@@ -188,7 +188,7 @@ def main(argv=None):
         os.environ[variable] = download(name, url, checksum).resolve().as_uri()
     wheel_path = download(wheel["filename"], wheel["url"], wheel["sha256"])
     arrow_root = deps / "arrow25"
-    arrow_marker = arrow_root / ".cspark-wheel-sha256"
+    arrow_marker = arrow_root / ".lemo-wheel-sha256"
     if not arrow_marker.exists() or arrow_marker.read_text().strip() != wheel["sha256"]:
         if args.no_prepare:
             raise RuntimeError("Prepared Arrow payload missing")
@@ -200,7 +200,7 @@ def main(argv=None):
             bundle.extractall(arrow_root)
         arrow_marker.write_text(wheel["sha256"] + "\n")
     source = deps / "iceberg-pinned"
-    marker = source / ".cspark-source-sha256"
+    marker = source / ".lemo-source-sha256"
     if source.exists() and not marker.exists():
         # An unmanaged tree may have local patches; never overwrite or adopt it.
         raise RuntimeError(f"unmanaged source directory: {source}; preserve it and choose a fresh .deps source directory")
@@ -213,7 +213,7 @@ def main(argv=None):
         staging.mkdir(exist_ok=False)
         try:
             extract_source(archive, staging, 'iceberg-cpp-' + REVISION)
-            (staging / ".cspark-source-sha256").write_text(SHA256 + "\n")
+            (staging / ".lemo-source-sha256").write_text(SHA256 + "\n")
             staging.rename(source)
         finally:
             if staging.exists():

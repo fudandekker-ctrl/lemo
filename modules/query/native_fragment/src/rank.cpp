@@ -37,7 +37,7 @@ NativeLogicalPlan native_rank_plan(d::Connection &connection,const NativeRankCon
     };
     const auto &data=find(contract.data_port);
     const auto scan=native_source_function(data.port)+"()";
-    const auto identity="__cspark_task_partition_id_v1()";
+    const auto identity="__lemo_task_partition_id_v1()";
     const auto m=contract.data_columns;
     std::string sql;
     if(contract.role==NativeRankRole::Local) {

@@ -80,7 +80,7 @@ struct HeapState {
         if (collecting) throw std::logic_error("planning heap collection is not reentrant");
         collecting = true;
         struct EndCollection { bool &flag; ~EndCollection() { flag = false; } } end{collecting};
-        heap->ForceGarbageCollectionSlow("cspark planning heap", "owner boundary",
+        heap->ForceGarbageCollectionSlow("lemo planning heap", "owner boundary",
             cppgc::Heap::StackState::kNoHeapPointers);
     }
 };

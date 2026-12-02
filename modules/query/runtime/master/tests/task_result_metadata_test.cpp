@@ -150,9 +150,9 @@ void registered_path(const fs::path &root,bool enabled) {
     }
     unsigned combined=0,status=0,metadata=0;std::istringstream lines(trace.str());std::string line;
     while(std::getline(lines,line))if(line.find("\"side\":\"CLIENT\"")!=std::string::npos) {
-        if(line.find("/cspark.wire.Worker/FetchTaskResult")!=std::string::npos)++combined;
-        if(line.find("/cspark.wire.Worker/TaskStatus\"")!=std::string::npos)++status;
-        if(line.find("/cspark.wire.Worker/OutputMetadata")!=std::string::npos)++metadata;
+        if(line.find("/lemo.wire.Worker/FetchTaskResult")!=std::string::npos)++combined;
+        if(line.find("/lemo.wire.Worker/TaskStatus\"")!=std::string::npos)++status;
+        if(line.find("/lemo.wire.Worker/OutputMetadata")!=std::string::npos)++metadata;
     }
     check(executions>0,"registered metadata fixture did not execute production Tasks");
     if(enabled)check(combined==executions && !status && !metadata,"registered success did not use exactly one combined read per Task");

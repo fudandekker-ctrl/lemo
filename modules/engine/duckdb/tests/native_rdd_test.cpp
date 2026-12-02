@@ -52,7 +52,7 @@ template<class F> void rejects(F action, const std::string &message) {
 struct Directory {
     fs::path path; bool success = false;
     Directory() {
-        auto pattern = (fs::temp_directory_path()/"cspark-native-rdd-XXXXXX").string();
+        auto pattern = (fs::temp_directory_path()/"lemo-native-rdd-XXXXXX").string();
         if (!mkdtemp(pattern.data())) throw std::runtime_error("native RDD fixture directory"); path = pattern;
     }
     ~Directory() {

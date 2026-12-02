@@ -27,7 +27,7 @@ def run_aqe(*, binary, client, db, endpoint, peer_endpoint, root, worker_endpoin
         active_queries=set(observed)-before_queries
         assert len(active_queries)==1,active_queries
         query_id=next(iter(active_queries));original_text=observed[query_id].execution_plan
-        assert original_text.startswith('CSPARK_PLAN 1'),original_text
+        assert original_text.startswith('LEMO_PLAN 1'),original_text
         jobs=[path for path in (root/'master').rglob(query_id) if path.is_dir()]
         assert len(jobs)==1,jobs
         job=jobs[0]
@@ -59,7 +59,7 @@ def run_aqe(*, binary, client, db, endpoint, peer_endpoint, root, worker_endpoin
         assert Counter(map(tuple,aqe_first+aqe_rest))==Counter(map(tuple,aqe_expected))
         client.socket.sendall(packet(b'C',b'Saqe_stmt\0')+packet(b'S'));client.read_until(b'Z')
         deadline=time.monotonic()+6
-        while 'CSPARK_QUERIES 1 0' not in rpc(endpoint,6,'LEMO_CLUSTER 1 diagnostics'):
+        while 'LEMO_QUERIES 1 0' not in rpc(endpoint,6,'LEMO_CLUSTER 1 diagnostics'):
             assert time.monotonic()<deadline;time.sleep(.02)
         # This entry validates live Portal ownership and advisory AQE
         # observation. Disk attempt selection/replay is retired; live

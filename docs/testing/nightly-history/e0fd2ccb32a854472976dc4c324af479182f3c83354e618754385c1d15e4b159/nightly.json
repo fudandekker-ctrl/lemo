@@ -11,7 +11,7 @@
       "topology": "single host, two Workers, two Spark Executors",
       "images": {
         "build": "sha256:87a60e298e6506a7bc70ee42500edfcb079b646aecde86265b19b696cb8a1ec7",
-        "cspark": "sha256:b727f9ea03ce4fe9af7266a1855250aa53a0e37ecebc6d5b6680301eeab44487",
+        "lemo": "sha256:b727f9ea03ce4fe9af7266a1855250aa53a0e37ecebc6d5b6680301eeab44487",
         "spark": "sha256:b7813c9eb1a8d2668ef563a5b28ad7ff8746e0ca3f28123abe4e502f8ca133f2"
       },
       "cpu_model": "Intel(R) Xeon(R) Silver 4214 CPU @ 2.20GHz",
@@ -48,7 +48,7 @@
       "snapshot current checkout including uncommitted source; verify prepared Release artifacts; build only when explicitly requested",
       "same read-only SF10 Parquet; repository SQL hashes verified",
       "alternate engine first each round; R0 warmup, R1–R3 formal; no cache clearing",
-      "cspark PG request through full receipt vs Spark spark.sql.collect; startup excluded",
+      "lemo PG request through full receipt vs Spark spark.sql.collect; startup excluded",
       "AQE on; 16 partitions; 300s query/task budget; exact numeric and duplicate-sensitive comparison; ORDER BY ties accepted only when proven",
       "DuckDB 2.0.0 same-file oracle; no numerical tolerance; failed attempts explicitly counted"
     ],
@@ -319,7 +319,7 @@
   "queries": [
     {
       "query": 1,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 1.1564342093964417,
         "samples": [
@@ -413,7 +413,7 @@
     },
     {
       "query": 2,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 4.667351666837931,
         "samples": [
@@ -507,7 +507,7 @@
     },
     {
       "query": 3,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 0.5602264056603113,
         "samples": [
@@ -601,7 +601,7 @@
     },
     {
       "query": 4,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 5.6535914577543736,
         "samples": [
@@ -695,7 +695,7 @@
     },
     {
       "query": 5,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 2.6378820339838662,
         "samples": [
@@ -789,7 +789,7 @@
     },
     {
       "query": 6,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 3.2871964499354362,
         "samples": [
@@ -883,7 +883,7 @@
     },
     {
       "query": 7,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 0.8743643226722876,
         "samples": [
@@ -977,7 +977,7 @@
     },
     {
       "query": 8,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 0.9560517556965351,
         "samples": [
@@ -1071,7 +1071,7 @@
     },
     {
       "query": 9,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 2.0495152374108634,
         "samples": [
@@ -1165,7 +1165,7 @@
     },
     {
       "query": 10,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 1.6633762729664643,
         "samples": [
@@ -1259,7 +1259,7 @@
     },
     {
       "query": 11,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 3.8782563358545303,
         "samples": [
@@ -1353,7 +1353,7 @@
     },
     {
       "query": 12,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 0.6969310902059078,
         "samples": [
@@ -1447,7 +1447,7 @@
     },
     {
       "query": 13,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 0.989044327288866,
         "samples": [
@@ -1541,7 +1541,7 @@
     },
     {
       "query": 14,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 5.5154945850372314,
         "samples": [
@@ -1635,7 +1635,7 @@
     },
     {
       "query": 15,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 0.5913915199538072,
         "samples": [
@@ -1729,7 +1729,7 @@
     },
     {
       "query": 16,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 1.431351068119208,
         "samples": [
@@ -1827,7 +1827,7 @@
     },
     {
       "query": 17,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 1.492504636446635,
         "samples": [
@@ -1921,7 +1921,7 @@
     },
     {
       "query": 18,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 2.1475436811645827,
         "samples": [
@@ -2015,7 +2015,7 @@
     },
     {
       "query": 19,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 0.7648797358075777,
         "samples": [
@@ -2109,7 +2109,7 @@
     },
     {
       "query": 20,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 0.6573734879493713,
         "samples": [
@@ -2203,7 +2203,7 @@
     },
     {
       "query": 21,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 0.8071649161477884,
         "samples": [
@@ -2297,7 +2297,7 @@
     },
     {
       "query": 22,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 2.5928351655602455,
         "samples": [
@@ -2391,7 +2391,7 @@
     },
     {
       "query": 23,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 8.737895848850409,
         "samples": [
@@ -2485,7 +2485,7 @@
     },
     {
       "query": 24,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 3.1036330995460353,
         "samples": [
@@ -2579,7 +2579,7 @@
     },
     {
       "query": 25,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 1.4203313142061234,
         "samples": [
@@ -2673,7 +2673,7 @@
     },
     {
       "query": 26,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 0.6935431559880575,
         "samples": [
@@ -2767,7 +2767,7 @@
     },
     {
       "query": 27,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 1.4763937604924042,
         "samples": [
@@ -2861,7 +2861,7 @@
     },
     {
       "query": 28,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 1.401398565620184,
         "samples": [
@@ -2955,7 +2955,7 @@
     },
     {
       "query": 29,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 1.6947087906301022,
         "samples": [
@@ -3049,7 +3049,7 @@
     },
     {
       "query": 30,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 1.4871352538466454,
         "samples": [
@@ -3143,7 +3143,7 @@
     },
     {
       "query": 31,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 1.948420211672783,
         "samples": [
@@ -3237,7 +3237,7 @@
     },
     {
       "query": 32,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 0.6686439526577791,
         "samples": [
@@ -3335,7 +3335,7 @@
     },
     {
       "query": 33,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 1.424471120039622,
         "samples": [
@@ -3429,7 +3429,7 @@
     },
     {
       "query": 34,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 1.5952675864100456,
         "samples": [
@@ -3523,7 +3523,7 @@
     },
     {
       "query": 35,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 1.4577049985527992,
         "samples": [
@@ -3617,7 +3617,7 @@
     },
     {
       "query": 36,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 1.8970626530547936,
         "samples": [
@@ -3711,7 +3711,7 @@
     },
     {
       "query": 37,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 0.8855589715143045,
         "samples": [
@@ -3805,7 +3805,7 @@
     },
     {
       "query": 38,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 1.4429748555024464,
         "samples": [
@@ -3899,7 +3899,7 @@
     },
     {
       "query": 39,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 2.7043406516313553,
         "samples": [
@@ -3993,7 +3993,7 @@
     },
     {
       "query": 40,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 0.7455747226874033,
         "samples": [
@@ -4087,7 +4087,7 @@
     },
     {
       "query": 41,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 0.6621873825788498,
         "samples": [
@@ -4181,7 +4181,7 @@
     },
     {
       "query": 42,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 0.49292774125933647,
         "samples": [
@@ -4275,7 +4275,7 @@
     },
     {
       "query": 43,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 0.646918348968029,
         "samples": [
@@ -4369,7 +4369,7 @@
     },
     {
       "query": 44,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 1.0481416918337345,
         "samples": [
@@ -4463,7 +4463,7 @@
     },
     {
       "query": 45,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 0.6268002167344093,
         "samples": [
@@ -4557,7 +4557,7 @@
     },
     {
       "query": 46,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 1.0211058196922143,
         "samples": [
@@ -4651,7 +4651,7 @@
     },
     {
       "query": 47,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 2.0182039588689804,
         "samples": [
@@ -4745,7 +4745,7 @@
     },
     {
       "query": 48,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 0.7956897964080175,
         "samples": [
@@ -4839,7 +4839,7 @@
     },
     {
       "query": 49,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 3.9918957638243833,
         "samples": [
@@ -4933,7 +4933,7 @@
     },
     {
       "query": 50,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 5.839507258186738,
         "samples": [
@@ -5031,7 +5031,7 @@
     },
     {
       "query": 51,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 3.52389070764184,
         "samples": [
@@ -5125,7 +5125,7 @@
     },
     {
       "query": 52,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 0.5133199368913969,
         "samples": [
@@ -5219,7 +5219,7 @@
     },
     {
       "query": 53,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 0.7074585730830828,
         "samples": [
@@ -5313,7 +5313,7 @@
     },
     {
       "query": 54,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 3.045816347002983,
         "samples": [
@@ -5407,7 +5407,7 @@
     },
     {
       "query": 55,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 0.5082225166261196,
         "samples": [
@@ -5501,7 +5501,7 @@
     },
     {
       "query": 56,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 1.3513747192919254,
         "samples": [
@@ -5595,7 +5595,7 @@
     },
     {
       "query": 57,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 1.753683013220628,
         "samples": [
@@ -5689,7 +5689,7 @@
     },
     {
       "query": 58,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 1.3748190216720104,
         "samples": [
@@ -5783,7 +5783,7 @@
     },
     {
       "query": 59,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 1.6354355501631896,
         "samples": [
@@ -5877,7 +5877,7 @@
     },
     {
       "query": 60,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 1.3674749992787838,
         "samples": [
@@ -5971,7 +5971,7 @@
     },
     {
       "query": 61,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 0.8927226178348064,
         "samples": [
@@ -6065,7 +6065,7 @@
     },
     {
       "query": 62,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 0.6104792977372805,
         "samples": [
@@ -6163,7 +6163,7 @@
     },
     {
       "query": 63,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 0.7450822244087855,
         "samples": [
@@ -6257,7 +6257,7 @@
     },
     {
       "query": 64,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 10.03971279039979,
         "samples": [
@@ -6351,7 +6351,7 @@
     },
     {
       "query": 65,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 2.8191015931467214,
         "samples": [
@@ -6445,7 +6445,7 @@
     },
     {
       "query": 66,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 4.1625818846126394,
         "samples": [
@@ -6539,7 +6539,7 @@
     },
     {
       "query": 67,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 8.004987459629774,
         "samples": [
@@ -6633,7 +6633,7 @@
     },
     {
       "query": 68,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 1.0271740518510342,
         "samples": [
@@ -6727,7 +6727,7 @@
     },
     {
       "query": 69,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 1.0723255015909672,
         "samples": [
@@ -6821,7 +6821,7 @@
     },
     {
       "query": 70,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 1.1385371747116249,
         "samples": [
@@ -6915,7 +6915,7 @@
     },
     {
       "query": 71,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 3.265586845576763,
         "samples": [
@@ -7009,7 +7009,7 @@
     },
     {
       "query": 72,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 14.571854279687008,
         "samples": [
@@ -7103,7 +7103,7 @@
     },
     {
       "query": 73,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 1.5352038517594337,
         "samples": [
@@ -7197,7 +7197,7 @@
     },
     {
       "query": 74,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 2.72807003185153,
         "samples": [
@@ -7291,7 +7291,7 @@
     },
     {
       "query": 75,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 2.3487335381408534,
         "samples": [
@@ -7385,7 +7385,7 @@
     },
     {
       "query": 76,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 1.0246560884018738,
         "samples": [
@@ -7479,7 +7479,7 @@
     },
     {
       "query": 77,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 6.043953316907088,
         "samples": [
@@ -7573,7 +7573,7 @@
     },
     {
       "query": 78,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 3.6992049564917884,
         "samples": [
@@ -7667,7 +7667,7 @@
     },
     {
       "query": 79,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 1.1599964251120884,
         "samples": [
@@ -7761,7 +7761,7 @@
     },
     {
       "query": 80,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 2.6923140672345958,
         "samples": [
@@ -7855,7 +7855,7 @@
     },
     {
       "query": 81,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 1.5636431065698464,
         "samples": [
@@ -7949,7 +7949,7 @@
     },
     {
       "query": 82,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 1.3194380191465218,
         "samples": [
@@ -8043,7 +8043,7 @@
     },
     {
       "query": 83,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 0.8013624586164951,
         "samples": [
@@ -8137,7 +8137,7 @@
     },
     {
       "query": 84,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 0.373388363669316,
         "samples": [
@@ -8231,7 +8231,7 @@
     },
     {
       "query": 85,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 0.8060660014549891,
         "samples": [
@@ -8325,7 +8325,7 @@
     },
     {
       "query": 86,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 0.6986441438396772,
         "samples": [
@@ -8419,7 +8419,7 @@
     },
     {
       "query": 87,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 1.5471851602196693,
         "samples": [
@@ -8513,7 +8513,7 @@
     },
     {
       "query": 88,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 1.7396722212433815,
         "samples": [
@@ -8607,7 +8607,7 @@
     },
     {
       "query": 89,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 0.8137336621681849,
         "samples": [
@@ -8701,7 +8701,7 @@
     },
     {
       "query": 90,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 0.361568171530962,
         "samples": [
@@ -8795,7 +8795,7 @@
     },
     {
       "query": 91,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 1.11671099315087,
         "samples": [
@@ -8889,7 +8889,7 @@
     },
     {
       "query": 92,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 0.6966885092357794,
         "samples": [
@@ -8987,7 +8987,7 @@
     },
     {
       "query": 93,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 5.936244531224172,
         "samples": [
@@ -9081,7 +9081,7 @@
     },
     {
       "query": 94,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 1.1834476267298062,
         "samples": [
@@ -9179,7 +9179,7 @@
     },
     {
       "query": 95,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 2.595689993351698,
         "samples": [
@@ -9277,7 +9277,7 @@
     },
     {
       "query": 96,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 0.39019616444905597,
         "samples": [
@@ -9371,7 +9371,7 @@
     },
     {
       "query": 97,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 1.5819791182875633,
         "samples": [
@@ -9465,7 +9465,7 @@
     },
     {
       "query": 98,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 3.536658700555563,
         "samples": [
@@ -9559,7 +9559,7 @@
     },
     {
       "query": 99,
-      "cspark": {
+      "lemo": {
         "success": true,
         "seconds": 0.7421102759738764,
         "samples": [
@@ -9726,7 +9726,7 @@
         96,
         97
       ],
-      "cspark": 155.34293608367446,
+      "lemo": 155.34293608367446,
       "spark": 336.7964785763333,
       "failed_queries": 0,
       "equal_queries": 65
@@ -9826,7 +9826,7 @@
         97,
         98
       ],
-      "cspark": 196.39948047449192,
+      "lemo": 196.39948047449192,
       "spark": 413.3946019779999,
       "failed_queries": 0,
       "equal_queries": 65
@@ -9934,7 +9934,7 @@
         98,
         99
       ],
-      "cspark": 210.16739845648414,
+      "lemo": 210.16739845648414,
       "spark": 413.3992623459999,
       "failed_queries": 8,
       "equal_queries": 65

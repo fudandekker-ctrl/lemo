@@ -17,7 +17,7 @@ DuckDB 固定 **2.0.0**：
 的零行/NULL、多行错误、嵌套和相关聚合场景。未运行测试，也未全面审计 CTE、窗口或错误恢复路径。
 
 PG 固定 **17.4**，本地源码
-`/Users/dekker/code/ai/cspark/.deps/pg/postgresql-17.4`：读取
+`/Users/dekker/code/ai/lemo/.deps/pg/postgresql-17.4`：读取
 `subselect.c::build_subplan` 的 parParam/args 位置绑定，
 `nodeSubplan.c::ExecScanSubPlan` 的重扫、Scalar/EXISTS/ANY/ALL、空集/NULL/多行错误合同，
 以及 `src/test/regress/sql/subselect.sql` 开头的相关和非相关测试片段。未运行 PG 上游回归。

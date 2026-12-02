@@ -440,7 +440,7 @@ void exercise(const fs::path &root){
 }
 }
 int main(){
-    std::string pattern=(fs::temp_directory_path()/"cspark-native-local-rdd-XXXXXX").string();
+    std::string pattern=(fs::temp_directory_path()/"lemo-native-local-rdd-XXXXXX").string();
     if(!mkdtemp(pattern.data()))return 1;
     try{exercise(pattern);fs::remove_all(pattern);std::cout<<"Native Spark-partitioned LocalTableScan contracts passed\n";return 0;}
     catch(const std::exception &error){std::cerr<<error.what()<<"\nfixture retained: "<<pattern<<'\n';return 1;}

@@ -1,0 +1,4 @@
+interface:
+  display_name: "lemo Review"
+  short_description: "Review lemo diffs or scoped modules for evidenced defects"
+  default_prompt: "Use $lemo-review to inspect the requested lemo changes or module snapshot and report actionable findings with precise evidence and scope."

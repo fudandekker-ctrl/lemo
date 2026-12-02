@@ -78,7 +78,7 @@ Portal 补丁 SHA-256 `91a68f1e30f181c9ed79daed43070490e97a7814e06442fb98b35b105
 另核对 `ClientContext::RunFunctionInTransactionInternal` 与 `modules/foundation/common/src/error_data.cpp::ErrorData::Throw`：
 事务包装器重抛通用 Exception，并在 ErrorData 中保留 BINDER 等结构化类别；测试按该类别验证，
 不要求保留 BinderException 的 C++ 动态类型。
-采用阶段诊断和明确错误分类；cspark 没有复制上游自动 rebind 或新增 fallback。
+采用阶段诊断和明确错误分类；lemo 没有复制上游自动 rebind 或新增 fallback。
 未运行 DuckDB 上游测试，未审计完整异常、事务恢复和全部规划规则；未检查类别不宣称已经归类。
 本批没有迁移新的 Spark 调度、恢复或分布优化机制。
 

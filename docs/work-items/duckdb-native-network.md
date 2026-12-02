@@ -46,7 +46,7 @@
 
 没有修改固定 DuckDB 源码或依赖；没有添加 JVM、另一套 Analyzer 或 LocalPlan 翻译回退。
 本片只使用已有原生类型和文件端口，不接原生聚合状态，不重新审计或迁移 Spark 故障恢复/AQE。
-build identity 是固定源和 cspark 原生接口版本标签，不构成任意扩展/编译配置的兼容证明。
+build identity 是固定源和 lemo 原生接口版本标签，不构成任意扩展/编译配置的兼容证明。
 来源标签由受信任编译/派发端声明；没有增加 Catalog 固定快照核验能力。
 原生解码沿用既有受信任 Task 边界，不是对任意客户端开放的通用安全反序列化服务。
 
@@ -89,8 +89,8 @@ runner 对准备命令失败标记 environment-failure；这些是实现编译�
 python3 scripts/run_tests.py --suite all \
   --tests native_fragment native_fragment_network native_plan task_protocol \
     worker_node worker_local_plan cluster_registry scheduler_retry network_lifecycle module_boundaries \
-  --duckdb-root /Users/dekker/code/ai/cspark/.deps/duckdb \
-  --pg-deps /Users/dekker/code/ai/cspark/.deps/pg-test-20261028-91a68f1e \
+  --duckdb-root /Users/dekker/code/ai/lemo/.deps/duckdb \
+  --pg-deps /Users/dekker/code/ai/lemo/.deps/pg-test-20261028-91a68f1e \
   --build-jobs 4 --jobs 4
 ```
 

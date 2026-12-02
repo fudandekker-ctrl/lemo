@@ -59,7 +59,7 @@ template<class F> void rejects(F action,const std::string &message) {
 struct Directory {
     fs::path path; bool success=false;
     Directory() {
-        auto text=(fs::temp_directory_path()/"cspark-union-rdd-ep-XXXXXX").string();
+        auto text=(fs::temp_directory_path()/"lemo-union-rdd-ep-XXXXXX").string();
         if(!mkdtemp(text.data())) throw std::runtime_error("Union fixture directory");path=text;
     }
     ~Directory() {

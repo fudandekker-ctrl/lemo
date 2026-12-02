@@ -38,25 +38,25 @@ Review changes against these owners and the authorized scope; report implementat
 
 ## Making changes
 
-- For fixing a recorded issue or choosing one todo to repair, start with [cspark-fix](skills/cspark-fix/SKILL.md); it owns the repair workflow and routes diagnosis, verification, review and issue closure as needed.
+- For fixing a recorded issue or choosing one todo to repair, start with [lemo-fix](skills/lemo-fix/SKILL.md); it owns the repair workflow and routes diagnosis, verification, review and issue closure as needed.
 
-- For performance analysis, comparison planning or optimization claims, read the project [cspark-performance skill](skills/cspark-performance/SKILL.md); separate comparable measurements, causal hypotheses and proven gains.
+- For performance analysis, comparison planning or optimization claims, read the project [lemo-performance skill](skills/lemo-performance/SKILL.md); separate comparable measurements, causal hypotheses and proven gains.
 
-- For failure investigation, read the project [cspark-diagnose skill](skills/cspark-diagnose/SKILL.md); separate observed symptoms, causal hypotheses and verified fixes, within the authorized scope.
+- For failure investigation, read the project [lemo-diagnose skill](skills/lemo-diagnose/SKILL.md); separate observed symptoms, causal hypotheses and verified fixes, within the authorized scope.
 
-- For design proposals, mechanism analysis or architecture tradeoffs, read the project [cspark-design skill](skills/cspark-design/SKILL.md); forming a design does not authorize implementation.
+- For design proposals, mechanism analysis or architecture tradeoffs, read the project [lemo-design skill](skills/lemo-design/SKILL.md); forming a design does not authorize implementation.
 
 - Make the smallest complete change that satisfies the task. Investigate missing capabilities along the existing implementation before proposing structural changes.
 - Follow the scope-confirmation rules above and the [architecture change policy](docs/design/README.md#architecture-change-policy). Changes to core responsibilities, the main execution path, public contracts or core runtime dependencies require evidence, impact and the smallest compatible alternative, then discussion before implementation. Ordinary compatible work within the authorized scope does not require repeated approval.
 - Preserve the [single-engine execution boundary](docs/design/README.md#single-engine-execution-boundary): DuckDB owns local computation, aggregate state, memory management and spill. Task boundaries do not authorize a generic codec or row/value serde layer; Shuffle owns intermediate transport and materialization. The owning design defines native batch handoff, routing, adapter evidence and separate final-result/table-write contracts.
-- For documentation review or maintenance, read the project [cspark-documentation skill](skills/cspark-documentation/SKILL.md); distinguish semantic review from static checks.
+- For documentation review or maintenance, read the project [lemo-documentation skill](skills/lemo-documentation/SKILL.md); distinguish semantic review from static checks.
 - Follow the [document maintenance rules](docs/README.md#内容维护规则): update the existing owner, link rather than duplicate, remove superseded conclusions, and distinguish experiments from current capabilities.
 
 ## Code Review Rules
 
-- For periodic snapshot audits, existing-issue reassessment or design-drift checks, read [cspark-audit](skills/cspark-audit/SKILL.md); preserve scoped coverage and use the owning issue document rather than creating a second backlog. Audit requests do not automatically authorize fixes, tests or scheduling.
+- For periodic snapshot audits, existing-issue reassessment or design-drift checks, read [lemo-audit](skills/lemo-audit/SKILL.md); preserve scoped coverage and use the owning issue document rather than creating a second backlog. Audit requests do not automatically authorize fixes, tests or scheduling.
 
-- For code reviews, read the project [cspark-review skill](skills/cspark-review/SKILL.md); distinguish change reviews from explicitly scoped module/repository audits and read only the relevant owners. Review is read-only unless additional actions are authorized.
+- For code reviews, read the project [lemo-review skill](skills/lemo-review/SKILL.md); distinguish change reviews from explicitly scoped module/repository audits and read only the relevant owners. Review is read-only unless additional actions are authorized.
 - Follow the review skill's independent-agent and snapshot-isolation requirements for repair delivery; delegation for that review is part of this workflow. An unresolved repair may end with an evidence-based handoff under the [issue handling levels](docs/README.md#issue-handling-levels), without a code change or publication.
 - Prioritize concrete behavior and contract regressions: unique state authority, legal plans with optional optimizations disabled, and affected failure/cleanup boundaries. Follow existing owners rather than introducing a second rule list.
 - Report actionable findings with triggering conditions, impact and precise current locations. Check safe counterexamples; do not infer a data-path violation from serializer names or report unrelated pre-existing issues as newly introduced defects.
@@ -64,7 +64,7 @@ Review changes against these owners and the authorized scope; report implementat
 
 ## Protecting work and artifacts
 
-- For disk-space assessment or targeted cleanup of generated artifacts, worktrees and dependency caches, use [cspark-cleanup](skills/cspark-cleanup/SKILL.md); inventory shared caches as well as checkout-local files, within the user's authorized deletion scope.
+- For disk-space assessment or targeted cleanup of generated artifacts, worktrees and dependency caches, use [lemo-cleanup](skills/lemo-cleanup/SKILL.md); inventory shared caches as well as checkout-local files, within the user's authorized deletion scope.
 - Protect uncommitted work, active processes, deployed data and dependencies/builds still in use. Assess generated artifacts by ownership and current use, rather than treating every `.deps/`, `build/` or `runs/` directory as either disposable or permanent. For test evidence and worktree retirement, follow the [artifact retention scope](docs/testing/README.md#测试产物的保留边界).
 - 任务收尾时清理本任务生成的历史中间产物。同一 worktree、同一用途的大体积临时副本默认只留最新仍需使用的一份，成功测试的临时数据库和复制模块按夹具规则及时清理。已修复问题的旧输入、输出、spill、诊断制品及临时源码副本按保留边界回收，保留必要证据。清理前核对活动任务、运行锁、进程和引用，收尾报告实际回收量及保留原因。
 - Keep dependency versions and checksums explicit. Follow the relevant deployment guide when upgrading; retain the installation and recovery material needed for the actual rollback window, rather than every historical copy.
@@ -74,10 +74,10 @@ Review changes against these owners and the authorized scope; report implementat
 
 - 远端准备与测试沿用正式入口已有的 workspace、源码同步和容器生命周期管理。先核实已有复用能力；缺少模式时按授权扩展原入口，不为提速另写临时 SSH/Docker 编排。执行前说明使用的入口、复用依据和运行阶段。
 
-- For handoff, integration or authorized Git publication, read the project [cspark-delivery skill](skills/cspark-delivery/SKILL.md); report final-artifact evidence and each operation status without adding automatic delivery regressions.
+- For handoff, integration or authorized Git publication, read the project [lemo-delivery skill](skills/lemo-delivery/SKILL.md); report final-artifact evidence and each operation status without adding automatic delivery regressions.
 
-- For dependency assessment or development preparation/builds, read the project [cspark-environment skill](skills/cspark-environment/SKILL.md); it does not replace test selection or the nightly workflow.
-- For verification selection, execution, evidence review or nightly work, read the project [cspark-testing skill](skills/cspark-testing/SKILL.md), which routes nightly requests to its dedicated reference. Project skills are maintained in [skills/](skills/README.md); detailed policies remain in their existing owners.
+- For dependency assessment or development preparation/builds, read the project [lemo-environment skill](skills/lemo-environment/SKILL.md); it does not replace test selection or the nightly workflow.
+- For verification selection, execution, evidence review or nightly work, read the project [lemo-testing skill](skills/lemo-testing/SKILL.md), which routes nightly requests to its dedicated reference. Project skills are maintained in [skills/](skills/README.md); detailed policies remain in their existing owners.
 
 - MUST use `python3 scripts/prepare_dev.py` for daily C++/PG builds (`--dependencies-only` for development dependencies only). Remote packaged testing uses exactly three stages: `python3 scripts/build_package.py`, `python3 scripts/install_deploy.py`, then `python3 scripts/run_tests.py` with the installed deployment. Each stage owns its internal checks; do not insert a separately invoked precheck. Local test selection, preparation and execution remain in `run_tests.py`. Follow the [runner guide](docs/testing/runner.md) for modes, managed builds, dependency provenance and separate `--build-jobs` / `--jobs` budgets. Do not bypass these entries with ad hoc bootstrap/CMake/CTest/pip commands, dependency symlinks, another checkout's build, unsafe cache overrides or unverified dependency substitutions. Explain exceptional toolchain work before departing from the default; fix or extend the runner when a required path is missing. Runner internals and isolated contract fixtures are not a second caller entry point.
 - Select exact suites/tests/cases (`--list` is an optional selection preview, not a required precheck) by affected behavior under the [testing rules](docs/testing/README.md#1-选择规则). Before execution, name the changed behavior, selected scenarios and reusable evidence. Iterate with focused checks; prepare code, documentation and environment before one final scope-appropriate regression. Fill evidence gaps rather than repeating checks solely for a commit or merge; acceptance that covers quick needs no extra quick run. Broaden only for changed artifacts, failures, unresolved risks or repository requirements; explain when impact cannot be bounded and full regression is needed.

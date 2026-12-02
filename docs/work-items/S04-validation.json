@@ -6,7 +6,7 @@
     "configuration": "Debug",
     "status": "passed",
     "log": "runs/S04-build-final.log",
-    "cspark_sha256": "d0dda0ae0eb3a35bc46e4aadffdc343a48f52e1214ecb8589cc99cd7b6b5e675"
+    "lemo_sha256": "d0dda0ae0eb3a35bc46e4aadffdc343a48f52e1214ecb8589cc99cd7b6b5e675"
   },
   "static_checks": {
     "module_boundaries": "passed",

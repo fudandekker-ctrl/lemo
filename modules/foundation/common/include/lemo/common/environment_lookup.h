@@ -27,7 +27,6 @@ static inline LemoEnvironmentValue lemo_environment_lookup(const char *name) {
     char spelling[160];
     int variant, found = 0;
     if (strncmp(name,"LEMO_",5)==0) suffix=name+5;
-    else if (strncmp(name,"LEMO_",7)==0) suffix=name+7;
     else { result.value=getenv(name); return result; }
     old_suffix=suffix;
     for (i=0;i<sizeof(lemo_environment_names)/sizeof(lemo_environment_names[0]);++i) {
@@ -36,11 +35,11 @@ static inline LemoEnvironmentValue lemo_environment_lookup(const char *name) {
             old_suffix=entry->old_name;suffix=entry->name;style=entry->style;break;
         }
     }
-    for (variant=0;variant<4;++variant) {
+    for (variant=0;variant<2;++variant) {
         const char *value, *normalized;
-        int canonical=variant<2;
+        int canonical=variant==0;
         if (!canonical && strcmp(suffix,old_suffix)==0) continue;
-        snprintf(spelling,sizeof(spelling),"%s%s",variant%2 ? "LEMO_" : "LEMO_",canonical ? suffix : old_suffix);
+        snprintf(spelling,sizeof(spelling),"%s%s","LEMO_",canonical ? suffix : old_suffix);
         value=getenv(spelling);
         if (!value) continue;
         normalized=lemo_boolean_value(value,style,canonical);

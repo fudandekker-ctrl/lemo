@@ -73,7 +73,7 @@ NativeExpressionSnapshot state_definition() {
 }
 struct Directory {
     std::filesystem::path path;
-    Directory() : path(std::filesystem::temp_directory_path() / ("cspark-aggregate-semantics-" + std::to_string(getpid()) + "-" +
+    Directory() : path(std::filesystem::temp_directory_path() / ("lemo-aggregate-semantics-" + std::to_string(getpid()) + "-" +
         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))) {
         if (!std::filesystem::create_directory(path)) throw std::runtime_error("temporary directory creation failed");
     }
@@ -92,7 +92,7 @@ void native_state_recovery() {
     }
     // Producer instance and all live aggregation states have been destroyed.
     // DuckDB reads its own persisted state types/values and performs all merge
-    // and finalization; cspark does not deserialize or compute aggregate state.
+    // and finalization; lemo does not deserialize or compute aggregate state.
     {
         d::DuckDB db(file); d::Connection con(db);
         auto combined = query(con, "SELECT k, finalize(combine_aggr(av)), finalize(combine_aggr(su)), finalize(combine_aggr(co)) "

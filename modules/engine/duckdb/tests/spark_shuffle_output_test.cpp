@@ -35,7 +35,7 @@ void check(bool value,const char *message) { if (!value) throw std::runtime_erro
 struct Directory {
     fs::path path;
     Directory() {
-        auto pattern=(fs::temp_directory_path()/"cspark-spark-shuffle-XXXXXX").string();
+        auto pattern=(fs::temp_directory_path()/"lemo-spark-shuffle-XXXXXX").string();
         auto *created=mkdtemp(pattern.data());if (!created) throw std::runtime_error("cannot create private Task IO fixture");path=created;
     }
     ~Directory() { std::error_code error;fs::remove_all(path,error); }

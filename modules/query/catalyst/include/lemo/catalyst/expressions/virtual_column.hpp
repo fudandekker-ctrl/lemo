@@ -24,7 +24,7 @@ public:
     inline static constexpr const char *grouping_id_name = "spark_grouping_id";
     static execution::PlanningBorrow<const UnresolvedAttribute> grouping_id_attribute() {
         auto access = execution::CurrentAccess::get();
-        return access.host_service<UnresolvedAttribute>("cspark.catalyst.VirtualColumn.grouping_id", [](PlanningOwnerAccess &owner) {
+        return access.host_service<UnresolvedAttribute>("lemo.catalyst.VirtualColumn.grouping_id", [](PlanningOwnerAccess &owner) {
             return NodeFactory<UnresolvedAttribute>::make(owner, std::vector<std::string>{grouping_id_name});
         });
     }

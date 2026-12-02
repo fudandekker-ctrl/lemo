@@ -6,7 +6,7 @@
     "tpcds_sf10": [
       {
         "query": 1,
-        "cspark": [
+        "lemo": [
           {
             "query": 1,
             "round": 0,
@@ -239,7 +239,7 @@
       },
       {
         "query": 2,
-        "cspark": [
+        "lemo": [
           {
             "query": 2,
             "round": 0,
@@ -472,7 +472,7 @@
       },
       {
         "query": 3,
-        "cspark": [
+        "lemo": [
           {
             "query": 3,
             "round": 0,
@@ -729,7 +729,7 @@
       },
       {
         "query": 4,
-        "cspark": [
+        "lemo": [
           {
             "query": 4,
             "round": 0,
@@ -998,7 +998,7 @@
       },
       {
         "query": 5,
-        "cspark": [
+        "lemo": [
           {
             "query": 5,
             "round": 0,
@@ -1243,7 +1243,7 @@
       },
       {
         "query": 6,
-        "cspark": [
+        "lemo": [
           {
             "query": 6,
             "round": 0,
@@ -1488,7 +1488,7 @@
       },
       {
         "query": 7,
-        "cspark": [
+        "lemo": [
           {
             "query": 7,
             "round": 0,
@@ -2105,7 +2105,7 @@
       },
       {
         "query": 8,
-        "cspark": [
+        "lemo": [
           {
             "query": 8,
             "round": 0,
@@ -2338,7 +2338,7 @@
       },
       {
         "query": 9,
-        "cspark": [
+        "lemo": [
           {
             "query": 9,
             "round": 0,
@@ -2707,7 +2707,7 @@
       },
       {
         "query": 10,
-        "cspark": [
+        "lemo": [
           {
             "query": 10,
             "round": 0,
@@ -3024,7 +3024,7 @@
       },
       {
         "query": 11,
-        "cspark": [
+        "lemo": [
           {
             "query": 11,
             "round": 0,
@@ -3293,7 +3293,7 @@
       },
       {
         "query": 12,
-        "cspark": [
+        "lemo": [
           {
             "query": 12,
             "round": 0,
@@ -4054,7 +4054,7 @@
       },
       {
         "query": 13,
-        "cspark": [
+        "lemo": [
           {
             "query": 13,
             "round": 0,
@@ -4407,7 +4407,7 @@
       },
       {
         "query": 14,
-        "cspark": [
+        "lemo": [
           {
             "query": 14,
             "round": 0,
@@ -4676,7 +4676,7 @@
       },
       {
         "query": 15,
-        "cspark": [
+        "lemo": [
           {
             "query": 15,
             "round": 0,
@@ -4909,7 +4909,7 @@
       },
       {
         "query": 16,
-        "cspark": [
+        "lemo": [
           {
             "query": 16,
             "round": 0,
@@ -5082,7 +5082,7 @@
       },
       {
         "query": 17,
-        "cspark": [
+        "lemo": [
           {
             "query": 17,
             "round": 0,
@@ -5339,7 +5339,7 @@
       },
       {
         "query": 18,
-        "cspark": [
+        "lemo": [
           {
             "query": 18,
             "round": 0,
@@ -6280,7 +6280,7 @@
       },
       {
         "query": 19,
-        "cspark": [
+        "lemo": [
           {
             "query": 19,
             "round": 0,
@@ -6561,7 +6561,7 @@
       },
       {
         "query": 20,
-        "cspark": [
+        "lemo": [
           {
             "query": 20,
             "round": 0,
@@ -7322,7 +7322,7 @@
       },
       {
         "query": 21,
-        "cspark": [
+        "lemo": [
           {
             "query": 21,
             "round": 0,
@@ -7567,7 +7567,7 @@
       },
       {
         "query": 22,
-        "cspark": [
+        "lemo": [
           {
             "query": 22,
             "round": 0,
@@ -7848,7 +7848,7 @@
       },
       {
         "query": 23,
-        "cspark": [
+        "lemo": [
           {
             "query": 23,
             "round": 0,
@@ -8105,7 +8105,7 @@
       },
       {
         "query": 24,
-        "cspark": [
+        "lemo": [
           {
             "query": 24,
             "round": 0,
@@ -8362,7 +8362,7 @@
       },
       {
         "query": 25,
-        "cspark": [
+        "lemo": [
           {
             "query": 25,
             "round": 0,
@@ -8631,7 +8631,7 @@
       },
       {
         "query": 26,
-        "cspark": [
+        "lemo": [
           {
             "query": 26,
             "round": 0,
@@ -9248,7 +9248,7 @@
       },
       {
         "query": 27,
-        "cspark": [
+        "lemo": [
           {
             "query": 27,
             "round": 0,
@@ -9973,7 +9973,7 @@
       },
       {
         "query": 28,
-        "cspark": [
+        "lemo": [
           {
             "query": 28,
             "round": 0,
@@ -10550,7 +10550,7 @@
       },
       {
         "query": 29,
-        "cspark": [
+        "lemo": [
           {
             "query": 29,
             "round": 0,
@@ -10819,7 +10819,7 @@
       },
       {
         "query": 30,
-        "cspark": [
+        "lemo": [
           {
             "query": 30,
             "round": 0,
@@ -11196,7 +11196,7 @@
       },
       {
         "query": 31,
-        "cspark": [
+        "lemo": [
           {
             "query": 31,
             "round": 0,
@@ -11861,7 +11861,7 @@
       },
       {
         "query": 32,
-        "cspark": [
+        "lemo": [
           {
             "query": 32,
             "round": 0,
@@ -12034,7 +12034,7 @@
       },
       {
         "query": 33,
-        "cspark": [
+        "lemo": [
           {
             "query": 33,
             "round": 0,
@@ -12267,7 +12267,7 @@
       },
       {
         "query": 34,
-        "cspark": [
+        "lemo": [
           {
             "query": 34,
             "round": 0,
@@ -12548,7 +12548,7 @@
       },
       {
         "query": 35,
-        "cspark": [
+        "lemo": [
           {
             "query": 35,
             "round": 0,
@@ -12841,7 +12841,7 @@
       },
       {
         "query": 36,
-        "cspark": [
+        "lemo": [
           {
             "query": 36,
             "round": 0,
@@ -13434,7 +13434,7 @@
       },
       {
         "query": 37,
-        "cspark": [
+        "lemo": [
           {
             "query": 37,
             "round": 0,
@@ -13667,7 +13667,7 @@
       },
       {
         "query": 38,
-        "cspark": [
+        "lemo": [
           {
             "query": 38,
             "round": 0,
@@ -13876,7 +13876,7 @@
       },
       {
         "query": 39,
-        "cspark": [
+        "lemo": [
           {
             "query": 39,
             "round": 0,
@@ -15129,7 +15129,7 @@
       },
       {
         "query": 40,
-        "cspark": [
+        "lemo": [
           {
             "query": 40,
             "round": 0,
@@ -15374,7 +15374,7 @@
       },
       {
         "query": 41,
-        "cspark": [
+        "lemo": [
           {
             "query": 41,
             "round": 0,
@@ -15607,7 +15607,7 @@
       },
       {
         "query": 42,
-        "cspark": [
+        "lemo": [
           {
             "query": 42,
             "round": 0,
@@ -15816,7 +15816,7 @@
       },
       {
         "query": 43,
-        "cspark": [
+        "lemo": [
           {
             "query": 43,
             "round": 0,
@@ -16145,7 +16145,7 @@
       },
       {
         "query": 44,
-        "cspark": [
+        "lemo": [
           {
             "query": 44,
             "round": 0,
@@ -16378,7 +16378,7 @@
       },
       {
         "query": 45,
-        "cspark": [
+        "lemo": [
           {
             "query": 45,
             "round": 0,
@@ -16911,7 +16911,7 @@
       },
       {
         "query": 46,
-        "cspark": [
+        "lemo": [
           {
             "query": 46,
             "round": 0,
@@ -17192,7 +17192,7 @@
       },
       {
         "query": 47,
-        "cspark": [
+        "lemo": [
           {
             "query": 47,
             "round": 0,
@@ -18025,7 +18025,7 @@
       },
       {
         "query": 48,
-        "cspark": [
+        "lemo": [
           {
             "query": 48,
             "round": 0,
@@ -18234,7 +18234,7 @@
       },
       {
         "query": 49,
-        "cspark": [
+        "lemo": [
           {
             "query": 49,
             "round": 0,
@@ -18635,7 +18635,7 @@
       },
       {
         "query": 50,
-        "cspark": [
+        "lemo": [
           {
             "query": 50,
             "round": 0,
@@ -18852,7 +18852,7 @@
       },
       {
         "query": 51,
-        "cspark": [
+        "lemo": [
           {
             "query": 51,
             "round": 0,
@@ -19097,7 +19097,7 @@
       },
       {
         "query": 52,
-        "cspark": [
+        "lemo": [
           {
             "query": 52,
             "round": 0,
@@ -19354,7 +19354,7 @@
       },
       {
         "query": 53,
-        "cspark": [
+        "lemo": [
           {
             "query": 53,
             "round": 0,
@@ -19611,7 +19611,7 @@
       },
       {
         "query": 54,
-        "cspark": [
+        "lemo": [
           {
             "query": 54,
             "round": 0,
@@ -19868,7 +19868,7 @@
       },
       {
         "query": 55,
-        "cspark": [
+        "lemo": [
           {
             "query": 55,
             "round": 0,
@@ -20113,7 +20113,7 @@
       },
       {
         "query": 56,
-        "cspark": [
+        "lemo": [
           {
             "query": 56,
             "round": 0,
@@ -20358,7 +20358,7 @@
       },
       {
         "query": 57,
-        "cspark": [
+        "lemo": [
           {
             "query": 57,
             "round": 0,
@@ -21143,7 +21143,7 @@
       },
       {
         "query": 58,
-        "cspark": [
+        "lemo": [
           {
             "query": 58,
             "round": 0,
@@ -21916,7 +21916,7 @@
       },
       {
         "query": 59,
-        "cspark": [
+        "lemo": [
           {
             "query": 59,
             "round": 0,
@@ -22797,7 +22797,7 @@
       },
       {
         "query": 60,
-        "cspark": [
+        "lemo": [
           {
             "query": 60,
             "round": 0,
@@ -23042,7 +23042,7 @@
       },
       {
         "query": 61,
-        "cspark": [
+        "lemo": [
           {
             "query": 61,
             "round": 0,
@@ -23351,7 +23351,7 @@
       },
       {
         "query": 62,
-        "cspark": [
+        "lemo": [
           {
             "query": 62,
             "round": 0,
@@ -23524,7 +23524,7 @@
       },
       {
         "query": 63,
-        "cspark": [
+        "lemo": [
           {
             "query": 63,
             "round": 0,
@@ -24069,7 +24069,7 @@
       },
       {
         "query": 64,
-        "cspark": [
+        "lemo": [
           {
             "query": 64,
             "round": 0,
@@ -24350,7 +24350,7 @@
       },
       {
         "query": 65,
-        "cspark": [
+        "lemo": [
           {
             "query": 65,
             "round": 0,
@@ -24595,7 +24595,7 @@
       },
       {
         "query": 66,
-        "cspark": [
+        "lemo": [
           {
             "query": 66,
             "round": 0,
@@ -27084,7 +27084,7 @@
       },
       {
         "query": 67,
-        "cspark": [
+        "lemo": [
           {
             "query": 67,
             "round": 0,
@@ -27425,7 +27425,7 @@
       },
       {
         "query": 68,
-        "cspark": [
+        "lemo": [
           {
             "query": 68,
             "round": 0,
@@ -27670,7 +27670,7 @@
       },
       {
         "query": 69,
-        "cspark": [
+        "lemo": [
           {
             "query": 69,
             "round": 0,
@@ -27951,7 +27951,7 @@
       },
       {
         "query": 70,
-        "cspark": [
+        "lemo": [
           {
             "query": 70,
             "round": 0,
@@ -28160,7 +28160,7 @@
       },
       {
         "query": 71,
-        "cspark": [
+        "lemo": [
           {
             "query": 71,
             "round": 0,
@@ -28417,7 +28417,7 @@
       },
       {
         "query": 72,
-        "cspark": [
+        "lemo": [
           {
             "query": 72,
             "round": 0,
@@ -28686,7 +28686,7 @@
       },
       {
         "query": 73,
-        "cspark": [
+        "lemo": [
           {
             "query": 73,
             "round": 0,
@@ -28931,7 +28931,7 @@
       },
       {
         "query": 74,
-        "cspark": [
+        "lemo": [
           {
             "query": 74,
             "round": 0,
@@ -29140,7 +29140,7 @@
       },
       {
         "query": 75,
-        "cspark": [
+        "lemo": [
           {
             "query": 75,
             "round": 0,
@@ -29385,7 +29385,7 @@
       },
       {
         "query": 76,
-        "cspark": [
+        "lemo": [
           {
             "query": 76,
             "round": 0,
@@ -29666,7 +29666,7 @@
       },
       {
         "query": 77,
-        "cspark": [
+        "lemo": [
           {
             "query": 77,
             "round": 0,
@@ -29923,7 +29923,7 @@
       },
       {
         "query": 78,
-        "cspark": [
+        "lemo": [
           {
             "query": 78,
             "round": 0,
@@ -30264,7 +30264,7 @@
       },
       {
         "query": 79,
-        "cspark": [
+        "lemo": [
           {
             "query": 79,
             "round": 0,
@@ -30473,7 +30473,7 @@
       },
       {
         "query": 80,
-        "cspark": [
+        "lemo": [
           {
             "query": 80,
             "round": 0,
@@ -30718,7 +30718,7 @@
       },
       {
         "query": 81,
-        "cspark": [
+        "lemo": [
           {
             "query": 81,
             "round": 0,
@@ -31131,7 +31131,7 @@
       },
       {
         "query": 82,
-        "cspark": [
+        "lemo": [
           {
             "query": 82,
             "round": 0,
@@ -31364,7 +31364,7 @@
       },
       {
         "query": 83,
-        "cspark": [
+        "lemo": [
           {
             "query": 83,
             "round": 0,
@@ -32137,7 +32137,7 @@
       },
       {
         "query": 84,
-        "cspark": [
+        "lemo": [
           {
             "query": 84,
             "round": 0,
@@ -32370,7 +32370,7 @@
       },
       {
         "query": 85,
-        "cspark": [
+        "lemo": [
           {
             "query": 85,
             "round": 0,
@@ -32915,7 +32915,7 @@
       },
       {
         "query": 86,
-        "cspark": [
+        "lemo": [
           {
             "query": 86,
             "round": 0,
@@ -33124,7 +33124,7 @@
       },
       {
         "query": 87,
-        "cspark": [
+        "lemo": [
           {
             "query": 87,
             "round": 0,
@@ -33333,7 +33333,7 @@
       },
       {
         "query": 88,
-        "cspark": [
+        "lemo": [
           {
             "query": 88,
             "round": 0,
@@ -33542,7 +33542,7 @@
       },
       {
         "query": 89,
-        "cspark": [
+        "lemo": [
           {
             "query": 89,
             "round": 0,
@@ -34279,7 +34279,7 @@
       },
       {
         "query": 90,
-        "cspark": [
+        "lemo": [
           {
             "query": 90,
             "round": 0,
@@ -34560,7 +34560,7 @@
       },
       {
         "query": 91,
-        "cspark": [
+        "lemo": [
           {
             "query": 91,
             "round": 0,
@@ -34769,7 +34769,7 @@
       },
       {
         "query": 92,
-        "cspark": [
+        "lemo": [
           {
             "query": 92,
             "round": 0,
@@ -34942,7 +34942,7 @@
       },
       {
         "query": 93,
-        "cspark": [
+        "lemo": [
           {
             "query": 93,
             "round": 0,
@@ -35187,7 +35187,7 @@
       },
       {
         "query": 94,
-        "cspark": [
+        "lemo": [
           {
             "query": 94,
             "round": 0,
@@ -35360,7 +35360,7 @@
       },
       {
         "query": 95,
-        "cspark": [
+        "lemo": [
           {
             "query": 95,
             "round": 0,
@@ -35533,7 +35533,7 @@
       },
       {
         "query": 96,
-        "cspark": [
+        "lemo": [
           {
             "query": 96,
             "round": 0,
@@ -35742,7 +35742,7 @@
       },
       {
         "query": 97,
-        "cspark": [
+        "lemo": [
           {
             "query": 97,
             "round": 0,
@@ -35951,7 +35951,7 @@
       },
       {
         "query": 98,
-        "cspark": [
+        "lemo": [
           {
             "query": 98,
             "round": 0,
@@ -36712,7 +36712,7 @@
       },
       {
         "query": 99,
-        "cspark": [
+        "lemo": [
           {
             "query": 99,
             "round": 0,

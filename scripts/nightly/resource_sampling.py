@@ -17,7 +17,7 @@ def sample():
     procs=[]
     for path in glob.glob('/proc/[0-9]*/comm'):
         name=read(path)
-        if not name or name.strip() not in ('cspark','java'):continue
+        if not name or name.strip() not in ('lemo','java'):continue
         base=path.rsplit('/',1)[0]
         if name.strip()=='java' and 'DataNode' not in (read(base+'/cmdline') or ''):continue
         stat=read(base+'/stat')

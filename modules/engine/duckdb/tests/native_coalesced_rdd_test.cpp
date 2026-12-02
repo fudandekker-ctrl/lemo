@@ -39,7 +39,7 @@ template<class F> void rejects(F action,const std::string &message) {
 }
 struct Directory {
     fs::path path;bool success=false;
-    Directory(){auto name=(fs::temp_directory_path()/"cspark-native-coalesce-XXXXXX").string();
+    Directory(){auto name=(fs::temp_directory_path()/"lemo-native-coalesce-XXXXXX").string();
         if(!mkdtemp(name.data()))throw std::runtime_error("Coalesce fixture directory");path=name;}
     ~Directory(){if(success){std::error_code error;fs::remove_all(path,error);}
         else std::cerr<<"Coalesce fixture retained: "<<path<<'\n';}

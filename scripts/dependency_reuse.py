@@ -38,7 +38,7 @@ def grpc_install(root, roots, build_type, explicit=None):
     # Compare the small identity first, before hashing large static libraries.
     def verify(prefix):
         try:
-            receipt = json.loads((prefix / 'cspark-build-receipt.json').read_text())
+            receipt = json.loads((prefix / 'lemo-build-receipt.json').read_text())
             return build_cache.matching_identity(receipt.get('identity'), expected) and build_cache.verified(prefix, expected)
         except (OSError, ValueError):
             return False

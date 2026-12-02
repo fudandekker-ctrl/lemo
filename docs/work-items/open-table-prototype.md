@@ -21,7 +21,7 @@
 
 ## 最终验证
 
-聚焦：`file_tables` 通过；Hudi 扩展聚焦 `ctest --test-dir build -R '^hudi_cow$' --output-on-failure` 通过（73.94 秒）。覆盖两个真实 Worker、cspark→Spark 读取、Spark upsert→cspark 读取、固定旧视图、提交前真实 Java 进程 SIGKILL、原生回滚后重写、模拟本地成功状态丢失后按原生证据确认、空提交、操作记录丢失拒绝、跨目录 ID 复用拒绝、请求变化拒绝、NULL key 拒绝/放弃，以及 BIGINT/INTEGER/BOOLEAN/VARCHAR/DATE/NULL 和中文值。
+聚焦：`file_tables` 通过；Hudi 扩展聚焦 `ctest --test-dir build -R '^hudi_cow$' --output-on-failure` 通过（73.94 秒）。覆盖两个真实 Worker、lemo→Spark 读取、Spark upsert→lemo 读取、固定旧视图、提交前真实 Java 进程 SIGKILL、原生回滚后重写、模拟本地成功状态丢失后按原生证据确认、空提交、操作记录丢失拒绝、跨目录 ID 复用拒绝、请求变化拒绝、NULL key 拒绝/放弃，以及 BIGINT/INTEGER/BOOLEAN/VARCHAR/DATE/NULL 和中文值。
 
 最终源码已重新构建，模块边界、文档本地链接及 `git diff --check` 通过。仅执行一次完整主仓库回归：
 
@@ -43,7 +43,7 @@ ctest --test-dir build -R '^s3_table_write$' --output-on-failure
 
 最终制品 SHA-256：
 
-- `build/cspark`：`5fb38872a864581e2fdba065eac6703e3c718268d812922eaaff5037be3af178`
+- `build/lemo`：`5fb38872a864581e2fdba065eac6703e3c718268d812922eaaff5037be3af178`
 - Hudi `Main.class`：`33bcc15ef2f7538e9aa95672c45d67f89b1b314efc909984059d94c4ba08e8ef`
 - Spark `Oracle.class`：`c96f127f1492e02bd033fb16613ff84fe8bf5ffd1b846c87ca8832d5c61e6205`
 
@@ -51,4 +51,4 @@ ctest --test-dir build -R '^s3_table_write$' --output-on-failure
 
 ## 保留边界
 
-本地、单写者、无分区 COW、固定 Schema；没有 MOR、cspark upsert/delete、Schema 演进、并发维护、远端存储、HA、PG DML 或跨表保证。读取保护依赖保留配置；原生证据不完整时保留 Unknown。
+本地、单写者、无分区 COW、固定 Schema；没有 MOR、lemo upsert/delete、Schema 演进、并发维护、远端存储、HA、PG DML 或跨表保证。读取保护依赖保留配置；原生证据不完整时保留 Unknown。

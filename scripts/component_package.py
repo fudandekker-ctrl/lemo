@@ -90,7 +90,7 @@ def copy_component(environment, source, target, name):
         shutil.copytree(source, target, dirs_exist_ok=True)
         writable_copy(target)
         kit.relocate_pkgconfig(target, source)
-        receipt = target / 'cspark-build-receipt.json'
+        receipt = target / 'lemo-build-receipt.json'
         recorded = json.loads(receipt.read_text())
         recorded['files'] = {str(p.relative_to(target)): build_cache.sha(p)
                              for p in target.rglob('*') if p.is_file() and p != receipt}
@@ -249,7 +249,7 @@ def acquire(environment, cache, name, prepare, recipe=None):
 def cache_root(environment):
     args = environment.args
     cache = Path(getattr(args, 'dependency_cache', None) or
-        os.environ.get('CSPARK_DEPENDENCY_CACHE', Path.home() / '.cache/cspark/native-v1')).expanduser().resolve()
+        os.environ.get('LEMO_DEPENDENCY_CACHE', Path.home() / '.cache/lemo/native-v1')).expanduser().resolve()
     if any(cache.is_relative_to(checkout) for checkout in checkouts(environment.root)):
         raise kit.PackageError('Native component cache must be outside all worktrees')
     return cache

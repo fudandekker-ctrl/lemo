@@ -1084,7 +1084,7 @@ int main(int argc,char **argv) {
             else {servers.push_back({field(trace_line,"parent_span_id"),trace_id});server_ids.insert(identity);}
             unobserved_seen|=trace_line.find("\"status_observed\":0")!=std::string::npos;
             deadline_seen|=trace_line.find("\"grpc_status\":4")!=std::string::npos;
-            stream_seen|=field(trace_line,"method")=="/cspark.wire.Transport/Download";
+            stream_seen|=field(trace_line,"method")=="/lemo.wire.Transport/Download";
         }
         unsigned paired=0;
         for(const auto &server:servers)if(clients.count(server.first)) {

@@ -24,8 +24,8 @@ PG MergeJoin/GroupAggregate 可能提供隐含顺序而省略 Sort；直接照�
 
 数据和原始 99 条 SQL 沿用 `runs/tpcds-sf001`，24 表、277,976 行、SF=0.01；逐条校验 SHA。正常双 Worker、多进程路径。完整报告：`runs/operator-extension-tpcds/report.json`，逐查询状态：`runs/operator-extension-tpcds/query-status.md`。
 
-- DuckDB oracle 99/99 完成；cspark 6/99 编译、执行且精确顺序一致：Q3、Q25、Q42、Q52、Q55、Q96。其余 93 条明确拒绝，无已接纳查询执行失败或结果差异。
-- 上轮正常 cspark 为 0/99；本轮所有原始 SQL 和来源类型保持不变。oracle 配置采用 PG 默认 NULL 排序（ASC LAST、DESC FIRST），记录于报告；未通过 SQL 改写取得一致。
+- DuckDB oracle 99/99 完成；lemo 6/99 编译、执行且精确顺序一致：Q3、Q25、Q42、Q52、Q55、Q96。其余 93 条明确拒绝，无已接纳查询执行失败或结果差异。
+- 上轮正常 lemo 为 0/99；本轮所有原始 SQL 和来源类型保持不变。oracle 配置采用 PG 默认 NULL 排序（ASC LAST、DESC FIRST），记录于报告；未通过 SQL 改写取得一致。
 - Q42/Q52/Q55 在标准数据上有非空聚合结果，Q3/Q25 为空；Q96 的小规模标准数据结果为 0，另在 resident 测试保留原 SQL、完整四表来源 Schema，构造重复/NULL/反例数据，得到非空 count=2，并断言两 Worker 均完成任务且发生交换。
 - 93 条首个拒绝：复杂业务形状 41、来源/RTE 形状 26、内部执行参数 9、不支持聚合 4、比较/算术运算符 4、函数/CAST 3、表达式节点 2、外 Join 2、非列聚合参数 2。首错会遮蔽更深层缺口，不能把分桶数当成独立功能需求数。
 

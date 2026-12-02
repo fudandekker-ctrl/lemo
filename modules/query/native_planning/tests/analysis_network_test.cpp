@@ -35,7 +35,7 @@ template<class F> void rejects(F action, const char *message) {
 }
 Expression observe(uint32_t id, Expression value) {
     BoundExpression expression{ExpressionKind::Scalar, value->type, value->nullable};
-    expression.name = "__cspark_native_analysis_expression";
+    expression.name = "__lemo_native_analysis_expression";
     expression.integer = id; expression.children = {std::move(value)};
     return std::make_shared<const BoundExpression>(std::move(expression));
 }
@@ -130,7 +130,7 @@ void run(const fs::path &root) {
             result.fields[0].type.kernel_type == "BIGINT" && result.fields[0].type.public_type == DataType{} &&
             result.expressions.size() == 2 && result.expressions[0].id == 41 && result.expressions[1].id == 77,
             "native Binder Describe lost source types or expression IDs");
-    require(response.find("__cspark_native_analysis_expression") == std::string::npos,
+    require(response.find("__lemo_native_analysis_expression") == std::string::npos,
             "private observer escaped into Describe result");
     require(!fs::exists(absent), "Describe opened or created nonexistent source data");
 
@@ -138,7 +138,7 @@ void run(const fs::path &root) {
     auto &aggregate = wide.query.native_blocks[0]; aggregate.aggregation = true;
     aggregate.aggregates = {{"sum", {}, {bind_column(1, "s1", schema, "amount")}, false, {}}};
     BoundExpression reference{ExpressionKind::Scalar, {}, true};
-    reference.name = "__cspark_native_aggregate"; reference.integer = 1;
+    reference.name = "__lemo_native_aggregate"; reference.integer = 1;
     aggregate.projections = {{"total", observe(91, std::make_shared<const BoundExpression>(reference))}};
     aggregate.output_schema = {{1, "total", {}, true}};
 
@@ -224,7 +224,7 @@ void run(const fs::path &root) {
         LemoPgNativeJoin leaf{};leaf.source=1;
         LemoPgExpr column{LEMO_PG_COLUMN,0,1,2,0,nullptr,nullptr};
         const LemoPgExpr *arguments[]={&column};
-        LemoPgExpr observer{LEMO_PG_SCALAR,0,0,41,1,"__cspark_native_analysis_expression",arguments};
+        LemoPgExpr observer{LEMO_PG_SCALAR,0,0,41,1,"__lemo_native_analysis_expression",arguments};
         LemoPgOutput target{"amount",&observer};LemoPgField output{1,0,0,0,1,"amount"};
         LemoPgNativeBlock block{};block.inputs=1;block.input=&input;block.joins=block.join_root=1;block.join=&leaf;
         block.outputs=1;block.schema=&output;block.target=&target;

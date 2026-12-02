@@ -625,7 +625,7 @@ int main() {
         auto &block=plan.native_blocks[0];block.aggregation=true;
         block.aggregates={{"sum",{TypeKind::Decimal,38,0},{bind_column(1,"s",raw_schema(),"amount")}}};
         BoundExpression reference{ExpressionKind::Scalar,{TypeKind::Decimal,38,0},true};
-        reference.name="__cspark_native_aggregate";reference.integer=1;
+        reference.name="__lemo_native_aggregate";reference.integer=1;
         const auto sum_expression=std::make_shared<const BoundExpression>(reference);
         const auto boundary=std::make_shared<const BoundExpression>(BoundExpression{
             ExpressionKind::Cast,{TypeKind::Decimal,38,0},true,0,0,{},{},0,{sum_expression}});
@@ -652,7 +652,7 @@ int main() {
         WorkerRegistration registration(service.endpoint(),worker,50);FixtureClient client(service.endpoint(),1000);
         auto call=[&](const std::string &request) { return client.service(cluster_request(request)); };
         const auto dispatch_diagnostics=call("diagnostics");
-        check(dispatch_diagnostics.find("CSPARK_DISPATCH 1")!=std::string::npos &&
+        check(dispatch_diagnostics.find("LEMO_DISPATCH 1")!=std::string::npos &&
             dispatch_diagnostics.find("LEMO_SCHEDULING 1")!=std::string::npos &&
             dispatch_diagnostics.find("LEMO_QUERIES 1")!=std::string::npos,
             "diagnostic RPC omitted pipeline state or replaced an existing section");

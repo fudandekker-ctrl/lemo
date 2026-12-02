@@ -103,7 +103,7 @@ def build_workspace(environment, expected, key):
     # Seed the workspace index from an earlier successful package. Only reuse
     # local build objects; configure/Ninja must apply the new build recipe.
     cache_root = Path(getattr(environment.args, 'metadata_dependency_cache', None) or
-                      os.environ.get('CSPARK_METADATA_DEPENDENCY_CACHE', Path.home() / '.cache/cspark/metadata-v1'))
+                      os.environ.get('LEMO_METADATA_DEPENDENCY_CACHE', Path.home() / '.cache/lemo/metadata-v1'))
     for receipt in cache_root.glob('*/package.json'):
         old = json.loads(receipt.read_text())['identity']
         if workspace_identity(old) == abi:
@@ -132,7 +132,7 @@ def make_kit(environment, destination, expected, key):
                  '-DCMAKE_C_COMPILER_LAUNCHER=' + configuration['compiler_launcher'],
                  '-DCMAKE_CXX_COMPILER_LAUNCHER=' + configuration['compiler_launcher'],
                  '-DCMAKE_INSTALL_PREFIX=' + str(destination),
-                 '-DCSPARK_GRPC_SOURCE=' + str(environment.grpc)]
+                 '-DLEMO_GRPC_SOURCE=' + str(environment.grpc)]
     source_environment = dict(os.environ)
     for variable, name in [('ICEBERG_CROARING_URL', 'croaring-v4.7.1.tar.gz'),
                            ('ICEBERG_NANOARROW_URL', 'apache-arrow-nanoarrow-0.9.0.tar.gz'),
@@ -181,8 +181,8 @@ def acquire(environment, prepare):
     if getattr(environment.args, 'dependency_reuse', 'auto') == 'off':
         cache = environment.base / 'metadata-packages'
     else:
-        cache = Path(explicit or os.environ.get('CSPARK_METADATA_DEPENDENCY_CACHE',
-                     Path.home() / '.cache/cspark/metadata-v1')).expanduser().resolve()
+        cache = Path(explicit or os.environ.get('LEMO_METADATA_DEPENDENCY_CACHE',
+                     Path.home() / '.cache/lemo/metadata-v1')).expanduser().resolve()
         if any(cache.is_relative_to(root) for root in checkouts(environment.root)):
             raise native_package.PackageError('Independent metadata package cache must be outside worktrees')
     directory, archive = cache / key, cache / (key + '.tar.gz')

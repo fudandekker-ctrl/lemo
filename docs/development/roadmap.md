@@ -4,13 +4,13 @@
 
 Result action 同链/远端寿命与 controller ID 的限定验证范围以原 AQE owner 为准；[AQE 空关系传播](../reference/spark-aqe.md#aqe-propagate-empty-relation)已补齐 DeserializeToObject 根重分区保护并取得限定规则及 PG 代表读验证。最新远端整合版按用户要求跳过编译和测试，不将既有局部证据外推为整合验收。默认 Result factory 已按批准范围接入原生读路径，尚未编译测试；完整 AQE 重规划/回链、原三个注册失败及最终集成验收尚未关闭。
 
-发布整合：`develop-spark` 合并已更新 `origin/main` 的 `d078f17a6` 与本迁移提交（含 `40e26cf2a`）。保留 main 的 Lemo 命名/配置、运行时过滤、类型化分区等改动，同时迁移新增头文件/命名空间/构建目标；protobuf `cspark.wire`、native 私有标识/计算 ABI 和独立 cppgc 包目标维持各自原合同。冲突中保留原迁移修正的调度旧 Attempt/容量阈值等断言及 main 的新增独立测试，不以选一侧覆盖实现。正式 模块边界检查通过，Python 入口静态语法核对通过；**未构建最终 C++ 整合版、未跑完整回归、未作新增独立审查**。此前 collector 报告只证明对应历史制品，不能推导命名整合后通过。默认 factory 基础接线已实现但未编译测试，接续从原 AQE owner 和本表剩余关闭条件继续。
+发布整合：`develop-spark` 合并已更新 `origin/main` 的 `d078f17a6` 与本迁移提交（含 `40e26cf2a`）。保留 main 的 Lemo 命名/配置、运行时过滤、类型化分区等改动，同时迁移新增头文件/命名空间/构建目标；protobuf `lemo.wire`、native 私有标识/计算 ABI 和独立 cppgc 包目标维持各自原合同。冲突中保留原迁移修正的调度旧 Attempt/容量阈值等断言及 main 的新增独立测试，不以选一侧覆盖实现。正式 模块边界检查通过，Python 入口静态语法核对通过；**未构建最终 C++ 整合版、未跑完整回归、未作新增独立审查**。此前 collector 报告只证明对应历史制品，不能推导命名整合后通过。默认 factory 基础接线已实现但未编译测试，接续从原 AQE owner 和本表剩余关闭条件继续。
 
 本轮独立接续原浮点归一化WIP `6971196fe`：LIST/MAP与原三份夹具适配owner/Member/显式Root；generic STRUCT、固定ARRAY、完整聚合代表值及DISTINCT生产证明仍按[原owner](../reference/catalyst-rules.md#normalize-floating-numbers)界定，未构建验证，不升级模块完成状态。未触及其他聊天工作区。
 
-本轮准备发现并修复命名整合遗留的 gRPC 固定配方入口不一致：恢复内部CSPARK_GRPC_SOURCE/INSTALL，与原JSON配方保持一致；来源/pin/回执校验不变。首轮环境失败、修正后环境及所选正式验证的实际结果分别保留，不以恢复入口即宣称产品通过。
+本轮准备发现并修复命名整合遗留的 gRPC 固定配方入口不一致：恢复内部LEMO_GRPC_SOURCE/INSTALL，与原JSON配方保持一致；来源/pin/回执校验不变。首轮环境失败、修正后环境及所选正式验证的实际结果分别保留，不以恢复入口即宣称产品通过。
 
-同一正式验证首轮配置又发现PG兼容target/self-symlink被命名替换：已恢复cspark_pg→lemo_pg，与main原兼容入口一致。CMake配置已通过，完整所选测试仍在构建，不能把配置恢复当产品验证通过。
+同一正式验证首轮配置又发现PG兼容target/self-symlink被命名替换：已恢复lemo_pg→lemo_pg，与main原兼容入口一致。CMake配置已通过，完整所选测试仍在构建，不能把配置恢复当产品验证通过。
 
 浮点WIP收尾：三份原夹具及LIST/MAP实现已适配现有owner/Member/Root，旧LIST/MAP拒绝测试按固定源分支改为同输入正向资格检查，STRUCT/固定ARRAY/未知附件和原错误门槛保留。按用户最新指示停止编译构建；正式九项r2中断、零产品测试执行，原±0代表值与DISTINCT生产证明未决，详情和来源归原owner。仅静态自检，不宣称独立审查或整包验收通过。
 
@@ -115,7 +115,7 @@ Result action 同链/远端寿命与 controller ID 的限定验证范围以原 A
 
 **估计复核：2026-11-23，构造器第5批控制点；保留原基线与实际偏差，远期置信度低，仍无稳定主干吞吐。** 以下是包含取证、实现、必要审查、聚焦验证和文档提交的完整批次预算，不是规则数、完成百分比或交付日期。批次规模会随共同依赖合并，区间不能直接相加成人日；构建耗时也不能代表实现速度。原范围不变，所有主干缺口及目标内暂缓项最终仍须完成。
 
-**2026-11-23 接续决定：** 在独立 worktree `spark-lp-ep/cspark`、分支 `codex/spark-lp-ep` 从暂停基线 `2f7fda3e` 恢复，原分支及 `6971196f` 未验证WIP保留，不自动集成。用户已确认长期完整迁移目标不变，近期改为**永久LP经真实Session/QueryExecution、默认Planner及必要物理准备生成Prepared SparkPlan，再贯通生产Stage/Task与DuckDB，随后闭合AQE**。以下OP2/OP3清单保留为模块依赖，不再要求先补完所有非阻塞策略才推进其他主干。
+**2026-11-23 接续决定：** 在独立 worktree `spark-lp-ep/lemo`、分支 `codex/spark-lp-ep` 从暂停基线 `2f7fda3e` 恢复，原分支及 `6971196f` 未验证WIP保留，不自动集成。用户已确认长期完整迁移目标不变，近期改为**永久LP经真实Session/QueryExecution、默认Planner及必要物理准备生成Prepared SparkPlan，再贯通生产Stage/Task与DuckDB，随后闭合AQE**。以下OP2/OP3清单保留为模块依赖，不再要求先补完所有非阻塞策略才推进其他主干。
 
 限定 read 的 Analyzer、Optimizer、Planner、准备及 RDD→EP 已有局部实现；真实 Session/PG、算子和来源的支持边界分别归模块表及 reference owner，不在此重复各次夹具修订或分段报告。主干仍按单一规划权威、固定来源与 Attempt/输出身份推进，不把阶段提交视为模块闭合。
 

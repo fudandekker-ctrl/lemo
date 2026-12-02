@@ -310,7 +310,7 @@ static void slot_numeric_typmod(LemoPgExpr *out,Oid type,int32 typmod) {
 }
 static LemoPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth);
 static uint32 native_available_series_phase(Node *node,Query *query,uint32 phase);
-static bool native_observer_expr(const LemoPgExpr *e){return e && e->kind==LEMO_PG_SCALAR && e->value && !strcmp(e->value,"__cspark_native_analysis_expression") && e->children==1;}
+static bool native_observer_expr(const LemoPgExpr *e){return e && e->kind==LEMO_PG_SCALAR && e->value && !strcmp(e->value,"__lemo_native_analysis_expression") && e->children==1;}
 static bool native_semantic_equal(const LemoPgExpr *a,const LemoPgExpr *b,unsigned depth){
     if(depth>=64)lemo_pg_unsupported("native analysis semantic depth");
     while(native_observer_expr(a))a=a->args[0];while(native_observer_expr(b))b=b->args[0];
@@ -329,7 +329,7 @@ static LemoPgExpr *owned_expr(Node *node,PlanContext *context,int depth){
     uint32 id=0;ListCell *cell;foreach(cell,context->observations){NativeObservation *o=lfirst(cell);if(native_semantic_equal(o->semantic,value,0)){id=o->id;break;}}
     if(!id){if(context->next_observation>=100000)lemo_pg_unsupported("native observation budget");id=++context->next_observation;}
     NativeObservation *observation=palloc0(sizeof(*observation));observation->node=node;observation->semantic=value;observation->id=id;context->observations=lappend(context->observations,observation);
-    LemoPgExpr *out=palloc0(sizeof(*out));out->kind=LEMO_PG_SCALAR;out->value="__cspark_native_analysis_expression";out->type=value->type;out->precision=value->precision;out->scale=value->scale;out->slot=id;out->children=1;out->args=palloc(sizeof(*out->args));out->args[0]=value;return out;
+    LemoPgExpr *out=palloc0(sizeof(*out));out->kind=LEMO_PG_SCALAR;out->value="__lemo_native_analysis_expression";out->type=value->type;out->precision=value->precision;out->scale=value->scale;out->slot=id;out->children=1;out->args=palloc(sizeof(*out->args));out->args[0]=value;return out;
 }
 static LemoPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) {
     LemoPgExpr *out;bool integral_numeric_parameter=false;
@@ -338,7 +338,7 @@ static LemoPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) {
         Const *c=(Const *)node;
         /* An unconstrained NUMERIC NULL contributes no fixed scale to native
          * common-type inference. Fixed typmods and real CASTs keep their path. */
-        out=palloc0(sizeof(*out));out->kind=LEMO_PG_SCALAR;out->type=1;out->precision=38;out->value="__cspark_native_analysis_numeric";out->children=1;out->args=palloc0(sizeof(*out->args));LemoPgExpr *lexeme=palloc0(sizeof(*lexeme));lexeme->kind=LEMO_PG_TEXT;lexeme->type=3;lexeme->value=c->constisnull?"":DatumGetCString(DirectFunctionCall1(numeric_out,c->constvalue));out->args[0]=lexeme;return out;
+        out=palloc0(sizeof(*out));out->kind=LEMO_PG_SCALAR;out->type=1;out->precision=38;out->value="__lemo_native_analysis_numeric";out->children=1;out->args=palloc0(sizeof(*out->args));LemoPgExpr *lexeme=palloc0(sizeof(*lexeme));lexeme->kind=LEMO_PG_TEXT;lexeme->type=3;lexeme->value=c->constisnull?"":DatumGetCString(DirectFunctionCall1(numeric_out,c->constvalue));out->args[0]=lexeme;return out;
     }
     if(context->scope && IsA(node,Var)){
         Var *var=(Var *)node;
@@ -359,7 +359,7 @@ static LemoPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) {
         }
         if(!null && (numeric_is_nan(DatumGetNumeric(datum)) || numeric_is_inf(DatumGetNumeric(datum))))
             lemo_pg_unsupported("nonfinite NUMERIC RANGE value has no bounded DECIMAL representation");
-        out=palloc0(sizeof(*out));out->kind=LEMO_PG_SCALAR;out->type=1;out->precision=38;out->value="__cspark_native_range_numeric";out->children=1;out->args=palloc0(sizeof(*out->args));
+        out=palloc0(sizeof(*out));out->kind=LEMO_PG_SCALAR;out->type=1;out->precision=38;out->value="__lemo_native_range_numeric";out->children=1;out->args=palloc0(sizeof(*out->args));
         LemoPgExpr *lexeme=palloc0(sizeof(*lexeme));lexeme->kind=LEMO_PG_TEXT;lexeme->type=3;lexeme->value=null?"":DatumGetCString(DirectFunctionCall1(numeric_out,datum));out->args[0]=lexeme;return out;
     }
     if(lemo_pg_integer_series(node)){
@@ -376,7 +376,7 @@ static LemoPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) {
             if(!slot || item->phase>selected_phase){slot=index;selected_phase=item->phase;}
         }}
         if(!slot)lemo_pg_unsupported("native target generator identity");
-        out->kind=LEMO_PG_SCALAR;out->slot=slot;out->value="__cspark_native_series_value";return out;
+        out->kind=LEMO_PG_SCALAR;out->slot=slot;out->value="__lemo_native_series_value";return out;
     }
     if(IsA(node,SubPlan))native_unsupported("retired_planned_expression","native Query expressions cannot contain PG SubPlans");
     if(IsA(node,SubLink)){
@@ -387,14 +387,14 @@ static LemoPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) {
          * structural fallback after checking every exact scope identity. */
         if(!cell){position=0;foreach(cell,context->scope->native_sublinks){NativeSubLinkScope *item=lfirst(cell);++position;if(equal(item->link,link))break;}}
         if(!cell)lemo_pg_unsupported("native subquery scope identity");
-        out=palloc0(sizeof(*out));out->kind=LEMO_PG_SCALAR;out->value="__cspark_native_subquery";out->slot=position;out->type=owned_type(exprType(node));slot_numeric_typmod(out,exprType(node),exprTypmod(node));return out;
+        out=palloc0(sizeof(*out));out->kind=LEMO_PG_SCALAR;out->value="__lemo_native_subquery";out->slot=position;out->type=owned_type(exprType(node));slot_numeric_typmod(out,exprType(node),exprTypmod(node));return out;
     }
     if(IsA(node,Param)){
         Param *param=(Param *)node;ParamExternData fetched,*value;int16 length;bool byval;
         if(context->native_test_scope && param->paramkind==PARAM_SUBLINK){
             uint32 position=0;ListCell *cell;foreach(cell,context->native_test_scope->query->targetList){TargetEntry *target=lfirst(cell);if(target->resjunk)continue;++position;if(target->resno==param->paramid)break;}
             if(!cell)lemo_pg_unsupported("native subquery output identity");
-            out=palloc0(sizeof(*out));out->kind=LEMO_PG_SCALAR;out->value="__cspark_native_subquery_column";out->slot=position;TargetEntry *target=lfirst(cell);out->type=owned_type(exprType((Node *)target->expr));slot_numeric_typmod(out,exprType((Node *)target->expr),exprTypmod((Node *)target->expr));return out;
+            out=palloc0(sizeof(*out));out->kind=LEMO_PG_SCALAR;out->value="__lemo_native_subquery_column";out->slot=position;TargetEntry *target=lfirst(cell);out->type=owned_type(exprType((Node *)target->expr));slot_numeric_typmod(out,exprType((Node *)target->expr),exprTypmod((Node *)target->expr));return out;
         }
         if(param->paramkind!=PARAM_EXTERN)lemo_pg_unsupported("internal execution parameters are unsupported");
         if(param->paramid<=0)lemo_pg_unsupported("invalid external parameter number");
@@ -436,7 +436,7 @@ static LemoPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) {
         if (!text_to_integer && !bigint_to_text && !text_to_date)
             native_unsupported("unsupported_io_cast","unsupported native I/O cast signature");
         out=palloc0(sizeof(*out));out->kind=LEMO_PG_CAST;out->type=owned_type(cast->resulttype);
-        if (bigint_to_text) out->value = "__cspark_bigint_to_text";
+        if (bigint_to_text) out->value = "__lemo_bigint_to_text";
         children(out,list_make1(cast->arg),context,depth);return out;
     }
     if(IsA(node,Var)){
@@ -450,7 +450,7 @@ static LemoPgExpr *owned_expr_impl(Node *node,PlanContext *context,int depth) {
                 Var *local=copyObject(v);local->varlevelsup=0;Node *expanded=flatten_join_alias_vars(NULL,ancestor->query,(Node *)local);IncrementVarSublevelsUp(expanded,v->varlevelsup,0);return owned_expr(expanded,context,depth+1);
             }
             LemoPgExpr *column=palloc0(sizeof(*column));column->kind=LEMO_PG_COLUMN;column->relation=relation;column->slot=v->varattno;column->type=owned_type(v->vartype);slot_numeric_typmod(column,v->vartype,v->vartypmod);
-            out=palloc0(sizeof(*out));*out=*column;out->kind=LEMO_PG_SCALAR;out->value="__cspark_native_outer_ref";out->slot=v->varlevelsup;out->relation=0;out->children=1;out->args=palloc0(sizeof(*out->args));out->args[0]=column;return out;
+            out=palloc0(sizeof(*out));*out=*column;out->kind=LEMO_PG_SCALAR;out->value="__lemo_native_outer_ref";out->slot=v->varlevelsup;out->relation=0;out->children=1;out->args=palloc0(sizeof(*out->args));out->args[0]=column;return out;
         }
         if(v->varattno<=0)lemo_pg_unsupported("outer/system column reference");
         if(v->varno<=0 || v->varno>=257 || !context->relation_ids[v->varno])native_unsupported("unsupported_column_scope","native composition column scope");
@@ -1127,7 +1127,7 @@ static PlannedStmt *plan_cow_write(Query *q) {
                 InvalidOid, COERCE_EXPLICIT_CAST);
         select->targetList = lappend(select->targetList,
             makeTargetEntry((Expr *)comparison,list_length(select->targetList)+1,
-                pstrdup("__cspark_update_match"),false));
+                pstrdup("__lemo_update_match"),false));
         select->jointree->quals = NULL;
     } else select->jointree->quals = (Node *)keep;
     PlannedStmt *planned = plan_native_query(select);
@@ -1600,7 +1600,7 @@ static const LemoPgExpr *native_values_type_probes(QueryScope *scope,PlanContext
     if(!relation)lemo_pg_unsupported("native VALUES analysis scope identity");const LemoPgNativeInput *input=&inputs[relation-1];LemoPgExpr **predicates=palloc0(sizeof(*predicates)*input->fields);
     for(uint32 i=0;i<input->fields;++i){
         LemoPgExpr *column=palloc0(sizeof(*column));column->kind=LEMO_PG_COLUMN;column->type=input->schema[i].type;column->precision=input->schema[i].precision;column->scale=input->schema[i].scale;column->relation=relation;column->slot=i+1;
-        LemoPgExpr *observer=palloc0(sizeof(*observer));*observer=*column;observer->kind=LEMO_PG_SCALAR;observer->relation=0;observer->slot=++context->next_observation;observer->value="__cspark_native_analysis_expression";observer->children=1;observer->args=palloc(sizeof(*observer->args));observer->args[0]=column;context->native_values_probe_ids[i]=observer->slot;
+        LemoPgExpr *observer=palloc0(sizeof(*observer));*observer=*column;observer->kind=LEMO_PG_SCALAR;observer->relation=0;observer->slot=++context->next_observation;observer->value="__lemo_native_analysis_expression";observer->children=1;observer->args=palloc(sizeof(*observer->args));observer->args[0]=column;context->native_values_probe_ids[i]=observer->slot;
         LemoPgExpr *is_null=palloc0(sizeof(*is_null)),*is_not_null=palloc0(sizeof(*is_not_null)),*either=palloc0(sizeof(*either));is_null->kind=LEMO_PG_IS_NULL;is_null->type=2;is_null->children=1;is_null->args=palloc(sizeof(*is_null->args));is_null->args[0]=observer;*is_not_null=*is_null;is_not_null->kind=LEMO_PG_IS_NOT_NULL;
         either->kind=LEMO_PG_OR;either->type=2;either->children=2;either->args=palloc(2*sizeof(*either->args));either->args[0]=is_null;either->args[1]=is_not_null;
         predicates[i]=either;
@@ -1682,7 +1682,7 @@ static uint32 native_scope_value(QueryScope *scope,NativeComposeBuild *build) {
                 if(context->next_observation>=100000)lemo_pg_unsupported("native observation budget");
                 uint32 id=++context->next_observation;if(context->native_set_probe_scope==scope)context->native_set_probe_ids[col]=id;
                 LemoPgExpr *column=palloc0(sizeof(*column));column->kind=LEMO_PG_COLUMN;column->relation=1;column->slot=col+1;column->type=block.schema[col].type;column->precision=block.schema[col].precision;column->scale=block.schema[col].scale;
-                LemoPgExpr *observe=palloc0(sizeof(*observe));observe->kind=LEMO_PG_SCALAR;observe->value="__cspark_native_analysis_expression";observe->slot=id;observe->type=column->type;observe->precision=column->precision;observe->scale=column->scale;observe->children=1;observe->args=palloc(sizeof(*observe->args));observe->args[0]=column;
+                LemoPgExpr *observe=palloc0(sizeof(*observe));observe->kind=LEMO_PG_SCALAR;observe->value="__lemo_native_analysis_expression";observe->slot=id;observe->type=column->type;observe->precision=column->precision;observe->scale=column->scale;observe->children=1;observe->args=palloc(sizeof(*observe->args));observe->args[0]=column;
                 if(context->observation_scope==scope){
                     TargetEntry *target=get_tle_by_resno(q->targetList,col+1);if(!target || target->resjunk)lemo_pg_unsupported("native set observation target identity");
                     NativeObservation *observation=palloc0(sizeof(*observation));observation->node=(Node *)target->expr;observation->semantic=column;observation->id=id;context->observations=lappend(context->observations,observation);

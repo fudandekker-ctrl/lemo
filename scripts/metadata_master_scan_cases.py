@@ -192,7 +192,7 @@ def typed_partition_cases(log, query):
 
 def partition_cases(root, query):
     query('CREATE SCHEMA prune')
-    query("""CREATE TABLE prune.events (part_key BIGINT, v BIGINT) WITH (cspark_partition_by = 'part_key')""")
+    query("""CREATE TABLE prune.events (part_key BIGINT, v BIGINT) WITH (lemo_partition_by = 'part_key')""")
     query('INSERT INTO prune.events SELECT -1::bigint,user_id FROM business.input WHERE user_id = 1')
     query('INSERT INTO prune.events SELECT user_id,user_id FROM business.input WHERE user_id = 2 OR user_id IS NULL')
     log, = root.glob('coordinator-*.log')
@@ -383,7 +383,7 @@ def load_q55_daily(repo, root, query, reads_drained, location):
     columns = ', '.join(f"{field['name']} {field['type']}" for field in sales['fields'])
     query("SET statement_timeout='300s'; SET lemo.query_partitions=16")
     query('CREATE SCHEMA bench')
-    query(f"CREATE TABLE bench.store_sales ({columns}) WITH (cspark_partition_by = 'ss_sold_date_sk')")
+    query(f"CREATE TABLE bench.store_sales ({columns}) WITH (lemo_partition_by = 'ss_sold_date_sk')")
     query('INSERT INTO bench.store_sales SELECT * FROM business.q55_sales')
     reads_drained()
     metadata = location('store_sales', 'tpcds')
@@ -581,7 +581,7 @@ def load_daily(repo, root, case, query, reads_drained, location):
     for name, prefix in case.facts.items():
         date_key = daily_date_key(case, name, prefix)
         columns = ', '.join(f"{field['name']} {field['type']}" for field in schemas[name])
-        query(f"CREATE TABLE bench.{name} ({columns}) WITH (cspark_partition_by = '{date_key}')")
+        query(f"CREATE TABLE bench.{name} ({columns}) WITH (lemo_partition_by = '{date_key}')")
         query(f'INSERT INTO bench.{name} SELECT * FROM business.{case.name}_{name}')
         reads_drained()
         metadata = location(name, 'tpcds')

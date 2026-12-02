@@ -88,7 +88,7 @@ void validate_slice_subqueries(const NativeQuery &query) {
         std::function<void(const Expression &)> count;
         count=[&](const Expression &expression) {
             if(!expression)return;
-            if(expression->kind==ExpressionKind::Scalar && expression->name=="__cspark_native_subquery") {
+            if(expression->kind==ExpressionKind::Scalar && expression->name=="__lemo_native_subquery") {
                 const auto root=owner.subqueries.at(size_t(expression->integer-1)).query;
                 if(!checked.insert(root).second)return;
                 std::set<uint32_t> owned;
@@ -103,7 +103,7 @@ void validate_slice_subqueries(const NativeQuery &query) {
                 for(auto id:owned) {
                     std::function<void(const Expression &)> inspect=[&](const Expression &value) {
                         if(!value)return;
-                        if(value->kind==ExpressionKind::Scalar && value->name=="__cspark_native_outer_ref") {
+                        if(value->kind==ExpressionKind::Scalar && value->name=="__lemo_native_outer_ref") {
                             auto target=id;for(int64_t depth=0;depth<value->integer;++depth)target=query.native_blocks.at(target-1).parent;
                             require(owned.count(target),"native slice subquery cannot capture an external field");
                         }
@@ -221,7 +221,7 @@ void validate_lateral_scopes(const NativeQuery &query) {
             std::function<void(const Expression &)> inspect;
             inspect=[&](const Expression &expression) {
                 if(!expression)return;
-                if(expression->kind==ExpressionKind::Scalar && expression->name=="__cspark_native_outer_ref") {
+                if(expression->kind==ExpressionKind::Scalar && expression->name=="__lemo_native_outer_ref") {
                     auto ancestor=id;
                     for(int64_t depth=0;depth<expression->integer;++depth)ancestor=query.native_blocks.at(ancestor-1).parent;
                     if(ancestor==owner_index+1)dependencies.insert(expression->children[0]->relation_id);
@@ -260,7 +260,7 @@ void validate_lateral_scopes(const NativeQuery &query) {
                 std::function<void(const Expression &)> check_prefix=[&](const Expression &value) {
                     // Its child column belongs to the lexical ancestor, not this FROM prefix.
                     // The normal outer-reference validator and ancestor walk authorize it.
-                    if(value->kind==ExpressionKind::Scalar && value->name=="__cspark_native_outer_ref")return;
+                    if(value->kind==ExpressionKind::Scalar && value->name=="__lemo_native_outer_ref")return;
                     if(value->kind==ExpressionKind::Column)require(prefixes[uint32_t(position+1)].count(value->relation_id),
                         "native ordinal LATERAL reference escapes its legal left prefix");
                     for(const auto &child:value->children)check_prefix(child);
@@ -279,7 +279,7 @@ bool native_generator_has_row_arguments(const NativeQueryGenerator &generator) {
     size_t entries=0;
     std::function<bool(const Expression &,unsigned)> visit=[&](const Expression &value,unsigned depth) {
         require(value && depth<64 && ++entries<=100000,"native generator argument traversal limits");
-        if(value->kind==ExpressionKind::Column || (value->kind==ExpressionKind::Scalar && (value->name=="__cspark_native_outer_ref" || value->name=="__cspark_native_series_value")))return true;
+        if(value->kind==ExpressionKind::Column || (value->kind==ExpressionKind::Scalar && (value->name=="__lemo_native_outer_ref" || value->name=="__lemo_native_series_value")))return true;
         for(const auto &child:value->children)if(visit(child,depth+1))return true;
         return false;
     };
@@ -315,7 +315,7 @@ void validate_native_composition(const NativeQuery &p) {
             require(subquery_state[slot]!=1,"native recursive subquery descriptor");if(subquery_state[slot]==2)return;subquery_state[slot]=1;
             std::function<void(const Expression &,unsigned)> references=[&](const Expression &value,unsigned tree_depth){
                 if(!value)return;require(tree_depth<64,"native subquery predicate depth");
-                if(value->kind==ExpressionKind::Scalar && value->name=="__cspark_native_subquery"){
+                if(value->kind==ExpressionKind::Scalar && value->name=="__lemo_native_subquery"){
                     require(value->integer>0 && uint64_t(value->integer)<=b.subqueries.size(),"native subquery predicate identity");subquery_dependencies(size_t(value->integer-1),depth+1);
                 }
                 for(const auto &child:value->children)references(child,tree_depth+1);
@@ -434,10 +434,10 @@ void validate_native_composition(const NativeQuery &p) {
             case E::Coalesce:require(count>=1,"native coalesce arity");break;
             case E::Case:require(count>=3 && count%2==1,"native CASE arity");break;
             case E::Scalar:
-                if(e->name=="__cspark_native_series_value"){
+                if(e->name=="__lemo_native_series_value"){
                     require(b.project_set && allow_series && !count && e->integer>0 && uint64_t(e->integer)<=series_limit && unsigned(b.series_phase(size_t(e->integer-1)))<=series_phase && !e->relation_id && !e->column_id && e->type==b.series_at(size_t(e->integer-1)).type,"native ProjectSet output marker");break;
                 }
-                if(e->name=="__cspark_native_outer_ref") {
+                if(e->name=="__lemo_native_outer_ref") {
                     // A v24 derived query may contain correlated VALUES rows.
                     // These keep lexical parent/depth and still pass the full
                     // derived-input prefix authorization below.
@@ -449,48 +449,48 @@ void validate_native_composition(const NativeQuery &p) {
                     const auto field=std::find_if(schema.begin(),schema.end(),[&](const auto &f){return f.id==column->column_id;});
                     require(field!=schema.end() && field->name==column->name && field->type==column->type,"native outer reference column signature");return;
                 }
-                if(e->name=="__cspark_native_subquery_column") {
+                if(e->name=="__lemo_native_subquery_column") {
                     require(predicate_subquery && !count && e->integer>0 && !e->relation_id && !e->column_id,"native quantified column context");
                     const auto &schema=p.native_blocks[predicate_subquery->query-1].output_schema;
                     require(uint64_t(e->integer)<=schema.size() && schema[e->integer-1].type==e->type,"native quantified column signature");break;
                 }
-                if(e->name=="__cspark_native_subquery") {
+                if(e->name=="__lemo_native_subquery") {
                     require(!count && e->integer>0 && uint64_t(e->integer)<=b.subqueries.size() && !e->relation_id && !e->column_id,"native subquery reference signature");
                     const auto &subquery=b.subqueries[e->integer-1];
                     require(!in_slice || (subquery.kind==NativeQuerySubqueryKind::Scalar && b.kind==NativeQueryKind::Select),"native slice requires a SELECT scalar subquery");
                     const auto type=subquery.kind==NativeQuerySubqueryKind::Scalar?p.native_blocks[subquery.query-1].output_schema[0].type:DataType{TypeKind::Boolean};
                     require(e->type==type,"native subquery result signature");break;
                 }
-                if(e->name=="__cspark_native_analysis_numeric"){
+                if(e->name=="__lemo_native_analysis_numeric"){
                     require((p.native_analysis_only || in_values) && e->type==DataType{TypeKind::Decimal,38,0} && count==1 && e->children[0] && e->children[0]->kind==E::TextLiteral && e->children[0]->type==DataType{TypeKind::Varchar} && e->children[0]->children.empty() && !e->relation_id && !e->column_id && e->qualifier.empty() && !e->integer,"native analysis numeric signature/context");
                     validate_native_analysis_numeric(e->children[0]->name);break;
                 }
-                if(e->name=="__cspark_native_analysis_expression"){
+                if(e->name=="__lemo_native_analysis_expression"){
                     require(p.native_analysis_only && count==1 && e->children[0] && e->children[0]->type==e->type && e->integer>0 && uint64_t(e->integer)<=UINT32_MAX && !e->relation_id && !e->column_id && e->qualifier.empty(),"native analysis observer signature/context");
-                    size_t semantic_entries=0;std::function<Expression(const Expression &,unsigned)> semantic=[&](const Expression &v,unsigned depth)->Expression{require(v && depth<64 && ++semantic_entries<=100000,"native analysis semantic tree limits");if(v->kind==E::Scalar && v->name=="__cspark_native_analysis_expression" && v->children.size()==1)return semantic(v->children[0],depth+1);auto n=*v;n.children.clear();for(const auto &c:v->children)n.children.push_back(semantic(c,depth+1));return std::make_shared<const BoundExpression>(std::move(n));};
+                    size_t semantic_entries=0;std::function<Expression(const Expression &,unsigned)> semantic=[&](const Expression &v,unsigned depth)->Expression{require(v && depth<64 && ++semantic_entries<=100000,"native analysis semantic tree limits");if(v->kind==E::Scalar && v->name=="__lemo_native_analysis_expression" && v->children.size()==1)return semantic(v->children[0],depth+1);auto n=*v;n.children.clear();for(const auto &c:v->children)n.children.push_back(semantic(c,depth+1));return std::make_shared<const BoundExpression>(std::move(n));};
                     std::ostringstream key;expression(key,semantic(e->children[0],0));const auto identity=std::make_pair(index,key.str());auto found=observer_ids.emplace(uint32_t(e->integer),identity);
                     require(found.second || found.first->second==identity,"native analysis observer ID semantic mismatch");
                     auto interned=observer_semantics.emplace(identity,uint32_t(e->integer));require(interned.second || interned.first->second==uint32_t(e->integer),"native analysis expression must use interned observer ID");break;
                 }
-                if(e->name=="__cspark_native_range_numeric"){
+                if(e->name=="__lemo_native_range_numeric"){
                     require(allow_range_numeric && !e->relation_id && !e->column_id && e->qualifier.empty() && !e->integer && e->type==DataType{TypeKind::Decimal,38,0} && count==1 && e->children[0] && e->children[0]->kind==E::TextLiteral && e->children[0]->type==DataType{TypeKind::Varchar} && e->children[0]->children.empty(),"native RANGE numeric metadata context/signature");
                     require(canonical_native_range_numeric(e->children[0]->name)==e->children[0]->name,"noncanonical RANGE numeric lexeme");break;
                 }
-                if(e->name=="__cspark_native_grouping") {
+                if(e->name=="__lemo_native_grouping") {
                     require(aggregate && count>=1 && count<=31 && e->type==DataType{TypeKind::Integer},"native GROUPING scope/signature");
                     aggregate=false;break;
                 }
-                if(e->name=="__cspark_native_aggregate") {
+                if(e->name=="__lemo_native_aggregate") {
                     require(aggregate && !count && e->integer>0 && uint64_t(e->integer)<=b.aggregates.size() && e->type==b.aggregates[e->integer-1].type,
                         "native aggregate reference scope/signature");break;
                 }
-                if(e->name=="__cspark_native_window") {require(allow_windows && !count && e->integer>0 && uint64_t(e->integer)<=b.windows.size() && e->type==b.windows[e->integer-1].type,"native window reference scope/signature");break;}
+                if(e->name=="__lemo_native_window") {require(allow_windows && !count && e->integer>0 && uint64_t(e->integer)<=b.windows.size() && e->type==b.windows[e->integer-1].type,"native window reference scope/signature");break;}
                 if(e->name=="count_star" || e->name=="count" || e->name=="sum" || e->name=="min" || e->name=="max" || e->name=="avg") {require(aggregate && count==(e->name=="count_star"?0u:1u),"native aggregate context/arity");aggregate=false;}
                 else (void)native_scalar_contract(e->name,count);break;
             default:throw std::invalid_argument("unsupported native composition expression");
             }
             const bool saved_windows=allow_windows;
-            if(e->kind==E::Scalar && (e->name=="__cspark_native_grouping" || e->name=="count_star" || e->name=="count" || e->name=="sum" || e->name=="min" || e->name=="max" || e->name=="avg"))allow_windows=false;
+            if(e->kind==E::Scalar && (e->name=="__lemo_native_grouping" || e->name=="count_star" || e->name=="count" || e->name=="sum" || e->name=="min" || e->name=="max" || e->name=="avg"))allow_windows=false;
             for(const auto &child:e->children)check(child,depth+1,aggregate,scope);
             allow_windows=saved_windows;
         };
@@ -508,9 +508,9 @@ void validate_native_composition(const NativeQuery &p) {
                 case E::Add:case E::Subtract:case E::Multiply:
                     require(e->type.kind!=TypeKind::Boolean && e->children.size()==2 && e->children[0] && e->children[1] && e->children[0]->type.kind!=TypeKind::Boolean && e->children[1]->type.kind!=TypeKind::Boolean,"native generator arithmetic signature");break;
                 case E::Scalar:
-                    if(e->name=="__cspark_native_series_value"){require(project_set && allow_series,"generator requires an earlier ProjectSet layer");break;}
-                    if(e->name=="__cspark_native_outer_ref"){require(row_arguments,"native fixed generator does not admit ancestor captures");break;}
-                    if(e->name=="__cspark_native_analysis_numeric" || e->name=="__cspark_native_analysis_expression")break;
+                    if(e->name=="__lemo_native_series_value"){require(project_set && allow_series,"generator requires an earlier ProjectSet layer");break;}
+                    if(e->name=="__lemo_native_outer_ref"){require(row_arguments,"native fixed generator does not admit ancestor captures");break;}
+                    if(e->name=="__lemo_native_analysis_numeric" || e->name=="__lemo_native_analysis_expression")break;
                     (void)native_scalar_contract(e->name,e->children.size());break;
                 default:require(false,"native generator requires admitted scalar controls");}
 
@@ -606,7 +606,7 @@ void validate_native_composition(const NativeQuery &p) {
             for(const auto &control:{input.sample->percentage,input.sample->repeatable})if(control) {
                 check(control,0,false,&count_sources);
                 std::function<void(const Expression &)> independent=[&](const Expression &value) {
-                    require(value->kind!=ExpressionKind::Column && !(value->kind==ExpressionKind::Scalar && value->name.rfind("__cspark_",0)==0 && value->name!="__cspark_native_analysis_numeric"),
+                    require(value->kind!=ExpressionKind::Column && !(value->kind==ExpressionKind::Scalar && value->name.rfind("__lemo_",0)==0 && value->name!="__lemo_native_analysis_numeric"),
                         "native sampling control cannot reference rows, subqueries or internal markers");
                     for(const auto &child:value->children)independent(child);
                 };

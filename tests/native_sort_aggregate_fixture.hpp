@@ -40,7 +40,7 @@ template<class F> void rejects(F action) {
 struct Directory {
     std::filesystem::path path; bool success=false;
     Directory() {
-        auto pattern=(std::filesystem::temp_directory_path()/"cspark-sort-aggregate-XXXXXX").string();
+        auto pattern=(std::filesystem::temp_directory_path()/"lemo-sort-aggregate-XXXXXX").string();
         if(!mkdtemp(pattern.data()))throw std::runtime_error("SortAggregate fixture directory");
         path=pattern;
     }

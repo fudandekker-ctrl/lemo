@@ -165,7 +165,7 @@ size_t object_header(char *data, size_t size, size_t count, void *opaque) {
             auto name = line.substr(0, colon);
             for (auto &c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
             if (name == "x-amz-version-id") headers.versioned = true;
-            if (name == "x-amz-meta-cspark-publication") {
+            if (name == "x-amz-meta-lemo-publication") {
                 if (!headers.publication_token.empty()) return 0;
                 const auto first = line.find_first_not_of(" \t", colon + 1);
                 const auto last = line.find_last_not_of(" \t\r\n");
@@ -226,7 +226,7 @@ S3FileReceipt publish_s3_file(const std::filesystem::path &source, const std::st
     if (!publication_token.empty()) {
         require(publication_token.size() == 64 && publication_token.find_first_not_of("0123456789abcdef") == std::string::npos,
             "invalid publication token");
-        request.header("x-amz-meta-cspark-publication: " + publication_token);
+        request.header("x-amz-meta-lemo-publication: " + publication_token);
     }
     request.header("x-amz-content-sha256: " + fingerprint.sha256);
     request.option(CURLOPT_UPLOAD, 1L);

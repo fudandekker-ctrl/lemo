@@ -279,7 +279,7 @@ p::OutputRef build_local_groups(d::LogicalAggregate &aggregate, p::DraftPhysical
             d::vector<d::LogicalType> arguments;
             for (const auto &argument : call.GetChildren()) arguments.push_back(argument->GetReturnType());
             partial_spec.states.push_back({"v2.0.0",call.Function().GetName().GetIdentifierName() + ":" + state_types[i].ToString(),
-                std::string("CSPARK_NATIVE_IO_1:") + native_fragment_build_id, std::vector<d::LogicalType>(arguments.begin(), arguments.end()), {column}});
+                std::string("LEMO_NATIVE_IO_1:") + native_fragment_build_id, std::vector<d::LogicalType>(arguments.begin(), arguments.end()), {column}});
         }
         auto partial_description = state_description(parent,state_columns,p::ConsumptionDomain::PerPartition,draft);
         partial_spec.computation = partial_description.regions.front();

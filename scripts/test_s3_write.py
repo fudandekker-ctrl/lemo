@@ -50,7 +50,7 @@ def live_backend():
             run('engine-publish', source, 'data', 0)
             assert client.get_object(Bucket=bucket, Key='data')['Body'].read() == payload
             expected_token = hashlib.sha256(('s3://' + bucket + '/data').encode()).hexdigest()
-            assert client.head_object(Bucket=bucket, Key='data')['Metadata']['cspark-publication'] == expected_token
+            assert client.head_object(Bucket=bucket, Key='data')['Metadata']['lemo-publication'] == expected_token
             run('engine-publish', other, 'data', 2)
             run('engine-publish', source, 'data', 2)
             assert client.get_object(Bucket=bucket, Key='data')['Body'].read() == payload
@@ -187,7 +187,7 @@ try:
         assert s3.get_object(Bucket='lemo-test', Key='request-reclaim.head')['Body'].read() == b'keep-committed'
         run('engine-publish', source, 'engine-small')
         assert s3.get_object(Bucket='lemo-test', Key='engine-small')['Body'].read() == payload
-        assert len(s3.head_object(Bucket='lemo-test', Key='engine-small')['Metadata']['cspark-publication']) == 64
+        assert len(s3.head_object(Bucket='lemo-test', Key='engine-small')['Metadata']['lemo-publication']) == 64
         run('engine-publish', other, 'engine-small', 2)
         assert s3.get_object(Bucket='lemo-test', Key='engine-small')['Body'].read() == payload
         run('engine-cancel-before', source, 'engine-before', 5)
@@ -221,7 +221,7 @@ try:
         run('reserved-uncertain', source, 'reserved-uncertain')
         assert observed.count('/lemo-test/reserved-uncertain') == 1
         remote = s3.head_object(Bucket='lemo-test', Key='reserved-uncertain')
-        assert len(remote['Metadata']['cspark-publication']) == 64
+        assert len(remote['Metadata']['lemo-publication']) == 64
         s3.put_object(Bucket='lemo-test', Key='reserved-foreign-evidence', Body=payload)
         run('reserved-foreign-evidence', source, 'reserved-foreign-evidence', 2)
         assert observed.count('/lemo-test/reserved-reconcile') == 1

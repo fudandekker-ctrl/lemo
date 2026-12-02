@@ -1,6 +1,6 @@
 # 常驻集群部署与管理
 
-参数统一查阅[配置与参数参考](../../reference/configuration.md)。规范名称已接入；旧 CLI/环境/实例字段兼容，PG 设置须按迁移表更新。
+参数统一查阅[配置与参数参考](../../reference/configuration.md)。产品名称与协议统一为 Lemo，不提供旧产品名称兼容入口。参数作用域映射见配置参考。
 
 默认 master 接收自有计划和固定来源，正常业务 SQL 通过[常驻 frontend](frontend.md)。依赖、构建和首次部署见[项目 README](../../../README.md)，Worker 资源配置见[指南](worker.md)。
 
@@ -15,16 +15,15 @@
 `lemo frontend pg init|start|bootstrap|stop|status|bind ...`，沿用原管理脚本的参数和生命周期。
 独立元信息服务制品为 `lemo-metadata`，PG 模块为 `lemo_pg.so`。
 
-构建同时提供旧文件名 `cspark`、`cspark-metadata`，旧命令
-`coordinator-serve`、`join-worker` 继续可用。C++ 运行时环境变量使用 `LEMO_` 前缀，
-兼容对应的 `CSPARK_` 名称；两者同时设置且值不同时拒绝配置。作用域名称已接入；旧名称的兼容与 PG 配置迁移见[完整对照表](../../reference/configuration.md#迁移与兼容边界)。
+仅生成上述正式制品，角色命令统一为 `master`、`worker` 和 `frontend pg`。
+运行时环境变量仅使用 `LEMO_` 前缀；PG 配置使用 `lemo.*`，SQL 管理函数使用 `lemo_*`。
+参数后缀的作用域映射见[配置参考](../../reference/configuration.md#迁移与兼容边界)。
 
-PG 模块统一为 `lemo_pg.so`，不再生成 `cspark_pg.so` 兼容链接。
-新前端注册 `lemo_fdw`，绑定模块中的 `lemo_fdw_handler` / `lemo_fdw_validator`；现有来源 DDL 的 `SERVER cspark` 映射身份保留。
-新 PG 部署使用 `lemo.*` 配置和 `lemo_*` SQL 管理函数，不再导出旧 `cspark_*` 管理函数包装。旧 PG 数据目录不自动迁移，
-不可直接替换模块后按旧配置启动；本次支持新建前端接入现有表存储。既有 FDW、
-`cspark_control` 控制表、表/文件格式标记、固定依赖 ABI、RPC 的 `cspark.wire` 包名和
-nightly 历史证据格式保留原标识。源码改名不改变这些持久或线上协议。
+PG 注册 `lemo_fdw`，绑定 `lemo_fdw_handler` / `lemo_fdw_validator`，默认 Foreign Server 为 `lemo`，
+控制表使用 `lemo_control`。RPC 包名为 `lemo.wire`；表/文件标记、扩展 ABI、缓存回执及 nightly 字段统一使用 Lemo 标识。
+旧产品名称的二进制、环境前缀、协议与存储标记不提供兼容入口；必须使用同版本匹配的所有角色、扩展和依赖制品。
+旧 PG 数据目录及旧服务状态、业务存储不自动迁移，不可直接替换二进制后原地启动；应准备匹配的新部署及数据。
+仓库中的部署配置使用新名称，现有远端路径与服务并未因此自动迁移，执行前须准备实际对应的资源。
 
 首次部署先完成[依赖与构建](../../../README.md#构建与演示)，使用同一套匹配的 master、Worker、PG 和扩展制品。正常入口需要仓库固定且带 Portal 补丁的 PG；系统已有 PostgreSQL 不能直接视为兼容替代。
 
@@ -174,7 +173,7 @@ master 按查询接纳优先级、查询内 Stage ID 排序已就绪 TaskSet，�
 
 ### 按需派发快照
 
-`cluster-diagnostics` 在原诊断段之外追加 `CSPARK_DISPATCH 1`。只在收到请求时读取现有状态，不增加后台轮询、逐任务日志或调度热路径计数器。调度器、查询和额度锁均使用非等待尝试；繁忙时分别显示 `unavailable=scheduler_busy`、`unavailable=query_busy` 或 `budget_unavailable=budget_busy`（全局行使用 `unavailable=budget_busy`），不能把未取得的计数解释成零。
+`cluster-diagnostics` 在原诊断段之外追加 `LEMO_DISPATCH 1`。只在收到请求时读取现有状态，不增加后台轮询、逐任务日志或调度热路径计数器。调度器、查询和额度锁均使用非等待尝试；繁忙时分别显示 `unavailable=scheduler_busy`、`unavailable=query_busy` 或 `budget_unavailable=budget_busy`（全局行使用 `unavailable=budget_busy`），不能把未取得的计数解释成零。
 
 | 字段 | 含义与边界 |
 |---|---|

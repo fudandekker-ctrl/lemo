@@ -45,7 +45,7 @@ DuckDB 1.4.3归档SHA256 `b6a2afd09d9cf07e50d5cd07077df7f7697b61cca2eb00754f5adf
 - Worker跨6000行/原生chunk的输出Filter+OFFSET检查通过，未请求后段错误不触发、扫描前缀错误保留；旧v68能力拒绝也有直接检查。
 - 新核心测试最初把Global Values生产者复制为两个Task，先被已有全局单Task校验拒绝；改为合法分区Input生产者，明确检查完整块证明。窗口数据表达式最初没有按预期产生足够匹配行，已改为条件失败表达式，未降低6000行规模。
 - 既有TopK断言与main已有`lower_zero_limit_inputs`冲突：LIMIT0现在明确断言Empty、无输入/排序初始化，保存图及结果检查保持。没有修改TopK生产实现。
-- 较大的typed_execution开发检查随后在空窗口阶段报告连接超时/无可用Worker；原始事件保留于`/var/folders/ff/vh9xx0px0d90_cc0tg0vt76m0000gn/T/cspark-typed-execution-47085/window-0-1-0/events.log`，对应`focused-core-4.log`。未据此认定SQL结果失败或测试通过；最终结果单列，不修改连接超时或故障强度。
+- 较大的typed_execution开发检查随后在空窗口阶段报告连接超时/无可用Worker；原始事件保留于`/var/folders/ff/vh9xx0px0d90_cc0tg0vt76m0000gn/T/lemo-typed-execution-47085/window-0-1-0/events.log`，对应`focused-core-4.log`。未据此认定SQL结果失败或测试通过；最终结果单列，不修改连接超时或故障强度。
 
 ## 最终验收选择
 
@@ -147,7 +147,7 @@ B1以审计/机制映射落地；B2采用现有节点承载参数域；B3覆盖�
 
 ### 已实施机制及与上游差异
 
-- `transport/rpc_pool.cpp`承接Spark4.0.1 `TransportClientFactory::createClient`的按peer有界槽、复用前检查、并发独占取得、失活剔除及factory资源生命周期。cspark适配为进程内32个peer、每peer4连接，固定总上限128；只驱逐不忙的peer，15秒idle在后续取得时懒回收。临时RpcClient对象共享pool，不将pool寿命绑到一次调用。
+- `transport/rpc_pool.cpp`承接Spark4.0.1 `TransportClientFactory::createClient`的按peer有界槽、复用前检查、并发独占取得、失活剔除及factory资源生命周期。lemo适配为进程内32个peer、每peer4连接，固定总上限128；只驱逐不忙的peer，15秒idle在后续取得时懒回收。临时RpcClient对象共享pool，不将pool寿命绑到一次调用。
 - 每连接一个请求/响应在途，完整响应才可归还。失败、超时、半帧、非法/错误响应均丢弃连接；没有自动业务重放。发请求之前发现idle连接EOF可重新建连，尚未发送业务字节，不等价于重放。pool等待有界且沿原timeout_ms；未知Attempt继续由原调度/回执核对。
 - `NetworkServer`复用Spark `TransportChannelHandler`的连续消息、失联及idle关闭边界，适配既有CSP1顺序帧。poll负责idle连接就绪、EOF与30秒回收，再交原六个RPC线程；保留32待处理请求限制，新增128连接总限制。没有为每条idle连接创建常驻执行线程。
 - TCP_NODELAY/SO_KEEPALIVE沿固定Spark client bootstrap选项；未提高原500ms客户端/3000ms服务端超时。文件command4维持原独立流、长度/取消/临时文件/artifact租约；不把文件字节交给metadata响应池。正常完成只改变连接生命周期，不改变SQL/Stage/Attempt/资源权威。
@@ -177,6 +177,6 @@ Catalog commit丢请求/丢成功回执、frontend结果丢回复与Exchange提�
 
 本轮没有再出现连接/容量超时。上述结果闭合本任务固定范围的剩余验收，不宣称任意SQL组合、任意网络故障或物理多机容量已验证。连接层改造未修改节点失联、全局预留、Query关闭及Attempt核对策略；真实未知结果继续沿原权威处理。文件流仍独立，pool固定上限与idle规则以通用传输参考为准。
 
-制品摘要`pool-artifact.json`记录全部修改的生产/测试文件及本构建执行制品；`pool-artifact-check.json`和结束后再次核对均为changed空列表。`build/cspark` SHA256为`355d2bf8dc3ffb2b36385ae6b56d6880f916e384cfc4de4f5da0bd5b688499af`。注册/标签为`pool-registration.json`，实际结果为`pool-results.json`、`pool-ctest.xml`及`pool-final-*.log`。这些原始生成证据保留在本树`runs/connection-investigation/`，不提交查询数据。
+制品摘要`pool-artifact.json`记录全部修改的生产/测试文件及本构建执行制品；`pool-artifact-check.json`和结束后再次核对均为changed空列表。`build/lemo` SHA256为`355d2bf8dc3ffb2b36385ae6b56d6880f916e384cfc4de4f5da0bd5b688499af`。注册/标签为`pool-registration.json`，实际结果为`pool-results.json`、`pool-ctest.xml`及`pool-final-*.log`。这些原始生成证据保留在本树`runs/connection-investigation/`，不提交查询数据。
 
 最终构建、222项源码/头文件归属检查、Python语法、文档本地链接和diff检查通过。未安装的可选Hudi/外部元信息不计通过，未执行性能/物理多机验证。没有提高既有超时、减少SQL/参数或故障强度；通过后不重复同一制品quick。研发构建直接采用当前连接契约，没有兼容协商/旧版本回退。仅本地交付，不推送、不合并其他分支；本任务验收闭环后停止。

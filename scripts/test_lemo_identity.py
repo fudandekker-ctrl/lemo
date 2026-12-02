@@ -1,4 +1,4 @@
-"""Exercise product entry points and legacy configuration through the real CLI."""
+"""Exercise product entry points and configuration through the real CLI."""
 import os
 from pathlib import Path
 import subprocess
@@ -12,26 +12,24 @@ BINARY = Path(sys.argv.pop(1)).resolve()
 class Identity(unittest.TestCase):
     def run_cli(self, *arguments, settings=None, binary=BINARY):
         env = {key: value for key, value in os.environ.items()
-               if not key.startswith(('LEMO_', 'CSPARK_'))}
+               if not key.startswith(('LEMO_',))}
         env.update(settings or {})
         return subprocess.run([str(binary), *arguments], env=env, text=True,
                               capture_output=True, timeout=10)
 
-    def test_role_names_and_legacy_commands(self):
+    def test_role_names_and_removed_commands(self):
         help_result = self.run_cli()
         self.assertEqual(help_result.returncode, 2)
         self.assertIn('lemo master', help_result.stderr)
         self.assertIn('lemo frontend pg', help_result.stderr)
-        for modern, legacy in [('master', 'coordinator-serve'), ('worker', 'join-worker')]:
-            current = self.run_cli(modern)
-            old = self.run_cli(legacy)
+        for role in ('master', 'worker'):
+            current = self.run_cli(role)
             self.assertEqual(current.returncode, 1)
-            self.assertEqual(old.returncode, current.returncode)
             self.assertIn('HOST:PORT ROOT', current.stderr)
-            self.assertIn('HOST:PORT ROOT', old.stderr)
-        legacy_binary = BINARY.parent / 'cspark'
-        self.assertTrue(legacy_binary.is_symlink())
-        self.assertEqual(self.run_cli(binary=legacy_binary).returncode, 2)
+        for retired in ('coordinator-serve', 'join-worker'):
+            old = self.run_cli(retired)
+            self.assertEqual(old.returncode, help_result.returncode)
+            self.assertEqual(old.stderr, help_result.stderr)
 
     def test_frontend_protocol_dispatch(self):
         result = self.run_cli('frontend', 'pg', '--help')
@@ -95,14 +93,13 @@ class Identity(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         self.assertEqual((root/'modules/foundation/common/include/lemo/common/parameter_names.h').read_text(), header())
 
-    def test_environment_compatibility_and_conflict(self):
+    def test_environment_configuration_and_conflict(self):
         arguments = ('master', '127.0.0.1:0', 'unused', '--shared-table', 't=unused')
-        for prefix in ('LEMO_', 'CSPARK_'):
-            result = self.run_cli(*arguments, settings={prefix + 'STORAGE_MODE': 'invalid'})
-            self.assertEqual(result.returncode, 1)
-            self.assertIn('STORAGE_RESULT_MODE', result.stderr)
+        result = self.run_cli(*arguments, settings={'LEMO_STORAGE_RESULT_MODE': 'invalid'})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('STORAGE_RESULT_MODE', result.stderr)
         result = self.run_cli(*arguments, settings={
-            'LEMO_STORAGE_MODE': 'local', 'CSPARK_STORAGE_MODE': 'cluster'})
+            'LEMO_STORAGE_RESULT_MODE': 'local', 'LEMO_STORAGE_MODE': 'cluster'})
         self.assertEqual(result.returncode, 1)
         self.assertIn('conflicting environment settings', result.stderr)
 

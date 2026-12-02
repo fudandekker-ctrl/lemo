@@ -20,11 +20,7 @@ def sha256(path):
 
 
 def configured_directory():
-    current = os.environ.get('LEMO_DOWNLOADS_DIR')
-    legacy = os.environ.get('CSPARK_DOWNLOADS_DIR')
-    if current and legacy and Path(current).expanduser().resolve() != Path(legacy).expanduser().resolve():
-        raise DownloadError('conflicting environment settings: LEMO_DOWNLOADS_DIR and CSPARK_DOWNLOADS_DIR')
-    return current or legacy
+    return os.environ.get('LEMO_DOWNLOADS_DIR')
 
 
 def directory(root):

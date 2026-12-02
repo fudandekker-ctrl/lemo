@@ -25,7 +25,7 @@
 namespace lemo {
 namespace {
 namespace d = duckdb;
-constexpr const char *partition_function = "__cspark_task_partition_id_v1";
+constexpr const char *partition_function = "__lemo_task_partition_id_v1";
 struct PartitionState : d::ClientContextState { std::optional<uint32_t> id; };
 using Callback = void (*)(d::DataChunk &, d::ExpressionState &, d::Vector &);
 void partition_id(d::DataChunk &, d::ExpressionState &state, d::Vector &result) {

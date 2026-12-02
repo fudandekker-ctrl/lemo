@@ -61,7 +61,7 @@ Spark 的分布满足/Narrow 复用、CBO、AQE、spill 或故障恢复全部机
 本批实际读取的是 3.1.3，不将其表述为目标 4.0.1 的完整迁移证据。
 
 实际阅读固定 DuckDB **2.0.0** 来源归档
-`/Users/dekker/code/ai/cspark/.deps/duckdb/v2.0.0-source.tar.gz`，SHA256
+`/Users/dekker/code/ai/lemo/.deps/duckdb/v2.0.0-source.tar.gz`，SHA256
 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`：
 
 - `src/planner/binder/tableref/plan_joinref.cpp::LogicalComparisonJoin::CreateJoin`：有比较条件时
@@ -113,8 +113,8 @@ pg_native_query、typed_execution、module_boundaries。`20261029T112131Z-1835f0
 
 
 统一入口命令使用同一只读固定依赖：
-`--duckdb-root /Users/dekker/code/ai/cspark/.deps/duckdb`
-`--pg-deps /Users/dekker/code/ai/cspark/.deps/pg-test-20261028-91a68f1e`
+`--duckdb-root /Users/dekker/code/ai/lemo/.deps/duckdb`
+`--pg-deps /Users/dekker/code/ai/lemo/.deps/pg-test-20261028-91a68f1e`
 `--build-jobs 4 --jobs 4`。首次选择上述七个 `--tests`；后两轮仅选择
 `native_fragment native_fragment_network pg_native_query`。报告目录均为本 checkout 的
 `runs/test-runner/` 下同名时间戳目录。

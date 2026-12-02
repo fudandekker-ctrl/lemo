@@ -43,7 +43,7 @@ NativeAggregateStateBinding::GCArgs NativeAggregateStateBinding::prepare(executi
     auto stored_carrier = c::qualify_native(std::move(carrier));
     auto stored_arguments = c::qualify_native(std::move(arguments));
     auto engine = std::string(d::DuckDB::LibraryVersion());
-    auto codec = std::string("CSPARK_NATIVE_IO_1:") + native_fragment_build_id;
+    auto codec = std::string("LEMO_NATIVE_IO_1:") + native_fragment_build_id;
     return {{stored_definition, std::move(stored_facts), std::move(stored_state), std::move(stored_carrier),
         std::move(stored_arguments), std::move(engine), std::move(issued), std::move(codec)}};
 }

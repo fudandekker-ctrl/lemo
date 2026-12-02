@@ -52,7 +52,7 @@ struct Temporary {
     std::filesystem::path path;
     bool success = false;
     Temporary() {
-        auto pattern = (std::filesystem::temp_directory_path() / "cspark-fixed-scan-XXXXXX").string();
+        auto pattern = (std::filesystem::temp_directory_path() / "lemo-fixed-scan-XXXXXX").string();
         if (!mkdtemp(pattern.data())) throw std::runtime_error("cannot create fixed scan fixture directory");
         path = pattern;
     }

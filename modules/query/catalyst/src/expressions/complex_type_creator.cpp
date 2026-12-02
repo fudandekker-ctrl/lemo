@@ -26,7 +26,7 @@
 namespace lemo::catalyst {
 execution::PlanningBorrow<const NamePlaceholder> NamePlaceholder::instance() {
     auto access = execution::CurrentAccess::get();
-    return access.host_service<NamePlaceholder>("cspark.catalyst.NamePlaceholder", [](PlanningOwnerAccess &owner) {
+    return access.host_service<NamePlaceholder>("lemo.catalyst.NamePlaceholder", [](PlanningOwnerAccess &owner) {
         return NodeFactory<NamePlaceholder>::make(owner);
     });
 }

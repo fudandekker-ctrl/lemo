@@ -180,7 +180,7 @@ class DiagnosticContracts(unittest.TestCase):
         self.assertEqual(stages[0]['tasks'],1)
         self.assertEqual(stages[0]['parents'],[0])
     def test_stage_summary_does_not_count_or_reparent_samples(self):
-        text='CSPARK_PLAN 1\nsummary stages 2 tasks 10003\nstage 2 native_fragment\ntask_count 10001\ntask_id_envelope 7 30007\ninput_summary port 1 kind 0 exchange 0 producer_stage_id 0 output_port 0 records 10001 shared_reads 0 source_records 10001 empty_records 0\nstage 9 native_fragment\ntask_count 2\ntask_id_envelope 11 19\ninput_summary port 1 kind 2 exchange 5 producer_stage_id 2 output_port 0 records 2 shared_reads 2 source_records 0 empty_records 0\ntask_detail stage_id 2 task_id 7\nproducer 77 0 0 0\ntask_details shown 1 omitted 10002\n'
+        text='LEMO_PLAN 1\nsummary stages 2 tasks 10003\nstage 2 native_fragment\ntask_count 10001\ntask_id_envelope 7 30007\ninput_summary port 1 kind 0 exchange 0 producer_stage_id 0 output_port 0 records 10001 shared_reads 0 source_records 10001 empty_records 0\nstage 9 native_fragment\ntask_count 2\ntask_id_envelope 11 19\ninput_summary port 1 kind 2 exchange 5 producer_stage_id 2 output_port 0 records 2 shared_reads 2 source_records 0 empty_records 0\ntask_detail stage_id 2 task_id 7\nproducer 77 0 0 0\ntask_details shown 1 omitted 10002\n'
         stages=parse_plan(text)
         self.assertEqual([stage['tasks'] for stage in stages],[10001,2])
         self.assertEqual([stage['parents'] for stage in stages],[[],[2]])

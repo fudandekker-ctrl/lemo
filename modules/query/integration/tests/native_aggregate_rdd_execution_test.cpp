@@ -66,7 +66,7 @@ template<class F> void rejects(F action) {
 struct Directory {
     fs::path path; bool success=false;
     Directory() {
-        auto text=(fs::temp_directory_path()/"cspark-aggregate-rdd-ep-XXXXXX").string();
+        auto text=(fs::temp_directory_path()/"lemo-aggregate-rdd-ep-XXXXXX").string();
         if(!mkdtemp(text.data())) throw std::runtime_error("Aggregate fixture directory");path=text;
     }
     ~Directory() {
@@ -770,7 +770,7 @@ Built compile_grouping_sets(const TableDefinition &fixed,bool empty,bool descrip
             {"row_count",test::aggregate_reference({TypeKind::BigInt},2,false)}});
         if(with_grouping) {
             BoundExpression marker{ExpressionKind::Scalar,{TypeKind::Integer},false};
-            marker.name="__cspark_native_grouping";marker.children={key};
+            marker.name="__lemo_native_grouping";marker.children={key};
             test::query_outputs(query,{{"key",key},{"g",std::make_shared<const BoundExpression>(marker)},
                 {"nonnull_count",test::aggregate_reference({TypeKind::BigInt},1,false)},
                 {"row_count",test::aggregate_reference({TypeKind::BigInt},2,false)}});

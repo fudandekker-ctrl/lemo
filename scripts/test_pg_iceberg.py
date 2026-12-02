@@ -1134,7 +1134,7 @@ def main():
                 stale_path = root / 'stale-rewrite-preview.txt'
                 assert preview(stale_path).base.metadata == committed
             conflict_paths = files_at(committed, 1) if partition_rewrite else final_paths
-            replacement = ('WITH cspark_overwrite_partitions AS (VALUES (1)) ' + load + ' WHERE user_id = 1'
+            replacement = ('WITH lemo_overwrite_partitions AS (VALUES (1)) ' + load + ' WHERE user_id = 1'
                            if partition_rewrite else 'UPDATE business.orders SET amount = 0.00 WHERE user_id = 1')
             conflict, after_update = rewrite_with_concurrent_write('compact-replaced-input', conflict_paths, replacement)
             assert conflict.returncode != 0 and '40001' in conflict.stderr, conflict
@@ -1252,7 +1252,7 @@ def main():
         if overwrite_case:
             insert = 'INSERT INTO business.native_crash SELECT user_id,amount FROM business.input WHERE '
             def overwrite(keys, predicate):
-                return f'WITH cspark_overwrite_partitions AS (VALUES {keys}) ' + insert + predicate
+                return f'WITH lemo_overwrite_partitions AS (VALUES {keys}) ' + insert + predicate
 
             def table():
                 return StaticTable.from_metadata(location('native_crash'))
@@ -1795,7 +1795,7 @@ def main():
             op = query('SHOW lemo.session_last_write_operation')[0][0]
             pending = root / 'master/metadata-writes' / op
             deadline = time.monotonic() + 10
-            while 'CSPARK_QUERIES 1 0' not in rpc(master_ep, 6, 'LEMO_CLUSTER 1 diagnostics'):
+            while 'LEMO_QUERIES 1 0' not in rpc(master_ep, 6, 'LEMO_CLUSTER 1 diagnostics'):
                 assert time.monotonic() < deadline, 'failed Query was not released'
                 time.sleep(.02)
             if method == 'BeginWrite':
@@ -2151,7 +2151,7 @@ def main():
             parts[index], changed = re.subn(r'^((?:"(?:[^"\\]|\\.)*"\s+){3})1(?=\s|$)', r'\g<1>0', parts[index])
             assert changed == 1, 'expected a durable Worker-close acknowledgement'
             payload = '\n'.join(parts) + '\n'
-            path.write_text('CSPARK_RESULT_METADATA 1\n' + hashlib.sha256(payload.encode()).hexdigest() + '\n' + payload)
+            path.write_text('LEMO_RESULT_METADATA 1\n' + hashlib.sha256(payload.encode()).hexdigest() + '\n' + payload)
         faults['block_read_end'] = False
         coordinator_args[2] = master_ep
         master, _ = start(coordinator_args, 'coordinator', coordinator_env)

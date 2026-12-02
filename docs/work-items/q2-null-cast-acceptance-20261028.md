@@ -15,7 +15,7 @@
 - src/include/duckdb/common/vector_operations/scalar_executor.hpp：常量 NULL 使结果为常量 NULL 并提前返回，不调用值转换操作。
 - test/sql/cast/decimal_cast.test、decimal_constexpr_limits.test：缩小精度、舍入溢出和边界检查。
 
-采用上游的 NULL 传播事实，适配到 cspark 的错误验收分类，不替换原生 cast，不整体关闭结果校验。未运行上游测试。上游测试没有据此被宣称覆盖本项目的融合路径；该路径由新增 Worker 测试单独验证。
+采用上游的 NULL 传播事实，适配到 lemo 的错误验收分类，不替换原生 cast，不整体关闭结果校验。未运行上游测试。上游测试没有据此被宣称覆盖本项目的融合路径；该路径由新增 Worker 测试单独验证。
 
 ## 验证和测量
 
@@ -23,7 +23,7 @@
 
 迭代中 worker_local_plan 首次因旧“恢复远程结果”断言读取不存在查询 lock 失败。该断言属于上一轮已撤下能力，替换为远程结果标记仍可读且不生成 execution.context/tasks；下载摘要、清理和幂等释放断言不变。环境错误与产品错误另记，不把旧恢复验收算通过。
 
-最终 Linux Release cspark SHA256 `6473d6d5cebd6265cc0529213160f984bc7b22bd1c9b22c559b3257a4665c295`，PG 扩展 `9838138d003417b0b98d08c219e6b813dcad25d745ae1c2e3d76fcc18e3a163c`，三节点核验一致，DuckDB 2.0.0 依赖未变。四项 Linux 验收最终通过；协议、BoundPlan、typed_execution 复用最终引擎的完整运行，Worker 因旧断言调整补跑。同步测试源与编译重叠曾使旧测试对象被复用，显式刷新该源的构建时间后重建 Worker 测试，最终通过（23.86 秒）；没有把先前失败改报通过。完整初次日志和 Worker 最终日志均保留。本地同四项也最终通过。未运行全仓回归。
+最终 Linux Release lemo SHA256 `6473d6d5cebd6265cc0529213160f984bc7b22bd1c9b22c559b3257a4665c295`，PG 扩展 `9838138d003417b0b98d08c219e6b813dcad25d745ae1c2e3d76fcc18e3a163c`，三节点核验一致，DuckDB 2.0.0 依赖未变。四项 Linux 验收最终通过；协议、BoundPlan、typed_execution 复用最终引擎的完整运行，Worker 因旧断言调整补跑。同步测试源与编译重叠曾使旧测试对象被复用，显式刷新该源的构建时间后重建 Worker 测试，最终通过（23.86 秒）；没有把先前失败改报通过。完整初次日志和 Worker 最终日志均保留。本地同四项也最终通过。未运行全仓回归。
 
 同资源、SF10、相同本地 Parquet 与原始 Q2：
 

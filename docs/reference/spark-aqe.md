@@ -363,8 +363,8 @@ view/core swap、具体binding、owner compiler/lower、App与observer根消费�
 | 1. owner局部句柄/发布协议（已实现未验证） | `execution/planning_heap.{hpp,cpp}`、`planning_heap_test.cpp` | 公共签名已确认；在包0基线上串行实现。实际copy/move/失效帧/异线程析构/同Host重入/Root导出测试已补，尚未编译运行，不复用前一版绿测认证 |
 
 | 2. TreeNode与字段存储 | `trees/tree_node.hpp`、`trees/origin.hpp`、当前typed tag存储及新增封闭字段描述；`modules/query/catalyst/tests/trees_test.cpp` | prepared基类、Member孩子/view、self/cast/identity和tag Trace/copy。依赖1；不混入Expression/QE实现。全局虚children/AnyTreeNode变更需与派生家族在同一可构建切换快照集成 |
-| 3. Expression家族及集合 | `include/cspark/catalyst/expressions/`与`modules/query/catalyst/src/expressions/`内现可构造节点、AttributeSet/ExpressionSet/AttributeMap；真实表达式工厂与`modules/query/native_planning/src/catalyst_binding/catalyst_expression.cpp`调用方 | 依赖1/2；Literal/AttributeReference/And只是第一消费者闭包，所有会被构建的派生构造/clone/native附件均由此owner覆盖，不允许未迁类shared_ptr桥入GC图 |
-| 4. LP/PP与QueryPlan | `plans/query_plan.hpp`、`plans/expression_fields.hpp`、LP `include/cspark/catalyst/plans/logical/`、`modules/query/catalyst/src/plans/logical/`与PP `include/cspark/execution/`、`modules/query/execution/src/`中的节点字段/构造/复制（不与包0/1基础文件重叠） | 包3供表达式边；LP/PP owner可按家族并行，但共享QueryPlan caches统一一人负责。LogicalQueryStage/QueryStage非child plan、PlanExpression跨家族及SparkPlan tags不能遗漏；暂不解除back-link保护 |
+| 3. Expression家族及集合 | `include/lemo/catalyst/expressions/`与`modules/query/catalyst/src/expressions/`内现可构造节点、AttributeSet/ExpressionSet/AttributeMap；真实表达式工厂与`modules/query/native_planning/src/catalyst_binding/catalyst_expression.cpp`调用方 | 依赖1/2；Literal/AttributeReference/And只是第一消费者闭包，所有会被构建的派生构造/clone/native附件均由此owner覆盖，不允许未迁类shared_ptr桥入GC图 |
+| 4. LP/PP与QueryPlan | `plans/query_plan.hpp`、`plans/expression_fields.hpp`、LP `include/lemo/catalyst/plans/logical/`、`modules/query/catalyst/src/plans/logical/`与PP `include/lemo/execution/`、`modules/query/execution/src/`中的节点字段/构造/复制（不与包0/1基础文件重叠） | 包3供表达式边；LP/PP owner可按家族并行，但共享QueryPlan caches统一一人负责。LogicalQueryStage/QueryStage非child plan、PlanExpression跨家族及SparkPlan tags不能遗漏；暂不解除back-link保护 |
 | 5. 迭代/惰性/失败 | `util/iterator.hpp`、`trees/lazy_sequence.hpp`、`util/lazy_try.hpp`规划策略、best-effort规划缓存、AnalysisException/CheckAnalysis/HybridAnalyzer失败出口 | 与2–4统一内部表示；泛型非规划lazy不改。不能把永久失败语义或原始Task错误顺带改掉；未知插件payload不默认准入 |
 | 6. QE与实际生产返回 | `execution/query_execution.{hpp,cpp}`、`cli/native_read_session.{hpp,cpp}`、`spark_task/native_rdd.{hpp,cpp}`、`spark_task/native_window_rdd.{hpp,cpp}`、NativeRead构建/prepare/lower实际调用方及observer根存储 | 依赖0–5；同一次切换完成返回Root、内部Member、实际失败缓存和不可变native制品交接。只迁happy-path QE或单个stage不构成闭合 |
 
@@ -412,7 +412,7 @@ native叶准入继续逐型取证。[planning_native_values.hpp](../../modules/q
 
 | 文件归属 | 直接实施内容与公共接缝 |
 |---|---|
-| Tree共享负责人新增`include/cspark/catalyst/trees/planning_fields.hpp` | 实际`PlanningFields<Ts...>` tuple、封闭`PlanningFieldTraits`、Member与明确容器逐边Trace、字段copy；没有旧shared图适配器，也不预先放行未知leaf |
+| Tree共享负责人新增`include/lemo/catalyst/trees/planning_fields.hpp` | 实际`PlanningFields<Ts...>` tuple、封闭`PlanningFieldTraits`、Member与明确容器逐边Trace、字段copy；没有旧shared图适配器，也不预先放行未知leaf |
 | 同负责人新增`planning_children_view.hpp` | `PlanningChildrenView<T>`与forward iterator；构造仅Tree/字段存储可调用，父pin+const storage身份+index，value_type/解引用为Borrow值，跨临时view同storage配对 |
 | 同负责人新增`planning_tags.hpp` | `TreeNodeTag<Local>`/`TagCodec<Local>`、独占native entry实际Stored tuple、prepare/read/clone/Trace；两个实际图tag与LP/规则owner同期接入，禁止只交空codec框架 |
 | 同负责人修改`execution/planning_heap.hpp/.cpp` | 仅受限CurrentAccess self/当前frame校验接缝和必要friend；沿现Host/分配ConstructionScope，不增heap、通用raw-pin或invoke结果通道 |
@@ -445,7 +445,7 @@ native资格接口已在`4551d2ab`进一步落实`prepare(T)->T`前置规范化�
 
 #### 全家族采用的声明与准入约束（共享接口已实现）
 
-以下声明属于`cspark::catalyst`（heap已有类型仍在其现execution命名空间，调用方按现include引用），不另加Member包装别名。`Access`下列缩写专指现`PlanningOwnerAccess`，非新类型。NodeFactory实现放`planning_fields.hpp`；实际节点private prepare可沿prepared前置的具体参数顺序，不要求统一公开Prepared布局。NodeFactory优先接受exact private GCArgs直接返回，也严格接受private wrapper.args为exact GCArgs并带局部guard的形状；无guard的新节点不另包wrapper。
+以下声明属于`lemo::catalyst`（heap已有类型仍在其现execution命名空间，调用方按现include引用），不另加Member包装别名。`Access`下列缩写专指现`PlanningOwnerAccess`，非新类型。NodeFactory实现放`planning_fields.hpp`；实际节点private prepare可沿prepared前置的具体参数顺序，不要求统一公开Prepared布局。NodeFactory优先接受exact private GCArgs直接返回，也严格接受private wrapper.args为exact GCArgs并带局部guard的形状；无guard的新节点不另包wrapper。
 
 ```cpp
 // trees/planning_fields.hpp
@@ -679,7 +679,7 @@ Result action 首包（已实现，组件里程碑限定验证见下）：Native
 
 Result action 规划桥第二包（已实现，组件里程碑限定验证见下）：`cli/native_result_action`沿每执行工厂收到实际初始snapshot，owner内创建原MaterializationOutcome、显式MaterializationHandle和外部MaterializationProducerGuard。Observer只在外部执行attachment中持dispatcher/producer及expected snapshot，不进入受管节点、qualified native provider或RDD core。正常通知验证实际查询/result stage/result port、非零真实round及发布fingerprint，复制成private构造的NativeResultActionReceipt；其内容只有owned字符串/数值，不资格化snapshot共享块或任意std::any。该receipt仅证明native action完成，不是最终handler值或远程租约。错误先经原capture_native_materialization_failure及PlanningFailureHandle入同owner，再结算原Outcome；native promise仍只唤醒。可表示的receipt/adapter错误也先结算失败再重抛给原action_failed，不留下pending；无法表示的错误保既有Shuffle observer fail-stop边界，不能改造成synthetic close成功/错误。Observer及producer至实际post-detach close释放，Outcome ready仍不自动写AQE Publication。
 
-原native_job_test新增通过真实NativeJobExecution工厂创建该桥的成功/取消交接，保原Job/输出断言，检查原取消exception_ptr经GC后不变、实际snapshot/round/fingerprint/local-remote字段、句柄在observer关闭与GC后仍读取同一native backing；借用的outcome留在构造frame，只把显式handle和observer交给外部。CMake沿原cspark_entry登记，不新增模块或反向依赖。新增夹具已在下述组件里程碑构建/运行；不单凭本包metadata夹具认证真实DuckDB结果handler。下一关闭条件是ResultQueryStage及真实resultHandler启动/返回值接线、同owner失败/GC边界和控制器Publication消费，不能用本bridge就绪宣称整个Result stage或端到端完成。
+原native_job_test新增通过真实NativeJobExecution工厂创建该桥的成功/取消交接，保原Job/输出断言，检查原取消exception_ptr经GC后不变、实际snapshot/round/fingerprint/local-remote字段、句柄在observer关闭与GC后仍读取同一native backing；借用的outcome留在构造frame，只把显式handle和observer交给外部。CMake沿原lemo_entry登记，不新增模块或反向依赖。新增夹具已在下述组件里程碑构建/运行；不单凭本包metadata夹具认证真实DuckDB结果handler。下一关闭条件是ResultQueryStage及真实resultHandler启动/返回值接线、同owner失败/GC边界和控制器Publication消费，不能用本bridge就绪宣称整个Result stage或端到端完成。
 
 
 真实resultHandler入口第三包（已实现，组件里程碑限定验证见下）：`execute_native_result_handler`由外部执行owner的既有线程同步调用原NetworkCoordinator::execute_result，不创建线程池、Job或Task。先通过原dispatcher取得owner线程身份并拒绝在该线程阻塞，再为本次QueryExecutionDefinition复制外部NativeJobCompilation附件，组合原可选observer及第二包bridge；原listener、注册、source Job/Stage和OutputTracker不变。组合observer尝试双方通知，原observer抛错也进入bridge失败并交回原action_failed；不会让另一通知因前一回调抛错而永久pending。工厂仅弱引用本次外部执行上下文，运行期间由handler强持上下文，避免Coordinator保留已关闭的NativeJob metadata时额外保住handle/dispatcher。

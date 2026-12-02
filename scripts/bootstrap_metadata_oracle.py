@@ -20,11 +20,11 @@ if 'version "17.' not in version.stderr:
 directory = (args.destination or ROOT / '.deps/metadata-oracle').resolve()
 directory.mkdir(parents=True, exist_ok=True)
 subprocess.run([args.maven, '-B', '-s', str(ROOT / 'modules/catalog/adapters/hudi/settings.xml'), '-f',
-                str(ROOT / 'modules/catalog/tests/oracle/iceberg/pom.xml'), '-Dcspark.oracle.directory=' + str(directory), 'compile', 'dependency:build-classpath',
+                str(ROOT / 'modules/catalog/tests/oracle/iceberg/pom.xml'), '-Dlemo.oracle.directory=' + str(directory), 'compile', 'dependency:build-classpath',
                 '-Dmdep.outputFile=' + str(directory / 'classpath')], env=dict(os.environ, JAVA_HOME=str(home)), check=True)
 classpath = str(directory / 'build/classes') + os.pathsep + (directory / 'classpath').read_text().strip()
 launcher = directory / 'run'
 launcher.write_text('#!/bin/sh\nexec ' + shlex.quote(str(java)) + ' -cp ' + shlex.quote(classpath) +
-                    ' org.cspark.metadata.IcebergOracle "$@"\n')
+                    ' org.lemo.metadata.IcebergOracle "$@"\n')
 launcher.chmod(0o755)
 write_receipt(ROOT, directory, ORACLE_SOURCES, ORACLE_OUTPUTS)

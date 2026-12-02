@@ -163,7 +163,7 @@ def main():
     assert args.scale > 0 and args.timeout > 0
     assert 0 < args.frontend_rpc_timeout_ms <= 3600000
     assert args.coordinator_timeout_ms is None or 0 < args.coordinator_timeout_ms <= 3600000
-    assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG') != '1'
+    assert os.environ.get('LEMO_PRIVATE_PG_DEBUG') != '1'
     dataset, output = args.dataset.resolve(), args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     if not dataset.exists():
@@ -200,7 +200,7 @@ def main():
     report['coordinator_timeout_ms'] = args.coordinator_timeout_ms
     children, logs, client, started = [], [], None, False
     frontend = output / 'frontend'
-    sockets = Path(tempfile.mkdtemp(prefix='cspark-tpcds-'))
+    sockets = Path(tempfile.mkdtemp(prefix='lemo-tpcds-'))
 
 
     def save():
@@ -208,8 +208,8 @@ def main():
 
     def run(argv):
         result = subprocess.run(list(map(str, argv)), capture_output=True, text=True, timeout=40,
-                                env=dict(os.environ, CSPARK_QUERY_TRACE='1' if args.telemetry else '0',
-                                         CSPARK_PG_RPC_TIMEOUT_MS=str(args.frontend_rpc_timeout_ms)))
+                                env=dict(os.environ, LEMO_QUERY_TRACE='1' if args.telemetry else '0',
+                                         LEMO_PG_RPC_TIMEOUT_MS=str(args.frontend_rpc_timeout_ms)))
         if result.returncode:
             raise RuntimeError(result.stdout + result.stderr)
         return result.stdout
@@ -218,8 +218,8 @@ def main():
         path = output / (label + '.log')
         log = path.open('w'); logs.append(log)
         process = subprocess.Popen(list(map(str, argv)), stdout=log, stderr=log,
-                                   env=dict(os.environ, CSPARK_WORKER_SLOTS='1',
-                                            CSPARK_QUERY_TRACE='1' if args.telemetry else '0'))
+                                   env=dict(os.environ, LEMO_WORKER_SLOTS='1',
+                                            LEMO_QUERY_TRACE='1' if args.telemetry else '0'))
         children.append(process)
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
@@ -238,7 +238,7 @@ def main():
 
     save()
     try:
-        command = [binary, 'coordinator-serve', '127.0.0.1:0', output / 'master',
+        command = [binary, 'master', '127.0.0.1:0', output / 'master',
                    '--frontend-role', getpass.getuser(), '--aqe', args.aqe]
         for rule in args.native_optimizer_rule:
             command += ['--native-optimizer-rule', rule]
@@ -247,7 +247,7 @@ def main():
         for table in manifest['tables']:
             command += ['--shared-table', table['name'] + '=' + str(dataset / table['file'])]
         endpoint = start(command, 'coordinator')
-        workers = [start([binary, 'join-worker', endpoint, '127.0.0.1:0', output / f'worker-{i}'],
+        workers = [start([binary, 'worker', endpoint, '127.0.0.1:0', output / f'worker-{i}'],
                          f'worker-{i}') for i in range(2)]
         password = output / 'password'; password.write_text('tpcds-local-fixture\n'); password.chmod(0o600)
         run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'init', frontend, '--deps', args.deps,
@@ -269,7 +269,7 @@ def main():
                 typ = 'text' if field['type'] == 'VARCHAR' else field['type']
                 fields.append(identifier(field['name']) + ' ' + typ)
             ddl = 'CREATE FOREIGN TABLE business.' + identifier(name) + '(' + ','.join(fields) + \
-                  ') SERVER cspark OPTIONS(source ' + literal(name) + ')'
+                  ') SERVER lemo OPTIONS(source ' + literal(name) + ')'
             if not errors:
                 ddl = mapping[0][0]
             query(ddl); ddls.append(ddl + ';')

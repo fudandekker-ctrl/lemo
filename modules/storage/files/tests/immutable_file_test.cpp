@@ -160,7 +160,7 @@ int main() {
         require(lemo::adopt_local_file(root/"empty-private",root/"empty-adopted").bytes==0 &&
             !fs::exists(root/"empty-private"),"empty adoption failed");
         for (const auto &entry : fs::directory_iterator(root))
-            require(entry.path().filename().string().rfind(".cspark-publish-", 0) != 0, "temporary file leaked");
+            require(entry.path().filename().string().rfind(".lemo-publish-", 0) != 0, "temporary file leaked");
         fs::remove_all(root);
         std::cout << "PASS exclusive durable local publication, collisions, concurrency, binary and empty files\n";
     } catch (const std::exception &error) {

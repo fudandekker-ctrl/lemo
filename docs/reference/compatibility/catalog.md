@@ -255,6 +255,6 @@ C++ Store/Client 接口及类型化 `Catalog` 方法：
 这是新版程序的旧数据/事务兼容，不提供旧二进制对新索引的理解；服务与客户端必须一起升级，不能在产生分层提交后直接降级旧 Catalog/回收器。分层引用和升级边界见[内部事务设计](../../design/compatibility/internal-tables.md)；旧阶段记录不作为当前制品运行证据。
 
 
-旧平铺只读查询 `references` / `snapshot_references` 及其 `References` / `SnapshotReferences` RPC 已退役，`ReferencesResponse` 不再定义。调用原 `/cspark.wire.Catalog/References` 或 `/cspark.wire.Catalog/SnapshotReferences` 路径由 gRPC 返回 `UNIMPLEMENTED`，不执行 Catalog 查询或修改索引；不保留成功回退或自定义兼容 handler。测试 fixture 也不接受旧查询动词。此退役仅移除查询接口，不删除平铺数据库表、seal、历史回填、提交或 GC。
+旧平铺只读查询 `references` / `snapshot_references` 及其 `References` / `SnapshotReferences` RPC 已退役，`ReferencesResponse` 不再定义。调用原 `/lemo.wire.Catalog/References` 或 `/lemo.wire.Catalog/SnapshotReferences` 路径由 gRPC 返回 `UNIMPLEMENTED`，不执行 Catalog 查询或修改索引；不保留成功回退或自定义兼容 handler。测试 fixture 也不接受旧查询动词。此退役仅移除查询接口，不删除平铺数据库表、seal、历史回填、提交或 GC。
 
 拒绝行为沿固定 gRPC 1.76.0（提交 `f5ffb68d8a2fd603dff16287e90a4ac571e1fec6`）`src/cpp/server/server_cc.cc` 的未注册方法处理；参考 `test/cpp/end2end/client_callback_end2end_test.cc::UnimplementedRpc` 的状态断言，以及 `generic_end2end_test.cc` 按完整方法路径调用的原生 GenericStub。项目在真实 Catalog 服务启动和重启后发送原方法的合法请求，核对 `UNIMPLEMENTED`；首次拒绝后另核对新索引、回执和表头保持原值。没有新增生产通用 RPC 信封或恢复机制，未运行上游测试。

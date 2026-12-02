@@ -12,11 +12,11 @@
   },
   "runtime_artifacts": [
     {
-      "path": "build/cspark",
+      "path": "build/lemo",
       "sha256": "e7133c66dbd6f11f94dff6049517f027f0e4f8a5166321afbf61e90a6bef2f34"
     },
     {
-      "path": "build/cspark_pg.so",
+      "path": "build/lemo_pg.so",
       "sha256": "0bb7f9ab9d125ca918006c1270f44f0725cef4aa72e7028a5e2d0d1dc39cd887"
     },
     {
@@ -45,13 +45,13 @@
         "test": "pg_resident",
         "category": "loopback_tcp_connect_timeout",
         "sql": "SELECT s.user_id FROM (SELECT user_id FROM orders ORDER BY user_id DESC LIMIT 9 OFFSET 2) s ORDER BY user_id LIMIT 3 OFFSET 1",
-        "error": "cspark: cannot connect to 127.0.0.1:63846 (errno=60: Operation timed out)"
+        "error": "lemo: cannot connect to 127.0.0.1:63846 (errno=60: Operation timed out)"
       },
       {
         "test": "pg_correlated_subquery",
         "category": "loopback_tcp_connect_timeout",
         "sql": "PREPARE global_having_parameter(bigint) AS SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id AND b.id<0 HAVING COUNT(*)>=$1) AS n FROM business.items a ORDER BY a.id",
-        "error": "cspark: cannot connect to 127.0.0.1:61428 (errno=60: Operation timed out)"
+        "error": "lemo: cannot connect to 127.0.0.1:61428 (errno=60: Operation timed out)"
       }
     ],
     "log": "runs/duckdb-2-upgrade/repair-final-regression.log",
@@ -84,8 +84,8 @@
     "is_one_full_pass": false,
     "evidence": "103 tests passed in the full run; its two TCP timeout failures passed targeted reruns on unchanged artifacts."
   },
-  "baseline_comparison": "/Users/dekker/.codex/worktrees/main-work-20261028/cspark/runs/duckdb-2-upgrade/baseline-final-comparison.json",
-  "dependency_manifest": "/Users/dekker/.codex/worktrees/main-work-20261028/cspark/runs/duckdb-2-upgrade/dependency-manifest.json",
+  "baseline_comparison": "/Users/dekker/.codex/worktrees/main-work-20261028/lemo/runs/duckdb-2-upgrade/baseline-final-comparison.json",
+  "dependency_manifest": "/Users/dekker/.codex/worktrees/main-work-20261028/lemo/runs/duckdb-2-upgrade/dependency-manifest.json",
   "verification_limits": [
     "The final full run passed 103/105; two TCP connect timeouts passed focused reruns without runtime changes. This is 105/105 per-test evidence, not a single all-pass full run.",
     "macOS arm64 loopback processes/Moto/HDFS bridge only; no Linux/physical multi-host/real remote storage/performance acceptance.",
@@ -102,11 +102,11 @@
     "scope": "Repair the 25 previously baseline-reproduced failures; fixed quota design remains deferred",
     "artifacts": [
       {
-        "path": "build/cspark",
+        "path": "build/lemo",
         "sha256": "e7133c66dbd6f11f94dff6049517f027f0e4f8a5166321afbf61e90a6bef2f34"
       },
       {
-        "path": "build/cspark_pg.so",
+        "path": "build/lemo_pg.so",
         "sha256": "0bb7f9ab9d125ca918006c1270f44f0725cef4aa72e7028a5e2d0d1dc39cd887"
       },
       {
@@ -186,13 +186,13 @@
           "test": "pg_resident",
           "category": "loopback_tcp_connect_timeout",
           "sql": "SELECT s.user_id FROM (SELECT user_id FROM orders ORDER BY user_id DESC LIMIT 9 OFFSET 2) s ORDER BY user_id LIMIT 3 OFFSET 1",
-          "error": "cspark: cannot connect to 127.0.0.1:63846 (errno=60: Operation timed out)"
+          "error": "lemo: cannot connect to 127.0.0.1:63846 (errno=60: Operation timed out)"
         },
         {
           "test": "pg_correlated_subquery",
           "category": "loopback_tcp_connect_timeout",
           "sql": "PREPARE global_having_parameter(bigint) AS SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id AND b.id<0 HAVING COUNT(*)>=$1) AS n FROM business.items a ORDER BY a.id",
-          "error": "cspark: cannot connect to 127.0.0.1:61428 (errno=60: Operation timed out)"
+          "error": "lemo: cannot connect to 127.0.0.1:61428 (errno=60: Operation timed out)"
         }
       ],
       "log": "runs/duckdb-2-upgrade/repair-final-regression.log",
@@ -209,7 +209,7 @@
       "reused_existing_metadata_artifact": true,
       "log": "runs/duckdb-2-upgrade/repair-metadata-regression.log"
     },
-    "upstream_test_execution": "No Spark, PG or DuckDB upstream suite executed; inspected source/tests and ran cspark integration tests",
+    "upstream_test_execution": "No Spark, PG or DuckDB upstream suite executed; inspected source/tests and ran lemo integration tests",
     "focused_resident_closeout": {
       "passed": true,
       "seconds": 116.85,
@@ -244,22 +244,22 @@
       "evidence": "103 tests passed in the full run; its two TCP timeout failures passed targeted reruns on unchanged artifacts."
     },
     "preserved_old_duckdb": {
-      "path": "/Users/dekker/code/ai/cspark/.deps/duckdb/libduckdb.dylib",
+      "path": "/Users/dekker/code/ai/lemo/.deps/duckdb/libduckdb.dylib",
       "version": "v1.4.3",
       "sha256": "e22548be6012078788cf5fd845835323c43d3e96c6ed55a45ae96a942b964acd"
     }
   },
   "initial_upgrade_runtime_artifacts": [
     {
-      "path": "/Users/dekker/.codex/worktrees/main-work-20261028/cspark/build/cspark",
+      "path": "/Users/dekker/.codex/worktrees/main-work-20261028/lemo/build/lemo",
       "sha256": "e0490eaec905ffe2c0df975613a75a649eae53e55c838d3ec7f869c3fbebd236"
     },
     {
-      "path": "/Users/dekker/.codex/worktrees/main-work-20261028/cspark/build/cspark_pg.so",
+      "path": "/Users/dekker/.codex/worktrees/main-work-20261028/lemo/build/lemo_pg.so",
       "sha256": "d3fd2e508dac21adec81898e348dda26cda0fe3390021be9cb598f9459a36fb9"
     },
     {
-      "path": "/Users/dekker/.codex/worktrees/main-work-20261028/cspark/.deps/duckdb-2.0.0/libduckdb.dylib",
+      "path": "/Users/dekker/.codex/worktrees/main-work-20261028/lemo/.deps/duckdb-2.0.0/libduckdb.dylib",
       "sha256": "e74bb071b704e4d86e7a273cba0d59317ddd8344d16fdd24a700ffa67ee356ef"
     }
   ],
@@ -269,8 +269,8 @@
     "passed": 76,
     "failed": 29,
     "seconds": 859.29,
-    "log": "/Users/dekker/.codex/worktrees/main-work-20261028/cspark/runs/duckdb-2-upgrade/full-regression.log",
-    "junit": "/Users/dekker/.codex/worktrees/main-work-20261028/cspark/runs/duckdb-2-upgrade/full-regression.xml"
+    "log": "/Users/dekker/.codex/worktrees/main-work-20261028/lemo/runs/duckdb-2-upgrade/full-regression.log",
+    "junit": "/Users/dekker/.codex/worktrees/main-work-20261028/lemo/runs/duckdb-2-upgrade/full-regression.xml"
   },
   "initial_upgrade_focused_repair": {
     "total": 6,
@@ -286,7 +286,7 @@
       "pg_integer_series",
       "pg_instant_range"
     ],
-    "log": "/Users/dekker/.codex/worktrees/main-work-20261028/cspark/runs/duckdb-2-upgrade/repair-tests.log"
+    "log": "/Users/dekker/.codex/worktrees/main-work-20261028/lemo/runs/duckdb-2-upgrade/repair-tests.log"
   },
   "initial_upgrade_latest_per_test_evidence": {
     "passed": 80,
@@ -309,7 +309,7 @@
         "errors": [
           {
             "C": "0A000",
-            "M": "cspark: local plan: frame initialization-only requires v65 frameless functions"
+            "M": "lemo: local plan: frame initialization-only requires v65 frameless functions"
           }
         ],
         "location": [
@@ -393,7 +393,7 @@
         "errors": [
           {
             "C": "XX000",
-            "M": "cspark: typed execution plan: matching operator lacks a proven partition key"
+            "M": "lemo: typed execution plan: matching operator lacks a proven partition key"
           }
         ],
         "location": [
@@ -412,7 +412,7 @@
         "errors": [
           {
             "C": "XX000",
-            "M": "cspark: typed execution plan: matching operator lacks a proven partition key"
+            "M": "lemo: typed execution plan: matching operator lacks a proven partition key"
           }
         ],
         "location": [
@@ -431,7 +431,7 @@
         "errors": [
           {
             "C": "XX000",
-            "M": "cspark: typed execution plan: matching operator lacks a proven partition key"
+            "M": "lemo: typed execution plan: matching operator lacks a proven partition key"
           }
         ],
         "location": [
@@ -450,7 +450,7 @@
         "errors": [
           {
             "C": "XX000",
-            "M": "cspark: typed execution plan: matching operator lacks a proven partition key"
+            "M": "lemo: typed execution plan: matching operator lacks a proven partition key"
           }
         ],
         "location": [
@@ -469,7 +469,7 @@
         "errors": [
           {
             "C": "XX000",
-            "M": "cspark: typed execution plan: matching operator lacks a proven partition key"
+            "M": "lemo: typed execution plan: matching operator lacks a proven partition key"
           }
         ],
         "location": [
@@ -488,7 +488,7 @@
         "errors": [
           {
             "C": "XX000",
-            "M": "cspark: typed execution plan: matching operator lacks a proven partition key"
+            "M": "lemo: typed execution plan: matching operator lacks a proven partition key"
           }
         ],
         "location": [
@@ -507,7 +507,7 @@
         "errors": [
           {
             "C": "XX000",
-            "M": "cspark: typed execution plan: matching operator lacks a proven partition key"
+            "M": "lemo: typed execution plan: matching operator lacks a proven partition key"
           }
         ],
         "location": [
@@ -526,7 +526,7 @@
         "errors": [
           {
             "C": "XX000",
-            "M": "cspark: typed execution plan: matching operator lacks a proven partition key"
+            "M": "lemo: typed execution plan: matching operator lacks a proven partition key"
           }
         ],
         "location": [
@@ -545,7 +545,7 @@
         "errors": [
           {
             "C": "0A000",
-            "M": "cspark: local plan: frame initialization-only requires v65 frameless functions"
+            "M": "lemo: local plan: frame initialization-only requires v65 frameless functions"
           }
         ],
         "location": [
@@ -564,7 +564,7 @@
         "errors": [
           {
             "C": "XX000",
-            "M": "cspark: typed execution plan: matching operator lacks a proven partition key"
+            "M": "lemo: typed execution plan: matching operator lacks a proven partition key"
           }
         ],
         "location": [
@@ -583,7 +583,7 @@
         "errors": [
           {
             "C": "XX000",
-            "M": "cspark: typed execution plan: matching operator lacks a proven partition key"
+            "M": "lemo: typed execution plan: matching operator lacks a proven partition key"
           }
         ],
         "location": [
@@ -602,7 +602,7 @@
         "errors": [
           {
             "C": "XX000",
-            "M": "cspark: typed execution plan: matching operator lacks a proven partition key"
+            "M": "lemo: typed execution plan: matching operator lacks a proven partition key"
           }
         ],
         "location": [
@@ -621,7 +621,7 @@
         "errors": [
           {
             "C": "XX000",
-            "M": "cspark: typed execution plan: matching operator lacks a proven partition key"
+            "M": "lemo: typed execution plan: matching operator lacks a proven partition key"
           }
         ],
         "location": [
@@ -640,7 +640,7 @@
         "errors": [
           {
             "C": "XX000",
-            "M": "cspark: typed execution plan: matching operator lacks a proven partition key"
+            "M": "lemo: typed execution plan: matching operator lacks a proven partition key"
           }
         ],
         "location": [
@@ -659,7 +659,7 @@
         "errors": [
           {
             "C": "XX000",
-            "M": "cspark: typed execution plan: matching operator lacks a proven partition key"
+            "M": "lemo: typed execution plan: matching operator lacks a proven partition key"
           }
         ],
         "location": [
@@ -678,7 +678,7 @@
         "errors": [
           {
             "C": "XX000",
-            "M": "cspark: typed execution plan: matching operator lacks a proven partition key"
+            "M": "lemo: typed execution plan: matching operator lacks a proven partition key"
           }
         ],
         "location": [
@@ -697,7 +697,7 @@
         "errors": [
           {
             "C": "XX000",
-            "M": "cspark: typed execution plan: matching operator lacks a proven partition key"
+            "M": "lemo: typed execution plan: matching operator lacks a proven partition key"
           }
         ],
         "location": [

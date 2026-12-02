@@ -8,7 +8,7 @@ Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：实际阅读 `Ad
 
 实际阅读 `CoalesceShufflePartitions.scala::apply/collectCoalesceGroups`、`AQEShuffleReadExec.scala` 的读取规格和输出属性，以及 `OptimizeSkewedJoin.scala::tryOptimizeJoinChildren` 的热点阈值、块子集、单侧复制和双侧 Cartesian 配对。测试阅读 `AdaptiveQueryExecSuite.scala` 的 SPARK-33933、SPARK-30524、SPARK-29544，核对物化顺序、分布要求及 Join 类型限制。上游测试未运行。
 
-采用物化统计驱动、保留计算与输出身份、阶段启动前调整、完整配对证明及独立开关；cspark 的物理准备/编码、选中 Attempt/generation、固定文件 Shuffle 和串行安装继续沿已有所有者。当前直接重证有界物理 Join 前沿，保留原输出 Exchange，不迁移完整 Catalyst 逻辑重优化、任意 Stage 增删、Spark HashedRelation 或 JVM。Hash 算法、局部 Join 执行仍归固定 DuckDB v2.0.0；本次没有新增 DuckDB 算子或更改其 Hash/聚合实现。完整 Spark 恢复、一般统计成本模型与全类型 skew 不在审计/迁移范围内。
+采用物化统计驱动、保留计算与输出身份、阶段启动前调整、完整配对证明及独立开关；lemo 的物理准备/编码、选中 Attempt/generation、固定文件 Shuffle 和串行安装继续沿已有所有者。当前直接重证有界物理 Join 前沿，保留原输出 Exchange，不迁移完整 Catalyst 逻辑重优化、任意 Stage 增删、Spark HashedRelation 或 JVM。Hash 算法、局部 Join 执行仍归固定 DuckDB v2.0.0；本次没有新增 DuckDB 算子或更改其 Hash/聚合实现。完整 Spark 恢复、一般统计成本模型与全类型 skew 不在审计/迁移范围内。
 
 ## 验证边界
 

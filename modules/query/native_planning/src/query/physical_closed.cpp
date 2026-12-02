@@ -113,8 +113,8 @@ bool ClosedRegionBuilder::closed_grouping_nonnull(const Expression &expression, 
     if (expression->kind == ExpressionKind::Cast && expression->children.size() == 1)
         return closed_grouping_nonnull(expression->children.front(), block);
     if (expression->kind != ExpressionKind::Scalar) return false;
-    if (expression->name == "__cspark_native_grouping") return true;
-    if (expression->name != "__cspark_native_aggregate" || !expression->children.empty() ||
+    if (expression->name == "__lemo_native_grouping") return true;
+    if (expression->name != "__lemo_native_aggregate" || !expression->children.empty() ||
         expression->integer <= 0 || static_cast<uint64_t>(expression->integer) > block.aggregates.size()) return false;
     const auto &aggregate = block.aggregates[static_cast<size_t>(expression->integer - 1)];
     return aggregate.function == "count" || aggregate.function == "count_star";
@@ -795,7 +795,7 @@ p::OutputRef ClosedRegionBuilder::closed_subquery(d::LogicalOperator &op, p::Dra
         }
         std::function<void(const Expression &)> grouping_functions = [&](const Expression &expression) {
             if (!expression) return;
-            if (expression->kind == ExpressionKind::Scalar && expression->name == "__cspark_native_grouping") {
+            if (expression->kind == ExpressionKind::Scalar && expression->name == "__lemo_native_grouping") {
                 std::vector<uint32_t> keys;
                 for (const auto &argument : expression->children) {
                     std::optional<uint32_t> found;

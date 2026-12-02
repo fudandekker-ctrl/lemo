@@ -23,8 +23,8 @@ def write(path, value):
 def validate_config(config):
     if config.get('queries') != list(range(1, 100)) or config.get('rounds') != [0, 1, 2, 3]:
         raise ValueError('nightly requires Q01–Q99, warmup R0 and formal R1–R3')
-    if set(config.get('engines', [])) != {'cspark', 'spark'}:
-        raise ValueError('nightly requires cspark and Spark SQL')
+    if set(config.get('engines', [])) != {'lemo', 'spark'}:
+        raise ValueError('nightly requires lemo and Spark SQL')
     metadata = config.get('nightly', {})
     for key in ('environment', 'resources', 'dataset', 'procedure', 'series', 'time'):
         if not metadata.get(key):
@@ -80,7 +80,7 @@ def preview(directory, config):
     normalized = []
     for item in items:
         row = {'query': item['query']}
-        for engine in ('cspark', 'spark'):
+        for engine in ('lemo', 'spark'):
             samples = item[engine]
             if len(samples) != 4 or {s['round'] for s in samples} != {0, 1, 2, 3}:
                 raise ValueError('missing or duplicate engine rounds')
@@ -102,9 +102,9 @@ def preview(directory, config):
         ids = metadata['cohorts'][str(size)]
         selected = [r for r in normalized if r['query'] in ids]
         totals.append({'count': size, 'queries': ids,
-                       'cspark': sum(r['cspark']['seconds'] for r in selected),
+                       'lemo': sum(r['lemo']['seconds'] for r in selected),
                        'spark': sum(r['spark']['seconds'] for r in selected),
-                       'failed_queries': sum(not(r['cspark']['success'] and r['spark']['success']) for r in selected),
+                       'failed_queries': sum(not(r['lemo']['success'] and r['spark']['success']) for r in selected),
                        'equal_queries': sum(r['checks'] is True for r in selected)})
     report = {'schema_version': 1, 'status': 'preview', 'main_commit': config['main_commit'],
               'source_sha256': config.get('source_sha256'), 'metadata': metadata, 'queries': normalized, 'totals': totals,
@@ -122,50 +122,50 @@ def render(report):
     ratio = lambda current, baseline: '%.3f×' % (current / baseline) if baseline and not reference_only else '—'
     table = lambda headers, rows: '<table><tr>' + ''.join('<th>'+esc(h)+'</th>' for h in headers) + '</tr>' + ''.join('<tr>'+''.join('<td>'+str(c)+'</td>' for c in r)+'</tr>' for r in rows)+'</table>'
     rows = report['queries']
-    summary = '<p>cspark 执行成功 <strong>%d/99</strong>，失败 <strong>%d</strong>；Spark 执行成功 <strong>%d/99</strong>，失败 <strong>%d</strong>；cspark 与 oracle 相同 <strong>%d/99</strong>。</p>' % (
-        sum(r['cspark']['success'] for r in rows), sum(not r['cspark']['success'] for r in rows),
+    summary = '<p>lemo 执行成功 <strong>%d/99</strong>，失败 <strong>%d</strong>；Spark 执行成功 <strong>%d/99</strong>，失败 <strong>%d</strong>；lemo 与 oracle 相同 <strong>%d/99</strong>。</p>' % (
+        sum(r['lemo']['success'] for r in rows), sum(not r['lemo']['success'] for r in rows),
         sum(r['spark']['success'] for r in rows), sum(not r['spark']['success'] for r in rows),
         sum(r['oracle_checks'] is True for r in rows))
     totals_rows = []
     for t in report['totals']:
         selected = [r for r in rows if r['query'] in t['queries']]
-        failed = [sum(not r[e]['success'] for r in selected) for e in ('cspark', 'spark')]
-        totals_rows.append([t['count'], seconds(t['cspark']), seconds(t['spark']),
-                            ratio(t['cspark'], t['spark']),
+        failed = [sum(not r[e]['success'] for r in selected) for e in ('lemo', 'spark')]
+        totals_rows.append([t['count'], seconds(t['lemo']), seconds(t['spark']),
+                            ratio(t['lemo'], t['spark']),
                             '%d / %d'%tuple(failed), t['equal_queries'],
                             '%d / %s'%(sum(r['oracle_checks'] is True for r in selected), str(sum(r.get('spark_oracle_checks') is True for r in selected)) if any(r.get('spark_oracle_checks') is not None for r in selected) else '—')])
-    totals = table(['SQL 集合', 'cspark 秒', 'Spark SQL 秒', 'cspark / Spark',
-                    '执行失败（cspark / Spark）', '双引擎结果一致', 'oracle 相同（cspark / Spark）'], totals_rows)
+    totals = table(['SQL 集合', 'lemo 秒', 'Spark SQL 秒', 'lemo / Spark',
+                    '执行失败（lemo / Spark）', '双引擎结果一致', 'oracle 相同（lemo / Spark）'], totals_rows)
     result = lambda v: '一致' if v is True else '差异' if v is False else '未验证'
-    functionality = table(['SQL', 'cspark 执行', 'Spark SQL 执行', 'cspark / oracle', 'Spark / oracle', 'Spark 结果'],
-                          [[r['query'], '成功' if r['cspark']['success'] else '失败', '成功' if r['spark']['success'] else '失败', result(r['oracle_checks']), result(r.get('spark_oracle_checks')), result(r['checks'])] for r in rows])
+    functionality = table(['SQL', 'lemo 执行', 'Spark SQL 执行', 'lemo / oracle', 'Spark / oracle', 'Spark 结果'],
+                          [[r['query'], '成功' if r['lemo']['success'] else '失败', '成功' if r['spark']['success'] else '失败', result(r['oracle_checks']), result(r.get('spark_oracle_checks')), result(r['checks'])] for r in rows])
     allocation=report['metadata'].get('resources',{}).get('allocation')
     shared=allocation is not None and not allocation['exclusive']
     performance_rows = []
     for r in rows:
-        current, baseline = r['cspark']['seconds'], r['spark']['seconds']
+        current, baseline = r['lemo']['seconds'], r['spark']['seconds']
         eligibility = '仅尝试耗时'
         if reference_only:
             eligibility = '历史参考' if baseline is not None else '历史轮次未全部成功'
-        elif r['checks'] is True and r['cspark']['success'] and r['spark']['success']:
+        elif r['checks'] is True and r['lemo']['success'] and r['spark']['success']:
             eligibility = '共享环境参考' if shared else '复用基线参考' if report.get('spark_reused') else '可比'
         delta = seconds(current - baseline) if baseline is not None and not reference_only else '—'
         performance_rows.append([r['query'], seconds(current), seconds(baseline), delta,
                                  ratio(current, baseline), eligibility])
-    performance = table(['SQL', 'cspark 秒', 'Spark SQL 秒', '差值 秒', 'cspark / Spark', '比较资格'],
+    performance = table(['SQL', 'lemo 秒', 'Spark SQL 秒', '差值 秒', 'lemo / Spark', '比较资格'],
                         performance_rows)
     if shared:
         performance='<p>共享资源验证：耗时仅供参考，不作为性能提升或退化证据。</p>'+performance
     metadata = dict(report['metadata'])
     metadata['源码快照 SHA-256'] = report.get('source_sha256') or '未提供'
     info = table(['项目', '记录'], [[esc(k), '<pre>'+esc(json.dumps(v,ensure_ascii=False,indent=2))+'</pre>' if isinstance(v,(dict,list)) else esc(v)] for k,v in metadata.items() if k != 'cohorts'])
-    sampling_note = report.get('sampling_note', '排除 R0，取 R1–R3 均值后求和；失败尝试和结果差异保留标记，不视为等价性能成绩。执行失败按 SQL 计数，R1–R3 任一轮失败即计入；失败和 oracle 相同列均按 cspark / Spark 顺序显示；— 表示未直接校验。oracle 不一致单列，不计入执行失败；缺少比较证据为未验证。65/91/99 是相互包含的固定集合，不可相加，也不表示通过数。')
-    layout = report.get('cspark_layout_comparison')
-    layout_html = render_cspark_layout(layout, table, seconds) if layout else ''
-    return '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Nightly 报告</title><style>body{max-width:1200px;margin:30px auto;padding:20px;background:#f5f7fa;color:#203044;font:14px/1.7 system-ui}section{background:white;padding:24px;margin:20px 0;border-radius:10px}table{width:100%;border-collapse:collapse}td,th{padding:10px;border-bottom:1px solid #ddd;text-align:left}pre{white-space:pre-wrap;overflow-wrap:anywhere}summary{cursor:pointer}</style><h1>Nightly · TPC-DS SF10 · 99 SQL</h1><p>状态：'+esc(report['status'])+' · 版本：'+esc(report['main_commit'])+'</p><section><h2>结论摘要</h2>'+summary+totals+'<p>'+esc(sampling_note)+'</p></section>'+layout_html+'<section><details><summary>基本信息与测试过程</summary>'+info+'</details></section><section><h2>功能回归</h2><details><summary>展开 99 条结果</summary>'+functionality+'</details></section><section><h2>性能回归 · cspark vs Spark SQL</h2>'+performance+'</section></html>'
+    sampling_note = report.get('sampling_note', '排除 R0，取 R1–R3 均值后求和；失败尝试和结果差异保留标记，不视为等价性能成绩。执行失败按 SQL 计数，R1–R3 任一轮失败即计入；失败和 oracle 相同列均按 lemo / Spark 顺序显示；— 表示未直接校验。oracle 不一致单列，不计入执行失败；缺少比较证据为未验证。65/91/99 是相互包含的固定集合，不可相加，也不表示通过数。')
+    layout = report.get('lemo_layout_comparison')
+    layout_html = render_lemo_layout(layout, table, seconds) if layout else ''
+    return '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Nightly 报告</title><style>body{max-width:1200px;margin:30px auto;padding:20px;background:#f5f7fa;color:#203044;font:14px/1.7 system-ui}section{background:white;padding:24px;margin:20px 0;border-radius:10px}table{width:100%;border-collapse:collapse}td,th{padding:10px;border-bottom:1px solid #ddd;text-align:left}pre{white-space:pre-wrap;overflow-wrap:anywhere}summary{cursor:pointer}</style><h1>Nightly · TPC-DS SF10 · 99 SQL</h1><p>状态：'+esc(report['status'])+' · 版本：'+esc(report['main_commit'])+'</p><section><h2>结论摘要</h2>'+summary+totals+'<p>'+esc(sampling_note)+'</p></section>'+layout_html+'<section><details><summary>基本信息与测试过程</summary>'+info+'</details></section><section><h2>功能回归</h2><details><summary>展开 99 条结果</summary>'+functionality+'</details></section><section><h2>性能回归 · lemo vs Spark SQL</h2>'+performance+'</section></html>'
 
 
-def render_cspark_layout(layout, table, seconds):
+def render_lemo_layout(layout, table, seconds):
     totals = table(['SQL 集合', '历史无分区秒', '本轮月分区秒', 'oracle 相同（历史 / 本轮）'],
                    [[r['count'], seconds(r['plain_seconds']), seconds(r['partition_seconds']),
                      f"{r['plain_oracle']} / {r['partition_oracle']}"] for r in layout['totals']])
@@ -187,10 +187,10 @@ def render_cspark_layout(layout, table, seconds):
                       seconds(evidence['file_planning_ms']) if scanned else '—', description])
     observations = table(['SQL', '历史无分区秒', '本轮月分区秒', '本轮 Iceberg 文件规划毫秒', '本轮日志'],
                          cases)
-    return ('<section><h2>cspark · 历史无分区与本轮月分区</h2>'
+    return ('<section><h2>lemo · 历史无分区与本轮月分区</h2>'
             '<p>无分区取 11 月 6 日 nightly 正式轮 R1–R3 均值，月分区取本机单轮。'
             '机器、制品、资源和预热条件不同，耗时仅作历史参考。</p>'
-            + totals + '<details><summary>展开 99 条 cspark 对照</summary>' + details + '</details>'
+            + totals + '<details><summary>展开 99 条 lemo 对照</summary>' + details + '</details>'
             '<h3>代表查询的现有日志</h3>' + observations + '</section>')
 
 
@@ -224,7 +224,7 @@ def render_history(records):
         except ValueError:
             return raw
     def counts(report, engine, field='success'):
-        key = 'oracle_checks' if engine == 'cspark' else 'spark_oracle_checks'
+        key = 'oracle_checks' if engine == 'lemo' else 'spark_oracle_checks'
         values = [q[engine]['success'] if field == 'success' else q.get(key) for q in report['queries']]
         if not any(v is not None for v in values):
             return '未验证'
@@ -247,17 +247,17 @@ def render_history(records):
         cards = '<div class="cards">' + ''.join(
             '<div class="card">'+label+'<b>'+esc(value)+'</b><small>'+note+'</small></div>'
             for label, value, note in [
-                ('cspark 执行成功', counts(report, 'cspark'), '按该次报告实际采样统计'),
-                ('cspark / oracle', counts(report, 'cspark', 'oracle'), '严格结果比较'),
+                ('lemo 执行成功', counts(report, 'lemo'), '按该次报告实际采样统计'),
+                ('lemo / oracle', counts(report, 'lemo', 'oracle'), '严格结果比较'),
                 ('Spark 执行成功', counts(report, 'spark'), '按该次报告实际采样统计'),
                 ('已归档测试', str(len(ordered)), '包含首条基线与后续明确保留记录')]) + '</div>'
-        latest = '<div class="panel"><div class="top"><div><h2>最新结果</h2><p class="muted">'+esc(timestamp(report))+' · '+esc(report['main_commit'][:8])+'</p></div><a class="button" href="'+report_url(ident, report)+'">查看完整报告 →</a></div><div class="toolbar"><span class="badge">TPC-DS · SF10</span><span class="badge">'+sampling(report)+'</span><span class="badge">'+esc(report['metadata']['series'])+'</span></div><p>cspark 与 oracle 严格一致 '+counts(report, 'cspark', 'oracle')+'；Spark 与 oracle 严格一致 '+counts(report, 'spark', 'oracle')+'。</p></div>'
+        latest = '<div class="panel"><div class="top"><div><h2>最新结果</h2><p class="muted">'+esc(timestamp(report))+' · '+esc(report['main_commit'][:8])+'</p></div><a class="button" href="'+report_url(ident, report)+'">查看完整报告 →</a></div><div class="toolbar"><span class="badge">TPC-DS · SF10</span><span class="badge">'+sampling(report)+'</span><span class="badge">'+esc(report['metadata']['series'])+'</span></div><p>lemo 与 oracle 严格一致 '+counts(report, 'lemo', 'oracle')+'；Spark 与 oracle 严格一致 '+counts(report, 'spark', 'oracle')+'。</p></div>'
     numbers = {ident: number for number, (ident, _) in enumerate(records, 1)}
     for ident, report in ordered:
         number = numbers[ident]
         name = report.get('record_name', 'Nightly')
-        history.append('<tr><td class="meta-time">第 '+str(number)+' 次 · '+esc(name)+'<small>'+esc(timestamp(report))+'</small></td><td><code>'+esc(report['main_commit'][:8])+'</code></td><td>'+sampling(report)+'</td><td>'+counts(report, 'cspark')+'<small>oracle 一致 '+counts(report, 'cspark', 'oracle')+'</small></td><td>'+counts(report, 'spark')+'<small>oracle 一致 '+counts(report, 'spark', 'oracle')+'</small></td><td><a href="'+report_url(ident, report)+'">查看报告 →</a></td></tr>')
-    table = '<div class="panel"><div class="top"><h2>历史测试</h2><span class="muted">'+str(len(records))+' 次已归档 · 按测试时间倒序，最新在前</span></div><div class="scroll"><table><thead><tr><th>归档序号 / 测试时间</th><th>版本</th><th>范围与采样</th><th>cspark 执行</th><th>Spark 执行</th><th>详情</th></tr></thead><tbody>'+''.join(history)+'</tbody></table></div></div>'
+        history.append('<tr><td class="meta-time">第 '+str(number)+' 次 · '+esc(name)+'<small>'+esc(timestamp(report))+'</small></td><td><code>'+esc(report['main_commit'][:8])+'</code></td><td>'+sampling(report)+'</td><td>'+counts(report, 'lemo')+'<small>oracle 一致 '+counts(report, 'lemo', 'oracle')+'</small></td><td>'+counts(report, 'spark')+'<small>oracle 一致 '+counts(report, 'spark', 'oracle')+'</small></td><td><a href="'+report_url(ident, report)+'">查看报告 →</a></td></tr>')
+    table = '<div class="panel"><div class="top"><h2>历史测试</h2><span class="muted">'+str(len(records))+' 次已归档 · 按测试时间倒序，最新在前</span></div><div class="scroll"><table><thead><tr><th>归档序号 / 测试时间</th><th>版本</th><th>范围与采样</th><th>lemo 执行</th><th>Spark 执行</th><th>详情</th></tr></thead><tbody>'+''.join(history)+'</tbody></table></div></div>'
     groups = {}
     for ident, report in reversed(ordered):
         groups.setdefault(report['metadata']['series'], []).append((ident, report))
@@ -296,19 +296,19 @@ def render_history(records):
             content += '<tr><td><a href="'+report_url(ident, record)+'">第 '+str(numbers[ident])+' 次 · '+esc(record.get('record_name', 'Nightly'))+'</a></td><td>'+esc(timestamp(record))+'<small>'+esc(record['main_commit'][:8])+'</small></td><td>'+sampling(record)+'</td></tr>'
         content += '</tbody></table></div></div>'
         for size in (65, 91, 99):
-            lines = [(engine, color, [next(t[engine] for t in r['totals'] if t['count'] == size) for _, r in selected]) for engine, color in [('cspark', '#298878'), ('spark', '#527bc5')]]
+            lines = [(engine, color, [next(t[engine] for t in r['totals'] if t['count'] == size) for _, r in selected]) for engine, color in [('lemo', '#298878'), ('spark', '#527bc5')]]
             content += chart(str(size)+' SQL · 尝试耗时（秒）', lines)
         def verified_count(record, key, engine=None):
             values = [q[engine].get('success') if engine else q.get(key) for q in record['queries']]
             return sum(v is True for v in values) if all(v is not None for v in values) else None
-        content += chart('执行成功（查询数）', [(engine, color, [verified_count(r, 'success', engine) for _, r in selected]) for engine, color in [('cspark', '#298878'), ('spark', '#527bc5')]], 99)
-        content += chart('oracle 一致（查询数）', [(engine, color, [verified_count(r, key) for _, r in selected]) for engine, key, color in [('cspark', 'oracle_checks', '#298878'), ('spark', 'spark_oracle_checks', '#527bc5')]], 99)
+        content += chart('执行成功（查询数）', [(engine, color, [verified_count(r, 'success', engine) for _, r in selected]) for engine, color in [('lemo', '#298878'), ('spark', '#527bc5')]], 99)
+        content += chart('oracle 一致（查询数）', [(engine, color, [verified_count(r, key) for _, r in selected]) for engine, key, color in [('lemo', 'oracle_checks', '#298878'), ('spark', 'spark_oracle_checks', '#527bc5')]], 99)
         content += chart('双引擎结果一致（查询数）', [('双引擎一致', '#527bc5', [verified_count(r, 'checks') for _, r in selected])], 99)
         trends.append(content)
     empty = '<div class="panel empty"><h2>尚无归档记录</h2><p class="muted">完整测试明确保存后，会在这里展示。</p></div>'
     timeline = '<div class="panel"><h2>Nightly 测试 · 手动触发</h2><div class="timeline"><div class="step"><b>01 / 触发测试</b><small>固定 SF10 · 完整 99 SQL</small>R0 预热 + R1–R3 正式轮</div><div class="step"><b>02 / 查看结果</b><small>执行与结果比较分别报告</small>结论 / 环境 / 功能 / 耗时</div><div class="step"><b>03 / 明确保留</b><small>保存后才计入历史与趋势</small>原始结果和失败记录保持不变</div></div></div>'
     script = "document.querySelectorAll('[data-view]').forEach(b=>b.addEventListener('click',()=>{document.querySelectorAll('[data-panel]').forEach(p=>p.hidden=p.dataset.panel!==b.dataset.view);document.querySelectorAll('[data-view]').forEach(n=>n.classList.toggle('active',n===b));document.getElementById('title').textContent=b.textContent;window.scrollTo(0,0)}));"
-    return '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>cspark · Nightly 测试报告</title><style>'+HISTORY_STYLE+'</style><aside><strong>cspark<span style="color:#69b6ac">.</span></strong><small>集成测试 · 统一报告</small><button type="button" class="active" data-view="list">测试与结果</button><button type="button" data-view="trends">趋势汇总</button><div class="nav-note">TPC-DS SF10 · 99 SQL<br>仅展示明确保留的测试</div></aside><main><header class="top"><div><div class="eyebrow">ENGINEERING / TEST REPORTS</div><h1 id="title">测试与结果</h1><span class="muted">固定流程运行 → 结果预览 → 明确保留后归档。</span></div><span class="badge green">真实归档 · '+str(len(ordered))+' 次</span></header><div data-panel="list">'+timeline+cards+latest+(table if ordered else empty)+'</div><div data-panel="trends" hidden><div class="notice">所有归档均展示观测点；只有数据、资源、配置、SQL 清单及采样方式相同的相邻观测连线。未验证显示缺失标记，不计作 0。不跨采样计算性能提升。65 / 91 / 99 为相互包含的固定集合；失败尝试和结果差异保留，不视为等价性能成绩。</div>'+(''.join(trends) or empty)+'</div><footer class="footer">时间统一显示为 UTC+08:00。执行成功、oracle 一致与双引擎一致分别统计；缺少比较证据显示未验证。完整环境和原始结论见单次报告。</footer></main><script>'+script+'</script></html>'
+    return '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>lemo · Nightly 测试报告</title><style>'+HISTORY_STYLE+'</style><aside><strong>lemo<span style="color:#69b6ac">.</span></strong><small>集成测试 · 统一报告</small><button type="button" class="active" data-view="list">测试与结果</button><button type="button" data-view="trends">趋势汇总</button><div class="nav-note">TPC-DS SF10 · 99 SQL<br>仅展示明确保留的测试</div></aside><main><header class="top"><div><div class="eyebrow">ENGINEERING / TEST REPORTS</div><h1 id="title">测试与结果</h1><span class="muted">固定流程运行 → 结果预览 → 明确保留后归档。</span></div><span class="badge green">真实归档 · '+str(len(ordered))+' 次</span></header><div data-panel="list">'+timeline+cards+latest+(table if ordered else empty)+'</div><div data-panel="trends" hidden><div class="notice">所有归档均展示观测点；只有数据、资源、配置、SQL 清单及采样方式相同的相邻观测连线。未验证显示缺失标记，不计作 0。不跨采样计算性能提升。65 / 91 / 99 为相互包含的固定集合；失败尝试和结果差异保留，不视为等价性能成绩。</div>'+(''.join(trends) or empty)+'</div><footer class="footer">时间统一显示为 UTC+08:00。执行成功、oracle 一致与双引擎一致分别统计；缺少比较证据显示未验证。完整环境和原始结论见单次报告。</footer></main><script>'+script+'</script></html>'
 
 
 def retain(root, directory):
@@ -381,19 +381,19 @@ def retain(root, directory):
     print('Archived: ' + str(target / 'index.html'))
 
 
-def preview_cspark_once(directory, baseline):
+def preview_lemo_once(directory, baseline):
     """Use the shared presentation with actual single-round and reused Spark evidence."""
     from nightly_compare import compare, normalize
     directory, baseline = Path(directory).resolve(), Path(baseline).resolve()
     config = read(directory/'nightly-config.json')
-    single = read(directory/'cspark-single-round.json')
+    single = read(directory/'lemo-single-round.json')
     skipped = config.get('skip_oracle', False)
     previous = read(baseline/'nightly-config.json')
     validate_config(previous)
     if single.get('status') != 'complete' or single.get('main_commit') != config['main_commit']:
         raise ValueError('single-round observation is incomplete or its commit differs')
-    if config.get('mode') != 'cspark-single-round' or config.get('rounds') != [0]:
-        raise ValueError('expected one actual cspark round')
+    if config.get('mode') != 'lemo-single-round' or config.get('rounds') != [0]:
+        raise ValueError('expected one actual lemo round')
     environment_differences = {}
     for key in ('dataset', 'cohorts'):
         if config['nightly'][key] != previous['nightly'][key]:
@@ -454,7 +454,7 @@ def preview_cspark_once(directory, baseline):
             if sample['status'] == 'succeeded':
                 spark_actual = reuse(Path('spark-results')/(prefix+'-actual.json'))
                 schema = reuse(Path('spark-results')/(prefix+'-schema.json'))
-                if item['cspark']['status'] == 'succeeded' and ref['status'] == 'succeeded':
+                if item['lemo']['status'] == 'succeeded' and ref['status'] == 'succeeded':
                     types = [v['type'] for v in schema['fields']]
                     paired = compare(normalize(actual, types), normalize(spark_actual, types),
                         ref.get('ordered', True), ref.get('order_keys'))['comparison_ok']
@@ -466,7 +466,7 @@ def preview_cspark_once(directory, baseline):
             oracle_checks.append(oracle_check)
         aggregate = lambda values: all(values) if all(v is not None for v in values) else None
         rows.append({'query': q,
-            'cspark': {'success': item['cspark']['status'] == 'succeeded', 'seconds': item['cspark']['seconds'], 'samples': [item['cspark']]},
+            'lemo': {'success': item['lemo']['status'] == 'succeeded', 'seconds': item['lemo']['seconds'], 'samples': [item['lemo']]},
             'spark': {'success': all(v['status'] == 'succeeded' for v in samples), 'seconds': statistics.mean(v['seconds'] for v in samples), 'samples': samples},
             'checks': aggregate(checks), 'oracle_checks': item['check']['comparison_ok'] if not skipped and item['check']['status'] == 'compared' else None,
             'spark_oracle_checks': aggregate(oracle_checks)})
@@ -476,13 +476,13 @@ def preview_cspark_once(directory, baseline):
         provenance['environment_differences'] = environment_differences
     write(evidence/'manifest.json', provenance)
     metadata = dict(config['nightly'])
-    metadata['sampling'] = {'cspark': '本次单轮 R0，无独立预热', 'spark': '复用原运行 R1–R3 均值，本次未运行 Spark'}
+    metadata['sampling'] = {'lemo': '本次单轮 R0，无独立预热', 'spark': '复用原运行 R1–R3 均值，本次未运行 Spark'}
     metadata['spark_reuse'] = {k:v for k,v in provenance.items() if k != 'files'}
-    metadata['procedure'] = ['cspark 本次执行 99 SQL 各一次，无独立预热；同文件 oracle 对照',
+    metadata['procedure'] = ['lemo 本次执行 99 SQL 各一次，无独立预热；同文件 oracle 对照',
         'Spark 复用记录在 spark_reuse 的原始 R1–R3；按实际结果重新计算双引擎及 Spark/oracle 比较',
-        '未运行新的 Spark SQL；不补造 cspark 其他轮次；非完整 nightly，不自动归档']
+        '未运行新的 Spark SQL；不补造 lemo 其他轮次；非完整 nightly，不自动归档']
     if skipped:
-        metadata['procedure'] = ['cspark 本次执行 99 SQL 各一次，无独立预热；按要求跳过 oracle',
+        metadata['procedure'] = ['lemo 本次执行 99 SQL 各一次，无独立预热；按要求跳过 oracle',
             'Spark 复用原始 R1–R3；oracle 与双引擎结果比较均未验证（缺少本轮顺序语义证据）',
             '未运行新的 Spark SQL；非完整 nightly，不自动归档']
     totals = []
@@ -490,14 +490,14 @@ def preview_cspark_once(directory, baseline):
         ids = metadata['cohorts'][str(size)]
         selected = [r for r in rows if r['query'] in ids]
         totals.append({'count': size, 'queries': ids,
-            'cspark': sum(r['cspark']['seconds'] for r in selected),
+            'lemo': sum(r['lemo']['seconds'] for r in selected),
             'spark': sum(r['spark']['seconds'] for r in selected),
-            'failed_queries': sum(not(r['cspark']['success'] and r['spark']['success']) for r in selected),
+            'failed_queries': sum(not(r['lemo']['success'] and r['spark']['success']) for r in selected),
             'equal_queries': sum(r['checks'] is True for r in selected)})
     report = {'schema_version': 1, 'status': 'single-round-preview', 'main_commit': config['main_commit'],
         'source_sha256': config['source_sha256'], 'metadata': metadata, 'queries': rows,
         'totals': totals, 'spark_reused': True,
-        'sampling_note': 'cspark 使用本次单轮 R0 耗时，无独立预热；Spark 使用标明来源的原运行 R1–R3 均值，本次未运行 Spark。轮次与冷热条件不同，性能比值仅作复用基线参考。失败尝试和结果差异保留标记，不视为等价性能成绩。65/91/99 为固定嵌套清单；缺少比较证据显示未验证。非完整 nightly，未归档。'}
+        'sampling_note': 'lemo 使用本次单轮 R0 耗时，无独立预热；Spark 使用标明来源的原运行 R1–R3 均值，本次未运行 Spark。轮次与冷热条件不同，性能比值仅作复用基线参考。失败尝试和结果差异保留标记，不视为等价性能成绩。65/91/99 为固定嵌套清单；缺少比较证据显示未验证。非完整 nightly，未归档。'}
     if 'build_image' in environment_differences:
         report['sampling_note'] += (' 本次经明确允许复用构建镜像不同的历史 Spark 数据：本次构建镜像 '
             + images['build'] + '；Spark 基线构建镜像 ' + old_images['build']
@@ -506,8 +506,8 @@ def preview_cspark_once(directory, baseline):
         report['sampling_note'] += (' 本次经明确允许复用 CPU 亲和性不同的历史 Spark 数据，核数及分组等配置保持一致；'
             '具体绑定差异：' + json.dumps(environment_differences['cpu_affinity'], ensure_ascii=False)
             + '。不能据此判断同期或稳定性能提升。')
-    write(directory/'cspark-single-round-report.json', report)
+    write(directory/'lemo-single-round-report.json', report)
     page = render(report)
-    for name in ('nightly.html', 'report.html', 'cspark-single-round.html'):
+    for name in ('nightly.html', 'report.html', 'lemo-single-round.html'):
         (directory/name).write_text(page)
     return report

@@ -91,17 +91,17 @@ def build_package(root, args):
 def workload_config(root, site, directory, run_id, package, args, facts):
     config = make_config(root, site, directory, run_id,
                          read(package / 'nightly-config.json')['source_sha256'], facts)
-    if args.tpcds_cspark_once:
+    if args.tpcds_lemo_once:
         if not args.spark_baseline:
             raise ValueError('single-round testing requires --spark-baseline; Spark will not be restarted')
-        config.update(mode='cspark-single-round', engines=['cspark'], rounds=[0],
+        config.update(mode='lemo-single-round', engines=['lemo'], rounds=[0],
                       spark_baseline=str(args.spark_baseline.resolve()))
         config['skip_oracle'] = args.skip_oracle
         for suffix in ('build_image_difference', 'cpu_affinity_difference'):
             key = 'spark_baseline_allow_' + suffix
             config[key] = site.get(key, False)
     if args.tpcds_trace:
-        config.update(mode='cspark-trace', engines=['cspark'], rounds=[0], queries=args.tpcds_trace, trace=True)
+        config.update(mode='lemo-trace', engines=['lemo'], rounds=[0], queries=args.tpcds_trace, trace=True)
         config['shuffle_output_budgets'] = {
             key: value for key, value in [('memory', args.trace_shuffle_memory_bytes),
                                          ('disk', args.trace_shuffle_disk_bytes)] if value is not None}
@@ -111,7 +111,7 @@ def workload_config(root, site, directory, run_id, package, args, facts):
         if args.trace_shuffle_parquet:
             config['parquet_experiment'] = args.trace_shuffle_parquet
         config['nightly']['procedure'] = [
-            'selected SF10 SQL trace once on cspark; no Spark workload or nightly archive',
+            'selected SF10 SQL trace once on lemo; no Spark workload or nightly archive',
             'fixed read-only data and SQL pins; installed package; startup excluded from SQL timing',
             'AQE on' if not args.trace_runtime_filter else 'AQE off; runtime-filter=' + args.trace_runtime_filter,
             'DuckDB oracle skipped; result comparison not verified' if args.trace_skip_oracle else
@@ -154,7 +154,7 @@ def install_deploy(root, args):
     run_id, directory = new_directory(root)
     deployment = Deployment(site, directory, run_id)
     lease = ResourceLease(deployment.remote, site, root, run_id, False,
-                          bool(args.tpcds_cspark_once or args.tpcds_trace), args.nightly_exclusive)
+                          bool(args.tpcds_lemo_once or args.tpcds_trace), args.nightly_exclusive)
     installed = False
     with Progress(directory) as progress:
         deployment.progress = progress
@@ -228,10 +228,10 @@ def deployment_lock(directory):
 
 def read_container(deployment, name):
     import json
-    if not name.startswith('cspark-nightly-' + deployment.run_id + '-'):
+    if not name.startswith('lemo-nightly-' + deployment.run_id + '-'):
         raise ValueError('container does not belong to this deployment')
     info = json.loads(deployment.docker('inspect', name))[0]
-    if info['Config']['Labels'].get('cspark.nightly') != deployment.run_id:
+    if info['Config']['Labels'].get('lemo.nightly') != deployment.run_id:
         raise ValueError('container ownership label differs')
     return info
 
@@ -255,8 +255,8 @@ def test_deployment(root, args):
         deployment.owned, deployment.runtime = saved['owned'], saved['runtime']
         config = read(directory / 'nightly-config.json')
         if not args.cleanup_deployment:
-            expected_mode = ('cspark-trace' if args.tpcds_trace else
-                             'cspark-single-round' if args.tpcds_cspark_once else None)
+            expected_mode = ('lemo-trace' if args.tpcds_trace else
+                             'lemo-single-round' if args.tpcds_lemo_once else None)
             if config.get('mode') != expected_mode:
                 raise ValueError('test mode differs from the installed workload; select the matching nightly/single-round/trace mode')
         if args.planning_engine and args.planning_engine != config['nightly']['planning_engine']:
@@ -267,7 +267,7 @@ def test_deployment(root, args):
             raise ValueError('Spark baseline differs from the installed workload')
         if args.tpcds_trace and args.tpcds_trace != config.get('queries'):
             raise ValueError('trace selection differs from the installed workload')
-        if args.tpcds_cspark_once and config.get('mode') != 'cspark-single-round':
+        if args.tpcds_lemo_once and config.get('mode') != 'lemo-single-round':
             raise ValueError('installed workload is not single-round')
         if args.trace_runtime_filter and args.trace_runtime_filter != config.get('runtime_filter'):
             raise ValueError('runtime-filter is fixed by installation')
@@ -283,7 +283,7 @@ def test_deployment(root, args):
         if args.nightly_exclusive and not saved['request']['exclusive']:
             raise ValueError('exclusive mode is fixed by installation')
         lease = ResourceLease(deployment.remote, site, root, run_id, False,
-                              config.get('mode') in ('cspark-single-round', 'cspark-trace'),
+                              config.get('mode') in ('lemo-single-round', 'lemo-trace'),
                               saved['request']['exclusive'])
         lease.request = dict(saved['request'], resume=True)
         acquired = False
@@ -303,7 +303,7 @@ def test_deployment(root, args):
                         raise RuntimeError('deployed service is no longer running: ' + name)
                 if args.cleanup_deployment:
                     saved['status'] = 'released'
-                elif config.get('mode') == 'cspark-trace':
+                elif config.get('mode') == 'lemo-trace':
                     from nightly.resource_sampling import ResourceSampling
                     with ResourceSampling(site, directory):
                         deployment.execute(config)
@@ -329,7 +329,7 @@ def test_deployment(root, args):
                     lease.close(handoff=True)
                 else:
                     lease.close()
-        if config.get('mode') == 'cspark-trace' and not args.cleanup_deployment:
+        if config.get('mode') == 'lemo-trace' and not args.cleanup_deployment:
             from tpcds_trace import render_trace
             render_trace(directory)
         print('Report: ' + str(directory / 'nightly.html'), flush=True)

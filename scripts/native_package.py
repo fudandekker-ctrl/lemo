@@ -244,7 +244,7 @@ def make_kit(environment, destination, expected):
     # CMake imported targets are prefix-relative. Make pkg-config metadata
     # prefix-relative too instead of retaining the producer's absolute path.
     relocate_pkgconfig(destination / 'grpc', grpc)
-    receipt = destination / 'grpc/cspark-build-receipt.json'
+    receipt = destination / 'grpc/lemo-build-receipt.json'
     grpc_files = {str(p.relative_to(receipt.parent)): build_cache.sha(p)
                   for p in receipt.parent.rglob('*') if p.is_file() and p != receipt}
     receipt.write_text(json.dumps({'identity': expected['grpc'], 'files': grpc_files}, sort_keys=True))
@@ -274,7 +274,7 @@ def acquire(environment, prepare):
     args, root = environment.args, environment.root
     expected = identity(root, args.build_type)
     cache = Path(getattr(args, 'dependency_cache', None) or
-                 os.environ.get('CSPARK_DEPENDENCY_CACHE', Path.home() / '.cache/cspark/native-v1')).expanduser().resolve()
+                 os.environ.get('LEMO_DEPENDENCY_CACHE', Path.home() / '.cache/lemo/native-v1')).expanduser().resolve()
     if any(cache.is_relative_to(checkout) for checkout in checkouts(root)):
         raise PackageError('Dependency package cache must be outside all worktrees')
     key = key_for(expected)

@@ -57,7 +57,7 @@ Gather 表达的完整域要求可以由已有分布满足，保存图不要求�
 
 ## 保存字段与校验边界
 
-[保存 codec](../../../modules/query/plan/src/plan_codec.cpp)以 `CSPARK_EXECUTION_PLAN VERSION` 开头，依次保存 query、DuckDBHash 分区规则、结果 Stage、策略说明、固定 snapshots、result_port 和 Stage 集合。Stage 必须携带 native_plan。
+[保存 codec](../../../modules/query/plan/src/plan_codec.cpp)以 `LEMO_EXECUTION_PLAN VERSION` 开头，依次保存 query、DuckDBHash 分区规则、结果 Stage、策略说明、固定 snapshots、result_port 和 Stage 集合。Stage 必须携带 native_plan。
 
 Task 保存 task ID、原生变体/逻辑分区身份和精确输入集合。输入按 producer（Stage/Task/partition/port）、empty 或 uri 编码，始终保存 range 标志；输入端口包含 kind、Exchange、输入索引及 read_group 标志。读取种类接受 Source(0)、Narrow(1)、Shuffle(2)、Broadcast(3)、Gather(4)、PartitionPairs(9)、MapRange(10)；旧 skew 读取编号 5..8 废弃、不复用，内存校验和解码均拒绝。PartitionPairs 要求图格式26的实际 Inner Join 资格，逐桶核对不交叠左子集与每组右侧完整覆盖；MapRange 仅允许广播/MapPipeline 的 probe，保持完整且不重复的块覆盖，不继承原 Hash/顺序属性。TableOutput 和 Range 读取继续由原生图合同校验。
 
@@ -150,7 +150,7 @@ Cartesian 分区对按左右分区位置的商/余数映射，单 RDD 域和单 
 ## EXPLAIN 展示边界
 
 <a id="explain-display-boundary"></a>
-默认EXPLAIN使用Stage/Exchange摘要：保留`CSPARK_PLAN 1`头、结果Stage、计算format/scope/所需Task协议、真实`task_count`、输入记录与逻辑Shuffle块计数，按输入端口/Exchange/生产Stage聚合读取关系，并汇总输出布局。共享读取的`map_envelope`/`bucket_envelope`（文本为`shared_read_envelope`）是范围外包络，不代替完整覆盖证明，不能据此认定区间内无缺口。EXPLAIN始终先编译、校验并接纳完整不可变计划；摘要和截断不改变执行计划编码、Task绑定或容量/Schema/依赖检查。
+默认EXPLAIN使用Stage/Exchange摘要：保留`LEMO_PLAN 1`头、结果Stage、计算format/scope/所需Task协议、真实`task_count`、输入记录与逻辑Shuffle块计数，按输入端口/Exchange/生产Stage聚合读取关系，并汇总输出布局。共享读取的`map_envelope`/`bucket_envelope`（文本为`shared_read_envelope`）是范围外包络，不代替完整覆盖证明，不能据此认定区间内无缺口。EXPLAIN始终先编译、校验并接纳完整不可变计划；摘要和截断不改变执行计划编码、Task绑定或容量/Schema/依赖检查。
 
 总描述预算最多480 KiB，低于服务原有512 KiB回复守卫；查询上下文描述使用同一构造器的32 KiB预算，不再先生成全文再硬切。构造时按完整记录接纳并预留截断提示空间，超出时明确`description_truncated`及未展示Stage数。每Stage最多展示64组输入、64组输出、64个Exchange/读取组；额外记录计数仍完整统计并标出省略，源码中的这些展示预算不改变运行容量。
 

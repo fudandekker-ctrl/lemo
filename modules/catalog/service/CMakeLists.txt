@@ -80,9 +80,6 @@ target_link_libraries(lemo_iceberg_service PUBLIC lemo_internal_catalog iceberg_
 set(LEMO_HUDI_BRIDGE "${CMAKE_CURRENT_SOURCE_DIR}/../../../.deps/hudi/run" CACHE FILEPATH "Isolated Hudi bridge launcher")
 target_compile_definitions(lemo_iceberg_service PRIVATE LEMO_HUDI_BRIDGE="${LEMO_HUDI_BRIDGE}")
 add_executable(lemo-metadata src/main.cpp)
-add_custom_command(TARGET lemo-metadata POST_BUILD
-  COMMAND ${CMAKE_COMMAND} -E create_symlink "$<TARGET_FILE_NAME:lemo-metadata>" "$<TARGET_FILE_DIR:lemo-metadata>/cspark-metadata")
-add_custom_target(cspark-metadata DEPENDS lemo-metadata)
 target_link_libraries(lemo-metadata PRIVATE lemo_iceberg_service)
 add_executable(metadata_fault_worker ../metastore/tests/metadata_fault_worker.cpp)
 target_link_libraries(metadata_fault_worker PRIVATE lemo_iceberg_service)

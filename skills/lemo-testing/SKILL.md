@@ -1,0 +1,39 @@
+---
+name: lemo-testing
+description: Use when selecting or executing lemo verification, reviewing test evidence, diagnosing validation failures, or handling nightly, single-round TPC-DS and selected SQL RPC trace workflows. Analysis and historical-report requests do not authorize execution.
+---
+
+# lemo 测试与证据
+
+在当前 checkout 读取 [AGENTS.md](../../AGENTS.md)、[测试规则](../../docs/testing/README.md#1-选择规则)与[统一入口](../../docs/testing/runner.md)。本 skill 提供判断方法；测试名称、注册、命令参数、配置、证据复用及清理政策由 owner 维护，不在这里建立第二份清单。
+
+## 先分流
+
+- nightly 预检、显式准备、运行、报告解释或归档，以及 lemo TPC-DS 99 条单轮对照和选定 SQL 的 RPC trace：读取 [nightly 专项](references/nightly.md)，按其独立模式、授权与证据合同处理，不自动叠加普通回归。
+- 普通改动验证：按下方方法选择证据，必要准备与执行遵守 runner 的当前模式。
+- 讨论方案、只读核查或历史报告解释：仅分析，不自行构建或测试。用户限定离线时，不执行会连接远端的预检。
+
+nightly 的编译打包、安装部署、执行测试及产物复用按当前 owner 处理，不增加独立预检；普通测试也沿用同范围的准备与构建授权，不为每次构建重新询问。用户明确限制只预检、只测试或不构建时遵从限制，新增范围才讨论。
+
+nightly、单轮对照及 trace 的远端资源模式按专项的[共享与独占规则](references/nightly.md#共享所有权与失败)选择。
+
+## 从行为选择证据
+
+先检查 Git 状态、最终制品及相关源码/断言，保护已有工作。给出简短选择依据：
+
+| 改变的行为与消费者 | 必须观察的正常及失败边界 | 可复用证据及适用条件 | 本次仍缺的验证 |
+|---|---|---|---|
+
+从用户行为和内部正确性合同追踪调用链。文件路径与标签只用于定位候选；读取实际断言，区分 UT 合同、真实模块交接、正式入口及环境专项。公共头文件不自动要求全量；共享 helper 按受影响调用类别和错误检测/隔离路径选择，不能只验证一个方便的调用者。语义结果、NULL/空/重复、顺序、跨分区以及取消/恢复按实际变化选择。
+
+复用证据时核对制品/相关源码、依赖配置、命令场景和测试实现。仅 commit 或 merge 身份变化不使全部证据失效；交互变化或冲突解决改变行为时补验。不同版本局部成功不能拼成最终制品全仓通过。
+
+迭代用聚焦场景；最终补齐所选集合的证据缺口。已覆盖的 quick 不重复跑，不为提交或合并自动加整层/全模块。影响无法可靠限定时说明原因，选择完整回归；不能靠漏注册缩小范围。
+
+## 执行、失败和交付
+
+启动前说明行为、场景与已有证据，按行为选择集合（`--list` 为可选预览），再按 owner 执行所属阶段，内部完成必要检查。日常 C++/PG 构建使用 `prepare_dev.py`；不自行拼装 bootstrap/CMake/CTest/pip。文档-only 改动只做文档、链接与 diff 检查，不构建引擎。
+
+保留资源预算、串行限制、超时、数据量和故障条件。等待已启动任务终态并及时同步状态。区分准备/来源校验失败、测试夹具失败和产品断言失败；来源预检未通过不能报告产品失败或产品通过。按新增变化与未解决问题决定复验，不靠缩小负载或放宽断言换取通过。
+
+交付实际制品、选择/case、结果、未覆盖边界及本次报告链接（优先 HTML，否则 report.json）；复用证据另标来源。运行成功不等于全部 SQL 正确，单个 case 不等于整个入口通过。提交、推送及归档按各自授权处理。

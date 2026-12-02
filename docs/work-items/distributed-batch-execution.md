@@ -8,7 +8,7 @@
 |---|---|---|
 | [FilePartition](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/FilePartition.scala)、PartitionedFileUtil | 文件大小和打开成本参与分组；文件与 Split 分开 | 不能把 Spark 字节范围直接套到 Parquet；历史分组实验不代表当前默认扫描策略 |
 | [ShuffleBlockFetcherIterator](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/storage/ShuffleBlockFetcherIterator.scala) | 有界请求和任务退出清理 | 早期后端先取得完整 Parquet 文件，没有迁入 Spark 流式反序列化或全部按地址限制 |
-| [CoalesceShufflePartitions](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/CoalesceShufflePartitions.scala) | 将物化规模转换为消费者读取映射 | cspark 保留自己的完整块/Attempt/端口证明，不从相邻桶号推导可合并 |
+| [CoalesceShufflePartitions](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/CoalesceShufflePartitions.scala) | 将物化规模转换为消费者读取映射 | lemo 保留自己的完整块/Attempt/端口证明，不从相邻桶号推导可合并 |
 | [TorrentBroadcast](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/broadcast/TorrentBroadcast.scala) | 本地副本、同身份读取归并与消费释放 | 没有迁入分块 torrent 传播、JVM 对象缓存或独立广播服务 |
 | [OptimizeSkewedJoin](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/OptimizeSkewedJoin.scala) | 同桶内按生产块拆分热点、组合两侧 split 并计算复制成本 | 不可拆的单块不假装细分；当前准入和预算由物理前沿合同维护，不沿用旧阶段阈值 |
 

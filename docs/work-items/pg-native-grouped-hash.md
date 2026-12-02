@@ -96,7 +96,7 @@ pg_gateway、module_boundaries。库存版本的真实消费者和改动过的�
 
 因此选定的 **11 项全部取得通过证据**，不声称单次运行 11/11。核对初次范围回归中其余
 制品 SHA-256 与当前文件完全一致：cluster_registry_test、native_fragment_network_test、
-pg_adapter_test、pg_gateway_test、cspark、cspark_pg.so、task_test、typed_execution_test、
+pg_adapter_test、pg_gateway_test、lemo、lemo_pg.so、task_test、typed_execution_test、
 worker_local_plan_test。仅 native_fragment_test 的 fixture 制品变化，按范围补验，不重跑
 其余已通过项；module_boundaries 对应的运行源码/依赖亦未变化。
 补验源码指纹 `246a6149a718cacdc4fea3f36ac3ea70db24b5df6dcc2f5975753f16843db3a6`。

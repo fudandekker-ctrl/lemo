@@ -40,7 +40,7 @@ def main():
     directory.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, JAVA_HOME=str(home))
     subprocess.run([args.maven, '-B', '-s', str(ROOT / 'modules/catalog/adapters/hudi/settings.xml'),
-                    '-f', str(ROOT / 'modules/catalog/adapters/hudi/pom.xml'), '-Dcspark.hudi.directory=' + str(directory), 'compile', 'dependency:build-classpath',
+                    '-f', str(ROOT / 'modules/catalog/adapters/hudi/pom.xml'), '-Dlemo.hudi.directory=' + str(directory), 'compile', 'dependency:build-classpath',
                     '-Dmdep.outputFile=' + str(directory / 'classpath')], env=env, check=True)
     classpath = str(directory / 'build/classes') + os.pathsep + (directory / 'classpath').read_text().strip()
     verify_hudi(classpath)
@@ -49,12 +49,12 @@ def main():
                         ' -Dfile.encoding=UTF-8 -Djol.skipHotspotSAAttach=true --add-opens=java.base/java.lang=ALL-UNNAMED'
                         ' --add-opens=java.base/java.nio=ALL-UNNAMED'
                         ' --add-opens=java.base/sun.nio.ch=ALL-UNNAMED -cp ' + shlex.quote(classpath) +
-                        ' org.cspark.hudi.Main "$@"\n')
+                        ' org.lemo.hudi.Main "$@"\n')
     launcher.chmod(0o755)
     print('Hudi bridge=' + str(launcher))
     if args.with_oracle:
         subprocess.run([args.maven, '-B', '-s', str(ROOT / 'modules/catalog/adapters/hudi/settings.xml'),
-                        '-f', str(ROOT / 'modules/catalog/tests/oracle/hudi/pom.xml'), '-Dcspark.hudi.directory=' + str(directory), 'compile', 'dependency:build-classpath',
+                        '-f', str(ROOT / 'modules/catalog/tests/oracle/hudi/pom.xml'), '-Dlemo.hudi.directory=' + str(directory), 'compile', 'dependency:build-classpath',
                         '-Dmdep.outputFile=' + str(directory / 'oracle-classpath')], env=env, check=True)
         oracle_cp = str(directory / 'oracle-build/classes') + os.pathsep + (directory / 'oracle-classpath').read_text().strip()
         verify_hudi(oracle_cp)
@@ -65,16 +65,16 @@ def main():
                           ' --add-opens=java.base/java.nio=ALL-UNNAMED'
                           ' --add-opens=java.base/java.util=ALL-UNNAMED'
                           ' --add-opens=java.base/sun.nio.ch=ALL-UNNAMED -cp ' + shlex.quote(oracle_cp) +
-                          ' org.cspark.hudi.Oracle "$@"\n')
+                          ' org.lemo.hudi.Oracle "$@"\n')
         oracle.chmod(0o755)
         buddy = next(Path(file) for file in oracle_cp.split(os.pathsep) if file.endswith('/byte-buddy-1.14.18.jar'))
         shutil.copyfile(buddy, directory / 'byte-buddy.jar')
         subprocess.run([str(home / 'bin/jar'), '--create', '--file', str(directory / 'probe.jar'),
                         '--manifest', str(ROOT / 'modules/catalog/tests/oracle/hudi/probe.mf'),
-                        '-C', str(directory / 'oracle-build/classes'), 'org/cspark/hudi/Probe.class',
-                        '-C', str(directory / 'oracle-build/classes'), 'org/cspark/hudi/Probe$Pause.class',
-                        '-C', str(directory / 'oracle-build/classes'), 'org/cspark/hudi/Probe$AfterSchedule.class',
-                        '-C', str(directory / 'oracle-build/classes'), 'org/cspark/hudi/Probe$AfterWrite.class'], check=True)
+                        '-C', str(directory / 'oracle-build/classes'), 'org/lemo/hudi/Probe.class',
+                        '-C', str(directory / 'oracle-build/classes'), 'org/lemo/hudi/Probe$Pause.class',
+                        '-C', str(directory / 'oracle-build/classes'), 'org/lemo/hudi/Probe$AfterSchedule.class',
+                        '-C', str(directory / 'oracle-build/classes'), 'org/lemo/hudi/Probe$AfterWrite.class'], check=True)
         print('Native oracle=' + str(oracle))
         write_receipt(ROOT, directory, HUDI_SOURCES, HUDI_OUTPUTS)
 

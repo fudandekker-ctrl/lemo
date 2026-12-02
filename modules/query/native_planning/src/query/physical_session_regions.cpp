@@ -354,7 +354,7 @@ p::OutputRef NativePlanningSession::Impl::relational(d::LogicalOperator &op, con
                 types[i], false, boundary_role(op.types[i]), comparison(op.types[i])});
         for (size_t i = 0; i < columns.size(); ++i) if (op.types[i].IsAggregateState())
             aggregate_spec.states.push_back({"v2.0.0", native_state_type_identity(op.types[i]),
-                std::string("CSPARK_NATIVE_IO_1:") + native_fragment_build_id, {}, {columns[i]}});
+                std::string("LEMO_NATIVE_IO_1:") + native_fragment_build_id, {}, {columns[i]}});
         aggregate_spec.buckets = buckets;
         if (!grouping_sets && !aggregate_spec.groups.empty()) {
             p::HashContract contract{"v2.0.0", "duckdb_hash", "unsigned_hash_modulo", {}, {}};

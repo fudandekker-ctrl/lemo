@@ -61,7 +61,7 @@ template<class F> void rejects(F action,const std::string &message) {
 struct Directory {
     fs::path path; bool success=false;
     Directory() {
-        auto text=(fs::temp_directory_path()/"cspark-coalesced-rdd-ep-XXXXXX").string();
+        auto text=(fs::temp_directory_path()/"lemo-coalesced-rdd-ep-XXXXXX").string();
         if(!mkdtemp(text.data())) throw std::runtime_error("Coalesce fixture directory");path=text;
     }
     ~Directory() {

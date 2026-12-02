@@ -19,7 +19,7 @@
 
 固定参考 Spark v4.0.1 的 [MapOutputTracker.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/MapOutputTracker.scala)。源码副本保存在本 worktree `runs/S03-MapOutputTracker.scala`。
 
-| Spark 对应机制 | cspark 本次适配 |
+| Spark 对应机制 | lemo 本次适配 |
 |---|---|
 | registerMapOutput / ShuffleStatus.addMapOutput | register_selected：按 stage/task 持有完整有效输出；调度仍选 Attempt |
 | getMapSizesByExecutorId | block：按计划的生产者/端口/分区返回身份、位置、字节及摘要 |
@@ -43,6 +43,6 @@ Tracker 不读诊断日志来授权复用。恢复时先沿既有检查点路径
 
 唯一失败为 hdfs_bridge 的 30 秒超时（30.21 秒）；随后原设置串行复验也超时（30.08 秒），不能归因于并行。按相同解释器、ENVIRONMENT 和工作目录诊断各子进程，保留所有断言及子步骤时限，整套脚本 **24.15 秒通过**；再次用原 CTest 30 秒限制复验 **25.99 秒通过**。未修改源码、断言或超时。两次超时的具体原因未定位，保留耗时波动风险，不改写为一次 55/55 全绿回归。首次额外诊断误用默认解释器且未设置私有 PG 开关，入口拒绝，属于诊断环境错误，未计作功能验收；之后使用原 CTest 配置完成诊断。
 
-全量回归前后及最终复验后核对源码、CMake 与 cspark 可执行文件 SHA256，均未改变。原始记录位于本 worktree `runs/S03-final-ctest.log` / `.xml`、`S03-hdfs-recheck.log`、`S03-hdfs-diagnostic-exact.log`、`S03-hdfs-final-recheck.log`、`S03-final-sha256.json`。见[机器可读验证](S03-output-tracker-validation.json)。独立元信息服务制品未变，不重复其独立回归。
+全量回归前后及最终复验后核对源码、CMake 与 lemo 可执行文件 SHA256，均未改变。原始记录位于本 worktree `runs/S03-final-ctest.log` / `.xml`、`S03-hdfs-recheck.log`、`S03-hdfs-diagnostic-exact.log`、`S03-hdfs-final-recheck.log`、`S03-final-sha256.json`。见[机器可读验证](S03-output-tracker-validation.json)。独立元信息服务制品未变，不重复其独立回归。
 
 该历史切片未验证 Linux、物理多主机与规模性能；保留当时的 Master 镜像、Parquet 文件传输、重试预算、取消语义及持久线协议，不能作为当前实现限制。

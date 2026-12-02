@@ -9,7 +9,7 @@
 - [EnsureRequirements.ensureDistributionAndOrdering](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/EnsureRequirements.scala)：先检查子输出是否满足要求，随后检查多输入 ShuffleSpec 的共同分区兼容性。
 - [partitioning.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/physical/partitioning.scala)：区分 Distribution 要求与 Partitioning 保证，检查分区数和键语义。
 
-本轮迁移该满足机制，不迁移 Spark 的 Hash 算法。cspark 仍使用 pinned DuckDB 1.4.3 VectorOperations::Hash 后对桶数取模，NULL 路由和类型语义不变。实际 Spark 对照安装为3.5.2，与设计参照版本分开。
+本轮迁移该满足机制，不迁移 Spark 的 Hash 算法。lemo 仍使用 pinned DuckDB 1.4.3 VectorOperations::Hash 后对桶数取模，NULL 路由和类型语义不变。实际 Spark 对照安装为3.5.2，与设计参照版本分开。
 
 DatasetInput 已表达 Hash 等分布要求；RelationalProperties 已有有限抽象属性，本轮不再新增一套 Dataset/RDD 结构或 wire。具体保证在 master 的 RDD 降低中从已选输入依赖推导；来源文件数、标签或早期关系层的属性声明都不能当成已有 Hash 的证明。
 
@@ -27,7 +27,7 @@ DatasetInput 已表达 Hash 等分布要求；RelationalProperties 已有有限�
 
 ## 基本验证
 
-- 构建 `cspark`、`cspark_pg`、`dataset_test`、`bound_plan_test`、`typed_execution_test`。
+- 构建 `lemo`、`lemo_pg`、`dataset_test`、`bound_plan_test`、`typed_execution_test`。
 - `dataset` / `bound_plan` 两个 CTest 通过，覆盖原图校验和关系层基本契约。
 - `typed_execution_test --exchange-reuse-only` 保留原九个 Exchange 语义复用执行场景，并增加五个串联 Join 场景：单边满足、NULL安全相等、不同键、计算替换键、双边满足。正例 Hash Exchange 为3/3/2个，两个反例为4个；来源使用不同稳定身份，防止语义复用掩盖满足判断。
 - 新场景在真实本地 Worker 执行、保存/重读执行计划，用 DuckDB 双向 EXCEPT ALL 比较重复文件、重复行、NULL 的行袋结果。交换桶对应关系、改变桶数的图仍被原校验拒绝；融合多 Join 的图仍不被单 Join 广播 AQE 接受。

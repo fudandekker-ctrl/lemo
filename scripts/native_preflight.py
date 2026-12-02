@@ -8,8 +8,8 @@ import repository_downloads as downloads
 
 
 def component_cache(environment):
-    cache = Path(environment.args.dependency_cache or os.environ.get('CSPARK_DEPENDENCY_CACHE',
-        Path.home() / '.cache/cspark/native-v1')).expanduser().resolve()
+    cache = Path(environment.args.dependency_cache or os.environ.get('LEMO_DEPENDENCY_CACHE',
+        Path.home() / '.cache/lemo/native-v1')).expanduser().resolve()
     from dependency_reuse import checkouts
     if any(cache.is_relative_to(checkout) for checkout in checkouts(environment.root)):
         raise RuntimeError('Native component cache must be outside all worktrees')
@@ -150,7 +150,7 @@ def collector_ready(environment):
         directory = environment.base / ('cppgc-' + package.key_for(expected))
         if package.install_matches(environment.root, directory, expected): return str(directory)
     else:
-        cache = Path(environment.args.cppgc_dependency_cache or '~/.cache/cspark/cppgc-v1').expanduser().resolve()
+        cache = Path(environment.args.cppgc_dependency_cache or '~/.cache/lemo/cppgc-v1').expanduser().resolve()
         from dependency_reuse import checkouts
         if any(cache.is_relative_to(checkout) for checkout in checkouts(environment.root)):
             raise RuntimeError('cppgc cache must be outside all worktrees')

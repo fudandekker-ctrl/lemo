@@ -6,7 +6,7 @@
 
 Range 路由位于 `DuckDBShuffleWriter::append_range`：DuckDB 原生图仅投影数据列和 Broadcast 的低/高边界列。Writer 借用数据向量，调用 `range.cpp::route_native_range_batch` 生成一个 BIGINT 分区批次，消费后不再持有借用指针。Shuffle 存储为数据加桶列；边界两列不落盘。桶字段由 Shuffle 路由合同拥有，不在计算图伪造桶表达式或绑定。不存在私有范围桶标量函数或注册入口。
 
-编译与 Worker 恢复严格核对上述原生输出、存储输出、边界来源、键类型与列序；既有 Stage 校验继续证明 Bounds/Route 同 bag、完整唯一 Broadcast、桶数/方向/NULL 一致以及下游每桶完整覆盖。终端结果按桶序及已选文件交付，不以 RPC 完成顺序代替行序。固定构建 `cspark-native-13` 拒绝旧片段/文件混用，图格式19及 Task 字段不变。协议的宽度适配见 [Task Range](../reference/protocols/task.md#原生-range-的计算输出与-shuffle-存储)。
+编译与 Worker 恢复严格核对上述原生输出、存储输出、边界来源、键类型与列序；既有 Stage 校验继续证明 Bounds/Route 同 bag、完整唯一 Broadcast、桶数/方向/NULL 一致以及下游每桶完整覆盖。终端结果按桶序及已选文件交付，不以 RPC 完成顺序代替行序。固定构建 `lemo-native-13` 拒绝旧片段/文件混用，图格式19及 Task 字段不变。协议的宽度适配见 [Task Range](../reference/protocols/task.md#原生-range-的计算输出与-shuffle-存储)。
 
 全局统计先在原始数据分区内用原生 MIN/MAX 生成两列，再 Gather 摘要并用 MIN(low)/MAX(high) 合并。Spark v4.0.1 `Partitioner.scala::RangePartitioner.sketch` 同样先在 mapPartitionsWithIndex 内形成统计再 collect；本实现保留既有精确极值策略，不迁移 reservoir sample 或采样分位点。DuckDB v2.0.0 `minmax.cpp` 的状态组合保留类型比较、NULL 和极值语义。未查到先尝试的 RangePartitionerSuite/PartitionerSuite 路径，不将其算作已读测试；既有 PartitioningSuite 对照范围保持。共享数据只求值一次；全局摘要返回前的同一数据回放属于 Range Shuffle，仍有缓冲/存储成本。
 
@@ -25,7 +25,7 @@ NULL 独立进入首/末桶，不被 DESC 翻转。有效有限边界按比例�
 
 ## 实际检查的固定上游依据
 
-- Spark **4.0.1**：[ShuffleExchangeExec.prepareShuffleDependency](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/ShuffleExchangeExec.scala) 在 Shuffle 准备/写出边界建立 RangePartitioner 和分区键提取器；[RangePartitioner.getPartition](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/Partitioner.scala) 保证有序边界与升降序映射；[PartitioningSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/PartitioningSuite.scala) 覆盖相同键、分区边界和升降序。采用路由属于 Shuffle 的职责划分及确定性约束，保留 cspark 的 MIN/MAX 策略；不迁移采样分位点、JVM 行布局或 Spark Shuffle 实现。
+- Spark **4.0.1**：[ShuffleExchangeExec.prepareShuffleDependency](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/ShuffleExchangeExec.scala) 在 Shuffle 准备/写出边界建立 RangePartitioner 和分区键提取器；[RangePartitioner.getPartition](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/Partitioner.scala) 保证有序边界与升降序映射；[PartitioningSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/PartitioningSuite.scala) 覆盖相同键、分区边界和升降序。采用路由属于 Shuffle 的职责划分及确定性约束，保留 lemo 的 MIN/MAX 策略；不迁移采样分位点、JVM 行布局或 Spark Shuffle 实现。
 - DuckDB **v2.0.0**，源码包 SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`：`vector.hpp`/`vector.cpp::ToUnifiedFormat` 的 flat/constant/dictionary 读取及其他表示的原生展平；`uuid.cpp::BaseUUID::ToString/ToBlob` 的字节序与最高位变换；`hugeint.hpp` 的原生 DOUBLE 转换接口。采用原生缓冲区与选择/有效位，不改计算内核、内存或 spill。
 
 取消、错误、候选输出、Attempt 选择及恢复仍归既有 Worker/Shuffle/master；没有第二份发布或重算权威。未运行上游测试，也未审计上游完整 spill/恢复机制。

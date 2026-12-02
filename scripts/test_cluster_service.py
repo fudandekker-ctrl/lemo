@@ -62,7 +62,7 @@ def wait(predicate,timeout=30):
 
 def members(endpoint):
     lines=cli('cluster-members',endpoint).splitlines()
-    assert lines[0].startswith('CSPARK_MEMBERS 1 '),lines
+    assert lines[0].startswith('LEMO_MEMBERS 1 '),lines
     result=[]
     for line in lines[1:]:
         fields=shlex.split(line)
@@ -77,7 +77,7 @@ def reserved(endpoint,count):
 
 def state(endpoint,id):
     fields=shlex.split(cli('cluster-status',endpoint,id))
-    assert fields[:2]==['CSPARK_QUERY','1'],fields
+    assert fields[:2]==['LEMO_QUERY','1'],fields
     return fields[2]
 
 def finish(endpoint,id,expected='succeeded'):
@@ -152,7 +152,7 @@ try:
                for m in reservation_snapshot),reservation_snapshot
     assert all(m['reserved']==0 for m in reservation_snapshot if m['id']!=initial[0]['id']),reservation_snapshot
     diagnostics=cli('cluster-diagnostics',address)
-    assert 'CSPARK_RESOURCES 1' in diagnostics,diagnostics
+    assert 'LEMO_RESOURCES 1' in diagnostics,diagnostics
     finish(address,'fifo-first'); finish(address,'fifo-second')
     first_job=next((root/'fixture').glob('session-*/'+query_id(address,'fifo-first')))
     second_job=next((root/'fixture').glob('session-*/'+query_id(address,'fifo-second')))

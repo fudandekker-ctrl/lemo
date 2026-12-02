@@ -124,7 +124,7 @@ void download(const lemo::Endpoint &coordinator,const Status &s,const fs::path &
 bool run_cluster_cli(int argc,char **argv) {
     if (argc<2) return false;
     const std::string command=argv[1];
-    if (command=="master" || command=="coordinator-serve") {
+    if (command=="master") {
         (void)lemo::query_result_storage_root();
         require(argc>=6 && (argc-4)%2==0,"master HOST:PORT ROOT --master-shared-table NAME=FILE | --master-object-table NAME=URI | --master-catalog-table NAME=TABLE | --master-internal-table NAME=TABLE --master-legacy-catalog-endpoint ENDPOINT --master-internal-warehouse-directory ROOT [--master-frontend-role ROLE] [--planning-engine spark|duckdb] [--master-managed-namespace PG_SCHEMA=CATALOG.NAMESPACE] [--query-join-strategy auto|shuffle|broadcast-right] [--query-exchange-reuse-enabled on|off] [--query-hash-partition-reuse-enabled on|off] [--query-auto-broadcast-enabled on|off] [--query-broadcast-threshold-bytes N] [--query-non-equi-broadcast-max-rows N] [--query-aqe-enabled on|off] [--query-aqe-rule NAME=on|off] [--query-aqe-non-equi-target-pairs N] [--query-result-retain-concurrency 1..4] [--task-result-metadata-enabled on|off] [--task-definition-reuse-enabled on|off] [--task-broadcast-metadata-reuse-enabled on|off] [--master-auto-rewrite-enabled on|off] [--master-auto-rewrite-target SOURCE,PRINCIPAL] [--master-auto-rewrite-resource-percent N] [--master-auto-rewrite-target-bytes N] [--master-auto-rewrite-bytes-per-second N] [--master-auto-rewrite-min-files N] [--master-auto-rewrite-interval-ms MS]");
         const auto bind=bind_endpoint(argv[2]);std::string advertise=bind.host;
@@ -461,7 +461,7 @@ bool run_cluster_cli(int argc,char **argv) {
         lemo::write_log_line(std::cout,"coordinator="+service.endpoint().str(),true);
         wait_for_stop(); return true;
     }
-    if (command=="worker" || command=="join-worker") {
+    if (command=="worker") {
         require(argc>=5 && (argc-5)%2==0,"worker MASTER HOST:PORT ROOT [--worker-advertise-host HOST] [--worker-heartbeat-interval-ms MS]");
         const auto bind=bind_endpoint(argv[3]);std::string advertise=bind.host;int heartbeat_ms=10000;
         ParameterSpellings spellings("worker");

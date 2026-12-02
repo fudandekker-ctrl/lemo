@@ -59,8 +59,8 @@ class StageContracts(unittest.TestCase):
         write(directory / 'deployment.json', {'status': 'installed', 'root': str(root),
               'run_id': 'fixture', 'site': {}, 'prepared_base': '/remote/package',
               'request': {'exclusive': False}, 'runtime': {'workload': ['owned'], 'mounts': []},
-              'owned': ['cspark-nightly-fixture-control']})
-        write(directory / 'nightly-config.json', {'mode': 'cspark-single-round'})
+              'owned': ['lemo-nightly-fixture-control']})
+        write(directory / 'nightly-config.json', {'mode': 'lemo-single-round'})
         return directory
 
     def test_execution_consumes_installation_and_cleans_even_on_failure(self):
@@ -130,7 +130,7 @@ class StageContracts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             deployment = object.__new__(Deployment)
             deployment.directory, deployment.run_id = Path(temp), 'fixture'
-            deployment.owned = ['cspark-nightly-fixture-control']
+            deployment.owned = ['lemo-nightly-fixture-control']
             deployment.docker = Mock(side_effect=[RuntimeError('inspect failed'), ''])
             self.assertTrue(deployment.cleanup())
             deployment.docker = Mock(side_effect=[RuntimeError('inspect failed'), RuntimeError('inventory failed')])
@@ -156,13 +156,13 @@ class StageContracts(unittest.TestCase):
             root = Path(temp).resolve()
             write(root / 'release-manifest.json', {'files': {'bin/lemo': 'a' * 64}})
             write(root / 'prepared-artifacts.json', {'spark_jar_sha256': 'b' * 64})
-            write(root / 'source-manifest.json', {'scripts/nightly/cspark_client.py': 'c' * 64,
+            write(root / 'source-manifest.json', {'scripts/nightly/lemo_client.py': 'c' * 64,
                   'modules/frontend/postgres/runtime/pg_frontend.py': 'd' * 64})
             remote = Mock()
             stages.verify_package(remote, root, '/package')
             self.assertIn('a' * 64 + '  /package/release/bin/lemo\n', remote.run.call_args.kwargs['input'])
             self.assertIn('b' * 64 + '  /package/full-runner.jar\n', remote.run.call_args.kwargs['input'])
-            self.assertIn('c' * 64 + '  /package/source/scripts/nightly/cspark_client.py\n', remote.run.call_args.kwargs['input'])
+            self.assertIn('c' * 64 + '  /package/source/scripts/nightly/lemo_client.py\n', remote.run.call_args.kwargs['input'])
             self.assertIn('d' * 64 + '  /package/source/modules/frontend/postgres/runtime/pg_frontend.py\n', remote.run.call_args.kwargs['input'])
             remote.run.side_effect = RuntimeError('checksum failed')
             with self.assertRaisesRegex(RuntimeError, 'checksum failed'):
@@ -200,10 +200,10 @@ n.serve(json.loads(sys.argv[1]))
             try:
                 first = start(request)
                 allocation = event(first)['allocated']
-                state.write_text(json.dumps({'fixture': ['cspark-nightly-fixture-control']}))
+                state.write_text(json.dumps({'fixture': ['lemo-nightly-fixture-control']}))
                 first.stdin.write(b'handoff\n'); first.stdin.close()
                 self.assertEqual(first.wait(timeout=5), 0, first.stderr.read())
-                records = read(Path(temp) / 'cspark-nightly-resources/leases.json')
+                records = read(Path(temp) / 'lemo-nightly-resources/leases.json')
                 self.assertTrue(records[0]['handed_off'])
                 other = start(dict(request, run_id='other'))
                 self.assertIn('waiting', event(other))
@@ -213,12 +213,12 @@ n.serve(json.loads(sys.argv[1]))
                 self.assertIn(b'resource request differs', mismatch.stderr.read())
                 resumed = start(dict(request, resume=True))
                 self.assertEqual(event(resumed)['allocated']['cpus'], allocation['cpus'])
-                records = read(Path(temp) / 'cspark-nightly-resources/leases.json')
+                records = read(Path(temp) / 'lemo-nightly-resources/leases.json')
                 self.assertFalse(records[0]['handed_off'])
                 state.write_text('{}')
                 resumed.stdin.close()
                 self.assertEqual(resumed.wait(timeout=5), 0, resumed.stderr.read())
-                self.assertEqual(read(Path(temp) / 'cspark-nightly-resources/leases.json'), [])
+                self.assertEqual(read(Path(temp) / 'lemo-nightly-resources/leases.json'), [])
             finally:
                 for child in children:
                     if child.poll() is None:

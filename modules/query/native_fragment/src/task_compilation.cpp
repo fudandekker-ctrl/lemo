@@ -135,7 +135,7 @@ Schema native_intermediate_schema(const d::vector<d::LogicalType> &types) {
             throw std::invalid_argument("unsupported native intermediate type: " + type.ToString());
         }
         const auto id = static_cast<uint32_t>(result.size() + 1);
-        result.push_back({id, "__cspark_col_" + std::to_string(id), mapped, true});
+        result.push_back({id, "__lemo_col_" + std::to_string(id), mapped, true});
     }
     validate_storage_schema(result);
     return result;

@@ -137,7 +137,7 @@ def call(connection, command, body='', timeout=5):
                 if verb in ('diagnostics','members','sources','observe'):
                     method={'diagnostics':'Diagnostics','members':'Members','sources':'Sources','observe':'Observe'}[verb]
                     if verb=='diagnostics':format_response=lambda r:r.text
-                    elif verb=='members':format_response=lambda r:'CSPARK_MEMBERS 1 %s\n' % len(r.members)+'\n'.join('%s %s %s %s %s %s %s %s %s %s' % (quote(x.worker_id),quote(x.incarnation),quote(x.registration),quote(x.endpoint.host+':'+str(x.endpoint.port)),x.state,x.slots,x.threads,x.memory_bytes,x.reserved,x.occupied) for x in r.members)
+                    elif verb=='members':format_response=lambda r:'LEMO_MEMBERS 1 %s\n' % len(r.members)+'\n'.join('%s %s %s %s %s %s %s %s %s %s' % (quote(x.worker_id),quote(x.incarnation),quote(x.registration),quote(x.endpoint.host+':'+str(x.endpoint.port)),x.state,x.slots,x.threads,x.memory_bytes,x.reserved,x.occupied) for x in r.members)
                     elif verb=='sources':format_response=lambda r:'LEMO_SOURCES 1 %s\n' % len(r.sources)+'\n'.join(' '.join(map(quote,[x.source,x.endpoint,x.table])) for x in r.sources)
                     else:format_response=lambda r:'LEMO_OBSERVATIONS 2 %s %s\n' % (r.observed_at_ms,len(r.queries))+'\n'.join(' '.join(map(quote,[x.id,x.state,x.phase]))+' %s %s %s ' % (x.created_ms,x.started_ms,x.finished_ms)+' '.join(map(quote,[x.detail,x.execution_plan,x.events,'',x.stage_statistics,''])) for x in r.queries)
                 elif verb in ('register','register_with_lease'):
@@ -161,13 +161,13 @@ def call(connection, command, body='', timeout=5):
                 elif verb=='read_context':
                     assert t.number()==1;principal=t.text();names=[t.text() for _ in range(t.number())]
                     method='ReadContext';request=m.ReadContextRequest(principal=principal,sources=names)
-                    format_response=lambda r:'CSPARK_READ_CONTEXT 1 %s ' % len(r.bindings)+' '.join(quote(convert('encode-source-binding',x.SerializeToString())) for x in r.bindings)
+                    format_response=lambda r:'LEMO_READ_CONTEXT 1 %s ' % len(r.bindings)+' '.join(quote(convert('encode-source-binding',x.SerializeToString())) for x in r.bindings)
                 elif verb in ('status','query_status','cancel','release','write_result'):
                     if verb=='write_result':assert t.number()==1
                     method={'status':'QueryArtifact','query_status':'QueryStatus','cancel':'CancelQuery','release':'ReleaseQuery','write_result':'WriteResult'}[verb];request=m.QueryId(request_id=query_id(connection,t.text()))
-                    if verb=='status':format_response=lambda r:'CSPARK_QUERY 1 %s %s %s %s %s' % (r.state,quote(r.detail),quote(r.key),r.bytes,quote(r.sha256))
+                    if verb=='status':format_response=lambda r:'LEMO_QUERY 1 %s %s %s %s %s' % (r.state,quote(r.detail),quote(r.key),r.bytes,quote(r.sha256))
                     elif verb=='query_status':format_response=lambda r:MessageToJson(r,preserving_proto_field_name=True)
-                    elif verb=='write_result':format_response=lambda r:'CSPARK_WRITE_RESULT 1 %s %s %s %s %s' % (quote(r.operation),quote(r.table_id),quote(r.metadata),r.rows,r.revision)
+                    elif verb=='write_result':format_response=lambda r:'LEMO_WRITE_RESULT 1 %s %s %s %s %s' % (quote(r.operation),quote(r.table_id),quote(r.metadata),r.rows,r.revision)
                     else:format_response=lambda r:r.state
                 elif verb in ('open_result','fetch_batch','close_result'):
                     version=t.number();args=dict(request_id=query_id(connection,t.text()),cursor_id=t.text())
@@ -243,7 +243,7 @@ def call(connection, command, body='', timeout=5):
             if command in (7,16):method='Capacity' if command==7 else 'Inventory';request=m.WorkerSession(**args);format_response=(lambda r:'%s %s %s' % (r.slots,r.running,r.queued)) if command==7 else inventory_text
             elif command==2:
                 # Saved task notation stays inside this test adapter.
-                suffix=body[body.index('CSPARK_REMOTE'):];method='SubmitTask';request=m.SubmitTaskRequest(**args,task=convert('decode-remote',suffix,v.RemoteTask));format_response=lambda r:r.state
+                suffix=body[body.index('LEMO_REMOTE'):];method='SubmitTask';request=m.SubmitTaskRequest(**args,task=convert('decode-remote',suffix,v.RemoteTask));format_response=lambda r:r.state
             elif command in (3,8):
                 method={3:'TaskStatus',8:'CancelTask'}[command];request=m.TaskRequest(**args,identity=identity(t.text()))
                 if command==3:

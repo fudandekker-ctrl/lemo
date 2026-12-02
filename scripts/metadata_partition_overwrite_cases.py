@@ -39,7 +39,7 @@ def exercise_types(query, failed, location, concurrent, restart):
     evidence = {}
     for index, (name, kind, first, second) in enumerate(cases):
         target = 'dates.' + name
-        query(f"CREATE TABLE {target} (part_key {kind}, v BIGINT) WITH (cspark_partition_by = 'part_key')")
+        query(f"CREATE TABLE {target} (part_key {kind}, v BIGINT) WITH (lemo_partition_by = 'part_key')")
         query(f'INSERT INTO {target} SELECT (CASE WHEN user_id=1 THEN {first} '
               f'WHEN user_id=2 THEN {second} END)::{kind}, COALESCE(user_id,3::bigint) FROM business.input')
         assert query(f'SELECT v FROM {target} ORDER BY v') == [['1'], ['2'], ['3']], name
@@ -48,7 +48,7 @@ def exercise_types(query, failed, location, concurrent, restart):
             return f'INSERT INTO {target} SELECT {value}, {payload}::bigint FROM business.input WHERE user_id=1'
 
         def overwrite(values, value=first, payload=11, predicate='user_id=1'):
-            return (f'WITH cspark_overwrite_partitions AS (VALUES {values}) INSERT INTO {target} '
+            return (f'WITH lemo_overwrite_partitions AS (VALUES {values}) INSERT INTO {target} '
                     f'SELECT {value}, {payload}::bigint FROM business.input WHERE {predicate}')
 
         survivors = 1
@@ -100,7 +100,7 @@ def exercise_rewrites(query, location, rewrite):
     for index, (name, kind, first, second) in enumerate(identity_cases()):
         table_name = 'rewrite_' + name
         target = 'dates.' + table_name
-        query(f"CREATE TABLE {target} (part_key {kind}, v BIGINT) WITH (cspark_partition_by = 'part_key')")
+        query(f"CREATE TABLE {target} (part_key {kind}, v BIGINT) WITH (lemo_partition_by = 'part_key')")
         insert = (f'INSERT INTO {target} SELECT (CASE WHEN user_id=1 THEN {first} '
                   f'WHEN user_id=2 THEN {second} END)::{kind}, COALESCE(user_id,3::bigint) FROM business.input')
         query(insert)

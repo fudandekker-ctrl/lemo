@@ -207,7 +207,7 @@ void exercise(const TableDefinition &fixed,const fs::path &directory) {
 }
 }
 int main(){try{
-    auto root=util::ThreadContext::bind_root();std::string pattern=(fs::temp_directory_path()/"cspark-base-limit-XXXXXX").string();
+    auto root=util::ThreadContext::bind_root();std::string pattern=(fs::temp_directory_path()/"lemo-base-limit-XXXXXX").string();
     if(!mkdtemp(pattern.data()))throw std::runtime_error("Limit fixture directory");const fs::path directory=pattern;
     DuckDBExecutor writer((directory/"writer").string());auto first=directory/"a.parquet",second=directory/"b.parquet";
     writer.query("COPY (SELECT i::BIGINT k,i::BIGINT v FROM range(17)t(i)) TO "+sql_string(first.string())+" (FORMAT PARQUET)");

@@ -3,7 +3,7 @@
 产品展示名为 **Lemo**，命令、源码命名空间和构建目标使用 `lemo`，环境变量前缀使用 `LEMO_`。
 对外角色统一为 `frontend`、`master`、`worker`、`metadata`；前端类型按协议区分，
 例如 PostgreSQL Frontend（`frontend pg`）。当前仅实现 PG 前端；协议接入不表示完整数据库语义兼容。
-兼容标识及入口迁移见[部署指南](../guides/deployment/cluster.md#名称与兼容入口)。
+正式命名与旧制品不兼容边界见[部署指南](../guides/deployment/cluster.md#名称与兼容入口)。
 
 本文定义系统目标、角色职责和跨模块不变量。详细设计细化这些契约；[源码归属](../reference/modules.md)、[当前能力](../development/capabilities.md)和[源码对照](../work-items/README.md)分别描述实现与机制依据。设计目标不代表已经实现。
 

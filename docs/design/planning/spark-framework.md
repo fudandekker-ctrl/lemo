@@ -56,7 +56,7 @@ AQE 的不可变约束作用于每个已发布的计划版本和实际执行事�
 
     PG Parser → Analyze / Rewrite → PG Query
         → adapter → owned ScopedLogicalQuery
-        → DuckDB 语义绑定 + cspark 关系分析
+        → DuckDB 语义绑定 + lemo 关系分析
         → AnalyzedLogicalPlan
         → 必要语义降低 + C++ 逻辑优化
         → OptimizedLogicalPlan
@@ -71,10 +71,10 @@ PG 接入点仍在业务 standard_planner 前。Parser 产生原始树，Analyze
 |---|---|---|
 | PG/frontend | 原始绑定与权限、参数、Portal、Describe 和公开结果类型 | 不链接 DuckDB、不选择分布策略 |
 | adapter | Query 到 owned LP/表达式的结构、身份和方言映射 | 不承担 Join 重排、去关联算法或全局优化 |
-| cspark 分析/优化 | 关系作用域、规范化、子查询降低、规则批次、统计及成本 | 不另造函数执行和类型提升内核 |
+| lemo 分析/优化 | 关系作用域、规范化、子查询降低、规则批次、统计及成本 | 不另造函数执行和类型提升内核 |
 | DuckDB 语义桥接 | 函数/聚合/窗口/转换绑定、类型、能力、常量计算 | 不决定整个查询的关系结构、Join 顺序及分布 |
-| cspark PP | 实现选择、输入要求、输出保证、Exchange、lowering 合同 | RDD/Worker 不临时补选算法 |
-| cspark AQE | 有效物化替换剩余 LP 叶子，复用同一规划入口 | 不重读 latest 或另选 Attempt |
+| lemo PP | 实现选择、输入要求、输出保证、Exchange、lowering 合同 | RDD/Worker 不临时补选算法 |
+| lemo AQE | 有效物化替换剩余 LP 叶子，复用同一规划入口 | 不重读 latest 或另选 Attempt |
 | Worker/DuckDB | 固定片段局部绑定/优化/执行、内存/spill、候选输出 | 不改变全局输入域、字段身份和发布合同 |
 
 一次查询只有一个全局规划权威。目标链路不先执行 DuckDB 整体关系优化再猜回分布式节点。语义绑定内部可产生局部原生对象，但它们不成为第二份全局可变计划。
@@ -112,9 +112,9 @@ Master 后端 LP 可沿用当前 duckdb::LogicalType，包含 DECIMAL 参数、�
 
 绑定可借原生 Binder/FunctionBinder 或隔离局部构造，必须证明没有顺带全局关系选择。当前 analyze_native_query 使用完整 QueryNode 和 Planner::CreatePlan，只能作为兼容期分析或对照，不可直接改名为目标服务。首个增量验证局部绑定 API、批量请求和查询内缓存，防止逐表达式重绑整个查询。
 
-上述是已确定的引擎接口职责，不是是否采用本架构的可行性条件。优先复用现有 DuckDB 能力；接口不足时，在固定 DuckDB 上补充语义绑定、片段构造或计算定义导入/导出能力。扩展保持版本、补丁、来源和测试明确，不另造 cspark 类型/计算内核，也不改回 DuckDB 全局规划。
+上述是已确定的引擎接口职责，不是是否采用本架构的可行性条件。优先复用现有 DuckDB 能力；接口不足时，在固定 DuckDB 上补充语义绑定、片段构造或计算定义导入/导出能力。扩展保持版本、补丁、来源和测试明确，不另造 lemo 类型/计算内核，也不改回 DuckDB 全局规划。
 
-绑定有两个使用时机：全局规划期间查询类型、转换和语义属性；Task 内对固定片段完成原生绑定和局部物理优化。两者均由 DuckDB 实现，但后者不改变 cspark 已选的全局结构。bind data 可从固定计算定义和绑定环境在新实例重新生成；仅对确需传输的内容提供稳定导出/导入，不要求序列化所有内部对象。
+绑定有两个使用时机：全局规划期间查询类型、转换和语义属性；Task 内对固定片段完成原生绑定和局部物理优化。两者均由 DuckDB 实现，但后者不改变 lemo 已选的全局结构。bind data 可从固定计算定义和绑定环境在新实例重新生成；仅对确需传输的内容提供稳定导出/导入，不要求序列化所有内部对象。
 
 ### 4.1.1 原生结构类型与字段注释
 
@@ -281,7 +281,7 @@ lowering 消费已选 PP 和绑定表达式，构造 DuckDB 原生计算片段�
 
 原生批次、状态和列式 Shuffle 遵守[单机边界](../README.md#single-engine-execution-boundary)，不新增逐行通用 serde、本地算子内核或 Master 表数据中转。
 
-Task 执行是固定输入与计算定义到候选输出的完整 DuckDB 工作单元：读取原始数据分片或已选 Shuffle、局部绑定/优化、计算及数据生成、写出 Shuffle/结果/目标表数据。cspark 定义输入范围、分区路由和输出合同，并拥有传输、调度及发布元信息；内容读取、计算与实际数据写出由 DuckDB 原生能力承接。现有批次边界适配是胶水，不成为第二套行值计算或读写引擎。
+Task 执行是固定输入与计算定义到候选输出的完整 DuckDB 工作单元：读取原始数据分片或已选 Shuffle、局部绑定/优化、计算及数据生成、写出 Shuffle/结果/目标表数据。lemo 定义输入范围、分区路由和输出合同，并拥有传输、调度及发布元信息；内容读取、计算与实际数据写出由 DuckDB 原生能力承接。现有批次边界适配是胶水，不成为第二套行值计算或读写引擎。
 
 例如按客户地区汇总订单再取金额前十：adapter 构造 Project/Limit/Sort/Aggregate/Join/Relation，而不是先构造 DuckDB 全局树。语义服务绑定 Join 比较、SUM 参数/状态、金额类型和排序域；规则可生成 TopN 及聚合阶段。物理选择可以产生按客户键的 Hash Join、局部 Partial、按地区键 Shuffle、Final、LocalTopN 和 GlobalTopN。客户键与地区键不同，不能因为 Join 已有 Hash 就省掉聚合所需 Exchange；最终单任务只消费候选。该图是合法形状示例，不承诺无条件下推聚合或固定 Stage 数。关闭 TopN 等可选优化时必须保留 Range Sort 与合法 Limit，而不是全量单机排序。
 

@@ -26,7 +26,7 @@ C++ adapter、LocalPlan、master 和 Worker 均复用现有能力；不增加 C 
 
 ## 验证边界与最终结果
 
-frontend-only 独立构建，使用已有固定 Portal ABI 2 安装创建新的 resident PG 部署；backend 复用 `runs/join-using-validation/cspark-baseline` 的既有只读副本。最终按当前 C 层改动选择 frontend core 与完整 resident PG 集成，不重复其覆盖的最终 quick，不运行未受影响的存储、元信息、全仓 CTest 或 TPC-DS 99。
+frontend-only 独立构建，使用已有固定 Portal ABI 2 安装创建新的 resident PG 部署；backend 复用 `runs/join-using-validation/lemo-baseline` 的既有只读副本。最终按当前 C 层改动选择 frontend core 与完整 resident PG 集成，不重复其覆盖的最终 quick，不运行未受影响的存储、元信息、全仓 CTest 或 TPC-DS 99。
 
 源码入口为 `modules/frontend/postgres/src/pg/plan_adapter.c`，测试扩展在 `scripts/test_pg_resident.py`；当前能力见[矩阵](../development/capabilities.md)。本批验证限 macOS ARM64 单机多进程回环，不证明 Linux、物理多机、完整 PG/Spark 兼容或性能收益。
 

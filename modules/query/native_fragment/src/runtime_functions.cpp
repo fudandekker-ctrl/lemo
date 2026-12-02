@@ -41,7 +41,7 @@ void register_public_sum_result(d::Connection &connection) {
         d::CreateScalarFunctionInfo info(std::move(function));
         auto &catalog = d::Catalog::GetSystemCatalog(*connection.context);
         catalog.CreateFunction(*connection.context, info);
-        d::ScalarFunction bigint_to_text(d::Identifier("__cspark_bigint_to_text"), {d::LogicalType::ANY},
+        d::ScalarFunction bigint_to_text(d::Identifier("__lemo_bigint_to_text"), {d::LogicalType::ANY},
                                          d::LogicalType::VARCHAR, nullptr);
         bigint_to_text.SetNullHandling(d::FunctionNullHandling::SPECIAL_HANDLING);
         bigint_to_text.SetBindExpressionCallback(bind_bigint_to_text);

@@ -59,7 +59,7 @@ class SizeBasedWindowFunction : public virtual AggregateWindowFunction {
 public:
     static AttributePtr default_partition_size() {
         auto access = execution::CurrentAccess::get();
-        return access.host_service<AttributeReference>("cspark.catalyst.SizeBasedWindowFunction.partition_size", [](PlanningOwnerAccess &owner) {
+        return access.host_service<AttributeReference>("lemo.catalyst.SizeBasedWindowFunction.partition_size", [](PlanningOwnerAccess &owner) {
             return NodeFactory<AttributeReference>::make(owner, "window__partition__size", duckdb::LogicalType(duckdb::LogicalType::INTEGER), false);
         });
     }

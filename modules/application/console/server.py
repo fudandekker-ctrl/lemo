@@ -34,7 +34,7 @@ JOIN pg_catalog.pg_class c ON c.oid=f.ftrelid
 JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
 JOIN pg_catalog.pg_foreign_server s ON s.oid=f.ftserver
 CROSS JOIN LATERAL pg_catalog.pg_options_to_table(f.ftoptions) o
-WHERE s.srvname='cspark' AND o.option_name='source'
+WHERE s.srvname='lemo' AND o.option_name='source'
 ORDER BY n.nspname,c.relname"""
 PG_SETTINGS_SQL="""SELECT name, current_setting(name) FROM pg_catalog.pg_settings
 WHERE name IN ('listen_addresses','unix_socket_directories','port','max_connections','shared_buffers',

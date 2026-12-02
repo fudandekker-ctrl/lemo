@@ -2,7 +2,7 @@
 
 本页提供产品运行参数的统一查阅入口，维护命名规则、当前入口清单及作用域改名对照。部署步骤分别见[集群](../guides/deployment/cluster.md)、[Worker](../guides/deployment/worker.md)、[frontend](../guides/deployment/frontend.md)、[控制台](../guides/deployment/console.md)与[部署脚本](../guides/deployment/script.md)；算法、权限、资源和恢复语义仍由对应设计/协议维护。
 
-**状态：作用域名称已接入 CLI、环境、PG GUC 和实例 JSON。** CLI、环境和实例字段保留旧入口兼容；PG 仅注册规范名称，旧 PG 配置须按下表迁移后再启动。本次名称迁移保留原默认值、权限、生效范围和资源恢复权威。
+**状态：作用域名称已接入 CLI、环境、PG GUC 和实例 JSON。** CLI、环境和实例字段保留表内旧作用域后缀映射；旧产品名称已移除；PG 仅注册规范名称，旧 PG 配置须按下表迁移后再启动。本次名称迁移保留原默认值、权限、生效范围和资源恢复权威。
 
 覆盖 Master 40 个具名选项、Worker 2 个具名选项、PG 11 个扩展 GUC，以及 frontend/Console 管理选项、55 个运行环境变量和实例配置字段。PostgreSQL/libpq 原生设置、部署描述和开发工具各有独立入口；C++ 内部 options 字段不自动算作公开配置。环境变量、CLI 和配置字段表达同一个语义时只算一项配置，不据入口条目数推断独立调优项数量。
 
@@ -68,7 +68,7 @@
 ## 当前生效与优先关系
 
 1. `start_role.py` 读取自身实例文件，将角色字段转换为 CLI/环境，再 exec；Master/Worker 可附加 `options` 和 `environment`。重复或未知字段会被校验，不能假设存在通用配置文件覆盖链。
-2. C++ `get_environment` 支持规范/旧后缀的 `LEMO_` 与 `CSPARK_`，按确定顺序查找并拒绝不同值；规范布尔接受 true/false、on/off、1/0，归一后比较。旧 presence/宽松布尔保持原语义。查询 trace 的 C 观察 helper 在非法值或冲突时关闭观察，不抛出跨 C/PG 边界异常；它不代替进程配置校验。
+2. C++ `get_environment` 仅使用 `LEMO_` 前缀，支持表中规范/旧作用域后缀，按确定顺序查找并拒绝不同值；规范布尔接受 true/false、on/off、1/0，归一后比较。旧 presence/宽松布尔保持原语义。查询 trace 的 C 观察 helper 在非法值或冲突时关闭观察，不抛出跨 C/PG 边界异常；它不代替进程配置校验。
 3. Worker 首次资源配置取环境；已有在线资源管理记录时按持久化状态恢复，不能用“环境变量优先”覆盖已确认在线设置。见[Worker 资源管理](../guides/deployment/worker.md#资源策略与在线管理)。其余启动配置变更按各自消费者重新启动生效。
 4. PG GUC 的权限、会话/事务和启动级设置沿 PostgreSQL 原生机制。参数快照影响后续相应操作，不修改正在执行的 Portal。只读状态由系统更新。
 5. Master 规划/调度选项是启动配置，作用于此进程随后接收的查询；当前没有为下表全部项提供在线修改或会话覆盖。
@@ -78,12 +78,12 @@
 
 以下各表是“旧入口 → 规范语义名”对照。CLI 使用语义名的连字符形式，环境使用 LEMO_ 加大写语义名，PG 使用 lemo. 加语义名；仅在原本提供的入口公开。
 
-- CLI：对应子命令已保留旧名作为弃用别名；标量重复（包括新旧同用）拒绝，重复型来源、角色和逐规则选项仍按原集合规则处理。
-- 环境：规范后缀和旧后缀均支持 LEMO_/CSPARK_；布尔归一后冲突时拒绝，其余值保持原字符串比较。不能依赖环境遍历顺序选值；旧 presence 的 0/空字符串仍表示开启，规范 false 表示关闭。
-- PG：仅注册规范名称，每个参数保留单一 PostgreSQL GUC 事务栈，支持 SHOW、SET、SET LOCAL、RESET、事务/子事务回滚和 Portal 快照。旧名称（包括更早的 cspark.* 同名设置）不作为别名；加载时发现旧配置则报错并给出新名，加载后 SET 旧名被保留前缀校验拒绝。旧部署须先停 frontend，将 postgresql.conf、postgresql.auto.conf、ALTER ROLE/DATABASE 设置及客户端 SET 中的旧名按表替换，再重启；不要只更新模块而保留旧 PG 配置。
+- CLI：参数的旧作用域拼写保留为别名；角色命令只接受正式名称；标量重复（包括新旧同用）拒绝，重复型来源、角色和逐规则选项仍按原集合规则处理。
+- 环境：规范后缀和旧作用域后缀均仅使用 LEMO_；布尔归一后冲突时拒绝，其余值保持原字符串比较。不能依赖环境遍历顺序选值；旧 presence 的 0/空字符串仍表示开启，规范 false 表示关闭。
+- PG：仅注册规范名称，每个参数保留单一 PostgreSQL GUC 事务栈，支持 SHOW、SET、SET LOCAL、RESET、事务/子事务回滚和 Portal 快照。旧作用域名称不作为别名；加载时发现旧配置则报错并给出新名，加载后 SET 旧名被保留前缀校验拒绝。旧部署须先停 frontend，将 postgresql.conf、postgresql.auto.conf、ALTER ROLE/DATABASE 设置及客户端 SET 中的旧名按表替换，再重启；不要只更新模块而保留旧 PG 配置。
 - 实例 JSON：部署器生成规范字段，启动器接受新旧字段并拒绝同项重复；角色校验和在线资源恢复保持原行为。*.startup.json 仍输出已有内部字段形状供诊断读取，resources.state 不改写。
 - 调整 Console 秒制选项时，目标毫秒值分别等价于 3600000/30000；旧入口继续按秒解释，不能把 3600 直接当毫秒。
-- 参数值中的逻辑 Catalog 名、表名、操作 ID、既有数据目录、FDW、RPC/文件格式标记不随参数名称迁移；PostgreSQL/AWS/Hadoop 等外部标准变量保持原名。
+- 本表只描述参数作用域映射。产品标识、FDW、RPC/文件格式与 ABI 已统一为 Lemo，旧产品名称不兼容；详见部署命名边界。PostgreSQL/AWS/Hadoop 等外部标准变量保持原名。
 
 ## 角色入口
 
@@ -94,7 +94,7 @@ lemo frontend pg init|start|bootstrap|stop|status|bind ROOT [选项]
 lemo-metadata HOST:PORT ROOT
 ```
 
-HOST:PORT 是监听地址，MASTER 是 Master 地址，ROOT 是实例状态目录。端口可用范围按各入口校验，0 仅在支持临时监听的服务入口使用；PG 端口必须 1..65535。`frontend mysql` 尚未实现。旧角色命令和制品名兼容见[名称与兼容入口](../guides/deployment/cluster.md#名称与兼容入口)。Metadata 当前无其他具名启动选项。
+HOST:PORT 是监听地址，MASTER 是 Master 地址，ROOT 是实例状态目录。端口可用范围按各入口校验，0 仅在支持临时监听的服务入口使用；PG 端口必须 1..65535。`frontend mysql` 尚未实现。正式角色命令、制品与产品名称边界见[名称与兼容入口](../guides/deployment/cluster.md#名称与兼容入口)。Metadata 当前无其他具名启动选项。
 
 ## Master 来源与连接
 

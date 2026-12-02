@@ -14,27 +14,22 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class RepositoryDownloads(unittest.TestCase):
     def setUp(self):
-        self.selected_directory = os.environ.get('CSPARK_DOWNLOADS_DIR', '')
+        self.selected_directory = os.environ.get('LEMO_DOWNLOADS_DIR', '')
         if self._testMethodName in (
                 'test_actual_repository_bundle_is_complete',
                 'test_nightly_cold_hdfspp_plan_reads_repository_archive_names',
                 'test_hdfs_lockfile_crates_and_git_bundle_are_complete',
                 'test_manifest_covers_bootstrap_pins_for_bundled_platforms'):
             return
-        isolation = patch.dict(os.environ, {'LEMO_DOWNLOADS_DIR': '', 'CSPARK_DOWNLOADS_DIR': ''})
+        isolation = patch.dict(os.environ, {'LEMO_DOWNLOADS_DIR': ''})
         isolation.start()
         self.addCleanup(isolation.stop)
 
-    def test_scoped_brand_directory_alias_and_conflict(self):
+    def test_configured_directory(self):
         with tempfile.TemporaryDirectory() as temp:
-            current=str(Path(temp)/'materials')
-            with patch.dict(os.environ, {'LEMO_DOWNLOADS_DIR':current}):
-                self.assertEqual(downloads.directory('/unused'),Path(current).resolve())
-                with patch.dict(os.environ, {'CSPARK_DOWNLOADS_DIR':str(Path(temp)/'other')}):
-                    with self.assertRaisesRegex(downloads.DownloadError,'conflicting environment'):
-                        downloads.directory('/unused')
-                with patch.dict(os.environ, {'CSPARK_DOWNLOADS_DIR':current}):
-                    self.assertEqual(downloads.directory('/unused'),Path(current).resolve())
+            current = str(Path(temp) / 'materials')
+            with patch.dict(os.environ, {'LEMO_DOWNLOADS_DIR': current}):
+                self.assertEqual(downloads.directory('/unused'), Path(current).resolve())
 
     def fixture(self, root, name='fixed.tar.gz', payload=b'fixed archive'):
         path = root / 'downloads/core' / name
@@ -154,7 +149,7 @@ class RepositoryDownloads(unittest.TestCase):
             project.mkdir()
             source, digest = self.fixture(base / 'materials')
             external = base / 'materials/downloads'
-            with patch.dict('os.environ', {'CSPARK_DOWNLOADS_DIR': str(external)}):
+            with patch.dict('os.environ', {'LEMO_DOWNLOADS_DIR': str(external)}):
                 with patch.object(writer, '__file__', str(project / 'scripts/bootstrap_hdfs_extension.py')), \
                         patch.object(writer.urllib.request, 'urlopen', side_effect=AssertionError('network forbidden')):
                     writer.download('https://example.invalid', project / '.deps/fixed.tar.gz', digest)
@@ -165,12 +160,12 @@ class RepositoryDownloads(unittest.TestCase):
                 source.write_bytes(b'bad')
                 with self.assertRaises(downloads.DownloadError):
                     downloads.archive(project, source.name, digest)
-            with patch.dict('os.environ', {'CSPARK_DOWNLOADS_DIR': str(base / 'missing')}):
+            with patch.dict('os.environ', {'LEMO_DOWNLOADS_DIR': str(base / 'missing')}):
                 with self.assertRaisesRegex(downloads.DownloadError, 'manifest missing'):
                     downloads.manifest(project, required=False)
 
     def test_actual_repository_bundle_is_complete(self):
-        with patch.dict(os.environ, {'CSPARK_DOWNLOADS_DIR': self.selected_directory}):
+        with patch.dict(os.environ, {'LEMO_DOWNLOADS_DIR': self.selected_directory}):
             result = downloads.verify(ROOT)
         self.assertGreater(result['files'], 0)
         self.assertGreater(result['bytes'], 0)
@@ -207,9 +202,9 @@ class RepositoryDownloads(unittest.TestCase):
             subprocess.run(['git', '-C', temp, 'bundle', 'verify', str(bundle)], check=True,
                            capture_output=True)
             subprocess.run(['git', '-C', temp, 'fetch', str(bundle),
-                            'refs/heads/cspark-pinned:refs/heads/cspark-pinned'], check=True,
+                            '8f0f6588e54b97a37ff3a2d87a6027bb8f0aec72:refs/heads/lemo-pinned'], check=True,
                            capture_output=True)
-            actual = subprocess.check_output(['git', '-C', temp, 'rev-parse', 'cspark-pinned'], text=True).strip()
+            actual = subprocess.check_output(['git', '-C', temp, 'rev-parse', 'lemo-pinned'], text=True).strip()
             self.assertEqual(actual, '8f0f6588e54b97a37ff3a2d87a6027bb8f0aec72')
 
     def test_manifest_covers_bootstrap_pins_for_bundled_platforms(self):

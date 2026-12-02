@@ -38,7 +38,7 @@ DISTINCT 先建立完整去重域。AVG 合并原生 count/sum 状态，不平�
 有序聚合或不支持的存储布局仍按原完整组合同规划。无分组键的完整聚合须通过 [Stage 生成前的单任务检查](../design/planning/compilation.md#stage-生成前的单任务检查)。只有分组键的普通 GROUP BY 使用局部分组后完整组归并，
 不虚构状态。Final 在一个原生管道中合并并最终化，无独立 Merge 物化边界。
 
-局部状态在计算中保持原生列批次，仅在 Shuffle 存储边界适配列布局；Task 切分不增加通用编解码层。可无损写入 Parquet 的已准入标量状态（含原生 VARCHAR/BLOB）直接使用底层列类型（例如 COUNT 的 BIGINT），通过 Vector 引用恢复状态类型，不逐行创建单值 Vector、BinarySerializer 或字符串信封。文件 footer 的 `cspark.native_io.v1` 保存固定构建和完整原生类型，输入适配器在投影前逐文件校验函数/参数/类型身份；普通 BIGINT 或其他函数的同宽状态不能冒充 COUNT 状态。NULL 沿原列 validity 传递。 Partial导出状态列保守允许NULL；不能因存储类型是BLOB就推导非空，原生BLOB MIN/MAX的空/全NULL状态本身可以是NULL。最终业务COUNT等结果的非空证明独立于私有状态列。
+局部状态在计算中保持原生列批次，仅在 Shuffle 存储边界适配列布局；Task 切分不增加通用编解码层。可无损写入 Parquet 的已准入标量状态（含原生 VARCHAR/BLOB）直接使用底层列类型（例如 COUNT 的 BIGINT），通过 Vector 引用恢复状态类型，不逐行创建单值 Vector、BinarySerializer 或字符串信封。文件 footer 的 `lemo.native_io.v1` 保存固定构建和完整原生类型，输入适配器在投影前逐文件校验函数/参数/类型身份；普通 BIGINT 或其他函数的同宽状态不能冒充 COUNT 状态。NULL 沿原列 validity 传递。 Partial导出状态列保守允许NULL；不能因存储类型是BLOB就推导非空，原生BLOB MIN/MAX的空/全NULL状态本身可以是NULL。最终业务COUNT等结果的非空证明独立于私有状态列。
 
 顶层 HUGEINT（含底层类型为 HUGEINT 的聚合状态）在 Task I/O 使用 UUID 作为内部固定 16 字节载体，按 Vector 引用交接；业务计算仍为 HUGEINT，不插入 SQL UUID cast 或自定义函数。UUID 仅描述文件中的存储布局，完整原生类型仍在 footer 逐文件校验，业务 UUID 不能冒充 HUGEINT。NULL 和选择向量随缓冲区保留。
 
@@ -84,7 +84,7 @@ UUID 载体只需要保证相同 HUGEINT/UHUGEINT 值（包括 NULL）共同定�
 
 源码核对基线为 DuckDB 2.0.0 的 `create_sort_key.cpp::CreateSortKeyBind/CreateSortKeyInternal`、`radix.hpp::EncodeFloat/EncodeDouble` 及 `create_sort_key.test`、`create_sort_key_blob_escapes.test`；未运行上游套件。`native_analysis` 比较原生 STRUCT 联合去重与比较键，覆盖 NaN、正负零、无穷、NULL 及 BLOB 字段分界；`pg_native_query_counts` 使用原生 STRUCT oracle 验证生产多参数 DISTINCT。测试专用 `LEMO_COUNT_KEY_COST_PROBE=1` 在同一私有 DuckDB、单线程、10 万预置 DOUBLE 元组/1.7 万 distinct 上，分开 R0 与交替顺序 R1–R3，记录两种原生查询的 parse/plan/execute/fetch 墙钟；不包含准备、Shuffle、PG 或分布式执行。未归档的本机计时不作为当前收益或容量依据。
 
-当前生产源码没有注册 `cspark_native_state_pack_v1/unpack_v1` 或 `cspark_native_value_pack_v1/unpack_v1`；测试中的旧函数拒绝断言不代表生产仍存在这些函数。普通 Parquet 写出、Shuffle 文件打包与 PG 结果编码属于各自实际交接边界，不能仅因出现 encode/decode 就移除，也不能借此把编码塞回原生计算图。
+当前生产源码没有注册 `lemo_native_state_pack_v1/unpack_v1` 或 `lemo_native_value_pack_v1/unpack_v1`；测试中的旧函数拒绝断言不代表生产仍存在这些函数。普通 Parquet 写出、Shuffle 文件打包与 PG 结果编码属于各自实际交接边界，不能仅因出现 encode/decode 就移除，也不能借此把编码塞回原生计算图。
 
 本节的成本判断仅来自上述路径的静态核对，未测量每条剩余适配的独占 CPU 成本，未审计 DuckDB 全部原生内部函数；不据此声称所有逐行开销已经消除。Range 已改为 Shuffle 边界批次路由，独占 CPU 与端到端收益仍需独立测量；默认部分聚合的低压缩率退避与 CBO 仍按前节保留为后续设计。分类型实现顺序、源码入口和验证缺口见[状态 I/O 接续方案](../work-items/native-state-io-columnar.md)。
 

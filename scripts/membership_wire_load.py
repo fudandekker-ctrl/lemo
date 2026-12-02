@@ -30,7 +30,7 @@ class Load:
         self.started = time.monotonic();self.stopping = False;self.last_epoch = 0
 
     def inventory(self, node):
-        resources = 'CSPARK_RESOURCES 1 "shared" 2 4 64000000 0 0 0'
+        resources = 'LEMO_RESOURCES 1 "shared" 2 4 64000000 0 0 0'
         return ('LEMO_WORKER_INVENTORY 4 ' + quote(node['id']) +
                 ' "v2.0.0" 5 10 "duckdb_hash_2_0_0" 2 4 64000000 0 1 1 ' + quote(resources) + ' 1 1')
 
@@ -64,7 +64,7 @@ class Load:
         elif verb=='members':method='Members';request=m.Empty()
         else:raise ValueError('unsupported load fixture operation')
         descriptor=method_descriptor('Cluster',method)
-        operation=node['channel'].unary_unary('/cspark.wire.Cluster/'+method,
+        operation=node['channel'].unary_unary('/lemo.wire.Cluster/'+method,
             request_serializer=message_class(descriptor.input_type).SerializeToString,
             response_deserializer=message_class(descriptor.output_type).FromString)
         begin=time.monotonic()
@@ -73,7 +73,7 @@ class Load:
             self.latencies.append((time.monotonic()-begin)*1000)
             if method=='RegisterWorker':return quote(response.registration)+' '+str(response.lease_ms)
             if method=='HeartbeatReport':return response.state
-            return 'CSPARK_MEMBERS 1 %s\n' % len(response.members)+'\n'.join('%s %s %s %s %s %s %s %s %s %s' % (
+            return 'LEMO_MEMBERS 1 %s\n' % len(response.members)+'\n'.join('%s %s %s %s %s %s %s %s %s %s' % (
                 quote(x.worker_id),quote(x.incarnation),quote(x.registration),quote(x.endpoint.host+':'+str(x.endpoint.port)),x.state,
                 x.slots,x.threads,x.memory_bytes,x.reserved,x.occupied) for x in response.members)
         except Exception:
@@ -131,7 +131,7 @@ class Load:
                     handlers[method]=grpc.unary_unary_rpc_method_handler(handle,
                         request_deserializer=message_class(descriptor.input_type).FromString,
                         response_serializer=message_class(descriptor.output_type).SerializeToString)
-                server.add_generic_rpc_handlers((grpc.method_handlers_generic_handler('cspark.wire.'+service,handlers),))
+                server.add_generic_rpc_handlers((grpc.method_handlers_generic_handler('lemo.wire.'+service,handlers),))
             port = server.add_insecure_port(self.args.bind + ':0')
             if not port: raise RuntimeError('cannot bind simulated Worker')
             await server.start()

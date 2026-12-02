@@ -60,7 +60,7 @@ std::string TaskSchedulerImpl::diagnostics() {
     size_t entries = 0, sampled = 0;
     {
         std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
-        if (!lock.owns_lock()) return "CSPARK_DISPATCH 1 unavailable=scheduler_busy";
+        if (!lock.owns_lock()) return "LEMO_DISPATCH 1 unavailable=scheduler_busy";
         entries = queries_.size();
         for (const auto &entry : queries_) {
             if (sampled == query_limit) break;
@@ -69,7 +69,7 @@ std::string TaskSchedulerImpl::diagnostics() {
         }
     }
     std::ostringstream out;
-    out << "CSPARK_DISPATCH 1 query_entries=" << entries << " sampled_entries=" << sampled
+    out << "LEMO_DISPATCH 1 query_entries=" << entries << " sampled_entries=" << sampled
         << " truncated=" << (sampled < entries);
     const auto global = dispatch_budget_.snapshot();
     if (!global) out << "\nglobal unavailable=budget_busy";

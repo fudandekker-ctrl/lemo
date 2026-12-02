@@ -17,7 +17,7 @@ from pyiceberg.table import StaticTable
 def exercise(binary, metadata, root, schema, source, fixture, env, start, run):
     store = root / 'manifest-rewrite-store'
     table = '"local" "default" "orders"'
-    payload = 'CSPARK_REWRITE_MANIFESTS'
+    payload = 'LEMO_REWRITE_MANIFESTS'
     disabled = dict(env, LEMO_METADATA_MANIFEST_REWRITE_MIN_COUNT='0')
     enabled = dict(env, LEMO_METADATA_MANIFEST_REWRITE_MIN_COUNT='5')
     recovery = dict(env, LEMO_METADATA_MANIFEST_REWRITE_MIN_COUNT='2')

@@ -463,7 +463,7 @@ def run_spark_read(*, client, query, db, source_files, root, literal, failed, wo
     deadline = time.monotonic() + 6
     while True:
         diagnostics = rpc(endpoint, 6, 'LEMO_CLUSTER 1 diagnostics')
-        if re.search(r'^(?:LEMO|CSPARK)_QUERIES 1 0$', diagnostics, re.MULTILINE):
+        if re.search(r'^LEMO_QUERIES 1 0$', diagnostics, re.MULTILINE):
             break
         assert time.monotonic() < deadline, diagnostics
         time.sleep(.02)

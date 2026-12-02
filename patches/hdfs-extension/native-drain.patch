@@ -162,7 +162,7 @@
  const COMPLETE_RETRY_DELAY_MS: u64 = 500;
  const COMPLETE_RETRIES: u32 = 5;
 +
-+include!("cspark_complete_retry.rs");
++include!("lemo_complete_retry.rs");
  
  fn io_error(error: HdfsError) -> io::Error {
      io::Error::other(error)
@@ -171,7 +171,7 @@
      }
  
 -    pub async fn write_bytes(&mut self, mut buf: Bytes) -> Result<usize> {
-+    pub fn cspark_file_id(&self) -> u64 { self.status.file_id.unwrap_or(0) }
++    pub fn lemo_file_id(&self) -> u64 { self.status.file_id.unwrap_or(0) }
 +
 +    pub async fn abort_and_join(&mut self) {
 +        if let Some(mut writer) = self.block_writer.take() { writer.abort_and_join().await; }
@@ -196,7 +196,7 @@
 -            while retries < COMPLETE_RETRIES {
 -                let successful = self
 -                    .protocol
-+            cspark_complete_with_backoff(&self.handle, || async {
++            lemo_complete_with_backoff(&self.handle, || async {
 +                Ok(self.protocol
                      .complete(&self.src, extended_block.clone(), self.status.file_id)
                      .await?

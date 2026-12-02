@@ -68,7 +68,7 @@ def remote_json(remote, path):
 class NativeTests(Deployment):
     def setup(self, root, args, site, names, preparing, directory):
         workspace = workspace_path(root, site)
-        marker = json.dumps({'owner': 'cspark-nightly-build', 'version': 1})
+        marker = json.dumps({'owner': 'lemo-nightly-build', 'version': 1})
         if preparing:
             setup = ('if mkdir ' + shlex.quote(workspace) + '; then printf %s ' + shlex.quote(marker)
                      + ' > ' + shlex.quote(workspace + '/nightly-build-owner.json')
@@ -98,7 +98,7 @@ class NativeTests(Deployment):
         cache = compiler_cache_settings(site)
         build = self.launch('native-tests', site['images']['build'], ['sleep', 'infinity'],
                             site['_build_cpu_affinity'], site['build_memory'], mounts,
-                            env={**(cache['environment'] if cache else {}), 'CSPARK_DOWNLOADS_DIR': '/downloads'})
+                            env={**(cache['environment'] if cache else {}), 'LEMO_DOWNLOADS_DIR': '/downloads'})
         if preparing:
             self.remote.run(['rm', '-f', workspace + '/native-tests-ready.json'])
             source_sha = snapshot_build_source(root, directory, self.remote, site)

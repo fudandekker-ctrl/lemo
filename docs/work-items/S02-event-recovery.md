@@ -38,7 +38,7 @@ StageExecutionState 分配的持久 round 原样传到 TaskSetManager 和事件�
 - master_control 的确定性后端要求：生产者在无关兄弟仍运行时完成修复；两个消费者同时报错时生产者只补算一次，另一个消费者迟报旧输入时不失效新输出；旧 Stage Attempt 的迟到成功不进入验收；旧队列撤销不影响新 Attempt。
 - 在 FetchFailed 与重提之间注入取消，禁止任何新 Attempt；abandon 后即使外部取消回调未置位也不能接纳任务。
 - 结果身份错误为 InvalidResult 终态；ExecutorLost 在同 Stage round 内新建 Task Attempt；空任务集恢复与旧轮次提交拒绝仍验证。
-- network_cluster 新增真实 Worker 场景：测试驱动删除上游文件与镜像，在单 Worker 两槽位上确认上游重新选中、下游已重提时，独立兄弟仍 running；结果对照单机 DuckDB，无关分支只执行一次。独立聚焦入口：`./build/network_test --dag-recovery ./build/cspark`，完整网络套件也覆盖该场景。
+- network_cluster 新增真实 Worker 场景：测试驱动删除上游文件与镜像，在单 Worker 两槽位上确认上游重新选中、下游已重提时，独立兄弟仍 running；结果对照单机 DuckDB，无关分支只执行一次。独立聚焦入口：`./build/network_test --dag-recovery ./build/lemo`，完整网络套件也覆盖该场景。
 - 保留原 typed_recovery、网络级联重算、镜像回退、真实 Worker 失败、重复提交和取消检查。原级联断言改为一个 FetchFailed 加一个退役 peer，而非两个重复 FetchFailed；原最终结果预算耗尽断言改为已知丢失仍立即记录 invalidated，不保留虚假的 selected 状态。
 
 ## 当前验证与限制
@@ -51,7 +51,7 @@ StageExecutionState 分配的持久 round 原样传到 TaskSetManager 和事件�
 
 ## 最终交付
 
-最终 Debug 制品完整 CTest **50/50 通过**，总耗时 660.11s；其中 network_cluster 201.14s。源码/头文件归属检查通过（167 个文件），差异空白、S02 文档链接及环境预检通过。最终回归前后 13 个改动代码文件及 cspark 主程序 SHA-256 一致。
+最终 Debug 制品完整 CTest **50/50 通过**，总耗时 660.11s；其中 network_cluster 201.14s。源码/头文件归属检查通过（167 个文件），差异空白、S02 文档链接及环境预检通过。最终回归前后 13 个改动代码文件及 lemo 主程序 SHA-256 一致。
 
 详见 [机器可读验证记录](S02-validation.json)；原始日志与 JUnit 保存在 worktree 的 `runs/S02-final-ctest.log`、`runs/S02-final-ctest.xml`。完整回归后不重复 quick，不运行无关的独立 Catalog/TM 回归。
 

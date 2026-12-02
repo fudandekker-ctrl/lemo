@@ -67,13 +67,13 @@ AnyTreeNode::JsonFields Literal::json_fields() const {
 }
 execution::PlanningBorrow<const Literal> Literal::true_literal() {
     auto access = execution::CurrentAccess::get();
-    return access.host_service<Literal>("cspark.catalyst.Literal.true", [](PlanningOwnerAccess &owner) {
+    return access.host_service<Literal>("lemo.catalyst.Literal.true", [](PlanningOwnerAccess &owner) {
         return NodeFactory<Literal>::make(owner, duckdb::Value::BOOLEAN(true));
     });
 }
 execution::PlanningBorrow<const Literal> Literal::false_literal() {
     auto access = execution::CurrentAccess::get();
-    return access.host_service<Literal>("cspark.catalyst.Literal.false", [](PlanningOwnerAccess &owner) {
+    return access.host_service<Literal>("lemo.catalyst.Literal.false", [](PlanningOwnerAccess &owner) {
         return NodeFactory<Literal>::make(owner, duckdb::Value::BOOLEAN(false));
     });
 }

@@ -524,7 +524,7 @@ void verify_task_boundary_codecs(const ExecutionPlan &plan) {
             const auto expression = [&](const auto &self, const duckdb::Expression &value) -> void {
                 if (value.GetExpressionClass() == duckdb::ExpressionClass::BOUND_FUNCTION) {
                     const auto name = value.Cast<duckdb::BoundFunctionExpression>().Function().GetName().GetIdentifierName();
-                    routes += name.find("__cspark_native_range_bucket_") == 0;
+                    routes += name.find("__lemo_native_range_bucket_") == 0;
                     packs += name == "lemo_native_state_pack_v1" || name == "lemo_native_value_pack_v1";
                     unpacks += name == "lemo_native_state_unpack_v1" || name == "lemo_native_value_unpack_v1";
                 }
@@ -769,7 +769,7 @@ NativeQuery scalar_boundary_query(const TableCatalog &tables, const std::string 
     outer.inputs.resize(1); outer.joins = {{1,0,0,NativeJoinKind::Inner,{}}}; outer.join_root = 1;
     outer.subqueries = {{NativeQuerySubqueryKind::Scalar,1,{}}};
     BoundExpression reference{ExpressionKind::Scalar,{TypeKind::BigInt},true};
-    reference.name = "__cspark_native_subquery"; reference.integer = 1;
+    reference.name = "__lemo_native_subquery"; reference.integer = 1;
     outer.filter = comparison_expression("=",test::query_column(query,1,"k"),std::make_shared<const BoundExpression>(reference));
     const auto key = test::query_column(query,1,"k");
     outer.aggregation = true; outer.groups = {key};
@@ -1596,7 +1596,7 @@ void verify_nested_grouping_states(const TableCatalog &tables) {
     rank.order = {{windowed.projections[1].expression,true,false}};
     windowed.windows = {rank};
     BoundExpression reference{ExpressionKind::Scalar,rank.type,true};
-    reference.name = "__cspark_native_window"; reference.integer = 1;
+    reference.name = "__lemo_native_window"; reference.integer = 1;
     windowed.projections.push_back({"rk",std::make_shared<const BoundExpression>(reference)});
     windowed.output_schema.push_back({3,"rk",rank.type,true});
     test::verify_private_state_contracts(query,tables);
@@ -1913,7 +1913,7 @@ void verify_closed_input_contracts(const TableCatalog &tables) {
     NativeQueryBlock outer;outer.inputs={query.native_blocks[0].inputs[0]};
     outer.joins={{1,0,0,NativeJoinKind::Inner,{}}};outer.join_root=1;
     outer.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};
-    BoundExpression reference{ExpressionKind::Scalar,{TypeKind::BigInt},true};reference.name="__cspark_native_subquery";reference.integer=1;
+    BoundExpression reference{ExpressionKind::Scalar,{TypeKind::BigInt},true};reference.name="__lemo_native_subquery";reference.integer=1;
     outer.projections={{"n",std::make_shared<const BoundExpression>(reference)}};outer.output_schema=inner.output_schema;
     query.native_blocks={inner,outer};query.native_root=2;
     auto build=build_native_physical_query(query,tables,conservative);
@@ -2601,7 +2601,7 @@ void verify_seed_contracts(const TableCatalog &tables) {
     inner.inputs={values};inner.joins={{1,0,0,NativeJoinKind::Inner,{}}};inner.join_root=1;
     inner.projections={{"n",bind_column(1,"v",schema,"n")}};inner.output_schema=schema;
     NativeQueryBlock outer;outer.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};outer.output_schema=schema;
-    BoundExpression reference{ExpressionKind::Scalar,{TypeKind::BigInt},true};reference.name="__cspark_native_subquery";reference.integer=1;
+    BoundExpression reference{ExpressionKind::Scalar,{TypeKind::BigInt},true};reference.name="__lemo_native_subquery";reference.integer=1;
     outer.projections={{"n",std::make_shared<const BoundExpression>(reference)}};
     scalar.native_blocks={inner,outer};scalar.native_root=2;
     auto closed=build_native_physical_query(scalar,{});
@@ -2665,7 +2665,7 @@ void verify_expression_key_contracts(const TableCatalog &tables) {
         test::query_column(query,1,"v"),integer_expression(2)),true,false}};
     query.native_blocks[0].windows={call};
     BoundExpression reference{ExpressionKind::Scalar,call.type,true};
-    reference.name="__cspark_native_window";reference.integer=1;
+    reference.name="__lemo_native_window";reference.integer=1;
     test::query_outputs(query,{{"k",test::query_column(query,1,"k")},{"n",std::make_shared<const BoundExpression>(reference)}});
     PhysicalBuildOptions window_options;window_options.buckets=3;
     auto build=build_native_physical_query(query,tables,window_options);
@@ -2816,7 +2816,7 @@ void verify_frozen_computation_contracts(const TableCatalog &tables) {
     call.start_offset = 1;
     window.native_blocks[0].windows = {call};
     BoundExpression reference{ExpressionKind::Scalar,call.type,true};
-    reference.name = "__cspark_native_window"; reference.integer = 1;
+    reference.name = "__lemo_native_window"; reference.integer = 1;
     test::query_outputs(window,{{"k",test::query_column(window,1,"k")},
         {"n",std::make_shared<const BoundExpression>(reference)}});
     reject_changed_computation<p::WindowNode>(window,tables,p::PhysicalNodeKind::Window,
@@ -3464,10 +3464,10 @@ void closed_window_proof_contracts(const TableCatalog &tables) {
         }
         auto total=window;total.function="sum";total.type={TypeKind::Decimal,38,0};total.arguments={cast_expression(argument,total.type)};
         block.windows={window,total};
-        BoundExpression reference{ExpressionKind::Scalar,{},false};reference.name="__cspark_native_window";reference.integer=1;
+        BoundExpression reference{ExpressionKind::Scalar,{},false};reference.name="__lemo_native_window";reference.integer=1;
         test::query_outputs(query,{{"k",key},{"n",std::make_shared<const BoundExpression>(reference)}});
         for(auto &field:block.output_schema)field.nullable=false;
-        BoundExpression sum_reference{ExpressionKind::Scalar,total.type,true};sum_reference.name="__cspark_native_window";sum_reference.integer=2;
+        BoundExpression sum_reference{ExpressionKind::Scalar,total.type,true};sum_reference.name="__lemo_native_window";sum_reference.integer=2;
         block.projections.push_back({"total",std::make_shared<const BoundExpression>(sum_reference)});
         block.output_schema.push_back({3,"total",total.type,true});
         bool accepted=false;
@@ -3543,7 +3543,7 @@ void window_nonnull_output_contracts(const TableCatalog &tables) {
         window.start=NativeWindowBoundary::Following;window.start_offset=2;
         window.end=NativeWindowBoundary::Following;window.end_offset=3;
         query.native_blocks.front().windows={window};
-        BoundExpression reference{ExpressionKind::Scalar,window.type,false};reference.name="__cspark_native_window";reference.integer=1;
+        BoundExpression reference{ExpressionKind::Scalar,window.type,false};reference.name="__lemo_native_window";reference.integer=1;
         Expression result=std::make_shared<const BoundExpression>(reference);
         if(name=="sum") {
             BoundExpression cast{ExpressionKind::Cast,{},false};cast.children={result};

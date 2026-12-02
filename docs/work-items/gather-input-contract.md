@@ -82,7 +82,7 @@ Spark 4.0.1，commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`，官方 raw 源
 - `sql/core/.../execution/window/WindowExecBase.scala`：无 PARTITION BY 的窗口要求 AllTuples，有键时要求 ClusteredDistribution；排序另行保证。
 - `sql/core/src/test/.../execution/ExchangeSuite.scala`：SinglePartition Exchange 的1000行完整结果对照。
 
-采用已有分布要求与满足证明分离的机制；cspark 另外使用持久化实际块集合校验完整域，不引入 Spark JVM/RDD 运行时。不运行上游测试；本次没有更改 Worker 局部窗口实现，不宣称全面审计 Spark 或 DuckDB 执行器。
+采用已有分布要求与满足证明分离的机制；lemo 另外使用持久化实际块集合校验完整域，不引入 Spark JVM/RDD 运行时。不运行上游测试；本次没有更改 Worker 局部窗口实现，不宣称全面审计 Spark 或 DuckDB 执行器。
 
 ## 新增验收及选择
 

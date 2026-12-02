@@ -1,0 +1,4 @@
+interface:
+  display_name: "lemo Audit"
+  short_description: "Audit lemo architecture, code, docs and product workflows"
+  default_prompt: "Use $lemo-audit to inspect the requested scope and report findings, evidence, and coverage. Follow the skill's authorization rules when deciding whether to record findings in the repository."

@@ -65,7 +65,7 @@ class Worker:
         return shlex.split(self.call(19, 'get'))
 
     def configure(self, revision, request, mode, slots, threads, memory, spill, partial):
-        config = f'CSPARK_RESOURCES 1 "{mode}" {slots} {threads} {memory} 1 {spill} {partial}'
+        config = f'LEMO_RESOURCES 1 "{mode}" {slots} {threads} {memory} 1 {spill} {partial}'
         return shlex.split(self.call(19, f'set {revision} {quote(request)} {quote(config)}'))
 
     def applied(self, revision):

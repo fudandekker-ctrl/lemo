@@ -596,8 +596,8 @@ void registered_query(const fs::path &root,bool enabled,bool capacity=true,bool 
     drain_logging();unsigned reused=0,complete=0,metadata_calls=0;std::string line;std::istringstream lines(trace.str());
     while(std::getline(lines,line)) {if(line.find("broadcast_metadata_submission")!=std::string::npos)++metadata_calls;
     if(line.find("\"side\":\"CLIENT\"")!=std::string::npos) {
-        if(line.find("/cspark.wire.Worker/SubmitDefinitionTask")!=std::string::npos)++reused;
-        if(line.find("/cspark.wire.Worker/SubmitTask\"")!=std::string::npos)++complete;
+        if(line.find("/lemo.wire.Worker/SubmitDefinitionTask")!=std::string::npos)++reused;
+        if(line.find("/lemo.wire.Worker/SubmitTask\"")!=std::string::npos)++complete;
     }}
     check(executions>1,"registered definition fixture did not execute multiple Tasks");
     if(enabled && metadata)check(metadata_calls>0,"registered Broadcast query did not use metadata protocol");

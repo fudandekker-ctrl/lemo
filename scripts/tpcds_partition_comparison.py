@@ -1,4 +1,4 @@
-"""Add historical unpartitioned cspark results to the SF10 layout report."""
+"""Add historical unpartitioned lemo results to the SF10 layout report."""
 
 import argparse
 from pathlib import Path
@@ -63,7 +63,7 @@ def build(history, partitioned):
     for old, new in zip(previous['queries'], current['queries'], strict=True):
         q = old['query']
         assert q == new['query']
-        a, b = old['cspark'], new['cspark']
+        a, b = old['lemo'], new['lemo']
         scans = [s['files'] for s in b['store_sales_scans']]
         rows.append({'query': q, 'plain_seconds': a['seconds'], 'partition_seconds': b['seconds'],
                      'plain_success': a['success'], 'partition_success': b['status'] == 'succeeded',
@@ -79,7 +79,7 @@ def build(history, partitioned):
                        'partition_oracle': sum(r['partition_oracle'] is True for r in members)})
     cases = []
     for q in (55, 88, 1):
-        timing = current['queries'][q - 1]['cspark']
+        timing = current['queries'][q - 1]['lemo']
         cases.append(dict(rows[q - 1], profile=profile(timing, logs)))
     return {'historical_run': str(history), 'historical_time': previous['metadata']['time'],
             'historical_commit': previous['main_commit'], 'historical_resources': previous['metadata']['resources'],
@@ -93,9 +93,9 @@ def main():
     args = parser.parse_args()
     history, partitioned = args.history.resolve(), args.partitioned.resolve()
     result = build(history, partitioned)
-    display = read(partitioned / 'cspark-single-round-report.json')
-    display['cspark_layout_comparison'] = result
-    output = partitioned / 'cspark-layout-comparison.json'
+    display = read(partitioned / 'lemo-single-round-report.json')
+    display['lemo_layout_comparison'] = result
+    output = partitioned / 'lemo-layout-comparison.json'
     output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n')
     (partitioned / 'nightly.html').write_text(render(display))
 

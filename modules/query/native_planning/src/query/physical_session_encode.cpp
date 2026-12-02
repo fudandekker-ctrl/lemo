@@ -377,7 +377,7 @@ p::EncodedPhysicalFragment NativePlanningSession::Impl::encode(const p::Fragment
                 native_source_function(inputs[side].port), d::vector<d::Value>{}, nullptr, false);
             auto query = relation.GetQueryNode();
             auto &select = query->Cast<d::SelectNode>();
-            select.from_table->alias = d::Identifier("__cspark_boundary_input");
+            select.from_table->alias = d::Identifier("__lemo_boundary_input");
             select.select_list.clear();
             const auto target_schema = p::physical_wire_schema(input.columns);
             const auto source_slot = [&](uint32_t target) {
@@ -387,7 +387,7 @@ p::EncodedPhysicalFragment NativePlanningSession::Impl::encode(const p::Fragment
             };
             const auto append = [&](uint32_t source, const std::string &name) {
                 d::unique_ptr<d::ParsedExpression> column = d::make_uniq<d::ColumnRefExpression>(
-                    d::Identifier(input.schema.at(source).name), d::Identifier("__cspark_boundary_input"));
+                    d::Identifier(input.schema.at(source).name), d::Identifier("__lemo_boundary_input"));
                 if (!request.node.regions.empty()) {
                     const auto &info = get(request.node.regions.front()).info;
                     const auto &value = input.source_columns.at(source);
@@ -447,7 +447,7 @@ p::EncodedPhysicalFragment NativePlanningSession::Impl::encode(const p::Fragment
                     modifier->orders.emplace_back(key.descending ? d::OrderType::DESCENDING : d::OrderType::ASCENDING,
                         key.nulls_first ? d::OrderByNullType::NULLS_FIRST : d::OrderByNullType::NULLS_LAST,
                         d::make_uniq<d::ColumnRefExpression>(d::Identifier(input.schema[key.value.ordinal].name),
-                            d::Identifier("__cspark_boundary_input")));
+                            d::Identifier("__lemo_boundary_input")));
                 }
                 select.modifiers.push_back(std::move(modifier));
             }

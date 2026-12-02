@@ -61,7 +61,7 @@ BoringSSL 固定提交未升级，整合时保留 main 已核验的官方 GitHub
 
 - 完整集合报告：`runs/test-runner/20261029T163103Z-fbd5764a/report.json`。116 个主入口中 115 通过，独立 Metadata 2/2、辅助入口 7/7 通过；共 124/125。transport_rpc 在原 60 秒限制内以 46.89 秒通过。覆盖计划/Task/结果、PG 类型和查询语义、成员与资源、响应丢失、Shuffle、原生 Catalog/Metadata、HDFS/S3/Iceberg/Hudi、Console 及模块/部署/文档/runner 检查。
 - 唯一失败为 cluster_service 在等待四个全局预留时错过观测窗口。保留的事件显示两组任务确有约 0.29 秒同时运行；逐次启动 CLI 查询会错过这一短窗口。仅将该小段提交/成员观测改为复用同一类型化连接，保留原 500000000 行 range 工作量、Worker SIGKILL、重试、旧 Attempt 排除及全部断言。
-- 最终专项报告：`runs/test-runner/20261029T164642Z-114bb2ba/report.json`，cluster_service 以 22.44 秒通过。所用 cspark、cluster_service_fixture、aggregate_contract_fixture 的 SHA-256 均与完整报告一致；最后没有改变生产实现，因此复用完整集合中其他 124 项证据，没有重跑全套。不能将这两个报告描述成“一次完整回归全绿”。
+- 最终专项报告：`runs/test-runner/20261029T164642Z-114bb2ba/report.json`，cluster_service 以 22.44 秒通过。所用 lemo、cluster_service_fixture、aggregate_contract_fixture 的 SHA-256 均与完整报告一致；最后没有改变生产实现，因此复用完整集合中其他 124 项证据，没有重跑全套。不能将这两个报告描述成“一次完整回归全绿”。
 
 剩余边界：没有验证物理多机或万级节点性能、Linux 发布包、TLS/认证、混合版本升级，也没有启用已退役的 master 重启查询接管测试。固定上游及采用/保留差异见上文；本次不声称迁移 Spark RPC 或整个 Shuffle 实现。交付分支为 `codex/typed-grpc`，实现已提交，合并与后续验证见下文；未推送。
 
@@ -125,7 +125,7 @@ REUSEPORT回归或恢复权威问题。该故障来自已退役的 master 输入
 Channel创建、同步Download reader创建、首次Read完成及首次数据时刻；只输出有界元数据。
 没有调用额外WaitForInitialMetadata、预热连接或改变Channel持有/销毁顺序。
 同步Read隐式处理header，因此该阶段不伪称独立header回调。
-`CSPARK_QUERY_TRACE=1`仅供诊断fixture选用，服务端才记录entry/首次dispatch，默认不逐RPC日志。
+`LEMO_QUERY_TRACE=1`仅供诊断fixture选用，服务端才记录entry/首次dispatch，默认不逐RPC日志。
 
 新增登记 `transport_artifact_churn`（`transport_rpc_test --artifact-churn-only`）：同一client进程读取160个不同短命depot的
 1329字节artifact并校验内容/身份，跨128项缓存门槛；再复用同一port/client验证16个incarnation。

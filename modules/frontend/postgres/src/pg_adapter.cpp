@@ -31,7 +31,7 @@ struct Adapter {
     void visit(const LemoPgExpr *e,unsigned depth){require(e && depth<64 && ++entries<=100000 && e->children<=10000 && (!e->children || e->args),"PG expression limits");}
     Expression native_expression(const LemoPgExpr *e,unsigned depth=0){
         visit(e,depth);
-        if(e->kind==LEMO_PG_SCALAR && e->value && !std::strcmp(e->value,"__cspark_native_series_value")){
+        if(e->kind==LEMO_PG_SCALAR && e->value && !std::strcmp(e->value,"__lemo_native_series_value")){
             require(q.native_blocks && native_block_index && e->slot && !e->relation && !e->children,"native ProjectSet marker ABI");
             const auto &block=q.native_block[native_block_index-1];
             require(block.project_set && block.additional_project_sets<=31 && (!block.additional_project_sets || block.additional_project_set),"native ProjectSet layer ABI");
@@ -44,11 +44,11 @@ struct Adapter {
             BoundExpression value{ExpressionKind::Scalar,type(e->type),owner->additional_generators!=0};value.name=e->value;value.integer=e->slot;return std::make_shared<const BoundExpression>(std::move(value));
         }
         if(e->kind==LEMO_PG_SCALAR && e->value &&
-            (!std::strcmp(e->value,"__cspark_native_outer_ref") || !std::strcmp(e->value,"__cspark_native_subquery") || !std::strcmp(e->value,"__cspark_native_subquery_column"))) {
+            (!std::strcmp(e->value,"__lemo_native_outer_ref") || !std::strcmp(e->value,"__lemo_native_subquery") || !std::strcmp(e->value,"__lemo_native_subquery_column"))) {
             require(q.native_blocks && e->slot && !e->relation,"native scoped subquery ABI identity");
             BoundExpression value{ExpressionKind::Scalar,type(e->type),true};value.name=e->value;value.integer=e->slot;
             if(e->type==1 && e->precision)value.type={TypeKind::Decimal,e->precision,e->scale};
-            if(value.name=="__cspark_native_outer_ref") {
+            if(value.name=="__lemo_native_outer_ref") {
                 require(e->children==1 && e->args[0] && e->args[0]->kind==LEMO_PG_COLUMN && e->slot<=64,"native outer reference ABI shape");
                 auto owner=native_block_index;for(uint32_t level=0;level<e->slot;++level){require(owner && owner<=q.native_blocks,"native outer reference ABI depth");owner=q.native_block[owner-1].parent;}require(owner && owner<=q.native_blocks,"native outer reference ABI owner");
                 const auto &block=q.native_block[owner-1];const auto &column=*e->args[0];require(column.relation && column.relation<=block.inputs && block.input,"native outer reference ABI input");
@@ -58,7 +58,7 @@ struct Adapter {
                 value.type=bound.type;value.children={std::make_shared<const BoundExpression>(std::move(bound))};
             } else {
                 require(!e->children,"native subquery reference ABI arity");
-                if(value.name=="__cspark_native_subquery_column") {
+                if(value.name=="__lemo_native_subquery_column") {
                     require(native_subquery_rhs && native_subquery_rhs<=q.native_blocks,"native quantified column ABI context");const auto &rhs=q.native_block[native_subquery_rhs-1];
                     auto schema=composition_schema(rhs.schema,rhs.outputs);require(e->slot<=schema.size() && unsigned(schema[e->slot-1].type.kind)==e->type,"native quantified column ABI type");value.type=schema[e->slot-1].type;
                 }
@@ -81,33 +81,33 @@ struct Adapter {
             require(!e->children && e->slot,"native window reference");
             BoundExpression value{ExpressionKind::Scalar,type(e->type),true};
             if(e->type==1 && e->precision)value.type={TypeKind::Decimal,e->precision,e->scale};
-            value.name="__cspark_native_window";value.integer=e->slot;
+            value.name="__lemo_native_window";value.integer=e->slot;
             return std::make_shared<const BoundExpression>(std::move(value));
         }
         if(e->kind==LEMO_PG_NATIVE_AGGREGATE) {
             require(!e->children && e->slot,"native aggregate reference");
             BoundExpression value{ExpressionKind::Scalar,type(e->type),true};
             if(e->type==1 && e->precision)value.type={TypeKind::Decimal,e->precision,e->scale};
-            value.name="__cspark_native_aggregate";value.integer=e->slot;
+            value.name="__lemo_native_aggregate";value.integer=e->slot;
             return std::make_shared<const BoundExpression>(std::move(value));
         }
-        if(e->kind==LEMO_PG_SCALAR && e->value && std::strcmp(e->value,"__cspark_native_analysis_numeric")==0){
+        if(e->kind==LEMO_PG_SCALAR && e->value && std::strcmp(e->value,"__lemo_native_analysis_numeric")==0){
             require(e->type==1 && e->precision==38 && !e->scale && e->children==1 && e->args[0] && e->args[0]->kind==LEMO_PG_TEXT && e->args[0]->type==3 && !e->args[0]->children,"native analysis numeric ABI signature");
-            auto lexeme=text(e->args[0]->value);validate_native_analysis_numeric(lexeme);BoundExpression value{ExpressionKind::Scalar,{TypeKind::Decimal,38,0},true};value.name="__cspark_native_analysis_numeric";
+            auto lexeme=text(e->args[0]->value);validate_native_analysis_numeric(lexeme);BoundExpression value{ExpressionKind::Scalar,{TypeKind::Decimal,38,0},true};value.name="__lemo_native_analysis_numeric";
             value.children.push_back(std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},lexeme,0,{}}));return std::make_shared<const BoundExpression>(std::move(value));
         }
-        if(e->kind==LEMO_PG_SCALAR && e->value && std::strcmp(e->value,"__cspark_native_analysis_expression")==0){
-            require(analysis_only && e->children==1 && e->slot,"native analysis observer ABI signature/context");BoundExpression value{ExpressionKind::Scalar,type(e->type),true};if(e->type==1 && e->precision)value.type={TypeKind::Decimal,e->precision,e->scale};value.name="__cspark_native_analysis_expression";value.integer=e->slot;value.children={native_expression(e->args[0],depth+1)};return std::make_shared<const BoundExpression>(std::move(value));
+        if(e->kind==LEMO_PG_SCALAR && e->value && std::strcmp(e->value,"__lemo_native_analysis_expression")==0){
+            require(analysis_only && e->children==1 && e->slot,"native analysis observer ABI signature/context");BoundExpression value{ExpressionKind::Scalar,type(e->type),true};if(e->type==1 && e->precision)value.type={TypeKind::Decimal,e->precision,e->scale};value.name="__lemo_native_analysis_expression";value.integer=e->slot;value.children={native_expression(e->args[0],depth+1)};return std::make_shared<const BoundExpression>(std::move(value));
         }
-        if(e->kind==LEMO_PG_SCALAR && e->value && std::strcmp(e->value,"__cspark_native_range_numeric")==0){
+        if(e->kind==LEMO_PG_SCALAR && e->value && std::strcmp(e->value,"__lemo_native_range_numeric")==0){
             require(e->type==1 && e->precision==38 && !e->scale && e->children==1 && e->args[0] && e->args[0]->kind==LEMO_PG_TEXT && e->args[0]->type==3 && !e->args[0]->children,"native RANGE numeric ABI signature");
-            BoundExpression value{ExpressionKind::Scalar,{TypeKind::Decimal,38,0},true};value.name="__cspark_native_range_numeric";
+            BoundExpression value{ExpressionKind::Scalar,{TypeKind::Decimal,38,0},true};value.name="__lemo_native_range_numeric";
             value.children.push_back(std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},canonical_native_range_numeric(text(e->args[0]->value)),0,{}}));
             return std::make_shared<const BoundExpression>(std::move(value));
         }
         if(e->kind==LEMO_PG_GROUPING){
             require(e->children>=1 && e->children<=31 && e->type==unsigned(TypeKind::Integer),"native GROUPING signature");
-            BoundExpression value{ExpressionKind::Scalar,{TypeKind::Integer},false};value.name="__cspark_native_grouping";
+            BoundExpression value{ExpressionKind::Scalar,{TypeKind::Integer},false};value.name="__lemo_native_grouping";
             for(uint32_t i=0;i<e->children;++i)value.children.push_back(native_expression(e->args[i],depth+1));
             return std::make_shared<const BoundExpression>(std::move(value));
         }

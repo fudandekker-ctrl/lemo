@@ -5,10 +5,10 @@
 
 ## 制品和测量范围
 
-worktree：`/Users/dekker/.codex/worktrees/trace-timing/cspark`，分支 `codex/trace-timing`。
+worktree：`/Users/dekker/.codex/worktrees/trace-timing/lemo`，分支 `codex/trace-timing`。
 本 worktree 新建 Debug 构建，固定 DuckDB 1.4.3、PG 17.4；PG 部署依赖复用
-`/Users/dekker/code/ai/cspark/.deps/pg-function-acl`，每轮新建 resident frontend 和集群目录。
-原始数据 `/Users/dekker/code/ai/cspark/runs/tpcds-sf001`（SF=0.01），两个单槽 Worker。
+`/Users/dekker/code/ai/lemo/.deps/pg-function-acl`，每轮新建 resident frontend 和集群目录。
+原始数据 `/Users/dekker/code/ai/lemo/runs/tpcds-sf001`（SF=0.01），两个单槽 Worker。
 
 两轮分别显式 `--aqe on` / `--aqe off`，均开启 AQE telemetry，statement timeout=180 秒，
 task/admission timeout=180000 毫秒。先 on 后 off，串行各一轮。binary、PG module、runner、
@@ -16,7 +16,7 @@ task/admission timeout=180000 毫秒。先 on 后 off，串行各一轮。binary
 每条原 SQL 和来源类型按既有 manifest 校验；保持原精确比较器。
 
 `request_seconds` 仅计时实际 `client.query(sql)`，包含正常 PG 编译、后端、结果消费及协议响应；
-不包含独立 oracle、`cspark_compile` 诊断预检、结果比较和建环境。旧 `seconds` 仍是包含这些工作的兼容性流程时间。
+不包含独立 oracle、`lemo_compile` 诊断预检、结果比较和建环境。旧 `seconds` 仍是包含这些工作的兼容性流程时间。
 AQE trace 输出到独立目录以保留 release 后的证据；2ms 轮询复制短暂的 Coordinator timing 文件，
 有额外观测成本且理论上可能漏采，本次实际全部捕获。没有开启 DuckDB 算子 profiling。
 
@@ -120,7 +120,7 @@ Q29 无子查询或 CTE；这里不处理 Q10 的参数域去关联展开。
 `AdaptiveSparkPlanExec.scala` 的物化完成、`replaceWithQueryStagesInLogicalPlan`、`reOptimize`
 及候选采用流程；`AdaptiveQueryExecSuite.scala` 的空 Stage 合并以及 SPARK-30291
 物化异常测试。采用物化结果驱动、候选检查后采用及错误终止的边界；局部 JoinReadProof
-复用是 cspark 的兼容实现优化，不声称复制了 Spark 的证明缓存机制。
+复用是 lemo 的兼容实现优化，不声称复制了 Spark 的证明缓存机制。
 源码保存于 `runs/q29-analysis-20261029/upstream/`。未执行上游测试，未改状态权威或恢复语义。
 
 验证：通过 runner 先 `--list`、准备，最终选择 `dataset`、`bound_plan_network`，
@@ -133,7 +133,7 @@ Q29 无子查询或 CTE；这里不处理 Q10 的参数域去关联展开。
 Q29 单次复测 **18.0992s**，原记录 **20.0438s**，减少约 **9.70%**。
 AQE decision **2.0411s → 0.9993s**，减少 **51.04%**；record **0.9186s → 0.9456s**、
 activation **0.3018s → 0.3103s**，本次未改后二者。
-17 次决策、3 次改写/激活、17 个 Stage、270 个 Task 保持，8 行结果与原 cspark 逐值逐行完全相同。
+17 次决策、3 次改写/激活、17 个 Stage、270 个 Task 保持，8 行结果与原 lemo 逐值逐行完全相同。
 记录、制品 SHA 和比较保存于 `runs/q29-analysis-20261029/{artifact-identity,comparison}.json`。
 这是复用历史基线的单次比较，不能排除缓存/机器负载影响，不将全部墙钟减少归因于证明复用；
 未重跑 99 条或 Spark，不宣称稳定性能比例。当前未提交、未推送，main 未修改。

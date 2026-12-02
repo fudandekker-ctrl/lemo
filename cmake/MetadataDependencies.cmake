@@ -19,7 +19,7 @@ set(Arrow_DIR "${LEMO_METADATA_ROOT}/modules/catalog/service/arrow-package" CACH
 set(Parquet_DIR "${LEMO_METADATA_ROOT}/modules/catalog/service/arrow-package" CACHE PATH "Pinned Parquet package")
 set(LEMO_ARROW_ROOT "${LEMO_METADATA_ROOT}/.deps/arrow25/pyarrow" CACHE PATH "Pinned Arrow wheel C++ payload")
 # These are verified archive sources, not a Git checkout. Do not let the
-# upstream version probe capture the enclosing cspark HEAD and rebuild headers
+# upstream version probe capture the enclosing lemo HEAD and rebuild headers
 # after unrelated commits. Exact upstream provenance remains in the package.
 set(CMAKE_DISABLE_FIND_PACKAGE_Git TRUE)
 add_subdirectory("${LEMO_ICEBERG_SOURCE}" iceberg)

@@ -49,7 +49,7 @@ def prepare(deps, jobs=None):
                 if not (deps / m.name).resolve().is_relative_to(deps.resolve()):
                     raise RuntimeError('unsafe archive member')
             tar.extractall(deps)
-    applied = source / '.cspark-portal-patch'
+    applied = source / '.lemo-portal-patch'
     if not applied.exists():
         execute(['patch', '-p1', '--forward', '--batch', '-i', patch.resolve()], cwd=source)
         applied.write_text(patch_sha+'\n')

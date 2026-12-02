@@ -21,7 +21,7 @@ NativeQuery seeded_series(const TableDefinition &source) {
     block.project_set=NativeQueryProjectSet{NativeQueryGenerator{{TypeKind::BigInt},integer_expression(1),
         integer_expression(3),integer_expression(1),false},NativeQueryProjectSetPhase::AfterWindow};
     BoundExpression generated{ExpressionKind::Scalar,{TypeKind::BigInt},true};
-    generated.name="__cspark_native_series_value";generated.integer=1;
+    generated.name="__lemo_native_series_value";generated.integer=1;
     test::query_outputs(query,{{"k",test::query_column(query,1,"k")},
         {"v",std::make_shared<const BoundExpression>(generated)}});
     return query;

@@ -18,15 +18,15 @@ PG 负责协议、会话、解析绑定和初始规划；adapter 转换为自有
 
 已保留 [2026-11-04 第一轮结果（HTML）](docs/testing/baselines/round-01/report.html) · [逐查询记录（JSON）](docs/testing/baselines/round-01/report.json) · [来源与摘要](docs/testing/baselines/round-01/baseline-provenance.json)。这是固定历史基线，不代表后续 main 已完成验证。
 
-被测 cspark 提交 `0137660bc772008f19823c9f5d61fb155fd15cc1`；TPC-DS SF10、完整 99 SQL、AQE 开启、单机双 Worker，**只跑 cspark 一轮，无额外预热**。Spark 没有重跑，复用同日历史运行 `20261104t064757z-eb84e384` 的 R1–R3 结果及平均耗时；oracle 也复用该运行的同文件 DuckDB 结果。不是标准双引擎四轮 nightly，不加入标准 nightly 趋势。
+被测 lemo 提交 `0137660bc772008f19823c9f5d61fb155fd15cc1`；TPC-DS SF10、完整 99 SQL、AQE 开启、单机双 Worker，**只跑 lemo 一轮，无额外预热**。Spark 没有重跑，复用同日历史运行 `20261104t064757z-eb84e384` 的 R1–R3 结果及平均耗时；oracle 也复用该运行的同文件 DuckDB 结果。不是标准双引擎四轮 nightly，不加入标准 nightly 趋势。
 
-| 指标 | cspark 本轮 | Spark 历史正式轮 |
+| 指标 | lemo 本轮 | Spark 历史正式轮 |
 |---|---:|---:|
 | 执行成功 | 99/99 | 91/99 |
 | 与 oracle 严格一致 | 98/99 | 68/99 |
 | 99 SQL 耗时合计 | 215.249 秒 | 427.877 秒（逐 SQL 三轮均值之和） |
 
-cspark 与历史 Spark 三轮均一致的 SQL 为 65/99。Q8、Q14、Q49 执行成功且与 oracle 一致；Q39 仍有严格浮点差异（此前逐列诊断仅在 `cov1` / `cov`，最大 2 ULP），没有放宽容差判过。Spark 有 8 条执行失败，另有 23 条执行成功但与 oracle 不同。耗时包含失败尝试，两边轮次、预热和结果不同，不能据总耗时宣称等价性能提升。后续运行按[测试规则](docs/testing/runner.md#nightly-测试与显式归档)执行，保留本基线供对照。
+lemo 与历史 Spark 三轮均一致的 SQL 为 65/99。Q8、Q14、Q49 执行成功且与 oracle 一致；Q39 仍有严格浮点差异（此前逐列诊断仅在 `cov1` / `cov`，最大 2 ULP），没有放宽容差判过。Spark 有 8 条执行失败，另有 23 条执行成功但与 oracle 不同。耗时包含失败尝试，两边轮次、预热和结果不同，不能据总耗时宣称等价性能提升。后续运行按[测试规则](docs/testing/runner.md#nightly-测试与显式归档)执行，保留本基线供对照。
 
 ## 构建与演示
 
@@ -90,18 +90,18 @@ PG 使用原生密码文件/认证与表权限，默认 SCRAM；不在每次查�
 
 | Skill | 用途 |
 |---|---|
-| [cspark-environment](skills/cspark-environment/SKILL.md) | 准备依赖、构建制品与检查环境缺项 |
-| [cspark-design](skills/cspark-design/SKILL.md) | 形成设计、核对上游机制与分析取舍 |
-| [cspark-testing](skills/cspark-testing/SKILL.md) | 选择和执行验证，判断证据是否充分 |
-| [cspark-diagnose](skills/cspark-diagnose/SKILL.md) | 定位失败、错误结果、超时或挂起 |
-| [cspark-performance](skills/cspark-performance/SKILL.md) | 分析性能、定位瓶颈与设计公平比较 |
-| [cspark-review](skills/cspark-review/SKILL.md) | 审查改动或明确范围的现有代码 |
-| [cspark-audit](skills/cspark-audit/SKILL.md) | 巡检代码与设计偏差，去重并记录问题 |
-| [cspark-fix](skills/cspark-fix/SKILL.md) | 承接已有待办，完成修复、验证、review 与状态收尾 |
-| [cspark-documentation](skills/cspark-documentation/SKILL.md) | 维护文档归属，复核完成状态与过期内容 |
-| [cspark-delivery](skills/cspark-delivery/SKILL.md) | 核对交付证据，执行已授权的集成与发布 |
+| [lemo-environment](skills/lemo-environment/SKILL.md) | 准备依赖、构建制品与检查环境缺项 |
+| [lemo-design](skills/lemo-design/SKILL.md) | 形成设计、核对上游机制与分析取舍 |
+| [lemo-testing](skills/lemo-testing/SKILL.md) | 选择和执行验证，判断证据是否充分 |
+| [lemo-diagnose](skills/lemo-diagnose/SKILL.md) | 定位失败、错误结果、超时或挂起 |
+| [lemo-performance](skills/lemo-performance/SKILL.md) | 分析性能、定位瓶颈与设计公平比较 |
+| [lemo-review](skills/lemo-review/SKILL.md) | 审查改动或明确范围的现有代码 |
+| [lemo-audit](skills/lemo-audit/SKILL.md) | 巡检代码与设计偏差，去重并记录问题 |
+| [lemo-fix](skills/lemo-fix/SKILL.md) | 承接已有待办，完成修复、验证、review 与状态收尾 |
+| [lemo-documentation](skills/lemo-documentation/SKILL.md) | 维护文档归属，复核完成状态与过期内容 |
+| [lemo-delivery](skills/lemo-delivery/SKILL.md) | 核对交付证据，执行已授权的集成与发布 |
 
-常用闭环是 **audit 发现并记录 → fix 修复 → delivery 交付**。完整 nightly 与 lemo 99 SQL 单轮＋历史 Spark 对比均由 [testing 的 nightly 专项](skills/cspark-testing/references/nightly.md)处理。只读、离线及发布授权边界按具体请求保持；加载 skill 不自动授权远端运行、提交或推送。
+常用闭环是 **audit 发现并记录 → fix 修复 → delivery 交付**。完整 nightly 与 lemo 99 SQL 单轮＋历史 Spark 对比均由 [testing 的 nightly 专项](skills/lemo-testing/references/nightly.md)处理。只读、离线及发布授权边界按具体请求保持；加载 skill 不自动授权远端运行、提交或推送。
 
 ## 文档入口
 

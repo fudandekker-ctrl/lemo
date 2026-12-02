@@ -1,12 +1,12 @@
 # DuckDB 1.4.3 类型、计算与扩展机制源码梳理
 
-日期：2026-10-26。cspark核对基线`ec9b781`（运行源码仍为`2b6053b`）。本次只读源码并整理文档，未构建DuckDB、运行oracle或引擎测试，未修改实现。本文保存固定版本源码事实及接入分析，不定义第二套总体设计；目标契约见[标准设计](../design/README.md#type-computation-contract)，现有差异见[迁移清单](../reference/type-semantics-differences.md#semantic-baseline-migration)。
+日期：2026-10-26。lemo核对基线`ec9b781`（运行源码仍为`2b6053b`）。本次只读源码并整理文档，未构建DuckDB、运行oracle或引擎测试，未修改实现。本文保存固定版本源码事实及接入分析，不定义第二套总体设计；目标契约见[标准设计](../design/README.md#type-computation-contract)，现有差异见[迁移清单](../reference/type-semantics-differences.md#semantic-baseline-migration)。
 
 ## 1. 材料与结论边界
 
 核对仓库`bootstrap_duckdb.py`固定的v1.4.3源码归档，实际SHA256为`b6a2afd09d9cf07e50d5cd07077df7f7697b61cca2eb00754f5adf89a1ae6c64`，与脚本一致。只将选定源码解包到临时阅读目录，未改变现有`.deps/`、库文件或构建环境。下列源码链接均固定到v1.4.3，行号由已校验归档核对；不是依据最新文档推断旧版本接口。
 
-主要结论：DuckDB将逻辑类型、向量表示、绑定、逻辑算子、物理算子和pipeline分开；类型与局部计算行为通过这些机制共同实现。它有函数、类型登记、CAST、table function、优化器和逻辑扩展算子等接口，但这些接口的适用范围与稳定性不同。cspark应先识别能力属于哪一层，再决定复用与适配，不能把所有扩展归为UDF或一律判定必须改内核。
+主要结论：DuckDB将逻辑类型、向量表示、绑定、逻辑算子、物理算子和pipeline分开；类型与局部计算行为通过这些机制共同实现。它有函数、类型登记、CAST、table function、优化器和逻辑扩展算子等接口，但这些接口的适用范围与稳定性不同。lemo应先识别能力属于哪一层，再决定复用与适配，不能把所有扩展归为UDF或一律判定必须改内核。
 
 ## 2. 类型如何定义：逻辑描述与实际表示
 
@@ -14,13 +14,13 @@
 
 [LogicalType::GetInternalType](https://github.com/duckdb/duckdb/blob/v1.4.3/src/common/types.cpp#L57)将逻辑类型映射为PhysicalType。例如DATE和INTEGER都以INT32承载；多种时间类型以INT64承载；DECIMAL按精度选择INT16/32/64/128，边界为4/9/18/38位。这些值来自`common/types/decimal.hpp`，不是把Decimal一律按128位计算。相同底层表示不表示转换、比较和运算语义相同。
 
-[Vector/UnifiedVectorFormat](https://github.com/duckdb/duckdb/blob/v1.4.3/src/include/duckdb/common/types/vector.hpp#L29)进一步处理批量数据、有效位及selection；常量、flat、dictionary等向量布局不能让扩展回调假定数据总是连续flat数组。NULL值通过有效位表达，逻辑类型本身没有cspark式字段nullable布尔参数；DuckDB也存在SQLNULL/UNKNOWN等绑定阶段类型，不能把它们直接当成持久Schema里的无类型值。
+[Vector/UnifiedVectorFormat](https://github.com/duckdb/duckdb/blob/v1.4.3/src/include/duckdb/common/types/vector.hpp#L29)进一步处理批量数据、有效位及selection；常量、flat、dictionary等向量布局不能让扩展回调假定数据总是连续flat数组。NULL值通过有效位表达，逻辑类型本身没有lemo式字段nullable布尔参数；DuckDB也存在SQLNULL/UNKNOWN等绑定阶段类型，不能把它们直接当成持久Schema里的无类型值。
 
-嵌套类型依赖子向量：父NULL、子NULL与空LIST是不同状态。cspark未来递归类型描述要映射这些结构，同时保留自己的稳定字段身份、类型参数和可空性契约；不能直接复制DuckDB的内部枚举或序列化对象作为服务协议。
+嵌套类型依赖子向量：父NULL、子NULL与空LIST是不同状态。lemo未来递归类型描述要映射这些结构，同时保留自己的稳定字段身份、类型参数和可空性契约；不能直接复制DuckDB的内部枚举或序列化对象作为服务协议。
 
 ### 固定版本类型全集与映射
 
-以下按v1.4.3源码枚举逐项列出：**50个LogicalTypeId、21个PhysicalType**，包含绑定期占位、内部状态及INVALID；这是源码全集，不是50种对用户开放的SQL列类型，也不代表cspark支持全部类型。依据为[types.hpp](https://github.com/duckdb/duckdb/blob/v1.4.3/src/include/duckdb/common/types.hpp#L61)与[GetInternalType](https://github.com/duckdb/duckdb/blob/v1.4.3/src/common/types.cpp#L57)。数值ID只供核对固定源码，不可直接作为cspark公共协议编码。
+以下按v1.4.3源码枚举逐项列出：**50个LogicalTypeId、21个PhysicalType**，包含绑定期占位、内部状态及INVALID；这是源码全集，不是50种对用户开放的SQL列类型，也不代表lemo支持全部类型。依据为[types.hpp](https://github.com/duckdb/duckdb/blob/v1.4.3/src/include/duckdb/common/types.hpp#L61)与[GetInternalType](https://github.com/duckdb/duckdb/blob/v1.4.3/src/common/types.cpp#L57)。数值ID只供核对固定源码，不可直接作为lemo公共协议编码。
 
 | LogicalTypeId | 固定源码ID | PhysicalType | 含义/边界 |
 |---|---|---|---|
@@ -109,7 +109,7 @@ JSON不在LogicalTypeId中，它是带JSON alias的VARCHAR；`LogicalType::HASH`
 
 ### 类型扩展存在三种不同情况
 
-| 情况 | DuckDB源码机制 | 对cspark的意义 |
+| 情况 | DuckDB源码机制 | 对lemo的意义 |
 |---|---|---|
 | 接通已有原生类型 | 构造已有LogicalType及参数，例如DECIMAL/LIST/STRUCT | 主要补公共描述、PG、格式、计划和操作能力；通常不需要新增DuckDB物理类型 |
 | 命名类型或基于已有表示的语义扩展 | ExtensionLoader::RegisterType接收一个LogicalType，可带modifier binder；另注册CAST及函数 | 名称登记不自动提供新比较/Hash/存储语义，也不自动解决PG注册；按实际扩展实现核对 |
@@ -140,7 +140,7 @@ JSON不在LogicalTypeId中，它是带JSON alias的VARCHAR；`LogicalType::HASH`
 
 [函数属性定义](https://github.com/duckdb/duckdb/blob/v1.4.3/src/include/duckdb/function/function.hpp#L40)区分DEFAULT_NULL_HANDLING/SPECIAL_HANDLING及CONSISTENT/VOLATILE/CONSISTENT_WITHIN_QUERY；BaseScalarFunction另记录errors和collation处理。[ScalarFunction](https://github.com/duckdb/duckdb/blob/v1.4.3/src/include/duckdb/function/scalar_function.hpp#L125)包含执行、bind、local state、统计、序列化等回调。[BoundFunctionExpression](https://github.com/duckdb/duckdb/blob/v1.4.3/src/planner/expression/bound_function_expression.cpp#L21)据此判断易变性、可折叠性、可抛错与NULL传播；这些属性影响优化，不只是说明文字。
 
-FunctionBinder的Catalog重载入口还会对默认NULL处理的SQLNULL/可折叠NULL参数提前返回NULL常量。直接调用一个具体ScalarFunction绑定路径与走Catalog重载入口并非完全相同。SPECIAL_HANDLING表示需要特殊NULL处理，不能简单推断其结果一定非NULL；cspark的nullable与错误求值要求仍要显式核对。
+FunctionBinder的Catalog重载入口还会对默认NULL处理的SQLNULL/可折叠NULL参数提前返回NULL常量。直接调用一个具体ScalarFunction绑定路径与走Catalog重载入口并非完全相同。SPECIAL_HANDLING表示需要特殊NULL处理，不能简单推断其结果一定非NULL；lemo的nullable与错误求值要求仍要显式核对。
 
 ### UDF批量入口、逐值实现与向量实现
 
@@ -158,7 +158,7 @@ FunctionBinder的Catalog重载入口还会对默认NULL处理的SQLNULL/可折�
 
 注册方式和具体实现决定内部处理路径，不是按数据量设置一个“逐行/向量执行器”自动切换阈值。CASE/过滤可能只选择部分行，常量向量可能只需计算一次，批次也可能很小；这些是同一批量执行模型里的具体路径，不能承诺逐值函数对每个物理输入位置恰好调用一次，也不能把任意函数自动改写为SIMD。NULL策略、确定性及错误属性会影响哪些值真正被求值。
 
-cspark目前通用UDF注册尚未实现。“已有批量执行链路”和“已支持用户注册UDF”须分开。设计上可同时提供简单逐值接口和高级向量接口，统一精确签名、NULL、错误、实现摘要与恢复契约。首批适合已有类型、确定性、无外部副作用的原生标量；基础注册/PG接入建好后增加同类函数才会更容易。SQL UDF须先解决安全展开，UDAF须另补稳定状态与merge，动态库/其他语言后置；本次不开放任何入口。
+lemo目前通用UDF注册尚未实现。“已有批量执行链路”和“已支持用户注册UDF”须分开。设计上可同时提供简单逐值接口和高级向量接口，统一精确签名、NULL、错误、实现摘要与恢复契约。首批适合已有类型、确定性、无外部副作用的原生标量；基础注册/PG接入建好后增加同类函数才会更容易。SQL UDF须先解决安全展开，UDAF须另补稳定状态与merge，动态库/其他语言后置；本次不开放任何入口。
 
 ## 4. 算子如何定义、优化与执行
 
@@ -174,7 +174,7 @@ cspark目前通用UDF注册尚未实现。“已有批量执行链路”和“�
 
 [LogicalOperator](https://github.com/duckdb/duckdb/blob/v1.4.3/src/include/duckdb/planner/logical_operator.hpp#L28)持有children、expressions、输出types和基数；子类定义ResolveTypes及ColumnBinding。以[LogicalProjection::ResolveTypes](https://github.com/duckdb/duckdb/blob/v1.4.3/src/planner/operator/logical_projection.cpp#L15)为例，它读取已绑定表达式的return_type生成输出类型；这不是重新解析PG表达式或重新推导所有运算。
 
-[PhysicalPlanGenerator::CreatePlan](https://github.com/duckdb/duckdb/blob/v1.4.3/src/execution/physical_plan_generator.cpp#L70)按逻辑算子种类分派；[CreatePlan(LogicalAggregate)](https://github.com/duckdb/duckdb/blob/v1.4.3/src/execution/physical_plan/plan_aggregate.cpp#L235)根据分组形状、函数simple_update及分区/统计等条件选择ungrouped、partitioned、perfect hash或普通hash聚合。这些都是Task内部算法，源码中的partitioned aggregate不能等同于cspark跨Worker Shuffle聚合。
+[PhysicalPlanGenerator::CreatePlan](https://github.com/duckdb/duckdb/blob/v1.4.3/src/execution/physical_plan_generator.cpp#L70)按逻辑算子种类分派；[CreatePlan(LogicalAggregate)](https://github.com/duckdb/duckdb/blob/v1.4.3/src/execution/physical_plan/plan_aggregate.cpp#L235)根据分组形状、函数simple_update及分区/统计等条件选择ungrouped、partitioned、perfect hash或普通hash聚合。这些都是Task内部算法，源码中的partitioned aggregate不能等同于lemo跨Worker Shuffle聚合。
 
 [PhysicalOperator](https://github.com/duckdb/duckdb/blob/v1.4.3/src/include/duckdb/execution/physical_operator.hpp#L38)提供中间operator的Execute、source的GetData和sink的Sink/Combine/Finalize等状态接口；[PhysicalProjection::Execute](https://github.com/duckdb/duckdb/blob/v1.4.3/src/execution/operator/projection/physical_projection.cpp#L28)通过ExpressionExecutor计算一个输入chunk。[BuildPipelines](https://github.com/duckdb/duckdb/blob/v1.4.3/src/execution/physical_operator.cpp#L208)建立本地pipeline及阻塞sink依赖。新增物理算子需要同时处理输出、局部/全局状态、并行度、资源和pipeline；不能只增加一个名称。
 
@@ -192,16 +192,16 @@ cspark目前通用UDF注册尚未实现。“已有批量执行链路”和“�
 
 接口依据：[AggregateFunction](https://github.com/duckdb/duckdb/blob/v1.4.3/src/include/duckdb/function/aggregate_function.hpp#L188)、[TableFunction](https://github.com/duckdb/duckdb/blob/v1.4.3/src/include/duckdb/function/table_function.hpp#L330)、[OptimizerExtension](https://github.com/duckdb/duckdb/blob/v1.4.3/src/include/duckdb/optimizer/optimizer_extension.hpp#L34)、[LogicalExtensionOperator](https://github.com/duckdb/duckdb/blob/v1.4.3/src/include/duckdb/planner/operator/logical_extension_operator.hpp#L18)、[ParserExtension](https://github.com/duckdb/duckdb/blob/v1.4.3/src/include/duckdb/parser/parser_extension.hpp#L82)、[Planner的OperatorExtension调用点](https://github.com/duckdb/duckdb/blob/v1.4.3/src/planner/planner.cpp#L64)。[扩展算子反序列化](https://github.com/duckdb/duckdb/blob/v1.4.3/src/planner/operator/logical_extension_operator.cpp#L28)按extension name查找已注册实现，不存在实现即报错。这些C++接口不能据此宣称是跨版本稳定插件ABI；本项目当前固定头文件/库版本，升级需重新核对。
 
-## 5. cspark当前到底复用了什么
+## 5. lemo当前到底复用了什么
 
-| cspark当前代码 | 已复用机制 | 不自动得到的能力 |
+| lemo当前代码 | 已复用机制 | 不自动得到的能力 |
 |---|---|---|
 | `common/schema.hpp`及`worker/local_plan.cpp::type` | 9种公共类型到原生LogicalType的显式映射 | 其他原生类型、嵌套Schema和每种格式读写 |
 | `common/expression.cpp`与PG converter | 自有表达式定型、CAST、NULL/结果签名 | 不会因Worker使用DuckDB就自动与原生binder一致；需审计重复规则与兼容补偿 |
 | `worker/local_plan.cpp::Adapter` | 直接构造Bound表达式和LogicalOperator；部分函数通过FunctionBinder绑定 | 没有完整重跑DuckDB SQL解析/绑定，不能依靠后续ResolveTypes纠正已经错误的比较域 |
 | `executor/native_plan.cpp::DuckDBExecutor::query` | LogicalPlanStatement→PendingQuery→本地优化/物理规划/执行→chunk | 不重新规划跨Worker分布、不拥有来源快照/Attempt/发布权威 |
 | `executor/output_writer.cpp`与`master/cluster/registry.cpp` | 原生VectorOperations::Hash与固定DuckDB/Hash注册检查 | 全部类型在比较/分组/Hash/排序路径上的一致性尚未由此证明 |
-| Catalog和外部格式适配 | 公共Schema的保存和来源映射 | DuckDB Catalog类型注册不等于cspark Catalog的持久类型、PG OID或权限映射 |
+| Catalog和外部格式适配 | 公共Schema的保存和来源映射 | DuckDB Catalog类型注册不等于lemo Catalog的持久类型、PG OID或权限映射 |
 
 这里最需要纠正的认识是：**原生计划接入复用了原生算子和执行器，但不等于完整复用了原生binder的全部定型规则。** [Binder::Bind(LogicalPlanStatement)](https://github.com/duckdb/duckdb/blob/v1.4.3/src/planner/binder/statement/bind_logical_plan.cpp#L20)主要接收已有计划/types并分配绑定上下文，没有从SQL重新绑定整个表达式树；之后[ClientContext局部优化与物理规划](https://github.com/duckdb/duckdb/blob/v1.4.3/src/main/client_context.cpp#L396)继续正常执行。
 
@@ -222,4 +222,4 @@ cspark目前通用UDF注册尚未实现。“已有批量执行链路”和“�
 
 每条差异先区分：有意保留的兼容例外、公共推导重复、未经过对应binder的接入缺口、真正缺少的原生能力。只有第一种需要兼容决策；不能把所有缺口都当成架构重选。方案和验收沿[路线图](../development/roadmap.md#type-semantics-stages)，首个新增能力及旧行为迁移仍待按需求决定。
 
-验证范围：源码归档校验、上述入口及调用关系阅读、cspark接入对照、文档内容/链接/diff检查。没有插件编译/加载、原生oracle、数值边界或多分区运行证据；本结论不宣称扩展接口已在cspark验证可用。
+验证范围：源码归档校验、上述入口及调用关系阅读、lemo接入对照、文档内容/链接/diff检查。没有插件编译/加载、原生oracle、数值边界或多分区运行证据；本结论不宣称扩展接口已在lemo验证可用。

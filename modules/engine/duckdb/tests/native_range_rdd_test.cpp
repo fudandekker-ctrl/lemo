@@ -267,7 +267,7 @@ void run_region_recipe(e::PlanningHeapHost &heap, const std::shared_ptr<Services
 
 }
 int main() {
-    auto pattern=(std::filesystem::temp_directory_path()/"cspark-native-range-rdd-XXXXXX").string();
+    auto pattern=(std::filesystem::temp_directory_path()/"lemo-native-range-rdd-XXXXXX").string();
     if(!mkdtemp(pattern.data()))return 1;
     try {
         auto services=Services::create(pattern);

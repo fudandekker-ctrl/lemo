@@ -16,7 +16,7 @@ Spark **4.0.1** commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`，从官方源
 - `SQLAppStatusListener.scala::onExecutionEnd`：保存completionTime和errorMessage；`cleanupExecutions`按已完成记录淘汰，`UI_RETAINED_EXECUTIONS`限制状态数量。
 - `SQLAppStatusListenerSuite.scala`：`SPARK-40834` 检查结束事件中的错误字符串；`eviction should respect execution completion time` 检查完成顺序与有限留存。
 
-采用错误随查询身份保留、诊断生命周期独立于计算载荷及历史有预算的原则。差异：cspark沿既有本地QueryService释放路径，不引入JVM、事件总线、KV状态库或历史服务；按归档时间保留本会话16条，不等同Spark完成时间淘汰。没有更改AQE变换/安装、调度/恢复机制，未运行上游测试，也未审计其全部日志/历史服务。
+采用错误随查询身份保留、诊断生命周期独立于计算载荷及历史有预算的原则。差异：lemo沿既有本地QueryService释放路径，不引入JVM、事件总线、KV状态库或历史服务；按归档时间保留本会话16条，不等同Spark完成时间淘汰。没有更改AQE变换/安装、调度/恢复机制，未运行上游测试，也未审计其全部日志/历史服务。
 
 下载两个源文件最初遭遇TLS EOF，原错误保留，官方raw重试成功；这是源码取得问题，不是产品测试失败。
 

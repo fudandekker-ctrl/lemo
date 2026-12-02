@@ -7,7 +7,7 @@
 
 ## 实际实现
 
-- 新增 `cspark_duckdb_planning`，源码
+- 新增 `lemo_duckdb_planning`，源码
   [fragment.cpp](../../modules/query/native_fragment/src/fragment.cpp)，入口
   [fragment.hpp](../../modules/query/native_planning/include/lemo/native_planning/fragment.hpp)。无生产调用方，
   与 PG、master、Worker、Catalog、存储和 executor 实现库隔离。
@@ -77,8 +77,8 @@ PG、分布式网络、表格式和全套计算测试未选：新库没有生产
 使用本 worktree 的 `build/test-runner`，构建/测试并行度各 4。
 只读依赖覆盖由 runner 验证：
 
-- DuckDB：`/Users/dekker/code/ai/cspark/.deps/duckdb`，官方固定 archive/library/全部匹配头文件。
-- PG：`/Users/dekker/code/ai/cspark/.deps/pg-test-20261028-91a68f1e`，版本/Portal 补丁来源匹配。
+- DuckDB：`/Users/dekker/code/ai/lemo/.deps/duckdb`，官方固定 archive/library/全部匹配头文件。
+- PG：`/Users/dekker/code/ai/lemo/.deps/pg-test-20261028-91a68f1e`，版本/Portal 补丁来源匹配。
 - 未借用其他 checkout 的 build，也未修改它们的安装和依赖。
 
 首次只读预检指定旧 `.deps/pg`，因版本/补丁来源不匹配退出；这是依赖选择问题，未运行测试。
@@ -98,8 +98,8 @@ PG、分布式网络、表格式和全套计算测试未选：新库没有生产
 ```sh
 python3 scripts/run_tests.py --suite ut \
   --tests native_fragment native_plan module_boundaries \
-  --duckdb-root /Users/dekker/code/ai/cspark/.deps/duckdb \
-  --pg-deps /Users/dekker/code/ai/cspark/.deps/pg-test-20261028-91a68f1e \
+  --duckdb-root /Users/dekker/code/ai/lemo/.deps/duckdb \
+  --pg-deps /Users/dekker/code/ai/lemo/.deps/pg-test-20261028-91a68f1e \
   --build-jobs 4 --jobs 4
 ```
 

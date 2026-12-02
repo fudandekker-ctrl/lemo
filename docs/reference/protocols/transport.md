@@ -1,5 +1,7 @@
 # gRPC 内部通信与生命周期
 
+
+Protobuf 包名统一为 `lemo.wire`，所有角色必须使用匹配制品；旧产品包名及 RPC 路径不提供别名。部署和存储迁移边界见[部署命名约定](../../guides/deployment/cluster.md#名称与兼容入口)。
 项目内部的 frontend–master、master–Worker、Worker 状态通知、Catalog/独立元信息，以及 Shuffle 和结果文件传输统一使用 gRPC。PostgreSQL 客户端协议、S3/HDFS 原生服务协议及表格式适配器的本机子进程接口保持现状；HDFS 通过进程内原生文件系统会话读取所选后端，不新增跨角色 RPC 或本机 HTTP 转接服务。源码入口为 `modules/foundation/transport/src/`，协议源归各模块，组装清单为 `cmake/protocol_sources.json`，构建输出仍为 `transport.proto`；上游依据和验证范围见[迁移记录](../../work-items/grpc-transport.md)。
 
 ## 服务与消息
@@ -108,7 +110,7 @@ Artifact 下载流额度不足返回 RESOURCE_EXHAUSTED，服务停止返回 UNA
 
 ## Remote12 与 ShuffleMetadata
 
-共享读取编码 `CSPARK_REMOTE 12`：兼容 Remote11 原布局，在 scan_keys 后增加 `shuffle_reads`。每项为逻辑 input、tracker endpoint、不可变 snapshot token、生产 stage/port/exchange、map_begin/map_end、bucket_begin/bucket_end、broadcast标志。逻辑输入是无文件地址的类型化占位，不携带 map 块清单；broadcast仅选择既有接收缓存，不改变读取域。无共享读取保持旧版本选择。Worker inventory 的 remote_protocol=12 是必要能力；已知旧 Worker 不接收新请求，未知能力先探测，不静默把共享占位当空输入执行。
+共享读取编码 `LEMO_REMOTE 12`：兼容 Remote11 原布局，在 scan_keys 后增加 `shuffle_reads`。每项为逻辑 input、tracker endpoint、不可变 snapshot token、生产 stage/port/exchange、map_begin/map_end、bucket_begin/bucket_end、broadcast标志。逻辑输入是无文件地址的类型化占位，不携带 map 块清单；broadcast仅选择既有接收缓存，不改变读取域。无共享读取保持旧版本选择。Worker inventory 的 remote_protocol=12 是必要能力；已知旧 Worker 不接收新请求，未知能力先探测，不静默把共享占位当空输入执行。
 
 `Cluster.ShuffleMetadata` 请求包含 query、完整 read、offset、count（1..128）；回复包含相同 snapshot/offset、精确 total、连续块页。块包含选中 producer Attempt/incarnation、port/bucket/snapshot、位置/字节、SHA-256、empty证明。Master只服务原 immutable lease；Worker验证游标、数量、查询/Stage/端口/桶身份及哈希格式，非空块走原下载和内容校验。缓存、AQE和生命周期见[共享依赖](../../design/execution/shuffle.md#shared-shuffle-dependencies)。
 

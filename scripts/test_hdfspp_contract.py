@@ -6,10 +6,10 @@ import unittest
 class NativeClientContracts(unittest.TestCase):
     def test_rpc_cancellation_and_failure(self):
         sdk=Path(os.environ['LEMO_HDFSPP_ROOT'])/'install/bin'
-        subprocess.run([sdk/'cspark_hdfspp_rpc','--gtest_filter=RpcEngineTest.CancelInflightMetadataWithoutWaitingForTimeout:RpcEngineTest.TestRoundTrip:RpcEngineTest.TestConnectionResetAndFail:RpcEngineTest.TestTimeout'],check=True,timeout=15)
+        subprocess.run([sdk/'lemo_hdfspp_rpc','--gtest_filter=RpcEngineTest.CancelInflightMetadataWithoutWaitingForTimeout:RpcEngineTest.TestRoundTrip:RpcEngineTest.TestConnectionResetAndFail:RpcEngineTest.TestTimeout'],check=True,timeout=15)
     def test_pending_connect_cancellation(self):
         sdk=Path(os.environ['LEMO_HDFSPP_ROOT'])/'install/bin'
-        subprocess.run([sdk/'cspark_hdfspp_connect'],check=True,timeout=10)
+        subprocess.run([sdk/'lemo_hdfspp_connect'],check=True,timeout=10)
     def test_reader_cancellation_and_bytes(self):
         sdk=Path(os.environ['LEMO_HDFSPP_ROOT'])/'install/bin'
-        subprocess.run([sdk/'cspark_hdfspp_reader'],check=True,timeout=30)
+        subprocess.run([sdk/'lemo_hdfspp_reader'],check=True,timeout=30)

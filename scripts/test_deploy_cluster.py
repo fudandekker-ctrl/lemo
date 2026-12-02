@@ -204,7 +204,7 @@ class DeploymentContracts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'duplicate'):
             launch_spec('worker', {**worker, 'slots': 3})
         with self.assertRaisesRegex(ValueError, 'duplicate'):
-            launch_spec('worker', {**worker, 'environment': {'CSPARK_WORKER_THREADS': '3'}})
+            launch_spec('worker', {**worker, 'environment': {'LEMO_WORKER_THREADS': '3'}})
         console=deploy.role_configuration(config, config['nodes'][0], 'console', None)
         self.assertEqual(console['console_result_retention_ms'],3600000)
         argv,_=launch_spec('console',console)
@@ -321,7 +321,7 @@ class DeploymentContracts(unittest.TestCase):
             (release / 'manifest.json').write_text(json.dumps({'files': {}, 'machine': platform.machine()}))
             def output(argv):
                 if 'cluster-members' in argv:
-                    return 'CSPARK_MEMBERS 1 1\na b c addr alive 2 2 1024 0 0'
+                    return 'LEMO_MEMBERS 1 1\na b c addr alive 2 2 1024 0 0'
                 return {'SHOW listen_addresses': config['control'], 'SELECT 1': '1',
                         "SELECT to_regclass('business.orders') IS NOT NULL": 't'}.get(argv[-1], '')
             with patch.object(deploy, 'owned_container'), patch.object(deploy, 'command') as commands, \

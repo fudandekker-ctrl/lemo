@@ -9,7 +9,7 @@ include(modules/query/catalyst/core.cmake)
 # Keep the same engine-free dependency contract in both configurations.
 set(lemo_foundation_targets lemo_configuration lemo_rdd lemo_sql_configuration
     lemo_planning_owner lemo_planning_heap lemo_catalyst)
-set(lemo_foundation_allowed ${lemo_foundation_targets} Threads::Threads cspark_cppgc lemo_common_headers)
+set(lemo_foundation_allowed ${lemo_foundation_targets} Threads::Threads lemo_cppgc lemo_common_headers)
 foreach(foundation IN LISTS lemo_foundation_targets)
   set(pending ${foundation})
   set(visited "")
@@ -22,7 +22,7 @@ foreach(foundation IN LISTS lemo_foundation_targets)
     if(NOT current IN_LIST lemo_foundation_allowed)
       message(FATAL_ERROR "${foundation} has non-foundation dependency: ${current}")
     endif()
-    if(current STREQUAL "cspark_cppgc")
+    if(current STREQUAL "lemo_cppgc")
       continue() # Verified standalone external collector package.
     endif()
     get_target_property(dependencies ${current} LINK_LIBRARIES)

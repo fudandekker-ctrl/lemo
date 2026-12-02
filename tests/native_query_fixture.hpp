@@ -32,7 +32,7 @@ inline NativeQuery row_project_set_query_fixture(NativeQueryProjectSetPhase phas
     const auto typed=[&](int64_t value){auto expression=std::make_shared<BoundExpression>(*integer_expression(value));expression->type=type;return Expression(expression);};
     auto &block=query.native_blocks[0];const auto key=bind_column(1,"s",block.inputs[0].schema,"k");
     block.project_set=NativeQueryProjectSet{{type,typed(1),key,typed(1),false},phase};
-    BoundExpression marker{ExpressionKind::Scalar,type,false};marker.name="__cspark_native_series_value";marker.integer=1;
+    BoundExpression marker{ExpressionKind::Scalar,type,false};marker.name="__lemo_native_series_value";marker.integer=1;
     const auto series=std::make_shared<const BoundExpression>(marker);
     block.projections={{"v",series}};block.output_schema={{1,"v",type,false}};
     return query;
@@ -73,7 +73,7 @@ inline NativeQuery parallel_project_set_query_fixture(NativeQueryProjectSetPhase
         {{TypeKind::BigInt},null_expression({TypeKind::BigInt}),integer_expression(20),integer_expression(1),false}};
     block.projections.clear();block.output_schema.clear();
     for(size_t slot=0;slot<block.project_set->size();++slot){const auto type=block.project_set->at(slot).type;
-        BoundExpression marker{ExpressionKind::Scalar,type,true};marker.name="__cspark_native_series_value";marker.integer=int64_t(slot+1);
+        BoundExpression marker{ExpressionKind::Scalar,type,true};marker.name="__lemo_native_series_value";marker.integer=int64_t(slot+1);
         const auto name="v"+std::to_string(slot+1);block.projections.push_back({name,std::make_shared<const BoundExpression>(marker)});block.output_schema.push_back({uint32_t(slot+1),name,type,true});
     }
     return query;
@@ -86,7 +86,7 @@ inline NativeQuery layered_project_set_query_fixture(bool parallel=false,DataTyp
     auto query=row_project_set_query_fixture(first,type);auto &block=query.native_blocks[0];
     query.relational->relations.clear();block.inputs.clear();block.joins.clear();block.join_root=0;
     const auto number=[&](int64_t n){auto e=std::make_shared<BoundExpression>(*integer_expression(n));e->type=type;return Expression(e);};
-    const auto marker=[&](size_t slot,bool nullable){BoundExpression e{ExpressionKind::Scalar,type,nullable};e.name="__cspark_native_series_value";e.integer=int64_t(slot);return std::make_shared<const BoundExpression>(e);};
+    const auto marker=[&](size_t slot,bool nullable){BoundExpression e{ExpressionKind::Scalar,type,nullable};e.name="__lemo_native_series_value";e.integer=int64_t(slot);return std::make_shared<const BoundExpression>(e);};
     block.project_set->generator.end=number(3);
     if(parallel)block.project_set->additional_generators.push_back({type,number(2),number(4),number(1),false});
     block.additional_project_sets.push_back({{type,number(1),marker(1,parallel),number(1),false},second});
@@ -126,7 +126,7 @@ inline NativeQuery ancestor_ordinal_query_fixture(bool parallel=false,bool left=
     owner.inputs.push_back(derived);owner.joins=nested.joins;owner.join_root=nested.join_root;
     const auto ancestor=bind_column(1,owner.inputs[0].alias,owner.inputs[0].schema,"k");
     BoundExpression outer{ExpressionKind::Scalar,ancestor->type,ancestor->nullable};
-    outer.name="__cspark_native_outer_ref";outer.integer=depth;outer.children={ancestor};
+    outer.name="__lemo_native_outer_ref";outer.integer=depth;outer.children={ancestor};
     const Expression capture=std::make_shared<const BoundExpression>(outer);
     for(size_t i=0;i<nested.inputs[1].series_size();++i) {
         auto &generator=i?nested.inputs[1].additional_generators[i-1]:*nested.inputs[1].generator;
@@ -200,7 +200,7 @@ inline NativeQuery lateral_query_fixture(bool left_outer = false) {
     auto query=scan_query_fixture("lateral_source",TableDefinition({},{{1,"k",{TypeKind::BigInt},false}}));
     const auto key=query_column(query,1,"k");
     BoundExpression outer{ExpressionKind::Scalar,key->type,key->nullable};
-    outer.name="__cspark_native_outer_ref";outer.integer=1;outer.children={key};
+    outer.name="__lemo_native_outer_ref";outer.integer=1;outer.children={key};
     NativeQueryBlock child;child.parent=2;child.projections={{"copy",std::make_shared<const BoundExpression>(outer)}};
     child.output_schema={{1,"copy",key->type,key->nullable}};
     auto root=query.native_blocks[0];NativeQueryInput derived;derived.query=1;derived.alias="r";
@@ -218,7 +218,7 @@ inline NativeQuery lateral_row_project_set_query_fixture(bool left_outer=false) 
     auto query=lateral_query_fixture(left_outer);
     auto &child=query.native_blocks[0];const auto captured=child.projections[0].expression;
     child.project_set=NativeQueryProjectSet{{{TypeKind::BigInt},integer_expression(1),captured,integer_expression(1),false},NativeQueryProjectSetPhase::AfterWindow};
-    BoundExpression marker{ExpressionKind::Scalar,{TypeKind::BigInt},false};marker.name="__cspark_native_series_value";marker.integer=1;
+    BoundExpression marker{ExpressionKind::Scalar,{TypeKind::BigInt},false};marker.name="__lemo_native_series_value";marker.integer=1;
     child.projections[0].expression=std::make_shared<const BoundExpression>(marker);return query;
 }
 // PG LATERAL (VALUES ...) has a lateral derived Query, whose inner VALUES
@@ -252,7 +252,7 @@ inline NativeQuery basic_aggregate_window_query(const TableDefinition &source,bo
             window.frame_unit=profile==2?NativeWindowFrameUnit::Range:NativeWindowFrameUnit::Rows;
         } else window.end=NativeWindowBoundary::UnboundedFollowing;
         block.windows.push_back(window);
-        BoundExpression slot{ExpressionKind::Scalar,window.type,i>1};slot.name="__cspark_native_window";slot.integer=i+1;
+        BoundExpression slot{ExpressionKind::Scalar,window.type,i>1};slot.name="__lemo_native_window";slot.integer=i+1;
         outputs.push_back({"w"+std::to_string(i),std::make_shared<const BoundExpression>(std::move(slot))});
     }
     query_outputs(query,outputs);return query;
@@ -312,7 +312,7 @@ inline NativeQuery diamond_query_fixture(const TableDefinition &source) {
     combined.left=4;combined.right=5;blocks.push_back(combined);query.native_root=6;return query;
 }
 inline Expression aggregate_reference(const DataType &type, uint32_t slot, bool nullable=true) {
-    BoundExpression value{ExpressionKind::Scalar,type,nullable};value.name="__cspark_native_aggregate";value.integer=slot;
+    BoundExpression value{ExpressionKind::Scalar,type,nullable};value.name="__lemo_native_aggregate";value.integer=slot;
     return std::make_shared<const BoundExpression>(value);
 }
 // Existing Window functions over actual same-block child scopes. Shapes:
@@ -354,7 +354,7 @@ inline NativeQuery window_child_query(const TableDefinition &source,unsigned sha
         window.partitions={key};window.order={{value,false,true}};outputs={{"k",key},{"v",value}};
     }
     block.windows={window};
-    BoundExpression slot{ExpressionKind::Scalar,{TypeKind::BigInt},false};slot.name="__cspark_native_window";slot.integer=1;
+    BoundExpression slot{ExpressionKind::Scalar,{TypeKind::BigInt},false};slot.name="__lemo_native_window";slot.integer=1;
     outputs.push_back({"rn",std::make_shared<const BoundExpression>(std::move(slot))});
     query_outputs(query,outputs);return query;
 }
@@ -369,7 +369,7 @@ inline NativeQuery window_terminal_query(const TableDefinition &source,unsigned 
     NativeQueryWindow window;window.function="row_number";window.type={TypeKind::BigInt};
     if(profile==1)window.partitions={key};
     window.order={{key,false,true},{value,false,false}};block.windows={window};
-    BoundExpression slot{ExpressionKind::Scalar,{TypeKind::BigInt},false};slot.name="__cspark_native_window";slot.integer=1;
+    BoundExpression slot{ExpressionKind::Scalar,{TypeKind::BigInt},false};slot.name="__lemo_native_window";slot.integer=1;
     const auto rank=std::make_shared<const BoundExpression>(std::move(slot));
     std::vector<BoundProjection> outputs{{"k",key},{"v",value}};
     if(profile!=2)outputs.push_back({"renamed_rank",rank});
@@ -400,7 +400,7 @@ inline NativeQuery window_aggregate_consumer_query(const TableDefinition &source
     else window.order={{grp,false,true},{key,false,true},{value,false,true}};
     inner.windows={window};
     if(profile==8)inner.filter=comparison_expression("=",integer_expression(0),integer_expression(1));
-    BoundExpression marker{ExpressionKind::Scalar,window.type,profile==5};marker.name="__cspark_native_window";marker.integer=1;
+    BoundExpression marker{ExpressionKind::Scalar,window.type,profile==5};marker.name="__lemo_native_window";marker.integer=1;
     auto outputs=input_outputs;outputs.push_back({"w",std::make_shared<const BoundExpression>(marker)});query_outputs(query,outputs);
     const auto schema=inner.output_schema;inner.parent=2;
     NativeQueryBlock outer;outer.inputs={{0,1,"ranked",schema}};outer.aggregation=true;
@@ -431,7 +431,7 @@ inline NativeQuery window_distinct_consumer_query(const TableDefinition &source,
     if(profile!=2)window.partitions={query_column(query,1,"grp")};
     if(profile==4)window.arguments={query_column(query,1,"value")};
     window.end=NativeWindowBoundary::UnboundedFollowing;block.windows={window};
-    BoundExpression marker{ExpressionKind::Scalar,window.type,profile==4};marker.name="__cspark_native_window";marker.integer=1;
+    BoundExpression marker{ExpressionKind::Scalar,window.type,profile==4};marker.name="__lemo_native_window";marker.integer=1;
     const auto value=std::make_shared<const BoundExpression>(marker);
     const auto group=query_column(query,1,profile==3?"key":"grp");
     query_outputs(query,profile==1?std::vector<BoundProjection>{{"w",value},{"g",group}}:
@@ -462,7 +462,7 @@ inline NativeQuery union_native_bridge_query(const TableDefinition &source,unsig
     sum.arguments={query_column(query,1,"value")};
     if(profile!=9)sum.partitions={query_column(query,1,"grp")};
     sum.end=NativeWindowBoundary::UnboundedFollowing;block.windows={sum};
-    BoundExpression marker{ExpressionKind::Scalar,sum.type,true};marker.name="__cspark_native_window";marker.integer=1;
+    BoundExpression marker{ExpressionKind::Scalar,sum.type,true};marker.name="__lemo_native_window";marker.integer=1;
     query_outputs(query,{{"g",query_column(query,1,"grp")},{"w",std::make_shared<const BoundExpression>(marker)}});
     auto left=block;left.parent=3;auto right=left;
     right.filter=comparison_expression(">",query_column(query,1,"value"),integer_expression(profile==8?100000:15));
@@ -561,7 +561,7 @@ inline NativeQuery union_window_consumer_query(const TableDefinition &source,uns
             window.frame_unit=profile==8?NativeWindowFrameUnit::Range:NativeWindowFrameUnit::Rows;
         } else window.end=NativeWindowBoundary::UnboundedFollowing;
         outer.windows.push_back(window);
-        BoundExpression marker{ExpressionKind::Scalar,type,nullable};marker.name="__cspark_native_window";
+        BoundExpression marker{ExpressionKind::Scalar,type,nullable};marker.name="__lemo_native_window";
         marker.integer=int64_t(outer.windows.size());
         outer.projections.push_back({"o"+std::to_string(outer.windows.size()),std::make_shared<const BoundExpression>(marker)});
     };
@@ -606,7 +606,7 @@ inline NativeQuery window_join_consumer_query(const TableDefinition &source,unsi
     else window.order={{query_column(query,1,"grp"),false,true},{query_column(query,1,"key"),false,true},
         {query_column(query,1,"value"),false,true}};
     inner.windows={window};
-    BoundExpression marker{ExpressionKind::Scalar,window.type,profile==7};marker.name="__cspark_native_window";marker.integer=1;
+    BoundExpression marker{ExpressionKind::Scalar,window.type,profile==7};marker.name="__lemo_native_window";marker.integer=1;
     inner.projections.push_back({"w",std::make_shared<const BoundExpression>(marker)});
     inner.output_schema.push_back({uint32_t(inner.output_schema.size()+1),"w",window.type,profile==7});
     NativeQueryBlock outer;outer.inputs={{0,1,"l",inner.output_schema},{0,2,"r",inner.output_schema}};
@@ -719,7 +719,7 @@ inline NativeQuery window_terminal_bridge_query(const TableDefinition &source,un
     NativeQueryWindow sum;sum.function="sum";sum.type={TypeKind::Decimal,38,0};
     sum.arguments={query_column(query,1,source.schema[1].name)};sum.partitions={key};
     sum.end=NativeWindowBoundary::UnboundedFollowing;block.windows={sum};
-    BoundExpression slot{ExpressionKind::Scalar,sum.type,true};slot.name="__cspark_native_window";slot.integer=1;
+    BoundExpression slot{ExpressionKind::Scalar,sum.type,true};slot.name="__lemo_native_window";slot.integer=1;
     const auto value=std::make_shared<const BoundExpression>(std::move(slot));
     query_outputs(query,{{"k",key},{"s",value}});
     const auto raw=query_column(query,1,source.schema[1].name);

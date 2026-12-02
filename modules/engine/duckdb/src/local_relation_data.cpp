@@ -180,7 +180,7 @@ bool NativeLocalRelationData::equals(const NativeLocalRelationData &other) const
         lview.Slice(ls.view, li, li + count); rview.Slice(rs.view, ri, ri + count);
         for (size_t col = 0; col < types().size(); ++col) {
             // Exact native comparison, NULLs equal; no Value extraction,
-            // approximate result equality, SQL text, or cspark value kernel.
+            // approximate result equality, SQL text, or lemo value kernel.
             if (d::VectorOperations::NotDistinctFrom(lview.data[col], rview.data[col],
                     nullptr, count, nullptr, nullptr) != count) return false;
         }

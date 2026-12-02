@@ -28,8 +28,8 @@ refresh .020385s，ready .101827s，后两项嵌套在控制路径中。
 
 继续拆来源调用：另一次 Q14 的 49 次 bindings_read_context 累计 1.175986s，
 verify_mapping .252623s；这些计数跨越 query_convert/preplan/postplan 等不同边界。
-`resident.c::cspark_pg_read_sources` 启动异步 RPC 后，反复以
-`cspark_pg_wait_interrupt` 的 20ms WaitLatch timeout 发现完成；辅助线程没有完成唤醒。
+`resident.c::lemo_pg_read_sources` 启动异步 RPC 后，反复以
+`lemo_pg_wait_interrupt` 的 20ms WaitLatch timeout 发现完成；辅助线程没有完成唤醒。
 源码的固定等待与49次调用的实测时间量级吻合；保留原始样本，不把两次机器波动算收益。
 
 ## 完成通知实现
@@ -37,7 +37,7 @@ verify_mapping .252623s；这些计数跨越 query_convert/preplan/postplan 等�
 `RpcHandle` 为一次来源 RPC 持有独立的非阻塞、close-on-exec pipe。辅助线程先发布
 future 的值或异常，再写入完成字节；PG 使用 `WaitLatchOrSocket` 同时等待完成描述符、
 原有 latch、20ms fallback 和 postmaster 死亡，并在等待前后检查中断。完成字节不读走，
-因此完成早于等待也不会丢失；响应和错误仍由 `cspark_pg_rpc_poll` 决定。释放 handle
+因此完成早于等待也不会丢失；响应和错误仍由 `lemo_pg_rpc_poll` 决定。释放 handle
 先等待辅助线程退出，再关闭描述符；辅助线程不调用 PG API。
 
 来源 RPC 次数、来源快照、解码与映射验证不变，不增加缓存，不调整超时、持久化、

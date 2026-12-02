@@ -36,9 +36,7 @@ void *thread_decision(void *value) {
 }
 int main() {
     unsetenv("LEMO_QUERY_TRACE_ENABLED");
-    unsetenv("CSPARK_QUERY_TRACE_ENABLED");
     unsetenv("LEMO_QUERY_TRACE");
-    unsetenv("CSPARK_QUERY_TRACE");
     check(!session_trace());
     check(assign_trace(1)==-1 && lemo_query_trace_enabled());
     pthread_t off,on;

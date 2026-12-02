@@ -13,7 +13,7 @@
 - https://github.com/apache/spark/blob/v3.5.2/core/src/main/scala/org/apache/spark/scheduler/TaskSetManager.scala
 - https://github.com/apache/spark/blob/v3.5.2/core/src/test/scala/org/apache/spark/scheduler/TaskSetManagerSuite.scala
 
-采用 TaskSet 所有者在内存维护 Attempt、结果选择和终态的机制，保留 cspark 的 Owned RemoteTask 深拷贝、Schema/摘要/注册代次验证、DAGScheduler 与输出管理分工。未引入 JVM/Hadoop，不承诺 Spark 全部失败策略或 HA；未运行上游测试。旧源码和测试文件不是继续支持旧恢复功能的承诺。
+采用 TaskSet 所有者在内存维护 Attempt、结果选择和终态的机制，保留 lemo 的 Owned RemoteTask 深拷贝、Schema/摘要/注册代次验证、DAGScheduler 与输出管理分工。未引入 JVM/Hadoop，不承诺 Spark 全部失败策略或 HA；未运行上游测试。旧源码和测试文件不是继续支持旧恢复功能的承诺。
 
 ## 验证选择
 
@@ -23,7 +23,7 @@
 
 ## 交付结果
 
-Linux Release 制品 cspark SHA256：`11fb7ddaa30288610e500209f0227718fc808055747d01c07f61c14265e020bb`；DuckDB 2.0.0、PG 17.4 固定依赖不变。三节点新制品一致；源码以 main `01bf88de1baf6dd17c5edb6f7ef8ffe27734d8d9` 上未提交改动构建，没有提交或推送。
+Linux Release 制品 lemo SHA256：`11fb7ddaa30288610e500209f0227718fc808055747d01c07f61c14265e020bb`；DuckDB 2.0.0、PG 17.4 固定依赖不变。三节点新制品一致；源码以 main `01bf88de1baf6dd17c5edb6f7ef8ffe27734d8d9` 上未提交改动构建，没有提交或推送。
 
 SF10 原始 Q2，首次 + 三次预热：C++ 10.112 / 12.738 / 10.078 / 11.992 秒；本轮 Spark 17.137 / 4.059 / 3.026 / 2.552 秒。四轮各 2513 行按序精确数值一致，每轮 148 个任务。三次预热中位数 C++ 11.992 秒，对比上一版 14.375 秒下降 16.6%；本轮 Spark 中位数 3.026 秒，耗时比 3.96。修改前后分时执行，CPU 非独占，样本波动明显，不将全部差值归因为单一机制。
 

@@ -11,7 +11,7 @@
 
 namespace lemo::worker_detail {
 ShuffleInputStore::ShuffleInputStore(uint64_t capacity,std::string identity):budget_(std::make_shared<Budget>()),
-    prefix_("cspark-shuffle://"+identity+"/") {budget_->capacity=capacity;}
+    prefix_("lemo-shuffle://"+identity+"/") {budget_->capacity=capacity;}
 std::shared_ptr<ShuffleInputBlock> ShuffleInputStore::allocate(uint64_t bytes) {
     if(bytes>std::numeric_limits<size_t>::max() || bytes>INT64_MAX)return {};
     struct Reservation {

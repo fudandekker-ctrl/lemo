@@ -264,8 +264,8 @@ void precise_math(Fixture &f){
             Fixture consumer;auto set=consumer.connection.Query(std::string("SET ieee_floating_point_ops=")+(ieee?"true":"false"));check(!set->HasError(),"consumer IEEE setting");
             check(consumer.compiler.evaluate_constant(frozen).GetValue<double>()==1e-20,"precise native math restores after producer destruction");
             auto native=consumer.compiler.compile(frozen);auto snapshot=lemo::snapshot_native_expression(consumer.connection,*native);
-            check(snapshot.build.find("cspark-native-20")!=std::string::npos,"precise native build identity");
-            snapshot.build.replace(snapshot.build.find("cspark-native-20"),std::string("cspark-native-20").size(),"cspark-native-14");
+            check(snapshot.build.find("lemo-native-20")!=std::string::npos,"precise native build identity");
+            snapshot.build.replace(snapshot.build.find("lemo-native-20"),std::string("lemo-native-20").size(),"lemo-native-14");
             rejects([&]{lemo::restore_native_expression(consumer.connection,snapshot);},"build mismatch");
             set=consumer.connection.Query(std::string("SET ieee_floating_point_ops=")+(ieee?"false":"true"));check(!set->HasError(),"changed precise IEEE setting");
             rejects([&]{consumer.compiler.evaluate_constant(frozen);},"IEEE binding environment changed");

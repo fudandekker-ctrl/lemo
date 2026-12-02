@@ -1,19 +1,19 @@
 # 旧自有格式内部表兼容操作
 
 <a id="内部表"></a>
-本页仅维护 `CSPARK_INTERNAL_TABLE` 的兼容操作。新内部表使用[标准 Iceberg 指南](../internal.md)；已有表不自动转换，新旧路径不能对同一表双写，显式迁移需要独立方案与验证，不能通过重命名文件或直接替换表头迁移。
+本页仅维护 `LEMO_INTERNAL_TABLE` 的兼容操作。新内部表使用[标准 Iceberg 指南](../internal.md)；已有表不自动转换，新旧路径不能对同一表双写，显式迁移需要独立方案与验证，不能通过重命名文件或直接替换表头迁移。
 
 ## 通过常驻 master 使用
 
-内部表仍由 cspark 的 Catalog/事务实现管理；不要将内部快照交给 Iceberg Reader。建表和操作状态是管理接口，业务 SQL 必须经 PG frontend 提交到常驻 master。
+内部表仍由 lemo 的 Catalog/事务实现管理；不要将内部快照交给 Iceberg Reader。建表和操作状态是管理接口，业务 SQL 必须经 PG frontend 提交到常驻 master。
 
 ```sh
-./build/test-runner/cspark catalog-serve 127.0.0.1:9100 /absolute/catalog.sqlite /absolute/catalog-session
-./build/test-runner/cspark internal-create 127.0.0.1:9100 /absolute/warehouse orders create-orders /absolute/schema.txt
-./build/test-runner/cspark coordinator-serve 127.0.0.1:19090 /absolute/master-session \
+./build/test-runner/lemo catalog-serve 127.0.0.1:9100 /absolute/catalog.sqlite /absolute/catalog-session
+./build/test-runner/lemo internal-create 127.0.0.1:9100 /absolute/warehouse orders create-orders /absolute/schema.txt
+./build/test-runner/lemo coordinator-serve 127.0.0.1:19090 /absolute/master-session \
   --catalog 127.0.0.1:9100 --internal-table orders=orders \
   --internal-warehouse /absolute/warehouse --frontend-role business_user
-./build/test-runner/cspark join-worker 127.0.0.1:19090 127.0.0.1:9200 /absolute/worker-session
+./build/test-runner/lemo join-worker 127.0.0.1:19090 127.0.0.1:9200 /absolute/worker-session
 ```
 
 Schema 文件沿用元信息字段编码；例如两个可空 BIGINT：
@@ -31,10 +31,10 @@ Schema 文件沿用元信息字段编码；例如两个可空 BIGINT：
 ## 确认、恢复与放弃
 
 ```sh
-./build/test-runner/cspark internal-status 127.0.0.1:9100 /absolute/warehouse append-001
-./build/test-runner/cspark internal-resume 127.0.0.1:9100 /absolute/warehouse append-001
-./build/test-runner/cspark internal-abort 127.0.0.1:9100 /absolute/warehouse failed-001
-./build/test-runner/cspark internal-reclaim 127.0.0.1:9100 /absolute/warehouse failed-001
+./build/test-runner/lemo internal-status 127.0.0.1:9100 /absolute/warehouse append-001
+./build/test-runner/lemo internal-resume 127.0.0.1:9100 /absolute/warehouse append-001
+./build/test-runner/lemo internal-abort 127.0.0.1:9100 /absolute/warehouse failed-001
+./build/test-runner/lemo internal-reclaim 127.0.0.1:9100 /absolute/warehouse failed-001
 ```
 
 resume 使用 warehouse 中原操作日志，不重跑 SQL；数据交接完成后可以不保留计算 job。传输错误只表示结果未知，必须原身份确认；不要再次运行原 SQL 创建另一笔写入。日志尚未形成时不属于事务恢复范围。status 按不可变日志核对已有状态，不登记新的 begin，返回 absent/prepared/committed/aborted。absent 仅表示权威端尚未登记该操作，不能用于推断新身份可重复写入；可按原日志 resume 或通过完整请求 abort 建立永久围栏。
@@ -48,8 +48,8 @@ abort 不能撤销已提交操作。reclaim 只删除已放弃操作拥有、已
 Catalog 使用 C++17 `catalog-serve`；coordinator 将内部表、外部来源分别解析，master 不链接 transaction 实现。示例中 input 是已存在的普通 Parquet 输入，orders 是用 internal-create 建立的内部表：
 
 ```sh
-./build/test-runner/cspark coordinator-serve 127.0.0.1:9300 /absolute/master --catalog 127.0.0.1:9100 --internal-warehouse /absolute/warehouse --internal-table orders=orders --shared-table input=/absolute/input.parquet --frontend-role YOUR_PG_ROLE
-./build/test-runner/cspark join-worker 127.0.0.1:9300 127.0.0.1:9200 /absolute/worker
+./build/test-runner/lemo coordinator-serve 127.0.0.1:9300 /absolute/master --catalog 127.0.0.1:9100 --internal-warehouse /absolute/warehouse --internal-table orders=orders --shared-table input=/absolute/input.parquet --frontend-role YOUR_PG_ROLE
+./build/test-runner/lemo join-worker 127.0.0.1:9300 127.0.0.1:9200 /absolute/worker
 ```
 
 在常驻 frontend 初始化并启动后，用既有 provisioning 命令分别映射两个来源（--source 是 coordinator 注册名）：
@@ -59,7 +59,7 @@ python3 modules/frontend/postgres/runtime/pg_frontend.py bind /absolute/frontend
 python3 modules/frontend/postgres/runtime/pg_frontend.py bind /absolute/frontend --schema business --relation input --source input
 ```
 
-然后通过正常 PG 连接执行，不设置 CSPARK_PRIVATE_PG_DEBUG：
+然后通过正常 PG 连接执行，不设置 LEMO_PRIVATE_PG_DEBUG：
 
 ```sql
 SELECT user_id, amount FROM business.orders;
@@ -114,7 +114,7 @@ Prepared/Committed 或历史快照引用的共享 group 与其数据成员均受
 ## 格式准入与恢复边界
 
 - 仅支持 v2 内部快照与普通 manifest 引用。旧 v1 快照、`legacy-v1` 引用及包含 v1 候选的操作/重试日志明确拒绝，不自动迁移或删除已有文件；旧数据或旧操作不能继续读取、追加或恢复。
-- `CSPARK_INTERNAL_MANIFEST 1` 和 `CSPARK_INTERNAL_WRITE 1` 仍是现行格式。格式号中的“1”不等于已退役的内部快照 v1，v2 候选仍按原身份确认及恢复。
+- `LEMO_INTERNAL_MANIFEST 1` 和 `LEMO_INTERNAL_WRITE 1` 仍是现行格式。格式号中的“1”不等于已退役的内部快照 v1，v2 候选仍按原身份确认及恢复。
 - Catalog 平铺引用存储及已封存的平铺事务保留，这与内部快照 v1 是不同边界。恢复不静默改写旧 seal；分层 seal 对已封存平铺事务只接受完整闭包相同的恢复请求，旧 backfill 不能覆盖已有分层索引。
 - Catalog 新增数据库表以增量方式创建，不要求迁移已有数据文件。旧二进制不能读取 v2 快照或理解新分层索引，服务、客户端及回收器须同步升级；产生新格式提交后，不能直接降级到旧 Catalog/回收器。
 

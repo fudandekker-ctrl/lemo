@@ -728,7 +728,7 @@ void exercise(const TableDefinition &fixed,const fs::path &directory) {
 int main() {
     fs::path directory;
     try {
-        auto root=util::ThreadContext::bind_root();auto text=(fs::temp_directory_path()/"cspark-native-window-rdd-XXXXXX").string();
+        auto root=util::ThreadContext::bind_root();auto text=(fs::temp_directory_path()/"lemo-native-window-rdd-XXXXXX").string();
         if (!mkdtemp(text.data())) throw std::runtime_error("Window fixture directory");directory=text;
         DuckDBExecutor writer((directory/"writer").string());const auto a=directory/"a.parquet",b=directory/"b.parquet";
         writer.query("COPY (SELECT * FROM (VALUES (2::BIGINT,10::BIGINT),(NULL,20),(1,NULL),(2,30),(2,10))t(key,value)) TO "+sql_string(a.string())+" (FORMAT PARQUET)");

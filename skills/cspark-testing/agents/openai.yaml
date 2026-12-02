@@ -1,4 +1,0 @@
-interface:
-  display_name: "lemo Testing"
-  short_description: "Select lemo verification and handle nightly workflows"
-  default_prompt: "Use $cspark-testing to select the necessary evidence and complete the authorized lemo verification task."

@@ -647,7 +647,7 @@ Expand 两项上界以 BigInt 将孩子上界乘投影数量，超出有符号 L
 <a id="scalar-integrity"></a>
 ## ScalarSubquery 与计划完整性辅助
 
-[ScalarSubquery](../../modules/query/catalyst/include/lemo/catalyst/expressions/scalar_subquery.hpp)与[实现](../../modules/query/catalyst/src/plans/logical/scalar_subquery.cpp)按固定 subquery.scala 的完整同名类/companion 规划合同接入，归 cspark_catalyst_plans 而非通用表达式库，防止表达式基础反向依赖 LP。实际核读该类、QueryCompilationErrors 的 subqueryReturnMoreThanOneColumn 及 error-conditions.json 对应条件；AnalysisSuite 的 ScalarSubquery 计划组合用于核对其所持作用域，未将该 suite 的其他规则或 SQL 执行登记为已迁移。固定 Catalyst 测试目录未找到直接覆盖其全部 canonicalization/flags 的独立 suite，相关 C++ 场景从实现推导。
+[ScalarSubquery](../../modules/query/catalyst/include/lemo/catalyst/expressions/scalar_subquery.hpp)与[实现](../../modules/query/catalyst/src/plans/logical/scalar_subquery.cpp)按固定 subquery.scala 的完整同名类/companion 规划合同接入，归 lemo_catalyst_plans 而非通用表达式库，防止表达式基础反向依赖 LP。实际核读该类、QueryCompilationErrors 的 subqueryReturnMoreThanOneColumn 及 error-conditions.json 对应条件；AnalysisSuite 的 ScalarSubquery 计划组合用于核对其所持作用域，未将该 suite 的其他规则或 SQL 执行登记为已迁移。固定 Catalyst 测试目录未找到直接覆盖其全部 canonicalization/flags 的独立 suite，相关 C++ 场景从实现推导。
 
 构造字段保持 plan、outerAttrs、exprId、joinCond、hint、mayHaveCountBug、needSingleJoin；普通表达式孩子为 outerAttrs ++ joinCond，references 仍只由 outerAttrs 构成，所持 LP 是独立作用域。nullable 恒 true，Unevaluable 的 foldable 恒 false，不依据子计划常量/行界自行在规划器执行。三个 withNew 接口和普通孩子复制保留其他字段；规范化依源同时规范化 plan/outerAttrs/joinCond、exprId 重置为 0，hint 和两个可选策略标志回默认 None。None 与 Some(false) 在未规范化描述中仍不同。
 
@@ -689,7 +689,7 @@ LateralJoin 的普通孩子只有 left；right 是 LateralSubquery 表达式，�
 <a id="optimized-integrity"></a>
 ## 优化计划完整性校验链
 
-[LogicalPlanIntegrity](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/logical_plan_integrity.hpp)已按固定 LogicalPlan.scala 接入 validateAggregateExpressions 与完整 validateOptimizedPlan 调用顺序，复用前述 ExprId/schema/no-dangling helper。[PlanHelper](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/plan_helper.hpp)及[实现](../../modules/query/catalyst/src/plans/logical/plan_helper.cpp)对应固定 PlanHelper.scala；[ExprUtils.assert_valid_aggregation](../../modules/query/catalyst/include/lemo/catalyst/expressions/expr_utils.hpp)及[实现](../../modules/query/catalyst/src/plans/logical/expr_utils.cpp)对应固定 expressions/ExprUtils.scala 的 assertValidAggregation。该 ExprUtils 实现归 cspark_catalyst_plans，通用表达式库不反向依赖 Aggregate；ExprUtils 的其他 schema/JSON/XML/求值方法仍未迁移。本批不建立简化 Optimizer，也没有把校验 helper 当作 CatalogManager、Analyzer、CheckAnalysis 或完整优化批次。
+[LogicalPlanIntegrity](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/logical_plan_integrity.hpp)已按固定 LogicalPlan.scala 接入 validateAggregateExpressions 与完整 validateOptimizedPlan 调用顺序，复用前述 ExprId/schema/no-dangling helper。[PlanHelper](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/plan_helper.hpp)及[实现](../../modules/query/catalyst/src/plans/logical/plan_helper.cpp)对应固定 PlanHelper.scala；[ExprUtils.assert_valid_aggregation](../../modules/query/catalyst/include/lemo/catalyst/expressions/expr_utils.hpp)及[实现](../../modules/query/catalyst/src/plans/logical/expr_utils.cpp)对应固定 expressions/ExprUtils.scala 的 assertValidAggregation。该 ExprUtils 实现归 lemo_catalyst_plans，通用表达式库不反向依赖 Aggregate；ExprUtils 的其他 schema/JSON/XML/求值方法仍未迁移。本批不建立简化 Optimizer，也没有把校验 helper 当作 CatalogManager、Analyzer、CheckAnalysis 或完整优化批次。
 
 PlanHelper 对每个普通 plan.expressions 根按前序收集非法表达式，保留重复项与次序；不会进入表达式所持子查询计划。WindowExpression 仅允许在 Window，AggregateExpression 允许在 Aggregate/Window/CollectMetrics，Generator 允许在 Generate/原生 UDTF 基类。LateralJoin 的聚合例外只有在 condition 和 right.joinCond 均不含聚合时成立；任一谓词含聚合就撤销整个节点的这个例外，而不是仅拒绝谓词中的那一项。
 
@@ -951,7 +951,7 @@ OverlappedRange 的 lo/hi/leftNdv/rightNdv/leftNumRows/rightNumRows 均为 Doubl
 <a id="predicate-subqueries"></a>
 ## ListQuery 与 Exists
 
-[ListQuery](../../modules/query/catalyst/include/lemo/catalyst/expressions/list_query.hpp)/[实现](../../modules/query/catalyst/src/plans/logical/list_query.cpp)与[Exists](../../modules/query/catalyst/include/lemo/catalyst/expressions/exists.hpp)/[实现](../../modules/query/catalyst/src/plans/logical/exists.cpp)对应固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `sql/catalyst/.../expressions/subquery.scala:517–563,591–620`。具体逻辑子查询继续归 `cspark_catalyst_plans`，复用现有 PlanExpression/SubqueryExpression；计划是独立作用域，不是普通表达式 child。普通 children 保持 outerAttrs 后接 joinCond，references 只来自 outerAttrs，deterministic 同时依赖子计划，两类均 Unevaluable。
+[ListQuery](../../modules/query/catalyst/include/lemo/catalyst/expressions/list_query.hpp)/[实现](../../modules/query/catalyst/src/plans/logical/list_query.cpp)与[Exists](../../modules/query/catalyst/include/lemo/catalyst/expressions/exists.hpp)/[实现](../../modules/query/catalyst/src/plans/logical/exists.cpp)对应固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `sql/catalyst/.../expressions/subquery.scala:517–563,591–620`。具体逻辑子查询继续归 `lemo_catalyst_plans`，复用现有 PlanExpression/SubqueryExpression；计划是独立作用域，不是普通表达式 child。普通 children 保持 outerAttrs 后接 joinCond，references 只来自 outerAttrs，deterministic 同时依赖子计划，两类均 Unevaluable。
 
 ListQuery 保留 plan/outerAttrs/ExprId/numCols/joinCond/hint：child_outputs 按源 take(numCols)，负数取空、超过实际列数则截断；只有 numCols>1 才形成该前缀的结构类型，其余值（包括0和-1）仍读取计划第一列的类型。resolved 的额外限制只有 numCols!=-1，不加正数或 schema 上界限制。空计划在标量分支保留访问错误，在多列分支可形成空结构。nullable 默认明确拒绝独立访问；固定 `SQLConf.scala:5246–5254` 的 legacy 开关默认 false，开启后返回 false，不能按各列 nullable 猜测结果。Exists 的 Predicate 类型是 BOOLEAN，nullable 恒 false。
 
@@ -1015,7 +1015,7 @@ producedAttributes 只含 output 中不属于 inputSet 的属性；references �
 <a id="in-subquery"></a>
 ## InSubquery
 
-[节点接口](../../modules/query/catalyst/include/lemo/catalyst/expressions/in_subquery.hpp)/[实现](../../modules/query/catalyst/src/plans/logical/in_subquery.cpp)按固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `expressions/predicates.scala:359–420` 完整类核读并移植，具体定义归 cspark_catalyst_plans。它是 Unevaluable Predicate，不是普通 In 列表、字符串标记或可直接计算的子查询函数；复用 ListQuery、CreateNamedStruct、原生 SortOrder 资格及现有树合同。
+[节点接口](../../modules/query/catalyst/include/lemo/catalyst/expressions/in_subquery.hpp)/[实现](../../modules/query/catalyst/src/plans/logical/in_subquery.cpp)按固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `expressions/predicates.scala:359–420` 完整类核读并移植，具体定义归 lemo_catalyst_plans。它是 Unevaluable Predicate，不是普通 In 列表、字符串标记或可直接计算的子查询函数；复用 ListQuery、CreateNamedStruct、原生 SortOrder 资格及现有树合同。
 
 children 始终为 values 后接唯一 ListQuery，普通复制重建 value 惰性缓存。标量 value 返回唯一输入，多列 value 按源构造 CreateNamedStruct，NamedExpression 用其 name，其他输入用 `_idx`；不在表达式 children 再加派生 value。零值列表在 value.head 对应访问处失败，不伪造空标量。默认 nullable 同时观察左值及 query.childOutputs；legacy 只看左值，不调用默认会拒绝的 ListQuery.nullable，也不把 numCols 之外的隐藏输出算入。
 
@@ -2369,3 +2369,7 @@ AppendColumns 三种 companion 形状保输入 encoder deserializer、输出 nam
 code/JSON 补完整 cacheBuilder 五个源构造字段；Session/runtime/counters 不参与 Product 诊断/等价。现有缓存执行权威不变，本 LP 实际 read admission 仍拒绝。新增共享测试夹具仅构造元描述，任何 encode/decode/persist/scan/RDD 执行均抛错，不能将其作为缓存执行证据。本批对象/Project/cache 的编译、运行与最终集成独立审查尚待闭合。
 
 收尾范围：本次只闭合已经落入源码的七项具体增量与此前各批描述，未应用的后续草稿不进入交付；18个具体候选与5个抽象组成仍保待核对状态。Project 追加 primitive native DataType 判等修复：复杂结构已先递归处理，scalar 的空注释容器与未知容器不应触发cast；两个方向都必须保原ExprId与实际nullable。本批首次集成 `runs/test-runner/20261201T210656Z-d0c6b8c5/report.json` 在谓词下推测试链接时缺既有规划库符号，尚未执行测试；已补与既有同类测试相同的规划/transport依赖，最终集成证据待补。
+
+最终验证选择：包含本次全部20个受改测试文件对应的23个正式入口，以及对象 callable/optimizer 交接、集合 projection、属性解析、SQLConf、module_boundaries 和 documentation，共32项；测试映射按当前 CMake 注册核对。保留此前各批聚焦证据，不把不同制品拼成全仓通过。合入远端 Lemo 命名整理后运行该集合，不增加 nightly、远端部署或执行新 PP。
+
+用户最终交付指令：停止编译并直接发布。32项最终集合在准备/编译阶段由用户要求中断，报告 `runs/test-runner/20261202T052830Z-a8f4c847/report.json` 为 interrupted，测试未执行；未将本批7项改成已验证，也未将历史聚焦结果外推为合并后制品通过。独立静态审查快照133无可操作问题，403项文件hash及12项删除核对通过，但不是运行证据。当前发布保留268个具体/46个抽象的历史已闭合证据、本批7项验证缺口及其余18具体/5抽象未完成状态；复杂Project provider未集成的限制继续保留。

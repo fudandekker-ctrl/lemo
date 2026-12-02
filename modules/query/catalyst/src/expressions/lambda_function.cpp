@@ -146,7 +146,7 @@ Expression::Ptr LambdaFunction::copy_with_children(Children children) const {
 }
 PlanningBorrow<const LambdaFunction> LambdaFunction::identity() {
     auto access = execution::CurrentAccess::get();
-    return access.host_service<LambdaFunction>("cspark.catalyst.LambdaFunction.identity", [](PlanningOwnerAccess &owner) {
+    return access.host_service<LambdaFunction>("lemo.catalyst.LambdaFunction.identity", [](PlanningOwnerAccess &owner) {
         auto variable = NodeFactory<UnresolvedNamedLambdaVariable>::make(owner, std::vector<std::string>{"id"});
         return NodeFactory<LambdaFunction>::make(owner, variable, Arguments{variable});
     });
