@@ -1,4 +1,5 @@
 #include "lemo/common/environment.hpp"
+#include "../src/query/table_attempt_observation.hpp"
 #include "lemo/common/wire_namespace.hpp"
 #include "lemo/worker/server.hpp"
 #include "lemo/worker/client.hpp"
@@ -92,6 +93,30 @@ void protocol_cases() {
     const auto header=worker_detail::task_result_header(large);
     check(header.use_legacy() && !header.has_result() && header.ByteSizeLong()<32,"large metadata did not explicitly return bounded legacy fallback");
 }
+void table_observer_boundary() {
+    RemoteTask request;request.spec.identity={"table-observer",0,0,0};
+    request.spec.output_directory="/remote/output";
+    request.spec.native_fragment=test::fixed_task_fragment(test::resource_query_fixture(2),{});
+    request.spec.output_ports={{0,OutputLayout::Single,1,0,0}};
+    request.spec.table_output=TableOutput{0,request.spec.native_fragment->output_schema};
+    request=make_remote_task_snapshot(std::move(request));
+    ResultManifest good{request.spec.identity,{{0,fs::path("/objects")/(remote_task_key(request.spec.identity)+output_suffix(0,0)),1,12}},true};
+    unsigned calls=0;
+    TableAttemptObserver observer=[&](const auto &,const auto &,const auto *,const auto &,int,const auto &){++calls;};
+    for (unsigned mode=0;mode<7;++mode) {
+        auto result=good;
+        if(mode==1)++result.identity.attempt_id;
+        if(mode==2)result.outputs.clear();
+        if(mode==3)result.outputs.push_back(result.outputs.front());
+        if(mode==4)result.outputs.front().path="/objects/foreign";
+        if(mode==5)result.table_output=false;
+        if(mode==6)result.outputs.front().port=99;
+        calls=0;bool rejected=false;
+        try {master_detail::observe_table_result(observer,request,{},result,3000,{});}
+        catch(const std::exception &){rejected=true;}
+        check(rejected==(mode!=0) && calls==(mode==0?1u:0u),"invalid table receipt reached durable observer");
+    }
+}
 void real_worker(const fs::path &root) {
     Environment disk("LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES","0");
     WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root);worker.start();
@@ -161,5 +186,5 @@ void registered_path(const fs::path &root,bool enabled) {
 
 }
 int main(){const auto root=fs::temp_directory_path()/("lemo-task-metadata-"+std::to_string(getpid()));
-    try{fs::create_directories(root);protocol_cases();real_worker(root/"worker");registered_path(root/"registered-on",true);registered_path(root/"registered-off",false);fs::remove_all(root);std::cout<<"PASS Task success metadata\n";return 0;}
+    try{fs::create_directories(root);protocol_cases();table_observer_boundary();real_worker(root/"worker");registered_path(root/"registered-on",true);registered_path(root/"registered-off",false);fs::remove_all(root);std::cout<<"PASS Task success metadata\n";return 0;}
     catch(const std::exception &error){std::cerr<<error.what()<<'\n';fs::remove_all(root);return 1;}}

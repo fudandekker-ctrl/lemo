@@ -911,6 +911,30 @@ def _main(args):
                              or args.nightly_check_tests or os.environ.get('LEMO_TPCDS_REMOTE_CONFIG')):
         print('--deploy-only requires the built-in SQL deployment workflow', file=sys.stderr)
         return 2
+    if args.render_lemo_once and not args.spark_baseline:
+        if args.nightly or args.tpcds_lemo_once or args.tpcds_trace or args.retain_nightly or args.tests or args.list or args.check_only or args.prepare_only or args.environment_only or args.build_only or args.execute_only:
+            print('trace report rendering cannot execute tests or builds', file=sys.stderr)
+            return 2
+        try:
+            target = args.render_lemo_once.resolve()
+            if not target.is_relative_to(ROOT / 'runs'):
+                raise ValueError('report evidence must belong to this checkout runs/')
+            from nightly_remote import extract_evidence
+            from nightly_compare import assemble_lemo_once
+            from tpcds_trace import render_trace
+            config = json.loads((target / 'nightly-config.json').read_text())
+            if config.get('mode') != 'lemo-trace':
+                raise ValueError('only an existing trace may render without Spark baseline')
+            if (target / 'evidence.tar.gz').exists():
+                extract_evidence(target / 'evidence.tar.gz', target)
+            assemble_lemo_once(target, config, render_preview=False)
+            render_trace(target)
+            print('Report: ' + str(target / 'nightly.html'))
+            print('Existing trace evidence rendered; no SQL executed')
+            return 0
+        except (OSError, ValueError, KeyError) as error:
+            print('Report rendering error: ' + str(error), file=sys.stderr)
+            return 2
     if args.render_lemo_once:
         if not args.spark_baseline or args.nightly or args.tpcds_lemo_once or args.tpcds_trace or args.retain_nightly or args.tests or args.list or args.check_only or args.prepare_only or args.environment_only or args.build_only or args.execute_only:
             print('report rendering requires --spark-baseline and cannot execute tests or builds', file=sys.stderr)

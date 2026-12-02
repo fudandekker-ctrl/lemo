@@ -1,3 +1,4 @@
+#include "lemo/common/compilation_diagnostic.hpp"
 #include "../native_rdd_graph_compiler.hpp"
 #include "input_analysis.hpp"
 #include "computation_records.hpp"
@@ -56,7 +57,8 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
     std::map<p::NodeId,uint32_t> computation_ids;
     for (const auto &computation : graph.computations) computation_ids.emplace(computation.request.node.id,computation.id);
     std::map<std::pair<uint32_t,uint32_t>,uint32_t> native_input_ports;
-    auto lowered=pc::lower_execution_regions(std::move(graph),{identity,session,{},{}},
+    auto lowered=lemo::diagnose_compilation("ep.regions",__FILE__,__LINE__,[]{return "compile and validate execution regions";},[&] {
+    return pc::lower_execution_regions(std::move(graph),{identity,session,{},{}},
         [&](const p::FragmentRequest &selected) {
             const auto found=encodings.find(selected.node.id);
             require(found!=encodings.end(),"native encoder received unknown selected computation");
@@ -65,6 +67,7 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
                 native_input_ports.emplace(std::make_pair(computation_ids.at(selected.node.id),port.physical_port),port.native_port);
             return encoded;
         });
+    });
     require(lowered.execution.stages.size()==expected_materializations,"native DAG acquired or removed a real Shuffle boundary");
     c::PlanSchema public_schema; std::vector<c::ExprId> expr_ids;
     for (const auto &attribute : root->region()->output()) {
@@ -109,7 +112,9 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
     // Changed read-domain declarations invalidate the old stage fingerprint.
     // Reuse only matching immutable evidence; changed stages revalidate here.
     PlanValidationReuse validation_reuse;
-    validate_plan_reusing(query,lowered.validation,query.validation,validation_reuse);
+    lemo::diagnose_compilation("ep.validation",__FILE__,__LINE__,[]{return "validate published execution plan";},[&] {
+        validate_plan_reusing(query,lowered.validation,query.validation,validation_reuse);
+    });
     read_policy.definition=query.validation;
     auto adaptive=std::make_shared<AdaptivePhysicalPlan>();
     adaptive->shuffle_read_policy=std::move(read_policy);
@@ -130,13 +135,17 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
     }
     if(!observer_bindings.empty())adaptive->materialization_observer=
         build_observer(std::move(observer_bindings), planning_owner);
-    validate_adaptive_shuffle_read_policy(query,*adaptive->shuffle_read_policy);
+    lemo::diagnose_compilation("ep.shuffle.policy",__FILE__,__LINE__,[]{return "validate Shuffle read policy";},[&] {
+        validate_adaptive_shuffle_read_policy(query,*adaptive->shuffle_read_policy);
+    });
     query.adaptive=std::move(adaptive);
     // Preserve the existing rejection/compilation order before publishing any
     // native execution attachment; direct computation is sealed only on success.
     const auto sealed = e::export_execution_rdd(wrapped);
     require(sealed == sql, "native RDD export changed the actual SQLExecutionRDD core");
-    query.native_job=capture_native_job_compilation(sql,query,job_shuffles,job_broadcasts);
+    query.native_job=lemo::diagnose_compilation("ep.job.capture",__FILE__,__LINE__,[]{return "bind native Job Shuffle producers";},[&] {
+        return capture_native_job_compilation(sql,query,job_shuffles,job_broadcasts);
+    });
     if(action_captures)*action_captures={std::move(job_shuffles),std::move(job_broadcasts)};
     auto result_binding = NativeResultPlanBinding(e::CurrentAccess::get().identity_key(wrapped->region()), query.validation);
     result_binding.shuffles_ = std::move(source_bindings);

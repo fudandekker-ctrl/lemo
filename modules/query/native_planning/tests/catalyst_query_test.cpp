@@ -1132,10 +1132,10 @@ void typed_scalar_closure(d::Connection &connection) {
     auto integral=query;test::query_outputs(integral,{{"quotient",binary(ExpressionKind::Divide,{TypeKind::Integer},i,j)}});
     check(admitted_scalar_query(connection,integral)->resolved(),"bounded integral division retains its checked output Cast");
     auto unqualified=query;test::query_outputs(unqualified,{{"quotient",binary(ExpressionKind::Divide,{TypeKind::Double},floating,floating)}});
-    rejects([&]{build_readable_query(connection,unqualified);},"ieee_floating_point_ops=false");
+    check(admitted_scalar_query(connection,unqualified)->resolved(),"DOUBLE division binds the default native IEEE settings");
     d::DuckDB qualified_database(nullptr);d::Connection qualified(qualified_database);
     auto config=qualified.Query("SET ieee_floating_point_ops=false");if(config->HasError())config->ThrowError();
-    check(admitted_scalar_query(qualified,unqualified)->resolved(),"DOUBLE division requires its actual native setting");
+    check(admitted_scalar_query(qualified,unqualified)->resolved(),"DOUBLE division also binds explicit non-IEEE native settings");
 }
 void arithmetic_filter_scope(d::Connection &connection) {
     const Schema schema{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},false}};

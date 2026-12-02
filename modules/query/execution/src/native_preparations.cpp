@@ -741,14 +741,16 @@ SparkPlan::Ptr prepare_native_batch_plan(const SparkPlan::Ptr &plan,
     } else {
         result = grouped;
     }
-    if (options.exchange_reuse) {
-        auto access = catalyst::CurrentAccess::get();
-        auto rule = catalyst::NodeFactory<reuse::ReuseExchangeAndSubquery>::make(access, true, false, true);
-        auto reused = rule->apply(result);
-        if (exchange::ValidateRequirements::validate(*reused)) result = std::move(reused);
-    }
     result = prepare_native_window_frames(result);
     result = prepare_native_window_consumers(result);
+    {
+        auto access = catalyst::CurrentAccess::get();
+        auto rule = catalyst::NodeFactory<reuse::ReuseExchangeAndSubquery>::make(access, options.exchange_reuse, false, true);
+        auto reused = rule->apply(result);
+        if (!exchange::ValidateRequirements::validate(*reused))
+            throw UnsupportedNativePreparation("native CTE/exchange sharing changed required properties");
+        result = std::move(reused);
+    }
     validate_native_batch_preparation_output(result, options);
     return result;
 }

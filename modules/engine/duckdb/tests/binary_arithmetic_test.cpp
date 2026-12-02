@@ -222,7 +222,9 @@ void canonical_contracts(Fixture &f){
     auto real=attr("real",true,d::LogicalType::DOUBLE),other=attr("other",true,d::LogicalType::DOUBLE);
     check(!binary(f,Kind::Add,real,other)->can_commute(),"floating canonical equivalence is not guessed");
     auto nested=binary(f,Kind::Add,a,binary(f,Kind::Add,b,c1));check(!nested->can_commute(),"potentially throwing nested arithmetic is not reassociated");
-    rejects([&]{binary(f,Kind::Add,a,b,c::EvalMode::Legacy);},"legacy/TRY");rejects([&]{binary(f,Kind::Add,a,b,c::EvalMode::Try);},"legacy/TRY");
+    rejects([&]{binary(f,Kind::Add,a,b,c::EvalMode::Legacy);},"Spark legacy binary arithmetic");
+    check(f.compiler.evaluate_constant(binary(f,Kind::Add,number(INT32_MAX),number(1),c::EvalMode::Try)).IsNull(),
+        "existing native TRY Add converts only its arithmetic overflow to NULL");
     auto bound=binary(f,Kind::Add,a,b);auto stale=planning_cast<const c::BinaryArithmetic>(bound->with_new_children({real,b}));check(!stale->resolved(),"binary signature invalidates after type change");
     rejects([&]{lemo::restore_native_binary_arithmetic(f.connection,*stale);},"valid native definition provider");
     check(!planning_node<c::Add>(a,b,c::EvalMode::Legacy,bound->function())->binding_matches_input(),"ANSI definition cannot be reused for legacy descriptor");
@@ -296,14 +298,23 @@ void integral_division_native_task(Fixture &f) {
     rejects([&]{execute_branch(f,project(quotient,leaf),leaf,Rows{{d::Value::BIGINT(1),d::Value::BIGINT(0)}});},"zero");
 }
 void division_native_task(Fixture &f) {
-    auto config=f.connection.Query("SET ieee_floating_point_ops=false");config->Complete();if(config->HasError())config->ThrowError();
+    auto config=f.connection.Query("SET ieee_floating_point_ops=true");config->Complete();if(config->HasError())config->ThrowError();
     auto a=attr("numerator",true,d::LogicalType::DOUBLE),b=attr("denominator",true,d::LogicalType::DOUBLE);
     Plan leaf=planning_node<c::LocalRelation>(Attrs{a,b});
     auto quotient=lemo::bind_native_binary_arithmetic(f.connection,planning_node<c::Divide>(a,b));
     auto missing=d::Value(d::LogicalType::DOUBLE);
     auto values=execute_branch(f,project(quotient,leaf),leaf,Rows{{d::Value::DOUBLE(7),d::Value::DOUBLE(2)},{d::Value::DOUBLE(-7),d::Value::DOUBLE(2)},{missing,d::Value::DOUBLE(2)},{d::Value::DOUBLE(7),missing}});
     check(values==std::vector<std::string>{"3.5","-3.5","NULL","NULL"},"Divide compiles into existing complete native Task projection");
-    rejects([&]{execute_branch(f,project(quotient,leaf),leaf,Rows{{d::Value::DOUBLE(1),d::Value::DOUBLE(0)}});},"zero");
+    auto oracle=f.connection.Query("SELECT a/b FROM (VALUES (1::DOUBLE,0::DOUBLE),(-1::DOUBLE,0::DOUBLE),(0::DOUBLE,0::DOUBLE),(NULL::DOUBLE,0::DOUBLE)) t(a,b)");
+    oracle->Complete();if(oracle->HasError())oracle->ThrowError();std::vector<std::string> expected;
+    for(size_t i=0;i<oracle->RowCount();++i)expected.push_back(oracle->Collection().GetValue(0,i).ToString());
+    check(execute_branch(f,project(quotient,leaf),leaf,Rows{{d::Value::DOUBLE(1),d::Value::DOUBLE(0)},
+        {d::Value::DOUBLE(-1),d::Value::DOUBLE(0)},{d::Value::DOUBLE(0),d::Value::DOUBLE(0)},{missing,d::Value::DOUBLE(0)}})==expected,
+        "native Task default division preserves DuckDB Inf/NaN/NULL results");
+    config=f.connection.Query("SET ieee_floating_point_ops=false");config->Complete();if(config->HasError())config->ThrowError();
+    rejects([&]{execute_branch(f,project(quotient,leaf),leaf,{});},"Divide native settings changed");
+    auto strict=lemo::bind_native_binary_arithmetic(f.connection,planning_node<c::Divide>(a,b));
+    rejects([&]{execute_branch(f,project(strict,leaf),leaf,Rows{{d::Value::DOUBLE(1),d::Value::DOUBLE(0)}});},"zero");
 }
 void string_promotion_native_task(Fixture &f) {
     auto access=e::CurrentAccess::get();

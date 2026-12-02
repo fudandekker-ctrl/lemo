@@ -436,7 +436,7 @@ class Environment:
                         lambda: self.provision('duckdb_root', 'bootstrap_duckdb.py', ['--cpp', '--request-cancellation', '--jobs', str(self.args.build_jobs), '--destination', self.duckdb]))
             require(lambda: 'pg_deps' in native_verified or verify_pg(self.root, self.pg), 'PG version/patch provenance mismatch',
                     lambda: self.provision('pg_deps', 'bootstrap_pg.py', ['--deps', self.pg, '--jobs', str(self.args.build_jobs)]))
-            if self.args.dependency_reuse == 'auto' and (prepare or not verify_boost(self.root, self.boost)):
+            if self.args.dependency_reuse == 'auto':
                 from sdk_package import acquire
                 self.boost = acquire(self, 'boost', prepare)
             else:

@@ -32,6 +32,57 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SITE = ROOT / 'scripts/nightly/site.json'
 
 
+def extract_evidence(bundle, directory):
+    """Materialize only regular records and in-archive hardlinked log copies."""
+    directory = Path(directory).resolve()
+    with tarfile.open(bundle) as archive:
+        members = archive.getmembers()
+        by_name = {}
+        for member in members:
+            path = Path(member.name)
+            if (path.is_absolute() or '..' in path.parts or not path.parts
+                    or path.parts[0] not in ('results', 'spark-results', 'oracle', 'logs')
+                    or str(path) != member.name.rstrip('/')
+                    or str(path) in by_name
+                    or not (member.isfile() or member.isdir() or member.islnk())):
+                raise ValueError('unsafe evidence archive')
+            by_name[str(path)] = member
+        for member in members:
+            for ancestor in Path(member.name).parents:
+                previous = by_name.get(str(ancestor))
+                if previous is not None and not previous.isdir():
+                    raise ValueError('conflicting evidence file/directory')
+        def regular(member):
+            seen = set()
+            while member.islnk():
+                if member.name in seen or member.linkname not in by_name:
+                    raise ValueError('unsafe evidence hardlink')
+                seen.add(member.name)
+                member = by_name[member.linkname]
+            if not member.isfile():
+                raise ValueError('evidence hardlink does not name a regular file')
+            return member
+        for member in members:
+            if member.islnk():
+                regular(member)
+            target = directory / member.name
+            if not target.resolve().is_relative_to(directory):
+                raise ValueError('unsafe evidence destination')
+            for part in (target, *target.parents):
+                if part == directory:
+                    break
+                if part.is_symlink():
+                    raise ValueError('evidence destination is a symlink')
+        for member in members:
+            target = directory / member.name
+            if member.isdir():
+                target.mkdir(parents=True, exist_ok=True)
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with archive.extractfile(regular(member)) as source, target.open('wb') as output:
+                    shutil.copyfileobj(source, output)
+
+
 def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
@@ -333,6 +384,34 @@ def sync_build_source(snapshot, workspace, delta=False):
     previous.write_text(json.dumps(manifest, sort_keys=True))
 
 
+def complete_package_source(workspace, package):
+    """Populate the installable source tree from the verified incremental workspace."""
+    import hashlib
+    import json
+    from pathlib import Path
+    import shutil
+    workspace, package = Path(workspace), Path(package)
+    manifest = json.loads((package / 'source-manifest.json').read_text())
+    if manifest != json.loads((workspace / 'source-manifest.json').read_text()):
+        raise ValueError('package source manifest differs from build workspace')
+    source, destination = workspace / 'source', package / 'source'
+    for name, checksum in manifest.items():
+        relative = Path(name)
+        if (relative.is_absolute() or '..' in relative.parts or
+                relative.parts[0] in ('.deps', 'build', 'runs', '.git') or
+                not (source / relative).resolve().is_relative_to(source.resolve()) or
+                not (destination / relative).resolve().is_relative_to(destination.resolve())):
+            raise ValueError('unsafe package source path: ' + name)
+        incoming, target = source / relative, destination / relative
+        if not incoming.is_file() or hashlib.sha256(incoming.read_bytes()).hexdigest() != checksum:
+            raise ValueError('package source checksum mismatch: ' + name)
+        if target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == checksum:
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(incoming, target)
+        target.chmod(incoming.stat().st_mode)
+
+
 def build_workspace_path(root, site):
     return (site['remote_parent'] + '/lemo-nightly-build-' + site['images']['build'].split(':')[1]
             + '-' + hashlib.sha256(str(Path(root).resolve()).encode()).hexdigest()[:16])
@@ -594,6 +673,7 @@ class Deployment:
         self.remote.run(['mkdir', '-p', duckdb_cache])
         mounts = [(self.site['downloads_dir'], '/downloads', True),
                   (duckdb_cache, '/duckdb-cache', True), (base,'/work',False), (base,'/snapshot',True),
+                  (base,'/package',False),
                   (workspace+'/source','/work/source',False), (workspace,'/build-cache',False),
                   (self.site['pg_archive'],'/pg-source.tar.bz2',True), (self.site['spark'],'/spark',True),
                   *shared['mounts']]
@@ -673,6 +753,8 @@ class Deployment:
         receipt=json.loads(self.docker('exec',build,'cat','/work/source/build/test-runner/test-runner.json'))
         if receipt['source_sha256']!=config['source_sha256']:raise ValueError('remote source snapshot differs')
         write(self.directory/'build-receipt.json',receipt)
+        package_source_script = inspect.getsource(complete_package_source) + chr(10) + 'complete_package_source(*__import__("sys").argv[1:])' + chr(10)
+        self.docker('exec', build, 'python3', '-c', package_source_script, '/build-cache', '/package', timeout=300)
         self.docker('exec','-w','/work/source',build,'python3','modules/application/deployment/deploy_cluster.py','pack','--source','/work/source',
                     '--build','/work/source/build/test-runner','--pg-deps',receipt['dependencies']['pg'],'--duckdb-root',receipt['dependencies']['duckdb'],'--output','/work/release.tar.gz','--without-metadata',timeout=1800)
         self.docker('exec',build,'tar','-xzf','/work/release.tar.gz','-C','/work/release',timeout=300)
@@ -823,11 +905,7 @@ class Deployment:
             self.wait('oracle.done',33000,[oracle])
         data=self.remote.run(['tar','-czf','-','--exclude=results/frontend','--exclude=results/socket','--exclude=results/password','--exclude=oracle/temp','-C',b,'results','spark-results','oracle','logs'],binary=True,timeout=600)
         bundle=self.directory/'evidence.tar.gz';bundle.write_bytes(data)
-        with tarfile.open(bundle) as archive:
-            for member in archive.getmembers():
-                if Path(member.name).is_absolute() or '..' in Path(member.name).parts or not (member.isfile() or member.isdir()):
-                    raise ValueError('unsafe evidence archive')
-            archive.extractall(self.directory)
+        extract_evidence(bundle, self.directory)
         write(self.directory/'nightly-config.json',config)
         if once:
             from nightly_compare import assemble_lemo_once

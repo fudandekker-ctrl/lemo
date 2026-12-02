@@ -483,6 +483,8 @@ Java 外部时区文件按固定摘要校验，在构建和 Spark 容器统一�
 
 运行从初始化阶段就输出 `nightly.html` 状态报告，每 60 秒刷新 `state.json` 与终端状态，并输出报告路径；等待时显示正在等待的引擎轮次或 oracle 阶段，失败时留下失败状态页。成功后最终报告替换状态页并输出实际成功数，始终不自动归档。终端周期输出不会自行向聊天发消息，聊天代理必须保持执行回合，持续等待工具会话直至结束，约每分钟主动同步；不得启动后台命令后结束回合。到终态后主动展示本次报告链接、功能/性能结论及清理异常。
 
+选定 SQL trace 的附带 EXPLAIN 与计时 SQL 分别记录状态。EXPLAIN 返回 SQL 错误时，保存完整错误并在 trace 报告标明诊断缺口，继续原 SQL 的同文件 oracle 比较；不能将 EXPLAIN 失败写成成功。客户端连接、超时或文件保存异常仍使测试流程失败，不因此吞掉基础设施错误。
+
 trace介质实验可额外指定 `--trace-shuffle-memory-bytes N --trace-shuffle-disk-bytes N`（0..INT64_MAX），只允许`--tpcds-trace`，不能污染标准nightly。预算写入每次`nightly-config.json`并显式传给双Worker；内存0是旧文件基线，磁盘预算只用于受管store。固定制品及资源，先预热，随后交替两配置并保留所有轮次；每个trace命令仍只执行指定SQL一次，不能把单次差异当稳定收益。SF10结果及同文件oracle保持原合同。
 
 `shuffle_format_experiment`是本地隔离的格式对照：同一128MiB输出内存store、磁盘预算0、同一RPC及接收文件、固定DuckDB2.0.0，比较Parquet与原生DataChunk序列化后直接扫描。两类120,000行数据，各一对预热及四对交替样本；记录生产编码、传输、SQL消费和总时间，另用完整EXCEPT ALL双向验证行袋。它不注册生产格式协议、不执行TPC-DS，也不证明任意类型/聚合状态或生产容量。通过统一入口 `python3 scripts/run_tests.py --tests shuffle_format_experiment --list` 选择和执行；原始`FORMAT_SAMPLE`保留在CTest日志内。
@@ -604,3 +606,11 @@ Task 成功元信息的聚焦入口为 `task_result_metadata`（真实注册/通
 ### 模块构建输入
 
 主工程库声明位于 `modules/`，由根工程按现有选择加载；正式准备和测试入口不变。普通构建回执的源码指纹、远端原生测试的源码身份以及 nightly 已准备制品校验均包含该目录。修改、新增或删除模块声明会使不匹配的准备记录失效；执行阶段仍不隐式编译。测试注册暂保原位置，模块目录不另建测试发现入口。构建归属及独立 metadata 工具链边界见[模块参考](../reference/modules.md#模块构建声明的组织)。
+
+### 失败构建的定向清理
+
+若打包失败后构建容器因 SSH 失联未清理，可使用同一正式入口：
+`python3 scripts/run_tests.py --nightly --nightly-deployment <失败构建目录> --cleanup-deployment`。
+入口仅接受当前 checkout 的 package 阶段资源回执和精确构建容器名，确认原资源 owner 已退出，并经原标签检查确认容器已停止或仅运行 idle sleep 后，调用原清理逻辑；活动 owner、编译进程及无法确认的 Docker/SSH 状态均拒绝清理。资源登记仍由原 admission/prune 协调，不手工删除记录；此操作不执行 SQL、不删除构建缓存或基础包。
+
+选定 SQL trace 已有证据可用 `python3 scripts/run_tests.py --render-lemo-once <trace目录>` 重新生成报告，不构建、部署或执行 SQL。归档仅解出常规文件/目录；内部硬链接校验为同归档常规文件后物化为独立副本，拒绝符号链接、越界路径、缺失及循环目标，保留原始归档。

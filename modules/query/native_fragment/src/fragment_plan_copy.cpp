@@ -120,8 +120,25 @@ void replace_sources(d::unique_ptr<d::LogicalOperator> &op, d::Binder &binder,
     auto projection = d::make_uniq<d::LogicalProjection>(binder.GenerateTableIndex(), std::move(expressions));
     projection->children.push_back(std::move(bound.plan));
     projection->ResolveOperatorTypes();
-    require(same_types(std::vector<d::LogicalType>(projection->types.begin(), projection->types.end()),
-        std::vector<d::LogicalType>(get.types.begin(), get.types.end())), "native fragment projected schema mismatch");
+    if (!same_types(std::vector<d::LogicalType>(projection->types.begin(), projection->types.end()),
+        std::vector<d::LogicalType>(get.types.begin(), get.types.end()))) {
+        std::ostringstream detail;
+        detail << "native fragment projected schema mismatch: port=" << source.port
+               << " expected_width=" << get.types.size() << " actual_width=" << projection->types.size()
+               << " bindings=" << old_bindings.size() << " columns=" << get.GetColumnIds().size()
+               << " projections=" << get.projection_ids.size();
+        const auto width=std::min<size_t>(8,std::max(get.types.size(),projection->types.size()));
+        for (size_t i=0;i<width;++i) {
+            detail << " [slot=" << i;
+            if(i<old_bindings.size()) {
+                const auto scan=old_bindings[i].column_index.GetIndexUnsafe();
+                detail << " scan=" << scan << " source=" << get.GetColumnIds().at(scan).GetPrimaryIndex();
+            }
+            detail << " expected=" << (i<get.types.size()?get.types[i].ToString():"<missing>")
+                   << " actual=" << (i<projection->types.size()?projection->types[i].ToString():"<missing>") << ']';
+        }
+        throw std::invalid_argument(detail.str().substr(0,4096));
+    }
     replacer.AddReplacements(old_bindings, projection->GetColumnBindings());
     used.insert(source.port);
     op = std::move(projection);

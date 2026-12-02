@@ -1,4 +1,7 @@
 #include "lemo/common/environment.hpp"
+#include "lemo/common/log_record.hpp"
+#include "lemo/protocol/log_context.hpp"
+#include "lemo/common/startup_trace.hpp"
 #include <cstdlib>
 #include "lemo/master/task_scheduler.hpp"
 #include "lemo/transport/client.hpp"
@@ -56,7 +59,7 @@ void release_completed(const SchedulingHooks &hooks, const SchedulingWorker &wor
 void validate_memory_selection(const RemoteTask &request, const ResultManifest &result,
     const std::vector<std::string> &hashes) {
     check(result.identity == request.spec.identity, "selection identity/operation mismatch");
-    validate_result_layout(request.spec, result);
+    validate_result_receipt(request.spec, result);
     const auto digest = [](const std::string &s) { return s.size() == 64 && s.find_first_not_of("0123456789abcdef") == s.npos; };
     check(hashes.size() == result.outputs.size(), "missing output hashes");
     for (size_t i = 0; i < result.outputs.size(); ++i) {
@@ -472,7 +475,7 @@ void TaskSetManager::retire(TaskSchedulerQuery &scheduler, std::vector<uint32_t>
         } catch (const NetworkError &) {
             // Unknown termination retains the global reservation. A direct
             // backend quarantines this node, so its capacity is not reused.
-            nodes[task.node].alive = false;
+            if (!scheduler.scheduling_.discover) nodes[task.node].alive = false;
             remove_running_attempt(i, scheduler, occupied, offers);
             scheduler.record(task.history_index, "abandoned", "retired Attempt termination unknown; reservation retained");
         }
@@ -522,7 +525,10 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
         }
         discard_candidate(state);
         state.prepared_task.reset();state.prepared_credit.reset();
-        nodes_[state.node].alive = false;
+        // Registered membership owns Worker liveness. An unknown RPC outcome
+        // retires this Attempt, not the still-registered Worker. Its old slot
+        // remains charged by the authoritative reservation below.
+        if (!scheduling_.discover) nodes_[state.node].alive = false;
         // Unknown completion retains the global reservation until query close
         // or membership expiry. Do not make capacity available speculatively.
         if (scheduling_.discover) {
@@ -891,7 +897,21 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                     }
                     const auto make_confirm = [&] {
                         return [confirm = callbacks_.confirm_result, hashes = *state.output_hashes](const auto &task, const auto &worker, const auto &result) {
-                            return confirm(task, worker, result, hashes);
+                            const auto begin = Clock::now();
+                            validate_memory_selection(task, result, hashes);
+                            const auto validated = Clock::now();
+                            auto prepared = confirm(task, worker, result, hashes);
+                            if (lemo_query_trace_enabled()) capture_log([&] {
+                                const auto finish = Clock::now();
+                                const auto ns = [](auto end, auto start) { return uint64_t(
+                                    std::chrono::duration_cast<std::chrono::nanoseconds>(end-start).count()); };
+                                LogRecord record("master","task_result","DEBUG","task_result_confirmation_timing");
+                                record.context(task_log_context(task.spec.identity,task.log_context)).field("message","")
+                                    .field("receipt_validation_ns",ns(validated,begin))
+                                    .field("confirmation_ns",ns(finish,validated));
+                                emit_log(std::clog,std::move(record));
+                            });
+                            return prepared;
                         };
                     };
                     if (!state.prepared_result) {
@@ -923,10 +943,8 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                     check(bool(prepared.selected), "missing result selection callback");
                     bool retry_metrics = false;
                     const auto publish = [&] {
-                        {
-                            check(bool(state.request_snapshot), "missing owned request snapshot");
-                            validate_memory_selection(*state.request_snapshot, *status.result,
-                                state.output_hashes.value()); }
+                        check(bool(state.request_snapshot) && status.result->identity == state.request_snapshot->spec.identity,
+                            "selection identity/operation mismatch");
                         if (prepared.before_selected && !prepared.before_selected()) { retry_metrics = true; return; }
                         prepared.selected();
                         if (prepared.compact_receipt) state.selected = std::move(*prepared.compact_receipt);

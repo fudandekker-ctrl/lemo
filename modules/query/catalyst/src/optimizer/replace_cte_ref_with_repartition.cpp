@@ -32,9 +32,12 @@ LogicalPlan::Ptr ReplaceCTERefWithRepartition::replace_with_repartition(const Pt
     if (const auto with = CurrentAccess::get().cast<const WithCTE>(plan)) {
         for (const auto &definition : with->cte_defs()) {
             const auto inlined = replace_with_repartition(definition->child(), map);
-            const Ptr replacement = can_skip_extra_repartition(inlined) || definition->under_subquery()
+            const Ptr replacement = fields_.get<1>()
+                ? [&]() -> Ptr { auto access = CurrentAccess::get(); return NodeFactory<Repartition>::make(access, 1, true, inlined); }()
+                : can_skip_extra_repartition(inlined) || definition->under_subquery()
                 ? inlined : [&] { auto access = CurrentAccess::get(); return NodeFactory<RepartitionByExpression>::make(access, LogicalPlan::Expressions{}, inlined,
                     std::nullopt, std::nullopt, options_value()); }();
+            if (fields_.get<1>()) replacement->set_tag_value(NATIVE_CTE_ID, definition->id());
             map.insert_or_assign(definition->id(), replacement);
         }
         return replace_with_repartition(with->plan(), map);

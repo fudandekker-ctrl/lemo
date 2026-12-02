@@ -359,8 +359,10 @@ void worker_contracts(const fs::path &root,DuckDBExecutor &db) {
     }
 }
 }
-int main() {
+int main(int argc, char **argv) {
+    const bool contracts_only=argc==2 && std::string(argv[1])=="--result-contracts";
+    if(argc!=1 && !contracts_only)return 2;
     char name[]="/tmp/lemo-shared-shuffle-XXXXXX";const auto *directory=mkdtemp(name);if(!directory)return 1;const fs::path root=directory;
-    try {shape_contracts();description_contracts();recovery_contracts(root/"recovery");compact_empty_contracts(root/"compact");DuckDBExecutor db((root/"spill").string());worker_contracts(root,db);fs::remove_all(root);std::cout<<"PASS shared Shuffle shape, bounded Worker metadata, selected Attempt failure/retry, NULL/duplicate bag and AQE on/off\n";return 0;}
+    try {shape_contracts();description_contracts();recovery_contracts(root/"recovery");compact_empty_contracts(root/"compact");if(contracts_only){fs::remove_all(root);std::cout<<"PASS shared output layout, selected Attempt recovery and compact empty contracts\n";return 0;}DuckDBExecutor db((root/"spill").string());worker_contracts(root,db);fs::remove_all(root);std::cout<<"PASS shared Shuffle shape, bounded Worker metadata, selected Attempt failure/retry, NULL/duplicate bag and AQE on/off\n";return 0;}
     catch(const std::exception &error){std::cerr<<error.what()<<"\nretained "<<root<<'\n';return 1;}
 }

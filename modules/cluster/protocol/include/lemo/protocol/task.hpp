@@ -71,10 +71,17 @@ struct TableOutput {
 };
 // Immutable Stage computation version. Only the checked factory can create a
 // base; Task-local inputs, output layout and Attempt identity remain separate.
+struct TaskMetricExpectation {
+    int64_t accumulator = 0;
+    std::string definition;
+    bool empty_state = false;
+};
 class TaskComputationBase {
 public:
     const NativeTaskFragment &fragment() const { return fragment_; }
     const std::string &encoded_fragment() const { return encoded_fragment_; }
+    const std::vector<TaskMetricsBinding> &metrics() const { return metrics_; }
+    const std::vector<TaskMetricExpectation> &metric_expectations() const { return metric_expectations_; }
     uint32_t required_protocol() const { return required_protocol_; }
     const std::shared_ptr<const NativeTaskRegion> &region() const { return region_; }
     const std::vector<std::shared_ptr<const TaskComputationBase>> &children() const { return children_; }
@@ -85,9 +92,11 @@ private:
     TaskComputationBase &operator=(const TaskComputationBase &) = delete;
     TaskComputationBase(NativeTaskFragment fragment, std::string encoded, uint32_t protocol, std::shared_ptr<const NativeTaskRegion> region,
         std::vector<std::shared_ptr<const TaskComputationBase>> children = {},
-        std::optional<NativeRangeSampleSpec> sample = {}, std::optional<NativeRangeMapSpec> map = {})
+        std::optional<NativeRangeSampleSpec> sample = {}, std::optional<NativeRangeMapSpec> map = {},
+        std::vector<TaskMetricsBinding> metrics = {}, std::vector<TaskMetricExpectation> expectations = {})
         : fragment_(std::move(fragment)), encoded_fragment_(std::move(encoded)), required_protocol_(protocol), region_(std::move(region)),
-          children_(std::move(children)),range_sample_(std::move(sample)),range_map_(std::move(map)) {}
+          children_(std::move(children)),range_sample_(std::move(sample)),range_map_(std::move(map)),
+          metrics_(std::move(metrics)),metric_expectations_(std::move(expectations)) {}
     NativeTaskFragment fragment_;
     std::string encoded_fragment_;
     uint32_t required_protocol_;
@@ -95,6 +104,8 @@ private:
     std::vector<std::shared_ptr<const TaskComputationBase>> children_;
     std::optional<NativeRangeSampleSpec> range_sample_;
     std::optional<NativeRangeMapSpec> range_map_;
+    std::vector<TaskMetricsBinding> metrics_;
+    std::vector<TaskMetricExpectation> metric_expectations_;
     friend std::shared_ptr<const TaskComputationBase> make_task_computation_base(const NativeTaskFragment &);
     friend std::shared_ptr<const TaskComputationBase> make_native_region_base(NativeTaskRegion,
         std::vector<NativeTaskSource>, std::vector<std::shared_ptr<const TaskComputationBase>>);
@@ -160,7 +171,12 @@ inline bool is_table_output(const ResultManifest &result) {
     return result.table_output;
 }
 // Layout validation is shared by local acceptance, network mirroring and recovery.
+// Untrusted TaskSpec entry: validate the binding and then its result.
 void validate_result_layout(const TaskSpec &spec, const ResultManifest &manifest);
+// Result-only boundary for already validated immutable request/plan bindings.
+// Never use this to admit a TaskSpec or authorize computation.
+void validate_result_receipt(const TaskSpec &spec, const ResultManifest &manifest);
+bool task_has_metrics(const TaskSpec &spec);
 std::string table_candidate_uri(const TableOutput &, const TaskIdentity &, uint32_t file_index = 0);
 std::string output_suffix(uint32_t port, uint32_t partition);
 std::string output_file_name(uint32_t port, uint32_t partition);

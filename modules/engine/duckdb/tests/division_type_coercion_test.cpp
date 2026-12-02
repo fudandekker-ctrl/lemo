@@ -120,16 +120,34 @@ void source_rule_and_handoff(){
     auto interval=lit(d::Value(d::LogicalType::INTERVAL));rejects([&]{planning_node<ResolveBinaryArithmetic>()->apply(project(planning_node<Divide>(interval,integer(2))));},"interval branches unavailable");
 }
 void native_qualification(){
-    d::DuckDB db(nullptr);d::Connection c(db);lemo::CatalystExpressionCompiler compiler(c,AttributeSeq({}));auto bind=[&](E l,E r,EvalMode mode=EvalMode::Ansi){return lemo::bind_native_binary_arithmetic(c,planning_node<Divide>(l,r,mode));};
-    rejects([&]{bind(real(1),real(2));},"ieee_floating_point_ops=false");setting(c,"SET ieee_floating_point_ops=false");
-    for(auto mode:{EvalMode::Legacy,EvalMode::Try}){auto raw=planning_node<Divide>(real(1),real(2),mode);check(!raw->fail_on_error()&&raw->nullable(),"Divide overrides parent failOnError for TRY and Legacy");rejects([&]{lemo::bind_native_binary_arithmetic(c,raw);},"legacy/TRY");}
+    d::DuckDB db(nullptr);d::Connection c(db);lemo::CatalystExpressionCompiler compiler(c,AttributeSeq({}));
+    auto bind=[&](E l,E r,EvalMode mode=EvalMode::Ansi){return lemo::bind_native_binary_arithmetic(c,planning_node<Divide>(l,r,mode));};
+    for (const auto &pair : std::vector<std::pair<double,double>>{{7,2},{7,0},{-7,0},{0,0}}) {
+        const auto actual=compiler.evaluate_constant(bind(real(pair.first),real(pair.second)));
+        const auto expected=sql_value(c,"SELECT "+std::to_string(pair.first)+"::DOUBLE / "+std::to_string(pair.second)+"::DOUBLE");
+        check(d::Value::NotDistinctFrom(actual,expected),"default Divide agrees with native finite/Inf/NaN SQL results");
+    }
+    const auto ieee_bound=bind(real(7),real(2));
+    setting(c,"SET error_on_division_by_zero=false");
+    rejects([&]{compiler.evaluate_constant(ieee_bound);},"Divide native settings changed");
+    check(d::Value::NotDistinctFrom(compiler.evaluate_constant(bind(real(7),real(0))),sql_value(c,"SELECT 7::DOUBLE / 0::DOUBLE")),
+        "IEEE division follows the native kernel even with zero-error disabled");
+    setting(c,"SET error_on_division_by_zero=true");setting(c,"SET ieee_floating_point_ops=false");
+    for(auto mode:{EvalMode::Legacy,EvalMode::Try}){auto raw=planning_node<Divide>(real(1),real(2),mode);check(!raw->fail_on_error()&&raw->nullable(),"Divide overrides parent failOnError for TRY and Legacy");rejects([&]{lemo::bind_native_binary_arithmetic(c,raw);},mode==EvalMode::Legacy?"Spark legacy binary arithmetic":"native TRY arithmetic");}
+    const auto strict_bound=bind(real(7),real(2));
+    check(!ieee_bound->semantic_equals(*strict_bound),"identical division inputs with different native settings are not equivalent");
     rejects([&]{bind(integer(1),real(2));},"qualified unannotated DOUBLE");rejects([&]{compiler.evaluate_constant(bind(real(1),real(0)));},"zero");
     E missing=lit(d::Value(d::LogicalType::DOUBLE));check(compiler.evaluate_constant(bind(missing,real(0))).IsNull()&&compiler.evaluate_constant(bind(real(1),missing)).IsNull(),"native null/zero behavior");
     auto a=planning_node<AttributeReference>("a",d::LogicalType::DOUBLE),b=planning_node<AttributeReference>("b",d::LogicalType::DOUBLE);auto ordered=bind(a,b),swapped=bind(b,a);check(!ordered->can_commute()&&!ordered->semantic_equals(*swapped),"division is ordered and never granted Add/Multiply equivalence");
     auto stale=ordered->with_new_children({integer(1),b});check(stale->data_type()==d::LogicalType::INTEGER&&!stale->resolved(),"changed types retain only analysis facts");rejects([&]{compiler.compile(stale);},"requires a resolved expression");
-    PlanningBorrow<const BinaryArithmetic> retained;{d::DuckDB producer_db(nullptr);d::Connection producer(producer_db);setting(producer,"SET ieee_floating_point_ops=false");retained=lemo::bind_native_binary_arithmetic(producer,planning_node<Divide>(real(7),real(2)));}
-    check(compiler.evaluate_constant(retained)==d::Value::DOUBLE(3.5),"owned description restores after producer destruction");setting(c,"SET error_on_division_by_zero=false");rejects([&]{bind(real(7),real(2));},"error_on_division_by_zero=true");rejects([&]{compiler.evaluate_constant(retained);},"error_on_division_by_zero=true");
-    setting(c,"SET error_on_division_by_zero=true");setting(c,"SET ieee_floating_point_ops=true");rejects([&]{compiler.evaluate_constant(retained);},"ieee_floating_point_ops=false");
+    PlanningBorrow<const BinaryArithmetic> retained;
+    {d::DuckDB producer_db(nullptr);d::Connection producer(producer_db);retained=lemo::bind_native_binary_arithmetic(producer,planning_node<Divide>(real(7),real(0)));}
+    rejects([&]{compiler.evaluate_constant(retained);},"Divide native settings changed");
+    setting(c,"SET ieee_floating_point_ops=true");
+    check(d::Value::NotDistinctFrom(compiler.evaluate_constant(retained),sql_value(c,"SELECT 7::DOUBLE / 0::DOUBLE")),"default IEEE description restores after producer destruction");
+    setting(c,"SET ieee_floating_point_ops=false");setting(c,"SET error_on_division_by_zero=false");
+    check(compiler.evaluate_constant(bind(real(7),real(0))).IsNull(),"non-IEEE native NULL-on-zero setting is retained");
+    rejects([&]{compiler.evaluate_constant(strict_bound);},"Divide native settings changed");
 }
 }
 int main(){try{lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{analysis_type_contract();source_rule_and_handoff();native_qualification();});analysis_type_concurrent();std::cout<<"Division source analysis and native contracts passed\n";}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

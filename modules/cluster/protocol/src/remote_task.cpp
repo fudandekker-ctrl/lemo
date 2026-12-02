@@ -268,7 +268,7 @@ std::string encode_remote_task(const RemoteTask &task) {
 }
 TaskReplayProof make_task_replay(const RemoteTask &task,const TaskReplayShare &share,const TaskReplayBody &prepared,const TaskReplayComputation &computation) {
     const auto *fragment = task_native_fragment(task.spec);
-    if(!share || !task.spec.computation_base || (fragment && !task_metrics_bindings(*fragment).empty()))
+    if(!share || !task.spec.computation_base || (fragment && task_has_metrics(task.spec)))
         return TaskReplayProof(encode_remote_task(task));
     std::vector<TaskReplayProof::Bytes> pieces;bool refused=false;
     const auto flush=[&](std::ostringstream &out) {

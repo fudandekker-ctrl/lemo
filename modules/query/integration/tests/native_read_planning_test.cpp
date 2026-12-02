@@ -1,3 +1,4 @@
+#include "lemo/executor/executor.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -302,7 +303,8 @@ public:
         auto body="SELECT 7::"+native_type_+" AS scalar_value";
         if(count==0)body+=" WHERE FALSE";
         else if(count>1)body+=" UNION ALL SELECT 8::"+native_type_;
-        duckdb::Connection connection(runtime_->database());
+        duckdb::DuckDB writer;
+        duckdb::Connection connection(writer);
         auto result=connection.Query("COPY ("+std::string(body)+") TO "+sql_string(path.string())+" (FORMAT PARQUET)");
         if(result->HasError())result->ThrowError();
         DeliveredQueryResult delivered;delivered.artifact=path;return delivered;
@@ -1166,6 +1168,239 @@ void default_pipeline_composition() {
         check(result.query.validation && jobs.calls==2,"nested scalars use two dependency-ordered preparations");
     }
 }
+void preparation_result_consumption_contract() {
+    auto runtime=NativePlanningRuntime::create_native_safe();
+    auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+        NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+    NativeReadPlanningApplication application(runtime,context);
+    auto conf=sql::internal::SQLConf::create_native_safe();
+    const Schema schema{{1,"key",{TypeKind::BigInt},true}};
+    TableDefinition fixed({"scalar-preparation-must-not-open.parquet"},schema);
+    auto query=test::scan_query_fixture("preparation_source",fixed);
+    query.native_blocks[0].parent=2;
+    NativeQueryBlock outer;outer.subqueries={{NativeQuerySubqueryKind::Scalar,1,{}}};
+    auto scalar=std::make_shared<BoundExpression>(BoundExpression{ExpressionKind::Scalar,{TypeKind::BigInt},true,
+        0,0,{},"__lemo_native_subquery",1,{}});
+    outer.projections={{"scalar",scalar}};outer.output_schema={{1,"scalar",{TypeKind::BigInt},true}};
+    query.native_blocks.push_back(outer);query.native_root=2;
+    const auto configuration=[](e::PlanningOwnerAccess &access) {
+        return NativeReadPlanningConfiguration{{},NativeFixedSplitProvider::make(access,std::tuple<>{},
+            [](e::PlanningOwnerAccess &,const std::tuple<> &,p::SourcePartitionDomain domain) {
+                return p::fixed_source_domain_partitions(domain);
+            })};
+    };
+    for(int count:{0,1,2}) {
+        ScalarPreparationFixture jobs(runtime,{count});
+        bool cardinality=false;
+        try {
+            auto result=application.compile(query,{{"preparation_source",fixed}},conf,configuration,
+                identity(),session_identity(),[]{},outer.output_schema,&jobs);
+            check(count<2 && result.query.validation,"scalar preparation must validate empty/one-row result");
+        } catch(const ClusterQueryError &error) {
+            check(count==2 && error.sqlstate=="21000","scalar preparation changed cardinality error");cardinality=true;
+        }
+        check(jobs.calls==1 && cardinality==(count==2),"scalar preparation must execute exactly one bounded Job");
+        check(!util::ThreadContext::is_bound() && !NativeReadSession::active_session(),"scalar result read leaked caller context");
+    }
+    class Sealed final:public PlanningJobExecutor {
+    public:
+        size_t calls=0;
+        DeliveredQueryResult run_job(CompiledQuery job) override {
+            check(job.validation && job.native_job,"sealed result requires a validated native Job");
+            ++calls;DeliveredQueryResult result;result.sealed_empty=true;return result;
+        }
+    } empty;
+    auto result=application.compile(query,{{"preparation_source",fixed}},conf,configuration,
+        identity(),session_identity(),[]{},outer.output_schema,&empty);
+    check(result.query.validation && empty.calls==1,"sealed empty scalar must not require a result file");
+    ScalarPreparationFixture cancelled(runtime,{1},ScalarPreparationFixture::Failure::Cancel);
+    rejects<Cancelled>([&]{application.compile(query,{{"preparation_source",fixed}},conf,configuration,
+        identity(),session_identity(),[]{},outer.output_schema,&cancelled);});
+    check(cancelled.calls==1 && !util::ThreadContext::is_bound(),"cancelled preparation read changed cancellation identity");
+}
+void materialized_cte_execution_contract() {
+    auto conf=sql::internal::SQLConf::create_native_safe();
+    auto runtime=NativePlanningRuntime::create_native_safe();
+    auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+        NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+    auto host=std::make_shared<e::PlanningHeapHost>();
+    NativeReadPlanningRoots roots;
+    host->invoke([&](e::PlanningOwnerAccess &access) {
+        roots.catalog=access.export_root(make_bound_native_read_catalog(access));
+        roots.hints=access.export_root(access.cast<const c::HintErrorHandler>(c::NodeFactory<Hints>::make(access)));
+        roots.experimental=access.export_root(c::NodeFactory<sql::ExperimentalMethods>::make(access));
+        roots.diagnostics=access.export_root(make_native_read_log_diagnostics(access));
+    });
+    NativeReadPlanningApplication application(runtime,context,host,std::move(roots));
+    auto counter=host->export_root([](e::PlanningOwnerAccess &access){return c::NodeFactory<SplitCounter>::make(access);});
+    auto split_count=[&]{return host->invoke([&](e::PlanningOwnerAccess &access){return access.borrow(counter)->value;});};
+    auto configuration=[&](e::PlanningOwnerAccess &access) {
+        using Capture=std::tuple<e::PlanningBorrow<const SplitCounter>>;
+        return NativeReadPlanningConfiguration{{},NativeFixedSplitProvider::make(access,Capture{access.borrow(counter)},
+            [](e::PlanningOwnerAccess &,const Capture &capture,p::SourcePartitionDomain domain) {
+                ++std::get<0>(capture)->value;return p::fixed_source_domain_partitions(domain);
+            })};
+    };
+    Schema schema{{7,"key",{TypeKind::BigInt},false},{31,"value",{TypeKind::BigInt},true}};
+    TableDefinition fixed({"cte-a-must-not-open.parquet","cte-b-must-not-open.parquet","cte-c-must-not-open.parquet"},schema);
+    fixed.snapshot=SourceSnapshot{"cte-source",2,"hdfs://metadata-cte.json",13};
+    auto query=test::scan_query_fixture("orders",fixed);
+    CancellationSource cancellation;
+    PlanningCheck check_cancelled=[&]{if(cancellation.token().cancelled())throw Cancelled();};
+    // Materialized CTE references must seal one actual source/RDD producer,
+    // independent of optional structural exchange reuse.
+    auto cte_query=query;
+    for(unsigned body_kind:{0U,1U,2U,3U}) {
+    cte_query=query;
+    if(body_kind==1) {
+        auto &block=cte_query.native_blocks[0];
+        const auto key=test::query_column(cte_query,1,"key");
+        block.aggregation=true;block.groups={key};
+        block.aggregates={{"count_star",{TypeKind::BigInt},{}}};
+        test::query_outputs(cte_query,{{"key",key},{"rows",test::aggregate_reference({TypeKind::BigInt},1,false)}});
+    }
+    if(body_kind==2) {
+        auto left=query.native_blocks[0];left.parent=3;auto right=left;
+        right.filter=comparison_expression(">",test::query_column(query,1,"key"),integer_expression(0));
+        NativeQueryBlock united;united.kind=NativeQueryKind::UnionAll;united.left=1;united.right=2;
+        united.output_schema=left.output_schema;united.parent=4;
+        NativeQueryBlock aggregate;aggregate.inputs={{0,3,"u",united.output_schema}};
+        aggregate.joins={{1,0,0,NativeJoinKind::Inner,{}}};aggregate.join_root=1;
+        const auto key=bind_column(1,"u",united.output_schema,"key");
+        aggregate.aggregation=true;aggregate.groups={key};
+        aggregate.aggregates={{"count_star",{TypeKind::BigInt},{}}};
+        aggregate.projections={{"key",key},{"rows",test::aggregate_reference({TypeKind::BigInt},1,false)}};
+        aggregate.output_schema={{1,"key",{TypeKind::BigInt},false},{2,"rows",{TypeKind::BigInt},false}};
+        cte_query.native_blocks={left,right,united,aggregate};cte_query.native_root=4;
+    }
+    const auto definition_id=cte_query.native_root;
+    auto cte_body=cte_query.native_blocks.at(definition_id-1);cte_body.materialized=true;cte_body.parent=definition_id+1;
+    NativeQueryBlock cte_root;
+    cte_root.inputs={{0,definition_id,"a",cte_body.output_schema},{0,definition_id,"b",cte_body.output_schema}};
+    cte_root.joins={{1,0,0,NativeJoinKind::Inner,{}},{2,0,0,NativeJoinKind::Inner,{}},{0,1,2,NativeJoinKind::Inner,{}}};
+    cte_root.join_root=3;
+    const auto left_key=bind_column(1,"a",cte_body.output_schema,"key");
+    const auto right_key=bind_column(2,"b",cte_body.output_schema,"key");
+    cte_root.joins[2].condition=comparison_expression("=",left_key,right_key);
+    cte_root.projections={{"a",left_key},{"b",right_key}};
+    cte_root.output_schema={{1,"a",{TypeKind::BigInt},false},{2,"b",{TypeKind::BigInt},false}};
+    cte_query.native_blocks.at(definition_id-1)=cte_body;cte_query.native_blocks.push_back(cte_root);cte_query.native_root=definition_id+1;
+    if(body_kind==3) {
+        cte_body.parent=4;
+        NativeQueryBlock branch;branch.parent=4;branch.inputs={{0,1,"u",cte_body.output_schema}};
+        branch.joins={{1,0,0,NativeJoinKind::Inner,{}}};branch.join_root=1;
+        for(const auto &field:cte_body.output_schema)
+            branch.projections.push_back({field.name,bind_column(1,"u",cte_body.output_schema,field.name)});
+        branch.output_schema=cte_body.output_schema;
+        auto second=branch;
+        second.filter=comparison_expression(">",bind_column(1,"u",cte_body.output_schema,"key"),integer_expression(0));
+        NativeQueryBlock combined;combined.kind=NativeQueryKind::UnionAll;combined.left=2;combined.right=3;
+        combined.output_schema=branch.output_schema;
+        cte_query.native_blocks={cte_body,branch,second,combined};cte_query.native_root=4;
+    }
+    for(bool optional_reuse:{false,true}) {
+        const auto before=split_count();
+        auto cte_configuration=[&](e::PlanningOwnerAccess &access) {
+            auto configured=configuration(access);configured.session.preparations.exchange_reuse=optional_reuse;return configured;
+        };
+        std::cerr<<"CTE body="<<body_kind<<" optional_reuse="<<optional_reuse<<'\n';
+        const auto planned=application.compile(cte_query,{{"orders",fixed}},conf,cte_configuration,
+            identity(),session_identity(),check_cancelled,cte_query.native_blocks.at(cte_query.native_root-1).output_schema);
+        check(planned.query.validation && planned.query.stages.size()>=2 && split_count()>before && split_count()<=before+(body_kind==2?2:1),
+            "materialized CTE lowers to one actual source producer plus shared Gather with optional reuse on or off");
+    }
+    if(body_kind==0) {
+        // A Range action wraps a Cartesian input without changing its Gather
+        // transport. Stop after the real validated action reaches the executor.
+        class RangeAdmission final : public PlanningJobExecutor {
+        public:
+            size_t calls=0;
+            DeliveredQueryResult run_job(CompiledQuery job) override {
+                check(job.validation && job.native_job,"CTE Range sampling requires a validated native Job");
+                auto invalid=copy_plan_header(job);invalid.stages=job.stages;
+                bool changed=false;
+                for(auto &stage:invalid.stages)if(stage.id==invalid.result_stage)
+                    for(auto &task:stage.tasks)for(auto &port:task.input_ports)
+                        if(port.kind==PartitionReadKind::PartitionPairs) {
+                            port.kind=PartitionReadKind::Gather;changed=true;
+                        }
+                check(changed,"CTE Range fixture must retain Cartesian pair inputs");
+                rejects<std::invalid_argument>([&]{validate_plan(invalid);});
+                // Spark RangePartitioner re-samples only skewed original
+                // partitions. Preserve their complete pair inputs while the
+                // action IDs are compacted by PartitionPruningRDD.
+                auto selected=copy_plan_header(job);selected.stages=job.stages;
+                auto &action=*std::find_if(selected.stages.begin(),selected.stages.end(),
+                    [&](const auto &stage){return stage.id==selected.result_stage;});
+                check(action.tasks.size()>2,"CTE Range needs a nontrivial Cartesian partition domain");
+                const auto first=action.tasks.front(),last=action.tasks.back();
+                action.tasks={first,last};action.tasks[1].id=1;
+                // Initial sketch must still prove the complete child domain.
+                rejects<std::invalid_argument>([&]{validate_plan(selected);});
+                auto program=decode_native_range_sample(*action.native_fragment);
+                program.sample.resample=true;program.sample.sample_size=0;program.sample.fraction=0.5;
+                action.native_fragment=make_native_range_sample(program.input,program.sample,true);
+                for(auto &variant:action.native_variants) {
+                    const auto input=decode_native_range_sample(variant).input;
+                    variant=make_native_range_sample(input,program.sample,true);
+                }
+                action.checked_computations.clear();
+                validate_plan(selected);
+                auto duplicate=copy_plan_header(selected);duplicate.stages=selected.stages;
+                auto &bad=*std::find_if(duplicate.stages.begin(),duplicate.stages.end(),
+                    [&](const auto &stage){return stage.id==duplicate.result_stage;});
+                bad.tasks[1].inputs=bad.tasks[0].inputs;
+                bad.tasks[1].input_ports=bad.tasks[0].input_ports;
+                rejects<std::invalid_argument>([&]{validate_plan(duplicate);});
+                // The concrete representation obeys the same selected-domain
+                // contract; only the transport description differs.
+                for(auto &task:action.tasks)for(auto &input:task.inputs)input.shuffle.reset();
+                validate_plan(selected);
+                auto repeated=copy_plan_header(selected);repeated.stages=selected.stages;
+                auto &repeat=*std::find_if(repeated.stages.begin(),repeated.stages.end(),
+                    [&](const auto &stage){return stage.id==repeated.result_stage;});
+                repeat.tasks[1].inputs=repeat.tasks[0].inputs;
+                repeat.tasks[1].input_ports=repeat.tasks[0].input_ports;
+                rejects<std::invalid_argument>([&]{validate_plan(repeated);});
+                ++calls;
+                throw Cancelled();
+            }
+        };
+        auto ordered=cte_query;
+        auto &root=ordered.native_blocks.back();
+        BoundExpression truth{ExpressionKind::BooleanLiteral,{TypeKind::Boolean},false};truth.integer=1;
+        const auto cross=std::make_shared<const BoundExpression>(std::move(truth));
+        root.joins.back().condition=cross;
+        root.inputs.push_back({1,0,"c",schema});
+        root.joins.push_back({3,0,0,NativeJoinKind::Inner,{}});
+        root.joins.push_back({0,3,4,NativeJoinKind::Inner,cross});root.join_root=5;
+        const auto key=bind_column(3,"c",schema,"key");
+        root.projections.push_back({"c",key});root.output_schema.push_back({3,"c",key->type,key->nullable});
+        root.order={{key,false,true},{left_key,false,true}};
+        RangeAdmission jobs;
+        rejects<Cancelled>([&] { application.compile(ordered,{{"orders",fixed}},conf,configuration,
+            identity(),session_identity(),check_cancelled,root.output_schema,&jobs); });
+        check(jobs.calls==1,"shared CTE Cartesian Range sampling reaches the existing Job executor");
+    }
+    if(body_kind==3) {
+        auto unmaterialized=cte_query;unmaterialized.native_blocks.front().materialized=false;
+        const auto before=split_count();
+        auto independent=[&](e::PlanningOwnerAccess &access) {
+            auto configured=configuration(access);configured.session.preparations.exchange_reuse=false;return configured;
+        };
+        const auto planned=application.compile(unmaterialized,{{"orders",fixed}},conf,independent,
+            identity(),session_identity(),check_cancelled,unmaterialized.native_blocks.back().output_schema);
+        check(planned.query.validation && split_count()==before+2,
+            "unmaterialized Union occurrences remain independent when optional reuse is off");
+    }
+    }
+    cancellation.cancel();
+    const auto before=split_count();
+    rejects<Cancelled>([&] { application.compile(cte_query, {{"orders",fixed}}, conf, configuration,
+        identity(), session_identity(), check_cancelled); });
+    check(split_count()==before && !util::ThreadContext::is_bound(),
+        "cancelled CTE request preserves cancellation identity and allocates no source/shuffle producer");
+}
 void contracts() {
     auto conf = sql::internal::SQLConf::create_native_safe();
     auto runtime = NativePlanningRuntime::create_native_safe();
@@ -1244,8 +1479,7 @@ void contracts() {
     check(result.query.validation && !result.query.lifecycle && result.public_schema.fields.size() == 2 &&
         result.output_expr_ids.size() == 2 && !result.query.stages.empty(),
         "entry returns complete EP/public metadata without inventing a read-pin lifecycle");
-    check(checks->size() == 4 && checks->at(0) == 0 && checks->at(1) == 0 &&
-        checks->at(2) == 1 && checks->at(3) == 1, "fixed source is split only by actual toRDD consumption");
+    check(*checks == std::vector<int>({0,0,0,1,1}), "fixed source is split only by actual toRDD consumption");
     auto outside = sql::internal::SQLConf::create_native_safe();
     {
         auto root = util::ThreadContext::bind_root();
@@ -1324,7 +1558,7 @@ void contracts() {
                             return p::fixed_source_domain_partitions(domain);
                         })}; },
                 identity(), session_identity(), observe, input.native_blocks[0].output_schema);
-            check(planned.query.validation && !planned.query.stages.empty() && observed_checks == 4,
+            check(planned.query.validation && !planned.query.stages.empty() && observed_checks == 5,
                 "concurrent real application compilation returns fully validated native artifact");
         };
         auto check_caller_restored = [&] {
@@ -1457,13 +1691,23 @@ void contracts() {
     rejects<Cancelled>([&] { application.compile(query, {{"orders",fixed}}, conf, configuration,
         identity(), session_identity(), check_cancelled); });
     check(split_count() == before && !util::ThreadContext::is_bound(), "cancellation identity survives without planning or scope leaks");
+
 }
 } // namespace
-int main() {
+int main(int argc,char **argv) {
     try {
         install_native_planning_sql_conf_runtime(internal::config::SystemProvider([](const std::string &key) {
             return internal::config::EnvProvider{}.get(key);
         }), lemo::TaskSchedulerImpl::is_current_scheduler_thread);
+        if(argc==2 && std::string(argv[1])=="--preparation-read") {
+            preparation_result_consumption_contract();
+            std::cout<<"Preparation result formal application contracts passed\n";return 0;
+        }
+        if(argc==2 && std::string(argv[1])=="--materialized-cte") {
+            materialized_cte_execution_contract();
+            std::cout<<"Materialized CTE formal application contracts passed\n";return 0;
+        }
+        if(argc!=1)throw std::invalid_argument("unknown native read test selection");
         std::cerr << "NATIVE_READ phase=provenance\n"; actual_native_owner_provenance();
         std::cerr << "NATIVE_READ phase=product_environment\n"; product_read_environment_ownership();
         std::cerr << "NATIVE_READ phase=contracts\n"; contracts();

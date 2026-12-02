@@ -21,7 +21,7 @@ def render_trace(directory):
                 row = json.loads(line)
             except ValueError:
                 continue
-            if not isinstance(row, dict) or row.get('event') not in ('rpc_span', 'rpc_task_link', 'shuffle_writer_timing', 'shuffle_store_timing', 'parquet_internal_timing', 'parquet_reader_timing', 'shuffle_input_link', 'shuffle_input_io', 'fragment_execution_timing', 'task_execution_timing'):
+            if not isinstance(row, dict) or row.get('event') not in ('rpc_span', 'rpc_task_link', 'shuffle_writer_timing', 'shuffle_store_timing', 'parquet_internal_timing', 'parquet_reader_timing', 'shuffle_input_link', 'shuffle_input_io', 'fragment_execution_timing', 'task_execution_timing', 'task_result_confirmation_timing'):
                 continue
             key = json.dumps(row, sort_keys=True)
             if key not in seen:
@@ -98,15 +98,20 @@ def render_trace(directory):
         read_timings = [r for r in records if r['event'] == 'parquet_reader_timing' and r.get('input_path') in input_paths]
         input_io = [r for r in records if r['event'] == 'shuffle_input_io' and r.get('input_path') in input_paths]
         task_timings = [r for r in records if r['event'] == 'task_execution_timing' and r.get('query_id') in execution_ids]
+        confirmation_timings = [r for r in records if r['event'] == 'task_result_confirmation_timing' and r.get('query_id') in execution_ids]
         expected_tasks = set().union(*(dispatched[q] for q in execution_ids))
+        explain_path = directory / 'results' / ('q%d-r0-explain.json' % item['query'])
+        explain = json.loads(explain_path.read_text()) if explain_path.exists() else None
+        explain_failure = explain if isinstance(explain, dict) and explain.get('status') == 'failed' else None
         queries.append({'query': item['query'], 'query_id': query_id, 'execution_query_ids': sorted(execution_ids),
                         'seconds': item['lemo']['seconds'], 'execution_status': item['lemo']['status'],
-                        'oracle_check': item['check'], 'linked_tasks': len(tasks), 'dispatched_attempts': len(expected_tasks),
+                        'oracle_check': item['check'], 'explain_diagnostic_failure': explain_failure, 'linked_tasks': len(tasks), 'dispatched_attempts': len(expected_tasks),
                         'task_link_coverage_complete': bool(expected_tasks) and expected_tasks == set(tasks),
                         'stages': stages, 'tasks': list(tasks.values()), 'writer_breakdown': writers,
                         'store_breakdown': stores, 'parquet_breakdown': parquet,
                         'input_links': input_links, 'reader_breakdown': read_timings, 'input_io': input_io,
-                        'fragment_timings': fragment_timings, 'task_timings': task_timings})
+                        'fragment_timings': fragment_timings, 'task_timings': task_timings,
+                        'result_confirmation_timings': confirmation_timings})
     report = {'mode': 'lemo-trace', 'main_commit': observation['main_commit'],
               'source_sha256': observation['source_sha256'], 'queries': queries,
               'span_count': len(spans), 'task_link_records': sum(r['event'] == 'rpc_task_link' for r in records),
@@ -127,6 +132,8 @@ def render_trace(directory):
                        (q['query'], q['seconds'], esc(q['execution_status']),
                         'not verified' if q['oracle_check']['comparison_ok'] is None else q['oracle_check']['comparison_ok'],
                         q['linked_tasks'], q['dispatched_attempts'], q['task_link_coverage_complete']))
+        if q['explain_diagnostic_failure']:
+            content.append('<p>EXPLAIN diagnostic failed; timed SQL and oracle status are reported separately.</p><pre>' + esc(json.dumps(q['explain_diagnostic_failure'], ensure_ascii=False, indent=2)) + '</pre>')
         content.append('<table><tr><th>Stage</th><th>Tasks</th><th>Envelope ms</th><th>Max task ms</th></tr>')
         for s in sorted(q['stages'], key=lambda s: s['wall_envelope_ms'], reverse=True):
             content.append('<tr><td>%d</td><td>%d</td><td>%.2f</td><td>%.2f</td></tr>' %
@@ -135,7 +142,7 @@ def render_trace(directory):
         if q['writer_breakdown']:
             content.append('<details><summary>Writer trace (inclusive nanoseconds; I/O may overlap callbacks)</summary><pre>' +
                            esc(json.dumps(q['writer_breakdown'], ensure_ascii=False, indent=2)) + '</pre></details>')
-        for key, label in [('parquet_breakdown', 'Parquet internal timing'), ('store_breakdown', 'Managed storage timing'), ('reader_breakdown','Shuffle Parquet reader timing'), ('input_io','Shuffle file read timing')]:
+        for key, label in [('parquet_breakdown', 'Parquet internal timing'), ('store_breakdown', 'Managed storage timing'), ('reader_breakdown','Shuffle Parquet reader timing'), ('input_io','Shuffle file read timing'), ('result_confirmation_timings','Master result confirmation timing')]:
             if q[key]:
                 content.append('<details><summary>' + label + ' (inclusive nanoseconds)</summary><pre>' +
                                esc(json.dumps(q[key], ensure_ascii=False, indent=2)) + '</pre></details>')

@@ -1,3 +1,4 @@
+#include "catalyst_cte_read.hpp"
 #include "catalyst_integer_series.hpp"
 #include "catalyst_lateral_read.hpp"
 #include "lemo/common/compilation_diagnostic.hpp"
@@ -690,10 +691,12 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
         throw std::invalid_argument(*invalid);
     const bool recursive_subquery = bool(c::CurrentAccess::get().cast<const c::Subquery>(plan));
     SubqueryReadScope subqueries{phase,{},{}};
+    native_read_detail::CTEReadScope ctes;
     std::function<void(const LP &)> visit;
     visit = [&](const LP &node) {
     return lemo::diagnose_compilation("lp.optimizer.validate",__FILE__,__LINE__,[&] { return lemo::compilation_node_summary(node) +" phase="+(phase==c::OptimizerReadPhase::Before?"before":"after"); },[&]() -> void {
         require(bool(node), "null native read optimizer node");
+        if (ctes.visit(node, phase == c::OptimizerReadPhase::Before, visit, [](bool valid, const char *message) { require(valid, message); })) return;
         check_composition_consumer(node);
         if(const auto lateral=c::CurrentAccess::get().cast<const c::LateralJoin>(node)) {
             require(phase==c::OptimizerReadPhase::Before,"native read optimizer left an unlowered LateralJoin");

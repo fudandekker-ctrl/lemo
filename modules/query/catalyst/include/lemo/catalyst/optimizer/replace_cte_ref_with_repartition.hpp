@@ -24,13 +24,14 @@ namespace lemo::catalyst {
 // share plans until source identity repair requires DeduplicateRelations.
 class ReplaceCTERefWithRepartition final : public Rule<LogicalPlan> {
 private:
-    struct GCArgs { std::string rule_name; std::tuple<int32_t> fields; };
+    struct GCArgs { std::string rule_name; std::tuple<int32_t, bool> fields; };
     friend struct NodeFactory<ReplaceCTERefWithRepartition>;
-    static GCArgs prepare(PlanningOwnerAccess &, PartitionExpressionOptions options = {}) {
+    static GCArgs prepare(PlanningOwnerAccess &, PartitionExpressionOptions options = {}, bool native_materialized = false) {
         auto rule_name = std::string("org.apache.spark.sql.catalyst.optimizer.ReplaceCTERefWithRepartition");
-        return {std::move(rule_name), {options.num_shuffle_partitions}};
+        return {std::move(rule_name), {options.num_shuffle_partitions, native_materialized}};
     }
 public:
+    inline static const TreeNodeTag<int64_t> NATIVE_CTE_ID{"native_materialized_cte_id"};
     ReplaceCTERefWithRepartition(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : Rule(access, std::move(args.rule_name)), fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
@@ -41,6 +42,6 @@ private:
     static bool can_skip_extra_repartition(const Ptr &);
 private:
     PartitionExpressionOptions options_value() const { return {fields_.get<0>()}; }
-    PlanningFields<int32_t> fields_;
+    PlanningFields<int32_t, bool> fields_;
 };
 } // namespace lemo::catalyst

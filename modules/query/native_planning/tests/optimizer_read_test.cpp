@@ -1,3 +1,5 @@
+#include "lemo/catalyst/plans/logical/cte_operators.hpp"
+#include "lemo/native_planning/catalyst_analyzer_read.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -162,6 +164,24 @@ struct Fixture {
 };
 LP project(c::Expression::Ptr expression, const LP &input) {
     return node<c::Project>(c::Project::ProjectList{node<c::Alias>(std::move(expression), "result")}, input);
+}
+void materialized_cte_boundary(Fixture &f) {
+    const auto input=f.scan();
+    const auto definition=node<c::CTERelationDef>(input,c::CTERelationDef::new_id(),std::nullopt,false,true);
+    auto reference=node<c::CTERelationRef>(definition->id(),true,definition->output(),false);
+    auto body=node<c::Project>(c::Project::ProjectList{reference->output().front()},reference);
+    auto plan=node<c::WithCTE>(body,c::WithCTE::Definitions{definition});
+    validate_native_optimizer_read_plan(*f.connection,plan,c::OptimizerReadPhase::Before);
+    validate_native_analyzer_read_plan(*f.connection,plan);
+    auto optimizer=node<e::SparkOptimizer>(f.manager,f.session,f.extensions,f.settings());
+    auto optimized=optimizer->execute(plan);
+    check(!optimized->tree_pattern_bits().contains_pattern(c::TreePattern::CTE),"default native optimizer lowers retained materialized CTE");
+    validate_native_optimizer_read_plan(*f.connection,optimized,c::OptimizerReadPhase::After);
+    rejects<std::invalid_argument>([&]{validate_native_optimizer_read_plan(*f.connection,plan,c::OptimizerReadPhase::After);});
+    rejects<std::invalid_argument>([&]{validate_native_optimizer_read_plan(*f.connection,reference,c::OptimizerReadPhase::Before);});
+    auto wrong=node<c::CTERelationRef>(definition->id(),true,c::LogicalPlan::Attributes{},false);
+    rejects<std::invalid_argument>([&]{validate_native_optimizer_read_plan(*f.connection,node<c::WithCTE>(wrong,c::WithCTE::Definitions{definition}),c::OptimizerReadPhase::Before);});
+    check(f.splits->value()==0,"CTE qualification/lowering performs no data scans or partition planning");
 }
 void optimizer_diagnostic_contract(Fixture &f) {
     std::vector<std::string> records;
@@ -1825,18 +1845,20 @@ int main(int argc, char **argv) {
     try {
         const bool subquery_only=argc==2 && std::string(argv[1])=="--subquery-boundary";
         const bool diagnostics_only=argc==2 && std::string(argv[1])=="--diagnostics";
-        if (argc!=1 && !subquery_only && !diagnostics_only) throw std::invalid_argument("unknown optimizer test selection");
+        const bool cte_only=argc==2 && std::string(argv[1])=="--cte-boundary";
+        if (argc!=1 && !subquery_only && !diagnostics_only && !cte_only) throw std::invalid_argument("unknown optimizer test selection");
         e::PlanningHeapHost heap;d::DuckDB database(nullptr);
         for (const bool ansi : {false, true}) {
             heap.invoke([&](PlanningOwnerAccess &){
             Fixture fixture(database);
             fixture.conf->set_conf_string("spark.sql.ansi.enabled", ansi ? "true" : "false");
+            if (cte_only) { materialized_cte_boundary(fixture); return; }
             if (diagnostics_only) { optimizer_diagnostic_contract(fixture); return; }
             if (subquery_only) { subquery_optimizer_boundary(fixture); recursive_domain_join_boundary(fixture); return; }
-            original_default_chain(fixture); optimize_in_default_profile(fixture); simplify_casts_default_profile(fixture); case_conversion_default_profile(fixture); combine_concats_default_profile(fixture); like_simplification_default_profile(fixture); decimal_sum_profile(fixture); json_pruning_profile(fixture); window_profile(fixture); union_profile(fixture); coalesce_profile(fixture); expand_profile(fixture); limit_profile(fixture); mixed_aggregate_filter_profile(fixture); count_one_shuffle_profile(fixture); inner_join_profile(fixture); sort_profile(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
+            materialized_cte_boundary(fixture); original_default_chain(fixture); optimize_in_default_profile(fixture); simplify_casts_default_profile(fixture); case_conversion_default_profile(fixture); combine_concats_default_profile(fixture); like_simplification_default_profile(fixture); decimal_sum_profile(fixture); json_pruning_profile(fixture); window_profile(fixture); union_profile(fixture); coalesce_profile(fixture); expand_profile(fixture); limit_profile(fixture); mixed_aggregate_filter_profile(fixture); count_one_shuffle_profile(fixture); inner_join_profile(fixture); sort_profile(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
             real_local_relation(fixture); local_materialization_profile(fixture); json_round_trip_profile(fixture); cbo_configuration_profile(fixture); factory_contract(fixture);
             });
-            if (!subquery_only && !diagnostics_only) factory_lifetime_contract(heap,ansi);
+            if (!subquery_only && !diagnostics_only && !cte_only) factory_lifetime_contract(heap,ansi);
         }
         std::cout << "Original native read SparkOptimizer default assembly contracts passed\n";
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }

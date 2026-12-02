@@ -31,6 +31,7 @@
 #include "lemo/execution/sql_execution_rdd.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/catalog/catalog_manager.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/catalyst/expressions/struct_field.hpp"
@@ -317,7 +318,7 @@ Built compile(Input input) {
         if(gather)check(execution.query.stages.back().tasks.size()==1 && !first.exchanges.empty(),
             "Collect did not gather its original source partitions into one final Task");
         for(const auto &stage:execution.query.stages)for(const auto &task:stage.tasks) {
-            auto spec=StageTaskBase(stage).bind(task,{"range-limit",stage.id,task.id,0},"/tmp/range-limit-task");
+            auto spec=StageTaskBase(stage,task.native_variant).bind(task,{"range-limit",stage.id,task.id,0},"/tmp/range-limit-task");
             const uint32_t capability=input.limit_mode>=2 && input.limit<0?(input.pipeline?87u:85u):input.limit_mode>=7?92u:input.limit_mode>=5?91u:89u;
             if(task_native_fragment(spec)->range_input)check(required_task_protocol(spec)==capability &&
                 !task_protocol_compatible(spec,capability-1) && spec.range_partition==task.partition_id,
@@ -379,7 +380,7 @@ Built compile(Input input) {
         const auto &task=stage.tasks[i];
         check(task.id==i && task.partition_id==i && task.inputs.empty() && task.input_ports.empty() && !task.native_variant,
             "Range Task acquired fictitious input/port/partition/variant");
-        auto spec=StageTaskBase(stage).bind(task,{"range",stage.id,task.id,0},"/tmp/range-task");
+        auto spec=StageTaskBase(stage,task.native_variant).bind(task,{"range",stage.id,task.id,0},"/tmp/range-task");
         const auto wire=encode_task_spec(spec);
         check(decode_task_spec(wire).range_partition==spec.range_partition,"Range Task wire lost Partition index zero");
         if(stage.tasks.size()>1) {
@@ -477,11 +478,12 @@ std::vector<std::vector<std::string>> values(d::Connection &connection,const std
     }
     return output;
 }
-void ordinary_sort_exchange(const Directory &directory,const std::vector<Endpoint> &workers) {
+void ordinary_sort_exchange(const Directory &directory,const std::vector<Endpoint> &workers,bool local_only=false) {
     size_t serial=0;
     // Range same-direction requires no Exchange; opposite-direction must sample
     // and reshuffle. Empty Range has zero maps and one actual reducer.
     for(bool local:{false,true})for(bool descending:{false,true})for(int mode:{0,1,2,3}) {
+        if(local_only && !local)continue;
         if(!local && mode==3)continue;
         const auto root=directory.path/("ordinary-sort-"+std::to_string(serial++));fs::create_directories(root);
         auto runtime=NativePlanningRuntime::create_native_safe();
@@ -514,7 +516,14 @@ void ordinary_sort_exchange(const Directory &directory,const std::vector<Endpoin
             logical=make<c::Project>(projects,logical);
             c::SortOrder::Ordering order{make<c::SortOrder>(logical->output()[0],descending?c::SortDirection::descending():c::SortDirection::ascending(),(local?c::NullOrdering::nulls_last():c::NullOrdering::nulls_first()))};
             if(local)order.push_back(make<c::SortOrder>(logical->output()[1],c::SortDirection::descending(),c::NullOrdering::nulls_first()));
+            // This typed test extension runs after analysis. Supply the same
+            // native ordering capability required of any resolved SortOrder.
+            d::Connection ordering_connection(runtime->database());
+            const c::AttributeSeq attributes(logical->output());
+            CatalystExpressionCompiler compiler(ordering_connection,attributes);
+            for(auto &key:order)key=compiler.bind_order(key);
             logical=make<c::Sort>(order,true,logical);
+            check(logical->resolved(),"ordinary Sort test extension must provide a resolved plan");
             auto experimental=make<sql::ExperimentalMethods>();experimental->set_extra_optimizations({make<OrdinarySortInput>(logical)});
             roots.catalog=access.export_root(make_bound_native_read_catalog(access));
             roots.hints=access.export_root(access.cast<const c::HintErrorHandler>(make<Hints>()));roots.experimental=access.export_root(experimental);
@@ -555,7 +564,8 @@ void ordinary_sort_exchange(const Directory &directory,const std::vector<Endpoin
         } else check(jobs.calls==0,"already ordered Range distribution must skip sampling");
         test::RegisteredCoordinator coordinator(root/"result",workers);
         auto result=coordinator.execute_result(compiled.query,QueryResultDelivery::LocalFile);
-        d::Connection oracle(runtime->database());
+        d::DuckDB oracle_database;
+        d::Connection oracle(oracle_database);
         oracle_sql+=" ORDER BY 1 "+std::string(descending?"DESC":"ASC")+(local?" NULLS LAST":" NULLS FIRST");
         if(local)oracle_sql+=", 2 DESC NULLS FIRST";
         auto expected=values(oracle,oracle_sql);
@@ -914,12 +924,20 @@ void run(const Directory &directory) {
     }
 }
 }
-int main() {
+int main(int argc,char **argv) {
     try {
         install_native_planning_sql_conf_runtime(internal::config::SystemProvider([](const std::string &key) {
             return internal::config::EnvProvider{}.get(key);
         }), lemo::TaskSchedulerImpl::is_current_scheduler_thread);
-        auto binding=util::ThreadContext::bind_root();Directory directory;run(directory);directory.success=true;
+        auto binding=util::ThreadContext::bind_root();Directory directory;
+        if(argc==2 && std::string(argv[1])=="--range-shuffle") {
+            WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
+            WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
+            ordinary_sort_exchange(directory,{first.endpoint(),second.endpoint()},true);
+        } else {
+            check(argc==1,"unknown Range execution fixture selection");run(directory);
+        }
+        directory.success=true;
         std::cout<<"Native Range natural slices/empty/default Session/Worker ordered replay passed\n";return 0;
     }catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
 }

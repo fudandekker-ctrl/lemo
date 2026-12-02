@@ -96,11 +96,12 @@ void check_spec(const TaskSpec &spec, const NativeTaskFragment *validated = null
     const NativeTaskRegion empty_region;
     const auto &region = cached_region ? *cached_region : (owned_region ? *owned_region : empty_region);
     task_binding_detail::validate(*fragment,region,spec,require,spec.computation_base && spec.computation_base->range_map()?&*spec.computation_base->range_map():nullptr);
-    if (native_task_protocol(*fragment) == 86 || native_task_protocol(*fragment) == 88 || native_task_protocol(*fragment) == 90 || native_task_protocol(*fragment) == 93 || native_task_protocol(*fragment) == 104 || native_task_protocol(*fragment) == 105 || native_task_protocol(*fragment) == 106)
+    const auto protocol = spec.computation_base ? spec.computation_base->required_protocol() : native_task_protocol(*fragment);
+    if (protocol == 86 || protocol == 88 || protocol == 90 || protocol == 93 || protocol == 104 || protocol == 105 || protocol == 106)
         require(!spec.table_output && std::all_of(spec.inputs.begin(),spec.inputs.end(),
             [](const auto &input) { return input.parquet_read_schema.empty(); }),
             "ordered Join/Expand does not support table or mapped-read wrappers");
-    if (native_task_protocol(*fragment) == 83)
+    if (protocol == 83)
         require(!spec.table_output && std::all_of(spec.inputs.begin(),spec.inputs.end(),
             [](const auto &input) { return input.parquet_read_schema.empty(); }),
             "source-free empty computation does not support table or mapped-read wrappers");
@@ -1291,6 +1292,19 @@ const NativeTaskFragment *task_native_fragment(const TaskSpec &spec) {
     if (spec.computation_base) return &spec.computation_base->fragment();
     return spec.native_fragment ? &*spec.native_fragment : nullptr;
 }
+bool task_has_metrics(const TaskSpec &spec) {
+    const auto *fragment = task_native_fragment(spec);
+    return fragment && (spec.computation_base ? !spec.computation_base->metrics().empty() : !task_metrics_bindings(*fragment).empty());
+}
+namespace {
+std::vector<TaskMetricExpectation> metric_expectations(const std::vector<TaskMetricsBinding> &bindings) {
+    std::vector<TaskMetricExpectation> result;
+    for (const auto &binding : bindings)
+        result.push_back({binding.accumulator, binding.definition.identity,
+            decode_native_task_fragment(binding.definition.update).output_schema.empty()});
+    return result;
+}
+}
 std::shared_ptr<const TaskComputationBase> make_task_computation_base(const NativeTaskFragment &fragment) {
     validate_native_fragment_impl(fragment, false);
     auto region = is_native_region(fragment) ?
@@ -1299,13 +1313,15 @@ std::shared_ptr<const TaskComputationBase> make_task_computation_base(const Nati
     auto encoded = out.str();
     require(encoded.size() <= 16 * 1024 * 1024 && encoded.find('\0') == std::string::npos, "task base payload limit/NUL");
     const auto ordinary_protocol=native_protocol_impl(fragment, region.get());
-    const auto protocol = task_metrics_bindings(fragment).empty()?ordinary_protocol:std::max(103u,ordinary_protocol);
+    auto metrics = task_metrics_bindings(fragment);
+    auto expectations = metric_expectations(metrics);
+    const auto protocol = metrics.empty()?ordinary_protocol:std::max(103u,ordinary_protocol);
     std::vector<std::shared_ptr<const TaskComputationBase>> children;
     if(region)for(const auto &node:region->nodes)children.push_back(make_task_computation_base(node.fragment));
     std::optional<NativeRangeSampleSpec> sample;std::optional<NativeRangeMapSpec> map;
     if(is_native_range_sample(fragment)) {auto program=decode_native_range_sample(fragment);sample=std::move(program.sample);children.push_back(make_task_computation_base(program.input));}
     if(is_native_range_map(fragment)) {auto program=decode_native_range_map(fragment);map=std::move(program.map);children.push_back(make_task_computation_base(program.input));}
-    return std::shared_ptr<const TaskComputationBase>(new const TaskComputationBase(fragment, std::move(encoded), protocol, std::move(region), std::move(children),std::move(sample),std::move(map)));
+    return std::shared_ptr<const TaskComputationBase>(new const TaskComputationBase(fragment, std::move(encoded), protocol, std::move(region), std::move(children),std::move(sample),std::move(map),std::move(metrics),std::move(expectations)));
 }
 
 std::shared_ptr<const TaskComputationBase> make_native_region_base(NativeTaskRegion region,
@@ -1345,8 +1361,15 @@ std::shared_ptr<const TaskComputationBase> make_native_region_base(NativeTaskReg
     fragment.payload=out.str();validate_native_fragment_impl(fragment,false);
     std::ostringstream encoded;native_fragment(encoded,fragment);
     auto wire=encoded.str();require(wire.size()<=16*1024*1024 && wire.find('\0')==std::string::npos,"task base payload limit/NUL");
+    std::vector<TaskMetricsBinding> metrics;
+    std::vector<TaskMetricExpectation> expectations;
+    for (const auto &child : children) {
+        metrics.insert(metrics.end(),child->metrics().begin(),child->metrics().end());
+        expectations.insert(expectations.end(),child->metric_expectations().begin(),child->metric_expectations().end());
+    }
+    require(metrics.size()<=64,"native Task metric binding limit");
     auto parsed=std::make_shared<const NativeTaskRegion>(std::move(region));
-    return std::shared_ptr<const TaskComputationBase>(new const TaskComputationBase(std::move(fragment),std::move(wire),protocol,std::move(parsed),std::move(children)));
+    return std::shared_ptr<const TaskComputationBase>(new const TaskComputationBase(std::move(fragment),std::move(wire),protocol,std::move(parsed),std::move(children),{},{},std::move(metrics),std::move(expectations)));
 }
 
 static uint32_t ordinary_task_protocol(const TaskSpec &spec) {
@@ -1366,7 +1389,8 @@ static uint32_t ordinary_task_protocol(const TaskSpec &spec) {
 }
 static uint32_t base_task_protocol(const TaskSpec &spec) {
     const auto *fragment=task_native_fragment(spec);
-    const auto protocol=fragment?native_task_protocol(*fragment):0;
+    const auto protocol=spec.computation_base ? spec.computation_base->required_protocol() :
+        (fragment?native_task_protocol(*fragment):0);
     if (protocol == 103) return 103;
     if(protocol==86 || protocol==88 || protocol==90 || protocol==93 || (protocol==104 || protocol==105 || protocol==106 || protocol==107))return protocol;
     if (spec.table_output && !spec.table_output->upload_registry.empty())
@@ -1411,7 +1435,7 @@ void result_task_prefix(std::ostream &out,uint32_t port) {
 std::string encode_task_spec_impl(const TaskSpec &spec, bool include_computation,
     const std::function<void(std::ostringstream &,const std::string &)> &computation = {}) {
     check_spec(spec);
-    if (const auto fragment = task_native_fragment(spec); fragment && !task_metrics_bindings(*fragment).empty()) {
+    if (const auto fragment = task_native_fragment(spec); fragment && task_has_metrics(spec)) {
         auto ordinary = spec; ordinary.computation_base.reset(); ordinary.native_fragment = strip_task_metrics(*fragment);
         std::ostringstream wrapped; wrapped << "LEMO_TASK 103\nmetrics_definition " << std::quoted(encode_native_task_fragment(*fragment))
             << "\nordinary_task\n" << encode_task_spec_impl(ordinary, true);
@@ -1820,7 +1844,7 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
 TaskTextParts task_text_parts(const TaskSpec &spec) {
     // Metadata-bearing Tasks retain the complete canonical codec; the ordinary
     // computation-only replay sharing remains available for all other Tasks.
-    if (const auto fragment=task_native_fragment(spec); fragment && !task_metrics_bindings(*fragment).empty()) {
+    if (const auto fragment=task_native_fragment(spec); fragment && task_has_metrics(spec)) {
         static const std::string empty;
         return {encode_task_spec(spec), {}, &empty};
     }
@@ -1887,7 +1911,7 @@ TaskSpec decode_task_spec(const std::string &text) {
     return decode_task_spec_impl(text, {});
 }
 TaskSpec make_task_spec_snapshot(const TaskSpec &spec) {
-    if (const auto fragment=task_native_fragment(spec); fragment && !task_metrics_bindings(*fragment).empty()) {
+    if (const auto fragment=task_native_fragment(spec); fragment && task_has_metrics(spec)) {
         auto result = decode_task_spec(encode_task_spec(spec));
         if (spec.computation_base) { result.native_fragment.reset(); result.computation_base = spec.computation_base; }
         check_spec(result); return result;
@@ -2044,12 +2068,19 @@ std::string output_file_name(uint32_t port, uint32_t partition) {
     return output_suffix(port, partition).substr(1) + ".parquet";
 }
 void validate_result_layout(const TaskSpec &spec, const ResultManifest &result) {
+    check_spec(spec);
+    validate_result_receipt(spec,result);
+}
+void validate_result_receipt(const TaskSpec &spec, const ResultManifest &result) {
+    std::vector<TaskMetricExpectation> owned_metrics;
+    if (!spec.computation_base)
+        if (const auto *fragment = task_native_fragment(spec)) owned_metrics = metric_expectations(task_metrics_bindings(*fragment));
+    const auto &metrics = spec.computation_base ? spec.computation_base->metric_expectations() : owned_metrics;
     std::map<std::pair<int64_t, std::string>, std::pair<size_t, bool>> expected_metrics;
-    if (const auto fragment = task_native_fragment(spec))
-        for (const auto &binding : task_metrics_bindings(*fragment)) {
-            auto &expected = expected_metrics[{binding.accumulator, binding.definition.identity}];
-            ++expected.first; expected.second = decode_native_task_fragment(binding.definition.update).output_schema.empty();
-        }
+    for (const auto &binding : metrics) {
+        auto &expected = expected_metrics[{binding.accumulator, binding.definition}];
+        ++expected.first; expected.second = binding.empty_state;
+    }
     require(result.metrics.size() <= 64, "Task metric receipt count limit");
     for (const auto &metric : result.metrics) {
         auto found = expected_metrics.find({metric.accumulator, metric.definition});
@@ -2062,7 +2093,6 @@ void validate_result_layout(const TaskSpec &spec, const ResultManifest &result) 
     }
     for (const auto &entry : expected_metrics) require(entry.second.first == 0, "missing Task metric completion receipt");
 
-    check_spec(spec);
     require(result.table_output == spec.table_output.has_value(), "result output intent mismatch");
     require(result.identity == spec.identity, "result identity mismatch");
     for (const auto &file : result.outputs)

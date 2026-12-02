@@ -29,6 +29,8 @@ Hash 利用与 WindowGroupLimit 决策归独立优化库，下述值合同交接
 
 ## Exchange 复用候选证明
 
+本节的开关控制不同 Exchange 的可选等价复用；同一个实际物化 Shuffle 的生产身份，以及 PG 物化 CTE 的必须共享，不依赖该开关。native CTE 的限定接线、保守 Gather 及验证边界见 [CTE owner](planning-kernel.md#bound-materialized-cte-lp)。
+
 `analyze_native_exchange_reuse` 在必要准备及实际分区具体化后，为同一编译会话的已有 Hash/Broadcast Exchange 形成等价候选及字段映射；master `select_physical_exchange_reuse` 将重新验证的候选安装为只读 `PhysicalExchangeReusePlan`。`NativePlanningOptions::exchange_reuse` / master `--exchange-reuse on|off` 默认开启，独立于默认开启的 `reuse_hash_partitioning`。开启命中后，任务展开沿代表 Exchange 引用前进，复用其实际 Stage/Exchange/输出坐标，不生成重复独占祖先的任务；仍被其他路径使用的祖先保持执行。诊断为 `exchange-reuse applied=N pruned-nodes=M`，只计实际访问的共享引用。关闭输出 disabled、跳过候选及共享安装，各分支保持原独立执行；必要准备与正确性校验始终保留。
 
 计算等价由 `analyze_native_computations` 统一生成查询内规范化类，Exchange 规则只消费该结果及布局合同，不再自行解释表达式语义。当前覆盖固定来源、单步 PartitionLocal Filter/Project、普通 Hash/Broadcast 比较 Join 和 Hash/Broadcast Exchange。输入引用规范为端口/列位置；固定 DuckDB v2.0.0 的完整 Expression::Equals 比较类型、函数身份/bind-data、常量和子表达式；Hash 仅索引候选，不能授权等价。Join 类型、完整条件（含残余/NULL 模式）、输出字段映射、选中 Hash 合同/键/桶数和广播角色均参与。只有显示别名和局部绑定编号可消除，不用 SQL、RegionId、统计或整个 payload 摘要证明等价。

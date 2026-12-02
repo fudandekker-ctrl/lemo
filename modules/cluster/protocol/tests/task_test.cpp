@@ -596,9 +596,31 @@ int main() {
                     encode_task_spec(make_task_spec_snapshot(spec)) == wire &&
                     encode_task_spec(protobuf::from_wire(protobuf::to_wire(spec))) == wire,
                     "new computation capability lost metric metadata in Task codecs");
+                const auto raw_metrics = task_metrics_bindings(*spec.native_fragment);
                 spec.computation_base = make_task_computation_base(*spec.native_fragment);spec.native_fragment.reset();
                 require(required_task_protocol(spec) == required && encode_task_spec(spec) == wire,
                     "cached metric computation lowered the Worker qualification");
+                require(spec.computation_base->metrics()==raw_metrics && task_has_metrics(spec) &&
+                    spec.computation_base->metric_expectations().size()==raw_metrics.size(),
+                    "immutable base lost metric receipt expectations");
+                ResultManifest receipt{spec.identity,{}};
+                for (const auto &port : spec.output_ports)
+                    for (uint32_t bucket=0; bucket<(partitioned_output(port.layout)?port.buckets:1); ++bucket)
+                        receipt.outputs.push_back({partitioned_output(port.layout)?bucket:port.partition,
+                            fs::path("/objects")/output_file_name(port.port,bucket),1,12,port.port});
+                for (const auto &metric : raw_metrics)
+                    receipt.metrics.push_back({metric.accumulator,metric.definition.identity,true,{}});
+                auto raw=spec;raw.native_fragment=spec.computation_base->fragment();raw.computation_base.reset();
+                for (const auto &binding : {raw,spec}) {
+                    validate_result_layout(binding,receipt);
+                    validate_result_receipt(binding,receipt);
+                    auto bad=receipt;bad.metrics.clear();
+                    rejects([&]{validate_result_receipt(binding,bad);});
+                    bad=receipt;bad.metrics.push_back(bad.metrics.front());
+                    rejects([&]{validate_result_receipt(binding,bad);});
+                    bad=receipt;bad.metrics.front().definition=std::string(64,'f');
+                    rejects([&]{validate_result_receipt(binding,bad);});
+                }
                 RemoteTask remote; remote.spec = spec; remote.files.resize(spec.inputs.size());
                 bool shared = false;
                 const auto replay = make_task_replay(remote, [&](const std::string &text,bool quoted) {
@@ -1747,6 +1769,31 @@ int main() {
             rejects([&]{validate_task_spec(bad_output);});
             auto bad_base=*region_task.native_fragment;bad_base.payload+=" trailing";
             rejects([&]{(void)make_task_computation_base(bad_base);});
+            // Result acceptance uses the admitted layout, independently of the
+            // computation/input admission checks (Spark TaskResultGetter boundary).
+            ResultManifest receipt{region_request.spec.identity,{}};
+            for (const auto &port : region_request.spec.output_ports)
+                for (uint32_t bucket=0; bucket<(partitioned_output(port.layout)?port.buckets:1); ++bucket)
+                    receipt.outputs.push_back({partitioned_output(port.layout)?bucket:port.partition,
+                        fs::path("/objects")/output_file_name(port.port,bucket),1,12,port.port});
+            for (const auto &binding : {region_task,region_request.spec}) {
+                validate_task_spec(binding);
+                validate_result_layout(binding,receipt);
+                validate_result_receipt(binding,receipt);
+                auto bad=receipt;bad.identity.attempt_id+=1;
+                rejects([&]{validate_result_receipt(binding,bad);});
+                bad=receipt;bad.outputs.clear();
+                rejects([&]{validate_result_receipt(binding,bad);});
+                bad=receipt;bad.outputs.push_back(bad.outputs.front());
+                rejects([&]{validate_result_receipt(binding,bad);});
+                bad=receipt;bad.table_output=true;
+                rejects([&]{validate_result_receipt(binding,bad);});
+                auto unadmitted=binding;unadmitted.output_directory.clear();
+                rejects([&]{validate_task_spec(unadmitted);});
+                rejects([&]{validate_result_layout(unadmitted,receipt);});
+                // This boundary checks receipts only; it never admits unadmitted.
+                validate_result_receipt(unadmitted,receipt);
+            }
             const auto region_snapshot = make_remote_task_snapshot(region_request);
             require(region_snapshot.spec.computation_base == region_base &&
                 encode_task_spec(region_snapshot.spec) == encoded && required_task_protocol(region_snapshot.spec) == 36,

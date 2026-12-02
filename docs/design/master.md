@@ -175,6 +175,10 @@ TaskScheduler 与 TaskSetManager 是同一调度子系统的协作对象，不�
 
 托管生产 Backend 的网络派发、状态查询和退役取消使用 gRPC 原生异步调用，回复进入现有 Future/完成邮箱，等待远端不占用工作池线程。Attempt 准备、结果文件读取和结果验收仍使用有界工作池；兼容 Backend 保留原工作池适配。准入满时保留当前身份及必要预留，按[Busy 接纳策略](#busy-target-reservation)处理，不在控制线程等待网络额度。后台工作返回固定身份的回复或候选结果，只有调度状态所有者能选择 Attempt；返回时重新核对当前任务集、轮次和 Worker 注册关系。旧轮次及取消后的回复不能选择输出，未知派发和未知终止继续保留资源占用可能性。轻量状态转换和持久选择的临界交接仍须串行，不因此承诺任意存储延迟或饱和负载下的最大等待时间。
 
+<a id="registered-submit-unknown"></a>注册式 Backend 的 Worker 存活性由成员注册/失效事件裁决。单个 Submit RPC 结果未知或退休 Attempt 的状态读取失败，只退役该 Attempt，不将仍注册的 Worker 标为死亡；重试仍经过原全局预留入口，未知 Attempt 的预留继续保留，直到既有终态、失联或查询关闭边界。无成员发现的直接 Backend 保留原隔离行为；真实成员失效仍走原输出失效路径。本次不承诺持续未知提交下仍有可用容量，也不改变最初 RPC 超时原因。`master_submit_unknown` 覆盖两个仍注册 Worker 各一次未知提交、后续任务完成及旧预留不提前释放；恢复、状态及 Busy 准入检查作为配套边界。2026-12-01 上述四项在 `runs/remote-tests/20261201t080313z-164fd34f/nightly.html` 通过；SF10 Q2 实跑在 5 次 Submit 超时后继续派发并完成 256 个采样 Task，后续仍被共享双输入域校验拒绝，实际报告与剩余边界见 [Q2 owner](../reference/planning-kernel.md#q2-shared-pair-domain)。
+
+源码依据为固定 Spark 4.0.1、提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [CoarseGrainedSchedulerBackend.launchTasks/onDisconnected/removeExecutor](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/cluster/CoarseGrainedSchedulerBackend.scala)、[TaskSchedulerImpl.statusUpdate/executorLost/removeExecutor](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/TaskSchedulerImpl.scala) 及 [TaskSchedulerImplSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/scheduler/TaskSchedulerImplSuite.scala) 的 pending executor loss 与 SPARK-39955 场景。采用任务结果与成员失效分开裁决的约束；原生异步提交确认、未知预留和退役取消仍为本项目适配，不迁移 JVM Backend 或改变注册权威。上游测试未运行。
+
 托管且通告主动状态能力的 Worker 在排队、运行及终态变化时唤醒注册通道，合并、批量发送带单调序号的通知，确认后才删除；发送或确认丢失时重发同一通知，不重提业务 Task。master 接收端只核对当前注册关系并交给查询调度邮箱，TaskSetManager 按完整 Attempt 身份接收，重复、迟到及已退休身份不重建状态。运行/排队期间不查询 Worker 状态；终态通知到达后，异步取一次完整结果/错误元信息并复用验收、选择及失败分类。Worker 的通知不是已选输出权威。 接收线程只写独立状态邮箱，不等待查询状态锁；按完整发送方注册身份和 Attempt 合并单调通知，每查询最多4096条，满时返回可重试 Busy，Worker 保留原批次重发。控制线程每轮至多消费256条，再按现有轮次/注册/Attempt 围栏接收，不能以邮箱身份代替有效输出验收。取消后的退休任务仍等待目标注册关系上的终态确认或原有失联/截止边界，不能因取消已发送而释放未知预留。
 
 心跳继续独立维护成员租约与占用视图，状态通知不续租。未支持主动状态通知的已注册 Worker 继续使用状态读取路径；生产不再提供静态端点 CLI。协议、能力与兼容边界见[集群状态通知](../reference/protocols/cluster.md#task-status-updates)，对应制品证据见[专项工作项](../work-items/task-status-updates-20261029.md)。
@@ -393,6 +397,10 @@ flowchart LR
     S --> B[SchedulerBackend：固定身份异步提交]
     B --> W[Worker：注册围栏 / 本地准入 / 幂等接收]
 ```
+
+Task 计算基座在建立时固定协议、解析树和指标回执期望；不可变基座的派发及回执检查复用这些静态信息，不重新解码完整计算图。Task 输入与输出绑定仍在请求快照准入时校验。普通结果读取只取得并解码回执；表输出在调用可能持久化 closed Attempt 的观察者之前，先核对回执与对象位置。结果线程池检查实际布局、摘要、指标及输出位置并准备选中记录；最终控制线程只核对身份和当前取消/注册/Attempt 围栏。OutputTracker 登记时对当前有效计划核对结果布局和位置，不重新授权计算。外部未准入的 TaskSpec 仍通过完整校验入口，不以调用方布尔标记免检。
+
+依据为 Spark v4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的 `DAGScheduler.submitMissingTasks`、`TaskResultGetter.enqueueSuccessfulTask` 与 `TaskSetManager.handleSuccessfulTask`：公共任务定义与结果状态处理分离，结果取回/反序列化在线程池完成，调度锁内复用已解析结果并处理重复完成和 Attempt 选择。已读取 `TaskResultGetterSuite` 的大小限制/结果丢失重试及 `TaskSetManagerSuite` 的 SPARK-13343 推测 Attempt 竞争测试，未运行上游测试。lemo 保留原生文件、端口、指标回执和注册代次合同，不迁移 JVM 闭包或 Spark BlockManager；本次不改变恢复及状态权威。
 
 全局宿主按优先级处理查询；同一资源域每轮只取得一次 offers。每个查询将其 Backend Worker 视图与共享 offers 按 endpoint/incarnation/registration 对齐，占用取本地与共享视图的较大值，防止重新打开其他查询已占槽位。查询内 TaskSet 按 Stage ID 消费剩余额度；实际容量仍在 Registry 锁内最终核对。
 
