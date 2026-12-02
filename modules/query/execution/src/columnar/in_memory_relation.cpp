@@ -3,6 +3,7 @@
 #include "lemo/execution/cache_manager.hpp"
 #include "lemo/execution/adaptive/adaptive_spark_plan_exec.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
+#include "lemo/catalyst/plans/logical/map_partitions_description.hpp"
 namespace lemo::execution::columnar {
 namespace c=catalyst;
 namespace {
@@ -90,13 +91,15 @@ PlanningRDD::Ptr CachedRDDBuilder::build_buffers() const {
     return actual_rdd(runtime()->persist(actual_rdd(buffers),storage_level(),cached_name(),statistics_counters()));
 }
 InMemoryRelation::GCArgs InMemoryRelation::prepare(PlanningOwnerAccess &access,Attributes output,
-        CachedRDDBuilder::Ptr builder,c::SortOrder::Ordering ordering,c::Statistics stats) {
+        CachedRDDBuilder::Ptr builder,c::SortOrder::Ordering ordering,std::optional<c::Statistics> stats) {
     auto origin=capture_origin();auto children=prepare_children(access,{});
     if (!builder) throw std::invalid_argument("InMemoryRelation requires its real cache builder");
     StoredAttributes attributes;for(auto a:output) {if(!a)throw std::invalid_argument("null cache attribute");attributes.push_back(access.member(a));}
     StoredOrdering orders;for(auto order:ordering) {if(!order)throw std::invalid_argument("null cache ordering");orders.push_back(access.member(order));}
-    return {std::move(origin),std::move(children),Fields({std::move(attributes),access.member(builder),std::move(orders)}),
-        c::FieldCodec<c::Statistics>::store(access,std::move(stats))};
+    std::optional<c::StatisticsStored> stored_stats;
+    if (stats) stored_stats.emplace(c::FieldCodec<c::Statistics>::store(access, std::move(*stats)));
+    const auto partition_statistics = c::NodeFactory<PartitionStatistics>::make(access, output);
+    return {std::move(origin),std::move(children),Fields({std::move(attributes),access.member(builder),std::move(orders),access.member(partition_statistics)}), std::move(stored_stats)};
 }
 InMemoryRelation::Ptr InMemoryRelation::create(PlanningOwnerAccess &access,storage::StorageLevel::Ptr storage,
         PlanningBorrow<const QueryExecution> qe,std::optional<std::string> name) {
@@ -125,6 +128,10 @@ InMemoryRelation::Ptr InMemoryRelation::create(PlanningOwnerAccess &access,Cache
     return c::NodeFactory<InMemoryRelation>::make(access,child->output(),builder,optimized->output_ordering(),
         optimized->stats(session->cache_statistics_options()));
 }
+std::optional<c::Statistics> InMemoryRelation::optional_plan_statistics() const {
+    std::lock_guard<std::recursive_mutex> lock(stats_mutex_); auto access=c::CurrentAccess::get();
+    return stats_ ? std::optional<c::Statistics>(c::FieldRead<c::StatisticsStored>::read(access,*stats_)) : std::nullopt;
+}
 c::Statistics InMemoryRelation::stats_of_plan_to_cache() const {
     std::lock_guard<std::recursive_mutex> lock(stats_mutex_);auto access=c::CurrentAccess::get();
     if (!stats_) throw std::logic_error("cache relation has no source plan statistics");
@@ -145,7 +152,7 @@ c::Statistics InMemoryRelation::compute_stats(const c::StatisticsOptions &) cons
 }
 InMemoryRelation::Ptr InMemoryRelation::with_output(Attributes attributes) const {
     auto access=c::CurrentAccess::get();
-    return c::NodeFactory<InMemoryRelation>::make(access,std::move(attributes),cache_builder(),output_ordering(),stats_of_plan_to_cache());
+    return c::NodeFactory<InMemoryRelation>::make(access,std::move(attributes),cache_builder(),output_ordering(),optional_plan_statistics());
 }
 c::LogicalPlan::Ptr InMemoryRelation::new_instance() const {
     auto access=c::CurrentAccess::get();Attributes attributes;
@@ -161,7 +168,7 @@ c::LogicalPlan::Ptr InMemoryRelation::copy_with_expressions(Expressions expressi
     auto access=c::CurrentAccess::get();Attributes new_attributes;c::SortOrder::Ordering new_orders;
     for(size_t i=0;i<attributes.size();++i) {auto a=access.cast<const c::Attribute>(expressions[i]);if(!a)throw std::invalid_argument("cache output must be attributes");new_attributes.push_back(a);}
     for(size_t i=attributes.size();i<expressions.size();++i) {auto order=access.cast<const c::SortOrder>(expressions[i]);if(!order)throw std::invalid_argument("cache ordering must be SortOrder");new_orders.push_back(order);}
-    return c::NodeFactory<InMemoryRelation>::make(access,std::move(new_attributes),cache_builder(),std::move(new_orders),stats_of_plan_to_cache());
+    return c::NodeFactory<InMemoryRelation>::make(access,std::move(new_attributes),cache_builder(),std::move(new_orders),optional_plan_statistics());
 }
 c::LogicalPlan::Ptr InMemoryRelation::copy_with_children(Children children) const {
     if(!children.empty())throw std::invalid_argument("InMemoryRelation is a logical leaf");return with_output(output());
@@ -169,7 +176,7 @@ c::LogicalPlan::Ptr InMemoryRelation::copy_with_children(Children children) cons
 c::LogicalPlan::Ptr InMemoryRelation::do_canonicalize() const {
     auto access=c::CurrentAccess::get();Attributes attributes;
     for(auto a:output())attributes.push_back(access.cast<const c::Attribute>(c::QueryPlan<c::LogicalPlan>::normalize_expressions(a,output())));
-    return with_output(std::move(attributes));
+    return c::NodeFactory<InMemoryRelation>::make(access, std::move(attributes), cache_builder(), output_ordering());
 }
 bool InMemoryRelation::same_parameters(const c::LogicalPlan &other) const {
     auto *relation=dynamic_cast<const InMemoryRelation *>(&other);
@@ -202,4 +209,16 @@ std::string InMemoryRelation::arg_string(int32_t max) const {
     for(size_t i=0;i<attributes.size()&&i< lemo::catalyst::diagnostic_field_count(max);++i){if(i)result+=", ";result+=attributes[i]->simple_string(max);}
     if(attributes.size()> lemo::catalyst::diagnostic_field_count(max))result+=", ...";return result+"], "+cache_builder()->storage_level()->to_string();
 }
+namespace cache_description {
+template<class T> std::string identity(PlanningBorrow<const T> value) { return value ? "{\"identity\":" + std::to_string(c::CurrentAccess::get().identity_hash(value)) + '}' : "null"; }
+template<class T> std::string list(const std::vector<T> &values, bool json) { std::string text = "["; for (auto value : values) { if (text.size() > 1) text += ','; text += json ? value->to_json() : value->as_code(); } return text + ']'; }
+std::string builder(CachedRDDBuilder::Ptr value, bool json) {
+    return "{\"serializer\":" + identity(value->serializer()) + ",\"storageLevel\":{\"flags\":" + std::to_string(value->storage_level()->to_int()) + ",\"replication\":" + std::to_string(value->storage_level()->replication()) +
+        "},\"cachedPlan\":" + (json ? value->cached_plan()->to_json() : value->cached_plan()->as_code()) + ",\"tableName\":" + (value->table_name() ? c::AnyTreeNode::quote_json(*value->table_name()) : "null") +
+        ",\"logicalPlan\":" + (json ? value->logical_plan()->to_json() : value->logical_plan()->as_code()) + '}';
+}
+}
+std::string InMemoryRelation::code_arguments() const { return cache_description::list(output(), false) + ',' + cache_description::builder(cache_builder(), false) + ',' + cache_description::list(output_ordering(), false); }
+InMemoryRelation::JsonFields InMemoryRelation::json_fields() const { return {{"output", cache_description::list(output(), true)}, {"cacheBuilder", cache_description::builder(cache_builder(), true)}, {"outputOrdering", cache_description::list(output_ordering(), true)}}; }
+
 }

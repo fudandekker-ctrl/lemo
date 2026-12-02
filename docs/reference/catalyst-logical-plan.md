@@ -1,14 +1,252 @@
 # Catalyst LogicalPlan 组成与分析改写
 
-本页维护 LogicalPlan 组成模块的移植状态与接口。[框架设计](../design/planning/spark-framework.md)拥有目标，[固定清单](spark-porting.md#logical-nodes)拥有上游范围，[路线图](../development/roadmap.md#spark-framework-migration)拥有阶段。当前已组合正式 LogicalPlan 主类与叶/单子/双子形状，保留 AnalysisHelper、SubqueryExpression 基础、统计/唯一键/约束组成及 Join 类型与提示描述；OneRowRelation、Project、Filter、Join、GlobalLimit/LocalLimit/Offset/Tail、Sort、Aggregate、Intersect/Except、SubqueryAlias/Distinct 与 Hint 节点及别名排序投影已加入。具体 LP 家族、完整访客、Analyzer、完整性验收和生产消费者仍未接通。
+本页维护 LogicalPlan 组成模块的移植状态与接口。[框架设计](../design/planning/spark-framework.md)拥有目标，[固定清单](spark-porting.md#logical-nodes)拥有上游范围，[路线图](../development/roadmap.md#spark-framework-migration)拥有阶段。当前已组合正式 LogicalPlan 主类与叶/单子/双子形状，保留 AnalysisHelper、SubqueryExpression 基础、统计/唯一键/约束组成及 Join 类型与提示描述；OneRowRelation、Project、Filter、Join、GlobalLimit/LocalLimit/Offset/Tail、Sort、Aggregate、Intersect/Except、SubqueryAlias/Distinct 与 Hint 节点及别名排序投影已加入。具体 LP 家族的完整合同、完整访客/Analyzer 及物理消费仍未完成；限定查询域的实际接线见[规划内核两层对账](planning-kernel.md#bound-pg-lp-coverage)。
+
+## 全量 LP 翻译范围与逐项清单
+
+当前工作范围是固定 Spark 4.0.1 的全部非 streaming LP 描述，逐项 1:1 核对并翻译；
+不再只以 PG SELECT 会产生哪些节点筛选。完整具名清单维护在
+[LP 实现与基类清单](spark-lp-inventory.json)，PG 映射仍归下节的两层对账，二者分别记账。
+
+已校验完整源码归档 SHA256
+`62d6cf79217d2b08990210848c5f7aab8d3df9925bd2169547c3b2b67dc8404a`，
+扫描全部 `src/main` Scala/Java 文件（3949 文件），按 Scala package/import 解析
+LogicalPlan 继承关系，避免把同名表达式、sources.Filter 或流式 Offset 值对象误计为 LP。
+识别 **313 个具体 class/object、52 个抽象 class/trait**；本次排除
+**20 个 streaming 具体节点与 1 个专属 trait**，待逐项推进的非 streaming
+范围为 **293 个具体节点、51 个抽象组成**。该数量只说明声明清单，不是完成数量。本轮已新增 179 个具体描述与 11 个抽象角色，均已有各批聚焦与独立审查证据。已逐项核对 96 个既有具体定义及 35 个抽象角色；既有对象 serde 两项诊断随本批重开，当前7项具体增量待验证，18个同名候选仍待完整合同核对。累计268个具体描述及46个抽象组成有当前已闭合的聚焦和独立审查证据；不能外推为全量完成。
+
+streaming 排除包含流式 relation/scan/write、micro-batch/continuous 宿主、watermark、
+stateful groups、streaming explain 与 offset/memory 宿主；每项在清单具名标记。
+LocalRelation、Deduplicate 等同时用于批处理的公共节点保留批处理合同，已有流式接口
+不在本次扩展或删除。命令、写入、对象/Python/R、脚本、未解析中间节点及内部辅助 LP
+只要不属于 streaming 均保留在清单中，不能因 PP 未完成自行从范围删去。
+
+逐项状态分别维护：`definition_status`（定义）、`contract_status`（实例及辅助合同）、
+`physical_admission`（规划准入）和 `verification_status`（验证）。
+`same-name-candidate-unreviewed` 只表示找到候选定义，不证明命名空间/角色或契约对应；
+不能将自动名称扫描更新为“1:1 完成”。每项需实读上游字段、父角色、children/output、
+expressions/resolved、复制与替换、相等/hash/canonical、约束/行数以及 companion/helper，
+记录采用的 C++/DuckDB 适配与未完成依赖，再补对应断言和独立审查。
+
+本批聚焦验证选择 `catalyst_logical_plan`（节点实例合同）与
+`catalyst_logical_descriptions`（[独立准入测试](../../modules/query/native_planning/tests/logical_descriptions_test.cpp)）。
+后者直接调用真实 Analyzer/Optimizer Before/After 验证接口，保持 UT/owner/resource_1
+及 30 秒超时，通过正式 runner 构建和执行；不调用完整查询构造器。文档/模块边界检查
+单列，不把本批聚焦检查写成完整 Analyzer、完整 SQL ingress 或全部 LP 的验证。
+
+既有 SQL ingress 宿主还有已确认的编译与链接缺口：不匹配的类型/Access/表达式/QueryResult
+接口及缺括号，以及它拉入的 `bind_sample_controls` 实现在完整查询规划目标中、未由该宿主
+链接。该宿主源码本轮原样保留。独立测试和既有 ColumnPruning 消费夹具为闭合现有符号依赖，PRIVATE 链接已有
+lemo_duckdb_planning 及其诊断符号所需的 lemo_transport；这只改变测试组装，不改变产品模块依赖、迁移 Sample 实现或在准入
+检查中调用完整查询构造器。旧宿主的完整 SQL 场景未在本轮验证，
+不能由独立入口的结果推断其已修复或通过。新增描述的实例合同与真实准入拒绝已通过聚焦运行验证，清单分别保留对应报告路径。
+
+PP 缺失时保留真实 LP 定义，构造、复制和树改写不伪造执行能力；在 LP 交给物理规划
+之前明确拒绝未支持节点/组合，后续单独补 PP。当前 native read 已有 Analyzer/Optimizer
+节点族准入；未经逐项核对，清单中的规划状态保持待核实。未解析中间节点须先经真正的
+分析降低，不能仅为通过执行门禁把 `resolved` 改成 true；默认 planner 无候选仍明确失败。
+
+### DataFrameDropColumns 与 InsertIntoDir 定义
+
+首批新增 [DataFrameDropColumns](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/data_frame_drop_columns.hpp)
+与 [InsertIntoDir](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/insert_into_dir.hpp)。
+固定依据为 basicLogicalOperators.scala:255–267/764–780、cteOperators.scala:190–194；
+实读 ResolveDataFrameDropColumns、DataFrameSuite 的缺列 drop 与 InsertSuite 的
+SPARK-33294 未解析输入用例。用例仅作取证，未将其运行结果或分析/写入实现算入本次交付。
+
+前者保持原 dropList/child、空 output、始终 unresolved、两种 child 行数上界及
+DF_DROP_COLUMNS pattern；缺列可以保留未解析表达式。后者保持 isLocal/storage/provider/
+child/overwrite（默认 true）、空 output/metadata、始终 unresolved 和真实 CTEInChildren。
+storage 的六项声明值拆为安全 owned 字段，不保存 I/O 或执行对象；这不是新的 wire 格式。
+两个节点的复制、表达式替换、字段身份/相等/hash 与 CTE 包装由既有 logical_plan 测试扩展；
+native ingress 测试补 Analyzer/Optimizer Before/After 拒绝断言，不引入分析规则或 PP。
+**当前源码经独立静态审查未发现可操作问题，实例合同与真实准入拒绝已通过聚焦运行验证**，不是 DataFrame drop 或目录写入已可运行。
+
+### MultiResult 与 UnresolvedTranspose 定义
+
+新增 [MultiResult](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/multi_result.hpp)
+与 [UnresolvedTranspose](../../modules/query/catalyst/include/lemo/catalyst/analysis/unresolved_transpose.hpp)。
+实际核读固定 MultiResult.scala:22–31、unresolved.scala:1148–1156 及 UnresolvedNode
+基类；MultiResult 保全部有序 children，只公开最后一个 child 的原输出，空 children
+给空输出，不从最后一个 child 推断所有 child 已 resolved；UnresolvedTranspose 保 indices/
+child、UNRESOLVED_TRANSPOSE pattern 与始终 unresolved，不在节点构造执行转置。
+
+实读 SparkStrategies.BasicOperators 的 MultiResult→MultiResultExec 消费；本地 PP/策略
+尚未接通该节点，真实 native Analyzer 与 Optimizer Before/After 继续拒绝。
+ProcedureSuite 的 multi-result procedure 案例只说明相关 CALL 消费仍有自己的限制，
+不是直接验证 MultiResult 字段或执行的上游单测；本轮未发现直接点名
+UnresolvedTranspose 的上游定义单测，不冒称上游测试已覆盖这些新断言。
+既有 logical_plan 测试补空/多 child、最后输出身份、混合解析状态、复制和表达式替换；
+ingress 测试补两节点的真实拒绝边界。**当前源码经独立静态审查未发现可操作问题，实例合同与真实准入拒绝已通过聚焦运行验证**。
+
+### ALTER TABLE 属性描述
+
+新增 [AlterTableCommand 与五个属性节点](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/v2_alter_table_commands.hpp)：
+CommentOnTable、SetTableLocation、SetTableProperties、UnsetTableProperties、AlterTableCollation。
+实读固定 v2AlterTableCommands.scala:33–109/283–291、TableChange.java 的属性描述，
+AstBuilder.visitComment，以及 DDLParserSuite 的 COMMENT/DEFAULT COLLATION 和
+AlterTableTests 的属性增删案例；上游运行用例只作相关消费证据，未执行。
+
+节点继承真实 UnaryCommand/AlterTableCommand，table 即 child；changes 仅构造已有
+TableChange 元信息。SetTableLocation 保留 None 与 Some(emptyMap) 差异，在消费 changes
+时拒绝任何 present partitionSpec；UnsetTableProperties 保 keys 的顺序/重复和 ifExists
+字段，RemoveProperty 本身不承载 ifExists。SQL NULL comment 已由固定 AstBuilder 映射为
+空串，本节点保空串值，不生成移除属性操作。C++ 使用 owned text/map/vector、PlanningFields
+与既有 TableChange，Scala Map 不依赖迭代顺序，错误使用本地异常表达相同拒绝条件。
+
+logical_plan 断言补 TableChange 内容、空值/重复/顺序、resolved/Command stats、完整
+字段/子树复制及相等/hash；ingress 断言补 Analyzer/Optimizer Before/After 拒绝。
+本地虽已有 AlterTableExec 定义，本次没有添加 LP→策略→目录执行接线，不能宣称支持
+ALTER TABLE。列变更四项及 QualifiedColType/AlterColumnSpec 的本批描述见下节，执行接线仍未提供。**当前源码经独立静态审查未发现可操作问题，实例合同与真实准入拒绝已通过聚焦运行验证**。
+
+### 未解析目录对象叶节点
+
+新增 [UnresolvedTable/View/TableOrView/Procedure](../../modules/query/catalyst/include/lemo/catalyst/analysis/unresolved_catalog_relations.hpp)。
+实际核读固定 v2ResolutionPlans.scala 的四个完整声明与 UnresolvedLeafNode 基类，
+Analyzer.ResolveRelations 的 table/view/临时视图策略消费者，以及 DDLParserSuite 的
+COMMENT、ALTER VIEW 与 DEFAULT COLLATION 构造用例；未运行上游用例。
+
+保留 multipartIdentifier/nameParts 的字面分段、不按点拆分已有分段、不做名称查找；
+commandName、allowTemp/allowTempView 与 suggestAlternative 分别保存，默认值只取固定源
+明确提供者。始终 unresolved、空 output/children/expressions，Procedure 保独立
+UNRESOLVED_PROCEDURE pattern。描述不替代实际目录解析，更不能成为表读、DDL 或 CALL。
+新增断言覆盖各字段/默认值、复制与 tags、相等/hash、真实三阶段 LP 准入拒绝；
+**当前源码经独立静态审查未发现可操作问题，实例合同与真实准入拒绝已通过聚焦运行验证**。
+
+### 命名空间与目录控制命令描述
+
+新增 [十个 UnaryCommand 定义](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/v2_catalog_commands.hpp)：
+CreateNamespace、DropNamespace、SetNamespaceProperties、SetNamespaceLocation、CommentOnNamespace、
+SetCatalogAndNamespace、RefreshTable、RefreshFunction、DropTable、RenameTable。
+实读固定 v2Commands.scala 各完整声明与 Command.scala；核对 DDLParserSuite 的 rename/
+refresh/comment 用例，以及 CreateNamespaceParserSuite、DropNamespaceParserSuite、
+AlterNamespaceSetPropertiesParserSuite、AlterNamespaceSetLocationParserSuite 的实际构造，
+未执行上游测试。保留 child/name/namespace 对应、原字段与默认值（这十类额外参数均需
+显式提供），不在描述中预先执行 IF EXISTS/CASCADE/PURGE、名称变换或目录修改。
+
+Command 的空 output/producedAttributes、dummy stats、COMMAND pattern 与按 child 的
+resolved 状态由真实父角色提供；复制与相等/hash 包含每个声明字段。owned properties/name
+分段不引入 provider、会话句柄或副作用。断言覆盖字段、默认空注释、解析状态、输出/统计、
+child 替换回环、tags、相等/hash 及真实 Analyzer/Optimizer Before/After 拒绝。
+已有同名 PP 定义也不等于策略或目录后端已接通；本次保持 LP 准入门禁，不新增执行链。
+**当前源码经独立静态审查未发现可操作问题，实例合同与真实准入拒绝已通过聚焦运行验证**。
+
+### 其余基础目录控制命令描述
+
+新增 [十二个 UnaryCommand 描述](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/v2_control_commands.hpp)：
+RecoverPartitions、LoadData、TruncateTable、DropView、RepairTable、SetViewProperties、
+UnsetViewProperties、SetTableSerDeProperties、DropIndex、AnalyzeTable、AnalyzeTables、AnalyzeColumn。
+实读固定 v2Commands.scala:1128–1158/1213–1228/1268–1272/1307–1323/1389–1420/1503–1511，
+以及 DDLParserSuite 的 drop view、view properties、analyze、load data、drop index 构造用例；
+未执行上游测试，未找到的直接节点单测不作覆盖声明。沿用真实 UnaryCommand 父角色，
+保留 child/table/namespace 别名、所有声明字段且不增加源码未提供的默认参数。
+
+AnalyzeColumn 在构造前校验 columnNames 的 Option presence 与 allColumns 恰有一个为真；
+Some(empty vector) 合法。LoadData 与 SerDe 各 Option 保留 None/Some(empty) 差异；
+AnalyzeTable 的分区值 None 与空字符串分别保存，UnsetViewProperties 不排序或去重。
+所有名字、路径、SerDe 类名都只作描述值，不执行加载、文件操作、统计收集或目录变更。
+实例测试覆盖这些合法/拒绝边界、复制与结构身份；三阶段真实 LP 准入继续拒绝全部新增节点。
+新增描述已完成独立静态审查，实例合同与真实准入拒绝已通过聚焦运行验证，不表示这些 SQL 已能执行。
+
+同轮核对 UnresolvedRelation 与 CatalogV2Implicits.MultipartIdentifierHelper.quoted，
+确认空 multipartIdentifier 在本地 table_name 拒绝的行为符合固定源：隐式包装类构造函数
+先拒绝空分段，不能只依据 quoted 内部的 mkString 推断为空串。保留原拒绝并补相应断言，
+同时覆盖非空名称分段及反引号转义。其余 companion overload 与完整解析消费者仍待核对。
+
+### SHOW 输出描述
+
+新增 [五个 SHOW 命令](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/v2_show_commands.hpp)：
+ShowTablesExtended、ShowViews、ShowFunctions、ShowCreateTable、ShowColumns，以及固定源
+ShowTablesUtils.getOutputAttrs 帮助方法。实读固定 v2Commands.scala 的完整声明与
+ShowTablesUtils/各 companion 默认输出、Command.scala 和四个 ShowTables/ShowColumns/
+ShowCreateTable/ShowFunctionsParserSuite，以及 DDLParserSuite 的 SHOW VIEWS 构造案例；
+相关上游测试仅作取证，未执行。
+
+默认输出保留原列名、顺序、非空性与每次构造的新 Attribute ExprId；Spark StringType/
+BooleanType 分别适配既有 DuckDB VARCHAR/BOOLEAN，不新增本地数据计算。显式 output
+保持原 Attribute 身份和任意调用方提供的输出形状，复制/表达式替换均保留其他字段；
+属性替换不能变成非 Attribute 表达式。pattern 的 None/空串、ShowColumns 的可选 namespace
+分段与 ShowFunctions 的两个 scope 标志分别保存；ShowCreateTable.asSerde 默认 false。
+
+实例断言覆盖默认输出、显式输出、复制/hash/表达式替换及拒绝；真实 Analyzer 与
+Optimizer Before/After 对五项继续拒绝，不新增 SHOW 执行消费者。新增描述已完成独立静态审查，实例合同与真实准入拒绝已通过聚焦运行验证。
+
+### RelationTimeTravel 描述
+
+新增 [RelationTimeTravel](../../modules/query/catalyst/include/lemo/catalyst/analysis/relation_time_travel.hpp)。
+实读固定 RelationTimeTravel.scala 完整声明、QueryPlan.expressions、TreeNode.clone，
+Analyzer.ResolveRelations/ResolveSubquery 消费分支及 PlanParserSuite 的 as-of 构造案例；
+未执行上游测试。relation 作为真正的 GC 图字段保存，但保留原 UnresolvedLeafNode 的
+空 children/output、始终 unresolved 和 RELATION_TIME_TRAVEL pattern。时间戳可选表达式
+参与表达式改写；隐藏 relation 不自动变成可遍历 child，也不继承其 tree pattern。
+
+复制保留隐藏 relation 身份及 timestamp/version 字段，不在节点构造新增只能二选一、
+时间戳无列引用、时区求值或快照查找等解析/消费者规则。图引用使用已有 Member/PlanningFields
+并校验空句柄；这属于本地 GC 安全的结构输入合同。实例断言覆盖隐藏字段、Option、
+克隆/hash/表达式改写，真实 Analyzer/Optimizer Before/After 继续拒绝。没有新增时光查询
+执行或元数据服务能力；新增描述已完成独立静态审查，实例合同与真实准入拒绝已通过聚焦运行验证。
+
+### PlanWithUnresolvedIdentifier 描述
+
+新增 [PlanWithUnresolvedIdentifier](../../modules/query/catalyst/include/lemo/catalyst/analysis/plan_with_unresolved_identifier.hpp)。
+实读固定 unresolved.scala 的完整声明及辅助构造、ResolveIdentifierClause 的正常/拒绝
+消费顺序、AnalysisSuite 的 IDENTIFIER alias/RuntimeReplaceable 案例，并沿本地
+UnresolvedPlanNode、PlanningClosure/FieldCodec 与可变 children 节点核对现有所有权合同。
+上游规则与测试仅作取证，未新增或运行完整 IDENTIFIER 分析流程。
+
+保留 identifierExpr、有序 children、planBuilder、始终 unresolved 与
+UNRESOLVED_IDENTIFIER pattern；辅助构造提供空 children，并将 identifier-only builder
+适配为双参回调。回调及捕获使用现有有类型、可追踪 PlanningClosure，不存任意原生闭包；
+复制/表达式替换保留同一函数身份，独立回调实例仍不同。诊断仅展示回调占位信息，
+不是回调序列化协议。构造不求值名称或运行回调；折叠、类型、NULL、名称分段解析和
+分析规则的后续执行仍由实际消费者负责，当前准入明确拒绝该节点。
+
+断言覆盖真实回调传参/捕获、两种构造、不同构造 child 数量、克隆/表达式替换、函数
+身份/hash 和三阶段规划拒绝。with_new_children 与固定 Spark 一样只接受同数量替换，
+数量变化明确拒绝；不把构造参数为序列误解成树改写可以改变 arity。
+新增描述已完成独立静态审查，实例合同与真实准入拒绝已通过聚焦运行验证。
+
+### 函数、变量命令及目录关系描述增量
+
+新增 [DescribeFunction/CreateFunction/CreateUserDefinedFunction](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/v2_function_commands.hpp)、
+[SetVariable](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/set_variable.hpp)，以及
+[UnresolvedCatalogRelation/TemporaryViewRelation/ResolvedPersistentView/ResolvedTempView](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/catalog_relation_descriptions.hpp)。
+此八项及此前 42 项均已完成独立静态审查，实例合同与真实准入拒绝已通过聚焦运行验证。
+
+实际核读固定 v2Commands.scala 的四个完整声明、RoutineLanguage.scala 与 functionResources.scala、
+DDLParserSuite 的 DESCRIBE/CREATE FUNCTION 及 CreateSQLFunctionParserSuite 的实际字段构造，
+AstBuilder.visitSetVariableImpl 的两条构造路径；未找到直接构造 SetVariable 的上游 Scala 单测，
+不冒称该上游定义断言已存在。SQL UDF 字段无额外默认值或互斥约束，None/空串/Some(false)
+分别保存；既有 RoutineLanguage::SQL 对应上游唯一的 LanguageSQL，原生无效枚举值在准备期拒绝。
+FunctionResource 继续保留既有 UTF-16 单元表示，含重复项与未配对 surrogate，不在描述里加载
+类或资源；className 字段的 C++ getter 使用 function_class_name，避免覆盖树节点运行时类名接口。
+诊断 JSON 按代码单元转义，不是新增资源执行协议。SetVariable 只持有 targetVariables
+表达式与 sourceQuery child，不做赋值、查询或名称解析。
+
+目录关系依据 interface.scala:1055–1074、v2ResolutionPlans.scala 的完整定义与
+LeafNodeWithoutStats、Analyzer.lookupTableOrView 消费，以及 AnalysisTest 的临时视图元数据构造；
+MetadataResolverSuite 仅作为相关关系解析案例，不当作上述四个构造合同的直接单测。
+UnresolvedCatalogRelation 在构造检查 database 的 Option presence，空字符串仍算 present；
+TemporaryViewRelation 的可选 plan 不成为 children/expressions，且必须 resolved 并有
+VIEW_STORING_ANALYZED_PLAN 属性键，键值不作布尔解释。两者仍始终 unresolved；
+ResolvedPersistentView/ResolvedTempView 只公开空输出和原 dummy stats，不能当作查询 View 或 scan。
+
+CatalogTable、Identifier 与 options 复用既有 native qualification：保留完整声明值并复制固定
+Identifier 值实现，CatalogPlugin 则保留真正的 GC 图引用和对象身份，不用目录名称替代身份。
+Identifier.cpp 的现有工厂、展示、相等/hash 实现编译归属更正到 plans（analysis 仍已公开依赖 plans），
+匹配既有模块合同与固定 Spark sql/api 值接口归属；实现和 API 未改，不让 LP 为值类型反向链接 analysis。
+诊断文本标识元数据对象，完整 CatalogTable 仍由类型化 getter/复制/相等/hash 合同持有；
+不新增通用元数据 wire 格式或 Java/Scala 运行依赖。断言覆盖上述正常/拒绝、Option、资源字符串、
+隐藏计划和字段复制，独立准入入口覆盖 50 个节点、150 项检查，已通过聚焦运行验证。
 
 ## 标准 SQL 的逐算子补全
 
-PG adapter 与 LP 的完整两层映射、节点筛选及逐项缺口统一维护在[规划内核的两层对账](planning-kernel.md#bound-pg-lp-coverage)，不另建第二份节点状态表。本范围止于 adapter 与永久 LP；已有 PP 可复用，缺少 PP 的组合在下游准入处明确拒绝，不以此缩减合法 LP。streaming 与不必要的 Spark 专用节点不主动补齐。
+PG adapter 与 LP 的完整两层映射、节点筛选及逐项缺口统一维护在[规划内核的两层对账](planning-kernel.md#bound-pg-lp-coverage)，不另建第二份节点状态表。本范围止于 adapter 与永久 LP；已有 PP 可复用，缺少 PP 的组合在下游准入处明确拒绝，不以此缩减合法 LP。本节只描述 PG 接线；全量非 streaming LP 的翻译范围与状态归上节。
 
-纳入范围的 LP 实例合同尽量 1:1 采用固定 Spark 4.0.1；类型、函数、转换及局部计算语义由 DuckDB 提供，PG 已绑定表示经 adapter 适配。字段/children/expressions/output、resolved、复制/替换、规范化、约束及行数分别核对，保留差异须有依据。实例合同与 companion 帮助方法分开记账；例如 Project 的 `matchSchema` 用于 Dataset schema 协调，不能因未找到此方法就推断 SELECT 投影节点缺失，也不能把 Spark ANSI store assignment 政策直接当作 DuckDB 语义。
+纳入范围的 LP 实例合同以逐项 1:1 翻译固定 Spark 4.0.1 为目标；类型、函数、转换及局部计算语义由 DuckDB 提供，PG 已绑定表示经 adapter 适配。字段/children/expressions/output、resolved、复制/替换、规范化、约束及行数分别核对，保留差异须有依据。实例合同与 companion 帮助方法分开记账；例如 Project 的 `matchSchema` 用于 Dataset schema 协调，不能因未找到此方法就推断 SELECT 投影节点缺失，也不能把 Spark ANSI store assignment 政策直接当作 DuckDB 语义。
 
-本轮已核读 Project/Filter 的固定实现、LogicalPlanSuite 中 false Filter 行数上界、ConstraintPropagationSuite 的 Filter/Project 约束及 ColumnPruningSuite 的列裁剪组合。上游实现副本已与固定提交逐字节核对；本地已读实例输出、resolved、复制、约束、canonicalize 和 `Builder::build_block` 的 WHERE/HAVING/Project 构造。完整相关测试及 PG 表达式域尚未核完，不能由这些静态核对声明整项完成。按用户要求不编译、不运行测试。
+Project/Filter 既有静态核对覆盖固定实现、LogicalPlanSuite 中 false Filter 行数上界、ConstraintPropagationSuite 的 Filter/Project 约束及 ColumnPruningSuite 的列裁剪组合。上游实现副本已与固定提交逐字节核对；本地已读实例输出、resolved、复制、约束、canonicalize 和 `Builder::build_block` 的 WHERE/HAVING/Project 构造。完整相关测试及 PG 表达式域尚未核完，不能由这些静态核对声明整项完成。这些静态记录不代表本轮新增描述的编译或运行结果。
 
 ## 固定模块与当前状态
 
@@ -339,7 +577,7 @@ HasPartitionExpressions 捕获有效 numShufflePartitions，并要求最终数�
 <a id="local-relation"></a>
 ## LocalRelation 与 MultiInstanceRelation
 
-[LocalRelation](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/local_relation.hpp)及[实现](../../modules/query/catalyst/src/plans/logical/local_relation.cpp)按固定 LocalRelation.scala 的批处理叶节点合同移植；[MultiInstanceRelation](../../modules/query/catalyst/include/lemo/catalyst/analysis/multi_instance_relation.hpp)对应固定 analysis/MultiInstanceRelation.scala，虽位于 analysis 命名目录，属于规划节点 trait，不依赖 Analyzer 规则库。实际核读两个源文件全文、LogicalPlanSuite 的 LocalRelation/isStreaming 场景，以及 StatisticsCollectionSuite 的 SPARK-43383 六行 VALUES 行数案例。本范围不把 SparkDataStream/withStream 或 JVM Row/Product 转换助手登记为已移植；VALUES toSQL 诊断导出也尚未移植，生产并不依赖将 LP 再转 SQL 执行。
+[LocalRelation](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/local_relation.hpp)及[实现](../../modules/query/catalyst/src/plans/logical/local_relation.cpp)按固定 LocalRelation.scala 的批处理叶节点合同移植；[MultiInstanceRelation](../../modules/query/catalyst/include/lemo/catalyst/analysis/multi_instance_relation.hpp)对应固定 analysis/MultiInstanceRelation.scala，虽位于 analysis 命名目录，属于规划节点 trait，不依赖 Analyzer 规则库。实际核读两个源文件全文、LogicalPlanSuite 的 LocalRelation/isStreaming 场景，以及 StatisticsCollectionSuite 的 SPARK-43383 六行 VALUES 行数案例。本范围不把 SparkDataStream/withStream 或 JVM Row/Product 转换助手登记为已移植；源 toSQL 算法本批适配到[既有 native consumer 助手](../../modules/query/native_planning/include/lemo/native_planning/catalyst_local_relation_sql.hpp)，生产仍不依赖将 LP 再转 SQL 执行。
 
 叶节点保存 resolved output、共享不可变 LocalRelationData 合同和源 isStreaming 标记；[上层适配器](../../modules/query/native_planning/include/lemo/native_planning/catalyst_local_relation.hpp)将[原生列集合](planning-kernel.md#native-local-relation-data)接入该合同，LP 本身不包含存储服务头、不执行扫描；空 data handle 表示源默认空集合，类型由 output 保留，构造空关系不要求建立引擎连接。非空 handle（包括有类型的零行存储）核对列数与完整原生类型，拒绝错误对齐。output 作为源 Product 的表达式字段参与遍历/复制/规范化，producedAttributes 消除其输入引用，不把字段藏在表达式机制之外。LOCAL_RELATION pattern、叶节点 default visitor 与 maxRows/maxRowsPerPartition 保留；未新增与源码不一致的具名访客分支。
 
@@ -349,7 +587,11 @@ compute_stats 保留源 getSizePerRow(output) × data.length，空数据 sizeInB
 
 [EstimationUtils.get_size_per_row](../../modules/query/catalyst/src/plans/logical/statistics.cpp)保留 8 字节通用行开销、逐字段优先 avgLen 否则 defaultSize 的公式。类型宽度仅读取固定 DuckDB SDK 的只读类型布局元信息：实际核读固定 DuckDB TupleDataLayout.Initialize/GetDataWidth、build_probe_side_optimizer.cpp 的原生布局用法；每个类型的默认宽度采用单列 TupleDataLayout 数据宽度，不调用 DuckDB 全局优化器。VARCHAR/BLOB 已知 avgLen 使用原生 string_t 描述符额外宽度，取代源 UTF8String 的 12 字节。这是必须的 DuckDB 布局域适配，不复制 Spark 类型 defaultSize 表，也不使用 Hash 表完整成本、已分配内存或文件字节冒充行宽。公式使用 BigInt 累加；这里的宽度不包含完整变长 payload 或实际 spill 内存。
 
-[catalyst_local_relation](../../modules/query/catalyst/tests/local_relation_test.cpp)使用真实原生集合验证未解析字段/类型与宽度拒绝、空/非空行界、schema 注释、新实例身份与自连接、输出表达式复制、规范化、同值不同存储/异值哈希碰撞、clone、流标记元信息，以及空统计、六行统计开关和缓存快照/CBO default visitor。源测试的 SQL 是测试夹具，由 DuckDB 生成数据，不是生产 LP adapter。未执行 JVM Spark suite；尚无 LocalTableScanExec/Task lowering、完整 LocalRelation/ConvertToLocalRelation 批次、完整 Analyzer 或 PG 新链路验证；[空关系传播基类及当前节点分支](catalyst-rules.md#propagate-empty)已另外接入，不能把本叶节点通过当成这些消费者已完成。
+本批补齐 output/data/isStreaming/stream 四字段 code/JSON，完整输出属性不截断25列；完成数据与 stream 仅用不透明元信息，普通诊断不扫描/导出行值。源 LocalRelation.scala:110–121 的显式 toSQL 另由 lemo_catalyst_duckdb 的 local_relation_to_sql 自由函数适配：先要求非空，认证已有 controlled native data，沿原生切片扫描顺序逐值调用 DuckDB Value.ToSQLString，并用 native type 的显式 CAST 保窄类型，再按源 VALUES/别名/原始列名拼接。此助手使用 native SQL 方言，不承诺 Spark SQL/JVM 字节格式；不在 LP 保存计算服务，也不用于 Task 传输或生产计划重执行。未知 provider 明确拒绝，未新增行/值 codec、PP、Stage、调度或提交。
+
+实读固定 Spark LocalRelation.scala 全文、原生集合/adapter/BasicOperators/LocalTableScan 消费链，以及固定 DuckDB 2.0.0 value.cpp:1734–1820 的 ToSQLString 和 test_value_to_sql_string.cpp 的 MAP/STRUCT/BIT/UNION roundtrip 案例。DuckDB 归档 SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00` 与下载清单匹配；未运行上游测试。新增27属性四字段、非空/未知 provider 拒绝，以及 NULL/重复/窄整数、切片、STRUCT/MAP/DECIMAL 的实际 native SQL 往返断言；真实 LP 三门对 controlled LocalRelation 的既有接纳单列验证。本批独立审查完成，`runs/test-runner/20261201T181729Z-eba093e9/report.json` 的完整描述、实际 SQL 往返及拒绝边界、真实三门接纳、模块与文档全部通过。
+
+[catalyst_local_relation](../../modules/query/catalyst/tests/local_relation_test.cpp)使用真实原生集合验证未解析字段/类型与宽度拒绝、空/非空行界、schema 注释、新实例身份与自连接、输出表达式复制、规范化、同值不同存储/异值哈希碰撞、clone、流标记元信息，以及空统计、六行统计开关和缓存快照/CBO default visitor。源测试的 SQL 是测试夹具，由 DuckDB 生成数据，不是生产 LP adapter。未执行 JVM Spark suite；当前源码已有 BasicOperators→LocalTableScanExec→native LocalTableScan RDD/Task 消费者，本批不以 LP/诊断测试认证该 PP/Task 路径；完整 LocalRelation/ConvertToLocalRelation 批次、完整 Analyzer 或 PG 新链路验证也不由本批外推；[空关系传播基类及当前节点分支](catalyst-rules.md#propagate-empty)已另外接入，不能把本叶节点通过当成这些消费者已完成。
 
 <a id="sample-expand"></a>
 ## Sample / Expand
@@ -428,7 +670,7 @@ validateSchemaOutput 按 DataTypeUtils.equalsIgnoreNullability 语义比较按�
 <a id="observation-lateral"></a>
 ## CollectMetrics 与 Lateral 描述
 
-[basic_logical_operators.hpp](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/basic_logical_operators.hpp)与[实现](../../modules/query/catalyst/src/plans/logical/observation_lateral.cpp)按固定 basicLogicalOperators.scala 接入 CollectMetrics 和 LateralJoin；[LateralSubquery](../../modules/query/catalyst/include/lemo/catalyst/expressions/lateral_subquery.hpp)及[实现](../../modules/query/catalyst/src/plans/logical/lateral_subquery.cpp)按固定 expressions/subquery.scala 接入完整同名表达式描述，归 cspark_catalyst_plans，避免通用表达式库反向依赖 LP。这些类为[PlanHelper 位置检查](#optimized-integrity)提供真实类型依赖，不以名称或 subtree pattern 代替类型识别。
+[basic_logical_operators.hpp](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/basic_logical_operators.hpp)与[实现](../../modules/query/catalyst/src/plans/logical/observation_lateral.cpp)按固定 basicLogicalOperators.scala 接入 CollectMetrics 和 LateralJoin；[LateralSubquery](../../modules/query/catalyst/include/lemo/catalyst/expressions/lateral_subquery.hpp)及[实现](../../modules/query/catalyst/src/plans/logical/lateral_subquery.cpp)按固定 expressions/subquery.scala 接入完整同名表达式描述，归 lemo_catalyst_plans，避免通用表达式库反向依赖 LP。这些类为[PlanHelper 位置检查](#optimized-integrity)提供真实类型依赖，不以名称或 subtree pattern 代替类型识别。
 
 CollectMetrics 保存 name、metrics、child、dataframeId。resolved 惰性检查名字非空、指标非空且全部已解析、普通孩子已解析；不在构造时拒绝空描述，也不在 resolved 里增加指标语义检查。输出、metadataOutput、两个 maxRows 边界来自孩子；指标只参与表达式遍历、输入引用、复制和规范化，不增加关系输出或 producedAttributes。先执行 QueryPlan 的正常规范化，再将 dataframeId 归零；name 保留。继承 UnaryNode 约束及 default stats/distinct-key 访客，无新增 intrinsic pattern 或 ordering 保证。仅字节 default 取普通孩子正字节乘积；Basic default 另按源规则计算普通孩子正行数乘积，清除列/runtime 信息，不因指标输出宽度修改关系估算。
 
@@ -438,7 +680,11 @@ LateralJoin 的普通孩子只有 left；right 是 LateralSubquery 表达式，�
 
 为支持源 LateralJoin 的覆盖点，QueryPlan.all_attributes 和 LogicalPlan.children_resolved 已设为 virtual；默认实现不变。canonicalization 经 allAttributes 动态取得左右字段作用域。C++ 只适配类型安全复制、惰性缓存和诊断格式，没有将右侧改为普通二元 Join，或引入逐外行计算器。
 
-实际核读 PlanHelper/ExprUtils 的相关调用、上述三个类、QueryPlan.allAttributes、LogicalPlan.childrenResolved，以及三个访客的 default 分支；AnalysisSuite 的 CollectMetrics resolved/canonicalization 场景、ResolveSubquerySuite 的 lateral 去重/歧义/限定名场景和 PullupCorrelatedPredicatesSuite 的 lateral 幂等组合用于核对边界。[catalyst_observation_lateral](../../modules/query/catalyst/tests/observation_lateral_test.cpp)验证描述、解析状态/作用域、输出身份与 NULL 性、复制、规范化、默认访客和基础 virtual 交接。未移植或运行这些 JVM suites；指标内容/重名检查、相关引用分析/去重/去关联、窗口函数及 frame 分析/lowering、完整 CheckAnalysis/Optimizer 批次、指标采集与 lateral DuckDB Task 执行均仍待完成，生产入口未消费本批节点。
+实际核读 PlanHelper/ExprUtils 的相关调用、上述三个类、QueryPlan.allAttributes、LogicalPlan.childrenResolved，以及三个访客的 default 分支；AnalysisSuite 的 CollectMetrics resolved/canonicalization 场景、ResolveSubquerySuite 的 lateral 去重/歧义/限定名场景和 PullupCorrelatedPredicatesSuite 的 lateral 幂等组合用于核对边界。[catalyst_observation_lateral](../../modules/query/catalyst/tests/observation_lateral_test.cpp)验证描述、解析状态/作用域、输出身份与 NULL 性、复制、规范化、默认访客和基础 virtual 交接。未运行这些 JVM suites；本节不据 LP/独立规则证据推断完整 CheckAnalysis/Optimizer、指标采集或 lateral DuckDB Task 已完成，分析/优化各模块当前进展以对应 owner 为准。实际 native read 门禁已接纳限定 Lateral 输入的 Analyzer/Optimizer Before，After 对尚未降低的 LateralJoin 明确拒绝。
+
+本次逐项复核 basicLogicalOperators.scala:2038–2093 与 subquery.scala:474–503 完整声明，以及 native read Analyzer/Optimizer 的实际 Lateral 分支。补 LateralJoin 的 left/right/joinType/condition 和 LateralSubquery 的 plan/outerAttrs/exprId/joinCond/hint 全量 code/JSON，不再用截断显示或计数替代 Product 字段。ExprId 保 id 与完整 process_id，hint 保原有 native 表示；不承诺 JVM 文本字节格式。PlanParserSuite:798–812 的条件/多 lateral 构造用例已读未运行。
+
+新增超过 25 外部表达式、held plan/完整 ExprId/hint、clone/canonical 及真实门禁断言：无外部引用的独立 Range 右计划可被 Analyzer/Before 接纳，capture 元数据不匹配会拒绝，After 要求已降低。原有 observation_lateral suite 一并验证解析/metadata/GC 交接。本批独立审查未见产品问题。`runs/test-runner/20261201T172448Z-c51d650a/report.json` 的 admission/observation_lateral/module/documentation 已通过；formal 的 held-plan JSON 列名预期误依赖尚未逐项复核的 LocalRelation formatter，已改为同时检查完整 code 中列名和 JSON 中真实 plan/class。该历史 AsOf/Lateral 批次未修复 LocalRelation JSON；当前完整描述与后续验证归[LocalRelation owner](#localrelation-与-multiinstancerelation)。剩余 formal 由 `runs/test-runner/20261201T174707Z-388d962f/report.json` 通过覆盖，产品代码相同，复用前份 admission/observation 成功证据。
 
 <a id="optimized-integrity"></a>
 ## 优化计划完整性校验链
@@ -753,7 +999,11 @@ CTERelationRef 缺少 statsOpt 及 UnionLoopRef 的默认统计只给出 default
 
 [MergeRows 节点及指令](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/merge_rows.hpp)/[实现](../../modules/query/catalyst/src/plans/logical/merge_rows.cpp)按固定 Spark 4.0.1 `plans/logical/MergeRows.scala` 全文接入，保留 isSourceRowPresent、isTargetRowPresent、三个有序 Instruction 序列、checkCardinality、output、child。Instruction 是真实 Unevaluable 表达式，nullable=false、dataType 为 native SQLNULL；Keep 的 children 为 condition+output，Discard 为 UnaryLike，Split 另保留 output/otherOutput 两段边界。相同平铺 children 不代表不同 Split 分组相等；三个序列的边界也参与节点身份。指令不执行 C++ 行计算。
 
-producedAttributes 只含 output 中不属于 inputSet 的属性；references 合并普通表达式引用再减产出。当 checkCardinality=true 时，先按查询 resolver 从 child.output 找**首个** `__row_id`，缺失显式失败，并将其作为隐式必要输入。C++ Options 捕获既有 case-sensitive 配置；修改孩子后重新计算引用缓存，不复用旧引用。该事实由 [ColumnPruning](catalyst-rules.md#column-pruning) 消费，避免误删 cardinality 判定列。源声明未在节点执行条件或行数检查，本实现也不借元信息补出 MERGE runtime。
+producedAttributes 只含 output 中不属于 inputSet 的属性；references 合并普通表达式引用再减产出。当 checkCardinality=true 时，先按查询 resolver 从 child.output 找**首个** `__row_id`，缺失显式失败，并将其作为隐式必要输入。C++ Options 捕获既有 case-sensitive 配置；默认构造现读取当前 SQLConf，显式 Options 重载保留。源在首次 lazy references 求值读取 conf.resolver，C++ 采用查询构造时布尔快照、不持有配置对象；该适配不新增 Source Product 字段。缺完整 Java equalsIgnoreCase 资格时，不敏感查找遇到非 ASCII 名字显式拒绝；关闭 cardinality 不做该查找。修改孩子后重新计算引用缓存，不复用旧引用。该事实由 [ColumnPruning](catalyst-rules.md#column-pruning) 消费，避免误删 cardinality 判定列。源声明未在节点执行条件或行数检查，本实现也不借元信息补出 MERGE runtime。
+
+本次再逐项核读 MergeRows.scala 全文、analysis/package.scala:40–41 的 resolver、RewriteMergeIntoTable.scala:205–236/345–374 与 DataSourceV2Strategy.scala:338–343 的真实消费者。补八个 LP Product 字段的完整 code/JSON，Keep/Discard/Split 补 condition/output/otherOutput；完整诊断不再复用 maxFields=25 的显示串，simpleString 仍按源只显示截断 output。Split 相同 flat children 不同输出边界和三个 instruction 组边界在完整诊断也保持可见。
+
+新增 formal 断言覆盖超过 25 字段、全部 source Product、Split/三组边界、隐式 row ID/产生属性、默认 case-sensitive 配置、显式覆盖和 Unicode 拒绝/关闭 cardinality。已有 ColumnPruning 消费测试同时纳入本批，native Analyzer/Optimizer Before/After 对 MergeRows 明确拒绝。源码虽有 MergeRowsExec 声明，不据此开放实际 native read 规划或声称 MERGE 执行已支持。本批产品改动已独立审查无发现；既有 ColumnPruning 夹具先补 IsNotNull 直接 include，再补与独立 LP 准入夹具相同的 PRIVATE 现有实现/诊断库链接。准备失败报告为 `runs/test-runner/20261201T170950Z-a26db1df/report.json`、`runs/test-runner/20261201T171549Z-61c79d10/report.json`；均未进入测试。`runs/test-runner/20261201T171753Z-e5b32939/report.json` 中 formal/ColumnPruning/module/documentation 通过，准入夹具因缺 SQLConf runtime host 报错；已补与现有 analyzer/optimizer-read 测试相同的 planner_conf_fixture 初始化，产品代码未变，剩余准入/module/doc 已由 `runs/test-runner/20261201T171945Z-309a6922/report.json` 通过覆盖；产品代码相同，formal/消费者复用前份成功证据，独立审查均无发现。
 
 [AttachDistributedSequence](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/attach_distributed_sequence.hpp)对应固定 `pythonLogicalOperators.scala:346–361` 的纯节点：sequenceAttr 放在 child.output 前，producedAttributes 为该列，普通 expressions 仅该属性；复制保留身份、孩子和诊断字段，不新增 intrinsic pattern。内部函数/API、序号计算、缓存及 RDD 机制均未实现。实际核对 FunctionRegistry、Dataset.withSequenceColumn、Scala dataframe 测试及 pandas 调用：它主要用于 pandas 默认索引，但存在 Scala internalFn 调用，不能简单称为“只有 Python 可到达”。
 
@@ -780,9 +1030,9 @@ children 始终为 values 后接唯一 ListQuery，普通复制重建 value 惰�
 <a id="unresolved-relation-bridge"></a>
 ## UnresolvedRelation 与 AnalyzerBridgeState
 
-[UnresolvedRelation](../../modules/query/catalyst/include/lemo/catalyst/analysis/unresolved_relation.hpp)及[实现](../../modules/query/catalyst/src/analysis/unresolved_relation.cpp)对应固定 Spark 4.0.1 `analysis/unresolved.scala:109–167`；[NamedRelation](../../modules/query/catalyst/include/lemo/catalyst/analysis/named_relation.hpp)对应 `analysis/NamedRelation.scala`，原文均已核读。保留UnresolvedLeafNode/NamedRelation职责、multipartIdentifier/options/isStreaming、空output/未resolved、内建UNRESOLVED_RELATION pattern、name/tableName及skipSchemaResolution默认false。限定名不做目录扩展或大小写折叠；诊断名称按源 `CatalogV2Implicits.MultipartIdentifierHelper` 与 `QuotingUtils.quoteIfNeeded` 转义反引号。
+[UnresolvedRelation](../../modules/query/catalyst/include/lemo/catalyst/analysis/unresolved_relation.hpp)及[实现](../../modules/query/catalyst/src/analysis/unresolved_relation.cpp)对应固定 Spark 4.0.1 `analysis/unresolved.scala:109–167`；[NamedRelation](../../modules/query/catalyst/include/lemo/catalyst/analysis/named_relation.hpp)对应 `analysis/NamedRelation.scala`，原文均已核读。保留UnresolvedLeafNode/NamedRelation职责、multipartIdentifier/options/isStreaming、空output/未resolved、内建UNRESOLVED_RELATION pattern、name/tableName及skipSchemaResolution默认false。补两个 TableIdentifier companion 构造入口，保持 nameParts 原顺序与 present-empty 分段；限定名不做目录扩展或大小写折叠。空序列可构造，仅访问 name/tableName 时按源 helper 抛 `_LEGACY_ERROR_TEMP_1186`（无 SQLstate/参数）。诊断名称按源 `CatalogV2Implicits.MultipartIdentifierHelper` 与 `QuotingUtils.quoteIfNeeded` 转义反引号。
 
-require_write_privileges按源序列（包括重复）写入 `__required_write_privileges__`，非空时复制计划，空序列保持原对象；clear仅在存在该键时复制。复制options使用源delegate的规范键，不从original另造合并规则。TableWritePrivilege只表达INSERT/UPDATE/DELETE要求，不执行权限检查；PG/目录的实际权限权威未因此接通。C++普通叶子复制、结构hash/equality及诊断保留三个字段。
+require_write_privileges按源序列（包括重复）写入 `__required_write_privileges__`，非空时复制计划，空序列保持原对象；clear仅在存在该键时复制。复制options使用源delegate的规范键，不从original另造合并规则。TableWritePrivilege只表达INSERT/UPDATE/DELETE要求，不执行权限检查；PG/目录的实际权限权威未因此接通。C++普通叶子复制、结构hash/equality及完整 as_code/JSON 保留三个字段；显示名称沿现有本机样式，不承诺 JVM 文本字节一致。
 
 [CaseInsensitiveStringMap](../../modules/query/catalyst/include/lemo/catalyst/util/case_insensitive_string_map.hpp)按固定 `sql/util/CaseInsensitiveStringMap.java` 保留原始键map与规范键delegate；查询、entries、key_set/values及equals使用delegate，as_case_sensitive_map保留构造输入。C++的hash也按delegate值生成，保留固定Java类 `Objects.hash(delegate)` 的等价键哈希一致合同；使用既有C++字符串hash，不承诺与JVM的数值一致。值不做折叠。put/remove/put_all/clear拒绝修改，C++视图仅提供const访问；不引入Java集合可变视图副作用。当前ASCII key折叠及Boolean/Int/Long getter/default已实现；重复规范键按本机有序map遍历最后写入，不承诺Java HashMap不确定的遍历顺序。非ASCII option key及已有值的Double getter明确抛UnsupportedMetadataOperation，而不是错误地按ASCII/宽松浮点规则接受。
 
@@ -793,9 +1043,10 @@ require_write_privileges按源序列（包括重复）写入 `__required_write_p
 | 待办 / 所属模块 | 影响与完成条件 |
 |---|---|
 | Unicode option-key Locale.ROOT折叠、Double.parseDouble语法及Java结构化错误对应 / catalyst util | 当前明确拒绝未支持域；按固定源补对应特殊字符/数字语法与错误验证，不作为Hybrid模式结构的前置 |
-| TableIdentifier便捷构造 / analysis identifiers | 当前直接以长期multipartIdentifier构造；引入源TableIdentifier时补两项companion重载，不通过字符串重新解析 |
 | legacy发布点与完整View / analysis resolver | RelationId、限定名扩展及Bridged provider已按源接入；Hybrid已建立双路bridge并消费，默认Analyzer仍未发布真实metadata，View配置交接未接。保留source metadata authority与重新映射，不以空map、指针键或bridge miss后二次目录查询替代 |
 | Hybrid bridge生命周期与路由 / analysis | 本轮只闭合永久map及context承载；仍需双路创建/非双路清空/finally恢复和源异常选择验证，不能宣称完整Hybrid已实现 |
+
+本次逐项补验 TableIdentifier 两重载、None/Some(empty) 名称、非 ASCII 名称引用、完整 options 诊断、空名结构化错误、权限 helper、clone/hash 与 NamedRelation 默认角色；实际 Analyzer/Optimizer Before/After 均拒绝 UnresolvedRelation，未添加目录解析或 PP。已通过聚焦运行与独立审查（`runs/test-runner/20261201T164636Z-f4393087/report.json`）。
 
 [WithWindowDefinition、序号及Lazy占位和Substitution六规则](catalyst-rules.md#substitution-batch)已接当前描述域；不表示Window完整分析或Task计算完成。
 
@@ -867,3 +1118,1254 @@ nodeId 以16字节 UUID 元数据表示，delay 采用 DuckDB `interval_t` 的 m
 [查询包装](../../modules/query/catalyst/include/lemo/catalyst/analysis/parameterized_query.hpp)沿既有UnresolvedUnaryNode，保留child、argNames/argValues或args；args是QueryPlan真实表达式字段，可由原表达式遍历改写，全部值/名字参与hash/结构相等。原nonempty断言保持；Name包装的长度一致性按源留Bind时检查，不以构造器提前改变等待/错误顺序。map入口先建立匹配的名字/值序列，绑定时最后重复名覆盖，规则不预先执行参数。
 
 [SupervisingCommand](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/command.hpp)沿源LeafCommand，提供同步变换监督计划的原虚接口；隐藏计划的存储/复制/展示由具体命令负责，当前无真实Explain producer或执行器。框架规则通过此角色递归下移包装，不能直接把隐藏计划加入普通children。详细原绑定/停止边界、错误、待办及验证归[参数规则owner](catalyst-rules.md#query-parameters)，不以这些描述证明默认Analyzer/PG/Task已闭合。
+
+### 视图与 DESCRIBE 描述
+
+新增 [三个视图命令](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/v2_view_commands.hpp)
+AlterViewAs、AlterViewSchemaBinding、CreateView，以及
+[DescribeRelation、DescribeColumn 与输出 schema helper](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/v2_describe_commands.hpp)。
+实读固定 v2Commands.scala:680–710/1328–1380、DescribeCommandSchema.scala、analysis/view.scala
+五种 ViewSchemaMode，以及 ResolveSessionCatalog 的 describe/view 消费。
+上游取证包括 DescribeTableParserSuite、DDLParserSuite 的 CREATE/ALTER VIEW 字段案例；
+未发现直接构造 AlterViewSchemaBinding 的上游单测，不声称上游已验证本地实现。
+
+两个二元视图命令保持真正 CTEInChildren 角色，withCTEDefs 仅给 query/right 包装
+WithCTE，空定义也包装，目标 child/left 不变。CreateView 保全部十个声明字段、
+重复列名、可选空串和 allowExisting/replace 原值，不额外引入构造校验或目录访问。
+Describe 保显式 output，默认每次生成新属性，精确保留名称、VARCHAR、nullable、comment
+元数据；DescribeColumn 表达式顺序为 column 后跟 output。复制、相等/hash、表达式替换、
+CTE 包装与真实准入拒绝均扩展既有聚焦测试；本五项独立审查未发现可操作问题，实例合同与真实准入拒绝已通过聚焦运行验证，未接通 PP。
+
+### 动态 SQL 与内部表达式宿主
+
+新增 [ExecuteImmediateQuery](../../modules/query/catalyst/include/lemo/catalyst/analysis/execute_immediate_query.hpp)
+与 [DummyExpressionHolder](../../modules/query/catalyst/include/lemo/catalyst/encoders/dummy_expression_holder.hpp)。
+实读固定 executeImmediate.scala:38–215、ExpressionEncoder.scala:289–300/356–359 及
+QueryPlan.scala:221–302。前者保 args、query 的 Either 分支、targetVariables、unresolved
+叶角色与 EXECUTE_IMMEDIATE pattern；通用表达式遍历只处理 args/targets，不解包 Either。
+后者与上游一致，即使持有未解析表达式也保持 resolved=true，空 output，不提供 encoder。
+使用有类型的 PlanningBorrow 和 traced Member 保存引用，Either 用有类型 variant 出入，
+堆内存储分支由可选文本与受追踪变量表示；JSON 是诊断表示，不增加公共 wire 协议。
+
+实读 ExecuteImmediateEndToEndSuite 的会话变量与禁止脚本用例，以及 ExpressionEncoderSuite
+的编码/解码案例；这些是消费者取证，不冒称直接覆盖两节点合同或已在本地运行。
+新增断言核对隐藏 query、表达式顺序/重复/替换及 target 类型、分支、强制 resolved、
+复制/hash/tag 和真实拒绝。本两项独立审查未发现可操作问题，实例合同及真实准入拒绝已通过聚焦运行验证；不移植解析、变量绑定或对象执行。
+
+### 既有参数查询与未解析中间节点逐项复核
+
+核对既有 NameParameterizedQuery、PosParameterizedQuery、UnresolvedHaving、
+UnresolvedSubqueryColumnAliases、UnresolvedInlineTable、ResolvedInlineTable，
+以及 ParameterizedQuery、UnresolvedNode/LeafNode/UnaryNode 四个抽象组成。
+对应现有 analysis 描述头及 plans/analysis 实现，不为已有定义重复新增同名类。
+实际核读固定 parameters.scala:68–112、unresolved.scala:47–56/175–197/993–1006/1094–1103、
+QueryPlan 表达式收集、ResolveInlineTables、Analyzer 的别名与 HAVING 消费及 BindParameters。
+上游 ParametersSuite 的命名/位置/大小写/CTE、ResolveInlineTablesSuite 的维度/可计算性/
+未解析表达式、PlanParserSuite 的列别名用例均作源码取证，未在本地执行 Spark。
+
+新增实例断言覆盖参数非空前置条件、独立 names/values 序列（不额外要求等长）、
+map companion 名值关联、重复与大小写、unresolved 父角色、pattern、全部字段的
+复制/hash/tag 和表达式改写。inline 描述保留 ragged/空行，形状与类型校验仍由分析器
+负责；ResolvedInlineTable 以 rows 后跟 output 的顺序暴露表达式，不因为类名含 Resolved
+就强制 resolved=true。此六项及抽象角色已通过独立审查与聚焦实例运行，六项在三个真实准入阶段均明确拒绝。
+本次未迁移参数绑定、HAVING lowering 或 inline 求值，源码及运行状态分别记账。
+
+### TVF 与窗口定义宿主逐项复核
+
+核对既有 UnresolvedTableValuedFunction、UnresolvedTVFAliases、WithWindowDefinition。
+实读固定 unresolved.scala:208–273、basicLogicalOperators.scala:860–868、
+CatalogV2Implicits.FunctionIdentifierHelper、QueryPlan 的 Map 遍历，以及 Analyzer 的
+ResolveFunctions/WindowsSubstitution。上游 PlanParserSuite 的 TVF 别名、query organization
+和 window spec 用例作取证，未执行上游测试。
+
+TVF 保 multipart/字符串/FunctionIdentifier 三种构造入口，后者按固定 helper 只取
+数据库与函数名，不自行引入 catalog；保参数顺序、重复、batch 默认值、未解析角色与 pattern。
+窗口定义 Map 的 value 不进入通用表达式遍历，按源合同只依据 child 判断 resolved，
+保 forPipeSQL、大小写不同的键、复制/Trace/hash；不把 map 中的未解析 spec 当成节点自身
+尚未解析。新增合同与真实准入拒绝断言，本三项独立审查未发现可操作问题，合同及真实准入拒绝已通过聚焦运行验证；不接入 TVF 解析、
+窗口定义展开、PP 或 streaming 执行。
+
+### 目录名字与命名空间逐项复核
+
+核对既有 UnresolvedNamespace、CurrentNamespace、UnresolvedFunctionName、
+UnresolvedIdentifier、ResolvedNamespace、ResolvedIdentifier 及 LeafNodeWithoutStats。
+实读固定 v2ResolutionPlans.scala 的各定义、ResolveCatalogs 的 namespace/identifier
+消费和 Analyzer.ResolveFunctions；DDLParserSuite 的 SHOW VIEWS、ANALYZE TABLES、
+DESCRIBE/REFRESH FUNCTION 案例作上游取证，未运行 Spark。
+
+构造保原名称片段、fetchMetadata/allowTemp 默认 false、函数名两种 Option 的空与缺失，
+不在 LP 访问目录。resolved 叶保真实 CatalogPlugin 对象身份、Identifier 值相等、
+完整 metadata，以及不触发估计的 DUMMY stats。CurrentNamespace 采用既有每 host
+单例适配 JVM object，不共享跨 GC host 句柄；复制保持单例。新增字段、默认值、
+Option/身份、单例、复制/hash/tag、空 output 与真实准入拒绝断言，已通过独立复审及聚焦运行。
+ResolvedTable 的 create 工厂与本批限定域、独立验证状态见[当前 owner](catalyst-catalog.md#resolved-table-definition)，不由此处目录节点的历史验证外推。
+
+本组运行准备发现：调用目录名字描述会将既有 v2_resolution_plans.cpp 静态库对象连入，
+其中相邻 ResolvedTable 引用 Table/TableCatalog 的 RTTI/key methods；后两者现有实现
+属于 lemo_catalyst_analysis，Table::columns 还依赖分析错误类型。实例测试目标因此
+PRIVATE 链接现有 lemo_catalyst_analysis，保持产品编译归属与依赖方向不变；不移动这些
+目录实现、不增加生产 plans→analysis 依赖，也不在描述测试中进行目录访问。
+独立审查还纠正新增断言：Identifier 经过既有 native qualification 复制，比较完整值相等
+并确认调用方地址已替换，不误要求原 shared_ptr 身份。
+
+### 既有 SHOW、DESCRIBE 与 DROP 命令逐项复核
+
+核对 DescribeNamespace、ShowNamespaces、ShowTables、ShowTableProperties、DropFunction、
+DropVariable、NoopCommand。实读固定 v2Commands.scala 对应定义与 companion、
+DataSourceV2Strategy 的目录命令消费、ResolveCatalogs/ResolveSessionCatalog 的降低边界；
+上游 DescribeNamespaceParserSuite、ShowNamespacesParserSuite、ShowTablesParserSuite、
+DropVariableParserSuite、DDLParserSuite 函数命令与 PlanResolutionSuite 的属性目录解析
+用例作源码取证，未执行 Spark。
+
+保留四个输出 schema 的名称、类型、可空性，DescribeNamespace 两列的 comment 元数据，
+默认每次生成新 Attribute；显式输出可为空或非默认形状。可选 pattern/propertyKey 保
+None 与 Some(空串) 差异，Noop 保命令及标识符，不触发任何目录动作。
+新增字段、输出替换/类型拒绝、默认 schema 与身份、child/copy/hash/tag、Command stats
+和真实准入断言。此七项已通过独立审查及聚焦合同/准入运行；只核对 LP，不将既有 PP 描述或上游策略
+当成本地目录执行能力，不放宽 native read 准入。
+
+### 缓存命令、变量与命令角色逐项复核
+
+核对既有 CacheTable、CacheTableAsSelect、UncacheTable、CreateVariable，以及 Command、
+LeafCommand、UnaryCommand、BinaryCommand、AnalysisOnlyCommand、SupportsSubquery 六个角色。
+实读固定 v2Commands.scala:1422–1480/1585–1592、Command.scala、TreeNode.clone 的
+containsChild 条件、Analyzer.HandleSpecialCommand 和本地 DataSourceV2Strategy 消费。
+上游 DDLParserSuite CACHE TABLE、DeclareVariableParserSuite、CachedTableSuite 的
+lazy 与临时函数用例作取证，未执行 Spark 或测试缓存执行。按源定义，两个 Cache 构造
+入口的 options 为必填，移除既有 C++ 额外默认值；源码搜索未发现依赖省略 options 的调用。
+
+保留缓存全部原字段、isAnalyzed/referredTempFunctions 默认值。分析完成后普通 children
+为空，原查询留在 innerChildren/childrenToAnalyze；复制保持隐藏引用、相等/hash 与
+GC tracing，不把隐藏子树交给普通 child 改写。markAsAnalyzed 只构造描述状态，
+CacheTableAsSelect 从真实 AnalysisContext 复制临时函数集合，之后上下文修改不改变快照。
+CreateVariable 保 DefaultValueExpression、有类型替换和 SupportsSubquery，不解析或求值。
+新增状态、隐藏子树、字段/快照、复制/hash/tag 与四项准入拒绝断言，目前待独立审查及运行；
+已有缓存策略/PP 的执行状态仍由执行 owner 单独维护，本轮不改变缓存实现或 native read 准入。
+
+### 基本查询与规划边界逐项复核
+
+核对既有 OneRowRelation、ReturnAnswer、Distinct、Subquery。实读固定
+basicLogicalOperators.scala:47–75/1788–1796/1929–1941、SparkStrategies 的 ReturnAnswer
+及 SpecialLimits、ReplaceDistinctWithAggregate、Subquery.fromExpression 与相关本地
+策略/准入消费者。LogicalPlanSuite 的 OneRowRelation 场景、ReplaceOperatorSuite 和
+既有 spark_planner_test 的边界断言作取证；新增聚焦运行不外推 PP 执行。
+
+OneRowRelation 保空 output/单行上界/sizeInBytes=1，stats 不额外填 rowCount。
+ReturnAnswer/Distinct 保原 output/maxRows，Subquery 保 correlated 与 companion，
+只透传 ordering，不发明 maxRows。当前准入分阶段保持原行为：OneRowRelation
+允许；Distinct 允许分析与优化前，优化后必须降低；Subquery 只允许优化器根边界，
+分析入口拒绝；ReturnAnswer 已有内部 SparkPlanner 消费，但 native read 输入拒绝。
+本四项已通过独立审查及聚焦合同/真实准入运行；本轮累计 261 项准入断言包含 254 项拒绝与 7 项接收，不再将支持节点记为统一拒绝。
+
+相邻 Range 完整核对发现其 Expression 构造入口与 companion 的 toLong/toInt/castAndEval
+尚缺（固定 basicLogicalOperators.scala:892–920/980–997）。现有 long 字段、统计等候选
+不能因此记为 1:1 完成；清单保留这一已确认合同缺口，后续仍需沿既有 DuckDB 表达式
+求值边界补齐或明确拒绝对应入口，不在 LP 新写第二个表达式解释器。
+
+### 批处理 Python group/cogroup 描述
+
+新增 [FlatMapGroupsInArrow、FlatMapCoGroupsInPandas、FlatMapCoGroupsInArrow](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/python_group_descriptions.hpp)，
+并复核既有 FlatMapGroupsInPandas。实读固定 pythonLogicalOperators.scala:31–132/232–255、
+SparkStrategies PythonEvals 的对应消费，以及本地既有 Python 描述与准入检查。
+上游 test_arrow_grouped_map.py 的 applyInArrow、test_arrow_cogrouped_map.py 的左右表及
+key/schema、test_pandas_cogrouped_map.py 的空侧/不同 schema 用例作源码取证，未执行 Python。
+
+保全部 grouping/function/output/child 或两个 groupingLen/function/output/left/right 字段，
+不要求 function 在构造时已是某种具体 PythonUDF。group map producedAttributes 只取输出；
+cogroup references 按左右 grouping 前缀加函数引用，再减输出。Seq.take 对负值取空、
+超长截断，保留源构造域，不额外发明 count 校验。复制、字段替换、Attribute 类型约束、
+相等/hash/Trace 及引用边界均扩展聚焦测试；本四项已通过独立审查及聚焦合同/真实准入运行。
+后续逐项复核确认两个 group 节点 code 仅打印函数，遗漏源 Product 的 grouping/output/child，Pandas JSON 也为空；本批按固定 TreeNode.asCode:1089–1097 补齐，保短显示函数原有 maxFields 限制。新增相同函数逐字段变化、27属性及 clone 完整诊断断言，独立审查完成，`runs/test-runner/20261201T180746Z-d4e46fb3/report.json` 的完整诊断/实例、真实准入、模块与文档通过；早先实例/准入通过不证明这处诊断合同。
+
+Python 进程、Arrow/Pandas 批数据、PP 与 streaming/stateful 节点均未新增；真实 read
+Analyzer/Optimizer 准入应继续拒绝。MapInPandas/MapInArrow 的后续受管描述与未接执行范围见下节，未因本组完成而把整个 Python 家族记为已支持。
+
+### 既有 Python UDF、UDTF 与序列描述逐项复核
+
+核对 BatchEvalPython、ArrowEvalPython、BatchEvalPythonUDTF、ArrowEvalPythonUDTF、
+AttachDistributedSequence 与 BaseEvalPython/BaseEvalPythonUDTF 两角色。实际核读固定
+pythonLogicalOperators.scala:255–370 及本地 python_logical_operators.hpp/.cpp、
+udtf.hpp、attach_distributed_sequence.hpp 和 SparkStrategies 消费。上游
+ExtractPythonUDFsSuite 的 LocalLimit、PythonUDTFSuite 的函数声明、ColumnPruningSuite
+的分布式序列输出删除案例作消费者取证，未执行 Python、优化器家族回归或 PP。
+
+保原 UDF/UDTF 字段、evalType 原 Int、requiredChildOutput/resultAttrs 有序序列；
+scalar eval 追加结果列，table eval 只拼接显式 required 列与结果，producedAttributes
+仅为结果列。序列描述前置 sequenceAttr，完整保 child 输出，使用源 simpleString 形状。
+新增默认父合同、pattern、引用/produced、类型替换拒绝、复制/hash/tag 与五项真实准入
+断言；表达式夹具只保存既有原生描述，不安装可执行函数。本五项及两角色已通过独立审查与聚焦合同/准入运行。
+
+### SQL scripting 基础描述
+
+新增 [CompoundPlanStatement、SingleStatement、LeaveStatement、IterateStatement、ErrorCondition](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/sql_scripting_descriptions.hpp)。
+实读固定 SqlScriptingLogicalPlans.scala:32–64/197–222/366–377、TreeNode.clone 的
+containsChild 条件及 SqlScriptingInterpreter:272–289；SqlScriptingParserSuite 的 multi-select
+文本提取案例作上游取证，未运行脚本解析器或解释器。
+
+SingleStatement 保 parsedPlan 非普通 child，公开其 children 与 output；通用 expressions
+不展开 parsedPlan，自身 resolved 依其公开 children 与自身表达式计算，不强制继承
+parsedPlan.resolved。普通 child 替换转交 parsedPlan.withNewChildren；clone 按上游
+product/containsChild 逻辑保留隐藏 parsedPlan，完整保 Origin/tag。getText 采用现有
+UTF-16 Origin，保 inclusive stop、空区间及 surrogate code unit，不把索引当 UTF-8 字节。
+三个叶描述保 literal label/conditionName/sqlState，不提前规范化或运行控制流。
+本四项及父角色已通过独立审查与聚焦合同/实际拒绝运行；
+其余复合体/条件/循环/handler 尚未实现，不把本组写成 SQL scripting 执行支持。
+
+### 对象转换与 hint 描述逐项复核
+
+核对 DeserializeToObject、SerializeFromObject、UnresolvedHint、ResolvedHint，及
+ObjectProducer/ObjectConsumer 两角色。实读固定 object.scala:58–107、hints.scala:28–60、
+ReferenceAllColumns.scala、EliminateResolvedHint、SparkStrategies 对象转换消费及现有
+object/hint_nodes 实现。上游 EliminateSerializationSuite 的相邻转换与 PlanParserSuite
+hint 参数案例作取证，未执行对象转换、hint 规则或 PP。
+
+ObjectProducer 保单 outputObjAttr 与 produced 集合；ObjectConsumer 要求 child 恰一列，
+ReferenceAllColumns 引用来自完整 child output，不能误用 serializer 普通表达式引用。
+序列化保有序 NamedExpression 列表及 toAttribute 输出，反序列化保 expression/object
+两种字段角色。UnresolvedHint 按 child 判断 resolved，即使参数未解析也不强制 false；
+ResolvedHint 的 canonicalized 直接取 child，不保留建议。新增字段、角色、输出/引用、
+参数/输出类型替换、canonical、复制/hash/tag 与真实准入断言，已通过独立审查及聚焦运行。
+CatalystSerde/Encoder 生成、AppendColumns/TypedFilter 及 hint 规则不因本组而记为完成。
+
+### 资源命令 LP 描述与执行拒绝
+
+新增 [AddJarsCommand、AddFilesCommand、AddArchivesCommand、ListFilesCommand、ListJarsCommand、ListArchivesCommand](../../modules/query/execution/include/lemo/execution/command/resource_descriptions.hpp)，
+复核既有 RunnableCommand/LeafRunnableCommand 的 LP 组成。实际核读固定 resources.scala:30–133、
+commands.scala:43–61、SparkSqlParserSuite:558–579，以及既有本地 RunnableCommand、
+ExecutedCommandExec 和 native read 准入链。按照本次 LP-only 范围，源 run 中的 loader、
+SparkContext 文件/归档/JAR 列表、URI canonicalization 不迁移；这部分是明确保留的执行差异。
+
+六项保精确路径序列、顺序/重复/空值，三个 List 默认空序列。List 的 Results VARCHAR
+NOT NULL 是构造体 body val，单实例输出身份稳定；复制时新建属性，不计入 case-class
+相等/hash 或通用 expressions，不能误套用前述 output 构造字段的合同。ADD 输出为空。
+真实 native read Analyzer/Optimizer 三阶段保持拒绝；若绕过该入口直接调用 run，也在
+触碰 session/资源前明确报 no enabled resource consumer，不伪装执行成功。
+
+不添加资源 registry、PP 路由、加载器或 I/O。已有通用 ExecutedCommandExec 壳不代表
+这些命令执行已实现。实例测试为消费原 execution-owned LP 头 PRIVATE 链接现有
+lemo_spark_execution，产品模块依赖与源归属不变。新增字段、body output、clone/hash/tag、
+默认 metrics、拒绝与 run guard 断言，本六项及两角色已通过独立审查和聚焦合同/准入运行。
+
+### 目录控制与清缓存命令 LP 描述
+
+新增 [SetCatalogCommand、SetNamespaceCommand、ShowCatalogsCommand、ShowCurrentNamespaceCommand、UnsetNamespacePropertiesCommand、ClearCacheCommand](../../modules/query/execution/include/lemo/execution/command/catalog_control_descriptions.hpp)，
+复核 UnaryRunnableCommand 与 IgnoreCachedData 组成。实读对应固定源独立命令文件、
+cache.scala、IgnoreCachedData.scala 和 commands.scala；上游 core DDLParserSuite 的
+SHOW CURRENT NAMESPACE/SET CATALOG/SHOW CATALOGS 与 SparkSqlParser 的 namespace
+属性清理入口作取证，未运行会话或缓存操作。
+
+保 catalogName、namespace 片段、pattern 的 None/空串区别、ident 与 propKeys。
+两个 SHOW 的 body output 单实例稳定、复制新建且不计 Product expressions/相等/hash；
+CURRENT NAMESPACE 是零参 case class，ClearCache 是持有真实 IgnoreCachedData 角色的
+per-host 单例。属性命令保 UnaryRunnableCommand 的单 child，字符串不提前规范化。
+与资源命令相同，源 run 的目录/缓存副作用未迁移；LP 三阶段拒绝，直接 run 也在访问
+session 前明确拒绝。无新增目录或缓存状态权威，测试不改变运行环境。
+本六项及两角色已通过独立审查与聚焦合同/准入及 run guard 验证。
+
+### Session catalog 函数命令 LP 描述
+
+新增 [CreateFunctionCommand、DescribeFunctionCommand、DropFunctionCommand、ShowFunctionsCommand、RefreshFunctionCommand](../../modules/query/execution/include/lemo/execution/command/legacy_function_descriptions.hpp)。
+实读固定 functions.scala:49–236、identifiers.scala:142–158、functionResources.scala、
+ExpressionInfo.java 与 ResolveSessionCatalog:456–496；core DDLParserSuite 的临时函数
+CREATE/DROP 与 Catalyst DDLParserSuite 的 DESCRIBE/SHOW/REFRESH 字段案例作取证，
+未运行函数注册、资源加载、目录查找或刷新。
+
+FunctionIdentifier 保 funcName/database/catalog 三值和 Option presence，堆内分解为
+closed owned tuple，getter 重建不可共享的原生值；资源同已有 v2 节点保类型与完整 UTF-16
+URI（含 unpaired surrogate）。Describe 持有真实 GC ExpressionInfo 身份，其 function_desc
+VARCHAR NOT NULL 为 body val，复制生成新属性；Show 的显式 output 则是必填构造字段，
+保属性身份并参与 expressions/相等/hash，不擅自替换为默认 schema。原 bool 组合与原始
+字符串保留，运行期目录限制不提前放进构造器。新增字段、option/身份、类型替换、
+复制/hash/tag、诊断 URI 与真实准入/run guard 断言，本五项已通过独立静态审查与聚焦实例/真实准入验证。
+
+按 LP-only 范围保留执行差异：源 run 的注册、DROP/REFRESH、格式化查询和会话访问不迁移；
+真实 LP gate 拒绝，直接 run 在访问 session 之前报 no enabled function consumer。
+没有新 registry、类加载器、PP 或函数执行路径。
+
+
+### 数据库与资源刷新命令 LP 描述
+
+新增 [数据库与资源命令描述](../../modules/query/execution/include/lemo/execution/command/database_descriptions.hpp)：
+CreateDatabaseCommand、DropDatabaseCommand、AlterDatabasePropertiesCommand、
+AlterDatabaseSetLocationCommand、DescribeDatabaseCommand、AnalyzeTablesCommand，及原
+execution.datasources 命名空间的 RefreshResource。逐项实读固定 ddl.scala:73–209、
+AnalyzeTablesCommand.scala:30–51、datasources/ddl.scala:146–154；相关测试取证为
+SparkSqlParserSuite 的 database/schema token 与 refresh resource 用例（源测试未执行）。
+前四项没有额外的构造期执行检查；保留大小写、Option 的 absent/present empty、原始路径
+与属性映射。AnalyzeTablesCommand 的 databaseName/noScan 都是必传字段。
+DescribeDatabaseCommand 的 output 是必传构造参数，参与表达式遍历、相等/hash、
+属性替换，clone 保留 ExprId；不能套用其他 SHOW 节点的构造体内新建输出模式。
+RefreshResource 保持原始 path，不访问文件或刷新缓存。
+
+本轮完成条件是七个节点的字段、LeafRunnableCommand 角色、空 children、
+输出/表达式、复制与真实三阶段准入拒绝合同。run 全部在使用 session 前明确拒绝；
+数据库目录操作、统计收集、默认路径解析与资源缓存刷新后续补消费者，未在本轮实现。
+实例测试检查值所有权、Option 差异、大小写属性、路径原值、显式 output 的属性身份
+及替换；准入测试逐项调用 Analyzer/Optimizer Before/After。当前已通过独立静态审查与聚焦实例/准入验证，
+不将 LP 描述算作 DDL、统计或缓存执行支持。
+
+
+### 既有 Slice 与 DomainJoin 逐项合同核对
+
+实读固定 basicLogicalOperators.scala:1377–1389、1550–1678、2016–2033，
+逐项对照本地 GlobalLimit、LocalLimit、Offset、Tail、DomainJoin 及 limits.cpp/domain_join.cpp；
+Limit、LimitAndOffset、OffsetAndLimit 的伴随辅助合同也纳入。上游相关取证为
+LimitPushdownSuite:43–94 与 DecorrelateInnerQuerySuite:154–166（未执行）。
+GlobalLimit/Tail 仅匹配 IntegerLiteral 的 maxRows；LocalLimit 只声明分区上界，
+Offset 以 child 上界减 Int 再取 max(0)，保持 JVM Long 环绕；负数先保留给分析校验。
+BIGINT literal 不伪装成 IntegerLiteral。OffsetAndLimit 的 Int 加法同样保持环绕语义。
+本地原实现已具备这些合同，本批补边界断言，不重写正确实现。
+
+DomainJoin 只允许 Inner/LeftOuter，默认 Inner/None；LeftOuter 仅将 child output
+改为 nullable，保留 domain 与 child ExprId；domainAttrs 是 produced attributes，
+condition 是直接表达式，构造期不提前执行优化器的 BOOLEAN 检查。
+已有 OrderPreservingUnaryNode 通过 AliasProjectionOptions 保存原生排序适配信息；
+本批没有改变该公共机制。三种已接线 slice 的实际准入用合法 INTEGER/Range 组合验证，
+Tail 在三阶段均拒绝；DomainJoin root 在 Analyzer 拒绝、Optimizer 要求 recursive Subquery，
+只在内部 Subquery 根下允许优化占位，后续必须消去，不能直接物理执行。
+本五项及配套辅助合同已通过独立静态审查与聚焦实例/准入验证。
+
+
+### Session catalog 表控制命令 LP 描述
+
+新增 [九个表命令描述](../../modules/query/execution/include/lemo/execution/command/table_descriptions.hpp)：
+AnalyzeTableCommand、AnalyzeColumnCommand、AnalyzePartitionCommand、DropTableCommand、
+AlterTableSetPropertiesCommand、AlterTableUnsetPropertiesCommand、AlterTableRenameCommand、
+TruncateTableCommand、RefreshTableCommand。逐项实读固定 AnalyzeTableCommand.scala:27–36、
+AnalyzeColumnCommand.scala:36–70、AnalyzePartitionCommand.scala:43–114、ddl.scala:220–267/299–350、
+tables.scala:187–219/460–478/1433–1442，以及 identifiers.scala:99–108；相关取证为
+PlanResolutionSuite:778–826 的 v1/v2 表与视图属性命令（未运行）。
+
+全部继承 LeafRunnableCommand，没有构造期目录访问。TableIdentifier 拆为 owned
+(table,database,catalog) tuple 并重建 getter 值，保持 catalog 必须伴 database 的原值合同；
+不保存共享可变结构。AnalyzeTable/AnalyzePartition 的 noScan 默认 true；Column 的
+columnNames Option 保 None/空序列/重复顺序，allColumns 原值保留，互斥检查在源 run
+内，不能移到 LP 构造器。分区值 Option 保 absent/present empty，表属性保大小写；
+UNSET keys 不去重。Rename 的 old/new 两个标识符不混同，Truncate 保 None/Some(emptyMap)。
+
+本轮完成条件为九项全字段与默认值、输出/表达式、复制/hash、值所有权及真实三阶段
+准入拒绝；新增对应实例断言与 gate 场景。统计收集、分区规范化、目录修改、缓存失效、
+表清理与表刷新仍缺消费者，run 在使用 session 前拒绝，不迁移这些执行逻辑。
+当前已通过独立静态审查与聚焦实例/准入验证。
+
+
+### 已解析函数占位与 EmptyRelation 逐项核对
+
+本批核对既有 ResolvedPersistentFunc、ResolvedNonPersistentFunc、EmptyRelation，
+实读固定 v2ResolutionPlans.scala:149–152/232–248、internal/connector/V1Function.scala:26–34、
+EmptyRelation.scala:23–37 与 AQEPropagateEmptyRelation.scala:43 的构造消费点。
+相关上游测试取证为 LookupFunctionsSuite 的 V1 catalog adapter:146–160；
+PropagateEmptyRelationSuite 只作为相关优化用例，不能声称它直接测了 EmptyRelation 的全部实例合同。
+本地 resolved_function_plans.cpp/empty_relation.cpp 已有相应合同，本批不改产品实现。
+
+两个函数占位保持空输出/children/expressions、LeafNodeWithoutStats 的 dummy stats；
+目录和普通 UnboundFunction 保对象身份，Identifier 按已有 NativeQualification 独立复制值；
+V1Function 是 case class，其相等/hash 根据所持 ExpressionInfo 身份而非 wrapper 分配地址。
+实例夹具禁止 initialize/load/bind，确保描述测试不暗中使用消费者。
+EmptyRelation 的 logical 是隐藏 Product 字段而非 child，clone 保该字段共享，output
+从其转发，构造时保存 ordering/isStreaming，统计与两个行数上界为零；普通 leaf resolved
+不追随隐藏 logical 的未解析状态。公共 streaming 标志原字段保留，本批只验证批处理。
+三项均纳入真实 Analyzer/Optimizer Before/After 的节点族拒绝，已通过独立静态审查与聚焦实例/准入验证。
+
+
+### Pipe、OrderedJoin 与脚本描述的逐项核对
+
+本批核对既有 PipeOperator、OrderedJoin、ScriptTransformation，实读固定
+pipeOperators.scala:50–54、CostBasedJoinReorder.scala:105–116、ScriptTransformation.scala
+全部定义及 ReferenceAllColumns.scala:30–34。前两者分别是分析边界与 join reorder
+内部 mimic，不等同于可直接执行的物理算子。OrderedJoin 直接拼接原 output，
+即使保存 LeftOuter 也不套用普通 Join 的 nullable 扩展；不把规则产生条件搬到构造器。
+Pipe 没有 maxRows 承诺。实读 JoinReorderSuite:118–135 和 BaseScriptTransformationSuite
+脚本执行用例作为消费背景，未执行这些上游 suites，也未发现直接点名 PipeOperator
+全部实例字段的专门上游 suite。
+
+ScriptTransformation 的 schema 九个字段沿现有 owned 值类型保留，含 Option presence
+与有序重复属性，类名只作元信息。output 是 Product 属性序列，参与表达式遍历和
+类型替换；ReferenceAllColumns 引用完整 child outputSet，不把脚本输出当输入。
+独立审查发现既有 OrderedJoin JSON 丢 condition，已按固定 TreeNode.scala:1116–1156
+的 Product/Option/TreeNode 字段规则补 condition（None→null），并补相同 child/joinType
+下 None/Some/不同条件的诊断区分断言。本批复用 catalyst_pipe_operators/catalyst_script_transformation 的已有完整实例/GC测试，
+新增主实例合同与三项真实三阶段 gate 拒绝。没有启动脚本进程、加载 serde 或新增 PP。
+本地显式 schema 值对象的 C++ aggregate 初始化是语言适配，不能解读为新增 Spark
+默认参数。修正后已通过独立静态复审与聚焦实例/准入验证。
+
+
+### Session catalog 表/视图展示 LP 描述
+
+新增 [六个表/视图展示节点](../../modules/query/execution/include/lemo/execution/command/table_listing_descriptions.hpp)：
+DescribeColumnCommand、ShowTablesCommand、ShowTablePropertiesCommand、ShowColumnsCommand、
+ShowPartitionsCommand、ShowViewsCommand。逐项实读固定 tables.scala:796–832/907–1065
+与 views.scala:395–419；实读 PlanResolutionSuite:1560–1587 的目录类型分流用例，
+未发现上述六项全部字段的直接实例上游测试，不把 SQL parser/解析测试算作完整合同覆盖。
+
+所有 output 都是必传构造字段，参与 expressions、相等/hash/属性替换，复制保留 ExprId；
+不能用新建默认 schema 覆盖显式空/自定义输出。ShowTables 的尾部 isExtended=false、
+partitionSpec=None 保持源默认值；pattern None 与 Some(empty) 分开，partition None
+与 Some(emptyMap) 分开；源 run 的 pattern/目录/字段解析/分区限制不提前执行。
+ShowColumns 保留显式 databaseName 与 TableIdentifier 原值，不在构造覆盖标识符。
+DescribeColumn 保多段列名原顺序，ShowViews 的 databaseName 是必传 string。
+
+本轮完成条件为六项全字段与默认值、Product output、复制/hash/类型替换与真实三阶段
+LP 准入拒绝；run 在访问 session 前统一拒绝。目录展示、属性脱敏、列解析、分区查找、
+结果格式化与 PP 留待消费者工作。本批已通过独立静态审查与聚焦实例/准入验证。
+
+逐项核对还确认原同名扫描的 Call 候选只是 transport/grpc.hpp 的局部 RPC 请求宿主，
+不继承 LogicalPlan，不能充抵 v2Commands.scala:1620 的 Call。清单已将它恢复为缺定义，
+故总缺项数量有相应校正，不把名称误匹配算作完成进度。
+
+
+### Session catalog 分区与加载命令 LP 描述
+
+新增 [七个分区/加载命令](../../modules/query/execution/include/lemo/execution/command/partition_command_descriptions.hpp)：
+AlterTableSerDePropertiesCommand、AlterTableAddPartitionCommand、AlterTableRenamePartitionCommand、
+AlterTableDropPartitionCommand、RepairTableCommand、AlterTableSetLocationCommand、LoadDataCommand。
+逐项实读固定 ddl.scala:479–558/585–658/676–714/924–951 与 tables.scala:320–361；
+相关取证为 PlanResolutionSuite:893–910 的 v1/v2 SET LOCATION 分流（未执行），
+没有把它外推成其余六项完整实例测试。
+
+Serde 保留源构造期 require：className/properties 至少一个 Option present，
+空 string/空 map 仍算 present；其余目录/分区约束属于禁用的 run，不提前执行。
+AddPartition 持有有序重复 (spec,location Option) 对，Rename 的 old/new 角色分开；
+Drop 保 specs 顺序/重复与 ifExists/purge/retainData 三个独立字段。
+Repair 默认 cmd 为 MSCK REPAIR TABLE，保三个统计键常量与两个 bool 原值；
+Location/Load 保原始路径与 Option spec，不做 URI 资格化或文件读取。
+
+本轮完成条件为七项全字段、默认值/构造检查、owned 值、复制/hash 与三阶段真实
+LP gate 拒绝；实例断言覆盖 None/present empty、大小写/重复、原始路径和 run guard。
+目录服务、分区规范化/创建/删除、数据加载/移动、HDFS 扫描及统计更新不在本次迁移，
+run 在 session 访问前明确拒绝。当前已通过独立静态审查与聚焦实例/准入验证。
+
+
+### Sort、Sample、分布与观察节点逐项核对
+
+逐项核对既有 Sort、Sample、Repartition、RepartitionByExpression、RebalancePartitions、
+Deduplicate、CollectMetrics 及 RepartitionOperation 抽象角色；实读固定
+basicLogicalOperators.scala:876–890/1751–1779/1795–1930/1943–1952/1989–2011，
+RandomSampler.scala:85 的 epsilon 与本地 sort.cpp/sample_expand.cpp/repartition.cpp/
+deduplicate.cpp/observation_lateral.cpp 的相应实现。相关上游取证为 DatasetSuite
+173–190（分区）、981–1002（batch observation）、1078–1097（采样）；未运行其 JVM suites。
+
+Sort 保排序、global、hint 与全局/分区上界。Sample 按 upper-lower 与 epsilon 验证，
+不擅自限制单独端点；replacement 可增加行数，原始 seed/端点保留。Repartition 要正数，
+仅 shuffle 可取 partitioning；RepartitionByExpression count=1 时为 SinglePartition，
+Rebalance count=1 仍依表达式产生 Hash/Range/RoundRobin。两 Option count/advisory 互斥。
+HasPartitionExpressions 的 SQLConf 是现有 C++ 显式 PartitionExpressionOptions 快照适配：
+调用者须传当前查询配置，未传时默认 200；复制保留快照，不新引入进程全局 conf 或自动
+声明与 Spark 环境配置已接线。Deduplicate 保 key 顺序/重复，仅保批处理合同。
+CollectMetrics 保 name/metrics/child/dataframeId、空名/空指标 unresolved、canonical ID=0。
+核对发现既有 JSON 只存 metricCount，丢失实际 metrics，已按固定 TreeNode Product
+字段规则补表达式数组，并验证相同名称/数量下的不同指标可区分。
+
+独立审查另确认两个分区节点的 as_code 使用 size_t 最大值传入 int32_t 截断上限，
+目标平台窄化为 -1 后把所有 key 打印为空序列。已改用 int32_t 最大值，按固定
+TreeNode.scala:1089–1095 的完整 Product 字段原则补相同 child/options、不同 key
+的区分断言；该修正仅影响计划诊断，不增加物理分区能力。
+
+本批完成条件是七项与抽象角色的字段/复制/辅助合同及实际准入边界。合法后端绑定
+Sort、Repartition(1,true) 与显式 Hash count=2/Range 组合在三阶段应可准入；
+未绑定 Sort 应拒绝，Sample 明确报没有 qualified physical consumer；Rebalance、
+Deduplicate、CollectMetrics 均在真实入口拒绝。本批没有新增任何 PP/统计监听/采样执行，
+修正后已通过独立静态复审与聚焦实例/准入验证；准入不等于验证完整排序或 Shuffle 执行。
+
+
+### 配置与元数据 JSON 命令描述
+
+新增 [SetCommand/ResetCommand](../../modules/query/execution/include/lemo/execution/command/configuration_descriptions.hpp)
+和 [DescribeRelationJsonCommand](../../modules/query/execution/include/lemo/execution/command/describe_relation_json_command.hpp)。
+实读固定 SetCommand.scala:41–235（含输出分支和 VariableName regex）、
+DescribeRelationJsonCommand.scala:45–60/342–344；相关取证为 SparkSqlParserSuite:57–83 的
+SET/RESET 与 v1 DescribeTableSuite:215–240 的 json_metadata 输出用例（未运行上游 suites）。
+
+SetCommand 的 kv Option(pair(key,Option(value))) 原值保留，只有 Some(-v,None)
+输出四列，其他输出 key/value；所有列 VARCHAR NOT NULL。output 是构造体 body val，
+每实例稳定、clone 新建属性、排除 Product expressions/相等/hash。固定 hivevar:([^=]+)
+全匹配用前缀/非空/无等号的等价字符判定，不新增 regex 引擎；函数只解析固定模式。
+源 runFunc 的配置读取/写入/脱敏/环境查找不迁移，构造不解析 reducer 数字。
+Reset 保 config Option presence、空输出与真实 IgnoreCachedData 角色。
+
+DescribeRelationJsonCommand 继承 UnaryRunnableCommand，child 是其唯一孩子。
+output 是构造字段：默认新建 json_metadata VARCHAR NOT NULL，保 comment 元信息
+JSON metadata of the table；显式空/自定义输出原样保留，表达式替换/clone 保属性身份。
+partitionSpec 与 isExtended 都保原值。源 run 的 JSON 结果组装、目录访问和 lazy
+时间格式化器后续随消费者实现，本次不创建相应服务。
+本轮完成条件是三项全字段/输出/复制/辅助模式合同及真实三阶段准入拒绝；
+测试补模式、Option、两种输出身份、metadata、类型替换和 run guard。
+已通过独立静态审查与聚焦实例/准入验证，不声明 SET/RESET 或 DESCRIBE JSON 可以运行。
+
+
+### CTE 引用、定义与包装的逐项核对
+
+本批核对既有 UnionLoopRef、CTERelationDef、CTERelationRef、WithCTE、UnresolvedWith
+及 CTEInChildren 抽象角色，实读固定 cteOperators.scala:61–239、TreeNode.scala:1089–1156、
+本地 cte_operators.hpp/.cpp 全部对应实现。相关上游测试取证为
+ResolveRecursiveCTESuite:40–96 的替换形状与 TreeNodeSuite:367–415 的 Product JSON
+规则；未运行 JVM suites。复用 catalyst_cte_operators 的完整引用身份、历史 tuple、
+统计、复制、CTE ID 线程唯一性、包装和内层遍历场景，并补主实例与真实三阶段拒绝。
+
+CTERelationRef 的 newInstance 保重复 ExprId 的等价关系并使用最后代表属性；
+UnionLoopRef 每槽独立 freshen。引用 output 是 Product expression，统计由 source
+statsOpt/显式 StatisticsOptions 快照提供。CTERelationDef 原历史 (plan,predicates)
+只被 GC/相等/hash 保留，不进入普通 child/expression 遍历；两种递归自引用搜索分别
+匹配 id 与 recursive 标记。原生既有 materialized bool 是 PG 语义 fence 扩展，默认 false，
+不是 Spark 新字段，本批保持原行为。WithCTE children 顺序为 defs 后接主 plan；
+UnresolvedWith 的命名定义是 innerChildren，保别名重复及顺序，普通孩子仍只有 query。
+CTEInChildren 对每个普通孩子包装 WithCTE，空 defs 也不跳过。
+
+核对发现上述五项 as_code 忽略输出/历史/主查询等字段，WithCTE 更是空参数；已补完整
+构造字段，WithCTE JSON 另按固定 Product children 规则记录 plan/cteDefs 的子节点索引。
+子节点索引使用首次结构相等匹配，不能直接按字段位置编号；合法的重复 definition
+或 main 与 definition 相等时，按源 children.indexOf 生成 0/[0,0]。
+测试覆盖该反例及相同 id/flags、不同 output/child 的诊断。当前五项及抽象角色已通过独立静态复审与
+聚焦实例/准入验证；没有接入 CTE 的新分析规则、递归执行、共享物化或 PP。
+
+UnionLoop 与 UnionBase **本批不标 1:1 完成**：实读固定 basicLogicalOperators.scala:
+465–546、本地 union.cpp:18–181 后确认当前输出只接受事先对齐的 native 类型，而
+Spark unionLikeMerge 还会按位置合并嵌套字段名称/可空性；C++ 现有守卫是保守前提，
+不能当成完整等价迁移。UnionLoop 的 code_arguments 也仍遗漏 anchor/recursion。
+清单在相应候选上保留 confirmed-gap，后续沿当前类型/注解 owner 继续处理，
+不为本轮诊断修正新增另一套计算类型体系。
+
+
+### 临时视图删除与 CREATE TABLE LIKE 描述
+
+新增 [DropTempViewCommand/CreateTableLikeCommand](../../modules/query/execution/include/lemo/execution/command/legacy_table_metadata_descriptions.hpp)，
+实读固定 ddl.scala:270–289、tables.scala:83–142；相关上游取证为
+PlanResolutionSuite:746–762 的 temp view 分流与 DDLParserSuite:726–749 的 LIKE 字段
+解析（未执行）。两项都是 LeafRunnableCommand，没有 Product 表达式或输出。
+DropTempView 的 Identifier 沿既有 NativeQualification 拷贝成固定不可共享外来 owner
+的值对象，按 namespace/name 相等；源 run 的 namespace 长度检查不放到构造器。
+
+CREATE LIKE 的 target/source 分开保留，fileFormat 六个 owned 声明字段全部保存，
+provider 保 None/present empty、properties 为默认空 map，ifNotExists 仍必传。
+Scala 命名默认参数通过 C++ 五参数（省 properties）/六参数重载表达；不推断 provider、
+不解析/读取原始 location，不加载 input/output/serde 类或访问源表目录。
+实例断言覆盖值所有权、默认值/Option、存储格式全部字段、角色/复制/hash 与 run guard；
+两项加入真实 Analyzer/Optimizer Before/After 拒绝列表，已通过独立静态审查与聚焦实例/准入验证，
+目录/缓存删除与表创建均没有执行消费者。
+
+
+### 旧式 DESCRIBE 与 SHOW CREATE 描述
+
+新增 [DescribeTableCommand、DescribeQueryCommand、ShowCreateTableCommand、ShowCreateTableAsSerdeCommand](../../modules/query/execution/include/lemo/execution/command/legacy_describe_commands.hpp)
+及 DescribeCommandBase 的 LP 组成角色，核对既有 SupervisingCommand。
+实读固定 tables.scala:597–634/766–789/1080–1195/1314–1337、Command.scala:71–76、
+parameters.scala:118–143；相关上游取证为 SparkSqlParserSuite:508–512 与
+PlanResolutionSuite:915–935（未运行）。DescribeTable/两个 ShowCreate 的 output 是必传
+Product 字段，参与表达式遍历/相等/hash/类型替换，clone 保持属性身份。
+
+DescribeQuery 的 plan 是隐藏监督字段，ordinary children/innerChildren/expressions 均空；
+其 output 为 DescribeCommandSchema 的 body val，构造/复制时新建、每实例稳定、排除
+Product 相等/hash。simpleString 保原文并按 JVM trim 去末尾 <= U+0020 的字符。
+withCTEDefs 必须显式将隐藏 plan 包成 WithCTE（即使 defs 为空），监督变换只调用一次
+transformer 并 copy 新实例。C++ 通过既有 SupervisingCommandRole/CTEInChildrenMarker
+组成 self-type，实读 parameters.cpp 的实际消费者使用 Role；测试直接调用原
+MoveParameterizedQueriesDown，验证参数宿主确实移入监督计划。
+
+保留 LP-only 执行边界：DescribeCommandBase 的源 protected Row-buffer append/
+describeSchema、ShowCreateTableCommandBase 的 DDL/location/comment/properties/view
+格式化方法属于 run 的结果消费，当前未迁移；后者只保留持有 table 的
+ShowCreateTableCommandBaseRole，不宣称格式化 helper 已完成。四个 run 全部先于
+session/目录访问拒绝，不引入 C++ Row 或另一个结果引擎。
+本轮完成条件为四项构造/输出/监督/CTE/复制/实际参数规则与真实三阶段 gate 拒绝，
+新增对应断言；已通过独立静态审查与聚焦运行，不声明 DESCRIBE/SHOW CREATE 可执行。
+
+
+### 目录数据源写命令描述
+
+新增 [InsertIntoDataSourceDirCommand](../../modules/query/execution/include/lemo/execution/command/insert_into_data_source_dir_command.hpp)，
+实读固定 Spark 4.0.1 InsertIntoDataSourceDirCommand.scala 全文件（43–88 的 LP/执行边界）与
+DDLParserSuite:49–88 的相关语法取证（未执行，解析产物是前置 InsertIntoDir，并非本命令运行测试）。
+保留 storage 六个 owned 值字段、必传 provider/query/overwrite，LeafRunnableCommand 与 CTE
+角色；query 是 innerChildren，不参与 ordinary children/expressions 或 leaf resolved 判定。
+clone 保 query 身份，结构相等/hash/诊断仍包含它，withCTEDefs 显式 copy 包装 WithCTE，空 defs
+也不能省略。目录/provider 的断言属于源 run，不提前放到构造器；本地 run 在任何 session、
+数据源加载或目录访问前直接拒绝。无目录写入/PP 消费者实现。
+新增实例合同与真实三阶段 LP gate 拒绝断言，已通过聚焦运行与独立静态审查。
+
+
+### Filter 与 SubqueryAlias 既有合同核对
+
+逐项实读固定 basicLogicalOperators.scala:333–360/1683–1749、LogicalPlan.scala:294–299
+以及本地 Filter/SubqueryAlias 全部实现。相关上游取证包含 LogicalPlanSuite:166–171
+的 false literal 行数边界（未执行）。Filter 保 child 输出/ordering，只有精确 false literal
+令两个 maxRows 为零，NULL literal 仍沿源上界；constraints 拆 conjunct，去掉含相关子查询
+的项后合并 child constraints。SubqueryAlias 仅加限定名而保持 Attribute 身份；metadata 只穿
+leaf/alias 链，过滤 qualifiedAccessOnly，遇到 Filter 等非 leaf 则停止。构造重载、自动名称、
+无表达式 Product、canonicalized 直接转 child 均沿既有实现核对并加入实例断言。
+
+沿实际 Analyzer/Optimizer 读合同取证：Boolean Filter 可通过三个阶段，非 Boolean 明确拒绝；
+SubqueryAlias 可通过 Analyzer/Optimizer Before，After 必须被 FinishAnalysis 消除，否则拒绝。
+本批没有改写计算消费者；既有 AliasProjectionOptions 是 DuckDB ordering 兼容配置，并非 Spark
+Product 字段，保留在原 owner。本轮两项已通过聚焦运行及独立审查，不外推为完整 SQL/PP 验证。
+
+
+### SQL 函数创建命令描述
+
+新增 [CreateSQLFunctionCommand](../../modules/query/execution/include/lemo/execution/command/create_sql_function_command.hpp)
+与 CreateUserDefinedFunctionCommand 的 LP 组成角色；实读固定 CreateSQLFunctionCommand.scala:
+50–68、285–486 的声明/私有消费边界，CreateUserDefinedFunctionCommand.scala:33–98 的基类及
+SQL-language factory；相关上游取证为 CreateSQLFunctionParserSuite:68–106（未执行）。
+保留全部 12 个必传 Product 字段，函数标识符三个分量 owned，Option text/Boolean 的 None、
+Some(empty)/Some(false) 不合并；没有表达式或 child，输出空，保 IgnoreCachedData 角色。
+factory 沿现有闭合 RoutineLanguage::SQL 生成相同声明，C++ 枚举不能表达源 null language。
+
+只迁移 LP 构造及 SQL factory；基类 companion 的配置捕获、参数重复/NOT NULL/default/return
+检查，以及 concrete 的 body analysis/签名/临时对象/循环引用和函数属性生成，均属于 disabled
+注册消费者，当前不迁移、不声明已完成。源 run 才校验的缺失 body/不合法返回类型文本或 flags
+不放到 LP 构造器；本地 run 在 parser/catalog/session 访问前明确拒绝。没有创建、注册、持久化
+或执行 SQL UDF。本轮实例、角色、factory、clone/hash/诊断及真实三阶段 gate 拒绝已通过聚焦与独立审查。
+
+
+### V2 字段删除与重命名描述
+
+新增 [DropColumns/RenameColumn](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/v2_column_identity_commands.hpp)，
+配套 [FieldName/UnresolvedFieldName/ResolvedFieldName](../../modules/query/catalyst/include/lemo/catalyst/analysis/field_name.hpp)
+仅为这两项 LP 的元数据表达式依赖。实读固定 v2AlterTableCommands.scala:175–215、
+v2ResolutionPlans.scala:94–104/196–198、AstBuilder.scala:5051–5064/5228–5244，
+以及 TableChange.java:152–162/240–250/484–523/737–768；相关上游取证为
+AlterTableDropColumnParserSuite、AlterTableRenameColumnParserSuite 全文件（未执行）。
+
+保有 UnaryCommand/AlterTableCommand、空输出、顺序与重复 FieldName Product expressions；
+changes 只接受 resolved 字段，构造不提前拒绝。每次每槽分配新的 StringArray，drop 的 Boolean
+使用既有 Java boxed Boolean singleton 描述，不能把数组共享回 LP 或将 None/null 混成 false。
+ResolvedFieldName 的 path/完整 StructField 按既有 qualification owned，计算类型与 nullable
+访问按源抛 INTERNAL_ERROR，不能把字段自身 dataType 当作此元数据表达式的计算类型。
+其诊断使用 native 类型名称，metadata JSON 按 Spark TreeNode 的 empty metadata 规则显示；
+完整 Metadata/type annotations 仍参加 owned 字段相等/hash，未引入类型运算或执行器。
+实例断言覆盖隐藏元数据、未解析拒绝、替换类型守卫、空列表/重复、数组隔离、clone/hash；
+两项实际 Analyzer/Optimizer 三阶段拒绝已通过聚焦与独立审查。无表修改消费者。
+
+
+### 旧式字段 schema 修改描述
+
+新增 [AlterTableAddColumnsCommand/AlterTableChangeColumnCommand](../../modules/query/execution/include/lemo/execution/command/legacy_column_schema_descriptions.hpp)，
+实读固定 tables.scala:230–318、ddl.scala:363–466、ResolveSessionCatalog.scala:53–67；
+相关上游取证为 AlterTableAddColumnsSuiteBase:38–54 及其 V1 宿主、
+PlanResolutionSuite:1507–1538（后者验证 V2 前置 AlterColumns，并非本旧式命令执行；均未运行）。
+保持 LeafRunnableCommand，表标识符 owned；add 的 colsToAdd 是 Seq[StructField]，保顺序/
+重复/空列表；change 的 lookup columnName 与 newColumn.name 是独立字段，构造不提前做
+运行期兼容性或默认表达式分析。StructField/schema 使用既有 NativeQualification，完整 metadata/
+嵌套注解参与相等/hash/复制，不在 LP 中运行默认值、collation/type evolution 或 catalog 修改。
+诊断沿 native 类型名字及 Spark empty metadata JSON 的既有适配；没有 Product expressions。
+run 在任何 session/catalog/provider/default 分析前拒绝。实例/三 gate 拒绝已通过聚焦与独立审查。
+
+
+### 旧式建表与数据源建表命令描述
+
+新增 [CreateTableCommand/CreateDataSourceTableCommand](../../modules/query/execution/include/lemo/execution/command/table_creation_descriptions.hpp)，
+实读固定 tables.scala:167–175、createDataSourceTables.scala:51–128，补充读取
+ReplaceCharWithVarchar.scala:51–59 的元数据 copy 消费；相关上游取证为
+PlanResolutionSuite:278–300 的前置 CreateTableV1 schema/provider 测试（未执行，
+不是这两个命令的执行证据）。两项都是 LeafRunnableCommand，必传 CatalogTable/
+ignoreIfExists，没有 Product expressions/child，空输出。
+
+CatalogTable 沿既有 owner 的 21 字段及 schema NativeQualification 完整 owned，保持 owner/
+时间/统计/忽略属性等原值，不从会话或时钟补值。克隆、相等/hash 保全部 catalog 字段。
+诊断为 native JSON（非 Spark JVM 字节格式/非 wire 协议），含完整顶层 catalog/storage/
+bucket/schema/stat 字段；schema 类型用 native 名称、metadata JSON 按既有空 metadata
+规则，完整 metadata/嵌套注解仍保在声明；histogram double 用最大往返精度的字符串表示，
+避免非有限浮点生成非法 JSON。这是规划诊断，不是值/行传输编解码。
+数据源命令源 run 的 VIEW/provider 断言、目录存在判断、schema/provider 解析与 metastore
+写入均不移入构造器；两个 run 在访问 session/文件/目录前明确拒绝。
+实例/clone/hash/三 gate 拒绝已通过聚焦与独立审查，没有创建表或探测数据源。
+
+
+### 数据源 CTAS 命令描述
+
+新增 [CreateDataSourceTableAsSelectCommand](../../modules/query/execution/include/lemo/execution/command/create_data_source_table_as_select_command.hpp)，
+实读固定 createDataSourceTables.scala:144–250 的完整声明、run 与 CTE helper；相关上游取证为
+PlanResolutionSuite:2898–2911 的 CTAS 前置语法限制（未运行，不作为本命令执行证据）。
+保 CatalogTable、SaveMode、query、outputColumnNames 四个必传字段；源构造 assert(query.resolved)
+直接保留，不能因为 run 被禁用而省略。四种 SaveMode 原样保留，table schema/provider/type/
+位置检查仍留 run，输出列名保空列表/重复/空串，不在构造补齐或做 arity 验证。
+query 是 innerChildren，普通 children/expressions 为空，clone 共享 hidden query 身份；
+withCTEDefs 显式复制包装查询，空 definitions 也要包装，未解析定义令新 query unresolved
+时仍按构造不变量拒绝。native CatalogTable 诊断复用前一节同一 owner，无新 wire 协议。
+run 先于任何目录/provider/session 访问抛错。实例、clone/CTE/全部 modes/真实三阶段拒绝
+已通过聚焦运行与独立审查，未实现 CTAS 写入或表元信息提交。
+
+
+### V1 数据源插入命令描述
+
+新增 [InsertIntoDataSourceCommand](../../modules/query/execution/include/lemo/execution/datasources/insert_into_data_source_command.hpp)，
+实读固定同名 Scala 全文件；相关上游取证为 InsertSuite:935–960 的真实插入 schema/NOT NULL
+消费失败边界（未运行；本批不迁移该执行行为）。复用现有强类型 LogicalRelation GC 指针，
+另保 query/overwrite：两张 plan 均为隐藏 Product 字段，但 innerChildren 只有 query，
+普通 children/expressions 空，leaf resolved 不检查隐藏 query；不能把 relation 加入 innerChildren
+或把 query 偷改成 Unary child。默认 clone 保两字段身份，显式 CTE 方法只包装 query，空 defs
+同样包装。结构相等/hash 保两张 plan 与覆盖标志，diagnostics 沿各自既有 native 定义，
+不据此把 LogicalRelation 的其他候选合同标成已完成。
+
+实例夹具使用已有 BaseRelation/LogicalRelation，schema/session 接口一旦访问即失败；没有加载
+provider、Dataset、InsertableRelation 或 recache。run 在上述消费者访问前直接拒绝；真实三阶段
+LP gate 拒绝与复制/遍历/CTE/身份断言已通过聚焦及独立审查，不新增 V1 写入或缓存能力。
+
+
+### CREATE INDEX 元数据描述
+
+新增 [CreateIndex](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/create_index.hpp)，
+实读固定 v2Commands.scala:1487–1500、Analyzer.scala:3950–3959 的字段解析消费，
+对应上游取证为 catalyst DDLParserSuite:2515–2531（未运行）。保 UnaryCommand/table child
+与六个必传字段；columns 为有序 Seq[(FieldName, Map)]，不能压成按 FieldName 去重的 map。
+各槽属性与全局 properties 分开 owned，空/重复列、空 indexType、原始大小写均不改写。
+resolved 恰为 table resolved 且所有 FieldName resolved，不读取元数据表达式的 dataType/nullable。
+补读固定 QueryPlan.scala:221–251/280–302 后，独立审查纠正了最初实现的 tuple 展开错误：
+源通用表达式遍历/mapExpressions 不递归 Tuple2，故 expressions 应为空；Analyzer 通过显式
+columns.map/copy 解析字段。测试验证通用 transform 的 callback 调用数为零、节点保持原身份，
+另用显式 columns copy 构造已解析声明，不把 tuple 头暴露给通用改写。GC 沿既有 vector/pair
+traits trace，不增加非托管引用；读取 property map 使用已拥有值直接复制，不扩展通用 FieldRead。
+完整构造字段进入结构相等/hash/native 诊断。实例、空/重复/属性隔离、解析前后/clone 及真实
+三 gate 拒绝已通过修正后的聚焦与独立复审。
+不迁移字段解析规则、目录索引 API 或索引构建消费者。
+
+
+### Window、WindowGroupLimit 与 Expand 既有合同核对
+
+逐项实读固定 basicLogicalOperators.scala:1199–1236/1240–1369，hints.scala:202，
+本地 window.cpp、sample_expand.cpp 的 Expand 部分与 grouping_expand.cpp 全部；上游相关
+取证为 LogicalPlanSuite:154–171、ResolveGroupingAnalyticsSuite:69–91、
+InferWindowGroupLimitSuite:49–73（未运行）。Window 保全部 named/partition/order/hint 字段，
+child 输出后接结果、windowOutputSet/produced、仅 maxRows 显式传播；
+maxRowsPerPartition 按 LogicalPlan.scala:98 的基类默认返回自身 maxRows，不沿 child 分区界或返回 None。WindowHint 在固定源为
+无实现的抽象类，本地维持实际受管 hint 对象身份，None/不同实例仍有区别。
+WindowGroupLimit 只构造期检查 nonempty order/positive limit，rankLikeFunction 仍为
+通用 Expression，计算类型/真实 bound ranking 的检查属于准入；两种行数上界沿 child，
+不擅自按 limit 截断。
+
+Expand 保 nested projections 与 Product output、仅 projections.references、结构多重集
+output diff child.output、清空 metadata/constraints、BigInt 乘法溢出与分区上界回退。
+GroupingSets companion 的重复 ExprId 集合、附加 grouping position、fresh 输出、位掩码
+与 32/64 位 JVM shift 已沿既有实现核对。C++ 将源 GroupingID 的配置类型显式随 gid
+Attribute 注入，factory 只接受已确定的 native INTEGER/BIGINT，不新增全局 GroupingID
+或第二套类型运算；既有 grouping_expand 测试覆盖两宽度、重复/空集合及溢宽反例。
+
+核对发现三项 code/JSON 只记计数或受显示上限截断，遗漏真实数组/输出/rank/hint，现补齐
+完整构造字段；hint 的 native 诊断用 heap-local identity token，native 类型仍沿既有打印，
+不声称 JVM 字节格式或可持久化 wire。未改计算/PP 或执行阶段。
+实际 read owner 已有 qualified Native Window/WindowGroupLimit/Expand 消费，不能误写成
+“PP 全无”：补直接 bound RowNumber/order/ROWS-frame 的三阶段接受，以及 generic rank
+LP 可表示但准入必须拒绝的反例；普通未 bound/非法输入仍沿原守卫。
+本轮选 formal LP、实际 admission，并复用/运行直接相关 window、sample_expand、
+grouping_expand、infer_window_group_limit 既有测试，文档和模块边界单列。
+本轮已通过聚焦与独立复审：主轮其余六项通过，formal 的错误分区上界断言按基类修正后单项补跑通过，复用未变产品的其余证据。不将描述核对外推为全部窗口、GroupingSets SQL 或运行域完整支持。
+
+
+### V2 CreateTable / ReplaceTable 与列定义依赖
+
+新增 [CreateTable/ReplaceTable 与 V2CreateTablePlan 角色](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/v2_create_table_commands.hpp)，
+配套 [ColumnDefinition](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/column_definition.hpp)、
+[OptionList/UnresolvedTableSpec](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/table_specification.hpp)
+和 [IdentityColumnSpec](../../modules/query/catalyst/include/lemo/catalyst/catalog/identity_column_spec.hpp) 的必要纯元数据依赖。
+实读固定 v2Commands.scala:469–516/551–578/1514–1581、ColumnDefinition.scala:37–135/197–215、
+IdentityColumnSpec.java 全文件、ColumnImpl.scala:23–32、DataTypeErrorsBase.scala:27–41、
+QueryCompilationErrors.scala:3654–3665 及 error-conditions.json 的 INVALID_DEFAULT_VALUE/3113；
+对应上游取证为 catalyst DDLParserSuite:2695–2722/2871–2889/2920–2947（未运行）。
+
+两个 LP 保 UnaryCommand 与 C++ self-type 角色，所有列/partitioning/spec/存在标志是必传字段；
+columns 是表达式，只有表达式形态的 UnresolvedTableSpec 才进入普通表达式遍历。
+固定源 TableSpecBase 的两种实现用受管指针的闭合 tagged 组合保存，不存不受 GC 跟踪的
+接口裸指针；原 TableSpecBase/TableSpec 无需改继承或增加另一个 LogicalPlan 根。
+tableName 先要求 name resolved 且为 ResolvedIdentifier；tableSchema 按列的 toV1Column
+生成并缓存 owned 元数据，cache 排除 Product 相等/hash，复制重新建立 cache。
+withPartitioning 原样复制完整字段，不把不同 slot 或重复 transform 合并。
+
+V1 comment/CURRENT_DEFAULT/EXISTS_DEFAULT 按 StructField 的 Option(null)→None 语义读取；
+任一 default 为 null 都不调用 parser，保留键清理行为。GeneratedColumn 的 Some(null)
+与 None 不同，本地 optional<string> 无法表示时显式拒绝，不能静默抹除生成列标记。
+
+ColumnDefinition 保八字段和可选 DefaultValueExpression 唯一 child；只在构造拒绝 generation
+与 identity 同时存在（present-empty generation 也算存在）。toV1Column 保原注解并覆盖源保留
+键，literal 的 EXISTS_DEFAULT 沿既有 native Literal.sql；toV2Column 只把已有 literal 转成
+既有 connector LiteralValue/ColumnDefaultValue，不运行常量求值。非 literal 即使可折叠也按
+INVALID_DEFAULT_VALUE.NOT_CONSTANT/42623 拒绝；相关 SQL 诊断沿现有 DataTypeErrorsBase。
+fromV1Column 只调用显式传入、未持久化的 frontend ParserInterface，解析 CURRENT_DEFAULT
+而非 EXISTS_DEFAULT，并清除固定保留键。未接 CheckAnalysis 的默认值配置/冲突分析规则。
+identity 是三个不可变 scalar 的 closed native 快照；源构造允许 step=0，不能提前施加生成器
+运行期限制。不增加身份值生成、sequence 服务或表写入。
+
+OptionList 保 tuple key 的顺序/重复，显式 children 是 value 表达式，保持 MAP(VARCHAR,VARCHAR)
+描述，不在构造把这些表达式强制求值/转换。UnresolvedTableSpec 的 dataType 路径保 3113
+条件；simpleString 的 properties 红线实读 Utils.scala:2718–2739/2757–2800 和 config/package.scala:
+1260–1268：Map overload 从本 map 的 spark.redaction.regex 取模式，匹配 key 或 value 后只
+替换 value，不读取全局 SQLConf。本地已限定默认 ASCII 模式及空模式；其他 Java regex 在
+诊断处显式拒绝，原属性仍完整保留，不假冒完整 Java regex 移植。
+
+列元数据 JSON 是既有 Column.metadataInJSON 的专用注解格式，非 Row/value/Shuffle 编解码。
+有限数值/数组/嵌套 metadata 通过既有 CatalogV2Util parser 做往返，整数形 double 保留小数
+标记以免误读为 long；非有限 double 格式化尚未核实，明确拒绝，不偷偷转成字符串或丢值。
+完整 metadata/类型注解仍保在 LP 声明与 toV1Column 中。native 类型与 Literal.sql 打印、
+现有 connector Transform 的所有权/equals/hash 原样保留，本批不宣称重新移植完整 transform
+类型家族或 JVM 格式。上述适配与拒绝边界计入当前描述的范围，不外推 SQL/PP 支持。
+
+本轮补实例/角色/schema/default/identity/typed rewrite/GC/clone/hash/真实三阶段拒绝断言，
+更新原 resolve_catalogs 测试的旧 toV2-stub 预期，并选 table_metadata 复用验证旧描述。
+已通过 聚焦报告 `runs/test-runner/20261201T151358Z-853cd798/report.json` 和独立快照 68 审查；没有接入 V2 建表/替表消费者、分析阶段或公开 wire 协议。
+
+
+### SQL 函数包装 LP 与数据源 CreateTable
+
+逐项实读固定 analysis/SQLFunctionNode.scala:33–67 与 core/plans/logical/SQLFunctionNode.scala:
+32–44；两个包的 SQLFunctionNode 合同相同，分别在清单核对后复用同一
+[本地定义](../../modules/query/catalyst/include/lemo/catalyst/analysis/sql_function_node.hpp)。
+SQLFunctionNode 是单子容器，output 透传、function 不进入表达式遍历；stringArgs 只显示
+函数名，但 code/JSON 保留声明与 child。SQLTableFunction 保 name/function/inputs/output，
+是带 SQL_TABLE_FUNCTION pattern 的叶节点；inputs 后接 output 为普通表达式槽，替换输出
+仍须 Attribute。两者构造按源拒绝 TABLE 参数 pattern；错误 functionName 复用 DataTypeErrorsBase 的
+toSQLId(String)，先 parseAttributeName 再逐段引用，保留 dotted/backtick 名称而不是整段
+FunctionIdentifier quoting；两个 native 构造重载分别覆盖。本次补齐完整诊断字段，不改变
+函数展开、目录注册、函数求值或状态权威。SQLFunction.scala:50–85 的十二字段声明已核读；
+既有 closed native declaration/immutable rewrites 保持，类型显示及 TreeNode metadata={}
+沿本地诊断约定，不声明 JVM 字节格式一致。
+
+实读 EliminateSQLFunctionNode.scala:30–48 的后分析剥离/未展开失败路径，并复核已有
+[SQL 函数包装测试](../../modules/query/catalyst/tests/sql_function_wrappers_test.cpp)。
+上游 SQLFunctionSuite.scala:34–79 的 scalar/subquery/table 调用场景已阅读、未运行；
+本地只验证 wrapper 合同、实际 native constant cleanup 和边界拒绝，不宣称这些 SQL 调用已支持。
+新增 >25 参数/输出诊断、完整声明区分、clone/hash、typed rewrite 及三阶段准入拒绝断言。
+
+另补 [execution.datasources.CreateTable](../../modules/query/execution/include/lemo/execution/datasources/create_table.hpp)，
+对应固定 core/execution/datasources/ddl.scala:43–70，不能与 V2 CreateTable 或 runnable
+CreateTableCommand 混计。保 CatalogTable/SaveMode/optional query 三字段；query 是普通 child，
+output 空且 resolved 恒 false。provider 必须 present（空字符串仍为 present）；无 query
+时仅 ErrorIfExists/Ignore，可带 query 时四种 SaveMode 都保留，未提前施加运行期 schema
+或 provider 检查。locationQualifiedOrAbsent 在 valid URI text 域沿
+[Java 17 URI.isAbsolute](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/net/URI.html#isAbsolute())
+的 scheme 语义，/absolute/path 不等于 absolute URI，opaque urn 仍算 absolute；未引入通用
+URI parser。实读 rules.scala:140–166/658–678 的预处理/位置归一化消费者，均未接入。
+DDLParserSuite.scala:49–79 的 URI 元数据夹具已阅读，未找到该 LP helper 的直接源单测；
+本地断言由上述固定类与 Java URI 合同推导，覆盖 optional child、构造拒绝、复制及位置域。
+
+本组四个清单条目已通过独立快照 71 审查；70 的 formal/admission/module checks 通过，
+71 修正 TABLE diagnostic 后 wrapper/documentation 通过。报告分别为
+`runs/test-runner/20261201T152423Z-8e7193e8/report.json` 与
+`runs/test-runner/20261201T152621Z-fff43685/report.json`。实际三个准入 gate 仍拒绝，不扩展 PP/执行。
+
+
+### V2 CTAS / RTAS 的 AnalysisOnly 描述
+
+新增 [CreateTableAsSelect/ReplaceTableAsSelect/V2CreateTableAsSelectPlan](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/v2_create_table_as_select.hpp)，
+实读固定 v2Commands.scala:410–467/521–538/568–591、Command.scala:58–65 与
+TreeNode.scala:789–829。节点保七字段、必传 writeOptions/存在标志及默认 isAnalyzed=false；
+以单一 AnalysisOnlyCommand GC 根组合 V2CreateTablePlan 和 CTE 角色。分析前 name/query
+是普通 children，分析后两者都转为 inner children；markAsAnalyzed 不捕获会话或执行环境。
+clone 沿源 Product makeCopy，分析后保留 hidden name/query；本地通用 TreeNode clone
+经 zero-child copy 的适配保留隐藏字段，仍由通用 wrapper 保存 Origin/tags，不另行绕过。
+native 公开 child arity 拒绝沿现有异常惯例，不声明 JVM throwable
+类或错误消息字节一致。
+
+tableSchema 缓存 query.schema 的 owned 快照；columns 每次从 query.schema 新建
+ColumnDefinition，comment 来自 field.getComment，default/generation/identity 均 None，
+原 metadata 保留，即使含这些保留键也不在此解析。derived columns 不是构造参数，不作为
+本节点独立 Product 表达式；只有 UnresolvedTableSpec 才进入普通表达式槽。
+withCTEDefs 始终只包装 saved query，空 defs 也包装；withPartitioning/name-query copy 保留
+其余字段与 analyzed 状态。
+
+resolved 按源只检查当前 childrenResolved 和所有 partitioning reference 是否存在于 query
+schema；不额外检查 tableSpec 表达式。源默认 StructType.findNestedField 是大小写敏感、
+includeCollections=false；实读 StructType.scala:324–379、DataTypeErrors.scala:161–167/
+216–225，error-conditions.json 的 INVALID_FIELD_NAME/AMBIGUOUS_COLUMN_OR_FIELD，
+以及 connector Expression.java:55–63/NamedReference.java:40 的默认 references 递归。
+本地专用 helper 保 struct 路径与重复列歧义，不启用数组/map 穿透；TUPLE 缺 logical field
+annotations 时显式拒绝，不猜名称。没有增加通用类型推导、Java connector 实现或计算 kernel；
+现有 transform ownership/equality 与 V2 CreateTable 同样保留。
+
+上游 DDLParserSuite:1044–1063/2581–2607 的 CTAS/RTAS 字段对照及 StructTypeSuite:
+299–369 的精确名字/缺失/非 struct/歧义边界已读、未运行。本地补两种命令的真实角色、
+分析显隐、fresh columns/schema ownership、CTE、clone/hash、特殊 resolved 短路、nested
+字段和 typed spec rewrite 断言；before/after-analysis 两态均在三个实际 LP gate 拒绝。
+本批两个具体描述及角色已通过独立快照 73 审查及四项聚焦检查，报告为
+`runs/test-runner/20261201T153246Z-96fddf5c/report.json`；不增加 V2 写入 PP/执行或分析批次。
+
+
+### InsertIntoStatement 与 ParsedStatement 角色
+
+新增 [InsertIntoStatement/ParsedStatement/UnaryParsedStatement/LeafParsedStatement](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/insert_into_statement.hpp)，
+实读固定 statements.scala:43–56/171–191、TreeNode.scala:201/789–829、LogicalPlan.scala:49。
+ParsedStatement 保空 output、final resolved=false 与 CTEInChildren；单子/叶形状保实际继承。
+INSERT 保七字段及 byName=false 默认，只有 query 为普通 child，table 是强引用 Product
+字段，不属于 children/innerChildren/expressions。metadataOutput 仍沿普通 query child；
+不因 output 为空抹除源 metadata 传递。三个 require 依源顺序检查 overwrite+IF NOT EXISTS、
+static partition Option 存在性及 BY NAME/指定列互斥；Some(empty) 是静态分区，空 map
+的 forall 为 true，列名重复或 present-empty 不在此归一化。
+
+withCTEDefs 通过单子 copy 只包装 query，空 defs 也包装；普通 child rewrite 保 table 原身份。
+clone 则实读源 Product 的 containsChild 结构相等 set：若 hidden table 与 query 结构相等，
+两者各自 clone；不等时 table 保原身份。专门 clone 包装保根 Origin/tags，避免与普通 child
+替换混用。typed native Product 不提供任意 Scala Any iterator；本具体节点的 partition map
+值为 Option[String]。实读 SQLConf.scala:6742–6757、Utils.scala:2757–2785：redact 只匹配
+String 值，不能因为 key 为 PASSWORD 就把 Option[String] 错当 String 替换，诊断保留
+None/Some(empty)/Some(value) 的区分。没有新增通用 metadata/value codec 或 JVM 正则依赖。
+
+上游 PlanParserSuite:426–454 及 DDLParserSuite:1545–1585 的 insert/overwrite/partition/
+指定列形状已阅读、未运行；实读 Analyzer.scala:1144–1160/1273–1298 的显式 table 解析和
+V2 写入转换，均未接入。新增本地正常/拒绝、hidden Product clone 的同指针与结构相等反例、
+Origin/tag、CTE 与实际三阶段拒绝断言，另用纯描述夹具核对 LeafParsedStatement。
+本批一个具体节点及三个角色已通过独立快照 74 审查与四项聚焦检查，报告为
+`runs/test-runner/20261201T153731Z-488a72f4/report.json`；不扩展写入分析或 PP/执行。
+
+
+### Generate 既有合同核对与旧式视图绑定命令
+
+逐项核对既有 [Generate](../../modules/query/catalyst/src/plans/logical/generate.cpp)，
+实读固定 basicLogicalOperators.scala:289–333 完整类与 GenerateOptimizationSuite.scala:
+41–79 的字段裁剪形状，复核现有 [Generate 合同测试](../../modules/query/catalyst/tests/generate_test.cpp)。
+六字段/父角色/pattern、unrequired index 的 set 过滤、generator-only输入可见性、element
+schema/output 宽度与延迟 resolved、raw producedAttributes、outer nullable、qualifier
+替换、copy/clone/hash 和 cache 重建沿既有实现。没有修改计算或扩展 generic generator
+执行。本批补 full code/JSON：generator/indices/outer/qualifier/generatorOutput/child 均完整，
+不再用短 argString 或 outputCount 替代 Product；短诊断补 generated output 并保 maxFields
+截断，>25 索引/输出与 None/Some(empty) qualifier 有独立断言。
+
+实读 native analyzer:709–719、optimizer:791–821、catalyst_query.cpp:206–226 及
+spark_strategies.cpp:280–289。Generate 家族已有 integer-series 特化与 optimizer-after 的
+ReplicateRows→ReplicateRowsExec 路径，不能宣称整个家族无 PP。本批实际准入断言覆盖
+合法 set ReplicateRows after 接受、analyzer/before 拒绝，以及合法 LP 的 generic Explode
+在三阶段拒绝；integer-series 专有路由本批仅静态复核，不外推其运行覆盖。
+
+另补 [AlterViewSchemaBindingCommand](../../modules/query/execution/include/lemo/execution/command/alter_view_schema_binding_command.hpp)，
+对应固定 views.scala:352–385/ResolveSessionCatalog.scala:420–421：实际 LeafRunnableCommand，
+必传 name/schemaMode 两字段，保所有五种既有 ViewSchemaMode，构造不提前执行临时视图
+检查。run 在 session/catalog 访问之前拒绝，未接 view properties 更新、uncache 或目录写入。
+源 view-schema-binding.sql:38–53 和 view-schema-evolution.sql:139–150 的 ALTER VIEW 流程
+已阅读、未运行；本地只验证描述/clone/所有模式及实际三个 gate 拒绝，不声明这些 SQL 行为。
+本批两项已通过独立快照 76 审查及五项聚焦检查，报告为
+`runs/test-runner/20261201T160926Z-55270eff/report.json`。
+
+
+### 旧式建视图 / ALTER VIEW AS / 数据源临时视图
+
+补 [CreateViewCommand/AlterViewAsCommand](../../modules/query/execution/include/lemo/execution/command/create_view_command.hpp)
+与 [CreateTempViewUsing](../../modules/query/execution/include/lemo/execution/datasources/create_temp_view_using.hpp)。
+实读固定 core/command/views.scala:65–240/254–341 完整两个类，以及 datasources/ddl.scala:
+76–148、SparkSqlParser.scala:395–407、ResolveSessionCatalog.scala:420–433、
+catalyst/analysis/view.scala:90–116 的三个 ViewType；未实现其目录/分析执行/别名生成 helper。
+这些行为只会从已拒绝的 run 进入，不把 helper/SQL 能力记为完成。
+
+两个带查询的视图命令同时实现 Source RunnableCommand 与 AnalysisOnlyCommand。
+[RunnableCommandRole](../../modules/query/execution/include/lemo/execution/command/runnable_command.hpp)
+是无状态 C++ self-type 接口，原 RunnableCommand 继承该接口、原 children/metrics/run 合同
+保持；新 [AnalysisOnlyRunnableCommand](../../modules/query/execution/include/lemo/execution/command/analysis_only_runnable_command.hpp)
+只保留一个 AnalysisOnlyCommand GC 根并组合 runnable/CTE 角色，不能多继承两个 Command
+根。接口不存 GC/会话指针；实际执行消费者仍只处理既有形态，新节点在三个准入 gate 拒绝。
+临时视图 collation 元数据沿 v2Commands.scala:1382–1384 的 CreateTempView 纯角色；
+[ViewType](../../modules/query/catalyst/include/lemo/catalyst/analysis/view_type.hpp)是三个闭合 native enum，
+没有 JVM 对象或新增生命周期权威。
+
+CreateViewCommand 保十三字段，SchemaUnsupported/false/空 referredTempFunctions 默认；
+AlterViewAsCommand 保五字段及相同分析默认。查询分析前为普通 child，分析后为 inner child。
+markAsAnalyzed 读取显式传入 AnalysisContext.values().referred_temp_function_names 的既有
+集合快照，替换而非合并构造时序列；后续集合变更不影响已捕获向量，手工构造的重复/空函数
+名仍保顺序。未增加 AnalysisContext 接口或模块依赖，沿现有 execution→optimizer→analysis
+依赖与 CacheTableAsSelect 的相同读取接口；不捕获上下文对象。clone 使用通用 Origin/tags
+包装，分析后零 child copy 保 hidden query；CTE override 两态始终包装 saved query，空 defs
+也包装。构造不提前执行列数/临时对象/循环引用/SchemaEvolution 与指定列等 run 校验。
+
+CreateTempViewUsing 保六字段、None 与 Some(empty) schema 区别及原 options；构造仅做源
+present database 拒绝，保 _LEGACY_ERROR_TEMP_1292（无 SQLstate）与 TableIdentifier 的
+逐段 quoted toString，Some(empty database) 也拒绝。不提前拒绝 Hive/空 provider，run 在
+lookup、分析和目录写入之前拒绝。argString 实读 SQLConf.scala:3612–3620/6742–6757、
+Utils.scala:2757–2785 和 config/package.scala:1260–1268：从实际当前 SQLConf 读取 URL
+与 secret 两个模式，依序匹配 key/value 并只替换 value。本地支持固定默认模式和空模式；
+其他 Java regex 显式拒绝，声明值保留，未声称完整 Java 正则或 JVM 诊断字节相同。
+
+源 core DDLParserSuite:533–577 的 global view /注释/collation/字段对照及已读 view-schema
+SQL 资源提供上游取证，未运行 Spark suite。本地补三种 ViewType、十三/五/六字段、两态
+children/innerChildren、context snapshot、重复序列、Origin/tag clone、CTE、Schema/default
+与真实三阶段拒绝断言，同时核旧 runnable 叶的接口/metrics/run 边界；本批三项已通过独立快照 78 审查和四项
+聚焦检查，报告为 `runs/test-runner/20261201T161956Z-9490eb7d/report.json`。
+
+
+### SQL scripting 控制节点的剩余描述
+
+补 [CompoundBody/IfElse/While/Repeat/SearchedCase/SimpleCase/Loop/For/ExceptionHandler](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/sql_scripting_control_descriptions.hpp)
+九个具体 LP。实读固定 SqlScriptingLogicalPlans.scala 全文件、SqlScriptingErrors.scala:
+192–206、SqlScriptingException.scala 全文件、error-conditions.json 的 INVALID_HANDLER_DECLARATION，
+TreeNode.scala:201/789–829，以及现有 DataTypeErrorsBase 的 ROOT uppercase 适配。
+CompoundPlanStatement 用无状态 self-type 接口组合，普通语句保 LogicalPlan 根，CompoundBody
+保实际 Command 根；已有 SingleStatement/Leave/Iterate/Error 四节点仍有相同语句角色，
+不引入两个 GC 根或替代脚本执行阶段。
+
+CompoundBody collection 是唯一普通 children；handlers/conditions 是强引用 Product 元数据。
+withNewChildren 按固定源仅重建 collection/label/isScope，故 handlers/conditions 回默认值；
+clone 按 Product 保存完整字段与 Origin/tags，hidden handler 与当前 child 结构相等时才独立
+clone。native condition-map clone 复制逻辑键值到受管 map，适配源 JVM 反射 Map 容器表示，
+不移植 JVM 反射器。可变 map/set 由专用受管对象唯一持有，可在多个描述间显式共享；
+trigger 对象本身按引用身份比较，不能把相同集合内容误判为同一触发器。
+
+While/Repeat children 均为 condition 后 body；Loop 仅 body；For 为 query 后 body，label/
+variableName 的 None 与 Some(empty) 分别保留。IF/SEARCHED CASE 保三字段和条件/分支
+计数；其 withNewChildren 的固定源实际顺序是先 dropRight 再取剩余 last 作为 else，本地
+原样保留，并覆盖零条件时取空 last 的拒绝边界；Product clone 直接复制字段，不调用这个
+分支重选逻辑。SIMPLE CASE 仅 conditionalBodies 为 children，caseVariable/conditions 为
+普通表达式，elseBody 是隐藏 plan；clone 仍按 containsChild 的结构相等 membership 判断
+隐藏 else 是否需要 clone，不将它强行增列为 child 或 inner child。
+
+ExceptionHandler 保 trigger/body/type，EXIT/CONTINUE 两种源模式；trigger 支持两种共享
+可变集合、两个布尔量和四个 addUnique helper，构造不提前执行组合/SQLstate 格式校验。
+重复声明错误保具体 condition、42K0Q、condition/sqlState 参数及 Origin/line；native
+SqlScriptingException 只适配此处需要的两个声明错误，payload 自有且无任意 Throwable cause。
+uppercase 重用已存在 DataTypeErrorsBase 的 ASCII ROOT 域；Unicode ROOT 转换未移植时
+显式拒绝，原始 Unicode 集合元数据仍可持有，不伪称完整 Unicode 规范化。
+
+上游 SqlScriptingParserSuite:740–765/2318–2338/2998–3028 的条件/嵌套循环/handler 结构已读，
+未运行 JVM parser/执行 suite。本地补字段/角色、共享元数据、结构相等隐藏字段 clone、
+Origin/tag、两个 copy 特殊顺序、typed children/expressions、错误 helper 与九节点三阶段
+拒绝断言；复用同个 formal suite 重跑已有四个脚本叶合同。本批九项已通过聚焦验证与独立审查（`runs/test-runner/20261201T164245Z-44bc660b/report.json`），
+没有循环、异常处理器、SQL statement interpreter 或 Row 计算实现。
+
+### ExplainCommand 与 ExternalCommandExecutor 描述
+
+逐项核读固定 Spark 4.0.1 commands.scala:145–248、ExplainMode.scala 全文、
+Command.scala:71–76 及 ExternalCommandRunner.java 全文，对照现有两个命令的 prepare、
+run、copy、结构身份与参数下推的 SupervisingCommandRole 消费链。
+[ExplainCommand](../../modules/query/execution/include/lemo/execution/command/explain_command.hpp)
+现在可以仅以 logicalPlan/mode 构造描述；隐藏计划不是 children/innerChildren/expressions，
+因此其未解析状态不改变命令本身 resolved。五个模式保留源名字；固定 output 为单个可空
+VARCHAR plan 属性，复制重建输出身份，hidden plan 沿普通叶 clone 保持同一引用。
+Product code/JSON 补齐隐藏计划和 mode（JSON 为字符串）。监督改写仅替换 logicalPlan。
+
+[ExternalCommandExecutor](../../modules/query/execution/include/lemo/execution/command/external_command_executor.hpp)
+保 runner/command/原始大小写 options 三字段，output 每次读取产生新的 command_output 属性。
+runner 是现有受管 native plugin 身份，不承诺 JVM 自定义 equals；code/JSON 显示 owner 内的
+opaque identity hash、完整 command/options，不输出地址或引入 JVM 类加载。
+现有 create(session,registry,...) adapter 与已安装文本后端的执行体保留；描述构造不再要求
+结果后端。两节点缺结果后端时，在访问 Session、formatter 或 external runner 前显式拒绝 run，
+不是空结果或假成功。当前真正 native Analyzer/Optimizer Before/After 都拒绝这两节点，
+未增加 PP 选择、SQL EXPLAIN、外部引擎或脚本执行接线。
+
+源 ExplainSuite:40–115 和 ExternalCommandRunnerSuite:20–38 只作格式/外部调用消费者取证，
+未运行 JVM suite；后者验证 eager side effect，不能用 LP 测试宣称已验证真实插件执行。
+本批新增五模式 LP 构造、输出身份、隐藏字段 clone/Origin/tag、监督改写、完整诊断、
+runner 身份/原始 options、无后端拒绝及两节点真实三阶段门禁断言。
+仅运行节点/准入、模块边界和文档聚焦检查；既有带后端的完整 QueryExecution/command_exec
+路径未在本批执行，完整 SQL ingress 宿主已有独立编译缺口仍见上节。聚焦与独立审查已完成（`runs/test-runner/20261201T165134Z-0bd29d9c/report.json`）。
+
+### UnresolvedDataSource 批处理描述
+
+新增 [UnresolvedDataSource](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/unresolved_data_source.hpp)，
+固定依据为 sql/core 的 UnresolvedDataSource.scala:25–40 完整声明；实读 UnresolvedLeafNode、
+CaseInsensitiveMap.scala 全文与 ResolveDataSource.scala 的 batch 消费分支。保留 format、
+Option[StructType]、case-insensitive options、isStreaming、保序 paths 五字段；None schema
+与 Some(empty schema) 区分，format/path 可空、paths 可重复，永远 unresolved、空 output、
+children/innerChildren/expressions。simpleString 忽略 maxFields，按源只报 format、streaming 位
+与路径数量；完整 native Product code/JSON 保留 schema 字段/嵌套注释、原始 options 与 paths。
+
+本任务不纳入 streaming 路径，新构造器明确拒绝 streaming=true。原始 schema 以既有 owned
+PlanSchema/DuckDB 计算类型及 TypeAnnotations 保存；Scala CaseInsensitiveMap[String] 字段
+使用已有只读 CaseInsensitiveStringMap 值适配，不另造 options 执行状态。保留原始键和规范键
+相等性，非 ASCII key 的 ROOT 折叠仍显式拒绝；不宣称 Scala immutable map 的全套更新 helper
+已经移植。原始重复规范键的有序 map 选值与 JVM 不确定迭代差异沿已有合同；完整 schema
+诊断只渲染编译期注释，复用已有 metadata formatter 的可表示域/显式拒绝，不是 Task row codec。
+
+构造时不检查 hive provider、path/paths option 冲突，不查文件、不推断 schema；这些是源
+ResolveDataSource 的规则行为。本机三阶段门禁继续拒绝此节点，未添加分析规则/PP。
+源 CaseInsensitiveMapSuite:20–65 与 DataFrameReaderWriterSuite:1289–1305 已读，未运行；
+它们说明 options/解析消费者，不能冒称直接覆盖 LP clone。聚焦断言新增 schema None/empty、
+类型/元数据脱离调用方、重复路径、完整身份/clone/Origin/tag、源 simpleString、构造延迟校验、
+streaming 拒绝和真实三阶段门禁；独立审查无发现。`runs/test-runner/20261201T165424Z-921d451b/report.json` 的准入/模块/文档通过，formal 的 JSON 换行转义预期修正后由 `runs/test-runner/20261201T165618Z-73192a2c/report.json` 的 formal/文档通过覆盖；生产代码未变。
+
+### V2PartitionCommand 与六个分区描述
+
+新增 [V2PartitionCommand/ShowTablePartition/AddPartitions/DropPartitions/RenamePartitions/TruncatePartition/ShowPartitions](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/v2_partition_commands.hpp)，
+实读固定 v2Commands.scala:90–94/965–972/1170–1209/1277–1301 六个完整声明。
+全部继承真实 UnaryCommand，唯一 table 为 ordinary child；spec/parts/from/to/pattern 是表达式
+Product，Show 两节点的 output 属性排在相应 spec/pattern 之后参与表达式改写。
+TruncatePartition、ShowPartitions 的 allowPartialPartitionSpec=true，其余 false；空 parts、重复
+spec、None pattern、自定义空 output 都保持源构造域，不提前做分区管理/名称解析要求。
+ShowTablePartition 复用 ShowTablesUtils 四输出；ShowPartitions 默认单个非空 VARCHAR partition。
+child/expression copy、结构身份、clone、Command 统计/模式和解析状态沿既有真实树框架。
+
+[PartitionSpec/UnresolvedPartitionSpec/ResolvedPartitionSpec](../../modules/query/catalyst/include/lemo/catalyst/analysis/partition_spec.hpp)
+按 v2ResolutionPlans.scala:81–93/191–194 保 unevaluable leaf expression、两项 type/nullable
+internalError、未解析 spec map/location、已解析 names/ident/location。None location 与
+Some(empty) 区分；不引入 names 与值数量相等的构造要求。
+
+源 ident 为 InternalRow。本项目复用已有受管、不可变 LocalRelationData/native batch 存储，
+限定为一条 identity record（表示域适配校验），不引入 InternalRow 类、逐值封装、转换、
+通用 serde 或 Task 协议。ident 的真实相等沿已有原生有序 comparator；hash 采用已有
+LocalRelation 的 shape-bucket 方式，碰撞后仍逐值判断，不用 fingerprint 当等价。
+clone 共享该不可变数据身份；诊断只显示 opaque native storage identity，不渲染行值，
+不承诺 source InternalRow.toString/hashCode 字节/数值一致。这是已声明 native 数据域的
+LP 字段适配，不能据此声称 JVM Generic/Unsafe/InternalRow API 已迁移。
+
+实际核读 ResolvePartitionSpec.scala 全文与 rows.scala:84–195 的 GenericInternalRow 相等/hash；
+规则负责 normalize/exact-or-partial/cast 后产出标识，本批不执行这些分析阶段，未将 cast/eval
+搬到构造器。上游 Add/Drop/Rename/ShowPartitions/TruncateTable parser suites 的对应构造用例及
+ShowTablesParserSuite:65–81 已读未运行。直接 native Analyzer/Optimizer Before/After 对六节点
+均拒绝，未新增分区 PP/目录执行。
+
+本地新增两类 spec 的字段/错误/clone、真实受控 DuckDB identity（NULL、相等/不等、hash 碰撞、
+错误 batch 行数）与所有六 LP 的输出、解析、允许域、Product 顺序、复制/表达式改写、门禁
+断言。真实 DuckDB VALUES 仅用于生成现有原生存储夹具，不是分区 SQL/PP 执行验证。
+本批六项与一个抽象角色已通过聚焦及独立审查（`runs/test-runner/20261201T170158Z-314154aa/report.json`）。
+
+### AsOfJoin 逐项描述
+
+实读固定 basicLogicalOperators.scala:2098–2209 的节点及 companion 全文；
+[AsOfJoin](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/as_of_join.hpp)
+保七个 source Product 字段、Inner/LeftOuter 资格、双方输出/重复身份、表达式顺序及 AS_OF_JOIN。
+本次补源 lazy resolved：首次结果缓存，clone/children 或表达式复制创建新缓存；失败输入不被后续
+读取重新解释。源码 stringArgs 只取前五字段，显示不暴露 order/assertion；完整 code/JSON 包含
+七字段，不把显示截断当字段定义。
+
+Source resolved 中 assertion.eval 继续交给现有 query-owned native binding/constant folding，
+LP 自身只读取已折叠 Boolean Literal；没有新增 C++ 求值器。默认容差仍受既有 numeric 原生域
+限制，interval 等显式拒绝；完整 factory、CheckAnalysis、DeduplicateRelations、关联改写和
+数据类型差异归 [AsOf owner](catalyst-rules.md#rewrite-as-of-join)，不在本节复写或宣称全类型完成。
+实际核读 NativeAsOfJoinBackend::bind 的比较绑定/折叠/新 LP 发布链；新增断言要求原始缓存
+false 后 native bind 返回另一个 resolved LP，原对象维持 false。
+
+本轮源证据补 RewriteAsOfJoinSuite:29–100、DataFrameAsOfJoinSuite:91–181 的端点/常量/负值/
+方向/非精确案例，未运行 JVM。沿现有 catalyst_as_of_join suite 验证真实原生 factory 与相关
+规则交接，formal 补缓存/完整字段；native Analyzer/Optimizer Before/After 当前均拒绝 AsOfJoin，
+未接入默认 AsOf 分析/优化或 PP 执行。独立审查未见产品问题；首轮 AsOf fixture 因缺 SQLConf host 初始化报错（同上报告），已补复用 planner_conf_fixture，产品实现未变，剩余 AsOf/formal/module/doc 由 `runs/test-runner/20261201T174707Z-388d962f/report.json` 通过覆盖。
+
+ScanBuilderHolder 的三字段 Product 与七个非 Product 可变字段逐项复核、复制及执行门禁状态见[现有扫描规则 owner](spark-plan.md#v2-scan-pushdown-driver)。
+
+### WriteToDataSourceV2 批处理旧写入描述
+
+固定 WriteToDataSourceV2Exec.scala:47–57 的四字段 relation: Option[DataSourceV2Relation]、batchWrite、query、customMetrics 在[原执行包描述](../../modules/query/execution/include/lemo/execution/datasources/v2/write_to_data_source_v2.hpp)逐项翻译。query 是唯一 child，output/自身 expressions 为空；可选 relation 不是普通/inner child，None 与 Some 空关系不同；metrics 保顺序和重复。沿现有受管 BatchWrite/CustomMetric 服务身份，不调用 writer factory、commit/abort、metric name/description/aggregate 或 provider columns。C++ 明确拒绝 null writer/metric；不模拟 JVM provider 自定义 equals 或插件反射。
+
+复制更换 query，通用解析性沿 query；clone 按源 TreeNode.scala:789–817 的结构 containsChild 判断，隐藏 Some(relation) 若结构等于 query，也单独 clone；Origin/tag 保留。完整四字段 code/JSON 用 provider 身份作不透明元描述，没有 row/value codec。正式 Analyzer/Optimizer 三处拒绝此节点，物理写出/提交、cache invalidation 及源弃用替代路线都未接。本批聚焦与独立审查已完成，`runs/test-runner/20261201T180546Z-c21ba948/report.json` 的完整实例、provider 零回调、实际三门拒绝、模块与文档全部通过。
+
+实读固定 LP 类、DataSourceV2Strategy.scala:179–184 选择分支、BatchWrite.java 与 CustomMetric.java 接口和 DataSourceV2Suite 的 simple counter/onDataWriterCommit 六分区案例；未运行 Spark，不以该上游用例证明本项目 writer 实现。当前 native strategy 无该写入分支，也无 WriteToDataSourceV2Exec 定义。
+
+### Inline/TVF/transpose 完整 Product 诊断补验
+
+逐项复读固定 unresolved.scala:175–258/1148–1156 与 TreeNode.asCode:1089–1097/jsonFields:1116–1140，确认原 inline code/JSON 只有行数、TVF code 复用短函数描述并缺 batch 标记、TVF aliases code 字段顺序与源不同、transpose code 截断 index 表达式。本批分别补 names/rows、rows/output、name/functionArgs/isStreaming、name/child/outputNames、indices/child，保源字段顺序和所有元素，不改短显示、分析/求值或准入行为。inline rows 是已有 LP Expression 结构，不是运行时行数据 codec；JSON 沿既有 native 诊断形式，不宣称 JVM 反射字节一致。源 TreeNodeSuite.toJSON 与 ResolveInlineTablesSuite 的维度/可求值边界案例已实读，未运行 Spark。
+
+新断言覆盖27列/参数/index、同样行数而不同名称/表达式/输出、TVF aliases 字段顺序、clone，以及零行和一个空表达式行的区别；现有实例与实际准入回归同跑。五项独立审查完成，`runs/test-runner/20261201T181039Z-5d4d8cc7/report.json` 的完整诊断/实例、真实准入、模块与文档通过，旧运行证据仍仅证明旧断言边界。
+
+### V2 relation、scan relation 与 Base 完整合同
+
+实读固定 DataSourceV2Relation.scala 的 Base/批处理 Relation/ScanRelation、companion create/transformV2Stats 与本地元信息/统计/扫描准入、策略及 BatchScan 边界。Base 与 Relation 保 table/output/catalog/identifier/options，ScanRelation 保 relation/scan/output/keyGroupedPartitioning/ordering。完整 code/JSON 包含27输出和分段 identifier，provider 用真实 managed 身份作不透明元描述；simpleString 恢复源 RelationV2 前缀。新实例仅刷新输出 ExprId，metadata 缓存/复制及现有原生统计事实转换保留；create 沿已有 columns 元信息转换，并共享 ResolvedTable 的未合格 CHAR 长度元信息拒绝，不能把 native CHAR 当 String 冒充源转换。
+
+ScanRelation 构造按源只保存描述，不调用 readSchema；output 仍要求 AttributeReference，null 元素拒绝。非空 keyGroupedPartitioning/ordering 现在能保存在 LP，作为 output 之后的表达式字段参与遍历/复制/相等/hash/Trace；None/Some(empty)/Some(nonempty) 各自保留。现有 native optimizer Before/After 仍认证真实固定 scan、核对输出/schema 并拒绝非空报告，BatchScanExec 也保留相同 PP 拒绝；Analyzer 对扫描准备后的节点族仍拒绝。不新增分区、排序或存储分区 Join 执行。
+
+新聚焦入口 native_optimizer_scan_description 复用原 optimizer_read fixture 的实际固定来源、两个 ANSI 配置和60秒/resource_1，验证普通 scan 接纳、非空 key/order 与不匹配 schema 拒绝、外来/过期 scan 身份拒绝且 splits=0；原 default 入口仍调用此函数。旧实例中 schema 负例改为直接验证实际边界 helper，构造不再提前调用 provider。新增输出27列、完整字段和无 readSchema 构造/clone 的反例。测试目标只补同类既有 PRIVATE DuckDB planning/transport 链接，产品依赖不变。首轮 `runs/test-runner/20261201T182719Z-916bbde3/report.json` 的两个 relation 实例、现有 scan consumer、模块与文档已通过，新增门禁断言误用 UnsupportedOptimizerPath 而实际 require 分支为 invalid_argument，断言已据现有源分支修正；门禁未放松。独立审查指出 scan stats 仍提前读取/耦合 schema，已按源 computeStats 只转报告与当前 output 名称，不读取 scan schema；新补空输出、schema 不可读、有/无 columnStats 及名称不匹配的反例。该修订已独立复审，`runs/test-runner/20261201T183400Z-a23a8341/report.json` 的 scan stats/描述、实际门禁、scan consumer、文档全部通过，raw relation/模块沿前份不变源码复用。真实扫描/七阶段 consumer 不外推完整 PP 矩阵。上游 DataSourceV2Suite 的 canonical output/列裁剪/不同 pushed filters 与 CatalogV2UtilSuite loadRelation 标识保留场景已实读，未运行 Spark。
+
+### MapInPandas / MapInArrow 批处理描述
+
+按固定 pythonLogicalOperators.scala:77–105 在[批处理描述](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/python_batch_map_descriptions.hpp)保留 functionExpr/output/child/isBarrier/profile 五字段。child 为唯一普通 child，function/output 按源顺序参与 expressions，producedAttributes 为输出集合；不在构造时强制 function 为 PythonUDF，保 source unresolved 元描述域。复制与 clone 保 profile 引用、输出身份及树元信息，完整 code/JSON 不截断27输出；Source ResourceProfile.equals/hash 的类/ID/资源请求语义由受管只读 view 的 same_profile/profile_hash 合同承接，不能用 view 指针或 hash 碰撞替代等价性。
+
+ResourceProfileDescription 只有 LP 元信息比较合同，没有 ID 分配、资源快照、调度状态或 native RDD profile 桥接；已有 ResourceProfile 状态权威不变。LP 能保 Some/None 的受管引用，诊断使用不透明 view 身份，不宣称 JVM toString 格式。Python/Arrow执行、barrier Task、跨语言数据和真实 ResourceProfile producer/PP 接线均未新增，三个正式 LP 门禁对两节点仍先拒绝且不调用 profile metadata。
+
+已实读固定两类、ResourceProfile.scala:254–274 的 equality/hash、SparkStrategies PythonEvals 消费分支，以及 test_pandas_map.py/test_arrow_map.py 的 barrier/non-barrier TaskContext 案例；未运行 Python/Spark。新增五字段、27输出、函数替换/引用、profile 同值不同 view、hash 碰撞、clone/tag、未解析 child 及实际拒绝断言。独立快照107审查无 findings，`runs/test-runner/20261201T183839Z-dfd472c9/report.json` 四项聚焦通过。
+
+
+### MapPartitions / MapElements 对象映射描述
+
+逐项读取固定 object.scala:32–78/99–125/205–230，在[对象映射描述](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/map_partitions_description.hpp)保留 MapPartitions 三字段、MapElements 五字段及对应 ObjectConsumer/ObjectProducer 合同。迭代器函数与单对象函数是不同受管引用角色；Class 保引用身份，PlanSchema 保原生计算类型及注释。字段完整参与 code/JSON、等价/hash、expressions、复制与 clone，未借用 NativeScalarCallable 表示迭代器函数。
+
+CatalystSerde 和两个 companion 的逻辑组合保留为 DeserializeToObject → mapping → SerializeFromObject。Scala implicit Encoder 适配为显式 [ObjectEncoderPlan](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/object_description_roles.hpp) AST 元描述，只提供 deserializer/namedExpressions/runtimeClass/schema，无 encode/decode 或对象行传输。generateObjAttr 保 fresh ExprId、`obj` 名称、primitive class 控制 nullable；类型使用既有 DuckDB 计算类型及附属注释，不引入 JVM Class 加载或 Spark ObjectType 运行时。
+
+配套 [UnresolvedDeserializer](../../modules/query/catalyst/include/lemo/catalyst/analysis/unresolved_deserializer.hpp) 按 unresolved.scala:1014–1031：绑定输入属性须 resolved，普通 child 只有 deserializer，resolved 永为 false，dataType/nullable 拒绝读取，隐藏输入属性不进入表达式遍历；TreeNode.clone 的 structural containsChild 规则单独保留。沿用 native unresolved 的 logic_error 适配。
+
+已实读 ColumnPruningSuite 的 MapPartitions 裁剪案例、DatasetSuite SPARK-31854 的 MapElements NULL 案例及 SparkStrategies 的对象算子消费分支；本批验证只覆盖描述、工厂图、引用身份/完整注释、对象宽度、表达式改写、clone/tag、未解析属性与三个真实 LP 门禁。PP/对象执行及相关 NULL 计算并未新增，两个映射节点仍在 LP 准入拒绝。快照109独立审查已关闭 hash 与测试 API 问题，`runs/test-runner/20261201T185807Z-b54cdd03/report.json` 四项聚焦通过。MapElements schema 诊断复用既有 native metadata formatter，非有限浮点 metadata 的 code/JSON 仍明确拒绝；构造、等价、hash 和 clone 保留其合法值域，Infinity 反例已验证，不宣称 JVM 诊断字节一致。
+
+
+### MapGroups / CoGroup 对象分组描述
+
+[对象分组描述](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/object_group_descriptions.hpp)逐项对应固定 object.scala:438–449/754–807。MapGroups 八字段、CoGroup 十三字段保留独立 key/left/right deserializer、group/data attributes、左右 SortOrder 与 outputObjAttr。普通 children 分别为一个/两个；ObjectProducer 输出与 producedAttributes 保留，expressions 按 Product 顺序收集，引用从真实表达式扣除 produced，序列分界参与等价性，函数保不透明引用身份。
+
+CoGroup companion 保左右 grouping schema 精确相等前置（名称、native 类型、nullable、metadata、annotations；不比较 ExprId），各 UnresolvedDeserializer 分别绑定 key 的 leftGroup、leftAttr、rightAttr，再组合 SerializeFromObject。Encoder 仍为显式 AST metadata，未添加对象求值或迭代器执行。实读 AnalysisSuite SPARK-38591 的左右排序独立解析案例以及 SparkStrategies MapGroups/CoGroup 分支；正式三个 LP 门禁仍拒绝。本批增加27列完整字段、左右排序和属性域、复制/clone/tag、表达式重写、工厂图与名称不匹配拒绝的断言。快照110独立审查无 findings，`runs/test-runner/20261201T185957Z-c927eac2/report.json` 四项聚焦通过。未运行上游 Spark Analyzer/执行案例。
+
+
+### 四个 R 对象 LP 描述与工厂选择
+
+逐项读取固定 object.scala:127–203/662–751 的 MapPartitionsInR、MapPartitionsInRWithArrow、FlatMapGroupsInR、FlatMapGroupsInRWithArrow。对应[四个 R 描述](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/r_object_descriptions.hpp)分别保留7、6、11、8个 Product 字段；字节数组和广播数组为受管引用对象，保 source 引用相等/hash、clone 共享及数组元素可变性，不改成 std::vector 值相等。广播仅保受管引用，无 broadcast value 读取、RPC、ID 分配或 runtime 状态。
+
+非 Arrow 两节点按源覆写 schema=outputSchema：QueryPlan 的内部 compute_schema 改为 virtual，默认字段推导、现有公共 schema 缓存及 native qualification 不变；覆写对通用 LogicalPlan 引用生效。MapPartitionsInR 保 ObjectConsumer 单列前置，FlatMapGroupsInR 的普通 child 不强制单列。两个 Arrow 节点 references 恒为 child.outputSet、produced 为声明输出；其余 expressions 按 Product 顺序收集，code/JSON 保完整字段及不透明数组身份，stringArgs 隐去 func/package/broadcast。
+
+两个 companion 读取既有 SQLConf 权威的新注册 `spark.sql.execution.arrow.sparkr.enabled` 布尔键（固定 SQLConf.scala:3364–3377/6337，默认 false）。true 构造 Arrow 描述及 schema 的新属性；false 保 DeserializeToObject/Map/Serialize 或 key/value UnresolvedDeserializer 组合。Spark ExpressionEncoder(schema) 的构造适配为显式、schema 精确匹配的 output encoder AST；Arrow 分支不要求未用的 output/value encoder。这只是描述图选择，未增加 R、Arrow、广播或对象执行，三个正式 LP 门禁对四个节点继续拒绝。
+
+输入域差异沿 native 计算类型/PlanSchema/GC 合同：非空数组容器/描述引用受构造校验，数组元素允许空广播引用；schema 诊断对非有限浮点 metadata 明确拒绝，不宣称 JVM 字节格式一致。已实读固定 R test_sparkSQL_arrow.R 的 dapply/gapply 两种配置对照和 SparkStrategies 四个分支；本批验证数组身份/共享、27列字段、基类 schema、重写/clone/tag、两个工厂配置选择和真实拒绝，不运行 R/Spark。快照112独立审查无 findings，`runs/test-runner/20261201T194114Z-e43ccac8/report.json` 六项聚焦通过；前轮中断编译及 R 头 SQLConf include 缺失均有原报告，已补直接依赖并完成最终制品验证。
+
+
+### ResolvedProcedure / Call 描述
+
+[过程描述](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/procedure_descriptions.hpp)逐项对应 v2ResolutionPlans.scala:202–207、v2Commands.scala:1620–1683。ResolvedProcedure 保 catalog/segmented Identifier/procedure 三字段、LeafNodeWithoutStats 的 stats=DUMMY（不调用底层 computeStats）、空输出；Call 保 procedure/args/execute 三字段、普通 procedure child、ExecutableDuringAnalysis 的 stageForExplain 仅关闭 execute。bound 依实际 BoundProcedure 元描述角色判断；checkArgTypes 保 resolved+bound、参数个数前置与第一个不匹配的 UNEXPECTED_INPUT_TYPE 参数。
+
+固定 DataType.scala:424–447 的 equalsIgnoreCompatibleNullability 适配为既有 native 类型及 TypeAnnotations 上的方向性 NULL 注释检查，递归 STRUCT/LIST/ARRAY/MAP，不生成第二套类型转换/计算系统；结构名称精确匹配、metadata 忽略、允许更宽 nullable 目标。未知 native NULL 注释沿已有 native_empty 的保守 nullable 事实。错误类型/SQL 文本使用 native 渲染，不宣称 JVM 字节一致。
+
+实读 Procedure/BoundProcedure/ProcedureParameter 接口、InvokeProcedures 的分析期执行入口、ProcedureSuite 的类型/struct 错误以及 DataTypeSuite 的兼容 nullable 案例。本批只实现 LP 参数检查和描述，不新增过程 bind/call、LocalScan 结果、内部行求值或分析期执行；实际三个 LP 门禁仍拒绝且不读取 provider 参数或 catalog 名称。已验证27参数、引用身份、复制/clone/tag、名称 quoting、解释阶段、嵌套 NULL 和实际拒绝；实例合同与真实准入已通过快照124聚焦运行，独立审查无 findings（`runs/test-runner/20261201T200846Z-7aaf258a/report.json`）。
+
+### ExternalRDD / LogicalRDD 来源描述
+
+[既有 RDD 来源描述](../../modules/query/execution/include/lemo/execution/existing_rdd_descriptions.hpp)对应 ExistingRDD.scala:37–66/97–275。ExternalRDD 保 outputObjAttr/rdd Product 和 session otherCopyArgs、ObjectProducer/MultiInstanceRelation、fresh 输出属性与 session SQLConf 默认大小；companion 接受显式 encoder AST 并组合 SerializeFromObject。LogicalRDD 保 output/rdd/partitioning/ordering/isStreaming/stream 六 Product，session/originStats/originConstraints 为非 Product 的 secondary copy args，不进入 expressions、等价/hash 或 code/JSON。
+
+LogicalRDD newInstance 使用属性完整结构相等的映射而非只按 ExprId，重复 source 属性保最后生成的替换属性并保重复输出槽共享；同步重写表达式分区、排序、统计属性和约束，未知统计键保持。constraints 按源仅过滤包含 SubqueryExpression 的 origin 约束，不借普通 constraints 推导改变其集合。buildOutputAssocForRewrite 仅匹配顶层名称及类型，保忽略顶层 nullability/metadata/ExprId 的源规则；不匹配时不继承统计/约束。fromDataset 适配为提供实际 logical/optimized/executed/session 的受管只读 view，沿 supplied PP 的 PartitioningCollection 取首个叶，未构造/执行 Dataset。
+
+RDD 字段为不透明受管来源引用，不分配 RDD ID、不复制 partitions/dependencies/cache/调度状态，未提供 arbitrary native RDD bridge。session 复用实际 QueryExecutionSession 角色，不另建会话/SQLConf 权威。Native 非表达式 Partitioning 无通用值 hash，保类 hash 的合法碰撞；诊断为不透明身份。现有 RDDScanExec 仅 OneRowRelation 路径，不能据同名 PP 宣称任意 RDD 支持；两个新 LP 在三个正式门禁仍拒绝。共享 streaming 字段只保元信息，未新增 streaming 算子或执行。
+
+实读固定两个类全部 LP 方法/companion、SparkStrategies 两个消费分支、DataFrameSuite SPARK-11633/39834/46794 的复制、约束和排除子查询案例。已验证真实统计/约束 helper、身份/重复槽、partition/order、secondary args、Dataset view、clone/tag 与入口拒绝；未运行 RDD/Task/Spark。实例合同与真实准入已通过快照124聚焦运行，独立审查无 findings（`runs/test-runner/20261201T200846Z-7aaf258a/report.json`）。
+
+### SaveIntoDataSourceCommand / Hive 写入描述
+
+[Save 描述](../../modules/query/execution/include/lemo/execution/datasources/save_into_data_source_command.hpp)按固定 SaveIntoDataSourceCommand.scala:42–102 保 query/provider/options/mode 四字段。query 是 inner child、不是普通 child/expression，CTE 只包隐藏 query；自定义 clone 克隆 query 并保 case-insensitive map 容器种类，按源直接构造、不复制父标签。native options 支持 plain map 与 qualified CaseInsensitiveStringMap 两类不可变值，等价/hash 按可见 canonical entries；不声称复刻任意 Scala Map 子类。
+
+simpleString 沿 SQLConf.scala:6742–6758 和 Utils.scala:2734–2797 对 key/value 依次使用 SQL options 的 `(?i)url` 与全局 `(?i)secret|password|token|access[.]?key` 脱敏，不修改原 options；保 source 空 regex 匹配全部语义，其余自定义 Java regex 明确拒绝。未新增 provider.createRelation、写入、异常包装或 cache recache 执行，run 与三个 LP 门禁先拒绝。实读 SaveIntoDataSourceCommandSuite 的 redaction/39952 recache、ExplainSuite SPARK-34970 及 CaseInsensitiveMap 源码；本批只验证描述、默认脱敏、容器/隐藏 query clone/CTE 和拒绝，不宣称 recache 已实现。
+
+[Hive 描述](../../modules/query/execution/include/lemo/execution/hive/hive_write_descriptions.hpp)逐项保 CreateHiveTableAsSelectCommand 四字段（resolved query 前置、leaf+inner query）、InsertIntoHiveDirCommand 五字段（普通 query child）、InsertIntoHiveTable 十一字段（普通 query child、partitionColumns 表达式）。SaveAsHiveFile 的 LP 角色按 DataWritingCommand 组合至 V1WriteCommand，protected helper 保 native 元描述签名并拒绝缺失的 Hive FileFormatWriter/commit/staging backend；Source Hadoop/Hive API 不导入生产 JVM。
+
+Hive partition 用两层 optional 保 None/Some(null)/Some(empty)；getPartitionSpec 按源把静态 null 转 `__HIVE_DEFAULT_PARTITION__`、动态 None 转空串。native V1 static string map 不能保 null，staticPartitions 访问显式拒绝 Some(null)，不把它静默并成动态/空值。requiredOrdering 复用既有 V1WritesUtils；BY_CTAS 为 unit tag。原始十一字段可保已有 fileFormat/path 的不透明受管引用；六参数 companion 涉及未迁移 Hive/Hadoop/临时目录准备，明确拒绝，不创建另一个暂存目录或提交权威。
+
+已实读三个 Hive 类的描述、companion、run/finally 路径，以及 SaveAsHiveFile/V1WritesHiveUtils 与既有 native DataWritingCommand/V1WritesUtils/FileFormat 调用链。Hive write、目录复制/rename、暂存清理、catalog publish/rollback/cache 更新均未接入，三个门禁和 run 先拒绝。已验证27输出、原生元描述字段、trait、三态 partition、复制/clone/CTE、requiredOrdering 与回调零次拒绝；实例合同与真实准入已通过快照124聚焦运行，独立审查无 findings（`runs/test-runner/20261201T200846Z-7aaf258a/report.json`）。上游 Hive 执行测试未运行。
+
+
+### 列变更与 ClusterBySpec 描述
+
+[四个列变更 LP](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/v2_column_commands.hpp)逐项对应固定 v2AlterTableCommands.scala:105–163/201–285。AddColumns/ReplaceColumns 保 table child、columnsToAdd、隐藏 QualifiedColType 的 resolved 检查；QualifiedColType 为普通 Product，不能把其 path/position 当 QueryPlan 普通 expressions。Replace 先按现有 schema 顺序生成删除，再添加列，并拒绝嵌套 path/position。AlterColumns 保 AlterColumnSpec 顺序与 type/nullability/comment/position/default 的 TableChange 顺序；空 default SQL 表示删除，绕过分析。
+
+[FieldPosition](../../modules/query/catalyst/include/lemo/catalyst/analysis/field_position.hpp)为实际 leaf expression，dataType/nullable 均报内部错误；Unresolved/Resolved 保各自解析合同。AlterColumnSpec 普通 children 含 column/position，但源 withNewChildrenInternal 只替换 column；专用 clone 按源 Product clone 同时克隆两者，保 origin/tag。[QualifiedColType](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/qualified_column_type.hpp)保七字段及值相等/hash；default 分析、foldability、求值通过显式受管 native provider 传递，没有 provider 时明确拒绝。测试 provider 只返回预建 AST/literal，不是实际 SQL/default 运行证据。
+
+[ClusterBySpec](../../modules/query/catalyst/include/lemo/catalyst/catalog/cluster_by_spec.hpp)保有序 multipart NamedReference、clusteringColumns 属性、规范化和 transform helpers；schema 空时原样返回且跳过重复检查，否则先规范化全部路径，再查重复。沿固定 SchemaUtils 保 STRUCT/ARRAY-of-STRUCT 路径；不额外插 element 或允许 MAP 路径。cluster_by extractor 按 transform 名称及 NamedReference 参数匹配，复用既有 ApplyTransform；fromColumnNames 显式调用前端提供的 multipart parser，缺 parser 拒绝，不另建 SQL parser。
+
+保留差异：native 类型及 TypeAnnotations 是唯一类型事实。DuckDB INTERVAL 无法区分 Spark CalendarInterval 与 ANSI interval，ADD/REPLACE 对该未限定输入域显式拒绝，而非误报兼容；不另建计算类型体系。Cluster JSON 沿既有 yyjson 接受完整、非空值字符串数组域，不声称 Jackson 对数值/null/尾随 token 的强制转换相同；名称 resolver 复用 native 调用方，诊断字节不等同 JVM。所有四节点在真实 Analyzer/Optimizer Before/After 门禁继续拒绝，没有 ALTER 执行、catalog 更新或 PP 新接线。
+
+实读固定 statements.scala QualifiedColType、v2ResolutionPlans FieldPosition、TreeNode clone/QueryPlan expressions、catalog/interface.scala ClusterBySpec、SchemaUtils 路径/重复检查及 DDLParserSuite ADD/position/ALTER/REPLACE 案例。已验证实际 TableChange、默认分析拒绝与调用顺序、隐藏表达式边界、clone/重写差异、27列完整字段、cluster JSON/规范化/重复/transform 与正式准入；聚焦及独立审查待完成，上游 Spark SQL 未运行。
+
+
+### Pivot / Unpivot / Transpose / UnionLoop 核对增量
+
+逐项实读固定 basicLogicalOperators.scala:1401–1559 与 cteOperators.scala:39–49、native 对应完整实现，以及 DataFramePivotSuite 单/多聚合、DatasetUnpivotSuite 类型案例、DataFrameTransposeSuite 参数/类型案例和 ResolveRecursiveCTESuite 的锚点/递归描述。上游 SQL 测试只作源码依据，未运行 Spark。
+
+Pivot 保五字段、始终 unresolved、group 输出身份、每次 output 新建 nullable 属性及单/多聚合命名；修正 code/JSON 被 argString 的25字段显示截断替代和 JSON 只记数量的问题。Unpivot 保六字段、None/Some(empty)/嵌套别名边界、coercion 前置与 ragged rows 的越界拒绝；valuesTypeCoercioned 现在按当前 SQLConf 的 caseSensitive 处理嵌套名称，code/JSON 保全部有序字段。Transpose 的完成态 data 复用 LocalRelationData 的 native batch 元描述，JSON 补 output；保留与 LocalRelation 一致的 completed-row-count 诊断差异，不额外逐行编码数据。UnionLoop 补 id/anchor/recursion/limit 的完整 code/JSON，两分支继承 UnionBase 合同；UnionBase 的类型合并及配置差距仍待后续核完，不能仅凭本次诊断补齐就关闭 UnionLoop 全部合同。
+
+四节点真实三门禁仍拒绝；未增加 Pivot/Unpivot 分析降低、transpose 收集计算或递归执行。已验证27字段、输出身份/nullable、配置切换、隐藏数据描述、clone/tag 和准入拒绝；本增量实例合同与真实准入已通过快照124聚焦运行，独立审查无 findings（`runs/test-runner/20261201T200846Z-7aaf258a/report.json`）。
+
+
+### 集合类型、输出缓存与基础 LP 元列诊断
+
+逐项完整核读固定 basicLogicalOperators.scala:359–631（SetOperation、Intersect、Except、UnionBase、Union 及 companion）、cteOperators.scala:39–49、DataType.scala:489–594 与 StructType.scala:573–695。[集合比较 helper](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/set_operation_type_comparison.hpp)只递归比较现有 native 类型/注释：SetOperation 保名称并使用当前大小写配置，Union 忽略名称/NULL 注释但叶类型仍精确匹配，不能误用只查名称形状的较弱 helper。
+
+Union.mergeChildOutputs 现在递归合并 STRUCT/LIST/ARRAY/MAP 的 NULL 注释与同 scale DECIMAL precision，保首分支字段名、metadata、ExprId/qualifier；不执行值转换。未知注释仍保守，不新增独立类型代数；固定 ARRAY 大小与 native alias 须已有匹配资格。Spark interval 子域／JVM UDT 未在 native 类型中建立等价表示，不宣称迁移这些外部类型域。native 物理准入继续要求实际分支类型/注释对齐，LP structural resolved 不绕过该门禁。Union JSON 补 Product children 首次结构匹配索引，重复分支仍保完整树序。
+
+既有 SQLConf 新注册源 `spark.sql.lazySetOperatorOutput.enabled`（4.0.0，默认 true）。默认 SetOperationOptions 在每次 output 读取当前 SQLConf，缓存仅在启用时使用；显式 native bool override 独立保留并随 clone/规则复制，不作为 Product equality/hash 字段。两种策略都保正确输出，不新增优化阶段。
+
+完整实读 LogicalPlan.scala 中 LogicalPlan/Leaf/Unary/Binary/OrderPreserving/ExposesMetadataColumns，以及 SupportsNonDeterministicExpression、KeepAnalyzedQuery、ExecutableDuringAnalysis 接口；继承的统计/约束/分析角色仍按已有 owner 与先前核对记录，未据此宣称整个优化/执行机制迁移完成。元列缺失错误沿仓库既有无状态派生 formatter 调用 toSQLId(String)，处理 multipart 名称及自动子查询前缀隐藏，异常保存 plan.origin，并通过 prepare_origin 持有独立 owned SQL/stack 元信息，不误用当前线程位置。
+
+本增量拟验证名字策略/原生叶类型反例、嵌套 schema/DECIMAL 合并、首分支身份、配置切换与显式策略、规则复制、JSON 重复 child 索引、元列错误来源、正式消费者的额外拒绝。四具体及11抽象已在快照131完成独立复审，`runs/test-runner/20261201T210337Z-9caeb541/report.json` 所选13项通过；未拼成全量通过。
+
+集合阶段验证更正：实读 native catalyst_analyzer_read / catalyst_optimizer_read 的 Intersect/Except 分支，已有独立输入 occurrence 与 actual grouping key 资格检查，Analyzer 与优化前允许合格形状，优化后拒绝尚未经过原 Replace Operators lowering 的节点；不能笼统记为 node-family 拒绝。UnionLoop 仍无执行 consumer。本轮129集成运行6项通过、7项失败，报告 `runs/test-runner/20261201T205924Z-e85a8130/report.json`；基础 LP 契约通过不代表集合规则及全部实际入口已通过，失败项继续逐个按源码核实。
+
+
+### TypedFilter / AppendColumns / AppendColumnsWithObject 与 serde 复核
+
+逐项实读固定 object.scala:193–396、optimizer/objects.scala:50–123 和 EliminateSerializationSuite 的 AppendColumns 相邻转换场景。三个对象节点保 source 的 opaque function 与 Class 元描述引用，原 NativeScalarCallable/LogicalType 构造签名作为有界原生适配保留；不再在构造 unresolved deserializer 时读取 native function/deserializer 类型。Class 的 primitive 事实来自已有 ObjectEncoderPlan；仅计算类型不能推断 boxed/primitive，访问时明确拒绝。TypedFilter typedCondition 仍需实际 Boolean callable/input 绑定，无 JVM 反射或调用。
+
+AppendColumns 三种 companion 形状保输入 encoder deserializer、输出 namedExpressions/schema 和显式或缺省 inputAttrs；两个 serializer 列表的边界与 child 保留。完整 code/JSON、类身份/equality/hash、复制/clone 与现有 ObjectConsumer/ObjectProducer 组合补齐。既有 DeserializeToObject/SerializeFromObject 的 asCode 漏 child/截断问题随同一族重开修复。CombineTypedFilters 仅在原生 callable、已解析 deserializer、实际参数注释、Boolean result 均合格时组合，opaque/未解析/不同参数形状保原两层 LP；不吞真正绑定异常。四个实际准入阶段节点测试仍拒绝未接入的对象消费，不实现对象 PP 或行 serde。
+
+### Project.matchSchema 的源算法
+
+实读 basicLogicalOperators.scala:72–253、DataFrameToSchemaSuite 的默认 NULL、缺列、歧义、nullable、metadata 与嵌套场景，以及同归档 error-conditions.json。原 [Project](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/basic_logical_operators.hpp) 补 companion 的目标字段顺序、当前 resolver、nullable 收窄检查、缺失 nullable 字段 typed NULL、Attribute ExprId 保留及目标优先 metadata 合并；递归 STRUCT/ARRAY/MAP、lambda 路径和 ANSI store-assignment/cast 顺序保留于 [schema 算法](../../modules/query/catalyst/src/plans/logical/project_schema_match.cpp)。错误 condition/parameters 保来源，缺列/字段42703、歧义42702、nullable/type42000；类型显示适配为 native computational names。
+
+复杂重排和 cast 使用 [原生 AST 元描述边界](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/project_schema_expression_description.hpp)，只要求现有引擎构造/绑定 AST，不引入 evaluator、SparkType 或计算状态。尚无合格 provider 时明确拒绝该输入域；case-insensitive 非 ASCII 异名同样不假装等同 Java resolver。flat 等类型/缺省 NULL 可独立描述。此 helper 不扩大实际 Project 执行域；不声称 native 复杂类型/cast 后端完整迁移。
+
+### InMemoryRelation 与 PartitionStatistics 元描述
+
+实读 InMemoryRelation.scala:306–末尾、ColumnStats.scala:24–41、InMemoryRelationSuite 的 sameResult/innerChildren 场景及已有 native builder/runtime/counter 链。[缓存关系](../../modules/query/execution/include/lemo/execution/columnar/in_memory_relation.hpp) 保三 Product 字段与独立可变统计；三参数允许未初始化统计，clone/withOutput/newInstance 复制该状态，canonicalize 清除统计，读取未初始化统计显式报 native qualification 错误。派生 [PartitionStatistics](../../modules/query/execution/include/lemo/execution/columnar/partition_statistics_description.hpp) 按源先分配 upper 后 lower、schema 列出 lower/upper/nullCount/count/sizeInBytes，fresh IDs 与重复属性 map 最后值保留；无逐数据行统计采集。
+
+code/JSON 补完整 cacheBuilder 五个源构造字段；Session/runtime/counters 不参与 Product 诊断/等价。现有缓存执行权威不变，本 LP 实际 read admission 仍拒绝。新增共享测试夹具仅构造元描述，任何 encode/decode/persist/scan/RDD 执行均抛错，不能将其作为缓存执行证据。本批对象/Project/cache 的编译、运行与最终集成独立审查尚待闭合。
+
+收尾范围：本次只闭合已经落入源码的七项具体增量与此前各批描述，未应用的后续草稿不进入交付；18个具体候选与5个抽象组成仍保待核对状态。Project 追加 primitive native DataType 判等修复：复杂结构已先递归处理，scalar 的空注释容器与未知容器不应触发cast；两个方向都必须保原ExprId与实际nullable。本批首次集成 `runs/test-runner/20261201T210656Z-d0c6b8c5/report.json` 在谓词下推测试链接时缺既有规划库符号，尚未执行测试；已补与既有同类测试相同的规划/transport依赖，最终集成证据待补。

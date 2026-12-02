@@ -13,6 +13,7 @@
 #include "lemo/catalyst/expressions/generators.hpp"
 #include "lemo/catalyst/expressions/exists.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/catalyst/expressions/complex_type_extractors.hpp"
 #include "lemo/catalyst/expressions/coalesce.hpp"
 #include "lemo/catalyst/rules/rule_executor.hpp"

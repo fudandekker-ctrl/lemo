@@ -132,10 +132,21 @@ std::string Pivot::arg_string(int32_t fields) const {
     }
     return result;
 }
+namespace {
+template<class T> std::string pivot_list(const std::vector<T> &values, bool json) {
+    std::string text = "[";
+    for (const auto &value : values) { if (text.size() > 1) text += ','; text += json ? value->to_json() : value->as_code(); }
+    return text + ']';
+}
+}
+std::string Pivot::code_arguments() const {
+    const auto groups = group_by_expressions();
+    return (groups ? pivot_list(*groups, false) : "None") + ',' + pivot_column()->as_code() + ',' +
+        pivot_list(pivot_values(), false) + ',' + pivot_list(aggregates(), false) + ',' + child()->as_code();
+}
 Pivot::JsonFields Pivot::json_fields() const {
-    const auto &groups = fields_.get<0>();
-    const auto &values = fields_.get<2>(), &aggregates = fields_.get<3>();
-    return {{"groupByDefined", groups ? "true" : "false"}, {"pivotColumn", pivot_column()->to_json()},
-        {"pivotValuesCount", std::to_string(values.size())}, {"aggregatesCount", std::to_string(aggregates.size())}};
+    const auto groups = group_by_expressions();
+    return {{"groupByExprsOpt", groups ? pivot_list(*groups, true) : "null"}, {"pivotColumn", pivot_column()->to_json()},
+        {"pivotValues", pivot_list(pivot_values(), true)}, {"aggregates", pivot_list(aggregates(), true)}, {"child", child()->to_json()}};
 }
 } // namespace lemo::catalyst

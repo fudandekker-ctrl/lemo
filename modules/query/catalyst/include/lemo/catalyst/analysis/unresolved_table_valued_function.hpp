@@ -27,7 +27,7 @@ public:
     bool is_streaming() const override { return fields_.get<2>(); }
     std::string node_name() const override { return "UnresolvedTableValuedFunction"; }
     std::string arg_string(int32_t) const override;
-    std::string code_arguments() const override { return arg_string(25); }
+    std::string code_arguments() const override;
     JsonFields json_fields() const override;
     void Trace(cppgc::Visitor *visitor) const override { UnresolvedLeafNode::Trace(visitor); fields_.Trace(visitor); }
 protected:
@@ -65,7 +65,7 @@ public:
     const std::vector<std::string> &output_names() const { return fields_.get<1>(); }
     std::string node_name() const override { return "UnresolvedTVFAliases"; }
     std::string arg_string(int32_t) const override;
-    std::string code_arguments() const override { return arg_string(25) + ',' + child()->as_code(); }
+    std::string code_arguments() const override;
     JsonFields json_fields() const override;
     void Trace(cppgc::Visitor *visitor) const override { UnresolvedUnaryNode::Trace(visitor); fields_.Trace(visitor); }
 protected:

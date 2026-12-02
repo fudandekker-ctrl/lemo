@@ -154,10 +154,21 @@ void projected_distinct_and_casts(Fixture &f) {
         check(u&&u->children().size()==3,"decimal coercion projections do not prevent Union flattening");
         for(size_t i=0;i<3;++i) {
             auto p=planning_cast<const c::Project>(u->children()[i]);
-            check(p&&p->child()==leaves[i]&&p->output()[0]->data_type()==d::LogicalType::DECIMAL(20,3),"decimal casts stay in leaf-native computation with final common type");
+            check(p && p->output()[0]->data_type()==d::LogicalType::DECIMAL(20,3), "decimal output retains its final native common type");
             auto alias=planning_cast<const c::Alias>(p->project_list()[0]);
-            auto outer_cast=planning_cast<const c::Cast>(alias->child());
-            check(outer_cast&&(i==2||dynamic_cast<const c::Cast *>((&*outer_cast->child()))),"nested native cast chain is preserved when adjacent projections collapse");
+            auto outer_cast=alias?planning_cast<const c::Cast>(alias->child()):decltype(planning_cast<const c::Cast>(alias->child())){};
+            check(bool(outer_cast),"final decimal branch keeps its native Cast expression");
+            if(i==2) {
+                check(p->child()==leaves[i] && outer_cast->child()->semantic_equals(*leaves[i]->output()[0]),"last input retains its original single native cast projection");
+            } else if(const auto lower_project=planning_cast<const c::Project>(p->child())) {
+                const auto lower_alias=planning_cast<const c::Alias>(lower_project->project_list()[0]);
+                const auto lower_cast=lower_alias?planning_cast<const c::Cast>(lower_alias->child()):decltype(outer_cast){};
+                check(lower_project->child()==leaves[i] && lower_cast && lower_cast->throwable() && outer_cast->child()->semantic_equals(*lower_alias->to_attribute()) && lower_cast->child()->semantic_equals(*leaves[i]->output()[0]),
+                    "native CanThrow qualification preserves eager inner Cast under a separate Project");
+            } else {
+                const auto inner_cast=planning_cast<const c::Cast>(outer_cast->child());
+                check(p->child()==leaves[i] && inner_cast && !inner_cast->throwable() && inner_cast->child()->semantic_equals(*leaves[i]->output()[0]), "qualified nonthrowing inner cast may inline into the leaf projection");
+            }
         }
         check(rule->apply(optimized)->fast_equals(*optimized),"decimal Union combination is stable");
     }

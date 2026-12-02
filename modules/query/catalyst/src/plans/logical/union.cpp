@@ -17,47 +17,56 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include <limits>
+#include "lemo/catalyst/plans/logical/set_operation_type_comparison.hpp"
+#include "lemo/sql/internal/sql_conf.hpp"
 
 namespace lemo::catalyst {
 namespace {
-// StructType.unionLikeMerge's annotation half. Native computational types
-// must already be aligned. Field names/metadata come from the left by position;
-// nested nullable/containsNull flags are ORed, never copied from one side.
-TypeAnnotationsPtr union_annotations(const std::vector<AnnotatedType> &inputs) {
-    const auto &first = inputs.at(0);
-    if (!first.annotations) return {};
-    const auto &type = first.native_type;
-    if (duckdb::StructType::IsStruct(type)) {
-        auto fields = first.annotations->fields();
-        for (size_t i = 0; i < fields.size(); ++i) {
-            std::vector<AnnotatedType> nested;
-            for (const auto &input : inputs) {
-                fields[i].nullable = fields[i].nullable || !input.annotations || input.annotations->fields().at(i).nullable;
-                nested.emplace_back(duckdb::StructType::GetChildType(input.native_type, i), input.annotations ? input.annotations->fields().at(i).type_annotations : TypeAnnotationsPtr{});
-            }
-            fields[i].type_annotations = union_annotations(nested);
-        }
-        return TypeAnnotations::struct_type(type, std::move(fields));
-    }
-    const bool array = type.id() == duckdb::LogicalTypeId::LIST || type.id() == duckdb::LogicalTypeId::ARRAY;
-    if (array || type.id() == duckdb::LogicalTypeId::MAP) {
-        bool nullable = false;
-        const size_t width = array ? 1 : 2;
-        std::vector<TypeAnnotationsPtr> children;
+// Spark StructType.unionLikeMerge: positional schema merge using native types.
+// Primitive coercion remains native-owned. Only source equal-scale DECIMAL
+// precision and structural field names/NULL facts are merged here.
+AnnotatedType merge_types(const AnnotatedType &left, const AnnotatedType &right) {
+    using I = duckdb::LogicalTypeId;
+    const auto &l = left.native_type, &r = right.native_type;
+    if (l.HasAlias() != r.HasAlias() || (l.HasAlias() && l.GetAlias() != r.GetAlias())) throw std::invalid_argument("Union native aliases require matching qualified identities");
+    const auto retain_alias = [&](duckdb::LogicalType type) { return l.HasAlias() ? type.WithAlias(l.GetAlias()) : type; };
+    const auto child_annotations = [](const auto &facts, size_t i) { return facts ? facts->children().at(i) : TypeAnnotationsPtr{}; };
+    if (duckdb::StructType::IsStruct(l) && duckdb::StructType::IsStruct(r)) {
+        const auto width = duckdb::StructType::GetChildCount(l);
+        if (width != duckdb::StructType::GetChildCount(r)) throw std::invalid_argument("Union structs must have the same number of fields");
+        auto fields = (left.annotations ? left.annotations : TypeAnnotations::native_empty(l))->fields();
+        const auto right_fields = (right.annotations ? right.annotations : TypeAnnotations::native_empty(r))->fields();
+        duckdb::child_list_t<duckdb::LogicalType> native_fields;
         for (size_t i = 0; i < width; ++i) {
-            std::vector<AnnotatedType> nested;
-            for (const auto &input : inputs) {
-                nullable = nullable || !input.annotations || *input.annotations->contains_null();
-                const auto &native = input.native_type;
-                const auto child = array ? (native.id() == duckdb::LogicalTypeId::LIST ? duckdb::ListType::GetChildType(native) : duckdb::ArrayType::GetChildType(native)) :
-                    (i == 0 ? duckdb::MapType::KeyType(native) : duckdb::MapType::ValueType(native));
-                nested.emplace_back(child, input.annotations ? input.annotations->children().at(i) : TypeAnnotationsPtr{});
-            }
-            children.push_back(union_annotations(nested));
+            const auto merged = merge_types(AnnotatedType(duckdb::StructType::GetChildType(l, i), fields[i].type_annotations), AnnotatedType(duckdb::StructType::GetChildType(r, i), right_fields[i].type_annotations));
+            fields[i].data_type = merged.native_type; fields[i].type_annotations = merged.annotations; fields[i].nullable = fields[i].nullable || right_fields[i].nullable;
+            const auto native_name = duckdb::StructType::IsUnnamed(l) ? duckdb::TupleType::GetChildName(i) : duckdb::StructType::GetChildName(l, i).GetIdentifierName();
+            native_fields.emplace_back(native_name, merged.native_type);
         }
-        return array ? TypeAnnotations::collection(type, nullable, children[0]) : TypeAnnotations::map(type, nullable, children[0], children[1]);
+        const auto type = retain_alias(duckdb::StructType::IsUnnamed(l) ? duckdb::LogicalType::TUPLE(std::move(native_fields)) : duckdb::LogicalType::STRUCT(std::move(native_fields)));
+        return AnnotatedType(type, left.annotations ? TypeAnnotations::struct_type(type, std::move(fields)) : TypeAnnotationsPtr{});
     }
-    return first.annotations;
+    if (l.id() == r.id() && (l.id() == I::LIST || l.id() == I::ARRAY)) {
+        if (l.id() == I::ARRAY && duckdb::ArrayType::GetSize(l) != duckdb::ArrayType::GetSize(r)) throw std::invalid_argument("Union native fixed array sizes differ");
+        const auto child = [](const auto &type) { return type.id() == I::LIST ? duckdb::ListType::GetChildType(type) : duckdb::ArrayType::GetChildType(type); };
+        const auto merged = merge_types(AnnotatedType(child(l), child_annotations(left.annotations, 0)), AnnotatedType(child(r), child_annotations(right.annotations, 0)));
+        const auto type = retain_alias(l.id() == I::LIST ? duckdb::LogicalType::LIST(merged.native_type) : duckdb::LogicalType::ARRAY(merged.native_type, duckdb::ArrayType::GetSize(l)));
+        const bool nullable = !left.annotations || !right.annotations || *left.annotations->contains_null() || *right.annotations->contains_null();
+        return AnnotatedType(type, left.annotations ? TypeAnnotations::collection(type, nullable, merged.annotations) : TypeAnnotationsPtr{});
+    }
+    if (l.id() == I::MAP && r.id() == I::MAP) {
+        const auto key = merge_types(AnnotatedType(duckdb::MapType::KeyType(l), child_annotations(left.annotations, 0)), AnnotatedType(duckdb::MapType::KeyType(r), child_annotations(right.annotations, 0)));
+        const auto value = merge_types(AnnotatedType(duckdb::MapType::ValueType(l), child_annotations(left.annotations, 1)), AnnotatedType(duckdb::MapType::ValueType(r), child_annotations(right.annotations, 1)));
+        const auto type = retain_alias(duckdb::LogicalType::MAP(key.native_type, value.native_type));
+        const bool nullable = !left.annotations || !right.annotations || *left.annotations->contains_null() || *right.annotations->contains_null();
+        return AnnotatedType(type, left.annotations ? TypeAnnotations::map(type, nullable, key.annotations, value.annotations) : TypeAnnotationsPtr{});
+    }
+    if (l.id() == I::DECIMAL && r.id() == I::DECIMAL) {
+        if (duckdb::DecimalType::GetScale(l) != duckdb::DecimalType::GetScale(r)) throw std::invalid_argument("Union cannot merge DECIMAL types with incompatible scales");
+        return AnnotatedType(retain_alias(duckdb::LogicalType::DECIMAL(std::max(duckdb::DecimalType::GetWidth(l), duckdb::DecimalType::GetWidth(r)), duckdb::DecimalType::GetScale(l))), left.annotations);
+    }
+    if (!l.EqualsIncludingCollation(r)) throw std::invalid_argument("Union cannot merge incompatible native types");
+    return left;
 }
 ExpressionSet rewrite_constraints(const LogicalPlan::Attributes &reference,const LogicalPlan::Attributes &original,
     const ExpressionSet &constraints) {
@@ -116,6 +125,7 @@ template<class Nodes, class Bound> std::optional<int64_t> sum_bounds(const Nodes
     return sum.convert_to<int64_t>();
 }
 }
+bool SetOperationOptions::use_lazy_output() const { return use_current_conf ? sql::internal::SQLConf::get()->lazy_set_operator_output() : lazy_output; }
 UnionBase::PreparedChildren UnionBase::prepare_children(PlanningOwnerAccess &access, Children children) {
     PreparedChildren stored;
     stored.reserve(children.size());
@@ -126,8 +136,8 @@ UnionBase::PreparedChildren UnionBase::prepare_children(PlanningOwnerAccess &acc
     return stored;
 }
 UnionBase::UnionBase(PlanningOwnerAccess &access, PreparedOrigin &&origin, PreparedChildren &&children, SetOperationOptions options) noexcept
-    : LogicalPlan(access, std::move(origin)), fields_(std::tuple<PreparedChildren, bool,
-        std::optional<std::vector<cppgc::Member<const Attribute>>>>{std::move(children), options.lazy_output, std::nullopt}) {}
+    : LogicalPlan(access, std::move(origin)), fields_(std::tuple<PreparedChildren, std::optional<bool>,
+        std::optional<std::vector<cppgc::Member<const Attribute>>>>{std::move(children), options.override_value(), std::nullopt}) {}
 LogicalPlan::Attributes Union::merge_child_outputs(const std::vector<Attributes> &outputs) {
     auto access = CurrentAccess::get();
     if (outputs.empty()) return {};
@@ -135,21 +145,17 @@ LogicalPlan::Attributes Union::merge_child_outputs(const std::vector<Attributes>
     for (const auto &output:outputs) if (output.size()!=first.size()) throw std::invalid_argument("Union output arity mismatch");
     Attributes result;result.reserve(first.size());
     for (size_t i=0;i<first.size();++i) {
-        bool nullable=false;
-        for (const auto &output:outputs) {
-            // Spark unionLikeMerge merges nested nullability. Native LogicalType
-            // carries no such annotation; all actual type changes require the
-            // native Analyzer coercion boundary, never a second C++ type table.
-            if (!first[i]->data_type().EqualsIncludingCollation(output[i]->data_type()))
-                throw std::invalid_argument("Union output requires explicitly aligned native types");
-            nullable|=output[i]->nullable();
+        bool nullable = false;
+        std::optional<AnnotatedType> merged;
+        merged.emplace(first[i]->data_type(), first[i]->type_annotations());
+        for (const auto &output : outputs) {
+            nullable = nullable || output[i]->nullable();
+            const auto next = merge_types(*merged, AnnotatedType(output[i]->data_type(), output[i]->type_annotations()));
+            merged.emplace(next);
         }
-        std::vector<AnnotatedType> annotations;
-        for (const auto &output : outputs) annotations.emplace_back(output[i]->data_type(), output[i]->type_annotations());
-        auto merged = union_annotations(annotations);
-        if (same_type_annotations(merged, first[i]->type_annotations())) result.push_back(first[i]->with_nullability(nullable));
-        else result.push_back(NodeFactory<AttributeReference>::make(access, first[i]->name(), first[i]->data_type(), nullable,
-            first[i]->metadata(), first[i]->expr_id(), first[i]->qualifier(), std::move(merged)));
+        if (first[i]->data_type().EqualsIncludingCollation(merged->native_type) && same_type_annotations(merged->annotations, first[i]->type_annotations())) result.push_back(first[i]->with_nullability(nullable));
+        else result.push_back(NodeFactory<AttributeReference>::make(access, first[i]->name(), merged->native_type, nullable,
+            first[i]->metadata(), first[i]->expr_id(), first[i]->qualifier(), merged->annotations));
     }
     return result;
 }
@@ -159,7 +165,7 @@ LogicalPlan::Attributes UnionBase::output() const {
         for (const auto &child:children()) outputs.push_back(child->output());
         return Union::merge_child_outputs(outputs);
     };
-    if (!options().lazy_output) return compute();
+    if (!options().use_lazy_output()) return compute();
     auto access = CurrentAccess::get();
     auto &slot = fields_.get<2>();
     if (!slot) {
@@ -197,7 +203,7 @@ bool Union::resolved() const {
                 const auto output = children()[i]->output();
                 if (output.size() != first.size()) return false;
                 for (size_t j = 0; j < first.size(); ++j)
-                    if (!first[j]->data_type().EqualsIncludingCollation(output[j]->data_type())) return false;
+                    if (!set_operation_description::same_type(first[j]->data_type(), first[j]->type_annotations(), output[j]->data_type(), output[j]->type_annotations(), [](const std::string &, const std::string &) { return true; })) return false;
             }
             return true;
         };
@@ -227,5 +233,13 @@ std::string Union::code_arguments() const {
     for (const auto &child:children()) {if (result.size()>1) result+=',';result+=child->as_code();}
     return result+"},"+(by_name()?"true":"false")+','+(allow_missing_col()?"true":"false");
 }
-AnyTreeNode::JsonFields Union::json_fields() const {return {{"byName",by_name()?"true":"false"},{"allowMissingCol",allow_missing_col()?"true":"false"}};}
+AnyTreeNode::JsonFields Union::json_fields() const {
+    std::string indices = "[";
+    const auto nodes = children();
+    for (size_t i = 0; i < nodes.size(); ++i) {
+        size_t first = 0; while (first < i && !nodes[first]->fast_equals(*nodes[i])) ++first;
+        if (i) indices += ','; indices += std::to_string(first);
+    }
+    return {{"children", indices + ']'}, {"byName", by_name() ? "true" : "false"}, {"allowMissingCol", allow_missing_col() ? "true" : "false"}};
+}
 } // namespace lemo::catalyst

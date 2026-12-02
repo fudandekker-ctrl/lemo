@@ -16,13 +16,13 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
+#include "lemo/catalyst/catalog/identity_column_spec.hpp"
 #include "lemo/catalyst/expressions/struct_field.hpp"
 #include <optional>
 #include "lemo/catalyst/catalog/column_default_value.hpp"
 #include "lemo/catalyst/expressions/planning_native_values.hpp"
 #include "lemo/catalyst/util/case_insensitive_string_map.hpp"
 namespace lemo::catalyst {
-class IdentityColumnSpec;
 class Column : public execution::PlanningHeapObject {
 protected:
     explicit Column(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
@@ -49,16 +49,6 @@ public:
     virtual std::optional<std::string> generation_expression() const = 0;
     virtual std::shared_ptr<const IdentityColumnSpec> identity_column_spec() const = 0;
     virtual std::optional<std::string> metadata_in_json() const = 0;
-};
-// IdentityColumnSpec remains an unsupported native attachment; absence is retained.
-template<> struct NativeQualification<std::shared_ptr<const IdentityColumnSpec>> {
-    static std::shared_ptr<const IdentityColumnSpec> prepare(std::shared_ptr<const IdentityColumnSpec> value) {
-        if (value) throw UnsupportedMetadataOperation("planning IdentityColumnSpec implementation");
-        return {};
-    }
-    static void validate(const std::shared_ptr<const IdentityColumnSpec> &value) {
-        if (value) throw UnsupportedMetadataOperation("planning IdentityColumnSpec implementation");
-    }
 };
 // Spark internal.connector.ColumnImpl: metadata storage, not a binder.
 class ColumnImpl final : public Column {

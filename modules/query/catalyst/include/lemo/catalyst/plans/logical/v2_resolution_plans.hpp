@@ -189,6 +189,8 @@ class ResolvedTable final : public LeafNodeWithoutStats {
 public:
     ResolvedTable(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : LeafNodeWithoutStats(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    // Metadata factory is implemented in the existing analysis-owned V2
+    // schema consumer, alongside DataSourceV2Relation::create.
     static PlanningBorrow<const ResolvedTable> create(PlanningOwnerAccess &, PlanningBorrow<const TableCatalog>,
         std::shared_ptr<const Identifier>, PlanningBorrow<const Table>);
     PlanningBorrow<const TableCatalog> catalog() const { return CurrentAccess::get().local(fields_.get<0>()); }
@@ -201,7 +203,7 @@ public:
     std::string name() const;
     std::string node_name() const override { return "ResolvedTable"; }
     std::string arg_string(int32_t) const override { return name(); }
-    std::string code_arguments() const override { return arg_string(25); }
+    std::string code_arguments() const override;
     JsonFields json_fields() const override;
     void Trace(cppgc::Visitor *visitor) const override { LeafNodeWithoutStats::Trace(visitor); fields_.Trace(visitor); }
 protected:

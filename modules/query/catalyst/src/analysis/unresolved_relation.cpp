@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/analysis/unresolved_relation.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
 namespace lemo::catalyst {
 namespace {
 std::string quoted(const std::string &part) {
@@ -45,7 +46,8 @@ UnresolvedRelation::GCArgs UnresolvedRelation::prepare(PlanningOwnerAccess &acce
 UnresolvedRelation::UnresolvedRelation(PlanningOwnerAccess &access, GCArgs &&args) noexcept
     : UnresolvedLeafNode(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
 std::string UnresolvedRelation::table_name() const {
-    if (multipart_identifier().empty()) throw std::invalid_argument("Empty multipart identifier");
+    if (multipart_identifier().empty()) throw AnalysisException("_LEGACY_ERROR_TEMP_1186", "", {},
+        CurrentOrigin::get(), "Empty multipart identifier: Multi-part identifier cannot be empty.");
     std::string result;for (const auto &part:multipart_identifier()) { if (!result.empty()) result+='.';result+=quoted(part); }return result;
 }
 PlanningBorrow<const UnresolvedRelation> UnresolvedRelation::require_write_privileges(const std::vector<TableWritePrivilege> &privileges) const {
@@ -78,6 +80,10 @@ bool UnresolvedRelation::same_parameters(const LogicalPlan &p) const {
 size_t UnresolvedRelation::parameter_hash() const {
     size_t result=this->options().hash_code() ^ std::hash<bool>{}(is_streaming());
     for (const auto &part:multipart_identifier()) result^=std::hash<std::string>{}(part) + (result<<6) + (result>>2);return result;
+}
+std::string UnresolvedRelation::code_arguments() const {
+    const auto fields = json_fields();
+    return fields[0].second + ',' + fields[1].second + ',' + fields[2].second;
 }
 UnresolvedRelation::JsonFields UnresolvedRelation::json_fields() const {
     std::string options="{";bool comma=false;for (const auto &[key,value]:this->options().entries()) { if (comma) options+=',';comma=true;options+=quote_json(key)+':'+quote_json(value); }

@@ -124,7 +124,8 @@ int main() {
             make_node<UnresolvedNamedLambdaVariable>(std::vector<std::string>{"x"})});
         check(helper->resolve_expression_by_plan_output(lambda, leaf, true) == lambda, "unbound lambda skipped top down");
         auto tagged = attr({"a"}); tagged->set_tag_value(LogicalPlan::plan_id_tag, int64_t(0));
-        rejects<UnsupportedAnalysisPath>([&] { helper->resolve_expression_by_plan_output(tagged, leaf); }, "Connect plan ID must not silently resolve by name");
+        try { (void)helper->resolve_expression_by_plan_output(tagged, leaf); throw std::runtime_error("Connect plan ID must not silently resolve by name"); }
+        catch (const AnalysisException &error) { check(error.condition == "CANNOT_RESOLVE_DATAFRAME_COLUMN", "unknown Connect plan ID retains structured source error"); }
         rejects<UnsupportedAnalysisPath>([&] { helper->resolve_expression_by_plan_output(attr({"CURRENT_DATE"}), leaf); }, "literal functions require native binding");
         const auto current_column = make_node<AttributeReference>("CURRENT_DATE", duckdb::LogicalType::INTEGER);
         check(helper->resolve_expression_by_plan_output(attr({"CURRENT_DATE"}), make_node<LocalRelation>(LogicalPlan::Attributes{current_column})) == current_column,

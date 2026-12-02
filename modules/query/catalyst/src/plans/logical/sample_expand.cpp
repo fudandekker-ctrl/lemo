@@ -138,5 +138,28 @@ std::string Expand::arg_string(int32_t fields) const {
     }
     return text + ']';
 }
-Expand::JsonFields Expand::json_fields() const { return {{"projections", std::to_string(fields_.get<0>().size())}, {"outputWidth", std::to_string(fields_.get<1>().size())}}; }
+std::string Expand::code_arguments() const {
+    std::string rows = "[";
+    for (const auto &row : projections()) {
+        if (rows.size() > 1) rows += ',';
+        rows += '['; bool first = true;
+        for (const auto &expression : row) { if (!first) rows += ','; first = false; rows += expression->as_code(); }
+        rows += ']';
+    }
+    std::string attributes = "[";
+    for (const auto &attribute : output()) { if (attributes.size() > 1) attributes += ','; attributes += attribute->as_code(); }
+    return rows + "]," + attributes + "]," + child()->as_code();
+}
+Expand::JsonFields Expand::json_fields() const {
+    std::string rows = "[";
+    for (const auto &row : projections()) {
+        if (rows.size() > 1) rows += ',';
+        rows += '['; bool first = true;
+        for (const auto &expression : row) { if (!first) rows += ','; first = false; rows += expression->to_json(); }
+        rows += ']';
+    }
+    std::string attributes = "[";
+    for (const auto &attribute : output()) { if (attributes.size() > 1) attributes += ','; attributes += attribute->to_json(); }
+    return {{"projections", rows + ']'}, {"output", attributes + ']'}, {"child", child()->to_json()}};
+}
 } // namespace lemo::catalyst

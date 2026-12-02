@@ -86,11 +86,19 @@ std::string LocalRelation::arg_string(int32_t max_fields) const {
     return result + ']';
 }
 std::string LocalRelation::code_arguments() const {
-    return arg_string(INT32_MAX) + ", nativeRows=" + std::to_string(*max_rows()) +
-        ", isStreaming=" + (is_streaming() ? "true" : "false");
+    std::string attributes = "[";
+    for (const auto &attribute : output()) { if (attributes.size() > 1) attributes += ','; attributes += attribute->as_code(); }
+    const auto stream = get_stream();
+    return attributes + "],CompletedNativeRows(count=" + std::to_string(*max_rows()) + ")," +
+        (is_streaming() ? "true" : "false") + ',' + (stream ? "Stream(identity=" + std::to_string(CurrentAccess::get().identity_hash(stream)) + ')' : "None");
 }
 LocalRelation::JsonFields LocalRelation::json_fields() const {
-    return {{"rowCount", std::to_string(*max_rows())}, {"isStreaming", is_streaming() ? "true" : "false"}};
+    std::string attributes = "[";
+    for (const auto &attribute : output()) { if (attributes.size() > 1) attributes += ','; attributes += attribute->to_json(); }
+    const auto stream = get_stream();
+    return {{"output", attributes + ']'}, {"data", "{\"nativeRowCount\":" + std::to_string(*max_rows()) + '}'},
+        {"isStreaming", is_streaming() ? "true" : "false"},
+        {"stream", stream ? "{\"identity\":" + std::to_string(CurrentAccess::get().identity_hash(stream)) + '}' : "null"}};
 }
 LogicalPlan::Ptr LocalRelation::copy_with_expressions(Expressions expressions) const {
     auto access = CurrentAccess::get();

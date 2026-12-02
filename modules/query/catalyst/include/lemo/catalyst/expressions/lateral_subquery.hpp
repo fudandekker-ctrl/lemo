@@ -45,8 +45,8 @@ public:
     execution::PlanningBorrow<const SubqueryExpression<LogicalPlan>> with_new_hint(std::shared_ptr<const HintInfo>) const override;
     std::string node_name() const override { return "LateralSubquery"; }
     std::string arg_string(int32_t) const override;
-    std::string code_arguments() const override { return arg_string(25); }
-    JsonFields json_fields() const override { return {{"exprId", std::to_string(expr_id().id)}}; }
+    std::string code_arguments() const override;
+    JsonFields json_fields() const override;
 protected:
     Ptr copy_with_children(Children) const override;
     Ptr compute_canonicalized() const override;

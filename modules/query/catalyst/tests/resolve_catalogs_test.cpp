@@ -178,12 +178,14 @@ void variable_guard_and_descriptors() {
     unsupported([&] { f.rule->apply(create); }); unsupported([&] { f.rule->apply(drop); });
     check(prod->initializations() == 0 && f.session->temp_probes() == 0 && !name->resolved(), "unsupported variable parent is rejected before generic child resolution");
     check(dynamic_cast<const SupportsSubquery *>(&*create) && create->expressions()[0] == value && !value->foldable() && value->data_type() == literal->data_type(), "permanent source default/subquery descriptors carry metadata, no evaluation");
-    try { value->to_v2("DECLARE", "v"); throw std::runtime_error("unported V2 default conversion accepted"); }
-    catch (const std::logic_error &) {}
+    const auto v2_default = value->to_v2("DECLARE", "v");
+    check(v2_default->get_sql() == "1" && v2_default->get_value()->value().GetValue<int32_t>() == 1 &&
+        v2_default->get_value()->data_type().native_type == literal->data_type(), "source V2 metadata conversion retains the existing literal without evaluation");
     auto copied = expect<CreateVariable>(create->with_new_children({make_node<UnresolvedIdentifier>(std::vector<std::string>{"other"})}));
     check(copied->replace() && copied->default_expr() == value && value->original_sql() == "1", "variable child copy retains source flags and default identity");
     auto drop_copy = expect<DropVariable>(drop->clone()); check(drop_copy->if_exists(), "drop source payload retained");
-    try { value->to_v2("statement", "column"); throw std::runtime_error("unported V2 default accepted"); } catch (const std::logic_error &) {}
+    const auto again = value->to_v2("statement", "column");
+    check(again != v2_default && again->equals(*v2_default) && again->hash_code() == v2_default->hash_code(), "each source conversion returns fresh value-equal metadata");
 }
 }
 int main() {

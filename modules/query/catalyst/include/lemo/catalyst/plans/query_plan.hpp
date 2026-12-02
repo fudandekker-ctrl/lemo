@@ -485,7 +485,7 @@ private:
         return std::all_of(expressions().begin(), expressions().end(), [](const auto &e) { return e->deterministic(); }) &&
             std::all_of(this->children().begin(), this->children().end(), [](const auto &c) { return c->deterministic(); });
     }
-    PlanSchema compute_schema() const {
+    virtual PlanSchema compute_schema() const {
         PlanSchema schema;
         for (const auto &a : output()) schema.fields.push_back({a->name(), a->data_type(), a->nullable(), a->metadata(), a->type_annotations()});
         return schema;

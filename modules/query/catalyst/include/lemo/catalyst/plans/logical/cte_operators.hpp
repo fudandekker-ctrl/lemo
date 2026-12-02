@@ -41,7 +41,7 @@ public:
     void Trace(cppgc::Visitor *visitor) const override { UnionBase::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "UnionLoop"; }
     std::string arg_string(int32_t) const override;
-    std::string code_arguments() const override { return arg_string(25); }
+    std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
     Ptr copy_with_children(Children) const override;
@@ -72,7 +72,7 @@ public:
     std::string node_name() const override { return "UnionLoopRef"; }
     std::string verbose_string_with_operator_id(int32_t max_fields = 25) const override;
     std::string arg_string(int32_t) const override;
-    std::string code_arguments() const override { return arg_string(25); }
+    std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
     Expressions expression_arguments() const override { const auto attrs = output(); return {attrs.begin(), attrs.end()}; }
@@ -112,7 +112,7 @@ public:
     }
     std::string node_name() const override { return "CTERelationDef"; }
     std::string arg_string(int32_t) const override;
-    std::string code_arguments() const override { return arg_string(25); }
+    std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
     // The historical tuple is traced but is not ordinary children/expressions.
@@ -151,7 +151,7 @@ public:
     Statistics compute_stats(const StatisticsOptions &) const override;
     std::string node_name() const override { return "CTERelationRef"; }
     std::string arg_string(int32_t) const override;
-    std::string code_arguments() const override { return arg_string(25); }
+    std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
     Expressions expression_arguments() const override { const auto attrs = output(); return {attrs.begin(), attrs.end()}; }
@@ -184,8 +184,8 @@ public:
     void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_with_cte(*this); }
     std::string node_name() const override { return "WithCTE"; }
     std::string arg_string(int32_t) const override { return {}; }
-    std::string code_arguments() const override { return {}; }
-    JsonFields json_fields() const override { return {}; }
+    std::string code_arguments() const override;
+    JsonFields json_fields() const override;
 protected:
     Expressions expression_arguments() const override { return {}; }
     Ptr copy_with_children(Children) const override;
@@ -233,7 +233,7 @@ public:
     std::string node_name() const override { return "UnresolvedWith"; }
     std::string simple_string(int32_t max_fields = 25) const override;
     std::string arg_string(int32_t) const override;
-    std::string code_arguments() const override { return arg_string(25); }
+    std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
     Expressions expression_arguments() const override { return {}; }

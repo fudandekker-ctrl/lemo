@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/plans/logical/as_of_join.hpp"
+#include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/catalyst/optimizer/rewrite_as_of_join.hpp"
 #include "lemo/catalyst/analysis/unresolved_relation.hpp"
@@ -130,6 +131,9 @@ void factory_contracts(std::shared_ptr<d::Connection> connection,const PlanningB
     }
     auto raw=AsOfJoin::create(f.left,f.right,f.lt,f.rt,std::nullopt,create<Inner>(),integer(2),true,Backward,*backend);
     check(!raw->resolved(),"unbound comparison/assertion path is explicit unresolved");
+    const auto rebound = backend->bind(raw);
+    check(rebound != raw && rebound->resolved() && !raw->resolved(),
+        "native binding publishes a fresh resolved plan after the original cached false");
     rejects<std::invalid_argument>([&]{rule->apply(raw);},"rewrite requires prepared analyzed inputs");
 }
 std::unordered_set<ExprId,ExprIdHash> outer_ids(const Expr &e) {
@@ -240,7 +244,7 @@ void rewrite_contracts(const PlanningBorrow<const lemo::NativeAsOfJoinBackend> &
 }
 }
 int main() {
-    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){
+    try {const auto conf=lemo::test::initialize_planner_conf();lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){
         d::DuckDB database(nullptr);
         auto lease=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
         auto connection=lease.get();auto backend=create<lemo::NativeAsOfJoinBackend>(lease);

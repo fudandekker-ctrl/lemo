@@ -75,6 +75,8 @@ SQLConfModule::SQLConfModule()
       optimizer_in_set_conversion_threshold(declaration("spark.sql.optimizer.inSetConversionThreshold", "The threshold of set size for InSet conversion.", "2.0.0", true)->int_conf().create_with_default(10)),
       avoid_collapse_udf_with_expensive_expr(declaration("spark.sql.optimizer.avoidCollapseUDFWithExpensiveExpr", "Whether to avoid collapsing projections that would duplicate expensive expressions in UDFs.", "4.0.0", false)->boolean_conf().create_with_default(true)),
       serializer_nested_schema_pruning_enabled(declaration("spark.sql.optimizer.serializer.nestedSchemaPruning.enabled", "Prune nested fields from object serialization operator which are unnecessary in satisfying a query. This optimization allows object serializers to avoid executing unnecessary nested expressions.", "3.0.0", true)->boolean_conf().create_with_default(true)),
+      arrow_spark_r_enabled(declaration("spark.sql.execution.arrow.sparkr.enabled", "Use Arrow for SparkR columnar transfer descriptions; no native R runtime is enabled.", "3.0.0", false)->boolean_conf().create_with_default(false)),
+      lazy_set_operator_output(declaration("spark.sql.lazySetOperatorOutput.enabled", "Cache set-operator output attributes lazily.", "4.0.0", false)->boolean_conf().create_with_default(true)),
       legacy_array_exists_follows_three_valued_logic(declaration("spark.sql.legacy.followThreeValuedLogicInArrayExists", "When true, the ArrayExists will follow the three-valued boolean logic.", "3.0.0", true)->boolean_conf().create_with_default(true)),
       map_key_dedup_policy(declaration("spark.sql.mapKeyDedupPolicy", "Duplicate map key policy for map construction.", "3.0.0", false)->string_conf().transform(root_upper).check_values({"EXCEPTION", "LAST_WIN"}).create_with_default("EXCEPTION")),
       legacy_disable_map_key_normalization(declaration("spark.sql.legacy.disableMapKeyNormalization", "Preserve legacy floating map keys without zero normalization.", "4.0.0", true)->boolean_conf().create_with_default(false)),
@@ -241,6 +243,8 @@ int32_t SQLConf::join_reorder_dp_threshold() const { return get_conf(*SQLConfMod
 double SQLConf::join_reorder_card_weight() const { return get_conf(*SQLConfModule::get().join_reorder_card_weight); }
 bool SQLConf::join_reorder_dp_star_filter() const { return get_conf(*SQLConfModule::get().join_reorder_dp_star_filter); }
 double SQLConf::star_schema_ft_ratio() const { return get_conf(*SQLConfModule::get().star_schema_ft_ratio); }
+bool SQLConf::arrow_spark_r_enabled() const { return get_conf(*SQLConfModule::get().arrow_spark_r_enabled); }
+bool SQLConf::lazy_set_operator_output() const { return get_conf(*SQLConfModule::get().lazy_set_operator_output); }
 bool SQLConf::enable_radix_sort() const { return get_conf(*SQLConfModule::get().radix_sort_enabled); }
 bool SQLConf::exchange_reuse_enabled() const { return get_conf(*SQLConfModule::get().exchange_reuse_enabled); }
 bool SQLConf::subquery_reuse_enabled() const { return get_conf(*SQLConfModule::get().subquery_reuse_enabled); }

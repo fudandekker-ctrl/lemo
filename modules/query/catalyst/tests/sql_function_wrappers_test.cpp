@@ -40,8 +40,8 @@ template<class Exception, class F> void rejects(F action, const char *message) {
 }
 auto integer(int value) { return make_node<Literal>(d::Value::INTEGER(value)); }
 auto descriptor(std::optional<bool> deterministic = {}, int64_t timestamp = 123,
-                std::map<std::string,std::string> properties = {{"sqlConfig.spark.sql.ansi.enabled","true"},{"other","value"}}) {
-    return std::make_shared<SQLFunction>(FunctionIdentifier("area", "db", "cat"),
+                std::map<std::string,std::string> properties = {{"sqlConfig.spark.sql.ansi.enabled","true"},{"other","value"}}, std::string name = "area") {
+    return std::make_shared<SQLFunction>(FunctionIdentifier(std::move(name), "db", "cat"),
         PlanSchema{{StructField{"x",d::LogicalType::INTEGER,false,{},{}}}},
         AnnotatedType(d::LogicalType::INTEGER), std::string("x * 2"), std::nullopt,
         std::string("area comment"), deterministic, true, false, std::move(properties), std::string("alice"), timestamp);
@@ -174,6 +174,13 @@ void plan_and_cleanup_contracts() {
     };
     check_table_error([&] { make_node<SQLFunctionNode>(f,project(pattern)); },FunctionIdentifier("area").quoted_string());
     check_table_error([&] { make_node<SQLTableFunction>("table_display",table_descriptor(),LogicalPlan::Expressions{pattern},LogicalPlan::Attributes{output}); },FunctionIdentifier("table_display").quoted_string());
+    for (const auto &entry : std::vector<std::pair<std::string, std::string>>{{"a.b", "`a`.`b`"}, {"`a.b`.`c``d`", "`a.b`.`c``d`"}}) {
+        const auto named = descriptor({}, 123, {}, entry.first);
+        check_table_error([&] { make_node<SQLFunctionNode>(named, project(pattern)); }, entry.second);
+        check_table_error([&] { make_node<SQLFunctionNode>(PlanningSQLFunctionValue(*named), project(pattern)); }, entry.second);
+        check_table_error([&] { make_node<SQLTableFunction>(entry.first, table_descriptor(), LogicalPlan::Expressions{pattern}, LogicalPlan::Attributes{output}); }, entry.second);
+        check_table_error([&] { make_node<SQLTableFunction>(entry.first, PlanningSQLFunctionValue(*table_descriptor()), LogicalPlan::Expressions{pattern}, LogicalPlan::Attributes{output}); }, entry.second);
+    }
     auto rule=make_node<EliminateSQLFunctionNode>();
     check(rule->apply(node) == relation && rule->apply(relation) == relation, "remove SQL query container and preserve ordinary plan identity");
     // Source transformDown does not reapply the rule to a replacement root.
@@ -199,6 +206,40 @@ void plan_and_cleanup_contracts() {
     lemo::CatalystExpressionCompiler compiler(connection,AttributeSeq({}));
     check(compiler.evaluate_constant(selected(cleaned)) == d::Value::INTEGER(42), "actual native compiler evaluates cleaned body without a second UDF evaluator");
 }
+void description_diagnostics_contracts() {
+    const auto f = descriptor(false, 987654321, {{"preserved.property", "preserved.value"}});
+    const auto row = make_node<OneRowRelation>();
+    const auto container = make_node<SQLFunctionNode>(f, row);
+    const auto code = container->as_code();
+    check(code.find("987654321") != std::string::npos && code.find("preserved.value") != std::string::npos &&
+        code.find("area comment") != std::string::npos && code.find("alice") != std::string::npos && code.find("x * 2") != std::string::npos &&
+        code.find("\"deterministic\":false") != std::string::npos && code.find("\"containsSQL\":true") != std::string::npos,
+        "function container code retains full twelve-field routine declaration beyond its short stringArgs name");
+    check(container->to_json().find("987654321") != std::string::npos && container->to_json().find("preserved.property") != std::string::npos,
+        "function container JSON retains declaration distinctions");
+    LogicalPlan::Expressions inputs;
+    LogicalPlan::Attributes output;
+    for (int i = 0; i < 31; ++i) {
+        inputs.push_back(integer(i));
+        output.push_back(make_node<AttributeReference>("routine_out_" + std::to_string(i), d::LogicalType::INTEGER));
+    }
+    const auto table = make_node<SQLTableFunction>("display", table_descriptor(), inputs, output);
+    check(table->as_code().find("routine_out_30") != std::string::npos && table->to_json().find("routine_out_30") != std::string::npos &&
+        table->as_code().find("select 1") != std::string::npos && table->to_json().find("\"queryText\":\"select 1\"") != std::string::npos,
+        "table function diagnostics preserve all inputs/output and complete declaration without display truncation");
+    const auto clone = CurrentAccess::get().cast<const SQLTableFunction>(table->clone());
+    check(clone && clone != table && clone->fast_equals(*table) && clone->hash_code() == table->hash_code() &&
+        clone->function() == table->function() && clone->output() == table->output() && clone->as_code() == table->as_code(),
+        "routine leaf cloning retains stable closed declaration and ordered expression slots");
+    auto changed = make_node<SQLTableFunction>("display", table_descriptor(), inputs, LogicalPlan::Attributes{output.back(), output.front()});
+    check(!changed->fast_equals(*table) && changed->as_code() != table->as_code(), "table output order and arity remain product distinctions");
+    const auto bad_attribute = [&](const Expression::Ptr &e) -> std::optional<Expression::Ptr> {
+        if (CurrentAccess::get().cast<const Attribute>(e)) return integer(4);
+        return {};
+    };
+    rejects<std::invalid_argument>([&] { table->transform_expressions(bad_attribute); }, "table output replacement remains typed");
+}
+
 void context_contracts() {
     SQLFunctionContext::reset();
     check(SQLFunctionContext::get().nested_sql_function_depth() == 0, "source initial depth");
@@ -223,7 +264,7 @@ void context_contracts() {
 }
 }
 int main() {
-    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){descriptor_contracts(); expression_contracts(); plan_and_cleanup_contracts();});context_contracts();}
+    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){descriptor_contracts(); expression_contracts(); plan_and_cleanup_contracts();description_diagnostics_contracts();});context_contracts();}
     catch(const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
     return 0;
 }

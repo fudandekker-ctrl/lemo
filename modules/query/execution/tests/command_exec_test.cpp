@@ -975,12 +975,10 @@ void show_columns_definition(Borrow<Session> session) {
     rejects<std::invalid_argument>([&] { resolved->map_expressions([&](const c::Expression::Ptr &) -> c::Expression::Ptr { return make<c::Literal>(d::Value::INTEGER(1)); }); });
     auto empty = make<Resolved>(access.cast<const c::TableCatalog>(make<DefinitionTableCatalog>("plain")), c::Identifier::of({}, "_table1"), table, e::SparkPlan::Attributes{});
     check(empty->output().empty() && empty->name() == "plain._table1" && empty->resolved(), "zero fields and empty namespace are legal, simple identifiers stay unquoted");
-    const int before_mock = plugin->calls;
-    bool factory_mock = false;
-    try { (void)Resolved::create(access, catalog, ident, table); }
-    catch (const std::logic_error &error) { factory_mock = std::string(error.what()) == "ResolvedTable.create is not implemented (definition-only translation)"; }
-    check(factory_mock && plugin->calls == before_mock && table->schema_reads == 0,
-        "schema factory is an explicit mock, not a simplified Table.schema/empty-schema implementation");
+    const int before_factory = plugin->calls;
+    rejects<std::invalid_argument>([&] { (void)Resolved::create(access, Borrow<const c::TableCatalog>{}, ident, table); });
+    check(plugin->calls == before_factory && table->schema_reads == 0,
+        "invalid factory dependencies fail before provider callbacks; valid column conversion is covered by LP contracts");
     auto result_attr = make<c::AttributeReference>("col_name", d::LogicalType::VARCHAR, false);
     auto plan = make<Show>(session, e::SparkPlan::Attributes{result_attr, result_attr}, resolved);
     auto role = access.cast<const Role>(plan);

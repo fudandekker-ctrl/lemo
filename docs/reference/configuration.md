@@ -387,3 +387,8 @@ Master/Worker 的可选 `options` 和 `environment` 是入口映射容器，保�
 新增或修改参数时，同一改动更新当前名称、目标/别名状态、用途、类型、单位、默认值、合法范围/特殊值、实际入口、生效范围/时点、权限和兼容冲突行为。类型由表中的枚举/范围及语义确定：目录/URI/身份是字符串，预算和次数是十进制整数，Console 秒制当前允许有限正数；不得据后缀推断当前解析器支持单位字符串。
 
 当前入口事实以源码为准：Master/Worker CLI 在 [cluster.cpp](../../modules/application/src/cluster.cpp)，实例字段在 [start_role.py](../../modules/application/runtime/start_role.py)，PG 在 [resident.c](../../modules/frontend/postgres/src/pg/resident.c)/[ddl.c](../../modules/frontend/postgres/src/pg/ddl.c)，环境兼容在 [environment.hpp](../../modules/foundation/common/include/lemo/common/environment.hpp)。具体机制和限制继续链接其 owner；映射唯一来源为 [parameter_names.json](../../modules/application/runtime/parameter_names.json)，C/C++ 头由 [parameter_names.py](../../modules/application/runtime/parameter_names.py) 生成，身份测试检查两者一致。本文是当前接口参考和迁移说明，不是运行/生产容量证明。
+
+
+SparkR LP 描述选择使用 `spark.sql.execution.arrow.sparkr.enabled`（typed SQLConf、默认 false），仅决定四个 R 对象节点的描述工厂分支；未开放 R/Arrow 执行，LP 准入仍拒绝。源码、适配差异与本批验证状态归[LP 描述合同](catalyst-logical-plan.md#四个-r-对象-lp-描述与工厂选择)。
+
+集合 LP 的 `spark.sql.lazySetOperatorOutput.enabled` 沿 Spark 4.0.1 注册为内部布尔配置、默认 true；默认 Intersect/Except/Union/UnionLoop 输出按当前配置决定缓存，显式 native SetOperationOptions(bool) 可独立覆盖，仅影响描述输出缓存，不启用 PP。

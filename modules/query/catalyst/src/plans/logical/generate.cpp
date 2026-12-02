@@ -104,10 +104,27 @@ std::string Generate::arg_string(int32_t fields) const {
     if (unrequired_child_index().size() > lemo::catalyst::diagnostic_field_count(fields)) result += "...";
     result += "],outer=" + std::string(outer() ? "true" : "false");
     if (qualifier()) result += ",qualifier=" + *qualifier();
-    return result;
+    result += ",generatorOutput=[";
+    const auto output = generator_output();
+    for (size_t i = 0; i < output.size() && i < diagnostic_field_count(fields); ++i) { if (i) result += ','; result += output[i]->simple_string(fields); }
+    if (output.size() > diagnostic_field_count(fields)) result += "...";
+    return result + ']';
+}
+namespace {
+std::string generate_indices(const std::vector<int32_t> &indices) {
+    std::string text = "["; for (const auto index : indices) { if (text.size() > 1) text += ','; text += std::to_string(index); } return text + ']';
+}
+std::string generate_output(const LogicalPlan::Attributes &output, bool code) {
+    std::string text = "["; for (const auto &attribute : output) { if (text.size() > 1) text += ','; text += code ? attribute->as_code() : attribute->to_json(); } return text + ']';
+}
+}
+std::string Generate::code_arguments() const {
+    return generator()->as_code() + ',' + generate_indices(unrequired_child_index()) + ',' + (outer() ? "true" : "false") + ',' +
+        (qualifier() ? quote_json(*qualifier()) : "null") + ',' + generate_output(generator_output(), true) + ',' + child()->as_code();
 }
 Generate::JsonFields Generate::json_fields() const {
-    return {{"outer", outer() ? "true" : "false"}, {"qualifier", qualifier() ? quote_json(*qualifier()) : "null"},
-            {"generatorOutputCount", std::to_string(fields_.get<4>().size())}};
+    return {{"generator", generator()->to_json()}, {"unrequiredChildIndex", generate_indices(unrequired_child_index())},
+        {"outer", outer() ? "true" : "false"}, {"qualifier", qualifier() ? quote_json(*qualifier()) : "null"},
+        {"generatorOutput", generate_output(generator_output(), false)}, {"child", child()->to_json()}};
 }
 } // namespace lemo::catalyst

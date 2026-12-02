@@ -17,6 +17,18 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 namespace lemo::catalyst {
+namespace {
+template<class Sequence> std::string window_list(const Sequence &expressions, bool code) {
+    std::string text = "[";
+    for (const auto &expression : expressions) { if (text.size() > 1) text += ','; text += code ? expression->as_code() : expression->to_json(); }
+    return text + ']';
+}
+std::string window_hint_code(PlanningBorrow<const WindowHint> hint) {
+    if (!hint) return "null";
+    return AnyTreeNode::quote_json("WindowHint@" + std::to_string(CurrentAccess::get().identity_hash(hint)));
+}
+}
+
 Window::GCArgs Window::prepare(PlanningOwnerAccess &access,WindowExpressions windows,Expressions partitions,SortOrder::Ordering orders,Ptr child,PlanningBorrow<const WindowHint> hint) {
     Children raw_children{std::move(child)};auto origin=capture_origin();auto children=UnaryLike<LogicalPlan>::prepare_children(access,std::move(raw_children));
     for(const auto &e:windows)if(!e)throw std::invalid_argument("null Window named expression");
@@ -89,10 +101,13 @@ std::string Window::arg_string(int32_t fields) const {
     };
     return list(window_expressions()) + ',' + list(partition_spec()) + ',' + list(order_spec());
 }
+std::string Window::code_arguments() const {
+    return window_list(window_expressions(), true) + ',' + window_list(partition_spec(), true) + ',' + window_list(order_spec(), true) + ',' +
+        child()->as_code() + ',' + window_hint_code(hint());
+}
 Window::JsonFields Window::json_fields() const {
-    return {{"windowExpressionCount", std::to_string(fields_.get<0>().size())},
-            {"partitionKeyCount", std::to_string(fields_.get<1>().size())}, {"orderKeyCount", std::to_string(fields_.get<2>().size())},
-            {"hasHint", hint() ? "true" : "false"}};
+    return {{"windowExpressions", window_list(window_expressions(), false)}, {"partitionSpec", window_list(partition_spec(), false)},
+        {"orderSpec", window_list(order_spec(), false)}, {"child", child()->to_json()}, {"hint", window_hint_code(hint())}};
 }
 WindowGroupLimit::GCArgs WindowGroupLimit::prepare(PlanningOwnerAccess &access,Expressions partitions,SortOrder::Ordering orders,Expression::Ptr rank,int32_t limit,Ptr child) {
     Children raw_children{std::move(child)};auto origin=capture_origin();auto children=UnaryLike<LogicalPlan>::prepare_children(access,std::move(raw_children));
@@ -144,5 +159,13 @@ std::string WindowGroupLimit::arg_string(int32_t fields) const {
         result += expressions[i]->simple_string(fields);
     }
     return result + ", " + std::to_string(limit());
+}
+std::string WindowGroupLimit::code_arguments() const {
+    return window_list(partition_spec(), true) + ',' + window_list(order_spec(), true) + ',' + rank_like_function()->as_code() + ',' +
+        std::to_string(limit()) + ',' + child()->as_code();
+}
+WindowGroupLimit::JsonFields WindowGroupLimit::json_fields() const {
+    return {{"partitionSpec", window_list(partition_spec(), false)}, {"orderSpec", window_list(order_spec(), false)},
+        {"rankLikeFunction", rank_like_function()->to_json()}, {"limit", std::to_string(limit())}, {"child", child()->to_json()}};
 }
 } // namespace lemo::catalyst

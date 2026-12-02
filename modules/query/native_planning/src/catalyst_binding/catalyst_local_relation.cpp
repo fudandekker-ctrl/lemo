@@ -1,3 +1,5 @@
+#include <duckdb/common/types/data_chunk.hpp>
+#include "lemo/native_planning/catalyst_local_relation_sql.hpp"
 #include "lemo/native_planning/catalyst_local_relation.hpp"
 namespace lemo {
 namespace {
@@ -35,5 +37,30 @@ std::shared_ptr<const NativeLocalRelationData> native_local_relation_data(const 
     const auto *native = dynamic_cast<const NativeData *>(&data);
     if (!native) throw std::invalid_argument("unported LocalRelation data provider");
     return native->native_data();
+}
+std::string local_relation_to_sql(const catalyst::LocalRelation &relation, const std::string &inline_table_name) {
+    if (!relation.data() || !relation.data()->row_count()) throw std::invalid_argument("LocalRelation.toSQL requires nonempty data");
+    const auto native = native_local_relation_data(*relation.data());
+    std::string sql = "VALUES ";
+    bool first = true;
+    native->for_each_chunk([&](const duckdb::DataChunk &chunk) {
+        for (duckdb::idx_t row = 0; row < chunk.size(); ++row) {
+            if (!first) sql += ", ";
+            first = false;
+            sql += '(';
+            for (duckdb::idx_t column = 0; column < chunk.ColumnCount(); ++column) {
+                if (column) sql += ", ";
+                const auto value = chunk.GetValue(column, row);
+                const auto text = value.ToSQLString();
+                sql += value.type().id() == duckdb::LogicalTypeId::SQLNULL ? text :
+                    "CAST(" + text + " AS " + value.type().ToString() + ')';
+            }
+            sql += ')';
+        }
+    });
+    sql += " AS " + inline_table_name + '(';
+    const auto output = relation.output();
+    for (size_t i = 0; i < output.size(); ++i) { if (i) sql += ','; sql += output[i]->name(); }
+    return sql + ')';
 }
 } // namespace lemo

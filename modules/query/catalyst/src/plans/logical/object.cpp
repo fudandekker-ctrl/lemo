@@ -18,7 +18,48 @@
 #include "lemo/catalyst/plans/logical/object.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/expressions/apply_function_expression.hpp"
+#include "lemo/catalyst/plans/logical/map_partitions_description.hpp"
+#include "lemo/catalyst/analysis/unresolved_deserializer.hpp"
 namespace lemo::catalyst {
+namespace object_tail_description {
+template<class T> std::string list(const std::vector<T> &values, bool json) {
+    std::string text = "["; for (auto value : values) { if (text.size() > 1) text += ','; text += json ? value->to_json() : value->as_code(); } return text + ']';
+}
+template<class T> inline std::string identity(PlanningBorrow<const T> function) { return "{\"identity\":" + std::to_string(CurrentAccess::get().identity_hash(function)) + '}'; }
+}
+namespace {
+// A qualified adapter for existing native scalar callers. Generic source
+// Class references stay opaque, with their own identity and primitive fact.
+class NativeArgumentClassDescription final : public ObjectClassDescription {
+    using Fields = PlanningFields<QualifiedNative<duckdb::LogicalType>>;
+    struct GCArgs { Fields fields; }; friend struct lemo::catalyst::NodeFactory<NativeArgumentClassDescription>;
+    static GCArgs prepare(PlanningOwnerAccess &, duckdb::LogicalType type) { return {Fields({qualify_native(std::move(type))})}; }
+public:
+    NativeArgumentClassDescription(PlanningOwnerAccess &access, GCArgs &&args) noexcept : ObjectClassDescription(access), fields_(std::move(args.fields)) {}
+    bool is_primitive() const override { throw UnsupportedMetadataOperation("native computational type alone does not identify an object primitive class"); }
+    const duckdb::LogicalType &native_type() const { return fields_.get<0>().get(); }
+    bool equals(const ObjectClassDescription &other) const override {
+        const auto native = dynamic_cast<const NativeArgumentClassDescription *>(&other);
+        return native && native_type().EqualsIncludingCollation(native->native_type());
+    }
+    size_t hash_code() const override { return native_type().Hash(); }
+    void Trace(cppgc::Visitor *v) const override { ObjectClassDescription::Trace(v); fields_.Trace(v); }
+private: Fields fields_;
+};
+std::string function_name(ObjectFunctionPtr function) {
+    if (const auto scalar = CurrentAccess::get().cast<const NativeScalarFunction>(function)) return scalar->debug_name();
+    return object_tail_description::identity(function);
+}
+std::string class_text(ObjectArgumentClassPtr cls) {
+    if (const auto native = CurrentAccess::get().cast<const NativeArgumentClassDescription>(cls)) return AnyTreeNode::quote_json(native->native_type().ToString());
+    return object_tail_description::identity(cls);
+}
+bool function_deterministic(ObjectFunctionPtr function) {
+    const auto scalar = CurrentAccess::get().cast<const NativeScalarFunction>(function);
+    return scalar && scalar->deterministic();
+}
+}
+
 DeserializeToObject::GCArgs DeserializeToObject::prepare(PlanningOwnerAccess &access,
         Expression::Ptr deserializer, AttributePtr output, Ptr child) {
     Children raw_children{std::move(child)};
@@ -102,21 +143,31 @@ std::string SerializeFromObject::arg_string(int32_t fields) const {
     for (const auto &expression : serializer()) { if (index++ == lemo::catalyst::diagnostic_field_count(fields)) { text += ", ..."; break; } if (index > 1) text += ", "; text += expression->simple_string(fields); }
     return text;
 }
-AppendColumns::GCArgs AppendColumns::prepare(PlanningOwnerAccess &access, NativeCallablePtr func,
-        duckdb::LogicalType argument_class, PlanSchema argument_schema, Expression::Ptr deserializer, Serializer serializer, Ptr child) {
+AppendColumns::GCArgs AppendColumns::prepare(PlanningOwnerAccess &access, ObjectFunctionPtr func,
+        ObjectArgumentClassPtr argument_class, PlanSchema argument_schema, Expression::Ptr deserializer, Serializer serializer, Ptr child) {
     Children raw_children{std::move(child)};
     auto origin = capture_origin();
     auto children = UnaryLike<LogicalPlan>::prepare_children(access, std::move(raw_children));
-    if (!func || !deserializer) throw std::invalid_argument("missing AppendColumns callable/deserializer");
+    if (!func || !argument_class || !deserializer) throw std::invalid_argument("missing AppendColumns function/class/deserializer");
     for (const auto &expression : serializer) if (!expression) throw std::invalid_argument("null AppendColumns serializer");
     StoredSerializer stored;
     stored.reserve(serializer.size());
     for (const auto &expression : serializer) stored.push_back(access.member(expression));
-    return {std::move(origin), std::move(children), {access.member(func), qualify_native(std::move(argument_class)),
+    return {std::move(origin), std::move(children), {access.member(func), access.member(argument_class),
         qualify_native(std::move(argument_schema)), access.member(deserializer), std::move(stored)}};
+}
+AppendColumns::GCArgs AppendColumns::prepare(PlanningOwnerAccess &access, NativeCallablePtr function, duckdb::LogicalType argument_class,
+        PlanSchema schema, Expression::Ptr deserializer, Serializer serializer, Ptr child) {
+    return prepare(access, ObjectFunctionPtr(function), NodeFactory<NativeArgumentClassDescription>::make(access, std::move(argument_class)), std::move(schema), deserializer, std::move(serializer), child);
 }
 AppendColumns::AppendColumns(PlanningOwnerAccess &access, GCArgs &&args) noexcept
     : UnaryNode(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+PlanningBorrow<const AppendColumns> AppendColumns::from_encoders(PlanningOwnerAccess &access, ObjectFunctionPtr function,
+        PlanningBorrow<const ObjectEncoderPlan> input, PlanningBorrow<const ObjectEncoderPlan> output, Ptr child, Attributes attributes) {
+    if (!input || !output) throw std::invalid_argument("missing AppendColumns input/output encoder AST");
+    const auto deserializer = NodeFactory<UnresolvedDeserializer>::make(access, input->deserializer(), std::move(attributes));
+    return NodeFactory<AppendColumns>::make(access, function, input->runtime_class(), input->schema(), deserializer, output->named_expressions(), child);
+}
 LogicalPlan::Attributes AppendColumns::new_columns() const {
     Attributes result;
     for (const auto &expression : serializer()) result.push_back(expression->to_attribute());
@@ -152,7 +203,7 @@ LogicalPlan::Ptr AppendColumns::copy_with_children(Children children) const {
 }
 bool AppendColumns::same_parameters(const LogicalPlan &plan) const {
     const auto &other = static_cast<const AppendColumns &>(plan);
-    if (!func()->equals(*other.func()) || !argument_class().EqualsIncludingCollation(other.argument_class()) ||
+    if (!func()->equals(*other.func()) || !argument_class()->equals(*other.argument_class()) ||
         argument_schema().fields != other.argument_schema().fields || fields_.get<4>().size() != other.fields_.get<4>().size() ||
         !deserializer()->fast_equals(*other.deserializer())) return false;
     const auto values = serializer(), other_values = other.serializer();
@@ -162,7 +213,7 @@ bool AppendColumns::same_parameters(const LogicalPlan &plan) const {
     return true;
 }
 size_t AppendColumns::parameter_hash() const {
-    size_t hash = func()->hash_code() ^ argument_class().Hash();
+    size_t hash = func()->hash_code() ^ argument_class()->hash_code();
     const auto combine = [&](size_t value) { hash ^= value + (hash << 6) + (hash >> 2); };
     for (const auto &field : argument_schema().fields) combine(field.hash_code());
     combine(deserializer()->hash_code());
@@ -170,30 +221,54 @@ size_t AppendColumns::parameter_hash() const {
     return hash;
 }
 std::string AppendColumns::arg_string(int32_t fields) const {
-    return func()->debug_name() + ", " + argument_class().ToString() + ", " + deserializer()->simple_string(fields);
+    return function_name(func()) + ", " + class_text(argument_class()) + ", " + deserializer()->simple_string(fields);
+}
+std::string DeserializeToObject::code_arguments() const { return deserializer()->as_code() + ',' + output_obj_attr()->as_code() + ',' + child()->as_code(); }
+std::string SerializeFromObject::code_arguments() const { return object_tail_description::list(serializer(), false) + ',' + child()->as_code(); }
+std::string AppendColumns::code_arguments() const {
+    return object_tail_description::identity(func()) + ',' + class_text(argument_class()) + ',' + object_plan_description::schema_fields_text(argument_schema().fields) + ',' +
+        deserializer()->as_code() + ',' + object_tail_description::list(serializer(), false) + ',' + child()->as_code();
 }
 AppendColumns::JsonFields AppendColumns::json_fields() const {
-    return {{"function", quote_json(func()->debug_name())}, {"argumentClass", quote_json(argument_class().ToString())},
-        {"serializerCount", std::to_string(fields_.get<4>().size())}};
+    return {{"func", object_tail_description::identity(func())}, {"argumentClass", class_text(argument_class())}, {"argumentSchema", object_plan_description::schema_fields_text(argument_schema().fields)},
+        {"deserializer", deserializer()->to_json()}, {"serializer", object_tail_description::list(serializer(), true)}, {"child", child()->to_json()}};
 }
 
-TypedFilter::GCArgs TypedFilter::prepare(PlanningOwnerAccess &access, NativeCallablePtr func,
-        duckdb::LogicalType argument_class, PlanSchema argument_schema, Expression::Ptr deserializer, Ptr child) {
+TypedFilter::GCArgs TypedFilter::prepare(PlanningOwnerAccess &access, ObjectFunctionPtr func,
+        ObjectArgumentClassPtr argument_class, PlanSchema argument_schema, Expression::Ptr deserializer, Ptr child) {
     auto origin = capture_origin();
     auto children = UnaryLike<LogicalPlan>::prepare_children(access, Children{std::move(child)});
-    if (!func || !deserializer || func->result_type().native_type != duckdb::LogicalType::BOOLEAN ||
-        !func->argument_type().native_type.EqualsIncludingCollation(deserializer->data_type()) ||
-        !argument_class.EqualsIncludingCollation(deserializer->data_type()))
-        throw std::invalid_argument("TypedFilter requires a matching native Boolean callable");
+    if (!func || !argument_class || !deserializer) throw std::invalid_argument("missing TypedFilter function/class/deserializer");
+    // Source descriptors may retain UnresolvedDeserializer. Native binding is
+    // checked when typed_condition constructs its actual callable expression.
     return {std::move(origin), std::move(children), Fields(std::make_tuple(access.member(func),
-        qualify_native(std::move(argument_class)), qualify_native(std::move(argument_schema)), access.member(deserializer)))};
+        access.member(argument_class), qualify_native(std::move(argument_schema)), access.member(deserializer)))};
+}
+TypedFilter::GCArgs TypedFilter::prepare(PlanningOwnerAccess &access, NativeCallablePtr function, duckdb::LogicalType argument_class,
+        PlanSchema schema, Expression::Ptr deserializer, Ptr child) {
+    return prepare(access, ObjectFunctionPtr(function), NodeFactory<NativeArgumentClassDescription>::make(access, std::move(argument_class)), std::move(schema), deserializer, child);
+}
+PlanningBorrow<const TypedFilter> TypedFilter::from_encoder(PlanningOwnerAccess &access, ObjectFunctionPtr function,
+        PlanningBorrow<const ObjectEncoderPlan> encoder, Ptr child) {
+    if (!encoder) throw std::invalid_argument("missing TypedFilter encoder AST");
+    const auto unresolved = NodeFactory<UnresolvedDeserializer>::make(access, encoder->deserializer(), Attributes{});
+    return NodeFactory<TypedFilter>::make(access, function, encoder->runtime_class(), encoder->schema(), unresolved, child);
+}
+std::string TypedFilter::code_arguments() const {
+    return object_tail_description::identity(func()) + ',' + class_text(argument_class()) + ',' + object_plan_description::schema_fields_text(argument_schema().fields) + ',' + deserializer()->as_code() + ',' + child()->as_code();
+}
+TypedFilter::JsonFields TypedFilter::json_fields() const {
+    return {{"func", object_tail_description::identity(func())}, {"argumentClass", class_text(argument_class())}, {"argumentSchema", object_plan_description::schema_fields_text(argument_schema().fields)},
+        {"deserializer", deserializer()->to_json()}, {"child", child()->to_json()}};
 }
 Expression::Ptr TypedFilter::typed_condition(Expression::Ptr input) const {
-    if (!input || !input->data_type().EqualsIncludingCollation(func()->argument_type().native_type) ||
-        !same_type_annotations(input->type_annotations(), func()->argument_type().annotations))
+    const auto native = CurrentAccess::get().cast<const NativeScalarCallable>(func());
+    if (!native) throw UnsupportedMetadataOperation("TypedFilter object function has no native callable binding");
+    if (!input || native->result_type().native_type != duckdb::LogicalType::BOOLEAN || !input->data_type().EqualsIncludingCollation(native->argument_type().native_type) ||
+        !same_type_annotations(input->type_annotations(), native->argument_type().annotations))
         throw std::invalid_argument("TypedFilter object input requires native rebinding");
     auto access = CurrentAccess::get();
-    return NodeFactory<ApplyFunctionExpression>::make(access, func(), Expression::Children{std::move(input)});
+    return NodeFactory<ApplyFunctionExpression>::make(access, native, Expression::Children{std::move(input)});
 }
 LogicalPlan::Ptr TypedFilter::with_object_producer_child(Ptr object) const {
     if (!object || object->output().size() != 1) throw std::invalid_argument("TypedFilter requires one object output");
@@ -213,15 +288,15 @@ LogicalPlan::Ptr TypedFilter::copy_with_children(Children children) const {
 }
 bool TypedFilter::same_parameters(const LogicalPlan &plan) const {
     const auto &other = static_cast<const TypedFilter &>(plan);
-    return func()->equals(*other.func()) && argument_class().EqualsIncludingCollation(other.argument_class()) &&
+    return func()->equals(*other.func()) && argument_class()->equals(*other.argument_class()) &&
         argument_schema().fields == other.argument_schema().fields && deserializer()->fast_equals(*other.deserializer());
 }
 size_t TypedFilter::parameter_hash() const {
-    size_t hash = func()->hash_code() ^ argument_class().Hash() ^ deserializer()->hash_code();
+    size_t hash = func()->hash_code() ^ argument_class()->hash_code() ^ deserializer()->hash_code();
     for (const auto &field : argument_schema().fields) hash ^= field.hash_code() + (hash << 6) + (hash >> 2);
     return hash;
 }
-AppendColumnsWithObject::GCArgs AppendColumnsWithObject::prepare(PlanningOwnerAccess &access, NativeCallablePtr func,
+AppendColumnsWithObject::GCArgs AppendColumnsWithObject::prepare(PlanningOwnerAccess &access, ObjectFunctionPtr func,
         Serializer child_serializer, Serializer new_columns_serializer, Ptr child) {
     if (!func) throw std::invalid_argument("AppendColumnsWithObject requires a native callable");
     auto origin = capture_origin();
@@ -279,4 +354,15 @@ size_t AppendColumnsWithObject::parameter_hash() const {
     for (const auto &item : expression_arguments()) hash ^= item->hash_code() + (hash << 6) + (hash >> 2);
     return hash;
 }
+std::string AppendColumnsWithObject::code_arguments() const {
+    return object_tail_description::identity(func()) + ',' + object_tail_description::list(child_serializer(), false) + ',' + object_tail_description::list(new_columns_serializer(), false) + ',' + child()->as_code();
+}
+AppendColumnsWithObject::JsonFields AppendColumnsWithObject::json_fields() const {
+    return {{"func", object_tail_description::identity(func())}, {"childSerializer", object_tail_description::list(child_serializer(), true)}, {"newColumnsSerializer", object_tail_description::list(new_columns_serializer(), true)}, {"child", child()->to_json()}};
+}
+bool AppendColumns::deterministic() const { return function_deterministic(func()) && UnaryNode::deterministic(); }
+bool TypedFilter::deterministic() const { return function_deterministic(func()) && UnaryNode::deterministic(); }
+bool AppendColumnsWithObject::deterministic() const { return function_deterministic(func()) && ObjectConsumer::deterministic(); }
+std::string TypedFilter::arg_string(int32_t limit) const { return function_name(func()) + ", " + deserializer()->simple_string(limit); }
+std::string AppendColumnsWithObject::arg_string(int32_t) const { return function_name(func()); }
 } // namespace lemo::catalyst

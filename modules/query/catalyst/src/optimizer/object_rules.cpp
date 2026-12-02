@@ -23,10 +23,18 @@ LogicalPlan::Ptr CombineTypedFilters::apply(const Ptr &plan) const {
         const auto outer = access.cast<const TypedFilter>(node);
         if (!outer) return {};
         const auto inner = access.cast<const TypedFilter>(outer->child());
-        if (!inner || !outer->deserializer()->data_type().EqualsIncludingCollation(inner->deserializer()->data_type())) return {};
-        // JVM Java/Scala callable variants share the native callable contract.
-        // The recipe explicitly preserves inner-first, short-circuit order.
-        const auto function = NodeFactory<OrderedFilterCallable>::make(access, inner->func(), outer->func());
+        if (!inner) return {};
+        const auto inner_function = access.cast<const NativeScalarCallable>(inner->func());
+        const auto outer_function = access.cast<const NativeScalarCallable>(outer->func());
+        if (!inner_function || !outer_function || !inner->deserializer()->resolved() || !outer->deserializer()->resolved() ||
+                !outer->deserializer()->data_type().EqualsIncludingCollation(inner->deserializer()->data_type())) return {};
+        if (inner_function->result_type().native_type != duckdb::LogicalType::BOOLEAN || outer_function->result_type().native_type != duckdb::LogicalType::BOOLEAN ||
+                !(inner_function->argument_type() == outer_function->argument_type()) ||
+                !(inner_function->argument_type() == AnnotatedType(inner->deserializer()->data_type(), inner->deserializer()->type_annotations())) ||
+                !(outer_function->argument_type() == AnnotatedType(outer->deserializer()->data_type(), outer->deserializer()->type_annotations()))) return {};
+        // Native composition is optional; opaque source function descriptions
+        // keep their conservative two-filter plan until a consumer is ported.
+        const auto function = NodeFactory<OrderedFilterCallable>::make(access, inner_function, outer_function);
         return NodeFactory<TypedFilter>::make(access, function, outer->argument_class(),
             outer->argument_schema(), outer->deserializer(), inner->child());
     });

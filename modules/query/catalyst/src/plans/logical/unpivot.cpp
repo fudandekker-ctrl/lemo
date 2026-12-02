@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/plans/logical/unpivot.hpp"
 #include <duckdb/common/identifier.hpp>
+#include "lemo/sql/internal/sql_api_conf.hpp"
 namespace lemo::catalyst {
 namespace {
 void combine(size_t &hash, size_t value) { hash ^= value + 0x9e3779b9 + (hash << 6) + (hash >> 2); }
@@ -74,7 +75,7 @@ bool Unpivot::values_type_coercioned() const {
     for (size_t i = 0; i < first.size(); ++i) for (size_t row = 1; row < values->size(); ++row) {
         const auto &a = first[i]; const auto &b = values->at(row).at(i);
         if (!same_type_ignoring_nullability_and_metadata(a->data_type(), a->type_annotations(), b->data_type(), b->type_annotations(),
-            [](const std::string &left, const std::string &right) { return duckdb::Identifier(left) == duckdb::Identifier(right); })) return false;
+            [sensitive = sql::internal::SqlApiConf::get()->case_sensitive_analysis()](const std::string &left, const std::string &right) { return sensitive ? left == right : duckdb::Identifier(left) == duckdb::Identifier(right); })) return false;
     }
     return true;
 }
@@ -138,8 +139,38 @@ std::string Unpivot::arg_string(int32_t max_fields) const {
     for (const auto &expression : expression_arguments()) { if (seen++ >= lemo::catalyst::diagnostic_field_count(max_fields)) { text += ", ..."; break; } text += ", " + expression->simple_string(max_fields); }
     return text + ", variable=" + variable_column_name();
 }
+namespace {
+std::string unpivot_names(const std::vector<std::string> &names) {
+    std::string text = "[";
+    for (const auto &name : names) { if (text.size() > 1) text += ','; text += AnyTreeNode::quote_json(name); }
+    return text + ']';
+}
+std::string unpivot_named(const Unpivot::NamedList &values, bool json) {
+    std::string text = "[";
+    for (auto value : values) { if (text.size() > 1) text += ','; text += json ? value->to_json() : value->as_code(); }
+    return text + ']';
+}
+std::string unpivot_values(const std::optional<Unpivot::Values> &values, bool json) {
+    if (!values) return "null";
+    std::string text = "[";
+    for (const auto &row : *values) { if (text.size() > 1) text += ','; text += unpivot_named(row, json); }
+    return text + ']';
+}
+std::string unpivot_aliases(const std::optional<Unpivot::Aliases> &aliases) {
+    if (!aliases) return "null";
+    std::string text = "[";
+    for (const auto &alias : *aliases) { if (text.size() > 1) text += ','; text += alias ? AnyTreeNode::quote_json(*alias) : "null"; }
+    return text + ']';
+}
+}
+std::string Unpivot::code_arguments() const {
+    const auto id = ids();
+    return (id ? unpivot_named(*id, false) : "None") + ',' + unpivot_values(values(), false) + ',' + unpivot_aliases(aliases()) + ',' +
+        quote_json(variable_column_name()) + ',' + unpivot_names(value_column_names()) + ',' + child()->as_code();
+}
 Unpivot::JsonFields Unpivot::json_fields() const {
-    const auto &ids = fields_.get<0>(); const auto &values = fields_.get<1>();
-    return {{"variableColumnName", quote_json(variable_column_name())}, {"idsDefined", ids ? "true" : "false"}, {"valuesDefined", values ? "true" : "false"}};
+    const auto id = ids();
+    return {{"ids", id ? unpivot_named(*id, true) : "null"}, {"values", unpivot_values(values(), true)}, {"aliases", unpivot_aliases(aliases())},
+        {"variableColumnName", quote_json(variable_column_name())}, {"valueColumnNames", unpivot_names(value_column_names())}, {"child", child()->to_json()}};
 }
 } // namespace lemo::catalyst

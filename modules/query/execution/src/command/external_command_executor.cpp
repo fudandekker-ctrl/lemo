@@ -19,7 +19,7 @@
 namespace lemo::execution::command {
 ExternalCommandExecutor::GCArgs ExternalCommandExecutor::prepare(PlanningOwnerAccess &access,
         ExternalCommandRunner::Ptr runner, std::string command, Options options, CommandStringResultRuntime::Ptr text) {
-    if (!runner || !text) throw std::invalid_argument("external command requires its actual runner and native string result backend");
+    if (!runner) throw std::invalid_argument("external command requires its actual runner");
     return {capture_origin(), prepare_children(access, {}), {access.member(runner), std::move(command), std::move(options), access.member(text)}};
 }
 PlanningBorrow<const ExternalCommandExecutor> ExternalCommandExecutor::create(PlanningOwnerAccess &access,
@@ -32,6 +32,21 @@ PlanningBorrow<const ExternalCommandExecutor> ExternalCommandExecutor::create(Pl
     if (!runner) throw catalyst::AnalysisException("_LEGACY_ERROR_TEMP_1327", "", {{"runner", name}}, {},
         "Command execution in runner is unsupported: " + name);
     return catalyst::NodeFactory<ExternalCommandExecutor>::make(access, runner, std::move(command), std::move(options), text);
+}
+std::string ExternalCommandExecutor::code_arguments() const {
+    const auto fields = json_fields();
+    return fields[0].second + ',' + fields[1].second + ',' + fields[2].second;
+}
+ExternalCommandExecutor::JsonFields ExternalCommandExecutor::json_fields() const {
+    std::string text = "{";
+    for (const auto &entry : options()) {
+        if (text.size() > 1) text += ',';
+        text += quote_json(entry.first) + ':' + quote_json(entry.second);
+    }
+    // The native plugin is an opaque managed identity, never a row payload or
+    // an address. Product equality still compares the actual managed runner.
+    return {{"runnerIdentity", std::to_string(catalyst::CurrentAccess::get().identity_hash(runner()))},
+        {"command", quote_json(command())}, {"options", text + '}'}};
 }
 catalyst::LogicalPlan::Ptr ExternalCommandExecutor::copy_with_children(Children children) const {
     if (!children.empty()) throw std::invalid_argument("ExternalCommandExecutor is a source leaf");

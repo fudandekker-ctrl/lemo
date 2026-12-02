@@ -17,6 +17,28 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/analysis/resolved_inline_table.hpp"
 namespace lemo::catalyst {
+namespace {
+std::string inline_rows_text(const std::vector<Expression::Children> &rows, bool json) {
+    std::string text = "[";
+    for (const auto &row : rows) {
+        if (text.size() > 1) text += ',';
+        text += '[';
+        for (size_t i = 0; i < row.size(); ++i) { if (i) text += ','; text += json ? row[i]->to_json() : row[i]->as_code(); }
+        text += ']';
+    }
+    return text + ']';
+}
+}
+std::string ResolvedInlineTable::code_arguments() const {
+    std::string attributes = "[";
+    for (const auto &attribute : output()) { if (attributes.size() > 1) attributes += ','; attributes += attribute->as_code(); }
+    return inline_rows_text(rows(), false) + ',' + attributes + ']';
+}
+ResolvedInlineTable::JsonFields ResolvedInlineTable::json_fields() const {
+    std::string attributes = "[";
+    for (const auto &attribute : output()) { if (attributes.size() > 1) attributes += ','; attributes += attribute->to_json(); }
+    return {{"rows", inline_rows_text(rows(), true)}, {"output", attributes + ']'}};
+}
 ResolvedInlineTable::GCArgs ResolvedInlineTable::prepare(PlanningOwnerAccess &access, Rows rows, Attributes output) {
     auto origin = capture_origin();
     auto children = LeafLike<LogicalPlan>::prepare_children(access, {});

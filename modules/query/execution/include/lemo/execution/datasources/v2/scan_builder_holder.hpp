@@ -35,6 +35,7 @@ public:
     catalyst::AttributeMap<catalyst::Expression::Ptr> pushed_aggregate_output_map() const {
         auto access = catalyst::CurrentAccess::get(); return catalyst::FieldRead<StoredMap>::read(access, aggregate_map_);
     }
+    void set_output(Attributes) const;
     void set_aggregate(catalyst::connector::aggregate::Aggregation::Ptr, Attributes,
         const catalyst::AttributeMap<catalyst::Expression::Ptr> &) const;
     void set_predicates(const catalyst::SupportsPushDownV2Filters::Predicates &) const;
@@ -45,8 +46,8 @@ public:
     PushedDownOperators::Ptr pushed_down_operators() const;
     std::string node_name() const override { return "ScanBuilderHolder"; }
     std::string arg_string(int32_t) const override { return relation()->name(); }
-    std::string code_arguments() const override { return relation()->as_code(); }
-    JsonFields json_fields() const override { return {}; }
+    std::string code_arguments() const override;
+    JsonFields json_fields() const override;
     void Trace(cppgc::Visitor *) const override;
 protected:
     Expressions expression_arguments() const override { const auto attributes = output(); return {attributes.begin(), attributes.end()}; }

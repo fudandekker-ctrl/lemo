@@ -252,6 +252,8 @@ C++ `native_physical_pipeline_test` 的无参数入口执行基础读取/Filter/
 
 `LEMO_AQE_SNAPSHOT_PLAN=/absolute/path/execution.plan` 可配合 `--tests native_physical_adaptive` 对已有计划做快照专项计时：先核对原始文本与显式导出逐字节一致，再交替比较七组直接对象快照和编码→完整解码，打印各自中位毫秒数，并另测整图复制、移动冻结、完整图校验和带基版本的未变图复用（`reuse_snapshot_median_ms`）。未变图指标不代表真实改写成本。它不派发保存计划、不重跑原 SQL，也没有性能通过阈值；仍执行该入口原有功能断言。Debug/Release、机器负载及计划制品必须随计时说明，不将快照时间等同于完整 AQE 或查询耗时。
 
+`--tests native_optimizer_scan_description` 复用原 native_optimizer_read_test 的固定来源 fixture，只选 scan 描述与实际准入边界，在两个 ANSI 配置验证实际固定 scan 身份、普通 scan 接纳、非空 reported key/order 和 schema 不匹配拒绝，split provider 保持零调用；不执行源文件读取或整个默认 optimizer profile。沿用60秒与 resource_1，原默认入口仍包含同一合同。
+
 `native_physical_contract_test` 按模块合同拆为三个 UT：`--tests native_physical_contract` 选择基础类型/统计/闭合区域/公开结果，`native_physical_layout_contract` 选择 Union/Narrow/列映射，`native_physical_distribution_contract` 选择 Hash/Exchange/排序属性与已选复用的准备校验。原十四个具名检查各有唯一归属，main 内原闭合区域构造与断言整体迁入 helper，函数体、回调、拒绝和数据不改；三组均保留 30 秒、resource_1、plan 标签与默认集合成员。它们不执行 SQL、启动 Worker 或决定优化策略，`physical_optimizer` 的策略合同保留独立。单项基础合同通过不再涵盖迁出两组。本批三组及相邻优化器合同均通过，具体制品与验证范围归[夹具职责](README.md#已拆分场景的断言所有权)。
 
 `master_control_test` 的默认入口 `--tests master_control` 现只拥有 scheduling；异步派发/回调选 `master_control_callbacks`，状态通知/查询选 `master_control_status`，DAG/成员/轮次恢复选 `master_control_recovery`。默认集合包含四项，原函数体、故障/模式循环、gate、等待上限及断言不改，四组各有独立进程/PID 目录，沿用 30 秒和 resource_1。旧 `--task-status-only` 仍只执行原 pushed-status 场景，成功后由公共清理路径移除自己的临时目录；不把该别名再注册到默认集合。新 `--group` 分派拒绝未知组，单项 master_control 通过不再代表迁出组通过。各组跨真实 master 模块和受控远端 client，为进程内 IT，不能外推为真实 Worker 网络故障或物理多机恢复；责任及首轮调度 3 秒波动、单项复核通过的证据归[夹具表](README.md#已拆分场景的断言所有权)，不把复核通过写成首轮全绿。

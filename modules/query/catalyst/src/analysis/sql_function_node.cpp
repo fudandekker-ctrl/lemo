@@ -17,7 +17,59 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/analysis/sql_function_node.hpp"
 #include "lemo/catalyst/errors/query_compilation_errors.hpp"
+#include "lemo/catalyst/errors/data_type_errors_base.hpp"
 namespace lemo::catalyst {
+namespace {
+using Node = AnyTreeNode;
+struct RoutineErrorFormatter final : lemo::sql::errors::DataTypeErrorsBase {};
+std::string routine_sql_id(const std::string &name) { return RoutineErrorFormatter{}.to_sql_id(name); }
+std::string routine_text(const std::optional<std::string> &value) { return value ? Node::quote_json(*value) : "null"; }
+std::string routine_boolean(const std::optional<bool> &value) { return value ? (*value ? "true" : "false") : "null"; }
+std::string routine_schema(const PlanSchema &schema) {
+    std::string result = "[";
+    for (const auto &field : schema.fields) {
+        if (result.size() > 1) result += ',';
+        result += "{\"name\":" + Node::quote_json(field.name) + ",\"dataType\":" + Node::quote_json(field.data_type.ToString()) +
+            ",\"nullable\":" + (field.nullable ? "true" : "false") + ",\"metadata\":{}}";
+    }
+    return result + ']';
+}
+std::string routine_description(const SQLFunction &function) {
+    const auto &id = function.name();
+    const auto return_type = std::visit([](const auto &value) -> std::string {
+        using T = std::decay_t<decltype(value)>;
+        if constexpr (std::is_same_v<T, AnnotatedType>) return "{\"scalar\":" + Node::quote_json(value.native_type.ToString()) + '}';
+        else return "{\"table\":" + routine_schema(value) + '}';
+    }, function.return_type());
+    std::string properties = "{";
+    for (const auto &entry : function.properties()) {
+        if (properties.size() > 1) properties += ',';
+        properties += Node::quote_json(entry.first) + ':' + Node::quote_json(entry.second);
+    }
+    properties += '}';
+    return "{\"name\":{\"funcName\":" + Node::quote_json(id.func_name) + ",\"database\":" + routine_text(id.database) + ",\"catalog\":" + routine_text(id.catalog) +
+        "},\"inputParam\":" + (function.input_param() ? routine_schema(*function.input_param()) : "null") + ",\"returnType\":" + return_type +
+        ",\"exprText\":" + routine_text(function.expr_text()) + ",\"queryText\":" + routine_text(function.query_text()) + ",\"comment\":" + routine_text(function.comment()) +
+        ",\"deterministic\":" + routine_boolean(function.deterministic()) + ",\"containsSQL\":" + routine_boolean(function.contains_sql()) +
+        ",\"isTableFunc\":" + (function.is_table_func() ? "true" : "false") + ",\"properties\":" + properties + ",\"owner\":" + routine_text(function.owner()) +
+        ",\"createTimeMs\":" + std::to_string(function.create_time_ms()) + '}';
+}
+template<class Sequence> std::string routine_nodes(const Sequence &nodes, bool code) {
+    std::string result = "[";
+    for (const auto &node : nodes) {
+        if (result.size() > 1) result += ',';
+        result += code ? node->as_code() : node->to_json();
+    }
+    return result + ']';
+}
+}
+std::string SQLFunctionNode::code_arguments() const { return routine_description(*function()) + ',' + child()->as_code(); }
+SQLFunctionNode::JsonFields SQLFunctionNode::json_fields() const { return {{"function", routine_description(*function())}, {"child", child()->to_json()}}; }
+std::string SQLTableFunction::code_arguments() const { return quote_json(name()) + ',' + routine_description(*function()) + ',' + routine_nodes(inputs(), true) + ',' + routine_nodes(output(), true); }
+SQLTableFunction::JsonFields SQLTableFunction::json_fields() const {
+    return {{"name", quote_json(name())}, {"function", routine_description(*function())}, {"inputs", routine_nodes(inputs(), false)}, {"output", routine_nodes(output(), false)}};
+}
+
 SQLFunctionNode::GCArgs SQLFunctionNode::prepare(PlanningOwnerAccess &access,
         std::shared_ptr<const SQLFunction> function, Ptr child) {
     Children raw_children{child};
@@ -26,7 +78,7 @@ SQLFunctionNode::GCArgs SQLFunctionNode::prepare(PlanningOwnerAccess &access,
     if (!function) throw std::invalid_argument("SQL function descriptor is missing");
     if (child->tree_pattern_bits().contains_pattern(TreePattern::FUNCTION_TABLE_RELATION_ARGUMENT_EXPRESSION))
         throw QueryCompilationErrors::table_valued_arguments_not_yet_implemented_for_sql_functions(
-            "call", FunctionIdentifier(function->name().func_name).quoted_string());
+            "call", routine_sql_id(function->name().func_name));
     auto stored_function = qualify_native(PlanningSQLFunctionValue(*function));
     return {std::move(origin), std::move(children), {std::move(stored_function)}};
 }
@@ -38,7 +90,7 @@ SQLFunctionNode::GCArgs SQLFunctionNode::prepare(PlanningOwnerAccess &access,
     if (!function.function()) throw std::invalid_argument("SQL function descriptor is missing");
     if (child->tree_pattern_bits().contains_pattern(TreePattern::FUNCTION_TABLE_RELATION_ARGUMENT_EXPRESSION))
         throw QueryCompilationErrors::table_valued_arguments_not_yet_implemented_for_sql_functions(
-            "call", FunctionIdentifier(function.function()->name().func_name).quoted_string());
+            "call", routine_sql_id(function.function()->name().func_name));
     auto stored_function = qualify_native(std::move(function));
     return {std::move(origin), std::move(children), {std::move(stored_function)}};
 }
@@ -62,7 +114,7 @@ SQLTableFunction::GCArgs SQLTableFunction::prepare(PlanningOwnerAccess &access, 
         if (!e) throw std::invalid_argument("null SQL table function input");
         if (e->tree_pattern_bits().contains_pattern(TreePattern::FUNCTION_TABLE_RELATION_ARGUMENT_EXPRESSION))
             throw QueryCompilationErrors::table_valued_arguments_not_yet_implemented_for_sql_functions(
-                "call", FunctionIdentifier(name).quoted_string());
+                "call", routine_sql_id(name));
     }
     for (const auto &a : output) if (!a) throw std::invalid_argument("null SQL table function output");
     auto stored_function = qualify_native(PlanningSQLFunctionValue(*function));
@@ -84,7 +136,7 @@ SQLTableFunction::GCArgs SQLTableFunction::prepare(PlanningOwnerAccess &access, 
         if (!e) throw std::invalid_argument("null SQL table function input");
         if (e->tree_pattern_bits().contains_pattern(TreePattern::FUNCTION_TABLE_RELATION_ARGUMENT_EXPRESSION))
             throw QueryCompilationErrors::table_valued_arguments_not_yet_implemented_for_sql_functions(
-                "call", FunctionIdentifier(name).quoted_string());
+                "call", routine_sql_id(name));
     }
     for (const auto &a : output) if (!a) throw std::invalid_argument("null SQL table function output");
     auto stored_function = qualify_native(std::move(function));

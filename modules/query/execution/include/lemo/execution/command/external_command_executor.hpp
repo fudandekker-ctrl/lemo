@@ -41,7 +41,7 @@ class ExternalCommandExecutor final : public LeafRunnableCommand {
     struct GCArgs { PreparedOrigin origin; PreparedChildren children;
         std::tuple<cppgc::Member<const ExternalCommandRunner>, std::string, Options, cppgc::Member<const CommandStringResultRuntime>> fields; };
     friend struct catalyst::NodeFactory<ExternalCommandExecutor>;
-    static GCArgs prepare(PlanningOwnerAccess &, ExternalCommandRunner::Ptr, std::string, Options, CommandStringResultRuntime::Ptr);
+    static GCArgs prepare(PlanningOwnerAccess &, ExternalCommandRunner::Ptr, std::string, Options, CommandStringResultRuntime::Ptr = {});
 public:
     ExternalCommandExecutor(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : LeafRunnableCommand(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
@@ -55,11 +55,14 @@ public:
     const std::string &command() const { return fields_.get<1>(); }
     const Options &options() const { return fields_.get<2>(); }
     std::vector<std::string> execute() const { return runner()->execute_command(command(), catalyst::CaseInsensitiveStringMap(options())); }
-    CollectedPlanResult::Ptr run(QueryExecutionSession::Ptr) const override { return text_runtime()->rows(execute()); }
+    CollectedPlanResult::Ptr run(QueryExecutionSession::Ptr) const override {
+        if (!text_runtime()) throw UnsupportedQueryExecutionPath("ExternalCommandExecutor description has no installed text result backend");
+        return text_runtime()->rows(execute());
+    }
     std::string node_name() const override { return "ExternalCommandExecutor"; }
     std::string arg_string(int32_t) const override { return command(); }
-    std::string code_arguments() const override { return command(); }
-    JsonFields json_fields() const override { return {}; }
+    std::string code_arguments() const override;
+    JsonFields json_fields() const override;
     void Trace(cppgc::Visitor *visitor) const override { LeafRunnableCommand::Trace(visitor); fields_.Trace(visitor); }
 protected:
     Expressions expression_arguments() const override { return {}; }

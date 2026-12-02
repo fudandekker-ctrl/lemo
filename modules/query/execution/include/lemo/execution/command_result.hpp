@@ -44,8 +44,8 @@ public:
     Statistics compute_stats(const StatisticsOptions &) const override;
     std::string node_name() const override { return "CommandResult"; }
     std::string arg_string(int32_t) const override;
-    std::string code_arguments() const override { return arg_string(25); }
-    JsonFields json_fields() const override { return {{"rows", std::to_string(rows()->row_count())}}; }
+    std::string code_arguments() const override;
+    JsonFields json_fields() const override;
     void Trace(cppgc::Visitor *visitor) const override { LeafNode::Trace(visitor); fields_.Trace(visitor); }
 protected:
     Expressions expression_arguments() const override { auto attributes = output(); return {attributes.begin(), attributes.end()}; }

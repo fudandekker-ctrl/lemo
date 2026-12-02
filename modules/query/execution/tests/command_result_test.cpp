@@ -67,10 +67,47 @@ void driver_events(const std::shared_ptr<Host> &host, int64_t id, const std::vec
     const auto events = host->listener_bus()->queued_events();
     check(events && events->size() == expected.size(), "actual shared Context bus retains exactly the source driver updates");
     for (size_t i = 0; i < expected.size(); ++i) {
-        const auto event = std::dynamic_pointer_cast<e::ui::SparkListenerDriverAccumUpdates>(events->at(i));
+        const auto event = std::dynamic_pointer_cast<const e::ui::SparkListenerDriverAccumUpdates>(events->at(i));
         check(event && event->execution_id == 91 && event->accum_updates == std::vector<std::pair<int64_t,int64_t>>{{id, expected[i]}},
             "driver events contain cumulative values for the exact registered metric and execution ID");
     }
+}
+void logical_description_contracts() {
+    d::DuckDB database(nullptr);
+    auto connection = lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+    std::string query = "SELECT ", different_query = "SELECT ";
+    for (int i = 0; i < 27; ++i) {
+        if (i) { query += ','; different_query += ','; }
+        query += std::to_string(i) + "::INTEGER";
+        different_query += std::to_string(i + 100) + "::INTEGER";
+    }
+    const auto rows = lemo::collected_native_plan_result(native_rows(connection, query));
+    auto output = attributes(rows);
+    for (size_t i = 0; i < output.size(); ++i) output[i] = output[i]->with_name("command_" + std::to_string(i));
+    const auto logical = make<c::LocalRelation>(output);
+    const auto physical = make<e::EmptyRelationExec>(logical);
+    c::Origin origin; origin.line = 74;
+    const auto node = c::CurrentOrigin::with_origin(origin, [&] { return make<c::CommandResult>(output, logical, physical, rows); });
+    const c::TreeNodeTag<std::string> tag{"command-result-description"}; node->set_tag_value(tag, std::string("kept"));
+    const auto clone = cast<c::CommandResult>(node->clone());
+    check(clone && clone->fast_equals(*node) && clone->hash_code() == node->hash_code() && clone->rows() == rows &&
+        clone->command_logical_plan() == logical && clone->command_physical_plan() == physical && clone->origin().line == 74 && clone->get_tag_value(tag) == "kept",
+        "source four Product fields remain held across generic clone, with Origin/tags");
+    check(node->expressions().size() == 27 && node->children().empty() && node->inner_children().size() == 1 &&
+        node->inner_children().front() == logical && node->references().empty() && node->resolved(), "output declarations are expressions, only logical provenance is innerChild");
+    check(node->as_code().find("command_26") != std::string::npos && node->as_code().find("CompletedNativeRows(count=1)") != std::string::npos &&
+        node->to_json().find("commandLogicalPlan") != std::string::npos && node->to_json().find("commandPhysicalPlan") != std::string::npos &&
+        node->to_json().find("command_26") != std::string::npos && node->to_json().find("nativeRowCount") != std::string::npos,
+        "diagnostics retain all output fields and actual LP/PP provenance with opaque completed-row metadata");
+    const auto different_rows = lemo::collected_native_plan_result(native_rows(connection, different_query));
+    const auto different = make<c::CommandResult>(output, logical, physical, different_rows);
+    check(node->hash_code() == different->hash_code() && !node->fast_equals(*different), "native value equality resolves same-shape data hash collisions");
+    const auto rewritten = cast<c::CommandResult>(node->map_expressions([](const c::Expression::Ptr &expression) { return cast<c::Attribute>(expression)->with_name("renamed"); }));
+    check(rewritten && rewritten->rows() == rows && rewritten->command_logical_plan() == logical && rewritten->command_physical_plan() == physical &&
+        rewritten->output().back()->name() == "renamed" && rewritten->output().back()->expr_id() == output.back()->expr_id(), "expression rewrites retain completed data and both provenance fields");
+    const auto stats = node->compute_stats({});
+    check(stats.size_in_bytes == c::EstimationUtils::get_size_per_row(output) && !stats.row_count, "source stats contain byte size only");
+    rejects([&] { make<c::CommandResult>(output, c::LogicalPlan::Ptr{}, physical, rows); }, "actual command provenance");
 }
 void contracts() {
     d::DuckDB database(nullptr);
@@ -207,7 +244,7 @@ void lifetime() {
 int main() {
     try {
         lemo::test::initialize_planner_conf();
-        lemo::test::physical::owner_run([] { command_result_fixture::contracts(); });
+        lemo::test::physical::owner_run([] { command_result_fixture::logical_description_contracts(); command_result_fixture::contracts(); });
         command_result_fixture::lifetime();
         std::cout << "command_result_test passed\n"; return 0;
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }

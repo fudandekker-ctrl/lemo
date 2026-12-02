@@ -68,4 +68,9 @@ std::string Transpose::arg_string(int32_t max_fields) const {
     if (attributes.size() > lemo::catalyst::diagnostic_field_count(max_fields)) result += "...";
     return result + "], nativeRows=" + std::to_string(data() ? data()->row_count() : 0);
 }
+Transpose::JsonFields Transpose::json_fields() const {
+    std::string attributes = "[";
+    for (auto attribute : output()) { if (attributes.size() > 1) attributes += ','; attributes += attribute->to_json(); }
+    return {{"output", attributes + ']'}, {"data", "{\"nativeRowCount\":" + std::to_string(data() ? data()->row_count() : 0) + '}'}};
+}
 } // namespace lemo::catalyst

@@ -35,6 +35,19 @@ std::string CommandResult::arg_string(int32_t maximum) const {
     }
     return text;
 }
+std::string CommandResult::code_arguments() const {
+    std::string attributes = "[";
+    for (const auto &attribute : output()) { if (attributes.size() > 1) attributes += ','; attributes += attribute->as_code(); }
+    return attributes + "]," + command_logical_plan()->as_code() + ',' + command_physical_plan()->as_code() +
+        ",CompletedNativeRows(count=" + std::to_string(rows()->row_count()) + ')';
+}
+CommandResult::JsonFields CommandResult::json_fields() const {
+    std::string attributes = "[";
+    for (const auto &attribute : output()) { if (attributes.size() > 1) attributes += ','; attributes += attribute->to_json(); }
+    return {{"output", attributes + ']'}, {"commandLogicalPlan", command_logical_plan()->to_json()},
+        {"commandPhysicalPlan", command_physical_plan()->to_json()},
+        {"rows", "{\"nativeRowCount\":" + std::to_string(rows()->row_count()) + '}'}};
+}
 LogicalPlan::Ptr CommandResult::copy_with_children(Children children) const {
     if (!children.empty()) throw std::invalid_argument("CommandResult is a logical leaf");
     auto access = CurrentAccess::get();

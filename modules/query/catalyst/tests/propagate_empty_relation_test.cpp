@@ -1,3 +1,4 @@
+#include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/plans/logical/object.hpp"
 #include "lemo/catalyst/optimizer/propagate_empty_relation.hpp"
 #include "lemo/catalyst/rules/rule_executor.hpp"
@@ -233,6 +234,7 @@ void retained_cast_executor(lemo::execution::PlanningHeapHost &host,d::DuckDB &d
 } // namespace
 int main() {
     try {
+        const auto conf = lemo::test::initialize_planner_conf();
         d::DuckDB db(nullptr);lemo::execution::PlanningHeapHost host;
         host.invoke([&](PlanningOwnerAccess &){
             auto connection=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(db));

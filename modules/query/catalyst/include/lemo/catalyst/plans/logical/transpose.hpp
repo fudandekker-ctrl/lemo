@@ -39,7 +39,7 @@ public:
     std::string node_name() const override { return "Transpose"; }
     std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(INT32_MAX); }
-    JsonFields json_fields() const override { return {{"nativeRows",std::to_string(data() ? data()->row_count() : 0)}}; }
+    JsonFields json_fields() const override;
 protected:
     Expressions expression_arguments() const override { const auto attrs = output(); return {attrs.begin(),attrs.end()}; }
     Ptr copy_with_expressions(Expressions) const override;

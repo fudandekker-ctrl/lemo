@@ -30,6 +30,8 @@ public:
     const Entry<int32_t> optimizer_in_set_conversion_threshold;
     const Entry<bool> avoid_collapse_udf_with_expensive_expr;
     const Entry<bool> serializer_nested_schema_pruning_enabled;
+    const Entry<bool> arrow_spark_r_enabled;
+    const Entry<bool> lazy_set_operator_output;
     const Entry<bool> legacy_array_exists_follows_three_valued_logic;
     const Entry<std::string> map_key_dedup_policy;
     const Entry<bool> legacy_disable_map_key_normalization;

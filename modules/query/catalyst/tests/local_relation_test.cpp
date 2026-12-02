@@ -1,3 +1,4 @@
+#include "lemo/native_planning/catalyst_local_relation_sql.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/analysis/unresolved_attribute.hpp"
@@ -31,6 +32,16 @@ PlanningBorrow<const LocalRelationData> data(lemo::NativePlanningConnection owne
     for (auto &batch : batches) refs.emplace_back(*batch);
     return lemo::catalyst_local_relation_data(std::make_shared<lemo::NativeLocalRelationData>(owner, result->GetTypes(), refs));
 }
+class ForeignData final : public LocalRelationData {
+    struct GCArgs {};
+    friend struct lemo::catalyst::NodeFactory<ForeignData>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {}; }
+public:
+    ForeignData(PlanningOwnerAccess &access, GCArgs &&) noexcept : LocalRelationData(access) {}
+    uint64_t row_count() const override { return 1; }
+    const d::vector<d::LogicalType> &types() const override { static const d::vector<d::LogicalType> types{d::LogicalType::INTEGER}; return types; }
+    bool equals(const LocalRelationData &other) const override { return this == &other; }
+};
 void relation_contracts() {
     auto metadata = MetadataBuilder().put("origin", std::string("fixture")).build();
     auto attr = make<AttributeReference>("a", d::LogicalType::INTEGER, false, metadata,
@@ -84,6 +95,36 @@ void relation_contracts() {
     check(streaming->is_streaming() && !relation->is_streaming() &&
           as<LocalRelation>(streaming->new_instance())->is_streaming(), "source streaming marker metadata retained");
 }
+void complete_diagnostics_and_sql() {
+    LogicalPlan::Attributes wide;
+    for (int i = 0; i < 27; ++i) wide.push_back(make<AttributeReference>("local_" + std::to_string(i), d::LogicalType::INTEGER));
+    const auto description = make<LocalRelation>(wide);
+    check(description->as_code().find("local_26") != std::string::npos && description->to_json().find("local_26") != std::string::npos &&
+        description->to_json().find("\"output\"") != std::string::npos && description->to_json().find("\"data\"") != std::string::npos &&
+        description->to_json().find("\"isStreaming\"") != std::string::npos && description->to_json().find("\"stream\"") != std::string::npos,
+        "LocalRelation code/JSON retain all output attributes and four Product fields with opaque native row metadata");
+    rejects([&] { lemo::local_relation_to_sql(*description, "empty"); });
+    d::DuckDB database(nullptr);
+    const auto owner = lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+    const auto source = data(owner, "VALUES (7::SMALLINT, 'O''Reilly'::VARCHAR), (NULL::SMALLINT, 'second'::VARCHAR), (7::SMALLINT, 'O''Reilly'::VARCHAR)");
+    const auto columns = LogicalPlan::Attributes{make<AttributeReference>("i", d::LogicalType::SMALLINT), make<AttributeReference>("s", d::LogicalType::VARCHAR)};
+    const auto relation = make<LocalRelation>(columns, source);
+    const auto sql = lemo::local_relation_to_sql(*relation, "inline_values");
+    check(sql.find(" AS inline_values(i,s)") != std::string::npos && sql.find("O''Reilly") != std::string::npos &&
+        source->equals(*data(owner, "SELECT * FROM (" + sql + ')')), "source VALUES/alias/column-name shape preserves ordered NULL/duplicates and narrow type using native literal formatting");
+    const auto sliced = make<LocalRelation>(columns, source->slice(1, 2));
+    check(sliced->data()->equals(*data(owner, "SELECT * FROM (" + lemo::local_relation_to_sql(*sliced, "sliced") + ')')),
+        "SQL diagnostic consumes exact native slice rather than original backing rows");
+    const auto nested = data(owner, "SELECT {'a': [1, NULL, 3], 'b': 'O''Reilly'} s, MAP(['k'], [NULL::INTEGER]) m, 12.30::DECIMAL(9,2) d");
+    const auto nested_output = LogicalPlan::Attributes{make<AttributeReference>("s", nested->types()[0]), make<AttributeReference>("m", nested->types()[1]), make<AttributeReference>("d", nested->types()[2])};
+    const auto nested_relation = make<LocalRelation>(nested_output, nested);
+    check(nested->equals(*data(owner, "SELECT * FROM (" + lemo::local_relation_to_sql(*nested_relation, "nested") + ')')),
+        "DuckDB owns nested/NULL/decimal literal rendering and exact round-trip values/types");
+    check(relation->as_code() == relation->clone()->as_code(), "complete LocalRelation code is stable across clone");
+    const auto foreign = make<LocalRelation>(LogicalPlan::Attributes{make<AttributeReference>("foreign", d::LogicalType::INTEGER)}, make<ForeignData>());
+    rejects([&] { lemo::local_relation_to_sql(*foreign, "foreign"); });
+}
+
 void statistics() {
     auto attr = make<AttributeReference>("i", d::LogicalType::INTEGER);
     check(EstimationUtils::get_size_per_row({attr}) == 12, "source row header plus native integer width");
@@ -113,6 +154,6 @@ void statistics() {
 }
 } // namespace
 int main() {
-    try { lemo::execution::PlanningHeapHost host; host.invoke([](PlanningOwnerAccess &) { relation_contracts(); statistics(); }); host.close(); std::cout << "LocalRelation contracts passed\n"; return 0; }
+    try { lemo::execution::PlanningHeapHost host; host.invoke([](PlanningOwnerAccess &) { relation_contracts(); complete_diagnostics_and_sql(); statistics(); }); host.close(); std::cout << "LocalRelation contracts passed\n"; return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

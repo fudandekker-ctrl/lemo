@@ -180,8 +180,33 @@ void contracts() {
     check(make<PropagateEmptyRelation>()->apply(pos) == pos, "source match is Explode, not generic ExplodeBase or all generators");
 
 }
+void description_diagnostics() {
+    const auto input = make<AttributeReference>("input", d::LogicalType::INTEGER);
+    const auto source = make<Source>(LogicalPlan::Attributes{input});
+    d::child_list_t<d::LogicalType> fields;
+    LogicalPlan::Attributes output;
+    std::vector<int32_t> unrequired;
+    for (int i = 0; i < 31; ++i) {
+        const auto name = "generated_final_" + std::to_string(i);
+        fields.emplace_back(d::Identifier(name), d::LogicalType::INTEGER);
+        output.push_back(make<AttributeReference>(name, d::LogicalType::INTEGER));
+        unrequired.push_back(i);
+    }
+    const auto generator = make<GeneratorProbe>(input, d::LogicalType::STRUCT(std::move(fields)));
+    const auto plan = make<Generate>(generator, unrequired, true, std::optional<std::string>{""}, output, source);
+    check(plan->resolved() && plan->required_child_output().empty() && plan->as_code().find("generated_final_30") != std::string::npos &&
+        plan->to_json().find("generated_final_30") != std::string::npos && plan->code_arguments().find("29,30]") != std::string::npos,
+        "Generate full code/JSON preserve every constructor output and unrequired index beyond short display limit");
+    check(plan->arg_string(2).find("generated_final_0") != std::string::npos && plan->arg_string(2).find("generated_final_30") == std::string::npos &&
+        plan->arg_string(2).find("...") != std::string::npos, "Generate short diagnostic includes generated output while honoring its field limit");
+    check(plan->json_fields().size() == 6 && plan->as_code() == plan->clone()->as_code() && plan->hash_code() == plan->clone()->hash_code(),
+        "all six Generate fields survive cloning without including resolution or required-output caches");
+    const auto without_qualifier = make<Generate>(generator, unrequired, true, std::optional<std::string>{}, output, source);
+    check(!plan->fast_equals(*without_qualifier) && plan->as_code() != without_qualifier->as_code(), "Some(empty) qualifier remains distinct from None in Product and diagnostics");
+}
+
 } // namespace
 int main() {
-    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){contracts();}); std::cout << "Generate LP contracts passed\n"; return 0; }
+    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){contracts();description_diagnostics();}); std::cout << "Generate LP contracts passed\n"; return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

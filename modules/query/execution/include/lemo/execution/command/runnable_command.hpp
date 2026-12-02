@@ -23,13 +23,21 @@
 namespace lemo::execution::command {
 // Native completed batches replace Scala Row -> CatalystTypeConverter; the
 // provider owns actual SQL/metadata execution, not this logical command trait.
-class RunnableCommand : public catalyst::Command {
+// C++ self-type role for commands sharing another concrete Command family.
+// This interface owns no plan state or GC root; consumers retain LogicalPlan.
+class RunnableCommandRole {
+public:
+    virtual ~RunnableCommandRole() = default;
+    virtual CollectedPlanResult::Ptr run(QueryExecutionSession::Ptr) const = 0;
+    virtual metric::SQLMetricMap metrics(QueryExecutionSession::Ptr) const { return {}; }
+};
+class RunnableCommand : public catalyst::Command, public RunnableCommandRole {
 public:
     catalyst::PlanningChildrenView<const catalyst::LogicalPlan> children() const override {
         return this->member_view(empty_children_.get<0>());
     }
-    virtual CollectedPlanResult::Ptr run(QueryExecutionSession::Ptr) const = 0;
-    virtual metric::SQLMetricMap metrics(QueryExecutionSession::Ptr) const { return {}; }
+    CollectedPlanResult::Ptr run(QueryExecutionSession::Ptr) const override = 0;
+    metric::SQLMetricMap metrics(QueryExecutionSession::Ptr) const override { return {}; }
     void Trace(cppgc::Visitor *visitor) const override { catalyst::Command::Trace(visitor); empty_children_.Trace(visitor); }
 protected:
     RunnableCommand(PlanningOwnerAccess &access, PreparedOrigin &&origin) noexcept

@@ -16,7 +16,9 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/plans/logical/merge_rows.hpp"
+#include "lemo/sql/internal/sql_conf.hpp"
 #include <duckdb/common/string_util.hpp>
+#include <algorithm>
 namespace lemo::catalyst {
 namespace {
 Expression::Children combine(Expression::Ptr condition, Expression::Children first, const Expression::Children &second = {}) {
@@ -29,6 +31,11 @@ Expression::Children combine(Expression::Ptr condition, Expression::Children fir
 std::string expressions_string(const Expression::Children &expressions, int32_t max_fields) {
     std::string result = "["; for (size_t i = 0; i < expressions.size() && i < lemo::catalyst::diagnostic_field_count(max_fields); ++i) { if (i) result += ", "; result += expressions[i]->simple_string(max_fields); }
     if (expressions.size() > lemo::catalyst::diagnostic_field_count(max_fields)) { if (max_fields > 0) result += ", "; result += "... " + std::to_string(expressions.size() - lemo::catalyst::diagnostic_field_count(max_fields)) + " more fields"; } return result + ']';
+}
+std::string full_expressions(const Expression::Children &expressions, bool code) {
+    std::string text = "[";
+    for (const auto &expression : expressions) { if (text.size() > 1) text += ','; text += code ? expression->as_code() : expression->to_json(); }
+    return text + ']';
 }
 bool equal_expressions(const Expression::Children &a, const Expression::Children &b) { if (a.size() != b.size()) return false; for (size_t i = 0; i < a.size(); ++i) if (!a[i]->fast_equals(*b[i])) return false; return true; }
 }
@@ -91,7 +98,17 @@ std::string MergeRows::Split::arg_string(int32_t max_fields) const {
     const auto actual_children = children();
     return expressions_string(Children(actual_children.begin(), actual_children.end()), max_fields);
 }
-MergeRows::Split::JsonFields MergeRows::Split::json_fields() const { return {{"outputCount", std::to_string(fields_.get<0>())}}; }
+std::string MergeRows::Keep::code_arguments() const { return condition()->as_code() + ',' + full_expressions(output(), true); }
+MergeRows::Keep::JsonFields MergeRows::Keep::json_fields() const { return {{"condition", condition()->to_json()}, {"output", full_expressions(output(), false)}}; }
+MergeRows::Discard::JsonFields MergeRows::Discard::json_fields() const { return {{"condition", condition()->to_json()}}; }
+std::string MergeRows::Split::code_arguments() const { return condition()->as_code() + ',' + full_expressions(output(), true) + ',' + full_expressions(other_output(), true); }
+MergeRows::Split::JsonFields MergeRows::Split::json_fields() const { return {{"condition", condition()->to_json()}, {"output", full_expressions(output(), false)}, {"otherOutput", full_expressions(other_output(), false)}}; }
+MergeRows::GCArgs MergeRows::prepare(PlanningOwnerAccess &access, Expression::Ptr source, Expression::Ptr target,
+        Instructions matched, Instructions not_matched, Instructions by_source, bool cardinality, Attributes output, Ptr child) {
+    return prepare(access, std::move(source), std::move(target), std::move(matched), std::move(not_matched),
+        std::move(by_source), cardinality, std::move(output), std::move(child),
+        Options{sql::internal::SQLConf::get()->case_sensitive_analysis()});
+}
 MergeRows::GCArgs MergeRows::prepare(PlanningOwnerAccess &access, Expression::Ptr source, Expression::Ptr target,
         Instructions matched, Instructions not_matched, Instructions by_source, bool cardinality, Attributes output, Ptr child, Options options) {
     Children raw_children{std::move(child)};
@@ -155,8 +172,11 @@ AttributeSet MergeRows::references() const {
         Expressions used;
         if (check_cardinality()) {
             AttributePtr row;
-            for (const auto &a : child()->output())
+            for (const auto &a : child()->output()) {
+                if (!options().case_sensitive && std::any_of(a->name().begin(), a->name().end(), [](unsigned char value) { return value > 127; }))
+                    throw std::logic_error("MergeRows Unicode row-ID case comparison is not implemented");
                 if (options().case_sensitive ? a->name() == row_id : duckdb::StringUtil::Lower(a->name()) == row_id) { row = a; break; }
+            }
             if (!row) throw std::logic_error("Cannot find row ID attr");
             used.push_back(row);
         }
@@ -214,5 +234,19 @@ size_t MergeRows::parameter_hash() const {
 }
 std::string MergeRows::arg_string(int32_t max_fields) const { const auto attributes = output(); return expressions_string(Expressions(attributes.begin(), attributes.end()), max_fields); }
 std::string MergeRows::simple_string(int32_t max_fields) const { return "MergeRows" + arg_string(max_fields); }
-MergeRows::JsonFields MergeRows::json_fields() const { return {{"checkCardinality", check_cardinality() ? "true" : "false"}, {"matchedCount", std::to_string(fields_.get<2>().size())}, {"notMatchedCount", std::to_string(fields_.get<3>().size())}, {"notMatchedBySourceCount", std::to_string(fields_.get<4>().size())}}; }
+std::string MergeRows::code_arguments() const {
+    const auto group = [](const Instructions &instructions) { return full_expressions(Expressions(instructions.begin(), instructions.end()), true); };
+    const auto attrs = output();
+    return is_source_row_present()->as_code() + ',' + is_target_row_present()->as_code() + ',' + group(matched_instructions()) + ',' +
+        group(not_matched_instructions()) + ',' + group(not_matched_by_source_instructions()) + ',' + (check_cardinality() ? "true" : "false") + ',' +
+        full_expressions(Expressions(attrs.begin(), attrs.end()), true) + ',' + child()->as_code();
+}
+MergeRows::JsonFields MergeRows::json_fields() const {
+    const auto group = [](const Instructions &instructions) { return full_expressions(Expressions(instructions.begin(), instructions.end()), false); };
+    const auto attrs = output();
+    return {{"isSourceRowPresent", is_source_row_present()->to_json()}, {"isTargetRowPresent", is_target_row_present()->to_json()},
+        {"matchedInstructions", group(matched_instructions())}, {"notMatchedInstructions", group(not_matched_instructions())},
+        {"notMatchedBySourceInstructions", group(not_matched_by_source_instructions())}, {"checkCardinality", check_cardinality() ? "true" : "false"},
+        {"output", full_expressions(Expressions(attrs.begin(), attrs.end()), false)}, {"child", child()->to_json()}};
+}
 } // namespace lemo::catalyst

@@ -1,3 +1,4 @@
+#include "planner_conf_fixture.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -312,10 +313,26 @@ void prepared_source_contracts() {
         "prepared source does not add a metadata producer or change default identity");
 }
 }
+void full_product_descriptions() {
+    auto access = CurrentAccess::get();
+    const auto source = make<Data>();
+    LogicalPlan::Attributes output;
+    for (int i = 0; i < 27; ++i) output.push_back(make<AttributeReference>("v2_output_" + std::to_string(i), duckdb::LogicalType::INTEGER));
+    const auto catalog = make<Functions>();
+    const auto id = Identifier::of({"a.b", ""}, "table.name");
+    const auto node = make<DataSourceV2Relation>(source, output, catalog, id, CaseInsensitiveStringMap({{"MiXeD", "value"}}));
+    check(node->as_code().find("v2_output_26") != std::string::npos && node->to_json().find("v2_output_26") != std::string::npos &&
+        node->to_json().find("namespace") != std::string::npos && node->to_json().find("MiXeD") != std::string::npos &&
+        node->clone()->as_code() == node->as_code() && node->simple_string(1).find("RelationV2[") == 0 && source->column_reads() == 0, "five complete native Product fields preserve output, identifier segments and original option keys without provider reads");
+    const auto raw_char = make<Data>();
+    raw_char->add_column(Column::create(access, "unqualified_char", AnnotatedType(duckdb::LogicalType(duckdb::LogicalTypeId::CHAR)), true));
+    rejects<UnsupportedAnalysisPath>([&] { DataSourceV2Relation::create(access, raw_char); }, "unqualified source CHAR must refuse rather than inventing raw length metadata");
+}
 int main() {
     try {
+        const auto conf = lemo::test::initialize_planner_conf();
         lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &access){
-        prepared_source_contracts();column_metadata_contracts();metadata_source_contracts();
+        prepared_source_contracts();column_metadata_contracts();metadata_source_contracts();full_product_descriptions();
         auto table = make<Data>();
         const auto type = duckdb::LogicalType::LIST(duckdb::LogicalType::INTEGER);
         const auto annotation = TypeAnnotations::collection(type, false);

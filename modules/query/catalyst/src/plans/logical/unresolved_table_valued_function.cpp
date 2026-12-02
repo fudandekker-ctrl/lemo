@@ -37,6 +37,11 @@ std::string UnresolvedTableValuedFunction::arg_string(int32_t fields) const {
     }
     return result + ")";
 }
+std::string UnresolvedTableValuedFunction::code_arguments() const {
+    std::string arguments = "[";
+    for (auto argument : function_args()) { if (arguments.size() > 1) arguments += ','; arguments += argument->as_code(); }
+    return names_json(name()) + ',' + arguments + "]," + (is_streaming() ? "true" : "false");
+}
 AnyTreeNode::JsonFields UnresolvedTableValuedFunction::json_fields() const {
     std::string arguments = "[";
     bool first = true;
@@ -69,6 +74,9 @@ size_t UnresolvedTableValuedFunction::parameter_hash() const {
     return hash;
 }
 std::string UnresolvedTVFAliases::arg_string(int32_t) const { return names_json(name()) + ',' + names_json(output_names()); }
+std::string UnresolvedTVFAliases::code_arguments() const {
+    return names_json(name()) + ',' + child()->as_code() + ',' + names_json(output_names());
+}
 AnyTreeNode::JsonFields UnresolvedTVFAliases::json_fields() const {
     return {{"name", names_json(name())}, {"outputNames", names_json(output_names())}, {"child", child()->to_json()}};
 }

@@ -4,6 +4,7 @@
 #include "lemo/execution/columnar/cached_batch_serializer.hpp"
 #include "lemo/catalyst/analysis/multi_instance_relation.hpp"
 #include "lemo/execution/query_execution.hpp"
+#include "lemo/execution/columnar/partition_statistics_description.hpp"
 namespace lemo::execution::columnar {
 class CachedRDDBuilder final : public PlanningHeapObject {
     using Fields=catalyst::PlanningFields<cppgc::Member<const CachedBatchSerializer>,int32_t,int32_t,
@@ -43,10 +44,10 @@ private:
 class InMemoryRelation final : public catalyst::LeafNode,public catalyst::MultiInstanceRelation {
     using StoredAttributes=std::vector<cppgc::Member<const catalyst::Attribute>>;
     using StoredOrdering=std::vector<cppgc::Member<const catalyst::SortOrder>>;
-    using Fields=catalyst::PlanningFields<StoredAttributes,cppgc::Member<const CachedRDDBuilder>,StoredOrdering>;
-    struct GCArgs {PreparedOrigin origin;PreparedChildren children;Fields fields;catalyst::StatisticsStored stats;};
+    using Fields=catalyst::PlanningFields<StoredAttributes,cppgc::Member<const CachedRDDBuilder>,StoredOrdering,cppgc::Member<const PartitionStatistics>>;
+    struct GCArgs {PreparedOrigin origin;PreparedChildren children;Fields fields;std::optional<catalyst::StatisticsStored> stats;};
     friend struct catalyst::NodeFactory<InMemoryRelation>;
-    static GCArgs prepare(PlanningOwnerAccess &,Attributes,CachedRDDBuilder::Ptr,catalyst::SortOrder::Ordering,catalyst::Statistics);
+    static GCArgs prepare(PlanningOwnerAccess &,Attributes,CachedRDDBuilder::Ptr,catalyst::SortOrder::Ordering,std::optional<catalyst::Statistics> = {});
 public:
     using Ptr=PlanningBorrow<const InMemoryRelation>;
     InMemoryRelation(PlanningOwnerAccess &access,GCArgs &&args) noexcept
@@ -58,6 +59,7 @@ public:
     Attributes output() const override {auto access=catalyst::CurrentAccess::get();return catalyst::FieldRead<StoredAttributes>::read(access,fields_.get<0>());}
     CachedRDDBuilder::Ptr cache_builder() const {return catalyst::CurrentAccess::get().local(fields_.get<1>());}
     SparkPlan::Ptr cached_plan() const {return cache_builder()->cached_plan();}
+    PartitionStatistics::Ptr partition_statistics() const { return catalyst::CurrentAccess::get().local(fields_.get<3>()); }
     catalyst::SortOrder::Ordering output_ordering() const override {auto access=catalyst::CurrentAccess::get();return catalyst::FieldRead<StoredOrdering>::read(access,fields_.get<2>());}
     std::vector<AnyPtr> inner_children() const override {return {cached_plan()};}
     catalyst::Statistics stats_of_plan_to_cache() const;
@@ -68,8 +70,8 @@ public:
     catalyst::LogicalPlan::Ptr clone() const override { return with_output(output()); }
     std::string node_name() const override {return "InMemoryRelation";}
     std::string arg_string(int32_t) const override;
-    std::string code_arguments() const override {return arg_string(25);}
-    JsonFields json_fields() const override {return {};}
+    std::string code_arguments() const override;
+    JsonFields json_fields() const override;
     void Trace(cppgc::Visitor *v) const override {LeafNode::Trace(v);MultiInstanceRelation::Trace(v);fields_.Trace(v);if(stats_)stats_->Trace(v);}
 protected:
     Expressions expression_arguments() const override;
@@ -80,6 +82,7 @@ protected:
     size_t parameter_hash() const override;
 private:
     Fields fields_;
+    std::optional<catalyst::Statistics> optional_plan_statistics() const;
     mutable std::optional<catalyst::StatisticsStored> stats_;
     mutable std::recursive_mutex stats_mutex_;
 };

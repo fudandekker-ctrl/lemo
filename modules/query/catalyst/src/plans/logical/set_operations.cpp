@@ -16,10 +16,13 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/set_operation_type_comparison.hpp"
+#include "lemo/sql/internal/sql_api_conf.hpp"
+#include <duckdb/common/identifier.hpp>
 namespace lemo::catalyst {
 bool SetOperation::resolved()const{
     auto &cached=set_fields_.get<0>();
-    if(!cached){const auto compute=[&](){if(!children_resolved())return false;const auto l=left()->output(),r=right()->output();if(l.size()!=r.size())return false;for(size_t i=0;i<l.size();++i)if(!l[i]->data_type().EqualsIncludingCollation(r[i]->data_type()))return false;return duplicate_resolved();};cached.emplace(compute());}
+    if(!cached){const auto compute=[&](){if(!children_resolved())return false;const auto l=left()->output(),r=right()->output();if(l.size()!=r.size())return false;for(size_t i=0;i<l.size();++i)if(!set_operation_description::same_type(l[i]->data_type(), l[i]->type_annotations(), r[i]->data_type(), r[i]->type_annotations(), [sensitive = sql::internal::SqlApiConf::get()->case_sensitive_analysis()](const std::string &a, const std::string &b) { return sensitive ? a == b : duckdb::Identifier(a) == duckdb::Identifier(b); }))return false;return duplicate_resolved();};cached.emplace(compute());}
     return *cached;
 }
 ExpressionSet SetOperation::right_constraints(const ConstraintOptions&o)const{
@@ -34,14 +37,14 @@ LogicalPlan::Attributes Intersect::compute_output()const{
     for(size_t i=0;i<std::min(l.size(),r.size());++i)result.push_back(l[i]->with_nullability(l[i]->nullable()&&r[i]->nullable()));return result;
 }
 LogicalPlan::Attributes Intersect::output()const{
-    if(!options().lazy_output)return compute_output();auto access=CurrentAccess::get();auto &cached=fields_.get<2>();
+    if(!options().use_lazy_output())return compute_output();auto access=CurrentAccess::get();auto &cached=fields_.get<2>();
     if(!cached){const auto attrs=compute_output();StoredOutput stored;stored.reserve(attrs.size());for(const auto &a:attrs)stored.push_back(access.member(a));cached.emplace(std::move(stored));}
     return FieldRead<StoredOutput>::read(access,*cached);
 }
 std::optional<int64_t> Intersect::max_rows()const{auto l=left()->max_rows();if(!l)return {};auto r=right()->max_rows();return r?std::optional<int64_t>(std::min(*l,*r)):std::nullopt;}
 LogicalPlan::Ptr Intersect::copy_with_expressions(Expressions e)const{if(!e.empty())throw std::invalid_argument("Intersect has no expressions");auto access=CurrentAccess::get();return NodeFactory<Intersect>::make(access,left(),right(),is_all(),options());}
 LogicalPlan::Attributes Except::output()const{
-    if(!options().lazy_output)return left()->output();auto access=CurrentAccess::get();auto &cached=fields_.get<2>();
+    if(!options().use_lazy_output())return left()->output();auto access=CurrentAccess::get();auto &cached=fields_.get<2>();
     if(!cached){const auto attrs=left()->output();StoredOutput stored;stored.reserve(attrs.size());for(const auto &a:attrs)stored.push_back(access.member(a));cached.emplace(std::move(stored));}
     return FieldRead<StoredOutput>::read(access,*cached);
 }

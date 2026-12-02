@@ -13,7 +13,7 @@ class CacheTable final : public AnalysisOnlyCommand {
         std::tuple<StoredTable,std::vector<std::string>,bool,Options,bool> fields; };
     friend struct NodeFactory<CacheTable>;
     static GCArgs prepare(PlanningOwnerAccess &, Ptr table, std::vector<std::string> multipart_identifier,
-        bool is_lazy, Options options = {}, bool is_analyzed = false);
+        bool is_lazy, Options options, bool is_analyzed = false);
 public:
     CacheTable(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : AnalysisOnlyCommand(access,std::move(args.origin)), fields_(std::move(args.fields)) {}
@@ -45,7 +45,7 @@ class CacheTableAsSelect final : public AnalysisOnlyCommand {
         std::tuple<std::string,StoredPlan,std::string,bool,Options,bool,std::vector<std::string>> fields; };
     friend struct NodeFactory<CacheTableAsSelect>;
     static GCArgs prepare(PlanningOwnerAccess &, std::string temp_view_name, Ptr plan, std::string original_text,
-        bool is_lazy, Options options = {}, bool is_analyzed = false,
+        bool is_lazy, Options options, bool is_analyzed = false,
         std::vector<std::string> referred_temp_functions = {});
 public:
     CacheTableAsSelect(PlanningOwnerAccess &access, GCArgs &&args) noexcept

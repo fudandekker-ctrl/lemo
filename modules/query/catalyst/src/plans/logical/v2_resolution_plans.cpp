@@ -88,10 +88,6 @@ ResolvedTable::GCArgs ResolvedTable::prepare(PlanningOwnerAccess &access,
     return {std::move(origin), std::move(children), Fields(std::make_tuple(access.member(catalog),
         qualify_native(std::move(identifier)), access.member(table), std::move(stored)))};
 }
-PlanningBorrow<const ResolvedTable> ResolvedTable::create(PlanningOwnerAccess &, PlanningBorrow<const TableCatalog>,
-        std::shared_ptr<const Identifier>, PlanningBorrow<const Table>) {
-    throw std::logic_error("ResolvedTable.create is not implemented (definition-only translation)");
-}
 LogicalPlan::Attributes ResolvedTable::output() const {
     auto access = CurrentAccess::get();
     std::vector<std::string> qualifier{access.cast<const CatalogPlugin>(catalog())->name()};
@@ -117,11 +113,19 @@ std::string ResolvedTable::name() const {
     for (const auto &part : identifier()->name_space()) result += '.' + quoted(part);
     return result + '.' + quoted(identifier()->name());
 }
+std::string ResolvedTable::code_arguments() const {
+    std::string attributes = "[";
+    for (const auto &attribute : output_attributes()) { if (attributes.size() > 1) attributes += ','; attributes += attribute->as_code(); }
+    return quote_json(CurrentAccess::get().cast<const CatalogPlugin>(catalog())->name()) + ',' +
+        "{\"namespace\":" + parts_json(identifier()->name_space()) + ",\"name\":" + quote_json(identifier()->name()) + "}," +
+        quote_json(table()->name()) + ',' + attributes + ']';
+}
 ResolvedTable::JsonFields ResolvedTable::json_fields() const {
     std::string attributes = "[";
-    for (auto attribute : output_attributes()) { if (attributes.size() > 1) attributes += ','; attributes += attribute->to_json(); }
+    for (const auto &attribute : output_attributes()) { if (attributes.size() > 1) attributes += ','; attributes += attribute->to_json(); }
     return {{"catalog", quote_json(CurrentAccess::get().cast<const CatalogPlugin>(catalog())->name())},
-        {"identifier", quote_json(identifier()->to_string())}, {"table", quote_json(table()->name())}, {"outputAttributes", attributes + ']'}};
+        {"identifier", "{\"namespace\":" + parts_json(identifier()->name_space()) + ",\"name\":" + quote_json(identifier()->name()) + '}'},
+        {"table", quote_json(table()->name())}, {"outputAttributes", attributes + ']'}};
 }
 LogicalPlan::Ptr ResolvedTable::copy_with_children(Children children) const {
     leaf_fields(children.empty());

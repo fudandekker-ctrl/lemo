@@ -149,7 +149,7 @@ void run() {
     auto map_left = single(d::LogicalType::MAP(d::LogicalType::INTEGER, sa)), map_right = single(d::LogicalType::MAP(d::LogicalType::INTEGER, sb));
     auto maps = resolved_union(*rule, {map_left, map_right}, false);
     auto map_alias = planning_cast<const Alias>(planning_cast<const Project>(maps->children()[1])->project_list()[0]);
-    check(map_alias && map_alias->child() == map_right->output()[0] && !maps->resolved(), "unsupported nested map combination is aliased but not reconstructed");
+    check(map_alias && map_alias->child() == map_right->output()[0] && maps->resolved(), "nested maps remain unrewritten while source Union structural resolution ignores field names");
 
     // Fixed type helper ignores leaf types and nullability but compares complex field names recursively.
     auto exact = [](const auto &a, const auto &b) { return a == b; };

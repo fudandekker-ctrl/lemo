@@ -140,7 +140,11 @@ std::string OrderedJoin::arg_string(int32_t fields) const {
     const auto value = condition();
     return join_type()->to_string() + (value ? ", " + (*value)->simple_string(fields) : "");
 }
-OrderedJoin::JsonFields OrderedJoin::json_fields() const { return {{"joinType", "\"" + join_type()->to_string() + "\""}}; }
+OrderedJoin::JsonFields OrderedJoin::json_fields() const {
+    const auto value = condition();
+    return {{"joinType", quote_json(join_type()->to_string())},
+        {"condition", value ? (*value)->to_json() : "null"}};
+}
 Cost JoinReorderDP::JoinPlan::root_cost(const CostBasedJoinReorderOptions &options) const {
     if (item_ids.size() <= 1) return {0, 0};
     const auto stats = plan->stats(options.star_schema.statistics);

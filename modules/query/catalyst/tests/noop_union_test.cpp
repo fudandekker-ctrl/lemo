@@ -1,3 +1,4 @@
+#include "planner_conf_fixture.hpp"
 #include "lemo/catalyst/optimizer/remove_noop_union.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
@@ -177,5 +178,5 @@ auto source_rule_cases() {
     return optimized;
 }
 }
-int main() {try {lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](c::PlanningOwnerAccess &){deduplicate_contracts();optimizer_source_branches();return source_rule_cases();});heap.collect();heap.invoke([&](c::PlanningOwnerAccess &access){auto distinct=access.borrow(root);check(distinct->output().size()==2 && distinct->child()->max_rows()==42 && !distinct->exists([](const Ptr&p){return bool(cast<const c::Union>(p));}) && distinct->clone()->fast_equals(*distinct),"Root retains first representative and distinct wrapper across frames");});std::cout<<"Deduplicate descriptors and batch RemoveNoopUnion passed\n";return 0;}
+int main() {try {const auto conf=lemo::test::initialize_planner_conf();lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](c::PlanningOwnerAccess &){deduplicate_contracts();optimizer_source_branches();return source_rule_cases();});heap.collect();heap.invoke([&](c::PlanningOwnerAccess &access){auto distinct=access.borrow(root);check(distinct->output().size()==2 && distinct->child()->max_rows()==42 && !distinct->exists([](const Ptr&p){return bool(cast<const c::Union>(p));}) && distinct->clone()->fast_equals(*distinct),"Root retains first representative and distinct wrapper across frames");});std::cout<<"Deduplicate descriptors and batch RemoveNoopUnion passed\n";return 0;}
 catch (const std::exception &e) {std::cerr<<e.what()<<'\n';return 1;}}

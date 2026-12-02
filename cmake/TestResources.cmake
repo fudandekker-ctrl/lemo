@@ -27,6 +27,7 @@ lemo_label_tests(resource_1
   native_shuffle_host
   rdd_info_factory
   catalyst_query_ingress
+  catalyst_logical_descriptions
   catalyst_grouping_ingress
   catalyst_query_type_coercion
   native_fixed_source_contract
@@ -35,6 +36,7 @@ lemo_label_tests(resource_1
   native_optimizer_read
   native_optimizer_subquery_boundary
   native_optimizer_diagnostics
+  native_optimizer_scan_description
   native_analyzer_read
   stage_metadata
   stage_core

@@ -26,7 +26,9 @@
 #include "lemo/catalyst/plans/physical/partitioning.hpp"
 #include "lemo/catalyst/identifiers.hpp"
 
+namespace lemo::sql::internal { class SQLConf; }
 namespace lemo::catalyst {
+class ProjectSchemaExpressionDescription;
 class Project final : public OrderPreservingUnaryNode {
 private:
     struct GCArgs;
@@ -34,6 +36,8 @@ public:
     using Named = LogicalPlan::Named;
     using ProjectList = std::vector<Named>;
     Project(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    static PlanningBorrow<const Project> match_schema(PlanningOwnerAccess &, Ptr, const PlanSchema &, std::shared_ptr<sql::internal::SQLConf>,
+        PlanningBorrow<const ProjectSchemaExpressionDescription> = {});
     auto project_list() const { return this->member_view(fields_.get<0>()); }
     void Trace(cppgc::Visitor *visitor) const override { OrderPreservingUnaryNode::Trace(visitor); fields_.Trace(visitor); }
     AliasProjectionOptions projection_options() const { return alias_projection_options(); }
@@ -228,7 +232,15 @@ protected:
 private:
     PlanningFields<StoredKeys> fields_;
 };
-struct SetOperationOptions { bool lazy_output=true; };
+struct SetOperationOptions {
+    bool lazy_output = true;
+    bool use_current_conf = true;
+    SetOperationOptions() = default;
+    SetOperationOptions(bool value) : lazy_output(value), use_current_conf(false) {}
+    std::optional<bool> override_value() const { return use_current_conf ? std::nullopt : std::optional<bool>(lazy_output); }
+    static SetOperationOptions from_override(std::optional<bool> value) { return value ? SetOperationOptions(*value) : SetOperationOptions{}; }
+    bool use_lazy_output() const;
+};
 // Shared source abstraction for UNION ALL and recursive UnionLoop metadata.
 // This base owns no recursive-CTE execution policy.
 class UnionBase : public LogicalPlan {
@@ -236,7 +248,7 @@ public:
     auto children() const -> PlanningChildrenView<const LogicalPlan> final { return this->member_view(fields_.get<0>()); }
     Attributes output() const override;
     Attributes metadata_output() const override { return {}; }
-    SetOperationOptions options() const { return {fields_.get<1>()}; }
+    SetOperationOptions options() const { return SetOperationOptions::from_override(fields_.get<1>()); }
     void Trace(cppgc::Visitor *visitor) const override { LogicalPlan::Trace(visitor); fields_.Trace(visitor); }
 protected:
     using PreparedChildren = std::vector<cppgc::Member<const LogicalPlan>>;
@@ -245,7 +257,7 @@ protected:
     Expressions expression_arguments() const override { return {}; }
     ExpressionSet compute_valid_constraints(const ConstraintOptions &) const override;
 private:
-    mutable PlanningFields<PreparedChildren, bool, std::optional<std::vector<cppgc::Member<const Attribute>>>> fields_;
+    mutable PlanningFields<PreparedChildren, std::optional<bool>, std::optional<std::vector<cppgc::Member<const Attribute>>>> fields_;
 };
 class Union final : public UnionBase {
 private:
@@ -447,17 +459,17 @@ private:mutable PlanningFields<std::optional<bool>> set_fields_;
 class Intersect final:public SetOperation {
 private:
     using StoredOutput=std::vector<cppgc::Member<const Attribute>>;
-    struct GCArgs { PreparedOrigin origin;BinaryLike<LogicalPlan>::PreparedChildren children;std::tuple<bool,bool,std::optional<StoredOutput>> fields; };
+    struct GCArgs { PreparedOrigin origin;BinaryLike<LogicalPlan>::PreparedChildren children;std::tuple<bool,std::optional<bool>,std::optional<StoredOutput>> fields; };
     friend struct NodeFactory<Intersect>;
     static GCArgs prepare(PlanningOwnerAccess &access,Ptr left,Ptr right,bool is_all,SetOperationOptions options={}) {
         Children raw_children{std::move(left),std::move(right)};auto origin=capture_origin();auto children=BinaryLike<LogicalPlan>::prepare_children(access,std::move(raw_children));
-        return {std::move(origin),std::move(children),{is_all,options.lazy_output,std::nullopt}};
+        return {std::move(origin),std::move(children),{is_all,options.override_value(),std::nullopt}};
     }
 public:
     Intersect(PlanningOwnerAccess &access,GCArgs &&args) noexcept:SetOperation(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *visitor) const override { SetOperation::Trace(visitor);fields_.Trace(visitor); }
     bool is_all()const{return fields_.get<0>();}
-    SetOperationOptions options()const{return {fields_.get<1>()};}
+    SetOperationOptions options()const{return SetOperationOptions::from_override(fields_.get<1>());}
     Attributes output()const override;
     Attributes metadata_output()const override{return {};}
     std::optional<int64_t>max_rows()const override;
@@ -476,22 +488,22 @@ protected:
     ExpressionSet compute_valid_constraints(const ConstraintOptions&o)const override{return left_constraints(o).concat(right_constraints(o).iterator());}
 private:
     Attributes compute_output()const;
-    mutable PlanningFields<bool,bool,std::optional<StoredOutput>> fields_;
+    mutable PlanningFields<bool,std::optional<bool>,std::optional<StoredOutput>> fields_;
 };
 class Except final:public SetOperation {
 private:
     using StoredOutput=std::vector<cppgc::Member<const Attribute>>;
-    struct GCArgs { PreparedOrigin origin;BinaryLike<LogicalPlan>::PreparedChildren children;std::tuple<bool,bool,std::optional<StoredOutput>> fields; };
+    struct GCArgs { PreparedOrigin origin;BinaryLike<LogicalPlan>::PreparedChildren children;std::tuple<bool,std::optional<bool>,std::optional<StoredOutput>> fields; };
     friend struct NodeFactory<Except>;
     static GCArgs prepare(PlanningOwnerAccess &access,Ptr left,Ptr right,bool is_all,SetOperationOptions options={}) {
         Children raw_children{std::move(left),std::move(right)};auto origin=capture_origin();auto children=BinaryLike<LogicalPlan>::prepare_children(access,std::move(raw_children));
-        return {std::move(origin),std::move(children),{is_all,options.lazy_output,std::nullopt}};
+        return {std::move(origin),std::move(children),{is_all,options.override_value(),std::nullopt}};
     }
 public:
     Except(PlanningOwnerAccess &access,GCArgs &&args) noexcept:SetOperation(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *visitor) const override { SetOperation::Trace(visitor);fields_.Trace(visitor); }
     bool is_all()const{return fields_.get<0>();}
-    SetOperationOptions options()const{return {fields_.get<1>()};}
+    SetOperationOptions options()const{return SetOperationOptions::from_override(fields_.get<1>());}
     Attributes output()const override;
     Attributes metadata_output()const override{return {};}
     std::optional<int64_t>max_rows()const override{return left()->max_rows();}
@@ -509,7 +521,7 @@ protected:
     std::vector<TreePattern>node_patterns()const final{return {TreePattern::EXCEPT};}
     ExpressionSet compute_valid_constraints(const ConstraintOptions&o)const override{return left_constraints(o);}
 private:
-    mutable PlanningFields<bool,bool,std::optional<StoredOutput>> fields_;
+    mutable PlanningFields<bool,std::optional<bool>,std::optional<StoredOutput>> fields_;
 };
 class Join final : public BinaryNode, public PredicateHelper {
 private:
@@ -787,7 +799,7 @@ public:
     void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_expand(*this); }
     std::string node_name() const override { return "Expand"; }
     std::string arg_string(int32_t) const override;
-    std::string code_arguments() const override { return arg_string(25) + ',' + child()->as_code(); }
+    std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
     Expressions expression_arguments() const override;
@@ -824,7 +836,7 @@ public:
     void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_window(*this); }
     std::string node_name() const override { return "Window"; }
     std::string arg_string(int32_t) const override;
-    std::string code_arguments() const override { return arg_string(25) + ',' + child()->as_code(); }
+    std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
     Expressions expression_arguments() const override;
@@ -859,8 +871,8 @@ public:
     std::optional<int64_t> max_rows_per_partition() const override { return child()->max_rows_per_partition(); }
     std::string node_name() const override { return "WindowGroupLimit"; }
     std::string arg_string(int32_t) const override;
-    std::string code_arguments() const override { return arg_string(25) + ',' + child()->as_code(); }
-    JsonFields json_fields() const override { return {{"limit", std::to_string(limit())}}; }
+    std::string code_arguments() const override;
+    JsonFields json_fields() const override;
 protected:
     Expressions expression_arguments() const override;
     Ptr copy_with_expressions(Expressions) const override;
@@ -899,7 +911,7 @@ public:
     void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_generate(*this); }
     std::string node_name() const override { return "Generate"; }
     std::string arg_string(int32_t) const override;
-    std::string code_arguments() const override { return arg_string(25) + ',' + child()->as_code(); }
+    std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
     Expressions expression_arguments() const override;
@@ -968,7 +980,7 @@ public:
     AttributeSet produced_attributes() const override;
     std::string node_name() const override { return "LateralJoin"; }
     std::string arg_string(int32_t) const override;
-    std::string code_arguments() const override { return arg_string(25); }
+    std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
     Expressions expression_arguments() const override;

@@ -4160,6 +4160,21 @@ PG 描述断言源码已补；原拒绝断言改为对应属性接线断言。�
 测试或 SQL。既有 fragment_shape 将 EXCLUDE 标记为 window_frames，native RDD consumer 当前仍明确拒绝该类；本项不放开该 PP/执行门禁。动态初始化、复杂日历/类型/组合及实际
 执行验收继续归 LP-BOUND-09/10；父问题未关闭。
 
+<a id="bound-dynamic-ties-decision"></a>
+#### 动态 WITH TIES：独立适配后续项（LP-BOUND-04）
+
+当前已确认先逐项 1:1 翻译 Spark 非 streaming LP，范围与清单归
+[LP owner](catalyst-logical-plan.md#全量-lp-翻译范围与逐项清单)。不新增 FetchWithTies
+或计数初始化执行阶段；动态 WITH TIES 保持 PG、NativeQuery 和 LP adapter 的拒绝。
+普通动态 LIMIT/OFFSET 与冻结 WITH TIES 的已有接线保持原范围。
+
+固定 PG 17.4 `nodeLimit.c::ExecLimit/recompute_limits` 先求 OFFSET 再求 LIMIT，
+随后读取 child；表达式 NULL OFFSET 为 0、NULL LIMIT 无上界、负值报错、零计数为空，
+rescan 重新初始化。已核读同版 limit.sql 的 NULL 表达式与 WITH TIES 用例。
+直接把动态计数代入 Rank/Filter 不能证明求值次数、空输入和错误时机等价；
+本地物理子查询准备位于 executed_plan 之后，也不能单独证明已有 LP 初始化合同。
+后续恢复 PG 适配时再形成方案，不把此项纳入 Spark LP 定义翻译的完成条件。
+
 #### 真实缺口与下一交付单元
 
 这些缺口归本节维护；总览待同步，不再另建第二份 backlog。分类为“未实现目标”或
@@ -4170,7 +4185,7 @@ PG 描述断言源码已补；原拒绝断言改为对应属性接线断言。�
 | LP-BOUND-01 | 未实现目标；adapter | 非直接 Boolean testexpr 已接 LP-BOUND-44；无相关单列有序直接比较已接 LP-BOUND-59（下游拒绝）；同类型 total 叶子的 =ALL / <>ANY 见 LP-BOUND-79，原生证明的计算左值见 LP-BOUND-86，相关有序 total 左值见 LP-BOUND-87，原生 total 混合比较转换见 LP-BOUND-88；其它直接量词及完整 owner/volatile/嵌套组合未闭合 | 先核标准 SubqueryExpression/Join 组合，再接完整 testexpr、量词、空集与 NULL 语义；不提前做 PP |
 | LP-BOUND-02 | 部分接线；限定整数分层已接，一般函数/参数仍缺 | 单 ProjectSet 的内部 provider 和四阶段/marker/INTEGER Cast 见 LP-BOUND-92/93，行参数见 LP-BOUND-97，同层同阶段并行项见 LP-BOUND-100；非 ordinal 整数 ROWS FROM 见 LP-BOUND-101；公开组合 ordinal 见 LP-BOUND-102；嵌套/跨阶段整数 target 后继见 LP-BOUND-103，运行未验；限定加减乘见 LP-BOUND-104、普通标量参数见 LP-BOUND-105；其它函数/参数仍拒绝，运行未验 | 限定整数层级描述见 LP-BOUND-103；不以多层笛卡尔 Generate 代替同层 zip；不扩 PP |
 | LP-BOUND-03 | 部分接线；adapter/作用域 | v24 派生子查询/复合右树和嵌套捕获见 LP-BOUND-27，普通 lateral VALUES SQL 的内部相关行见 LP-BOUND-31；单整数函数见 LP-BOUND-98、ordinality 见 LP-BOUND-99、非 ordinal 整数 ROWS FROM 见 LP-BOUND-101，其余函数仍拒绝，直接带标记 RTE_VALUES 不纳入普通 SELECT 缺口 | 继续补同一标准 LateralJoin 的函数域、完整表达式及降低证据，不把当前接线写成全域执行完成 |
-| LP-BOUND-04 | 部分接线；动态 WITH TIES 与执行仍缺 | 冻结 BIGINT 见 LP-BOUND-24，一般表达式的 v25/标准 Limit/Offset 见 LP-BOUND-94 | 保留动态 peer/rank 边界与初始化/PP 门禁，单遍 Resolver 和完整表达式/类型域未扩 |
+| LP-BOUND-04 | 部分接线；动态 WITH TIES 保留独立后续范围，执行仍缺 | 冻结 BIGINT 见 LP-BOUND-24，一般表达式的 v25/标准 Limit/Offset 见 LP-BOUND-94；动态计数的一次求值/空输入边界见[范围说明](#bound-dynamic-ties-decision) | 当前仅按固定 Spark 翻译 LP，本项不顺带新增语义节点或初始化；保留三处拒绝及 PP 门禁，单遍 Resolver 和完整表达式/类型域未扩 |
 | LP-BOUND-05 | BERNOULLI LP 已接；其它方法与执行未接 | v27/pinned PG 解析回调/标准 Sample 见 LP-BOUND-96；SYSTEM 不冒充行采样 | [来源控制与拒绝边界](#bound-sample-admission)；不扩 PP，运行未验 |
 | LP-BOUND-06 | 部分接线；完整递归域与执行仍缺 | 物化定义见 LP-BOUND-16，无自引用关键字见 LP-BOUND-58，v26 单自引用 ALL/DISTINCT 标准 Loop 接线见 LP-BOUND-95 | 保 SEARCH/CYCLE、多工作表/互递归、相关/类型与执行门禁，不把节点和单域接线当成全域完成 |
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | 有限 scalar 合同 49 名；IN/not_in 列表的纯 total 候选见 LP-BOUND-62。按 Builder 显式分支核对，REPEAT 文本见 LP-BOUND-63，STRPOS 见 LP-BOUND-64，REPLACE 见 LP-BOUND-65，BTRIM 见 LP-BOUND-66，LTRIM 见 LP-BOUND-67，RTRIM 见 LP-BOUND-68，LPAD 见 LP-BOUND-69，RPAD 见 LP-BOUND-70，LEFT 见 LP-BOUND-71，RIGHT 见 LP-BOUND-72，REVERSE 文本见 LP-BOUND-73，CONCAT_WS 标量见 LP-BOUND-74；DATE EXTRACT 见 LP-BOUND-76、TIMESTAMP/TIME 见 LP-BOUND-80，原生 LP 的 INTERVAL 绑定见 LP-BOUND-91（PG 未接）；数值 TRUNC 见 LP-BOUND-77，MOD 见 LP-BOUND-78；49 名均有受限 Builder 分支，仍有各项显式拒绝域和完整类型/组合缺口（时区/interval 等其余时间输入域仍未接）；其余有分支不等于全类型/组合或执行已验，PG 节点/类型全集仍未逐项登记 | 逐名核实际 provider/类型/求值语义再接线；IN 风险候选明确拒绝，不能用通用函数名掩盖语义差异 |

@@ -45,7 +45,7 @@ public:
     void dispatch(LogicalPlanVisitorDispatch &) const override;
     std::string node_name() const override { return "Pivot"; }
     std::string arg_string(int32_t) const override;
-    std::string code_arguments() const override { return arg_string(25); }
+    std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
     Expressions expression_arguments() const override;

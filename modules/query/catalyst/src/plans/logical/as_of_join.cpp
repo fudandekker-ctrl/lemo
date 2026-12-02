@@ -38,7 +38,7 @@ AsOfJoin::GCArgs AsOfJoin::prepare(PlanningOwnerAccess &access, Ptr left, Ptr ri
         access.member(order), std::move(stored_assertion)}};
 }
 AsOfJoin::AsOfJoin(PlanningOwnerAccess &access, GCArgs &&args) noexcept
-    : BinaryNode(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    : BinaryNode(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)), resolved_cache_(std::tuple<std::optional<bool>>{}) {}
 Expression::Ptr AsOfJoin::as_of_condition() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
 std::optional<Expression::Ptr> AsOfJoin::condition() const { auto access = CurrentAccess::get(); return FieldRead<StoredOptional>::read(access, fields_.get<1>()); }
 JoinType::Ptr AsOfJoin::join_type() const { auto access = CurrentAccess::get(); return access.local(fields_.get<2>()); }
@@ -65,20 +65,29 @@ LogicalPlan::Ptr AsOfJoin::copy_with_children(Children c) const {
     return NodeFactory<AsOfJoin>::make(access, c.at(0),c.at(1),as_of_condition(),condition(),join_type(),order_expression(),tolerance_assertion());
 }
 bool AsOfJoin::resolved() const {
-    if (!children_resolved() || !duplicate_resolved()) return false;
-    for (const auto &e : expressions()) if (!e->resolved()) return false;
-    if (as_of_condition()->data_type()!=duckdb::LogicalType::BOOLEAN || (condition() && (*condition())->data_type()!=duckdb::LogicalType::BOOLEAN)) return false;
-    if (tolerance_assertion()) {
-        if (!(*tolerance_assertion())->foldable()) return false;
-        // Native binding folds this assertion before publishing the analyzed LP.
-        // Retain no evaluator/session in a plan and never calculate SQL here.
-        auto access = CurrentAccess::get();
-        const auto literal=access.cast<const Literal>(*tolerance_assertion());
-        if (!literal || literal->data_type()!=duckdb::LogicalType::BOOLEAN || literal->value().IsNull()) return false;
-        return literal->value().GetValue<bool>();
+    auto &cached = resolved_cache_.get<0>();
+    if (!cached) {
+        const auto compute = [&]() -> bool {
+            if (!children_resolved()) return false;
+            for (const auto &e : expressions()) if (!e->resolved()) return false;
+            if (!duplicate_resolved()) return false;
+            if (as_of_condition()->data_type()!=duckdb::LogicalType::BOOLEAN || (condition() && (*condition())->data_type()!=duckdb::LogicalType::BOOLEAN)) return false;
+            if (tolerance_assertion()) {
+                if (!(*tolerance_assertion())->foldable()) return false;
+                // Native binding folds this assertion before publishing the analyzed LP.
+                // Retain no evaluator/session in a plan and never calculate SQL here.
+                auto access = CurrentAccess::get();
+                const auto literal=access.cast<const Literal>(*tolerance_assertion());
+                if (!literal || literal->data_type()!=duckdb::LogicalType::BOOLEAN || literal->value().IsNull()) return false;
+                return literal->value().GetValue<bool>();
+            }
+            return true;
+        };
+        cached.emplace(compute());
     }
-    return true;
+    return *cached;
 }
+
 bool AsOfJoin::same_parameters(const LogicalPlan &p) const {
     const auto &o=static_cast<const AsOfJoin &>(p);
     if (!(*join_type()==*o.join_type()) || condition().has_value()!=o.condition().has_value() || tolerance_assertion().has_value()!=o.tolerance_assertion().has_value()) return false;
@@ -87,6 +96,19 @@ bool AsOfJoin::same_parameters(const LogicalPlan &p) const {
 }
 size_t AsOfJoin::parameter_hash() const {
     size_t h=join_type()->hash_code();for(const auto &e:expression_arguments())h^=e->hash_code()+(h<<6)+(h>>2);return h;
+}
+std::string AsOfJoin::arg_string(int32_t fields) const {
+    return as_of_condition()->simple_string(fields) + (condition() ? ", " + (*condition())->simple_string(fields) : "") + ", " + join_type()->to_string();
+}
+std::string AsOfJoin::code_arguments() const {
+    return left()->as_code() + ',' + right()->as_code() + ',' + as_of_condition()->as_code() + ',' +
+        (condition() ? (*condition())->as_code() : "null") + ',' + quote_json(join_type()->to_string()) + ',' + order_expression()->as_code() + ',' +
+        (tolerance_assertion() ? (*tolerance_assertion())->as_code() : "null");
+}
+AsOfJoin::JsonFields AsOfJoin::json_fields() const {
+    return {{"left", left()->to_json()}, {"right", right()->to_json()}, {"asOfCondition", as_of_condition()->to_json()},
+        {"condition", condition() ? (*condition())->to_json() : "null"}, {"joinType", quote_json(join_type()->to_string())},
+        {"orderExpression", order_expression()->to_json()}, {"toleranceAssertion", tolerance_assertion() ? (*tolerance_assertion())->to_json() : "null"}};
 }
 PlanningBorrow<const AsOfJoin> AsOfJoin::create(Ptr left,Ptr right,Expression::Ptr l,Expression::Ptr r,
     std::optional<Expression::Ptr> condition,JoinType::Ptr type,std::optional<Expression::Ptr> tolerance,

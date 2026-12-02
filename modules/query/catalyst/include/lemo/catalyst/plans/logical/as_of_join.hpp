@@ -46,7 +46,7 @@ private:
         JoinType::Ptr, Expression::Ptr, std::optional<Expression::Ptr>);
 public:
     AsOfJoin(PlanningOwnerAccess &, GCArgs &&) noexcept;
-    void Trace(cppgc::Visitor *visitor) const override { BinaryNode::Trace(visitor); fields_.Trace(visitor); }
+    void Trace(cppgc::Visitor *visitor) const override { BinaryNode::Trace(visitor); fields_.Trace(visitor); resolved_cache_.Trace(visitor); }
     static PlanningBorrow<const AsOfJoin> create(Ptr left,Ptr right,Expression::Ptr left_as_of,Expression::Ptr right_as_of,
         std::optional<Expression::Ptr> condition,JoinType::Ptr join_type,std::optional<Expression::Ptr> tolerance,
         bool allow_exact_matches,AsOfJoinDirection,const AsOfJoinBackend &);
@@ -59,9 +59,9 @@ public:
     bool duplicate_resolved() const { return left()->output_set().intersect(right()->output_set()).empty(); }
     bool resolved() const override;
     std::string node_name() const override { return "AsOfJoin"; }
-    std::string arg_string(int32_t fields) const override { return join_type()->to_string()+", "+as_of_condition()->simple_string(fields); }
-    std::string code_arguments() const override { return arg_string(25); }
-    JsonFields json_fields() const override { return {{"joinType",quote_json(join_type()->to_string())},{"asOfCondition",as_of_condition()->to_json()}}; }
+    std::string arg_string(int32_t fields) const override;
+    std::string code_arguments() const override;
+    JsonFields json_fields() const override;
 protected:
     Expressions expression_arguments() const override;
     Ptr copy_with_expressions(Expressions) const override;
@@ -72,5 +72,6 @@ protected:
 private:
     PlanningFields<cppgc::Member<const Expression>, StoredOptional, cppgc::Member<const JoinType>,
         cppgc::Member<const Expression>, StoredOptional> fields_;
+    mutable PlanningFields<std::optional<bool>> resolved_cache_;
 };
 } // namespace lemo::catalyst

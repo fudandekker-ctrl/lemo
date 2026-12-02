@@ -41,7 +41,7 @@ class ExplainCommand final : public LeafRunnableCommand, public catalyst::Superv
             cppgc::Member<const ExplainFormatter>, cppgc::Member<const catalyst::Attribute>> fields; };
     friend struct catalyst::NodeFactory<ExplainCommand>;
     static GCArgs prepare(PlanningOwnerAccess &, catalyst::LogicalPlan::Ptr, ExplainMode,
-        CommandStringResultRuntime::Ptr, ExplainFormatter::Ptr = {});
+        CommandStringResultRuntime::Ptr = {}, ExplainFormatter::Ptr = {});
 public:
     ExplainCommand(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : LeafRunnableCommand(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
@@ -53,8 +53,8 @@ public:
         const std::function<catalyst::LogicalPlan::Ptr(const catalyst::LogicalPlan::Ptr &)> &) const override;
     std::string node_name() const override { return "ExplainCommand"; }
     std::string arg_string(int32_t fields) const override { return std::string(explain_mode_name(mode())) + " " + logical_plan()->simple_string(fields); }
-    std::string code_arguments() const override { return logical_plan()->as_code(); }
-    JsonFields json_fields() const override { return {{"mode", explain_mode_name(mode())}}; }
+    std::string code_arguments() const override { return logical_plan()->as_code() + ',' + quote_json(explain_mode_name(mode())); }
+    JsonFields json_fields() const override { return {{"logicalPlan", logical_plan()->to_json()}, {"mode", quote_json(explain_mode_name(mode()))}}; }
     void Trace(cppgc::Visitor *visitor) const override { LeafRunnableCommand::Trace(visitor); fields_.Trace(visitor); }
 protected:
     Expressions expression_arguments() const override { return {}; }

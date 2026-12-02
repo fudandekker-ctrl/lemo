@@ -63,4 +63,21 @@ std::string LateralSubquery::arg_string(int32_t fields) const {
     if (outer_attrs().size() > lemo::catalyst::diagnostic_field_count(fields)) text += "...";
     return text + "] joinConditions=" + std::to_string(join_cond().size());
 }
+namespace {
+std::string lateral_expression_fields(const Expression::Children &expressions, bool code) {
+    std::string text = "["; for (const auto &expression : expressions) { if (text.size() > 1) text += ','; text += code ? expression->as_code() : expression->to_json(); } return text + ']';
+}
+std::string lateral_expr_id(const ExprId &id) {
+    std::string bytes = "["; for (const auto byte : id.process_id) { if (bytes.size() > 1) bytes += ','; bytes += std::to_string(byte); }
+    return "{\"id\":" + std::to_string(id.id) + ",\"processId\":" + bytes + "]}";
+}
+}
+std::string LateralSubquery::code_arguments() const {
+    return plan()->as_code() + ',' + lateral_expression_fields(outer_attrs(), true) + ',' + lateral_expr_id(expr_id()) + ',' +
+        lateral_expression_fields(join_cond(), true) + ',' + (hint() ? quote_json(hint()->to_string()) : "null");
+}
+LateralSubquery::JsonFields LateralSubquery::json_fields() const {
+    return {{"plan", plan()->to_json()}, {"outerAttrs", lateral_expression_fields(outer_attrs(), false)}, {"exprId", lateral_expr_id(expr_id())},
+        {"joinCond", lateral_expression_fields(join_cond(), false)}, {"hint", hint() ? quote_json(hint()->to_string()) : "null"}};
+}
 } // namespace lemo::catalyst

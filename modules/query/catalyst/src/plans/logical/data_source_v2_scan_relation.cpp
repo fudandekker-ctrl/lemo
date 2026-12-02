@@ -24,9 +24,14 @@ DataSourceV2ScanRelation::GCArgs DataSourceV2ScanRelation::prepare(PlanningOwner
     auto origin = capture_origin();
     auto children = LeafLike<LogicalPlan>::prepare_children(access, {});
     if (!relation || !scan) throw std::invalid_argument("DataSourceV2ScanRelation requires relation and Scan");
-    if ((partitioning && !partitioning->empty()) || (ordering && !ordering->empty()))
-        throw UnsupportedScanPath("reported key-grouped partitioning or ordering has no native qualification");
-    validate_scan_output(*scan, output);
+    for (const auto &attribute : output)
+        if (!access.cast<const AttributeReference>(attribute)) throw std::invalid_argument("DataSourceV2ScanRelation output requires AttributeReference");
+    if (partitioning) for (const auto &expression : *partitioning)
+        if (!expression) throw std::invalid_argument("null reported partitioning expression");
+    if (ordering) for (const auto &expression : *ordering)
+        if (!expression) throw std::invalid_argument("null reported ordering expression");
+    // Source construction stores metadata only. Execution qualification stays
+    // at the existing native read and physical BatchScan boundaries.
     auto stored_output = FieldCodec<Attributes>::store(access, output);
     auto stored_partitioning = FieldCodec<std::optional<Expressions>>::store(access, partitioning);
     auto stored_ordering = FieldCodec<std::optional<SortOrder::Ordering>>::store(access, ordering);
@@ -56,14 +61,13 @@ void validate_scan_output(const Scan &scan, const LogicalPlan::Attributes &outpu
 Statistics DataSourceV2ScanRelation::compute_stats(const StatisticsOptions &options) const {
     if (const auto *reporter = dynamic_cast<const SupportsReportStatistics *>(&*scan())) {
         const auto reported = reporter->estimate_statistics();
-        const auto attributes = output();
-        const auto schema = scan()->read_schema();
         return DataSourceV2Relation::transform_v2_stats(reported, {},
-            options.default_size_in_bytes, attributes, schema);
+            options.default_size_in_bytes, output());
     }
     // Original no-SupportsReportStatistics path: size-only, no fabricated rows.
     return Statistics(BigInt(options.default_size_in_bytes));
 }
+std::string DataSourceV2ScanRelation::simple_string(int32_t max_fields) const { return "RelationV2" + arg_string(max_fields); }
 std::string DataSourceV2ScanRelation::arg_string(int32_t max_fields) const {
     std::string result = "[";
     for (size_t i = 0; i < this->output().size() && i < lemo::catalyst::diagnostic_field_count(max_fields); ++i) {
@@ -74,12 +78,26 @@ std::string DataSourceV2ScanRelation::arg_string(int32_t max_fields) const {
     return result + "] " + name();
 }
 std::string DataSourceV2ScanRelation::code_arguments() const {
-    return relation()->as_code() + ", " + quote_json(scan()->description()) + ", " + arg_string(INT32_MAX);
+    std::string attributes = "[", keys = "None", orders = "None";
+    for (const auto &attribute : output()) { if (attributes.size() > 1) attributes += ','; attributes += attribute->as_code(); }
+    if (const auto values = key_grouped_partitioning()) { keys = "Some(["; for (size_t i = 0; i < values->size(); ++i) { if (i) keys += ','; keys += (*values)[i]->as_code(); } keys += "])"; }
+    if (const auto values = ordering()) { orders = "Some(["; for (size_t i = 0; i < values->size(); ++i) { if (i) orders += ','; orders += (*values)[i]->as_code(); } orders += "])"; }
+    return relation()->as_code() + ",Scan(identity=" + std::to_string(CurrentAccess::get().identity_hash(scan())) + ")," + attributes + "]," + keys + ',' + orders;
 }
 DataSourceV2ScanRelation::JsonFields DataSourceV2ScanRelation::json_fields() const {
-    return {{"relation", relation()->to_json()}, {"scan", quote_json(scan()->description())},
-        {"keyGroupedPartitioning", key_grouped_partitioning() ? "[]" : "null"},
-        {"ordering", ordering() ? "[]" : "null"}};
+    std::string attributes = "[", keys = "null", orders = "null";
+    for (const auto &attribute : output()) { if (attributes.size() > 1) attributes += ','; attributes += attribute->to_json(); }
+    if (const auto values = key_grouped_partitioning()) { keys = "["; for (size_t i = 0; i < values->size(); ++i) { if (i) keys += ','; keys += (*values)[i]->to_json(); } keys += ']'; }
+    if (const auto values = ordering()) { orders = "["; for (size_t i = 0; i < values->size(); ++i) { if (i) orders += ','; orders += (*values)[i]->to_json(); } orders += ']'; }
+    return {{"relation", relation()->to_json()}, {"scan", "{\"identity\":" + std::to_string(CurrentAccess::get().identity_hash(scan())) + '}'},
+        {"output", attributes + ']'}, {"keyGroupedPartitioning", std::move(keys)}, {"ordering", std::move(orders)}};
+}
+LogicalPlan::Expressions DataSourceV2ScanRelation::expression_arguments() const {
+    const auto attributes = output();
+    Expressions result(attributes.begin(), attributes.end());
+    if (const auto values = key_grouped_partitioning()) result.insert(result.end(), values->begin(), values->end());
+    if (const auto values = ordering()) result.insert(result.end(), values->begin(), values->end());
+    return result;
 }
 LogicalPlan::Ptr DataSourceV2ScanRelation::copy_with_children(Children children) const {
     auto access = CurrentAccess::get();
@@ -88,26 +106,44 @@ LogicalPlan::Ptr DataSourceV2ScanRelation::copy_with_children(Children children)
 }
 LogicalPlan::Ptr DataSourceV2ScanRelation::copy_with_expressions(Expressions expressions) const {
     auto access = CurrentAccess::get();
-    if (expressions.size() != this->output().size()) throw std::invalid_argument("DataSourceV2ScanRelation output arity differs");
-    Attributes output;
-    for (const auto &expression : expressions) {
-        auto attribute = access.cast<const AttributeReference>(expression);
+    const auto keys = key_grouped_partitioning();
+    const auto orders = ordering();
+    const auto count = output().size(), key_count = keys ? keys->size() : 0, order_count = orders ? orders->size() : 0;
+    if (expressions.size() != count + key_count + order_count) throw std::invalid_argument("DataSourceV2ScanRelation expression arity differs");
+    Attributes attributes;
+    for (size_t i = 0; i < count; ++i) {
+        const auto attribute = access.cast<const AttributeReference>(expressions[i]);
         if (!attribute) throw std::invalid_argument("DataSourceV2ScanRelation output requires AttributeReference");
-        output.push_back(std::move(attribute));
+        attributes.push_back(attribute);
     }
-    return NodeFactory<DataSourceV2ScanRelation>::make(access, relation(), scan(), std::move(output), key_grouped_partitioning(), ordering());
+    std::optional<Expressions> new_keys;
+    if (keys) new_keys.emplace(expressions.begin() + count, expressions.begin() + count + key_count);
+    std::optional<SortOrder::Ordering> new_orders;
+    if (orders) {
+        new_orders.emplace();
+        for (size_t i = count + key_count; i < expressions.size(); ++i) {
+            const auto order = access.cast<const SortOrder>(expressions[i]);
+            if (!order) throw std::invalid_argument("DataSourceV2ScanRelation ordering requires SortOrder");
+            new_orders->push_back(order);
+        }
+    }
+    return NodeFactory<DataSourceV2ScanRelation>::make(access, relation(), scan(), std::move(attributes), std::move(new_keys), std::move(new_orders));
 }
 bool DataSourceV2ScanRelation::same_parameters(const LogicalPlan &plan) const {
     const auto &other = static_cast<const DataSourceV2ScanRelation &>(plan);
     if (!relation()->fast_equals(*other.relation()) || scan() != other.scan() || this->output().size() != other.output().size() ||
         bool(key_grouped_partitioning()) != bool(other.key_grouped_partitioning()) || bool(ordering()) != bool(other.ordering())) return false;
-    for (size_t i = 0; i < this->output().size(); ++i) if (!this->output()[i]->fast_equals(*other.output()[i])) return false;
+    const auto left = expression_arguments(), right = other.expression_arguments();
+    if (left.size() != right.size()) return false;
+    if (key_grouped_partitioning() && key_grouped_partitioning()->size() != other.key_grouped_partitioning()->size()) return false;
+    if (ordering() && ordering()->size() != other.ordering()->size()) return false;
+    for (size_t i = 0; i < left.size(); ++i) if (!left[i]->fast_equals(*right[i])) return false;
     return true;
 }
 size_t DataSourceV2ScanRelation::parameter_hash() const {
     auto access = CurrentAccess::get();
     size_t result = relation()->hash_code() ^ access.identity_hash(scan());
-    for (const auto &attribute : this->output()) result = result * 31 + attribute->hash_code();
+    for (const auto &expression : expression_arguments()) result = result * 31 + expression->hash_code();
     return result * 31 + bool(key_grouped_partitioning()) * 2 + bool(ordering());
 }
 } // namespace lemo::catalyst

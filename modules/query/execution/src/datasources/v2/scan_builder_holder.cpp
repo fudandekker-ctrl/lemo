@@ -7,11 +7,32 @@ ScanBuilderHolder::GCArgs ScanBuilderHolder::prepare(PlanningOwnerAccess &access
     if (!relation || !builder) throw std::invalid_argument("ScanBuilderHolder requires its relation and builder");
     StoredOutput stored;
     for (auto attribute : output) {
-        if (!attribute) throw std::invalid_argument("null scan holder output");
+        if (!access.cast<const c::AttributeReference>(attribute)) throw std::invalid_argument("ScanBuilderHolder output requires AttributeReference");
         stored.push_back(access.member(attribute));
     }
     return {capture_origin(), c::LeafLike<c::LogicalPlan>::prepare_children(access, {}),
         std::move(stored), access.member(relation), access.member(builder)};
+}
+void ScanBuilderHolder::set_output(Attributes output) const {
+    auto access = c::CurrentAccess::get();
+    StoredOutput stored;
+    for (auto attribute : output) {
+        if (!access.cast<const c::AttributeReference>(attribute)) throw std::invalid_argument("ScanBuilderHolder output requires AttributeReference");
+        stored.push_back(access.member(attribute));
+    }
+    output_ = std::move(stored);
+}
+std::string ScanBuilderHolder::code_arguments() const {
+    std::string attributes = "[";
+    for (const auto &attribute : output()) { if (attributes.size() > 1) attributes += ','; attributes += attribute->as_code(); }
+    return attributes + "]," + relation()->as_code() + ",ScanBuilder(identity=" +
+        std::to_string(c::CurrentAccess::get().identity_hash(builder())) + ')';
+}
+ScanBuilderHolder::JsonFields ScanBuilderHolder::json_fields() const {
+    std::string attributes = "[";
+    for (const auto &attribute : output()) { if (attributes.size() > 1) attributes += ','; attributes += attribute->to_json(); }
+    return {{"output", attributes + ']'}, {"relation", relation()->to_json()},
+        {"builder", "{\"identity\":" + std::to_string(c::CurrentAccess::get().identity_hash(builder())) + '}'}};
 }
 void ScanBuilderHolder::set_aggregate(c::connector::aggregate::Aggregation::Ptr aggregate,
         Attributes output, const c::AttributeMap<c::Expression::Ptr> &mapping) const {
@@ -19,7 +40,7 @@ void ScanBuilderHolder::set_aggregate(c::connector::aggregate::Aggregation::Ptr 
     auto access = c::CurrentAccess::get();
     StoredOutput stored;
     for (auto attribute : output) {
-        if (!attribute) throw std::invalid_argument("null aggregate output");
+        if (!access.cast<const c::AttributeReference>(attribute)) throw std::invalid_argument("ScanBuilderHolder output requires AttributeReference");
         stored.push_back(access.member(attribute));
     }
     auto stored_map = c::FieldCodec<c::AttributeMap<c::Expression::Ptr>>::store(access, mapping);
@@ -70,10 +91,16 @@ ScanBuilderHolder::Ptr ScanBuilderHolder::copy_with_expressions(Expressions expr
 bool ScanBuilderHolder::same_parameters(const c::LogicalPlan &other) const {
     const auto &holder = static_cast<const ScanBuilderHolder &>(other);
     auto access = c::CurrentAccess::get();
-    return access.same_identity(builder(), holder.builder()) && relation()->fast_equals(*holder.relation());
+    if (!access.same_identity(builder(), holder.builder()) || !relation()->fast_equals(*holder.relation())) return false;
+    const auto left = output(), right = holder.output();
+    if (left.size() != right.size()) return false;
+    for (size_t i = 0; i < left.size(); ++i) if (!left[i]->fast_equals(*right[i])) return false;
+    return true;
 }
 size_t ScanBuilderHolder::parameter_hash() const {
-    return c::CurrentAccess::get().identity_hash(builder()) ^ relation()->hash_code();
+    size_t hash = c::CurrentAccess::get().identity_hash(builder()) ^ relation()->hash_code();
+    for (const auto &attribute : output()) hash = hash * 31U + attribute->hash_code();
+    return hash;
 }
 void ScanBuilderHolder::Trace(cppgc::Visitor *visitor) const {
     LeafNode::Trace(visitor);

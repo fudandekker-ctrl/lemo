@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "lemo/catalyst/analysis/planning_native_error.hpp"
+#include "lemo/catalyst/trees/origin.hpp"
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -25,14 +26,16 @@
 namespace lemo::catalyst {
 class NameResolutionError : public std::runtime_error, public PlanningNativeError<NameResolutionError> {
 public:
-    NameResolutionError(std::string condition, std::string sql_state, std::map<std::string, std::string> parameters)
-        : std::runtime_error(condition), condition(std::move(condition)), sql_state(std::move(sql_state)), parameters(std::move(parameters)) {}
+    NameResolutionError(std::string condition, std::string sql_state, std::map<std::string, std::string> parameters, Origin source_origin = {})
+        : std::runtime_error(condition), condition(std::move(condition)), sql_state(std::move(sql_state)), parameters(std::move(parameters)), origin(prepare_origin(source_origin)) {}
     const std::string condition, sql_state;
     const std::map<std::string, std::string> parameters;
+    const Origin origin;
 };
 template<> struct NativeQualification<NameResolutionError> {
     static NameResolutionError prepare(NameResolutionError value) { return value; }
-    // This exact error owns only standard native diagnostic strings/maps.
+    // This exact error owns diagnostic strings/maps and sealed Origin metadata.
+    // The constructor deep-copies Origin SQL/stack attachments, retaining no external deleter.
     static void validate(const NameResolutionError &) {}
 };
 

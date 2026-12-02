@@ -214,6 +214,8 @@ public:
     int32_t optimizer_in_set_conversion_threshold() const;
     bool avoid_collapse_udf_with_expensive_expr() const;
     bool serializer_nested_schema_pruning_enabled() const;
+    bool arrow_spark_r_enabled() const;
+    bool lazy_set_operator_output() const;
     bool legacy_array_exists_follows_three_valued_logic() const;
     bool chunk_base64_string_enabled() const;
     bool legacy_null_in_empty_behavior() const;

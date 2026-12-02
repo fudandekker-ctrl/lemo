@@ -66,8 +66,10 @@ std::string CollectMetrics::arg_string(int32_t fields) const {
     return text + "], " + std::to_string(dataframe_id());
 }
 CollectMetrics::JsonFields CollectMetrics::json_fields() const {
-    return {{"name", quote_json(name())}, {"metricCount", std::to_string(metrics().size())},
-            {"dataframeId", std::to_string(dataframe_id())}};
+    std::string values = "[";
+    for (const auto &metric : metrics()) { if (values.size() > 1) values += ','; values += metric->to_json(); }
+    return {{"name", quote_json(name())}, {"metrics", values + ']'},
+            {"metricCount", std::to_string(metrics().size())}, {"dataframeId", std::to_string(dataframe_id())}};
 }
 LateralJoin::GCArgs LateralJoin::prepare(PlanningOwnerAccess &access,Ptr left,PlanningBorrow<const LateralSubquery> right,JoinType::Ptr type,std::optional<ExprPtr> condition) {
     Children raw{std::move(left)};auto origin=capture_origin();auto children=UnaryLike<LogicalPlan>::prepare_children(access,std::move(raw));
@@ -131,7 +133,11 @@ std::string LateralJoin::arg_string(int32_t fields) const {
     return right()->simple_string(fields) + ", " + join_type()->to_string() +
         (condition() ? ", " + (*condition())->simple_string(fields) : "");
 }
+std::string LateralJoin::code_arguments() const {
+    return left()->as_code() + ',' + right()->as_code() + ',' + quote_json(join_type()->to_string()) + ',' + (condition() ? (*condition())->as_code() : "null");
+}
 LateralJoin::JsonFields LateralJoin::json_fields() const {
-    return {{"joinType", quote_json(join_type()->to_string())}, {"hasCondition", condition() ? "true" : "false"}};
+    return {{"left", left()->to_json()}, {"right", right()->to_json()}, {"joinType", quote_json(join_type()->to_string())},
+        {"condition", condition() ? (*condition())->to_json() : "null"}};
 }
 } // namespace lemo::catalyst

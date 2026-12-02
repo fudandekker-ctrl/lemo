@@ -93,7 +93,7 @@ void structure_and_output() {
     auto width=planning_node<c::Union>(left,planning_node<Source>(Attrs{b,b}));
     check(!width->resolved(),"width mismatch stays unresolved");rejects([&] {width->output();},"arity mismatch");
     auto wide=planning_node<c::Union>(left,planning_node<Source>(Attrs{planning_node<c::AttributeReference>("wide",d::LogicalType::BIGINT)}));
-    check(!wide->resolved(),"type mismatch stays unresolved");rejects([&] {wide->output();},"aligned native types");
+    check(!wide->resolved(),"type mismatch stays unresolved");rejects([&] {wide->output();},"incompatible native types");
     auto text1=planning_node<Source>(Attrs{planning_node<c::AttributeReference>("s",d::LogicalType::VARCHAR_COLLATION("nocase"))});
     auto text2=planning_node<Source>(Attrs{planning_node<c::AttributeReference>("s",d::LogicalType::VARCHAR)});
     check(!planning_node<c::Union>(text1,text2)->resolved(),"collation is part of native type identity");

@@ -22,6 +22,7 @@
 #include "lemo/catalyst/util/case_insensitive_string_map.hpp"
 #include "lemo/catalyst/plans/logical/planning_native_relations.hpp"
 #include "lemo/catalyst/trees/planning_fields.hpp"
+#include "lemo/catalyst/table_identifier.hpp"
 namespace lemo::catalyst {
 class UnresolvedRelation final : public UnresolvedLeafNode, public NamedRelation {
 private:
@@ -34,6 +35,13 @@ private:
     friend struct NodeFactory<UnresolvedRelation>;
     static GCArgs prepare(PlanningOwnerAccess &, std::vector<std::string>,
         CaseInsensitiveStringMap = CaseInsensitiveStringMap{}, bool = false);
+    static GCArgs prepare(PlanningOwnerAccess &access, const TableIdentifier &identifier) {
+        return prepare(access, identifier.name_parts());
+    }
+    static GCArgs prepare(PlanningOwnerAccess &access, const TableIdentifier &identifier,
+            CaseInsensitiveStringMap options, bool streaming) {
+        return prepare(access, identifier.name_parts(), std::move(options), streaming);
+    }
 public:
     inline static constexpr const char *required_write_privileges="__required_write_privileges__";
     UnresolvedRelation(PlanningOwnerAccess &, GCArgs &&) noexcept;
@@ -47,7 +55,7 @@ public:
     PlanningBorrow<const UnresolvedRelation> clear_write_privileges() const;
     std::string node_name() const override { return "UnresolvedRelation"; }
     std::string arg_string(int32_t) const override { return table_name() + (is_streaming()?", streaming=true":""); }
-    std::string code_arguments() const override { return arg_string(25); }
+    std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
     Expressions expression_arguments() const override { return {}; }

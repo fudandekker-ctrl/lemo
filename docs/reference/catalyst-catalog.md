@@ -612,9 +612,11 @@ StagedTable 真实继承 Table，保留 commitStagedChanges/abortStagedChanges �
 
 四字段分别参与复制/相等/hash，catalog 和 table 沿既有 managed 服务身份、Identifier 沿现有受约束的 IdentifierImpl 值域、属性序列沿结构比较；两个同名 provider 实例不合并。native TableCatalog 为独立 mixin，prepare 校验同一对象具有 CatalogPlugin，再由它读取名字；不添加第二 catalog 或复制服务。原始表达式重写仍要求 Attribute，clone 不拿已限定 output 覆盖原始 outputAttributes。原生 graph 的 null 依赖/属性拒绝、受约束 Identifier 值域及非 JVM 字节一致的显示/JSON/hash 为既有表示边界，不宣称任意 JVM 插件自定义 equals/反射支持。
 
-companion 的 public create(catalog, identifier, table) 名义签名保留（native 显式 owner access），**函数体仍为明确 mock**，在 table.columns/schema 或 CharVarchar 转换之前拒绝。源工厂应从 columns.asSchema 保留字段元信息、将 CHAR/VARCHAR 替换为 String，再 toAttributes 生成新 ExprId；未用 Table.schema、空属性或普通 DuckDB VARCHAR 转换冒充这套行为。此工厂、完整 CharVarcharUtils/列转 schema、目录解析规则/生产 lookup 和 ShowCreateTable 等后续命令没有自动纳入运行支持。
+companion 的 public create(catalog, identifier, table) 由既有 analysis consumer [data_source_v2_relation.cpp](../../modules/query/catalyst/src/plans/logical/data_source_v2_relation.cpp) 实现：先验证依赖，再调用一次 table.columns，经 CatalogV2Util.v2_columns_to_struct_type 保留注释、CURRENT_DEFAULT/EXISTS_DEFAULT、任意合法元信息与嵌套类型注解，逐字段生成新 ExprId 和未限定 Attribute。默认 SQL 只保存文字，已有 literal 默认值沿现有 helper 编码，不在 LP 求值。纯描述仍归 plans，不新增反向依赖或执行阶段。
 
-配套定义断言在 [command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp)，覆盖上述原始/派生属性、四字段独立比较、复制及类型拒绝、特殊/简单名称、空字段与 namespace、DUMMY、工厂无 provider 副作用和 PP 非 child 持有。未编译/运行 C++，未提供 schema 工厂、GC/并发或真实命令结果的运行认证。
+原生 VARCHAR 已是计算 String；缺少来源长度/raw-type 元信息的原生 CHAR（包括嵌套字段）明确拒绝，不能冒充完整 CharVarcharUtils 支持。Table.columns 的非空 schema 默认反向转换仍未实现；此工厂不绕过 provider columns 去读 schema。目录解析规则、生产 lookup、ShowColumns/ShowCreateTable 的执行支持没有随 LP 工厂完成。完整四字段 code/JSON 包含原始 outputAttributes 和分段 Identifier；诊断不是 JVM 反射字节格式。
+
+本批 [logical_plan_test.cpp](../../modules/query/catalyst/tests/logical_plan_test.cpp) 覆盖真实 columns 工厂、空列、重复名、元信息/default、嵌套注解、限定名、复制/Origin/tag、错误元信息和未合格 CHAR；[logical_descriptions_test.cpp](../../modules/query/native_planning/tests/logical_descriptions_test.cpp) 验证 Analyzer/Optimizer 三处在 provider 调用前拒绝原始 ResolvedTable。既有 [command_exec_test.cpp](../../modules/query/execution/tests/command_exec_test.cpp) 的 PP 定义断言保留，旧工厂 mock 断言改为非法依赖无副作用检查；完整 PP 命令夹具未在本批运行，不作为执行证据。本批独立审查完成；`runs/test-runner/20261201T175210Z-46ac35f5/report.json` 的实例/准入/模块/文档通过，相邻 V2 relation 夹具缺 SQLConf 宿主导致失败，补用现有真实 planner_conf_fixture 后由 `runs/test-runner/20261201T175448Z-d772277c/report.json` 通过 consumer/模块/文档。产品未因夹具修复改变；上游实读 v2ResolutionPlans.scala:168–189、CatalogV2Util.scala:529–567、CharVarcharUtils.scala:32–49 及 CatalogV2UtilSuite（实际 DataSourceV2Relation 标识保留用例），未运行上游测试。
 
 <a id="batch-write-definition"></a>
 ## BatchWrite 与 WriterCommitMessage[]（定义完成，运行未接）

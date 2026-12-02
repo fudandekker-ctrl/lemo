@@ -34,13 +34,14 @@ std::string DefaultExplainFormatter::explain(QueryExecution::Ptr query, ExplainM
 }
 ExplainCommand::GCArgs ExplainCommand::prepare(PlanningOwnerAccess &access, c::LogicalPlan::Ptr logical, ExplainMode mode,
         CommandStringResultRuntime::Ptr text, ExplainFormatter::Ptr formatter) {
-    if (!logical || !text) throw std::invalid_argument("ExplainCommand requires its actual plan and text result backend");
+    if (!logical) throw std::invalid_argument("ExplainCommand requires its actual plan");
     (void)explain_mode_name(mode);
     if (!formatter) formatter = c::NodeFactory<DefaultExplainFormatter>::make(access);
     return {capture_origin(), prepare_children(access, {}), {access.member(logical), mode, access.member(text), access.member(formatter),
         access.member(c::NodeFactory<c::AttributeReference>::make(access, "plan", duckdb::LogicalType::VARCHAR, true))}};
 }
 CollectedPlanResult::Ptr ExplainCommand::run(QueryExecutionSession::Ptr session) const {
+    if (!text_runtime()) throw UnsupportedQueryExecutionPath("ExplainCommand description has no installed text result backend");
     if (!session) throw std::invalid_argument("ExplainCommand requires its actual Session");
     std::vector<std::string> lines;
     try {

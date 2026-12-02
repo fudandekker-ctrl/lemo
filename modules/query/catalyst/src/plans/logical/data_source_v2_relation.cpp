@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/plans/logical/data_source_v2_relation.hpp"
+#include "lemo/catalyst/plans/logical/v2_resolution_plans.hpp"
 #include "lemo/catalyst/catalog/catalog_v2_util.hpp"
 #include "lemo/catalyst/catalog/supports_metadata_columns.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
@@ -134,6 +135,7 @@ Statistics DataSourceV2Relation::transform_v2_stats(const ScanStatistics &report
     return Statistics(BigInt(reported.size_in_bytes.value_or(default_bytes)), std::move(rows),
         AttributeMap<ColumnStat>(std::move(entries)));
 }
+std::string DataSourceV2RelationBase::simple_string(int32_t max_fields) const { return "RelationV2" + arg_string(max_fields); }
 std::string DataSourceV2RelationBase::arg_string(int32_t max_fields) const {
     std::string result = "[";
     for (size_t i = 0; i < this->output().size() && i < lemo::catalyst::diagnostic_field_count(max_fields); ++i) {
@@ -145,15 +147,30 @@ std::string DataSourceV2RelationBase::arg_string(int32_t max_fields) const {
     if (catalog() && identifier()) result += catalog()->name() + '.' + identifier()->to_string();
     return result + ' ' + name();
 }
-std::string DataSourceV2RelationBase::code_arguments() const { return arg_string(INT32_MAX); }
+std::string DataSourceV2RelationBase::code_arguments() const {
+    const auto fields = json_fields();
+    std::string attributes = "[";
+    for (const auto &attribute : output()) { if (attributes.size() > 1) attributes += ','; attributes += attribute->as_code(); }
+    return fields[0].second + ',' + attributes + "]," + fields[2].second + ',' + fields[3].second + ',' + fields[4].second;
+}
 DataSourceV2RelationBase::JsonFields DataSourceV2RelationBase::json_fields() const {
-    std::string options = "{";
-    for (const auto &entry : this->options().as_case_sensitive_map()) {
-        if (options.size() > 1) options += ',';
-        options += quote_json(entry.first) + ':' + quote_json(entry.second);
+    auto access = CurrentAccess::get();
+    std::string options_text = "{", attributes = "[";
+    for (const auto &entry : options().as_case_sensitive_map()) {
+        if (options_text.size() > 1) options_text += ',';
+        options_text += quote_json(entry.first) + ':' + quote_json(entry.second);
     }
-    return {{"table", quote_json(table()->name())}, {"catalog", catalog() ? quote_json(catalog()->name()) : "null"},
-        {"identifier", identifier() ? quote_json(identifier()->to_string()) : "null"}, {"options", options + '}'}};
+    for (const auto &attribute : output()) { if (attributes.size() > 1) attributes += ','; attributes += attribute->to_json(); }
+    std::string id = "null";
+    if (identifier()) {
+        id = "{\"namespace\":[";
+        for (size_t i = 0; i < identifier()->name_space().size(); ++i) { if (i) id += ','; id += quote_json(identifier()->name_space()[i]); }
+        id += "],\"name\":" + quote_json(identifier()->name()) + '}';
+    }
+    return {{"table", "{\"identity\":" + std::to_string(access.identity_hash(table())) + '}'},
+        {"output", attributes + ']'},
+        {"catalog", catalog() ? "{\"identity\":" + std::to_string(access.identity_hash(catalog())) + '}' : "null"},
+        {"identifier", std::move(id)}, {"options", options_text + '}'}};
 }
 bool DataSourceV2RelationBase::same_parameters(const LogicalPlan &node) const {
     const auto &other = static_cast<const DataSourceV2RelationBase &>(node);
@@ -171,14 +188,46 @@ size_t DataSourceV2RelationBase::parameter_hash() const {
     for (const auto &attribute : this->output()) hash ^= attribute->hash_code() + (hash << 6) + (hash >> 2);
     return hash;
 }
+namespace {
+void qualify_v2_string_metadata_type(const duckdb::LogicalType &type, const char *context) {
+    // Native VARCHAR is already the computational StringType. Fixed-length
+    // source CHAR metadata cannot be invented from an unqualified native CHAR.
+    if (type.id() == duckdb::LogicalTypeId::CHAR)
+        throw UnsupportedAnalysisPath(std::string(context) + " source CHAR length metadata conversion");
+    if (type.InternalType() == duckdb::PhysicalType::STRUCT) {
+        for (const auto &child : duckdb::StructType::GetChildTypes(type)) qualify_v2_string_metadata_type(child.second, context);
+    } else if (type.id() == duckdb::LogicalTypeId::LIST || type.id() == duckdb::LogicalTypeId::MAP) {
+        qualify_v2_string_metadata_type(duckdb::ListType::GetChildType(type), context);
+    } else if (type.id() == duckdb::LogicalTypeId::ARRAY) {
+        qualify_v2_string_metadata_type(duckdb::ArrayType::GetChildType(type), context);
+    }
+}
+}
+PlanningBorrow<const ResolvedTable> ResolvedTable::create(PlanningOwnerAccess &access, PlanningBorrow<const TableCatalog> catalog,
+        std::shared_ptr<const Identifier> identifier, PlanningBorrow<const Table> table) {
+    if (!catalog || !access.cast<const CatalogPlugin>(catalog) || !identifier || !table)
+        throw std::invalid_argument("null or incomplete ResolvedTable dependency");
+    const auto schema = CatalogV2Util::v2_columns_to_struct_type(table->columns());
+    Attributes attributes;
+    for (const auto &field : schema.fields) {
+        NativeQualification<duckdb::LogicalType>::validate(field.data_type);
+        qualify_v2_string_metadata_type(field.data_type, "ResolvedTable.create");
+        attributes.push_back(NodeFactory<AttributeReference>::make(access, field.name, field.data_type, field.nullable, field.metadata,
+            ExprId::new_expr_id(), std::vector<std::string>{}, field.type_annotations));
+    }
+    return NodeFactory<ResolvedTable>::make(access, std::move(catalog), std::move(identifier), std::move(table), std::move(attributes));
+}
 PlanningBorrow<const DataSourceV2Relation> DataSourceV2Relation::create(PlanningOwnerAccess &access, TablePtr table,
         CatalogPtr catalog, IdPtr id, CaseInsensitiveStringMap options) {
     if (!table) throw std::invalid_argument("null DataSourceV2Relation Table");
     const auto schema = CatalogV2Util::v2_columns_to_struct_type(table->columns());
     Attributes output;
-    for (const auto &field : schema.fields)
+    for (const auto &field : schema.fields) {
+        NativeQualification<duckdb::LogicalType>::validate(field.data_type);
+        qualify_v2_string_metadata_type(field.data_type, "DataSourceV2Relation.create");
         output.push_back(NodeFactory<AttributeReference>::make(access, field.name, field.data_type, field.nullable, field.metadata,
             ExprId::new_expr_id(), std::vector<std::string>{}, field.type_annotations));
+    }
     return NodeFactory<DataSourceV2Relation>::make(access, std::move(table), std::move(output), std::move(catalog), std::move(id), std::move(options));
 }
 LogicalPlan::Ptr DataSourceV2Relation::new_instance() const {

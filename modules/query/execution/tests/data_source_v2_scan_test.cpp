@@ -1,3 +1,4 @@
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -39,7 +40,9 @@ void check(bool value, const char *message) { if (!value) throw std::runtime_err
 template<class Function> void rejects(Function function, const std::string &message) {
     try { function(); }
     catch (const std::exception &error) {
-        check(std::string(error.what()).find(message) != std::string::npos, "unexpected scan error"); return;
+        if (std::string(error.what()).find(message) == std::string::npos)
+            throw std::runtime_error("expected scan error containing [" + message + "], got [" + error.what() + "]");
+        return;
     }
     throw std::runtime_error("expected scan failure: " + message);
 }
@@ -190,6 +193,50 @@ auto build_scan(const State::Ptr &state) {
     return make<v::BatchScanExec>(scanned->output(), scanned->scan(), e::SparkPlan::Expressions{},
         scanned->ordering(), scanned->relation()->table(), scanned->key_grouped_partitioning());
 }
+void scan_holder_description_contracts() {
+    auto state = make<State>();
+    const auto source = relation(state);
+    const auto builder = make<Builder>(state);
+    c::LogicalPlan::Attributes attributes;
+    for (int i = 0; i < 27; ++i) attributes.push_back(make<c::AttributeReference>("holder_" + std::to_string(i), d::LogicalType::INTEGER));
+    auto holder = make<v::ScanBuilderHolder>(attributes, source, builder);
+    auto equal = make<v::ScanBuilderHolder>(attributes, source, builder);
+    auto changed = attributes; changed.back() = attributes.back()->with_name("changed");
+    auto different = make<v::ScanBuilderHolder>(changed, source, builder);
+    check(holder->fast_equals(*equal) && holder->hash_code() == equal->hash_code() && !holder->fast_equals(*different),
+        "source Product equality includes every output attribute, relation and actual builder identity");
+    check(!holder->fast_equals(*make<v::ScanBuilderHolder>(attributes, source, make<Builder>(state))), "separate builders retain service identity");
+    check(holder->children().empty() && holder->inner_children().empty() && holder->expressions().size() == 27 && holder->resolved() &&
+        holder->as_code().find("holder_26") != std::string::npos && holder->to_json().find("holder_26") != std::string::npos &&
+        holder->to_json().find("builder") != std::string::npos && holder->to_json().find("relation") != std::string::npos,
+        "holder has three complete Product diagnostics, output expressions and no ordinary or inner children");
+    const auto defaults = holder->pushed_down_operators();
+    check(!defaults->aggregation() && !defaults->sample() && !defaults->limit() && !defaults->offset() &&
+        defaults->sort_values().empty() && defaults->pushed_predicates().empty() && holder->pushed_aggregate_output_map().size() == 0, "all seven non-Product states start empty");
+    const auto aggregate = make<c::connector::aggregate::Aggregation>(std::vector<c::connector::aggregate::AggregateFunc::Ptr>{}, c::connector::Expression::Children{});
+    const auto predicate = make<c::connector::filter::PredicateValue>("opaque", c::connector::Expression::Children{});
+    holder->set_aggregate(aggregate, attributes, c::AttributeMap<c::Expression::Ptr>({{attributes.front(), source->output().front()}}));
+    const auto order = make<c::connector::SortValue>(make<c::connector::FieldReference>(std::vector<std::string>{"key"}),
+        c::connector::SortDirection::Ascending, c::connector::NullOrdering::NullsFirst);
+    holder->set_ordering({order});
+    holder->set_limit(0); holder->set_offset(-1); holder->set_sample({0.0, 1.0, false, 42}); holder->set_predicates({predicate});
+    check(holder->fast_equals(*equal) && holder->pushed_aggregate() == aggregate && holder->pushed_aggregate_output_map().size() == 1 && holder->pushed_down_operators()->sort_values().size() == 1,
+        "non-Product pushdown state is shared mutability and excluded from equality");
+    const c::TreeNodeTag<std::string> tag{"holder-tag"}; holder->set_tag_value(tag, std::string("kept"));
+    auto clone = cast<v::ScanBuilderHolder>(holder->clone());
+    check(clone && clone->fast_equals(*holder) && clone->builder() == builder && clone->relation() == source && clone->get_tag_value(tag) == "kept" &&
+        !clone->pushed_aggregate() && clone->pushed_aggregate_output_map().size() == 0 && !clone->pushed_down_operators()->sample() &&
+        !clone->pushed_down_operators()->limit() && !clone->pushed_down_operators()->offset() && clone->pushed_down_operators()->pushed_predicates().empty() && clone->pushed_down_operators()->sort_values().empty(),
+        "source Product clone resets seven non-Product states while preserving provider identities and tree tags");
+    holder->set_output(changed);
+    check(holder->output().back()->name() == "changed" && !holder->fast_equals(*equal), "source var output changes Product equality independently of aggregation");
+    auto rewritten = cast<v::ScanBuilderHolder>(equal->map_expressions([](const c::Expression::Ptr &expression) { return cast<c::Attribute>(expression)->with_name("rewritten"); }));
+    check(rewritten && rewritten->output().front()->name() == "rewritten" && rewritten->builder() == builder && !rewritten->pushed_aggregate(), "output expression copy retains actual builder and resets non-Product state");
+    rejects([&] { make<v::ScanBuilderHolder>(c::LogicalPlan::Attributes{c::UnresolvedAttribute::quoted("x")}, source, builder); }, "requires AttributeReference");
+    check(state->builders() == 0 && state->builds() == 0 && state->batches() == 0 && state->partition_calls() == 0,
+        "holder descriptions and copies never ask a provider to build or execute scans");
+}
+
 void planning_and_occurrences() {
     auto state = make<State>(); auto source = relation(state);
     auto alias = make<c::Alias>(source->output()[1], "projected_value");
@@ -200,8 +247,8 @@ void planning_and_occurrences() {
     auto final_project = cast<c::Project>(lowered);
     auto final_filter = cast<c::Filter>(final_project->child());
     auto scan_relation = cast<c::DataSourceV2ScanRelation>(final_filter->child());
-    check(final_project->project_list()[0] == alias && final_filter->condition() == condition &&
-        scan_relation->output()[0]->expr_id() == source->output()[0]->expr_id(),
+    check(final_project->project_list()[0]->fast_equals(*alias) && final_project->project_list()[0]->expr_id() == alias->expr_id() &&
+        final_filter->condition()->fast_equals(*condition) && scan_relation->output()[0]->expr_id() == source->output()[0]->expr_id(),
         "no-pushdown path preserves Project/Filter and relation ExprId");
     check(state->builders() == 1 && state->builds() == 1 && state->batches() == 0 && state->partition_calls() == 0,
         "builder creates metadata Scan without obtaining execution partitions");
@@ -290,7 +337,8 @@ void failures_and_capability_boundaries() {
         auto null_result = make<State>();
         null_result->null_builder() = factory;
         null_result->null_scan() = !factory;
-        rejects([&] { make<v::V2ScanRelationPushDown>()->apply(relation(null_result)); }, "returned null");
+        rejects([&] { make<v::V2ScanRelationPushDown>()->apply(relation(null_result)); },
+            factory ? "SupportsRead returned no ScanBuilder" : "ScanBuilder returned no Scan");
     }
     auto null_batch = make<State>(); null_batch->null_batch() = true;
     rejects([&] { build_scan(null_batch)->batch(); }, "returned null");
@@ -312,6 +360,7 @@ void failures_and_capability_boundaries() {
 }
 int main() {
     try {
+        lemo::test::physical::owner_run(scan_holder_description_contracts);
         lemo::test::physical::owner_run(planning_and_occurrences);
         ordinary_lazy_values_and_copy();
         lemo::test::physical::owner_run(failures_and_capability_boundaries);

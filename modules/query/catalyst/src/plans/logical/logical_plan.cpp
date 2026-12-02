@@ -19,8 +19,10 @@
 #include "lemo/catalyst/analysis/name_resolution_error.hpp"
 #include "lemo/catalyst/util/attribute_name_parser.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/errors/data_type_errors_base.hpp"
 
 namespace lemo::catalyst {
+namespace { struct MetadataErrorFormatter final : lemo::sql::errors::DataTypeErrorsBase {}; }
 LogicalPlan::Attributes LogicalPlan::metadata_output() const {
     Attributes result;
     for (const auto &child : children()) {
@@ -53,16 +55,16 @@ PlanningBorrow<const AttributeReference> LogicalPlan::get_metadata_attribute_by_
         auto metadata = MetadataAttributeWithLogicalName::unapply(reference);
         if (metadata && std::find(available.begin(),available.end(),metadata->second) == available.end()) available.push_back(metadata->second);
     }
-    std::map<std::string,std::string> parameters{{"objectName",quote_resolution_name({name})}};
+    std::map<std::string,std::string> parameters{{"objectName",MetadataErrorFormatter{}.to_sql_id(name)}};
     if (!available.empty()) {
         std::string proposal;
         for (size_t i=0;i<std::min<size_t>(available.size(),5);++i) {
             if (i) proposal += ", ";
-            proposal += quote_resolution_name({available[i]});
+            proposal += MetadataErrorFormatter{}.to_sql_id(available[i]);
         }
         parameters.emplace("proposal",std::move(proposal));
     }
-    throw NameResolutionError(available.empty()?"UNRESOLVED_COLUMN.WITHOUT_SUGGESTION":"UNRESOLVED_COLUMN.WITH_SUGGESTION","42703",std::move(parameters));
+    throw NameResolutionError(available.empty()?"UNRESOLVED_COLUMN.WITHOUT_SUGGESTION":"UNRESOLVED_COLUMN.WITH_SUGGESTION","42703",std::move(parameters),origin());
 }
 bool LogicalPlan::is_streaming() const {
     auto &slot = logical_fields_.get<0>();

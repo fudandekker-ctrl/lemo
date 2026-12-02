@@ -47,8 +47,23 @@ public:
     void Trace(cppgc::Visitor *visitor) const override { UnaryNode::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "FlatMapGroupsInPandas"; }
     std::string arg_string(int32_t limit) const override { return function_expr()->simple_string(limit); }
-    std::string code_arguments() const override { return arg_string(25); }
-    JsonFields json_fields() const override { return {}; }
+    std::string code_arguments() const override {
+        const auto attributes_code = [](const Attributes &attributes) {
+            std::string text = "[";
+            for (const auto &attribute : attributes) { if (text.size() > 1) text += ','; text += attribute->as_code(); }
+            return text + ']';
+        };
+        return attributes_code(grouping_attributes()) + ',' + function_expr()->as_code() + ',' + attributes_code(output()) + ',' + child()->as_code();
+    }
+    JsonFields json_fields() const override {
+        const auto attributes_json = [](const Attributes &attributes) {
+            std::string text = "[";
+            for (const auto &attribute : attributes) { if (text.size() > 1) text += ','; text += attribute->to_json(); }
+            return text + ']';
+        };
+        return {{"groupingAttributes", attributes_json(grouping_attributes())}, {"functionExpr", function_expr()->to_json()},
+            {"output", attributes_json(output())}, {"child", child()->to_json()}};
+    }
 protected:
     Expressions expression_arguments() const override {
         const auto grouping = grouping_attributes(), result = output();

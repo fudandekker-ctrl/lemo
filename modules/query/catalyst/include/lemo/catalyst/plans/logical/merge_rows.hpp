@@ -41,10 +41,7 @@ private:
     static GCArgs prepare(PlanningOwnerAccess &, Expression::Ptr, Expression::Ptr, Instructions,
         Instructions, Instructions, bool, Attributes, Ptr, Options);
     static GCArgs prepare(PlanningOwnerAccess &access, Expression::Ptr source, Expression::Ptr target,
-        Instructions matched, Instructions not_matched, Instructions by_source, bool cardinality, Attributes output, Ptr child) {
-        return prepare(access, std::move(source), std::move(target), std::move(matched), std::move(not_matched),
-            std::move(by_source), cardinality, std::move(output), std::move(child), Options{});
-    }
+        Instructions matched, Instructions not_matched, Instructions by_source, bool cardinality, Attributes output, Ptr child);
 public:
     MergeRows(PlanningOwnerAccess &, GCArgs &&) noexcept;
     inline static constexpr const char *row_id = "__row_id";
@@ -64,7 +61,7 @@ public:
     std::string node_name() const override { return "MergeRows"; }
     std::string simple_string(int32_t max_fields = 25) const override;
     std::string arg_string(int32_t) const override;
-    std::string code_arguments() const override { return arg_string(25); }
+    std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
     Expressions expression_arguments() const override;
@@ -101,8 +98,8 @@ public:
     void Trace(cppgc::Visitor *visitor) const override { Instruction::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "Keep"; }
     std::string arg_string(int32_t) const override;
-    std::string code_arguments() const override { return arg_string(25); }
-    JsonFields json_fields() const override { return {}; }
+    std::string code_arguments() const override;
+    JsonFields json_fields() const override;
 protected:
     Ptr copy_with_children(Children) const override;
     bool same_parameters(const Expression &) const override { return true; }
@@ -127,7 +124,7 @@ public:
     std::string node_name() const override { return "Discard"; }
     std::string arg_string(int32_t max_fields) const override { return child()->simple_string(max_fields); }
     std::string code_arguments() const override { return child()->as_code(); }
-    JsonFields json_fields() const override { return {}; }
+    JsonFields json_fields() const override;
 protected:
     Ptr copy_with_children(Children children) const override {
         auto access = CurrentAccess::get();
@@ -152,7 +149,7 @@ public:
     void Trace(cppgc::Visitor *visitor) const override { Instruction::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "Split"; }
     std::string arg_string(int32_t) const override;
-    std::string code_arguments() const override { return arg_string(25); }
+    std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
     Ptr copy_with_children(Children) const override;
