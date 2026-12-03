@@ -60,6 +60,10 @@ template<class T> e::PlanningBorrow<const T> actual_input_regions(e::PlanningBor
         require(regions.size()==1,"native metrics alignment requires its unary input");
         return access.cast<const T>(collector->with_native_input(regions[0]));
     }
+    if (auto generated=access.cast<const e::GenerateExec>(node)) {
+        require(regions.size()==1,"native Generate alignment requires its unary input");
+        return access.cast<const T>(generated->with_native_input(regions[0]));
+    }
     return access.cast<const T>(node->make_copy(std::move(regions)));
 }
 }
@@ -273,6 +277,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::generate(
         e::PlanningBorrow<const e::GenerateExec> node, BatchRDDPtr input) const {
     require(bool(node), "Generate backend requires its actual physical node");
     validate_native_collection_generate(*node);
+    (void)node->native_output_rows_metric(context());
     return narrow(node, input);
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::replicate_rows(e::PlanningBorrow<const e::ReplicateRowsExec> node, BatchRDDPtr input) const {

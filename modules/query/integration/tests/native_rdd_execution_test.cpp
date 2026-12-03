@@ -17,6 +17,7 @@
 #include "lemo/execution/joins/cartesian_product_exec.hpp"
 #include "lemo/execution/empty_relation_exec.hpp"
 #include "lemo/rdd/dependency.hpp"
+#include "lemo/rdd/task_context.hpp"
 #include "lemo/cli/detail/native_rdd_lowering.hpp"
 #include "lemo/compilation/execution_regions.hpp"
 #include "lemo/worker/task_execution.hpp"
@@ -25,6 +26,9 @@
 #include "lemo/execution/limit.hpp"
 #include "lemo/execution/expand_exec.hpp"
 #include "lemo/execution/collect_metrics_exec.hpp"
+#include "lemo/execution/generate_exec.hpp"
+#include "lemo/catalyst/expressions/generators.hpp"
+#include "lemo/catalyst/expressions/complex_type_creator.hpp"
 #include "lemo/cli/metrics_completion.hpp"
 #include "lemo/protocol/worker_wire.hpp"
 #include "lemo/native_planning/catalyst_local_relation.hpp"
@@ -1165,6 +1169,142 @@ void metrics_completion(const Directory &directory) {
     input_directory.success = true;
 }
 
+void generate_output_rows_metrics(const Directory &directory) {
+    Directory inputs;
+    const auto fixed=files(inputs); // a/b/a, six rows after the real key filter.
+    size_t cases=0;
+    for (bool fixed_array:{false,true}) for (int shape=0;shape<3;++shape) for (bool outer:{false,true})
+        for (int local_bound:{-1,0,1}) {
+        if ((fixed_array && shape==1) || (local_bound>=0 && (fixed_array || shape!=0 || outer))) continue;
+        const auto name="generate-metrics-"+std::to_string(cases++);
+        const int64_t expected=local_bound==0?0:shape==0?18:outer?6:0;
+        const uint64_t visible=local_bound==0?0:local_bound==1?3:shape==0?(fixed_array?12:8):outer?6:0;
+        std::optional<NativeRDDExecution> compiled;
+        e::metric::SQLMetric::Ptr original;
+        e::PlanningHeapHost host;
+        host.invoke([&](e::PlanningOwnerAccess &access) {
+            auto thread=util::ThreadContext::bind_root();test::initialize_planner_conf();
+            auto session=make<Session>(directory.path/(name+"-services"));
+            auto active=session->activate_query();
+            auto base=make<e::QueryExecution>(session,session->read(fixed));
+            auto child=base->executed_plan();const auto value=child->output()[0];
+            c::Expression::Ptr array;
+            if (fixed_array) array=make<c::Literal>(shape==0?d::Value::ARRAY(value->data_type(),
+                {d::Value::BIGINT(10),d::Value::BIGINT(10),d::Value(value->data_type())}):
+                d::Value(d::LogicalType::ARRAY(value->data_type(),3)));
+            else if (shape==0) array=make<c::CreateArray>(c::Expression::Children{
+                value,value,make<c::Literal>(d::Value(value->data_type()))});
+            else array=make<c::Literal>(shape==1?d::Value::LIST(value->data_type(),{}):
+                d::Value(d::LogicalType::LIST(value->data_type())));
+            auto generator=make<c::Explode>(array);
+            auto fields=c::LocalRelation::from_schema(access,c::PlanSchema{generator->element_schema_annotations()->fields()})->output();
+            auto generated=make<e::GenerateExec>(generator,e::SparkPlan::Attributes{value},outer,fields,child);
+            original=generated->metrics().at("numOutputRows");
+            auto copied=cast<e::GenerateExec>(generated->make_copy({child}));
+            check(copied->metrics().at("numOutputRows")->id()!=original->id(),"ordinary Generate copy shared a runtime metric");
+            auto child_view=child->make_copy(child->children());
+            check(generated->with_native_input(child_view)->metrics().at("numOutputRows")==original,
+                "native Generate input alignment replaced its original metric");
+            // Filter is after the metric position; Project then drops the
+            // generated column. Result cardinality must not define the metric.
+            e::SparkPlan::Ptr filtered=generated;
+            if (shape==0) filtered=make<e::FilterExec>(make<c::IsNotNull>(fields[0]),generated);
+            e::SparkPlan::Ptr root=make<e::ProjectExec>(e::ProjectExec::NamedList{make<c::Alias>(value,"retained")},filtered);
+            if (local_bound>=0) root=make<e::LocalLimitExec>(local_bound,root);
+            root->foreach([&](const e::SparkPlan::Ptr &node) { node->bind_rdd_backend(session->native_backend()); });
+            auto wrapper=make<e::SQLPlanningRDD>(root->execute(),*session->conf());
+            compiled=lower_native_rdd_execution(wrapper,{p::PlanId(288),0},p::SessionId(289));
+            check(original->value()==0,"planning or COUNT state preparation changed the driver metric");
+        });
+        host.collect();host.close(); // Completion must retain no planning root.
+        e::MetricsCompletion gate({}, {original});
+        const auto &stage=compiled->query.stages.front();
+        check(compiled->query.stages.size()==1 && stage.tasks.size()==3,"row metric changed the source Task/Stage domain");
+        for (const auto &task:stage.tasks) {
+            auto spec=plan_task_spec(compiled->query,stage,task,{name,stage.id,task.id,0},
+                directory.path/name/std::to_string(task.id));
+            const auto bindings=task_metrics_bindings(*task_native_fragment(spec));
+            check(bindings.size()==1 && bindings[0].accumulator==original->id() && bindings[0].definition.input_columns==0,
+                "Generate lost its original metric ID or counted business values instead of rows");
+            auto roundtrip=decode_task_spec(encode_task_spec(spec));
+            check(same_native_task_fragment(*task_native_fragment(spec),*task_native_fragment(roundtrip)),
+                "Generate Task103 roundtrip changed the certified count marker");
+            fs::create_directories(spec.output_directory.parent_path());execute_task(spec);
+            auto result=read_result_manifest(spec.output_directory/"manifest.txt");
+            validate_result_layout(spec,result);
+            const auto before=original->value();
+            const auto &receipt=result.metrics.front();
+            std::shared_ptr<const NativeMetricsStateData> state;
+            if (!receipt.zero) state=NativeMetricsStateData::copy(*original->read_native_row_count_state(receipt.path.string()));
+            NativeTaskMetricContribution contribution{original->id(),receipt.definition,state};
+            for (bool killed:{false,true}) {
+                TaskContextImpl context(0,0,0,0,0,1,{},std::make_shared<LocalProperties>(),{},{},1);
+                context.record_native_metric(contribution);
+                if (killed) context.mark_interrupted("Generate metric cancellation");
+                else context.mark_task_failed(std::make_exception_ptr(std::runtime_error("Generate metric failure")));
+                context.mark_task_completed();
+                rejects([&] { context.completed_native_metrics(); },"successful Task completion");
+                check(original->value()==before,"failed or cancelled private state changed the driver SQLMetric");
+            }
+            auto update=std::dynamic_pointer_cast<e::metric::SQLMetric>(
+                original->native_metric_update(receipt.definition,state));
+            check(update && update->id()==original->id() && !update->is_at_driver_side() && original->value()==before,
+                "native Task SQLMetric update lost metadata or modified the original before completion");
+            { auto discarded=gate.prepare(spec,result,true);check(original->value()==before,"uncommitted metric preparation published rows"); }
+            auto commit=gate.prepare(spec,result,true);
+            check(commit() && commit() && gate.prepare(spec,result,true)(),"same metric receipt was not idempotent");
+            const auto accepted=original->value();
+            if (!receipt.zero) {
+                auto conflicting=result;conflicting.metrics[0].sha256=std::string(64,'a');
+                rejects([&] { gate.prepare(spec,conflicting,true); },"conflicting metric completion");
+                check(original->value()==accepted,"conflicting receipt changed the SQLMetric");
+            }
+            ++spec.identity.attempt_id;result.identity=spec.identity;
+            check(gate.prepare(spec,result,true)() && original->value()==accepted,"ResultTask recomputation counted its output twice");
+            auto bad=result;bad.metrics[0].definition=std::string(64,'f');
+            rejects([&] { gate.prepare(spec,bad,true); },"unknown or duplicate");
+        }
+        const auto valid_count=[&] { return local_bound==1 ? original->value()>=int64_t(visible) && original->value()<=18 :
+            original->value()==expected; };
+        check(valid_count(),"Generate metric lost actual output rows before Filter/Project/Limit");
+        if (shape==0 && local_bound<0) {
+            original->reset();e::MetricsCompletion maps({}, {original});
+            const auto &task=stage.tasks.front();
+            auto spec=plan_task_spec(compiled->query,stage,task,{name,stage.id,task.id,0},directory.path/name/std::to_string(task.id));
+            auto result=read_result_manifest(spec.output_directory/"manifest.txt");
+            check(maps.prepare(spec,result,false)(),"Generate map metric did not commit");
+            const auto first=original->value();check(first>0,"Generate map fixture had no output rows to count");
+            ++spec.identity.attempt_id;result.identity=spec.identity;
+            check(maps.prepare(spec,result,false)() && maps.prepare(spec,result,false)() && original->value()==2*first,
+                "successful map recomputation or duplicate delivery changed Spark accumulator policy");
+        }
+        original->reset();
+        WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/(name+"-worker-a"));first.start();
+        WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/(name+"-worker-b"));second.start();
+        test::RegisteredCoordinator coordinator(directory.path/(name+"-network"),{first.endpoint(),second.endpoint()});
+        const auto output=coordinator.execute(compiled->query);
+        DuckDBExecutor reader((directory.path/(name+"-reader")).string());
+        check(reader.query("SELECT * FROM read_parquet("+sql_string(output.string())+")").rows==visible,
+            "Generate metric changed the actual filtered/projected business row bag");
+        const auto source="read_parquet(["+sql_string((inputs.path/"a.parquet").string())+","+
+            sql_string((inputs.path/"b.parquet").string())+","+sql_string((inputs.path/"a.parquet").string())+"])";
+        const auto list=shape==0?(fixed_array?"[10,10,NULL::BIGINT]":"[s.value,s.value,NULL::BIGINT]"):
+            shape==1?"[]::BIGINT[]":"NULL::BIGINT[]";
+        const auto reference="SELECT s.value FROM "+source+" s "+(outer?"LEFT JOIN LATERAL ":"CROSS JOIN LATERAL ")+
+            "UNNEST("+list+") g(element)"+(outer?" ON TRUE":"")+" WHERE s.key IS NOT NULL"+
+            (shape==0?" AND g.element IS NOT NULL":"")+
+            (local_bound==0?" AND FALSE":"");
+        const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+        const auto difference="WITH e AS MATERIALIZED ("+reference+"),a AS MATERIALIZED ("+actual+") "
+            "(SELECT * FROM a EXCEPT ALL SELECT * FROM e)"+
+            (local_bound==1?"":" UNION ALL (SELECT * FROM e EXCEPT ALL SELECT * FROM a)");
+        check(reader.query(difference).rows==0,"Generate metrics changed duplicate/NULL result values");
+        check(valid_count(),"two Worker completion did not merge the original Generate SQLMetric");
+    }
+    check(cases==12,"Generate metric matrix lost a source type or early-limit case");
+    inputs.success=true;
+}
+
 void actual_ep(const Directory &directory,const TableDefinition &fixed) {
     std::vector<NativeCheck> checks;
     e::PlanningHeapHost host;
@@ -1429,6 +1569,6 @@ int main() {
         for(unsigned file=0;file<2;++file)writer.query("COPY (SELECT CASE WHEN i%17=0 THEN NULL ELSE i+"+std::to_string(file*5000)+
             " END::BIGINT key,CASE WHEN i%3=0 THEN NULL ELSE i*10 END::BIGINT value FROM range(5000)t(i)) TO "+sql_string((file?b:a).string())+" (FORMAT PARQUET,ROW_GROUP_SIZE 2048)");
         auto fixed=discover_parquet_table({a,b,a});fixed.snapshot=SourceSnapshot{"uuid",11,"hdfs://nn/metadata-11.json",42};
-        metrics_completion(directory);actual_ep(directory,fixed);sample_composition(directory,fixed);sample_aggregate_composition(directory);union_cutoff_ordinals(directory,fixed);basic_composition(directory,fixed);expand_composition(directory);cartesian_partition_pairs(directory,fixed);cartesian_conditions(directory);directory.success=true;std::cout<<"native RDD to validated Worker EP passed\n";return 0;
+        metrics_completion(directory);generate_output_rows_metrics(directory);actual_ep(directory,fixed);sample_composition(directory,fixed);sample_aggregate_composition(directory);union_cutoff_ordinals(directory,fixed);basic_composition(directory,fixed);expand_composition(directory);cartesian_partition_pairs(directory,fixed);cartesian_conditions(directory);directory.success=true;std::cout<<"native RDD to validated Worker EP passed\n";return 0;
     } catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
 }

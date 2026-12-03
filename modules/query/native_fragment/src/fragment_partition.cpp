@@ -1,4 +1,6 @@
 #include "fragment_internal.hpp"
+#include "lemo/native_planning/metrics.hpp"
+#include <algorithm>
 #include <duckdb/main/connection.hpp>
 #include <limits>
 #include <iomanip>
@@ -387,10 +389,18 @@ NativePartitionContract nested_loop_contract(d::LogicalOperator &root, NativeBro
     return {NativePartitionScope::PartitionedNestedLoopJoin,{},roles};
 }
 
-NativePartitionContract seeded_generator_contract(d::LogicalOperator &root) {
+NativePartitionContract seeded_generator_contract(d::LogicalOperator &root, const std::vector<NativeMetricsMarker> &metrics) {
+    validate_native_metrics_markers(root, metrics);
     auto *op=&root;
-    while (op->type==d::LogicalOperatorType::LOGICAL_PROJECTION && op->children.size()==1)
-        op=op->children.front().get();
+    std::vector<uint32_t> path;
+    while (op->children.size()==1) {
+        const bool marked = op->type==d::LogicalOperatorType::LOGICAL_FILTER &&
+            std::any_of(metrics.begin(),metrics.end(),[&](const auto &marker) { return marker.path==path; });
+        if (op->type!=d::LogicalOperatorType::LOGICAL_PROJECTION && !marked) break;
+        // Only the exact TRUE filter already certified by binding/path is
+        // transparent. An arbitrary user Filter is still not a Generator root.
+        op=op->children.front().get();path.push_back(0);
+    }
     require(op->type==d::LogicalOperatorType::LOGICAL_GET,"partitioned Generator root");
     const auto &get = op->Cast<d::LogicalGet>();
     require(validate_if_integer_series(get), "native generator requires fixed builtin integer generate_series");

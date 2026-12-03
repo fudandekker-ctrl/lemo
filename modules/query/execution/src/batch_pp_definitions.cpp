@@ -18,6 +18,7 @@
 // Spark 4.0.1, fixed 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/external_rdd_scan_exec.hpp"
 #include "lemo/execution/generate_exec.hpp"
+#include "lemo/catalyst/expressions/generators.hpp"
 #include "lemo/execution/row_data_source_scan_exec.hpp"
 #include "lemo/execution/hive/hive_table_scan_exec.hpp"
 #include "lemo/execution/r_object_execs.hpp"
@@ -142,6 +143,38 @@ SparkPlan::Ptr HiveTableScanExec::do_canonicalize() const {
 } // namespace lemo::execution::hive
 
 namespace lemo::execution {
+metric::SQLMetric::Ptr GenerateExec::native_output_rows_metric(const std::shared_ptr<SparkContext> &expected_context) const {
+    auto access = catalyst::CurrentAccess::get();
+    if (native_observation_) return access.local(native_observation_)->native_output_rows_metric(expected_context);
+    const auto explode = access.cast<const catalyst::Explode>(generator());
+    if (!explode || !explode->resolved()) return {};
+    const auto type = explode->child()->data_type().id();
+    if (type != duckdb::LogicalTypeId::LIST && type != duckdb::LogicalTypeId::ARRAY) return {};
+    // An unhosted PP fixture has no source SQLMetric to update. A captured
+    // Session with a missing Context still fails through metrics(), as before.
+    auto session = access.local(metrics_.get<0>());
+    if (!session) return {};
+    // Direct native RDD compilation can occur after the creating QueryExecution
+    // scope exits. Re-enter only while establishing/checking the source binding.
+    auto active = expected_context || !metrics_.get<1>() ? session->activate_query() :
+        std::unique_ptr<QueryExecutionSession::ActiveScope>{};
+    if (expected_context && session->spark_context() != expected_context)
+        throw std::invalid_argument("Generate SQLMetric belongs to another SparkContext");
+    return metrics().at("numOutputRows");
+}
+PlanningBorrow<const GenerateExec> GenerateExec::with_native_input(Ptr input) const {
+    if (!input) throw std::invalid_argument("native Generate view requires its actual input");
+    const auto before = child()->output(), after = input->output();
+    if (before.size() != after.size()) throw std::invalid_argument("native Generate view changed input width");
+    for (size_t i = 0; i < before.size(); ++i)
+        if (!before[i]->fast_equals(*after[i]))
+            throw std::invalid_argument("native Generate view changed its actual input slots");
+    auto access = catalyst::CurrentAccess::get();
+    if (input == child()) return access.cast<const GenerateExec>(self());
+    auto view = access.cast<const GenerateExec>(make_copy({input}));
+    view->native_observation_ = native_observation_ ? native_observation_ : access.member(access.cast<const GenerateExec>(self()));
+    return view;
+}
 PlanningRDD::Ptr GenerateExec::do_execute() const {
     const auto node = catalyst::CurrentAccess::get().cast<const GenerateExec>(self());
     auto result = rdd_backend()->generate(node, child()->execute());

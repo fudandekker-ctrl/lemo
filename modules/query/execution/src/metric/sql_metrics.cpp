@@ -1,6 +1,7 @@
 // C++ adaptation of Apache Spark 4.0.1, 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 // Licensed under the Apache License, Version 2.0.
 #include "lemo/execution/metric/sql_metrics.hpp"
+#include "lemo/execution/aggregating_accumulator.hpp"
 #include "lemo/rdd/rdd_base.hpp"
 #include "lemo/rdd/live_listener_bus.hpp"
 #include <cmath>
@@ -48,10 +49,10 @@ SQLMetric::Ptr SQLMetric::sealed_handle() const {
 bool SQLMetric::is_zero() const { return raw_value_ == uint64_t(init_value_); }
 util::AccumulatorV2<int64_t,int64_t>::Ptr SQLMetric::copy() const {
     auto result = create_native(metric_type_, init_value_);
-    result->raw_value_ = raw_value_; return result;
+    result->raw_value_ = raw_value_; result->native_row_count_ = native_row_count_; return result;
 }
 void SQLMetric::reset() { raw_value_ = uint64_t(init_value_); }
-void SQLMetric::add(int64_t value) {
+void SQLMetric::add(int64_t value) noexcept {
     if (value >= 0) { if (is_zero()) raw_value_ = 0; raw_value_ += uint64_t(value); }
 }
 void SQLMetric::merge(const util::AccumulatorV2<int64_t,int64_t> &other) {
@@ -67,6 +68,50 @@ scheduler::AccumulableInfo SQLMetric::to_info(std::optional<std::any> update, st
 }
 scheduler::AccumulableInfo SQLMetric::to_info_update() const {
     return {id(), name(), std::any(source_long(raw_value_)), {}, true, true, util::AccumulatorContext::sql_accum_identifier};
+}
+void SQLMetric::bind_native_row_count(MetricsAggregateKernelAttachment kernel) {
+    (void)sealed_handle();
+    if (metric_type_ != "sum" || init_value_ != 0 || !is_registered() || !is_at_driver_side())
+        throw std::invalid_argument("native row count requires its registered driver sum SQLMetric");
+    if (native_row_count_ && native_row_count_->identity() != kernel.get()->identity())
+        throw std::invalid_argument("native SQLMetric row-count definition changed");
+    if (!native_row_count_) native_row_count_ = kernel.get();
+}
+const std::string &SQLMetric::native_row_count_identity() const {
+    if (!native_row_count_) throw std::logic_error("SQLMetric has no native row-count binding");
+    return native_row_count_->identity();
+}
+std::shared_ptr<const duckdb::DataChunk> SQLMetric::read_native_row_count_state(const std::string &path) const {
+    (void)native_row_count_identity(); return native_row_count_->read_state_file(path);
+}
+int64_t SQLMetric::decode_native_row_count(const duckdb::DataChunk &state) const {
+    (void)native_row_count_identity();
+    auto buffer = native_row_count_->import_state(state);
+    auto value = native_row_count_->value(buffer);
+    if (!value || value->ColumnCount() != 1 || value->size() != 1 ||
+            value->data[0].GetType() != duckdb::LogicalType::BIGINT)
+        throw std::invalid_argument("native SQLMetric state is not one BIGINT row count");
+    const auto count = value->GetValue(0, 0);
+    if (count.IsNull() || count.GetValue<int64_t>() < 0)
+        throw std::invalid_argument("native SQLMetric row count must be nonnegative and non-NULL");
+    return count.GetValue<int64_t>();
+}
+std::vector<int64_t> SQLMetric::prepare_native_row_counts(const std::string &definition,
+        const std::vector<std::shared_ptr<const duckdb::DataChunk>> &states) const {
+    if (definition != native_row_count_identity())
+        throw std::invalid_argument("native SQLMetric receipt definition mismatch");
+    std::vector<int64_t> counts; counts.reserve(states.size());
+    for (const auto &state : states) if (state) counts.push_back(decode_native_row_count(*state));
+    return counts;
+}
+util::AccumulatorV2Node::Ptr SQLMetric::native_metric_update(const std::string &definition,
+        const std::shared_ptr<const NativeMetricsStateData> &state) const {
+    if (definition != native_row_count_identity())
+        throw std::invalid_argument("native Task SQLMetric definition mismatch");
+    auto update = create_native(metric_type_, init_value_);
+    update->set_metadata(metadata()); update->mark_native_executor_update();
+    if (state) update->add(decode_native_row_count(state->batch()));
+    return update;
 }
 SQLMetricMapLease SQLMetricMapLease::acquire(const SQLMetricMap &metrics) {
     SQLMetricMap sealed;

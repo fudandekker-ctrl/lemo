@@ -650,7 +650,7 @@ NativeFragment serialize_native_seeded_generator_fragment(d::Connection &connect
     require(result.generators && !result.subqueries && !result.values && !result.composition && !result.window &&
         !result.any_join && !result.set_operations && !result.join_keys && !result.topn && !result.range && result.output_lineage.empty(),
         "partitioned Generator mixed capabilities");
-    result.partitioning=seeded_generator_contract(*plan.root); result.seeded_generator=true;
+    result.partitioning=seeded_generator_contract(*plan.root,result.metrics); result.seeded_generator=true;
     return result;
 }
 

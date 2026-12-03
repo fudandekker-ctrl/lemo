@@ -99,9 +99,17 @@ std::shared_ptr<const NativeJobCompilation> capture_native_job_compilation(
     require(bool(profile),"native Job Context has no real default ResourceProfile");
     auto compiled=std::make_shared<NativeJobCompilation>();compiled->definition=query.validation;
     std::map<int64_t, execution::AggregatingAccumulator::NativePtr> original_metrics;
+    std::map<int64_t, execution::metric::SQLMetric::Ptr> original_row_counts;
     const auto retain_metrics = [&](const NativeTaskFragment &fragment) {
         for (const auto &binding : task_metrics_bindings(fragment)) {
             auto original = std::dynamic_pointer_cast<execution::AggregatingAccumulator>(util::AccumulatorContext::get(binding.accumulator));
+            if (!original) {
+                auto counter = std::dynamic_pointer_cast<execution::metric::SQLMetric>(util::AccumulatorContext::get(binding.accumulator));
+                require(counter && counter->native_row_count_identity() == binding.definition.identity,
+                    "native Job has no authentic original SQL row-count metric");
+                original_row_counts.emplace(binding.accumulator, counter->sealed_handle());
+                continue;
+            }
             require(original && original->definition_identity() == binding.definition.identity, "native Job has no authentic original metric accumulator");
             original_metrics.emplace(binding.accumulator, original->sealed_handle());
         }
@@ -112,8 +120,10 @@ std::shared_ptr<const NativeJobCompilation> capture_native_job_compilation(
     }
     std::vector<execution::AggregatingAccumulator::NativePtr> metrics_originals;
     for (auto &entry : original_metrics) metrics_originals.push_back(std::move(entry.second));
-    compiled->make_metrics_completion = [metrics_originals] {
-        auto metrics = std::make_shared<execution::MetricsCompletion>(metrics_originals);
+    std::vector<execution::metric::SQLMetric::Ptr> row_count_originals;
+    for (auto &entry : original_row_counts) row_count_originals.push_back(std::move(entry.second));
+    compiled->make_metrics_completion = [metrics_originals, row_count_originals] {
+        auto metrics = std::make_shared<execution::MetricsCompletion>(metrics_originals, row_count_originals);
         return [metrics](const TaskSpec &spec, const ResultManifest &result, bool result_task) {
             return metrics->prepare(spec, result, result_task);
         };

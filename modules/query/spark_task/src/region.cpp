@@ -192,7 +192,12 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_task_region(d::Connec
         else if(project)native=compile_native_project(connection,*project,std::move(native),allocate());
         else if(filter)native=compile_native_filter(connection,*filter,std::move(native));
         else if(full){const auto index=allocate();const auto aggregate=allocate();native=compile_native_full_outer_stage(connection,*full,std::move(native),index,aggregate);}
-        else if(generate){const auto capture=allocate();const auto parameters=allocate();const auto series=allocate();const auto output=allocate();native=compile_native_collection_generate(connection,*generate,std::move(native),capture,parameters,series,output);}
+        else if(generate){
+            const auto capture=allocate();const auto parameters=allocate();const auto series=allocate();const auto output=allocate();
+            native=compile_native_collection_generate(connection,*generate,std::move(native),capture,parameters,series,output);
+            if (auto metric=generate->native_output_rows_metric())
+                native=d::make_uniq<LogicalMetricsFilter>(bind_native_output_rows_metric(connection,metric),std::move(native));
+        }
         else if(replicate){const auto parameters=allocate();const auto range=allocate();const auto projection=allocate();native=compile_native_replicate_rows(connection,*replicate,std::move(native),parameters,range,projection);}
         else if(expand){const auto unnest=allocate();const auto projection=allocate();native=compile_native_expand(connection,*expand,std::move(native),unnest,projection);}
         else if(sort)native=compile_native_sort(connection,*sort,std::move(native));
