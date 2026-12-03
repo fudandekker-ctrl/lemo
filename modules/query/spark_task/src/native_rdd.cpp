@@ -1,5 +1,6 @@
 #include "lemo/spark_task/generate.hpp"
 #include "lemo/execution/replicate_rows_exec.hpp"
+#include "lemo/execution/sample_exec.hpp"
 #include "lemo/execution/joins/full_outer_stage_exec.hpp"
 #include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"

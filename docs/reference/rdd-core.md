@@ -687,7 +687,9 @@ PP 继续采用原 Spark 定义：有行且单片为 Single，多片为 RangePar
 
 实际核读固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 basicPhysicalOperators.scala:416–456、614–672，basicLogicalOperators.scala:965–1004，以及 DataFrameRangeSuite 的分片大于行数、默认值、正负步长、空范围、Long 极值断言；DuckDB 2.0.0 的 src/function/table/range.cpp:80–82、174–215、493–529（空输入、signed current_idx、exclusive/inclusive 身份与单线程 in/out），及现有原生参数绑定接口。采用 Spark 分片数、分片公式、空片/空 RDD 区别和每片计算约束；局部数据计算适配 DuckDB。
 
-本次实现及配套测试源码未编译、未执行。原有单片证据不能外推为新制品通过。已登记的 native_range_rdd、native_range_rdd_execution、task_protocol 入口补齐逐片独立预期、默认分片、零 Task 结果、真实 Worker 重放、协议/缓存往返、伪造参数与旧 Worker 拒绝的源码；没有运行取消中途、恢复或多机验证。
+RDD 的窄依赖节点各自保存脱离原树的物理副本。Range 区域沿实际同查询 RDD lineage 找回源，保留独立无依赖、无外部 Task 输入及完整 Partition 校验；物理叶以相同 Range 描述、输出身份和解析后的 `num_slices` 核对，不能要求两个合法副本的对象地址相同，也不能仅凭逻辑相等忽略默认并行度。`native_range_region_contract` 覆盖合法副本与更换 bounds/step/slices/输出身份/默认并行度的拒绝；原完整入口继续保留全部自然分片、P/F、Limit/Sort 和 Worker 重放场景。采用固定 Spark RangeExec 与 DataFrameRangeSuite 的分片及合法 P/F 语义；副本交接是 Lemo 原生 RDD 的适配，不迁入 JVM 执行器。
+
+**Range 完整入口后续阻断（L2，待专项分析）**：`native_range_rdd_execution` 已越过物理叶地址误判，但在 `Range(0,4,1)`、单片 Project、CollectLimit upper=2/offset=1 的编译路径报 DuckDB `TransactionContext::ActiveTransaction called without active transaction`，尚未到达该入口后续读取持有和 Worker 重放。主 owner 为本节，接收人待分配；最小后续核对源 Collect 的 `restore_native_task_plan` / `copy_native_logical_plan` 事务边界及固定 DuckDB deep-copy 调用，不能归因于环境准备或宣称具体堆栈已确认。确定实际抛出点与兼容事务边界修复方案后重入 L1，随后重跑原完整入口。单独的 `native_range_read_lifecycle` 复用既有读取持有夹具，不证明生产 SQL 完整组合；`native_range_rdd`、`task_protocol` 本次未执行，取消中途、恢复和物理多机仍未验证。
 
 
 <a id="native-collect-limit-rdd"></a>

@@ -82,7 +82,9 @@ native 表 action 在完整选中集合交接后发出 NativeTablePartitionRecei
 `metadata_read_scope` 使用真实读取管理器、持久日志和回环 gRPC peer，另核对准备读取的正常/旁路委派、接纳前取消、在途获取取消后不申请下一表/不提交 Job、获取已执行但回复未知的持久身份恢复；并覆盖慢收尾与独立作用域推进、并发上限、同作用域不重入、本地及远端退出证明、回复丢失后的原身份重试，以及停服取消等待和重启后保留 committed/aborted 意图。peer 控制回复和模拟事务终态，不替代真实 TM 的事务原子性或物理多机验收；实际执行结果以 runner 报告为准。
 
 <a id="metadata-read-close-integration-validation"></a>
-**读取收尾及准备获取取消的组合验证（证据缺口；L2，待专项处理）**：主 owner 为本节，接收人待分配。读取管理器与准备适配的局部边界由 `metadata_read_scope` 和 `read_adapter_api` 覆盖；真实 `ScopedQueryCompiler` / Range Job / QueryService 组合尚未验收。在 `82032b02f` 加本节修改的源码上，正式入口为 `query_preparation` / `native_range_rdd_execution` 准备构建时，未修改的 `catalyst_analyzer_read.cpp` 因 `Stack` 不完整及 `Explode/PosExplode/Inline` 定义不可见而停止，零测试执行；本地证据为 `runs/preparation-read-cancel-integration-prepare/report.json`。这属于现有规划源码编译阻断，不是读取取消/收尾断言失败。下一步由[Generate 原生接线](../reference/spark-plan.md#native-collection-generate)的规划 owner 处理编译阻断，再运行上述组合及 `plan_service` 核对真实取消、停止、版本固定和恢复交接；完成前不以读取适配夹具代替集成验收，也不扩大为本项规划器修复。重新进入 L1 的条件是该构建入口恢复可用。
+**读取收尾及准备获取取消的组合验证**：`query_preparation` 核对真实 `FixedQuerySources` 的取消先于授权、回调复制隔离和 `ScopedQueryCompiler` 保留来源异常；`native_range_read_lifecycle` 复用 `native_range_rdd_execution` 的夹具，核对准备 Job 独立获取固定版本、远端退出确认前保留读取持有、取消后的原意图收尾及版本不匹配时拒绝派发，完整 `native_range_rdd_execution` 另含本机 Worker 执行场景；`plan_service` 通过真实 QueryService 和元信息 RPC peer 核对读取获取的正常回复、显式取消、停服、回复未知日志及按原身份重启恢复。准备入口显式包含所检查的 Generator/Sample 完整定义，避免依赖其它头文件偶然传入声明。
+
+上述场景分别跨越准备、读取管理器与服务边界；Range 的读取持有场景采用受控 `PlanningJobExecutor`，QueryService 的读取获取场景采用受控编译回调，元信息 peer 也不是真实 TM。它们不能证明同一 SQL 经生产 `ScopedQueryCompiler`、真实 Range 准备 Job、QueryService 和真实 metadata 服务的完整组合已验收。`native_range_rdd_execution` 当前被 [Range RDD owner](../reference/rdd-core.md#native-range-rdd) 记录的规划运行失败阻断，尚未到达上述读取持有断言，恢复入口后仍需补验。**剩余组合证据缺口（L2，待专项处理）**：主 owner 为本节，接收人待分配；下一步需贯通上述生产组合，核对取消、固定版本、退出确认及恢复交接，不以各入口分别通过替代端到端验收。重新进入 L1 的条件是具备该组合场景及正式入口。
 
 验证分层：`iceberg_store` / `metadata_runtime` 覆盖取消围栏、迟到 Begin、终态重放及保护隔离；`cluster_registry` 覆盖 draining、身份不匹配和无成员记录时不确认；resident 专项覆盖正常查询收尾、获取/结束响应丢失，以及保留真实 query/Worker 身份、模拟关闭确认尚未落盘的 Master 重启恢复。该重启场景不等于所有指令级崩溃窗口均已实测；运行证据以 runner 报告为准。
 

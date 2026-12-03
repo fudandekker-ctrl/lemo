@@ -444,7 +444,7 @@ public:
     void next(e::PlanningOwnerAccess &access,const sql::internal::SQLConf &conf,std::optional<PendingRangeInput> &pending,
             std::optional<PendingSubqueryInput> &subquery_pending,NativeJobStageIds *stage_ids,
             physical::PlanIdentity identity,physical::SessionId session) const {
-        auto active=session()->activate_query();
+        auto active=this->session()->activate_query();
         auto plan=query()->executed_plan();plan->bind_rdd_backend(backend());
         std::function<bool(e::SparkPlan::Ptr,e::PlanningBorrow<const e::SortExec>)> visit;
         visit=[&](e::SparkPlan::Ptr node,e::PlanningBorrow<const e::SortExec> enclosing) {

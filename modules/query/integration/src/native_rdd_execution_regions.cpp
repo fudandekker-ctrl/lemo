@@ -449,8 +449,14 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
         } else if (const auto range=e::CurrentAccess::get().cast<const NativeRangePlanningRDD>(boundary)) {
             const auto node=range->range();
             require(find_native_partition_input(*current)==range && region.parents.empty() &&
-                (node ? &*node : nullptr)==(physical ? &*physical : nullptr) && range->dependencies()->empty() && range->task_inputs().empty(),
+                range->dependencies()->empty() && range->task_inputs().empty(),
                 "native Range EP supports only its actual independent root leaf");
+            // Each narrow RDD owns a detached copy of its physical subtree.
+            // The actual RDD identity is proved above; its copied leaf must
+            // retain both the logical Range and resolved default parallelism.
+            const auto actual=e::CurrentAccess::get().cast<const e::RangeExec>(physical);
+            require(node && actual && node->fast_equals(*actual) && node->num_slices()==actual->num_slices(),
+                "native Range EP physical leaf differs from its actual RDD");
             require(node && !node->range()->is_streaming() && node->output().size()==1 &&
                 node->output()[0]->data_type()==duckdb::LogicalType::BIGINT && !node->output()[0]->nullable(),
                 "native Range EP requires its batch BIGINT leaf");

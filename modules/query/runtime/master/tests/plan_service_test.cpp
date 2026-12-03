@@ -467,7 +467,7 @@ void preparation_cleanup_contract(const fs::path &root, const fs::path &file) {
         const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
         QueryStatus status;
         do {
-            status=query_status_until([&]{return client.query_status(client.query_id("preparation-cleanup"));},deadline);
+            status=query_status_until([&]{return test_rpc::query_status(call("query_status \"preparation-cleanup\""));},deadline);
             if(status.state=="failed" || status.state=="cancelled") break;
             check(std::chrono::steady_clock::now()<deadline,"preparation cleanup did not reach a terminal state");
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -696,6 +696,18 @@ void planning_read_rpc_cancellation_contract(const fs::path &root,const fs::path
         MetadataReadManager recovered(endpoint,directory/"metadata-reads");
         recovered.activate([](const auto &,const auto &,auto){throw std::runtime_error("unexpected recovered participant");});
         peer.await([&]{return peer.cancellations>0;},"recovered acquisition did not finish by original identity");
+        // Peer entry precedes the RPC acknowledgement and durable local erase.
+        // Stopping now would intentionally retain an unknown close outcome.
+        const auto recovery_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        for(;;) {
+            bool pending=false;
+            for(const auto &entry:fs::directory_iterator(directory/"metadata-reads"))
+                if(entry.path().extension()==".read")pending=true;
+            if(!pending)break;
+            check(std::chrono::steady_clock::now()<recovery_deadline,
+                "confirmed acquisition retained a pending journal");
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
         recovered.stop();peer.open();
         peer.await([&]{return peer.returned;},"late acquisition did not leave its reply gate");
         {

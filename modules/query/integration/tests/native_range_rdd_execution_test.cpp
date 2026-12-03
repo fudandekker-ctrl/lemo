@@ -1,4 +1,5 @@
 #include "lemo/cli/detail/native_rdd_lowering.hpp"
+#include "../src/rdd_graph/region_analysis.hpp"
 #include <cctype>
 #include "lemo/master/task_scheduler.hpp"
 #include <cstdlib>
@@ -193,10 +194,52 @@ struct Built {
     bool planning_heap_closed = false;
     std::optional<size_t> unordered_count;
 };
+void detached_range_region_contract() {
+    e::PlanningHeapHost host;
+    host.invoke([&](e::PlanningOwnerAccess &) {
+        auto binding=util::ThreadContext::bind_root();
+        auto runtime=NativePlanningRuntime::create_native_safe();
+        auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+            NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+        auto services=Services::create(runtime,context);
+        auto attachment=NativePlanningServicesAttachment::from(c::qualify_native(services));
+        const auto logical=make<c::Range>(0,10,1,std::optional<int32_t>{});
+        const auto leaf=make<e::RangeExec>(logical,3);
+        const auto parent=make<NativeRangePlanningRDD>(leaf,attachment);
+        const auto narrow=[&](Borrow<e::RangeExec> input) {
+            const auto project=make<e::ProjectExec>(c::Project::ProjectList{input->output()[0]},input);
+            return make<NativeNarrowPlanningRDD>(project,parent,attachment,
+                NativeSortBinding::Ptr{},NativeLimitBinding::Ptr{});
+        };
+        const auto copied=narrow(leaf);
+        check(copied->region()->children()[0]!=parent->range(),"Range fixture must cross a detached physical copy");
+        check(native_rdd_execution_detail::regions(copied).size()==1,
+            "detached equivalent Range must retain its one actual region");
+        // Same logical Range, different resolved leaf default: logical equality
+        // alone cannot prove the actual partition domain.
+        const auto wrong_default=narrow(make<e::RangeExec>(logical,4));
+        bool refused=false;
+        try {(void)native_rdd_execution_detail::regions(wrong_default);}
+        catch(const std::exception &error) {
+            refused=std::string(error.what()).find("native Range EP physical leaf differs")!=std::string::npos;
+        }
+        check(refused,"Range region accepted a copied leaf with different resolved parallelism");
+        for(int mode=0;mode<5;++mode) {
+            const auto forged=make<c::Range>(mode==0?1:0,mode==1?11:10,mode==2?2:1,
+                mode==3?std::optional<int32_t>{2}:std::optional<int32_t>{},
+                mode==4?c::Range::get_output_attrs():logical->output());
+            refused=false;
+            try {(void)narrow(make<e::RangeExec>(forged,3));}
+            catch(const std::invalid_argument &) {refused=true;}
+            check(refused,"Range parent accepted changed bounds, step, slices or output identity");
+        }
+    });
+    host.close();
+}
 Built compile(Input input) {
     std::optional<Built> built;
     e::PlanningHeapHost host;
-    host.invoke([&](e::PlanningOwnerAccess &access) {
+    try { host.invoke([&](e::PlanningOwnerAccess &access) {
         auto thread_context = util::ThreadContext::bind_root();
 
     auto runtime=NativePlanningRuntime::create_native_safe();
@@ -405,7 +448,12 @@ Built compile(Input input) {
         (input.step>0?"ASC":"DESC");
     built.emplace(Built{std::move(execution),connection,runtime,services,range->typed_core(),input.pipeline==2?"SELECT 1::BIGINT WHERE FALSE":oracle,false});
 
-    });
+    }); } catch(const std::exception &) {
+        std::cerr<<"Range input start="<<input.start<<" end="<<input.end<<" step="<<input.step
+            <<" slices="<<input.slices.value_or(input.fallback)<<" pipeline="<<input.pipeline
+            <<" limit_mode="<<input.limit_mode<<" limit="<<input.limit<<" offset="<<input.offset<<'\n';
+        throw;
+    }
     host.collect();
     host.close();
     built->planning_heap_closed = true;
@@ -840,6 +888,7 @@ void fixed_preparation_read_lifecycle(const Directory &directory) {
 }
 void run(const Directory &directory) {
     d::DuckDB oracle_database(nullptr);d::Connection oracle(oracle_database);
+    detached_range_region_contract();
     constexpr auto lo=std::numeric_limits<int64_t>::min(),hi=std::numeric_limits<int64_t>::max();
     std::vector<Built> plans;
     for(const auto input:std::vector<Input>{{0,11,3},{5,-8,-4},{-8,-4,2},{-3,-8,-2},{17,18,7},
@@ -934,10 +983,14 @@ int main(int argc,char **argv) {
             WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
             WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
             ordinary_sort_exchange(directory,{first.endpoint(),second.endpoint()},true);
+        } else if(argc==2 && std::string(argv[1])=="--range-region-contract") {
+            detached_range_region_contract();
+        } else if(argc==2 && std::string(argv[1])=="--read-lifecycle") {
+            fixed_preparation_read_lifecycle(directory);
         } else {
             check(argc==1,"unknown Range execution fixture selection");run(directory);
         }
         directory.success=true;
-        std::cout<<"Native Range natural slices/empty/default Session/Worker ordered replay passed\n";return 0;
+        std::cout<<"Native Range selected fixture passed\n";return 0;
     }catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
 }

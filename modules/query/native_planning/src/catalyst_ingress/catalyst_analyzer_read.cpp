@@ -19,6 +19,7 @@
 #include "lemo/catalyst/expressions/complex_type_creator.hpp"
 #include "lemo/catalyst/expressions/complex_type_extractors.hpp"
 #include "lemo/catalyst/expressions/collection_operations.hpp"
+#include "lemo/catalyst/expressions/generators.hpp"
 #include "lemo/catalyst/expressions/in.hpp"
 #include "lemo/catalyst/expressions/in_set.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
