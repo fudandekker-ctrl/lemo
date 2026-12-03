@@ -618,7 +618,7 @@ LocalTable/Range 来源的片内 Sort 接缝与尚未运行验收范围见[分�
 
 Task编译仍消费原完整native region/既有codec。普通Source/Shuffle边界保持fixed/sealed输入schema；新增显式`SourceComputationOutput`只允许实际Sort/Aggregate/Limit的真实immediate Source父输出，要求完整canonical positional schema、同context/services、实际PP child/owner，按输出槽identity映射，禁止替换物理Scan schema、伪造owner或把Source自身作为输出代理。它描述既有region融合的计算边，不新增文件/Stage；普通Source.compute继续原fixed-input映射。Join/Sort/Aggregate/Limit上方Local及真实immediate-parent cutoff仍按各实际对象证明。中间private/state输出沿原native boundary carrier，公开结果资格另归[结果owner](result-storage.md#原生私有载体与公开结果类型)。
 
-Sample接入单列COUNT(DISTINCT)的首个Hash LocalKeys复用上述实际phase/完整元组证明，新增完整采样父输出切点及未运行断言；混合单个COUNT(*)沿既有含状态的LocalKeys/GlobalKeys及混合PartialMerge+Partial补断言，未改生产机制；无分组/单标量分组域及限制见[Sample owner](spark-plan.md#sample-native-execution)，不复用本页历史通过数作为采样去重验收。
+Sample接入单列COUNT(DISTINCT)的首个Hash LocalKeys复用上述实际phase/完整元组证明，新增完整采样父输出切点及未运行断言；混合单个COUNT(*)或同列COUNT(v)沿既有含状态的LocalKeys/GlobalKeys及混合PartialMerge+Partial补断言，后者另核相同状态定义下的buffer身份与错接拒绝，未改生产机制；无分组/单标量分组域及限制见[Sample owner](spark-plan.md#sample-native-execution)，不复用本页历史通过数作为采样去重验收。
 
 [聚合RDD单测](../../modules/engine/duckdb/tests/native_aggregate_rdd_test.cpp)以真实AggUtils/EnsureRequirements、Source/Partial/Hash或Gather/Final核分片、状态/槽、codec及非法mode/顺序函数/owner/输入布局拒绝；[双Worker交接](../../modules/query/integration/tests/native_aggregate_rdd_execution_test.cpp)定义默认Session链、global/单group、空输入/重复labels和重放。global/单group COUNT(v)+COUNTSTAR的8种空/非空、projection/bare组合及一次同EP重放实测48个selected Tasks；编译session/runtime释放后执行。b7babb54固定快照独立静态审查未发现可操作问题（未自行运行测试）；PG Aggregate、复合Final、PartialMerge/DISTINCT或故障恢复未闭合。
 

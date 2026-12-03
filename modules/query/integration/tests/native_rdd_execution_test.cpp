@@ -640,15 +640,17 @@ void sample_aggregate_composition(const Directory &directory) {
             sql_string(null_file.string())+" (FORMAT PARQUET)");
     }
     const auto null_fixed = discover_parquet_table({null_file,null_file,null_file});
-    std::vector<NativeCheck> checks; std::optional<size_t> distinct_replay, mixed_replay;
+    std::vector<NativeCheck> checks; std::optional<size_t> distinct_replay, mixed_replay, column_replay;
     e::PlanningHeapHost host;
     host.invoke([&](e::PlanningOwnerAccess &) {
         auto root = util::ThreadContext::bind_root(); test::initialize_planner_conf();
         size_t scenario = 0;
         // Forms 10..15 repeat the DISTINCT source shapes with one ordinary COUNT(*).
-        for (bool optional : {false,true}) for (unsigned form = 0; form < 16; ++form) for (double fraction : {0.0,0.5,1.0}) {
+        // Forms 16..21 use one ordinary COUNT(value), preserving NULL-sensitive updates.
+        for (bool optional : {false,true}) for (unsigned form = 0; form < 22; ++form) for (double fraction : {0.0,0.5,1.0}) {
+            const bool column_count = form >= 16;
             const bool mixed = form >= 10;
-            const unsigned shape = mixed ? form-6 : form;
+            const unsigned shape = column_count ? form-12 : mixed ? form-6 : form;
             const bool distinct = shape >= 4, all_null = shape >= 8;
             const bool grouped = shape == 1 || (distinct && shape%2 == 1), zero_columns = shape == 2 || shape == 3;
             const bool empty_input = shape == 3 || shape == 6 || shape == 7;
@@ -664,7 +666,9 @@ void sample_aggregate_composition(const Directory &directory) {
                 if (grouped) { groups.push_back(sampled->output()[0]); results.push_back(sampled->output()[0]); }
                 auto call = make<c::AggregateExpression>(bind_native_count(*session->connection(),sampled->output()[1]),c::AggregateMode::Complete,true);
                 results.push_back(make<c::Alias>(call,"n"));
-                if (mixed) results.push_back(make<c::Alias>(bind_native_count_star(*session->connection())->to_aggregate_expression(),"rows"));
+                if (mixed) results.push_back(make<c::Alias>((column_count ?
+                    bind_native_count(*session->connection(),sampled->output()[1]) :
+                    bind_native_count_star(*session->connection()))->to_aggregate_expression(),"rows"));
             } else {
                 auto value = sampled->output()[1];
                 auto count = bind_native_count(*session->connection(),value)->to_aggregate_expression();
@@ -713,7 +717,7 @@ void sample_aggregate_composition(const Directory &directory) {
             }
             const auto expected_sql = "WITH sampled AS MATERIALIZED ("+sampled_sql+") SELECT "+
                 std::string(grouped ? "key," : "")+(zero_columns ? "count(*)" : distinct ? "count(DISTINCT value)" : "count(value),sum(value),avg(value)")+
-                (mixed ? ",count(*)" : "")+" FROM sampled"+(grouped ? " GROUP BY key" : "");
+                (column_count ? ",count(value)" : mixed ? ",count(*)" : "")+" FROM sampled"+(grouped ? " GROUP BY key" : "");
             auto expected = session->connection()->Query(expected_sql); if (expected->HasError()) expected->ThrowError();
             Rows rows;
             while (auto chunk = expected->Fetch()) for (d::idx_t row = 0; row < chunk->size(); ++row) {
@@ -727,11 +731,16 @@ void sample_aggregate_composition(const Directory &directory) {
             if (fraction == 0 || empty_input) check(grouped ? rows.empty() : rows == (mixed ? Rows{"0|0"} : (zero_columns || distinct) ? Rows{"0"} : Rows{"0|NULL|NULL"}),
                 "Sample zero-rate aggregate oracle changed grouped/global empty semantics");
             if (all_null && fraction == 1) {
-                if (mixed) check(rows == (grouped ? Rows{"1|0|6","2|0|3","NULL|0|3"} : Rows{"0|12"}),
+                if (column_count) check(rows == (grouped ? Rows{"1|0|0","2|0|0","NULL|0|0"} : Rows{"0|0"}),
+                    "all-NULL mixed argument COUNT must retain groups while both counts stay zero");
+                else if (mixed) check(rows == (grouped ? Rows{"1|0|6","2|0|3","NULL|0|3"} : Rows{"0|12"}),
                     "all-NULL mixed COUNT must retain groups and every original row occurrence");
                 else check(grouped ? rows.size() == 3 : rows == Rows{"0"},
                     "all-NULL DISTINCT source must retain its groups and return a global zero");
             }
+            if (column_count && !all_null && !empty_input && fraction == 1)
+                check(rows == (grouped ? Rows{"1|0|0","2|1|3","3|1|1","NULL|2|3"} : Rows{"4|7"}),
+                    "mixed COUNT(value) must ignore NULLs and preserve repeated non-NULL occurrences");
             // Keep this fixture's existing timeout/resource contract: compile
             // the whole DISTINCT matrix, execute scope-representative cases.
             const bool execute_case = !distinct || (optional && shape <= 5) ||
@@ -739,7 +748,7 @@ void sample_aggregate_composition(const Directory &directory) {
                 (!optional && (shape == 6 || shape == 7) && fraction == 0.5);
             if (!execute_case) continue;
             if (distinct && !grouped && !empty_input && !all_null && optional && fraction == 0.5)
-                (mixed ? mixed_replay : distinct_replay) = checks.size();
+                (column_count ? column_replay : mixed ? mixed_replay : distinct_replay) = checks.size();
             checks.push_back({std::move(execution),directory.path/("sample-aggregate-run-"+std::to_string(number)),rows,0,
                 "Sample Hash Partial/Shuffle/Final differs from independently sampled DuckDB input"});
         }
@@ -750,9 +759,10 @@ void sample_aggregate_composition(const Directory &directory) {
     d::DuckDB database(nullptr); d::Connection reader(database);
     check(distinct_replay.has_value(),"positive-rate Sample DISTINCT replay case was not prepared");
     check(mixed_replay.has_value(),"positive-rate Sample mixed COUNT replay case was not prepared");
-    for (size_t iteration = 0; iteration < checks.size()+3; ++iteration) {
+    check(column_replay.has_value(),"positive-rate Sample mixed COUNT(value) replay case was not prepared");
+    for (size_t iteration = 0; iteration < checks.size()+4; ++iteration) {
         const auto &entry = checks.at(iteration == checks.size() ? 7 : iteration == checks.size()+1 ? *distinct_replay :
-            iteration == checks.size()+2 ? *mixed_replay : iteration);
+            iteration == checks.size()+2 ? *mixed_replay : iteration == checks.size()+3 ? *column_replay : iteration);
         test::RegisteredCoordinator coordinator(entry.directory/std::to_string(iteration),{first.endpoint(),second.endpoint()});
         const auto result_path = coordinator.execute(entry.execution.query);
         auto result = reader.Query("SELECT * FROM read_parquet("+sql_string(result_path.string())+")");

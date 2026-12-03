@@ -158,7 +158,8 @@ void sample_aggregate_metadata(const TableDefinition &fixed, bool grouped, doubl
     heap.collect(); heap.close();
 }
 
-void sample_distinct_metadata(const TableDefinition &fixed, bool grouped, double fraction, bool mixed = false) {
+// mixed: 0 = DISTINCT only, 1 = with COUNT(*), 2 = with COUNT(value).
+void sample_distinct_metadata(const TableDefinition &fixed, bool grouped, double fraction, unsigned mixed = 0) {
     e::PlanningHeapHost heap;
     heap.invoke([&](e::PlanningOwnerAccess &) {
         auto thread_root = util::ThreadContext::bind_root();
@@ -174,7 +175,8 @@ void sample_distinct_metadata(const TableDefinition &fixed, bool grouped, double
         results.push_back(test::native_rdd::make<c::Alias>(count->result_attribute(),"n"));
         a::AggUtils::AggregateList ordinary;
         if (mixed) {
-            auto rows = bind_native_count_star(metadata->connection())->to_aggregate_expression();
+            auto rows = (mixed == 2 ? bind_native_count(metadata->connection(),value) :
+                bind_native_count_star(metadata->connection()))->to_aggregate_expression();
             ordinary.push_back(rows);
             results.push_back(test::native_rdd::make<c::Alias>(rows->result_attribute(),"rows"));
         }
@@ -246,6 +248,25 @@ void sample_distinct_metadata(const TableDefinition &fixed, bool grouped, double
                 producer.buffer_output_ordinals() == count_slots &&
                 local.states()[0]->equals(*global.states()[0]) && global.states()[0]->equals(*producer.states()[0]),
                 "Sample mixed COUNT dropped or rebound its ordinary state across dedup");
+            if (mixed == 2) {
+                check(native_count_role(*local_request.aggregate_expressions[0]->aggregate_function()) == NativeCountRole::Arguments &&
+                    producer.states()[0]->equals(*producer.states()[1]),
+                    "mixed COUNT(v) fixture must use argument COUNTs with the same native state definition");
+                const auto ordinary_buffer = partial->region()->output()[count_slots[0]];
+                const auto distinct_buffer = partial->region()->output()[count_slots[1]];
+                const auto final_request = consumer.request();
+                check(ordinary_buffer->expr_id() != distinct_buffer->expr_id() &&
+                    final_request.aggregate_expressions[0]->aggregate_function()->input_agg_buffer_attributes()[0]->fast_equals(*ordinary_buffer) &&
+                    final_request.aggregate_expressions[1]->aggregate_function()->input_agg_buffer_attributes()[0]->fast_equals(*distinct_buffer),
+                    "same-definition COUNT states lost their separate buffer occurrences");
+                auto wrong = final_request;
+                std::swap(wrong.aggregate_expressions[0],wrong.aggregate_expressions[1]);
+                std::swap(wrong.aggregate_attributes[0],wrong.aggregate_attributes[1]);
+                const auto actual = test::native_rdd::cast<a::HashAggregateExec>(final->region());
+                auto rebound = node(wrong,actual->native_support());
+                rejects([&] { test::native_rdd::make<NativeAggregatePhaseBinding>(metadata->connection(),rebound,final->parent(),
+                    native_rdd_task_output_schema(*final->parent())); },"DISTINCT Final input does not belong");
+            }
         }
         local_keys->seal_for_execution(); check(splits.value() == 1,"Sample LocalKeys sealing resplit the fixed source");
     });
@@ -396,7 +417,7 @@ int main(){
         for (bool grouped : {false,true}) for (double fraction : {0.0,0.5,1.0})
             sample_aggregate_metadata(sampled_fixed,grouped,fraction);
         for (double fraction : {0.0,0.5,1.0}) sample_aggregate_metadata(sampled_fixed,false,fraction,true);
-        for (bool mixed : {false,true}) for (bool grouped : {false,true}) for (double fraction : {0.0,0.5,1.0})
+        for (unsigned mixed : {0U,1U,2U}) for (bool grouped : {false,true}) for (double fraction : {0.0,0.5,1.0})
             sample_distinct_metadata(sampled_fixed,grouped,fraction,mixed);
         std::error_code error;fs::remove_all(directory,error);
         std::cout<<"Native aggregate RDD metadata/codec contracts passed; no Worker execution claimed\n";
