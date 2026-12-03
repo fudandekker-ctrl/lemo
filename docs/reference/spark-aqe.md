@@ -1118,7 +1118,7 @@ Coordinator 在 consumer Stage 的 prepare 回合优先检查该模式；source 
 
 
 <a id="source-shuffle-stage-registry"></a>
-### Controller-owned Shuffle Stage registry 与完成投递（代码已接，未编译/运行）
+### Controller-owned Shuffle Stage registry 与完成投递（源码已接，集中验收受阻）
 
 固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：实际读取 AdaptiveSparkPlanExec.withFinalPlanUpdate 的 materialize.onComplete、StageSuccess/StageFailure、offer-before-cleanup 与 owner 消费发布；已有 StageMaterializationSubmission/Queue 是该机制的原生适配。本批另核读 DAGScheduler.resubmitFailedStages、FetchFailed 的过期 attempt 排除、unregisterMapOutput，以及 ShuffleMapStage.isAvailable/findMissingPartitions；保留运行时选择/失效/重试所有权，不把观察到 Future ready 当作 Stage publication。
 
@@ -1132,7 +1132,10 @@ Coordinator 在 consumer Stage 的 prepare 回合优先检查该模式；source 
 
 关闭时对 pending 的精确 outcome 投递真实失败（正常未完成关闭用预先创建的 close failure），仍只入原队列；全部 native runtime 即使 cleanup 抛错也撤销。source decision owner 仅关闭一次，原实际工作取消仍归 query/runtime owner；已成功的历史结果不改写成失败。关闭后晚到 completed/invalidated 不再通知 driver、不触碰新的 action；启动在 observer 构造前失败时可由 owner 调 abort_before_observer，不能让已提交 Future 永远 pending。构造失败保留实际原因，未取得 claim 的失败不会关闭另一实例。
 
-现有 typed_execution 夹具补实际 ASPE 阶段创建/提交、同实例 Future→队列→source publication、Source Stage ID 计数、ready 后 reuse 登记、pending reuse 的 cleanup 异常 fanout、重复 claim/完成、其它 Stage 提示与 foreign query 拒绝、伪造摘要拒绝、失效撤销、显式 controller 换代与旧事件隔离、决策/回执转发、pending close 原因与启动 abort。夹具的具体 controller 只提供明确的规划/runtime 依赖，并在 source 发布后停止重规划；同 context 的退休/换代断言现见下一节，仍不证明生产 cache 恢复。测试目标仅增加 lemo_entry 链接以调用实际 entry observer；生产模块依赖、Task wire、DAG/OutputTracker 权威未变。所有断言未编译/运行，未执行 --list 或文档/模块检查器，无本批运行报告。
+现有 typed_execution 夹具补实际 ASPE 阶段创建/提交、同实例 Future→队列→source publication、Source Stage ID 计数、ready 后 reuse 登记、pending reuse 的 cleanup 异常 fanout、重复 claim/完成、其它 Stage 提示与 foreign query 拒绝、伪造摘要拒绝、失效撤销、显式 controller 换代与旧事件隔离、决策/回执转发、pending close 原因与启动 abort。夹具的具体 controller 只提供明确的规划/runtime 依赖，并在 source 发布后停止重规划；同 context 的退休/换代断言现见下一节，仍不证明生产 cache 恢复。生产模块依赖、Task wire、DAG/OutputTracker 权威未变；源码中存在这些断言不代表当前运行通过。
+
+<a id="source-stage-logical-link-validation"></a>
+**集中验收阻塞（Task，L1 待核实，主 owner 为本节，待同步总览）。** 2026-12-03 在基线 `0d64e08f8` 叠加 Hash Aggregate 读组证明修复后，正式 `typed_execution` 已编译并执行：`shuffle_read_contract` 完成，随后 `source_stage_observer_contract` 报 `AQE query stage requires its original logical plan link`；证据为 `runs/test-runner/aggregate-coalesced-typed-phase-20261203/report.json` 及其 command-004.log。拒绝位置为 `AdaptiveSparkPlanExec::set_logical_link_for_new_query_stage`，当前尚未确定缺失链接来自夹具构造、复制/退休交接还是生产映射；不据此认定正常生产查询必然失败，也不修改 Stage→LP 链接合同绕过拒绝。此异常阻断后续 PartitionSpec 与完整 Worker 场景，整项仍未通过。最小下一步是定位该函数内失败的具体 Stage 创建回合与原逻辑身份，在原创建/复制消费者补齐或修正夹具，再验证 reuse、失效换代和 TEMP/普通 logical link 边界；本次仅修复聚合读组证明，未纳入该机制修复。
 
 该显式 source observer 工厂尚未由 NativeReadSession/生产 Result action 默认安装；旧工厂仍供原 native 路径并保留其原 Stage 行为，二者不能对同一 source 查询重复挂接。concrete controller 和同 action 当前图/cache 退休见[下一节](#native-source-controller-factory)；默认安装与 collection backend 仍是后续接线；单 Hash row services 已由显式入口组装；显式 Result driver、PartitionSpec RDD 和单 terminal coalesced candidate 见后文，生产 AQE 门禁未放开。
 

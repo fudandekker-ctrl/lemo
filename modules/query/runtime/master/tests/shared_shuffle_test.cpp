@@ -10,6 +10,7 @@
 #include "lemo/adaptive/native_planning.hpp"
 #include "lemo/compilation/table_output.hpp"
 #include "lemo/master/stage_outputs.hpp"
+#include "lemo/adaptive/stage_statistics.hpp"
 #include "lemo/plan/capacity.hpp"
 #include "lemo/worker/server.hpp"
 #include "lemo/worker/client.hpp"
@@ -436,6 +437,38 @@ void worker_contracts(const fs::path &root,DuckDBExecutor &db) {
     for(bool aqe:{false,true}) {
         NativePlanningOptions options;options.auto_broadcast=false;
         const auto plan=compile_native_query(grouped,tables,3,options);
+        if(!aqe) {
+            // Exercise the same real lowering with a partial reducer merge,
+            // rather than the complete-input shortcut of a single reader.
+            const std::string query_id="aggregate-read-proof";
+            check(plan.stages.size()==2,"grouped fixture changed its Shuffle cut");
+            const auto &producer=plan.stages.front();
+            Materialization selected;selected.generation=1;
+            std::vector<ResultManifest> manifests;
+            for(const auto &task:producer.tasks) {
+                ResultManifest manifest{{query_id,producer.id,task.id,0},{}};
+                for(uint32_t bucket=0;bucket<3;++bucket)
+                    manifest.outputs.push_back({bucket,root/("proof-"+std::to_string(task.id)+"-"+std::to_string(bucket)),1,10,0});
+                selected.blocks.producers.push_back(std::make_shared<const ResultManifest>(manifest));
+                manifests.push_back(std::move(manifest));
+            }
+            selected.statistics=summarize_stage(plan,query_id,fingerprint_bytes(encode_plan(plan,query_id)).sha256,producer.id,manifests);
+            const auto base=make_plan_snapshot(plan,query_id);
+            const auto candidate=coalesce_shuffle_reads_to_boundaries(base,plan.result_stage,selected,{0,2,3});
+            check(candidate && candidate->snapshot && candidate->task_groups.size()==2,
+                "Hash Aggregate rejected a certified partial reducer merge");
+            const auto merged=candidate->snapshot->plan();
+            const auto wire=encode_plan(merged,query_id);
+            check(encode_plan(decode_plan(wire,query_id),query_id)==wire,"coalesced aggregate proof changed on wire");
+            auto bad=merged;bad.stages.back().shuffle_reads.clear();
+            rejects([&]{validate_plan(bad);});
+            bad=merged;bad.stages.back().shuffle_reads.front().boundaries[1]=1;
+            rejects([&]{validate_plan(bad);});
+            bad=merged;bad.stages.back().tasks.front().inputs.front().producer->partition=1;
+            rejects([&]{validate_plan(bad);});
+            bad=merged;bad.stages.back().tasks.front().input_ports.front().inputs.push_back(0);
+            rejects([&]{validate_plan(bad);});
+        }
         size_t shared=0;
         for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)for(const auto &port:task.input_ports)if(port.exchange)
             for(auto index:port.inputs){check(bool(task.inputs.at(index).shuffle),"production lowering retained expanded Exchange inputs");++shared;}
