@@ -27,6 +27,7 @@
 #include "lemo/catalyst/expressions/scalar_subquery.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/catalyst/plans/logical/view.hpp"
+#include "lemo/sql/internal/sql_conf.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include <iostream>
 namespace {
@@ -153,6 +154,116 @@ void view_and_canonical_contracts() {
     check(!unbound->resolved(), "native binding is required before cast canonical removal"); retained(unbound);
     check(view->canonicalized()->fast_equals(*relation->canonicalized()), "ordinary view container canonicalizes directly to body");
 }
+void complete_view_description_contracts() {
+    LogicalPlan::Attributes columns;
+    for (int i = 0; i < 27; ++i) columns.push_back(make<AttributeReference>("view_column_" + std::to_string(i), d::LogicalType::INTEGER));
+    const auto relation = make<LocalRelation>(columns);
+    const auto permanent = make<View>(descriptor(), false, relation);
+    const auto temporary = make<View>(descriptor(), true, relation);
+    const auto code = permanent->as_code(), json = permanent->to_json();
+    check(code != temporary->as_code() && json != temporary->to_json() &&
+        json.find("\"desc\":{") != std::string::npos && json.find("\"isTempView\":false") != std::string::npos &&
+        code.find("),false,") != std::string::npos && code.find(relation->as_code()) != std::string::npos,
+        "View Product diagnostics retain complete descriptor, temporary flag and actual child");
+    for (const auto *fact : {"file:///owned/path", "storage", "schema", "bucketSpec", "alice", "createTime", "createVersion",
+            "stats", "histogram", "select x,p from source", "comment", "collation", "unsupportedFeatures", "ignoredProperties", "viewOriginalText"})
+        check(code.find(fact) != std::string::npos && json.find(fact) != std::string::npos, "View diagnostics retain every existing CatalogTable field domain");
+    check(code.find(columns.back()->as_code()) != std::string::npos && json.find(columns.back()->to_json()) != std::string::npos,
+        "complete View diagnostics retain child fields beyond display truncation");
+    const auto displayed = permanent->simple_string(1);
+    check(displayed == "View (" + descriptor().identifier.to_string() + ", [" + columns[0]->simple_string(1) + ", ... 26 more fields])" &&
+        permanent->simple_string(0) == "View (" + descriptor().identifier.to_string() + ", [... 27 more fields])" &&
+        make<View>(descriptor(), false, make<OneRowRelation>())->simple_string(-1) == "View (" + descriptor().identifier.to_string() + ", [])",
+        "View simpleString follows source identifier/output and maxFields boundaries");
+    auto changed = descriptor(); changed.comment = "another descriptor";
+    const auto other = make<View>(changed, false, relation);
+    check(other->as_code() != code && other->to_json() != json && !other->fast_equals(*permanent), "View descriptor fields are observable beyond identifier identity");
+    const auto clone = cast<const View>(temporary->clone());
+    check(clone && clone->desc() == temporary->desc() && clone->is_temp_view() && clone->fast_equals(*temporary) &&
+        clone->hash_code() == temporary->hash_code() && clone->as_code() == temporary->as_code() && clone->to_json() == temporary->to_json(),
+        "View clone preserves all three Product fields and structural hash");
+}
+void view_canonical_type_contracts() {
+    d::DuckDB db(nullptr); d::Connection connection(db);
+    const auto scalar = d::LogicalType::STRUCT({{"nested", d::LogicalType::INTEGER}});
+    const std::vector<d::LogicalType> types{scalar, d::LogicalType::LIST(scalar),
+        d::LogicalType::MAP(d::LogicalType::INTEGER, d::LogicalType::LIST(scalar))};
+    for (const auto &type : types) {
+        for (const bool missing_input : {true, false}) {
+            const auto defaults = TypeAnnotations::native_empty(type);
+            const auto input_annotations = missing_input ? TypeAnnotationsPtr{} : defaults;
+            const auto target_annotations = missing_input ? defaults : TypeAnnotationsPtr{};
+            const auto field = make<AttributeReference>("x", type, true, Metadata{}, ExprId::new_expr_id(), std::vector<std::string>{},
+                std::optional<TypeAnnotationsPtr>{input_annotations});
+            const auto relation = make<LocalRelation>(LogicalPlan::Attributes{field});
+            lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq({field}));
+            const auto casted = compiler.bind_cast(make<Cast>(field, type, CastMode::Native, std::optional<NativeCastBinding>{}, target_annotations));
+            check(bool(field->type_annotations()) == !missing_input && bool(casted->type_annotations()) == missing_input,
+                "View canonical regression fixture actually preserves absent versus present default annotations after binding");
+            const auto projection = make<Project>(Project::ProjectList{alias(casted, "x")}, relation);
+            check(projection->resolved() && make<View>(descriptor(), false, projection)->canonicalized()->fast_equals(*relation->canonicalized()),
+                "View source DataType equality ignores unknown versus explicit default annotations in either direction recursively");
+        }
+    }
+    const auto list_type = d::LogicalType::LIST(scalar);
+    const auto partial = TypeAnnotations::collection(list_type, true);
+    const auto partial_field = make<AttributeReference>("x", list_type, true, Metadata{}, ExprId::new_expr_id(), std::vector<std::string>{}, partial);
+    const auto partial_relation = make<LocalRelation>(LogicalPlan::Attributes{partial_field});
+    lemo::CatalystExpressionCompiler partial_compiler(connection, AttributeSeq({partial_field}));
+    const auto complete = TypeAnnotations::native_empty(list_type);
+    const auto partial_cast = partial_compiler.bind_cast(make<Cast>(partial_field, list_type, CastMode::Native, std::optional<NativeCastBinding>{}, complete));
+    check(partial_field->type_annotations() && !partial_field->type_annotations()->children()[0] &&
+        partial_cast->type_annotations()->children()[0], "View regression includes missing annotations nested inside present containers");
+    const auto partial_projection = make<Project>(Project::ProjectList{alias(partial_cast, "x")}, partial_relation);
+    check(make<View>(descriptor(), false, partial_projection)->canonicalized()->fast_equals(*partial_relation->canonicalized()),
+        "source DataType defaults normalize recursively even when only a nested annotation container is absent");
+    const auto defaults = TypeAnnotations::native_empty(scalar);
+    const auto not_null = TypeAnnotations::struct_type(scalar, {{"nested", d::LogicalType::INTEGER, false, {}, {}}});
+    const auto tagged = TypeAnnotations::struct_type(scalar, {{"nested", d::LogicalType::INTEGER, true, MetadataBuilder{}.put("comment", std::string("kept")).build(), {}}});
+    for (const auto &facts : {not_null, tagged}) {
+        const auto field = make<AttributeReference>("x", scalar, true, Metadata{}, ExprId::new_expr_id(), std::vector<std::string>{}, facts);
+        const auto relation = make<LocalRelation>(LogicalPlan::Attributes{field});
+        lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq({field}));
+        const auto casted = compiler.bind_cast(make<Cast>(field, scalar, CastMode::Native, std::optional<NativeCastBinding>{}, defaults));
+        const auto projection = make<Project>(Project::ProjectList{alias(casted, "x")}, relation);
+        check(make<View>(descriptor(), false, projection)->canonicalized()->fast_equals(*projection->canonicalized()),
+            "View cannot discard actual nested nullability or metadata differences as annotation-container noise");
+    }
+    const auto renamed_type = d::LogicalType::STRUCT({{"NESTED", d::LogicalType::INTEGER}});
+    const auto field = make<AttributeReference>("x", scalar);
+    const auto relation = make<LocalRelation>(LogicalPlan::Attributes{field});
+    lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq({field}));
+    const auto renamed_cast = compiler.bind_cast(make<Cast>(field, renamed_type, CastMode::Native, std::optional<NativeCastBinding>{}, TypeAnnotations::native_empty(renamed_type)));
+    const auto renamed_projection = make<Project>(Project::ProjectList{alias(renamed_cast, "x")}, relation);
+    check(make<View>(descriptor(), false, renamed_projection)->canonicalized()->fast_equals(*renamed_projection->canonicalized()),
+        "source DataType equality remains case-sensitive for actual nested field names");
+}
+void effective_view_configuration_contracts() {
+    const auto active = lemo::sql::internal::SQLConf::get();
+    const auto previous = active->get_all_confs();
+    active->set_conf_string("spark.sql.legacy.useCurrentConfigsForView", "true");
+    active->set_conf_string("spark.sql.assumeAnsiFalseIfNotPersisted.enabled", "true");
+    active->set_conf_string("spark.sql.caseSensitive", "true");
+    active->set_conf_string("spark.sql.catalog.view_test", "active.catalog");
+    const std::map<std::string, std::string> captured{{"spark.sql.caseSensitive", "false"},
+        {"spark.sql.catalog.view_test", "captured.catalog"}, {"view.test.opaque", "kept"}};
+    check(View::effective_sql_conf(captured, false, "4.0.1") == active,
+        "permanent View may reuse exact active SQLConf under source legacy flag");
+    const auto temporary = View::effective_sql_conf(captured, true, "4.0.1");
+    check(temporary != active && !temporary->case_sensitive_analysis() && temporary->get_conf_string("view.test.opaque") == std::optional<std::string>("kept") &&
+        temporary->get_conf_string("spark.sql.catalog.view_test") == std::optional<std::string>("active.catalog") && temporary->ansi_enabled(),
+        "temporary View always uses captured settings with source retained catalog flags and 4.x ANSI default");
+    active->set_conf_string("spark.sql.legacy.useCurrentConfigsForView", "false");
+    check(!View::effective_sql_conf(captured, false, "3.5.0")->ansi_enabled() && !View::effective_sql_conf(captured, false)->ansi_enabled(),
+        "source captured View without ANSI uses false for pre-4.x or absent create version");
+    auto explicit_ansi = captured; explicit_ansi["spark.sql.ansi.enabled"] = "true";
+    check(View::effective_sql_conf(explicit_ansi, false, "3.5.0")->ansi_enabled(), "explicit captured ANSI overrides version inference");
+    check(active->case_sensitive_analysis(), "View configuration helper does not mutate active SQLConf");
+    for (const auto *key : {"spark.sql.legacy.useCurrentConfigsForView", "spark.sql.assumeAnsiFalseIfNotPersisted.enabled", "spark.sql.caseSensitive", "spark.sql.catalog.view_test"}) {
+        const auto found = previous.find(key);
+        if (found == previous.end()) active->unset_conf(key); else active->set_conf_string(key, found->second);
+    }
+}
 void elimination_contracts() {
     auto row = make<OneRowRelation>();
     auto inner = make<View>(descriptor(),false,row);
@@ -264,7 +375,7 @@ auto consumer_contracts() {
 }
 }
 int main() {
-    try {lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](PlanningOwnerAccess &){metadata_contracts();view_and_canonical_contracts();elimination_contracts();return consumer_contracts();});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto view=access.borrow(root);check(view->metadata_output().empty() && view->desc()==descriptor() && !cast<const MetadataSource>(view->child())->exposed() && make<EliminateView>()->apply(view)==view->child(),"Root retains complete view metadata and scope barrier across frames");});}
+    try {lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](PlanningOwnerAccess &){metadata_contracts();view_and_canonical_contracts();complete_view_description_contracts();view_canonical_type_contracts();effective_view_configuration_contracts();elimination_contracts();return consumer_contracts();});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto view=access.borrow(root);check(view->metadata_output().empty() && view->desc()==descriptor() && !cast<const MetadataSource>(view->child())->exposed() && make<EliminateView>()->apply(view)==view->child(),"Root retains complete view metadata and scope barrier across frames");});}
     catch(const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
     return 0;
 }

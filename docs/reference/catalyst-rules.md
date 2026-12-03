@@ -2760,7 +2760,7 @@ C++规则借用所属query Optimizer，生命周期不得超过owner；这是Sca
 
 [CatalogTable](../../modules/query/catalyst/include/lemo/catalyst/catalog/catalog_table.hpp)完整保留21字段，构造时显式传入，不在规划层补取 owner 或当前时间。目录 URI 使用 owned文本，适配器负责 URI 解释与校验；不新增目录 I/O。CatalogStorageFormat、BucketSpec、CatalogStatistics、CatalogColumnStat保留源字段；目录统计仍按列名关联、min/max仍为外部字符串，不能用按Attribute身份和native Value的规划统计替代。BigInt/Histogram及PlanSchema复用已有类型。桶数最大值由调用方查询配置传入，保留源构造保护及结构化错误。partition/data schema与捕获SQL config前缀提取采用源行为。
 
-[正式 View](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/view.hpp)持有不可变目录快照，输出沿用child，metadata_output为空；已分析临时视图仅检查属性key存在并要求child已解析。canonical总是消去View包装；只在已解析Project全部为原列同名、同完整类型Cast并按源位置匹配时消去该Project。类型附件纳入比较，避免遗漏native类型以外的collation等语义。[EliminateView](../../modules/query/catalyst/src/analysis/eliminate_view.cpp)使用源普通向上遍历，一轮消去相邻View，不主动进入持有子查询；子查询收尾归完整FinishAnalysis。
+[正式 View 的完整字段、类型比较及规范化合同](catalyst-logical-plan.md#view-logical-plan-definition)归 LP owner；实际 NULL/metadata/字段名与 native 类型事实仍参与比较，缺失与显式默认注释容器的表示差异不作为源 DataType 变化。[EliminateView](../../modules/query/catalyst/src/analysis/eliminate_view.cpp)使用源普通向上遍历，一轮消去相邻View，不主动进入持有子查询；子查询收尾归完整FinishAnalysis。
 
 ResolveHints同步正式View作用域屏障。AddMetadataColumns没有新增View专属规则，沿用源节点metadata_output屏障；不承诺伪造/预绑定隐藏属性都被泛化拦截。ResolveRelations 已按[ViewResolution 生命周期](catalyst-catalog.md#view-resolution)消费目录返回的 View，预先输入树中的未解析 View 仍在底向上遍历前明确拒绝；single-pass Resolver/Guard/Validator 已按[原模块](catalyst-catalog.md#single-pass-view-resolver)接续 View 路径，生产与 native 配置资格仍未闭合。没有通用递归后静默宣称解析完成。
 

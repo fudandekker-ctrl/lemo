@@ -2,7 +2,9 @@
 #include "lemo/execution/datasources/logical_relation.hpp"
 #include "lemo/execution/datasources/hadoop_fs_relation.hpp"
 #include "lemo/catalyst/plans/logical/stats_estimation/logical_plan_stats.hpp"
+#include "lemo/catalyst/plans/logical/catalog_metadata_description.hpp"
 #include <duckdb/common/string_util.hpp>
+#include <algorithm>
 namespace lemo::execution::datasources {
 namespace c = catalyst;
 LogicalRelation::GCArgs LogicalRelation::prepare(PlanningOwnerAccess &access,sql::sources::BaseRelation::Ptr relation,
@@ -62,12 +64,14 @@ c::LogicalPlan::Ptr LogicalRelation::with_stream(PlanningBorrow<const c::SparkDa
 c::LogicalPlan::Ptr LogicalRelation::new_instance() const {
     auto access = c::CurrentAccess::get(); Attributes attrs;
     for (const auto &attr : output()) attrs.push_back(access.cast<const c::AttributeReference>(attr->new_instance()));
-    return with_relation(relation(),std::move(attrs));
+    // Source case-class copy, not TreeNode.makeCopy: fresh identity/cache and
+    // no inherited tags or analyzed marker. Ordinary clone has another contract.
+    return c::NodeFactory<LogicalRelation>::make(access,relation(),std::move(attrs),catalog_table(),is_streaming(),get_stream());
 }
 c::Statistics LogicalRelation::compute_stats(const c::StatisticsOptions &) const {
     auto table = catalog_table();
     if (table && table->stats) {
-        auto conf = relation()->spark_session()->sql_conf();
+        const auto conf = sql::internal::SQLConf::get();
         return table->stats->to_plan_stats(output(),conf->cbo_enabled() || conf->plan_stats_enabled());
     }
     return c::Statistics(relation()->size_in_bytes());
@@ -82,11 +86,14 @@ LogicalRelation::Attributes LogicalRelation::metadata_output() const {
     if (!slot) {
         Attributes result;
         if (auto fs = access.cast<const HadoopFsRelation>(relation())) {
-            const bool sensitive = fs->spark_session()->sql_conf()->case_sensitive_analysis();
-            Resolver resolver = [sensitive](const std::string &a,const std::string &b) {
-                return sensitive ? a == b : duckdb::StringUtil::CIEquals(a,b);
+            // Source builds the candidate before the conflict helper. Its
+            // resolver belongs to the active query SQLConf, not the relation's
+            // Session. The synchronous resolver is never retained in the LP.
+            const auto candidate = fs->file_format()->create_file_metadata_col();
+            Resolver resolver = [](const std::string &a,const std::string &b) {
+                return sql::internal::SQLConf::get()->case_sensitive_analysis() ? a == b : duckdb::StringUtil::CIEquals(a,b);
             };
-            auto attrs = metadata_output_without_conflicts({fs->file_format()->create_file_metadata_col()},resolver);
+            auto attrs = metadata_output_without_conflicts({candidate},resolver);
             result.assign(attrs.begin(),attrs.end());
         }
         slot.emplace(c::FieldCodec<Attributes>::store(access,std::move(result)));
@@ -94,9 +101,12 @@ LogicalRelation::Attributes LogicalRelation::metadata_output() const {
     return c::FieldRead<StoredOutput>::read(access,*slot);
 }
 c::LogicalPlan::Ptr LogicalRelation::with_metadata_columns() const {
-    auto attrs = output(); const auto present = output_set();
-    for (const auto &attr : metadata_output()) if (!present.contains(*attr)) attrs.push_back(attr);
-    if (attrs.size() == output().size()) return local_self<LogicalRelation>();
+    const auto metadata = metadata_output();
+    if (metadata.empty()) return local_self<LogicalRelation>();
+    const auto present = output_set(); Attributes additions;
+    for (const auto &attr : metadata) if (!present.contains(*attr)) additions.push_back(attr);
+    if (additions.empty()) return local_self<LogicalRelation>();
+    auto attrs = output(); attrs.insert(attrs.end(),additions.begin(),additions.end());
     return with_relation(relation(),std::move(attrs));
 }
 c::LogicalPlan::Ptr LogicalRelation::copy_with_children(Children children) const {
@@ -133,12 +143,74 @@ size_t LogicalRelation::parameter_hash() const {
     result = result * 31 + std::hash<bool>{}(is_streaming());
     auto access = c::CurrentAccess::get(); return result * 31 + access.identity_hash(get_stream());
 }
-std::string LogicalRelation::arg_string(int32_t max_fields) const {
-    auto table = catalog_table(); std::string result = table ? table->identifier.unquoted_string() : "";
-    result += '['; auto attrs = output();
-    for (size_t i = 0; i < attrs.size() && i < lemo::catalyst::diagnostic_field_count(max_fields); ++i) { if (i) result += ','; result += attrs[i]->simple_string(max_fields); }
-    if (attrs.size() > lemo::catalyst::diagnostic_field_count(max_fields)) result += "...";
-    return result + "] " + relation()->to_string();
+namespace {
+std::string relation_columns(const c::LogicalPlan::Attributes &attrs, int32_t maximum, const std::string &separator) {
+    const auto count = std::min(attrs.size(), c::diagnostic_field_count(maximum));
+    std::string result = "[";
+    for (size_t i = 0; i < count; ++i) { if (i) result += separator; result += attrs[i]->simple_string(maximum); }
+    if (c::diagnostic_fields_truncated(attrs.size(), maximum)) {
+        if (count) result += separator;
+        result += "... " + std::to_string(attrs.size() - count) + " more fields";
+    }
+    return result + ']';
+}
+std::string relation_columns_full(const c::LogicalPlan::Attributes &attrs, bool json) {
+    std::string result = "[";
+    for (const auto &attr : attrs) { if (result.size() > 1) result += ','; result += json ? attr->to_json() : attr->as_code(); }
+    return result + ']';
+}
+bool omit_catalog_serde() {
+    const auto text = sql::internal::SQLConf::get()->get_conf_string("spark.test.noSerdeInExplain", std::string("false"));
+    auto lower = duckdb::StringUtil::Lower(text.value_or("false"));
+    // Scala 2.13.16 StringOps.toBoolean uses Java equalsIgnoreCase. Among
+    // the letters in true/false, U+017F (LONG S -> S) adds a non-ASCII match.
+    // This is only the fixed boolean grammar, not a general Unicode codec.
+    const std::string long_s = u8"\u017f";
+    for (auto at = lower.find(long_s); at != std::string::npos; at = lower.find(long_s, at + 1))
+        lower.replace(at, long_s.size(), "s");
+    if (lower == "true") return true;
+    if (lower == "false") return false;
+    throw std::invalid_argument("invalid boolean spark.test.noSerdeInExplain");
+}
+}
+std::string LogicalRelation::simple_string(int32_t maximum) const {
+    const auto table = catalog_table();
+    const auto columns = relation_columns(output(), maximum, ",");
+    return "Relation " + (table ? table->identifier.unquoted_string() : "") + columns + ' ' + relation()->to_string();
+}
+std::string LogicalRelation::arg_string(int32_t maximum) const {
+    // Generic TreeNode Product display is independent of the custom
+    // LogicalRelation.simpleString above; this leaf has no excluded children.
+    std::string result = relation()->to_string();
+    const auto attrs = output();
+    if (!attrs.empty()) result += ", " + relation_columns(attrs, maximum, ", ");
+    if (const auto table = catalog_table()) {
+        result += ", " + table->identifier.to_string();
+        if (table->storage.serde && !omit_catalog_serde()) result += ", " + *table->storage.serde;
+    }
+    result += is_streaming() ? ", true" : ", false";
+    if (const auto stream = get_stream()) result += ", Stream(identity=" + std::to_string(c::CurrentAccess::get().identity_hash(stream)) + ')';
+    return result;
+}
+std::string LogicalRelation::code_arguments() const {
+    const auto provider = relation();
+    const auto provider_code = "BaseRelation(identity=" + std::to_string(c::CurrentAccess::get().identity_hash(provider)) +
+        ",description=" + c::AnyTreeNode::quote_json(provider->to_string()) + ')';
+    const auto columns = relation_columns_full(output(), false);
+    const auto table = catalog_table();
+    const auto table_code = table ? "Some(" + c::catalog_metadata_description::table(*table) + ')' : "None";
+    const auto stream = get_stream();
+    return provider_code + ',' + columns + ',' + table_code + ',' + (is_streaming() ? "true" : "false") + ',' +
+        (stream ? "Some(Stream(identity=" + std::to_string(c::CurrentAccess::get().identity_hash(stream)) + "))" : "None");
+}
+LogicalRelation::JsonFields LogicalRelation::json_fields() const {
+    const auto columns = relation_columns_full(output(), true);
+    const auto table = catalog_table();
+    // Native provider/stream are opaque; existing compiler CatalogTable/Expr
+    // descriptors preserve their fields, without a JVM or row-data protocol.
+    return {{"relation", "null"}, {"output", columns},
+        {"catalogTable", table ? c::catalog_metadata_description::table(*table) : "null"},
+        {"isStreaming", is_streaming() ? "true" : "false"}, {"stream", "null"}};
 }
 std::optional<LogicalRelationWithTable::Match> LogicalRelationWithTable::unapply(c::LogicalPlan::Ptr plan) {
     auto access = c::CurrentAccess::get(); auto relation = access.cast<const LogicalRelation>(plan);

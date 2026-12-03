@@ -15,7 +15,7 @@ protected:
     struct GCBase {
         PreparedOrigin origin;
         PreparedChildren children;
-        std::tuple<cppgc::Member<const LogicalPlan>, bool> fields;
+        std::tuple<cppgc::Member<const LogicalPlan>, bool, std::optional<bool>> fields;
     };
     static GCBase prepare_write(PlanningOwnerAccess &, Ptr table, Ptr query, bool by_name);
     V2WriteCommand(PlanningOwnerAccess &access, GCBase &&base) noexcept
@@ -35,7 +35,7 @@ public:
         fields_.Trace(visitor);
     }
 private:
-    PlanningFields<cppgc::Member<const LogicalPlan>, bool> fields_;
+    mutable PlanningFields<cppgc::Member<const LogicalPlan>, bool, std::optional<bool>> fields_;
 };
 // The three batch commands share source options/write/analyzed-query storage;
 // their concrete copies and expression fields retain their individual contracts.
@@ -80,8 +80,9 @@ public:
     PlanningBorrow<const Command> store_analyzed_query() const override;
     std::string node_name() const override { return "AppendData"; }
     std::string arg_string(int32_t) const override;
-    std::string code_arguments() const override { return table()->as_code() + ", " + query()->as_code(); }
-    JsonFields json_fields() const override { return {}; }
+    std::string code_arguments() const override;
+    JsonFields json_fields() const override;
+    Ptr clone() const override;
 protected:
     Expressions expression_arguments() const override { return {}; }
     Ptr copy_with_children(Children) const override;
@@ -98,7 +99,7 @@ public:
     OverwriteByExpression(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : BatchV2WriteCommand(access, std::move(args.base)), delete_expression_(args.expression) {}
     Expression::Ptr delete_expr() const { return CurrentAccess::get().local(delete_expression_); }
-    bool resolved() const override { return V2WriteCommand::resolved() && delete_expr()->resolved(); }
+    bool resolved() const override;
     AttributeSet input_set() const override { return table()->output_set(); }
     static PlanningBorrow<const OverwriteByExpression> by_name(Ptr, Ptr, Expression::Ptr, V2WriteOptions = {});
     static PlanningBorrow<const OverwriteByExpression> by_position(Ptr, Ptr, Expression::Ptr, V2WriteOptions = {});
@@ -108,8 +109,9 @@ public:
     PlanningBorrow<const Command> store_analyzed_query() const override;
     std::string node_name() const override { return "OverwriteByExpression"; }
     std::string arg_string(int32_t) const override;
-    std::string code_arguments() const override { return table()->as_code() + ", " + delete_expr()->as_code() + ", " + query()->as_code(); }
-    JsonFields json_fields() const override { return {}; }
+    std::string code_arguments() const override;
+    JsonFields json_fields() const override;
+    Ptr clone() const override;
     void Trace(cppgc::Visitor *visitor) const override { BatchV2WriteCommand::Trace(visitor); visitor->Trace(delete_expression_); }
 protected:
     Expressions expression_arguments() const override { return {delete_expr()}; }
@@ -119,6 +121,8 @@ protected:
     size_t parameter_hash() const override { return batch_parameter_hash() * 31U + delete_expr()->hash_code(); }
 private:
     cppgc::Member<const Expression> delete_expression_;
+    // Derived source lazy-val state, never a Product parameter or traced edge.
+    mutable std::optional<bool> resolved_cache_;
 };
 class OverwritePartitionsDynamic final : public BatchV2WriteCommand {
     struct GCArgs { GCBase base; };
@@ -138,8 +142,9 @@ public:
     PlanningBorrow<const Command> store_analyzed_query() const override;
     std::string node_name() const override { return "OverwritePartitionsDynamic"; }
     std::string arg_string(int32_t) const override;
-    std::string code_arguments() const override { return table()->as_code() + ", " + query()->as_code(); }
-    JsonFields json_fields() const override { return {}; }
+    std::string code_arguments() const override;
+    JsonFields json_fields() const override;
+    Ptr clone() const override;
 protected:
     Expressions expression_arguments() const override { return {}; }
     Ptr copy_with_children(Children) const override;
@@ -153,26 +158,24 @@ protected:
         V2WriteCommand::GCBase base;
         std::tuple<cppgc::Member<const Expression>, cppgc::Member<const LogicalPlan>> fields;
     };
-    static GCBase prepare_row_level(PlanningOwnerAccess &, Ptr, Expression::Ptr, Ptr, Ptr);
+    static GCBase prepare_row_level(PlanningOwnerAccess &, Ptr, Expression::Ptr, Ptr, Ptr, bool by_name = false);
     RowLevelWrite(PlanningOwnerAccess &access, GCBase &&base) noexcept
         : V2WriteCommand(access, std::move(base.base)), fields_(std::move(base.fields)) {}
+    connector::RowLevelOperation::Ptr resolve_table_operation() const;
     bool operation_resolved() const;
     Attributes projected_metadata_attrs() const;
     bool same_row_level_parameters(const RowLevelWrite &) const;
     size_t row_level_parameter_hash() const;
 public:
-    Expression::Ptr condition() const { return CurrentAccess::get().local(fields_.get<0>()); }
-    Ptr original_table() const { return CurrentAccess::get().local(fields_.get<1>()); }
-    connector::RowLevelOperation::Ptr operation() const;
-    AttributeSet references() const override { return query()->output_set(); }
+    virtual Expression::Ptr condition() const { return CurrentAccess::get().local(fields_.get<0>()); }
+    virtual Ptr original_table() const { return CurrentAccess::get().local(fields_.get<1>()); }
+    virtual connector::RowLevelOperation::Ptr operation() const = 0;
     void Trace(cppgc::Visitor *visitor) const override {
         V2WriteCommand::Trace(visitor);
         fields_.Trace(visitor);
-        visitor->Trace(operation_);
     }
 private:
     PlanningFields<cppgc::Member<const Expression>, cppgc::Member<const LogicalPlan>> fields_;
-    mutable cppgc::Member<const connector::RowLevelOperation> operation_;
 };
 class ReplaceData final : public RowLevelWrite {
     struct GCArgs {
@@ -193,6 +196,8 @@ public:
     connector::Write::Ptr write() const { return CurrentAccess::get().local(fields_.get<2>()); }
     PlanSchema row_projection_schema() const { return projections().row_projection_schema(); }
     std::optional<PlanSchema> metadata_projection_schema() const { return projections().metadata_projection_schema(); }
+    connector::RowLevelOperation::Ptr operation() const override;
+    AttributeSet references() const override { return query()->output_set(); }
     bool output_resolved() const override;
     Ptr with_new_query(Ptr) const override;
     Ptr with_new_table(Ptr) const override;
@@ -200,9 +205,10 @@ public:
     PlanningBorrow<const Command> store_analyzed_query() const override;
     std::string node_name() const override { return "ReplaceData"; }
     std::string arg_string(int32_t) const override;
-    std::string code_arguments() const override { return table()->as_code() + ", " + query()->as_code(); }
-    JsonFields json_fields() const override { return {}; }
-    void Trace(cppgc::Visitor *visitor) const override { RowLevelWrite::Trace(visitor); fields_.Trace(visitor); }
+    std::string code_arguments() const override;
+    JsonFields json_fields() const override;
+    Ptr clone() const override;
+    void Trace(cppgc::Visitor *visitor) const override { RowLevelWrite::Trace(visitor); fields_.Trace(visitor); visitor->Trace(operation_); }
 protected:
     Expressions expression_arguments() const override;
     Ptr copy_with_children(Children) const override;
@@ -211,6 +217,7 @@ protected:
     size_t parameter_hash() const override;
 private:
     PlanningFields<QualifiedNative<ReplaceDataProjections>, cppgc::Member<const Expression>, cppgc::Member<const connector::Write>> fields_;
+    mutable cppgc::Member<const connector::RowLevelOperation> operation_;
 };
 class WriteDelta final : public RowLevelWrite {
     struct GCArgs {
@@ -229,6 +236,8 @@ public:
     std::optional<PlanSchema> row_projection_schema() const { return projections().row_projection_schema(); }
     PlanSchema row_id_projection_schema() const { return projections().row_id_projection_schema(); }
     std::optional<PlanSchema> metadata_projection_schema() const { return projections().metadata_projection_schema(); }
+    connector::RowLevelOperation::Ptr operation() const override;
+    AttributeSet references() const override { return query()->output_set(); }
     bool output_resolved() const override;
     Ptr with_new_query(Ptr) const override;
     Ptr with_new_table(Ptr) const override;
@@ -236,17 +245,19 @@ public:
     PlanningBorrow<const Command> store_analyzed_query() const override;
     std::string node_name() const override { return "WriteDelta"; }
     std::string arg_string(int32_t) const override;
-    std::string code_arguments() const override { return table()->as_code() + ", " + query()->as_code(); }
-    JsonFields json_fields() const override { return {}; }
-    void Trace(cppgc::Visitor *visitor) const override { RowLevelWrite::Trace(visitor); fields_.Trace(visitor); }
+    std::string code_arguments() const override;
+    JsonFields json_fields() const override;
+    Ptr clone() const override;
+    void Trace(cppgc::Visitor *visitor) const override { RowLevelWrite::Trace(visitor); fields_.Trace(visitor); visitor->Trace(operation_); }
 protected:
     Expressions expression_arguments() const override { return {condition()}; }
     Ptr copy_with_children(Children) const override;
     Ptr copy_with_expressions(Expressions) const override;
     bool same_parameters(const LogicalPlan &) const override;
-    size_t parameter_hash() const override { return row_level_parameter_hash(); }
+    size_t parameter_hash() const override;
 private:
     PlanningFields<QualifiedNative<WriteDeltaProjections>, cppgc::Member<const connector::DeltaWrite>> fields_;
+    mutable cppgc::Member<const connector::SupportsDelta> operation_;
 };
 class DeleteFromTable final : public UnaryCommand, public SupportsSubquery {
     struct GCArgs { PreparedOrigin origin; PreparedChildren children; cppgc::Member<const Expression> condition; };
@@ -260,7 +271,7 @@ public:
     std::string node_name() const override { return "DeleteFromTable"; }
     std::string arg_string(int32_t maximum) const override { return condition()->simple_string(maximum); }
     std::string code_arguments() const override { return table()->as_code() + ", " + condition()->as_code(); }
-    JsonFields json_fields() const override { return {}; }
+    JsonFields json_fields() const override { return {{"table", table()->to_json()}, {"condition", condition()->to_json()}}; }
     void Trace(cppgc::Visitor *visitor) const override { UnaryCommand::Trace(visitor); visitor->Trace(condition_); }
 protected:
     Expressions expression_arguments() const override { return {condition()}; }
@@ -286,16 +297,16 @@ public:
     Ptr table() const { return CurrentAccess::get().local(fields_.get<0>()); }
     Predicates condition() const { auto a = CurrentAccess::get(); return FieldRead<StoredPredicates>::read(a, fields_.get<1>()); }
     std::string node_name() const override { return "DeleteFromTableWithFilters"; }
-    std::string arg_string(int32_t maximum) const override { return table()->simple_string(maximum); }
-    std::string code_arguments() const override { return table()->as_code(); }
-    JsonFields json_fields() const override { return {}; }
+    std::string arg_string(int32_t maximum) const override;
+    std::string code_arguments() const override;
+    JsonFields json_fields() const override;
     void Trace(cppgc::Visitor *visitor) const override { LeafCommand::Trace(visitor); fields_.Trace(visitor); }
 protected:
     Expressions expression_arguments() const override { return {}; }
     Ptr copy_with_children(Children) const override;
     Ptr copy_with_expressions(Expressions) const override;
     bool same_parameters(const LogicalPlan &) const override;
-    size_t parameter_hash() const override { return table()->hash_code(); }
+    size_t parameter_hash() const override;
 private:
     PlanningFields<cppgc::Member<const LogicalPlan>, StoredPredicates> fields_;
 };

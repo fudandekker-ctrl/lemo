@@ -8429,18 +8429,19 @@ void range_expression_lp_construction(d::Connection &connection) {
     rejects([&]{(void)build_catalyst_range(connection,{});},"one to four");
     rejects([&]{(void)build_catalyst_range(connection,{literal(0),literal(1),literal(1),literal(1),literal(1)});},"one to four");
     const auto field=planning_node<c::AttributeReference>("field",d::LogicalType::BIGINT);
-    rejects([&]{(void)build_catalyst_range(connection,{field});},"parameter 1 (end)");
-    rejects([&]{(void)build_catalyst_range(connection,{c::Expression::Ptr{}});},"resolved foldable");
+    rejects([&]{(void)build_catalyst_range(connection,{field});},"NON_FOLDABLE_ARGUMENT: end");
+    rejects([&]{(void)build_catalyst_range(connection,{c::Expression::Ptr{}});},"must not be null");
     for(size_t i=0;i<4;++i) {
         c::Expression::Children arguments{literal(0),literal(10),literal(1),literal(2)};
         arguments[i]=planning_node<c::Literal>(d::Value(i==3?d::LogicalType::INTEGER:d::LogicalType::BIGINT));
-        rejects([&]{(void)build_catalyst_range(connection,arguments);},"non-NULL");
+        rejects([&]{(void)build_catalyst_range(connection,arguments);},"UNEXPECTED_INPUT_TYPE");
     }
     rejects([&]{(void)build_catalyst_range(connection,{literal(0),literal(10),literal(0)});},"step cannot be 0");
-    rejects([&]{(void)build_catalyst_range(connection,{planning_node<c::Literal>(d::Value::DOUBLE(3.5))});},"no native implicit BIGINT");
-    rejects([&]{(void)build_catalyst_range(connection,{literal(0),literal(10),literal(1),literal(INT64_MAX)});},"no native implicit INTEGER");
+    rejects([&]{(void)build_catalyst_range(connection,{planning_node<c::Literal>(d::Value::DOUBLE(3.5))});},"UNEXPECTED_INPUT_TYPE");
+    rejects([&]{(void)build_catalyst_range(connection,{literal(0),literal(10),literal(1),literal(INT64_MAX)});},"UNEXPECTED_INPUT_TYPE");
     const auto bad=compiler.bind_cast(planning_node<c::Cast>(planning_node<c::Literal>(d::Value("bad")),d::LogicalType::BIGINT));
-    rejects([&]{(void)build_catalyst_range(connection,{field,bad});},"parameter 1 (start)");
+    rejects([&]{(void)build_catalyst_range(connection,{field,bad});},"NON_FOLDABLE_ARGUMENT: start");
+    rejects([&]{(void)build_catalyst_range(connection,{literal(0),literal(10),literal(0),bad});},"Could not convert");
     rejects([&]{(void)build_catalyst_range(connection,{bad});},"Could not convert");
     const auto overflow=bind_native_binary_arithmetic(connection,planning_node<c::Add>(literal(INT64_MAX),literal(1)));
     rejects([&]{(void)build_catalyst_range(connection,{overflow});},"Overflow");

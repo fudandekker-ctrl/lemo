@@ -19,6 +19,15 @@
 #include "lemo/catalyst/plans/logical/logical_plan.hpp"
 #include "lemo/catalyst/analysis/multi_instance_relation.hpp"
 namespace lemo::catalyst {
+// Synchronous construction service. Range never retains this adapter, its
+// expressions, or an engine connection. An absent result means no implicit cast;
+// a present NULL value is evaluated NULL. Evaluation errors propagate unchanged.
+class RangeExpressionAdapter {
+public:
+    virtual ~RangeExpressionAdapter() = default;
+    virtual std::optional<duckdb::Value> cast_and_evaluate(
+        Expression::Ptr, const duckdb::LogicalType &) const = 0;
+};
 class Range final : public LeafNode, public MultiInstanceRelation {
 private:
     using StoredOutput = std::vector<cppgc::Member<const Attribute>>;
@@ -29,6 +38,12 @@ private:
         std::optional<int32_t> = {}, Attributes = get_output_attrs(), bool = false);
 public:
     static Attributes get_output_attrs();
+    static int64_t to_long(Expression::Ptr, int32_t param_index, const std::string &param_name,
+        const RangeExpressionAdapter * = nullptr);
+    static int32_t to_int(Expression::Ptr, int32_t param_index, const std::string &param_name,
+        const RangeExpressionAdapter * = nullptr);
+    static PlanningBorrow<const Range> from_expressions(PlanningOwnerAccess &, const Expressions &,
+        const RangeExpressionAdapter * = nullptr);
     Range(PlanningOwnerAccess &, GCArgs &&) noexcept;
     void Trace(cppgc::Visitor *visitor) const override { LeafNode::Trace(visitor); fields_.Trace(visitor); }
     int64_t start() const { return fields_.get<0>(); }
@@ -47,7 +62,7 @@ public:
     std::string to_sql() const;
     std::string simple_string(int32_t max_fields = 25) const override;
     std::string arg_string(int32_t) const override;
-    std::string code_arguments() const override { return arg_string(25); }
+    std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
     Expressions expression_arguments() const override { auto attrs = output(); return {attrs.begin(), attrs.end()}; }

@@ -186,6 +186,47 @@ protected:
 private:
     c::PlanningFields<StoredAttributes,StoredChildren,bool,bool> fields_;
 };
+// Metadata-only LP permits source Statistics' unconstrained BigInt fallback.
+class StageFallbackStats final : public c::LeafNode {
+    struct GCArgs {
+        PreparedOrigin origin;
+        c::LeafLike<c::LogicalPlan>::PreparedChildren children;
+        std::tuple<c::StatisticsStored> fields;
+    };
+    friend struct c::NodeFactory<StageFallbackStats>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, c::Statistics stats) {
+        return {capture_origin(), c::LeafLike<c::LogicalPlan>::prepare_children(access, {}),
+            {c::FieldCodec<c::Statistics>::store(access, std::move(stats))}};
+    }
+public:
+    StageFallbackStats(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : LeafNode(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override { LeafNode::Trace(v); fields_.Trace(v); }
+    Attributes output() const override { return {}; }
+    c::Statistics compute_stats(const c::StatisticsOptions &) const override {
+        auto access = e::CurrentAccess::get(); return c::FieldRead<c::StatisticsStored>::read(access, fields_.get<0>());
+    }
+    std::string node_name() const override { return "StageFallbackStatsFixture"; }
+    std::string arg_string(int32_t) const override { return {}; }
+    std::string code_arguments() const override { return {}; }
+    JsonFields json_fields() const override { return {}; }
+protected:
+    c::LogicalPlan::Expressions expression_arguments() const override { return {}; }
+    Ptr copy_with_children(c::LogicalPlan::Children children) const override {
+        if (!children.empty()) throw std::invalid_argument("statistics fixture is a leaf");
+        return make<StageFallbackStats>(compute_stats({}));
+    }
+    Ptr copy_with_expressions(c::LogicalPlan::Expressions values) const override {
+        if (!values.empty()) throw std::invalid_argument("statistics fixture has no expressions");
+        return copy_with_children({});
+    }
+    bool same_parameters(const c::LogicalPlan &other) const override {
+        return compute_stats({}) == static_cast<const StageFallbackStats &>(other).compute_stats({});
+    }
+    size_t parameter_hash() const override { return 0; } // Constant test hash still respects equality.
+private:
+    c::PlanningFields<c::StatisticsStored> fields_;
+};
 class ResultHandlerState final : public e::PlanningHeapObject {
     using GCArgs = std::tuple<cppgc::Member<const e::SparkPlan>,
         std::vector<cppgc::Member<const aq::MaterializationOutcome>>>;
@@ -2725,6 +2766,60 @@ void adaptive_empty_propagation() {
         "AQE logical rewrite must not resubmit materialization or execute payload computation");
 }
 void logical_stats() {
+    static_assert(std::is_abstract_v<c::LogicalQueryStage>, "Catalyst stage stays an abstract QueryPlan view");
+    auto retained_logical = make<c::OneRowRelation>();
+    auto retained_physical = make<Input>(Attributes{});
+    auto description = make<aq::LogicalQueryStage>(retained_logical, retained_physical);
+    check(description->arg_string(0) == "OneRowRelation, StageInputFixture" &&
+        description->arg_string(100) == "OneRowRelation, StageInputFixture",
+        "source argString includes both non-child Product plans even at zero field limit");
+    const auto fields = description->json_fields();
+    check(fields.size() == 2 && fields[0].first == "logicalPlan" && fields[1].first == "physicalPlan" &&
+        fields[0].second == retained_logical->to_json() && fields[1].second == retained_physical->to_json(),
+        "complete JSON retains both original tree descriptors");
+    check(description->code_arguments() == retained_logical->as_code() + ", " + retained_physical->as_code() &&
+        description->children().empty() && description->expressions().empty() && description->references().empty(),
+        "full code retains hidden plans without making them ordinary children or expressions");
+    int visited = 0, expressions = 0;
+    description->foreach([&](const LP &) { ++visited; });
+    const auto unchanged = description->map_expressions([&](const c::Expression::Ptr &value) { ++expressions; return value; });
+    check(visited == 1 && expressions == 0 && unchanged == description &&
+        description->with_new_children({}) == description,
+        "leaf rewrites do not descend into retained LP/PP");
+    const c::TreeNodeTag<std::string> description_tag{"logical-stage-source-contract"};
+    description->set_tag_value(description_tag, std::string("retained"));
+    auto description_clone = cast<aq::LogicalQueryStage>(description->clone());
+    check(description_clone && description_clone != description && !description_clone->analyzed() &&
+        description_clone->logical_plan() == retained_logical && description_clone->physical_spark_plan() == retained_physical &&
+        description_clone->fast_equals(*description) && description_clone->hash_code() == description->hash_code() &&
+        description_clone->get_tag_value(description_tag) == std::optional<std::string>("retained"),
+        "leaf clone shares both hidden Product fields and copies tags without changing equality/hash");
+    description->set_analyzed();
+    const auto description_copy = cast<aq::LogicalQueryStage>(description->make_copy({}));
+    check(description_copy && description_copy != description && !description_copy->analyzed() &&
+        description_copy->logical_plan() == retained_logical && description_copy->physical_spark_plan() == retained_physical &&
+        description_copy->get_tag_value(description_tag) == std::optional<std::string>("retained"),
+        "source public makeCopy copies tags/hidden fields but does not invoke AnalysisHelper.clone analyzed restoration");
+    description_clone = cast<aq::LogicalQueryStage>(description->clone());
+    check(description_clone->analyzed() && !retained_logical->analyzed() &&
+        !description->is_materialized() && !description->is_direct_stage() && !description->is_streaming(),
+        "analyzed only marks the LP child domain and physical plans without stages stay unmaterialized");
+    rejects([&] { (void)description->make_copy(c::LogicalPlan::Children{retained_logical}); });
+    rejects([&] { (void)make<aq::LogicalQueryStage>(LP{}, retained_physical); });
+    rejects([&] { (void)make<aq::LogicalQueryStage>(retained_logical, PP{}); });
+    check(retained_physical->rows == 0 && retained_physical->columns == 0 && retained_physical->broadcasts == 0,
+        "metadata diagnostics and helpers never execute retained physical plans");
+    const c::BigInt minimum = std::numeric_limits<int64_t>::min();
+    const c::BigInt modulus = c::BigInt(1) << 64;
+    const std::vector<std::pair<c::BigInt, int64_t>> signed_fallbacks{
+        {-1, -1}, {minimum, std::numeric_limits<int64_t>::min()},
+        {minimum - 1, std::numeric_limits<int64_t>::max()}, {-modulus, 0},
+        {-modulus - 1, -1}, {-2 * modulus + 7, 7}};
+    for (const auto &entry : signed_fallbacks) {
+        auto fallback = make<StageFallbackStats>(c::Statistics(1, entry.first));
+        check(make<aq::LogicalQueryStage>(fallback, retained_physical)->max_rows() == entry.second,
+            "source maxRows uses signed low 64 bits for unconstrained negative logical fallback stats");
+    }
     auto k = attribute(); auto logical = make<c::LocalRelation>(c::LogicalPlan::Attributes{k});
     c::StatisticsOptions options; options.local_relation_row_count_in_tests = true;
     auto input = make<Input>(e::SparkPlan::Attributes{k});
@@ -2732,6 +2827,10 @@ void logical_stats() {
     auto bridge = make<aq::LogicalQueryStage>(logical, stage, options);
     check(bridge->children().empty() && bridge->logical_plan() == logical &&
         bridge->physical_plan()->as_tree_node() == stage, "existential QueryPlan role retains same PP object without reverse dependency");
+    const auto frozen_ordering = bridge->output_ordering();
+    check(bridge->output() == logical->output() && !frozen_ordering.empty() &&
+        bridge->output_ordering() == frozen_ordering,
+        "output delegates to logicalPlan while construction captures physical outputOrdering once");
     const auto old_link = stage->logical_link();
     bool rejected = false;
     try { stage->set_logical_link(bridge); } catch (const std::logic_error &) { rejected = true; }

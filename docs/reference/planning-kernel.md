@@ -427,6 +427,12 @@ FROM 派生输入只读取 child 的实际 output，按 input.schema 的位置�
 
 **实际消费者及资格边界：** build_catalyst_query→NativeReadPlanningApplication.compile→两个 native read check→原 QueryExecution/Optimizer/Planner→既有 Union/Source/Narrow/聚合等 RDD consumer。没有跳过准入或安装旧链 fallback。UnionAll 仍须满足原按位置类型/annotation、确定性及后端输入域；Distinct 的原规则→key-only 聚合/read/Planner/RDD 源码接线见[无状态分组 owner](spark-plan.md#native-key-only-distinct)，未运行验收；非 ALL Intersect/Except 的整数 tuple 准入与原 semi/anti 降低、NULL-safe 实际键槽的后继源码见[集合键 owner](spark-plan.md#native-null-safe-set-keys)，未运行验收；ALL 执行域仍未接。Materialized CTE 已按[词法定义/引用](#bound-materialized-cte-lp)接入 LP，不当普通 FROM 重复展开；共享执行能力仍须下游独立承接；已绑定 Values 沿[集合输入 owner](#bound-values-input)、固定整数序列沿[Range 输入 owner](#bound-integer-range-input)接续；scalar/相关子查询、未资格生成器、ProjectSet 及未资格类型/函数保留实际拒绝域；DISTINCT ON/WITH TIES 的独立 LP 接入见[选行合同](#bound-selection-lp)，不表示其 PP/执行已经开放。
 
+DataWritingCommand 的 query/outputColumns/metrics helpers 不提供执行资格；普通 native Analyzer/Optimizer Before/After 沿既有 Catalyst Command 基类明确拒绝缺 qualified command physical consumer，包括其 Hive directory/table 实例及 clone。ingress 不导入 execution-owned trait，不新增反向依赖或准入协议，见 [命令 owner](spark-plan.md#data-writing-command-source-contract)。 V1WriteCommand 六个元数据接口不改变此边界；实际 V1 子类与 clone 继续同三阶段拒绝，见 [V1 合同](spark-plan.md#v1-write-command-source-contract)。 WriteFiles 是 execution-owned UnaryNode，普通 native 三阶段沿既有未知 family 门禁明确拒绝原节点/clone，不反向导入 execution 或把它误归 Command，见 [LP 合同](spark-plan.md#write-files-lp-source-contract)。 LogicalRelation 的 metadata/统计/factory 也不提供 V1 读资格；真实节点/clone 同三阶段明确拒绝，见 [关系合同](spark-plan.md#logical-relation-source-contract)。 InsertIntoHadoopFsRelationCommand 的十二字段和排序/覆盖 helper 也不改变该准入边界，原节点/clone 沿现有 Command 三阶段门禁拒绝，见 [写命令合同](spark-plan.md#insert-hadoop-lp-source-contract)。
+
+LogicalQueryStage 是 AQE 拥有的 LP/PP 包装叶；普通 native Analyzer/Optimizer Before/After 明确拒绝缺 qualified AQE replanning/physical-plan lifecycle scope，不接受任意 retained PP。现有专用 AQEOptimizer/Stage strategy 路径不由此入口开放或替代，见 [AQE 合同](spark-aqe.md#logical-query-stage-source-contract)。
+
+未降低的 DeleteFromTable（UnaryCommand/SupportsSubquery，非 V2WriteCommand）在 native Analyzer/Optimizer Before/After 均明确拒绝缺 qualified delete-command lowering 与实际物理消费者。本次只补两字段元描述及准确准入断言，不新增 DELETE rewrite/PP 或扩展原 PG DML 路径；源码合同与未编译/未运行边界见 [LP owner](catalyst-logical-plan.md#delete-from-table-source-contract)。DeleteFromTableWithFilters 则是隐藏 table/connector Predicate 的 LeafCommand，自身 resolved 不代表执行资格；同三阶段明确拒绝缺 metadata-delete physical consumer，见 [对应 LP 合同](catalyst-logical-plan.md#delete-filters-source-contract)。UpdateTable 的对齐检查仅为元数据谓词，native 同三阶段仍明确拒绝缺 assignment resolution/row-level rewrite/physical consumer；没有扩展 PG UPDATE 路由，见 [LP 合同](catalyst-logical-plan.md#update-table-source-contract)。MergeIntoTable 同样明确拒绝缺 action resolution/row-level rewrite/physical consumer；其三组 actions/元数据 helpers 不新增 PG MERGE 路由或执行资格，见 [LP 合同](catalyst-logical-plan.md#merge-into-table-source-contract)。
+
 展开有查询局部的100000 entry预算，计 block/输出schema/inputschema/Join 的结构成本和实际 scalar 访问，所有 occurrence 共用；避免紧凑 DTO DAG 无界复制。该预算是栈上翻译 admission，不存进规划对象或运行时；topological/cycle/version/schema 检查仍由原 DTO validator 负责。超限和任一绑定/子块失败直接终止本次构造，不发布部分结果或重读来源。
 
 固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 实读 basicLogicalOperators.scala 的 Project/Union 输出合并、SetOperation/Intersect/Except/SubqueryAlias/Distinct 相关段，AstBuilder.visitSetOperationImpl/visitAliasedQuery **只用于既有节点映射参照**，没有移植 parser；union.sql、except-all.sql、intersect-all.sql 的相关片段只作重复/NULL/嵌套及 ALL 场景依据。当前 PG native_scope_value/native_set_value、DTO native_values.cpp、DataSourceV2Relation.create、旧单块 adapter 和 read checker 及现有 ingress test 源码也已核读。**本包未编译、运行测试、新增/修改测试或独立 review；真实 PG/多 Worker、跨块重名/重用/外连接、Cast、NULL/空/重复、优化关闭与取消恢复均未验收。**旧 terminal 诊断字符串断言需随新边界后续更新，不能把历史单块报告当作本包证据。
@@ -1206,7 +1212,8 @@ signed 极值。依用户要求未编译、未运行测试；registry/PG、完�
 ### Range 的表达式构造（LP-BOUND-84，源码已接，运行未验）
 
 补固定 Spark Range 的 1–4 个 Expression 参数构造域，新增上层
-build_catalyst_range(connection,arguments) 入口，最终仍由标准 Range 数值构造
+build_catalyst_range(connection,arguments) 入口；该入口现委托 Range::from_expressions，
+由 LP companion 统一 to_long/to_int、参数顺序及结构化错误，最终仍由标准 Range 数值构造
 保存 start/end/step/optional numSlices 和独立输出属性；不新增 LP 类、协议、
 阶段、PG 语法或 PP。它是固定原生绑定适配入口，不是生产 PG FROM 函数名放行；
 PG 已有冻结 generate_series 及 inclusive 终点/ordinality 继续沿 LP-BOUND-25。

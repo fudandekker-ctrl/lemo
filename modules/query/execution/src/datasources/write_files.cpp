@@ -4,6 +4,8 @@
 #include "lemo/execution/datasources/write_files.hpp"
 #include "lemo/execution/datasources/file_format_writer.hpp"
 #include "lemo/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/plans/logical/catalog_metadata_description.hpp"
+#include "lemo/sql/internal/sql_conf.hpp"
 #include "lemo/rdd/dependency.hpp"
 #include "lemo/common/native_batch_iterator.hpp"
 #include <utility>
@@ -41,6 +43,47 @@ size_t fields_hash(FileFormat::Ptr format, const Attributes &columns,
     for (const auto &item : options) hash = mix(mix(hash,item.first),item.second);
     for (const auto &item : partitions) hash = mix(mix(hash,item.first),item.second);
     return hash;
+}
+
+// Compiler diagnostics for the logical Product only; no provider callbacks,
+// task values or transport/row serialization.
+std::string logical_columns_code(const Attributes &columns) {
+    std::string result = "[";
+    for (const auto &column : columns) { if (result.size() > 1) result += ','; result += column->as_code(); }
+    return result + ']';
+}
+std::string logical_columns_json(const Attributes &columns) {
+    std::string result = "[";
+    for (const auto &column : columns) { if (result.size() > 1) result += ','; result += column->to_json(); }
+    return result + ']';
+}
+std::string logical_bucket_code(const std::optional<c::BucketSpec> &bucket) {
+    if (!bucket) return "None";
+    using c::catalog_metadata_description::strings;
+    return "Some(BucketSpec(" + std::to_string(bucket->num_buckets) + ',' +
+        strings(bucket->bucket_column_names) + ',' + strings(bucket->sort_column_names) + "))";
+}
+std::string source_bucket_names_json(const std::vector<std::string> &names) {
+    // TreeNode.parseToJson: empty Seq => JArray; nonempty Seq[String] =>
+    // a quoted truncatedString using the current global maxToStringFields.
+    if (names.empty()) return "[]";
+    const auto maximum = sql::internal::SQLConf::get()->max_to_string_fields();
+    const auto count = std::min(names.size(), c::diagnostic_field_count(maximum));
+    std::string text = "[";
+    for (size_t i = 0; i < count; ++i) { if (i) text += ", "; text += names[i]; }
+    if (c::diagnostic_fields_truncated(names.size(), maximum)) {
+        if (count) text += ", ";
+        text += "... " + std::to_string(names.size() - count) + " more fields";
+    }
+    return c::AnyTreeNode::quote_json(text + ']');
+}
+std::string logical_bucket_json(const std::optional<c::BucketSpec> &bucket) {
+    if (!bucket) return "null";
+    using c::catalog_metadata_description::object;
+    return object({{"product-class", c::AnyTreeNode::quote_json("org.apache.spark.sql.catalyst.catalog.BucketSpec")},
+        {"numBuckets", std::to_string(bucket->num_buckets)},
+        {"bucketColumnNames", source_bucket_names_json(bucket->bucket_column_names)},
+        {"sortColumnNames", source_bucket_names_json(bucket->sort_column_names)}});
 }
 }
 namespace write_files_detail {
@@ -135,6 +178,22 @@ WriteFiles::GCArgs WriteFiles::prepare(PlanningOwnerAccess &access, Ptr child, F
     return {capture_origin(),prepare_children(access,{child}),{access.member(format),
         c::FieldCodec<Attributes>::store(access,columns),c::FieldCodec<std::optional<c::BucketSpec>>::store(access,bucket),
         std::move(options),std::move(partitions)}};
+}
+std::string WriteFiles::code_arguments() const {
+    const auto child_code = child()->as_code();
+    const auto format_code = "FileFormat@" + std::to_string(c::CurrentAccess::get().identity_hash(file_format()));
+    const auto columns = logical_columns_code(partition_columns());
+    const auto bucket = logical_bucket_code(bucket_spec());
+    return child_code + ',' + format_code + ',' + columns + ',' + bucket + ',' +
+        c::catalog_metadata_description::properties(options()) + ',' +
+        c::catalog_metadata_description::properties(static_partitions());
+}
+WriteFiles::JsonFields WriteFiles::json_fields() const {
+    // FileFormat is opaque in the native descriptor; source Map fields are
+    // JNull even when empty. Do not invoke a writer or format describer here.
+    return {{"child", child()->to_json()}, {"fileFormat", "null"},
+        {"partitionColumns", logical_columns_json(partition_columns())},
+        {"bucketSpec", logical_bucket_json(bucket_spec())}, {"options", "null"}, {"staticPartitions", "null"}};
 }
 c::LogicalPlan::Ptr WriteFiles::copy_with_children(Children children) const {
     if (children.size() != 1) throw std::invalid_argument("WriteFiles requires exactly one logical child");

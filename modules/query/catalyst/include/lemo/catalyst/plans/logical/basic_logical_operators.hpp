@@ -28,6 +28,7 @@
 
 namespace lemo::sql::internal { class SQLConf; }
 namespace lemo::catalyst {
+class AggregateSupportAdapter;
 class ProjectSchemaExpressionDescription;
 class Project final : public OrderPreservingUnaryNode {
 private:
@@ -664,6 +665,10 @@ private:
 class Aggregate final : public UnaryNode {
 public:
     using AggregateList=std::vector<Named>;
+    static bool is_aggregate_buffer_mutable(const PlanSchema &, const AggregateSupportAdapter * = nullptr);
+    static bool supports_hash_aggregate(const Attributes &, const Expressions &, const AggregateSupportAdapter * = nullptr);
+    static bool supports_object_hash_aggregate(const std::vector<PlanningBorrow<const AggregateExpression>> &,
+        const Expressions &, const AggregateSupportAdapter * = nullptr);
 private:
     using StoredGroups=std::vector<cppgc::Member<const Expression>>;
     using StoredAggregates=std::vector<cppgc::Member<const NamedExpression>>;

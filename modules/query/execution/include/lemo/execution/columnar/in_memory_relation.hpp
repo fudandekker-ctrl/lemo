@@ -52,6 +52,7 @@ public:
     using Ptr=PlanningBorrow<const InMemoryRelation>;
     InMemoryRelation(PlanningOwnerAccess &access,GCArgs &&args) noexcept
         : LeafNode(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)),stats_(std::move(args.stats)) {}
+    static SparkPlan::Ptr convert_to_columnar_if_possible(SparkPlan::Ptr);
     static Ptr create(PlanningOwnerAccess &,storage::StorageLevel::Ptr,PlanningBorrow<const QueryExecution>,std::optional<std::string> = {});
     static Ptr create(PlanningOwnerAccess &,CachedRDDBuilder::Ptr,PlanningBorrow<const QueryExecution>);
     static Ptr create(PlanningOwnerAccess &,CachedBatchSerializer::Ptr,storage::StorageLevel::Ptr,SparkPlan::Ptr,
@@ -69,6 +70,7 @@ public:
     catalyst::LogicalPlan::Ptr new_instance() const override;
     catalyst::LogicalPlan::Ptr clone() const override { return with_output(output()); }
     std::string node_name() const override {return "InMemoryRelation";}
+    std::string simple_string(int32_t = 25) const override;
     std::string arg_string(int32_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;

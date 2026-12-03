@@ -25,7 +25,15 @@
       "declaration coverage is distinct from semantic contract review",
       "same-name C++ candidate does not prove matching namespace, inheritance or contract",
       "shared batch/streaming nodes remain included; no new streaming execution is authorized"
-    ]
+    ],
+    "source_contract_completion": {
+      "as_of": "2026-12-03",
+      "scope": "293 non-streaming concrete LP nodes and 51 abstract compositions; batch contracts of shared nodes only",
+      "status": "all-included-definitions-and-contracts-independently-source-reviewed;no-pending-translation-or-contract-review",
+      "source_provenance": "72 unique included source files: 65 SHA256 matched pinned source index; remaining 7 byte-matched against rehashed pinned full archive; no missing local candidates or duplicate FQNs",
+      "verification": "current goal explicitly excludes compilation/tests; 25 concrete and 5 abstract source increments remain not-verified; historical 268 concrete and 46 abstract focused results are not current final-artifact certification",
+      "execution": "qualified existing consumers retained; missing PP/provider/analysis lowering explicitly refused; no all-SQL/PP/streaming execution completion claim"
+    }
   },
   "nodes": [
     {
@@ -841,10 +849,36 @@
       "local_candidates": [
         "modules/query/catalyst/include/lemo/catalyst/plans/logical/hive_table_relation.hpp"
       ],
-      "definition_status": "same-name-candidate-unreviewed",
-      "contract_status": "pending",
+      "definition_status": "reviewed-existing-source",
+      "contract_status": "independent-source-review-no-findings-lp-native-adaptation",
       "verification_status": "not-verified",
-      "physical_admission": "pending-individual-check"
+      "physical_admission": "explicit-native-analyzer-and-optimizer-before-after-refusal-missing-qualified-hive-scan-consumer",
+      "translation_evidence": {
+        "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e catalog/interface.scala:1079–1153, DataTypeUtils.sameType/DataType.sameType, TreeNode Product and StringUtils.truncatedString; relevant indexed files SHA256 matched",
+        "auxiliary_source": "Fixed Spark POM selects commons-lang3 3.17.0; official release StringUtils.abbreviate inspected for UTF-16 maxWidth-3 prefix behavior",
+        "tests_inspected": "Hive StatisticsSuite HiveTableRelation metadata/stats consumer; local source-derived assertions for schema/identity/stats/full diagnostics/admission; no tests run",
+        "local": "HiveTableRelation five fields, source constructor schema assertions/order, full typed catalog diagnostic helper and native explicit admission refusals",
+        "validation": "All compilation and test execution disabled by user; independent static source review completed without actionable findings; runtime not verified",
+        "additional_source_sha256": {
+          "sql/hive/src/test/scala/org/apache/spark/sql/hive/StatisticsSuite.scala": "5420dea215a0747a3d2a186bef574f16b8aad7840bde48d77ac3d37476951732; local bytes matched official fixed-commit source, outside original index"
+        },
+        "independent_static_review": {
+          "base": "3f75eeb02e6db823ed6e0c976337cf833db522ac",
+          "scope": "HiveTableRelation header/implementation, new fixed catalog metadata diagnostic header, formal/admission assertions, Analyzer/Optimizer explicit refusal and owner/inventory; nine-file shared-checkout read-only review",
+          "tracked_diff_sha256": "52c0af7184053a9c08a065a9d8c86dd8decf581ea325289e63f48496a4635b16",
+          "diff_including_new_header_sha256": "ee0be3aeac2df6b11c56151be6373698b96cb3c3751e1b2a97729d39a83b64c7",
+          "nine_file_content_manifest_sha256": "054bca317db8f16618c7f53a78885826981521037e4bf90c8e4622d9394bbe4e",
+          "new_header_sha256": "94dc9c079dba4ea8ba305d041124caea487be5659ea58676552f13c48c5e9c0a",
+          "result": "No actionable findings; all nine content hashes stable before/after. No source/machine isolation and no build/test execution; only review-status documentation updated after review."
+        }
+      },
+      "retained_differences": [
+        "Owned native CatalogTable/PlanSchema/TypeAnnotations remain sole schema/type facts; no JVM Hive dependency or scanning introduced",
+        "Case-insensitive non-ASCII unequal names require a source-compatible resolver and explicitly throw; well-formed UTF-8 metadata follows UTF-16 abbreviation, surrogate-splitting boundary explicitly throws",
+        "Native typed diagnostics retain complete source Product metadata, including source JSON-opaque statistics/partitions; native type strings and JSON are diagnostic only, not JVM wire/reflective equivalence",
+        "C++ explicit GC tracing/copying replace Scala Product/reflection; hash uses legal native collisions; display map order and JVM warning logging are not reproduced",
+        "Missing Hive scan consumer is explicitly rejected by existing Analyzer/Optimizer boundaries; no PP or streaming execution added"
+      ]
     },
     {
       "name": "DummyExpressionHolder",
@@ -1512,14 +1546,29 @@
         "modules/query/catalyst/include/lemo/catalyst/plans/logical/basic_logical_operators.hpp"
       ],
       "definition_status": "reviewed-existing-source",
-      "contract_status": "pending-integrated-independent-source-review",
+      "contract_status": "independent-source-review-no-findings-lp-native-adaptation",
       "verification_status": "not-verified",
       "physical_admission": "existing-qualified-native-projection-consumer-retained; schema-companion-refuses-missing-native-AST-or-ANSI-policy-binding",
       "retained_differences": [
         "schema reconciliation uses native types plus annotations; actual native AST/ANSI store-assignment provider required for nested reconstruction/casts; missing qualification explicitly refuses",
         "case-insensitive differing non-ASCII names require qualified source-compatible resolver; native type diagnostic names retained",
         "no new native cast/evaluation/type algebra or PP implemented"
-      ]
+      ],
+      "translation_evidence": {
+        "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e basicLogicalOperators.scala:72–253; Cast.scala:317–342; TreeNode.scala:876–897; API StringUtils.scala:81–110; five indexed source/test SHA256 matched",
+        "tests_inspected": "DataFrameToSchemaSuite flat/nested STRUCT/ARRAY/MAP NULL, metadata and cast cases; existing Project metadata/ordering/alias consumers; source-derived AST/adapter assertions added without running",
+        "local": "Project Product/output/resolved/metadata/canonicalization/copy/constraints retained; source display truncation corrected; recursive matchSchema and existing native admission boundaries inspected; no production AST/ANSI provider installed",
+        "validation": "User disabled all compilation and test execution; independent static source review and corrected owner paragraph re-review completed without remaining actionable findings; runtime not verified",
+        "independent_static_review": {
+          "base": "3f75eeb02e6db823ed6e0c976337cf833db522ac",
+          "scope": "Project full node and schema companion/provider interface, unbound AST fixture, source-derived assertions, native Analyzer/Optimizer cast qualification and LP owner/inventory; eleven-file shared-checkout read-only review",
+          "initial_tracked_diff_sha256": "842e176bdbf457a563c6c4af14e90b970d31bff3c784f890ae60e0b198ac0404",
+          "final_reviewed_tracked_diff_sha256": "6d4392a78c3757d1e9ac079b8c8c458d7a3a7ef58fa4b741769699b437813600",
+          "final_reviewed_diff_including_new_fixture_sha256": "7d944ee8731a9efd0b455d6ca148937e8b98ea30bd5f344ba1f1a6551e2e4139",
+          "new_fixture_sha256": "e1f3bbb2586b99deae86000cfedf3b7d5e9c36691aebc407285aa2c00f5bdd7e",
+          "result": "One stale owner sentence corrected and independently re-reviewed; no remaining actionable findings. Eleven content hashes and HEAD checked stable with the reviewed doc correction. Only review-status documentation changed afterwards. No source/machine isolation, build/test execution or production provider installation."
+        }
+      }
     },
     {
       "name": "DataFrameDropColumns",
@@ -1702,10 +1751,28 @@
       "local_candidates": [
         "modules/query/catalyst/include/lemo/catalyst/plans/logical/basic_logical_operators.hpp"
       ],
-      "definition_status": "same-name-candidate-unreviewed",
-      "contract_status": "pending",
+      "definition_status": "reviewed-existing-source",
+      "contract_status": "independent-source-review-no-findings-lp-native-adaptation",
       "verification_status": "not-verified",
-      "physical_admission": "pending-individual-check"
+      "physical_admission": "native-analyzer-ordinary-seven-join-kinds;optimizer-additionally-existing-existence-mark-left-single;natural-using-explicitly-rejected-until-analysis-lowering",
+      "translation_evidence": {
+        "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e basicLogicalOperators.scala:611–756, joinTypes.scala, hints.scala, TreeNode.scala Product diagnostics; file SHA256 matched pinned inventory",
+        "tests_inspected": "ConstraintPropagationSuite inner/semi/left/right/full outer scenarios; existing catalyst_join contracts and native Analyzer/Optimizer consumers",
+        "local": "Join complete five-field description, source output/resolved/constraints/maxRows/copy/canonical; complete nested JoinType and HintInfo diagnostics; corresponding native admission messages and assertions",
+        "validation": "User explicitly disabled all compilation and test execution; static source review only",
+        "independent_static_review": {
+          "base": "3f75eeb02e6db823ed6e0c976337cf833db522ac",
+          "scope": "Join implementation, source-derived contract assertions, native Analyzer/Optimizer consumers/admission assertions and owner/inventory; seven-file shared-checkout read-only review; no builds/tests",
+          "reviewed_diff_sha256": "b00d8704344093a09d191d34b90c291823502f14292e37a9c8b794f56ab855e0",
+          "result": "No actionable findings; content/diff hashes unchanged before/after review. Only review status documentation changed afterwards, product code unchanged."
+        }
+      },
+      "retained_differences": [
+        "C++ owned GC fields/explicit copying replace Scala Product reflection and lazy semantics; existing optional default construction conveniences retained",
+        "Native diagnostic class names and complete quoted string arrays retain structured Product fields without claiming JVM JSON byte equivalence or its display truncation",
+        "Existing NullableMarkJoin retains native nullable IN result semantics as a distinct role, not a migrated Spark JoinType",
+        "No Join algorithm, PP capability or streaming execution added; native Analyzer/Optimizer keep distinct existing supported domains"
+      ]
     },
     {
       "name": "InsertIntoDir",
@@ -1744,13 +1811,33 @@
       "scope": "included",
       "exclusion_reason": null,
       "local_candidates": [
-        "modules/query/catalyst/include/lemo/catalyst/plans/logical/view.hpp",
-        "modules/query/runtime/master/include/lemo/master/shuffle_metadata.hpp"
+        "modules/query/catalyst/include/lemo/catalyst/plans/logical/view.hpp"
       ],
-      "definition_status": "same-name-candidate-unreviewed",
-      "contract_status": "pending",
+      "definition_status": "reviewed-existing-source",
+      "contract_status": "independent-source-review-no-findings-lp-native-adaptation",
       "verification_status": "not-verified",
-      "physical_admission": "pending-individual-check"
+      "physical_admission": "explicit-native-analyzer-and-optimizer-before-after-refusal-until-qualified-view-resolution-and-eliminate-view-lowering",
+      "translation_evidence": {
+        "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e basicLogicalOperators.scala:795–866 View/companion; Analyzer.scala:246–294; StructType.equals, StructField Product and StringUtils.truncatedString. Indexed file SHA256 matched",
+        "tests_inspected": "SQLViewTestSuite captured caseSensitive and ANSI behavior; source-derived canonicalization assertions and existing view_contract_test/node consumers; no tests run",
+        "local": "View three fields, full descriptor diagnostics/simpleString, source DataType equality under conservative native annotations; existing effectiveSQLConf helper reviewed; explicit native admission refusal",
+        "validation": "User disabled all compilation and test execution; independent static source review and followup assertion review completed without actionable findings; runtime not verified",
+        "excluded_same_name_candidate": "modules/query/runtime/master/include/lemo/master/shuffle_metadata.hpp::ShuffleMetadataRegistry::View is a Shuffle metadata snapshot, not Catalyst LogicalPlan View",
+        "independent_static_review": {
+          "base": "3f75eeb02e6db823ed6e0c976337cf833db522ac",
+          "scope": "View header/implementation, node/canonical/config assertions, native Analyzer/Optimizer/admission assertions, LP/catalog/rules owners and inventory; ten-file shared-checkout read-only review",
+          "reviewed_final_diff_sha256": "db0e6a370c2643488ecad874eea782d201e909a6f61813be2c0500db6b37cdfc",
+          "view_contract_test_sha256": "8a5426d615ff32d688b2529d21a7687a97e1a0c03f8b7d2d35b2577bea8f7a41",
+          "assertion_followup": "Initial evidence gap: default AttributeReference constructor normalized annotations. Fixed with explicit engaged optional containing null pointer, binding-presence prerequisites, both directions and nested missing-container case; independently re-reviewed against source contract. No test execution.",
+          "result": "No actionable product findings; assertion evidence gap closed at source level. All ten hashes stable before/after final review; only review-status documentation updated afterwards. No source/machine isolation; full ViewResolution lifecycle not certified."
+        }
+      },
+      "retained_differences": [
+        "Owned native CatalogTable/TypeAnnotations and explicit GC/copying replace Scala Product/reflection; existing native diagnostic rendering and unsupported metadata domains retained",
+        "TypeAnnotations absence uses existing native_empty conservative nullable/empty-metadata defaults only for View source DataType equality; actual nested names/nullability/metadata and native computational types remain exact",
+        "effectiveSQLConf stays in original analysis owner and native-safe SQLConf factory; no new configuration authority, parser or query execution path",
+        "Raw View requires actual source resolution/captured configuration qualification and EliminateView lowering; native Analyzer/Optimizer refuse it explicitly; no new PP, PG View, catalog or streaming capability"
+      ]
     },
     {
       "name": "WithWindowDefinition",
@@ -1814,10 +1901,29 @@
       "local_candidates": [
         "modules/query/catalyst/include/lemo/catalyst/plans/logical/range.hpp"
       ],
-      "definition_status": "same-name-candidate-unreviewed",
-      "contract_status": "confirmed-missing-expression-constructors-and-range-conversion-helpers",
+      "definition_status": "reviewed-existing-source",
+      "contract_status": "independent-source-review-no-findings-lp-native-adaptation",
       "verification_status": "not-verified",
-      "physical_admission": "pending-individual-check"
+      "physical_admission": "existing-qualified-batch-Range-native-analyzer-and-optimizer-read-path-retained;RangeExec-and-native-physical-admission-separately-enforce-legal-partition-domain",
+      "translation_evidence": {
+        "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e basicLogicalOperators.scala:892–1114 and QueryCompilationErrors.scala::nonFoldableArgumentError/unexpectedInputDataTypeError",
+        "tests_inspected": "DataFrameRangeSuite SPARK-7150 and SPARK-20430; not run",
+        "local": "Range::from_expressions/to_long/to_int and build_catalyst_range native adapter; six-field Product diagnostics",
+        "validation": "Compilation and all test execution explicitly disabled by user for this goal",
+        "independent_static_review": {
+          "base": "3f75eeb02e6db823ed6e0c976337cf833db522ac",
+          "scope": "Range node, synchronous adapter, assertions and documentation; shared checkout read-only; unchanged diff hash before/after; no build or test execution",
+          "reviewed_diff_sha256": "8611d9f333da2280c72baa3c19f15a665524dc28905ae88232ff43bfc7be6cae",
+          "result": "No actionable findings; review status metadata updated after review, product code unchanged"
+        },
+        "final_admission_recheck": "Source-only final inventory reconciliation: catalyst_analyzer_read.cpp exact Range gate, catalyst_optimizer_read.cpp exact Range gate, spark_strategies.cpp RangeExec construction, query_execution.cpp physical batch/partition guard and range_exec.cpp slices checked; no gate or PP implementation changed; no runtime certification"
+      },
+      "retained_differences": [
+        "Expression constructor arities are exposed through from_expressions with synchronous borrowed RangeExpressionAdapter; no connection or input expression is retained by the LP",
+        "Type policy and constant evaluation remain DuckDB-owned as in LP-BOUND-84; full Spark ANSI/non-ANSI implicit-cast equivalence is not claimed",
+        "No adapter: only exact-target-type native Literal controls are admitted; other expressions explicitly throw UnsupportedMetadataOperation",
+        "No new PP, PG ingress or streaming execution; existing physical admission remains independently checked"
+      ]
     },
     {
       "name": "Aggregate",
@@ -1834,10 +1940,31 @@
       "local_candidates": [
         "modules/query/catalyst/include/lemo/catalyst/plans/logical/basic_logical_operators.hpp"
       ],
-      "definition_status": "same-name-candidate-unreviewed",
-      "contract_status": "pending",
+      "definition_status": "reviewed-existing-source",
+      "contract_status": "independent-source-review-no-findings-lp-native-adaptation",
       "verification_status": "not-verified",
-      "physical_admission": "pending-individual-check"
+      "physical_admission": "existing-qualified-native-aggregate-path-retained;opaque-aggregate-hint-explicitly-refused-at-analyzer-and-optimizer-before-after;companion-layout-facts-require-explicit-adapter",
+      "translation_evidence": {
+        "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e basicLogicalOperators.scala:1126–1213; hints.scala AggregateHint; UnsafeRow.isMutable, UnsafeRowUtils.isBinaryStable, TypedImperativeAggregate hierarchy; relevant indexed SHA256 matched",
+        "tests_inspected": "UnsafeRowUtilsSuite nested binary-stability/collation cases; DistinctKeyVisitorSuite Aggregate cases; source-derived node/helper assertions and real native admission consumers; no tests run",
+        "local": "Aggregate four-field Product, existing resolved/output/constraints/row bounds/groupOnly/copy identity; three source companion predicates via synchronous qualified facts; explicit unsupported hint refusal",
+        "validation": "User disabled all compilation and test execution; independent static source review completed without actionable findings; runtime not verified",
+        "independent_static_review": {
+          "base": "3f75eeb02e6db823ed6e0c976337cf833db522ac",
+          "scope": "Aggregate node/header, new synchronous support adapter, companion/node assertions, native Analyzer/Optimizer/hint admission assertions and LP owner/inventory; nine-file shared-checkout read-only review",
+          "tracked_diff_sha256": "2f9e428f29e32c618b908fa48f2223ec37df7276ad46e187bcbc2810df9d9578",
+          "diff_including_new_header_sha256": "7928dc1f7cd671cb29274f44402a4f9eceeb76ec89456072887bab896f7d4510",
+          "new_header_sha256": "7431406212c4aa5e45464f18677e4594e2c41c1b554a76b6036db79ac133a759",
+          "result": "No actionable findings; all nine content hashes and HEAD stable before/after review. Only review-status documentation updated afterwards. No source/machine isolation, build/test execution or production adapter installation."
+        }
+      },
+      "retained_differences": [
+        "Native types/annotations and DuckDB-owned state remain sole computational authority; source UnsafeRow layout and JVM typed objects are not implemented by this LP",
+        "Three companion predicates use synchronously borrowed AggregateSupportAdapter facts; no production adapter installed by this change, missing nonempty-input qualification throws instead of false/Sort fallback",
+        "Native strict owned vectors model source strict planning sequences; no arbitrary lazy Scala collection/reflective ABI semantics claimed",
+        "AggregateHint keeps existing opaque native object identity and exposes it in diagnostics; source has no concrete subclasses, arbitrary external value-equality subclasses are not inferred",
+        "Native code/JSON/exception rendering differs from JVM reflection; existing no-hint physical admission retained and opaque hints explicitly rejected; no new PP/state-transfer/PG/streaming support"
+      ]
     },
     {
       "name": "Window",
@@ -2606,15 +2733,30 @@
         "modules/query/catalyst/include/lemo/catalyst/plans/logical/object.hpp"
       ],
       "definition_status": "reviewed-existing-source",
-      "contract_status": "pending-integrated-independent-source-review",
+      "contract_status": "independent-source-review-no-findings-lp-native-adaptation",
       "verification_status": "not-verified",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
+      "physical_admission": "explicitly-refused-by-native-analyzer-and-optimizer-before-after;existing-physical-description-does-not-supply-native-object-backend",
       "verification_evidence": {
         "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T124254Z-0b258f32/report.json"
       },
       "retained_differences": [
-        "full child diagnostic repaired in same object-family increment; no object execution enabled"
-      ]
+        "Explicit graph-owned ObjectEncoderPlan/deserializer/Class metadata replaces JVM implicit Encoder/ClassTag only at the LP description boundary; no object encode/decode or native primitive inference",
+        "Object attribute uses existing DuckDB computational types plus actual annotations, fresh ExprId and empty top-level metadata/qualifier; native exception/diagnostic rendering retained",
+        "Existing EliminateSerialization native identity/annotation/nullability guards retained; source ObjectType equality is not inferred from arbitrary native scalar equality",
+        "Existing DeserializeToObjectExec definition/strategy do not constitute an installed native expression/RDD backend; Analyzer and both optimizer phases explicitly refuse this LP; no PP/state/serde/streaming capability added"
+      ],
+      "translation_evidence": {
+        "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e logical/object.scala:36–88; QueryPlan Product expression/reference collection; LogicalPlan/UnaryNode defaults; optimizer/objects.scala EliminateSerialization; indexed five source/test SHA256 matched",
+        "tests_inspected": "EliminateSerializationSuite back-to-back serialization/object change; existing object_plan and logical_plan source-derived assertions; new helper/error-sequencing/Product assertions and native three-stage refusal assertions; no tests executed",
+        "local": "Existing DeserializeToObject three-field Product/ObjectProducer/output/reference/copy/identity retained; shared CatalystSerde generateObjAttr metadata observations now source-ordered and single-read; explicit native object-consumer qualification refusal",
+        "validation": "User disabled all compilation and test execution; independent static source review completed without actionable findings; runtime not verified",
+        "independent_static_review": {
+          "base": "3f75eeb02e6db823ed6e0c976337cf833db522ac",
+          "scope": "DeserializeToObject complete node/role metadata, shared CatalystSerde helper, node/factory assertions, Analyzer/Optimizer rejection and LP owner/inventory; ten-file shared-checkout read-only review",
+          "final_reviewed_tracked_diff_sha256": "3c79e8f9f8734fe84353845463f7cb37c9b4070f193edf450fec51d2c55d83bc",
+          "result": "No actionable findings; HEAD and ten-file diff stable before/after review. Only review-status documentation updated afterwards. No source/machine isolation, compilation/test execution or production object backend installation."
+        }
+      }
     },
     {
       "name": "SerializeFromObject",
@@ -2632,15 +2774,30 @@
         "modules/query/catalyst/include/lemo/catalyst/plans/logical/object.hpp"
       ],
       "definition_status": "reviewed-existing-source",
-      "contract_status": "pending-integrated-independent-source-review",
+      "contract_status": "independent-source-review-no-findings-lp-native-adaptation",
       "verification_status": "not-verified",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
+      "physical_admission": "explicitly-refused-by-native-analyzer-and-optimizer-before-after;existing-physical-description-is-definition-only",
       "verification_evidence": {
         "contracts_admission_boundaries_documentation": "runs/test-runner/20261201T124254Z-0b258f32/report.json"
       },
       "retained_differences": [
-        "all serializer ASTs and child preserved in code independently of bounded display; no object execution enabled"
-      ]
+        "Explicit ObjectEncoderPlan.named_expressions AST metadata replaces JVM implicit Encoder lookup only; no encoder evaluation/Class loading/row serde",
+        "Existing DuckDB computational types and actual annotations/ExprIds/qualifiers/metadata retained; expression text, JSON and native exception spelling are not JVM reflective ABI",
+        "Source ReferenceAllColumns ignores serializer expression references and node structural resolution is not execution qualification; actual native admission explicitly refuses the LP",
+        "Existing SerializeFromObjectExec remains definition-only and throws for execution/codegen consumption; no PP/Task/object compute or streaming support added"
+      ],
+      "translation_evidence": {
+        "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e logical/object.scala:42–44/67–107; ReferenceAllColumns/QueryPlan/TreeNode; API StringUtils.scala:81–110; optimizer/objects.scala consumers; seven indexed source/test SHA256 matched",
+        "tests_inspected": "ObjectSerializerPruningSuite SPARK-26619/nested serializer cases; existing object_plan/logical_plan contracts; source-derived serialization helper/list/identity/reference/display assertions and actual native admission refusal; no tests executed",
+        "local": "Existing two-field Product/ObjectConsumer/output/copy/equality retained; source short-sequence formatting corrected; existing explicit Encoder AST helper preserved; native three-phase object serializer refusal made explicit",
+        "validation": "User disabled all compilation and test execution; independent static source review completed without actionable findings; runtime not verified",
+        "independent_static_review": {
+          "base": "3f75eeb02e6db823ed6e0c976337cf833db522ac",
+          "scope": "SerializeFromObject complete node/ObjectConsumer role, existing CatalystSerde serialize helper, pure encoder metadata fixture and node/reference/display assertions, native Analyzer/Optimizer refusal and LP owner/inventory; ten-file shared-checkout read-only review",
+          "final_reviewed_tracked_diff_sha256": "b70a5cf46ea35dada7a139b854d74bcb588e511ba44b885fd58ca478cf50f43b",
+          "result": "No actionable findings; HEAD and ten-file diff stable before/after review. Only review-status documentation updated afterwards. No source/machine isolation, compilation/test execution or new physical/object execution capability."
+        }
+      }
     },
     {
       "name": "MapPartitions",
@@ -2776,14 +2933,35 @@
         "modules/query/catalyst/include/lemo/catalyst/plans/logical/object.hpp"
       ],
       "definition_status": "reviewed-existing-source",
-      "contract_status": "pending-integrated-independent-source-review",
+      "contract_status": "independent-source-review-no-findings-lp-native-adaptation",
       "verification_status": "not-verified",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
+      "physical_admission": "explicitly-refused-by-native-analyzer-and-optimizer-before-after;requires-qualified-object-filter-lowering-and-physical-consumer",
       "retained_differences": [
-        "function and Class are managed metadata roles; no JVM reflection/invocation",
-        "typedCondition requires existing qualified NativeScalarCallable and matching actual native Boolean/input binding",
-        "unknown object volatility retains native conservative optimization path"
-      ]
+        "Graph-owned function/Class/Encoder AST metadata replaces JVM object references; source FilterFunction.call and Scala Function1 specialization were inspected but not transplanted into a JVM reflection runtime",
+        "Native typedCondition uses existing ApplyFunctionExpression only for a NativeScalarCallable with Boolean result and exact native input types/annotations; opaque or incompatible qualification explicitly throws; actual backend definition restoration still required",
+        "Unknown object volatility is conservatively nondeterministic in native planning, preserving existing optimization qualification rather than inferring purity from Scala opaque fields",
+        "Native computational type/annotation/schema and diagnostic/error rendering retained; no new object computation, PP, row serde or streaming capability; raw TypedFilter explicitly rejected before physical admission"
+      ],
+      "translation_evidence": {
+        "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e logical/object.scala:233–315 TypedFilter/companion/FunctionUtils; StructType/StructField toString; QueryPlan Product/reference/determinism; optimizer/objects.scala consumers; six indexed source/test SHA256 matched",
+        "tests_inspected": "TypedFilterOptimizationSuite same/different object types, Scala/FilterFunction combinations and serialization movement; existing native composition fixtures; source-derived factory ordering/identity/wrapper/native refusal assertions added without execution",
+        "local": "Five-field node and source companion ordering retained; shared schema diagnostic corrected for StructType extends Seq: empty omission and maxFields truncation; existing native Boolean callable/refusal boundaries retained",
+        "validation": "User disabled compilation/tests; previous complete source review retained, current shared schema Seq correction independently re-reviewed with AppendColumns without remaining actionable findings; runtime not verified",
+        "prior_increment_independent_static_review": {
+          "base": "3f75eeb02e6db823ed6e0c976337cf833db522ac",
+          "scope": "TypedFilter complete node/factory/native condition wrapper, metadata roles and source-derived assertions, native Analyzer/Optimizer refusal and LP owner/inventory; nine-file shared-checkout read-only review",
+          "initial_reviewed_tracked_diff_sha256": "077bfb136da9ba455dc3dba49b1cc3ea4f7b9cd0224fcc551a571fef73c698b2",
+          "final_reviewed_tracked_diff_sha256": "e5a4af712f01fe21eab22bccb82c97c3edac65922655b0d6e4bed5958d58600e",
+          "reviewed_owner_correction_sha256": "fe86ca3bec5ea8c2c03965f5ed2e437d5e1f72522e359b51c4d26680c9f04399",
+          "result": "One owner overstatement corrected and independently re-reviewed; no remaining actionable findings. HEAD and scoped content stable with reviewed correction; only review-status documentation updated afterwards. No source/machine isolation, compilation/tests or new physical/JVM/object execution installed."
+        },
+        "independent_static_review": {
+          "base": "3f75eeb02e6db823ed6e0c976337cf833db522ac",
+          "scope": "Affected TypedFilter shared schema human formatter, empty schema/limits/metadata assertions, owner/inventory; included in final AppendColumns nine-file review",
+          "final_reviewed_tracked_diff_sha256": "43874b7f70f210b0191a3139aa25d436c3eb7819c6305082102b159cba2138d9",
+          "result": "No remaining actionable findings after source Seq dispatch correction; prior review was not treated as evidence for the changed diagnostic. No build/test or execution qualification."
+        }
+      }
     },
     {
       "name": "AppendColumns",
@@ -2801,14 +2979,30 @@
         "modules/query/catalyst/include/lemo/catalyst/plans/logical/object.hpp"
       ],
       "definition_status": "reviewed-existing-source",
-      "contract_status": "pending-integrated-independent-source-review",
+      "contract_status": "independent-source-review-no-findings-lp-native-adaptation",
       "verification_status": "not-verified",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
+      "physical_admission": "explicitly-refused-by-native-analyzer-and-optimizer-before-after;existing-object-append-exec-is-definition-only",
       "retained_differences": [
-        "opaque source function/Class and unresolved encoder AST can be described without native scalar type reads",
-        "native computational type cannot identify boxed/primitive Class; primitive query explicitly refuses without actual encoder class fact",
-        "no object execution/lowering enabled"
-      ]
+        "Explicit graph-owned input/output Encoder AST metadata replaces implicit JVM encoders; all three source forms represented by explicit input_attributes or its empty default",
+        "Opaque function/Class metadata retained; existing native callable/type overload remains a bounded adaptation, unknown object volatility conservatively nondeterministic",
+        "Native computational types/annotations and diagnostic/error rendering retained; full metadata formatter limitations unchanged; no object encode/decode or row serde introduced",
+        "Existing identity-codec proof required for serialization elimination; raw AppendColumns explicitly refused before physical admission and existing Exec remains definition-only; no PP/PG/Task/streaming execution added"
+      ],
+      "translation_evidence": {
+        "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e logical/object.scala:317–382 three companions and node; source TreeNode/StringUtils and StructType/StructField diagnostics; optimizer/objects.scala EliminateSerialization and indexed EliminateSerializationSuite",
+        "tests_inspected": "EliminateSerializationSuite AppendColumns same/different object type cases; existing native logical_plan contracts and real admission tests; source-derived two-encoder sequencing/error/binding/output/copy/diagnostic assertions added without execution",
+        "local": "Existing six-field Product/output/copy/equality retained; source companion observation/error sequence corrected; short schema and serializer restored as independently truncated source sequences; TypedFilter shared schema omission/truncation corrected; native three-stage refusal explicit",
+        "validation": "User disabled compilation/tests; independent static review and source schema/affected assertion correction re-reviews completed without remaining actionable findings; runtime not verified",
+        "independent_static_review": {
+          "base": "3f75eeb02e6db823ed6e0c976337cf833db522ac",
+          "scope": "AppendColumns complete six-field node and encoder helper, source-derived assertions, native refusal and owner/inventory; affected TypedFilter shared schema Seq formatting/empty omission and assertions included; nine tracked files, shared-checkout read-only review",
+          "initial_tracked_diff_sha256": "32f83703238f60ba228cc9c29a9d4c24a5140b81a5794d238139a5f5087c3c6f",
+          "intermediate_tracked_diff_sha256": "ebb8157caebe9d4432c3c00328f9a87b55209188566f36dd87772a1ce4aefdab",
+          "final_reviewed_tracked_diff_sha256": "43874b7f70f210b0191a3139aa25d436c3eb7819c6305082102b159cba2138d9",
+          "final_assertions_file_sha256": "6c650f420019a9d90fb8a7093f56b3856b0c9ee49bf742047e08dbe7919dfe68",
+          "result": "Schema source Seq contract mismatch and one stale empty-serializer assertion corrected and re-reviewed; no remaining actionable findings. HEAD/diff stable before/after; only review-status documentation updated afterwards. No source/machine isolation, builds/tests or object execution/PP added."
+        }
+      }
     },
     {
       "name": "AppendColumnsWithObject",
@@ -2826,13 +3020,27 @@
         "modules/query/catalyst/include/lemo/catalyst/plans/logical/object.hpp"
       ],
       "definition_status": "reviewed-existing-source",
-      "contract_status": "pending-integrated-independent-source-review",
+      "contract_status": "independent-source-review-no-findings-lp-native-adaptation",
       "verification_status": "not-verified",
-      "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
+      "physical_admission": "explicitly-refused-by-native-analyzer-and-optimizer-before-after;existing-object-append-exec-is-definition-only",
       "retained_differences": [
-        "opaque source function retained; no JVM object invocation or row serde",
-        "native conservative volatility guard retained"
-      ]
+        "Graph-owned opaque/native function metadata replaces JVM Any=>Any only as a planning descriptor; unknown volatility remains conservatively nondeterministic",
+        "DuckDB computational types/annotations and native expression/JSON/error spelling retained; no object encoder/row serde/JVM invocation",
+        "Two serializer Product boundaries retained even if flattened output/expressions or bounded human text coincide; hash collisions do not imply equality",
+        "Existing serialization-elimination identity proof and definition-only PP remain separate from LP shape; raw node explicitly refused by native Analyzer and both optimizer phases; no execution/PG/Task/streaming capability added"
+      ],
+      "translation_evidence": {
+        "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e logical/object.scala:385–398 and ObjectConsumer; ReferenceAllColumns; TreeNode/StringUtils Seq display; optimizer/objects.scala EliminateSerialization and EliminateSerializationSuite; six indexed SHA256 matched",
+        "tests_inspected": "EliminateSerializationSuite AppendColumns same/different object case; existing native lowering/role/diagnostic assertions and actual admission gates; new source-derived list-boundary/identity/metadata/copy/display assertions added without execution",
+        "local": "Existing four-field Product/ObjectConsumer/two-list output/reference/copy/equality retained; both missing serializer human display sequences restored with independent source omission/truncation; native three-stage refusal explicit",
+        "validation": "User disabled all compilation/test execution; independent static source review completed without actionable findings; runtime not verified",
+        "independent_static_review": {
+          "base": "3f75eeb02e6db823ed6e0c976337cf833db522ac",
+          "scope": "AppendColumnsWithObject complete node/ObjectConsumer role and source-derived boundary/metadata/copy/display assertions, corresponding Analyzer/Optimizer refusal and LP owner/inventory; nine-file shared-checkout read-only review",
+          "final_reviewed_tracked_diff_sha256": "b2174002df7ffdc5ff938b07775874a4c81dd815dc29fd7797ce41a4640cc514",
+          "result": "No actionable findings; HEAD and nine-file diff stable before/after review; only review-status documentation updated afterwards. No source/machine isolation, compilation/tests, new PP or object execution installed."
+        }
+      }
     },
     {
       "name": "MapGroups",
@@ -3611,10 +3819,39 @@
       "local_candidates": [
         "modules/query/catalyst/include/lemo/catalyst/plans/logical/v2_write_commands.hpp"
       ],
-      "definition_status": "same-name-candidate-unreviewed",
-      "contract_status": "pending",
+      "definition_status": "reviewed-existing-source",
+      "contract_status": "independent-source-review-no-findings-lp-native-adaptation",
       "verification_status": "not-verified",
-      "physical_admission": "pending-individual-check"
+      "physical_admission": "raw-append-explicitly-refused-by-native-analyzer-and-optimizer-before-after",
+      "translation_evidence": {
+        "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e v2Commands.scala:97–129; TreeNode.scala argString/clone; Analyzer.HandleSpecialCommand; V2WriteAnalysisSuite Append ANSI/Strict factories and shared name/position analysis scenarios; seven indexed source/test SHA256 matched",
+        "local": "Six Product fields, factories, saved-query preservation, identity equality, source structural Product clone, complete code/JSON and qualified redacted human diagnostics; native write-role admission refusal retained and asserted",
+        "validation": "User disabled compilation/tests; new assertions statically reviewed only; independent source review completed without actionable findings; runtime not verified",
+        "independent_static_review": {
+          "base": "3f75eeb02e6db823ed6e0c976337cf833db522ac",
+          "scope": "AppendData six-field Product/copies/clone/diagnostics, shared batch malformed optional refusal, source-derived assertions, existing analyzer/write consumers and native role gates, LP/write owners; eleven tracked files; shared-checkout read-only review",
+          "final_reviewed_tracked_diff_sha256": "2b119372c4b1b9c3b0a6961c0102a4c84c0c449a4117d42beabeccf08d707022",
+          "result": "No actionable findings; HEAD and eleven-file diff stable before/after review. Only review-status documentation updated afterwards. Independent context, no source/machine isolation, compilation/tests, provider/physical write/commit runtime qualification."
+        },
+        "overwrite_followup_static_review": {
+          "base": "3f75eeb02e6db823ed6e0c976337cf833db522ac",
+          "tracked_diff_sha256": "2d384346808ba0267ac41a4142948ede83f548915e8a9541af2c702c0630fc7b",
+          "scope": "Shared outputResolved query-before-table accessor order and extracted human diagnostic helper interaction",
+          "result": "Reviewed with OverwriteByExpression without actionable findings; unchanged execution refusal and no runtime validation"
+        },
+        "dynamic_clone_followup_static_review": {
+          "base": "3f75eeb02e6db823ed6e0c976337cf833db522ac",
+          "tracked_diff_sha256": "7739a21b323fb0b9ca830311bc775caa053e48a2877fa2e5ca61eec19872087b",
+          "source": "AnalysisHelper.scala:387–390; indexed SHA256 matched",
+          "scope": "Restore analyzed flag in custom clone while preserving unanalysed state, existing fields/query/saved-query/write identities and lazy-cache recreation",
+          "result": "Earlier reviewed custom clone omitted inherited AnalysisHelper state restoration; corrected with this->analyzed() and source assertions, final independent re-review found no remaining actionable findings. No compilation/tests."
+        }
+      },
+      "retained_differences": [
+        "Native ordered map/code/JSON spelling and opaque Write identity replace Scala/JVM object diagnostics without invoking write-provider methods",
+        "Default and empty SQLConf redaction patterns supported; arbitrary Java regex explicitly refused without qualification",
+        "Malformed native descriptors including Some(null) analyzedQuery explicitly rejected; no write/commit/runtime/streaming capability installed"
+      ]
     },
     {
       "name": "OverwriteByExpression",
@@ -3631,10 +3868,33 @@
       "local_candidates": [
         "modules/query/catalyst/include/lemo/catalyst/plans/logical/v2_write_commands.hpp"
       ],
-      "definition_status": "same-name-candidate-unreviewed",
-      "contract_status": "pending",
+      "definition_status": "reviewed-existing-source",
+      "contract_status": "independent-source-review-no-findings-lp-native-adaptation",
       "verification_status": "not-verified",
-      "physical_admission": "pending-individual-check"
+      "physical_admission": "raw-overwrite-explicitly-refused-by-native-analyzer-and-optimizer-before-after",
+      "translation_evidence": {
+        "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e v2Commands.scala:132–177; TreeNode.clone/argString; V2WriteAnalysisSuite Overwrite ANSI/Strict factories and table-vs-query input resolution scenarios :1355–1415; V2Writes filter/builder/copy chain; seven indexed source/test SHA256 matched",
+        "local": "Seven Product fields, table input scope/delete expression, full lazy resolved true/false/retry/reset semantics, explicit query-before-table schema accessor order, complete diagnostics and structural Product clone; existing write-role admission refusal retained and asserted",
+        "validation": "User disabled compilation/tests; independent static source review completed without actionable findings; assertions source-only and runtime not verified",
+        "independent_static_review": {
+          "base": "3f75eeb02e6db823ed6e0c976337cf833db522ac",
+          "scope": "OverwriteByExpression seven-field source contract/full lazy resolution, shared query-before-table schema access and AppendData diagnostic helper interaction, source-derived assertions, native gate/adapter consumers and LP/write owners; eleven tracked files, shared-checkout read-only review",
+          "final_reviewed_tracked_diff_sha256": "2d384346808ba0267ac41a4142948ede83f548915e8a9541af2c702c0630fc7b",
+          "result": "No actionable findings; HEAD and eleven-file diff stable before/after review; only review-status documentation changed afterwards. Independent context, no source/machine isolation, compilation/tests or actual write/provider/commit runtime qualification."
+        },
+        "dynamic_clone_followup_static_review": {
+          "base": "3f75eeb02e6db823ed6e0c976337cf833db522ac",
+          "tracked_diff_sha256": "7739a21b323fb0b9ca830311bc775caa053e48a2877fa2e5ca61eec19872087b",
+          "source": "AnalysisHelper.scala:387–390; indexed SHA256 matched",
+          "scope": "Restore analyzed flag in custom clone while preserving unanalysed state, existing fields/query/saved-query/write identities and lazy-cache recreation",
+          "result": "Earlier reviewed custom clone omitted inherited AnalysisHelper state restoration; corrected with this->analyzed() and source assertions, final independent re-review found no remaining actionable findings. No compilation/tests."
+        }
+      },
+      "retained_differences": [
+        "Native ordered map/code/JSON spelling and opaque Write identity; complete diagnostics retain raw metadata while human display redacts under qualified default/empty regex patterns",
+        "Malformed native descriptors explicitly rejected; arbitrary Java regex and raw CHAR/VARCHAR parser qualification remain explicit unsupported boundaries",
+        "No actual source filter/builder/physical write/commit execution qualification or streaming capability installed"
+      ]
     },
     {
       "name": "OverwritePartitionsDynamic",
@@ -3651,10 +3911,29 @@
       "local_candidates": [
         "modules/query/catalyst/include/lemo/catalyst/plans/logical/v2_write_commands.hpp"
       ],
-      "definition_status": "same-name-candidate-unreviewed",
-      "contract_status": "pending",
+      "definition_status": "reviewed-existing-source",
+      "contract_status": "independent-source-review-no-findings-lp-native-adaptation",
       "verification_status": "not-verified",
-      "physical_admission": "pending-individual-check"
+      "physical_admission": "raw-dynamic-overwrite-explicitly-refused-by-native-analyzer-and-optimizer-before-after",
+      "translation_evidence": {
+        "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e v2Commands.scala:177–212; TreeNode.clone/argString; V2WriteAnalysisSuite Dynamic ANSI/Strict factories and shared name/position cases; V2Writes SupportsDynamicOverwrite/builder/prepareQuery/copy chain; AnalysisHelper.scala:387–390; eight indexed source/test SHA256 matched",
+        "local": "Five Product fields/factories, identity storeAnalyzedQuery with no V1 fallback, preserved query/table/write copies and CTE, structural Product clone, full five-field code/JSON and qualified redacted/truncated human diagnostics; existing native write-role admission retained and asserted",
+        "validation": "User disabled compilation/tests; initial clone-state and subsequent shadowing findings corrected; final independent static re-review found no remaining actionable findings; assertions source-only/runtime not verified",
+        "independent_static_review": {
+          "base": "3f75eeb02e6db823ed6e0c976337cf833db522ac",
+          "scope": "Dynamic five-field source contract/no-fallback identity, source-derived assertions, native gates and adapter chain; AnalysisHelper analyzed-clone correction in all three batch nodes, LP/write owners and source dependency; twelve tracked files, shared-checkout read-only review",
+          "initial_findings": "Initial review found three custom batch clone overrides omitted AnalysisHelper analyzed-state restoration. First correction exposed local analyzed-query name shadowing in two overrides; both root causes corrected and re-reviewed.",
+          "initial_reviewed_diff_sha256": "880fad1907cb62063b88da40aa14ae79f3af13b10003544c51817790de470a06",
+          "first_revision_reviewed_diff_sha256": "2c05fcfbb4550bc2d49876f9feca998f8e40b1cd599adcc37b397681a3419ec4",
+          "final_reviewed_tracked_diff_sha256": "7739a21b323fb0b9ca830311bc775caa053e48a2877fa2e5ca61eec19872087b",
+          "result": "Final independent static re-review found no remaining actionable findings; HEAD and twelve-file diff stable before/after. Only review-status documentation changed afterwards. Independent context, no source/machine isolation, compilation/tests or actual dynamic partition write/commit runtime qualification."
+        }
+      },
+      "retained_differences": [
+        "Native shared batch storage keeps an always-empty analyzed-query slot; no sixth constructor/Product/diagnostic field or V1 fallback introduced",
+        "Native ordered map/code/JSON spelling and opaque Write identity; human diagnostics support qualified default/empty SQLConf regex, arbitrary Java regex explicitly refused",
+        "Malformed native descriptor refusal and existing raw CHAR/VARCHAR parser qualification boundary retained; no provider/dynamic partition overwrite/write/commit runtime or streaming capability added"
+      ]
     },
     {
       "name": "ReplaceData",
@@ -3671,10 +3950,33 @@
       "local_candidates": [
         "modules/query/catalyst/include/lemo/catalyst/plans/logical/v2_write_commands.hpp"
       ],
-      "definition_status": "same-name-candidate-unreviewed",
-      "contract_status": "pending",
+      "definition_status": "reviewed-existing-source",
+      "contract_status": "independent-source-review-no-findings-lp-native-adaptation",
       "verification_status": "not-verified",
-      "physical_admission": "pending-individual-check"
+      "physical_admission": "raw-replace-and-clone-explicitly-refused-by-native-analyzer-and-optimizer-before-after",
+      "translation_evidence": {
+        "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e v2Commands.scala:243–310; TreeNode/AnalysisHelper clone/diagnostics; DataTypeUtils.toAttributes; ReplaceDataProjections/ProjectingInternalRow constructor metadata; namedExpressions/MetadataColumn preservation flags; RowLevelOperationTable/V2Writes; group DELETE/UPDATE metadata and shared write-schema assertions; fourteen indexed source/test SHA256 matched",
+        "local": "Seven Product fields/defaults, sole query child/ordered conditions/query references, no-fallback identity; source row/metadata compatibility and DELETE/UPDATE/MERGE NULL-preservation chain statically checked; full projection-aware code/JSON/hash and source stringArgs; structural Product clone including originalTable/analyzed; malformed Some(null) filter refused; native role gate retained and asserted for node and clone",
+        "validation": "User disabled compilation/tests; initial JSON-hash finding corrected with structural field/ordinal/optional hash and signed-zero/infinity assertions; final independent static re-review found no remaining actionable findings; runtime/GC/ABI not verified",
+        "independent_static_review": {
+          "base": "3f75eeb02e6db823ed6e0c976337cf833db522ac",
+          "scope": "ReplaceData seven-field Product/projection/NULL rules, copy/clone/source diagnostics, optional/identity/GC boundaries, source-derived probes and native role refusal, owners; final twenty-six tracked files including unchanged dependencies plus existing untracked compiler metadata helper, shared-checkout read-only review",
+          "initial_findings": "Projection parameter hash used restricted JSON diagnostics, rejecting legal non-finite metadata and violating signed-zero equality/hash agreement; replaced by StructField/ordinals/optional structural hash and re-reviewed",
+          "initial_reviewed_tracked_diff_sha256": "a576efef79d4b66ff08f5aeb84ea379ca5764612eca6103dbab63d913402d7e3",
+          "final_reviewed_tracked_diff_sha256": "8421ca501db66eaf005f6146f43e0f3c307e080ae4bfa5fc7b576a97fab3e730",
+          "untracked_dependency": {
+            "path": "modules/query/catalyst/include/lemo/catalyst/plans/logical/catalog_metadata_description.hpp",
+            "sha256": "94dc9c079dba4ea8ba305d041124caea487be5659ea58676552f13c48c5e9c0a"
+          },
+          "result": "No remaining actionable findings; HEAD/final tracked scoped diff/untracked helper content stable before/after review. Only review-status documentation updated afterwards. Independent context, no source/machine isolation, compilation/tests or actual provider/projection/group replacement/write/commit runtime qualification."
+        }
+      },
+      "retained_differences": [
+        "ProjectingInternalRow retains qualified native schema/ordinal metadata only; current row, row getters/project/copy execution are outside LP and require DuckDB consumer, not a generic row layer",
+        "Native compiler code/JSON spelling and opaque Table/Write/provider identity replace arbitrary JVM object behavior; complete metadata diagnostics not a redacted human interface",
+        "Malformed native optional null rejected; existing raw CHAR/VARCHAR parser and nested native type/NULL qualification boundaries retained; no Spark row-level write/commit or streaming runtime installed",
+        "Shared compiler JSON formatter explicitly rejects non-finite metadata; valid LP equality/hash/clone remain independent of restricted diagnostics"
+      ]
     },
     {
       "name": "WriteDelta",
@@ -3691,10 +3993,30 @@
       "local_candidates": [
         "modules/query/catalyst/include/lemo/catalyst/plans/logical/v2_write_commands.hpp"
       ],
-      "definition_status": "same-name-candidate-unreviewed",
-      "contract_status": "pending",
+      "definition_status": "reviewed-existing-source",
+      "contract_status": "independent-source-review-no-findings-lp-native-adaptation",
       "verification_status": "not-verified",
-      "physical_admission": "pending-individual-check"
+      "physical_admission": "raw-delta-and-clone-explicitly-refused-by-native-analyzer-and-optimizer-before-after",
+      "translation_evidence": {
+        "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e v2Commands.scala:326–410; TreeNode/AnalysisHelper; WriteDeltaProjections/ProjectingInternalRow; namedExpressions/MetadataColumn; SupportsDelta/DeltaWrite and V2Writes; delta DELETE/UPDATE/split-update metadata and shared write-schema assertions; sixteen indexed source/test SHA256 matched by implementer, reviewer inspected relevant source but did not independently repeat all index hash checks",
+        "local": "Six Product fields, typed DeltaWrite/SupportsDelta and no-fallback identity; ordered row/row-id/metadata schema checks; command observed once per metadata attribute with source match/split/NULL short-circuit; full projection metadata diagnostics and structural hash; independent plan Product clone with analyzed restoration; native write-role gate retained and asserted for node/clone",
+        "validation": "User disabled compilation/tests; independent static source review completed without actionable findings; source-only probe assertions; exact fresh-schema/output observation order and cache/GC lifecycle remain static evidence, runtime/ABI not verified",
+        "independent_static_review": {
+          "base": "3f75eeb02e6db823ed6e0c976337cf833db522ac",
+          "scope": "WriteDelta six-field Product/typed role, ordered row/row-id/metadata validation and split-update NULL rules, structured projection hash/diagnostics, clone/GC/copy/adapter interactions and source-derived assertions/native gates/owners; twenty-seven tracked files plus existing untracked compiler schema helper, shared-checkout read-only review",
+          "final_reviewed_tracked_diff_sha256": "3abd93e5a55c1e718c467bfd505d0e937a6a639ebf94350fc8fb710a99e5fd6d",
+          "untracked_dependency": {
+            "path": "modules/query/catalyst/include/lemo/catalyst/plans/logical/catalog_metadata_description.hpp",
+            "sha256": "94dc9c079dba4ea8ba305d041124caea487be5659ea58676552f13c48c5e9c0a"
+          },
+          "result": "No actionable findings; HEAD/tracked scoped diff/untracked helper stable before/after review. Only review-status documentation updated afterwards. Independent context, no source/machine isolation, compilation/tests or actual provider/GC/ABI/projection/delta write/commit runtime qualification. Reviewer did not independently repeat all sixteen upstream indexed hash checks."
+        }
+      },
+      "retained_differences": [
+        "Qualified native schema/ordinal projection descriptors only; no row getters/project/copy engine, DeltaBatchWrite/DataWriter/write/commit or streaming runtime installed",
+        "Native compiler code/JSON, Table/DeltaWrite identity and base operation plus typed SupportsDelta accessor adapt JVM object/covariant signatures without claiming arbitrary Java behavior",
+        "Malformed operation/reference descriptors and existing raw CHAR/VARCHAR parser qualification explicitly reject; shared JSON formatter rejects non-finite metadata while equality/hash/clone remain valid"
+      ]
     },
     {
       "name": "CreateTable",
@@ -4046,10 +4368,30 @@
       "local_candidates": [
         "modules/query/catalyst/include/lemo/catalyst/plans/logical/v2_write_commands.hpp"
       ],
-      "definition_status": "same-name-candidate-unreviewed",
-      "contract_status": "pending",
+      "definition_status": "reviewed-existing-source",
+      "contract_status": "independent-source-review-no-findings-lp-native-adaptation",
       "verification_status": "not-verified",
-      "physical_admission": "pending-individual-check"
+      "physical_admission": "raw-delete-and-clone-explicitly-refused-by-native-analyzer-and-optimizer-before-after;delete-lowering-and-physical-consumer-not-qualified",
+      "translation_evidence": {
+        "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e v2Commands.scala:714–720; Command/UnaryCommand/SupportsSubquery; TreeNode/AnalysisHelper; RewriteDeleteFromTable/OptimizeMetadataOnlyDeleteFromTable/DataSourceV2Strategy consumers; DDLParserSuite, ReplaceNullWithFalseInPredicateSuite and PullupCorrelatedPredicatesSuite delete cases; eleven indexed source/test SHA256 matched by implementer",
+        "local": "Two fields/sole table child/condition expression, source command/subquery roles and inherited resolution/reference/copy/clone/diagnostic contracts checked; full two-field JSON restored; dedicated native analyzer/optimizer gate added because UnaryCommand is not a V2WriteCommand; node/clone denial asserted",
+        "validation": "User disabled compilation/tests; independent static source review found no actionable findings; source-only assertions; origin/dummy stats/different-table inequality statically inspected but not independently asserted; actual optimization/provider/PP/GC/ABI/runtime not verified",
+        "independent_static_review": {
+          "base": "3f75eeb02e6db823ed6e0c976337cf833db522ac",
+          "scope": "DeleteFromTable two-field source contract/inherited roles/reference/copy/clone/diagnostics, source-derived assertions, dedicated native analyzer/optimizer refusal and existing optimizer/PP consumers/owners; eighteen tracked files plus existing untracked compiler metadata dependency, shared-checkout read-only review",
+          "final_reviewed_tracked_diff_sha256": "0a806fbeb21b2c37e4c3ae55fbf6317fbf259b4c656719af6558ad2b413982a1",
+          "untracked_dependency": {
+            "path": "modules/query/catalyst/include/lemo/catalyst/plans/logical/catalog_metadata_description.hpp",
+            "sha256": "94dc9c079dba4ea8ba305d041124caea487be5659ea58676552f13c48c5e9c0a"
+          },
+          "result": "No actionable findings; HEAD/scoped tracked diff/untracked helper content stable before/after review. Only review-status documentation updated afterwards. Independent context, no source/machine isolation, compilation/tests, GC/ABI or actual DELETE/subquery optimization/provider/physical execution verification. Origin/dummy stats/different-table inequality not independently asserted."
+        }
+      },
+      "retained_differences": [
+        "Native malformed null table/condition explicitly rejected; compiler diagnostic spelling/exception types follow existing native adapter conventions",
+        "Source description permits actual ScalarSubquery condition but no generic transform promotion to table child or execution qualification; DELETE rewrite/physical consumer remains explicitly unsupported",
+        "No new PG DML route, table-data payload protocol, physical execution stage, commit authority or streaming capability"
+      ]
     },
     {
       "name": "DeleteFromTableWithFilters",
@@ -4066,10 +4408,30 @@
       "local_candidates": [
         "modules/query/catalyst/include/lemo/catalyst/plans/logical/v2_write_commands.hpp"
       ],
-      "definition_status": "same-name-candidate-unreviewed",
-      "contract_status": "pending",
+      "definition_status": "reviewed-existing-source",
+      "contract_status": "independent-source-review-no-findings-lp-native-adaptation",
       "verification_status": "not-verified",
-      "physical_admission": "pending-individual-check"
+      "physical_admission": "raw-filtered-delete-and-clone-empty-or-nonempty-predicates-explicitly-refused-by-native-analyzer-and-optimizer-before-after;metadata-delete-physical-consumer-not-qualified",
+      "translation_evidence": {
+        "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e v2Commands.scala:728–731; Command/LeafCommand; TreeNode Product/string/JSON/clone and AnalysisHelper; Predicate/GeneralScalarExpression/ExpressionWithToString/ToStringSQLBuilder/V2ExpressionSQLBuilder; OptimizeMetadataOnlyDeleteFromTable/DataSourceV2Strategy; V2PredicateSuite value/descriptor cases; twelve indexed source/test SHA256 matched by implementer",
+        "local": "Two hidden Product fields/leaf and connector-vs-Catalyst expression domains retained; Predicate equals/hash delegated instead of identity-only comparison; sequence short/code diagnostics restored with strict-format/truncation order; source empty []/nonempty opaque null JSON retained; inherited clone/root analysis preserves hidden references; dedicated native physical-consumer denial asserted for empty/nonempty node and clone",
+        "validation": "User disabled compilation/tests; independent static source review found no actionable findings; assertions source-only; no actual metadata-delete execution/GC/ABI verification",
+        "independent_static_review": {
+          "base": "3f75eeb02e6db823ed6e0c976337cf833db522ac",
+          "scope": "Filtered-delete leaf/hidden-field/Predicate sequence value semantics, diagnostics/source opaque JSON/inherited clone/root analysis, source-derived probes, native gates and current optimizer/PP consumer/owners; twenty-three tracked files plus existing untracked compiler metadata helper, shared-checkout read-only review",
+          "final_reviewed_tracked_diff_sha256": "713aa0e92f56c156d3ff2692e754c06e862d21e2b719b196ac20e96c097fda75",
+          "untracked_dependency": {
+            "path": "modules/query/catalyst/include/lemo/catalyst/plans/logical/catalog_metadata_description.hpp",
+            "sha256": "94dc9c079dba4ea8ba305d041124caea487be5659ea58676552f13c48c5e9c0a"
+          },
+          "result": "No actionable findings; HEAD/scoped diff/untracked helper content stable before/after review. Only review-status documentation changed afterwards. Independent context, no source/machine isolation, compilation/tests, GC/ABI or actual provider/delete/commit runtime qualification; other LPs not audited."
+        }
+      },
+      "retained_differences": [
+        "Immutable native vector/managed Predicate descriptors implement source Seq; native provider-specific equals/hash remain interface authority, no JVM collection identity/custom Scala Product emulation",
+        "Existing native Predicate.describe constructor/reference spelling adapts source toString/SQLBuilder for diagnostics; no new generic SQL formatter/row parser/evaluator or transport serde",
+        "Source opaque nonempty Java Predicate JSON is null while real condition remains fully stored; null native descriptors explicitly reject; no metadata-delete provider/PP/commit or streaming runtime added"
+      ]
     },
     {
       "name": "UpdateTable",
@@ -4087,10 +4449,40 @@
       "local_candidates": [
         "modules/query/catalyst/include/lemo/catalyst/plans/logical/row_level_predicate_commands.hpp"
       ],
-      "definition_status": "same-name-candidate-unreviewed",
-      "contract_status": "pending",
+      "definition_status": "reviewed-existing-source",
+      "contract_status": "independent-source-review-no-findings-lp-native-adaptation",
       "verification_status": "not-verified",
-      "physical_admission": "pending-individual-check"
+      "physical_admission": "raw-update-and-clone-explicitly-refused-by-native-analyzer-and-optimizer-before-after;assignment-resolution-row-rewrite-and-physical-consumer-not-qualified",
+      "translation_evidence": {
+        "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e v2Commands.scala:735–758/875–884; AssignmentUtils.aligned:214–233; DataType compatible NULL; CharVarcharUtils raw parser; Expression/TreeNode/AnalysisHelper; RewriteUpdateTable; DDLParserSuite and AlignUpdateAssignmentsSuite; ten indexed source/test SHA256 matched by implementer",
+        "local": "Three Product fields and ordered Assignment/condition expression domain retained; aligned/rewritable true-false lazy/error-retry/reset caches restored, one-alias ordinary skip helper; Update and existing V2 share the qualified native compatible-type implementation; necessary Assignment binary/SQL/diagnostic/unresolved contract restored; full Update diagnostics and dedicated native three-phase denial; new cpp registered to owning plans source list",
+        "validation": "User disabled compilation/tests; independent static source review found no actionable findings; no module/runner checks executed; current V2/Update helper sharing and source agreement statically checked, no independent intermediate-source snapshot proving byte-identical extraction from pre-Update candidate; actual rewriting/provider/GC/ABI not qualified",
+        "independent_static_review": {
+          "base": "3f75eeb02e6db823ed6e0c976337cf833db522ac",
+          "scope": "Update three-field metadata contract, necessary Assignment diagnostics/binary/unevaluable support, lazy alignment/rewritability and one-alias skip helpers, current shared V2 compatible-type mechanism and source assertions/old replace-null interaction, CMake/native gates/owners; thirty tracked files plus three untracked source/dependency files, shared-checkout read-only review",
+          "final_reviewed_tracked_diff_sha256": "d90136134353b93f6457295cb6bd0cda9633a2957bae5340cb08bbdbc6841ca6",
+          "untracked_files": [
+            {
+              "path": "modules/query/catalyst/include/lemo/catalyst/plans/logical/catalog_metadata_description.hpp",
+              "sha256": "94dc9c079dba4ea8ba305d041124caea487be5659ea58676552f13c48c5e9c0a"
+            },
+            {
+              "path": "modules/query/catalyst/include/lemo/catalyst/plans/logical/write_schema_compatibility.hpp",
+              "sha256": "e6b88a7c73a9c1477058530399a4ef69d479226669ffcc2fd52c9aa0c8ddc861"
+            },
+            {
+              "path": "modules/query/catalyst/src/plans/logical/row_level_predicate_commands.cpp",
+              "sha256": "4f911fd9f9a4260c1b48f83866a1986d9a0ccf14ca70854e06c874c69ab2f35c"
+            }
+          ],
+          "result": "No actionable findings; HEAD/scoped diff/three untracked files stable before/after review. Only review-status documentation updated afterwards. Independent context, no source/machine isolation, compilation/tests/module checks or actual DML/GC/ABI qualification. Current shared helper differs from HEAD due earlier candidate changes; no intermediate snapshot independently proves byte-identical extraction, current source/call consistency checked."
+        }
+      },
+      "retained_differences": [
+        "Native type/annotations/SQLConf resolver remain authority; raw CHAR/VARCHAR original-type parser missing and explicitly refused rather than string-compared or emulated",
+        "Alignment is a descriptive check only, not source alignUpdateAssignments/RewriteUpdateTable; no casts, projection computation, row-operation builder/PP/write/commit or streaming runtime installed",
+        "Native compiler diagnostics/child expression spellings and unresolved exception types adapt JVM semantics; source Assignment nullable error label retained; no public wire or module responsibility change"
+      ]
     },
     {
       "name": "MergeIntoTable",
@@ -4108,10 +4500,40 @@
       "local_candidates": [
         "modules/query/catalyst/include/lemo/catalyst/plans/logical/row_level_predicate_commands.hpp"
       ],
-      "definition_status": "same-name-candidate-unreviewed",
-      "contract_status": "pending",
+      "definition_status": "reviewed-existing-source",
+      "contract_status": "independent-source-review-no-findings-lp-native-adaptation",
       "verification_status": "not-verified",
-      "physical_admission": "pending-individual-check"
+      "physical_admission": "raw-merge-and-clone-explicitly-refused-by-native-analyzer-and-optimizer-before-after;action-resolution-row-rewrite-and-physical-consumer-not-qualified",
+      "translation_evidence": {
+        "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e v2Commands.scala:763–873; AssignmentUtils.aligned; Expression flatArguments/TreeNode/AnalysisHelper; AstBuilder privilege consumer and RewriteMergeIntoTable; DDLParserSuite/AlignMergeAssignmentsSuite; ten relevant indexed source/test SHA256 matched by implementer",
+        "local": "Seven fields/two child and three ordered action domains/schema flag retained; aligned/rewritable lazy cache and one-alias skip restored, duplicate output-set predicate retained; privilege set companion added; necessary action family sealed, source child/Star/diagnostic contracts restored; complete Product diagnostics/structural group hash; dedicated native three-phase denial for node/clone",
+        "validation": "User disabled compilation/tests/module checks; independent static source review found no actionable findings; source-only assertions; actual action expansion/assignment resolution/provider/GC/ABI/runtime not qualified",
+        "independent_static_review": {
+          "base": "3f75eeb02e6db823ed6e0c976337cf833db522ac",
+          "scope": "Merge seven-field contract, five sealed actions and necessary Assignment/Update shared helper interaction, lazy/error-retry/reset and one-alias helpers, privilege set, three action domains, diagnostics/equality/hash/clone, source-only assertions and native three-phase denial; thirty-one tracked paths plus three untracked source/dependency files",
+          "final_reviewed_tracked_diff_sha256": "b0ee5b12bf263fa24e95a0edd017c6388459ad460720ba3edd96debd5dcfed7e",
+          "untracked_files": [
+            {
+              "path": "modules/query/catalyst/include/lemo/catalyst/plans/logical/catalog_metadata_description.hpp",
+              "sha256": "94dc9c079dba4ea8ba305d041124caea487be5659ea58676552f13c48c5e9c0a"
+            },
+            {
+              "path": "modules/query/catalyst/include/lemo/catalyst/plans/logical/write_schema_compatibility.hpp",
+              "sha256": "e6b88a7c73a9c1477058530399a4ef69d479226669ffcc2fd52c9aa0c8ddc861"
+            },
+            {
+              "path": "modules/query/catalyst/src/plans/logical/row_level_predicate_commands.cpp",
+              "sha256": "7a38347645fa09d9062f9159e3a83cf62bca4137a574ef9f2c5aeb7a4a486cde"
+            }
+          ],
+          "result": "No actionable findings; scoped diff and three untracked file hashes stable before/after review. Only review-status documentation updated afterwards. Independent context in shared checkout, no source/machine isolation; no compilation/tests/module checks or MERGE parser/rewrite/PP/provider/GC/ABI qualification."
+        }
+      },
+      "retained_differences": [
+        "Native five-kind sealed family and typed immutable action vectors adapt source classes; C++ enum-sorted privilege vector preserves unordered source set semantics without granting permissions",
+        "Native compiler/child expression diagnostics and unresolved exceptions follow established adapter contracts; shared raw original-type parser/type/name qualification limits retained",
+        "Helpers inspect metadata only; no Star expansion/assignment coercion/schema evolution/MERGE rewrite/provider/PP/write/commit or streaming runtime installed"
+      ]
     },
     {
       "name": "DropTable",
@@ -5565,10 +5987,28 @@
         "modules/query/catalyst/include/lemo/catalyst/plans/logical/logical_query_stage.hpp",
         "modules/query/execution/include/lemo/execution/adaptive/logical_query_stage.hpp"
       ],
-      "definition_status": "same-name-candidate-unreviewed",
-      "contract_status": "pending",
+      "definition_status": "reviewed-existing-source",
+      "contract_status": "independent-source-review-no-findings-lp-native-adaptation",
       "verification_status": "not-verified",
-      "physical_admission": "pending-individual-check"
+      "physical_admission": "abstract-role-explicitly-refused-by-native-analyzer-and-optimizer-before-after;existing-qualified-AQE-strategy-and-replanning-lifecycle-only",
+      "translation_evidence": {
+        "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e LogicalPlan.scala:236–258 and LogicalQueryStage.scala:38–85, TreeNode argString/clone, AnalysisHelper clone, LogicalQueryStageStrategy and QueryStageExec.computeStats; TreeNodeSuite collectFirst/leaf clone and AdaptiveQueryExecSuite SPARK-35888; nine indexed source/test hashes matched",
+        "local": "Existing abstract Leaf/four pure virtual methods/QueryPlan view retained; concrete two hidden traced plan fields, output and val ordering, first-match physical statistics/fallback, metadata helpers/identity/clone kept; both non-child Product fields now displayed in short diagnostics; maxRows retains source signed low-64 conversion after upper clamp, including negative fallback statistics; native three-phase role gate with node/clone source assertions",
+        "validation": "No compilation/tests/module/documentation runner per user; independent static review found one inaccurate clone/make_copy analyzed statement, corrected with source-only distinction assertion; final targeted review found no remaining actionable issues; runtime AQE/GC/ABI/current integration not qualified",
+        "independent_static_review": {
+          "base": "3f75eeb02e6db823ed6e0c976337cf833db522ac",
+          "scope": "Catalyst abstract role and execution two-field leaf, metadata/statistics/narrowing/helpers/identity and copy/clone, source-only assertions, native Analyzer/Optimizer three-phase denial and existing strategy/replanning consumers; twenty-three tracked paths; shared checkout read-only review",
+          "initial_reviewed_tracked_diff_sha256": "7c265e436cdafbe7f03c1d3c92609bd88a128be2e034bfe2a349f3a4b8df8fa5",
+          "initial_finding": "Owner incorrectly attributed analyzed preservation to make_copy as well as clone; implementation already matched source. Wording corrected and source-only analyzed make_copy reset assertion added.",
+          "final_reviewed_tracked_diff_sha256": "d7aaee4db6122edfd5a7b6dc7b455686ade6519f5912345173716e48e4491731",
+          "result": "No remaining actionable findings; both reviews checked scoped diff hashes before/after unchanged. Only review-status documentation updated afterwards. Independent context, no source/machine isolation; no compilation/tests/checker execution or runtime/GC/ABI qualification."
+        }
+      },
+      "retained_differences": [
+        "QueryPlanNode existential view and traced native Member fields preserve original plan identities without reverse Catalyst dependency",
+        "Existing StatisticsOptions supplies native query statistics context and does not participate in source two-field Product equality/hash",
+        "Diagnostic child spellings and explicit invalid native descriptor errors follow existing adapters; no streaming/AQE runtime expansion, new PP or state authority"
+      ]
     },
     {
       "name": "InMemoryRelation",
@@ -5587,14 +6027,28 @@
         "modules/query/execution/include/lemo/execution/columnar/in_memory_relation.hpp"
       ],
       "definition_status": "reviewed-existing-source",
-      "contract_status": "pending-integrated-independent-source-review",
+      "contract_status": "independent-source-review-no-findings-lp-native-adaptation",
       "verification_status": "not-verified",
       "physical_admission": "rejected-by-native-analyzer-and-optimizer-node-family-gates",
       "retained_differences": [
-        "PartitionStatistics is derived schema AST only; no JVM ColumnBuilder/row statistics engine",
-        "three-argument descriptor preserves uninitialized source plan statistics through clone/withOutput/newInstance/canonicalization; requesting unavailable statistics explicitly refuses",
-        "existing native CacheRuntime/session/builder authorities retained; LP node has no qualified native read consumer"
-      ]
+        "PartitionStatistics/ColumnStatisticsSchema describe metadata with native types/annotations, not JVM ColumnBuilder or per-row statistics computation",
+        "Uninitialized source stats preserved across descriptor copies and reset by canonicalization; typed C++ stats access explicitly throws rather than returning JVM null or fabricated statistics",
+        "Existing Session serializer/CacheRuntime/counter authority retained; no JVM static reflective serializer registry installed; anonymous cachedName retains native simpleString/UTF-8 byte abbreviation instead of JVM full toString/UTF-16 abbreviation",
+        "Public companion conversion only rewrites existing typed PP descriptions; no wrapper execution, cache payload or second compute engine added",
+        "Execution-owned LP retains generic native node-family refusal, including clone/zero-output variants; no execution-to-native-planning reverse dependency introduced for node-specific diagnostics; no caching/PP/Task/streaming runtime qualification claimed"
+      ],
+      "translation_evidence": {
+        "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e execution/columnar/InMemoryRelation.scala:306–end and CachedRDDBuilder constructor/state/stat consumers; ColumnStats.scala:24–41; indexed relation/ColumnStats/suite SHA256 matched",
+        "tests_inspected": "InMemoryRelationSuite SPARK-46779 sameResult and SPARK-47177 inner AQE child; existing cache description fixture/statistics contracts and real admission; source-derived diagnostic/stats/copy/wrapper/metadata-error assertions added without execution",
+        "local": "Existing LP three-field Product/leaf/MultiInstance/inner child/stats-copy/partition schema retained; source simpleString vs argString and ordering truncation fixed; companion wrapper shape branches restored; factory qualification/metadata observation and computeStats ordering corrected; runtime services unchanged",
+        "validation": "User disabled compilation/tests; independent static source review completed without actionable findings; compile/link/runtime not verified; QueryExecution factory observation order and Adaptive branch reviewed from code but not directly exercised by new assertions",
+        "independent_static_review": {
+          "base": "3f75eeb02e6db823ed6e0c976337cf833db522ac",
+          "scope": "InMemoryRelation full node/builder metadata/PartitionStatistics, companion wrapper/metadata-order changes and source-derived assertions, generic native admission and LP/cache owners; nine-file shared-checkout read-only review",
+          "final_reviewed_tracked_diff_sha256": "e12f51ea47c975662f438d2ae6c85e6ae5849128dc08207a621b329dd580d400",
+          "result": "No actionable findings; HEAD and nine-file diff stable before/after review. Only review-status documentation updated afterwards. No source/machine isolation, build/tests or cache runtime certification; factory and Adaptive branch have static source evidence only."
+        }
+      }
     },
     {
       "name": "AnalyzeColumnCommand",
@@ -7234,10 +7688,28 @@
       "local_candidates": [
         "modules/query/execution/include/lemo/execution/datasources/insert_into_hadoop_fs_relation_command.hpp"
       ],
-      "definition_status": "same-name-candidate-unreviewed",
-      "contract_status": "pending",
+      "definition_status": "reviewed-existing-source",
+      "contract_status": "independent-source-review-no-findings-lp-native-adaptation",
       "verification_status": "not-verified",
-      "physical_admission": "pending-individual-check"
+      "physical_admission": "actual-command-and-clone-refused-at-existing-Catalyst-Command-native-analyzer-and-optimizer-before-after-gate;uninstalled-host-rejected-before-Session-filesystem-format-side-effects",
+      "translation_evidence": {
+        "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e InsertIntoHadoopFsRelationCommand.scala full; V1Writes/TreeNode/catalog interface/SQLConf/Utils.redact; InsertSuite 550-650 and 2485-2608; seven indexed hashes matched; SaveMode.java unindexed byte-matched against rehashed pinned archive SHA256 b73d57616a2066a0661d686eb09076fa7fd3055ebe424e39e615ef5c6179f3bc",
+        "local": "Twelve Product fields retained with full/short/JSON diagnostics; source unary/expression/copy and lazy dynamic overwrite/ordering helpers checked; source-only field/copy/config/diagnostics/refusal assertions and actual command/clone native admission assertions",
+        "validation": "Independent context-only read-only static review found no actionable issue at fixed 34-path diff; no compilation/tests/checker per user; filesystem/write/catalog/commit/provider/GC/ABI and final integration unverified",
+        "independent_static_review": {
+          "base": "3f75eeb02e6db823ed6e0c976337cf833db522ac",
+          "scope": "InsertIntoHadoopFsRelationCommand twelve-field contract, helpers, descriptors, assertion sources, native admission and owners; 34 tracked paths",
+          "diff_sha256": "294608796516448e012a79165cf09d8d30e55c5a59e6d04a602028b231da9a74",
+          "untracked_catalog_metadata_description_sha256": "94dc9c079dba4ea8ba305d041124caea487be5659ea58676552f13c48c5e9c0a",
+          "result": "no actionable findings; same scoped hash before and after; shared checkout, independent context only; no build/test/checker"
+        }
+      },
+      "retained_differences": [
+        "Native qualified paths/schema/catalog descriptors and managed opaque FileFormat/FileIndex identities replace JVM types; FileIndex is existing refresh/identity CacheFileIndex projection",
+        "Native host identity remains an additional equality/hash execution-binding qualification, excluded from twelve source diagnostic fields",
+        "Native ordered maps, expanded tree/catalog JSON, opaque nulls and exception spelling are compiler adaptation, not JVM/Scala wire compatibility; custom Java redaction regex explicitly rejected",
+        "Existing ASCII STATIC/DYNAMIC option domain; Java default-locale Unicode uppercase not certified; no actual write/provider installation or runtime commit-authority changes"
+      ]
     },
     {
       "name": "LogicalRelation",
@@ -7257,10 +7729,42 @@
       "local_candidates": [
         "modules/query/execution/include/lemo/execution/datasources/logical_relation.hpp"
       ],
-      "definition_status": "same-name-candidate-unreviewed",
-      "contract_status": "pending",
+      "definition_status": "reviewed-existing-source",
+      "contract_status": "independent-source-review-no-findings-lp-native-adaptation",
       "verification_status": "not-verified",
-      "physical_admission": "pending-individual-check"
+      "physical_admission": "actual-LogicalRelation-and-clone-explicitly-refused-by-existing-native-analyzer-and-optimizer-before-after-unknown-family-gate;metadata-stats-and-factories-do-not-qualify-V1-scan",
+      "translation_evidence": {
+        "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e LogicalRelation.scala full node/factories/pattern; SQLConfHelper/LogicalPlan metadata, QueryPlan normalization, TreeNode/AnalysisHelper, AttributeMap, CharVarcharUtils/DataTypeUtils, CatalogStatistics/FileFormat/HadoopFsRelation; QueryExecutionSuite SPARK-34129, FileMetadataStructSuite underscores/SPARK-43422, StringUtilsSuite; sixteen indexed hashes matched, BaseRelation sources/interfaces.scala byte-matched against rehashed pinned archive (SHA256 eb3f71d2275c3ee112cdde6216fee0dae4fc4e39c49309baf723cdfa2ee1ff12)",
+        "local": "Five fields and leaf/output/ref/provider equality roles retained; stats and metadata use active query conf instead of provider Session; newInstance direct plain-copy tag/analysis semantics; custom Relation simpleString and separate five-field Product diagnostics; metadata retry/cache/extension/copy helpers retained; qualified native schema factories and actual node/clone three-phase refusal source assertions",
+        "validation": "Independent context-only read-only static review found no actionable issue at fixed 27-path diff; no compilation/tests/module/documentation runner per user; source-only assertions; no streaming or actual scan/provider/GC/ABI/current integration qualification",
+        "supporting_upstream": [
+          {
+            "project": "Scala",
+            "version": "2.13.16 (Spark default pom)",
+            "source": "StringOps.toBoolean/toBooleanImpl",
+            "url": "https://github.com/scala/scala/blob/v2.13.16/src/library/scala/collection/StringOps.scala#L887"
+          },
+          {
+            "project": "OpenJDK",
+            "version": "jdk-17+35",
+            "source": "StringUTF16 case-insensitive comparison and UnicodeData U+017F uppercase S mapping for the fixed true/false grammar",
+            "url": "https://github.com/openjdk/jdk/blob/jdk-17%2B35/src/java.base/share/classes/java/lang/StringUTF16.java#L334",
+            "unicode_data_url": "https://github.com/openjdk/jdk/blob/jdk-17%2B35/make/data/unicodedata/UnicodeData.txt#L384"
+          }
+        ],
+        "independent_static_review": {
+          "base": "3f75eeb02e6db823ed6e0c976337cf833db522ac",
+          "scope": "LogicalRelation batch contract, helpers, descriptors, assertion sources, native admission and owners; 27 tracked paths",
+          "diff_sha256": "8bda31a678027d6c85e0e35e432105383687ab4b9b22b3ed7daafc968fcf4db9",
+          "untracked_catalog_metadata_description_sha256": "94dc9c079dba4ea8ba305d041124caea487be5659ea58676552f13c48c5e9c0a",
+          "result": "no actionable findings; same scoped hash before and after; shared checkout, independent context only; no build/test/checker"
+        }
+      },
+      "retained_differences": [
+        "Factories accept already-qualified native computational schema/String plus original character annotations, not a second Spark type algebra/parser",
+        "AttributeMap is an immutable frame-bound native value reconstructed from stored output rather than a retained Scala val object; original Attribute identities/ExprId lookup/last-key semantics preserved",
+        "Native name comparison, compiler expanded attribute/catalog diagnostics, opaque identity/null and exception spelling adapt JVM interfaces; no V1 scan/reader/RDD/producer or streaming execution installed"
+      ]
     },
     {
       "name": "SaveIntoDataSourceCommand",
@@ -7306,10 +7810,32 @@
       "local_candidates": [
         "modules/query/execution/include/lemo/execution/datasources/write_files.hpp"
       ],
-      "definition_status": "same-name-candidate-unreviewed",
-      "contract_status": "pending",
+      "definition_status": "reviewed-existing-source",
+      "contract_status": "independent-source-review-no-findings-lp-native-adaptation",
       "verification_status": "not-verified",
-      "physical_admission": "pending-individual-check"
+      "physical_admission": "actual-WriteFiles-and-clone-explicitly-refused-by-existing-native-analyzer-and-optimizer-before-after-unknown-family-gate;not-a-Command;write-only-PP-consumer-does-not-qualify-native-read",
+      "translation_evidence": {
+        "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e WriteFiles.scala:48–59, TreeNode display/Product/JSON/clone, QueryPlan.expressions, AnalysisHelper.clone, StringUtils.truncatedString, BucketSpec, FileFormat base, V1Writes and SparkStrategies consumers; V1WriteCommandSuite WriteFiles root/partition columns, TreeNodeSuite and StringUtilsSuite original assertions; twelve indexed hashes matched",
+        "local": "Existing six fields, single child and partition-expression/output scope, structure/hash/copy retained; short argString now empty, complete code/JSON Product fields restored with source opaque/null/sequence rules and native diagnostic adaptations; actual node/clone native three-phase denial assertions without reverse execution dependency",
+        "validation": "No compilation/tests/module/documentation runner per user; independent static source review found no actionable findings; source-only assertions; actual V1Writes/writer/Task/commit/provider/GC/ABI/current integration not qualified",
+        "independent_static_review": {
+          "base": "3f75eeb02e6db823ed6e0c976337cf833db522ac",
+          "scope": "WriteFiles six fields/tree/output/reference/copy/clone/analyzed/equality/hash, short versus complete diagnostics and opaque/Map/BucketSpec JSON, source-only assertions, existing native three-phase node/clone denial and real V1Writes/strategy interfaces; nineteen tracked paths plus one untracked compiler diagnostic helper",
+          "final_reviewed_tracked_diff_sha256": "ff74fdcc4f82a1c5738c2c7c25a6e514251a1e9b4ee6d2146231a9fdafc6cb40",
+          "untracked_files": [
+            {
+              "path": "modules/query/catalyst/include/lemo/catalyst/plans/logical/catalog_metadata_description.hpp",
+              "sha256": "94dc9c079dba4ea8ba305d041124caea487be5659ea58676552f13c48c5e9c0a"
+            }
+          ],
+          "result": "No actionable findings; HEAD/scoped diff/helper hash stable before/after read-only review. Only review-status documents updated afterwards. Independent context in shared checkout, no source/machine isolation; no compilation/tests/checkers or actual writer/commit/GC/ABI/runtime qualification. Other LP increments excluded."
+        }
+      },
+      "retained_differences": [
+        "Native opaque FileFormat descriptor identity and complete code spellings adapt JVM provider toString/equality; arbitrary provider Product/custom semantics not emulated",
+        "Compiler child/attribute JSON expands existing native trees instead of JVM child-index array wire; native option null and vector/map/code spelling retained; opaque FileFormat/maps and nonempty BucketSpec Seq[String] rules preserved",
+        "No ordinary native read admission, PP/RDD/writer/commit expansion, new public protocol or streaming support"
+      ]
     },
     {
       "name": "CreateTable",
@@ -8068,10 +8594,28 @@
         "modules/query/catalyst/include/lemo/catalyst/plans/logical/logical_query_stage.hpp",
         "modules/query/execution/include/lemo/execution/adaptive/logical_query_stage.hpp"
       ],
-      "definition_status": "same-name-candidate-unreviewed",
-      "contract_status": "pending",
+      "definition_status": "reviewed-existing-source",
+      "contract_status": "independent-source-review-no-findings-lp-native-adaptation",
       "verification_status": "not-verified",
-      "physical_admission": "pending-individual-check"
+      "physical_admission": "abstract-role-explicitly-refused-by-native-analyzer-and-optimizer-before-after;existing-qualified-AQE-strategy-and-replanning-lifecycle-only",
+      "translation_evidence": {
+        "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e LogicalPlan.scala:236–258 and LogicalQueryStage.scala:38–85, TreeNode argString/clone, AnalysisHelper clone, LogicalQueryStageStrategy and QueryStageExec.computeStats; TreeNodeSuite collectFirst/leaf clone and AdaptiveQueryExecSuite SPARK-35888; nine indexed source/test hashes matched",
+        "local": "Existing abstract Leaf/four pure virtual methods/QueryPlan view retained; concrete two hidden traced plan fields, output and val ordering, first-match physical statistics/fallback, metadata helpers/identity/clone kept; both non-child Product fields now displayed in short diagnostics; maxRows retains source signed low-64 conversion after upper clamp, including negative fallback statistics; native three-phase role gate with node/clone source assertions",
+        "validation": "No compilation/tests/module/documentation runner per user; independent static review found one inaccurate clone/make_copy analyzed statement, corrected with source-only distinction assertion; final targeted review found no remaining actionable issues; runtime AQE/GC/ABI/current integration not qualified",
+        "independent_static_review": {
+          "base": "3f75eeb02e6db823ed6e0c976337cf833db522ac",
+          "scope": "Catalyst abstract role and execution two-field leaf, metadata/statistics/narrowing/helpers/identity and copy/clone, source-only assertions, native Analyzer/Optimizer three-phase denial and existing strategy/replanning consumers; twenty-three tracked paths; shared checkout read-only review",
+          "initial_reviewed_tracked_diff_sha256": "7c265e436cdafbe7f03c1d3c92609bd88a128be2e034bfe2a349f3a4b8df8fa5",
+          "initial_finding": "Owner incorrectly attributed analyzed preservation to make_copy as well as clone; implementation already matched source. Wording corrected and source-only analyzed make_copy reset assertion added.",
+          "final_reviewed_tracked_diff_sha256": "d7aaee4db6122edfd5a7b6dc7b455686ade6519f5912345173716e48e4491731",
+          "result": "No remaining actionable findings; both reviews checked scoped diff hashes before/after unchanged. Only review-status documentation updated afterwards. Independent context, no source/machine isolation; no compilation/tests/checker execution or runtime/GC/ABI qualification."
+        }
+      },
+      "retained_differences": [
+        "QueryPlanNode existential view and traced native Member fields preserve original plan identities without reverse Catalyst dependency",
+        "Existing StatisticsOptions supplies native query statistics context and does not participate in source two-field Product equality/hash",
+        "Diagnostic child spellings and explicit invalid native descriptor errors follow existing adapters; no streaming/AQE runtime expansion, new PP or state authority"
+      ]
     },
     {
       "name": "UnaryNode",
@@ -8616,10 +9160,33 @@
       "local_candidates": [
         "modules/query/catalyst/include/lemo/catalyst/plans/logical/v2_write_commands.hpp"
       ],
-      "definition_status": "same-name-candidate-unreviewed",
-      "contract_status": "pending",
+      "definition_status": "reviewed-existing-source",
+      "contract_status": "independent-source-review-no-findings-lp-native-adaptation",
       "verification_status": "not-verified",
-      "physical_admission": "pending-individual-check"
+      "physical_admission": "abstract-composition;raw-derived-write-commands-explicitly-refused-by-native-analyzer-and-optimizer-before-after",
+      "translation_evidence": {
+        "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e v2Commands.scala:58–89; DataType.scala:424–449; CharVarcharUtils.scala:98–112; V2WriteAnalysisSuite SPARK-33136 and skipSchemaResolution; four indexed SHA256 matched",
+        "local": "UnaryCommand/KeepAnalyzedQuery/CTE roles and sole query child retained; lazy true/false resolution/error-retry cache restored; native structural type/name and directional NULL compatibility checked; raw original-type string comparison replaced by explicit missing-parser refusal; native write role gate explicit",
+        "validation": "User disabled all compilation/tests; independent static source review completed without actionable findings; runtime not verified; ARRAY length/alias/collation/malformed metadata statically inspected, not all individually asserted",
+        "independent_static_review": {
+          "base": "3f75eeb02e6db823ed6e0c976337cf833db522ac",
+          "scope": "V2WriteCommand abstract roles/lazy resolution/shared native compatibility and source-derived probe assertions, directly affected batch/row-level consumers, native role refusal and LP/write owners; ten tracked files including unchanged comparison helper dependency, shared-checkout read-only review",
+          "final_reviewed_tracked_diff_sha256": "359a4ce36a899b70c72b23b229ce6e38fc7ec1dab7f21e6f4297e135d62333d3",
+          "result": "No actionable findings; HEAD and ten-file diff stable before/after review. Only review-status documentation updated afterwards. No source/machine isolation, compilation/tests, raw-type parser or write/commit runtime installed; descendants remain individually pending."
+        },
+        "overwrite_followup_static_review": {
+          "base": "3f75eeb02e6db823ed6e0c976337cf833db522ac",
+          "tracked_diff_sha256": "2d384346808ba0267ac41a4142948ede83f548915e8a9541af2c702c0630fc7b",
+          "scope": "Shared outputResolved query-before-table accessor order and extracted human diagnostic helper interaction",
+          "result": "Reviewed with OverwriteByExpression without actionable findings; unchanged execution refusal and no runtime validation"
+        }
+      },
+      "retained_differences": [
+        "Existing DuckDB types/annotations/aliases/collation remain computational authority; compatibility is schema metadata comparison, not coercion, value computation or a second type engine",
+        "Raw CHAR/VARCHAR metadata requires a qualified original-type parser; no such bridge installed, raw-key fields explicitly throw rather than compare strings or claim equality",
+        "LogicalPlan self types use actual NamedRelation composition; native malformed null/type-role descriptors explicitly reject with native exceptions",
+        "No BatchWrite/Delta/DataWriter/commit or streaming capability added; concrete descendants remain individually pending even when the abstract role is reviewed"
+      ]
     },
     {
       "name": "V2PartitionCommand",
@@ -8667,10 +9234,26 @@
       "local_candidates": [
         "modules/query/catalyst/include/lemo/catalyst/plans/logical/v2_write_commands.hpp"
       ],
-      "definition_status": "same-name-candidate-unreviewed",
-      "contract_status": "pending",
+      "definition_status": "reviewed-existing-source",
+      "contract_status": "independent-source-review-no-findings-lp-native-adaptation",
       "verification_status": "not-verified",
-      "physical_admission": "pending-individual-check"
+      "physical_admission": "abstract-composition;raw-derived-row-writes-explicitly-refused-by-native-analyzer-and-optimizer-before-after",
+      "translation_evidence": {
+        "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e v2Commands.scala:213–229 and concrete operation/references definitions; V2ExpressionUtils.scala:46–59; RowLevelOperation.java default metadata; InMemoryRowLevelOperationTable group/delta metadata references; RowLevelOperationSuiteBase metadata-schema assertions; six indexed source/test SHA256 matched",
+        "local": "V2WriteCommand/SupportsSubquery retained; abstract virtual operation plus overridable condition/original-table access; role does not force concrete false by-name/reference rules; source operation-head helper and ordered metadata binding; concrete operation caches/GC/reference overrides placed with ReplaceData and WriteDelta, typed delta failures not cached; native role gate retained and asserted",
+        "validation": "User disabled compilation/tests; independent static source review completed without actionable findings; probes are source-only, cache/GC/copy statically inspected rather than fully asserted or runtime verified; ordering suite is not direct row-helper coverage",
+        "independent_static_review": {
+          "base": "3f75eeb02e6db823ed6e0c976337cf833db522ac",
+          "scope": "RowLevelWrite abstract role/helpers/mode/reference boundaries; concrete operation cache/GC/typed publishing and references relocation needed for role restoration; probe assertions, existing adapter/native gate and owners; sixteen tracked files including unchanged dependencies, shared-checkout read-only review",
+          "final_reviewed_tracked_diff_sha256": "680d494bf373df73d48afba59f3066c533fff86bbdd72f388ef9da3d668c405c",
+          "result": "No actionable findings; HEAD and sixteen-file diff stable before/after review. Only review-status documentation updated afterwards. Independent context, no source/machine isolation, compilation/tests, GC/ABI or actual provider/projection/write/commit runtime qualification; concrete nodes remain individually pending."
+        }
+      },
+      "retained_differences": [
+        "Native GC-backed common condition/original-table storage and overridable accessors implement source abstract fields; source concrete smart-borrow return covariance uses base operation plus typed delta accessor",
+        "Empty output head and malformed/unqualified metadata descriptors use native exceptions; existing DuckDB types/SQLConf resolver remain native authority, no second parser/type engine",
+        "Concrete ReplaceData/WriteDelta full Product/projection/diagnostic contracts remain individually pending; no actual row-operation provider, writer, commit or streaming runtime qualification"
+      ]
     },
     {
       "name": "V2CreateTableAsSelectPlan",
@@ -8820,10 +9403,28 @@
       "local_candidates": [
         "modules/query/execution/include/lemo/execution/command/data_writing_command.hpp"
       ],
-      "definition_status": "same-name-candidate-unreviewed",
-      "contract_status": "pending",
+      "definition_status": "reviewed-existing-source",
+      "contract_status": "independent-source-review-no-findings-lp-native-adaptation",
       "verification_status": "not-verified",
-      "physical_admission": "pending-individual-check"
+      "physical_admission": "existing-Catalyst-Command-base-and-clone-explicitly-refused-by-native-analyzer-and-optimizer-before-after;no-ingress-to-execution-dependency;existing-command-exec-does-not-qualify-concrete-write-provider",
+      "translation_evidence": {
+        "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e DataWritingCommand.scala full trait/companion, CTEInChildren, BasicWriteJobStatsTracker constructor/metrics, namedExpressions.withName, SQLConf/QueryCompilationErrors, SparkStrategies DataWritingCommandExec consumer, TreeNode/AnalysisHelper clone; FileFormatWriterSuite SPARK-22252; eleven indexed hashes matched",
+        "local": "Existing unary query alias, names/run roles, positional output helper, lazy metric retry/cache/reset, tracker factory/propagation/root short-circuit retained; native existing-Catalyst-Command-base denial and Hive instance/clone source assertions; initial ingress-to-execution include removed without dependency/protocol expansion; expanded helper assertions without implementation/execution expansion",
+        "validation": "User disabled compilation/tests/module/documentation checks; independent static review found ingress-to-execution include violation, fixed using existing Catalyst Command fallback gate and re-reviewed with no remaining actionable findings; source-only assertions; metrics/GC/ABI/provider/FS/commit/current integration not qualified",
+        "independent_static_review": {
+          "base": "3f75eeb02e6db823ed6e0c976337cf833db522ac",
+          "scope": "DataWritingCommand abstract role/helpers/cache/CTE and existing Exec/strategy consumer, source-only assertions, native existing Command boundary and Hive instance/clone denial, related owners; twenty-four tracked paths in shared checkout read-only review",
+          "initial_reviewed_tracked_diff_sha256": "0dbe10f2566fa3f2c8a066b9e365fd4d16fc90e5b4a97cf081e6423282f2977f",
+          "initial_finding": "Native ingress imported execution DataWritingCommand to identify the trait, violating existing module dependency rules. Removed include/cast and used existing low-level Catalyst Command gate immediately before prior unknown-family fallback; no allowed/link/protocol change.",
+          "final_reviewed_tracked_diff_sha256": "f00f351edd84aa7090dec91c2ac13cae8c3589cd9aa8909bda117651ff3fe522",
+          "result": "No remaining actionable findings; both snapshots stable before/after their review. Only review-status documents updated afterwards. Independent context, shared checkout, no source/machine isolation or compilation/tests/checker execution. Not exhaustive over all Command subclasses, forged inputs, streaming or full admission domain; existing streaming rejection can precede Command gate."
+        }
+      },
+      "retained_differences": [
+        "Fixed UnaryLike owns the sole query/child once instead of source abstract query and final child delegation",
+        "First initialization receives actual native Session/Context; metric map copies share qualified native accumulators; Hadoop SerializableConfiguration adapted to existing read-only stats source/filesystem inspector",
+        "Native internal exception and deterministic map ordering adapt JVM assertion/hash-map contracts; no new writer, remote provider, Task/commit, streaming or public wire installed"
+      ]
     },
     {
       "name": "RunnableCommand",
@@ -8935,10 +9536,26 @@
       "local_candidates": [
         "modules/query/execution/include/lemo/execution/datasources/v1_writes.hpp"
       ],
-      "definition_status": "same-name-candidate-unreviewed",
-      "contract_status": "pending",
+      "definition_status": "reviewed-existing-source",
+      "contract_status": "independent-source-review-no-findings-lp-native-adaptation",
       "verification_status": "not-verified",
-      "physical_admission": "pending-individual-check"
+      "physical_admission": "existing-Catalyst-Command-base-and-clone-explicitly-refused-by-native-analyzer-and-optimizer-before-after;no-ingress-to-execution-trait-dependency;metadata-interfaces-do-not-qualify-writer",
+      "translation_evidence": {
+        "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e V1Writes.scala:31–62 complete trait and V1Writes consumer, DataWritingCommand, WriteFiles receiver, FileFormatWriter ordering, InsertIntoHiveTable metadata, TreeNode/AnalysisHelper; V1WriteCommandSuite partition/bucket-sort cases; seven indexed hashes matched; unindexed Hive source byte-matched against rehashed pinned full archive (file SHA256 f925d4884dba3195e69bb9f3be83c05e9634cc9d78406968eafa46716f4ffad6)",
+        "local": "Existing six pure metadata methods and DataWritingCommand inheritance retained; no Product/default ordering/state added; source-only actual-role metadata/copy/provider-zero and ordinary native Command node/clone denial assertions expanded",
+        "validation": "No compilation/tests/module/documentation runner per user; independent static source review found no actionable findings; source-only assertions; actual rule/writer/provider/commit/GC/ABI/current integration not qualified",
+        "independent_static_review": {
+          "base": "3f75eeb02e6db823ed6e0c976337cf833db522ac",
+          "scope": "V1 six-method metadata trait and DataWritingCommand inheritance, actual Hive role/copy/provider-zero assertions, native existing Command node/clone denial, related interface consumers and owners; seventeen tracked paths",
+          "final_reviewed_tracked_diff_sha256": "e9b519246e82a82af7b3c1aaa648b1683cd5eaec0b9c33d686c55dfc3d60d354",
+          "result": "No actionable findings; HEAD and scoped diff stable before/after read-only review. Only review-status documentation updated afterwards. Independent context in shared checkout, no source/machine isolation; no compilation/tests/checkers or untracked implementation reads. Reviewer did not independently revalidate archive provenance or qualify full V1 algorithms/writer/commit/GC/ABI/runtime."
+        }
+      },
+      "retained_differences": [
+        "Native traced FileFormat borrow, attribute/ordering vectors, optional BucketSpec and immutable const map references adapt source metadata methods without defaults",
+        "Query/CTE/output-names/metrics/run remain native DataWritingCommand composition; concrete classes own fields/copy/Trace",
+        "Ingress retains low-level Command rejection instead of importing execution trait or adding marker/protocol; no streaming/writer/runtime/commit expansion"
+      ]
     },
     {
       "name": "SaveAsHiveFile",

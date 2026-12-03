@@ -1,3 +1,13 @@
+#include "lemo/execution/datasources/hadoop_fs_relation.hpp"
+#include "lemo/execution/datasources/insert_into_hadoop_fs_relation_command.hpp"
+#include "lemo/execution/datasources/write_files.hpp"
+#include <type_traits>
+#include "lemo/catalyst/plans/logical/row_level_predicate_commands.hpp"
+#include "lemo/catalyst/connector/expressions/filter/always_true.hpp"
+#include "lemo/catalyst/connector/expressions/filter/always_false.hpp"
+#include "lemo/catalyst/plans/logical/v2_write_commands.hpp"
+#include "lemo/catalyst/expressions/apply_function_expression.hpp"
+#include "project_schema_description_fixture.hpp"
 #include "cache_description_fixture.hpp"
 #include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include "lemo/catalyst/optimizer/object_rules.hpp"
@@ -98,6 +108,7 @@
 #include "lemo/catalyst/plans/logical/data_frame_drop_columns.hpp"
 #include "lemo/catalyst/plans/logical/insert_into_dir.hpp"
 #include "lemo/catalyst/plans/logical/range.hpp"
+#include "lemo/catalyst/plans/logical/hive_table_relation.hpp"
 #include "lemo/catalyst/plans/logical/multi_result.hpp"
 #include "lemo/catalyst/analysis/unresolved_transpose.hpp"
 #include "lemo/catalyst/plans/logical/v2_alter_table_commands.hpp"
@@ -4560,6 +4571,406 @@ public:
     std::optional<c::PlanSchema> infer_schema(lemo::execution::QueryExecutionSession::Ptr, const std::map<std::string, std::string> &, const std::vector<lemo::execution::datasources::FileFormatFileStatus> &) const override { ++calls; throw std::logic_error("unexpected Hive schema callback"); }
     lemo::execution::datasources::OutputWriterFactory::Ptr prepare_write(lemo::execution::QueryExecutionSession::Ptr, lemo::execution::datasources::FileWriteJobContext &, const c::CaseInsensitiveStringMap &, const c::PlanSchema &) const override { ++calls; throw std::logic_error("unexpected Hive write callback"); }
 };
+void write_files_source_contracts() {
+    namespace ds = lemo::execution::datasources;
+    auto access = c::CurrentAccess::get();
+    Attrs attrs; std::vector<std::string> names;
+    ds::WriteFilesOptions options;
+    for (int i = 0; i < 27; ++i) {
+        names.push_back("file_" + std::to_string(i));
+        attrs.push_back(make<c::AttributeReference>(names.back(), d::LogicalType::INTEGER));
+        options.emplace("option_" + std::to_string(i), "value_" + std::to_string(i));
+    }
+    const auto input = make<c::LocalRelation>(attrs);
+    const auto order = make<c::SortOrder>(attrs.front(), c::SortDirection::ascending());
+    const auto child = make<c::Sort>(c::SortOrder::Ordering{order}, false, input);
+    const auto format = make<DescriptionHiveFileFormat>();
+    const Attrs columns{attrs[0], attrs[1]};
+    const c::BucketSpec bucket(8, names, {}, 100);
+    const ds::TablePartitionSpec partitions{{"empty", ""}, {"part", "value"}};
+    const auto node = make<ds::WriteFiles>(child, format, columns, bucket, options, partitions);
+    check(node->children().size() == 1 && node->child() == child && node->output() == child->output() &&
+        node->expressions().size() == 2 && node->expressions()[0] == columns[0] && node->expressions()[1] == columns[1] &&
+        node->references().size() == 2 && node->missing_input().empty() && node->resolved() &&
+        !child->output_ordering().empty() && node->output_ordering().empty(),
+        "WriteFiles retains its output/partition expression scope without inheriting child ordering");
+    check(node->arg_string(0).empty() && node->arg_string(100).empty() && node->simple_string(1) == "WriteFiles",
+        "source stringArgs contains only the excluded ordinary child");
+    const auto code = node->code_arguments();
+    check(code.find("FileFormat@") != std::string::npos && code.find("Some(BucketSpec(8,") != std::string::npos &&
+        code.find("option_26") != std::string::npos && code.find("value_26") != std::string::npos &&
+        code.find("\"part\":\"value\"") != std::string::npos,
+        "asCode includes all six Product fields and untruncated maps independently of stringArgs");
+    const auto conf = lemo::sql::internal::SQLConf::get();
+    const std::string limit_key = "spark.sql.debug.maxToStringFields";
+    const bool was_set = conf->contains(limit_key);
+    const auto old_limit = conf->get_conf_string(limit_key, std::nullopt);
+    conf->set_conf_string(limit_key, "1");
+    const auto fields = node->json_fields();
+    check(fields.size() == 6 && fields[0].first == "child" && fields[0].second == child->to_json() &&
+        fields[1] == std::make_pair(std::string("fileFormat"), std::string("null")) &&
+        fields[2].first == "partitionColumns" && fields[2].second.find("file_1") != std::string::npos &&
+        fields[3].first == "bucketSpec" && fields[3].second.find("[file_0, ... 26 more fields]") != std::string::npos &&
+        fields[3].second.find("\"sortColumnNames\":[]") != std::string::npos &&
+        fields[4] == std::make_pair(std::string("options"), std::string("null")) &&
+        fields[5] == std::make_pair(std::string("staticPartitions"), std::string("null")) &&
+        node->code_arguments().find("option_26") != std::string::npos &&
+        node->code_arguments().find("Some(BucketSpec(8,[\"file_0\",\"file_1\"") != std::string::npos,
+        "source JSON preserves opaque fields as null and truncates only nonempty BucketSpec string sequences");
+    conf->set_conf_string(limit_key, "0");
+    check(node->json_fields()[3].second.find("[... 27 more fields]") != std::string::npos,
+        "BucketSpec JSON uses global zero limit while ordinary argString stays empty");
+    if (was_set) conf->set_conf_string(limit_key, *old_limit); else conf->unset_conf(limit_key);
+    const auto none = make<ds::WriteFiles>(child, format, Attrs{}, std::nullopt, ds::WriteFilesOptions{}, ds::TablePartitionSpec{});
+    check(none->json_fields()[2].second == "[]" && none->json_fields()[3].second == "null" &&
+        none->json_fields()[4].second == "null" && none->code_arguments().find(",None,{},{}") != std::string::npos &&
+        !node->fast_equals(*none), "empty maps, empty partition columns and no bucket keep their source Product meanings");
+    const auto changed_format = make<ds::WriteFiles>(child, make<DescriptionHiveFileFormat>(), columns, bucket, options, partitions);
+    const auto changed_columns = make<ds::WriteFiles>(child, format, Attrs{attrs[1], attrs[0]}, bucket, options, partitions);
+    auto other_options = options; other_options["option_26"] = "changed";
+    const auto changed_options = make<ds::WriteFiles>(child, format, columns, bucket, other_options, partitions);
+    auto other_partitions = partitions; other_partitions["empty"] = "changed";
+    const auto changed_partitions = make<ds::WriteFiles>(child, format, columns, bucket, options, other_partitions);
+    check(!node->fast_equals(*changed_format) && !node->fast_equals(*changed_columns) &&
+        !node->fast_equals(*changed_options) && !node->fast_equals(*changed_partitions),
+        "FileFormat identity, partition sequence and the two map fields remain independent parameters");
+    const c::TreeNodeTag<std::string> tag{"write-files-source-contract"}; node->set_tag_value(tag, std::string("retained"));
+    const auto clone = cast<const ds::WriteFiles>(node->clone());
+    check(clone && clone != node && clone->child() != child && clone->child()->fast_equals(*child) &&
+        clone->file_format() == format && clone->partition_columns() == columns && clone->bucket_spec() == node->bucket_spec() &&
+        clone->options() == options && clone->static_partitions() == partitions && !clone->analyzed() &&
+        clone->get_tag_value(tag) == std::optional<std::string>("retained") && clone->fast_equals(*node) && clone->hash_code() == node->hash_code(),
+        "clone copies only the logical child, retains hidden descriptors and preserves structural equality/hash/tags");
+    node->set_analyzed();
+    const auto analyzed_clone = cast<const ds::WriteFiles>(node->clone());
+    const auto copy = cast<const ds::WriteFiles>(node->make_copy({input}));
+    check(analyzed_clone->analyzed() && analyzed_clone->child()->analyzed() && copy && !copy->analyzed() && copy->child() == input &&
+        copy->file_format() == format && copy->partition_columns() == columns && copy->options() == options && copy->static_partitions() == partitions,
+        "clone restores analyzed; explicit child copy keeps fields while rebuilding root analysis state");
+    const auto renamed = attrs[0]->with_name("rewritten_partition");
+    const auto rewritten = cast<const ds::WriteFiles>(node->map_expressions([&](const Expr &value) -> Expr {
+        return value == columns[0] ? Expr(renamed) : value;
+    }));
+    check(rewritten && rewritten->child() == child && rewritten->partition_columns() == Attrs({renamed, attrs[1]}) &&
+        rewritten->file_format() == format && rewritten->bucket_spec() == node->bucket_spec() &&
+        rewritten->options() == options && rewritten->static_partitions() == partitions,
+        "expression rewrite changes only the actual partition attribute list");
+    rejects([&] { node->map_expressions([](const Expr &) -> Expr { return make<c::Literal>(d::Value::INTEGER(1)); }); }, "require Attributes");
+    rejects([&] { node->make_copy({}); }, "exactly one logical child");
+    rejects([&] { make<ds::WriteFiles>(Ptr{}, format, columns, bucket, options, partitions); }, "actual child and FileFormat");
+    rejects([&] { make<ds::WriteFiles>(child, ds::FileFormat::Ptr{}, columns, bucket, options, partitions); }, "actual child and FileFormat");
+    rejects([&] { make<ds::WriteFiles>(child, format, Attrs{c::AttributePtr{}}, bucket, options, partitions); }, "actual partition Attributes");
+    check(format->calls == 0, "LP diagnostics, metadata, hashing and rewrites never invoke the file-format provider");
+}
+class LogicalRelationSourceProbe final : public lemo::sql::sources::BaseRelation {
+    struct GCArgs { std::tuple<c::QualifiedNative<c::PlanSchema>, int64_t> fields; };
+    friend struct c::NodeFactory<LogicalRelationSourceProbe>;
+    static GCArgs prepare(c::PlanningOwnerAccess &, c::PlanSchema schema, int64_t bytes) {
+        return {{c::qualify_native(std::move(schema)), bytes}};
+    }
+public:
+    LogicalRelationSourceProbe(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : BaseRelation(access), fields_(std::move(args.fields)) {}
+    mutable int schema_calls = 0, session_calls = 0, size_calls = 0, description_calls = 0;
+    mutable bool fail_schema = false, fail_size = false;
+    lemo::execution::QueryExecutionSession::Ptr spark_session() const override { ++session_calls; throw std::logic_error("unexpected relation Session"); }
+    c::PlanSchema schema() const override { ++schema_calls; if (fail_schema) throw std::logic_error("schema probe failure"); return fields_.get<0>().get(); }
+    int64_t size_in_bytes() const override { ++size_calls; if (fail_size) throw std::logic_error("size probe failure"); return fields_.get<1>(); }
+    std::string to_string() const override { ++description_calls; return "SourceRelationFixture"; }
+    void Trace(cppgc::Visitor *v) const override { BaseRelation::Trace(v); fields_.Trace(v); }
+private:
+    c::PlanningFields<c::QualifiedNative<c::PlanSchema>, int64_t> fields_;
+};
+class LogicalRelationIndexProbe final : public lemo::execution::datasources::FileIndex {
+    struct GCArgs {}; friend struct c::NodeFactory<LogicalRelationIndexProbe>;
+    static GCArgs prepare(c::PlanningOwnerAccess &) { return {}; }
+public:
+    LogicalRelationIndexProbe(c::PlanningOwnerAccess &access, GCArgs &&) noexcept : FileIndex(access) {}
+    mutable int refresh_calls = 0;
+    std::vector<std::string> root_paths() const override { throw std::logic_error("unexpected root discovery"); }
+    std::vector<lemo::execution::QualifiedCachePath> root_paths(const lemo::execution::QualifiedCachePath &) const override { throw std::logic_error("unexpected qualified root discovery"); }
+    std::vector<lemo::execution::datasources::PartitionDirectory> list_files(const Expressions &, const Expressions &) const override { throw std::logic_error("unexpected file discovery"); }
+    std::vector<std::string> input_files() const override { throw std::logic_error("unexpected input files"); }
+    int64_t size_in_bytes() const override { throw std::logic_error("unexpected index size"); }
+    c::PlanSchema partition_schema() const override { throw std::logic_error("unexpected partition schema"); }
+    void refresh() const override { ++refresh_calls; }
+};
+class LogicalRelationMetadataFormat final : public lemo::execution::datasources::FileFormat {
+    struct GCArgs {}; friend struct c::NodeFactory<LogicalRelationMetadataFormat>;
+    static GCArgs prepare(c::PlanningOwnerAccess &) { return {}; }
+public:
+    LogicalRelationMetadataFormat(c::PlanningOwnerAccess &access, GCArgs &&) noexcept : FileFormat(access) {}
+    mutable int metadata_reads = 0, forbidden_calls = 0;
+    mutable bool fail_metadata = false;
+    std::vector<c::StructField> metadata_schema_fields() const override {
+        ++metadata_reads; if (fail_metadata) throw std::logic_error("metadata probe failure");
+        return FileFormat::metadata_schema_fields();
+    }
+    std::optional<c::PlanSchema> infer_schema(lemo::execution::QueryExecutionSession::Ptr, const std::map<std::string, std::string> &, const std::vector<lemo::execution::datasources::FileFormatFileStatus> &) const override { ++forbidden_calls; throw std::logic_error("unexpected format inference"); }
+    lemo::execution::datasources::OutputWriterFactory::Ptr prepare_write(lemo::execution::QueryExecutionSession::Ptr, lemo::execution::datasources::FileWriteJobContext &, const c::CaseInsensitiveStringMap &, const c::PlanSchema &) const override { ++forbidden_calls; throw std::logic_error("unexpected format writer"); }
+};
+void logical_relation_source_contracts() {
+    namespace ds = lemo::execution::datasources;
+    auto access = c::CurrentAccess::get();
+    const auto conf = lemo::sql::internal::SQLConf::get();
+    const std::vector<std::string> keys{"spark.sql.cbo.enabled", "spark.sql.cbo.planStats.enabled", "spark.sql.caseSensitive", "spark.test.noSerdeInExplain"};
+    std::vector<std::pair<bool, std::optional<std::string>>> previous;
+    for (const auto &key : keys) previous.emplace_back(conf->contains(key), conf->get_conf_string(key, std::nullopt));
+    conf->set_conf_string(keys[3], "false");
+    c::PlanSchema schema;
+    for (int i = 0; i < 27; ++i) schema.fields.emplace_back("relation_col_" + std::to_string(i), d::LogicalType::INTEGER, i != 0);
+    const auto nested_type = d::LogicalType::STRUCT({{"nested", d::LogicalType::INTEGER}});
+    const auto nested_facts = c::TypeAnnotations::struct_type(nested_type, {c::StructField("nested", d::LogicalType::INTEGER, false)});
+    schema.fields[0] = c::StructField("relation_col_0", nested_type, false, {}, nested_facts);
+    const auto raw = c::MetadataBuilder{}.put("__CHAR_VARCHAR_TYPE_STRING", std::string("varchar(12)")).build();
+    schema.fields.back() = c::StructField("relation_col_26", d::LogicalType::VARCHAR, true, raw);
+    const auto provider = make<LogicalRelationSourceProbe>(schema, 321);
+    const auto plain = ds::LogicalRelation::from_relation(access, provider);
+    check(provider->schema_calls == 1 && plain->output().size() == 27 && !plain->catalog_table() && !plain->is_streaming() && !plain->get_stream() &&
+        c::same_type_annotations(plain->output()[0]->type_annotations(), nested_facts) && !plain->output()[0]->nullable() &&
+        plain->output().back()->metadata() == raw && plain->output().back()->data_type() == d::LogicalType::VARCHAR,
+        "factory reads already-qualified schema once and preserves nested facts and raw character annotations");
+    auto table = description_metadata(c::TableIdentifier("source", "db", "cat"));
+    table.schema = {}; table.storage.serde = "FixtureSerde";
+    table.stats = c::CatalogStatistics{c::BigInt(256), c::BigInt(7), {}};
+    const auto node = ds::LogicalRelation::from_relation(access, provider, table);
+    check(provider->schema_calls == 2 && node->catalog_table() == std::optional<c::CatalogTable>(table) && node->children().empty() &&
+        node->expressions().size() == 27 && node->output()[1]->expr_id() != plain->output()[1]->expr_id(),
+        "table factory still uses relation schema and creates fresh attributes, not catalog schema");
+    provider->fail_schema = true;
+    rejects([&] { ds::LogicalRelation::from_relation(access, provider); }, "schema probe failure");
+    provider->fail_schema = false;
+    const auto recovered_factory = ds::LogicalRelation::from_relation(access, provider);
+    check(provider->schema_calls == 4 && recovered_factory->output().size() == 27, "factory failure propagates and does not prevent a later schema acquisition");
+    provider->fail_schema = true;
+    const auto attrs = node->output();
+    const auto last_same_id = attrs[1]->with_name("later_same_id");
+    const auto duplicate_ids = make<ds::LogicalRelation>(provider, Attrs{attrs[1], last_same_id});
+    const auto last_mapping = duplicate_ids->attribute_map().get(*attrs[1]);
+    check(last_mapping && *last_mapping == last_same_id, "attributeMap source map construction keeps the last value for a repeated ExprId");
+    const auto mapped = node->attribute_map().get(*attrs[1]->with_name("different_capitalization"));
+    check(mapped && *mapped == attrs[1] && node->attribute_map().get(*attrs[2]) == std::optional<c::PlanningBorrow<const c::AttributeReference>>(cast<const c::AttributeReference>(attrs[2])),
+        "attributeMap retains original attribute objects and uses ExprId rather than display name");
+    check(node->simple_string(0) == "Relation cat.db.source[... 27 more fields] SourceRelationFixture" &&
+        node->simple_string(1) == "Relation cat.db.source[" + attrs[0]->simple_string(1) + ",... 26 more fields] SourceRelationFixture" &&
+        plain->simple_string(0) == "Relation [... 27 more fields] SourceRelationFixture",
+        "custom Relation simpleString includes unquoted catalog identity and exact truncation count");
+    check(node->arg_string(1).find("SourceRelationFixture, [") == 0 && node->arg_string(1).find("FixtureSerde") != std::string::npos &&
+        node->code_arguments().find("relation_col_26") != std::string::npos && node->code_arguments().find("FixtureSerde") != std::string::npos,
+        "generic Product argString and full code stay separate from custom simpleString");
+    const auto json = node->json_fields();
+    check(json.size() == 5 && json[0] == std::make_pair(std::string("relation"), std::string("null")) &&
+        json[1].first == "output" && json[1].second.find("relation_col_26") != std::string::npos &&
+        json[2].first == "catalogTable" && json[2].second.find("FixtureSerde") != std::string::npos &&
+        json[3] == std::make_pair(std::string("isStreaming"), std::string("false")) &&
+        json[4] == std::make_pair(std::string("stream"), std::string("null")), "JSON retains all five Product fields with opaque provider/stream descriptors");
+    conf->set_conf_string(keys[3], "true");
+    check(node->arg_string(1).find("FixtureSerde") == std::string::npos && node->simple_string(0).find("cat.db.source") != std::string::npos &&
+        node->code_arguments().find("FixtureSerde") != std::string::npos, "test serde display flag does not erase full Product diagnostics");
+    conf->set_conf_string(keys[3], "TrUe");
+    check(node->arg_string(1).find("FixtureSerde") == std::string::npos, "serde flag follows Scala case-insensitive true");
+    conf->set_conf_string(keys[3], u8"fal\u017fe");
+    check(node->arg_string(1).find("FixtureSerde") != std::string::npos, "Java LONG S fold remains false in the fixed Scala boolean grammar");
+    conf->set_conf_string(keys[3], " false ");
+    rejects([&] { node->arg_string(1); }, "invalid boolean");
+    conf->set_conf_string(keys[3], "invalid");
+    rejects([&] { node->arg_string(1); }, "invalid boolean");
+    check(node->simple_string(0).find("Relation cat.db.source[") == 0, "custom simpleString does not read the generic CatalogTable serde flag");
+    conf->set_conf_string(keys[3], "false");
+    conf->set_conf_string(keys[0], "false"); conf->set_conf_string(keys[1], "false");
+    const auto stats_node = make<ds::LogicalRelation>(provider, Attrs{attrs[1]}, table);
+    provider->fail_size = true;
+    check(stats_node->compute_stats({}).size_in_bytes == c::BigInt(256) && !stats_node->compute_stats({}).row_count,
+        "catalog stats bypass provider size and Session when estimation flags are off");
+    conf->set_conf_string(keys[1], "true");
+    check(stats_node->compute_stats({}).row_count == c::BigInt(7), "planStats flag uses active query SQLConf rather than provider Session");
+    conf->set_conf_string(keys[1], "false"); conf->set_conf_string(keys[0], "true");
+    check(stats_node->compute_stats({}).row_count == c::BigInt(7), "CBO flag independently enables catalog row statistics");
+    provider->fail_size = false;
+    check(plain->compute_stats({}).size_in_bytes == c::BigInt(321) && provider->size_calls == 1 && provider->session_calls == 0,
+        "absent catalog statistics alone use the provider's size estimate");
+    check(plain->metadata_output().empty() && plain->with_metadata_columns() == plain, "non-file relation has no metadata output and keeps identity");
+    const c::TreeNodeTag<std::string> tag{"logical-relation-source-contract"}; node->set_tag_value(tag, std::string("retained")); node->set_analyzed();
+    const auto clone = cast<const ds::LogicalRelation>(node->clone());
+    const auto fresh = cast<const ds::LogicalRelation>(node->new_instance());
+    check(clone && clone != node && clone->relation() == provider && clone->output() == attrs && clone->analyzed() &&
+        clone->get_tag_value(tag) == std::optional<std::string>("retained") && clone->fast_equals(*node) && clone->hash_code() == node->hash_code(),
+        "ordinary leaf clone shares output objects and provider while preserving tags/analyzed/equality/hash");
+    check(fresh && fresh->relation() == provider && fresh->catalog_table() == node->catalog_table() && !fresh->analyzed() && !fresh->get_tag_value(tag) &&
+        fresh->output()[1]->expr_id() != attrs[1]->expr_id() && fresh->output()[1]->name() == attrs[1]->name() &&
+        c::same_type_annotations(fresh->output()[0]->type_annotations(), attrs[0]->type_annotations()), "newInstance freshens every ExprId with source plain-copy tag/analysis semantics");
+    const auto canonical = cast<const ds::LogicalRelation>(node->canonicalized());
+    check(canonical && canonical->relation() == provider && !canonical->catalog_table() && canonical->output()[0]->expr_id().id == 0 &&
+        canonical->fast_equals(*fresh->canonicalized()), "canonicalization ignores catalog metadata and normalizes output identity");
+    const auto without_table = make<ds::LogicalRelation>(provider, attrs);
+    const auto different_provider = make<ds::LogicalRelation>(make<LogicalRelationSourceProbe>(schema, 321), attrs, table);
+    check(!node->fast_equals(*without_table) && !node->fast_equals(*different_provider) &&
+        node->canonicalized()->fast_equals(*without_table->canonicalized()),
+        "catalog presence and provider equality affect Product identity while canonicalization removes catalog only");
+    const auto found = ds::LogicalRelationWithTable::unapply(node);
+    check(found && found->first == provider && found->second == node->catalog_table() && !ds::LogicalRelationWithTable::unapply(make<c::OneRowRelation>()),
+        "LogicalRelationWithTable extracts the original provider and optional catalog only for this role");
+    node->refresh(); check(provider->session_calls == 0, "ordinary BaseRelation refresh does not consult a Session");
+    conf->set_conf_string(keys[2], "false");
+    const auto session = make<DescriptionRDDSession>(99);
+    const auto index = make<LogicalRelationIndexProbe>();
+    const auto format = make<LogicalRelationMetadataFormat>();
+    c::PlanSchema file_schema; file_schema.fields.emplace_back("_METADATA", d::LogicalType::INTEGER, false);
+    const auto fs = make<ds::HadoopFsRelation>(index, c::PlanSchema{}, file_schema, std::nullopt, format, ds::WriteOptions{}, session);
+    const auto session_reads = session->conf_reads;
+    const auto user = make<c::AttributeReference>("_METADATA", d::LogicalType::INTEGER, false);
+    const auto file_node = make<ds::LogicalRelation>(fs, Attrs{user});
+    file_node->set_tag_value(tag, std::string("file"));
+    const auto file_hash = file_node->hash_code();
+    conf->set_conf_string(keys[2], "true"); format->fail_metadata = true;
+    rejects([&] { file_node->metadata_output(); }, "metadata probe failure");
+    format->fail_metadata = false;
+    const auto metadata = file_node->metadata_output();
+    check(metadata.size() == 1 && metadata[0]->name() == "_metadata" && format->metadata_reads == 2 &&
+        file_node->metadata_output() == metadata && session->conf_reads == session_reads,
+        "metadata lazy failure retries and then caches using query case sensitivity without provider Session reads");
+    check(file_node->hash_code() == file_hash && file_node->fast_equals(*make<ds::LogicalRelation>(fs, Attrs{user})),
+        "derived metadata cache is excluded from equality and hash");
+    conf->set_conf_string(keys[2], "false");
+    check(file_node->metadata_output() == metadata && format->metadata_reads == 2, "cached metadata is not recomputed when later query configuration changes");
+    const auto insensitive = make<ds::LogicalRelation>(fs, Attrs{user});
+    check(insensitive->metadata_output()[0]->name() == "__metadata", "fresh instance resolves case-insensitive metadata conflict by prefix");
+    const auto extended = cast<const ds::LogicalRelation>(file_node->with_metadata_columns());
+    check(extended && extended != file_node && extended->output().size() == 2 && extended->output()[1] == metadata[0] &&
+        extended->get_tag_value(tag) == std::optional<std::string>("file") && extended->with_metadata_columns() == extended,
+        "metadata extension preserves tags and becomes identity-idempotent by actual metadata ExprId");
+    const auto file_clone = cast<const ds::LogicalRelation>(file_node->clone());
+    const auto before_clone_metadata = format->metadata_reads;
+    check(file_clone->metadata_output()[0]->expr_id() != metadata[0]->expr_id() && format->metadata_reads == before_clone_metadata + 1,
+        "ordinary leaf clone rebuilds derived metadata lazy state");
+    file_node->refresh();
+    check(index->refresh_calls == 1 && format->forbidden_calls == 0 && session->conf_reads == session_reads,
+        "file refresh delegates once to the index and never enumerates files or initializes a writer");
+    rejects([&] { make<ds::LogicalRelation>(lemo::sql::sources::BaseRelation::Ptr{}, attrs); }, "actual BaseRelation");
+    rejects([&] { make<ds::LogicalRelation>(provider, Attrs{c::AttributePtr{}}); }, "AttributeReference");
+    rejects([&] { node->map_expressions([](const Expr &) -> Expr { return make<c::Literal>(d::Value::INTEGER(1)); }); }, "requires AttributeReference");
+    rejects([&] { node->make_copy({plain}); }, "is a leaf");
+    for (size_t i = 0; i < keys.size(); ++i) { if (previous[i].first) conf->set_conf_string(keys[i], *previous[i].second); else conf->unset_conf(keys[i]); }
+    check(provider->session_calls == 0 && provider->schema_calls == 4, "pure LP helpers do not re-read provider schema or Session");
+}
+void insert_hadoop_source_contracts() {
+    namespace ds = lemo::execution::datasources;
+    namespace e = lemo::execution;
+    Attrs attrs; std::vector<std::string> names;
+    ds::WriteOptions options{{"url", "private-value"}, {"PASSWORD", "credential-value"}, {"keep", "visible"}};
+    for (int i = 0; i < 27; ++i) {
+        names.push_back("insert_" + std::to_string(i));
+        attrs.push_back(make<c::AttributeReference>(names.back(), d::LogicalType::INTEGER));
+    }
+    const auto input = make<c::LocalRelation>(attrs);
+    const auto order = make<c::SortOrder>(attrs.front(), c::SortDirection::ascending());
+    const auto query = make<c::Sort>(c::SortOrder::Ordering{order}, false, input);
+    const auto format = make<DescriptionHiveFileFormat>();
+    const auto index = make<LogicalRelationIndexProbe>();
+    const Attrs partitions{attrs[0], attrs[1]};
+    const ds::TablePartitionSpec statics{{names[0], ""}};
+    auto table = description_metadata(c::TableIdentifier("destination", "db", "cat"));
+    table.storage.serde = "InsertFixtureSerde";
+    const c::BucketSpec bucket(8, {names[2]}, {names[3]}, 100);
+    const auto build = [&](const ds::WriteOptions &opts, lemo::sql::SaveMode mode = lemo::sql::SaveMode::Overwrite,
+                           const ds::TablePartitionSpec &fixed = ds::TablePartitionSpec{}) {
+        return make<ds::InsertIntoHadoopFsRelationCommand>("/source/path", fixed, true, partitions,
+            std::optional<c::BucketSpec>{}, format, opts, query, mode, std::optional<c::CatalogTable>{},
+            e::CacheFileIndex::Ptr{}, names);
+    };
+    const auto node = make<ds::InsertIntoHadoopFsRelationCommand>("/source/path", statics, true, partitions,
+        bucket, format, options, query, lemo::sql::SaveMode::Overwrite, table, index, names);
+    check(dynamic_cast<const ds::V1WriteCommand *>(node.operator->()) && node->query() == query && node->child() == query &&
+        node->children().to_vector() == c::LogicalPlan::Children{query} && node->output().empty() && node->resolved() &&
+        node->expressions().size() == 2 && node->expressions()[0] == attrs[0] && node->expressions()[1] == attrs[1] &&
+        node->references().size() == 2 && node->missing_input().empty() && node->output_ordering().empty(),
+        "Hadoop insert is a V1 unary command with query input, partition expressions and empty result output");
+    check(node->output_path() == "/source/path" && node->static_partitions() == statics && node->if_partition_not_exists() &&
+        node->partition_columns() == partitions && node->bucket_spec() == bucket && node->file_format() == format &&
+        node->options() == options && node->mode() == lemo::sql::SaveMode::Overwrite && node->catalog_table() == table &&
+        node->file_index() == index && node->output_column_names() == names && !node->host() &&
+        node->output_columns().size() == names.size() && node->output_columns().back()->name() == names.back(),
+        "all twelve source constructor fields and native uninstalled host are retained");
+    const c::TreeNodeTag<std::string> tag{"insert-hadoop-source"}; node->set_tag_value(tag, std::string("kept")); node->set_analyzed();
+    const auto clone = cast<const ds::InsertIntoHadoopFsRelationCommand>(node->clone());
+    const auto copy = cast<const ds::InsertIntoHadoopFsRelationCommand>(node->make_copy({input}));
+    check(clone && clone != node && clone->query() != query && clone->query()->fast_equals(*query) && clone->analyzed() &&
+        clone->get_tag_value(tag) == "kept" && clone->file_format() == format && clone->file_index() == index &&
+        clone->fast_equals(*node) && clone->hash_code() == node->hash_code() && copy && !copy->analyzed() &&
+        copy->query() == input && copy->static_partitions() == statics && copy->bucket_spec() == bucket &&
+        copy->catalog_table() == table && copy->options() == options && copy->output_column_names() == names,
+        "clone restores analyzed and tags; ordinary child copy retains all hidden fields and starts fresh analysis state");
+    const auto renamed = attrs[0]->with_name("rewritten_partition");
+    const auto rewritten = cast<const ds::InsertIntoHadoopFsRelationCommand>(node->map_expressions([&](const Expr &value) -> Expr {
+        return value == attrs[0] ? Expr(renamed) : value;
+    }));
+    check(rewritten && rewritten->query() == query && rewritten->partition_columns() == Attrs({renamed, attrs[1]}) &&
+        rewritten->static_partitions() == statics && rewritten->bucket_spec() == bucket && rewritten->file_index() == index &&
+        rewritten->options() == options && rewritten->catalog_table() == table && !rewritten->fast_equals(*node),
+        "partition expression rewrite does not rewrite static map keys or other source fields");
+    const auto conf = lemo::sql::internal::SQLConf::get();
+    const std::vector<std::string> keys{"spark.sql.sources.partitionOverwriteMode", "spark.sql.maxConcurrentOutputFileWriters",
+        "spark.sql.debug.maxToStringFields", "spark.sql.redaction.options.regex", "spark.test.noSerdeInExplain"};
+    std::vector<std::pair<bool, std::optional<std::string>>> saved;
+    for (const auto &key : keys) saved.emplace_back(conf->contains(key), conf->get_conf_string(key, std::nullopt));
+    conf->set_conf_string(keys[0], "DYNAMIC"); conf->set_conf_string(keys[1], "0"); conf->set_conf_string(keys[4], "false");
+    const auto lazy = build({});
+    check(lazy->dynamic_partition_overwrite(), "dynamic overwrite uses current query configuration on first evaluation");
+    conf->set_conf_string(keys[0], "STATIC");
+    check(lazy->dynamic_partition_overwrite() && !build({})->dynamic_partition_overwrite() &&
+        build({{"PARTITIONOVERWRITEMODE", "dYnAmIc"}})->dynamic_partition_overwrite() &&
+        !build({{"partitionOverwriteMode", "STATIC"}})->dynamic_partition_overwrite(),
+        "successful lazy value is retained, fresh nodes see configuration, case-insensitive option overrides config");
+    check(!build({{"partitionOverwriteMode", "DYNAMIC"}}, lemo::sql::SaveMode::Append)->dynamic_partition_overwrite() &&
+        !build({{"partitionOverwriteMode", "DYNAMIC"}}, lemo::sql::SaveMode::Ignore)->dynamic_partition_overwrite() &&
+        !build({{"partitionOverwriteMode", "DYNAMIC"}}, lemo::sql::SaveMode::Overwrite, {{names[0], "a"}, {names[1], "b"}})->dynamic_partition_overwrite(),
+        "dynamic overwrite requires overwrite mode and at least one nonstatic partition column");
+    const auto invalid = build({{"partitionOverwriteMode", "unsupported"}});
+    rejects([&] { invalid->dynamic_partition_overwrite(); }, "Unknown partitionOverwriteMode");
+    rejects([&] { invalid->dynamic_partition_overwrite(); }, "Unknown partitionOverwriteMode");
+    const auto no_bucket = build({}, lemo::sql::SaveMode::Overwrite, statics);
+    const auto ordering = no_bucket->required_ordering();
+    check(ordering.size() == 1 && ordering[0]->child()->fast_equals(*attrs[1]),
+        "required ordering delegates the actual output and static-prefix count to V1WritesUtils");
+    conf->set_conf_string(keys[1], "1");
+    check(no_bucket->required_ordering().empty(), "qualified concurrent-writer option suppresses ordinary partition ordering");
+    rejects([&] { node->required_ordering(); }, "bucket");
+    const auto short_text = node->arg_string(1);
+    check(short_text.find("/source/path") != std::string::npos && short_text.find("... 26 more fields") != std::string::npos &&
+        short_text.find("8 buckets, bucket columns: [insert_2], sort columns: [insert_3]") != std::string::npos &&
+        short_text.find("InsertFixtureSerde") != std::string::npos && short_text.find("credential-value") == std::string::npos &&
+        short_text.find("*********(redacted)") != std::string::npos && short_text.find("Sort ") == std::string::npos,
+        "human Product display redacts maps then truncates lists, keeps bucket/catalog and omits the query child");
+    conf->set_conf_string(keys[4], "true");
+    check(node->arg_string(100).find("InsertFixtureSerde") == std::string::npos && node->options() == options,
+        "serde control and display redaction leave stored fields unchanged");
+    const auto code = node->code_arguments();
+    check(code.find("insert_26") != std::string::npos && code.find("InsertFixtureSerde") != std::string::npos &&
+        code.find("credential-value") != std::string::npos && code.find("Some(FileIndex@") != std::string::npos &&
+        code.find(query->as_code()) != std::string::npos && code.find("Some(BucketSpec(8,") != std::string::npos,
+        "full code preserves twelve source fields without human truncation or provider invocation");
+    conf->set_conf_string(keys[2], "1");
+    const auto fields = node->json_fields();
+    check(fields.size() == 12 && fields[0] == std::make_pair(std::string("outputPath"), std::string("null")) &&
+        fields[1].second == "null" && fields[2].second == "true" && fields[3].second.find("insert_1") != std::string::npos &&
+        fields[4].second.find("numBuckets") != std::string::npos && fields[5].second == "null" && fields[6].second == "null" &&
+        fields[7].second == query->to_json() && fields[8].second == "null" && fields[9].second.find("InsertFixtureSerde") != std::string::npos &&
+        fields[10].second == "null" && fields[11].second == "\"[insert_0, ... 26 more fields]\"",
+        "source JSON uses opaque nulls/maps and global string-sequence limit, with native expanded child/catalog descriptors");
+    conf->set_conf_string(keys[3], "custom");
+    rejects([&] { node->arg_string(25); }, "custom Java SQLConf option redaction regex");
+    check(!node->code_arguments().empty(), "full code does not depend on human Java regex qualification");
+    const auto physical = make<DescriptionRDDPartitioningExec>(make<c::UnknownPartitioning>(0));
+    const auto session = make<DescriptionRDDSession>(99);
+    rejects([&] { node->run(session, physical); }, "actual file-relation insert Session/filesystem/catalog host unavailable");
+    check(index->refresh_calls == 0 && format->calls == 0 && session->conf_reads == 0,
+        "uninstalled native host refuses before filesystem/catalog/format/Session side effects");
+    rejects([&] { node->make_copy({}); }, "one logical query child");
+    rejects([&] { node->map_expressions([](const Expr &) -> Expr { return make<c::Literal>(d::Value::INTEGER(1)); }); }, "not an Attribute");
+    rejects([&] { make<ds::InsertIntoHadoopFsRelationCommand>("", statics, false, partitions, std::nullopt, format,
+        options, query, lemo::sql::SaveMode::Overwrite, std::nullopt, e::CacheFileIndex::Ptr{}, names); }, "actual output path");
+    for (size_t i = 0; i < keys.size(); ++i) { if (saved[i].first) conf->set_conf_string(keys[i], *saved[i].second); else conf->unset_conf(keys[i]); }
+}
+
 void save_hive_description_contracts() {
     namespace ds = lemo::execution::datasources;
     namespace h = lemo::execution::hive;
@@ -4608,7 +5019,26 @@ void save_hive_description_contracts() {
     const auto ordering = static_insert->required_ordering();
     check(ordering.size() == 1 && ordering[0]->references().contains(*attributes.back()) && format->calls == 0, "Hive requiredOrdering reuses existing V1 metadata helper without file-format callbacks");
     check(dynamic_cast<const h::SaveAsHiveFileRole *>(&*directory) && dynamic_cast<const h::SaveAsHiveFileRole *>(&*insert) && dynamic_cast<const ds::V1WriteCommand *>(&*insert), "Hive write trait composes with real DataWritingCommand/V1WriteCommand families");
+    static_assert(std::is_abstract_v<ds::V1WriteCommand>, "V1 write metadata does not instantiate a command");
+    static_assert(std::is_base_of_v<lemo::execution::command::DataWritingCommand, ds::V1WriteCommand>,
+        "V1 metadata composes with source DataWritingCommand");
+    const auto v1 = cast<const ds::V1WriteCommand>(static_insert);
+    check(v1 && v1->file_format() == format && v1->partition_columns() == Attrs{attributes.back()} &&
+        v1->static_partitions() == ds::TablePartitionSpec({{"empty", ""}, {"value", "v"}}) &&
+        !v1->bucket_spec() && v1->options().empty() && v1->required_ordering().size() == 1 &&
+        v1->required_ordering()[0]->references().contains(*attributes.back()) && v1->query() == query && v1->child() == query,
+        "all six V1 methods dispatch through the actual abstract role and retain query/child identity");
+    const auto v1_copy = cast<const ds::V1WriteCommand>(v1->make_copy({query}));
+    check(v1_copy && v1_copy != v1 && v1_copy->file_format() == format &&
+        v1_copy->partition_columns() == v1->partition_columns() && v1_copy->static_partitions() == v1->static_partitions() &&
+        !v1_copy->bucket_spec() && v1_copy->options() == v1->options() && format->calls == 0,
+        "V1 copy retains concrete descriptors without calling the file-format provider");
     const auto bucket = c::BucketSpec(4, {names[0]}, {}, 100);
+    const auto bucketed_v1 = cast<const ds::V1WriteCommand>(make<h::InsertIntoHiveTable>(table, non_null,
+        query, false, false, names, Attrs{attributes.back()}, bucket, ds::WriteOptions{{"MixedCase", "retained"}}, format, path));
+    check(bucketed_v1->bucket_spec() && *bucketed_v1->bucket_spec() == bucket &&
+        bucketed_v1->options().at("MixedCase") == "retained" && !bucketed_v1->options().count("mixedcase") && format->calls == 0,
+        "V1 optional bucket and case-sensitive option map remain metadata without requiring a writer");
     check(h::V1WritesHiveUtils::get_options_with_hive_bucket_write(bucket).at("__hive_compatible_bucketed_table_insertion__") == "true" && h::V1WritesHiveUtils::get_options_with_hive_bucket_write({}).empty(), "Hive bucket-write option helper preserves source key and optional presence");
     for (const Ptr &plan : {Ptr(ctas), Ptr(directory), Ptr(insert), Ptr(save)}) check(plan->as_code().find("hive_out_26") != std::string::npos && plan->to_json().find("hive_out_26") != std::string::npos, "Hive and Save diagnostics preserve every query/output-name Product field");
     const auto ctas_clone = cast<const h::CreateHiveTableAsSelectCommand>(ctas->clone());
@@ -4906,6 +5336,58 @@ public:
     mutable int type_reads = 0;
 private: Fields fields_;
 };
+// Encoder metadata observation fixture: it cannot evaluate or serialize any object.
+class DescriptionTypedFilterEncoder final : public c::ObjectEncoderPlan {
+    using Fields = c::PlanningFields<cppgc::Member<const c::Expression>, cppgc::Member<const c::ObjectClassDescription>,
+        c::QualifiedNative<c::PlanSchema>, std::vector<std::string>, std::string>;
+    struct GCArgs { Fields fields; };
+    friend struct c::NodeFactory<DescriptionTypedFilterEncoder>;
+    static GCArgs prepare(c::PlanningOwnerAccess &access, Expr expression, c::ObjectArgumentClassPtr cls,
+                          c::PlanSchema schema, std::string fail = {}) {
+        return {Fields(std::make_tuple(access.member(expression), access.member(cls), c::qualify_native(std::move(schema)),
+            std::vector<std::string>{}, std::move(fail)))};
+    }
+    void observe(const std::string &name) const {
+        fields_.get<3>().push_back(name);
+        if (fields_.get<4>() == name) throw std::runtime_error("typed encoder failed: " + name);
+    }
+public:
+    DescriptionTypedFilterEncoder(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : ObjectEncoderPlan(access), fields_(std::move(args.fields)) {}
+    Expr deserializer() const override { observe("deserializer"); return c::CurrentAccess::get().local(fields_.get<0>()); }
+    c::ObjectArgumentClassPtr runtime_class() const override { observe("class"); return c::CurrentAccess::get().local(fields_.get<1>()); }
+    const c::PlanSchema &schema() const override { observe("schema"); return fields_.get<2>().get(); }
+    std::vector<c::NamedExpressionPtr> named_expressions() const override { throw std::runtime_error("TypedFilter must not request serializer ASTs"); }
+    const std::vector<std::string> &calls() const { return fields_.get<3>(); }
+    void Trace(cppgc::Visitor *v) const override { ObjectEncoderPlan::Trace(v); fields_.Trace(v); }
+private:
+    mutable Fields fields_;
+};
+class DescriptionAppendOutputEncoder final : public c::ObjectEncoderPlan {
+    using Stored = std::vector<cppgc::Member<const c::NamedExpression>>;
+    using Fields = c::PlanningFields<cppgc::Member<const DescriptionTypedFilterEncoder>, Stored, bool, int>;
+    struct GCArgs { Fields fields; }; friend struct c::NodeFactory<DescriptionAppendOutputEncoder>;
+    static GCArgs prepare(c::PlanningOwnerAccess &access, c::PlanningBorrow<const DescriptionTypedFilterEncoder> input,
+                          std::vector<c::NamedExpressionPtr> expressions, bool fail = false) {
+        Stored stored; for (const auto &expression : expressions) stored.push_back(access.member(expression));
+        return {Fields(std::make_tuple(access.member(input), std::move(stored), fail, 0))};
+    }
+public:
+    DescriptionAppendOutputEncoder(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : ObjectEncoderPlan(access), fields_(std::move(args.fields)) {}
+    std::vector<c::NamedExpressionPtr> named_expressions() const override {
+        ++fields_.get<3>(); auto access = c::CurrentAccess::get();
+        if (access.local(fields_.get<0>())->calls() != std::vector<std::string>{"class", "schema", "deserializer"})
+            throw std::runtime_error("output serializer observed before input metadata");
+        if (fields_.get<2>()) throw std::runtime_error("append output serializer unavailable");
+        return c::FieldRead<Stored>::read(access, fields_.get<1>());
+    }
+    Expr deserializer() const override { throw std::runtime_error("AppendColumns must not request output deserializer"); }
+    c::ObjectArgumentClassPtr runtime_class() const override { throw std::runtime_error("AppendColumns must not request output class"); }
+    const c::PlanSchema &schema() const override { throw std::runtime_error("AppendColumns must not request output schema"); }
+    int reads() const { return fields_.get<3>(); }
+    void Trace(cppgc::Visitor *v) const override { ObjectEncoderPlan::Trace(v); fields_.Trace(v); }
+private: mutable Fields fields_;
+};
 void object_tail_description_contracts() {
     auto access = c::CurrentAccess::get();
     const auto function = make<DescriptionOpaqueObjectFunction>();
@@ -4971,6 +5453,227 @@ void object_tail_description_contracts() {
 }
 
 
+void typed_filter_source_contracts() {
+    auto access = c::CurrentAccess::get();
+    const auto function = make<DescriptionOpaqueObjectFunction>();
+    const auto cls = make<DescriptionObjectClass>(false);
+    const auto input = make<c::AttributeReference>("typed_input", d::LogicalType::INTEGER, false);
+    const auto other = make<c::AttributeReference>("other_input", d::LogicalType::INTEGER, true);
+    const auto child = make<c::LocalRelation>(Attrs{input, other});
+    const auto metadata = c::MetadataBuilder{}.put("typed_schema_metadata", std::string("retained")).build();
+    const c::PlanSchema schema{{{"typed_schema_field", d::LogicalType::INTEGER, false, metadata}}};
+    const auto encoder = make<DescriptionTypedFilterEncoder>(input, cls, schema);
+    const auto typed = c::TypedFilter::from_encoder(access, function, encoder, child);
+    const auto unresolved = cast<const c::UnresolvedDeserializer>(typed->deserializer());
+    check(encoder->calls() == std::vector<std::string>{"class", "schema", "deserializer"} && typed->func() == function && typed->argument_class() == cls &&
+        typed->argument_schema().fields == schema.fields && unresolved && unresolved->deserializer() == input && unresolved->input_attributes().empty(),
+        "source TypedFilter companion observes class/schema/decoder exactly once in order and retains default unresolved bindings");
+    check(typed->output() == child->output() && typed->expressions().to_vector() == Exprs{unresolved} && !typed->resolved() &&
+        typed->produced_attributes().empty() && !dynamic_cast<const c::ObjectConsumer *>(typed.operator->()) && !dynamic_cast<const c::ObjectProducer *>(typed.operator->()) &&
+        typed->has_own_pattern(c::TreePattern::TYPED_FILTER) && !typed->max_rows() && !typed->max_rows_per_partition(),
+        "TypedFilter remains an ordinary unary node with pass-through output and one expression, without an object input-width constraint");
+    for (const auto &failure : std::vector<std::string>{"class", "schema", "deserializer"}) {
+        const auto failing = make<DescriptionTypedFilterEncoder>(input, cls, schema, failure);
+        rejects([&] { (void)c::TypedFilter::from_encoder(access, function, failing, child); }, "typed encoder failed: " + failure);
+        const auto expected = failure == "class" ? std::vector<std::string>{"class"} :
+            failure == "schema" ? std::vector<std::string>{"class", "schema"} : std::vector<std::string>{"class", "schema", "deserializer"};
+        check(failing->calls() == expected, "source provider errors stop later encoder observations and propagate unchanged");
+    }
+    rejects([&] { (void)c::TypedFilter::from_encoder(access, function, {}, child); }, "missing TypedFilter encoder AST");
+    const auto direct = make<c::TypedFilter>(function, cls, schema, input, child);
+    check(direct->resolved() && direct->references() == c::AttributeSet(input) && direct->output() == child->output() && !direct->deterministic(),
+        "structural resolution and deserializer references remain distinct from unknown native function volatility/consumer qualification");
+    const auto rewritten = cast<const c::TypedFilter>(typed->map_expressions([&](const Expr &expression) { return expression == unresolved ? Expr(other) : expression; }));
+    check(rewritten->deserializer() == other && rewritten->resolved() && rewritten->func() == function && rewritten->argument_class() == cls &&
+        rewritten->argument_schema().fields == schema.fields && rewritten->child() == child && rewritten->references() == c::AttributeSet(other),
+        "deserializer rewrite preserves opaque function/class/schema and rebuilds derived reference/resolution facts");
+    const auto empty_child = make<c::OneRowRelation>();
+    const auto copied = cast<const c::TypedFilter>(direct->with_new_children({empty_child}));
+    check(copied->output().empty() && copied->deserializer() == input && copied->func() == function && copied->argument_class() == cls,
+        "child copy permits source ordinary-unary input widths and never patches missing input bindings");
+    const auto duplicate = make<c::TypedFilter>(function, cls, schema, input, child);
+    auto changed_schema = schema; changed_schema.fields[0].nullable = true;
+    check(direct->fast_equals(*duplicate) && direct->hash_code() == duplicate->hash_code() &&
+        !direct->fast_equals(*make<c::TypedFilter>(make<DescriptionOpaqueObjectFunction>(), cls, schema, input, child)) &&
+        !direct->fast_equals(*make<c::TypedFilter>(function, make<DescriptionObjectClass>(false), schema, input, child)) &&
+        !direct->fast_equals(*make<c::TypedFilter>(function, cls, changed_schema, input, child)),
+        "function/class identity and complete schema facts participate in TypedFilter Product equality");
+    const c::TreeNodeTag<std::string> tag{"typed-filter-source-copy"};
+    direct->set_tag_value(tag, std::string("kept"));
+    const auto clone = direct->clone();
+    const auto function_identity = std::to_string(access.identity_hash(function));
+    const auto class_identity = std::to_string(access.identity_hash(cls));
+    check(clone->fast_equals(*direct) && clone->hash_code() == direct->hash_code() && clone->get_tag_value(tag) == "kept" &&
+        direct->arg_string(0).find(function_identity) != std::string::npos && direct->arg_string(0).find(class_identity) != std::string::npos &&
+        direct->arg_string(1).find("[StructField(\"typed_schema_field\",INTEGER,false)]") != std::string::npos && direct->arg_string(0).find("[... 1 more fields]") != std::string::npos && direct->arg_string(0).find(input->simple_string(0)) != std::string::npos &&
+        direct->arg_string(0).find("typed_schema_metadata") == std::string::npos && direct->as_code().find("typed_schema_metadata") != std::string::npos &&
+        direct->as_code().find(child->as_code()) != std::string::npos && direct->to_json().find("argumentSchema") != std::string::npos,
+        "all four nonchild fields survive human diagnostics, full Product code/JSON and clone/tags");
+    const auto empty_schema = make<c::TypedFilter>(function, cls, c::PlanSchema{}, input, child);
+    check(empty_schema->arg_string(0) == "{\"identity\":" + function_identity + "}, {\"identity\":" + class_identity + "}, " + input->simple_string(0),
+        "empty StructType is omitted by TreeNode's Seq branch without a placeholder or extra comma");
+    auto non_finite_schema = schema;
+    non_finite_schema.fields[0].metadata = c::MetadataBuilder{}.put("infinity", std::numeric_limits<double>::infinity()).build();
+    check(make<c::TypedFilter>(function, cls, non_finite_schema, input, child)->arg_string(0) == direct->arg_string(0),
+        "source schema human rendering does not read metadata, including legal non-finite metadata values");
+    const auto native = make<DescriptionTypedObjectFunction>(c::AnnotatedType(d::LogicalType::INTEGER), c::AnnotatedType(d::LogicalType::BOOLEAN));
+    const auto native_filter = make<c::TypedFilter>(native, cls, schema, input, child);
+    const auto condition = cast<const c::ApplyFunctionExpression>(native_filter->typed_condition(input));
+    check(condition && condition->function() == native && condition->children().to_vector() == Exprs{input} && condition->data_type() == d::LogicalType::BOOLEAN,
+        "native adaptation retains actual callable identity and a single exact argument without executing it");
+    rejects([&] { (void)direct->typed_condition(input); }, "has no native callable binding");
+    rejects([&] { (void)native_filter->typed_condition({}); }, "native rebinding");
+    rejects([&] { (void)native_filter->typed_condition(make<c::AttributeReference>("wrong", d::LogicalType::BIGINT)); }, "native rebinding");
+    const auto not_boolean = make<DescriptionTypedObjectFunction>(c::AnnotatedType(d::LogicalType::INTEGER), c::AnnotatedType(d::LogicalType::VARCHAR));
+    rejects([&] { (void)make<c::TypedFilter>(not_boolean, cls, schema, input, child)->typed_condition(input); }, "native rebinding");
+    const auto struct_type = d::LogicalType::STRUCT({{"field", d::LogicalType::INTEGER}});
+    const auto required_facts = c::TypeAnnotations::struct_type(struct_type, {{"field", d::LogicalType::INTEGER, false, {}}});
+    const auto actual_facts = c::TypeAnnotations::struct_type(struct_type, {{"field", d::LogicalType::INTEGER, true, {}}});
+    const auto complex_function = make<DescriptionTypedObjectFunction>(c::AnnotatedType(struct_type, required_facts), c::AnnotatedType(d::LogicalType::BOOLEAN));
+    const auto complex_input = make<c::AttributeReference>("annotated_input", struct_type, false, c::Metadata{}, c::ExprId::new_expr_id(), std::vector<std::string>{}, actual_facts);
+    const auto complex_filter = make<c::TypedFilter>(complex_function, cls, schema, complex_input, child);
+    rejects([&] { (void)complex_filter->typed_condition(complex_input); }, "native rebinding");
+    const auto one = make<c::LocalRelation>(Attrs{input});
+    const auto ordinary_filter = cast<const c::Filter>(native_filter->with_object_producer_child(one));
+    check(ordinary_filter && ordinary_filter->child() == one && cast<const c::ApplyFunctionExpression>(ordinary_filter->condition())->children()[0] == input,
+        "withObjectProducerChild builds the standard Filter over the supplied single output without requiring an ObjectProducer marker");
+    rejects([&] { (void)native_filter->with_object_producer_child(child); }, "one object output");
+    rejects([&] { (void)native_filter->with_object_producer_child(empty_child); }, "one object output");
+}
+
+
+void append_columns_source_contracts() {
+    auto access = c::CurrentAccess::get();
+    const auto function = make<DescriptionOpaqueObjectFunction>();
+    const auto cls = make<DescriptionObjectClass>(false);
+    const auto a = make<c::AttributeReference>("append_a", d::LogicalType::INTEGER, false);
+    const auto b = make<c::AttributeReference>("append_b", d::LogicalType::INTEGER, true);
+    const auto child = make<c::LocalRelation>(Attrs{a, b});
+    const auto metadata = c::MetadataBuilder{}.put("append_metadata", std::string("preserved")).build();
+    const c::PlanSchema schema{{{"append_schema", d::LogicalType::INTEGER, true, metadata}}};
+    const auto alias = make<c::Alias>(b, "appended", c::ExprId::new_expr_id(), std::vector<std::string>{"append_qualifier"}, std::optional<c::Metadata>(metadata));
+    const c::AppendColumns::Serializer serializer{alias, alias};
+    const auto input = make<DescriptionTypedFilterEncoder>(a, cls, schema);
+    const auto output = make<DescriptionAppendOutputEncoder>(input, serializer);
+    const auto append = c::AppendColumns::from_encoders(access, function, input, output, child);
+    const auto unresolved = cast<const c::UnresolvedDeserializer>(append->deserializer());
+    check(input->calls() == std::vector<std::string>{"class", "schema", "deserializer"} && output->reads() == 1 &&
+        append->func() == function && append->argument_class() == cls && append->argument_schema().fields == schema.fields && unresolved &&
+        unresolved->deserializer() == a && unresolved->input_attributes().empty() && !append->resolved(),
+        "AppendColumns source companion reads input class/schema/AST before output namedExpressions, without eager native type binding");
+    const auto actual = append->output(); const auto added = append->new_columns();
+    check(actual.size() == 4 && actual[0] == a && actual[1] == b && actual[2]->expr_id() == alias->expr_id() && actual[3]->expr_id() == alias->expr_id() &&
+        added.size() == 2 && added[0]->metadata() == metadata && added[0]->qualifier() == alias->qualifier() && added[0]->nullable() &&
+        append->expressions().to_vector() == Exprs({unresolved, alias, alias}) && append->produced_attributes().empty(),
+        "source appends ordered duplicate serializer attributes after original columns and retains expression field boundaries/default production");
+    const auto explicit_input = make<DescriptionTypedFilterEncoder>(a, cls, schema);
+    const auto explicit_output = make<DescriptionAppendOutputEncoder>(explicit_input, serializer);
+    const auto explicit_plan = c::AppendColumns::from_encoders(access, function, explicit_input, explicit_output, child, Attrs{b, a});
+    check(cast<const c::UnresolvedDeserializer>(explicit_plan->deserializer())->input_attributes() == Attrs({b, a}), "explicit input attribute order survives the companion without derivation from child output");
+    for (const auto &failure : std::vector<std::string>{"class", "schema", "deserializer"}) {
+        const auto failing = make<DescriptionTypedFilterEncoder>(a, cls, schema, failure);
+        const auto unused_output = make<DescriptionAppendOutputEncoder>(failing, serializer);
+        rejects([&] { (void)c::AppendColumns::from_encoders(access, function, failing, unused_output, child); }, "typed encoder failed: " + failure);
+        check(unused_output->reads() == 0, "input encoder failure never observes output serializer metadata");
+    }
+    const auto failed_input = make<DescriptionTypedFilterEncoder>(a, cls, schema);
+    const auto failed_output = make<DescriptionAppendOutputEncoder>(failed_input, serializer, true);
+    rejects([&] { (void)c::AppendColumns::from_encoders(access, function, failed_input, failed_output, child); }, "append output serializer unavailable");
+    check(failed_output->reads() == 1, "real output encoder failure propagates after the complete input observation sequence");
+    const auto invalid_input = make<DescriptionTypedFilterEncoder>(a, cls, schema);
+    const auto unused_output = make<DescriptionAppendOutputEncoder>(invalid_input, serializer);
+    const auto pending = make<c::UnresolvedAttribute>(std::vector<std::string>{"pending_input"});
+    rejects([&] { (void)c::AppendColumns::from_encoders(access, function, invalid_input, unused_output, child, Attrs{pending}); }, "Input attributes must all be resolved");
+    check(unused_output->reads() == 0, "UnresolvedDeserializer validates explicit bindings before output encoder metadata is requested");
+    const auto direct = make<c::AppendColumns>(function, cls, schema, a, serializer, child);
+    check(direct->resolved() && direct->references().contains(*a) && direct->references().contains(*b) && !direct->deterministic() && !direct->max_rows(),
+        "source expression references and structural resolved do not certify opaque function volatility or execution");
+    const auto rewritten = cast<const c::AppendColumns>(direct->map_expressions([&](const Expr &expression) { return expression == a ? Expr(b) : expression; }));
+    check(rewritten->deserializer() == b && rewritten->serializer() == serializer && rewritten->func() == function && rewritten->argument_class() == cls,
+        "deserializer rewrite keeps serializer sequence and nonexpression Product roles");
+    rejects([&] { (void)direct->map_expressions([&](const Expr &expression) { return expression == alias ? Expr(make<c::Literal>(d::Value::INTEGER(1))) : expression; }); }, "serializer requires NamedExpression");
+    const auto replacement = make<c::OneRowRelation>();
+    const auto copied = cast<const c::AppendColumns>(direct->with_new_children({replacement}));
+    check(copied->output().size() == 2 && copied->serializer() == serializer && copied->deserializer() == a && copied->argument_schema().fields == schema.fields,
+        "source child replacement recomputes original-plus-new output without a single-object input restriction");
+    check(!direct->fast_equals(*make<c::AppendColumns>(function, cls, schema, a, c::AppendColumns::Serializer{alias}, child)) &&
+        direct->fast_equals(*make<c::AppendColumns>(function, cls, schema, a, serializer, child)), "serializer multiplicity is part of AppendColumns Product equality");
+    const c::TreeNodeTag<std::string> tag{"append-source-contract"}; direct->set_tag_value(tag, std::string("kept"));
+    const auto clone = direct->clone();
+    check(clone->fast_equals(*direct) && clone->hash_code() == direct->hash_code() && clone->get_tag_value(tag) == "kept" &&
+        direct->arg_string(1).find("append_schema") != std::string::npos && direct->arg_string(0).find("[... 1 more fields]") != std::string::npos && direct->arg_string(0).find("[... 2 more fields]") != std::string::npos &&
+        direct->arg_string(1).find(alias->simple_string(1) + ", ... 1 more fields]") != std::string::npos && direct->as_code().find(child->as_code()) != std::string::npos &&
+        direct->to_json().find("append_metadata") != std::string::npos, "AppendColumns diagnostics retain schema and bounded serializer separately from full Product fields");
+    const auto empty = make<c::AppendColumns>(function, cls, schema, a, c::AppendColumns::Serializer{}, child);
+    check(empty->output() == child->output() && empty->new_columns().empty() && empty->arg_string(1).find("more fields") == std::string::npos &&
+        empty->arg_string(1).find("[StructField(\"append_schema\",INTEGER,true)]") != std::string::npos,
+        "empty serializer leaves original output and is omitted from source human argument sequence");
+    const auto no_schema = make<c::AppendColumns>(function, cls, c::PlanSchema{}, a, c::AppendColumns::Serializer{}, child);
+    check(no_schema->arg_string(0) == "{\"identity\":" + std::to_string(access.identity_hash(function)) + "}, {\"identity\":" +
+        std::to_string(access.identity_hash(cls)) + "}, " + a->simple_string(0), "both empty source sequences are omitted independently in AppendColumns diagnostics");
+    rejects([&] { (void)c::AppendColumns::from_encoders(access, function, {}, output, child); }, "input/output encoder AST");
+}
+
+
+void append_with_object_source_contracts() {
+    const auto function = make<DescriptionOpaqueObjectFunction>();
+    const auto input = make<c::AttributeReference>("object_slot", d::LogicalType::INTEGER, false);
+    const auto child = make<c::LocalRelation>(Attrs{input});
+    const auto metadata = c::MetadataBuilder{}.put("object_append_metadata", std::string("retained")).build();
+    const auto a = make<c::Alias>(input, "old_column", c::ExprId::new_expr_id(), std::vector<std::string>{"object_scope"}, std::optional<c::Metadata>(metadata));
+    const auto b = make<c::Alias>(make<c::Literal>(d::Value(d::LogicalType::INTEGER)), "new_column");
+    using Serializer = c::AppendColumnsWithObject::Serializer;
+    const auto node = make<c::AppendColumnsWithObject>(function, Serializer{a, a}, Serializer{b}, child);
+    const auto output = node->output();
+    check(node->func() == function && node->child_serializer() == Serializer({a, a}) && node->new_columns_serializer() == Serializer{b} &&
+        output.size() == 3 && output[0]->expr_id() == a->expr_id() && output[1]->expr_id() == a->expr_id() && output[2]->expr_id() == b->expr_id() &&
+        output[0]->metadata() == metadata && output[0]->qualifier() == a->qualifier() && !output[0]->nullable() && output[2]->nullable(),
+        "two ordered serializer groups determine output identity, duplicates, metadata, qualifier and actual NULL facts");
+    check(node->expressions().to_vector() == Exprs({a, a, b}) && node->input_obj_attr() == input && node->references() == child->output_set() &&
+        node->produced_attributes().empty() && dynamic_cast<const c::ObjectConsumer *>(node.operator->()) && !dynamic_cast<const c::ObjectProducer *>(node.operator->()) &&
+        !node->has_own_pattern(c::TreePattern::APPEND_COLUMNS) && !node->max_rows() && !node->max_rows_per_partition(),
+        "source object append keeps ObjectConsumer references and no invented producer, APPEND_COLUMNS intrinsic pattern or row bounds");
+    const auto left_only = make<c::AppendColumnsWithObject>(function, Serializer{a}, Serializer{}, child);
+    const auto right_only = make<c::AppendColumnsWithObject>(function, Serializer{}, Serializer{a}, child);
+    check(left_only->output()[0]->expr_id() == right_only->output()[0]->expr_id() && left_only->expressions().to_vector() == right_only->expressions().to_vector() &&
+        !left_only->fast_equals(*right_only), "equal flattened output/expressions must not erase the Product boundary between old and new serializers");
+    const auto changed = make<c::Alias>(input, "changed");
+    const auto rewritten = cast<const c::AppendColumnsWithObject>(node->map_expressions([&](const Expr &e) { return e == a ? Expr(changed) : e; }));
+    check(rewritten->child_serializer() == Serializer({changed, changed}) && rewritten->new_columns_serializer() == Serializer{b} && rewritten->func() == function,
+        "expression rewrite restores both named groups at the original boundary");
+    rejects([&] { (void)node->map_expressions([&](const Expr &e) { return e == b ? Expr(make<c::Literal>(d::Value::INTEGER(1))) : e; }); }, "requires named serializers");
+    const auto replacement_attr = make<c::AttributeReference>("replacement_object", d::LogicalType::INTEGER, true);
+    const auto replacement = make<c::LocalRelation>(Attrs{replacement_attr});
+    const auto copied = cast<const c::AppendColumnsWithObject>(node->with_new_children({replacement}));
+    check(copied->child_serializer() == node->child_serializer() && copied->new_columns_serializer() == node->new_columns_serializer() && copied->input_obj_attr() == replacement_attr &&
+        copied->references() == replacement->output_set() && !copied->references().contains(*input), "child replacement preserves both lists and rebuilds all-column references");
+    rejects([&] { (void)node->with_new_children({make<c::OneRowRelation>()}); }, "exactly one object field");
+    rejects([&] { (void)make<c::AppendColumnsWithObject>(function, Serializer{}, Serializer{}, make<c::LocalRelation>(Attrs{input, replacement_attr})); }, "exactly one object field");
+    const auto pending = make<c::UnresolvedAttribute>(std::vector<std::string>{"unresolved_serializer"});
+    const auto unresolved = make<c::AppendColumnsWithObject>(function, Serializer{pending}, Serializer{}, child);
+    check(!unresolved->resolved() && unresolved->child_serializer()[0] == pending && unresolved->references() == child->output_set(),
+        "unresolved named serializer is retained without reading its type and references still belong to child");
+    const auto empty = make<c::AppendColumnsWithObject>(function, Serializer{}, Serializer{}, child);
+    check(empty->output().empty() && empty->expressions().empty() && empty->references() == child->output_set() && empty->input_obj_attr() == input,
+        "two empty serializers remain legal but do not remove mandatory input object or its references");
+    auto access = c::CurrentAccess::get();
+    const auto function_text = "{\"identity\":" + std::to_string(access.identity_hash(function)) + '}';
+    check(node->arg_string(0) == function_text + ", [... 2 more fields], [... 1 more fields]" && node->arg_string(-1) == node->arg_string(0) &&
+        node->arg_string(1) == function_text + ", [" + a->simple_string(1) + ", ... 1 more fields], [" + b->simple_string(1) + ']' &&
+        left_only->arg_string(0) == function_text + ", [... 1 more fields]" && right_only->arg_string(0) == left_only->arg_string(0) && empty->arg_string(0) == function_text,
+        "source human diagnostics independently truncate and omit each serializer sequence without collapsing its Product identity");
+    const c::TreeNodeTag<std::string> tag{"append-with-object-source"}; node->set_tag_value(tag, std::string("saved"));
+    const auto clone = node->clone();
+    check(clone->fast_equals(*node) && clone->hash_code() == node->hash_code() && clone->get_tag_value(tag) == "saved" &&
+        !node->fast_equals(*make<c::AppendColumnsWithObject>(make<DescriptionOpaqueObjectFunction>(), Serializer{a, a}, Serializer{b}, child)) &&
+        node->as_code() == "AppendColumnsWithObject(" + function_text + ",[" + a->as_code() + ',' + a->as_code() + "],[" + b->as_code() + "]," + child->as_code() + ')' &&
+        node->to_json().find("\"childSerializer\":[" + a->to_json() + ',' + a->to_json() + ']') != std::string::npos &&
+        node->to_json().find("\"newColumnsSerializer\":[" + b->to_json() + ']') != std::string::npos,
+        "complete four-field code/JSON, distinct function identity and clone/hash/tags are separate from bounded human display");
+    check(!node->deterministic(), "opaque native function volatility remains conservatively unknown");
+}
+
+
 void project_schema_description_contracts() {
     auto access = c::CurrentAccess::get();
     const auto conf = lemo::sql::internal::SQLConf::get();
@@ -5002,15 +5705,1300 @@ void project_schema_description_contracts() {
     rejects([&] { (void)c::Project::match_schema(access, input, c::PlanSchema{{{"schema_a", d::LogicalType::BIGINT, true, {}}}}, conf); }, "qualified native expression AST provider");
     const auto empty = c::Project::match_schema(access, input, c::PlanSchema{}, conf);
     check(empty->output().empty() && empty->child() == input, "empty target schema preserves child under an empty Project");
-    const auto empty_scalar = c::TypeAnnotations::native_empty(d::LogicalType::INTEGER);
-    for (bool input_known : {false,true}) {
-        const auto attribute=make<c::AttributeReference>("scalar",d::LogicalType::INTEGER,false,c::Metadata{},c::ExprId::new_expr_id(),std::vector<std::string>{},input_known?empty_scalar:c::TypeAnnotationsPtr{});
-        const auto scalar_input=make<c::LocalRelation>(Attrs{attribute});
-        const c::PlanSchema expected{{{"scalar",d::LogicalType::INTEGER,true,{},input_known?c::TypeAnnotationsPtr{}:empty_scalar}}};
-        const auto scalar_project=c::Project::match_schema(access,scalar_input,expected,conf);
-        check(scalar_project->output()[0]->expr_id()==attribute->expr_id() && !scalar_project->output()[0]->nullable(),"scalar DataType equality ignores empty versus unknown annotation containers in either direction without requesting a cast provider");
-    }
+    // Scalar native_empty is nullptr, so there are no distinct scalar annotation containers to fabricate.
+    check(!c::TypeAnnotations::native_empty(d::LogicalType::INTEGER), "scalar native types carry no nested annotation facts");
+    const auto scalar = make<c::AttributeReference>("scalar", d::LogicalType::INTEGER, false);
+    const auto scalar_input = make<c::LocalRelation>(Attrs{scalar});
+    const auto scalar_project = c::Project::match_schema(access, scalar_input,
+        c::PlanSchema{{{"scalar", d::LogicalType::INTEGER, true, {}}}}, conf);
+    check(scalar_project->output()[0]->expr_id() == scalar->expr_id() && !scalar_project->output()[0]->nullable(),
+        "exact scalar DataType equality preserves identity and actual nullability without requesting a provider");
 
+}
+
+void project_nested_schema_contracts() {
+    auto access = c::CurrentAccess::get();
+    auto conf = std::make_shared<lemo::sql::internal::SQLConf>();
+    conf->set_conf_string("spark.sql.caseSensitive", "false");
+    const auto provider = make<lemo::test::ProjectSchemaDescription>();
+    const auto original = c::MetadataBuilder{}.put("old", std::string("kept")).put("replace", std::string("old")).build();
+    const auto updated = c::MetadataBuilder{}.put("replace", std::string("new")).build();
+    const auto source_type = d::LogicalType::STRUCT({{"first", d::LogicalType::INTEGER}, {"second", d::LogicalType::VARCHAR}});
+    const auto source_facts = c::TypeAnnotations::struct_type(source_type, {
+        {"first", d::LogicalType::INTEGER, false, original}, {"second", d::LogicalType::VARCHAR, true, {}}});
+    const auto target_type = d::LogicalType::STRUCT({{"SECOND", d::LogicalType::VARCHAR}, {"first", d::LogicalType::INTEGER}, {"added", d::LogicalType::BIGINT}});
+    const auto target_facts = c::TypeAnnotations::struct_type(target_type, {
+        {"SECOND", d::LogicalType::VARCHAR, true, {}}, {"first", d::LogicalType::INTEGER, true, updated}, {"added", d::LogicalType::BIGINT, true, {}}});
+    const auto reconcile = [&](const d::LogicalType &from, c::TypeAnnotationsPtr facts, bool nullable,
+                               const d::LogicalType &to, c::TypeAnnotationsPtr expected, bool target_nullable = true) {
+        const auto attr = make<c::AttributeReference>("root", from, nullable, c::Metadata{}, c::ExprId::new_expr_id(), std::vector<std::string>{}, facts);
+        const auto input = make<c::LocalRelation>(Attrs{attr});
+        return c::Project::match_schema(access, input, c::PlanSchema{{{"root", to, target_nullable, {}, expected}}}, conf, provider);
+    };
+    const auto body = [&](const auto &project) { return cast<const c::Alias>(project->project_list()[0])->child(); };
+    const auto nested = reconcile(source_type, source_facts, true, target_type, target_facts);
+    const auto guard = cast<const c::If>(body(nested));
+    check(guard && cast<const c::IsNull>(guard->predicate()) && cast<const c::Literal>(guard->true_value())->value().IsNull() &&
+        guard->true_value()->data_type() == target_type && c::same_type_annotations(guard->true_value()->type_annotations(), target_facts),
+        "nullable STRUCT retains the source NULL guard with the exact target typed-null annotations");
+    const auto structure = cast<const c::CreateNamedStruct>(guard->false_value());
+    const auto values = structure->val_exprs();
+    const auto second = cast<const c::Alias>(values[0]);
+    const auto first = cast<const c::Alias>(values[1]);
+    const auto extract = cast<const c::GetStructField>(first->child());
+    check(values.size() == 3 && second->name() == "SECOND" && first->name() == "first" && extract && extract->ordinal() == 0 &&
+        cast<const c::KnownNotNull>(extract->child()) && !first->nullable() &&
+        first->metadata() == c::MetadataBuilder{}.with_metadata(original).with_metadata(updated).build() &&
+        cast<const c::Literal>(cast<const c::Alias>(values[2])->child())->value().IsNull(),
+        "nested target order, positional extraction, actual field nullability, metadata precedence and missing nullable field follow source");
+    check(provider->calls() == std::vector<std::string>{"field:0:known", "field:1:known", "struct", "guard"},
+        "all source fields are extracted before reordering and nullable guard construction");
+    provider->clear();
+    const auto nonnull = reconcile(source_type, source_facts, false, target_type, target_facts);
+    check(cast<const c::CreateNamedStruct>(body(nonnull)) && provider->calls() == std::vector<std::string>{"field:0:plain", "field:1:plain", "struct"},
+        "nonnull STRUCT has neither KnownNotNull wrappers nor a NULL guard");
+
+    provider->clear();
+    const auto list_type = d::LogicalType::LIST(source_type);
+    const auto target_list = d::LogicalType::LIST(target_type);
+    const auto list = reconcile(list_type, c::TypeAnnotations::collection(list_type, false, source_facts), false,
+        target_list, c::TypeAnnotations::collection(target_list, true, target_facts));
+    const auto transform = cast<const c::ArrayTransform>(body(list));
+    const auto lambda = cast<const c::LambdaFunction>(transform->function());
+    const auto parameter = cast<const c::NamedLambdaVariable>(lambda->arguments()[0]);
+    const auto transformed_struct = cast<const c::CreateNamedStruct>(lambda->function());
+    const auto transformed_field = cast<const c::GetStructField>(cast<const c::Alias>(transformed_struct->val_exprs()[1])->child());
+    check(parameter && parameter->name() == "x" && !parameter->nullable() && c::same_type_annotations(parameter->type_annotations(), source_facts) &&
+        transformed_field->child() == parameter && provider->calls() == std::vector<std::string>{"lambda:x:nonnull", "field:0:plain", "field:1:plain", "struct", "transform"},
+        "ARRAY body captures the same named parameter and retains actual element NULL facts");
+
+    provider->clear();
+    const auto map_type = d::LogicalType::MAP(d::LogicalType::INTEGER, d::LogicalType::INTEGER);
+    const auto target_map = d::LogicalType::MAP(d::LogicalType::BIGINT, d::LogicalType::BIGINT);
+    const auto map = reconcile(map_type, c::TypeAnnotations::map(map_type, true), true,
+        target_map, c::TypeAnnotations::map(target_map, true));
+    const auto from_arrays = cast<const c::MapFromArrays>(body(map));
+    const auto key_transform = cast<const c::ArrayTransform>(from_arrays->left());
+    const auto value_transform = cast<const c::ArrayTransform>(from_arrays->right());
+    const auto key_function = cast<const c::LambdaFunction>(key_transform->function());
+    const auto value_function = cast<const c::LambdaFunction>(value_transform->function());
+    const auto key = cast<const c::NamedLambdaVariable>(key_function->arguments()[0]);
+    const auto value = cast<const c::NamedLambdaVariable>(value_function->arguments()[0]);
+    const auto zone = conf->session_local_time_zone();
+    check(key->name() == "key" && !key->nullable() && value->name() == "value" && value->nullable() && key->expr_id() != value->expr_id() &&
+        cast<const c::MapKeys>(key_transform->argument()) && cast<const c::MapValues>(value_transform->argument()) &&
+        cast<const c::Cast>(key_function->function())->child() == key && cast<const c::Cast>(value_function->function())->child() == value &&
+        provider->calls() == std::vector<std::string>{"lambda:key:nonnull", "lambda:value:nullable", "policy", "cast:" + zone,
+            "policy", "cast:" + zone, "keys", "transform", "values", "transform", "map"},
+        "MAP reconciles key and value before building parallel transforms, with separate identities and current timezone");
+    check(!from_arrays->definition() && !cast<const c::Cast>(key_function->function())->native_binding(),
+        "AST fixture never publishes a native MAP or cast execution binding");
+
+    const auto expect = [&](auto action, const std::string &condition, const std::string &parameter_name, const std::string &parameter_value) {
+        try { action(); }
+        catch (const c::AnalysisException &error) {
+            check(error.condition == condition && error.parameters.at(parameter_name) == parameter_value, "nested errors preserve source condition and complete path parameters");
+            return;
+        }
+        throw std::runtime_error("expected nested schema error");
+    };
+    provider->clear();
+    expect([&] { (void)reconcile(list_type, c::TypeAnnotations::collection(list_type, true, source_facts), false,
+        target_list, c::TypeAnnotations::collection(target_list, false, target_facts)); }, "NOT_NULL_CONSTRAINT_VIOLATION.ARRAY_ELEMENT", "columnPath", "`root`");
+    expect([&] { (void)reconcile(map_type, c::TypeAnnotations::map(map_type, true), true,
+        target_map, c::TypeAnnotations::map(target_map, false)); }, "NOT_NULL_CONSTRAINT_VIOLATION.MAP_VALUE", "columnPath", "`root`");
+    check(provider->calls().empty(), "collection NULL narrowing fails before lambda allocation or cast-policy access");
+    const auto missing_type = d::LogicalType::STRUCT({{"missing", d::LogicalType::INTEGER}});
+    expect([&] { (void)reconcile(source_type, source_facts, false, missing_type,
+        c::TypeAnnotations::struct_type(missing_type, {{"missing", d::LogicalType::INTEGER, false, {}}})); },
+        "UNRESOLVED_FIELD.WITH_SUGGESTION", "columnPath", "`root`");
+    provider->clear();
+    expect([&] { (void)reconcile(d::LogicalType::VARCHAR, {}, false, d::LogicalType::INTEGER, {}); },
+        "INVALID_COLUMN_OR_FIELD_DATA_TYPE", "name", "`root`");
+    check(provider->calls() == std::vector<std::string>{"policy"}, "denied ANSI store assignment must not request a cast");
+    const auto failing = make<lemo::test::ProjectSchemaDescription>(true);
+    const auto scalar = make<c::LocalRelation>(Attrs{make<c::AttributeReference>("root", d::LogicalType::INTEGER, false)});
+    rejects([&] { (void)c::Project::match_schema(access, scalar, c::PlanSchema{{{"root", d::LogicalType::BIGINT, true, {}}}}, conf, failing); }, "fixture cast failed");
+    rejects([&] { (void)c::Project::match_schema(access, Ptr{}, c::PlanSchema{}, conf); }, "resolved input plan");
+    rejects([&] { (void)c::Project::match_schema(access, scalar, c::PlanSchema{}, {}); }, "actual SQLConf");
+
+    const auto flat = c::Project::match_schema(access, scalar, c::PlanSchema{{{"ROOT", d::LogicalType::INTEGER, true, {}}}}, conf);
+    check(flat->output()[0]->expr_id() == scalar->output()[0]->expr_id(), "current case-insensitive resolver preserves source field identity");
+    conf->set_conf_string("spark.sql.caseSensitive", "true");
+    expect([&] { (void)c::Project::match_schema(access, scalar, c::PlanSchema{{{"ROOT", d::LogicalType::INTEGER, false, {}}}}, conf); },
+        "UNRESOLVED_COLUMN.WITH_SUGGESTION", "objectName", "`ROOT`");
+    const auto attrs = nested->child()->output();
+    const auto display = make<c::Project>(c::Project::ProjectList{attrs[0], attrs[0]}, nested->child());
+    check(display->arg_string(0) == "[... 2 more fields]" && display->arg_string(-1) == display->arg_string(0) &&
+        display->arg_string(1) == "[" + attrs[0]->simple_string(1) + ", ... 1 more fields]" &&
+        make<c::Project>(c::Project::ProjectList{}, scalar)->arg_string(0).empty(), "Project short diagnostics preserve source empty/truncation rules");
+    const auto clone = display->clone();
+    check(clone->fast_equals(*display) && clone->hash_code() == display->hash_code() && clone->as_code() == display->as_code() &&
+        display->as_code().find(attrs[0]->as_code()) != std::string::npos && display->to_json().find("projectList") != std::string::npos,
+        "Project complete Product diagnostics and cloning remain independent of short-display limits");
+}
+
+// Schema-only probes of the abstract V2 write role. No write/commit provider.
+class V2NamedRelationProbe final : public c::LeafNode, public c::NamedRelation {
+    using Stored = std::vector<cppgc::Member<const c::Attribute>>;
+    using Fields = c::PlanningFields<Stored, bool, bool, bool, int>;
+    struct GCArgs { PreparedOrigin origin; PreparedChildren children; Fields fields; };
+    friend struct c::NodeFactory<V2NamedRelationProbe>;
+    static GCArgs prepare(c::PlanningOwnerAccess &access, Attrs attrs, bool skip = false, bool ready = true, bool fail_output = false) {
+        Stored stored; for (auto attr : attrs) stored.push_back(access.member(attr));
+        return {capture_origin(), prepare_children(access, {}), Fields(std::make_tuple(std::move(stored), skip, ready, fail_output, 0))};
+    }
+public:
+    V2NamedRelationProbe(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : LeafNode(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    Attrs output() const override { ++fields_.get<4>(); if (fields_.get<3>()) throw std::runtime_error("unexpected V2 schema read"); auto access = c::CurrentAccess::get(); return c::FieldRead<Stored>::read(access, fields_.get<0>()); }
+    bool skip_schema_resolution() const override { return fields_.get<1>(); }
+    bool resolved() const override { return fields_.get<2>(); }
+    int output_reads() const { return fields_.get<4>(); }
+    std::string name() const override { return "V2 table probe"; }
+    std::string node_name() const override { return "V2NamedRelationProbe"; }
+    std::string arg_string(int32_t) const override { return {}; }
+    std::string code_arguments() const override { return {}; }
+    JsonFields json_fields() const override { return {}; }
+    void Trace(cppgc::Visitor *v) const override { c::LeafNode::Trace(v); fields_.Trace(v); }
+protected:
+    Expressions expression_arguments() const override { return {}; }
+    Ptr copy_with_expressions(Expressions) const override { return copy_with_children({}); }
+    Ptr copy_with_children(Children) const override { auto access = c::CurrentAccess::get(); return make<V2NamedRelationProbe>(c::FieldRead<Stored>::read(access, fields_.get<0>()), fields_.get<1>(), fields_.get<2>(), fields_.get<3>()); }
+    bool same_parameters(const c::LogicalPlan &p) const override {
+        const auto &other = static_cast<const V2NamedRelationProbe &>(p); auto access = c::CurrentAccess::get();
+        const auto a = c::FieldRead<Stored>::read(access, fields_.get<0>()), b = c::FieldRead<Stored>::read(access, other.fields_.get<0>());
+        if (a.size() != b.size() || fields_.get<1>() != other.fields_.get<1>() || fields_.get<2>() != other.fields_.get<2>() || fields_.get<3>() != other.fields_.get<3>()) return false;
+        for (size_t i = 0; i < a.size(); ++i) if (!a[i]->fast_equals(*b[i])) return false;
+        return true;
+    }
+    size_t parameter_hash() const override { auto access = c::CurrentAccess::get(); size_t h = size_t(fields_.get<1>()) + 2 * size_t(fields_.get<2>()) + 4 * size_t(fields_.get<3>()); for (auto a : c::FieldRead<Stored>::read(access, fields_.get<0>())) h = h * 31U + a->hash_code(); return h; }
+private: mutable Fields fields_;
+};
+class V2WriteProbe final : public c::V2WriteCommand {
+    struct GCArgs { GCBase base; bool fail_once; }; friend struct c::NodeFactory<V2WriteProbe>;
+    static GCArgs prepare(c::PlanningOwnerAccess &access, Ptr table, Ptr query, bool by_name = false, bool fail_once = false) {
+        return {prepare_write(access, table, query, by_name), fail_once};
+    }
+public:
+    V2WriteProbe(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : V2WriteCommand(access, std::move(args.base)), observations_(std::make_tuple(0, args.fail_once)) {}
+    static bool compatible(const Attrs &input, const Attrs &target) { return are_compatible(input, target); }
+    bool output_resolved() const override {
+        ++observations_.get<0>();
+        if (observations_.get<1>()) { observations_.get<1>() = false; throw std::runtime_error("V2 output fact unavailable"); }
+        return V2WriteCommand::output_resolved();
+    }
+    int output_checks() const { return observations_.get<0>(); }
+    Ptr with_new_query(Ptr value) const override { return make<V2WriteProbe>(table(), value, is_by_name()); }
+    Ptr with_new_table(Ptr value) const override { return make<V2WriteProbe>(value, query(), is_by_name()); }
+    c::PlanningBorrow<const c::Command> store_analyzed_query() const override { throw std::logic_error("probe does not implement a concrete analyzed-query Product"); }
+    std::string node_name() const override { return "V2WriteProbe"; }
+    std::string arg_string(int32_t) const override { return {}; }
+    std::string code_arguments() const override { return {}; }
+    JsonFields json_fields() const override { return {}; }
+    void Trace(cppgc::Visitor *v) const override { c::V2WriteCommand::Trace(v); observations_.Trace(v); }
+protected:
+    Expressions expression_arguments() const override { return {}; }
+    Ptr copy_with_expressions(Expressions) const override { return with_new_query(query()); }
+    Ptr copy_with_children(Children children) const override { return with_new_query(children.at(0)); }
+    bool same_parameters(const c::LogicalPlan &p) const override { const auto &other = static_cast<const V2WriteProbe &>(p); return table()->fast_equals(*other.table()) && is_by_name() == other.is_by_name(); }
+    size_t parameter_hash() const override { return table()->hash_code() + size_t(is_by_name()); }
+private: mutable c::PlanningFields<int, bool> observations_;
+};
+// An opaque logical Write token; no execution or metric qualification.
+class AppendWriteProbe final : public c::connector::Write {
+    struct GCArgs {};
+    friend struct c::NodeFactory<AppendWriteProbe>;
+    static GCArgs prepare(c::PlanningOwnerAccess &) { return {}; }
+public:
+    AppendWriteProbe(c::PlanningOwnerAccess &access, GCArgs &&) noexcept : Write(access) {}
+    std::string description() const override { throw std::logic_error("AppendData diagnostics must not invoke Write"); }
+};
+void append_data_source_contracts() {
+    auto access = c::CurrentAccess::get();
+    const auto a = make<c::AttributeReference>("a", d::LogicalType::INTEGER, false);
+    const auto table = make<V2NamedRelationProbe>(Attrs{a});
+    const auto query = make<c::LocalRelation>(Attrs{a});
+    const auto replacement = make<c::LocalRelation>(Attrs{make<c::AttributeReference>("b", d::LogicalType::INTEGER)});
+    const c::V2WriteOptions options{{"a", "retained"}, {"password", "dummy-value"}, {"z", "last"}};
+    const auto by_name = c::AppendData::by_name(table, query, options);
+    const auto positional = c::AppendData::by_position(table, query, options);
+    check(by_name->is_by_name() && !positional->is_by_name() && !by_name->write() && !by_name->analyzed_query() &&
+        by_name->write_options() == options && !by_name->fast_equals(*positional), "AppendData factories preserve mode, options and absent optional defaults");
+    check(by_name->children().to_vector() == c::LogicalPlan::Children{query} && by_name->output().empty() &&
+        by_name->expressions().empty() && by_name->resolved(), "AppendData has only query child, empty command output/expressions and inherited schema resolution");
+    const auto write = make<AppendWriteProbe>();
+    const auto command = make<c::AppendData>(table, query, options, true, write, std::optional<c::LogicalPlan::Ptr>(query));
+    const auto saved = cast<const c::AppendData>(by_name->store_analyzed_query());
+    const auto changed = cast<const c::AppendData>(saved->with_new_query(replacement));
+    check(saved->analyzed_query() == std::optional<c::LogicalPlan::Ptr>(query) && changed->analyzed_query() == saved->analyzed_query() &&
+        changed->query() == replacement && changed->table() == table && changed->write_options() == options && changed->is_by_name(),
+        "stored analyzed input remains frozen when optimizer replaces ordinary query");
+    const auto resaved = cast<const c::AppendData>(changed->store_analyzed_query());
+    check(resaved->analyzed_query() == std::optional<c::LogicalPlan::Ptr>(replacement), "explicit storeAnalyzedQuery captures current query each time");
+    const auto rewritten = cast<const c::AppendData>(command->with_new_children({replacement}));
+    const auto table2 = make<V2NamedRelationProbe>(Attrs{a}, true);
+    const auto retabled = cast<const c::AppendData>(command->with_new_table(table2));
+    const auto write2 = make<AppendWriteProbe>();
+    const auto prepared = cast<const c::AppendData>(command->with_write_and_query(write2, replacement));
+    check(rewritten->query() == replacement && rewritten->table() == table && rewritten->write() == write && rewritten->analyzed_query() == command->analyzed_query() &&
+        retabled->table() == table2 && retabled->query() == query && retabled->write() == write && retabled->analyzed_query() == command->analyzed_query() &&
+        prepared->write() == write2 && prepared->query() == replacement && prepared->analyzed_query() == command->analyzed_query(),
+        "ordinary child/table/write preparation copies preserve all untouched Product fields");
+    const auto cte = cast<const c::AppendData>(command->with_cte_defs({}));
+    check(cast<const c::WithCTE>(cte->query()) && cte->table() == table && cte->analyzed_query() == command->analyzed_query(), "CTE wrapping changes query only");
+    const c::TreeNodeTag<std::string> tag{"append-data-copy"}; command->set_tag_value(tag, std::string("kept"));
+    check(!command->analyzed() && !command->clone()->analyzed(), "unanalysed write clone does not invent an analyzed marker");
+    command->set_analyzed();
+    const auto clone = cast<const c::AppendData>(command->clone());
+    check(clone->analyzed() && clone->query()->analyzed() && clone->fast_equals(*command) && clone->hash_code() == command->hash_code() && clone->table() == table && clone->write() == write &&
+        !access.same_identity(clone->query(), query) && !access.same_identity(*clone->analyzed_query(), query) &&
+        !access.same_identity(clone->query(), *clone->analyzed_query()) && clone->get_tag_value(tag) == command->get_tag_value(tag),
+        "source clone independently clones each Product occurrence structurally contained in children, preserving tags and opaque write identity");
+    const auto equal_query = query->clone();
+    const auto equal_saved = make<c::AppendData>(table, query, options, true, write, std::optional<c::LogicalPlan::Ptr>(equal_query));
+    check(equal_saved->arg_string(25) != command->arg_string(25) &&
+        !access.same_identity(*cast<const c::AppendData>(equal_saved->clone())->analyzed_query(), equal_query),
+        "human child omission uses identity while clone membership uses structural equality");
+    const auto different_saved = make<c::AppendData>(table, query, options, true, write, std::optional<c::LogicalPlan::Ptr>(replacement));
+    check(cast<const c::AppendData>(different_saved->clone())->analyzed_query() == different_saved->analyzed_query(), "clone retains non-child saved plan when not structurally equal to query");
+    const auto alias_table = make<c::AppendData>(table, table, c::V2WriteOptions{}, false);
+    const auto alias_clone = cast<const c::AppendData>(alias_table->clone());
+    check(alias_table->arg_string(25) == "false" && !access.same_identity(alias_clone->table(), table) &&
+        !access.same_identity(alias_clone->table(), alias_clone->query()), "table alias of query is omitted in human output and independently cloned per Product occurrence");
+    check(command->arg_string(1).find("... 2 more fields") != std::string::npos && command->arg_string(25).find("*********(redacted)") != std::string::npos &&
+        command->arg_string(25).find("dummy-value") == std::string::npos && command->write_options() == options,
+        "human options redact then truncate without changing immutable options");
+    check(command->code_arguments().find("dummy-value") != std::string::npos && command->code_arguments().find("Some(") != std::string::npos &&
+        command->to_json().find("writeOptions") != std::string::npos && command->to_json().find("analyzedQuery") != std::string::npos &&
+        command->to_json().find("identity") != std::string::npos && command->to_json() != by_name->to_json(),
+        "complete compiler diagnostics retain all six fields and opaque write presence without invoking provider methods");
+    c::V2WriteOptions many_options;
+    for (int i = 0; i < 30; ++i) many_options.emplace("key" + std::to_string(i), "value" + std::to_string(i));
+    const auto many = c::AppendData::by_position(table, query, many_options);
+    check(many->arg_string(0).find("... 30 more fields") != std::string::npos &&
+        many->code_arguments().find("value29") != std::string::npos && many->to_json().find("value29") != std::string::npos,
+        "full Product diagnostics preserve option fields beyond the default human display limit");
+    ConfScope{}.with_sql_conf({{"spark.sql.redaction.options.regex", "custom"}}, [&] {
+        rejects([&] { command->arg_string(25); }, "custom Java SQLConf option redaction regex is not qualified");
+        check(!command->code_arguments().empty(), "full compiler diagnostics do not depend on human redaction qualification");
+    });
+    const auto another_write = make<c::AppendData>(table, query, options, true, write2, command->analyzed_query());
+    check(!command->fast_equals(*another_write) && !command->fast_equals(*by_name), "Product equality observes opaque write identity and optional saved input");
+    rejects([&] { make<c::AppendData>(table, query, options, true, write, std::optional<c::LogicalPlan::Ptr>(c::LogicalPlan::Ptr{})); }, "analyzedQuery must be a non-null plan");
+    rejects([&] { make<c::AppendData>(query, query, options, true); }, "actual NamedRelation");
+    rejects([&] { command->with_new_query({}); }, "actual query");
+}
+
+class OverwriteResolutionProbe final : public c::LeafExpression {
+    struct GCArgs { PreparedOrigin origin; PreparedChildren children; bool ready; bool fail_once; };
+    friend struct c::NodeFactory<OverwriteResolutionProbe>;
+    static GCArgs prepare(c::PlanningOwnerAccess &access, bool ready = true, bool fail_once = false) {
+        return {capture_origin(), prepare_children(access, {}), ready, fail_once};
+    }
+public:
+    OverwriteResolutionProbe(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : LeafExpression(access, std::move(args.origin), std::move(args.children)), fields_(std::make_tuple(args.ready, args.fail_once, 0)) {}
+    void Trace(cppgc::Visitor *visitor) const override { LeafExpression::Trace(visitor); fields_.Trace(visitor); }
+    bool resolved() const override {
+        ++fields_.get<2>();
+        if (fields_.get<1>() && fields_.get<2>() == 1) throw std::runtime_error("overwrite predicate resolution unavailable");
+        return fields_.get<0>();
+    }
+    int calls() const { return fields_.get<2>(); }
+    d::LogicalType data_type() const override { return d::LogicalType::BOOLEAN; }
+    bool nullable() const override { return false; }
+    std::string node_name() const override { return "OverwriteResolutionProbe"; }
+    std::string arg_string(int32_t) const override { return fields_.get<0>() ? "true" : "false"; }
+    std::string code_arguments() const override { return arg_string(25); }
+    JsonFields json_fields() const override { return {{"ready", fields_.get<0>() ? "true" : "false"}}; }
+protected:
+    Ptr copy_with_children(Children children) const override { if (!children.empty()) throw std::invalid_argument("overwrite probe leaf"); return make<OverwriteResolutionProbe>(fields_.get<0>(), fields_.get<1>()); }
+    bool same_parameters(const c::Expression &other) const override { const auto &p = static_cast<const OverwriteResolutionProbe &>(other); return fields_.get<0>() == p.fields_.get<0>() && fields_.get<1>() == p.fields_.get<1>(); }
+    size_t parameter_hash() const override { return size_t(fields_.get<0>()) * 31U + size_t(fields_.get<1>()); }
+private:
+    mutable c::PlanningFields<bool, bool, int> fields_;
+};
+void overwrite_expression_source_contracts() {
+    auto access = c::CurrentAccess::get();
+    const auto a = make<c::AttributeReference>("a", d::LogicalType::BOOLEAN, false);
+    const auto q = make<c::AttributeReference>("a", d::LogicalType::BOOLEAN, false);
+    const auto table = make<V2NamedRelationProbe>(Attrs{a});
+    const auto query = make<c::LocalRelation>(Attrs{q});
+    const auto query2 = make<c::LocalRelation>(Attrs{make<c::AttributeReference>("b", d::LogicalType::BOOLEAN)});
+    const auto truth = make<c::Literal>(d::Value::BOOLEAN(true));
+    const c::V2WriteOptions options{{"a", "retained"}, {"password", "dummy-value"}, {"z", "last"}};
+    const auto by_name = c::OverwriteByExpression::by_name(table, query, a, options);
+    const auto positional = c::OverwriteByExpression::by_position(table, query, a, options);
+    check(by_name->is_by_name() && !positional->is_by_name() && !by_name->write() && !by_name->analyzed_query() &&
+        by_name->delete_expr() == a && by_name->write_options() == options && !by_name->fast_equals(*positional),
+        "overwrite factories retain seven fields/defaults and select name/position mode only");
+    check(by_name->children().to_vector() == c::LogicalPlan::Children{query} && by_name->expressions().size() == 1 &&
+        by_name->expressions()[0] == a && by_name->output().empty() && by_name->input_set().contains(*a) && !by_name->input_set().contains(*q) &&
+        by_name->missing_input().empty(), "deleteExpr is the sole expression and binds table identity rather than the query's same-named output");
+    const auto wrong_scope = c::OverwriteByExpression::by_position(table, query, q);
+    check(wrong_scope->missing_input().contains(*q), "query-only reference remains missing from overwrite table input domain");
+    const auto write = make<AppendWriteProbe>();
+    const auto full = make<c::OverwriteByExpression>(table, a, query, options, true, write, std::optional<c::LogicalPlan::Ptr>(query));
+    const auto moved = cast<const c::OverwriteByExpression>(full->with_new_query(query2));
+    const auto moved_child = cast<const c::OverwriteByExpression>(full->with_new_children({query2}));
+    const auto table2 = make<V2NamedRelationProbe>(Attrs{a}, true);
+    const auto retabled = cast<const c::OverwriteByExpression>(full->with_new_table(table2));
+    const auto write2 = make<AppendWriteProbe>();
+    const auto prepared = cast<const c::OverwriteByExpression>(full->with_write_and_query(write2, query2));
+    const auto mapped = cast<const c::OverwriteByExpression>(full->map_expressions([&](const Expr &) -> Expr { return truth; }));
+    check(moved->query() == query2 && moved_child->query() == query2 && moved->delete_expr() == a && moved->table() == table && moved->write() == write && moved->analyzed_query() == full->analyzed_query() &&
+        retabled->table() == table2 && retabled->delete_expr() == a && retabled->query() == query && retabled->analyzed_query() == full->analyzed_query() &&
+        prepared->write() == write2 && prepared->query() == query2 && prepared->delete_expr() == a && prepared->analyzed_query() == full->analyzed_query() &&
+        mapped->delete_expr() == truth && mapped->query() == query && mapped->write() == write && mapped->write_options() == options && mapped->analyzed_query() == full->analyzed_query(),
+        "query/table/write/expression copy paths retain all untouched Product fields");
+    const auto saved = cast<const c::OverwriteByExpression>(positional->store_analyzed_query());
+    const auto resaved = cast<const c::OverwriteByExpression>(moved->store_analyzed_query());
+    const auto cte = cast<const c::OverwriteByExpression>(full->with_cte_defs({}));
+    check(saved->analyzed_query() == std::optional<c::LogicalPlan::Ptr>(query) && resaved->analyzed_query() == std::optional<c::LogicalPlan::Ptr>(query2) &&
+        cast<const c::WithCTE>(cte->query()) && cte->delete_expr() == a && cte->table() == table && cte->analyzed_query() == full->analyzed_query(), "save captures current query and CTE touches query only");
+    const c::TreeNodeTag<std::string> tag{"overwrite-copy"}; full->set_tag_value(tag, std::string("kept"));
+    check(!full->analyzed() && !full->clone()->analyzed(), "unanalysed write clone does not invent an analyzed marker");
+    full->set_analyzed();
+    const auto clone = cast<const c::OverwriteByExpression>(full->clone());
+    check(clone->analyzed() && clone->query()->analyzed() && clone->fast_equals(*full) && clone->hash_code() == full->hash_code() && clone->delete_expr() == a && clone->write() == write && clone->table() == table &&
+        !access.same_identity(clone->query(), query) && !access.same_identity(*clone->analyzed_query(), query) &&
+        !access.same_identity(clone->query(), *clone->analyzed_query()) && clone->get_tag_value(tag) == full->get_tag_value(tag),
+        "source Product clone independently copies structurally contained plans while retaining expression/write identities and tags");
+    const auto equal_saved = make<c::OverwriteByExpression>(table, a, query, options, true, write, std::optional<c::LogicalPlan::Ptr>(query->clone()));
+    check(equal_saved->arg_string(25) != full->arg_string(25) && cast<const c::OverwriteByExpression>(moved->clone())->analyzed_query() == moved->analyzed_query(),
+        "human child omission uses identity; clone retains a saved plan no longer structurally equal to query");
+    check(full->arg_string(1).find(a->simple_string(1)) != std::string::npos && full->arg_string(1).find("... 2 more fields") != std::string::npos &&
+        full->arg_string(25).find("dummy-value") == std::string::npos && full->arg_string(25).find("*********(redacted)") != std::string::npos && full->write_options() == options,
+        "short overwrite diagnostics retain delete expression and redact/truncate options without mutating fields");
+    check(full->code_arguments().find("dummy-value") != std::string::npos && full->code_arguments().find(a->as_code()) != std::string::npos &&
+        full->code_arguments().find("Some(") != std::string::npos && full->to_json().find("deleteExpr") != std::string::npos &&
+        full->to_json().find("writeOptions") != std::string::npos && full->to_json().find("analyzedQuery") != std::string::npos && full->to_json().find("identity") != std::string::npos,
+        "full compiler code/JSON retain seven fields without invoking Write provider");
+    const auto probe = make<OverwriteResolutionProbe>();
+    const auto lazy = c::OverwriteByExpression::by_position(table, query, probe);
+    check(lazy->resolved() && lazy->resolved() && probe->calls() == 1, "complete source resolved result includes deleteExpr in one cached true evaluation");
+    const auto lazy_copy = cast<const c::OverwriteByExpression>(lazy->with_new_query(query));
+    check(lazy_copy->resolved() && probe->calls() == 2, "copy resets source resolved cache without changing predicate identity");
+    const auto no = make<OverwriteResolutionProbe>(false);
+    const auto unresolved = c::OverwriteByExpression::by_position(table, query, no);
+    check(!unresolved->resolved() && !unresolved->resolved() && no->calls() == 1, "complete false predicate result is also cached");
+    const auto fail_once = make<OverwriteResolutionProbe>(true, true);
+    const auto retry_table = make<V2NamedRelationProbe>(Attrs{a});
+    const auto retry = c::OverwriteByExpression::by_position(retry_table, query, fail_once);
+    rejects([&] { retry->resolved(); }, "overwrite predicate resolution unavailable");
+    check(retry->resolved() && retry->resolved() && fail_once->calls() == 2 && retry_table->output_reads() == 2,
+        "failed deleteExpr lazy initialization retries the whole expression including outputResolved, then caches");
+    const auto blocked = make<OverwriteResolutionProbe>();
+    const auto unready_table = make<V2NamedRelationProbe>(Attrs{a}, false, false);
+    const auto early = c::OverwriteByExpression::by_position(unready_table, query, blocked);
+    const auto mismatch = c::OverwriteByExpression::by_position(table, query2, blocked);
+    check(!early->resolved() && !mismatch->resolved() && blocked->calls() == 0 && unready_table->output_reads() == 0,
+        "unresolved table or incompatible output short-circuits before predicate resolution");
+    const auto order_table = make<V2NamedRelationProbe>(Attrs{a});
+    const auto failed_query = make<V2NamedRelationProbe>(Attrs{a}, false, true, true);
+    const auto order = c::OverwriteByExpression::by_position(order_table, failed_query, blocked);
+    rejects([&] { order->resolved(); }, "unexpected V2 schema read");
+    check(order_table->output_reads() == 0 && blocked->calls() == 0,
+        "outputResolved observes query output before table output and predicate, preserving source failure order");
+    rejects([&] { c::OverwriteByExpression::by_position(table, query, {}); }, "requires its delete expression");
+}
+
+void overwrite_dynamic_source_contracts() {
+    auto access = c::CurrentAccess::get();
+    const auto a = make<c::AttributeReference>("a", d::LogicalType::INTEGER, false);
+    const auto table = make<V2NamedRelationProbe>(Attrs{a});
+    const auto query = make<c::LocalRelation>(Attrs{a});
+    const auto query2 = make<c::LocalRelation>(Attrs{make<c::AttributeReference>("b", d::LogicalType::INTEGER)});
+    const c::V2WriteOptions options{{"a", "retained"}, {"password", "dummy-value"}, {"z", "last"}};
+    const auto by_name = c::OverwritePartitionsDynamic::by_name(table, query, options);
+    const auto positional = c::OverwritePartitionsDynamic::by_position(table, query, options);
+    check(by_name->is_by_name() && !positional->is_by_name() && !by_name->write() && !by_name->analyzed_query() &&
+        by_name->write_options() == options && !by_name->fast_equals(*positional), "dynamic overwrite factories retain five fields and mode/defaults");
+    check(by_name->children().to_vector() == c::LogicalPlan::Children{query} && by_name->expressions().empty() && by_name->output().empty() &&
+        by_name->resolved(), "dynamic overwrite inherits command/schema/CTE roles with sole query child and no delete expression");
+    check(access.same_identity(by_name->store_analyzed_query(), by_name) && !by_name->analyzed_query(),
+        "dynamic overwrite has no V1 fallback: storeAnalyzedQuery returns this without a saved query");
+    const auto write = make<AppendWriteProbe>();
+    const auto full = make<c::OverwritePartitionsDynamic>(table, query, options, true, write);
+    const auto moved = cast<const c::OverwritePartitionsDynamic>(full->with_new_query(query2));
+    const auto moved_child = cast<const c::OverwritePartitionsDynamic>(full->with_new_children({query2}));
+    const auto table2 = make<V2NamedRelationProbe>(Attrs{a}, true);
+    const auto retabled = cast<const c::OverwritePartitionsDynamic>(full->with_new_table(table2));
+    const auto write2 = make<AppendWriteProbe>();
+    const auto prepared = cast<const c::OverwritePartitionsDynamic>(full->with_write_and_query(write2, query2));
+    check(moved->query() == query2 && moved_child->query() == query2 && moved->table() == table && moved->write() == write && moved->write_options() == options && moved->is_by_name() &&
+        retabled->table() == table2 && retabled->query() == query && retabled->write() == write && retabled->write_options() == options && retabled->is_by_name() &&
+        prepared->table() == table && prepared->query() == query2 && prepared->write() == write2 && prepared->write_options() == options && prepared->is_by_name() &&
+        !moved->analyzed_query() && !retabled->analyzed_query() && !prepared->analyzed_query() && access.same_identity(prepared->store_analyzed_query(), prepared),
+        "query/table/write copies retain untouched fields without manufacturing analyzedQuery storage");
+    const auto cte = cast<const c::OverwritePartitionsDynamic>(full->with_cte_defs({}));
+    check(cast<const c::WithCTE>(cte->query()) && cte->table() == table && cte->write() == write && cte->write_options() == options &&
+        !cte->analyzed_query() && access.same_identity(cte->store_analyzed_query(), cte), "CTE wrapping touches query only and preserves no-fallback identity behavior");
+    const c::TreeNodeTag<std::string> tag{"dynamic-overwrite-copy"}; full->set_tag_value(tag, std::string("kept"));
+    check(!full->analyzed() && !full->clone()->analyzed(), "unanalysed write clone does not invent an analyzed marker");
+    full->set_analyzed();
+    const auto clone = cast<const c::OverwritePartitionsDynamic>(full->clone());
+    check(clone->analyzed() && clone->query()->analyzed() && clone->fast_equals(*full) && clone->hash_code() == full->hash_code() && clone->table() == table && clone->write() == write &&
+        !access.same_identity(clone->query(), query) && !clone->analyzed_query() && clone->get_tag_value(tag) == full->get_tag_value(tag),
+        "dynamic overwrite clone preserves all five fields/tags, clones query and shares non-child table/write");
+    const auto alias_table = make<c::OverwritePartitionsDynamic>(table, table, c::V2WriteOptions{}, false, write);
+    const auto alias_clone = cast<const c::OverwritePartitionsDynamic>(alias_table->clone());
+    check(!access.same_identity(alias_clone->table(), table) && !access.same_identity(alias_clone->query(), table) &&
+        !access.same_identity(alias_clone->table(), alias_clone->query()) && alias_clone->table()->fast_equals(*table),
+        "source structural containsChild independently clones table/query Product occurrences when they alias");
+    const auto equal_table_query = table->clone();
+    const auto equal_table = make<c::OverwritePartitionsDynamic>(table, equal_table_query, c::V2WriteOptions{}, false);
+    check(equal_table->arg_string(25) == table->simple_string(25) + ", false" &&
+        !access.same_identity(cast<const c::OverwritePartitionsDynamic>(equal_table->clone())->table(), table),
+        "short diagnostic uses identity omission while clone uses structural membership");
+    check(c::OverwritePartitionsDynamic::by_position(table, table)->arg_string(25) == "false" &&
+        full->arg_string(1).find("... 2 more fields") != std::string::npos && full->arg_string(25).find("dummy-value") == std::string::npos &&
+        full->arg_string(25).find("*********(redacted)") != std::string::npos && full->write_options() == options,
+        "human display omits child/empty fields and redacts then truncates options");
+    check(full->json_fields().size() == 5 && full->code_arguments().find("dummy-value") != std::string::npos &&
+        full->to_json().find("writeOptions") != std::string::npos && full->to_json().find("identity") != std::string::npos &&
+        full->to_json().find("analyzedQuery") == std::string::npos && full->to_json().find("deleteExpr") == std::string::npos,
+        "complete diagnostics preserve exactly five Product fields without provider calls or invented fallback/delete fields");
+    const auto other_write = make<c::OverwritePartitionsDynamic>(table, query, options, true, write2);
+    check(!full->fast_equals(*other_write), "Product equality observes write identity");
+    const auto counting_table = make<V2NamedRelationProbe>(Attrs{a});
+    const auto lazy = c::OverwritePartitionsDynamic::by_position(counting_table, query);
+    check(lazy->resolved() && lazy->resolved() && counting_table->output_reads() == 1, "dynamic overwrite uses inherited lazy schema resolution");
+    const auto lazy_copy = cast<const c::OverwritePartitionsDynamic>(lazy->with_new_query(query));
+    check(lazy_copy->resolved() && counting_table->output_reads() == 2, "new copy resets derived source resolution cache");
+    rejects([&] { full->with_new_query({}); }, "actual query");
+    rejects([&] { full->with_new_table(query); }, "actual NamedRelation");
+}
+
+// Pure metadata provider; scan/write forbidden, command available only when explicitly supplied.
+class RowMetadataOperationProbe final : public c::connector::RowLevelOperation {
+    using Stored = std::vector<cppgc::Member<const c::connector::NamedReference>>;
+    struct GCArgs { Stored refs; bool fail; std::optional<Command> command; };
+    friend struct c::NodeFactory<RowMetadataOperationProbe>;
+    static GCArgs prepare(c::PlanningOwnerAccess &access, References refs, bool fail = false, std::optional<Command> command = {}) {
+        Stored stored; for (auto ref : refs) stored.push_back(access.member(ref));
+        return {std::move(stored), fail, command};
+    }
+public:
+    RowMetadataOperationProbe(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : RowLevelOperation(access), fields_(std::make_tuple(std::move(args.refs), args.fail, 0, args.command, 0)) {}
+    References required_metadata_attributes() const override {
+        ++fields_.get<2>();
+        if (fields_.get<1>()) throw std::runtime_error("row metadata refs unavailable");
+        auto access = c::CurrentAccess::get(); return c::FieldRead<Stored>::read(access, fields_.get<0>());
+    }
+    int reads() const { return fields_.get<2>(); }
+    Command command() const override {
+        ++fields_.get<4>();
+        if (fields_.get<3>()) return *fields_.get<3>();
+        throw std::logic_error("metadata helper must not read operation command");
+    }
+    int command_reads() const { return fields_.get<4>(); }
+    c::PlanningBorrow<const c::connector::ScanBuilder> new_scan_builder(const c::CaseInsensitiveStringMap &) const override { throw std::logic_error("no row scan provider"); }
+    c::connector::WriteBuilder::Ptr new_write_builder(c::connector::LogicalWriteInfo::Ptr) const override { throw std::logic_error("no row write provider"); }
+    void Trace(cppgc::Visitor *visitor) const override { fields_.Trace(visitor); }
+private:
+    mutable c::PlanningFields<Stored, bool, int, std::optional<Command>, int> fields_;
+};
+class RowLevelWriteProbe final : public c::RowLevelWrite {
+    struct GCArgs { GCBase base; cppgc::Member<const c::connector::RowLevelOperation> operation; };
+    friend struct c::NodeFactory<RowLevelWriteProbe>;
+    static GCArgs prepare(c::PlanningOwnerAccess &access, Ptr table, Expr condition, Ptr query, Ptr original,
+            c::connector::RowLevelOperation::Ptr operation, bool by_name = false) {
+        if (!operation) throw std::invalid_argument("row probe requires metadata operation");
+        return {prepare_row_level(access, table, condition, query, original, by_name), access.member(operation)};
+    }
+public:
+    RowLevelWriteProbe(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : RowLevelWrite(access, std::move(args.base)), fields_(std::make_tuple(args.operation, 0, 0)) {}
+    c::connector::RowLevelOperation::Ptr operation() const override { ++fields_.get<1>(); return operation_value(); }
+    Ptr original_table() const override { ++fields_.get<2>(); return RowLevelWrite::original_table(); }
+    int original_reads() const { return fields_.get<2>(); }
+    int operation_reads() const { return fields_.get<1>(); }
+    bool check_operation() const { return operation_resolved(); }
+    Attrs metadata_attributes() const { return projected_metadata_attrs(); }
+    Ptr with_new_query(Ptr query) const override { return make<RowLevelWriteProbe>(table(), condition(), query, RowLevelWrite::original_table(), operation_value(), is_by_name()); }
+    Ptr with_new_table(Ptr table) const override { return make<RowLevelWriteProbe>(table, condition(), query(), RowLevelWrite::original_table(), operation_value(), is_by_name()); }
+    c::PlanningBorrow<const c::Command> store_analyzed_query() const override { return cast<const c::Command>(self()); }
+    std::string node_name() const override { return "RowLevelWriteProbe"; }
+    std::string arg_string(int32_t) const override { return {}; }
+    std::string code_arguments() const override { return {}; }
+    JsonFields json_fields() const override { return {}; }
+    void Trace(cppgc::Visitor *visitor) const override { RowLevelWrite::Trace(visitor); fields_.Trace(visitor); }
+protected:
+    Expressions expression_arguments() const override { return {condition()}; }
+    Ptr copy_with_children(Children children) const override { if (children.size() != 1) throw std::invalid_argument("row probe child arity"); return with_new_query(children[0]); }
+    Ptr copy_with_expressions(Expressions expressions) const override { if (expressions.size() != 1) throw std::invalid_argument("row probe expression arity"); return make<RowLevelWriteProbe>(table(), expressions[0], query(), RowLevelWrite::original_table(), operation_value(), is_by_name()); }
+    bool same_parameters(const c::LogicalPlan &other) const override { const auto &p = static_cast<const RowLevelWriteProbe &>(other); return same_row_level_parameters(p) && c::CurrentAccess::get().same_identity(operation_value(), p.operation_value()); }
+    size_t parameter_hash() const override { return row_level_parameter_hash() ^ c::CurrentAccess::get().identity_hash(operation_value()); }
+private:
+    c::connector::RowLevelOperation::Ptr operation_value() const { return c::CurrentAccess::get().local(fields_.get<0>()); }
+    mutable c::PlanningFields<cppgc::Member<const c::connector::RowLevelOperation>, int, int> fields_;
+};
+void row_level_write_source_contracts() {
+    const auto meta1 = make<c::AttributeReference>("meta1", d::LogicalType::INTEGER, false);
+    const auto meta2 = make<c::AttributeReference>("meta2", d::LogicalType::VARCHAR, true);
+    const auto original = make<V2NamedRelationProbe>(Attrs{meta1, meta2});
+    const auto target = make<V2NamedRelationProbe>(Attrs{});
+    const auto operation_attr = make<c::AttributeReference>(c::RowDeltaUtils::OPERATION_COLUMN, d::LogicalType::INTEGER, false);
+    const auto query = make<c::LocalRelation>(Attrs{operation_attr});
+    const auto ref1 = make<c::connector::FieldReference>(std::vector<std::string>{"meta1"});
+    const auto ref2 = make<c::connector::FieldReference>(std::vector<std::string>{"meta2"});
+    const auto provider = make<RowMetadataOperationProbe>(c::connector::RowLevelOperation::References{ref2, ref1, ref1});
+    const auto role = make<RowLevelWriteProbe>(target, meta1, query, original, provider);
+    check(dynamic_cast<const c::SupportsSubquery *>(role.operator->()) && role->children().to_vector() == c::LogicalPlan::Children{query} &&
+        role->output().empty() && !role->is_by_name() && role->check_operation(), "abstract row write composes V2WriteCommand/SupportsSubquery and helper reads first query operation attribute");
+    const auto named_role = make<RowLevelWriteProbe>(target, meta1, query, original, provider, true);
+    check(named_role->is_by_name() && cast<const RowLevelWriteProbe>(named_role->with_new_query(query))->is_by_name(),
+        "abstract RowLevelWrite does not impose concrete ReplaceData/WriteDelta isByName=false");
+    check(role->references().contains(*meta1) && !role->references().contains(*operation_attr), "abstract role retains ordinary expression references rather than imposing concrete query-output references");
+    const auto metadata = role->metadata_attributes();
+    check(metadata == Attrs{meta2, meta1, meta1} && metadata[1]->nullable() == meta1->nullable() &&
+        role->operation_reads() == 1 && provider->reads() == 1 && role->original_reads() == 1,
+        "metadata helper dispatches actual abstract operation, resolves against originalTable and preserves order/duplicates/identities/nullability");
+    check(role->metadata_attributes() == metadata && provider->reads() == 2, "projectedMetadataAttrs remains a method, not a cached abstract property");
+    const auto malformed = [&](const std::string &name, const d::LogicalType &type, bool nullable) {
+        const auto attr = make<c::AttributeReference>(name, type, nullable);
+        return make<RowLevelWriteProbe>(target, meta1, make<c::LocalRelation>(Attrs{attr, operation_attr}), original, provider);
+    };
+    check(!malformed("other", d::LogicalType::INTEGER, false)->check_operation() &&
+        !malformed(c::RowDeltaUtils::OPERATION_COLUMN, d::LogicalType::BIGINT, false)->check_operation() &&
+        !malformed(c::RowDeltaUtils::OPERATION_COLUMN, d::LogicalType::INTEGER, true)->check_operation(),
+        "operationResolved checks only head exact name/IntegerType/non-null, not later matching attributes");
+    bool empty_failed = false;
+    try { make<RowLevelWriteProbe>(target, meta1, make<c::LocalRelation>(Attrs{}), original, provider)->check_operation(); }
+    catch (const std::out_of_range &) { empty_failed = true; }
+    check(empty_failed, "empty operation output throws native head-access failure instead of returning false");
+    const auto failure = make<RowMetadataOperationProbe>(c::connector::RowLevelOperation::References{}, true);
+    const auto failed = make<RowLevelWriteProbe>(target, meta1, query, original, failure);
+    rejects([&] { failed->metadata_attributes(); }, "row metadata refs unavailable");
+    check(failed->original_reads() == 0, "source evaluates requiredMetadataAttributes before originalTable accessor");
+    const auto missing = make<RowMetadataOperationProbe>(c::connector::RowLevelOperation::References{make<c::connector::FieldReference>(std::vector<std::string>{"absent"})});
+    rejects([&] { make<RowLevelWriteProbe>(target, meta1, query, original, missing)->metadata_attributes(); }, "Cannot resolve");
+    const auto upper = make<RowMetadataOperationProbe>(c::connector::RowLevelOperation::References{make<c::connector::FieldReference>(std::vector<std::string>{"META1"})});
+    ConfScope{}.with_sql_conf({{"spark.sql.caseSensitive", "false"}}, [&] {
+        check(make<RowLevelWriteProbe>(target, meta1, query, original, upper)->metadata_attributes() == Attrs{meta1}, "metadata resolution consumes SQLConf insensitive resolver");
+    });
+    ConfScope{}.with_sql_conf({{"spark.sql.caseSensitive", "true"}}, [&] {
+        rejects([&] { make<RowLevelWriteProbe>(target, meta1, query, original, upper)->metadata_attributes(); }, "Cannot resolve");
+    });
+    const auto ambiguous_original = make<V2NamedRelationProbe>(Attrs{meta1, make<c::AttributeReference>("meta1", d::LogicalType::INTEGER)});
+    const auto ambiguous_provider = make<RowMetadataOperationProbe>(c::connector::RowLevelOperation::References{ref1});
+    bool ambiguous_failed = false;
+    try { make<RowLevelWriteProbe>(target, meta1, query, ambiguous_original, ambiguous_provider)->metadata_attributes(); }
+    catch (const c::NameResolutionError &error) { ambiguous_failed = error.condition == "AMBIGUOUS_REFERENCE"; }
+    check(ambiguous_failed, "ambiguous metadata resolution propagates analysis failure rather than selecting an arbitrary attribute");
+    const auto null_ref = make<RowMetadataOperationProbe>(c::connector::RowLevelOperation::References{c::PlanningBorrow<const c::connector::NamedReference>{}});
+    rejects([&] { make<RowLevelWriteProbe>(target, meta1, query, original, null_ref)->metadata_attributes(); }, "missing connector NamedReference");
+    const auto empty_provider = make<RowMetadataOperationProbe>(c::connector::RowLevelOperation::References{});
+    check(make<RowLevelWriteProbe>(target, meta1, query, original, empty_provider)->metadata_attributes().empty(), "empty required metadata remains empty without fabricated fields");
+    const auto replacement = make<c::ReplaceData>(target, meta1, query, original,
+        c::ReplaceDataProjections{c::ProjectingInternalRow(c::PlanSchema{}, {}), {}});
+    const auto delta = make<c::WriteDelta>(target, meta1, query, original,
+        c::WriteDeltaProjections{{}, c::ProjectingInternalRow(c::PlanSchema{}, {}), {}});
+    check(replacement->references().contains(*operation_attr) && delta->references().contains(*operation_attr) &&
+        !replacement->references().contains(*meta1) && !delta->references().contains(*meta1),
+        "concrete ReplaceData/WriteDelta retain their own source query-output reference override");
+    rejects([&] { replacement->operation(); }, "Cannot obtain row-level operation");
+    rejects([&] { delta->operation(); }, "Cannot obtain row-level operation");
+}
+
+class ReplaceTargetTableProbe final : public c::Table, public c::SupportsRowLevelOperations {
+    struct GCArgs { bool skip; };
+    friend struct c::NodeFactory<ReplaceTargetTableProbe>;
+    static GCArgs prepare(c::PlanningOwnerAccess &, bool skip = false) { return {skip}; }
+public:
+    ReplaceTargetTableProbe(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : Table(access), skip_(args.skip) {}
+    std::string name() const override { return "replace-target"; }
+    c::PlanSchema schema() const override { throw std::logic_error("metadata relation already supplies actual attributes"); }
+    std::set<c::TableCapability> capabilities() const override { return skip_ ? std::set<c::TableCapability>{c::TableCapability::ACCEPT_ANY_SCHEMA} : std::set<c::TableCapability>{}; }
+    c::connector::RowLevelOperationBuilder::Ptr new_row_level_operation_builder(c::connector::RowLevelOperationInfo::Ptr) const override { throw std::logic_error("no row-operation builder in metadata fixture"); }
+    void Trace(cppgc::Visitor *visitor) const override { Table::Trace(visitor); c::SupportsRowLevelOperations::Trace(visitor); }
+private:
+    bool skip_;
+};
+void replace_data_source_contracts() {
+    auto access = c::CurrentAccess::get();
+    using Op = c::connector::RowLevelOperation;
+    const auto row = make<c::AttributeReference>("value", d::LogicalType::INTEGER, false);
+    const auto operation_attr = make<c::AttributeReference>(c::RowDeltaUtils::OPERATION_COLUMN, d::LogicalType::INTEGER, false);
+    const auto query = make<c::LocalRelation>(Attrs{operation_attr, row});
+    const auto condition = make<c::Literal>(d::Value::BOOLEAN(true));
+    const auto filter = make<c::Literal>(d::Value::BOOLEAN(false));
+    const auto meta = make<c::AttributeReference>("meta", d::LogicalType::INTEGER, false,
+        c::MetadataBuilder().put("__preserve_on_update", false).build());
+    const auto original = make<V2NamedRelationProbe>(Attrs{meta});
+    const auto metadata_ref = make<c::connector::FieldReference>(std::vector<std::string>{"meta"});
+    const auto provider = make<RowMetadataOperationProbe>(Op::References{metadata_ref}, false, std::optional<Op::Command>(Op::Command::UPDATE));
+    const auto original_target = make<ReplaceTargetTableProbe>();
+    const auto operation_table = make<c::connector::RowLevelOperationTable>(original_target, provider);
+    const auto table = make<c::DataSourceV2Relation>(operation_table, Attrs{row});
+    c::PlanSchema row_schema; row_schema.fields = {{"value", d::LogicalType::INTEGER, false, {}, {}}};
+    c::PlanSchema metadata_schema; metadata_schema.fields = {{"meta", d::LogicalType::INTEGER, true, {}, {}}};
+    const c::ReplaceDataProjections projections{c::ProjectingInternalRow(row_schema, {1}), c::ProjectingInternalRow(metadata_schema, {2})};
+    const auto write = make<AppendWriteProbe>();
+    const auto full = make<c::ReplaceData>(table, condition, query, original, projections, std::optional<Expr>(filter), write);
+    check(!full->is_by_name() && full->children().to_vector() == c::LogicalPlan::Children{query} && full->output().empty() &&
+        full->expressions().size() == 2 && full->expressions()[0] == condition && full->expressions()[1] == filter &&
+        full->references() == query->output_set() && access.same_identity(full->store_analyzed_query(), full),
+        "ReplaceData keeps seven fields, two ordered expressions, query references, false by-name and no V1 fallback");
+    check(full->operation() == provider && full->operation() == provider && full->output_resolved() && full->resolved(),
+        "operation-table metadata and row schema resolve while UPDATE relaxes unpreserved metadata nullability");
+    const auto query2 = make<c::LocalRelation>(Attrs{operation_attr});
+    const auto moved = cast<const c::ReplaceData>(full->with_new_query(query2));
+    const auto moved_child = cast<const c::ReplaceData>(full->with_new_children({query2}));
+    const auto table2 = make<V2NamedRelationProbe>(Attrs{row});
+    const auto retabled = cast<const c::ReplaceData>(full->with_new_table(table2));
+    const auto write2 = make<AppendWriteProbe>();
+    const auto prepared = cast<const c::ReplaceData>(full->with_write_and_query(write2, query2));
+    const auto mapped = cast<const c::ReplaceData>(full->map_expressions([&](const Expr &expr) -> Expr { return expr == condition ? filter : condition; }));
+    check(moved->query() == query2 && moved_child->query() == query2 && moved->condition() == condition && moved->original_table() == original && moved->projections() == projections && moved->group_filter_condition() == full->group_filter_condition() && moved->write() == write &&
+        retabled->table() == table2 && retabled->query() == query && retabled->original_table() == original && retabled->write() == write &&
+        prepared->write() == write2 && prepared->query() == query2 && prepared->original_table() == original && prepared->projections() == projections && prepared->group_filter_condition() == full->group_filter_condition() &&
+        mapped->condition() == filter && *mapped->group_filter_condition() == condition && mapped->query() == query && mapped->write() == write,
+        "query/table/write/expression copy paths retain all untouched ReplaceData fields");
+    const auto cte = cast<const c::ReplaceData>(full->with_cte_defs({}));
+    check(cast<const c::WithCTE>(cte->query()) && cte->table() == table && cte->original_table() == original && cte->group_filter_condition() == full->group_filter_condition(), "ReplaceData CTE wraps query only");
+    const c::TreeNodeTag<std::string> tag{"replace-clone"}; full->set_tag_value(tag, std::string("kept"));
+    check(!full->clone()->analyzed(), "unanalysed ReplaceData clone stays unanalysed");
+    full->set_analyzed();
+    const auto clone = cast<const c::ReplaceData>(full->clone());
+    check(clone->fast_equals(*full) && clone->hash_code() == full->hash_code() && clone->analyzed() && clone->query()->analyzed() &&
+        clone->table() == table && clone->original_table() == original && clone->condition() == condition && clone->write() == write &&
+        clone->group_filter_condition() == full->group_filter_condition() && !access.same_identity(clone->query(), query) && clone->get_tag_value(tag) == full->get_tag_value(tag),
+        "clone preserves fields/opaque identities/tags/analyzed while independently cloning ordinary query");
+    const auto alias = make<c::ReplaceData>(original, condition, original, original, projections);
+    const auto alias_clone = cast<const c::ReplaceData>(alias->clone());
+    check(!access.same_identity(alias_clone->table(), original) && !access.same_identity(alias_clone->original_table(), original) &&
+        !access.same_identity(alias_clone->query(), alias_clone->table()) && !access.same_identity(alias_clone->query(), alias_clone->original_table()) &&
+        !access.same_identity(alias_clone->table(), alias_clone->original_table()), "source clone handles table/query/originalTable occurrences independently when structurally contained");
+    check(alias->arg_string(0).empty() && full->arg_string(25) == table->simple_string(25) + ", " + full->json_fields().back().second,
+        "source stringArgs exposes only non-child table and opaque write, not condition/projections/group filter or by-name");
+    const auto fields = full->json_fields();
+    check(fields.size() == 7 && full->to_json().find("originalTable") != std::string::npos && full->to_json().find("groupFilterCondition") != std::string::npos &&
+        full->to_json().find("metadataProjection") != std::string::npos && full->to_json().find("colOrdinals") != std::string::npos &&
+        full->code_arguments().find("ReplaceDataProjections") != std::string::npos && full->code_arguments().find("Some(") != std::string::npos,
+        "complete code/JSON preserve all seven fields and both schema/ordinal projections");
+    const auto no_filter = make<c::ReplaceData>(table, condition, query, original, projections);
+    const auto with_other_write = make<c::ReplaceData>(table, condition, query, original, projections, std::optional<Expr>(filter), write2);
+    auto ordinal_projections = projections; ordinal_projections.row_projection.col_ordinals = {9};
+    const auto other_projection = make<c::ReplaceData>(table, condition, query, original, ordinal_projections, std::optional<Expr>(filter), write);
+    check(no_filter->expressions().size() == 1 && !no_filter->group_filter_condition() && !no_filter->write() &&
+        !full->fast_equals(*no_filter) && !full->fast_equals(*with_other_write) && !full->fast_equals(*other_projection) &&
+        full->code_arguments() != other_projection->code_arguments(), "optional presence, write identity and projection ordinals remain distinct Product fields");
+    c::PlanSchema wide_schema; std::vector<int32_t> wide_ordinals;
+    for (int32_t i = 0; i < 30; ++i) { wide_schema.fields.push_back({"field" + std::to_string(i), d::LogicalType::INTEGER, false, {}, {}}); wide_ordinals.push_back(i); }
+    const auto wide = make<c::ReplaceData>(table, condition, query, original,
+        c::ReplaceDataProjections{c::ProjectingInternalRow(wide_schema, wide_ordinals), {}});
+    check(wide->to_json().find("field29") != std::string::npos && wide->code_arguments().find("field29") != std::string::npos &&
+        wide->arg_string(1).find("field29") == std::string::npos, "complete projection metadata stays independent of short-display limits");
+    const auto with_floating_metadata = [&](double value) {
+        auto annotated = projections;
+        annotated.row_projection.schema.fields[0].metadata = c::MetadataBuilder().put("number", value).build();
+        return make<c::ReplaceData>(table, condition, query, original, annotated);
+    };
+    const auto positive_zero = with_floating_metadata(0.0);
+    const auto negative_zero = with_floating_metadata(-0.0);
+    check(positive_zero->fast_equals(*negative_zero) && positive_zero->hash_code() == negative_zero->hash_code(),
+        "equal signed-zero metadata preserves structural Product hash agreement independently of diagnostic spelling");
+    const auto non_finite = with_floating_metadata(std::numeric_limits<double>::infinity());
+    const auto non_finite_clone = non_finite->clone();
+    check(non_finite_clone->fast_equals(*non_finite) && non_finite_clone->hash_code() == non_finite->hash_code(),
+        "legal non-finite metadata equality/hash/clone do not call the restricted JSON diagnostic formatter");
+    rejects([&] { non_finite->to_json(); }, "non-finite ColumnDefinition metadata JSON formatter");
+    const auto make_mode = [&](Op::Command command, Attrs original_attrs, bool skip = false) {
+        const auto op = make<RowMetadataOperationProbe>(Op::References{metadata_ref}, false, std::optional<Op::Command>(command));
+        const auto base = make<ReplaceTargetTableProbe>(skip);
+        const auto wrapped = make<c::connector::RowLevelOperationTable>(base, op);
+        const auto relation = make<c::DataSourceV2Relation>(wrapped, Attrs{row});
+        return make<c::ReplaceData>(relation, condition, query, make<V2NamedRelationProbe>(original_attrs), projections);
+    };
+    check(!make_mode(Op::Command::DELETE, Attrs{meta})->output_resolved() && make_mode(Op::Command::MERGE, Attrs{meta})->output_resolved(),
+        "DELETE preserves metadata non-nullability while MERGE follows preservation-on-update flag");
+    const auto bad_preservation = make<c::AttributeReference>("meta", d::LogicalType::INTEGER, false,
+        c::MetadataBuilder().put("__preserve_on_update", std::string("not-a-boolean")).build());
+    check(!make_mode(Op::Command::DELETE, Attrs{bad_preservation})->output_resolved(),
+        "DELETE short-circuits preserve-on-update marker access even for malformed marker metadata");
+    const auto preserved = make<c::AttributeReference>("meta", d::LogicalType::INTEGER, false);
+    check(!make_mode(Op::Command::UPDATE, Attrs{preserved})->output_resolved(), "absent preserve-on-update marker defaults to preserving metadata NULL constraint");
+    const auto failing_provider = make<RowMetadataOperationProbe>(Op::References{}, true);
+    const auto failing_table = make<c::DataSourceV2Relation>(make<c::connector::RowLevelOperationTable>(original_target, failing_provider), Attrs{row});
+    const auto bad_query = make<c::LocalRelation>(Attrs{row});
+    check(!make<c::ReplaceData>(failing_table, condition, bad_query, original, projections)->output_resolved() && failing_provider->reads() == 0,
+        "bad operation head short-circuits before row/metadata validation");
+    auto bad_row = projections; bad_row.row_projection.schema.fields[0].name = "wrong";
+    check(!make<c::ReplaceData>(failing_table, condition, query, original, bad_row)->output_resolved() && failing_provider->reads() == 0,
+        "row mismatch short-circuits before operation metadata is requested");
+    const auto empty_provider = make<RowMetadataOperationProbe>(Op::References{}, false, std::optional<Op::Command>(Op::Command::UPDATE));
+    const auto skip_table = make<c::DataSourceV2Relation>(make<c::connector::RowLevelOperationTable>(make<ReplaceTargetTableProbe>(true), empty_provider), Attrs{row});
+    const c::ReplaceDataProjections empty_projections{c::ProjectingInternalRow(c::PlanSchema{}, {}), {}};
+    check(make<c::ReplaceData>(skip_table, condition, query, original, empty_projections)->output_resolved(), "skipSchemaResolution skips row match, empty optional metadata remains empty");
+    const c::ReplaceDataProjections some_empty_metadata{c::ProjectingInternalRow(c::PlanSchema{}, {}), c::ProjectingInternalRow(c::PlanSchema{}, {})};
+    const auto none_meta = make<c::ReplaceData>(skip_table, condition, query, original, empty_projections);
+    const auto some_meta = make<c::ReplaceData>(skip_table, condition, query, original, some_empty_metadata);
+    check(!none_meta->fast_equals(*some_meta) && none_meta->to_json() != some_meta->to_json(), "None and Some(empty metadata projection) remain distinct Product metadata");
+    const auto unresolved_query = make<c::UnresolvedRelation>(std::vector<std::string>{"unresolved-input"});
+    rejects([&] { make<c::ReplaceData>(table, condition, unresolved_query, original, projections)->output_resolved(); }, "both resolved");
+    rejects([&] { make<c::ReplaceData>(table, condition, query, original, projections, std::optional<Expr>(Expr{})); }, "groupFilterCondition must be a non-null expression");
+}
+
+class DeltaOperationProbe final : public c::connector::SupportsDelta {
+    using Stored = std::vector<cppgc::Member<const c::connector::NamedReference>>;
+    struct GCArgs { cppgc::Member<const RowMetadataOperationProbe> delegate; Stored ids; bool split; bool fail_ids; };
+    friend struct c::NodeFactory<DeltaOperationProbe>;
+    static GCArgs prepare(c::PlanningOwnerAccess &access, c::PlanningBorrow<const RowMetadataOperationProbe> delegate,
+            References ids, bool split = false, bool fail_ids = false) {
+        Stored stored; for (auto id : ids) stored.push_back(access.member(id));
+        return {access.member(delegate), std::move(stored), split, fail_ids};
+    }
+public:
+    DeltaOperationProbe(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : SupportsDelta(access), fields_(std::make_tuple(args.delegate, std::move(args.ids), args.split, args.fail_ids, 0, 0)) {}
+    Command command() const override { return delegate()->command(); }
+    References required_metadata_attributes() const override { return delegate()->required_metadata_attributes(); }
+    References row_id() const override {
+        ++fields_.get<5>();
+        if (fields_.get<3>()) throw std::runtime_error("delta row IDs unavailable");
+        auto access = c::CurrentAccess::get(); return c::FieldRead<Stored>::read(access, fields_.get<1>());
+    }
+    bool represent_update_as_delete_and_insert() const override { ++fields_.get<4>(); return fields_.get<2>(); }
+    int split_reads() const { return fields_.get<4>(); }
+    int id_reads() const { return fields_.get<5>(); }
+    c::PlanningBorrow<const c::connector::ScanBuilder> new_scan_builder(const c::CaseInsensitiveStringMap &) const override { throw std::logic_error("no delta scan provider"); }
+    c::connector::DeltaWriteBuilder::Ptr new_delta_write_builder(c::connector::LogicalWriteInfo::Ptr) const override { throw std::logic_error("no delta write provider"); }
+    void Trace(cppgc::Visitor *visitor) const override { fields_.Trace(visitor); }
+private:
+    c::PlanningBorrow<const RowMetadataOperationProbe> delegate() const { return c::CurrentAccess::get().local(fields_.get<0>()); }
+    mutable c::PlanningFields<cppgc::Member<const RowMetadataOperationProbe>, Stored, bool, bool, int, int> fields_;
+};
+class DeltaWriteProbe final : public c::connector::DeltaWrite {
+    struct GCArgs {};
+    friend struct c::NodeFactory<DeltaWriteProbe>;
+    static GCArgs prepare(c::PlanningOwnerAccess &) { return {}; }
+public:
+    DeltaWriteProbe(c::PlanningOwnerAccess &access, GCArgs &&) noexcept : DeltaWrite(access) {}
+    std::string description() const override { throw std::logic_error("delta LP must not invoke write provider"); }
+};
+void write_delta_source_contracts() {
+    auto access = c::CurrentAccess::get(); using Op = c::connector::RowLevelOperation;
+    const auto row = make<c::AttributeReference>("value", d::LogicalType::INTEGER, false);
+    const auto id = make<c::AttributeReference>("id", d::LogicalType::BIGINT, false);
+    const auto meta = make<c::AttributeReference>("meta", d::LogicalType::INTEGER, false,
+        c::MetadataBuilder().put("__preserve_on_update", false).build());
+    const auto op_attr = make<c::AttributeReference>(c::RowDeltaUtils::OPERATION_COLUMN, d::LogicalType::INTEGER, false);
+    const auto query = make<c::LocalRelation>(Attrs{op_attr, row, id, meta});
+    const auto condition = make<c::Literal>(d::Value::BOOLEAN(true));
+    const auto other_condition = make<c::Literal>(d::Value::BOOLEAN(false));
+    const auto original = make<V2NamedRelationProbe>(Attrs{id, meta});
+    const auto id_ref = make<c::connector::FieldReference>(std::vector<std::string>{"id"});
+    const auto meta_ref = make<c::connector::FieldReference>(std::vector<std::string>{"meta"});
+    const auto provider = make<RowMetadataOperationProbe>(Op::References{meta_ref}, false, std::optional<Op::Command>(Op::Command::UPDATE));
+    const auto operation = make<DeltaOperationProbe>(provider, Op::References{id_ref});
+    const auto base_table = make<ReplaceTargetTableProbe>();
+    const auto table = make<c::DataSourceV2Relation>(make<c::connector::RowLevelOperationTable>(base_table, operation), Attrs{row});
+    c::PlanSchema row_schema; row_schema.fields = {{"value", d::LogicalType::INTEGER, false, {}, {}}};
+    c::PlanSchema id_schema; id_schema.fields = {{"id", d::LogicalType::BIGINT, false, {}, {}}};
+    c::PlanSchema meta_schema; meta_schema.fields = {{"meta", d::LogicalType::INTEGER, true, {}, {}}};
+    const c::WriteDeltaProjections projections{c::ProjectingInternalRow(row_schema, {1}), c::ProjectingInternalRow(id_schema, {2}), c::ProjectingInternalRow(meta_schema, {3})};
+    const auto write = make<DeltaWriteProbe>();
+    const auto full = make<c::WriteDelta>(table, condition, query, original, projections, write);
+    check(!full->is_by_name() && full->children().to_vector() == c::LogicalPlan::Children{query} && full->expressions().size() == 1 &&
+        full->expressions()[0] == condition && full->references() == query->output_set() && full->output().empty() && access.same_identity(full->store_analyzed_query(), full),
+        "WriteDelta keeps six fields/sole condition/query child/query references and no-fallback identity");
+    check(full->operation() == operation && full->delta_operation() == operation && full->output_resolved() && full->resolved(),
+        "typed SupportsDelta operation and row/row-id/metadata schemas resolve without scan/write provider calls");
+    const auto query2 = make<c::LocalRelation>(Attrs{op_attr});
+    const auto moved = cast<const c::WriteDelta>(full->with_new_query(query2));
+    const auto moved_child = cast<const c::WriteDelta>(full->with_new_children({query2}));
+    const auto table2 = make<V2NamedRelationProbe>(Attrs{row});
+    const auto retabled = cast<const c::WriteDelta>(full->with_new_table(table2));
+    const auto write2 = make<DeltaWriteProbe>();
+    const auto prepared = cast<const c::WriteDelta>(full->with_write_and_query(write2, query2));
+    const auto mapped = cast<const c::WriteDelta>(full->map_expressions([&](const Expr &) -> Expr { return other_condition; }));
+    check(moved->query() == query2 && moved_child->query() == query2 && moved->condition() == condition && moved->original_table() == original && moved->projections() == projections && moved->write() == write &&
+        retabled->table() == table2 && retabled->query() == query && retabled->original_table() == original && retabled->write() == write &&
+        prepared->write() == write2 && prepared->query() == query2 && prepared->condition() == condition && prepared->projections() == projections &&
+        mapped->condition() == other_condition && mapped->query() == query && mapped->original_table() == original && mapped->write() == write,
+        "query/table/write/expression replacement retains untouched six-field Product metadata");
+    const auto cte = cast<const c::WriteDelta>(full->with_cte_defs({}));
+    check(cast<const c::WithCTE>(cte->query()) && cte->table() == table && cte->original_table() == original && cte->write() == write, "delta CTE wraps query only");
+    const c::TreeNodeTag<std::string> tag{"delta-clone"}; full->set_tag_value(tag, std::string("kept"));
+    check(!full->clone()->analyzed(), "unanalysed WriteDelta clone stays unanalysed"); full->set_analyzed();
+    const auto clone = cast<const c::WriteDelta>(full->clone());
+    check(clone->fast_equals(*full) && clone->hash_code() == full->hash_code() && clone->analyzed() && clone->query()->analyzed() &&
+        !access.same_identity(clone->query(), query) && clone->table() == table && clone->original_table() == original && clone->condition() == condition &&
+        clone->write() == write && clone->get_tag_value(tag) == full->get_tag_value(tag), "delta clone preserves fields/tags/analyzed and opaque identity, recreating caches");
+    const auto alias = make<c::WriteDelta>(original, condition, original, original, projections);
+    const auto alias_clone = cast<const c::WriteDelta>(alias->clone());
+    check(alias->arg_string(25).empty() && !access.same_identity(alias_clone->table(), original) && !access.same_identity(alias_clone->original_table(), original) &&
+        !access.same_identity(alias_clone->query(), alias_clone->table()) && !access.same_identity(alias_clone->table(), alias_clone->original_table()),
+        "source containsChild clones all independent plan Product occurrences, while short stringArgs omits actual children");
+    check(full->json_fields().size() == 6 && full->arg_string(25) == table->simple_string(25) + ", " + full->json_fields().back().second &&
+        full->to_json().find("rowIdProjection") != std::string::npos && full->to_json().find("originalTable") != std::string::npos &&
+        full->to_json().find("groupFilterCondition") == std::string::npos && full->code_arguments().find("WriteDeltaProjections") != std::string::npos,
+        "complete diagnostics retain six fields/three projections; human stringArgs only exposes nonchild table and opaque write");
+    auto changed_ordinals = projections; changed_ordinals.row_id_projection.col_ordinals = {-7};
+    const auto other_projection = make<c::WriteDelta>(table, condition, query, original, changed_ordinals, write);
+    const auto other_write = make<c::WriteDelta>(table, condition, query, original, projections, write2);
+    check(!full->fast_equals(*other_projection) && full->code_arguments() != other_projection->code_arguments() && !full->fast_equals(*other_write),
+        "projection ordinals and write identity are distinct Product fields without evaluating projected rows");
+    const auto with_number = [&](double number) {
+        auto p = projections; p.row_id_projection.schema.fields[0].metadata = c::MetadataBuilder().put("number", number).build();
+        return make<c::WriteDelta>(table, condition, query, original, p);
+    };
+    const auto plus_zero = with_number(0.0), minus_zero = with_number(-0.0);
+    check(plus_zero->fast_equals(*minus_zero) && plus_zero->hash_code() == minus_zero->hash_code(), "delta structural projection hash respects signed-zero equality");
+    const auto infinity = with_number(std::numeric_limits<double>::infinity()); const auto infinity_clone = infinity->clone();
+    check(infinity_clone->fast_equals(*infinity) && infinity_clone->hash_code() == infinity->hash_code(), "non-finite metadata clone/hash stay independent of restricted diagnostics");
+    rejects([&] { infinity->to_json(); }, "non-finite ColumnDefinition metadata JSON formatter");
+    const auto mode = [&](Op::Command command, bool split, const c::Metadata &flags, bool delete_rows) {
+        const auto m = make<c::AttributeReference>("meta", d::LogicalType::INTEGER, false, flags);
+        const auto delegate = make<RowMetadataOperationProbe>(Op::References{meta_ref}, false, std::optional<Op::Command>(command));
+        const auto operation = make<DeltaOperationProbe>(delegate, Op::References{id_ref}, split);
+        const auto relation = make<c::DataSourceV2Relation>(make<c::connector::RowLevelOperationTable>(base_table, operation), Attrs{row});
+        auto p = projections; if (delete_rows) p.row_projection.reset();
+        const auto node = make<c::WriteDelta>(relation, condition, query, make<V2NamedRelationProbe>(Attrs{id, m}), p);
+        return std::make_tuple(node, operation, delegate);
+    };
+    const auto deletion = mode(Op::Command::DELETE, true, c::Metadata{}, true);
+    check(!std::get<0>(deletion)->output_resolved() && std::get<1>(deletion)->split_reads() == 0 && std::get<2>(deletion)->command_reads() == 2,
+        "DELETE uses preserve-on-delete, reads command once per metadata attribute and never asks split-update policy");
+    const auto update = mode(Op::Command::UPDATE, false, c::MetadataBuilder().put("__preserve_on_update", false).build(), false);
+    check(std::get<0>(update)->output_resolved() && std::get<1>(update)->split_reads() == 1 && std::get<2>(update)->command_reads() == 2,
+        "UPDATE without split uses preserve-on-update after one command observation per stage");
+    const auto merge = mode(Op::Command::MERGE, false, c::Metadata{}, false);
+    const auto split_update = mode(Op::Command::UPDATE, true, c::Metadata{}, false);
+    const auto split_merge = mode(Op::Command::MERGE, true, c::Metadata{}, false);
+    check(!std::get<0>(merge)->output_resolved() && std::get<0>(split_update)->output_resolved() && std::get<0>(split_merge)->output_resolved(),
+        "MERGE preserves delete-and-update by default; split UPDATE/MERGE use delete-and-reinsert with default reinsert=false");
+    const auto preserved_split = mode(Op::Command::UPDATE, true, c::MetadataBuilder().put("__preserve_on_reinsert", true).build(), false);
+    const auto short_split = mode(Op::Command::MERGE, true, c::MetadataBuilder().put("__preserve_on_delete", false).put("__preserve_on_reinsert", std::string("unread")).build(), false);
+    check(!std::get<0>(preserved_split)->output_resolved() && std::get<0>(short_split)->output_resolved(), "split preservation combines flags with source short-circuit order");
+    const auto bad_operation = make<c::DataSourceV2Relation>(make<c::connector::RowLevelOperationTable>(base_table, provider), Attrs{row});
+    const auto unsupported = make<c::WriteDelta>(bad_operation, condition, query, original, projections);
+    rejects([&] { unsupported->operation(); }, "does not support deltas");
+    rejects([&] { unsupported->delta_operation(); }, "does not support deltas");
+    const auto no_ids = make<DeltaOperationProbe>(provider, Op::References{id_ref}, false, true);
+    const auto fail_ids_table = make<c::DataSourceV2Relation>(make<c::connector::RowLevelOperationTable>(base_table, no_ids), Attrs{row});
+    auto bad_row = projections; bad_row.row_projection->schema.fields[0].name = "wrong";
+    check(!make<c::WriteDelta>(fail_ids_table, condition, query, original, bad_row)->output_resolved() && no_ids->id_reads() == 0,
+        "row mismatch short-circuits before row ID provider access");
+    rejects([&] { make<c::WriteDelta>(fail_ids_table, condition, query, original, projections)->output_resolved(); }, "delta row IDs unavailable");
+    const auto fail_metadata = make<RowMetadataOperationProbe>(Op::References{meta_ref}, true, std::optional<Op::Command>(Op::Command::UPDATE));
+    const auto failing_delta = make<DeltaOperationProbe>(fail_metadata, Op::References{id_ref});
+    const auto failing_table = make<c::DataSourceV2Relation>(make<c::connector::RowLevelOperationTable>(base_table, failing_delta), Attrs{row});
+    auto bad_ids = projections; bad_ids.row_id_projection.schema.fields[0].name = "wrong";
+    check(!make<c::WriteDelta>(failing_table, condition, query, original, bad_ids)->output_resolved() && fail_metadata->reads() == 0,
+        "row ID mismatch short-circuits before metadata refs are fetched");
+    const auto no_refs = make<RowMetadataOperationProbe>(Op::References{}, false, std::optional<Op::Command>(Op::Command::DELETE));
+    const auto empty_operation = make<DeltaOperationProbe>(no_refs, Op::References{});
+    const auto empty_table = make<c::DataSourceV2Relation>(make<c::connector::RowLevelOperationTable>(base_table, empty_operation), Attrs{row});
+    const c::WriteDeltaProjections empty{std::nullopt, c::ProjectingInternalRow(c::PlanSchema{}, {}), std::nullopt};
+    const c::WriteDeltaProjections some_empty{c::ProjectingInternalRow(c::PlanSchema{}, {}), c::ProjectingInternalRow(c::PlanSchema{}, {}), c::ProjectingInternalRow(c::PlanSchema{}, {})};
+    const auto none_node = make<c::WriteDelta>(empty_table, condition, query, original, empty);
+    const auto some_node = make<c::WriteDelta>(empty_table, condition, query, original, some_empty);
+    check(none_node->output_resolved() && some_node->output_resolved() && !none_node->fast_equals(*some_node) && none_node->to_json() != some_node->to_json(),
+        "DELETE expects no row attrs and empty IDs/metadata; None and Some(empty) optional projections stay distinct Product fields");
+}
+
+void delete_from_table_source_contracts() {
+    auto access = c::CurrentAccess::get();
+    const auto flag = make<c::AttributeReference>("flag", d::LogicalType::BOOLEAN, false);
+    const auto table = make<c::LocalRelation>(Attrs{flag});
+    const auto truth = make<c::Literal>(d::Value::BOOLEAN(true));
+    const auto node = make<c::DeleteFromTable>(table, flag);
+    check(dynamic_cast<const c::SupportsSubquery *>(node.operator->()) && !dynamic_cast<const c::V2WriteCommand *>(node.operator->()) &&
+        node->children().to_vector() == c::LogicalPlan::Children{table} && node->expressions().size() == 1 && node->expressions()[0] == flag &&
+        node->output().empty() && node->produced_attributes().empty() && node->has_own_pattern(c::TreePattern::COMMAND),
+        "DeleteFromTable is an actual UnaryCommand/SupportsSubquery with table child and sole condition expression");
+    check(node->resolved() && node->references().contains(*flag) && node->input_set().contains(*flag) && node->missing_input().empty(),
+        "delete condition references bind the ordinary table child output, using inherited LP resolution");
+    const auto other_flag = make<c::AttributeReference>("flag", d::LogicalType::BOOLEAN, false);
+    const auto wrong_scope = make<c::DeleteFromTable>(table, other_flag);
+    check(wrong_scope->missing_input().contains(*other_flag), "same-named distinct ExprId is not silently rebound to target output");
+    const auto unbound = make<c::UnresolvedAttribute>(std::vector<std::string>{"flag"});
+    check(!make<c::DeleteFromTable>(table, unbound)->resolved() &&
+        !make<c::DeleteFromTable>(make<c::UnresolvedRelation>(std::vector<std::string>{"target"}), truth)->resolved(),
+        "unresolved condition or child keeps inherited delete plan unresolved");
+    const c::TreeNodeTag<std::string> tag{"delete-copy"}; node->set_tag_value(tag, std::string("kept"));
+    const auto table2 = make<c::LocalRelation>(Attrs{other_flag});
+    const auto replaced = cast<const c::DeleteFromTable>(node->with_new_children({table2}));
+    const auto mapped = cast<const c::DeleteFromTable>(node->map_expressions([&](const Expr &) -> Expr { return truth; }));
+    check(replaced->table() == table2 && replaced->condition() == flag && replaced->missing_input().contains(*flag) &&
+        mapped->table() == table && mapped->condition() == truth && replaced->get_tag_value(tag) == node->get_tag_value(tag) && mapped->get_tag_value(tag) == node->get_tag_value(tag),
+        "child/expression copy paths replace one field and preserve tags without silently rebinding the other field");
+    check(!node->fast_equals(*mapped) && !node->fast_equals(*wrong_scope), "Product equality retains condition identity/structure beyond child parameters");
+    check(node->arg_string(1) == flag->simple_string(1) && node->code_arguments().find(table->as_code()) != std::string::npos &&
+        node->code_arguments().find(flag->as_code()) != std::string::npos && node->json_fields().size() == 2 &&
+        node->json_fields()[0].first == "table" && node->json_fields()[1].first == "condition" && node->json_fields()[1].second == flag->to_json(),
+        "source short diagnostics omit table child; complete code/JSON retain both Product fields");
+    check(!node->clone()->analyzed(), "unanalysed delete clone does not acquire analyzed marker");
+    node->set_analyzed();
+    const auto clone = cast<const c::DeleteFromTable>(node->clone());
+    check(clone->fast_equals(*node) && clone->hash_code() == node->hash_code() && !access.same_identity(clone->table(), table) &&
+        clone->condition() == flag && clone->analyzed() && clone->table()->analyzed() && clone->get_tag_value(tag) == node->get_tag_value(tag),
+        "inherited TreeNode/AnalysisHelper clone copies table, retains non-child condition and preserves tags/analyzed");
+    const auto subquery_plan = make<c::LocalRelation>(Attrs{make<c::AttributeReference>("sq_flag", d::LogicalType::BOOLEAN, false)});
+    const auto scalar = make<c::ScalarSubquery>(subquery_plan);
+    const auto subquery_delete = make<c::DeleteFromTable>(table, scalar);
+    std::vector<c::LogicalPlan::Ptr> visited;
+    const auto unchanged = subquery_delete->transform_down([&](const c::LogicalPlan::Ptr &plan) -> std::optional<c::LogicalPlan::Ptr> { visited.push_back(plan); return {}; });
+    check(unchanged == subquery_delete && visited.size() == 2 &&
+        std::none_of(visited.begin(), visited.end(), [&](const auto &plan) { return access.same_identity(plan, subquery_plan); }) &&
+        cast<const c::DeleteFromTable>(subquery_delete->clone())->condition() == scalar,
+        "SupportsSubquery retains actual scalar-subquery condition while ordinary LP rewrite/clone does not treat its plan as the table child");
+    rejects([&] { make<c::DeleteFromTable>(c::LogicalPlan::Ptr{}, truth); }, "requires its table and condition");
+    rejects([&] { make<c::DeleteFromTable>(table, Expr{}); }, "requires its table and condition");
+}
+
+class DeletePredicateProbe final : public c::connector::filter::Predicate {
+    struct GCArgs { std::string name; bool fail; };
+    friend struct c::NodeFactory<DeletePredicateProbe>;
+    static GCArgs prepare(c::PlanningOwnerAccess &, std::string name, bool fail = false) { return {std::move(name), fail}; }
+public:
+    DeletePredicateProbe(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Predicate(access), fields_(std::make_tuple(std::move(args.name), args.fail, 0)) {}
+    const std::string &name() const override { return fields_.get<0>(); }
+    Children children() const override { return {}; }
+    std::string describe() const override { ++fields_.get<2>(); if (fields_.get<1>()) throw std::runtime_error("predicate diagnostic unavailable"); return name(); }
+    int reads() const { return fields_.get<2>(); }
+    void Trace(cppgc::Visitor *visitor) const override { Predicate::Trace(visitor); fields_.Trace(visitor); }
+private:
+    mutable c::PlanningFields<std::string, bool, int> fields_;
+};
+void delete_filters_source_contracts() {
+    auto access = c::CurrentAccess::get(); using Predicates = c::DeleteFromTableWithFilters::Predicates;
+    const auto table = make<c::UnresolvedRelation>(std::vector<std::string>{"hidden_target"});
+    const auto yes = make<c::connector::filter::AlwaysTrue>();
+    const auto no = make<c::connector::filter::AlwaysFalse>();
+    const auto node = make<c::DeleteFromTableWithFilters>(table, Predicates{yes, no, yes});
+    check(node->table() == table && node->condition() == Predicates{yes, no, yes} && node->children().empty() && node->expressions().empty() &&
+        node->input_set().empty() && node->references().empty() && node->output().empty() && node->has_own_pattern(c::TreePattern::COMMAND) &&
+        !dynamic_cast<const c::SupportsSubquery *>(node.operator->()), "metadata delete is a LeafCommand: table and ordered duplicate predicates are non-child Product fields, not Catalyst expression slots");
+    check(node->resolved() && !table->resolved(), "source leaf resolution does not reinterpret the hidden table as a child or revalidate translated filters");
+    int visited = 0, expressions = 0;
+    const auto unchanged = node->transform_down([&](const c::LogicalPlan::Ptr &) -> std::optional<c::LogicalPlan::Ptr> { ++visited; return {}; });
+    const auto no_expressions = node->map_expressions([&](const Expr &expr) -> Expr { ++expressions; return expr; });
+    check(unchanged == node && no_expressions == node && visited == 1 && expressions == 0, "ordinary LP/expression rewrite never promotes hidden table or connector predicates into traversed child/expression domains");
+    const auto key1 = make<c::connector::FieldReference>(std::vector<std::string>{"key"});
+    const auto key2 = make<c::connector::FieldReference>(std::vector<std::string>{"key"});
+    const auto p1 = make<c::connector::filter::PredicateValue>("IS_NULL", c::connector::Expression::Children{key1});
+    const auto p2 = make<c::connector::filter::PredicateValue>("IS_NULL", c::connector::Expression::Children{key2});
+    const auto a = make<c::DeleteFromTableWithFilters>(table, Predicates{p1});
+    const auto b = make<c::DeleteFromTableWithFilters>(table->clone(), Predicates{p2});
+    check(!access.same_identity(p1, p2) && a->fast_equals(*b) && a->hash_code() == b->hash_code() && a->references().empty() && a->expressions().empty(),
+        "Product Seq equality/hash delegate actual Predicate value contract, not only object identity or SQL description");
+    const auto reordered = make<c::DeleteFromTableWithFilters>(table, Predicates{no, yes, yes});
+    const auto fewer = make<c::DeleteFromTableWithFilters>(table, Predicates{yes, no});
+    const auto other_table = make<c::DeleteFromTableWithFilters>(make<c::UnresolvedRelation>(std::vector<std::string>{"other"}), node->condition());
+    check(!node->fast_equals(*reordered) && !node->fast_equals(*fewer) && !node->fast_equals(*other_table), "sequence order/multiplicity and hidden table remain Product parameters");
+    check(node->arg_string(1) == table->simple_string(1) + ", [TRUE, ... 2 more fields]" &&
+        node->arg_string(0) == table->simple_string(0) + ", [... 3 more fields]" &&
+        node->arg_string(-1) == table->simple_string(-1) + ", [... 3 more fields]", "short argString shows non-child table and source sequence truncation/count behavior");
+    const auto empty = make<c::DeleteFromTableWithFilters>(table, Predicates{});
+    check(empty->arg_string(25) == table->simple_string(25) && empty->code_arguments().find("[]") != std::string::npos &&
+        empty->json_fields().size() == 2 && empty->json_fields()[1].first == "condition" && empty->json_fields()[1].second == "[]",
+        "empty predicate Seq is omitted in human args, retained in complete code and encoded [] by source JSON");
+    check(node->code_arguments().find("TRUE, FALSE, TRUE") != std::string::npos && node->json_fields().size() == 2 &&
+        node->json_fields()[0].first == "table" && node->json_fields()[0].second == table->to_json() && node->json_fields()[1].second == "null",
+        "complete code retains all predicates while JSON preserves source opaque nonempty Seq[Java Predicate] null behavior");
+    const auto first = make<DeletePredicateProbe>("first");
+    const auto failure = make<DeletePredicateProbe>("later", true);
+    const auto diagnostic_failure = make<c::DeleteFromTableWithFilters>(table, Predicates{first, failure});
+    rejects([&] { diagnostic_failure->arg_string(1); }, "predicate diagnostic unavailable");
+    check(first->reads() == 1 && failure->reads() == 1, "strict Seq formatting observes every predicate before maxFields truncation");
+    const auto opaque = make<DeletePredicateProbe>("opaque", true);
+    const auto opaque_node = make<c::DeleteFromTableWithFilters>(table, Predicates{opaque});
+    const auto opaque_clone = opaque_node->clone();
+    check(opaque_clone->fast_equals(*opaque_node) && opaque_clone->hash_code() == opaque_node->hash_code() &&
+        opaque_node->json_fields()[1].second == "null" && opaque->reads() == 0,
+        "clone/equality/hash/source JSON do not invoke provider diagnostic callbacks");
+    const c::TreeNodeTag<std::string> tag{"delete-filters-copy"}; node->set_tag_value(tag, std::string("kept"));
+    check(!node->clone()->analyzed() && !table->analyzed(), "unanalysed leaf clone does not mark hidden table");
+    node->set_analyzed();
+    const auto clone = cast<const c::DeleteFromTableWithFilters>(node->clone());
+    check(clone->fast_equals(*node) && clone->hash_code() == node->hash_code() && clone->table() == table && clone->condition() == node->condition() &&
+        clone->analyzed() && !table->analyzed() && clone->get_tag_value(tag) == node->get_tag_value(tag),
+        "inherited leaf clone keeps hidden table/predicate identities and restores root tags/analyzed only");
+    Predicates wide; for (int i = 0; i < 30; ++i) wide.push_back(yes);
+    const auto many = make<c::DeleteFromTableWithFilters>(table, wide);
+    const auto complete_code = many->code_arguments();
+    size_t true_count = 0;
+    for (size_t start = 0; (start = complete_code.find("TRUE", start)) != std::string::npos; start += 4) ++true_count;
+    check(many->arg_string(1).find("... 29 more fields") != std::string::npos && true_count == 30,
+        "complete code retains all thirty predicates independently of short field limits");
+    rejects([&] { make<c::DeleteFromTableWithFilters>(c::LogicalPlan::Ptr{}, Predicates{}); }, "requires its table");
+    rejects([&] { make<c::DeleteFromTableWithFilters>(table, Predicates{c::connector::filter::Predicate::Ptr{}}); }, "requires actual predicates");
+}
+
+class UpdateOutputProbe final : public c::LeafNode {
+    struct GCArgs { PreparedOrigin origin; PreparedChildren children; cppgc::Member<const c::LogicalPlan> delegate; bool fail; };
+    friend struct c::NodeFactory<UpdateOutputProbe>;
+    static GCArgs prepare(c::PlanningOwnerAccess &access, Ptr delegate, bool fail = false) { return {capture_origin(), prepare_children(access, {}), access.member(delegate), fail}; }
+public:
+    UpdateOutputProbe(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : LeafNode(access, std::move(args.origin), std::move(args.children)), fields_(std::make_tuple(args.delegate, args.fail, 0)) {}
+    Attrs output() const override { ++fields_.get<2>(); if (fields_.get<1>() && fields_.get<2>() == 1) throw std::runtime_error("update output unavailable"); return delegate()->output(); }
+    int reads() const { return fields_.get<2>(); }
+    std::string node_name() const override { return "UpdateOutputProbe"; }
+    std::string arg_string(int32_t) const override { return {}; }
+    std::string code_arguments() const override { return {}; }
+    JsonFields json_fields() const override { return {}; }
+    void Trace(cppgc::Visitor *visitor) const override { LeafNode::Trace(visitor); fields_.Trace(visitor); }
+protected:
+    Expressions expression_arguments() const override { return {}; }
+    Ptr copy_with_children(Children children) const override { if (!children.empty()) throw std::invalid_argument("update output probe leaf"); return make<UpdateOutputProbe>(delegate(), fields_.get<1>()); }
+    Ptr copy_with_expressions(Expressions expressions) const override { if (!expressions.empty()) throw std::invalid_argument("update output probe expressions"); return copy_with_children({}); }
+    bool same_parameters(const c::LogicalPlan &other) const override { const auto &p = static_cast<const UpdateOutputProbe &>(other); return delegate()->fast_equals(*p.delegate()) && fields_.get<1>() == p.fields_.get<1>(); }
+    size_t parameter_hash() const override { return delegate()->hash_code() * 31U + size_t(fields_.get<1>()); }
+private:
+    Ptr delegate() const { return c::CurrentAccess::get().local(fields_.get<0>()); }
+    mutable c::PlanningFields<cppgc::Member<const c::LogicalPlan>, bool, int> fields_;
+};
+void update_table_source_contracts() {
+    auto access = c::CurrentAccess::get(); using Assignments = c::MergeAction::Assignments;
+    const auto column = make<c::AttributeReference>("column", d::LogicalType::INTEGER, false);
+    const auto table = make<c::LocalRelation>(Attrs{column});
+    const auto value = make<c::Literal>(d::Value::INTEGER(7));
+    const auto truth = make<c::Literal>(d::Value::BOOLEAN(true));
+    const auto assignment = make<c::Assignment>(column, value);
+    const auto node = make<c::UpdateTable>(table, Assignments{assignment}, std::optional<Expr>(truth));
+    check(node->children().to_vector() == c::LogicalPlan::Children{table} && node->assignments() == Assignments{assignment} &&
+        node->expressions().size() == 2 && node->expressions()[0] == assignment && node->expressions()[1] == truth &&
+        dynamic_cast<const c::SupportsSubquery *>(node.operator->()) && node->output().empty() && node->missing_input().empty() && node->resolved() && node->aligned(),
+        "UpdateTable keeps three fields, ordered Assignment/condition expression domain, table input and inherited command/subquery roles");
+    check(assignment->key() == column && assignment->value() == value && !assignment->nullable() && assignment->arg_string(25).empty() &&
+        assignment->sql() == column->sql() + " = " + value->sql() && assignment->json_fields().size() == 2,
+        "necessary Assignment retains binary/unevaluable/key-value SQL and two-field JSON while argString excludes children");
+    rejects([&] { assignment->data_type(); }, "nullable");
+    ConfScope{}.with_sql_conf({{"spark.sql.debug.maxToStringFields", "1"}}, [&] {
+        check(assignment->simple_string(999) == "assignment(" + column->simple_string(1) + ", ... 1 more fields)", "Assignment Expression.simpleString uses current SQLConf limit rather than caller maxFields");
+    });
+    const auto copy = cast<const c::Assignment>(assignment->clone());
+    check(copy->fast_equals(*assignment) && copy->hash_code() == assignment->hash_code(), "Assignment expression clone preserves binary Product semantics");
+    const auto nullable = make<c::AttributeReference>("column", d::LogicalType::INTEGER, true);
+    const auto wrong_key = make<c::Assignment>(make<c::AttributeReference>("other", d::LogicalType::INTEGER), value);
+    check(!make<c::UpdateTable>(table, Assignments{wrong_key}, std::optional<Expr>{})->aligned() &&
+        !make<c::UpdateTable>(table, Assignments{}, std::optional<Expr>{})->aligned() &&
+        !make<c::UpdateTable>(table, Assignments{make<c::Assignment>(column, nullable)}, std::optional<Expr>{})->aligned(),
+        "alignment requires width/name-compatible Attribute keys and directional top-level NULL without reordering or casting");
+    const auto wide_value = make<c::Literal>(d::Value::BIGINT(7));
+    check(!make<c::UpdateTable>(table, Assignments{make<c::Assignment>(column, wide_value)}, std::optional<Expr>{})->aligned(), "aligned does not silently coerce BIGINT value to INTEGER target");
+    const auto untyped_value = make<c::Assignment>(column, value);
+    const auto non_attr_key = make<c::Assignment>(truth, untyped_value);
+    check(!make<c::UpdateTable>(table, Assignments{non_attr_key}, std::optional<Expr>{})->aligned(), "non-Attribute key short-circuits before requesting unsupported value dataType");
+    const auto folded_key = make<c::AttributeReference>("COLUMN", d::LogicalType::INTEGER, false);
+    const auto folded_assignment = make<c::Assignment>(folded_key, value);
+    const auto folded = make<c::UpdateTable>(table, Assignments{folded_assignment}, std::optional<Expr>{});
+    ConfScope{}.with_sql_conf({{"spark.sql.caseSensitive", "false"}}, [&] { check(folded->aligned(), "assignment key uses source SQLConf case-insensitive resolver, not key ExprId equality"); });
+    ConfScope{}.with_sql_conf({{"spark.sql.caseSensitive", "true"}}, [&] {
+        check(folded->aligned() && !cast<const c::UpdateTable>(folded->make_copy({table}))->aligned(), "source lazy aligned caches its first result; fresh copy resolves names under current config");
+    });
+    const auto source_table = make<UpdateOutputProbe>(table);
+    const auto cached = make<c::UpdateTable>(source_table, Assignments{assignment}, std::optional<Expr>{});
+    check(cached->aligned() && cached->aligned() && source_table->reads() == 1, "aligned true cached without repeated table output access");
+    check(cast<const c::UpdateTable>(cached->make_copy({source_table}))->aligned() && source_table->reads() == 2, "new copy resets lazy alignment cache");
+    const auto false_table = make<UpdateOutputProbe>(table);
+    const auto cached_false = make<c::UpdateTable>(false_table, Assignments{}, std::optional<Expr>{});
+    check(!cached_false->aligned() && !cached_false->aligned() && false_table->reads() == 1, "aligned false also cached");
+    const auto retry_table = make<UpdateOutputProbe>(table, true);
+    const auto retry = make<c::UpdateTable>(retry_table, Assignments{assignment}, std::optional<Expr>{});
+    rejects([&] { retry->aligned(); }, "update output unavailable");
+    check(retry->aligned() && retry->aligned() && retry_table->reads() == 2, "failed lazy alignment initialization publishes no value and retries");
+    const auto raw = make<c::AttributeReference>("column", d::LogicalType::VARCHAR, true,
+        c::MetadataBuilder().put("__CHAR_VARCHAR_TYPE_STRING", std::string("varchar(8)")).build());
+    const auto raw_node = make<c::UpdateTable>(make<c::LocalRelation>(Attrs{raw}), Assignments{non_attr_key}, std::optional<Expr>{});
+    rejects([&] { raw_node->aligned(); }, "requires qualified original-type parsing");
+    const auto nested_type = d::LogicalType::STRUCT({{"nested", d::LogicalType::INTEGER}});
+    const auto nested_required = c::TypeAnnotations::struct_type(nested_type, {{"nested", d::LogicalType::INTEGER, false, {}, {}}});
+    const auto nested_nullable = c::TypeAnnotations::struct_type(nested_type, {{"nested", d::LogicalType::INTEGER, true, {}, {}}});
+    const auto nested_target = make<c::AttributeReference>("nested_column", nested_type, true)->with_type_annotations(nested_required);
+    const auto nested_value = make<c::AttributeReference>("value", nested_type, false)->with_type_annotations(nested_nullable);
+    check(!make<c::UpdateTable>(make<c::LocalRelation>(Attrs{nested_target}), Assignments{make<c::Assignment>(nested_target, nested_value)}, std::optional<Expr>{})->aligned(),
+        "assignment metadata uses the shared directional nested NULL contract without a second type engine");
+    const auto row_provider = make<ReplaceTargetTableProbe>(true);
+    const auto source = make<c::DataSourceV2Relation>(row_provider, Attrs{column});
+    const auto single_alias = make<c::SubqueryAlias>("one", source);
+    const auto double_alias = make<c::SubqueryAlias>("two", single_alias);
+    const auto source_update = make<c::UpdateTable>(source, Assignments{assignment}, std::optional<Expr>{});
+    const auto alias_update = make<c::UpdateTable>(single_alias, Assignments{assignment}, std::optional<Expr>{});
+    const auto double_update = make<c::UpdateTable>(double_alias, Assignments{assignment}, std::optional<Expr>{});
+    check(source_update->rewritable() && alias_update->rewritable() && double_update->rewritable() &&
+        source_update->skip_schema_resolution() && alias_update->skip_schema_resolution() && !double_update->skip_schema_resolution() &&
+        !node->rewritable() && !node->skip_schema_resolution(),
+        "rewritable eliminates all root aliases, while source skipSchemaResolution checks only direct NamedRelation or one alias");
+    check(!make<c::UpdateTable>(source, Assignments{make<c::Assignment>(column, wide_value)}, std::optional<Expr>{})->aligned(), "accept-any-schema flag does not redefine the source aligned predicate");
+    const auto new_table = make<c::LocalRelation>(Attrs{nullable});
+    const auto replaced = cast<const c::UpdateTable>(node->with_new_children({new_table}));
+    const auto mapped = cast<const c::UpdateTable>(node->map_expressions([&](const Expr &expr) -> Expr { if (expr == assignment) return make<c::Assignment>(column, column); return truth; }));
+    check(replaced->table() == new_table && replaced->assignments() == node->assignments() && replaced->condition() == node->condition() &&
+        mapped->table() == table && mapped->assignments()[0]->value() == column && mapped->condition() == node->condition(), "child/expression copies retain three-field shape and reset derived state");
+    const auto empty = make<c::UpdateTable>(make<c::LocalRelation>(Attrs{}), Assignments{}, std::optional<Expr>{});
+    check(empty->arg_string(25).empty() && empty->aligned(), "empty source assignments/None condition are omitted from human args and remain representable metadata");
+    check(node->arg_string(1).find(assignment->simple_string(1)) != std::string::npos && node->json_fields().size() == 3 &&
+        node->json_fields()[1].first == "assignments" && node->code_arguments().find(assignment->as_code()) != std::string::npos && node->code_arguments().find("Some(") != std::string::npos,
+        "UpdateTable full diagnostics retain table, assignments and optional condition rather than only printing a predicate");
+    const c::TreeNodeTag<std::string> tag{"update-copy"}; node->set_tag_value(tag, std::string("kept"));
+    check(!node->clone()->analyzed(), "unanalysed update clone remains unanalysed"); node->set_analyzed();
+    const auto cloned = cast<const c::UpdateTable>(node->clone());
+    check(cloned->fast_equals(*node) && cloned->hash_code() == node->hash_code() && cloned->analyzed() && cloned->table()->analyzed() &&
+        !access.same_identity(cloned->table(), table) && cloned->assignments() == node->assignments() && cloned->condition() == node->condition() && cloned->get_tag_value(tag) == node->get_tag_value(tag),
+        "inherited Update clone copies table, preserves non-child Assignment/condition objects, restores tags/analyzed and resets lazy caches");
+    rejects([&] { make<c::UpdateTable>(table, Assignments{c::PlanningBorrow<const c::Assignment>{}}, std::optional<Expr>{}); }, "missing update assignment");
+    rejects([&] { make<c::UpdateTable>(table, Assignments{}, std::optional<Expr>(Expr{})); }, "missing update condition");
+}
+
+void merge_table_source_contracts() {
+    auto access = c::CurrentAccess::get(); using Actions = c::MergeIntoTable::Actions; using Assignments = c::MergeAction::Assignments;
+    const auto target_attr = make<c::AttributeReference>("value", d::LogicalType::INTEGER, false);
+    const auto source_attr = make<c::AttributeReference>("value", d::LogicalType::INTEGER, false);
+    const auto target = make<c::LocalRelation>(Attrs{target_attr});
+    const auto source = make<c::LocalRelation>(Attrs{source_attr});
+    const auto truth = make<c::Literal>(d::Value::BOOLEAN(true));
+    const auto no = make<c::Literal>(d::Value::BOOLEAN(false));
+    const auto assignment = make<c::Assignment>(target_attr, source_attr);
+    const auto update = make<c::UpdateAction>(std::optional<Expr>{}, Assignments{assignment});
+    const auto deletion = make<c::DeleteAction>(std::optional<Expr>{});
+    const auto insertion = make<c::InsertAction>(std::optional<Expr>(truth), Assignments{assignment});
+    const auto update_star = make<c::UpdateStarAction>(std::optional<Expr>{});
+    const auto insert_star = make<c::InsertStarAction>(std::optional<Expr>(truth));
+    const auto node = make<c::MergeIntoTable>(target, source, truth, Actions{update, deletion}, Actions{insertion}, Actions{update}, true);
+    check(node->children().to_vector() == c::LogicalPlan::Children{target, source} && node->matched_actions() == Actions{update, deletion} &&
+        node->not_matched_actions() == Actions{insertion} && node->not_matched_by_source_actions() == Actions{update} && node->with_schema_evolution() &&
+        node->expressions().to_vector() == Exprs{truth, update, deletion, insertion, update} && node->output().empty() &&
+        dynamic_cast<const c::SupportsSubquery *>(node.operator->()) && node->resolved() && node->duplicate_resolved() && node->aligned(),
+        "MergeIntoTable preserves seven fields, ordered target/source and action-group expression domains with inherited command/subquery roles");
+    const auto duplicate = make<c::MergeIntoTable>(target, target, truth, Actions{deletion}, Actions{}, Actions{}, false);
+    check(!duplicate->duplicate_resolved() && duplicate->resolved(), "duplicateResolved checks ExprId-set overlap separately from inherited resolved");
+    const auto reassigned_groups = make<c::MergeIntoTable>(target, source, truth, Actions{update}, Actions{deletion, insertion}, Actions{update}, true);
+    const auto no_evolution = make<c::MergeIntoTable>(target, source, truth, node->matched_actions(), node->not_matched_actions(), node->not_matched_by_source_actions(), false);
+    check(!node->fast_equals(*reassigned_groups) && !node->fast_equals(*no_evolution) && node->code_arguments() != reassigned_groups->code_arguments(),
+        "same flattened action order does not erase group boundaries or schema-evolution Product flag");
+    check(!update_star->resolved() && !insert_star->resolved() && !update_star->nullable() && deletion->children().empty() &&
+        update->children().size() == 1 && insertion->children().size() == 2 && insertion->children()[0] == truth && insertion->children()[1] == assignment,
+        "sealed five action kinds retain optional condition/assignment child order and permanently unresolved star markers");
+    rejects([&] { update->data_type(); }, "dataType");
+    check(update->arg_string(25).empty() && deletion->arg_string(25).empty() && update->json_fields().size() == 2 &&
+        deletion->json_fields().size() == 1 && update->code_arguments().find(assignment->as_code()) != std::string::npos,
+        "MergeAction argString excludes children while complete diagnostics preserve each source constructor's fields");
+    ConfScope{}.with_sql_conf({{"spark.sql.debug.maxToStringFields", "1"}}, [&] {
+        check(update->simple_string(999) == "updateaction(None, ... 1 more fields)" && deletion->simple_string(0) == "deleteaction(None)",
+            "action Expression.simpleString flattens assignments after Option condition and uses current SQLConf limit");
+    });
+    const auto changed_action = cast<const c::UpdateAction>(update->with_condition(std::optional<Expr>(no)));
+    const auto expression_clone = cast<const c::InsertAction>(insertion->clone());
+    check(changed_action->assignments() == update->assignments() && *changed_action->condition() == no &&
+        expression_clone->fast_equals(*insertion) && expression_clone->hash_code() == insertion->hash_code(), "action condition replacement and Expression clone preserve assignment/kind Product contracts");
+    const auto reads = make<UpdateOutputProbe>(target);
+    const auto counted = make<c::MergeIntoTable>(reads, source, truth, Actions{update, deletion}, Actions{insertion}, Actions{update}, false);
+    check(counted->aligned() && counted->aligned() && reads->reads() == 3, "source aligned reads target output once per reached Update/Insert action, then caches true for whole Merge");
+    const auto unread = make<UpdateOutputProbe>(target, true);
+    check(make<c::MergeIntoTable>(unread, source, truth, Actions{deletion}, Actions{}, Actions{deletion}, false)->aligned() && unread->reads() == 0 &&
+        make<c::MergeIntoTable>(unread, source, truth, Actions{}, Actions{}, Actions{}, false)->aligned(), "DeleteAction and empty action set do not request target output during aligned");
+    const auto star = make<c::MergeIntoTable>(unread, source, truth, Actions{update_star}, Actions{insertion}, Actions{}, false);
+    check(!star->aligned() && !star->aligned() && unread->reads() == 0, "star action makes aligned false before later actions/target reads and caches false");
+    const auto bad_assignment = make<c::Assignment>(make<c::AttributeReference>("wrong", d::LogicalType::INTEGER), source_attr);
+    const auto bad_update = make<c::UpdateAction>(std::optional<Expr>{}, Assignments{bad_assignment});
+    const auto false_reads = make<UpdateOutputProbe>(target);
+    const auto invalid = make<c::MergeIntoTable>(false_reads, source, truth, Actions{bad_update}, Actions{insertion}, Actions{}, false);
+    check(!invalid->aligned() && !invalid->aligned() && false_reads->reads() == 1, "failed earlier action short-circuits later groups and caches false");
+    const auto retry_reads = make<UpdateOutputProbe>(target, true);
+    const auto retry = make<c::MergeIntoTable>(retry_reads, source, truth, Actions{update}, Actions{}, Actions{}, false);
+    rejects([&] { retry->aligned(); }, "update output unavailable");
+    check(retry->aligned() && retry_reads->reads() == 2 && cast<const c::MergeIntoTable>(retry->make_copy({retry_reads, source}))->aligned() && retry_reads->reads() == 3,
+        "failed Merge aligned initialization retries and fresh copies reset lazy state");
+    const auto relation = make<c::DataSourceV2Relation>(make<ReplaceTargetTableProbe>(true), Attrs{target_attr});
+    const auto alias = make<c::SubqueryAlias>("a", relation);
+    const auto aliases = make<c::SubqueryAlias>("b", alias);
+    const auto eligible = make<c::MergeIntoTable>(relation, source, truth, Actions{deletion}, Actions{}, Actions{}, false);
+    const auto single = make<c::MergeIntoTable>(alias, source, truth, Actions{deletion}, Actions{}, Actions{}, false);
+    const auto multiple = make<c::MergeIntoTable>(aliases, source, truth, Actions{deletion}, Actions{}, Actions{}, false);
+    check(eligible->rewritable() && single->rewritable() && multiple->rewritable() && eligible->skip_schema_resolution() &&
+        single->skip_schema_resolution() && !multiple->skip_schema_resolution() && !node->rewritable() && !node->skip_schema_resolution(),
+        "Merge helper target eligibility and one-level schema skip match their independent source alias rules");
+    const auto privileges = c::MergeIntoTable::get_write_privileges(Actions{deletion, update}, Actions{insertion, insert_star}, Actions{update_star, deletion});
+    check(privileges.size() == 3 && std::set<c::TableWritePrivilege>(privileges.begin(), privileges.end()) ==
+        std::set<c::TableWritePrivilege>{c::TableWritePrivilege::INSERT, c::TableWritePrivilege::UPDATE, c::TableWritePrivilege::DELETE} &&
+        c::MergeIntoTable::get_write_privileges({}, {}, {}).empty(), "companion collects distinct required privileges across all groups including unresolved star actions, without granting permissions");
+    const auto source2 = make<c::LocalRelation>(Attrs{make<c::AttributeReference>("other_source", d::LogicalType::INTEGER, false)});
+    const auto replaced = cast<const c::MergeIntoTable>(node->with_new_children({target, source2}));
+    const auto mapped = cast<const c::MergeIntoTable>(node->map_expressions([&](const Expr &expr) -> Expr { if (expr == truth) return no; if (expr == update) return changed_action; return expr; }));
+    check(replaced->source_table() == source2 && replaced->matched_actions() == node->matched_actions() && replaced->with_schema_evolution() &&
+        mapped->merge_condition() == no && mapped->matched_actions()[0] == changed_action && mapped->not_matched_actions() == node->not_matched_actions() &&
+        mapped->not_matched_by_source_actions()[0] == changed_action && mapped->target_table() == target && mapped->source_table() == source,
+        "binary-child and grouped-expression copies preserve all group boundaries/schema flag and replace only requested slots");
+    check(node->json_fields().size() == 7 && node->json_fields()[3].first == "matchedActions" && node->json_fields()[5].first == "notMatchedBySourceActions" &&
+        node->code_arguments().find("UpdateAction") != std::string::npos && node->arg_string(1).find("... 1 more fields") != std::string::npos &&
+        node->arg_string(1).rfind(", true") == node->arg_string(1).size() - 6, "full diagnostics retain seven fields and three groups while short args independently truncate nonempty action lists");
+    const c::TreeNodeTag<std::string> tag{"merge-clone"}; node->set_tag_value(tag, std::string("kept"));
+    check(!node->clone()->analyzed(), "unanalysed Merge clone remains unanalysed"); node->set_analyzed();
+    const auto cloned = cast<const c::MergeIntoTable>(node->clone());
+    check(cloned->fast_equals(*node) && cloned->hash_code() == node->hash_code() && cloned->analyzed() && cloned->target_table()->analyzed() && cloned->source_table()->analyzed() &&
+        !access.same_identity(cloned->target_table(), target) && !access.same_identity(cloned->source_table(), source) && cloned->matched_actions() == node->matched_actions() &&
+        cloned->merge_condition() == truth && cloned->get_tag_value(tag) == node->get_tag_value(tag), "inherited LP clone copies both plans, preserves non-child actions/condition and restores root tags/analyzed with fresh caches");
+    rejects([&] { c::MergeIntoTable::get_write_privileges(Actions{c::PlanningBorrow<const c::MergeAction>{}}, {}, {}); }, "missing merge action");
+}
+
+void v2_write_command_source_contracts() {
+    const auto a = make<c::AttributeReference>("a", d::LogicalType::INTEGER, false);
+    const auto query = make<c::LocalRelation>(Attrs{a});
+    const auto table = make<V2NamedRelationProbe>(Attrs{a});
+    const auto command = make<V2WriteProbe>(table, query, true);
+    check(command->children().to_vector() == c::LogicalPlan::Children{query} && command->table() == table && command->query() == query && command->is_by_name() &&
+        command->output().empty() && command->produced_attributes().empty() && dynamic_cast<const c::KeepAnalyzedQuery *>(command.operator->()) &&
+        dynamic_cast<const c::CTEInChildrenMarker *>(command.operator->()), "abstract V2 write keeps query as sole child and concrete storage/CTE roles distinct from table Product metadata");
+    check(command->resolved() && command->resolved() && command->output_checks() == 1, "source lazy resolved caches successful true metadata result");
+    check(command->output_resolved() && command->output_checks() == 2, "outputResolved itself remains an uncached source method");
+    const auto mismatch_table = make<V2NamedRelationProbe>(Attrs{make<c::AttributeReference>("A", d::LogicalType::INTEGER, false)});
+    const auto mismatch = make<V2WriteProbe>(mismatch_table, query);
+    check(!mismatch->resolved() && !mismatch->resolved() && mismatch->output_checks() == 1, "source lazy resolved also caches false; names remain exact regardless of by-name alignment policy");
+    const auto changed = cast<const V2WriteProbe>(command->with_new_table(mismatch_table));
+    check(changed->query() == query && !changed->resolved() && changed->output_checks() == 1, "new table copy resets derived resolution state and preserves query");
+    const auto failing = make<V2WriteProbe>(table, query, false, true);
+    rejects([&] { (void)failing->resolved(); }, "V2 output fact unavailable");
+    check(failing->resolved() && failing->output_checks() == 2, "failed lazy metadata initialization retries instead of caching an exception or false");
+    const auto pending_table = make<V2NamedRelationProbe>(Attrs{}, false, false, true);
+    const auto table_pending = make<V2WriteProbe>(pending_table, query);
+    check(!table_pending->resolved() && !table_pending->resolved() && table_pending->output_checks() == 0 && pending_table->output_reads() == 0,
+        "unresolved table short-circuits all schema checking and the false result stays cached");
+    const auto pending_query = make<TestLeaf>(9951, Attrs{}, Attrs{}, c::Statistics(1), false, false);
+    const auto skip = make<V2NamedRelationProbe>(Attrs{}, true, true, true);
+    const auto pending = make<V2WriteProbe>(skip, pending_query);
+    check(!pending->resolved() && pending->output_checks() == 0 && skip->output_reads() == 0, "skipSchemaResolution never bypasses unresolved query short-circuit");
+    rejects([&] { (void)pending->output_resolved(); }, "both resolved");
+    check(make<V2WriteProbe>(skip, query)->resolved() && skip->output_reads() == 0, "resolved skip-schema table avoids all schema-output reads");
+    const auto definition = make<c::CTERelationDef>(query);
+    const auto wrapped = cast<const V2WriteProbe>(command->with_cte_defs(c::WithCTE::Definitions{definition}));
+    check(wrapped->table() == table && cast<const c::WithCTE>(wrapped->query())->plan() == query && wrapped->children().size() == 1,
+        "CTEInChildren wraps only the query and does not transform the table Product field");
+    const auto compare = [&](d::LogicalType type, c::TypeAnnotationsPtr from, c::TypeAnnotationsPtr to) {
+        return V2WriteProbe::compatible(Attrs{make<c::AttributeReference>("x", type, false, c::Metadata{}, c::ExprId::new_expr_id(), std::vector<std::string>{}, from)},
+            Attrs{make<c::AttributeReference>("x", type, true, c::Metadata{}, c::ExprId::new_expr_id(), std::vector<std::string>{}, to)});
+    };
+    const auto structure = d::LogicalType::STRUCT({{"field", d::LogicalType::INTEGER}});
+    const auto strict = c::TypeAnnotations::struct_type(structure, {{"field", d::LogicalType::INTEGER, false, {}}});
+    const auto loose = c::TypeAnnotations::struct_type(structure, {{"field", d::LogicalType::INTEGER, true, {}}});
+    check(compare(structure, strict, loose) && !compare(structure, loose, strict), "source nested struct NULL compatibility is directional");
+    const auto list = d::LogicalType::LIST(structure);
+    const auto map = d::LogicalType::MAP(structure, list);
+    const auto strict_list = c::TypeAnnotations::collection(list, false, strict), loose_list = c::TypeAnnotations::collection(list, true, loose);
+    const auto strict_map = c::TypeAnnotations::map(map, false, strict, strict_list), loose_map = c::TypeAnnotations::map(map, true, loose, loose_list);
+    check(compare(list, strict_list, loose_list) && !compare(list, loose_list, strict_list) && compare(map, strict_map, loose_map) && !compare(map, loose_map, strict_map),
+        "nested LIST/MAP value and key field nullability follow source directional compatibility");
+    const auto tuple = d::LogicalType::TUPLE(d::vector<d::LogicalType>{d::LogicalType::INTEGER});
+    const auto tuple_a = c::TypeAnnotations::struct_type(tuple, {{"left", d::LogicalType::INTEGER, true, {}}});
+    const auto tuple_b = c::TypeAnnotations::struct_type(tuple, {{"right", d::LogicalType::INTEGER, true, {}}});
+    check(!compare(tuple, tuple_a, tuple_b), "native unnamed tuple annotations still retain source exact nested logical field names");
+    const auto metadata = c::MetadataBuilder{}.put("unrelated", true).build();
+    check(V2WriteProbe::compatible(Attrs{a}, Attrs{a->with_metadata(metadata)}) && !V2WriteProbe::compatible(Attrs{a}, Attrs{}) &&
+        !V2WriteProbe::compatible(Attrs{a->with_nullability(true)}, Attrs{a}), "unrelated metadata ignored, width and top-level NULL narrowing preserved");
+    const auto raw = c::MetadataBuilder{}.put("__CHAR_VARCHAR_TYPE_STRING", std::string("varchar(7)")).build();
+    const auto raw_attr = make<c::AttributeReference>("x", d::LogicalType::VARCHAR, false, raw);
+    rejects([&] { (void)V2WriteProbe::compatible(Attrs{raw_attr}, Attrs{raw_attr}); }, "qualified original-type parsing");
+    rejects([&] { (void)V2WriteProbe::compatible(Attrs{a}, Attrs{a->with_metadata(raw)}); }, "qualified original-type parsing");
+    rejects([&] { (void)make<V2WriteProbe>(query, query); }, "actual NamedRelation");
 }
 
 void cache_tail_description_contracts() {
@@ -5038,7 +7026,235 @@ void cache_tail_description_contracts() {
     check(cast<const col::InMemoryRelation>(full->clone())->stats_of_plan_to_cache()==c::Statistics(100,3) &&
         full->fast_equals(*empty) && full->hash_code()==empty->hash_code() && full->as_code()==empty->as_code(),"mutable statistics stay outside cache relation Product equality, hash and diagnostics");
     check(full->to_json().find("cache table")!=std::string::npos && full->to_json().find("storageLevel")!=std::string::npos && full->as_code().find(logical->as_code())!=std::string::npos,"cache diagnostics preserve builder metadata and actual plans without runtime/counters");
+    const auto order = make<c::SortOrder>(attr, c::SortDirection::ascending());
+    const auto ordered = make<col::InMemoryRelation>(Attrs{attr}, builder, c::SortOrder::Ordering{order}, c::Statistics(100, 3));
+    const auto storage = builder->storage_level()->to_string();
+    check(ordered->simple_string(0) == "InMemoryRelation [... 1 more fields], " + storage &&
+        ordered->simple_string(-1) == ordered->simple_string(0) && ordered->arg_string(0) == "[... 1 more fields], " + storage + ", [... 1 more fields]" &&
+        ordered->arg_string(1) == "[" + attr->simple_string(1) + "], " + storage + ", [" + order->simple_string(1) + ']',
+        "cache simpleString has its own output/storage layout while stringArgs includes independently truncated ordering");
+    const auto zero = make<col::InMemoryRelation>(Attrs{}, builder, c::SortOrder::Ordering{});
+    check(zero->simple_string(0) == "InMemoryRelation [], " + storage && zero->arg_string(0) == storage && zero->partition_statistics()->schema().empty(),
+        "explicit simpleString keeps empty output brackets but generic argString omits empty output and ordering sequences");
+    c::ColumnStat before; before.distinct_count = 1;
+    c::ColumnStat after; after.distinct_count = 2;
+    const auto other_attr = make<c::AttributeReference>("cache_other", d::LogicalType::INTEGER, true);
+    const c::Statistics initial(100, c::BigInt(3), c::AttributeMap<c::ColumnStat>({{attr, before}, {other_attr, before}}), true);
+    const auto mutable_relation = make<col::InMemoryRelation>(Attrs{attr}, builder, c::SortOrder::Ordering{}, initial);
+    const auto snapshot = cast<const col::InMemoryRelation>(mutable_relation->clone());
+    check(mutable_relation->compute_stats({}) == initial, "unmaterialized cache uses source plan statistics without invoking cache execution");
+    mutable_relation->update_stats(9, c::AttributeMap<c::ColumnStat>({{attr, after}}));
+    const auto updated = mutable_relation->stats_of_plan_to_cache();
+    check(updated.row_count == c::BigInt(9) && updated.size_in_bytes == 100 && updated.is_runtime && updated.attribute_stats.get(*attr)->distinct_count == c::BigInt(2) &&
+        updated.attribute_stats.get(*other_attr)->distinct_count == c::BigInt(1) && snapshot->stats_of_plan_to_cache() == initial,
+        "source updateStats replaces supplied column facts, retains other facts and does not mutate a clone's copied stats state");
+    const auto new_output = make<c::AttributeReference>("renamed_cache", d::LogicalType::INTEGER, false);
+    const auto changed_output = mutable_relation->with_output(Attrs{new_output});
+    check(changed_output->cache_builder() == builder && changed_output->stats_of_plan_to_cache() == updated &&
+        changed_output->partition_statistics() != mutable_relation->partition_statistics() &&
+        changed_output->canonicalized()->fast_equals(*mutable_relation->canonicalized()),
+        "withOutput shares builder and copied mutable stats, regenerates derived statistics and canonicalizes output identities");
+    rejects([&] { (void)cast<const col::InMemoryRelation>(mutable_relation->canonicalized())->stats_of_plan_to_cache(); }, "no source plan statistics");
+    rejects([&] { (void)empty->compute_stats({}); }, "no source plan statistics");
+    using Transition = lemo::test::cache_description::DescriptionColumnarTransition;
+    const auto adapter = make<e::InputAdapter>(physical);
+    const auto transition = make<Transition>(adapter);
+    const auto whole = make<e::WholeStageCodegenExec>(transition, 1);
+    check(col::InMemoryRelation::convert_to_columnar_if_possible(whole) == physical &&
+        col::InMemoryRelation::convert_to_columnar_if_possible(transition) == adapter &&
+        col::InMemoryRelation::convert_to_columnar_if_possible(adapter) == adapter &&
+        col::InMemoryRelation::convert_to_columnar_if_possible(physical) == physical,
+        "source conversion strips only exact wrapper shapes, preserving ordinary InputAdapter and nonmatching plans");
+    const auto bare_transition = make<Transition>(physical);
+    const auto unmatched = make<e::WholeStageCodegenExec>(bare_transition, 2);
+    const auto plain_whole = make<e::WholeStageCodegenExec>(physical, 3);
+    check(col::InMemoryRelation::convert_to_columnar_if_possible(unmatched) == unmatched &&
+        col::InMemoryRelation::convert_to_columnar_if_possible(plain_whole) == plain_whole &&
+        col::InMemoryRelation::convert_to_columnar_if_possible(bare_transition) == physical,
+        "a WholeStage without the nested InputAdapter keeps the entire original wrapper, unlike a direct transition");
+    const auto failed = make<Transition>(physical, true, true);
+    rejects([&] { (void)make<col::CachedRDDBuilder>(builder->serializer(), builder->storage_level(), failed, std::optional<std::string>{}, logical, builder->session()); }, "cache display unavailable");
+    rejects([&] { (void)make<col::CachedRDDBuilder>(builder->serializer(), builder->storage_level(), failed, std::optional<std::string>{"named"}, logical, builder->session()); }, "cache mode unavailable");
+    rejects([&] { (void)col::InMemoryRelation::convert_to_columnar_if_possible({}); }, "actual plan");
+
 }
 
-int main(){try{const auto conf=lemo::test::initialize_planner_conf();lemo::execution::PlanningHeapHost host;host.invoke([](c::PlanningOwnerAccess &){main_contracts();resolution_and_metadata();statistics_and_constraints();unresolved_basic_nodes();remaining_small_descriptions();alter_table_property_descriptions();unresolved_catalog_descriptions();catalog_command_descriptions();control_command_descriptions();show_command_descriptions();time_travel_description();unresolved_identifier_description();function_command_descriptions();catalog_relation_descriptions();view_command_descriptions();describe_command_descriptions();expression_host_descriptions();existing_analysis_description_contracts();tvf_and_window_description_contracts();namespace_identifier_description_contracts();existing_catalog_command_description_contracts();cache_variable_description_contracts();basic_boundary_description_contracts();python_group_description_contracts();python_evaluation_description_contracts();scripting_leaf_description_contracts();serde_and_hint_description_contracts();resource_command_description_contracts();catalog_control_description_contracts();legacy_function_description_contracts();database_description_contracts();limit_domain_description_contracts();table_command_description_contracts();resolved_function_and_empty_contracts();boundary_placeholder_contracts();table_listing_description_contracts();partition_command_description_contracts();distribution_and_observation_contracts();configuration_and_json_description_contracts();cte_description_contracts();legacy_table_metadata_contracts();legacy_describe_contracts();directory_writer_description_contracts();filter_alias_description_contracts();create_sql_function_description_contracts();column_identity_description_contracts();legacy_column_schema_description_contracts();table_creation_description_contracts();ctas_description_contracts();data_source_create_table_contracts();insert_data_source_description_contracts();create_index_description_contracts();window_expand_description_contracts();column_definition_metadata_contracts();v2_table_specification_contracts();v2_create_table_description_contracts();v2_ctas_description_contracts();insert_into_statement_contracts();legacy_view_binding_contracts();legacy_analysis_view_contracts();create_temp_view_using_contracts();scripting_control_description_contracts();text_command_description_contracts();unresolved_data_source_description_contracts();v2_partition_description_contracts();merge_rows_description_contracts();lateral_asof_description_contracts();resolved_table_description_contracts();write_v2_description_contracts();python_group_diagnostic_contracts();inline_tvf_transpose_diagnostic_contracts();python_batch_map_contracts();object_mapping_description_contracts();object_group_description_contracts();r_object_description_contracts();procedure_description_contracts();existing_rdd_description_contracts(); v2_column_description_contracts(); cluster_by_description_contracts(); shape_description_contracts(); source_set_description_contracts();object_tail_description_contracts();project_schema_description_contracts();cache_tail_description_contracts(); metadata_resolution_origin_contracts();save_hive_description_contracts();});std::cout<<"Formal LogicalPlan contracts passed\n";return 0;}
+void range_expression_description_contracts() {
+    auto access = c::CurrentAccess::get();
+    const auto start = make<c::Literal>(d::Value::BIGINT(2));
+    const auto end = make<c::Literal>(d::Value::BIGINT(9));
+    const auto step = make<c::Literal>(d::Value::BIGINT(2));
+    const auto slices = make<c::Literal>(d::Value::INTEGER(3));
+    const auto one = c::Range::from_expressions(access, Exprs{end});
+    const auto two = c::Range::from_expressions(access, Exprs{start, end});
+    const auto three = c::Range::from_expressions(access, Exprs{start, end, step});
+    const auto four = c::Range::from_expressions(access, Exprs{start, end, step, slices});
+    check(one->start() == 0 && one->end() == 9 && one->step() == 1 && !one->num_slices() &&
+        two->start() == 2 && two->step() == 1 && three->step() == 2 && four->num_slices() == 3,
+        "Range expression forms preserve source defaults and optional slices");
+    const auto require_error = [&](Expr expression, const char *condition, const char *state) {
+        try { (void)c::Range::to_long(expression, 2, "end"); }
+        catch (const c::AnalysisException &error) {
+            check(error.condition == condition && error.sql_state == state, "Range source error identity");
+            if (error.condition == "UNEXPECTED_INPUT_TYPE")
+                check(error.parameters.at("paramIndex") == "second", "source Range parameter ordinal");
+            return;
+        }
+        throw std::runtime_error("Range must reject invalid control expression");
+    };
+    require_error(make<c::AttributeReference>("input", d::LogicalType::BIGINT), "NON_FOLDABLE_ARGUMENT", "42K08");
+    require_error(make<c::Literal>(d::Value(d::LogicalType::BIGINT)), "UNEXPECTED_INPUT_TYPE", "42K09");
+    rejects([&] { c::Range::to_long(slices, 2, "end"); }, "constant-evaluation adapter");
+    class OrderedAdapter final : public c::RangeExpressionAdapter {
+    public:
+        std::optional<d::Value> cast_and_evaluate(Expr expression, const d::LogicalType &target) const override {
+            auto access = c::CurrentAccess::get();
+            const auto literal = access.cast<const c::Literal>(expression);
+            if (!literal) throw std::runtime_error("fixture expects a literal");
+            const auto value = literal->value().GetValue<int64_t>();
+            values.push_back(value);
+            if (value == 99) throw std::runtime_error("Range fixture evaluation failure");
+            if (value == 98) return d::Value("wrong bound type");
+            if (value == 97) return std::nullopt;
+            if (target == d::LogicalType::INTEGER) return d::Value::INTEGER(static_cast<int32_t>(value));
+            return d::Value::BIGINT(value);
+        }
+        mutable std::vector<int64_t> values;
+    } adapter;
+    (void)c::Range::from_expressions(access, Exprs{start, end, step, slices}, &adapter);
+    check(adapter.values == std::vector<int64_t>({2, 9, 2, 3}), "Range evaluates controls left to right");
+    adapter.values.clear();
+    rejects([&] { c::Range::from_expressions(access, Exprs{start, end, make<c::Literal>(d::Value::BIGINT(0)),
+        make<c::Literal>(d::Value::INTEGER(99))}, &adapter); }, "fixture evaluation failure");
+    check(adapter.values == std::vector<int64_t>({2, 9, 0, 99}), "slices evaluation precedes zero-step validation");
+    rejects([&] { c::Range::to_long(make<c::Literal>(d::Value::BIGINT(98)), 1, "start", &adapter); }, "incompatible bound control type");
+    bool missing_cast_rejected = false;
+    try { c::Range::to_int(make<c::Literal>(d::Value::INTEGER(97)), 4, "numSlices", &adapter); }
+    catch (const c::AnalysisException &error) {
+        check(error.condition == "UNEXPECTED_INPUT_TYPE" && error.parameters.at("paramIndex") == "4th",
+            "absent implicit cast keeps source fourth-argument ordinal");
+        missing_cast_rejected = true;
+    }
+    check(missing_cast_rejected, "Range must reject an absent implicit cast");
+    const auto code = four->as_code();
+    check(code.find(four->output()[0]->as_code()) != std::string::npos && code.find("false") != std::string::npos &&
+        four->to_json().find("\"output\"") != std::string::npos, "Range diagnostics retain all six source fields");
+    const auto clone = cast<const c::Range>(four->clone());
+    const auto fresh = cast<const c::Range>(four->new_instance());
+    check(clone && clone->fast_equals(*four) && clone->hash_code() == four->hash_code() &&
+        clone->output()[0]->expr_id() == four->output()[0]->expr_id() && fresh &&
+        fresh->output()[0]->expr_id() != four->output()[0]->expr_id(), "Range copy and fresh instance retain distinct identity contracts");
+}
+
+void hive_relation_description_contracts() {
+    auto table = description_metadata(c::TableIdentifier("hive\"table", "db", "cat"));
+    table.table_type = c::CatalogTableType::EXTERNAL;
+    table.storage = {std::string("hdfs://warehouse/table"), std::string("input"), std::string("output"), std::string("serde"), true, {{"storage_key", "value"}}};
+    table.schema.fields.push_back({"partition", d::LogicalType::VARCHAR, true, {}, {}});
+    table.partition_column_names = {"partition"};
+    table.bucket_spec = c::BucketSpec(2, {"column"}, {"partition"}, 100);
+    table.comment = "full catalog descriptor";
+    table.collation = "UTF8_BINARY";
+    table.unsupported_features = {"one", "two"};
+    table.tracks_partitions_in_catalog = true;
+    const auto data = make<c::AttributeReference>("column", d::LogicalType::INTEGER, true);
+    const auto partition = make<c::AttributeReference>("partition", d::LogicalType::VARCHAR, false);
+    const c::CatalogTablePartition pruned{{{"partition", "x"}}, table.storage, {{"parameter", "kept"}}, 17, -1,
+        c::CatalogStatistics{19, c::BigInt(2), {}}};
+    c::ColumnStat column_stat;
+    column_stat.distinct_count = c::BigInt(3); column_stat.null_count = c::BigInt(0);
+    column_stat.min = d::Value::INTEGER(1); column_stat.max = d::Value::INTEGER(3);
+    column_stat.avg_len = 4; column_stat.max_len = 4;
+    column_stat.histogram = c::Histogram{1.5, {{1.0, 3.0, 3}}};
+    const c::Statistics fallback(42, c::BigInt(3), c::AttributeMap<c::ColumnStat>({{data, column_stat}}), true);
+    const auto relation = make<c::HiveTableRelation>(table, Attrs{data}, Attrs{partition}, std::optional<c::Statistics>{fallback},
+        std::optional<std::vector<c::CatalogTablePartition>>{{pruned}});
+    check(relation->children().empty() && relation->resolved() && relation->is_partitioned() &&
+        relation->output() == Attrs({data, partition}) && relation->expressions().to_vector() == Exprs({data, partition}) &&
+        !relation->max_rows() && !relation->max_rows_per_partition(), "Hive leaf retains ordered data/partition slots and source row-bound defaults");
+    check(relation->compute_stats({}) == fallback, "Hive fallback statistics returned without fabricating estimates");
+    const auto code = relation->as_code(), json = relation->to_json();
+    for (const auto *field : {"tableMeta", "dataCols", "partitionCols", "tableStats", "prunedPartitions"})
+        check(json.find(c::AnyTreeNode::quote_json(field)) != std::string::npos, "Hive JSON contains all five Product fields");
+    for (const auto *fact : {"hdfs://warehouse/table", "input", "output", "serde", "storage_key", "bucketSpec", "owner", "createVersion",
+            "full catalog descriptor", "UTF8_BINARY", "unsupportedFeatures", "ignoredProperties", "viewOriginalText", "parameter", "histogram", "isRuntime"})
+        check(code.find(fact) != std::string::npos && json.find(fact) != std::string::npos, "complete Hive catalog/statistics/partition diagnostics retain stored metadata");
+    check(code.find(data->as_code()) != std::string::npos && code.find(partition->as_code()) != std::string::npos &&
+        json.find(data->to_json()) != std::string::npos && json.find("\"table\":\"hive\\\"table\"") != std::string::npos,
+        "Hive attributes and quoted identifier are actual JSON values");
+    const auto clone = cast<const c::HiveTableRelation>(relation->clone());
+    const auto fresh = cast<const c::HiveTableRelation>(relation->new_instance());
+    check(clone && clone->fast_equals(*relation) && clone->hash_code() == relation->hash_code() &&
+        clone->as_code() == code && clone->to_json() == json && fresh && fresh->table_meta() == table &&
+        fresh->output()[0]->expr_id() != data->expr_id() && fresh->output()[1]->expr_id() != partition->expr_id() &&
+        fresh->table_stats() == relation->table_stats() && fresh->pruned_partitions() == relation->pruned_partitions(),
+        "Hive clone preserves identities while newInstance refreshes only output attributes");
+    const auto canonical = cast<const c::HiveTableRelation>(relation->canonicalized());
+    check(canonical && canonical->data_cols()[0]->expr_id() == c::ExprId(0) && canonical->partition_cols()[0]->expr_id() == c::ExprId(1) &&
+        !canonical->table_stats() && canonical->pruned_partitions() == relation->pruned_partitions() &&
+        canonical->table_meta().create_time == 0 && canonical->table_meta().ignored_properties.empty(),
+        "Hive canonicalization numbers data then partition slots, normalizes table, clears tableStats and retains pruning");
+    const auto absent = make<c::HiveTableRelation>(table, Attrs{data}, Attrs{partition});
+    const auto empty = make<c::HiveTableRelation>(table, Attrs{data}, Attrs{partition}, std::optional<c::Statistics>{},
+        std::optional<std::vector<c::CatalogTablePartition>>{std::vector<c::CatalogTablePartition>{}});
+    check(!absent->fast_equals(*empty) && absent->to_json().find("\"prunedPartitions\":null") != std::string::npos &&
+        empty->to_json().find("\"prunedPartitions\":[]") != std::string::npos, "absent pruning differs from present empty pruning");
+    rejects([&] { absent->compute_stats({}); }, "Table stats must be specified");
+    check(relation->simple_string(0) == "HiveTableRelation [... 4 more fields]" &&
+        relation->simple_string(1).find("... 3 more fields") != std::string::npos,
+        "Hive maxFields truncates outer metadata as well as individual column/partition sequences");
+    rejects([&] { make<c::HiveTableRelation>(description_metadata(c::TableIdentifier("unqualified")), Attrs{data}, Attrs{}); }, "database-qualified");
+    rejects([&] { make<c::HiveTableRelation>(table, Attrs{data->with_name("wrong")}, Attrs{partition}); }, "schema-typed");
+    rejects([&] { make<c::HiveTableRelation>(table, Attrs{data}, Attrs{}); }, "arity mismatch");
+    rejects([&] { make<c::HiveTableRelation>(table, Attrs{data->with_name("wrong")}, Attrs{}); }, "arity mismatch");
+    auto wide_table = description_metadata(); wide_table.schema.fields.clear();
+    Attrs wide;
+    for (int i = 0; i < 27; ++i) {
+        const auto name = "hive_column_" + std::to_string(i);
+        wide_table.schema.fields.push_back({name, d::LogicalType::INTEGER, true, {}, {}});
+        wide.push_back(make<c::AttributeReference>(name, d::LogicalType::INTEGER));
+    }
+    const auto wide_relation = make<c::HiveTableRelation>(wide_table, wide, Attrs{});
+    check(wide_relation->as_code().find(wide.back()->as_code()) != std::string::npos &&
+        wide_relation->to_json().find(wide.back()->to_json()) != std::string::npos,
+        "Hive complete diagnostics retain columns beyond the human display limit");
+    const auto conf = lemo::sql::internal::SQLConf::get();
+    const auto old_settings = conf->get_all_confs();
+    conf->set_conf_string("spark.sql.caseSensitive", "false");
+    check(make<c::HiveTableRelation>(table, Attrs{data->with_name("COLUMN")}, Attrs{partition->with_name("PARTITION")})->resolved(),
+        "Hive schema validation follows current source case-insensitive names and ignores slot nullability");
+    conf->set_conf_string("spark.sql.caseSensitive", "true");
+    rejects([&] { make<c::HiveTableRelation>(table, Attrs{data->with_name("COLUMN")}, Attrs{partition}); }, "schema-typed");
+    auto nested_table = description_metadata();
+    const auto source_type = d::LogicalType::STRUCT({{"item", d::LogicalType::INTEGER}});
+    const auto target_type = d::LogicalType::STRUCT({{"ITEM", d::LogicalType::INTEGER}});
+    nested_table.schema.fields = {{"column", source_type, false, {}, {}}};
+    const auto nested = make<c::AttributeReference>("column", target_type, true);
+    rejects([&] { make<c::HiveTableRelation>(nested_table, Attrs{nested}, Attrs{}); }, "schema-typed");
+    conf->set_conf_string("spark.sql.caseSensitive", "false");
+    check(make<c::HiveTableRelation>(nested_table, Attrs{nested}, Attrs{})->resolved(), "Hive nested name comparison follows the same resolver");
+    const auto wrong_nested = make<c::AttributeReference>("column", d::LogicalType::STRUCT({{"item", d::LogicalType::BIGINT}}));
+    rejects([&] { make<c::HiveTableRelation>(nested_table, Attrs{wrong_nested}, Attrs{}); }, "schema-typed");
+    table.stats = c::CatalogStatistics{512, {}, {}};
+    check(make<c::HiveTableRelation>(table, Attrs{data}, Attrs{partition}, std::optional<c::Statistics>{fallback})->compute_stats({}).size_in_bytes == 512,
+        "catalog statistics take precedence over fallback tableStats");
+    conf->set_conf_string("spark.sql.maxMetadataStringLength", "8");
+    const auto short_text = relation->simple_string(25);
+    check(short_text.find("Data Cols: [colu...") != std::string::npos && short_text.find("Partition Cols: [part...") != std::string::npos,
+        "Hive abbreviates individual metadata values under the current SQLConf");
+    auto unicode_table = description_metadata();
+    unicode_table.schema.fields = {{"汉字汉字汉字", d::LogicalType::INTEGER, true, {}, {}}};
+    const auto unicode = make<c::HiveTableRelation>(unicode_table, Attrs{make<c::AttributeReference>("汉字汉字汉字", d::LogicalType::INTEGER)}, Attrs{});
+    check(unicode->simple_string(25).find("Data Cols: [汉字汉字...") != std::string::npos,
+        "Hive metadata abbreviation counts UTF-16 units rather than UTF-8 bytes");
+    unicode_table.schema.fields[0].name = "aaa😀long";
+    const auto split_surrogate = make<c::HiveTableRelation>(unicode_table, Attrs{make<c::AttributeReference>("aaa😀long", d::LogicalType::INTEGER)}, Attrs{});
+    rejects([&] { split_surrogate->simple_string(25); }, "UTF-16 surrogate");
+    for (const auto *key : {"spark.sql.caseSensitive", "spark.sql.maxMetadataStringLength"}) {
+        const auto found = old_settings.find(key);
+        if (found == old_settings.end()) conf->unset_conf(key); else conf->set_conf_string(key, found->second);
+    }
+}
+
+int main(){try{const auto conf=lemo::test::initialize_planner_conf();lemo::execution::PlanningHeapHost host;host.invoke([](c::PlanningOwnerAccess &){main_contracts();range_expression_description_contracts();hive_relation_description_contracts();resolution_and_metadata();statistics_and_constraints();unresolved_basic_nodes();remaining_small_descriptions();alter_table_property_descriptions();unresolved_catalog_descriptions();catalog_command_descriptions();control_command_descriptions();show_command_descriptions();time_travel_description();unresolved_identifier_description();function_command_descriptions();catalog_relation_descriptions();view_command_descriptions();describe_command_descriptions();expression_host_descriptions();existing_analysis_description_contracts();tvf_and_window_description_contracts();namespace_identifier_description_contracts();existing_catalog_command_description_contracts();cache_variable_description_contracts();basic_boundary_description_contracts();python_group_description_contracts();python_evaluation_description_contracts();scripting_leaf_description_contracts();serde_and_hint_description_contracts();resource_command_description_contracts();catalog_control_description_contracts();legacy_function_description_contracts();database_description_contracts();limit_domain_description_contracts();table_command_description_contracts();resolved_function_and_empty_contracts();boundary_placeholder_contracts();table_listing_description_contracts();partition_command_description_contracts();distribution_and_observation_contracts();configuration_and_json_description_contracts();cte_description_contracts();legacy_table_metadata_contracts();legacy_describe_contracts();directory_writer_description_contracts();filter_alias_description_contracts();create_sql_function_description_contracts();column_identity_description_contracts();legacy_column_schema_description_contracts();table_creation_description_contracts();ctas_description_contracts();data_source_create_table_contracts();insert_data_source_description_contracts();create_index_description_contracts();window_expand_description_contracts();column_definition_metadata_contracts();v2_table_specification_contracts();v2_create_table_description_contracts();v2_ctas_description_contracts();insert_into_statement_contracts();legacy_view_binding_contracts();legacy_analysis_view_contracts();create_temp_view_using_contracts();scripting_control_description_contracts();text_command_description_contracts();unresolved_data_source_description_contracts();v2_partition_description_contracts();merge_rows_description_contracts();lateral_asof_description_contracts();resolved_table_description_contracts();write_v2_description_contracts();python_group_diagnostic_contracts();inline_tvf_transpose_diagnostic_contracts();python_batch_map_contracts();object_mapping_description_contracts();object_group_description_contracts();r_object_description_contracts();procedure_description_contracts();existing_rdd_description_contracts(); v2_column_description_contracts(); cluster_by_description_contracts(); shape_description_contracts(); source_set_description_contracts();object_tail_description_contracts();typed_filter_source_contracts();append_columns_source_contracts();append_with_object_source_contracts();project_schema_description_contracts();project_nested_schema_contracts();cache_tail_description_contracts();v2_write_command_source_contracts();append_data_source_contracts();overwrite_expression_source_contracts();overwrite_dynamic_source_contracts();row_level_write_source_contracts();replace_data_source_contracts();write_delta_source_contracts();delete_from_table_source_contracts();delete_filters_source_contracts();update_table_source_contracts();merge_table_source_contracts(); metadata_resolution_origin_contracts();logical_relation_source_contracts();insert_hadoop_source_contracts();write_files_source_contracts();save_hive_description_contracts();});std::cout<<"Formal LogicalPlan contracts passed\n";return 0;}
 catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

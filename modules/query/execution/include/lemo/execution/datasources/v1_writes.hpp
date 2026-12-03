@@ -13,6 +13,8 @@ class WriteFilesExecBase;
 using WriteOptions = std::map<std::string, std::string>;
 using TablePartitionSpec = std::map<std::string, std::string>;
 
+// V1Writes.scala:31-62: six required metadata methods, no Product fields
+// or default ordering. Concrete commands own descriptors and write admission.
 class V1WriteCommand : public command::DataWritingCommand {
 public:
     virtual PlanningBorrow<const FileFormat> file_format() const = 0;

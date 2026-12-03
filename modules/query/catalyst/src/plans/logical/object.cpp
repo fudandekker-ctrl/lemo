@@ -54,6 +54,22 @@ std::string class_text(ObjectArgumentClassPtr cls) {
     if (const auto native = CurrentAccess::get().cast<const NativeArgumentClassDescription>(cls)) return AnyTreeNode::quote_json(native->native_type().ToString());
     return object_tail_description::identity(cls);
 }
+std::string argument_schema_text(const PlanSchema &argument_schema, int32_t limit) {
+    // StructType extends Seq[StructField]: TreeNode.argString omits the empty
+    // sequence and truncates nonempty fields, rather than calling its toString.
+    const auto &fields = argument_schema.fields;
+    if (fields.empty()) return {};
+    const auto count = std::min(diagnostic_field_count(limit), fields.size());
+    std::string schema = "[";
+    for (size_t i = 0; i < count; ++i) {
+        if (i) schema += ", ";
+        // StructField.toString excludes metadata; native names/types are adapted.
+        schema += "StructField(" + AnyTreeNode::quote_json(fields[i].name) + ',' + fields[i].data_type.ToString() + ',' +
+            (fields[i].nullable ? "true" : "false") + ')';
+    }
+    if (count < fields.size()) { if (count) schema += ", "; schema += "... " + std::to_string(fields.size() - count) + " more fields"; }
+    return schema + ']';
+}
 bool function_deterministic(ObjectFunctionPtr function) {
     const auto scalar = CurrentAccess::get().cast<const NativeScalarFunction>(function);
     return scalar && scalar->deterministic();
@@ -139,9 +155,19 @@ SerializeFromObject::JsonFields SerializeFromObject::json_fields() const {
     return {{"serializer", text + ']'}, {"child", child()->to_json()}};
 }
 std::string SerializeFromObject::arg_string(int32_t fields) const {
-    std::string text; size_t index = 0;
-    for (const auto &expression : serializer()) { if (index++ == lemo::catalyst::diagnostic_field_count(fields)) { text += ", ..."; break; } if (index > 1) text += ", "; text += expression->simple_string(fields); }
-    return text;
+    const auto values = serializer();
+    if (values.empty()) return {};
+    const auto count = std::min(diagnostic_field_count(fields), values.size());
+    std::string text = "[";
+    for (size_t i = 0; i < count; ++i) {
+        if (i) text += ", ";
+        text += values[i]->simple_string(fields);
+    }
+    if (count < values.size()) {
+        if (count) text += ", ";
+        text += "... " + std::to_string(values.size() - count) + " more fields";
+    }
+    return text + ']';
 }
 AppendColumns::GCArgs AppendColumns::prepare(PlanningOwnerAccess &access, ObjectFunctionPtr func,
         ObjectArgumentClassPtr argument_class, PlanSchema argument_schema, Expression::Ptr deserializer, Serializer serializer, Ptr child) {
@@ -165,8 +191,14 @@ AppendColumns::AppendColumns(PlanningOwnerAccess &access, GCArgs &&args) noexcep
 PlanningBorrow<const AppendColumns> AppendColumns::from_encoders(PlanningOwnerAccess &access, ObjectFunctionPtr function,
         PlanningBorrow<const ObjectEncoderPlan> input, PlanningBorrow<const ObjectEncoderPlan> output, Ptr child, Attributes attributes) {
     if (!input || !output) throw std::invalid_argument("missing AppendColumns input/output encoder AST");
-    const auto deserializer = NodeFactory<UnresolvedDeserializer>::make(access, input->deserializer(), std::move(attributes));
-    return NodeFactory<AppendColumns>::make(access, function, input->runtime_class(), input->schema(), deserializer, output->named_expressions(), child);
+    // All three source companion forms observe input Class/schema/decoder,
+    // validate explicit input bindings, then request the output serializer.
+    const auto argument_class = input->runtime_class();
+    const auto argument_schema = input->schema();
+    const auto expression = input->deserializer();
+    const auto deserializer = NodeFactory<UnresolvedDeserializer>::make(access, expression, std::move(attributes));
+    const auto serializer = output->named_expressions();
+    return NodeFactory<AppendColumns>::make(access, function, argument_class, argument_schema, deserializer, serializer, child);
 }
 LogicalPlan::Attributes AppendColumns::new_columns() const {
     Attributes result;
@@ -221,7 +253,19 @@ size_t AppendColumns::parameter_hash() const {
     return hash;
 }
 std::string AppendColumns::arg_string(int32_t fields) const {
-    return function_name(func()) + ", " + class_text(argument_class()) + ", " + deserializer()->simple_string(fields);
+    std::string text = function_name(func()) + ", " + class_text(argument_class());
+    const auto schema = argument_schema_text(argument_schema(), fields);
+    if (!schema.empty()) text += ", " + schema;
+    text += ", " + deserializer()->simple_string(fields);
+    const auto values = serializer();
+    if (!values.empty()) {
+        const auto count = std::min(diagnostic_field_count(fields), values.size());
+        text += ", [";
+        for (size_t i = 0; i < count; ++i) { if (i) text += ", "; text += values[i]->simple_string(fields); }
+        if (count < values.size()) { if (count) text += ", "; text += "... " + std::to_string(values.size() - count) + " more fields"; }
+        text += ']';
+    }
+    return text;
 }
 std::string DeserializeToObject::code_arguments() const { return deserializer()->as_code() + ',' + output_obj_attr()->as_code() + ',' + child()->as_code(); }
 std::string SerializeFromObject::code_arguments() const { return object_tail_description::list(serializer(), false) + ',' + child()->as_code(); }
@@ -251,8 +295,13 @@ TypedFilter::GCArgs TypedFilter::prepare(PlanningOwnerAccess &access, NativeCall
 PlanningBorrow<const TypedFilter> TypedFilter::from_encoder(PlanningOwnerAccess &access, ObjectFunctionPtr function,
         PlanningBorrow<const ObjectEncoderPlan> encoder, Ptr child) {
     if (!encoder) throw std::invalid_argument("missing TypedFilter encoder AST");
-    const auto unresolved = NodeFactory<UnresolvedDeserializer>::make(access, encoder->deserializer(), Attributes{});
-    return NodeFactory<TypedFilter>::make(access, function, encoder->runtime_class(), encoder->schema(), unresolved, child);
+    // Source companion arguments are observed left to right: Class, schema, AST.
+    // Sequencing outside the C++ call also preserves the first provider error.
+    const auto argument_class = encoder->runtime_class();
+    const auto argument_schema = encoder->schema();
+    const auto deserializer = encoder->deserializer();
+    const auto unresolved = NodeFactory<UnresolvedDeserializer>::make(access, deserializer, Attributes{});
+    return NodeFactory<TypedFilter>::make(access, function, argument_class, argument_schema, unresolved, child);
 }
 std::string TypedFilter::code_arguments() const {
     return object_tail_description::identity(func()) + ',' + class_text(argument_class()) + ',' + object_plan_description::schema_fields_text(argument_schema().fields) + ',' + deserializer()->as_code() + ',' + child()->as_code();
@@ -298,7 +347,7 @@ size_t TypedFilter::parameter_hash() const {
 }
 AppendColumnsWithObject::GCArgs AppendColumnsWithObject::prepare(PlanningOwnerAccess &access, ObjectFunctionPtr func,
         Serializer child_serializer, Serializer new_columns_serializer, Ptr child) {
-    if (!func) throw std::invalid_argument("AppendColumnsWithObject requires a native callable");
+    if (!func) throw std::invalid_argument("AppendColumnsWithObject requires function metadata");
     auto origin = capture_origin();
     auto children = ObjectConsumer::prepare_children(access, Children{std::move(child)});
     const auto store = [&](const Serializer &values) {
@@ -363,6 +412,22 @@ AppendColumnsWithObject::JsonFields AppendColumnsWithObject::json_fields() const
 bool AppendColumns::deterministic() const { return function_deterministic(func()) && UnaryNode::deterministic(); }
 bool TypedFilter::deterministic() const { return function_deterministic(func()) && UnaryNode::deterministic(); }
 bool AppendColumnsWithObject::deterministic() const { return function_deterministic(func()) && ObjectConsumer::deterministic(); }
-std::string TypedFilter::arg_string(int32_t limit) const { return function_name(func()) + ", " + deserializer()->simple_string(limit); }
-std::string AppendColumnsWithObject::arg_string(int32_t) const { return function_name(func()); }
+std::string TypedFilter::arg_string(int32_t limit) const {
+    std::string text = function_name(func()) + ", " + class_text(argument_class());
+    const auto schema = argument_schema_text(argument_schema(), limit);
+    if (!schema.empty()) text += ", " + schema;
+    return text + ", " + deserializer()->simple_string(limit);
+}
+std::string AppendColumnsWithObject::arg_string(int32_t fields) const {
+    std::string text = function_name(func());
+    for (const auto &values : {child_serializer(), new_columns_serializer()}) {
+        if (values.empty()) continue;
+        const auto count = std::min(diagnostic_field_count(fields), values.size());
+        text += ", [";
+        for (size_t i = 0; i < count; ++i) { if (i) text += ", "; text += values[i]->simple_string(fields); }
+        if (count < values.size()) { if (count) text += ", "; text += "... " + std::to_string(values.size() - count) + " more fields"; }
+        text += ']';
+    }
+    return text;
+}
 } // namespace lemo::catalyst

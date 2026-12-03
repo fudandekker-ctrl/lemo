@@ -105,35 +105,28 @@ using catalyst_ingress_detail::BoundValues;
 using catalyst_ingress_detail::Builder;
 using catalyst_ingress_detail::require;
 c::LogicalPlan::Ptr build_catalyst_range(d::Connection &connection,const c::Expression::Children &arguments) {
-    require(!arguments.empty() && arguments.size()<=4,"Catalyst Range requires one to four expression arguments");
     auto access=execution::CurrentAccess::get();
-    CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));
-    const auto integer=[&](size_t position,const char *name,const d::LogicalType &target)->int64_t {
-        const auto &argument=arguments.at(position);
-        const auto parameter="Catalyst Range parameter "+std::to_string(position+1)+" ("+name+")";
-        if(!argument || !argument->resolved() || !argument->foldable())
-            throw std::invalid_argument(parameter+" requires a resolved foldable expression");
-        if(!can_implicitly_cast_native_operand(connection,argument,target))
-            throw std::invalid_argument(parameter+" has no native implicit "+target.ToString()+" conversion");
-        c::Expression::Ptr prepared=argument;
-        if(!prepared->data_type().EqualsIncludingCollation(target))
-            prepared=compiler.bind_cast(c::NodeFactory<c::Cast>::make(access,prepared,target));
-        const auto value=compiler.evaluate_constant(prepared);
-        if(value.IsNull() || !value.type().EqualsIncludingCollation(target))
-            throw std::invalid_argument(parameter+" requires a non-NULL "+target.ToString()+" value");
-        return value.GetValue<int64_t>();
+    class NativeRangeAdapter final : public c::RangeExpressionAdapter {
+    public:
+        explicit NativeRangeAdapter(d::Connection &connection)
+            : connection_(connection), compiler_(connection,c::AttributeSeq({})) {}
+        std::optional<d::Value> cast_and_evaluate(c::Expression::Ptr argument,const d::LogicalType &target) const override {
+            // Retain the established DuckDB computation/type-policy boundary.
+            // Literal privileges are checked before evaluation, not inferred
+            // from the value of an arbitrary foldable expression.
+            if(!can_implicitly_cast_native_operand(connection_,argument,target)) return std::nullopt;
+            if(!argument->data_type().EqualsIncludingCollation(target)) {
+                auto access=c::CurrentAccess::get();
+                argument=compiler_.bind_cast(c::NodeFactory<c::Cast>::make(access,argument,target));
+            }
+            return compiler_.evaluate_constant(argument);
+        }
+    private:
+        d::Connection &connection_;
+        CatalystExpressionCompiler compiler_;
     };
-    // Match the source constructor's left-to-right evaluation order. Defaults
-    // are numeric metadata and never become expressions retained by the LP.
-    int64_t start=0,end=0,step=1;std::optional<int32_t> slices;
-    if(arguments.size()==1)end=integer(0,"end",d::LogicalType::BIGINT);
-    else {
-        start=integer(0,"start",d::LogicalType::BIGINT);
-        end=integer(1,"end",d::LogicalType::BIGINT);
-        if(arguments.size()>2)step=integer(2,"step",d::LogicalType::BIGINT);
-        if(arguments.size()>3)slices=static_cast<int32_t>(integer(3,"numSlices",d::LogicalType::INTEGER));
-    }
-    return c::NodeFactory<c::Range>::make(access,start,end,step,slices);
+    const NativeRangeAdapter adapter(connection);
+    return c::Range::from_expressions(access,arguments,&adapter);
 }
 NativeQueryTable::GCArgs NativeQueryTable::prepare(c::PlanningOwnerAccess &access, BoundRelation relation, ReadBuilder read_builder) {
     auto native_relation = c::qualify_native(std::move(relation));

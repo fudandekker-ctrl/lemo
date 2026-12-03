@@ -4,10 +4,13 @@
 #include "lemo/execution/datasources/insert_into_hadoop_fs_relation_command.hpp"
 #include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include "lemo/catalyst/util/case_insensitive_string_map.hpp"
+#include "lemo/catalyst/plans/logical/catalog_metadata_description.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
 #include <algorithm>
 #include <limits>
 #include <set>
+#include <regex>
+#include <locale>
 
 namespace lemo::execution::datasources {
 namespace c = catalyst;
@@ -310,11 +313,127 @@ size_t InsertIntoHadoopFsRelationCommand::parameter_hash() const {
     if (const auto adapter = host()) hash = mix(hash, access.identity_hash(adapter));
     return mix(hash, strings_hash(output_column_names()));
 }
-std::string InsertIntoHadoopFsRelationCommand::arg_string(int32_t) const {
-    return output_path() + ", " + save_mode_name(mode());
+namespace {
+// Compiler diagnostics for the twelve source Product fields. The native host
+// is an execution binding, not a thirteenth source field or a provider callback.
+std::string insert_sequence(const std::vector<std::string> &items, int32_t maximum) {
+    const auto count = std::min(items.size(), c::diagnostic_field_count(maximum));
+    std::string text = "[";
+    for (size_t i = 0; i < count; ++i) { if (i) text += ", "; text += items[i]; }
+    if (c::diagnostic_fields_truncated(items.size(), maximum)) {
+        if (count) text += ", ";
+        text += "... " + std::to_string(items.size() - count) + " more fields";
+    }
+    return text + ']';
+}
+WriteOptions insert_redacted_map(WriteOptions values) {
+    const auto conf = sql::internal::SQLConf::get();
+    const auto redact = [&](const std::string &key, const std::string &source_default, const std::string &native_pattern) {
+        const auto configured = conf->get_conf_string(key, source_default).value_or(source_default);
+        if (!configured.empty() && configured != source_default)
+            throw c::UnsupportedMetadataOperation("custom Java SQLConf option redaction regex is not qualified");
+        std::regex pattern; pattern.imbue(std::locale::classic());
+        pattern.assign(configured.empty() ? "" : native_pattern, std::regex::ECMAScript | std::regex::icase);
+        for (auto &entry : values)
+            if (std::regex_search(entry.first, pattern) || std::regex_search(entry.second, pattern))
+                entry.second = "*********(redacted)";
+    };
+    redact("spark.sql.redaction.options.regex", "(?i)url", "url");
+    redact("spark.redaction.regex", "(?i)secret|password|token|access[.]?key", "secret|password|token|access[.]?key");
+    return values;
+}
+std::string insert_map_display(const WriteOptions &values, int32_t maximum) {
+    std::vector<std::string> items;
+    for (const auto &entry : insert_redacted_map(values)) items.push_back(entry.first + '=' + entry.second);
+    return insert_sequence(items, maximum);
+}
+std::string insert_attributes(const c::LogicalPlan::Attributes &attributes, bool json) {
+    std::string text = "[";
+    for (const auto &attribute : attributes) { if (text.size() > 1) text += ','; text += json ? attribute->to_json() : attribute->as_code(); }
+    return text + ']';
+}
+std::string insert_bucket_code(const std::optional<c::BucketSpec> &bucket) {
+    if (!bucket) return "None";
+    using c::catalog_metadata_description::strings;
+    return "Some(BucketSpec(" + std::to_string(bucket->num_buckets) + ',' + strings(bucket->bucket_column_names) + ',' + strings(bucket->sort_column_names) + "))";
+}
+std::string insert_strings_json(const std::vector<std::string> &values) {
+    if (values.empty()) return "[]";
+    return c::AnyTreeNode::quote_json(insert_sequence(values, sql::internal::SQLConf::get()->max_to_string_fields()));
+}
+std::string insert_bucket_json(const std::optional<c::BucketSpec> &bucket) {
+    if (!bucket) return "null";
+    return c::catalog_metadata_description::object({
+        {"product-class", c::AnyTreeNode::quote_json("org.apache.spark.sql.catalyst.catalog.BucketSpec")},
+        {"numBuckets", std::to_string(bucket->num_buckets)},
+        {"bucketColumnNames", insert_strings_json(bucket->bucket_column_names)},
+        {"sortColumnNames", insert_strings_json(bucket->sort_column_names)}});
+}
+bool insert_omit_serde() {
+    auto value = duckdb::StringUtil::Lower(sql::internal::SQLConf::get()->get_conf_string(
+        "spark.test.noSerdeInExplain", std::string("false")).value_or("false"));
+    const std::string long_s = u8"\u017f";
+    for (auto at = value.find(long_s); at != std::string::npos; at = value.find(long_s, at + 1)) value.replace(at, long_s.size(), "s");
+    if (value == "true") return true;
+    if (value == "false") return false;
+    throw std::invalid_argument("invalid boolean spark.test.noSerdeInExplain");
+}
+}
+std::string InsertIntoHadoopFsRelationCommand::arg_string(int32_t maximum) const {
+    std::string result = output_path();
+    const auto add = [&](const std::string &value) { result += ", " + value; };
+    if (!static_partitions().empty()) add(insert_map_display(static_partitions(), maximum));
+    add(if_partition_not_exists() ? "true" : "false");
+    const auto columns = partition_columns();
+    if (!columns.empty()) {
+        std::vector<std::string> items;
+        for (const auto &column : columns) items.push_back(column->simple_string(maximum));
+        add(insert_sequence(items, maximum));
+    }
+    if (const auto bucket = bucket_spec()) {
+        // Some(Product) uses the product's complete toString, not maxFields.
+        const auto join_names = [](const std::vector<std::string> &names) {
+            std::string text;
+            for (const auto &name : names) { if (!text.empty()) text += ", "; text += name; }
+            return text;
+        };
+        auto text = std::to_string(bucket->num_buckets) + " buckets, bucket columns: [" + join_names(bucket->bucket_column_names) + ']';
+        if (!bucket->sort_column_names.empty()) text += ", sort columns: [" + join_names(bucket->sort_column_names) + ']';
+        add(text);
+    }
+    add("FileFormat@" + std::to_string(c::CurrentAccess::get().identity_hash(file_format())));
+    if (!options().empty()) add(insert_map_display(options(), maximum));
+    // The ordinary query child is omitted from TreeNode.argString.
+    add(save_mode_name(mode()));
+    if (const auto table = catalog_table()) {
+        add(table->identifier.to_string());
+        if (table->storage.serde && !insert_omit_serde()) add(*table->storage.serde);
+    }
+    if (const auto index = file_index()) add("FileIndex@" + std::to_string(c::CurrentAccess::get().identity_hash(index)));
+    const auto names = output_column_names();
+    if (!names.empty()) add(insert_sequence(names, maximum));
+    return result;
+}
+std::string InsertIntoHadoopFsRelationCommand::code_arguments() const {
+    using c::catalog_metadata_description::properties;
+    const auto table = catalog_table(); const auto index = file_index();
+    return c::AnyTreeNode::quote_json(output_path()) + ',' + properties(static_partitions()) + ',' +
+        (if_partition_not_exists() ? "true" : "false") + ',' + insert_attributes(partition_columns(), false) + ',' +
+        insert_bucket_code(bucket_spec()) + ",FileFormat@" + std::to_string(c::CurrentAccess::get().identity_hash(file_format())) + ',' +
+        properties(options()) + ',' + query()->as_code() + ',' + save_mode_name(mode()) + ',' +
+        (table ? "Some(" + c::catalog_metadata_description::table(*table) + ')' : "None") + ',' +
+        (index ? "Some(FileIndex@" + std::to_string(c::CurrentAccess::get().identity_hash(index)) + ')' : "None") + ',' +
+        c::catalog_metadata_description::strings(output_column_names());
 }
 InsertIntoHadoopFsRelationCommand::JsonFields InsertIntoHadoopFsRelationCommand::json_fields() const {
-    return {{"outputPath", output_path()}, {"mode", save_mode_name(mode())},
-        {"ifPartitionNotExists", if_partition_not_exists() ? "true" : "false"}};
+    const auto table = catalog_table();
+    // Hadoop Path, FileFormat, Java SaveMode and FileIndex are opaque in source
+    // TreeNode.parseToJson. Maps are JNull; native children remain expanded.
+    return {{"outputPath", "null"}, {"staticPartitions", "null"},
+        {"ifPartitionNotExists", if_partition_not_exists() ? "true" : "false"},
+        {"partitionColumns", insert_attributes(partition_columns(), true)}, {"bucketSpec", insert_bucket_json(bucket_spec())},
+        {"fileFormat", "null"}, {"options", "null"}, {"query", query()->to_json()}, {"mode", "null"},
+        {"catalogTable", table ? c::catalog_metadata_description::table(*table) : "null"}, {"fileIndex", "null"},
+        {"outputColumnNames", insert_strings_json(output_column_names())}};
 }
 } // namespace lemo::execution::datasources

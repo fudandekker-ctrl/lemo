@@ -14,6 +14,7 @@ lemo_module(lemo_catalyst_plans
   modules/query/catalyst/src/planning/group_based_row_level_operation.cpp
   modules/query/catalyst/src/connector/write/write_builder.cpp
   modules/query/catalyst/src/plans/logical/v2_write_commands.cpp
+  modules/query/catalyst/src/plans/logical/row_level_predicate_commands.cpp
   modules/query/catalyst/src/plans/logical/project_schema_match.cpp
   modules/query/catalyst/src/plans/logical/resolve_connector_references.cpp
   modules/query/catalyst/src/plans/logical/dynamic_pruning_subquery.cpp

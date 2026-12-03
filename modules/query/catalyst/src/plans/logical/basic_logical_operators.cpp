@@ -101,12 +101,18 @@ size_t Project::parameter_hash() const {
     return hash;
 }
 std::string Project::arg_string(int32_t fields) const {
+    const auto items = project_list();
+    if (items.empty()) return {};
+    const auto count = std::min(diagnostic_field_count(fields), items.size());
     std::string result = "[";
-    for (size_t i=0;i<std::min(lemo::catalyst::diagnostic_field_count(fields),project_list().size());++i) {
+    for (size_t i = 0; i < count; ++i) {
         if (i) result += ", ";
-        result += project_list()[i]->simple_string(fields);
+        result += items[i]->simple_string(fields);
     }
-    if (project_list().size() > lemo::catalyst::diagnostic_field_count(fields)) result += ", ...";
+    if (count < items.size()) {
+        if (count) result += ", ";
+        result += "... " + std::to_string(items.size() - count) + " more fields";
+    }
     return result + ']';
 }
 std::string Project::code_arguments() const {

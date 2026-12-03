@@ -1,3 +1,11 @@
+#include "lemo/execution/datasources/insert_into_hadoop_fs_relation_command.hpp"
+#include "lemo/execution/datasources/logical_relation.hpp"
+#include "lemo/execution/datasources/write_files.hpp"
+#include "lemo/execution/adaptive/logical_query_stage.hpp"
+#include "lemo/execution/local_table_scan_exec.hpp"
+#include "lemo/catalyst/plans/logical/row_level_predicate_commands.hpp"
+#include "lemo/catalyst/plans/logical/v2_write_commands.hpp"
+#include "../../catalyst/tests/project_schema_description_fixture.hpp"
 #include "../../catalyst/tests/cache_description_fixture.hpp"
 #include "lemo/catalyst/plans/logical/pivot.hpp"
 #include "lemo/catalyst/plans/logical/unpivot.hpp"
@@ -88,6 +96,8 @@
 #include "lemo/catalyst/plans/logical/python_group_descriptions.hpp"
 #include "lemo/catalyst/plans/logical/python_logical_operators.hpp"
 #include "lemo/catalyst/plans/logical/range.hpp"
+#include "lemo/catalyst/plans/logical/hive_table_relation.hpp"
+#include "lemo/catalyst/plans/logical/view.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/plans/logical/return_answer.hpp"
 #include "lemo/catalyst/plans/logical/subquery.hpp"
@@ -333,9 +343,132 @@ public:
     c::PlanSchema schema() const override { throw std::logic_error("LP fixture must not access schema"); }
 };
 
+class DescriptionAggregateHint final : public c::AggregateHint {
+    struct GCArgs {};
+    friend struct c::NodeFactory<DescriptionAggregateHint>;
+    static GCArgs prepare(c::PlanningOwnerAccess &) { return {}; }
+public:
+    DescriptionAggregateHint(c::PlanningOwnerAccess &access, GCArgs &&) noexcept : AggregateHint(access) {}
+};
 void refuse_descriptions_without_consumers(d::Connection &connection) {
     auto access = execution::CurrentAccess::get();
     const auto input = c::NodeFactory<c::OneRowRelation>::make(access);
+    const auto stage_physical = c::NodeFactory<execution::LocalTableScanExec>::make(access, execution::SparkPlan::Attributes{});
+    const auto stage_logical = c::NodeFactory<execution::adaptive::LogicalQueryStage>::make(access, input, stage_physical);
+    for (const auto &wrapped : c::LogicalPlan::Children{stage_logical, stage_logical->clone()}) {
+        rejects([&] { validate_native_analyzer_read_plan(connection, wrapped); }, "LogicalQueryStage requires its qualified AQE replanning and physical-plan lifecycle scope");
+        rejects([&] { validate_native_optimizer_read_plan(connection, wrapped, c::OptimizerReadPhase::Before); }, "LogicalQueryStage requires its qualified AQE replanning and physical-plan lifecycle scope");
+        rejects([&] { validate_native_optimizer_read_plan(connection, wrapped, c::OptimizerReadPhase::After); }, "LogicalQueryStage requires its qualified AQE replanning and physical-plan lifecycle scope");
+    }
+
+    const auto write_table = c::NodeFactory<c::UnresolvedRelation>::make(access, std::vector<std::string>{"write_target"});
+    const auto write_command = c::AppendData::by_position(write_table, input);
+    rejects([&] { validate_native_analyzer_read_plan(connection, write_command); }, "V2WriteCommand requires a qualified write physical consumer");
+    rejects([&] { validate_native_optimizer_read_plan(connection, write_command, c::OptimizerReadPhase::Before); }, "V2WriteCommand requires a qualified write physical consumer");
+    rejects([&] { validate_native_optimizer_read_plan(connection, write_command, c::OptimizerReadPhase::After); }, "V2WriteCommand requires a qualified write physical consumer");
+
+    const auto saved_append = c::AppendData::by_name(write_table, input, {{"mode", "append"}})->store_analyzed_query();
+    rejects([&] { validate_native_analyzer_read_plan(connection, saved_append); }, "V2WriteCommand requires a qualified write physical consumer");
+    rejects([&] { validate_native_optimizer_read_plan(connection, saved_append, c::OptimizerReadPhase::Before); }, "V2WriteCommand requires a qualified write physical consumer");
+    rejects([&] { validate_native_optimizer_read_plan(connection, saved_append, c::OptimizerReadPhase::After); }, "V2WriteCommand requires a qualified write physical consumer");
+
+    const auto overwrite = c::OverwriteByExpression::by_position(write_table, input,
+        c::NodeFactory<c::Literal>::make(access, duckdb::Value::BOOLEAN(true)))->store_analyzed_query();
+    rejects([&] { validate_native_analyzer_read_plan(connection, overwrite); }, "V2WriteCommand requires a qualified write physical consumer");
+    rejects([&] { validate_native_optimizer_read_plan(connection, overwrite, c::OptimizerReadPhase::Before); }, "V2WriteCommand requires a qualified write physical consumer");
+    rejects([&] { validate_native_optimizer_read_plan(connection, overwrite, c::OptimizerReadPhase::After); }, "V2WriteCommand requires a qualified write physical consumer");
+
+    const auto dynamic_overwrite = c::OverwritePartitionsDynamic::by_name(write_table, input, {{"mode", "dynamic"}})->store_analyzed_query();
+    rejects([&] { validate_native_analyzer_read_plan(connection, dynamic_overwrite); }, "V2WriteCommand requires a qualified write physical consumer");
+    rejects([&] { validate_native_optimizer_read_plan(connection, dynamic_overwrite, c::OptimizerReadPhase::Before); }, "V2WriteCommand requires a qualified write physical consumer");
+    rejects([&] { validate_native_optimizer_read_plan(connection, dynamic_overwrite, c::OptimizerReadPhase::After); }, "V2WriteCommand requires a qualified write physical consumer");
+
+    const auto row_write = c::NodeFactory<c::ReplaceData>::make(access, write_table,
+        c::NodeFactory<c::Literal>::make(access, duckdb::Value::BOOLEAN(true)), input, write_table,
+        c::ReplaceDataProjections{c::ProjectingInternalRow(c::PlanSchema{}, {}), {}});
+    rejects([&] { validate_native_analyzer_read_plan(connection, row_write); }, "V2WriteCommand requires a qualified write physical consumer");
+    rejects([&] { validate_native_optimizer_read_plan(connection, row_write, c::OptimizerReadPhase::Before); }, "V2WriteCommand requires a qualified write physical consumer");
+    rejects([&] { validate_native_optimizer_read_plan(connection, row_write, c::OptimizerReadPhase::After); }, "V2WriteCommand requires a qualified write physical consumer");
+
+    const auto cloned_row_write = row_write->clone();
+    rejects([&] { validate_native_analyzer_read_plan(connection, cloned_row_write); }, "V2WriteCommand requires a qualified write physical consumer");
+    rejects([&] { validate_native_optimizer_read_plan(connection, cloned_row_write, c::OptimizerReadPhase::Before); }, "V2WriteCommand requires a qualified write physical consumer");
+    rejects([&] { validate_native_optimizer_read_plan(connection, cloned_row_write, c::OptimizerReadPhase::After); }, "V2WriteCommand requires a qualified write physical consumer");
+
+    const auto delta_write = c::NodeFactory<c::WriteDelta>::make(access, write_table,
+        c::NodeFactory<c::Literal>::make(access, duckdb::Value::BOOLEAN(true)), input, write_table,
+        c::WriteDeltaProjections{{}, c::ProjectingInternalRow(c::PlanSchema{}, {}), {}});
+    for (const auto &delta : c::LogicalPlan::Children{delta_write, delta_write->clone()}) {
+        rejects([&] { validate_native_analyzer_read_plan(connection, delta); }, "V2WriteCommand requires a qualified write physical consumer");
+        rejects([&] { validate_native_optimizer_read_plan(connection, delta, c::OptimizerReadPhase::Before); }, "V2WriteCommand requires a qualified write physical consumer");
+        rejects([&] { validate_native_optimizer_read_plan(connection, delta, c::OptimizerReadPhase::After); }, "V2WriteCommand requires a qualified write physical consumer");
+    }
+
+    const auto delete_command = c::NodeFactory<c::DeleteFromTable>::make(access, input,
+        c::NodeFactory<c::Literal>::make(access, duckdb::Value::BOOLEAN(true)));
+    for (const auto &deletion : c::LogicalPlan::Children{delete_command, delete_command->clone()}) {
+        rejects([&] { validate_native_analyzer_read_plan(connection, deletion); }, "DeleteFromTable requires qualified delete-command lowering and a physical consumer");
+        rejects([&] { validate_native_optimizer_read_plan(connection, deletion, c::OptimizerReadPhase::Before); }, "DeleteFromTable requires qualified delete-command lowering and a physical consumer");
+        rejects([&] { validate_native_optimizer_read_plan(connection, deletion, c::OptimizerReadPhase::After); }, "DeleteFromTable requires qualified delete-command lowering and a physical consumer");
+    }
+
+    const auto filtered_delete = c::NodeFactory<c::DeleteFromTableWithFilters>::make(access, write_table,
+        c::DeleteFromTableWithFilters::Predicates{});
+    const auto filter_ref = c::NodeFactory<c::connector::FieldReference>::make(access, std::vector<std::string>{"key"});
+    const auto filter_value = c::NodeFactory<c::connector::filter::PredicateValue>::make(access, "IS_NULL", c::connector::Expression::Children{filter_ref});
+    const auto filtered_nonempty = c::NodeFactory<c::DeleteFromTableWithFilters>::make(access, write_table,
+        c::DeleteFromTableWithFilters::Predicates{filter_value});
+    for (const auto &deletion : c::LogicalPlan::Children{filtered_delete, filtered_delete->clone(), filtered_nonempty, filtered_nonempty->clone()}) {
+        rejects([&] { validate_native_analyzer_read_plan(connection, deletion); }, "DeleteFromTableWithFilters requires a qualified metadata-delete physical consumer");
+        rejects([&] { validate_native_optimizer_read_plan(connection, deletion, c::OptimizerReadPhase::Before); }, "DeleteFromTableWithFilters requires a qualified metadata-delete physical consumer");
+        rejects([&] { validate_native_optimizer_read_plan(connection, deletion, c::OptimizerReadPhase::After); }, "DeleteFromTableWithFilters requires a qualified metadata-delete physical consumer");
+    }
+
+    const auto update_command = c::NodeFactory<c::UpdateTable>::make(access, input, c::MergeAction::Assignments{}, std::optional<c::Expression::Ptr>{});
+    for (const auto &update : c::LogicalPlan::Children{update_command, update_command->clone()}) {
+        rejects([&] { validate_native_analyzer_read_plan(connection, update); }, "UpdateTable requires qualified assignment resolution, row-level rewrite and a physical consumer");
+        rejects([&] { validate_native_optimizer_read_plan(connection, update, c::OptimizerReadPhase::Before); }, "UpdateTable requires qualified assignment resolution, row-level rewrite and a physical consumer");
+        rejects([&] { validate_native_optimizer_read_plan(connection, update, c::OptimizerReadPhase::After); }, "UpdateTable requires qualified assignment resolution, row-level rewrite and a physical consumer");
+    }
+
+    const auto merge_command = c::NodeFactory<c::MergeIntoTable>::make(access, input, input,
+        c::NodeFactory<c::Literal>::make(access, duckdb::Value::BOOLEAN(true)), c::MergeIntoTable::Actions{}, c::MergeIntoTable::Actions{}, c::MergeIntoTable::Actions{}, false);
+    for (const auto &merge : c::LogicalPlan::Children{merge_command, merge_command->clone()}) {
+        rejects([&] { validate_native_analyzer_read_plan(connection, merge); }, "MergeIntoTable requires qualified action resolution, row-level rewrite and a physical consumer");
+        rejects([&] { validate_native_optimizer_read_plan(connection, merge, c::OptimizerReadPhase::Before); }, "MergeIntoTable requires qualified action resolution, row-level rewrite and a physical consumer");
+        rejects([&] { validate_native_optimizer_read_plan(connection, merge, c::OptimizerReadPhase::After); }, "MergeIntoTable requires qualified action resolution, row-level rewrite and a physical consumer");
+    }
+
+    const c::CatalogTable hive_table(c::TableIdentifier("hive", "db"), c::CatalogTableType::EXTERNAL,
+        c::CatalogStorageFormat{}, c::PlanSchema{}, {}, {}, {}, "owner", 0, -1, "4.0.1", {}, {}, {}, {}, {}, {}, false, true, {}, {});
+    const auto hive = c::NodeFactory<c::HiveTableRelation>::make(access, hive_table, c::LogicalPlan::Attributes{}, c::LogicalPlan::Attributes{});
+    rejects([&] { validate_native_analyzer_read_plan(connection, hive); }, "Hive scan physical consumer");
+    rejects([&] { validate_native_optimizer_read_plan(connection, hive, c::OptimizerReadPhase::Before); }, "Hive scan physical consumer");
+    rejects([&] { validate_native_optimizer_read_plan(connection, hive, c::OptimizerReadPhase::After); }, "Hive scan physical consumer");
+    const auto view = c::NodeFactory<c::View>::make(access, hive_table, false, input);
+    rejects([&] { validate_native_analyzer_read_plan(connection, view); }, "EliminateView lowering");
+    rejects([&] { validate_native_optimizer_read_plan(connection, view, c::OptimizerReadPhase::Before); }, "EliminateView lowering");
+    rejects([&] { validate_native_optimizer_read_plan(connection, view, c::OptimizerReadPhase::After); }, "EliminateView lowering");
+    const auto aggregate_hint = c::NodeFactory<DescriptionAggregateHint>::make(access);
+    const auto hinted_aggregate = c::NodeFactory<c::Aggregate>::make(access, c::LogicalPlan::Expressions{}, c::Aggregate::AggregateList{}, input, aggregate_hint);
+    rejects([&] { validate_native_analyzer_read_plan(connection, hinted_aggregate); }, "AggregateHint requires a qualified physical consumer");
+    rejects([&] { validate_native_optimizer_read_plan(connection, hinted_aggregate, c::OptimizerReadPhase::Before); }, "AggregateHint requires a qualified physical consumer");
+    rejects([&] { validate_native_optimizer_read_plan(connection, hinted_aggregate, c::OptimizerReadPhase::After); }, "AggregateHint requires a qualified physical consumer");
+    const auto scalar_alias = c::NodeFactory<c::Alias>::make(access,
+        c::NodeFactory<c::Literal>::make(access, d::Value::INTEGER(1)), "schema_value");
+    const auto projected = c::NodeFactory<c::Project>::make(access, c::Project::ProjectList{scalar_alias}, input);
+    const auto conf = lemo::sql::internal::SQLConf::get();
+    const auto flat_schema = c::Project::match_schema(access, projected,
+        c::PlanSchema{{{"schema_value", d::LogicalType::INTEGER, true, {}}}}, conf);
+    validate_native_analyzer_read_plan(connection, flat_schema);
+    validate_native_optimizer_read_plan(connection, flat_schema, c::OptimizerReadPhase::Before);
+    validate_native_optimizer_read_plan(connection, flat_schema, c::OptimizerReadPhase::After);
+    const auto schema_ast = c::NodeFactory<lemo::test::ProjectSchemaDescription>::make(access);
+    const auto unbound_schema_cast = c::Project::match_schema(access, projected,
+        c::PlanSchema{{{"schema_value", d::LogicalType::BIGINT, true, {}}}}, conf, schema_ast);
+    rejects([&] { validate_native_analyzer_read_plan(connection, unbound_schema_cast); }, "Cast requires its analyzed native binding");
+    rejects([&] { validate_native_optimizer_read_plan(connection, unbound_schema_cast, c::OptimizerReadPhase::Before); }, "Cast requires its analyzed native binding");
+    rejects([&] { validate_native_optimizer_read_plan(connection, unbound_schema_cast, c::OptimizerReadPhase::After); }, "Cast requires its analyzed native binding");
     const auto routine = std::make_shared<const c::SQLFunction>(c::FunctionIdentifier("routine"), std::nullopt,
         c::AnnotatedType(d::LogicalType::INTEGER), std::string("1"), std::nullopt, std::nullopt, std::nullopt, std::nullopt,
         false, std::map<std::string, std::string>{}, std::nullopt, 0);
@@ -527,8 +660,14 @@ void refuse_descriptions_without_consumers(d::Connection &connection) {
     const auto error_condition = c::NodeFactory<c::ErrorCondition>::make(access, "condition", "12345");
     const auto object_attribute = c::NodeFactory<c::AttributeReference>::make(access, "object", d::LogicalType::INTEGER, false);
     const auto deserialize = c::NodeFactory<c::DeserializeToObject>::make(access, argument, object_attribute, input);
+    rejects([&] { validate_native_analyzer_read_plan(connection, deserialize); }, "DeserializeToObject requires a qualified native expression/RDD physical consumer");
+    rejects([&] { validate_native_optimizer_read_plan(connection, deserialize, c::OptimizerReadPhase::Before); }, "DeserializeToObject requires a qualified native expression/RDD physical consumer");
+    rejects([&] { validate_native_optimizer_read_plan(connection, deserialize, c::OptimizerReadPhase::After); }, "DeserializeToObject requires a qualified native expression/RDD physical consumer");
     const auto object_input = c::NodeFactory<c::Range>::make(access, 0, 1, 1, std::optional<int32_t>{1});
     const auto serialize = c::NodeFactory<c::SerializeFromObject>::make(access, c::SerializeFromObject::Serializer{}, object_input);
+    rejects([&] { validate_native_analyzer_read_plan(connection, serialize); }, "SerializeFromObject requires a qualified native object serializer physical consumer");
+    rejects([&] { validate_native_optimizer_read_plan(connection, serialize, c::OptimizerReadPhase::Before); }, "SerializeFromObject requires a qualified native object serializer physical consumer");
+    rejects([&] { validate_native_optimizer_read_plan(connection, serialize, c::OptimizerReadPhase::After); }, "SerializeFromObject requires a qualified native object serializer physical consumer");
     const auto unresolved_hint = c::NodeFactory<c::UnresolvedHint>::make(access, "hint", c::LogicalPlan::Expressions{}, input);
     const auto resolved_hint = c::NodeFactory<c::ResolvedHint>::make(access, input);
     namespace command = lemo::execution::command;
@@ -602,6 +741,11 @@ void refuse_descriptions_without_consumers(d::Connection &connection) {
         c::TableIdentifier("source"), c::CatalogStorageFormat{}, std::optional<std::string>{}, false);
     const auto insertable_relation_definition = c::NodeFactory<DescriptionSourceRelation>::make(access);
     const auto insertable_relation = c::NodeFactory<execution::datasources::LogicalRelation>::make(access, insertable_relation_definition, c::LogicalPlan::Attributes{});
+    for (const auto &relation : c::LogicalPlan::Children{insertable_relation, insertable_relation->clone()}) {
+        rejects([&] { validate_native_analyzer_read_plan(connection, relation); }, "logical node family");
+        rejects([&] { validate_native_optimizer_read_plan(connection, relation, c::OptimizerReadPhase::Before); }, "logical node family");
+        rejects([&] { validate_native_optimizer_read_plan(connection, relation, c::OptimizerReadPhase::After); }, "logical node family");
+    }
     const auto insertable_command = c::NodeFactory<execution::datasources::InsertIntoDataSourceCommand>::make(access, insertable_relation, input, true);
     const auto datasource_ctas = c::NodeFactory<command::CreateDataSourceTableAsSelectCommand>::make(access, view_metadata, lemo::sql::SaveMode::Ignore, input, std::vector<std::string>{});
 
@@ -657,7 +801,7 @@ void refuse_descriptions_without_consumers(d::Connection &connection) {
             c::LogicalPlan::Ptr(show_functions), c::LogicalPlan::Ptr(show_create), c::LogicalPlan::Ptr(show_columns), c::LogicalPlan::Ptr(time_travel), c::LogicalPlan::Ptr(unresolved_identifier), c::LogicalPlan::Ptr(describe_function), c::LogicalPlan::Ptr(create_function),
             c::LogicalPlan::Ptr(create_udf), c::LogicalPlan::Ptr(set_variable), c::LogicalPlan::Ptr(catalog_relation),
             c::LogicalPlan::Ptr(temporary_relation), c::LogicalPlan::Ptr(persistent_view), c::LogicalPlan::Ptr(temporary_view), c::LogicalPlan::Ptr(create_view), c::LogicalPlan::Ptr(alter_view),
-            c::LogicalPlan::Ptr(alter_schema), c::LogicalPlan::Ptr(describe_relation), c::LogicalPlan::Ptr(describe_column), c::LogicalPlan::Ptr(immediate), c::LogicalPlan::Ptr(holder), c::LogicalPlan::Ptr(named), c::LogicalPlan::Ptr(positional), c::LogicalPlan::Ptr(having), c::LogicalPlan::Ptr(aliases), c::LogicalPlan::Ptr(unresolved_inline), c::LogicalPlan::Ptr(resolved_inline), c::LogicalPlan::Ptr(tvf), c::LogicalPlan::Ptr(tvf_aliases), c::LogicalPlan::Ptr(window_definitions), c::LogicalPlan::Ptr(unresolved_namespace), c::LogicalPlan::Ptr(current_namespace), c::LogicalPlan::Ptr(function_name), c::LogicalPlan::Ptr(identifier_name), c::LogicalPlan::Ptr(resolved_namespace), c::LogicalPlan::Ptr(resolved_identifier), c::LogicalPlan::Ptr(describe_namespace), c::LogicalPlan::Ptr(show_namespaces), c::LogicalPlan::Ptr(show_tables), c::LogicalPlan::Ptr(show_properties), c::LogicalPlan::Ptr(drop_function), c::LogicalPlan::Ptr(drop_variable), c::LogicalPlan::Ptr(noop), c::LogicalPlan::Ptr(cache_table), c::LogicalPlan::Ptr(cache_select), c::LogicalPlan::Ptr(uncache_table), c::LogicalPlan::Ptr(create_variable), c::LogicalPlan::Ptr(group_pandas), c::LogicalPlan::Ptr(group_arrow), c::LogicalPlan::Ptr(cogroup_pandas), c::LogicalPlan::Ptr(cogroup_arrow), c::LogicalPlan::Ptr(batch_python), c::LogicalPlan::Ptr(arrow_python), c::LogicalPlan::Ptr(batch_python_udtf), c::LogicalPlan::Ptr(arrow_python_udtf), c::LogicalPlan::Ptr(sequence), c::LogicalPlan::Ptr(single_statement), c::LogicalPlan::Ptr(leave_statement), c::LogicalPlan::Ptr(iterate_statement), c::LogicalPlan::Ptr(error_condition), c::LogicalPlan::Ptr(deserialize), c::LogicalPlan::Ptr(serialize), c::LogicalPlan::Ptr(unresolved_hint), c::LogicalPlan::Ptr(resolved_hint), c::LogicalPlan::Ptr(add_jars), c::LogicalPlan::Ptr(add_files), c::LogicalPlan::Ptr(add_archives), c::LogicalPlan::Ptr(list_files), c::LogicalPlan::Ptr(list_jars), c::LogicalPlan::Ptr(list_archives), c::LogicalPlan::Ptr(set_catalog), c::LogicalPlan::Ptr(set_namespace), c::LogicalPlan::Ptr(show_catalogs), c::LogicalPlan::Ptr(show_current_namespace), c::LogicalPlan::Ptr(unset_namespace_properties), c::LogicalPlan::Ptr(clear_cache), c::LogicalPlan::Ptr(legacy_create_function), c::LogicalPlan::Ptr(legacy_drop_function), c::LogicalPlan::Ptr(legacy_refresh_function), c::LogicalPlan::Ptr(legacy_describe_function), c::LogicalPlan::Ptr(legacy_show_functions), c::LogicalPlan::Ptr(create_database), c::LogicalPlan::Ptr(drop_database), c::LogicalPlan::Ptr(database_properties), c::LogicalPlan::Ptr(database_location), c::LogicalPlan::Ptr(describe_database), c::LogicalPlan::Ptr(analyze_database), c::LogicalPlan::Ptr(refresh_resource), c::LogicalPlan::Ptr(legacy_analyze_table), c::LogicalPlan::Ptr(legacy_analyze_columns), c::LogicalPlan::Ptr(legacy_analyze_partitions), c::LogicalPlan::Ptr(legacy_drop_table), c::LogicalPlan::Ptr(legacy_set_properties), c::LogicalPlan::Ptr(legacy_unset_properties), c::LogicalPlan::Ptr(legacy_rename_table), c::LogicalPlan::Ptr(legacy_truncate_table), c::LogicalPlan::Ptr(legacy_refresh_table), c::LogicalPlan::Ptr(persistent_function), c::LogicalPlan::Ptr(nonpersistent_function), c::LogicalPlan::Ptr(empty_relation), c::LogicalPlan::Ptr(pipe_boundary), c::LogicalPlan::Ptr(ordered_join), c::LogicalPlan::Ptr(script_transform), c::LogicalPlan::Ptr(legacy_describe_column), c::LogicalPlan::Ptr(legacy_show_tables), c::LogicalPlan::Ptr(legacy_show_properties), c::LogicalPlan::Ptr(legacy_show_columns), c::LogicalPlan::Ptr(legacy_show_partitions), c::LogicalPlan::Ptr(legacy_show_views), c::LogicalPlan::Ptr(legacy_serde), c::LogicalPlan::Ptr(legacy_add_partition), c::LogicalPlan::Ptr(legacy_rename_partition), c::LogicalPlan::Ptr(legacy_drop_partition), c::LogicalPlan::Ptr(legacy_repair), c::LogicalPlan::Ptr(legacy_location), c::LogicalPlan::Ptr(legacy_load_data), c::LogicalPlan::Ptr(set_configuration), c::LogicalPlan::Ptr(reset_configuration), c::LogicalPlan::Ptr(describe_metadata_json), c::LogicalPlan::Ptr(loop_reference), c::LogicalPlan::Ptr(cte_reference), c::LogicalPlan::Ptr(cte_definition), c::LogicalPlan::Ptr(with_cte), c::LogicalPlan::Ptr(unresolved_with), c::LogicalPlan::Ptr(drop_temp_view), c::LogicalPlan::Ptr(create_table_like), c::LogicalPlan::Ptr(legacy_describe_table), c::LogicalPlan::Ptr(legacy_describe_query), c::LogicalPlan::Ptr(legacy_show_create), c::LogicalPlan::Ptr(legacy_show_create_serde), c::LogicalPlan::Ptr(directory_write), c::LogicalPlan::Ptr(create_sql_function), c::LogicalPlan::Ptr(drop_columns), c::LogicalPlan::Ptr(rename_column), c::LogicalPlan::Ptr(legacy_add_columns), c::LogicalPlan::Ptr(legacy_change_column), c::LogicalPlan::Ptr(legacy_create_table), c::LogicalPlan::Ptr(datasource_create_table), c::LogicalPlan::Ptr(datasource_ctas), c::LogicalPlan::Ptr(insertable_command), c::LogicalPlan::Ptr(create_index), c::LogicalPlan::Ptr(v2_create_table), c::LogicalPlan::Ptr(v2_replace_table)}) {
+            c::LogicalPlan::Ptr(alter_schema), c::LogicalPlan::Ptr(describe_relation), c::LogicalPlan::Ptr(describe_column), c::LogicalPlan::Ptr(immediate), c::LogicalPlan::Ptr(holder), c::LogicalPlan::Ptr(named), c::LogicalPlan::Ptr(positional), c::LogicalPlan::Ptr(having), c::LogicalPlan::Ptr(aliases), c::LogicalPlan::Ptr(unresolved_inline), c::LogicalPlan::Ptr(resolved_inline), c::LogicalPlan::Ptr(tvf), c::LogicalPlan::Ptr(tvf_aliases), c::LogicalPlan::Ptr(window_definitions), c::LogicalPlan::Ptr(unresolved_namespace), c::LogicalPlan::Ptr(current_namespace), c::LogicalPlan::Ptr(function_name), c::LogicalPlan::Ptr(identifier_name), c::LogicalPlan::Ptr(resolved_namespace), c::LogicalPlan::Ptr(resolved_identifier), c::LogicalPlan::Ptr(describe_namespace), c::LogicalPlan::Ptr(show_namespaces), c::LogicalPlan::Ptr(show_tables), c::LogicalPlan::Ptr(show_properties), c::LogicalPlan::Ptr(drop_function), c::LogicalPlan::Ptr(drop_variable), c::LogicalPlan::Ptr(noop), c::LogicalPlan::Ptr(cache_table), c::LogicalPlan::Ptr(cache_select), c::LogicalPlan::Ptr(uncache_table), c::LogicalPlan::Ptr(create_variable), c::LogicalPlan::Ptr(group_pandas), c::LogicalPlan::Ptr(group_arrow), c::LogicalPlan::Ptr(cogroup_pandas), c::LogicalPlan::Ptr(cogroup_arrow), c::LogicalPlan::Ptr(batch_python), c::LogicalPlan::Ptr(arrow_python), c::LogicalPlan::Ptr(batch_python_udtf), c::LogicalPlan::Ptr(arrow_python_udtf), c::LogicalPlan::Ptr(sequence), c::LogicalPlan::Ptr(single_statement), c::LogicalPlan::Ptr(leave_statement), c::LogicalPlan::Ptr(iterate_statement), c::LogicalPlan::Ptr(error_condition), c::LogicalPlan::Ptr(unresolved_hint), c::LogicalPlan::Ptr(resolved_hint), c::LogicalPlan::Ptr(add_jars), c::LogicalPlan::Ptr(add_files), c::LogicalPlan::Ptr(add_archives), c::LogicalPlan::Ptr(list_files), c::LogicalPlan::Ptr(list_jars), c::LogicalPlan::Ptr(list_archives), c::LogicalPlan::Ptr(set_catalog), c::LogicalPlan::Ptr(set_namespace), c::LogicalPlan::Ptr(show_catalogs), c::LogicalPlan::Ptr(show_current_namespace), c::LogicalPlan::Ptr(unset_namespace_properties), c::LogicalPlan::Ptr(clear_cache), c::LogicalPlan::Ptr(legacy_create_function), c::LogicalPlan::Ptr(legacy_drop_function), c::LogicalPlan::Ptr(legacy_refresh_function), c::LogicalPlan::Ptr(legacy_describe_function), c::LogicalPlan::Ptr(legacy_show_functions), c::LogicalPlan::Ptr(create_database), c::LogicalPlan::Ptr(drop_database), c::LogicalPlan::Ptr(database_properties), c::LogicalPlan::Ptr(database_location), c::LogicalPlan::Ptr(describe_database), c::LogicalPlan::Ptr(analyze_database), c::LogicalPlan::Ptr(refresh_resource), c::LogicalPlan::Ptr(legacy_analyze_table), c::LogicalPlan::Ptr(legacy_analyze_columns), c::LogicalPlan::Ptr(legacy_analyze_partitions), c::LogicalPlan::Ptr(legacy_drop_table), c::LogicalPlan::Ptr(legacy_set_properties), c::LogicalPlan::Ptr(legacy_unset_properties), c::LogicalPlan::Ptr(legacy_rename_table), c::LogicalPlan::Ptr(legacy_truncate_table), c::LogicalPlan::Ptr(legacy_refresh_table), c::LogicalPlan::Ptr(persistent_function), c::LogicalPlan::Ptr(nonpersistent_function), c::LogicalPlan::Ptr(empty_relation), c::LogicalPlan::Ptr(pipe_boundary), c::LogicalPlan::Ptr(ordered_join), c::LogicalPlan::Ptr(script_transform), c::LogicalPlan::Ptr(legacy_describe_column), c::LogicalPlan::Ptr(legacy_show_tables), c::LogicalPlan::Ptr(legacy_show_properties), c::LogicalPlan::Ptr(legacy_show_columns), c::LogicalPlan::Ptr(legacy_show_partitions), c::LogicalPlan::Ptr(legacy_show_views), c::LogicalPlan::Ptr(legacy_serde), c::LogicalPlan::Ptr(legacy_add_partition), c::LogicalPlan::Ptr(legacy_rename_partition), c::LogicalPlan::Ptr(legacy_drop_partition), c::LogicalPlan::Ptr(legacy_repair), c::LogicalPlan::Ptr(legacy_location), c::LogicalPlan::Ptr(legacy_load_data), c::LogicalPlan::Ptr(set_configuration), c::LogicalPlan::Ptr(reset_configuration), c::LogicalPlan::Ptr(describe_metadata_json), c::LogicalPlan::Ptr(loop_reference), c::LogicalPlan::Ptr(cte_reference), c::LogicalPlan::Ptr(cte_definition), c::LogicalPlan::Ptr(with_cte), c::LogicalPlan::Ptr(unresolved_with), c::LogicalPlan::Ptr(drop_temp_view), c::LogicalPlan::Ptr(create_table_like), c::LogicalPlan::Ptr(legacy_describe_table), c::LogicalPlan::Ptr(legacy_describe_query), c::LogicalPlan::Ptr(legacy_show_create), c::LogicalPlan::Ptr(legacy_show_create_serde), c::LogicalPlan::Ptr(directory_write), c::LogicalPlan::Ptr(create_sql_function), c::LogicalPlan::Ptr(drop_columns), c::LogicalPlan::Ptr(rename_column), c::LogicalPlan::Ptr(legacy_add_columns), c::LogicalPlan::Ptr(legacy_change_column), c::LogicalPlan::Ptr(legacy_create_table), c::LogicalPlan::Ptr(datasource_create_table), c::LogicalPlan::Ptr(datasource_ctas), c::LogicalPlan::Ptr(insertable_command), c::LogicalPlan::Ptr(create_index), c::LogicalPlan::Ptr(v2_create_table), c::LogicalPlan::Ptr(v2_replace_table)}) {
         rejects([&] { validate_native_analyzer_read_plan(connection, plan); }, "logical node family");
         rejects([&] { validate_native_optimizer_read_plan(connection, plan, c::OptimizerReadPhase::Before); }, "logical node family");
         rejects([&] { validate_native_optimizer_read_plan(connection, plan, c::OptimizerReadPhase::After); }, "logical node family");
@@ -754,12 +898,27 @@ void validate_supported_description_boundaries(d::Connection &connection) {
     }
     const auto opaque_function = c::NodeFactory<AdmissionOpaqueObjectFunction>::make(access);
     const auto typed_object_filter = c::NodeFactory<c::TypedFilter>::make(access,opaque_function,mapping_class,c::PlanSchema{},object_attribute,object_child);
+    rejects([&] { validate_native_analyzer_read_plan(connection, typed_object_filter); }, "TypedFilter requires qualified object-filter lowering and a physical consumer");
+    rejects([&] { validate_native_optimizer_read_plan(connection, typed_object_filter, c::OptimizerReadPhase::Before); }, "TypedFilter requires qualified object-filter lowering and a physical consumer");
+    rejects([&] { validate_native_optimizer_read_plan(connection, typed_object_filter, c::OptimizerReadPhase::After); }, "TypedFilter requires qualified object-filter lowering and a physical consumer");
     const auto appended_columns = c::NodeFactory<c::AppendColumns>::make(access,opaque_function,mapping_class,c::PlanSchema{},object_attribute,std::vector<c::NamedExpressionPtr>{object_attribute},object_child);
+    rejects([&] { validate_native_analyzer_read_plan(connection, appended_columns); }, "AppendColumns requires a qualified object-append physical consumer");
+    rejects([&] { validate_native_optimizer_read_plan(connection, appended_columns, c::OptimizerReadPhase::Before); }, "AppendColumns requires a qualified object-append physical consumer");
+    rejects([&] { validate_native_optimizer_read_plan(connection, appended_columns, c::OptimizerReadPhase::After); }, "AppendColumns requires a qualified object-append physical consumer");
     const auto deserialized_object = c::NodeFactory<c::DeserializeToObject>::make(access,object_attribute,object_attribute,object_child);
+    rejects([&] { validate_native_analyzer_read_plan(connection, deserialized_object); }, "DeserializeToObject requires a qualified native expression/RDD physical consumer");
+    rejects([&] { validate_native_optimizer_read_plan(connection, deserialized_object, c::OptimizerReadPhase::Before); }, "DeserializeToObject requires a qualified native expression/RDD physical consumer");
+    rejects([&] { validate_native_optimizer_read_plan(connection, deserialized_object, c::OptimizerReadPhase::After); }, "DeserializeToObject requires a qualified native expression/RDD physical consumer");
     const auto serialized_object = c::NodeFactory<c::SerializeFromObject>::make(access,std::vector<c::NamedExpressionPtr>{object_attribute},deserialized_object);
+    rejects([&] { validate_native_analyzer_read_plan(connection, serialized_object); }, "SerializeFromObject requires a qualified native object serializer physical consumer");
+    rejects([&] { validate_native_optimizer_read_plan(connection, serialized_object, c::OptimizerReadPhase::Before); }, "SerializeFromObject requires a qualified native object serializer physical consumer");
+    rejects([&] { validate_native_optimizer_read_plan(connection, serialized_object, c::OptimizerReadPhase::After); }, "SerializeFromObject requires a qualified native object serializer physical consumer");
     const auto appended_object = c::NodeFactory<c::AppendColumnsWithObject>::make(access,opaque_function,std::vector<c::NamedExpressionPtr>{object_attribute},std::vector<c::NamedExpressionPtr>{object_attribute},deserialized_object);
+    rejects([&] { validate_native_analyzer_read_plan(connection, appended_object); }, "AppendColumnsWithObject requires a qualified native object-append physical consumer");
+    rejects([&] { validate_native_optimizer_read_plan(connection, appended_object, c::OptimizerReadPhase::Before); }, "AppendColumnsWithObject requires a qualified native object-append physical consumer");
+    rejects([&] { validate_native_optimizer_read_plan(connection, appended_object, c::OptimizerReadPhase::After); }, "AppendColumnsWithObject requires a qualified native object-append physical consumer");
     const auto cache_relation = lemo::test::cache_description::make_relation(access,c::LogicalPlan::Attributes{object_attribute});
-    for (const c::LogicalPlan::Ptr &plan : {c::LogicalPlan::Ptr(typed_object_filter),c::LogicalPlan::Ptr(appended_columns),c::LogicalPlan::Ptr(appended_object),c::LogicalPlan::Ptr(cache_relation),c::LogicalPlan::Ptr(deserialized_object),c::LogicalPlan::Ptr(serialized_object)}) {
+    for (const c::LogicalPlan::Ptr &plan : {c::LogicalPlan::Ptr(cache_relation), cache_relation->clone(), c::LogicalPlan::Ptr(cache_relation->with_output({}))}) {
         rejects([&] { validate_native_analyzer_read_plan(connection, plan); }, "logical node family");
         rejects([&] { validate_native_optimizer_read_plan(connection, plan, c::OptimizerReadPhase::Before); }, "logical node family");
         rejects([&] { validate_native_optimizer_read_plan(connection, plan, c::OptimizerReadPhase::After); }, "logical node family");
@@ -804,6 +963,26 @@ void validate_supported_description_boundaries(d::Connection &connection) {
     const auto save_description = c::NodeFactory<execution::datasources::SaveIntoDataSourceCommand>::make(access, object_child, creatable_provider,
         execution::datasources::SaveIntoDataSourceCommand::Options(execution::datasources::SaveIntoDataSourceCommand::Map{}), lemo::sql::SaveMode::Append);
     const auto hive_format = c::NodeFactory<AdmissionHiveFormat>::make(access);
+    const auto write_files = c::NodeFactory<execution::datasources::WriteFiles>::make(access, object_child, hive_format,
+        c::LogicalPlan::Attributes{}, std::nullopt, execution::datasources::WriteFilesOptions{}, execution::datasources::TablePartitionSpec{});
+    for (const auto &files : c::LogicalPlan::Children{write_files, write_files->clone()}) {
+        rejects([&] { validate_native_analyzer_read_plan(connection, files); }, "logical node family");
+        rejects([&] { validate_native_optimizer_read_plan(connection, files, c::OptimizerReadPhase::Before); }, "logical node family");
+        rejects([&] { validate_native_optimizer_read_plan(connection, files, c::OptimizerReadPhase::After); }, "logical node family");
+    }
+    if (hive_format->calls != 0) throw std::runtime_error("WriteFiles admission invoked a file-format provider");
+
+    const auto hadoop_insert = c::NodeFactory<execution::datasources::InsertIntoHadoopFsRelationCommand>::make(access,
+        "/not-opened", execution::datasources::TablePartitionSpec{}, false, c::LogicalPlan::Attributes{},
+        std::nullopt, hive_format, execution::datasources::WriteOptions{}, object_child, lemo::sql::SaveMode::Overwrite,
+        std::optional<c::CatalogTable>{}, execution::CacheFileIndex::Ptr{}, std::vector<std::string>{});
+    for (const auto &node : c::LogicalPlan::Children{hadoop_insert, hadoop_insert->clone()}) {
+        rejects([&] { validate_native_analyzer_read_plan(connection, node); }, "qualified command physical consumer");
+        rejects([&] { validate_native_optimizer_read_plan(connection, node, c::OptimizerReadPhase::Before); }, "qualified command physical consumer");
+        rejects([&] { validate_native_optimizer_read_plan(connection, node, c::OptimizerReadPhase::After); }, "qualified command physical consumer");
+    }
+    if (hive_format->calls != 0) throw std::runtime_error("Hadoop insert admission invoked a file-format provider");
+
     const auto hive_path = c::NodeFactory<DescriptionMappingFunction<execution::hive::HiveTempPathDescription>>::make(access);
     const c::CatalogTable hive_metadata(c::TableIdentifier("hive", "db"), c::CatalogTableType::MANAGED,
         c::CatalogStorageFormat{}, c::PlanSchema{}, {}, {}, {}, "owner", 123, 456, "4.0.1", {}, {}, {}, {}, {}, {}, false, true, {}, {});
@@ -812,11 +991,22 @@ void validate_supported_description_boundaries(d::Connection &connection) {
     const auto hive_insert_description = c::NodeFactory<execution::hive::InsertIntoHiveTable>::make(access, hive_metadata, execution::hive::InsertIntoHiveTable::PartitionMap{}, object_child, false, false,
         std::vector<std::string>{"object"}, c::LogicalPlan::Attributes{}, std::optional<c::BucketSpec>{}, execution::datasources::WriteOptions{}, hive_format, hive_path);
     for (const c::LogicalPlan::Ptr &plan : {c::LogicalPlan::Ptr(procedure_description), c::LogicalPlan::Ptr(call_description), c::LogicalPlan::Ptr(external_rdd_description), c::LogicalPlan::Ptr(logical_rdd_description),
-            c::LogicalPlan::Ptr(save_description), c::LogicalPlan::Ptr(hive_ctas_description), c::LogicalPlan::Ptr(hive_directory_description), c::LogicalPlan::Ptr(hive_insert_description)}) {
+            c::LogicalPlan::Ptr(save_description), c::LogicalPlan::Ptr(hive_ctas_description)}) {
         rejects([&] { validate_native_analyzer_read_plan(connection, plan); }, "logical node family");
         rejects([&] { validate_native_optimizer_read_plan(connection, plan, c::OptimizerReadPhase::Before); }, "logical node family");
         rejects([&] { validate_native_optimizer_read_plan(connection, plan, c::OptimizerReadPhase::After); }, "logical node family");
     }
+    const auto v1_hive_role = access.cast<const execution::datasources::V1WriteCommand>(hive_insert_description);
+    if (!v1_hive_role || v1_hive_role->file_format() != hive_format || !v1_hive_role->partition_columns().empty() ||
+            !v1_hive_role->static_partitions().empty() || v1_hive_role->bucket_spec() || !v1_hive_role->options().empty() ||
+            !v1_hive_role->required_ordering().empty())
+        throw std::runtime_error("actual V1 role metadata differs before conservative command admission");
+    for (const auto &plan : c::LogicalPlan::Children{hive_directory_description, hive_directory_description->clone(), hive_insert_description, hive_insert_description->clone()}) {
+        rejects([&] { validate_native_analyzer_read_plan(connection, plan); }, "logical node family Command requires a qualified command physical consumer");
+        rejects([&] { validate_native_optimizer_read_plan(connection, plan, c::OptimizerReadPhase::Before); }, "logical node family Command requires a qualified command physical consumer");
+        rejects([&] { validate_native_optimizer_read_plan(connection, plan, c::OptimizerReadPhase::After); }, "logical node family Command requires a qualified command physical consumer");
+    }
+    if (hive_format->calls != 0) throw std::runtime_error("DataWritingCommand admission invoked a file-format provider");
     const auto set_left_attr = c::NodeFactory<c::AttributeReference>::make(access, "set_left", d::LogicalType::STRUCT({{"left_name", d::LogicalType::INTEGER}}));
     const auto set_right_attr = c::NodeFactory<c::AttributeReference>::make(access, "set_right", d::LogicalType::STRUCT({{"right_name", d::LogicalType::INTEGER}}));
     const auto set_left = c::NodeFactory<c::LocalRelation>::make(access, c::LogicalPlan::Attributes{set_left_attr});
@@ -885,6 +1075,17 @@ void validate_supported_description_boundaries(d::Connection &connection) {
     validate_native_optimizer_read_plan(connection, one, c::OptimizerReadPhase::After);
     const auto range = c::NodeFactory<c::Range>::make(access, 0, 3, 1, std::optional<int32_t>{1});
     const auto independent_right = c::NodeFactory<c::Range>::make(access, 5, 7, 1, std::optional<int32_t>{1});
+    const auto ordinary_join = c::NodeFactory<c::Join>::make(access, range, independent_right, c::NodeFactory<c::Inner>::make(access));
+    validate_native_analyzer_read_plan(connection, ordinary_join);
+    validate_native_optimizer_read_plan(connection, ordinary_join, c::OptimizerReadPhase::Before);
+    validate_native_optimizer_read_plan(connection, ordinary_join, c::OptimizerReadPhase::After);
+    for (const auto &type : std::vector<c::JoinType::Ptr>{c::NodeFactory<c::NaturalJoin>::make(access, c::NodeFactory<c::Inner>::make(access)),
+            c::NodeFactory<c::UsingJoin>::make(access, c::NodeFactory<c::Inner>::make(access), std::vector<std::string>{"id"})}) {
+        const auto unresolved_join = c::NodeFactory<c::Join>::make(access, range, independent_right, type);
+        rejects([&] { validate_native_analyzer_read_plan(connection, unresolved_join); }, "Natural/Using");
+        rejects([&] { validate_native_optimizer_read_plan(connection, unresolved_join, c::OptimizerReadPhase::Before); }, "Natural/Using");
+        rejects([&] { validate_native_optimizer_read_plan(connection, unresolved_join, c::OptimizerReadPhase::After); }, "Natural/Using");
+    }
     const auto independent_lateral = c::NodeFactory<c::LateralSubquery>::make(access, independent_right);
     const auto lateral_join = c::NodeFactory<c::LateralJoin>::make(access, range, independent_lateral, c::NodeFactory<c::Inner>::make(access), std::optional<c::Expression::Ptr>{});
     validate_native_analyzer_read_plan(connection, lateral_join);

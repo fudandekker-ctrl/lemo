@@ -29,6 +29,8 @@ namespace lemo::execution::command {
 class DataWritingCommand : public catalyst::CTEInChildren<catalyst::UnaryCommand> {
     using Base = catalyst::CTEInChildren<catalyst::UnaryCommand>;
 public:
+    // Source abstract query/final child share one field. Native fixed unary
+    // arity stores that field once; the inherited child accessor is nonvirtual.
     catalyst::LogicalPlan::Ptr query() const { return child(); }
     virtual std::vector<std::string> output_column_names() const = 0;
     Attributes output_columns() const { return logical_plan_output_with_names(query(), output_column_names()); }

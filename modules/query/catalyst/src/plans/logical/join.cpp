@@ -20,6 +20,55 @@
 namespace lemo::catalyst {
 namespace {
 template<class T> bool is(const JoinType::Ptr &type) { auto access=CurrentAccess::get();return bool(access.cast<const T>(type)); }
+// JoinType is a sealed metadata family. Keep complete Product fields in code
+// and JSON diagnostics; to_string remains the source human-readable display.
+std::string join_type_code(const JoinType::Ptr &type) {
+    auto access = CurrentAccess::get();
+    if (const auto existence = access.cast<const ExistenceJoin>(type))
+        return "ExistenceJoin(" + existence->exists()->as_code() + ')';
+    if (const auto mark = access.cast<const NullableMarkJoin>(type))
+        return "NullableMarkJoin(" + mark->exists()->as_code() + ')';
+    if (const auto natural = access.cast<const NaturalJoin>(type))
+        return "NaturalJoin(" + join_type_code(natural->type()) + ')';
+    if (const auto using_join = access.cast<const UsingJoin>(type)) {
+        std::string result = "UsingJoin(" + join_type_code(using_join->type()) + ",Seq(";
+        const auto columns = using_join->using_columns();
+        for (size_t i = 0; i < columns.size(); ++i) {
+            if (i) result += ',';
+            result += AnyTreeNode::quote_json(columns[i]);
+        }
+        return result + "))";
+    }
+    return type->to_string();
+}
+std::string join_type_json(const JoinType::Ptr &type) {
+    const auto quote = [](const std::string &value) { return AnyTreeNode::quote_json(value); };
+    auto access = CurrentAccess::get();
+    if (const auto existence = access.cast<const ExistenceJoin>(type))
+        return "{\"product-class\":\"ExistenceJoin\",\"exists\":" + existence->exists()->to_json() + '}';
+    if (const auto mark = access.cast<const NullableMarkJoin>(type))
+        return "{\"product-class\":\"NullableMarkJoin\",\"exists\":" + mark->exists()->to_json() + '}';
+    if (const auto natural = access.cast<const NaturalJoin>(type))
+        return "{\"product-class\":\"NaturalJoin\",\"tpe\":" + join_type_json(natural->type()) + '}';
+    if (const auto using_join = access.cast<const UsingJoin>(type)) {
+        std::string result = "{\"product-class\":\"UsingJoin\",\"tpe\":" + join_type_json(using_join->type()) + ",\"usingColumns\":[";
+        const auto columns = using_join->using_columns();
+        for (size_t i = 0; i < columns.size(); ++i) {
+            if (i) result += ',';
+            result += quote(columns[i]);
+        }
+        return result + "]}";
+    }
+    return "{\"object\":" + quote(type->to_string()) + '}';
+}
+std::string hint_info_code(const std::optional<HintInfo> &hint) {
+    if (!hint) return "None";
+    return "Some(HintInfo(" + (hint->strategy ? "Some(" + AnyTreeNode::quote_json(hint->strategy->display_name()) + ')' : "None") + "))";
+}
+std::string hint_info_json(const std::optional<HintInfo> &hint) {
+    if (!hint) return "null";
+    return "{\"strategy\":" + (hint->strategy ? AnyTreeNode::quote_json(hint->strategy->display_name()) : "null") + '}';
+}
 size_t hint_hash(const JoinHint &hint) {
     size_t hash=0;
     for (const auto &side : {hint.left_hint,hint.right_hint}) {
@@ -134,11 +183,13 @@ std::string Join::arg_string(int32_t fields) const {
     return result;
 }
 std::string Join::code_arguments() const {
-    return left()->as_code()+','+right()->as_code()+','+join_type()->to_string()+','+
-        (condition() ? (*condition())->as_code() : "None")+','+hint().to_string();
+    return left()->as_code()+','+right()->as_code()+','+join_type_code(join_type())+','+
+        (condition() ? "Some("+(*condition())->as_code()+')' : "None")+",JoinHint("+
+        hint_info_code(hint().left_hint)+','+hint_info_code(hint().right_hint)+')';
 }
 AnyTreeNode::JsonFields Join::json_fields() const {
-    return {{"left",left()->to_json()},{"right",right()->to_json()},{"joinType",quote_json(join_type()->to_string())},
-        {"condition",condition() ? (*condition())->to_json() : "null"},{"hint",quote_json(hint().to_string())}};
+    return {{"left",left()->to_json()},{"right",right()->to_json()},{"joinType",join_type_json(join_type())},
+        {"condition",condition() ? (*condition())->to_json() : "null"},
+        {"hint","{\"leftHint\":"+hint_info_json(hint().left_hint)+",\"rightHint\":"+hint_info_json(hint().right_hint)+'}'}};
 }
 } // namespace lemo::catalyst

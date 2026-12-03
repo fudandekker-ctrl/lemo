@@ -114,6 +114,54 @@ void bounds_and_resolution() {
     auto unresolved_child=make<c::Project>(c::Project::ProjectList{unresolved},left);
     check(!make<c::Join>(unresolved_child,right,make<c::Inner>())->resolved(),"unresolved child short-circuits duplicate output identity access");
 }
+void complete_description_contracts() {
+    const auto a = attribute("left"), b = attribute("right");
+    const auto left = make<Source>(Attrs{a}), right = make<Source>(Attrs{b});
+    const auto exists = attribute("exists");
+    const auto existence = make<c::Join>(left, right, make<c::ExistenceJoin>(exists));
+    const auto nullable_existence = make<c::Join>(left, right, make<c::ExistenceJoin>(exists->with_nullability(true)));
+    check(existence->as_code().find(exists->as_code()) != std::string::npos &&
+        existence->to_json().find(exists->to_json()) != std::string::npos &&
+        existence->as_code() != nullable_existence->as_code() && existence->to_json() != nullable_existence->to_json(),
+        "Join Product diagnostics retain full ExistenceJoin attribute including nullability");
+    const auto mark_attribute = exists->with_nullability(true);
+    const auto mark = make<c::Join>(left, right, make<c::NullableMarkJoin>(mark_attribute));
+    check(mark->as_code().find(mark_attribute->as_code()) != std::string::npos &&
+        mark->to_json().find(mark_attribute->to_json()) != std::string::npos,
+        "existing native mark role retains its own complete attribute descriptor");
+    std::vector<std::string> names{"a,b", "quote\"", "", "duplicate", "duplicate"};
+    for (int i = 0; i < 27; ++i) names.push_back("using_column_" + std::to_string(i));
+    const auto using_join = make<c::Join>(left, right, make<c::UsingJoin>(make<c::LeftOuter>(), names));
+    const auto natural = make<c::Join>(left, right, make<c::NaturalJoin>(make<c::RightOuter>()));
+    check(using_join->as_code().find("UsingJoin(LeftOuter,Seq(") != std::string::npos &&
+        using_join->to_json().find("\"tpe\":{\"object\":\"LeftOuter\"}") != std::string::npos &&
+        natural->as_code().find("NaturalJoin(RightOuter)") != std::string::npos &&
+        natural->to_json().find("\"product-class\":\"NaturalJoin\"") != std::string::npos,
+        "wrapper descriptions retain their source role and nested join type");
+    for (const auto &name : names) {
+        const auto quoted = c::AnyTreeNode::quote_json(name);
+        check(using_join->as_code().find(quoted) != std::string::npos && using_join->to_json().find(quoted) != std::string::npos,
+            "UsingJoin complete diagnostics quote every column without display truncation");
+    }
+    const auto combined = make<c::Join>(left, right, make<c::UsingJoin>(make<c::Inner>(), std::vector<std::string>{"a,b"}));
+    const auto split = make<c::Join>(left, right, make<c::UsingJoin>(make<c::Inner>(), std::vector<std::string>{"a", "b"}));
+    check(combined->as_code() != split->as_code() && combined->to_json() != split->to_json(),
+        "one column containing punctuation differs from two source column names");
+    const auto predicate = make<c::And>(a, b);
+    const c::JoinHint hints{c::HintInfo{}, c::HintInfo{c::SHUFFLE_HASH}};
+    const auto hinted = make<c::Join>(left, right, make<c::Inner>(), predicate, hints);
+    const auto plain = make<c::Join>(left, right, make<c::Inner>());
+    check(hinted->as_code().find("JoinHint(Some(HintInfo(None)),Some(HintInfo(Some(\"shuffle_hash\"))))") != std::string::npos &&
+        hinted->to_json().find("\"leftHint\":{\"strategy\":null},\"rightHint\":{\"strategy\":\"shuffle_hash\"}") != std::string::npos &&
+        plain->as_code().find("None,JoinHint(None,None)") != std::string::npos,
+        "Join condition and hint diagnostics preserve None versus present empty HintInfo and both sides");
+    const auto rewritten = cast<const c::Join>(hinted->with_new_children({right, left}));
+    const auto clone = cast<const c::Join>(hinted->clone());
+    check(rewritten && rewritten->left() == right && rewritten->right() == left && rewritten->condition() == hinted->condition() &&
+        rewritten->hint() == hints && clone && clone->as_code() == hinted->as_code() && clone->to_json() == hinted->to_json() &&
+        clone->fast_equals(*hinted) && clone->hash_code() == hinted->hash_code(),
+        "Join child replacement and clone preserve all five Product fields and structural identity");
+}
 auto constraints_and_canonicalization() {
     auto a=attribute("a"),b=attribute("b");
     auto left=make<Source>(Attrs{a},3,Attrs{},c::ExpressionSet({a}));
@@ -150,6 +198,6 @@ auto constraints_and_canonicalization() {
 }
 }
 int main() {
-    try { lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](c::PlanningOwnerAccess &){output_contracts();bounds_and_resolution();return constraints_and_canonicalization();});heap.collect();heap.invoke([&](c::PlanningOwnerAccess &access){auto join=access.borrow(root);check(join->resolved() && join->output().size()==2 && join->hint()==c::JoinHint{c::HintInfo{c::BROADCAST},{}} && join->clone()->fast_equals(*join),"Root retains join children, condition and complete hint value across frames");});std::cout<<"Join logical contracts passed\n";return 0; }
+    try { lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](c::PlanningOwnerAccess &){output_contracts();bounds_and_resolution();complete_description_contracts();return constraints_and_canonicalization();});heap.collect();heap.invoke([&](c::PlanningOwnerAccess &access){auto join=access.borrow(root);check(join->resolved() && join->output().size()==2 && join->hint()==c::JoinHint{c::HintInfo{c::BROADCAST},{}} && join->clone()->fast_equals(*join),"Root retains join children, condition and complete hint value across frames");});std::cout<<"Join logical contracts passed\n";return 0; }
     catch(const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; }
 }

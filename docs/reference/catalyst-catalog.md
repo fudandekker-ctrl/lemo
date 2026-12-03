@@ -539,7 +539,7 @@ CatalogTable 新增四个源读取方法：catalog/namespace 分量数量及 mis
 
 实现归属：纯 View、目录 metadata getters/JSON 在 plans；View.effectiveSQLConf 虽沿源 View 静态接口，定义与 Analyzer companion helper 一起位于 analysis/view_resolution.cpp，只由 analysis 调用，不把 plans 链接到 analysis。SQLConf 本体/配置项仍归原 configuration 库；friend 只给原 Analyzer/View 配置所有者，不新增通用 raw mutation API。
 
-来源实际读：固定 ViewResolution.scala 全文、basicLogicalOperators.scala 的 View.effectiveSQLConf；Analyzer.scala:201–225/246–294/1126–1133/1178–1180；interface.scala:483–501/553–599 及相应属性常量；SQLConf 原三个配置和 QueryCompilationErrors 深度/损坏元信息工厂。已用 Git blob SHA 对实际本地 Analyzer、catalog interface、SQLConf 缓存与固定 tree 对账；不宣称全仓源码已审。上游 SQLViewSuite:535–548 的嵌套/跨 database View，以及当前 analysis_context_test:57–80 的共享 cache/独立引用集/继承上限/恢复断言仅作源码依据，均未执行。按用户要求本包未编译、测试、新增或修改测试、独立 review；没有 PG、多 Worker、真实目录或 per-view native 服务配置组合运行证据，父 Analyzer/SQL 模块仍移植中。
+来源实际读：固定 ViewResolution.scala 全文、basicLogicalOperators.scala 的 View.effectiveSQLConf；Analyzer.scala:201–225/246–294/1126–1133/1178–1180；interface.scala:483–501/553–599 及相应属性常量；SQLConf 原三个配置和 QueryCompilationErrors 深度/损坏元信息工厂。已用 Git blob SHA 对实际本地 Analyzer、catalog interface、SQLConf 缓存与固定 tree 对账；不宣称全仓源码已审。上游 SQLViewSuite:535–548 的嵌套/跨 database View，以及当前 analysis_context_test:57–80 的共享 cache/独立引用集/继承上限/恢复断言仅作源码依据，均未执行。View 节点及其 effectiveSQLConf 的最新源码核对、断言与静态审查状态见[LP owner](catalyst-logical-plan.md#view-logical-plan-definition)；节点审查不覆盖整个 ViewResolution 生命周期包，本包完整组合仍无编译/运行及独立审查闭合证据。没有 PG、多 Worker、真实目录或 per-view native 服务配置组合运行证据，父 Analyzer/SQL 模块仍移植中。
 
 
 <a id="single-pass-view-resolver"></a>

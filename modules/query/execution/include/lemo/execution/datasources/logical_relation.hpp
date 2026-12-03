@@ -38,9 +38,10 @@ public:
     Attributes metadata_output() const override;
     catalyst::LogicalPlan::Ptr with_metadata_columns() const override;
     std::string node_name() const override { return "LogicalRelation"; }
+    std::string simple_string(int32_t maximum = 25) const override;
     std::string arg_string(int32_t) const override;
-    std::string code_arguments() const override { return arg_string(INT32_MAX); }
-    JsonFields json_fields() const override { return {{"isStreaming",is_streaming() ? "true" : "false"}}; }
+    std::string code_arguments() const override;
+    JsonFields json_fields() const override;
     void Trace(cppgc::Visitor *visitor) const override { Base::Trace(visitor); fields_.Trace(visitor); }
 protected:
     Expressions expression_arguments() const override { auto attrs = output(); return {attrs.begin(),attrs.end()}; }

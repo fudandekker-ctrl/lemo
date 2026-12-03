@@ -1,3 +1,8 @@
+#include "lemo/catalyst/plans/logical/command.hpp"
+#include "lemo/catalyst/plans/logical/logical_query_stage.hpp"
+#include "lemo/catalyst/plans/logical/row_level_predicate_commands.hpp"
+#include "lemo/catalyst/plans/logical/v2_write_commands.hpp"
+#include "lemo/catalyst/plans/logical/object.hpp"
 #include "catalyst_cte_read.hpp"
 #include "catalyst_integer_series.hpp"
 #include "catalyst_lateral_read.hpp"
@@ -63,6 +68,8 @@
 #include "lemo/catalyst/expressions/coalesce.hpp"
 #include "lemo/catalyst/expressions/string_expressions.hpp"
 #include <typeinfo>
+#include "lemo/catalyst/plans/logical/hive_table_relation.hpp"
+#include "lemo/catalyst/plans/logical/view.hpp"
 #include <unordered_set>
 namespace lemo {
 namespace {
@@ -427,6 +434,8 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         // alignment). Qualify the actual native conversion rather than
         // imposing a second coercion policy here. Copied facts may survive
         // identity-only rewrites, but never a changed source/target/mode.
+        // Project.matchSchema ANSI store-assignment permission is separate from
+        // the actual backend binding; a descriptive provider cannot bypass it.
         require(cast->binding_matches_input(), "native read Cast requires its analyzed native binding");
         const auto rebound = compiler.bind_cast(cast);
         require(rebound->native_binding() && cast->native_binding() &&
@@ -687,6 +696,8 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
         require(bool(node), "null native read analysis node");
         if (ctes.visit(node, true, visit, [](bool valid, const char *message) { require(valid, message); })) return;
         check_composition_consumer(node);
+        if (c::CurrentAccess::get().cast<const c::LogicalQueryStage>(node))
+            unsupported("native read LogicalQueryStage requires its qualified AQE replanning and physical-plan lifecycle scope");
         if(const auto lateral=c::CurrentAccess::get().cast<const c::LateralJoin>(node)) {
             require(lateral->resolved() && lateral->duplicate_resolved() && lateral->right()->join_cond().empty(),
                 "native LateralJoin requires resolved independent outputs and no pending right join conditions");
@@ -821,8 +832,36 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
             require(node->children().empty() && node->output().empty(), "OneRowRelation must have its original empty layout");
             return;
         }
+        if (exact<c::MergeIntoTable>(*node))
+            unsupported("native read MergeIntoTable requires qualified action resolution, row-level rewrite and a physical consumer");
+        if (exact<c::UpdateTable>(*node))
+            unsupported("native read UpdateTable requires qualified assignment resolution, row-level rewrite and a physical consumer");
+        if (exact<c::DeleteFromTableWithFilters>(*node))
+            unsupported("native read DeleteFromTableWithFilters requires a qualified metadata-delete physical consumer");
+        if (exact<c::DeleteFromTable>(*node))
+            unsupported("native read DeleteFromTable requires qualified delete-command lowering and a physical consumer");
+        if (c::CurrentAccess::get().cast<const c::V2WriteCommand>(node))
+            unsupported("native read V2WriteCommand requires a qualified write physical consumer");
+        if (exact<c::AppendColumnsWithObject>(*node))
+            unsupported("native read AppendColumnsWithObject requires a qualified native object-append physical consumer");
+        if (exact<c::AppendColumns>(*node))
+            unsupported("native read AppendColumns requires a qualified object-append physical consumer");
+        if (exact<c::TypedFilter>(*node))
+            unsupported("native read TypedFilter requires qualified object-filter lowering and a physical consumer");
+        if (exact<c::SerializeFromObject>(*node))
+            unsupported("native read SerializeFromObject requires a qualified native object serializer physical consumer");
+        if (exact<c::DeserializeToObject>(*node))
+            unsupported("native read DeserializeToObject requires a qualified native expression/RDD physical consumer");
+        if (exact<c::HiveTableRelation>(*node))
+            unsupported("native read HiveTableRelation requires a qualified Hive scan physical consumer");
+        if (exact<c::View>(*node))
+            unsupported("native read View requires qualified view resolution and EliminateView lowering before physical admission");
         if (exact<c::Sample>(*node))
             unsupported("native read analysis Sample has no qualified physical consumer");
+        // Execution-owned command traits cannot be imported into ingress.
+        // Their existing Catalyst Command base supplies the conservative gate.
+        if (c::CurrentAccess::get().cast<const c::Command>(node))
+            unsupported("native read logical node family Command requires a qualified command physical consumer");
         if (!(exact<c::Project>(*node) || exact<c::Filter>(*node) || exact<c::SubqueryAlias>(*node) || exact<c::Sort>(*node) || exact<c::LocalLimit>(*node) || exact<c::GlobalLimit>(*node) || exact<c::Offset>(*node) || exact<c::Aggregate>(*node) || exact<c::Repartition>(*node) || exact<c::RepartitionByExpression>(*node) || exact<c::Join>(*node)))
             unsupported("native read analysis logical node family is not yet supported");
         if (const auto repartition = c::CurrentAccess::get().cast<const c::Repartition>(node)) {
@@ -861,12 +900,13 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
             // scopes; only the Join's public output is restricted to the left.
             if (!(exact<c::Inner>(kind) || exact<c::Cross>(kind) || exact<c::LeftOuter>(kind) || exact<c::RightOuter>(kind) || exact<c::FullOuter>(kind) ||
                     exact<c::LeftSemi>(kind) || exact<c::LeftAnti>(kind)))
-                unsupported("native read analysis Join kind is not yet supported");
+                unsupported("native read analysis Join kind is not yet supported; source admission requires ordinary Inner/Cross/LeftOuter/RightOuter/FullOuter/LeftSemi/LeftAnti, with Natural/Using lowered by analysis");
         }
         CatalystExpressionCompiler compiler(connection, c::AttributeSeq(visible));
         const auto aggregate=c::CurrentAccess::get().cast<const c::Aggregate>(node);
 
         if (aggregate) {
+            require(!aggregate->hint(), "native AggregateHint requires a qualified physical consumer");
             for (const auto &key : aggregate->grouping_expressions()) {
                 require(key && key->deterministic(), "native Aggregate requires deterministic grouping expressions");
                 check_expression(key,visible,compiler,connection);

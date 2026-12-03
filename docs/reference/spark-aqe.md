@@ -65,6 +65,21 @@ reuse共享同一个Outcome和Publication，并保实际ReusedExchange输出映�
 - collectFirst匹配到未物化stage就停止，不继续寻找后续兄弟的统计；没有可用运行统计则回退原logical_plan.stats。is_materialized则是任一普通树内可见QueryStage已物化，两者不能混为同一条件。is_direct_stage只判断物理根本身是不是QueryStage。
 - max_rows读取既有LP stats缓存，rowCount超过Long.MaxValue时裁到该上限。StatisticsOptions是查询快照适配，用于原LP统计回退。阶段完成事实变化不自动改写LP缓存；AQE owner必须依源逻辑替换/既有invalidate_stats_cache合同刷新，不能在Completion发布时另造统计失效权威。
 
+<a id="logical-query-stage-source-contract"></a>
+### LogicalQueryStage 抽象与双字段叶合同
+
+本次逐项核读固定 Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e 的 LogicalPlan.scala:236–258、LogicalQueryStage.scala:38–85 全节点及 TreeNode.argString/clone、AnalysisHelper.clone，核读 LogicalQueryStageStrategy 返回实际 physicalPlan 和 QueryStageExec.computeStats 的消费前提；九个相关源码/测试文件与固定清单 SHA256 一致。[Catalyst 抽象](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/logical_query_stage.hpp)已有 LeafNode、LOGICAL_QUERY_STAGE 和四个纯虚访问合同，本次保留，无 Catalyst→execution 反向依赖。physical_plan 是同一 QueryPlanNode 的存在类型视图，非复制计划或新执行引擎。
+
+[具体节点](../../modules/query/execution/include/lemo/execution/adaptive/logical_query_stage.hpp)保 logicalPlan/physicalPlan 两个 Product 字段，均为 traced non-child Member；普通 children/expressions 为空，不将保留 LP 或 PP 纳入普通树遍历/表达式改写。output 普通方法委托原 LP，isStreaming 和 outputOrdering 按源在构造时冻结；本项仅检查 batch，不开放 streaming。RepartitionOperation 原根保第二个 pattern；非该角色不凭 shuffle 形状推断。原生 StatisticsOptions 是既有统计上下文适配，不进入 Product equality/hash。
+
+保留上节已有首匹配/全局聚合修正/回退/缓存/物化/直接 Stage 元数据机制，不重写 AQE 算法或发布权威。maxRows 补源 BigInt.min(Long.MaxValue).toLong 的低 64 位转换；运行 Stage 已将负数裁零，但没有该限制的原 LP 回退值低于 Long.MinValue 时也不能用 boost 饱和窄化代替源转换。普通 clone/make_copy 重建当前节点、共享两个隐藏原对象，两者保 origin/tags；只有 AnalysisHelper.clone 另保 analyzed，make_copy 重建的 analyzed 为 false。不克隆保留 Stage 的 transient Publication，也不把 analyzed 标记递归到隐藏 LP。补原短诊断遗漏：TreeNode.argString 对没有普通/inner children 的该叶依 Product 顺序分别显示 LP 和 PP 的 simpleString，即使 maxFields=0 也不按两字段本身截断；原完整 code/JSON 已保两字段，继续沿 native 子节点诊断格式，不承诺 JVM 字节互通。
+
+本轮新增断言源码覆盖抽象角色、双字段短/完整诊断、普通叶遍历/表达式域、clone 身份/相等/hash/tag/analyzed、已分析 make_copy 重置标记且保隐藏对象/tag、非法 null/child、无 Stage 的物化 false、输出和排序快照及不触发执行；metadata-only LP 夹具另覆盖普通负数、Long.MinValue、下溢及负模数的低 64 位转换。既有 logical_stats 断言覆盖 first pending Stage 不读后续统计、全局 Sort/Hash 聚合空输入、grouped 不修正、任一 Stage 物化、未知/超上限 rowCount、Repartition pattern 及回链门禁。实读 TreeNodeSuite collectFirst/leaf clone 原始断言、AdaptiveQueryExecSuite SPARK-35888 非负运行统计场景；在固定的 1278 个上游测试文件中未找到直接引用 LogicalQueryStage 的独立单测，不能将这些一般/端到端断言称为节点完整认证。
+
+普通 native Analyzer/Optimizer Before/After 现在按 Catalyst LogicalQueryStage 实际角色明确抛缺 qualified AQE replanning/physical-plan lifecycle scope；原节点与 clone 同拒绝。该入口此前只报未知 family，本项精确化边界，不开放任意 retained PP。现有 LogicalQueryStageStrategy、ASPE.reOptimize 的专用 AQEOptimizer 和精确对象回链 scope 保留；本项不增加 PP、controller、Stage/Task、公开协议、运行依赖或恢复职责。
+
+实现与断言源码已补。独立上下文对固定 23 路径作共享 checkout 只读静态审查，初轮指出 clone/make_copy 的 analyzed 文案混写，已按上述源差异修正并补断言；定向复审无剩余可操作问题，前后 scoped diff 哈希一致，只有审查状态文档随后更新。未作源码或机器隔离。按用户要求未编译、未运行测试/模块或文档检查器；只有源码对照与 diff 空白检查。负回退统计低 64 位转换、GC/ABI、真实回链/重规划/统计失效和当前集成运行仍未验证，不增加既有历史通过数量。
+
 <a id="native-rdd-read-coalesce"></a>
 ## NativeRDD 的首个受限 AQE read-policy 交接
 

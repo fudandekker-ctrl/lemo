@@ -16,11 +16,59 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/plans/logical/range.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/errors/data_type_errors_base.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/util/pretty_expression.hpp"
+#include "lemo/catalyst/util/case_insensitive_string_map.hpp"
 #include <limits>
 #include <algorithm>
 #include <cmath>
 namespace lemo::catalyst {
 namespace {
+struct RangeErrorFormatter final : sql::errors::DataTypeErrorsBase {};
+std::string parameter_ordinal(int32_t index) {
+    switch (index) {
+    case 1: return "first";
+    case 2: return "second";
+    case 3: return "third";
+    default: return std::to_string(index) + "th";
+    }
+}
+[[noreturn]] void unexpected_input(Expression::Ptr expression, const duckdb::LogicalType &target, int32_t index) {
+    const RangeErrorFormatter formatter;
+    throw AnalysisException("UNEXPECTED_INPUT_TYPE", "42K09",
+        {{"paramIndex", parameter_ordinal(index)}, {"functionName", formatter.to_sql_id("range")},
+         {"requiredType", formatter.to_sql_type(target.ToString())},
+         {"inputSql", '"' + to_pretty_sql(expression) + '"'},
+         {"inputType", formatter.to_sql_type(expression->data_type().ToString())}},
+        CurrentOrigin::get(), "Range UNEXPECTED_INPUT_TYPE: " + parameter_ordinal(index) + " parameter");
+}
+duckdb::Value cast_and_evaluate(Expression::Ptr expression, const duckdb::LogicalType &target,
+        int32_t index, const std::string &name, const RangeExpressionAdapter *adapter) {
+    if (!expression) throw std::invalid_argument("Range expression must not be null");
+    if (!expression->foldable()) {
+        const RangeErrorFormatter formatter;
+        throw AnalysisException("NON_FOLDABLE_ARGUMENT", "42K08",
+            {{"funcName", formatter.to_sql_id("range")}, {"paramName", formatter.to_sql_id(name)},
+             {"paramType", formatter.to_sql_type(target.ToString())}},
+            CurrentOrigin::get(), "Range NON_FOLDABLE_ARGUMENT: " + name);
+    }
+    if (!expression->resolved()) throw UnsupportedMetadataOperation("Range requires a resolved foldable expression");
+    std::optional<duckdb::Value> value;
+    if (adapter) value = adapter->cast_and_evaluate(expression, target);
+    else {
+        auto access = CurrentAccess::get();
+        const auto literal = access.cast<const Literal>(expression);
+        if (!literal || !literal->data_type().EqualsIncludingCollation(target))
+            throw UnsupportedMetadataOperation("Range requires a native implicit-cast and constant-evaluation adapter");
+        value = literal->value();
+    }
+    if (!value || value->IsNull()) unexpected_input(expression, target, index);
+    if (!value->type().EqualsIncludingCollation(target))
+        throw std::invalid_argument("Range adapter returned an incompatible bound control type");
+    return *value;
+}
 BigInt num_elements(int64_t start, int64_t end, int64_t step) {
     if (step == 0) throw std::invalid_argument("Range step cannot be 0");
     const BigInt difference = BigInt(end) - start;
@@ -75,6 +123,27 @@ Histogram range_histogram(const Range &range,int32_t num_bins) {
     return result;
 }
 
+}
+int64_t Range::to_long(Expression::Ptr expression, int32_t index, const std::string &name,
+        const RangeExpressionAdapter *adapter) {
+    return cast_and_evaluate(expression, duckdb::LogicalType::BIGINT, index, name, adapter).GetValue<int64_t>();
+}
+int32_t Range::to_int(Expression::Ptr expression, int32_t index, const std::string &name,
+        const RangeExpressionAdapter *adapter) {
+    return cast_and_evaluate(expression, duckdb::LogicalType::INTEGER, index, name, adapter).GetValue<int32_t>();
+}
+PlanningBorrow<const Range> Range::from_expressions(PlanningOwnerAccess &access, const Expressions &arguments,
+        const RangeExpressionAdapter *adapter) {
+    if (arguments.empty() || arguments.size() > 4)
+        throw std::invalid_argument("Range requires one to four expressions");
+    // Match constructor delegation: start/end/step/slices evaluate in order,
+    // and only then does numeric construction check step != 0.
+    const auto start = arguments.size() == 1 ? int64_t(0) : to_long(arguments[0], 1, "start", adapter);
+    const auto end = to_long(arguments[arguments.size() == 1 ? 0 : 1], 2, "end", adapter);
+    const auto step = arguments.size() < 3 ? int64_t(1) : to_long(arguments[2], 3, "step", adapter);
+    const auto slices = arguments.size() < 4 ? std::optional<int32_t>{} :
+        std::optional<int32_t>(to_int(arguments[3], 4, "numSlices", adapter));
+    return NodeFactory<Range>::make(access, start, end, step, slices);
 }
 LogicalPlan::Attributes Range::get_output_attrs() {
     auto access = CurrentAccess::get();
@@ -149,8 +218,26 @@ std::string Range::arg_string(int32_t) const {
         (num_slices() ? ", splits=" + std::to_string(*num_slices()) : "");
 }
 Range::JsonFields Range::json_fields() const {
+    std::string attributes = "[";
+    const auto output = this->output();
+    for (size_t i = 0; i < output.size(); ++i) {
+        if (i) attributes += ',';
+        attributes += output[i]->to_json();
+    }
+    attributes += ']';
     return {{"start", std::to_string(start())}, {"end", std::to_string(end())}, {"step", std::to_string(step())},
-        {"numSlices", num_slices() ? std::to_string(*num_slices()) : "null"}, {"isStreaming", is_streaming() ? "true" : "false"}};
+        {"numSlices", num_slices() ? std::to_string(*num_slices()) : "null"},
+        {"output", std::move(attributes)}, {"isStreaming", is_streaming() ? "true" : "false"}};
+}
+std::string Range::code_arguments() const {
+    std::string result = std::to_string(start()) + ',' + std::to_string(end()) + ',' + std::to_string(step()) + ',' +
+        (num_slices() ? "Some(" + std::to_string(*num_slices()) + ')' : "None") + ",Seq(";
+    const auto attributes = output();
+    for (size_t i = 0; i < attributes.size(); ++i) {
+        if (i) result += ',';
+        result += attributes[i]->as_code();
+    }
+    return result + ")," + (is_streaming() ? "true" : "false");
 }
 LogicalPlan::Ptr Range::copy_with_children(Children children) const {
     auto access = CurrentAccess::get();

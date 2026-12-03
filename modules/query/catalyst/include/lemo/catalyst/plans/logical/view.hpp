@@ -44,9 +44,10 @@ public:
     Attributes output() const override { return child()->output(); }
     Attributes metadata_output() const override { return {}; }
     std::string node_name() const override { return "View"; }
+    std::string simple_string(int32_t max_fields = 25) const override;
     std::string arg_string(int32_t) const override { return desc().identifier.to_string(); }
-    std::string code_arguments() const override { return quote_json(desc().identifier.to_string()) + "," + child()->as_code(); }
-    JsonFields json_fields() const override { return {{"identifier",quote_json(desc().identifier.to_string())},{"isTempView",is_temp_view()?"true":"false"},{"child",child()->to_json()}}; }
+    std::string code_arguments() const override;
+    JsonFields json_fields() const override;
 protected:
     Expressions expression_arguments() const override { return {}; }
     Ptr copy_with_children(Children) const override;

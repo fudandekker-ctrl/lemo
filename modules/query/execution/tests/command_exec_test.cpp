@@ -4412,7 +4412,36 @@ void contracts(){
     auto write_state=make<State>(rows);auto write=make<Write>(write_state,build);auto writing=make<cmd::DataWritingCommandExec>(write,physical,session);
     check(write->query()==build&&write->output_columns()[0]->name()=="renamed"&&
         write->output_columns()[0]->expr_id()==build->output()[0]->expr_id()&&writing->arg_string(25)=="write-args","DataWriting retains query/output names and physical display contract");
+    static_assert(std::is_abstract_v<cmd::DataWritingCommand>, "source write command requires concrete names and run");
+    const auto original_attribute = build->output()[0]->with_qualifier({"db", "target"})->with_metadata(
+        c::MetadataBuilder{}.put("write-description", std::string("retained")).build());
+    const auto duplicate_input = make<c::LocalRelation>(c::LogicalPlan::Attributes{original_attribute, original_attribute});
+    const auto renamed = cmd::DataWritingCommand::logical_plan_output_with_names(duplicate_input, {"same", "same"});
+    check(renamed.size() == 2 && renamed[0]->name() == "same" && renamed[1]->name() == "same" &&
+        renamed[0]->expr_id() == original_attribute->expr_id() && renamed[1]->expr_id() == original_attribute->expr_id() &&
+        renamed[0]->qualifier() == original_attribute->qualifier() && renamed[0]->metadata() == original_attribute->metadata() &&
+        renamed[0]->data_type() == original_attribute->data_type() && renamed[0]->nullable() == original_attribute->nullable(),
+        "write output renaming is positional, preserves attributes and does not deduplicate names or identities");
+    check(cmd::DataWritingCommand::logical_plan_output_with_names(make<c::OneRowRelation>(), {}).empty(),
+        "empty analyzed output and empty names stay empty");
+    rejects<std::invalid_argument>([&]{cmd::DataWritingCommand::logical_plan_output_with_names({}, {});});
+    const auto cte_write = e::CurrentAccess::get().cast<const Write>(write->with_cte_defs({}));
+    const auto cte_query = e::CurrentAccess::get().cast<const c::WithCTE>(cte_write->query());
+    check(cte_query && cte_query->child() == build && cte_write->child() == cte_query &&
+        cte_write->output_column_names() == write->output_column_names(),
+        "CTEInChildren wraps the sole query without replacing the command's name field");
+    const auto metric_attempts = session->spark_context_calls;
+    session->fail_context = true;
+    rejects<std::runtime_error>([&]{(void)write->metrics(session);});
+    session->fail_context = false;
     auto actual_metrics=write->metrics(session);auto forwarded=writing->metrics();
+    check(session->spark_context_calls == metric_attempts + 2 && write->metrics({}) == actual_metrics,
+        "failed lazy write metric initialization retries; successful cache does not re-read its Session");
+    const auto write_clone = e::CurrentAccess::get().cast<const Write>(write->clone());
+    rejects<std::invalid_argument>([&]{(void)write_clone->metrics({});});
+    check(write_clone->query() != write->query() && write_clone->query()->fast_equals(*write->query()),
+        "ordinary command clone copies its actual child and rebuilds lazy write metrics");
+
     check(actual_metrics.size()==6&&forwarded==actual_metrics&&write->metrics(session)==actual_metrics,"DataWriting source six registered metrics are shared by command and exec");
     actual_metrics.at("numFiles")->add(7);check(writing->metrics().at("numFiles")->value()==7,"physical metrics alias actual logical command accumulators");
     auto target=e::datasources::BasicWriteJobStatsTracker::metrics(*context);cmd::DataWritingCommand::propogate_metrics(session,*write,target);
@@ -4574,6 +4603,32 @@ void path_guard(){
     Directory dir;cmd::LocalCommandRootPathInspector files;
     auto conf=c::NativeSQLConfLease::create();lemo::sql::internal::SQLConf::ExistingScope scope(conf.get());
     check(!conf.get()->allow_non_empty_location_in_ctas(),"CTAS nonempty location flag retains fixed default false");
+    struct RootProbe final : cmd::CommandRootPathInspector {
+        bool present = false, directory = false, nonempty = false;
+        mutable std::vector<std::string> calls;
+        bool exists(const std::string &) const override { calls.push_back("exists"); return present; }
+        bool is_directory(const std::string &) const override { calls.push_back("directory"); return directory; }
+        bool has_children(const std::string &) const override { calls.push_back("children"); return nonempty; }
+    } probe;
+    using Mode = lemo::sql::SaveMode;
+    for (auto mode : {Mode::Append, Mode::Overwrite, Mode::Ignore})
+        cmd::DataWritingCommand::assert_empty_root_path("metadata-only", mode, probe);
+    check(probe.calls.empty(), "non-ErrorIfExists modes never consult the filesystem inspector");
+    cmd::DataWritingCommand::assert_empty_root_path("metadata-only", Mode::ErrorIfExists, probe);
+    check(probe.calls == std::vector<std::string>{"exists"}, "missing root short-circuits directory/list lookup");
+    probe.calls.clear(); probe.present = true;
+    cmd::DataWritingCommand::assert_empty_root_path("metadata-only", Mode::ErrorIfExists, probe);
+    check(probe.calls == std::vector<std::string>({"exists", "directory"}), "regular file short-circuits list lookup");
+    probe.calls.clear(); probe.directory = true;
+    cmd::DataWritingCommand::assert_empty_root_path("metadata-only", Mode::ErrorIfExists, probe);
+    check(probe.calls == std::vector<std::string>({"exists", "directory", "children"}), "empty directory checks statuses in source order");
+    probe.calls.clear(); probe.nonempty = true;
+    rejects<c::AnalysisException>([&]{cmd::DataWritingCommand::assert_empty_root_path("metadata-only", Mode::ErrorIfExists, probe);});
+    conf.get()->set_conf_string("spark.sql.legacy.allowNonEmptyLocationInCTAS", "true"); probe.calls.clear();
+    cmd::DataWritingCommand::assert_empty_root_path("metadata-only", Mode::ErrorIfExists, probe);
+    check(probe.calls.empty(), "explicit legacy location opt-out never consults the inspector");
+    conf.get()->set_conf_string("spark.sql.legacy.allowNonEmptyLocationInCTAS", "false");
+
     cmd::DataWritingCommand::assert_empty_root_path((dir.path/"missing").string(),lemo::sql::SaveMode::ErrorIfExists,files);
     cmd::DataWritingCommand::assert_empty_root_path(dir.path.string(),lemo::sql::SaveMode::ErrorIfExists,files);
     {std::ofstream out(dir.path/"data");out<<"existing";}

@@ -55,8 +55,8 @@ public:
     std::string node_name() const override { return "HiveTableRelation"; }
     std::string simple_string(int32_t maximum) const override;
     std::string arg_string(int32_t maximum) const override;
-    std::string code_arguments() const override { return table_meta().identifier.to_string(); }
-    JsonFields json_fields() const override { return {{"table",table_meta().identifier.to_string()}}; }
+    std::string code_arguments() const override;
+    JsonFields json_fields() const override;
     void Trace(cppgc::Visitor *visitor) const override {
         LeafNode::Trace(visitor);
         fields_.Trace(visitor);

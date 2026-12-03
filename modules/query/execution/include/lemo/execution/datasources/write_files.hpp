@@ -71,9 +71,10 @@ public:
     const WriteFilesOptions &options() const { return fields_.get<3>(); }
     const TablePartitionSpec &static_partitions() const { return fields_.get<4>(); }
     std::string node_name() const override { return "WriteFiles"; }
-    std::string arg_string(int32_t maximum) const override { return child()->simple_string(maximum); }
-    std::string code_arguments() const override { return child()->as_code(); }
-    JsonFields json_fields() const override { return {}; }
+    // Source stringArgs contains only the ordinary child, omitted by argString.
+    std::string arg_string(int32_t) const override { return {}; }
+    std::string code_arguments() const override;
+    JsonFields json_fields() const override;
     void Trace(cppgc::Visitor *visitor) const override { UnaryNode::Trace(visitor); fields_.Trace(visitor); }
 protected:
     Expressions expression_arguments() const override { auto columns = partition_columns(); return {columns.begin(),columns.end()}; }

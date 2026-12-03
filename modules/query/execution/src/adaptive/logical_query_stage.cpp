@@ -60,11 +60,25 @@ catalyst::Statistics LogicalQueryStage::compute_stats(const catalyst::Statistics
     const auto result = physical_stats(physical_spark_plan());
     return result && *result ? **result : logical_plan()->stats(options);
 }
+std::string LogicalQueryStage::arg_string(int32_t fields) const {
+    // TreeNode.argString includes both Product fields: neither retained plan
+    // is an ordinary/inner child of this logical leaf.
+    const auto logical = logical_plan()->simple_string(fields);
+    const auto physical = physical_spark_plan()->simple_string(fields);
+    return logical + ", " + physical;
+}
 std::optional<int64_t> LogicalQueryStage::max_rows() const {
     const auto rows = stats(options()).row_count;
     if (!rows) return {};
     const auto maximum = std::numeric_limits<int64_t>::max();
-    return *rows > maximum ? maximum : rows->convert_to<int64_t>();
+    if (*rows > maximum) return maximum;
+    // Source BigInt.min(Long.MaxValue).toLong retains the low signed 64 bits.
+    // Runtime Stage statistics are nonnegative, but fallback LP statistics
+    // are not constrained here. boost's narrowing would saturate below MIN.
+    const catalyst::BigInt modulus = catalyst::BigInt(1) << 64;
+    catalyst::BigInt narrowed = *rows % modulus;
+    if (narrowed < std::numeric_limits<int64_t>::min()) narrowed += modulus;
+    return narrowed.convert_to<int64_t>();
 }
 bool LogicalQueryStage::is_materialized() const {
     return physical_spark_plan()->exists([](const PP &node) {

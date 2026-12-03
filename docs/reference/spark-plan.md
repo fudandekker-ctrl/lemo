@@ -970,6 +970,23 @@ CommandResultExec 的 collect/take/tail 从已经完成的原生 collection 取�
 
 具体 V1/V2 写入、planned-write/writer/commit、metadata catalog 命令provider、SQL scripting/MultiResultExec、完整默认 Session/preparations 仍分别沿原模块推进；表缓存源码包与生产provider缺口见[缓存生命周期](#sql-cache-lifecycle)。本批公共 Command/统计骨架不切换现有 PG utility 或 Worker→metadata 写入链，也不授权把终端结果暂存、计算完成与表提交合并。
 
+<a id="data-writing-command-source-contract"></a>
+### DataWritingCommand 抽象 LP 与 companion helper
+
+本次逐项核读固定 Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e DataWritingCommand.scala 全文、CTEInChildren、BasicWriteJobStatsTracker 构造/metrics、AttributeReference.withName、CTAS 配置/错误，以及 SparkStrategies 的 DataWritingCommandExec 选择和该 Exec 的实际 cmd/query 消费。十一个相关源码/测试文件 SHA256 与固定索引一致。[抽象定义](../../modules/query/execution/include/lemo/execution/command/data_writing_command.hpp)保 UnaryCommand/CTEInChildren、outputColumnNames 和 run 抽象合同、普通 outputColumns 方法。源 abstract query/final child 在 C++ 固定 UnaryLike 的单一 child 字段与非虚 getter上组合为 query 别名，不另存第二份 query 或反向依赖；非 LP-child 的列名由具体节点拥有，不强加额外 Product 字段。
+
+[helper 实现](../../modules/query/execution/src/command/data_writing_command.cpp)已有 source 顺序/语义：logical_plan_output_with_names 对 query.output 只读一次，数量严格相等后逐位置 with_name，保 ExprId/type/nullability/metadata/qualifier，不做名称解析、去重或类型计算；宽度不符沿原生内部异常适配，null 原生 query 明确拒绝。源要求输入 query 已分析是调用约定，本方法不另作新的 Analyzer 或以 renamed 输出证明分析通过。CTEInChildren 将唯一 child 包入 WithCTE 后复制，保具体节点其余字段；普通 clone 深克隆该普通 query child，AnalysisHelper 仅 clone 恢复 analyzed，make_copy 不自动恢复。
+
+metrics 保每个 command 的惰性成功缓存，失败不发布、可重试；copy/clone 由构造重建 metrics，而非共享懒字段。源全局 active SparkContext 适配为首次初始化的实际 Session/Context，成功后只返回已有 accumulator 身份；返回的 map 副本仍共享真实 metric，cache 不进入 Product。basic_write_job_stats_tracker 沿既有 typed WriteFileStatsSource 替代 Hadoop 配置携带，委派已有 BasicWriteJobStatsTracker，保 task-commit metric 与 driver-side 其余指标拆分；不添加文件 writer/Task/提交算法。propogate_metrics 沿源 command→目标 map 逐项 set，缺 key 不补零，随后发布目标 map 全部 metrics 的 driver update；map 原生排序差异不改变成功集合含义，不新增事务性预校验或状态账本。
+
+assert_empty_root_path 保 ErrorIfExists 且 legacy opt-out=false 的前提，exists→directory→children 按源短路；非空目录沿 _LEGACY_ERROR_TEMP_1241 的 path/config 参数抛错。检查委派实际 read-only inspector，未提供远程 provider 的 local inspector 明确拒绝，不把 HDFS URI 当本地目录。本轮不扩展 URI 解析、Hadoop 依赖、目录写操作或权限/提交权威。
+
+新增 [command_exec_test](../../modules/query/execution/tests/command_exec_test.cpp) 的断言源码覆盖重复输出名/ExprId 的位置保留及属性事实、空输出/无 query、CTE 包装、metrics 初始化失败重试/成功不重读 Session/clone 重置，以及目录 helper 的所有短路层次；保留原六指标共享/传播方向和实际 local root 断言。核读上游 FileFormatWriterSuite SPARK-22252 的输入 schema/部分列场景作为消费者依据；在固定上游测试文件中未找到这三个 companion helper 的直接单测，不能冒称端到端写入或全部 helper 已获运行认证。新断言未直接覆盖输出 getter 的计数、全部 metrics 缺 key/事件失败组合或远程 filesystem。
+
+普通 native Analyzer/Optimizer Before/After 在已知具体 LP 的资格分支之后，沿既有 Catalyst Command 基类明确拒绝缺 qualified command physical consumer；已有 Hive directory 和 Hive table 的 DataWritingCommand 实例原节点/clone 同拒绝，且格式 provider 零调用。ingress 不包含或链接 execution，不在此识别 execution-owned trait；初轮引入该反向 include 的方案已移除，不改模块 allowed 或新增低层 marker/protocol。此前同域仅报未知 family，本项沿已有基类精确化错误，不扩大接纳/拒绝输入域。已有 BasicOperators→DataWritingCommandExec 及具体 run 的资格合同保留，不能将抽象 helper 或测试 fixture 当 PG/native 文件写入已安装。V1WriteCommand 的逐项核对见 [六接口合同](#v1-write-command-source-contract)，剩余具体文件写节点仍按清单推进。
+
+本项实现/断言与 owner 已同步。独立上下文在共享 checkout 对固定 24 路径作只读静态审查；初轮指出 ingress→execution 反向 include，已按上述既有 Command 边界修正，定向复审无剩余可操作问题，审前后 scoped diff 哈希一致。只有审查状态文档随后更新，无源码/机器隔离；未穷举所有 Command 子类或异常/伪造输入域，原 streaming 前置拒绝也可能先发生。按用户要求未编译、未运行测试/模块或文档检查器，仅源码对照和 diff 空白检查。实际 Session/metrics/GC/ABI、writer/provider、文件提交与当前集成运行未认证，不增加历史通过数量；无 streaming 或公共协议/职责扩展。
+
 <a id="command-execution-validation"></a>
 ### 已读取证据与待验证制品
 
@@ -991,7 +1008,7 @@ SQLExecution 夹具使用实际 Context properties、LiveListenerBus 和真实 D
 |---|---|
 | `CacheManager.scala` / `SharedState.scala:93–97` | [CacheManager](../../modules/query/execution/src/cache_manager.cpp) 与 [CachedData/typed host](../../modules/query/execution/include/lemo/execution/cache_manager.hpp) 属于应用planning owner。registry用Member/Trace保存normalized LP与InMemoryRelation，lookup沿sameResult；构建使用原unnormalized QE，保登记前后双检查和头插顺序。useCachedData保hint、表达式子查询递归及真实[IgnoreCachedData marker](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/ignore_cached_data.hpp)，不新增native global graph。 |
 | `CacheManager.scala` 的 clear/uncache/recache 与列统计 | clear先逐builder清理再清registry；uncache/recache先按entry身份移出，再清理或重新规划。保cascade/non-cascade、未完整loaded的依赖重规划、AQE负缓存后的recache入口；重规划失败不恢复旧entry。列统计由实际host计算后更新relation。表/view匹配、filesystem资格与FileIndex刷新为明确typed角色，manager保子目录比较和刷新/登记时点。 |
-| `InMemoryRelation.scala` / CachedRDDBuilder | [builder与relation](../../modules/query/execution/src/columnar/in_memory_relation.cpp) 保原serializer/storage/LP/PP/Session、惰性buffers、persist/unpersist及可重入锁。构建抛错不发布buffers；AQE构建失败调用共享manager重规划再抛错。只有分区完成计数覆盖实际分区域才采用运行时rows/bytes；withOutput/newInstance共享builder，clone保统计，重规划创建新builder。StorageLevel长期只存flags/replication，不保外来shared_ptr控制块。 |
+| `InMemoryRelation.scala` / CachedRDDBuilder | [builder与relation](../../modules/query/execution/src/columnar/in_memory_relation.cpp) 保原serializer/storage/LP/PP/Session、惰性buffers、persist/unpersist及可重入锁。构建抛错不发布buffers；AQE构建失败调用共享manager重规划再抛错。只有分区完成计数覆盖实际分区域才采用运行时rows/bytes；withOutput/newInstance共享builder，clone保统计，重规划创建新builder。StorageLevel长期只存flags/replication，不保外来shared_ptr控制块。 LP 三字段、统计/复制、companion 包装与显示的逐项源码状态见[LP owner](catalyst-logical-plan.md#in-memory-relation-source-contract)；本次源码变更未编译/运行，不外推缓存执行支持。 |
 | `CachedBatchSerializer.scala` / 默认serializer | [serializer/CacheRuntime接口](../../modules/query/execution/include/lemo/execution/columnar/cached_batch_serializer.hpp) 与[实现](../../modules/query/execution/src/columnar/cached_batch_serializer.cpp) 分开缓存载荷、能力、encode/filter/decode和持久化角色。Default保不接columnar input及原标量columnar output范围；JVM ColumnBuilder/ColumnAccessor、UnsafeRow压缩/codegen在既定DuckDB原生批次边界适配，未新增行/值codec或C++计算器。真正DuckDB缓存provider尚未安装。 |
 | `SimpleMetricsCachedBatchSerializer` / 源批统计过滤 | typed CacheBatchFilter按完整属性身份定位统计ordinal，保AND可用分支、OR双侧都可用、等值/范围/NULL/IN/StartsWith的源条件。Binary、复杂或当前未资格literal不产生裁剪；统计缺失、比较语义未证明时必须保留batch，不能猜测min/max。过滤树交实际runtime按DuckDB SQL语义处理；它只跳过不可能命中的batch，不替代行过滤。 |
 | `InMemoryTableScanExec.scala` / `SparkStrategies.scala:695–704` | [Scan](../../modules/query/execution/src/columnar/in_memory_table_scan_exec.cpp) 保cachedPlan→relation输出映射后的分布/排序、裁剪、row/columnar路径及指标；[InMemoryScans](../../modules/query/execution/src/columnar/in_memory_scans.cpp) 用实际PhysicalOperation及Session planner的原prune_filter_project，identity保留全部行谓词。Scan仍收到完整filters作为批裁剪输入，上层Filter负责全部剩余行条件，不因批统计裁剪删除它们。 |
@@ -1022,7 +1039,28 @@ FileSourceMetadataAttribute、Constant/Generated 字段和属性 marker 按 name
 
 CatalogTablePartition 元信息与 CatalogTable.normalize 为源关系的配套；CatalogStatistics 按原 output 的 Attribute 身份/精确名字绑定，planStats 与 rowCount 满足条件时形成真实 AttributeMap，否则 size-only。外部 min/max 字符串由 DuckDB native cast 适配；version1 JVM 时区/rebase 及未等价类型明确拒绝，CatalogColumnStat 属性编码仍未迁。typed defaultSizeInBytes、fileCompressionFactor、planStats、metadata显示长度及后续裁剪配置保固定源默认，不增加第二统计权威。
 
-来源：LogicalRelation/HadoopFsRelation/FileIndex/FileRelation 全文及 PartitioningUtils 591–617 已读并核固定 inventory；BaseRelation 为固定 sources/interfaces.scala 205–269，当前 inventory 未含其 path。catalog/interface.scala 实读 194–200/242–247、780–803、821–832、897–908、940–963。测试源码实读 FileIndexSuite 54–258、351–444、635–683，SchemaPruningSuite 1–208、655–695、825–850，FileMetadataStructSuite 148–172、596–672 与 NamedExpressionSuite 51–62；没有运行。本包未编译、测试、增加 tests 或 review，真实文件/Session/目录 provider 未装配，不能登记生产扫描闭合。
+来源：LogicalRelation/HadoopFsRelation/FileIndex/FileRelation 全文及 PartitioningUtils 591–617 已读并核固定 inventory；BaseRelation 为固定 sources/interfaces.scala 205–269，当前 inventory 未含其 path。catalog/interface.scala 实读 194–200/242–247、780–803、821–832、897–908、940–963。测试源码实读 FileIndexSuite 54–258、351–444、635–683，SchemaPruningSuite 1–208、655–695、825–850，FileMetadataStructSuite 148–172、596–672 与 NamedExpressionSuite 51–62；没有运行。该基础包原迁入未编译、测试、增加 tests 或 review；本轮 LogicalRelation 单项记录如下，不认证其余基础模块，真实文件/Session/目录 provider 未装配，不能登记生产扫描闭合。
+
+<a id="logical-relation-source-contract"></a>
+### LogicalRelation 五字段与 batch helper
+
+本次逐项核读固定 Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e LogicalRelation.scala 全节点、两个 companion factories 及 LogicalRelationWithTable，SQLConfHelper.conf、ExposesMetadataColumns、QueryPlan 归一化、TreeNode Product/复制/serde 显示规则、AnalysisHelper、AttributeMap、CharVarcharUtils/DataTypeUtils 与 CatalogStatistics.toPlanStats。十六份相关源码/测试 SHA256 命中固定索引；BaseRelation 的 sources/interfaces.scala 不在该索引，已重新核对固定完整归档哈希并逐字节匹配文件，文件 SHA256 eb3f71d2275c3ee112cdde6216fee0dae4fc4e39c49309baf723cdfa2ee1ff12。
+
+[定义](../../modules/query/execution/include/lemo/execution/datasources/logical_relation.hpp)/[实现](../../modules/query/execution/src/datasources/logical_relation.cpp)保 relation/output/catalogTable/isStreaming/stream 五字段及 LeafNode/MultiInstanceRelation/ExposesMetadataColumns 角色，普通 children 为空，output 的真实 AttributeReference 构成普通 expression 域。BaseRelation、output 与 opaque stream 由原 Member/容器追踪；metadataOutput 是独立 derived lazy 字段，不进入 Product equality/hash。provider 相等/hash 仍委派 BaseRelation 实际接口，不用 toString、schema 或 catalog 名字替代。原生 AttributeMap 为 frame-bound 值，按不变 output 构造，保原属性对象及 ExprId/重复键末值语义；不将临时 lookup view 存入 LP，也不声称 source val 的对象分配身份或性能等价。
+
+修正 catalog 统计从 relation.Session 取配置的偏离：有 catalog.stats 时直接使用当前 SQLConfHelper 的 cboEnabled || planStatsEnabled 委派原 to_plan_stats，完全不读取 provider Session/size/schema；无 catalog stats 才调用 provider.sizeInBytes。统计缓存仍归原 LogicalPlanStats，未增第二份统计或失效权威。metadataOutput 同样改用当前查询 resolver，不使用 Hadoop relation Session；按源先创建候选 FileFormat metadata 属性，再同步冲突处理。保首失败不缓存/重试、成功（含空列表）缓存、复制重建和既有 metadata-from-output 优先规则；名字比较沿 native 查询规则，不认证全部 JVM Unicode case-fold 行为。withMetadataColumns 先取得 metadata、按 outputSet 过滤 ExprId，有新增才复制并保 tags，重复调用返回同对象。refresh 只对真实 HadoopFsRelation 委派 location.refresh，不枚举文件或初始化 reader/writer。
+
+修正 newInstance 错用带 tag 的 native with_relation helper：源是普通 case-class copy，新 ExprId/新 metadata lazy state，但不继承旧 tags/analyzed；现改为直接构造。普通 TreeNode/AnalysisHelper clone 则保原 output 对象、provider/其余字段、origin/tags，并在根恢复 analyzed；public make_copy 与原生规则使用的 with_relation 仍按各自复制上下文处理。canonicalization 保 source provider，归一化 output，删除 catalogTable，不以 catalog 元数据或显示文字当关系身份。
+
+修正诊断：独立 simpleString 返回源 Relation 前缀、unquoted catalog 标识、逗号分隔输出及完整截断计数，再显示 provider.toString。普通 argString 仍按五字段 Product 显示，非空 output Seq、CatalogTable identifier/serde 与 bool/可选 stream 分开；spark.test.noSerdeInExplain 控制 generic serde 显示，不影响自定义 simpleString 或完整 code。code/JSON 不复用短字符串，保五字段及 27 项输出/完整 catalog 元描述；opaque relation/stream 的 JSON 为 native null，code 保受管 identity/描述。属性/catalog JSON、容器、opaque 与异常类为已有原生适配，不声称 JVM/Scala 诊断字节互通或任何跨进程 wire。Serde 控制按 Spark 默认 Scala 2.13.16 的 [StringOps.toBoolean](https://github.com/scala/scala/blob/v2.13.16/src/library/scala/collection/StringOps.scala#L887) 只接受 case-insensitive true/false、不 trim；另保 [OpenJDK 17](https://github.com/openjdk/jdk/blob/jdk-17%2B35/make/data/unicodedata/UnicodeData.txt#L384) 的 U+017F→S 在 false 单词中的折叠，非法值明确拒绝。这里只处理固定布尔控制语法，不新增通用 Unicode/行值 codec。
+
+两个 factories 已按已有 native schema 桥读取实际 provider.schema 一次，转为全新属性且保 metadata/NULL/嵌套 type annotations，带 table 的 factory 仍用 provider schema 而非 table.schema。输入是已归 native 计算类型的 schema，CHAR/VARCHAR 的 String 加原始注解由该边界提供；本项不导入 Spark 类型代数或重复原始类型 parser。LogicalRelationWithTable 保同一 provider 与 optional catalog 的 pattern 提取；构造/copy 非 AttributeReference 明确拒绝。只核 batch 与五字段承载，未扩展或认证 withStream/streaming 执行。
+
+[新增断言源码](../../modules/query/catalyst/tests/logical_plan_test.cpp)覆盖两 factory/失败恢复/27输出/嵌套注解、AttributeMap 大小写外观与末值、Relation/serde/五字段诊断、catalog stats 两个独立开关及 provider 回退、clone/newInstance/tag/analyzed/canonical/pattern、metadata 空/失败重试/成功缓存/配置时机/字段扩展幂等/derived cache 不影响 hash、file refresh 与 provider 禁止调用；constructor 与 copy/expression 类型拒绝也保留。实读 QueryExecutionSuite SPARK-34129 的 Relation 表名前缀、FileMetadataStructSuite 下划线冲突与 SPARK-43422 tag 保持，以及 StringUtilsSuite 截断原始预期，未称这些上游测试已运行或完整覆盖全部 helper。非 ASCII 名字、更多 metadata 故障/嵌套 schema 和实际 provider/GC 仍无运行认证。
+
+[native 断言](../../modules/query/native_planning/tests/logical_descriptions_test.cpp)对真实 LogicalRelation 及 clone 检查 Analyzer/Optimizer Before/After 仍沿未知 family 边界明确拒绝，无 schema/Session 读取。ingress 不反向导入 execution 类；既有 SchemaPruning/文件描述及统计 helper 不使该 V1 关系成为已资格化 native read 输入。本项不安装 scan strategy、reader、RDD、文件枚举或 PG V1 producer。
+
+实现/断言/owner 已同步，独立上下文只读静态审查未发现可操作问题；审前后 27 路径限定 diff SHA256 均为 8bda31a678027d6c85e0e35e432105383687ab4b9b22b3ed7daafc968fcf4db9，catalog 元描述 helper SHA256 为 94dc9c079dba4ea8ba305d041124caea487be5659ea58676552f13c48c5e9c0a。审查共享 checkout，仅上下文隔离，不是源码或机器隔离。按用户要求未编译、未运行测试/模块或文档检查器，仅源码核对及 diff 空白检查；GC/ABI、真实裁剪/扫描/Session/运行和最终集成未验证，不增加历史通过数量。
 
 <a id="nested-schema-pruning"></a>
 
@@ -1040,7 +1078,7 @@ early rules 已按固定源组装八条真实规则，保 SchemaPruning → Grou
 
 ## V2 batch 写与 row-level 逻辑模型
 
-固定 v2Commands.scala 的 V2WriteCommand/AppendData/OverwriteByExpression/OverwritePartitionsDynamic、RowLevelWrite/ReplaceData/WriteDelta 与 DeleteFromTable/WithFilters 源域已成组翻译。保 KeepAnalyzedQuery、CTEInChildren、query 唯一普通 child；table/originalTable/analyzedQuery 为受管 Product 字段，不混入查询 child 域。OverwriteByExpression 以原 table.outputSet 声明输入，QueryPlan.inputSet 按固定源恢复 virtual，missingInput 因而能消费其正确绑定域，算法本身未变。
+固定 v2Commands.scala 的 V2WriteCommand/AppendData/OverwriteByExpression/OverwritePartitionsDynamic、RowLevelWrite/ReplaceData/WriteDelta 与 DeleteFromTable/WithFilters 已有 C++ 元描述，完整合同不能按同名出现登记为全部闭合。V2WriteCommand 的逐项核对、惰性 resolved、schema 与 raw-type 拒绝边界见 [LP owner](catalyst-logical-plan.md#v2-write-command-source-contract)；AppendData 六字段/快照/clone/诊断的逐项结果见 [LP owner](catalyst-logical-plan.md#append-data-source-contract)。OverwriteByExpression 七字段/删除表达式/惰性 resolved 的逐项结果见 [LP owner](catalyst-logical-plan.md#overwrite-expression-source-contract)。OverwritePartitionsDynamic 五字段与无 V1 fallback 身份合同见 [LP owner](catalyst-logical-plan.md#overwrite-dynamic-source-contract)。RowLevelWrite 抽象 operation/helper 与具体缓存/引用域的边界见 [LP owner](catalyst-logical-plan.md#row-level-write-source-contract)。ReplaceData 七字段与 metadata NULL/投影规则见 [LP owner](catalyst-logical-plan.md#replace-data-source-contract)。WriteDelta 六字段与 row/row-id/metadata 投影及拆分更新规则见 [LP owner](catalyst-logical-plan.md#write-delta-source-contract)。DeleteFromTable 两字段/UnaryCommand 与子查询角色、当前 PP 缺口及 native 拒绝见 [LP owner](catalyst-logical-plan.md#delete-from-table-source-contract)。DeleteFromTableWithFilters 的 LeafCommand/Predicate 值语义与 opaque JSON 规则见 [LP owner](catalyst-logical-plan.md#delete-filters-source-contract)。UpdateTable 三字段、aligned/rewritable/skip 与必要 Assignment 定义见 [LP owner](catalyst-logical-plan.md#update-table-source-contract)。MergeIntoTable 七字段/三组 action、权限 companion 与 sealed action 描述见 [LP owner](catalyst-logical-plan.md#merge-into-table-source-contract)。具体节点仍以固定 LP 清单的独立状态推进。保 KeepAnalyzedQuery、CTEInChildren、query 唯一普通 child；table/originalTable/analyzedQuery 为受管 Product 字段，不混入查询 child 域。OverwriteByExpression 以原 table.outputSet 声明输入，QueryPlan.inputSet 按固定源恢复 virtual，missingInput 因而能消费其正确绑定域，算法本身未变。
 
 RowLevelOperation/SupportsDelta/RowLevelOperationTable 和投影描述保持 DELETE/UPDATE/MERGE/splitUpdate、row/row-id/metadata schema 与 NULL 资格；Table 能力委派回原对象，不新增元信息或提交权威。投影在此为 schema/ordinal 描述，不复制 ProjectingInternalRow 逐行访问计算；未来真实 Task 仍由 DuckDB 计算。WriteBuilder 默认有真实 managed BuilderWrite 委托 buildForBatch/buildForStreaming，Delta 的 C++ 返回类型边界以 typed buildDelta 适配，不把调用当执行成功。具体 BatchWrite/DataWriter/stream runtime 和提交实现未接。
 
@@ -1092,7 +1130,38 @@ QueryExecutionSession/NativeReadSessionOptions 向实际 V2Writes 提供受管 D
 
 ## V1 文件写入准备与文件生命周期
 
-固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的本包源码已落入 `execution/datasources`，与生产写入适配分开记录。按用户要求，本包只写代码，未编译、未测试、未新增测试、未执行独立 review，不能据此宣称 PG 写入或多 Worker 表提交可用。
+固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的既有文件算法包源码已落入 `execution/datasources`，与生产写入适配分开记录。该包原迁入只写代码、未编译/测试/新增测试或独立 review 的证据边界保留；下面的逐项抽象 LP 核对不认证整个算法包、PG 写入或多 Worker 表提交。
+
+<a id="v1-write-command-source-contract"></a>
+### V1WriteCommand 六接口抽象合同
+
+本轮核读固定 V1Writes.scala:31–62 完整 trait、同文件 V1Writes 装配/prepareQuery、WriteFiles 六字段接收、FileFormatWriter ordering 消费和 InsertIntoHiveTable 继承/staticPartitions/requiredOrdering，沿既有 DataWritingCommand 与 TreeNode/AnalysisHelper 核对 query/CTE/复制归属。七份相关源码/测试 SHA256 命中固定索引；Hive Insert 源不在该索引，已重新核对完整归档 SHA256 为清单固定值，并逐字节匹配归档中的文件（该文件 SHA256 f925d4884dba3195e69bb9f3be83c05e9634cc9d78406968eafa46716f4ffad6）。[原生抽象](../../modules/query/execution/include/lemo/execution/datasources/v1_writes.hpp)的 file_format、partition_columns、static_partitions、bucket_spec、options、required_ordering 六方法均已纯虚，与源一致，本项保留而不重写。
+
+该 trait 无自己的构造/Product 字段、默认排序或输出列，不拥有 writer/provider/提交状态。query/唯一 child、CTE、列名/重命名、metrics/run 继承 [DataWritingCommand](#data-writing-command-source-contract)；具体类拥有描述、Trace/copy/equality/hash。FileFormat 借用、属性/排序 vector、optional BucketSpec 及 const map 是既有原生容器适配。options 为普通 case-sensitive Map；空 requiredOrdering 合法，仍由实际准备/writer 消费，不在 trait 内自动 sort 或伪造可执行资格。
+
+既有 V1Writes 在 plannedWrite 开关下消费该角色、保持 WriteFiles 根和属性映射；本项只核对接口接缝，不重迁整条规则、Bucket factory 或 FileFormatWriter。实读 V1WriteCommandSuite 无分区、非字符串/字符串分区、bucket/sort 期望作消费者依据，不冒称抽象接口直接单测。缺实际 Hive/Spark bucket 表达式等能力沿原 helper 明确拒绝，不用默认值绕过。
+
+[LP 夹具](../../modules/query/catalyst/tests/logical_plan_test.cpp)新增实际 V1WriteCommand 借用调用六方法、静态/动态与空分区值、无/有 bucket、options key 大小写、属性/格式对象身份、query/child 及具体 copy 字段保留/provider 零调用断言；既有 Hive clone/run 拒绝保留。含 bucket 的描述不强行计算另有资格要求的 requiredOrdering。[native 夹具](../../modules/query/native_planning/tests/logical_descriptions_test.cpp)确认真实 V1 子类六项空元数据，再沿既有 Command 基类门禁对原节点/clone 作 Analyzer/Optimizer Before/After 拒绝。不反向导入 execution trait 到 ingress，不新增准入协议或 writer。
+
+本项源码/断言/owner 已同步。独立上下文对固定 17 路径作共享 checkout 只读静态审查，未发现本项可操作问题，审前后 HEAD/scoped diff 哈希一致；只有审查状态文档随后更新。无源码/机器隔离，审查者未独立重验归档来源或读取其他未跟踪实现。按用户要求未编译、未运行测试/模块或文档检查器，仅源码对照及 diff 空白检查；实际 V1Writes 变换、writer/提交/provider、GC/ABI 与当前集成运行未认证。具体文件 LP 仍按唯一清单逐个核对，不以此抽象关闭它们。
+
+
+<a id="write-files-lp-source-contract"></a>
+### WriteFiles 六字段 LP
+
+逐项核读固定 Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e WriteFiles.scala:48–59 完整 LP、TreeNode.stringArgs/argString/asCode/jsonFields/parseToJson/clone、QueryPlan.expressions、AnalysisHelper.clone、StringUtils.truncatedString 和 BucketSpec Product；并核读 V1Writes 装配及 BasicOperators 的实际 WriteFilesExec 转换。十二份相关源码/测试 SHA256 与固定索引一致。[LP 定义](../../modules/query/execution/include/lemo/execution/datasources/write_files.hpp)/[实现](../../modules/query/execution/src/datasources/write_files.cpp)保 child/fileFormat/partitionColumns/bucketSpec/options/staticPartitions 六字段。child 唯一普通孩子，partitionColumns 唯一普通表达式列表；output 普通方法委托 child，引用/输入/约束/统计/解析沿原 UnaryNode，不因输出同 child 就继承其排序或绑定新物理写资格。
+
+本项修正短诊断：源 stringArgs 只含普通 child，argString 按身份省略，因此结果为空；不能直接显示 child.simpleString。完整 code/JSON 独立按六个 Product 字段恢复，不能复用短显示。code 保完整 partition 属性、bucket 两序列及两个 map，不按 maxFields 截断，native FileFormat 以已有受管身份描述而不调用 provider。JSON 保六字段，opaque FileFormat/两个 Map 按源 null、空 partition 序列为 []、bucket 的 Product 类型与三个字段保留；非空 Seq[String] 按源变成全局 SQLConf.maxToStringFields 截断后的 JString，空序列仍 []，不是无条件 JSON 数组。None 采用既有 native null 表达。child/属性按现有 compiler JSON 展开，code 中 vector/map/BucketSpec/opaque 身份拼写为原生适配；不声称 JVM JSON/Scala asCode 字节互通，也不将编译器元数据描述扩为数据行 codec。
+
+保既有结构 equality/hash、两 map 独立域、bucket optional、partition 顺序及 FileFormat 实际 native descriptor 身份，不依赖诊断 formatter 或计算服务。固定 FileFormat trait 本身不覆写 equals/hashCode/toString；native 接口保已有 descriptor 身份，不模拟具体 JVM provider 的自定义 equality/Product/描述，本项未导入其实现家族。普通 child copy 保五个其余字段，表达式 copy 只替换 Attribute 列表并检查 arity/type；clone 克隆普通 child，保隐藏 FileFormat/partition 属性对象及 maps/bucket 值、origin/tags；AnalysisHelper.clone 恢复 analyzed，public make_copy 仅重建 root 标记，不额外推导分析完成。
+
+[LP 夹具](../../modules/query/catalyst/tests/logical_plan_test.cpp)新增源码断言覆盖输出/表达式/引用/缺输入/解析、无继承排序、空短显示、六字段/27项完整 code、JSON 0/1 限额及空 opaque 字段、参数独立性、copy/clone/分析标记/tag、表达式改写及非法 child/format/attribute 拒绝、格式 provider 零调用。核读 V1WriteCommandSuite 的实际 WriteFiles 根/partitionColumns 匹配断言，以及 TreeNodeSuite argString/leaf clone 和 StringUtilsSuite 空/零/负数/截断原始期望；未把这些一般或端到端断言称作完整 LP 专项运行。
+
+[native 夹具](../../modules/query/native_planning/tests/logical_descriptions_test.cpp)对实际 WriteFiles 及 clone 检查 Analyzer/Optimizer Before/After 均在既有 unknown-family 边界明确抛异常、provider 零调用。该节点是 execution-owned UnaryNode，非 Command，不能在 ingress 反向包含其定义或将 Command marker 用于它。现有 BasicOperators→WriteFilesExec 的转换不等于普通 native read consumer 已资格化；其 write-only 执行及 FileFormatWriter/provider/Task/提交合同继续归原 owner，本项不修改 PP、RDD 或写入算法。
+
+实现/断言/owner 已同步。独立上下文对固定 19 路径及一个未跟踪 compiler helper 作共享 checkout 只读静态审查，未发现本项可操作问题，审前后 HEAD/scoped diff/helper 哈希一致；只有审查状态文档随后更新，无源码/机器隔离。按用户要求未编译、未运行测试/模块或文档检查器，仅源码对照与 diff 空白检查；GC/ABI、全部格式自定义语义、真实 V1Writes/写入/提交和当前集成运行未经认证，不增加历史通过数量。
+
+### 既有文件写入算法包
 
 | 原职责 | 当前翻译与适配 |
 |---|---|
@@ -1108,6 +1177,7 @@ QueryExecutionSession/NativeReadSessionOptions 向实际 V2Writes 提供受管 D
 
 本包实读固定 `V1Writes.scala`、`WriteFiles.scala`、`FileFormatWriter.scala`、`FileFormatDataWriter.scala`、`FileFormat.scala`、`FileCommitProtocol.scala`、`WriterCommitMessage.java`、BucketingUtils、SQLConf、SparkOptimizer/SparkStrategies 及 Empty2Null 对应段；测试源码实读 FileFormatWriterSuite 与 V1WriteCommandSuite 的相关机制，不代表测试运行；未读独立 FileFormatDataWriterSuite。FileCommitProtocol 固定官方源码已读但未在当前 inventory 命中，不宣称其 inventory 摘要已核验。FileFormat 仅迁移本包 writer 依赖合同，reader/metadata/TextBased scanner 家族仍归扫描 owner。来源沿[固定源码索引](spark-porting.md)，未声称已翻译全部 V1/V2 写命令、Hadoop committer 或全部文件格式。
 
+<a id="insert-hadoop-lp-source-contract"></a>
 ### V1 写入命令与覆盖范围
 
 `InsertIntoHadoopFsRelationCommand` 按同一固定 Spark 的 305 行源模块翻译，继承原 `V1WriteCommand`，由现有 `DataWritingCommandExec` 执行。保留路径、静态分区、ifPartitionNotExists、分区列、桶、格式、options、query、SaveMode、catalogTable、FileIndex 和输出列名等源字段；FS/catalog/native runtime 的实际服务由受管宿主适配，不复制运行时权威。
@@ -1117,6 +1187,16 @@ QueryExecutionSession/NativeReadSessionOptions 向实际 V2Writes 提供受管 D
 原生适配需在任何删除之前确认真实 driver scope、写运行时及提交能力；缺 provider 先拒绝，不能先删目录再因未接宿主失败。typed SQLConf 保 manageFilesourcePartitions=true、partitionOverwriteMode=STATIC、allowCollationsInMapKeys=false 和固定源 commitProtocolClass 默认；JVM 反射校验由实际 C++ protocol registry/factory 的身份校验适配，不引入 JVM。该命令源码不等于已有 PG 生产者或可用 FS/catalog/文件写入 provider。
 
 源码证据：固定 `InsertIntoHadoopFsRelationCommand.scala` 全文 SHA256 `ad37d67803e6a39e52a981499b1816781f09f2756f3541494558b4fc6b8f8be4` / blob `03d4f09ab3379b49014bb2d40671ecff198f82e9` 已核 inventory；`sources/InsertSuite.scala` 实读约 550–650、2485–2608 的分区登记、动态覆盖/custom locations、空静态 NULL 分区及 rename 失败场景。`SQLInsertTestSuite.scala` 仅检索片段，不算全文阅读；没有运行这些测试。
+
+本轮逐 LP 核对已进一步补齐该节点的十二字段 Product 诊断：短显示按构造顺序保路径、非空静态分区、布尔、分区属性、完整 BucketSpec、格式身份、非空 options、SaveMode、catalog identifier/可选 serde、FileIndex 身份及输出名字，排除普通 query child。两张 String map 均先按当前 SQLConf 的 URL/secret 规则脱敏再截断；默认和空模式沿既有 native 资格，自定义 Java regex 明确拒绝，不静默打印原值。BucketSpec.toString 按固定 catalog 源显示完整桶/排序列，不用短列表限额。serde 控制复用同一固定 true/false 语法（含 LONG S），来源见 [LogicalRelation](#logical-relation-source-contract)。
+
+完整 code 与短显示分离，保全部十二字段及 query/完整 map/catalog/输出名；native host 不冒充第十三个 Spark Product 字段。JSON 按源 TreeNode 保 Path、format、Java SaveMode、FileIndex 为 null、两 map 为 null、输出非空 String Seq 用当前全局 maxToStringFields，空 Seq 为 []；BucketSpec 为有字段的 Product，child/属性/catalog 沿 native 展开元描述。FileFormat/FileIndex 的文本以受管 identity 适配 JVM toString，不枚举路径、访问 Session 或调用文件格式；code/JSON 是编译期描述，不是 JVM/Scala 字节协议或 Task 数据 serde。原有 equality/hash 包含 native host 身份作为执行绑定资格保护；其他字段的结构/身份比较保留，lazy dynamic overwrite cache 不参与相等/hash。
+
+源 requiredOrdering、options 优先的 lazy dynamic overwrite、child/分区 expression copy、SaveMode/覆盖/目录删除/catalog 刷新及失败分支逐项对照现有实现，本轮不改运行时提交机制。动态覆盖配置只在第一次成功读取后缓存；复制重建 cache，非法模式不缓存成功值。原生 options 值域沿已有 ASCII STATIC/DYNAMIC 资格，未认证 Java 默认 locale 的所有 Unicode upper-case 行为；路径字符串由实际 FS adapter 资格化，非原生 Hadoop Path 实例。FileIndex 在此是既有 CacheFileIndex 投影，只消费 refresh/受管身份，不新增扫描接口。
+
+[断言源码](../../modules/query/catalyst/tests/logical_plan_test.cpp)覆盖十二字段、Unary/表达式域/空 output、clone/tag/analyzed、child 和分区改写、lazy 配置/选项覆盖/非法重试、动态与静态分区条件、排序 helper 与缺桶 factory 拒绝、完整/短/JSON 描述及脱敏资格，以及缺实际 host 在 Session/FS/format 副作用之前拒绝。[native 断言](../../modules/query/native_planning/tests/logical_descriptions_test.cpp)对实际节点及 clone 保 Analyzer/Optimizer Before/After 既有 Catalyst Command 门禁，无 execution 反向依赖。生产 driver/FS/catalog/provider、目录覆盖/commit/abort 的实际运行、GC/ABI 和最终集成仍未验证。
+
+本次核对命令全文及 V1Writes、TreeNode、catalog/interface、SQLConf、Utils.redact、SaveMode 和上述 InsertSuite 范围。七份固定索引文件摘要一致；SaveMode.java 不在索引，已对照重新哈希的固定完整归档逐字节一致，文件 SHA256 b73d57616a2066a0661d686eb09076fa7fd3055ebe424e39e615ef5c6179f3bc。独立上下文只读静态审查未发现可操作问题；审前后 34 路径限定 diff SHA256 均为 294608796516448e012a79165cf09d8d30e55c5a59e6d04a602028b231da9a74，catalog helper SHA256 为 94dc9c079dba4ea8ba305d041124caea487be5659ea58676552f13c48c5e9c0a。共享 checkout 仅上下文隔离，不是源码或机器隔离。按用户要求未编译、未运行测试/检查器，历史通过数不变。
 
 ## 物理准备：Project、聚合替换与Sort清理
 

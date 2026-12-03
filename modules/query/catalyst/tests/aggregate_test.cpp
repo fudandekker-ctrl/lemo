@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/plans/logical/aggregate_support_adapter.hpp"
 #include <iostream>
 
 namespace {
@@ -144,13 +145,98 @@ void wrapper_contracts(){
     }
     rejects([&]{complete->with_new_children({c::Literal::true_literal()});},"requires AggregateFunction");
 }
+// Qualified facts supplied by the fixture, not UnsafeRow/native state execution.
+class SupportFacts final : public c::AggregateSupportAdapter {
+public:
+    mutable std::vector<std::string> calls;
+    bool mutable_buffers = true, stable_keys = true;
+    std::optional<size_t> typed_function;
+    std::string fail_on;
+    void record(const std::string &event) const {
+        calls.push_back(event);
+        if (event == fail_on) throw std::runtime_error("aggregate support adapter failure");
+    }
+    bool is_mutable_buffer_type(const c::AnnotatedType &) const override { record("mutable"); return mutable_buffers; }
+    bool is_binary_stable(const c::AnnotatedType &) const override { record("binary"); return stable_keys; }
+    bool is_typed_imperative(c::PlanningBorrow<const c::AggregateFunction> function) const override {
+        record("typed"); return typed_function && *typed_function == c::CurrentAccess::get().identity_hash(function);
+    }
+};
+void companion_contracts() {
+    const auto buffer = make<c::AttributeReference>("state", d::LogicalType::BIGINT);
+    const auto key = make<c::AttributeReference>("key", d::LogicalType::INTEGER);
+    const auto expression = function({key})->to_aggregate_expression();
+    const auto another = function({key})->to_aggregate_expression();
+    const c::PlanSchema schema{{{"state", d::LogicalType::BIGINT, true, {}, {}}}};
+    check(c::Aggregate::is_aggregate_buffer_mutable({}) && c::Aggregate::supports_hash_aggregate({}, {}) &&
+        !c::Aggregate::supports_object_hash_aggregate({}, {}), "source empty forall/exists metadata predicates need no backend calls");
+    rejects([&] { c::Aggregate::is_aggregate_buffer_mutable(schema); }, "qualified backend");
+    rejects([&] { c::Aggregate::supports_hash_aggregate(Attrs{buffer}, {}); }, "qualified backend");
+    rejects([&] { c::Aggregate::supports_object_hash_aggregate({expression}, {}); }, "qualified backend");
+    rejects([&] { c::Aggregate::supports_object_hash_aggregate({}, {key}); }, "qualified backend");
+    SupportFacts facts;
+    check(c::Aggregate::supports_hash_aggregate(Attrs{buffer, buffer}, {key, key}, &facts) &&
+        facts.calls == std::vector<std::string>({"mutable", "mutable", "binary", "binary"}),
+        "source hash support builds buffers first, checks all mutable fields then grouping keys in order");
+    facts.calls.clear(); facts.mutable_buffers = false;
+    check(!c::Aggregate::supports_hash_aggregate(Attrs{buffer}, {Expr{}}, &facts) && facts.calls == std::vector<std::string>{"mutable"},
+        "nonmutable buffer short-circuits grouping validation as source conjunction");
+    facts.calls.clear();
+    rejects([&] { c::Aggregate::supports_hash_aggregate(Attrs{buffer, c::AttributePtr{}}, {}, &facts); }, "null Aggregate buffer attribute");
+    check(facts.calls.empty(), "source eager fromAttributes finishes before buffer predicates, even when first buffer would reject");
+    facts.mutable_buffers = true; facts.stable_keys = false;
+    check(!c::Aggregate::supports_hash_aggregate(Attrs{buffer}, {key, Expr{}}, &facts) &&
+        facts.calls == std::vector<std::string>({"mutable", "binary"}), "unstable key short-circuits later grouping entries");
+    facts.calls.clear();
+    check(!c::Aggregate::supports_object_hash_aggregate({c::PlanningBorrow<const c::AggregateExpression>{}}, {key}, &facts) &&
+        facts.calls == std::vector<std::string>{"binary"}, "object hash checks binary stability before reading aggregate wrappers");
+    facts.calls.clear(); facts.stable_keys = true;
+    facts.typed_function = c::CurrentAccess::get().identity_hash(expression->aggregate_function());
+    check(c::Aggregate::supports_object_hash_aggregate({expression, another}, {}, &facts) && facts.calls == std::vector<std::string>{"typed"},
+        "source exists stops after first typed-imperative aggregate function");
+    facts.calls.clear();
+    rejects([&] { c::Aggregate::supports_object_hash_aggregate({expression, c::PlanningBorrow<const c::AggregateExpression>{}}, {}, &facts); }, "null AggregateExpression");
+    check(facts.calls.empty(), "source eager map reads every function before typed-imperative exists begins");
+    facts.typed_function.reset();
+    check(!c::Aggregate::supports_object_hash_aggregate({expression, another}, {}, &facts) &&
+        facts.calls == std::vector<std::string>({"typed", "typed"}), "qualified absence of typed functions is false, distinct from missing qualification");
+    facts.calls.clear(); facts.fail_on = "binary";
+    rejects([&] { c::Aggregate::supports_hash_aggregate(Attrs{buffer}, {key}, &facts); }, "aggregate support adapter failure");
+    check(facts.calls == std::vector<std::string>({"mutable", "binary"}), "real provider failures propagate instead of becoming an unsupported/sort fallback");
+}
+void complete_description_contracts() {
+    c::LogicalPlan::Expressions groups;
+    c::Aggregate::AggregateList outputs;
+    Attrs columns;
+    for (int i = 0; i < 27; ++i) {
+        auto column = make<c::AttributeReference>("aggregate_key_" + std::to_string(i), d::LogicalType::INTEGER);
+        groups.push_back(column); outputs.push_back(column); columns.push_back(column);
+    }
+    const auto input = make<Source>(columns);
+    const auto hint = make<Hint>();
+    const auto aggregate = make<c::Aggregate>(groups, outputs, input, hint);
+    const auto absent = make<c::Aggregate>(groups, outputs, input);
+    const auto other = make<c::Aggregate>(groups, outputs, input, make<Hint>());
+    const auto code = aggregate->as_code(), json = aggregate->to_json();
+    check(code.find(columns.back()->as_code()) != std::string::npos && json.find(columns.back()->to_json()) != std::string::npos &&
+        code.find(input->as_code()) != std::string::npos && code.find("Some(AggregateHint(identity=") != std::string::npos &&
+        json.find("\"identity\":") != std::string::npos && code != absent->as_code() && json != absent->to_json() &&
+        code != other->as_code() && json != other->to_json(), "complete Aggregate four-field diagnostics retain wide lists, real child and opaque hint identity");
+    const auto clone = cast<const c::Aggregate>(aggregate->clone());
+    check(clone && clone->fast_equals(*aggregate) && clone->hash_code() == aggregate->hash_code() && clone->hint() == hint &&
+        clone->as_code() == code && clone->to_json() == json, "Aggregate clone keeps the same hint reference and complete Product identity");
+    check(aggregate->arg_string(1).find("... 26 more fields") != std::string::npos &&
+        absent->arg_string(0) == "[... 27 more fields], [... 27 more fields]" &&
+        make<c::Aggregate>(c::LogicalPlan::Expressions{}, c::Aggregate::AggregateList{}, input)->arg_string(25).empty(),
+        "human Aggregate display omits empty source sequences and truncates nonempty sequences explicitly");
+}
 auto aggregate_node(){
     auto a=make<c::AttributeReference>("a",d::LogicalType::BOOLEAN),b=make<c::AttributeReference>("b",d::LogicalType::INTEGER);
     auto source=make<Source>(Attrs{a,b});auto aggregate_expression=function({b})->to_aggregate_expression();auto result=make<c::Alias>(aggregate_expression,"s");
     auto hint=make<Hint>();auto grouped=make<c::Aggregate>(c::LogicalPlan::Expressions{a},c::Aggregate::AggregateList{a,result},source,hint);
     const auto rendered_key = a->simple_string(INT32_MAX);
-    check(grouped->code_arguments().find("[" + rendered_key + "], [" + rendered_key + ", ") == 0,
-        "Aggregate code arguments retain grouping and output fields after signed budget migration");
+    check(grouped->code_arguments().find("Seq(" + a->as_code() + "),Seq(" + a->as_code() + ",") == 0,
+        "Aggregate constructor diagnostics retain full grouping and output expression fields");
     auto deduplicate = make<c::Deduplicate>(Attrs{a}, source);
     auto within_watermark = make<c::DeduplicateWithinWatermark>(Attrs{a}, source);
     check(deduplicate->code_arguments().find("[" + rendered_key + "],") == 0 &&
@@ -183,4 +269,4 @@ auto aggregate_node(){
     return grouped;
 }
 }
-int main(){try{lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](c::PlanningOwnerAccess &){wrapper_contracts();return aggregate_node();});heap.collect();heap.invoke([&](c::PlanningOwnerAccess &access){auto grouped=access.borrow(root);check(grouped->max_rows()==20 && grouped->hint() && grouped->clone()->fast_equals(*grouped),"Root retains aggregate children, function buffers and managed hint across frames");});std::cout<<"Aggregate planning contracts passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](c::PlanningOwnerAccess &){wrapper_contracts();companion_contracts();complete_description_contracts();return aggregate_node();});heap.collect();heap.invoke([&](c::PlanningOwnerAccess &access){auto grouped=access.borrow(root);check(grouped->max_rows()==20 && grouped->hint() && grouped->clone()->fast_equals(*grouped),"Root retains aggregate children, function buffers and managed hint across frames");});std::cout<<"Aggregate planning contracts passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

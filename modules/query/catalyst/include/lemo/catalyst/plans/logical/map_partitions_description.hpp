@@ -23,10 +23,18 @@ inline std::string schema_fields_text(const std::vector<StructField> &fields) {
     return text + ']';
 }
 inline AttributePtr generate_object_attribute(PlanningOwnerAccess &access, PlanningBorrow<const ObjectEncoderPlan> encoder) {
-    if (!encoder || !encoder->deserializer() || !encoder->runtime_class()) throw std::invalid_argument("missing object encoder plan metadata");
+    if (!encoder) throw std::invalid_argument("missing object encoder plan metadata");
     const auto expression = encoder->deserializer();
-    return NodeFactory<AttributeReference>::make(access, "obj", expression->data_type(), !encoder->runtime_class()->is_primitive(),
-        Metadata{}, ExprId::new_expr_id(), std::vector<std::string>{}, expression->type_annotations());
+    if (!expression) throw std::invalid_argument("missing object encoder deserializer");
+    // Source generateObjAttr reads dataType before clsTag.runtimeClass.isPrimitive.
+    // Keep these observations sequenced; C++ function arguments have no such order.
+    const auto type = expression->data_type();
+    const auto runtime_class = encoder->runtime_class();
+    if (!runtime_class) throw std::invalid_argument("missing object encoder runtime class");
+    const auto nullable = !runtime_class->is_primitive();
+    const auto annotations = expression->type_annotations();
+    return NodeFactory<AttributeReference>::make(access, "obj", type, nullable,
+        Metadata{}, ExprId::new_expr_id(), std::vector<std::string>{}, annotations);
 }
 inline LogicalPlan::Ptr deserialize(PlanningOwnerAccess &access, LogicalPlan::Ptr child, PlanningBorrow<const ObjectEncoderPlan> encoder) {
     if (!encoder) throw std::invalid_argument("missing input object encoder plan");

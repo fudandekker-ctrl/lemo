@@ -1,3 +1,6 @@
+#include "lemo/execution/columnar.hpp"
+#include "lemo/execution/input_adapter.hpp"
+#include "lemo/execution/whole_stage_codegen_exec.hpp"
 // Apache Spark 4.0.1 InMemoryRelation.scala; Apache-2.0.
 #include "lemo/execution/columnar/in_memory_relation.hpp"
 #include "lemo/execution/cache_manager.hpp"
@@ -7,19 +10,22 @@
 namespace lemo::execution::columnar {
 namespace c=catalyst;
 namespace {
-SparkPlan::Ptr columnar_if_possible(SparkPlan::Ptr plan) {
-    auto access=c::CurrentAccess::get();
-    if (auto adaptive=access.cast<const adaptive::AdaptiveSparkPlanExec>(plan))
-        return adaptive->with_supports_columnar(true);
-    // WholeStageCodegen/InputAdapter/ColumnarToRow are JVM execution wrappers.
-    // The native Task exposes its real row/columnar mode directly; there is no
-    // synthetic wrapper to strip and no native computation is replaced here.
-    return plan;
-}
 PlanningRDD::Ptr actual_rdd(PlanningRDD::Ptr rdd) {
     if (!rdd || !rdd->core()) throw std::logic_error("cache runtime returned no actual RDD");
     return rdd;
 }
+}
+SparkPlan::Ptr InMemoryRelation::convert_to_columnar_if_possible(SparkPlan::Ptr plan) {
+    if (!plan) throw std::invalid_argument("cache columnar conversion requires an actual plan");
+    auto access = c::CurrentAccess::get();
+    if (const auto whole = access.cast<const WholeStageCodegenExec>(plan)) {
+        if (const auto transition = access.cast<const ColumnarToRowTransition>(whole->child()))
+            if (const auto adapter = access.cast<const InputAdapter>(transition->child())) return adapter->child();
+        return plan;
+    }
+    if (const auto transition = access.cast<const ColumnarToRowTransition>(plan)) return transition->child();
+    if (const auto adaptive_plan = access.cast<const adaptive::AdaptiveSparkPlanExec>(plan)) return adaptive_plan->with_supports_columnar(true);
+    return plan;
 }
 CachedRDDBuilder::GCArgs CachedRDDBuilder::prepare(PlanningOwnerAccess &access,CachedBatchSerializer::Ptr serializer,
         storage::StorageLevel::Ptr level,SparkPlan::Ptr plan,std::optional<std::string> name,
@@ -31,9 +37,9 @@ CachedRDDBuilder::GCArgs CachedRDDBuilder::prepare(PlanningOwnerAccess &access,C
     auto context=session->spark_context();
     if (!context) throw std::logic_error("cache statistics require the actual SparkContext");
     auto counters=c::qualify_native(CacheStatisticsCounters::create(*context));
-    const bool columnar=plan->supports_columnar()&&serializer->supports_columnar_input(plan->output());
     auto cached_name=name?"In-memory table "+*name:plan->simple_string();
     if (!name && cached_name.size()>1024) cached_name=cached_name.substr(0,1021)+"...";
+    const bool columnar=plan->supports_columnar()&&serializer->supports_columnar_input(plan->output());
     return {Fields({access.member(serializer),level->to_int(),level->replication(),access.member(plan),std::move(name),
         access.member(logical),access.member(session),access.member(runtime),columnar,std::move(cached_name),std::move(counters)})};
 }
@@ -106,8 +112,9 @@ InMemoryRelation::Ptr InMemoryRelation::create(PlanningOwnerAccess &access,stora
     if (!qe) throw std::invalid_argument("cache requires actual QueryExecution");
     auto optimized=qe->optimized_plan();
     auto serializer=qe->session()->cached_batch_serializer();
+    const bool columnar = serializer->supports_columnar_input(optimized->output());
     auto child=qe->executed_plan();
-    if (serializer->supports_columnar_input(optimized->output())) child=columnar_if_possible(child);
+    if (columnar) child=convert_to_columnar_if_possible(child);
     auto builder=c::NodeFactory<CachedRDDBuilder>::make(access,serializer,std::move(storage),child,std::move(name),qe->logical(),qe->session());
     return c::NodeFactory<InMemoryRelation>::make(access,child->output(),builder,optimized->output_ordering(),
         optimized->stats(qe->session()->cache_statistics_options()));
@@ -115,8 +122,10 @@ InMemoryRelation::Ptr InMemoryRelation::create(PlanningOwnerAccess &access,stora
 InMemoryRelation::Ptr InMemoryRelation::create(PlanningOwnerAccess &access,CachedRDDBuilder::Ptr builder,
         PlanningBorrow<const QueryExecution> qe) {
     if (!builder || !qe) throw std::invalid_argument("recache requires actual builder and QueryExecution");
-    auto optimized=qe->optimized_plan();auto child=qe->executed_plan();
-    if (builder->serializer()->supports_columnar_input(optimized->output())) child=columnar_if_possible(child);
+    auto optimized=qe->optimized_plan();
+    const bool columnar = builder->serializer()->supports_columnar_input(optimized->output());
+    auto child=qe->executed_plan();
+    if (columnar) child=convert_to_columnar_if_possible(child);
     auto replacement=builder->with_cached_plan(child);
     return c::NodeFactory<InMemoryRelation>::make(access,child->output(),replacement,optimized->output_ordering(),
         optimized->stats(qe->session()->cache_statistics_options()));
@@ -143,8 +152,9 @@ void InMemoryRelation::update_stats(int64_t rows,c::AttributeMap<c::ColumnStat> 
     auto access=c::CurrentAccess::get();stats_.emplace(c::FieldCodec<c::Statistics>::store(access,std::move(stats)));
 }
 c::Statistics InMemoryRelation::compute_stats(const c::StatisticsOptions &) const {
+    const bool loaded = cache_builder()->is_cached_column_buffers_loaded();
     auto stats=stats_of_plan_to_cache();
-    if (cache_builder()->is_cached_column_buffers_loaded()) {
+    if (loaded) {
         stats.size_in_bytes=cache_builder()->statistics_counters().size_in_bytes();
         stats.row_count=c::BigInt(cache_builder()->statistics_counters().row_count());
     }
@@ -204,10 +214,25 @@ size_t InMemoryRelation::parameter_hash() const {
     hash=hash*31+builder->logical_plan()->hash_code();
     for(auto e:expression_arguments())hash=hash*31+e->hash_code();return hash;
 }
-std::string InMemoryRelation::arg_string(int32_t max) const {
-    std::string result="[";const auto attributes=output();
-    for(size_t i=0;i<attributes.size()&&i< lemo::catalyst::diagnostic_field_count(max);++i){if(i)result+=", ";result+=attributes[i]->simple_string(max);}
-    if(attributes.size()> lemo::catalyst::diagnostic_field_count(max))result+=", ...";return result+"], "+cache_builder()->storage_level()->to_string();
+namespace {
+template<class Items> std::string short_sequence(const Items &items, int32_t fields) {
+    const auto count = std::min(c::diagnostic_field_count(fields), items.size());
+    std::string text = "[";
+    for (size_t i = 0; i < count; ++i) { if (i) text += ", "; text += items[i]->simple_string(fields); }
+    if (count < items.size()) { if (count) text += ", "; text += "... " + std::to_string(items.size() - count) + " more fields"; }
+    return text + ']';
+}
+}
+std::string InMemoryRelation::simple_string(int32_t fields) const {
+    return "InMemoryRelation " + short_sequence(output(), fields) + ", " + cache_builder()->storage_level()->to_string();
+}
+std::string InMemoryRelation::arg_string(int32_t fields) const {
+    const auto attributes = output(); const auto ordering = output_ordering();
+    std::string text;
+    if (!attributes.empty()) text = short_sequence(attributes, fields) + ", ";
+    text += cache_builder()->storage_level()->to_string();
+    if (!ordering.empty()) text += ", " + short_sequence(ordering, fields);
+    return text;
 }
 namespace cache_description {
 template<class T> std::string identity(PlanningBorrow<const T> value) { return value ? "{\"identity\":" + std::to_string(c::CurrentAccess::get().identity_hash(value)) + '}' : "null"; }

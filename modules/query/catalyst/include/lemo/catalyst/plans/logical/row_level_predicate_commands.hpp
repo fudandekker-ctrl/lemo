@@ -4,9 +4,11 @@
 #include "lemo/catalyst/plans/logical/command.hpp"
 #include "lemo/catalyst/plans/logical/supports_subquery.hpp"
 #include "lemo/catalyst/expressions/unevaluable.hpp"
+#include "lemo/catalyst/catalog/table_write_privilege.hpp"
 namespace lemo::catalyst {
 // Permanent predicate-bearing command structures only. No parser registration,
-// assignment alignment, row-level rewrite or write execution is installed here.
+// assignment coercion/rewrite or write execution is installed here; metadata
+// alignment predicates do not install the source assignment rewrite rule.
 class Assignment final : public BinaryLike<Unevaluable> {
     struct GCArgs { PreparedOrigin origin; PreparedChildren children; };
     friend struct NodeFactory<Assignment>;
@@ -19,19 +21,23 @@ public:
     Ptr key() const { return left(); }
     Ptr value() const { return right(); }
     bool nullable() const override { return false; }
-    duckdb::LogicalType data_type() const override { throw std::logic_error("unresolved Assignment dataType"); }
+    duckdb::LogicalType data_type() const override { throw std::logic_error("unresolved Assignment nullable"); }
     std::string node_name() const override { return "Assignment"; }
     std::string sql() const override { return key()->sql() + " = " + value()->sql(); }
-    std::string arg_string(int32_t) const override { return sql(); }
+    std::string arg_string(int32_t) const override { return {}; }
+    std::string simple_string(int32_t) const override;
     std::string code_arguments() const override { return key()->as_code() + ", " + value()->as_code(); }
-    JsonFields json_fields() const override { return {}; }
+    JsonFields json_fields() const override { return {{"key", key()->to_json()}, {"value", value()->to_json()}}; }
 protected:
     Ptr copy_with_children(Children children) const override {
+        if (children.size() != 2) throw std::invalid_argument("Assignment child arity");
         auto access = CurrentAccess::get(); return NodeFactory<Assignment>::make(access, children.at(0), children.at(1));
     }
     bool same_parameters(const Expression &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
 };
+enum class MergeActionKind { Delete, Update, UpdateStar, Insert, InsertStar };
+template<MergeActionKind> class MergeActionNode;
 class MergeAction : public Unevaluable {
 public:
     using Assignments = std::vector<PlanningBorrow<const Assignment>>;
@@ -40,12 +46,15 @@ public:
     virtual PlanningBorrow<const MergeAction> with_condition(std::optional<Ptr>) const = 0;
     bool nullable() const override { return false; }
     duckdb::LogicalType data_type() const override { throw std::logic_error("unresolved MergeAction dataType"); }
-protected:
-    using Unevaluable::Unevaluable;
+    std::string simple_string(int32_t) const override;
+private:
+    template<MergeActionKind> friend class MergeActionNode;
+    MergeAction(PlanningOwnerAccess &access, PreparedOrigin &&origin) noexcept : Unevaluable(access, std::move(origin)) {}
 };
-enum class MergeActionKind { Delete, Update, UpdateStar, Insert, InsertStar };
 // Five distinct C++ types share only the immutable condition/assignment shape.
 template<MergeActionKind Kind> class MergeActionNode final : public MergeAction {
+    static_assert(Kind == MergeActionKind::Delete || Kind == MergeActionKind::Update || Kind == MergeActionKind::UpdateStar ||
+        Kind == MergeActionKind::Insert || Kind == MergeActionKind::InsertStar, "only source sealed MergeAction kinds are supported");
     using Stored = std::vector<cppgc::Member<const Expression>>;
     struct GCArgs { PreparedOrigin origin; std::tuple<bool, Stored> fields; };
     friend struct NodeFactory<MergeActionNode<Kind>>;
@@ -91,9 +100,28 @@ public:
         if constexpr (Kind == MergeActionKind::Insert) return "InsertAction";
         return "InsertStarAction";
     }
-    std::string arg_string(int32_t limit) const override { return condition() ? (*condition())->simple_string(limit) : "None"; }
-    std::string code_arguments() const override { return arg_string(25); }
-    JsonFields json_fields() const override { return {}; }
+    std::string arg_string(int32_t) const override { return {}; }
+    std::string code_arguments() const override {
+        const auto predicate = condition();
+        std::string result = predicate ? "Some(" + (*predicate)->as_code() + ')' : "None";
+        if constexpr (Kind == MergeActionKind::Update || Kind == MergeActionKind::Insert) {
+            result += ",[";
+            bool first = true;
+            for (auto assignment : assignments()) { if (!first) result += ','; first = false; result += assignment->as_code(); }
+            result += ']';
+        }
+        return result;
+    }
+    JsonFields json_fields() const override {
+        const auto predicate = condition();
+        JsonFields result{{"condition", predicate ? (*predicate)->to_json() : "null"}};
+        if constexpr (Kind == MergeActionKind::Update || Kind == MergeActionKind::Insert) {
+            std::string values = "[";
+            for (auto assignment : assignments()) { if (values.size() > 1) values += ','; values += assignment->to_json(); }
+            result.push_back({"assignments", values + ']'});
+        }
+        return result;
+    }
     void Trace(cppgc::Visitor *visitor) const override { MergeAction::Trace(visitor); fields_.Trace(visitor); }
 protected:
     Ptr copy_with_children(Children children) const override {
@@ -121,7 +149,7 @@ using InsertAction = MergeActionNode<MergeActionKind::Insert>;
 using InsertStarAction = MergeActionNode<MergeActionKind::InsertStar>;
 class UpdateTable final : public UnaryCommand, public SupportsSubquery {
     using Stored = std::vector<cppgc::Member<const Assignment>>;
-    struct GCArgs { PreparedOrigin origin; PreparedChildren children; std::tuple<Stored, cppgc::Member<const Expression>> fields; };
+    struct GCArgs { PreparedOrigin origin; PreparedChildren children; std::tuple<Stored, cppgc::Member<const Expression>, std::optional<bool>, std::optional<bool>> fields; };
     friend struct NodeFactory<UpdateTable>;
     static GCArgs prepare(PlanningOwnerAccess &access, Ptr table, MergeAction::Assignments assignments,
             std::optional<Expression::Ptr> condition) {
@@ -132,7 +160,7 @@ class UpdateTable final : public UnaryCommand, public SupportsSubquery {
         }
         if (condition && !*condition) throw std::invalid_argument("missing update condition");
         return {capture_origin(), prepare_children(access, {table}),
-            {std::move(stored), access.member(condition.value_or(Expression::Ptr{}))}};
+            {std::move(stored), access.member(condition.value_or(Expression::Ptr{})), std::nullopt, std::nullopt}};
     }
 public:
     UpdateTable(PlanningOwnerAccess &access, GCArgs &&args) noexcept
@@ -145,10 +173,13 @@ public:
         auto value = CurrentAccess::get().local(fields_.get<1>());
         return value ? std::optional<Expression::Ptr>{value} : std::nullopt;
     }
+    bool aligned() const;
+    bool rewritable() const;
+    bool skip_schema_resolution() const;
     std::string node_name() const override { return "UpdateTable"; }
-    std::string arg_string(int32_t limit) const override { return condition() ? (*condition())->simple_string(limit) : "None"; }
-    std::string code_arguments() const override { return arg_string(25); }
-    JsonFields json_fields() const override { return {}; }
+    std::string arg_string(int32_t) const override;
+    std::string code_arguments() const override;
+    JsonFields json_fields() const override;
     void Trace(cppgc::Visitor *visitor) const override { UnaryCommand::Trace(visitor); fields_.Trace(visitor); }
 protected:
     Expressions expression_arguments() const override {
@@ -156,6 +187,7 @@ protected:
         if (condition()) result.push_back(*condition()); return result;
     }
     Ptr copy_with_children(Children children) const override {
+        if (children.size() != 1) throw std::invalid_argument("UpdateTable child arity");
         auto access = CurrentAccess::get(); return NodeFactory<UpdateTable>::make(access, children.at(0), assignments(), condition());
     }
     Ptr copy_with_expressions(Expressions expressions) const override {
@@ -182,7 +214,7 @@ protected:
         return hash;
     }
 private:
-    PlanningFields<Stored, cppgc::Member<const Expression>> fields_;
+    mutable PlanningFields<Stored, cppgc::Member<const Expression>, std::optional<bool>, std::optional<bool>> fields_;
 };
 class MergeIntoTable final : public BinaryCommand, public SupportsSubquery {
 public:
@@ -191,7 +223,7 @@ private:
     using Stored = std::vector<cppgc::Member<const MergeAction>>;
     struct GCArgs {
         PreparedOrigin origin; PreparedChildren children;
-        std::tuple<cppgc::Member<const Expression>, Stored, Stored, Stored, bool> fields;
+        std::tuple<cppgc::Member<const Expression>, Stored, Stored, Stored, bool, std::optional<bool>, std::optional<bool>> fields;
     };
     friend struct NodeFactory<MergeIntoTable>;
     static GCArgs prepare(PlanningOwnerAccess &access, Ptr target, Ptr source, Expression::Ptr condition,
@@ -206,7 +238,7 @@ private:
             return result;
         };
         return {capture_origin(), prepare_children(access, {target, source}),
-            {access.member(condition), store(matched), store(not_matched), store(not_matched_by_source), schema_evolution}};
+            {access.member(condition), store(matched), store(not_matched), store(not_matched_by_source), schema_evolution, std::nullopt, std::nullopt}};
     }
 public:
     MergeIntoTable(PlanningOwnerAccess &access, GCArgs &&args) noexcept
@@ -218,11 +250,15 @@ public:
     Actions not_matched_actions() const { auto access = CurrentAccess::get(); return FieldRead<Stored>::read(access, fields_.get<2>()); }
     Actions not_matched_by_source_actions() const { auto access = CurrentAccess::get(); return FieldRead<Stored>::read(access, fields_.get<3>()); }
     bool with_schema_evolution() const { return fields_.get<4>(); }
+    bool aligned() const;
+    bool rewritable() const;
     bool duplicate_resolved() const { return target_table()->output_set().intersect(source_table()->output_set()).empty(); }
+    bool skip_schema_resolution() const;
+    static std::vector<TableWritePrivilege> get_write_privileges(const Actions &, const Actions &, const Actions &);
     std::string node_name() const override { return "MergeIntoTable"; }
-    std::string arg_string(int32_t limit) const override { return merge_condition()->simple_string(limit); }
-    std::string code_arguments() const override { return arg_string(25); }
-    JsonFields json_fields() const override { return {}; }
+    std::string arg_string(int32_t) const override;
+    std::string code_arguments() const override;
+    JsonFields json_fields() const override;
     void Trace(cppgc::Visitor *visitor) const override { BinaryCommand::Trace(visitor); fields_.Trace(visitor); }
 protected:
     Expressions expression_arguments() const override {
@@ -232,6 +268,7 @@ protected:
         return result;
     }
     Ptr copy_with_children(Children children) const override {
+        if (children.size() != 2) throw std::invalid_argument("MergeIntoTable child arity");
         auto access = CurrentAccess::get();
         return NodeFactory<MergeIntoTable>::make(access, children.at(0), children.at(1), merge_condition(),
             matched_actions(), not_matched_actions(), not_matched_by_source_actions(), with_schema_evolution());
@@ -262,12 +299,9 @@ protected:
         for (size_t i = 0; i < fields.size(); ++i) if (!fields[i]->fast_equals(*others[i])) return false;
         return true;
     }
-    size_t parameter_hash() const override {
-        size_t hash = with_schema_evolution() ^ matched_actions().size() ^ (not_matched_actions().size() << 1);
-        for (const auto &field : expression_arguments()) hash ^= field->hash_code() + 0x9e3779b9 + (hash << 6) + (hash >> 2);
-        return hash;
-    }
+    size_t parameter_hash() const override;
+
 private:
-    PlanningFields<cppgc::Member<const Expression>, Stored, Stored, Stored, bool> fields_;
+    mutable PlanningFields<cppgc::Member<const Expression>, Stored, Stored, Stored, bool, std::optional<bool>, std::optional<bool>> fields_;
 };
 } // namespace lemo::catalyst

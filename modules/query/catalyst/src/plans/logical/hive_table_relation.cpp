@@ -2,30 +2,63 @@
 // 29434ea766b0fc3c3bf6eaadb43a8f931133649e; Apache-2.0.
 #include "lemo/catalyst/plans/logical/hive_table_relation.hpp"
 #include "lemo/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/plans/logical/catalog_metadata_description.hpp"
+#include "lemo/catalyst/plans/logical/set_operation_type_comparison.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
+#include <codecvt>
+#include <locale>
 namespace lemo::catalyst {
 namespace {
 void validate_columns(const PlanSchema &schema, const LogicalPlan::Attributes &columns) {
     if (schema.fields.size() != columns.size()) {
         throw std::invalid_argument("HiveTableRelation schema arity mismatch");
     }
+    const auto names = [sensitive = sql::internal::SqlApiConf::get()->case_sensitive_analysis()](const std::string &a, const std::string &b) {
+        if (sensitive || a == b) return a == b;
+        const auto ascii = [](const std::string &value) {
+            return std::all_of(value.begin(), value.end(), [](unsigned char c) { return c < 128; });
+        };
+        if (!ascii(a) || !ascii(b))
+            throw UnsupportedMetadataOperation("Hive schema Unicode name matching requires a source-compatible resolver");
+        return duckdb::Identifier(a) == duckdb::Identifier(b);
+    };
     for (size_t i = 0; i < columns.size(); ++i) {
         if (!CurrentAccess::get().cast<const AttributeReference>(columns[i]) ||
-                !schema.fields[i].data_type.EqualsIncludingCollation(columns[i]->data_type())) {
+                !names(schema.fields[i].name, columns[i]->name()) ||
+                !set_operation_description::same_type(schema.fields[i].data_type, schema.fields[i].type_annotations,
+                    columns[i]->data_type(), columns[i]->type_annotations(), names)) {
             throw std::invalid_argument("HiveTableRelation requires actual schema-typed AttributeReferences");
         }
     }
 }
-std::string columns_text(const LogicalPlan::Attributes &columns, int32_t maximum) {
+std::string truncated(const std::vector<std::string> &values, int32_t maximum) {
     std::string text = "[";
-    for (size_t i = 0; i < columns.size() && i < lemo::catalyst::diagnostic_field_count(maximum); ++i) {
+    const auto count = std::min(values.size(), diagnostic_field_count(maximum));
+    for (size_t i = 0; i < count; ++i) {
         if (i) text += ", ";
-        text += columns[i]->simple_string(maximum);
+        text += values[i];
     }
-    if (columns.size() > lemo::catalyst::diagnostic_field_count(maximum)) {
-        text += ", ... " + std::to_string(columns.size() - lemo::catalyst::diagnostic_field_count(maximum)) + " more fields";
+    if (count < values.size()) {
+        if (count) text += ", ";
+        text += "... " + std::to_string(values.size() - count) + " more fields";
     }
     return text + "]";
+}
+std::string columns_text(const LogicalPlan::Attributes &columns, int32_t maximum) {
+    std::vector<std::string> values;
+    for (const auto &column : columns) values.push_back(column->simple_string(maximum));
+    return truncated(values, maximum);
+}
+std::string abbreviate_metadata(const std::string &value, int32_t maximum) {
+    // Source commons-lang StringUtils.abbreviate counts UTF-16 code units.
+    // A native UTF-8 diagnostic cannot preserve an isolated surrogate.
+    std::wstring_convert<std::codecvt_utf8_utf16<char16_t>, char16_t> codec;
+    auto text = codec.from_bytes(value);
+    if (text.size() <= size_t(maximum)) return value;
+    text.resize(size_t(maximum - 3));
+    if (!text.empty() && text.back() >= 0xd800 && text.back() <= 0xdbff)
+        throw UnsupportedMetadataOperation("Hive metadata abbreviation splits a UTF-16 surrogate");
+    return codec.to_bytes(text) + "...";
 }
 }
 HiveTableRelation::GCArgs HiveTableRelation::prepare(PlanningOwnerAccess &access, CatalogTable table,
@@ -33,8 +66,8 @@ HiveTableRelation::GCArgs HiveTableRelation::prepare(PlanningOwnerAccess &access
     if (!table.identifier.database) {
         throw std::invalid_argument("HiveTableRelation requires a database-qualified table");
     }
-    validate_columns(table.data_schema(), data);
     validate_columns(table.partition_schema(), partitions);
+    validate_columns(table.data_schema(), data);
     return {capture_origin(), prepare_children(access, {}), {qualify_native(std::move(table)),
         FieldCodec<Attributes>::store(access, data), FieldCodec<Attributes>::store(access, partitions),
         FieldCodec<std::optional<Statistics>>::store(access, std::move(stats)),
@@ -125,39 +158,53 @@ size_t HiveTableRelation::parameter_hash() const {
     return hash;
 }
 std::string HiveTableRelation::arg_string(int32_t maximum) const {
-    std::string text = "[" + table_meta().identifier.to_string();
-    if (table_meta().storage.serde) text += ", " + *table_meta().storage.serde;
-    const auto limit = size_t(sql::internal::SQLConf::get()->max_metadata_string_length());
-    const auto abbreviate = [limit](std::string value) {
-        if (value.size() > limit) value = value.substr(0, limit > 3 ? limit - 3 : 0) + "...";
-        return value;
-    };
-    text += ", Data Cols: " + abbreviate(columns_text(data_cols(), maximum)) +
-        ", Partition Cols: " + abbreviate(columns_text(partition_cols(), maximum));
+    std::string catalog = table_meta().identifier.to_string();
+    if (table_meta().storage.serde) catalog += ", " + *table_meta().storage.serde;
+    const auto limit = sql::internal::SQLConf::get()->max_metadata_string_length();
+    std::vector<std::string> metadata{std::move(catalog),
+        "Data Cols: " + abbreviate_metadata(columns_text(data_cols(), maximum), limit),
+        "Partition Cols: " + abbreviate_metadata(columns_text(partition_cols(), maximum), limit)};
     if (const auto pruned = pruned_partitions()) {
-        std::string values = "[";
-        for (size_t i = 0; i < pruned->size() && i < lemo::catalyst::diagnostic_field_count(maximum); ++i) {
-            if (i) values += ", ";
-            values += "(";
+        std::vector<std::string> values;
+        for (const auto &partition : *pruned) {
+            std::string value = "(";
             bool first = true;
-            for (const auto &entry : pruned->at(i).spec) {
-                if (!first) values += ", ";
+            for (const auto &entry : partition.spec) {
+                if (!first) value += ", ";
                 first = false;
-                values += entry.first + "=" + entry.second;
+                value += entry.first + "=" + entry.second;
             }
-            if (pruned->at(i).storage.serde && pruned->at(i).storage.serde != table_meta().storage.serde) {
-                values += ", " + *pruned->at(i).storage.serde;
+            if (partition.storage.serde && partition.storage.serde != table_meta().storage.serde) {
+                value += ", " + *partition.storage.serde;
             }
-            values += ")";
+            values.push_back(value + ')');
         }
-        if (pruned->size() > lemo::catalyst::diagnostic_field_count(maximum)) {
-            values += ", ... " + std::to_string(pruned->size() - lemo::catalyst::diagnostic_field_count(maximum)) + " more fields";
-        }
-        text += ", Pruned Partitions: " + abbreviate(values + "]");
+        metadata.push_back("Pruned Partitions: " + abbreviate_metadata(truncated(values, maximum), limit));
     }
-    return text + "]";
+    return truncated(metadata, maximum);
 }
 std::string HiveTableRelation::simple_string(int32_t maximum) const {
     return node_name() + " " + arg_string(maximum);
+}
+std::string HiveTableRelation::code_arguments() const {
+    const auto attributes = [](const Attributes &values) {
+        std::string result = "Seq(";
+        for (size_t i = 0; i < values.size(); ++i) { if (i) result += ','; result += values[i]->as_code(); }
+        return result + ')';
+    };
+    namespace diag = catalog_metadata_description;
+    return "CatalogTable(" + diag::table(table_meta()) + ")," + attributes(data_cols()) + ',' + attributes(partition_cols()) + ',' +
+        diag::statistics(table_stats()) + ',' + diag::partitions(pruned_partitions());
+}
+HiveTableRelation::JsonFields HiveTableRelation::json_fields() const {
+    const auto attributes = [](const Attributes &values) {
+        std::string result = "[";
+        for (size_t i = 0; i < values.size(); ++i) { if (i) result += ','; result += values[i]->to_json(); }
+        return result + ']';
+    };
+    namespace diag = catalog_metadata_description;
+    return {{"tableMeta", diag::table(table_meta())}, {"dataCols", attributes(data_cols())},
+        {"partitionCols", attributes(partition_cols())}, {"tableStats", diag::statistics(table_stats())},
+        {"prunedPartitions", diag::partitions(pruned_partitions())}};
 }
 }

@@ -18,7 +18,39 @@
 #include "lemo/catalyst/plans/logical/view.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/expressions/cast.hpp"
+#include "lemo/catalyst/plans/logical/catalog_metadata_description.hpp"
 namespace lemo::catalyst {
+namespace {
+// Source compares DataType equality, not the presence of a native annotation
+// container. Missing annotations supply the existing conservative defaults;
+// actual nested nullability, field names and metadata must still agree.
+bool same_view_data_type(const duckdb::LogicalType &left, const TypeAnnotationsPtr &a,
+        const duckdb::LogicalType &right, const TypeAnnotationsPtr &b) {
+    if (!left.EqualsIncludingCollation(right)) return false;
+    if (duckdb::StructType::IsStruct(left)) {
+        const auto l = a ? a : TypeAnnotations::native_empty(left);
+        const auto r = b ? b : TypeAnnotations::native_empty(right);
+        if (l->fields().size() != r->fields().size()) return false;
+        for (size_t i = 0; i < l->fields().size(); ++i) {
+            const auto &x = l->fields()[i], &y = r->fields()[i];
+            if (x.name != y.name || x.nullable != y.nullable || x.metadata != y.metadata ||
+                    !same_view_data_type(x.data_type, x.type_annotations, y.data_type, y.type_annotations)) return false;
+        }
+    } else if (left.id() == duckdb::LogicalTypeId::LIST || left.id() == duckdb::LogicalTypeId::ARRAY || left.id() == duckdb::LogicalTypeId::MAP) {
+        const auto l = a ? a : TypeAnnotations::native_empty(left);
+        const auto r = b ? b : TypeAnnotations::native_empty(right);
+        if (l->contains_null() != r->contains_null()) return false;
+        const auto child_type = [](const duckdb::LogicalType &type, size_t index) -> const duckdb::LogicalType & {
+            if (type.id() == duckdb::LogicalTypeId::MAP)
+                return index == 0 ? duckdb::MapType::KeyType(type) : duckdb::MapType::ValueType(type);
+            return type.id() == duckdb::LogicalTypeId::LIST ? duckdb::ListType::GetChildType(type) : duckdb::ArrayType::GetChildType(type);
+        };
+        for (size_t i = 0; i < l->children().size(); ++i)
+            if (!same_view_data_type(child_type(left, i), l->children()[i], child_type(right, i), r->children()[i])) return false;
+    }
+    return true;
+}
+}
 View::GCArgs View::prepare(PlanningOwnerAccess &access, CatalogTable desc, bool temporary, Ptr body) {
     Children raw_children{body};
     auto origin = capture_origin();
@@ -47,11 +79,30 @@ LogicalPlan::Ptr View::do_canonicalize() const {
             const auto alias = access.cast<const Alias>(p->project_list()[i]);
             const auto cast = alias ? access.cast<const Cast>(alias->child()) : PlanningBorrow<const Cast>{};
             const auto attr = cast ? access.cast<const AttributeReference>(cast->child()) : PlanningBorrow<const AttributeReference>{};
-            removable = attr && AnnotatedType(attr->data_type(),attr->type_annotations()) == AnnotatedType(cast->data_type(),cast->type_annotations()) &&
+            removable = attr && same_view_data_type(attr->data_type(),attr->type_annotations(),cast->data_type(),cast->type_annotations()) &&
                 attr->name() == alias->name() && output[i]->semantic_equals(*attr);
         }
         if (removable) return p->child()->canonicalized();
     }
     return child()->canonicalized();
+}
+std::string View::simple_string(int32_t max_fields) const {
+    const auto attributes = output();
+    const auto count = std::min(attributes.size(), diagnostic_field_count(max_fields));
+    std::string text = "View (" + desc().identifier.to_string() + ", [";
+    for (size_t i = 0; i < count; ++i) { if (i) text += ", "; text += attributes[i]->simple_string(max_fields); }
+    if (count < attributes.size()) {
+        if (count) text += ", ";
+        text += "... " + std::to_string(attributes.size() - count) + " more fields";
+    }
+    return text + "])";
+}
+std::string View::code_arguments() const {
+    return "CatalogTable(" + catalog_metadata_description::table(desc()) + ")," +
+        (is_temp_view() ? "true" : "false") + ',' + child()->as_code();
+}
+View::JsonFields View::json_fields() const {
+    return {{"desc", catalog_metadata_description::table(desc())}, {"isTempView", is_temp_view() ? "true" : "false"},
+        {"child", child()->to_json()}};
 }
 } // namespace lemo::catalyst
