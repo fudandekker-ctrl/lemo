@@ -182,7 +182,7 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
             node->children()[0]->fast_equals(*parent->region()) &&
             same_attributes(node->children()[0]->output(), parent->region()->output()),
             "Generate requires its actual complete same-query parent output");
-        validate_native_array_generate(*generate);
+        validate_native_collection_generate(*generate);
         const auto layout = native_rdd_output_layout(parent);
         layout->validate(*parent, native_rdd_task_output_schema(*parent));
         require(generate->output_ordering().empty() &&

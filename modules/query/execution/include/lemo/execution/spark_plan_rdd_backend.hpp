@@ -45,7 +45,7 @@ public:
     using Ptr = PlanningBorrow<const SparkPlanRDDBackend>;
     using BatchRDDPtr = PlanningRDD::Ptr;
     virtual BatchRDDPtr generate(PlanningBorrow<const GenerateExec>, BatchRDDPtr) const {
-        throw std::logic_error("Generate requires its actual native array generator backend");
+        throw std::logic_error("Generate requires its actual native collection generator backend");
     }
     ~SparkPlanRDDBackend() noexcept override = default;
     virtual std::shared_ptr<::lemo::SparkContext> spark_context() const {

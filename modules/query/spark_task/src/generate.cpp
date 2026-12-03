@@ -1,6 +1,6 @@
 // Spark 4.0.1 GenerateExec/ExplodeBase, 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 // Native adaptation uses the pinned DuckDB 2.0.0 streaming generate_series,
-// length and list_extract kernels; no row evaluator or new fragment capability.
+// length, list_extract and map_entries kernels; no row evaluator or new fragment capability.
 #include "lemo/spark_task/generate.hpp"
 #include "lemo/catalyst/expressions/generators.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
@@ -26,15 +26,15 @@ void require(bool condition, const char *message) {
     if (!condition) throw std::invalid_argument(message);
 }
 }
-void validate_native_array_generate(const execution::GenerateExec &node) {
+void validate_native_collection_generate(const execution::GenerateExec &node) {
     auto access = c::CurrentAccess::get();
     const auto explode = access.cast<const c::ExplodeBase>(node.generator());
     require(explode && (access.cast<const c::Explode>(node.generator()) ||
         access.cast<const c::PosExplode>(node.generator())) && explode->resolved() &&
-        explode->deterministic(), "native Generate requires a resolved deterministic array Explode/PosExplode");
+        explode->deterministic(), "native Generate requires a resolved deterministic array/Map Explode/PosExplode");
     const auto type = explode->child()->data_type().id();
-    require(type == d::LogicalTypeId::LIST || type == d::LogicalTypeId::ARRAY,
-        "native Generate does not implement Map/Inline/Stack or custom generators");
+    require(type == d::LogicalTypeId::LIST || type == d::LogicalTypeId::ARRAY || type == d::LogicalTypeId::MAP,
+        "native Generate does not implement Inline/Stack or custom generators");
     const auto fields = explode->element_schema_annotations()->fields();
     const auto generated = node.generator_output();
     require(generated.size() == fields.size(), "native Generate output width differs from its element schema");
@@ -60,11 +60,11 @@ void validate_native_array_generate(const execution::GenerateExec &node) {
     }
 }
 
-d::unique_ptr<d::LogicalOperator> compile_native_array_generate(d::Connection &connection,
+d::unique_ptr<d::LogicalOperator> compile_native_collection_generate(d::Connection &connection,
         const execution::GenerateExec &node, d::unique_ptr<d::LogicalOperator> input,
         d::TableIndex capture_index, d::TableIndex parameter_index,
         d::TableIndex series_index, d::TableIndex output_index) {
-    validate_native_array_generate(node);
+    validate_native_collection_generate(node);
     require(bool(input), "native Generate requires its actual child subtree");
     require(capture_index != parameter_index && capture_index != series_index && capture_index != output_index &&
         parameter_index != series_index && parameter_index != output_index && series_index != output_index,
@@ -76,20 +76,28 @@ d::unique_ptr<d::LogicalOperator> compile_native_array_generate(d::Connection &c
         require(input->types[i].EqualsIncludingCollation(attributes[i]->data_type()), "native Generate input native type differs");
     const auto explode = c::CurrentAccess::get().cast<const c::ExplodeBase>(node.generator());
     CatalystExpressionCompiler compiler(connection, c::AttributeSeq(attributes));
-    auto array = compiler.compile(explode->child());
-    require(!array->IsVolatile() && array->IsConsistent(), "native Generate array expression must be deterministic");
+    const bool is_map = explode->child()->data_type().id() == d::LogicalTypeId::MAP;
+    auto collection = compiler.compile(explode->child());
+    require(!collection->IsVolatile() && collection->IsConsistent(), "native Generate collection expression must be deterministic");
     const auto bindings = input->GetColumnBindings();
-    d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(array, [&](auto &reference, auto &expression) {
-        require(reference.Index() < bindings.size(), "native Generate array reference exceeds child layout");
+    d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(collection, [&](auto &reference, auto &expression) {
+        require(reference.Index() < bindings.size(), "native Generate collection reference exceeds child layout");
         expression = d::make_uniq<d::BoundColumnRefExpression>(reference.GetReturnType(), bindings[reference.Index()]);
     });
-    if (array->GetReturnType().id() == d::LogicalTypeId::ARRAY)
-        array = d::BoundCastExpression::AddDefaultCastToType(std::move(array),
+    if (collection->GetReturnType().id() == d::LogicalTypeId::ARRAY)
+        collection = d::BoundCastExpression::AddDefaultCastToType(std::move(collection),
             d::LogicalType::LIST(d::ArrayType::GetChildType(explode->child()->data_type())));
+    if (is_map) {
+        // Convert the captured Map to its native entry list. Keys and values
+        // retain one shared index/ordering; never perform independent lookups.
+        d::vector<d::unique_ptr<d::Expression>> args;
+        args.push_back(std::move(collection));
+        collection = bind_native_scalar(connection, "main", "map_entries", std::move(args));
+    }
     const auto required = node.required_child_output();
     const c::AttributeSeq slots(attributes);
     d::vector<d::unique_ptr<d::Expression>> captured;
-    captured.push_back(std::move(array)); // exactly one evaluation per input row
+    captured.push_back(std::move(collection)); // exactly one collection evaluation per input row
     for (auto attribute : required) {
         const auto slot = size_t(slots.index_of(attribute->expr_id()));
         captured.push_back(d::make_uniq<d::BoundColumnRefExpression>(input->types[slot], bindings[slot]));
@@ -114,8 +122,8 @@ d::unique_ptr<d::LogicalOperator> compile_native_array_generate(d::Connection &c
     const auto number = [](int64_t value) -> d::unique_ptr<d::Expression> {
         return d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(value));
     };
-    // Spark arrays/position use Int. The checked native cast rejects oversized
-    // arrays instead of wrapping a position; NULL/empty normalize to zero.
+    // Spark collections/position use Int. The checked native cast rejects oversized
+    // collections instead of wrapping a position; NULL/empty normalize to zero.
     auto length = scalar("length", ref(0));
     auto checked = d::BoundCastExpression::AddDefaultCastToType(length->Copy(), d::LogicalType::INTEGER);
     checked = d::BoundCastExpression::AddDefaultCastToType(std::move(checked), d::LogicalType::BIGINT);
@@ -137,7 +145,7 @@ d::unique_ptr<d::LogicalOperator> compile_native_array_generate(d::Connection &c
         require(function->in_out_function && function->init_local && function->init_global,
             "native Generate requires the pinned streaming integer series");
         get = d::make_uniq<d::LogicalGet>(series_index, d::BoundTableFunction(function), nullptr,
-            d::vector<d::LogicalType>{d::LogicalType::BIGINT}, d::vector<d::Identifier>{d::Identifier("__array_position")});
+            d::vector<d::LogicalType>{d::LogicalType::BIGINT}, d::vector<d::Identifier>{d::Identifier("__collection_position")});
     });
     get->AddColumnId(0);
     get->input_table_types = d::vector<d::LogicalType>(3, d::LogicalType::BIGINT);
@@ -155,7 +163,15 @@ d::unique_ptr<d::LogicalOperator> compile_native_array_generate(d::Connection &c
             std::move(position), d::make_uniq<d::BoundConstantExpression>(d::Value(d::LogicalType::INTEGER)));
         output.push_back(std::move(position));
     }
-    output.push_back(scalar("list_extract", generated_ref(1), scalar("+", generated_ref(0), number(1))));
+    auto element = scalar("list_extract", generated_ref(1), scalar("+", generated_ref(0), number(1)));
+    if (is_map) {
+        const auto field_name = [](const char *name) -> d::unique_ptr<d::Expression> {
+            return d::make_uniq<d::BoundConstantExpression>(d::Value(name));
+        };
+        // A missing outer entry is a NULL struct, so both fields become NULL.
+        output.push_back(scalar("struct_extract", element->Copy(), field_name("key")));
+        output.push_back(scalar("struct_extract", std::move(element), field_name("value")));
+    } else output.push_back(std::move(element));
     auto result = d::make_uniq<d::LogicalProjection>(output_index, std::move(output));
     result->children.push_back(std::move(get)); result->ResolveOperatorTypes();
     return result;

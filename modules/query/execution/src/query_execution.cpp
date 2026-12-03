@@ -340,8 +340,9 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             if (!explode || (!plan_cast<const c::Explode>(generate->generator()) &&
                     !plan_cast<const c::PosExplode>(generate->generator())) || !explode->resolved() ||
                     !explode->deterministic() || (explode->child()->data_type().id() != duckdb::LogicalTypeId::LIST &&
-                    explode->child()->data_type().id() != duckdb::LogicalTypeId::ARRAY))
-                throw UnsupportedQueryExecutionPath("native Generate currently requires deterministic array Explode/PosExplode");
+                    explode->child()->data_type().id() != duckdb::LogicalTypeId::ARRAY &&
+                    explode->child()->data_type().id() != duckdb::LogicalTypeId::MAP))
+                throw UnsupportedQueryExecutionPath("native Generate currently requires deterministic array/Map Explode/PosExplode");
             visit(generate->child());
             return; // Actual slots/schema and streaming-series graph are authenticated by the backend/Worker.
         }
