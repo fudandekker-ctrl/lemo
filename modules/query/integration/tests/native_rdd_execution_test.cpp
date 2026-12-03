@@ -1169,14 +1169,15 @@ void metrics_completion(const Directory &directory) {
     input_directory.success = true;
 }
 
-void generate_output_rows_metrics(const Directory &directory) {
+void generate_output_rows_metrics(const Directory &directory,bool positional=false) {
     Directory inputs;
     const auto fixed=files(inputs); // a/b/a, six rows after the real key filter.
     size_t cases=0;
     for (bool fixed_array:{false,true}) for (int shape=0;shape<3;++shape) for (bool outer:{false,true})
         for (int local_bound:{-1,0,1}) {
         if ((fixed_array && shape==1) || (local_bound>=0 && (fixed_array || shape!=0 || outer))) continue;
-        const auto name="generate-metrics-"+std::to_string(cases++);
+        const auto name=std::string(positional?"posgenerate-metrics-":"generate-metrics-")+std::to_string(cases++);
+        const bool keep_position=positional && outer;
         const int64_t expected=local_bound==0?0:shape==0?18:outer?6:0;
         const uint64_t visible=local_bound==0?0:local_bound==1?3:shape==0?(fixed_array?12:8):outer?6:0;
         std::optional<NativeRDDExecution> compiled;
@@ -1196,8 +1197,13 @@ void generate_output_rows_metrics(const Directory &directory) {
                 value,value,make<c::Literal>(d::Value(value->data_type()))});
             else array=make<c::Literal>(shape==1?d::Value::LIST(value->data_type(),{}):
                 d::Value(d::LogicalType::LIST(value->data_type())));
-            auto generator=make<c::Explode>(array);
+            Borrow<c::Generator> generator;
+            if (positional) generator=make<c::PosExplode>(array);
+            else generator=make<c::Explode>(array);
             auto fields=c::LocalRelation::from_schema(access,c::PlanSchema{generator->element_schema_annotations()->fields()})->output();
+            if (outer) for (auto &field:fields) field=field->with_nullability(true);
+            if (positional) check(fields.size()==2 && fields[0]->data_type()==d::LogicalType::INTEGER &&
+                fields[0]->nullable()==outer,"PosExplode position schema lost its Int/outer NULL contract");
             auto generated=make<e::GenerateExec>(generator,e::SparkPlan::Attributes{value},outer,fields,child);
             original=generated->metrics().at("numOutputRows");
             auto copied=cast<e::GenerateExec>(generated->make_copy({child}));
@@ -1205,11 +1211,14 @@ void generate_output_rows_metrics(const Directory &directory) {
             auto child_view=child->make_copy(child->children());
             check(generated->with_native_input(child_view)->metrics().at("numOutputRows")==original,
                 "native Generate input alignment replaced its original metric");
-            // Filter is after the metric position; Project then drops the
-            // generated column. Result cardinality must not define the metric.
+            // Filter reads the element, not PosExplode's position. Ordinary
+            // cases drop both generated slots; outer positional cases keep
+            // pos so the SQL oracle checks zero-based values and NULL padding.
             e::SparkPlan::Ptr filtered=generated;
-            if (shape==0) filtered=make<e::FilterExec>(make<c::IsNotNull>(fields[0]),generated);
-            e::SparkPlan::Ptr root=make<e::ProjectExec>(e::ProjectExec::NamedList{make<c::Alias>(value,"retained")},filtered);
+            if (shape==0) filtered=make<e::FilterExec>(make<c::IsNotNull>(fields.back()),generated);
+            e::ProjectExec::NamedList projects{make<c::Alias>(value,"retained")};
+            if (keep_position) projects.push_back(make<c::Alias>(fields[0],"pos"));
+            e::SparkPlan::Ptr root=make<e::ProjectExec>(projects,filtered);
             if (local_bound>=0) root=make<e::LocalLimitExec>(local_bound,root);
             root->foreach([&](const e::SparkPlan::Ptr &node) { node->bind_rdd_backend(session->native_backend()); });
             auto wrapper=make<e::SQLPlanningRDD>(root->execute(),*session->conf());
@@ -1290,8 +1299,10 @@ void generate_output_rows_metrics(const Directory &directory) {
             sql_string((inputs.path/"b.parquet").string())+","+sql_string((inputs.path/"a.parquet").string())+"])";
         const auto list=shape==0?(fixed_array?"[10,10,NULL::BIGINT]":"[s.value,s.value,NULL::BIGINT]"):
             shape==1?"[]::BIGINT[]":"NULL::BIGINT[]";
-        const auto reference="SELECT s.value FROM "+source+" s "+(outer?"LEFT JOIN LATERAL ":"CROSS JOIN LATERAL ")+
-            "UNNEST("+list+") g(element)"+(outer?" ON TRUE":"")+" WHERE s.key IS NOT NULL"+
+        const auto reference="SELECT s.value"+std::string(keep_position?",CAST(g.ordinality-1 AS INTEGER)":"")+
+            " FROM "+source+" s "+(outer?"LEFT JOIN LATERAL ":"CROSS JOIN LATERAL ")+
+            "UNNEST("+list+")"+(positional?" WITH ORDINALITY g(element,ordinality)":" g(element)")+
+            (outer?" ON TRUE":"")+" WHERE s.key IS NOT NULL"+
             (shape==0?" AND g.element IS NOT NULL":"")+
             (local_bound==0?" AND FALSE":"");
         const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
@@ -1569,6 +1580,6 @@ int main() {
         for(unsigned file=0;file<2;++file)writer.query("COPY (SELECT CASE WHEN i%17=0 THEN NULL ELSE i+"+std::to_string(file*5000)+
             " END::BIGINT key,CASE WHEN i%3=0 THEN NULL ELSE i*10 END::BIGINT value FROM range(5000)t(i)) TO "+sql_string((file?b:a).string())+" (FORMAT PARQUET,ROW_GROUP_SIZE 2048)");
         auto fixed=discover_parquet_table({a,b,a});fixed.snapshot=SourceSnapshot{"uuid",11,"hdfs://nn/metadata-11.json",42};
-        metrics_completion(directory);generate_output_rows_metrics(directory);actual_ep(directory,fixed);sample_composition(directory,fixed);sample_aggregate_composition(directory);union_cutoff_ordinals(directory,fixed);basic_composition(directory,fixed);expand_composition(directory);cartesian_partition_pairs(directory,fixed);cartesian_conditions(directory);directory.success=true;std::cout<<"native RDD to validated Worker EP passed\n";return 0;
+        metrics_completion(directory);generate_output_rows_metrics(directory);generate_output_rows_metrics(directory,true);actual_ep(directory,fixed);sample_composition(directory,fixed);sample_aggregate_composition(directory);union_cutoff_ordinals(directory,fixed);basic_composition(directory,fixed);expand_composition(directory);cartesian_partition_pairs(directory,fixed);cartesian_conditions(directory);directory.success=true;std::cout<<"native RDD to validated Worker EP passed\n";return 0;
     } catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
 }
