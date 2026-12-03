@@ -125,22 +125,28 @@ bool IcebergPartitionDomain::overlaps(__int128 lower, __int128 upper) const {
 
 IcebergTableFormat::IcebergTableFormat(fs::path extensions) : extension_directory_(fs::absolute(extensions).lexically_normal()) {}
 PlannedScan IcebergTableFormat::plan(const CatalogSnapshot &snapshot, const FileIO &io) const {
-    return plan_impl(snapshot, io, std::nullopt, {}, false);
+    return plan_impl(snapshot, io, std::nullopt, {}, false, {});
 }
 PlannedScan IcebergTableFormat::plan_pinned(const CatalogSnapshot &snapshot, int64_t snapshot_id,
                                           const FileIO &io, const IcebergPartitionDomains &domains,
-                                          bool retain_partition_values) const {
+                                          bool retain_partition_values, const CancellationContext &check_cancelled) const {
     require(snapshot_id >= 0, "invalid pinned snapshot ID");
-    return plan_impl(snapshot, io, snapshot_id, domains, retain_partition_values);
+    return plan_impl(snapshot, io, snapshot_id, domains, retain_partition_values, check_cancelled);
 }
 PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const FileIO &io,
                                         std::optional<int64_t> pinned_snapshot,
-                                        const IcebergPartitionDomains &domains, bool retain_partition_values) const {
+                                        const IcebergPartitionDomains &domains, bool retain_partition_values, const CancellationContext &check_cancelled) const {
+    check_cancelled();
     require(snapshot.revision > 0 && !snapshot.table_id.empty(), "invalid Catalog snapshot");
     validate_schema(snapshot.schema);
     const auto metadata = io.read_metadata(snapshot.metadata_uri);
+    check_cancelled();
     Temporary temporary;
     DuckDBExecutor executor((temporary.path / "spill").string());
+    // Drain this subscription before the query-owned executor is destroyed.
+    // Permanent stop also fences subsequent statements after an engine reset.
+    auto cancelled = check_cancelled.subscribe([&executor] { executor.request_stop(); });
+    check_cancelled();
     require(DuckDBExecutor::version() == "v2.0.0", "unvalidated DuckDB version");
     configure_httpfs(executor);
     executor.query("LOAD " + sql_string((extension_directory_ / "avro.duckdb_extension").string()));
@@ -173,6 +179,7 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
         "WHERE json_extract(s.value,'$.\"schema-id\"') = json_extract(doc,'$.\"current-schema-id\"') ORDER BY CAST(f.key AS BIGINT)",
         [&](duckdb_data_chunk chunk) {
             for (idx_t row = 0; row < duckdb_data_chunk_get_size(chunk); ++row) {
+                check_cancelled();
                 const auto id = integer(text(chunk, 0, row)); require(id > 0 && id <= UINT32_MAX, "invalid Iceberg field ID");
                 const auto required = text(chunk, 3, row); require(required == "true" || required == "false", "invalid required flag");
                 schema.push_back({static_cast<uint32_t>(id), text(chunk, 1, row), iceberg_type(text(chunk, 2, row)), required == "false"});
@@ -258,6 +265,7 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
             " FROM read_avro(" +
             sql_string(io.scan_location(list)) + ")", [&](duckdb_data_chunk chunk) {
                 for (idx_t row = 0; row < duckdb_data_chunk_get_size(chunk); ++row) {
+                    check_cancelled();
                     require(text(chunk, 1, row) == "0", "delete manifests are not supported");
                     const auto manifest = io.canonical_uri(text(chunk, 0, row));
                     require(manifest_seen.insert(manifest).second, "duplicate manifest");
@@ -300,6 +308,7 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
     std::vector<std::string> identities;
     size_t entries = 0;
     for (const auto &entry : manifests) {
+        check_cancelled();
         const auto &manifest = entry.first;
         const bool matching_spec = entry.second;
         executor.query("SELECT CAST(status AS VARCHAR),CAST(data_file.content AS VARCHAR),"
@@ -337,6 +346,7 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
                      (partition->type.kind == TypeKind::Float && kind == DUCKDB_TYPE_FLOAT) ||
                      (partition->type.kind == TypeKind::Double && kind == DUCKDB_TYPE_DOUBLE));
                 for (idx_t row = 0; row < duckdb_data_chunk_get_size(chunk); ++row) {
+                    check_cancelled();
                     if (++entries > 100000)
                         throw IcebergManifestScanLimit("scan planner: too many manifest entries");
                     const auto status = text(chunk, 0, row);
@@ -413,6 +423,7 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
                 .field("files_selected", uint64_t(identities.size()));
         });
         result.table.parquet_read_schema = schema;
+        check_cancelled();
         return result;
     }
     result.table.statistics = TableStatistics{};
@@ -432,6 +443,7 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
         size_t column = 0;
         executor.query("DESCRIBE SELECT * FROM read_parquet(" + sql_string(file) + ")", [&](duckdb_data_chunk chunk) {
             for (idx_t row = 0; row < duckdb_data_chunk_get_size(chunk); ++row) {
+                check_cancelled();
                 require(column < schema.size() && text(chunk, 0, row) == schema[column].name &&
                         text(chunk, 1, row) == type_sql(schema[column].type), "schema evolution requires field mapping");
                 ++column;
@@ -443,6 +455,7 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
         executor.query("SELECT name, CAST(field_id AS VARCHAR) FROM parquet_schema(" + sql_string(file) +
                        ") WHERE type IS NOT NULL", [&](duckdb_data_chunk chunk) {
             for (idx_t row = 0; row < duckdb_data_chunk_get_size(chunk); ++row) {
+                check_cancelled();
                 require(ordinal < schema.size() && text(chunk, 0, row) == schema[ordinal].name &&
                         integer(text(chunk, 1, row)) == schema[ordinal].id, "Parquet field ID mapping mismatch");
                 ++ordinal;
@@ -451,6 +464,7 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
         });
         require(ordinal == schema.size(), "Parquet field count mismatch");
     }
+    check_cancelled();
     return result;
 }
 ScanPlanner::ScanPlanner(CatalogClient &catalog, const TableFormat &format, const FileIO &io)

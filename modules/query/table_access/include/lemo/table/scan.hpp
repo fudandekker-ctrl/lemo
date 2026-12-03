@@ -1,6 +1,7 @@
 #pragma once
 #include "lemo/catalog/catalog_model.hpp"
 #include "lemo/storage/file_io.hpp"
+#include "lemo/common/cancellation.hpp"
 #include "lemo/plan/logical.hpp"
 #include <memory>
 #include <optional>
@@ -45,11 +46,13 @@ public:
     // snapshot.table_id. The managed writer has already validated Parquet.
     PlannedScan plan_pinned(const CatalogSnapshot &snapshot, int64_t snapshot_id,
                             const FileIO &io, const IcebergPartitionDomains &domains = {},
-                            bool retain_partition_values = false) const;
+                            bool retain_partition_values = false,
+                            const CancellationContext &check_cancelled = {}) const;
 private:
     PlannedScan plan_impl(const CatalogSnapshot &snapshot, const FileIO &io,
                           std::optional<int64_t> pinned_snapshot,
-                          const IcebergPartitionDomains &domains, bool retain_partition_values) const;
+                          const IcebergPartitionDomains &domains, bool retain_partition_values,
+                          const CancellationContext &check_cancelled) const;
     std::filesystem::path extension_directory_;
 };
 class ScanPlanner {

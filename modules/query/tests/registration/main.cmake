@@ -1828,6 +1828,12 @@ macro(lemo_register_query_tests_part_104)
 endmacro()
 
 macro(lemo_register_query_preparation_tests)
+  add_executable(manifest_cancellation_test modules/query/integration/tests/manifest_cancellation_test.cpp)
+  target_link_libraries(manifest_cancellation_test PRIVATE lemo_query_read_adapter lemo_metadata_client lemo_transport)
+  add_test(NAME manifest_cancellation COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/test_manifest_cancellation.py"
+    $<TARGET_FILE:manifest_cancellation_test> "${LEMO_DUCKDB_EXTENSIONS}")
+  set_tests_properties(manifest_cancellation PROPERTIES TIMEOUT 60)
+
   add_executable(metadata_read_scope_test modules/query/integration/tests/metadata_read_scope_test.cpp)
   target_link_libraries(metadata_read_scope_test PRIVATE lemo_query_read_adapter lemo_transport)
   target_compile_options(metadata_read_scope_test PRIVATE -Wall -Wextra -Wpedantic)

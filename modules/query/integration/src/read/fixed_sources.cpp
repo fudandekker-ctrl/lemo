@@ -504,12 +504,16 @@ TableDefinition FixedSourceResolver::operator()(const std::string &name,
             const CatalogSnapshot manifest{read.pinned_iceberg_uuid,name,read.revision,read.metadata,read.schema};
             const IcebergTableFormat format(extensions_);
             std::unique_ptr<FileIO> io;
+            // Only this scan owns the session. Drain the callback before io exits.
+            std::shared_ptr<void> io_cancel;
             if (read.metadata.rfind("hdfs://",0)==0) {
                 const auto env=[](const char *key){const auto value=get_environment(key);return std::string(value?value:"");};
                 io=std::make_unique<HdfsFileIO>(env("LEMO_STORAGE_HDFS_WEB_ENDPOINT"),env("LEMO_STORAGE_HDFS_AUTHORITY"),env("LEMO_STORAGE_HDFS_USER"));
+                auto *session = static_cast<HdfsFileIO *>(io.get());
+                io_cancel = check_cancelled.subscribe([session] { session->request_stop(); });
             } else io=std::make_unique<LocalFileIO>();
             try {
-                auto scan=format.plan_pinned(manifest,read.snapshot,*io,partitions,bool(selectors));
+                auto scan=format.plan_pinned(manifest,read.snapshot,*io,partitions,bool(selectors),check_cancelled);
                 if (selectors && scan.integer_identity_partition && !scan.file_partition_values.empty()) {
                     using PartitionValues = decltype(scan.file_partition_values);
                     auto values = std::make_shared<const PartitionValues>(std::move(scan.file_partition_values));
