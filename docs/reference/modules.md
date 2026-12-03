@@ -6,6 +6,8 @@
 
 ## 模块构建声明的组织
 
+查询语义环境的捕获、连接固定及 SESSION 安装归 `lemo_duckdb_types`；表达式快照归 `lemo_duckdb_semantics`，Task 原生载荷交接归 query/native_fragment，查询级后续编译连接继承归 query/spark_task。公共 Task 值仍不包含 DuckDB 对象，frontend 无引擎依赖闭包不变；详细合同见[规划内核参考](planning-kernel.md#查询语义环境的固定与执行交接)。
+
 主工程的库声明按能力归属集中在 `modules/`；实现、公共头和模块测试按原代码归属迁入对应模块，公共 include 名继续使用 `lemo/...`。跨模块测试夹具继续由根 `tests/` 提供。兼容入口的库名与产物路径继续保留；独立职责通过显式子库及依赖约束拆开。目录是能力分组，不自动生成聚合库。
 
 | 模块 | 源码与声明 | 职责 |

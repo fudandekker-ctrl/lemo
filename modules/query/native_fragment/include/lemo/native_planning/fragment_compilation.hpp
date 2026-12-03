@@ -63,6 +63,8 @@ struct NativeLogicalPlan {
     duckdb::vector<duckdb::LogicalType> types;
     // Region-local CTE references awaiting their single native producer.
     std::map<duckdb::TableIndex, uint32_t> shared_references;
+    // Query-scoped capture before binding; moving/copying a plan preserves it.
+    std::string binding_environment;
 };
 // Requires an active transaction on the binder's context: native deep-copy
 // deserialization may rebind catalog functions. The caller owns that boundary.

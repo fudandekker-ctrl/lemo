@@ -27,6 +27,7 @@ struct Payload {
     d::vector<PayloadSource> sources;
     d::vector<d::LogicalType> outputs;
     std::string plan;
+    std::string environment;
     void Serialize(d::Serializer &s) const;
     static Payload Deserialize(d::Deserializer &s);
 };

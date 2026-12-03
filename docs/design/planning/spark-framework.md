@@ -212,7 +212,7 @@ UDF 与内置函数使用同一绑定合同，额外核对注册身份、实现�
 
 该版本的 [DialectCompatibilityMode](https://github.com/duckdb/duckdb/blob/v2.0.0/src/include/duckdb/common/enums/dialect_compatibility_mode.hpp) 包含 NONE/SPARK；[lambda 执行辅助对象](https://github.com/duckdb/duckdb/blob/v2.0.0/extension/core_functions/lambda_functions.cpp) 读取连接的兼容模式，选择从 1 或 0 开始的索引。它是已有局部兼容机制，同时说明“所有方言行为已在编译期冻结”尚不成立；实施本目标须逐入口处理，不能只在 Lemo 计划加一个 dialect 字段。
 
-本项目已有局部语义绑定、原生函数/聚合描述及表达式快照恢复；快照 v2 核对引擎构建、dialect 和类型/属性，但完整 BindingEnvironment、通用 UDF 部署身份及跨 Worker 合同尚未闭合，现状由[规划内核参考](../../reference/planning-kernel.md#自有-lp-的局部语义绑定基础)维护。上述上游源码与本地 `semantic_test.cpp`、`native_planning/semantic_test.cpp` 的相关断言仅作静态核对，未在本设计工作中运行。完整方言类型/CAST/比较/函数/UDAF 实现及相应上游测试尚未逐项核查，不据局部入口宣称整体可直接复用。
+本项目已有局部语义绑定、原生函数/聚合描述及表达式快照恢复。快照 v3 和原生 I/O 载荷 v2 接入有限设置集的查询语义环境，覆盖连接固定、RDD/AQE 编译继承和 Worker 恢复前安装；范围、固定源码依据及场景归[规划内核参考](../../reference/planning-kernel.md#查询语义环境的固定与执行交接)。完整 BindingEnvironment、函数目录/通用 UDF 部署身份、全部设置与 frontend 配置映射仍未闭合。完整方言类型/CAST/比较/函数/UDAF 实现及相应上游测试尚未逐项核查，不据局部入口宣称整体可直接复用。
 
 后续实现先选择明确的方言版本、模式和独立行为，验证从 frontend 到 DuckDB 绑定、LP 优化、Task 与结果的完整边界，不在此预选或承诺完整 PG/MySQL/Spark 支持。至少覆盖：
 

@@ -1,0 +1,129 @@
+#include "lemo/duckdb/binding_environment.hpp"
+#include "lemo/common/native_engine_identity.hpp"
+#include <duckdb.hpp>
+#include <duckdb/main/client_context.hpp>
+#include <duckdb/main/client_context_state.hpp>
+#include <duckdb/execution/operator/helper/physical_set.hpp>
+#include <array>
+#include <iomanip>
+#include <optional>
+#include <sstream>
+#include <stdexcept>
+
+namespace lemo {
+namespace d = duckdb;
+namespace {
+constexpr const char *state_key = "lemo_binding_environment_v1";
+constexpr std::array<const char *, 9> setting_names{{
+    "dialect_compatibility_mode", "default_collation", "default_order", "default_null_order",
+    "integer_division", "ieee_floating_point_ops", "old_implicit_casting", "TimeZone", "Calendar"}};
+using Settings = std::array<std::optional<std::string>, setting_names.size()>;
+void require(bool condition, const std::string &message) {
+    if (!condition) throw std::invalid_argument("native binding environment: " + message);
+}
+struct EnvironmentState : d::ClientContextState {
+    explicit EnvironmentState(std::string value, bool ready_p) : environment(std::move(value)), ready(ready_p) {}
+    const std::string environment;
+    bool ready;
+};
+std::string canonical(size_t index, std::string value) {
+    // Native SET normalizes these enums; their initial defaults may use aliases.
+    if (index == 0 || index == 2 || index == 3) {
+        for (auto &c : value) if (c >= 'a' && c <= 'z') c = char(c - 'a' + 'A');
+        if (index == 2 && value == "ASCENDING") value = "ASC";
+        if (index == 2 && value == "DESCENDING") value = "DESC";
+    }
+    return value;
+}
+Settings read_settings(d::ClientContext &context) {
+    Settings settings;
+    for (size_t i = 0; i < setting_names.size(); ++i) {
+        d::Value value;
+        if (context.TryGetCurrentSetting(d::Identifier(setting_names[i]), value)) {
+            require(!value.IsNull(), std::string("NULL setting ") + setting_names[i]);
+            settings[i] = canonical(i, value.ToString());
+            require(settings[i]->size() <= 4096, "setting size limit");
+        } else require(i >= 7, std::string("missing core setting ") + setting_names[i]);
+    }
+    return settings;
+}
+std::string encode(const Settings &settings) {
+    std::ostringstream out;
+    out << "LEMO_BINDING_ENVIRONMENT 1 " << std::quoted(d::DuckDB::LibraryVersion()) << ' '
+        << std::quoted(native_engine_build_id);
+    for (size_t i = 0; i < setting_names.size(); ++i)
+        out << ' ' << std::quoted(setting_names[i]) << ' ' << bool(settings[i]) << ' '
+            << std::quoted(settings[i].value_or(""));
+    return out.str();
+}
+Settings decode(const std::string &bytes) {
+    require(!bytes.empty() && bytes.size() <= 65536, "size limit");
+    std::istringstream in(bytes);
+    std::string tag, engine, build;
+    unsigned version = 0;
+    require(bool(in >> tag >> version >> std::quoted(engine) >> std::quoted(build)) &&
+        tag == "LEMO_BINDING_ENVIRONMENT" && version == 1, "version mismatch");
+    require(engine == d::DuckDB::LibraryVersion() && build == native_engine_build_id, "engine/build mismatch");
+    Settings settings;
+    for (size_t i = 0; i < setting_names.size(); ++i) {
+        std::string name, value;
+        int present = -1;
+        require(bool(in >> std::quoted(name) >> present >> std::quoted(value)) && name == setting_names[i] &&
+            (present == 0 || present == 1) && value.size() <= 4096, "invalid setting layout");
+        require(present || (i >= 7 && value.empty()), "missing core setting");
+        if (present) settings[i] = std::move(value);
+    }
+    in >> std::ws;
+    require(in.eof() && encode(settings) == bytes, "noncanonical or trailing metadata");
+    return settings;
+}
+void check_state(d::ClientContext &context, const std::string &actual) {
+    const auto state = context.registered_state->Get<EnvironmentState>(state_key);
+    if (state) require(state->ready && state->environment == actual, "frozen connection changed or installation failed");
+}
+} // namespace
+std::string capture_native_binding_environment(d::Connection &connection) {
+    auto result = encode(read_settings(*connection.context));
+    check_state(*connection.context, result);
+    return result;
+}
+void freeze_native_binding_environment(d::Connection &connection) {
+    auto environment = capture_native_binding_environment(connection);
+    adopt_native_binding_environment(connection, environment);
+}
+void validate_native_binding_environment(d::Connection &connection, const std::string &environment) {
+    (void)decode(environment);
+    require(capture_native_binding_environment(connection) == environment, "connection settings mismatch");
+}
+void adopt_native_binding_environment(d::Connection &connection, const std::string &environment) {
+    adopt_native_binding_environment(*connection.context, environment);
+}
+void adopt_native_binding_environment(d::ClientContext &context, const std::string &environment) {
+    const auto settings = decode(environment);
+    const auto previous = context.registered_state->Get<EnvironmentState>(state_key);
+    if (previous) {
+        require(previous->ready && previous->environment == environment, "mixed execution environments");
+        const auto actual = encode(read_settings(context));
+        check_state(context, actual);
+        require(actual == environment, "connection settings mismatch");
+        return;
+    }
+    const auto available = read_settings(context);
+    for (size_t i = 0; i < settings.size(); ++i)
+        require(bool(settings[i]) == bool(available[i]), std::string("setting capability mismatch: ") + setting_names[i]);
+    auto state = context.registered_state->GetOrCreate<EnvironmentState>(state_key, environment, false);
+    const auto apply = [&] {
+        // Pin even equal values locally: otherwise a later global SET would
+        // change an apparently frozen connection through inherited defaults.
+        for (size_t i = 0; i < settings.size(); ++i) if (settings[i])
+            d::PhysicalSet::SetVariable(context, d::Identifier(setting_names[i]),
+                d::SetScope::SESSION, d::Value(*settings[i]));
+        require(encode(read_settings(context)) == environment, "installed settings mismatch");
+    };
+    // Native callbacks may access the catalog (collation/extension settings).
+    // Do not recursively lock a context already borrowed by native restore.
+    if (context.transaction.HasActiveTransaction()) apply();
+    else context.RunFunctionInTransaction(apply);
+    state->ready = true;
+}
+} // namespace lemo

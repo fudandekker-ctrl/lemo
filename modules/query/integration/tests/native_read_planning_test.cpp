@@ -1,4 +1,5 @@
 #include "lemo/executor/executor.hpp"
+#include "lemo/duckdb/binding_environment.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -131,6 +132,17 @@ void actual_native_owner_provenance() {
     auto compile_session = services.get()->open_compile_session();
     auto observed = compile_session->connection().Query("SELECT * FROM native_services_same_database");
     check(observed && !observed->HasError(), "compile services must use the original Runtime database");
+    auto configured=original.Query("SET SESSION dialect_compatibility_mode='SPARK'");
+    check(configured && !configured->HasError(),"compile environment fixture configuration failed");
+    const auto expected_environment=capture_native_binding_environment(original);
+    const auto bound_services=services.with_environment(original);
+    auto inherited=bound_services.get()->open_compile_session();
+    auto later=bound_services.get()->open_compile_session();
+    check(capture_native_binding_environment(inherited->connection())==expected_environment &&
+        capture_native_binding_environment(later->connection())==expected_environment,
+        "later RDD/AQE compile sessions changed the query environment");
+    check(capture_native_binding_environment(compile_session->connection())!=expected_environment,
+        "query-scoped compile services changed an unrelated session");
     rejects<std::invalid_argument>([&] { NativePlanningServicesAttachment::create_runtime(wrong_runtime, context); });
     rejects<std::invalid_argument>([&] { NativePlanningServicesAttachment::create_runtime(runtime, wrong_context); });
     auto ordinary_context = std::make_shared<NativeSparkContext>(&native_provenance_call_site);

@@ -1,4 +1,5 @@
 #include "fragment_internal.hpp"
+#include "lemo/duckdb/binding_environment.hpp"
 #include <duckdb/main/connection.hpp>
 #include <duckdb/main/database.hpp>
 #include "lemo/native_planning/row_domain_binding.hpp"
@@ -286,6 +287,7 @@ void register_native_fragment_source(d::Connection &connection, const NativeFrag
 }
 
 void inherit_native_fragment_inputs(d::Connection &from,d::Connection &to) {
+    adopt_native_binding_environment(to,capture_native_binding_environment(from));
     auto prior=from.context->registered_state->Get<SourceState>("lemo_native_sources_v1");
     if(!prior)return;
     for(const auto &entry:prior->sources)if(entry.first>=1024)register_native_fragment_source(to,entry.second);

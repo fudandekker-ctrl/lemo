@@ -1,4 +1,5 @@
 #include "fragment_internal.hpp"
+#include "lemo/duckdb/binding_environment.hpp"
 #include <duckdb/main/connection.hpp>
 #include <duckdb/main/database.hpp>
 #include "lemo/native_planning/row_domain_binding.hpp"
@@ -167,6 +168,8 @@ void rebind_owned_sources(d::Connection &connection, d::unique_ptr<d::LogicalOpe
 
 NativeLogicalPlan copy_native_logical_plan(d::Binder &binder, NativeLogicalPlan &source) {
     NativeLogicalPlan result;
+    if(!source.binding_environment.empty())adopt_native_binding_environment(binder.context,source.binding_environment);
+    result.binding_environment=source.binding_environment;
     // An unused aggregate index can legally overlap an imported child's active
     // index. The pinned deep copier maps all three aggregate indices, including
     // unused ones, and would overwrite that child's replacement. Give only

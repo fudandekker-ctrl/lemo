@@ -726,7 +726,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                 auto logical=lower_native_window_keys(freeze_native_window_frame_constants(*connection.get(),build_catalyst_query(connection,query,std::move(builder))));
                 validate_native_optimizer_read_plan(*connection.get(),logical,c::OptimizerReadPhase::Before);
                 check_cancelled();
-                auto backend=c::NodeFactory<NativeSparkPlanRDDBackend>::make(access,planning_services_);
+                auto backend=c::NodeFactory<NativeSparkPlanRDDBackend>::make(access,planning_services_.with_environment(*connection.get()));
                 auto native_session=NativeReadSession::create(access,connection,access.borrow(roots.catalog),access.borrow(roots.hints),
                     NativeReadSQLConfAttachment::acquire(query_conf),access.borrow(roots.experimental),backend,
                     access.borrow(roots.diagnostics),NativeReadCachePolicy::DisabledRegistration,std::move(configuration.session));

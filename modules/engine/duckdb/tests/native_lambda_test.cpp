@@ -39,7 +39,7 @@ void run() {
     auto indexes = execute(connection, *index, input);
     check(equal(indexes[0], list({d::Value(0), d::Value(1), d::Value(2)})) && indexes[1].IsNull() && equal(indexes[2], list({})), "native index adaptation is INTEGER and zero based");
     auto snapshot = lemo::snapshot_native_expression(connection, *index);
-    check(snapshot.version == 2, "new internal expression definition version includes environment fact");
+    check(snapshot.version == 3, "internal expression definition includes the versioned binding environment");
     d::DuckDB other_database(nullptr); d::Connection other(other_database);
     auto restored = lemo::restore_native_expression(other, snapshot);
     check(equal(execute(other, *restored, input), indexes), "same-environment cross-instance native lambda restoration");

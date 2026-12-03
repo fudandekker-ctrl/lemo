@@ -1,10 +1,37 @@
 #include "lemo/spark_task/native_rdd_services.hpp"
 #include "lemo/native_planning/runtime.hpp"
 #include "lemo/rdd/native_spark_context.hpp"
+#include "lemo/duckdb/binding_environment.hpp"
 #include <duckdb.hpp>
 
 namespace lemo {
 namespace {
+class BoundCompileSession final : public NativeRDDCompileSession {
+public:
+    BoundCompileSession(std::unique_ptr<NativeRDDCompileSession> session, const std::string &environment)
+        : session_(std::move(session)) {
+        if (!session_) throw std::invalid_argument("missing native compile session");
+        adopt_native_binding_environment(session_->connection(), environment);
+    }
+    duckdb::Connection &connection() override {
+        (void)capture_native_binding_environment(session_->connection());
+        return session_->connection();
+    }
+private:
+    const std::unique_ptr<NativeRDDCompileSession> session_;
+};
+class BoundPlanningServices final : public NativeRDDPlanningServices {
+public:
+    BoundPlanningServices(std::shared_ptr<const NativeRDDPlanningServices> services, std::string environment)
+        : services_(std::move(services)), environment_(std::move(environment)) {}
+    std::shared_ptr<SparkContext> spark_context() const override { return services_->spark_context(); }
+    std::unique_ptr<NativeRDDCompileSession> open_compile_session() const override {
+        return std::make_unique<BoundCompileSession>(services_->open_compile_session(), environment_);
+    }
+private:
+    const std::shared_ptr<const NativeRDDPlanningServices> services_;
+    const std::string environment_;
+};
 class RuntimeCompileSession final : public NativeRDDCompileSession {
 public:
     explicit RuntimeCompileSession(std::shared_ptr<NativePlanningRuntime> runtime)
@@ -31,6 +58,12 @@ private:
     const std::shared_ptr<NativeSparkContext> context_;
 };
 } // namespace
+
+NativePlanningServicesAttachment NativePlanningServicesAttachment::with_environment(duckdb::Connection &connection) const {
+    if (!services_) throw std::invalid_argument("missing native planning services");
+    auto services = std::make_shared<BoundPlanningServices>(services_, capture_native_binding_environment(connection));
+    return NativePlanningServicesAttachment(std::move(services), context_);
+}
 
 NativePlanningServicesAttachment NativePlanningServicesAttachment::create_runtime(
         std::shared_ptr<NativePlanningRuntime> runtime, std::shared_ptr<NativeSparkContext> context) {

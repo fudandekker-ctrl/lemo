@@ -6,7 +6,7 @@ namespace lemo {
 // Internal compiler value, not a new Task wire format. The payload contains
 // a native expression definition, never row/batch data or process pointers.
 struct NativeExpressionSnapshot {
-    uint32_t version = 2;
+    uint32_t version = 3;
     std::string build;
     NativeExpressionProperties properties;
     std::string payload;

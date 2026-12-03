@@ -1,4 +1,5 @@
 #include "fragment_internal.hpp"
+#include "lemo/duckdb/binding_environment.hpp"
 #include <duckdb/common/serializer/binary_deserializer.hpp>
 #include <duckdb/common/serializer/binary_serializer.hpp>
 #include <duckdb/common/serializer/memory_stream.hpp>
@@ -27,15 +28,17 @@ PayloadSource PayloadSource::Deserialize(d::Deserializer &s) {
     }
 
 void Payload::Serialize(d::Serializer &s) const {
-        s.WriteProperty(100,"version",uint32_t(1));s.WriteProperty(101,"sources",sources);
+        s.WriteProperty(100,"version",uint32_t(2));s.WriteProperty(101,"sources",sources);
         s.WriteProperty(102,"outputs",outputs);s.WriteProperty(103,"plan",plan);
+        s.WriteProperty(104,"environment",environment);
     }
 
 Payload Payload::Deserialize(d::Deserializer &s) {
-        require(s.ReadProperty<uint32_t>(100,"version")==1,"native I/O layout version mismatch");
+        require(s.ReadProperty<uint32_t>(100,"version")==2,"native I/O layout version mismatch");
         Payload result;result.sources=s.ReadProperty<d::vector<PayloadSource>>(101,"sources");
         result.outputs=s.ReadProperty<d::vector<d::LogicalType>>(102,"outputs");
-        result.plan=s.ReadProperty<d::string>(103,"plan");return result;
+        result.plan=s.ReadProperty<d::string>(103,"plan");
+        result.environment=s.ReadProperty<d::string>(104,"environment");return result;
     }
 }
 namespace native_fragment_detail {
@@ -85,6 +88,7 @@ NativeFragmentLayout native_fragment_layout(d::Connection &connection,const std:
     d::BinaryDeserializer decoder(stream);decoder.Begin();auto payload=Payload::Deserialize(decoder);decoder.End();
     require(stream.GetPosition()==bytes.size(),"trailing native fragment payload");
     require(payload.sources.size()<=128 && !payload.outputs.empty() && payload.outputs.size()<=10000 && !payload.plan.empty(),"invalid native I/O layout");
+    adopt_native_binding_environment(connection,payload.environment);
     NativeFragmentLayout result;result.outputs.assign(payload.outputs.begin(),payload.outputs.end());result.plan=std::move(payload.plan);
     auto binder=d::Binder::CreateBinder(*connection.context);
     for(auto &source:payload.sources) {
