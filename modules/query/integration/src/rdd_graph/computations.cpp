@@ -1,3 +1,4 @@
+#include "lemo/execution/sample_exec.hpp"
 #include "lemo/catalyst/expressions/ranking_window_functions.hpp"
 #include "lemo/execution/joins/full_outer_stage_exec.hpp"
 #include "lemo/execution/query_execution_errors.hpp"
@@ -9,6 +10,7 @@
 #include "lemo/spark_task/scalar_eval.hpp"
 #include "lemo/execution/expand_exec.hpp"
 #include "lemo/execution/replicate_rows_exec.hpp"
+#include "lemo/execution/generate_exec.hpp"
 #include "lemo/execution/collect_metrics_exec.hpp"
 #include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
@@ -171,7 +173,12 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
         const bool local_body=region.root==region.boundary && bool(local_mapping);
         const auto expand=e::CurrentAccess::get().cast<const e::ExpandExec>(region.root->region());
         const auto replicate=e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(region.root->region());
-        const bool generated_body=bool(expand) || bool(replicate);
+        const auto generate=e::CurrentAccess::get().cast<const e::GenerateExec>(region.root->region());
+        const bool generated_body=bool(expand) || bool(replicate) || bool(generate);
+        const auto sample = e::CurrentAccess::get().cast<const e::SampleExec>(region.root->region());
+        const auto sample_boundary = e::CurrentAccess::get().cast<const e::SampleExec>(region.boundary->region());
+        const bool sample_body = bool(sample);
+        const bool sample_after_cutoff = sample_boundary && !sample_body;
         const auto full_stage=e::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(region.root->region());
         const auto aggregate=e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(region.boundary);
         const bool aggregate_body=aggregate && region.root==aggregate;
@@ -190,7 +197,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
         require(!final_aggregate || aggregate_shuffle || local_final_aggregate,
             "native Final lost its actual Shuffle or certified Single Partial domain");
         const bool complete_aggregate=aggregate_body && aggregate->phase_binding()->phase()==c::AggregateMode::Complete;
-        const bool local_after_cutoff=(collect && !collect_body) || (tail && !tail_body) || (candidate && !candidate_body) || (grouped && !grouped_body) || (cartesian && !cartesian_body) || expand_after_cutoff || (broadcast && !broadcast_body) || union_after_cutoff || window_after_cutoff || (join && !join_body) || (sort && !sort_body) || (aggregate && !aggregate_body) || (limit && !limit_body) || (topk && !topk_body);
+        const bool local_after_cutoff=(collect && !collect_body) || (tail && !tail_body) || (candidate && !candidate_body) || (grouped && !grouped_body) || (cartesian && !cartesian_body) || expand_after_cutoff || sample_after_cutoff || (broadcast && !broadcast_body) || union_after_cutoff || window_after_cutoff || (join && !join_body) || (sort && !sort_body) || (aggregate && !aggregate_body) || (limit && !limit_body) || (topk && !topk_body);
         const bool final=ordinal+1==lineage.size();
         const auto layout=(
             native_rdd_output_layout(region.root,final?storage_output_schema:std::optional<Schema>{}));
@@ -365,9 +372,21 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
             value_references=passthrough_references(layout->business_attributes(),input_columns);
         }
         const p::NodeId node_id(next_node++);
-        p::NodeDescription description{node_id,{},{{0,p::DatasetId(next_dataset++),
-            layout_columns(*layout,value_references, aggregate_body && !complete_aggregate && !final_aggregate &&
-                aggregate->phase_binding()->request().aggregate_expressions.empty())}},{},{}};
+        auto output_columns = layout_columns(*layout,value_references, aggregate_body && !complete_aggregate && !final_aggregate &&
+            aggregate->phase_binding()->request().aggregate_expressions.empty());
+        if (sample_body && layout->business_attributes().empty()) {
+            require(region.parents.size() == 1 && layout->row_carrier_ordinal() == std::optional<uint32_t>(0),
+                "zero-column Sample lost its private row-domain layout");
+            const auto &parent = outputs.at(region.parents[0]);
+            require(parent.layout->business_attributes().empty() && parent.layout->row_carrier_ordinal() == std::optional<uint32_t>(0) &&
+                parent.schema == output_schema && parent.output.columns.size() == 1 &&
+                parent.output.columns[0].role == p::ValueRole::RowWitness,
+                "zero-column Sample requires its complete actual parent row witness");
+            // Sampling selects row occurrences; the retained private payload
+            // keeps the same value identity just like a business column.
+            output_columns = parent.output.columns;
+        }
+        p::NodeDescription description{node_id,{},{{0,p::DatasetId(next_dataset++),std::move(output_columns)}},{},{}};
         p::FragmentRequest request;request.identity=identity;request.session=session;request.output_schema=output_schema;
         request.hash_lineage=keyed_sort_inputs.count((region.root ? &*region.root : nullptr)) ||
             keyed_readers.count((region.root ? &*region.root : nullptr)) || keyed_finals.count((region.root ? &*region.root : nullptr)) || keyed_outputs.count((region.root ? &*region.root : nullptr));
@@ -589,6 +608,16 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                     request.kind=p::PhysicalNodeKind::Distinct;request.selected_node=std::make_shared<p::DistinctNode>(description,std::move(spec));
                 }
                 request.require_inline_inputs=true;
+            } else if (sample_body) {
+                const auto body = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(region.root);
+                require(body && region.root == region.boundary && region.steps.empty() && region.parents.size() == 1 &&
+                    body->parent() == lineage.at(region.parents[0]).root && description.inputs.size() == 1,
+                    "Sample lost its complete immediate-parent computation");
+                one_to_one(body, body->parent()); sample->validate_native_parameters(uint32_t(body->get_num_partitions()));
+                p::LocalRegionSpec spec;
+                spec.sample = p::LocalSampleSpec{sample->upper_bound(), sample->seed(), uint32_t(body->get_num_partitions())};
+                request.require_inline_inputs = true; request.kind = p::PhysicalNodeKind::PartitionLocal;
+                request.selected_node = std::make_shared<p::PartitionLocalNode>(description, std::move(spec));
             } else if (generated_body) {
                 const auto body = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(region.root);
                 require(body && region.root == region.boundary && region.steps.empty() && region.parents.size() == 1 &&
@@ -602,7 +631,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 duckdb::child_list_t<duckdb::LogicalType> fields;
                 for (const auto &column : description.outputs[0].columns) fields.emplace_back(column.name, column.type);
                 p::GeneratorSpec spec;
-                spec.function = replicate ? "spark_replicate_rows" : "spark_expand";
+                spec.function = generate ? "generate_series" : replicate ? "spark_replicate_rows" : "spark_expand";
                 spec.parameters = expressions;
                 spec.seed = p::SeedMode::PerSeedRow;
                 spec.result_type = duckdb::LogicalType::STRUCT(std::move(fields));
@@ -1132,7 +1161,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                     join->computed_input(side!=0) && e::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(input.owner)?
                         NativeRDDRegionInputRole::SourceComputationOutput:NativeRDDRegionInputRole::Boundary});
             }
-        } else if (generated_body || full_stage) {
+        } else if (generated_body || full_stage || sample_body) {
             const auto body = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(region.root);
             selection = NativeRDDRegionSelection{region.root, {{region.root->region()->children()[0], body->parent(),
                 outputs.at(region.parents[0]).schema,

@@ -29,6 +29,19 @@ from test_worker_resources import rpc
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def assert_native_table_handoff(master):
+    history = master / 'logs/query-history.log'
+    deadline = time.monotonic() + 5
+    events = []
+    while time.monotonic() < deadline:
+        events = [json.loads(line) for line in (history.read_text() if history.exists() else '').split('\n')[:-1]
+                  if line.startswith('{')]
+        if any(event.get('event') == 'native_table_job_handed_off' for event in events):
+            return
+        time.sleep(.02)
+    raise AssertionError(('default write did not complete its native Spark table action', events[-20:]))
+
+
 class TaggedClient(Client):
     def read_until(self, terminal):
         rows, errors, description = [], [], None
@@ -290,6 +303,9 @@ def main():
             client.read_until(b'Z')
             query(insert)
             assert client.tags == ['INSERT 0 3'], client.tags
+            # The omitted planning-engine option must use the default Spark
+            # compiler and complete its native table action before TM commit.
+            assert_native_table_handoff(root / 'master')
             assert query('SHOW lemo.session_last_query_id')[0][0].startswith('q-')
             assert head() == revision + 1 and oracle() == source_bag
             assert query('SELECT COUNT(*) FROM business.orders') == [['3']]
@@ -397,6 +413,16 @@ def main():
             query('RESET ROLE; REVOKE INSERT ON business.orders FROM native_writer; SET ROLE native_writer')
             failed('EXECUTE revoked', '42501')
             query('RESET ROLE')
+            assert oracle() == expected
+            # These source queries need real planning Jobs before the table
+            # action: Range sampling and an independently executed scalar.
+            query(insert + ' ORDER BY amount NULLS LAST,user_id NULLS LAST')
+            assert client.tags == ['INSERT 0 3']
+            expected += source_bag
+            query('INSERT INTO business.orders SELECT user_id,(SELECT MAX(amount) FROM business.input) '
+                  'FROM business.input WHERE user_id=1')
+            assert client.tags == ['INSERT 0 1']
+            expected += Counter([(1, 30)])
             assert oracle() == expected
             empty_registry()
             # Native PG, table publication and Shuffle must actually use both

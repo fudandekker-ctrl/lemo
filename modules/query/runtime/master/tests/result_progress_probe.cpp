@@ -93,7 +93,7 @@ struct ResultProgressProbe {
             };
             auto backend=std::make_unique<Backend>(workers);
             if(phase=="combined")for(auto &node:backend->nodes){node.task_status_updates=true;node.task_result_protocol=1;}
-            query.reset(new TaskSchedulerQuery("result-probe",{}, {},callbacks,std::move(backend)));
+            query.reset(new TaskSchedulerQuery("result-probe",{}, {},callbacks,std::move(backend), std::make_shared<SchedulingMutex<std::recursive_mutex>>()));
             query->transport_pool_=&pool;query->result_pool_=&pool;query->dispatch_budget_=&credits;
             query->wake_scheduler_=[wake=signal]{wake->notify();};query->initialize();query->latest_round_[stage]=1;
             const auto prototype=simulated_task("result-probe",stage,0);

@@ -3,6 +3,13 @@
 #include "lemo/master/task_scheduler.hpp"
 #include "lemo/cli/query_planning.hpp"
 #include "lemo/execution/limit.hpp"
+#include "lemo/execution/generate_exec.hpp"
+#include "lemo/execution/range_exec.hpp"
+#include "lemo/execution/rdd_scan_exec.hpp"
+#include "lemo/catalyst/expressions/generators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/plans/logical/range.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/duckdb/types.hpp"
 #include "../../../query/lowering/physical/src/physical_compilation.hpp"
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
@@ -314,6 +321,219 @@ void grouped_hash_lineage(const TableDefinition &fixed) {
         }
     }
 }
+void sampled_partial_cutoff(const TableDefinition &fixed) {
+    for (bool enabled : {false,true}) for (bool cleanup : {false,true}) for (double fraction : {0.0,0.5,1.0}) {
+        auto access = execution::CurrentAccess::get();
+        f::Fixture fixture(access,fixed,enabled,false,false,false,cleanup,f::GeneratedInput::None,false,fraction);
+        for (const auto &aggregate : fixture.aggregates) {
+            if (aggregate->phase_binding()->phase() != catalyst::AggregateMode::Partial) continue;
+            const auto compiled = compile_native_rdd_region(*aggregate);
+            const auto region = compiled.computation->region();
+            f::check(region && compiled.computation->required_protocol() == 109,
+                "Sample Partial did not preserve its complete Task109 producer");
+            size_t samplers = 0;
+            for (const auto &node : region->nodes) if (is_native_sample(node.fragment)) {
+                ++samplers; const auto sample = decode_native_sample(node.fragment).sample;
+                f::check(sample.seed == 123 && sample.partitions == uint32_t(aggregate->get_num_partitions()) &&
+                    sample.fraction == fraction, "SortAggregate changed the original sampling domain");
+            }
+            f::check(samplers == 1,"Partial duplicated or erased its sampler");
+            f::check(aggregate->phase_binding()->is_sort_aggregate() == enabled,
+                "Sample required optional SortAggregate replacement instead of retaining Hash fallback");
+            if (enabled) {
+                f::check(region->nodes.size() >= 4 && region->nodes.back().fragment.state_codec &&
+                    region->nodes[region->nodes.size()-2].fragment.partitioning.scope == NativePartitionScope::PartialAggregate &&
+                    region->nodes.back().fragment.output_schema == native_rdd_task_output_schema(*aggregate),
+                    "sampled Sort Partial lost its state core or public output ordering computation");
+                const auto parent = aggregate->parent();
+                f::check(bool(test::native_rdd::cast<execution::SortExec>(parent->region())),
+                    "sampled Sort Partial lost its actual input Sort");
+                auto actual = test::native_rdd::cast<execution::aggregate::SortAggregateExec>(aggregate->region());
+                auto unsorted = parent;
+                while (const auto local = test::native_rdd::cast<NativeNarrowPlanningRDD>(unsorted)) {
+                    if (!test::native_rdd::cast<execution::SortExec>(local->region())) break;
+                    unsorted = local->parent();
+                }
+                f::check(unsorted->region()->output_ordering().empty(),"missing-input-order counterexample still contains a Sort");
+                auto bad = f::request(*actual); bad.child = unsorted->region();
+                f::rejects([&] { fixture.backend->sort_aggregate(f::sort_node(bad),unsorted); });
+                bad = f::request(*actual);
+                const auto call = bad.aggregate_expressions[0];
+                bad.aggregate_expressions[0] = test::native_rdd::make<catalyst::AggregateExpression>(
+                    call->aggregate_function(),catalyst::AggregateMode::Partial,true);
+                f::rejects([&] { fixture.backend->sort_aggregate(f::sort_node(bad),parent); });
+            }
+            const auto wire = encode_native_task_fragment(compiled.computation->fragment());
+            f::check(same_native_task_fragment(decode_native_task_fragment(wire),compiled.computation->fragment()),
+                "Sample Partial wire changed the sampler/state/ordering contract");
+            aggregate->seal_for_execution();
+        }
+        f::check(fixture.splits.value() == 1,"Sample aggregate metadata resplit its fixed source");
+    }
+}
+
+void sampled_complete_domain(const TableDefinition &fixed) {
+    namespace c = catalyst; namespace e = execution;
+    using test::native_rdd::cast; using test::native_rdd::make;
+    for (bool enabled : {false,true}) for (bool cleanup : {false,true}) for (bool empty : {false,true})
+        for (double fraction : {0.0,0.5,1.0}) {
+            auto access = e::CurrentAccess::get();
+            f::Fixture fixture(access,fixed,enabled,true,empty,false,cleanup,f::GeneratedInput::None,false,fraction);
+            f::check(fixture.aggregates.size() == (enabled ? 1U : 2U), "Sample Complete switch changed the actual phase count");
+            auto input = fixture.aggregates.back()->parent();
+            while (const auto local = cast<NativeNarrowPlanningRDD>(input)) {
+                if (!cast<e::SortExec>(local->region())) break;
+                input = local->parent();
+            }
+            const auto gather = cast<NativeShuffledPlanningRDD>(input);
+            f::check(gather && gather->get_num_partitions() == 1 && !gather->hash_binding() &&
+                cast<c::SinglePartition>(gather->region()->output_partitioning()),
+                "Sample Complete requires its real prepared Single Gather before aggregation");
+            const auto sampled = cast<NativeNarrowPlanningRDD>(gather->parent());
+            f::check(sampled && cast<e::SampleExec>(sampled->region()) && sampled->get_num_partitions() > 1,
+                "Complete moved Sample across Gather or collapsed the original map domain");
+            const auto source = compile_native_rdd_region(*sampled);
+            size_t samplers = 0;
+            for (const auto &node : source.computation->region()->nodes) if (is_native_sample(node.fragment)) {
+                ++samplers; const auto controls = decode_native_sample(node.fragment).sample;
+                f::check(controls.seed == 123 && controls.fraction == fraction &&
+                    controls.partitions == uint32_t(sampled->get_num_partitions()), "Complete changed the original Sample controls");
+            }
+            f::check(samplers == 1 && source.computation->required_protocol() == 109,
+                "Complete source lost its unique sampler or Task109");
+            for (const auto &aggregate : fixture.aggregates) {
+                const auto &binding = *aggregate->phase_binding();
+                f::check(aggregate->get_num_partitions() == 1 && binding.is_sort_aggregate() == enabled,
+                    "Sample Complete lost its Single domain or disabled Hash fallback");
+                if (enabled) {
+                    f::check(binding.phase() == c::AggregateMode::Complete,
+                        "Sample fusion did not produce an actual Complete phase");
+                    const auto request = binding.request();
+                    f::check(request.aggregate_expressions.size() == 2 && request.aggregate_expressions[0]->filter() &&
+                        request.aggregate_expressions[0]->filter()->semantic_equals(*make<c::IsNull>(request.grouping_expressions[0])) &&
+                        !request.aggregate_expressions[1]->filter(), "Complete did not restore the Partial FILTER on original rows");
+                    const auto core = compile_native_aggregate_core(*aggregate);
+                    const auto order = compile_native_aggregate_output_sort(*aggregate);
+                    f::check(core.computation->fragment().output_schema == order.computation->fragment().output_schema &&
+                        order.computation->fragment().partitioning.scope == NativePartitionScope::RowLocal,
+                        "Complete core and output Sort disagree on their actual layout");
+                } else {
+                    f::check(binding.phase() == (aggregate == fixture.aggregates.front() ? c::AggregateMode::Final : c::AggregateMode::Partial),
+                        "disabled fusion did not retain the real Partial/Final pair");
+                }
+                const auto compiled = compile_native_rdd_region(*aggregate);
+                f::check(compiled.computation->required_protocol() != 109,
+                    "Complete or local Partial/Final recompiled Sample in the reducer");
+                const auto wire = encode_native_task_fragment(compiled.computation->fragment());
+                f::check(same_native_task_fragment(decode_native_task_fragment(wire),compiled.computation->fragment()),
+                    "Sample Complete reducer roundtrip changed its program");
+            }
+            if (!enabled) {
+                const auto &producer = *fixture.aggregates.back()->phase_binding();
+                const auto &consumer = *fixture.aggregates.front()->phase_binding();
+                f::check(producer.buffer_output_ordinals() == consumer.buffer_input_ordinals() &&
+                    producer.states().size() == consumer.states().size(), "disabled fusion changed native state slots");
+                for (size_t i = 0; i < producer.states().size(); ++i)
+                    f::check(producer.states()[i]->equals(*consumer.states()[i]), "disabled fusion changed state identity");
+            }
+            (void)e::export_execution_rdd(fixture.wrapper);
+            f::check(fixture.splits.value() == 1,"Sample Complete sealing resplit the fixed source");
+        }
+}
+
+void generate_partial_cutoff() {
+    namespace c = catalyst; namespace e = execution; namespace a = e::aggregate; namespace d = duckdb;
+    using test::native_rdd::make; using test::native_rdd::cast;
+    auto access = e::CurrentAccess::get();
+    auto runtime = NativePlanningRuntime::create_native_safe();
+    auto context = NativeSparkContext::create_native_safe(
+        [] { return util::CallSite{"Generate SortAggregate", "complete generated parent cutoff"}; },
+        NativeShuffleHostOptions(false, NoExternalDriverRegistration{}, {}));
+    auto services = f::Services::create(runtime, context);
+    auto backend = test::native_rdd::backend(services);
+    auto metadata = services->open_compile_session();
+    for (int shape = 0; shape < 3; ++shape) for (bool stack : {false, true}) for (bool outer : {false, true}) {
+        e::SparkPlan::Ptr seed = shape == 2 ? e::SparkPlan::Ptr(make<e::RDDScanExec>()) :
+            e::SparkPlan::Ptr(make<e::RangeExec>(make<c::Range>(0, shape == 0 ? 4 : 0, 1, 6)));
+        c::PlanningBorrow<const c::Generator> generator;
+        if (stack) {
+            CatalystExpressionCompiler compiler(metadata->connection(), c::AttributeSeq({}));
+            generator = compiler.bind_stack(make<c::Stack>(c::Expression::Children{
+                make<c::Literal>(d::Value::INTEGER(3)), make<c::Literal>(d::Value::INTEGER(1)),
+                make<c::Literal>(d::Value::INTEGER(1)), make<c::Literal>(d::Value(d::LogicalType::INTEGER))}));
+        } else generator = make<c::Explode>(make<c::Literal>(d::Value::LIST(d::LogicalType::INTEGER,
+            {d::Value::INTEGER(1), d::Value::INTEGER(1), d::Value(d::LogicalType::INTEGER)})));
+        auto fields = c::LocalRelation::from_schema(access, c::PlanSchema{generator->element_schema_annotations()->fields()})->output();
+        auto generated = make<e::GenerateExec>(generator, seed->output(), outer, fields, seed);
+        auto filtered = make<e::FilterExec>(c::Literal::true_literal(), generated);
+        auto key_alias = make<c::Alias>(fields[0], "group_key");
+        auto projected = make<e::ProjectExec>(e::ProjectExec::NamedList{key_alias}, filtered);
+        const auto key = projected->output()[0];
+        auto sorted = make<e::SortExec>(c::SortOrder::Ordering{
+            make<c::SortOrder>(key, c::SortDirection::ascending())}, false, projected);
+        sorted->bind_rdd_backend(backend);
+        auto parent = cast<NativeBatchPlanningRDD>(sorted->execute());
+        auto count = bind_native_count_star(metadata->connection())->to_aggregate_expression();
+        a::AggUtils utils(make<test::native_rdd::PlannerBackend>(dynamic_cast<f::Compile &>(*metadata).owner()));
+        auto planned = cast<a::HashAggregateExec>(utils.plan_aggregate_without_distinct({key}, {count},
+            {key, make<c::Alias>(count->result_attribute(), "rows")}, sorted).front());
+        auto partial = cast<a::HashAggregateExec>(planned->child());
+        auto request = f::request(*partial);
+        auto native = cast<NativeAggregatePlanningRDD>(backend->sort_aggregate(f::sort_node(request), parent));
+        f::check(native && native->phase_binding()->is_sort_aggregate() &&
+            native->phase_binding()->phase() == c::AggregateMode::Partial &&
+            native->get_num_partitions() == (shape == 0 ? 6 : shape == 1 ? 0 : 1),
+            "Generate SortAggregate lost its actual Partial/partition domain");
+        const auto compiled = compile_native_rdd_region(*native);
+        if (native->get_num_partitions()) {
+            const auto region = compiled.computation->region();
+            f::check(region && compiled.ports.empty(), "Generate Partial lost its inputless complete-output region");
+            size_t generators = 0;
+            for (const auto &node : region->nodes)
+                if (node.fragment.format_version == 41 || node.fragment.format_version == 42) ++generators;
+            const auto &core = region->nodes.at(region->nodes.size() - 2);
+            f::check(generators == 1 && core.fragment.sources.size() == 1 &&
+                core.fragment.sources[0].schema == native_rdd_task_output_schema(*parent) &&
+                region->nodes.back().fragment.output_schema == native_rdd_task_output_schema(*native),
+                "SortAggregate duplicated Generate or read its seed instead of its complete sorted output");
+        }
+        // Carry the exact native state occurrences through a real Hash
+        // Exchange and input Sort into Final, including zero map partitions.
+        auto exchange = make<e::exchange::ShuffleExchangeExec>(
+            make<c::HashPartitioning>(c::Expression::Children{key}, 4), native->region());
+        auto shuffled = cast<NativeShuffledPlanningRDD>(backend->shuffle_exchange(exchange, native));
+        auto final_sort = make<e::SortExec>(c::SortOrder::Ordering{
+            make<c::SortOrder>(key, c::SortDirection::ascending())}, false, shuffled->region());
+        auto final_input = cast<NativeBatchPlanningRDD>(backend->sort(final_sort, shuffled));
+        auto final_request = f::request(*planned); final_request.child = final_input->region();
+        auto final = cast<NativeAggregatePlanningRDD>(backend->sort_aggregate(f::sort_node(final_request), final_input));
+        const auto &lower = *native->phase_binding(), &upper = *final->phase_binding();
+        f::check(upper.phase() == c::AggregateMode::Final && final->get_num_partitions() == 4 &&
+            upper.states().size() == lower.states().size() &&
+            lower.buffer_output_ordinals() == upper.buffer_input_ordinals() &&
+            upper.states()[0]->equals(*lower.states()[0]),
+            "generated Partial/Shuffle/Final changed native state identity, slots or reducer domain");
+        (void)compile_native_aggregate_core(*final);
+        (void)compile_native_aggregate_output_sort(*final);
+        auto wrong_final = final_request; ++wrong_final.initial_input_buffer_offset;
+        f::rejects([&] { backend->sort_aggregate(f::sort_node(wrong_final), final_input); });
+        // The conservative Hash alternative uses the same generated input;
+        // accepting Sort must not require enabling an optional replacement rule.
+        auto hash = cast<NativeAggregatePlanningRDD>(backend->hash_aggregate(partial, parent));
+        f::check(hash && !hash->phase_binding()->is_sort_aggregate(), "Generate removed its Hash alternative");
+        auto bad = request; bad.child = projected;
+        f::rejects([&] { backend->sort_aggregate(f::sort_node(bad), cast<NativeNarrowPlanningRDD>(parent)->parent()); });
+        bad = request;
+        bad.grouping_expressions[0] = key->with_expr_id(c::ExprId::new_expr_id());
+        f::rejects([&] { backend->sort_aggregate(f::sort_node(bad), parent); });
+        bad = request;
+        bad.aggregate_expressions[0] = make<c::AggregateExpression>(count->aggregate_function(), c::AggregateMode::Partial, true);
+        f::rejects([&] { backend->sort_aggregate(f::sort_node(bad), parent); });
+        bad = request;
+        bad.aggregate_expressions[0] = make<c::AggregateExpression>(count->aggregate_function(), c::AggregateMode::Complete, false);
+        f::rejects([&] { backend->sort_aggregate(f::sort_node(bad), parent); });
+    }
+}
 void one_partition_is_not_single(const TableDefinition &fixed) {
     auto access=execution::CurrentAccess::get();
     f::Fixture fixture(access,fixed,true,false);
@@ -345,6 +565,9 @@ int main() {
             auto owner_root=util::ThreadContext::bind_root();
             exercise(fixed,false);exercise(fixed,true);grouped_single_final(fixed);grouped_hash_lineage(fixed);
             one_partition_is_not_single(single);
+            generate_partial_cutoff();
+            sampled_partial_cutoff(fixed);
+            sampled_complete_domain(fixed);
         });
         heap.collect();heap.close();directory.success=true;
         std::cout<<"Native SortAggregate typed phases/core/local Sort contracts passed; no Worker execution claimed\n";

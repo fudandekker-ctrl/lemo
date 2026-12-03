@@ -2,13 +2,15 @@
 
 #include "lemo/cluster/resources.hpp"
 #include "lemo/compilation/adaptive_options.hpp"
+#include <cstdint>
+#include <limits>
 #include <optional>
 #include <set>
 #include <vector>
 
 namespace lemo {
 struct NetworkOptions {
-    uint32_t max_attempts = 3;
+    uint32_t max_attempts = 3; // Task-local attempt/failure budget only.
     int rpc_timeout_ms = 500;
     int task_timeout_ms = 60000;
     int admission_timeout_ms = 60000;
@@ -20,6 +22,10 @@ struct NetworkOptions {
     bool broadcast_metadata_reuse = true;
     Endpoint shuffle_metadata_endpoint;
     uint32_t automatic_rewrite_percent = 10;
+    // Preserve the existing consecutive-failure default independently of Task
+    // retries. Like Spark, the effective total is max(total, consecutive).
+    uint32_t max_consecutive_stage_attempts = 3;
+    uint32_t max_stage_attempts = std::numeric_limits<int32_t>::max();
 };
 
 // Stage execution identity is allocated in memory by DAGScheduler and
@@ -36,7 +42,9 @@ struct TaskFailureReason {
     bool counts_towards_task_failures() const { return kind == TaskFailureKind::TaskError; }
     bool retry_task() const { return kind == TaskFailureKind::ExecutorLost; }
 };
-enum class TaskSetEventKind { Completed, FetchFailed, Failed };
+// FetchFailureNotice is an input-loss fact from a retiring FetchFailed TaskSet,
+// not another terminal outcome or another failed Stage attempt.
+enum class TaskSetEventKind { Completed, FetchFailed, Failed, FetchFailureNotice };
 struct TaskSetEvent {
     uint64_t task_set = 0;
     StageExecutionIdentity execution;

@@ -17,7 +17,6 @@ class LocalProperties;
 class StageOutputTracker;
 struct Materialization;
 class ValidatedAdaptivePlan;
-class SparkContext;
 
 // Observes the original native action, not QueryService cursor/archive or table
 // transaction publication. A receipt may coexist with a listener/action error:
@@ -47,9 +46,8 @@ struct NativeCompiledStage {
     bool broadcast = false; // A build collection ResultStage, never a synthetic Shuffle.
 };
 struct NativeJobCompilation {
-    // Native Shuffle/RDD integer IDs are scoped to their actual context.
-    // Carry identity only; execution never asks it to select or store outputs.
-    std::shared_ptr<const SparkContext> source_context;
+    enum class Action { Result, TableWrite };
+    Action action = Action::Result;
     int32_t result_stage = 0;
     std::vector<NativeCompiledStage> stages;
     std::shared_ptr<const ExecutionPlanValidation> definition;
@@ -78,6 +76,15 @@ struct NativeResultPartitionReceipt {
     uint64_t stage_round = 0; // Observed from the existing DAG, not inferred from a manifest.
     FileFingerprint publication;
     bool remote = false;
+};
+
+// A complete selected table partition handed to the existing write publisher.
+// This is neither a query-result file receipt nor confirmation of table commit.
+struct NativeTablePartitionReceipt {
+    uint32_t output_id = 0;
+    std::shared_ptr<const ResultManifest> selected;
+    std::shared_ptr<const ExecutionPlanSnapshot> definition;
+    uint64_t stage_round = 0;
 };
 
 } // namespace lemo

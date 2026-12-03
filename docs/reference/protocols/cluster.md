@@ -29,10 +29,10 @@
 | 成员固定兼容性 | [registry.cpp](../../../modules/cluster/membership/src/registry.cpp) 的 compatible 要求 worker_id 匹配，DuckDB v2.0.0、Remote 9及duckdb_hash_2_0_0精确匹配，Task范围5..40；实际派发另检查片段最低Task能力 |
 | 同 incarnation 能力稳定 | resource_update 拒绝 Task/Remote 和 result_lease_protocol/task_status_protocol 在同一进程代变化；资源配置允许按其独立 revision 和确认合同更新，不能据此改变功能能力 |
 | inventory 值与缺省 | [worker_wire.cpp](../../../modules/cluster/protocol_wire/src/worker_wire.cpp) 转换类型化 WorkerInventory；未声明的 result_lease_protocol/task_status_protocol 为 0。Task/Remote 号不推导这两项能力 |
-| 游标结果能力 | [coordinator.cpp](../../../modules/query/runtime/master/src/query/coordinator.cpp) 的 validate_worker 只在 remote_result 模式启用，按 endpoint/incarnation 查询并最多缓存256项；要求结果保留协议精确为1，不按 registration 或资源版本另建能力值 |
+| 游标结果能力 | [coordinator.cpp](../../../modules/query/runtime/master/src/query/coordinator.cpp) 的 validate_worker 只在 remote_result 模式要求结果保留协议精确为 2，直接消费 Registry 已核验、随 SchedulingWorker/SchedulingNode 交付的同 incarnation/registration 能力；0 或其他值明确拒绝，不从 Task/Remote 号推导支持。派发不再同步查询 Inventory，也不维护 Query 私有能力缓存 |
 | 准备顺序 | 主查询先并发生成与 Worker 无关的不可变快照，再在发送额度内取得 offer/预留、绑定 Attempt/registration；发送池执行 validate_worker 及异步 Submit。调度调用者必须显式提供独立准备回调，不支持预留后的有状态准备入口。目标能力拒绝不构成全查询派发前预检 |
 
-托管 Backend 的异步提交复用 Registry 注册时核验并随成员快照交付的 Task 能力，按固定 endpoint/incarnation/registration 及请求 registration 核对后按协商能力使用完整 SubmitTask 或定义提交，不为每个 Task 或同一 Attempt 的重发追加 Inventory。未知或不足的已注册能力在发送前拒绝；只有 Backend 可调用该内部入口，不向独立客户端提供跳过探测开关。TaskScheduler 仍复核有效成员并取得原 DispatchFence，Worker 仍核验 incarnation、当前 registration 和完整请求；本地能力信息不授权跨注册代提交或释放未知预留。没有 registration 的嵌入式 Backend，以及直接使用 `NetworkClient::submit_async` 的调用者，继续原 Inventory 探测路径。结果租约的 256 项缓存不受此项影响。
+托管 Backend 的异步提交复用 Registry 注册时核验并随成员快照交付的 Task 能力，按固定 endpoint/incarnation/registration 及请求 registration 核对后按协商能力使用完整 SubmitTask 或定义提交，不为每个 Task 或同一 Attempt 的重发追加 Inventory。未知或不足的已注册能力在发送前拒绝；只有 Backend 可调用该内部入口，不向独立客户端提供跳过探测开关。TaskScheduler 仍复核有效成员并取得原 DispatchFence，Worker 仍核验 incarnation、当前 registration 和完整请求；本地能力信息不授权跨注册代提交或释放未知预留。没有 registration 的嵌入式 Backend，以及直接使用 `NetworkClient::submit_async` 的调用者，继续原 Inventory 探测路径。结果租约能力也由成员快照交付；Coordinator 已移除原 256 项缓存及派发期 Inventory 探测。
 
 结果保留不足抛 WorkerCapabilityError，QueryService 映射为0A000；这是查询准备失败，不能靠普通 Attempt 重试循环假装取得该能力。原注册/取消和未知占用规则仍适用。此查询可能已在别的 Worker 执行工作，失败退出须继续清理；transport 不替调用方自动重放或协商降级。
 

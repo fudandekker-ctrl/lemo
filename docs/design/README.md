@@ -19,7 +19,7 @@ query 拥有查询规划、RDD/Stage/Task、查询级及跨查询 TaskSet 调度
 
 lemo 面向批处理 OLAP SQL。PG 完成协议接入、会话、解析、前端绑定、权限和必要改写；adapter 输出 owned 作用域、身份、参数与方言映射；C++ master 承担全局规划、调度、恢复和 AQE；Worker 内 DuckDB 完成任务局部优化与执行。
 
-长期规划目标为 [C++ Spark 框架与 DuckDB 计算语义](planning/spark-framework.md)：自有 LP/PP、关系优化和 AQE 采用 Spark 机制，类型、函数/UDF、转换和局部计算采用 DuckDB。Master 的 SELECT 默认选择 C++ Spark 读规划；显式 DuckDB SELECT 和既有写链仍复用固定 DuckDB Binder/Planner/Optimizer。完整迁移尚未完成，阶段与验收见[迁移计划](../development/roadmap.md#spark-framework-migration)。
+长期规划目标为 [C++ Spark 框架与 DuckDB 计算语义](planning/spark-framework.md)：自有 LP/PP、关系优化和 AQE 采用 Spark 机制，类型、函数/UDF、转换和局部计算采用 DuckDB。Master 的 SELECT 与写入语句的输入查询默认选择 C++ Spark 规划；显式 `--planning-engine duckdb` 选择兼容规划链。写入沿既有 Worker Writer 和 Catalog/TM 提交，不表示 Spark writer 家族已完整迁移。完整迁移尚未完成，阶段与验收见[迁移计划](../development/roadmap.md#spark-framework-migration)。
 
 <a id="cpp-spark-target"></a>
 ### 分布式计算设计依据
@@ -49,7 +49,7 @@ Task 切分本身不是序列化或物化边界。本地计算之间交接原生
 | 角色/模块 | 拥有的职责 | 交接边界 |
 |---|---|---|
 | frontend / PG | 协议、会话、解析绑定、权限、必要改写、Portal 与结果返回 | 不执行业务表计算，不链接 DuckDB 或后端角色实现 |
-| adapter | PG 描述到 owned 类型、字段、作用域及消费语义；PG 专属表示适配 | 通用关系语义由 master 内固定 DuckDB Binder/Planner/Optimizer 处理；不选择全局 Join 顺序、分布策略或运行时调度 |
+| adapter | PG 描述到 owned 类型、字段、作用域及消费语义；PG 专属表示适配 | 默认关系规划归 master 的 C++ Spark 链，计算语义绑定归 DuckDB；adapter 不选择全局 Join 顺序、分布策略或运行时调度 |
 | master 规划 | 关系优化、物理属性、Dataset→RDD→Stage/Task、AQE 决策 | 不重新解析业务 SQL；不将 PG 本地算法固化为全局实现 |
 | master 调度与协调 | 共享资源、依赖推进、Attempt 选择、恢复、Query 与结果生命周期 | 保持每项状态的唯一所有者，详见 master 设计 |
 | Worker / DuckDB | 任务输入、局部优化执行、取消及候选输出发布，业务表数据直接写表存储 | 不修改全局输入域、Exchange、字段身份或输出契约 |
@@ -86,7 +86,7 @@ flowchart LR
 <a id="plan-evolution"></a>
 ## 计划分层与执行主链路
 
-当前生产规划主链路为 `PG Query → owned 查询描述 → DuckDB LogicalPlan → lemo PhysicalPlan → RDD/Stage/Task → Worker DuckDB`。PG 与 adapter 保留绑定、权限、身份及消费语义；DuckDB 负责通用关系分析与局部计算，lemo 决定分布式方案并协调执行。
+默认生产规划主链路为 `PG Query → owned 查询描述 → Catalyst LP → Spark 优化与物理准备 → RDD/Stage/Task → Worker DuckDB`。PG 与 adapter 保留绑定、权限、身份及消费语义；DuckDB 提供计算语义绑定与局部计算，C++ Spark 链决定全局关系与分布式方案。显式 DuckDB 规划保留兼容入口，不是写入的隐式回退。
 
 阶段与决策权的唯一总览见[查询规划](planning.md)；字段和属性模型见[数据描述](data-description.md)，物理合同见[物理计划](physical-plan.md)，具体 Binder、原生对象和 codec 接入见[内核参考](../reference/planning-kernel.md)。支持范围以[能力矩阵](../development/capabilities.md)为准。
 
@@ -112,7 +112,7 @@ LIMIT 10;
 |---|---|---|
 | 1. PG 分析与准备 | PG 解析并绑定两个来源、检查关系和函数权限、完成必要改写；adapter 保留 Join 条件、过滤、分组、排序/切片及字段作用域。公共分析协调结果类型，缓存保存描述和参数位置，PlannedStmt 不承担业务计算 | [前端入口与定型](frontend.md#原生-query-入口)、[规划内核集成](../reference/planning-kernel.md#3-pg-入口及多前端) |
 | 2. Portal 与固定读取 | Bind 建立 Portal 私有参数；首次实际执行复核权限、刷新并固定两表的来源身份/版本和文件范围，核对准备时的 Schema，再交给 master。Describe 不派发 Task；两表分别固定不构成跨表一致快照，版本引用也不等于文件保留持有 | [来源描述生命周期](frontend.md#来源描述与执行读取的生命周期)、[固定读取](metadata.md#固定读取与执行交接) |
-| 3. master 关系与物理规划 | builder 将 NativeQuery 构造成 DuckDB 查询结构，固定 Binder/Planner/Optimizer 产生逻辑计划；lemo 选择 Join/聚合/顺序的分布式实现，准备输入要求与输出保证。本例连接键与分组键不同，不能仅因 Join 已分桶就省略按 region 聚集；聚合状态必须与最终金额区分 | [数据分层](data-description.md#各层的数据视角)、[物理属性与满足](physical-plan.md#4-物理属性与输入输出合同) |
+| 3. master 关系与物理规划 | 默认入口将 NativeQuery 构造成 Catalyst LP，借 DuckDB 绑定计算语义，沿 Spark 优化、Planner 和物理准备选择 Join/聚合/顺序的分布式实现。本例连接键与分组键不同，不能仅因 Join 已分桶就省略按 region 聚集；聚合状态必须与最终金额区分 | [数据分层](data-description.md#各层的数据视角)、[物理属性与满足](physical-plan.md#4-物理属性与输入输出合同) |
 | 4. RDD 与 Stage/Task 展开 | 将已选方案落实为源分区、父分区读取和 Exchange 桶覆盖；沿可证明的窄依赖组合片段并展开固定 Task。全局排序/TopN 必须消费满足其要求的完整输入，不能把每个订单分区的前十行直接拼成最终结果。此时尚不绑定实际 Worker 或 Attempt | [构建与-lowering-顺序](planning/compilation.md#5-构建校验与-lowering-顺序)、[依赖与 Stage](planning/compilation.md#dependencyexchange-与-stage采用-spark-机制) |
 | 5. master 接纳与调度 | QueryService 管请求和查询生命周期；DAGScheduler 找就绪 Stage，TaskScheduler 组织跨查询资源竞争，Registry 原子预留，Backend 派发带完整身份的 Attempt。依赖未就绪不派发，接收确认不等于任务完成 | [规划与调度交接](master.md#规划调度与协调的交接)、[Task 分配](master.md#task-placement) |
 | 6. Worker 执行与下游推进 | Worker 核验请求、取得固定输入并绑定原生片段，DuckDB 做局部物理规划和计算，Writer 按指定布局完整发布候选。master 验收并选择完整 Attempt，OutputTracker 登记后，下游才能消费相应 Shuffle/结果。Worker 不能自行切换全局 Join 策略或另选上游输出 | [Worker 执行](worker.md#task-execution-contract)、[Shuffle 交接](execution/shuffle.md#shuffle-architecture) |

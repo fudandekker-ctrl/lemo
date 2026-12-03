@@ -1,9 +1,13 @@
+#include "lemo/spark_task/generate.hpp"
 #include "lemo/execution/replicate_rows_exec.hpp"
+#include "lemo/execution/sample_exec.hpp"
 #include "lemo/execution/joins/full_outer_stage_exec.hpp"
 #include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/rdd_scan_exec.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
+#include "lemo/spark_task/existing_rdd.hpp"
+#include "lemo/native_planning/catalyst_local_relation.hpp"
 #include "lemo/spark_task/metrics.hpp"
 #include "lemo/spark_task/scalar_eval.hpp"
 #include "lemo/execution/python/eval_python_exec.hpp"
@@ -73,9 +77,13 @@ NativePartitionCoalescer::Groups NativeContiguousPartitionCoalescer::coalesce(in
     return result;
 }
 namespace {
-void require_non_expand_parent(const NativeBatchPlanningRDD::Ptr &parent) {
+void require_non_expand_parent(const NativeBatchPlanningRDD::Ptr &parent, bool allow_generate = false) {
     for (auto input = parent; input;) {
-        require(!e::CurrentAccess::get().cast<const e::ExpandExec>(input->region()),
+        // SortAggregate consumes this complete computed output through the
+        // existing Partial cutoff. Its seed belongs to the Generate producer.
+        if (allow_generate && e::CurrentAccess::get().cast<const e::GenerateExec>(input->region())) return;
+        require(!e::CurrentAccess::get().cast<const e::ExpandExec>(input->region()) &&
+            !e::CurrentAccess::get().cast<const e::GenerateExec>(input->region()),
             "Expand consumers require a separate execution qualification");
         const auto narrow = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(input);
         if (!narrow) break;
@@ -186,6 +194,44 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::one_row(
     auto access=e::CurrentAccess::get();
     return c::NodeFactory<NativeOneRowPlanningRDD>::make(access,node,services_attachment());
 }
+NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::rdd_scan(
+        e::PlanningBorrow<const e::RDDScanExec> node) const {
+    require(node && !node->is_one_row() && !node->get_stream(), "native RDDScan requires its ordinary batch input");
+    auto access = e::CurrentAccess::get();
+    const auto source = access.cast<const NativeExistingRDDDescription>(node->rdd());
+    require(bool(source), "RDDScan input has no authenticated native planning view");
+    const auto parent = source->input();
+    require(parent && parent->context() == context() && parent->services() == services(),
+        "RDDScan input belongs to a different Context or query services");
+    const auto input = parent->region()->output(), output = node->output();
+    require(input.size() == output.size(), "RDDScan input width differs from its declared output");
+    e::ProjectExec::NamedList aliases;
+    for (size_t i = 0; i < output.size(); ++i) {
+        require(input[i] && output[i] && output[i]->resolved() &&
+            bool(access.cast<const c::AttributeReference>(output[i])) &&
+            input[i]->data_type().EqualsIncludingCollation(output[i]->data_type()) &&
+            input[i]->nullable() == output[i]->nullable() &&
+            c::same_type_annotations(input[i]->type_annotations(), output[i]->type_annotations()),
+            "RDDScan positional input type/NULL/annotation contract differs");
+        aliases.push_back(c::NodeFactory<c::Alias>::make(access, input[i], output[i]->name(), output[i]->expr_id(),
+            output[i]->qualifier(), std::optional<c::Metadata>(output[i]->metadata())));
+    }
+    const auto projection = c::NodeFactory<e::ProjectExec>::make(access, aliases, parent->region());
+    require(same_attributes(projection->output(), output), "RDDScan native alias mapping changed its declared output");
+    const auto declared = node->output_partitioning();
+    if (access.cast<const c::UnknownPartitioning>(declared)) {
+        require(declared->num_partitions() >= 0 && (declared->num_partitions() == 0 ||
+            declared->num_partitions() == parent->get_num_partitions()), "RDDScan declared partition count differs from its actual RDD");
+    } else {
+        require(*projection->output_partitioning() == *declared,
+            "RDDScan declared partitioning has no actual native input proof");
+    }
+    require(c::SortOrder::ordering_satisfies(projection->output_ordering(), node->output_ordering()),
+        "RDDScan declared ordering has no actual native input proof");
+    // Ordinary native alias projection: keeps the actual parent/dependencies and
+    // fuses into its existing region. No materialization, second reader or Job.
+    return narrow(projection, parent);
+}
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::empty_relation(
         execution::PlanningBorrow<const execution::EmptyRelationExec> node) const {
     auto access=e::CurrentAccess::get();
@@ -194,6 +240,15 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::empty_relation
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::local_table_scan(e::PlanningBorrow<const e::LocalTableScanExec> node) const {
     auto access = e::CurrentAccess::get();
     return c::NodeFactory<NativeLocalTablePlanningRDD>::make(access, node, services_attachment());
+}
+execution::CollectedPlanResult::Ptr NativeSparkPlanRDDBackend::local_table_result(
+        execution::PlanningBorrow<const execution::LocalTableScanExec> node) const {
+    const auto data = qualified_native_local_table_data(node, false);
+    if (!data) return execution::CollectedPlanResult::empty(node->output());
+    auto access = execution::CurrentAccess::get();
+    // Snapshot qualification strips caller control blocks and keeps the exact
+    // native collection/Connection alive. No row extraction or RDD is created.
+    return catalyst::NodeFactory<execution::CollectedPlanResult>::make(access, catalyst_local_relation_data(data));
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::data_source(
         e::PlanningBorrow<const e::datasources::v2::BatchScanExec> node) const {
@@ -209,6 +264,16 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::narrow(const e
     auto result = c::NodeFactory<NativeNarrowPlanningRDD>::make(access, actual, parent, services_attachment(), sort_binding, limit_binding);
     (void)native_expand_input(*result);
     return result;
+}
+NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::sample(
+        e::PlanningBorrow<const e::SampleExec> node, BatchRDDPtr input) const {
+    return narrow(node, input);
+}
+NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::generate(
+        e::PlanningBorrow<const e::GenerateExec> node, BatchRDDPtr input) const {
+    require(bool(node), "Generate backend requires its actual physical node");
+    validate_native_collection_generate(*node);
+    return narrow(node, input);
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::replicate_rows(e::PlanningBorrow<const e::ReplicateRowsExec> node, BatchRDDPtr input) const {
     return narrow(node, input);
@@ -401,11 +466,14 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::sort_aggregate
         e::PlanningBorrow<const e::aggregate::SortAggregateExec> node, BatchRDDPtr input) const {
     auto access = e::CurrentAccess::get(); auto parent = access.cast<const NativeBatchPlanningRDD>(input);
     node=actual_input_regions(node,{parent});
-    require_non_expand_parent(parent);
+    require_non_expand_parent(parent, true);
     require(node && parent && parent->context() == context() && parent->services() == services(),
         "native Sort aggregate backend requires its actual same-query parent RDD");
     auto session = services()->open_compile_session(); require(bool(session), "native Sort aggregate metadata compile session unavailable");
     auto binding = c::NodeFactory<NativeAggregatePhaseBinding>::make(access, session->connection(), node, parent, native_rdd_task_output_schema(*parent));
+    if (native_expand_in_local_lineage(*parent))
+        require(binding->phase() == c::AggregateMode::Partial,
+            "Generate SortAggregate requires its native Partial phase");
     return c::NodeFactory<NativeAggregatePlanningRDD>::make(access, node, parent, services_attachment(), binding);
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::collect_limit(

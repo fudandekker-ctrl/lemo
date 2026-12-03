@@ -1,3 +1,8 @@
+#include "lemo/execution/file_source_scan_exec.hpp"
+#include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
+#include "lemo/execution/sample_exec.hpp"
+#include "lemo/execution/generate_exec.hpp"
+#include "lemo/catalyst/expressions/generators.hpp"
 #include "lemo/common/compilation_diagnostic_scope.hpp"
 #include "lemo/execution/replicate_rows_exec.hpp"
 #include "lemo/execution/window/window_group_limit_exec.hpp"
@@ -332,6 +337,32 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
         if (const auto collector = plan_cast<const CollectMetricsExec>(node)) {
             visit(collector->child());
             return; // The actual backend qualifies every native aggregate state.
+        }
+        if (const auto sample = plan_cast<const SampleExec>(node)) {
+            sample->validate_native_parameters(0);
+            auto input = sample->child();
+            while (plan_cast<const ProjectExec>(input) || plan_cast<const FilterExec>(input)) input = input->children()[0];
+            if (!plan_cast<const datasources::v2::BatchScanExec>(input) && !plan_cast<const FileSourceScanExec>(input))
+                throw UnsupportedQueryExecutionPath("native Sample currently requires fixed scan/P/F input");
+            visit(sample->child()); return;
+        }
+        if (const auto generate = plan_cast<const GenerateExec>(node)) {
+            if (const auto stack = plan_cast<const c::Stack>(generate->generator())) {
+                if (!stack->resolved() || !stack->deterministic() || !stack->binding_matches_input() || stack->num_rows() <= 0)
+                    throw UnsupportedQueryExecutionPath("native Stack requires its resolved deterministic values and positive bound Int row count");
+                visit(generate->child());
+                return; // Native compilation rechecks the actual control value and column layout.
+            }
+            const auto collection = plan_cast<const c::CollectionGenerator>(generate->generator());
+            const bool inline_generator = bool(plan_cast<const c::Inline>(generate->generator()));
+            if (!collection || (!plan_cast<const c::Explode>(generate->generator()) &&
+                    !plan_cast<const c::PosExplode>(generate->generator()) && !inline_generator) || !collection->resolved() ||
+                    !collection->deterministic() || (collection->collection_type().id() != duckdb::LogicalTypeId::LIST &&
+                    collection->collection_type().id() != duckdb::LogicalTypeId::ARRAY &&
+                    (inline_generator || collection->collection_type().id() != duckdb::LogicalTypeId::MAP)))
+                throw UnsupportedQueryExecutionPath("native Generate requires deterministic array/Map Explode/PosExplode or array-of-struct Inline");
+            visit(generate->child());
+            return; // Actual slots/schema and streaming-series graph are authenticated by the backend/Worker.
         }
         if (const auto replicate = plan_cast<const ReplicateRowsExec>(node)) {
             visit(replicate->child());

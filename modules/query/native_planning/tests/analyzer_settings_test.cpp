@@ -21,10 +21,15 @@
 #include "lemo/catalyst/analysis/analyzer_resolution_services.hpp"
 #include "lemo/catalyst/catalog/catalog_manager.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/generators.hpp"
+#include "lemo/catalyst/expressions/cast.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "../../catalyst/tests/planner_conf_fixture.hpp"
 #include "../../../../tests/native_query_fixture.hpp"
 #include <iostream>
 #include <utility>
+#include <tuple>
 namespace {
 template<class T,class... Args> auto make_node(Args &&...args){auto access=lemo::execution::CurrentAccess::get();return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 using namespace lemo;
@@ -75,6 +80,126 @@ protected:bool is_view(const std::vector<std::string> &)const override{throw c::
 using Names=c::PlanningClosure<bool(const std::string &,const std::string &)>;
 Names names(){auto access=c::CurrentAccess::get();return Names::make(access,std::tuple<>{},[](c::PlanningOwnerAccess &,const std::tuple<> &,const std::string &left,const std::string &right)->bool{return d::Identifier(left)==d::Identifier(right);});}
 c::AnalyzerSettings native_settings(NativePlanningConnection owner,c::PlanningBorrow<const c::CatalogManager> manager,c::PlanningBorrow<const c::HintErrorHandler> hints,c::NativeSQLConfLease conf,Names resolver){auto access=c::CurrentAccess::get();return make_native_read_analyzer_settings(access,std::move(owner),manager,hints,std::move(conf),std::move(resolver));}
+void collection_generate_contract(const c::Analyzer &analyzer, const c::AnalyzerSettings &settings,
+                                  const c::QueryPlanningTracker &tracker) {
+    auto access = c::CurrentAccess::get();
+    const auto integer = d::LogicalType::INTEGER;
+    const auto list = d::LogicalType::LIST(integer);
+    const auto map = d::LogicalType::MAP(d::LogicalType::VARCHAR, integer);
+    const auto record = d::LogicalType::STRUCT({{"n", integer}, {"xs", list}});
+    const auto records = d::LogicalType::LIST(record);
+    const auto metadata = c::MetadataBuilder().put("origin", std::string("inline_field")).build();
+    const auto structure = c::TypeAnnotations::struct_type(record, {
+        {"n", integer, false, metadata, {}},
+        {"xs", list, false, {}, c::TypeAnnotations::collection(list, false)}});
+    using Case = std::tuple<d::Value, c::TypeAnnotationsPtr, int>;
+    // 0 = Explode, 1 = PosExplode, 2 = Inline. These are analysis-only
+    // scenarios: row cardinality/NULL padding stays in existing Task assertions.
+    const std::vector<Case> cases{
+        {d::Value::LIST(integer, {d::Value::INTEGER(1)}), c::TypeAnnotations::collection(list, false), 0},
+        {d::Value(list), c::TypeAnnotations::collection(list, true), 1},
+        {d::Value::LIST(integer, {}), c::TypeAnnotations::collection(list, true), 0},
+        {d::Value::ARRAY(integer, {d::Value::INTEGER(1)}), {}, 1},
+        {d::Value::MAP(d::LogicalType::VARCHAR, integer, {d::Value("k")}, {d::Value(integer)}),
+            c::TypeAnnotations::map(map, true), 0},
+        {d::Value(map), c::TypeAnnotations::map(map, true), 1},
+        {d::Value(records), c::TypeAnnotations::collection(records, true, structure), 2},
+        {d::Value::LIST(record, {}), c::TypeAnnotations::collection(records, false, structure), 2}};
+    for (const auto &item : cases) for (bool outer : {false, true}) for (bool renamed : {false, true}) {
+        const auto &value = std::get<0>(item);
+        const auto kind = std::get<2>(item);
+        const auto child = make_node<c::Project>(c::Project::ProjectList{
+            make_node<c::Alias>(make_node<c::Literal>(d::Value::INTEGER(7)), "id"),
+            make_node<c::Alias>(make_node<c::Literal>(value, std::get<1>(item)), "items")},
+            make_node<c::OneRowRelation>());
+        c::PlanningBorrow<const c::Generator> generator;
+        if (kind == 2) generator = make_node<c::Inline>(child->output()[1]);
+        else if (kind == 1) generator = make_node<c::PosExplode>(child->output()[1]);
+        else generator = make_node<c::Explode>(child->output()[1]);
+        std::vector<std::string> names;
+        if (kind == 2) names = {"n", "xs"};
+        else {
+            if (kind == 1) names.push_back("pos");
+            if (value.type().id() == d::LogicalTypeId::MAP) { names.push_back("key"); names.push_back("value"); }
+            else names.push_back("col");
+        }
+        c::LogicalPlan::Attributes aliases;
+        if (renamed) for (size_t i = 0; i < names.size(); ++i)
+            aliases.push_back(make_node<c::UnresolvedAttribute>(std::vector<std::string>{"out_" + std::to_string(i)}));
+        auto pending = make_node<c::Generate>(generator, std::vector<int32_t>{1}, outer,
+            std::optional<std::string>("g"), aliases, child);
+        auto result = access.cast<const c::Generate>(analyzer.execute_and_check(pending, tracker));
+        check(result && result->resolved() && result->analyzed() && !pending->analyzed() &&
+            result->generator_output().size() == names.size() && result->output().size() == names.size() + 1 &&
+            result->output()[0]->expr_id() == child->output()[0]->expr_id() &&
+            result->unrequired_child_index() == std::vector<int32_t>{1},
+            "default collection Generate did not resolve output while retaining its required parent");
+        const auto fields = generator->element_schema_annotations()->fields();
+        for (size_t i = 0; i < names.size(); ++i) {
+            const auto output = result->output()[i + 1];
+            check(output->name() == (renamed ? "out_" + std::to_string(i) : names[i]) &&
+                output->qualifier() == std::vector<std::string>{"g"} &&
+                output->data_type().EqualsIncludingCollation(fields[i].data_type) &&
+                output->nullable() == (outer || fields[i].nullable) &&
+                c::same_type_annotations(output->type_annotations(), fields[i].type_annotations) &&
+                output->expr_id() != child->output()[1]->expr_id(),
+                "default collection Generate lost names, qualifier, type, NULL annotations or field identity");
+        }
+        if (kind == 1) check(result->generator_output()[0]->data_type() == integer &&
+            !result->generator_output()[0]->nullable(), "PosExplode position must be a non-NULL INTEGER before outer");
+        if (value.type().id() == d::LogicalTypeId::MAP)
+            check(!result->generator_output()[kind == 1 ? 1 : 0]->nullable(),
+                "Explode map key must remain non-NULL before outer");
+        if (kind == 2) check(result->generator_output()[0]->metadata() == metadata &&
+            result->generator_output()[0]->nullable() == *std::get<1>(item)->contains_null() &&
+            result->generator_output()[1]->type_annotations()->contains_null().value() == *std::get<1>(item)->contains_null(),
+            "Inline lost field metadata or recursive NULL refinement");
+        check(analyzer.execute_and_check(result, tracker) == result,
+            "default collection Generate did not retain analyzed identity");
+        // A pre-resolved output cannot smuggle in a different type or an input
+        // identity. Output aliases alone are intentionally handled by Spark's rule.
+        auto bad_fields = result->generator_output();
+        bad_fields[0] = bad_fields[0]->with_data_type(d::LogicalType::BOOLEAN);
+        rejects<std::invalid_argument>([&] { settings.resolution_services->values().validate_read_plan(
+            make_node<c::Generate>(generator, std::vector<int32_t>{1}, outer, std::optional<std::string>{}, bad_fields, child)); });
+        bad_fields = result->generator_output();
+        bad_fields[0] = bad_fields[0]->with_expr_id(child->output()[0]->expr_id());
+        rejects<std::invalid_argument>([&] { settings.resolution_services->values().validate_read_plan(
+            make_node<c::Generate>(generator, std::vector<int32_t>{1}, outer, std::optional<std::string>{}, bad_fields, child)); });
+        if (fields[0].nullable) {
+            bad_fields = result->generator_output();
+            bad_fields[0] = bad_fields[0]->with_nullability(false);
+            rejects<std::invalid_argument>([&] { settings.resolution_services->values().validate_read_plan(
+                make_node<c::Generate>(generator, std::vector<int32_t>{1}, outer,
+                    std::optional<std::string>{}, bad_fields, child)); });
+        }
+        if (kind == 2 && *std::get<1>(item)->contains_null()) {
+            bad_fields = result->generator_output();
+            const auto field = bad_fields[1];
+            bad_fields[1] = make_node<c::AttributeReference>(field->name(), list, field->nullable(),
+                field->metadata(), field->expr_id(), field->qualifier(), c::TypeAnnotations::collection(list, false));
+            rejects<std::invalid_argument>([&] { settings.resolution_services->values().validate_read_plan(
+                make_node<c::Generate>(generator, std::vector<int32_t>{1}, outer,
+                    std::optional<std::string>{}, bad_fields, child)); });
+        }
+        auto bad_aliases = aliases;
+        while (bad_aliases.size() <= names.size())
+            bad_aliases.push_back(make_node<c::UnresolvedAttribute>(std::vector<std::string>{"extra"}));
+        rejects<c::AnalysisException>([&] { analyzer.execute_and_check(
+            make_node<c::Generate>(generator, std::vector<int32_t>{1}, outer, std::optional<std::string>{}, bad_aliases, child), tracker); });
+    }
+    auto foreign = make_node<c::AttributeReference>("items", list);
+    rejects<std::invalid_argument>([&] { settings.resolution_services->values().validate_read_plan(
+        make_node<c::Generate>(make_node<c::Explode>(foreign), std::vector<int32_t>{}, false,
+            std::optional<std::string>{}, c::LogicalPlan::Attributes{}, make_node<c::OneRowRelation>())); });
+    for (const auto &invalid : std::vector<c::PlanningBorrow<const c::Generator>>{
+            make_node<c::Explode>(make_node<c::Literal>(d::Value::INTEGER(1))),
+            make_node<c::Inline>(make_node<c::Literal>(d::Value(list))),
+            make_node<c::Inline>(make_node<c::Literal>(d::Value(map)))})
+        rejects<std::invalid_argument>([&] { settings.resolution_services->values().validate_read_plan(
+            make_node<c::Generate>(invalid, std::vector<int32_t>{}, false, std::optional<std::string>{},
+                c::LogicalPlan::Attributes{}, make_node<c::OneRowRelation>())); });
+}
 void factory_contract(d::DuckDB &database) {
     (void)test::initialize_planner_conf();
     auto conf_lease=c::NativeSQLConfLease::create();auto conf=conf_lease.get();
@@ -108,6 +233,59 @@ void factory_contract(d::DuckDB &database) {
         const auto analyzed = analyzer->execute_and_check(plan, *tracker);
         check(analyzed->analyzed() && analyzer->execute_and_check(analyzed, *tracker) == analyzed,
             "factory settings are consumed by original Analyzer and CheckAnalysis without stage overrides");
+        // Real default factory + fixed-point Analyzer, without a manual Stack
+        // binding or a replacement resolution/checking stage.
+        for (bool null_value : {false, true}) {
+            auto rows = settings.resolution_services->values().cast(
+                make_node<c::Literal>(d::Value("2")), d::LogicalType::INTEGER);
+            auto raw = make_node<c::Stack>(c::Expression::Children{rows,
+                make_node<c::Literal>(null_value ? d::Value() : d::Value::INTEGER(7)),
+                make_node<c::Literal>(d::Value("x")), make_node<c::Literal>(d::Value::INTEGER(9))});
+            c::LogicalPlan::Attributes aliases{
+                make_node<c::UnresolvedAttribute>(std::vector<std::string>{"number"}),
+                make_node<c::UnresolvedAttribute>(std::vector<std::string>{"text"})};
+            auto pending = make_node<c::Generate>(raw, std::vector<int32_t>{}, true,
+                std::optional<std::string>("stack_result"), aliases, make_node<c::OneRowRelation>());
+            auto result = access.cast<const c::Generate>(analyzer->execute_and_check(pending, *tracker));
+            auto stack = access.cast<const c::Stack>(result->generator());
+            check(result->resolved() && result->analyzed() && stack->binding_matches_input() && stack->num_rows() == 2,
+                "default Analyzer did not automatically bind computed Stack rows");
+            check(stack->children()[0] == rows && !raw->binding_matches_input(),
+                "Stack binding rewrote the control expression or mutated the input");
+            check(stack->children()[1]->data_type() == d::LogicalType::INTEGER &&
+                result->output()[0]->name() == "number" && result->output()[1]->name() == "text" &&
+                result->output()[0]->nullable() && result->output()[0]->qualifier() == std::vector<std::string>{"stack_result"},
+                "default Stack lost NULL coercion, output alias, qualifier or nullable schema");
+            check(analyzer->execute_and_check(result, *tracker) == result,
+                "analyzed Stack did not retain its fixed-point identity");
+            auto forged = make_node<c::Stack>(raw->children().to_vector(), c::NativeStackBinding{rows, 3});
+            rejects<std::invalid_argument>([&] {
+                settings.resolution_services->values().validate_read_plan(make_node<c::Generate>(forged,
+                    std::vector<int32_t>{}, false, std::optional<std::string>{},
+                    c::LogicalPlan::Attributes{}, make_node<c::OneRowRelation>()));
+            });
+            c::Expression::Children changed{make_node<c::Literal>(d::Value::INTEGER(3)),
+                make_node<c::Literal>(d::Value::INTEGER(7)), make_node<c::Literal>(d::Value::INTEGER(8)),
+                make_node<c::Literal>(d::Value::INTEGER(9))};
+            auto stale = access.cast<const c::Stack>(stack->with_new_children(changed));
+            auto rebound = access.cast<const c::Generate>(analyzer->execute_and_check(
+                make_node<c::Generate>(stale, std::vector<int32_t>{}, false, std::optional<std::string>{},
+                    c::LogicalPlan::Attributes{}, make_node<c::OneRowRelation>()), *tracker));
+            check(access.cast<const c::Stack>(rebound->generator())->num_rows() == 3 && rebound->output().size() == 1,
+                "default Analyzer retained stale Stack rows/schema after a control rewrite");
+        }
+        collection_generate_contract(*analyzer, settings, *tracker);
+        for (double probability : {0.0,0.5,1.0}) {
+            auto sample = make_node<c::Sample>(0.0,probability,false,int64_t(123),plan);
+            auto result = analyzer->execute_and_check(sample,*tracker);
+            check(result->resolved() && result->analyzed() && result->output().size() == plan->output().size(),
+                "default Analyzer did not retain its qualified native Sample");
+        }
+        for (const auto &sample : std::vector<c::LogicalPlan::Ptr>{
+                make_node<c::Sample>(0.1,0.5,false,int64_t(7),plan),
+                make_node<c::Sample>(0.0,0.5,true,int64_t(7),plan),
+                make_node<c::Sample>(0.0,0.5,false,int64_t(-1),plan)})
+            rejects<std::invalid_argument>([&] { settings.resolution_services->values().validate_read_plan(sample); });
         auto wrong = std::make_shared<sql::internal::SQLConf>();
         sql::internal::SQLConf::with_existing_conf(wrong, [&] {
             rejects<c::UnsupportedAnalysisPath>([&] { analyzer->execute_and_check(analyzed, *tracker); });

@@ -24,6 +24,7 @@ bool wire_type_matches(const DataType &wire,const d::LogicalType &type) {
 }
 
 std::vector<NativeFragmentSource> task_sources(d::Connection &connection,const NativeTaskFragment &fragment) {
+    if (is_native_sample(fragment)) return task_sources(connection, decode_native_sample(fragment).input);
     auto layout=native_fragment_layout(connection,fragment.payload);
     if(layout.sources.size()!=fragment.sources.size())throw std::invalid_argument("native I/O source count mismatch");
     for(const auto &source:fragment.sources) {

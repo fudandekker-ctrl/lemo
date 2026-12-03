@@ -48,6 +48,33 @@ c::AttributeSet ProjectExec::used_inputs() const {
     });
     return references().filter([&](const c::AttributePtr &attribute){return counts[attribute->expr_id()]>1;});
 }
+CodegenSupport::InputRDDs ProjectExec::input_rdds() const {
+    const auto role = c::CurrentAccess::get().cast<const CodegenSupport>(child());
+    if (!role) throw std::logic_error("ProjectExec inputRDDs requires its actual child codegen role");
+    return role->input_rdds();
+}
+std::string ProjectExec::do_produce(Context &context) const {
+    auto access = c::CurrentAccess::get();
+    const auto role = access.cast<const CodegenSupport>(child());
+    if (!role) throw std::logic_error("ProjectExec produce requires its actual child codegen role");
+    return role->produce(context, access.cast<const CodegenSupport>(self()));
+}
+std::string ProjectExec::do_consume(Context &, const ExprCodes &, ExprCode) const {
+    throw std::logic_error("ProjectExec JVM expression code generation is unavailable; native execution uses DuckDB");
+}
+std::string ProjectExec::verbose_string_with_operator_id(int32_t) const {
+    // EXPLAIN retains the actual projection expressions, including aliases;
+    // output Attributes alone would lose the expression being computed.
+    const auto projects = project_list();
+    std::string fields = projects.empty() ? "Output: []" : "Output [" + std::to_string(projects.size()) + "]: [";
+    for (size_t i = 0; i < projects.size(); ++i) {
+        if (i) fields += ", ";
+        fields += projects[i]->simple_string();
+    }
+    if (!projects.empty()) fields += ']';
+    return "\n" + formatted_node_name() + "\n" + fields + "\n" +
+        format_field("Input", child()->output()) + "\n";
+}
 std::string ProjectExec::arg_string(int32_t fields) const {
     std::string result;for(size_t i=0;i<std::min(lemo::catalyst::diagnostic_field_count(fields),project_list().size());++i){if(i)result+=", ";result+=project_list()[i]->simple_string(fields);}return result;
 }
@@ -73,10 +100,42 @@ size_t ProjectExec::parameter_hash() const {
 }
 FilterExec::Prepared FilterExec::prepare(PlanningOwnerAccess &access, c::Expression::Ptr condition, Ptr child) {
     if (!condition) throw std::invalid_argument("Filter requires a condition");
-    return {{prepare_base(access, std::move(child)), {access.member(condition)}}};
+    return {{prepare_base(access, std::move(child)), {access.member(condition)},
+        access.member(QueryExecutionSession::active_session())}};
 }
 FilterExec::FilterExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept
-    : UnaryExecNode(access, std::move(args.base)), fields_(std::move(args.fields)) {}
+    : Base(access, std::move(args.base)), fields_(std::move(args.fields)),
+      metrics_(std::make_tuple(args.session, std::optional<c::QualifiedNative<metric::SQLMetricMapLease>>{})) {}
+metric::SQLMetricMap FilterExec::metrics() const {
+    auto &cached = metrics_.get<1>();
+    if (!cached) {
+        const auto session = copy_context_session();
+        if (!session) throw std::logic_error("FilterExec metrics require their captured Session");
+        const auto context = session->spark_context();
+        if (!context) throw std::logic_error("FilterExec metrics require the actual SparkContext");
+        metric::SQLMetricMap values{{"numOutputRows", metric::SQLMetrics::create_metric(*context, "number of output rows")}};
+        cached.emplace(c::qualify_native(metric::SQLMetricMapLease::acquire(values)));
+    }
+    return cached->get().get();
+}
+CodegenSupport::InputRDDs FilterExec::input_rdds() const {
+    const auto role = c::CurrentAccess::get().cast<const CodegenSupport>(child());
+    if (!role) throw std::logic_error("FilterExec inputRDDs requires its actual child codegen role");
+    return role->input_rdds();
+}
+std::string FilterExec::do_produce(Context &context) const {
+    auto access = c::CurrentAccess::get();
+    const auto role = access.cast<const CodegenSupport>(child());
+    if (!role) throw std::logic_error("FilterExec produce requires its actual child codegen role");
+    return role->produce(context, access.cast<const CodegenSupport>(self()));
+}
+std::string FilterExec::do_consume(Context &, const ExprCodes &, ExprCode) const {
+    throw std::logic_error("FilterExec JVM predicate code generation is unavailable; native execution uses DuckDB");
+}
+std::string FilterExec::verbose_string_with_operator_id(int32_t max_fields) const {
+    return "\n" + formatted_node_name() + "\n" + format_field("Input", child()->output()) +
+        "\nCondition : " + condition()->simple_string(max_fields) + "\n";
+}
 SparkPlan::Attributes FilterExec::output() const {
     std::vector<c::ExprId> non_null;
     for(const auto &predicate:c::PredicateHelper::split_conjunctive_predicates(condition())) {

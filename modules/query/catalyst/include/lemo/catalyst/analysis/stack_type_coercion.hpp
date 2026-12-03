@@ -30,6 +30,8 @@ public:
     StackTypeCoercion(PlanningOwnerAccess &access, GCArgs &&args) noexcept : PlanningHeapObject(access), fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor); fields_.Trace(visitor); }
     Expression::Ptr apply(const Expression::Ptr &) const;
+    // Native row facts substitute for Spark Stack's lazy expression eval.
+    PlanningBorrow<const Stack> bind_num_rows(const PlanningBorrow<const Stack> &) const;
 private:
 
 private:

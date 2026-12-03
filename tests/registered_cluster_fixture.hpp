@@ -139,10 +139,9 @@ public:
 class RegisteredCoordinator : private RegisteredClusterLease, private RegisteredShuffleMetadata, public NetworkCoordinator {
 public:
     RegisteredCoordinator(std::filesystem::path job, std::vector<Endpoint> workers,
-                          NetworkOptions options = {}, SchedulingHooks injected = {},
-                          std::shared_ptr<QueryMaterializationScope> materializations = {})
+                          NetworkOptions options = {}, SchedulingHooks injected = {})
         : RegisteredClusterLease(std::move(workers)),RegisteredShuffleMetadata(job),
-          NetworkCoordinator(std::move(job), metadata_options(options), RegisteredClusterLease::scheduling(std::move(injected)), RegisteredClusterLease::scheduler(), {}, {}, std::move(materializations)) {metadata_bind(this);}
+          NetworkCoordinator(std::move(job), metadata_options(options), RegisteredClusterLease::scheduling(std::move(injected)), RegisteredClusterLease::scheduler()) {metadata_bind(this);}
     ~RegisteredCoordinator() {request_cancel();metadata_stop();}
 };
 } // namespace lemo::test

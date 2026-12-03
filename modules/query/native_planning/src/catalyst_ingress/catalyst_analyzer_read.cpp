@@ -1,3 +1,5 @@
+#include <cmath>
+#include <limits>
 #include "lemo/catalyst/plans/logical/command.hpp"
 #include "lemo/catalyst/plans/logical/logical_query_stage.hpp"
 #include "lemo/catalyst/plans/logical/row_level_predicate_commands.hpp"
@@ -17,6 +19,7 @@
 #include "lemo/catalyst/expressions/complex_type_creator.hpp"
 #include "lemo/catalyst/expressions/complex_type_extractors.hpp"
 #include "lemo/catalyst/expressions/collection_operations.hpp"
+#include "lemo/catalyst/expressions/generators.hpp"
 #include "lemo/catalyst/expressions/in.hpp"
 #include "lemo/catalyst/expressions/in_set.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
@@ -720,6 +723,52 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
             }
             return;
         }
+        if (const auto generate = c::CurrentAccess::get().cast<const c::Generate>(node)) {
+            const auto generator = generate->generator();
+            auto access = c::CurrentAccess::get();
+            const auto stack = access.cast<const c::Stack>(generator);
+            const bool collection = access.cast<const c::Explode>(generator) ||
+                access.cast<const c::PosExplode>(generator) || access.cast<const c::Inline>(generator);
+            if (stack || collection) {
+                visit(generate->child());
+                const auto visible = generate->child()->output();
+                CatalystExpressionCompiler compiler(connection, c::AttributeSeq(visible));
+                require(generator->children_resolved() && generator->deterministic(),
+                    "native read built-in Generate requires resolved deterministic arguments");
+                if (collection)
+                    require(generator->resolved(), "native read collection Generate requires its actual collection input type");
+                for (const auto &argument : generator->children()) {
+                    check_expression(argument, visible, compiler, connection, false, false, false, &subqueries);
+                    require(!contains_planning_subquery(argument), "native read built-in Generate subquery arguments are not qualified");
+                    (void)compiler.compile(argument);
+                }
+                // For Stack, the input proof admits an unbound descriptor.
+                // Fixed-point StackCoercion and CheckAnalysis own its binding,
+                // NULL types and diagnostics; this verifier never rewrites it.
+                // A stored fact, however, must agree with this query backend.
+                if (stack && stack->binding_matches_input()) {
+                    const auto value = compiler.evaluate_constant(stack->children()[0]);
+                    require(value.type() == duckdb::LogicalType::INTEGER &&
+                        (value.IsNull() ? 0 : value.GetValue<int32_t>()) == stack->num_rows(),
+                        "native read Stack row-count binding differs from its actual backend");
+                }
+                if (generate->resolved()) {
+                    const auto fields = generator->element_schema_annotations()->fields();
+                    const auto output = generate->generator_output();
+                    std::unordered_set<c::ExprId, c::ExprIdHash> ids;
+                    for (const auto &attribute : visible) ids.insert(attribute->expr_id());
+                    for (size_t i = 0; i < fields.size(); ++i) {
+                        require(output[i]->data_type().EqualsIncludingCollation(fields[i].data_type) &&
+                            c::same_type_annotations(output[i]->type_annotations(), fields[i].type_annotations) &&
+                            output[i]->nullable() == fields[i].nullable,
+                            "native read built-in Generate output differs from its actual schema");
+                        require(ids.insert(output[i]->expr_id()).second,
+                            "native read built-in Generate requires fresh unique generated ExprIds");
+                    }
+                }
+                return;
+            }
+        }
         if (const auto generate=c::CurrentAccess::get().cast<const c::Generate>(node);
                 generate && catalyst_ingress_detail::is_integer_series_generator(*generate->generator())) {
             catalyst_ingress_detail::qualify_integer_series_generate(connection,*generate);
@@ -856,8 +905,20 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
             unsupported("native read HiveTableRelation requires a qualified Hive scan physical consumer");
         if (exact<c::View>(*node))
             unsupported("native read View requires qualified view resolution and EliminateView lowering before physical admission");
-        if (exact<c::Sample>(*node))
-            unsupported("native read analysis Sample has no qualified physical consumer");
+        if (const auto sample = c::CurrentAccess::get().cast<const c::Sample>(node)) {
+            require(!sample->with_replacement() && sample->lower_bound() == 0 &&
+                std::isfinite(sample->upper_bound()) && sample->upper_bound() >= 0 && sample->upper_bound() <= 1 &&
+                sample->seed() >= 0, "native read Sample requires its qualified Bernoulli parameters");
+            auto input = sample->child();
+            while (exact<c::Project>(*input) || exact<c::Filter>(*input) || exact<c::SubqueryAlias>(*input)) {
+                for (const auto &expression : input->expressions())
+                    require(expression && expression->deterministic(), "Sample input requires deterministic P/F");
+                input = input->children()[0];
+            }
+            require(exact<c::DataSourceV2Relation>(*input) || exact<c::DataSourceV2ScanRelation>(*input),
+                "Sample currently requires fixed scan/PF input");
+            visit(sample->child()); return;
+        }
         // Execution-owned command traits cannot be imported into ingress.
         // Their existing Catalyst Command base supplies the conservative gate.
         if (c::CurrentAccess::get().cast<const c::Command>(node))

@@ -173,7 +173,7 @@ master 按查询接纳优先级、查询内 Stage ID 排序已就绪 TaskSet，�
 
 ### 按需派发快照
 
-`cluster-diagnostics` 在原诊断段之外追加 `LEMO_DISPATCH 1`。只在收到请求时读取现有状态，不增加后台轮询、逐任务日志或调度热路径计数器。调度器、查询和额度锁均使用非等待尝试；繁忙时分别显示 `unavailable=scheduler_busy`、`unavailable=query_busy` 或 `budget_unavailable=budget_busy`（全局行使用 `unavailable=budget_busy`），不能把未取得的计数解释成零。
+`cluster-diagnostics` 在原诊断段之外追加 `LEMO_DISPATCH 1`。只在收到请求时读取现有状态，不增加后台轮询、逐任务日志或调度热路径计数器。诊断读取对查询句柄注册表、共享调度状态和额度锁均使用非等待尝试；繁忙时分别显示 `unavailable=scheduler_busy`、`unavailable=query_busy` 或 `budget_unavailable=budget_busy`（全局行使用 `unavailable=budget_busy`），不能把未取得的计数解释成零。`query_busy` 表示该查询的状态快照未取得共享调度状态锁，也可能由其他查询的状态事务或调度轮次占锁导致，不能据此判定该查询自身有慢操作。
 
 | 字段 | 含义与边界 |
 |---|---|

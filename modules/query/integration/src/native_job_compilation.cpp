@@ -6,6 +6,7 @@
 #include "lemo/query/native_job.hpp"
 #include "lemo/query/compiled_query.hpp"
 #include "lemo/plan/physical_nodes.hpp"
+#include "lemo/plan/comparison.hpp"
 #include "lemo/scheduler/native_stage_input.hpp"
 #include "lemo/execution/sql_execution_rdd.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
@@ -20,6 +21,35 @@
 #include <stdexcept>
 #include <unordered_set>
 namespace lemo {
+void NativeJobStageIds::bind_context(std::shared_ptr<SparkContext> context) {
+    if(!context)throw std::invalid_argument("SQL Stage namespace has no Context");
+    if(context_ && (context_.get()!=context.get() || context_.owner_before(context) || context.owner_before(context_)))
+        throw std::invalid_argument("SQL Stage namespace cannot bridge Contexts");
+    context_=std::move(context);
+}
+uint32_t NativeJobStageIds::fresh_stage() {
+    if (next_stage_ == UINT32_MAX) throw std::overflow_error("SQL Stage namespace exhausted");
+    return next_stage_++;
+}
+uint32_t NativeJobStageIds::fresh_exchange() {
+    if (next_exchange_ == UINT32_MAX) throw std::overflow_error("SQL Exchange namespace exhausted");
+    return next_exchange_++;
+}
+uint32_t NativeJobStageIds::exchange(int32_t shuffle) {
+    const auto found=exchanges_.find(shuffle);
+    if(found!=exchanges_.end())return found->second;
+    const auto id=fresh_exchange();exchanges_.emplace(shuffle,id);return id;
+}
+uint32_t NativeJobStageIds::producer(const std::vector<int32_t> &sources,const PlanStage &stage) {
+    if(sources.empty())return fresh_stage();
+    auto candidate=stage;candidate.id=0;
+    auto &versions=producers_[sources];
+    for(const auto &previous:versions) {
+        auto normalized=previous;normalized.id=0;
+        if(plan_comparison_detail::Comparison::same(normalized,candidate))return previous.id;
+    }
+    candidate.id=fresh_stage();versions.push_back(std::move(candidate));return versions.back().id;
+}
 namespace {
 void require(bool value,const char *message) {
     if(!value)throw physical::InvalidPhysicalPlan(message);
@@ -68,7 +98,6 @@ std::shared_ptr<const NativeJobCompilation> capture_native_job_compilation(
     const auto context=result->context();const auto profile=actual_default_profile(context);
     require(bool(profile),"native Job Context has no real default ResourceProfile");
     auto compiled=std::make_shared<NativeJobCompilation>();compiled->definition=query.validation;
-    compiled->source_context = context;
     std::map<int64_t, execution::AggregatingAccumulator::NativePtr> original_metrics;
     const auto retain_metrics = [&](const NativeTaskFragment &fragment) {
         for (const auto &binding : task_metrics_bindings(fragment)) {

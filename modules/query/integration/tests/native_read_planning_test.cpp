@@ -18,6 +18,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/cli/native_read_planning.hpp"
 #include "lemo/cli/native_read_application.hpp"
+#include "lemo/cli/native_job_compilation.hpp"
 #include "lemo/cli/native_read_session.hpp"
 #include "lemo/master/task_scheduler.hpp"
 #include "lemo/cli/native_aqe_observer.hpp"
@@ -47,6 +48,7 @@
 #include <thread>
 #include <future>
 #include <mutex>
+#include <chrono>
 #include "../../../../tests/native_query_fixture.hpp"
 #include <iostream>
 namespace {
@@ -142,6 +144,19 @@ void actual_native_owner_provenance() {
     } catch (const std::invalid_argument &) { hidden_cleaner_rejected = true; }
     check(hidden_cleaner_rejected, "a null-looking external cleaner control block is not an empty native callback");
 }
+void sql_job_stage_identity_contract() {
+    NativeJobStageIds ids;
+    PlanStage producer;producer.id=17;
+    producer.exchanges={{ids.exchange(7),0,ExchangeKind::Hash,2,1}};
+    const auto original=ids.producer({7},producer);
+    check(ids.producer({7},producer)==original,"same actual dependency and definition retain the SQL Stage identity");
+    check(ids.producer({8},producer)!=original,"equal bytes from another Shuffle cannot alias its selected outputs");
+    auto changed=producer;changed.exchanges[0].buckets=3;
+    check(ids.producer({7},changed)!=original,"changed partition layout needs another Stage identity");
+    check(ids.producer({},producer)!=ids.producer({},producer),"independent Result actions never share task identities");
+    check(ids.exchange(7)==producer.exchanges[0].id && ids.exchange(8)!=ids.exchange(7),
+        "Exchange routing follows actual source Shuffle identity");
+}
 void product_read_environment_ownership() {
     rejects<std::invalid_argument>([] { (void)make_native_read_application({}); });
     auto runtime = NativePlanningRuntime::create_native_safe();
@@ -152,6 +167,117 @@ void product_read_environment_ownership() {
     check(!owner.expired(), "product facade retains the supplied runtime through the original application");
     application.reset();
     check(owner.expired(), "product creation adds no runtime owner after the application is released");
+}
+// Spark 4.0.1 QueryExecution.scala:194-248 runs each query's lazy planning
+// independently; AdaptiveSparkPlanExec.scala:77,274-380 protects one instance.
+// Hold one real owner callback open: overlapping caller lifetimes alone would
+// also pass with a single serialized application heap.
+void independent_query_planning_owners() {
+    auto runtime = NativePlanningRuntime::create_native_safe();
+    std::weak_ptr<NativePlanningRuntime> runtime_owner = runtime;
+    auto application = make_native_read_application(runtime);
+    Schema schema{{1, "key", {TypeKind::BigInt}, false}};
+    TableDefinition fixed({"independent-query-must-not-read.parquet"}, schema);
+    const auto query = test::scan_query_fixture("orders", fixed);
+    auto configuration = [](e::PlanningOwnerAccess &access) {
+        return NativeReadPlanningConfiguration{{}, NativeFixedSplitProvider::make(access, std::tuple<>{},
+            [](e::PlanningOwnerAccess &, const std::tuple<> &, p::SourcePartitionDomain domain) {
+                return p::fixed_source_domain_partitions(domain);
+            })};
+    };
+    auto compile = [&](NativeReadPlanningApplication::Configure configure_request,
+                       const PlanningCheck &check_cancelled, bool table_write = false) {
+        auto conf = sql::internal::SQLConf::create_native_safe(); configure(conf);
+        conf->set_conf_string("spark.sql.adaptive.enabled", "false");
+        return application->compile(query, {{"orders", fixed}}, conf,
+            [conf, configure_request = std::move(configure_request)](e::PlanningOwnerAccess &access) {
+                check(sql::internal::SQLConf::get() == conf,
+                    "independent owner activates the exact query configuration");
+                return configure_request(access);
+            },
+            identity(), session_identity(), check_cancelled, schema, nullptr, table_write);
+    };
+    auto retained = compile(configuration, [] {});
+    check(bool(retained.query.result_action_factory), "default query retains its actual Result factory");
+
+    CancellationSource cancellation;
+    std::promise<std::thread::id> entered;
+    auto first_entered = entered.get_future();
+    std::promise<void> release;
+    const auto released = release.get_future().share();
+    // Declare joinable futures before the release guard, so every exceptional
+    // exit releases the blocked callback before a future destructor joins it.
+    std::future<NativeReadCompilationResult> second;
+    std::future<void> factory_progress;
+    auto first = std::async(std::launch::async, [&] {
+        rejects<Cancelled>([&] {
+            compile([&](e::PlanningOwnerAccess &access) {
+                entered.set_value(std::this_thread::get_id());
+                released.wait();
+                return configuration(access);
+            }, [&] { if (cancellation.token().cancelled()) throw Cancelled(); });
+        });
+    });
+    struct Release {
+        std::promise<void> &signal;
+        CancellationSource &cancellation;
+        ~Release() {
+            cancellation.cancel();
+            try { signal.set_value(); } catch (const std::future_error &) {}
+        }
+    } release_on_exit{release, cancellation};
+    const auto timeout = std::chrono::seconds(10);
+    check(first_entered.wait_for(timeout) == std::future_status::ready,
+        "first query enters its actual planning owner");
+    const auto first_owner = first_entered.get();
+    std::thread::id second_owner;
+    second = std::async(std::launch::async, [&] {
+        // Writes use the same default query-domain boundary as reads.
+        return compile([&](e::PlanningOwnerAccess &access) {
+            second_owner = std::this_thread::get_id();
+            return configuration(access);
+        }, [] {}, true);
+    });
+    factory_progress = std::async(std::launch::async, [&] {
+        auto action = retained.query.result_action_factory->create();
+        check(bool(action), "earlier query factory still enters its original planning owner");
+    });
+    const bool second_finished = second.wait_for(timeout) == std::future_status::ready;
+    const bool factory_finished = factory_progress.wait_for(timeout) == std::future_status::ready;
+    cancellation.cancel();
+    release.set_value();
+    first.get();
+    auto independent = second.get();
+    factory_progress.get();
+    check(second_finished && factory_finished && first_owner != second_owner,
+        "blocked query neither serializes another query's planning nor an earlier query's factory");
+    check(independent.query.validation && !independent.query.stages.empty() &&
+        !independent.query.result_action_factory,
+        "cancelling another domain preserves the independent table-input artifact");
+
+    // A failed fresh domain cannot poison the reusable application services.
+    bool failed = false;
+    try {
+        compile([](e::PlanningOwnerAccess &) -> NativeReadPlanningConfiguration {
+            throw ClusterQueryError("42501", "isolated planning failure");
+        }, [] {});
+    } catch (const ClusterQueryError &error) {
+        check(error.sqlstate == "42501" && std::string(error.what()) == "isolated planning failure",
+            "query-domain failure preserves its actual SQLSTATE and message");
+        failed = true;
+    }
+    check(failed, "fresh query-domain failure reaches its caller");
+    auto next = compile(configuration, [] {});
+    check(bool(next.query.validation), "fresh compilation succeeds after another domain fails");
+    next = {}; independent = {};
+    application.reset(); runtime.reset();
+    check(!runtime_owner.expired(), "retained Result factory outlives its application and local heap facade");
+    auto action = retained.query.result_action_factory->create();
+    check(bool(action), "retained Result factory remains usable after application release");
+    action.reset(); retained = {};
+    check(runtime_owner.expired(), "last query artifact release frees its planning runtime");
+    check(!util::ThreadContext::is_bound() && !NativeReadSession::active_session(),
+        "independent query domains leave the original caller context unchanged");
 }
 void application_release_keeps_actual_observer_owner() {
     std::weak_ptr<NativePlanningRuntime> expired_runtime;
@@ -1504,7 +1630,7 @@ void contracts() {
     });
     foreign.join();
     if (foreign_failure) std::rethrow_exception(foreign_failure);
-    // Exercise the real application boundary with overlapping caller lifetimes.
+    // Exercise explicit same-Host composition with overlapping caller lifetimes.
     // Spark SQLExecution's captured local properties remain isolated even when
     // one request fails and the same owner subsequently compiles another query.
     util::DynamicVariable<int> request_marker(0);
@@ -1540,7 +1666,7 @@ void contracts() {
                 {
                     std::lock_guard<std::mutex> guard(owner_observation_lock);
                     if (!observed_owner) observed_owner = std::this_thread::get_id();
-                    check(*observed_owner == std::this_thread::get_id(), "multiple callers share one application owner");
+                    check(*observed_owner == std::this_thread::get_id(), "explicit same-Host callers retain their supplied owner");
                 }
                 check(sql::internal::SQLConf::get() == request_conf &&
                     sql::internal::SQLConf::get()->optimizer_max_iterations() == 100 + ordinal,
@@ -1710,6 +1836,8 @@ int main(int argc,char **argv) {
         if(argc!=1)throw std::invalid_argument("unknown native read test selection");
         std::cerr << "NATIVE_READ phase=provenance\n"; actual_native_owner_provenance();
         std::cerr << "NATIVE_READ phase=product_environment\n"; product_read_environment_ownership();
+        sql_job_stage_identity_contract();
+        std::cerr << "NATIVE_READ phase=independent_query_owners\n"; independent_query_planning_owners();
         std::cerr << "NATIVE_READ phase=contracts\n"; contracts();
         std::cerr << "NATIVE_READ phase=default_batches\n"; default_batch_assembly();
         std::cerr << "NATIVE_READ phase=default_pipeline\n"; default_pipeline_composition();

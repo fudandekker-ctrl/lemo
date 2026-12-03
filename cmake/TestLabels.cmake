@@ -302,6 +302,10 @@ lemo_label_tests(ut
   task_protocol log_record transport_channel_cache
 )
 lemo_label_tests(it
+  native_range_limit_copy
+  native_range_region_contract native_range_read_lifecycle
+  metadata_planning explicit_release
+  metadata_read_scope
   query_preparation query_write_preparation
   catalyst_push_foldable_into_branches
   catalyst_optimize_window_functions
@@ -507,6 +511,7 @@ lemo_label_tests(engineering
   module_boundaries
 )
 lemo_label_tests(master
+  metadata_planning explicit_release
   scheduler_offers
   pg_native_query_scalars pg_native_query_joins pg_native_query_scopes pg_native_query_windows pg_native_query_aggregates
   pg_native_query_grouping_sets pg_native_query_counts pg_native_query_aggregate_execution
@@ -586,6 +591,7 @@ lemo_label_tests(frontend
   pg_window_frames pg_window_initialization pg_window_prefix pg_window_values
 )
 lemo_label_tests(table
+  metadata_read_scope
   catalog_contracts internal_metadata_contracts catalog_client_api
   pg_iceberg_master_scan
   pg_hdfs_iceberg_master_scan_real
@@ -623,6 +629,8 @@ lemo_label_tests(storage
   metadata_runtime s3_scan s3_write
 )
 lemo_label_tests(plan
+  native_range_limit_copy
+  native_range_region_contract native_range_read_lifecycle
   query_preparation query_write_preparation
   file_io_contracts file_io_binding_api rdd_columns_api rdd_input_analysis_api rdd_computations_api rdd_read_domains_api ordinary_observer_api source_observer_api aqe_task_plan_api query_handoff_api read_adapter_api write_adapter_api adaptive_statistics_api native_adaptive_api physical_compilation_api compilation_contracts_api query_compilation_api native_read_environment_api native_read_api native_read_result_api
   native_materialization_failure

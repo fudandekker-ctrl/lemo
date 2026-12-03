@@ -63,3 +63,5 @@ void batch_finalization_probe();
 void result_progress_probe();
 
 void scheduler_event_contracts();
+
+void fetch_failure_recovery_contracts(const std::filesystem::path &root);

@@ -1,4 +1,5 @@
 #include "lemo/common/wire_namespace.hpp"
+#include "lemo/common/cancelled.hpp"
 #include "lemo/executor/executor.hpp"
 #include "lemo/cli/query_planning.hpp"
 #include "lemo/storage/immutable_file.hpp"
@@ -9,6 +10,7 @@
 #include "lemo/adaptive/native_planning.hpp"
 #include "lemo/compilation/table_output.hpp"
 #include "lemo/master/stage_outputs.hpp"
+#include "lemo/adaptive/stage_statistics.hpp"
 #include "lemo/plan/capacity.hpp"
 #include "lemo/worker/server.hpp"
 #include "lemo/worker/client.hpp"
@@ -279,6 +281,95 @@ RemoteStatus wait(NetworkClient &client,const std::string &incarnation,const Tas
 int64_t scalar(DuckDBExecutor &db,const std::string &sql) {
     int64_t value=-1;db.query(sql,[&](duckdb_data_chunk chunk){if(duckdb_data_chunk_get_size(chunk))value=*static_cast<int64_t *>(duckdb_vector_get_data(duckdb_data_chunk_get_vector(chunk,0)));return true;});return value;
 }
+// Job state is independent, while valid Shuffle map selections survive the
+// action boundary (Spark DAGSchedulerSuite reused-dependency contract).
+void sql_job_domain_contract(const fs::path &root,const fs::path &data,WorkerServer &worker,DuckDBExecutor &db) {
+    test::RegisteredWorkers cluster({worker.endpoint()});
+    const auto plan=test::native_shuffle_tasks({data,data},2);
+    auto domain=std::make_shared<SqlExecutionDomain>();
+    NetworkOptions options;options.aqe_enabled=false;
+    // Each new Job has fresh Stage budgets despite monotonically increasing
+    // SQL-wide Stage rounds and retained producer outputs.
+    options.max_consecutive_stage_attempts=1;options.max_stage_attempts=1;
+    auto first=std::make_unique<NetworkCoordinator>(root/"sketch",options,cluster.scheduling(),cluster.scheduler(),fs::path{},AsyncLogFile{},domain,true);
+    struct Close {
+        NetworkCoordinator &owner;
+        ~Close(){owner.finish_shared_execution();}
+    } close{*first};
+    const auto a=first->execute(plan);
+    const auto selected_maps=[&] {
+        size_t count=0;for(const auto &attempt:first->attempts())
+            if(attempt.identity.stage_id==plan.stages.front().id && attempt.state=="selected")++count;
+        return count;
+    };
+    const auto before=selected_maps();
+    check(before==plan.stages.front().tasks.size(),"first Job did not produce its original map domain");
+    auto next=plan;next.result_stage=2;next.stages.back().id=2;
+    auto second=std::make_unique<NetworkCoordinator>(root/"resample",options,cluster.scheduling(),cluster.scheduler(),fs::path{},AsyncLogFile{},domain,true);
+    check(second->query_id()==first->query_id(),"SQL Jobs lost their shared Worker/Shuffle identity");
+    const auto b=second->execute(next);
+    check(selected_maps()==before,"second Job repeated already selected map Tasks");
+    next.result_stage=3;next.stages.back().id=3;
+    NetworkCoordinator main(root/"main",options,cluster.scheduling(),cluster.scheduler(),{}, {},domain);
+    const auto result=main.execute(next);
+    check(selected_maps()==before && fs::exists(a) && fs::exists(b),"main Job repeated maps or retired a still-owned local result");
+    const auto actual="read_parquet("+sql_string(result.string())+")";
+    const auto expected="read_parquet(["+sql_string(data.string())+","+sql_string(data.string())+"])";
+    check(scalar(db,"SELECT count(*)::BIGINT FROM ((SELECT * FROM "+actual+" EXCEPT ALL SELECT * FROM "+expected+") UNION ALL (SELECT * FROM "+expected+" EXCEPT ALL SELECT * FROM "+actual+")) t")==0,
+        "cross-Job reuse changed the independent duplicate-preserving row bag");
+    rejects([&]{NetworkCoordinator after_close(root/"closed",options,cluster.scheduling(),cluster.scheduler(),{}, {},domain);});
+    // Cancellation before the next action must still close the preceding
+    // successful Job's Worker resources, without reusing its Attempt ids.
+    auto cancelled=std::make_shared<SqlExecutionDomain>();
+    NetworkCoordinator preparation(root/"cancel-preparation",options,cluster.scheduling(),cluster.scheduler(),{}, {},cancelled,true);
+    Close close_cancelled{preparation};
+    preparation.execute(plan);
+    NetworkCoordinator action(root/"cancel-action",options,cluster.scheduling(),cluster.scheduler(),{}, {},cancelled);
+    check(action.request_cancel(),"new Job did not accept SQL cancellation");
+    bool observed=false;try{action.execute(next);}catch(const Cancelled &){observed=true;}
+    check(observed,"SQL cancellation was lost at a Job boundary");
+    rejects([&]{NetworkCoordinator late(root/"late",options,cluster.scheduling(),cluster.scheduler(),{}, {},cancelled);});
+}
+void sql_job_membership_loss_contract(const fs::path &root,const fs::path &data,WorkerServer &original) {
+    WorkerServer replacement({"127.0.0.1",0},"127.0.0.1",root/"replacement");replacement.start();
+    test::RegisteredWorkers cluster({original.endpoint(),replacement.endpoint()});
+    std::atomic<bool> switched{false};
+    const auto filtered=[&](std::vector<SchedulingCandidate> candidates) {
+        const auto endpoint=switched.load()?replacement.endpoint():original.endpoint();
+        candidates.erase(std::remove_if(candidates.begin(),candidates.end(),[&](const auto &item){
+            return item.worker.endpoint.str()!=endpoint.str();}),candidates.end());return candidates;
+    };
+    const auto hooks_for_job=[&] {
+        auto hooks=cluster.scheduling();const auto offers=hooks.offers;
+        hooks.offers=[&,offers]{return filtered(offers());};
+        const auto discover=hooks.discover;
+        hooks.discover=[&,discover]{auto workers=discover();const auto endpoint=switched.load()?replacement.endpoint():original.endpoint();
+            workers.erase(std::remove_if(workers.begin(),workers.end(),[&](const auto &worker){return worker.endpoint.str()!=endpoint.str();}),workers.end());return workers;};
+        hooks.membership_snapshot=[&,offers](uint64_t &version)->std::optional<std::vector<SchedulingCandidate>> {
+            const uint64_t current=switched.load()?2:1;if(version==current)return {};version=current;return filtered(offers());
+        };
+        return hooks;
+    };
+    const auto plan=test::native_shuffle_tasks({data,data},2);
+    auto domain=std::make_shared<SqlExecutionDomain>();NetworkOptions options;options.aqe_enabled=false;
+    NetworkCoordinator first(root/"before-loss",options,hooks_for_job(),cluster.scheduler(),{}, {},domain,true);
+    struct Close {NetworkCoordinator &owner;~Close(){owner.finish_shared_execution();}} close{first};
+    first.execute(plan);
+    // The next initialize refreshes the backend before any new TaskSet pins
+    // the old node. Its loss must revoke selections before reclamation/dispatch.
+    switched=true;
+    auto next=plan;next.result_stage=2;next.stages.back().id=2;
+    NetworkCoordinator second(root/"after-loss",options,hooks_for_job(),cluster.scheduler(),{}, {},domain);
+    second.execute(next);
+    std::set<uint32_t> repaired;
+    for(const auto &attempt:second.attempts())if(attempt.identity.stage_id==plan.stages.front().id &&
+        attempt.state=="selected" && attempt.worker.str()==replacement.endpoint().str()) {
+        check(attempt.identity.attempt_id>0,"Job boundary reused an old Attempt identity after instance loss");
+        repaired.insert(attempt.identity.task_id);
+    }
+    check(repaired.size()==plan.stages.front().tasks.size(),"Job initialization swallowed the lost producer instance before output invalidation");
+}
+
 void worker_contracts(const fs::path &root,DuckDBExecutor &db) {
     const auto data=root/"data.parquet";
     db.query("COPY (SELECT * FROM (VALUES (1::BIGINT,10::BIGINT),(2::BIGINT,20::BIGINT),(NULL::BIGINT,NULL::BIGINT),(1::BIGINT,10::BIGINT)) t(user_id,amount)) TO "+sql_string(data.string())+" (FORMAT PARQUET)");
@@ -346,6 +437,38 @@ void worker_contracts(const fs::path &root,DuckDBExecutor &db) {
     for(bool aqe:{false,true}) {
         NativePlanningOptions options;options.auto_broadcast=false;
         const auto plan=compile_native_query(grouped,tables,3,options);
+        if(!aqe) {
+            // Exercise the same real lowering with a partial reducer merge,
+            // rather than the complete-input shortcut of a single reader.
+            const std::string query_id="aggregate-read-proof";
+            check(plan.stages.size()==2,"grouped fixture changed its Shuffle cut");
+            const auto &producer=plan.stages.front();
+            Materialization selected;selected.generation=1;
+            std::vector<ResultManifest> manifests;
+            for(const auto &task:producer.tasks) {
+                ResultManifest manifest{{query_id,producer.id,task.id,0},{}};
+                for(uint32_t bucket=0;bucket<3;++bucket)
+                    manifest.outputs.push_back({bucket,root/("proof-"+std::to_string(task.id)+"-"+std::to_string(bucket)),1,10,0});
+                selected.blocks.producers.push_back(std::make_shared<const ResultManifest>(manifest));
+                manifests.push_back(std::move(manifest));
+            }
+            selected.statistics=summarize_stage(plan,query_id,fingerprint_bytes(encode_plan(plan,query_id)).sha256,producer.id,manifests);
+            const auto base=make_plan_snapshot(plan,query_id);
+            const auto candidate=coalesce_shuffle_reads_to_boundaries(base,plan.result_stage,selected,{0,2,3});
+            check(candidate && candidate->snapshot && candidate->task_groups.size()==2,
+                "Hash Aggregate rejected a certified partial reducer merge");
+            const auto merged=candidate->snapshot->plan();
+            const auto wire=encode_plan(merged,query_id);
+            check(encode_plan(decode_plan(wire,query_id),query_id)==wire,"coalesced aggregate proof changed on wire");
+            auto bad=merged;bad.stages.back().shuffle_reads.clear();
+            rejects([&]{validate_plan(bad);});
+            bad=merged;bad.stages.back().shuffle_reads.front().boundaries[1]=1;
+            rejects([&]{validate_plan(bad);});
+            bad=merged;bad.stages.back().tasks.front().inputs.front().producer->partition=1;
+            rejects([&]{validate_plan(bad);});
+            bad=merged;bad.stages.back().tasks.front().input_ports.front().inputs.push_back(0);
+            rejects([&]{validate_plan(bad);});
+        }
         size_t shared=0;
         for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)for(const auto &port:task.input_ports)if(port.exchange)
             for(auto index:port.inputs){check(bool(task.inputs.at(index).shuffle),"production lowering retained expanded Exchange inputs");++shared;}
@@ -357,6 +480,8 @@ void worker_contracts(const fs::path &root,DuckDBExecutor &db) {
         // two-occurrence bag used above for the receiver fixture.
         check(scalar(db,"SELECT count(*)::BIGINT FROM ((SELECT user_id,sum(amount)::DECIMAL(38,0) FROM read_parquet("+sql_string(data.string())+") GROUP BY user_id EXCEPT ALL SELECT * FROM read_parquet("+sql_string(result.string())+")) UNION ALL (SELECT * FROM read_parquet("+sql_string(result.string())+") EXCEPT ALL SELECT user_id,sum(amount)::DECIMAL(38,0) FROM read_parquet("+sql_string(data.string())+") GROUP BY user_id)) t")==0,"production shared aggregation changed independent result");
     }
+    sql_job_domain_contract(root/"sql-jobs",data,worker,db);
+    sql_job_membership_loss_contract(root/"sql-job-loss",data,worker);
 }
 }
 int main(int argc, char **argv) {

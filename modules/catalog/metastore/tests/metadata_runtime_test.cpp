@@ -138,11 +138,14 @@ void metadata_observation_cancellation_contract(const fs::path &root) {
     const MetadataTable blocked{"local","default","blocked"};
     const MetadataTable peer{"local","default","peer"};
     client.create(peer,"cancel-peer",schema);
+    const auto base=client.create(blocked,"cancel-base",schema);
+    const MetadataAddColumn add{blocked,"cancel-publisher",base.table_id,base.metadata,
+        base.schema_id,"note",{TypeKind::Varchar}};
     auto stub = wire::Metadata::NewStub(grpc::CreateChannel(server.endpoint().str(), grpc::InsecureChannelCredentials()));
     std::vector<std::future<grpc::Status>> observations;
     std::vector<std::future<bool>> peers;
     armed = true;
-    auto publisher = std::async(std::launch::async,[&] {return client.create(blocked,"cancel-publisher",schema);});
+    auto publisher = std::async(std::launch::async,[&] {return client.add_nullable_column(add);});
     // Declared after futures so failure always unblocks them before destruction.
     struct Release {
         std::promise<void> &resume;
@@ -151,12 +154,20 @@ void metadata_observation_cancellation_contract(const fs::path &root) {
         ~Release() { release(); }
     } release{resume};
     check(entered.get_future().wait_for(2s)==std::future_status::ready,"publisher did not hold table lock");
-    for (int kind=0; kind<5; ++kind) {
+    for (int kind=0; kind<7; ++kind) {
         auto context = std::make_shared<grpc::ClientContext>();
-        context->set_deadline(std::chrono::system_clock::now() + (kind==4 ? 2s : 10s));
+        context->set_deadline(std::chrono::system_clock::now() + ((kind==4 || kind==6) ? 2s : 10s));
         observations.push_back(std::async(std::launch::async,[&,context,kind] {
             wire::MetadataTable table=protobuf::to_wire(blocked);
             wire::MetadataTableDescription response;
+            if (kind>=5) {
+                wire::MetadataBeginReadTransactionRequest request;*request.mutable_table()=table;
+                request.set_transaction_id("cancel-lock-read-"+std::to_string(kind));
+                request.set_revision(base.revision);request.set_expected_table_id(base.table_id);
+                request.set_snapshot_only(true);
+                wire::MetadataRead read;
+                return stub->BeginReadTransaction(context.get(),request,&read);
+            }
             if (kind==1) {
                 wire::MetadataDescribeVersionRequest request; *request.mutable_table()=table;
                 request.set_metadata_uri("unread-version.metadata.json");
@@ -176,20 +187,35 @@ void metadata_observation_cancellation_contract(const fs::path &root) {
         check(server.connection_stats().active==2,"observation did not occupy second control thread");
         peers.push_back(std::async(std::launch::async,[&] {return client.table_exists(peer);}));
         check(peers.back().wait_for(100ms)==std::future_status::timeout,"peer bypassed saturated control pool");
-        if (kind!=4) context->TryCancel();
+        if (kind!=4 && kind!=6) context->TryCancel();
         check(observations.back().wait_for(3s)==std::future_status::ready,"cancelled observation did not complete");
         const auto status=observations.back().get();
-        check(status.error_code()==(kind==4 ? grpc::StatusCode::DEADLINE_EXCEEDED : grpc::StatusCode::CANCELLED),
+        check(status.error_code()==((kind==4 || kind==6) ? grpc::StatusCode::DEADLINE_EXCEEDED : grpc::StatusCode::CANCELLED),
               "observation cancellation changed RPC status");
         check(peers.back().wait_for(2s)==std::future_status::ready && peers.back().get(),
               "cancelled lock waiter retained control thread");
         check(!publication_released,"peer progress depended on releasing the table writer");
     }
     release.release(); publisher.get();
-    check(client.table_exists(blocked),"cancelling observations disturbed publication");
-    check(scalar(root,"SELECT count(*) FROM ice_reads")==0,"observations created durable read pins");
+    check(client.describe_table(blocked).schema.size()==2,"cancelled lock waiter disturbed publication");
+    check(scalar(root,"SELECT count(*) FROM ice_reads")==0,"cancelled lock waiter created a durable pin");
+    // A rejected admission has not created a durable pin. Same-identity
+    // cancellation still installs its existing tombstone and fences a late Begin.
+    for(int kind=5;kind<7;++kind) {
+        const auto id="cancel-lock-read-"+std::to_string(kind);
+        client.cancel_read_acquisition(blocked,id);
+        rejects(MetadataErrorCode::Validation,[&] {
+            (void)client.begin_read_transaction(blocked,id,base.revision,base.table_id,{},true);
+        });
+    }
+    const auto normal=client.begin_read_transaction(blocked,"normal-after-lock-cancel",base.revision,base.table_id,{},true);
+    check(normal.table_id==base.table_id && normal.revision==base.revision &&
+        normal.metadata==base.metadata && normal.schema==schema,
+        "normal BeginRead changed its fixed-version contract");
+    client.commit_read_transaction(blocked,"normal-after-lock-cancel");
+    check(scalar(root,"SELECT count(*) FROM ice_reads")==0,"normal read completion retained a pin");
     server.stop(); server.join();
-    std::cout << "PASS metadata observations: current/history/layout/exists cancellation and deadline free lock waiters before writer release\n";
+    std::cout << "PASS metadata observations: observations/BeginRead cancellation and deadline free lock waiters before writer release\n";
 }
 
 // The IO factory marks a cancellation that arrives after catalog lookup.

@@ -1,9 +1,17 @@
 #include "lemo/compilation/table_output.hpp"
 #include "lemo/cli/query_planning.hpp"
+#include "lemo/cli/query_write_preparation.hpp"
+#include "lemo/cli/query_preparation.hpp"
+#include "lemo/cli/fixed_sources.hpp"
+#include "lemo/cli/native_read_application.hpp"
+#include "lemo/query/native_job.hpp"
+#include "lemo/executor/executor.hpp"
+#include "../../../../tests/native_query_fixture.hpp"
 #include "lemo/native_planning/query.hpp"
 #include "lemo/native_planning/runtime.hpp"
 #include "lemo/plan/statement.hpp"
 #include <filesystem>
+#include <algorithm>
 #include <functional>
 #include <iostream>
 #include <tuple>
@@ -24,6 +32,11 @@ int main() {
     const auto root = (std::filesystem::temp_directory_path() /
         ("lemo-native-insert-" + std::to_string(getpid()))).lexically_normal();
     try {
+        std::filesystem::create_directories(root);
+        struct Cleanup {
+            std::filesystem::path path;
+            ~Cleanup() {std::error_code error;std::filesystem::remove_all(path,error);}
+        } cleanup{root};
         NativeQuery query;query.native_root=1;query.relational=LogicalPlan{};
         Schema computed{{1,"computed_value",{},true}};NativeQueryInput input;input.kind=NativeQueryInputKind::Values;input.alias="v";input.schema=computed;input.rows={{integer_expression(7)},{null_expression()}};
         NativeQueryBlock block;block.inputs={input};block.joins={{1,0,0,NativeJoinKind::Inner,{}}};block.join_root=1;block.output_schema=computed;block.projections={{computed[0].name,bind_column(1,"s1",computed,computed[0].name)}};
@@ -85,6 +98,89 @@ int main() {
         rejects([&] {overwrite_scope_literals(invalid_scope);});
         const auto native=compile_native_query(query,{},2);auto writing=native;
         const auto before=*writing.stages.back().native_fragment;Schema target{{501,"stored_value",{},false}};
+        {
+            auto runtime=NativePlanningRuntime::create_native_safe();
+            auto application=make_native_read_application(runtime);
+            FixedSourceResolver resolver({}, {}, {}, {}, false, {},
+                [](const std::string &) { return std::optional<std::string>{}; });
+            ScopedQueryCompiler compiler({}, {}, [](const std::string &) { return std::optional<std::string>{}; },
+                runtime,application,FixedQuerySources(resolver,[](const std::string &) {},false,false),
+                {JoinStrategy::Auto,{},true,1024,1000,true,true,true,false,true,true,true});
+            for(auto engine : {QueryPlanningEngine::Spark,QueryPlanningEngine::DuckDB}) {
+                auto compiled=compiler(query,2,"writer",[] {},{}, {},false,engine,nullptr,true);
+                check(bool(compiled.native_job)==(engine==QueryPlanningEngine::Spark),
+                    "write compiler did not honor its selected planning engine");
+                const auto original=compiled;
+                rejects([&] {bind_table_write_output(compiled,TableOutput{compiled.result_port+1,target});});
+                check(compiled.validation==original.validation && compiled.native_job==original.native_job,
+                    "foreign table writer port changed the compilation");
+                auto bad=compiled;auto wrong=target;wrong[0].type={TypeKind::Double};
+                rejects([&] {bind_table_write_output(bad,TableOutput{bad.result_port,wrong});});
+                check(bad.validation==original.validation && bad.native_job==original.native_job &&
+                    !bad.stages.back().table_output,"rejected table action partially replaced native compilation");
+                TableOutput output{compiled.result_port,target};output.destination="hdfs://warehouse/table/data/op";
+                bind_table_write_output(compiled,output);
+                check(compiled.stages.size()==original.stages.size() && !compiled.adaptive &&
+                    !compiled.result_action_factory && !compiled.preparation && execution_plan_matches_validation(compiled,compiled.validation),
+                    "table binding changed computation or retained a read-result action");
+                if(compiled.native_job) {
+                    check(compiled.native_job->action==NativeJobCompilation::Action::TableWrite &&
+                        execution_plan_matches_validation(compiled,compiled.native_job->definition) &&
+                        compiled.native_job!=original.native_job &&
+                        original.native_job->action==NativeJobCompilation::Action::Result &&
+                        compiled.native_job->stages.size()==original.native_job->stages.size(),
+                        "table binding lost validation or mutated the original source Job");
+                    for(size_t i=0;i<compiled.native_job->stages.size();++i)
+                        check(compiled.native_job->stages[i].provenance==original.native_job->stages[i].provenance,
+                            "table binding replaced actual RDD provenance");
+                }
+                const auto definition=std::move(compiled).bind_execution("spark-table-write");
+                check(definition.plan->plan().stages.back().table_output->destination==output.destination,
+                    "bound execution lost table output destination");
+            }
+            auto empty=query;
+            BoundExpression no_rows{ExpressionKind::BooleanLiteral,{TypeKind::Boolean},false};
+            empty.native_blocks.front().filter=std::make_shared<const BoundExpression>(no_rows);
+            auto empty_write=compiler(empty,2,"writer",[] {},{}, {},false,QueryPlanningEngine::Spark,nullptr,true);
+            bind_table_write_output(empty_write,TableOutput{empty_write.result_port,target});
+            const auto terminal=std::find_if(empty_write.stages.begin(),empty_write.stages.end(),
+                [&](const auto &stage) {return stage.id==empty_write.result_stage;});
+            check(terminal!=empty_write.stages.end() && terminal->tasks.size()==1 && empty_write.native_job,
+                "empty Spark write lost the real empty writer Task required by table publication");
+        }
+        {
+            DuckDBExecutor db;
+            const auto left=root/"filter-left.parquet",right=root/"filter-right.parquet";
+            db.query("COPY (SELECT k::BIGINT k,v::BIGINT v FROM (VALUES (1,10),(2,20),(3,30)) t(k,v)) TO "+sql_string(left.string())+" (FORMAT PARQUET)");
+            db.query("COPY (SELECT k::BIGINT k,v::BIGINT v FROM (VALUES (1,100),(2,200)) t(k,v)) TO "+sql_string(right.string())+" (FORMAT PARQUET)");
+            const Schema fields{{1,"k",{},false},{2,"v",{},false}};
+            TableCatalog tables{{"l",TableDefinition({left},fields)},{"r",TableDefinition({right},fields)},
+                {"dimension",TableDefinition({right},fields)}};
+            for(const auto &name:{"l","r","dimension"}) {
+                auto &table=tables.at(name);table.statistics=TableStatistics{0,std::string(name)=="dimension"?240U:128ULL*1024*1024};
+                table.statistics->rows_known=false;
+            }
+            auto join=test::join_query_fixture(tables,"l","r");
+            join.relational->relations.push_back({3,"dimension","d",TableDefinition({},fields)});
+            auto &block=join.native_blocks.front();block.inputs.push_back({3,0,"d",fields});
+            block.joins.push_back({3,0,0,NativeJoinKind::Inner,{}});
+            block.joins.push_back({0,3,4,NativeJoinKind::Inner,test::join_key_fixture(test::query_column(join,1,"k"),test::query_column(join,3,"k"))});
+            block.join_root=5;
+            block.filter=comparison_expression("<=",test::query_column(join,3,"v"),integer_expression(101));
+            NativePlanningOptions options;
+            options.optimizer.rules[NativeOptimizerRule::JoinOrder]=false;
+            options.optimizer.rules[NativeOptimizerRule::BuildSideProbeSide]=false;
+            options.optimizer.rules[NativeOptimizerRule::RuntimeFilter]=true;
+            options.auto_broadcast_threshold_bytes=1024;
+            auto compiled=compile_native_query(join,tables,3,options);
+            check(bool(compiled.preparation),"DuckDB compatibility fixture did not produce its real runtime-filter preparation");
+            const auto stage=std::find_if(compiled.stages.begin(),compiled.stages.end(),
+                [&](const auto &value) {return value.id==compiled.result_stage;});
+            auto target_schema=stage_output_schema(*stage,compiled.result_port);
+            bind_table_write_output(compiled,TableOutput{compiled.result_port,target_schema});
+            check(!compiled.preparation && !compiled.adaptive && compiled.stages.back().table_output,
+                "static DuckDB write retained read-result preparation or lost its terminal writer");
+        }
         plan_table_output(writing,target);
         check(writing.stages.size()==native.stages.size() && writing.stages.back().tasks.size()==native.stages.back().tasks.size(),"native table output changed Stage/Task work");
         check(writing.stages.back().native_fragment->payload==before.payload && writing.stages.back().native_fragment->output_schema==before.output_schema,"native target replaced computation signature");

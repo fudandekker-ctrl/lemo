@@ -29,7 +29,7 @@ void run_control_group(const fs::path &root, const std::string &group) {
         offer_batch_mock();
         capability_snapshot_query(root / "capability-snapshot");
         taskset_offers(root / "taskset-offers");
-        query_lock_progress();
+        query_dag_progress();
         pending_offer_bound(root / "pending-offer-bound");
         detached_readiness(root / "detach-ready");
         completed_readiness(root / "completed-ready");
@@ -49,8 +49,8 @@ void run_control_group(const fs::path &root, const std::string &group) {
         asynchronous_worker_client(root / "async-client");
         registered_capability_submission(root / "registered-client");
         coordinator_dispatch(root / "coordinator-dispatch");
-        for (unsigned scenario=0;scenario<4;++scenario)
-            coordinator_parallel_preparation(root/ ("coordinator-prepare-"+std::to_string(scenario)),scenario);
+        for (unsigned scenario=0;scenario<5;++scenario)
+            coordinator_registered_capabilities(root/ ("coordinator-capability-"+std::to_string(scenario)),scenario);
         callback_concurrency(root / "pipeline-callback-concurrency");
         cancel_result_read(root / "cancel-read");
         failed_result_read(root / "failed-read");
@@ -69,6 +69,8 @@ void run_control_group(const fs::path &root, const std::string &group) {
         dag_scheduling(root / "optional-preparation",RecoveryScenario::None,true);
         successful_round_resets_failures(root / "reset-failures");
         dag_scheduling(root / "stage-failure-budget",RecoveryScenario::SingleLoss,false,3);
+        stage_retry_budgets(root/"stage-retry-budgets");
+        fetch_failure_recovery_contracts(root/"fetch-failure-recovery");
         for(auto scenario : {RecoveryScenario::None,RecoveryScenario::Preselected,RecoveryScenario::SingleLoss,
             RecoveryScenario::StaleConsumer,RecoveryScenario::ConcurrentConsumers,RecoveryScenario::Cancel,
             RecoveryScenario::WorkerLoss,RecoveryScenario::WorkerLossNoDemand,RecoveryScenario::SharedOutputLoss,RecoveryScenario::SharedSingleOutputLoss})

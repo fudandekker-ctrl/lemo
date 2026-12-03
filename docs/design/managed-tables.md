@@ -28,6 +28,14 @@ frontend 使用与固定读取视图匹配的 Schema 编译；master 按固定�
 
 master 负责 Task 重试、完整有效 Attempt 选择及结果交接。Worker 执行计算和对应 Writer。内部 transaction 接收选定结果并验证、持久化、封存及提交，独立负责发布快照及 Catalog CAS。外部 Writer 的键、分区、分布、索引、副作用和重试限制由适配表达，普通 Parquet 文件不能冒充合法 Hudi 写入。
 
+默认写入输入使用与 SELECT 相同的 Spark 查询翻译链，显式 `--planning-engine duckdb` 才选择兼容规划。QueryWritePreparer 在已编译查询上绑定现有 TableOutput，保留原生片段、Stage/Task、固定来源及 native Job 的真实 RDD provenance，并按完整输出合同重新校验；目的地、字段 ID、NULL 约束与 COW 匹配计数仍由 Writer 验收。
+
+native 表 action 在完整选中集合交接后发出 NativeTablePartitionReceipt，沿原 Job 退出与 detach 清理；它不生成查询结果文件摘要、结果租约或表提交回执。发布前取消不产生成功回执；交接后的 listener 错误独立记录，不撤销已交接集合。写入保持既有静态执行边界，不安装读结果 source AQE/action；子查询与 Range 准备仍由同一 QueryService 执行并清理。完整 Spark WriteFilesExec/V2 writer 家族不由此宣称接通。
+
+源码依据为固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `FileFormatWriter.executeWrite/writeAndCommit`、`WriteFilesExec.doExecuteWrite` 和 `DAGScheduler` ResultTask 成功交接；实读 `FileFormatWriterSuite` 的输入 Schema、空输出和分区写入用例。采用子计划计算、完整分区回执先于最终提交、Job 退出后通知最后 listener 的约束；Worker Writer、精确 Attempt 选择及 Catalog/TM 提交是 Lemo 适配，不迁移 Hadoop committer 或 JVM 行序列化器。上游测试未运行；本项目验证范围以 runner 实际报告为准。
+
+保留差异：Spark 的 result handler 调用 `committer.onTaskCommit`，其失败会使 runJob 失败并阻止 commitJob（`DAGSchedulerSuite` 的 result handler 异常用例）；Lemo listener 只做诊断，实际验收与提交在 Catalog/TM，诊断异常不阻止已交接集合的后续提交。零分区写入按 Spark 的空 writer Task 约束，复用既有 Coalesce(1) 与 SQLExecutionRDD 形成真实单分区空输入，在同一末端 Stage 写出带 Schema 的空文件；旧 internal 事务仍能取得必需的 terminal output。普通查询的零分区不因此改变。
+
 计算完成、输出发布和表提交成功分别表达。内部表只在 Catalog 原子发布及回执持久化后成功；外部事务表取得原生提交证据后成功；无事务来源按自己的发布契约报告。Query、Task/Attempt、逻辑写入操作和表版本分开关联。相同操作身份核对完整请求，Unknown 先确认，不能换身份重写或清理。
 
 ### 内部事务与 Catalog
@@ -61,6 +69,22 @@ master 负责 Task 重试、完整有效 Attempt 选择及结果交接。Worker 
 `CancelReadAcquisition(table, transaction_id)` 解决获取响应丢失及迟到 Begin 的顺序问题：对尚不存在的获取持久写入 aborted 身份围栏，对已登记获取原子结束；同取消幂等，表不匹配或与 committed 冲突则拒绝。原 `AbortReadTransaction` 对未知身份仍返回 NotFound。适配层仅在没有派发读取或所有读取退出后调用取消，迟到 Begin 由 TM 终态围栏拒绝。
 
 日志损坏、身份或元信息 endpoint 不匹配时拒绝恢复，不猜测释放。停服时尚未完成的收尾可留待下次启动；没有 TTL 或租约到期释放。未保存交接证据的旧 `resident-tx-*` 活跃事务不自动迁移或解除。新作用域不提供跨表一致快照；历史版本过期和文件回收遵守下述持久维护合同。
+
+读取作用域管理器使用两个固定执行线程轮转处理作用域，每个作用域至多一个在途收尾；待处理工作留在原持久日志和作用域集合中，不为每个查询创建线程或额外无界作业队列。只有本地退出及全部参与者关闭证明齐备后，才按原 transaction ID 和原终态调用 TM；失败后保留日志并延后重试。一个慢 RPC 不独占全部执行资源，但两个执行线程均阻塞时仍会等待，不承诺任意饱和负载下的完成期限。停服停止接纳新轮询，使用独立于用户查询取消的上下文取消本地 RPC 等待，并等待两个执行线程退出；取消不证明远端回滚或未执行，未知结果保留日志供重启后按原终态重放。底层持久文件 I/O 仍不保证可中断。
+
+后台隔离参考固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [TaskResultGetter](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/TaskResultGetter.scala) 及 [TaskResultGetterSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/scheduler/TaskResultGetterSuite.scala) 的远端结果丢失与重试断言：耗时远端操作交给固定后台执行资源，状态权威仍留在原所有者。这里只采用隔离原则，两个执行线程、作用域轮转和持久读取收尾是 Lemo 适配，不移植 Spark 的结果队列或 Task 重算。停止等待使用固定 gRPC 1.76.0 `ClientContext::TryCancel` 的线程安全、尽力取消合同，并核对同版本 `client_callback_end2end_test.cc` 的取消及完成状态竞争；不把取消当作事务终态。上游测试未执行。
+
+<a id="preparation-read-cancellation"></a>
+准备 Job 的 `MetadataReadPlanningJobs` 显式持有父 `PlanningCheck`：绑定版本、进入 Job、逐表获取固定版本、获取返回后及提交执行前均检查取消；同一上下文传给 `MetadataReadScope::acquire` 和 `BeginReadTransaction`，在途取消沿现有 gRPC 订阅停止客户端等待。无受管来源或无 snapshot 的保守路径同样检查取消，再委派原执行器。取消不证明远端未获取：既有持久身份先于 RPC 写入，失败沿原 `finish(false)` 与 `CancelReadAcquisition` 围栏收敛，收尾未知继续保留日志并按原身份恢复，不以取消事件清空读取保护。底层持久文件 I/O 的不可中断限制保留。
+
+取消关联与提交围栏参考固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [SparkContext.runJob](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/SparkContext.scala#L2469)、[DAGScheduler.handleJobSubmitted](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala#L1320) 及 [JobCancellationSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/JobCancellationSuite.scala#L189) 的继承取消组/取消后续 Job 断言；`ShuffleExchangeExec.cancelShuffleJob` 的标记与提交前检查不构成任意准备 IO 即时退出保证。这里把相同原则适配到 Lemo 已有 RPC 取消和独立元信息读取协议，不引入 Spark JobGroup 全局登记或 JVM 中断；未运行上游测试。
+
+`metadata_read_scope` 使用真实读取管理器、持久日志和回环 gRPC peer，另核对准备读取的正常/旁路委派、接纳前取消、在途获取取消后不申请下一表/不提交 Job、获取已执行但回复未知的持久身份恢复；并覆盖慢收尾与独立作用域推进、并发上限、同作用域不重入、本地及远端退出证明、回复丢失后的原身份重试，以及停服取消等待和重启后保留 committed/aborted 意图。peer 控制回复和模拟事务终态，不替代真实 TM 的事务原子性或物理多机验收；实际执行结果以 runner 报告为准。
+
+<a id="metadata-read-close-integration-validation"></a>
+**读取收尾及准备获取取消的组合验证**：`query_preparation` 核对真实 `FixedQuerySources` 的取消先于授权、回调复制隔离和 `ScopedQueryCompiler` 保留来源异常；`native_range_read_lifecycle` 复用 `native_range_rdd_execution` 的夹具，核对准备 Job 独立获取固定版本、远端退出确认前保留读取持有、取消后的原意图收尾及版本不匹配时拒绝派发，完整 `native_range_rdd_execution` 另含本机 Worker 执行场景；`plan_service` 通过真实 QueryService 和元信息 RPC peer 核对读取获取的正常回复、显式取消、停服、回复未知日志及按原身份重启恢复。准备入口显式包含所检查的 Generator/Sample 完整定义，避免依赖其它头文件偶然传入声明。
+
+上述场景分别跨越准备、读取管理器与服务边界；Range 的读取持有场景采用受控 `PlanningJobExecutor`，QueryService 的读取获取场景采用受控编译回调，元信息 peer 也不是真实 TM。它们不能证明同一 SQL 经生产 `ScopedQueryCompiler`、真实 Range 准备 Job、QueryService 和真实 metadata 服务的完整组合已验收。`native_range_rdd_execution` 当前被 [Range RDD owner](../reference/rdd-core.md#native-range-rdd) 记录的规划运行失败阻断，尚未到达上述读取持有断言，恢复入口后仍需补验。**剩余组合证据缺口（L2，待专项处理）**：主 owner 为本节，接收人待分配；下一步需贯通上述生产组合，核对取消、固定版本、退出确认及恢复交接，不以各入口分别通过替代端到端验收。重新进入 L1 的条件是具备该组合场景及正式入口。
 
 验证分层：`iceberg_store` / `metadata_runtime` 覆盖取消围栏、迟到 Begin、终态重放及保护隔离；`cluster_registry` 覆盖 draining、身份不匹配和无成员记录时不确认；resident 专项覆盖正常查询收尾、获取/结束响应丢失，以及保留真实 query/Worker 身份、模拟关闭确认尚未落盘的 Master 重启恢复。该重启场景不等于所有指令级崩溃窗口均已实测；运行证据以 runner 报告为准。
 

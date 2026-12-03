@@ -5,6 +5,7 @@
 #include "lemo/master/async_work.hpp"
 #include "lemo/master/dispatch_budget.hpp"
 #include "lemo/cluster/scheduling_signal.hpp"
+#include <algorithm>
 #include <map>
 #include <memory>
 #include <set>
@@ -57,13 +58,39 @@ struct NetworkSchedulingCallbacks {
 
 class TaskSchedulerImpl;
 struct SharedResourceOffers;
-// Query-owned identities, callbacks and event mailbox. Managed queries are
-// advanced exclusively by the master TaskSchedulerImpl, not their callers.
+// Query-scoped identities, callbacks and event mailbox. All scheduling state is
+// protected by the owning TaskSchedulerImpl state lock; queries have no separate
+// scheduling mutex. Managed queries are advanced by that owner, not their callers.
 // Test backends use this same master-owned context and event-driven path.
-class TaskSchedulerQuery {
+class TaskSchedulerQuery : public std::enable_shared_from_this<TaskSchedulerQuery> {
 public:
-    uint32_t failure_limit() const { return options_.max_attempts; }
+    // Explicit DAG/output handoff. The owner marks this query unavailable for
+    // advancement/placement while its DAG prepares or applies events outside the
+    // scheduling lock. Other queries remain schedulable. Nested access is legal.
+    class DagAccess {
+    public:
+        DagAccess(DagAccess &&) noexcept = default;
+        DagAccess(const DagAccess &) = delete;
+        DagAccess &operator=(const DagAccess &) = delete;
+        ~DagAccess();
+    private:
+        friend class TaskSchedulerQuery;
+        explicit DagAccess(std::shared_ptr<TaskSchedulerQuery>);
+        std::shared_ptr<TaskSchedulerQuery> query_;
+    };
+    DagAccess access_dag() { return DagAccess(shared_from_this()); }
+    uint32_t max_consecutive_stage_attempts() const { return options_.max_consecutive_stage_attempts; }
+    uint32_t max_stage_attempts() const {
+        return std::max(options_.max_stage_attempts, options_.max_consecutive_stage_attempts);
+    }
+    bool supports_task(const TaskSpec &spec);
+    uint32_t default_parallelism();
+    std::vector<SchedulingNode> worker_snapshot();
     void initialize();
+    // Only after detach has fenced and drained the preceding Job. Preserve
+    // Attempt/round allocation, Worker ownership and backend membership.
+    void rebind_job(NetworkSchedulingCallbacks);
+    uint64_t last_stage_round(uint32_t stage);
     uint64_t submit_tasks(StageExecutionIdentity execution, std::vector<RemoteTask> requests,
         std::function<RemoteTask(const TaskIdentity &)> materialize = {});
     std::vector<TaskSetEvent> poll(); // Nonblocking observation, also requests a control turn.
@@ -92,7 +119,9 @@ public:
     // Exact registrations that acquired a reservation, including unknown sends.
     // Owned descriptors survive Backend member compaction. Read after detach.
     std::vector<SchedulingWorker> cleanup_workers() const;
-    std::unique_lock<SchedulingMutex<std::recursive_mutex>> lock_state() { return std::unique_lock<SchedulingMutex<std::recursive_mutex>>(mutex_); }
+    // Short state transactions only. Never hold across DAG preparation, I/O,
+    // callback joins or waits: this is the master-wide scheduling lock.
+    std::unique_lock<SchedulingMutex<std::recursive_mutex>> lock_state() { return std::unique_lock<SchedulingMutex<std::recursive_mutex>>(*state_mutex_); }
     // Withdraw pending readiness, stop central advancement and join in-flight callback/I/O work
     // before the Coordinator releases outputs or callback owners.
     void detach();
@@ -110,7 +139,8 @@ private:
     friend struct test::ResultProgressProbe;
     TaskSchedulerQuery(std::string query, NetworkOptions options,
         SchedulingHooks resources, NetworkSchedulingCallbacks callbacks,
-        std::unique_ptr<SchedulerBackend> backend = {});
+        std::unique_ptr<SchedulerBackend> backend,
+        std::shared_ptr<SchedulingMutex<std::recursive_mutex>> state_mutex);
 
     std::vector<TaskSetEvent> advance();
     void drain_work();
@@ -159,7 +189,10 @@ private:
     std::unordered_map<std::string, AttemptLocation> attempt_locations_;
     // Identity allocation never doubles as a failure budget.
     std::map<std::pair<uint32_t, uint32_t>, uint32_t> next_attempt_;
-    SchedulingMutex<std::recursive_mutex> mutex_;
+    // Shared ownership keeps the lock valid for detached query handles after
+    // the TaskSchedulerImpl has stopped; it is not a query-local authority.
+    std::shared_ptr<SchedulingMutex<std::recursive_mutex>> state_mutex_;
+    size_t dag_access_ = 0;
     std::shared_ptr<SchedulingEvent> dag_wake_ = std::make_shared<SchedulingEvent>();
     std::shared_ptr<std::atomic<bool>> ready_ = std::make_shared<std::atomic<bool>>(true);
     std::shared_ptr<void> resource_subscription_, execution_subscription_;
@@ -188,7 +221,8 @@ private:
 
 // Master-wide owner of all active query TaskSets. A single control thread applies
 // transitions; bounded I/O/result pools return replies without changing state.
-// Query-local locks let slow DAG preparation yield this query, never the master.
+// One state lock serializes admission, transitions and complete offer rounds.
+// DAG preparation and I/O run outside it; explicit DAG handoffs gate only their query.
 class TaskSchedulerImpl {
 public:
     explicit TaskSchedulerImpl(DispatchPipelineLimits limits = {});
@@ -198,8 +232,7 @@ public:
     static bool is_current_scheduler_thread() noexcept;
     std::shared_ptr<TaskSchedulerQuery> create_query(std::string query,
         NetworkOptions options, SchedulingHooks resources, NetworkSchedulingCallbacks callbacks,
-        std::unique_ptr<SchedulerBackend> backend = {},
-        std::shared_ptr<TaskSchedulerQuery> predecessor = {});
+        std::unique_ptr<SchedulerBackend> backend = {});
     void status_updates(const SchedulingWorker &worker,const std::vector<TaskStatusUpdate> &updates);
     // Bounded, best-effort snapshots; no callbacks, admission or blocking locks.
     std::string diagnostics();
@@ -216,7 +249,9 @@ private:
     DispatchBudget dispatch_budget_;
     AsyncWorkPool preparations_, senders_;
     AsyncWorkPool transport_{8}, results_{4};
-    std::mutex mutex_;
+    std::shared_ptr<SchedulingMutex<std::recursive_mutex>> state_mutex_ =
+        std::make_shared<SchedulingMutex<std::recursive_mutex>>();
+    std::mutex mutex_; // query-handle registry only; never held while taking state_mutex_
     bool stopping_ = false;
     std::vector<std::weak_ptr<TaskSchedulerQuery>> queries_;
     std::map<std::string, std::weak_ptr<TaskSchedulerQuery>> query_index_;

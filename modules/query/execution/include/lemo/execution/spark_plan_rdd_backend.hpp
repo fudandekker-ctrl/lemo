@@ -16,6 +16,7 @@ namespace window { class WindowExec; class WindowGroupLimitExec; }
 class CollectMetricsExec;
 class ExpandExec;
 class ReplicateRowsExec;
+class GenerateExec;
 class ProjectExec;
 class UnionExec;
 class CoalesceExec;
@@ -27,6 +28,7 @@ class FileSourceScanExec;
 class DeserializeToObjectExec;
 class CollectedSubqueryExec;
 class FilterExec;
+class SampleExec;
 class SortExec;
 class BaseLimitExec;
 class CollectLimitExec;
@@ -43,6 +45,9 @@ class SparkPlanRDDBackend : public PlanningHeapObject {
 public:
     using Ptr = PlanningBorrow<const SparkPlanRDDBackend>;
     using BatchRDDPtr = PlanningRDD::Ptr;
+    virtual BatchRDDPtr generate(PlanningBorrow<const GenerateExec>, BatchRDDPtr) const {
+        throw std::logic_error("Generate requires its actual native collection generator backend");
+    }
     ~SparkPlanRDDBackend() noexcept override = default;
     virtual std::shared_ptr<::lemo::SparkContext> spark_context() const {
         throw std::logic_error("SparkPlan actual application SparkContext unavailable");
@@ -50,11 +55,19 @@ public:
     virtual BatchRDDPtr one_row(PlanningBorrow<const RDDScanExec>) const {
         throw std::logic_error("OneRowRelation requires the actual native singleton RDD backend");
     }
+    virtual BatchRDDPtr rdd_scan(PlanningBorrow<const RDDScanExec>) const {
+        throw std::logic_error("RDDScanExec requires its authenticated native RDD input backend");
+    }
     virtual BatchRDDPtr empty_relation(PlanningBorrow<const EmptyRelationExec>) const {
         throw std::logic_error("native empty RDD backend unavailable");
     }
     virtual BatchRDDPtr local_table_scan(PlanningBorrow<const LocalTableScanExec>) const {
         throw std::logic_error("LocalTableScan requires the actual native collection RDD backend");
+    }
+    // Direct actions consume an already-owned native collection, without
+    // allocating an RDD, requiring leaf parallelism or submitting a Job.
+    virtual CollectedPlanResult::Ptr local_table_result(PlanningBorrow<const LocalTableScanExec>) const {
+        throw std::logic_error("LocalTableScan direct native collection backend unavailable");
     }
     virtual BatchRDDPtr range(PlanningBorrow<const RangeExec>) const {
         throw std::logic_error("Range requires the actual native single-slice RDD backend");
@@ -94,6 +107,9 @@ public:
     }
     virtual BatchRDDPtr union_all(PlanningBorrow<const UnionExec>, std::vector<BatchRDDPtr>) const {
         throw std::logic_error("Union requires its actual native partition-union backend");
+    }
+    virtual BatchRDDPtr sample(PlanningBorrow<const SampleExec>, BatchRDDPtr) const {
+        throw std::logic_error("Sample requires its native Bernoulli backend");
     }
     virtual BatchRDDPtr coalesce(PlanningBorrow<const CoalesceExec>, BatchRDDPtr) const {
         throw std::logic_error("Coalesce requires its actual native narrow dependency backend");

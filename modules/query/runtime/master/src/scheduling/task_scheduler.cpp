@@ -39,7 +39,7 @@ struct SharedResourceOffers {
     std::unordered_map<std::string, size_t> indexed;
 };
 std::optional<TaskSchedulerQuery::PipelineSnapshot> TaskSchedulerQuery::pipeline_snapshot(size_t limit) {
-    std::unique_lock<SchedulingMutex<std::recursive_mutex>> lock(mutex_, std::try_to_lock);
+    std::unique_lock<SchedulingMutex<std::recursive_mutex>> lock(*state_mutex_, std::try_to_lock);
     if (!lock.owns_lock()) return {};
     PipelineSnapshot snapshot;
     for (const auto &entry : task_sets_) {
@@ -101,18 +101,69 @@ void check(bool condition, const std::string &message) {
 }
 }
 TaskSchedulerQuery::TaskSchedulerQuery(std::string query_id, NetworkOptions settings,
-    SchedulingHooks resources, NetworkSchedulingCallbacks hooks, std::unique_ptr<SchedulerBackend> backend)
+    SchedulingHooks resources, NetworkSchedulingCallbacks hooks, std::unique_ptr<SchedulerBackend> backend,
+    std::shared_ptr<SchedulingMutex<std::recursive_mutex>> state_mutex)
     : query_(std::move(query_id)), options_(settings), scheduling_(std::move(resources)), callbacks_(std::move(hooks)),
-      backend_(backend ? std::move(backend) : std::make_unique<NetworkSchedulerBackend>(settings.rpc_timeout_ms, scheduling_, settings.task_definition_reuse, settings.broadcast_metadata_reuse)) {
+      backend_(backend ? std::move(backend) : std::make_unique<NetworkSchedulerBackend>(settings.rpc_timeout_ms, scheduling_, settings.task_definition_reuse, settings.broadcast_metadata_reuse)),
+      state_mutex_(std::move(state_mutex)) {
+    check(bool(state_mutex_), "scheduler requires owner state lock");
     check(!query_.empty(), "scheduler requires query identity");
     check(!scheduling_.discover || (scheduling_.reserve && scheduling_.release && scheduling_.valid && scheduling_.accept && scheduling_.finish_query),
         "incomplete scheduling hooks");
     check(callbacks_.check_cancelled && callbacks_.submit_fenced && callbacks_.acquire_dispatch &&
         callbacks_.prepare_task && callbacks_.read_result && callbacks_.confirm_result && callbacks_.event,
         "incomplete network scheduling callbacks");
-    check(options_.max_attempts > 0 && options_.max_attempts <= 1000 && options_.rpc_timeout_ms > 0 && options_.rpc_timeout_ms <= 60000 &&
+    check(options_.max_attempts > 0 && options_.max_attempts <= 1000 &&
+        options_.max_consecutive_stage_attempts > 0 && options_.max_consecutive_stage_attempts <= uint32_t(INT32_MAX) &&
+        options_.max_stage_attempts > 0 && options_.max_stage_attempts <= uint32_t(INT32_MAX) && options_.rpc_timeout_ms > 0 && options_.rpc_timeout_ms <= 60000 &&
         options_.task_timeout_ms >= 0 && options_.task_timeout_ms <= 3600000 && options_.admission_timeout_ms >= 0 &&
         options_.admission_timeout_ms <= 3600000, "invalid retry/timeout settings");
+}
+TaskSchedulerQuery::DagAccess::DagAccess(std::shared_ptr<TaskSchedulerQuery> query)
+    : query_(std::move(query)) {
+    auto lock = query_->lock_state();
+    ++query_->dag_access_;
+}
+TaskSchedulerQuery::DagAccess::~DagAccess() {
+    if (!query_) return;
+    auto lock = query_->lock_state();
+    if (!--query_->dag_access_ && query_->wake_scheduler_) query_->wake_scheduler_();
+}
+bool TaskSchedulerQuery::supports_task(const TaskSpec &spec) {
+    auto lock = lock_state();
+    return supports_task_locked(spec);
+}
+uint32_t TaskSchedulerQuery::default_parallelism() {
+    auto lock = lock_state();
+    return default_parallelism_locked();
+}
+std::vector<SchedulingNode> TaskSchedulerQuery::worker_snapshot() {
+    auto lock = lock_state();
+    return backend_->workers();
+}
+void TaskSchedulerQuery::rebind_job(NetworkSchedulingCallbacks callbacks) {
+    std::lock_guard<std::mutex> closing(detach_mutex_);
+    auto lock=lock_state();
+    check(detached_ && task_sets_.empty() && background_.empty() && background_rpc_.empty(),
+        "SQL Job boundary requires detached and drained scheduler");
+    check(!result_reads_ && !validation_busy_, "SQL Job boundary retains result work");
+    check(!dag_access_, "SQL Job boundary retains DAG handoff");
+    check(callbacks.check_cancelled && callbacks.submit_fenced && callbacks.acquire_dispatch &&
+        callbacks.prepare_task && callbacks.read_result && callbacks.confirm_result && callbacks.event,
+        "SQL Job has incomplete scheduling callbacks");
+    std::shared_ptr<void> subscription;
+    if(callbacks.subscribe_execution)subscription=callbacks.subscribe_execution([wake=wake_scheduler_,dag=dag_wake_]{wake();dag->notify();});
+    callbacks_=std::move(callbacks);execution_subscription_=std::move(subscription);
+    delivered_.clear(); // Undelivered Worker losses belong to the SQL, not the old Job.
+    failure_=nullptr;stopped_=false;initialized_=false;dag_handoff_pending_=false;
+    task_failures_.clear();
+    next_wake_=std::chrono::steady_clock::time_point::max();
+    detached_=false;
+    {std::lock_guard<std::mutex> inbox(status_mutex_);status_inbox_.clear();accepting_status_=true;}
+}
+uint64_t TaskSchedulerQuery::last_stage_round(uint32_t stage) {
+    auto lock=lock_state();
+    const auto found=latest_round_.find(stage);return found==latest_round_.end()?0:found->second;
 }
 void TaskSchedulerQuery::initialize() {
     auto lock = lock_state();
@@ -425,6 +476,8 @@ void TaskSchedulerQuery::reclaim_retired_workers() {
     if (!worker_losses_.empty() || !returned_losses_.empty()) return;
     auto &nodes=backend_->workers();
     if (std::none_of(nodes.begin(),nodes.end(),[](const auto &node){return node.outputs_lost;})) return;
+    for(const auto &node:nodes)if(node.outputs_lost && !reported_worker_losses_.count(
+        {node.endpoint.str(),node.incarnation,node.registration}))return;
     std::set<size_t> pinned;
     for (const auto &entry:task_sets_) for (const auto &task:entry.second->tasks_) {
         if (task.active || task.selected || task.starting.valid() || task.submitting.valid() ||
@@ -529,6 +582,12 @@ std::vector<TaskSetEvent> TaskSchedulerQuery::advance() {
             manager.event_emitted_ = true;
             withdraw(manager);
         }
+        // Preserve one terminal event, then deliver any additional input-loss
+        // facts collected during retirement before the manager can be erased.
+        for (auto &notice:manager.fetch_failure_notices_) {
+            notice.task_set=it->first;events.push_back(std::move(notice));
+        }
+        manager.fetch_failure_notices_.clear();
         const bool completed = !manager.zombie_ && manager.finished();
         if (completed)
             events.push_back({it->first, manager.execution_, TaskSetEventKind::Completed, manager.results(), {}, {}, {}, {}, {},
@@ -619,7 +678,7 @@ void TaskSchedulerQuery::detach() {
         dag_wake_->notify();
     }
     // No pool work can enter Task/Attempt state. The control thread skips a
-    // detached context. Serialize repeated joins without holding query state.
+    // detached context. Serialize repeated joins without holding scheduler state.
     drain_work();
     {
         auto lock = lock_state();
@@ -628,6 +687,8 @@ void TaskSchedulerQuery::detach() {
         // context remains alive for result consumption or diagnostics.
         // Unknown remote occupancy stays in Registry until close confirmation.
         task_sets_.clear();
+        background_.clear();background_rpc_.clear();
+        validation_busy_=false;result_reads_=0;
         pushed_status_.clear(); attempt_locations_.clear();
     }
 }
@@ -649,25 +710,13 @@ TaskSchedulerImpl::~TaskSchedulerImpl() {
     }
 }
 std::shared_ptr<TaskSchedulerQuery> TaskSchedulerImpl::create_query(std::string query, NetworkOptions options, SchedulingHooks resources,
-    NetworkSchedulingCallbacks callbacks, std::unique_ptr<SchedulerBackend> backend,
-    std::shared_ptr<TaskSchedulerQuery> predecessor) {
+    NetworkSchedulingCallbacks callbacks, std::unique_ptr<SchedulerBackend> backend) {
     check(bool(backend) || bool(resources.discover), "shared scheduler requires registered workers or an injected nonblocking backend");
     auto context = std::shared_ptr<TaskSchedulerQuery>(new TaskSchedulerQuery(std::move(query), options,
-        std::move(resources), std::move(callbacks), std::move(backend)));
-    if (predecessor) {
-        auto lock = predecessor->lock_state();
-        check(predecessor->detached_ && predecessor->query_ == context->query_ &&
-            predecessor->scheduling_.request_id == context->scheduling_.request_id &&
-            predecessor->scheduling_.master_session == context->scheduling_.master_session,
-            "query continuation requires its detached original owner");
-        // Preserve every allocated identity, including failed/unknown sends.
-        // Successful history is not an Attempt high-water mark.
-        context->next_attempt_ = predecessor->next_attempt_;
-    }
+        std::move(resources), std::move(callbacks), std::move(backend), state_mutex_));
     context->transport_pool_ = &transport_; context->result_pool_ = &results_;
     context->preparation_pool_=&preparations_;context->sender_pool_=&senders_;context->dispatch_budget_=&dispatch_budget_;
     context->wake_scheduler_ = [signal = signal_, ready=context->ready_] { ready->store(true); signal->notify(); };
-    context->mutex_.set_wake(context->wake_scheduler_);
     if (context->scheduling_.subscribe_changes)
         context->resource_subscription_ = context->scheduling_.subscribe_changes(context->wake_scheduler_);
     if (context->callbacks_.subscribe_execution)
@@ -677,9 +726,7 @@ std::shared_ptr<TaskSchedulerQuery> TaskSchedulerImpl::create_query(std::string 
         std::lock_guard<std::mutex> lock(mutex_);
         check(!stopping_, "master scheduler stopping");
         const auto prior = query_index_.find(context->query_);
-        const auto previous = prior == query_index_.end() ? nullptr : prior->second.lock();
-        check(predecessor ? previous == predecessor : !previous,
-            "query already attached to master scheduler or stale continuation");
+        check(prior == query_index_.end() || prior->second.expired(), "query already attached to master scheduler");
         queries_.push_back(context);
         query_index_[context->query_] = context;
     }
@@ -725,6 +772,10 @@ void TaskSchedulerImpl::run() {
             for (auto it = query_index_.begin(); it != query_index_.end();)
                 if (it->second.expired()) it = query_index_.erase(it); else ++it;
         }
+        // Spark's TaskSchedulerImpl likewise reads TaskSet state and spends
+        // offers under one owner lock. A query cannot lose its FIFO turn merely
+        // because another thread is taking its state snapshot.
+        std::unique_lock<SchedulingMutex<std::recursive_mutex>> state_lock(*state_mutex_);
         const auto now = Clock::now();
         std::set<TaskSchedulerQuery *> progress;
         for (const auto &query : queries)
@@ -734,14 +785,12 @@ void TaskSchedulerImpl::run() {
         });
         for (auto &query : queries) {
             if (!progress.count(query.get())) continue;
-            std::unique_lock<SchedulingMutex<std::recursive_mutex>> lock(query->mutex_, std::try_to_lock);
-            if (!lock) { query->ready_->store(true); query->next_wake_ = Clock::time_point::max(); continue; }
             if (!query->initialized_ || query->detached_ || query->stopped_ || query->failure_) continue;
             // The budget is per host round, even when a completion mailbox
             // prevents another progress pass before DAG acknowledgement.
             query->turn_budget_ = 256;
             if (all) query->result_pool_blocked_ = false;
-            if (query->dag_handoff_pending_ || !query->delivered_.empty() || !query->worker_losses_.empty()) continue;
+            if (query->dag_access_ || query->dag_handoff_pending_ || !query->delivered_.empty() || !query->worker_losses_.empty()) continue;
             for (auto &entry : query->task_sets_) {
                 auto &manager = *entry.second;
                 for (auto index : manager.local_waiters_) manager.queue_task(index);
@@ -757,10 +806,8 @@ void TaskSchedulerImpl::run() {
         // A completed sibling awaiting DAG acknowledgement retains its priority.
         std::unordered_map<const void *, SharedResourceOffers> resource_pools;
         for (auto &query : queries) {
-            std::unique_lock<SchedulingMutex<std::recursive_mutex>> lock(query->mutex_, std::try_to_lock);
-            if (!lock) { query->ready_->store(true); query->next_wake_ = Clock::time_point::max(); continue; }
             if (!query->initialized_ || query->detached_ || query->stopped_ || query->failure_ ||
-                query->dag_handoff_pending_ || !query->worker_losses_.empty() || !query->can_place()) continue;
+                query->dag_access_ || query->dag_handoff_pending_ || !query->worker_losses_.empty() || !query->can_place()) continue;
             if (std::any_of(query->delivered_.begin(), query->delivered_.end(), [](const auto &event) {
                     return event.kind != TaskSetEventKind::Completed;
                 })) continue;
@@ -782,11 +829,9 @@ void TaskSchedulerImpl::run() {
             } catch (...) { query->failure_ = std::current_exception(); query->dag_wake_->notify(); }
         }
         for (auto &query : queries) {
-            std::unique_lock<SchedulingMutex<std::recursive_mutex>> lock(query->mutex_, std::try_to_lock);
-            if (!lock) { query->ready_->store(true); query->next_wake_ = Clock::time_point::max(); continue; }
             query->next_wake_ = Clock::time_point::max();
             if (query->initialized_ && !query->detached_ && !query->stopped_ && !query->failure_ &&
-                !query->dag_handoff_pending_ && query->delivered_.empty() && query->worker_losses_.empty()) {
+                !query->dag_access_ && !query->dag_handoff_pending_ && query->delivered_.empty() && query->worker_losses_.empty()) {
                 for (const auto &entry : query->task_sets_) {
                     const auto &deadlines = entry.second->deadlines_;
                     if (!deadlines.empty()) query->next_wake_ = std::min(query->next_wake_, deadlines.begin()->first.first);

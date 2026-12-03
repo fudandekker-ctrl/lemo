@@ -32,13 +32,9 @@ Expression::Ptr StackTypeCoercion::apply(const Expression::Ptr &expression) cons
         // Source Stack.numRows is lazy. No binding (or value evaluation) occurs
         // until findDataType is actually needed for this exact NULL pattern.
         if (!prepared->binding_matches_input()) {
-            if (!binder_value()) throw UnsupportedAnalysisPath("StackTypeCoercion native row-count binding unavailable");
-            prepared = binder_value()(stack);
-            if (!prepared || !prepared->binding_matches_input() || prepared->children().size() != children.size())
-                throw std::logic_error("native Stack binder returned an incompatible descriptor");
-            for (size_t j = 0; j < children.size(); ++j)
-                if (!prepared->children()[j]->fast_equals(*stack->children()[j]))
-                    throw std::logic_error("native Stack binder changed source children");
+            prepared = bind_num_rows(stack);
+            if (!prepared->binding_matches_input())
+                throw UnsupportedAnalysisPath("StackTypeCoercion native row-count binding unavailable");
         }
         // Existing native schema APIs require positive rows. The invalid-row
         // single-helper diagnostic domain remains explicitly unqualified.
@@ -49,10 +45,25 @@ Expression::Ptr StackTypeCoercion::apply(const Expression::Ptr &expression) cons
     }
     return prepared->with_new_children(std::move(children));
 }
+PlanningBorrow<const Stack> StackTypeCoercion::bind_num_rows(const PlanningBorrow<const Stack> &stack) const {
+    if (!stack || !stack->children_resolved() || stack->children().size() <= 1 ||
+            !stack->has_foldable_num_rows() || stack->binding_matches_input() || !binder_value()) return stack;
+    auto prepared = binder_value()(stack);
+    if (!prepared || !prepared->binding_matches_input() || prepared->children().size() != stack->children().size())
+        throw std::logic_error("native Stack binder returned an incompatible descriptor");
+    for (size_t i = 0; i < stack->children().size(); ++i)
+        if (!prepared->children()[i]->fast_equals(*stack->children()[i]))
+            throw std::logic_error("native Stack binder changed source children");
+    return prepared;
+}
 Expression::Rule StackCoercion::transform() const {
     return [helper = helper()](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
         if (dynamic_cast<const Stack *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) && !expression->children_resolved()) return {};
         auto result = helper->apply(expression);
+        // NULL coercion preserves its source lazy behavior above. Even without
+        // a NULL literal, resolved Stack/schema checks need the native row fact.
+        if (auto stack = CurrentAccess::get().cast<const Stack>(result))
+            result = helper->bind_num_rows(stack);
         return result == expression ? std::nullopt : std::optional<Expression::Ptr>(std::move(result));
     };
 }

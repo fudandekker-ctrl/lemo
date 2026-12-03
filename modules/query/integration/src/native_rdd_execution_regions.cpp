@@ -1,3 +1,4 @@
+#include "lemo/execution/sample_exec.hpp"
 #include "lemo/common/compilation_diagnostic.hpp"
 #include "lemo/execution/joins/full_outer_stage_exec.hpp"
 #include "lemo/execution/collect_metrics_exec.hpp"
@@ -5,6 +6,7 @@
 #include "lemo/spark_task/scalar_eval.hpp"
 #include "lemo/execution/expand_exec.hpp"
 #include "lemo/execution/replicate_rows_exec.hpp"
+#include "lemo/execution/generate_exec.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/exchange/validate_requirements.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
@@ -379,13 +381,13 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 one_to_one(narrow,narrow->parent());
                 require(physical->children().size()==1 &&
                     (::lemo::is_native_projection(physical) || e::CurrentAccess::get().cast<const e::CollectMetricsExec>(physical) || e::CurrentAccess::get().cast<const e::FilterExec>(physical) ||
-                     e::CurrentAccess::get().cast<const e::SortExec>(physical) || e::CurrentAccess::get().cast<const e::BaseLimitExec>(physical) || (e::CurrentAccess::get().cast<const e::ExpandExec>(physical) || e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(physical) || e::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(physical))) &&
+                     e::CurrentAccess::get().cast<const e::SortExec>(physical) || e::CurrentAccess::get().cast<const e::BaseLimitExec>(physical) || (e::CurrentAccess::get().cast<const e::ExpandExec>(physical) || e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(physical) || e::CurrentAccess::get().cast<const e::GenerateExec>(physical) || e::CurrentAccess::get().cast<const e::SampleExec>(physical) || e::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(physical))) &&
                     physical->children()[0]->fast_equals(*narrow->parent()->region()) &&
                     same_attributes(physical->children()[0]->output(),narrow->parent()->region()->output()),"native narrow physical/RDD parent differs");
                 // Expand owns a complete immediate-parent computation input.
                 // Keep source-free recipes and preceding Sort/Limit outside
                 // its strict single-proxy native body, even at the root.
-                if ((e::CurrentAccess::get().cast<const e::ExpandExec>(physical) || e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(physical) || e::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(physical))) break;
+                if ((e::CurrentAccess::get().cast<const e::ExpandExec>(physical) || e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(physical) || e::CurrentAccess::get().cast<const e::GenerateExec>(physical) || e::CurrentAccess::get().cast<const e::SampleExec>(physical) || e::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(physical))) break;
                 // Only certified ordered P/F needs a one-step property cut.
                 // Ordinary local chains keep their original compilation path.
                 if(e::CurrentAccess::get().cast<const e::BaseLimitExec>(physical) &&
@@ -447,8 +449,14 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
         } else if (const auto range=e::CurrentAccess::get().cast<const NativeRangePlanningRDD>(boundary)) {
             const auto node=range->range();
             require(find_native_partition_input(*current)==range && region.parents.empty() &&
-                (node ? &*node : nullptr)==(physical ? &*physical : nullptr) && range->dependencies()->empty() && range->task_inputs().empty(),
+                range->dependencies()->empty() && range->task_inputs().empty(),
                 "native Range EP supports only its actual independent root leaf");
+            // Each narrow RDD owns a detached copy of its physical subtree.
+            // The actual RDD identity is proved above; its copied leaf must
+            // retain both the logical Range and resolved default parallelism.
+            const auto actual=e::CurrentAccess::get().cast<const e::RangeExec>(physical);
+            require(node && actual && node->fast_equals(*actual) && node->num_slices()==actual->num_slices(),
+                "native Range EP physical leaf differs from its actual RDD");
             require(node && !node->range()->is_streaming() && node->output().size()==1 &&
                 node->output()[0]->data_type()==duckdb::LogicalType::BIGINT && !node->output()[0]->nullable(),
                 "native Range EP requires its batch BIGINT leaf");
@@ -544,7 +552,16 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 require(region.steps.empty(),"Full BNLJ phase acquired unrelated local steps");
                 one_to_one(body,body->parent());region.parents={scoped_visit(body->parent())};
             }
-        } else if (e::CurrentAccess::get().cast<const e::ExpandExec>(boundary->region()) || e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(boundary->region())) {
+        } else if (e::CurrentAccess::get().cast<const e::SampleExec>(boundary->region())) {
+            if (current != boundary) {
+                require(!region.steps.empty(), "Sample consumer lost its actual local steps");
+                gray.erase({scope, &*boundary}); path.pop_back(); region.parents = {scoped_visit(boundary)};
+            } else {
+                const auto body = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(boundary);
+                require(body && region.steps.empty(), "Sample body acquired unrelated steps");
+                one_to_one(body, body->parent()); region.parents = {scoped_visit(body->parent())};
+            }
+        } else if (e::CurrentAccess::get().cast<const e::ExpandExec>(boundary->region()) || e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(boundary->region()) || e::CurrentAccess::get().cast<const e::GenerateExec>(boundary->region())) {
             const auto expand = native_expand_input(*current);
             require(expand == boundary, "Expand lost its actual generated input");
             if (current != boundary) {

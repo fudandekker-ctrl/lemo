@@ -15,6 +15,7 @@
 #include "lemo/executor/executor.hpp"
 #include "../../../../../tests/worker_commands_fixture.hpp"
 #include "../../../../cluster/worker/src/resource_publication.hpp"
+#include <algorithm>
 #include <fstream>
 #include <cstdlib>
 #include <optional>
@@ -260,6 +261,39 @@ void inventory_capabilities(const fs::path &root) {
     reply.set_result_lease_protocol(2);
     fixture.set_inventory(reply);
     rejects([&] { registry.heartbeat(worker.worker_id,incarnation,registration); });
+}
+void result_capability_snapshot() {
+    WorkerInventory inventory;
+    inventory.worker_id="lease-capability";inventory.duckdb_version="v2.0.0";
+    inventory.hash_semantics="duckdb_hash_2_0_0";inventory.result_lease_protocol=2;
+    ClusterRegistry registry(60000,500,[&](const auto &,const auto &){return inventory;});
+    const Endpoint endpoint{"127.0.0.1",1};
+    const auto registration=registry.register_worker(inventory.worker_id,"first",endpoint);
+    auto hooks=registry.scheduling();
+    auto discovery=hooks;discovery.membership_snapshot={};
+    NetworkSchedulerBackend snapshots(500,hooks),fallback(500,discovery);
+    snapshots.initialize();fallback.initialize();
+    const auto check_current=[&](auto &backend,const char *incarnation,uint32_t protocol) {
+        const auto found=std::find_if(backend.workers().begin(),backend.workers().end(),[&](const auto &node) {
+            return node.alive && node.schedulable && node.incarnation==incarnation;
+        });
+        check(found!=backend.workers().end() && found->descriptor().result_lease_protocol==protocol,
+            "backend lost the registration result capability");
+    };
+    check(hooks.discover().at(0).result_lease_protocol==2,"discovery lost result lease capability");
+    check_current(snapshots,"first",2);check_current(fallback,"first",2);
+    inventory.result_lease_protocol=0;
+    rejects([&]{registry.heartbeat_report(inventory.worker_id,"first",registration,inventory);});
+    check(hooks.discover().at(0).result_lease_protocol==2,"rejected inventory changed result capability");
+    // A replacement at the same endpoint must not inherit the old capability.
+    const auto next=registry.register_worker(inventory.worker_id,"second",endpoint);
+    check(next!=registration && !hooks.valid({endpoint,"first",registration,inventory.slots}),
+        "replacement did not fence the previous registration");
+    snapshots.refresh();fallback.refresh();
+    check_current(snapshots,"second",0);check_current(fallback,"second",0);
+    check(registry.heartbeat_report(inventory.worker_id,"second",next,inventory),"replacement capability report rejected");
+    snapshots.refresh();fallback.refresh();
+    check_current(snapshots,"second",0);check_current(fallback,"second",0);
 }
 void reported_membership(const fs::path &root) {
     const auto previous_failure_limit=lemo::get_environment("LEMO_WORKER_HEARTBEAT_MAX_FAILURES");
@@ -777,6 +811,7 @@ int main(int argc,char **argv) {
         concurrent_registration(root/"registration-race");
         resource_persistence_failure(root/"resource-persistence");
         inventory_capabilities(root/"capability-worker");
+        result_capability_snapshot();
         std::string stable,old_incarnation;
         {
             WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root/"worker"); worker.start();
@@ -791,6 +826,7 @@ int main(int argc,char **argv) {
             rejects([&] { registry.register_worker("false-id",old_incarnation,worker.endpoint()); });
             auto hooks=registry.scheduling(); const auto node=hooks.discover().at(0);
             check(node.task_protocol == inventory.task_protocol, "registry discovery lost Task capability");
+            check(node.result_lease_protocol==inventory.result_lease_protocol,"registry discovery lost result capability");
             check(node.scan_preparation_protocol==inventory.scan_preparation_protocol,"registry discovery lost optional scan capability");
             uint64_t capability_revision = 0;
             const auto capability_snapshot = hooks.membership_snapshot(capability_revision);

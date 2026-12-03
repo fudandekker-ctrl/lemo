@@ -344,7 +344,7 @@ Worker 的 [native_plan.cpp](../../modules/engine/executor/src/native_plan.cpp) 
 <a id="catalyst-query-ingress"></a>
 ## PG owned描述直接进入永久Catalyst LP
 
-[build_catalyst_query](../../modules/query/native_planning/include/lemo/native_planning/catalyst_query.hpp)及[实现](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query.cpp)归独立backend adapter库lemo_catalyst_ingress：消费PG现有NativeQuery，直接返回catalyst::LogicalPlan::Ptr，不构造DuckDB全局LogicalOperator。默认生产入口保留旧链；显式coordinator --planning-engine spark已消费此入口并完成限定read真实PG/Worker验证，见[应用入口](catalyst-catalog.md#应用级固定-native-read-规划入口)。PG前端不链接DuckDB/Catalyst，描述仍通过既有owned边界交给backend。
+[build_catalyst_query](../../modules/query/native_planning/include/lemo/native_planning/catalyst_query.hpp)及[实现](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query.cpp)归独立backend adapter库lemo_catalyst_ingress：消费PG现有NativeQuery，直接返回catalyst::LogicalPlan::Ptr，不构造DuckDB全局LogicalOperator。默认 SELECT 和写入输入查询消费此入口；显式 `--planning-engine duckdb` 保留兼容链。写入 action 的当前交接见[受管写入设计](../design/managed-tables.md#与前端计算的交接)，限定 read 的既有真实 PG/Worker 验证见[应用入口](catalyst-catalog.md#应用级固定-native-read-规划入口)。PG前端不链接DuckDB/Catalyst，描述仍通过既有owned边界交给backend。
 
 固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`依据：已核读basicLogicalOperators.scala的Project/Filter/Join/SubqueryAlias合同、LogicalPlanSuite的真实节点遍历/流标记、DataSourceV2Relation.scala:43–65及Table.java:43–85。此处是PG适配，未移植Spark parser；AstBuilder的查询结果/关系包装入口仅作分层参照，不宣称已搬完整parser或其suite。复用已有永久节点及DuckDB类型/比较绑定，不另造operator树。
 

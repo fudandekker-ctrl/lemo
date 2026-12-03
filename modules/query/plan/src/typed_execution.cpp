@@ -995,6 +995,28 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
             return !task.publishes_output ||
                 *layout.second.begin() == task.partition_id.value_or(task.id);
         };
+        // Coalescing changes the reader's partition domain, not the producer's
+        // Hash modulus. Task IDs need not equal reducer indices, even before
+        // coalescing. Accept only intervals independently derived from the
+        // actual reads and also frozen in the Stage's declared read groups.
+        using DeclaredRead = std::pair<const PhysicalShuffleReadGroup *,size_t>;
+        std::map<const validation_detail::StageEvidence *,std::map<uint32_t,DeclaredRead>> declared_reads;
+        const auto preserves_declared_group = [&](const NodeView &stage,const TaskView &task,
+                const InputPortView &port,const NativeLayout &layout) {
+            if(port.kind!=PartitionReadKind::Shuffle || layout.second.empty())return false;
+            auto cached=declared_reads.emplace(&stage.evidence,std::map<uint32_t,DeclaredRead>{});
+            if(cached.second && stage.evidence.original.shuffle_reads==stage.evidence.shuffle_analysis.groups)
+                for(const auto &read:stage.evidence.shuffle_analysis.groups)
+                    for(size_t i=0;i<read.tasks.size();++i)cached.first->second.emplace(read.tasks[i],DeclaredRead{&read,i});
+            const auto found=cached.first->second.find(task.id);
+            if(found==cached.first->second.end())return false;
+            const auto &read=*found->second.first;const auto index=found->second.second;
+            if(read.buckets!=layout.first || std::none_of(read.inputs.begin(),read.inputs.end(),
+                    [&](const auto &input){return input.exchange==port.exchange;}))return false;
+            const auto begin=read.boundaries.at(index),end=read.boundaries.at(index+1);
+            return begin<end && *layout.second.begin()==begin && *layout.second.rbegin()+1==end &&
+                layout.second.size()==end-begin;
+        };
         std::map<const NativeTaskFragment *,std::map<uint32_t,NativeHashKey>> lineage_indexes;
         std::function<NativeLayout(const TaskView &,uint32_t,const std::vector<uint32_t> &,unsigned)> native_tuple_layout;
         native_tuple_layout=[&](const TaskView &task,uint32_t port_id,const std::vector<uint32_t> &fields,unsigned depth)->NativeLayout {
@@ -1281,7 +1303,9 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                         port->kind!=PartitionReadKind::Narrow,"composite Hash Join requires explicit Shuffle input");
                     if(contract.scope==NativePartitionScope::HashWindow || contract.scope==NativePartitionScope::HashAggregate) {
                         const auto actual=native_group_layout(task,key.port,expected,0);
-                        require(actual && preserves_bucket(task,*actual) && (!layout || *layout==*actual),
+                        require(actual && (preserves_bucket(task,*actual) ||
+                            (contract.scope==NativePartitionScope::HashAggregate &&
+                             preserves_declared_group(stage,task,*port,*actual))) && (!layout || *layout==*actual),
                             contract.scope==NativePartitionScope::HashWindow?
                             "Hash Window has no complete co-located grouping/bucket proof":
                             "Hash Aggregate has no complete co-located grouping/bucket proof");

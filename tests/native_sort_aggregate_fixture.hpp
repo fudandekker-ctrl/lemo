@@ -12,6 +12,11 @@
 #include "lemo/execution/native_preparations.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/sort_exec.hpp"
+#include "lemo/execution/sample_exec.hpp"
+#include "lemo/execution/generate_exec.hpp"
+#include "lemo/catalyst/expressions/generators.hpp"
+#include "lemo/catalyst/expressions/complex_type_creator.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
 #include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
 #include "lemo/execution/aggregate/agg_utils.hpp"
@@ -95,6 +100,7 @@ inline e::PlanningBorrow<const a::SortAggregateExec> sort_node(const a::Aggregat
     return native_rdd::make<a::SortAggregateExec>(r.required_child_distribution_expressions,r.is_streaming,r.num_shuffle_partitions,
         r.grouping_expressions,r.aggregate_expressions,r.aggregate_attributes,r.initial_input_buffer_offset,r.result_expressions,r.child);
 }
+enum class GeneratedInput { None, Duplicates, Empty, Null };
 struct Fixture {
     std::shared_ptr<NativePlanningRuntime> runtime=NativePlanningRuntime::create_native_safe();
     std::shared_ptr<NativeSparkContext> context=NativeSparkContext::create_native_safe(
@@ -110,7 +116,8 @@ struct Fixture {
     Fixture &operator=(const Fixture &)=delete;
     // Request-local record: every Borrow below belongs to this constructor's
     // explicit owner frame; callers export only sealed cores/native artifacts.
-    Fixture(e::PlanningOwnerAccess &access,const TableDefinition &fixed,bool enabled,bool complete,bool empty=false,bool single_final=false,bool cleanup_enabled=true) {
+    Fixture(e::PlanningOwnerAccess &access,const TableDefinition &fixed,bool enabled,bool complete,bool empty=false,bool single_final=false,bool cleanup_enabled=true,
+            GeneratedInput generated=GeneratedInput::None,bool outer=false,std::optional<double> sample_fraction={}) {
         BoundRelation relation{9,"orders","o",fixed};
         relation.definition.files.clear();relation.definition.object_uris.clear();
         relation.definition.file_statistics.clear();relation.definition.file_row_groups.clear();
@@ -126,15 +133,40 @@ struct Fixture {
         auto scan=native_rdd::make<e::datasources::v2::BatchScanExec>(scan_relation->output(),scan_relation->scan(),
             e::SparkPlan::Expressions{},std::optional<c::SortOrder::Ordering>{},table);
         scan->set_logical_link(logical);
-        auto metadata=services->open_compile_session();const auto key=scan->output()[0],value=scan->output()[1];
+        auto metadata=services->open_compile_session();
+        auto key=scan->output()[0];const auto value=scan->output()[1];
+        e::SparkPlan::Ptr input=scan;
+        if(generated!=GeneratedInput::None) {
+            check(!complete,"generated fixture retains its real Partial/Shuffle/Final pair");
+            c::Expression::Ptr collection;
+            const auto list=d::LogicalType::LIST(key->data_type());
+            if(generated==GeneratedInput::Duplicates)
+                collection=native_rdd::make<c::CreateArray>(c::Expression::Children{
+                    key,key,native_rdd::make<c::Literal>(d::Value(key->data_type()))});
+            else collection=native_rdd::make<c::Literal>(generated==GeneratedInput::Empty?
+                d::Value::LIST(key->data_type(),{}):d::Value(list));
+            auto generator=native_rdd::make<c::Explode>(collection);
+            const auto fields=c::LocalRelation::from_schema(access,c::PlanSchema{generator->element_schema_annotations()->fields()})->output();
+            input=native_rdd::make<e::GenerateExec>(generator,e::SparkPlan::Attributes{value},outer,fields,input);
+            logical=native_rdd::make<c::Generate>(generator,std::vector<int32_t>{0},outer,
+                std::optional<std::string>{},fields,logical);
+            input->set_logical_link(logical);
+            key=fields[0];
+        }
         auto count=native_rdd::make<c::AggregateExpression>(bind_native_count(metadata->connection(),value),
             c::AggregateMode::Complete,false,native_rdd::make<c::IsNull>(key));
         auto star=bind_native_count_star(metadata->connection())->to_aggregate_expression();
         a::AggUtils::NamedList groups{key},results{key,native_rdd::make<c::Alias>(count->result_attribute(),"filtered"),
             native_rdd::make<c::Alias>(star->result_attribute(),"rows")};
         a::AggUtils utils(native_rdd::make<native_rdd::PlannerBackend>(dynamic_cast<Compile &>(*metadata).owner()));
-        e::SparkPlan::Ptr input=scan;
         if(empty)input=native_rdd::make<e::FilterExec>(c::Literal::false_literal(),input);
+        if(sample_fraction) {
+            check(generated==GeneratedInput::None,"Sample fixture requires its actual fixed-source input");
+            if(empty) logical=native_rdd::make<c::Filter>(c::Literal::false_literal(),logical);
+            logical=native_rdd::make<c::Sample>(0.0,*sample_fraction,false,int64_t(123),logical);
+            input=native_rdd::make<e::SampleExec>(0.0,*sample_fraction,false,int64_t(123),input);
+            input->set_logical_link(logical);
+        }
         if(complete) {
             // This real Gather is part of the original input, not an artifact
             // introduced to materialize the later core/local-Sort split.

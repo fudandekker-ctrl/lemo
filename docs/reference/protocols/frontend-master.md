@@ -20,6 +20,8 @@
 | WriteResult | request_id | operation、table_id、metadata、rows、revision |
 | LookupWriteReceipt | frontend 派生的 operation、principal | TM 状态及已提交回执，或结构化 SQLSTATE |
 
+`DescribeNative` / `ExplainPlan` 在[独立有界规划池](../../design/master.md#metadata-planning-isolation)完成后回复。登记锁繁忙或队列满返回可重试 `RESOURCE_EXHAUSTED`，停服拒绝返回 `UNAVAILABLE`；已接纳请求保留原 SQLSTATE 错误正文，协作式取消使用 `57014`（客户端期限或主动取消也可能先得到对应传输状态）。超时不保证底层调用已退出；这些只读请求重试不重放查询或写入。
+
 集群请求最多 1 MiB，单个 NativeQuery 的 Protobuf 大小最多 512 KiB；身份限制为 1..80 个受限 ASCII 字符，partitions 为 1..10000，principal 必填且最多 256 字节。NativeQuery 拥有绑定语义、字段和 Schema，不能授予任意物理文件绑定。master 注入的解析器复核授权、固定来源及版本，再进入 C++ lowering 和原调度链。
 
 <a id="query-submission-identity"></a>
@@ -476,6 +478,8 @@ WaitQuery 在登记锁下原子检查终态并接纳等待者，成功接纳时�
 写入在有效末端 Attempt 选择后，Query 锁内裁决进入 publication，再锁外执行原事务提交。此前取消可阻止提交，此后取消返回 terminal，不能把已发布结果改为 cancelled。提交未知保留原 operation ID，不能新建身份盲目追加；WriteResult 确认 operation、目标及提交 revision 后，PG 返回 INSERT 0 rows。提交未知为 08007，确定版本冲突为 40001。PG 本地事务不成为业务表提交权威。
 
 Release/消费过期先停止本地读取，再锁外按 Worker 批量释放保留和删除本地目录；远端确认未知继续由 Worker 计账至 TTL，master 本地 released 不代表远端已经删除。停服关闭游标并排空取数池；不支持 master 重启后的查询恢复、Worker 重启后保留重建或持久游标偏移恢复。
+
+ReleaseQuery 使用[Master 有界清理池](../../design/master.md#queryservice-与-coordinator-的执行终态交接)延迟回复，不占生命周期 RPC 执行线程。登记锁繁忙或队满时返回 RESOURCE_EXHAUSTED，可沿原查询 ID 重试；服务停止接纳时返回 UNAVAILABLE。成功回复仍表示原释放流程已完成，不能把队列接纳当作 released。排队期间已取消的 RPC 不执行释放；执行开始后的客户端超时不回滚清理，结果未知仍按原查询 ID 核对，已移除的 ID 按既有合同拒绝。该接纳不新增消费续租或查询恢复能力。
 
 ## 只读观测
 

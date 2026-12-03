@@ -51,9 +51,11 @@ class MetadataClient {
     MetadataRead begin_read_transaction(const MetadataTable &, const std::string &transaction_id, int64_t revision = 0, const std::string &expected_table_id = {},
                                          std::optional<MetadataIntegerEquality> equality = {}, bool snapshot_only = false,
                                          const CancellationContext & = {});
-    void commit_read_transaction(const MetadataTable &, const std::string &transaction_id);
+    void commit_read_transaction(const MetadataTable &, const std::string &transaction_id,
+                                 const CancellationContext & = {});
     void abort_read_transaction(const MetadataTable &, const std::string &transaction_id);
-    void cancel_read_acquisition(const MetadataTable &, const std::string &transaction_id);
+    void cancel_read_acquisition(const MetadataTable &, const std::string &transaction_id,
+                                 const CancellationContext & = {});
     void begin(const MetadataWrite &);
     void record_write_attempt(const MetadataWrite &, const MetadataFile &, const std::string &worker, bool closed,
                               const std::string &previous_worker, int timeout_ms,

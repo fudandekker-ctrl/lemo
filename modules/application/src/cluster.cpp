@@ -426,10 +426,6 @@ bool run_cluster_cli(int argc,char **argv) {
             {strategy, native_optimizer, auto_broadcast, auto_broadcast_threshold_bytes, non_equi_broadcast_max_rows,
              adaptive_coalesce, source_aqe_enabled, source_coalesce_enabled, source_exchange_reuse,
              reuse_hash_partitioning, exchange_reuse, state_aggregates});
-        const auto lower_duckdb = [lower_with_scope,master_iceberg_scan](const auto &query, uint32_t partitions, const std::string &principal,
-            const lemo::PlanningCheck &check_cancelled) {
-            return lower_with_scope(query, partitions, principal, check_cancelled, std::nullopt, {},master_iceberg_scan,PlanningEngine::DuckDB);
-        };
         const auto lower = [lower_with_scope,master_iceberg_scan,planning_engine](const auto &query, uint32_t partitions, const std::string &principal,
             const lemo::PlanningCheck &check_cancelled) {
             return lower_with_scope(query, partitions, principal, check_cancelled, std::nullopt, {},master_iceberg_scan,planning_engine);
@@ -440,10 +436,16 @@ bool run_cluster_cli(int argc,char **argv) {
                 for(const auto &name:names)bindings.push_back(lemo::source_binding(name,resolve(name,{},lemo::SourceAccess::Describe)));
                 return bindings;
             },std::move(source_catalogs),
-            lemo::QueryWritePreparer(lower_duckdb,lower_with_scope,planning_runtime,authorize,internal_tables,
+            lemo::QueryWritePreparer(lower_with_scope,planning_engine,planning_runtime,authorize,internal_tables,
                 catalog_tables,catalog_endpoint,internal_warehouse,transaction_cleanup,iceberg_metadata,metadata_writes,internal_target),
-            [planning_runtime,fixed_sources](const lemo::NativeAnalysisRequest &request,const std::string &principal) {
-                return lemo::analyze_native_query(request,fixed_sources(request.query,principal,lemo::SourceAccess::Describe),planning_runtime);
+            [planning_runtime,fixed_sources](const lemo::NativeAnalysisRequest &request,const std::string &principal,
+                    const lemo::PlanningCheck &check) {
+                check();
+                auto sources=fixed_sources(request.query,principal,lemo::SourceAccess::Describe,check);
+                check();
+                auto result=lemo::analyze_native_query(request,sources,planning_runtime);
+                check();
+                return result;
             },lemo::QuerySchemaControl(authorize,internal_target,managed_target,catalog_endpoint,iceberg_metadata),
             lemo::QueryWriteReceiptLookup(authorize,catalog_endpoint,iceberg_metadata),
             [lower_with_scope,master_iceberg_scan,planning_engine](const lemo::NativeQuery &query,uint32_t partitions,

@@ -10,6 +10,9 @@ class Filter : public execution::PlanningHeapObject {
 public:
     using Ptr = execution::PlanningBorrow<const Filter>;
     virtual ~Filter() = 0;
+    virtual bool equals(const Filter &other) const { return this == &other; }
+    virtual size_t hash_code() const { return std::hash<const void *>{}(this); }
+    virtual std::string to_string() const { return "Filter"; }
 protected:
     explicit Filter(execution::PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 };

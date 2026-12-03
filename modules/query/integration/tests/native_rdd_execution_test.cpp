@@ -1,3 +1,5 @@
+#include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
+#include "lemo/execution/sample_exec.hpp"
 #include <cstdlib>
 #include "../../../../tests/registered_cluster_fixture.hpp"
 #include "lemo/worker/server.hpp"
@@ -560,6 +562,253 @@ void union_cutoff_ordinals(const Directory &directory,const TableDefinition &fix
 // Exercise the production QE readiness gate as well as the already installed
 // RDD/EP composition. Source-specific backend fixtures cannot detect a stale
 // whole-query Scan/P/F whitelist in QueryExecution::to_rdd.
+void sample_composition(const Directory &directory, const TableDefinition &fixed) {
+    std::vector<NativeCheck> checks;
+    e::PlanningHeapHost host;
+    host.invoke([&](e::PlanningOwnerAccess &) {
+        auto root = util::ThreadContext::bind_root(); test::initialize_planner_conf();
+        for (bool optional : {false,true}) for (double fraction : {0.0,0.5,1.0}) for (unsigned shape = 0; shape < 6; ++shape) {
+            auto session = make<Session>(directory.path / ("sample-services-" + std::to_string(optional) + "-" + std::to_string(fraction) + "-" + std::to_string(shape)));
+            if (!optional) session->disable_optional_preparations();
+            auto input = source_only(session, fixed);
+            auto sampled = make<c::Sample>(0.0, fraction, false, int64_t(123), input);
+            LP logical = sampled;
+            const auto sorted = [&](LP child) -> LP {
+                return make<c::Sort>(c::SortOrder::Ordering{
+                    make<c::SortOrder>(child->output()[0], c::SortDirection::descending(), c::NullOrdering::nulls_last()),
+                    make<c::SortOrder>(child->output()[1], c::SortDirection::descending())}, false, child);
+            };
+            if (shape == 1 || shape == 3 || shape == 5) logical = sorted(logical);
+            if (shape == 5) logical = make<c::Project>(c::Project::ProjectList{
+                logical->output()[0],logical->output()[1]}, logical);
+            if (shape >= 2) logical = make<c::LocalLimit>(make<c::Literal>(d::Value::INTEGER(7)), logical);
+            if (shape == 4) logical = sorted(logical);
+            auto query = make<e::QueryExecution>(session, logical);
+            auto execution = lower_native_rdd_execution(query->to_rdd(), {p::PlanId(900),0}, p::SessionId(901));
+            check(execution.query.stages.size() == 1 && execution.query.stages[0].tasks.size() == 3,
+                "Sample added a materialization Stage or changed fixed source partition count");
+            size_t seen = 0;
+            for (const auto &task : execution.query.stages[0].tasks) {
+                const auto &fragment = plan_native_fragment(execution.query.stages[0],task);
+                // Every fused variant must bind the sampler to the actual
+                // logical Partition, independently of SourceSplit's ID.
+                for (const auto &node : decode_native_region(fragment).nodes) if (is_native_sample(node.fragment)) {
+                    check(node.partition_id == std::optional<uint32_t>(task.id), "Sample node lost its actual input Partition");
+                    ++seen;
+                }
+            }
+            check(seen == 3, "Sample EP omitted a partition-bound sampler");
+            auto corrupt = decode_native_region(plan_native_fragment(execution.query.stages[0],execution.query.stages[0].tasks[0]));
+            for (auto &node : corrupt.nodes) if (is_native_sample(node.fragment)) node.partition_id.reset();
+            rejects([&] { make_native_region_base(corrupt,plan_native_fragment(execution.query.stages[0],
+                execution.query.stages[0].tasks[0]).sources); }, "missing or foreign Partition");
+            Rows expected;
+            const auto paths = std::vector<std::filesystem::path>{directory.path/"a.parquet",directory.path/"b.parquet",directory.path/"a.parquet"};
+            for (size_t i = 0; i < paths.size(); ++i) {
+                auto sql = "SELECT * FROM read_parquet(" + sql_string(paths[i].string()) + ")" +
+                    (fraction == 0 ? " WHERE FALSE" : " USING SAMPLE bernoulli (" + std::to_string(fraction * 100) +
+                        " PERCENT) REPEATABLE (" + std::to_string(123+i) + ")");
+                const std::string ordering = " ORDER BY 1 DESC NULLS LAST,2 DESC";
+                if (shape == 1 || shape == 3 || shape == 5) sql = "SELECT * FROM (" + sql + ")" + ordering;
+                if (shape >= 2) sql = "SELECT * FROM (" + sql + ") LIMIT 7";
+                if (shape == 4) sql = "SELECT * FROM (" + sql + ")" + ordering;
+                auto result = session->connection()->Query(sql); if (result->HasError()) result->ThrowError();
+                while (auto chunk = result->Fetch()) for (d::idx_t row = 0; row < chunk->size(); ++row) {
+                    std::string line;
+                    for (d::idx_t column = 0; column < chunk->ColumnCount(); ++column) {
+                        if (column) line += '|'; const auto value = chunk->GetValue(column,row);
+                        line += value.IsNull() ? "NULL" : value.ToString();
+                    }
+                    expected.push_back(std::move(line));
+                }
+            }
+            std::sort(expected.begin(),expected.end());
+            checks.push_back({execution,directory.path/("sample-first-"+std::to_string(checks.size())),expected,0,
+                "Worker Sample differs from its partition-seeded native oracle"});
+            checks.push_back({execution,directory.path/("sample-replay-"+std::to_string(checks.size())),expected,0,
+                "Worker Sample replay changed after planning heap release"});
+        }
+    });
+    host.collect(); host.close(); verify_native_checks(checks);
+}
+void sample_aggregate_composition(const Directory &directory) {
+    Directory input_directory; const auto fixed = files(input_directory);
+    const auto null_file = input_directory.path/"sample-null-values.parquet";
+    const auto other_first = input_directory.path/"other-a.parquet", other_second = input_directory.path/"other-b.parquet";
+    const auto other_null = input_directory.path/"other-null-values.parquet";
+    {
+        DuckDBExecutor writer((input_directory.path/"null-writer").string());
+        writer.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,NULL::BIGINT),(1,NULL),(1,NULL),(2,NULL))t(key,value)) TO "+
+            sql_string(null_file.string())+" (FORMAT PARQUET)");
+        writer.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,10::BIGINT,1::BIGINT),(1,10,NULL),(1,10,2),"
+            "(1,NULL,3),(2,20,NULL),(3,NULL,4),(4,30,NULL))t(key,value,other_value)) TO "+sql_string(other_first.string())+" (FORMAT PARQUET)");
+        writer.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,10::BIGINT,NULL::BIGINT),(1,10,5),"
+            "(1,NULL,NULL),(2,20,6),(3,NULL,7),(4,30,NULL))t(key,value,other_value)) TO "+sql_string(other_second.string())+" (FORMAT PARQUET)");
+        writer.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,NULL::BIGINT,1::BIGINT),(1,NULL,NULL),"
+            "(1,NULL,2),(2,NULL,3))t(key,value,other_value)) TO "+sql_string(other_null.string())+" (FORMAT PARQUET)");
+    }
+    const auto null_fixed = discover_parquet_table({null_file,null_file,null_file});
+    const auto other_fixed = discover_parquet_table({other_first,other_second,other_first});
+    const auto other_null_fixed = discover_parquet_table({other_null,other_null,other_null});
+    std::vector<NativeCheck> checks; std::optional<size_t> distinct_replay, mixed_replay, column_replay, other_replay;
+    e::PlanningHeapHost host;
+    host.invoke([&](e::PlanningOwnerAccess &) {
+        auto root = util::ThreadContext::bind_root(); test::initialize_planner_conf();
+        size_t scenario = 0;
+        // Forms 10..15 repeat the DISTINCT source shapes with one ordinary COUNT(*).
+        // Forms 16..21 use one ordinary COUNT(value), preserving NULL-sensitive updates.
+        // Forms 22..27 count another nullable column outside the dedup key tuple.
+        for (bool optional : {false,true}) for (unsigned form = 0; form < 28; ++form) for (double fraction : {0.0,0.5,1.0}) {
+            const bool other_column = form >= 22;
+            const bool column_count = form >= 16;
+            const bool mixed = form >= 10;
+            const unsigned shape = other_column ? form-18 : column_count ? form-12 : mixed ? form-6 : form;
+            const bool distinct = shape >= 4, all_null = shape >= 8;
+            const bool grouped = shape == 1 || (distinct && shape%2 == 1), zero_columns = shape == 2 || shape == 3;
+            const bool empty_input = shape == 3 || shape == 6 || shape == 7;
+            const auto number = scenario++;
+            auto session = make<Session>(directory.path/("sample-aggregate-services-"+std::to_string(number)));
+            if (!optional) session->disable_optional_preparations();
+            LP input = source_only(session,other_column ? (all_null ? other_null_fixed : other_fixed) : (all_null ? null_fixed : fixed));
+            if (empty_input) input = make<c::Filter>(make<c::LessThan>(input->output()[0],make<c::Literal>(d::Value::BIGINT(-1))),input);
+            auto sampled = make<c::Sample>(0.0,fraction,false,int64_t(123),input);
+            c::LogicalPlan::Expressions groups; c::Aggregate::AggregateList results;
+            if (zero_columns) results.push_back(make<c::Alias>(bind_native_count_star(*session->connection())->to_aggregate_expression(),"n"));
+            else if (distinct) {
+                if (grouped) { groups.push_back(sampled->output()[0]); results.push_back(sampled->output()[0]); }
+                auto call = make<c::AggregateExpression>(bind_native_count(*session->connection(),sampled->output()[1]),c::AggregateMode::Complete,true);
+                results.push_back(make<c::Alias>(call,"n"));
+                if (mixed) results.push_back(make<c::Alias>((column_count ?
+                    bind_native_count(*session->connection(),sampled->output()[other_column ? 2 : 1]) :
+                    bind_native_count_star(*session->connection()))->to_aggregate_expression(),"rows"));
+            } else {
+                auto value = sampled->output()[1];
+                auto count = bind_native_count(*session->connection(),value)->to_aggregate_expression();
+                auto sum = bind_native_sum(*session->connection(),value)->to_aggregate_expression();
+                auto avg = bind_native_catalyst_aggregate(*session->connection(),"avg",{value})->to_aggregate_expression();
+                if (grouped) { groups.push_back(sampled->output()[0]); results.push_back(sampled->output()[0]); }
+                results.push_back(make<c::Alias>(count,"n")); results.push_back(make<c::Alias>(sum,"s")); results.push_back(make<c::Alias>(avg,"a"));
+            }
+            auto query = make<e::QueryExecution>(session,make<c::Aggregate>(groups,results,sampled));
+            if (other_column) check(query->optimized_plan()->exists([&](const LP &node) {
+                const auto sample = cast<c::Sample>(node); if (!sample) return false;
+                bool has_value = false, has_other = false;
+                for (const auto &field : sample->output()) {
+                    has_value |= field->expr_id() == sampled->output()[1]->expr_id();
+                    has_other |= field->expr_id() == sampled->output()[2]->expr_id();
+                }
+                return has_value && has_other;
+            }), "ColumnPruning dropped a required DISTINCT/ordinary COUNT column before Sample");
+            if (zero_columns && !empty_input && optional && fraction == 0.5) {
+                auto public_zero = make<e::QueryExecution>(session,make<c::Project>(c::Project::ProjectList{},sampled));
+                rejects([&] { lower_native_rdd_execution(public_zero->to_rdd(),{p::PlanId(912),0},p::SessionId(913)); },
+                    "zero-column public result");
+            }
+            if (zero_columns) check(query->optimized_plan()->exists([](const LP &node) {
+                const auto sample = cast<c::Sample>(node); return sample && sample->output().empty();
+            }), "default ColumnPruning did not produce the zero-business Sample under COUNT(*)");
+            size_t hashes = 0;
+            query->executed_plan()->foreach([&](const e::SparkPlan::Ptr &node) {
+                if (cast<e::aggregate::HashAggregateExec>(node)) ++hashes;
+            });
+            check(hashes == (distinct ? 4U : 2U), "Sample aggregate did not preserve its actual key/count or ordinary phase chain");
+            auto execution = lower_native_rdd_execution(query->to_rdd(),{p::PlanId(910),0},p::SessionId(911));
+            check(execution.query.stages.size() == (distinct ? 3U : 2U), "Sample aggregate lost a required Shuffle or added a Stage");
+            size_t samplers = 0;
+            for (const auto &stage : execution.query.stages) for (const auto &task : stage.tasks) {
+                const auto &fragment = plan_native_fragment(stage,task);
+                if (!is_native_region(fragment)) continue;
+                for (const auto &node : decode_native_region(fragment).nodes) if (is_native_sample(node.fragment)) {
+                    ++samplers; const auto controls = decode_native_sample(node.fragment).sample;
+                    check(stage.id != execution.query.result_stage && node.partition_id == std::optional<uint32_t>(task.id) &&
+                        controls.seed == 123 && controls.partitions == 3 && controls.fraction == fraction,
+                        "Sample aggregate rebound its seed to the reducer or Final recomputed sampling");
+                }
+            }
+            check(samplers == 3, "Sample aggregate omitted or duplicated a source-partition sampler");
+            std::string sampled_sql;
+            const auto paths = other_column ? (all_null ? std::vector<fs::path>{other_null,other_null,other_null} :
+                std::vector<fs::path>{other_first,other_second,other_first}) : all_null ? std::vector<fs::path>{null_file,null_file,null_file} :
+                std::vector<fs::path>{input_directory.path/"a.parquet",input_directory.path/"b.parquet",input_directory.path/"a.parquet"};
+            for (size_t i = 0; i < paths.size(); ++i) {
+                if (i) sampled_sql += " UNION ALL ";
+                sampled_sql += "(SELECT * FROM (SELECT * FROM read_parquet("+sql_string(paths[i].string())+")"+
+                    (empty_input ? " WHERE key < -1" : "")+")"+
+                    (fraction == 0 ? " WHERE FALSE" : " USING SAMPLE bernoulli ("+std::to_string(fraction*100)+
+                        " PERCENT) REPEATABLE ("+std::to_string(123+i)+")")+")";
+            }
+            const auto expected_sql = "WITH sampled AS MATERIALIZED ("+sampled_sql+") SELECT "+
+                std::string(grouped ? "key," : "")+(zero_columns ? "count(*)" : distinct ? "count(DISTINCT value)" : "count(value),sum(value),avg(value)")+
+                (other_column ? ",count(other_value)" : column_count ? ",count(value)" : mixed ? ",count(*)" : "")+" FROM sampled"+(grouped ? " GROUP BY key" : "");
+            auto expected = session->connection()->Query(expected_sql); if (expected->HasError()) expected->ThrowError();
+            Rows rows;
+            while (auto chunk = expected->Fetch()) for (d::idx_t row = 0; row < chunk->size(); ++row) {
+                std::string line;
+                for (d::idx_t col = 0; col < chunk->ColumnCount(); ++col) {
+                    if (col) line += '|'; const auto cell = chunk->GetValue(col,row); line += cell.IsNull() ? "NULL" : cell.ToString();
+                }
+                rows.push_back(std::move(line));
+            }
+            std::sort(rows.begin(),rows.end());
+            if (fraction == 0 || empty_input) check(grouped ? rows.empty() : rows == (mixed ? Rows{"0|0"} : (zero_columns || distinct) ? Rows{"0"} : Rows{"0|NULL|NULL"}),
+                "Sample zero-rate aggregate oracle changed grouped/global empty semantics");
+            if (all_null && fraction == 1) {
+                if (other_column) check(rows == (grouped ? Rows{"1|0|3","2|0|3","NULL|0|3"} : Rows{"0|9"}),
+                    "NULL DISTINCT values must not discard non-NULL ordinary COUNT inputs or groups");
+                else if (column_count) check(rows == (grouped ? Rows{"1|0|0","2|0|0","NULL|0|0"} : Rows{"0|0"}),
+                    "all-NULL mixed argument COUNT must retain groups while both counts stay zero");
+                else if (mixed) check(rows == (grouped ? Rows{"1|0|6","2|0|3","NULL|0|3"} : Rows{"0|12"}),
+                    "all-NULL mixed COUNT must retain groups and every original row occurrence");
+                else check(grouped ? rows.size() == 3 : rows == Rows{"0"},
+                    "all-NULL DISTINCT source must retain its groups and return a global zero");
+            }
+            if (column_count && !all_null && !empty_input && fraction == 1) {
+                if (other_column) check(rows == (grouped ? Rows{"1|1|5","2|1|1","3|0|3","4|1|0","NULL|1|2"} : Rows{"3|11"}),
+                    "different-column COUNT lost independent NULLs, repeated u inputs or the exact v key domain");
+                else check(rows == (grouped ? Rows{"1|0|0","2|1|3","3|1|1","NULL|2|3"} : Rows{"4|7"}),
+                    "mixed COUNT(value) must ignore NULLs and preserve repeated non-NULL occurrences");
+            }
+            // Keep this fixture's existing timeout/resource contract: compile
+            // the whole DISTINCT matrix, execute scope-representative cases.
+            const bool execute_case = !distinct || (optional && shape <= 5) ||
+                (!optional && shape <= 5 && fraction == 0.5) || (optional && all_null && fraction == 1) ||
+                (!optional && (shape == 6 || shape == 7) && fraction == 0.5);
+            if (!execute_case) continue;
+            if (distinct && !grouped && !empty_input && !all_null && optional && fraction == 0.5)
+                (other_column ? other_replay : column_count ? column_replay : mixed ? mixed_replay : distinct_replay) = checks.size();
+            checks.push_back({std::move(execution),directory.path/("sample-aggregate-run-"+std::to_string(number)),rows,0,
+                "Sample Hash Partial/Shuffle/Final differs from independently sampled DuckDB input"});
+        }
+    });
+    host.collect(); host.close();
+    WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"sample-aggregate-worker-a"); first.start();
+    WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"sample-aggregate-worker-b"); second.start();
+    d::DuckDB database(nullptr); d::Connection reader(database);
+    check(distinct_replay.has_value(),"positive-rate Sample DISTINCT replay case was not prepared");
+    check(mixed_replay.has_value(),"positive-rate Sample mixed COUNT replay case was not prepared");
+    check(column_replay.has_value(),"positive-rate Sample mixed COUNT(value) replay case was not prepared");
+    check(other_replay.has_value(),"positive-rate Sample mixed COUNT(other_value) replay case was not prepared");
+    for (size_t iteration = 0; iteration < checks.size()+5; ++iteration) {
+        const auto &entry = checks.at(iteration == checks.size() ? 7 : iteration == checks.size()+1 ? *distinct_replay :
+            iteration == checks.size()+2 ? *mixed_replay : iteration == checks.size()+3 ? *column_replay :
+            iteration == checks.size()+4 ? *other_replay : iteration);
+        test::RegisteredCoordinator coordinator(entry.directory/std::to_string(iteration),{first.endpoint(),second.endpoint()});
+        const auto result_path = coordinator.execute(entry.execution.query);
+        auto result = reader.Query("SELECT * FROM read_parquet("+sql_string(result_path.string())+")");
+        if (result->HasError()) result->ThrowError();
+        Rows actual;
+        while (auto chunk = result->Fetch()) for (d::idx_t row = 0; row < chunk->size(); ++row) {
+            std::string line;
+            for (d::idx_t col = 0; col < chunk->ColumnCount(); ++col) {
+                if (col) line += '|'; const auto cell = chunk->GetValue(col,row); line += cell.IsNull() ? "NULL" : cell.ToString();
+            }
+            actual.push_back(std::move(line));
+        }
+        std::sort(actual.begin(),actual.end()); check(entry.expected && actual == *entry.expected,entry.message);
+    }
+    input_directory.success = true;
+}
+
 void basic_composition(const Directory &directory, const TableDefinition &fixed) {
     std::vector<NativeCheck> checks;
     e::PlanningHeapHost host;
@@ -1180,6 +1429,6 @@ int main() {
         for(unsigned file=0;file<2;++file)writer.query("COPY (SELECT CASE WHEN i%17=0 THEN NULL ELSE i+"+std::to_string(file*5000)+
             " END::BIGINT key,CASE WHEN i%3=0 THEN NULL ELSE i*10 END::BIGINT value FROM range(5000)t(i)) TO "+sql_string((file?b:a).string())+" (FORMAT PARQUET,ROW_GROUP_SIZE 2048)");
         auto fixed=discover_parquet_table({a,b,a});fixed.snapshot=SourceSnapshot{"uuid",11,"hdfs://nn/metadata-11.json",42};
-        metrics_completion(directory);actual_ep(directory,fixed);union_cutoff_ordinals(directory,fixed);basic_composition(directory,fixed);expand_composition(directory);cartesian_partition_pairs(directory,fixed);cartesian_conditions(directory);directory.success=true;std::cout<<"native RDD to validated Worker EP passed\n";return 0;
+        metrics_completion(directory);actual_ep(directory,fixed);sample_composition(directory,fixed);sample_aggregate_composition(directory);union_cutoff_ordinals(directory,fixed);basic_composition(directory,fixed);expand_composition(directory);cartesian_partition_pairs(directory,fixed);cartesian_conditions(directory);directory.success=true;std::cout<<"native RDD to validated Worker EP passed\n";return 0;
     } catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
 }

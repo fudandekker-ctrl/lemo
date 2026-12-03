@@ -40,10 +40,12 @@ NativeSparkContext::NativeCallSiteCapture native_read_stack_call_site_capture();
 // Application-owned environment, shared across requests. Each request and each
 // native compilation obtains a separate Connection from this exact runtime.
 // The entry composes a real planning-only RDD provider, never Worker callbacks.
-// Compilation and retained observers share this application heap host owner;
-// the host facade stays private and observer leases have no close authority.
-// Advanced collaborators are explicit external roots belonging to one Host.
-// The managed Session borrows them in that Host and stores only Members.
+// Each default compilation creates its own heap/owner and collaborator roots.
+// Its subqueries and retained observers stay in that same planning domain;
+// observer roots/leases keep it alive after compile returns and have no close
+// authority. Independent compilations never queue behind one application heap.
+// Advanced composition may explicitly supply one Host and its collaborator
+// roots; those compilations deliberately use the supplied domain.
 struct NativeReadPlanningRoots {
     execution::PlanningRoot<const catalyst::CatalogManager> catalog;
     execution::PlanningRoot<const catalyst::HintErrorHandler> hints;
@@ -75,8 +77,11 @@ public:
     NativeReadCompilationResult compile(const NativeQuery &, TableCatalog fixed,
         std::shared_ptr<sql::internal::SQLConf>, Configure,
         physical::PlanIdentity, physical::SessionId, const PlanningCheck &,
-        const std::optional<Schema> &storage_output_schema = {}, PlanningJobExecutor *jobs = nullptr) const;
+        const std::optional<Schema> &storage_output_schema = {}, PlanningJobExecutor *jobs = nullptr,
+        bool table_write = false) const;
 private:
+    // Present only for explicit advanced composition. The default application
+    // owns native services, never a process-wide managed planning domain.
     const std::shared_ptr<execution::PlanningHeapHost> planning_heap_;
     const std::shared_ptr<NativePlanningRuntime> runtime_;
     const std::shared_ptr<NativeSparkContext> context_;

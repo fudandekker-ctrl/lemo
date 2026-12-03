@@ -136,6 +136,8 @@ AQE 可在未派发消费链上重映射完整桶/生产者集合；StageOutputT
 
 AQE coalesce 合并相邻读取区间，保留原始 bucket；skew 使用 map 子区间与分区配对合同；广播转换保留完整 build 域及各 probe map 域。生产 Task 数变化时重新绑定完整 map 域，不能未经证明搬用部分 map 范围。完整性校验对读取矩形做区间扫描，证明无缺失、重复和跨桶读取；配对算子证明两侧分组乘积覆盖，不枚举其块对。关闭 AQE 的基础计划同样使用共享依赖并接受相同校验。
 
+Hash Aggregate 可消费同一 Task 持有的连续 reducer 区间：实际输入推导出的读组必须与 Stage 冻结声明一致，Task、Exchange、原始 bucket 数及区间边界须逐项匹配；分组键仍须包含实际 Hash 路由键，完整 mapper 覆盖和重复块校验照常执行。未合并读组同样按此对应关系证明单桶归属，不要求 Task ID 等于 reducer 编号或按计划存储顺序排列。未声明读组不能凭输入桶集合或 Task ID 自行取得合并资格。此处对照固定 Spark 4.0.1 的 `AQEShuffleReadExec.outputPartitioning`：`CoalescedHashPartitioning` 保留原 Hash 域并记录 `CoalescedBoundary`；`CoalesceShufflePartitionsSuite` 的 aggregate operator 场景核对独立结果及合并后分区数。本项目复用原有读组与校验视图，不新增分区协议；未运行上游测试。
+
 校验展开原生执行区域时，共享读取和生产 Exchange 域都使用该校验视图重绑定后的节点与端口。复用校验结果时，map 或 bucket 区间变化会触发重新校验。
 
 `OutputTracker` 仍是选中输出的唯一权威。Coordinator 在控制回合从已接纳输出生成不可变 metadata lease：token 绑定查询、Exchange、完整 map 域、每个选中 Attempt/incarnation 和输出内容摘要；每个 Exchange 共享一次。Task 派发只带 token、范围与 metadata endpoint。`Cluster.ShuffleMetadata` 每页最多128块，Worker 以完整 token/范围/cursor 为键保留1 MiB有界派生缓存，按原始 bucket/map 顺序解析。lease 由 Task factory/发送请求持有，注册表只留弱引用；旧读者不会混入新 Attempt。退役、查询取消和 RPC 错误仍被检查，不引入第二份恢复状态。

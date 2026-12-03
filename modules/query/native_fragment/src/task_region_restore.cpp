@@ -95,9 +95,12 @@ struct RegionConnections : d::ClientContextState {
 d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connection,
     const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs, bool metadata,
     const NativeTaskOutputFactory &outputs, const NativeTaskRegion *cached,
-    std::optional<NativeRegionRecipeSelection> recipe) {
+    std::optional<NativeRegionRecipeSelection> recipe, std::optional<uint32_t> sample_partition) {
     const auto decoded = cached ? NativeTaskRegion{} : decode_native_region(fragment);
     const auto &region = cached ? *cached : decoded;
+    if (sample_partition && !std::any_of(region.nodes.begin(), region.nodes.end(),
+            [](const auto &node) { return is_native_sample(node.fragment); }))
+        throw std::invalid_argument("foreign Sample partition override");
     auto lifetime = connection.context->registered_state->GetOrCreate<RegionConnections>("lemo_execution_region_connections_v1");
     lifetime->connections.clear();
     std::vector<std::shared_ptr<NativeLogicalPlan>> plans;
@@ -152,7 +155,11 @@ d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connec
         auto plan = std::make_shared<NativeLogicalPlan>();
         const auto partition = recipe && node.computation_identity == recipe->computation_identity ?
             std::optional<uint32_t>(recipe->partition) : node.partition_id;
-        if (partition) {
+        if (is_native_sample(node.fragment)) {
+            const auto selected = sample_partition ? sample_partition : partition;
+            plan->root = restore_task_node(local, node.fragment, external, internal, metadata,
+                &plan->shared_references, selected);
+        } else if (partition) {
             if (!external.empty() || !internal.empty()) throw std::invalid_argument("partition recipe acquired external inputs");
             plan->root = restore_native_task(local,node.fragment,{}, {}, {},
                 node.fragment.collection_partitions ? partition : std::optional<uint32_t>{},
@@ -280,7 +287,7 @@ NativeRegionRecipeSelection qualify_native_region_recipe(const TaskComputationBa
 
 NativeLogicalPlan restore_native_task_plan(d::Connection &connection,const NativeTaskFragment &fragment) {
     validate_native_task_fragment(fragment);
-    if (is_native_tail(fragment)) {
+    if (is_native_tail(fragment) || is_native_sample(fragment)) {
         NativeLogicalPlan result;
         result.root = restore_task_node(connection, fragment, {}, {}, true, nullptr);
         result.types = result.root->types;

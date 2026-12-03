@@ -1,3 +1,9 @@
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/analysis/stack_type_coercion.hpp"
+#include <limits>
+#include "lemo/native_planning/state.hpp"
+#include "lemo/spark_task/generate.hpp"
+#include "lemo/catalyst/expressions/generators.hpp"
 #include "lemo/spark_task/replicate_rows.hpp"
 #include <duckdb/planner/operator/logical_get.hpp>
 #include "lemo/native_planning/fragment.hpp"
@@ -163,6 +169,426 @@ void replicate_rows_contract() {
         downgraded = task; downgraded.format_version = 95;
         rejects([&] { lemo::validate_native_task_fragment(downgraded); }, "native fragment");
     }
+}
+void array_generate_contract() {
+    for (bool positional : {false, true}) for (bool outer : {false, true}) {
+        d::DuckDB database(nullptr); d::Connection sender(database);
+        const auto id = attribute("id");
+        const auto array = planning_node<c::AttributeReference>("items", d::LogicalType::LIST(d::LogicalType::INTEGER));
+        const auto leaf = planning_node<Input>(e::SparkPlan::Attributes{id, array}, planning_node<c::UnknownPartitioning>(2));
+        c::PlanningBorrow<const c::Generator> generator;
+        if (positional) generator = planning_node<c::PosExplode>(array);
+        else generator = planning_node<c::Explode>(array);
+        auto access = c::CurrentAccess::get();
+        auto generated = c::LocalRelation::from_schema(access, c::PlanSchema{generator->element_schema_annotations()->fields()})->output();
+        if (outer) for (auto &field : generated) field = field->with_nullability(true);
+        const auto node = planning_node<e::GenerateExec>(generator, e::SparkPlan::Attributes{id, array}, outer, generated, leaf);
+        lemo::NativeFragmentSource source{1, "array-generate-input", {"id", "items"}, {id->data_type(), array->data_type()}};
+        lemo::register_native_fragment_source(sender, source);
+        uint64_t next = 30000;
+        lemo::NativeTaskRegionOptions options; options.allocate_index = [&] { return d::TableIndex(next++); };
+        lemo::NativeTaskInputBinding binding{leaf, [](d::Connection &connection, const lemo::NativeTaskIndexAllocator &) {
+            return input(connection, "SELECT * FROM " + lemo::native_source_function(1) + "()");
+        }};
+        lemo::NativeLogicalPlan plan;
+        plan.root = lemo::compile_native_task_region(sender, node, {binding}, options);
+        plan.types = plan.root->types;
+        for (auto field : node->output()) plan.names.emplace_back(field->name());
+        const auto fragment = lemo::serialize_native_seeded_generator_fragment(sender, plan);
+        check(fragment.seeded_generator && fragment.generators && !fragment.expand && !fragment.replicate_rows &&
+            fragment.partitioning && fragment.partitioning->scope == lemo::NativePartitionScope::RowLocal,
+            "array Generate must reuse the existing exact streaming-series capability");
+        const lemo::NativeTaskSource task_source{1, source.identity, lemo::native_intermediate_schema(source.types)};
+        const auto task = lemo::native_task_fragment(fragment, {task_source}, lemo::native_intermediate_schema(plan.types));
+        check(task.format_version == 42 && task.state_codec, "array Generate lost the existing typed nested-input Generator format");
+        d::DuckDB independent(nullptr); d::Connection receiver(independent);
+        lemo::register_native_fragment_source(receiver, source);
+        const std::string rows = "SELECT * FROM (VALUES (1::INTEGER,[10,NULL,10]::INTEGER[]),"
+            "(2,[]::INTEGER[]),(3,NULL::INTEGER[]),(4,[99]::INTEGER[]))t(id,items)";
+        auto result = execute(receiver, lemo::restore_native_fragment(receiver, fragment, {{source, rows}}));
+        check(result->RowCount() == (outer ? 6 : 4), "array Generate changed NULL/empty/duplicate cardinality");
+        size_t null_elements = 0, outer_rows = 0;
+        for (size_t i = 0; i < result->RowCount(); ++i) {
+            const auto key = result->Collection().GetValue(0, i).GetValue<int>();
+            const auto value = result->Collection().GetValue(positional ? 3 : 2, i);
+            if (value.IsNull()) ++null_elements;
+            if (key == 2 || key == 3) {
+                ++outer_rows;
+                check(outer && value.IsNull(), "outer Generate did not preserve the empty input occurrence");
+                if (positional) check(result->Collection().GetValue(2, i).IsNull(), "outer position must be NULL, not zero");
+            } else if (positional) {
+                const auto position = result->Collection().GetValue(2, i);
+                check(!position.IsNull() && position.type() == d::LogicalType::INTEGER,
+                    "array position must retain its non-NULL zero-based Int identity");
+                const auto ordinal = position.GetValue<int>();
+                check((key == 1 && ordinal >= 0 && ordinal < 3 && (ordinal == 1 ? value.IsNull() : value == d::Value::INTEGER(10))) ||
+                    (key == 4 && ordinal == 0 && value == d::Value::INTEGER(99)), "array position/value association changed");
+            }
+            if (key == 1) check(result->Collection().GetValue(1, i).type() == array->data_type(),
+                "Generate lost its retained array payload type");
+        }
+        check(outer_rows == (outer ? 2 : 0) && null_elements == (outer ? 3 : 1),
+            "array Generate confused a NULL element with a NULL/empty array");
+        auto empty = execute(receiver, lemo::restore_native_fragment(receiver, fragment,
+            {{source, "SELECT NULL::INTEGER id,NULL::INTEGER[] items WHERE false"}}));
+        check(empty->RowCount() == 0, "outer Generate manufactured rows for an empty input relation");
+        auto batched = execute(receiver, lemo::restore_native_fragment(receiver, fragment,
+            {{source, "SELECT 1::INTEGER id,range(0,5000)::INTEGER[] items"}}));
+        check(batched->RowCount() == 5000, "array Generate lost rows across native vector batches");
+    }
+    for (bool null_array : {false, true}) {
+        d::DuckDB database(nullptr); d::Connection connection(database);
+        const auto fixed = planning_node<c::AttributeReference>("items", d::LogicalType::ARRAY(d::LogicalType::INTEGER, 2));
+        const auto leaf = planning_node<Input>(e::SparkPlan::Attributes{fixed}, planning_node<c::SinglePartition>());
+        const auto generator = planning_node<c::PosExplode>(fixed);
+        auto access = c::CurrentAccess::get();
+        auto output = c::LocalRelation::from_schema(access, c::PlanSchema{generator->element_schema_annotations()->fields()})->output();
+        for (auto &field : output) field = field->with_nullability(true);
+        const auto node = planning_node<e::GenerateExec>(generator, e::SparkPlan::Attributes{}, true, output, leaf);
+        auto result = execute(connection, lemo::compile_native_collection_generate(connection, *node,
+            input(connection, null_array ? "SELECT NULL::INTEGER[2] items" : "SELECT [10,20]::INTEGER[2] items"),
+            d::TableIndex(40000), d::TableIndex(40001), d::TableIndex(40002), d::TableIndex(40003)));
+        check(result->RowCount() == (null_array ? 1 : 2), "fixed native ARRAY lost outer/length semantics");
+        if (null_array) check(result->Collection().GetValue(0, 0).IsNull() && result->Collection().GetValue(1, 0).IsNull(),
+            "NULL fixed native ARRAY must yield a fully NULL outer tuple");
+    }
+    const auto array = planning_node<c::AttributeReference>("items", d::LogicalType::LIST(d::LogicalType::INTEGER));
+    const auto leaf = planning_node<Input>(e::SparkPlan::Attributes{array}, planning_node<c::UnknownPartitioning>(1));
+    const auto generator = planning_node<c::Explode>(array);
+    auto wrong = planning_node<c::AttributeReference>("element", d::LogicalType::INTEGER, false);
+    auto invalid = planning_node<e::GenerateExec>(generator, e::SparkPlan::Attributes{}, true, e::SparkPlan::Attributes{wrong}, leaf);
+    rejects([&] { lemo::validate_native_collection_generate(*invalid); }, "NULL contract");
+    const auto map = planning_node<c::AttributeReference>("map", d::LogicalType::MAP(d::LogicalType::INTEGER, d::LogicalType::INTEGER));
+    const auto map_generator = planning_node<c::Explode>(map);
+    auto access = c::CurrentAccess::get();
+    auto fields = c::LocalRelation::from_schema(access, c::PlanSchema{map_generator->element_schema_annotations()->fields()})->output();
+    auto map_node = planning_node<e::GenerateExec>(map_generator, e::SparkPlan::Attributes{}, false, fields,
+        planning_node<Input>(e::SparkPlan::Attributes{map}, planning_node<c::UnknownPartitioning>(1)));
+    lemo::validate_native_collection_generate(*map_node);
+    auto invalid_inline = planning_node<e::GenerateExec>(planning_node<c::Inline>(array), e::SparkPlan::Attributes{},
+        false, e::SparkPlan::Attributes{}, leaf);
+    rejects([&] { lemo::validate_native_collection_generate(*invalid_inline); }, "resolved deterministic");
+}
+void map_generate_contract() {
+    for (bool positional : {false, true}) for (bool outer : {false, true}) {
+        d::DuckDB database(nullptr); d::Connection sender(database);
+        const auto id = attribute("id");
+        const auto map = planning_node<c::AttributeReference>("items", d::LogicalType::MAP(d::LogicalType::VARCHAR, d::LogicalType::INTEGER));
+        const auto leaf = planning_node<Input>(e::SparkPlan::Attributes{id, map}, planning_node<c::UnknownPartitioning>(2));
+        c::PlanningBorrow<const c::Generator> generator;
+        if (positional) generator = planning_node<c::PosExplode>(map);
+        else generator = planning_node<c::Explode>(map);
+        auto access = c::CurrentAccess::get();
+        auto generated = c::LocalRelation::from_schema(access, c::PlanSchema{generator->element_schema_annotations()->fields()})->output();
+        check(!generated[positional ? 1 : 0]->nullable(), "Map generator key is non-NULL before outer refinement");
+        if (outer) for (auto &field : generated) field = field->with_nullability(true);
+        const auto node = planning_node<e::GenerateExec>(generator, e::SparkPlan::Attributes{id, map}, outer, generated, leaf);
+        lemo::NativeFragmentSource source{1, "map-generate-input", {"id", "items"}, {id->data_type(), map->data_type()}};
+        lemo::register_native_fragment_source(sender, source);
+        uint64_t next = 50000;
+        lemo::NativeTaskRegionOptions options; options.allocate_index = [&] { return d::TableIndex(next++); };
+        lemo::NativeTaskInputBinding binding{leaf, [](d::Connection &connection, const lemo::NativeTaskIndexAllocator &) {
+            return input(connection, "SELECT * FROM " + lemo::native_source_function(1) + "()");
+        }};
+        lemo::NativeLogicalPlan plan;
+        plan.root = lemo::compile_native_task_region(sender, node, {binding}, options);
+        plan.types = plan.root->types;
+        for (auto field : node->output()) plan.names.emplace_back(field->name());
+        const auto fragment = lemo::serialize_native_seeded_generator_fragment(sender, plan);
+        const auto storage_schema = [](const auto &types) {
+            d::vector<d::LogicalType> storage;
+            for (const auto &type : types) storage.push_back(lemo::native_boundary_storage_type(type));
+            return lemo::native_intermediate_schema(storage);
+        };
+        const lemo::NativeTaskSource task_source{1, source.identity, storage_schema(source.types)};
+        const auto task = lemo::native_task_fragment(fragment, {task_source}, storage_schema(plan.types));
+        check(task.format_version == 42 && task.state_codec && task.generators &&
+            task.partitioning.scope == lemo::NativePartitionScope::RowLocal,
+            "Map Generate must retain the existing typed streaming Generator format");
+        d::DuckDB independent(nullptr); d::Connection receiver(independent);
+        lemo::register_native_fragment_source(receiver, source);
+        const std::string rows = "SELECT * FROM (VALUES (1::INTEGER,map(['z','a','q'],[7,NULL,7])),"
+            "(2,map([]::VARCHAR[],[]::INTEGER[])),(3,NULL::MAP(VARCHAR,INTEGER)),"
+            "(4,map(['first'],[9])))t(id,items)";
+        auto result = execute(receiver, lemo::restore_native_fragment(receiver, fragment, {{source, rows}}));
+        check(result->RowCount() == (outer ? 6 : 4), "Map Generate changed empty/NULL cardinality");
+        size_t outer_rows = 0, null_values = 0;
+        for (size_t i = 0; i < result->RowCount(); ++i) {
+            const auto id_value = result->Collection().GetValue(0, i).GetValue<int>();
+            const auto key = result->Collection().GetValue(positional ? 3 : 2, i);
+            const auto value = result->Collection().GetValue(positional ? 4 : 3, i);
+            if (value.IsNull()) ++null_values;
+            if (id_value == 2 || id_value == 3) {
+                ++outer_rows;
+                check(outer && key.IsNull() && value.IsNull(), "outer Map entry must have NULL key and value");
+                if (positional) check(result->Collection().GetValue(2, i).IsNull(), "outer Map position must be NULL");
+            } else {
+                check(!key.IsNull(), "nonempty Map Generate produced a NULL key");
+                const auto name = key.GetValue<std::string>();
+                check((id_value == 1 && ((name == "a" && value.IsNull()) ||
+                    ((name == "z" || name == "q") && value == d::Value::INTEGER(7)))) ||
+                    (id_value == 4 && name == "first" && value == d::Value::INTEGER(9)), "Map key/value pairing changed");
+                if (positional) {
+                    const auto position = result->Collection().GetValue(2, i);
+                    check(!position.IsNull() && position.type() == d::LogicalType::INTEGER &&
+                        position.GetValue<int>() == (name == "a" ? 1 : name == "q" ? 2 : 0),
+                        "Map PosExplode sorted keys or changed entry positions");
+                }
+            }
+            check(result->Collection().GetValue(1, i).type() == map->data_type(), "Generate lost its retained Map type");
+        }
+        check(outer_rows == (outer ? 2 : 0) && null_values == (outer ? 3 : 1), "Map Generate confused NULL values and missing entries");
+        auto empty = execute(receiver, lemo::restore_native_fragment(receiver, fragment,
+            {{source, "SELECT NULL::INTEGER id,NULL::MAP(VARCHAR,INTEGER) items WHERE false"}}));
+        check(empty->RowCount() == 0, "Map outer manufactured a row without an input occurrence");
+        auto batched = execute(receiver, lemo::restore_native_fragment(receiver, fragment,
+            {{source, "SELECT 1::INTEGER id,map(range(0,5000)::VARCHAR[],range(0,5000)::INTEGER[]) items"}}));
+        check(batched->RowCount() == 5000, "Map Generate lost entries across native vector batches");
+    }
+    d::DuckDB database(nullptr); d::Connection connection(database);
+    const auto map = planning_node<c::AttributeReference>("items", d::LogicalType::MAP(
+        d::LogicalType::INTEGER, d::LogicalType::LIST(d::LogicalType::VARCHAR)));
+    const auto leaf = planning_node<Input>(e::SparkPlan::Attributes{map}, planning_node<c::SinglePartition>());
+    const auto generator = planning_node<c::PosExplode>(map);
+    auto access = c::CurrentAccess::get();
+    auto fields = c::LocalRelation::from_schema(access, c::PlanSchema{generator->element_schema_annotations()->fields()})->output();
+    const auto node = planning_node<e::GenerateExec>(generator, e::SparkPlan::Attributes{}, false, fields, leaf);
+    auto result = execute(connection, lemo::compile_native_collection_generate(connection, *node,
+        input(connection, "SELECT map([2,1],[['x',NULL],[]]::VARCHAR[][]) items"),
+        d::TableIndex(60000), d::TableIndex(60001), d::TableIndex(60002), d::TableIndex(60003)));
+    check(result->RowCount() == 2 && result->Collection().GetValue(1, 0) == d::Value::INTEGER(2) &&
+        result->Collection().GetValue(1, 1) == d::Value::INTEGER(1) &&
+        result->Collection().GetValue(2, 0) == d::Value::LIST(d::LogicalType::VARCHAR, {d::Value("x"), d::Value(d::LogicalType::VARCHAR)}) &&
+        result->Collection().GetValue(2, 1) == d::Value::LIST(d::LogicalType::VARCHAR, {}),
+        "Map Generate lost nested value type/NULLs or entry pairing");
+}
+void inline_generate_contract() {
+    for (bool outer : {false, true}) {
+        d::DuckDB database(nullptr); d::Connection sender(database);
+        const auto id = attribute("id");
+        const auto list = d::LogicalType::LIST(d::LogicalType::INTEGER);
+        const auto record = d::LogicalType::STRUCT({{"second", d::LogicalType::INTEGER}, {"first", list}});
+        const auto type = d::LogicalType::LIST(record);
+        const auto metadata = c::MetadataBuilder().put("kept", true).build();
+        const auto fields_annotation = c::TypeAnnotations::struct_type(record, {
+            {"second", d::LogicalType::INTEGER, false, metadata, {}},
+            {"first", list, true, {}, c::TypeAnnotations::collection(list, true, {})}});
+        const auto items = planning_node<c::AttributeReference>("items", type, true, c::Metadata{}, c::ExprId::new_expr_id(),
+            std::vector<std::string>{}, c::TypeAnnotations::collection(type, true, fields_annotation));
+        const auto leaf = planning_node<Input>(e::SparkPlan::Attributes{id, items}, planning_node<c::UnknownPartitioning>(2));
+        const auto generator = planning_node<c::Inline>(items);
+        auto access = c::CurrentAccess::get();
+        auto fields = c::LocalRelation::from_schema(access, c::PlanSchema{generator->element_schema_annotations()->fields()})->output();
+        check(fields.size() == 2 && fields[0]->nullable() && fields[0]->metadata().contains("kept") &&
+            fields[1]->type_annotations()->contains_null().value_or(false), "Inline lost recursive NULL refinement/metadata");
+        fields[0] = fields[0]->with_name("first")->with_qualifier({"out"});
+        fields[1] = fields[1]->with_name("second")->with_qualifier({"out"});
+        if (outer) for (auto &field : fields) field = field->with_nullability(true);
+        const auto node = planning_node<e::GenerateExec>(generator, e::SparkPlan::Attributes{id, items}, outer, fields, leaf);
+        lemo::NativeFragmentSource source{1, "inline-generate-input", {"id", "items"}, {id->data_type(), type}};
+        lemo::register_native_fragment_source(sender, source);
+        uint64_t next = 70000;
+        lemo::NativeTaskRegionOptions options; options.allocate_index = [&] { return d::TableIndex(next++); };
+        lemo::NativeTaskInputBinding binding{leaf, [](d::Connection &connection, const lemo::NativeTaskIndexAllocator &) {
+            return input(connection, "SELECT * FROM " + lemo::native_source_function(1) + "()");
+        }};
+        lemo::NativeLogicalPlan plan;
+        plan.root = lemo::compile_native_task_region(sender, node, {binding}, options);
+        plan.types = plan.root->types;
+        for (auto field : node->output()) plan.names.emplace_back(field->name());
+        const auto fragment = lemo::serialize_native_seeded_generator_fragment(sender, plan);
+        const auto storage_schema = [](const auto &types) {
+            d::vector<d::LogicalType> storage;
+            for (const auto &type : types) storage.push_back(lemo::native_boundary_storage_type(type));
+            return lemo::native_intermediate_schema(storage);
+        };
+        const lemo::NativeTaskSource task_source{1, source.identity, storage_schema(source.types)};
+        const auto task = lemo::native_task_fragment(fragment, {task_source}, storage_schema(plan.types));
+        check(task.format_version == 42 && task.generators && task.state_codec, "Inline introduced another native Generator format");
+        d::DuckDB independent(nullptr); d::Connection receiver(independent);
+        lemo::register_native_fragment_source(receiver, source);
+        const std::string rows = "SELECT * FROM (VALUES (1::INTEGER,[struct_pack(second:=7,first:=[1,NULL]::INTEGER[]),"
+            "NULL::STRUCT(second INTEGER,first INTEGER[]),struct_pack(second:=7,first:=[]::INTEGER[])]),"
+            "(2,[]::STRUCT(second INTEGER,first INTEGER[])[]),(3,NULL::STRUCT(second INTEGER,first INTEGER[])[]),"
+            "(4,[struct_pack(second:=NULL::INTEGER,first:=NULL::INTEGER[])]))t(id,items)";
+        auto result = execute(receiver, lemo::restore_native_fragment(receiver, fragment, {{source, rows}}));
+        check(result->RowCount() == (outer ? 6 : 4), "Inline lost NULL struct elements or outer cardinality");
+        size_t null_records = 0, populated = 0, empty_lists = 0;
+        for (size_t i = 0; i < result->RowCount(); ++i) {
+            const auto count = result->Collection().GetValue(2, i);
+            const auto payload = result->Collection().GetValue(3, i);
+            if (count.IsNull()) {
+                ++null_records; check(payload.IsNull(), "NULL Inline record leaked a child field");
+            } else {
+                check(count == d::Value::INTEGER(7) && payload.type() == list, "Inline bound fields by alias name instead of ordinal");
+                if (payload == d::Value::LIST(d::LogicalType::INTEGER, {})) ++empty_lists;
+                else { ++populated; check(payload == d::Value::LIST(d::LogicalType::INTEGER, {d::Value::INTEGER(1),d::Value(d::LogicalType::INTEGER)}),
+                    "Inline changed nested value/NULL semantics"); }
+            }
+        }
+        check(null_records == (outer ? 4 : 2) && populated == 1 && empty_lists == 1,
+            "Inline confused NULL fields/struct elements with NULL or empty arrays");
+        auto empty = execute(receiver, lemo::restore_native_fragment(receiver, fragment,
+            {{source, "SELECT NULL::INTEGER id,NULL::STRUCT(second INTEGER,first INTEGER[])[] items WHERE false"}}));
+        check(empty->RowCount() == 0, "Inline outer manufactured an input row");
+        auto batched = execute(receiver, lemo::restore_native_fragment(receiver, fragment,
+            {{source, "SELECT 1::INTEGER id,list_transform(range(0,5000),x->struct_pack(second:=x::INTEGER,first:=[x::INTEGER])) items"}}));
+        check(batched->RowCount() == 5000, "Inline lost rows across native vector batches");
+        auto invalid_fields = fields;
+        invalid_fields[0] = fields[0]->with_nullability(false);
+        const auto invalid = planning_node<e::GenerateExec>(generator, e::SparkPlan::Attributes{}, outer, invalid_fields, leaf);
+        rejects([&] { lemo::validate_native_collection_generate(*invalid); }, "NULL contract");
+    }
+    // Native unnamed records use numeric struct_extract; fixed ARRAYs retain
+    // their normal nullability and are normalized by the same native cast.
+    for (bool fixed : {false, true}) {
+        d::DuckDB database(nullptr); d::Connection connection(database);
+        const auto record = d::LogicalType::TUPLE({d::LogicalType::INTEGER, d::LogicalType::VARCHAR});
+        const auto type = fixed ? d::LogicalType::ARRAY(record, 3) : d::LogicalType::LIST(record);
+        const auto items = planning_node<c::AttributeReference>("items", type);
+        const auto leaf = planning_node<Input>(e::SparkPlan::Attributes{items}, planning_node<c::SinglePartition>());
+        const auto generator = planning_node<c::Inline>(items);
+        auto access = c::CurrentAccess::get();
+        auto fields = c::LocalRelation::from_schema(access, c::PlanSchema{generator->element_schema_annotations()->fields()})->output();
+        const auto node = planning_node<e::GenerateExec>(generator, e::SparkPlan::Attributes{}, false, fields, leaf);
+        const std::string sql = fixed ? "SELECT [row(7,'a'),NULL,row(8,NULL)]::STRUCT(INTEGER,VARCHAR)[3] items" :
+            "SELECT [row(7,'a'),NULL,row(8,NULL)] items";
+        auto result = execute(connection, lemo::compile_native_collection_generate(connection, *node, input(connection, sql),
+            d::TableIndex(80000), d::TableIndex(80001), d::TableIndex(80002), d::TableIndex(80003)));
+        check(result->RowCount() == 3 && result->Collection().GetValue(0, 0) == d::Value::INTEGER(7) &&
+            result->Collection().GetValue(1, 0) == d::Value("a") && result->Collection().GetValue(0, 1).IsNull() &&
+            result->Collection().GetValue(1, 1).IsNull() && result->Collection().GetValue(0, 2) == d::Value::INTEGER(8) &&
+            result->Collection().GetValue(1, 2).IsNull(), "Inline changed unnamed/fixed record field ordinals or NULLs");
+    }
+}
+void stack_generate_contract() {
+    for (bool outer : {false, true}) {
+        d::DuckDB database(nullptr); d::Connection sender(database);
+        const auto id = attribute("id"), a = attribute("a"), b = attribute("b");
+        const auto text = planning_node<c::AttributeReference>("s", d::LogicalType::VARCHAR);
+        const auto leaf = planning_node<Input>(e::SparkPlan::Attributes{id,a,b,text}, planning_node<c::UnknownPartitioning>(2));
+        lemo::CatalystExpressionCompiler compiler(sender, c::AttributeSeq(leaf->output()));
+        const auto count = compiler.bind_cast(planning_node<c::Cast>(planning_node<c::Literal>(d::Value("2")),d::LogicalType::INTEGER));
+        const auto generator = compiler.bind_stack(planning_node<c::Stack>(c::Expression::Children{count,a,text,b}));
+        auto access = c::CurrentAccess::get();
+        auto fields = c::LocalRelation::from_schema(access, c::PlanSchema{generator->element_schema_annotations()->fields()})->output();
+        fields[0] = fields[0]->with_name("i"); fields[1] = fields[1]->with_name("s");
+        // Exercise the real resolved LP -> BasicOperators -> GenerateExec path.
+        auto logical_input = planning_node<c::LocalRelation>(c::LogicalPlan::Attributes{id,a,b,text});
+        auto logical = planning_node<c::Generate>(generator, std::vector<int32_t>{1,2,3}, outer,
+            std::optional<std::string>("stacked"), fields, logical_input);
+        auto planner = planning_node<Planner>();
+        planner->configure({planning_node<InputStrategy>(logical_input,leaf),planning_node<e::BasicOperators>()});
+        const auto node = planner->plan(logical).next();
+        check(bool(planning_cast<const e::GenerateExec>(node)) && node->output().size() == 3,
+            "Stack LP did not preserve the GenerateExec/retained-child layout");
+        lemo::NativeFragmentSource source{1, "stack-input", {"id","a","b","s"},
+            {d::LogicalType::INTEGER,d::LogicalType::INTEGER,d::LogicalType::INTEGER,d::LogicalType::VARCHAR}};
+        lemo::register_native_fragment_source(sender,source);
+        const auto build = [&](e::SparkPlan::Ptr root) {
+            uint64_t next = 90000;
+            lemo::NativeTaskRegionOptions options; options.allocate_index = [&] { return d::TableIndex(next++); };
+            lemo::NativeTaskInputBinding binding{leaf, [](d::Connection &connection, const lemo::NativeTaskIndexAllocator &) {
+                return input(connection,"SELECT * FROM " + lemo::native_source_function(1) + "()");
+            }};
+            lemo::NativeLogicalPlan plan;
+            plan.root = lemo::compile_native_task_region(sender,root,{binding},options);
+            plan.types = plan.root->types;
+            for (auto field : root->output()) plan.names.emplace_back(field->name());
+            return plan;
+        };
+        auto plan = build(node);
+        const auto fragment = lemo::serialize_native_seeded_generator_fragment(sender,plan);
+        const lemo::NativeTaskSource task_source{1,source.identity,lemo::native_intermediate_schema(source.types)};
+        const auto task = lemo::native_task_fragment(fragment,{task_source},lemo::native_intermediate_schema(plan.types));
+        check(task.format_version == 41 && task.generators && task.partitioning.scope == lemo::NativePartitionScope::RowLocal,
+            "scalar Stack must reuse the existing streaming Generator format");
+        d::DuckDB independent(nullptr); d::Connection receiver(independent);
+        lemo::register_native_fragment_source(receiver,source);
+        const std::string rows = "SELECT * FROM (VALUES (1::INTEGER,10::INTEGER,20::INTEGER,'x'::VARCHAR),"
+            "(1,10,20,'x'),(2,NULL,20,'z'),(3,10,NULL,NULL))t(id,a,b,s)";
+        auto result = execute(receiver,lemo::restore_native_fragment(receiver,fragment,{{source,rows}}));
+        check(result->RowCount() == 8,"Stack changed N rows per actual input occurrence");
+        size_t counts[3] = {};
+        for (size_t i = 0; i < result->RowCount(); ++i) {
+            const auto key = result->Collection().GetValue(0,i).GetValue<int>();
+            check(key >= 1 && key <= 3,"Stack changed its retained parent id"); ++counts[key-1];
+            const auto value = result->Collection().GetValue(1,i), text_value = result->Collection().GetValue(2,i);
+            check((key == 1 && ((value == d::Value::INTEGER(10) && text_value == d::Value("x")) ||
+                (value == d::Value::INTEGER(20) && text_value.IsNull()))) ||
+                (key == 2 && ((value.IsNull() && text_value == d::Value("z")) ||
+                (value == d::Value::INTEGER(20) && text_value.IsNull()))) ||
+                (key == 3 && (value == d::Value::INTEGER(10) || value.IsNull()) && text_value.IsNull()),
+                "Stack changed row-major field placement, column type or NULL padding");
+        }
+        check(counts[0] == 4 && counts[1] == 2 && counts[2] == 2,"Stack lost duplicate input occurrences");
+        auto empty = execute(receiver,lemo::restore_native_fragment(receiver,fragment,
+            {{source,"SELECT NULL::INTEGER id,NULL::INTEGER a,NULL::INTEGER b,NULL::VARCHAR s WHERE false"}}));
+        check(empty->RowCount() == 0,"Stack outer manufactured an input row");
+        const auto large_count = planning_node<c::Literal>(d::Value::INTEGER(5000));
+        const auto large = compiler.bind_stack(planning_node<c::Stack>(c::Expression::Children{large_count,a}));
+        auto large_fields = c::LocalRelation::from_schema(access,c::PlanSchema{large->element_schema_annotations()->fields()})->output();
+        auto large_node = planning_node<e::GenerateExec>(large,e::SparkPlan::Attributes{id},outer,large_fields,leaf);
+        auto large_plan = build(large_node);
+        auto large_fragment = lemo::serialize_native_seeded_generator_fragment(sender,large_plan);
+        auto batched = execute(receiver,lemo::restore_native_fragment(receiver,large_fragment,
+            {{source,"SELECT 1::INTEGER id,10::INTEGER a,20::INTEGER b,'x'::VARCHAR s"}}));
+        check(batched->RowCount() == 5000,"Stack imported the JVM codegen 50-row limit or lost vector batches");
+        size_t nonnull = 0;
+        for (size_t i = 0; i < batched->RowCount(); ++i) if (!batched->Collection().GetValue(1,i).IsNull()) ++nonnull;
+        check(nonnull == 1,"Stack replicated a supplied value instead of padding exhausted rows with NULL");
+        const auto huge_count = planning_node<c::Literal>(d::Value::INTEGER(std::numeric_limits<int32_t>::max()));
+        const auto huge = compiler.bind_stack(planning_node<c::Stack>(c::Expression::Children{huge_count,a}));
+        auto huge_fields = c::LocalRelation::from_schema(access,c::PlanSchema{huge->element_schema_annotations()->fields()})->output();
+        auto huge_plan = build(planning_node<e::GenerateExec>(huge,e::SparkPlan::Attributes{},false,huge_fields,leaf));
+        auto &get = huge_plan.root->children[0]->Cast<d::LogicalGet>();
+        check(get.children[0]->expressions.size() == 4 && get.children[0]->expressions[1]->Cast<d::BoundConstantExpression>()
+            .GetValue().GetValue<int64_t>() == int64_t(std::numeric_limits<int32_t>::max())-1,
+            "Stack expanded the requested row count into planning objects"); // Never execute this enormous result.
+        const auto forged = planning_node<c::Stack>(c::Expression::Children{count,a},c::NativeStackBinding{count,3});
+        auto forged_fields = c::LocalRelation::from_schema(access,c::PlanSchema{forged->element_schema_annotations()->fields()})->output();
+        rejects([&] { build(planning_node<e::GenerateExec>(forged,e::SparkPlan::Attributes{},false,forged_fields,leaf)); },
+            "row-count binding differs");
+        auto mixed = compiler.bind_stack(planning_node<c::Stack>(c::Expression::Children{count,a,text}));
+        check(!mixed->resolved() && mixed->check_input_data_types().message == "STACK_COLUMN_DIFF_TYPES",
+            "Stack silently widened different types in the same output column");
+        rejects([&] { lemo::validate_native_collection_generate(*planning_node<e::GenerateExec>(mixed,e::SparkPlan::Attributes{},false,e::SparkPlan::Attributes{},leaf)); },"resolved deterministic");
+        auto dynamic_count = compiler.bind_stack(planning_node<c::Stack>(c::Expression::Children{a,b}));
+        check(!dynamic_count->resolved() && dynamic_count->check_input_data_types().message == "NON_FOLDABLE_INPUT",
+            "Stack accepted a per-input dynamic row-count expression");
+        auto nullable = compiler.bind_stack(planning_node<c::Stack>(c::Expression::Children{
+            count,planning_node<c::Literal>(d::Value(d::LogicalType::SQLNULL)),a}));
+        auto coerced = planning_cast<const c::Stack>(planning_node<c::StackTypeCoercion>()->apply(nullable));
+        check(coerced && coerced->resolved(),"Stack did not retain source NULL literal coercion before execution");
+        auto coerced_fields = c::LocalRelation::from_schema(access,c::PlanSchema{coerced->element_schema_annotations()->fields()})->output();
+        auto coerced_plan = build(planning_node<e::GenerateExec>(coerced,e::SparkPlan::Attributes{},false,coerced_fields,leaf));
+        auto coerced_fragment = lemo::serialize_native_seeded_generator_fragment(sender,coerced_plan);
+        auto null_rows = execute(receiver,lemo::restore_native_fragment(receiver,coerced_fragment,
+            {{source,"SELECT 1::INTEGER id,10::INTEGER a,20::INTEGER b,'x'::VARCHAR s"}}));
+        check(null_rows->RowCount() == 2 && null_rows->Collection().GetValue(0,0).IsNull() &&
+            null_rows->Collection().GetValue(0,1) == d::Value::INTEGER(10),"Stack changed a coerced NULL argument");
+        for (const auto &value : d::vector<d::Value>{d::Value::INTEGER(0),d::Value::INTEGER(-1),d::Value(d::LogicalType::INTEGER)}) {
+            auto invalid = compiler.bind_stack(planning_node<c::Stack>(c::Expression::Children{planning_node<c::Literal>(value),a}));
+            check(!invalid->resolved(),"invalid Stack control became resolved");
+            rejects([&] { lemo::validate_native_collection_generate(*planning_node<e::GenerateExec>(invalid,e::SparkPlan::Attributes{},false,e::SparkPlan::Attributes{},leaf)); },"resolved deterministic");
+        }
+    }
+    d::DuckDB database(nullptr); d::Connection connection(database);
+    const auto type = d::LogicalType::LIST(d::LogicalType::INTEGER);
+    const auto items = planning_node<c::AttributeReference>("items",type);
+    const auto leaf = planning_node<Input>(e::SparkPlan::Attributes{items},planning_node<c::SinglePartition>());
+    lemo::CatalystExpressionCompiler compiler(connection,c::AttributeSeq(leaf->output()));
+    const auto generator = compiler.bind_stack(planning_node<c::Stack>(c::Expression::Children{
+        planning_node<c::Literal>(d::Value::INTEGER(3)),items,items}));
+    auto access = c::CurrentAccess::get();
+    auto fields = c::LocalRelation::from_schema(access,c::PlanSchema{generator->element_schema_annotations()->fields()})->output();
+    auto node = planning_node<e::GenerateExec>(generator,e::SparkPlan::Attributes{},false,fields,leaf);
+    auto result = execute(connection,lemo::compile_native_collection_generate(connection,*node,
+        input(connection,"SELECT [1,NULL]::INTEGER[] items"),d::TableIndex(95000),d::TableIndex(95001),d::TableIndex(95002),d::TableIndex(95003)));
+    const auto value = d::Value::LIST(d::LogicalType::INTEGER,{d::Value::INTEGER(1),d::Value(d::LogicalType::INTEGER)});
+    check(result->RowCount() == 3 && result->Collection().GetValue(0,0) == value && result->Collection().GetValue(0,1) == value &&
+        result->Collection().GetValue(0,2).IsNull() && result->Collection().GetValue(0,2).type() == type,
+        "Stack lost repeated nested values or their typed NULL padding");
 }
 void expand_codec_contract(const e::SparkPlan::Ptr &leaf, const e::SparkPlan::Ptr &expand) {
     d::DuckDB database(nullptr);d::Connection sender(database);
@@ -387,4 +813,4 @@ void run(){
 
 }
 }
-int main(){try{lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{run();replicate_rows_contract();});std::cout<<"Native Expand and BasicOperators passed\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){try{lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{run();replicate_rows_contract();array_generate_contract();map_generate_contract();inline_generate_contract();stack_generate_contract();});std::cout<<"Native Expand and BasicOperators passed\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

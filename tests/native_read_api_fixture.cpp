@@ -13,7 +13,7 @@ static_assert(std::is_same_v<decltype(&lemo::NativeReadPlanningApplication::comp
     lemo::NativeReadCompilationResult (lemo::NativeReadPlanningApplication::*)(const lemo::NativeQuery &,
         lemo::TableCatalog, std::shared_ptr<lemo::sql::internal::SQLConf>, lemo::NativeReadPlanningApplication::Configure,
         lemo::physical::PlanIdentity, lemo::physical::SessionId, const lemo::PlanningCheck &,
-        const std::optional<lemo::Schema> &, lemo::PlanningJobExecutor *) const>,
+        const std::optional<lemo::Schema> &, lemo::PlanningJobExecutor *, bool) const>,
     "read application must export only its public compilation result");
 int main() {
     auto volatile prepare = &lemo::prepare_native_read_query;

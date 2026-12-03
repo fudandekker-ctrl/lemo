@@ -35,17 +35,18 @@ struct MetadataReadJobVersion {
 };
 class MetadataReadPlanningJobs final : public PlanningJobExecutor {
 public:
-    MetadataReadPlanningJobs(PlanningJobExecutor &, MetadataReadManager *, std::vector<MetadataReadJobVersion>);
+    MetadataReadPlanningJobs(PlanningJobExecutor &, MetadataReadManager *, std::vector<MetadataReadJobVersion>, PlanningCheck);
     DeliveredQueryResult run_job(CompiledQuery) override;
 private:
     PlanningJobExecutor &jobs_;
     MetadataReadManager *manager_;
     const std::vector<MetadataReadJobVersion> versions_;
+    const PlanningCheck check_cancelled_;
 };
 
 // Bind preparation Jobs to the snapshots selected for the parent query.
 std::optional<MetadataReadPlanningJobs> bind_metadata_read_jobs(
     PlanningJobExecutor *, MetadataReadManager *, const TableCatalog &,
-    const std::function<MetadataTable(const std::string &)> &resolve_table);
+    const std::function<MetadataTable(const std::string &)> &resolve_table, const PlanningCheck &);
 
 }

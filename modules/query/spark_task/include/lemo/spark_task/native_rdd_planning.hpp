@@ -11,9 +11,15 @@
 #include <variant>
 
 namespace lemo::execution::window { class WindowGroupLimitExec; }
+namespace lemo::execution { class LocalTableScanExec; }
 namespace lemo {
 // Preserve actual observation owners while detaching ordinary native PP regions.
 execution::SparkPlan::Ptr clone_native_region(execution::SparkPlan::Ptr);
+class NativeLocalRelationData;
+// Fragment budgets/leaf parallelism apply to partition execution only. Direct
+// collection shares the same immutable native data and schema/NULL proof.
+std::shared_ptr<const NativeLocalRelationData> qualified_native_local_table_data(
+    execution::PlanningBorrow<const execution::LocalTableScanExec>, bool for_partition_execution);
 class NativeBatchRDD;
 class NativeDataSourcePlanningRDD;
 class NativeRangePlanningRDD;
@@ -475,6 +481,7 @@ NativeRDDCompiledRegion compile_native_expand_output(const NativeNarrowPlanningR
     const std::optional<Schema> &output_storage = {});
 NativeRDDCompiledRegion compile_native_local_sort_lineage(const NativeRDDRegionSelection &, const std::optional<Schema> & = {});
 NativeRDDCompiledRegion compile_native_keyed_chain_lineage(const NativeRDDRegionSelection &, const std::optional<Schema> & = {});
+NativeRDDCompiledRegion compile_native_sample_body(const NativeNarrowPlanningRDD &, const std::optional<Schema> & = {});
 NativeRDDCompiledRegion compile_native_aggregate_core(const NativeAggregatePlanningRDD &, const std::optional<Schema> & = {});
 NativeRDDCompiledRegion compile_native_aggregate_output_sort(const NativeAggregatePlanningRDD &, const std::optional<Schema> & = {});
 NativeRDDCompiledRegion compile_native_union_branch(const NativeUnionPlanningRDD &, size_t, const std::optional<Schema> & = {});
@@ -490,6 +497,7 @@ execution::PlanningBorrow<const NativeWindowPlanningRDD> native_window_input(con
 void qualify_native_collection_final_output(const NativeBatchPlanningRDD &);
 // Complete-input cutoff for Expand and the set-only ReplicateRows consumer.
 execution::PlanningBorrow<const NativeNarrowPlanningRDD> native_expand_input(const NativeBatchPlanningRDD &);
+execution::PlanningBorrow<const NativeNarrowPlanningRDD> native_sample_input(const NativeBatchPlanningRDD &);
 // Semantic lineage, distinct from the P/F-only compilation cutoff lookup.
 bool native_expand_in_local_lineage(const NativeBatchPlanningRDD &);
 std::optional<std::vector<std::optional<uint32_t>>> native_ordered_local_input_mapping(const NativeNarrowPlanningRDD &);

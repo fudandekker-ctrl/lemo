@@ -29,7 +29,7 @@ from pyiceberg.table import StaticTable
 from grpc_transport import OPTIONS, ProxyServer, call as metadata_rpc, channel, forward
 from test_fixture_cleanup import cleanup_frontend
 from test_pg_custom_scan import packet
-from test_pg_internal import TaggedClient
+from test_pg_internal import TaggedClient, assert_native_table_handoff
 from test_worker_resources import rpc
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1648,6 +1648,7 @@ def main():
             faults['lose_closed_attempt'] = True
         query(insert)
         assert client.tags == ['INSERT 0 3'] and oracle() == bag
+        assert_native_table_handoff(root / 'master')
         if real_hdfs:
             loser = faults.pop('closed_loser')
             try:
@@ -2219,6 +2220,28 @@ def main():
             finally:
                 fixture.pause_create = False
                 fixture.create_release.set()
+        if not hdfs_mode:
+            # COW uses restricted fixed inputs and UPDATE's private matched-row
+            # column; both must survive the same default Spark compilation.
+            before_cow = oracle()
+            updated = sum(count for (key, _), count in before_cow.items() if key == 1)
+            query('UPDATE business.orders SET amount=0.00 WHERE user_id=1')
+            assert client.tags == ['UPDATE ' + str(updated)], client.tags
+            expected = Counter()
+            for (key, amount), count in before_cow.items():
+                expected[(key, Decimal('0') if key == 1 else amount)] += count
+            assert oracle() == expected
+            deleted = sum(count for (key, _), count in expected.items() if key == 2)
+            query('DELETE FROM business.orders WHERE user_id=2')
+            assert client.tags == ['DELETE ' + str(deleted)], client.tags
+            expected = Counter({row: count for row, count in expected.items() if row[0] != 2})
+            assert oracle() == expected
+            unchanged = location()
+            query('UPDATE business.orders SET amount=0.00 WHERE user_id=999')
+            assert client.tags == ['UPDATE 0'] and location() == unchanged
+            query('DELETE FROM business.orders WHERE user_id=999')
+            assert client.tags == ['DELETE 0'] and location() == unchanged
+            reads_drained()
         (root / 'result.json').write_text(json.dumps({'status': 'passed', 'independent_reader': 'PyIceberg',
             'decimal': '38,6', 'snapshot_not_revision': True, 'lost_commit_response': True,
             'historical_read': True, 'portal_replay': True, 'real_hadoop': real_hdfs,
@@ -2228,7 +2251,8 @@ def main():
             'metadata_publish_native_close': hdfs_mode,
             'read_scope_drained': True, 'read_scope_response_loss_and_restart': True,
             'metadata_publish_faults': (['lost'] if real_hdfs else ['close', 'exists', 'lost']) if hdfs_mode else [],
-            'manifest_rewrite': rewrite, 'rows': sum(expected.values())}, indent=2) + '\n')
+            'manifest_rewrite': rewrite, 'spark_cow_update_delete': not hdfs_mode,
+            'rows': sum(expected.values())}, indent=2) + '\n')
         print('PASS PG Iceberg append/NULL/DECIMAL/empty/self-read, standard oracle, durable replay and response loss')
     finally:
         succeeded = sys.exc_info()[0] is None

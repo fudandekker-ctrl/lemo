@@ -5,6 +5,8 @@
 #include "computation_records.hpp"
 #include "../native_rdd_execution_internal.hpp"
 #include "lemo/execution/sql_execution_rdd.hpp"
+#include "lemo/rdd/shuffle_dependency.hpp"
+#include "lemo/spark_task/native_rdd.hpp"
 #include <algorithm>
 #include <map>
 #include <set>
@@ -20,7 +22,7 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
         const std::shared_ptr<e::SQLExecutionRDD> &sql,
         p::PlanIdentity identity, p::SessionId session,
         execution::PlanningDispatcher &planning_owner, NativeJobCaptures *action_captures,
-        ObserverBuilder &build_observer, InputAnalysis &inputs, ComputationDescription &descriptions) {
+        ObserverBuilder &build_observer, InputAnalysis &inputs, ComputationDescription &descriptions, NativeJobStageIds *stage_ids) {
     const auto &root = inputs.root;
     auto &read_policy = inputs.read_policy;
     const auto &requested_reads = inputs.requested_reads;
@@ -90,6 +92,69 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
                 origin->second!=e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS)continue;
         stage.shuffle_reads=analysis.groups;
         read_policy.groups.emplace(stage.id,stage.shuffle_reads);
+    }
+    if(stage_ids) {
+        std::map<uint32_t,uint32_t> exchanges,stages;
+        std::map<uint32_t,int32_t> shuffle_ids;
+        for(const auto &capture:job_shuffles) {
+            const auto dependency=capture.shuffle?capture.shuffle->dependency():capture.cartesian_map->dependency();
+            const auto shuffle=dependency->shuffle_id();
+            exchanges.emplace(capture.exchange,stage_ids->exchange(shuffle));
+            shuffle_ids.emplace(capture.exchange,shuffle);
+        }
+        for(const auto &capture:job_broadcasts)exchanges.emplace(capture.exchange,stage_ids->fresh_exchange());
+        std::shared_ptr<const ExecutionPlanValidation> verified;
+        PlanValidationReuse reuse;
+        const auto order=validate_plan_reusing(lowered.execution,lowered.validation,verified,reuse);
+        std::map<uint32_t,PlanStage *> original_stages;
+        for(auto &stage:lowered.execution.stages)original_stages.emplace(stage.id,&stage);
+        for(auto id:order) {
+            auto &stage=*original_stages.at(id);
+            std::vector<int32_t> sources;
+            for(auto &exchange:stage.exchanges) {
+                const auto source=shuffle_ids.find(exchange.id);
+                if(source!=shuffle_ids.end())sources.push_back(source->second);
+                exchange.id=exchanges.at(exchange.id);
+            }
+            for(auto &task:stage.tasks) {
+                for(auto &input:task.inputs)if(input.producer)input.producer->stage_id=stages.at(input.producer->stage_id);
+                for(auto &port:task.input_ports)if(port.exchange)port.exchange=exchanges.at(port.exchange);
+            }
+            for(auto &group:stage.shuffle_reads)for(auto &input:group.inputs)if(input.exchange)input.exchange=exchanges.at(input.exchange);
+            std::sort(sources.begin(),sources.end());
+            const auto next=stage_ids->producer(sources,stage);stages.emplace(id,next);stage.id=next;
+        }
+        lowered.execution.result_stage=stages.at(lowered.execution.result_stage);
+        for(auto &entry:lowered.outputs) {
+            auto &output=entry.second;output.stage=stages.at(output.stage);
+            if(output.exchange)output.exchange=exchanges.at(output.exchange);
+            for(auto &partition:output.partitions)for(auto &producer:partition.second)producer.stage_id=stages.at(producer.stage_id);
+        }
+        for(auto &trace:lowered.traces)trace.stage=stages.at(trace.stage);
+        for(auto &trace:lowered.input_origins)trace.stage=stages.at(trace.stage);
+        for(auto &capture:job_shuffles)capture.exchange=exchanges.at(capture.exchange);
+        for(auto &capture:job_broadcasts)capture.exchange=exchanges.at(capture.exchange);
+        std::map<uint32_t,e::exchange::ShuffleOrigin> origins;
+        for(const auto &entry:shuffle_origins)origins.emplace(exchanges.at(entry.first),entry.second);
+        shuffle_origins=std::move(origins);
+        std::set<uint32_t> coalescible;
+        for(auto id:coalescible_exchanges)coalescible.insert(exchanges.at(id));
+        coalescible_exchanges=std::move(coalescible);
+        std::map<uint32_t,NativeShuffleQueryStageBinding> bindings;
+        for(auto &entry:actual_shuffle_bindings) {
+            entry.second.exchange_id=exchanges.at(entry.first);
+            bindings.emplace(entry.second.exchange_id,std::move(entry.second));
+        }
+        actual_shuffle_bindings=std::move(bindings);
+        for(auto &entry:descriptions.read_computations)entry.second.exchange=exchanges.at(entry.second.exchange);
+        decltype(read_policy.groups) policy_groups;
+        for(auto &entry:read_policy.groups) {
+            for(auto &group:entry.second)for(auto &input:group.inputs)if(input.exchange)input.exchange=exchanges.at(input.exchange);
+            policy_groups.emplace(stages.at(entry.first),std::move(entry.second));
+        }
+        read_policy.groups=std::move(policy_groups);
+        // The remapped definition is revalidated below, before any witness or
+        // observer is issued; source dependency identity alone never grants reuse.
     }
     // Resolve the producer from the final lowered EP, rather than assuming its
     // Stage id equals a pre-lowering computation id. Retain PP metadata only

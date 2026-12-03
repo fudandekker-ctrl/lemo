@@ -17,6 +17,9 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/local_table_scan_exec.hpp"
 #include "lemo/execution/spark_plan_rdd_backend.hpp"
+#include "lemo/execution/sql_execution.hpp"
+#include "lemo/rdd/rdd_base.hpp"
+#include <limits>
 namespace lemo::execution {
 LocalTableScanExec::GCArgs LocalTableScanExec::prepare(PlanningOwnerAccess &access, Attributes output,
         PlanningBorrow<const catalyst::LocalRelationData> rows, PlanningBorrow<const catalyst::SparkDataStream> stream,
@@ -26,10 +29,56 @@ LocalTableScanExec::GCArgs LocalTableScanExec::prepare(PlanningOwnerAccess &acce
         throw std::invalid_argument("LocalTableScan leafNodeDefaultParallelism must be positive");
     auto stored_output = catalyst::FieldCodec<Attributes>::store(access, output);
     auto stored_rows = access.member(rows); auto stored_stream = access.member(stream);
-    return {prepare_base(access), {parallelism, std::move(stored_output), stored_rows, stored_stream}};
+    return {prepare_base(access), {parallelism, std::move(stored_output), stored_rows, stored_stream},
+        access.member(QueryExecutionSession::active_session())};
 }
 LocalTableScanExec::LocalTableScanExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept
-    : LeafExecNode(access, std::move(args.base)), fields_(std::make_tuple(std::move(args.fields))) {}
+    : Shape(access, std::move(args.base)), fields_(std::make_tuple(std::move(args.fields))),
+      metrics_(std::make_tuple(args.session, std::optional<catalyst::QualifiedNative<metric::SQLMetricMapLease>>{})) {}
+metric::SQLMetricMap LocalTableScanExec::metrics() const {
+    auto &cached = metrics_.get<1>();
+    if (!cached) {
+        const auto session = catalyst::CurrentAccess::get().local(metrics_.get<0>());
+        if (!session) throw std::logic_error("LocalTableScan metrics require their captured Session");
+        const auto context = session->spark_context();
+        if (!context) throw std::logic_error("LocalTableScan metrics require the actual SparkContext");
+        metric::SQLMetricMap result{{"numOutputRows", metric::SQLMetrics::create_metric(*context, "number of output rows")}};
+        cached.emplace(catalyst::qualify_native(metric::SQLMetricMapLease::acquire(result)));
+    }
+    return cached->get().get();
+}
+CollectedPlanResult::Ptr LocalTableScanExec::direct_result() const {
+    if (get_stream()) throw std::invalid_argument("LocalTableScan direct actions require a batch source");
+    const auto self = catalyst::CurrentAccess::get().cast<const LocalTableScanExec>(this->self());
+    auto result = rdd_backend()->local_table_result(self);
+    if (!result || result->row_count() != row_count())
+        throw std::logic_error("LocalTableScan direct backend changed its actual row domain");
+    const auto attributes = output();
+    if (result->types().size() != attributes.size()) throw std::logic_error("LocalTableScan direct output width differs");
+    for (size_t i = 0; i < attributes.size(); ++i)
+        if (!result->types()[i].EqualsIncludingCollation(attributes[i]->data_type()))
+            throw std::logic_error("LocalTableScan direct output native type differs");
+    return result;
+}
+CollectedPlanResult::Ptr LocalTableScanExec::record_driver_result(CollectedPlanResult::Ptr result) const {
+    if (result->row_count() > uint64_t(std::numeric_limits<int64_t>::max()))
+        throw std::overflow_error("LocalTableScan direct row count exceeds its SQLMetric domain");
+    const auto values = metrics();
+    values.at("numOutputRows")->add(int64_t(result->row_count()));
+    const auto session = catalyst::CurrentAccess::get().local(metrics_.get<0>());
+    const auto context = session->spark_context();
+    if (!context) throw std::logic_error("LocalTableScan driver metrics require the actual SparkContext");
+    metric::SQLMetrics::post_driver_metric_updates(*context,
+        context->get_local_property(SQLExecution::EXECUTION_ID_KEY), values);
+    return result;
+}
+CollectedPlanResult::Ptr LocalTableScanExec::execute_collect() const { return record_driver_result(direct_result()); }
+CollectedPlanResult::Ptr LocalTableScanExec::execute_take(int32_t limit) const {
+    return record_driver_result(direct_result()->take(limit));
+}
+CollectedPlanResult::Ptr LocalTableScanExec::execute_tail(int32_t limit) const {
+    return record_driver_result(direct_result()->tail(limit));
+}
 std::string LocalTableScanExec::arg_string(int32_t fields) const {
     std::string result = row_count() == 0 ? "<empty>, [" : "[";
     for (size_t i = 0; i < output().size() && i < lemo::catalyst::diagnostic_field_count(fields); ++i) {
@@ -74,9 +123,12 @@ SparkPlan::Ptr LocalTableScanExec::do_canonicalize() const {
     auto access = catalyst::CurrentAccess::get();
     return catalyst::NodeFactory<LocalTableScanExec>::make(access, normalized->output(), normalized->rows(), PlanningBorrow<const catalyst::SparkDataStream>{}, leaf_node_default_parallelism());
 }
-PlanningRDD::Ptr LocalTableScanExec::do_execute() const {
-    auto result=rdd_backend()->local_table_scan(catalyst::CurrentAccess::get().cast<const LocalTableScanExec>(self()));
-    if (!result) throw std::logic_error("LocalTableScan backend returned no actual RDD");
-    return result;
+PlanningRDD::Ptr LocalTableScanExec::input_rdd() const {
+    return input_rdd_.get([&] {
+        auto result=rdd_backend()->local_table_scan(catalyst::CurrentAccess::get().cast<const LocalTableScanExec>(self()));
+        if (!result) throw std::logic_error("LocalTableScan backend returned no actual RDD");
+        return result;
+    });
 }
+PlanningRDD::Ptr LocalTableScanExec::do_execute() const { return input_rdd(); }
 } // namespace lemo::execution

@@ -870,9 +870,14 @@ int main() {
     const auto root=fs::temp_directory_path()/("lemo-typed-execution-"+std::to_string(getpid()));
     try {
         fs::create_directories(root);
-        shuffle_read_contract(root);
-        source_stage_observer_contract(root);
-        source_partition_spec_contract();
+        const auto run_contract=[](const char *name,const auto &action) {
+            try { action(); }
+            catch(const std::exception &error) { throw std::runtime_error(std::string(name)+": "+error.what()); }
+            std::cout << "PASS " << name << '\n';
+        };
+        run_contract("shuffle_read_contract",[&]{shuffle_read_contract(root);});
+        run_contract("source_stage_observer_contract",[&]{source_stage_observer_contract(root);});
+        run_contract("source_partition_spec_contract",[&]{source_partition_spec_contract();});
         // A 1536-map / 256-reducer boundary has 393216 dependency references.
         // Its legal Shuffle coverage must survive snapshot and wire admission.
         {

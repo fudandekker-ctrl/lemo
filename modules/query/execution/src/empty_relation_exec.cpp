@@ -18,6 +18,7 @@
 #include "lemo/execution/empty_relation_exec.hpp"
 #include "lemo/execution/spark_plan_rdd_backend.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include <limits>
 namespace lemo::execution {
 EmptyRelationExec::Prepared EmptyRelationExec::prepare(PlanningOwnerAccess &access,
         catalyst::LogicalPlan::Ptr logical) {
@@ -27,7 +28,7 @@ EmptyRelationExec::Prepared EmptyRelationExec::prepare(PlanningOwnerAccess &acce
     return {{prepare_base(access), {access.member(logical), std::move(output)}}};
 }
 EmptyRelationExec::EmptyRelationExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept
-    : LeafExecNode(access, std::move(args.base)), fields_(std::move(args.fields)) {}
+    : Shape(access, std::move(args.base)), fields_(std::move(args.fields)) {}
 SparkPlan::Ptr EmptyRelationExec::copy_with_children(Children children) const {
     if (!children.empty()) throw std::invalid_argument("EmptyRelationExec is a leaf");
     auto access = catalyst::CurrentAccess::get();
@@ -43,10 +44,26 @@ SparkPlan::Ptr EmptyRelationExec::do_canonicalize() const {
     auto empty = catalyst::NodeFactory<catalyst::LocalRelation>::make(access, output());
     return catalyst::NodeFactory<EmptyRelationExec>::make(access, empty->canonicalized());
 }
-PlanningRDD::Ptr EmptyRelationExec::do_execute() const {
-    return rdd_backend()->empty_relation(catalyst::CurrentAccess::get().cast<const EmptyRelationExec>(self()));
+PlanningRDD::Ptr EmptyRelationExec::input_rdd() const {
+    return input_rdd_.get([&] {
+        auto result = rdd_backend()->empty_relation(catalyst::CurrentAccess::get().cast<const EmptyRelationExec>(self()));
+        if (!result) throw std::logic_error("EmptyRelation backend returned no actual RDD");
+        return result;
+    });
 }
-PlanningRDD::Ptr EmptyRelationExec::do_execute_columnar() const {
-    return rdd_backend()->empty_relation(catalyst::CurrentAccess::get().cast<const EmptyRelationExec>(self()));
+PlanningRDD::Ptr EmptyRelationExec::do_execute() const { return input_rdd(); }
+PlanningRDD::Ptr EmptyRelationExec::do_execute_columnar() const { return input_rdd(); }
+void EmptyRelationExec::generate_tree_string(int32_t depth, LastChildren last, TreeStringAppend append,
+        bool verbose, std::string prefix, bool add_suffix, int32_t max_fields, bool print_node_id, int32_t indent) const {
+    SparkPlan::generate_tree_string(depth, last, append, verbose, std::move(prefix), add_suffix, max_fields, print_node_id, indent);
+    if (depth == std::numeric_limits<int32_t>::max()) throw std::overflow_error("empty relation tree depth overflow");
+    last->add(true);
+    try {
+        logical()->generate_tree_string(depth + 1, last, append, verbose, "", false, max_fields, print_node_id, indent);
+    } catch (...) {
+        last->remove(last->size() - 1);
+        throw;
+    }
+    last->remove(last->size() - 1);
 }
 } // namespace lemo::execution

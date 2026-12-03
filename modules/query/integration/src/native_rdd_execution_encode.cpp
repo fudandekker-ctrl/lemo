@@ -1,7 +1,9 @@
+#include "lemo/execution/sample_exec.hpp"
 #include "lemo/execution/joins/full_outer_stage_exec.hpp"
 #include "native_rdd_execution_internal.hpp"
 #include "lemo/execution/expand_exec.hpp"
 #include "lemo/execution/replicate_rows_exec.hpp"
+#include "lemo/execution/generate_exec.hpp"
 #include "lemo/catalyst/plans/join_types.hpp"
 #include <functional>
 #include "lemo/native_planning/hash_contract.hpp"
@@ -87,10 +89,18 @@ p::EncodedPhysicalFragment encode_selected_region(const p::FragmentRequest &sele
                 encoding.selection->inputs[0].owner==body->parent() && encoding.selection->inputs[0].storage_schema,
                 "Full BNLJ encoder lost its actual complete phase body");
             compiled=compile_native_full_outer_stage_body(*body,*encoding.selection->inputs[0].storage_schema,encoding.schema);
+        } else if (e::CurrentAccess::get().cast<const e::SampleExec>(encoding.root->region())) {
+            const auto body = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(encoding.root);
+            require(body && encoding.selection && encoding.selection->inputs.size() == 1 &&
+                encoding.selection->inputs[0].owner == body->parent() && encoding.selection->inputs[0].storage_schema &&
+                *encoding.selection->inputs[0].storage_schema == native_rdd_task_output_schema(*body->parent()),
+                "Sample encoder lost its complete actual input layout");
+            compiled = compile_native_sample_body(*body, encoding.schema);
         } else if (encoding.expand != ExpandEncoding::None) {
             const auto body = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(encoding.root);
             require(body && (e::CurrentAccess::get().cast<const e::ExpandExec>(body->region()) ||
-                e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(body->region())),
+                e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(body->region()) ||
+                e::CurrentAccess::get().cast<const e::GenerateExec>(body->region())),
                 "native Expand encoder lost its actual body owner");
             if (encoding.expand == ExpandEncoding::ZeroOutput) {
                 compiled = compile_native_expand_output(*body, encoding.schema);

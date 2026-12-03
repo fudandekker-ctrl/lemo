@@ -271,7 +271,9 @@ struct GeneratorSpec {
 };
 enum class LocalStepKind { Filter, Project };
 struct LocalStep { LocalStepKind kind = LocalStepKind::Project; RegionRef computation; };
+struct LocalSampleSpec { double fraction = 0; int64_t seed = 0; uint32_t partitions = 0; };
 struct LocalRegionSpec {
+    std::optional<LocalSampleSpec> sample;
     std::vector<LocalStep> steps;
     // Retain every ordering key; partitioned_order consumes each ordered partition.
     SortKeys input_order;

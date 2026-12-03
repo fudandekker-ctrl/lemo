@@ -220,6 +220,12 @@ NativeTaskFragment decode_native_task_fragment(const std::string &text);
 // Construction-time RangePartitioner actions. The child is the original
 // checked per-partition computation (source-free or one fixed external source); sampling never introduces a
 // Task I/O boundary or a row/value transport codec.
+// User Bernoulli sampling, distinct from Range partitioner sketch actions.
+struct NativeSampleSpec { double fraction = 0; int64_t seed = 0; uint32_t partitions = 0; };
+struct NativeSampleProgram { NativeSampleSpec sample; NativeTaskFragment input; };
+bool is_native_sample(const NativeTaskFragment &);
+NativeSampleProgram decode_native_sample(const NativeTaskFragment &);
+NativeTaskFragment make_native_sample(const NativeTaskFragment &, const NativeSampleSpec &);
 struct NativeRangeSampleSpec {
     bool resample = false;
     uint32_t partitions = 1, sample_size = 0;

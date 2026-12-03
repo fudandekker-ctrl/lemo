@@ -12,45 +12,36 @@
 <a id="1-决策与范围"></a>
 ## 决策与范围
 
-长期目标改为 [C++ Spark 规划框架 + DuckDB 计算语义](planning/spark-framework.md)：lemo 拥有自有 LP、关系优化、物理规划和 AQE，DuckDB 提供语义绑定及任务内计算。该方向尚未实现；以下编号、链路和职责表描述当前生产实现，不代表长期继续以 DuckDB 全局 LP 为权威。阶段与切换条件见[迁移计划](../development/roadmap.md#spark-framework-migration)。
+默认入口采用 [C++ Spark 规划框架 + DuckDB 计算语义](planning/spark-framework.md)：SELECT 与写入语句的输入查询共用 Catalyst LP、关系优化、Planner、物理准备和 RDD 编译。具体支持范围与剩余迁移见[迁移计划](../development/roadmap.md#spark-framework-migration)，不由默认入口推导完整 Spark 算子覆盖。
 
-1. 当前实现直接复用固定 DuckDB 的 `SQLStatement` / `QueryNode`、Binder、Planner、
-   `LogicalOperator`、Expression 和选定 Optimizer 流程。
-2. Lemo 负责固定全局来源、分布属性、网络成本、Exchange、分区、Stage/Task、
-   Attempt 输出、恢复和 AQE。Spark 是这些分布式机制的主要源码参照；当前尚未实现
-   目标自有 LP 的完整关系分析和优化。
-3. PG 从 analyze/rewrite 后、业务 `standard_planner` 前的 Query 接入；
-   协议、参数解码、权限、缓存、Describe、Portal 和系统查询仍由 PG 集成层承接。
-4. 查询交接使用 NativeQuery，来源与写入目标使用独立 SourceBinding；运行时采用 DuckDB 原生逻辑计划，加 Lemo 的来源、字段及分布式边界描述。
-5. DuckDB 内部依赖限于规划桥接和局部执行模块；通用 transport、调度器及 PG core 不依赖其内部类。Catalog、事务、Attempt 和有效输出保持各自状态权威。
+PG 在 analyze/rewrite 后交付 NativeQuery 和独立 SourceBinding，保留权限、参数、缓存、Describe 与 Portal。DuckDB 提供函数、类型和表达式语义绑定及 Worker 局部计算；全局关系与分布式选择归 C++ Spark 链。通用 transport、调度器和 PG core 不依赖 DuckDB 内部类。
+
+显式 `--planning-engine duckdb` 对普通查询和写入输入选择既有 DuckDB QueryNode/Binder/Planner/Optimizer 兼容链；不在 Spark 能力拒绝后自动切换。Describe 和写目标准备仍可调用固定 DuckDB 分析／定型服务，不因此取得全局查询规划权威。
 
 <a id="2-总体链路与职责"></a>
 ## 总体链路与职责
 
 ```text
 PG Query / 其他前端结构
-    → frontend adapter（语法/身份/方言映射）
-    → DuckDB SQLStatement / QueryNode
-    → DuckDB Planner::CreatePlan（绑定、规划及去关联）
-    → Planner::Optimize（按分布式策略选定的优化）
-    → 保留 ColumnBinding 的 DuckDB LogicalOperator 图
-    → Lemo 分布式策略、属性满足和 Fragment/Exchange
+    → owned NativeQuery / SourceBinding
+    → Catalyst LP（DuckDB 计算语义绑定）
+    → Spark 关系优化 → SparkPlan → 必要物理准备
     → RDD / Stage / Task + DuckDB 原生逻辑片段
-    → Worker 重建固定来源与输入绑定
-    → DuckDB 局部优化、ColumnBindingResolver、PhysicalPlanGenerator
-    → 局部执行、候选输出 → 既有验收与 Attempt 选择
+    → Worker 固定输入绑定、DuckDB 局部优化与执行
+    → 完整候选 → 既有 Attempt 选择
+    → 查询结果交付，或表输出交接 → Catalog/TM 提交确认
 ```
 
 | 所有者 | 职责 | 不承担 |
 |---|---|---|
 | PG 集成层 | 协议/会话、原始权限和缓存依赖、参数、Describe、Portal | 业务表计算和全局优化 |
-| frontend adapter | 外部节点到 DuckDB 查询构造、身份和显式兼容映射 | 第二套 Analyzer、去关联、聚合分解和 Join 优化 |
-| DuckDB 规划桥接 | 规划上下文、来源元信息代理、绑定/定型/去关联、关系优化、原生 codec 封装 | 全局有效输出、调度与业务提交 |
-| Lemo 分布式规划 | 分布与排序要求/保证、成本、Exchange、切片、状态合并资格、字段关联 | 重写通用函数绑定和局部算子执行 |
+| frontend adapter | 外部节点到 owned 查询表示、身份和显式兼容映射 | 全局关系优化或执行 |
+| C++ Spark 规划 | LP 完整性与必要降低、关系优化、实现选择、物理属性和 RDD 编译 | DuckDB 局部计算或表提交 |
+| DuckDB 语义桥接 | 类型、函数、表达式和聚合状态绑定 | 默认查询的全局关系结构和 Join 顺序 |
 | Worker/DuckDB | 固定端口绑定、本地物理规划、执行、资源和取消 | 修改全局来源或独立选择有效 Attempt |
+| 写入适配／Catalog/TM | 固定目标、完整选中输出交接和原生提交确认 | 重算 SQL 或把 Task 成功当成表提交 |
 
-公共 Analyzer 在此方案中指 DuckDB Binder/Planner 及窄的兼容校验封装，
-不是新建的完整 Lemo 分析器。兼容层登记 PG 例外，不复制普通类型推导公式。
+写入输入保持静态执行策略，不安装读查询的 source AQE／结果 action。Range 采样及子查询准备通过 QueryService 的同一 PlanningJobExecutor 执行；准备 Job 只产生查询输入，不能获得表输出或提交职责。表 action 的终态及验证边界见[受管写入交接](managed-tables.md#与前端计算的交接)。
 
 ## 优化职责与规划顺序
 

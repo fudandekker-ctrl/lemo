@@ -66,5 +66,5 @@ duckdb::unique_ptr<duckdb::LogicalOperator> restore_native_task(duckdb::Connecti
     const NativeTaskOutputFactory &outputs = {}, std::shared_ptr<const TaskComputationBase> computation = {},
     std::optional<uint32_t> collection_partition = {}, std::optional<uint32_t> range_partition = {},
     std::optional<uint32_t> input_partition = {},
-    std::optional<NativeRegionRecipeSelection> region_recipe = {});
+    std::optional<NativeRegionRecipeSelection> region_recipe = {}, std::optional<uint32_t> sample_partition = {});
 } // namespace lemo

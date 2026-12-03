@@ -210,6 +210,8 @@ uint32_t ClusterRegistry::occupied(const Record &record) {
     return record.occupied_count;
 }
 void ClusterRegistry::update_inventory(Record &record, WorkerInventory inventory) {
+    if(record.member.worker.result_lease_protocol!=inventory.result_lease_protocol)membership_changed();
+    record.member.worker.result_lease_protocol=inventory.result_lease_protocol;
     // Raw capability is immutable; using it additionally requires this exact
     // registration to have been installed by the Worker daemon. Direct/static
     // registration remains a valid full-request path.

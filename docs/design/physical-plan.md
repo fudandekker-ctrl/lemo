@@ -110,7 +110,7 @@ flowchart TD
 | `NativeRegion` | 规划上下文拥有的 DuckDB 局部逻辑子图及入口/出口绑定；公共描述仅存 owned ID。保持不可变或复制后改写，不用裸指针跨协议 |
 | `LoweringResult` | 物理端口→RDD/Stage/Task/片段端口的完整映射与验证证据；具体任务数可由 Split 决定，但不能改变物理实现 |
 
-节点目录和参数合同先完整定义，运行能力随后逐类接通；不按 DuckDB 每个逻辑节点复制一个物理节点。连续分区内 Filter/Project 可以组成 `PartitionLocal` 区域；Join、聚合阶段、全局排序/Limit、窗口分布、Exchange 和共享发布边界必须显式可见。`SingleRegion` 是对已准入完整域计算的明确实现，不能成为隐藏另一套分布式规划的黑盒。
+节点目录和参数合同先完整定义，运行能力随后逐类接通；不按 DuckDB 每个逻辑节点复制一个物理节点。连续分区内 Filter/Project 可以组成 `PartitionLocal` 区域；受控无放回 Sample 以独立的 `LocalSampleSpec` 分支描述概率、seed 和实际分区域，不伪装为普通 Filter 或与表达式 steps 混放，具体实现范围见[Sample 合同](../reference/spark-plan.md#sample-native-execution)；Join、聚合阶段、全局排序/Limit、窗口分布、Exchange 和共享发布边界必须显式可见。`SingleRegion` 是对已准入完整域计算的明确实现，不能成为隐藏另一套分布式规划的黑盒。
 
 | 物理节点族 | 选择后固定的合同 | lowering 的工作 |
 |---|---|---|

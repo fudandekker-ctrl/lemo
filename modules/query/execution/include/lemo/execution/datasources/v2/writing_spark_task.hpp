@@ -47,7 +47,13 @@ private:
 template<class W> class WritingSparkTask : public AnyWritingSparkTask {
     using BaseWriter = lemo::connector::DataWriter<catalyst::InternalRow>;
     static_assert(std::is_same_v<W, std::remove_cv_t<W>>, "WritingSparkTask requires an unqualified writer class");
-    static_assert(std::is_same_v<BaseWriter, W> || std::is_base_of_v<BaseWriter, W>,
+    static_assert([] {
+        // Both source writer domains may remain incomplete nominal types.
+        // DeltaWriter extends DataWriter upstream; this declares no row engine.
+        if constexpr (std::is_same_v<BaseWriter, W> ||
+                std::is_same_v<lemo::connector::DeltaWriter<catalyst::InternalRow>, W>) return true;
+        else return std::is_base_of_v<BaseWriter, W>;
+    }(),
         "WritingSparkTask writer must satisfy DataWriter[InternalRow]");
 public:
     using Writer = W;

@@ -69,7 +69,7 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
         (const lemo::NativeQuery &plan, uint32_t partitions, const std::string &principal,
          const lemo::PlanningCheck &check_cancelled, std::optional<lemo::MetadataIntegerEquality> delete_equality,
          const std::vector<std::string> &rewrite_files, bool master_scan, PlanningEngine engine,
-         lemo::PlanningJobExecutor *jobs) {
+         lemo::PlanningJobExecutor *jobs, bool table_write) {
 
                 const auto scope=read_manager?read_manager->create():std::shared_ptr<lemo::MetadataReadScope>{};
                 try {
@@ -96,10 +96,11 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                         return lemo::compile_native_query(plan, fixed, partitions, native_options);
                     if (!spark_read_application)
                         throw lemo::ClusterQueryError("0A000", "Spark read planning application is unavailable");
-                    if (delete_equality || !rewrite_files.empty())
-                        throw lemo::ClusterQueryError("0A000", "Spark planning engine is limited to read SELECT requests");
+                    if (!table_write && (delete_equality || !rewrite_files.empty()))
+                        throw lemo::ClusterQueryError("0A000", "restricted write inputs require a table-write action");
                     auto preparation = lemo::prepare_native_read_query(
-                        plan, partitions, native_options, source_aqe_enabled, source_coalesce_enabled, source_exchange_reuse);
+                        plan, partitions, native_options, !table_write && source_aqe_enabled,
+                        !table_write && source_coalesce_enabled, source_exchange_reuse);
                     auto fixed_jobs = lemo::bind_metadata_read_jobs(jobs, read_manager.get(), fixed,
                         [&](const std::string &name) {
                             const auto dynamic = managed_target(name);
@@ -107,10 +108,10 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                             require(dynamic || named != catalog_tables.end(),
                                 "fixed read has no registered metadata table binding");
                             return lemo::resolve_metadata_table(dynamic ? *dynamic : named->second);
-                        });
+                        },check_cancelled);
                     auto lowered = spark_read_application->compile(plan, std::move(fixed), std::move(preparation.conf),
                         std::move(preparation.configure), preparation.identity, preparation.session, check_cancelled,
-                        plan.native_blocks.at(plan.native_root - 1).output_schema,fixed_jobs?&*fixed_jobs:nullptr);
+                        plan.native_blocks.at(plan.native_root - 1).output_schema,fixed_jobs?&*fixed_jobs:nullptr,table_write);
                     return std::move(lowered.query);
                 }();
                 compiled.lifecycle=scope;return compiled;
@@ -120,7 +121,7 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
 CompiledQuery ScopedQueryCompiler::operator()(const NativeQuery &plan, uint32_t partitions,
     const std::string &principal, const PlanningCheck &check_cancelled,
     std::optional<MetadataIntegerEquality> delete_equality, const std::vector<std::string> &rewrite_files,
-    bool master_scan, QueryPlanningEngine engine, PlanningJobExecutor *jobs) const {
-    return compile_(plan, partitions, principal, check_cancelled, delete_equality, rewrite_files, master_scan, engine, jobs);
+    bool master_scan, QueryPlanningEngine engine, PlanningJobExecutor *jobs, bool table_write) const {
+    return compile_(plan, partitions, principal, check_cancelled, delete_equality, rewrite_files, master_scan, engine, jobs, table_write);
 }
 } // namespace lemo

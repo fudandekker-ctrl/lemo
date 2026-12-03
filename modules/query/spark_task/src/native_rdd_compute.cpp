@@ -174,10 +174,18 @@ std::shared_ptr<Iterator<duckdb::DataChunk>> NativeRDDSealedCompute::execute(Tas
         }));
     }
     auto checked = computation_;
+    std::optional<uint32_t> sample_partition;
+    if (const auto &region = checked->region())
+        for (const auto &node : region->nodes) if (is_native_sample(node.fragment)) {
+            const auto spec = decode_native_sample(node.fragment).sample;
+            require(context->partition_id() >= 0 && uint32_t(context->partition_id()) < spec.partitions,
+                "Sample TaskContext has a foreign Partition");
+            sample_partition = uint32_t(context->partition_id());
+        }
     const auto sample=checked->range_sample();
     auto sample_lifetime=sample?std::make_shared<RangeSampleLifetime>(executor):std::shared_ptr<RangeSampleLifetime>{};
-    DuckDBPlan native{[checked, files = std::move(files), collection_partition, range_partition, input_partition,recipe,sample_lifetime,sample](duckdb::Connection &worker) {
-        auto root=restore_native_task(worker, checked->fragment(), files, {}, checked, collection_partition, range_partition, input_partition,recipe);
+    DuckDBPlan native{[checked, files = std::move(files), collection_partition, range_partition, input_partition,recipe,sample_lifetime,sample,sample_partition](duckdb::Connection &worker) {
+        auto root=restore_native_task(worker, checked->fragment(), files, {}, checked, collection_partition, range_partition, input_partition,recipe,sample_partition);
         install_native_metrics(worker, root, checked->fragment());
         if(sample)sample_lifetime->initialize(*worker.context,*sample,*input_partition);
         return root;

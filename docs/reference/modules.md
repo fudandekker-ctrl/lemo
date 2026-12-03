@@ -25,6 +25,8 @@
 
 `lemo_master` 保留既有查询运行库名，源码归 query/runtime/master：Coordinator、DAGScheduler、TaskScheduler、TaskSetManager、OutputTracker 和 ShuffleManager 均是查询执行职责。`lemo_cluster_membership` 独立编译 Registry，公开消费 `lemo_cluster_contracts` 的成员/容量合同；查询运行侧消费该能力，Registry 不链接查询运行实现。TaskScheduler 继续跨查询统一推进 TaskSet 并选择 Attempt；Registry 仍唯一裁决成员与容量，不新增调度循环或状态权威。现有查询 RPC 与注册心跳继续共用服务端入口并委派 Registry，不改变进程、endpoint 或 wire。
 
+Worker 的 `result_lease_protocol` 随 Registry 已核验的 incarnation/registration，经 `SchedulingWorker`、成员快照/发现和 `SchedulingNode` 交到 Coordinator。派发消费这一能力，不再建立 Query 私有能力缓存或在占槽后重复 Inventory；未知能力仍明确拒绝远端结果，本地交付保持原合同。该字段已有 Worker Inventory 编码，本次只补进程内描述，详见[目标绑定与注册能力交接](../design/master.md#target-binding-reservation)。
+
 Worker 整体归 cluster/worker，仅链接共享 lemo_native_fragment 而不链接完整 lemo_duckdb_planning，封装 DuckDB 执行固定任务，负责注册、接纳、取消、候选输出发布及资源退出；不选择全局计划或有效 Attempt。Worker 侧 Shuffle 输入输出实现仍在该节点宿主，Exchange 布局与有效输出控制归 query。
 
 表访问按实际依赖分开：`lemo_storage_base` 拥有纯 FileIO 契约及 LocalFileIO 实现，`lemo_file_io_binding` 只适配显式原生扫描能力，`lemo_storage` 拥有 S3/HDFS FileIO 及 DuckDB 文件系统适配；`lemo_internal_metadata` 拥有 Catalog 内部快照/manifest 的原编解码与基于 FileIO 的引用读取，仅依赖 catalog_model/common/storage_base；`lemo_iceberg_references` 拥有 JSON/Avro 的保守引用遍历，实际 DuckDBExecutor 依赖为 PRIVATE；原混合目标 lemo_table_metadata 已拆除。`lemo_table` 拥有 query/table_access 的扫描规划、文件元信息到 TableDefinition 的适配和 InternalTableFormat，内部消费 CatalogClient，不公开包含 RPC 服务。Parquet Schema/页脚/行组/列统计算法仍归 storage 的 `storage/parquet.hpp` 与 `modules/storage/formats/src/parquet.cpp`，返回 ParquetSourceMetadata。旧事务显式链接 internal_metadata、Task 协议与 endpoint，并私有消费 CatalogClient、Storage 和 Executor；实际文件/NULL 校验保留原引擎依赖，不依赖 lemo_table 或 lemo_plan。异常、大小限制、固定读取及提交语义不变。
@@ -111,13 +113,15 @@ Parquet 对象发现、IcebergTableFormat 及 Catalog 引用遍历在原 configu
 
 `lemo_native_rdd_service_contracts` 只传播既有 services/lease/attachment 声明所需的头与 Catalyst 基础契约，不链接 Task 实现。Task 实现及读应用分别消费此契约；公开依赖检查拒绝该契约反向链接角色/Task/完整规划库。`query_compilation_api`、`native_read_api` 各自只包含一个公开头、只链接一个入口，分别核对头文件完整性及入口符号链接，并拒绝重新暴露原生规划 Session、读 Session 和固定扫描完整类型。
 
+`SqlExecutionDomain`归既有`lemo_master`的Coordinator运行时，复用原StageOutputTracker与TaskSchedulerQuery；`NativeJobStageIds`归既有integration的native Job捕获/下沉，只有编译期编号职责，不持有运行选择或GC根。没有新增模块、Worker协议版本或缓存服务。各Job的动作与SQL域的寿命边界见[SQL Job物化域](rdd-core.md#sql-job-shuffle-domain)。
+
 ### 产品读取环境的创建入口
 
 产品侧通过 [native_read_application.hpp](../../modules/query/integration/include/lemo/cli/native_read_application.hpp) 的 `make_native_read_application` 创建原读取应用。该头只包含 memory，并前置声明 NativePlanningRuntime / NativeReadPlanningApplication；产品继续在原位置创建同一 runtime，只在原 Spark 条件分支中调用工厂，再把同一 shared_ptr 交给 ScopedQueryCompiler。
 
-[native_read_application.cpp](../../modules/query/integration/src/native_read_application.cpp) 属于 `lemo_native_read_environment`，原样组合实际 native stack capture、NativeSparkContext::create_native_safe、false / NoExternalDriverRegistration / 空 cleaner 选项及 NativeReadPlanningApplication 构造。高级 Session/configure callback、catalog/hints/experimental/diagnostics roots 和 source AQE 协作者继续归 [native_read_planning.hpp](../../modules/query/integration/include/lemo/cli/native_read_planning.hpp) 及原 `lemo_spark_read_application`。不新增另一份应用、owner 或配置权威。
+[native_read_application.cpp](../../modules/query/integration/src/native_read_application.cpp) 属于 `lemo_native_read_environment`，组合实际 native stack capture、NativeSparkContext::create_native_safe、false / NoExternalDriverRegistration / 空 cleaner 选项及 NativeReadPlanningApplication 构造。高级 Session/configure callback、catalog/hints/experimental/diagnostics roots 和 source AQE 协作者继续归 [native_read_planning.hpp](../../modules/query/integration/include/lemo/cli/native_read_planning.hpp) 及原 `lemo_spark_read_application`；默认查询级heap/owner的创建也归后者，产品创建工厂不增加第二套配置或生命周期权威。
 
-工厂没有新校验、缓存或长寿命持有；runtime 参数只按 const shared_ptr 引用借用，原 Context 和应用构造仍逐项完成，异常照原路径传播。NativeReadPlanningApplication 的成员、构造函数、compile 与析构顺序均不变；其 roots、planning services、Context、runtime 及 heap 的原寿命继续由原类管理，配置回调和读取租约仍沿原编译交接流程。
+工厂没有额外缓存或长寿命持有；runtime 参数按 const shared_ptr 引用借用，Context 和应用构造异常照原路径传播。NativeReadPlanningApplication默认持共享原生Runtime/Context及planning services，每次compile创建独立受管规划域；显式Host/Roots高级组装保留指定域。域内根、异步保活及退出边界见[查询间规划隔离](spark-aqe.md#query-planning-owner-isolation)，配置回调和读取租约仍沿原编译交接流程。
 
 `lemo_native_read_environment` 公开只传播 integration 头搜索路径，PRIVATE 链接原读取应用和 RDD 实现；产品不再直接链接原高级读取应用来取得编译头。实际二进制仍需要完整读取管线，PRIVATE 不等于取消实现依赖。`native_read_environment_api` 只链接创建入口、取实际工厂符号并拒绝完整 runtime/Context/应用/Session/roots/配置/proof 类型。原 read planning 夹具另补默认工厂的空 runtime 拒绝、runtime 保活及无执行附件时的释放断言，原高级构造和 observer 退出断言保留。
 
@@ -164,6 +168,8 @@ RDD 图编译入口 [native_rdd_execution.cpp](../../modules/query/integration/s
 [query_write_preparation.hpp/.cpp](../../modules/query/integration/include/lemo/cli/query_write_preparation.hpp) 的 QueryWritePreparer、QuerySchemaControl、QueryWriteReceiptLookup 归 `lemo_query_write_preparation`。application 在原服务回调构造位置注入同一编译器、runtime、授权、目标解析、Catalog 配置和清理宿主；具名 callable 按值复制原闭包，完整客户端、事务和规划实现留在 PRIVATE 依赖中。master、Worker、读准备、Catalog 及事务库不能反向依赖这一组合目标。
 
 写入流程保留取消→授权→statement 校验的顺序；受管路径按原 operation 查回执、准备目标、编译，再设置 table output 和持久写入交接，原 lifecycle 失败补偿仍只包围同一段。旧自有路径保留固定目标核对、原文件规划、选中文件指纹/行数检查、原 commit 未知重放及错误映射；未新增或转移事务状态权威。DDL 保留解析先于授权、名称绑定/返回身份复核及原错误映射；回执查询仍先授权。读取 manager 激活、StopReads、维护线程及服务销毁顺序仍归产品组装。三个流程的迁移依据是原正文和静态审查，不宣称新增事务或恢复能力。
+
+QueryWritePreparer 消费组装层已解析的同一个 QueryPlanningEngine，默认 Spark、显式 DuckDB；不单独选择写入规划器。ClusterWriteResolver 接收 QueryService 当前的 PlanningJobExecutor，写入输入的子查询与 Range 准备复用原准备 Job owner。bind_table_write_output 绑定完整末端写出合同并重新验证 native Job 的定义，不改变实际 Stage provenance。NetworkCoordinator 接收完整 QueryExecutionDefinition，native 表 action 与查询结果 action 分开完成；协议与事务归属均不变，详见[表 action 合同](../design/managed-tables.md#与前端计算的交接)。
 
 `query_write_preparation` 聚焦夹具覆盖取消先于授权/校验、授权异常身份保留、复制回执 callable 后授权状态独立、DDL 解析与元信息可用性检查顺序；不发 RPC、不创建事务或实际编译，不能替代受管/旧自有写入及真实租约释放验证。本次未配置、编译或运行测试。
 
@@ -575,6 +581,8 @@ PG 首片范围和证据见[接入记录](frontend.md)。
 
 `execution/replicate_rows_exec.*`拥有集合ALL专用物理描述及typed backend调用；`spark_task/replicate_rows.cpp`拥有DuckDB流式range构图，复用原OneToOne RDD和Region计算组合。`native_fragment/src/fragment_replicate_rows.cpp`只拥有格式94的原生树/函数身份/槽位证明，无Catalyst或master依赖；格式92/93的SMJ证明继续归fragment_partition，Task104/105纯结构与Worker资格归protocol；query/integration/src/rdd_graph/computations.cpp保留实际生成body/cutoff，plan校验专用spark_replicate_rows的鲜明值身份及非零business输出，master编码校验它与格式94严格对应。不新增模块依赖或Stage类型，当前仅静态实现，见[消费者owner](catalyst-rules.md#optimizer-basic-sql-closure)。
 
+Sample 的永久 LP/PP 与准入归 Catalyst/execution，实际输入/分区资格归 spark_task，独立采样信封值及 format98/Task109 校验归 cluster/protocol，DuckDB LogicalSample 的恢复归 native_fragment；integration 只组装既有完整父输出切点及独立 LocalSampleSpec。未新增模块依赖或 C++ 随机/行采样内核，范围与未验证项见 [Sample 原生接线](spark-plan.md#sample-native-execution)。
+
 `execution/joins/full_outer_stage_exec.*` 拥有 Full BNLJ 的两个限定完整输入描述，`spark_task/full_outer_join.cpp` 拥有实际 build 方向的组合 PP 与原生 Window/去NULL分组构图；`native_fragment/src/fragment_full_outer_join.cpp` 独立重证格式95/96的原生树。application 按实际编号 RDD 共享 producer 并登记完整域，plan 的 Window/Distinct 专用角色与 master 精确编码对应，Task106资格归 protocol；计算/内存/spill 仍归 DuckDB，不新增模块依赖或 Stage 类型。状态及边界见[消费者owner](catalyst-rules.md#optimizer-basic-sql-closure)。
 
 
@@ -702,8 +710,10 @@ CMake 检查传递依赖：engine-free 公共/查询协议库不依赖角色或 
 - `master/{query_service,coordinator}.hpp`：保留查询接纳、执行、取消及结果接口；`materialization.hpp` 保留已选择输出的有效性与引用状态。
 
 - `master/dag_scheduler.hpp` / `query/dag_scheduler.cpp`：固定执行图的正常与 FetchFailed 路径，按 Spark DAGScheduler 的 submitStage / submitWaitingChildStages / handleTaskCompletion 分工提交就绪 Stage、处理输入丢失并推进必要依赖。完成/失败事件按 TaskSet 身份及内存 Stage 轮次校验；旧事件不能完成新轮次。StagePlanner 继续拥有固定计划。DAGScheduler 根据 StageOutputTracker 的缺失集合生成任务子集，在唯一 Stage 记录中分配轮次并校验完成/失败/失效及 AQE 替换；Coordinator 回调提供单任务请求适配和输出失效交接，不再判断 Stage 完成。
-- `master/task_scheduler.hpp` / `scheduling/task_scheduler.cpp`：常驻 QueryService 拥有一个 `TaskSchedulerImpl`，控制线程统一推进所有查询上下文中的活跃 TaskSetManager。`TaskSchedulerQuery` 隔离查询身份、Attempt 编号预算、历史和事件邮箱；生产 `wait_events` 阻塞消费事件，取消/失败/停服主动唤醒；`poll` 为无等待观察并提示一次宿主推进，不派发任务。TaskSet 接纳即登记 pending 摘要；控制线程先处理完成/失败，再按查询优先级及 Stage ID 分配共享 offers，ClusterRegistry 原子预留。Query ID 与完整 Attempt 身份分别索引查询、当前任务和历史。测试 fixture 通过同一上下文的 `submit_tasks/poll` 事件接口验证边界；生产 Coordinator 仍通过 `DAGScheduler::run` 驱动首次执行及输出丢失后的修复。调用方直接使用 `TaskSchedulerQuery`。查询从空 Attempt 历史初始化，不接收落盘任务目录，不提供历史注入或重启恢复模式；生产 Backend 仅接受 Registry 成员视图，允许等待注册成员加入。
+- `master/task_scheduler.hpp` / `scheduling/task_scheduler.cpp`：常驻 QueryService 拥有一个 `TaskSchedulerImpl`，控制线程统一推进所有查询上下文中的活跃 TaskSetManager。`TaskSchedulerQuery` 隔离查询身份、Attempt 编号预算、历史和事件邮箱，但不拥有独立调度锁；这些状态及完整资源分配轮次由 `TaskSchedulerImpl` 的共享状态锁串行。DAG 准备/事件处理通过显式 `DagAccess` 在锁外交接，只暂停当前查询的推进/派发；短时能力与容量访问返回锁内快照，不把调度锁带入 AQE/Stage 准备或排空等待。生产 `wait_events` 阻塞消费事件，取消/失败/停服主动唤醒；`poll` 为无等待观察并提示一次宿主推进，不派发任务。TaskSet 接纳即登记 pending 摘要；控制线程先处理完成/失败，再按查询优先级及 Stage ID 分配共享 offers，ClusterRegistry 原子预留。Query ID 与完整 Attempt 身份分别索引查询、当前任务和历史。测试 fixture 通过同一上下文的 `submit_tasks/poll` 事件接口验证边界；生产 Coordinator 仍通过 `DAGScheduler::run` 驱动首次执行及输出丢失后的修复。调用方直接使用 `TaskSchedulerQuery`。查询从空 Attempt 历史初始化，不接收落盘任务目录，不提供历史注入或重启恢复模式；生产 Backend 仅接受 Registry 成员视图，允许等待注册成员加入。
 - `master/task_set_manager.hpp` / `scheduling/task_set_manager.cpp`：TaskSetManager 独立持有一个 Stage 轮次内的任务、运行 Attempt、截止时间和已选结果；advance 处理任务状态与基础设施重试，FetchFailed 后成为退役 TaskSet。只取消/核对本任务集在途工作，迟到成功不能进入输出验收；无法确认终止时保留全局预留。
+- `FetchFailureNotice` 是既有进程内事件交接中的失效事实，不是第二次 TaskSet 终态；TaskSetManager 在退役中保留完整失败 Status，DAGScheduler 按原 TaskSet/消费轮次验证并汇聚到 200ms 恢复窗口，OutputTracker 继续裁决精确输入失效，详见[FetchFailed 汇聚](../design/master.md#fetch-failure-coalescing)。
+- Task 与 Stage 预算分别由 TaskSetManager/TaskScheduler 和 DAGScheduler 的原记录维护，SQL 单调轮次不作为预算；配置、默认值、Spark 依据和未运行验收见[独立重试预算](../design/master.md#stage-retry-budgets)。
 - `master/scheduler_backend.hpp` / `scheduling/scheduler_backend.cpp`：SchedulerBackend 隔离成员刷新、容量视图、submit/status/cancel；NetworkSchedulerBackend 接现有 Worker RPC。托管且具备能力的 Worker 主动上报状态，TaskScheduler 按 Attempt/注册关系收取，终态后经既有 Backend 取一次元信息；旧能力及静态入口保留状态读取。通知不选择输出，也不拥有资源账本。查询关闭通过 TaskScheduler 的查询级委托调用 Backend::close_query；true/false/异常分别表示已关闭/draining/未知。Coordinator 保留重试和 Registry 核对，不再直接发送 close_query RPC。
 - 托管TaskSet保留main的事件邮箱、去重runnable队列和截止索引，Query每轮256步、状态推进单TaskSet64步轮转；接纳阶段依TaskSet FIFO消费剩余预算。结果回调统一为必填的 `read_result` 与 `confirm_result`，测试复用同一接口。独立准备/结果读取各最多2项，有状态准备/确认仍串行；发送future最多2项、准备至发送确认管线最多4项，缺少工作额度不提前预留远端槽位。
 - `master/scheduling_signal.hpp`：Master内部共享的代次唤醒、订阅令牌与解锁通知，只承载唤醒提示，不持有任务、成员或容量权威。Registry与Coordinator在原锁释放后通知调度，查询状态仍由原控制线程推进。

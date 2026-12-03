@@ -288,8 +288,10 @@ void optional_preparation_contract() {
     rejects([] { OptionalPreparation invalid(std::chrono::milliseconds(-1)); });
     rejects([] { OptionalPreparation invalid(std::chrono::milliseconds(1001)); });
 }
+enum class StageBudgetCheck { None, Recovery, TotalAfterSuccess, ResetAfterSuccess };
 void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoveryScenario::None,
-        bool optional_delay = false, unsigned repeated_failures = 0) {
+        bool optional_delay = false, unsigned repeated_failures = 0,
+        NetworkOptions retry_options = {}, StageBudgetCheck budget_check = StageBudgetCheck::None) {
     fs::create_directories(root);
     const bool multi_output = scenario == RecoveryScenario::SharedOutputLoss;
     const bool completed_shared = multi_output || scenario == RecoveryScenario::SharedSingleOutputLoss;
@@ -364,7 +366,7 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
         return node;
     };
     auto owner = std::make_shared<TaskSchedulerImpl>();
-    auto context = owner->create_query("dag",{},placement,lemo::test::with_dispatch(callbacks),std::move(backend));
+    auto context = owner->create_query("dag",retry_options,placement,lemo::test::with_dispatch(callbacks),std::move(backend));
     auto &scheduler=*context;
     scheduler.initialize();
     auto request = [&](uint32_t id) {
@@ -454,13 +456,52 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
             dag.handle_events(scheduler, hooks, events, losses);
         }
     };
-    if (repeated_failures) {
+    if (repeated_failures >= retry_options.max_consecutive_stage_attempts) {
         bool exhausted=false;
         try {drive();}catch(const std::runtime_error &error) {
             exhausted=std::string(error.what()).find("stage fetch failure limit reached")!=std::string::npos;
         }
-        check(exhausted && gate->fetch_failure_count==3,"Stage failure rounds lost their bounded budget");
+        check(exhausted && gate->fetch_failure_count==retry_options.max_consecutive_stage_attempts,
+            "Stage consecutive failures used the Task budget or lost their limit");
         scheduler.abandon(true);scheduler.detach();dag.abort(false);return;
+    }
+    if (budget_check != StageBudgetCheck::None) {
+        drive();
+        check(dag.finished() && outputs.ready(plan.result_stage) && gate->fetch_failure_count==repeated_failures,
+            "independent Stage recovery budget failed to complete");
+        if (budget_check == StageBudgetCheck::ResetAfterSuccess) {
+            const auto result=outputs.find(40,0)->local.identity;
+            const auto consumer=outputs.find(30,0)->local.identity;
+            check(dag.output_lost(result,scheduler,hooks,"test result lost"),"completed result did not invalidate");
+            check(dag.output_lost(consumer,scheduler,hooks,"test consumer lost"),"completed consumer did not invalidate");
+            {std::lock_guard<std::mutex> lock(gate->mutex);gate->remaining_fetch_failures=repeated_failures;}
+            dag.run(scheduler,hooks);
+            check(dag.finished() && outputs.ready(40) && gate->fetch_failure_count==2*repeated_failures,
+                "successful Stage failed to reset its consecutive failure budget");
+        }
+        if (budget_check == StageBudgetCheck::TotalAfterSuccess) {
+            const auto total=std::max(retry_options.max_stage_attempts,retry_options.max_consecutive_stage_attempts);
+            for(uint32_t attempt=1;attempt<total;++attempt) {
+                const auto selected=outputs.find(40,0)->local.identity;
+                check(dag.output_lost(selected,scheduler,hooks,"test selected result lost"),"successful result was not invalidated");
+                dag.run(scheduler,hooks);
+                check(outputs.ready(40),"permitted total Stage attempt did not complete");
+            }
+            const auto selected=outputs.find(40,0)->local.identity;
+            check(dag.output_lost(selected,scheduler,hooks,"test selected result lost"),"final result was not invalidated");
+            const auto parent=outputs.find(30,0)->local.identity;
+            check(dag.output_lost(parent,scheduler,hooks,"test parent also lost"),"completed parent did not invalidate");
+            size_t before;
+            {auto lock=scheduler.lock_state();before=scheduler.attempts().size();}
+            bool exhausted=false;
+            try {dag.run(scheduler,hooks);}catch(const std::runtime_error &error) {
+                exhausted=std::string(error.what()).find("stage total attempt limit reached")!=std::string::npos;
+            }
+            {auto lock=scheduler.lock_state();
+                check(exhausted && scheduler.attempts().size()==before,
+                    "Stage success reset its total budget or exhausted Stage dispatched work");}
+        }
+        scheduler.detach();return;
     }
     if (cancel_during_repair) {
         bool was_cancelled = false;
@@ -724,6 +765,34 @@ public:
         return {"succeeded",1,{},ResultManifest{id,{{0,fs::path("/objects")/(remote_task_key(id)+"-port-0-part-0"),1,100}}},{}};
     }
 };
+void stage_retry_budgets(const fs::path &root) {
+    const auto invalid=[&](const std::string &name,NetworkOptions options) {
+        bool rejected=false;
+        try {dag_scheduling(root/name,RecoveryScenario::None,false,0,options);}
+        catch(const std::runtime_error &error) {
+            rejected=std::string(error.what()).find("invalid retry/timeout settings")!=std::string::npos;
+        }
+        check(rejected,"invalid Stage budget was not rejected at scheduler admission");
+    };
+    NetworkOptions invalid_options;invalid_options.max_consecutive_stage_attempts=0;
+    invalid("zero-consecutive",invalid_options);
+    invalid_options={};invalid_options.max_stage_attempts=0;invalid("zero-total",invalid_options);
+    invalid_options={};invalid_options.max_consecutive_stage_attempts=UINT32_MAX;invalid("overflow-consecutive",invalid_options);
+    invalid_options={};invalid_options.max_stage_attempts=UINT32_MAX;invalid("overflow-total",invalid_options);
+    NetworkOptions independent;independent.max_attempts=1;
+    independent.max_consecutive_stage_attempts=3;independent.max_stage_attempts=1;
+    // Spark's effective total is max(total, consecutive): two failures then a
+    // successful third round remain legal even with a Task budget of one.
+    dag_scheduling(root/"independent",RecoveryScenario::SingleLoss,false,2,independent,StageBudgetCheck::Recovery);
+    NetworkOptions consecutive;consecutive.max_attempts=5;
+    consecutive.max_consecutive_stage_attempts=1;
+    dag_scheduling(root/"consecutive",RecoveryScenario::SingleLoss,false,1,consecutive);
+    NetworkOptions reset;reset.max_attempts=1;reset.max_consecutive_stage_attempts=2;
+    dag_scheduling(root/"reset-consecutive",RecoveryScenario::SingleLoss,false,1,reset,StageBudgetCheck::ResetAfterSuccess);
+    NetworkOptions total;total.max_attempts=1;
+    total.max_consecutive_stage_attempts=1;total.max_stage_attempts=2;
+    dag_scheduling(root/"total",RecoveryScenario::None,false,0,total,StageBudgetCheck::TotalAfterSuccess);
+}
 void selected_worker_loss(const fs::path &root) {
     auto backend = std::make_unique<SelectedLossBackend>();
     NetworkSchedulingCallbacks callbacks;
@@ -1493,7 +1562,7 @@ void coordinator_dispatch(const fs::path &root) {
 }
 // Exercise the actual Coordinator callback composition, rather than opting in
 // directly on a scheduler fixture. Worker-side gates are the only fault hooks.
-void coordinator_parallel_preparation(const fs::path &root, unsigned scenario) {
+void coordinator_registered_capabilities(const fs::path &root, unsigned scenario) {
     fs::create_directories(root);
     AsyncGate gate;
     std::atomic<unsigned> checking{0}, checks{0}, peak{0}, sends{0}, rejected_sends{0}, released{0}, entered_releases{0};
@@ -1510,22 +1579,17 @@ void coordinator_parallel_preparation(const fs::path &root, unsigned scenario) {
             std::istringstream in(payload); std::string incarnation; in >> std::quoted(incarnation);
             check(incarnation == server_ptr->incarnation(), "parallel preparation changed Worker incarnation");
             if (command == worker_rpc::inventory_command) {
-                const auto active = ++checking; update_peak(peak,active); ++checks;
-                struct Exit { std::atomic<unsigned> &active; ~Exit() { --active; } } exit{checking};
-                check(active <= 2, "Coordinator exceeded its preparation budget");
-                gate.wait();
-                WorkerResourceConfig config; config.slots=8; config.threads=8; config.memory_bytes=64000000;
-                std::ostringstream out;
-                out << "LEMO_WORKER_INVENTORY 3 \"prepare-worker\" \"v2.0.0\" "
-                    << WorkerInventory{}.task_protocol << " 9 \"duckdb_hash_2_0_0\" 8 8 64000000 0 1 1 "
-                    << std::quoted(encode_worker_resources(config)) << ' ' << (unsupported ? 0 : 2);
-                return {0,out.str()};
+                ++checks;
+                return {1,"Inventory must not be queried after the registered snapshot"};
             }
             if (command == worker_rpc::submit_command) {
                 std::string separator; std::getline(in, separator);
                 const auto task = decode_remote_task({std::istreambuf_iterator<char>(in), {}});
                 { std::lock_guard<std::mutex> lock(ledger); entered.insert(remote_task_key(task.spec.identity)); }
                 ++sends; if (unsupported) ++rejected_sends;
+                const auto active=++checking;update_peak(peak,active);
+                struct Exit {std::atomic<unsigned> &active;~Exit(){--active;}} exit{checking};
+                gate.wait();
                 return {0,"accepted"};
             }
             if (command == worker_rpc::status_command) return {0,"running 1 \"\" \"\""};
@@ -1534,11 +1598,14 @@ void coordinator_parallel_preparation(const fs::path &root, unsigned scenario) {
             return {1,"no diagnostic RPC"};
         };
     };
-    WorkerFixture first_rpc(first,handler(first,false)), second_rpc(second,handler(second,scenario==2));
+    WorkerFixture first_rpc(first,handler(first,(scenario==2 || scenario==4))), second_rpc(second,handler(second,(scenario==2 || scenario==4)));
     first.start(); second.start();
     std::vector<SchedulingWorker> workers{{first.endpoint(),first.incarnation(),"first-registration",8}};
     if (scenario != 3) workers.push_back({second.endpoint(),second.incarnation(),"second-registration",8});
-    for (auto &worker : workers) worker.task_protocol = WorkerInventory{}.task_protocol;
+    for (auto &worker : workers) {
+        worker.task_protocol=WorkerInventory{}.task_protocol;
+        worker.result_lease_protocol=scenario==4 ? 1 : (scenario==2 ? 0 : 2);
+    }
     SchedulingHooks hooks;
     hooks.discover = [&] { return workers; };
     hooks.valid = [](const auto &) { return true; };
@@ -1574,7 +1641,7 @@ void coordinator_parallel_preparation(const fs::path &root, unsigned scenario) {
         try { coordinator.execute_result(plan, QueryResultDelivery::RemotePartitions); return 0; }
         catch (const Cancelled &) { return 1; }
         catch (const WorkerCapabilityError &error) {
-            std::cerr << "parallel capability scenario=" << scenario << " checks=" << checks << ": " << error.what() << std::endl; return 2; }
+            std::cerr << "registered capability scenario=" << scenario << " checks=" << checks << ": " << error.what() << std::endl; return 2; }
     });
     struct Release { AsyncGate &gate; ~Release() { gate.open(); } } release{gate};
     const auto wait = [&](const auto &predicate) {
@@ -1582,32 +1649,38 @@ void coordinator_parallel_preparation(const fs::path &root, unsigned scenario) {
         while (!predicate()) {
             if(std::chrono::steady_clock::now()>=deadline) {
                 if(execution.wait_for(std::chrono::milliseconds(0))==std::future_status::ready)
-                    throw std::runtime_error("parallel preparation exited early: outcome="+std::to_string(execution.get()));
-                throw std::runtime_error("Coordinator parallel preparation deadline: checks="+std::to_string(checks.load())+
+                    throw std::runtime_error("registered capability exited early: outcome="+std::to_string(execution.get()));
+                throw std::runtime_error("Coordinator registered capability deadline: checks="+std::to_string(checks.load())+
                     " active="+std::to_string(checking.load())+" sends="+std::to_string(sends.load()));
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     };
-    wait([&] { return checks == 2; });
-    check(peak == 2 && checking == 2 && sends == 0,"Coordinator preparation did not overlap or submitted unchecked work");
-    { std::lock_guard<std::mutex> lock(ledger); check(held.size()==2,"blocked binding exceeded configured send budget"); }
-    if (scenario == 1) {
-        check(coordinator.request_cancel(),"preparation cancellation was rejected");
-        check(execution.wait_for(std::chrono::milliseconds(30))==std::future_status::timeout,
-            "execution destroyed blocked preparation callbacks");
+    if(scenario==2 || scenario==4) {
+        gate.open();
+        check(execution.wait_for(std::chrono::seconds(5))==std::future_status::ready,
+            "registered capability rejection did not finish");
+    } else {
+        wait([&]{return checking==2 && peak==2;});
+        check(peak==2 && sends==2,"registered capability did not permit concurrent Submit");
+        {std::lock_guard<std::mutex> lock(ledger);check(held.size()==2,"Submit exceeded configured send budget");}
+        if(scenario==1) {
+            auto cancellation=std::async(std::launch::async,[&]{return coordinator.request_cancel();});
+            const bool waiting=execution.wait_for(std::chrono::milliseconds(30))==std::future_status::timeout;
+            gate.open();
+            const bool accepted=cancellation.get();
+            check(waiting && accepted,"cancellation failed to drain in-flight registered submissions");
+        } else {
+            gate.open();
+            check(coordinator.request_cancel(),"registered query cancellation was rejected");
+        }
     }
-    gate.open();
-    if (scenario == 0 || scenario == 3) {
-        wait([&] { return sends >= 2; });
-        check(coordinator.request_cancel(),"prepared query cancellation was rejected");
-    }
-    check(execution.get() == (scenario==2 ? 2 : 1),"parallel preparation lost failure/cancellation outcome");
-    check(checking == 0 && peak == 2 && checks >= 2 && checks <= workers.size()*2 && rejected_sends == 0 && entered_releases == 0,
-        "parallel capability preparation leaked work, submitted unsupported Task or released unknown occupancy");
-    if (scenario==1) check(sends==0,"cancelled preparation submitted a Task");
+    check(execution.get()==((scenario==2 || scenario==4) ? 2 : 1),"registered capability lost failure/cancellation outcome");
+    check(!checks && !checking && !rejected_sends && !entered_releases && peak<=2,
+        "registered capability re-probed Inventory, leaked work or submitted unsupported Task");
+    if(scenario==2 || scenario==4)check(!sends,"unknown or unsupported result capability submitted a Task");
     { std::lock_guard<std::mutex> lock(ledger); check(held.empty(),"query close left preparation reservations"); }
-    std::cout << "PASS Coordinator parallel preparation scenario=" << scenario << " peak=2\n";
+    std::cout << "PASS Coordinator registered capability scenario=" << scenario << " peak=" << peak << "\n";
 }
 void callback_concurrency(const fs::path &root) {
     // One spare shared thread permits peers while this query holds two credits.
@@ -1916,7 +1989,7 @@ void detached_readiness(const fs::path &root) {
     query->detach();
     rejects([&] { query->submit_tasks({2, 1}, {simulated_task("detach-ready", 2, 0)}); });
 }
-void query_lock_progress() {
+void query_dag_progress() {
     std::atomic<unsigned> older_sends{0},younger_sends{0};
     WorkerInventory inventory;
     inventory.worker_id="lock-worker";inventory.duckdb_version="v2.0.0";
@@ -1950,29 +2023,39 @@ void query_lock_progress() {
             for(const auto &event:lemo::test::observe_scheduler(*query)) {
                 check(event.kind==TaskSetEventKind::Completed,"query lock fixture failed");return;
             }
-            check(std::chrono::steady_clock::now()<deadline,"query did not progress across state lock contention");
+            check(std::chrono::steady_clock::now()<deadline,"query did not progress across DAG preparation");
         }
     };
     auto older=create("lock-older",older_sends);
-    auto held=older->lock_state();older->initialize();
+    auto younger=create("lock-younger",younger_sends);
+    // State transactions on different queries share the scheduler authority.
+    // An explicit DAG handoff below, in contrast, never holds that lock.
+    auto held=older->lock_state();
+    std::promise<void> probing;
+    auto probe=std::async(std::launch::async,[&]{probing.set_value();auto state=younger->lock_state();});
+    probing.get_future().wait();
+    const bool serialized=probe.wait_for(std::chrono::milliseconds(20))==std::future_status::timeout;
+    held.unlock();probe.get();
+    check(serialized,"queries retained separate scheduling-state locks");
+    auto preparing=std::make_optional(older->access_dag());older->initialize();
     older->submit_tasks({1,1},{simulated_task("lock-older",1,0)});
-    auto younger=create("lock-younger",younger_sends);younger->initialize();
+    younger->initialize();
     younger->submit_tasks({1,1},{simulated_task("lock-younger",1,0)});
     complete(younger);
-    check(!older_sends && younger_sends==1,"busy older query blocked its younger peer or dispatched under the held state lock");
+    check(!older_sends && younger_sends==1,"DAG preparation blocked its younger peer or dispatched before handoff");
     const auto peer_done=registry.members().at(0);
     check(!peer_done.reserved && !peer_done.occupied,"completed peer retained the sole Worker slot");
-    held.unlock();complete(older);
+    preparing.reset();complete(older);
     older->detach();younger->detach();
     const auto finished=registry.members().at(0);
     check(older_sends==1 && younger_sends==1 && !finished.reserved && !finished.occupied,
-        "unlocked older query failed to progress or leaked Registry capacity");
-    std::cout<<"QUERY_LOCK_PROGRESS older_submits_while_locked=0 younger_completions_while_locked=1 older_completions_after_unlock=1 final_reserved="
+        "prepared older query failed to progress or leaked Registry capacity");
+    std::cout<<"QUERY_DAG_PROGRESS shared_state=1 older_submits_while_preparing=0 younger_completions_while_preparing=1 older_completions_after_handoff=1 final_reserved="
         <<finished.reserved<<" final_occupied="<<finished.occupied<<'\n';
 }
 void taskset_offers(const fs::path &root) {
     // Register the younger context first, submit Stage 9 before Stage 2, and
-    // hold both state locks until all TaskSets are accepted. FIFO must follow
+    // hold the younger DAG handoff while accepting the older TaskSets. FIFO must follow
     // priority/Stage, not context insertion, Task submission order, or Task ID.
     AsyncGate gate;
     struct Release { AsyncGate &gate; ~Release() { gate.open(); } } release{gate};
@@ -2017,7 +2100,7 @@ void taskset_offers(const fs::path &root) {
         return owner.create_query(id,{},fifo.scheduling(ticket,ledger),lemo::test::with_dispatch(callbacks),std::move(backend));
     };
     auto younger = create("younger",second);
-    auto younger_lock = younger->lock_state(); younger->initialize();
+    auto younger_access = std::make_optional(younger->access_dag()); younger->initialize();
     younger->submit_tasks({0,1},{simulated_task("younger",0,0)});
     auto older = create("older",first);
     auto older_lock = older->lock_state(); older->initialize();
@@ -2041,7 +2124,7 @@ void taskset_offers(const fs::path &root) {
         check(std::chrono::steady_clock::now()<deadline,"ordered TaskSet offers did not fill available slots");
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    younger_lock.unlock();
+    younger_access.reset();
     ready("younger", 1);
     {
         std::lock_guard<std::mutex> lock(mutex);
@@ -2050,9 +2133,8 @@ void taskset_offers(const fs::path &root) {
         }),"TaskSet FIFO lost query/Stage priority or oversubscribed capacity");
     }
     gate.open();
-    // Preserve the completed mailbox while observing priority. poll() briefly
-    // owns the Query lock; the production host deliberately skips busy locks,
-    // so polling here would itself invalidate the no-busy-query premise.
+    // Preserve the completed mailbox while observing priority: completion
+    // acknowledgement is a separate DAG handoff from placement ordering.
     for (;;) {
         { std::lock_guard<std::mutex> lock(mutex); if (dispatched.size()==5) break; }
         check(std::chrono::steady_clock::now()<deadline,"remaining TaskSets were not dispatched with completion pending");

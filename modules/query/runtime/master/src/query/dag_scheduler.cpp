@@ -8,11 +8,10 @@
 namespace lemo {
 DAGScheduler::DAGScheduler(const ExecutionPlan &plan, StageOutputTracker &outputs)
     : plan_(&plan), outputs_(outputs), order_(validate_plan(plan)) { initialize_stages(); }
-DAGScheduler::DAGScheduler(std::shared_ptr<const ExecutionPlanSnapshot> plan, StageOutputTracker &outputs, AsyncLogFile history,
-    std::string job_id)
+DAGScheduler::DAGScheduler(std::shared_ptr<const ExecutionPlanSnapshot> plan, StageOutputTracker &outputs, AsyncLogFile history)
     : plan_snapshot_(std::move(plan)),
       plan_(plan_snapshot_ ? &plan_snapshot_->plan() : throw std::invalid_argument("missing DAG snapshot")),
-      outputs_(outputs), history_(std::move(history)), job_id_(std::move(job_id)), order_(plan_snapshot_->topological_order()) { initialize_stages(); }
+      outputs_(outputs), history_(std::move(history)), order_(plan_snapshot_->topological_order()) { initialize_stages(); }
 void DAGScheduler::initialize_stages() {
     for (const auto &definition : plan_->stages) {
         auto &stage = stages_[definition.id];
@@ -151,7 +150,6 @@ void DAGScheduler::set_state(uint32_t id, State state, const std::string &detail
         if(stage.round)context.stage_round=stage.round;
         LogRecord record("master","dag_scheduler",state==State::Failed?"ERROR":"INFO","stage_state");
         record.context(context).field("state",name).field("message",detail);
-        if (!job_id_.empty()) record.field("job_id", job_id_);
         if (round_ended) {
             const auto elapsed = std::chrono::steady_clock::now() - stage.round_started;
             record.field("round_ended",uint64_t(1)).field("round_tasks",uint64_t(stage.round_tasks))
@@ -181,6 +179,8 @@ StageExecutionIdentity DAGScheduler::begin(uint32_t id, const std::vector<uint32
     for (auto task : tasks) require(stage.tasks.count(task) && unique.insert(task).second, "invalid task subset");
     require(stage.round < std::numeric_limits<uint64_t>::max(), "round exhausted");
     ++stage.round;
+    ++stage.attempts;
+    stage.fetch_failed_task_set.reset();
     stage.round_tasks = tasks.size();
     stage.round_started = std::chrono::steady_clock::now();
     set_state(id,State::Running);
@@ -201,7 +201,7 @@ void DAGScheduler::invalidate_stage(uint32_t id) {
 }
 bool DAGScheduler::output_lost(const TaskIdentity &identity, TaskSchedulerQuery &scheduler,
     const Callbacks &callbacks, const std::string &detail) {
-    auto lock = scheduler.lock_state();
+    auto access = scheduler.access_dag();
     if (!outputs_.invalidate(identity)) return false;
     if (callbacks.invalidated) callbacks.invalidated(identity, detail);
     scheduler.invalidate(identity, detail);
@@ -254,7 +254,7 @@ std::set<uint32_t> DAGScheduler::required_stages() const {
         // those consumers still need it: they may already have fetched it. Wait
         // for their FetchFailed before repairing that dependency. This also
         // prevents an asynchronous loss notification overtaking consumer success.
-        if (stage.state == State::Running || (id != plan_->result_stage && outputs_.ready(id))) return;
+        if (stage.state == State::Running) return;
         for (auto parent : stage.parents) self(self, parent);
     };
     visit(visit, plan_->result_stage);
@@ -263,11 +263,42 @@ std::set<uint32_t> DAGScheduler::required_stages() const {
 bool DAGScheduler::finished() const {
     return stages_.at(plan_->result_stage).state == State::Completed;
 }
+std::optional<uint32_t> DAGScheduler::apply_fetch_failure(const TaskSetEvent &event,
+    TaskSchedulerQuery &scheduler, const Callbacks &callbacks) {
+    if (!event.failed_task || !event.failed_input) throw std::logic_error("FetchFailed without input identity");
+    const auto &identity=event.failed_task->spec.identity;
+    require(identity.query_id==outputs_.query() && identity.stage_id==event.execution.stage_id,
+        "FetchFailed belongs to another query/stage");
+    const auto producer=outputs_.input_lost(*event.failed_task,*event.failed_input,
+        event.failure ? event.failure->shuffle : std::nullopt);
+    if (!producer) return {};
+    if (!stages_.at(event.execution.stage_id).parents.count(producer->stage))
+        throw std::logic_error("FetchFailed producer is not a Stage parent");
+    if (producer->identity) {
+        if (!output_lost(*producer->identity,scheduler,callbacks,
+            "shuffle input unavailable; producer invalidated by DAGScheduler")) return {};
+    } else invalidate_stage(producer->stage);
+    return producer->stage;
+}
+void DAGScheduler::defer_fetch_recovery(uint32_t consumer, std::optional<uint32_t> producer) {
+    if (!resubmit_at_) resubmit_at_=OptionalPreparation::Clock::now()+std::chrono::milliseconds(200);
+    std::set<uint32_t> affected{consumer};
+    if (producer) affected.insert(*producer);
+    for (auto id:order_) {
+        const auto &parents=stages_.at(id).parents;
+        if (std::any_of(parents.begin(),parents.end(),[&](auto parent){return affected.count(parent);}))
+            affected.insert(id);
+    }
+    resubmit_stages_.insert(affected.begin(),affected.end());
+}
 void DAGScheduler::submit_ready(TaskSchedulerQuery &scheduler, const Callbacks &callbacks) {
-    auto lock = scheduler.lock_state();
+    auto access = scheduler.access_dag();
     if (!callbacks.make_task && !callbacks.make_task_factory)
         throw std::invalid_argument("incomplete DAG callbacks");
     if (finished()) return;
+    if (resubmit_at_ && OptionalPreparation::Clock::now()>=*resubmit_at_) {
+        resubmit_at_.reset();resubmit_stages_.clear();
+    }
     bool optionally_delayed = false;
     next_preparation_ = OptionalPreparation::Time::max();
     bool restart;
@@ -276,18 +307,26 @@ void DAGScheduler::submit_ready(TaskSchedulerQuery &scheduler, const Callbacks &
         optionally_delayed = false;
         next_preparation_ = OptionalPreparation::Time::max();
         const auto required = required_stages();
+        // Like Spark submitStage, reject an exhausted consumer before repairing
+        // its missing parents. Topological traversal must not spend work first.
+        for (auto id : required) {
+            const auto &stage=stages_.at(id);
+            if (stage.state==State::Waiting && stage.attempts>=scheduler.max_stage_attempts()) {
+                set_state(id,State::Failed,"stage total attempt limit reached");
+                throw std::runtime_error("stage total attempt limit reached: stage " + std::to_string(id) +
+                    ", limit " + std::to_string(scheduler.max_stage_attempts()));
+            }
+        }
         const auto order = order_; // A prepare callback may install a new suffix.
         for (auto id : order) {
             if (!required.count(id)) continue;
             auto &stage = stages_.at(id);
-            if (stage.state != State::Waiting) continue;
-            if (id != plan_->result_stage && stage.round == 0 && outputs_.ready(id)) {
-                if (callbacks.reused) callbacks.reused(id);
-                set_state(id, State::Completed, "reused available Shuffle output");
-                if (callbacks.completed) callbacks.completed(id);
+            if (stage.state != State::Waiting || !parents_ready(stage)) continue;
+            if (resubmit_at_ && resubmit_stages_.count(id)) {
+                optionally_delayed=true;
+                next_preparation_=std::min(next_preparation_,*resubmit_at_);
                 continue;
             }
-            if (!parents_ready(stage)) continue;
             if (callbacks.optional_preparation && !stage.optional_preparation.finished()) {
                 const auto requested = callbacks.optional_preparation(id);
                 if (!stage.optional_preparation.ready(OptionalPreparation::Clock::now(), requested)) {
@@ -301,6 +340,7 @@ void DAGScheduler::submit_ready(TaskSchedulerQuery &scheduler, const Callbacks &
             // No Stage reference, old dependency fact or traversal iterator may
             // cross graph activation. Recompute readiness on the installed version.
             if (generation != graph_generation_) { restart = true; break; }
+            stage.round=std::max(stage.round,scheduler.last_stage_round(id));
             const auto missing = outputs_.missing(id);
             const auto definition = std::find_if(plan_->stages.begin(), plan_->stages.end(),
                 [&](const auto &value) { return value.id == id; });
@@ -344,14 +384,22 @@ void DAGScheduler::submit_ready(TaskSchedulerQuery &scheduler, const Callbacks &
 }
 void DAGScheduler::handle_events(TaskSchedulerQuery &scheduler, const Callbacks &callbacks,
     const std::vector<TaskSetEvent> &events, const std::vector<SchedulingWorker> &losses) {
-    auto lock = scheduler.lock_state();
+    auto access = scheduler.access_dag();
     for (const auto &worker : losses) {
         if (!callbacks.worker_lost) throw std::logic_error("Worker loss requires output invalidation callback");
         for (auto id : callbacks.worker_lost(worker)) invalidate_stage(id);
     }
     for (const auto &event : events) {
 
-        auto &stage = stages_.at(event.execution.stage_id);
+        const auto found=stages_.find(event.execution.stage_id);
+        if (found==stages_.end()) continue; // retired AQE suffix
+        auto &stage=found->second;
+        if (event.kind==TaskSetEventKind::FetchFailureNotice) {
+            if (stage.round!=event.execution.round || stage.fetch_failed_task_set!=event.task_set) continue;
+            const auto producer=apply_fetch_failure(event,scheduler,callbacks);
+            if (producer) defer_fetch_recovery(event.execution.stage_id,producer);
+            continue;
+        }
         if (!stage.task_set || stage.state != State::Running || *stage.task_set != event.task_set ||
             stage.round != event.execution.round) continue; // old Stage Attempt
         stage.task_set.reset();
@@ -382,20 +430,14 @@ void DAGScheduler::handle_events(TaskSchedulerQuery &scheduler, const Callbacks 
             outputs_.collect(event.execution.stage_id, event.results);
             if (event.kind == TaskSetEventKind::FetchFailed) {
                 stage.failed_rounds.insert(event.execution.round);
-                if (stage.failed_rounds.size() >= scheduler.failure_limit()) {
+                if (stage.failed_rounds.size() >= scheduler.max_consecutive_stage_attempts()) {
                     set_state(event.execution.stage_id,State::Failed,event.detail,&event);
                     throw std::runtime_error("stage fetch failure limit reached: " + event.detail);
                 }
                 set_state(event.execution.stage_id,State::Waiting,event.detail,&event);
-                if (!event.failed_task || !event.failed_input) throw std::logic_error("FetchFailed without input identity");
-                const auto producer = outputs_.input_lost(*event.failed_task, *event.failed_input, event.failure ? event.failure->shuffle : std::nullopt);
-                if (producer) {
-                    if (!stage.parents.count(producer->stage)) throw std::logic_error("FetchFailed producer is not a Stage parent");
-                    if (producer->identity)
-                        output_lost(*producer->identity, scheduler, callbacks,
-                            "shuffle input unavailable; producer invalidated by DAGScheduler");
-                    else invalidate_stage(producer->stage);
-                }
+                stage.fetch_failed_task_set=event.task_set;
+                const auto producer=apply_fetch_failure(event,scheduler,callbacks);
+                defer_fetch_recovery(event.execution.stage_id,producer);
             } else {
                 if (event.reason.kind == TaskFailureKind::Cancelled) {
                     set_state(event.execution.stage_id,State::Cancelled,event.detail,&event);
@@ -408,8 +450,10 @@ void DAGScheduler::handle_events(TaskSchedulerQuery &scheduler, const Callbacks 
     }
 }
 void DAGScheduler::abort(bool cancelled) {
+    resubmit_at_.reset();resubmit_stages_.clear();
     for (auto &entry : stages_) {
         auto &stage = entry.second;
+        stage.fetch_failed_task_set.reset();
         if (stage.state == State::Waiting || stage.state == State::Running) {
             set_state(entry.first,cancelled ? State::Cancelled : State::Failed,"query aborted");
             stage.task_set.reset();

@@ -15,12 +15,12 @@ namespace lemo {
 using ClusterPlanResolver = std::function<CompiledQuery(const NativeQuery &, uint32_t, const std::string &, const PlanningCheck &)>;
 using ClusterJobPlanResolver = std::function<CompiledQuery(const NativeQuery &, uint32_t, const std::string &,
     const PlanningCheck &, PlanningJobExecutor &)>;
-using ClusterNativeDescribeResolver = std::function<NativeAnalysisResult(const NativeAnalysisRequest &, const std::string &)>;
+using ClusterNativeDescribeResolver = std::function<NativeAnalysisResult(const NativeAnalysisRequest &, const std::string &, const PlanningCheck &)>;
 using ClusterSchemaResolver = std::function<std::string(const std::string &)>;
 using ClusterReadContextResolver = std::function<std::vector<SourceBinding>(const std::vector<std::string> &, const std::string &)>;
 using ClusterWriteReceiptResolver = std::function<std::string(const std::string &, const std::string &)>;
 using ClusterWriteResolver = std::function<PreparedClusterWrite(const StatementPlan &, uint32_t,
-                                                               const std::string &, const std::string &, bool, const PlanningCheck &)>;
+                                                               const std::string &, const std::string &, bool, const PlanningCheck &, PlanningJobExecutor &)>;
 struct QueryConsumptionOptions {
     int lease_ms = 30000;
     int sweep_ms = 250;

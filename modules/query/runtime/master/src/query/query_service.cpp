@@ -218,7 +218,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     std::deque<RetainedObservation> observations;
     std::shared_ptr<TaskSchedulerImpl> task_scheduler = std::make_shared<TaskSchedulerImpl>();
     std::unique_ptr<AsyncWorkPool> fetch_pool;
-    std::unique_ptr<AsyncWorkPool> renewal_pool, cleanup_pool;
+    std::unique_ptr<AsyncWorkPool> renewal_pool, cleanup_pool, metadata_planning_pool;
+    CancellationSource metadata_planning_stop;
     // A shared event/timer driver completes deferred observations; no wait
     // occupies a control worker or creates a per-RPC thread.
     struct WaitSignal {
@@ -270,6 +271,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             fetch_pool=std::make_unique<AsyncWorkPool>(4,64);
             renewal_pool=std::make_unique<AsyncWorkPool>(4,64);
             cleanup_pool=std::make_unique<AsyncWorkPool>(2,64);
+            metadata_planning_pool=std::make_unique<AsyncWorkPool>(2,64);
             fs::create_directory(root/".query-logs");
             scheduling_events=AsyncLogFile(log_root/"scheduling.log",0,{},8*1024*1024);
             query_history=AsyncLogFile(log_root/"query-history.log",0,{},32*1024*1024);
@@ -289,6 +291,9 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         archive_stop.cancel();
         {
             std::unique_lock<std::mutex> guard(mutex); stopping=true;
+            guard.unlock();
+            metadata_planning_stop.cancel();
+            guard.lock();
             std::vector<std::shared_ptr<Query>> active;
             for (auto &q:queries) active.push_back(q.second);
             for (auto &q:active) cancel_execution(*q, guard);
@@ -300,6 +305,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         for (auto &caller:callers) if (caller.thread.joinable()) caller.thread.join();
         callers.clear();
         if(sweeper.joinable())sweeper.join();
+        metadata_planning_pool.reset(); // Drain deferred replies before destroying the RPC service.
         renewal_pool.reset();
         cleanup_pool.reset();
         std::vector<std::shared_ptr<ResultCursor>> cursors;
@@ -1094,21 +1100,65 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         catch(const std::bad_alloc &){fail("53200","metadata allocation failed");}
         catch(const std::exception &e){fail("XX000",e.what());}
     }
+    struct MetadataPlanningCall final : grpc::ServerUnaryReactor {
+        CancellationSource cancellation;
+        void OnCancel() override { cancellation.cancel(); }
+        void OnDone() override { delete this; }
+    };
+    template<class Reply, class Action>
+    grpc::ServerUnaryReactor *dispatch_metadata_planning(grpc::CallbackServerContext *context,
+            Reply *response, Action action) {
+        auto *reactor = new MetadataPlanningCall;
+        grpc::Status status;
+        try {
+            // Admission and shutdown share the registry fence, without waiting
+            // for it on a gRPC callback thread.
+            std::unique_lock<std::mutex> guard(mutex, std::try_to_lock);
+            if (!guard.owns_lock()) throw WorkerBusy("metadata planning registry busy; retry");
+            if (stopping) throw NetworkError("query service stopping");
+            auto check = CancellationContext([context] {
+                if (context->IsCancelled()) throw Cancelled();
+            }).with(reactor->cancellation.token())
+                .with(metadata_planning_stop.token());
+            auto work = metadata_planning_pool->submit([response, reactor, action=std::move(action), check,
+                    trace=transport_detail::server_rpc_trace_parent(context)] {
+                RpcTraceContext trace_context(trace);
+                grpc::Status status;
+                try {
+                    metadata_reply(response, [&] {
+                        try {
+                            check();
+                            action(check);
+                            check();
+                        } catch (const Cancelled &error) {
+                            throw ClusterQueryError("57014",error.what());
+                        }
+                    });
+                } catch (...) { status={grpc::StatusCode::INTERNAL,"unknown metadata planning failure"}; }
+                reactor->Finish(status);
+            });
+            if (!work) throw WorkerBusy("metadata planning queue full; retry");
+            return reactor;
+        } catch (const WorkerBusy &error) { status={grpc::StatusCode::RESOURCE_EXHAUSTED,error.what()}; }
+        catch (const NetworkError &error) { status={grpc::StatusCode::UNAVAILABLE,error.what()}; }
+        catch (const std::exception &error) { status={grpc::StatusCode::INTERNAL,error.what()}; }
+        catch (...) { status={grpc::StatusCode::INTERNAL,"unknown metadata planning admission failure"}; }
+        reactor->Finish(status);
+        return reactor;
+    }
     // Metadata-only calls never create a Query, admission ticket or Worker task.
     grpc::ServerUnaryReactor *DescribeNative(grpc::CallbackServerContext *context,
         const wire::NativeDescribeRequest *request,wire::NativeDescribeResponse *response) override {
-        return server->dispatch(context,[this,request,response] {
-            metadata_reply(response,[&] {
-                require(bool(native_describe),"native description unavailable");
-                require(!request->principal().empty() && request->principal().size()<=256,"invalid frontend principal");
-                require(request->analysis().size()<=512*1024,"native analysis request too large");
-                auto analysis=decode_native_analysis(request->analysis());
-                {std::lock_guard<std::mutex> guard(mutex);require(!stopping,"Coordinator stopping");}
-                auto result=encode_native_analysis_result(native_describe(analysis,request->principal()));
-                require(result.size()<=512*1024,"native analysis response too large");
-                response->set_result(std::move(result));
-            });
-        },RpcDispatch::Control);
+        return dispatch_metadata_planning(context,response,[this,request,response](const PlanningCheck &check) {
+            require(bool(native_describe),"native description unavailable");
+            require(!request->principal().empty() && request->principal().size()<=256,"invalid frontend principal");
+            require(request->analysis().size()<=512*1024,"native analysis request too large");
+            auto analysis=decode_native_analysis(request->analysis());
+            {std::lock_guard<std::mutex> guard(mutex);if(stopping)throw Cancelled();}
+            auto result=encode_native_analysis_result(native_describe(analysis,request->principal(),check));
+            require(result.size()<=512*1024,"native analysis response too large");
+            response->set_result(std::move(result));
+        });
     }
     grpc::ServerUnaryReactor *ShuffleMetadata(grpc::CallbackServerContext *context,
         const wire::ShuffleMetadataRequest *request,wire::ShuffleMetadataPage *response) override {
@@ -1132,23 +1182,21 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     }
     grpc::ServerUnaryReactor *ExplainPlan(grpc::CallbackServerContext *context,
         const wire::PlanExplanationRequest *request,wire::PlanExplanationResponse *response) override {
-        return server->dispatch(context,[this,request,response] {
-            metadata_reply(response,[&] {
-                require(bool(plan_resolver),"plan explanation unavailable");
-                require(!request->principal().empty() && request->principal().size()<=256,"invalid frontend principal");
-                require(request->partitions()>0 && request->partitions()<=10000,"invalid partitions");
-                require(request->plan().size()<=512*1024,"plan explanation request too large");
-                const auto plan=decode_native_query(request->plan());
-                {std::lock_guard<std::mutex> guard(mutex);require(!stopping,"Coordinator stopping");}
-                auto compiled=plan_resolver(plan,request->partitions(),request->principal(),[] {});
-                if(compiled.lifecycle)compiled.lifecycle->finish(false);
-                const auto inspected=make_plan_snapshot_from_validation(std::move(static_cast<ExecutionPlan &>(compiled)),"explain",compiled.validation);
-                const auto description=std::string("planning_path native")+
-                    "\nfallback disabled (explicit path selection)\nworker_capabilities not_checked (validated before dispatch)\n"+describe_plan(*inspected);
-                require(description.size()<=512*1024 && description.find('\0')==std::string::npos,"plan explanation size/NUL");
-                response->set_description(description);
-            });
-        },RpcDispatch::Control);
+        return dispatch_metadata_planning(context,response,[this,request,response](const PlanningCheck &check) {
+            require(bool(plan_resolver),"plan explanation unavailable");
+            require(!request->principal().empty() && request->principal().size()<=256,"invalid frontend principal");
+            require(request->partitions()>0 && request->partitions()<=10000,"invalid partitions");
+            require(request->plan().size()<=512*1024,"plan explanation request too large");
+            const auto plan=decode_native_query(request->plan());
+            {std::lock_guard<std::mutex> guard(mutex);if(stopping)throw Cancelled();}
+            auto compiled=plan_resolver(plan,request->partitions(),request->principal(),check);
+            if(compiled.lifecycle)compiled.lifecycle->finish(false);
+            const auto inspected=make_plan_snapshot_from_validation(std::move(static_cast<ExecutionPlan &>(compiled)),"explain",compiled.validation);
+            const auto description=std::string("planning_path native")+
+                "\nfallback disabled (explicit path selection)\nworker_capabilities not_checked (validated before dispatch)\n"+describe_plan(*inspected);
+            require(description.size()<=512*1024 && description.find('\0')==std::string::npos,"plan explanation size/NUL");
+            response->set_description(description);
+        });
     }
     grpc::ServerUnaryReactor *LookupWriteReceipt(grpc::CallbackServerContext *context,
         const wire::WriteReceiptRequest *request, wire::WriteReceiptResponse *response) override {
@@ -1285,11 +1333,43 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     }
     grpc::ServerUnaryReactor *ReleaseQuery(grpc::CallbackServerContext *context,
         const wire::QueryId *request, wire::Ack *response) override {
-        return server->dispatch(context,[this,request,response] {
+        auto *reactor=context->DefaultReactor();
+        grpc::Status status;
+        try {
             require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
-            Request call;call.id=request->request_id();
-            const auto value=handle("release",call);response->set_state(value.state);
-        },RpcDispatch::Lifecycle);
+            identity(request->request_id());
+            // Admission is short and never waits for the registry. Shutdown
+            // publishes stopping under this mutex before draining cleanup_pool.
+            std::unique_lock<std::mutex> guard(mutex,std::try_to_lock);
+            if(!guard.owns_lock())throw WorkerBusy("query release registry busy; retry the same query");
+            if(stopping)throw NetworkError("query service stopping");
+            auto work=cleanup_pool->submit([this,context,request,response,reactor,
+                    trace=transport_detail::server_rpc_trace_parent(context)] {
+                RpcTraceContext trace_context(trace);
+                grpc::Status status;
+                try {
+                    // Like transport dispatch, a cancelled queued request has
+                    // not accepted release. An in-progress cleanup still owns
+                    // its original completion and failure handling.
+                    if(context->IsCancelled())status={grpc::StatusCode::CANCELLED,"release cancelled before dispatch"};
+                    else {
+                        Request call;call.id=request->request_id();
+                        const auto value=handle("release",call);response->set_state(value.state);
+                    }
+                } catch(const RpcStatusError &error) {status=error.status;}
+                catch(const WorkerBusy &error) {status={grpc::StatusCode::RESOURCE_EXHAUSTED,error.what()};}
+                catch(const NetworkError &error) {status={grpc::StatusCode::UNAVAILABLE,error.what()};}
+                catch(const std::exception &error) {status={grpc::StatusCode::INVALID_ARGUMENT,error.what()};}
+                catch(...) {status={grpc::StatusCode::INTERNAL,"unknown query release failure"};}
+                reactor->Finish(status);
+            });
+            if(!work)throw WorkerBusy("query release cleanup queue full; retry the same query");
+            return reactor;
+        } catch(const WorkerBusy &error) {status={grpc::StatusCode::RESOURCE_EXHAUSTED,error.what()};}
+        catch(const NetworkError &error) {status={grpc::StatusCode::UNAVAILABLE,error.what()};}
+        catch(const std::exception &error) {status={grpc::StatusCode::INVALID_ARGUMENT,error.what()};}
+        catch(...) {status={grpc::StatusCode::INTERNAL,"unknown query release admission failure"};}
+        reactor->Finish(status);return reactor;
     }
     grpc::ServerUnaryReactor *WriteResult(grpc::CallbackServerContext *context,
         const wire::QueryId *request, wire::WriteResult *response) override {
@@ -1483,19 +1563,40 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 Impl &service;
                 std::shared_ptr<Query> query;
                 PlanningCheck check_cancelled;
-                std::vector<std::shared_ptr<NetworkCoordinator>> completed;
-                std::shared_ptr<QueryMaterializationScope> materializations;
-                std::vector<fs::path> directories;
+                struct OwnedJob {
+                    fs::path directory;
+                    std::shared_ptr<NetworkCoordinator> execution;
+                    explicit OwnedJob(fs::path path) : directory(std::move(path)) {}
+                    ~OwnedJob() {
+                        // A failed constructor rolls back only what it created.
+                        // In particular, never remove a pre-existing directory.
+                        if (!execution) return;
+                        try {
+                            const auto diagnostics = execution->diagnostics();
+                            execution.reset(); // Fence callbacks before retiring files.
+                            try {
+                                if (diagnostics && !diagnostics->owned_directory.empty())
+                                    retire_log_files({diagnostics->events}, diagnostics->owned_directory);
+                            } catch (...) { note_log_capture_failure(); }
+                            std::error_code error;
+                            fs::remove_all(directory, error);
+                            if (error) capture_log([&] {
+                                log_stderr("master", "query_service", "WARN", "planning_job_cleanup_failed",
+                                    error.message(), {{"directory", directory.string()}});
+                            });
+                        } catch (...) { note_log_capture_failure(); }
+                    }
+                };
+                std::vector<std::unique_ptr<OwnedJob>> owned_jobs;
+                std::shared_ptr<SqlExecutionDomain> domain;
                 uint64_t next = 0;
                 PreparationJobs(Impl &owner, std::shared_ptr<Query> source, PlanningCheck check)
                     : service(owner), query(std::move(source)), check_cancelled(std::move(check)) {}
                 ~PreparationJobs() override {
-                    if (materializations) materializations->close();
-                    completed.clear();
-                    for (const auto &directory : directories) {
-                        std::error_code ignored;
-                        fs::remove_all(directory, ignored);
-                    }
+                    // Includes a compiler exception between two Jobs. Do this
+                    // before releasing any local materialization directories.
+                    for(auto it=owned_jobs.rbegin();it!=owned_jobs.rend();++it)
+                        if((*it)->execution) {(*it)->execution->finish_shared_execution();break;}
                 }
                 DeliveredQueryResult run_job(CompiledQuery compiled) override {
                     struct ReadGuard {
@@ -1505,30 +1606,36 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                     check_cancelled();
                     require(bool(compiled.validation),"preparation Job requires a validated definition");
                     bool preparation_action=false;
-                    bool range_action=false;
                     for (const auto &stage : compiled.stages) {
                         require(!stage.table_output,"preparation Job cannot acquire table-write responsibilities");
                         if(stage.id==compiled.result_stage) {
                             const bool range=stage.native_fragment && is_native_range_sample(*stage.native_fragment);
-                            range_action = range;
                             const bool subquery=compiled.subquery_preparation &&
                                 compiled.subquery_preparation->matches(compiled.validation,compiled.result_stage);
                             require(stage.exchanges.empty() && stage.native_fragment && (range || subquery),
                                 "preparation Job requires a checked Range or same-plan native subquery action");
                             preparation_action=true;
                         }
-                        // Shared producers additionally require exact native
-                        // Shuffle identity and full ancestor-definition matching.
+                        // Plan validation proves producer/Exchange membership in
+                        // this Job. No materialization from another execution is
+                        // imported, and the existing Coordinator owns all stages.
                     }
                     require(preparation_action,"preparation Job has no checked result action");
-                    if (range_action && !materializations) materializations = std::make_shared<QueryMaterializationScope>();
                     auto hooks = service.scheduling_queue.scheduling(query->ticket, service.registry.scheduling());
                     hooks.trace_parent = query->trace_parent;
                     auto options = service.options;
                     options.shuffle_metadata_endpoint = service.server->endpoint();
                     const auto directory = service.root / (query->id + "-prepare-" + std::to_string(next++));
-                    auto execution = std::make_shared<NetworkCoordinator>(directory, options, std::move(hooks),
-                        service.task_scheduler, service.root / ".query-logs", service.query_history, materializations);
+                    // Reserve the owning record before allocation, binding,
+                    // cancellation or execution can fail. Completed local
+                    // results remain available until planning has consumed them.
+                    owned_jobs.push_back(std::make_unique<OwnedJob>(directory));
+                    auto &owned = *owned_jobs.back();
+                    if(compiled.native_job && !domain)domain=std::make_shared<SqlExecutionDomain>();
+                    owned.execution = std::make_shared<NetworkCoordinator>(directory, options, std::move(hooks),
+                        service.task_scheduler, service.root / ".query-logs", service.query_history,
+                        compiled.native_job ? domain : nullptr, true);
+                    const auto execution = owned.execution;
                     execution->attach_lifecycle(read_guard.lifecycle);
                     auto definition = std::move(compiled).bind_execution(execution->query_id());
                     {
@@ -1557,8 +1664,6 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                         require(bool(action), "preparation Result action factory returned null");
                         return action->execute(*execution, std::move(definition), QueryResultDelivery::LocalFile);
                     }();
-                    completed.push_back(std::move(execution));
-                    directories.push_back(directory);
                     check_cancelled();
                     if(read_guard.lifecycle)read_guard.lifecycle->finish(true);
                     return result;
@@ -1566,7 +1671,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             } preparation_jobs(*this, q, check_cancelled);
             auto compiled=[&] {
                 StartupTrace timing("master","query.compile");
-                if(q->insert_target){writing=write_resolver({q->plan,q->insert_target,q->overwrite_partitions,q->cow_delete,q->cow_update,q->rewrite_files,q->rewrite_partition,q->overwrite_scope},q->partitions,q->principal,q->operation,q->pg_receipt,check_cancelled);require(bool(writing->publish),"missing write publication callback");}
+                if(q->insert_target){writing=write_resolver({q->plan,q->insert_target,q->overwrite_partitions,q->cow_delete,q->cow_update,q->rewrite_files,q->rewrite_partition,q->overwrite_scope},q->partitions,q->principal,q->operation,q->pg_receipt,check_cancelled,preparation_jobs);require(bool(writing->publish),"missing write publication callback");}
                 if (writing) return CompiledQuery(std::move(writing->plan));
                 if (job_plan_resolver) return job_plan_resolver(q->plan,q->partitions,q->principal,check_cancelled,preparation_jobs);
                 return plan_resolver(q->plan,q->partitions,q->principal,check_cancelled);
@@ -1587,7 +1692,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             hooks.trace_parent=q->trace_parent;
             execution=[&] { StartupTrace timing("master","query.coordinator_create");
                 auto execution_options = options; execution_options.shuffle_metadata_endpoint = server->endpoint();
-                return std::make_shared<NetworkCoordinator>(root/q->id,execution_options,std::move(hooks),task_scheduler,root/".query-logs",query_history,preparation_jobs.materializations); }();
+                return std::make_shared<NetworkCoordinator>(root/q->id,execution_options,std::move(hooks),task_scheduler,root/".query-logs",query_history,compiled.native_job ? preparation_jobs.domain : nullptr); }();
 
             execution->attach_lifecycle(lifecycle_guard.lifecycle);
             if (writing) execution->attach_table_attempt_observer(writing->table_attempt);
@@ -1614,7 +1719,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             if(cancel_after_install)execution->request_cancel();
             if(writing) {
                 table_execution_started = true;
-                auto selected=execution->execute_table(definition.plan);
+                auto selected=execution->execute_table(std::move(definition));
                 if(lifecycle_guard.lifecycle)lifecycle_guard.lifecycle->finish(true);
 
                 {

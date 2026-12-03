@@ -18,6 +18,8 @@
 // Spark 4.0.1 SampleExec, fixed 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/sample_exec.hpp"
 #include <iomanip>
+#include <cmath>
+#include "lemo/execution/spark_plan_rdd_backend.hpp"
 #include <limits>
 #include <locale>
 #include <sstream>
@@ -92,8 +94,19 @@ SparkPlan::JsonFields SampleExec::json_fields() const {
     return {{"lowerBound", quote_json(sample_double(lower_bound()))}, {"upperBound", quote_json(sample_double(upper_bound()))},
         {"withReplacement", with_replacement() ? "true" : "false"}, {"seed", std::to_string(seed())}};
 }
+void SampleExec::validate_native_parameters(uint32_t partitions) const {
+    if (with_replacement() || lower_bound() != 0 || !std::isfinite(upper_bound()) ||
+            upper_bound() < 0 || upper_bound() > 1 || seed() < 0 || partitions > 10000 ||
+            uint64_t(seed()) > uint64_t(INT64_MAX) - (partitions ? partitions - 1 : 0))
+        throw std::invalid_argument("native Sample requires lower=0, no replacement, probability [0,1] and nonnegative nonoverflowing seeds");
+}
 PlanningRDD::Ptr SampleExec::do_execute() const {
-    throw std::logic_error("SampleExec execution is not implemented (definition-only translation)");
+    validate_native_parameters(0);
+    auto access = catalyst::CurrentAccess::get();
+    auto backend = rdd_backend();
+    auto result = backend->sample(access.cast<const SampleExec>(self()), child()->execute());
+    if (!result) throw std::logic_error("Sample RDD backend returned null");
+    return result;
 }
 std::string SampleExec::do_consume(Context &, const ExprCodes &, ExprCode) const {
     throw std::logic_error("SampleExec doConsume is not implemented (definition-only translation)");

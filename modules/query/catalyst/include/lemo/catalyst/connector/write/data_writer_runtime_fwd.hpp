@@ -23,5 +23,6 @@
 namespace lemo::catalyst { class InternalRow; }
 namespace lemo::connector {
 template<class T> class DataWriter;
+template<class T> class DeltaWriter;
 namespace write_runtime { template<class T> class JavaIterator; }
 } // namespace lemo::connector

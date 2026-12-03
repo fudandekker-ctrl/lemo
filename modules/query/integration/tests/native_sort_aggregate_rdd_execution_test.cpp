@@ -13,15 +13,16 @@
 namespace {
 using namespace lemo;
 namespace f=test::sort_aggregate;
-struct Built {std::optional<NativeRDDExecution> execution;bool complete,empty,enabled;std::weak_ptr<NativePlanningRuntime> runtime;};
-Built compile(const TableDefinition &fixed,bool enabled,bool complete,bool empty,bool cleanup_enabled=true) {
+struct Built {std::optional<NativeRDDExecution> execution;bool complete,empty,enabled;std::weak_ptr<NativePlanningRuntime> runtime;std::optional<double> sample_fraction;};
+Built compile(const TableDefinition &fixed,bool enabled,bool complete,bool empty,bool cleanup_enabled=true,
+        f::GeneratedInput generated=f::GeneratedInput::None,bool outer=false,std::optional<double> sample_fraction={}) {
     try {
         lemo::execution::PlanningHeapHost heap;
         std::optional<NativeRDDExecution> execution;
         std::weak_ptr<NativePlanningRuntime> runtime;
         heap.invoke([&](lemo::execution::PlanningOwnerAccess &access) {
             auto owner_root=util::ThreadContext::bind_root();
-            f::Fixture fixture(access,fixed,enabled,complete,empty,false,cleanup_enabled);
+            f::Fixture fixture(access,fixed,enabled,complete,empty,false,cleanup_enabled,generated,outer,sample_fraction);
             runtime=fixture.runtime;
             auto core=lemo::execution::export_execution_rdd(fixture.wrapper);
             f::check(core==fixture.wrapper->sql_core(),"SortAggregate export changed its original SQLExecutionRDD core");
@@ -37,7 +38,21 @@ Built compile(const TableDefinition &fixed,bool enabled,bool complete,bool empty
                 "SortAggregate changed the original map/reducer partition domain");
         }
         f::check(tasks==(complete?4U:7U),"core/local Sort dispatched extra Tasks");
-        return {std::move(*execution),complete,empty,enabled,std::move(runtime)};
+        if(sample_fraction) {
+            size_t samplers=0;
+            for(const auto &stage:execution->query.stages) for(const auto &task:stage.tasks) {
+                const auto &fragment=plan_native_fragment(stage,task);
+                if(!is_native_region(fragment))continue;
+                for(const auto &node:decode_native_region(fragment).nodes)if(is_native_sample(node.fragment)) {
+                    ++samplers;const auto controls=decode_native_sample(node.fragment).sample;
+                    f::check(stage.id!=execution->query.result_stage && controls.partitions==3 && controls.seed==123 &&
+                        controls.fraction==*sample_fraction && node.partition_id==std::optional<uint32_t>(task.id),
+                        "SortAggregate changed the actual sampler Partition or resampled in Final");
+                }
+            }
+            f::check(samplers==3,"SortAggregate duplicated or omitted a source sampler");
+        }
+        return {std::move(*execution),complete,empty,enabled,std::move(runtime),sample_fraction};
     } catch(const std::exception &error) {
         throw std::runtime_error("SortAggregate compile enabled="+std::to_string(enabled)+
             " complete="+std::to_string(complete)+" empty="+std::to_string(empty)+
@@ -130,7 +145,7 @@ OrderObservations execute(const Built &built,const std::string &source,DuckDBExe
     if(observations->failure)std::rethrow_exception(observations->failure);
     f::check(observations->outputs.size()==size_t(built.complete?1:4),
         "publication did not authenticate every reducer receipt, including empty partitions");
-    if(!built.complete && !built.empty && !require_multiple)f::check(observations->empty_outputs>0,
+    if(!built.complete && !built.empty && !built.sample_fraction && !require_multiple)f::check(observations->empty_outputs>0,
         "grouped fixture must retain an actual empty reducer receipt");
     size_t nonempty=0;
     for(const auto &entry:observations->manifests) {
@@ -235,6 +250,51 @@ void run(f::Directory &directory) {
         ++cleanup_cases;
     }
     f::check(cleanup_cases==4,"independent cleanup-off matrix changed its scope");
+    // Independent generated-input matrix. The oracle expands each actual
+    // source occurrence; EXCEPT ALL retains duplicate/NULL multiplicities.
+    size_t generated_cases=0;
+    for(bool enabled:{false,true})for(bool outer:{false,true})
+        for(const auto shape:{f::GeneratedInput::Duplicates,f::GeneratedInput::Empty,f::GeneratedInput::Null}) {
+            const auto built=compile(nonempty,enabled,false,false,true,shape,outer);
+            f::check(built.runtime.expired(),"generated artifact retained its planning owner");
+            const auto list=shape==f::GeneratedInput::Duplicates?"[s.key,s.key,NULL::BIGINT]":
+                shape==f::GeneratedInput::Empty?"[]::BIGINT[]":"NULL::BIGINT[]";
+            const auto expanded="(SELECT g.key,s.value FROM "+source+" s "+
+                (outer?"LEFT JOIN LATERAL ":"CROSS JOIN LATERAL ")+"UNNEST("+list+") g(key)"+
+                (outer?" ON TRUE":"")+")";
+            execute(built,expanded,oracle,directory.path/("generated-"+std::to_string(generated_cases)),endpoints);
+            // Replay the same frozen plan after planning heap/runtime release.
+            if(enabled && shape==f::GeneratedInput::Duplicates)
+                execute(built,expanded,oracle,directory.path/("generated-replay-"+std::to_string(generated_cases)),endpoints);
+            ++generated_cases;
+        }
+    // Each source occurrence is sampled independently before either input
+    // Sort. The oracle keeps NULLs and duplicate files with UNION ALL.
+    size_t sampled_cases=0;
+    for(bool enabled:{false,true})for(bool complete:{false,true})for(bool cleanup:{false,true})for(double fraction:{0.0,0.5,1.0}) {
+        const auto built=compile(cleanup_input,enabled,complete,false,cleanup,f::GeneratedInput::None,false,fraction);
+        f::check(built.runtime.expired(),"sampled aggregate retained its planning runtime");
+        std::string sampled_source="(";
+        const std::vector<std::filesystem::path> occurrences{wide,second,wide};
+        for(size_t i=0;i<occurrences.size();++i) {
+            if(i)sampled_source+=" UNION ALL ";
+            sampled_source+="(SELECT * FROM read_parquet("+sql_string(occurrences[i].string())+")"+
+                (fraction==0?" WHERE FALSE":" USING SAMPLE bernoulli ("+std::to_string(fraction*100)+
+                    " PERCENT) REPEATABLE ("+std::to_string(123+i)+")")+")";
+        }
+        sampled_source+=")";
+        const auto observed=execute(built,sampled_source,oracle,directory.path/("sampled-"+std::to_string(sampled_cases)),endpoints,fraction==1);
+        if(fraction==1)f::check(observed.ordered_pairs>0,"full-rate Sample must exercise actual adjacent reducer row ordering");
+        if(enabled && fraction==0.5)
+            execute(built,sampled_source,oracle,directory.path/("sampled-replay-"+std::to_string(sampled_cases)),endpoints);
+        ++sampled_cases;
+    }
+    for(bool enabled:{false,true})for(bool complete:{false,true}) {
+        const auto built=compile(nonempty,enabled,complete,true,true,f::GeneratedInput::None,false,0.5);
+        execute(built,source,oracle,directory.path/(std::string("sampled-empty-")+std::to_string(enabled)+"-"+std::to_string(complete)),endpoints);
+    }
+    std::cout<<"SORT_AGGREGATE_SAMPLED cases="<<sampled_cases<<" empty=4 replay=4\n";
+    std::cout<<"SORT_AGGREGATE_GENERATED cases="<<generated_cases<<" replay=2\n";
     std::cout<<"SORT_AGGREGATE_CLEANUP_OFF cases="<<cleanup_cases<<" replay=0 checked_reducer_receipts="<<cleanup_receipts
         <<" empty_receipts="<<cleanup_empty_receipts<<" ordered_pairs="<<cleanup_ordered_pairs<<'\n';
 }

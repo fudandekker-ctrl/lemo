@@ -46,6 +46,7 @@
 #include "lemo/execution/subquery_exec.hpp"
 #include "lemo/execution/scalar_subquery.hpp"
 #include "lemo/execution/limit.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/native_planning/compilation_identity.hpp"
 #include "lemo/configuration/config_helpers.hpp"
 #include "lemo/execution/sql_execution_rdd.hpp"
@@ -264,10 +265,10 @@ public:
             std::vector<NativeTopNKey> keys,std::shared_ptr<sql::internal::SQLConf> conf,
             PlanningRequestContext request,
             PlanningJobExecutor &jobs,PlanningCheck check,std::vector<NativeFixedInputUris> inputs,
-            NativeJobCaptures captures,bool general)
+            NativeJobCaptures captures,bool general,NativeJobStageIds *stage_ids)
         : query_(std::move(query)),source_(std::move(source)),keys_(std::move(keys)),conf_(std::move(conf)),
           request_(std::move(request)),jobs_(jobs),check_(std::move(check)),inputs_(std::move(inputs)),
-          captures_(std::move(captures)),general_(general) {
+          captures_(std::move(captures)),general_(general),stage_ids_(stage_ids) {
         const auto result=std::find_if(query_.stages.begin(),query_.stages.end(),[&](const auto &stage){return stage.id==query_.result_stage;});
         require_range(result!=query_.stages.end() && result->native_fragment && result->exchanges.empty() &&
             !result->table_output && query_.result_port==0 &&
@@ -321,6 +322,7 @@ private:
         for(const auto &variant:stage.native_variants)stage.checked_computations.push_back(make_task_computation_base(variant));
         const auto original_tasks=std::move(stage.tasks);stage.tasks.clear();
         stage.shuffle_reads.clear();
+        if(stage_ids_) {stage.id=stage_ids_->fresh_stage();job.result_stage=stage.id;}
         for(uint32_t source:selected) {
             auto task=original_tasks.at(source);
             require_range(task.id==source,"Range sampling changed the actual child Partition sequence");
@@ -365,6 +367,7 @@ private:
     const std::vector<NativeFixedInputUris> inputs_;
     const NativeJobCaptures captures_;
     const bool general_;
+    NativeJobStageIds *stage_ids_;
 };
 struct PendingSubqueryInput {
     CompiledQuery query;
@@ -440,8 +443,9 @@ public:
     bool source_coalesced_aqe() const { return std::get<6>(fields_.get<0>()); }
     bool source_single_hash_aqe() const { return std::get<7>(fields_.get<0>()); }
     void next(e::PlanningOwnerAccess &access,const sql::internal::SQLConf &conf,std::optional<PendingRangeInput> &pending,
-            std::optional<PendingSubqueryInput> &subquery_pending) const {
-        auto active=session()->activate_query();
+            std::optional<PendingSubqueryInput> &subquery_pending,NativeJobStageIds *stage_ids,
+            physical::PlanIdentity identity,physical::SessionId session) const {
+        auto active=this->session()->activate_query();
         StartupTrace timing("master", "spark_read.prepare_next");
         auto plan=[&] {
             StartupTrace timing("master", "spark_read.executed_plan");
@@ -470,8 +474,7 @@ public:
                 require_range(bool(rdd),"subquery preparation requires its actual native child RDD");
                 auto sql_rdd=c::NodeFactory<e::SQLPlanningRDD>::make(access,rdd,conf);
                 auto lowered=lower_native_rdd_execution(sql_rdd,
-                    physical::PlanIdentity{physical::PlanId(native_physical::compilation_identity()),0},
-                    physical::SessionId(native_physical::compilation_identity()),{},access.dispatcher());
+                    identity,session,{},access.dispatcher(),nullptr,{},stage_ids);
                 lowered.query.subquery_preparation=NativeSubqueryPreparationBuilder::capture(lowered.query,subquery,rdd);
                 const auto layout=native_rdd_output_layout(rdd);
                 duckdb::vector<duckdb::LogicalType> types;
@@ -501,9 +504,8 @@ public:
             }
             legacy=legacy && (bool(find_native_partition_input(*parent)) || bool(access.cast<const NativeDataSourcePlanningRDD>(source)));
             auto sql_rdd=c::NodeFactory<e::SQLPlanningRDD>::make(access,parent,conf);
-            const physical::PlanIdentity identity{physical::PlanId(native_physical::compilation_identity()),0};
             NativeJobCaptures captures;
-            auto lowered=lower_native_rdd_execution(sql_rdd,identity,physical::SessionId(native_physical::compilation_identity()),{},access.dispatcher(),&captures);
+            auto lowered=lower_native_rdd_execution(sql_rdd,identity,session,{},access.dispatcher(),&captures,{},stage_ids);
             const bool general=!legacy || lowered.query.stages.size()!=1 || !lowered.query.stages.front().native_variants.empty();
             auto compile=parent->services()->open_compile_session();require_range(bool(compile),"Range sample key compile session unavailable");
             auto binding=c::NodeFactory<NativeSortBinding>::make(access,compile->connection(),enclosing,native_rdd_task_output_schema(*parent));
@@ -601,7 +603,8 @@ NativeReadPlanningApplication::Configure native_read_partition_configuration(
     const auto packing = native_options.source_small_file_packing;
     const auto target_bytes = native_options.source_partition_bytes;
     const auto open_cost = native_options.source_file_open_cost_bytes;
-    return [count, row_groups, packing, target_bytes, open_cost, partitions, exchange_reuse_enabled](execution::PlanningOwnerAccess &access) {
+    const auto single_source = native_options.single_source_partition;
+    return [count, row_groups, packing, target_bytes, open_cost, partitions, exchange_reuse_enabled, single_source](execution::PlanningOwnerAccess &access) {
         NativeReadPlanningConfiguration configuration;
         configuration.source_single_hash_aqe = true;
         auto &options = configuration.session;
@@ -614,11 +617,19 @@ NativeReadPlanningApplication::Configure native_read_partition_configuration(
         options.preparations.adaptive_execution = false;
         options.preparations.exchange_reuse = exchange_reuse_enabled;
         options.preparations.subquery_reuse = false;
-        using Captures = std::tuple<bool, bool, uint64_t, uint64_t, uint32_t>;
+        using Captures = std::tuple<bool, bool, uint64_t, uint64_t, uint32_t, bool>;
         configuration.split = NativeFixedSplitProvider::make(access,
-            Captures(row_groups, packing, target_bytes, open_cost, partitions),
+            Captures(row_groups, packing, target_bytes, open_cost, partitions, single_source),
             +[](execution::PlanningOwnerAccess &, const Captures &captures,
                     physical::SourcePartitionDomain domain) {
+                if (std::get<5>(captures)) {
+                    auto whole = physical::fixed_source_domain_partitions(domain);
+                    for(size_t i=1;i<whole.size();++i)
+                        whole.front().slices.insert(whole.front().slices.end(),whole[i].slices.begin(),whole[i].slices.end());
+                    whole.resize(1);
+                    physical::validate_source_domain_partitions(domain,whole);
+                    return whole;
+                }
                 auto result = std::get<0>(captures) ?
                     physical::parquet_source_domain_partitions(domain, std::get<2>(captures)) :
                     physical::fixed_source_domain_partitions(domain);
@@ -650,17 +661,9 @@ NativeReadQueryPreparation prepare_native_read_query(
 
 NativeReadPlanningApplication::NativeReadPlanningApplication(std::shared_ptr<NativePlanningRuntime> runtime,
         std::shared_ptr<NativeSparkContext> context)
-    : planning_heap_(std::make_shared<e::PlanningHeapHost>()),
-      runtime_(require_owner(std::move(runtime), "NativePlanningRuntime")),
+    : runtime_(require_owner(std::move(runtime), "NativePlanningRuntime")),
       context_(require_owner(std::move(context), "application NativeSparkContext")),
-      planning_services_(NativePlanningServicesAttachment::create_runtime(runtime_, context_)) {
-    planning_heap_->invoke([&](e::PlanningOwnerAccess &access) {
-        roots_.catalog = access.export_root(make_bound_native_read_catalog(access));
-        roots_.hints = access.export_root(access.cast<const c::HintErrorHandler>(c::NodeFactory<BoundReadHintErrorHandler>::make(access)));
-        roots_.experimental = access.export_root(c::NodeFactory<sql::ExperimentalMethods>::make(access));
-        roots_.diagnostics = access.export_root(make_native_read_log_diagnostics(access));
-    });
-}
+      planning_services_(NativePlanningServicesAttachment::create_runtime(runtime_, context_)) {}
 NativeReadPlanningApplication::NativeReadPlanningApplication(std::shared_ptr<NativePlanningRuntime> runtime,
         std::shared_ptr<NativeSparkContext> context, std::shared_ptr<e::PlanningHeapHost> host, NativeReadPlanningRoots roots)
     : planning_heap_(require_owner(std::move(host), "application planning heap")),
@@ -677,18 +680,37 @@ NativeReadPlanningApplication::NativeReadPlanningApplication(std::shared_ptr<Nat
 NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQuery &query, TableCatalog fixed,
         std::shared_ptr<sql::internal::SQLConf> query_conf, Configure configure,
         physical::PlanIdentity identity, physical::SessionId session, const PlanningCheck &check_cancelled,
-        const std::optional<Schema> &storage_output_schema, PlanningJobExecutor *jobs) const {
+        const std::optional<Schema> &storage_output_schema, PlanningJobExecutor *jobs, bool table_write) const {
 
     return native_read_errors([&]() -> NativeReadCompilationResult {
         if (!query_conf || !configure || !check_cancelled || !identity.plan || !session)
             lemo::diagnose_compilation("query.compile.admission",__FILE__,__LINE__,[] {return "configuration/source/identity/cancellation admission";},[] {
                 throw std::invalid_argument("native read compilation requires actual configuration, source policy, identities and cancellation check");
             });
+        if (table_write && query_conf->adaptive_execution_enabled())
+            throw ClusterQueryError("0A000","table-write compilation requires the existing static execution policy");
         const auto request = PlanningRequestContext::capture(context_, query_conf);
         auto trace_parent = current_rpc_trace_parent();
         if (trace_parent.empty()) trace_parent = new_rpc_trace_parent();
+        // Spark QueryExecution progresses independently across queries. cppgc
+        // still requires one mutator per heap, so isolate that ownership at the
+        // compilation boundary rather than serializing all application plans.
+        // Declare the host before its roots: roots withdraw before the local
+        // facade goes away. Escaping observers/futures retain the same Control.
+        const auto planning_heap = planning_heap_ ? planning_heap_ : std::make_shared<e::PlanningHeapHost>();
+        NativeReadPlanningRoots query_roots;
+        const auto &roots = planning_heap_ ? roots_ : query_roots;
+        if (!planning_heap_) {
+            planning_heap->invoke([&](e::PlanningOwnerAccess &access) {
+                query_roots.catalog = access.export_root(make_bound_native_read_catalog(access));
+                query_roots.hints = access.export_root(access.cast<const c::HintErrorHandler>(c::NodeFactory<BoundReadHintErrorHandler>::make(access)));
+                query_roots.experimental = access.export_root(c::NodeFactory<sql::ExperimentalMethods>::make(access));
+                query_roots.diagnostics = access.export_root(make_native_read_log_diagnostics(access));
+            });
+        }
+        NativeJobStageIds stage_ids;
         NativeAdaptiveRevisionDriverDecorator decorate_source_revision;
-        auto construction = planning_heap_->export_root([&, fixed=std::move(fixed), configure=std::move(configure)](e::PlanningOwnerAccess &access) mutable {
+        auto construction = planning_heap->export_root([&, fixed=std::move(fixed), configure=std::move(configure)](e::PlanningOwnerAccess &access) mutable {
             return native_read_errors([&] {
                 RpcTraceContext trace_scope(trace_parent);
                 auto scope=request.activate_captured();
@@ -705,9 +727,9 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                 validate_native_optimizer_read_plan(*connection.get(),logical,c::OptimizerReadPhase::Before);
                 check_cancelled();
                 auto backend=c::NodeFactory<NativeSparkPlanRDDBackend>::make(access,planning_services_);
-                auto native_session=NativeReadSession::create(access,connection,access.borrow(roots_.catalog),access.borrow(roots_.hints),
-                    NativeReadSQLConfAttachment::acquire(query_conf),access.borrow(roots_.experimental),backend,
-                    access.borrow(roots_.diagnostics),NativeReadCachePolicy::DisabledRegistration,std::move(configuration.session));
+                auto native_session=NativeReadSession::create(access,connection,access.borrow(roots.catalog),access.borrow(roots.hints),
+                    NativeReadSQLConfAttachment::acquire(query_conf),access.borrow(roots.experimental),backend,
+                    access.borrow(roots.diagnostics),NativeReadCachePolicy::DisabledRegistration,std::move(configuration.session));
                 return c::NodeFactory<NativeReadConstruction>::make(access,native_session,native_session->execute_plan(logical),backend,
                     configuration.source_coalesced_aqe,configuration.source_single_hash_aqe);
 
@@ -715,7 +737,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                 });
         });
         const PlanningCheck check_execution=[&] {
-            planning_heap_->invoke([&](e::PlanningOwnerAccess &) {
+            planning_heap->invoke([&](e::PlanningOwnerAccess &) {
                 auto scope=request.activate_captured();
                     return lemo::diagnose_compilation("query.compile.owner",__FILE__,__LINE__,[] { return "planning owner segment"; },[&] {check_cancelled();
 
@@ -726,12 +748,12 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
             check_execution();
             std::optional<PendingRangeInput> pending;
             std::optional<PendingSubqueryInput> subquery_pending;
-            planning_heap_->invoke([&](e::PlanningOwnerAccess &access) {
+            planning_heap->invoke([&](e::PlanningOwnerAccess &access) {
                 native_read_errors([&] {
                     RpcTraceContext trace_scope(trace_parent);
                     auto scope=request.activate_captured();
                     return lemo::diagnose_compilation("query.compile.owner",__FILE__,__LINE__,[] { return "planning owner segment"; },[&] {
-                    access.borrow(construction)->next(access,*query_conf,pending,subquery_pending);
+                    access.borrow(construction)->next(access,*query_conf,pending,subquery_pending,jobs?&stage_ids:nullptr,identity,session);
 
                     });
                 });
@@ -745,7 +767,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                 const auto delivered=lemo::diagnose_compilation("preparation.execute",__FILE__,__LINE__,[] {return "subquery preparation Job";},[&] {return jobs->run_job(std::move(subquery_pending->query));});
                 check_execution();
                 auto rows=lemo::diagnose_compilation("preparation.result.read",__FILE__,__LINE__,[] {return "subquery result";},[&] {return read_subquery_preparation(delivered,*subquery_pending,runtime_,check_execution);});
-                planning_heap_->invoke([&](e::PlanningOwnerAccess &access) {
+                planning_heap->invoke([&](e::PlanningOwnerAccess &access) {
                     auto scope=request.activate_captured();
                     return lemo::diagnose_compilation("query.compile.owner",__FILE__,__LINE__,[] { return "planning owner segment"; },[&] {
                     access.borrow(construction)->complete_subquery(access,std::move(rows));
@@ -760,12 +782,12 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
             try { (void)e::CurrentAccess::get();on_owner=true; } catch(const std::logic_error &) {}
             require_range(!on_owner,"Range sampling must execute outside the planning owner");
             NativeRangeSamplingInput input(std::move(pending->query),pending->source,std::move(pending->keys),
-                query_conf,request,*jobs,check_execution,std::move(pending->inputs),std::move(pending->captures),pending->general);
+                query_conf,request,*jobs,check_execution,std::move(pending->inputs),std::move(pending->captures),pending->general,jobs?&stage_ids:nullptr);
             constexpr const char *hint_key="spark.sql.execution.rangeExchange.sampleSizePerPartition";
             const auto hint=lemo::diagnose_compilation("preparation.config",__FILE__,__LINE__,[&] {return std::string("key=")+hint_key;},[&] {return internal::config::ConfigHelpers::to_int(query_conf->get_conf_string(hint_key,std::string("100")).value(),hint_key);});
             NativeRangeShuffleFacts facts=lemo::diagnose_compilation("preparation.range",__FILE__,__LINE__,[&] {return "requested_partitions="+std::to_string(pending->requested);},[&] {return NativeRangeShuffleFacts(rdd::RangePartitioner<std::string>(pending->requested,input,true,hint));});
             check_execution();
-            planning_heap_->invoke([&](e::PlanningOwnerAccess &access) {
+            planning_heap->invoke([&](e::PlanningOwnerAccess &access) {
                 native_read_errors([&] {
                     RpcTraceContext trace_scope(trace_parent);
                     auto scope=request.activate_captured();
@@ -776,7 +798,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                 });
             });
         }
-        return planning_heap_->invoke([&](e::PlanningOwnerAccess &access) {
+        return planning_heap->invoke([&](e::PlanningOwnerAccess &access) {
             return native_read_errors([&] {
                 RpcTraceContext trace_scope(trace_parent);
                 auto scope=request.activate_captured();
@@ -787,10 +809,21 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                     StartupTrace timing("master", "spark_read.to_rdd");
                     return state->query()->to_rdd();
                 }();
+                if (table_write && rdd->core()->get_num_partitions()==0) {
+                    // Spark FileFormatWriter/WriteFiles also issue one empty
+                    // writer Task for a zero-partition input. Use the existing
+                    // typed Coalesce(1), preserving its actual RDD provenance.
+                    const auto sql=access.cast<const e::SQLPlanningRDD>(rdd);
+                    if(!sql)throw std::logic_error("empty table input lost its actual SQLExecutionRDD");
+                    const auto parent=sql->sql_rdd();
+                    const auto empty=c::NodeFactory<e::CoalesceExec>::make(access,1,parent->region());
+                    auto writer_input=state->backend()->coalesce(empty,parent);
+                    rdd=access.cast<const e::PlanningRDD>(c::NodeFactory<e::SQLPlanningRDD>::make(access,writer_input,*query_conf));
+                }
                 check_cancelled();
                 auto result=[&] {
                     StartupTrace timing("master", "spark_read.lower_execution");
-                    return lower_native_rdd_execution(rdd,identity,session,storage_output_schema,access.dispatcher());
+                    return lower_native_rdd_execution(rdd,identity,session,storage_output_schema,access.dispatcher(),nullptr,{},jobs?&stage_ids:nullptr);
                 }();
                 // The lowerer authenticates the actual grouped Final/requirements
                 // Hash reader and its complete read domain. Admit only that
@@ -817,7 +850,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                                             consumers[port.exchange].size() > 1) return true;
                         return false;
                     }();
-                result.query.result_action_factory=state->source_coalesced_aqe() || shared_hash ?
+                if (!table_write) result.query.result_action_factory=state->source_coalesced_aqe() || shared_hash ?
                     state->session()->make_source_hash_result_action(result,state->query(),request,decorate_source_revision) :
                     single_hash ? state->session()->make_source_coalesced_result_action(result,state->query(),request) :
                     make_native_result_action_factory(access,result,rdd,state->session(),request);
