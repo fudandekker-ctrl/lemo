@@ -558,10 +558,12 @@ Shuffle 分区合并采用 Spark 4.0.1 `CoalesceShufflePartitions` / `ShufflePar
 |---|---|
 | 候选与证明核验 | 仍使用原有效图；候选不适用时保持原方案，证明不足不能激活 |
 | 独立候选快照形成 | `prepare_revision` 交付候选快照、基版本及安装证明，并核验能力、物化证据和修订预算。当前版本、修订次数及累计字节仍以已安装状态为准 |
-| 输出/布局、Stage 守卫、Coordinator 计划依次安装 | `commit_revision` 先核对候选仍基于当前版本，再在同一串行回合调用 Coordinator 安装。DAG 先准备未启动 Stage 的替换任务集合，然后调用输出/布局安装，成功后交换已准备集合并保存同一快照；Coordinator 更新当前快照和任务计算基底。安装成功返回后才推进 AQE 版本及修订次数和字节预算。安装校验失败不会推进 AQE 状态；安装异常仍沿现有查询失败与清理路径处理 |
+| 输出/布局、Stage 守卫、Coordinator 计划依次安装 | `commit_revision` 先核对候选仍基于当前版本，再在同一串行回合调用 Coordinator 安装。DAG 先准备未启动 Stage 的替换任务集合；输出侧检查选中事实后仅采用变化后缀的 Shuffle 注册，未变化生产者的注册对象、选中 Attempt 与物化 generation 保留，详见[增量布局采用](execution/shuffle.md#aqe-layout-adoption)。DAG 成功后交换已准备集合并保存同一快照；Coordinator 更新当前快照和任务计算基底。安装成功返回后才推进 AQE 版本及修订次数和字节预算。安装校验失败不会推进 AQE 状态；安装异常仍沿现有查询失败与清理路径处理 |
 | 安装完成后继续 DAG 推进 | 新任务只使用有效内存图与当前选中输出；既有运行任务不原地改写 |
 
 异常后的诊断允许观察已完成安装步骤，但不授权再执行。更强的事务安装、逐步失败注入覆盖及状态不可再访问的证明仍需独立设计/验证；跨进程接续或持久链重放属于待明确目标，须另行规定状态持久化、接管与围栏机制。
+
+这里采用 Spark 的查询级串行计划采用与物化前缀复用原则，不把 AQE、DAG、Shuffle 和 Job 建成一个跨对象回滚事务。首个收敛范围仅是 Shuffle 布局增量采用；Coordinator、NativeJob、DAG 与有效计划版本的既有交接继续保留，不能由该增量宣称完整安装原子性或全部失败步骤已验收。源码与测试断言已接入，最终组合尚未编译、未运行验证。
 
 Spark controller 接入的内部候选准入与 Coordinator 分流代码见[Source 候选与唯一 EP 准入](../reference/spark-aqe.md#source-adaptive-revision-admission)：source 模式不并行调用旧 native 候选选择，仍由 AdaptivePlanState 校验当前版本和真实物化围栏，经原 DAG/OutputTracker/Coordinator 安装。当前仅接入该边界，生产 source provider 尚未安装、未编译或运行验证，不升级完整 AQE 能力。
 

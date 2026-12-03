@@ -473,8 +473,18 @@ void source_graph_installation() {
     for (const bool empty : {false,true}) {
         Fixture f;
         f.owner->before_begin(f.snapshot,0,1,{2,5});
-        f.select(0,2);f.select(0,5);f.outputs->commit(0,1);f.owner->stage_completed(0,1);
+        f.select(0,2);
+        const auto *partial=f.outputs->find(0,2);
+        rejects([&]{f.outputs->replace_unstarted_tasks(f.plan,{0});});
+        check(partial && f.outputs->find(0,2)==partial && !f.outputs->ready(0),
+            "rejected partial prefix replacement changed its selected Attempt");
+        f.select(0,5);f.outputs->commit(0,1);f.owner->stage_completed(0,1);
         const auto selected=f.outputs->materialization_snapshot(0);
+        const auto *selected_attempt=f.outputs->find(0,2);
+        check(selected_attempt && selected,"source AQE requires its actual selected producer");
+        rejects([&]{f.outputs->replace_unstarted_tasks(f.plan,{0});});
+        check(f.outputs->find(0,2)==selected_attempt && f.outputs->materialization_snapshot(0)==selected,
+            "rejected prefix replacement changed selected facts");
         auto plan=f.plan;
         if(!empty) {
             auto &target=plan.stages.back().tasks.front();
@@ -536,7 +546,9 @@ void source_graph_installation() {
             f.owner->install_plan(std::move(token));
         },lookup);
         rejects([&] { f.owner->install_plan(std::move(stale)); });
-        check(f.outputs->materialization_snapshot(0)==selected && !f.owner->job() && f.state->registrations==0,
+        check(f.outputs->materialization_snapshot(0)==selected && f.outputs->find(0,2)==selected_attempt &&
+            f.outputs->materialization_snapshot(0)->generation==selected->generation &&
+            !f.owner->job() && f.state->registrations==0,
             "graph installation retains actual selected outputs without registering another action");
         std::vector<uint32_t> missing;if(!empty)missing.push_back(2);
         f.owner->before_begin(snapshot,1,1,missing);

@@ -40,6 +40,76 @@ SelectedTaskOutput tracked(const ResultManifest &manifest) {
     }
     return value;
 }
+void shuffle_plan_adoption(const ExecutionPlan &plan) {
+    const auto snapshot=make_plan_snapshot(plan,"q");
+    ShuffleManager manager(snapshot);
+    const auto *producer=&manager.exchange(1);
+    const auto original_producers=producer->producers;
+    // Replanning the consumer's read domain does not replace its already
+    // registered producer or reinterpret that producer's buckets.
+    auto coalesced=plan;
+    auto &consumer=coalesced.stages.back();
+    for(const auto &input:consumer.tasks.back().inputs) {
+        consumer.tasks.front().input_ports.front().inputs.push_back(uint32_t(consumer.tasks.front().inputs.size()));
+        consumer.tasks.front().inputs.push_back(input);
+    }
+    consumer.tasks.resize(1);
+    validate_plan(coalesced);
+    auto read_only=manager.prepare_adoption(coalesced,{11});
+    check(&manager.exchange(1)==producer);
+    auto stale=manager.prepare_adoption(plan,{11});
+    auto moved=std::move(read_only);
+    rejects([&]{manager.adopt_plan(std::move(read_only));});
+    manager.adopt_plan(std::move(moved));
+    check(&manager.exchange(1)==producer && producer->producers==original_producers && producer->buckets==4);
+    rejects([&]{manager.adopt_plan(std::move(stale));});
+    ShuffleManager foreign(snapshot);
+    auto wrong_owner=foreign.prepare_adoption(plan,{11});
+    rejects([&]{manager.adopt_plan(std::move(wrong_owner));});
+
+    auto changed=plan;
+    changed.stages.front().tasks.back().id=9;
+    for(auto &task:changed.stages.back().tasks)for(auto &input:task.inputs)
+        if(input.producer && input.producer->task_id==1)input.producer->task_id=9;
+    validate_plan(changed);
+    rejects([&]{(void)manager.prepare_adoption(changed,{11});});
+    check(&manager.exchange(1)==producer && producer->producers==original_producers);
+    auto producer_change=manager.prepare_adoption(changed,{7,11});
+    check(&manager.exchange(1)==producer && producer->producers==original_producers);
+    manager.adopt_plan(std::move(producer_change));
+    check(manager.exchange(1).producers==std::set<uint32_t>({0,9}));
+
+    // A never-started producer may be replaced by a new Stage/Exchange; the
+    // caller supplies the certified revised/retired domain, as for source AQE.
+    auto replaced=changed;
+    replaced.stages.front().id=8;
+    replaced.stages.front().exchanges.front().id=9;
+    for(auto &task:replaced.stages.back().tasks) {
+        for(auto &input:task.inputs)if(input.producer)input.producer->stage_id=8;
+        task.input_ports.front().exchange=9;
+    }
+    validate_plan(replaced);
+    rejects([&]{(void)manager.prepare_adoption(replaced,{8,11});});
+    auto successor=manager.prepare_adoption(replaced,{8,11},{7});
+    manager.adopt_plan(std::move(successor));
+    check(manager.layout(7,0)==nullptr && manager.layout(8,0)==&manager.exchange(9));
+    rejects([&]{(void)manager.exchange(1);});
+    rejects([&]{(void)manager.prepare_adoption(replaced,{8,8,11});});
+    rejects([&]{(void)manager.prepare_adoption(replaced,{8,11},{8});});
+    auto duplicate=replaced;duplicate.stages.back().exchanges=replaced.stages.front().exchanges;
+    rejects([&]{(void)manager.prepare_adoption(duplicate,{8,11});});
+    auto retired=manager.prepare_adoption(replaced,{11});
+    manager.retire();
+    rejects([&]{manager.adopt_plan(std::move(retired));});
+    manager.release();
+    rejects([&]{(void)manager.prepare_adoption(replaced,{11});});
+
+    // A new SQL Job's manager replacement must not accept an old layout token.
+    ShuffleManager next(snapshot);
+    auto old_job=next.prepare_adoption(plan,{11});
+    next=ShuffleManager(snapshot);
+    rejects([&]{next.adopt_plan(std::move(old_job));});
+}
 void tracker_contract(const ExecutionPlan &plan,const std::vector<ResultManifest> &manifests) {
     OutputTracker tracker(plan,"q",std::string(64,'a'));
     auto first=tracked(manifests[0]),second=tracked(manifests[1]);
@@ -217,6 +287,7 @@ int main() {
             task.input_ports={port};task.output_ports={{0,OutputLayout::Single,1,0,0}};merge.tasks.push_back(task);
         }
         coalesced_plan.stages={map,merge};validate_plan(coalesced_plan);
+        shuffle_plan_adoption(coalesced_plan);
         check(encode_plan(decode_plan(encode_plan(coalesced_plan,"q"),"q"),"q")==encode_plan(coalesced_plan,"q"));
         auto split=coalesced_plan;std::swap(split.stages[1].tasks[0].inputs[0],split.stages[1].tasks[1].inputs[0]);
         rejects([&]{validate_plan(split);});

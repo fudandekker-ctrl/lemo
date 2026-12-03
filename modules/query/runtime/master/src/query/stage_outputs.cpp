@@ -48,18 +48,18 @@ void StageOutputTracker::begin_job(std::shared_ptr<const ExecutionPlanSnapshot> 
 }
 void StageOutputTracker::replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages, const ValidatedAdaptivePlan *validated) {
     shuffle_.require_active();
-    // AQE can add/remove producers of an existing Exchange. Build the new
-    // registration before mutating the selected-output authority, then install
-    // it on the same object used by block resolvers. Retired queries stay fenced.
+    // AQE changes the unstarted suffix, while retained producer registrations
+    // and selected output facts keep their original owners and identities.
     if (validated) require(validated->matches(plan,query_),"Shuffle plan differs from validated revision");
-    ShuffleManager revised_shuffle = validated ? ShuffleManager(validated->snapshot()) : ShuffleManager(plan);
+    else validate_plan(plan);
+    auto adoption=shuffle_.prepare_adoption(plan,stages);
 
     for (const auto &entry : pending_) require(std::find(stages.begin(), stages.end(), entry.second.local.identity.stage_id) == stages.end(),
         "adaptive stage has pending selections");
 
     tracker_.replace_unstarted_tasks(plan, stages, validated);
 
-    shuffle_ = std::move(revised_shuffle);
+    shuffle_.adopt_plan(std::move(adoption));
 
 }
 void StageOutputTracker::selected(SelectedStageOutput output) {
@@ -72,13 +72,13 @@ void StageOutputTracker::replace_unstarted_graph(const ValidatedAdaptivePlan &pr
     shuffle_.require_active();
     require(proof.graph_replacement() && proof.snapshot() && proof.snapshot()->query() == query_,
         "source Shuffle graph differs from its query proof");
-    ShuffleManager next_shuffle(proof.snapshot());
+    auto adoption=shuffle_.prepare_adoption(proof.snapshot()->plan(),revised,proof.retired_stages());
     const std::set<uint32_t> changed(revised.begin(),revised.end());
     const std::set<uint32_t> retired(proof.retired_stages().begin(),proof.retired_stages().end());
     for (const auto &entry : pending_) require(!changed.count(entry.second.local.identity.stage_id) &&
         !retired.count(entry.second.local.identity.stage_id), "source graph has pending selections");
     tracker_.replace_unstarted_graph(proof,revised);
-    shuffle_ = std::move(next_shuffle);
+    shuffle_.adopt_plan(std::move(adoption));
 }
 void StageOutputTracker::register_selected(SelectedStageOutput output) {
     const auto identity = output.local.identity;
