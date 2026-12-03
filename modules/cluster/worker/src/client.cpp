@@ -232,6 +232,17 @@ bool NetworkClient::close_query(const std::string &incarnation, const std::strin
     auto result=call_worker<wire::Ack>(endpoint_,timeout_ms_,request,&wire::Worker::Stub::CloseQuery, RpcClass::Lifecycle).state();
     require(result=="closed" || result=="draining","invalid close acknowledgement"); return result=="closed";
 }
+std::future<std::string> NetworkClient::close_query_async(const std::string &incarnation,const std::string &query,
+    const CancellationContext &cancelled,std::function<void()> completed) {
+    (void)remote_task_key({query,0,0,0});
+    auto request=session_request<wire::QueryRequest>(incarnation);request.set_query_id(query);
+    return result_lease_async(endpoint_,timeout_ms_,std::move(request),
+        [](auto &stub,auto *context,auto *request,auto *response,auto done) {stub.async()->CloseQuery(context,request,response,std::move(done));},
+        [](const wire::Ack &response) {
+            require(response.state()=="closed" || response.state()=="draining","invalid close acknowledgement");
+            return response.state();
+        },RpcClass::Lifecycle,cancelled,std::move(completed));
+}
 
 bool NetworkClient::broadcast_lifecycle(const std::string &incarnation, const std::string &query,
     const std::string &id, const std::string &version, bool destroy) {

@@ -63,17 +63,19 @@ ClusterRegistry::ClusterRegistry(int lease_ms, int rpc_timeout_ms, InventoryRead
     if (!inventory_reader_) inventory_reader_=[rpc_timeout_ms](const Endpoint &endpoint,const std::string &incarnation) {
         return NetworkClient(endpoint,rpc_timeout_ms).inventory(incarnation);
     };
+    pending_closes_.reserve(close_limit_);
     try { for (int i=0;i<2;++i) maintenance_.emplace_back([this]{maintain();}); }
     catch (...) {
         { std::lock_guard<SchedulingMutex<std::mutex>> lock(mutex_); stopping_=true; }
-        maintenance_wake_.notify_all();
+        maintenance_wake_->notify();
         for (auto &thread:maintenance_) thread.join();
         throw;
     }
 }
 ClusterRegistry::~ClusterRegistry() {
     { std::lock_guard<SchedulingMutex<std::mutex>> lock(mutex_); stopping_=true; }
-    maintenance_wake_.notify_all();
+    maintenance_stop_.cancel();
+    maintenance_wake_->notify();
     for (auto &thread:maintenance_) if (thread.joinable()) thread.join();
 }
 void ClusterRegistry::renew_locked(Record &record) {
@@ -84,7 +86,7 @@ void ClusterRegistry::renew_locked(Record &record) {
     deadlines_.emplace(deadline,record.member.worker_id);
     // Ordinary renewals move deadlines later; waking both maintenance threads
     // on every heartbeat would itself create a cluster-wide wakeup storm.
-    if (deadline<previous) maintenance_wake_.notify_one();
+    if (deadline<previous) maintenance_wake_->notify();
 }
 void ClusterRegistry::expire_locked() {
     const auto now=Clock::now();
@@ -117,7 +119,7 @@ void ClusterRegistry::schedule_cleanup_locked(Record &record) {
     if (cleanup_.count({record.cleanup_due,record.member.worker_id})) return;
     record.cleanup_due=Clock::now();
     cleanup_.emplace(record.cleanup_due,record.member.worker_id);
-    maintenance_wake_.notify_one();
+    maintenance_wake_->notify();
 }
 void ClusterRegistry::watch_query_drain(const SchedulingWorker &worker,const std::string &query,std::function<void()> confirmed) {
     require(!worker.incarnation.empty() && !query.empty() && bool(confirmed),"invalid drain observer");
@@ -129,81 +131,110 @@ void ClusterRegistry::watch_query_drain(const SchedulingWorker &worker,const std
         found=drain_watches_.emplace(key,std::move(watch)).first;
         drain_due_.emplace(Clock::now(),key);
     }
-    found->second.confirmed.push_back(std::move(confirmed));maintenance_wake_.notify_one();
+    found->second.confirmed.push_back(std::move(confirmed));maintenance_wake_->notify();
 }
 void ClusterRegistry::maintain() {
+    const auto stopped=CancellationContext{}.with(maintenance_stop_.token());
     std::unique_lock<SchedulingMutex<std::mutex>> lock(mutex_);
-    while (!stopping_) {
+    while (true) {
+        const auto seen=maintenance_wake_->version.load();
         expire_locked();
-        if(!drain_due_.empty() && drain_due_.begin()->first<=Clock::now() &&
-            (cleanup_.empty() || cleanup_.begin()->first>drain_due_.begin()->first)) {
-            const auto key=drain_due_.begin()->second;drain_due_.erase(drain_due_.begin());
-            auto found=drain_watches_.find(key);
-            if(found==drain_watches_.end() || found->second.running)continue;
-            found->second.running=true;
-            const auto worker=found->second.worker;const auto query=found->second.query;
-            const auto callbacks=found->second.confirmed;
-            const auto successor = records_.find(worker.worker_id);
-            bool replaced = false;
-            if (successor != records_.end() && !worker.worker_id.empty() && !worker.root_lock_identity.empty()) {
-                const auto &member = successor->second.member;
-                const auto &inventory = member.inventory;
-                if (member.worker.incarnation != worker.incarnation &&
-                    inventory.root_lock_identity == worker.root_lock_identity) {
-                    replaced = worker.boot_generation ? inventory.boot_sequence_id == worker.boot_sequence_id &&
-                        inventory.boot_generation > worker.boot_generation :
-                        inventory.previous_incarnation == worker.incarnation;
+        // At most eight futures: only consume ready replies on this state turn.
+        auto ready=std::find_if(pending_closes_.begin(),pending_closes_.end(),[](const auto &call) {
+            return call->launched && (call->error || call->closed ||
+                (call->reply.valid() && call->reply.wait_for(std::chrono::seconds(0))==std::future_status::ready));
+        });
+        if(ready!=pending_closes_.end()) {
+            const auto call=*ready;pending_closes_.erase(ready);
+            bool closed=call->closed;
+            if(call->reply.valid())try {closed=call->reply.get()=="closed";}catch(...) {closed=false;}
+            if(!call->watch.empty()) {
+                lock.unlock();size_t acknowledged=0;
+                try {if(closed)for(const auto &callback:call->callbacks){callback();++acknowledged;}}catch(...) {}
+                lock.lock();auto found=drain_watches_.find(call->watch);
+                if(found!=drain_watches_.end()) {
+                    auto &watch=found->second;
+                    watch.confirmed.erase(watch.confirmed.begin(),watch.confirmed.begin()+acknowledged);
+                    watch.running=false;
+                    if(watch.confirmed.empty())drain_watches_.erase(found);
+                    else drain_due_.emplace(Clock::now()+std::chrono::milliseconds(1000),call->watch);
+                }
+            } else if(auto *current=find_locked(call->worker)) {
+                current->cleanup_running=false;
+                if(closed) {
+                    erase_query_reservations(*current,call->query);
+                    current->closing_queries.erase(call->query);
+                }
+                if(!current->closing_queries.empty()) {
+                    current->cleanup_due=Clock::now()+std::chrono::milliseconds(closed?0:1000);
+                    cleanup_.emplace(current->cleanup_due,current->member.worker_id);
                 }
             }
-            lock.unlock();size_t acknowledged=0;
-            try {
-                const bool closed = replaced || NetworkClient(worker.endpoint,rpc_timeout_ms_).close_query(worker.incarnation,query);
-                if(closed)for(const auto &callback:callbacks) {callback();++acknowledged;}
-            } catch(const std::exception &) {}
-            lock.lock();found=drain_watches_.find(key);
-            if(found!=drain_watches_.end()) {
-                auto &watch=found->second;
-                watch.confirmed.erase(watch.confirmed.begin(),watch.confirmed.begin()+acknowledged);
-                watch.running=false;
-                if(watch.confirmed.empty())drain_watches_.erase(found);
-                else drain_due_.emplace(Clock::now()+std::chrono::milliseconds(1000),key);
-            }
             continue;
         }
-        if (!cleanup_.empty() && cleanup_.begin()->first<=Clock::now()) {
-            auto found=records_.find(cleanup_.begin()->second); cleanup_.erase(cleanup_.begin());
-            if (found==records_.end() || found->second.member.state=="lost" || found->second.closing_queries.empty()) continue;
-            auto &record=found->second;
-            const auto worker=record.member.worker;
-            auto next_query=record.closing_queries.upper_bound(record.last_cleanup_query);
-            if (next_query==record.closing_queries.end()) next_query=record.closing_queries.begin();
-            const auto query=*next_query; record.last_cleanup_query=query;
-            record.cleanup_running=true;
-            lock.unlock();
-            bool closed=false;
-            try { closed=NetworkClient(worker.endpoint,rpc_timeout_ms_).close_query(worker.incarnation,query); }
-            catch (const std::exception &) {} // Unknown termination retains the reservation.
-            lock.lock();
-            auto *current=find_locked(worker);
-            if (!current) continue; // Replacement owns a separate cleanup ledger.
-            current->cleanup_running=false;
-            if (closed) {
-                erase_query_reservations(*current, query);
-                current->closing_queries.erase(query);
+        if(stopping_ && pending_closes_.empty())return;
+        std::shared_ptr<PendingClose> call;
+        if(!stopping_ && pending_closes_.size()<close_limit_) {
+            if(!drain_due_.empty() && drain_due_.begin()->first<=Clock::now() &&
+                (cleanup_.empty() || cleanup_.begin()->first>drain_due_.begin()->first)) {
+                const auto key=drain_due_.begin()->second;
+                auto found=drain_watches_.find(key);
+                if(found==drain_watches_.end() || found->second.running){drain_due_.erase(drain_due_.begin());continue;}
+                call=std::make_shared<PendingClose>();
+                call->worker=found->second.worker;call->query=found->second.query;call->watch=key;
+                call->callbacks=found->second.confirmed;
+                const auto &worker=call->worker;
+                const auto successor=records_.find(worker.worker_id);
+                if(successor!=records_.end() && !worker.worker_id.empty() && !worker.root_lock_identity.empty()) {
+                    const auto &member=successor->second.member;
+                    const auto &inventory=member.inventory;
+                    if(member.worker.incarnation!=worker.incarnation && inventory.root_lock_identity==worker.root_lock_identity)
+                        call->closed=worker.boot_generation ? inventory.boot_sequence_id==worker.boot_sequence_id &&
+                            inventory.boot_generation>worker.boot_generation : inventory.previous_incarnation==worker.incarnation;
+                }
+                pending_closes_.push_back(call);found->second.running=true;
+                drain_due_.erase(drain_due_.begin());
+            } else if(!cleanup_.empty() && cleanup_.begin()->first<=Clock::now()) {
+                auto found=records_.find(cleanup_.begin()->second);
+                if(found==records_.end() || found->second.member.state=="lost" || found->second.closing_queries.empty()) {
+                    cleanup_.erase(cleanup_.begin());continue;
+                }
+                auto &record=found->second;
+                // A heartbeat may have scheduled another due key while an RPC was active.
+                if(record.cleanup_running){cleanup_.erase(cleanup_.begin());continue;}
+                auto next=record.closing_queries.upper_bound(record.last_cleanup_query);
+                if(next==record.closing_queries.end())next=record.closing_queries.begin();
+                call=std::make_shared<PendingClose>();call->worker=record.member.worker;call->query=*next;
+                pending_closes_.push_back(call);record.last_cleanup_query=call->query;record.cleanup_running=true;
+                cleanup_.erase(cleanup_.begin());
             }
-            if (!current->closing_queries.empty()) {
-                // Back off unknown termination, not successful confirmations:
-                // an already closed backlog must not delay reclaiming capacity.
-                current->cleanup_due=Clock::now()+std::chrono::milliseconds(closed ? 0 : 1000);
-                cleanup_.emplace(current->cleanup_due,current->member.worker_id);
-            }
-            continue;
+        }
+        if(call) {
+            if(call->closed){call->launched=true;continue;}
+            // Install the owned identity before launch. Completion only signals;
+            // no RPC callback enters Registry or captures its lifetime.
+            lock.unlock();std::future<std::string> reply;std::exception_ptr error;
+            try {reply=NetworkClient(call->worker.endpoint,rpc_timeout_ms_).close_query_async(
+                call->worker.incarnation,call->query,stopped,[wake=maintenance_wake_]{wake->notify();});}
+            catch(...) {error=std::current_exception();}
+            lock.lock();call->reply=std::move(reply);call->error=error;call->launched=true;
+            maintenance_wake_->notify();continue;
         }
         auto next=Clock::now()+std::chrono::seconds(1);
-        if (!deadlines_.empty()) next=std::min(next,deadlines_.begin()->first);
-        if (!cleanup_.empty()) next=std::min(next,cleanup_.begin()->first);
-        if (!drain_due_.empty()) next=std::min(next,drain_due_.begin()->first);
-        maintenance_wake_.wait_until(lock,next);
+        if(!deadlines_.empty())next=std::min(next,deadlines_.begin()->first);
+        // Due work cannot start at capacity (or during stop); do not busy-spin on it.
+        if(!stopping_ && pending_closes_.size()<close_limit_) {
+            if(!cleanup_.empty())next=std::min(next,cleanup_.begin()->first);
+            if(!drain_due_.empty())next=std::min(next,drain_due_.begin()->first);
+        }
+        // The signal mutex closes the predicate-to-wait race for RPC callbacks
+        // which cannot take the Registry mutex. Never reacquire Registry under it.
+        lock.unlock();
+        {
+            std::unique_lock<std::mutex> wait_lock(maintenance_wake_->mutex);
+            maintenance_wake_->changed.wait_until(wait_lock,next,[&]{return maintenance_wake_->version.load()!=seen;});
+        }
+        lock.lock();
     }
 }
 uint32_t ClusterRegistry::occupied(const Record &record) {
@@ -402,7 +433,7 @@ void ClusterRegistry::drain(const std::string &id,bool enabled) {
         deadlines_.erase({it->second.seen+std::chrono::milliseconds(std::max(lease_ms_*2,60000)),id});
         it->second.seen=Clock::now();
         deadlines_.emplace(it->second.seen+std::chrono::milliseconds(std::max(lease_ms_*2,60000)),id);
-        maintenance_wake_.notify_all();
+        maintenance_wake_->notify();
     }
     if (it->second.member.state!="lost") it->second.member.state=member_state(enabled,it->second.member.inventory,it->second.member.worker.registration);
     if(changed)member_event(it->second.member,enabled?"member_drained":"member_resumed");

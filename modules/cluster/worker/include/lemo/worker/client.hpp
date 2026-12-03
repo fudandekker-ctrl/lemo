@@ -51,6 +51,8 @@ public:
     // True means ephemeral attempts/files are reclaimed.
     // False means execution is still unwinding; repeat to confirm cleanup.
     bool close_query(const std::string &incarnation, const std::string &query_id);
+    std::future<std::string> close_query_async(const std::string &incarnation,const std::string &query_id,
+        const CancellationContext &,std::function<void()> completed);
     // Local-copy lifecycle, exact version only. Caller fences new bindings
     // before destroy; false requires later reconciliation, never a repair.
     bool broadcast_lifecycle(const std::string &incarnation, const std::string &query,
