@@ -43,9 +43,11 @@ AQE 主路径由 `AdaptivePlanState::select_and_append` 将候选生成和证明
 
 正常 Coordinator 提交 Stage 时只登记 Task 身份，并交接共享当前不可变计划、计算模板和已就绪生产输出的工厂。调度准备管线逐 Task 展开文件清单；计账前每个 TaskSet 至多保留一个待准入请求，获得既有 dispatch 额度后才交给准备池。工厂不读取可变 OutputTracker，也不借用 Coordinator 栈对象；全部任务展开或退役后释放其共享引用。成功选择仍可能在整个 TaskSet 完成前因 Worker 输出丢失而撤销，因此原请求与派发快照保留到 TaskSet 完成或查询 detach 排空后释放；失败/未知提交同样保留原请求以支持既有重试。QueryService 的计划展示只在 Observe 时格式化：未渲染诊断共享既有不可变计划引用，首次成功渲染后仅缓存最多32768字节文本并释放该引用；历史最多保留16条观测及其未渲染计划或缓存文本，逐出时一起释放，不保留运行状态或输出选择权威。查询退出清空 pending 交接、OutputTracker 的选中记录/失效历史/物化及 Shuffle 布局；在途回调和独立结果租约仍按原生命周期排空。
 
-Stage 的状态事实只由 DAGScheduler 持有，不另设 StageExecutionState。提交时核对父依赖及合法缺失任务子集并递增轮次；事件须匹配运行状态、当前 TaskSet 和轮次。已尝试 Stage 即使回到等待补算也不能再作 AQE 任务域替换；AQE 安装调用在输出/Shuffle 修改前核对非空任务集合、重复项、不变依赖和从未尝试的状态，并保留准备好的任务集合用于安装。查询失败/取消停止 DAG 推进并封闭未完成 Stage，TaskSet 退出和资源回收仍由共享调度与 Coordinator 负责。
+Stage 的状态事实只由 DAGScheduler 持有，不另设 StageExecutionState。提交时核对父依赖及合法缺失任务子集并递增轮次；事件须匹配运行状态、当前 TaskSet 和轮次。已尝试 Stage 即使回到等待补算也不能再作 AQE 任务域替换；AQE 安装调用在输出/Shuffle 修改前核对非空任务集合、重复项、不变依赖和从未尝试的状态，并保留准备好的任务集合用于安装。查询失败/取消停止 DAG 推进并封闭未完成 Stage，TaskSet 退出和资源回收仍由共享调度与 Coordinator 负责。DAG 的任务域或图安装回调一旦抛错，立即封闭该 DAG 并原样上抛；后续安装、提交及执行入口拒绝推进，迟到 TaskSet 完成、FetchFailed、Worker 丢失与显式输出失效不再改变其输出或 Stage。安装前的候选拒绝仍可保留旧计划继续运行；Coordinator 的图拒绝检查在进入 DAG 安装边界前完成。安装回调可能已经写入部分输出状态，因此失败后不重试该 DAG、不声称跨对象回滚；成功完成但尚未发布的 DAG 仍允许原有最终输出丢失修复。
 
 AQE 仅使用当前有效物化结果的统计，调整尚未执行的下游工作，保持快照、类型和结果语义；已经运行的任务不原地改变。规划调整与所依据的输出必须对应。行数、存储字节、网络累计量和运行内存分别表达。
+
+这组失败围栏对照固定 Spark 4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的 `AdaptiveSparkPlanExec.withFinalPlanUpdate/cleanUpAndThrowException/reOptimize`，以及 `AdaptiveQueryExecSuite` 的 SPARK-47148（取消后不再提交 Shuffle）和 SPARK-49979（失败计划重复 collect 不挂起）。采用失败终止、阻止延迟提交及保留原错误的约束；Lemo 的查询级 DAG 与共享调度分离，封闭 DAG 不等于 Worker 已退出，不清除 Registry 的未知占用。`master_control` 的恢复场景与 `native_job` 的图安装场景补充前/后输出写入失败、取消、再次安装/推进拒绝及迟到事件断言；新增 C++ 断言尚未编译运行，上游测试未运行，真实 AQE 网络故障组合仍待验收。
 
 ### 基本定义与 Spark 对应
 

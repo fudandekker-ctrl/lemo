@@ -48,10 +48,13 @@ std::map<uint32_t, std::set<uint32_t>> DAGScheduler::replacement_tasks(
 }
 void DAGScheduler::replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages,
     const std::function<void()> &install_outputs) {
+    require(!aborted_, "query already aborted");
     require(bool(install_outputs), "missing adaptive output installation");
     auto replacements = replacement_tasks(plan, stages);
 
-    install_outputs();
+    try { install_outputs(); }
+    catch (const Cancelled &) { abort(true); throw; }
+    catch (...) { abort(false); throw; }
     // All stage IDs and domains were checked above. The callback cannot dispatch
     // work or change DAG facts; commit the prepared sets without rebuilding them.
     for (auto &entry : replacements) stages_.at(entry.first).tasks.swap(entry.second);
@@ -67,6 +70,7 @@ void DAGScheduler::replace_unstarted_tasks(std::shared_ptr<const ExecutionPlanSn
 }
 void DAGScheduler::replace_unstarted_graph(const ValidatedAdaptivePlan &proof,
     const std::vector<uint32_t> &revised, const std::function<void()> &install_outputs) {
+    require(!aborted_, "query already aborted");
     require(proof.graph_replacement() && proof.base() == plan_snapshot_ && bool(install_outputs),
         "graph replacement requires its exact current version and installation owner");
     require(graph_generation_ != std::numeric_limits<uint64_t>::max(), "graph generation exhausted");
@@ -116,7 +120,9 @@ void DAGScheduler::replace_unstarted_graph(const ValidatedAdaptivePlan &proof,
     auto order = next->topological_order();
     // All allocations and state checks precede output/Job installation. As in
     // task-only activation, an installation exception terminates the query.
-    install_outputs();
+    try { install_outputs(); }
+    catch (const Cancelled &) { abort(true); throw; }
+    catch (...) { abort(false); throw; }
     for (auto id : retired) stages_.erase(id);
     for (auto it = replacements.begin(); it != replacements.end();) {
         const auto found = stages_.find(it->first);
@@ -201,6 +207,7 @@ void DAGScheduler::invalidate_stage(uint32_t id) {
 }
 bool DAGScheduler::output_lost(const TaskIdentity &identity, TaskSchedulerQuery &scheduler,
     const Callbacks &callbacks, const std::string &detail) {
+    if (aborted_) return false;
     auto access = scheduler.access_dag();
     if (!outputs_.invalidate(identity)) return false;
     if (callbacks.invalidated) callbacks.invalidated(identity, detail);
@@ -292,6 +299,7 @@ void DAGScheduler::defer_fetch_recovery(uint32_t consumer, std::optional<uint32_
     resubmit_stages_.insert(affected.begin(),affected.end());
 }
 void DAGScheduler::submit_ready(TaskSchedulerQuery &scheduler, const Callbacks &callbacks) {
+    require(!aborted_, "query already aborted");
     auto access = scheduler.access_dag();
     if (!callbacks.make_task && !callbacks.make_task_factory)
         throw std::invalid_argument("incomplete DAG callbacks");
@@ -384,6 +392,7 @@ void DAGScheduler::submit_ready(TaskSchedulerQuery &scheduler, const Callbacks &
 }
 void DAGScheduler::handle_events(TaskSchedulerQuery &scheduler, const Callbacks &callbacks,
     const std::vector<TaskSetEvent> &events, const std::vector<SchedulingWorker> &losses) {
+    if (aborted_) return;
     auto access = scheduler.access_dag();
     for (const auto &worker : losses) {
         if (!callbacks.worker_lost) throw std::logic_error("Worker loss requires output invalidation callback");
@@ -450,6 +459,7 @@ void DAGScheduler::handle_events(TaskSchedulerQuery &scheduler, const Callbacks 
     }
 }
 void DAGScheduler::abort(bool cancelled) {
+    aborted_ = true;
     resubmit_at_.reset();resubmit_stages_.clear();
     for (auto &entry : stages_) {
         auto &stage = entry.second;
@@ -461,6 +471,7 @@ void DAGScheduler::abort(bool cancelled) {
     }
 }
 void DAGScheduler::run(TaskSchedulerQuery &scheduler, const Callbacks &callbacks) {
+    require(!aborted_, "query already aborted");
     try {
         while (!finished()) {
             submit_ready(scheduler, callbacks);

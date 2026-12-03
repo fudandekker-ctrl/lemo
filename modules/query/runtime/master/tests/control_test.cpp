@@ -383,15 +383,30 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
     std::vector<uint32_t> unstarted;
     for (const auto &stage : plan.stages) unstarted.push_back(stage.id);
     {
-        DAGScheduler failed_install(initial_definition, outputs);
         auto refused = make_plan_snapshot(plan, "dag");
         const std::weak_ptr<const ExecutionPlanSnapshot> refused_lifetime = refused;
-        rejects([&] { failed_install.replace_unstarted_tasks(refused, unstarted, [] {
-            throw std::runtime_error("injected output install failure");
-        }); });
+        for (const bool cancelled : {false, true}) {
+            DAGScheduler stopped(initial_definition, outputs);
+            const auto error = cancelled ? std::make_exception_ptr(Cancelled()) :
+                std::make_exception_ptr(std::runtime_error("injected output install failure"));
+            try {
+                stopped.replace_unstarted_tasks(refused, unstarted, [&] { std::rethrow_exception(error); });
+                check(false, "failed installation returned success");
+            } catch (...) { check(std::current_exception() == error, "installation replaced its original error"); }
+            bool installed = false;
+            unsigned factories = 0;
+            DAGScheduler::Callbacks stopped_hooks;
+            stopped_hooks.make_task = [&](const PlanStage &, const PlanTask &) -> RemoteTask {
+                ++factories;
+                throw std::runtime_error("aborted DAG reached task preparation");
+            };
+            rejects([&] { stopped.replace_unstarted_tasks(refused, unstarted, [&] { installed = true; }); });
+            rejects([&] { stopped.submit_ready(scheduler, stopped_hooks); });
+            rejects([&] { stopped.run(scheduler, stopped_hooks); });
+            check(!installed && !factories, "failed task installation accepted another plan or prepared work");
+        }
         refused.reset();
         check(refused_lifetime.expired(), "failed DAG install retained the rejected version");
-        failed_install.abort(false);
     }
     auto installed_definition = make_plan_snapshot(plan, "dag");
     const std::weak_ptr<const ExecutionPlanSnapshot> installed_lifetime = installed_definition;
@@ -558,6 +573,20 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
     check(lemo::test::observe_scheduler(scheduler).empty(), "completion delivered twice");
     rejects([&] { scheduler.submit_tasks({30, 1}, {request(30)}); });
     if (repair_failure) check(gate->producer_recomputed, "producer was not repaired beside the running sibling");
+    const auto *retained = outputs.find(40,0);
+    const auto materialization = outputs.materialization_snapshot(40);
+    const auto loss_count = worker_loss_events;
+    dag.abort(false);dag.abort(true);
+    TaskSetEvent late;
+    late.kind = TaskSetEventKind::Completed;
+    late.execution = {40,1};
+    late.task_set = empty;
+    dag.handle_events(scheduler, hooks, {late}, {gate->nodes[0].descriptor()});
+    check(!dag.output_lost(retained->local.identity, scheduler, hooks, "late loss after abort") &&
+        outputs.find(40,0) == retained && outputs.materialization_snapshot(40) == materialization &&
+        worker_loss_events == loss_count, "aborted DAG consumed late completion or output loss");
+    rejects([&] { dag.submit_ready(scheduler, hooks); });
+    rejects([&] { dag.run(scheduler, hooks); });
     scheduler.detach();
 }
 RemoteTask simulated_task(const std::string &query, uint32_t stage, uint32_t task) {

@@ -54,7 +54,8 @@ public:
     // Coordinator driver for initial execution and output-loss repair, using
     // the same submit/consume transitions and query-owned event mailbox.
     void run(TaskSchedulerQuery &scheduler, const Callbacks &callbacks);
-    // Caller-driven query shutdown seals Stage facts; TaskSet cleanup stays with the scheduler.
+    // Caller-driven query shutdown seals Stage facts and future installations,
+    // dispatch and event consumption; TaskSet cleanup stays with the scheduler.
     void abort(bool cancelled);
     bool output_lost(const TaskIdentity &identity, TaskSchedulerQuery &scheduler,
                      const Callbacks &callbacks, const std::string &detail);
@@ -98,5 +99,8 @@ private:
     std::map<uint32_t, Stage> stages_;
     std::set<uint32_t> retired_stage_ids_;
     uint64_t graph_generation_ = 0;
+    // Query-local fail-stop fence, distinct from successful completion (which
+    // may still repair a lost final output before publication).
+    bool aborted_ = false;
 };
 } // namespace lemo

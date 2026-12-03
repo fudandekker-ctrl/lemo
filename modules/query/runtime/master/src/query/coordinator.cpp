@@ -783,11 +783,15 @@ struct NetworkCoordinator::Impl {
                 adaptive_state->commit_revision(std::move(prepared), [&](const auto &installation) {
                     const auto &decision = installation.revision();
                     auto next_plan = decision.snapshot;
+                    // A safe candidate refusal must precede the DAG's install
+                    // boundary: exceptions inside that boundary are fail-stop.
+                    if (installation.proof().graph_replacement()) {
+                        const bool abort = graph_install_abort_check && graph_install_abort_check(installation.proof());
+                        check_cancelled();
+                        if (abort) throw AbortBeforeGraphWrite{};
+                    }
                     const auto install_outputs = [&] {
                         if (installation.proof().graph_replacement()) {
-                            const bool abort = graph_install_abort_check && graph_install_abort_check(installation.proof());
-                            check_cancelled();
-                            if (abort) throw AbortBeforeGraphWrite{};
                             outputs->replace_unstarted_graph(installation.proof(), decision.revised_stages);
                         } else outputs->replace_unstarted_tasks(next_plan->plan(), decision.revised_stages, &installation.proof());
                         if (job_installation) native_job->install_plan(std::move(*job_installation));
