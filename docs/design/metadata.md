@@ -172,13 +172,21 @@ Hudi、远程 Catalog 和只读外部目录的保护与 cleaner 约束按其原�
 <a id="metadata-description-lock-blocking"></a>
 #### 目录注册锁与 RPC 容量
 
-目录描述及内表事务可以共享目录注册锁，目录管理变更独占该锁。受管内表的当前及历史描述、布局描述和存在性查询使用表级共享锁。已有的同表独占路径继续独占，包括 Schema 更新、删表发布和快照过期发布。描述在文件读取和解析完成前持有共享锁，与这些发布操作互斥。表级读写互斥参考固定 Doris 版本的 [Table.readLock/writeLock](https://github.com/apache/doris/blob/96abadcc8fd3887847b45ee3858e5e8e62907af8/fe/fe-core/src/main/java/org/apache/doris/catalog/Table.java#L165)。元信息 RPC 使用有界执行线程。普通观察请求（目录及 Namespace 描述/列表、表列表、当前/历史表描述、布局与存在性查询）在获取目录注册锁和表锁时检查 RPC 取消/到期；锁竞争采用 `try_lock` 与 10ms 间隔重试，取得锁后再次检查。受管内表描述在进入原生元信息文件读取前也检查取消。退出时由原锁的 RAII 释放已取得的锁，不影响写事务、持久读取 pin 或发布回执；已排队但尚未执行的请求继续由 transport 出队检查取消。
+目录描述及内表事务可以共享目录注册锁，目录管理变更独占该锁。受管内表的当前及历史描述、布局描述和存在性查询使用表级共享锁。已有的同表独占路径继续独占，包括 Schema 更新、删表发布和快照过期发布。表级读写互斥参考固定 Doris 版本的 [Table.readLock/writeLock](https://github.com/apache/doris/blob/96abadcc8fd3887847b45ee3858e5e8e62907af8/fe/fe-core/src/main/java/org/apache/doris/catalog/Table.java#L165)。元信息 RPC 使用有界执行线程。普通观察请求（目录及 Namespace 描述/列表、表列表、当前/历史表描述、布局与存在性查询）在获取目录注册锁和表锁时检查 RPC 取消/到期；锁竞争采用 `try_lock` 与 10ms 间隔重试，取得锁后再次检查。已排队但尚未执行的请求继续由 transport 出队检查取消。
+
+内部 provider 的当前/历史表描述与布局描述在锁内固定 catalog ID、table ID、元信息 URI、revision 和 ownership，校验历史版本归属及可读性，并登记进程内临时版本保护，然后释放目录锁和表锁。文件读取、解析及结果构造只消费这些固定值，不再按名称查询当前身份或版本；慢读取不阻挡同表 Schema 发布或同名重建。保护按 catalog ID、table ID 和元信息 URI 计数，仅覆盖本次读取的不可变元信息 JSON，不赋予后续业务数据读取权限，也不创建 SQLite 写事务、持久 pin 或自动续租。存在性、目录列表、外部连接器和 BeginRead 的原有边界保持。
+
+保护登记先于释放表锁。快照过期发布在同一表锁下禁止新获取退休版本；GC 删除每个候选 JSON 前检查临时保护，受保护文件保持未完成，后续维护重试。删表先围栏旧 table ID，再在 purge 开始前检查该身份的临时描述读者；同名新表使用不同身份。正常返回、异常及取消后的实际服务端读取退出均通过 RAII 归还保护，客户端取消或到期本身不提前归还。服务退出先排空 RPC，进程结束即不存在在途描述，重启不恢复临时保护；持久读取 pin 及其恢复仍由原事务合同拥有。
+
+版本位置与文件读取分离参考固定 iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 [SqlCatalog::LoadTable/LoadTableFrom](https://github.com/apache/iceberg-cpp/blob/62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9/src/iceberg/catalog/sql/sql_catalog.cc#L349) 和条件提交，以及其 [UpdateTableMetadataLocationReturnsAffectedRows](https://github.com/apache/iceberg-cpp/blob/62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9/src/iceberg/test/sql_catalog_test.cc#L381) 测试。Java Iceberg 1.10.0 的 [JdbcTableOperations.doRefresh/doCommit](https://github.com/apache/iceberg/blob/apache-iceberg-1.10.0/core/src/main/java/org/apache/iceberg/jdbc/JdbcTableOperations.java#L65) 同样先查位置再读文件、提交时校验旧位置。临时保护是 Lemo 对现有 GC/删表所有权的适配，不是上游同名机制，也没有改成异步排队；上述上游源码及测试只读未运行。
 
 `BeginReadTransaction` 同样在目录注册锁、表锁等待及开始持久获取前检查 RPC 取消/到期；锁竞争复用上述 `try_lock` 与 10ms 间隔。最后检查通过后，原 `begin_read_transaction` 与固定版本描述继续完整执行，不在持久获取/响应构造中增加取消点。取消仅允许尚未开始的申请退出，不证明远端没有获取；客户端日志和原 `CancelReadAcquisition` 身份围栏仍负责未知结果收敛。读取提交/中止/取消收尾、写入与 Schema 发布的原有状态机和互斥保持不变。
 
 接纳等待可退出的原则参考固定 Java Iceberg 1.10.0 的 [LockManagers.InMemoryLockManager.acquire](https://github.com/apache/iceberg/blob/apache-iceberg-1.10.0/core/src/main/java/org/apache/iceberg/util/LockManagers.java#L242) 与 [Tasks](https://github.com/apache/iceberg/blob/apache-iceberg-1.10.0/core/src/main/java/org/apache/iceberg/util/Tasks.java#L462) 的获取期限/等待中断处理；Lemo 复用 C++ `try_lock` 和请求取消检查，由 RPC 取消/期限驱动退出，不新增独立锁等待期限、不引入 JVM 中断或改写锁所有权。持久变更后的未知状态继续参考固定 iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 [Transaction::Commit/Abort](https://github.com/apache/iceberg-cpp/blob/62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9/src/iceberg/transaction.cc#L499) 和 `CommitExceptionMakesOutcomeUnknown` / `CommitStateUnknownPreservesExpiredFiles` 测试：未知提交不擅自回滚或清理。独立读取 pin 属于 Lemo 协议，未将其称为上游接口；上游测试未运行。
 
-以下隔离和取消仅覆盖上述入口的接纳等待；仍在等待的未取消请求及已经进入底层文件读取的请求会占用线程，可能使其他表排队。本合同不承诺强制中断正在进行的文件读取或已开始的持久获取，也没有新增跨表公平性或独立描述线程池。外部 Hudi 描述同步运行桥接进程，慢描述仍可能延迟目录管理变更；开始后的桥接过程维持原有 30 秒超时。
+剩余容量问题：仍在锁接纳等待的未取消请求及已经进入底层文件读取的请求会占用执行线程，可能使其他表排队。锁外读取仅解除内部描述文件 I/O 对目录/表发布锁的占用，不证明共享线程池不会饱和。本合同不承诺强制中断正在进行的文件读取或已开始的持久获取，也没有新增跨表公平性或独立描述线程池。外部 Hudi 描述同步运行桥接进程，慢描述仍可能延迟目录管理变更；开始后的桥接过程维持原有 30 秒超时。
+
+`metadata_runtime` 的临时描述保护场景覆盖真实 RPC 的当前/历史/布局描述、同版本多个读者、并发 Schema 发布及删表重建、客户端取消早于实际服务端退出、读取异常及快照过期后继续已有读取而拒绝新获取；既有普通观察不等待 SQLite 写事务的场景继续适用。夹具在锁外文件读取入口设置屏障，不能据此声称真实慢 HDFS、进程崩溃窗口或共享线程池饱和均已验收；运行结果以实际 runner 报告为准。
 
 取消观察采用固定 gRPC 1.76.0 的 `ServerContext::IsCancelled`：其头文件明确允许 callback API 中的线程安全检查；同版本 `test/cpp/end2end/test_service_impl.cc` 的 `CallbackTestServiceImpl::Echo` 核对异步检查、`OnCancel` 和完成时的取消状态。Lemo 保留现有 DefaultReactor/有界线程池，通过请求上下文检查退出，不引入第二份取消状态；上游测试未执行。`metadata_runtime` 使用真实 RPC 和两线程控制池，在发布仍持有同表锁时，核对当前/历史描述、布局、存在性查询以及 `BeginReadTransaction` 的显式取消/到期，取消后另一张表在发布放行前可继续处理；并检查拒绝的获取没有创建 pin、同身份取消后迟到 Begin 被原围栏拒绝及正常固定版本获取/结束；这是受控容量恢复场景，不代表批量慢存储或生产吞吐测量。
 

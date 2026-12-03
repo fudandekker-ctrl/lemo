@@ -81,32 +81,44 @@ MetadataTableDescription InternalIcebergProvider::table_layout(const MetadataTab
 }
 MetadataTableDescription InternalIcebergProvider::load(const MetadataTable &t, const std::string &version, bool schema,
                                                       const std::function<void()> &cancelled) const {
+    return read_description(prepare_description(t, version, schema), cancelled);
+}
+InternalIcebergProvider::DescriptionRead InternalIcebergProvider::prepare_description(
+        const MetadataTable &t, const std::string &version, bool schema) const {
     auto source = store(t);
     auto location = version.empty() ? take(source->GetTableMetadataLocation(t.ns, t.name)) : std::optional<std::string>(version);
     if (!location) throw MetadataError(MetadataErrorCode::NotFound, "table not found");
     if(!version.empty() && !take(source->version_readable(version)))throw MetadataError(MetadataErrorCode::NotFound,"table version expired");
-    auto io = io_(source);
-    if (cancelled) cancelled();
-    auto md = take(iceberg::TableMetadataUtil::Read(*io, *location));
-    MetadataTableDescription result;
+    const auto catalog = manager_.get(t.catalog);
+    DescriptionRead prepared{catalog.id, {}, io_(source), schema};
+    auto &result = prepared.description;
     auto &info = result.table;
     info.table = t; info.table_id = take(source->table_identity(t.ns, t.name));
-    info.format = "iceberg"; info.ownership = manager_.get(t.catalog).managed ? "managed" : "external";
-    info.metadata = *location; info.location = md->location;
+    info.format = "iceberg"; info.ownership = catalog.managed ? "managed" : "external";
+    info.metadata = *location;
     info.revision = take(source->revision_of(t.ns, t.name, *location));
     if (!version.empty() && !info.revision) {
         const auto head=take(source->GetTableMetadataLocation(t.ns,t.name));
         if (!head || *head!=version)
             throw MetadataError(MetadataErrorCode::NotFound,"metadata version does not belong to table");
     }
+    return prepared;
+}
+MetadataTableDescription InternalIcebergProvider::read_description(DescriptionRead prepared,
+        const std::function<void()> &cancelled) const {
+    if (cancelled) cancelled();
+    auto md = take(iceberg::TableMetadataUtil::Read(*prepared.io, prepared.description.table.metadata));
+    auto result = std::move(prepared.description);
+    auto &info = result.table;
+    info.location = md->location;
     info.snapshot = md->current_snapshot_id > 0 ? md->current_snapshot_id : 0;
     info.schema_id = md->current_schema_id;
-    if (schema) {
+    if (prepared.schema) {
         auto current = take(md->Schema());
         info.schema = iceberg_public_schema(*current);
     }
     result.source_identity = md->table_uuid;
-    result.definition_version = *location;
+    result.definition_version = info.metadata;
     result.layout.default_spec_id = md->default_spec_id;
     for (const auto &spec : md->partition_specs) {
         MetadataPartitionSpec value; value.spec_id = spec->spec_id();
