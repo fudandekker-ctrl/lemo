@@ -16,6 +16,21 @@ void require(bool ok, const std::string &message) {
     if (!ok) throw std::invalid_argument(message);
 }
 }
+std::vector<SourceBinding> describe_source_bindings(const FixedSourceResolver &resolve,
+    const std::function<void(const std::string &)> &authorize, const std::vector<std::string> &names,
+    const std::string &principal, const PlanningCheck &check) {
+    if(check)check();
+    authorize(principal);
+    std::vector<SourceBinding> bindings;
+    for(const auto &name:names) {
+        if(check)check();
+        auto table=resolve(name,{},SourceAccess::Describe,{}, {},false,{},nullptr,check);
+        if(check)check();
+        bindings.push_back(source_binding(name,table));
+    }
+    return bindings;
+}
+
 FixedQuerySources::FixedQuerySources(FixedSourceResolver resolve,
     std::function<void(const std::string &)> authorize,
     bool iceberg_partition_pruning, bool iceberg_join_partition_pruning)

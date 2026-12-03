@@ -935,7 +935,7 @@ int main() {
                 check(principal=="reader","unrecognized frontend principal");
                 const std::vector<fs::path> files=!bound.native_blocks.back().aggregation?scan_files:std::vector<fs::path>{source};
                 return compile_native_query(bound,{{"orders",TableDefinition(files,raw_schema())}},partitions);
-            },QueryConsumptionOptions{120000,250},[&](const std::vector<std::string> &names,const std::string &principal) {
+            },QueryConsumptionOptions{120000,250},[&](const std::vector<std::string> &names,const std::string &principal,const lemo::PlanningCheck &) {
                 check(names==std::vector<std::string>{"orders"} && principal=="reader","invalid read authorization");
                 return std::vector<SourceBinding>{source_binding("orders",TableDefinition({source},raw_schema()))};
             });

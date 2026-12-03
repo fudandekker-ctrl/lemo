@@ -70,6 +70,44 @@ void describe_rpc_cancellation() {
             "normal source Describe changed fixed identity");
     }
 }
+void read_context_source_cancellation() {
+    using namespace std::chrono_literals;
+    test::DescriptionPeer peer(test::DescriptionPeer::Method::Current);
+    FixedSourceResolver resolver({},{{"blocked","catalog.ns.target"},{"next","catalog.ns.independent"}},
+        peer.endpoint,{},true,{},[](const std::string &){return std::optional<std::string>{};});
+    unsigned authorized=0;
+    const auto authorize=[&](const std::string &principal) {
+        check(principal=="reader","ReadContext changed principal");++authorized;
+    };
+    CancellationSource stop;
+    auto pending=std::async(std::launch::async,[&] {
+        try {(void)describe_source_bindings(resolver,authorize,{"blocked","next"},"reader",
+            CancellationContext{}.with(stop.token()));}
+        catch(const Cancelled &) {return true;}
+        return false;
+    });
+    test::OpenDescription release{peer};peer.await();stop.cancel();
+    check(pending.wait_for(5s)==std::future_status::ready && pending.get(),"ReadContext source RPC did not cancel");
+    check(peer.held() && peer.currents==1,"ReadContext cancellation waited for server exit or read next source");
+    const auto before=authorized;bool rejected=false;
+    try {(void)describe_source_bindings(resolver,authorize,{"next"},"reader",CancellationContext{}.with(stop.token()));}
+    catch(const Cancelled &) {rejected=true;}
+    check(rejected && authorized==before && peer.currents==1,"pre-cancelled ReadContext authorized or started RPC");
+    const auto independent=describe_source_bindings(resolver,authorize,{"next"},"reader",{});
+    check(independent.size()==1 && independent[0].source_name=="next" && independent[0].source_schema==peer.schema,
+        "cancelled ReadContext affected independent description");
+    peer.open();
+    const auto fixed=describe_source_bindings(resolver,authorize,{"next","blocked"},"reader",{});
+    check(fixed.size()==2 && fixed[0].source_name=="next" && fixed[1].source_name=="blocked" &&
+        fixed[1].snapshot && fixed[1].snapshot->table_id=="fixed-table" &&
+        fixed[1].snapshot->catalog_revision==7 && fixed[1].snapshot->metadata_uri=="file:///fixed.metadata.json" &&
+        !peer.wrong_identity,"ReadContext changed schema, source ordering or fixed identity");
+    const auto calls=peer.currents.load();bool denied=false;
+    try {(void)describe_source_bindings(resolver,[](const std::string &){throw std::invalid_argument("denied");},
+        {"next"},"reader",{});}
+    catch(const std::invalid_argument &) {denied=true;}
+    check(denied && peer.currents==calls,"denied ReadContext started source acquisition");
+}
 void copied_callbacks_keep_independent_state() {
     struct Authorize {
         std::shared_ptr<std::vector<int>> observed;
@@ -101,6 +139,7 @@ int main() {
     try {
         cancellation_precedes_authorization();
         describe_rpc_cancellation();
+        read_context_source_cancellation();
         copied_callbacks_keep_independent_state();
         compiler_preserves_source_failure();
         return 0;

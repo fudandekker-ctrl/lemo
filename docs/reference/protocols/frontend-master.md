@@ -31,7 +31,7 @@
 
 NativeQuery / SourceBinding 按其[现行版本合同](bound-plan.md#当前格式与交接)校验，外层格式不替代查询和来源的独立校验。
 
-ReadContext 一次支持 1..129 个不同来源，包含名称、Schema 和可选固定 Catalog revision/metadata URI/snapshot；不携带 PG OID、物理文件或可授权 SQL。Submit 再次校验固定版本，不追随最新 head；多表逐表固定，不声明跨表原子 Catalog 快照。零来源字面/空关系不调用空 ReadContext，提交仍校验 principal。PG 的对象/函数权限仍归 PG；principal 是受信任 frontend 上下文，不是 RPC 的密码学认证。
+ReadContext 一次支持 1..129 个不同来源，包含名称、Schema 和可选固定 Catalog revision/metadata URI/snapshot；不携带 PG OID、物理文件或可授权 SQL。Submit 再次校验固定版本，不追随最新 head；多表逐表固定，不声明跨表原子 Catalog 快照。零来源字面/空关系不调用空 ReadContext，提交仍校验 principal。PG 的对象/函数权限仍归 PG；principal 是受信任 frontend 上下文，不是 RPC 的密码学认证。 内部与 DescribeNative/ExplainPlan 共用两线程、64排队项的元信息池；池满/登记锁繁忙返回 RESOURCE_EXHAUSTED，停止接纳返回 UNAVAILABLE。排队取消跳过来源解析，在途取消通过原请求上下文交给支持取消的来源 Describe；返回前复核取消并丢弃迟到结果。ReadContext 保持原 gRPC 错误响应，服务端协作式取消为 CANCELLED，不增加结构化 error 字段；客户端取消/期限的实际返回仍由 gRPC 决定。停服先取消并排空已接纳操作，再销毁回调所有者；不保证非协作目录或文件调用即时退出。
 
 ### 原生 Query 值信封
 

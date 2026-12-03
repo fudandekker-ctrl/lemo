@@ -431,10 +431,9 @@ bool run_cluster_cli(int argc,char **argv) {
             return lower_with_scope(query, partitions, principal, check_cancelled, std::nullopt, {},master_iceberg_scan,planning_engine);
         };
         lemo::ClusterQueryService service(bind,advertise,argv[3],execution_options,member_lease_ms,
-            lower,consumption,[resolve,authorize](const std::vector<std::string> &names,const std::string &principal) {
-                authorize(principal);std::vector<lemo::SourceBinding> bindings;
-                for(const auto &name:names)bindings.push_back(lemo::source_binding(name,resolve(name,{},lemo::SourceAccess::Describe)));
-                return bindings;
+            lower,consumption,[resolve,authorize](const std::vector<std::string> &names,const std::string &principal,
+                    const lemo::PlanningCheck &check) {
+                return lemo::describe_source_bindings(resolve,authorize,names,principal,check);
             },std::move(source_catalogs),
             lemo::QueryWritePreparer(lower_with_scope,planning_engine,planning_runtime,authorize,internal_tables,
                 catalog_tables,catalog_endpoint,internal_warehouse,transaction_cleanup,iceberg_metadata,metadata_writes,internal_target),

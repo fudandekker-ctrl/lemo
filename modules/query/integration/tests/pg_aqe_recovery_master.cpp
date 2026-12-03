@@ -588,7 +588,7 @@ void run_pg_aqe_recovery_master(const fs::path &root, std::vector<fs::path> file
         return std::move(execution.query);
     };
     ClusterQueryService service({"127.0.0.1", 0}, "127.0.0.1", root / "master", {}, 60000, lower, {},
-        [&](const std::vector<std::string> &names, const std::string &) {
+        [&](const std::vector<std::string> &names, const std::string &, const PlanningCheck &) {
             std::vector<SourceBinding> bindings;
             for (const auto &name : names) {
                 require(name == "orders", "unknown PG fixture source");

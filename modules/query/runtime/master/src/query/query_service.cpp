@@ -784,7 +784,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         catch(const ResultFetchError &e) {return std::make_shared<const FetchResult>(FetchResult{{},e});}
         catch(const Cancelled &e) {return std::make_shared<const FetchResult>(FetchResult{{},ResultFetchError("57014",e.what())});}
     }
-    Response handle(const std::string &command,const Request &call, FetchReply fetch_reply = {}) {
+    Response handle(const std::string &command,const Request &call, FetchReply fetch_reply = {}, const PlanningCheck &check = {}) {
         Response response;
         if(command=="read_context") {
             require(bool(read_context),"read context unavailable");
@@ -792,7 +792,9 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             const auto &names=call.names;require(!names.empty() && names.size()<=129,"invalid read context source count");
             std::set<std::string> distinct;
             for(const auto &name:names)require(!name.empty() && name.size()<=256 && distinct.insert(name).second,"invalid/duplicate source");
-            auto bindings=read_context(names,principal);require(bindings.size()==names.size(),"read context source count");
+            if(check)check();
+            auto bindings=read_context(names,principal,check);require(bindings.size()==names.size(),"read context source count");
+            if(check)check();
             for(size_t i=0;i<names.size();++i){require(bindings[i].source_name==names[i],"read context source mismatch");
                 *response.context.add_bindings()=protobuf::to_wire(bindings[i]);}
             return response;
@@ -1105,7 +1107,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         void OnCancel() override { cancellation.cancel(); }
         void OnDone() override { delete this; }
     };
-    template<class Reply, class Action>
+    template<bool structured_errors = true, class Reply, class Action>
     grpc::ServerUnaryReactor *dispatch_metadata_planning(grpc::CallbackServerContext *context,
             Reply *response, Action action) {
         auto *reactor = new MetadataPlanningCall;
@@ -1125,16 +1127,24 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 RpcTraceContext trace_context(trace);
                 grpc::Status status;
                 try {
-                    metadata_reply(response, [&] {
-                        try {
-                            check();
-                            action(check);
-                            check();
-                        } catch (const Cancelled &error) {
-                            throw ClusterQueryError("57014",error.what());
-                        }
-                    });
-                } catch (...) { status={grpc::StatusCode::INTERNAL,"unknown metadata planning failure"}; }
+                    const auto execute=[&] {check();action(check);check();};
+                    if constexpr(structured_errors) {
+                        metadata_reply(response, [&] {
+                            try {execute();}
+                            catch (const Cancelled &error) {throw ClusterQueryError("57014",error.what());}
+                        });
+                    } else {
+                        // ReadContext has no error payload. Preserve its existing
+                        // transport error mapping, discarding any cancelled result.
+                        try {execute();}
+                        catch(const Cancelled &error) {status={grpc::StatusCode::CANCELLED,error.what()};}
+                        catch(const RpcStatusError &error) {status=error.status;}
+                        catch(const WorkerBusy &error) {status={grpc::StatusCode::RESOURCE_EXHAUSTED,error.what()};}
+                        catch(const NetworkError &error) {status={grpc::StatusCode::UNAVAILABLE,error.what()};}
+                        catch(const std::exception &error) {status={grpc::StatusCode::INVALID_ARGUMENT,error.what()};}
+                        if(!status.ok())response->Clear();
+                    }
+                } catch (...) { response->Clear();status={grpc::StatusCode::INTERNAL,"unknown metadata planning failure"}; }
                 reactor->Finish(status);
             });
             if (!work) throw WorkerBusy("metadata planning queue full; retry");
@@ -1220,11 +1230,11 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     }
     grpc::ServerUnaryReactor *ReadContext(grpc::CallbackServerContext *context,
         const wire::ReadContextRequest *request, wire::ReadContextResponse *response) override {
-        return server->dispatch(context,[this,request,response] {
+        return dispatch_metadata_planning<false>(context,response,[this,request,response](const PlanningCheck &check) {
             require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
             Request call;call.principal=request->principal();call.names={request->sources().begin(),request->sources().end()};
-            const auto value=handle("read_context",call);*response=value.context;
-        },RpcDispatch::Control);
+            const auto value=handle("read_context",call,{},check);*response=value.context;
+        });
     }
     static bool terminal(const Query &q) {
         return q.state=="succeeded" || q.state=="failed" || q.state=="cancelled";

@@ -161,7 +161,7 @@ RDD 图编译入口 [native_rdd_execution.cpp](../../modules/query/integration/s
 
 `lemo_native_rdd_lowering` 独立编译 [native_rdd_lowering.cpp](../../modules/query/integration/src/native_rdd_lowering.cpp)，只组合图编译器和原 observer builder，二者均 PRIVATE；graph、observer 和底层角色不得反向依赖此组装目标。图编译器仍接收原 ObserverBuilder，不选择新策略。调用 lowering 的生产实现及夹具显式链接此入口，不再从 observer 库间接取得符号。`native_read_result_api` 单独包含结果头并链接值声明目标，检查结果不暴露完整 SparkPlan、PlanningRDD、lowering 产物或 proof；`native_read_api` 检查应用返回公开结果且隐藏 proof，并通过实际读应用入口消费 PlanSchema、ExprId、Metadata 的原非 inline 方法符号；仅链接值声明目标的结构夹具不宣称独立提供这些方法实现。源码闭包门禁同时拒绝结果头重新包含 QueryPlan/PlanningRDD，及读应用头重新包含内部 lowering。夹具和门禁已更新，本次仅做静态审查，未配置、编译、运行测试或执行门禁。
 
-`query_preparation.hpp/.cpp` 的 `FixedQuerySources` 和 `ScopedQueryCompiler` 归 `lemo_query_preparation`，拥有原 application 的固定来源准备和带 read scope 的编译流程。application 只在原构造位置注入 resolver、授权、已解析选项及原 runtime/read manager，按值复制具名 callable；它们内部保留独立的原闭包副本，不引入共享回调状态。公开头只声明编译协作者，完整读应用和数据接入实现通过 PRIVATE 链接，master/Worker 及底层编译库不能反向依赖该组合目标。写入准备与 DDL/回执适配由下述独立组合目标承接。
+`query_preparation.hpp/.cpp` 的 `describe_source_bindings`、`FixedQuerySources` 和 `ScopedQueryCompiler` 归 `lemo_query_preparation`，拥有原 application 的只读来源描述、固定来源准备和带 read scope 的编译流程。描述适配沿原 resolver 传递取消，不建立执行读取持有或新增依赖。application 只在原构造位置注入 resolver、授权、已解析选项及原 runtime/read manager，按值复制具名 callable；它们内部保留独立的原闭包副本，不引入共享回调状态。公开头只声明编译协作者，完整读应用和数据接入实现通过 PRIVATE 链接，master/Worker 及底层编译库不能反向依赖该组合目标。写入准备与 DDL/回执适配由下述独立组合目标承接。
 
 读取交接保留原顺序：Describe 调用不创建 execution scope；编译在 try 外创建 scope，在 try 内固定来源、限制 rewrite 输入、设置选项、检查取消及选择编译路径，成功后把同一 scope 挂到 CompiledQuery.lifecycle。固定版本准备 Job 的绑定及局部对象销毁顺序保留；try 内异常仍调用 finish(false)，忽略其次生异常并重抛原错误。scope 创建失败仍直接传播；没有新增析构结束或提前释放。Manager 激活、StopReads 和后续写入失败处理仍位于原产品组装位置；实际释放仍由既有本地 drained 与 Worker 关闭证明控制。
 

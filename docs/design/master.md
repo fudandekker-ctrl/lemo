@@ -305,6 +305,10 @@ QueryService 的执行阶段由一份类型化阶段值表示，对外仍输出 
 <a id="metadata-planning-isolation"></a>
 `DescribeNative` 与 `ExplainPlan` 共用独立两线程、64 排队项的元信息规划池；解析、目录准备和规划不占 Control RPC 池，不创建 Query、Stage 或 Task。RPC 回调非等待取得登记锁，登记锁繁忙或队列满返回可重试 `RESOURCE_EXHAUSTED`，停服围栏返回 `UNAVAILABLE`。已接纳请求完成后才回复，原元信息错误映射保留。客户端取消/期限和服务停止通过同一 `PlanningCheck` 传给 resolver；排队取消跳过 resolver，协作式执行取消返回 `57014`，晚到结果不交付。Describe 的生产适配将检查传给固定来源解析，并在原生 Binder 调用前后检查；不承诺中断 Binder 内部或不支持取消的底层调用。停服先取消并停止接纳，再排空规划池和延迟回复，最后销毁 RPC 所有者；非协作调用可能延长退出。
 
+`ReadContext` 也复用上述两线程、64排队项的元信息池与停服围栏，不再同步占用 Control RPC 线程；三个入口共享预算，不能各自解释为独立的64项队列。请求只取得来源描述，不创建 Query 或读取事务。内部 resolver 取得原请求取消上下文，生产 `describe_source_bindings` 在授权前、每个来源读取前后检查，并将同一上下文交给 `FixedSourceResolver` 的 Describe 路径；支持的 Metadata Describe 等待沿既有 gRPC TryCancel 退出，原期限、权限、Schema、来源顺序及固定身份校验保持。排队取消不调用 resolver，在途取消不继续后续来源，晚到描述不交付。ReadContext wire 没有 error 字段，保留原 gRPC 错误映射，协作式取消/停服取消返回 CANCELLED；登记锁繁忙/池满为 RESOURCE_EXHAUSTED，已停止接纳为 UNAVAILABLE，不改变 DescribeNative/ExplainPlan 的结构化 SQLSTATE。
+
+`metadata_planning` 增加 ReadContext 的真实 RPC Control/Submit 接纳隔离、来源顺序、原错误映射、排队取消、混合入口共用64项预算及停服排空断言；`query_preparation` 通过生产描述适配与回环 Metadata peer 检查非协作服务端仍阻塞时客户端取消、停止后续来源、授权拒绝、独立请求及固定身份。新增 C++ 断言按用户要求未编译运行；上述两层夹具不等于整个 application→Master→真实元信息服务的端到端验收。共享元信息池饱和仍可推迟其他元信息请求，非协作目录/文件读取仍可能延长排空；LookupWriteReceipt、SchemaControl 及其写入未知语义保持原范围，未随本项异步化或获得取消。
+
 隔离与延迟回复采用同一固定 Spark 4.0.1 commit 的 `BlockManagerStorageEndpoint.doAsync` 及 `RpcEnvSuite` isolated endpoints 机制；取消核对 [DAGScheduler.cancelJob/handleJobCancellation](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala) 和 [JobCancellationSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/JobCancellationSuite.scala) 的取消组及后续工作断言，采用显式取消传播和取消后不执行待办原则。这里仅适配元信息规划请求，不把它注册为 Spark Job，也不采用 JVM 中断、无界队列或上游停服的强制线程中断。`metadata_planning` 用真实 RPC 与 resolver 闸门检查 Control 隔离、两个入口的取消、64 项排队拒绝、错误映射及关闭围栏/排空；它不执行 SQL/Binder，不代表多机容量验证，未运行上游测试。
 
 <a id="metadata-planning-integration-validation"></a>
