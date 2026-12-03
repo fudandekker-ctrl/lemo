@@ -721,29 +721,36 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
             return;
         }
         if (const auto generate = c::CurrentAccess::get().cast<const c::Generate>(node)) {
-            if (const auto stack = c::CurrentAccess::get().cast<const c::Stack>(generate->generator())) {
+            const auto generator = generate->generator();
+            auto access = c::CurrentAccess::get();
+            const auto stack = access.cast<const c::Stack>(generator);
+            const bool collection = access.cast<const c::Explode>(generator) ||
+                access.cast<const c::PosExplode>(generator) || access.cast<const c::Inline>(generator);
+            if (stack || collection) {
                 visit(generate->child());
                 const auto visible = generate->child()->output();
                 CatalystExpressionCompiler compiler(connection, c::AttributeSeq(visible));
-                require(stack->children_resolved() && stack->deterministic(),
-                    "native read Stack requires resolved deterministic arguments");
-                for (const auto &argument : stack->children()) {
+                require(generator->children_resolved() && generator->deterministic(),
+                    "native read built-in Generate requires resolved deterministic arguments");
+                if (collection)
+                    require(generator->resolved(), "native read collection Generate requires its actual collection input type");
+                for (const auto &argument : generator->children()) {
                     check_expression(argument, visible, compiler, connection, false, false, false, &subqueries);
-                    require(!contains_planning_subquery(argument), "native read Stack subquery arguments are not qualified");
+                    require(!contains_planning_subquery(argument), "native read built-in Generate subquery arguments are not qualified");
                     (void)compiler.compile(argument);
                 }
-                // The input proof admits an unbound descriptor. The actual
-                // fixed-point StackCoercion and CheckAnalysis own its binding,
+                // For Stack, the input proof admits an unbound descriptor.
+                // Fixed-point StackCoercion and CheckAnalysis own its binding,
                 // NULL types and diagnostics; this verifier never rewrites it.
                 // A stored fact, however, must agree with this query backend.
-                if (stack->binding_matches_input()) {
+                if (stack && stack->binding_matches_input()) {
                     const auto value = compiler.evaluate_constant(stack->children()[0]);
                     require(value.type() == duckdb::LogicalType::INTEGER &&
                         (value.IsNull() ? 0 : value.GetValue<int32_t>()) == stack->num_rows(),
                         "native read Stack row-count binding differs from its actual backend");
                 }
                 if (generate->resolved()) {
-                    const auto fields = stack->element_schema_annotations()->fields();
+                    const auto fields = generator->element_schema_annotations()->fields();
                     const auto output = generate->generator_output();
                     std::unordered_set<c::ExprId, c::ExprIdHash> ids;
                     for (const auto &attribute : visible) ids.insert(attribute->expr_id());
@@ -751,9 +758,9 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
                         require(output[i]->data_type().EqualsIncludingCollation(fields[i].data_type) &&
                             c::same_type_annotations(output[i]->type_annotations(), fields[i].type_annotations) &&
                             output[i]->nullable() == fields[i].nullable,
-                            "native read Stack output differs from its actual schema");
+                            "native read built-in Generate output differs from its actual schema");
                         require(ids.insert(output[i]->expr_id()).second,
-                            "native read Stack requires fresh unique generated ExprIds");
+                            "native read built-in Generate requires fresh unique generated ExprIds");
                     }
                 }
                 return;
