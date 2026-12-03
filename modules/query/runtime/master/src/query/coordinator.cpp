@@ -107,8 +107,6 @@ struct NetworkCoordinator::Impl {
     bool remote_result = false, remote_result_published = false, sealed_empty_result = false;
     FileFingerprint remote_result_receipt{}, local_result_receipt{};
     std::vector<RemoteResultFile> remote_result_files;
-    std::mutex capability_mutex;
-    std::map<std::pair<std::string,std::string>,uint32_t> result_capabilities;
     std::vector<ResultManifest> table_outputs;
 
     std::shared_ptr<DuckDBExecutor> final_executor;
@@ -236,20 +234,11 @@ struct NetworkCoordinator::Impl {
             if(lifecycle)lifecycle->before_dispatch(worker);
             if(!remote_result)return;
             check_cancelled();
-            const auto identity=std::make_pair(worker.endpoint.str(),worker.incarnation);
-            uint32_t protocol=0;bool cached=false;
-            {
-                std::lock_guard<std::mutex> lock(capability_mutex);
-                const auto found=result_capabilities.find(identity);
-                if(found!=result_capabilities.end()) {protocol=found->second;cached=true;}
-            }
-            if(!cached) {
-                protocol=NetworkClient(worker.endpoint,options.rpc_timeout_ms).inventory(worker.incarnation).result_lease_protocol;
-                std::lock_guard<std::mutex> lock(capability_mutex);
-                if(result_capabilities.size()<256)result_capabilities.emplace(identity,protocol);
-            }
-            check_cancelled();
-            if(protocol!=2)throw WorkerCapabilityError("Worker does not support result lease protocol 2; upgrade matching Worker before cursor execution");
+            // Registry already verified this immutable incarnation capability.
+            // Dispatch consumes that same registration snapshot; never re-probe
+            // Inventory while holding a Worker slot and a send credit.
+            if(worker.result_lease_protocol!=2)
+                throw WorkerCapabilityError("Worker does not support result lease protocol 2; upgrade matching Worker before cursor execution");
         };
         // Preparation owns only request-local values and immutable Stage data;
         // Worker capability checks run after binding the selected registration.

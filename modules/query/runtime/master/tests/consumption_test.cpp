@@ -145,6 +145,7 @@ public:
     Endpoint endpoint() const { return server_.endpoint(); }
     std::string incarnation() const { return server_.incarnation(); }
     bool was_submitted() {std::lock_guard<std::mutex> lock(mutex_);return bool(result_);}
+    unsigned inventory_calls() const {return inventory_calls_.load();}
     unsigned submissions() {std::lock_guard<std::mutex> lock(mutex_);return submissions_;}
     void wait_for_gate(const std::function<void()> &keep_alive) {
         const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(4);
@@ -186,6 +187,7 @@ private:
     }
     RpcResponse handle(uint8_t command,const std::string &payload) {
         using namespace worker_rpc;
+        if(command==inventory_command)++inventory_calls_;
         std::istringstream in(payload);std::string session;in>>std::quoted(session);
         check(session==incarnation(),"terminal Worker session mismatch");
         // These fixtures vary result retention, not computation compatibility.
@@ -273,6 +275,7 @@ private:
     fs::path file_;
     TerminalRace race_;
     bool retention_fault_=false,retention_failed_=false,permanent_retention_=false;
+    std::atomic<unsigned> inventory_calls_{0};
     unsigned submissions_=0;
     std::mutex mutex_;
     std::condition_variable wake_;
@@ -401,9 +404,11 @@ void capability_rejection(const fs::path &root,const fs::path &file,const std::s
             check(std::chrono::steady_clock::now()<deadline,"capability query deadline");std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
     };
+    const auto discovered=worker.inventory_calls();
     call("submit_cursor_plan 1 \"capability\" 1 \"reader\" "+quote(wire));
     const auto failed=await_terminal("capability");
     check(failed.state=="failed" && failed.sqlstate=="0A000" && !worker.was_submitted(),"unsupported Worker computed before capability rejection");
+    check(worker.inventory_calls()==discovered,"dispatch re-probed an already registered result capability");
     call("release \"capability\"");
     call("submit_plan 1 \"legacy\" 1 \"reader\" "+quote(wire));
     check(await_terminal("legacy").state=="succeeded" && worker.was_submitted(),"legacy delivery rejected a legacy Worker");

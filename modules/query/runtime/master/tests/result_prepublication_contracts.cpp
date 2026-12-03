@@ -109,6 +109,7 @@ void sample(const fs::path &root, unsigned files, unsigned owners, unsigned dela
         }));
         server->start();workers.push_back({server->endpoint(),server->incarnation(),"registration-"+std::to_string(owner),16});
         workers.back().task_protocol=WorkerInventory{}.task_protocol;
+        workers.back().result_lease_protocol=2;
     }
     SchedulingHooks hooks;hooks.discover=[&]{return workers;};hooks.valid=[](const auto &){return true;};
     hooks.reserve=[](const auto &,const auto &){return true;};hooks.release=[](const auto &,const auto &){};

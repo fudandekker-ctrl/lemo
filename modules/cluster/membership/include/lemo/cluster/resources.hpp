@@ -22,6 +22,9 @@ struct SchedulingWorker {
     uint32_t remote_protocol = 0;
     std::string root_lock_identity = {}, boot_sequence_id = {};
     uint64_t boot_generation = 0;
+    // Raw registration capability; immutable within this incarnation.
+    // Zero remains unknown/unsupported and never implies lease support.
+    uint32_t result_lease_protocol = 0;
 };
 // Query-local scheduling view; membership authority remains in ClusterRegistry.
 struct SchedulingCandidate {

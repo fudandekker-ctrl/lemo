@@ -1493,7 +1493,7 @@ void coordinator_dispatch(const fs::path &root) {
 }
 // Exercise the actual Coordinator callback composition, rather than opting in
 // directly on a scheduler fixture. Worker-side gates are the only fault hooks.
-void coordinator_parallel_preparation(const fs::path &root, unsigned scenario) {
+void coordinator_registered_capabilities(const fs::path &root, unsigned scenario) {
     fs::create_directories(root);
     AsyncGate gate;
     std::atomic<unsigned> checking{0}, checks{0}, peak{0}, sends{0}, rejected_sends{0}, released{0}, entered_releases{0};
@@ -1510,22 +1510,17 @@ void coordinator_parallel_preparation(const fs::path &root, unsigned scenario) {
             std::istringstream in(payload); std::string incarnation; in >> std::quoted(incarnation);
             check(incarnation == server_ptr->incarnation(), "parallel preparation changed Worker incarnation");
             if (command == worker_rpc::inventory_command) {
-                const auto active = ++checking; update_peak(peak,active); ++checks;
-                struct Exit { std::atomic<unsigned> &active; ~Exit() { --active; } } exit{checking};
-                check(active <= 2, "Coordinator exceeded its preparation budget");
-                gate.wait();
-                WorkerResourceConfig config; config.slots=8; config.threads=8; config.memory_bytes=64000000;
-                std::ostringstream out;
-                out << "LEMO_WORKER_INVENTORY 3 \"prepare-worker\" \"v2.0.0\" "
-                    << WorkerInventory{}.task_protocol << " 9 \"duckdb_hash_2_0_0\" 8 8 64000000 0 1 1 "
-                    << std::quoted(encode_worker_resources(config)) << ' ' << (unsupported ? 0 : 2);
-                return {0,out.str()};
+                ++checks;
+                return {1,"Inventory must not be queried after the registered snapshot"};
             }
             if (command == worker_rpc::submit_command) {
                 std::string separator; std::getline(in, separator);
                 const auto task = decode_remote_task({std::istreambuf_iterator<char>(in), {}});
                 { std::lock_guard<std::mutex> lock(ledger); entered.insert(remote_task_key(task.spec.identity)); }
                 ++sends; if (unsupported) ++rejected_sends;
+                const auto active=++checking;update_peak(peak,active);
+                struct Exit {std::atomic<unsigned> &active;~Exit(){--active;}} exit{checking};
+                gate.wait();
                 return {0,"accepted"};
             }
             if (command == worker_rpc::status_command) return {0,"running 1 \"\" \"\""};
@@ -1534,11 +1529,14 @@ void coordinator_parallel_preparation(const fs::path &root, unsigned scenario) {
             return {1,"no diagnostic RPC"};
         };
     };
-    WorkerFixture first_rpc(first,handler(first,false)), second_rpc(second,handler(second,scenario==2));
+    WorkerFixture first_rpc(first,handler(first,(scenario==2 || scenario==4))), second_rpc(second,handler(second,(scenario==2 || scenario==4)));
     first.start(); second.start();
     std::vector<SchedulingWorker> workers{{first.endpoint(),first.incarnation(),"first-registration",8}};
     if (scenario != 3) workers.push_back({second.endpoint(),second.incarnation(),"second-registration",8});
-    for (auto &worker : workers) worker.task_protocol = WorkerInventory{}.task_protocol;
+    for (auto &worker : workers) {
+        worker.task_protocol=WorkerInventory{}.task_protocol;
+        worker.result_lease_protocol=scenario==4 ? 1 : (scenario==2 ? 0 : 2);
+    }
     SchedulingHooks hooks;
     hooks.discover = [&] { return workers; };
     hooks.valid = [](const auto &) { return true; };
@@ -1574,7 +1572,7 @@ void coordinator_parallel_preparation(const fs::path &root, unsigned scenario) {
         try { coordinator.execute_result(plan, QueryResultDelivery::RemotePartitions); return 0; }
         catch (const Cancelled &) { return 1; }
         catch (const WorkerCapabilityError &error) {
-            std::cerr << "parallel capability scenario=" << scenario << " checks=" << checks << ": " << error.what() << std::endl; return 2; }
+            std::cerr << "registered capability scenario=" << scenario << " checks=" << checks << ": " << error.what() << std::endl; return 2; }
     });
     struct Release { AsyncGate &gate; ~Release() { gate.open(); } } release{gate};
     const auto wait = [&](const auto &predicate) {
@@ -1582,32 +1580,38 @@ void coordinator_parallel_preparation(const fs::path &root, unsigned scenario) {
         while (!predicate()) {
             if(std::chrono::steady_clock::now()>=deadline) {
                 if(execution.wait_for(std::chrono::milliseconds(0))==std::future_status::ready)
-                    throw std::runtime_error("parallel preparation exited early: outcome="+std::to_string(execution.get()));
-                throw std::runtime_error("Coordinator parallel preparation deadline: checks="+std::to_string(checks.load())+
+                    throw std::runtime_error("registered capability exited early: outcome="+std::to_string(execution.get()));
+                throw std::runtime_error("Coordinator registered capability deadline: checks="+std::to_string(checks.load())+
                     " active="+std::to_string(checking.load())+" sends="+std::to_string(sends.load()));
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     };
-    wait([&] { return checks == 2; });
-    check(peak == 2 && checking == 2 && sends == 0,"Coordinator preparation did not overlap or submitted unchecked work");
-    { std::lock_guard<std::mutex> lock(ledger); check(held.size()==2,"blocked binding exceeded configured send budget"); }
-    if (scenario == 1) {
-        check(coordinator.request_cancel(),"preparation cancellation was rejected");
-        check(execution.wait_for(std::chrono::milliseconds(30))==std::future_status::timeout,
-            "execution destroyed blocked preparation callbacks");
+    if(scenario==2 || scenario==4) {
+        gate.open();
+        check(execution.wait_for(std::chrono::seconds(5))==std::future_status::ready,
+            "registered capability rejection did not finish");
+    } else {
+        wait([&]{return checking==2 && peak==2;});
+        check(peak==2 && sends==2,"registered capability did not permit concurrent Submit");
+        {std::lock_guard<std::mutex> lock(ledger);check(held.size()==2,"Submit exceeded configured send budget");}
+        if(scenario==1) {
+            auto cancellation=std::async(std::launch::async,[&]{return coordinator.request_cancel();});
+            const bool waiting=execution.wait_for(std::chrono::milliseconds(30))==std::future_status::timeout;
+            gate.open();
+            const bool accepted=cancellation.get();
+            check(waiting && accepted,"cancellation failed to drain in-flight registered submissions");
+        } else {
+            gate.open();
+            check(coordinator.request_cancel(),"registered query cancellation was rejected");
+        }
     }
-    gate.open();
-    if (scenario == 0 || scenario == 3) {
-        wait([&] { return sends >= 2; });
-        check(coordinator.request_cancel(),"prepared query cancellation was rejected");
-    }
-    check(execution.get() == (scenario==2 ? 2 : 1),"parallel preparation lost failure/cancellation outcome");
-    check(checking == 0 && peak == 2 && checks >= 2 && checks <= workers.size()*2 && rejected_sends == 0 && entered_releases == 0,
-        "parallel capability preparation leaked work, submitted unsupported Task or released unknown occupancy");
-    if (scenario==1) check(sends==0,"cancelled preparation submitted a Task");
+    check(execution.get()==((scenario==2 || scenario==4) ? 2 : 1),"registered capability lost failure/cancellation outcome");
+    check(!checks && !checking && !rejected_sends && !entered_releases && peak<=2,
+        "registered capability re-probed Inventory, leaked work or submitted unsupported Task");
+    if(scenario==2 || scenario==4)check(!sends,"unknown or unsupported result capability submitted a Task");
     { std::lock_guard<std::mutex> lock(ledger); check(held.empty(),"query close left preparation reservations"); }
-    std::cout << "PASS Coordinator parallel preparation scenario=" << scenario << " peak=2\n";
+    std::cout << "PASS Coordinator registered capability scenario=" << scenario << " peak=" << peak << "\n";
 }
 void callback_concurrency(const fs::path &root) {
     // One spare shared thread permits peers while this query holds two credits.

@@ -25,6 +25,8 @@
 
 `lemo_master` 保留既有查询运行库名，源码归 query/runtime/master：Coordinator、DAGScheduler、TaskScheduler、TaskSetManager、OutputTracker 和 ShuffleManager 均是查询执行职责。`lemo_cluster_membership` 独立编译 Registry，公开消费 `lemo_cluster_contracts` 的成员/容量合同；查询运行侧消费该能力，Registry 不链接查询运行实现。TaskScheduler 继续跨查询统一推进 TaskSet 并选择 Attempt；Registry 仍唯一裁决成员与容量，不新增调度循环或状态权威。现有查询 RPC 与注册心跳继续共用服务端入口并委派 Registry，不改变进程、endpoint 或 wire。
 
+Worker 的 `result_lease_protocol` 随 Registry 已核验的 incarnation/registration，经 `SchedulingWorker`、成员快照/发现和 `SchedulingNode` 交到 Coordinator。派发消费这一能力，不再建立 Query 私有能力缓存或在占槽后重复 Inventory；未知能力仍明确拒绝远端结果，本地交付保持原合同。该字段已有 Worker Inventory 编码，本次只补进程内描述，详见[目标绑定与注册能力交接](../design/master.md#target-binding-reservation)。
+
 Worker 整体归 cluster/worker，仅链接共享 lemo_native_fragment 而不链接完整 lemo_duckdb_planning，封装 DuckDB 执行固定任务，负责注册、接纳、取消、候选输出发布及资源退出；不选择全局计划或有效 Attempt。Worker 侧 Shuffle 输入输出实现仍在该节点宿主，Exchange 布局与有效输出控制归 query。
 
 表访问按实际依赖分开：`lemo_storage_base` 拥有纯 FileIO 契约及 LocalFileIO 实现，`lemo_file_io_binding` 只适配显式原生扫描能力，`lemo_storage` 拥有 S3/HDFS FileIO 及 DuckDB 文件系统适配；`lemo_internal_metadata` 拥有 Catalog 内部快照/manifest 的原编解码与基于 FileIO 的引用读取，仅依赖 catalog_model/common/storage_base；`lemo_iceberg_references` 拥有 JSON/Avro 的保守引用遍历，实际 DuckDBExecutor 依赖为 PRIVATE；原混合目标 lemo_table_metadata 已拆除。`lemo_table` 拥有 query/table_access 的扫描规划、文件元信息到 TableDefinition 的适配和 InternalTableFormat，内部消费 CatalogClient，不公开包含 RPC 服务。Parquet Schema/页脚/行组/列统计算法仍归 storage 的 `storage/parquet.hpp` 与 `modules/storage/formats/src/parquet.cpp`，返回 ParquetSourceMetadata。旧事务显式链接 internal_metadata、Task 协议与 endpoint，并私有消费 CatalogClient、Storage 和 Executor；实际文件/NULL 校验保留原引擎依赖，不依赖 lemo_table 或 lemo_plan。异常、大小限制、固定读取及提交语义不变。
