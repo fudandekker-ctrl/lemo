@@ -231,10 +231,17 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchPlanningRDD &
     if (aggregate && aggregate->phase_binding()->phase() == c::AggregateMode::Partial && native_sample_input(*aggregate->parent())) {
         const auto request = aggregate->phase_binding()->request();
         const auto &calls = request.aggregate_expressions;
-        sampled_partial = (!aggregate->phase_binding()->is_sort_aggregate() || request.grouping_expressions.size() == 1) &&
+        // One DISTINCT argument needs LocalKeys(v), or LocalKeys(g,v)
+        // with one business grouping key. Preserve that complete tuple; the
+        // later GlobalKeys/COUNT certificates still own DISTINCT qualification.
+        const bool sampled_keys = !aggregate->phase_binding()->is_sort_aggregate() && calls.empty() &&
+            aggregate->phase_binding()->distinct_role() == NativeCountDistinctRole::LocalKeys &&
+            aggregate->phase_binding()->states().empty() && !request.grouping_expressions.empty() &&
+            request.grouping_expressions.size() <= 2;
+        sampled_partial = sampled_keys || ((!aggregate->phase_binding()->is_sort_aggregate() || request.grouping_expressions.size() == 1) &&
             !calls.empty() && std::all_of(calls.begin(), calls.end(), [](const auto &call) {
-            return call && call->mode() == c::AggregateMode::Partial && !call->is_distinct();
-        });
+                return call && call->mode() == c::AggregateMode::Partial && !call->is_distinct();
+            }));
     }
     if (aggregate && aggregate->phase_binding()->phase() == c::AggregateMode::Partial &&
             (has_local_expand(*aggregate->parent()) || sampled_partial)) {

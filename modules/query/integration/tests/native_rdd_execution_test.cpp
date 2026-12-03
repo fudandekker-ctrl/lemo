@@ -633,21 +633,35 @@ void sample_composition(const Directory &directory, const TableDefinition &fixed
 }
 void sample_aggregate_composition(const Directory &directory) {
     Directory input_directory; const auto fixed = files(input_directory);
-    std::vector<NativeCheck> checks;
+    const auto null_file = input_directory.path/"sample-null-values.parquet";
+    {
+        DuckDBExecutor writer((input_directory.path/"null-writer").string());
+        writer.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,NULL::BIGINT),(1,NULL),(1,NULL),(2,NULL))t(key,value)) TO "+
+            sql_string(null_file.string())+" (FORMAT PARQUET)");
+    }
+    const auto null_fixed = discover_parquet_table({null_file,null_file,null_file});
+    std::vector<NativeCheck> checks; std::optional<size_t> distinct_replay;
     e::PlanningHeapHost host;
     host.invoke([&](e::PlanningOwnerAccess &) {
         auto root = util::ThreadContext::bind_root(); test::initialize_planner_conf();
-        for (bool optional : {false,true}) for (unsigned form = 0; form < 4; ++form) for (double fraction : {0.0,0.5,1.0}) {
-            const bool grouped = form == 1, zero_columns = form >= 2, empty_input = form == 3;
-            const auto number = checks.size();
+        size_t scenario = 0;
+        for (bool optional : {false,true}) for (unsigned form = 0; form < 10; ++form) for (double fraction : {0.0,0.5,1.0}) {
+            const bool distinct = form >= 4, all_null = form >= 8;
+            const bool grouped = form == 1 || (distinct && form%2 == 1), zero_columns = form == 2 || form == 3;
+            const bool empty_input = form == 3 || form == 6 || form == 7;
+            const auto number = scenario++;
             auto session = make<Session>(directory.path/("sample-aggregate-services-"+std::to_string(number)));
             if (!optional) session->disable_optional_preparations();
-            LP input = source_only(session,fixed);
+            LP input = source_only(session,all_null ? null_fixed : fixed);
             if (empty_input) input = make<c::Filter>(make<c::LessThan>(input->output()[0],make<c::Literal>(d::Value::BIGINT(-1))),input);
             auto sampled = make<c::Sample>(0.0,fraction,false,int64_t(123),input);
             c::LogicalPlan::Expressions groups; c::Aggregate::AggregateList results;
             if (zero_columns) results.push_back(make<c::Alias>(bind_native_count_star(*session->connection())->to_aggregate_expression(),"n"));
-            else {
+            else if (distinct) {
+                if (grouped) { groups.push_back(sampled->output()[0]); results.push_back(sampled->output()[0]); }
+                auto call = make<c::AggregateExpression>(bind_native_count(*session->connection(),sampled->output()[1]),c::AggregateMode::Complete,true);
+                results.push_back(make<c::Alias>(call,"n"));
+            } else {
                 auto value = sampled->output()[1];
                 auto count = bind_native_count(*session->connection(),value)->to_aggregate_expression();
                 auto sum = bind_native_sum(*session->connection(),value)->to_aggregate_expression();
@@ -668,9 +682,9 @@ void sample_aggregate_composition(const Directory &directory) {
             query->executed_plan()->foreach([&](const e::SparkPlan::Ptr &node) {
                 if (cast<e::aggregate::HashAggregateExec>(node)) ++hashes;
             });
-            check(hashes == 2, "Sample ordinary aggregate did not select actual Hash Partial and Final");
+            check(hashes == (distinct ? 4U : 2U), "Sample aggregate did not preserve its actual key/count or ordinary phase chain");
             auto execution = lower_native_rdd_execution(query->to_rdd(),{p::PlanId(910),0},p::SessionId(911));
-            check(execution.query.stages.size() == 2, "Sample aggregate added a Stage beyond its required Shuffle");
+            check(execution.query.stages.size() == (distinct ? 3U : 2U), "Sample aggregate lost a required Shuffle or added a Stage");
             size_t samplers = 0;
             for (const auto &stage : execution.query.stages) for (const auto &task : stage.tasks) {
                 const auto &fragment = plan_native_fragment(stage,task);
@@ -684,7 +698,8 @@ void sample_aggregate_composition(const Directory &directory) {
             }
             check(samplers == 3, "Sample aggregate omitted or duplicated a source-partition sampler");
             std::string sampled_sql;
-            const auto paths = std::vector<fs::path>{input_directory.path/"a.parquet",input_directory.path/"b.parquet",input_directory.path/"a.parquet"};
+            const auto paths = all_null ? std::vector<fs::path>{null_file,null_file,null_file} :
+                std::vector<fs::path>{input_directory.path/"a.parquet",input_directory.path/"b.parquet",input_directory.path/"a.parquet"};
             for (size_t i = 0; i < paths.size(); ++i) {
                 if (i) sampled_sql += " UNION ALL ";
                 sampled_sql += "(SELECT * FROM (SELECT * FROM read_parquet("+sql_string(paths[i].string())+")"+
@@ -693,7 +708,7 @@ void sample_aggregate_composition(const Directory &directory) {
                         " PERCENT) REPEATABLE ("+std::to_string(123+i)+")")+")";
             }
             const auto expected_sql = "WITH sampled AS MATERIALIZED ("+sampled_sql+") SELECT "+
-                std::string(grouped ? "key," : "")+(zero_columns ? "count(*)" : "count(value),sum(value),avg(value)")+" FROM sampled"+(grouped ? " GROUP BY key" : "");
+                std::string(grouped ? "key," : "")+(zero_columns ? "count(*)" : distinct ? "count(DISTINCT value)" : "count(value),sum(value),avg(value)")+" FROM sampled"+(grouped ? " GROUP BY key" : "");
             auto expected = session->connection()->Query(expected_sql); if (expected->HasError()) expected->ThrowError();
             Rows rows;
             while (auto chunk = expected->Fetch()) for (d::idx_t row = 0; row < chunk->size(); ++row) {
@@ -704,8 +719,18 @@ void sample_aggregate_composition(const Directory &directory) {
                 rows.push_back(std::move(line));
             }
             std::sort(rows.begin(),rows.end());
-            if (fraction == 0 || empty_input) check(grouped ? rows.empty() : rows == (zero_columns ? Rows{"0"} : Rows{"0|NULL|NULL"}),
+            if (fraction == 0 || empty_input) check(grouped ? rows.empty() : rows == ((zero_columns || distinct) ? Rows{"0"} : Rows{"0|NULL|NULL"}),
                 "Sample zero-rate aggregate oracle changed grouped/global empty semantics");
+            if (all_null && fraction == 1) check(grouped ? rows.size() == 3 : rows == Rows{"0"},
+                "all-NULL DISTINCT source must retain its groups and return a global zero");
+            // Keep this fixture's existing timeout/resource contract: compile
+            // the whole DISTINCT matrix, execute scope-representative cases.
+            const bool execute_case = !distinct || (optional && form <= 5) ||
+                (!optional && form <= 5 && fraction == 0.5) || (optional && all_null && fraction == 1) ||
+                (!optional && (form == 6 || form == 7) && fraction == 0.5);
+            if (!execute_case) continue;
+            if (distinct && !grouped && !empty_input && !all_null && optional && fraction == 0.5)
+                distinct_replay = checks.size();
             checks.push_back({std::move(execution),directory.path/("sample-aggregate-run-"+std::to_string(number)),rows,0,
                 "Sample Hash Partial/Shuffle/Final differs from independently sampled DuckDB input"});
         }
@@ -714,8 +739,9 @@ void sample_aggregate_composition(const Directory &directory) {
     WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"sample-aggregate-worker-a"); first.start();
     WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"sample-aggregate-worker-b"); second.start();
     d::DuckDB database(nullptr); d::Connection reader(database);
-    for (size_t iteration = 0; iteration <= checks.size(); ++iteration) {
-        const auto &entry = checks.at(iteration == checks.size() ? 7 : iteration);
+    check(distinct_replay.has_value(),"positive-rate Sample DISTINCT replay case was not prepared");
+    for (size_t iteration = 0; iteration < checks.size()+2; ++iteration) {
+        const auto &entry = checks.at(iteration == checks.size() ? 7 : iteration == checks.size()+1 ? *distinct_replay : iteration);
         test::RegisteredCoordinator coordinator(entry.directory/std::to_string(iteration),{first.endpoint(),second.endpoint()});
         const auto result_path = coordinator.execute(entry.execution.query);
         auto result = reader.Query("SELECT * FROM read_parquet("+sql_string(result_path.string())+")");

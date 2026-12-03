@@ -158,6 +158,69 @@ void sample_aggregate_metadata(const TableDefinition &fixed, bool grouped, doubl
     heap.collect(); heap.close();
 }
 
+void sample_distinct_metadata(const TableDefinition &fixed, bool grouped, double fraction) {
+    e::PlanningHeapHost heap;
+    heap.invoke([&](e::PlanningOwnerAccess &) {
+        auto thread_root = util::ThreadContext::bind_root();
+        auto context = NativeSparkContext::create_native_safe([] { return util::CallSite{
+            "Sample DISTINCT fixture", "complete sampled LocalKeys input"}; },NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+        auto services = Services::create(context); auto backend = test::native_rdd::backend(services);
+        auto splits = Counter::create(); auto scan = physical_scan(fixed,splits);
+        auto sampled = test::native_rdd::make<e::SampleExec>(0.0,fraction,false,int64_t(123),scan);
+        auto metadata = services->open_compile_session(); const auto value = sampled->output()[1];
+        auto count = test::native_rdd::make<c::AggregateExpression>(bind_native_count(metadata->connection(),value),c::AggregateMode::Complete,true);
+        a::AggUtils::NamedList groups,results;
+        if (grouped) { groups.push_back(sampled->output()[0]); results.push_back(sampled->output()[0]); }
+        results.push_back(test::native_rdd::make<c::Alias>(count->result_attribute(),"n"));
+        a::AggUtils utils(test::native_rdd::make<test::native_rdd::PlannerBackend>(dynamic_cast<Compile &>(*metadata).owner()));
+        auto planned = utils.plan_aggregate_with_one_distinct(groups,{count},{},{value},{value},results,sampled).front();
+        e::exchange::EnsureRequirementsOptions options; options.num_shuffle_partitions = options.default_num_shuffle_partitions = 2;
+        auto prepared = test::native_rdd::make<e::exchange::EnsureRequirements>(true,e::PlanningBorrow<const c::Distribution>{},options)->apply(planned);
+        prepared->foreach([&](const e::SparkPlan::Ptr &part) { part->bind_rdd_backend(backend); });
+        auto final = test::native_rdd::cast<NativeAggregatePlanningRDD>(prepared->execute());
+        auto final_shuffle = final ? test::native_rdd::cast<NativeShuffledPlanningRDD>(final->parent()) : e::PlanningBorrow<const NativeShuffledPlanningRDD>{};
+        auto partial = final_shuffle ? test::native_rdd::cast<NativeAggregatePlanningRDD>(final_shuffle->parent()) : e::PlanningBorrow<const NativeAggregatePlanningRDD>{};
+        auto global_keys = partial ? test::native_rdd::cast<NativeAggregatePlanningRDD>(partial->parent()) : e::PlanningBorrow<const NativeAggregatePlanningRDD>{};
+        auto key_shuffle = global_keys ? test::native_rdd::cast<NativeShuffledPlanningRDD>(global_keys->parent()) : e::PlanningBorrow<const NativeShuffledPlanningRDD>{};
+        auto local_keys = key_shuffle ? test::native_rdd::cast<NativeAggregatePlanningRDD>(key_shuffle->parent()) : e::PlanningBorrow<const NativeAggregatePlanningRDD>{};
+        check(local_keys && final->phase_binding()->distinct_role() == NativeCountDistinctRole::FinalCount &&
+            partial->phase_binding()->distinct_role() == NativeCountDistinctRole::PartialCount &&
+            global_keys->phase_binding()->distinct_role() == NativeCountDistinctRole::GlobalKeys &&
+            local_keys->phase_binding()->distinct_role() == NativeCountDistinctRole::LocalKeys,
+            "Sample DISTINCT lost its actual four-role chain");
+        check(local_keys->get_num_partitions() == 3 && key_shuffle->get_num_partitions() == 2 &&
+            bool(key_shuffle->hash_binding()) && final->get_num_partitions() == (grouped ? 2 : 1),
+            "Sample DISTINCT changed its source/key/final partition domain");
+        check(local_keys->phase_binding()->states().empty() && global_keys->phase_binding()->states().empty() &&
+            local_keys->region()->output().size() == (grouped ? 2U : 1U), "LocalKeys lost the complete dedup tuple or invented states");
+        const auto compiled = compile_native_rdd_region(*local_keys);
+        check(compiled.computation->region() && compiled.computation->required_protocol() == 109,
+            "Sample LocalKeys lost its complete sampled parent computation");
+        size_t samplers = 0;
+        for (const auto &node : compiled.computation->region()->nodes) if (is_native_sample(node.fragment)) {
+            ++samplers; const auto controls = decode_native_sample(node.fragment).sample;
+            check(controls.seed == 123 && controls.partitions == 3 && controls.fraction == fraction,
+                "LocalKeys rebound Sample to its dedup reducer domain");
+        }
+        check(samplers == 1,"LocalKeys duplicated or omitted its sampler");
+        const auto &keys_body = compiled.computation->region()->nodes.back().fragment;
+        check(keys_body.partitioning.scope == NativePartitionScope::PartialGroups && keys_body.output_lineage.empty() &&
+            keys_body.output_schema == native_rdd_task_output_schema(*local_keys),
+            "sampled LocalKeys lost its complete local tuple or claimed a global dedup bucket");
+        const auto wire = encode_native_task_fragment(compiled.computation->fragment());
+        check(same_native_task_fragment(decode_native_task_fragment(wire),compiled.computation->fragment()),
+            "Sample LocalKeys wire changed its sampler/key tuple");
+        for (const auto &upper : {global_keys,partial,final})
+            check(compile_native_rdd_region(*upper).computation->required_protocol() != 109,
+                "DISTINCT reducer recompiled Sample instead of consuming prepared keys/states");
+        const auto &producer = *partial->phase_binding(); const auto &consumer = *final->phase_binding();
+        check(producer.states().size() == 1 && producer.buffer_output_ordinals() == consumer.buffer_input_ordinals() &&
+            producer.states()[0]->equals(*consumer.states()[0]),"Sample DISTINCT Final lost its actual COUNT state");
+        local_keys->seal_for_execution(); check(splits.value() == 1,"Sample LocalKeys sealing resplit the fixed source");
+    });
+    heap.collect(); heap.close();
+}
+
 void exercise(const TableDefinition &fixed,bool grouped) {
     e::PlanningHeapHost heap;
     heap.invoke([&](e::PlanningOwnerAccess &) {
@@ -302,6 +365,8 @@ int main(){
         for (bool grouped : {false,true}) for (double fraction : {0.0,0.5,1.0})
             sample_aggregate_metadata(sampled_fixed,grouped,fraction);
         for (double fraction : {0.0,0.5,1.0}) sample_aggregate_metadata(sampled_fixed,false,fraction,true);
+        for (bool grouped : {false,true}) for (double fraction : {0.0,0.5,1.0})
+            sample_distinct_metadata(sampled_fixed,grouped,fraction);
         std::error_code error;fs::remove_all(directory,error);
         std::cout<<"Native aggregate RDD metadata/codec contracts passed; no Worker execution claimed\n";
     }catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
