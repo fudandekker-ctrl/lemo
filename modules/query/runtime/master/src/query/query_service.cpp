@@ -1285,11 +1285,43 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     }
     grpc::ServerUnaryReactor *ReleaseQuery(grpc::CallbackServerContext *context,
         const wire::QueryId *request, wire::Ack *response) override {
-        return server->dispatch(context,[this,request,response] {
+        auto *reactor=context->DefaultReactor();
+        grpc::Status status;
+        try {
             require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
-            Request call;call.id=request->request_id();
-            const auto value=handle("release",call);response->set_state(value.state);
-        },RpcDispatch::Lifecycle);
+            identity(request->request_id());
+            // Admission is short and never waits for the registry. Shutdown
+            // publishes stopping under this mutex before draining cleanup_pool.
+            std::unique_lock<std::mutex> guard(mutex,std::try_to_lock);
+            if(!guard.owns_lock())throw WorkerBusy("query release registry busy; retry the same query");
+            if(stopping)throw NetworkError("query service stopping");
+            auto work=cleanup_pool->submit([this,context,request,response,reactor,
+                    trace=transport_detail::server_rpc_trace_parent(context)] {
+                RpcTraceContext trace_context(trace);
+                grpc::Status status;
+                try {
+                    // Like transport dispatch, a cancelled queued request has
+                    // not accepted release. An in-progress cleanup still owns
+                    // its original completion and failure handling.
+                    if(context->IsCancelled())status={grpc::StatusCode::CANCELLED,"release cancelled before dispatch"};
+                    else {
+                        Request call;call.id=request->request_id();
+                        const auto value=handle("release",call);response->set_state(value.state);
+                    }
+                } catch(const RpcStatusError &error) {status=error.status;}
+                catch(const WorkerBusy &error) {status={grpc::StatusCode::RESOURCE_EXHAUSTED,error.what()};}
+                catch(const NetworkError &error) {status={grpc::StatusCode::UNAVAILABLE,error.what()};}
+                catch(const std::exception &error) {status={grpc::StatusCode::INVALID_ARGUMENT,error.what()};}
+                catch(...) {status={grpc::StatusCode::INTERNAL,"unknown query release failure"};}
+                reactor->Finish(status);
+            });
+            if(!work)throw WorkerBusy("query release cleanup queue full; retry the same query");
+            return reactor;
+        } catch(const WorkerBusy &error) {status={grpc::StatusCode::RESOURCE_EXHAUSTED,error.what()};}
+        catch(const NetworkError &error) {status={grpc::StatusCode::UNAVAILABLE,error.what()};}
+        catch(const std::exception &error) {status={grpc::StatusCode::INVALID_ARGUMENT,error.what()};}
+        catch(...) {status={grpc::StatusCode::INTERNAL,"unknown query release admission failure"};}
+        reactor->Finish(status);return reactor;
     }
     grpc::ServerUnaryReactor *WriteResult(grpc::CallbackServerContext *context,
         const wire::QueryId *request, wire::WriteResult *response) override {

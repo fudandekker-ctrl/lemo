@@ -298,6 +298,10 @@ QueryService 的执行阶段由一份类型化阶段值表示，对外仍输出 
 
 显式 release 已被接受但本地清理失败时，查询继续由消费扫描交给原清理池重试，不等待原消费期限。删除确认前保留查询及结果额度；清理错误单独写入进程日志，不能覆盖原执行错误。诊断留存、任务终态和物理回收是独立责任，日志不成为恢复权威。
 
+`ReleaseQuery` RPC 在回调中非等待取得登记锁并接纳到原两线程、64 排队项的清理池，耗时远端释放、诊断留存和本地删除不占生命周期 RPC 线程。登记锁繁忙或清理队列满返回可重试 Busy，不开始该次释放；已取消且尚未执行的请求跳过处理。清理作业继续沿原 release 校验及结果保留合同执行，完成后才回复 `released`，失败返回原错误；客户端在作业开始后超时不撤销已接受的清理。内部同步调用仍由其调用线程等待。停服先围栏新接纳，排空已接纳清理及其延迟回复，再销毁服务与回调所有者；慢文件系统仍可能延长停服，不承诺固定退出时限。显式释放与过期清理共用原预算，不新增逐请求线程或无界队列。
+
+此交接参考固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [BlockManagerStorageEndpoint.doAsync/receiveAndReply](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/storage/BlockManagerStorageEndpoint.scala)：删除交给独立执行资源，完成后 reply、失败后 sendFailure；调用方的等待不占端点分派线程。核对 [RpcEnvSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/rpc/RpcEnvSuite.scala) 的 isolated endpoints，以及 [BlockManagerSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/storage/BlockManagerSuite.scala) 的 SPARK-32091 活跃/丢失 Executor 清理失败断言。Lemo 保留 gRPC 延迟回复、原状态与关闭确认权威及有界清理预算，不照搬 Spark 的 100 线程池、无界排队或丢失 Executor 的失败容错规则；未运行上游测试。`explicit_release` 通过真实 QueryService/RPC 和测试私有文件系统屏障检查慢释放期间取消推进、清理完成前不回复成功、队满拒绝、排队取消、失败保留/重试及停服排空，不执行 SQL 或代替多机容量验收。
+
 后台清理与关闭排空参照同一固定 Spark commit 的 `ContextCleaner.keepCleaning/stop` 和 `ContextCleanerSuite` 的显式/自动 Shuffle 清理断言：识别可清理对象与执行阻塞清理分开，停止时等待在途使用结束。这里按显式消费租约驱动，不采用 JVM 弱引用或 GC；按 owner 续租和独立有界池是对既有 lemo 结果保留协议的适配，不代表迁移 Spark 全套清理器或获得端到端时限保证。
 
 本边界保留读取取消/发布终态裁决；内部写入增加独立 native publication 阶段。成功物理表交接后、原生提交尚未接纳前，QueryService 仍可阻止提交；进入 publication 后不声明回滚，执行失败也不能被迟到取消改写。结果恢复及异步镜像不由此扩展。

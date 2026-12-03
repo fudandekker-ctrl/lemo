@@ -477,6 +477,8 @@ WaitQuery 在登记锁下原子检查终态并接纳等待者，成功接纳时�
 
 Release/消费过期先停止本地读取，再锁外按 Worker 批量释放保留和删除本地目录；远端确认未知继续由 Worker 计账至 TTL，master 本地 released 不代表远端已经删除。停服关闭游标并排空取数池；不支持 master 重启后的查询恢复、Worker 重启后保留重建或持久游标偏移恢复。
 
+ReleaseQuery 使用[Master 有界清理池](../../design/master.md#queryservice-与-coordinator-的执行终态交接)延迟回复，不占生命周期 RPC 执行线程。登记锁繁忙或队满时返回 RESOURCE_EXHAUSTED，可沿原查询 ID 重试；服务停止接纳时返回 UNAVAILABLE。成功回复仍表示原释放流程已完成，不能把队列接纳当作 released。排队期间已取消的 RPC 不执行释放；执行开始后的客户端超时不回滚清理，结果未知仍按原查询 ID 核对，已移除的 ID 按既有合同拒绝。该接纳不新增消费续租或查询恢复能力。
+
 ## 只读观测
 
 Observe 返回 observed_at_ms 和最多最近 16 个活跃、16 个已释放查询的结构化记录：身份、state/phase、创建/开始/完成时间、诊断、实际计划、Attempt events、Coordinator timings、Stage statistics、Worker timings。计划/events 各限 32 KiB，timings/statistics 各 8 KiB，Worker timings 32 KiB；只作观测，不授权结果复用、调度或完整审计。

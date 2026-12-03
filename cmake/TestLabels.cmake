@@ -302,6 +302,7 @@ lemo_label_tests(ut
   task_protocol log_record transport_channel_cache
 )
 lemo_label_tests(it
+  explicit_release
   metadata_read_scope
   query_preparation query_write_preparation
   catalyst_push_foldable_into_branches
@@ -508,6 +509,7 @@ lemo_label_tests(engineering
   module_boundaries
 )
 lemo_label_tests(master
+  explicit_release
   scheduler_offers
   pg_native_query_scalars pg_native_query_joins pg_native_query_scopes pg_native_query_windows pg_native_query_aggregates
   pg_native_query_grouping_sets pg_native_query_counts pg_native_query_aggregate_execution
