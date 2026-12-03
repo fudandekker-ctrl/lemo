@@ -129,9 +129,23 @@ public:
     WorkStats work_stats() { auto lock = lock_state(); return work_stats_; }
 private:
     friend class TaskSchedulerImpl;
+    struct WaitSample {
+        uint32_t stage, task;
+        uint64_t round, bytes;
+        bool preparation;
+        std::optional<PlacementObservation> placement;
+        uint64_t age_ms = 0;
+    };
+    struct OfferSample {
+        size_t workers, available, free;
+        std::chrono::steady_clock::time_point at;
+    };
     struct PipelineSnapshot {
         size_t unprepared = 0, preparing = 0, ready = 0, tasksets = 0;
         bool truncated = false;
+        bool waits_truncated = false, dag_handoff = false, stopped = false;
+        std::vector<WaitSample> waits;
+        std::optional<OfferSample> offers;
     };
     std::optional<PipelineSnapshot> pipeline_snapshot(size_t task_set_limit);
 
@@ -197,6 +211,7 @@ private:
     std::shared_ptr<std::atomic<bool>> ready_ = std::make_shared<std::atomic<bool>>(true);
     std::shared_ptr<void> resource_subscription_, execution_subscription_;
     bool dag_handoff_pending_ = false;
+    std::optional<OfferSample> diagnostic_offers_;
     std::chrono::steady_clock::time_point next_wake_ = std::chrono::steady_clock::time_point::max();
     std::map<std::pair<uint32_t, uint32_t>, uint32_t> task_failures_;
     bool detached_ = false;

@@ -89,6 +89,19 @@ public:
         DispatchPipelineLimits limits;
         size_t prepared_tasks, sends, query_prepared_tasks, query_sends;
         uint64_t prepared_bytes, send_bytes, query_prepared_bytes, query_send_bytes;
+        struct Blockers { bool global_count, query_count, global_bytes, query_bytes; };
+        // Exact sampled charge, including byte headroom below a nominal limit.
+        // Pure observation: no credit acquisition or worker inspection.
+        Blockers blockers(bool preparation, uint64_t bytes) const {
+            const auto &l = limits;
+            const auto lacks_bytes = [bytes](uint64_t used, uint64_t limit) {
+                return bytes > limit || used > limit - bytes;
+            };
+            return preparation ? Blockers{prepared_tasks >= l.prepared_tasks, query_prepared_tasks >= l.query_prepared_tasks,
+                lacks_bytes(prepared_bytes,l.prepared_bytes), lacks_bytes(query_prepared_bytes,l.query_prepared_bytes)} :
+                Blockers{sends >= l.sends, query_sends >= l.query_sends,
+                    lacks_bytes(send_bytes,l.send_bytes), lacks_bytes(query_send_bytes,l.query_send_bytes)};
+        }
     };
     // On-demand observation only; never wait behind admission or credit release.
     std::optional<Snapshot> snapshot(const std::string &query = {}) const {

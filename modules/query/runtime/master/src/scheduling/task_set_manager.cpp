@@ -668,11 +668,14 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                         protocol_ok(candidate.worker.remote_protocol) &&
                         scheduler.dispatch_budget_->can_send(scheduler.query_,state.dispatch_bytes,candidate.worker);
                 });
+            PlacementObservation observation;
             const auto placement = reserve_worker(offers, i + state.tries,
                 request.spec.identity, scheduling_, [&](const SchedulingWorker &worker) {
                     return (!alternative || different_target(worker)) && task_protocol_compatible(request.spec, worker.task_protocol) &&
                         protocol_ok(worker.remote_protocol);
-                },std::move(readiness));
+                },std::move(readiness),&observation);
+            if (!placement) placement_wait_ = PlacementWait{i,state.prepared_task,observation,Clock::now()};
+            else placement_wait_.reset();
 
             const auto selected = placement.value_or(nodes_.size());
             if (!scheduling_.discover) {

@@ -42,6 +42,11 @@ std::optional<TaskSchedulerQuery::PipelineSnapshot> TaskSchedulerQuery::pipeline
     std::unique_lock<SchedulingMutex<std::recursive_mutex>> lock(*state_mutex_, std::try_to_lock);
     if (!lock.owns_lock()) return {};
     PipelineSnapshot snapshot;
+    snapshot.waits.reserve(16);
+    snapshot.dag_handoff = dag_access_ != 0 || dag_handoff_pending_;
+    snapshot.stopped = stopped_ || detached_ || bool(failure_);
+    snapshot.offers = diagnostic_offers_;
+    const auto now = std::chrono::steady_clock::now();
     for (const auto &entry : task_sets_) {
         if (snapshot.tasksets == limit) { snapshot.truncated = true; break; }
         ++snapshot.tasksets;
@@ -50,6 +55,25 @@ std::optional<TaskSchedulerQuery::PipelineSnapshot> TaskSchedulerQuery::pipeline
         if (manager.zombie_) continue;
         snapshot.unprepared += manager.unprepared_.size();
         snapshot.ready += manager.pending_.size();
+        if (snapshot.stopped) continue;
+        const auto sample = [&](size_t index, bool preparation) {
+            if (snapshot.waits.size() == 16) { snapshot.waits_truncated = true; return; }
+            const auto &task = manager.tasks_.at(index);
+            WaitSample value{manager.execution_.stage_id,manager.requests_.at(index).spec.identity.task_id,
+                manager.execution_.round,task.dispatch_bytes,preparation,{},0};
+            const auto &last = manager.placement_wait_;
+            if (!preparation && task.prepared_task && last && last->task == index && last->prepared.lock() == task.prepared_task) {
+                value.placement = last->observation;
+                value.age_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now-last->at).count();
+            }
+            snapshot.waits.push_back(std::move(value));
+        };
+        if (!manager.unprepared_.empty()) sample(*manager.unprepared_.begin(),true);
+        if (!manager.pending_.empty()) {
+            const auto &last = manager.placement_wait_;
+            const auto index = last && manager.pending_.count(last->task) ? last->task : *manager.pending_.begin();
+            sample(index,false);
+        }
     }
     return snapshot;
 }
@@ -85,13 +109,43 @@ std::string TaskSchedulerImpl::diagnostics() {
         if (!state) out << " unavailable=query_busy";
         else out << " unprepared=" << state->unprepared << " preparing=" << state->preparing << " ready=" << state->ready
             << " sampled_tasksets=" << state->tasksets
-            << " truncated=" << state->truncated;
+            << " truncated=" << state->truncated << " dag_handoff=" << state->dag_handoff
+            << " stopped=" << state->stopped << " wait_samples=" << state->waits.size()
+            << " waits_truncated=" << state->waits_truncated;
         const auto budget = dispatch_budget_.snapshot(query->query_);
         if (!budget) out << " budget_unavailable=budget_busy";
         else out << " prepared=" << budget->query_prepared_tasks << " prepared_limit=" << budget->limits.query_prepared_tasks
             << " prepared_bytes=" << budget->query_prepared_bytes << " prepared_bytes_limit=" << budget->limits.query_prepared_bytes
             << " sends=" << budget->query_sends << " sends_limit=" << budget->limits.query_sends
             << " send_bytes=" << budget->query_send_bytes << " send_bytes_limit=" << budget->limits.query_send_bytes;
+        if (!state) continue;
+        if (state->offers) {
+            const auto &offers = *state->offers;
+            const auto age = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now()-offers.at).count();
+            out << "\noffers " << std::quoted(query->query_) << " evidence=last_offer age_ms=" << age
+                << " workers=" << offers.workers << " available=" << offers.available << " free=" << offers.free;
+        }
+        for (const auto &wait : state->waits) {
+            out << "\nwait " << std::quoted(query->query_) << " stage=" << wait.stage << " round=" << wait.round
+                << " task=" << wait.task << " phase=" << (wait.preparation ? "prepare" : "send")
+                << " charge_bytes=" << wait.bytes;
+            if (!budget) out << " quota_unavailable=budget_busy";
+            else if (!wait.bytes) out << " quota_unavailable=charge_unknown";
+            else {
+                const auto blocked = budget->blockers(wait.preparation,wait.bytes);
+                out << " global_count_blocked=" << blocked.global_count << " query_count_blocked=" << blocked.query_count
+                    << " global_bytes_blocked=" << blocked.global_bytes << " query_bytes_blocked=" << blocked.query_bytes;
+            }
+            if (!wait.placement || !wait.placement->observed) out << " placement=unobserved";
+            else {
+                const auto &p = *wait.placement;
+                out << " placement=last_attempt age_ms=" << wait.age_ms << " workers=" << p.workers
+                    << " available=" << p.available << " free=" << p.free << " capability_rejections=" << p.capability
+                    << " sender_rejections=" << p.sender << " reservation_rejections=" << p.reservation
+                    << " balance_wait=" << p.balance_wait;
+            }
+        }
     }
     return out.str();
 }
@@ -443,6 +497,8 @@ void TaskSchedulerQuery::resource_offers(SharedResourceOffers *shared) {
     for (size_t n = 0; n < candidates.size(); ++n) occupied[n] = candidates[n].occupied;
     const auto before = occupied;
     SchedulingOfferBatch offers(std::move(candidates));
+    diagnostic_offers_ = OfferSample{offers.candidates().size(),offers.available_workers(),offers.free_workers(),
+        std::chrono::steady_clock::now()};
     std::vector<std::shared_ptr<TaskSetManager>> ordered;
     for (const auto &entry : task_sets_) if (!entry.second->zombie_) ordered.push_back(entry.second);
     std::stable_sort(ordered.begin(), ordered.end(), [](const auto &a, const auto &b) {
