@@ -115,9 +115,9 @@ Parquet 对象发现、IcebergTableFormat 及 Catalog 引用遍历在原 configu
 
 产品侧通过 [native_read_application.hpp](../../modules/query/integration/include/lemo/cli/native_read_application.hpp) 的 `make_native_read_application` 创建原读取应用。该头只包含 memory，并前置声明 NativePlanningRuntime / NativeReadPlanningApplication；产品继续在原位置创建同一 runtime，只在原 Spark 条件分支中调用工厂，再把同一 shared_ptr 交给 ScopedQueryCompiler。
 
-[native_read_application.cpp](../../modules/query/integration/src/native_read_application.cpp) 属于 `lemo_native_read_environment`，原样组合实际 native stack capture、NativeSparkContext::create_native_safe、false / NoExternalDriverRegistration / 空 cleaner 选项及 NativeReadPlanningApplication 构造。高级 Session/configure callback、catalog/hints/experimental/diagnostics roots 和 source AQE 协作者继续归 [native_read_planning.hpp](../../modules/query/integration/include/lemo/cli/native_read_planning.hpp) 及原 `lemo_spark_read_application`。不新增另一份应用、owner 或配置权威。
+[native_read_application.cpp](../../modules/query/integration/src/native_read_application.cpp) 属于 `lemo_native_read_environment`，组合实际 native stack capture、NativeSparkContext::create_native_safe、false / NoExternalDriverRegistration / 空 cleaner 选项及 NativeReadPlanningApplication 构造。高级 Session/configure callback、catalog/hints/experimental/diagnostics roots 和 source AQE 协作者继续归 [native_read_planning.hpp](../../modules/query/integration/include/lemo/cli/native_read_planning.hpp) 及原 `lemo_spark_read_application`；默认查询级heap/owner的创建也归后者，产品创建工厂不增加第二套配置或生命周期权威。
 
-工厂没有新校验、缓存或长寿命持有；runtime 参数只按 const shared_ptr 引用借用，原 Context 和应用构造仍逐项完成，异常照原路径传播。NativeReadPlanningApplication 的成员、构造函数、compile 与析构顺序均不变；其 roots、planning services、Context、runtime 及 heap 的原寿命继续由原类管理，配置回调和读取租约仍沿原编译交接流程。
+工厂没有额外缓存或长寿命持有；runtime 参数按 const shared_ptr 引用借用，Context 和应用构造异常照原路径传播。NativeReadPlanningApplication默认持共享原生Runtime/Context及planning services，每次compile创建独立受管规划域；显式Host/Roots高级组装保留指定域。域内根、异步保活及退出边界见[查询间规划隔离](spark-aqe.md#query-planning-owner-isolation)，配置回调和读取租约仍沿原编译交接流程。
 
 `lemo_native_read_environment` 公开只传播 integration 头搜索路径，PRIVATE 链接原读取应用和 RDD 实现；产品不再直接链接原高级读取应用来取得编译头。实际二进制仍需要完整读取管线，PRIVATE 不等于取消实现依赖。`native_read_environment_api` 只链接创建入口、取实际工厂符号并拒绝完整 runtime/Context/应用/Session/roots/配置/proof 类型。原 read planning 夹具另补默认工厂的空 runtime 拒绝、runtime 保活及无执行附件时的释放断言，原高级构造和 observer 退出断言保留。
 

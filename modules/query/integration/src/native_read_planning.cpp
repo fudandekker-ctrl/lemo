@@ -653,17 +653,9 @@ NativeReadQueryPreparation prepare_native_read_query(
 
 NativeReadPlanningApplication::NativeReadPlanningApplication(std::shared_ptr<NativePlanningRuntime> runtime,
         std::shared_ptr<NativeSparkContext> context)
-    : planning_heap_(std::make_shared<e::PlanningHeapHost>()),
-      runtime_(require_owner(std::move(runtime), "NativePlanningRuntime")),
+    : runtime_(require_owner(std::move(runtime), "NativePlanningRuntime")),
       context_(require_owner(std::move(context), "application NativeSparkContext")),
-      planning_services_(NativePlanningServicesAttachment::create_runtime(runtime_, context_)) {
-    planning_heap_->invoke([&](e::PlanningOwnerAccess &access) {
-        roots_.catalog = access.export_root(make_bound_native_read_catalog(access));
-        roots_.hints = access.export_root(access.cast<const c::HintErrorHandler>(c::NodeFactory<BoundReadHintErrorHandler>::make(access)));
-        roots_.experimental = access.export_root(c::NodeFactory<sql::ExperimentalMethods>::make(access));
-        roots_.diagnostics = access.export_root(make_native_read_log_diagnostics(access));
-    });
-}
+      planning_services_(NativePlanningServicesAttachment::create_runtime(runtime_, context_)) {}
 NativeReadPlanningApplication::NativeReadPlanningApplication(std::shared_ptr<NativePlanningRuntime> runtime,
         std::shared_ptr<NativeSparkContext> context, std::shared_ptr<e::PlanningHeapHost> host, NativeReadPlanningRoots roots)
     : planning_heap_(require_owner(std::move(host), "application planning heap")),
@@ -690,8 +682,24 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
         if (table_write && query_conf->adaptive_execution_enabled())
             throw ClusterQueryError("0A000","table-write compilation requires the existing static execution policy");
         const auto request = PlanningRequestContext::capture(context_, query_conf);
+        // Spark QueryExecution progresses independently across queries. cppgc
+        // still requires one mutator per heap, so isolate that ownership at the
+        // compilation boundary rather than serializing all application plans.
+        // Declare the host before its roots: roots withdraw before the local
+        // facade goes away. Escaping observers/futures retain the same Control.
+        const auto planning_heap = planning_heap_ ? planning_heap_ : std::make_shared<e::PlanningHeapHost>();
+        NativeReadPlanningRoots query_roots;
+        const auto &roots = planning_heap_ ? roots_ : query_roots;
+        if (!planning_heap_) {
+            planning_heap->invoke([&](e::PlanningOwnerAccess &access) {
+                query_roots.catalog = access.export_root(make_bound_native_read_catalog(access));
+                query_roots.hints = access.export_root(access.cast<const c::HintErrorHandler>(c::NodeFactory<BoundReadHintErrorHandler>::make(access)));
+                query_roots.experimental = access.export_root(c::NodeFactory<sql::ExperimentalMethods>::make(access));
+                query_roots.diagnostics = access.export_root(make_native_read_log_diagnostics(access));
+            });
+        }
         NativeAdaptiveRevisionDriverDecorator decorate_source_revision;
-        auto construction = planning_heap_->export_root([&, fixed=std::move(fixed), configure=std::move(configure)](e::PlanningOwnerAccess &access) mutable {
+        auto construction = planning_heap->export_root([&, fixed=std::move(fixed), configure=std::move(configure)](e::PlanningOwnerAccess &access) mutable {
             return native_read_errors([&] {
                 auto scope=request.activate_captured();
                     return lemo::diagnose_compilation("query.compile.owner",__FILE__,__LINE__,[] { return "planning owner segment"; },[&] {
@@ -706,9 +714,9 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                 validate_native_optimizer_read_plan(*connection.get(),logical,c::OptimizerReadPhase::Before);
                 check_cancelled();
                 auto backend=c::NodeFactory<NativeSparkPlanRDDBackend>::make(access,planning_services_);
-                auto native_session=NativeReadSession::create(access,connection,access.borrow(roots_.catalog),access.borrow(roots_.hints),
-                    NativeReadSQLConfAttachment::acquire(query_conf),access.borrow(roots_.experimental),backend,
-                    access.borrow(roots_.diagnostics),NativeReadCachePolicy::DisabledRegistration,std::move(configuration.session));
+                auto native_session=NativeReadSession::create(access,connection,access.borrow(roots.catalog),access.borrow(roots.hints),
+                    NativeReadSQLConfAttachment::acquire(query_conf),access.borrow(roots.experimental),backend,
+                    access.borrow(roots.diagnostics),NativeReadCachePolicy::DisabledRegistration,std::move(configuration.session));
                 return c::NodeFactory<NativeReadConstruction>::make(access,native_session,native_session->execute_plan(logical),backend,
                     configuration.source_coalesced_aqe,configuration.source_single_hash_aqe);
 
@@ -716,7 +724,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                 });
         });
         const PlanningCheck check_execution=[&] {
-            planning_heap_->invoke([&](e::PlanningOwnerAccess &) {
+            planning_heap->invoke([&](e::PlanningOwnerAccess &) {
                 auto scope=request.activate_captured();
                     return lemo::diagnose_compilation("query.compile.owner",__FILE__,__LINE__,[] { return "planning owner segment"; },[&] {check_cancelled();
 
@@ -727,7 +735,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
             check_execution();
             std::optional<PendingRangeInput> pending;
             std::optional<PendingSubqueryInput> subquery_pending;
-            planning_heap_->invoke([&](e::PlanningOwnerAccess &access) {
+            planning_heap->invoke([&](e::PlanningOwnerAccess &access) {
                 native_read_errors([&] {
                     auto scope=request.activate_captured();
                     return lemo::diagnose_compilation("query.compile.owner",__FILE__,__LINE__,[] { return "planning owner segment"; },[&] {
@@ -745,7 +753,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                 const auto delivered=lemo::diagnose_compilation("preparation.execute",__FILE__,__LINE__,[] {return "subquery preparation Job";},[&] {return jobs->run_job(std::move(subquery_pending->query));});
                 check_execution();
                 auto rows=lemo::diagnose_compilation("preparation.result.read",__FILE__,__LINE__,[] {return "subquery result";},[&] {return read_subquery_preparation(delivered,*subquery_pending,runtime_,check_execution);});
-                planning_heap_->invoke([&](e::PlanningOwnerAccess &access) {
+                planning_heap->invoke([&](e::PlanningOwnerAccess &access) {
                     auto scope=request.activate_captured();
                     return lemo::diagnose_compilation("query.compile.owner",__FILE__,__LINE__,[] { return "planning owner segment"; },[&] {
                     access.borrow(construction)->complete_subquery(access,std::move(rows));
@@ -765,7 +773,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
             const auto hint=lemo::diagnose_compilation("preparation.config",__FILE__,__LINE__,[&] {return std::string("key=")+hint_key;},[&] {return internal::config::ConfigHelpers::to_int(query_conf->get_conf_string(hint_key,std::string("100")).value(),hint_key);});
             NativeRangeShuffleFacts facts=lemo::diagnose_compilation("preparation.range",__FILE__,__LINE__,[&] {return "requested_partitions="+std::to_string(pending->requested);},[&] {return NativeRangeShuffleFacts(rdd::RangePartitioner<std::string>(pending->requested,input,true,hint));});
             check_execution();
-            planning_heap_->invoke([&](e::PlanningOwnerAccess &access) {
+            planning_heap->invoke([&](e::PlanningOwnerAccess &access) {
                 native_read_errors([&] {
                     auto scope=request.activate_captured();
                     return lemo::diagnose_compilation("query.compile.owner",__FILE__,__LINE__,[] { return "planning owner segment"; },[&] {
@@ -775,7 +783,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                 });
             });
         }
-        return planning_heap_->invoke([&](e::PlanningOwnerAccess &access) {
+        return planning_heap->invoke([&](e::PlanningOwnerAccess &access) {
             return native_read_errors([&] {
                 auto scope=request.activate_captured();
                     return lemo::diagnose_compilation("query.compile.owner",__FILE__,__LINE__,[] { return "planning owner segment"; },[&] {

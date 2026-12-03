@@ -358,7 +358,7 @@ GCArgs与typed tag/闭包payload使用同一**封闭字段描述**：实际拥�
 - TreeNode tag存储保typed trace/copy，仍遵守目标已有任意tag即不合并。实际Project.hidden_output与processedJoinCondition消费者同包迁移，不能只做标量tag或只遍历children。
 - QueryPlanner真正使用单次共享cursor的Iterator，不是LazySequence。其input/inner/buffer与producer捕获要显式字段化；map.has_next不提前执行mapper。LazySequence继续replay cache/已缓存前缀及逐需计算。TreeNode multi-transform的root/after/child捕获一并覆盖。外部cursor持opaque Root，内部State及捕获用Member，不能缓存Root或将任意C++ lambda改名为traced closure。
 - QE逻辑/阶段缓存存Member；owner getter返回局部Borrow，外部getter显式export Root。planning LazyTry的failure槽同批接PlanningFailure Member及外部失败Root，保actual plan/cause身份，不能暂留持Root facade的exception_ptr；Task/Worker原异常、Materialization/MapStats/RDD完成事实继续由原owner管理。Session、tracker、backend及opaque any不自动算安全叶，均核其是否回持图或Host。
-- NativeRead/observer最终接同一HeapHost owner。SQLExecutionRDD与Task iterator保持原并发执行；实际NativeBatchRDD.region/observer所需PP元数据只在owner访问，外发执行制品须为既有不可变native描述或opaque操作，不能把可解引用LP/PP/Borrow留在Task闭包。未来共享cache应选同一Host域并按可达子图保留；当前禁cache注册不能认证跨query缓存。
+- 每次默认NativeRead编译及其observer接同一查询级HeapHost owner，独立编译使用不同Host。SQLExecutionRDD与Task iterator保持原并发执行；实际NativeBatchRDD.region/observer所需PP元数据只在owner访问，外发执行制品须为既有不可变native描述或opaque操作，不能把可解引用LP/PP/Borrow留在Task闭包。未来共享cache应选同一Host域并按可达子图保留；当前禁cache注册不能认证跨query缓存。
 
 #### PlanningRDD与原生执行制品交接（已接线，验证范围见正文）
 
@@ -612,13 +612,23 @@ owner-local `MaterializationFuture` 仅借用 outcome 并读取纯native readine
 
 同owner入口、Root/Member、PlanningRDD制品与失败/Future交接已经在隔离源码贯穿，原NativeRead/AQE有上述限定验证。两类源关系、长期cache及全家族同快照验收仍是解除旧回链保护的门槛；不能以基础绿测或一个小环提前放行，也不新增第二shutdown/调度权威。
 
-NativeReadPlanningApplication持唯一PlanningHeapHost，默认catalog/hints/experimental/diagnostics在该owner创建并作为显式外部Root；advanced组装要求同Host Roots。caller只捕获原请求上下文，Connection/LP/Session/QE/to_rdd/lower在owner内执行；配置callback在owner调用并释放，其局部Borrow不存回外部。Session持真实Members及受控同Connection/SQLConf租约，不反持App/Root/dispatcher。lower只消费PlanningRDD局部view，成功出口seal后交同一native core和不可变制品；dispatcher没有close/collect/executor出口，也不创建跨owner同步桥。
+NativeReadPlanningApplication默认只持共享原生Runtime/Context及其服务，每次compile新建查询级PlanningHeapHost；catalog/hints/experimental/diagnostics在该查询owner创建并作为局部显式外部Root。advanced组装显式提供Host及同Host Roots时保留该指定域，不自动搬迁受管对象。caller只捕获原请求上下文，Connection/LP/Session/QE/to_rdd/lower在owner内执行；配置callback在owner调用并释放，其局部Borrow不存回外部。Session持真实Members及受控同Connection/SQLConf租约，不反持App/Root/dispatcher。lower只消费PlanningRDD局部view，成功出口seal后交同一native core和不可变制品；dispatcher没有close/collect/executor出口，也不创建跨owner同步桥。
 
 observer不再使用legacy native registry、token索引或release_native清理GC图。外部FactoryEnvelope/ObserverEnvelope持实际managed Factory/State的Root与同Control dispatcher，managed字段只存Member；native Runtime保存原snapshot/generation事实及producer guards，Submission无回指。App facade可先释放，活factory/observer/Future根与leases继续保heap；close在根、借用、lease或admitted工作尚存时拒绝并保持可用。显式observer关闭先结算pending Outcome并由原Completion发布，释放producer根后才撤State根；最终停止仍只有原OwnerLifecycle一个权威。
 
-固定依据仍为Spark 4.0.1 EventLoop独占线程、SQLExecution上下文捕获与ShuffleQueryStage物化；C++同步调用采用close-drain、owner inline重入及显式根适配。Task/Worker错误和并发执行协议没有迁入GC。下面具名报告认证各自旧切片，不能替代本次view/core、Member/Future与原消费者的集中验证。
+固定依据为Spark 4.0.1 QueryExecution的查询级惰性规划、AdaptiveSparkPlanExec实例锁/物化事件队列、SQLExecution上下文捕获与ShuffleQueryStage物化。DAGScheduler EventLoop只作为共享调度状态串行化依据，不作为跨查询SQL规划串行化依据；C++同步调用采用close-drain、owner inline重入及显式根适配。Task/Worker错误和并发执行协议没有迁入GC。下面具名报告认证各自旧切片，不能替代本次view/core、Member/Future与原消费者的集中验证。
 
 覆盖请求并发恢复、close排空/重入、observer独立实例/关闭及原恢复场景；不将其外推为成熟GC或完整AQE控制已完成。固定collector取证确认公开atomic marking/sweeping可用，但Heap析构不是全图终结；后续必须先撤所有根/消息捕获，在owner独立teardown安全栈边界回收并确认归零。后继已加入固定依赖配方及正式HeapHost。首轮测试缺完整类型include导致编译失败，已补头并静态复审；本轮未重跑PG，不沿旧PG报告外推当前制品正式入口全覆盖。
+
+<a id="query-planning-owner-isolation"></a>
+**查询间规划隔离（实现已修改，未运行验收）。** 默认SELECT与写入输入共用上述查询级编译入口，独立请求不再排入一个应用级owner队列；同次编译的准备子查询、Session/QE、RDD元数据和AQE观察者仍属于同一域。Runtime持不可变实例配置，每次编译独立Connection；Context的RDD/Shuffle编号使用原子分配，LocalProperties沿既有线程上下文捕获/恢复，原生服务不保存规划根。没有新增执行阶段、wire协议、调度器、跨heap引用或长期缓存注册。
+
+局部Host facade在compile返回或失败展开时释放；construction和协作者外部根按作用域撤销，返回制品的factory/observer/Future通过既有Root/dispatcher lease继续保留原Control，最后持有退出才由原OwnerLifecycle排空终结。一次编译的取消或失败不关闭其他域或共享Runtime；不把整个Task/Worker执行迁入owner。每个仍存活的域保留独立heap/线程，其总量随现有查询/结果/观察者生命周期变化；本次没有新增规划线程池或heap配额，也未测量吞吐、延迟和资源开销。
+
+固定依据为Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：`QueryExecution.scala`的lazyAnalyzed/lazyOptimizedPlan/lazySparkPlan/executePhase，`LazyTry.scala`的包装实例初始化锁，`Analyzer.scala`的AnalysisContext ThreadLocal，`AdaptiveSparkPlanExec.scala`的实例lock、withFinalPlanUpdate及查询级AdaptiveExecutionContext，以及`SQLExecutionSuite.scala`的并发查询和fork-join用例。保留差异是standalone cppgc每heap单mutator，因此以每次编译独立owner适配；没有声称完整迁移Spark的所有并发机制。
+
+本项完成条件及断言依据：阻塞一个真实配置owner回调时，另一写入输入编译与先前查询factory仍可完成；取消阻塞请求后独立制品有效；失败保留SQLSTATE且下一请求可编译；释放App后factory及Shuffle observer仍可使用原域，最后制品释放不再保留Runtime。前两项依据上述Spark查询/实例隔离，其余沿本节Root/lease及错误合同。配套源为`native_read_planning_test.cpp::independent_query_planning_owners`与既有`application_release_keeps_actual_observer_owner`，原advanced同Host及foreign-root拒绝断言继续保留。按用户要求未编译、未运行测试或文档检查；真实并发、AQE完成/取消/迟到事件与正式PG入口的运行验收仍待补，不能用测试源码或旧报告宣布本项通过。
+
 
 <a id="planning-collector-dependency-proposal"></a>
 #### 成熟collector依赖与owner heap宿主（基础已验证，整图未完成验收）
