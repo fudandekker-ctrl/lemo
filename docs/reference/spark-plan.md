@@ -2827,6 +2827,21 @@ metricTerm、produce、consume 和三种 evaluate helper 明确 mock，在上下
 
 固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` basicPhysicalOperators.scala:313–420 的 SampleExec 全文，SparkPlan.scala 的 session 捕获/makeCopy 和 SQLMetrics.createMetric。核读 DataFrameStatSuite 的固定 seed、双分区、有放回/无放回样本断言；WholeStageCodegenSuite 检索未找到 Sample 专门断言，不能据此认证抽样。未运行上游用例，sampler/RNG 内部与随机重试恢复未迁移；RDD 分支只核读本节点调用链。
 
+<a id="sample-native-adaptation-decision"></a>
+**原生适配对账（方案待确认，未修改执行实现）：** 固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 SampleExec、RDD.randomSampleWithRange、RandomSampler.scala 中 BernoulliCellSampler/PoissonSampler、PartitionwiseSampledRDD 与 XORShiftRandom.scala 已核读相关实现；固定 DuckDB 2.0.0 的 physical_streaming_sample.cpp、plan_sample.cpp、sample_options.cpp、random_engine.cpp 和 same_seed_same_sample.test/parallel_sample.test 已核读相关片段。未运行两边测试。
+
+| 合同 | Spark 固定源码 | DuckDB 固定源码及适配边界 |
+|---|---|---|
+| 无放回范围 | 每个输入发生次数取一个 XORShiftRandom 值，判断 `lower <= x < upper`；分区 seed 为 Long 回绕的 `seed + index` | BERNOULLI 每行使用 PCG32 派生随机数并判断 `rand <= percentage`；只有单一比例。差值 `upper-lower` 不能保留共享 seed 下的区间互补关系，不能直接冒充任意 Sample 范围 |
+| seed | Spark Long 位模式，包括负值，由 XORShift hashSeed 初始化 | SampleOptions 的构造对负数视为未指定；RandomEngine 构造遇任意负值从系统重新播种。即使通过 SetSeed 写入 unsigned 位模式，也会在 PhysicalStreamingSample 创建 int64 state 时重新遇负值语义。不能无声复制负 seed 或溢出的分区 seed 并宣称 repeatable |
+| 重放与输入顺序 | sampler 每次 compute 由分区 seed 重建；同一输入顺序是同一样本的前提，原 PartitionwiseSampledRDD 单独标识 unordered 来源 | repeatable 的原生 StreamingSample 禁止并行 OperatorState；相同引擎/输入顺序/有效 seed 的重复样本有源用例。随机序列不与 Spark 相同；输入自身顺序不稳定不能据 repeatable 承诺逐行一致 |
+| 放回 | PoissonSampler 输出每个发生次数的非负重复数，SampleExec 禁 gap sampling | 本次核读的 StreamingSample 只有 Bernoulli/System，不提供该 Poisson 分支。Reservoir 是独立有界样本机制，不能替代用户 Sample 或放回语义 |
+| Worker 承载 | 自有 LP/PP 字段及 BasicOperators 选择仍需接线 | 当前 native fragment admission 不接纳 LOGICAL_SAMPLE；既有 RangeSample 是 Shuffle 边界 sketch/resample 的独立合同。一般用户 Sample 需要显式 Task 内采样描述、seed/Partition 绑定与恢复资格，不能借用 Range 角色或简单 random Filter 绕过 |
+
+建议首个实现范围为 **DuckDB 原生无放回 Bernoulli**：只资格 `lower=0`、有限 `0<=upper<=1`、非负且加实际分区索引不溢出的 seed；其余值和放回分支明确拒绝。每个原输入分区由 Task 恢复同一实际 seed，保持完整原生列/NULL/重复输入发生次数与一对一分区，不新增 C++ 行/RNG 内核。零率与全率使用确定性空/透传边界，不能让原生 `<=` 在零率上偶然选中一行。不承诺同 seed 与 Spark 选中同一批行，也不认证 randomSplit 互补区间。需确认该可见差异及新增受控 Task 采样合同的范围后再实施；不得先放宽普通 LogicalSample/随机表达式准入。
+
+拟涉及既有 owners：execution 的 BasicOperators/SampleExec/typed backend 与 QE 准入，spark_task 的实际父输出/分区绑定，integration 的 Generator 之外的正确 Sample 描述，以及 native_fragment 的受控采样能力与 Worker 恢复校验；计算继续交 DuckDB LogicalSample，网络/状态布局保持原所有者。若保持严格 Spark 区间/随机序列，则须另议 DuckDB 内兼容机制，不在本次静默另造 sampler。需要的断言为 LP→PP 字段、实际分区/seed 拒绝、空/全率/空输入/重复与NULL原值、跨实例同制品重放、失败清理及不支持域拒绝；实际随机结果与性能均未验证。**本次仅源码对账及范围方案，无执行代码改动、编译或测试。**
+
 [SampleExec](../../modules/query/execution/include/lemo/execution/sample_exec.hpp)实际组合 UnaryExecNode 和 CodegenSupport（原 helper 保证唯一 SparkPlan/GC 根），保留 lowerBound Double、upperBound Double、withReplacement Boolean、seed Long、child SparkPlan 五字段。child 由 unary 根存储，四个标量不成为 Catalyst 表达式；output 保留 child 的顺序/重复槽和完整属性身份，outputPartitioning 直接透传，outputOrdering 保默认空；references/producedAttributes 为空，usedInputs 显式为空，输入 distribution/order 要求保原 unary 默认值。
 
 物理 case class 不含概率范围/差值/finite 校验，故构造保留反向、负数、超界、无穷、NaN、signed zero 与 Long 两端值，不把 LP 或 sampler 的校验提前搬入。对比 Scala 2.13.16 SyntheticMethods.equalsCore/equalsCaseClassMethod、Statics.doubleHash：原生 double 字段按 primitive == 比较，同对象仍可 fast-equal；不同 NaN 副本不等，正负零相等且 hash 一致。native hash 数值不承诺等于 JVM MurmurHash3，字段和孩子均独立参与结构键，复制/子替换/表达式重写保留具体类型和五字段。
