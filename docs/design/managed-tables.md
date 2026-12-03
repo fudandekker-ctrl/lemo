@@ -70,6 +70,15 @@ native 表 action 在完整选中集合交接后发出 NativeTablePartitionRecei
 
 日志损坏、身份或元信息 endpoint 不匹配时拒绝恢复，不猜测释放。停服时尚未完成的收尾可留待下次启动；没有 TTL 或租约到期释放。未保存交接证据的旧 `resident-tx-*` 活跃事务不自动迁移或解除。新作用域不提供跨表一致快照；历史版本过期和文件回收遵守下述持久维护合同。
 
+读取作用域管理器使用两个固定执行线程轮转处理作用域，每个作用域至多一个在途收尾；待处理工作留在原持久日志和作用域集合中，不为每个查询创建线程或额外无界作业队列。只有本地退出及全部参与者关闭证明齐备后，才按原 transaction ID 和原终态调用 TM；失败后保留日志并延后重试。一个慢 RPC 不独占全部执行资源，但两个执行线程均阻塞时仍会等待，不承诺任意饱和负载下的完成期限。停服停止接纳新轮询，使用独立于用户查询取消的上下文取消本地 RPC 等待，并等待两个执行线程退出；取消不证明远端回滚或未执行，未知结果保留日志供重启后按原终态重放。底层持久文件 I/O 仍不保证可中断。
+
+后台隔离参考固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [TaskResultGetter](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/TaskResultGetter.scala) 及 [TaskResultGetterSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/scheduler/TaskResultGetterSuite.scala) 的远端结果丢失与重试断言：耗时远端操作交给固定后台执行资源，状态权威仍留在原所有者。这里只采用隔离原则，两个执行线程、作用域轮转和持久读取收尾是 Lemo 适配，不移植 Spark 的结果队列或 Task 重算。停止等待使用固定 gRPC 1.76.0 `ClientContext::TryCancel` 的线程安全、尽力取消合同，并核对同版本 `client_callback_end2end_test.cc` 的取消及完成状态竞争；不把取消当作事务终态。上游测试未执行。
+
+`metadata_read_scope` 使用真实读取管理器、持久日志和回环 gRPC peer，覆盖慢收尾与独立作用域推进、并发上限、同作用域不重入、本地及远端退出证明、回复丢失后的原身份重试，以及停服取消等待和重启后保留 committed/aborted 意图。peer 控制回复和模拟事务终态，不替代真实 TM 的事务原子性或物理多机验收；实际执行结果以 runner 报告为准。
+
+<a id="metadata-read-close-integration-validation"></a>
+**读取收尾的 QueryService 集成补证（证据缺口；L2，待专项处理）**：主 owner 为本节，接收人待分配。两个执行线程的实现已通过 `metadata_read_scope` 回环交接及 `read_adapter_api`，模块边界和文档检查通过；QueryService 集成尚未验收。在 `9992a4de8` 加本项修改的源码上，`plan_service` 构建因未修改的 `catalyst_analyzer_read.cpp` 对不完整类型 `Stack` 做 cast 而停止，零测试执行；这属于现有规划源码编译阻断，不是读取收尾断言失败。下一步由[Generate 原生接线](../reference/spark-plan.md#native-collection-generate)的规划 owner 处理编译阻断，再执行 `plan_service` 核对现有取消、服务停止和读取恢复交接；未完成前不把本项局部证据视为完整集成验收，也不扩大为规划器修复。重新进入 L1 的条件是该构建入口恢复可用。
+
 验证分层：`iceberg_store` / `metadata_runtime` 覆盖取消围栏、迟到 Begin、终态重放及保护隔离；`cluster_registry` 覆盖 draining、身份不匹配和无成员记录时不确认；resident 专项覆盖正常查询收尾、获取/结束响应丢失，以及保留真实 query/Worker 身份、模拟关闭确认尚未落盘的 Master 重启恢复。该重启场景不等于所有指令级崩溃窗口均已实测；运行证据以 runner 报告为准。
 
 职责依据为 PostgreSQL 17.4 的 [snapmgr.c](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/utils/time/snapmgr.c) 中 GetTransactionSnapshot、ResOwnerReleaseSnapshot 和 AtEOXact_Snapshot：事务内部登记快照引用，在合法退出边界解除引用，终态清理失败不撤销业务结果；同时检查其 [transactions.sql](https://github.com/postgres/postgres/blob/REL_17_4/src/test/regress/sql/transactions.sql) 的事务终结边界。这里只采用职责与退出顺序，分布式参与者日志和关闭确认是 Lemo 的适配，没有移植 PG 的进程模型、MVCC 或跨表隔离。标准文件与提交继续使用固定 iceberg-cpp 实现；未运行上游测试。

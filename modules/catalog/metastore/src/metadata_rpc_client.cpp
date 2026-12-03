@@ -150,17 +150,19 @@ MetadataRead MetadataClient::begin_read_transaction(const MetadataTable &t,const
     if (snapshot_only) q.set_snapshot_only(true);
     auto r=exchange<wire::MetadataRead>(endpoint_,q,&wire::Metadata::Stub::BeginReadTransaction,300000,cancelled);return protobuf::from_wire(r);
 }
-void MetadataClient::commit_read_transaction(const MetadataTable &t,const std::string &id) {
+void MetadataClient::commit_read_transaction(const MetadataTable &t,const std::string &id,
+                                             const CancellationContext &cancelled) {
     wire::MetadataReadTransactionRequest q;*q.mutable_table()=protobuf::to_wire(t);q.set_transaction_id(id);
-    (void)exchange<wire::Empty>(endpoint_,q,&wire::Metadata::Stub::CommitReadTransaction);
+    (void)exchange<wire::Empty>(endpoint_,q,&wire::Metadata::Stub::CommitReadTransaction,300000,cancelled);
 }
 void MetadataClient::abort_read_transaction(const MetadataTable &t,const std::string &id) {
     wire::MetadataReadTransactionRequest q;*q.mutable_table()=protobuf::to_wire(t);q.set_transaction_id(id);
     (void)exchange<wire::Empty>(endpoint_,q,&wire::Metadata::Stub::AbortReadTransaction);
 }
-void MetadataClient::cancel_read_acquisition(const MetadataTable &t,const std::string &id) {
+void MetadataClient::cancel_read_acquisition(const MetadataTable &t,const std::string &id,
+                                             const CancellationContext &cancelled) {
     wire::MetadataReadTransactionRequest q;*q.mutable_table()=protobuf::to_wire(t);q.set_transaction_id(id);
-    (void)exchange<wire::Empty>(endpoint_,q,&wire::Metadata::Stub::CancelReadAcquisition);
+    (void)exchange<wire::Empty>(endpoint_,q,&wire::Metadata::Stub::CancelReadAcquisition,300000,cancelled);
 }
 void MetadataClient::record_write_attempt(const MetadataWrite &write, const MetadataFile &file,
                                           const std::string &worker, bool closed, const std::string &previous_worker,

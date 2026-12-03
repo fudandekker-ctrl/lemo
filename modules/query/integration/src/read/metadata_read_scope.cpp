@@ -6,6 +6,7 @@
 #include "lemo/common/wire_text.hpp"
 #include "lemo/common/durable_metadata.hpp"
 #include <condition_variable>
+#include <array>
 #include <algorithm>
 #include <fstream>
 #include <iomanip>
@@ -88,6 +89,9 @@ public:
     bool done=false;
     int requested_end=-1;
     bool local_exit_seen=false;
+    // Protected by the manager mutex, independently of the durable scope state.
+    bool polling=false;
+    std::chrono::steady_clock::time_point poll_after{};
     Scope(ReadState value,fs::path file):state(std::move(value)),path(std::move(file)) {}
     void save(ReadState next) {durable_metadata::write(path,encode(next));state=std::move(next);}
     MetadataRead acquire(const MetadataTable &table,int64_t revision,const std::string &expected_id,
@@ -130,7 +134,8 @@ public:
             auto next=state;next.desired=requested_end;save(std::move(next));
         } catch(const std::exception &e) {deferred(e);}
     }
-    void poll(const MetadataReadManager::DrainObserver &observe) {
+    void poll(const MetadataReadManager::DrainObserver &observe, const CancellationContext &stopped) {
+        stopped();
         std::vector<std::pair<std::string,SchedulingWorker>> targets;ReadState snapshot;
         {std::lock_guard<std::mutex> guard(mutex);if(done)return;
             if((state.desired<0 && requested_end>=0) || (!state.local_drained && local_exit_seen)) {
@@ -143,6 +148,7 @@ public:
             snapshot=state;
             for(const auto &p:state.workers)if(!p.second.closed && !watching.count(p.first))targets.emplace_back(p.first,p.second.worker);}
         for(const auto &p:targets) {
+            stopped();
             std::weak_ptr<Scope> weak=shared_from_this();
             observe(p.second,snapshot.query,[weak,key=p.first] {
                 if(auto scope=weak.lock()) {std::lock_guard<std::mutex> guard(scope->mutex);
@@ -155,9 +161,10 @@ public:
             snapshot=state;}
         MetadataClient client(Endpoint::parse(snapshot.endpoint));
         for(const auto &r:snapshot.reads) {
-            if(snapshot.desired==1)client.commit_read_transaction(r.table,r.id);
-            else client.cancel_read_acquisition(r.table,r.id);
+            if(snapshot.desired==1)client.commit_read_transaction(r.table,r.id,stopped);
+            else client.cancel_read_acquisition(r.table,r.id,stopped);
         }
+        stopped();
         std::lock_guard<std::mutex> guard(mutex);
         durable_metadata::erase(path);done=true;
     }
@@ -165,37 +172,63 @@ public:
 }
 struct MetadataReadManager::Impl {
     Endpoint endpoint;fs::path root;
-    std::mutex mutex;std::condition_variable wake;
+    std::mutex mutex,stop_mutex;std::condition_variable wake;
     bool stopping=false,active=false;int lock=-1;
-    DrainObserver observe;std::thread thread;
+    DrainObserver observe;std::array<std::thread,2> threads;
+    CancellationSource stop_source;
+    std::string last_polled;
     std::map<std::string,std::shared_ptr<Scope>> scopes;
     Impl(Endpoint e,fs::path p):endpoint(std::move(e)),root(fs::absolute(p).lexically_normal()) {}
     ~Impl() {stop();if(lock>=0)::close(lock);}
     void stop() {
+        std::lock_guard<std::mutex> stopping_guard(stop_mutex);
         {std::lock_guard<std::mutex> guard(mutex);stopping=true;wake.notify_all();}
-        if(thread.joinable())thread.join();
+        // Cancelling this wait says nothing about the remote transaction. Its
+        // durable desired outcome remains available for same-identity replay.
+        stop_source.cancel();
+        for(auto &thread:threads)if(thread.joinable())thread.join();
         std::lock_guard<std::mutex> guard(mutex);observe={};
     }
     void run() {
+        const auto stopped=CancellationContext{}.with(stop_source.token());
         std::unique_lock<std::mutex> guard(mutex);
         while(!stopping) {
-            std::vector<std::shared_ptr<Scope>> work;
-            for(const auto &item:scopes)work.push_back(item.second);
-            const auto observer=observe;guard.unlock();
-            for(const auto &scope:work)try {scope->poll(observer);}catch(const std::exception &e) {deferred(e);}
-            guard.lock();
-            for(auto it=scopes.begin();it!=scopes.end();) {
-                std::lock_guard<std::mutex> state_guard(it->second->mutex);
-                if(it->second->done)it=scopes.erase(it);else ++it;
+            auto selected=scopes.end();
+            const auto now=std::chrono::steady_clock::now();
+            auto next_poll=now+std::chrono::milliseconds(250);
+            auto it=scopes.upper_bound(last_polled);
+            for(size_t remaining=scopes.size();remaining;--remaining) {
+                if(it==scopes.end())it=scopes.begin();
+                if(!it->second->polling) {
+                    if(it->second->poll_after<=now) {selected=it;break;}
+                    next_poll=std::min(next_poll,it->second->poll_after);
+                }
+                ++it;
             }
-            wake.wait_for(guard,std::chrono::milliseconds(250),[&] {return stopping;});
+            if(selected==scopes.end()) {wake.wait_until(guard,next_poll);continue;}
+            const auto id=selected->first;
+            const auto scope=selected->second;
+            last_polled=id;scope->polling=true;
+            const auto observer=observe;guard.unlock();
+            try {scope->poll(observer,stopped);}
+            catch(const Cancelled &) { /* Stop retains pending state, not a remote rollback. */ }
+            catch(const std::exception &e) {deferred(e);}
+            guard.lock();
+            scope->polling=false;
+            scope->poll_after=std::chrono::steady_clock::now()+std::chrono::milliseconds(250);
+            {
+                std::lock_guard<std::mutex> state_guard(scope->mutex);
+                if(scope->done)scopes.erase(id);
+            }
+            wake.notify_all();
         }
     }
 };
 MetadataReadManager::MetadataReadManager(Endpoint endpoint,fs::path root):impl_(std::make_shared<Impl>(std::move(endpoint),std::move(root))) {}
 MetadataReadManager::~MetadataReadManager() {impl_->stop();}
 void MetadataReadManager::activate(DrainObserver observe) {
-    auto &p=*impl_;std::lock_guard<std::mutex> guard(p.mutex);require(!p.active,"read manager already active");
+    auto &p=*impl_;std::unique_lock<std::mutex> guard(p.mutex);
+    require(!p.active && !p.stopping,"read manager already active or stopped");
     fs::create_directories(p.root);durable_metadata::sync_directory(p.root.parent_path());
     p.lock=::open((p.root/"owner.lock").c_str(),O_CREAT|O_RDWR|O_NOFOLLOW|O_CLOEXEC,0600);
     require(p.lock>=0 && ::flock(p.lock,LOCK_EX|LOCK_NB)==0,"read manager already owned");
@@ -208,7 +241,9 @@ void MetadataReadManager::activate(DrainObserver observe) {
         next.local_drained=true; // Previous owner process exited; remote proofs remain mandatory.
         scope->save(std::move(next));p.scopes.emplace(scope->state.id,std::move(scope));
     }
-    p.observe=std::move(observe);p.active=true;p.thread=std::thread([owner=impl_] {owner->run();});
+    p.observe=std::move(observe);p.active=true;
+    try {for(auto &thread:p.threads)thread=std::thread([owner=impl_] {owner->run();});}
+    catch(...) {guard.unlock();p.stop();throw;}
 }
 std::shared_ptr<MetadataReadScope> MetadataReadManager::create() {
     auto &p=*impl_;std::lock_guard<std::mutex> guard(p.mutex);require(p.active && !p.stopping,"read manager not active");

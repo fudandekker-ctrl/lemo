@@ -302,6 +302,7 @@ lemo_label_tests(ut
   task_protocol log_record transport_channel_cache
 )
 lemo_label_tests(it
+  metadata_read_scope
   query_preparation query_write_preparation
   catalyst_push_foldable_into_branches
   catalyst_optimize_window_functions
@@ -586,6 +587,7 @@ lemo_label_tests(frontend
   pg_window_frames pg_window_initialization pg_window_prefix pg_window_values
 )
 lemo_label_tests(table
+  metadata_read_scope
   catalog_contracts internal_metadata_contracts catalog_client_api
   pg_iceberg_master_scan
   pg_hdfs_iceberg_master_scan_real
