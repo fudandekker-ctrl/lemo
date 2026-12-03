@@ -24,9 +24,10 @@ class MetadataClient {
         const std::string &expected_metadata, int64_t older_than_ms, int32_t retain_last, int32_t retain_metadata = 2);
     MetadataMaintenance maintenance_status(const MetadataTable &, const std::string &operation);
     explicit MetadataClient(Endpoint endpoint) : endpoint_(std::move(endpoint)) {}
-    MetadataCatalogDescription describe_catalog_v2(const std::string &);
+    MetadataCatalogDescription describe_catalog_v2(const std::string &, const CancellationContext & = {});
     MetadataTableDescription describe_table_v2(const MetadataTable &, const CancellationContext & = {});
-    MetadataTableDescription describe_table_version(const MetadataTable &, const std::string &metadata_uri);
+    MetadataTableDescription describe_table_version(const MetadataTable &, const std::string &metadata_uri,
+        const CancellationContext & = {});
     MetadataTableDescription describe_layout(const MetadataTable &,const std::string &metadata_uri);
     void attach_catalog(const std::string &name, const std::string &connector,
                         const std::string &warehouse, const std::string &operation);

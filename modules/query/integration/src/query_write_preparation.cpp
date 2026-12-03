@@ -88,7 +88,7 @@ QueryWritePreparer::QueryWritePreparer(ScopedQueryCompiler lower_with_scope, Que
                     }
                     const auto table = internal_target(target.source_name);
                     const auto target_write = lemo::prepare_managed_iceberg_target(
-                        client, table, statement, *planning_runtime, operation, pg_receipt);
+                        client, table, statement, *planning_runtime, operation, pg_receipt, check_cancelled);
                     check_cancelled();
                     auto plan = lower_with_scope(statement.query, statement.rewrite_files.empty() ? partitions : 1,
                         principal, check_cancelled, target_write.delete_equality, statement.rewrite_files,false,engine,&jobs,true);

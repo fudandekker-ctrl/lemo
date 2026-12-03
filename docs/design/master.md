@@ -508,6 +508,10 @@ Spark v4.0.1 [resourceOffers/resourceOfferSingleTaskSet](https://github.com/apac
 
 生产入口通过 `resolve_native_sources` 在每个固定来源获取前后检查取消，进入原生编译前再次检查；写入准备在目标目录读取、目标格式规划及输入编译之间也检查。受管读取获取将同一上下文传给 `MetadataReadScope::acquire`、`MetadataClient::begin_read_transaction` 及其必要的表身份查询；Master manifest 扫描的容量回退沿原 transaction ID 重放获取，也携带该上下文。已进入的 gRPC 等待通过既有 `ClientContext::TryCancel` 退出，原 300000ms 期限保持。该行为适用于 SELECT 和写入输入准备，不新增线协议、RPC 方法或 TM 终态。
 
+源表 Describe 的当前版本和固定历史版本查询，以及写入目标准备的 `DescribeCatalog`、`DescribeTableVersion`，也沿同一规划上下文取消客户端等待，保留原 300000ms 期限与固定身份/版本校验。这些调用仅描述目标或来源，不建立持久写入；不将已取消上下文传入写入 begin、seal、commit、abort 或恢复收尾。写入回执查询及其他维护/描述入口不据此声明可取消，原生编译和 manifest 扫描仍受下述剩余边界约束。
+
+`query_preparation` 的回环 gRPC 场景经过生产 `FixedSourceResolver`，分别覆盖当前/历史源表 Describe；`query_write_preparation` 经过生产 `QueryWritePreparer` 和目标描述适配，分别阻塞目录或历史版本读取。断言覆盖提前取消不发 RPC、在途取消先于非协作服务端退出、独立描述不受影响、固定身份保留，以及写入取消后没有后续描述或输入编译；正常写入准备对照推进到输入编译入口后以测试哨兵结束，不代表完整写入执行或提交验证。运行结论以实际 runner 报告为准。
+
 客户端等待退出不证明服务端未建立读取事务或已经退出。读取获取前仍先持久记录原 transaction ID，异常沿原作用域记录结束意图；TM 的取消获取围栏、远端参与者关闭确认和重启恢复继续遵守[可恢复读取作用域](managed-tables.md#自动释放的目标与尚未闭合处)。收尾使用独立于已取消规划上下文的原身份调用，不因用户取消而再次被中断或直接解除 pin。
 
 固定上游依据为 Spark 4.0.1、提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [DAGScheduler.handleJobCancellation](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala)、[TaskContextImpl.markInterrupted/killTaskIfInterrupted](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/TaskContextImpl.scala)、[InterruptibleIterator.hasNext](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/InterruptibleIterator.scala)，以及 [Executor.killTask](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/executor/Executor.scala)、[SparkContext.setJobGroup](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/SparkContext.scala) 和 [JobCancellationSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/JobCancellationSuite.scala) 的 job group 屏障、可中断任务及 TaskReaper 场景。采用原上下文记录取消、消费边界检查和阻塞操作配合退出的约束；Spark 的线程中断默认关闭，不能将其解释为任意调用立即停止。Lemo 使用 C++ 原查询裁决、可订阅上下文和 gRPC 定向取消，不移植 JVM 线程中断、TaskReaper 杀进程或 Spark 的 Task 生命周期；持久读取获取的未知结果及收尾是本项目适配。上游测试未运行。
@@ -518,7 +522,7 @@ QueryService 的 caller 名额覆盖规划、等待执行及结果/表交接线�
 
 固定 DuckDB 2.0.0 的 [ClientContext::Interrupt/InterruptCheck](https://github.com/duckdb/duckdb/blob/v2.0.0/src/main/client_context.cpp#L1014) 通过引擎中断标记与消费检查协作；[Optimizer::RunOptimizer](https://github.com/duckdb/duckdb/blob/v2.0.0/src/optimizer/optimizer.cpp#L130) 在规则入口检查中断，不承诺任意单条规则或阻塞 I/O 即时退出。当前原生规划调用前后的 `PlanningCheck` 不等于已把 Query 取消关联到该原生 Connection。源码核对不证明该关联已实现；本次 caller/RPC 证据不能外推为原生编译在途取消或退出延迟保证。
 
-剩余范围：原生 DuckDB 编译、Master 本地 manifest I/O、写入目标准备和其他元信息 RPC 尚未因此获得在途取消。检查与下一次调用之间的竞争也不提供原子“取消即停止”保证；受控 caller 饱和场景不证明真实存储压力下的退出延迟、吞吐或容量。父问题继续按 L2 保留剩余取证，不宣称全部规划可立即中断；下一步先核对原生 Connection 的取消关联、查询入口重置/抑制中断时的行为及生命周期，再决定最小适配和验证，不能仅调用一次 Interrupt 就推定所有编译路径可中断。
+剩余范围：原生 DuckDB 编译、Master 本地 manifest I/O、写入目标分区值的原生绑定，以及未接入规划上下文的其他元信息 RPC 尚未因此获得在途取消。检查与下一次调用之间的竞争也不提供原子“取消即停止”保证；受控 caller 饱和场景不证明真实存储压力下的退出延迟、吞吐或容量。父问题继续按 L2 保留剩余取证，不宣称全部规划可立即中断；下一步先核对原生 Connection 的取消关联、查询入口重置/抑制中断时的行为及生命周期，再决定最小适配和验证，不能仅调用一次 Interrupt 就推定所有编译路径可中断。
 
 <a id="fetch-failure-coalescing"></a>
 ### FetchFailed 事实汇聚与恢复窗口

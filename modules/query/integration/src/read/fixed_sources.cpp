@@ -490,7 +490,7 @@ TableDefinition FixedSourceResolver::operator()(const std::string &name,
         MetadataClient client(*catalog_endpoint_);
         const auto id=resolve_metadata_table(dynamic?*dynamic:remote->second);
         if(access==SourceAccess::Describe){
-            const auto description=snapshot?client.describe_table_version(id,snapshot->metadata_uri).table:client.describe_table(id);TableDefinition result;result.schema=description.schema;
+            const auto description=snapshot?client.describe_table_version(id,snapshot->metadata_uri,check_cancelled).table:client.describe_table(id,check_cancelled);TableDefinition result;result.schema=description.schema;
             if(dynamic)require(description.ownership=="managed","dynamic source is not managed");
             result.snapshot=SourceSnapshot{description.table_id,description.revision,description.metadata,description.snapshot};return result;
         }

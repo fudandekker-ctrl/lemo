@@ -143,12 +143,13 @@ std::optional<MetadataRead> recover_metadata_output(MetadataClient &client,
 }
 ManagedIcebergWriteTarget prepare_managed_iceberg_target(
     MetadataClient &client, const MetadataTable &table, const StatementPlan &statement,
-    NativePlanningRuntime &planning_runtime, const std::string &operation, bool pg_receipt) {
+    NativePlanningRuntime &planning_runtime, const std::string &operation, bool pg_receipt,
+    const CancellationContext &check_cancelled) {
     const auto &target = *statement.insert_target;
-    const auto catalog = client.describe_catalog_v2(table.catalog);
+    const auto catalog = client.describe_catalog_v2(table.catalog, check_cancelled);
     if (catalog.kind != "internal" || !catalog.catalog.managed)
         throw ClusterQueryError("0A000", "INSERT target is not a managed internal catalog");
-    const auto description = client.describe_table_version(table, target.snapshot->metadata_uri);
+    const auto description = client.describe_table_version(table, target.snapshot->metadata_uri, check_cancelled);
     const auto &base = description.table;
     require(base.table_id == target.snapshot->table_id && base.revision == target.snapshot->catalog_revision &&
             base.snapshot == target.snapshot->snapshot_id && base.schema == target.source_schema,
