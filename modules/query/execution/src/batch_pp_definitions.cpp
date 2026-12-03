@@ -147,12 +147,15 @@ metric::SQLMetric::Ptr GenerateExec::native_output_rows_metric(const std::shared
     auto access = catalyst::CurrentAccess::get();
     if (native_observation_) return access.local(native_observation_)->native_output_rows_metric(expected_context);
     const auto explode = access.cast<const catalyst::ExplodeBase>(generator());
-    if (!explode || !explode->resolved() ||
-            (!access.cast<const catalyst::Explode>(generator()) &&
-             !access.cast<const catalyst::PosExplode>(generator()))) return {};
-    const auto type = explode->child()->data_type().id();
+    const auto inline_generator = access.cast<const catalyst::Inline>(generator());
+    if (!inline_generator && (!explode || (!access.cast<const catalyst::Explode>(generator()) &&
+            !access.cast<const catalyst::PosExplode>(generator())))) return {};
+    if (!generator()->resolved() ||
+            (inline_generator && inline_generator->check_input_data_types().is_failure())) return {};
+    const auto input = inline_generator ? inline_generator->child() : explode->child();
+    const auto type = input->data_type().id();
     if (type != duckdb::LogicalTypeId::LIST && type != duckdb::LogicalTypeId::ARRAY &&
-            type != duckdb::LogicalTypeId::MAP) return {};
+            !(explode && type == duckdb::LogicalTypeId::MAP)) return {};
     // An unhosted PP fixture has no source SQLMetric to update. A captured
     // Session with a missing Context still fails through metrics(), as before.
     auto session = access.local(metrics_.get<0>());
