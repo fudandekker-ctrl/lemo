@@ -116,6 +116,11 @@ public:
     // retries and reports confirmation to the authoritative resource ledger.
     bool close_query(size_t worker);
     bool close_query(const SchedulingWorker &worker);
+    // After detach: bounded first-close fanout, independent of user cancellation.
+    // Observer runs on this caller only; false/error remains Registry-owned.
+    // Drains every accepted call before returning or propagating observer errors.
+    void close_queries(std::vector<SchedulingWorker> workers,
+        const std::function<void(const SchedulingWorker &,bool,std::exception_ptr)> &observer);
     // Exact registrations that acquired a reservation, including unknown sends.
     // Owned descriptors survive Backend member compaction. Read after detach.
     std::vector<SchedulingWorker> cleanup_workers() const;
@@ -217,6 +222,7 @@ private:
     bool detached_ = false;
     AsyncWorkPool *transport_pool_ = nullptr, *result_pool_ = nullptr;
     AsyncWorkPool *preparation_pool_ = nullptr, *sender_pool_ = nullptr;
+    std::shared_ptr<AsyncWorkPool> cleanup_pool_;
     DispatchBudget *dispatch_budget_ = nullptr;
     std::function<void()> wake_scheduler_;
     bool validation_busy_ = false;
@@ -264,6 +270,8 @@ private:
     DispatchBudget dispatch_budget_;
     AsyncWorkPool preparations_, senders_;
     AsyncWorkPool transport_{8}, results_{4};
+    // Shared, bounded cleanup execution; retained by detached query handles.
+    std::shared_ptr<AsyncWorkPool> cleanup_pool_ = std::make_shared<AsyncWorkPool>(4,64);
     std::shared_ptr<SchedulingMutex<std::recursive_mutex>> state_mutex_ =
         std::make_shared<SchedulingMutex<std::recursive_mutex>>();
     std::mutex mutex_; // query-handle registry only; never held while taking state_mutex_

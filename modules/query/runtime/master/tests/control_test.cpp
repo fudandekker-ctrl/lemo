@@ -268,6 +268,93 @@ void backend_close(const fs::path &root) {
             "cleanup changed Worker or Query identity");
     check(ledger_changes == 0, "Backend close bypassed Coordinator resource reconciliation");
 }
+// Real scheduler/backend boundary; only remote close replies are controlled.
+void parallel_query_close() {
+    struct Probe {
+        std::mutex mutex;std::condition_variable changed;
+        bool release_wave=false,release_first=false;
+        unsigned entered=0,active=0,maximum=0,finished=0;
+        std::map<uint16_t,std::pair<bool,std::exception_ptr>> outcomes;
+        std::vector<SchedulingWorker> requests;
+        std::exception_ptr remote_error=std::make_exception_ptr(NetworkError("close reply unknown"));
+        void open() {std::lock_guard<std::mutex> lock(mutex);release_wave=release_first=true;changed.notify_all();}
+        void await(const std::function<bool()> &ready,const char *message) {
+            std::unique_lock<std::mutex> lock(mutex);
+            check(changed.wait_for(lock,std::chrono::seconds(5),ready),message);
+        }
+    };
+    class CloseBackend final : public AsyncBackend {
+    public:
+        explicit CloseBackend(std::shared_ptr<Probe> probe):probe_(std::move(probe)) {}
+        bool close_query(const SchedulingWorker &worker,const std::string &query) override {
+            check(query=="parallel-close" && worker.incarnation=="historical" && worker.registration=="original",
+                "close batch rediscovered or changed its owned registration");
+            const auto index=worker.endpoint.port-1000;
+            std::unique_lock<std::mutex> lock(probe_->mutex);
+            probe_->requests.push_back(worker);++probe_->entered;++probe_->active;
+            probe_->maximum=std::max(probe_->maximum,probe_->active);probe_->changed.notify_all();
+            if(index<4)probe_->changed.wait(lock,[&] {return probe_->release_wave;});
+            if(index==0)probe_->changed.wait(lock,[&] {return probe_->release_first;});
+            --probe_->active;++probe_->finished;probe_->changed.notify_all();
+            if(index==2)std::rethrow_exception(probe_->remote_error);
+            return index!=3;
+        }
+    private:
+        std::shared_ptr<Probe> probe_;
+    };
+    for(unsigned mode=0;mode<3;++mode) {
+        auto probe=std::make_shared<Probe>();
+        std::atomic<bool> cancelled{false};
+        NetworkSchedulingCallbacks hooks;
+        hooks.prepare_task=[](RemoteTask task) {return make_remote_task_snapshot(std::move(task));};
+        hooks.check_cancelled=[&] {if(cancelled)throw Cancelled();};
+        hooks.submit_fenced=[](const auto &action) {action();};hooks.event=[](const auto &) {};
+        hooks.read_result=[](const auto &,const auto &,const auto &) {return std::vector<std::string>{};};
+        hooks.confirm_result=[](const auto &,const auto &,const auto &,const auto &) {return PreparedTaskResult{[]{}};};
+        std::shared_ptr<TaskSchedulerQuery> query;
+        { // Closing still works after the host is gone: the detached handle owns its cleanup pool.
+            TaskSchedulerImpl owner;
+            query=owner.create_query("parallel-close",{},{},lemo::test::with_dispatch(hooks),std::make_unique<CloseBackend>(probe));
+            query->initialize();
+            rejects([&] {query->close_queries({},[](const auto &,bool,std::exception_ptr) {});});
+            if(mode==1){cancelled=true;query->abandon(true);}
+            query->detach();
+        }
+        std::vector<SchedulingWorker> workers;
+        for(uint16_t i=0;i<10;++i)workers.push_back({{"close",static_cast<uint16_t>(1000+i)},"historical","original",1});
+        const auto observer_error=std::make_exception_ptr(std::runtime_error("close observer failure"));
+        auto running=std::async(std::launch::async,[&,query,workers] {
+            const auto caller=std::this_thread::get_id();
+            try {
+                query->close_queries(workers,[&](const auto &worker,bool closed,std::exception_ptr error) {
+                    check(std::this_thread::get_id()==caller,"close observer ran on a pool thread");
+                    {std::lock_guard<std::mutex> lock(probe->mutex);
+                        check(probe->outcomes.emplace(worker.endpoint.port,std::make_pair(closed,error)).second,
+                            "close batch reported the same target twice");probe->changed.notify_all();}
+                    if(mode==2 && worker.endpoint.port==1001)std::rethrow_exception(observer_error);
+                });
+                return std::exception_ptr{};
+            } catch(...) {return std::current_exception();}
+        });
+        struct Open {std::shared_ptr<Probe> probe;~Open(){probe->open();}} open{probe};
+        probe->await([&] {return probe->entered==4;},"first close window did not run concurrently");
+        {std::lock_guard<std::mutex> lock(probe->mutex);
+            check(probe->active==4 && probe->maximum==4,"close window exceeded or lost its bound");
+            probe->release_wave=true;probe->changed.notify_all();}
+        probe->await([&] {return probe->outcomes.size()==9;},"oldest close blocked other completions or window refill");
+        check(running.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready,
+            "close batch returned before its last accepted RPC drained");
+        probe->open();const auto error=running.get();
+        check(error==(mode==2?observer_error:std::exception_ptr{}),"close batch changed observer error or query cancellation");
+        {std::lock_guard<std::mutex> lock(probe->mutex);
+            check(probe->entered==10 && probe->finished==10 && !probe->active && probe->maximum<=4 &&
+                probe->outcomes.size()==10 && probe->outcomes.at(1002).second==probe->remote_error &&
+                !probe->outcomes.at(1002).first && !probe->outcomes.at(1003).first && !probe->outcomes.at(1003).second,
+                "partial close failure lost targets or treated unknown/draining as closed");
+            for(const auto &outcome:probe->outcomes)if(outcome.first!=1002 && outcome.first!=1003)
+                check(outcome.second.first && !outcome.second.second,"confirmed close changed identity/outcome");}
+    }
+}
 enum class RecoveryScenario { None, SingleLoss, StaleConsumer, ConcurrentConsumers, Cancel, Preselected, WorkerLoss, WorkerLossNoDemand, SharedOutputLoss, SharedSingleOutputLoss };
 void optional_preparation_contract() {
     using Clock = OptionalPreparation::Clock;

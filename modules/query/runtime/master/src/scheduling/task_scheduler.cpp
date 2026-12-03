@@ -348,6 +348,52 @@ bool TaskSchedulerQuery::close_query(size_t worker) {
 bool TaskSchedulerQuery::close_query(const SchedulingWorker &worker) {
     return backend_->close_query(worker, query_);
 }
+void TaskSchedulerQuery::close_queries(std::vector<SchedulingWorker> workers,
+    const std::function<void(const SchedulingWorker &,bool,std::exception_ptr)> &observer) {
+    {
+        auto lock=lock_state();
+        check(detached_ && cleanup_pool_ && bool(observer),"query close batch requires detach and observer");
+    }
+    if(workers.empty())return;
+    // Backend and pool remain alive even when the scheduler host has gone away.
+    const auto retained=shared_from_this();
+    auto signal=std::make_shared<SchedulingEvent>();
+    struct Active {size_t index;std::future<bool> reply;};
+    std::vector<Active> active;active.reserve(4);
+    struct Drain {
+        std::vector<Active> &active;
+        ~Drain() {for(auto &call:active)if(call.reply.valid())call.reply.wait();}
+    } drain{active};
+    std::exception_ptr observer_error;
+    const auto report=[&](size_t index,bool closed,std::exception_ptr error) {
+        try {observer(workers[index],closed,error);}
+        catch(...) {if(!observer_error)observer_error=std::current_exception();}
+    };
+    size_t next=0;
+    while(next<workers.size() || !active.empty()) {
+        auto seen=signal->version();
+        for(size_t i=0;i<active.size();) {
+            auto &call=active[i];
+            if(!reply_ready(call.reply)){++i;continue;}
+            bool closed=false;std::exception_ptr error;
+            try {closed=call.reply.get();}catch(...) {error=std::current_exception();}
+            report(call.index,closed,error);
+            active.erase(active.begin()+i);
+        }
+        while(next<workers.size() && active.size()<4) {
+            const auto index=next++;
+            if(workers[index].incarnation.empty())continue;
+            try {
+                auto work=cleanup_pool_->submit([this,worker=workers[index]] {return close_query(worker);},
+                    [signal] {signal->notify();});
+                if(!work)throw WorkerBusy("query close queue full; Registry must confirm exit");
+                active.push_back({index,std::move(*work)});
+            } catch(...) {report(index,false,std::current_exception());}
+        }
+        if(!active.empty())signal->wait(seen);
+    }
+    if(observer_error)std::rethrow_exception(observer_error);
+}
 std::vector<SchedulingWorker> TaskSchedulerQuery::cleanup_workers() const {
     std::vector<SchedulingWorker> result;
     for (const auto &entry : cleanup_workers_) result.push_back(entry.second);
@@ -772,6 +818,7 @@ std::shared_ptr<TaskSchedulerQuery> TaskSchedulerImpl::create_query(std::string 
         std::move(resources), std::move(callbacks), std::move(backend), state_mutex_));
     context->transport_pool_ = &transport_; context->result_pool_ = &results_;
     context->preparation_pool_=&preparations_;context->sender_pool_=&senders_;context->dispatch_budget_=&dispatch_budget_;
+    context->cleanup_pool_=cleanup_pool_;
     context->wake_scheduler_ = [signal = signal_, ready=context->ready_] { ready->store(true); signal->notify(); };
     if (context->scheduling_.subscribe_changes)
         context->resource_subscription_ = context->scheduling_.subscribe_changes(context->wake_scheduler_);

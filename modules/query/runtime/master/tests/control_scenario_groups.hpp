@@ -38,7 +38,7 @@ void run_control_group(const fs::path &root, const std::string &group) {
         global_progress(root / "global-cancel",0,true);
         global_progress(root / "global-cancel-preparation",1,true);
         global_progress(root / "global-cancel-validation",2,true);
-        fifo(); backend_close(root / "close");
+        fifo(); backend_close(root / "close"); parallel_query_close();
     }
     else if (group == "callbacks") {
         async_completion_notification();

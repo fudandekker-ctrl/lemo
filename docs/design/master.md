@@ -335,9 +335,15 @@ Coordinator 组织查询结束后的 Worker 清理，经 TaskScheduler 的查询
 
 定向工作定位依据 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `TaskSchedulerImpl.addRunningTask/killAllTaskAttempts`、`CoarseGrainedSchedulerBackend.KillTask`，及 `TaskSchedulerImplSuite` 的 “killAllTaskAttempts shall kill all the running tasks”。采用按任务已关联 Executor 定向处理、没有派发则不发送的语义；lemo 保留预留后可能未确认派发的目标，以及 Query 关闭围栏和 Registry 确认释放，不复制 JVM Executor 生命周期，也不声称 Spark 提供逐 Query 的同名关闭机制。
 
-Coordinator 只发出一次关闭请求，保持原诊断及跨模块清理顺序，将是否确认关闭连同原 Worker 注册身份交给 Registry 后台追踪。Registry 是容量权威：确认关闭才释放对应 Query 的残留预留；draining 或异常保留预留及后续核对责任，旧注册关闭回执不得释放新注册的资源。Backend 和 TaskScheduler 的关闭入口不自行释放资源或改变 Query 终态；查询已取消或节点被标为不可派发也不能阻止清理尝试。
+Coordinator 对原清理集合的首次关闭采用有界并发：每查询最多4个在途调用，复用共享的 `AsyncWorkPool` 清理执行池（4个线程、最多64个排队项），不按Worker或查询增加线程池。完成事件唤醒调用方，按已完成项补入窗口，不等待最早请求才处理其他完成。关闭仍经TaskScheduler→SchedulerBackend，调用及等待期间不持有调度状态锁；确认和错误观察只在调用方串行交接。队列满或启动异常按未确认结果交回，不改为同步串行调用。成功、失败、取消及SQL执行域最后释放共用该入口，不把用户取消传给清理等待。首次请求至多发出一次，保持原诊断及跨模块清理顺序，将是否确认关闭连同原 Worker 注册身份交给 Registry 后台追踪。Registry 是容量权威：确认关闭才释放对应 Query 的残留预留；draining 或异常保留预留及后续核对责任，旧注册关闭回执不得释放新注册的资源。Backend 和 TaskScheduler 的关闭入口不自行释放资源或改变 Query 终态；查询已取消或节点被标为不可派发也不能阻止清理尝试。
 
 成功、失败和取消共用 Coordinator 的清理流程。调度回调退出并排空后才退役输出；未发布结果持有的回收异常、单个 Worker 的关闭异常或 Registry 交接异常单独记录，不跳过其余 Worker 的关闭及后续本地退出。无法核定结果发布标记时保留远端结果持有，由原租约回收；资源交接异常不声明已释放预留。若调度 detach 本身失败，则停止删除仍可能被回调访问的资源，记录清理未完成且不改写原查询结果。文件服务退出并排空读取者后才删除镜像；已发布结果与不确定的 publication 暂存继续服从原保留条件。
+
+关闭批次排空所有已接纳调用后才返回；单项RPC异常不停止其余目标，观察回调异常延后到批次排空并完成其他目标交接后上抛。Backend/查询及共享执行池必须覆盖在途调用，清理观察不拥有资源释放权威。该入口只降低首次关闭的串行等待，不提前报告本地退出、不把结果成功改成资源已释放；慢RPC仍受原期限约束，不能推导查询返回延迟已消除。Registry原有两个维护线程及其饱和风险保留。
+
+固定上游依据为Spark4.0.1提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：实际核对 `BlockManagerMasterEndpoint.removeRdd` 的异步请求与 `Future.sequence` 汇聚，`BlockManagerStorageEndpoint.doAsync` 的后台处理、成功回复及错误回复，以及 `BlockManagerSuite` 的正常超时失败与SPARK-32091丢失Executor清理场景。采用异步发起、收敛完成与逐项错误保留原则；4/64共享池、每查询4路、队列拒绝交接和等待排空是Lemo适配。保留原身份、Registry确认释放及读取参与者证明，不采用Spark按Executor丢失忽略错误的释放规则；未运行上游测试。
+
+`master_control` 的 `parallel_query_close` 使用真实TaskScheduler和受控Backend，覆盖4路窗口、最早请求阻塞时的完成收敛/补入、原身份关闭、draining/未知分别交回、取消不跳过清理、观察异常排空，以及宿主退出后分离查询句柄的池寿命。新增C++断言尚未编译运行；队列饱和交接、真实网络超时和端到端延迟仍待运行验收，不宣称性能收益。
 
 上述关闭确认作用于有效成员关系；Registry 的成员失效/替换会撤销旧域账本，不是向旧 Worker 成功关闭的证据。来源读取持有和远端文件的物理退出仍须独立核对，不能从新注册可派发推导旧任务已经终止。完整持有与等待关系见[Worker 资源设计](worker.md#资源退出与活性边界)。
 
