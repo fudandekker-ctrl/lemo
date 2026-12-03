@@ -1,3 +1,5 @@
+#include <cmath>
+#include <limits>
 #include "lemo/catalyst/plans/logical/command.hpp"
 #include "lemo/catalyst/plans/logical/logical_query_stage.hpp"
 #include "lemo/catalyst/plans/logical/row_level_predicate_commands.hpp"
@@ -902,8 +904,20 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
             unsupported("native read HiveTableRelation requires a qualified Hive scan physical consumer");
         if (exact<c::View>(*node))
             unsupported("native read View requires qualified view resolution and EliminateView lowering before physical admission");
-        if (exact<c::Sample>(*node))
-            unsupported("native read analysis Sample has no qualified physical consumer");
+        if (const auto sample = c::CurrentAccess::get().cast<const c::Sample>(node)) {
+            require(!sample->with_replacement() && sample->lower_bound() == 0 &&
+                std::isfinite(sample->upper_bound()) && sample->upper_bound() >= 0 && sample->upper_bound() <= 1 &&
+                sample->seed() >= 0, "native read Sample requires its qualified Bernoulli parameters");
+            auto input = sample->child();
+            while (exact<c::Project>(*input) || exact<c::Filter>(*input) || exact<c::SubqueryAlias>(*input)) {
+                for (const auto &expression : input->expressions())
+                    require(expression && expression->deterministic(), "Sample input requires deterministic P/F");
+                input = input->children()[0];
+            }
+            require((exact<c::DataSourceV2Relation>(*input) || exact<c::DataSourceV2ScanRelation>(*input)) &&
+                !sample->output().empty(), "Sample currently requires nonempty-column fixed scan input");
+            visit(sample->child()); return;
+        }
         // Execution-owned command traits cannot be imported into ingress.
         // Their existing Catalyst Command base supplies the conservative gate.
         if (c::CurrentAccess::get().cast<const c::Command>(node))

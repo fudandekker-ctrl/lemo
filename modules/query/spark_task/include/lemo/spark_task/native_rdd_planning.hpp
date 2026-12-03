@@ -481,6 +481,7 @@ NativeRDDCompiledRegion compile_native_expand_output(const NativeNarrowPlanningR
     const std::optional<Schema> &output_storage = {});
 NativeRDDCompiledRegion compile_native_local_sort_lineage(const NativeRDDRegionSelection &, const std::optional<Schema> & = {});
 NativeRDDCompiledRegion compile_native_keyed_chain_lineage(const NativeRDDRegionSelection &, const std::optional<Schema> & = {});
+NativeRDDCompiledRegion compile_native_sample_body(const NativeNarrowPlanningRDD &, const std::optional<Schema> & = {});
 NativeRDDCompiledRegion compile_native_aggregate_core(const NativeAggregatePlanningRDD &, const std::optional<Schema> & = {});
 NativeRDDCompiledRegion compile_native_aggregate_output_sort(const NativeAggregatePlanningRDD &, const std::optional<Schema> & = {});
 NativeRDDCompiledRegion compile_native_union_branch(const NativeUnionPlanningRDD &, size_t, const std::optional<Schema> & = {});

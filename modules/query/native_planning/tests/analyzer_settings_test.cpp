@@ -275,6 +275,17 @@ void factory_contract(d::DuckDB &database) {
                 "default Analyzer retained stale Stack rows/schema after a control rewrite");
         }
         collection_generate_contract(*analyzer, settings, *tracker);
+        for (double probability : {0.0,0.5,1.0}) {
+            auto sample = make_node<c::Sample>(0.0,probability,false,int64_t(123),plan);
+            auto result = analyzer->execute_and_check(sample,*tracker);
+            check(result->resolved() && result->analyzed() && result->output().size() == plan->output().size(),
+                "default Analyzer did not retain its qualified native Sample");
+        }
+        for (const auto &sample : std::vector<c::LogicalPlan::Ptr>{
+                make_node<c::Sample>(0.1,0.5,false,int64_t(7),plan),
+                make_node<c::Sample>(0.0,0.5,true,int64_t(7),plan),
+                make_node<c::Sample>(0.0,0.5,false,int64_t(-1),plan)})
+            rejects<std::invalid_argument>([&] { settings.resolution_services->values().validate_read_plan(sample); });
         auto wrong = std::make_shared<sql::internal::SQLConf>();
         sql::internal::SQLConf::with_existing_conf(wrong, [&] {
             rejects<c::UnsupportedAnalysisPath>([&] { analyzer->execute_and_check(analyzed, *tracker); });

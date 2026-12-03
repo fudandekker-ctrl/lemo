@@ -256,6 +256,15 @@ EncodedPhysicalFragment compile_fragment(const FragmentRequest &request, const N
             request.node.inputs[0].domain==ConsumptionDomain::Complete &&
             encoded.fragment.partitioning.scope==NativePartitionScope::Single && request.require_inline_inputs,
             "Full BNLJ phase lost its complete immediate input");
+        const auto selected_sample = request.kind == PhysicalNodeKind::PartitionLocal ?
+            dynamic_cast<const PartitionLocalNode &>(*request.selected_node).parameters().sample : std::optional<LocalSampleSpec>{};
+        require(bool(selected_sample) == is_native_sample(encoded.fragment), "native codec changed selected Sample role");
+        if (selected_sample) {
+            const auto actual = decode_native_sample(encoded.fragment).sample;
+            require(actual.fraction == selected_sample->fraction && actual.seed == selected_sample->seed &&
+                actual.partitions == selected_sample->partitions && request.require_inline_inputs,
+                "native codec changed Sample probability, seed or partition domain");
+        }
         const bool seeded_generator=request.kind==PhysicalNodeKind::Generator &&
             dynamic_cast<const GeneratorNode &>(*request.selected_node).parameters().partitioned_seed;
         const bool expand = seeded_generator &&

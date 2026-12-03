@@ -13,10 +13,10 @@ NativeFragment native_fragment(d::Connection &connection,const NativeTaskFragmen
 d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connection,
     const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs, bool metadata,
     const NativeTaskOutputFactory &outputs = {}, const NativeTaskRegion *cached = nullptr,
-    std::optional<NativeRegionRecipeSelection> recipe = {});
+    std::optional<NativeRegionRecipeSelection> recipe = {}, std::optional<uint32_t> sample_partition = {});
 d::unique_ptr<d::LogicalOperator> restore_task_node(d::Connection &connection,
     const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs,
-    const RegionPlans &internal, bool metadata, std::map<d::TableIndex,uint32_t> *shared_references = nullptr);
+    const RegionPlans &internal, bool metadata, std::map<d::TableIndex,uint32_t> *shared_references = nullptr, std::optional<uint32_t> sample_partition = {});
 d::unique_ptr<d::QueryNode> empty_file_query(const NativeFragmentSource &);
 d::unique_ptr<d::QueryNode> private_file_query(d::Connection &, const NativeFragmentSource &, const NativeFileInput &);
 std::shared_ptr<NativeLogicalPlan> file_plan(d::Connection &, const NativeFragmentSource &,

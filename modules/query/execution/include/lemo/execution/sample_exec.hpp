@@ -34,6 +34,7 @@ public:
           metrics_(std::make_tuple(std::optional<catalyst::QualifiedNative<metric::SQLMetricMapLease>>{})) {}
     double lower_bound() const { return fields_.get<0>(); }
     double upper_bound() const { return fields_.get<1>(); }
+    void validate_native_parameters(uint32_t partitions) const;
     bool with_replacement() const { return fields_.get<2>(); }
     int64_t seed() const { return fields_.get<3>(); }
     Attributes output() const override { return child()->output(); }

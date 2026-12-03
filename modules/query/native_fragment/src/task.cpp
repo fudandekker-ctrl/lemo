@@ -1,5 +1,9 @@
 #include "lemo/native_planning/offset.hpp"
 #include "task_internal.hpp"
+#include <duckdb/planner/operator/logical_sample.hpp>
+#include <duckdb/planner/operator/logical_filter.hpp>
+#include <duckdb/planner/expression/bound_constant_expression.hpp>
+#include <duckdb/parser/parsed_data/sample_options.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/connection.hpp>
 #include <limits>
@@ -118,8 +122,26 @@ d::unique_ptr<d::LogicalOperator> native_tail_plan(d::Connection &connection,
 
 d::unique_ptr<d::LogicalOperator> restore_task_node(d::Connection &connection,
     const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs,
-    const RegionPlans &internal, bool metadata, std::map<d::TableIndex,uint32_t> *shared_references) {
+    const RegionPlans &internal, bool metadata, std::map<d::TableIndex,uint32_t> *shared_references, std::optional<uint32_t> sample_partition) {
     validate_native_task_fragment(fragment);
+    if (is_native_sample(fragment)) {
+        const auto program = decode_native_sample(fragment);
+        const auto &sample = program.sample;
+        if (!metadata && (!sample_partition || *sample_partition >= sample.partitions))
+            throw std::invalid_argument("Sample has a missing or foreign input Partition");
+        auto input = restore_task_node(connection, program.input, inputs, internal, metadata, shared_references);
+        if (metadata) return input;
+        if (sample.fraction == 1) return input;
+        if (sample.fraction == 0) {
+            auto empty = d::make_uniq<d::LogicalFilter>(d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(false)));
+            empty->children.push_back(std::move(input)); empty->ResolveOperatorTypes(); return empty;
+        }
+        auto options = d::make_uniq<d::SampleOptions>(); options->method = d::SampleMethod::BERNOULLI_SAMPLE;
+        options->is_percentage = true; options->sample_size = d::Value::DOUBLE(sample.fraction * 100);
+        options->repeatable = true; options->SetSeed(uint64_t(sample.seed) + *sample_partition);
+        auto result = d::make_uniq<d::LogicalSample>(std::move(options), std::move(input));
+        result->ResolveOperatorTypes(); return result;
+    }
     if (is_native_tail(fragment)) {
         const auto program = decode_native_tail(fragment);
         return native_tail_plan(connection, restore_task_node(connection, program.input, inputs, internal,
@@ -173,7 +195,8 @@ d::unique_ptr<d::LogicalOperator> restore_native_task(d::Connection &connection,
     const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs,
     const NativeTaskOutputFactory &outputs, std::shared_ptr<const TaskComputationBase> computation,
     std::optional<uint32_t> collection_partition, std::optional<uint32_t> range_partition,
-    std::optional<uint32_t> input_partition, std::optional<NativeRegionRecipeSelection> region_recipe) {
+    std::optional<uint32_t> input_partition, std::optional<NativeRegionRecipeSelection> region_recipe,
+    std::optional<uint32_t> sample_partition) {
     if(computation && &computation->fragment()!=&fragment && !same_native_task_fragment(computation->fragment(),fragment))
         throw std::invalid_argument("native computation cache mismatch");
     if (region_recipe) {
@@ -213,7 +236,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_task(d::Connection &connection,
         (collection_partition && *collection_partition >= fragment.collection_partitions))
         throw std::invalid_argument("native collection Task has a missing or foreign Partition");
     if (is_native_region(fragment)) return restore_execution_region(connection,fragment,inputs,false,outputs,
-        computation?computation->region().get():nullptr,region_recipe);
+        computation?computation->region().get():nullptr,region_recipe,sample_partition);
     auto root = restore_task_node(connection, fragment, inputs, {}, false);
     if(range_partition)connection.context->RunFunctionInTransaction([&] {
         bind_native_range_partition(*root,*fragment.range_input,*range_partition,fragment.format_version==71,fragment.format_version==75,fragment.format_version==79,fragment.format_version==81);

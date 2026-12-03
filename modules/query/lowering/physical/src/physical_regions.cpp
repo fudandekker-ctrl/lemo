@@ -298,7 +298,7 @@ CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, co
         bool has_fragment = false;
         stage.id = root.id; stage.exchanges = root.exchanges; stage.table_output = root.table_output;
         stage.range_map = std::move(root.range_map);
-        if (group->second.size() == 1 || root.partitions.empty()) {
+        if ((group->second.size() == 1 && !is_native_sample(root.fragment)) || root.partitions.empty()) {
             // A zero-Task region never evaluates its internal graph. Retain
             // the actual root's checked output declaration; do not manufacture
             // a Task merely to obtain a region template.
@@ -364,7 +364,7 @@ CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, co
                     identity = occurrence->second;
                 }
                 NodeReference node{identity,id,id != root.id && record.request.kind == PhysicalNodeKind::SharedBoundary,&record.fragment,{},{}};
-                if (record.fragment.collection_partitions || record.fragment.range_input)
+                if (record.fragment.collection_partitions || record.fragment.range_input || is_native_sample(record.fragment))
                     node.partition_id = part.partition_id.value_or(part.id);
                 // Occurrence identity and source-recipe coverage are separate facts.
                 // Ordinary computed parents need distinct occurrences, but have no partition recipe.

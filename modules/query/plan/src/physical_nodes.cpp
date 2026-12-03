@@ -1,3 +1,5 @@
+#include <cmath>
+#include <limits>
 #include "lemo/plan/physical_nodes.hpp"
 #include "lemo/duckdb/types.hpp"
 #include <algorithm>
@@ -472,6 +474,8 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
     if (frozen.kind() == PhysicalNodeKind::PartitionLocal) {
         const auto &a = dynamic_cast<const PartitionLocalNode &>(frozen).parameters();
         const auto &b = dynamic_cast<const PartitionLocalNode &>(selected).parameters();
+        if (bool(a.sample) != bool(b.sample) || (a.sample &&
+            (a.sample->fraction != b.sample->fraction || a.sample->seed != b.sample->seed || a.sample->partitions != b.sample->partitions))) return false;
         if (a.steps.size() != b.steps.size() || !same_order(a.input_order, b.input_order) || a.partitioned_order != b.partitioned_order) return false;
         for (size_t i = 0; i < a.steps.size(); ++i)
             if (a.steps[i].kind != b.steps[i].kind || !(a.steps[i].computation == b.steps[i].computation)) return false;
@@ -586,6 +590,19 @@ void validate_parameters(const GeneratorSpec &spec, const NodeDescription &node,
     if (spec.ordinality) check_output_value(*spec.ordinality, node, ValueRole::Business);
 }
 void validate_parameters(const LocalRegionSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
+    if (spec.sample) {
+        const auto &sample = *spec.sample;
+        require(spec.steps.empty() && spec.input_order.empty() && !spec.partitioned_order &&
+            std::isfinite(sample.fraction) && sample.fraction >= 0 && sample.fraction <= 1 && sample.seed >= 0 &&
+            sample.partitions <= 10000 && uint64_t(sample.seed) <= uint64_t(INT64_MAX) -
+                (sample.partitions ? sample.partitions - 1 : 0) && node.inputs.size() == 1 &&
+            node.inputs[0].domain == ConsumptionDomain::PerPartition &&
+            node.outputs[0].columns.size() == node.inputs[0].columns.size(),
+            "invalid partition-local Bernoulli Sample contract");
+        for (size_t i = 0; i < node.outputs[0].columns.size(); ++i)
+            require(same_column(node.outputs[0].columns[i], node.inputs[0].columns[i]), "Sample changed an input value occurrence");
+        return;
+    }
     require(!spec.steps.empty(), "empty partition-local program");
     require(!spec.partitioned_order || !spec.input_order.empty(), "local ordered program has no order");
     require(node.inputs.front().domain == (spec.input_order.empty() || spec.partitioned_order ?

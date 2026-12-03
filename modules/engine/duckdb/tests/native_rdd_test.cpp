@@ -1,3 +1,4 @@
+#include "lemo/execution/sample_exec.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/spark_task/generate.hpp"
 #include "lemo/catalyst/expressions/generators.hpp"
@@ -38,6 +39,7 @@
 #include <future>
 #include <iostream>
 #include <mutex>
+#include <limits>
 
 namespace {
 using namespace lemo;
@@ -150,7 +152,7 @@ public:
 e::SparkPlannerBackend::Ptr planner_backend() {
     return test::native_rdd::make<test::native_rdd::PlannerBackend>(NativePlanningConnection{},test::native_rdd::make<Hints>());
 }
-e::SparkPlan::Ptr planned(const TableDefinition &fixed, Counter splits) {
+e::SparkPlan::Ptr planned(const TableDefinition &fixed, Counter splits, std::optional<double> sample = {}, int64_t seed = 7) {
     BoundRelation descriptor{9,"orders","o",fixed};
     descriptor.definition.files.clear(); descriptor.definition.object_uris.clear();
     descriptor.definition.file_statistics.clear(); descriptor.definition.file_row_groups.clear();
@@ -167,9 +169,10 @@ e::SparkPlan::Ptr planned(const TableDefinition &fixed, Counter splits) {
     auto relation = c::DataSourceV2Relation::create(access, table);
     auto columns = relation->output();
     auto filter = test::native_rdd::make<c::Filter>(test::native_rdd::make<c::IsNotNull>(columns[0]),relation);
-    auto logical = test::native_rdd::make<c::Project>(c::Project::ProjectList{
+    c::LogicalPlan::Ptr logical = test::native_rdd::make<c::Project>(c::Project::ProjectList{
         test::native_rdd::make<c::Alias>(columns[1],"duplicate"), test::native_rdd::make<c::Alias>(columns[0],"duplicate"),
         test::native_rdd::make<c::Alias>(columns[0],"duplicate")},filter);
+    if (sample) logical = test::native_rdd::make<c::Sample>(0.0, *sample, false, seed, logical);
     auto optimized = test::native_rdd::make<e::datasources::v2::V2ScanRelationPushDown>()->apply(logical);
     e::SparkPlannerSettings settings; settings.join_selection.join_selection.num_shuffle_partitions = 2;
     auto planner = test::native_rdd::make<e::SparkPlanner>(settings,planner_backend(),test::native_rdd::make<sql::ExperimentalMethods>());
@@ -599,6 +602,71 @@ void expand_source_domains(const Directory &directory) {
             "Expand direct attempts reentered the compiler or retained an input lease");
     }
 }
+void sample_source_domains(const Directory &directory) {
+    DuckDBExecutor writer((directory.path / "sample-writer").string());
+    const auto file = directory.path / "sample-input.parquet";
+    writer.query("COPY (SELECT i::BIGINT key,CASE WHEN i%5=0 THEN NULL ELSE i%19 END::BIGINT value FROM range(5000)t(i)) TO " +
+        sql_string(file.string()) + " (FORMAT PARQUET,ROW_GROUP_SIZE 2048)");
+    const auto fixed = discover_parquet_table({file,file});
+    d::DuckDB oracle_database(nullptr); d::Connection connection(oracle_database);
+    for (double fraction : {0.0,0.5,1.0}) {
+        auto services = Services::create(directory.path / ("sample-" + std::to_string(fraction)));
+        e::PlanningHeapHost heap; std::shared_ptr<NativeNarrowRDD> core;
+        heap.invoke([&](e::PlanningOwnerAccess &) {
+            auto root = util::ThreadContext::bind_root(); auto backend = test::native_rdd::backend(services);
+            auto physical = planned(fixed, Counter::create(), fraction, 123);
+            check(bool(test::native_rdd::cast<e::SampleExec>(physical)), "Sample LP did not select its real PP");
+            physical->bind_rdd_backend(backend);
+            auto sampled = test::native_rdd::cast<NativeNarrowPlanningRDD>(physical->execute());
+            check(sampled && sampled->get_num_partitions() == 2 && sampled->region()->output_ordering().empty(),
+                "Sample changed its source partitions or claimed sorting");
+            const auto compiled = compile_native_rdd_region(*sampled);
+            check(compiled.computation->required_protocol() == 109 && compiled.computation->region(),
+                "Sample lost its independent capability or complete-input Region");
+            const auto wire = encode_native_task_fragment(compiled.computation->fragment());
+            check(same_native_task_fragment(decode_native_task_fragment(wire), compiled.computation->fragment()),
+                "Sample Region wire roundtrip changed its contract");
+            size_t samples = 0;
+            for (const auto &node : compiled.computation->region()->nodes) if (is_native_sample(node.fragment)) {
+                ++samples; const auto program = decode_native_sample(node.fragment);
+                check(program.sample.seed == 123 && program.sample.partitions == 2 &&
+                    program.sample.fraction == fraction, "Sample changed its frozen controls");
+                auto bad = program.sample; bad.seed = -1;
+                rejects([&] { make_native_sample(program.input, bad); }, "nonnegative");
+                bad = program.sample; bad.seed = INT64_MAX;
+                rejects([&] { make_native_sample(program.input, bad); }, "nonoverflowing");
+                bad = program.sample; bad.fraction = std::numeric_limits<double>::quiet_NaN();
+                rejects([&] { make_native_sample(program.input, bad); }, "finite probability");
+            }
+            check(samples == 1, "Sample was duplicated or erased from its complete parent chain");
+            core = test::native_rdd::export_core<NativeNarrowRDD>(sampled);
+        });
+        heap.collect(); heap.close(); const auto compilations = services->trace()->compilations.load();
+        for (unsigned attempt = 0; attempt < 2; ++attempt) for (uint32_t partition = 0; partition < 2; ++partition) {
+            auto task = std::make_shared<Context>(int32_t(partition), 2);
+            auto iterator = core->compute(*core->partitions()->at(partition), *task);
+            auto actual = drain(iterator); task->mark_task_completed(); iterator.reset();
+            const auto sql = "SELECT * FROM (SELECT value,key,key FROM read_parquet(" + sql_string(file.string()) +
+                ") WHERE key IS NOT NULL) USING SAMPLE bernoulli (" + std::to_string(fraction * 100) +
+                " PERCENT) REPEATABLE (" + std::to_string(123 + partition) + ")";
+            auto expected = connection.Query(fraction == 0 ?
+                "SELECT value,key,key FROM read_parquet(" + sql_string(file.string()) + ") WHERE FALSE" : sql);
+            if (expected->HasError()) expected->ThrowError();
+            Rows oracle;
+            for (d::idx_t row = 0; row < expected->RowCount(); ++row) {
+                std::string value;
+                for (d::idx_t column = 0; column < 3; ++column) {
+                    if (column) value += '|'; const auto cell = expected->Collection().GetValue(column,row);
+                    value += cell.IsNull() ? "NULL" : cell.ToString();
+                }
+                oracle.push_back(std::move(value));
+            }
+            check(actual == oracle, "native Sample differs from its partition-seeded DuckDB oracle or replay");
+        }
+        check(services->trace()->compilations == compilations && services->trace()->live_leases == 0,
+            "Sample retained input resources or compiled after planning owner release");
+    }
+}
 void collect_metrics(const Directory &directory) {
     auto services = Services::create(directory.path / "metrics");
     e::AggregatingAccumulator::NativePtr accumulator;
@@ -786,7 +854,7 @@ void binding_and_empty(const Directory &directory) {
 }
 int main() {
     try {
-        Directory directory;actual_lineage(directory);expand_consumers(directory);expand_source_domains(directory);collection_generate_source_domains(directory, 0);collection_generate_source_domains(directory, 1);collection_generate_source_domains(directory, 2);stack_generate_source_domains(directory);collect_metrics(directory);binding_and_empty(directory);
+        Directory directory;actual_lineage(directory);expand_consumers(directory);expand_source_domains(directory);collection_generate_source_domains(directory, 0);collection_generate_source_domains(directory, 1);collection_generate_source_domains(directory, 2);stack_generate_source_domains(directory);sample_source_domains(directory);collect_metrics(directory);binding_and_empty(directory);
         directory.success=true;std::cout<<"native Source/Narrow RDD contracts passed\n";return 0;
     } catch (const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
 }

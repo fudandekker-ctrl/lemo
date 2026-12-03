@@ -1,3 +1,4 @@
+#include "lemo/execution/sample_exec.hpp"
 #include "lemo/execution/replicate_rows_exec.hpp"
 #include "lemo/catalyst/expressions/replicate_rows.hpp"
 #include "lemo/execution/rdd_scan_exec.hpp"
@@ -325,6 +326,9 @@ BasicOperators::Candidates BasicOperators::apply(const catalyst::LogicalPlan::Pt
         return {catalyst::NodeFactory<exchange::ShuffleExchangeExec>::make(access, rebalance->partitioning(),
             plan_later(rebalance->child()), origin, rebalance->opt_advisory_partition_size())};
     }
+    if (const auto sample = access.cast<const c::Sample>(plan))
+        return {c::NodeFactory<SampleExec>::make(access, sample->lower_bound(), sample->upper_bound(),
+            sample->with_replacement(), sample->seed(), plan_later(sample->child()))};
     if (const auto generate = access.cast<const c::Generate>(plan)) {
         const auto replicate = access.cast<const c::ReplicateRows>(generate->generator());
         if (!replicate || generate->outer() || generate->qualifier())

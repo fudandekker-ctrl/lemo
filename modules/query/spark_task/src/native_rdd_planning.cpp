@@ -1,3 +1,4 @@
+#include "lemo/execution/sample_exec.hpp"
 #include "lemo/execution/generate_exec.hpp"
 #include "native_rdd_compile_internal.hpp"
 #include "lemo/native_planning/distribution.hpp"
@@ -391,7 +392,7 @@ NativeNarrowPlanningRDD::GCArgs NativeNarrowPlanningRDD::prepare(execution::Plan
     require(region->children().size() == 1 && (::lemo::is_native_projection(region) ||
         access.cast<const execution::FilterExec>(region) || access.cast<const execution::SortExec>(region) ||
         access.cast<const execution::BaseLimitExec>(region) || access.cast<const execution::joins::FullOuterStageExec>(region) || access.cast<const execution::ExpandExec>(region) || access.cast<const execution::ReplicateRowsExec>(region) || access.cast<const execution::GenerateExec>(region) ||
-        access.cast<const execution::CollectMetricsExec>(region)), "native narrow RDD requires its actual supported unary region");
+        access.cast<const execution::CollectMetricsExec>(region) || access.cast<const execution::SampleExec>(region)), "native narrow RDD requires its actual supported unary region");
     require(services.get() == parent->services(), "native narrow parent belongs to different Task services");
     auto sort = access.cast<const execution::SortExec>(region);
     require(bool(sort) == bool(sort_binding), "native Sort RDD requires its actual immutable ordering certificate");

@@ -264,6 +264,10 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::narrow(const e
     (void)native_expand_input(*result);
     return result;
 }
+NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::sample(
+        e::PlanningBorrow<const e::SampleExec> node, BatchRDDPtr input) const {
+    return narrow(node, input);
+}
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::generate(
         e::PlanningBorrow<const e::GenerateExec> node, BatchRDDPtr input) const {
     require(bool(node), "Generate backend requires its actual physical node");

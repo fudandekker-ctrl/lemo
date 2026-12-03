@@ -577,6 +577,8 @@ PG 首片范围和证据见[接入记录](frontend.md)。
 
 `execution/replicate_rows_exec.*`拥有集合ALL专用物理描述及typed backend调用；`spark_task/replicate_rows.cpp`拥有DuckDB流式range构图，复用原OneToOne RDD和Region计算组合。`native_fragment/src/fragment_replicate_rows.cpp`只拥有格式94的原生树/函数身份/槽位证明，无Catalyst或master依赖；格式92/93的SMJ证明继续归fragment_partition，Task104/105纯结构与Worker资格归protocol；query/integration/src/rdd_graph/computations.cpp保留实际生成body/cutoff，plan校验专用spark_replicate_rows的鲜明值身份及非零business输出，master编码校验它与格式94严格对应。不新增模块依赖或Stage类型，当前仅静态实现，见[消费者owner](catalyst-rules.md#optimizer-basic-sql-closure)。
 
+Sample 的永久 LP/PP 与准入归 Catalyst/execution，实际输入/分区资格归 spark_task，独立采样信封值及 format98/Task109 校验归 cluster/protocol，DuckDB LogicalSample 的恢复归 native_fragment；integration 只组装既有完整父输出切点及独立 LocalSampleSpec。未新增模块依赖或 C++ 随机/行采样内核，范围与未验证项见 [Sample 原生接线](spark-plan.md#sample-native-execution)。
+
 `execution/joins/full_outer_stage_exec.*` 拥有 Full BNLJ 的两个限定完整输入描述，`spark_task/full_outer_join.cpp` 拥有实际 build 方向的组合 PP 与原生 Window/去NULL分组构图；`native_fragment/src/fragment_full_outer_join.cpp` 独立重证格式95/96的原生树。application 按实际编号 RDD 共享 producer 并登记完整域，plan 的 Window/Distinct 专用角色与 master 精确编码对应，Task106资格归 protocol；计算/内存/spill 仍归 DuckDB，不新增模块依赖或 Stage 类型。状态及边界见[消费者owner](catalyst-rules.md#optimizer-basic-sql-closure)。
 
 

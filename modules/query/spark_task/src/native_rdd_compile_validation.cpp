@@ -1,3 +1,4 @@
+#include "lemo/execution/sample_exec.hpp"
 #include "lemo/spark_task/generate.hpp"
 #include "lemo/execution/joins/full_outer_stage_exec.hpp"
 #include "lemo/execution/replicate_rows_exec.hpp"
@@ -175,6 +176,38 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
             "Expand requires an actual row-local consumer or certified Limit/Sort cutoff");
         for (const auto &expression : node->expressions())
             require(expression && expression->deterministic(), "Expand requires deterministic row-local consumers");
+    }
+    if (const auto sample = access.cast<const e::SampleExec>(node)) {
+        require(parent && parent->services() == services && parent->context() == context &&
+            !sort_binding && !limit_binding && sample->child()->fast_equals(*parent->region()) &&
+            same_attributes(sample->output(), parent->region()->output()) && !sample->output().empty(),
+            "Sample requires its complete same-query nonempty-column input layout");
+        auto source = parent;
+        while (const auto narrow = access.cast<const NativeNarrowPlanningRDD>(source)) {
+            require(::lemo::is_native_projection(narrow->region()) || access.cast<const e::FilterExec>(narrow->region()),
+                "Sample input currently requires deterministic P/F over a fixed scan");
+            for (const auto &expression : narrow->region()->expressions())
+                require(expression && expression->deterministic(), "Sample input has nondeterministic expressions");
+            source = narrow->parent();
+        }
+        require(bool(access.cast<const NativeDataSourcePlanningRDD>(source)) && parent->get_num_partitions() >= 0,
+            "Sample input currently requires a fixed scan");
+        sample->validate_native_parameters(uint32_t(parent->get_num_partitions()));
+        native_rdd_output_layout(parent)->validate(*parent, native_rdd_task_output_schema(*parent));
+        return;
+    }
+    // Preserve the sampled occurrence domain; adjacent families need their
+    // own complete-cutoff qualification before being admitted.
+    for (auto input = parent; input;) {
+        const auto narrow = access.cast<const NativeNarrowPlanningRDD>(input);
+        if (!narrow) break;
+        if (access.cast<const e::SampleExec>(narrow->region())) {
+            require(::lemo::is_native_projection(node) || access.cast<const e::FilterExec>(node),
+                "Sample consumers currently require Project/Filter");
+            break;
+        }
+        if (!::lemo::is_native_projection(narrow->region()) && !access.cast<const e::FilterExec>(narrow->region())) break;
+        input = narrow->parent();
     }
     if (const auto generate = access.cast<const e::GenerateExec>(node)) {
         require(parent && parent->services() == services && parent->context() == context &&

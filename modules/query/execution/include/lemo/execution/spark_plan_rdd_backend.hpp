@@ -28,6 +28,7 @@ class FileSourceScanExec;
 class DeserializeToObjectExec;
 class CollectedSubqueryExec;
 class FilterExec;
+class SampleExec;
 class SortExec;
 class BaseLimitExec;
 class CollectLimitExec;
@@ -106,6 +107,9 @@ public:
     }
     virtual BatchRDDPtr union_all(PlanningBorrow<const UnionExec>, std::vector<BatchRDDPtr>) const {
         throw std::logic_error("Union requires its actual native partition-union backend");
+    }
+    virtual BatchRDDPtr sample(PlanningBorrow<const SampleExec>, BatchRDDPtr) const {
+        throw std::logic_error("Sample requires its native Bernoulli backend");
     }
     virtual BatchRDDPtr coalesce(PlanningBorrow<const CoalesceExec>, BatchRDDPtr) const {
         throw std::logic_error("Coalesce requires its actual native narrow dependency backend");

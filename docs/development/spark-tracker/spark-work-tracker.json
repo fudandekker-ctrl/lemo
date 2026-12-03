@@ -12513,10 +12513,10 @@
         "component": "算子",
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
-        "status": "待讨论",
-        "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；不重新讨论跨语言是否必做。",
+        "status": "进行中",
+        "next": "先核验受限固定扫描/PF域的编译、Task109往返与Worker结果，再按剩余范围决策；当前未编译或运行。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "复核结论：确认当前主链缺少承接；固定源职责：源放回采样用分片Poisson、不放回用randomSampleWithRange，seed与重试分片域必须保持。；实际已有：原生引擎可有采样功能，现有Range bounds采样只是分布边界选取，不能当用户数据Sample。；确认缺口：实际Spark BasicOperators/策略与Task backend无Sample节点选择；Native fragment.validate_fragment的完整operator switch也没有LOGICAL_SAMPLE，落默认unsupported。不是仅类名查找阴性。；待核：核DuckDB对应采样机制的放回、概率、seed/分片/重试；不能把随机过滤等同完整源采样。；依据：modules/query/execution/src/spark_strategies.cpp:194、modules/query/spark_task/src/region.cpp:132、modules/query/native_planning/src/fragment.cpp:352、modules/query/native_planning/src/fragment.cpp:485；本轮静态复核，未修改实现或运行测试。 固定Spark/DuckDB采样源码已对账：区间/PCG与XORShift/负seed/Task准入存在差异；原生无放回受限方案待确认，未改执行代码。见 docs/reference/spark-plan.md#sample-native-adaptation-decision",
+        "note": "受限Sample的BasicOperators、Analyzer/QE、typed backend、完整父输出、独立format98/Task109及DuckDB repeatable Bernoulli恢复接线已写入。固定扫描/PF、lower=0、无放回、概率[0,1]、非负且分区seed不溢出；未编译/运行。 放回/Poisson、非零lower、负/溢出seed、其余来源/后继、零业务列、Spark逐行RNG等价/randomSplit、任务统计与运行/取消恢复验收仍未完成。 见 docs/reference/spark-plan.md#sample-native-execution",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
         "accepted": false,
@@ -12533,17 +12533,43 @@
         "implementation_files": [
           "modules/query/execution/src/spark_strategies.cpp",
           "modules/query/spark_task/src/region.cpp",
-          "modules/query/native_planning/src/fragment.cpp"
+          "modules/query/native_planning/src/fragment.cpp",
+          "modules/cluster/protocol/include/lemo/protocol/native_fragment.hpp",
+          "modules/cluster/protocol/include/lemo/protocol/task.hpp",
+          "modules/cluster/protocol/src/task.cpp",
+          "modules/query/execution/include/lemo/execution/sample_exec.hpp",
+          "modules/query/execution/include/lemo/execution/spark_plan_rdd_backend.hpp",
+          "modules/query/execution/src/query_execution.cpp",
+          "modules/query/execution/src/sample_exec.cpp",
+          "modules/query/integration/src/native_rdd_execution_encode.cpp",
+          "modules/query/integration/src/native_rdd_execution_regions.cpp",
+          "modules/query/integration/src/rdd_graph/computations.cpp",
+          "modules/query/lowering/physical/src/physical_fragment.cpp",
+          "modules/query/lowering/physical/src/physical_regions.cpp",
+          "modules/query/native_fragment/include/lemo/native_planning/task.hpp",
+          "modules/query/native_fragment/src/task.cpp",
+          "modules/query/native_fragment/src/task_internal.hpp",
+          "modules/query/native_fragment/src/task_region_restore.cpp",
+          "modules/query/native_planning/src/catalyst_ingress/catalyst_analyzer_read.cpp",
+          "modules/query/plan/include/lemo/plan/physical_types.hpp",
+          "modules/query/plan/src/physical_nodes.cpp",
+          "modules/query/spark_task/include/lemo/spark_task/native_rdd.hpp",
+          "modules/query/spark_task/include/lemo/spark_task/native_rdd_planning.hpp",
+          "modules/query/spark_task/src/native_rdd.cpp",
+          "modules/query/spark_task/src/native_rdd_compile_narrow.cpp",
+          "modules/query/spark_task/src/native_rdd_compile_validation.cpp",
+          "modules/query/spark_task/src/native_rdd_compute.cpp",
+          "modules/query/spark_task/src/native_rdd_planning.cpp",
+          "modules/query/native_fragment/src/task_compilation.cpp"
         ],
-        "completed_scope": "原生引擎可有采样功能，现有Range bounds采样只是分布边界选取，不能当用户数据Sample。",
+        "completed_scope": "受限Sample的BasicOperators、Analyzer/QE、typed backend、完整父输出、独立format98/Task109及DuckDB repeatable Bernoulli恢复接线已写入。固定扫描/PF、lower=0、无放回、概率[0,1]、非负且分区seed不溢出；未编译/运行。",
         "goal": "承接 SampleExec 在固定 Spark 源码中的职责，按 Epic 原则完成翻译或 DuckDB 等价适配并接入真实消费者；保留已有完成范围，补齐剩余能力及匹配验收。",
         "pre_audit_note": "主体：侧聊记录缺项或需等价承接，待逐项源核查；执行：待核实；验证：未确认。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
         "confirmed_gaps": [
-          "实际Spark BasicOperators/策略与Task backend无Sample节点选择；Native fragment.validate_fragment的完整operator switch也没有LOGICAL_SAMPLE，落默认unsupported。不是仅类名查找阴性。",
-          "用户Sample的原生适配范围待确认：DuckDB Bernoulli不能直接保Spark任意区间/相同seed样本；负seed与分区溢出会随机播种；需独立受控Task采样能力，不能复用Range采样合同。"
+          "放回/Poisson、非零lower、负/溢出seed、其余来源/后继、零业务列、Spark逐行RNG等价/randomSplit、任务统计与运行/取消恢复验收仍未完成。"
         ],
         "pending_verification": [
-          "核DuckDB对应采样机制的放回、概率、seed/分片/重试；不能把随机过滤等同完整源采样。"
+          "新增参数、两分区、协议/Schema/seed、Worker variant、native oracle及owner释放后重放均只有断言源码，未编译/运行。"
         ],
         "consumers": [
           "modules/query/execution/src/spark_strategies.cpp:194",
@@ -12552,7 +12578,12 @@
           "modules/query/native_planning/src/fragment.cpp:485"
         ],
         "existing_validation": [],
-        "test_sources": [],
+        "test_sources": [
+          "modules/query/execution/tests/spark_plan_test.cpp",
+          "modules/query/native_planning/tests/analyzer_settings_test.cpp",
+          "modules/engine/duckdb/tests/native_rdd_test.cpp",
+          "modules/query/integration/tests/native_rdd_execution_test.cpp"
+        ],
         "audit": {
           "at": "2026-11-25T18:24:39+08:00",
           "revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
@@ -12615,10 +12646,10 @@
           "reason": "用户要求无基本实现或未核实基本实现者归待讨论；已确认主体者才方案成型。"
         },
         "basic_followup": {
-          "kind": "确认当前主链缺少承接",
+          "kind": "受限原生执行源码已接，未验证",
           "source_contract": "源放回采样用分片Poisson、不放回用randomSampleWithRange，seed与重试分片域必须保持。",
-          "existing": "原生引擎可有采样功能，现有Range bounds采样只是分布边界选取，不能当用户数据Sample。",
-          "confirmed_gap": "实际Spark BasicOperators/策略与Task backend无Sample节点选择；Native fragment.validate_fragment的完整operator switch也没有LOGICAL_SAMPLE，落默认unsupported。不是仅类名查找阴性。",
+          "existing": "受限Sample的BasicOperators、Analyzer/QE、typed backend、完整父输出、独立format98/Task109及DuckDB repeatable Bernoulli恢复接线已写入。固定扫描/PF、lower=0、无放回、概率[0,1]、非负且分区seed不溢出；未编译/运行。",
+          "confirmed_gap": "放回/Poisson、非零lower、负/溢出seed、其余来源/后继、零业务列、Spark逐行RNG等价/randomSplit、任务统计与运行/取消恢复验收仍未完成。",
           "evidence": [
             {
               "path": "modules/query/execution/src/spark_strategies.cpp",
@@ -12667,7 +12698,29 @@
             }
           ],
           "scope": "固定源本节点主体/相关方法与当前实际入口、调用链、封闭分派核查；不宣称所有辅助类/上游测试已审完；没有运行测试。",
-          "normal_failure_boundary": "源码正向消费者与明确拒绝均记录在evidence；原生计算/表提交仍沿既有owner，未知不转为成功或回退旧链。"
+          "normal_failure_boundary": "源码正向消费者与明确拒绝均记录在evidence；原生计算/表提交仍沿既有owner，未知不转为成功或回退旧链。",
+          "behavior_update": {
+            "date": "2026-12-03",
+            "owner": "docs/reference/spark-plan.md#sample-native-execution",
+            "implemented": "受限Sample的BasicOperators、Analyzer/QE、typed backend、完整父输出、独立format98/Task109及DuckDB repeatable Bernoulli恢复接线已写入。固定扫描/PF、lower=0、无放回、概率[0,1]、非负且分区seed不溢出；未编译/运行。",
+            "remaining": "放回/Poisson、非零lower、负/溢出seed、其余来源/后继、零业务列、Spark逐行RNG等价/randomSplit、任务统计与运行/取消恢复验收仍未完成。",
+            "compiled": false,
+            "tested": false,
+            "committed": false,
+            "published": false,
+            "independent_review": false
+          }
+        },
+        "source_behavior": {
+          "date": "2026-12-03",
+          "owner": "docs/reference/spark-plan.md#sample-native-execution",
+          "implemented": "受限Sample的BasicOperators、Analyzer/QE、typed backend、完整父输出、独立format98/Task109及DuckDB repeatable Bernoulli恢复接线已写入。固定扫描/PF、lower=0、无放回、概率[0,1]、非负且分区seed不溢出；未编译/运行。",
+          "remaining": "放回/Poisson、非零lower、负/溢出seed、其余来源/后继、零业务列、Spark逐行RNG等价/randomSplit、任务统计与运行/取消恢复验收仍未完成。",
+          "compiled": false,
+          "tested": false,
+          "committed": false,
+          "published": false,
+          "independent_review": false
         }
       },
       {

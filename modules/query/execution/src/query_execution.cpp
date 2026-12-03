@@ -1,3 +1,6 @@
+#include "lemo/execution/file_source_scan_exec.hpp"
+#include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
+#include "lemo/execution/sample_exec.hpp"
 #include "lemo/execution/generate_exec.hpp"
 #include "lemo/catalyst/expressions/generators.hpp"
 #include "lemo/common/compilation_diagnostic_scope.hpp"
@@ -334,6 +337,14 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
         if (const auto collector = plan_cast<const CollectMetricsExec>(node)) {
             visit(collector->child());
             return; // The actual backend qualifies every native aggregate state.
+        }
+        if (const auto sample = plan_cast<const SampleExec>(node)) {
+            sample->validate_native_parameters(0);
+            auto input = sample->child();
+            while (plan_cast<const ProjectExec>(input) || plan_cast<const FilterExec>(input)) input = input->children()[0];
+            if (!plan_cast<const datasources::v2::BatchScanExec>(input) && !plan_cast<const FileSourceScanExec>(input))
+                throw UnsupportedQueryExecutionPath("native Sample currently requires fixed scan/P/F input");
+            visit(sample->child()); return;
         }
         if (const auto generate = plan_cast<const GenerateExec>(node)) {
             if (const auto stack = plan_cast<const c::Stack>(generate->generator())) {

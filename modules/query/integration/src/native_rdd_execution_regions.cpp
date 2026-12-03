@@ -1,3 +1,4 @@
+#include "lemo/execution/sample_exec.hpp"
 #include "lemo/common/compilation_diagnostic.hpp"
 #include "lemo/execution/joins/full_outer_stage_exec.hpp"
 #include "lemo/execution/collect_metrics_exec.hpp"
@@ -380,13 +381,13 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 one_to_one(narrow,narrow->parent());
                 require(physical->children().size()==1 &&
                     (::lemo::is_native_projection(physical) || e::CurrentAccess::get().cast<const e::CollectMetricsExec>(physical) || e::CurrentAccess::get().cast<const e::FilterExec>(physical) ||
-                     e::CurrentAccess::get().cast<const e::SortExec>(physical) || e::CurrentAccess::get().cast<const e::BaseLimitExec>(physical) || (e::CurrentAccess::get().cast<const e::ExpandExec>(physical) || e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(physical) || e::CurrentAccess::get().cast<const e::GenerateExec>(physical) || e::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(physical))) &&
+                     e::CurrentAccess::get().cast<const e::SortExec>(physical) || e::CurrentAccess::get().cast<const e::BaseLimitExec>(physical) || (e::CurrentAccess::get().cast<const e::ExpandExec>(physical) || e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(physical) || e::CurrentAccess::get().cast<const e::GenerateExec>(physical) || e::CurrentAccess::get().cast<const e::SampleExec>(physical) || e::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(physical))) &&
                     physical->children()[0]->fast_equals(*narrow->parent()->region()) &&
                     same_attributes(physical->children()[0]->output(),narrow->parent()->region()->output()),"native narrow physical/RDD parent differs");
                 // Expand owns a complete immediate-parent computation input.
                 // Keep source-free recipes and preceding Sort/Limit outside
                 // its strict single-proxy native body, even at the root.
-                if ((e::CurrentAccess::get().cast<const e::ExpandExec>(physical) || e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(physical) || e::CurrentAccess::get().cast<const e::GenerateExec>(physical) || e::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(physical))) break;
+                if ((e::CurrentAccess::get().cast<const e::ExpandExec>(physical) || e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(physical) || e::CurrentAccess::get().cast<const e::GenerateExec>(physical) || e::CurrentAccess::get().cast<const e::SampleExec>(physical) || e::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(physical))) break;
                 // Only certified ordered P/F needs a one-step property cut.
                 // Ordinary local chains keep their original compilation path.
                 if(e::CurrentAccess::get().cast<const e::BaseLimitExec>(physical) &&
@@ -544,6 +545,15 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
             } else {
                 require(region.steps.empty(),"Full BNLJ phase acquired unrelated local steps");
                 one_to_one(body,body->parent());region.parents={scoped_visit(body->parent())};
+            }
+        } else if (e::CurrentAccess::get().cast<const e::SampleExec>(boundary->region())) {
+            if (current != boundary) {
+                require(!region.steps.empty(), "Sample consumer lost its actual local steps");
+                gray.erase({scope, &*boundary}); path.pop_back(); region.parents = {scoped_visit(boundary)};
+            } else {
+                const auto body = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(boundary);
+                require(body && region.steps.empty(), "Sample body acquired unrelated steps");
+                one_to_one(body, body->parent()); region.parents = {scoped_visit(body->parent())};
             }
         } else if (e::CurrentAccess::get().cast<const e::ExpandExec>(boundary->region()) || e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(boundary->region()) || e::CurrentAccess::get().cast<const e::GenerateExec>(boundary->region())) {
             const auto expand = native_expand_input(*current);

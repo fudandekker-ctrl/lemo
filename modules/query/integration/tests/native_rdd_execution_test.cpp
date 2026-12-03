@@ -1,3 +1,4 @@
+#include "lemo/execution/sample_exec.hpp"
 #include <cstdlib>
 #include "../../../../tests/registered_cluster_fixture.hpp"
 #include "lemo/worker/server.hpp"
@@ -560,6 +561,60 @@ void union_cutoff_ordinals(const Directory &directory,const TableDefinition &fix
 // Exercise the production QE readiness gate as well as the already installed
 // RDD/EP composition. Source-specific backend fixtures cannot detect a stale
 // whole-query Scan/P/F whitelist in QueryExecution::to_rdd.
+void sample_composition(const Directory &directory, const TableDefinition &fixed) {
+    std::vector<NativeCheck> checks;
+    e::PlanningHeapHost host;
+    host.invoke([&](e::PlanningOwnerAccess &) {
+        auto root = util::ThreadContext::bind_root(); test::initialize_planner_conf();
+        for (bool optional : {false,true}) for (double fraction : {0.0,0.5,1.0}) {
+            auto session = make<Session>(directory.path / ("sample-services-" + std::to_string(optional) + "-" + std::to_string(fraction)));
+            if (!optional) session->disable_optional_preparations();
+            auto input = source_only(session, fixed);
+            auto sampled = make<c::Sample>(0.0, fraction, false, int64_t(123), input);
+            auto query = make<e::QueryExecution>(session, sampled);
+            auto execution = lower_native_rdd_execution(query->to_rdd(), {p::PlanId(900),0}, p::SessionId(901));
+            check(execution.query.stages.size() == 1 && execution.query.stages[0].tasks.size() == 3,
+                "Sample added a materialization Stage or changed fixed source partition count");
+            size_t seen = 0;
+            for (const auto &task : execution.query.stages[0].tasks) {
+                const auto &fragment = plan_native_fragment(execution.query.stages[0],task);
+                // Every fused variant must bind the sampler to the actual
+                // logical Partition, independently of SourceSplit's ID.
+                for (const auto &node : decode_native_region(fragment).nodes) if (is_native_sample(node.fragment)) {
+                    check(node.partition_id == std::optional<uint32_t>(task.id), "Sample node lost its actual input Partition");
+                    ++seen;
+                }
+            }
+            check(seen == 3, "Sample EP omitted a partition-bound sampler");
+            auto corrupt = decode_native_region(plan_native_fragment(execution.query.stages[0],execution.query.stages[0].tasks[0]));
+            for (auto &node : corrupt.nodes) if (is_native_sample(node.fragment)) node.partition_id.reset();
+            rejects([&] { make_native_region_base(corrupt,plan_native_fragment(execution.query.stages[0],
+                execution.query.stages[0].tasks[0]).sources); }, "missing or foreign Partition");
+            Rows expected;
+            const auto paths = std::vector<std::filesystem::path>{directory.path/"a.parquet",directory.path/"b.parquet",directory.path/"a.parquet"};
+            for (size_t i = 0; i < paths.size(); ++i) {
+                const auto sql = "SELECT * FROM read_parquet(" + sql_string(paths[i].string()) + ")" +
+                    (fraction == 0 ? " WHERE FALSE" : " USING SAMPLE bernoulli (" + std::to_string(fraction * 100) +
+                        " PERCENT) REPEATABLE (" + std::to_string(123+i) + ")");
+                auto result = session->connection()->Query(sql); if (result->HasError()) result->ThrowError();
+                while (auto chunk = result->Fetch()) for (d::idx_t row = 0; row < chunk->size(); ++row) {
+                    std::string line;
+                    for (d::idx_t column = 0; column < chunk->ColumnCount(); ++column) {
+                        if (column) line += '|'; const auto value = chunk->GetValue(column,row);
+                        line += value.IsNull() ? "NULL" : value.ToString();
+                    }
+                    expected.push_back(std::move(line));
+                }
+            }
+            std::sort(expected.begin(),expected.end());
+            checks.push_back({execution,directory.path/("sample-first-"+std::to_string(checks.size())),expected,0,
+                "Worker Sample differs from its partition-seeded native oracle"});
+            checks.push_back({execution,directory.path/("sample-replay-"+std::to_string(checks.size())),expected,0,
+                "Worker Sample replay changed after planning heap release"});
+        }
+    });
+    host.collect(); host.close(); verify_native_checks(checks);
+}
 void basic_composition(const Directory &directory, const TableDefinition &fixed) {
     std::vector<NativeCheck> checks;
     e::PlanningHeapHost host;
@@ -1180,6 +1235,6 @@ int main() {
         for(unsigned file=0;file<2;++file)writer.query("COPY (SELECT CASE WHEN i%17=0 THEN NULL ELSE i+"+std::to_string(file*5000)+
             " END::BIGINT key,CASE WHEN i%3=0 THEN NULL ELSE i*10 END::BIGINT value FROM range(5000)t(i)) TO "+sql_string((file?b:a).string())+" (FORMAT PARQUET,ROW_GROUP_SIZE 2048)");
         auto fixed=discover_parquet_table({a,b,a});fixed.snapshot=SourceSnapshot{"uuid",11,"hdfs://nn/metadata-11.json",42};
-        metrics_completion(directory);actual_ep(directory,fixed);union_cutoff_ordinals(directory,fixed);basic_composition(directory,fixed);expand_composition(directory);cartesian_partition_pairs(directory,fixed);cartesian_conditions(directory);directory.success=true;std::cout<<"native RDD to validated Worker EP passed\n";return 0;
+        metrics_completion(directory);actual_ep(directory,fixed);sample_composition(directory,fixed);union_cutoff_ordinals(directory,fixed);basic_composition(directory,fixed);expand_composition(directory);cartesian_partition_pairs(directory,fixed);cartesian_conditions(directory);directory.success=true;std::cout<<"native RDD to validated Worker EP passed\n";return 0;
     } catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
 }

@@ -2095,15 +2095,21 @@ void sample_definition() {
         check(cast_failed, "source child cast occurs even when withReplacement=true; no reverse short circuit");
         rejects([&] { invalid->input_rdds(); });
     }
+    for (double probability : {0.0, 0.5, 1.0})
+        make<Sample>(0.0, probability, false, int64_t(7), plain)->validate_native_parameters(2);
+    for (auto invalid : std::vector<e::SparkPlan::Ptr>{
+            make<Sample>(0.1,0.5,false,int64_t(7),plain), make<Sample>(0.0,0.5,true,int64_t(7),plain),
+            make<Sample>(0.0,0.5,false,int64_t(-1),plain), make<Sample>(0.0,0.5,false,INT64_MAX,plain)})
+        rejects([&] { c::CurrentAccess::get().cast<const Sample>(invalid)->validate_native_parameters(2); });
     auto state = make<State>(); auto probe = make<Probe>("sample execution child", e::SparkPlan::Children{}, e::SparkPlan::Expressions{}, state);
     for (bool replacement : {false, true}) {
         auto mock = make<Sample>(-2.0, 3.0, replacement, int64_t(-9), probe);
         for (int attempt = 0; attempt < 2; ++attempt) {
             bool unsupported = false;
             try { mock->execute(); } catch (const std::logic_error &error) {
-                unsupported = std::string(error.what()) == "SampleExec execution is not implemented (definition-only translation)";
+                unsupported = std::string(error.what()).find("native Sample requires lower=0") != std::string::npos;
             }
-            check(unsupported && state->rows() == 0, "both sampling branches reject before child execution, RNG, sampler or fake empty RDD creation");
+            check(unsupported && state->rows() == 0, "unqualified Sample parameters reject before child execution, RNG or sampler creation");
         }
     }
 }
