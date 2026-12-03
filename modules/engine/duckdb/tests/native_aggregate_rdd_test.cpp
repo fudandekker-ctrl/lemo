@@ -158,7 +158,7 @@ void sample_aggregate_metadata(const TableDefinition &fixed, bool grouped, doubl
     heap.collect(); heap.close();
 }
 
-// mixed: 0 = DISTINCT only, 1 = with COUNT(*), 2 = with COUNT(value).
+// mixed: 0 = DISTINCT only, 1 = with COUNT(*), 2 = with COUNT(value), 3 = with COUNT(other_value).
 void sample_distinct_metadata(const TableDefinition &fixed, bool grouped, double fraction, unsigned mixed = 0) {
     e::PlanningHeapHost heap;
     heap.invoke([&](e::PlanningOwnerAccess &) {
@@ -175,7 +175,7 @@ void sample_distinct_metadata(const TableDefinition &fixed, bool grouped, double
         results.push_back(test::native_rdd::make<c::Alias>(count->result_attribute(),"n"));
         a::AggUtils::AggregateList ordinary;
         if (mixed) {
-            auto rows = (mixed == 2 ? bind_native_count(metadata->connection(),value) :
+            auto rows = (mixed >= 2 ? bind_native_count(metadata->connection(),mixed == 3 ? sampled->output().at(2) : value) :
                 bind_native_count_star(metadata->connection()))->to_aggregate_expression();
             ordinary.push_back(rows);
             results.push_back(test::native_rdd::make<c::Alias>(rows->result_attribute(),"rows"));
@@ -248,7 +248,17 @@ void sample_distinct_metadata(const TableDefinition &fixed, bool grouped, double
                 producer.buffer_output_ordinals() == count_slots &&
                 local.states()[0]->equals(*global.states()[0]) && global.states()[0]->equals(*producer.states()[0]),
                 "Sample mixed COUNT dropped or rebound its ordinary state across dedup");
-            if (mixed == 2) {
+            if (mixed == 3) {
+                const auto other = sampled->output().at(2);
+                check(sampled->output().size() == 3 && other->expr_id() != value->expr_id() &&
+                    local_request.aggregate_expressions[0]->aggregate_function()->children().size() == 1 &&
+                    local_request.aggregate_expressions[0]->aggregate_function()->children()[0]->fast_equals(*other),
+                    "different-column COUNT did not consume its actual sampled u occurrence");
+                for (const auto &owner : {local_keys,global_keys})
+                    for (const auto &field : owner->region()->output())
+                        check(field->expr_id() != other->expr_id(),"raw COUNT(u) argument leaked into the dedup key/state output");
+            }
+            if (mixed >= 2) {
                 check(native_count_role(*local_request.aggregate_expressions[0]->aggregate_function()) == NativeCountRole::Arguments &&
                     producer.states()[0]->equals(*producer.states()[1]),
                     "mixed COUNT(v) fixture must use argument COUNTs with the same native state definition");
@@ -419,6 +429,14 @@ int main(){
         for (double fraction : {0.0,0.5,1.0}) sample_aggregate_metadata(sampled_fixed,false,fraction,true);
         for (unsigned mixed : {0U,1U,2U}) for (bool grouped : {false,true}) for (double fraction : {0.0,0.5,1.0})
             sample_distinct_metadata(sampled_fixed,grouped,fraction,mixed);
+        const auto other_first = directory/"other-a.parquet", other_second = directory/"other-b.parquet";
+        writer.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,10::BIGINT,1::BIGINT),(1,10,NULL),(1,10,2),"
+            "(1,NULL,3),(2,20,NULL),(3,NULL,4),(4,30,NULL))t(key,value,other_value)) TO "+sql_string(other_first.string())+" (FORMAT PARQUET)");
+        writer.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,10::BIGINT,NULL::BIGINT),(1,10,5),"
+            "(1,NULL,NULL),(2,20,6),(3,NULL,7),(4,30,NULL))t(key,value,other_value)) TO "+sql_string(other_second.string())+" (FORMAT PARQUET)");
+        const auto other_fixed = discover_parquet_table({other_first,other_second,other_first});
+        for (bool grouped : {false,true}) for (double fraction : {0.0,0.5,1.0})
+            sample_distinct_metadata(other_fixed,grouped,fraction,3);
         std::error_code error;fs::remove_all(directory,error);
         std::cout<<"Native aggregate RDD metadata/codec contracts passed; no Worker execution claimed\n";
     }catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
