@@ -108,7 +108,7 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                             require(dynamic || named != catalog_tables.end(),
                                 "fixed read has no registered metadata table binding");
                             return lemo::resolve_metadata_table(dynamic ? *dynamic : named->second);
-                        });
+                        },check_cancelled);
                     auto lowered = spark_read_application->compile(plan, std::move(fixed), std::move(preparation.conf),
                         std::move(preparation.configure), preparation.identity, preparation.session, check_cancelled,
                         plan.native_blocks.at(plan.native_root - 1).output_schema,fixed_jobs?&*fixed_jobs:nullptr,table_write);

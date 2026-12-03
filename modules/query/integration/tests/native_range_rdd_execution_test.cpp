@@ -818,7 +818,7 @@ void fixed_preparation_read_lifecycle(const Directory &directory) {
     const auto table=resolve_metadata_table("table");
     const SourceSnapshot fixed{"fixed-read",17,"fixed-metadata-17",19};const Schema schema{{1,"k",{TypeKind::BigInt},true}};
     auto primary=manager.create();primary->acquire(table,17,fixed.table_id,{},true);primary->bind("read-main");
-    ReadLifecycleJobs runner;MetadataReadPlanningJobs jobs(runner,&manager,{{table,fixed,schema}});
+    ReadLifecycleJobs runner;MetadataReadPlanningJobs jobs(runner,&manager,{{table,fixed,schema}},{});
     auto job=[&] {CompiledQuery result(ExecutionPlan{});result.snapshots={fixed};return result;};
     (void)jobs.run_job(job());runner.fail=true;
     bool cancelled=false;try {(void)jobs.run_job(job());}catch(const FixtureFailure &){cancelled=true;}

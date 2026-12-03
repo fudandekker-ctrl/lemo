@@ -1,4 +1,5 @@
 #include "lemo/cli/metadata_read_scope.hpp"
+#include "lemo/query/query_result.hpp"
 #include "lemo/cluster/resources.hpp"
 #include "lemo/common/wire_namespace.hpp"
 #include <transport.grpc.pb.h>
@@ -34,7 +35,9 @@ class Peer final : public wire::Metadata::Service {
 public:
     std::mutex mutex;
     std::condition_variable changed;
-    std::set<std::string> held, fail_once;
+    std::set<std::string> held, fail_once, held_begins;
+    std::map<std::string, unsigned> begins;
+    unsigned cancelled_begins = 0;
     std::map<std::string, std::string> identities, states;
     std::map<std::string, unsigned> calls, active_ids;
     unsigned active = 0, maximum = 0;
@@ -58,7 +61,7 @@ public:
     }
     void open_all() {
         std::lock_guard<std::mutex> lock(mutex);
-        held.clear(); changed.notify_all();
+        held.clear(); held_begins.clear(); changed.notify_all();
     }
     void await(const std::function<bool()> &ready, const char *message) {
         std::unique_lock<std::mutex> lock(mutex);
@@ -68,11 +71,23 @@ public:
         std::lock_guard<std::mutex> lock(mutex);
         return calls[table];
     }
-    grpc::Status BeginReadTransaction(grpc::ServerContext *,
+    grpc::Status BeginReadTransaction(grpc::ServerContext *context,
         const wire::MetadataBeginReadTransactionRequest *request, wire::MetadataRead *reply) override {
-        std::lock_guard<std::mutex> lock(mutex);
-        identities[request->table().name()] = request->transaction_id();
+        std::unique_lock<std::mutex> lock(mutex);
+        const auto &name = request->table().name();
+        ++begins[name];
+        identities[name] = request->transaction_id();
         states.emplace(request->transaction_id(), "active");
+        changed.notify_all();
+        // Apply the acquisition before withholding its response. Cancellation
+        // of the client wait cannot stand in for a confirmed remote rollback.
+        while (held_begins.count(name)) {
+            if (context->IsCancelled()) {
+                ++cancelled_begins; changed.notify_all();
+                return {grpc::StatusCode::CANCELLED, "begin reply withheld"};
+            }
+            changed.wait_for(lock, std::chrono::milliseconds(5));
+        }
         *reply->mutable_table() = request->table();
         reply->set_transaction_id(request->transaction_id());
         reply->set_table_id(request->expected_table_id());
@@ -202,10 +217,144 @@ void bounded_shutdown_and_recovery(const fs::path &root, bool success) {
     for (const auto &entry : fs::directory_iterator(root))
         check(entry.path().extension() != ".read", "confirmed recovery retained a journal");
 }
+struct PlanningJobs final : PlanningJobExecutor {
+    unsigned calls = 0;
+    bool require_lifecycle = true;
+    DeliveredQueryResult run_job(CompiledQuery job) override {
+        ++calls;
+        check(bool(job.lifecycle) == require_lifecycle, "preparation lifecycle routing changed");
+        if (job.lifecycle) job.lifecycle->finish(true);
+        return {};
+    }
+};
+SourceSnapshot fixed_version() { return {"fixed-table", 7, "/fixed-metadata", 0}; }
+SourceSnapshot second_version() { return {"second-table", 8, "/fixed-metadata", 0}; }
+std::vector<MetadataReadJobVersion> job_versions() {
+    return {{{"local", "default", "first"}, fixed_version(), {}},
+            {{"local", "default", "second"}, second_version(), {}}};
+}
+std::optional<MetadataReadPlanningJobs> bind_preparation_jobs(PlanningJobs &runner,
+        MetadataReadManager *manager, const PlanningCheck &check_cancelled) {
+    TableCatalog fixed;
+    for (const auto &version : job_versions()) {
+        TableDefinition source;
+        source.snapshot = version.snapshot;
+        source.schema = version.schema;
+        fixed.emplace(version.table.name, std::move(source));
+    }
+    return bind_metadata_read_jobs(&runner, manager, fixed,
+        [](const std::string &name) { return MetadataTable{"local", "default", name}; }, check_cancelled);
+}
+CompiledQuery preparation_job(bool snapshots = true) {
+    ExecutionPlan plan;
+    if (snapshots) plan.snapshots = {fixed_version(), second_version()};
+    return CompiledQuery(std::move(plan));
+}
+void preparation_cancelled_before_entry(const fs::path &root) {
+    Peer peer;
+    MetadataReadManager manager(peer.endpoint, root);
+    manager.activate([](const auto &, const auto &, auto) { throw std::runtime_error("unexpected participant"); });
+    PlanningJobs runner;
+    CancellationSource cancelled;
+    const auto context = CancellationContext{}.with(cancelled.token());
+    const MetadataReadJobVersion version{{"local", "default", "first"}, fixed_version(), {}};
+    cancelled.cancel();
+    bool binding_cancelled = false;
+    try { (void)bind_preparation_jobs(runner, &manager, context); }
+    catch (const Cancelled &) { binding_cancelled = true; }
+    check(binding_cancelled, "cancelled binding created a preparation adapter");
+    for (unsigned route = 0; route < 3; ++route) {
+        MetadataReadPlanningJobs jobs(runner, route == 1 ? nullptr : &manager, {version}, context);
+        bool observed = false;
+        try { (void)jobs.run_job(preparation_job(route != 2)); }
+        catch (const Cancelled &) { observed = true; }
+        check(observed, "cancelled preparation entered managed or bypass Job path");
+    }
+    check(runner.calls == 0, "cancelled preparation reached Job executor");
+    for (const auto &entry : fs::directory_iterator(root))
+        check(entry.path().extension() != ".read", "cancelled entry acquired a read scope");
+    manager.stop();
+    std::lock_guard<std::mutex> lock(peer.mutex);
+    check(peer.begins.empty(), "cancelled entry sent BeginReadTransaction");
+}
+void preparation_acquisition_cancel_and_recovery(const fs::path &root) {
+    Peer peer;
+    peer.held_begins.insert("first");
+    peer.held.insert("first");
+    CancellationSource cancelled;
+    PlanningJobs runner;
+    std::string transaction;
+    {
+        MetadataReadManager manager(peer.endpoint, root);
+        manager.activate([](const auto &, const auto &, auto) { throw std::runtime_error("unexpected participant"); });
+        auto jobs = bind_preparation_jobs(runner, &manager, CancellationContext{}.with(cancelled.token()));
+        auto result = std::async(std::launch::async, [&] {
+            try { (void)jobs->run_job(preparation_job()); return false; }
+            catch (const Cancelled &) { return true; }
+        });
+        // On any assertion failure, unblock RPCs before the future joins.
+        struct Unblock { Peer &peer; ~Unblock() { peer.open_all(); } } unblock{peer};
+        peer.await([&] { return peer.begins["first"] == 1; }, "preparation did not enter BeginReadTransaction");
+        cancelled.cancel();
+        check(result.wait_for(std::chrono::seconds(5)) == std::future_status::ready && result.get(),
+            "parent cancellation waited for the metadata RPC deadline");
+        peer.await([&] { return peer.cancelled_begins == 1 && peer.calls["first"] == 1; },
+            "RPC cancellation or durable acquisition cleanup did not propagate");
+        check(runner.calls == 0, "cancelled acquisition submitted a preparation Job");
+        {
+            std::lock_guard<std::mutex> lock(peer.mutex);
+            check(peer.begins["first"] == 1 && peer.begins["second"] == 0, "cancellation allowed the next source acquisition");
+            transaction = peer.identities.at("first");
+        }
+        manager.stop();
+        size_t journals = 0;
+        for (const auto &entry : fs::directory_iterator(root))
+            if (entry.path().extension() == ".read") ++journals;
+        check(journals == 1, "unknown cancellation cleanup erased its recovery journal");
+    }
+    peer.open_all();
+    peer.await([&] { return peer.active == 0; }, "old cleanup reply did not drain");
+    MetadataReadManager recovered(peer.endpoint, root);
+    recovered.activate([](const auto &, const auto &, auto) { throw std::runtime_error("unexpected recovered participant"); });
+    eventually([&] {
+        for (const auto &entry : fs::directory_iterator(root)) if (entry.path().extension() == ".read") return false;
+        return true;
+    }, "cancelled acquisition did not recover");
+    recovered.stop();
+    std::lock_guard<std::mutex> lock(peer.mutex);
+    check(peer.identities.at("first") == transaction && peer.states.at(transaction) == "aborted" &&
+        peer.calls["first"] == 2 && !peer.duplicate && !peer.conflict,
+        "acquisition recovery changed its identity or desired outcome");
+}
+void preparation_normal_routes(const fs::path &root) {
+    Peer peer;
+    MetadataReadManager manager(peer.endpoint, root);
+    manager.activate([](const auto &, const auto &, auto) { throw std::runtime_error("unexpected participant"); });
+    PlanningJobs runner;
+    auto normal = bind_preparation_jobs(runner, &manager, {});
+    normal->run_job(preparation_job());
+    eventually([&] { return peer.count("first") == 1 && peer.count("second") == 1; }, "normal preparation did not finish both read holds");
+    eventually([&] {
+        for (const auto &entry : fs::directory_iterator(root)) if (entry.path().extension() == ".read") return false;
+        return true;
+    }, "normal preparation retained confirmed read journals");
+    check(runner.calls == 1, "normal preparation did not reach executor");
+    runner.require_lifecycle = false;
+    MetadataReadPlanningJobs no_manager(runner, nullptr, {}, {});
+    no_manager.run_job(preparation_job());
+    MetadataReadPlanningJobs no_snapshots(runner, &manager, {}, {});
+    no_snapshots.run_job(preparation_job(false));
+    check(runner.calls == 3, "non-managed preparation routing changed");
+    manager.stop();
+}
+
 }
 int main() {
     const auto root = fs::temp_directory_path() / ("lemo-read-scope-" + std::to_string(getpid()));
     try {
+        preparation_cancelled_before_entry(root / "pre-cancel");
+        preparation_acquisition_cancel_and_recovery(root / "acquire-cancel");
+        preparation_normal_routes(root / "normal");
         isolation_and_proofs(root / "isolation");
         bounded_shutdown_and_recovery(root / "commit", true);
         bounded_shutdown_and_recovery(root / "cancel", false);

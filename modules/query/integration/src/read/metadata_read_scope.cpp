@@ -265,9 +265,10 @@ bool MetadataReadManager::query_drained(const std::string &query) const {
 }
 void MetadataReadManager::stop() {impl_->stop();}
 MetadataReadPlanningJobs::MetadataReadPlanningJobs(PlanningJobExecutor &jobs,MetadataReadManager *manager,
-        std::vector<MetadataReadJobVersion> versions)
-    : jobs_(jobs),manager_(manager),versions_(std::move(versions)) {}
+        std::vector<MetadataReadJobVersion> versions, PlanningCheck check_cancelled)
+    : jobs_(jobs),manager_(manager),versions_(std::move(versions)),check_cancelled_(std::move(check_cancelled)) {}
 DeliveredQueryResult MetadataReadPlanningJobs::run_job(CompiledQuery job) {
+    check_cancelled_();
     require(!job.lifecycle,"preparation Job already owns a read lifecycle");
     if(!manager_ || job.snapshots.empty())return jobs_.run_job(std::move(job));
     const auto same=[](const SourceSnapshot &a,const SourceSnapshot &b) {
@@ -278,18 +279,23 @@ DeliveredQueryResult MetadataReadPlanningJobs::run_job(CompiledQuery job) {
     // lookup/latest read here could switch versions between sampling and map.
     std::vector<const MetadataReadJobVersion *> selected;
     for(const auto &snapshot:job.snapshots) {
+        check_cancelled_();
         const auto found=std::find_if(versions_.begin(),versions_.end(),[&](const auto &value){return same(value.snapshot,snapshot);});
         require(found!=versions_.end() && snapshot.catalog_revision>0,"preparation Job has an unbound source version");
         selected.push_back(&*found);
     }
+    check_cancelled_();
     auto scope=manager_->create();
     try {
         for(const auto *version:selected) {
+            check_cancelled_();
             const auto &fixed=version->snapshot;
-            const auto read=scope->acquire(version->table,fixed.catalog_revision,fixed.table_id,{},true);
+            const auto read=scope->acquire(version->table,fixed.catalog_revision,fixed.table_id,{},true,check_cancelled_);
+            check_cancelled_();
             require(same(fixed,{read.table_id,read.revision,read.metadata,read.snapshot}) && read.schema==version->schema,
                 "preparation read differs from the already fixed version/schema");
         }
+        check_cancelled_();
         job.lifecycle=scope;
         return jobs_.run_job(std::move(job));
     } catch(...) {scope->finish(false);throw;}
@@ -297,16 +303,19 @@ DeliveredQueryResult MetadataReadPlanningJobs::run_job(CompiledQuery job) {
 
 std::optional<MetadataReadPlanningJobs> bind_metadata_read_jobs(
     PlanningJobExecutor *jobs, MetadataReadManager *manager, const TableCatalog &fixed,
-    const std::function<MetadataTable(const std::string &)> &resolve_table) {
+    const std::function<MetadataTable(const std::string &)> &resolve_table, const PlanningCheck &check_cancelled) {
+    check_cancelled();
     if (!jobs) return std::nullopt;
     std::vector<MetadataReadJobVersion> versions;
     if (manager) {
         for (const auto &[name, table] : fixed) {
+            check_cancelled();
             if (table.snapshot)
                 versions.push_back({resolve_table(name), *table.snapshot, table.schema});
         }
     }
-    return std::optional<MetadataReadPlanningJobs>(std::in_place, *jobs, manager, std::move(versions));
+    check_cancelled();
+    return std::optional<MetadataReadPlanningJobs>(std::in_place, *jobs, manager, std::move(versions),check_cancelled);
 }
 
 }
