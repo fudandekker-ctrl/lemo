@@ -171,6 +171,8 @@ struct NetworkCoordinator::Impl {
         check(bool(scheduler_owner), "master scheduler owner required");
         check(scheduling.discover && (scheduling.reserve && scheduling.release && scheduling.valid && scheduling.accept && scheduling.finish_query), "incomplete scheduling hooks");
         check(options.max_attempts > 0 && options.max_attempts <= 1000 &&
+        options.max_consecutive_stage_attempts > 0 && options.max_consecutive_stage_attempts <= uint32_t(INT32_MAX) &&
+        options.max_stage_attempts > 0 && options.max_stage_attempts <= uint32_t(INT32_MAX) &&
               options.rpc_timeout_ms > 0 && options.rpc_timeout_ms <= 60000 &&
               options.task_timeout_ms >= 0 && options.task_timeout_ms <= 3600000 &&
               options.admission_timeout_ms >= 0 && options.admission_timeout_ms <= 3600000 &&

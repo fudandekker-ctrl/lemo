@@ -66,6 +66,9 @@ private:
     struct Stage {
         std::set<uint32_t> parents, tasks;
         uint64_t round = 0;
+        // Budget belongs to this DAG Stage record, independently of SQL-wide
+        // round identity allocation and of consecutive FetchFailed rounds.
+        uint32_t attempts = 0;
         std::set<uint64_t> failed_rounds;
         size_t round_tasks = 0;
         std::chrono::steady_clock::time_point round_started;

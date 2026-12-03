@@ -288,8 +288,10 @@ void optional_preparation_contract() {
     rejects([] { OptionalPreparation invalid(std::chrono::milliseconds(-1)); });
     rejects([] { OptionalPreparation invalid(std::chrono::milliseconds(1001)); });
 }
+enum class StageBudgetCheck { None, Recovery, TotalAfterSuccess, ResetAfterSuccess };
 void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoveryScenario::None,
-        bool optional_delay = false, unsigned repeated_failures = 0) {
+        bool optional_delay = false, unsigned repeated_failures = 0,
+        NetworkOptions retry_options = {}, StageBudgetCheck budget_check = StageBudgetCheck::None) {
     fs::create_directories(root);
     const bool multi_output = scenario == RecoveryScenario::SharedOutputLoss;
     const bool completed_shared = multi_output || scenario == RecoveryScenario::SharedSingleOutputLoss;
@@ -364,7 +366,7 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
         return node;
     };
     auto owner = std::make_shared<TaskSchedulerImpl>();
-    auto context = owner->create_query("dag",{},placement,lemo::test::with_dispatch(callbacks),std::move(backend));
+    auto context = owner->create_query("dag",retry_options,placement,lemo::test::with_dispatch(callbacks),std::move(backend));
     auto &scheduler=*context;
     scheduler.initialize();
     auto request = [&](uint32_t id) {
@@ -454,13 +456,52 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
             dag.handle_events(scheduler, hooks, events, losses);
         }
     };
-    if (repeated_failures) {
+    if (repeated_failures >= retry_options.max_consecutive_stage_attempts) {
         bool exhausted=false;
         try {drive();}catch(const std::runtime_error &error) {
             exhausted=std::string(error.what()).find("stage fetch failure limit reached")!=std::string::npos;
         }
-        check(exhausted && gate->fetch_failure_count==3,"Stage failure rounds lost their bounded budget");
+        check(exhausted && gate->fetch_failure_count==retry_options.max_consecutive_stage_attempts,
+            "Stage consecutive failures used the Task budget or lost their limit");
         scheduler.abandon(true);scheduler.detach();dag.abort(false);return;
+    }
+    if (budget_check != StageBudgetCheck::None) {
+        drive();
+        check(dag.finished() && outputs.ready(plan.result_stage) && gate->fetch_failure_count==repeated_failures,
+            "independent Stage recovery budget failed to complete");
+        if (budget_check == StageBudgetCheck::ResetAfterSuccess) {
+            const auto result=outputs.find(40,0)->local.identity;
+            const auto consumer=outputs.find(30,0)->local.identity;
+            check(dag.output_lost(result,scheduler,hooks,"test result lost"),"completed result did not invalidate");
+            check(dag.output_lost(consumer,scheduler,hooks,"test consumer lost"),"completed consumer did not invalidate");
+            {std::lock_guard<std::mutex> lock(gate->mutex);gate->remaining_fetch_failures=repeated_failures;}
+            dag.run(scheduler,hooks);
+            check(dag.finished() && outputs.ready(40) && gate->fetch_failure_count==2*repeated_failures,
+                "successful Stage failed to reset its consecutive failure budget");
+        }
+        if (budget_check == StageBudgetCheck::TotalAfterSuccess) {
+            const auto total=std::max(retry_options.max_stage_attempts,retry_options.max_consecutive_stage_attempts);
+            for(uint32_t attempt=1;attempt<total;++attempt) {
+                const auto selected=outputs.find(40,0)->local.identity;
+                check(dag.output_lost(selected,scheduler,hooks,"test selected result lost"),"successful result was not invalidated");
+                dag.run(scheduler,hooks);
+                check(outputs.ready(40),"permitted total Stage attempt did not complete");
+            }
+            const auto selected=outputs.find(40,0)->local.identity;
+            check(dag.output_lost(selected,scheduler,hooks,"test selected result lost"),"final result was not invalidated");
+            const auto parent=outputs.find(30,0)->local.identity;
+            check(dag.output_lost(parent,scheduler,hooks,"test parent also lost"),"completed parent did not invalidate");
+            size_t before;
+            {auto lock=scheduler.lock_state();before=scheduler.attempts().size();}
+            bool exhausted=false;
+            try {dag.run(scheduler,hooks);}catch(const std::runtime_error &error) {
+                exhausted=std::string(error.what()).find("stage total attempt limit reached")!=std::string::npos;
+            }
+            {auto lock=scheduler.lock_state();
+                check(exhausted && scheduler.attempts().size()==before,
+                    "Stage success reset its total budget or exhausted Stage dispatched work");}
+        }
+        scheduler.detach();return;
     }
     if (cancel_during_repair) {
         bool was_cancelled = false;
@@ -724,6 +765,34 @@ public:
         return {"succeeded",1,{},ResultManifest{id,{{0,fs::path("/objects")/(remote_task_key(id)+"-port-0-part-0"),1,100}}},{}};
     }
 };
+void stage_retry_budgets(const fs::path &root) {
+    const auto invalid=[&](const std::string &name,NetworkOptions options) {
+        bool rejected=false;
+        try {dag_scheduling(root/name,RecoveryScenario::None,false,0,options);}
+        catch(const std::runtime_error &error) {
+            rejected=std::string(error.what()).find("invalid retry/timeout settings")!=std::string::npos;
+        }
+        check(rejected,"invalid Stage budget was not rejected at scheduler admission");
+    };
+    NetworkOptions invalid_options;invalid_options.max_consecutive_stage_attempts=0;
+    invalid("zero-consecutive",invalid_options);
+    invalid_options={};invalid_options.max_stage_attempts=0;invalid("zero-total",invalid_options);
+    invalid_options={};invalid_options.max_consecutive_stage_attempts=UINT32_MAX;invalid("overflow-consecutive",invalid_options);
+    invalid_options={};invalid_options.max_stage_attempts=UINT32_MAX;invalid("overflow-total",invalid_options);
+    NetworkOptions independent;independent.max_attempts=1;
+    independent.max_consecutive_stage_attempts=3;independent.max_stage_attempts=1;
+    // Spark's effective total is max(total, consecutive): two failures then a
+    // successful third round remain legal even with a Task budget of one.
+    dag_scheduling(root/"independent",RecoveryScenario::SingleLoss,false,2,independent,StageBudgetCheck::Recovery);
+    NetworkOptions consecutive;consecutive.max_attempts=5;
+    consecutive.max_consecutive_stage_attempts=1;
+    dag_scheduling(root/"consecutive",RecoveryScenario::SingleLoss,false,1,consecutive);
+    NetworkOptions reset;reset.max_attempts=1;reset.max_consecutive_stage_attempts=2;
+    dag_scheduling(root/"reset-consecutive",RecoveryScenario::SingleLoss,false,1,reset,StageBudgetCheck::ResetAfterSuccess);
+    NetworkOptions total;total.max_attempts=1;
+    total.max_consecutive_stage_attempts=1;total.max_stage_attempts=2;
+    dag_scheduling(root/"total",RecoveryScenario::None,false,0,total,StageBudgetCheck::TotalAfterSuccess);
+}
 void selected_worker_loss(const fs::path &root) {
     auto backend = std::make_unique<SelectedLossBackend>();
     NetworkSchedulingCallbacks callbacks;

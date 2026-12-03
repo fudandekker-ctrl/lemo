@@ -506,6 +506,17 @@ Spark v4.0.1 [resourceOffers/resourceOfferSingleTaskSet](https://github.com/apac
 
 剩余范围：原生 DuckDB 编译、Master 本地 manifest I/O、写入目标准备和其他元信息 RPC 尚未因此获得在途取消。检查与下一次调用之间的竞争也不提供原子“取消即停止”保证；未测量真实存储压力下的退出延迟或 64 个 caller 饱和。父问题继续按 L2 保留剩余取证，不宣称全部规划可立即中断；下一步按具体阻塞边界测量后再讨论扩展。
 
+<a id="stage-retry-budgets"></a>
+### Task 与 Stage 的独立重试预算
+
+`NetworkOptions::max_attempts` 只约束现有 Task 的实际尝试/累计失败及 TaskSet 执行期限，不再作为 Stage FetchFailed 上限。DAG Stage 使用独立的 `max_consecutive_stage_attempts` 和 `max_stage_attempts`：前者按不同失败轮次去重计数，成功提交完整 Stage 后清零；后者计算该 DAG Stage 记录已开始的全部轮次，成功不清零，在下一轮准备/派发前拒绝超过上限的提交。有效总上限取两项配置的较大值。两个 Stage 配置均须为 1..Int.MaxValue，Coordinator 和 TaskScheduler 接纳时拒绝非法值。
+
+Stage 总次数与 SQL 内单调 Stage round/Task Attempt ID 分离。新 Job 创建新的 DAG Stage 记录和预算，即使保留了相同 Shuffle 输出及更大的轮次身份；同一 DAG 内结果成功后又丢失的修复继续消耗原 Stage 总预算。空缺失集合走原 Stage 完成流程并计入该次 Stage 尝试；已有成功输出、迟到事件和失败轮次去重仍由原身份合同裁决。未启动 AQE 后缀采用新记录，已执行记录不因修订而重置预算。
+
+固定上游为 Spark **4.0.1**、提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：实际核对 `TaskSchedulerImpl/TaskSetManager` 的 Task 预算、`DAGScheduler.submitStage` 总尝试检查与 FetchFailed 的 `failedAttemptIds`、`Stage.getNextAttemptId/makeNewStageAttempt/clearFailures`、`internal/config/package.scala` 三项配置，以及 `DAGSchedulerSuite` 的 “Multiple consecutive stage fetch failures should lead to job being aborted” 和 SPARK-42577 总尝试上限测试。采用 Task/Stage 分层、成功清连续失败但不清总次数、总上限取 max 的机制。Lemo 保留既有 Task/Stage 连续默认值 3（Spark 默认 4），新 Stage 总上限采用 Spark 默认 Int.MaxValue；TaskError 的既有永久错误分类、基础设施重试/实际尝试保护、Stage 身份及恢复裁决不改变。不迁入 Spark 的退役 Executor 忽略失败策略或新增重试类型，也不新增线协议/CLI 参数。
+
+`master_control` 的 `stage_retry_budgets` 增补 Task=1/Stage=3 的独立恢复、Stage 连续预算=1 的拒绝、成功后连续预算重置、总次数在成功间累积、取 max 和非法值拒绝；原重复 FetchFailed 场景保留。`shared_shuffle` 的 SQL Job 域夹具在每 Stage 总预算=1 下执行多 Job，检查跨 Job 轮次不会消耗新 Stage 预算，保留重复行 bag 和最终关闭断言。本轮按用户要求未编译、未运行，测试代码和静态接线不构成运行验收；其他重试分类与完整恢复家族未因此迁移或验收。
+
 ## 自适应执行
 
 <a id="adaptive-plan-evolution"></a>

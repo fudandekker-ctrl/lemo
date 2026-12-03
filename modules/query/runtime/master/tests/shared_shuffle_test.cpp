@@ -287,6 +287,9 @@ void sql_job_domain_contract(const fs::path &root,const fs::path &data,WorkerSer
     const auto plan=test::native_shuffle_tasks({data,data},2);
     auto domain=std::make_shared<SqlExecutionDomain>();
     NetworkOptions options;options.aqe_enabled=false;
+    // Each new Job has fresh Stage budgets despite monotonically increasing
+    // SQL-wide Stage rounds and retained producer outputs.
+    options.max_consecutive_stage_attempts=1;options.max_stage_attempts=1;
     auto first=std::make_unique<NetworkCoordinator>(root/"sketch",options,cluster.scheduling(),cluster.scheduler(),fs::path{},AsyncLogFile{},domain,true);
     struct Close {
         NetworkCoordinator &owner;

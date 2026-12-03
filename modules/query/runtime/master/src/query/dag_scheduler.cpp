@@ -179,6 +179,7 @@ StageExecutionIdentity DAGScheduler::begin(uint32_t id, const std::vector<uint32
     for (auto task : tasks) require(stage.tasks.count(task) && unique.insert(task).second, "invalid task subset");
     require(stage.round < std::numeric_limits<uint64_t>::max(), "round exhausted");
     ++stage.round;
+    ++stage.attempts;
     stage.round_tasks = tasks.size();
     stage.round_started = std::chrono::steady_clock::now();
     set_state(id,State::Running);
@@ -274,6 +275,16 @@ void DAGScheduler::submit_ready(TaskSchedulerQuery &scheduler, const Callbacks &
         optionally_delayed = false;
         next_preparation_ = OptionalPreparation::Time::max();
         const auto required = required_stages();
+        // Like Spark submitStage, reject an exhausted consumer before repairing
+        // its missing parents. Topological traversal must not spend work first.
+        for (auto id : required) {
+            const auto &stage=stages_.at(id);
+            if (stage.state==State::Waiting && stage.attempts>=scheduler.max_stage_attempts()) {
+                set_state(id,State::Failed,"stage total attempt limit reached");
+                throw std::runtime_error("stage total attempt limit reached: stage " + std::to_string(id) +
+                    ", limit " + std::to_string(scheduler.max_stage_attempts()));
+            }
+        }
         const auto order = order_; // A prepare callback may install a new suffix.
         for (auto id : order) {
             if (!required.count(id)) continue;
@@ -374,7 +385,7 @@ void DAGScheduler::handle_events(TaskSchedulerQuery &scheduler, const Callbacks 
             outputs_.collect(event.execution.stage_id, event.results);
             if (event.kind == TaskSetEventKind::FetchFailed) {
                 stage.failed_rounds.insert(event.execution.round);
-                if (stage.failed_rounds.size() >= scheduler.failure_limit()) {
+                if (stage.failed_rounds.size() >= scheduler.max_consecutive_stage_attempts()) {
                     set_state(event.execution.stage_id,State::Failed,event.detail,&event);
                     throw std::runtime_error("stage fetch failure limit reached: " + event.detail);
                 }

@@ -5,6 +5,7 @@
 #include "lemo/master/async_work.hpp"
 #include "lemo/master/dispatch_budget.hpp"
 #include "lemo/cluster/scheduling_signal.hpp"
+#include <algorithm>
 #include <map>
 #include <memory>
 #include <set>
@@ -78,7 +79,10 @@ public:
         std::shared_ptr<TaskSchedulerQuery> query_;
     };
     DagAccess access_dag() { return DagAccess(shared_from_this()); }
-    uint32_t failure_limit() const { return options_.max_attempts; }
+    uint32_t max_consecutive_stage_attempts() const { return options_.max_consecutive_stage_attempts; }
+    uint32_t max_stage_attempts() const {
+        return std::max(options_.max_stage_attempts, options_.max_consecutive_stage_attempts);
+    }
     bool supports_task(const TaskSpec &spec);
     uint32_t default_parallelism();
     std::vector<SchedulingNode> worker_snapshot();
