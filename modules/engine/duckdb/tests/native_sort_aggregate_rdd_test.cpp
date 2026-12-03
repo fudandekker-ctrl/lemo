@@ -3,6 +3,13 @@
 #include "lemo/master/task_scheduler.hpp"
 #include "lemo/cli/query_planning.hpp"
 #include "lemo/execution/limit.hpp"
+#include "lemo/execution/generate_exec.hpp"
+#include "lemo/execution/range_exec.hpp"
+#include "lemo/execution/rdd_scan_exec.hpp"
+#include "lemo/catalyst/expressions/generators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/plans/logical/range.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/duckdb/types.hpp"
 #include "../../../query/lowering/physical/src/physical_compilation.hpp"
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
@@ -314,6 +321,79 @@ void grouped_hash_lineage(const TableDefinition &fixed) {
         }
     }
 }
+void generate_partial_cutoff() {
+    namespace c = catalyst; namespace e = execution; namespace a = e::aggregate; namespace d = duckdb;
+    using test::native_rdd::make; using test::native_rdd::cast;
+    auto access = e::CurrentAccess::get();
+    auto runtime = NativePlanningRuntime::create_native_safe();
+    auto context = NativeSparkContext::create_native_safe(
+        [] { return util::CallSite{"Generate SortAggregate", "complete generated parent cutoff"}; },
+        NativeShuffleHostOptions(false, NoExternalDriverRegistration{}, {}));
+    auto services = f::Services::create(runtime, context);
+    auto backend = test::native_rdd::backend(services);
+    auto metadata = services->open_compile_session();
+    for (int shape = 0; shape < 3; ++shape) for (bool stack : {false, true}) for (bool outer : {false, true}) {
+        e::SparkPlan::Ptr seed = shape == 2 ? e::SparkPlan::Ptr(make<e::RDDScanExec>()) :
+            e::SparkPlan::Ptr(make<e::RangeExec>(make<c::Range>(0, shape == 0 ? 4 : 0, 1, 6)));
+        c::PlanningBorrow<const c::Generator> generator;
+        if (stack) {
+            CatalystExpressionCompiler compiler(metadata->connection(), c::AttributeSeq({}));
+            generator = compiler.bind_stack(make<c::Stack>(c::Expression::Children{
+                make<c::Literal>(d::Value::INTEGER(3)), make<c::Literal>(d::Value::INTEGER(1)),
+                make<c::Literal>(d::Value::INTEGER(1)), make<c::Literal>(d::Value(d::LogicalType::INTEGER))}));
+        } else generator = make<c::Explode>(make<c::Literal>(d::Value::LIST(d::LogicalType::INTEGER,
+            {d::Value::INTEGER(1), d::Value::INTEGER(1), d::Value(d::LogicalType::INTEGER)})));
+        auto fields = c::LocalRelation::from_schema(access, c::PlanSchema{generator->element_schema_annotations()->fields()})->output();
+        auto generated = make<e::GenerateExec>(generator, seed->output(), outer, fields, seed);
+        auto filtered = make<e::FilterExec>(c::Literal::true_literal(), generated);
+        auto key_alias = make<c::Alias>(fields[0], "group_key");
+        auto projected = make<e::ProjectExec>(e::ProjectExec::NamedList{key_alias}, filtered);
+        const auto key = projected->output()[0];
+        auto sorted = make<e::SortExec>(c::SortOrder::Ordering{
+            make<c::SortOrder>(key, c::SortDirection::ascending())}, false, projected);
+        sorted->bind_rdd_backend(backend);
+        auto parent = cast<NativeBatchPlanningRDD>(sorted->execute());
+        auto count = bind_native_count_star(metadata->connection())->to_aggregate_expression();
+        a::AggUtils utils(make<test::native_rdd::PlannerBackend>(dynamic_cast<f::Compile &>(*metadata).owner()));
+        auto planned = cast<a::HashAggregateExec>(utils.plan_aggregate_without_distinct({key}, {count},
+            {key, make<c::Alias>(count->result_attribute(), "rows")}, sorted).front());
+        auto partial = cast<a::HashAggregateExec>(planned->child());
+        auto request = f::request(*partial);
+        auto native = cast<NativeAggregatePlanningRDD>(backend->sort_aggregate(f::sort_node(request), parent));
+        f::check(native && native->phase_binding()->is_sort_aggregate() &&
+            native->phase_binding()->phase() == c::AggregateMode::Partial &&
+            native->get_num_partitions() == (shape == 0 ? 6 : shape == 1 ? 0 : 1),
+            "Generate SortAggregate lost its actual Partial/partition domain");
+        const auto compiled = compile_native_rdd_region(*native);
+        if (native->get_num_partitions()) {
+            const auto region = compiled.computation->region();
+            f::check(region && compiled.ports.empty(), "Generate Partial lost its inputless complete-output region");
+            size_t generators = 0;
+            for (const auto &node : region->nodes)
+                if (node.fragment.format_version == 41 || node.fragment.format_version == 42) ++generators;
+            const auto &core = region->nodes.at(region->nodes.size() - 2);
+            f::check(generators == 1 && core.fragment.sources.size() == 1 &&
+                core.fragment.sources[0].schema == native_rdd_task_output_schema(*parent) &&
+                region->nodes.back().fragment.output_schema == native_rdd_task_output_schema(*native),
+                "SortAggregate duplicated Generate or read its seed instead of its complete sorted output");
+        }
+        // The conservative Hash alternative uses the same generated input;
+        // accepting Sort must not require enabling an optional replacement rule.
+        auto hash = cast<NativeAggregatePlanningRDD>(backend->hash_aggregate(partial, parent));
+        f::check(hash && !hash->phase_binding()->is_sort_aggregate(), "Generate removed its Hash alternative");
+        auto bad = request; bad.child = projected;
+        f::rejects([&] { backend->sort_aggregate(f::sort_node(bad), cast<NativeNarrowPlanningRDD>(parent)->parent()); });
+        bad = request;
+        bad.grouping_expressions[0] = key->with_expr_id(c::ExprId::new_expr_id());
+        f::rejects([&] { backend->sort_aggregate(f::sort_node(bad), parent); });
+        bad = request;
+        bad.aggregate_expressions[0] = make<c::AggregateExpression>(count->aggregate_function(), c::AggregateMode::Partial, true);
+        f::rejects([&] { backend->sort_aggregate(f::sort_node(bad), parent); });
+        bad = request;
+        bad.aggregate_expressions[0] = make<c::AggregateExpression>(count->aggregate_function(), c::AggregateMode::Complete, false);
+        f::rejects([&] { backend->sort_aggregate(f::sort_node(bad), parent); });
+    }
+}
 void one_partition_is_not_single(const TableDefinition &fixed) {
     auto access=execution::CurrentAccess::get();
     f::Fixture fixture(access,fixed,true,false);
@@ -345,6 +425,7 @@ int main() {
             auto owner_root=util::ThreadContext::bind_root();
             exercise(fixed,false);exercise(fixed,true);grouped_single_final(fixed);grouped_hash_lineage(fixed);
             one_partition_is_not_single(single);
+            generate_partial_cutoff();
         });
         heap.collect();heap.close();directory.success=true;
         std::cout<<"Native SortAggregate typed phases/core/local Sort contracts passed; no Worker execution claimed\n";

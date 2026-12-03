@@ -190,6 +190,16 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchPlanningRDD &
     if (aggregate && aggregate->phase_binding()->phase() == c::AggregateMode::Partial &&
             has_local_expand(*aggregate->parent())) {
         auto producer = compile_native_rdd_region(*aggregate->parent());
+        if (aggregate->phase_binding()->is_sort_aggregate()) {
+            // Keep the existing native state core and public output order as
+            // separate local fragments. Neither may recurse through Generate.
+            auto result = compose_expand_output(std::move(producer),
+                compile_native_aggregate_core(*aggregate, storage_schema));
+            if (!aggregate->phase_binding()->output_ordering().empty())
+                result = compose_expand_output(std::move(result),
+                    compile_native_aggregate_output_sort(*aggregate, storage_schema));
+            return result;
+        }
         NativeRDDRegionSelection selected{rdd.self(), {{rdd.region()->children()[0], aggregate->parent(),
             producer.output_layout->storage_schema()}}};
         return compose_expand_output(std::move(producer), compile_native_rdd_region(selected, storage_schema));

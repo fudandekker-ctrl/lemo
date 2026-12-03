@@ -85,12 +85,19 @@ Map 沿同一个零基下标提取完整 entry，再用原生 struct_extract 分
 
 Inline 复用同一份已捕获数组和整数下标，对每个原生 struct/tuple 元素按字段位置提取：named STRUCT 用 struct_extract_at，unnamed TUPLE 用 numeric struct_extract，均为原生一基字段索引。输出沿 LP 的 generatorOutput 保留字段顺序、ExprId、别名、qualifier、metadata、原生类型和嵌套 NULL 注解，不按输出名称查找原始字段。数组中的 NULL struct 元素仍占一行，所有字段为 NULL；NULL/空数组只在 outer 时补一行。nullable struct 元素通过原有 Inline.elementSchema.asNullable 递归放宽字段及嵌套 NULL 性，backend 拒绝输出声明中的不合法收紧。字段全被上层 Project 裁掉时保持真实行数；Generate 的合法零业务列输出纳入已有 NativeRowDomainBinding/私有 BIGINT witness 与完整输出交接，原生类型本身仍受现有存储资格约束，不新增空 struct 类型适配。
 
+<a id="native-generate-sort-aggregate"></a>
+Generate → SortAggregate 的局部 Partial 接缝已写入，**未编译/运行**。backend 仅对实际 Generate 完整输出及其既有合格窄链放行；源 grouping 顺序、实际 child/layout、原生状态身份与非 DISTINCT Partial 条件仍由 NativeAggregatePhaseBinding 验证。分组前需原有合格局部 Sort；不从 Generate 继承排序，也不放行未排序或伪造字段身份。直接 Expand 门禁和其他消费者规则未放宽，Complete/Final/PartialMerge 在此局部展开链上不作为新支持范围。
+
+编译先消费 Generate→P/F→局部 Sort 的完整结果，再复用 compile_native_aggregate_core 与 compile_native_aggregate_output_sort，把 Partial core 和必要的输出 Sort 接入同一现有 Task region。后继只读取完整父输出，不回编 seed 或重复 Generate；输出 Sort 保持 SortAggregate 声明顺序，原生状态/NULL 分组/重复输入累计及内存、spill 仍归 DuckDB。没有新 RDD、Stage、Task 协议或自定义状态编解码；Hash 保守路径及可选 Hash→Sort 开关保持原有边界。本接缝不认证最终 Shuffle/Final、所有 Generate 类型/消费者或取消恢复组合。
+
+新增断言源码位于 [native_sort_aggregate_rdd_test.cpp](../../modules/engine/duckdb/tests/native_sort_aggregate_rdd_test.cpp)：Range 稀疏分区/零分区/OneRow、Explode 与 Stack 的重复/NULL 值输入、outer、P/F 重命名后局部排序、Partial 状态/layout 与单次 Generate 组成的完整 region、Hash 替代保留，以及缺排序、外来 ExprId、DISTINCT 和 Complete 拒绝。断言只覆盖对应构造与编译合同，尚未运行；重复计数/NULL 结果、跨 Worker 与 owner 释放后重试还需实际执行验证。源码取证为固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` SortAggregateExec 的 requiredChildOrdering/空输入处理、SortBasedAggregationIterator 的初始化/相邻键分组相关片段，以及 DataFrameAggregateSuite 的 nullable/重复分组与排序场景；固定 DuckDB 2.0.0 PhysicalHashAggregate 构造/分组类型与已有 native aggregate phase/core/output-sort 调用链。保留源输入排序和输出语义，采用 DuckDB 局部聚合及原生状态，不迁 JVM iterator/行缓冲；未据本次片段阅读声称完整失败恢复机制已迁移。
+
 <a id="native-stack-generate"></a>
 Stack 沿现有 CatalystExpressionCompiler.bind_stack 的行数描述与 StackTypeCoercion 的 NULL literal 类型处理。默认 native read Analyzer 已安装查询所属连接的 Stack binder；在子参数已解析的 Generate LP 上，固定点 StackCoercion 对无 NULL 参数也绑定 INTEGER 折叠行数，NULL literal 继续按同列类型与注解生成 typed NULL，再由原 ResolveGenerate 建立输出字段/别名/qualifier。首参数改写使旧描述失效，下轮重新绑定。入口前置校验允许尚未绑定的 Stack 描述，检查实际输入引用和参数原生编译；有绑定时与真实连接重验，有 resolved 输出时核对 schema 和唯一 ExprId。PP 入口仍要求已绑定、已 resolved。未增加 PG SQL 的 Stack 函数注册/构造、未解析参数的全域解析或 single-pass generator 支持；非法行数伴随未定型 NULL 的源诊断差异仍未资格。执行编译会再次用真实查询连接求值当前首参数，核对 INTEGER、非 NULL、正数和已存 numRows，拒绝过期/伪造绑定。源 numFields=ceil(valueCount/numRows)、同列精确类型及嵌套注解检查继续由 Stack 描述负责，不在 PP 内隐式扩大类型；纯 SQLNULL 等未获原生存储资格的输出仍明确失败。
 
 Stack 原生编译先按源 tail 参数顺序捕获每个值一次，再从已捕获槽按列组成 list_value；第 row 行、第 col 列取原参数 row*numFields+col，list_extract 的越界 NULL 实现不足补空。不同列可以不同类型，同列不因 native binder 偷做 widening。generate_series(0,numRows-1,1) 流式产生行下标，计划/list 元素数取决于实际参数数而非请求行数，未预造 numRows 张行；这仍会使用 DuckDB 原生列表向量，未声称零成本或测得性能收益。父列跟随每个输入发生次数保留，空关系/零分区不造行；合法 Stack 对每个输入固定生成至少一行，outer 不再额外补一行。JVM 的 50 行 codegen 上限不是执行语义限制，本原生路径不导入它。值求值/列表/补空/内存与失败仍交给 DuckDB，无 JVM InternalRow 求值或新协议/Stage。
 
-RDD 保留源分区和真实一对一依赖，不声明输出排序；上方普通 P/F 走已有实际槽位与完整输出证明。Generate 属于行数扩展节点，接入现有 `has_local_expand/native_expand_input` 交接，以完整父输出为 Task 内输入，后续编译不得递归回原输入并重复展开。多层 Generate 也需各自取得完整直接父输出。其余 Sort/Limit/Shuffle/聚合等消费者继续受已有行扩展门禁约束，本批没有认证它们的全部组合。
+RDD 保留源分区和真实一对一依赖，不声明输出排序；上方普通 P/F 走已有实际槽位与完整输出证明。Generate 属于行数扩展节点，接入现有 `has_local_expand/native_expand_input` 交接，以完整父输出为 Task 内输入，后续编译不得递归回原输入并重复展开。多层 Generate 也需各自取得完整直接父输出。局部 Sort/Limit 沿已有资格；SortAggregate 的局部 Partial 接缝见[完整展开输出消费](#native-generate-sort-aggregate)。Shuffle/聚合等其他组合继续受已有行扩展门禁约束，没有认证全部消费者。
 
 采用现有 `serialize_native_seeded_generator_fragment` 与 format41/42、RowLocal、单源合同；Worker 恢复复核固定整数序列的实际回调和输入结构，不以函数名称授予资格。没有新增协议版本、Task/Stage 或调度状态权威，没有改动通用 UNNEST 准入。中间列批次、嵌套类型的原生存储视图及 Task 内 region 交接复用既有边界，不新增 BLOB 信封或行 codec。内存、批次、取消与流式算子清理由 DuckDB 和既有 Task 迭代器/完成监听器承担。SQLMetric 定义仍在，但本节点的任务计数回传尚未接入。
 

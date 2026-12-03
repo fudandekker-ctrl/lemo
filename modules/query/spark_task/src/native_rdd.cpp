@@ -76,8 +76,11 @@ NativePartitionCoalescer::Groups NativeContiguousPartitionCoalescer::coalesce(in
     return result;
 }
 namespace {
-void require_non_expand_parent(const NativeBatchPlanningRDD::Ptr &parent) {
+void require_non_expand_parent(const NativeBatchPlanningRDD::Ptr &parent, bool allow_generate = false) {
     for (auto input = parent; input;) {
+        // SortAggregate consumes this complete computed output through the
+        // existing Partial cutoff. Its seed belongs to the Generate producer.
+        if (allow_generate && e::CurrentAccess::get().cast<const e::GenerateExec>(input->region())) return;
         require(!e::CurrentAccess::get().cast<const e::ExpandExec>(input->region()) &&
             !e::CurrentAccess::get().cast<const e::GenerateExec>(input->region()),
             "Expand consumers require a separate execution qualification");
@@ -458,11 +461,14 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::sort_aggregate
         e::PlanningBorrow<const e::aggregate::SortAggregateExec> node, BatchRDDPtr input) const {
     auto access = e::CurrentAccess::get(); auto parent = access.cast<const NativeBatchPlanningRDD>(input);
     node=actual_input_regions(node,{parent});
-    require_non_expand_parent(parent);
+    require_non_expand_parent(parent, true);
     require(node && parent && parent->context() == context() && parent->services() == services(),
         "native Sort aggregate backend requires its actual same-query parent RDD");
     auto session = services()->open_compile_session(); require(bool(session), "native Sort aggregate metadata compile session unavailable");
     auto binding = c::NodeFactory<NativeAggregatePhaseBinding>::make(access, session->connection(), node, parent, native_rdd_task_output_schema(*parent));
+    if (native_expand_in_local_lineage(*parent))
+        require(binding->phase() == c::AggregateMode::Partial,
+            "Generate SortAggregate requires its native Partial phase");
     return c::NodeFactory<NativeAggregatePlanningRDD>::make(access, node, parent, services_attachment(), binding);
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::collect_limit(
