@@ -1,4 +1,5 @@
 #include "lemo/common/compilation_diagnostic.hpp"
+#include "lemo/common/startup_trace.hpp"
 #include "native_rdd_graph_compiler.hpp"
 #include "rdd_graph/input_analysis.hpp"
 #include "rdd_graph/region_analysis.hpp"
@@ -30,8 +31,15 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
     require(bool(root), "SQLExecutionRDD has no known native Source/Narrow/Union/Coalesce/Shuffle/Inner-LeftOuter-RightOuter-BuildLeft-FullOuter-Semi-Anti-SHJ/Sort/Partial-Final parent");
     one_to_one(sql, root->native_core());
     require(!root->region()->output().empty(), "native RDD EP does not expose a zero-column public result");
-    auto inputs = analyze_inputs(root,source_read_paths);
-    auto descriptions = describe_computations(root,inputs,identity,session,storage_output_schema);
+    auto inputs = [&] {
+        StartupTrace timing("master", "spark_read.analyze_inputs");
+        return analyze_inputs(root,source_read_paths);
+    }();
+    auto descriptions = [&] {
+        StartupTrace timing("master", "spark_read.describe_computations");
+        return describe_computations(root,inputs,identity,session,storage_output_schema);
+    }();
+    StartupTrace timing("master", "spark_read.assemble_execution");
     return assemble(wrapped,sql,identity,session,planning_owner,action_captures,build_observer,inputs,descriptions);
     });
 }

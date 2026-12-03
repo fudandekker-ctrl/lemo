@@ -87,13 +87,16 @@ def main():
                 idle()
                 sql = (P / 'dataset/queries' / ('q%02d.sql' % q)).read_text()
                 before = time.time()
+                profile_begin = time.monotonic_ns() if CONFIG.get('cpu_profile') else None
                 start = time.perf_counter()
                 rows, errors, description, _ = client.query(sql)
                 elapsed = time.perf_counter() - start
+                profile_end = time.monotonic_ns() if CONFIG.get('cpu_profile') else None
                 status = 'succeeded' if not errors else 'timeout' if any(e.get('C') == '57014' for e in errors) else 'failed'
                 prefix = OUT / ('q%d-r%d' % (q, round_id))
                 write(Path(str(prefix) + '-timing.json'), {'query': q, 'round': round_id, 'status': status,
                       'seconds': elapsed, 'begin_epoch': before, 'rows': len(rows), 'errors': errors,
+                      'profile_begin_ns': profile_begin, 'profile_end_ns': profile_end,
                       'query_id': query('SHOW lemo.session_last_query_id')[0][0] if CONFIG.get('trace') else None})
                 write(Path(str(prefix) + '-actual.json'), rows)
                 if description:

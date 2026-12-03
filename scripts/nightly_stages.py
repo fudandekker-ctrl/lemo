@@ -104,7 +104,8 @@ def workload_config(root, site, directory, run_id, package, args, facts):
             key = 'spark_baseline_allow_' + suffix
             config[key] = site.get(key, False)
     if args.tpcds_trace:
-        config.update(mode='lemo-trace', engines=['lemo'], rounds=[0], queries=args.tpcds_trace, trace=True)
+        config.update(mode='lemo-trace', engines=['lemo'], rounds=list(range(args.trace_rounds or 1)), queries=args.tpcds_trace, trace=True)
+        config['cpu_profile'] = args.trace_cpu_profile
         config['shuffle_output_budgets'] = {
             key: value for key, value in [('memory', args.trace_shuffle_memory_bytes),
                                          ('disk', args.trace_shuffle_disk_bytes)] if value is not None}
@@ -114,7 +115,7 @@ def workload_config(root, site, directory, run_id, package, args, facts):
         if args.trace_shuffle_parquet:
             config['parquet_experiment'] = args.trace_shuffle_parquet
         config['nightly']['procedure'] = [
-            'selected SF10 SQL trace once on lemo; no Spark workload or nightly archive',
+            'selected SF10 SQL trace on lemo: %d consecutive rounds in one session; no Spark workload or nightly archive' % len(config['rounds']),
             'fixed read-only data and SQL pins; installed package; startup excluded from SQL timing',
             'AQE on' if not args.trace_runtime_filter else 'AQE off; runtime-filter=' + args.trace_runtime_filter,
             'DuckDB oracle skipped; result comparison not verified' if args.trace_skip_oracle else
@@ -169,6 +170,8 @@ def install_deploy(root, args):
             # separately invoked precheck or the test stage.
             from nightly_remote import preflight
             facts = preflight(site)
+            if args.trace_cpu_profile:
+                deployment.remote.run(['perf', '--version'])
             verify_package(deployment.remote, package, state['remote'])
             base = deployment.base
             remote = deployment.remote
@@ -186,6 +189,7 @@ def install_deploy(root, args):
                    'manifest': read(root / 'scripts/nightly/dataset.json'),
                    'oracle_module_sha256': site['oracle_module_sha256'], 'rounds': config['rounds'],
                    'queries': config['queries'], 'trace': bool(args.tpcds_trace),
+                   'cpu_profile': bool(args.trace_cpu_profile),
                    'worker_count': len(site['resources']['worker_cpus'])}
             if site.get('hdfs_dataset'):
                 from urllib.parse import urlsplit
@@ -307,6 +311,7 @@ def test_deployment(root, args):
         deployment.prepared_base = saved['prepared_base']
         deployment.owned, deployment.runtime = saved['owned'], saved['runtime']
         config = read(directory / 'nightly-config.json')
+        deployment.trace = config.get('mode') == 'lemo-trace'
         if not args.cleanup_deployment:
             expected_mode = ('lemo-trace' if args.tpcds_trace else
                              'lemo-single-round' if args.tpcds_lemo_once else None)
@@ -314,10 +319,14 @@ def test_deployment(root, args):
                 raise ValueError('test mode differs from the installed workload; select the matching nightly/single-round/trace mode')
         if args.planning_engine and args.planning_engine != config['nightly']['planning_engine']:
             raise ValueError('planning-engine is fixed by installation')
+        if args.trace_cpu_profile and not config.get('cpu_profile'):
+            raise ValueError('CPU profiling must be selected during installation')
         if args.worker_count is not None and args.worker_count != len(site['resources']['worker_cpus']):
             raise ValueError('worker-count is fixed by installation')
         if args.spark_baseline and str(args.spark_baseline.resolve()) != config.get('spark_baseline'):
             raise ValueError('Spark baseline differs from the installed workload')
+        if args.trace_rounds is not None and list(range(args.trace_rounds)) != config.get('rounds'):
+            raise ValueError('trace rounds are fixed by installation')
         if args.tpcds_trace and args.tpcds_trace != config.get('queries'):
             raise ValueError('trace selection differs from the installed workload')
         if args.tpcds_lemo_once and config.get('mode') != 'lemo-single-round':

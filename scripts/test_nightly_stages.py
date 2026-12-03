@@ -18,6 +18,208 @@ from run_tests import parser
 
 
 class StageContracts(unittest.TestCase):
+    def test_trace_rounds_are_positive_and_trace_only(self):
+        from run_tests import main
+        for selection in (['--trace-rounds','3'], ['--tpcds-trace','2','--trace-rounds','0']):
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(main(selection), 2)
+
+    def test_trace_rounds_fix_one_installed_session(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);package=root/'package';package.mkdir()
+            write(package/'nightly-config.json', {'source_sha256':'fixed', 'build_type':'Release'})
+            write(package/'build-workspace.json', {'image':'build'})
+            site={'images':{'build':'build'}, '_allocation':{}, 'resources':{'worker_cpus':['1','2']}}
+            args=parser().parse_args(['--tpcds-trace','2','--trace-rounds','3','--trace-skip-oracle'])
+            base={'nightly':{'resources':{}, 'environment':{}, 'series':'fixture'}}
+            with patch.object(stages,'make_config',return_value=base):
+                config=stages.workload_config(root,site,root,'fixture',package,args,{})
+            self.assertEqual(config['rounds'],[0,1,2])
+            self.assertEqual(config['engines'],['lemo'])
+            self.assertTrue(config['trace_skip_oracle'])
+
+    def test_trace_execution_advances_rounds_without_installing_again(self):
+        from nightly_remote import Deployment
+        with tempfile.TemporaryDirectory() as temp:
+            deployment=Deployment.__new__(Deployment)
+            deployment.runtime={'workload':['control','worker'], 'mounts':[]}
+            deployment.site={'resources':{}, 'images':{}}
+            deployment.base='/remote/fixture';deployment.directory=Path(temp)
+            deployment.remote=Mock();deployment.remote.run.return_value=b'archive'
+            deployment.docker=Mock();deployment.wait=Mock()
+            config={'mode':'lemo-trace','rounds':[0,1,2],'trace_skip_oracle':True}
+            with patch('nightly_remote.extract_evidence'), patch('nightly_compare.assemble_lemo_once'):
+                deployment.execute(config)
+            self.assertEqual([x.args[0] for x in deployment.wait.call_args_list],
+                             ['lemo-round0.done','lemo-round1.done','lemo-round2.done'])
+            self.assertEqual(deployment.docker.call_args_list,
+                             [unittest.mock.call('stop','--time','30','control'),
+                              unittest.mock.call('stop','--time','30','worker')])
+
+    def test_trace_round_results_are_preserved_independently(self):
+        from nightly_compare import assemble_lemo_once
+        from tpcds_trace import render_trace
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp);(root/'results').mkdir()
+            for round_id in range(3):
+                write(root/('results/q2-r%d-timing.json' % round_id),
+                      {'status':'succeeded', 'seconds':round_id+1, 'query_id':'query-%d' % round_id})
+                write(root/('results/q2-r%d-explain.json' % round_id),
+                      {'status':'failed', 'errors':['diagnostic-%d' % round_id]})
+            config = {'mode':'lemo-trace', 'trace_skip_oracle':True, 'queries':[2],
+                      'rounds':[0,1,2], 'main_commit':'fixture', 'source_sha256':'fixture'}
+            report = assemble_lemo_once(root, config)
+            self.assertEqual(report['rounds'], [0,1,2])
+            self.assertEqual(report['succeeded'], 3)
+            self.assertEqual([x['lemo']['seconds'] for x in report['queries']], [1,2,3])
+            trace = render_trace(root)
+            self.assertEqual([x['round'] for x in trace['queries']], [0,1,2])
+            self.assertEqual([x['explain_diagnostic_failure']['errors'] for x in trace['queries']],
+                             [['diagnostic-0'],['diagnostic-1'],['diagnostic-2']])
+            self.assertIn('Q2 R2', (root/'nightly.html').read_text())
+
+    def test_snapshot_uses_pinned_git_if_host_has_no_git(self):
+        from nightly_remote import snapshot_build_source
+        for remote_head in ('a'*40, 'b'*40, ''):
+            with self.subTest(remote_head=remote_head), tempfile.TemporaryDirectory() as temp:
+                root=Path(temp);remote=Mock();remote.run.side_effect=['{}', '', remote_head]
+                site={'remote_parent':'/remote', 'images':{'build':'sha256:fixed'}}
+                with patch('nightly_remote.subprocess.check_output', return_value='a'*40), \
+                     patch('nightly_remote.snapshot', return_value='source') as snapshot:
+                    snapshot_build_source(root,root,remote,site)
+                command=remote.run.call_args.args[0]
+                self.assertIn('--read-only',command);self.assertIn('none',command)
+                self.assertIn('sha256:fixed',command)
+                self.assertEqual(snapshot.call_args.kwargs['include_bundle'], remote_head!='a'*40)
+
+    def test_upload_timeout_uses_site_budget_and_propagates_failure(self):
+        from nightly_remote import Remote
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / 'source.bundle';source.write_bytes(b'fixture')
+            remote = Remote.__new__(Remote)
+            remote.prefix = [];remote.options = [];remote.target = 'fixture'
+            remote.environment = {};remote.site = {}
+            with patch('subprocess.run') as run:
+                remote.upload(source, '/fixture/source.bundle')
+                self.assertEqual(run.call_args.kwargs['timeout'], 300)
+                remote.site['upload_timeout_seconds'] = 1200
+                remote.upload(source, '/fixture/source.bundle')
+                self.assertEqual(run.call_args.kwargs['timeout'], 1200)
+                self.assertTrue(run.call_args.kwargs['check'])
+                run.side_effect = subprocess.TimeoutExpired('ssh', 1200)
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    remote.upload(source, '/fixture/source.bundle')
+
+    def test_upload_timeout_site_rejects_invalid_budgets(self):
+        from nightly_remote import site_config, ROOT
+        site = json.loads((ROOT / 'scripts/nightly/site.json').read_text())
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'site.json'
+            for value in (0, -1, True, '1200'):
+                site['upload_timeout_seconds'] = value;path.write_text(json.dumps(site))
+                with self.assertRaisesRegex(ValueError, 'upload_timeout_seconds'):
+                    site_config(path)
+            site['upload_timeout_seconds'] = 1200;path.write_text(json.dumps(site))
+            self.assertEqual(site_config(path)['upload_timeout_seconds'], 1200)
+
+    def test_cpu_profile_passes_the_installed_round_budget(self):
+        import shlex
+        from nightly.cpu_profile import CPUProfile
+        for rounds, seconds in (([0],900),([0,1,2],2700)):
+            with self.subTest(rounds=rounds), tempfile.TemporaryDirectory() as temp:
+                deployment=Mock();deployment.directory=Path(temp)
+                deployment.owned=['lemo-nightly-fixture-control'];deployment.run_id='fixture'
+                deployment.remote.prefix=[];deployment.remote.options=[]
+                deployment.remote.target='fixture';deployment.remote.environment={}
+                deployment.base='/remote/fixture'
+                process=Mock();process.stdout.readline.return_value=b'READY\n';process.wait.return_value=0
+                with patch('subprocess.Popen',return_value=process) as launch, \
+                     patch('select.select',return_value=([process.stdout],[],[])):
+                    with CPUProfile(deployment,{'cpu_profile':True,'rounds':rounds}):pass
+                self.assertEqual(shlex.split(launch.call_args.args[0][-1])[-1],str(seconds))
+
+    def test_cpu_profile_requires_one_trace_query(self):
+        from run_tests import main
+        for selection in ([], ['--nightly'], ['--tpcds-trace', '2', '3']):
+            with self.subTest(selection=selection), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(main(['--trace-cpu-profile', *selection]), 2)
+
+    def test_cpu_profile_collector_checks_ownership_and_stops_only_profiler(self):
+        from nightly.cpu_profile import COLLECTOR
+        import signal
+        for owner in ('fixture', 'foreign'):
+            with self.subTest(owner=owner), tempfile.TemporaryDirectory() as temp:
+                base = Path(temp);(base / 'results').mkdir()
+                info = {'Id': 'container-id', 'Config': {'Labels': {'lemo.nightly': owner}},
+                        'State': {'Running': True, 'Pid': 42}}
+                record = Mock();record.poll.side_effect = [None] + [0]*8;record.returncode = 0
+                decoder = Mock();decoder.poll.return_value = 0;decoder.returncode = 0
+                with patch.object(sys, 'argv', ['collector', temp, 'control', 'fixture', '2700']), \
+                     patch('subprocess.check_output', side_effect=[json.dumps([info]).encode(), b'perf fixture']), \
+                     patch('subprocess.Popen', side_effect=[record, decoder]) as launch, \
+                     patch('time.sleep'), \
+                     patch('select.select', return_value=([sys.stdin], [], [])) as ready, \
+                     contextlib.redirect_stdout(io.StringIO()):
+                    if owner == 'foreign':
+                        with self.assertRaisesRegex(RuntimeError, 'not this deployment'):
+                            exec(COLLECTOR, {})
+                        launch.assert_not_called()
+                    else:
+                        exec(COLLECTOR, {})
+                        command = launch.call_args_list[0].args[0]
+                        self.assertEqual(command[command.index('-p')+1], '42')
+                        ready.assert_called_once_with([sys.stdin],[],[],2700)
+                        record.send_signal.assert_called_once_with(signal.SIGINT)
+                        record.kill.assert_not_called()
+                        self.assertEqual(read(base / 'results/cpu-profile/profile.json')['status'], 'complete')
+
+    def test_cpu_profile_timeout_kills_and_reaps_controller(self):
+        from nightly.cpu_profile import CPUProfile
+        for active_error in (None, RuntimeError):
+            with self.subTest(active_error=active_error), tempfile.TemporaryDirectory() as temp:
+                deployment = Mock();deployment.directory = Path(temp)
+                profile = CPUProfile(deployment, {'cpu_profile': True})
+                profile.process = Mock()
+                profile.process.wait.side_effect = [subprocess.TimeoutExpired('ssh',45),
+                    subprocess.TimeoutExpired('ssh',5), 0]
+                if active_error:
+                    self.assertFalse(profile.__exit__(active_error, None, None))
+                else:
+                    with self.assertRaisesRegex(RuntimeError, 'did not finish'):
+                        profile.__exit__(None, None, None)
+                profile.process.terminate.assert_called_once()
+                profile.process.kill.assert_called_once()
+                self.assertEqual(read(Path(temp)/'cpu-profile-controller.json')['status'], 'failed')
+
+    def test_cpu_profile_decoder_deadline_reaps_owned_child(self):
+        from nightly.cpu_profile import COLLECTOR
+        import itertools
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp);(base / 'results').mkdir()
+            info = {'Id': 'container-id', 'Config': {'Labels': {'lemo.nightly': 'fixture'}},
+                    'State': {'Running': True, 'Pid': 42}}
+            record = Mock();record.poll.side_effect = [None]+[0]*8;record.returncode = 0
+            decoder = Mock();decoder.poll.return_value = None
+            with patch.object(sys, 'argv', ['collector', temp, 'control', 'fixture']), \
+                 patch('subprocess.check_output', side_effect=[json.dumps([info]).encode(), b'perf fixture']), \
+                 patch('subprocess.Popen', side_effect=[record, decoder]), \
+                 patch('time.sleep'), patch('time.time', side_effect=itertools.count(0, 10)), \
+                 patch('select.select', return_value=([sys.stdin], [], [])), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaisesRegex(RuntimeError, 'child deadline'):
+                    exec(COLLECTOR, {})
+            decoder.terminate.assert_called_once()
+            decoder.kill.assert_called_once()
+            decoder.wait.assert_called_once()
+            self.assertEqual(read(base/'results/cpu-profile/profile.json')['status'], 'failed')
+
+    def test_disabled_cpu_profile_does_not_contact_remote(self):
+        from nightly.cpu_profile import CPUProfile
+        deployment = Mock()
+        with CPUProfile(deployment, {}):
+            pass
+        self.assertEqual(deployment.mock_calls, [])
+
     def test_native_execute_only_reaches_remote_workflow(self):
         from run_tests import main
         with patch('nightly_native_tests.workflow', return_value=0) as workflow:
@@ -122,6 +324,41 @@ class StageContracts(unittest.TestCase):
     def test_no_deployment_cannot_start_tests(self):
         with self.assertRaisesRegex(ValueError, 'install_deploy.py first'):
             stages.test_deployment(Path('/fixture'), parser().parse_args(['--nightly']))
+
+    def test_installed_mode_controls_cleanup_log_retention(self):
+        from nightly_remote import Deployment
+        for mode in ('lemo-trace', 'lemo-single-round', None):
+            for failed in (False, True):
+                with self.subTest(mode=mode, failed=failed), tempfile.TemporaryDirectory() as temp:
+                    root = Path(temp).resolve()
+                    directory = self.installed(root)
+                    write(directory / 'nightly-config.json', {'mode': mode, 'queries': [2]})
+                    selection = ['--tpcds-trace', '2'] if mode == 'lemo-trace' else [
+                        '--tpcds-lemo-once' if mode else '--nightly']
+                    args = parser().parse_args([*selection, '--nightly-deployment', str(directory)])
+                    deployment = Mock(spec=Deployment)
+                    deployment.directory, deployment.run_id = directory, 'fixture'
+                    deployment.remote = Mock()
+                    deployment.docker.side_effect = [
+                        json.dumps([{'Config': {'Labels': {'lemo.nightly': 'fixture'}}}]),
+                        'retained log', '']
+                    deployment.cleanup.side_effect = lambda: Deployment.cleanup(deployment)
+                    if failed:
+                        deployment.execute.side_effect = RuntimeError('query failed')
+                    with patch.object(stages, 'Deployment', return_value=deployment), \
+                         patch.object(stages, 'ResourceLease', return_value=Mock()), \
+                         patch.object(stages, 'read_container', return_value={'State': {'Running': True}}), \
+                         patch('nightly.resource_sampling.ResourceSampling'), \
+                         patch('tpcds_trace.render_trace'):
+                        if failed:
+                            with self.assertRaisesRegex(RuntimeError, 'query failed'):
+                                stages.test_deployment(root, args)
+                        else:
+                            stages.test_deployment(root, args)
+                    log_args = ('logs', 'lemo-nightly-fixture-control') if mode == 'lemo-trace' else (
+                        'logs', '--tail', '1000', 'lemo-nightly-fixture-control')
+                    deployment.docker.assert_any_call(*log_args)
+                    self.assertEqual((directory / 'lemo-nightly-fixture-control.log').read_text(), 'retained log')
 
     def test_cleanup_does_not_execute_sql(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -1,4 +1,5 @@
 #include "lemo/common/compilation_diagnostic.hpp"
+#include "lemo/common/startup_trace.hpp"
 #include "../native_rdd_graph_compiler.hpp"
 #include "input_analysis.hpp"
 #include "computation_records.hpp"
@@ -58,6 +59,7 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
     for (const auto &computation : graph.computations) computation_ids.emplace(computation.request.node.id,computation.id);
     std::map<std::pair<uint32_t,uint32_t>,uint32_t> native_input_ports;
     auto lowered=lemo::diagnose_compilation("ep.regions",__FILE__,__LINE__,[]{return "compile and validate execution regions";},[&] {
+    StartupTrace timing("master", "spark_read.lower_regions");
     return pc::lower_execution_regions(std::move(graph),{identity,session,{},{}},
         [&](const p::FragmentRequest &selected) {
             const auto found=encodings.find(selected.node.id);

@@ -20,6 +20,7 @@ class NightlyReport(unittest.TestCase):
         import subprocess
         remote = object.__new__(Remote)
         remote.prefix, remote.options, remote.target, remote.environment = [], [], 'fixture', {}
+        remote.site = {}
         with tempfile.TemporaryDirectory() as temp:
             archive = Path(temp) / 'source.tar.gz'
             for size in (1, 1200 * 1024 * 1024):

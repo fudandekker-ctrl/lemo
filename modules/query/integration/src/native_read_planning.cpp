@@ -1,5 +1,6 @@
 #include "native_preparation_result_read.hpp"
 #include "lemo/common/compilation_diagnostic.hpp"
+#include "lemo/common/startup_trace.hpp"
 #include "lemo/cli/detail/native_rdd_lowering.hpp"
 #include "lemo/spark_task/scalar_eval.hpp"
 /*
@@ -441,7 +442,12 @@ public:
     void next(e::PlanningOwnerAccess &access,const sql::internal::SQLConf &conf,std::optional<PendingRangeInput> &pending,
             std::optional<PendingSubqueryInput> &subquery_pending) const {
         auto active=session()->activate_query();
-        auto plan=query()->executed_plan();plan->bind_rdd_backend(backend());
+        StartupTrace timing("master", "spark_read.prepare_next");
+        auto plan=[&] {
+            StartupTrace timing("master", "spark_read.executed_plan");
+            return query()->executed_plan();
+        }();
+        plan->bind_rdd_backend(backend());
         std::function<bool(e::SparkPlan::Ptr,e::PlanningBorrow<const e::SortExec>)> visit;
         visit=[&](e::SparkPlan::Ptr node,e::PlanningBorrow<const e::SortExec> enclosing) {
             const auto sort=access.cast<const e::SortExec>(node);
@@ -532,6 +538,7 @@ public:
         std::get<8>(fields_.get<0>())=nullptr;std::get<9>(fields_.get<0>())=nullptr;
     }
     void complete(e::PlanningOwnerAccess &access,NativeRangeShuffleFacts facts) const {
+        StartupTrace timing("master", "spark_read.range_complete");
         auto exchange=access.local(std::get<3>(fields_.get<0>()));
         auto sort=access.local(std::get<4>(fields_.get<0>()));
         auto parent=access.local(std::get<5>(fields_.get<0>()));
@@ -678,10 +685,14 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                 throw std::invalid_argument("native read compilation requires actual configuration, source policy, identities and cancellation check");
             });
         const auto request = PlanningRequestContext::capture(context_, query_conf);
+        auto trace_parent = current_rpc_trace_parent();
+        if (trace_parent.empty()) trace_parent = new_rpc_trace_parent();
         NativeAdaptiveRevisionDriverDecorator decorate_source_revision;
         auto construction = planning_heap_->export_root([&, fixed=std::move(fixed), configure=std::move(configure)](e::PlanningOwnerAccess &access) mutable {
             return native_read_errors([&] {
+                RpcTraceContext trace_scope(trace_parent);
                 auto scope=request.activate_captured();
+                StartupTrace timing("master", "spark_read.construct");
                     return lemo::diagnose_compilation("query.compile.owner",__FILE__,__LINE__,[] { return "planning owner segment"; },[&] {
                 check_cancelled();
                 auto configuration=configure(access);
@@ -717,6 +728,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
             std::optional<PendingSubqueryInput> subquery_pending;
             planning_heap_->invoke([&](e::PlanningOwnerAccess &access) {
                 native_read_errors([&] {
+                    RpcTraceContext trace_scope(trace_parent);
                     auto scope=request.activate_captured();
                     return lemo::diagnose_compilation("query.compile.owner",__FILE__,__LINE__,[] { return "planning owner segment"; },[&] {
                     access.borrow(construction)->next(access,*query_conf,pending,subquery_pending);
@@ -755,6 +767,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
             check_execution();
             planning_heap_->invoke([&](e::PlanningOwnerAccess &access) {
                 native_read_errors([&] {
+                    RpcTraceContext trace_scope(trace_parent);
                     auto scope=request.activate_captured();
                     return lemo::diagnose_compilation("query.compile.owner",__FILE__,__LINE__,[] { return "planning owner segment"; },[&] {
                     access.borrow(construction)->complete(access,std::move(facts));
@@ -765,11 +778,20 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
         }
         return planning_heap_->invoke([&](e::PlanningOwnerAccess &access) {
             return native_read_errors([&] {
+                RpcTraceContext trace_scope(trace_parent);
                 auto scope=request.activate_captured();
                     return lemo::diagnose_compilation("query.compile.owner",__FILE__,__LINE__,[] { return "planning owner segment"; },[&] {
-                auto state=access.borrow(construction);auto rdd=state->query()->to_rdd();
+                StartupTrace timing("master", "spark_read.finalize");
+                auto state=access.borrow(construction);
+                auto rdd=[&] {
+                    StartupTrace timing("master", "spark_read.to_rdd");
+                    return state->query()->to_rdd();
+                }();
                 check_cancelled();
-                auto result=lower_native_rdd_execution(rdd,identity,session,storage_output_schema,access.dispatcher());
+                auto result=[&] {
+                    StartupTrace timing("master", "spark_read.lower_execution");
+                    return lower_native_rdd_execution(rdd,identity,session,storage_output_schema,access.dispatcher());
+                }();
                 // The lowerer authenticates the actual grouped Final/requirements
                 // Hash reader and its complete read domain. Admit only that
                 // terminal domain here, before constructing any source controller.

@@ -100,10 +100,10 @@ def render_trace(directory):
         task_timings = [r for r in records if r['event'] == 'task_execution_timing' and r.get('query_id') in execution_ids]
         confirmation_timings = [r for r in records if r['event'] == 'task_result_confirmation_timing' and r.get('query_id') in execution_ids]
         expected_tasks = set().union(*(dispatched[q] for q in execution_ids))
-        explain_path = directory / 'results' / ('q%d-r0-explain.json' % item['query'])
+        explain_path = directory / 'results' / ('q%d-r%d-explain.json' % (item['query'], item.get('round', 0)))
         explain = json.loads(explain_path.read_text()) if explain_path.exists() else None
         explain_failure = explain if isinstance(explain, dict) and explain.get('status') == 'failed' else None
-        queries.append({'query': item['query'], 'query_id': query_id, 'execution_query_ids': sorted(execution_ids),
+        queries.append({'query': item['query'], 'round': item.get('round', 0), 'query_id': query_id, 'execution_query_ids': sorted(execution_ids),
                         'seconds': item['lemo']['seconds'], 'execution_status': item['lemo']['status'],
                         'oracle_check': item['check'], 'explain_diagnostic_failure': explain_failure, 'linked_tasks': len(tasks), 'dispatched_attempts': len(expected_tasks),
                         'task_link_coverage_complete': bool(expected_tasks) and expected_tasks == set(tasks),
@@ -118,7 +118,7 @@ def render_trace(directory):
               'unobserved_status_spans': sum(not r.get('status_observed') for r in spans.values()),
               'rpc_methods': [{'side': side, 'method': method, 'count': len(v), 'sum_ms': sum(v), 'max_ms': max(v)}
                               for (side, method), v in sorted(methods.items())],
-              'limits': 'One traced sample, no independent warmup. RPC and stage durations overlap. Task intervals include queueing, computation and notification. Internal timers are inclusive; compression is nested in row-group preparation, storage and fingerprint work may overlap callbacks. Uninstrumented waits and logging loss are not excluded.'}
+              'limits': ('%d consecutive traced rounds in one session, no independent warmup.' % len(observation.get('rounds', [0]))) + ' RPC and stage durations overlap. Task intervals include queueing, computation and notification. Internal timers are inclusive; compression is nested in row-group preparation, storage and fingerprint work may overlap callbacks. Uninstrumented waits and logging loss are not excluded.'}
     (directory / 'trace-summary.json').write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n')
     esc = html.escape
     content = ['<!doctype html><meta charset="utf-8"><title>TPC-DS selected trace</title>',
@@ -128,8 +128,8 @@ def render_trace(directory):
                '<p>RPC spans: %d; task links: %d; unobserved statuses: %d</p>' %
                (report['span_count'], report['task_link_records'], report['unobserved_status_spans'])]
     for q in queries:
-        content.append('<h2>Q%d — %.3f s</h2><p>Execution: %s; oracle equal: %s; linked/dispatched tasks: %d/%d; coverage complete: %s</p>' %
-                       (q['query'], q['seconds'], esc(q['execution_status']),
+        content.append('<h2>Q%d R%d — %.3f s</h2><p>Execution: %s; oracle equal: %s; linked/dispatched tasks: %d/%d; coverage complete: %s</p>' %
+                       (q['query'], q['round'], q['seconds'], esc(q['execution_status']),
                         'not verified' if q['oracle_check']['comparison_ok'] is None else q['oracle_check']['comparison_ok'],
                         q['linked_tasks'], q['dispatched_attempts'], q['task_link_coverage_complete']))
         if q['explain_diagnostic_failure']:
@@ -147,7 +147,7 @@ def render_trace(directory):
                 content.append('<details><summary>' + label + ' (inclusive nanoseconds)</summary><pre>' +
                                esc(json.dumps(q[key], ensure_ascii=False, indent=2)) + '</pre></details>')
         content.append('<details><summary>EXPLAIN</summary><pre>')
-        plan = directory / 'results' / ('q%d-r0-explain.json' % q['query'])
+        plan = directory / 'results' / ('q%d-r%d-explain.json' % (q['query'], q['round']))
         content.append(esc(plan.read_text() if plan.exists() else 'Not collected'))
         content.append('</pre></details>')
     content.append('<p><a href="trace-summary.json">Raw summary</a> · <a href="cleanup.json">Cleanup</a></p>')

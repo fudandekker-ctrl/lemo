@@ -85,35 +85,36 @@ def assemble_lemo_once(directory, config, *, render_preview=True):
     skipped = ((config.get('mode') == 'lemo-trace' and config.get('trace_skip_oracle'))
                or (config.get('mode') == 'lemo-single-round' and config.get('skip_oracle')))
     items = []
-    for q in config.get('queries', range(1, 100)):
-        prefix = 'q%d-r0' % q
-        timing = read(directory/'results'/(prefix+'-timing.json'))
-        reference = {'status': 'skipped'} if skipped else read(directory/'oracle'/('q%d.json' % q))
-        check = {'status': 'not_compared', 'comparison_ok': None if skipped else False}
-        if timing['status'] == 'succeeded' and reference['status'] == 'succeeded':
-            try:
-                actual = read(directory/'results'/(prefix+'-actual.json'))
-                types = reference['types']
-                check.update(compare(normalize(actual, types, True),
-                    normalize(reference['rows'], types, True),
-                    reference.get('ordered', True), reference.get('order_keys')))
-                payload = bytes.fromhex((directory/'results'/(prefix+'-description.hex')).read_text())
-                offset, oids = 2, []
-                for _ in range(struct.unpack_from('!H', payload)[0]):
-                    offset = payload.index(b'\0', offset) + 1
-                    oids.append(struct.unpack_from('!I', payload, offset+6)[0])
-                    offset += 18
-                check['comparison_ok'] &= len(oids) == len(types) and all(t != 'DOUBLE' or oid == 701 for t, oid in zip(types, oids))
-                check['status'] = 'compared'
-                if not check['comparison_ok']:
-                    check['first_rows'] = {'actual': actual[:3], 'reference': reference['rows'][:3]}
-            except (ValueError, OSError, IndexError, struct.error) as error:
-                check.update(status='comparison_error', error=str(error), comparison_ok=False)
-        items.append({'query': q, 'lemo': timing, 'oracle_status': reference['status'],
-                      'oracle_error': reference.get('error'), 'check': check})
+    for round_id in config.get('rounds', [0]):
+        for q in config.get('queries', range(1, 100)):
+            prefix = 'q%d-r%d' % (q, round_id)
+            timing = read(directory/'results'/(prefix+'-timing.json'))
+            reference = {'status': 'skipped'} if skipped else read(directory/'oracle'/('q%d.json' % q))
+            check = {'status': 'not_compared', 'comparison_ok': None if skipped else False}
+            if timing['status'] == 'succeeded' and reference['status'] == 'succeeded':
+                try:
+                    actual = read(directory/'results'/(prefix+'-actual.json'))
+                    types = reference['types']
+                    check.update(compare(normalize(actual, types, True),
+                        normalize(reference['rows'], types, True),
+                        reference.get('ordered', True), reference.get('order_keys')))
+                    payload = bytes.fromhex((directory/'results'/(prefix+'-description.hex')).read_text())
+                    offset, oids = 2, []
+                    for _ in range(struct.unpack_from('!H', payload)[0]):
+                        offset = payload.index(b'\0', offset) + 1
+                        oids.append(struct.unpack_from('!I', payload, offset+6)[0])
+                        offset += 18
+                    check['comparison_ok'] &= len(oids) == len(types) and all(t != 'DOUBLE' or oid == 701 for t, oid in zip(types, oids))
+                    check['status'] = 'compared'
+                    if not check['comparison_ok']:
+                        check['first_rows'] = {'actual': actual[:3], 'reference': reference['rows'][:3]}
+                except (ValueError, OSError, IndexError, struct.error) as error:
+                    check.update(status='comparison_error', error=str(error), comparison_ok=False)
+            items.append({'query': q, 'round': round_id, 'lemo': timing, 'oracle_status': reference['status'],
+                          'oracle_error': reference.get('error'), 'check': check})
     report = {'status': 'complete', 'mode': config.get('mode', 'lemo-single-round'),
               'main_commit': config['main_commit'], 'source_sha256': config['source_sha256'],
-              'scale': 10, 'engines': ['lemo'], 'rounds': [0], 'warmup': False,
+              'scale': 10, 'engines': ['lemo'], 'rounds': config.get('rounds', [0]), 'warmup': False,
               'succeeded': sum(x['lemo']['status'] == 'succeeded' for x in items),
               'oracle_matched': None if skipped else sum(x['check']['comparison_ok'] for x in items),
               'queries': items}

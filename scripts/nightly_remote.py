@@ -122,7 +122,7 @@ def site_config(path=None):
         raise ValueError('ports must be distinct unprivileged ports')
     if type(site.get('compiler_cache', False)) is not bool:
         raise ValueError('compiler_cache must be a boolean')
-    for key in ('build_cpus', 'build_jobs'):
+    for key in ('build_cpus', 'build_jobs', 'upload_timeout_seconds'):
         if key in site and (type(site[key]) is not int or site[key] < 1):
             raise ValueError(key + ' must be a positive integer')
     if memory_bytes(site['build_memory']) <= 0:
@@ -222,7 +222,8 @@ class Remote:
             # Bundled preparation inputs can exceed 1 GiB. Budget at least
             # one second per MiB plus setup, retaining the small-file limit.
             size = os.fstat(stream.fileno()).st_size
-            timeout = max(300, 60 + (size + 1024 * 1024 - 1) // (1024 * 1024))
+            timeout = max(self.site.get('upload_timeout_seconds', 300),
+                          60 + (size + 1024 * 1024 - 1) // (1024 * 1024))
             subprocess.run(command,stdin=stream,capture_output=True,env=self.environment,timeout=timeout,check=True)
 
     def download(self,source,target):
@@ -425,6 +426,13 @@ def snapshot_build_source(root, directory, remote, site):
     previous = json.loads(previous) if previous else None
     head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
     remote_head = remote.run(['git', '-C', workspace + '/source', 'rev-parse', 'HEAD'], check=False).strip()
+    if not re.fullmatch(r'[0-9a-f]{40}', remote_head):
+        # Some runtime hosts have no Git. Read the same workspace metadata with
+        # the already pinned build toolchain instead of assuming a cache miss.
+        remote_head = remote.run(['docker', 'run', '--rm', '--network', 'none', '--read-only',
+            '--mount', 'type=bind,src=' + workspace + '/source,dst=/source,readonly',
+            '--entrypoint', 'git', site['images']['build'], '--git-dir=/source/.git',
+            'rev-parse', 'HEAD'], check=False).strip()
     bundle = head != remote_head
     source = snapshot(root, directory, previous=previous, include_bundle=bundle)
     write(directory / 'source-transfer.json', {'delta': previous is not None, 'bundle': bundle})
@@ -893,11 +901,13 @@ class Deployment:
         s,r,b=self.site,self.site['resources'],self.base
         workload, mounts = runtime['workload'], runtime['mounts']
         once=config.get('mode') in ('lemo-single-round', 'lemo-trace')
-        for round_id in config['rounds']:
-            for engine in (['lemo'] if once else ['lemo','spark'] if round_id%2==0 else ['spark','lemo']):
-                print('Nightly %s R%d'%(engine,round_id),flush=True)
-                self.remote.run(['touch',b+'/turn-'+engine+'-'+str(round_id)])
-                self.wait(engine+'-round'+str(round_id)+'.done',33000,workload)
+        from nightly.cpu_profile import CPUProfile
+        with CPUProfile(self, config):
+            for round_id in config['rounds']:
+                for engine in (['lemo'] if once else ['lemo','spark'] if round_id%2==0 else ['spark','lemo']):
+                    print('Nightly %s R%d'%(engine,round_id),flush=True)
+                    self.remote.run(['touch',b+'/turn-'+engine+'-'+str(round_id)])
+                    self.wait(engine+'-round'+str(round_id)+'.done',33000,workload)
         # Oracle runs only after both timed workloads. Free their resource reservations.
         for name in workload:self.docker('stop','--time','30',name)
         if not (config.get('trace_skip_oracle') or config.get('skip_oracle')):

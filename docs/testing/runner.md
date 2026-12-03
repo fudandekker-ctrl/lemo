@@ -410,7 +410,7 @@ python3 scripts/run_tests.py --nightly --nightly-deployment /absolute/DEPLOYMENT
 
 此命令只清理该部署，不执行 SQL，不删除共享依赖和基础包。旧 `run_tests.py --nightly --prepare-only` 兼容为第一阶段；旧 `--nightly` 不再自动部署，缺少 `--nightly-deployment` 会提示先安装。完整准备授权允许代理依次完成这三个阶段，但不包含归档授权。
 
-内置驱动继续复用当前 checkout 独立的增量 workspace、来源校验、依赖与 ccache、正式角色启动脚本、资源登记及容器所有权管理。默认站点为 .194 单机双 Worker / 双 Executor；不自动占用其他主机。SF10 来自站点固定 HDFS 文件，oracle 使用同字节的本地副本；安装阶段核验固定数据、SQL、运行镜像、Java/Spark 和 oracle，解析并固定本次 HDFS RPC 端点。测试阶段直接使用已安装配置和运行服务。
+内置驱动继续复用当前 checkout 独立的增量 workspace、来源校验、依赖与 ccache、正式角色启动脚本、资源登记及容器所有权管理。站点可用正整数 `upload_timeout_seconds` 调整源码及准备文件上传的最低超时（默认 300 秒）；大文件仍取该值与按体积计算预算的较大者，超时仍作为准备失败返回，不跳过来源校验。默认站点为 .194 单机双 Worker / 双 Executor；不自动占用其他主机。SF10 来自站点固定 HDFS 文件，oracle 使用同字节的本地副本；安装阶段核验固定数据、SQL、运行镜像、Java/Spark 和 oracle，解析并固定本次 HDFS RPC 端点。测试阶段直接使用已安装配置和运行服务。
 
 远端原生注册测试是独立的开发验证入口，不运行 TPC-DS 或生成发布包：`run_tests.py --nightly --nightly-check-tests TEST... --prepare-only` 准备所选测试，`--execute-only` 执行现成程序。其来源及文件检查在相应操作内部完成，不需要另跑 `--check-only`。
 
@@ -447,9 +447,11 @@ trace 的同文件 DuckDB oracle 为每条 SQL 保留 `oracle/qN-profile.json` �
 
 选定 SQL trace 在执行期间以 0.5 秒间隔只读采集执行主机与 HDFS `dfsadmin -report` 发现的 DataNode 主机 `/proc` CPU、磁盘、网卡及 lemo/DataNode 进程计数，保留 `resources-<host>.jsonl` 和 `resource-sampling.json`。仅使用站点已有 SSH 授权；无权限或采样失败单独记录，不冒充资源证据。主机指标包含其他负载，累计读取时间与物理磁盘吞吐分开解释。采样不启动或管理工作负载。
 
-`python3 scripts/run_tests.py --tpcds-trace 72 67 64 --list` 预览选择，然后用 `install_deploy.py --tpcds-trace 72 67 64 --nightly-prepared /absolute/PACKAGE` 安装，最后用 `run_tests.py --tpcds-trace 72 67 64 --nightly-deployment /absolute/DEPLOYMENT` 执行。查询 ID 须为 1–99 且不重复，按给定顺序各执行一次，无独立预热。默认运行选定 SQL 及同文件 DuckDB oracle；执行故障诊断可加 `--trace-skip-oracle`，结果比较标记为未验证，安装阶段核验站点固定依赖。该模式只启动 lemo 查询引擎，不要求 Spark 历史基线，不归档 nightly。此模式不能与完整 nightly、99 条单轮、准备/构建或外部驱动混用；第二阶段通过 `--nightly-prepared` 消费基础包，第三阶段通过 `--nightly-deployment` 消费已就绪部署；缺少产物时运行对应阶段。
+`python3 scripts/run_tests.py --tpcds-trace 72 67 64 --list` 预览选择，然后用 `install_deploy.py --tpcds-trace 72 67 64 --nightly-prepared /absolute/PACKAGE` 安装，最后用 `run_tests.py --tpcds-trace 72 67 64 --nightly-deployment /absolute/DEPLOYMENT` 执行。查询 ID 须为 1–99 且不重复，按给定顺序各执行一次，无独立预热。需要连续复测时，在安装阶段加 `--trace-rounds 3`，一次部署固定 R0–R2 三轮，沿同一 Master、Worker、frontend 和客户端会话连续执行；每轮单独保存计时、结果和 trace，不将 R0 自动排除为预热。执行阶段省略该参数会继承已安装轮次，显式提供时必须一致。CPU 采样覆盖该会话，controller 等待预算按每轮既有 900 秒累加，各轮按自己的时间窗口分析；`--trace-skip-oracle` 仍对整个观察生效。默认运行选定 SQL 及同文件 DuckDB oracle；执行故障诊断可加 `--trace-skip-oracle`，结果比较标记为未验证，安装阶段核验站点固定依赖。该模式只启动 lemo 查询引擎，不要求 Spark 历史基线，不归档 nightly。此模式不能与完整 nightly、99 条单轮、准备/构建或外部驱动混用；第二阶段通过 `--nightly-prepared` 消费基础包，第三阶段通过 `--nightly-deployment` 消费已就绪部署；缺少产物时运行对应阶段。
 
 保持 nightly 的固定数据、资源、锁、所有权和清理边界，由 PG 客户端在 session 中执行 `SET trace = on`；Master 和双 Worker 从请求 metadata 接纳采样决定，不要求进程级开关或重启。每条保留实际 Query ID、计时、结果、PG Describe 与另行执行的 EXPLAIN；EXPLAIN 不在 SQL 计时内，表示解释时的计划，不证明执行期间的 AQE 最终选择。`trace-summary.json` 和 `nightly.html` 在容器日志收集清理后生成；trace 模式收集 Docker 既有轮转上限内的完整日志而非普通诊断的末尾 1000 行，逐条展示派发 Attempt 与成功通知的关联覆盖。记录 RPC span、通知关联及同 master 进程时钟下的 Task 提交到完成通知区间。报告不使用标准 nightly 的固定集合汇总；区间包含排队、计算与通知，跨 Task/Stage 可重叠，不能相加当作墙钟或 Worker 纯计算时间。无关联或日志缺失显式保留，不把 trace 存在当作完整覆盖；采样有开销，单次诊断不能证明稳定性能收益。边界解释见[性能计量](benchmarking.md#rpc-边界追踪)。
+
+单条 trace 安装时可加 `--trace-cpu-profile`，以固定 99Hz 的 `cpu-clock:u` 和 DWARF 用户栈采样本次 Master 进程。安装阶段核对宿主机 perf，执行时按容器所有权附着；仅停止采样器，不向 Master 发停止信号。原始 `results/cpu-profile/perf.data`、符号解析文本和元信息随本次证据保留。采集范围覆盖执行窗口，客户端另记 `profile_begin_ns` / `profile_end_ns`（CLOCK_MONOTONIC）；生成火焰图时按这些边界排除部署、附带 EXPLAIN 和 oracle。解析前须核对 perf 采样时钟与客户端 CLOCK_MONOTONIC 的关系并记录对齐方式；核验符号、架构解栈后端和未知帧比例，命令零退出不代表栈解析完整，不补造缺失父帧。火焰图表示已采 CPU 栈的分布，不等同墙钟、等待占比或已证明的优化收益；采样轮与普通耗时样本分开。
 
 ### Nightly 报告固定格式与计数口径
 

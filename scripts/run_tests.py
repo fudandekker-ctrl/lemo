@@ -284,8 +284,10 @@ def parser():
     result = argparse.ArgumentParser(description=__doc__)
     result.add_argument('--render-lemo-once', dest='render_lemo_once', type=Path, help='Render existing lemo single-round evidence with the nightly template; no SQL')
     result.add_argument('--spark-baseline', type=Path, help='Existing complete nightly evidence directory supplying reused Spark samples')
-    result.add_argument('--tpcds-trace', type=int, nargs='+', metavar='Q', help='Trace selected SF10 queries once on lemo with oracle; no Spark or archive')
+    result.add_argument('--tpcds-trace', type=int, nargs='+', metavar='Q', help='Trace selected SF10 queries on lemo with oracle; default one round, no Spark or archive')
+    result.add_argument('--trace-rounds', type=int, help='Run this many consecutive traced rounds in one installed session; default 1')
     result.add_argument('--trace-skip-oracle', action='store_true', help='Collect selected SQL execution and trace without running the DuckDB oracle')
+    result.add_argument('--trace-cpu-profile', action='store_true', help='Sample the owned Master CPU stacks at 99 Hz for one selected trace SQL')
     result.add_argument('--skip-oracle', action='store_true', help='Run the lemo single round without oracle; result comparisons remain unverified')
     result.add_argument('--trace-runtime-filter', choices=['on','off'], help='Trace-only runtime filter comparison; fixes AQE off in both groups')
     result.add_argument('--trace-shuffle-parquet', choices=['baseline','no-bloom','no-dictionary','no-statistics'], help='Trace-only partitioned Shuffle Parquet experiment; defaults remain unchanged')
@@ -966,6 +968,11 @@ def _main(args):
         except (OSError, ValueError, KeyError) as error:
             print(str(error), file=sys.stderr)
             return 2
+    if args.trace_rounds is not None and (not args.tpcds_trace or args.trace_rounds < 1):
+        print('--trace-rounds requires --tpcds-trace and a positive count', file=sys.stderr); return 2
+    if args.trace_cpu_profile and (not args.tpcds_trace or len(args.tpcds_trace) != 1):
+        print('CPU profiling requires exactly one --tpcds-trace query', file=sys.stderr)
+        return 2
     if args.trace_runtime_filter and not args.tpcds_trace:
         print('Runtime filter comparison requires --tpcds-trace', file=sys.stderr); return 2
     if args.trace_skip_oracle and not args.tpcds_trace:
