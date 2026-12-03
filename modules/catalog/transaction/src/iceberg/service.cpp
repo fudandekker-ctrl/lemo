@@ -1637,11 +1637,13 @@ struct Service::Impl : wire::Metadata::CallbackService {
         const bool describing = verb=="table-describe" || verb=="table-exists" || verb=="table-layout";
         const bool observing = describing || verb=="catalogs" || verb=="catalog-describe" ||
                                verb=="namespaces" || verb=="namespace-describe" || verb=="tables";
-        // Only observational calls may abandon lock acquisition. Writes retain
-        // their original publication and result-unknown semantics.
-        const auto check = [&] { if (observing && cancelled) cancelled(); };
+        // BeginRead may abandon admission before creating a durable pin. Once
+        // acquisition starts, its original result-unknown/cleanup protocol owns
+        // the outcome, just as writes and read finalization retain theirs.
+        const bool cancellable_lock_wait = observing || verb=="begin-read";
+        const auto check = [&] { if (cancellable_lock_wait && cancelled) cancelled(); };
         const auto acquire = [&](auto &lock) {
-            if (!observing || !cancelled) { lock.lock(); return; }
+            if (!cancellable_lock_wait || !cancelled) { lock.lock(); return; }
             check();
             while (!lock.try_lock()) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -1724,6 +1726,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
             }
             require(!call.expected_id.empty(),"read acquisition requires expected table identity; update client");
             require(!call.snapshot_only || !call.equality, "snapshot-only read cannot carry a file predicate");
+            check(); // Last cancellation point before the persistent acquisition.
             const auto location = take(s->begin_read_transaction(id, t.ns, t.name, revision, call.expected_id));
             response.read=describe(t,location,id,s,{},storage,call.equality,call.snapshot_only);return response;
         }
@@ -3075,12 +3078,15 @@ struct Service::Impl : wire::Metadata::CallbackService {
         });},RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *BeginReadTransaction(grpc::CallbackServerContext *context,const wire::MetadataBeginReadTransactionRequest *request,wire::MetadataRead *response) override {
-        return rpc_server->dispatch(context,[this,request,response] {checked([&] {
+        return rpc_server->dispatch(context,[this,context,request,response] {checked([&] {
             require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");Command call;call.action="begin-read";call.table=protobuf::from_wire(request->table());call.transaction_id=request->transaction_id();call.revision=request->revision();call.expected_id=request->expected_table_id();
             if (request->has_integer_equality())
                 call.equality = MetadataIntegerEquality{request->integer_equality().field_id(), request->integer_equality().value()};
             call.snapshot_only = request->snapshot_only();
-            const auto value=execute(call);*response=protobuf::to_wire(value.read);
+            const auto value=execute(call,[context] {
+                if(context->IsCancelled())
+                    throw RpcStatusError({grpc::StatusCode::CANCELLED,"metadata read acquisition cancelled before start"});
+            });*response=protobuf::to_wire(value.read);
         });},RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *CommitReadTransaction(grpc::CallbackServerContext *context,const wire::MetadataReadTransactionRequest *request,wire::Empty *response) override {
