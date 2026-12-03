@@ -8197,7 +8197,7 @@
         "status": "待讨论",
         "next": "沿原owner补实际原生provider及剩余策略；本批仅定义/合同，不把明确执行拒绝作为完成。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "数组/Map Explode/PosExplode、Inline及已绑定Stack的typed backend/原生编译与完整父输出交接已写入；含outer、NULL/空集合、位置/键值/字段展开、Stack行数重验/按行排列/typed NULL补空。 未编译/运行。 默认Analyzer/PG Stack自动构造绑定、自定义evaluator与terminate、任务指标、超出现有原生存储类型及完整消费者仍未闭合。 见 docs/reference/spark-plan.md#native-collection-generate",
+        "note": "数组/Map Explode/PosExplode、Inline与Stack的typed backend、原生编译和完整父输出交接已写入；默认native read Analyzer已补Stack行数绑定、同列NULL类型处理、ResolveGenerate输出接线及过期描述重绑。未编译/运行。 PG SQL Stack函数注册/构造、未解析参数的全域解析、single-pass generator、非法行数伴未定型NULL的源诊断、自定义evaluator/terminate、任务指标、超出现有原生存储类型及完整消费者仍未闭合。 见 docs/reference/spark-plan.md#native-collection-generate",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
         "accepted": false,
@@ -8226,16 +8226,20 @@
           "modules/query/spark_task/src/native_rdd.cpp",
           "modules/query/spark_task/src/native_rdd_compile_narrow.cpp",
           "modules/query/spark_task/src/native_rdd_compile_validation.cpp",
-          "modules/query/spark_task/src/native_rdd_planning_bindings.cpp"
+          "modules/query/spark_task/src/native_rdd_planning_bindings.cpp",
+          "modules/query/catalyst/include/lemo/catalyst/analysis/stack_type_coercion.hpp",
+          "modules/query/catalyst/src/analysis/stack_type_coercion.cpp",
+          "modules/query/native_planning/src/catalyst_ingress/catalyst_analyzer_settings.cpp",
+          "modules/query/native_planning/src/catalyst_ingress/catalyst_analyzer_read.cpp"
         ],
-        "completed_scope": "数组/Map Explode/PosExplode、Inline及已绑定Stack的typed backend/原生编译与完整父输出交接已写入；含outer、NULL/空集合、位置/键值/字段展开、Stack行数重验/按行排列/typed NULL补空。 未编译/运行。",
+        "completed_scope": "数组/Map Explode/PosExplode、Inline与Stack的typed backend、原生编译和完整父输出交接已写入；默认native read Analyzer已补Stack行数绑定、同列NULL类型处理、ResolveGenerate输出接线及过期描述重绑。未编译/运行。",
         "goal": "承接 GenerateExec 在固定 Spark 源码中的职责，按 Epic 原则完成翻译或 DuckDB 等价适配并接入真实消费者；保留已有完成范围，补齐剩余能力及匹配验收。",
         "pre_audit_note": "主体：侧聊记录缺项或需等价承接，待逐项源核查；执行：待核实；验证：未确认。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
         "confirmed_gaps": [
-          "默认Analyzer/PG Stack自动构造绑定、自定义evaluator与terminate、任务指标、超出现有原生存储类型及完整消费者仍未闭合。"
+          "PG SQL Stack函数注册/构造、未解析参数的全域解析、single-pass generator、非法行数伴未定型NULL的源诊断、自定义evaluator/terminate、任务指标、超出现有原生存储类型及完整消费者仍未闭合。"
         ],
         "pending_verification": [
-          "内建Generate含Stack编译、跨实例恢复及真实RDD断言仅代码写入，未编译、未运行；旧报告不认证新行为。"
+          "默认Analyzer Stack接线、内建Generate执行、跨实例恢复和真实RDD仅断言源码，未编译/运行；旧报告不认证本批。"
         ],
         "consumers": [
           "modules/query/catalyst/src/optimizer/replace_operators.cpp:50",
@@ -8248,7 +8252,8 @@
         "test_sources": [
           "modules/query/catalyst/tests/replace_operators_test.cpp",
           "modules/engine/duckdb/tests/spark_expand_test.cpp",
-          "modules/engine/duckdb/tests/native_rdd_test.cpp"
+          "modules/engine/duckdb/tests/native_rdd_test.cpp",
+          "modules/query/native_planning/tests/analyzer_settings_test.cpp"
         ],
         "audit": {
           "at": "2026-11-25T18:24:39+08:00",
@@ -8346,8 +8351,8 @@
         "basic_followup": {
           "kind": "内建Generate原生执行接线已写入，通用执行未闭合",
           "source_contract": "源generator逐输入行生成多行并保持requiredChildOutput，outer/terminate/非确定性初始化均有语义。",
-          "existing": "数组/Map Explode/PosExplode、Inline及已绑定Stack的typed backend/原生编译与完整父输出交接已写入；含outer、NULL/空集合、位置/键值/字段展开、Stack行数重验/按行排列/typed NULL补空。",
-          "confirmed_gap": "默认Analyzer/PG Stack自动构造绑定、自定义evaluator与terminate、任务指标、超出现有原生存储类型及完整消费者仍未闭合。",
+          "existing": "数组/Map Explode/PosExplode、Inline与Stack的typed backend、原生编译和完整父输出交接已写入；默认native read Analyzer已补Stack行数绑定、同列NULL类型处理、ResolveGenerate输出接线及过期描述重绑。未编译/运行。",
+          "confirmed_gap": "PG SQL Stack函数注册/构造、未解析参数的全域解析、single-pass generator、非法行数伴未定型NULL的源诊断、自定义evaluator/terminate、任务指标、超出现有原生存储类型及完整消费者仍未闭合。",
           "evidence": [
             {
               "path": "modules/query/catalyst/src/optimizer/replace_operators.cpp",
@@ -8435,8 +8440,8 @@
           "behavior_update": {
             "date": "2026-12-03",
             "owner": "docs/reference/spark-plan.md#native-collection-generate",
-            "implemented": "数组/Map Explode/PosExplode、Inline及已绑定Stack的typed backend/原生编译与完整父输出交接已写入；含outer、NULL/空集合、位置/键值/字段展开、Stack行数重验/按行排列/typed NULL补空。",
-            "remaining": "默认Analyzer/PG Stack自动构造绑定、自定义evaluator与terminate、任务指标、超出现有原生存储类型及完整消费者仍未闭合。",
+            "implemented": "数组/Map Explode/PosExplode、Inline与Stack的typed backend、原生编译和完整父输出交接已写入；默认native read Analyzer已补Stack行数绑定、同列NULL类型处理、ResolveGenerate输出接线及过期描述重绑。未编译/运行。",
+            "remaining": "PG SQL Stack函数注册/构造、未解析参数的全域解析、single-pass generator、非法行数伴未定型NULL的源诊断、自定义evaluator/terminate、任务指标、超出现有原生存储类型及完整消费者仍未闭合。",
             "compiled": false,
             "tested": false,
             "committed": false,
@@ -8458,8 +8463,8 @@
         "source_behavior": {
           "date": "2026-12-03",
           "owner": "docs/reference/spark-plan.md#native-collection-generate",
-          "implemented": "数组/Map Explode/PosExplode、Inline及已绑定Stack的typed backend/原生编译与完整父输出交接已写入；含outer、NULL/空集合、位置/键值/字段展开、Stack行数重验/按行排列/typed NULL补空。",
-          "remaining": "默认Analyzer/PG Stack自动构造绑定、自定义evaluator与terminate、任务指标、超出现有原生存储类型及完整消费者仍未闭合。",
+          "implemented": "数组/Map Explode/PosExplode、Inline与Stack的typed backend、原生编译和完整父输出交接已写入；默认native read Analyzer已补Stack行数绑定、同列NULL类型处理、ResolveGenerate输出接线及过期描述重绑。未编译/运行。",
+          "remaining": "PG SQL Stack函数注册/构造、未解析参数的全域解析、single-pass generator、非法行数伴未定型NULL的源诊断、自定义evaluator/terminate、任务指标、超出现有原生存储类型及完整消费者仍未闭合。",
           "compiled": false,
           "tested": false,
           "committed": false,

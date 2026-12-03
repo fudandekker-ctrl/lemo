@@ -21,6 +21,10 @@
 #include "lemo/catalyst/analysis/analyzer_resolution_services.hpp"
 #include "lemo/catalyst/catalog/catalog_manager.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/generators.hpp"
+#include "lemo/catalyst/expressions/cast.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "../../catalyst/tests/planner_conf_fixture.hpp"
 #include "../../../../tests/native_query_fixture.hpp"
 #include <iostream>
@@ -108,6 +112,47 @@ void factory_contract(d::DuckDB &database) {
         const auto analyzed = analyzer->execute_and_check(plan, *tracker);
         check(analyzed->analyzed() && analyzer->execute_and_check(analyzed, *tracker) == analyzed,
             "factory settings are consumed by original Analyzer and CheckAnalysis without stage overrides");
+        // Real default factory + fixed-point Analyzer, without a manual Stack
+        // binding or a replacement resolution/checking stage.
+        for (bool null_value : {false, true}) {
+            auto rows = settings.resolution_services->values().cast(
+                make_node<c::Literal>(d::Value("2")), d::LogicalType::INTEGER);
+            auto raw = make_node<c::Stack>(c::Expression::Children{rows,
+                make_node<c::Literal>(null_value ? d::Value() : d::Value::INTEGER(7)),
+                make_node<c::Literal>(d::Value("x")), make_node<c::Literal>(d::Value::INTEGER(9))});
+            c::LogicalPlan::Attributes aliases{
+                make_node<c::UnresolvedAttribute>(std::vector<std::string>{"number"}),
+                make_node<c::UnresolvedAttribute>(std::vector<std::string>{"text"})};
+            auto pending = make_node<c::Generate>(raw, std::vector<int32_t>{}, true,
+                std::optional<std::string>("stack_result"), aliases, make_node<c::OneRowRelation>());
+            auto result = access.cast<const c::Generate>(analyzer->execute_and_check(pending, *tracker));
+            auto stack = access.cast<const c::Stack>(result->generator());
+            check(result->resolved() && result->analyzed() && stack->binding_matches_input() && stack->num_rows() == 2,
+                "default Analyzer did not automatically bind computed Stack rows");
+            check(stack->children()[0] == rows && !raw->binding_matches_input(),
+                "Stack binding rewrote the control expression or mutated the input");
+            check(stack->children()[1]->data_type() == d::LogicalType::INTEGER &&
+                result->output()[0]->name() == "number" && result->output()[1]->name() == "text" &&
+                result->output()[0]->nullable() && result->output()[0]->qualifier() == std::vector<std::string>{"stack_result"},
+                "default Stack lost NULL coercion, output alias, qualifier or nullable schema");
+            check(analyzer->execute_and_check(result, *tracker) == result,
+                "analyzed Stack did not retain its fixed-point identity");
+            auto forged = make_node<c::Stack>(raw->children().to_vector(), c::NativeStackBinding{rows, 3});
+            rejects<std::invalid_argument>([&] {
+                settings.resolution_services->values().validate_read_plan(make_node<c::Generate>(forged,
+                    std::vector<int32_t>{}, false, std::optional<std::string>{},
+                    c::LogicalPlan::Attributes{}, make_node<c::OneRowRelation>()));
+            });
+            c::Expression::Children changed{make_node<c::Literal>(d::Value::INTEGER(3)),
+                make_node<c::Literal>(d::Value::INTEGER(7)), make_node<c::Literal>(d::Value::INTEGER(8)),
+                make_node<c::Literal>(d::Value::INTEGER(9))};
+            auto stale = access.cast<const c::Stack>(stack->with_new_children(changed));
+            auto rebound = access.cast<const c::Generate>(analyzer->execute_and_check(
+                make_node<c::Generate>(stale, std::vector<int32_t>{}, false, std::optional<std::string>{},
+                    c::LogicalPlan::Attributes{}, make_node<c::OneRowRelation>()), *tracker));
+            check(access.cast<const c::Stack>(rebound->generator())->num_rows() == 3 && rebound->output().size() == 1,
+                "default Analyzer retained stale Stack rows/schema after a control rewrite");
+        }
         auto wrong = std::make_shared<sql::internal::SQLConf>();
         sql::internal::SQLConf::with_existing_conf(wrong, [&] {
             rejects<c::UnsupportedAnalysisPath>([&] { analyzer->execute_and_check(analyzed, *tracker); });

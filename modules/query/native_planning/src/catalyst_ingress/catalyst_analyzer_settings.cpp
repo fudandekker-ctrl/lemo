@@ -29,6 +29,7 @@
 #include <duckdb/main/client_context.hpp>
 #include "lemo/catalyst/analysis/analyzer_resolution_services.hpp"
 #include "lemo/catalyst/analysis/function_resolution.hpp"
+#include "lemo/catalyst/analysis/stack_type_coercion.hpp"
 #include "lemo/catalyst/analysis/relation_resolution.hpp"
 #include <utility>
 namespace lemo {
@@ -171,6 +172,12 @@ c::AnalyzerSettings make_native_read_analyzer_settings(
     services.string_promotion = c::NodeFactory<c::StringPromotionTypeCoercion>::make(access, std::move(ordinary));
     auto strict = native_ansi_string_promotion_type_coercion_bindings(access, connection_lease);
     services.ansi_string_promotion = c::NodeFactory<c::AnsiStringPromotionTypeCoercion>::make(access, std::move(strict));
+    services.stack = c::NodeFactory<c::StackTypeCoercion>::make(access,
+        c::StackTypeCoercion::Binder::make(access, captures,
+            [](c::PlanningOwnerAccess &, const Captures &stored, const c::PlanningBorrow<const c::Stack> &stack) {
+                const auto connection = std::get<0>(stored).get().get();
+                return CatalystExpressionCompiler(*connection, c::AttributeSeq({})).bind_stack(stack);
+            }));
     using ProofCaptures = std::tuple<c::QualifiedNative<NativePlanningConnection>, c::QualifiedNative<c::NativeSQLConfLease>, bool, bool>;
     const ProofCaptures proof{c::qualify_native(connection_lease), c::qualify_native(conf_lease), case_sensitive, ansi};
     services.validate_read_plan = decltype(services.validate_read_plan)::make(access, proof,
