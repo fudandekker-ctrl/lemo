@@ -15,14 +15,15 @@ using namespace lemo;
 namespace f=test::sort_aggregate;
 struct Built {std::optional<NativeRDDExecution> execution;bool complete,empty,enabled;std::weak_ptr<NativePlanningRuntime> runtime;std::optional<double> sample_fraction;};
 Built compile(const TableDefinition &fixed,bool enabled,bool complete,bool empty,bool cleanup_enabled=true,
-        f::GeneratedInput generated=f::GeneratedInput::None,bool outer=false,std::optional<double> sample_fraction={}) {
+        f::GeneratedInput generated=f::GeneratedInput::None,bool outer=false,std::optional<double> sample_fraction={},
+        f::GeneratedProjection projection=f::GeneratedProjection::None) {
     try {
         lemo::execution::PlanningHeapHost heap;
         std::optional<NativeRDDExecution> execution;
         std::weak_ptr<NativePlanningRuntime> runtime;
         heap.invoke([&](lemo::execution::PlanningOwnerAccess &access) {
             auto owner_root=util::ThreadContext::bind_root();
-            f::Fixture fixture(access,fixed,enabled,complete,empty,false,cleanup_enabled,generated,outer,sample_fraction);
+            f::Fixture fixture(access,fixed,enabled,complete,empty,false,cleanup_enabled,generated,outer,sample_fraction,projection);
             runtime=fixture.runtime;
             auto core=lemo::execution::export_execution_rdd(fixture.wrapper);
             f::check(core==fixture.wrapper->sql_core(),"SortAggregate export changed its original SQLExecutionRDD core");
@@ -38,6 +39,18 @@ Built compile(const TableDefinition &fixed,bool enabled,bool complete,bool empty
                 "SortAggregate changed the original map/reducer partition domain");
         }
         f::check(tasks==(complete?4U:7U),"core/local Sort dispatched extra Tasks");
+        if(generated!=f::GeneratedInput::None) {
+            for(const auto &stage:execution->query.stages)for(const auto &task:stage.tasks) {
+                size_t generators=0;
+                const auto &fragment=plan_native_fragment(stage,task);
+                if(is_native_region(fragment))for(const auto &node:decode_native_region(fragment).nodes)
+                    if(node.fragment.format_version==41 || node.fragment.format_version==42) {
+                        ++generators;
+                    }
+                f::check(generators==(stage.id==execution->query.result_stage?0U:1U),
+                    "Generate must occur once per source Task and never in Final");
+            }
+        }
         if(sample_fraction) {
             size_t samplers=0;
             for(const auto &stage:execution->query.stages) for(const auto &task:stage.tasks) {
@@ -268,6 +281,23 @@ void run(f::Directory &directory) {
                 execute(built,expanded,oracle,directory.path/("generated-replay-"+std::to_string(generated_cases)),endpoints);
             ++generated_cases;
         }
+    // A real filter and renamed slots must consume the generated output.
+    // Dropping the generated key must preserve its duplicate/outer row bag.
+    size_t generated_projection_cases=0;
+    for(bool enabled:{false,true})for(bool outer:{false,true})
+        for(const auto shape:{f::GeneratedInput::Duplicates,f::GeneratedInput::Empty,f::GeneratedInput::Null})
+        for(const auto projection:{f::GeneratedProjection::Aliases,f::GeneratedProjection::ParentOnly}) {
+            const auto built=compile(nonempty,enabled,false,false,true,shape,outer,{},projection);
+            f::check(built.runtime.expired(),"projected Generate artifact retained its planning owner");
+            const auto key=projection==f::GeneratedProjection::ParentOnly?"s.value":"g.key";
+            const auto list=shape==f::GeneratedInput::Duplicates?"[s.key,s.key,NULL::BIGINT]":
+                shape==f::GeneratedInput::Empty?"[]::BIGINT[]":"NULL::BIGINT[]";
+            const auto expanded="(SELECT "+std::string(key)+" AS key,s.value FROM "+source+" s "+
+                (outer?"LEFT JOIN LATERAL ":"CROSS JOIN LATERAL ")+"UNNEST("+list+") g(key)"+
+                (outer?" ON TRUE":"")+" WHERE s.value IS NOT NULL)";
+            execute(built,expanded,oracle,directory.path/("generated-projection-"+std::to_string(generated_projection_cases)),endpoints);
+            ++generated_projection_cases;
+        }
     // Each source occurrence is sampled independently before either input
     // Sort. The oracle keeps NULLs and duplicate files with UNION ALL.
     size_t sampled_cases=0;
@@ -295,6 +325,7 @@ void run(f::Directory &directory) {
     }
     std::cout<<"SORT_AGGREGATE_SAMPLED cases="<<sampled_cases<<" empty=4 replay=4\n";
     std::cout<<"SORT_AGGREGATE_GENERATED cases="<<generated_cases<<" replay=2\n";
+    std::cout<<"SORT_AGGREGATE_GENERATED_PROJECTION cases="<<generated_projection_cases<<"\n";
     std::cout<<"SORT_AGGREGATE_CLEANUP_OFF cases="<<cleanup_cases<<" replay=0 checked_reducer_receipts="<<cleanup_receipts
         <<" empty_receipts="<<cleanup_empty_receipts<<" ordered_pairs="<<cleanup_ordered_pairs<<'\n';
 }

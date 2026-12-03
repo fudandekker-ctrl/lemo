@@ -258,9 +258,18 @@ void array_generate_contract() {
     auto wrong = planning_node<c::AttributeReference>("element", d::LogicalType::INTEGER, false);
     auto invalid = planning_node<e::GenerateExec>(generator, e::SparkPlan::Attributes{}, true, e::SparkPlan::Attributes{wrong}, leaf);
     rejects([&] { lemo::validate_native_collection_generate(*invalid); }, "NULL contract");
+    auto access = c::CurrentAccess::get();
+    auto valid_fields = c::LocalRelation::from_schema(access,
+        c::PlanSchema{generator->element_schema_annotations()->fields()})->output();
+    auto overlapping_fields = valid_fields;
+    overlapping_fields[0] = overlapping_fields[0]->with_expr_id(array->expr_id());
+    auto overlapping = planning_node<e::GenerateExec>(generator, e::SparkPlan::Attributes{}, false, overlapping_fields, leaf);
+    rejects([&] { lemo::validate_native_collection_generate(*overlapping); }, "identities overlap");
+    auto foreign_parent = planning_node<e::GenerateExec>(generator,
+        e::SparkPlan::Attributes{array->with_expr_id(c::ExprId::new_expr_id())}, false, valid_fields, leaf);
+    rejects([&] { lemo::validate_native_collection_generate(*foreign_parent); }, "actual compatible child slot");
     const auto map = planning_node<c::AttributeReference>("map", d::LogicalType::MAP(d::LogicalType::INTEGER, d::LogicalType::INTEGER));
     const auto map_generator = planning_node<c::Explode>(map);
-    auto access = c::CurrentAccess::get();
     auto fields = c::LocalRelation::from_schema(access, c::PlanSchema{map_generator->element_schema_annotations()->fields()})->output();
     auto map_node = planning_node<e::GenerateExec>(map_generator, e::SparkPlan::Attributes{}, false, fields,
         planning_node<Input>(e::SparkPlan::Attributes{map}, planning_node<c::UnknownPartitioning>(1)));
