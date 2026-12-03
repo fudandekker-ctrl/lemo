@@ -886,6 +886,26 @@ void fixed_preparation_read_lifecycle(const Directory &directory) {
     wait([&] {return metadata.cancels==2;});
     primary->finish(true);wait([&] {return metadata.commits==2;});manager.stop();
 }
+void copied_limit_execution(const Directory &directory) {
+    std::vector<Built> plans;
+    for(int mode:{2,5}) {
+        Input input{0,4,1,1,false,1,1};input.limit_mode=mode;input.limit=2;input.offset=1;
+        plans.push_back(compile(input));
+    }
+    d::DuckDB database(nullptr);d::Connection oracle(database);
+    WorkerServer worker({"127.0.0.1",0},"127.0.0.1",directory.path/"worker");worker.start();
+    for(size_t index=0;index<plans.size();++index)for(unsigned replay=0;replay<2;++replay) {
+        const auto &built=plans[index];
+        check(built.planning_heap_closed && built.runtime.expired() && built.services.expired(),
+            "copied Limit retained its compilation owner");
+        test::RegisteredCoordinator coordinator(directory.path/("copy-"+std::to_string(index)+"-"+std::to_string(replay)),
+            {worker.endpoint()});
+        const auto result=coordinator.execute_result(built.execution.query,QueryResultDelivery::LocalFile);
+        check(!result.sealed_empty && !result.artifact.empty(),"copied Limit unexpectedly lost its result");
+        check(read(oracle,"SELECT stored_id FROM read_parquet("+sql_string(result.artifact.string())+")")==read(oracle,built.oracle),
+            "copied CollectLimit/TopK result differs from independent order/slice oracle");
+    }
+}
 void run(const Directory &directory) {
     d::DuckDB oracle_database(nullptr);d::Connection oracle(oracle_database);
     detached_range_region_contract();
@@ -987,6 +1007,8 @@ int main(int argc,char **argv) {
             detached_range_region_contract();
         } else if(argc==2 && std::string(argv[1])=="--read-lifecycle") {
             fixed_preparation_read_lifecycle(directory);
+        } else if(argc==2 && std::string(argv[1])=="--copied-limit") {
+            copied_limit_execution(directory);
         } else {
             check(argc==1,"unknown Range execution fixture selection");run(directory);
         }

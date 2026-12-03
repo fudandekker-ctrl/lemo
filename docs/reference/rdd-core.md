@@ -689,15 +689,17 @@ PP 继续采用原 Spark 定义：有行且单片为 Single，多片为 RangePar
 
 RDD 的窄依赖节点各自保存脱离原树的物理副本。Range 区域沿实际同查询 RDD lineage 找回源，保留独立无依赖、无外部 Task 输入及完整 Partition 校验；物理叶以相同 Range 描述、输出身份和解析后的 `num_slices` 核对，不能要求两个合法副本的对象地址相同，也不能仅凭逻辑相等忽略默认并行度。`native_range_region_contract` 覆盖合法副本与更换 bounds/step/slices/输出身份/默认并行度的拒绝；原完整入口继续保留全部自然分片、P/F、Limit/Sort 和 Worker 重放场景。采用固定 Spark RangeExec 与 DataFrameRangeSuite 的分片及合法 P/F 语义；副本交接是 Lemo 原生 RDD 的适配，不迁入 JVM 执行器。
 
-**Range 完整入口后续阻断（L2，待专项分析）**：`native_range_rdd_execution` 已越过物理叶地址误判，但在 `Range(0,4,1)`、单片 Project、CollectLimit upper=2/offset=1 的编译路径报 DuckDB `TransactionContext::ActiveTransaction called without active transaction`，尚未到达该入口后续读取持有和 Worker 重放。主 owner 为本节，接收人待分配；最小后续核对源 Collect 的 `restore_native_task_plan` / `copy_native_logical_plan` 事务边界及固定 DuckDB deep-copy 调用，不能归因于环境准备或宣称具体堆栈已确认。确定实际抛出点与兼容事务边界修复方案后重入 L1，随后重跑原完整入口。单独的 `native_range_read_lifecycle` 复用既有读取持有夹具，不证明生产 SQL 完整组合；`native_range_rdd`、`task_protocol` 本次未执行，取消中途、恢复和物理多机仍未验证。
+**Range 完整入口后续阻断（L2，待专项分析）**：`native_range_rdd_execution` 已越过物理副本及单片 CollectLimit 计划复制的事务错误，但 `Range(0,4,1)`、三片 Project、CollectLimit upper=2/offset=1 的计划仍报 `Range input Stage must cover its actual standalone RDD domain`。现有 typed Stage 校验要求 Range input 无 Exchange，而该 CollectLimit 采用原有 Candidate→Gather→Final 交接；本项不放宽这一资格约束。主 owner 为本节，接收人待分配；下一步需核对 Range 分片计算与 Gather 输出的完整域、Task 输出及 Worker 恢复合同，明确最小兼容准入后重入 L1，再运行原完整入口。单片复制的独立专项见下节，不代替多片及完整入口验收。`native_range_rdd`、`task_protocol` 本次未执行；读取持有仍由独立夹具验证，不证明生产 SQL 完整组合或物理多机。
 
 
 <a id="native-collect-limit-rdd"></a>
 ## CollectLimit 的真实内部 RDD
 
-2026-11-24 已集成并通过产品构建、聚焦验证及ca109cae固定快照独立静态审查，未发现可操作问题（reviewer未自行运行测试）。实际CollectLimitExec.do_execute将同一实际节点及child.execute交backend；此前已验证首域为非空partition/非零业务、真实fixed-source unary链，upper>0且0≤offset≤upper，或upper=-1且offset>0；当前扩展范围及未运行状态见下文。Single parent直接Final；多个parent partitions的正upper先每part Candidate.take(upper)→原ConstantPartitioner/NativeBatchShuffleDependency/NativeShuffleHandle的Single Shuffle→Final；offset-only跳过Candidate。Final count=max(upper-offset,0)/skip=offset，不第二次加offset。保原SpecialLimits/ReturnAnswer选择、上界和sentinel，不合成LocalLimit/GlobalLimit/ShuffleExchange PP。
+2026-11-24 已集成并通过产品构建、聚焦验证及ca109cae固定快照独立静态审查，未发现可操作问题（reviewer未自行运行测试）。实际CollectLimitExec.do_execute将同一实际节点及child.execute交backend；此前已验证首域为非空partition/非零业务、真实fixed-source unary链，upper>0且0≤offset≤upper，或upper=-1且offset>0；当前扩展范围及验证边界见下文。Single parent直接Final；多个parent partitions的正upper先每part Candidate.take(upper)→原ConstantPartitioner/NativeBatchShuffleDependency/NativeShuffleHandle的Single Shuffle→Final；offset-only跳过Candidate。Final count=max(upper-offset,0)/skip=offset，不第二次加offset。保原SpecialLimits/ReturnAnswer选择、上界和sentinel，不合成LocalLimit/GlobalLimit/ShuffleExchange PP。
 
-当前 CollectLimit 的父输入不再按固定源族白名单猜测，改核实际同查询计算、child 身份和完整输出布局。零业务列使用显式 `business_to_storage` 投影，载体不作为业务值读取。新增的源码范围未编译、未运行，历史报告仅覆盖此前首域。
+当前 CollectLimit 的父输入不再按固定源族白名单猜测，改核实际同查询计算、child 身份和完整输出布局。零业务列使用显式 `business_to_storage` 投影，载体不作为业务值读取。生产依赖及既有 CollectLimit/TopK 完整入口已编译并运行，单片 Range 的复制另由下述专项覆盖；这些证据限于各入口实际场景，不推断所有父算子、零业务列或多片 Range 组合已验收。
+
+源分片 CollectLimit/TopK 在独立编译连接恢复并复制父计划时，调用方通过 DuckDB `RunFunctionInTransaction` 包围 `copy_native_logical_plan`；通用 helper 要求 binder 所属上下文已有事务，不在内部重复获取上下文锁。固定 DuckDB v2.0.0 的 `LogicalOperatorDeepCopy::DeepCopy` 经 `LogicalOperator::Copy` 序列化/反序列化，可能重新绑定 catalog 函数；`ClientContext::RunFunctionInTransactionInternal` 在需要时建立事务并负责成功提交、失败回滚或保留原显式事务的错误语义，`test/api/test_plan_serialization.cpp` 也在事务内执行计划复制。这里只补足局部编译调用合同，不改变表提交事务、Limit/Offset、原计划副本或 Shuffle 机制；未运行 DuckDB 上游测试。`native_range_limit_copy` 以单片 Range+Project 的 CollectLimit/TopK upper=2/offset=1，比较真实 Worker 的完整结果与独立 DuckDB oracle，并在编译 owner 释放后重放同一 EP；多片 Gather 仍受上节阻断。
 
 NativeCollectLimitBinding封存actual Collect、Candidate/Final角色、真实parent output layout及规范bounds。每个实际phase RDD通过独立编译分支消费真实parent计算输出；actual Collect.child表示原输入槽，内部parent可能是actual Collect来源的Shuffle，必须由typed phase/origin证明对应，不能递归原PP child或凭同schema替代parent。其它RDD的原physical-child对应规则不放宽。每phase的NativeRDDOutputLayout及borrowed native row-domain proof归实际phase owner，输出业务ExprId/ordinal保持。
 

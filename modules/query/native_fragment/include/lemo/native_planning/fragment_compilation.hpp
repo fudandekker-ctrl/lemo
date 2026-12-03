@@ -64,6 +64,8 @@ struct NativeLogicalPlan {
     // Region-local CTE references awaiting their single native producer.
     std::map<duckdb::TableIndex, uint32_t> shared_references;
 };
+// Requires an active transaction on the binder's context: native deep-copy
+// deserialization may rebind catalog functions. The caller owns that boundary.
 NativeLogicalPlan copy_native_logical_plan(duckdb::Binder &, NativeLogicalPlan &);
 // Inspect registered proxy contracts in the graph, deduplicated by port.
 std::vector<NativeFragmentSource> native_fragment_sources(duckdb::LogicalOperator &root);

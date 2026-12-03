@@ -36,7 +36,9 @@ NativeRDDCompiledRegion compile_take_ordered_phase(const NativeTakeOrderedPlanni
         auto session=rdd.planning_services()->open_compile_session();require(bool(session),"source TopK compile session unavailable");
         auto &connection=session->connection();auto binder=d::Binder::CreateBinder(*connection.context);
         auto plan=restore_native_task_plan(connection,parent.computation->fragment());
-        plan=copy_native_logical_plan(*binder,plan);
+        connection.context->RunFunctionInTransaction([&] {
+            plan=copy_native_logical_plan(*binder,plan);
+        });
         if (actual->child()->output().empty()) {
             auto business = d::make_uniq<d::LogicalProjection>(binder->GenerateTableIndex(), d::vector<d::unique_ptr<d::Expression>>{});
             business->children.push_back(std::move(plan.root));
@@ -125,7 +127,9 @@ NativeRDDCompiledRegion compile_collect_phase(const NativeCollectLimitPlanningRD
         auto &connection=session->connection();
         auto plan=restore_native_task_plan(connection,parent.computation->fragment());
         auto binder=d::Binder::CreateBinder(*connection.context);
-        plan=copy_native_logical_plan(*binder,plan);
+        connection.context->RunFunctionInTransaction([&] {
+            plan=copy_native_logical_plan(*binder,plan);
+        });
         if (node->child()->output().empty()) {
             auto business = d::make_uniq<d::LogicalProjection>(binder->GenerateTableIndex(), d::vector<d::unique_ptr<d::Expression>>{});
             business->children.push_back(std::move(plan.root));
