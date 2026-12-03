@@ -218,7 +218,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     std::deque<RetainedObservation> observations;
     std::shared_ptr<TaskSchedulerImpl> task_scheduler = std::make_shared<TaskSchedulerImpl>();
     std::unique_ptr<AsyncWorkPool> fetch_pool;
-    std::unique_ptr<AsyncWorkPool> renewal_pool, cleanup_pool;
+    std::unique_ptr<AsyncWorkPool> renewal_pool, cleanup_pool, metadata_planning_pool;
+    CancellationSource metadata_planning_stop;
     // A shared event/timer driver completes deferred observations; no wait
     // occupies a control worker or creates a per-RPC thread.
     struct WaitSignal {
@@ -270,6 +271,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             fetch_pool=std::make_unique<AsyncWorkPool>(4,64);
             renewal_pool=std::make_unique<AsyncWorkPool>(4,64);
             cleanup_pool=std::make_unique<AsyncWorkPool>(2,64);
+            metadata_planning_pool=std::make_unique<AsyncWorkPool>(2,64);
             fs::create_directory(root/".query-logs");
             scheduling_events=AsyncLogFile(log_root/"scheduling.log",0,{},8*1024*1024);
             query_history=AsyncLogFile(log_root/"query-history.log",0,{},32*1024*1024);
@@ -289,6 +291,9 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         archive_stop.cancel();
         {
             std::unique_lock<std::mutex> guard(mutex); stopping=true;
+            guard.unlock();
+            metadata_planning_stop.cancel();
+            guard.lock();
             std::vector<std::shared_ptr<Query>> active;
             for (auto &q:queries) active.push_back(q.second);
             for (auto &q:active) cancel_execution(*q, guard);
@@ -300,6 +305,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         for (auto &caller:callers) if (caller.thread.joinable()) caller.thread.join();
         callers.clear();
         if(sweeper.joinable())sweeper.join();
+        metadata_planning_pool.reset(); // Drain deferred replies before destroying the RPC service.
         renewal_pool.reset();
         cleanup_pool.reset();
         std::vector<std::shared_ptr<ResultCursor>> cursors;
@@ -1094,21 +1100,65 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         catch(const std::bad_alloc &){fail("53200","metadata allocation failed");}
         catch(const std::exception &e){fail("XX000",e.what());}
     }
+    struct MetadataPlanningCall final : grpc::ServerUnaryReactor {
+        CancellationSource cancellation;
+        void OnCancel() override { cancellation.cancel(); }
+        void OnDone() override { delete this; }
+    };
+    template<class Reply, class Action>
+    grpc::ServerUnaryReactor *dispatch_metadata_planning(grpc::CallbackServerContext *context,
+            Reply *response, Action action) {
+        auto *reactor = new MetadataPlanningCall;
+        grpc::Status status;
+        try {
+            // Admission and shutdown share the registry fence, without waiting
+            // for it on a gRPC callback thread.
+            std::unique_lock<std::mutex> guard(mutex, std::try_to_lock);
+            if (!guard.owns_lock()) throw WorkerBusy("metadata planning registry busy; retry");
+            if (stopping) throw NetworkError("query service stopping");
+            auto check = CancellationContext([context] {
+                if (context->IsCancelled()) throw Cancelled();
+            }).with(reactor->cancellation.token())
+                .with(metadata_planning_stop.token());
+            auto work = metadata_planning_pool->submit([response, reactor, action=std::move(action), check,
+                    trace=transport_detail::server_rpc_trace_parent(context)] {
+                RpcTraceContext trace_context(trace);
+                grpc::Status status;
+                try {
+                    metadata_reply(response, [&] {
+                        try {
+                            check();
+                            action(check);
+                            check();
+                        } catch (const Cancelled &error) {
+                            throw ClusterQueryError("57014",error.what());
+                        }
+                    });
+                } catch (...) { status={grpc::StatusCode::INTERNAL,"unknown metadata planning failure"}; }
+                reactor->Finish(status);
+            });
+            if (!work) throw WorkerBusy("metadata planning queue full; retry");
+            return reactor;
+        } catch (const WorkerBusy &error) { status={grpc::StatusCode::RESOURCE_EXHAUSTED,error.what()}; }
+        catch (const NetworkError &error) { status={grpc::StatusCode::UNAVAILABLE,error.what()}; }
+        catch (const std::exception &error) { status={grpc::StatusCode::INTERNAL,error.what()}; }
+        catch (...) { status={grpc::StatusCode::INTERNAL,"unknown metadata planning admission failure"}; }
+        reactor->Finish(status);
+        return reactor;
+    }
     // Metadata-only calls never create a Query, admission ticket or Worker task.
     grpc::ServerUnaryReactor *DescribeNative(grpc::CallbackServerContext *context,
         const wire::NativeDescribeRequest *request,wire::NativeDescribeResponse *response) override {
-        return server->dispatch(context,[this,request,response] {
-            metadata_reply(response,[&] {
-                require(bool(native_describe),"native description unavailable");
-                require(!request->principal().empty() && request->principal().size()<=256,"invalid frontend principal");
-                require(request->analysis().size()<=512*1024,"native analysis request too large");
-                auto analysis=decode_native_analysis(request->analysis());
-                {std::lock_guard<std::mutex> guard(mutex);require(!stopping,"Coordinator stopping");}
-                auto result=encode_native_analysis_result(native_describe(analysis,request->principal()));
-                require(result.size()<=512*1024,"native analysis response too large");
-                response->set_result(std::move(result));
-            });
-        },RpcDispatch::Control);
+        return dispatch_metadata_planning(context,response,[this,request,response](const PlanningCheck &check) {
+            require(bool(native_describe),"native description unavailable");
+            require(!request->principal().empty() && request->principal().size()<=256,"invalid frontend principal");
+            require(request->analysis().size()<=512*1024,"native analysis request too large");
+            auto analysis=decode_native_analysis(request->analysis());
+            {std::lock_guard<std::mutex> guard(mutex);if(stopping)throw Cancelled();}
+            auto result=encode_native_analysis_result(native_describe(analysis,request->principal(),check));
+            require(result.size()<=512*1024,"native analysis response too large");
+            response->set_result(std::move(result));
+        });
     }
     grpc::ServerUnaryReactor *ShuffleMetadata(grpc::CallbackServerContext *context,
         const wire::ShuffleMetadataRequest *request,wire::ShuffleMetadataPage *response) override {
@@ -1132,23 +1182,21 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     }
     grpc::ServerUnaryReactor *ExplainPlan(grpc::CallbackServerContext *context,
         const wire::PlanExplanationRequest *request,wire::PlanExplanationResponse *response) override {
-        return server->dispatch(context,[this,request,response] {
-            metadata_reply(response,[&] {
-                require(bool(plan_resolver),"plan explanation unavailable");
-                require(!request->principal().empty() && request->principal().size()<=256,"invalid frontend principal");
-                require(request->partitions()>0 && request->partitions()<=10000,"invalid partitions");
-                require(request->plan().size()<=512*1024,"plan explanation request too large");
-                const auto plan=decode_native_query(request->plan());
-                {std::lock_guard<std::mutex> guard(mutex);require(!stopping,"Coordinator stopping");}
-                auto compiled=plan_resolver(plan,request->partitions(),request->principal(),[] {});
-                if(compiled.lifecycle)compiled.lifecycle->finish(false);
-                const auto inspected=make_plan_snapshot_from_validation(std::move(static_cast<ExecutionPlan &>(compiled)),"explain",compiled.validation);
-                const auto description=std::string("planning_path native")+
-                    "\nfallback disabled (explicit path selection)\nworker_capabilities not_checked (validated before dispatch)\n"+describe_plan(*inspected);
-                require(description.size()<=512*1024 && description.find('\0')==std::string::npos,"plan explanation size/NUL");
-                response->set_description(description);
-            });
-        },RpcDispatch::Control);
+        return dispatch_metadata_planning(context,response,[this,request,response](const PlanningCheck &check) {
+            require(bool(plan_resolver),"plan explanation unavailable");
+            require(!request->principal().empty() && request->principal().size()<=256,"invalid frontend principal");
+            require(request->partitions()>0 && request->partitions()<=10000,"invalid partitions");
+            require(request->plan().size()<=512*1024,"plan explanation request too large");
+            const auto plan=decode_native_query(request->plan());
+            {std::lock_guard<std::mutex> guard(mutex);if(stopping)throw Cancelled();}
+            auto compiled=plan_resolver(plan,request->partitions(),request->principal(),check);
+            if(compiled.lifecycle)compiled.lifecycle->finish(false);
+            const auto inspected=make_plan_snapshot_from_validation(std::move(static_cast<ExecutionPlan &>(compiled)),"explain",compiled.validation);
+            const auto description=std::string("planning_path native")+
+                "\nfallback disabled (explicit path selection)\nworker_capabilities not_checked (validated before dispatch)\n"+describe_plan(*inspected);
+            require(description.size()<=512*1024 && description.find('\0')==std::string::npos,"plan explanation size/NUL");
+            response->set_description(description);
+        });
     }
     grpc::ServerUnaryReactor *LookupWriteReceipt(grpc::CallbackServerContext *context,
         const wire::WriteReceiptRequest *request, wire::WriteReceiptResponse *response) override {

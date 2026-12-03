@@ -117,7 +117,8 @@ void run(const fs::path &root) {
         [&](const StatementPlan &, uint32_t, const std::string &, const std::string &, bool, const PlanningCheck &) -> PreparedClusterWrite {
             ++written; throw std::runtime_error("Describe reached write resolver");
         },
-        [&](const NativeAnalysisRequest &input, const std::string &principal) {
+        [&](const NativeAnalysisRequest &input, const std::string &principal, const PlanningCheck &check) {
+            check();
             ++described;
             if (principal != "reader") throw ClusterQueryError("42501", "Describe source not authorized");
             return analyze_native_query(input, fixed);

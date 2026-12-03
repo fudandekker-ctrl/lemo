@@ -300,6 +300,14 @@ QueryService 的执行阶段由一份类型化阶段值表示，对外仍输出 
 
 显式 release 已被接受但本地清理失败时，查询继续由消费扫描交给原清理池重试，不等待原消费期限。删除确认前保留查询及结果额度；清理错误单独写入进程日志，不能覆盖原执行错误。诊断留存、任务终态和物理回收是独立责任，日志不成为恢复权威。
 
+<a id="metadata-planning-isolation"></a>
+`DescribeNative` 与 `ExplainPlan` 共用独立两线程、64 排队项的元信息规划池；解析、目录准备和规划不占 Control RPC 池，不创建 Query、Stage 或 Task。RPC 回调非等待取得登记锁，登记锁繁忙或队列满返回可重试 `RESOURCE_EXHAUSTED`，停服围栏返回 `UNAVAILABLE`。已接纳请求完成后才回复，原元信息错误映射保留。客户端取消/期限和服务停止通过同一 `PlanningCheck` 传给 resolver；排队取消跳过 resolver，协作式执行取消返回 `57014`，晚到结果不交付。Describe 的生产适配将检查传给固定来源解析，并在原生 Binder 调用前后检查；不承诺中断 Binder 内部或不支持取消的底层调用。停服先取消并停止接纳，再排空规划池和延迟回复，最后销毁 RPC 所有者；非协作调用可能延长退出。
+
+隔离与延迟回复采用同一固定 Spark 4.0.1 commit 的 `BlockManagerStorageEndpoint.doAsync` 及 `RpcEnvSuite` isolated endpoints 机制；取消核对 [DAGScheduler.cancelJob/handleJobCancellation](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala) 和 [JobCancellationSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/JobCancellationSuite.scala) 的取消组及后续工作断言，采用显式取消传播和取消后不执行待办原则。这里仅适配元信息规划请求，不把它注册为 Spark Job，也不采用 JVM 中断、无界队列或上游停服的强制线程中断。`metadata_planning` 用真实 RPC 与 resolver 闸门检查 Control 隔离、两个入口的取消、64 项排队拒绝、错误映射及关闭围栏/排空；它不执行 SQL/Binder，不代表多机容量验证，未运行上游测试。
+
+<a id="metadata-planning-integration-validation"></a>
+元信息规划的应用装配/Binder 集成验证仍为 L2 证据缺口，接收人待分配、未派单。正式 `prepare_dev.py` 在原生 Catalyst ingress 的 `catalyst_analyzer_read.cpp` 编译停止：`Stack` 不完整及 `Explode/PosExplode/Inline` 定义不可见，本地准备证据为 `runs/metadata-planning-dev/report.json`。该文件未由本次修改；独立 Master RPC 夹具不能替代应用装配与 `native_analysis_network`。重入条件为原生入口恢复构建，再编译应用装配并运行真实分析/Binder 网络场景；本项不声明生产 Binder 内部可即时取消，也不因 RPC 夹具通过关闭该集成缺口。
+
 `ReleaseQuery` RPC 在回调中非等待取得登记锁并接纳到原两线程、64 排队项的清理池，耗时远端释放、诊断留存和本地删除不占生命周期 RPC 线程。登记锁繁忙或清理队列满返回可重试 Busy，不开始该次释放；已取消且尚未执行的请求跳过处理。清理作业继续沿原 release 校验及结果保留合同执行，完成后才回复 `released`，失败返回原错误；客户端在作业开始后超时不撤销已接受的清理。内部同步调用仍由其调用线程等待。停服先围栏新接纳，排空已接纳清理及其延迟回复，再销毁服务与回调所有者；慢文件系统仍可能延长停服，不承诺固定退出时限。显式释放与过期清理共用原预算，不新增逐请求线程或无界队列。
 
 此交接参考固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [BlockManagerStorageEndpoint.doAsync/receiveAndReply](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/storage/BlockManagerStorageEndpoint.scala)：删除交给独立执行资源，完成后 reply、失败后 sendFailure；调用方的等待不占端点分派线程。核对 [RpcEnvSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/rpc/RpcEnvSuite.scala) 的 isolated endpoints，以及 [BlockManagerSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/storage/BlockManagerSuite.scala) 的 SPARK-32091 活跃/丢失 Executor 清理失败断言。Lemo 保留 gRPC 延迟回复、原状态与关闭确认权威及有界清理预算，不照搬 Spark 的 100 线程池、无界排队或丢失 Executor 的失败容错规则；未运行上游测试。`explicit_release` 通过真实 QueryService/RPC 和测试私有文件系统屏障检查慢释放期间取消推进、清理完成前不回复成功、队满拒绝、排队取消、失败保留/重试及停服排空，不执行 SQL 或代替多机容量验收。

@@ -438,8 +438,14 @@ bool run_cluster_cli(int argc,char **argv) {
             },std::move(source_catalogs),
             lemo::QueryWritePreparer(lower_with_scope,planning_engine,planning_runtime,authorize,internal_tables,
                 catalog_tables,catalog_endpoint,internal_warehouse,transaction_cleanup,iceberg_metadata,metadata_writes,internal_target),
-            [planning_runtime,fixed_sources](const lemo::NativeAnalysisRequest &request,const std::string &principal) {
-                return lemo::analyze_native_query(request,fixed_sources(request.query,principal,lemo::SourceAccess::Describe),planning_runtime);
+            [planning_runtime,fixed_sources](const lemo::NativeAnalysisRequest &request,const std::string &principal,
+                    const lemo::PlanningCheck &check) {
+                check();
+                auto sources=fixed_sources(request.query,principal,lemo::SourceAccess::Describe,check);
+                check();
+                auto result=lemo::analyze_native_query(request,sources,planning_runtime);
+                check();
+                return result;
             },lemo::QuerySchemaControl(authorize,internal_target,managed_target,catalog_endpoint,iceberg_metadata),
             lemo::QueryWriteReceiptLookup(authorize,catalog_endpoint,iceberg_metadata),
             [lower_with_scope,master_iceberg_scan,planning_engine](const lemo::NativeQuery &query,uint32_t partitions,
