@@ -51,7 +51,7 @@ struct BatchFinalizationProbe {
             hooks.place_offers = [this, reserve](auto &offers, size_t start, const auto &task) {
                 ++placements; return offers.reserve(start, task, reserve);
             };
-            query.reset(new TaskSchedulerQuery("batch-probe", {}, hooks, callbacks, std::make_unique<Backend>(workers)));
+            query.reset(new TaskSchedulerQuery("batch-probe", {}, hooks, callbacks, std::make_unique<Backend>(workers), std::make_shared<SchedulingMutex<std::recursive_mutex>>()));
             query->dispatch_budget_ = &credits; query->admitting_ = true; query->latest_round_[stage] = 1;
             const auto prototype = simulated_task("batch-probe", stage, 0);
             const auto base = make_task_computation_base(*prototype.spec.native_fragment);

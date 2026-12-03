@@ -1916,7 +1916,7 @@ void detached_readiness(const fs::path &root) {
     query->detach();
     rejects([&] { query->submit_tasks({2, 1}, {simulated_task("detach-ready", 2, 0)}); });
 }
-void query_lock_progress() {
+void query_dag_progress() {
     std::atomic<unsigned> older_sends{0},younger_sends{0};
     WorkerInventory inventory;
     inventory.worker_id="lock-worker";inventory.duckdb_version="v2.0.0";
@@ -1950,29 +1950,39 @@ void query_lock_progress() {
             for(const auto &event:lemo::test::observe_scheduler(*query)) {
                 check(event.kind==TaskSetEventKind::Completed,"query lock fixture failed");return;
             }
-            check(std::chrono::steady_clock::now()<deadline,"query did not progress across state lock contention");
+            check(std::chrono::steady_clock::now()<deadline,"query did not progress across DAG preparation");
         }
     };
     auto older=create("lock-older",older_sends);
-    auto held=older->lock_state();older->initialize();
+    auto younger=create("lock-younger",younger_sends);
+    // State transactions on different queries share the scheduler authority.
+    // An explicit DAG handoff below, in contrast, never holds that lock.
+    auto held=older->lock_state();
+    std::promise<void> probing;
+    auto probe=std::async(std::launch::async,[&]{probing.set_value();auto state=younger->lock_state();});
+    probing.get_future().wait();
+    const bool serialized=probe.wait_for(std::chrono::milliseconds(20))==std::future_status::timeout;
+    held.unlock();probe.get();
+    check(serialized,"queries retained separate scheduling-state locks");
+    auto preparing=std::make_optional(older->access_dag());older->initialize();
     older->submit_tasks({1,1},{simulated_task("lock-older",1,0)});
-    auto younger=create("lock-younger",younger_sends);younger->initialize();
+    younger->initialize();
     younger->submit_tasks({1,1},{simulated_task("lock-younger",1,0)});
     complete(younger);
-    check(!older_sends && younger_sends==1,"busy older query blocked its younger peer or dispatched under the held state lock");
+    check(!older_sends && younger_sends==1,"DAG preparation blocked its younger peer or dispatched before handoff");
     const auto peer_done=registry.members().at(0);
     check(!peer_done.reserved && !peer_done.occupied,"completed peer retained the sole Worker slot");
-    held.unlock();complete(older);
+    preparing.reset();complete(older);
     older->detach();younger->detach();
     const auto finished=registry.members().at(0);
     check(older_sends==1 && younger_sends==1 && !finished.reserved && !finished.occupied,
-        "unlocked older query failed to progress or leaked Registry capacity");
-    std::cout<<"QUERY_LOCK_PROGRESS older_submits_while_locked=0 younger_completions_while_locked=1 older_completions_after_unlock=1 final_reserved="
+        "prepared older query failed to progress or leaked Registry capacity");
+    std::cout<<"QUERY_DAG_PROGRESS shared_state=1 older_submits_while_preparing=0 younger_completions_while_preparing=1 older_completions_after_handoff=1 final_reserved="
         <<finished.reserved<<" final_occupied="<<finished.occupied<<'\n';
 }
 void taskset_offers(const fs::path &root) {
     // Register the younger context first, submit Stage 9 before Stage 2, and
-    // hold both state locks until all TaskSets are accepted. FIFO must follow
+    // hold the younger DAG handoff while accepting the older TaskSets. FIFO must follow
     // priority/Stage, not context insertion, Task submission order, or Task ID.
     AsyncGate gate;
     struct Release { AsyncGate &gate; ~Release() { gate.open(); } } release{gate};
@@ -2017,7 +2027,7 @@ void taskset_offers(const fs::path &root) {
         return owner.create_query(id,{},fifo.scheduling(ticket,ledger),lemo::test::with_dispatch(callbacks),std::move(backend));
     };
     auto younger = create("younger",second);
-    auto younger_lock = younger->lock_state(); younger->initialize();
+    auto younger_access = std::make_optional(younger->access_dag()); younger->initialize();
     younger->submit_tasks({0,1},{simulated_task("younger",0,0)});
     auto older = create("older",first);
     auto older_lock = older->lock_state(); older->initialize();
@@ -2041,7 +2051,7 @@ void taskset_offers(const fs::path &root) {
         check(std::chrono::steady_clock::now()<deadline,"ordered TaskSet offers did not fill available slots");
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    younger_lock.unlock();
+    younger_access.reset();
     ready("younger", 1);
     {
         std::lock_guard<std::mutex> lock(mutex);
@@ -2050,9 +2060,8 @@ void taskset_offers(const fs::path &root) {
         }),"TaskSet FIFO lost query/Stage priority or oversubscribed capacity");
     }
     gate.open();
-    // Preserve the completed mailbox while observing priority. poll() briefly
-    // owns the Query lock; the production host deliberately skips busy locks,
-    // so polling here would itself invalidate the no-busy-query premise.
+    // Preserve the completed mailbox while observing priority: completion
+    // acknowledgement is a separate DAG handoff from placement ordering.
     for (;;) {
         { std::lock_guard<std::mutex> lock(mutex); if (dispatched.size()==5) break; }
         check(std::chrono::steady_clock::now()<deadline,"remaining TaskSets were not dispatched with completion pending");

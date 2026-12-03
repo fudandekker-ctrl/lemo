@@ -199,7 +199,7 @@ void DAGScheduler::invalidate_stage(uint32_t id) {
 }
 bool DAGScheduler::output_lost(const TaskIdentity &identity, TaskSchedulerQuery &scheduler,
     const Callbacks &callbacks, const std::string &detail) {
-    auto lock = scheduler.lock_state();
+    auto access = scheduler.access_dag();
     if (!outputs_.invalidate(identity)) return false;
     if (callbacks.invalidated) callbacks.invalidated(identity, detail);
     scheduler.invalidate(identity, detail);
@@ -262,7 +262,7 @@ bool DAGScheduler::finished() const {
     return stages_.at(plan_->result_stage).state == State::Completed;
 }
 void DAGScheduler::submit_ready(TaskSchedulerQuery &scheduler, const Callbacks &callbacks) {
-    auto lock = scheduler.lock_state();
+    auto access = scheduler.access_dag();
     if (!callbacks.make_task && !callbacks.make_task_factory)
         throw std::invalid_argument("incomplete DAG callbacks");
     if (finished()) return;
@@ -336,7 +336,7 @@ void DAGScheduler::submit_ready(TaskSchedulerQuery &scheduler, const Callbacks &
 }
 void DAGScheduler::handle_events(TaskSchedulerQuery &scheduler, const Callbacks &callbacks,
     const std::vector<TaskSetEvent> &events, const std::vector<SchedulingWorker> &losses) {
-    auto lock = scheduler.lock_state();
+    auto access = scheduler.access_dag();
     for (const auto &worker : losses) {
         if (!callbacks.worker_lost) throw std::logic_error("Worker loss requires output invalidation callback");
         for (auto id : callbacks.worker_lost(worker)) invalidate_stage(id);

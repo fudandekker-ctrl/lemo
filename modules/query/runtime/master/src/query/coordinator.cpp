@@ -774,7 +774,7 @@ struct NetworkCoordinator::Impl {
                                 base=candidate.snapshot->task_base(revised->id,task.native_variant);
                             }
                             const auto spec=base->bind(task,{query,revised->id,task.id,0},"/network/output");
-                            if(!task_scheduler->supports_task_locked(spec))return false;
+                            if(!task_scheduler->supports_task(spec))return false;
                         }
                     }
                     return true;
@@ -826,7 +826,7 @@ struct NetworkCoordinator::Impl {
             if (source_controls_replanning) {
                 if (!checked_stages.insert(id).second) return;
                 uint32_t parallelism;
-                { auto lock = task_scheduler->lock_state(); parallelism = task_scheduler->default_parallelism_locked(); }
+                parallelism = task_scheduler->default_parallelism();
                 for (size_t turn = 0; turn < 64; ++turn) {
                     const auto base = active_plan;
                     auto candidate = materialization_observer->prepare_source_revision(base, id, parallelism);
@@ -929,10 +929,7 @@ struct NetworkCoordinator::Impl {
                 if(sources.size()==2)source_groups.emplace(*sources.begin(),*sources.rbegin());
             }
             uint32_t parallelism;
-            {
-                auto lock = task_scheduler->lock_state();
-                parallelism = task_scheduler->default_parallelism_locked();
-            }
+            parallelism = task_scheduler->default_parallelism();
             if (shuffle_policy && !shuffle_policy->parallelism_first) parallelism = 1;
             std::vector<uint64_t> group_sizes;
             for (const auto &group : source_groups) group_sizes.push_back(source_bytes[group]);
@@ -1094,8 +1091,8 @@ struct NetworkCoordinator::Impl {
             // TaskSet. Revoke known-lost selections before a cache-hit Stage can
             // complete or its consumers can submit requests.
             std::vector<SchedulingWorker> lost;
-            {auto lock=task_scheduler->lock_state();
-                for(const auto &node:task_scheduler->workers())if(node.outputs_lost)lost.push_back(node.descriptor());}
+            for(const auto &node:task_scheduler->worker_snapshot())
+                if(node.outputs_lost)lost.push_back(node.descriptor());
             for(const auto &worker:lost)dag_callbacks.worker_lost(worker);
         }
         dag.run(*task_scheduler, dag_callbacks);
@@ -1673,8 +1670,7 @@ ShuffleMetadataPage NetworkCoordinator::shuffle_metadata(const ShuffleMetadataRe
 const std::string &NetworkCoordinator::query_id() const { return impl_->query; }
 bool NetworkCoordinator::adaptive_replanning_enabled() const { return impl_->options.aqe_enabled; }
 uint32_t NetworkCoordinator::adaptive_default_parallelism() const {
-    auto lock = impl_->task_scheduler->lock_state();
-    return impl_->task_scheduler->default_parallelism_locked();
+    return impl_->task_scheduler->default_parallelism();
 }
 const std::vector<RemoteAttempt> &NetworkCoordinator::attempts() const { return impl_->task_scheduler->attempts(); }
 } // namespace lemo
