@@ -1,3 +1,5 @@
+#include "lemo/execution/sort_exec.hpp"
+#include "lemo/execution/limit.hpp"
 #include "lemo/execution/sample_exec.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/spark_task/generate.hpp"
@@ -180,7 +182,7 @@ e::SparkPlan::Ptr planned(const TableDefinition &fixed, Counter splits, std::opt
     return e::prepare_native_batch_plan(physical->clone());
 }
 using Rows = std::vector<std::string>;
-Rows drain(const std::shared_ptr<Iterator<d::DataChunk>> &iterator) {
+Rows drain(const std::shared_ptr<Iterator<d::DataChunk>> &iterator, bool sort_rows = true) {
     Rows rows;
     while (iterator->has_next()) {
         check(iterator->has_next(), "native prepared-value protocol lost a batch");
@@ -194,7 +196,7 @@ Rows drain(const std::shared_ptr<Iterator<d::DataChunk>> &iterator) {
             rows.push_back(std::move(result));
         }
     }
-    std::sort(rows.begin(),rows.end()); return rows;
+    if (sort_rows) std::sort(rows.begin(),rows.end()); return rows;
 }
 void actual_lineage(const Directory &directory) {
     DuckDBExecutor writer((directory.path/"writer").string());
@@ -609,8 +611,8 @@ void sample_source_domains(const Directory &directory) {
         sql_string(file.string()) + " (FORMAT PARQUET,ROW_GROUP_SIZE 2048)");
     const auto fixed = discover_parquet_table({file,file});
     d::DuckDB oracle_database(nullptr); d::Connection connection(oracle_database);
-    for (double fraction : {0.0,0.5,1.0}) {
-        auto services = Services::create(directory.path / ("sample-" + std::to_string(fraction)));
+    for (double fraction : {0.0,0.5,1.0}) for (unsigned shape = 0; shape < 7; ++shape) {
+        auto services = Services::create(directory.path / ("sample-" + std::to_string(fraction) + "-" + std::to_string(shape)));
         e::PlanningHeapHost heap; std::shared_ptr<NativeNarrowRDD> core;
         heap.invoke([&](e::PlanningOwnerAccess &) {
             auto root = util::ThreadContext::bind_root(); auto backend = test::native_rdd::backend(services);
@@ -620,6 +622,29 @@ void sample_source_domains(const Directory &directory) {
             auto sampled = test::native_rdd::cast<NativeNarrowPlanningRDD>(physical->execute());
             check(sampled && sampled->get_num_partitions() == 2 && sampled->region()->output_ordering().empty(),
                 "Sample changed its source partitions or claimed sorting");
+            const auto sorted = [&](e::SparkPlan::Ptr child, bool global = false, int32_t spill = 0) {
+                c::SortOrder::Ordering order{
+                    test::native_rdd::make<c::SortOrder>(child->output()[0], c::SortDirection::descending(), c::NullOrdering::nulls_last()),
+                    test::native_rdd::make<c::SortOrder>(child->output()[1], c::SortDirection::descending())};
+                return test::native_rdd::make<e::SortExec>(order, global, child, spill);
+            };
+            if (shape == 0) {
+                auto global = sorted(physical, true); global->bind_rdd_backend(backend);
+                rejects([&] { global->execute(); }, "OrderedDistribution");
+                auto spill = sorted(physical, false, 1); spill->bind_rdd_backend(backend);
+                rejects([&] { spill->execute(); }, "Sample consumers");
+                auto global_limit = test::native_rdd::make<e::GlobalLimitExec>(7, physical);
+                global_limit->bind_rdd_backend(backend);
+                rejects([&] { global_limit->execute(); }, "native Limit");
+            }
+            e::SparkPlan::Ptr consumer = physical;
+            if (shape == 1 || shape == 3 || shape == 6) consumer = sorted(consumer);
+            if (shape == 6) consumer = test::native_rdd::make<e::ProjectExec>(
+                e::ProjectExec::NamedList{consumer->output()[0],consumer->output()[1],consumer->output()[2]}, consumer);
+            if (shape >= 2) consumer = test::native_rdd::make<e::LocalLimitExec>(shape == 4 ? 0 : 7, consumer);
+            if (shape == 5) consumer = sorted(consumer);
+            consumer->bind_rdd_backend(backend);
+            sampled = test::native_rdd::cast<NativeNarrowPlanningRDD>(consumer->execute());
             const auto compiled = compile_native_rdd_region(*sampled);
             check(compiled.computation->required_protocol() == 109 && compiled.computation->region(),
                 "Sample lost its independent capability or complete-input Region");
@@ -645,12 +670,17 @@ void sample_source_domains(const Directory &directory) {
         for (unsigned attempt = 0; attempt < 2; ++attempt) for (uint32_t partition = 0; partition < 2; ++partition) {
             auto task = std::make_shared<Context>(int32_t(partition), 2);
             auto iterator = core->compute(*core->partitions()->at(partition), *task);
-            auto actual = drain(iterator); task->mark_task_completed(); iterator.reset();
+            auto actual = drain(iterator, false); task->mark_task_completed(); iterator.reset();
             const auto sql = "SELECT * FROM (SELECT value,key,key FROM read_parquet(" + sql_string(file.string()) +
                 ") WHERE key IS NOT NULL) USING SAMPLE bernoulli (" + std::to_string(fraction * 100) +
                 " PERCENT) REPEATABLE (" + std::to_string(123 + partition) + ")";
-            auto expected = connection.Query(fraction == 0 ?
-                "SELECT value,key,key FROM read_parquet(" + sql_string(file.string()) + ") WHERE FALSE" : sql);
+            std::string oracle_sql = fraction == 0 ?
+                "SELECT value,key,key FROM read_parquet(" + sql_string(file.string()) + ") WHERE FALSE" : sql;
+            const std::string ordering = " ORDER BY 1 DESC NULLS LAST,2 DESC";
+            if (shape == 1 || shape == 3 || shape == 6) oracle_sql = "SELECT * FROM (" + oracle_sql + ")" + ordering;
+            if (shape >= 2) oracle_sql = "SELECT * FROM (" + oracle_sql + ") LIMIT " + (shape == 4 ? "0" : "7");
+            if (shape == 5) oracle_sql = "SELECT * FROM (" + oracle_sql + ")" + ordering;
+            auto expected = connection.Query(oracle_sql);
             if (expected->HasError()) expected->ThrowError();
             Rows oracle;
             for (d::idx_t row = 0; row < expected->RowCount(); ++row) {

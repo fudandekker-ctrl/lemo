@@ -196,18 +196,13 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
         native_rdd_output_layout(parent)->validate(*parent, native_rdd_task_output_schema(*parent));
         return;
     }
-    // Preserve the sampled occurrence domain; adjacent families need their
-    // own complete-cutoff qualification before being admitted.
-    for (auto input = parent; input;) {
-        const auto narrow = access.cast<const NativeNarrowPlanningRDD>(input);
-        if (!narrow) break;
-        if (access.cast<const e::SampleExec>(narrow->region())) {
-            require(::lemo::is_native_projection(node) || access.cast<const e::FilterExec>(node),
-                "Sample consumers currently require Project/Filter");
-            break;
-        }
-        if (!::lemo::is_native_projection(narrow->region()) && !access.cast<const e::FilterExec>(narrow->region())) break;
-        input = narrow->parent();
+    // Keep partition-sensitive consumers on the actual sampled occurrence domain.
+    if (parent && native_sample_input(*parent)) {
+        const auto sort = access.cast<const e::SortExec>(node);
+        require(::lemo::is_native_projection(node) || access.cast<const e::FilterExec>(node) ||
+            (sort && sort_binding && !sort->global() && sort->test_spill_frequency() <= 0) ||
+            (access.cast<const e::LocalLimitExec>(node) && limit_binding),
+            "Sample consumers require P/F, bound local Sort or LocalLimit");
     }
     if (const auto generate = access.cast<const e::GenerateExec>(node)) {
         require(parent && parent->services() == services && parent->context() == context &&

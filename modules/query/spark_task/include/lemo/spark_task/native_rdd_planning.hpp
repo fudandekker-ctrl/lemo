@@ -497,6 +497,7 @@ execution::PlanningBorrow<const NativeWindowPlanningRDD> native_window_input(con
 void qualify_native_collection_final_output(const NativeBatchPlanningRDD &);
 // Complete-input cutoff for Expand and the set-only ReplicateRows consumer.
 execution::PlanningBorrow<const NativeNarrowPlanningRDD> native_expand_input(const NativeBatchPlanningRDD &);
+execution::PlanningBorrow<const NativeNarrowPlanningRDD> native_sample_input(const NativeBatchPlanningRDD &);
 // Semantic lineage, distinct from the P/F-only compilation cutoff lookup.
 bool native_expand_in_local_lineage(const NativeBatchPlanningRDD &);
 std::optional<std::vector<std::optional<uint32_t>>> native_ordered_local_input_mapping(const NativeNarrowPlanningRDD &);

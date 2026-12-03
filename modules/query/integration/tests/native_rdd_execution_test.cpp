@@ -566,12 +566,23 @@ void sample_composition(const Directory &directory, const TableDefinition &fixed
     e::PlanningHeapHost host;
     host.invoke([&](e::PlanningOwnerAccess &) {
         auto root = util::ThreadContext::bind_root(); test::initialize_planner_conf();
-        for (bool optional : {false,true}) for (double fraction : {0.0,0.5,1.0}) {
-            auto session = make<Session>(directory.path / ("sample-services-" + std::to_string(optional) + "-" + std::to_string(fraction)));
+        for (bool optional : {false,true}) for (double fraction : {0.0,0.5,1.0}) for (unsigned shape = 0; shape < 6; ++shape) {
+            auto session = make<Session>(directory.path / ("sample-services-" + std::to_string(optional) + "-" + std::to_string(fraction) + "-" + std::to_string(shape)));
             if (!optional) session->disable_optional_preparations();
             auto input = source_only(session, fixed);
             auto sampled = make<c::Sample>(0.0, fraction, false, int64_t(123), input);
-            auto query = make<e::QueryExecution>(session, sampled);
+            LP logical = sampled;
+            const auto sorted = [&](LP child) -> LP {
+                return make<c::Sort>(c::SortOrder::Ordering{
+                    make<c::SortOrder>(child->output()[0], c::SortDirection::descending(), c::NullOrdering::nulls_last()),
+                    make<c::SortOrder>(child->output()[1], c::SortDirection::descending())}, false, child);
+            };
+            if (shape == 1 || shape == 3 || shape == 5) logical = sorted(logical);
+            if (shape == 5) logical = make<c::Project>(c::Project::ProjectList{
+                logical->output()[0],logical->output()[1]}, logical);
+            if (shape >= 2) logical = make<c::LocalLimit>(make<c::Literal>(d::Value::INTEGER(7)), logical);
+            if (shape == 4) logical = sorted(logical);
+            auto query = make<e::QueryExecution>(session, logical);
             auto execution = lower_native_rdd_execution(query->to_rdd(), {p::PlanId(900),0}, p::SessionId(901));
             check(execution.query.stages.size() == 1 && execution.query.stages[0].tasks.size() == 3,
                 "Sample added a materialization Stage or changed fixed source partition count");
@@ -593,9 +604,13 @@ void sample_composition(const Directory &directory, const TableDefinition &fixed
             Rows expected;
             const auto paths = std::vector<std::filesystem::path>{directory.path/"a.parquet",directory.path/"b.parquet",directory.path/"a.parquet"};
             for (size_t i = 0; i < paths.size(); ++i) {
-                const auto sql = "SELECT * FROM read_parquet(" + sql_string(paths[i].string()) + ")" +
+                auto sql = "SELECT * FROM read_parquet(" + sql_string(paths[i].string()) + ")" +
                     (fraction == 0 ? " WHERE FALSE" : " USING SAMPLE bernoulli (" + std::to_string(fraction * 100) +
                         " PERCENT) REPEATABLE (" + std::to_string(123+i) + ")");
+                const std::string ordering = " ORDER BY 1 DESC NULLS LAST,2 DESC";
+                if (shape == 1 || shape == 3 || shape == 5) sql = "SELECT * FROM (" + sql + ")" + ordering;
+                if (shape >= 2) sql = "SELECT * FROM (" + sql + ") LIMIT 7";
+                if (shape == 4) sql = "SELECT * FROM (" + sql + ")" + ordering;
                 auto result = session->connection()->Query(sql); if (result->HasError()) result->ThrowError();
                 while (auto chunk = result->Fetch()) for (d::idx_t row = 0; row < chunk->size(); ++row) {
                     std::string line;

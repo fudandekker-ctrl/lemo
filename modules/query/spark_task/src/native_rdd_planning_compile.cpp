@@ -204,6 +204,13 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
             *selection.inputs[0].storage_schema==window->window_binding()->input_layout()->storage_schema(),
             "native Window requires its actual complete immediate parent computed cutoff");
     }
+    const auto sample_input = native_sample_input(rdd);
+    const auto sample_consumer = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(rdd.self());
+    const bool upper_sample = sample_input && sample_input != rdd.self();
+    const bool immediate_sample_cut = upper_sample && sample_consumer && selection.inputs.size() == 1 &&
+        selection.inputs[0].owner == sample_consumer->parent() &&
+        selection.inputs[0].boundary == rdd.region()->children()[0] && selection.inputs[0].storage_schema &&
+        *selection.inputs[0].storage_schema == native_rdd_task_output_schema(*sample_consumer->parent());
     const auto full_input = native_full_outer_input(rdd);
     const auto expand_input = full_input ? full_input : native_expand_input(rdd);
     const bool upper_expand = expand_input && expand_input != rdd.self();
@@ -395,6 +402,7 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
                 e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(input.owner) ||
                 e::CurrentAccess::get().cast<const NativeBroadcastJoinPlanningRDD>(input.owner) || broadcast_input || immediate_sort_parent || local_above_sort ||
                 immediate_aggregate_parent || local_above_aggregate || immediate_limit_parent || local_above_limit || immediate_local_parent || local_above_topk || local_above_collection ||
+                immediate_sample_cut || (upper_sample && input.owner == sample_input) ||
                 immediate_expand_cut || (upper_expand && input.owner == expand_input) ||
                 (union_rdd && (input.owner ? &*input.owner : nullptr)==union_rdd) || (window && window->parent()==input.owner) ||
                 (upper_window && (input.owner ? &*input.owner : nullptr)==window_input),
