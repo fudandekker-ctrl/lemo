@@ -30,6 +30,7 @@ public:
         uint32_t tries = 0, failures = 0;
         size_t node = 0, history_index = 0;
         bool active = false, submitted = false, cancel_sent = false;
+        bool fetch_failure_reported = false;
         // A definite no-admission reply may rebind this still-unexecuted
         // Attempt; its original admission deadline and retry budget remain.
         bool reselecting = false;
@@ -101,6 +102,7 @@ private:
     void finish_work(const std::vector<size_t> &work, TaskSchedulerQuery &scheduler);
     bool has_work();
     void advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t> &occupied, SchedulingOfferBatch &offers, size_t &budget);
+    void observe_fetch_failure(size_t task, const RemoteStatus &status, TaskSchedulerQuery &scheduler);
     void retire(TaskSchedulerQuery &scheduler, std::vector<uint32_t> &occupied, SchedulingOfferBatch &offers, size_t &budget);
     void fail(TaskFailureKind kind, const std::string &detail, size_t task, std::optional<uint32_t> input = {}, bool terminal = false, std::optional<TaskFailure> failure = {});
     // Deferred factories own immutable plan/output references, never Coordinator
@@ -133,6 +135,7 @@ private:
     bool zombie_ = false, event_emitted_ = false;
     uint64_t failed_attempts_ = 0, retried_attempts_ = 0;
     std::optional<TaskSetEvent> failure_;
+    std::vector<TaskSetEvent> fetch_failure_notices_;
     std::chrono::steady_clock::time_point started_ = std::chrono::steady_clock::now();
 };
 } // namespace lemo

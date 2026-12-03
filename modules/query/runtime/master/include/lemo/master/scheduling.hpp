@@ -42,7 +42,9 @@ struct TaskFailureReason {
     bool counts_towards_task_failures() const { return kind == TaskFailureKind::TaskError; }
     bool retry_task() const { return kind == TaskFailureKind::ExecutorLost; }
 };
-enum class TaskSetEventKind { Completed, FetchFailed, Failed };
+// FetchFailureNotice is an input-loss fact from a retiring FetchFailed TaskSet,
+// not another terminal outcome or another failed Stage attempt.
+enum class TaskSetEventKind { Completed, FetchFailed, Failed, FetchFailureNotice };
 struct TaskSetEvent {
     uint64_t task_set = 0;
     StageExecutionIdentity execution;

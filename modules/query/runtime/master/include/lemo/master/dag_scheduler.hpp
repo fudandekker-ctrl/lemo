@@ -60,6 +60,11 @@ public:
                      const Callbacks &callbacks, const std::string &detail);
 private:
     void initialize_stages();
+    std::optional<uint32_t> apply_fetch_failure(const TaskSetEvent &event, TaskSchedulerQuery &scheduler,
+        const Callbacks &callbacks);
+    void defer_fetch_recovery(uint32_t consumer, std::optional<uint32_t> producer);
+    std::optional<OptionalPreparation::Time> resubmit_at_;
+    std::set<uint32_t> resubmit_stages_;
     OptionalPreparation::Time next_preparation_ = OptionalPreparation::Time::max();
     enum class State { Waiting, Running, Completed, Failed, Cancelled };
     void set_state(uint32_t stage, State state, const std::string &detail = {}, const TaskSetEvent *event = nullptr);
@@ -74,6 +79,9 @@ private:
         std::chrono::steady_clock::time_point round_started;
         State state = State::Waiting;
         std::optional<uint64_t> task_set;
+        // Only this failed TaskSet may add facts until a newer consumer round
+        // begins; late older-round facts cannot revoke replacement outputs.
+        std::optional<uint64_t> fetch_failed_task_set;
         OptionalPreparation optional_preparation;
     };
     StageExecutionIdentity begin(uint32_t stage, const std::vector<uint32_t> &tasks);

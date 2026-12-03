@@ -357,11 +357,25 @@ std::vector<ResultManifest> TaskSetManager::results() const {
 }
 void TaskSetManager::fail(TaskFailureKind kind, const std::string &detail, size_t task, std::optional<uint32_t> input, bool terminal, std::optional<TaskFailure> failure) {
     if (zombie_) return;
+    if (kind==TaskFailureKind::FetchFailed && !terminal) tasks_.at(task).fetch_failure_reported=true;
     send_admission_->close();
     zombie_ = true;
     for(auto &state:tasks_)if(state.result_cancellation)state.result_cancellation->cancel();
     failure_ = TaskSetEvent{0, execution_, kind == TaskFailureKind::FetchFailed && !terminal ? TaskSetEventKind::FetchFailed : TaskSetEventKind::Failed,
         {}, {kind}, detail, requests_.at(task), input, std::move(failure)};
+}
+void TaskSetManager::observe_fetch_failure(size_t index, const RemoteStatus &status, TaskSchedulerQuery &scheduler) {
+    if (status.state!="fetch_failed" || !failure_ || failure_->kind!=TaskSetEventKind::FetchFailed ||
+        scheduler.stopped_ || tasks_.at(index).fetch_failure_reported) return;
+    validate_remote_status(status);
+    const auto &request=requests_.at(index);
+    check(status.failed_input() && *status.failed_input()<request.files.size(),"invalid retired failed input index");
+    tasks_[index].fetch_failure_reported=true;
+    const auto &node=scheduler.backend_->workers().at(tasks_[index].node);
+    if (!node.alive || node.outputs_lost ||
+        (scheduler.scheduling_.valid && !scheduler.scheduling_.valid(node.descriptor()))) return;
+    fetch_failure_notices_.push_back({0,execution_,TaskSetEventKind::FetchFailureNotice,{},
+        {TaskFailureKind::FetchFailed},status.detail(),request,status.failed_input(),status.failure});
 }
 void TaskSetManager::retire(TaskSchedulerQuery &scheduler, std::vector<uint32_t> &occupied, SchedulingOfferBatch &offers, size_t &budget) {
     scheduler.withdraw(*this);
@@ -407,7 +421,8 @@ void TaskSetManager::retire(TaskSchedulerQuery &scheduler, std::vector<uint32_t>
                 }
                 if (task.reading.valid()) {
                     if (!reply_ready(task.reading)) continue;
-                    try { task.reading.get(); } catch (...) {}
+                    try { const auto status=task.reading.get();observe_fetch_failure(i,status,scheduler); }
+                    catch (...) {}
                 }
                 if (task.reading_result.valid()) {
                     if (!reply_ready(task.reading_result)) continue;
@@ -451,6 +466,13 @@ void TaskSetManager::retire(TaskSchedulerQuery &scheduler, std::vector<uint32_t>
                     }
                     const auto *notice=scheduler.task_status_notice(task.node,request.spec.identity);
                     if(!notice || !terminal_task_status(notice->state))continue;
+                    if(notice->state=="fetch_failed" && failure_ && failure_->kind==TaskSetEventKind::FetchFailed &&
+                        !task.fetch_failure_reported) {
+                        // A pushed label contains no input identity. Fetch the
+                        // immutable terminal Status before forwarding a loss.
+                        task.reading=scheduler.backend_->status_async(task.node,request.spec.identity,completion(i,scheduler));
+                        continue;
+                    }
                     observed_state=notice->state;observation_sequence=notice->sequence;
                 } else {
                 if (!task.retiring.valid()) {
@@ -459,6 +481,7 @@ void TaskSetManager::retire(TaskSchedulerQuery &scheduler, std::vector<uint32_t>
                 }
                 if (!reply_ready(task.retiring)) continue;
                 const auto status=task.retiring.get();validate_remote_status(status);
+                observe_fetch_failure(i,status,scheduler);
                 observed_state=status.state;observation_sequence=status.observation_sequence;
                 }
                 if (observed_state == "queued" || observed_state == "running") continue;

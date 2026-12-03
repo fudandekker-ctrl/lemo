@@ -506,6 +506,19 @@ Spark v4.0.1 [resourceOffers/resourceOfferSingleTaskSet](https://github.com/apac
 
 剩余范围：原生 DuckDB 编译、Master 本地 manifest I/O、写入目标准备和其他元信息 RPC 尚未因此获得在途取消。检查与下一次调用之间的竞争也不提供原子“取消即停止”保证；未测量真实存储压力下的退出延迟或 64 个 caller 饱和。父问题继续按 L2 保留剩余取证，不宣称全部规划可立即中断；下一步按具体阻塞边界测量后再讨论扩展。
 
+<a id="fetch-failure-coalescing"></a>
+### FetchFailed 事实汇聚与恢复窗口
+
+一个 TaskSet 轮次仍只交付一次成功/失败终态。首个 FetchFailed 将该 TaskSet 退役并交 DAG 扣一次 Stage 连续失败预算；其余在途 Attempt 的完整 Status 若也报告 FetchFailed，由原 TaskSetManager 生成内部 `FetchFailureNotice`，不再生成终态、不选择输出，也不额外扣 Task/Stage 预算。每个原 Attempt 最多提供一条事实，随已有有界推进和查询事件交接流转，manager 删除前交出剩余通知；没有增加 RPC/wire 格式或独立状态权威。
+
+退役路径保留既有在途 Status 的失败信息，并检查原注册关系。主动终态通知只有状态标签：遇到 fetch_failed 时用原 Status RPC 取得输入身份，再沿同一路径核对。取消、终态确认、未知预留及读者/回调排空仍由原 TaskSet/Registry 退出规则裁决；失效事实本身不授权归还容量。旧 TaskSet 只可在其消费 Stage 仍为原轮次时补充事实，DAG 同时核对已登记的失败 TaskSet 和轮次，再由原 OutputTracker 以固定输入/精确生产者校验有效性；新消费轮次开始、AQE Stage 退役或 DAG abort 后拒绝旧事实。
+
+DAG 在首次 FetchFailed 后建立固定 **200ms** 恢复窗口，汇聚受影响的消费 Stage、生产者及依赖后缀。窗口内这些 Waiting Stage 暂不准备/重提，同一窗口不因后续通知延长；其他就绪分支和其他 Query 仍可推进。窗口结束后沿原缺失集合提交，已经 Running 的生产者继续当前子集，不并发创建第二轮；其完成时仍有新缺失则再按原 DAG 状态修复。后续有效失效可形成新窗口，不承诺任意慢通知均能合并进首轮。窗口与可选准备共用现有 `wait_events` 期限交接，不新增线程、周期轮询或占住控制线程睡眠；取消/失败撤销待恢复窗口。总尝试耗尽仍在补算父 Stage 前拒绝，不因窗口延迟改变预算含义。
+
+固定依据为 Spark **4.0.1**、提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：实际核对 `TaskSetManager.handleFailedTask` 对 zombie TaskSet 仍通知 DAGScheduler、`DAGScheduler.handleTaskCompletion` 对当前消费轮次的 FetchFailed 分区失效、`failedStages/ResubmitFailedStages` 去重，以及 `RESUBMIT_TIMEOUT=200`；读取 `DAGSchedulerSuite` 的 “trivial shuffle with multiple fetch failures”、late/extremely late fetch failures 不产生并发生产者轮次的测试。采用分开处理终态与失效事实、精确失效及延迟合并恢复机制；Lemo 保留 gRPC Status/主动标签适配、Query 事件交接、注册围栏和原输出权威，不迁入 JVM 事件线程池、推测执行、Barrier 或外部 Shuffle Service 机制。上游测试只读未运行。
+
+`master_control` recovery 组增加 `fetch_failure_recovery_contracts`：真实 TaskScheduler/DAG/Registry 与模拟 Worker 在同一消费轮次丢失两个不同 map，覆盖普通 Status 与主动标签、唯一终态/预算、两份缺失合并补算、200ms 下限、未知 TaskSet/旧轮次/abort 后事实拒绝、窗口内取消与确认关闭后的额度归零；保留既有 branched DAG 的独立分支与恢复断言。本轮按用户要求未编译、未运行，未据静态接线声明运行正确性、多机恢复或吞吐收益。
+
 <a id="stage-retry-budgets"></a>
 ### Task 与 Stage 的独立重试预算
 

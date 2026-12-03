@@ -70,6 +70,7 @@ void run_control_group(const fs::path &root, const std::string &group) {
         successful_round_resets_failures(root / "reset-failures");
         dag_scheduling(root / "stage-failure-budget",RecoveryScenario::SingleLoss,false,3);
         stage_retry_budgets(root/"stage-retry-budgets");
+        fetch_failure_recovery_contracts(root/"fetch-failure-recovery");
         for(auto scenario : {RecoveryScenario::None,RecoveryScenario::Preselected,RecoveryScenario::SingleLoss,
             RecoveryScenario::StaleConsumer,RecoveryScenario::ConcurrentConsumers,RecoveryScenario::Cancel,
             RecoveryScenario::WorkerLoss,RecoveryScenario::WorkerLossNoDemand,RecoveryScenario::SharedOutputLoss,RecoveryScenario::SharedSingleOutputLoss})

@@ -582,6 +582,12 @@ std::vector<TaskSetEvent> TaskSchedulerQuery::advance() {
             manager.event_emitted_ = true;
             withdraw(manager);
         }
+        // Preserve one terminal event, then deliver any additional input-loss
+        // facts collected during retirement before the manager can be erased.
+        for (auto &notice:manager.fetch_failure_notices_) {
+            notice.task_set=it->first;events.push_back(std::move(notice));
+        }
+        manager.fetch_failure_notices_.clear();
         const bool completed = !manager.zombie_ && manager.finished();
         if (completed)
             events.push_back({it->first, manager.execution_, TaskSetEventKind::Completed, manager.results(), {}, {}, {}, {}, {},

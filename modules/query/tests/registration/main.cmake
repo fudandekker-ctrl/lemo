@@ -1485,6 +1485,7 @@ macro(lemo_register_query_tests_part_080)
 # Included in the root source scope; original ordering/conditions are preserved.
 
   add_executable(master_control_test modules/query/runtime/master/tests/control_test.cpp
+    modules/query/runtime/master/tests/fetch_failure_recovery_contracts.cpp
     modules/query/runtime/master/tests/dispatch_pipeline_contracts.cpp modules/query/runtime/master/tests/busy_admission_contracts.cpp modules/query/runtime/master/tests/result_prepublication_contracts.cpp modules/query/runtime/master/tests/offer_alignment_contracts.cpp
     modules/query/runtime/master/tests/dispatch_timing_contracts.cpp modules/query/runtime/master/tests/batch_finalization_probe.cpp modules/query/runtime/master/tests/result_progress_probe.cpp modules/query/runtime/master/tests/scheduler_event_contracts.cpp)
   target_link_libraries(master_control_test PRIVATE lemo_task_wire)
