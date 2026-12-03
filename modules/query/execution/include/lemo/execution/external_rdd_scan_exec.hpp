@@ -79,7 +79,7 @@ protected:
     QueryExecutionSession::Ptr copy_context_session() const override {
         return catalyst::CurrentAccess::get().local(metrics_.get<0>());
     }
-    Expressions expression_arguments() const override { return catalyst::collect_expression_fields(output_obj_attr()); }
+    Expressions expression_arguments() const override { return catalyst::collect_expression_arguments(output_obj_attr()); }
     Ptr copy_with_children(Children children) const override {
         if (children.size() != 0) throw std::invalid_argument("ExternalRDDScanExec child arity");
         auto access = catalyst::CurrentAccess::get();

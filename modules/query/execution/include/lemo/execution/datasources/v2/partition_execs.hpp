@@ -74,7 +74,7 @@ public:
 
     Attributes output() const override { return {}; }
 protected:
-    Expressions expression_arguments() const override { return catalyst::collect_expression_fields(part_specs()); }
+    Expressions expression_arguments() const override { return catalyst::collect_expression_arguments(part_specs()); }
     Ptr copy_with_children(Children children) const override {
         if (children.size() != 0) throw std::invalid_argument("AddPartitionExec child arity");
         auto access = catalyst::CurrentAccess::get();
@@ -160,7 +160,7 @@ public:
 
     Attributes output() const override { return {}; }
 protected:
-    Expressions expression_arguments() const override { return catalyst::collect_expression_fields(part_specs()); }
+    Expressions expression_arguments() const override { return catalyst::collect_expression_arguments(part_specs()); }
     Ptr copy_with_children(Children children) const override {
         if (children.size() != 0) throw std::invalid_argument("DropPartitionExec child arity");
         auto access = catalyst::CurrentAccess::get();
@@ -242,7 +242,7 @@ public:
 
     Attributes output() const override { return {}; }
 protected:
-    Expressions expression_arguments() const override { return catalyst::collect_expression_fields(from(), to()); }
+    Expressions expression_arguments() const override { return catalyst::collect_expression_arguments(from(), to()); }
     Ptr copy_with_children(Children children) const override {
         if (children.size() != 0) throw std::invalid_argument("RenamePartitionExec child arity");
         auto access = catalyst::CurrentAccess::get();
@@ -317,7 +317,7 @@ public:
 
     Attributes output() const override { return {}; }
 protected:
-    Expressions expression_arguments() const override { return catalyst::collect_expression_fields(part_spec()); }
+    Expressions expression_arguments() const override { return catalyst::collect_expression_arguments(part_spec()); }
     Ptr copy_with_children(Children children) const override {
         if (children.size() != 0) throw std::invalid_argument("TruncatePartitionExec child arity");
         auto access = catalyst::CurrentAccess::get();
@@ -373,7 +373,7 @@ class ShowPartitionsExec final : public V2CommandExecNode<LeafExecNode> {
     }
 public:
     ShowPartitionsExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept
-        : Shape(access, std::move(args.children), std::move(args.origin), args.session), fields_(std::move(args.fields)) {}
+        : Shape(access, args.session, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
     std::vector<PlanningBorrow<const catalyst::Attribute>> output_attributes() const { auto access = catalyst::CurrentAccess::get(); return catalyst::FieldRead<Field0>::read(access, fields_.get<0>()); }
     PlanningBorrow<const catalyst::TableCatalog> catalog() const { auto access = catalyst::CurrentAccess::get(); return catalyst::FieldRead<Field1>::read(access, fields_.get<1>()); }
     PlanningBorrow<const catalyst::SupportsPartitionManagement> table() const { auto access = catalyst::CurrentAccess::get(); return catalyst::FieldRead<Field2>::read(access, fields_.get<2>()); }
@@ -396,7 +396,7 @@ public:
 
     Attributes output() const override { return output_attributes(); }
 protected:
-    Expressions expression_arguments() const override { return catalyst::collect_expression_fields(output_attributes(), partition_spec()); }
+    Expressions expression_arguments() const override { return catalyst::collect_expression_arguments(output_attributes(), partition_spec()); }
     Ptr copy_with_children(Children children) const override {
         if (children.size() != 0) throw std::invalid_argument("ShowPartitionsExec child arity");
         auto access = catalyst::CurrentAccess::get();
@@ -458,7 +458,7 @@ class ShowTablePartitionExec final : public V2CommandExecNode<LeafExecNode> {
     }
 public:
     ShowTablePartitionExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept
-        : Shape(access, std::move(args.children), std::move(args.origin), args.session), fields_(std::move(args.fields)) {}
+        : Shape(access, args.session, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
     std::vector<PlanningBorrow<const catalyst::Attribute>> output_attributes() const { auto access = catalyst::CurrentAccess::get(); return catalyst::FieldRead<Field0>::read(access, fields_.get<0>()); }
     PlanningBorrow<const catalyst::TableCatalog> catalog() const { auto access = catalyst::CurrentAccess::get(); return catalyst::FieldRead<Field1>::read(access, fields_.get<1>()); }
     const std::shared_ptr<const catalyst::Identifier> & table_ident() const { auto access = catalyst::CurrentAccess::get(); return fields_.get<2>().get(); }
@@ -484,7 +484,7 @@ public:
 
     Attributes output() const override { return output_attributes(); }
 protected:
-    Expressions expression_arguments() const override { return catalyst::collect_expression_fields(output_attributes(), part_spec()); }
+    Expressions expression_arguments() const override { return catalyst::collect_expression_arguments(output_attributes(), part_spec()); }
     Ptr copy_with_children(Children children) const override {
         if (children.size() != 0) throw std::invalid_argument("ShowTablePartitionExec child arity");
         auto access = catalyst::CurrentAccess::get();

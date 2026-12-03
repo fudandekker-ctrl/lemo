@@ -71,7 +71,7 @@ public:
     catalyst::PartitioningPtr output_partitioning() const override { return child()->output_partitioning(); }
     catalyst::SortOrder::Ordering output_ordering() const override { return child()->output_ordering(); }
 protected:
-    Expressions expression_arguments() const override { return catalyst::collect_expression_fields(output_obj_attr()); }
+    Expressions expression_arguments() const override { return catalyst::collect_expression_arguments(output_obj_attr()); }
     Ptr copy_with_children(Children children) const override {
         if (children.size() != 1) throw std::invalid_argument("MapElementsExec child arity");
         auto access = catalyst::CurrentAccess::get();
@@ -164,7 +164,7 @@ public:
     catalyst::AttributeSet produced_attributes() const override { return output_set(); }
     catalyst::PartitioningPtr output_partitioning() const override { return child()->output_partitioning(); }
 protected:
-    Expressions expression_arguments() const override { return catalyst::collect_expression_fields(output_attributes()); }
+    Expressions expression_arguments() const override { return catalyst::collect_expression_arguments(output_attributes()); }
     Ptr copy_with_children(Children children) const override {
         if (children.size() != 1) throw std::invalid_argument("MapPartitionsInRWithArrowExec child arity");
         auto access = catalyst::CurrentAccess::get();
@@ -292,7 +292,7 @@ public:
     }
     std::vector<catalyst::SortOrder::Ordering> required_child_ordering() const override { return {batch_pp_detail::ascending(grouping_attributes())}; }
 protected:
-    Expressions expression_arguments() const override { return catalyst::collect_expression_fields(key_deserializer(), value_deserializer(), grouping_attributes(), data_attributes(), output_obj_attr()); }
+    Expressions expression_arguments() const override { return catalyst::collect_expression_arguments(key_deserializer(), value_deserializer(), grouping_attributes(), data_attributes(), output_obj_attr()); }
     Ptr copy_with_children(Children children) const override {
         if (children.size() != 1) throw std::invalid_argument("FlatMapGroupsInRExec child arity");
         auto access = catalyst::CurrentAccess::get();
@@ -411,7 +411,7 @@ public:
     }
     std::vector<catalyst::SortOrder::Ordering> required_child_ordering() const override { return {batch_pp_detail::ascending(grouping_attributes())}; }
 protected:
-    Expressions expression_arguments() const override { return catalyst::collect_expression_fields(output_attributes(), key_deserializer(), grouping_attributes()); }
+    Expressions expression_arguments() const override { return catalyst::collect_expression_arguments(output_attributes(), key_deserializer(), grouping_attributes()); }
     Ptr copy_with_children(Children children) const override {
         if (children.size() != 1) throw std::invalid_argument("FlatMapGroupsInRWithArrowExec child arity");
         auto access = catalyst::CurrentAccess::get();

@@ -16,6 +16,7 @@
  */
 // Apache Spark 4.0.1 ExistingRDD.scala:276-327; fixed 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/rdd_scan_exec.hpp"
+#include "lemo/catalyst/plans/expression_fields.hpp"
 #include <typeinfo>
 namespace lemo::execution {
 namespace c = catalyst;

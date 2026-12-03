@@ -71,7 +71,7 @@ protected:
     int32_t python_eval_type() const override { return 205; }
 public:
 protected:
-    Expressions expression_arguments() const override { return catalyst::collect_expression_fields(func(), output_attributes()); }
+    Expressions expression_arguments() const override { return catalyst::collect_expression_arguments(func(), output_attributes()); }
     Ptr copy_with_children(Children children) const override {
         if (children.size() != 1) throw std::invalid_argument("MapInPandasExec child arity");
         auto access = catalyst::CurrentAccess::get();
@@ -154,7 +154,7 @@ protected:
     int32_t python_eval_type() const override { return 207; }
 public:
 protected:
-    Expressions expression_arguments() const override { return catalyst::collect_expression_fields(func(), output_attributes()); }
+    Expressions expression_arguments() const override { return catalyst::collect_expression_arguments(func(), output_attributes()); }
     Ptr copy_with_children(Children children) const override {
         if (children.size() != 1) throw std::invalid_argument("MapInArrowExec child arity");
         auto access = catalyst::CurrentAccess::get();
@@ -232,7 +232,7 @@ protected:
     int32_t python_eval_type() const override { return 201; }
 public:
 protected:
-    Expressions expression_arguments() const override { return catalyst::collect_expression_fields(grouping_attributes(), func(), output_attributes()); }
+    Expressions expression_arguments() const override { return catalyst::collect_expression_arguments(grouping_attributes(), func(), output_attributes()); }
     Ptr copy_with_children(Children children) const override {
         if (children.size() != 1) throw std::invalid_argument("FlatMapGroupsInPandasExec child arity");
         auto access = catalyst::CurrentAccess::get();
@@ -317,7 +317,7 @@ protected:
 
 public:
 protected:
-    Expressions expression_arguments() const override { return catalyst::collect_expression_fields(grouping_attributes(), func(), output_attributes()); }
+    Expressions expression_arguments() const override { return catalyst::collect_expression_arguments(grouping_attributes(), func(), output_attributes()); }
     Ptr copy_with_children(Children children) const override {
         if (children.size() != 1) throw std::invalid_argument("FlatMapGroupsInArrowExec child arity");
         auto access = catalyst::CurrentAccess::get();
@@ -403,7 +403,7 @@ protected:
     int32_t python_eval_type() const override { return 206; }
 public:
 protected:
-    Expressions expression_arguments() const override { return catalyst::collect_expression_fields(left_group(), right_group(), func(), output_attributes()); }
+    Expressions expression_arguments() const override { return catalyst::collect_expression_arguments(left_group(), right_group(), func(), output_attributes()); }
     Ptr copy_with_children(Children children) const override {
         if (children.size() != 2) throw std::invalid_argument("FlatMapCoGroupsInPandasExec child arity");
         auto access = catalyst::CurrentAccess::get();
@@ -491,7 +491,7 @@ protected:
     int32_t python_eval_type() const override { return 210; }
 public:
 protected:
-    Expressions expression_arguments() const override { return catalyst::collect_expression_fields(left_group(), right_group(), func(), output_attributes()); }
+    Expressions expression_arguments() const override { return catalyst::collect_expression_arguments(left_group(), right_group(), func(), output_attributes()); }
     Ptr copy_with_children(Children children) const override {
         if (children.size() != 2) throw std::invalid_argument("FlatMapCoGroupsInArrowExec child arity");
         auto access = catalyst::CurrentAccess::get();
