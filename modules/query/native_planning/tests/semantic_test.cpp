@@ -173,7 +173,72 @@ void binding_environment() {
     }
     throw std::runtime_error("invalid collation installation succeeded");
 }
+void planning_connection_cancellation() {
+    d::DuckDB database(nullptr);
+    CancellationSource stop;
+    NativePlanningConnection escaped;
+    std::weak_ptr<d::Connection> owner;
+    std::shared_ptr<d::Connection> raw;
+    {
+        NativePlanningCancellationScope scope(CancellationContext{}.with(stop.token()));
+        escaped=scope.create_connection(std::make_unique<d::Connection>(database));
+        raw=escaped.get();owner=raw;
+        check(!raw->context->IsInterrupted(),"normal planning connection was interrupted");
+        auto projection=bind_native_cast(*escaped.get(),constant(d::Value(int64_t(42))),d::LogicalType::BIGINT);
+        check(evaluate_native_constant(*escaped.get(),*projection).GetValue<int64_t>()==42,
+            "normal scoped native binding changed");
+        auto sibling=NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+        // Exercise the engine's checkpoint on an already obtained connection,
+        // not just the attachment's outer cancellation check.
+        std::promise<void> entered;auto ready=entered.get_future();
+        auto running=std::async(std::launch::async,[raw,&entered] {
+            bool interrupted=false;
+            raw->context->RunFunctionInTransaction([&] {
+                entered.set_value();
+                const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+                while(std::chrono::steady_clock::now()<until) {
+                    try {raw->context->InterruptCheck();}
+                    catch(const std::exception &) {interrupted=raw->context->IsInterrupted();break;}
+                    std::this_thread::yield();
+                }
+            });
+            return interrupted;
+        });
+        check(ready.wait_for(std::chrono::seconds(3))==std::future_status::ready,"native checkpoint did not start");
+        stop.cancel();
+        check(running.get(),"planning cancellation did not reach the in-flight native checkpoint");
+        rejects([&]{(void)escaped.get();},"query cancelled");
+        // DuckDB query/transaction entry can clear its interrupt state. The
+        // original query token must still reject a subsequent binding entry.
+        raw->context->ClearInterrupt();
+        rejects([&]{(void)escaped.get();},"query cancelled");
+        auto valid=bind_native_cast(*sibling.get(),constant(d::Value(int64_t(7))),d::LogicalType::BIGINT);
+        check(!sibling.get()->context->IsInterrupted() &&
+            evaluate_native_constant(*sibling.get(),*valid).GetValue<int64_t>()==7,
+            "cancelled planning connection contaminated an independent binding");
+    }
+    check(escaped.get()==raw,"expired compilation check poisoned an escaped attachment");
+    escaped={};raw.reset();check(owner.expired(),"cancel subscription retained an exited connection");
+    CancellationSource late;
+    NativePlanningConnection retained;
+    auto request_owner=std::make_shared<int>(1);std::weak_ptr<int> request_lifetime=request_owner;
+    {
+        NativePlanningCancellationScope scope(CancellationContext([request_owner]{}).with(late.token()));
+        request_owner.reset();
+        retained=scope.create_connection(std::make_unique<d::Connection>(database));
+    }
+    check(request_lifetime.expired(),"escaped attachment retained the compilation request");
+    late.cancel();
+    check(!retained.get()->context->IsInterrupted(),"late cancellation reached an exited compilation");
+    CancellationSource early;early.cancel();
+    rejects([&]{NativePlanningCancellationScope scope(CancellationContext{}.with(early.token()));},"query cancelled");
+    bool cancelled=false;
+    NativePlanningCancellationScope checked(CancellationContext([&]{if(cancelled)throw Cancelled();}));
+    auto check_only=checked.create_connection(std::make_unique<d::Connection>(database));cancelled=true;
+    rejects([&]{(void)check_only.get();},"query cancelled");
+}
 void run() {
+    planning_connection_cancellation();
     binding_environment();
     map_key_semantics();
     // The producer database, connection, expression and bind data are destroyed

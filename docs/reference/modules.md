@@ -268,7 +268,7 @@ Coordinator 继续在 `source_controls_replanning` 分支内处理 source 候选
 
 基础目标 `lemo_configuration`、`lemo_rdd`、`lemo_sql_configuration`、`lemo_planning_owner`、`lemo_planning_heap`、`lemo_catalyst` 的同一份源码与链接定义归 `cmake/Foundations.cmake`；完整构建和 runner 的基础测试配置共用，后者不加载 frontend/引擎配置，具体选择归 [runner](../testing/runner.md)。这只是构建配置隔离，运行时职责不变。
 
-`duckdb/planning_connection.hpp` 仅声明 Connection 所有权封装，构造与取值检查归 `lemo_duckdb_types` 的 `modules/engine/duckdb/src/planning_connection.cpp`；Connection 完整类型留在实现。`NativeLocalRelationData` 保留原 Pimpl，公开头只消费原生 LogicalType 和前置声明。`execution/query_execution_errors.hpp` 拥有原 UnsupportedQueryExecutionPath 类型及其原生异常资格，QueryExecution 保留包含兼容，Planner backend 可直接消费窄头；异常身份、消息和捕获语义不变。
+`duckdb/planning_connection.hpp` 声明 Connection 所有权封装及编译私有取消作用域；作用域只保留原生中断订阅，attachment 弱引用取消检查，不增加状态权威或模块依赖。构造与取值检查归 `lemo_duckdb_types` 的 `modules/engine/duckdb/src/planning_connection.cpp`；Connection 完整类型留在实现。`NativeLocalRelationData` 保留原 Pimpl，公开头只消费原生 LogicalType 和前置声明。`execution/query_execution_errors.hpp` 拥有原 UnsupportedQueryExecutionPath 类型及其原生异常资格，QueryExecution 保留包含兼容，Planner backend 可直接消费窄头；异常身份、消息和捕获语义不变。
 
 ## 共享原生片段与完整规划的构建边界
 

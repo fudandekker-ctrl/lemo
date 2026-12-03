@@ -209,6 +209,11 @@ void independent_query_planning_owners() {
             },
             identity(), session_identity(), check_cancelled, schema, nullptr, table_write);
     };
+    CancellationSource early;early.cancel();bool configured=false;
+    rejects<Cancelled>([&]{compile([&](e::PlanningOwnerAccess &access) {
+        configured=true;return configuration(access);
+    },CancellationContext{}.with(early.token()));});
+    check(!configured,"pre-cancelled native compilation entered configuration/binding");
     auto retained = compile(configuration, [] {});
     check(bool(retained.query.result_action_factory), "default query retains its actual Result factory");
 
@@ -227,7 +232,7 @@ void independent_query_planning_owners() {
                 entered.set_value(std::this_thread::get_id());
                 released.wait();
                 return configuration(access);
-            }, [&] { if (cancellation.token().cancelled()) throw Cancelled(); });
+            }, CancellationContext{}.with(cancellation.token()));
         });
     });
     struct Release {

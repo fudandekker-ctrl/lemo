@@ -689,6 +689,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
             });
         if (table_write && query_conf->adaptive_execution_enabled())
             throw ClusterQueryError("0A000","table-write compilation requires the existing static execution policy");
+        NativePlanningCancellationScope native_cancellation(check_cancelled);
         const auto request = PlanningRequestContext::capture(context_, query_conf);
         auto trace_parent = current_rpc_trace_parent();
         if (trace_parent.empty()) trace_parent = new_rpc_trace_parent();
@@ -719,7 +720,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                 check_cancelled();
                 auto configuration=configure(access);
                 decorate_source_revision = std::move(configuration.decorate_source_revision);
-                auto connection=NativePlanningConnection::create(std::make_unique<duckdb::Connection>(runtime_->database()));
+                auto connection=native_cancellation.create_connection(std::make_unique<duckdb::Connection>(runtime_->database()));
                 auto builder=configuration.split ? make_native_fixed_read_builder(access,std::move(fixed),configuration.split,
                     configuration.session.preparations.exchange_reuse) :
                     make_native_fixed_read_builder(access,std::move(fixed));
