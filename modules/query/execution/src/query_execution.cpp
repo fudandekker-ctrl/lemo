@@ -336,6 +336,12 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             return; // The actual backend qualifies every native aggregate state.
         }
         if (const auto generate = plan_cast<const GenerateExec>(node)) {
+            if (const auto stack = plan_cast<const c::Stack>(generate->generator())) {
+                if (!stack->resolved() || !stack->deterministic() || !stack->binding_matches_input() || stack->num_rows() <= 0)
+                    throw UnsupportedQueryExecutionPath("native Stack requires its resolved deterministic values and positive bound Int row count");
+                visit(generate->child());
+                return; // Native compilation rechecks the actual control value and column layout.
+            }
             const auto collection = plan_cast<const c::CollectionGenerator>(generate->generator());
             const bool inline_generator = bool(plan_cast<const c::Inline>(generate->generator()));
             if (!collection || (!plan_cast<const c::Explode>(generate->generator()) &&

@@ -8197,7 +8197,7 @@
         "status": "待讨论",
         "next": "沿原owner补实际原生provider及剩余策略；本批仅定义/合同，不把明确执行拒绝作为完成。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "数组/Map Explode/PosExplode及数组结构体Inline含outer、NULL/空集合、位置/键值配对/字段按位置展开、原字段身份与嵌套NULL注解、typed backend及既有seeded-generator/完整父输出交接；代码已写入。 未编译/运行。 Stack、自定义evaluator与terminate、任务指标、PG集合SRF映射及完整消费者未闭合。 见 docs/reference/spark-plan.md#native-collection-generate",
+        "note": "数组/Map Explode/PosExplode、Inline及已绑定Stack的typed backend/原生编译与完整父输出交接已写入；含outer、NULL/空集合、位置/键值/字段展开、Stack行数重验/按行排列/typed NULL补空。 未编译/运行。 默认Analyzer/PG Stack自动构造绑定、自定义evaluator与terminate、任务指标、超出现有原生存储类型及完整消费者仍未闭合。 见 docs/reference/spark-plan.md#native-collection-generate",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
         "accepted": false,
@@ -8228,14 +8228,14 @@
           "modules/query/spark_task/src/native_rdd_compile_validation.cpp",
           "modules/query/spark_task/src/native_rdd_planning_bindings.cpp"
         ],
-        "completed_scope": "数组/Map Explode/PosExplode及数组结构体Inline含outer、NULL/空集合、位置/键值配对/字段按位置展开、原字段身份与嵌套NULL注解、typed backend及既有seeded-generator/完整父输出交接；代码已写入。 未编译/运行。",
+        "completed_scope": "数组/Map Explode/PosExplode、Inline及已绑定Stack的typed backend/原生编译与完整父输出交接已写入；含outer、NULL/空集合、位置/键值/字段展开、Stack行数重验/按行排列/typed NULL补空。 未编译/运行。",
         "goal": "承接 GenerateExec 在固定 Spark 源码中的职责，按 Epic 原则完成翻译或 DuckDB 等价适配并接入真实消费者；保留已有完成范围，补齐剩余能力及匹配验收。",
         "pre_audit_note": "主体：侧聊记录缺项或需等价承接，待逐项源核查；执行：待核实；验证：未确认。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
         "confirmed_gaps": [
-          "Stack、自定义evaluator与terminate、任务指标、PG集合SRF映射及完整消费者未闭合。"
+          "默认Analyzer/PG Stack自动构造绑定、自定义evaluator与terminate、任务指标、超出现有原生存储类型及完整消费者仍未闭合。"
         ],
         "pending_verification": [
-          "集合/Inline编译、跨实例恢复及真实RDD断言仅代码写入，未编译、未运行；旧报告不认证新行为。"
+          "内建Generate含Stack编译、跨实例恢复及真实RDD断言仅代码写入，未编译、未运行；旧报告不认证新行为。"
         ],
         "consumers": [
           "modules/query/catalyst/src/optimizer/replace_operators.cpp:50",
@@ -8344,10 +8344,10 @@
           "reason": "用户要求无基本实现或未核实基本实现者归待讨论；已确认主体者才方案成型。"
         },
         "basic_followup": {
-          "kind": "集合内建执行接线已写入，通用Generator执行未闭合",
+          "kind": "内建Generate原生执行接线已写入，通用执行未闭合",
           "source_contract": "源generator逐输入行生成多行并保持requiredChildOutput，outer/terminate/非确定性初始化均有语义。",
-          "existing": "数组/Map Explode/PosExplode及数组结构体Inline含outer、NULL/空集合、位置/键值配对/字段按位置展开、原字段身份与嵌套NULL注解、typed backend及既有seeded-generator/完整父输出交接；代码已写入。",
-          "confirmed_gap": "Stack、自定义evaluator与terminate、任务指标、PG集合SRF映射及完整消费者未闭合。",
+          "existing": "数组/Map Explode/PosExplode、Inline及已绑定Stack的typed backend/原生编译与完整父输出交接已写入；含outer、NULL/空集合、位置/键值/字段展开、Stack行数重验/按行排列/typed NULL补空。",
+          "confirmed_gap": "默认Analyzer/PG Stack自动构造绑定、自定义evaluator与terminate、任务指标、超出现有原生存储类型及完整消费者仍未闭合。",
           "evidence": [
             {
               "path": "modules/query/catalyst/src/optimizer/replace_operators.cpp",
@@ -8435,8 +8435,8 @@
           "behavior_update": {
             "date": "2026-12-03",
             "owner": "docs/reference/spark-plan.md#native-collection-generate",
-            "implemented": "数组/Map Explode/PosExplode及数组结构体Inline含outer、NULL/空集合、位置/键值配对/字段按位置展开、原字段身份与嵌套NULL注解、typed backend及既有seeded-generator/完整父输出交接；代码已写入。",
-            "remaining": "Stack、自定义evaluator与terminate、任务指标、PG集合SRF映射及完整消费者未闭合。",
+            "implemented": "数组/Map Explode/PosExplode、Inline及已绑定Stack的typed backend/原生编译与完整父输出交接已写入；含outer、NULL/空集合、位置/键值/字段展开、Stack行数重验/按行排列/typed NULL补空。",
+            "remaining": "默认Analyzer/PG Stack自动构造绑定、自定义evaluator与terminate、任务指标、超出现有原生存储类型及完整消费者仍未闭合。",
             "compiled": false,
             "tested": false,
             "committed": false,
@@ -8458,8 +8458,8 @@
         "source_behavior": {
           "date": "2026-12-03",
           "owner": "docs/reference/spark-plan.md#native-collection-generate",
-          "implemented": "数组/Map Explode/PosExplode及数组结构体Inline含outer、NULL/空集合、位置/键值配对/字段按位置展开、原字段身份与嵌套NULL注解、typed backend及既有seeded-generator/完整父输出交接；代码已写入。",
-          "remaining": "Stack、自定义evaluator与terminate、任务指标、PG集合SRF映射及完整消费者未闭合。",
+          "implemented": "数组/Map Explode/PosExplode、Inline及已绑定Stack的typed backend/原生编译与完整父输出交接已写入；含outer、NULL/空集合、位置/键值/字段展开、Stack行数重验/按行排列/typed NULL补空。",
+          "remaining": "默认Analyzer/PG Stack自动构造绑定、自定义evaluator与terminate、任务指标、超出现有原生存储类型及完整消费者仍未闭合。",
           "compiled": false,
           "tested": false,
           "committed": false,

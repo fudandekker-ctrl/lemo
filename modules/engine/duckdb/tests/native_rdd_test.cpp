@@ -1,3 +1,4 @@
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/spark_task/generate.hpp"
 #include "lemo/catalyst/expressions/generators.hpp"
 #include "lemo/execution/expand_exec.hpp"
@@ -465,6 +466,62 @@ void collection_generate_source_domains(const Directory &directory, unsigned col
             "collection Generate Task retried compilation or retained native input resources after owner release");
     }
 }
+void stack_generate_source_domains(const Directory &directory) {
+    for (unsigned shape = 0; shape < 4; ++shape) for (bool outer : {false,true}) {
+        auto services = Services::create(directory.path / ("stack-generate-" + std::to_string(shape) + (outer ? "-outer" : "-inner")));
+        e::PlanningHeapHost heap;
+        std::shared_ptr<NativeNarrowRDD> core;
+        const size_t partitions = shape == 0 ? 6 : shape == 1 ? 0 : 1;
+        heap.invoke([&](e::PlanningOwnerAccess &access) {
+            auto thread_root = util::ThreadContext::bind_root();
+            auto backend = test::native_rdd::backend(services);
+            e::SparkPlan::Ptr seed;
+            if (shape >= 2) seed = test::native_rdd::make<e::RDDScanExec>();
+            else seed = test::native_rdd::make<e::RangeExec>(test::native_rdd::make<c::Range>(0,shape == 0 ? 4 : 0,1,6));
+            c::Expression::Ptr value = seed->output().empty() ? c::Expression::Ptr(test::native_rdd::make<c::Literal>(d::Value::BIGINT(7))) : c::Expression::Ptr(seed->output()[0]);
+            auto session = services->open_compile_session();
+            lemo::CatalystExpressionCompiler compiler(session->connection(),c::AttributeSeq(seed->output()));
+            auto generator = compiler.bind_stack(test::native_rdd::make<c::Stack>(c::Expression::Children{
+                test::native_rdd::make<c::Literal>(d::Value::INTEGER(2)),value,
+                test::native_rdd::make<c::Literal>(d::Value("x")),test::native_rdd::make<c::Literal>(d::Value::BIGINT(9))}));
+            auto fields = c::LocalRelation::from_schema(access,c::PlanSchema{generator->element_schema_annotations()->fields()})->output();
+            auto generate = test::native_rdd::make<e::GenerateExec>(generator,seed->output(),outer,fields,seed);
+            auto filter = test::native_rdd::make<e::FilterExec>(c::Literal::true_literal(),generate);
+            e::SparkPlan::Ptr result;
+            if (shape == 3) {
+                auto zero = test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{},filter);
+                result = test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{
+                    test::native_rdd::make<c::Alias>(test::native_rdd::make<c::Literal>(d::Value::BIGINT(1)),"witness")},zero);
+            } else result = test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{
+                test::native_rdd::make<c::Alias>(fields[0],"value"),test::native_rdd::make<c::Alias>(fields[1],"text")},filter);
+            result->bind_rdd_backend(backend);
+            auto rdd = test::native_rdd::cast<NativeNarrowPlanningRDD>(result->execute());
+            check(rdd && rdd->get_num_partitions() == int32_t(partitions) && native_expand_input(*rdd),
+                "Stack/P/F lost its actual input partitions or complete-output cutoff");
+            (void)compile_native_rdd_region(*rdd);
+            core = test::native_rdd::export_core<NativeNarrowRDD>(rdd);
+        });
+        heap.collect(); heap.close();
+        const auto compiled = services->trace()->compilations.load();
+        for (unsigned attempt = 0; attempt < 2; ++attempt) {
+            Rows actual;
+            for (size_t i = 0; i < partitions; ++i) {
+                auto task = std::make_shared<Context>(int32_t(i),int32_t(partitions));
+                auto iterator = core->compute(*core->partitions()->at(i),*task);
+                auto rows = drain(iterator); actual.insert(actual.end(),rows.begin(),rows.end());
+                task->mark_task_completed(); iterator.reset();
+            }
+            Rows expected;
+            if (shape == 0) expected = {"0|x","1|x","2|x","3|x","9|NULL","9|NULL","9|NULL","9|NULL"};
+            if (shape == 2) expected = {"7|x","9|NULL"};
+            if (shape == 3) expected = {"1","1"};
+            std::sort(actual.begin(),actual.end()); std::sort(expected.begin(),expected.end());
+            check(actual == expected,"Stack changed row-major values/NULL padding, empty inputs or zero-field row cardinality");
+        }
+        check(services->trace()->compilations == compiled && services->trace()->live_leases == 0,
+            "Stack Task reentered planning or retained native resources after owner release");
+    }
+}
 void expand_source_domains(const Directory &directory) {
     // N input rows and G nonempty projection groups produce N*G rows.
     // A zero-column group still contributes one tuple; a zero-partition seed
@@ -729,7 +786,7 @@ void binding_and_empty(const Directory &directory) {
 }
 int main() {
     try {
-        Directory directory;actual_lineage(directory);expand_consumers(directory);expand_source_domains(directory);collection_generate_source_domains(directory, 0);collection_generate_source_domains(directory, 1);collection_generate_source_domains(directory, 2);collect_metrics(directory);binding_and_empty(directory);
+        Directory directory;actual_lineage(directory);expand_consumers(directory);expand_source_domains(directory);collection_generate_source_domains(directory, 0);collection_generate_source_domains(directory, 1);collection_generate_source_domains(directory, 2);stack_generate_source_domains(directory);collect_metrics(directory);binding_and_empty(directory);
         directory.success=true;std::cout<<"native Source/Narrow RDD contracts passed\n";return 0;
     } catch (const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
 }
