@@ -372,6 +372,75 @@ void sampled_partial_cutoff(const TableDefinition &fixed) {
     }
 }
 
+void sampled_complete_domain(const TableDefinition &fixed) {
+    namespace c = catalyst; namespace e = execution;
+    using test::native_rdd::cast; using test::native_rdd::make;
+    for (bool enabled : {false,true}) for (bool cleanup : {false,true}) for (bool empty : {false,true})
+        for (double fraction : {0.0,0.5,1.0}) {
+            auto access = e::CurrentAccess::get();
+            f::Fixture fixture(access,fixed,enabled,true,empty,false,cleanup,f::GeneratedInput::None,false,fraction);
+            f::check(fixture.aggregates.size() == (enabled ? 1U : 2U), "Sample Complete switch changed the actual phase count");
+            auto input = fixture.aggregates.back()->parent();
+            while (const auto local = cast<NativeNarrowPlanningRDD>(input)) {
+                if (!cast<e::SortExec>(local->region())) break;
+                input = local->parent();
+            }
+            const auto gather = cast<NativeShuffledPlanningRDD>(input);
+            f::check(gather && gather->get_num_partitions() == 1 && !gather->hash_binding() &&
+                cast<c::SinglePartition>(gather->region()->output_partitioning()),
+                "Sample Complete requires its real prepared Single Gather before aggregation");
+            const auto sampled = cast<NativeNarrowPlanningRDD>(gather->parent());
+            f::check(sampled && cast<e::SampleExec>(sampled->region()) && sampled->get_num_partitions() > 1,
+                "Complete moved Sample across Gather or collapsed the original map domain");
+            const auto source = compile_native_rdd_region(*sampled);
+            size_t samplers = 0;
+            for (const auto &node : source.computation->region()->nodes) if (is_native_sample(node.fragment)) {
+                ++samplers; const auto controls = decode_native_sample(node.fragment).sample;
+                f::check(controls.seed == 123 && controls.fraction == fraction &&
+                    controls.partitions == uint32_t(sampled->get_num_partitions()), "Complete changed the original Sample controls");
+            }
+            f::check(samplers == 1 && source.computation->required_protocol() == 109,
+                "Complete source lost its unique sampler or Task109");
+            for (const auto &aggregate : fixture.aggregates) {
+                const auto &binding = *aggregate->phase_binding();
+                f::check(aggregate->get_num_partitions() == 1 && binding.is_sort_aggregate() == enabled,
+                    "Sample Complete lost its Single domain or disabled Hash fallback");
+                if (enabled) {
+                    f::check(binding.phase() == c::AggregateMode::Complete,
+                        "Sample fusion did not produce an actual Complete phase");
+                    const auto request = binding.request();
+                    f::check(request.aggregate_expressions.size() == 2 && request.aggregate_expressions[0]->filter() &&
+                        request.aggregate_expressions[0]->filter()->semantic_equals(*make<c::IsNull>(request.grouping_expressions[0])) &&
+                        !request.aggregate_expressions[1]->filter(), "Complete did not restore the Partial FILTER on original rows");
+                    const auto core = compile_native_aggregate_core(*aggregate);
+                    const auto order = compile_native_aggregate_output_sort(*aggregate);
+                    f::check(core.computation->fragment().output_schema == order.computation->fragment().output_schema &&
+                        order.computation->fragment().partitioning.scope == NativePartitionScope::RowLocal,
+                        "Complete core and output Sort disagree on their actual layout");
+                } else {
+                    f::check(binding.phase() == (aggregate == fixture.aggregates.front() ? c::AggregateMode::Final : c::AggregateMode::Partial),
+                        "disabled fusion did not retain the real Partial/Final pair");
+                }
+                const auto compiled = compile_native_rdd_region(*aggregate);
+                f::check(compiled.computation->required_protocol() != 109,
+                    "Complete or local Partial/Final recompiled Sample in the reducer");
+                const auto wire = encode_native_task_fragment(compiled.computation->fragment());
+                f::check(same_native_task_fragment(decode_native_task_fragment(wire),compiled.computation->fragment()),
+                    "Sample Complete reducer roundtrip changed its program");
+            }
+            if (!enabled) {
+                const auto &producer = *fixture.aggregates.back()->phase_binding();
+                const auto &consumer = *fixture.aggregates.front()->phase_binding();
+                f::check(producer.buffer_output_ordinals() == consumer.buffer_input_ordinals() &&
+                    producer.states().size() == consumer.states().size(), "disabled fusion changed native state slots");
+                for (size_t i = 0; i < producer.states().size(); ++i)
+                    f::check(producer.states()[i]->equals(*consumer.states()[i]), "disabled fusion changed state identity");
+            }
+            (void)e::export_execution_rdd(fixture.wrapper);
+            f::check(fixture.splits.value() == 1,"Sample Complete sealing resplit the fixed source");
+        }
+}
+
 void generate_partial_cutoff() {
     namespace c = catalyst; namespace e = execution; namespace a = e::aggregate; namespace d = duckdb;
     using test::native_rdd::make; using test::native_rdd::cast;
@@ -498,6 +567,7 @@ int main() {
             one_partition_is_not_single(single);
             generate_partial_cutoff();
             sampled_partial_cutoff(fixed);
+            sampled_complete_domain(fixed);
         });
         heap.collect();heap.close();directory.success=true;
         std::cout<<"Native SortAggregate typed phases/core/local Sort contracts passed; no Worker execution claimed\n";

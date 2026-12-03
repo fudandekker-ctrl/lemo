@@ -271,8 +271,8 @@ void run(f::Directory &directory) {
     // Each source occurrence is sampled independently before either input
     // Sort. The oracle keeps NULLs and duplicate files with UNION ALL.
     size_t sampled_cases=0;
-    for(bool enabled:{false,true})for(bool cleanup:{false,true})for(double fraction:{0.0,0.5,1.0}) {
-        const auto built=compile(cleanup_input,enabled,false,false,cleanup,f::GeneratedInput::None,false,fraction);
+    for(bool enabled:{false,true})for(bool complete:{false,true})for(bool cleanup:{false,true})for(double fraction:{0.0,0.5,1.0}) {
+        const auto built=compile(cleanup_input,enabled,complete,false,cleanup,f::GeneratedInput::None,false,fraction);
         f::check(built.runtime.expired(),"sampled aggregate retained its planning runtime");
         std::string sampled_source="(";
         const std::vector<std::filesystem::path> occurrences{wide,second,wide};
@@ -283,16 +283,17 @@ void run(f::Directory &directory) {
                     " PERCENT) REPEATABLE ("+std::to_string(123+i)+")")+")";
         }
         sampled_source+=")";
-        execute(built,sampled_source,oracle,directory.path/("sampled-"+std::to_string(sampled_cases)),endpoints,fraction==1);
+        const auto observed=execute(built,sampled_source,oracle,directory.path/("sampled-"+std::to_string(sampled_cases)),endpoints,fraction==1);
+        if(fraction==1)f::check(observed.ordered_pairs>0,"full-rate Sample must exercise actual adjacent reducer row ordering");
         if(enabled && fraction==0.5)
             execute(built,sampled_source,oracle,directory.path/("sampled-replay-"+std::to_string(sampled_cases)),endpoints);
         ++sampled_cases;
     }
-    for(bool enabled:{false,true}) {
-        const auto built=compile(nonempty,enabled,false,true,true,f::GeneratedInput::None,false,0.5);
-        execute(built,source,oracle,directory.path/(enabled?"sampled-empty-sort":"sampled-empty-hash"),endpoints);
+    for(bool enabled:{false,true})for(bool complete:{false,true}) {
+        const auto built=compile(nonempty,enabled,complete,true,true,f::GeneratedInput::None,false,0.5);
+        execute(built,source,oracle,directory.path/(std::string("sampled-empty-")+std::to_string(enabled)+"-"+std::to_string(complete)),endpoints);
     }
-    std::cout<<"SORT_AGGREGATE_SAMPLED cases="<<sampled_cases<<" empty=2 replay=2\n";
+    std::cout<<"SORT_AGGREGATE_SAMPLED cases="<<sampled_cases<<" empty=4 replay=4\n";
     std::cout<<"SORT_AGGREGATE_GENERATED cases="<<generated_cases<<" replay=2\n";
     std::cout<<"SORT_AGGREGATE_CLEANUP_OFF cases="<<cleanup_cases<<" replay=0 checked_reducer_receipts="<<cleanup_receipts
         <<" empty_receipts="<<cleanup_empty_receipts<<" ordered_pairs="<<cleanup_ordered_pairs<<'\n';

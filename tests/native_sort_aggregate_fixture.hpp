@@ -161,7 +161,7 @@ struct Fixture {
         a::AggUtils utils(native_rdd::make<native_rdd::PlannerBackend>(dynamic_cast<Compile &>(*metadata).owner()));
         if(empty)input=native_rdd::make<e::FilterExec>(c::Literal::false_literal(),input);
         if(sample_fraction) {
-            check(!complete && generated==GeneratedInput::None,"Sample fixture retains its fixed-source Partial/Final pair");
+            check(generated==GeneratedInput::None,"Sample fixture requires its actual fixed-source input");
             if(empty) logical=native_rdd::make<c::Filter>(c::Literal::false_literal(),logical);
             logical=native_rdd::make<c::Sample>(0.0,*sample_fraction,false,int64_t(123),logical);
             input=native_rdd::make<e::SampleExec>(0.0,*sample_fraction,false,int64_t(123),input);
