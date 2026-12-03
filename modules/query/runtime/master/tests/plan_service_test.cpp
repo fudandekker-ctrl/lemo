@@ -6,6 +6,8 @@
 #include "../../../../../tests/rpc_fixture.hpp"
 #include "lemo/worker/client.hpp"
 #include "lemo/master/query_service.hpp"
+#include "lemo/master/task_scheduler.hpp"
+#include "lemo/protocol/task.hpp"
 #include "lemo/cli/sql_execution.hpp"
 #include "lemo/cli/metadata_read_scope.hpp"
 #include "lemo/cli/query_planning.hpp"
@@ -22,6 +24,7 @@
 #include "lemo/protocol/read_context.hpp"
 #include "lemo/common/cancellation.hpp"
 #include <atomic>
+#include <algorithm>
 #include <grpcpp/grpcpp.h>
 #include <chrono>
 #include <functional>
@@ -356,6 +359,150 @@ void query_admission_contract(const fs::path &root,const fs::path &file) {
     // Reenter after the burst has drained; teardown also wakes an idle dispatcher.
     submit(limit+3);await_entry(limit+3);
 }
+// Local-lifetime fixture: the ResultAction writes an owned local artifact or
+// fails at the real service handoff. It does not emulate Worker execution.
+class PreparationActionFactory final : public ResultActionFactory {
+public:
+    using Body = std::function<DeliveredQueryResult(NetworkCoordinator &)>;
+    explicit PreparationActionFactory(Body body) : body_(std::move(body)) {}
+    std::unique_ptr<ResultAction> create() const override {
+        class Action final : public ResultAction {
+        public:
+            explicit Action(Body body) : body_(std::move(body)) {}
+            DeliveredQueryResult execute(NetworkCoordinator &coordinator, QueryExecutionDefinition,
+                    QueryResultDelivery delivery) override {
+                check(delivery == QueryResultDelivery::LocalFile, "preparation fixture requires local delivery");
+                return body_(coordinator);
+            }
+        private:
+            Body body_;
+        };
+        return std::make_unique<Action>(body_);
+    }
+private:
+    const Body body_;
+};
+void preparation_cleanup_contract(const fs::path &root, const fs::path &file) {
+    const Schema schema{{1,"k",{TypeKind::BigInt},false}};
+    const TableCatalog tables{{"source",TableDefinition({file},schema)}};
+    const auto query = test::scan_query_fixture("source", tables.at("source"));
+    // Spark registers ShuffleDependency cleanup at construction, and its
+    // DAGScheduler has common success/failure teardown. Here local artifacts
+    // must be registered before the action, independent of its result.
+    for (const auto mode : {"completed", "failed", "cancelled"}) {
+        const auto directory = root/mode;
+        fs::path session;
+        std::promise<void> entered, release;
+        auto ready = entered.get_future();
+        const auto released = release.get_future().share();
+        const ClusterPlanResolver lower = [&](const NativeQuery &bound, uint32_t partitions,
+                const std::string &, const PlanningCheck &) {
+            return compile_native_query(bound, tables, partitions);
+        };
+        const ClusterJobPlanResolver jobs = [&](const NativeQuery &bound, uint32_t partitions,
+                const std::string &, const PlanningCheck &cancelled, PlanningJobExecutor &runner) -> CompiledQuery {
+            std::vector<fs::path> results;
+            for (unsigned ordinal = 0; ordinal < (std::string(mode)=="completed" ? 2u : 1u); ++ordinal) {
+                auto job = lower(bound, partitions, {}, cancelled);
+                auto &stage = *std::find_if(job.stages.begin(), job.stages.end(),
+                    [&](const auto &candidate) { return candidate.id==job.result_stage; });
+                check(stage.native_fragment && stage.exchanges.empty(), "preparation fixture requires a native leaf action");
+                NativeRangeSampleSpec sample;
+                sample.partitions=uint32_t(stage.tasks.size()); sample.sample_size=1; sample.keys={{0,false,false}};
+                stage.native_fragment=make_native_range_sample(*stage.native_fragment,sample,true);
+                stage.checked_computations={make_task_computation_base(*stage.native_fragment)};
+                for (auto &variant : stage.native_variants) {
+                    variant=make_native_range_sample(variant,sample,true);
+                    stage.checked_computations.push_back(make_task_computation_base(variant));
+                }
+                for (auto &task : stage.tasks) task.partition_id=task.id;
+                PlanValidationReuse reuse;
+                validate_plan_reusing(job, {}, job.validation, reuse);
+                job.result_action_factory=std::make_shared<PreparationActionFactory>(
+                    [&, ordinal](NetworkCoordinator &coordinator) {
+                        fs::path owned;
+                        const auto suffix="-prepare-"+std::to_string(ordinal);
+                        for (const auto &entry : fs::directory_iterator(session)) {
+                            const auto name=entry.path().filename().string();
+                            if (entry.is_directory() && name.size()>=suffix.size() &&
+                                    name.compare(name.size()-suffix.size(),suffix.size(),suffix)==0) owned=entry.path();
+                        }
+                        check(!owned.empty(), "actual preparation directory must exist before its action");
+                        const auto result=owned/"fixture-result";
+                        { std::ofstream out(result); out<<"owned preparation result"; }
+                        coordinator.diagnostics()->events.append_text("preparation cleanup fixture marker");
+                        if (std::string(mode)=="failed") throw ClusterQueryError("22012", "preparation cleanup fixture failure");
+                        if (std::string(mode)=="cancelled") {
+                            entered.set_value();
+                            check(released.wait_for(std::chrono::seconds(5))==std::future_status::ready,
+                                "preparation cancellation gate timed out");
+                            cancelled();
+                        }
+                        DeliveredQueryResult delivered; delivered.artifact=result; return delivered;
+                    });
+                results.push_back(runner.run_job(std::move(job)).artifact);
+                for (const auto &result : results)
+                    check(fs::exists(result), "completed preparation remains readable while its compiler consumes it");
+            }
+            throw ClusterQueryError("22012", "compiler failed after consuming preparation results");
+        };
+        ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",directory,{},5000,
+            lower,{}, {}, {}, {}, {}, {}, {},jobs);
+        for (const auto &entry : fs::directory_iterator(directory))
+            if (entry.is_directory() && entry.path().filename().string().rfind("session-",0)==0) session=entry.path();
+        check(!session.empty(), "preparation fixture requires the actual service session");
+        FixtureClient client(service.endpoint(),1000);
+        const auto call=[&](const std::string &text){return client.service(cluster_request(text));};
+        struct Release {
+            std::promise<void> &signal;
+            ~Release(){try{signal.set_value();}catch(const std::future_error &){}}
+        } release_on_exit{release};
+        check(call("submit_plan 1 \"preparation-cleanup\" 1 \"reader\" "+quote(encode_native_query(query)))=="accepted",
+            "preparation cleanup request rejected");
+        if (std::string(mode)=="cancelled") {
+            check(ready.wait_for(std::chrono::seconds(5))==std::future_status::ready, "preparation action never reached cancellation gate");
+            check(call("cancel \"preparation-cleanup\"")=="accepted", "preparation cancellation rejected");
+            release.set_value();
+        }
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        QueryStatus status;
+        do {
+            status=query_status_until([&]{return client.query_status(client.query_id("preparation-cleanup"));},deadline);
+            if(status.state=="failed" || status.state=="cancelled") break;
+            check(std::chrono::steady_clock::now()<deadline,"preparation cleanup did not reach a terminal state");
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        } while(true);
+        check(status.state==(std::string(mode)=="cancelled" ? "cancelled" : "failed"), "preparation cleanup changed the query outcome");
+        if (std::string(mode)!="cancelled") check(status.sqlstate=="22012", "cleanup masked the original SQLSTATE");
+        drain_logging();
+        for (const auto &entry : fs::directory_iterator(session))
+            check(entry.path().filename().string().find("-prepare-")==std::string::npos, "preparation directory escaped terminal cleanup");
+        check(fs::is_empty(session/".query-logs"), "preparation diagnostic spool escaped retirement");
+        check(call("release \"preparation-cleanup\"")=="released", "preparation parent release failed");
+        if (std::string(mode)!="cancelled") {
+            const auto tail=directory/"logs"/"failures"/client.query_id("preparation-cleanup")/"events-tail.log";
+            std::ifstream in(tail); const std::string text(std::istreambuf_iterator<char>(in),{});
+            check(text.find("preparation cleanup fixture marker")!=std::string::npos,
+                "retiring preparation files lost the parent's retained failure tail");
+        }
+    }
+}
+void coordinator_construction_cleanup_contract(const fs::path &root) {
+    ClusterRegistry registry(1000,500);
+    auto scheduler=std::make_shared<TaskSchedulerImpl>();
+    auto hooks=registry.scheduling();
+    hooks.subscribe_changes=[](std::function<void()>) -> std::shared_ptr<void> {
+        throw std::runtime_error("fixture scheduler subscription failure");
+    };
+    const auto job=root/"created",spool=root/"spool";
+    rejects([&]{NetworkCoordinator execution(job,{},hooks,scheduler,spool);});
+    drain_logging();
+    check(!fs::exists(job) && fs::is_empty(spool), "failed Coordinator construction left its owned payload or diagnostic spool");
+    fs::create_directories(job);
+    {std::ofstream sentinel(job/"sentinel");sentinel<<"pre-existing";}
+    rejects([&]{NetworkCoordinator execution(job,{},hooks,scheduler,spool);});
+    check(fs::exists(job/"sentinel"), "constructor rollback removed a directory it did not create");
+}
 void planning_cancellation_contract(const fs::path &root, const fs::path &file) {
     const Schema schema{{1,"k",{TypeKind::BigInt},false}};
     const TableDefinition table({file},schema);
@@ -603,6 +750,8 @@ int main() {
         status_polling_contract();
         fixed_source_reuse_contract(planning_source);
         planning_cancellation_contract(root/"planning-cancellation",planning_source);
+        preparation_cleanup_contract(root/"preparation-cleanup",planning_source);
+        coordinator_construction_cleanup_contract(root/"coordinator-construction-cleanup");
         planning_read_rpc_cancellation_contract(root/"planning-read-rpc",planning_source);
         // Two physical files retain the former 33-occurrence bag without
         // depending on the retired source-partition callback to pack it.

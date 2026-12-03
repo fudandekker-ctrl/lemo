@@ -150,6 +150,26 @@ struct NetworkCoordinator::Impl {
               options.result_retention_concurrency>=1 && options.result_retention_concurrency<=4, "invalid workers/retry/timeout settings");
         fs::create_directories(job.parent_path());
         check(fs::create_directory(job), "job directory already exists");
+        // The Impl destructor is not run when construction throws. Register
+        // rollback at the exact successful creation point, before logging or
+        // scheduler initialization can fail; never claim an existing path.
+        struct DirectoryRollback {
+            const fs::path &job;
+            const std::shared_ptr<Diagnostics> &diagnostics;
+            bool committed = false;
+            ~DirectoryRollback() {
+                if (committed) return;
+                try {
+                    try {
+                        if (!diagnostics->owned_directory.empty())
+                            retire_log_files({diagnostics->events}, diagnostics->owned_directory);
+                    } catch (...) { note_log_capture_failure(); }
+                    std::error_code ignored;
+                    fs::remove_all(job, ignored);
+                    if (ignored) note_log_capture_failure();
+                } catch (...) { note_log_capture_failure(); }
+            }
+        } rollback{job, diagnostics};
         auto log_directory=job;
         if(!diagnostic_spool.empty()) {
             const auto owned=fs::absolute(diagnostic_spool)/query;
@@ -280,6 +300,7 @@ struct NetworkCoordinator::Impl {
             task_scheduler->detach();
             throw;
         }
+        rollback.committed = true;
     }
     ~Impl() {
         // Also covers callers that prepared a Coordinator but never executed it.

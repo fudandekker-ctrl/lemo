@@ -1483,18 +1483,34 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 Impl &service;
                 std::shared_ptr<Query> query;
                 PlanningCheck check_cancelled;
-                std::vector<std::shared_ptr<NetworkCoordinator>> completed;
-                std::vector<fs::path> directories;
+                struct OwnedJob {
+                    fs::path directory;
+                    std::shared_ptr<NetworkCoordinator> execution;
+                    explicit OwnedJob(fs::path path) : directory(std::move(path)) {}
+                    ~OwnedJob() {
+                        // A failed constructor rolls back only what it created.
+                        // In particular, never remove a pre-existing directory.
+                        if (!execution) return;
+                        try {
+                            const auto diagnostics = execution->diagnostics();
+                            execution.reset(); // Fence callbacks before retiring files.
+                            try {
+                                if (diagnostics && !diagnostics->owned_directory.empty())
+                                    retire_log_files({diagnostics->events}, diagnostics->owned_directory);
+                            } catch (...) { note_log_capture_failure(); }
+                            std::error_code error;
+                            fs::remove_all(directory, error);
+                            if (error) capture_log([&] {
+                                log_stderr("master", "query_service", "WARN", "planning_job_cleanup_failed",
+                                    error.message(), {{"directory", directory.string()}});
+                            });
+                        } catch (...) { note_log_capture_failure(); }
+                    }
+                };
+                std::vector<std::unique_ptr<OwnedJob>> owned_jobs;
                 uint64_t next = 0;
                 PreparationJobs(Impl &owner, std::shared_ptr<Query> source, PlanningCheck check)
                     : service(owner), query(std::move(source)), check_cancelled(std::move(check)) {}
-                ~PreparationJobs() override {
-                    completed.clear();
-                    for (const auto &directory : directories) {
-                        std::error_code ignored;
-                        fs::remove_all(directory, ignored);
-                    }
-                }
                 DeliveredQueryResult run_job(CompiledQuery compiled) override {
                     struct ReadGuard {
                         std::shared_ptr<ExecutionLifecycle> lifecycle;
@@ -1523,8 +1539,14 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                     auto options = service.options;
                     options.shuffle_metadata_endpoint = service.server->endpoint();
                     const auto directory = service.root / (query->id + "-prepare-" + std::to_string(next++));
-                    auto execution = std::make_shared<NetworkCoordinator>(directory, options, std::move(hooks),
+                    // Reserve the owning record before allocation, binding,
+                    // cancellation or execution can fail. Completed local
+                    // results remain available until planning has consumed them.
+                    owned_jobs.push_back(std::make_unique<OwnedJob>(directory));
+                    auto &owned = *owned_jobs.back();
+                    owned.execution = std::make_shared<NetworkCoordinator>(directory, options, std::move(hooks),
                         service.task_scheduler, service.root / ".query-logs", service.query_history);
+                    const auto execution = owned.execution;
                     execution->attach_lifecycle(read_guard.lifecycle);
                     auto definition = std::move(compiled).bind_execution(execution->query_id());
                     {
@@ -1553,8 +1575,6 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                         require(bool(action), "preparation Result action factory returned null");
                         return action->execute(*execution, std::move(definition), QueryResultDelivery::LocalFile);
                     }();
-                    completed.push_back(std::move(execution));
-                    directories.push_back(directory);
                     check_cancelled();
                     if(read_guard.lifecycle)read_guard.lifecycle->finish(true);
                     return result;
