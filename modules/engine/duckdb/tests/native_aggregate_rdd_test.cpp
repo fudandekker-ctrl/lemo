@@ -158,7 +158,7 @@ void sample_aggregate_metadata(const TableDefinition &fixed, bool grouped, doubl
     heap.collect(); heap.close();
 }
 
-void sample_distinct_metadata(const TableDefinition &fixed, bool grouped, double fraction) {
+void sample_distinct_metadata(const TableDefinition &fixed, bool grouped, double fraction, bool mixed = false) {
     e::PlanningHeapHost heap;
     heap.invoke([&](e::PlanningOwnerAccess &) {
         auto thread_root = util::ThreadContext::bind_root();
@@ -172,8 +172,14 @@ void sample_distinct_metadata(const TableDefinition &fixed, bool grouped, double
         a::AggUtils::NamedList groups,results;
         if (grouped) { groups.push_back(sampled->output()[0]); results.push_back(sampled->output()[0]); }
         results.push_back(test::native_rdd::make<c::Alias>(count->result_attribute(),"n"));
+        a::AggUtils::AggregateList ordinary;
+        if (mixed) {
+            auto rows = bind_native_count_star(metadata->connection())->to_aggregate_expression();
+            ordinary.push_back(rows);
+            results.push_back(test::native_rdd::make<c::Alias>(rows->result_attribute(),"rows"));
+        }
         a::AggUtils utils(test::native_rdd::make<test::native_rdd::PlannerBackend>(dynamic_cast<Compile &>(*metadata).owner()));
-        auto planned = utils.plan_aggregate_with_one_distinct(groups,{count},{},{value},{value},results,sampled).front();
+        auto planned = utils.plan_aggregate_with_one_distinct(groups,{count},ordinary,{value},{value},results,sampled).front();
         e::exchange::EnsureRequirementsOptions options; options.num_shuffle_partitions = options.default_num_shuffle_partitions = 2;
         auto prepared = test::native_rdd::make<e::exchange::EnsureRequirements>(true,e::PlanningBorrow<const c::Distribution>{},options)->apply(planned);
         prepared->foreach([&](const e::SparkPlan::Ptr &part) { part->bind_rdd_backend(backend); });
@@ -191,8 +197,11 @@ void sample_distinct_metadata(const TableDefinition &fixed, bool grouped, double
         check(local_keys->get_num_partitions() == 3 && key_shuffle->get_num_partitions() == 2 &&
             bool(key_shuffle->hash_binding()) && final->get_num_partitions() == (grouped ? 2 : 1),
             "Sample DISTINCT changed its source/key/final partition domain");
-        check(local_keys->phase_binding()->states().empty() && global_keys->phase_binding()->states().empty() &&
-            local_keys->region()->output().size() == (grouped ? 2U : 1U), "LocalKeys lost the complete dedup tuple or invented states");
+        const size_t key_width = grouped ? 2 : 1, ordinary_width = mixed ? 1 : 0;
+        check(local_keys->phase_binding()->states().size() == ordinary_width && global_keys->phase_binding()->states().size() == ordinary_width &&
+            local_keys->region()->output().size() == key_width+ordinary_width &&
+            key_shuffle->hash_binding()->input_ordinals() == (grouped ? std::vector<uint32_t>{0,1} : std::vector<uint32_t>{0}),
+            "LocalKeys lost the complete dedup tuple or ordinary state");
         const auto compiled = compile_native_rdd_region(*local_keys);
         check(compiled.computation->region() && compiled.computation->required_protocol() == 109,
             "Sample LocalKeys lost its complete sampled parent computation");
@@ -204,7 +213,7 @@ void sample_distinct_metadata(const TableDefinition &fixed, bool grouped, double
         }
         check(samplers == 1,"LocalKeys duplicated or omitted its sampler");
         const auto &keys_body = compiled.computation->region()->nodes.back().fragment;
-        check(keys_body.partitioning.scope == NativePartitionScope::PartialGroups && keys_body.output_lineage.empty() &&
+        check(keys_body.partitioning.scope == (mixed ? NativePartitionScope::PartialAggregate : NativePartitionScope::PartialGroups) && keys_body.output_lineage.empty() &&
             keys_body.output_schema == native_rdd_task_output_schema(*local_keys),
             "sampled LocalKeys lost its complete local tuple or claimed a global dedup bucket");
         const auto wire = encode_native_task_fragment(compiled.computation->fragment());
@@ -214,8 +223,30 @@ void sample_distinct_metadata(const TableDefinition &fixed, bool grouped, double
             check(compile_native_rdd_region(*upper).computation->required_protocol() != 109,
                 "DISTINCT reducer recompiled Sample instead of consuming prepared keys/states");
         const auto &producer = *partial->phase_binding(); const auto &consumer = *final->phase_binding();
-        check(producer.states().size() == 1 && producer.buffer_output_ordinals() == consumer.buffer_input_ordinals() &&
-            producer.states()[0]->equals(*consumer.states()[0]),"Sample DISTINCT Final lost its actual COUNT state");
+        check(producer.states().size() == ordinary_width+1 && consumer.states().size() == ordinary_width+1 &&
+            producer.buffer_output_ordinals() == consumer.buffer_input_ordinals(),"Sample DISTINCT Final lost its actual COUNT state slots");
+        for (size_t i = 0; i < producer.states().size(); ++i)
+            check(producer.states()[i]->equals(*consumer.states()[i]),"Sample DISTINCT Final changed native COUNT state identity");
+        if (mixed) {
+            const auto &local = *local_keys->phase_binding(), &global = *global_keys->phase_binding();
+            const auto local_request = local.request(), global_request = global.request(), partial_request = producer.request();
+            const std::vector<uint32_t> ordinary_slot{uint32_t(key_width)};
+            const std::vector<uint32_t> count_slots{uint32_t(grouped ? 1 : 0),uint32_t(grouped ? 2 : 1)};
+            check(local_request.aggregate_expressions.size() == 1 && global_request.aggregate_expressions.size() == 1 &&
+                partial_request.aggregate_expressions.size() == 2 &&
+                local_request.aggregate_expressions[0]->mode() == c::AggregateMode::Partial &&
+                global_request.aggregate_expressions[0]->mode() == c::AggregateMode::PartialMerge &&
+                partial_request.aggregate_expressions[0]->mode() == c::AggregateMode::PartialMerge &&
+                !partial_request.aggregate_expressions[0]->is_distinct() &&
+                partial_request.aggregate_expressions[1]->mode() == c::AggregateMode::Partial &&
+                partial_request.aggregate_expressions[1]->is_distinct(),
+                "Sample mixed COUNT lost ordinary merges or its independent DISTINCT update");
+            check(local.buffer_output_ordinals() == ordinary_slot && global.buffer_input_ordinals() == ordinary_slot &&
+                global.buffer_output_ordinals() == ordinary_slot && producer.buffer_input_ordinals() == ordinary_slot &&
+                producer.buffer_output_ordinals() == count_slots &&
+                local.states()[0]->equals(*global.states()[0]) && global.states()[0]->equals(*producer.states()[0]),
+                "Sample mixed COUNT dropped or rebound its ordinary state across dedup");
+        }
         local_keys->seal_for_execution(); check(splits.value() == 1,"Sample LocalKeys sealing resplit the fixed source");
     });
     heap.collect(); heap.close();
@@ -365,8 +396,8 @@ int main(){
         for (bool grouped : {false,true}) for (double fraction : {0.0,0.5,1.0})
             sample_aggregate_metadata(sampled_fixed,grouped,fraction);
         for (double fraction : {0.0,0.5,1.0}) sample_aggregate_metadata(sampled_fixed,false,fraction,true);
-        for (bool grouped : {false,true}) for (double fraction : {0.0,0.5,1.0})
-            sample_distinct_metadata(sampled_fixed,grouped,fraction);
+        for (bool mixed : {false,true}) for (bool grouped : {false,true}) for (double fraction : {0.0,0.5,1.0})
+            sample_distinct_metadata(sampled_fixed,grouped,fraction,mixed);
         std::error_code error;fs::remove_all(directory,error);
         std::cout<<"Native aggregate RDD metadata/codec contracts passed; no Worker execution claimed\n";
     }catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
