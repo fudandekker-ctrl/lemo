@@ -1540,9 +1540,16 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                     }
                 };
                 std::vector<std::unique_ptr<OwnedJob>> owned_jobs;
+                std::shared_ptr<SqlExecutionDomain> domain;
                 uint64_t next = 0;
                 PreparationJobs(Impl &owner, std::shared_ptr<Query> source, PlanningCheck check)
                     : service(owner), query(std::move(source)), check_cancelled(std::move(check)) {}
+                ~PreparationJobs() override {
+                    // Includes a compiler exception between two Jobs. Do this
+                    // before releasing any local materialization directories.
+                    for(auto it=owned_jobs.rbegin();it!=owned_jobs.rend();++it)
+                        if((*it)->execution) {(*it)->execution->finish_shared_execution();break;}
+                }
                 DeliveredQueryResult run_job(CompiledQuery compiled) override {
                     struct ReadGuard {
                         std::shared_ptr<ExecutionLifecycle> lifecycle;
@@ -1576,8 +1583,10 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                     // results remain available until planning has consumed them.
                     owned_jobs.push_back(std::make_unique<OwnedJob>(directory));
                     auto &owned = *owned_jobs.back();
+                    if(compiled.native_job && !domain)domain=std::make_shared<SqlExecutionDomain>();
                     owned.execution = std::make_shared<NetworkCoordinator>(directory, options, std::move(hooks),
-                        service.task_scheduler, service.root / ".query-logs", service.query_history);
+                        service.task_scheduler, service.root / ".query-logs", service.query_history,
+                        compiled.native_job ? domain : nullptr, true);
                     const auto execution = owned.execution;
                     execution->attach_lifecycle(read_guard.lifecycle);
                     auto definition = std::move(compiled).bind_execution(execution->query_id());
@@ -1635,7 +1644,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             hooks.trace_parent=q->trace_parent;
             execution=[&] { StartupTrace timing("master","query.coordinator_create");
                 auto execution_options = options; execution_options.shuffle_metadata_endpoint = server->endpoint();
-                return std::make_shared<NetworkCoordinator>(root/q->id,execution_options,std::move(hooks),task_scheduler,root/".query-logs",query_history); }();
+                return std::make_shared<NetworkCoordinator>(root/q->id,execution_options,std::move(hooks),task_scheduler,root/".query-logs",query_history,compiled.native_job ? preparation_jobs.domain : nullptr); }();
 
             execution->attach_lifecycle(lifecycle_guard.lifecycle);
             if (writing) execution->attach_table_attempt_observer(writing->table_attempt);

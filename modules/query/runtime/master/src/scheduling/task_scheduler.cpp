@@ -114,6 +114,29 @@ TaskSchedulerQuery::TaskSchedulerQuery(std::string query_id, NetworkOptions sett
         options_.task_timeout_ms >= 0 && options_.task_timeout_ms <= 3600000 && options_.admission_timeout_ms >= 0 &&
         options_.admission_timeout_ms <= 3600000, "invalid retry/timeout settings");
 }
+void TaskSchedulerQuery::rebind_job(NetworkSchedulingCallbacks callbacks) {
+    std::lock_guard<std::mutex> closing(detach_mutex_);
+    auto lock=lock_state();
+    check(detached_ && task_sets_.empty() && background_.empty() && background_rpc_.empty(),
+        "SQL Job boundary requires detached and drained scheduler");
+    check(!result_reads_ && !validation_busy_, "SQL Job boundary retains result work");
+    check(callbacks.check_cancelled && callbacks.submit_fenced && callbacks.acquire_dispatch &&
+        callbacks.prepare_task && callbacks.read_result && callbacks.confirm_result && callbacks.event,
+        "SQL Job has incomplete scheduling callbacks");
+    std::shared_ptr<void> subscription;
+    if(callbacks.subscribe_execution)subscription=callbacks.subscribe_execution([wake=wake_scheduler_,dag=dag_wake_]{wake();dag->notify();});
+    callbacks_=std::move(callbacks);execution_subscription_=std::move(subscription);
+    delivered_.clear(); // Undelivered Worker losses belong to the SQL, not the old Job.
+    failure_=nullptr;stopped_=false;initialized_=false;dag_handoff_pending_=false;
+    task_failures_.clear();
+    next_wake_=std::chrono::steady_clock::time_point::max();
+    detached_=false;
+    {std::lock_guard<std::mutex> inbox(status_mutex_);status_inbox_.clear();accepting_status_=true;}
+}
+uint64_t TaskSchedulerQuery::last_stage_round(uint32_t stage) {
+    auto lock=lock_state();
+    const auto found=latest_round_.find(stage);return found==latest_round_.end()?0:found->second;
+}
 void TaskSchedulerQuery::initialize() {
     auto lock = lock_state();
     check(!initialized_, "scheduler already initialized");
@@ -425,6 +448,8 @@ void TaskSchedulerQuery::reclaim_retired_workers() {
     if (!worker_losses_.empty() || !returned_losses_.empty()) return;
     auto &nodes=backend_->workers();
     if (std::none_of(nodes.begin(),nodes.end(),[](const auto &node){return node.outputs_lost;})) return;
+    for(const auto &node:nodes)if(node.outputs_lost && !reported_worker_losses_.count(
+        {node.endpoint.str(),node.incarnation,node.registration}))return;
     std::set<size_t> pinned;
     for (const auto &entry:task_sets_) for (const auto &task:entry.second->tasks_) {
         if (task.active || task.selected || task.starting.valid() || task.submitting.valid() ||
@@ -628,6 +653,8 @@ void TaskSchedulerQuery::detach() {
         // context remains alive for result consumption or diagnostics.
         // Unknown remote occupancy stays in Registry until close confirmation.
         task_sets_.clear();
+        background_.clear();background_rpc_.clear();
+        validation_busy_=false;result_reads_=0;
         pushed_status_.clear(); attempt_locations_.clear();
     }
 }

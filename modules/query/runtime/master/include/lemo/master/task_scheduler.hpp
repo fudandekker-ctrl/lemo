@@ -64,6 +64,10 @@ class TaskSchedulerQuery {
 public:
     uint32_t failure_limit() const { return options_.max_attempts; }
     void initialize();
+    // Only after detach has fenced and drained the preceding Job. Preserve
+    // Attempt/round allocation, Worker ownership and backend membership.
+    void rebind_job(NetworkSchedulingCallbacks);
+    uint64_t last_stage_round(uint32_t stage);
     uint64_t submit_tasks(StageExecutionIdentity execution, std::vector<RemoteTask> requests,
         std::function<RemoteTask(const TaskIdentity &)> materialize = {});
     std::vector<TaskSetEvent> poll(); // Nonblocking observation, also requests a control turn.

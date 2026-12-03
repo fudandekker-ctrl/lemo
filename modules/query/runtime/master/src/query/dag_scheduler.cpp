@@ -292,6 +292,7 @@ void DAGScheduler::submit_ready(TaskSchedulerQuery &scheduler, const Callbacks &
             // No Stage reference, old dependency fact or traversal iterator may
             // cross graph activation. Recompute readiness on the installed version.
             if (generation != graph_generation_) { restart = true; break; }
+            stage.round=std::max(stage.round,scheduler.last_stage_round(id));
             const auto missing = outputs_.missing(id);
             const auto definition = std::find_if(plan_->stages.begin(), plan_->stages.end(),
                 [&](const auto &value) { return value.id == id; });

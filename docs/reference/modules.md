@@ -111,6 +111,8 @@ Parquet 对象发现、IcebergTableFormat 及 Catalog 引用遍历在原 configu
 
 `lemo_native_rdd_service_contracts` 只传播既有 services/lease/attachment 声明所需的头与 Catalyst 基础契约，不链接 Task 实现。Task 实现及读应用分别消费此契约；公开依赖检查拒绝该契约反向链接角色/Task/完整规划库。`query_compilation_api`、`native_read_api` 各自只包含一个公开头、只链接一个入口，分别核对头文件完整性及入口符号链接，并拒绝重新暴露原生规划 Session、读 Session 和固定扫描完整类型。
 
+`SqlExecutionDomain`归既有`lemo_master`的Coordinator运行时，复用原StageOutputTracker与TaskSchedulerQuery；`NativeJobStageIds`归既有integration的native Job捕获/下沉，只有编译期编号职责，不持有运行选择或GC根。没有新增模块、Worker协议版本或缓存服务。各Job的动作与SQL域的寿命边界见[SQL Job物化域](rdd-core.md#sql-job-shuffle-domain)。
+
 ### 产品读取环境的创建入口
 
 产品侧通过 [native_read_application.hpp](../../modules/query/integration/include/lemo/cli/native_read_application.hpp) 的 `make_native_read_application` 创建原读取应用。该头只包含 memory，并前置声明 NativePlanningRuntime / NativeReadPlanningApplication；产品继续在原位置创建同一 runtime，只在原 Spark 条件分支中调用工厂，再把同一 shared_ptr 交给 ScopedQueryCompiler。

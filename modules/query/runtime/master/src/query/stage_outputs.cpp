@@ -25,10 +25,26 @@ StageOutputTracker::StageOutputTracker(std::shared_ptr<const ExecutionPlanSnapsh
         .field("message", "").context(context()).field("validity", "coordinator_execution_only"));});
 }
 StageOutputTracker::~StageOutputTracker() {
+    if(diagnostics_closed_)return;
     try {
         events_.append(LogRecord("master", "stage_outputs", "INFO", "materializations_closed")
             .field("message", "").context(context()));
     } catch (...) {} // Destruction cannot propagate diagnostic encoding errors.
+}
+void StageOutputTracker::retire_diagnostics(const std::filesystem::path &directory) noexcept {
+    if(diagnostics_closed_)return;
+    diagnostics_closed_=true;
+    try {
+        events_.append(LogRecord("master","stage_outputs","INFO","materializations_closed").context(context()));
+        retire_log_files({events_},directory);
+    } catch(...) {note_log_capture_failure();}
+}
+void StageOutputTracker::begin_job(std::shared_ptr<const ExecutionPlanSnapshot> next) {
+    shuffle_.require_active();
+    require(pending_.empty(), "SQL Job boundary has unconsumed selections");
+    ShuffleManager layouts(next);
+    tracker_.begin_job(std::move(next));
+    shuffle_=std::move(layouts);
 }
 void StageOutputTracker::replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages, const ValidatedAdaptivePlan *validated) {
     shuffle_.require_active();

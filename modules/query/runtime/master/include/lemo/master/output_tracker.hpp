@@ -40,6 +40,7 @@ class OutputTracker {
 public:
     OutputTracker(const ExecutionPlan &plan, std::string query, std::string plan_sha256);
     OutputTracker(std::shared_ptr<const ExecutionPlanSnapshot> plan, std::string query, std::string plan_sha256);
+    void begin_job(std::shared_ptr<const ExecutionPlanSnapshot>);
     // Validate the full receipt before replacing fileless Shuffle records with a bitmap.
     // Consumes an admitted immutable Task/plan binding; checks result contents,
     // locations and empty-block proofs, without reauthorizing computation.
@@ -75,6 +76,7 @@ public:
     uint64_t epoch() const { return epoch_; }
 private:
     struct StageOutputs {
+        std::shared_ptr<const ExecutionPlanSnapshot> definition;
         std::map<uint32_t, std::shared_ptr<const SelectedTaskOutput>> tasks;
         bool ready = false;
     };

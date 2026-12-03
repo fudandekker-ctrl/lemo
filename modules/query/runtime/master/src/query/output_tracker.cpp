@@ -1,5 +1,6 @@
 #include "lemo/master/output_tracker.hpp"
 #include "lemo/common/fingerprint.hpp"
+#include "lemo/plan/comparison.hpp"
 #include <algorithm>
 #include <iomanip>
 #include <limits>
@@ -7,6 +8,36 @@
 #include <stdexcept>
 
 namespace lemo {
+void OutputTracker::begin_job(std::shared_ptr<const ExecutionPlanSnapshot> next) {
+    if(!next || next->query()!=query_ || !materializations_.plan_)
+        throw std::invalid_argument("SQL Job changed its execution domain");
+    auto retained=stages_;
+    for(auto it=retained.begin();it!=retained.end();) {
+        if(stage_definition(it->first).exchanges.empty())it=retained.erase(it);else ++it;
+    }
+    for(const auto &stage:next->plan().stages) {
+        StageOutputs value;
+        const auto prior=stages_.find(stage.id);
+        if(prior!=stages_.end()) {
+            const auto &definition=stage_definition(stage.id);
+            if(stage.exchanges.empty() || !plan_comparison_detail::Comparison::same(definition,stage))
+                throw std::invalid_argument("SQL Job reused a Stage identity with another definition");
+            value.tasks=prior->second.tasks;
+        }
+        value.definition=next;
+        retained[stage.id]=std::move(value);
+    }
+    auto digest=next->sha256();
+    stages_.swap(retained);
+    for(auto it=latest_.begin();it!=latest_.end();) {
+        if(!stages_.count(it->first.first))it=latest_.erase(it);else ++it;
+    }
+    materializations_.plan_=std::move(next);
+    materializations_.digest_=std::move(digest);
+    // Availability is always derived from the retained selections. New Job
+    // statistics receive a fresh generation; old snapshots never certify it.
+    materializations_.ready_.clear();
+}
 void OutputTracker::replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages, const ValidatedAdaptivePlan *validated) {
     if (!materializations_.plan_) throw std::invalid_argument("output tracker: query outputs released");
     for (auto id : stages) {
@@ -43,7 +74,7 @@ void OutputTracker::replace_unstarted_graph(const ValidatedAdaptivePlan &proof, 
         if (!next.count(id) || retired.count(id)) throw std::invalid_argument("output tracker: invalid revised Stage");
         empty(id);
     }
-    for (const auto &entry : stages_) if (!next.count(entry.first) && !retired.count(entry.first))
+    for (const auto &stage : materializations_.plan().stages) if (!next.count(stage.id) && !retired.count(stage.id))
         throw std::invalid_argument("output tracker: source graph omitted an undeclared Stage");
     for (auto id : retired) {
         if (!stages_.count(id) || next.count(id)) throw std::invalid_argument("output tracker: invalid retired Stage");
@@ -152,18 +183,23 @@ SelectedTaskOutput OutputTracker::prepare_selected(const TaskSpec &spec, Selecte
 OutputTracker::OutputTracker(const ExecutionPlan &plan, std::string query, std::string hash)
     : query_(std::move(query)), materializations_(plan,query_,hash) {
     require(!query_.empty() && digest(hash),"invalid query/plan identity");
-    for (const auto &s:materializations_.plan().stages) stages_.emplace(s.id,StageOutputs{});
+    for (const auto &s:materializations_.plan().stages) {auto &entry=stages_[s.id];entry.definition=materializations_.plan_;}
 }
 OutputTracker::OutputTracker(std::shared_ptr<const ExecutionPlanSnapshot> plan, std::string query, std::string hash)
     : query_(std::move(query)), materializations_(std::move(plan),query_,hash) {
     require(!query_.empty() && digest(hash),"invalid query/plan identity");
-    for (const auto &s:materializations_.plan().stages) stages_.emplace(s.id,StageOutputs{});
+    for (const auto &s:materializations_.plan().stages) {auto &entry=stages_[s.id];entry.definition=materializations_.plan_;}
 }
 const PlanStage &OutputTracker::stage_definition(uint32_t id) const {
     require(bool(materializations_.plan_), "query outputs released");
     const auto &stages = materializations_.plan().stages;
     const auto found=std::find_if(stages.begin(),stages.end(),[&](const auto &s){return s.id==id;});
-    require(found!=stages.end(),"unknown stage");return *found;
+    if(found!=stages.end())return *found;
+    const auto retained=stages_.find(id);
+    require(retained!=stages_.end() && retained->second.definition,"unknown stage");
+    const auto &old=retained->second.definition->plan().stages;
+    const auto saved=std::find_if(old.begin(),old.end(),[&](const auto &stage){return stage.id==id;});
+    require(saved!=old.end(),"retained Stage lost its definition");return *saved;
 }
 bool OutputTracker::register_selected(SelectedTaskOutput value) {
     const auto &id=value.local.identity;

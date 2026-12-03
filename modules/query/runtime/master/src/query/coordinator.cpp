@@ -55,6 +55,25 @@ void check(bool condition, const std::string &message) {
 using Selected = SelectedTaskOutput;
 }
 
+SqlExecutionDomain::SqlExecutionDomain() : query_(query_token()) {}
+SqlExecutionDomain::~SqlExecutionDomain() {
+    if(closed_ || !scheduler_)return;
+    // Last native owner is a SQL-scope abort, never successful publication.
+    // Reuse the same close protocol; unknown exits remain Registry-owned.
+    try {
+        scheduler_->detach();
+        if(outputs_)outputs_->retire();
+        for(const auto &worker:scheduler_->cleanup_workers()) {
+            bool closed=false;
+            try{closed=scheduler_->close_query(worker);}catch(...){}
+            try{if(closing_hooks_.finish_query)closing_hooks_.finish_query(worker,query_,closed);}catch(...){}
+        }
+        if(outputs_) {outputs_->release();outputs_->retire_diagnostics(diagnostics_directory_);}
+        closed_=true;
+    } catch(...) {note_log_capture_failure();}
+}
+
+
 struct NetworkCoordinator::Impl {
     ExecutionPreparationFactory preparation_factory;
     SchedulingHooks scheduling;
@@ -71,7 +90,9 @@ struct NetworkCoordinator::Impl {
     std::shared_ptr<const AdaptiveControllerContext> adaptive_controller;
     ShuffleMetadataRegistry shuffle_metadata;
     fs::path job;
-    std::string query = query_token();
+    std::shared_ptr<SqlExecutionDomain> domain;
+    bool preparation_job = false;
+    std::string query;
     NetworkOptions options;
     std::function<bool(const ValidatedAdaptivePlan &)> graph_install_abort_check;
     std::shared_ptr<const AdaptivePhysicalPlan> physical_plan;
@@ -138,9 +159,17 @@ struct NetworkCoordinator::Impl {
 
     AsyncLogFile history;
     Impl(fs::path directory, NetworkOptions settings, SchedulingHooks hooks, std::shared_ptr<TaskSchedulerImpl> scheduler,
-        fs::path diagnostic_spool, AsyncLogFile query_history)
+        fs::path diagnostic_spool, AsyncLogFile query_history, std::shared_ptr<SqlExecutionDomain> shared_domain, bool preparation)
         : scheduling(std::move(hooks)), scheduler_owner(std::move(scheduler)), job(fs::absolute(directory).lexically_normal()),
+          domain(std::move(shared_domain)), preparation_job(preparation), query(domain ? domain->query_ : query_token()),
           options(settings), history(std::move(query_history)) {
+        check(!domain || (!domain->closed_ && !domain->active_), "SQL execution domain is closed or already running a Job");
+        SchedulingHooks domain_hooks;
+        fs::path domain_diagnostics;
+        if(domain) {
+            domain_hooks=scheduling;
+            domain_diagnostics=domain->diagnostics_directory_.empty() ? job.parent_path()/".query-shuffle"/query : domain->diagnostics_directory_;
+        }
         check(bool(scheduler_owner), "master scheduler owner required");
         check(scheduling.discover && (scheduling.reserve && scheduling.release && scheduling.valid && scheduling.accept && scheduling.finish_query), "incomplete scheduling hooks");
         check(options.max_attempts > 0 && options.max_attempts <= 1000 &&
@@ -172,7 +201,7 @@ struct NetworkCoordinator::Impl {
         } rollback{job, diagnostics};
         auto log_directory=job;
         if(!diagnostic_spool.empty()) {
-            const auto owned=fs::absolute(diagnostic_spool)/query;
+            const auto owned=fs::absolute(diagnostic_spool)/(domain ? query+"-"+job.filename().string() : query);
             try {
                 fs::create_directories(owned);
                 for(const auto *name:{"events.log"}) {
@@ -291,7 +320,10 @@ struct NetworkCoordinator::Impl {
             return prepared;
         };
         callbacks.event = [this](const RemoteAttempt &attempt) { record(attempt); };
-        task_scheduler = scheduler_owner->create_query(query, options, scheduling, std::move(callbacks));
+        if(domain && domain->scheduler_) {
+            task_scheduler=domain->scheduler_;
+            task_scheduler->rebind_job(std::move(callbacks));
+        } else task_scheduler = scheduler_owner->create_query(query, options, scheduling, std::move(callbacks));
         try {
             task_scheduler->initialize();
         } catch (...) {
@@ -299,6 +331,11 @@ struct NetworkCoordinator::Impl {
             // before constructor unwinding destroys the callback owner.
             task_scheduler->detach();
             throw;
+        }
+        if(domain) {
+            domain->scheduler_=task_scheduler;domain->active_=true;
+            domain->closing_hooks_=std::move(domain_hooks);
+            domain->diagnostics_directory_=std::move(domain_diagnostics);
         }
         rollback.committed = true;
     }
@@ -368,7 +405,7 @@ struct NetworkCoordinator::Impl {
     fs::path execute(const ExecutionPlan &original_plan, std::shared_ptr<const ExecutionPlanSnapshot> definition) {
 
         check_cancelled();
-        check(!used, "coordinator instances run one query only");
+        check(!used, "coordinator instances run one Job only");
         check(!definition || definition->query() == query,"execution definition belongs to another query");
         auto active_plan = definition ? std::move(definition) : make_plan_snapshot(original_plan, query);
         check(active_plan->plan().historical_stages.empty(),"initial execution cannot claim an AQE historical Stage domain");
@@ -400,8 +437,13 @@ struct NetworkCoordinator::Impl {
             return active_plan->sha256(); }();
 
         outputs = [&] { StartupTrace timing("master","execution.output_tracker");
-            return std::make_shared<StageOutputTracker>(active_plan, query,
-            original_sha256, job, scheduling.request_id, scheduling.master_session); }();
+            if(domain && domain->outputs_) {
+                domain->outputs_->begin_job(active_plan);return domain->outputs_;
+            }
+            auto tracker=std::make_shared<StageOutputTracker>(active_plan, query,
+                original_sha256, domain ? domain->diagnostics_directory_ : job, scheduling.request_id, scheduling.master_session);
+            if(domain)domain->outputs_=tracker;
+            return tracker; }();
         if (policy_plan && policy_plan->materialization_observer) {
             materialization_observer = policy_plan->materialization_observer(active_plan, adaptive_controller);
             check(bool(materialization_observer), "null adaptive materialization observer");
@@ -1039,11 +1081,23 @@ struct NetworkCoordinator::Impl {
             check_cancelled();
             std::set<uint32_t> affected;
             for (const auto &identity : outputs->on_worker(worker)) {
+                if(domain && std::none_of(plan().stages.begin(),plan().stages.end(),[&](const auto &stage){return stage.id==identity.stage_id;})) {
+                    outputs->invalidate(identity);continue;
+                }
                 if (dag.output_lost(identity, *task_scheduler, dag_callbacks, "Worker instance lost; output revoked"))
                     affected.insert(identity.stage_id);
             }
             return std::vector<uint32_t>(affected.begin(), affected.end());
         };
+        if(domain) {
+            // initialize() refreshed membership before this Job registered any
+            // TaskSet. Revoke known-lost selections before a cache-hit Stage can
+            // complete or its consumers can submit requests.
+            std::vector<SchedulingWorker> lost;
+            {auto lock=task_scheduler->lock_state();
+                for(const auto &node:task_scheduler->workers())if(node.outputs_lost)lost.push_back(node.descriptor());}
+            for(const auto &worker:lost)dag_callbacks.worker_lost(worker);
+        }
         dag.run(*task_scheduler, dag_callbacks);
 
         std::vector<Selected> results;
@@ -1113,7 +1167,8 @@ struct NetworkCoordinator::Impl {
         try { observer->close(error); }
         catch (...) {}
     }
-    void cleanup() noexcept {
+    void cleanup(bool close_domain = false) noexcept {
+        if(domain && domain->closed_) return;
         // Resource cleanup cannot change an already published result or query error.
 
         try {
@@ -1122,8 +1177,19 @@ struct NetworkCoordinator::Impl {
             task_scheduler->detach();
             if (native_job) native_job->close(execution_error);
             dag_graph.reset();
+            if(domain)domain->active_=false;
+            if(domain && preparation_job && !execution_error && !close_domain) {
+                // The Job is fenced, but its SQL still owns the selected
+                // Shuffle files and Worker scopes. Native listeners are closed
+                // above; later Jobs use the same Attempt allocator and tracker.
+                {std::lock_guard<SchedulingMutex<std::mutex>> lock(terminal_mutex);final_executor.reset();}
+                local_execution_drained=true;
+                if(lifecycle)lifecycle->local_drained();
+                return;
+            }
+            if(domain && !outputs)outputs=domain->outputs_;
             if (outputs) outputs->retire();
-            AsyncLogFile log(job/"cleanup.log");
+            AsyncLogFile log=domain ? diagnostics->events : AsyncLogFile(job/"cleanup.log");
             // A prepared publication may already be durable; never revoke its
             // references on uncertain publication. Unpublished holds are garbage.
             try {
@@ -1172,6 +1238,10 @@ struct NetworkCoordinator::Impl {
             local_execution_drained = true;
             if(lifecycle)lifecycle->local_drained();
             if (outputs) outputs->release();
+            if(domain) {
+                domain->closed_=true;
+                if(outputs)outputs->retire_diagnostics(domain->diagnostics_directory_);
+            }
             for (const auto &name : {"mirror", "recovered", "final-input", "partition-keys", "spill", "result.tmp.parquet"}) {
                 std::error_code error;
                 const auto removed=fs::remove_all(job / name, error);
@@ -1455,9 +1525,10 @@ struct NetworkCoordinator::Impl {
 };
 
 NetworkCoordinator::NetworkCoordinator(fs::path job, NetworkOptions options, SchedulingHooks scheduling,
-    std::shared_ptr<TaskSchedulerImpl> scheduler, fs::path diagnostic_spool, AsyncLogFile history)
+    std::shared_ptr<TaskSchedulerImpl> scheduler, fs::path diagnostic_spool, AsyncLogFile history,
+    std::shared_ptr<SqlExecutionDomain> domain, bool preparation_job)
     : impl_(std::make_unique<Impl>(std::move(job), options, std::move(scheduling), std::move(scheduler),
-          std::move(diagnostic_spool), std::move(history))) {}
+          std::move(diagnostic_spool), std::move(history), std::move(domain), preparation_job)) {}
 void NetworkCoordinator::attach_table_attempt_observer(TableAttemptObserver observer) {
     impl_->table_attempt = std::move(observer);
 }
@@ -1475,6 +1546,9 @@ void NetworkCoordinator::attach_lifecycle(std::shared_ptr<ExecutionLifecycle> li
     impl_->lifecycle=std::move(lifecycle);
 }
 NetworkCoordinator::~NetworkCoordinator() = default;
+void NetworkCoordinator::finish_shared_execution() noexcept {
+    if(impl_->domain)impl_->cleanup(true);
+}
 fs::path NetworkCoordinator::run(const ExecutionPlan &plan, std::shared_ptr<const ExecutionPlanSnapshot> snapshot) {
     try {
         if(impl_->lifecycle)impl_->lifecycle->execution_started();

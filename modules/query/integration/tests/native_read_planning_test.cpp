@@ -18,6 +18,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/cli/native_read_planning.hpp"
 #include "lemo/cli/native_read_application.hpp"
+#include "lemo/cli/native_job_compilation.hpp"
 #include "lemo/cli/native_read_session.hpp"
 #include "lemo/master/task_scheduler.hpp"
 #include "lemo/cli/native_aqe_observer.hpp"
@@ -142,6 +143,19 @@ void actual_native_owner_provenance() {
             NativeShuffleHostOptions(false, NoExternalDriverRegistration{}, std::move(hidden)));
     } catch (const std::invalid_argument &) { hidden_cleaner_rejected = true; }
     check(hidden_cleaner_rejected, "a null-looking external cleaner control block is not an empty native callback");
+}
+void sql_job_stage_identity_contract() {
+    NativeJobStageIds ids;
+    PlanStage producer;producer.id=17;
+    producer.exchanges={{ids.exchange(7),0,ExchangeKind::Hash,2,1}};
+    const auto original=ids.producer({7},producer);
+    check(ids.producer({7},producer)==original,"same actual dependency and definition retain the SQL Stage identity");
+    check(ids.producer({8},producer)!=original,"equal bytes from another Shuffle cannot alias its selected outputs");
+    auto changed=producer;changed.exchanges[0].buckets=3;
+    check(ids.producer({7},changed)!=original,"changed partition layout needs another Stage identity");
+    check(ids.producer({},producer)!=ids.producer({},producer),"independent Result actions never share task identities");
+    check(ids.exchange(7)==producer.exchanges[0].id && ids.exchange(8)!=ids.exchange(7),
+        "Exchange routing follows actual source Shuffle identity");
 }
 void product_read_environment_ownership() {
     rejects<std::invalid_argument>([] { (void)make_native_read_application({}); });
@@ -1822,6 +1836,7 @@ int main(int argc,char **argv) {
         if(argc!=1)throw std::invalid_argument("unknown native read test selection");
         std::cerr << "NATIVE_READ phase=provenance\n"; actual_native_owner_provenance();
         std::cerr << "NATIVE_READ phase=product_environment\n"; product_read_environment_ownership();
+        sql_job_stage_identity_contract();
         std::cerr << "NATIVE_READ phase=independent_query_owners\n"; independent_query_planning_owners();
         std::cerr << "NATIVE_READ phase=contracts\n"; contracts();
         std::cerr << "NATIVE_READ phase=default_batches\n"; default_batch_assembly();

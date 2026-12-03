@@ -41,9 +41,46 @@ void indexed_task_contract() {
     auto invalid=plan;invalid.stages[0].tasks[1].id=101;
     rejects([&]{make_plan_snapshot(invalid,"indexed");});
 }
+// Spark DAGSchedulerSuite's reused-dependency FetchFailed case: Job state
+// may be gone while selected map outputs and their invalidation identity live.
+void sql_job_materialization_contract() {
+    auto plan=test::native_shuffle_tasks({"a","b"},2);
+    auto first=make_plan_snapshot(plan,"sql-domain");
+    OutputTracker tracker(first,"sql-domain",first->sha256());
+    std::vector<ResultManifest> selected{
+        {{"sql-domain",0,0,2},{{0,"/objects/a0",1,10},{1,"/objects/a1",3,20}}},
+        {{"sql-domain",0,1,4},{{0,"/objects/b0",2,30},{1,"/objects/b1",1,40}}}};
+    test::register_outputs(tracker,selected);
+    const auto original=tracker.complete(0);
+    const auto generation=original->generation;
+    auto next=plan;next.result_stage=9;next.stages.back().id=9;
+    auto second=make_plan_snapshot(next,"sql-domain");
+    tracker.begin_job(second);
+    check(tracker.selected_count(0)==2 && !tracker.ready(0));
+    const auto reused=tracker.complete(0);
+    check(reused->generation>generation && reused->statistics.plan_sha256==second->sha256());
+    check(tracker.selected(0,1)->local.identity==selected[1].identity);
+    check(tracker.invalidate(selected[0].identity) && tracker.selected_count(0)==1);
+    auto replacement=selected[0];replacement.identity.attempt_id=6;
+    test::register_outputs(tracker,{replacement});tracker.complete(0);
+    check(!tracker.invalidate(selected[0].identity) && tracker.selected_count(0)==2);
+    // An intervening Job that does not use this dependency cannot discard it.
+    auto unrelated=plan;unrelated.stages[0].id=10;unrelated.stages[1].id=11;unrelated.result_stage=11;
+    for(auto &task:unrelated.stages[1].tasks)for(auto &input:task.inputs)if(input.producer)input.producer->stage_id=10;
+    tracker.begin_job(make_plan_snapshot(unrelated,"sql-domain"));
+    next.stages.back().id=12;next.result_stage=12;
+    tracker.begin_job(make_plan_snapshot(next,"sql-domain"));
+    check(tracker.selected_count(0)==2 && tracker.selected(0,0)->local.identity==replacement.identity);
+    auto changed=next;changed.stages[0].tasks[0].inputs[0].uri+="-another-snapshot";
+    rejects([&]{tracker.begin_job(make_plan_snapshot(changed,"sql-domain"));});
+    check(tracker.selected_count(0)==2);
+    rejects([&]{tracker.begin_job(make_plan_snapshot(next,"another-sql"));});
+    tracker.release();rejects([&]{tracker.begin_job(second);});
+}
 int main() {
     try {
         indexed_task_contract();
+        sql_job_materialization_contract();
         const auto plan = lemo::test::native_shuffle_tasks({"a", "b"}, 2);
         const std::string digest(64, 'a');
         std::vector<ResultManifest> selected{

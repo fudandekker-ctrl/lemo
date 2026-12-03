@@ -14,13 +14,13 @@ struct NativeRDDGraphCompiler {
         std::vector<NativeShuffleQueryStageBinding>, execution::PlanningDispatcher);
     static NativeRDDExecution lower(execution::PlanningRDD::Ptr, physical::PlanIdentity,
         physical::SessionId, const std::optional<Schema> &, execution::PlanningDispatcher,
-        NativeJobCaptures *, const std::vector<NativeRDDPath> &, ObserverBuilder &);
+        NativeJobCaptures *, const std::vector<NativeRDDPath> &, ObserverBuilder &, NativeJobStageIds * = nullptr);
 private:
     static NativeRDDExecution assemble(const execution::PlanningRDD::Ptr &,
         const std::shared_ptr<execution::SQLExecutionRDD> &,
         physical::PlanIdentity, physical::SessionId,
         execution::PlanningDispatcher &, NativeJobCaptures *, ObserverBuilder &,
-        native_rdd_execution_detail::InputAnalysis &, native_rdd_execution_detail::ComputationDescription &);
+        native_rdd_execution_detail::InputAnalysis &, native_rdd_execution_detail::ComputationDescription &, NativeJobStageIds *);
     static void issue_read_bindings(NativeResultPlanBinding &, const CompiledQuery &,
         const native_rdd_execution_detail::InputAnalysis &, const native_rdd_execution_detail::ComputationDescription &,
         const std::map<std::pair<uint32_t,uint32_t>,uint32_t> &, const physical::LoweringResult &);

@@ -14,11 +14,29 @@ namespace lemo {
 class AdaptiveMaterializationObserver;
 class TaskSchedulerImpl;
 class ValidatedAdaptivePlan;
+class StageOutputTracker;
+class TaskSchedulerQuery;
+// One SQL's serial Job domain. Close through the last Coordinator before
+// releasing preparation owners. Selection and Attempt allocation stay with
+// the original tracker and scheduler; no output cache duplicates their facts.
+class SqlExecutionDomain final {
+public:
+    SqlExecutionDomain();
+    ~SqlExecutionDomain();
+private:
+    friend class NetworkCoordinator;
+    std::string query_;
+    std::shared_ptr<StageOutputTracker> outputs_;
+    std::shared_ptr<TaskSchedulerQuery> scheduler_;
+    bool active_ = false, closed_ = false;
+    SchedulingHooks closing_hooks_;
+    std::filesystem::path diagnostics_directory_;
+};
 class NetworkCoordinator {
 public:
     NetworkCoordinator(std::filesystem::path job, NetworkOptions options, SchedulingHooks scheduling,
         std::shared_ptr<TaskSchedulerImpl> scheduler, std::filesystem::path diagnostic_spool = {},
-        AsyncLogFile history = {});
+        AsyncLogFile history = {}, std::shared_ptr<SqlExecutionDomain> domain = {}, bool preparation_job = false);
     ~NetworkCoordinator();
     void attach_table_attempt_observer(TableAttemptObserver);
     // Query-local test seam. A true result aborts only an admitted graph before its first write.
@@ -28,6 +46,7 @@ public:
         const std::shared_ptr<const Materialization> &)>;
     void attach_observed_materialization(ObservedMaterialization);
     void attach_lifecycle(std::shared_ptr<ExecutionLifecycle>);
+    void finish_shared_execution() noexcept;
     DeliveredQueryResult execute_result(const ExecutionPlan &plan, QueryResultDelivery delivery);
     DeliveredQueryResult execute_result(const CompiledQuery &plan, QueryResultDelivery delivery);
     DeliveredQueryResult execute_result(QueryExecutionDefinition definition, QueryResultDelivery delivery);

@@ -2,7 +2,25 @@
 #include <cstdint>
 #include <memory>
 #include <vector>
+#include <map>
+#include "lemo/plan/plan.hpp"
 namespace lemo {
+class SparkContext;
+// Construction-local namespace for one SQL's actions. Exact source Shuffle
+// identity and exact producer definitions are both required for reuse.
+class NativeJobStageIds final {
+public:
+    void bind_context(std::shared_ptr<SparkContext>);
+    uint32_t fresh_stage();
+    uint32_t exchange(int32_t shuffle);
+    uint32_t fresh_exchange();
+    uint32_t producer(const std::vector<int32_t> &, const PlanStage &);
+private:
+    std::shared_ptr<SparkContext> context_;
+    uint32_t next_stage_ = 1, next_exchange_ = 1;
+    std::map<int32_t,uint32_t> exchanges_;
+    std::map<std::vector<int32_t>,std::vector<PlanStage>> producers_;
+};
 struct CompiledQuery;
 struct NativeJobCompilation;
 class NativeShuffledRDD;

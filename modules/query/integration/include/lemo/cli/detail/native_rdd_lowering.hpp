@@ -12,6 +12,7 @@ namespace lemo {
 struct NativeRDDExecution;
 struct NativeShuffleQueryStageBinding;
 struct NativeJobCaptures;
+class NativeJobStageIds;
 class NativeShuffledPlanningRDD;
 using NativeRDDPath = std::vector<uint32_t>;
 // Non-retaining association minted by actual lowering. It proves which live
@@ -64,5 +65,5 @@ struct NativeRDDExecution : NativeReadCompilationResult {
 NativeRDDExecution lower_native_rdd_execution(execution::PlanningRDD::Ptr,
     physical::PlanIdentity, physical::SessionId, const std::optional<Schema> &storage_output_schema = {},
     execution::PlanningDispatcher planning_owner = {}, NativeJobCaptures *action_captures = nullptr,
-    const std::vector<NativeRDDPath> &source_read_paths = {});
+    const std::vector<NativeRDDPath> &source_read_paths = {}, NativeJobStageIds *stage_ids = nullptr);
 } // namespace lemo

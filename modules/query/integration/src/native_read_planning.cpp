@@ -264,10 +264,10 @@ public:
             std::vector<NativeTopNKey> keys,std::shared_ptr<sql::internal::SQLConf> conf,
             PlanningRequestContext request,
             PlanningJobExecutor &jobs,PlanningCheck check,std::vector<NativeFixedInputUris> inputs,
-            NativeJobCaptures captures,bool general)
+            NativeJobCaptures captures,bool general,NativeJobStageIds *stage_ids)
         : query_(std::move(query)),source_(std::move(source)),keys_(std::move(keys)),conf_(std::move(conf)),
           request_(std::move(request)),jobs_(jobs),check_(std::move(check)),inputs_(std::move(inputs)),
-          captures_(std::move(captures)),general_(general) {
+          captures_(std::move(captures)),general_(general),stage_ids_(stage_ids) {
         const auto result=std::find_if(query_.stages.begin(),query_.stages.end(),[&](const auto &stage){return stage.id==query_.result_stage;});
         require_range(result!=query_.stages.end() && result->native_fragment && result->exchanges.empty() &&
             !result->table_output && query_.result_port==0 &&
@@ -321,6 +321,7 @@ private:
         for(const auto &variant:stage.native_variants)stage.checked_computations.push_back(make_task_computation_base(variant));
         const auto original_tasks=std::move(stage.tasks);stage.tasks.clear();
         stage.shuffle_reads.clear();
+        if(stage_ids_) {stage.id=stage_ids_->fresh_stage();job.result_stage=stage.id;}
         for(uint32_t source:selected) {
             auto task=original_tasks.at(source);
             require_range(task.id==source,"Range sampling changed the actual child Partition sequence");
@@ -365,6 +366,7 @@ private:
     const std::vector<NativeFixedInputUris> inputs_;
     const NativeJobCaptures captures_;
     const bool general_;
+    NativeJobStageIds *stage_ids_;
 };
 struct PendingSubqueryInput {
     CompiledQuery query;
@@ -440,7 +442,8 @@ public:
     bool source_coalesced_aqe() const { return std::get<6>(fields_.get<0>()); }
     bool source_single_hash_aqe() const { return std::get<7>(fields_.get<0>()); }
     void next(e::PlanningOwnerAccess &access,const sql::internal::SQLConf &conf,std::optional<PendingRangeInput> &pending,
-            std::optional<PendingSubqueryInput> &subquery_pending) const {
+            std::optional<PendingSubqueryInput> &subquery_pending,NativeJobStageIds *stage_ids,
+            physical::PlanIdentity identity,physical::SessionId session) const {
         auto active=session()->activate_query();
         auto plan=query()->executed_plan();plan->bind_rdd_backend(backend());
         std::function<bool(e::SparkPlan::Ptr,e::PlanningBorrow<const e::SortExec>)> visit;
@@ -465,8 +468,7 @@ public:
                 require_range(bool(rdd),"subquery preparation requires its actual native child RDD");
                 auto sql_rdd=c::NodeFactory<e::SQLPlanningRDD>::make(access,rdd,conf);
                 auto lowered=lower_native_rdd_execution(sql_rdd,
-                    physical::PlanIdentity{physical::PlanId(native_physical::compilation_identity()),0},
-                    physical::SessionId(native_physical::compilation_identity()),{},access.dispatcher());
+                    identity,session,{},access.dispatcher(),nullptr,{},stage_ids);
                 lowered.query.subquery_preparation=NativeSubqueryPreparationBuilder::capture(lowered.query,subquery,rdd);
                 const auto layout=native_rdd_output_layout(rdd);
                 duckdb::vector<duckdb::LogicalType> types;
@@ -496,9 +498,8 @@ public:
             }
             legacy=legacy && (bool(find_native_partition_input(*parent)) || bool(access.cast<const NativeDataSourcePlanningRDD>(source)));
             auto sql_rdd=c::NodeFactory<e::SQLPlanningRDD>::make(access,parent,conf);
-            const physical::PlanIdentity identity{physical::PlanId(native_physical::compilation_identity()),0};
             NativeJobCaptures captures;
-            auto lowered=lower_native_rdd_execution(sql_rdd,identity,physical::SessionId(native_physical::compilation_identity()),{},access.dispatcher(),&captures);
+            auto lowered=lower_native_rdd_execution(sql_rdd,identity,session,{},access.dispatcher(),&captures,{},stage_ids);
             const bool general=!legacy || lowered.query.stages.size()!=1 || !lowered.query.stages.front().native_variants.empty();
             auto compile=parent->services()->open_compile_session();require_range(bool(compile),"Range sample key compile session unavailable");
             auto binding=c::NodeFactory<NativeSortBinding>::make(access,compile->connection(),enclosing,native_rdd_task_output_schema(*parent));
@@ -698,6 +699,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                 query_roots.diagnostics = access.export_root(make_native_read_log_diagnostics(access));
             });
         }
+        NativeJobStageIds stage_ids;
         NativeAdaptiveRevisionDriverDecorator decorate_source_revision;
         auto construction = planning_heap->export_root([&, fixed=std::move(fixed), configure=std::move(configure)](e::PlanningOwnerAccess &access) mutable {
             return native_read_errors([&] {
@@ -739,7 +741,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                 native_read_errors([&] {
                     auto scope=request.activate_captured();
                     return lemo::diagnose_compilation("query.compile.owner",__FILE__,__LINE__,[] { return "planning owner segment"; },[&] {
-                    access.borrow(construction)->next(access,*query_conf,pending,subquery_pending);
+                    access.borrow(construction)->next(access,*query_conf,pending,subquery_pending,jobs?&stage_ids:nullptr,identity,session);
 
                     });
                 });
@@ -768,7 +770,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
             try { (void)e::CurrentAccess::get();on_owner=true; } catch(const std::logic_error &) {}
             require_range(!on_owner,"Range sampling must execute outside the planning owner");
             NativeRangeSamplingInput input(std::move(pending->query),pending->source,std::move(pending->keys),
-                query_conf,request,*jobs,check_execution,std::move(pending->inputs),std::move(pending->captures),pending->general);
+                query_conf,request,*jobs,check_execution,std::move(pending->inputs),std::move(pending->captures),pending->general,jobs?&stage_ids:nullptr);
             constexpr const char *hint_key="spark.sql.execution.rangeExchange.sampleSizePerPartition";
             const auto hint=lemo::diagnose_compilation("preparation.config",__FILE__,__LINE__,[&] {return std::string("key=")+hint_key;},[&] {return internal::config::ConfigHelpers::to_int(query_conf->get_conf_string(hint_key,std::string("100")).value(),hint_key);});
             NativeRangeShuffleFacts facts=lemo::diagnose_compilation("preparation.range",__FILE__,__LINE__,[&] {return "requested_partitions="+std::to_string(pending->requested);},[&] {return NativeRangeShuffleFacts(rdd::RangePartitioner<std::string>(pending->requested,input,true,hint));});
@@ -800,7 +802,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                     rdd=access.cast<const e::PlanningRDD>(c::NodeFactory<e::SQLPlanningRDD>::make(access,writer_input,*query_conf));
                 }
                 check_cancelled();
-                auto result=lower_native_rdd_execution(rdd,identity,session,storage_output_schema,access.dispatcher());
+                auto result=lower_native_rdd_execution(rdd,identity,session,storage_output_schema,access.dispatcher(),nullptr,{},jobs?&stage_ids:nullptr);
                 // The lowerer authenticates the actual grouped Final/requirements
                 // Hash reader and its complete read domain. Admit only that
                 // terminal domain here, before constructing any source controller.

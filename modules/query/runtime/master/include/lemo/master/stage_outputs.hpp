@@ -16,6 +16,8 @@ public:
     StageOutputTracker(std::shared_ptr<const ExecutionPlanSnapshot> plan, std::string query, std::string digest,
                        const std::filesystem::path &directory, std::string request_id = {}, std::string master_session = {});
     ~StageOutputTracker();
+    void begin_job(std::shared_ptr<const ExecutionPlanSnapshot>);
+    void retire_diagnostics(const std::filesystem::path &) noexcept;
     const std::string &query() const { return query_; }
     void selected(SelectedStageOutput output);
     void register_selected(SelectedStageOutput output);
@@ -57,5 +59,6 @@ private:
     ShuffleManager shuffle_;
     std::map<std::string, SelectedStageOutput> pending_;
     AsyncLogFile events_;
+    bool diagnostics_closed_ = false;
 };
 } // namespace lemo
