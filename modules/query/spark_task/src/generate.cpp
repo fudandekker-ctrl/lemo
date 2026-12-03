@@ -1,0 +1,163 @@
+// Spark 4.0.1 GenerateExec/ExplodeBase, 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+// Native adaptation uses the pinned DuckDB 2.0.0 streaming generate_series,
+// length and list_extract kernels; no row evaluator or new fragment capability.
+#include "lemo/spark_task/generate.hpp"
+#include "lemo/catalyst/expressions/generators.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include <duckdb/main/client_context.hpp>
+#include <duckdb/catalog/catalog.hpp>
+#include <duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp>
+#include <duckdb/planner/operator/logical_get.hpp>
+#include <duckdb/planner/operator/logical_projection.hpp>
+#include <duckdb/planner/expression/bound_case_expression.hpp>
+#include <duckdb/planner/expression/bound_cast_expression.hpp>
+#include <duckdb/planner/expression/bound_columnref_expression.hpp>
+#include <duckdb/planner/expression/bound_constant_expression.hpp>
+#include <duckdb/planner/expression/bound_reference_expression.hpp>
+#include <duckdb/planner/expression_iterator.hpp>
+#include <unordered_set>
+#include <duckdb/planner/expression/bound_comparison_expression.hpp>
+
+namespace lemo {
+namespace {
+namespace c = catalyst;
+namespace d = duckdb;
+void require(bool condition, const char *message) {
+    if (!condition) throw std::invalid_argument(message);
+}
+}
+void validate_native_array_generate(const execution::GenerateExec &node) {
+    auto access = c::CurrentAccess::get();
+    const auto explode = access.cast<const c::ExplodeBase>(node.generator());
+    require(explode && (access.cast<const c::Explode>(node.generator()) ||
+        access.cast<const c::PosExplode>(node.generator())) && explode->resolved() &&
+        explode->deterministic(), "native Generate requires a resolved deterministic array Explode/PosExplode");
+    const auto type = explode->child()->data_type().id();
+    require(type == d::LogicalTypeId::LIST || type == d::LogicalTypeId::ARRAY,
+        "native Generate does not implement Map/Inline/Stack or custom generators");
+    const auto fields = explode->element_schema_annotations()->fields();
+    const auto generated = node.generator_output();
+    require(generated.size() == fields.size(), "native Generate output width differs from its element schema");
+    const auto input = node.child()->output();
+    std::unordered_set<c::ExprId, c::ExprIdHash> identities;
+    for (auto attribute : input) identities.insert(attribute->expr_id());
+    for (size_t i = 0; i < fields.size(); ++i) {
+        require(generated[i] && generated[i]->resolved() &&
+            generated[i]->data_type().EqualsIncludingCollation(fields[i].data_type) &&
+            c::same_type_annotations(generated[i]->type_annotations(), fields[i].type_annotations) &&
+            (generated[i]->nullable() || (!node.outer() && !fields[i].nullable)),
+            "native Generate output type/annotation/NULL contract differs from its generator");
+        require(identities.insert(generated[i]->expr_id()).second,
+            "native Generate generated identities overlap its input or each other");
+    }
+    const c::AttributeSeq slots(input);
+    for (auto required : node.required_child_output()) {
+        const auto slot = slots.index_of(required->expr_id());
+        require(slot >= 0 && required->data_type().EqualsIncludingCollation(input[size_t(slot)]->data_type()) &&
+            c::same_type_annotations(required->type_annotations(), input[size_t(slot)]->type_annotations()) &&
+            (required->nullable() || !input[size_t(slot)]->nullable()),
+            "native Generate required output has no actual compatible child slot");
+    }
+}
+
+d::unique_ptr<d::LogicalOperator> compile_native_array_generate(d::Connection &connection,
+        const execution::GenerateExec &node, d::unique_ptr<d::LogicalOperator> input,
+        d::TableIndex capture_index, d::TableIndex parameter_index,
+        d::TableIndex series_index, d::TableIndex output_index) {
+    validate_native_array_generate(node);
+    require(bool(input), "native Generate requires its actual child subtree");
+    require(capture_index != parameter_index && capture_index != series_index && capture_index != output_index &&
+        parameter_index != series_index && parameter_index != output_index && series_index != output_index,
+        "native Generate table indexes must be distinct");
+    input->ResolveOperatorTypes();
+    const auto attributes = node.child()->output();
+    require(input->types.size() == attributes.size(), "native Generate input width differs");
+    for (size_t i = 0; i < attributes.size(); ++i)
+        require(input->types[i].EqualsIncludingCollation(attributes[i]->data_type()), "native Generate input native type differs");
+    const auto explode = c::CurrentAccess::get().cast<const c::ExplodeBase>(node.generator());
+    CatalystExpressionCompiler compiler(connection, c::AttributeSeq(attributes));
+    auto array = compiler.compile(explode->child());
+    require(!array->IsVolatile() && array->IsConsistent(), "native Generate array expression must be deterministic");
+    const auto bindings = input->GetColumnBindings();
+    d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(array, [&](auto &reference, auto &expression) {
+        require(reference.Index() < bindings.size(), "native Generate array reference exceeds child layout");
+        expression = d::make_uniq<d::BoundColumnRefExpression>(reference.GetReturnType(), bindings[reference.Index()]);
+    });
+    if (array->GetReturnType().id() == d::LogicalTypeId::ARRAY)
+        array = d::BoundCastExpression::AddDefaultCastToType(std::move(array),
+            d::LogicalType::LIST(d::ArrayType::GetChildType(explode->child()->data_type())));
+    const auto required = node.required_child_output();
+    const c::AttributeSeq slots(attributes);
+    d::vector<d::unique_ptr<d::Expression>> captured;
+    captured.push_back(std::move(array)); // exactly one evaluation per input row
+    for (auto attribute : required) {
+        const auto slot = size_t(slots.index_of(attribute->expr_id()));
+        captured.push_back(d::make_uniq<d::BoundColumnRefExpression>(input->types[slot], bindings[slot]));
+    }
+    auto capture = d::make_uniq<d::LogicalProjection>(capture_index, std::move(captured));
+    capture->children.push_back(std::move(input));
+    capture->ResolveOperatorTypes();
+    const auto ref = [&](size_t column) -> d::unique_ptr<d::Expression> {
+        return d::make_uniq<d::BoundColumnRefExpression>(capture->types[column], d::ColumnBinding(capture_index, d::ProjectionIndex(column)));
+    };
+    const auto scalar = [&](const std::string &name, d::unique_ptr<d::Expression> left,
+            d::unique_ptr<d::Expression> right = {}) {
+        d::vector<d::unique_ptr<d::Expression>> args;
+        args.push_back(std::move(left));
+        if (right) args.push_back(std::move(right));
+        return bind_native_scalar(connection, "main", name, std::move(args));
+    };
+    const auto positive = [](d::unique_ptr<d::Expression> value) {
+        return d::BoundComparisonExpression::Create(d::ExpressionType::COMPARE_GREATERTHAN,
+            std::move(value), d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(0)));
+    };
+    const auto number = [](int64_t value) -> d::unique_ptr<d::Expression> {
+        return d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(value));
+    };
+    // Spark arrays/position use Int. The checked native cast rejects oversized
+    // arrays instead of wrapping a position; NULL/empty normalize to zero.
+    auto length = scalar("length", ref(0));
+    auto checked = d::BoundCastExpression::AddDefaultCastToType(length->Copy(), d::LogicalType::INTEGER);
+    checked = d::BoundCastExpression::AddDefaultCastToType(std::move(checked), d::LogicalType::BIGINT);
+    auto count = d::make_uniq<d::BoundCaseExpression>(positive(std::move(length)), std::move(checked), number(0));
+    auto end = d::make_uniq<d::BoundCaseExpression>(positive(count->Copy()),
+        scalar("-", count->Copy(), number(1)), number(node.outer() ? 0 : -1));
+    d::vector<d::unique_ptr<d::Expression>> parameters;
+    parameters.push_back(number(0)); parameters.push_back(std::move(end)); parameters.push_back(number(1));
+    parameters.push_back(ref(0));
+    for (size_t i = 0; i < required.size(); ++i) parameters.push_back(ref(i + 1));
+    parameters.push_back(std::move(count));
+    auto seed = d::make_uniq<d::LogicalProjection>(parameter_index, std::move(parameters));
+    seed->children.push_back(std::move(capture));
+    d::unique_ptr<d::LogicalGet> get;
+    connection.context->RunFunctionInTransaction([&] {
+        auto &entry = d::Catalog::GetEntry<d::TableFunctionCatalogEntry>(*connection.context,
+            d::QualifiedName("system", "main", "generate_series"));
+        auto function = entry.functions.GetFunctionByArguments(*connection.context, d::vector<d::LogicalType>(3, d::LogicalType::BIGINT));
+        require(function->in_out_function && function->init_local && function->init_global,
+            "native Generate requires the pinned streaming integer series");
+        get = d::make_uniq<d::LogicalGet>(series_index, d::BoundTableFunction(function), nullptr,
+            d::vector<d::LogicalType>{d::LogicalType::BIGINT}, d::vector<d::Identifier>{d::Identifier("__array_position")});
+    });
+    get->AddColumnId(0);
+    get->input_table_types = d::vector<d::LogicalType>(3, d::LogicalType::BIGINT);
+    for (size_t i = 3; i < seed->expressions.size(); ++i) get->projected_input.push_back(i);
+    get->children.push_back(std::move(seed)); get->ResolveOperatorTypes();
+    const auto generated = get->GetColumnBindings();
+    const auto generated_ref = [&](size_t column) -> d::unique_ptr<d::Expression> {
+        return d::make_uniq<d::BoundColumnRefExpression>(get->types[column], generated[column]);
+    };
+    d::vector<d::unique_ptr<d::Expression>> output;
+    for (size_t i = 0; i < required.size(); ++i) output.push_back(generated_ref(i + 2));
+    if (explode->position()) {
+        auto position = d::BoundCastExpression::AddDefaultCastToType(generated_ref(0), d::LogicalType::INTEGER);
+        if (node.outer()) position = d::make_uniq<d::BoundCaseExpression>(positive(generated_ref(required.size() + 2)),
+            std::move(position), d::make_uniq<d::BoundConstantExpression>(d::Value(d::LogicalType::INTEGER)));
+        output.push_back(std::move(position));
+    }
+    output.push_back(scalar("list_extract", generated_ref(1), scalar("+", generated_ref(0), number(1))));
+    auto result = d::make_uniq<d::LogicalProjection>(output_index, std::move(output));
+    result->children.push_back(std::move(get)); result->ResolveOperatorTypes();
+    return result;
+}
+}

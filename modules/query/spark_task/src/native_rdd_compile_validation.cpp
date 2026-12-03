@@ -1,3 +1,4 @@
+#include "lemo/spark_task/generate.hpp"
 #include "lemo/execution/joins/full_outer_stage_exec.hpp"
 #include "lemo/execution/replicate_rows_exec.hpp"
 #include "lemo/execution/collect_metrics_exec.hpp"
@@ -170,10 +171,24 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
     if (parent && has_local_expand(*parent)) {
         require(node && (::lemo::is_native_projection(node) || access.cast<const e::FilterExec>(node) ||
             (access.cast<const e::BaseLimitExec>(node) && limit_binding) ||
-            (access.cast<const e::SortExec>(node) && sort_binding) || access.cast<const e::ExpandExec>(node) || access.cast<const e::ReplicateRowsExec>(node)),
+            (access.cast<const e::SortExec>(node) && sort_binding) || access.cast<const e::ExpandExec>(node) || access.cast<const e::ReplicateRowsExec>(node) || access.cast<const e::GenerateExec>(node)),
             "Expand requires an actual row-local consumer or certified Limit/Sort cutoff");
         for (const auto &expression : node->expressions())
             require(expression && expression->deterministic(), "Expand requires deterministic row-local consumers");
+    }
+    if (const auto generate = access.cast<const e::GenerateExec>(node)) {
+        require(parent && parent->services() == services && parent->context() == context &&
+            !sort_binding && !limit_binding && node->children().size() == 1 &&
+            node->children()[0]->fast_equals(*parent->region()) &&
+            same_attributes(node->children()[0]->output(), parent->region()->output()),
+            "Generate requires its actual complete same-query parent output");
+        validate_native_array_generate(*generate);
+        const auto layout = native_rdd_output_layout(parent);
+        layout->validate(*parent, native_rdd_task_output_schema(*parent));
+        require(generate->output_ordering().empty() &&
+            *generate->output_partitioning() == *parent->region()->output_partitioning(),
+            "Generate changed its source partitioning or claimed output ordering");
+        return;
     }
     if (const auto replicate = access.cast<const e::ReplicateRowsExec>(node)) {
         require(parent && parent->services() == services && parent->context() == context &&

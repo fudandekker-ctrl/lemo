@@ -1,3 +1,5 @@
+#include "lemo/execution/generate_exec.hpp"
+#include "lemo/catalyst/expressions/generators.hpp"
 #include "lemo/common/compilation_diagnostic_scope.hpp"
 #include "lemo/execution/replicate_rows_exec.hpp"
 #include "lemo/execution/window/window_group_limit_exec.hpp"
@@ -332,6 +334,16 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
         if (const auto collector = plan_cast<const CollectMetricsExec>(node)) {
             visit(collector->child());
             return; // The actual backend qualifies every native aggregate state.
+        }
+        if (const auto generate = plan_cast<const GenerateExec>(node)) {
+            const auto explode = plan_cast<const c::ExplodeBase>(generate->generator());
+            if (!explode || (!plan_cast<const c::Explode>(generate->generator()) &&
+                    !plan_cast<const c::PosExplode>(generate->generator())) || !explode->resolved() ||
+                    !explode->deterministic() || (explode->child()->data_type().id() != duckdb::LogicalTypeId::LIST &&
+                    explode->child()->data_type().id() != duckdb::LogicalTypeId::ARRAY))
+                throw UnsupportedQueryExecutionPath("native Generate currently requires deterministic array Explode/PosExplode");
+            visit(generate->child());
+            return; // Actual slots/schema and streaming-series graph are authenticated by the backend/Worker.
         }
         if (const auto replicate = plan_cast<const ReplicateRowsExec>(node)) {
             visit(replicate->child());

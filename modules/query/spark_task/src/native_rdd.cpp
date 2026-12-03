@@ -1,3 +1,4 @@
+#include "lemo/spark_task/generate.hpp"
 #include "lemo/execution/replicate_rows_exec.hpp"
 #include "lemo/execution/joins/full_outer_stage_exec.hpp"
 #include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
@@ -77,7 +78,8 @@ NativePartitionCoalescer::Groups NativeContiguousPartitionCoalescer::coalesce(in
 namespace {
 void require_non_expand_parent(const NativeBatchPlanningRDD::Ptr &parent) {
     for (auto input = parent; input;) {
-        require(!e::CurrentAccess::get().cast<const e::ExpandExec>(input->region()),
+        require(!e::CurrentAccess::get().cast<const e::ExpandExec>(input->region()) &&
+            !e::CurrentAccess::get().cast<const e::GenerateExec>(input->region()),
             "Expand consumers require a separate execution qualification");
         const auto narrow = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(input);
         if (!narrow) break;
@@ -258,6 +260,12 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::narrow(const e
     auto result = c::NodeFactory<NativeNarrowPlanningRDD>::make(access, actual, parent, services_attachment(), sort_binding, limit_binding);
     (void)native_expand_input(*result);
     return result;
+}
+NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::generate(
+        e::PlanningBorrow<const e::GenerateExec> node, BatchRDDPtr input) const {
+    require(bool(node), "Generate backend requires its actual physical node");
+    validate_native_array_generate(*node);
+    return narrow(node, input);
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::replicate_rows(e::PlanningBorrow<const e::ReplicateRowsExec> node, BatchRDDPtr input) const {
     return narrow(node, input);

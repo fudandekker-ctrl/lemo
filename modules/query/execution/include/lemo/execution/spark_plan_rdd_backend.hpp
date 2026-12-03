@@ -16,6 +16,7 @@ namespace window { class WindowExec; class WindowGroupLimitExec; }
 class CollectMetricsExec;
 class ExpandExec;
 class ReplicateRowsExec;
+class GenerateExec;
 class ProjectExec;
 class UnionExec;
 class CoalesceExec;
@@ -43,6 +44,9 @@ class SparkPlanRDDBackend : public PlanningHeapObject {
 public:
     using Ptr = PlanningBorrow<const SparkPlanRDDBackend>;
     using BatchRDDPtr = PlanningRDD::Ptr;
+    virtual BatchRDDPtr generate(PlanningBorrow<const GenerateExec>, BatchRDDPtr) const {
+        throw std::logic_error("Generate requires its actual native array generator backend");
+    }
     ~SparkPlanRDDBackend() noexcept override = default;
     virtual std::shared_ptr<::lemo::SparkContext> spark_context() const {
         throw std::logic_error("SparkPlan actual application SparkContext unavailable");

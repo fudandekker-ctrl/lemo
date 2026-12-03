@@ -1,3 +1,4 @@
+#include "lemo/execution/generate_exec.hpp"
 #include "lemo/execution/rdd_scan_exec.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
@@ -404,6 +405,7 @@ bool supported_internal_node(const SparkPlan &node) {
         dynamic_cast<const CollectLimitExec *>(&node) || dynamic_cast<const CollectTailExec *>(&node) ||
         dynamic_cast<const TakeOrderedAndProjectExec *>(&node) || dynamic_cast<const UnionExec *>(&node) ||
         dynamic_cast<const CoalesceExec *>(&node) || dynamic_cast<const ExpandExec *>(&node) ||
+        dynamic_cast<const GenerateExec *>(&node) ||
         dynamic_cast<const aggregate::HashAggregateExec *>(&node) ||
         dynamic_cast<const aggregate::SortAggregateExec *>(&node) ||
         dynamic_cast<const joins::BroadcastHashJoinExec *>(&node) ||

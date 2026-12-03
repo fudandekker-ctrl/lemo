@@ -137,7 +137,7 @@ protected:
         hash = hash * 31U + batch_pp_detail::hash(generator_output());
         return hash;
     }
-    PlanningRDD::Ptr do_execute() const override { throw std::logic_error("GenerateExec native execution is not implemented (definition-only translation)"); }
+    PlanningRDD::Ptr do_execute() const override;
     std::string do_produce(Context &context) const override {
         auto access = catalyst::CurrentAccess::get();
         auto role = access.cast<const CodegenSupport>(child());

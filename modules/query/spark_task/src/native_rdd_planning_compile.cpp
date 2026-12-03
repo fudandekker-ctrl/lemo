@@ -1,3 +1,4 @@
+#include "lemo/execution/generate_exec.hpp"
 #include "lemo/execution/joins/full_outer_stage_exec.hpp"
 #include "lemo/execution/replicate_rows_exec.hpp"
 #include "lemo/execution/collect_metrics_exec.hpp"
@@ -624,7 +625,7 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
         aggregate->phase_binding()->request().aggregate_expressions.empty();
     auto fragment=partial_groups ? serialize_native_partial_groups_fragment(connection,plan) :
         native_subquery ? serialize_native_partitioned_subquery_fragment(connection,plan,
-        broadcast_roles.probe_port,{broadcast_roles.build_port}) : candidate ? serialize_native_general_window_group_limit_fragment(connection,plan) : cartesian ? serialize_native_partitioned_nested_loop_fragment(connection,plan,NativeBroadcastJoin{2,1}) : e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(rdd.region()) ? serialize_native_replicate_rows_fragment(connection,plan) : e::CurrentAccess::get().cast<const e::ExpandExec>(rdd.region()) ? serialize_native_expand_fragment(connection,plan) : ordered_join ? serialize_native_ordered_join_fragment(connection,plan,ordered_left_join,ordered_existence_join,ordered_outer_join) : broadcast && broadcast->is_nested_loop() ? serialize_native_partitioned_nested_loop_fragment(connection,plan,broadcast_roles) : broadcast ? (composite_join ? serialize_native_composite_join_fragment(connection,plan,broadcast_roles) :
+        broadcast_roles.probe_port,{broadcast_roles.build_port}) : candidate ? serialize_native_general_window_group_limit_fragment(connection,plan) : cartesian ? serialize_native_partitioned_nested_loop_fragment(connection,plan,NativeBroadcastJoin{2,1}) : e::CurrentAccess::get().cast<const e::GenerateExec>(rdd.region()) ? serialize_native_seeded_generator_fragment(connection,plan) : e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(rdd.region()) ? serialize_native_replicate_rows_fragment(connection,plan) : e::CurrentAccess::get().cast<const e::ExpandExec>(rdd.region()) ? serialize_native_expand_fragment(connection,plan) : ordered_join ? serialize_native_ordered_join_fragment(connection,plan,ordered_left_join,ordered_existence_join,ordered_outer_join) : broadcast && broadcast->is_nested_loop() ? serialize_native_partitioned_nested_loop_fragment(connection,plan,broadcast_roles) : broadcast ? (composite_join ? serialize_native_composite_join_fragment(connection,plan,broadcast_roles) :
         serialize_native_broadcast_fragment(connection,plan,broadcast_roles,lineage==NativeRegionLineage::HashOutput)) :
         lineage==NativeRegionLineage::LocalSort ? serialize_native_local_sort_lineage_fragment(connection,plan) :
         lineage==NativeRegionLineage::HashShuffle ? serialize_native_hash_lineage_fragment(connection,plan) :
@@ -701,7 +702,7 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection
             selection.inputs[0].role==NativeRDDRegionInputRole::Boundary,"Full BNLJ phase changed its complete parent cutoff");
         return compile_native_full_outer_stage_body(*narrow,*selection.inputs[0].storage_schema,storage_schema);
     }
-    if (narrow && (e::CurrentAccess::get().cast<const e::ExpandExec>(narrow->region()) || e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(narrow->region())) && !selection.inputs.empty()) {
+    if (narrow && (e::CurrentAccess::get().cast<const e::ExpandExec>(narrow->region()) || (e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(narrow->region()) || e::CurrentAccess::get().cast<const e::GenerateExec>(narrow->region()))) && !selection.inputs.empty()) {
         require(selection.inputs.size() == 1 && selection.inputs[0].owner == narrow->parent() &&
             selection.inputs[0].boundary == narrow->region()->children()[0] && selection.inputs[0].storage_schema &&
             (selection.inputs[0].role == NativeRDDRegionInputRole::Boundary ||

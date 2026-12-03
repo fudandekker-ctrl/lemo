@@ -1,3 +1,4 @@
+#include "lemo/execution/spark_plan_rdd_backend.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements. See the NOTICE file distributed with
@@ -140,6 +141,14 @@ SparkPlan::Ptr HiveTableScanExec::do_canonicalize() const {
 }
 } // namespace lemo::execution::hive
 
+namespace lemo::execution {
+PlanningRDD::Ptr GenerateExec::do_execute() const {
+    const auto node = catalyst::CurrentAccess::get().cast<const GenerateExec>(self());
+    auto result = rdd_backend()->generate(node, child()->execute());
+    if (!result) throw std::logic_error("Generate backend returned no actual RDD");
+    return result;
+}
+}
 namespace lemo::execution::datasources::v2 {
 AnyWritingSparkTask::Ptr ReplaceDataExec::writing_task() const {
     const auto &projection = projections();

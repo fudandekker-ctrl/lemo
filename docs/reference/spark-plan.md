@@ -26,7 +26,7 @@
 
 | 源码族 | 本批写入 | 明确剩余边界 |
 |---|---|---|
-| 扫描与生成（4） | RowDataSourceScan、ExternalRDDScan、Generate、HiveTableScan；源字段和实际父类/角色，V1 Filter Set去重/无序比较，eager扫描metadata，metrics定义、canonicalize和Hive输出ExprId回溯。 | V1/Hive读取、对象RDD及通用Generator执行仍明确拒绝；没有从V2固定扫描或ReplicateRows推导完整等价。DataSourceScan公共展示/redact及原生metric回传仍沿既有缺口。 |
+| 扫描与生成（4） | RowDataSourceScan、ExternalRDDScan、Generate、HiveTableScan；源字段和实际父类/角色，V1 Filter Set去重/无序比较，eager扫描metadata，metrics定义、canonicalize和Hive输出ExprId回溯。 | V1/Hive读取、对象RDD仍明确拒绝；数组Generator后续已补[原生接线](#native-array-generate)，其余通用Generator仍拒绝；没有从V2固定扫描或ReplicateRows推导完整等价。DataSourceScan公共展示/redact及原生metric回传仍沿既有缺口。 |
 | V2分区命令（6） | Add/Drop/Rename/Show/ShowTable/TruncatePartition；SupportsPartitionManagement/SupportsAtomicPartitionManagement接口保留native单行分区身份、原子批量合同和默认拒绝。 | 后续已写四个命令控制流程及 typed-empty 原生结果，见[行为批次](#basic-pp-behavior-20261203)；两个 SHOW 格式化、真实 provider 和默认策略仍未接通。 |
 | V2写入（6） | Append/OverwriteByExpression/OverwritePartitionsDynamic/ReplaceData/WriteDelta/WriteToDataSourceV2；复用原写父类及eager指标，保留DeltaWrite类型；三类row-level writing任务角色及Replace/Delta选择、Delta lazy身份。 | writeWithV2、postDriverMetrics及行级任务write依赖仍未闭合；未新增通用行对象、codec、Task协议或提交权威。 |
 | 对象/R（4） | MapElements及三类R PP；函数/数组身份、Schema、输出、分布/排序和必要CodegenSupport角色。 | 实际对象、R和Arrow执行未安装；代码生成/行执行缺口保持明确。 |
@@ -71,6 +71,23 @@ BasicOperators顺手接入上述11类LP选择：Generate（保留ReplicateRows�
 
 本地取证入口为 [strategies](../../modules/query/execution/src/spark_strategies.cpp)、[QE 准入](../../modules/query/execution/src/query_execution.cpp)、[RDD backend](../../modules/query/spark_task/src/native_rdd.cpp)、[实际 RDD 与输入校验](../../modules/query/spark_task/src/native_rdd_planning.cpp)、[绑定及输出布局](../../modules/query/spark_task/src/native_rdd_planning_bindings.cpp)、[region 编译](../../modules/query/spark_task/src/native_rdd_planning_compile.cpp)、[图编译入口](../../modules/query/integration/src/native_rdd_execution.cpp)、[计算描述](../../modules/query/integration/src/rdd_graph/computations.cpp) 和 [Stage/附件组装](../../modules/query/integration/src/rdd_graph/attachments.cpp)、[NativeQuery 入口](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query.cpp)。对应 `modules/engine/duckdb/tests/native_*_rdd_test.cpp`、`modules/query/execution/tests/query_execution_native_test.cpp` 与 `modules/query/integration/tests/native_*_rdd_execution_test.cpp` 的断言仅是待运行验证材料，旧报告不认证新增组合。
 
+<a id="native-array-generate"></a>
+### 数组 Generate 的原生执行
+
+GenerateExec 的数组 Explode/PosExplode 已写入 typed backend 与 DuckDB 编译接线。BasicOperators 继续保留原 generator、requiredChildOutput、outer、qualifiedGeneratorOutput 和 child；必要准备与 QueryExecution 仅放行 resolved、确定性的 LIST/ARRAY Explode/PosExplode。实际 backend 再验证父 RDD 的 Context/services、完整输出、原生类型、嵌套注解、NULL 性及 generated ExprId 不与输入或彼此重叠。Map、Inline、Stack、自定义/非确定性 Generator 保持明确拒绝，不把它们标为数组展开能力。
+
+原生编译先对每个输入行捕获一次数组和需要保留的父槽，再用固定 DuckDB 2.0.0 的流式 `generate_series(0, length-1, 1)` 产生下标，通过原生 `list_extract(array, index+1)` 提取元素。PosExplode 输出为零基 INTEGER；原生 checked cast 限定数组长度在 Spark Int 容量内，不允许位置回绕。非空数组保留重复值及 NULL 元素；NULL/空数组在普通模式下不输出，在 outer 模式下各输出一行，位置和元素均 NULL。无输入行或零分区不因 outer 制造一行。定长 ARRAY 沿原生 ARRAY→LIST cast 保留原 NULL 域；没有 C++ 行迭代或单值 Vector 取数。
+
+RDD 保留源分区和真实一对一依赖，不声明输出排序；上方普通 P/F 走已有实际槽位与完整输出证明。Generate 属于行数扩展节点，接入现有 `has_local_expand/native_expand_input` 交接，以完整父输出为 Task 内输入，后续编译不得递归回原输入并重复展开。多层 Generate 也需各自取得完整直接父输出。其余 Sort/Limit/Shuffle/聚合等消费者继续受已有行扩展门禁约束，本批没有认证它们的全部组合。
+
+采用现有 `serialize_native_seeded_generator_fragment` 与 format41/42、RowLocal、单源合同；Worker 恢复复核固定整数序列的实际回调和输入结构，不以函数名称授予资格。没有新增协议版本、Task/Stage 或调度状态权威，没有改动通用 UNNEST 准入。中间列批次、嵌套类型的原生存储视图及 Task 内 region 交接复用既有边界，不新增 BLOB 信封或行 codec。内存、批次、取消与流式算子清理由 DuckDB 和既有 Task 迭代器/完成监听器承担。SQLMetric 定义仍在，但本节点的任务计数回传尚未接入。
+
+实现入口：[数组编译与资格](../../modules/query/spark_task/src/generate.cpp)、[PP执行](../../modules/query/execution/src/batch_pp_definitions.cpp)、[backend](../../modules/query/spark_task/src/native_rdd.cpp)、[完整输出交接](../../modules/query/spark_task/src/native_rdd_compile_narrow.cpp)、[region编译](../../modules/query/spark_task/src/region.cpp)。原生编译失败不变为空结果；跨查询/错误槽位/不支持的 generator 明确失败。
+
+源码依据实际核读 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 GenerateExec（outer、required child 裁剪、terminate）、generators.scala 的数组 ExplodeBase/PosExplode 语义、GeneratorExpressionSuite 与 GeneratorFunctionSuite 的数组/outer/位置和保留父列断言；固定 DuckDB 2.0.0 的 table/range.cpp（逐输入行参数、inclusive end、跨批次 state）、scalar/list/list_extract.cpp（1-based 索引、NULL/OOB 及 native slice）、scalar/string/length.cpp 与 BoundCase/Comparison 定义；静态阅读 range_function_lateral.test、generate_series_null.test 与 test_list_extract.test 的相应断言。DuckDB 源归档 SHA256 为 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`。数组内建 generator 没有自定义 terminate 输出，故本适配不实现通用初始化/terminate evaluator；对应自定义能力保留未实现。
+
+已有 [spark_expand_test.cpp](../../modules/engine/duckdb/tests/spark_expand_test.cpp) 补入独立 DuckDB 实例间序列化/恢复、四种 explode 模式、保留数组父列、重复/NULL、空输入、5000 元素跨批次、定长 ARRAY 与错误 schema/Map 拒绝断言；[native_rdd_test.cpp](../../modules/engine/duckdb/tests/native_rdd_test.cpp) 补 Range 稀疏分区、零分区、OneRow 上的数组 Generate→Filter→Project、owner 释放后两次 Attempt 和资源计数断言。**只写入代码，未编译、未运行这些断言或上游测试、未独立审查、未提交/发布**；这些源码不证明运行通过。PG SQL 前端的数组 SRF/UNNEST 映射不属于本批，当前接线入口为已解析的 Catalyst Generate LP；嵌套类型与所有上层消费者仍受其既有资格约束。
+
 <a id="project-filter-native-contract"></a>
 ### Project/Filter 的源角色与原生执行边界
 
@@ -94,7 +111,7 @@ Filter 的 lazy numOutputRows 沿实际构造 Session/SparkContext 注册，经�
 | Sort | typed backend、实际 sort binding 和 DuckDB lowering 已接入。 | 全局分布、来源与键资格仍受门禁；Spark forced-spill 测试钩子及 JVM 生成未迁移。 |
 | Limit / TopK / Tail | BaseLimit、CollectLimit、TakeOrderedAndProject、CollectTail 均有 typed 执行入口及原生 phase 交接。 | 本地/候选/最终域不可混用；普通入口及来源资格仍按各自 owner，未由静态入口存在证明全部组合可运行。 |
 | Window | WindowExec → backend.window → 已认证输入 → DuckDB 窗口编译存在。 | 需实际完整 Single/Hash 输入及排序；函数/frame、重复身份、NULL/失败组合尚非完整验收。 |
-| Generate | BasicOperators 已选择 GenerateExec，ReplicateRows 有独立专项执行。 | GenerateExec 通用 doExecute 仍直接拒绝；Explode/Inline/Stack 的 outer、NULL/空集合、position、初始化/terminate 和资源清理需逐项原生等价适配，不能由专项替代。 |
+| Generate | BasicOperators 已选择 GenerateExec，ReplicateRows 有独立专项执行。 | 数组 Explode/PosExplode 已补[原生接线](#native-array-generate)，未编译/运行；Map/Inline/Stack、自定义初始化/terminate 和所有消费者组合仍未闭合。 |
 
 ### 同根因工作的完整交付边界
 
@@ -152,7 +169,7 @@ Epic `EPIC-OPERATORS`（Spark 批处理算子完善）：覆盖固定 Spark 4.0.
 | ExternalRDDScanExec | sql/core/src/main/scala/org/apache/spark/sql/execution/ExistingRDD.scala:64 | LeafExecNode, ObjectProducerExec | **定义与必要依赖已补，执行未闭合；未编译/测试**；固定源字段、实际父类/角色、children/expressions/output、复制/相等/hash及诊断已写入。BasicOperators已接对应LP→PP选择；V1/Hive reader、通用对象RDD和Generator的实际原生执行仍未安装；outer/terminate/分区初始化不能由ReplicateRows专项替代。见[本批边界](#batch-pp-definitions-20261203)；OPERATOR-ExternalRDDScanExec |
 | RDDScanExec | sql/core/src/main/scala/org/apache/spark/sql/execution/ExistingRDD.scala:276 | LeafExecNode, StreamSourceAwareSparkPlan, InputRDDCodegen | 补齐批处理字段、复制/canonicalize、InputRDDCodegen、lazy指标及inputRDD；LogicalRDD选择和同查询受控原生RDD适配已写入。 任意JVM/对象RDD、streaming、任务侧指标更新及完整消费者验收仍未完成。 **未编译/测试**；见[行为批次](#basic-pp-behavior-20261203)；OPERATOR-RDDScanExec |
 | ExpandExec | sql/core/src/main/scala/org/apache/spark/sql/execution/ExpandExec.scala:36 | UnaryExecNode, CodegenSupport | 永久 Expand、BasicOperators 和 compile_native_expand 已实现；region 编译消费原生 list/struct/UNNEST，已有本地真实 DuckDB 场景通过。 确认缺口：ExpandExec::do_execute 仍明确抛出 complete DuckDB Task backend；SparkPlanRDDBackend 无 Expand 分支，QE native-ready 未准入。 待核：逐组求值与 list 构造的异常/非确定性等价域、版本化 native 资格及真实 Worker 交接仍待核实。；OPERATOR-ExpandExec |
-| GenerateExec | sql/core/src/main/scala/org/apache/spark/sql/execution/GenerateExec.scala:59 | UnaryExecNode, CodegenSupport | **定义与必要依赖已补，执行未闭合；未编译/测试**；固定源字段、实际父类/角色、children/expressions/output、复制/相等/hash及诊断已写入。BasicOperators已接对应LP→PP选择；V1/Hive reader、通用对象RDD和Generator的实际原生执行仍未安装；outer/terminate/分区初始化不能由ReplicateRows专项替代。见[本批边界](#batch-pp-definitions-20261203)；OPERATOR-GenerateExec |
+| GenerateExec | sql/core/src/main/scala/org/apache/spark/sql/execution/GenerateExec.scala:59 | UnaryExecNode, CodegenSupport | 数组 Explode/PosExplode 的 LP选择、typed backend、原生序列/取元素及完整父输出交接已写入，含 outer/NULL/空数组/零基位置；**未编译/运行**。Map/Inline/Stack、自定义 evaluator、任务指标及完整消费者仍未完成，见[数组原生接线](#native-array-generate)；OPERATOR-GenerateExec |
 | LocalTableScanExec | sql/core/src/main/scala/org/apache/spark/sql/execution/LocalTableScanExec.scala:34 | LeafExecNode, StreamSourceAwareSparkPlan, InputRDDCodegen | 补直接collect/take/tail、原生不可变slice、返回行数driver指标更新及inputRDD缓存。 任务融合扫描指标、全部取消/失败组合及本轮代码运行验收未完成。 **未编译/测试**；见[行为批次](#basic-pp-behavior-20261203)；OPERATOR-LocalTableScanExec |
 | MultiResultExec | sql/core/src/main/scala/org/apache/spark/sql/execution/MultiResultExec.scala:24 | SparkPlan | **定义已翻译，执行未实现**；直接继承 SparkPlan，仅保存有序 children；output 为末 child 的完整输出或空列表，保留重复槽及身份；复制/替换保持节点类型。do_execute 明确拒绝，未接 SQL scripting 或生产策略；见[定义边界](#multi-result-definition)。；OPERATOR-MultiResultExec |
 | SortExec | sql/core/src/main/scala/org/apache/spark/sql/execution/SortExec.scala:40 | UnaryExecNode, BlockingOperatorWithCodegen | 节点、排序/分布要求和 native sort binding/Task 真实接通；局部排序及已汇合 Single 上的全局排序有实现。 确认缺口：native backend 明确拒绝未汇合的 global Sort；Range Shuffle 未安装。 待核：LocalTable/Range 新分片排序路径仅见源码，未对齐当前版本的网络验收；不据旧单 Task 排序报告判全局排序完成。；[BlockingOperatorWithCodegen 抽象](#blocking-codegen-definition)与[本节点组合/接口](#sort-codegen-definition)已补；其他 Sort 定义缺口仍保留。；OPERATOR-SortExec |
