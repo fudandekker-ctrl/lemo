@@ -174,7 +174,11 @@ Hudi、远程 Catalog 和只读外部目录的保护与 cleaner 约束按其原�
 
 目录描述及内表事务可以共享目录注册锁，目录管理变更独占该锁。受管内表的当前及历史描述、布局描述和存在性查询使用表级共享锁。已有的同表独占路径继续独占，包括 Schema 更新、删表发布和快照过期发布。表级读写互斥参考固定 Doris 版本的 [Table.readLock/writeLock](https://github.com/apache/doris/blob/96abadcc8fd3887847b45ee3858e5e8e62907af8/fe/fe-core/src/main/java/org/apache/doris/catalog/Table.java#L165)。元信息 RPC 使用有界执行线程。普通观察请求（目录及 Namespace 描述/列表、表列表、当前/历史表描述、布局与存在性查询）在获取目录注册锁和表锁时检查 RPC 取消/到期；锁竞争采用 `try_lock` 与 10ms 间隔重试，取得锁后再次检查。已排队但尚未执行的请求继续由 transport 出队检查取消。
 
-内部 provider 的当前/历史表描述与布局描述在锁内固定 catalog ID、table ID、元信息 URI、revision 和 ownership，校验历史版本归属及可读性，并登记进程内临时版本保护，然后释放目录锁和表锁。文件读取、解析及结果构造只消费这些固定值，不再按名称查询当前身份或版本；慢读取不阻挡同表 Schema 发布或同名重建。保护按 catalog ID、table ID 和元信息 URI 计数，仅覆盖本次读取的不可变元信息 JSON，不赋予后续业务数据读取权限，也不创建 SQLite 写事务、持久 pin 或自动续租。存在性、目录列表、外部连接器和 BeginRead 的原有边界保持。
+内部 provider 的当前/历史表描述与布局描述在锁内固定 catalog ID、table ID、元信息 URI、revision 和 ownership，校验历史版本归属及可读性，并登记进程内临时版本保护，然后释放目录锁和表锁。文件读取、解析及结果构造只消费这些固定值，不再按名称查询当前身份或版本；慢读取不阻挡同表 Schema 发布或同名重建。保护按 catalog ID、table ID 和元信息 URI 计数，仅覆盖本次读取的不可变元信息 JSON，不赋予后续业务数据读取权限，也不创建 SQLite 写事务、持久 pin 或自动续租。存在性、目录列表和 BeginRead 的原有边界保持。
+
+外部provider的当前表描述在锁内仅复制挂载ID、连接器、仓库位置及请求表坐标，随后释放目录锁和表锁。目录/标记检查、Iceberg元信息读取和Hudi桥接只消费这份owned挂载记录，不在锁外按目录名称重新解析。detach只移除挂载注册，不删除外部来源；在途描述可按原挂载ID返回，后续同名attach取得新挂载ID。该快照只固定本次目录注册关系，不是外部表内容快照或持久pin，原外部历史描述拒绝和来源保留约定不变。外部存在性和列表仍沿原入口，不由本次描述锁范围变更推导全部目录I/O已隔离。
+
+Hudi描述将同一RPC取消检查传入既有20ms进程等待循环；启动前、等待期间及返回前检查取消。启动成功后由RAII保护精确PID，取消、超时或异常均先终止并waitpid回收，再退出桥接临时目录；正常退出检查状态，取消后不返回成功。保留原30秒超时及SIGKILL收敛方式，正式launcher沿原exec Java单进程合同，不声称管理任意派生进程树。客户端先返回取消不代表服务端已退出；本次目录锁已先释放，进程及临时文件仍由实际执行者持有到收敛。
 
 保护登记先于释放表锁。快照过期发布在同一表锁下禁止新获取退休版本；GC 删除每个候选 JSON 前检查临时保护，受保护文件保持未完成，后续维护重试。删表先围栏旧 table ID，再在 purge 开始前检查该身份的临时描述读者；同名新表使用不同身份。正常返回、异常及取消后的实际服务端读取退出均通过 RAII 归还保护，客户端取消或到期本身不提前归还。服务退出先排空 RPC，进程结束即不存在在途描述，重启不恢复临时保护；持久读取 pin 及其恢复仍由原事务合同拥有。
 
@@ -182,9 +186,14 @@ Hudi、远程 Catalog 和只读外部目录的保护与 cleaner 约束按其原�
 
 `BeginReadTransaction` 同样在目录注册锁、表锁等待及开始持久获取前检查 RPC 取消/到期；锁竞争复用上述 `try_lock` 与 10ms 间隔。最后检查通过后，原 `begin_read_transaction` 与固定版本描述继续完整执行，不在持久获取/响应构造中增加取消点。取消仅允许尚未开始的申请退出，不证明远端没有获取；客户端日志和原 `CancelReadAcquisition` 身份围栏仍负责未知结果收敛。读取提交/中止/取消收尾、写入与 Schema 发布的原有状态机和互斥保持不变。
 
+
+外部描述的注册捕获/来源读取分离实际核对固定iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 `SqlCatalog::LoadTable/LoadTableFrom` 与 `SqlCatalogTest` 的加载、改名及不purge删除、`UpdateTableMetadataLocationReturnsAffectedRows`；仅采用先解析身份/位置、再独立读取的原则，不迁移其目录存储。子进程退出核对Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `Utils.executeAndGetOutput/terminateProcess` 和 `UtilsSuite` 的普通终止及忽略SIGTERM场景：采用终止后确认退出及回收原则；保留Lemo现有posix_spawn、单进程launcher和SIGKILL处理，没有引入JVM或Spark的两阶段等待策略。上游测试未运行。
+
+`metadata_runtime` 新增真实元信息RPC与受控单进程桥接场景：慢读取期间detach/同名attach及新描述可完成、旧请求保留旧挂载/来源身份、取消在停服前终止子进程、桥接失败与成功均回收子进程和临时目录。桥接路径通过Service已有组装构造注入，不增加公共RPC或生产故障开关。新增C++代码尚未编译/运行，真实Hudi/Java、慢文件系统和RPC池饱和仍待运行验收。
+
 接纳等待可退出的原则参考固定 Java Iceberg 1.10.0 的 [LockManagers.InMemoryLockManager.acquire](https://github.com/apache/iceberg/blob/apache-iceberg-1.10.0/core/src/main/java/org/apache/iceberg/util/LockManagers.java#L242) 与 [Tasks](https://github.com/apache/iceberg/blob/apache-iceberg-1.10.0/core/src/main/java/org/apache/iceberg/util/Tasks.java#L462) 的获取期限/等待中断处理；Lemo 复用 C++ `try_lock` 和请求取消检查，由 RPC 取消/期限驱动退出，不新增独立锁等待期限、不引入 JVM 中断或改写锁所有权。持久变更后的未知状态继续参考固定 iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 [Transaction::Commit/Abort](https://github.com/apache/iceberg-cpp/blob/62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9/src/iceberg/transaction.cc#L499) 和 `CommitExceptionMakesOutcomeUnknown` / `CommitStateUnknownPreservesExpiredFiles` 测试：未知提交不擅自回滚或清理。独立读取 pin 属于 Lemo 协议，未将其称为上游接口；上游测试未运行。
 
-剩余容量问题：仍在锁接纳等待的未取消请求及已经进入底层文件读取的请求会占用执行线程，可能使其他表排队。锁外读取仅解除内部描述文件 I/O 对目录/表发布锁的占用，不证明共享线程池不会饱和。本合同不承诺强制中断正在进行的文件读取或已开始的持久获取，也没有新增跨表公平性或独立描述线程池。外部 Hudi 描述同步运行桥接进程，慢描述仍可能延迟目录管理变更；开始后的桥接过程维持原有 30 秒超时。
+剩余容量问题：仍在锁接纳等待的未取消请求及已经进入底层文件读取的请求会占用执行线程，可能使其他表排队。锁外读取仅解除内部描述文件 I/O 对目录/表发布锁的占用，不证明共享线程池不会饱和。本合同不承诺强制中断正在进行的文件读取或已开始的持久获取，也没有新增跨表公平性或独立描述线程池。外部描述已采用固定挂载后的锁外读取，Hudi等待检查取消并回收子进程；其同步桥接仍占用RPC执行线程，30秒超时保留，不能据锁释放宣称共享线程池不再饱和。
 
 `metadata_runtime` 的临时描述保护场景覆盖真实 RPC 的当前/历史/布局描述、同版本多个读者、并发 Schema 发布及删表重建、客户端取消早于实际服务端退出、读取异常及快照过期后继续已有读取而拒绝新获取；既有普通观察不等待 SQLite 写事务的场景继续适用。夹具在锁外文件读取入口设置屏障，不能据此声称真实慢 HDFS、进程崩溃窗口或共享线程池饱和均已验收；运行结果以实际 runner 报告为准。
 

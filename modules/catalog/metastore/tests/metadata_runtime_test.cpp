@@ -302,6 +302,92 @@ void metadata_observation_write_lock_contract(const fs::path &root) {
     server.stop(); server.join();
 }
 
+// The test executable is also a single-process bridge: no shell or descendants.
+int external_description_bridge(const fs::path &table,const fs::path &output) {
+    {std::ofstream pid(table/"bridge.pid");pid<<getpid();}
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(30);
+    while(!fs::exists(table/"bridge.release")) {
+        if(std::chrono::steady_clock::now()>=deadline)return 9;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    if(fs::exists(table/"bridge.fail"))return 7;
+    std::string identity;std::ifstream(table/"bridge.identity")>>identity;
+    std::ofstream out(output);
+    out<<"LEMO_HUDI_METADATA 1 "<<std::quoted(identity)<<' '<<std::quoted("version-"+identity)<<'\n';
+    metadata_schema(out,{{1,"x",{TypeKind::BigInt},true}});
+    return out?0:8;
+}
+void external_description_contract(const fs::path &root,const std::string &bridge) {
+    for(unsigned mode=0;mode<3;++mode) {
+        const auto directory=root/std::to_string(mode);
+        const auto old_root=directory/"old",new_root=directory/"new";
+        const auto old_table=old_root/"db"/"orders",new_table=new_root/"db"/"orders";
+        fs::create_directories(old_table/".hoodie");fs::create_directories(new_table/".hoodie");
+        std::ofstream(old_table/"bridge.identity")<<"old-source";
+        std::ofstream(new_table/"bridge.identity")<<"new-source";
+        std::ofstream(new_table/"bridge.release").close();
+        if(mode==2)std::ofstream(old_table/"bridge.fail").close();
+        metadata::Service service(directory/"service",{},{},bridge);
+        NetworkServer server({"127.0.0.1",0},"127.0.0.1",directory/"service");
+        service.install_rpc(server);server.start();MetadataClient client(server.endpoint());
+        client.attach_catalog("outside","hudi-cow-local",old_root.string(),"attach-old");
+        const auto old_id=client.describe_catalog("outside").id;
+        auto stub=wire::Metadata::NewStub(transport_detail::channel_for(server.endpoint()));
+        grpc::ClientContext context;
+        context.set_deadline(std::chrono::system_clock::now()+std::chrono::seconds(15));
+        const auto request=protobuf::to_wire(MetadataTable{"outside","db","orders"});
+        wire::MetadataTableDescription response;
+        auto pending=std::async(std::launch::async,[&] {return stub->DescribeTable(&context,request,&response);});
+        struct Release {fs::path table;~Release(){std::ofstream(table/"bridge.release").close();}} release{old_table};
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        while(!fs::exists(old_table/"bridge.pid")) {
+            check(std::chrono::steady_clock::now()<deadline,"external description did not start its bridge");
+            std::this_thread::yield();
+        }
+        pid_t pid=-1;
+        while(pid<=0) {
+            std::ifstream(old_table/"bridge.pid")>>pid;
+            check(std::chrono::steady_clock::now()<deadline,"bridge PID not published");
+        }
+        auto management=std::async(std::launch::async,[&] {
+            client.detach_catalog("outside","detach-old");
+            client.attach_catalog("outside","hudi-cow-local",new_root.string(),"attach-new");
+            return client.describe_catalog("outside").id;
+        });
+        const bool unlocked=management.wait_for(std::chrono::seconds(2))==std::future_status::ready;
+        if(!unlocked)std::ofstream(old_table/"bridge.release").close();
+        const auto new_id=management.get();
+        check(unlocked && old_id!=new_id,"slow external description retained catalog lock or reused mount identity");
+        const auto current=client.describe_table_v2({"outside","db","orders"});
+        check(current.table.table_id==new_id+":new-source" && current.source_identity=="new-source",
+              "replacement description reused old source/mount identity");
+        if(mode==1) {
+            check(kill(pid,0)==0,"bridge exited before the cancellation trigger");
+            context.TryCancel();
+        }
+        else std::ofstream(old_table/"bridge.release").close();
+        const auto status=pending.get();
+        if(mode==0) {
+            const auto old=protobuf::from_wire(response);
+            check(status.ok() && old.table.table_id==old_id+":old-source" && old.source_identity=="old-source",
+                  "in-flight description followed a detached/replaced catalog name");
+        } else check(!status.ok(),"cancelled or failed external description returned success");
+        if(mode==1) {
+            const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+            while(kill(pid,0)==0) {
+                check(std::chrono::steady_clock::now()<until,"request cancellation did not terminate and reap its bridge");
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            check(errno==ESRCH,"cancelled bridge exit could not be confirmed");
+        }
+        server.stop();server.join(); // All handlers/child guards have exited before checking reap.
+        errno=0;
+        check(waitpid(pid,nullptr,WNOHANG)==-1 && errno==ECHILD,"external description retained an unreaped child");
+        for(const auto &entry:fs::directory_iterator(directory/"service"))
+            check(entry.path().filename().string().rfind("external-description-",0)!=0,
+                  "external bridge response directory survived its owner");
+    }
+}
 struct DescriptionBarrier {
     std::mutex mutex;
     std::condition_variable changed;
@@ -1255,6 +1341,7 @@ void legacy_empty_partition_bounds_contract() {
     }
 }
 int main(int argc, char **argv) {
+    if(argc==4 && std::string(argv[1])=="describe")return external_description_bridge(argv[2],argv[3]);
     auto root = fs::temp_directory_path() / ("lemo-metadata-runtime-" + std::to_string(getpid()));
     try {
         check(argc==2,"metadata service executable required");
@@ -1263,6 +1350,7 @@ int main(int argc, char **argv) {
         metadata_observation_write_lock_contract(root / "observation-write-lock");
         metadata_observation_cancellation_contract(root / "observation-cancellation");
         metadata_observation_before_io_contract(root / "observation-before-io");
+        external_description_contract(root / "external-description",fs::absolute(argv[0]).string());
         metadata_description_lifetime_contract(root / "description-lifetime");
         metadata_description_error_contract(root / "description-error");
         metadata_description_expiration_contract(root / "description-expiration");

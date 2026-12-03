@@ -1047,7 +1047,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
     std::function<void(const std::string &)> description_observer;
     const int rewrite_threshold = manifest_rewrite_threshold();
     explicit Impl(fs::path p, std::function<void(bool)> observer,
-                  std::function<void(const std::string &)> read_observer)
+                  std::function<void(const std::string &)> read_observer, std::string hudi_bridge)
         : root(fs::absolute(p).lexically_normal()), database(root / "catalog.db"),
           publication_observer(std::move(observer)), description_observer(std::move(read_observer)) {
         fs::create_directories(root);
@@ -1105,7 +1105,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
             [this](std::shared_ptr<SqliteStore> source) {
                 return std::make_shared<OwnedIO>(root, warehouse->independent_reader(), std::move(source));
             }, warehouse->location());
-        router = std::make_unique<CatalogRouter>(*provider, root, LEMO_HUDI_BRIDGE);
+        router = std::make_unique<CatalogRouter>(*provider, root, hudi_bridge.empty()?LEMO_HUDI_BRIDGE:std::move(hudi_bridge));
         maintenance_thread=std::thread([this] {maintenance_loop();});
     }
     ~Impl() {
@@ -1719,6 +1719,14 @@ struct Service::Impl : wire::Metadata::CallbackService {
             catalog_read.unlock();
             if (description_observer) description_observer(prepared.description.table.metadata);
             response.table = provider->read_description(std::move(prepared), check);
+            return response;
+        }
+        if (!internal_description && (verb == "table-describe" || verb == "table-layout")) {
+            auto prepared = router->prepare_description(target,call.root);
+            if(table_read.owns_lock())table_read.unlock();
+            if(table_write.owns_lock())table_write.unlock();
+            catalog_read.unlock();
+            response.table = router->read_description(std::move(prepared),check);
             return response;
         }
         if(verb=="catalogs"){response.catalogs=router->catalogs();return response;}
@@ -3316,8 +3324,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
 
 };
 Service::Service(fs::path root, std::function<void(bool)> observer,
-                 std::function<void(const std::string &)> read_observer)
-    : impl_(std::make_unique<Impl>(std::move(root), std::move(observer), std::move(read_observer))) {}
+                 std::function<void(const std::string &)> read_observer, std::string hudi_bridge)
+    : impl_(std::make_unique<Impl>(std::move(root), std::move(observer), std::move(read_observer),std::move(hudi_bridge))) {}
 Service::~Service() = default;
 void Service::install_rpc(NetworkServer &server) {
     if(impl_->rpc_server)throw std::invalid_argument("metadata RPC already installed");
