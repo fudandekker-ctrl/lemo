@@ -914,8 +914,8 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
                     require(expression && expression->deterministic(), "Sample input requires deterministic P/F");
                 input = input->children()[0];
             }
-            require((exact<c::DataSourceV2Relation>(*input) || exact<c::DataSourceV2ScanRelation>(*input)) &&
-                !sample->output().empty(), "Sample currently requires nonempty-column fixed scan input");
+            require(exact<c::DataSourceV2Relation>(*input) || exact<c::DataSourceV2ScanRelation>(*input),
+                "Sample currently requires fixed scan/PF input");
             visit(sample->child()); return;
         }
         // Execution-owned command traits cannot be imported into ingress.

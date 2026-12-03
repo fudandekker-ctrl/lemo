@@ -611,13 +611,18 @@ void sample_source_domains(const Directory &directory) {
         sql_string(file.string()) + " (FORMAT PARQUET,ROW_GROUP_SIZE 2048)");
     const auto fixed = discover_parquet_table({file,file});
     d::DuckDB oracle_database(nullptr); d::Connection connection(oracle_database);
-    for (double fraction : {0.0,0.5,1.0}) for (unsigned shape = 0; shape < 7; ++shape) {
+    for (double fraction : {0.0,0.5,1.0}) for (unsigned shape = 0; shape < 8; ++shape) {
         auto services = Services::create(directory.path / ("sample-" + std::to_string(fraction) + "-" + std::to_string(shape)));
         e::PlanningHeapHost heap; std::shared_ptr<NativeNarrowRDD> core;
         heap.invoke([&](e::PlanningOwnerAccess &) {
             auto root = util::ThreadContext::bind_root(); auto backend = test::native_rdd::backend(services);
             auto physical = planned(fixed, Counter::create(), fraction, 123);
             check(bool(test::native_rdd::cast<e::SampleExec>(physical)), "Sample LP did not select its real PP");
+            if (shape == 7) {
+                auto input = test::native_rdd::cast<e::SampleExec>(physical)->child();
+                auto zero = test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{},input);
+                physical = test::native_rdd::make<e::SampleExec>(0.0,fraction,false,int64_t(123),zero);
+            }
             physical->bind_rdd_backend(backend);
             auto sampled = test::native_rdd::cast<NativeNarrowPlanningRDD>(physical->execute());
             check(sampled && sampled->get_num_partitions() == 2 && sampled->region()->output_ordering().empty(),
@@ -641,10 +646,16 @@ void sample_source_domains(const Directory &directory) {
             if (shape == 1 || shape == 3 || shape == 6) consumer = sorted(consumer);
             if (shape == 6) consumer = test::native_rdd::make<e::ProjectExec>(
                 e::ProjectExec::NamedList{consumer->output()[0],consumer->output()[1],consumer->output()[2]}, consumer);
-            if (shape >= 2) consumer = test::native_rdd::make<e::LocalLimitExec>(shape == 4 ? 0 : 7, consumer);
+            if (shape >= 2 && shape < 7) consumer = test::native_rdd::make<e::LocalLimitExec>(shape == 4 ? 0 : 7, consumer);
             if (shape == 5) consumer = sorted(consumer);
             consumer->bind_rdd_backend(backend);
             sampled = test::native_rdd::cast<NativeNarrowPlanningRDD>(consumer->execute());
+            if (shape == 7) {
+                const auto layout = native_rdd_output_layout(sampled);
+                check(layout->business_attributes().empty() && layout->business_to_storage().empty() &&
+                    layout->row_carrier_ordinal() == std::optional<uint32_t>(0) && layout->storage_schema().size() == 1,
+                    "zero-column Sample exposed a business attribute or lost its private carrier");
+            }
             const auto compiled = compile_native_rdd_region(*sampled);
             check(compiled.computation->required_protocol() == 109 && compiled.computation->region(),
                 "Sample lost its independent capability or complete-input Region");
@@ -678,14 +689,15 @@ void sample_source_domains(const Directory &directory) {
                 "SELECT value,key,key FROM read_parquet(" + sql_string(file.string()) + ") WHERE FALSE" : sql;
             const std::string ordering = " ORDER BY 1 DESC NULLS LAST,2 DESC";
             if (shape == 1 || shape == 3 || shape == 6) oracle_sql = "SELECT * FROM (" + oracle_sql + ")" + ordering;
-            if (shape >= 2) oracle_sql = "SELECT * FROM (" + oracle_sql + ") LIMIT " + (shape == 4 ? "0" : "7");
+            if (shape >= 2 && shape < 7) oracle_sql = "SELECT * FROM (" + oracle_sql + ") LIMIT " + (shape == 4 ? "0" : "7");
             if (shape == 5) oracle_sql = "SELECT * FROM (" + oracle_sql + ")" + ordering;
+            if (shape == 7) oracle_sql = "SELECT 1::BIGINT FROM (" + oracle_sql + ")";
             auto expected = connection.Query(oracle_sql);
             if (expected->HasError()) expected->ThrowError();
             Rows oracle;
             for (d::idx_t row = 0; row < expected->RowCount(); ++row) {
                 std::string value;
-                for (d::idx_t column = 0; column < 3; ++column) {
+                for (d::idx_t column = 0; column < (shape == 7 ? 1U : 3U); ++column) {
                     if (column) value += '|'; const auto cell = expected->Collection().GetValue(column,row);
                     value += cell.IsNull() ? "NULL" : cell.ToString();
                 }

@@ -626,7 +626,7 @@ Task编译仍消费原完整native region/既有codec。普通Source/Shuffle边�
 
 真实ColumnPruning可在COUNTSTAR前保留`Project(empty)`；业务attributes为空仍有原输入行数。`NativeRDDOutputLayout`将同一实际RDD/PP的业务属性、business_to_storage与私有storage schema分开。非零输出维持原identity布局；零业务首域要求真实空Project narrow owner，私有槽为canonical非NULL BIGINT RowWitness，不创建AttributeReference/ExprId或额外物化。预规划layout只描述预期storage，不是native计算资格。
 
-原生编译按实际业务宽度完成region，再在序列化封存前通过`retain_native_row_domains`复用原`retain_row_domains`。借用同一root/bindings/types的`NativeRowDomainBinding`只由实际lifting颁发，layout必须核对真正native结果；每个原输入行保留一个无意义payload，零输入仍零行，不补默认行。跨computation输入使用同owner layout派生的`NativeInputProjection::columns({})`恢复业务零宽，再交原COUNTSTAR编译；旧vector空mapping与typed identity仍表示完整schema，不能含混改义。
+原生编译按实际业务宽度完成region，再在序列化封存前通过`retain_native_row_domains`复用原`retain_row_domains`。借用同一root/bindings/types的`NativeRowDomainBinding`只由实际lifting颁发，layout必须核对真正native结果；每个原输入行保留一个无意义payload，零输入仍零行，不补默认行。跨computation输入使用同owner layout派生的`NativeInputProjection::columns({})`恢复业务零宽，再交原COUNTSTAR编译；限定固定扫描/PF上的Sample现允许沿同一实际父行域传递私有carrier，独立native-root证明及Worker的RowWitness身份透传仍需校验，见[Sample当前接线与未验证范围](spark-plan.md#sample-native-execution)；该增量只有源码及未运行断言，不复用下文历史通过数作为采样验收。旧vector空mapping与typed identity仍表示完整schema，不能含混改义。
 
 固定Spark 4.0.1 `Optimizer.scala:990–993,1072–1078`、`ProjectEvaluatorFactory.scala:32–38`及`InternalRow.scala:114`支持真实零字段行而不改变行袋。固定DuckDB 2.0.0 `PhysicalProjection::Execute`/`ExpressionExecutor::Execute`的cardinality与非空表达式约束、`remove_unused_columns.cpp:761–765`的常量projection，以及原项目row-domain helper共同决定native lifting适配；没有引入C++逐行求值、业务SQL重规划或第二套codec。既有helper其它算子族不因此成为新RDD资格。
 

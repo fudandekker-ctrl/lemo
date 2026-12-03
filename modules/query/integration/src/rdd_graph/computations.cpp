@@ -372,9 +372,21 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
             value_references=passthrough_references(layout->business_attributes(),input_columns);
         }
         const p::NodeId node_id(next_node++);
-        p::NodeDescription description{node_id,{},{{0,p::DatasetId(next_dataset++),
-            layout_columns(*layout,value_references, aggregate_body && !complete_aggregate && !final_aggregate &&
-                aggregate->phase_binding()->request().aggregate_expressions.empty())}},{},{}};
+        auto output_columns = layout_columns(*layout,value_references, aggregate_body && !complete_aggregate && !final_aggregate &&
+            aggregate->phase_binding()->request().aggregate_expressions.empty());
+        if (sample_body && layout->business_attributes().empty()) {
+            require(region.parents.size() == 1 && layout->row_carrier_ordinal() == std::optional<uint32_t>(0),
+                "zero-column Sample lost its private row-domain layout");
+            const auto &parent = outputs.at(region.parents[0]);
+            require(parent.layout->business_attributes().empty() && parent.layout->row_carrier_ordinal() == std::optional<uint32_t>(0) &&
+                parent.schema == output_schema && parent.output.columns.size() == 1 &&
+                parent.output.columns[0].role == p::ValueRole::RowWitness,
+                "zero-column Sample requires its complete actual parent row witness");
+            // Sampling selects row occurrences; the retained private payload
+            // keeps the same value identity just like a business column.
+            output_columns = parent.output.columns;
+        }
+        p::NodeDescription description{node_id,{},{{0,p::DatasetId(next_dataset++),std::move(output_columns)}},{},{}};
         p::FragmentRequest request;request.identity=identity;request.session=session;request.output_schema=output_schema;
         request.hash_lineage=keyed_sort_inputs.count((region.root ? &*region.root : nullptr)) ||
             keyed_readers.count((region.root ? &*region.root : nullptr)) || keyed_finals.count((region.root ? &*region.root : nullptr)) || keyed_outputs.count((region.root ? &*region.root : nullptr));

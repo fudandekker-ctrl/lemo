@@ -99,7 +99,7 @@ auto node(const a::AggregateExecRequest &r,a::HashAggregateSupport support) {
     return test::native_rdd::make<a::HashAggregateExec>(r.required_child_distribution_expressions,r.is_streaming,r.num_shuffle_partitions,
         r.grouping_expressions,r.aggregate_expressions,r.aggregate_attributes,r.initial_input_buffer_offset,r.result_expressions,r.child,std::move(support));
 }
-void sample_aggregate_metadata(const TableDefinition &fixed, bool grouped, double fraction) {
+void sample_aggregate_metadata(const TableDefinition &fixed, bool grouped, double fraction, bool zero_columns = false) {
     e::PlanningHeapHost heap;
     heap.invoke([&](e::PlanningOwnerAccess &) {
         auto thread_root = util::ThreadContext::bind_root();
@@ -107,16 +107,20 @@ void sample_aggregate_metadata(const TableDefinition &fixed, bool grouped, doubl
             "sample aggregate fixture", "complete sampled parent"}; }, NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
         auto services = Services::create(context); auto backend = test::native_rdd::backend(services);
         auto splits = Counter::create(); auto scan = physical_scan(fixed,splits);
-        auto sampled = test::native_rdd::make<e::SampleExec>(0.0,fraction,false,int64_t(123),scan);
+        e::SparkPlan::Ptr input = scan;
+        if (zero_columns) input = test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{},scan);
+        auto sampled = test::native_rdd::make<e::SampleExec>(0.0,fraction,false,int64_t(123),input);
         auto metadata = services->open_compile_session();
-        auto count = bind_native_count(metadata->connection(),sampled->output()[1])->to_aggregate_expression();
-        auto sum = bind_native_sum(metadata->connection(),sampled->output()[1])->to_aggregate_expression();
+        auto count = zero_columns ? bind_native_count_star(metadata->connection())->to_aggregate_expression() :
+            bind_native_count(metadata->connection(),sampled->output()[1])->to_aggregate_expression();
+        a::AggUtils::AggregateList calls{count};
+        if (!zero_columns) calls.push_back(bind_native_sum(metadata->connection(),sampled->output()[1])->to_aggregate_expression());
         a::AggUtils::NamedList groups,results;
         if (grouped) { groups.push_back(sampled->output()[0]); results.push_back(sampled->output()[0]); }
         results.push_back(test::native_rdd::make<c::Alias>(count->result_attribute(),"n"));
-        results.push_back(test::native_rdd::make<c::Alias>(sum->result_attribute(),"s"));
+        if (!zero_columns) results.push_back(test::native_rdd::make<c::Alias>(calls[1]->result_attribute(),"s"));
         a::AggUtils utils(test::native_rdd::make<test::native_rdd::PlannerBackend>(dynamic_cast<Compile &>(*metadata).owner()));
-        auto planned = utils.plan_aggregate_without_distinct(groups,{count,sum},results,sampled).front();
+        auto planned = utils.plan_aggregate_without_distinct(groups,calls,results,sampled).front();
         e::exchange::EnsureRequirementsOptions options; options.num_shuffle_partitions = options.default_num_shuffle_partitions = 2;
         auto prepared = test::native_rdd::make<e::exchange::EnsureRequirements>(true,e::PlanningBorrow<const c::Distribution>{},options)->apply(planned);
         prepared->foreach([&](const e::SparkPlan::Ptr &part) { part->bind_rdd_backend(backend); });
@@ -144,7 +148,7 @@ void sample_aggregate_metadata(const TableDefinition &fixed, bool grouped, doubl
         auto final_code = compile_native_rdd_region(*final);
         check(final_code.computation->required_protocol() != 109, "Final recompiled its sampled source instead of consuming states");
         const auto &producer = *partial->phase_binding(); const auto &consumer = *final->phase_binding();
-        check(producer.states().size() == 2 && producer.buffer_output_ordinals() == consumer.buffer_input_ordinals(),
+        check(producer.states().size() == (zero_columns ? 1U : 2U) && producer.buffer_output_ordinals() == consumer.buffer_input_ordinals(),
             "Sample aggregate changed the complete state slot layout");
         for (size_t i = 0; i < producer.states().size(); ++i)
             check(producer.states()[i]->equals(*consumer.states()[i]), "Sample Final changed native state identity");
@@ -297,6 +301,7 @@ int main(){
         const auto sampled_fixed = discover_parquet_table({first,second,first});
         for (bool grouped : {false,true}) for (double fraction : {0.0,0.5,1.0})
             sample_aggregate_metadata(sampled_fixed,grouped,fraction);
+        for (double fraction : {0.0,0.5,1.0}) sample_aggregate_metadata(sampled_fixed,false,fraction,true);
         std::error_code error;fs::remove_all(directory,error);
         std::cout<<"Native aggregate RDD metadata/codec contracts passed; no Worker execution claimed\n";
     }catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}

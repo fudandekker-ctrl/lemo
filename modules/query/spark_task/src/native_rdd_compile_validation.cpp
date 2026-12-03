@@ -180,8 +180,8 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
     if (const auto sample = access.cast<const e::SampleExec>(node)) {
         require(parent && parent->services() == services && parent->context() == context &&
             !sort_binding && !limit_binding && sample->child()->fast_equals(*parent->region()) &&
-            same_attributes(sample->output(), parent->region()->output()) && !sample->output().empty(),
-            "Sample requires its complete same-query nonempty-column input layout");
+            same_attributes(sample->output(), parent->region()->output()),
+            "Sample requires its complete same-query input layout");
         auto source = parent;
         while (const auto narrow = access.cast<const NativeNarrowPlanningRDD>(source)) {
             require(::lemo::is_native_projection(narrow->region()) || access.cast<const e::FilterExec>(narrow->region()),

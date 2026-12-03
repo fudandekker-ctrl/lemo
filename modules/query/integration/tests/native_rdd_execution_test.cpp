@@ -637,20 +637,33 @@ void sample_aggregate_composition(const Directory &directory) {
     e::PlanningHeapHost host;
     host.invoke([&](e::PlanningOwnerAccess &) {
         auto root = util::ThreadContext::bind_root(); test::initialize_planner_conf();
-        for (bool optional : {false,true}) for (bool grouped : {false,true}) for (double fraction : {0.0,0.5,1.0}) {
+        for (bool optional : {false,true}) for (unsigned form = 0; form < 4; ++form) for (double fraction : {0.0,0.5,1.0}) {
+            const bool grouped = form == 1, zero_columns = form >= 2, empty_input = form == 3;
             const auto number = checks.size();
             auto session = make<Session>(directory.path/("sample-aggregate-services-"+std::to_string(number)));
             if (!optional) session->disable_optional_preparations();
-            auto input = source_only(session,fixed);
+            LP input = source_only(session,fixed);
+            if (empty_input) input = make<c::Filter>(make<c::LessThan>(input->output()[0],make<c::Literal>(d::Value::BIGINT(-1))),input);
             auto sampled = make<c::Sample>(0.0,fraction,false,int64_t(123),input);
-            auto value = sampled->output()[1];
-            auto count = bind_native_count(*session->connection(),value)->to_aggregate_expression();
-            auto sum = bind_native_sum(*session->connection(),value)->to_aggregate_expression();
-            auto avg = bind_native_catalyst_aggregate(*session->connection(),"avg",{value})->to_aggregate_expression();
             c::LogicalPlan::Expressions groups; c::Aggregate::AggregateList results;
-            if (grouped) { groups.push_back(sampled->output()[0]); results.push_back(sampled->output()[0]); }
-            results.push_back(make<c::Alias>(count,"n")); results.push_back(make<c::Alias>(sum,"s")); results.push_back(make<c::Alias>(avg,"a"));
+            if (zero_columns) results.push_back(make<c::Alias>(bind_native_count_star(*session->connection())->to_aggregate_expression(),"n"));
+            else {
+                auto value = sampled->output()[1];
+                auto count = bind_native_count(*session->connection(),value)->to_aggregate_expression();
+                auto sum = bind_native_sum(*session->connection(),value)->to_aggregate_expression();
+                auto avg = bind_native_catalyst_aggregate(*session->connection(),"avg",{value})->to_aggregate_expression();
+                if (grouped) { groups.push_back(sampled->output()[0]); results.push_back(sampled->output()[0]); }
+                results.push_back(make<c::Alias>(count,"n")); results.push_back(make<c::Alias>(sum,"s")); results.push_back(make<c::Alias>(avg,"a"));
+            }
             auto query = make<e::QueryExecution>(session,make<c::Aggregate>(groups,results,sampled));
+            if (zero_columns && !empty_input && optional && fraction == 0.5) {
+                auto public_zero = make<e::QueryExecution>(session,make<c::Project>(c::Project::ProjectList{},sampled));
+                rejects([&] { lower_native_rdd_execution(public_zero->to_rdd(),{p::PlanId(912),0},p::SessionId(913)); },
+                    "zero-column public result");
+            }
+            if (zero_columns) check(query->optimized_plan()->exists([](const LP &node) {
+                const auto sample = cast<c::Sample>(node); return sample && sample->output().empty();
+            }), "default ColumnPruning did not produce the zero-business Sample under COUNT(*)");
             size_t hashes = 0;
             query->executed_plan()->foreach([&](const e::SparkPlan::Ptr &node) {
                 if (cast<e::aggregate::HashAggregateExec>(node)) ++hashes;
@@ -674,12 +687,13 @@ void sample_aggregate_composition(const Directory &directory) {
             const auto paths = std::vector<fs::path>{input_directory.path/"a.parquet",input_directory.path/"b.parquet",input_directory.path/"a.parquet"};
             for (size_t i = 0; i < paths.size(); ++i) {
                 if (i) sampled_sql += " UNION ALL ";
-                sampled_sql += "(SELECT * FROM read_parquet("+sql_string(paths[i].string())+")"+
+                sampled_sql += "(SELECT * FROM (SELECT * FROM read_parquet("+sql_string(paths[i].string())+")"+
+                    (empty_input ? " WHERE key < -1" : "")+")"+
                     (fraction == 0 ? " WHERE FALSE" : " USING SAMPLE bernoulli ("+std::to_string(fraction*100)+
                         " PERCENT) REPEATABLE ("+std::to_string(123+i)+")")+")";
             }
             const auto expected_sql = "WITH sampled AS MATERIALIZED ("+sampled_sql+") SELECT "+
-                std::string(grouped ? "key," : "")+"count(value),sum(value),avg(value) FROM sampled"+(grouped ? " GROUP BY key" : "");
+                std::string(grouped ? "key," : "")+(zero_columns ? "count(*)" : "count(value),sum(value),avg(value)")+" FROM sampled"+(grouped ? " GROUP BY key" : "");
             auto expected = session->connection()->Query(expected_sql); if (expected->HasError()) expected->ThrowError();
             Rows rows;
             while (auto chunk = expected->Fetch()) for (d::idx_t row = 0; row < chunk->size(); ++row) {
@@ -690,7 +704,7 @@ void sample_aggregate_composition(const Directory &directory) {
                 rows.push_back(std::move(line));
             }
             std::sort(rows.begin(),rows.end());
-            if (fraction == 0) check(grouped ? rows.empty() : rows == Rows{"0|NULL|NULL"},
+            if (fraction == 0 || empty_input) check(grouped ? rows.empty() : rows == (zero_columns ? Rows{"0"} : Rows{"0|NULL|NULL"}),
                 "Sample zero-rate aggregate oracle changed grouped/global empty semantics");
             checks.push_back({std::move(execution),directory.path/("sample-aggregate-run-"+std::to_string(number)),rows,0,
                 "Sample Hash Partial/Shuffle/Final differs from independently sampled DuckDB input"});
@@ -701,7 +715,7 @@ void sample_aggregate_composition(const Directory &directory) {
     WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"sample-aggregate-worker-b"); second.start();
     d::DuckDB database(nullptr); d::Connection reader(database);
     for (size_t iteration = 0; iteration <= checks.size(); ++iteration) {
-        const auto &entry = checks.at(iteration == checks.size() ? 1 : iteration);
+        const auto &entry = checks.at(iteration == checks.size() ? 7 : iteration);
         test::RegisteredCoordinator coordinator(entry.directory/std::to_string(iteration),{first.endpoint(),second.endpoint()});
         const auto result_path = coordinator.execute(entry.execution.query);
         auto result = reader.Query("SELECT * FROM read_parquet("+sql_string(result_path.string())+")");
