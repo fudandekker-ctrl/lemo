@@ -151,7 +151,8 @@ metric::SQLMetric::Ptr GenerateExec::native_output_rows_metric(const std::shared
             (!access.cast<const catalyst::Explode>(generator()) &&
              !access.cast<const catalyst::PosExplode>(generator()))) return {};
     const auto type = explode->child()->data_type().id();
-    if (type != duckdb::LogicalTypeId::LIST && type != duckdb::LogicalTypeId::ARRAY) return {};
+    if (type != duckdb::LogicalTypeId::LIST && type != duckdb::LogicalTypeId::ARRAY &&
+            type != duckdb::LogicalTypeId::MAP) return {};
     // An unhosted PP fixture has no source SQLMetric to update. A captured
     // Session with a missing Context still fails through metrics(), as before.
     auto session = access.local(metrics_.get<0>());
