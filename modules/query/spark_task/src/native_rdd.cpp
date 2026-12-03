@@ -4,6 +4,8 @@
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/rdd_scan_exec.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
+#include "lemo/spark_task/existing_rdd.hpp"
+#include "lemo/native_planning/catalyst_local_relation.hpp"
 #include "lemo/spark_task/metrics.hpp"
 #include "lemo/spark_task/scalar_eval.hpp"
 #include "lemo/execution/python/eval_python_exec.hpp"
@@ -186,6 +188,44 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::one_row(
     auto access=e::CurrentAccess::get();
     return c::NodeFactory<NativeOneRowPlanningRDD>::make(access,node,services_attachment());
 }
+NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::rdd_scan(
+        e::PlanningBorrow<const e::RDDScanExec> node) const {
+    require(node && !node->is_one_row() && !node->get_stream(), "native RDDScan requires its ordinary batch input");
+    auto access = e::CurrentAccess::get();
+    const auto source = access.cast<const NativeExistingRDDDescription>(node->rdd());
+    require(bool(source), "RDDScan input has no authenticated native planning view");
+    const auto parent = source->input();
+    require(parent && parent->context() == context() && parent->services() == services(),
+        "RDDScan input belongs to a different Context or query services");
+    const auto input = parent->region()->output(), output = node->output();
+    require(input.size() == output.size(), "RDDScan input width differs from its declared output");
+    e::ProjectExec::NamedList aliases;
+    for (size_t i = 0; i < output.size(); ++i) {
+        require(input[i] && output[i] && output[i]->resolved() &&
+            bool(access.cast<const c::AttributeReference>(output[i])) &&
+            input[i]->data_type().EqualsIncludingCollation(output[i]->data_type()) &&
+            input[i]->nullable() == output[i]->nullable() &&
+            c::same_type_annotations(input[i]->type_annotations(), output[i]->type_annotations()),
+            "RDDScan positional input type/NULL/annotation contract differs");
+        aliases.push_back(c::NodeFactory<c::Alias>::make(access, input[i], output[i]->name(), output[i]->expr_id(),
+            output[i]->qualifier(), std::optional<c::Metadata>(output[i]->metadata())));
+    }
+    const auto projection = c::NodeFactory<e::ProjectExec>::make(access, aliases, parent->region());
+    require(same_attributes(projection->output(), output), "RDDScan native alias mapping changed its declared output");
+    const auto declared = node->output_partitioning();
+    if (access.cast<const c::UnknownPartitioning>(declared)) {
+        require(declared->num_partitions() >= 0 && (declared->num_partitions() == 0 ||
+            declared->num_partitions() == parent->get_num_partitions()), "RDDScan declared partition count differs from its actual RDD");
+    } else {
+        require(*projection->output_partitioning() == *declared,
+            "RDDScan declared partitioning has no actual native input proof");
+    }
+    require(c::SortOrder::ordering_satisfies(projection->output_ordering(), node->output_ordering()),
+        "RDDScan declared ordering has no actual native input proof");
+    // Ordinary native alias projection: keeps the actual parent/dependencies and
+    // fuses into its existing region. No materialization, second reader or Job.
+    return narrow(projection, parent);
+}
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::empty_relation(
         execution::PlanningBorrow<const execution::EmptyRelationExec> node) const {
     auto access=e::CurrentAccess::get();
@@ -194,6 +234,15 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::empty_relation
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::local_table_scan(e::PlanningBorrow<const e::LocalTableScanExec> node) const {
     auto access = e::CurrentAccess::get();
     return c::NodeFactory<NativeLocalTablePlanningRDD>::make(access, node, services_attachment());
+}
+execution::CollectedPlanResult::Ptr NativeSparkPlanRDDBackend::local_table_result(
+        execution::PlanningBorrow<const execution::LocalTableScanExec> node) const {
+    const auto data = qualified_native_local_table_data(node, false);
+    if (!data) return execution::CollectedPlanResult::empty(node->output());
+    auto access = execution::CurrentAccess::get();
+    // Snapshot qualification strips caller control blocks and keeps the exact
+    // native collection/Connection alive. No row extraction or RDD is created.
+    return catalyst::NodeFactory<execution::CollectedPlanResult>::make(access, catalyst_local_relation_data(data));
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::data_source(
         e::PlanningBorrow<const e::datasources::v2::BatchScanExec> node) const {

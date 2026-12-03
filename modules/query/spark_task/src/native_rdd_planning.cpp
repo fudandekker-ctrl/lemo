@@ -207,7 +207,7 @@ execution::PlanningBorrow<const execution::datasources::v2::BatchScanExec> Nativ
 namespace lemo {
 namespace {
 namespace d = duckdb;
-std::shared_ptr<const NativeLocalRelationData> qualified_local_data(execution::PlanningBorrow<const e::LocalTableScanExec> scan) {
+std::shared_ptr<const NativeLocalRelationData> qualified_local_data(execution::PlanningBorrow<const e::LocalTableScanExec> scan, bool for_partition_execution = true) {
     require(scan && !scan->get_stream(), "native LocalTableScan requires a batch leaf");
     auto data=scan->rows()?native_local_relation_data(*scan->rows()):std::shared_ptr<const NativeLocalRelationData>{};
     if (!data) {
@@ -215,11 +215,12 @@ std::shared_ptr<const NativeLocalRelationData> qualified_local_data(execution::P
         return {};
     }
     const auto parallelism=scan->leaf_node_default_parallelism();
-    require(!data->row_count() || (parallelism && *parallelism>0), "native LocalTableScan requires query-owned leafNodeDefaultParallelism");
+    if (for_partition_execution)
+        require(!data->row_count() || (parallelism && *parallelism>0), "native LocalTableScan requires query-owned leafNodeDefaultParallelism");
     require(data->types().size()==scan->output().size() && data->row_count()==scan->row_count(),
         "native LocalTableScan collection schema/cardinality differs");
     // Zero-field rows occupy one private witness in the compiled collection.
-    require(data->types().size()<=10000 && data->row_count()<=10000/std::max<size_t>(1,data->types().size()),
+    if (for_partition_execution) require(data->types().size()<=10000 && data->row_count()<=10000/std::max<size_t>(1,data->types().size()),
         "native LocalTableScan collection exceeds native fragment cell budget");
     const auto output=scan->output();
     std::vector<size_t> nonnull;
@@ -240,6 +241,10 @@ std::shared_ptr<const NativeLocalRelationData> qualified_local_data(execution::P
     return data;
 }
 } // namespace
+std::shared_ptr<const NativeLocalRelationData> qualified_native_local_table_data(
+        execution::PlanningBorrow<const execution::LocalTableScanExec> scan, bool for_partition_execution) {
+    return qualified_local_data(scan, for_partition_execution);
+}
 
 NativeRangePlanningRDD::GCArgs NativeRangePlanningRDD::prepare(execution::PlanningOwnerAccess &access,
         execution::PlanningBorrow<const execution::RangeExec> node, NativePlanningServicesAttachment services) {
@@ -270,7 +275,8 @@ execution::PlanningBorrow<const NativeDataSourcePlanningRDD> NativeRangePlanning
 }
 NativeOneRowPlanningRDD::GCArgs NativeOneRowPlanningRDD::prepare(execution::PlanningOwnerAccess &access,
         execution::SparkPlan::Ptr node, NativePlanningServicesAttachment services) {
-    require(bool(access.cast<const execution::RDDScanExec>(node)) && node->output().empty() && node->children().empty(),
+    const auto scan = access.cast<const execution::RDDScanExec>(node);
+    require(scan && scan->is_one_row() && scan->output().empty() && scan->children().empty() && !scan->get_stream(),
         "OneRowRelation requires its actual zero-column singleton scan");
     auto core=std::shared_ptr<NativeOneRowRDD>(new NativeOneRowRDD(services.context(),services.get()));
     return prepare_base(access,clone_native_region(node),{},NativeRDDCoreAttachment(std::move(core)));

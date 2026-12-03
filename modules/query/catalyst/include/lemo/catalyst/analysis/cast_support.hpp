@@ -42,8 +42,9 @@ protected:
             throw std::logic_error("native Cast factory returned an incompatible descriptor");
         return result;
     }
-private:
+protected:
     CastFactory cast_factory() const { auto access = CurrentAccess::get(); return FieldRead<PreparedCast>::read(access, fields_.get<0>()); }
+private:
     PlanningFields<PreparedCast> fields_;
 };
 } // namespace lemo::catalyst

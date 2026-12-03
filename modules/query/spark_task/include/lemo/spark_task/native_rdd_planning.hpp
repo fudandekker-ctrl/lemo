@@ -11,9 +11,15 @@
 #include <variant>
 
 namespace lemo::execution::window { class WindowGroupLimitExec; }
+namespace lemo::execution { class LocalTableScanExec; }
 namespace lemo {
 // Preserve actual observation owners while detaching ordinary native PP regions.
 execution::SparkPlan::Ptr clone_native_region(execution::SparkPlan::Ptr);
+class NativeLocalRelationData;
+// Fragment budgets/leaf parallelism apply to partition execution only. Direct
+// collection shares the same immutable native data and schema/NULL proof.
+std::shared_ptr<const NativeLocalRelationData> qualified_native_local_table_data(
+    execution::PlanningBorrow<const execution::LocalTableScanExec>, bool for_partition_execution);
 class NativeBatchRDD;
 class NativeDataSourcePlanningRDD;
 class NativeRangePlanningRDD;

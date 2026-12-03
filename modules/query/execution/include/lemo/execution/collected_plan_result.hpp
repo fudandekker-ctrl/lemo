@@ -14,6 +14,9 @@ class CollectedPlanResult final : public PlanningHeapObject {
 public:
     using Ptr = PlanningBorrow<const CollectedPlanResult>;
     using IteratorPtr = NativeBatchIteratorPtr;
+    // Explicitly known-empty output only. This is not an execution fallback:
+    // it retains the declared native types without a query, RDD or engine job.
+    static Ptr empty(const std::vector<catalyst::AttributePtr> &);
     CollectedPlanResult(PlanningOwnerAccess &access, GCArgs &&args) noexcept : PlanningHeapObject(access), data_(args.data) {}
     PlanningBorrow<const catalyst::LocalRelationData> data() const { return catalyst::CurrentAccess::get().local(data_); }
     uint64_t row_count() const { return data()->row_count(); }

@@ -54,8 +54,11 @@ public:
     BatchRDDPtr union_all(execution::PlanningBorrow<const execution::UnionExec>, std::vector<BatchRDDPtr>) const override;
     BatchRDDPtr range(execution::PlanningBorrow<const execution::RangeExec>) const override;
     BatchRDDPtr one_row(execution::PlanningBorrow<const execution::RDDScanExec>) const override;
+    BatchRDDPtr rdd_scan(execution::PlanningBorrow<const execution::RDDScanExec>) const override;
     BatchRDDPtr empty_relation(execution::PlanningBorrow<const execution::EmptyRelationExec>) const override;
     BatchRDDPtr local_table_scan(execution::PlanningBorrow<const execution::LocalTableScanExec>) const override;
+    execution::CollectedPlanResult::Ptr local_table_result(
+        execution::PlanningBorrow<const execution::LocalTableScanExec>) const override;
     BatchRDDPtr data_source(execution::PlanningBorrow<const execution::datasources::v2::BatchScanExec>) const override;
     BatchRDDPtr replicate_rows(execution::PlanningBorrow<const execution::ReplicateRowsExec>, BatchRDDPtr) const override;
     BatchRDDPtr expand(execution::PlanningBorrow<const execution::ExpandExec>, BatchRDDPtr) const override;

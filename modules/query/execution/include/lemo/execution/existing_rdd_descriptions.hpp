@@ -11,10 +11,17 @@ namespace c = catalyst;
 // Pure managed source references. They neither wrap/export a new native RDD,
 // allocate an ID nor own partitions, dependencies, execution or recovery state.
 class ExternalObjectRDDDescription : public PlanningHeapObject {
-protected: explicit ExternalObjectRDDDescription(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
+protected:
+    explicit ExternalObjectRDDDescription(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
+public:
+    virtual std::optional<std::string> name() const { return {}; }
 };
 class InternalRowRDDDescription : public PlanningHeapObject {
 protected: explicit InternalRowRDDDescription(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
+public:
+    virtual std::optional<std::string> name() const { return {}; }
+    virtual bool same_rdd(const InternalRowRDDDescription &other) const { return this == &other; }
+    virtual size_t rdd_hash() const { return std::hash<const void *>{}(this); }
 };
 class LogicalRDDDatasetDescription : public PlanningHeapObject {
 protected: explicit LogicalRDDDatasetDescription(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
@@ -187,12 +194,12 @@ protected:
     }
     bool same_parameters(const c::LogicalPlan &plan) const override {
         const auto &other = static_cast<const LogicalRDD &>(plan);
-        if (rdd() != other.rdd() || !(*output_partitioning() == *other.output_partitioning()) || is_streaming() != other.is_streaming() || get_stream() != other.get_stream() || output().size() != other.output().size()) return false;
+        if (!rdd()->same_rdd(*other.rdd()) || !(*output_partitioning() == *other.output_partitioning()) || is_streaming() != other.is_streaming() || get_stream() != other.get_stream() || output().size() != other.output().size()) return false;
         const auto lhs = expression_arguments(), rhs = other.expression_arguments(); if (lhs.size() != rhs.size()) return false;
         for (size_t i = 0; i < lhs.size(); ++i) if (!lhs[i]->fast_equals(*rhs[i])) return false; return true;
     }
     size_t parameter_hash() const override {
-        auto access = c::CurrentAccess::get(); size_t hash = access.identity_hash(rdd()) ^ (get_stream() ? access.identity_hash(get_stream()) : 0) ^ static_cast<size_t>(is_streaming());
+        auto access = c::CurrentAccess::get(); size_t hash = rdd()->rdd_hash() ^ (get_stream() ? access.identity_hash(get_stream()) : 0) ^ static_cast<size_t>(is_streaming());
         // Non-expression Partitioning has value equality but no generic native
         // value hash; class hash is conservative and permits collisions.
         hash ^= typeid(*output_partitioning()).hash_code(); for (auto expression : expression_arguments()) hash = hash * 31U + expression->hash_code(); return hash;

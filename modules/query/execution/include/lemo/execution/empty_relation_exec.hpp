@@ -17,9 +17,11 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "lemo/execution/spark_plan.hpp"
+#include "lemo/execution/input_rdd_codegen.hpp"
 #include "lemo/catalyst/plans/logical/logical_plan.hpp"
 namespace lemo::execution {
-class EmptyRelationExec final : public LeafExecNode {
+class EmptyRelationExec final : public InputRDDCodegenNode<LeafExecNode> {
+    using Shape = InputRDDCodegenNode<LeafExecNode>;
     using Stored = std::tuple<cppgc::Member<const catalyst::LogicalPlan>,
         std::vector<cppgc::Member<const catalyst::Attribute>>>;
     struct GCArgs { GCBase base; Stored fields; };
@@ -35,12 +37,20 @@ public:
         auto access = catalyst::CurrentAccess::get();
         return catalyst::FieldRead<std::tuple_element_t<1, Stored>>::read(access, fields_.get<1>());
     }
-    void Trace(cppgc::Visitor *visitor) const override { LeafExecNode::Trace(visitor); fields_.Trace(visitor); }
+    void Trace(cppgc::Visitor *visitor) const override { Shape::Trace(visitor); fields_.Trace(visitor); input_rdd_.Trace(visitor); }
+    PlanningRDD::Ptr input_rdd() const override;
     std::string node_name() const override { return "EmptyRelation"; }
     std::string arg_string(int32_t) const override { return "[plan_id=" + std::to_string(id()) + ']'; }
     std::string code_arguments() const override { return logical()->as_code(); }
     JsonFields json_fields() const override { return {{"logical", logical()->to_json()}}; }
+    CollectedPlanResult::Ptr execute_collect() const override { return CollectedPlanResult::empty(output()); }
+    CollectedPlanResult::Ptr execute_take(int32_t) const override { return CollectedPlanResult::empty(output()); }
+    CollectedPlanResult::Ptr execute_tail(int32_t) const override { return CollectedPlanResult::empty(output()); }
+    using SparkPlan::generate_tree_string;
+    void generate_tree_string(int32_t depth, LastChildren, TreeStringAppend, bool verbose,
+        std::string prefix, bool add_suffix, int32_t max_fields, bool print_node_id, int32_t indent = 0) const override;
 protected:
+    bool create_unsafe_projection() const override { return false; }
     Expressions expression_arguments() const override { return {}; }
     Ptr copy_with_children(Children) const override;
     Ptr copy_with_expressions(Expressions) const override;
@@ -54,5 +64,6 @@ protected:
 private:
     catalyst::PlanningFields<cppgc::Member<const catalyst::LogicalPlan>,
         std::vector<cppgc::Member<const catalyst::Attribute>>> fields_;
+    mutable catalyst::PlanningStageState<PlanningRDD> input_rdd_;
 };
 } // namespace lemo::execution

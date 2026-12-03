@@ -1,6 +1,14 @@
 #include "lemo/execution/replicate_rows_exec.hpp"
 #include "lemo/catalyst/expressions/replicate_rows.hpp"
 #include "lemo/execution/rdd_scan_exec.hpp"
+#include "lemo/execution/external_rdd_scan_exec.hpp"
+#include "lemo/execution/generate_exec.hpp"
+#include "lemo/execution/r_object_execs.hpp"
+#include "lemo/execution/python/batch_python_execs.hpp"
+#include "lemo/catalyst/plans/logical/python_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/python_group_descriptions.hpp"
+#include "lemo/catalyst/plans/logical/python_batch_map_descriptions.hpp"
+
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -248,6 +256,46 @@ BasicOperators::Candidates BasicOperators::apply(const catalyst::LogicalPlan::Pt
         if (!session) throw UnsupportedQueryExecutionPath("command result planning requires its active query Session");
         return {c::NodeFactory<CommandResultExec>::make(access, result->output(), result->command_physical_plan(), result->rows(), session)};
     }
+    // Fixed SparkStrategies.BasicOperators branches. These select source PP
+    // definitions only; native-ready checks and execution providers remain
+    // independent and must not admit an unsupported Task as a successful empty.
+    if (auto existing = access.cast<const LogicalRDD>(plan)) {
+        if (existing->is_streaming()) throw UnsupportedQueryExecutionPath("LogicalRDD streaming is outside batch planning");
+        return {c::NodeFactory<RDDScanExec>::make(access, existing->output(), existing->rdd(), "ExistingRDD",
+            existing->output_partitioning(), existing->output_ordering(), existing->get_stream())};
+    }
+    if (auto external = access.cast<const ExternalRDD>(plan))
+        return {c::NodeFactory<ExternalRDDScanExec>::make(access, external->output_obj_attr(), external->rdd())};
+    if (auto batch = access.cast<const c::MapInPandas>(plan))
+        return {c::NodeFactory<python::MapInPandasExec>::make(access, batch->function_expr(), batch->output(),
+            batch->is_barrier(), batch->profile(), plan_later(batch->child()))};
+    if (auto batch = access.cast<const c::MapInArrow>(plan))
+        return {c::NodeFactory<python::MapInArrowExec>::make(access, batch->function_expr(), batch->output(),
+            batch->is_barrier(), batch->profile(), plan_later(batch->child()))};
+    if (auto grouped = access.cast<const c::FlatMapGroupsInPandas>(plan))
+        return {c::NodeFactory<python::FlatMapGroupsInPandasExec>::make(access, grouped->grouping_attributes(),
+            grouped->function_expr(), grouped->output(), plan_later(grouped->child()))};
+    if (auto grouped = access.cast<const c::FlatMapGroupsInArrow>(plan))
+        return {c::NodeFactory<python::FlatMapGroupsInArrowExec>::make(access, grouped->grouping_attributes(),
+            grouped->function_expr(), grouped->output(), plan_later(grouped->child()))};
+    if (auto grouped = access.cast<const c::FlatMapCoGroupsInPandas>(plan))
+        return {c::NodeFactory<python::FlatMapCoGroupsInPandasExec>::make(access, grouped->left_attributes(), grouped->right_attributes(),
+            grouped->function_expr(), grouped->output(), plan_later(grouped->left()), plan_later(grouped->right()))};
+    if (auto grouped = access.cast<const c::FlatMapCoGroupsInArrow>(plan))
+        return {c::NodeFactory<python::FlatMapCoGroupsInArrowExec>::make(access, grouped->left_attributes(), grouped->right_attributes(),
+            grouped->function_expr(), grouped->output(), plan_later(grouped->left()), plan_later(grouped->right()))};
+    if (auto batch = access.cast<const c::MapPartitionsInRWithArrow>(plan))
+        return {c::NodeFactory<MapPartitionsInRWithArrowExec>::make(access, batch->func(), batch->package_names(),
+            batch->broadcast_vars(), batch->input_schema(), batch->output(), plan_later(batch->child()))};
+    if (auto grouped = access.cast<const c::FlatMapGroupsInR>(plan))
+        return {c::NodeFactory<FlatMapGroupsInRExec>::make(access, grouped->func(), grouped->package_names(),
+            grouped->broadcast_vars(), grouped->input_schema(), grouped->output_schema(), grouped->key_deserializer(),
+            grouped->value_deserializer(), grouped->grouping_attributes(), grouped->data_attributes(),
+            grouped->output_obj_attr(), plan_later(grouped->child()))};
+    if (auto grouped = access.cast<const c::FlatMapGroupsInRWithArrow>(plan))
+        return {c::NodeFactory<FlatMapGroupsInRWithArrowExec>::make(access, grouped->func(), grouped->package_names(),
+            grouped->broadcast_vars(), grouped->input_schema(), grouped->output(), grouped->key_deserializer(),
+            grouped->grouping_attributes(), plan_later(grouped->child()))};
     if (auto object = access.cast<const c::DeserializeToObject>(plan))
         return {c::NodeFactory<DeserializeToObjectExec>::make(access, object->deserializer(), object->output_obj_attr(), plan_later(object->child()))};
     if(const auto sort=catalyst::CurrentAccess::get().cast<const c::Sort>(plan))return {catalyst::NodeFactory<SortExec>::make(access, sort->order(),sort->global(),plan_later(sort->child()))};
@@ -279,7 +327,10 @@ BasicOperators::Candidates BasicOperators::apply(const catalyst::LogicalPlan::Pt
     }
     if (const auto generate = access.cast<const c::Generate>(plan)) {
         const auto replicate = access.cast<const c::ReplicateRows>(generate->generator());
-        if (!replicate || generate->outer() || generate->qualifier()) return {};
+        if (!replicate || generate->outer() || generate->qualifier())
+            return {c::NodeFactory<GenerateExec>::make(access, generate->generator(),
+                generate->required_child_output(), generate->outer(), generate->qualified_generator_output(),
+                plan_later(generate->child()))};
         SparkPlan::Expressions arguments;
         for (const auto &argument : replicate->children()) arguments.push_back(argument);
         const auto required = generate->required_child_output();

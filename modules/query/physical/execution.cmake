@@ -1,5 +1,7 @@
 # Included from the project root; source paths remain root-relative.
 lemo_module(lemo_spark_execution
+  modules/query/execution/src/batch_pp_definitions.cpp
+  modules/query/execution/src/rdd_scan_exec.cpp
   modules/query/execution/src/python/extract_python_udfs.cpp
   modules/query/execution/src/command/v2/drop_variable_exec.cpp
   modules/query/execution/src/command/v2/set_variable_exec.cpp
