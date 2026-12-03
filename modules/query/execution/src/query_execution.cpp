@@ -336,13 +336,14 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             return; // The actual backend qualifies every native aggregate state.
         }
         if (const auto generate = plan_cast<const GenerateExec>(node)) {
-            const auto explode = plan_cast<const c::ExplodeBase>(generate->generator());
-            if (!explode || (!plan_cast<const c::Explode>(generate->generator()) &&
-                    !plan_cast<const c::PosExplode>(generate->generator())) || !explode->resolved() ||
-                    !explode->deterministic() || (explode->child()->data_type().id() != duckdb::LogicalTypeId::LIST &&
-                    explode->child()->data_type().id() != duckdb::LogicalTypeId::ARRAY &&
-                    explode->child()->data_type().id() != duckdb::LogicalTypeId::MAP))
-                throw UnsupportedQueryExecutionPath("native Generate currently requires deterministic array/Map Explode/PosExplode");
+            const auto collection = plan_cast<const c::CollectionGenerator>(generate->generator());
+            const bool inline_generator = bool(plan_cast<const c::Inline>(generate->generator()));
+            if (!collection || (!plan_cast<const c::Explode>(generate->generator()) &&
+                    !plan_cast<const c::PosExplode>(generate->generator()) && !inline_generator) || !collection->resolved() ||
+                    !collection->deterministic() || (collection->collection_type().id() != duckdb::LogicalTypeId::LIST &&
+                    collection->collection_type().id() != duckdb::LogicalTypeId::ARRAY &&
+                    (inline_generator || collection->collection_type().id() != duckdb::LogicalTypeId::MAP)))
+                throw UnsupportedQueryExecutionPath("native Generate requires deterministic array/Map Explode/PosExplode or array-of-struct Inline");
             visit(generate->child());
             return; // Actual slots/schema and streaming-series graph are authenticated by the backend/Worker.
         }

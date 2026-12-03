@@ -1,6 +1,6 @@
 // Spark 4.0.1 GenerateExec/ExplodeBase, 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 // Native adaptation uses the pinned DuckDB 2.0.0 streaming generate_series,
-// length, list_extract and map_entries kernels; no row evaluator or new fragment capability.
+// length, list_extract, struct extraction and map_entries kernels; no row evaluator or new fragment capability.
 #include "lemo/spark_task/generate.hpp"
 #include "lemo/catalyst/expressions/generators.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
@@ -29,13 +29,15 @@ void require(bool condition, const char *message) {
 void validate_native_collection_generate(const execution::GenerateExec &node) {
     auto access = c::CurrentAccess::get();
     const auto explode = access.cast<const c::ExplodeBase>(node.generator());
-    require(explode && (access.cast<const c::Explode>(node.generator()) ||
-        access.cast<const c::PosExplode>(node.generator())) && explode->resolved() &&
-        explode->deterministic(), "native Generate requires a resolved deterministic array/Map Explode/PosExplode");
-    const auto type = explode->child()->data_type().id();
-    require(type == d::LogicalTypeId::LIST || type == d::LogicalTypeId::ARRAY || type == d::LogicalTypeId::MAP,
-        "native Generate does not implement Inline/Stack or custom generators");
-    const auto fields = explode->element_schema_annotations()->fields();
+    const auto inline_generator = access.cast<const c::Inline>(node.generator());
+    require((inline_generator || access.cast<const c::Explode>(node.generator()) ||
+        access.cast<const c::PosExplode>(node.generator())) && node.generator()->resolved() &&
+        node.generator()->deterministic(), "native Generate requires resolved deterministic Explode/PosExplode/Inline");
+    const auto collection_input = inline_generator ? inline_generator->child() : explode->child();
+    const auto type = collection_input->data_type().id();
+    require(type == d::LogicalTypeId::LIST || type == d::LogicalTypeId::ARRAY || (!inline_generator && type == d::LogicalTypeId::MAP),
+        "native Generate requires an array or Map; Stack and custom generators are not implemented");
+    const auto fields = node.generator()->element_schema_annotations()->fields();
     const auto generated = node.generator_output();
     require(generated.size() == fields.size(), "native Generate output width differs from its element schema");
     const auto input = node.child()->output();
@@ -74,10 +76,13 @@ d::unique_ptr<d::LogicalOperator> compile_native_collection_generate(d::Connecti
     require(input->types.size() == attributes.size(), "native Generate input width differs");
     for (size_t i = 0; i < attributes.size(); ++i)
         require(input->types[i].EqualsIncludingCollation(attributes[i]->data_type()), "native Generate input native type differs");
-    const auto explode = c::CurrentAccess::get().cast<const c::ExplodeBase>(node.generator());
+    auto access = c::CurrentAccess::get();
+    const auto explode = access.cast<const c::ExplodeBase>(node.generator());
+    const auto inline_generator = access.cast<const c::Inline>(node.generator());
+    const auto collection_input = inline_generator ? inline_generator->child() : explode->child();
     CatalystExpressionCompiler compiler(connection, c::AttributeSeq(attributes));
-    const bool is_map = explode->child()->data_type().id() == d::LogicalTypeId::MAP;
-    auto collection = compiler.compile(explode->child());
+    const bool is_map = collection_input->data_type().id() == d::LogicalTypeId::MAP;
+    auto collection = compiler.compile(collection_input);
     require(!collection->IsVolatile() && collection->IsConsistent(), "native Generate collection expression must be deterministic");
     const auto bindings = input->GetColumnBindings();
     d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(collection, [&](auto &reference, auto &expression) {
@@ -86,7 +91,7 @@ d::unique_ptr<d::LogicalOperator> compile_native_collection_generate(d::Connecti
     });
     if (collection->GetReturnType().id() == d::LogicalTypeId::ARRAY)
         collection = d::BoundCastExpression::AddDefaultCastToType(std::move(collection),
-            d::LogicalType::LIST(d::ArrayType::GetChildType(explode->child()->data_type())));
+            d::LogicalType::LIST(d::ArrayType::GetChildType(collection_input->data_type())));
     if (is_map) {
         // Convert the captured Map to its native entry list. Keys and values
         // retain one shared index/ordering; never perform independent lookups.
@@ -157,14 +162,22 @@ d::unique_ptr<d::LogicalOperator> compile_native_collection_generate(d::Connecti
     };
     d::vector<d::unique_ptr<d::Expression>> output;
     for (size_t i = 0; i < required.size(); ++i) output.push_back(generated_ref(i + 2));
-    if (explode->position()) {
+    if (explode && explode->position()) {
         auto position = d::BoundCastExpression::AddDefaultCastToType(generated_ref(0), d::LogicalType::INTEGER);
         if (node.outer()) position = d::make_uniq<d::BoundCaseExpression>(positive(generated_ref(required.size() + 2)),
             std::move(position), d::make_uniq<d::BoundConstantExpression>(d::Value(d::LogicalType::INTEGER)));
         output.push_back(std::move(position));
     }
     auto element = scalar("list_extract", generated_ref(1), scalar("+", generated_ref(0), number(1)));
-    if (is_map) {
+    if (inline_generator) {
+        // Source Inline binds fields by ordinal, independently of field/output
+        // names. NULL struct elements and missing outer elements retain one
+        // generated row and propagate NULL through native field extraction.
+        const auto name = element->GetReturnType().id() == d::LogicalTypeId::TUPLE ? "struct_extract" : "struct_extract_at";
+        const auto width = node.generator_output().size();
+        for (size_t i = 0; i < width; ++i)
+            output.push_back(scalar(name, element->Copy(), number(int64_t(i + 1))));
+    } else if (is_map) {
         const auto field_name = [](const char *name) -> d::unique_ptr<d::Expression> {
             return d::make_uniq<d::BoundConstantExpression>(d::Value(name));
         };

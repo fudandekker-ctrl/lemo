@@ -96,7 +96,8 @@ NativeRDDCompiledRegion compile_native_expand_body(const NativeNarrowPlanningRDD
 NativeRDDCompiledRegion compile_native_expand_output(const NativeNarrowPlanningRDD &rdd,
         const std::optional<Schema> &output_storage) {
     const auto actual = e::CurrentAccess::get().cast<const e::ExpandExec>(rdd.region());
-    require(actual && actual->output().empty(), "Expand row-domain output requires its actual zero-business owner");
+    const auto generate = e::CurrentAccess::get().cast<const e::GenerateExec>(rdd.region());
+    require((actual || generate) && rdd.region()->output().empty(), "Expand/Generate row-domain output requires its actual zero-business owner");
     auto layout = native_rdd_output_layout(rdd.self(), output_storage);
     NativeTaskSource source; source.port = 1; source.identity = "__native_expand_private_marker";
     source.schema = native_rdd_task_output_schema(rdd);
@@ -104,7 +105,7 @@ NativeRDDCompiledRegion compile_native_expand_output(const NativeNarrowPlanningR
     require(bool(session), "Expand row-domain compile session unavailable");
     auto &connection = session->connection(); auto binder = d::Binder::CreateBinder(*connection.context);
     NativeLogicalPlan plan;
-    plan.root = compile_native_boundary_input(connection, actual->output(), source, *binder, NativeInputProjection::columns({}));
+    plan.root = compile_native_boundary_input(connection, rdd.region()->output(), source, *binder, NativeInputProjection::columns({}));
     const auto proof = retain_native_row_domains(plan.root, *binder); layout->validate_native(rdd, *plan.root, proof);
     plan.root->ResolveOperatorTypes(); plan.types = plan.root->types;
     for (const auto &field : layout->storage_schema()) plan.names.emplace_back(field.name);

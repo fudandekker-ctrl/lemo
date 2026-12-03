@@ -262,9 +262,9 @@ void array_generate_contract() {
     auto map_node = planning_node<e::GenerateExec>(map_generator, e::SparkPlan::Attributes{}, false, fields,
         planning_node<Input>(e::SparkPlan::Attributes{map}, planning_node<c::UnknownPartitioning>(1)));
     lemo::validate_native_collection_generate(*map_node);
-    auto unsupported = planning_node<e::GenerateExec>(planning_node<c::Inline>(array), e::SparkPlan::Attributes{},
+    auto invalid_inline = planning_node<e::GenerateExec>(planning_node<c::Inline>(array), e::SparkPlan::Attributes{},
         false, e::SparkPlan::Attributes{}, leaf);
-    rejects([&] { lemo::validate_native_collection_generate(*unsupported); }, "Explode/PosExplode");
+    rejects([&] { lemo::validate_native_collection_generate(*invalid_inline); }, "resolved deterministic");
 }
 void map_generate_contract() {
     for (bool positional : {false, true}) for (bool outer : {false, true}) {
@@ -358,6 +358,105 @@ void map_generate_contract() {
         result->Collection().GetValue(2, 0) == d::Value::LIST(d::LogicalType::VARCHAR, {d::Value("x"), d::Value(d::LogicalType::VARCHAR)}) &&
         result->Collection().GetValue(2, 1) == d::Value::LIST(d::LogicalType::VARCHAR, {}),
         "Map Generate lost nested value type/NULLs or entry pairing");
+}
+void inline_generate_contract() {
+    for (bool outer : {false, true}) {
+        d::DuckDB database(nullptr); d::Connection sender(database);
+        const auto id = attribute("id");
+        const auto list = d::LogicalType::LIST(d::LogicalType::INTEGER);
+        const auto record = d::LogicalType::STRUCT({{"second", d::LogicalType::INTEGER}, {"first", list}});
+        const auto type = d::LogicalType::LIST(record);
+        const auto metadata = c::MetadataBuilder().put("kept", true).build();
+        const auto fields_annotation = c::TypeAnnotations::struct_type(record, {
+            {"second", d::LogicalType::INTEGER, false, metadata, {}},
+            {"first", list, true, {}, c::TypeAnnotations::collection(list, true, {})}});
+        const auto items = planning_node<c::AttributeReference>("items", type, true, c::Metadata{}, c::ExprId::new_expr_id(),
+            std::vector<std::string>{}, c::TypeAnnotations::collection(type, true, fields_annotation));
+        const auto leaf = planning_node<Input>(e::SparkPlan::Attributes{id, items}, planning_node<c::UnknownPartitioning>(2));
+        const auto generator = planning_node<c::Inline>(items);
+        auto access = c::CurrentAccess::get();
+        auto fields = c::LocalRelation::from_schema(access, c::PlanSchema{generator->element_schema_annotations()->fields()})->output();
+        check(fields.size() == 2 && fields[0]->nullable() && fields[0]->metadata().contains("kept") &&
+            fields[1]->type_annotations()->contains_null().value_or(false), "Inline lost recursive NULL refinement/metadata");
+        fields[0] = fields[0]->with_name("first")->with_qualifier({"out"});
+        fields[1] = fields[1]->with_name("second")->with_qualifier({"out"});
+        if (outer) for (auto &field : fields) field = field->with_nullability(true);
+        const auto node = planning_node<e::GenerateExec>(generator, e::SparkPlan::Attributes{id, items}, outer, fields, leaf);
+        lemo::NativeFragmentSource source{1, "inline-generate-input", {"id", "items"}, {id->data_type(), type}};
+        lemo::register_native_fragment_source(sender, source);
+        uint64_t next = 70000;
+        lemo::NativeTaskRegionOptions options; options.allocate_index = [&] { return d::TableIndex(next++); };
+        lemo::NativeTaskInputBinding binding{leaf, [](d::Connection &connection, const lemo::NativeTaskIndexAllocator &) {
+            return input(connection, "SELECT * FROM " + lemo::native_source_function(1) + "()");
+        }};
+        lemo::NativeLogicalPlan plan;
+        plan.root = lemo::compile_native_task_region(sender, node, {binding}, options);
+        plan.types = plan.root->types;
+        for (auto field : node->output()) plan.names.emplace_back(field->name());
+        const auto fragment = lemo::serialize_native_seeded_generator_fragment(sender, plan);
+        const auto storage_schema = [](const auto &types) {
+            d::vector<d::LogicalType> storage;
+            for (const auto &type : types) storage.push_back(lemo::native_boundary_storage_type(type));
+            return lemo::native_intermediate_schema(storage);
+        };
+        const lemo::NativeTaskSource task_source{1, source.identity, storage_schema(source.types)};
+        const auto task = lemo::native_task_fragment(fragment, {task_source}, storage_schema(plan.types));
+        check(task.format_version == 42 && task.generators && task.state_codec, "Inline introduced another native Generator format");
+        d::DuckDB independent(nullptr); d::Connection receiver(independent);
+        lemo::register_native_fragment_source(receiver, source);
+        const std::string rows = "SELECT * FROM (VALUES (1::INTEGER,[struct_pack(second:=7,first:=[1,NULL]::INTEGER[]),"
+            "NULL::STRUCT(second INTEGER,first INTEGER[]),struct_pack(second:=7,first:=[]::INTEGER[])]),"
+            "(2,[]::STRUCT(second INTEGER,first INTEGER[])[]),(3,NULL::STRUCT(second INTEGER,first INTEGER[])[]),"
+            "(4,[struct_pack(second:=NULL::INTEGER,first:=NULL::INTEGER[])]))t(id,items)";
+        auto result = execute(receiver, lemo::restore_native_fragment(receiver, fragment, {{source, rows}}));
+        check(result->RowCount() == (outer ? 6 : 4), "Inline lost NULL struct elements or outer cardinality");
+        size_t null_records = 0, populated = 0, empty_lists = 0;
+        for (size_t i = 0; i < result->RowCount(); ++i) {
+            const auto count = result->Collection().GetValue(2, i);
+            const auto payload = result->Collection().GetValue(3, i);
+            if (count.IsNull()) {
+                ++null_records; check(payload.IsNull(), "NULL Inline record leaked a child field");
+            } else {
+                check(count == d::Value::INTEGER(7) && payload.type() == list, "Inline bound fields by alias name instead of ordinal");
+                if (payload == d::Value::LIST(d::LogicalType::INTEGER, {})) ++empty_lists;
+                else { ++populated; check(payload == d::Value::LIST(d::LogicalType::INTEGER, {d::Value::INTEGER(1),d::Value(d::LogicalType::INTEGER)}),
+                    "Inline changed nested value/NULL semantics"); }
+            }
+        }
+        check(null_records == (outer ? 4 : 2) && populated == 1 && empty_lists == 1,
+            "Inline confused NULL fields/struct elements with NULL or empty arrays");
+        auto empty = execute(receiver, lemo::restore_native_fragment(receiver, fragment,
+            {{source, "SELECT NULL::INTEGER id,NULL::STRUCT(second INTEGER,first INTEGER[])[] items WHERE false"}}));
+        check(empty->RowCount() == 0, "Inline outer manufactured an input row");
+        auto batched = execute(receiver, lemo::restore_native_fragment(receiver, fragment,
+            {{source, "SELECT 1::INTEGER id,list_transform(range(0,5000),x->struct_pack(second:=x::INTEGER,first:=[x::INTEGER])) items"}}));
+        check(batched->RowCount() == 5000, "Inline lost rows across native vector batches");
+        auto invalid_fields = fields;
+        invalid_fields[0] = fields[0]->with_nullability(false);
+        const auto invalid = planning_node<e::GenerateExec>(generator, e::SparkPlan::Attributes{}, outer, invalid_fields, leaf);
+        rejects([&] { lemo::validate_native_collection_generate(*invalid); }, "NULL contract");
+    }
+    // Native unnamed records use numeric struct_extract; fixed ARRAYs retain
+    // their normal nullability and are normalized by the same native cast.
+    for (bool fixed : {false, true}) {
+        d::DuckDB database(nullptr); d::Connection connection(database);
+        const auto record = d::LogicalType::TUPLE({d::LogicalType::INTEGER, d::LogicalType::VARCHAR});
+        const auto type = fixed ? d::LogicalType::ARRAY(record, 3) : d::LogicalType::LIST(record);
+        const auto items = planning_node<c::AttributeReference>("items", type);
+        const auto leaf = planning_node<Input>(e::SparkPlan::Attributes{items}, planning_node<c::SinglePartition>());
+        const auto generator = planning_node<c::Inline>(items);
+        auto access = c::CurrentAccess::get();
+        auto fields = c::LocalRelation::from_schema(access, c::PlanSchema{generator->element_schema_annotations()->fields()})->output();
+        const auto node = planning_node<e::GenerateExec>(generator, e::SparkPlan::Attributes{}, false, fields, leaf);
+        const std::string sql = fixed ? "SELECT [row(7,'a'),NULL,row(8,NULL)]::STRUCT(INTEGER,VARCHAR)[3] items" :
+            "SELECT [row(7,'a'),NULL,row(8,NULL)] items";
+        auto result = execute(connection, lemo::compile_native_collection_generate(connection, *node, input(connection, sql),
+            d::TableIndex(80000), d::TableIndex(80001), d::TableIndex(80002), d::TableIndex(80003)));
+        check(result->RowCount() == 3 && result->Collection().GetValue(0, 0) == d::Value::INTEGER(7) &&
+            result->Collection().GetValue(1, 0) == d::Value("a") && result->Collection().GetValue(0, 1).IsNull() &&
+            result->Collection().GetValue(1, 1).IsNull() && result->Collection().GetValue(0, 2) == d::Value::INTEGER(8) &&
+            result->Collection().GetValue(1, 2).IsNull(), "Inline changed unnamed/fixed record field ordinals or NULLs");
+    }
 }
 void expand_codec_contract(const e::SparkPlan::Ptr &leaf, const e::SparkPlan::Ptr &expand) {
     d::DuckDB database(nullptr);d::Connection sender(database);
@@ -582,4 +681,4 @@ void run(){
 
 }
 }
-int main(){try{lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{run();replicate_rows_contract();array_generate_contract();map_generate_contract();});std::cout<<"Native Expand and BasicOperators passed\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){try{lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{run();replicate_rows_contract();array_generate_contract();map_generate_contract();inline_generate_contract();});std::cout<<"Native Expand and BasicOperators passed\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

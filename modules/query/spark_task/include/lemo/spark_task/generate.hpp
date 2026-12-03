@@ -4,7 +4,7 @@
 #include <duckdb/planner/logical_operator.hpp>
 
 namespace lemo {
-// Array/Map Explode/PosExplode only. Validation is repeated on the actual region;
+// Array/Map Explode/PosExplode and array-of-struct Inline. Validation is repeated on the actual region;
 // no connection, evaluator or row objects are retained by the physical plan.
 void validate_native_collection_generate(const execution::GenerateExec &);
 duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_collection_generate(

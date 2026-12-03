@@ -1,3 +1,4 @@
+#include "lemo/execution/generate_exec.hpp"
 #include "lemo/spark_task/completed_subquery.hpp"
 #include "lemo/catalyst/expressions/nth_value.hpp"
 #include "lemo/spark_task/completed_subquery.hpp"
@@ -302,6 +303,7 @@ NativeRDDOutputLayout::GCArgs NativeRDDOutputLayout::prepare(e::PlanningOwnerAcc
         const bool narrow_rows = narrow &&
             ((project && project->project_list().empty()) ||
              access.cast<const e::ExpandExec>(owner->region()) ||
+             access.cast<const e::GenerateExec>(owner->region()) ||
              access.cast<const e::FilterExec>(owner->region()) ||
              access.cast<const e::BaseLimitExec>(owner->region()) ||
              access.cast<const e::SortExec>(owner->region()));

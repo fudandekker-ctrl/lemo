@@ -380,10 +380,12 @@ void expand_consumers(const Directory &directory) {
     check(actual==expected && services->trace()->compilations==compiled,
         "Expand direct consumer changed values/NULLs/duplicates or compiled after owner release");
 }
-void collection_generate_source_domains(const Directory &directory, bool map_input) {
+void collection_generate_source_domains(const Directory &directory, unsigned collection_mode) {
+    const bool map_input = collection_mode == 1;
+    const bool inline_input = collection_mode == 2;
     for (unsigned shape = 0; shape < 3; ++shape) for (unsigned collection_kind = 0; collection_kind < 3; ++collection_kind)
         for (bool outer : {false, true}) {
-        auto services = Services::create(directory.path / (std::string(map_input ? "map-generate-" : "array-generate-") + std::to_string(shape) + "-" +
+        auto services = Services::create(directory.path / (std::string(inline_input ? "inline-generate-" : map_input ? "map-generate-" : "array-generate-") + std::to_string(shape) + "-" +
             std::to_string(collection_kind) + (outer ? "-outer" : "-inner")));
         e::PlanningHeapHost heap;
         std::shared_ptr<NativeNarrowRDD> core;
@@ -395,26 +397,42 @@ void collection_generate_source_domains(const Directory &directory, bool map_inp
             e::SparkPlan::Ptr seed;
             if (shape == 2) seed = test::native_rdd::make<e::RDDScanExec>();
             else seed = test::native_rdd::make<e::RangeExec>(test::native_rdd::make<c::Range>(0, shape == 0 ? 4 : 0, 1, 6));
-            const auto type = map_input ? d::LogicalType::MAP(d::LogicalType::VARCHAR, d::LogicalType::INTEGER) : d::LogicalType::LIST(d::LogicalType::INTEGER);
+            const auto record = d::LogicalType::STRUCT({{"count", d::LogicalType::INTEGER},
+                {"payload", d::LogicalType::LIST(d::LogicalType::INTEGER)}});
+            const auto type = inline_input ? d::LogicalType::LIST(record) : map_input ?
+                d::LogicalType::MAP(d::LogicalType::VARCHAR, d::LogicalType::INTEGER) : d::LogicalType::LIST(d::LogicalType::INTEGER);
             d::Value value(type);
             if (collection_kind != 2) {
                 auto values = collection_kind == 0 ? d::vector<d::Value>{d::Value::INTEGER(7), d::Value(d::LogicalType::INTEGER), d::Value::INTEGER(7)} : d::vector<d::Value>{};
-                if (map_input) value = d::Value::MAP(d::LogicalType::VARCHAR, d::LogicalType::INTEGER,
+                if (inline_input) {
+                    d::vector<d::Value> records;
+                    if (collection_kind == 0) records = {
+                        d::Value::STRUCT(record, {d::Value::INTEGER(7), d::Value::LIST(d::LogicalType::INTEGER, {d::Value::INTEGER(1), d::Value(d::LogicalType::INTEGER)})}),
+                        d::Value(record), d::Value::STRUCT(record, {d::Value::INTEGER(7), d::Value::LIST(d::LogicalType::INTEGER, {})})};
+                    value = d::Value::LIST(record, std::move(records));
+                } else if (map_input) value = d::Value::MAP(d::LogicalType::VARCHAR, d::LogicalType::INTEGER,
                     collection_kind == 0 ? d::vector<d::Value>{d::Value("z"), d::Value("a"), d::Value("q")} : d::vector<d::Value>{}, std::move(values));
                 else value = d::Value::LIST(d::LogicalType::INTEGER, std::move(values));
             }
             auto payload = test::native_rdd::make<c::Alias>(test::native_rdd::make<c::Literal>(value), "items");
             auto projected = test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{payload}, seed);
-            auto generator = test::native_rdd::make<c::PosExplode>(payload->to_attribute());
+            c::PlanningBorrow<const c::Generator> generator;
+            if (inline_input) generator = test::native_rdd::make<c::Inline>(payload->to_attribute());
+            else generator = test::native_rdd::make<c::PosExplode>(payload->to_attribute());
             auto fields = c::LocalRelation::from_schema(access, c::PlanSchema{generator->element_schema_annotations()->fields()})->output();
             if (outer) for (auto &field : fields) field = field->with_nullability(true);
             auto generate = test::native_rdd::make<e::GenerateExec>(generator, e::SparkPlan::Attributes{}, outer, fields, projected);
             auto filter = test::native_rdd::make<e::FilterExec>(c::Literal::true_literal(), generate);
             e::ProjectExec::NamedList results{
-                test::native_rdd::make<c::Alias>(fields[map_input ? 2 : 1], "element"),
-                test::native_rdd::make<c::Alias>(fields[0], "position")};
+                test::native_rdd::make<c::Alias>(fields[inline_input ? 0 : map_input ? 2 : 1], "element"),
+                test::native_rdd::make<c::Alias>(fields[inline_input ? 1 : 0], inline_input ? "payload" : "position")};
             if (map_input) results.push_back(test::native_rdd::make<c::Alias>(fields[1], "key"));
-            auto result = test::native_rdd::make<e::ProjectExec>(results, filter);
+            e::SparkPlan::Ptr result = test::native_rdd::make<e::ProjectExec>(results, filter);
+            if (inline_input && collection_kind == 0 && shape == 2) {
+                auto zero = test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{}, filter);
+                result = test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{
+                    test::native_rdd::make<c::Alias>(test::native_rdd::make<c::Literal>(d::Value::BIGINT(1)), "witness")}, zero);
+            }
             result->bind_rdd_backend(backend);
             auto rdd = test::native_rdd::cast<NativeNarrowPlanningRDD>(result->execute());
             check(rdd && rdd->get_num_partitions() == int32_t(partitions) && native_expand_input(*rdd),
@@ -434,7 +452,9 @@ void collection_generate_source_domains(const Directory &directory, bool map_inp
             }
             for (size_t i = 0; i < input_rows; ++i) {
                 if (collection_kind == 0) {
-                    if (map_input) expected.insert(expected.end(), {"7|0|z", "NULL|1|a", "7|2|q"});
+                    if (inline_input && shape == 2) expected.insert(expected.end(), {"1", "1", "1"});
+                    else if (inline_input) expected.insert(expected.end(), {"7|[1, NULL]", "NULL|NULL", "7|[]"});
+                    else if (map_input) expected.insert(expected.end(), {"7|0|z", "NULL|1|a", "7|2|q"});
                     else expected.insert(expected.end(), {"7|0", "NULL|1", "7|2"});
                 } else if (outer) expected.push_back(map_input ? "NULL|NULL|NULL" : "NULL|NULL");
             }
@@ -709,7 +729,7 @@ void binding_and_empty(const Directory &directory) {
 }
 int main() {
     try {
-        Directory directory;actual_lineage(directory);expand_consumers(directory);expand_source_domains(directory);collection_generate_source_domains(directory, false);collection_generate_source_domains(directory, true);collect_metrics(directory);binding_and_empty(directory);
+        Directory directory;actual_lineage(directory);expand_consumers(directory);expand_source_domains(directory);collection_generate_source_domains(directory, 0);collection_generate_source_domains(directory, 1);collection_generate_source_domains(directory, 2);collect_metrics(directory);binding_and_empty(directory);
         directory.success=true;std::cout<<"native Source/Narrow RDD contracts passed\n";return 0;
     } catch (const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
 }
