@@ -40,6 +40,10 @@ class OutputTracker {
 public:
     OutputTracker(const ExecutionPlan &plan, std::string query, std::string plan_sha256);
     OutputTracker(std::shared_ptr<const ExecutionPlanSnapshot> plan, std::string query, std::string plan_sha256);
+    // Serialized query-owner handoff. The exact producing definition and its
+    // ancestors must match. Selection/invalidation remain with the source;
+    // this tracker receives a view, never another selected-output ledger.
+    void borrow_stage(uint32_t stage, std::shared_ptr<OutputTracker> source);
     // Validate the full receipt before replacing fileless Shuffle records with a bitmap.
     // Consumes an admitted immutable Task/plan binding; checks result contents,
     // locations and empty-block proofs, without reauthorizing computation.
@@ -74,6 +78,10 @@ public:
     void release();
     uint64_t epoch() const { return epoch_; }
 private:
+    const OutputTracker &selection_owner(uint32_t stage) const;
+    const std::map<uint32_t, std::shared_ptr<const SelectedTaskOutput>> &selected_tasks(uint32_t stage) const;
+    std::map<uint32_t, std::shared_ptr<OutputTracker>> borrowed_;
+    std::map<uint32_t, uint64_t> borrowed_epochs_;
     struct StageOutputs {
         std::map<uint32_t, std::shared_ptr<const SelectedTaskOutput>> tasks;
         bool ready = false;

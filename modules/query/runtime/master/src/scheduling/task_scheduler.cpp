@@ -649,10 +649,21 @@ TaskSchedulerImpl::~TaskSchedulerImpl() {
     }
 }
 std::shared_ptr<TaskSchedulerQuery> TaskSchedulerImpl::create_query(std::string query, NetworkOptions options, SchedulingHooks resources,
-    NetworkSchedulingCallbacks callbacks, std::unique_ptr<SchedulerBackend> backend) {
+    NetworkSchedulingCallbacks callbacks, std::unique_ptr<SchedulerBackend> backend,
+    std::shared_ptr<TaskSchedulerQuery> predecessor) {
     check(bool(backend) || bool(resources.discover), "shared scheduler requires registered workers or an injected nonblocking backend");
     auto context = std::shared_ptr<TaskSchedulerQuery>(new TaskSchedulerQuery(std::move(query), options,
         std::move(resources), std::move(callbacks), std::move(backend)));
+    if (predecessor) {
+        auto lock = predecessor->lock_state();
+        check(predecessor->detached_ && predecessor->query_ == context->query_ &&
+            predecessor->scheduling_.request_id == context->scheduling_.request_id &&
+            predecessor->scheduling_.master_session == context->scheduling_.master_session,
+            "query continuation requires its detached original owner");
+        // Preserve every allocated identity, including failed/unknown sends.
+        // Successful history is not an Attempt high-water mark.
+        context->next_attempt_ = predecessor->next_attempt_;
+    }
     context->transport_pool_ = &transport_; context->result_pool_ = &results_;
     context->preparation_pool_=&preparations_;context->sender_pool_=&senders_;context->dispatch_budget_=&dispatch_budget_;
     context->wake_scheduler_ = [signal = signal_, ready=context->ready_] { ready->store(true); signal->notify(); };
@@ -666,7 +677,9 @@ std::shared_ptr<TaskSchedulerQuery> TaskSchedulerImpl::create_query(std::string 
         std::lock_guard<std::mutex> lock(mutex_);
         check(!stopping_, "master scheduler stopping");
         const auto prior = query_index_.find(context->query_);
-        check(prior == query_index_.end() || prior->second.expired(), "query already attached to master scheduler");
+        const auto previous = prior == query_index_.end() ? nullptr : prior->second.lock();
+        check(predecessor ? previous == predecessor : !previous,
+            "query already attached to master scheduler or stale continuation");
         queries_.push_back(context);
         query_index_[context->query_] = context;
     }

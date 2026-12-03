@@ -1275,7 +1275,38 @@ DuckDB 2.0.0 的原生 `ReservoirSample` 同时拥有有界采样状态与 `GetT
 
 **输入合同不能被外层 RowLocal/RangeRoute 擦掉。** typed execution 同时核外层 Task 输出合同和封装内原 child 的语义图：以该 child 为结果 cut，借用已经通过实际外图证明的不可变祖先记录，仅重核该 action 的原 Join/聚合/region 输入及 bucket/完整性合同；检查图不生成实际 Stage 或物化。更改的 action 或上游依赖均使相应旧证明失效；未改祖先不复制整套计算图或逐项重验。resample 只允许该末端 cut 的选中域省略完整父分区；被选 Shuffle bucket 仍须包含完整 map 域，拒绝重叠、跨消费者拆桶、漏 map 或伪来源，普通 Job 的全域覆盖不变。Region recipe 保原计算身份、计数范围及不重复约束，不以采样允许部分分区放松主执行。
 
-MetadataReadPlanningJobs 继续按已固定 snapshot/table/revision/schema 为每个准备 Job 逐源取得独立 scope，主 scope 构造期持续持有；不查 latest 或分享另一 Job 的读取完成状态。跨 sketch/resample/main 的物化复用不在本包，可能重复执行上游 Shuffle，不声称性能收益。普通 Job 的单机 direct compute 接缝没有获得通用输入服务；通用 Range sample 通过现有调度 Job 的真实 Task 输入执行，直接调用其 in-process compute 明确拒绝，原无源/固定来源 direct 路径保留。
+MetadataReadPlanningJobs 继续按已固定 snapshot/table/revision/schema 为每个准备 Job 逐源取得独立 scope，主 scope 构造期持续持有；不查 latest 或分享另一 Job 的读取完成状态。跨 sketch/resample/main 的运行物化复用另归[单 SQL 输出持有](#query-local-shuffle-reuse)，不从静态验证证据复用推断运行输出可用或性能收益。普通 Job 的单机 direct compute 接缝没有获得通用输入服务；通用 Range sample 通过现有调度 Job 的真实 Task 输入执行，直接调用其 in-process compute 明确拒绝，原无源/固定来源 direct 路径保留。
+
+<a id="query-local-shuffle-reuse"></a>
+#### 单 SQL 内准备与正式 Job 的 Shuffle 复用
+
+**工作区已接线，限定本地回归及 Q2 三轮真实准备链验证通过。** 同一 SQL 的 sketch、resample 和正式执行共享仍然有效的合格上游 Shuffle 输出；每个 Job 保留自己的结果、完成通知和 DAG，SQL 结束或取消后统一释放共享生产资源。此项是上述跨 Job 物化复用缺口的后续，不包含跨 SQL 缓存、AQE 分区合并或 Join 策略修改。主 owner 为本节；Master 的选中、恢复和资源释放继续遵守既有运行时合同。
+
+范围与完成条件：
+
+| 子项 | 完成条件 | 本轮外范围 |
+|---|---|---|
+| 同一 SQL 的上游 Shuffle 复用 | 认证相同生产者和完整输入/输出域；后继 Job 不重新执行仍有效的 map 输出；结果与独立参考一致 | 跨 SQL/会话复用、仅按 SQL 文本或文件路径匹配 |
+| 生命周期交接 | Job 排空自己的任务/回调后可返回；SQL owner 保留共享生产文件和原 OutputTracker，最后统一关闭 Worker query 及释放输出 | 长期驻留服务、改变表事务或最终结果租约合同 |
+| 丢失与取消 | FetchFailed 精确撤销当前源选择，由当前 DAG 的真实 lineage 补算缺失 map；保留有效 sibling；迟到的旧失败不撤销新 Attempt | 全量 AQE、Join 换图和额外执行阶段 |
+
+核查基线为 `79d74989c9b83d92c6de542777cd45c905d8efbb` 及本轮工作区。`PreparationJobs::run_job` 为各 Job 新建 Coordinator；修复前及当前无 scope 路径的 `NetworkCoordinator::cleanup` 在返回前 detach、关闭 NativeJob、retire Shuffle、关闭 Worker query 并释放 OutputTracker。因此仅保留 Coordinator 或 Materialization 对象不能保住可读输出。`OutputTracker::register_selected`、MaterializationStatistics、共享读取及 NativeJob 的完成回执均验证执行身份；不得重写旧 Manifest 的身份或伪造实际完成 round 来绕过这些检查。
+
+工作区接线沿进程内执行接缝交接认证引用，输出选择和失效只保留原 OutputTracker 权威；物化快照只延长读取寿命，不证明当前可用。复用核对实际 SparkContext/Shuffle/RDD 身份、固定来源、完整生产定义及祖先、Task/桶域和当前原始选择；不确定性输出不复用。结果 Stage、broadcast build 和部分采样结果不作为本轮可复用生产者；source 控制换图的 AQE 路径暂保留原执行方式，不借此扩展其准入。未能证明匹配时保留原完整执行路径；已交接后发生的合同损坏不能静默当作未命中。
+
+`QueryMaterializationScope` 持有单 SQL 的物理 query namespace、前任调度上下文和各 Job 的清理责任。后继只凭已 detach 的确切前任继续分配 Attempt，继承包括失败/未知提交在内的高水位；索引替换后不能由同一前任分叉第二个后继。每个 Coordinator 仍只执行一次，各自 Job 与结果 Stage 独立；日志另记 `job_id`，不能把相同物理 query ID 解释成同一个 Job。`PreparationJobs` 在 SQL 收束时统一关闭 scope。
+
+后继 OutputTracker 的借用视图将选择、失效和补算写回原账本，输入、块位置、Worker loss 和缺失域也读取原账本；当前计划的统计只作派生缓存，随源 epoch 更新。DAG 在可用 Shuffle 处停止祖先需求，显式记为复用就绪；NativeJob 不为此伪造 accepted round 或生产完成回执。FetchFailed 后沿当前完整 lineage 补算，更新原账本，后续 Job 可读修复后的选择。
+
+固定上游为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。已核读 `DAGScheduler.scala` 的 `getOrCreateShuffleMapStage`、`createShuffleMapStage`、`getMissingParentStages`、Job/Stage 清理和 FetchFailed 分支，`MapOutputTracker.scala` 的 Shuffle 登记/缺失 map 查找、精确撤销及 epoch 更新，以及 `DAGSchedulerSuite.scala` 的 `shuffle fetch failure in a reused shuffle dependency`、复用跳过生产和数据丢失后补算测试。采用 Job 生命周期与 Shuffle 输出寿命分离、有效输出复用及缺失 map 重算；复用范围收窄到单 SQL，保留既有 Worker 同 query 认证和 C++ 输出权威，不迁入 Spark JVM 布局或另建选中账本。
+
+限定本地证据：`native_job` 验证原选中对象共享、当前计划统计、缺失/有效 sibling、迟到旧失败及两层 Shuffle 只借后层；`master_scheduler_events` 验证未成功的已分配 Attempt 也进入续接高水位，拒绝 live/fork continuation。双 Worker 的 `native_hash_rdd_execution` 验证 3 个 map 首次执行、后继为 0，删除非空块后只补 1 个 map，再下一个 Job 为 0；不同 Context 不误复用，返回原 Context 仍可复用；取消不派发，关闭 scope 后拒绝后继。最终范围回归报告为 `runs/test-runner/20261203T144053Z-fc6fa62e/report.json`：上述 NativeJob、调度、双 Worker Hash，以及 Range、统计、模块边界六项与文档 12 项全部通过。Hash 夹具中 Coalesce/常量键的旧拒绝断言按现有合法分区合同修订，不因夹具修订扩展产品能力。
+
+2026-12-03 真实 SF10 Q2：基础包 `20261203t144231z-645ecd4e`，部署/报告 `runs/nightly/20261203t144640z-38a1cf62/nightly.html`，`bin/lemo` SHA256 `b674781f43d9872408d6abceb5b140738bca07234fd20f2a3e8353d9f4808b53`。同一前端会话、同一 Master/双 Worker 连跑三遍，未另加预热；用本次制品实际完成 sketch→resample→main。每轮上游 Stage 0–9 共 81 个 Task 只执行一次，后两 Job 在可用 cut 截断，总 Task 从 816 减至 654（337/45/272）；每轮 2513 行与前次成功结果及 PG 描述字节一致。按用户要求未重跑独立 oracle 或 Spark；本地夹具另有独立 DuckDB 行袋核对。三个部署容器清理均确认，未归档。
+
+对照 `20261203t133536z-d03433b1`，宿主、Release、运行镜像、CPU 编号/内存/槽位、SF10 数据及 SQL manifest 相同，均开启 99Hz Master CPU 采样。三轮墙钟为 8.034810/6.870044/6.771367 秒，原 11.688672/8.987479/8.911245 秒；暖后两轮均值 8.949362→6.820706 秒（本次减少 23.8%）。R2 重采样准备 Job 约 1.896→0.496 秒，正式执行约 2.433→1.724 秒；首次 executed_plan 仍约 0.66–0.70 秒。原始三轮均保留，仅是 Q2 小样本观测，不证明通用稳定提速或纯框架开销低于 30ms。可展开阶段/Task 与 CPU 火焰图见 `runs/nightly/q2-shared-shuffle-20261203t141025z/index.html`。
+
+剩余未核实范围包括 Worker 在两个 Job 之间退出、定义/来源/Shuffle/桶域不同不复用的完整组合、只采部分 Result 不冒认完整生产者的全部形状，以及准备后规划异常/正式执行异常的完整释放组合；不能由 Q2 和具名夹具外推这些组合均已验收。
 
 固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 实读 ShuffleExchangeExec.scala:334–367 对同一 child RDD 投影排序键并构造 RangePartitioner；Partitioner.scala:198–235 的 sketch、偏斜选择和 PartitionPruningRDD 重采样；SortSuite.scala:37–55 的全局多键对照源码。项目实际 CLI continuation、lower/capture、Range binding、Task 编解码/TaskBase/Worker restore、typed proof、QueryService 准备门禁及 metadata scope 均已沿链核读。上游不限定 child 为扫描；保留 lemo 构造期同步 Job、固定快照 scope、原生列式 Task/Shuffle 和 DuckDB 局部计算这些必要适配，不移植 JVM 行布局。
 

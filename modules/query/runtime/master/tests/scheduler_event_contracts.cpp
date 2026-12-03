@@ -36,12 +36,12 @@ struct Fixture {
     std::unique_ptr<TaskSchedulerImpl> owner=std::make_unique<TaskSchedulerImpl>();
     std::shared_ptr<TaskSchedulerQuery> query;
     EventBackend *remote=nullptr;
+    SchedulingHooks hooks;
+    NetworkSchedulingCallbacks callbacks;
     Fixture(std::string name,NetworkOptions options={},bool no_capacity=false,
             std::function<bool(const std::function<void()> &)> select={}, StageOutputTracker *outputs=nullptr,
             std::function<void(const RemoteAttempt &)> event={}) {
-        SchedulingHooks hooks;
         hooks.subscribe_changes=[source=changes](auto wake){return source->subscribe(std::move(wake));};
-        NetworkSchedulingCallbacks callbacks;
         callbacks.prepare_task=[](RemoteTask task){return make_remote_task_snapshot(std::move(task));};
         callbacks.check_cancelled=[this]{if(cancelled)throw Cancelled();};
         callbacks.subscribe_execution=hooks.subscribe_changes;
@@ -246,7 +246,42 @@ void registry_notifications() {
     subscription.reset();registry.drain(inventory.worker_id,false);check(notices==stable+1,"expired subscription was invoked");
 }
 }
+void detached_query_continuation() {
+    const std::string name = "same-sql-continuation";
+    Fixture f(name);
+    f.submit(name);
+    await_event([&] { return f.remote->submits == 1; });
+    const auto previous = f.query;
+    const auto create = [&](std::shared_ptr<TaskSchedulerQuery> predecessor) {
+        auto backend = std::make_unique<EventBackend>();
+        auto *remote = backend.get();
+        auto result = f.owner->create_query(name, {}, f.hooks, test::with_dispatch(f.callbacks), std::move(backend), predecessor);
+        f.remote = remote;
+        return result;
+    };
+    bool refused = false;
+    try { (void)create(previous); } catch (const std::exception &) { refused = true; }
+    check(refused, "continuation must reject a live predecessor");
+    previous->detach();
+    f.query = create(previous);
+    f.query->initialize();
+    refused = false;
+    try { (void)create(previous); } catch (const std::exception &) { refused = true; }
+    check(refused, "a predecessor cannot fork a second SQL continuation");
+    f.submit(name);
+    await_event([&] { return f.remote->submits == 1; });
+    // The predecessor allocated Attempt 0 but never returned a successful
+    // result. The successor must still start at 1, not infer from selections.
+    f.owner->status_updates(f.remote->nodes[0].descriptor(), {{1,{name,1,0,0},"succeeded"}});
+    f.owner->status_updates(f.remote->nodes[0].descriptor(), {{2,{name,1,0,1},"succeeded"}});
+    auto reply = std::async(std::launch::async, [&] { return f.query->wait_events(); });
+    const auto events = f.result(reply);
+    check(events.size() == 1 && events[0].results.size() == 1 &&
+        events[0].results[0].identity.attempt_id == 1 && f.selected == 1,
+        "SQL continuation must retain unknown-send identity and ignore stale status");
+}
 void scheduler_event_contracts() {
+    detached_query_continuation();
     std::cerr<<"events: control thread observation\n";control_thread_observation();
     std::cerr<<"events: completion/quiet\n";completion_and_quiet();
     std::cerr<<"events: cancellation/stop\n";cancellation_and_stop();

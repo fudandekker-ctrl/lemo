@@ -68,6 +68,7 @@ std::shared_ptr<const NativeJobCompilation> capture_native_job_compilation(
     const auto context=result->context();const auto profile=actual_default_profile(context);
     require(bool(profile),"native Job Context has no real default ResourceProfile");
     auto compiled=std::make_shared<NativeJobCompilation>();compiled->definition=query.validation;
+    compiled->source_context = context;
     std::map<int64_t, execution::AggregatingAccumulator::NativePtr> original_metrics;
     const auto retain_metrics = [&](const NativeTaskFragment &fragment) {
         for (const auto &binding : task_metrics_bindings(fragment)) {

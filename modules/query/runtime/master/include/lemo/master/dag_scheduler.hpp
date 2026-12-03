@@ -19,6 +19,7 @@ public:
         std::function<void(const TaskIdentity &, const std::string &)> invalidated;
         std::function<bool(uint32_t)> versioned_scan_dependency;
         std::function<void(uint32_t)> completed;
+        std::function<void(uint32_t)> reused;
         std::function<void(uint32_t, uint64_t)> committed;
         std::function<std::vector<uint32_t>(const SchedulingWorker &)> worker_lost;
         std::function<void(uint32_t)> prepare;
@@ -31,7 +32,8 @@ public:
         std::function<std::optional<OptionalPreparation::Time>(uint32_t)> optional_preparation;
     };
     DAGScheduler(const ExecutionPlan &plan, StageOutputTracker &outputs);
-    DAGScheduler(std::shared_ptr<const ExecutionPlanSnapshot> plan, StageOutputTracker &outputs, AsyncLogFile history = {});
+    DAGScheduler(std::shared_ptr<const ExecutionPlanSnapshot> plan, StageOutputTracker &outputs, AsyncLogFile history = {},
+        std::string job_id = {});
     // Prepare/check task domains before the Coordinator installs output state.
     // The callback runs synchronously on the same serialized control turn; it
     // must not reenter this DAG. Failure propagates and terminates the query.
@@ -83,6 +85,7 @@ private:
     const ExecutionPlan *plan_;
     StageOutputTracker &outputs_;
     AsyncLogFile history_;
+    std::string job_id_;
     std::vector<uint32_t> order_;
     std::map<uint32_t, Stage> stages_;
     std::set<uint32_t> retired_stage_ids_;

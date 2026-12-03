@@ -62,9 +62,9 @@ using test::native_query::SplitCounter;
 template<class T> using Borrow = e::PlanningBorrow<const T>;
 using Services = test::native_query::PlanningServices;
 void check(bool value,const char *message) { if (!value) throw std::runtime_error(message); }
-template<class F> void rejects(F action) {
+template<class F> void rejects(F action, const std::string &boundary = {}) {
     try { action(); } catch (const std::exception &) { return; }
-    throw std::runtime_error("expected unsupported/invalid Gather boundary to reject");
+    throw std::runtime_error("expected unsupported/invalid Gather boundary to reject: " + boundary);
 }
 struct Directory {
     fs::path path; bool success=false;
@@ -231,7 +231,8 @@ Built compile(const TableDefinition &fixed,bool outer_project,bool hash=false,bo
     for(uint32_t bucket=0;bucket<buckets;++bucket)starts.push_back(int32_t(bucket));
     check(coalesced && coalesced->parent()==shuffle->dependency()->partitioner() &&
         coalesced->partition_start_indices()==starts,"Shuffle RDD lost its actual CoalescedPartitioner metadata");
-    rejects([&]{native->scan_boundary();});rejects([&]{native->source_rdd();});
+    rejects([&]{native->scan_boundary();}, "Shuffle scan boundary");
+    rejects([&]{native->source_rdd();}, "Shuffle fixed source");
     const auto &source=shuffle->parent()->source_rdd();
     check(source->get_num_partitions()==3 && splits->value==1,"toRDD did not consume exactly three original source occurrences once");
     check(shuffle->input_schema()==native_rdd_task_output_schema(*shuffle->parent()),"Gather input schema drifted from producer output");
@@ -280,15 +281,21 @@ Built compile(const TableDefinition &fixed,bool outer_project,bool hash=false,bo
     }
     auto bad=static_cast<const ExecutionPlan &>(compiled.query);
     for(auto &stage:bad.stages)if(stage.id==bad.result_stage)stage.tasks[0].inputs[0].shuffle->map_end=2;
-    rejects([&]{validate_plan(bad);});
-    // Source/PF Coalesce is now supported. A Coalesce over a Shuffle remains
-    // outside that domain; retain a negative test for that actual boundary.
-    rejects([&]{session->execute_plan(make<c::Repartition>(1,false,
-        make<c::Repartition>(1,true,logical)))->to_rdd();});
+    rejects([&]{validate_plan(bad);}, "incomplete map domain");
+    // The current Coalesce contract accepts actual Shuffle parents. Preserve
+    // its real one-partition output instead of the superseded rejection.
+    const auto coalesced_view = session->execute_plan(make<c::Repartition>(1,false,wide))->to_rdd();
+    const auto coalesced_rdd = cast<NativeBatchPlanningRDD>(cast<e::SQLPlanningRDD>(coalesced_view)->sql_rdd());
+    check(coalesced_rdd && coalesced_rdd->get_num_partitions() == 1, "Coalesce over Shuffle lost its actual output domain");
     auto literal_key=make<c::RepartitionByExpression>(c::LogicalPlan::Expressions{
         make<c::Literal>(d::Value::BIGINT(1))},logical,2);
-    rejects([&]{session->execute_plan(literal_key)->to_rdd();});
-    rejects([&]{session->execute_plan(make<c::Repartition>(2,true,logical))->to_rdd();});
+    // Explicit partition counts also remain legal for constant keys (Spark
+    // OptimizeRepartition only substitutes 1 when the count is unspecified).
+    const auto literal_view = session->execute_plan(literal_key)->to_rdd();
+    const auto literal_rdd = cast<NativeBatchPlanningRDD>(cast<e::SQLPlanningRDD>(literal_view)->sql_rdd());
+    check(literal_rdd && literal_rdd->get_num_partitions() == 2,
+        "constant Hash key must preserve the explicitly requested partition domain");
+    rejects([&]{session->execute_plan(make<c::Repartition>(2,true,logical))->to_rdd();}, "RoundRobin Shuffle");
     return {std::move(compiled),false,runtime};
 }
 struct JoinCase {
@@ -1373,6 +1380,114 @@ void run(const Directory &directory,bool hash) {
         unsigned selected=0;
         for(const auto &attempt:coordinator.attempts())if(attempt.state=="selected")++selected;
         check(selected==(hash?19U:4U),"original Worker dispatch did not select the exact map/reducer domain");
+    }
+    if (hash) {
+        // The loss scenario uses the production file-backed mode only while
+        // constructing its own Workers, as in native_aqe_rdd_execution_test.
+        struct FileBacked {
+            std::map<std::string, std::optional<std::string>> saved;
+            bool active = true;
+            FileBacked() {
+                for (const auto &entry : std::vector<std::pair<std::string, std::string>>{
+                        {"LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES", "0"},
+                        {"LEMO_WORKER_SHUFFLE_STORAGE_MODE", "direct"},
+                        {"LEMO_WORKER_SHUFFLE_BUFFERING_MODE", "immediate"}}) {
+                    const auto *old = std::getenv(entry.first.c_str());
+                    saved[entry.first] = old ? std::optional<std::string>(old) : std::nullopt;
+                    if (::setenv(entry.first.c_str(), entry.second.c_str(), 1)) {
+                        restore(); throw std::runtime_error("shared Shuffle loss fixture environment");
+                    }
+                }
+            }
+            void restore() {
+                if (!active) return;
+                for (const auto &entry : saved) {
+                    if (entry.second) ::setenv(entry.first.c_str(), entry.second->c_str(), 1);
+                    else ::unsetenv(entry.first.c_str());
+                }
+                active = false;
+            }
+            ~FileBacked() { restore(); }
+        } file_backed;
+        WorkerServer shared_first({"127.0.0.1",0},"127.0.0.1",directory.path/"reuse-worker-a"); shared_first.start();
+        WorkerServer shared_second({"127.0.0.1",0},"127.0.0.1",directory.path/"reuse-worker-b"); shared_second.start();
+        file_backed.restore();
+        const std::vector<Endpoint> shared_workers{shared_first.endpoint(), shared_second.endpoint()};
+        auto scope = std::make_shared<QueryMaterializationScope>();
+        std::vector<std::unique_ptr<test::RegisteredCoordinator>> jobs;
+        std::set<std::string> attempts;
+        bool removed = false;
+        for (unsigned round = 0; round < 4; ++round) {
+            auto coordinator = std::make_unique<test::RegisteredCoordinator>(directory.path/("shared-"+std::to_string(round)),
+                shared_workers, NetworkOptions{}, SchedulingHooks{}, scope);
+            const auto output = coordinator->execute(compiled.execution.query);
+            const auto actual = "SELECT * FROM read_parquet("+sql_string(output.string())+")";
+            const auto expected = "SELECT value,key,key FROM "+source+" WHERE key>0";
+            check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
+                "(SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
+                "same-SQL shared Shuffle changed the independent result bag");
+            unsigned selected = 0, maps = 0;
+            for (const auto &attempt : coordinator->attempts()) if (attempt.state == "selected") {
+                ++selected;
+                maps += attempt.identity.stage_id != compiled.execution.query.result_stage;
+                check(attempts.insert(remote_task_key(attempt.identity)).second,
+                    "same-SQL Jobs reused an allocated Task Attempt identity");
+            }
+            const unsigned expected_maps = round == 0 ? 3U : round == 2 ? 1U : 0U;
+            check(selected == 16U + expected_maps && maps == expected_maps,
+                "same-SQL valid Shuffle maps must run only once while each Result Job runs");
+            if (!jobs.empty()) check(coordinator->query_id() == jobs.front()->query_id(),
+                "same-SQL shared production must retain its physical identity");
+            jobs.push_back(std::move(coordinator));
+            if (round == 1) {
+                for (const auto &attempt : jobs.front()->attempts()) {
+                    if (removed || attempt.state != "selected" ||
+                            attempt.identity.stage_id == compiled.execution.query.result_stage) continue;
+                    for (const auto *worker : {"reuse-worker-a", "reuse-worker-b"})
+                        for (const auto &session : fs::directory_iterator(directory.path/worker)) {
+                            if (!session.is_directory()) continue;
+                            const auto output = session.path()/"tasks"/remote_task_key(attempt.identity)/"output";
+                            if (!fs::is_regular_file(output/"manifest.txt")) continue;
+                            const auto manifest = read_result_manifest(output/"manifest.txt");
+                            for (const auto &file : manifest.outputs) if (!removed && file.rows && file.bytes) {
+                                check(fs::remove(output/output_file_name(file.port,file.partition)),
+                                    "cannot remove one shared map payload");
+                                removed = true;
+                            }
+                        }
+                }
+                check(removed, "shared Shuffle loss must actually remove a nonempty producer block");
+            }
+        }
+        // A separately compiled Context may allocate the same integer RDD and
+        // Shuffle IDs. It must produce its own maps inside this SQL namespace.
+        auto foreign_context = std::make_unique<test::RegisteredCoordinator>(directory.path/"shared-other-context",
+            shared_workers, NetworkOptions{}, SchedulingHooks{}, scope);
+        (void)foreign_context->execute(bare.execution.query);
+        unsigned foreign_maps = 0;
+        for (const auto &attempt : foreign_context->attempts()) if (attempt.state == "selected" &&
+                attempt.identity.stage_id != bare.execution.query.result_stage) ++foreign_maps;
+        check(foreign_maps == 3, "integer Shuffle IDs from another Context must not reuse the first Context's maps");
+        jobs.push_back(std::move(foreign_context));
+        auto original_context = std::make_unique<test::RegisteredCoordinator>(directory.path/"shared-original-context",
+            shared_workers, NetworkOptions{}, SchedulingHooks{}, scope);
+        (void)original_context->execute(compiled.execution.query);
+        for (const auto &attempt : original_context->attempts()) if (attempt.state == "selected")
+            check(attempt.identity.stage_id == compiled.execution.query.result_stage,
+                "another Context's Job must not revoke the original Context's valid maps");
+        jobs.push_back(std::move(original_context));
+        auto cancelled = std::make_unique<test::RegisteredCoordinator>(directory.path/"shared-cancelled",
+            shared_workers, NetworkOptions{}, SchedulingHooks{}, scope);
+        check(cancelled->request_cancel(), "shared successor cancellation must be accepted");
+        bool cancellation_seen = false;
+        try { (void)cancelled->execute(compiled.execution.query); }
+        catch (const Cancelled &) { cancellation_seen = true; }
+        check(cancellation_seen && cancelled->attempts().empty(),
+            "cancelled shared action must not dispatch or publish a result");
+        scope->close();
+        scope->close();
+        rejects([&] { test::RegisteredCoordinator closed(directory.path/"shared-after-close", shared_workers,
+            NetworkOptions{}, SchedulingHooks{}, scope); });
     }
 }
 }

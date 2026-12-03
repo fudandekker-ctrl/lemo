@@ -17,6 +17,7 @@ class LocalProperties;
 class StageOutputTracker;
 struct Materialization;
 class ValidatedAdaptivePlan;
+class SparkContext;
 
 // Observes the original native action, not QueryService cursor/archive or table
 // transaction publication. A receipt may coexist with a listener/action error:
@@ -46,6 +47,9 @@ struct NativeCompiledStage {
     bool broadcast = false; // A build collection ResultStage, never a synthetic Shuffle.
 };
 struct NativeJobCompilation {
+    // Native Shuffle/RDD integer IDs are scoped to their actual context.
+    // Carry identity only; execution never asks it to select or store outputs.
+    std::shared_ptr<const SparkContext> source_context;
     int32_t result_stage = 0;
     std::vector<NativeCompiledStage> stages;
     std::shared_ptr<const ExecutionPlanValidation> definition;

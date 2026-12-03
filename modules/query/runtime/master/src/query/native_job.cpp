@@ -193,7 +193,7 @@ struct NativeJobExecution::Impl {
         catch (...) { action_failed(std::current_exception()); }
     }
     s::Stage::Ptr ensure_stage(int32_t id, const std::shared_ptr<const ExecutionPlanSnapshot> &snapshot,
-        uint32_t execution_stage, std::set<int32_t> &visiting) {
+        uint32_t execution_stage, std::set<int32_t> &visiting, bool reused_skeleton = false) {
         const auto existing = stages.find(id);
         if (existing != stages.end()) {
             domains.at(id)->matches(*snapshot);
@@ -202,9 +202,9 @@ struct NativeJobExecution::Impl {
         const auto found = definitions.find(id);
         require(found != definitions.end() && visiting.insert(id).second, "native Stage parent missing or cyclic");
         const auto &definition = *found->second;
-        require(definition.execution_stage == execution_stage, "native Stage parent must begin before its consumer");
+        require(reused_skeleton || definition.execution_stage == execution_stage, "native Stage parent must begin before its consumer");
         std::vector<s::Stage::Ptr> parents;
-        for (auto parent : definition.parents) parents.push_back(ensure_stage(parent, snapshot, execution_stage, visiting));
+        for (auto parent : definition.parents) parents.push_back(ensure_stage(parent, snapshot, execution_stage, visiting, reused_skeleton));
         auto domain = std::make_shared<Domain>(snapshot, definition.execution_stage);
         auto input = std::make_shared<s::NativeStageInput>(*definition.provenance, domain);
         s::Stage::Ptr stage;
@@ -494,6 +494,22 @@ void NativeJobExecution::before_begin(std::shared_ptr<const ExecutionPlanSnapsho
         try { impl_->compilation->registered(job); }
         catch (...) { impl_->action_failed(std::current_exception()); }
     }
+}
+void NativeJobExecution::stage_reused(std::shared_ptr<const ExecutionPlanSnapshot> snapshot, uint32_t stage) {
+    require(!impl_->closed && snapshot == impl_->installed &&
+        stage != impl_->definitions.at(impl_->compilation->result_stage)->execution_stage &&
+        impl_->outputs->ready(stage), "native reused Stage is not an available producer");
+    impl_->outputs->require_active();
+    std::set<int32_t> visiting;
+    for (const auto &definition : impl_->compilation->stages) if (definition.execution_stage == stage) {
+        require(definition.shuffle_id && !definition.broadcast, "only Shuffle map Stages may be reused");
+        auto source = impl_->ensure_stage(definition.id, snapshot, stage, visiting, true);
+        // No task was submitted by this Job. Availability comes directly from
+        // the original OutputTracker; do not manufacture an accepted round.
+        const auto shuffle = std::dynamic_pointer_cast<s::ShuffleMapStage>(source);
+        require(shuffle && shuffle->is_available(), "native reused Shuffle output is incomplete");
+    }
+    impl_->event("native_shuffle_stage_reused");
 }
 void NativeJobExecution::stage_completed(uint32_t stage, uint64_t round) {
     require(!impl_->closed && round, "native Stage completion outside accepted round");

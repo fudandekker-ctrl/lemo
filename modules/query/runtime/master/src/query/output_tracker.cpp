@@ -1,5 +1,6 @@
 #include "lemo/master/output_tracker.hpp"
 #include "lemo/common/fingerprint.hpp"
+#include "lemo/plan/comparison.hpp"
 #include <algorithm>
 #include <iomanip>
 #include <limits>
@@ -10,6 +11,7 @@ namespace lemo {
 void OutputTracker::replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages, const ValidatedAdaptivePlan *validated) {
     if (!materializations_.plan_) throw std::invalid_argument("output tracker: query outputs released");
     for (auto id : stages) {
+        if (borrowed_.count(id)) throw std::invalid_argument("adaptive revision changes a borrowed producer");
         if (ready(id)) throw std::invalid_argument("adaptive stage already complete");
         for (const auto &entry : latest_) if (entry.first.first == id)
             throw std::invalid_argument("adaptive stage has selected attempts");
@@ -26,6 +28,7 @@ void OutputTracker::replace_unstarted_graph(const ValidatedAdaptivePlan &proof, 
     std::map<uint32_t,const PlanStage *> next;
     for (const auto &stage : proof.snapshot()->plan().stages) next.emplace(stage.id,&stage);
     const auto empty = [&](uint32_t id) {
+        if (borrowed_.count(id)) throw std::invalid_argument("source graph changes a borrowed producer");
         const auto found = stages_.find(id);
         if (found != stages_.end() && (found->second.ready || !found->second.tasks.empty()))
             throw std::invalid_argument("output tracker: source graph changes selected output");
@@ -165,9 +168,45 @@ const PlanStage &OutputTracker::stage_definition(uint32_t id) const {
     const auto found=std::find_if(stages.begin(),stages.end(),[&](const auto &s){return s.id==id;});
     require(found!=stages.end(),"unknown stage");return *found;
 }
+const OutputTracker &OutputTracker::selection_owner(uint32_t id) const {
+    const auto found = borrowed_.find(id);
+    return found == borrowed_.end() ? *this : *found->second;
+}
+const std::map<uint32_t, std::shared_ptr<const SelectedTaskOutput>> &OutputTracker::selected_tasks(uint32_t id) const {
+    return selection_owner(id).stages_.at(id).tasks;
+}
+void OutputTracker::borrow_stage(uint32_t id, std::shared_ptr<OutputTracker> source) {
+    require(source && source.get() != this && source->query_ == query_, "foreign shared output owner");
+    require(materializations_.plan_ && source->materializations_.plan_, "released shared output owner");
+    require(id != materializations_.plan().result_stage && id != source->materializations_.plan().result_stage,
+        "Result output cannot be borrowed as a shared producer");
+    require(!borrowed_.count(id) && stages_.at(id).tasks.empty(), "shared producer already installed");
+    require(plan_comparison_detail::Comparison::sequence(materializations_.plan().snapshots, source->materializations_.plan().snapshots),
+        "shared producer changed fixed query header");
+    std::set<uint32_t> checked;
+    const auto verify = [&](const auto &self, uint32_t stage) -> void {
+        if (!checked.insert(stage).second) return;
+        const auto &target = stage_definition(stage), &original = source->stage_definition(stage);
+        require(!is_table_output(target) && plan_comparison_detail::Comparison::same(target, original),
+            "shared producer changed definition or ancestor");
+        for (const auto &task : target.tasks) for (const auto &input : task.inputs)
+            if (input.producer) self(self, input.producer->stage_id);
+    };
+    verify(verify, id);
+    require(source->ready(id), "shared producer is not complete");
+    // Flatten existing views so ownership cannot become cyclic. Query scope
+    // supplies the lifetime; all later writes still reach this one ledger.
+    const auto owner = source->borrowed_.find(id);
+    if (owner != source->borrowed_.end()) source = owner->second;
+    require(source.get() != this, "cyclic shared producer");
+    borrowed_.emplace(id, std::move(source));
+    complete(id);
+}
 bool OutputTracker::register_selected(SelectedTaskOutput value) {
     const auto &id=value.local.identity;
     require(id.query_id==query_,"foreign query");
+    const auto borrowed = borrowed_.find(id.stage_id);
+    if (borrowed != borrowed_.end()) return borrowed->second->register_selected(std::move(value));
     const auto &planned=stage_definition(id.stage_id);
     const auto task=materializations_.plan_->find_task(planned.id,id.task_id);
     require(task!=nullptr,"unknown task");
@@ -190,12 +229,28 @@ bool OutputTracker::register_selected(SelectedTaskOutput value) {
     return true;
 }
 const SelectedTaskOutput *OutputTracker::selected(uint32_t id,uint32_t task) const {
-    stage_definition(id);const auto &tasks=stages_.at(id).tasks;const auto found=tasks.find(task);
+    stage_definition(id);const auto &tasks=selected_tasks(id);const auto found=tasks.find(task);
     return found==tasks.end()?nullptr:found->second.get();
 }
-size_t OutputTracker::selected_count(uint32_t id) const {stage_definition(id);return stages_.at(id).tasks.size();}
+size_t OutputTracker::selected_count(uint32_t id) const {stage_definition(id);return selected_tasks(id).size();}
 const Materialization *OutputTracker::complete(uint32_t id) {
     const auto &planned=stage_definition(id);auto &outputs=stages_.at(id);
+    const auto borrowed = borrowed_.find(id);
+    if (borrowed != borrowed_.end()) {
+        borrowed->second->complete(id);
+        const auto epoch = borrowed->second->epoch();
+        const auto previous = borrowed_epochs_.find(id);
+        if (previous == borrowed_epochs_.end() || previous->second != epoch) {
+            MaterializedBlocks manifests;
+            for (const auto &entry : selected_tasks(id)) {
+                manifests.producers.emplace_back(entry.second, &entry.second->local);
+                if (entry.second->empty_) manifests.empty_.emplace(entry.first, entry.second->empty_);
+            }
+            materializations_.build(id, manifests);
+            borrowed_epochs_[id] = epoch;
+        }
+        return materializations_.ready(id);
+    }
     require(outputs.tasks.size()==planned.tasks.size(),"incomplete stage");
     if (outputs.ready) return materializations_.ready(id);
     const Materialization *view=nullptr;
@@ -211,15 +266,17 @@ const Materialization *OutputTracker::complete(uint32_t id) {
     outputs.ready=true;return view;
 }
 std::shared_ptr<const Materialization> OutputTracker::materialization_snapshot(uint32_t id) const {
+    if (borrowed_.count(id)) const_cast<OutputTracker *>(this)->complete(id);
     require(ready(id),"stage not ready");return materializations_.snapshot(id);
 }
-bool OutputTracker::ready(uint32_t id) const {stage_definition(id);return stages_.at(id).ready;}
+bool OutputTracker::ready(uint32_t id) const {stage_definition(id);return selection_owner(id).stages_.at(id).ready;}
 const Materialization *OutputTracker::materialization(uint32_t id) const {
+    if (borrowed_.count(id)) const_cast<OutputTracker *>(this)->complete(id);
     require(ready(id),"stage not ready");return materializations_.ready(id);
 }
 std::vector<SelectedTaskOutput> OutputTracker::stage_outputs(uint32_t id) const {
     require(ready(id),"stage not ready");std::vector<SelectedTaskOutput> result;
-    for (const auto &task:stage_definition(id).tasks) result.push_back(*stages_.at(id).tasks.at(task.id));
+    for (const auto &task:stage_definition(id).tasks) result.push_back(*selected_tasks(id).at(task.id));
     return result;
 }
 std::optional<TrackedOutputBlock> OutputTracker::block(const ProducerPartition &ref) const {
@@ -232,13 +289,15 @@ std::optional<TrackedOutputBlock> OutputTracker::block(const ProducerPartition &
         const auto object = remote_task_key(producer->local.identity) + output_suffix(ref.port, ref.partition);
         return TrackedOutputBlock{producer->local.identity,
             {ref.partition, std::filesystem::path("/objects") / object, 0, 0, ref.port},
-            {producer->worker.endpoint, object, 0, {}, {}, InputOrigin::ExchangeOutput}, empty_digest, epoch_};
+            {producer->worker.endpoint, object, 0, {}, {}, InputOrigin::ExchangeOutput}, empty_digest, selection_owner(ref.stage_id).epoch_};
     }
     const auto index=producer->output_index(ref.port,ref.partition);
-    return TrackedOutputBlock{producer->local.identity,producer->local.outputs.at(index),producer->sources.at(index),producer->sha256.at(index),epoch_};
+    return TrackedOutputBlock{producer->local.identity,producer->local.outputs.at(index),producer->sources.at(index),producer->sha256.at(index),selection_owner(ref.stage_id).epoch_};
 }
 bool OutputTracker::invalidate(const TaskIdentity &id) {
     if (id.query_id!=query_) return false;
+    const auto borrowed = borrowed_.find(id.stage_id);
+    if (borrowed != borrowed_.end()) return borrowed->second->invalidate(id);
     const auto found=stages_.find(id.stage_id);if(found==stages_.end())return false;
     auto &outputs=found->second;const auto current=outputs.tasks.find(id.task_id);
     if(current==outputs.tasks.end() || !(current->second->local.identity==id))return false;
@@ -248,7 +307,7 @@ bool OutputTracker::invalidate(const TaskIdentity &id) {
 }
 std::vector<TaskIdentity> OutputTracker::outputs_on_worker(const Endpoint &endpoint,const std::string &incarnation) const {
     std::vector<TaskIdentity> result;
-    for(const auto &s:stages_)for(const auto &entry:s.second.tasks) {
+    for(const auto &s:stages_)for(const auto &entry:selected_tasks(s.first)) {
         const auto &value=*entry.second;
         if(value.worker.endpoint.str()==endpoint.str() && value.worker.incarnation==incarnation)
             result.push_back(value.local.identity);
@@ -265,7 +324,7 @@ OutputTracker::InputSnapshot OutputTracker::inputs(uint32_t consumer) const {
             if (!shared_stages.insert(ref.stage_id).second) continue;
             require(!is_table_output(stage_definition(ref.stage_id)), "table handoff is not an Exchange block");
             require(ready(ref.stage_id), "stage not ready for shared binding");
-            for (const auto &selected : stages_.at(ref.stage_id).tasks)
+            for (const auto &selected : selected_tasks(ref.stage_id))
                 result.emplace(std::make_pair(ref.stage_id,selected.first),selected.second);
             continue;
         }
@@ -273,7 +332,7 @@ OutputTracker::InputSnapshot OutputTracker::inputs(uint32_t consumer) const {
         if (result.count(key)) continue;
         require(!is_table_output(stage_definition(ref.stage_id)), "table handoff is not an Exchange block");
         require(ready(ref.stage_id), "stage not ready for binding");
-        const auto &tasks = stages_.at(ref.stage_id).tasks;
+        const auto &tasks = selected_tasks(ref.stage_id);
         const auto selected = tasks.find(ref.task_id);
         require(selected != tasks.end(), "missing selected producer");
         result.emplace(key, selected->second);
@@ -281,6 +340,8 @@ OutputTracker::InputSnapshot OutputTracker::inputs(uint32_t consumer) const {
     return result;
 }
 void OutputTracker::release() {
+    borrowed_.clear();
+    borrowed_epochs_.clear();
     materializations_.ready_.clear();
     materializations_.generations_.clear();
     stages_.clear();

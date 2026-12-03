@@ -8,10 +8,11 @@
 namespace lemo {
 DAGScheduler::DAGScheduler(const ExecutionPlan &plan, StageOutputTracker &outputs)
     : plan_(&plan), outputs_(outputs), order_(validate_plan(plan)) { initialize_stages(); }
-DAGScheduler::DAGScheduler(std::shared_ptr<const ExecutionPlanSnapshot> plan, StageOutputTracker &outputs, AsyncLogFile history)
+DAGScheduler::DAGScheduler(std::shared_ptr<const ExecutionPlanSnapshot> plan, StageOutputTracker &outputs, AsyncLogFile history,
+    std::string job_id)
     : plan_snapshot_(std::move(plan)),
       plan_(plan_snapshot_ ? &plan_snapshot_->plan() : throw std::invalid_argument("missing DAG snapshot")),
-      outputs_(outputs), history_(std::move(history)), order_(plan_snapshot_->topological_order()) { initialize_stages(); }
+      outputs_(outputs), history_(std::move(history)), job_id_(std::move(job_id)), order_(plan_snapshot_->topological_order()) { initialize_stages(); }
 void DAGScheduler::initialize_stages() {
     for (const auto &definition : plan_->stages) {
         auto &stage = stages_[definition.id];
@@ -150,6 +151,7 @@ void DAGScheduler::set_state(uint32_t id, State state, const std::string &detail
         if(stage.round)context.stage_round=stage.round;
         LogRecord record("master","dag_scheduler",state==State::Failed?"ERROR":"INFO","stage_state");
         record.context(context).field("state",name).field("message",detail);
+        if (!job_id_.empty()) record.field("job_id", job_id_);
         if (round_ended) {
             const auto elapsed = std::chrono::steady_clock::now() - stage.round_started;
             record.field("round_ended",uint64_t(1)).field("round_tasks",uint64_t(stage.round_tasks))
@@ -252,7 +254,7 @@ std::set<uint32_t> DAGScheduler::required_stages() const {
         // those consumers still need it: they may already have fetched it. Wait
         // for their FetchFailed before repairing that dependency. This also
         // prevents an asynchronous loss notification overtaking consumer success.
-        if (stage.state == State::Running) return;
+        if (stage.state == State::Running || (id != plan_->result_stage && outputs_.ready(id))) return;
         for (auto parent : stage.parents) self(self, parent);
     };
     visit(visit, plan_->result_stage);
@@ -278,7 +280,14 @@ void DAGScheduler::submit_ready(TaskSchedulerQuery &scheduler, const Callbacks &
         for (auto id : order) {
             if (!required.count(id)) continue;
             auto &stage = stages_.at(id);
-            if (stage.state != State::Waiting || !parents_ready(stage)) continue;
+            if (stage.state != State::Waiting) continue;
+            if (id != plan_->result_stage && stage.round == 0 && outputs_.ready(id)) {
+                if (callbacks.reused) callbacks.reused(id);
+                set_state(id, State::Completed, "reused available Shuffle output");
+                if (callbacks.completed) callbacks.completed(id);
+                continue;
+            }
+            if (!parents_ready(stage)) continue;
             if (callbacks.optional_preparation && !stage.optional_preparation.finished()) {
                 const auto requested = callbacks.optional_preparation(id);
                 if (!stage.optional_preparation.ready(OptionalPreparation::Clock::now(), requested)) {

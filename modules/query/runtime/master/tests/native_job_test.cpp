@@ -494,7 +494,84 @@ void source_graph_installation() {
     }
 }
 }
+void shared_shuffle_cut_with_ancestor() {
+    Fixture provenance;
+    auto plan = test::native_shuffle_tasks({"a", "b"}, 2);
+    auto final = plan.stages.back(); final.id = 2;
+    for (auto &task : final.tasks) {
+        for (auto &input : task.inputs) input.producer->stage_id = 1;
+        for (auto &port : task.input_ports) port.exchange = 2;
+    }
+    plan.stages.back().exchanges = {{2, 0, ExchangeKind::Hash, 2, 1}};
+    for (auto &task : plan.stages.back().tasks) task.output_ports = plan.stages.front().tasks.front().output_ports;
+    plan.stages.push_back(std::move(final)); plan.result_stage = 2;
+    auto snapshot = make_plan_snapshot(plan, "two-shuffle-actions");
+    auto source = std::make_shared<StageOutputTracker>(snapshot, snapshot->query(), snapshot->sha256(), provenance.directory.path/"cut-source");
+    for (uint32_t task = 0; task < 2; ++task) {
+        ResultManifest manifest; manifest.identity = {snapshot->query(), 1, task, 0};
+        for (uint32_t bucket = 0; bucket < 2; ++bucket)
+            manifest.outputs.push_back({bucket, "/metadata/cut-"+std::to_string(task)+"-"+std::to_string(bucket), 0, 32});
+        source->register_selected(test::selected_output(manifest));
+    }
+    source->commit(1, 1);
+    auto outputs = std::make_shared<StageOutputTracker>(snapshot, snapshot->query(), snapshot->sha256(), provenance.directory.path/"cut-next");
+    outputs->borrow_stage(1, source);
+    auto compilation = std::make_shared<NativeJobCompilation>();
+    PlanValidationReuse reuse; validate_plan_reusing(plan, {}, compilation->definition, reuse);
+    compilation->result_stage = 12;
+    const auto actual = provenance.compilation->stages.front().provenance;
+    compilation->stages = {{10, 0, 0, 1, 79, actual, {}}, {11, 1, 0, 2, 80, actual, {10}},
+        {12, 2, 0, {}, {}, actual, {11}}};
+    NativeJobExecution job(compilation, snapshot, outputs, {});
+    job.stage_reused(snapshot, 1);
+    check(outputs->missing(0).size() == 2 && outputs->ready(1),
+        "reused Shuffle cut must register ancestor metadata without executing it");
+    job.close({}); outputs->retire(); outputs->release(); source->retire(); source->release();
+}
+void shared_shuffle_selection() {
+    Fixture source;
+    source.owner->before_begin(source.snapshot, 0, 1, {2, 5});
+    source.select(0, 2); source.select(0, 5);
+    source.outputs->commit(0, 1); source.owner->stage_completed(0, 1);
+    auto plan = source.plan;
+    plan.strategy_reason += " shared-result-action";
+    auto snapshot = make_plan_snapshot(plan, source.snapshot->query());
+    auto outputs = std::make_shared<StageOutputTracker>(snapshot, snapshot->query(), snapshot->sha256(), source.directory.path / "next");
+    outputs->borrow_stage(0, source.outputs);
+    check(outputs->ready(0) && outputs->find(0, 2) == source.outputs->find(0, 2),
+        "shared producer must borrow the original selection, not copy its ledger");
+    const auto materialized = outputs->materialization_snapshot(0);
+    check(materialized->statistics.plan_sha256 == snapshot->sha256() &&
+        materialized->blocks.producers[0].get() == source.outputs->materialization_snapshot(0)->blocks.producers[0].get(),
+        "shared statistics must describe the consumer definition and retain original manifests");
+    auto compilation = std::make_shared<NativeJobCompilation>(*source.compilation);
+    PlanValidationReuse reuse;
+    validate_plan_reusing(plan, {}, compilation->definition, reuse);
+    NativeJobExecution job(compilation, snapshot, outputs, {});
+    job.stage_reused(snapshot, 0);
+    const auto old = outputs->find(0, 2)->local;
+    check(outputs->invalidate(old.identity) && !source.outputs->find(0, 2) &&
+        outputs->missing(0) == std::vector<uint32_t>{2} && outputs->find(0, 5),
+        "shared loss must revoke the original choice and retain the valid sibling");
+    auto repaired = old; repaired.identity.attempt_id = 1;
+    outputs->register_selected(test::selected_output(repaired));
+    outputs->commit(0, 1);
+    check(source.outputs->find(0, 2)->local.identity == repaired.identity &&
+        !outputs->invalidate(old.identity) && outputs->ready(0),
+        "shared repair must update one owner and reject a late stale failure");
+    check(outputs->materialization_snapshot(0) != materialized,
+        "shared derived statistics must expire after source selection changes");
+    auto foreign = std::make_shared<StageOutputTracker>(plan, "another-query", snapshot->sha256(), source.directory.path / "foreign");
+    rejects([&] { foreign->borrow_stage(0, source.outputs); });
+    auto changed = plan;
+    changed.stages.front().tasks.front().partition_id = 100;
+    auto changed_snapshot = make_plan_snapshot(changed, snapshot->query());
+    auto changed_outputs = std::make_shared<StageOutputTracker>(changed_snapshot, snapshot->query(), changed_snapshot->sha256(), source.directory.path / "changed");
+    rejects([&] { changed_outputs->borrow_stage(0, source.outputs); });
+    rejects([&] { outputs->borrow_stage(1, source.outputs); });
+    job.close({}); outputs->retire(); outputs->release();
+}
 int main() {
-    try { source_graph_installation(); zero_result_job(); success_and_selection(); listener_and_terminal_cleanup(); result_action_terminal_handoff(); managed_result_action_handoff(); std::cout << "native source Job handoff contracts passed\n"; return 0; }
+    try { shared_shuffle_cut_with_ancestor(); shared_shuffle_selection(); source_graph_installation(); zero_result_job(); success_and_selection(); listener_and_terminal_cleanup(); result_action_terminal_handoff(); managed_result_action_handoff(); std::cout << "native source Job handoff contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

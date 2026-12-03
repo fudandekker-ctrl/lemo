@@ -12,14 +12,14 @@ void require(bool ok, const char *message) {
 }
 StageOutputTracker::StageOutputTracker(const ExecutionPlan &plan, std::string query, std::string digest,
     const std::filesystem::path &directory, std::string request_id, std::string master_session)
-    : query_(std::move(query)), request_id_(std::move(request_id)), master_session_(std::move(master_session)), tracker_(plan, query_, std::move(digest)), shuffle_(plan),
+    : query_(std::move(query)), request_id_(std::move(request_id)), master_session_(std::move(master_session)), tracker_(std::make_shared<OutputTracker>(plan, query_, std::move(digest))), shuffle_(plan),
       events_(directory / "materializations.log") {
     capture_log([&] {events_.append(LogRecord("master", "stage_outputs", "INFO", "materializations_opened")
         .field("message", "").context(context()).field("validity", "coordinator_execution_only"));});
 }
 StageOutputTracker::StageOutputTracker(std::shared_ptr<const ExecutionPlanSnapshot> plan,
     std::string query, std::string digest, const std::filesystem::path &directory, std::string request_id, std::string master_session)
-    : query_(std::move(query)), request_id_(std::move(request_id)), master_session_(std::move(master_session)), tracker_(plan,query_,std::move(digest)), shuffle_(plan),
+    : query_(std::move(query)), request_id_(std::move(request_id)), master_session_(std::move(master_session)), tracker_(std::make_shared<OutputTracker>(plan,query_,std::move(digest))), shuffle_(plan),
       events_(directory / "materializations.log") {
     capture_log([&] {events_.append(LogRecord("master", "stage_outputs", "INFO", "materializations_opened")
         .field("message", "").context(context()).field("validity", "coordinator_execution_only"));});
@@ -29,6 +29,12 @@ StageOutputTracker::~StageOutputTracker() {
         events_.append(LogRecord("master", "stage_outputs", "INFO", "materializations_closed")
             .field("message", "").context(context()));
     } catch (...) {} // Destruction cannot propagate diagnostic encoding errors.
+}
+void StageOutputTracker::borrow_stage(uint32_t stage, const std::shared_ptr<StageOutputTracker> &source) {
+    require(source && source.get() != this, "missing or cyclic shared output owner");
+    shuffle_.require_active();
+    source->shuffle_.require_active();
+    tracker_->borrow_stage(stage, source->tracker_);
 }
 void StageOutputTracker::replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages, const ValidatedAdaptivePlan *validated) {
     shuffle_.require_active();
@@ -41,7 +47,7 @@ void StageOutputTracker::replace_unstarted_tasks(const ExecutionPlan &plan, cons
     for (const auto &entry : pending_) require(std::find(stages.begin(), stages.end(), entry.second.local.identity.stage_id) == stages.end(),
         "adaptive stage has pending selections");
 
-    tracker_.replace_unstarted_tasks(plan, stages, validated);
+    tracker_->replace_unstarted_tasks(plan, stages, validated);
 
     shuffle_ = std::move(revised_shuffle);
 
@@ -61,13 +67,13 @@ void StageOutputTracker::replace_unstarted_graph(const ValidatedAdaptivePlan &pr
     const std::set<uint32_t> retired(proof.retired_stages().begin(),proof.retired_stages().end());
     for (const auto &entry : pending_) require(!changed.count(entry.second.local.identity.stage_id) &&
         !retired.count(entry.second.local.identity.stage_id), "source graph has pending selections");
-    tracker_.replace_unstarted_graph(proof,revised);
+    tracker_->replace_unstarted_graph(proof,revised);
     shuffle_ = std::move(next_shuffle);
 }
 void StageOutputTracker::register_selected(SelectedStageOutput output) {
     const auto identity = output.local.identity;
     require(identity.query_id == query_, "registered foreign query output");
-    tracker_.register_selected(std::move(output));
+    tracker_->register_selected(std::move(output));
 }
 void StageOutputTracker::collect(uint32_t stage, const std::vector<ResultManifest> &results) {
     for (const auto &manifest : results) {
@@ -81,21 +87,21 @@ void StageOutputTracker::collect(uint32_t stage, const std::vector<ResultManifes
     }
 }
 const SelectedStageOutput *StageOutputTracker::find(uint32_t stage, uint32_t task) const {
-    return tracker_.selected(stage, task);
+    return tracker_->selected(stage, task);
 }
 std::vector<uint32_t> StageOutputTracker::missing(uint32_t id) const {
     std::vector<uint32_t> result;
-    for (const auto &task : tracker_.stage_definition(id).tasks) if (!find(id, task.id)) result.push_back(task.id);
+    for (const auto &task : tracker_->stage_definition(id).tasks) if (!find(id, task.id)) result.push_back(task.id);
     return result;
 }
 void StageOutputTracker::commit(uint32_t id, uint64_t stage_round) {
     require(missing(id).empty(), "incomplete Stage output");
-    const bool already_ready=tracker_.ready(id);
-    const auto *value = tracker_.complete(id);
+    const bool already_ready=tracker_->ready(id);
+    const auto *value = tracker_->complete(id);
     if (value && !already_ready) capture_log([&] {
         auto identity=context();identity.stage_id=id;if(stage_round)identity.stage_round=stage_round;
         LogRecord record("master", "stage_outputs", "INFO", "materialization_ready");
-        const auto snapshot=tracker_.materialization_snapshot(id);
+        const auto snapshot=tracker_->materialization_snapshot(id);
         record.field("message", "").context(identity)
             .field("generation", value->generation).deferred_field("statistics",
                 [snapshot]{return encode_stage_statistics(snapshot->statistics);},snapshot->retained_bytes);
@@ -105,8 +111,8 @@ void StageOutputTracker::commit(uint32_t id, uint64_t stage_round) {
 
 std::vector<TaskIdentity> StageOutputTracker::stage_identities(uint32_t stage) const {
     std::vector<TaskIdentity> result;
-    for (const auto &task : tracker_.stage_definition(stage).tasks)
-        if (const auto *selected = tracker_.selected(stage, task.id)) result.push_back(selected->local.identity);
+    for (const auto &task : tracker_->stage_definition(stage).tasks)
+        if (const auto *selected = tracker_->selected(stage, task.id)) result.push_back(selected->local.identity);
     for (const auto &entry : pending_)
         if (entry.second.local.identity.stage_id == stage) result.push_back(entry.second.local.identity);
     return result;
@@ -118,14 +124,14 @@ bool StageOutputTracker::invalidate(const TaskIdentity &identity) {
     LogContext log_context;
     capture_log([&] {
     log_context=task_log_context(identity,{request_id_,0,master_session_});
-    const auto *selected=tracker_.selected(identity.stage_id,identity.task_id);
+    const auto *selected=tracker_->selected(identity.stage_id,identity.task_id);
     if(!selected && pending!=pending_.end())selected=&pending->second;
     if(selected && selected->local.identity==identity) {
         log_context.worker=selected->worker.endpoint.str();log_context.incarnation=selected->worker.incarnation;
         log_context.registration=selected->worker.registration;log_context.worker_id=selected->worker.worker_id;
     }
     });
-    bool changed = tracker_.invalidate(identity);
+    bool changed = tracker_->invalidate(identity);
     if (pending != pending_.end()) { pending_.erase(pending); changed = true; }
     if (changed) capture_log([&] {
         events_.append(LogRecord("master", "stage_outputs", "INFO", "materialization_invalidated")
@@ -134,10 +140,10 @@ bool StageOutputTracker::invalidate(const TaskIdentity &identity) {
     return changed;
 }
 std::vector<SelectedStageOutput> StageOutputTracker::completed(uint32_t stage) const {
-    return tracker_.stage_outputs(stage);
+    return tracker_->stage_outputs(stage);
 }
 RemoteFile StageOutputTracker::input(const ProducerPartition &ref, std::string *sha256) const {
-    const auto block = ShuffleBlockResolver(shuffle_, tracker_).block(ref);
+    const auto block = ShuffleBlockResolver(shuffle_, *tracker_).block(ref);
     require(block.has_value(), "selected producer missing");
     if (sha256) *sha256 = block->sha256;
     return block->source;
@@ -148,7 +154,7 @@ std::vector<TaskIdentity> StageOutputTracker::on_worker(const SchedulingWorker &
         return selected.worker.endpoint.str() == worker.endpoint.str() &&
             selected.worker.incarnation == worker.incarnation && selected.worker.registration == worker.registration;
     };
-    for (const auto &identity : tracker_.outputs_on_worker(worker.endpoint, worker.incarnation))
+    for (const auto &identity : tracker_->outputs_on_worker(worker.endpoint, worker.incarnation))
         if (matches(*find(identity.stage_id, identity.task_id))) result.push_back(identity);
     for (const auto &entry : pending_)
         if (matches(entry.second)) result.push_back(entry.second.local.identity);
@@ -167,7 +173,7 @@ std::optional<StageOutputTracker::InputLoss> StageOutputTracker::input_lost(cons
             shared->producer.stage_id == descriptor->stage && shared->port == descriptor->port &&
             shared->bucket >= descriptor->bucket_begin && shared->bucket < descriptor->bucket_end,
             "shared FetchFailed outside bound read");
-        const auto &parent = tracker_.stage_definition(descriptor->stage);
+        const auto &parent = tracker_->stage_definition(descriptor->stage);
         std::vector<uint32_t> maps;
         for (const auto &task : parent.tasks) maps.push_back(task.id);
         std::sort(maps.begin(),maps.end());
@@ -183,7 +189,7 @@ std::optional<StageOutputTracker::InputLoss> StageOutputTracker::input_lost(cons
         return InputLoss{descriptor->stage,selected->local.identity};
     }
     require(!shared,"concrete FetchFailed carries shared block identity");
-    const auto &stage = tracker_.stage_definition(failed.spec.identity.stage_id);
+    const auto &stage = tracker_->stage_definition(failed.spec.identity.stage_id);
     const auto task = std::find_if(stage.tasks.begin(), stage.tasks.end(), [&](const auto &task) {
         return task.id == failed.spec.identity.task_id;
     });

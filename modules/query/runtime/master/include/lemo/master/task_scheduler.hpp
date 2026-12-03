@@ -198,7 +198,8 @@ public:
     static bool is_current_scheduler_thread() noexcept;
     std::shared_ptr<TaskSchedulerQuery> create_query(std::string query,
         NetworkOptions options, SchedulingHooks resources, NetworkSchedulingCallbacks callbacks,
-        std::unique_ptr<SchedulerBackend> backend = {});
+        std::unique_ptr<SchedulerBackend> backend = {},
+        std::shared_ptr<TaskSchedulerQuery> predecessor = {});
     void status_updates(const SchedulingWorker &worker,const std::vector<TaskStatusUpdate> &updates);
     // Bounded, best-effort snapshots; no callbacks, admission or blocking locks.
     std::string diagnostics();

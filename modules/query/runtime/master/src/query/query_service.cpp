@@ -1484,11 +1484,13 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 std::shared_ptr<Query> query;
                 PlanningCheck check_cancelled;
                 std::vector<std::shared_ptr<NetworkCoordinator>> completed;
+                std::shared_ptr<QueryMaterializationScope> materializations;
                 std::vector<fs::path> directories;
                 uint64_t next = 0;
                 PreparationJobs(Impl &owner, std::shared_ptr<Query> source, PlanningCheck check)
                     : service(owner), query(std::move(source)), check_cancelled(std::move(check)) {}
                 ~PreparationJobs() override {
+                    if (materializations) materializations->close();
                     completed.clear();
                     for (const auto &directory : directories) {
                         std::error_code ignored;
@@ -1503,28 +1505,30 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                     check_cancelled();
                     require(bool(compiled.validation),"preparation Job requires a validated definition");
                     bool preparation_action=false;
+                    bool range_action=false;
                     for (const auto &stage : compiled.stages) {
                         require(!stage.table_output,"preparation Job cannot acquire table-write responsibilities");
                         if(stage.id==compiled.result_stage) {
                             const bool range=stage.native_fragment && is_native_range_sample(*stage.native_fragment);
+                            range_action = range;
                             const bool subquery=compiled.subquery_preparation &&
                                 compiled.subquery_preparation->matches(compiled.validation,compiled.result_stage);
                             require(stage.exchanges.empty() && stage.native_fragment && (range || subquery),
                                 "preparation Job requires a checked Range or same-plan native subquery action");
                             preparation_action=true;
                         }
-                        // Plan validation proves producer/Exchange membership in
-                        // this Job. No materialization from another execution is
-                        // imported, and the existing Coordinator owns all stages.
+                        // Shared producers additionally require exact native
+                        // Shuffle identity and full ancestor-definition matching.
                     }
                     require(preparation_action,"preparation Job has no checked result action");
+                    if (range_action && !materializations) materializations = std::make_shared<QueryMaterializationScope>();
                     auto hooks = service.scheduling_queue.scheduling(query->ticket, service.registry.scheduling());
                     hooks.trace_parent = query->trace_parent;
                     auto options = service.options;
                     options.shuffle_metadata_endpoint = service.server->endpoint();
                     const auto directory = service.root / (query->id + "-prepare-" + std::to_string(next++));
                     auto execution = std::make_shared<NetworkCoordinator>(directory, options, std::move(hooks),
-                        service.task_scheduler, service.root / ".query-logs", service.query_history);
+                        service.task_scheduler, service.root / ".query-logs", service.query_history, materializations);
                     execution->attach_lifecycle(read_guard.lifecycle);
                     auto definition = std::move(compiled).bind_execution(execution->query_id());
                     {
@@ -1583,7 +1587,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             hooks.trace_parent=q->trace_parent;
             execution=[&] { StartupTrace timing("master","query.coordinator_create");
                 auto execution_options = options; execution_options.shuffle_metadata_endpoint = server->endpoint();
-                return std::make_shared<NetworkCoordinator>(root/q->id,execution_options,std::move(hooks),task_scheduler,root/".query-logs",query_history); }();
+                return std::make_shared<NetworkCoordinator>(root/q->id,execution_options,std::move(hooks),task_scheduler,root/".query-logs",query_history,preparation_jobs.materializations); }();
 
             execution->attach_lifecycle(lifecycle_guard.lifecycle);
             if (writing) execution->attach_table_attempt_observer(writing->table_attempt);

@@ -14,11 +14,25 @@ namespace lemo {
 class AdaptiveMaterializationObserver;
 class TaskSchedulerImpl;
 class ValidatedAdaptivePlan;
+// A single SQL owns the physical Shuffle namespace and cleanup handoff while
+// its construction-time actions and final Job keep independent Coordinators.
+class QueryMaterializationScope {
+public:
+    QueryMaterializationScope();
+    ~QueryMaterializationScope();
+    QueryMaterializationScope(const QueryMaterializationScope &) = delete;
+    QueryMaterializationScope &operator=(const QueryMaterializationScope &) = delete;
+    void close() noexcept;
+private:
+    friend class NetworkCoordinator;
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
 class NetworkCoordinator {
 public:
     NetworkCoordinator(std::filesystem::path job, NetworkOptions options, SchedulingHooks scheduling,
         std::shared_ptr<TaskSchedulerImpl> scheduler, std::filesystem::path diagnostic_spool = {},
-        AsyncLogFile history = {});
+        AsyncLogFile history = {}, std::shared_ptr<QueryMaterializationScope> materializations = {});
     ~NetworkCoordinator();
     void attach_table_attempt_observer(TableAttemptObserver);
     // Query-local test seam. A true result aborts only an admitted graph before its first write.
