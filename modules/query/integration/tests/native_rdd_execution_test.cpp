@@ -1,3 +1,4 @@
+#include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
 #include "lemo/execution/sample_exec.hpp"
 #include <cstdlib>
 #include "../../../../tests/registered_cluster_fixture.hpp"
@@ -630,6 +631,94 @@ void sample_composition(const Directory &directory, const TableDefinition &fixed
     });
     host.collect(); host.close(); verify_native_checks(checks);
 }
+void sample_aggregate_composition(const Directory &directory) {
+    Directory input_directory; const auto fixed = files(input_directory);
+    std::vector<NativeCheck> checks;
+    e::PlanningHeapHost host;
+    host.invoke([&](e::PlanningOwnerAccess &) {
+        auto root = util::ThreadContext::bind_root(); test::initialize_planner_conf();
+        for (bool optional : {false,true}) for (bool grouped : {false,true}) for (double fraction : {0.0,0.5,1.0}) {
+            const auto number = checks.size();
+            auto session = make<Session>(directory.path/("sample-aggregate-services-"+std::to_string(number)));
+            if (!optional) session->disable_optional_preparations();
+            auto input = source_only(session,fixed);
+            auto sampled = make<c::Sample>(0.0,fraction,false,int64_t(123),input);
+            auto value = sampled->output()[1];
+            auto count = bind_native_count(*session->connection(),value)->to_aggregate_expression();
+            auto sum = bind_native_sum(*session->connection(),value)->to_aggregate_expression();
+            auto avg = bind_native_catalyst_aggregate(*session->connection(),"avg",{value})->to_aggregate_expression();
+            c::LogicalPlan::Expressions groups; c::Aggregate::AggregateList results;
+            if (grouped) { groups.push_back(sampled->output()[0]); results.push_back(sampled->output()[0]); }
+            results.push_back(make<c::Alias>(count,"n")); results.push_back(make<c::Alias>(sum,"s")); results.push_back(make<c::Alias>(avg,"a"));
+            auto query = make<e::QueryExecution>(session,make<c::Aggregate>(groups,results,sampled));
+            size_t hashes = 0;
+            query->executed_plan()->foreach([&](const e::SparkPlan::Ptr &node) {
+                if (cast<e::aggregate::HashAggregateExec>(node)) ++hashes;
+            });
+            check(hashes == 2, "Sample ordinary aggregate did not select actual Hash Partial and Final");
+            auto execution = lower_native_rdd_execution(query->to_rdd(),{p::PlanId(910),0},p::SessionId(911));
+            check(execution.query.stages.size() == 2, "Sample aggregate added a Stage beyond its required Shuffle");
+            size_t samplers = 0;
+            for (const auto &stage : execution.query.stages) for (const auto &task : stage.tasks) {
+                const auto &fragment = plan_native_fragment(stage,task);
+                if (!is_native_region(fragment)) continue;
+                for (const auto &node : decode_native_region(fragment).nodes) if (is_native_sample(node.fragment)) {
+                    ++samplers; const auto controls = decode_native_sample(node.fragment).sample;
+                    check(stage.id != execution.query.result_stage && node.partition_id == std::optional<uint32_t>(task.id) &&
+                        controls.seed == 123 && controls.partitions == 3 && controls.fraction == fraction,
+                        "Sample aggregate rebound its seed to the reducer or Final recomputed sampling");
+                }
+            }
+            check(samplers == 3, "Sample aggregate omitted or duplicated a source-partition sampler");
+            std::string sampled_sql;
+            const auto paths = std::vector<fs::path>{input_directory.path/"a.parquet",input_directory.path/"b.parquet",input_directory.path/"a.parquet"};
+            for (size_t i = 0; i < paths.size(); ++i) {
+                if (i) sampled_sql += " UNION ALL ";
+                sampled_sql += "(SELECT * FROM read_parquet("+sql_string(paths[i].string())+")"+
+                    (fraction == 0 ? " WHERE FALSE" : " USING SAMPLE bernoulli ("+std::to_string(fraction*100)+
+                        " PERCENT) REPEATABLE ("+std::to_string(123+i)+")")+")";
+            }
+            const auto expected_sql = "WITH sampled AS MATERIALIZED ("+sampled_sql+") SELECT "+
+                std::string(grouped ? "key," : "")+"count(value),sum(value),avg(value) FROM sampled"+(grouped ? " GROUP BY key" : "");
+            auto expected = session->connection()->Query(expected_sql); if (expected->HasError()) expected->ThrowError();
+            Rows rows;
+            while (auto chunk = expected->Fetch()) for (d::idx_t row = 0; row < chunk->size(); ++row) {
+                std::string line;
+                for (d::idx_t col = 0; col < chunk->ColumnCount(); ++col) {
+                    if (col) line += '|'; const auto cell = chunk->GetValue(col,row); line += cell.IsNull() ? "NULL" : cell.ToString();
+                }
+                rows.push_back(std::move(line));
+            }
+            std::sort(rows.begin(),rows.end());
+            if (fraction == 0) check(grouped ? rows.empty() : rows == Rows{"0|NULL|NULL"},
+                "Sample zero-rate aggregate oracle changed grouped/global empty semantics");
+            checks.push_back({std::move(execution),directory.path/("sample-aggregate-run-"+std::to_string(number)),rows,0,
+                "Sample Hash Partial/Shuffle/Final differs from independently sampled DuckDB input"});
+        }
+    });
+    host.collect(); host.close();
+    WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"sample-aggregate-worker-a"); first.start();
+    WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"sample-aggregate-worker-b"); second.start();
+    d::DuckDB database(nullptr); d::Connection reader(database);
+    for (size_t iteration = 0; iteration <= checks.size(); ++iteration) {
+        const auto &entry = checks.at(iteration == checks.size() ? 1 : iteration);
+        test::RegisteredCoordinator coordinator(entry.directory/std::to_string(iteration),{first.endpoint(),second.endpoint()});
+        const auto result_path = coordinator.execute(entry.execution.query);
+        auto result = reader.Query("SELECT * FROM read_parquet("+sql_string(result_path.string())+")");
+        if (result->HasError()) result->ThrowError();
+        Rows actual;
+        while (auto chunk = result->Fetch()) for (d::idx_t row = 0; row < chunk->size(); ++row) {
+            std::string line;
+            for (d::idx_t col = 0; col < chunk->ColumnCount(); ++col) {
+                if (col) line += '|'; const auto cell = chunk->GetValue(col,row); line += cell.IsNull() ? "NULL" : cell.ToString();
+            }
+            actual.push_back(std::move(line));
+        }
+        std::sort(actual.begin(),actual.end()); check(entry.expected && actual == *entry.expected,entry.message);
+    }
+    input_directory.success = true;
+}
+
 void basic_composition(const Directory &directory, const TableDefinition &fixed) {
     std::vector<NativeCheck> checks;
     e::PlanningHeapHost host;
@@ -1250,6 +1339,6 @@ int main() {
         for(unsigned file=0;file<2;++file)writer.query("COPY (SELECT CASE WHEN i%17=0 THEN NULL ELSE i+"+std::to_string(file*5000)+
             " END::BIGINT key,CASE WHEN i%3=0 THEN NULL ELSE i*10 END::BIGINT value FROM range(5000)t(i)) TO "+sql_string((file?b:a).string())+" (FORMAT PARQUET,ROW_GROUP_SIZE 2048)");
         auto fixed=discover_parquet_table({a,b,a});fixed.snapshot=SourceSnapshot{"uuid",11,"hdfs://nn/metadata-11.json",42};
-        metrics_completion(directory);actual_ep(directory,fixed);sample_composition(directory,fixed);union_cutoff_ordinals(directory,fixed);basic_composition(directory,fixed);expand_composition(directory);cartesian_partition_pairs(directory,fixed);cartesian_conditions(directory);directory.success=true;std::cout<<"native RDD to validated Worker EP passed\n";return 0;
+        metrics_completion(directory);actual_ep(directory,fixed);sample_composition(directory,fixed);sample_aggregate_composition(directory);union_cutoff_ordinals(directory,fixed);basic_composition(directory,fixed);expand_composition(directory);cartesian_partition_pairs(directory,fixed);cartesian_conditions(directory);directory.success=true;std::cout<<"native RDD to validated Worker EP passed\n";return 0;
     } catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
 }

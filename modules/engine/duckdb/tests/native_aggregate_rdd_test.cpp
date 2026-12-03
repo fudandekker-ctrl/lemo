@@ -1,3 +1,4 @@
+#include "lemo/execution/sample_exec.hpp"
 #include "native_rdd_fixture.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
@@ -98,6 +99,61 @@ auto node(const a::AggregateExecRequest &r,a::HashAggregateSupport support) {
     return test::native_rdd::make<a::HashAggregateExec>(r.required_child_distribution_expressions,r.is_streaming,r.num_shuffle_partitions,
         r.grouping_expressions,r.aggregate_expressions,r.aggregate_attributes,r.initial_input_buffer_offset,r.result_expressions,r.child,std::move(support));
 }
+void sample_aggregate_metadata(const TableDefinition &fixed, bool grouped, double fraction) {
+    e::PlanningHeapHost heap;
+    heap.invoke([&](e::PlanningOwnerAccess &) {
+        auto thread_root = util::ThreadContext::bind_root();
+        auto context = NativeSparkContext::create_native_safe([] { return util::CallSite{
+            "sample aggregate fixture", "complete sampled parent"}; }, NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+        auto services = Services::create(context); auto backend = test::native_rdd::backend(services);
+        auto splits = Counter::create(); auto scan = physical_scan(fixed,splits);
+        auto sampled = test::native_rdd::make<e::SampleExec>(0.0,fraction,false,int64_t(123),scan);
+        auto metadata = services->open_compile_session();
+        auto count = bind_native_count(metadata->connection(),sampled->output()[1])->to_aggregate_expression();
+        auto sum = bind_native_sum(metadata->connection(),sampled->output()[1])->to_aggregate_expression();
+        a::AggUtils::NamedList groups,results;
+        if (grouped) { groups.push_back(sampled->output()[0]); results.push_back(sampled->output()[0]); }
+        results.push_back(test::native_rdd::make<c::Alias>(count->result_attribute(),"n"));
+        results.push_back(test::native_rdd::make<c::Alias>(sum->result_attribute(),"s"));
+        a::AggUtils utils(test::native_rdd::make<test::native_rdd::PlannerBackend>(dynamic_cast<Compile &>(*metadata).owner()));
+        auto planned = utils.plan_aggregate_without_distinct(groups,{count,sum},results,sampled).front();
+        e::exchange::EnsureRequirementsOptions options; options.num_shuffle_partitions = options.default_num_shuffle_partitions = 2;
+        auto prepared = test::native_rdd::make<e::exchange::EnsureRequirements>(true,e::PlanningBorrow<const c::Distribution>{},options)->apply(planned);
+        prepared->foreach([&](const e::SparkPlan::Ptr &part) { part->bind_rdd_backend(backend); });
+        auto final = test::native_rdd::cast<NativeAggregatePlanningRDD>(prepared->execute());
+        auto shuffle = final ? test::native_rdd::cast<NativeShuffledPlanningRDD>(final->parent()) : e::PlanningBorrow<const NativeShuffledPlanningRDD>{};
+        auto partial = shuffle ? test::native_rdd::cast<NativeAggregatePlanningRDD>(shuffle->parent()) : e::PlanningBorrow<const NativeAggregatePlanningRDD>{};
+        check(partial && partial->phase_binding()->phase() == c::AggregateMode::Partial &&
+            final->phase_binding()->phase() == c::AggregateMode::Final, "Sample aggregate lost actual Partial/Shuffle/Final phases");
+        check(partial->get_num_partitions() == 3 && final->get_num_partitions() == (grouped ? 2 : 1) &&
+            bool(shuffle->hash_binding()) == grouped, "Sample aggregate changed its source or required Shuffle domain");
+        auto compiled = compile_native_rdd_region(*partial);
+        check(compiled.computation->required_protocol() == 109 && compiled.computation->region(),
+            "Sample Partial lost its composed Task109 computation");
+        size_t samples = 0;
+        for (const auto &node : compiled.computation->region()->nodes) if (is_native_sample(node.fragment)) {
+            ++samples; const auto program = decode_native_sample(node.fragment);
+            check(program.sample.seed == 123 && program.sample.partitions == 3 && program.sample.fraction == fraction,
+                "Partial changed Sample controls or used its reducer domain");
+        }
+        check(samples == 1 && compiled.computation->region()->nodes.back().fragment.partitioning.scope == NativePartitionScope::PartialAggregate,
+            "Sample Partial duplicated its sampler or lost the native state-producing body");
+        const auto encoded = encode_native_task_fragment(compiled.computation->fragment());
+        check(same_native_task_fragment(decode_native_task_fragment(encoded),compiled.computation->fragment()),
+            "Sample Partial wire roundtrip changed its state or sampling program");
+        auto final_code = compile_native_rdd_region(*final);
+        check(final_code.computation->required_protocol() != 109, "Final recompiled its sampled source instead of consuming states");
+        const auto &producer = *partial->phase_binding(); const auto &consumer = *final->phase_binding();
+        check(producer.states().size() == 2 && producer.buffer_output_ordinals() == consumer.buffer_input_ordinals(),
+            "Sample aggregate changed the complete state slot layout");
+        for (size_t i = 0; i < producer.states().size(); ++i)
+            check(producer.states()[i]->equals(*consumer.states()[i]), "Sample Final changed native state identity");
+        partial->seal_for_execution();
+        check(splits.value() == 1, "Sample Partial sealing replanned the fixed input splits");
+    });
+    heap.collect(); heap.close();
+}
+
 void exercise(const TableDefinition &fixed,bool grouped) {
     e::PlanningHeapHost heap;
     heap.invoke([&](e::PlanningOwnerAccess &) {
@@ -238,6 +294,9 @@ int main(){
         writer.query("COPY (SELECT NULL::BIGINT k,NULL::BIGINT v) TO "+sql_string(second.string())+" (FORMAT PARQUET)");
         auto fixed=discover_parquet_table({first,second});
         exercise(fixed,false);exercise(fixed,true);
+        const auto sampled_fixed = discover_parquet_table({first,second,first});
+        for (bool grouped : {false,true}) for (double fraction : {0.0,0.5,1.0})
+            sample_aggregate_metadata(sampled_fixed,grouped,fraction);
         std::error_code error;fs::remove_all(directory,error);
         std::cout<<"Native aggregate RDD metadata/codec contracts passed; no Worker execution claimed\n";
     }catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
