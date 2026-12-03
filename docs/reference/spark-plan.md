@@ -71,6 +71,31 @@ BasicOperators顺手接入上述11类LP选择：Generate（保留ReplicateRows�
 
 本地取证入口为 [strategies](../../modules/query/execution/src/spark_strategies.cpp)、[QE 准入](../../modules/query/execution/src/query_execution.cpp)、[RDD backend](../../modules/query/spark_task/src/native_rdd.cpp)、[实际 RDD 与输入校验](../../modules/query/spark_task/src/native_rdd_planning.cpp)、[绑定及输出布局](../../modules/query/spark_task/src/native_rdd_planning_bindings.cpp)、[region 编译](../../modules/query/spark_task/src/native_rdd_planning_compile.cpp)、[图编译入口](../../modules/query/integration/src/native_rdd_execution.cpp)、[计算描述](../../modules/query/integration/src/rdd_graph/computations.cpp) 和 [Stage/附件组装](../../modules/query/integration/src/rdd_graph/attachments.cpp)、[NativeQuery 入口](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query.cpp)。对应 `modules/engine/duckdb/tests/native_*_rdd_test.cpp`、`modules/query/execution/tests/query_execution_native_test.cpp` 与 `modules/query/integration/tests/native_*_rdd_execution_test.cpp` 的断言仅是待运行验证材料，旧报告不认证新增组合。
 
+<a id="project-filter-native-contract"></a>
+### Project/Filter 的源角色与原生执行边界
+
+ProjectExec 已组合唯一 CodegenSupport、PartitioningPreservingUnaryExecNode 和 OrderPreservingUnaryExecNode；FilterExec 已组合唯一 CodegenSupport 与 GeneratePredicateHelper self-type。两者的 inputRDDs 委托真实 child 的相同角色，缺角色明确失败；doProduce 委托 child.produce，并传入自身角色。Project 的 usedInputs 继续只标识重复引用；Filter 的 usedInputs 继续为空，输出 NULL 性、分布、排序及实际槽位 NULL 证明保持原合同。EXPLAIN 分别展示实际投影表达式/输入与条件/输入，不以 alias 的输出 Attribute 隐去计算表达式。
+
+Filter 的 lazy numOutputRows 沿实际构造 Session/SparkContext 注册，经现有 sealed SQLMetricMapLease 保持同一 cell；异常时不安装缓存。Session 和 metric lease 均 Trace，普通 copy 通过已有 copy_context_session 激活原 Session，复制节点的指标保持冷态且独立，不将运行缓存加入结构 key。**这里只补指标声明与生命周期，Task 输出计数、Attempt 合并和 UI 回传仍未接入**，不能将零值当成运行统计。
+
+两者的 LP 选择和 doExecute → typed backend.project/filter → native narrow region → DuckDB LogicalProjection/LogicalFilter 已有实现，本批未替换或放宽这些路径。代码生成角色用于源合同表达；doConsume 明确拒绝 JVM 代码生成，公共 CodegenSupport.produce/consume 与 GeneratePredicateHelper 的生成方法仍未迁移。QueryExecution 明确不安装 JVM CollapseCodegenStages，本批不因角色存在而开启 JVM WholeStage，也不新增行 evaluator、codec、Task 协议或 Stage。
+
+固定依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 basicPhysicalOperators.scala 中 ProjectExec/FilterExec/GeneratePredicateHelper，ProjectEvaluatorFactory、FilterEvaluatorFactory，以及 WholeStageCodegenSuite 的 range/filter 断言。采用角色/委托、重复引用、属性和 lazy metric 语义；JVM UnsafeProjection/Predicate 执行交现有 DuckDB compiler。上述源实现和断言已静态阅读，**本批未编译、未运行测试、未独立审查**；旧报告不认证本批变更。
+
+入口：[PP 定义](../../modules/query/execution/include/lemo/execution/basic_physical_operators.hpp)、[方法实现](../../modules/query/execution/src/basic_physical_operators.cpp)、[原生 lowering](../../modules/query/spark_task/src/unary.cpp)、[执行区域](../../modules/query/spark_task/src/region.cpp)、[实际槽位证明](../../modules/query/spark_task/src/native_rdd_compile_support.cpp)。
+
+本次关系型 PP 对账限于策略/执行入口及明确门禁，不是九个算子族的完整语义验收：
+
+| 算子族 | 静态核对结果 | 剩余边界 |
+|---|---|---|
+| Project / Filter | BasicOperators、typed backend、native region 的投影/过滤已接入；源角色与 Filter lazy 指标在本批补入。 | 任意表达式/父族组合不自动开放，JVM生成与任务指标仍不完整。 |
+| Join | SHJ/SMJ/BHJ/BNLJ/Cartesian 的 PP 执行均有实际 backend 路径。 | 类型/build side/skew、真实广播或 Shuffle 输入有显式门禁；未在本批核实所有 NULL/失败/重试分支。 |
+| Aggregate | Hash/SortAggregate 均有 actual phase binding 和 DuckDB 编译。 | Hash 的普通函数入口主要为一致 Partial/Final；Sort 还承接经认证 Complete；key-only 单独认证，非任意 mode/distinct 混用。ObjectHash/MergingSessions/UpdatingSessions 仍直接拒绝执行。 |
+| Sort | typed backend、实际 sort binding 和 DuckDB lowering 已接入。 | 全局分布、来源与键资格仍受门禁；Spark forced-spill 测试钩子及 JVM 生成未迁移。 |
+| Limit / TopK / Tail | BaseLimit、CollectLimit、TakeOrderedAndProject、CollectTail 均有 typed 执行入口及原生 phase 交接。 | 本地/候选/最终域不可混用；普通入口及来源资格仍按各自 owner，未由静态入口存在证明全部组合可运行。 |
+| Window | WindowExec → backend.window → 已认证输入 → DuckDB 窗口编译存在。 | 需实际完整 Single/Hash 输入及排序；函数/frame、重复身份、NULL/失败组合尚非完整验收。 |
+| Generate | BasicOperators 已选择 GenerateExec，ReplicateRows 有独立专项执行。 | GenerateExec 通用 doExecute 仍直接拒绝；Explode/Inline/Stack 的 outer、NULL/空集合、position、初始化/terminate 和资源清理需逐项原生等价适配，不能由专项替代。 |
+
 ### 同根因工作的完整交付边界
 
 以下是相关算子事项的合包边界，不另建按 SQL 形状拆分的待办或替代算子 Feature；实现和运行验收分别记录。不同包只有在文件所有权与公共交接已固定时并发，共享布局改动须先统一接口。
@@ -149,8 +174,8 @@ Epic `EPIC-OPERATORS`（Spark 批处理算子完善）：覆盖固定 Spark 4.0.
 | ObjectHashAggregateExec | sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/ObjectHashAggregateExec.scala:60 | BaseAggregateExec | **定义已翻译，doExecute mock**；保留九字段、allAttributes、四项惰性 metrics 和诊断接口，见[定义边界](#object-hash-aggregate-definition)。生产策略、ReplaceHashWithSortAgg 的 ObjectHash 分支和 TypedImperative/UDAF 原生状态资格仍未接，不能据此宣称对象聚合可运行。；OPERATOR-ObjectHashAggregateExec |
 | SortAggregateExec | sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/SortAggregateExec.scala:34 | AggregateCodegenSupport, OrderPreservingUnaryExecNode | 永久分布/排序合同、native sort_aggregate backend、Partial/Final/Complete 一键分组及输出排序交接存在；具名网络测试通过，不能再写成只有节点。 确认缺口：NativeReadPlannerBackend.make_aggregate 当前只构造 HashAggregateExec；SortAggregate 的全入口自动选择未由该接缝证明；当前绑定限一 grouping key、正分区域且非 DISTINCT。 待核：Complete FILTER/排序 lineage 后继修订需比对实测制品；本次未认证全部状态和取消恢复边界。；OPERATOR-SortAggregateExec |
 | UpdatingSessionsExec | sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/UpdatingSessionsExec.scala:39 | UnaryExecNode | **批处理定义已翻译，doExecute mock**；保留五字段、semanticEquals 过滤、孩子输出/分布透传及 required ordering，见[定义边界](#updating-sessions-definition)。真实窗口更新、buffer/spill 和 AggUtils session 阶段接线仍未完成，stateful streaming 分布保持范围外拒绝。；OPERATOR-UpdatingSessionsExec |
-| ProjectExec | sql/core/src/main/scala/org/apache/spark/sql/execution/basicPhysicalOperators.scala:42 | UnaryExecNode, CodegenSupport, PartitioningPreservingUnaryExecNode, OrderPreservingUnaryExecNode | 永久节点、输出/别名/nullable、BasicOperators 选择、typed backend 窄依赖及完整原生 Task 编译均有实际消费者；PG Scan/P/F 有既有通过证据。 确认缺口：不同父族和上方组合有显式准入边界，不能把普通 P/F 支持外推为任意树组合。 待核：本次未穷举全部表达式、非确定性、错误求值与所有父算子组合。；OPERATOR-ProjectExec |
-| FilterExec | sql/core/src/main/scala/org/apache/spark/sql/execution/basicPhysicalOperators.scala:220 | UnaryExecNode, CodegenSupport, GeneratePredicateHelper | 永久节点、输出/别名/nullable、BasicOperators 选择、typed backend 窄依赖及完整原生 Task 编译均有实际消费者；PG Scan/P/F 有既有通过证据。 确认缺口：不同父族和上方组合有显式准入边界，不能把普通 P/F 支持外推为任意树组合。 待核：本次未穷举全部表达式、非确定性、错误求值与所有父算子组合。；OPERATOR-FilterExec |
+| ProjectExec | sql/core/src/main/scala/org/apache/spark/sql/execution/basicPhysicalOperators.scala:42 | UnaryExecNode, CodegenSupport, PartitioningPreservingUnaryExecNode, OrderPreservingUnaryExecNode | 永久节点、输出/别名/nullable、BasicOperators 选择、typed backend 窄依赖及完整原生 Task 编译均有实际消费者；PG Scan/P/F 有既有通过证据。 确认缺口：不同父族和上方组合有显式准入边界，不能把普通 P/F 支持外推为任意树组合。 待核：本次未穷举全部表达式、非确定性、错误求值与所有父算子组合。；OPERATOR-ProjectExec  源角色/委托及展示已补，Filter lazy 指标声明已补；本批未编译/运行，任务指标未闭合，见[节点合同](#project-filter-native-contract)。|
+| FilterExec | sql/core/src/main/scala/org/apache/spark/sql/execution/basicPhysicalOperators.scala:220 | UnaryExecNode, CodegenSupport, GeneratePredicateHelper | 永久节点、输出/别名/nullable、BasicOperators 选择、typed backend 窄依赖及完整原生 Task 编译均有实际消费者；PG Scan/P/F 有既有通过证据。 确认缺口：不同父族和上方组合有显式准入边界，不能把普通 P/F 支持外推为任意树组合。 待核：本次未穷举全部表达式、非确定性、错误求值与所有父算子组合。；OPERATOR-FilterExec  源角色/委托及展示已补，Filter lazy 指标声明已补；本批未编译/运行，任务指标未闭合，见[节点合同](#project-filter-native-contract)。|
 | SampleExec | sql/core/src/main/scala/org/apache/spark/sql/execution/basicPhysicalOperators.scala:313 | UnaryExecNode, CodegenSupport | **定义已翻译，执行/doConsume mock**；五字段、真实 trait/基类、输出/分布、空 usedInputs、child codegen 委托及 lazy numOutputRows 保留，见[定义边界](#sample-definition)。；OPERATOR-SampleExec |
 | RangeExec | sql/core/src/main/scala/org/apache/spark/sql/execution/basicPhysicalOperators.scala:416 | LeafExecNode, CodegenSupport | BigInt 边界/正负 step/空片、实际 num_slices、原生 range Task、自然分片及 P/F/Limit 接线存在；不可重置为“Range 多片未实现”。 registered-consumers-r5 的 native_range_rdd_execution 与 spark_native_range 已通过各自原场景。 确认缺口：单片 native ordinal 超 INT64_MAX 仍拒绝；原生顺序保护保留额外本地 Sort；其它父/消费者按原资格限制。 待核：新增分片 TopK/local Sort、极端容量及完整失败/取消边界的当前制品报告未对齐。；OPERATOR-RangeExec |
 | UnionExec | sql/core/src/main/scala/org/apache/spark/sql/execution/basicPhysicalOperators.scala:686 | SparkPlan | 位置类型/nullable 输出、真实 union_all backend、RangeDependency 与 BranchProjection/Concatenate 已实现；当前源码补空/单孩子、零分区域、嵌套及已认证原生计算父、零业务列。扩展未编译或运行；direct compute、partitioner-aware、columnar、取消恢复/AQE 仍未闭合。；OPERATOR-UnionExec |
@@ -3163,7 +3188,7 @@ native 以构造封闭的无状态角色和 GeneratePredicateHelperNode<Base> �
 
 两个函数体均在拆分谓词、查询 ExprId/属性、改写 nullability、绑定/规范化表达式、修改 Context 或产生代码之前明确抛 definition-only。源第一个重载按 null-intolerant IsNotNull 且 references 属于输入进行分组、收集 distinct ExprId、生成输出 nullability 后调第二重载；第二重载在每个普通谓词前按需要生成非空检查，避免重复，最后补剩余 IsNotNull，再按 nullable 生成 NULL/false 的 continue 条件。该顺序/短路及 evaluateRequiredVariables/ExpressionCanonicalizer 仅核读，未实现或验证，不能用空代码或普通布尔过滤代替源生成合同。
 
-[spark_plan_test.cpp](../../modules/query/execution/tests/spark_plan_test.cpp)补真实 PredicateHelper 继承与 CodegenSupport 非继承、自类型宿主唯一根、不可独立构造/复制和两个完整重载类型的定义断言。未制造 Context/ExprCode/行实例或以 null 引用调用 mock。C++ 未编译/运行；FilterExec 的 source CodegenSupport/GeneratePredicateHelper 组合、AggregateCodegenSupport 的 modes/bufVars/完整方法及实际代码生成仍未迁移，原生 Filter 执行能力独立计账，四处自定义 PP 不变。
+[spark_plan_test.cpp](../../modules/query/execution/tests/spark_plan_test.cpp)补真实 PredicateHelper 继承与 CodegenSupport 非继承、自类型宿主唯一根、不可独立构造/复制和两个完整重载类型的定义断言。未制造 Context/ExprCode/行实例或以 null 引用调用 mock。C++ 未编译/运行；FilterExec 的 source CodegenSupport/GeneratePredicateHelper 组合现已接入[本节点合同](#project-filter-native-contract)；AggregateCodegenSupport 的 modes/bufVars/完整方法及实际代码生成仍未迁移，原生 Filter 执行能力独立计账，四处自定义 PP 不变。
 
 <a id="data-source-scan-definition"></a>
 ## DataSourceScanExec：V1 扫描公共抽象（定义完成，展示函数体 mock）

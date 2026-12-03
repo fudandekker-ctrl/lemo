@@ -12058,14 +12058,16 @@
           "modules/query/execution/src/remove_redundant_projects.cpp",
           "modules/query/execution/src/datasources/v2/data_source_v2_strategy.cpp"
         ],
-        "completed_scope": "永久节点、输出/别名/nullable、BasicOperators 选择、typed backend 窄依赖及完整原生 Task 编译均有实际消费者；PG Scan/P/F 有既有通过证据。",
+        "completed_scope": "永久节点、输出/别名/nullable、BasicOperators 选择、typed backend 窄依赖及完整原生 Task 编译均有实际消费者；PG Scan/P/F 有既有通过证据。 补唯一 CodegenSupport 组合、真实 child inputRDDs/doProduce 委托及保留投影表达式的 EXPLAIN；既有 DuckDB 执行接缝保持。 本批未编译/运行。",
         "goal": "承接 ProjectExec 在固定 Spark 源码中的职责，按 Epic 原则完成翻译或 DuckDB 等价适配并接入真实消费者；保留已有完成范围，补齐剩余能力及匹配验收。",
         "pre_audit_note": "主体：主体已有（侧聊静态核查）；执行：限定域已接入（侧聊记录，需结合后续分支）；验证：逐项报告待对齐，不判整个算子完成。 已有完成范围：侧聊及owner记有已贯通/限定验证范围；具体报告与制品尚需逐项对齐，不重置为未做。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
         "confirmed_gaps": [
-          "不同父族和上方组合有显式准入边界，不能把普通 P/F 支持外推为任意树组合。"
+          "不同父族和上方组合有显式准入边界，不能把普通 P/F 支持外推为任意树组合。",
+          "公共JVM代码生成未实现；Filter任务指标更新未接通。"
         ],
         "pending_verification": [
-          "本次未穷举全部表达式、非确定性、错误求值与所有父算子组合。"
+          "本次未穷举全部表达式、非确定性、错误求值与所有父算子组合。",
+          "2026-12-03角色/委托/Filter指标改动未编译、未运行；旧报告不认证本批。"
         ],
         "consumers": [
           "modules/query/execution/src/basic_physical_operators.cpp:101",
@@ -12219,6 +12221,17 @@
           "previous": "方案成型",
           "current": "方案成型",
           "reason": "用户要求无基本实现或未核实基本实现者归待讨论；已确认主体者才方案成型。"
+        },
+        "source_contract_update": {
+          "date": "2026-12-03",
+          "implemented": "补唯一 CodegenSupport 组合、真实 child inputRDDs/doProduce 委托及保留投影表达式的 EXPLAIN；既有 DuckDB 执行接缝保持。",
+          "compiled": false,
+          "tested": false,
+          "committed": false,
+          "published": false,
+          "independent_review": false,
+          "owner": "docs/reference/spark-plan.md#project-filter-native-contract",
+          "remaining": "JVM代码生成未实现；Filter任务指标更新与完整组合验收未闭合。"
         }
       },
       {
@@ -12267,14 +12280,16 @@
           "modules/query/execution/src/remove_redundant_projects.cpp",
           "modules/query/execution/src/datasources/v2/data_source_v2_strategy.cpp"
         ],
-        "completed_scope": "永久节点、输出/别名/nullable、BasicOperators 选择、typed backend 窄依赖及完整原生 Task 编译均有实际消费者；PG Scan/P/F 有既有通过证据。",
+        "completed_scope": "永久节点、输出/别名/nullable、BasicOperators 选择、typed backend 窄依赖及完整原生 Task 编译均有实际消费者；PG Scan/P/F 有既有通过证据。 补唯一 CodegenSupport/GeneratePredicateHelper 组合、真实 child 委托、条件 EXPLAIN 及绑定原 Session 的 lazy numOutputRows 生命周期；任务更新尚未接入。 本批未编译/运行。",
         "goal": "承接 FilterExec 在固定 Spark 源码中的职责，按 Epic 原则完成翻译或 DuckDB 等价适配并接入真实消费者；保留已有完成范围，补齐剩余能力及匹配验收。",
         "pre_audit_note": "主体：主体已有（侧聊静态核查）；执行：限定域已接入（侧聊记录，需结合后续分支）；验证：逐项报告待对齐，不判整个算子完成。 已有完成范围：侧聊及owner记有已贯通/限定验证范围；具体报告与制品尚需逐项对齐，不重置为未做。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
         "confirmed_gaps": [
-          "不同父族和上方组合有显式准入边界，不能把普通 P/F 支持外推为任意树组合。"
+          "不同父族和上方组合有显式准入边界，不能把普通 P/F 支持外推为任意树组合。",
+          "公共JVM代码生成未实现；Filter任务指标更新未接通。"
         ],
         "pending_verification": [
-          "本次未穷举全部表达式、非确定性、错误求值与所有父算子组合。"
+          "本次未穷举全部表达式、非确定性、错误求值与所有父算子组合。",
+          "2026-12-03角色/委托/Filter指标改动未编译、未运行；旧报告不认证本批。"
         ],
         "consumers": [
           "modules/query/execution/src/basic_physical_operators.cpp:101",
@@ -12414,6 +12429,17 @@
           "previous": "方案成型",
           "current": "方案成型",
           "reason": "用户要求无基本实现或未核实基本实现者归待讨论；已确认主体者才方案成型。"
+        },
+        "source_contract_update": {
+          "date": "2026-12-03",
+          "implemented": "补唯一 CodegenSupport/GeneratePredicateHelper 组合、真实 child 委托、条件 EXPLAIN 及绑定原 Session 的 lazy numOutputRows 生命周期；任务更新尚未接入。",
+          "compiled": false,
+          "tested": false,
+          "committed": false,
+          "published": false,
+          "independent_review": false,
+          "owner": "docs/reference/spark-plan.md#project-filter-native-contract",
+          "remaining": "JVM代码生成未实现；Filter任务指标更新与完整组合验收未闭合。"
         }
       },
       {
