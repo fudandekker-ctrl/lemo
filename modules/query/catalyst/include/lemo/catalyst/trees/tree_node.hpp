@@ -498,6 +498,33 @@ protected:
 public:
     PlanningChildrenView<const typename BaseType::TreeBase> children() const final { return this->member_view(children_.template get<0>()); }
     Ptr map_children(const std::function<Ptr(const Ptr &)> &function) const final {
+        // Spark 4.0.1 LeafLike/UnaryLike/BinaryLike avoid rebuilding an
+        // unchanged fixed-arity child sequence. Authenticate the parent before
+        // reading its stored Members; keep all intermediate results pinned.
+        if constexpr (Arity == 0) {
+            return this->self();
+        } else if constexpr (Arity == 1 || Arity == 2) {
+            auto self = this->self();
+            auto access = CurrentAccess::get();
+            const auto &stored = children_.template get<0>();
+            auto left = access.local(stored[0]);
+            auto new_left = function(left);
+            if (!new_left) throw std::invalid_argument("Catalyst mapChildren returned a null node");
+            const bool same_left = left->fast_equals(*new_left);
+            if constexpr (Arity == 1) {
+                if (same_left) return self;
+                return this->with_new_children({std::move(new_left)});
+            } else {
+                if (same_left) new_left = left;
+                auto right = access.local(stored[1]);
+                auto new_right = function(right);
+                if (!new_right) throw std::invalid_argument("Catalyst mapChildren returned a null node");
+                const bool same_right = right->fast_equals(*new_right);
+                if (same_left && same_right) return self;
+                if (same_right) new_right = right;
+                return this->with_new_children({std::move(new_left), std::move(new_right)});
+            }
+        }
         Children replacement;
         for (auto child : children()) {
             auto after = function(child);
@@ -508,6 +535,10 @@ public:
     }
     void Trace(cppgc::Visitor *visitor) const override { BaseType::Trace(visitor); children_.Trace(visitor); }
 protected:
+    Ptr child_at(size_t index) const {
+        auto parent = this->self(); // Reject foreign/stale parent before reading its storage.
+        return CurrentAccess::get().local(children_.template get<0>().at(index));
+    }
     FixedArityLike(PlanningOwnerAccess &access, PreparedOrigin &&origin, PreparedChildren &&prepared) noexcept
         : BaseType(access, std::move(origin)), children_(std::make_tuple(std::move(prepared.children_))) {}
     template<class... Args>
@@ -525,14 +556,14 @@ template<class BaseType> class UnaryLike : public FixedArityLike<BaseType, 1> {
 protected:
     using FixedArityLike<BaseType, 1>::FixedArityLike;
 public:
-    auto child() const { return this->children()[0]; }
+    auto child() const { return this->child_at(0); }
 };
 template<class BaseType> class BinaryLike : public FixedArityLike<BaseType, 2> {
 protected:
     using FixedArityLike<BaseType, 2>::FixedArityLike;
 public:
-    auto left() const { return this->children()[0]; }
-    auto right() const { return this->children()[1]; }
+    auto left() const { return this->child_at(0); }
+    auto right() const { return this->child_at(1); }
 };
 template<class BaseType> class TernaryLike : public FixedArityLike<BaseType, 3> {
 protected:

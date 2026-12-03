@@ -477,6 +477,28 @@ void structural_contracts() {
     check(original->tree_string(true, false, 25, false, 0) == "Truncated plan of " + std::to_string(original->tree_string().size()) + " characters", "bounded diagnostic rendering");
     check(TreeNodeRef{original} == TreeNodeRef{original} && !(TreeNodeRef{original} == TreeNodeRef{cloned}), "TreeNodeRef identity");
 }
+void fixed_arity_map_fast_paths() {
+    auto leaf = number(1);
+    unsigned calls = 0;
+    check(leaf->map_children([&](const Ptr &child) { ++calls; return child; }) == leaf && calls == 0,
+          "Spark LeafLike returns self without invoking the child callback");
+    auto unary = make_node<PreparedUnary>(Children{leaf});
+    const auto before = PreparedUnary::constructed;
+    auto equal_unary = unary->map_children([](const Ptr &) { return number(1); });
+    check(equal_unary == unary && PreparedUnary::constructed == before,
+          "Spark UnaryLike preserves its original node for an equal child");
+    Origin origin;origin.line = 17;
+    auto binary = CurrentOrigin::with_origin(origin, [&] { return pair(leaf, number(2)); });
+    std::vector<int> order;
+    auto changed = binary->map_children([&](const Ptr &child) {
+        order.push_back(value(child));return number(value(child) == 1 ? 1 : 3);
+    });
+    check(order == std::vector<int>({1,2}), "binary mapping invokes left before right");
+    check(changed != binary && changed->children()[0] == leaf && value(changed->children()[1]) == 3,
+          "Spark BinaryLike preserves the original equal left child when the right child changes");
+    check(changed->origin().line == 17, "changed fixed-arity copies retain their original Origin");
+    rejects([&] { binary->map_children([](const Ptr &) { return Ptr{}; }); }, "null node");
+}
 void metadata_and_pruning() {
     TreeNodeTag<std::string> tag{"test"};
     TreeNodeTag<std::monostate> marker{"metadata-marker"};
@@ -851,6 +873,6 @@ void origin_owns_native_control_blocks() {
 } // namespace
 int main() {
     lemo::test::initialize_planner_conf();
-    try { lemo::execution::PlanningHeapHost host; host.invoke([](PlanningOwnerAccess &) { prepared_base_contracts(); rendering_contracts(); structural_contracts(); metadata_and_pruning(); lazy_contracts(); }); host.close(); deferred_capture_lifetimes(); view_lifetime_contracts(); metadata_owner_boundaries(); typed_graph_tags_and_atomic_copy(); origin_owns_native_control_blocks(); std::cout << "Catalyst trees contracts passed\n"; return 0; }
+    try { lemo::execution::PlanningHeapHost host; host.invoke([](PlanningOwnerAccess &) { prepared_base_contracts(); rendering_contracts(); structural_contracts(); fixed_arity_map_fast_paths(); metadata_and_pruning(); lazy_contracts(); }); host.close(); deferred_capture_lifetimes(); view_lifetime_contracts(); metadata_owner_boundaries(); typed_graph_tags_and_atomic_copy(); origin_owns_native_control_blocks(); std::cout << "Catalyst trees contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

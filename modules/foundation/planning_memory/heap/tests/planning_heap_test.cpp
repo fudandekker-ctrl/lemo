@@ -290,6 +290,74 @@ private:
     int value_;
     cppgc::Member<MixinView> next_;
 };
+// Count trusted RTTI probes, rather than depending on a wall-clock threshold.
+size_t lookup_probes = 0;
+bool match_mixin(PlanningHeapObject *base, const void *candidate) {
+    ++lookup_probes;
+    return dynamic_cast<MixinView *>(base) == candidate;
+}
+void indexed_mixin_lookup_and_collection() {
+    PlanningHeapHost host;
+    auto facts = std::make_shared<Facts>();
+    const void *retired_view = nullptr;
+    host.invoke([&](PlanningOwnerAccess &access) {
+        std::vector<cppgc::Member<MixinView>> views;
+        for (int i = 0; i < 512; ++i) {
+            auto node = access.make_local<MixinNode>(facts, i);
+            views.push_back(access.member(access.cast<MixinView>(node)));
+        }
+        lookup_probes = 0;
+        for (const auto &view : views) {
+            auto *base = heap_detail::canonical(heap_detail::current_access_frame(), view.Get(), match_mixin);
+            check(dynamic_cast<MixinView *>(base) == view.Get(), "indexed offset view resolves its exact allocation");
+        }
+        check(lookup_probes == views.size(), "view lookup needs one trusted RTTI probe independent of heap size");
+        retired_view = views.front().Get();
+        int foreign = 0;
+        rejects([&] { heap_detail::canonical(heap_detail::current_access_frame(), &foreign, match_mixin); });
+    });
+    host.collect();
+    check(facts->destroyed == 512, "native lookup index does not keep managed allocations alive");
+    host.invoke([&](PlanningOwnerAccess &) {
+        rejects([&] { heap_detail::canonical(heap_detail::current_access_frame(), retired_view, match_mixin); });
+    });
+    host.close();
+}
+void shared_frame_pins_and_slot_growth() {
+    PlanningHeapHost host;
+    auto facts = std::make_shared<Facts>();
+    std::shared_ptr<heap_detail::BorrowPin> escaped_pin;
+    host.invoke([&](PlanningOwnerAccess &access) {
+        auto node = access.make_local<MixinNode>(facts, 77);
+        auto frame = heap_detail::current_access_frame();
+        auto concrete_match = +[](PlanningHeapObject *base, const void *candidate) {
+            return dynamic_cast<MixinNode *>(base) == candidate;
+        };
+        auto *candidate = &*node;
+        escaped_pin = heap_detail::pin_view(frame, candidate, concrete_match);
+        auto repeated = heap_detail::pin_view(frame, candidate, concrete_match);
+        check(escaped_pin == repeated, "cached view reuses the same native pin cell");
+        lookup_probes = 0;
+        auto *mixin = static_cast<MixinView *>(candidate);
+        auto offset = heap_detail::pin_view(frame, mixin, match_mixin);
+        auto offset_again = heap_detail::pin_view(frame, mixin, match_mixin);
+        check(offset == escaped_pin && offset_again == offset,
+              "distinct authenticated view types share one canonical frame pin");
+        check(lookup_probes == 1, "a rooted cached typed view is authenticated once per frame");
+        for (int i = 0; i < 512; ++i) (void)access.make_local<MixinNode>(facts, i);
+        heap_detail::check_pin(escaped_pin);
+        check(node->value() == 77, "numeric pin slots survive frame vector growth");
+    });
+    rejects([&] { heap_detail::check_pin(escaped_pin); });
+    host.collect();
+    check(facts->created == facts->destroyed,
+          "escaped shared pin cells do not retain the frame or its managed roots");
+    host.invoke([&](PlanningOwnerAccess &access) {
+        (void)access.make_local<MixinNode>(facts, 88);
+        rejects([&] { heap_detail::check_pin(escaped_pin); });
+    });
+    host.close();
+}
 class ConstructionSelfProbe final : public PlanningHeapObject {
 public:
     ConstructionSelfProbe(PlanningOwnerAccess &access, bool *rejected) noexcept : PlanningHeapObject(access) {
@@ -1059,7 +1127,7 @@ void dispatcher_invocation_queues_after_collection() {
 }
 } // namespace
 int main() {
-    try { concurrent_process_hosts(); prepared_construction_contract(); cycles_and_opaque_roots(); borrowed_lifetime_and_rejection(); managed_allocation_layout_gate(); current_frames_and_mixin_views(); opaque_object_identity_keys(); host_service_roots(); copyable_frame_protocol(); explicit_root_operations(); frame_exception_invalidates_escapes(); capture_and_finalizer_boundaries(); facade_and_admitted_lifetimes(); dispatcher_lease_lifetimes(); dispatcher_cleanup_queues_after_collection(); dispatcher_invocation_queues_after_collection(); }
+    try { concurrent_process_hosts(); prepared_construction_contract(); cycles_and_opaque_roots(); borrowed_lifetime_and_rejection(); managed_allocation_layout_gate(); indexed_mixin_lookup_and_collection(); shared_frame_pins_and_slot_growth(); current_frames_and_mixin_views(); opaque_object_identity_keys(); host_service_roots(); copyable_frame_protocol(); explicit_root_operations(); frame_exception_invalidates_escapes(); capture_and_finalizer_boundaries(); facade_and_admitted_lifetimes(); dispatcher_lease_lifetimes(); dispatcher_cleanup_queues_after_collection(); dispatcher_invocation_queues_after_collection(); }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
     return 0;
 }

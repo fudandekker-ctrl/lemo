@@ -39,13 +39,21 @@ std::shared_ptr<ProcessRuntime> process_runtime() {
     return runtime;
 }
 struct HeapState;
+struct ObjectRecord;
+using ObjectIndex = std::map<const void *, ObjectRecord *, std::less<const void *>>;
 struct ObjectRecord {
     HeapState *state;
     PlanningHeapObject *object = nullptr;
     bool completed = false; // Set only after cppgc completion and the public GC-base layout gate.
     std::shared_ptr<IdentityCell> identity; // Only this record strongly owns its marker.
     ObjectRecord *previous = nullptr, *next = nullptr;
-    explicit ObjectRecord(HeapState *owner) noexcept : state(owner) {}
+    ObjectIndex::node_type index_node;
+    explicit ObjectRecord(HeapState *owner) : state(owner) {
+        // Reserve the native tree node before cppgc placement construction.
+        ObjectIndex reservation;
+        reservation.emplace(nullptr, this);
+        index_node = reservation.extract(reservation.begin());
+    }
 };
 enum class RootRole { External, Borrow, Service };
 struct HeapState {
@@ -61,6 +69,9 @@ struct HeapState {
     uint64_t next = 0;
     size_t live_objects = 0;
     ObjectRecord *objects = nullptr;
+    // Non-owning acceleration of the native records, never a GC root. Keys
+    // are completed allocation starts (the public GC-base layout gate).
+    ObjectIndex object_index;
     bool collecting = false;
     bool native_cleanup = false;
     void assert_owner() const {
@@ -117,7 +128,7 @@ public:
         state.services.clear();
         if (!state.roots.empty()) std::terminate();
         state.collect();
-        if (state.live_objects != 0 || state.objects != nullptr) std::terminate();
+        if (state.live_objects != 0 || state.objects != nullptr || !state.object_index.empty()) std::terminate();
         auto runtime = state.runtime;
         state.heap.reset();
         slot_->reset();
@@ -151,7 +162,8 @@ struct AccessFrame {
     std::vector<uint64_t> pins;
     // Non-owning lookup hints into this frame's existing root registry. No
     // managed pointer/Persistent is cached and no root outlives frame cleanup.
-    std::unordered_map<ViewKey, uint64_t, ViewKeyHash> views;
+    std::unordered_map<ViewKey, std::shared_ptr<BorrowPin>, ViewKeyHash> views;
+    std::unordered_map<const void *, std::shared_ptr<BorrowPin>> object_pins;
     AccessFrame(std::shared_ptr<Control> value, HeapState *heap) : control(std::move(value)), state(heap) {}
 };
 
@@ -161,9 +173,13 @@ struct BorrowPin {
     explicit BorrowPin(const std::shared_ptr<AccessFrame> &value) : frame(value) {}
     const std::weak_ptr<AccessFrame> frame;
     uint64_t token = 0;
+    size_t slot = 0;
 };
 namespace {
 thread_local std::weak_ptr<AccessFrame> current_frame;
+// Derived identity hint only. The callback guard owns the frame; this pointer
+// is cleared before roots are withdrawn and is never dereferenced here.
+thread_local const AccessFrame *current_frame_identity = nullptr;
 }
 
 class DispatcherLease final {
@@ -201,6 +217,7 @@ public:
             }
             auto frame = std::make_shared<AccessFrame>(shared_from_this(), slot_->get());
             current_frame = frame;
+            current_frame_identity = frame.get();
             struct EndFrame {
                 Control &owner;
                 std::shared_ptr<AccessFrame> frame;
@@ -208,6 +225,7 @@ public:
                     // Invalidate before withdrawing any roots. An escaped cell
                     // cannot access a slot during or after this cleanup.
                     frame->active.store(false, std::memory_order_release);
+                    current_frame_identity = nullptr;
                     current_frame.reset();
                     owner.clear_frame_pins(*frame);
                 }
@@ -402,14 +420,44 @@ void release_root(const std::shared_ptr<Control> &owner, uint64_t token) noexcep
 }
 void check_frame(const std::shared_ptr<AccessFrame> &frame) {
     if (!frame || !frame->active.load(std::memory_order_acquire) || frame->owner != std::this_thread::get_id() ||
-            current_frame.lock() != frame)
+            current_frame_identity != frame.get())
         throw std::logic_error("planning borrow requires its live owner callback scope");
     frame->state->assert_mutator();
 }
+namespace {
+void check_frame_slot(const AccessFrame &frame, const BorrowPin &pin) {
+    // Borrow roots are registered once and only withdrawn at frame exit,
+    // after active=false. Vector growth preserves these numeric slot indices.
+    if (!pin.token || pin.slot >= frame.pins.size() || frame.pins[pin.slot] != pin.token)
+        throw std::logic_error("planning borrow pin is no longer registered");
+}
+std::shared_ptr<AccessFrame> checked_pin_frame(const std::shared_ptr<BorrowPin> &pin) {
+    if (!pin) throw std::logic_error("empty planning borrow pin");
+    auto frame = pin->frame.lock();
+    check_frame(frame);
+    check_frame_slot(*frame, *pin);
+    return frame;
+}
+std::shared_ptr<AccessFrame> checked_pin_pair(const std::shared_ptr<BorrowPin> &left,
+                                           const std::shared_ptr<BorrowPin> &right) {
+    auto frame = left ? checked_pin_frame(left) : nullptr;
+    if (right && right != left) {
+        auto other = checked_pin_frame(right);
+        if (frame && frame != other) throw std::logic_error("planning borrow assignment crosses frames or heaps");
+        frame = std::move(other);
+    }
+    return frame;
+}
+}
 std::shared_ptr<BorrowPin> pin_local(const std::shared_ptr<AccessFrame> &frame, PlanningHeapObject *object) {
     check_frame(frame);
-    // All native allocation precedes insertion of the real Persistent. Once
-    // add succeeds, push_back cannot throw and frame cleanup owns the token.
+    const auto cached = frame->object_pins.find(object);
+    if (cached != frame->object_pins.end()) {
+        check_frame_slot(*frame, *cached->second);
+        return cached->second;
+    }
+    // Native allocations precede insertion of the real Persistent. A failed
+    // root insertion removes its unobservable cache reservation.
     auto pin = std::make_shared<BorrowPin>(frame);
     if (frame->pins.size() == frame->pins.capacity()) {
         const auto capacity = frame->pins.capacity();
@@ -418,9 +466,16 @@ std::shared_ptr<BorrowPin> pin_local(const std::shared_ptr<AccessFrame> &frame, 
         const auto next = capacity ? (capacity > limit / 2 ? limit : capacity * 2) : (limit < 8 ? limit : 8);
         frame->pins.reserve(next);
     }
-    const auto token = frame->control->add(*frame->state, object, RootRole::Borrow);
-    frame->pins.push_back(token);
-    pin->token = token;
+    const auto entry = frame->object_pins.emplace(object, pin).first;
+    try {
+        const auto token = frame->control->add(*frame->state, object, RootRole::Borrow);
+        pin->slot = frame->pins.size();
+        frame->pins.push_back(token);
+        pin->token = token;
+    } catch (...) {
+        frame->object_pins.erase(entry);
+        throw;
+    }
     return pin;
 }
 std::shared_ptr<BorrowPin> pin_view(const std::shared_ptr<AccessFrame> &frame, const void *candidate,
@@ -429,45 +484,34 @@ std::shared_ptr<BorrowPin> pin_view(const std::shared_ptr<AccessFrame> &frame, c
     const ViewKey key{candidate, matches};
     const auto cached = frame->views.find(key);
     if (cached != frame->views.end()) {
-        const auto root = frame->state->roots.find(cached->second);
-        if (root != frame->state->roots.end() && root->second.role == RootRole::Borrow &&
-                matches(root->second.object.Get(), candidate)) {
-            auto pin = std::make_shared<BorrowPin>(frame);
-            pin->token = cached->second;
-            return pin;
-        }
-        frame->views.erase(cached);
+        check_frame_slot(*frame, *cached->second);
+        // First use authenticated this exact typed address. Its canonical
+        // object stays pinned until frame exit, so neither type nor address
+        // can be recycled while this native cache hint remains usable.
+        return cached->second;
     }
     auto pin = pin_local(frame, canonical(frame, candidate, matches));
-    // Publish only after the normal completed-object check and real pin succeed.
-    // A failed native insertion leaves the pin owned by ordinary frame cleanup.
-    frame->views.emplace(key, pin->token);
+    frame->views.emplace(key, pin);
     return pin;
 }
-void check_pin(const std::shared_ptr<BorrowPin> &pin) {
-    if (!pin) throw std::logic_error("empty planning borrow pin");
-    auto frame = pin->frame.lock();
-    check_frame(frame);
-    const auto found = frame->state->roots.find(pin->token);
-    if (found == frame->state->roots.end() || found->second.role != RootRole::Borrow)
-        throw std::logic_error("planning borrow pin is no longer registered");
-}
+void check_pin(const std::shared_ptr<BorrowPin> &pin) { (void)checked_pin_frame(pin); }
 void check_pin_in(const std::shared_ptr<AccessFrame> &frame, const std::shared_ptr<BorrowPin> &pin) {
     check_frame(frame);
     if (!pin) return;
-    check_pin(pin);
-    if (pin->frame.lock() != frame) throw std::logic_error("planning borrow belongs to another frame or heap");
+    auto owner = pin->frame.lock();
+    if (owner != frame) {
+        check_frame(owner); // Preserve expired/cross-scope rejection before ownership diagnostics.
+        throw std::logic_error("planning borrow belongs to another frame or heap");
+    }
+    check_frame_slot(*frame, *pin);
 }
 void check_pin_pair(const std::shared_ptr<BorrowPin> &left, const std::shared_ptr<BorrowPin> &right) {
-    if (left) check_pin(left);
-    if (right) check_pin(right);
-    if (left && right && left->frame.lock() != right->frame.lock())
-        throw std::logic_error("planning borrow assignment crosses frames or heaps");
+    (void)checked_pin_pair(left, right);
 }
 bool same_pin_identity(const std::shared_ptr<BorrowPin> &left, const std::shared_ptr<BorrowPin> &right) {
-    check_pin_pair(left, right);
+    auto frame = checked_pin_pair(left, right);
     if (!left || !right) return !left && !right;
-    auto frame = left->frame.lock();
+    if (left == right) return true;
     return frame->state->roots.at(left->token).object.Get() == frame->state->roots.at(right->token).object.Get();
 }
 const std::shared_ptr<Control> &control(const std::shared_ptr<AccessFrame> &frame) { check_frame(frame); return frame->control; }
@@ -491,9 +535,7 @@ bool owns(const std::shared_ptr<AccessFrame> &frame, const PlanningHeapObject *o
     // Native address membership rejects a foreign Member without dereferencing
     // that other heap's managed object on this owner.
     if (!object) return false;
-    for (auto *record = frame->state->objects; record; record = record->next)
-        if (record->object == object && record->completed) return true;
-    return false;
+    return frame->state->object_index.find(object) != frame->state->object_index.end();
 }
 std::shared_ptr<AccessFrame> current_access_frame() {
     auto frame = current_frame.lock();
@@ -504,8 +546,14 @@ PlanningHeapObject *canonical(const std::shared_ptr<AccessFrame> &frame, const v
                              bool (*matches)(PlanningHeapObject *, const void *)) {
     check_frame(frame);
     if (!candidate) return nullptr;
-    for (auto *record = frame->state->objects; record; record = record->next) {
-        if (record->completed && matches(record->object, candidate)) return record->object;
+    // A valid view lies inside its completed, non-overlapping allocation.
+    // Its nearest preceding allocation start is therefore its canonical base.
+    // Unknown/foreign addresses remain opaque: only this trusted object is cast,
+    // and the matcher must still confirm the exact candidate address and type.
+    auto found = frame->state->object_index.upper_bound(candidate);
+    if (found != frame->state->object_index.begin()) {
+        auto *record = std::prev(found)->second;
+        if (matches(record->object, candidate)) return record->object;
     }
     throw std::logic_error("planning view requires a completed object from this owner heap");
 }
@@ -517,10 +565,9 @@ PlanningHeapObject *pin_object(const std::shared_ptr<AccessFrame> &frame, const 
 std::weak_ptr<IdentityCell> object_identity(const std::shared_ptr<AccessFrame> &frame, PlanningHeapObject *object) {
     check_frame(frame);
     if (!object) throw std::invalid_argument("cannot issue planning object identity for a null object");
-    for (auto *record = frame->state->objects; record; record = record->next) {
-        if (record->object != object || !record->completed) continue;
-        // This is outside placement construction. Failure leaves the record
-        // unchanged and never introduces another graph/root registry.
+    const auto found = frame->state->object_index.find(object);
+    if (found != frame->state->object_index.end()) {
+        auto *record = found->second;
         if (!record->identity) record->identity = std::make_shared<IdentityCell>();
         return record->identity;
     }
@@ -530,11 +577,10 @@ bool matches_object_identity(const std::shared_ptr<AccessFrame> &frame, const st
                              PlanningHeapObject *object) {
     check_frame(frame);
     if (!object) return false;
-    for (auto *record = frame->state->objects; record; record = record->next) {
-        if (record->object != object || !record->completed) continue;
+    const auto found = frame->state->object_index.find(object);
+    if (found != frame->state->object_index.end()) {
+        auto *record = found->second;
         if (key.expired() || !record->identity) return false;
-        // Compare control-block identity, never allocation or record addresses.
-        // No allocation, cell lock or strong reference escapes this operation.
         return !key.owner_before(record->identity) && !record->identity.owner_before(key);
     }
     throw std::logic_error("planning identity match requires a completed same-heap object");
@@ -543,6 +589,11 @@ void object_completed(void *opaque, PlanningHeapObject *object) noexcept {
     auto *record = static_cast<ObjectRecord *>(opaque);
     if (!record || record->object != object || record->completed ||
             record->state->owner != std::this_thread::get_id()) std::terminate();
+    if (record->index_node.empty()) std::terminate();
+    record->index_node.key() = object;
+    // The node was allocated before construction; std::less on native pointer
+    // keys cannot throw. No allocation, user callback or GC is introduced here.
+    if (!record->state->object_index.insert(std::move(record->index_node)).inserted) std::terminate();
     record->completed = true;
 }
 ServiceScope::ServiceScope(std::shared_ptr<AccessFrame> frame, std::type_index type, std::string name)
@@ -621,6 +672,11 @@ void object_destroyed(void *opaque, PlanningHeapObject *object) noexcept {
     auto &state = *record->state;
     if (state.owner != std::this_thread::get_id() || !state.live_objects || record->object != object)
         std::terminate();
+    if (record->completed) {
+        const auto found = state.object_index.find(object);
+        if (found == state.object_index.end() || found->second != record) std::terminate();
+        state.object_index.erase(found);
+    }
     if (record->previous) record->previous->next = record->next;
     else {
         if (state.objects != record) std::terminate();

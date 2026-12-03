@@ -31,7 +31,7 @@ public:
         friend class PlanningMemberView;
         const_iterator(PlanningBorrow<const PlanningHeapObject> parent, const Storage *storage, size_t index)
             : parent_(std::move(parent)), storage_(storage), index_(index) {}
-        void check() const { if (!parent_ || !storage_) throw std::logic_error("empty planning child iterator"); (void)parent_.operator->(); }
+        void check() const { if (!parent_ || !storage_) throw std::logic_error("empty planning child iterator"); }
         PlanningBorrow<const PlanningHeapObject> parent_;
         const Storage *storage_ = nullptr;
         size_t index_ = 0;
@@ -48,7 +48,7 @@ private:
     friend class PlanningHeapObject;
     PlanningMemberView(PlanningBorrow<const PlanningHeapObject> parent, const Storage &storage)
         : parent_(std::move(parent)), storage_(&storage) { check(); }
-    void check() const { if (!parent_ || !storage_) throw std::logic_error("empty planning children view"); (void)parent_.operator->(); }
+    void check() const { if (!parent_ || !storage_) throw std::logic_error("empty planning children view"); }
     PlanningBorrow<const PlanningHeapObject> parent_;
     const Storage *storage_;
 };
