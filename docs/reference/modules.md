@@ -165,6 +165,8 @@ RDD 图编译入口 [native_rdd_execution.cpp](../../modules/query/integration/s
 
 写入流程保留取消→授权→statement 校验的顺序；受管路径按原 operation 查回执、准备目标、编译，再设置 table output 和持久写入交接，原 lifecycle 失败补偿仍只包围同一段。旧自有路径保留固定目标核对、原文件规划、选中文件指纹/行数检查、原 commit 未知重放及错误映射；未新增或转移事务状态权威。DDL 保留解析先于授权、名称绑定/返回身份复核及原错误映射；回执查询仍先授权。读取 manager 激活、StopReads、维护线程及服务销毁顺序仍归产品组装。三个流程的迁移依据是原正文和静态审查，不宣称新增事务或恢复能力。
 
+QueryWritePreparer 消费组装层已解析的同一个 QueryPlanningEngine，默认 Spark、显式 DuckDB；不单独选择写入规划器。ClusterWriteResolver 接收 QueryService 当前的 PlanningJobExecutor，写入输入的子查询与 Range 准备复用原准备 Job owner。bind_table_write_output 绑定完整末端写出合同并重新验证 native Job 的定义，不改变实际 Stage provenance。NetworkCoordinator 接收完整 QueryExecutionDefinition，native 表 action 与查询结果 action 分开完成；协议与事务归属均不变，详见[表 action 合同](../design/managed-tables.md#与前端计算的交接)。
+
 `query_write_preparation` 聚焦夹具覆盖取消先于授权/校验、授权异常身份保留、复制回执 callable 后授权状态独立、DDL 解析与元信息可用性检查顺序；不发 RPC、不创建事务或实际编译，不能替代受管/旧自有写入及真实租约释放验证。本次未配置、编译或运行测试。
 
 本轮生命周期核查沿原实现读取：MetadataReadScope 的 finish 只记录结束意图，实际释放要求本地 drained 和全部 Worker 关闭证明，Catalog 客户端执行原 read commit/cancel；Manager.stop 停止轮询并保留未完成日志，不把停止等同于远端已释放。Result action observer 经原 publication fence 结算实际 Outcome，保留原错误身份；失败无法表示时不制造成功或第二份终态。这里是限定源码核查，不是完整并发/恢复认证；本轮不修改这些状态机或对象持有/销毁顺序，已知 FullOuter/Expand 运行问题仍沿原证据记录。

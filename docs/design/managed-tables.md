@@ -28,6 +28,14 @@ frontend 使用与固定读取视图匹配的 Schema 编译；master 按固定�
 
 master 负责 Task 重试、完整有效 Attempt 选择及结果交接。Worker 执行计算和对应 Writer。内部 transaction 接收选定结果并验证、持久化、封存及提交，独立负责发布快照及 Catalog CAS。外部 Writer 的键、分区、分布、索引、副作用和重试限制由适配表达，普通 Parquet 文件不能冒充合法 Hudi 写入。
 
+默认写入输入使用与 SELECT 相同的 Spark 查询翻译链，显式 `--planning-engine duckdb` 才选择兼容规划。QueryWritePreparer 在已编译查询上绑定现有 TableOutput，保留原生片段、Stage/Task、固定来源及 native Job 的真实 RDD provenance，并按完整输出合同重新校验；目的地、字段 ID、NULL 约束与 COW 匹配计数仍由 Writer 验收。
+
+native 表 action 在完整选中集合交接后发出 NativeTablePartitionReceipt，沿原 Job 退出与 detach 清理；它不生成查询结果文件摘要、结果租约或表提交回执。发布前取消不产生成功回执；交接后的 listener 错误独立记录，不撤销已交接集合。写入保持既有静态执行边界，不安装读结果 source AQE/action；子查询与 Range 准备仍由同一 QueryService 执行并清理。完整 Spark WriteFilesExec/V2 writer 家族不由此宣称接通。
+
+源码依据为固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `FileFormatWriter.executeWrite/writeAndCommit`、`WriteFilesExec.doExecuteWrite` 和 `DAGScheduler` ResultTask 成功交接；实读 `FileFormatWriterSuite` 的输入 Schema、空输出和分区写入用例。采用子计划计算、完整分区回执先于最终提交、Job 退出后通知最后 listener 的约束；Worker Writer、精确 Attempt 选择及 Catalog/TM 提交是 Lemo 适配，不迁移 Hadoop committer 或 JVM 行序列化器。上游测试未运行；本项目验证范围以 runner 实际报告为准。
+
+保留差异：Spark 的 result handler 调用 `committer.onTaskCommit`，其失败会使 runJob 失败并阻止 commitJob（`DAGSchedulerSuite` 的 result handler 异常用例）；Lemo listener 只做诊断，实际验收与提交在 Catalog/TM，诊断异常不阻止已交接集合的后续提交。零分区写入按 Spark 的空 writer Task 约束，复用既有 Coalesce(1) 与 SQLExecutionRDD 形成真实单分区空输入，在同一末端 Stage 写出带 Schema 的空文件；旧 internal 事务仍能取得必需的 terminal output。普通查询的零分区不因此改变。
+
 计算完成、输出发布和表提交成功分别表达。内部表只在 Catalog 原子发布及回执持久化后成功；外部事务表取得原生提交证据后成功；无事务来源按自己的发布契约报告。Query、Task/Attempt、逻辑写入操作和表版本分开关联。相同操作身份核对完整请求，Unknown 先确认，不能换身份重写或清理。
 
 ### 内部事务与 Catalog

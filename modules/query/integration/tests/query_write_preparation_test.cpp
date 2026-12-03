@@ -22,23 +22,26 @@ ScopedQueryCompiler unused_compiler() {
         {JoinStrategy::Auto, {}, true, 1024, 1000, true, false, false, false, true, true, true});
 }
 QueryWritePreparer prepare(QueryWritePreparer::Authorize authorize) {
-    return QueryWritePreparer([](const NativeQuery &, uint32_t, const std::string &, const PlanningCheck &) -> CompiledQuery {
-        throw std::runtime_error("unexpected lowering");
-    }, unused_compiler(), {}, std::move(authorize), {}, {}, {}, {}, {}, false, {},
+    return QueryWritePreparer(unused_compiler(), QueryPlanningEngine::Spark, {}, std::move(authorize), {}, {}, {}, {}, {}, false, {},
         [](const std::string &) -> MetadataTable { throw std::runtime_error("unexpected target resolution"); });
 }
+class NoJobs final : public PlanningJobExecutor {
+public:
+    DeliveredQueryResult run_job(CompiledQuery) override { throw std::logic_error("unexpected preparation Job"); }
+};
 void cancellation_and_authorization() {
+    NoJobs jobs;
     int authorized = 0;
     auto value = prepare([&](const std::string &) { ++authorized; });
     bool cancelled = false;
-    try { value(StatementPlan{}, 1, "reader", "op", false, [] { throw Cancelled(); }); }
+    try { value(StatementPlan{}, 1, "reader", "op", false, [] { throw Cancelled(); }, jobs); }
     catch (const Cancelled &) { cancelled = true; }
     check(cancelled && authorized == 0, "write cancellation must precede authorization and validation");
     struct Failure { std::shared_ptr<const int> identity; };
     auto identity = std::make_shared<const int>(9);
     auto denied = prepare([identity](const std::string &) { throw Failure{identity}; });
     bool preserved = false;
-    try { denied(StatementPlan{}, 1, "reader", "op", false, {}); }
+    try { denied(StatementPlan{}, 1, "reader", "op", false, {}, jobs); }
     catch (const Failure &failure) { preserved = failure.identity == identity; }
     check(preserved, "write authorization must preserve original failure identity");
 }

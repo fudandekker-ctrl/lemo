@@ -53,6 +53,9 @@ public:
     void prepare_result(std::shared_ptr<const ExecutionPlanSnapshot>,
         std::shared_ptr<const Materialization>);
     void published(const FileFingerprint &, bool remote) noexcept;
+    // Called after the coordinator's complete table handoff wins cancellation.
+    // Catalog/TM still owns the subsequent durable table commit.
+    void table_handed_off() noexcept;
     // Call only after TaskSchedulerQuery::detach has fenced graph access.
     void close(std::exception_ptr error) noexcept;
     std::function<bool()> prepare_task_metrics(const TaskSpec &, const ResultManifest &) const;

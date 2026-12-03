@@ -1562,7 +1562,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             } preparation_jobs(*this, q, check_cancelled);
             auto compiled=[&] {
                 StartupTrace timing("master","query.compile");
-                if(q->insert_target){writing=write_resolver({q->plan,q->insert_target,q->overwrite_partitions,q->cow_delete,q->cow_update,q->rewrite_files,q->rewrite_partition,q->overwrite_scope},q->partitions,q->principal,q->operation,q->pg_receipt,check_cancelled);require(bool(writing->publish),"missing write publication callback");}
+                if(q->insert_target){writing=write_resolver({q->plan,q->insert_target,q->overwrite_partitions,q->cow_delete,q->cow_update,q->rewrite_files,q->rewrite_partition,q->overwrite_scope},q->partitions,q->principal,q->operation,q->pg_receipt,check_cancelled,preparation_jobs);require(bool(writing->publish),"missing write publication callback");}
                 if (writing) return CompiledQuery(std::move(writing->plan));
                 if (job_plan_resolver) return job_plan_resolver(q->plan,q->partitions,q->principal,check_cancelled,preparation_jobs);
                 return plan_resolver(q->plan,q->partitions,q->principal,check_cancelled);
@@ -1610,7 +1610,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             if(cancel_after_install)execution->request_cancel();
             if(writing) {
                 table_execution_started = true;
-                auto selected=execution->execute_table(definition.plan);
+                auto selected=execution->execute_table(std::move(definition));
                 if(lifecycle_guard.lifecycle)lifecycle_guard.lifecycle->finish(true);
 
                 {

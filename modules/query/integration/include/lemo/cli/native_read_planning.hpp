@@ -75,7 +75,8 @@ public:
     NativeReadCompilationResult compile(const NativeQuery &, TableCatalog fixed,
         std::shared_ptr<sql::internal::SQLConf>, Configure,
         physical::PlanIdentity, physical::SessionId, const PlanningCheck &,
-        const std::optional<Schema> &storage_output_schema = {}, PlanningJobExecutor *jobs = nullptr) const;
+        const std::optional<Schema> &storage_output_schema = {}, PlanningJobExecutor *jobs = nullptr,
+        bool table_write = false) const;
 private:
     const std::shared_ptr<execution::PlanningHeapHost> planning_heap_;
     const std::shared_ptr<NativePlanningRuntime> runtime_;

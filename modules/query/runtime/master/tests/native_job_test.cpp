@@ -74,6 +74,7 @@ struct State {
     std::weak_ptr<const s::ActiveJob> job;
     size_t registrations = 0, failures = 0;
     std::vector<NativeResultPartitionReceipt> receipts;
+    std::vector<NativeTablePartitionReceipt> table_receipts;
     std::exception_ptr throw_on_success, failure;
     int32_t throw_index = 0;
     size_t observer_created = 0, observer_destroyed = 0;
@@ -104,6 +105,16 @@ public:
         const auto job = state_->job.lock();
         check(bool(job), "listener observes original registered source Job");
         const auto result = std::dynamic_pointer_cast<s::ResultStage>(job->final_stage);
+        if (value.type() == typeid(NativeTablePartitionReceipt)) {
+            const auto &receipt = std::any_cast<const NativeTablePartitionReceipt &>(value);
+            check(receipt.selected && receipt.selected->table_output && receipt.output_id == uint32_t(index) &&
+                job->finished.at(index),"table handoff must identify an accepted selected partition");
+            if (job->num_finished == job->num_partitions)
+                check(!result->active_job() && result->job_ids.empty(),"table Job cleanup precedes last callback");
+            state_->table_receipts.push_back(receipt);
+            if (state_->throw_on_success && index == state_->throw_index) std::rethrow_exception(state_->throw_on_success);
+            return;
+        }
         const auto &receipt = std::any_cast<const NativeResultPartitionReceipt &>(value);
         check(index >= 0 && receipt.output_id == uint32_t(index) && job->finished.at(index), "source outputId marked before callback");
         const bool last = job->num_finished == job->num_partitions;
@@ -139,7 +150,8 @@ struct Fixture {
     std::shared_ptr<State> state = std::make_shared<State>();
     std::unique_ptr<NativeJobExecution> owner;
     explicit Fixture(bool observe_result = true,
-            std::function<std::unique_ptr<NativeResultActionObserver>(std::shared_ptr<const ExecutionPlanSnapshot>)> observer_factory = {}, bool zero_result = false) {
+            std::function<std::unique_ptr<NativeResultActionObserver>(std::shared_ptr<const ExecutionPlanSnapshot>)> observer_factory = {}, bool zero_result = false,
+            bool table_write = false) {
         plan = test::native_shuffle_tasks({"a", "b"}, 2);
         for (auto &stage : plan.stages) for (auto &task : stage.tasks) {
             task.partition_id = task.id;
@@ -147,6 +159,7 @@ struct Fixture {
             for (auto &input : task.inputs) if (input.producer) input.producer->task_id = input.producer->task_id ? 5 : 2;
         }
         if(zero_result) {plan.stages.erase(plan.stages.begin());plan.stages.front().tasks.clear();}
+        if(table_write)plan.stages.back().table_output=TableOutput{plan.result_port,stage_output_schema(plan.stages.back(),plan.result_port)};
         snapshot = make_plan_snapshot(plan, "native-job");
         outputs = std::make_shared<StageOutputTracker>(snapshot, snapshot->query(), snapshot->sha256(), directory.path);
         auto context = std::make_shared<Context>();
@@ -158,6 +171,7 @@ struct Fixture {
                 metrics->register_with_context(*context); return metrics;
             }});
         compilation = std::make_shared<NativeJobCompilation>();
+        if(table_write)compilation->action=NativeJobCompilation::Action::TableWrite;
         PlanValidationReuse reuse;
         validate_plan_reusing(plan, {}, compilation->definition, reuse);
         compilation->result_stage = 11;
@@ -174,6 +188,7 @@ struct Fixture {
     void select(uint32_t stage, uint32_t task, uint32_t attempt = 0) {
         ResultManifest manifest;
         manifest.identity = {snapshot->query(), stage, task, attempt};
+        manifest.table_output = stage == plan.result_stage && bool(plan.stages.back().table_output);
         for (uint32_t bucket = 0; bucket < (stage ? 1U : 2U); ++bucket)
             manifest.outputs.push_back({bucket, "/metadata/s"+std::to_string(stage)+"t"+std::to_string(task)+"a"+std::to_string(attempt)+"b"+std::to_string(bucket), 0, 32});
         outputs->register_selected(test::selected_output(manifest));
@@ -239,6 +254,49 @@ void success_and_selection() {
         "receipts preserve exact current snapshot, master round and selected Attempts with dense outputId");
     f.owner->published(publication, false);
     check(f.state->receipts.size() == 2 && f.state->registrations == 1, "publication and registration are not duplicated during retry");
+}
+void table_action_handoff() {
+    for(bool empty : {false,true}) {
+        Fixture f(false,{},empty,true);
+        std::shared_ptr<const s::ActiveJob> job;
+        if(empty) {
+            f.owner->before_begin(f.snapshot,1,1,{});
+            f.outputs->commit(1,1);f.owner->stage_completed(1,1);job=f.owner->job();
+        } else { job=f.begin();f.complete(); }
+        f.owner->prepare_result(f.snapshot,f.outputs->materialization_snapshot(1));
+        check(!job->num_finished && f.state->table_receipts.empty(),"table selection completed Job before handoff");
+        f.owner->table_handed_off();f.owner->table_handed_off();
+        check(job->num_finished==job->num_partitions && !f.owner->action_failure() &&
+            f.state->receipts.empty() && f.state->table_receipts.size()==(empty?0U:2U),
+            "table handoff duplicated or manufactured a query-result publication");
+        if(!empty)check(f.state->table_receipts[0].selected->identity.task_id==2 &&
+            f.state->table_receipts[1].selected->identity.task_id==5 &&
+            f.state->table_receipts[0].definition==f.snapshot && f.state->table_receipts[0].stage_round==1,
+            "table handoff lost exact selected Attempts or source round");
+        f.owner->close({});
+        check(f.state->failures==0 && f.state->observer_created==0,"table action acquired a result observer or failed after handoff");
+    }
+    {
+        Fixture f(false,{},false,true);f.begin();f.complete();
+        auto error=std::make_exception_ptr(Cancelled());f.owner->close(error);
+        check(f.state->failures==1 && f.state->failure==error && f.state->table_receipts.empty(),
+            "cancel before table handoff emitted success or lost original error");
+    }
+    {
+        Fixture f(false,{},false,true);auto job=f.begin();f.complete();
+        f.owner->prepare_result(f.snapshot,f.outputs->materialization_snapshot(1));
+        auto error=std::make_exception_ptr(std::runtime_error("table listener"));
+        f.state->throw_on_success=error;f.owner->table_handed_off();f.owner->close({});
+        check(job->num_finished==2 && f.state->table_receipts.size()==2 && f.owner->action_failure()==error,
+            "listener error interrupted complete table handoff cleanup");
+    }
+    {
+        Fixture f(false,{},false,true);f.begin();f.complete();
+        f.owner->prepare_result(f.snapshot,f.outputs->materialization_snapshot(1));
+        f.owner->published(fingerprint_bytes("not-a-table-handoff"),false);
+        check(f.owner->action_failure() && f.state->receipts.empty() && f.state->table_receipts.empty(),
+            "query publication was accepted for a table action");
+    }
 }
 void result_action_terminal_handoff() {
     {
@@ -495,6 +553,6 @@ void source_graph_installation() {
 }
 }
 int main() {
-    try { source_graph_installation(); zero_result_job(); success_and_selection(); listener_and_terminal_cleanup(); result_action_terminal_handoff(); managed_result_action_handoff(); std::cout << "native source Job handoff contracts passed\n"; return 0; }
+    try { source_graph_installation(); zero_result_job(); success_and_selection(); table_action_handoff(); listener_and_terminal_cleanup(); result_action_terminal_handoff(); managed_result_action_handoff(); std::cout << "native source Job handoff contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

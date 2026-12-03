@@ -104,6 +104,12 @@ B不能造一个冒充原RDD的快照，不能仅补孤立登记helper，不能�
 
 本批NativeSparkContext真实拥有SparkConf(false)默认配置并经源ResourceProfile默认工厂取实际ID；不承诺未支持的per-query资源覆盖或完整manager/bus。metadata metrics factory注册真实Context accumulator，cleaner按实际host可空，未接Worker采集。Stage.rdd()只允许actual RDD variant，native不可调用make_new_stage_attempt/skip/get_next分配轮次；静态provenance退休后可读，动态output availability按原scope拒绝。新增native_job为metadata UT（非payload实证），原AQE网络加入实际Job/receipt spy且不改数据、故障或执行数量；此前交接时测试未运行；用户现已恢复推进，当前运行证据与剩余边界见本节末尾。原交接记录见[路线图交接](../development/roadmap.md#native-result-job-account-handoff)。
 
+### Native 表 action 的完成边界
+
+写入输入的 native Job 复用上述 Stage provenance、当前执行定义、选中 Attempt 与退出围栏；表输出绑定后重新验证定义，保持原 Stage/Task 域，不以新建 Job 或重算替代表写入交接。NativeJobCompilation 的 action 明确区分 Result 与 TableWrite，执行器核对 action 与末端输出合同一致。
+
+表 action 只在 Coordinator 的完整选中集合交接赢得取消围栏后完成，并传 NativeTablePartitionReceipt（dense outputId、原选中 Manifest、当前执行定义及实际 Stage round）。不接受普通查询结果摘要作为表 action 的成功依据；不安装查询结果 observer。零分区写入由原 Coalesce(1) 提供真实空 writer 分区，不改普通读取域；空输出也沿同一 Job 退出顺序，最后 listener 前解除登记，所有回调仍在原 scheduler detach 后清理。表提交、Unknown 及恢复继续归[Catalog/TM](../design/managed-tables.md#与前端计算的交接)。
+
 <a id="event-loop"></a>
 ## EventLoop：源派发与 native 退出围栏
 

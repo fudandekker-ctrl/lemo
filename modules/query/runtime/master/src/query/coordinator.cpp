@@ -652,7 +652,8 @@ struct NetworkCoordinator::Impl {
             };
         };
         if (native_job_compilation) {
-            check(!table_mode, "native Result Job cannot own a table handoff");
+            check((native_job_compilation->action == NativeJobCompilation::Action::TableWrite) == table_mode,
+                "native Job action differs from execution output");
             native_job = std::make_unique<NativeJobExecution>(native_job_compilation, active_plan, outputs, history);
         }
         dag_graph = [&] { StartupTrace timing("master","execution.dag_create");
@@ -1048,7 +1049,10 @@ struct NetworkCoordinator::Impl {
             finish_empty(result_stage, plan().result_port) : (remote_result ? finish_remote_partitioned() : finish(result_files,ordered_result));
         // Publication has won cancellation. Listener/action failures are a
         // separate result and cannot revoke the committed execution outcome.
-        if (native_job) native_job->published(remote_result ? remote_result_receipt : local_result_receipt, remote_result);
+        if (native_job) {
+            if (table_mode) native_job->table_handed_off();
+            else native_job->published(remote_result ? remote_result_receipt : local_result_receipt, remote_result);
+        }
 
         // Publish diagnostics only after successful query publication, from the final
         // selection set (including lineage and final-fetch recomputations).
@@ -1537,6 +1541,17 @@ std::vector<ResultManifest> NetworkCoordinator::execute_table(std::shared_ptr<co
     impl_->table_mode = true;
     run(plan->plan(),plan);
     return impl_->table_outputs;
+}
+std::vector<ResultManifest> NetworkCoordinator::execute_table(QueryExecutionDefinition definition) {
+    check(bool(definition.plan),"missing table execution definition");
+    check(!definition.adaptive && !definition.preparation && !definition.result_action_factory &&
+        !definition.adaptive_controller,"table execution cannot acquire a query-result action");
+    impl_->native_job_compilation=std::move(definition.native_job);
+    struct ReleaseNativeJob {
+        std::shared_ptr<const NativeJobCompilation> &value;
+        ~ReleaseNativeJob(){value.reset();}
+    } release{impl_->native_job_compilation};
+    return execute_table(std::move(definition.plan));
 }
 bool NetworkCoordinator::confirm_table_execution_drained() const {
     if (!impl_->table_mode || !impl_->local_execution_drained) return false;

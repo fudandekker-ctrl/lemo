@@ -387,7 +387,7 @@ void planning_cancellation_contract(const fs::path &root, const fs::path &file) 
         const auto directory=root/(std::string(writing?"write-":"read-")+std::to_string(stop_after));
         ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",directory,{},5000,lower,{}, {}, {},
             [&](const StatementPlan &statement,uint32_t partitions,const std::string &principal,
-                const std::string &,bool,const PlanningCheck &check_cancelled)->PreparedClusterWrite {
+                const std::string &,bool,const PlanningCheck &check_cancelled,PlanningJobExecutor &)->PreparedClusterWrite {
                 auto result=lower(statement.query,partitions,principal,check_cancelled);
                 return {std::move(result),[&](const auto &,const auto &)->WriteResult {++published;return {};}};
             });
@@ -507,7 +507,7 @@ void planning_read_rpc_cancellation_contract(const fs::path &root,const fs::path
         auto service=std::make_unique<ClusterQueryService>(Endpoint{"127.0.0.1",0},"127.0.0.1",directory/"master",
             NetworkOptions{},5000,lower,QueryConsumptionOptions{},ClusterReadContextResolver{},std::vector<ClusterCatalogSource>{},
             [&](const StatementPlan &statement,uint32_t partitions,const std::string &principal,
-                const std::string &,bool,const PlanningCheck &cancelled)->PreparedClusterWrite {
+                const std::string &,bool,const PlanningCheck &cancelled,PlanningJobExecutor &)->PreparedClusterWrite {
                 auto compiled=lower(statement.query,partitions,principal,cancelled);
                 return {std::move(compiled),[&](const auto &,const auto &)->WriteResult {++published;return {};}};
             });

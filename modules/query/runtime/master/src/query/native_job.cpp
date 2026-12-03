@@ -121,6 +121,18 @@ class LoggingListener final : public s::JobListener {
 public:
     LoggingListener(AsyncLogFile log, std::string query) : log_(std::move(log)), query_(std::move(query)) {}
     void task_succeeded(int32_t index, const std::any &result) override {
+        if (result.type() == typeid(NativeTablePartitionReceipt)) {
+            const auto &receipt = std::any_cast<const NativeTablePartitionReceipt &>(result);
+            require(receipt.selected && receipt.selected->table_output && receipt.definition && receipt.stage_round &&
+                receipt.definition->query() == query_ && receipt.output_id == uint32_t(index),
+                "native table Job listener receipt mismatch");
+            log_.append(LogRecord("master", "native_job", "INFO", "native_table_partition_handed_off")
+                .field("query_id",query_).field("output_id",uint64_t(index))
+                .field("task_id",uint64_t(receipt.selected->identity.task_id))
+                .field("attempt_id",uint64_t(receipt.selected->identity.attempt_id))
+                .field("stage_round",receipt.stage_round).field("definition_sha256",receipt.definition->sha256()));
+            return;
+        }
         const auto &receipt = std::any_cast<const NativeResultPartitionReceipt &>(result);
         require(receipt.selected && receipt.definition && receipt.stage_round &&
             receipt.definition->query() == query_ && receipt.output_id == uint32_t(index),
@@ -267,6 +279,11 @@ NativeJobExecution::NativeJobExecution(std::shared_ptr<const NativeJobCompilatio
     require(compilation && snapshot && outputs && snapshot->query() == outputs->query(), "native Job missing execution owners");
     require(snapshot->plan().historical_stages.empty(),"initial native Job cannot claim AQE historical Stages");
     require(execution_plan_matches_validation(snapshot->plan(), compilation->definition), "native Job compilation differs from initial plan");
+    const bool table_write = compilation->action == NativeJobCompilation::Action::TableWrite;
+    require(is_table_output(stage_definition(*snapshot,snapshot->plan().result_stage)) == table_write,
+        "native Job action differs from its terminal output contract");
+    require(!table_write || !compilation->make_result_observer,
+        "native table Job cannot publish a query-result receipt");
     impl_->compilation = std::move(compilation); impl_->initial = std::move(snapshot);
     impl_->installed = impl_->initial;
     if (impl_->compilation->make_metrics_completion) impl_->prepare_metrics = impl_->compilation->make_metrics_completion();
@@ -334,6 +351,7 @@ NativeJobExecution::PlanInstallation NativeJobExecution::prepare_plan(const Vali
         !impl_->prepared && !impl_->stages.count(impl_->compilation->result_stage),
         "native graph replacement follows Result submission or lacks compilation");
     require(execution_plan_matches_validation(next->plan(), replacement->definition) &&
+        replacement->action == impl_->compilation->action &&
         replacement->result_stage == impl_->compilation->result_stage,
         "native graph replacement changed Result identity or its validated definition");
 
@@ -563,7 +581,8 @@ void NativeJobExecution::prepare_result(std::shared_ptr<const ExecutionPlanSnaps
     std::map<uint32_t, std::shared_ptr<const ResultManifest>> by_task;
     for (const auto &selected : materialization->blocks.producers) {
         require(selected && selected->identity.query_id == snapshot->query() &&
-            selected->identity.stage_id == definition.execution_stage && !selected->table_output &&
+            selected->identity.stage_id == definition.execution_stage &&
+            selected->table_output == (impl_->compilation->action == NativeJobCompilation::Action::TableWrite) &&
             by_task.emplace(selected->identity.task_id, selected).second, "native Job invalid selected result");
         const auto current = impl_->outputs->find(definition.execution_stage, selected->identity.task_id);
         require(current && current->local.identity == selected->identity &&
@@ -584,7 +603,8 @@ void NativeJobExecution::published(const FileFingerprint &receipt, bool remote) 
     if (impl_->closed || impl_->publication) return;
     uint64_t round = 0;
     try {
-        require(impl_->result_job && impl_->prepared && impl_->prepared_definition && receipt.sha256.size() == 64 &&
+        require(impl_->compilation->action == NativeJobCompilation::Action::Result &&
+            impl_->result_job && impl_->prepared && impl_->prepared_definition && receipt.sha256.size() == 64 &&
             receipt.sha256.find_first_not_of("0123456789abcdef") == std::string::npos,
             "native Job publication missing prepared receipt");
         const auto source = impl_->result_job->final_stage;
@@ -627,6 +647,41 @@ void NativeJobExecution::published(const FileFingerprint &receipt, bool remote) 
         impl_->action_failed(std::current_exception());
         impl_->finish_action({}, impl_->action_error);
     }
+}
+void NativeJobExecution::table_handed_off() noexcept {
+    if (impl_->closed || impl_->publication) return;
+    uint64_t round = 0;
+    try {
+        require(impl_->compilation->action == NativeJobCompilation::Action::TableWrite &&
+            impl_->result_job && impl_->prepared && impl_->prepared_definition && !impl_->result_observer,
+            "native table Job handoff missing its prepared selection");
+        const auto source = impl_->result_job->final_stage;
+        require(source->native_round() && source->latest_info()->completion_time &&
+            !source->latest_info()->failure_reason,"native table Job handoff missing completed source round");
+        round = *source->native_round();
+    } catch (...) { impl_->action_failed(std::current_exception()); return; }
+    // Only the computation action is complete. The caller still has to commit
+    // this exact selected set through the original table transaction owner.
+    impl_->publication = true;
+    const auto job = impl_->result_job;
+    auto results = std::move(impl_->prepared_results);
+    auto definition = std::move(impl_->prepared_definition);
+    if (results.empty()) { impl_->unlink(job); impl_->event("native_table_job_handed_off"); }
+    for (size_t i = 0; i < results.size(); ++i) {
+        job->finished[i] = true; ++job->num_finished;
+        if (job->num_finished == job->num_partitions) {
+            impl_->unlink(job); impl_->event("native_table_job_handed_off");
+        }
+        try {
+            job->listener->task_succeeded(count(i),NativeTablePartitionReceipt{
+                uint32_t(i),results[i],definition,round});
+        } catch (...) {
+            auto error = std::current_exception(); impl_->action_failed(error);
+            try { job->listener->job_failed(error); }
+            catch (...) { impl_->action_failed(std::current_exception()); }
+        }
+    }
+    impl_->prepared.reset();
 }
 void NativeJobExecution::close(std::exception_ptr error) noexcept {
     if (impl_->closed) return;

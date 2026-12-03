@@ -13,27 +13,32 @@
 namespace lemo {
 class ScopedQueryCompiler;
 class NativePlanningRuntime;
+class PlanningJobExecutor;
+enum class QueryPlanningEngine;
+struct TableOutput;
 class InternalTransactionCleanup;
 struct NativeQuery;
 struct StatementPlan;
 struct PreparedClusterWrite;
+// Bind the existing table writer to a completed query compilation and revalidate
+// the changed output contract, preserving actual native Stage provenance.
+void bind_table_write_output(CompiledQuery &, TableOutput);
 // Query-owned orchestration of the existing write preparation and publication
 // callbacks. Catalog/transaction retain commit authority; no new state machine.
 class QueryWritePreparer final {
 public:
-    using Lower = std::function<CompiledQuery(const NativeQuery &, uint32_t, const std::string &, const PlanningCheck &)>;
     using Authorize = std::function<void(const std::string &)>;
     using Target = std::function<MetadataTable(const std::string &)>;
-    QueryWritePreparer(Lower, ScopedQueryCompiler, std::shared_ptr<NativePlanningRuntime>, Authorize,
+    QueryWritePreparer(ScopedQueryCompiler, QueryPlanningEngine, std::shared_ptr<NativePlanningRuntime>, Authorize,
         std::set<std::string> internal_tables, std::map<std::string, std::string> catalog_tables,
         std::optional<Endpoint>, std::filesystem::path internal_warehouse,
         std::shared_ptr<InternalTransactionCleanup>, bool iceberg_metadata,
         std::filesystem::path metadata_writes, Target);
     PreparedClusterWrite operator()(const StatementPlan &, uint32_t partitions, const std::string &principal,
-        const std::string &operation, bool pg_receipt, const PlanningCheck &) const;
+        const std::string &operation, bool pg_receipt, const PlanningCheck &, PlanningJobExecutor &) const;
 private:
     using Prepare = std::function<PreparedClusterWrite(const StatementPlan &, uint32_t, const std::string &,
-        const std::string &, bool, const PlanningCheck &)>;
+        const std::string &, bool, const PlanningCheck &, PlanningJobExecutor &)>;
     Prepare prepare_;
 };
 class QuerySchemaControl final {

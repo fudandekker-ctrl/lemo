@@ -44,6 +44,7 @@ public:
     // transaction/Catalog owns durable registration and commit.
     std::vector<ResultManifest> execute_table(const ExecutionPlan &plan);
     std::vector<ResultManifest> execute_table(std::shared_ptr<const ExecutionPlanSnapshot> plan);
+    std::vector<ResultManifest> execute_table(QueryExecutionDefinition);
     // Called by the execution owner after execute_table has returned or thrown.
     bool confirm_table_execution_drained() const;
     // May run concurrently with execute. True means cancellation is accepted

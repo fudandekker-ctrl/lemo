@@ -45,6 +45,7 @@
 #include "lemo/execution/subquery_exec.hpp"
 #include "lemo/execution/scalar_subquery.hpp"
 #include "lemo/execution/limit.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/native_planning/compilation_identity.hpp"
 #include "lemo/configuration/config_helpers.hpp"
 #include "lemo/execution/sql_execution_rdd.hpp"
@@ -594,7 +595,8 @@ NativeReadPlanningApplication::Configure native_read_partition_configuration(
     const auto packing = native_options.source_small_file_packing;
     const auto target_bytes = native_options.source_partition_bytes;
     const auto open_cost = native_options.source_file_open_cost_bytes;
-    return [count, row_groups, packing, target_bytes, open_cost, partitions, exchange_reuse_enabled](execution::PlanningOwnerAccess &access) {
+    const auto single_source = native_options.single_source_partition;
+    return [count, row_groups, packing, target_bytes, open_cost, partitions, exchange_reuse_enabled, single_source](execution::PlanningOwnerAccess &access) {
         NativeReadPlanningConfiguration configuration;
         configuration.source_single_hash_aqe = true;
         auto &options = configuration.session;
@@ -607,11 +609,19 @@ NativeReadPlanningApplication::Configure native_read_partition_configuration(
         options.preparations.adaptive_execution = false;
         options.preparations.exchange_reuse = exchange_reuse_enabled;
         options.preparations.subquery_reuse = false;
-        using Captures = std::tuple<bool, bool, uint64_t, uint64_t, uint32_t>;
+        using Captures = std::tuple<bool, bool, uint64_t, uint64_t, uint32_t, bool>;
         configuration.split = NativeFixedSplitProvider::make(access,
-            Captures(row_groups, packing, target_bytes, open_cost, partitions),
+            Captures(row_groups, packing, target_bytes, open_cost, partitions, single_source),
             +[](execution::PlanningOwnerAccess &, const Captures &captures,
                     physical::SourcePartitionDomain domain) {
+                if (std::get<5>(captures)) {
+                    auto whole = physical::fixed_source_domain_partitions(domain);
+                    for(size_t i=1;i<whole.size();++i)
+                        whole.front().slices.insert(whole.front().slices.end(),whole[i].slices.begin(),whole[i].slices.end());
+                    whole.resize(1);
+                    physical::validate_source_domain_partitions(domain,whole);
+                    return whole;
+                }
                 auto result = std::get<0>(captures) ?
                     physical::parquet_source_domain_partitions(domain, std::get<2>(captures)) :
                     physical::fixed_source_domain_partitions(domain);
@@ -670,13 +680,15 @@ NativeReadPlanningApplication::NativeReadPlanningApplication(std::shared_ptr<Nat
 NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQuery &query, TableCatalog fixed,
         std::shared_ptr<sql::internal::SQLConf> query_conf, Configure configure,
         physical::PlanIdentity identity, physical::SessionId session, const PlanningCheck &check_cancelled,
-        const std::optional<Schema> &storage_output_schema, PlanningJobExecutor *jobs) const {
+        const std::optional<Schema> &storage_output_schema, PlanningJobExecutor *jobs, bool table_write) const {
 
     return native_read_errors([&]() -> NativeReadCompilationResult {
         if (!query_conf || !configure || !check_cancelled || !identity.plan || !session)
             lemo::diagnose_compilation("query.compile.admission",__FILE__,__LINE__,[] {return "configuration/source/identity/cancellation admission";},[] {
                 throw std::invalid_argument("native read compilation requires actual configuration, source policy, identities and cancellation check");
             });
+        if (table_write && query_conf->adaptive_execution_enabled())
+            throw ClusterQueryError("0A000","table-write compilation requires the existing static execution policy");
         const auto request = PlanningRequestContext::capture(context_, query_conf);
         NativeAdaptiveRevisionDriverDecorator decorate_source_revision;
         auto construction = planning_heap_->export_root([&, fixed=std::move(fixed), configure=std::move(configure)](e::PlanningOwnerAccess &access) mutable {
@@ -768,6 +780,17 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                 auto scope=request.activate_captured();
                     return lemo::diagnose_compilation("query.compile.owner",__FILE__,__LINE__,[] { return "planning owner segment"; },[&] {
                 auto state=access.borrow(construction);auto rdd=state->query()->to_rdd();
+                if (table_write && rdd->core()->get_num_partitions()==0) {
+                    // Spark FileFormatWriter/WriteFiles also issue one empty
+                    // writer Task for a zero-partition input. Use the existing
+                    // typed Coalesce(1), preserving its actual RDD provenance.
+                    const auto sql=access.cast<const e::SQLPlanningRDD>(rdd);
+                    if(!sql)throw std::logic_error("empty table input lost its actual SQLExecutionRDD");
+                    const auto parent=sql->sql_rdd();
+                    const auto empty=c::NodeFactory<e::CoalesceExec>::make(access,1,parent->region());
+                    auto writer_input=state->backend()->coalesce(empty,parent);
+                    rdd=access.cast<const e::PlanningRDD>(c::NodeFactory<e::SQLPlanningRDD>::make(access,writer_input,*query_conf));
+                }
                 check_cancelled();
                 auto result=lower_native_rdd_execution(rdd,identity,session,storage_output_schema,access.dispatcher());
                 // The lowerer authenticates the actual grouped Final/requirements
@@ -795,7 +818,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                                             consumers[port.exchange].size() > 1) return true;
                         return false;
                     }();
-                result.query.result_action_factory=state->source_coalesced_aqe() || shared_hash ?
+                if (!table_write) result.query.result_action_factory=state->source_coalesced_aqe() || shared_hash ?
                     state->session()->make_source_hash_result_action(result,state->query(),request,decorate_source_revision) :
                     single_hash ? state->session()->make_source_coalesced_result_action(result,state->query(),request) :
                     make_native_result_action_factory(access,result,rdd,state->session(),request);

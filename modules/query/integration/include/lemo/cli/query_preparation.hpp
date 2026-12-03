@@ -55,11 +55,11 @@ public:
     CompiledQuery operator()(const NativeQuery &, uint32_t partitions, const std::string &principal,
         const PlanningCheck &, std::optional<MetadataIntegerEquality> delete_equality,
         const std::vector<std::string> &rewrite_files, bool master_scan, QueryPlanningEngine,
-        PlanningJobExecutor *jobs = nullptr) const;
+        PlanningJobExecutor *jobs = nullptr, bool table_write = false) const;
 private:
     using Compile = std::function<CompiledQuery(const NativeQuery &, uint32_t, const std::string &,
         const PlanningCheck &, std::optional<MetadataIntegerEquality>, const std::vector<std::string> &,
-        bool, QueryPlanningEngine, PlanningJobExecutor *)>;
+        bool, QueryPlanningEngine, PlanningJobExecutor *, bool)>;
     Compile compile_;
 };
 } // namespace lemo

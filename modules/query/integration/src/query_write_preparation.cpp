@@ -8,6 +8,7 @@
 #include "lemo/plan/statement.hpp"
 #include "lemo/query/query_error.hpp"
 #include "lemo/query/write_execution.hpp"
+#include "lemo/query/native_job.hpp"
 #include "lemo/plan/statement.hpp"
 #include "lemo/compilation/table_output.hpp"
 #include "lemo/table/internal.hpp"
@@ -15,6 +16,7 @@
 #include "lemo/storage/immutable_file.hpp"
 #include "lemo/transport/client.hpp"
 #include <transport.pb.h>
+#include <algorithm>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -24,22 +26,50 @@ namespace {
 void require(bool ok, const std::string &message) {
     if (!ok) throw std::invalid_argument(message);
 }
-using PlanningEngine = QueryPlanningEngine;
 } // namespace
-QueryWritePreparer::QueryWritePreparer(Lower lower_duckdb, ScopedQueryCompiler lower_with_scope,
+void bind_table_write_output(CompiledQuery &query, TableOutput output) {
+    require(output.port == query.result_port,"table writer port differs from compiled result");
+    if (query.native_job) {
+        require(query.native_job->action == NativeJobCompilation::Action::Result &&
+            execution_plan_matches_validation(query,query.native_job->definition),
+            "table write requires its original validated native compilation");
+        require(!query.result_action_factory && !query.preparation && !query.native_job->make_result_observer,
+            "table write cannot replace an existing query-result action");
+    }
+    auto candidate = query;
+    plan_table_output(candidate,output.schema,output.count_matched_rows);
+    auto stage = std::find_if(candidate.stages.begin(),candidate.stages.end(),
+        [&](const auto &value) { return value.id == candidate.result_stage; });
+    output.port = candidate.result_port;
+    stage->table_output = std::move(output);
+    PlanValidationReuse reuse;
+    validate_plan_reusing(candidate,query.validation,candidate.validation,reuse);
+    if (candidate.native_job) {
+        auto job = std::make_shared<NativeJobCompilation>(*candidate.native_job);
+        job->action = NativeJobCompilation::Action::TableWrite;
+        job->definition = candidate.validation;
+        candidate.native_job = std::move(job);
+    }
+    // Table execution has always used its static plan. Read-result AQE/action
+    // owners cannot replace the writer's fixed output or publication contract.
+    candidate.adaptive.reset();
+    candidate.preparation = {};
+    query = std::move(candidate);
+}
+QueryWritePreparer::QueryWritePreparer(ScopedQueryCompiler lower_with_scope, QueryPlanningEngine engine,
     std::shared_ptr<NativePlanningRuntime> planning_runtime, Authorize authorize,
     std::set<std::string> internal_tables, std::map<std::string, std::string> catalog_tables,
     std::optional<Endpoint> catalog_endpoint, std::filesystem::path internal_warehouse,
     std::shared_ptr<InternalTransactionCleanup> transaction_cleanup, bool iceberg_metadata,
     std::filesystem::path metadata_writes, Target internal_target)
-    : prepare_([lower_duckdb=std::move(lower_duckdb),lower_with_scope=std::move(lower_with_scope),
+    : prepare_([lower_with_scope=std::move(lower_with_scope),engine,
             planning_runtime=std::move(planning_runtime),authorize=std::move(authorize),
             internal_tables=std::move(internal_tables),catalog_tables=std::move(catalog_tables),
             catalog_endpoint=std::move(catalog_endpoint),internal_warehouse=std::move(internal_warehouse),
             transaction_cleanup=std::move(transaction_cleanup),iceberg_metadata,metadata_writes=std::move(metadata_writes),
             internal_target=std::move(internal_target)]
             (const StatementPlan &statement,uint32_t partitions,const std::string &principal,
-             const std::string &operation,bool pg_receipt,const PlanningCheck &check_cancelled) {
+             const std::string &operation,bool pg_receipt,const PlanningCheck &check_cancelled,PlanningJobExecutor &jobs) {
                 check_cancelled();authorize(principal);lemo::validate_statement(statement);
                 const auto &target=*statement.insert_target;
                 if (!iceberg_metadata && (pg_receipt || statement.cow_delete || !statement.rewrite_files.empty()))
@@ -61,19 +91,19 @@ QueryWritePreparer::QueryWritePreparer(Lower lower_duckdb, ScopedQueryCompiler l
                         client, table, statement, *planning_runtime, operation, pg_receipt);
                     check_cancelled();
                     auto plan = lower_with_scope(statement.query, statement.rewrite_files.empty() ? partitions : 1,
-                        principal, check_cancelled, target_write.delete_equality, statement.rewrite_files,false,PlanningEngine::DuckDB);
+                        principal, check_cancelled, target_write.delete_equality, statement.rewrite_files,false,engine,&jobs,true);
                     const auto lifecycle=plan.lifecycle;
                     try {
-                    lemo::plan_table_output(plan, target_write.schema, statement.cow_update);
-                    for(auto &stage:plan.stages)if(stage.table_output) {
-                        stage.table_output->destination=target_write.location + "/data/" + operation;
-                        stage.table_output->identity_partition_source=target_write.partition_source;
-                        const auto *table_write_backend = lemo::get_environment("LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND");
-                        const bool native_table_write = table_write_backend &&
-                            std::string_view(table_write_backend) == "native";
-                        if ((target_write.partition_source || native_table_write) && target_write.location.rfind("hdfs://", 0) == 0)
-                            stage.table_output->upload_registry = catalog_endpoint->str();
-                    }
+                    TableOutput output{plan.result_port,target_write.schema};
+                    output.count_matched_rows=statement.cow_update;
+                    output.destination=target_write.location + "/data/" + operation;
+                    output.identity_partition_source=target_write.partition_source;
+                    const auto *table_write_backend = lemo::get_environment("LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND");
+                    const bool native_table_write = table_write_backend &&
+                        std::string_view(table_write_backend) == "native";
+                    if ((target_write.partition_source || native_table_write) && target_write.location.rfind("hdfs://", 0) == 0)
+                        output.upload_registry = catalog_endpoint->str();
+                    bind_table_write_output(plan,std::move(output));
                     check_cancelled();
                     return lemo::make_cluster_metadata_write(
                         std::move(plan), *catalog_endpoint, metadata_writes, operation, target_write.make_write);
@@ -87,9 +117,9 @@ QueryWritePreparer::QueryWritePreparer(Lower lower_duckdb, ScopedQueryCompiler l
                 check_cancelled();
                 lemo::InternalTableFormat{}.plan(base,lemo::LocalFileIO{});
                 check_cancelled();
-                auto plan=lower_duckdb(statement.query,partitions,principal,check_cancelled);
+                auto plan=lower_with_scope(statement.query,partitions,principal,check_cancelled,{}, {},false,engine,&jobs,true);
                 check_cancelled();
-                lemo::plan_table_output(plan,base.schema);
+                bind_table_write_output(plan,TableOutput{plan.result_port,base.schema});
                 return lemo::PreparedClusterWrite{std::move(plan),
                     [base,operation,catalog_endpoint,internal_warehouse,transaction_cleanup](const std::vector<lemo::ResultManifest> &selected,const std::string &query) {
                         lemo::CatalogClient client(*catalog_endpoint);lemo::InternalTransaction tx(client,internal_warehouse);
@@ -112,8 +142,9 @@ QueryWritePreparer::QueryWritePreparer(Lower lower_duckdb, ScopedQueryCompiler l
                     }};
             }) {}
 PreparedClusterWrite QueryWritePreparer::operator()(const StatementPlan &statement, uint32_t partitions,
-    const std::string &principal, const std::string &operation, bool pg_receipt, const PlanningCheck &check) const {
-    return prepare_(statement, partitions, principal, operation, pg_receipt, check);
+    const std::string &principal, const std::string &operation, bool pg_receipt, const PlanningCheck &check,
+    PlanningJobExecutor &jobs) const {
+    return prepare_(statement, partitions, principal, operation, pg_receipt, check, jobs);
 }
 QuerySchemaControl::QuerySchemaControl(QueryWritePreparer::Authorize authorize,
     QueryWritePreparer::Target internal_target, ManagedTarget managed_target,
