@@ -14,14 +14,15 @@ namespace {
 using namespace lemo;
 namespace f=test::sort_aggregate;
 struct Built {std::optional<NativeRDDExecution> execution;bool complete,empty,enabled;std::weak_ptr<NativePlanningRuntime> runtime;};
-Built compile(const TableDefinition &fixed,bool enabled,bool complete,bool empty,bool cleanup_enabled=true) {
+Built compile(const TableDefinition &fixed,bool enabled,bool complete,bool empty,bool cleanup_enabled=true,
+        f::GeneratedInput generated=f::GeneratedInput::None,bool outer=false) {
     try {
         lemo::execution::PlanningHeapHost heap;
         std::optional<NativeRDDExecution> execution;
         std::weak_ptr<NativePlanningRuntime> runtime;
         heap.invoke([&](lemo::execution::PlanningOwnerAccess &access) {
             auto owner_root=util::ThreadContext::bind_root();
-            f::Fixture fixture(access,fixed,enabled,complete,empty,false,cleanup_enabled);
+            f::Fixture fixture(access,fixed,enabled,complete,empty,false,cleanup_enabled,generated,outer);
             runtime=fixture.runtime;
             auto core=lemo::execution::export_execution_rdd(fixture.wrapper);
             f::check(core==fixture.wrapper->sql_core(),"SortAggregate export changed its original SQLExecutionRDD core");
@@ -235,6 +236,25 @@ void run(f::Directory &directory) {
         ++cleanup_cases;
     }
     f::check(cleanup_cases==4,"independent cleanup-off matrix changed its scope");
+    // Independent generated-input matrix. The oracle expands each actual
+    // source occurrence; EXCEPT ALL retains duplicate/NULL multiplicities.
+    size_t generated_cases=0;
+    for(bool enabled:{false,true})for(bool outer:{false,true})
+        for(const auto shape:{f::GeneratedInput::Duplicates,f::GeneratedInput::Empty,f::GeneratedInput::Null}) {
+            const auto built=compile(nonempty,enabled,false,false,true,shape,outer);
+            f::check(built.runtime.expired(),"generated artifact retained its planning owner");
+            const auto list=shape==f::GeneratedInput::Duplicates?"[s.key,s.key,NULL::BIGINT]":
+                shape==f::GeneratedInput::Empty?"[]::BIGINT[]":"NULL::BIGINT[]";
+            const auto expanded="(SELECT g.key,s.value FROM "+source+" s "+
+                (outer?"LEFT JOIN LATERAL ":"CROSS JOIN LATERAL ")+"UNNEST("+list+") g(key)"+
+                (outer?" ON TRUE":"")+")";
+            execute(built,expanded,oracle,directory.path/("generated-"+std::to_string(generated_cases)),endpoints);
+            // Replay the same frozen plan after planning heap/runtime release.
+            if(enabled && shape==f::GeneratedInput::Duplicates)
+                execute(built,expanded,oracle,directory.path/("generated-replay-"+std::to_string(generated_cases)),endpoints);
+            ++generated_cases;
+        }
+    std::cout<<"SORT_AGGREGATE_GENERATED cases="<<generated_cases<<" replay=2\n";
     std::cout<<"SORT_AGGREGATE_CLEANUP_OFF cases="<<cleanup_cases<<" replay=0 checked_reducer_receipts="<<cleanup_receipts
         <<" empty_receipts="<<cleanup_empty_receipts<<" ordered_pairs="<<cleanup_ordered_pairs<<'\n';
 }

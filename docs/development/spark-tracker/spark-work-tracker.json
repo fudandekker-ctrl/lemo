@@ -8197,7 +8197,7 @@
         "status": "待讨论",
         "next": "沿原owner补实际原生provider及剩余策略；本批仅定义/合同，不把明确执行拒绝作为完成。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "数组/Map Explode/PosExplode、Inline与Stack的typed backend、原生编译和完整父输出交接已写入；默认native read Analyzer已接内建集合Generate准入、ResolveGenerate输出解析、实际槽位/schema/ExprId校验，以及Stack行数绑定/NULL类型处理/过期描述重绑。未编译/运行。 PG SQL内建Generate函数注册/构造、未解析参数的全域解析、single-pass generator、subquery参数、非法Stack行数伴未定型NULL的源诊断、自定义evaluator/terminate、任务指标、超出现有原生存储类型及完整消费者仍未闭合。 见 docs/reference/spark-plan.md#native-collection-generate Generate→合格P/F/局部Sort→SortAggregate Partial的完整父输出接缝、原生core/输出Sort组成的Task region及拒绝边界断言源码已补；未编译/运行。 见 docs/reference/spark-plan.md#native-generate-sort-aggregate",
+        "note": "数组/Map Explode/PosExplode、Inline与Stack的typed backend、原生编译和完整父输出交接已写入；默认native read Analyzer已接内建集合Generate准入、ResolveGenerate输出解析、实际槽位/schema/ExprId校验，以及Stack行数绑定/NULL类型处理/过期描述重绑。未编译/运行。 PG SQL内建Generate函数注册/构造、未解析参数的全域解析、single-pass generator、subquery参数、非法Stack行数伴未定型NULL的源诊断、自定义evaluator/terminate、任务指标、超出现有原生存储类型及完整消费者仍未闭合。 见 docs/reference/spark-plan.md#native-collection-generate Generate→合格P/F/局部Sort→SortAggregate Partial的完整父输出接缝、原生core/输出Sort组成的Task region及拒绝边界断言源码已补；未编译/运行。 见 docs/reference/spark-plan.md#native-generate-sort-aggregate Generate的RDD→EP完整父输出切点、Generator角色及format41/42编码入口已补；Partial→Hash Shuffle→SortAggregate Final沿既有状态/字段校验，新增完整链与网络袋对照/重放断言源码。未编译/运行。 见 docs/reference/spark-plan.md#native-generate-final-chain",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
         "accepted": false,
@@ -8230,9 +8230,12 @@
           "modules/query/catalyst/include/lemo/catalyst/analysis/stack_type_coercion.hpp",
           "modules/query/catalyst/src/analysis/stack_type_coercion.cpp",
           "modules/query/native_planning/src/catalyst_ingress/catalyst_analyzer_settings.cpp",
-          "modules/query/native_planning/src/catalyst_ingress/catalyst_analyzer_read.cpp"
+          "modules/query/native_planning/src/catalyst_ingress/catalyst_analyzer_read.cpp",
+          "modules/query/integration/src/native_rdd_execution_regions.cpp",
+          "modules/query/integration/src/rdd_graph/computations.cpp",
+          "modules/query/integration/src/native_rdd_execution_encode.cpp"
         ],
-        "completed_scope": "数组/Map Explode/PosExplode、Inline与Stack的typed backend、原生编译和完整父输出交接已写入；默认native read Analyzer已接内建集合Generate准入、ResolveGenerate输出解析、实际槽位/schema/ExprId校验，以及Stack行数绑定/NULL类型处理/过期描述重绑。未编译/运行。 Generate→合格P/F/局部Sort→SortAggregate Partial的完整父输出接缝、原生core/输出Sort组成的Task region及拒绝边界断言源码已补；未编译/运行。",
+        "completed_scope": "数组/Map Explode/PosExplode、Inline与Stack的typed backend、原生编译和完整父输出交接已写入；默认native read Analyzer已接内建集合Generate准入、ResolveGenerate输出解析、实际槽位/schema/ExprId校验，以及Stack行数绑定/NULL类型处理/过期描述重绑。未编译/运行。 Generate→合格P/F/局部Sort→SortAggregate Partial的完整父输出接缝、原生core/输出Sort组成的Task region及拒绝边界断言源码已补；未编译/运行。 Generate的RDD→EP完整父输出切点、Generator角色及format41/42编码入口已补；Partial→Hash Shuffle→SortAggregate Final沿既有状态/字段校验，新增完整链与网络袋对照/重放断言源码。未编译/运行。",
         "goal": "承接 GenerateExec 在固定 Spark 源码中的职责，按 Epic 原则完成翻译或 DuckDB 等价适配并接入真实消费者；保留已有完成范围，补齐剩余能力及匹配验收。",
         "pre_audit_note": "主体：侧聊记录缺项或需等价承接，待逐项源核查；执行：待核实；验证：未确认。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
         "confirmed_gaps": [
@@ -8240,7 +8243,8 @@
         ],
         "pending_verification": [
           "默认Analyzer集合Generate/Stack接线、PP执行、跨实例恢复和真实RDD仅断言源码，未编译/运行；旧报告不认证本批。",
-          "Generate后继本批仅局部非DISTINCT Partial；最终结果/重复计数与NULL分组、完整Shuffle/Final及取消重试尚未运行验证。"
+          "Generate后继本批仅局部非DISTINCT Partial；最终结果/重复计数与NULL分组、完整Shuffle/Final及取消重试尚未运行验证。",
+          "完整链的编译、重复/NULL计数、跨Worker、owner释放后重放、零map分区及失败恢复均未实际验证。"
         ],
         "consumers": [
           "modules/query/catalyst/src/optimizer/replace_operators.cpp:50",
@@ -8255,7 +8259,9 @@
           "modules/engine/duckdb/tests/spark_expand_test.cpp",
           "modules/engine/duckdb/tests/native_rdd_test.cpp",
           "modules/query/native_planning/tests/analyzer_settings_test.cpp",
-          "modules/engine/duckdb/tests/native_sort_aggregate_rdd_test.cpp"
+          "modules/engine/duckdb/tests/native_sort_aggregate_rdd_test.cpp",
+          "tests/native_sort_aggregate_fixture.hpp",
+          "modules/query/integration/tests/native_sort_aggregate_rdd_execution_test.cpp"
         ],
         "audit": {
           "at": "2026-11-25T18:24:39+08:00",
@@ -8464,9 +8470,9 @@
         },
         "source_behavior": {
           "date": "2026-12-03",
-          "owner": "docs/reference/spark-plan.md#native-generate-sort-aggregate",
-          "implemented": "数组/Map Explode/PosExplode、Inline与Stack的typed backend、原生编译和完整父输出交接已写入；默认native read Analyzer已接内建集合Generate准入、ResolveGenerate输出解析、实际槽位/schema/ExprId校验，以及Stack行数绑定/NULL类型处理/过期描述重绑。未编译/运行。 Generate→合格P/F/局部Sort→SortAggregate Partial的完整父输出接缝、原生core/输出Sort组成的Task region及拒绝边界断言源码已补；未编译/运行。",
-          "remaining": "PG SQL内建Generate函数注册/构造、未解析参数的全域解析、single-pass generator、subquery参数、非法Stack行数伴未定型NULL的源诊断、自定义evaluator/terminate、任务指标、超出现有原生存储类型及完整消费者仍未闭合。 Generate后继本批仅局部非DISTINCT Partial；最终结果/重复计数与NULL分组、完整Shuffle/Final及取消重试尚未运行验证。",
+          "owner": "docs/reference/spark-plan.md#native-generate-final-chain",
+          "implemented": "数组/Map Explode/PosExplode、Inline与Stack的typed backend、原生编译和完整父输出交接已写入；默认native read Analyzer已接内建集合Generate准入、ResolveGenerate输出解析、实际槽位/schema/ExprId校验，以及Stack行数绑定/NULL类型处理/过期描述重绑。未编译/运行。 Generate→合格P/F/局部Sort→SortAggregate Partial的完整父输出接缝、原生core/输出Sort组成的Task region及拒绝边界断言源码已补；未编译/运行。 Generate的RDD→EP完整父输出切点、Generator角色及format41/42编码入口已补；Partial→Hash Shuffle→SortAggregate Final沿既有状态/字段校验，新增完整链与网络袋对照/重放断言源码。未编译/运行。",
+          "remaining": "PG SQL内建Generate函数注册/构造、未解析参数的全域解析、single-pass generator、subquery参数、非法Stack行数伴未定型NULL的源诊断、自定义evaluator/terminate、任务指标、超出现有原生存储类型及完整消费者仍未闭合。 完整链的编译、重复/NULL计数、跨Worker、owner释放后重放、零map分区及失败恢复均未实际验证。",
           "compiled": false,
           "tested": false,
           "committed": false,
@@ -11726,7 +11732,7 @@
         "status": "方案成型",
         "next": "围绕已确认缺口补齐最小行为边界，先核当前源码/实测制品差异；执行与验证另行授权。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "固定源核查：metrics, requiredChildOrdering, orderingExpressions, doExecute, numOutputRows, hasInput, outputIter, supportCodegen, needHashTable, doProduceWithKeys, doConsumeWithKeys, simpleString, verboseString, toString；已确认范围：永久分布/排序合同、native sort_aggregate backend、Partial/Final/Complete 一键分组及输出排序交接存在；具名网络测试通过，不能再写成只有节点。；确认缺口：NativeReadPlannerBackend.make_aggregate 当前只构造 HashAggregateExec；SortAggregate 的全入口自动选择未由该接缝证明；当前绑定限一 grouping key、正分区域且非 DISTINCT。；待核实：Complete FILTER/排序 lineage 后继修订需比对实测制品；本次未认证全部状态和取消恢复边界。；真实消费者/明确门禁：modules/query/execution/src/aggregate/sort_aggregate_exec.cpp:117、modules/query/spark_task/src/native_rdd.cpp:235、modules/query/spark_task/src/native_rdd_planning_bindings.cpp:580；已有验证：native_sort_aggregate_rdd_execution=passed [source cdd4bf45ea2a]；本轮静态核查，未修改产品实现、构建或运行测试。 Generate→合格P/F/局部Sort→SortAggregate Partial的完整父输出接缝、原生core/输出Sort组成的Task region及拒绝边界断言源码已补；未编译/运行。 见 docs/reference/spark-plan.md#native-generate-sort-aggregate",
+        "note": "固定源核查：metrics, requiredChildOrdering, orderingExpressions, doExecute, numOutputRows, hasInput, outputIter, supportCodegen, needHashTable, doProduceWithKeys, doConsumeWithKeys, simpleString, verboseString, toString；已确认范围：永久分布/排序合同、native sort_aggregate backend、Partial/Final/Complete 一键分组及输出排序交接存在；具名网络测试通过，不能再写成只有节点。；确认缺口：NativeReadPlannerBackend.make_aggregate 当前只构造 HashAggregateExec；SortAggregate 的全入口自动选择未由该接缝证明；当前绑定限一 grouping key、正分区域且非 DISTINCT。；待核实：Complete FILTER/排序 lineage 后继修订需比对实测制品；本次未认证全部状态和取消恢复边界。；真实消费者/明确门禁：modules/query/execution/src/aggregate/sort_aggregate_exec.cpp:117、modules/query/spark_task/src/native_rdd.cpp:235、modules/query/spark_task/src/native_rdd_planning_bindings.cpp:580；已有验证：native_sort_aggregate_rdd_execution=passed [source cdd4bf45ea2a]；本轮静态核查，未修改产品实现、构建或运行测试。 Generate→合格P/F/局部Sort→SortAggregate Partial的完整父输出接缝、原生core/输出Sort组成的Task region及拒绝边界断言源码已补；未编译/运行。 见 docs/reference/spark-plan.md#native-generate-sort-aggregate Generate的RDD→EP完整父输出切点、Generator角色及format41/42编码入口已补；Partial→Hash Shuffle→SortAggregate Final沿既有状态/字段校验，新增完整链与网络袋对照/重放断言源码。未编译/运行。 见 docs/reference/spark-plan.md#native-generate-final-chain",
         "published": true,
         "delivery": "本地已登记 origin/develop-spark=caa92ce4fe2d 含 15 个本节点引用文件；只证明已交部分，不代表完整节点验收。未联网刷新远端。",
         "accepted": false,
@@ -11755,9 +11761,12 @@
           "modules/query/execution/src/query_execution.cpp",
           "modules/query/execution/src/native_preparations.cpp",
           "modules/query/execution/src/aggregate/sort_aggregate_exec.cpp",
-          "modules/query/spark_task/src/native_rdd_compile_narrow.cpp"
+          "modules/query/spark_task/src/native_rdd_compile_narrow.cpp",
+          "modules/query/integration/src/native_rdd_execution_regions.cpp",
+          "modules/query/integration/src/rdd_graph/computations.cpp",
+          "modules/query/integration/src/native_rdd_execution_encode.cpp"
         ],
-        "completed_scope": "永久分布/排序合同、native sort_aggregate backend、Partial/Final/Complete 一键分组及输出排序交接存在；具名网络测试通过，不能再写成只有节点。 Generate→合格P/F/局部Sort→SortAggregate Partial的完整父输出接缝、原生core/输出Sort组成的Task region及拒绝边界断言源码已补；未编译/运行。",
+        "completed_scope": "永久分布/排序合同、native sort_aggregate backend、Partial/Final/Complete 一键分组及输出排序交接存在；具名网络测试通过，不能再写成只有节点。 Generate→合格P/F/局部Sort→SortAggregate Partial的完整父输出接缝、原生core/输出Sort组成的Task region及拒绝边界断言源码已补；未编译/运行。 Generate的RDD→EP完整父输出切点、Generator角色及format41/42编码入口已补；Partial→Hash Shuffle→SortAggregate Final沿既有状态/字段校验，新增完整链与网络袋对照/重放断言源码。未编译/运行。",
         "goal": "承接 SortAggregateExec 在固定 Spark 源码中的职责，按 Epic 原则完成翻译或 DuckDB 等价适配并接入真实消费者；保留已有完成范围，补齐剩余能力及匹配验收。",
         "pre_audit_note": "主体：主体已有（侧聊静态核查）；执行：限定域已接入（侧聊记录，需结合后续分支）；验证：逐项报告待对齐，不判整个算子完成。 已有完成范围：侧聊及owner记有已贯通/限定验证范围；具体报告与制品尚需逐项对齐，不重置为未做。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
         "confirmed_gaps": [
@@ -11765,7 +11774,8 @@
         ],
         "pending_verification": [
           "Complete FILTER/排序 lineage 后继修订需比对实测制品；本次未认证全部状态和取消恢复边界。",
-          "Generate后继本批仅局部非DISTINCT Partial；最终结果/重复计数与NULL分组、完整Shuffle/Final及取消重试尚未运行验证。"
+          "Generate后继本批仅局部非DISTINCT Partial；最终结果/重复计数与NULL分组、完整Shuffle/Final及取消重试尚未运行验证。",
+          "完整链的编译、重复/NULL计数、跨Worker、owner释放后重放、零map分区及失败恢复均未实际验证。"
         ],
         "consumers": [
           "modules/query/execution/src/aggregate/sort_aggregate_exec.cpp:117",
@@ -11783,7 +11793,8 @@
         ],
         "test_sources": [
           "modules/query/integration/tests/native_sort_aggregate_rdd_execution_test.cpp",
-          "modules/engine/duckdb/tests/native_sort_aggregate_rdd_test.cpp"
+          "modules/engine/duckdb/tests/native_sort_aggregate_rdd_test.cpp",
+          "tests/native_sort_aggregate_fixture.hpp"
         ],
         "audit": {
           "at": "2026-11-25T18:24:39+08:00",
@@ -11895,14 +11906,14 @@
         },
         "source_behavior": {
           "date": "2026-12-03",
-          "owner": "docs/reference/spark-plan.md#native-generate-sort-aggregate",
+          "owner": "docs/reference/spark-plan.md#native-generate-final-chain",
           "compiled": false,
           "tested": false,
           "committed": false,
           "published": false,
           "independent_review": false,
-          "implemented": "永久分布/排序合同、native sort_aggregate backend、Partial/Final/Complete 一键分组及输出排序交接存在；具名网络测试通过，不能再写成只有节点。 Generate→合格P/F/局部Sort→SortAggregate Partial的完整父输出接缝、原生core/输出Sort组成的Task region及拒绝边界断言源码已补；未编译/运行。",
-          "remaining": "NativeReadPlannerBackend.make_aggregate 当前只构造 HashAggregateExec；SortAggregate 的全入口自动选择未由该接缝证明；当前绑定限一 grouping key、正分区域且非 DISTINCT。 Generate后继本批仅局部非DISTINCT Partial；最终结果/重复计数与NULL分组、完整Shuffle/Final及取消重试尚未运行验证。"
+          "implemented": "永久分布/排序合同、native sort_aggregate backend、Partial/Final/Complete 一键分组及输出排序交接存在；具名网络测试通过，不能再写成只有节点。 Generate→合格P/F/局部Sort→SortAggregate Partial的完整父输出接缝、原生core/输出Sort组成的Task region及拒绝边界断言源码已补；未编译/运行。 Generate的RDD→EP完整父输出切点、Generator角色及format41/42编码入口已补；Partial→Hash Shuffle→SortAggregate Final沿既有状态/字段校验，新增完整链与网络袋对照/重放断言源码。未编译/运行。",
+          "remaining": "NativeReadPlannerBackend.make_aggregate 当前只构造 HashAggregateExec；SortAggregate 的全入口自动选择未由该接缝证明；当前绑定限一 grouping key、正分区域且非 DISTINCT。 完整链的编译、重复/NULL计数、跨Worker、owner释放后重放、零map分区及失败恢复均未实际验证。"
         }
       },
       {

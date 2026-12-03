@@ -9,6 +9,7 @@
 #include "lemo/spark_task/scalar_eval.hpp"
 #include "lemo/execution/expand_exec.hpp"
 #include "lemo/execution/replicate_rows_exec.hpp"
+#include "lemo/execution/generate_exec.hpp"
 #include "lemo/execution/collect_metrics_exec.hpp"
 #include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
@@ -171,7 +172,8 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
         const bool local_body=region.root==region.boundary && bool(local_mapping);
         const auto expand=e::CurrentAccess::get().cast<const e::ExpandExec>(region.root->region());
         const auto replicate=e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(region.root->region());
-        const bool generated_body=bool(expand) || bool(replicate);
+        const auto generate=e::CurrentAccess::get().cast<const e::GenerateExec>(region.root->region());
+        const bool generated_body=bool(expand) || bool(replicate) || bool(generate);
         const auto full_stage=e::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(region.root->region());
         const auto aggregate=e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(region.boundary);
         const bool aggregate_body=aggregate && region.root==aggregate;
@@ -602,7 +604,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 duckdb::child_list_t<duckdb::LogicalType> fields;
                 for (const auto &column : description.outputs[0].columns) fields.emplace_back(column.name, column.type);
                 p::GeneratorSpec spec;
-                spec.function = replicate ? "spark_replicate_rows" : "spark_expand";
+                spec.function = generate ? "generate_series" : replicate ? "spark_replicate_rows" : "spark_expand";
                 spec.parameters = expressions;
                 spec.seed = p::SeedMode::PerSeedRow;
                 spec.result_type = duckdb::LogicalType::STRUCT(std::move(fields));

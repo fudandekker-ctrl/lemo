@@ -377,6 +377,26 @@ void generate_partial_cutoff() {
                 region->nodes.back().fragment.output_schema == native_rdd_task_output_schema(*native),
                 "SortAggregate duplicated Generate or read its seed instead of its complete sorted output");
         }
+        // Carry the exact native state occurrences through a real Hash
+        // Exchange and input Sort into Final, including zero map partitions.
+        auto exchange = make<e::exchange::ShuffleExchangeExec>(
+            make<c::HashPartitioning>(c::Expression::Children{key}, 4), native->region());
+        auto shuffled = cast<NativeShuffledPlanningRDD>(backend->shuffle_exchange(exchange, native));
+        auto final_sort = make<e::SortExec>(c::SortOrder::Ordering{
+            make<c::SortOrder>(key, c::SortDirection::ascending())}, false, shuffled->region());
+        auto final_input = cast<NativeBatchPlanningRDD>(backend->sort(final_sort, shuffled));
+        auto final_request = f::request(*planned); final_request.child = final_input->region();
+        auto final = cast<NativeAggregatePlanningRDD>(backend->sort_aggregate(f::sort_node(final_request), final_input));
+        const auto &lower = *native->phase_binding(), &upper = *final->phase_binding();
+        f::check(upper.phase() == c::AggregateMode::Final && final->get_num_partitions() == 4 &&
+            upper.states().size() == lower.states().size() &&
+            lower.buffer_output_ordinals() == upper.buffer_input_ordinals() &&
+            upper.states()[0]->equals(*lower.states()[0]),
+            "generated Partial/Shuffle/Final changed native state identity, slots or reducer domain");
+        (void)compile_native_aggregate_core(*final);
+        (void)compile_native_aggregate_output_sort(*final);
+        auto wrong_final = final_request; ++wrong_final.initial_input_buffer_offset;
+        f::rejects([&] { backend->sort_aggregate(f::sort_node(wrong_final), final_input); });
         // The conservative Hash alternative uses the same generated input;
         // accepting Sort must not require enabling an optional replacement rule.
         auto hash = cast<NativeAggregatePlanningRDD>(backend->hash_aggregate(partial, parent));

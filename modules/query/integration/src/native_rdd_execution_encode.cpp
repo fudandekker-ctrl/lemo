@@ -2,6 +2,7 @@
 #include "native_rdd_execution_internal.hpp"
 #include "lemo/execution/expand_exec.hpp"
 #include "lemo/execution/replicate_rows_exec.hpp"
+#include "lemo/execution/generate_exec.hpp"
 #include "lemo/catalyst/plans/join_types.hpp"
 #include <functional>
 #include "lemo/native_planning/hash_contract.hpp"
@@ -90,7 +91,8 @@ p::EncodedPhysicalFragment encode_selected_region(const p::FragmentRequest &sele
         } else if (encoding.expand != ExpandEncoding::None) {
             const auto body = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(encoding.root);
             require(body && (e::CurrentAccess::get().cast<const e::ExpandExec>(body->region()) ||
-                e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(body->region())),
+                e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(body->region()) ||
+                e::CurrentAccess::get().cast<const e::GenerateExec>(body->region())),
                 "native Expand encoder lost its actual body owner");
             if (encoding.expand == ExpandEncoding::ZeroOutput) {
                 compiled = compile_native_expand_output(*body, encoding.schema);
