@@ -228,10 +228,11 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchPlanningRDD &
     }
     const auto aggregate = e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(rdd.self());
     bool sampled_partial = false;
-    if (aggregate && !aggregate->phase_binding()->is_sort_aggregate() &&
-            aggregate->phase_binding()->phase() == c::AggregateMode::Partial && native_sample_input(*aggregate->parent())) {
-        const auto calls = aggregate->phase_binding()->request().aggregate_expressions;
-        sampled_partial = !calls.empty() && std::all_of(calls.begin(), calls.end(), [](const auto &call) {
+    if (aggregate && aggregate->phase_binding()->phase() == c::AggregateMode::Partial && native_sample_input(*aggregate->parent())) {
+        const auto request = aggregate->phase_binding()->request();
+        const auto &calls = request.aggregate_expressions;
+        sampled_partial = (!aggregate->phase_binding()->is_sort_aggregate() || request.grouping_expressions.size() == 1) &&
+            !calls.empty() && std::all_of(calls.begin(), calls.end(), [](const auto &call) {
             return call && call->mode() == c::AggregateMode::Partial && !call->is_distinct();
         });
     }
@@ -240,7 +241,7 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchPlanningRDD &
         auto producer = compile_native_rdd_region(*aggregate->parent());
         if (aggregate->phase_binding()->is_sort_aggregate()) {
             // Keep the existing native state core and public output order as
-            // separate local fragments. Neither may recurse through Generate.
+            // separate local fragments. Neither may recurse through the computed producer.
             auto result = compose_expand_output(std::move(producer),
                 compile_native_aggregate_core(*aggregate, storage_schema));
             if (!aggregate->phase_binding()->output_ordering().empty())
@@ -248,8 +249,8 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchPlanningRDD &
                     compile_native_aggregate_output_sort(*aggregate, storage_schema));
             return result;
         }
-        // Partial sees the complete sampled output. Its compiler must never
-        // recurse through Sample or seed it again in the aggregate domain.
+        // Partial sees the complete computed output. Its compiler must never
+        // recurse into or re-evaluate the producer.
         NativeRDDRegionSelection selected{rdd.self(), {{rdd.region()->children()[0], aggregate->parent(),
             producer.output_layout->storage_schema()}}};
         return compose_expand_output(std::move(producer), compile_native_rdd_region(selected, storage_schema));

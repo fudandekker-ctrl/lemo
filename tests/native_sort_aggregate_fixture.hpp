@@ -12,6 +12,7 @@
 #include "lemo/execution/native_preparations.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/sort_exec.hpp"
+#include "lemo/execution/sample_exec.hpp"
 #include "lemo/execution/generate_exec.hpp"
 #include "lemo/catalyst/expressions/generators.hpp"
 #include "lemo/catalyst/expressions/complex_type_creator.hpp"
@@ -116,7 +117,7 @@ struct Fixture {
     // Request-local record: every Borrow below belongs to this constructor's
     // explicit owner frame; callers export only sealed cores/native artifacts.
     Fixture(e::PlanningOwnerAccess &access,const TableDefinition &fixed,bool enabled,bool complete,bool empty=false,bool single_final=false,bool cleanup_enabled=true,
-            GeneratedInput generated=GeneratedInput::None,bool outer=false) {
+            GeneratedInput generated=GeneratedInput::None,bool outer=false,std::optional<double> sample_fraction={}) {
         BoundRelation relation{9,"orders","o",fixed};
         relation.definition.files.clear();relation.definition.object_uris.clear();
         relation.definition.file_statistics.clear();relation.definition.file_row_groups.clear();
@@ -159,6 +160,13 @@ struct Fixture {
             native_rdd::make<c::Alias>(star->result_attribute(),"rows")};
         a::AggUtils utils(native_rdd::make<native_rdd::PlannerBackend>(dynamic_cast<Compile &>(*metadata).owner()));
         if(empty)input=native_rdd::make<e::FilterExec>(c::Literal::false_literal(),input);
+        if(sample_fraction) {
+            check(!complete && generated==GeneratedInput::None,"Sample fixture retains its fixed-source Partial/Final pair");
+            if(empty) logical=native_rdd::make<c::Filter>(c::Literal::false_literal(),logical);
+            logical=native_rdd::make<c::Sample>(0.0,*sample_fraction,false,int64_t(123),logical);
+            input=native_rdd::make<e::SampleExec>(0.0,*sample_fraction,false,int64_t(123),input);
+            input->set_logical_link(logical);
+        }
         if(complete) {
             // This real Gather is part of the original input, not an artifact
             // introduced to materialize the later core/local-Sort split.

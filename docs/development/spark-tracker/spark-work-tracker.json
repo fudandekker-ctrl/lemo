@@ -11732,7 +11732,7 @@
         "status": "方案成型",
         "next": "围绕已确认缺口补齐最小行为边界，先核当前源码/实测制品差异；执行与验证另行授权。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "固定源核查：metrics, requiredChildOrdering, orderingExpressions, doExecute, numOutputRows, hasInput, outputIter, supportCodegen, needHashTable, doProduceWithKeys, doConsumeWithKeys, simpleString, verboseString, toString；已确认范围：永久分布/排序合同、native sort_aggregate backend、Partial/Final/Complete 一键分组及输出排序交接存在；具名网络测试通过，不能再写成只有节点。；确认缺口：NativeReadPlannerBackend.make_aggregate 当前只构造 HashAggregateExec；SortAggregate 的全入口自动选择未由该接缝证明；当前绑定限一 grouping key、正分区域且非 DISTINCT。；待核实：Complete FILTER/排序 lineage 后继修订需比对实测制品；本次未认证全部状态和取消恢复边界。；真实消费者/明确门禁：modules/query/execution/src/aggregate/sort_aggregate_exec.cpp:117、modules/query/spark_task/src/native_rdd.cpp:235、modules/query/spark_task/src/native_rdd_planning_bindings.cpp:580；已有验证：native_sort_aggregate_rdd_execution=passed [source cdd4bf45ea2a]；本轮静态核查，未修改产品实现、构建或运行测试。 Generate→合格P/F/局部Sort→SortAggregate Partial的完整父输出接缝、原生core/输出Sort组成的Task region及拒绝边界断言源码已补；未编译/运行。 见 docs/reference/spark-plan.md#native-generate-sort-aggregate Generate的RDD→EP完整父输出切点、Generator角色及format41/42编码入口已补；Partial→Hash Shuffle→SortAggregate Final沿既有状态/字段校验，新增完整链与网络袋对照/重放断言源码。未编译/运行。 见 docs/reference/spark-plan.md#native-generate-final-chain",
+        "note": "固定源核查：metrics, requiredChildOrdering, orderingExpressions, doExecute, numOutputRows, hasInput, outputIter, supportCodegen, needHashTable, doProduceWithKeys, doConsumeWithKeys, simpleString, verboseString, toString；已确认范围：永久分布/排序合同、native sort_aggregate backend、Partial/Final/Complete 一键分组及输出排序交接存在；具名网络测试通过，不能再写成只有节点。；确认缺口：NativeReadPlannerBackend.make_aggregate 当前只构造 HashAggregateExec；SortAggregate 的全入口自动选择未由该接缝证明；当前绑定限一 grouping key、正分区域且非 DISTINCT。；待核实：Complete FILTER/排序 lineage 后继修订需比对实测制品；本次未认证全部状态和取消恢复边界。；真实消费者/明确门禁：modules/query/execution/src/aggregate/sort_aggregate_exec.cpp:117、modules/query/spark_task/src/native_rdd.cpp:235、modules/query/spark_task/src/native_rdd_planning_bindings.cpp:580；已有验证：native_sort_aggregate_rdd_execution=passed [source cdd4bf45ea2a]；本轮静态核查，未修改产品实现、构建或运行测试。 Generate→合格P/F/局部Sort→SortAggregate Partial的完整父输出接缝、原生core/输出Sort组成的Task region及拒绝边界断言源码已补；未编译/运行。 见 docs/reference/spark-plan.md#native-generate-sort-aggregate Generate的RDD→EP完整父输出切点、Generator角色及format41/42编码入口已补；Partial→Hash Shuffle→SortAggregate Final沿既有状态/字段校验，新增完整链与网络袋对照/重放断言源码。未编译/运行。 见 docs/reference/spark-plan.md#native-generate-final-chain 固定源Sample后单标量键普通非Distinct SortAggregate Partial/Final源码已接，复用完整父输出core/排序及原Task109/seed；未编译运行。 见 docs/reference/spark-plan.md#sample-native-execution。",
         "published": true,
         "delivery": "本地已登记 origin/develop-spark=caa92ce4fe2d 含 15 个本节点引用文件；只证明已交部分，不代表完整节点验收。未联网刷新远端。",
         "accepted": false,
@@ -11775,7 +11775,8 @@
         "pending_verification": [
           "Complete FILTER/排序 lineage 后继修订需比对实测制品；本次未认证全部状态和取消恢复边界。",
           "Generate后继本批仅局部非DISTINCT Partial；最终结果/重复计数与NULL分组、完整Shuffle/Final及取消重试尚未运行验证。",
-          "完整链的编译、重复/NULL计数、跨Worker、owner释放后重放、零map分区及失败恢复均未实际验证。"
+          "完整链的编译、重复/NULL计数、跨Worker、owner释放后重放、零map分区及失败恢复均未实际验证。",
+          "Sample输入的单标量键Partial/Final专项断言源码已补，未编译/运行。"
         ],
         "consumers": [
           "modules/query/execution/src/aggregate/sort_aggregate_exec.cpp:117",
@@ -12514,9 +12515,9 @@
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
         "status": "进行中",
-        "next": "待核验零业务列Sample→COUNT(*)的默认列裁剪、逐分区计数、完整两阶段及重放；其他来源/采样家族单独处理。",
+        "next": "待核验Sample→单键普通SortAggregate的Partial/Final结果、分区行序与重放；Complete/Distinct/复合键继续单独处理。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "受限Sample的BasicOperators、Analyzer/QE、typed backend、完整父输出、独立format98/Task109及DuckDB repeatable Bernoulli恢复接线已写入。固定扫描/PF、lower=0、无放回、概率[0,1]、非负且分区seed不溢出；未编译/运行。 放回/Poisson、非零lower、负/溢出seed、其余来源/后继、公开零列结果、Spark逐行RNG等价/randomSplit、任务统计与运行/取消恢复验收仍未完成。 见 docs/reference/spark-plan.md#sample-native-execution 后继 P/F、绑定的分区内 Sort/LocalLimit 及组合已补完整父输出切分和断言源码，未编译/运行。 普通非Distinct Hash Partial消费完整采样输出的直接接线已补，沿用Worker完整父输出及现有Shuffle/Final；保留固定扫描/PF资格，未编译/运行。 固定扫描/PF的零业务列Sample→单独COUNT(*)源码已接，复用私有行标记/原分区seed/Task109；默认ColumnPruning及直接/Worker断言未编译运行。",
+        "note": "受限Sample的BasicOperators、Analyzer/QE、typed backend、完整父输出、独立format98/Task109及DuckDB repeatable Bernoulli恢复接线已写入。固定扫描/PF、lower=0、无放回、概率[0,1]、非负且分区seed不溢出；未编译/运行。 放回/Poisson、非零lower、负/溢出seed、其余来源/后继、公开零列结果、Spark逐行RNG等价/randomSplit、任务统计与运行/取消恢复验收仍未完成。 见 docs/reference/spark-plan.md#sample-native-execution 后继 P/F、绑定的分区内 Sort/LocalLimit 及组合已补完整父输出切分和断言源码，未编译/运行。 普通非Distinct Hash Partial消费完整采样输出的直接接线已补，沿用Worker完整父输出及现有Shuffle/Final；保留固定扫描/PF资格，未编译/运行。 固定扫描/PF的零业务列Sample→单独COUNT(*)源码已接，复用私有行标记/原分区seed/Task109；默认ColumnPruning及直接/Worker断言未编译运行。 固定源Sample后单标量键普通非Distinct SortAggregate Partial/Final源码已接，复用完整父输出core/排序及原Task109/seed；未编译运行。",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
         "accepted": false,
@@ -12564,7 +12565,7 @@
           "modules/query/spark_task/src/native_rdd_planning_compile.cpp",
           "modules/query/spark_task/src/native_rdd_planning_bindings.cpp"
         ],
-        "completed_scope": "受限Sample的BasicOperators、Analyzer/QE、typed backend、完整父输出、独立format98/Task109及DuckDB repeatable Bernoulli恢复接线已写入。固定扫描/PF、lower=0、无放回、概率[0,1]、非负且分区seed不溢出；未编译/运行。 后继 P/F、绑定的分区内 Sort/LocalLimit 及组合已补完整父输出切分和断言源码，未编译/运行。 普通非Distinct Hash Partial消费完整采样输出的直接接线已补，沿用Worker完整父输出及现有Shuffle/Final；保留固定扫描/PF资格，未编译/运行。 固定扫描/PF的零业务列Sample→单独COUNT(*)源码已接，复用私有行标记/原分区seed/Task109；默认ColumnPruning及直接/Worker断言未编译运行。",
+        "completed_scope": "受限Sample的BasicOperators、Analyzer/QE、typed backend、完整父输出、独立format98/Task109及DuckDB repeatable Bernoulli恢复接线已写入。固定扫描/PF、lower=0、无放回、概率[0,1]、非负且分区seed不溢出；未编译/运行。 后继 P/F、绑定的分区内 Sort/LocalLimit 及组合已补完整父输出切分和断言源码，未编译/运行。 普通非Distinct Hash Partial消费完整采样输出的直接接线已补，沿用Worker完整父输出及现有Shuffle/Final；保留固定扫描/PF资格，未编译/运行。 固定扫描/PF的零业务列Sample→单独COUNT(*)源码已接，复用私有行标记/原分区seed/Task109；默认ColumnPruning及直接/Worker断言未编译运行。 固定源Sample后单标量键普通非Distinct SortAggregate Partial/Final源码已接，复用完整父输出core/排序及原Task109/seed；未编译运行。",
         "goal": "承接 SampleExec 在固定 Spark 源码中的职责，按 Epic 原则完成翻译或 DuckDB 等价适配并接入真实消费者；保留已有完成范围，补齐剩余能力及匹配验收。",
         "pre_audit_note": "主体：侧聊记录缺项或需等价承接，待逐项源核查；执行：待核实；验证：未确认。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
         "confirmed_gaps": [
@@ -12574,7 +12575,8 @@
           "新增参数、两分区、协议/Schema/seed、Worker variant、native oracle及owner释放后重放均只有断言源码，未编译/运行。",
           "新增局部 Sort/LocalLimit、排序后截断/截断后排序、LocalLimit 0、有序 Project、全局/spill拒绝与重放仅有断言源码。",
           "新增Sample→普通HashAggregate直接元数据/封存、两Worker的Partial/Shuffle/Final、count(value)/sum/avg、空/NULL/重复来源与重放均只有断言源码。",
-          "零业务列Sample的直接行标记/重放、COUNTSTAR封存和默认ColumnPruning下两Worker COUNT(*)、空Filter、公开零列拒绝仅有断言源码。"
+          "零业务列Sample的直接行标记/重放、COUNTSTAR封存和默认ColumnPruning下两Worker COUNT(*)、空Filter、公开零列拒绝仅有断言源码。",
+          "SortAggregate专项新增唯一采样、输入排序拒绝、有序状态槽、两Worker结果与真实reducer行序、可选替换/清理及正率重放均仅断言源码。"
         ],
         "consumers": [
           "modules/query/execution/src/spark_strategies.cpp:194",
@@ -12588,7 +12590,10 @@
           "modules/query/native_planning/tests/analyzer_settings_test.cpp",
           "modules/engine/duckdb/tests/native_rdd_test.cpp",
           "modules/query/integration/tests/native_rdd_execution_test.cpp",
-          "modules/engine/duckdb/tests/native_aggregate_rdd_test.cpp"
+          "modules/engine/duckdb/tests/native_aggregate_rdd_test.cpp",
+          "modules/engine/duckdb/tests/native_sort_aggregate_rdd_test.cpp",
+          "modules/query/integration/tests/native_sort_aggregate_rdd_execution_test.cpp",
+          "tests/native_sort_aggregate_fixture.hpp"
         ],
         "audit": {
           "at": "2026-11-25T18:24:39+08:00",
@@ -12654,7 +12659,7 @@
         "basic_followup": {
           "kind": "受限原生执行源码已接，未验证",
           "source_contract": "源放回采样用分片Poisson、不放回用randomSampleWithRange，seed与重试分片域必须保持。",
-          "existing": "受限Sample的BasicOperators、Analyzer/QE、typed backend、完整父输出、独立format98/Task109及DuckDB repeatable Bernoulli恢复接线已写入。固定扫描/PF、lower=0、无放回、概率[0,1]、非负且分区seed不溢出；未编译/运行。 后继 P/F、绑定的分区内 Sort/LocalLimit 及组合已补完整父输出切分和断言源码，未编译/运行。 普通非Distinct Hash Partial消费完整采样输出的直接接线已补，沿用Worker完整父输出及现有Shuffle/Final；保留固定扫描/PF资格，未编译/运行。 固定扫描/PF的零业务列Sample→单独COUNT(*)源码已接，复用私有行标记/原分区seed/Task109；默认ColumnPruning及直接/Worker断言未编译运行。",
+          "existing": "受限Sample的BasicOperators、Analyzer/QE、typed backend、完整父输出、独立format98/Task109及DuckDB repeatable Bernoulli恢复接线已写入。固定扫描/PF、lower=0、无放回、概率[0,1]、非负且分区seed不溢出；未编译/运行。 后继 P/F、绑定的分区内 Sort/LocalLimit 及组合已补完整父输出切分和断言源码，未编译/运行。 普通非Distinct Hash Partial消费完整采样输出的直接接线已补，沿用Worker完整父输出及现有Shuffle/Final；保留固定扫描/PF资格，未编译/运行。 固定扫描/PF的零业务列Sample→单独COUNT(*)源码已接，复用私有行标记/原分区seed/Task109；默认ColumnPruning及直接/Worker断言未编译运行。 固定源Sample后单标量键普通非Distinct SortAggregate Partial/Final源码已接，复用完整父输出core/排序及原Task109/seed；未编译运行。",
           "confirmed_gap": "放回/Poisson、非零lower、负/溢出seed、其余来源/后继、公开零列结果、Spark逐行RNG等价/randomSplit、任务统计与运行/取消恢复验收仍未完成。",
           "evidence": [
             {
@@ -12708,7 +12713,7 @@
           "behavior_update": {
             "date": "2026-12-03",
             "owner": "docs/reference/spark-plan.md#sample-native-execution",
-            "implemented": "受限Sample的BasicOperators、Analyzer/QE、typed backend、完整父输出、独立format98/Task109及DuckDB repeatable Bernoulli恢复接线已写入。固定扫描/PF、lower=0、无放回、概率[0,1]、非负且分区seed不溢出；未编译/运行。 后继 P/F、绑定的分区内 Sort/LocalLimit 及组合已补完整父输出切分和断言源码，未编译/运行。 普通非Distinct Hash Partial消费完整采样输出的直接接线已补，沿用Worker完整父输出及现有Shuffle/Final；保留固定扫描/PF资格，未编译/运行。 固定扫描/PF的零业务列Sample→单独COUNT(*)源码已接，复用私有行标记/原分区seed/Task109；默认ColumnPruning及直接/Worker断言未编译运行。",
+            "implemented": "受限Sample的BasicOperators、Analyzer/QE、typed backend、完整父输出、独立format98/Task109及DuckDB repeatable Bernoulli恢复接线已写入。固定扫描/PF、lower=0、无放回、概率[0,1]、非负且分区seed不溢出；未编译/运行。 后继 P/F、绑定的分区内 Sort/LocalLimit 及组合已补完整父输出切分和断言源码，未编译/运行。 普通非Distinct Hash Partial消费完整采样输出的直接接线已补，沿用Worker完整父输出及现有Shuffle/Final；保留固定扫描/PF资格，未编译/运行。 固定扫描/PF的零业务列Sample→单独COUNT(*)源码已接，复用私有行标记/原分区seed/Task109；默认ColumnPruning及直接/Worker断言未编译运行。 固定源Sample后单标量键普通非Distinct SortAggregate Partial/Final源码已接，复用完整父输出core/排序及原Task109/seed；未编译运行。",
             "remaining": "放回/Poisson、非零lower、负/溢出seed、其余来源/后继、公开零列结果、Spark逐行RNG等价/randomSplit、任务统计与运行/取消恢复验收仍未完成。",
             "compiled": false,
             "tested": false,
@@ -12720,7 +12725,7 @@
         "source_behavior": {
           "date": "2026-12-03",
           "owner": "docs/reference/spark-plan.md#sample-native-execution",
-          "implemented": "受限Sample的BasicOperators、Analyzer/QE、typed backend、完整父输出、独立format98/Task109及DuckDB repeatable Bernoulli恢复接线已写入。固定扫描/PF、lower=0、无放回、概率[0,1]、非负且分区seed不溢出；未编译/运行。 后继 P/F、绑定的分区内 Sort/LocalLimit 及组合已补完整父输出切分和断言源码，未编译/运行。 普通非Distinct Hash Partial消费完整采样输出的直接接线已补，沿用Worker完整父输出及现有Shuffle/Final；保留固定扫描/PF资格，未编译/运行。 固定扫描/PF的零业务列Sample→单独COUNT(*)源码已接，复用私有行标记/原分区seed/Task109；默认ColumnPruning及直接/Worker断言未编译运行。",
+          "implemented": "受限Sample的BasicOperators、Analyzer/QE、typed backend、完整父输出、独立format98/Task109及DuckDB repeatable Bernoulli恢复接线已写入。固定扫描/PF、lower=0、无放回、概率[0,1]、非负且分区seed不溢出；未编译/运行。 后继 P/F、绑定的分区内 Sort/LocalLimit 及组合已补完整父输出切分和断言源码，未编译/运行。 普通非Distinct Hash Partial消费完整采样输出的直接接线已补，沿用Worker完整父输出及现有Shuffle/Final；保留固定扫描/PF资格，未编译/运行。 固定扫描/PF的零业务列Sample→单独COUNT(*)源码已接，复用私有行标记/原分区seed/Task109；默认ColumnPruning及直接/Worker断言未编译运行。 固定源Sample后单标量键普通非Distinct SortAggregate Partial/Final源码已接，复用完整父输出core/排序及原Task109/seed；未编译运行。",
           "remaining": "放回/Poisson、非零lower、负/溢出seed、其余来源/后继、公开零列结果、Spark逐行RNG等价/randomSplit、任务统计与运行/取消恢复验收仍未完成。",
           "compiled": false,
           "tested": false,

@@ -321,6 +321,57 @@ void grouped_hash_lineage(const TableDefinition &fixed) {
         }
     }
 }
+void sampled_partial_cutoff(const TableDefinition &fixed) {
+    for (bool enabled : {false,true}) for (bool cleanup : {false,true}) for (double fraction : {0.0,0.5,1.0}) {
+        auto access = execution::CurrentAccess::get();
+        f::Fixture fixture(access,fixed,enabled,false,false,false,cleanup,f::GeneratedInput::None,false,fraction);
+        for (const auto &aggregate : fixture.aggregates) {
+            if (aggregate->phase_binding()->phase() != catalyst::AggregateMode::Partial) continue;
+            const auto compiled = compile_native_rdd_region(*aggregate);
+            const auto region = compiled.computation->region();
+            f::check(region && compiled.computation->required_protocol() == 109,
+                "Sample Partial did not preserve its complete Task109 producer");
+            size_t samplers = 0;
+            for (const auto &node : region->nodes) if (is_native_sample(node.fragment)) {
+                ++samplers; const auto sample = decode_native_sample(node.fragment).sample;
+                f::check(sample.seed == 123 && sample.partitions == uint32_t(aggregate->get_num_partitions()) &&
+                    sample.fraction == fraction, "SortAggregate changed the original sampling domain");
+            }
+            f::check(samplers == 1,"Partial duplicated or erased its sampler");
+            f::check(aggregate->phase_binding()->is_sort_aggregate() == enabled,
+                "Sample required optional SortAggregate replacement instead of retaining Hash fallback");
+            if (enabled) {
+                f::check(region->nodes.size() >= 4 && region->nodes.back().fragment.state_codec &&
+                    region->nodes[region->nodes.size()-2].fragment.partitioning.scope == NativePartitionScope::PartialAggregate &&
+                    region->nodes.back().fragment.output_schema == native_rdd_task_output_schema(*aggregate),
+                    "sampled Sort Partial lost its state core or public output ordering computation");
+                const auto parent = aggregate->parent();
+                f::check(bool(test::native_rdd::cast<execution::SortExec>(parent->region())),
+                    "sampled Sort Partial lost its actual input Sort");
+                auto actual = test::native_rdd::cast<execution::aggregate::SortAggregateExec>(aggregate->region());
+                auto unsorted = parent;
+                while (const auto local = test::native_rdd::cast<NativeNarrowPlanningRDD>(unsorted)) {
+                    if (!test::native_rdd::cast<execution::SortExec>(local->region())) break;
+                    unsorted = local->parent();
+                }
+                f::check(unsorted->region()->output_ordering().empty(),"missing-input-order counterexample still contains a Sort");
+                auto bad = f::request(*actual); bad.child = unsorted->region();
+                f::rejects([&] { fixture.backend->sort_aggregate(f::sort_node(bad),unsorted); });
+                bad = f::request(*actual);
+                const auto call = bad.aggregate_expressions[0];
+                bad.aggregate_expressions[0] = test::native_rdd::make<catalyst::AggregateExpression>(
+                    call->aggregate_function(),catalyst::AggregateMode::Partial,true);
+                f::rejects([&] { fixture.backend->sort_aggregate(f::sort_node(bad),parent); });
+            }
+            const auto wire = encode_native_task_fragment(compiled.computation->fragment());
+            f::check(same_native_task_fragment(decode_native_task_fragment(wire),compiled.computation->fragment()),
+                "Sample Partial wire changed the sampler/state/ordering contract");
+            aggregate->seal_for_execution();
+        }
+        f::check(fixture.splits.value() == 1,"Sample aggregate metadata resplit its fixed source");
+    }
+}
+
 void generate_partial_cutoff() {
     namespace c = catalyst; namespace e = execution; namespace a = e::aggregate; namespace d = duckdb;
     using test::native_rdd::make; using test::native_rdd::cast;
@@ -446,6 +497,7 @@ int main() {
             exercise(fixed,false);exercise(fixed,true);grouped_single_final(fixed);grouped_hash_lineage(fixed);
             one_partition_is_not_single(single);
             generate_partial_cutoff();
+            sampled_partial_cutoff(fixed);
         });
         heap.collect();heap.close();directory.success=true;
         std::cout<<"Native SortAggregate typed phases/core/local Sort contracts passed; no Worker execution claimed\n";
