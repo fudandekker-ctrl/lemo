@@ -53,8 +53,8 @@ private:
 class QueryWriteReceiptLookup final {
 public:
     QueryWriteReceiptLookup(QueryWritePreparer::Authorize, std::optional<Endpoint>, bool iceberg_metadata);
-    std::string operator()(const std::string &operation, const std::string &principal) const;
+    std::string operator()(const std::string &operation, const std::string &principal, const PlanningCheck & = {}) const;
 private:
-    std::function<std::string(const std::string &, const std::string &)> lookup_;
+    std::function<std::string(const std::string &, const std::string &, const PlanningCheck &)> lookup_;
 };
 } // namespace lemo

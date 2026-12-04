@@ -477,6 +477,8 @@ WaitQuery 在登记锁下原子检查终态并接纳等待者，成功接纳时�
 
 写入在有效末端 Attempt 选择后，Query 锁内裁决进入 publication，再锁外执行原事务提交。此前取消可阻止提交，此后取消返回 terminal，不能把已发布结果改为 cancelled。提交未知保留原 operation ID，不能新建身份盲目追加；WriteResult 确认 operation、目标及提交 revision 后，PG 返回 INSERT 0 rows。提交未知为 08007，确定版本冲突为 40001。PG 本地事务不成为业务表提交权威。
 
+`LookupWriteReceipt` 是只读的原operation查询，与 DescribeNative/ExplainPlan/ReadContext 共用两线程、64排队项的元信息执行池。登记锁繁忙或池满为 RESOURCE_EXHAUSTED，停止接纳为 UNAVAILABLE；已接纳请求的协作式取消为 ResultError SQLSTATE57014，不改写业务写入状态，客户端取消/期限的传输结果仍由gRPC决定。取消和停服传至内部Metadata回执查询等待，原5000ms期限不变；未知或取消后继续按原operation查询，不能据此改用新身份重放写入。排队取消跳过resolver，迟到回执在取消检查后丢弃；停服排空已接纳查询再销毁回调。SchemaControl及写入提交/恢复行为不由此扩展。
+
 Release/消费过期先停止本地读取，再锁外按 Worker 批量释放保留和删除本地目录；远端确认未知继续由 Worker 计账至 TTL，master 本地 released 不代表远端已经删除。停服关闭游标并排空取数池；不支持 master 重启后的查询恢复、Worker 重启后保留重建或持久游标偏移恢复。
 
 ReleaseQuery 使用[Master 有界清理池](../../design/master.md#queryservice-与-coordinator-的执行终态交接)延迟回复，不占生命周期 RPC 执行线程。登记锁繁忙或队满时返回 RESOURCE_EXHAUSTED，可沿原查询 ID 重试；服务停止接纳时返回 UNAVAILABLE。成功回复仍表示原释放流程已完成，不能把队列接纳当作 released。排队期间已取消的 RPC 不执行释放；执行开始后的客户端超时不回滚清理，结果未知仍按原查询 ID 核对，已移除的 ID 按既有合同拒绝。该接纳不新增消费续租或查询恢复能力。

@@ -1211,16 +1211,16 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     }
     grpc::ServerUnaryReactor *LookupWriteReceipt(grpc::CallbackServerContext *context,
         const wire::WriteReceiptRequest *request, wire::WriteReceiptResponse *response) override {
-        return server->dispatch(context,[this,request,response]{metadata_reply(response,[&] {
+        return dispatch_metadata_planning(context,response,[this,request,response](const PlanningCheck &check) {
             require(request->ByteSizeLong() <= 1024, "write receipt request too large");
             if (!write_receipt) throw ClusterQueryError("0A000", "write receipt lookup unavailable");
             identity(request->operation());
             require(!request->principal().empty() && request->principal().size() <= 256,
                 "invalid frontend principal");
-            const auto result = write_receipt(request->operation(), request->principal());
+            const auto result = write_receipt(request->operation(), request->principal(),check);
             require(result.size() <= 64 * 1024 && response->ParseFromString(result),
                 "invalid write receipt response");
-        });},RpcDispatch::Control);
+        });
     }
     grpc::ServerUnaryReactor *SchemaControl(grpc::CallbackServerContext *context,const wire::SchemaControlRequest *request,wire::SchemaControlResponse *response) override {
         return server->dispatch(context,[this,request,response]{metadata_reply(response,[&]{

@@ -53,6 +53,7 @@ class Harness {
 public:
     std::mutex mutex;
     std::condition_variable changed;
+    CancellationEvent resolver_wake;
     bool open = false;
     unsigned active = 0;
     std::map<std::string, unsigned> entered, cancelled;
@@ -79,29 +80,44 @@ public:
                 NativeAnalysisResult result;
                 result.fields.push_back({"v", {0, "BIGINT", DataType{TypeKind::BigInt}}});
                 return result;
+            },ClusterSchemaResolver{},
+            [this](const std::string &operation,const std::string &principal,const PlanningCheck &check) {
+                require(operation=="receipt-operation","receipt operation changed");
+                resolve(principal,check);wire::WriteReceiptResponse result;
+                result.set_state(principal=="committed"?"committed":"unknown");
+                if(result.state()=="committed") {
+                    auto *receipt=result.mutable_receipt();receipt->set_operation(operation);
+                    receipt->set_table_id("table");receipt->set_revision(7);receipt->set_rows(42);
+                    receipt->set_metadata("file:///fixed.metadata.json");
+                }
+                return result.SerializeAsString();
             });
         channel = grpc::CreateChannel(service->endpoint().str(), grpc::InsecureChannelCredentials());
     }
     ~Harness() {
         { std::lock_guard<std::mutex> lock(mutex); open = true; }
-        changed.notify_all();
+        changed.notify_all();resolver_wake.notify_all();
         for (auto &call : calls) call.context->TryCancel();
         if (stopping.valid()) stopping.wait();
         for (auto &call : calls) if (call.reply.valid()) call.reply.wait();
         service.reset();
     }
     void resolve(const std::string &principal, const PlanningCheck &check) {
-        auto subscription = check.subscribe([this] { changed.notify_all(); });
+        auto subscription = check.subscribe(resolver_wake.notifier());
         std::unique_lock<std::mutex> lock(mutex);
         ++entered[principal]; ++active; changed.notify_all();
         struct Exit { Harness &owner; ~Exit() { --owner.active; owner.changed.notify_all(); } } exit{*this};
         if (principal == "hold" || principal == "uncancellable") {
-            changed.wait(lock, [&] {
-                if (open) return true;
-                if (principal == "uncancellable") return false;
-                try { check(); return false; }
-                catch (const Cancelled &) { return true; }
-            });
+            while(!open) {
+                // Capture before checking cancellation; the independent event
+                // closes notification-before-wait without taking this mutex
+                // from a cancellation callback.
+                const auto seen=resolver_wake.version();
+                if(principal!="uncancellable") {
+                    try {check();}catch(const Cancelled &) {break;}
+                }
+                resolver_wake.wait(lock,seen);
+            }
         }
         // A noncooperative resolver returns successfully after the gate even
         // when cancelled. The RPC owner must discard that late result itself.
@@ -117,7 +133,13 @@ public:
     Reply invoke(int kind, const std::string &principal, grpc::ClientContext &context) {
         auto stub = wire::Cluster::NewStub(channel);
         Reply result;
-        if (kind==2) {
+        if (kind==3) {
+            wire::WriteReceiptRequest request;request.set_principal(principal);request.set_operation("receipt-operation");
+            wire::WriteReceiptResponse response;
+            result.status=stub->LookupWriteReceipt(&context,request,&response);
+            result.error=response.error().sqlstate();
+            if(!response.has_error())result.result=response.SerializeAsString();
+        } else if (kind==2) {
             wire::ReadContextRequest request;request.set_principal(principal);
             request.add_sources("second");request.add_sources("first");
             wire::ReadContextResponse response;
@@ -172,7 +194,7 @@ public:
         bool full = false;
         unsigned pending = 0;
         for (unsigned i = 0; i < 140 && !full; ++i) {
-            auto index = launch(i % 3, "queued");
+            auto index = launch(i % 4, "queued");
             if (calls[index].reply.wait_for(std::chrono::milliseconds(10)) != std::future_status::ready) {
                 if (!pending) first = index;
                 ++pending; continue;
@@ -186,7 +208,7 @@ public:
     }
     void release() {
         { std::lock_guard<std::mutex> lock(mutex); open = true; }
-        changed.notify_all();
+        changed.notify_all();resolver_wake.notify_all();
     }
 };
 void read_context(const fs::path &root) {
@@ -234,6 +256,54 @@ void read_context_shutdown(const fs::path &root) {
     h.release();auto late=h.get(slow);
     require(late.status.error_code()==grpc::StatusCode::CANCELLED && late.result.empty(),"late ReadContext result escaped stop fence");
     require(h.stopping.wait_for(std::chrono::seconds(5))==std::future_status::ready,"ReadContext shutdown did not drain");
+    h.stopping.get();
+}
+void write_receipt(const fs::path &root) {
+    Harness h(root);
+    auto result=h.get(h.launch(3,"committed"));wire::WriteReceiptResponse response;
+    require(result.status.ok() && result.error.empty() && response.ParseFromString(result.result) &&
+        response.state()=="committed" && response.receipt().operation()=="receipt-operation" &&
+        response.receipt().table_id()=="table" && response.receipt().revision()==7 && response.receipt().rows()==42,
+        "receipt payload or original operation changed");
+    auto unknown=h.get(h.launch(3,"ok"));
+    require(unknown.status.ok() && response.ParseFromString(unknown.result) &&
+        response.state()=="unknown" && !response.has_receipt(),"unknown receipt became a write outcome");
+    for(const auto &item:std::vector<std::pair<std::string,std::string>>{
+        {"","0A000"},{"denied","42501"},{"invalid","0A000"},{"allocation","53200"},{"failure","XX000"}}) {
+        const auto failed=h.get(h.launch(3,item.first));
+        require(failed.status.ok() && failed.error==item.second && failed.result.empty(),"receipt SQLSTATE mapping changed");
+    }
+    require(h.get(h.launch(3,"unknown")).status.error_code()==grpc::StatusCode::INTERNAL,
+        "unknown receipt exception stranded response");
+    auto a=h.launch(3,"hold");h.wait_active(1);auto b=h.launch(3,"hold");h.wait_active(2);h.control();
+    auto stub=wire::Cluster::NewStub(h.channel);grpc::ClientContext context;
+    context.set_deadline(std::chrono::system_clock::now()+std::chrono::seconds(1));
+    wire::SubmitPlanRequest request;request.set_submission_version(1);request.set_partitions(1);request.set_principal("ok");
+    *request.mutable_plan()=protobuf::to_wire(query());wire::QuerySubmission submitted;
+    require(stub->SubmitPlan(&context,request,&submitted).ok() && !submitted.query_id().empty(),
+        "slow receipts blocked independent query admission");
+    auto queued=h.launch(3,"queued",80);
+    require(h.get(queued).status.error_code()==grpc::StatusCode::DEADLINE_EXCEEDED,"queued receipt ignored deadline");
+    h.calls[a].context->TryCancel();h.calls[b].context->TryCancel();h.get(a);h.get(b);
+    eventually([&]{std::lock_guard<std::mutex> lock(h.mutex);return h.cancelled["hold"]==2;},
+        "receipt cancel did not reach both resolvers");
+    require(h.get(h.launch(3,"committed")).status.ok(),"receipt capacity was not reusable after cancellation");
+    std::lock_guard<std::mutex> lock(h.mutex);require(!h.entered["queued"],"cancelled queued receipt entered resolver");
+}
+void write_receipt_shutdown(const fs::path &root) {
+    Harness h(root);auto slow=h.launch(3,"uncancellable");h.wait_active(1);
+    auto cooperative=h.launch(3,"hold");h.wait_active(2);auto queued=h.launch(3,"queued");
+    require(h.calls[queued].reply.wait_for(std::chrono::milliseconds(20))==std::future_status::timeout,
+        "receipt not queued before stop");
+    h.stopping=std::async(std::launch::async,[&]{h.service.reset();});
+    eventually([&]{std::lock_guard<std::mutex> lock(h.mutex);return h.cancelled["hold"]==1;},
+        "stop did not cancel receipt resolver");
+    require(h.get(cooperative).error=="57014" && h.get(queued).error=="57014","stop receipt SQLSTATE changed");
+    require(h.stopping.wait_for(std::chrono::milliseconds(20))==std::future_status::timeout,
+        "stop abandoned accepted noncooperative receipt");
+    h.release();auto late=h.get(slow);
+    require(late.status.ok() && late.error=="57014" && late.result.empty(),"late receipt escaped stop fence");
+    require(h.stopping.wait_for(std::chrono::seconds(5))==std::future_status::ready,"receipt stop did not drain");
     h.stopping.get();
 }
 void ordinary(const fs::path &root) {
@@ -312,6 +382,7 @@ int main() {
     const auto root = fs::temp_directory_path() / ("lemo-metadata-planning-" + std::to_string(getpid()));
     try {
         read_context(root/"read-context");read_context_shutdown(root/"read-context-stop");
+        write_receipt(root/"receipt");write_receipt_shutdown(root/"receipt-stop");
         ordinary(root / "ordinary"); cancellation(root / "cancel"); saturation(root / "full"); shutdown(root / "stop");
         fs::remove_all(root);
         return 0;
