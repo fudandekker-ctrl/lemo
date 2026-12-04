@@ -110,11 +110,22 @@ flowchart TD
 
 `OutputTracker::block` 与 `ShuffleBlockResolver::block` 始终要求生产 Stage 完整就绪；没有跳过检查的参数。取得消费 Stage 输入快照同样要求所有被引用生产 Stage 完整就绪。部分选中输出的观察使用 `selected()`，不授权下游绑定。
 
+<a id="aqe-layout-adoption"></a>
+#### AQE 后继计划与生产者布局采用
+
+采用新的读取分区或未启动后缀时，ShuffleManager 保留未变化生产者的注册对象，仅对候选已声明的 revised/retired Stage 更新布局。读取分区合并不会把已物化生产者的桶、Task 集或选中 Attempt 改成消费者的新分区域。选择、位置、失效、物化统计及 generation 继续归原 OutputTracker；布局采用不复制或重建这些事实。独立 SQL Job 边界仍沿既有 begin_job 合同处理。
+
+StageOutputTracker 在同一串行控制回合先准备布局差量：核对 Exchange/端口唯一性、未声明生产者的保持、变化及退役范围，并只分配变化注册的 map 节点。OutputTracker 随后按原合同拒绝完整/部分选中的变化 Stage；成功后 ShuffleManager 转移准备好的节点，保留其他注册的地址身份。采用凭据绑定具体布局所有者及修订，过期、外来、移动后重复使用或退役后的凭据均拒绝；它只承载内部派生布局，不进入 wire，也不裁决 Stage 是否已尝试。是否可改变由候选证明、DAG 与输出选择检查共同约束。
+
+固定依据为 Spark **4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e**：实读 `AdaptiveSparkPlanExec.withFinalPlanUpdate/createNonResultQueryStages/reOptimize` 的串行采用、阶段复用及候选拒绝，`QueryStageExec.newReuseInstance` 的共享 outcome，`AQEShuffleReadExec`/`ShuffledRowRDD` 的原 ShuffleDependency 与新读取规格，`ShuffleExchangeExec.submitShuffleJob` 及 `DAGScheduler.submitMapStage` 的正常调度入口，并核对 `AdaptiveQueryExecSuite` 的 SPARK-47148 取消前不提交与 SPARK-49979 失败再次 collect 不挂起断言。Lemo 保留自己的不可变 EP、未启动后缀校验、Attempt/选中输出权威及失败终结合同；不移植 JVM 执行、Spark Shuffle 字节布局，也不承诺跨对象原子回滚。未运行上游测试。
+
+`dataset` 增加真实 plan 的消费分区合并、未启动生产者 Task 域替换、Stage/Exchange 增删、准备失败不变、过期/外来及退役凭据拒绝的断言；`native_job` 增加前缀变化拒绝，以及 source 后继采用时选中记录与物化对象保持的断言。这些新增场景尚未编译或运行；网络 AQE 的逐步失败、取消与清理组合仍需正式入口验收，不由静态审查或布局对象身份推出运行性能和完整安装安全。
+
 正常读取按如下顺序交接：生产端完整候选及服务发布 → 调度选择完整 Attempt → Tracker 登记 → 依赖就绪及消费任务绑定 → Worker 本地块借用或远端内存/磁盘获取、长度与选中摘要核对 → 原生片段消费。远端 Shuffle 优先预留 Worker 共享内存缓冲；块过大、额度不足或分配失败时落盘，磁盘路径先写临时文件再改名。完整字节和内容摘要都合格才接受输入。缓存命中只省重复下载，不改变逻辑消费次数或输出权威。
 
 备用位置只用于同一选中块：Reader 支持 RemoteFile 的主/备用地址，但正常中间输出不自动创建 master 镜像，也未部署自动多副本服务。存在 fallback 字段不表示每块都具备备用副本。读取失败先保留输入索引交给 DAG，DAG 对照当前生产者及失效关系，Shuffle 层不自行选择另一个 Attempt；已完成下游不因上游随后失效而回滚。
 
-AQE 可在未派发消费链上重映射完整桶/生产者集合；StageOutputTracker 更新有效任务时先构造修订 ShuffleManager，再沿原安装路径更新 Tracker、Manager 和计划。它不是跨多个对象的持久原子事务，异常安装边界由[master AQE 设计](../master.md#adaptive-plan-evolution)维护，不在 Shuffle 层引入另一套恢复权威。
+AQE 可在未派发消费链上重映射完整桶/生产者集合；StageOutputTracker 按[增量布局采用](#aqe-layout-adoption)准备并采用变化注册。异常安装边界继续由[master AQE 设计](../master.md#adaptive-plan-evolution)维护。
 
 当前没有按 Stage 或逐块引用计数提前回收生产输出；查询清理先停止消费者和重试，再组织 Worker close、文件读者排空及 Manager/Tracker 释放。Manager 的 release 清内存布局，既不证明远端文件已删除，也不清除独立结果租约。输入副本删除、生产输出释放和 master 选中引用失效分别处理。
 

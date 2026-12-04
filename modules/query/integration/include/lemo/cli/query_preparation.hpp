@@ -2,6 +2,7 @@
 #include "lemo/catalog/metadata_model.hpp"
 #include "lemo/query/compiled_query.hpp"
 #include "lemo/plan/native_query.hpp"
+#include "lemo/plan/source_binding.hpp"
 #include "lemo/plan/native_optimizer.hpp"
 #include <functional>
 #include <map>
@@ -18,6 +19,11 @@ class NativePlanningRuntime;
 class NativeReadPlanningApplication;
 enum class SourceAccess;
 enum class QueryPlanningEngine { DuckDB, Spark };
+
+// Read-only source descriptions; no execution read transaction is acquired.
+std::vector<SourceBinding> describe_source_bindings(const FixedSourceResolver &,
+    const std::function<void(const std::string &)> &authorize, const std::vector<std::string> &names,
+    const std::string &principal, const PlanningCheck &);
 
 // Copyable query-owned replacement for the original fixed-source closure.
 // The callable copies its resolver/authorization state, rather than sharing it.

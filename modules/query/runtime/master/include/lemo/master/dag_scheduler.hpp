@@ -59,7 +59,8 @@ public:
     // the never-submitted suffix. Recovery uses the same event pump.
     void run_exchanges(TaskSchedulerQuery &scheduler, const Callbacks &callbacks,
         const std::set<uint32_t> &producers);
-    // Caller-driven query shutdown seals Stage facts; TaskSet cleanup stays with the scheduler.
+    // Caller-driven query shutdown seals Stage facts and future installations,
+    // dispatch and event consumption; TaskSet cleanup stays with the scheduler.
     void abort(bool cancelled);
     bool output_lost(const TaskIdentity &identity, TaskSchedulerQuery &scheduler,
                      const Callbacks &callbacks, const std::string &detail);
@@ -104,5 +105,8 @@ private:
     std::set<uint32_t> retired_stage_ids_;
     uint64_t graph_generation_ = 0;
     std::set<uint32_t> exchange_roots_;
+    // Query-local fail-stop fence, distinct from successful completion (which
+    // may still repair a lost final output before publication).
+    bool aborted_ = false;
 };
 } // namespace lemo

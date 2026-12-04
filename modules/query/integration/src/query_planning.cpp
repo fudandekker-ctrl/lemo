@@ -1,4 +1,7 @@
 #include "lemo/cli/query_planning.hpp"
+#include "lemo/native_planning/runtime.hpp"
+#include "lemo/duckdb/binding_environment.hpp"
+#include <duckdb/main/connection.hpp>
 #include "lemo/common/startup_trace.hpp"
 #include "lemo/optimizer/physical.hpp"
 #include "lemo/compilation/adaptive_compilation.hpp"
@@ -329,6 +332,13 @@ CompiledQuery compile_native_query(const NativeQuery &query, const TableCatalog 
                                    uint32_t buckets, const NativePlanningOptions &options) {
     const auto optimizer = physical_optimizer_options(options);
     auto selected = build_options(buckets, options, optimizer);
+    // Capture once for the complete query, including optional candidate search
+    // and evaluation/capacity retries that may allocate an isolated Runtime.
+    if(!selected.runtime)selected.runtime=std::make_shared<NativePlanningRuntime>(selected.optimizer);
+    {
+        duckdb::Connection connection(selected.runtime->database());
+        selected.binding_environment=capture_native_binding_environment(connection);
+    }
     bool source_repartitioned = false;
     const auto compile_once = [&](const NativePlanningOptions &current) {
         auto build = startup_phase("compile.native_build", [&] {

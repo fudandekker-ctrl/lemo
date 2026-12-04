@@ -1,4 +1,5 @@
 #include "task_internal.hpp"
+#include "lemo/duckdb/binding_environment.hpp"
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/connection.hpp>
 #include <limits>
@@ -165,6 +166,7 @@ d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connec
                 node.fragment.collection_partitions ? partition : std::optional<uint32_t>{},
                 node.fragment.range_input ? partition : std::optional<uint32_t>{});
         } else plan->root = restore_task_node(local, node.fragment, external, internal, metadata, &plan->shared_references);
+        plan->binding_environment=capture_native_binding_environment(local);
         plan->types = plan->root->types;
         for (const auto &field : node.fragment.output_schema) plan->names.emplace_back(field.name);
         if (node.shared) {

@@ -6,6 +6,8 @@
 
 ## 模块构建声明的组织
 
+查询语义环境的捕获、连接固定及 SESSION 安装归 `lemo_duckdb_types`；表达式快照归 `lemo_duckdb_semantics`，Task 原生载荷交接归 query/native_fragment，查询级后续编译连接继承归 query/spark_task。公共 Task 值仍不包含 DuckDB 对象，frontend 无引擎依赖闭包不变；详细合同见[规划内核参考](planning-kernel.md#查询语义环境的固定与执行交接)。
+
 主工程的库声明按能力归属集中在 `modules/`；实现、公共头和模块测试按原代码归属迁入对应模块，公共 include 名继续使用 `lemo/...`。跨模块测试夹具继续由根 `tests/` 提供。兼容入口的库名与产物路径继续保留；独立职责通过显式子库及依赖约束拆开。目录是能力分组，不自动生成聚合库。
 
 | 模块 | 源码与声明 | 职责 |
@@ -85,7 +87,7 @@ InjectRuntimeFilter 与 RuntimeFilterBackend 规划绑定角色归 `lemo_catalys
 
 ScalarSubqueryReference 纯临时表达式归 expressions，MergeScalarSubqueries/聚合实现分类角色归 `lemo_catalyst_optimizer`；CTE 复用 plans，struct 绑定复用既有 native 服务，Session 注入及批次归 execution，无 optimizer → execution 反链，见[标量合并 owner](optimizer-framework.md#scalar-subquery-merging)。
 
-CollectMetricsExec、AggregatingAccumulator 的源生命周期归 `lemo_spark_execution`，Task 指标完成适配归应用侧 `lemo_metrics_completion`；Task103/metric receipt 的结构归 `lemo_protocol`，编译资格归 `lemo_spark_task`，DuckDB 状态和 runtime tap 归 `lemo_duckdb_planning`。后者依赖 `lemo_rdd` 的实际 TaskContext；关闭的 immutable batch owner 实现在 `lemo_duckdb_types`，RDD 仅持有 common 声明，不反向依赖 DuckDB。master 只调用 entry 注入的完成准备函数，不链接 execution 聚合实现，见[指标 owner](spark-aqe.md#collect-metrics-translation-design)。
+CollectMetricsExec、AggregatingAccumulator 的源生命周期归 `lemo_spark_execution`，Task 指标完成适配归应用侧 `lemo_metrics_completion`；Task103/metric receipt 的结构归 `lemo_protocol`，编译资格归 `lemo_spark_task`，DuckDB 状态和 runtime tap 归 `lemo_duckdb_planning`。后者依赖 `lemo_rdd` 的实际 TaskContext；关闭的 immutable batch owner 实现在 `lemo_duckdb_types`，RDD 仅持有 common 声明，不反向依赖 DuckDB。master 只调用 entry 注入的完成准备函数，不链接 execution 聚合实现，见[指标 owner](spark-aqe.md#collect-metrics-translation-design)。 数组/Map Explode/PosExplode、Inline 与 Stack 的输出行数沿相同边界扩展：SQLMetric 只持不可变 abstract kernel 解码接缝与原数值，Generate native view 的原指标引用沿现有 Member/Trace；指标编译归 spark_task，COUNT 状态仍归原 DuckDB adapter，完成适配仍归 integration。没有新增模块依赖、wire 或运行状态权威；具体源码与未运行范围见[输出行数指标](spark-plan.md#generate-output-rows-metric)。
 
 ## 跨模块接口与实现隔离
 
@@ -159,7 +161,7 @@ RDD 图编译入口 [native_rdd_execution.cpp](../../modules/query/integration/s
 
 `lemo_native_rdd_lowering` 独立编译 [native_rdd_lowering.cpp](../../modules/query/integration/src/native_rdd_lowering.cpp)，只组合图编译器和原 observer builder，二者均 PRIVATE；graph、observer 和底层角色不得反向依赖此组装目标。图编译器仍接收原 ObserverBuilder，不选择新策略。调用 lowering 的生产实现及夹具显式链接此入口，不再从 observer 库间接取得符号。`native_read_result_api` 单独包含结果头并链接值声明目标，检查结果不暴露完整 SparkPlan、PlanningRDD、lowering 产物或 proof；`native_read_api` 检查应用返回公开结果且隐藏 proof，并通过实际读应用入口消费 PlanSchema、ExprId、Metadata 的原非 inline 方法符号；仅链接值声明目标的结构夹具不宣称独立提供这些方法实现。源码闭包门禁同时拒绝结果头重新包含 QueryPlan/PlanningRDD，及读应用头重新包含内部 lowering。夹具和门禁已更新，本次仅做静态审查，未配置、编译、运行测试或执行门禁。
 
-`query_preparation.hpp/.cpp` 的 `FixedQuerySources` 和 `ScopedQueryCompiler` 归 `lemo_query_preparation`，拥有原 application 的固定来源准备和带 read scope 的编译流程。application 只在原构造位置注入 resolver、授权、已解析选项及原 runtime/read manager，按值复制具名 callable；它们内部保留独立的原闭包副本，不引入共享回调状态。公开头只声明编译协作者，完整读应用和数据接入实现通过 PRIVATE 链接，master/Worker 及底层编译库不能反向依赖该组合目标。写入准备与 DDL/回执适配由下述独立组合目标承接。
+`query_preparation.hpp/.cpp` 的 `describe_source_bindings`、`FixedQuerySources` 和 `ScopedQueryCompiler` 归 `lemo_query_preparation`，拥有原 application 的只读来源描述、固定来源准备和带 read scope 的编译流程。描述适配沿原 resolver 传递取消，不建立执行读取持有或新增依赖。application 只在原构造位置注入 resolver、授权、已解析选项及原 runtime/read manager，按值复制具名 callable；它们内部保留独立的原闭包副本，不引入共享回调状态。公开头只声明编译协作者，完整读应用和数据接入实现通过 PRIVATE 链接，master/Worker 及底层编译库不能反向依赖该组合目标。写入准备与 DDL/回执适配由下述独立组合目标承接。
 
 读取交接保留原顺序：Describe 调用不创建 execution scope；编译在 try 外创建 scope，在 try 内固定来源、限制 rewrite 输入、设置选项、检查取消及选择编译路径，成功后把同一 scope 挂到 CompiledQuery.lifecycle。固定版本准备 Job 的绑定及局部对象销毁顺序保留；try 内异常仍调用 finish(false)，忽略其次生异常并重抛原错误。scope 创建失败仍直接传播；没有新增析构结束或提前释放。Manager 激活、StopReads 和后续写入失败处理仍位于原产品组装位置；实际释放仍由既有本地 drained 与 Worker 关闭证明控制。
 
@@ -266,7 +268,7 @@ Coordinator 继续在 `source_controls_replanning` 分支内处理 source 候选
 
 基础目标 `lemo_configuration`、`lemo_rdd`、`lemo_sql_configuration`、`lemo_planning_owner`、`lemo_planning_heap`、`lemo_catalyst` 的同一份源码与链接定义归 `cmake/Foundations.cmake`；完整构建和 runner 的基础测试配置共用，后者不加载 frontend/引擎配置，具体选择归 [runner](../testing/runner.md)。这只是构建配置隔离，运行时职责不变。
 
-`duckdb/planning_connection.hpp` 仅声明 Connection 所有权封装，构造与取值检查归 `lemo_duckdb_types` 的 `modules/engine/duckdb/src/planning_connection.cpp`；Connection 完整类型留在实现。`NativeLocalRelationData` 保留原 Pimpl，公开头只消费原生 LogicalType 和前置声明。`execution/query_execution_errors.hpp` 拥有原 UnsupportedQueryExecutionPath 类型及其原生异常资格，QueryExecution 保留包含兼容，Planner backend 可直接消费窄头；异常身份、消息和捕获语义不变。
+`duckdb/planning_connection.hpp` 声明 Connection 所有权封装及编译私有取消作用域；作用域只保留原生中断订阅，attachment 弱引用取消检查，不增加状态权威或模块依赖。构造与取值检查归 `lemo_duckdb_types` 的 `modules/engine/duckdb/src/planning_connection.cpp`；Connection 完整类型留在实现。`NativeLocalRelationData` 保留原 Pimpl，公开头只消费原生 LogicalType 和前置声明。`execution/query_execution_errors.hpp` 拥有原 UnsupportedQueryExecutionPath 类型及其原生异常资格，QueryExecution 保留包含兼容，Planner backend 可直接消费窄头；异常身份、消息和捕获语义不变。
 
 ## 共享原生片段与完整规划的构建边界
 

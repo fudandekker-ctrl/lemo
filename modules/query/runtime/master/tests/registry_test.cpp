@@ -76,6 +76,100 @@ void read_drain_observers(const fs::path &root) {
     }
     server.stop();server.join();
 }
+// Hold actual RPC replies without occupying a server dispatch thread. The default
+// reactor remains owned by gRPC until Finish, including after client cancellation.
+void asynchronous_registry_closes(const fs::path &root) {
+    NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);
+    class CloseFixture final : public wire::Worker::CallbackService {
+        struct Held {grpc::ServerUnaryReactor *reactor;wire::Ack *reply;};
+        std::mutex mutex_;std::vector<Held> held_;bool automatic_=false;
+    public:
+        std::atomic<unsigned> calls{0};
+        explicit CloseFixture(NetworkServer &server){server.add_service(this);}
+        ~CloseFixture(){release_all();}
+        grpc::ServerUnaryReactor *CloseQuery(grpc::CallbackServerContext *context,
+            const wire::QueryRequest *,wire::Ack *reply) override {
+            auto *reactor=context->DefaultReactor();
+            std::lock_guard<std::mutex> lock(mutex_);++calls;
+            if(automatic_){reply->set_state("closed");reactor->Finish(grpc::Status::OK);}
+            else held_.push_back({reactor,reply});
+            return reactor;
+        }
+        void release_one() {
+            std::lock_guard<std::mutex> lock(mutex_);
+            check(!held_.empty(),"no pending close reply");
+            // Complete the newest RPC while the oldest requests remain unknown.
+            auto held=held_.back();held_.pop_back();
+            held.reply->set_state("closed");held.reactor->Finish(grpc::Status::OK);
+        }
+        void release_all() {
+            std::lock_guard<std::mutex> lock(mutex_);automatic_=true;
+            for(auto held:held_){held.reply->set_state("closed");held.reactor->Finish(grpc::Status::OK);}
+            held_.clear();
+        }
+    } fixture(server);
+    server.start();
+    const auto await=[](auto predicate,const char *message) {
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+        while(!predicate()) {check(std::chrono::steady_clock::now()<deadline,message);
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));}
+    };
+    SchedulingWorker worker;worker.endpoint=server.endpoint();worker.incarnation="old";
+    std::atomic<unsigned> confirmed{0};
+    {
+        WorkerInventory inventory;inventory.worker_id="bounded-worker";inventory.duckdb_version="v2.0.0";
+        inventory.hash_semantics="duckdb_hash_2_0_0";
+        inventory.slots=2;inventory.threads=2;inventory.memory_bytes=1024;
+        ClusterRegistry registry(60000,20000,[&](const Endpoint &,const std::string &){return inventory;});
+        const auto registration=registry.register_worker(inventory.worker_id,"old",server.endpoint());
+        auto hooks=registry.scheduling();const auto node=hooks.discover().at(0);
+        check(registry.heartbeat_report(inventory.worker_id,"old",registration,inventory),"bounded initial report");
+        check(hooks.reserve(node,{"capacity",0,0,0}),"bounded initial reservation");
+        hooks.finish_query(node,"capacity",false);
+        await([&]{return fixture.calls.load()==1;},"capacity cleanup did not launch");
+        for(unsigned i=0;i<11;++i)registry.watch_query_drain(worker,"bounded-"+std::to_string(i),[&]{++confirmed;});
+        await([&]{return fixture.calls.load()>=8;},"async close did not fill bounded window");
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        check(fixture.calls==8 && confirmed==0 && registry.members()[0].reserved==1,
+            "pending RPC exceeded bound or released unknown capacity/read scope");
+        fixture.release_one();
+        await([&]{return fixture.calls.load()>=9 && confirmed.load()==1;},"ready reply waited behind older close RPCs");
+        check(fixture.calls==9,"one completion admitted more than one queued RPC");
+        fixture.release_all();
+        await([&]{return confirmed.load()==11 && registry.members()[0].reserved==0;},
+            "queued capacity/read close confirmations did not converge");
+    }
+    server.stop();server.join();
+}
+void registry_close_stop(const fs::path &root) {
+    NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);
+    class StopFixture final : public wire::Worker::CallbackService {
+        std::mutex mutex_;std::vector<grpc::ServerUnaryReactor *> held_;
+    public:
+        std::atomic<unsigned> calls{0};
+        explicit StopFixture(NetworkServer &server){server.add_service(this);}
+        ~StopFixture(){release();}
+        grpc::ServerUnaryReactor *CloseQuery(grpc::CallbackServerContext *context,
+            const wire::QueryRequest *,wire::Ack *) override {
+            auto *reactor=context->DefaultReactor();std::lock_guard<std::mutex> lock(mutex_);
+            held_.push_back(reactor);++calls;return reactor;
+        }
+        void release(){std::lock_guard<std::mutex> lock(mutex_);
+            for(auto *reactor:held_)reactor->Finish(grpc::Status(grpc::StatusCode::CANCELLED,"fixture done"));held_.clear();}
+    } fixture(server);
+    server.start();std::atomic<unsigned> confirmed{0};
+    auto registry=std::make_unique<ClusterRegistry>(60000,20000);
+    SchedulingWorker worker;worker.endpoint=server.endpoint();worker.incarnation="old";
+    for(unsigned i=0;i<12;++i)registry->watch_query_drain(worker,"stop-"+std::to_string(i),[&]{++confirmed;});
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+    while(fixture.calls<8){check(std::chrono::steady_clock::now()<deadline,"stop fixture did not fill window");
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));}
+    auto stopped=std::async(std::launch::async,[&]{registry.reset();});
+    const bool promptly=stopped.wait_for(std::chrono::seconds(4))==std::future_status::ready;
+    fixture.release();stopped.get();
+    check(promptly && fixture.calls==8 && confirmed==0,"stop waited for RPC deadline, launched queued close or confirmed cancellation");
+    server.stop();server.join();
+}
 void member_channel_ownership() {
     const auto capacity=rpc_channel_cache_capacity();
     struct Restore {size_t capacity;~Restore(){configure_rpc_channel_cache(capacity);}} restore{capacity};
@@ -805,6 +899,8 @@ int main(int argc,char **argv) {
         if(argc==2 && std::string(argv[1])=="--task-status-only") {std::cout<<"PASS Worker status coalescing, lost ACK and registration fences\n";return 0;}
         stale_resource_inventory(root/"stale-resource-inventory");
         read_drain_observers(root/"read-drain");
+        asynchronous_registry_closes(root/"async-close");
+        registry_close_stop(root/"close-stop");
         member_channel_ownership();
         registration_cleanup(root/"reentry-cleanup");
         completed_capacity();

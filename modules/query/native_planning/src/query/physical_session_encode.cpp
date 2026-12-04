@@ -1,4 +1,5 @@
 #include "physical_session_internal.hpp"
+#include "lemo/duckdb/binding_environment.hpp"
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/task.hpp"
@@ -312,6 +313,7 @@ p::EncodedPhysicalFragment NativePlanningSession::Impl::encode(const p::Fragment
                !(request.kind == p::PhysicalNodeKind::Sort && request.synthetic_order))
         unavailable("fragment request has no connected computation region");
     d::Connection encoding_connection(*database);
+    adopt_native_binding_environment(encoding_connection,capture_native_binding_environment(*connection));
     std::vector<NativeFragmentSource> final_sources;
     if (request.source) {
         require(request.kind == p::PhysicalNodeKind::Source && request.inputs.empty(), "invalid source fragment request");

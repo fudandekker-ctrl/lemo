@@ -49,6 +49,8 @@ execution::SparkPlan::Ptr clone_native_region(execution::SparkPlan::Ptr node) {
     if (execution::CurrentAccess::get().cast<const execution::CollectMetricsExec>(node)) return node;
     if (execution::CurrentAccess::get().cast<const execution::adaptive::AQEShuffleReadExec>(node) ||
         execution::CurrentAccess::get().cast<const execution::adaptive::QueryStageExec>(node)) return node;
+    if (const auto generated = execution::CurrentAccess::get().cast<const execution::GenerateExec>(node);
+            generated && generated->native_output_rows_metric()) return node;
     execution::SparkPlan::Children children;
     for (auto child : node->children()) children.push_back(clone_native_region(child));
     return node->make_copy(std::move(children));

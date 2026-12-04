@@ -43,9 +43,11 @@ AQE 主路径由 `AdaptivePlanState::select_and_append` 将候选生成和证明
 
 正常 Coordinator 提交 Stage 时只登记 Task 身份，并交接共享当前不可变计划、计算模板和已就绪生产输出的工厂。调度准备管线逐 Task 展开文件清单；计账前每个 TaskSet 至多保留一个待准入请求，获得既有 dispatch 额度后才交给准备池。工厂不读取可变 OutputTracker，也不借用 Coordinator 栈对象；全部任务展开或退役后释放其共享引用。成功选择仍可能在整个 TaskSet 完成前因 Worker 输出丢失而撤销，因此原请求与派发快照保留到 TaskSet 完成或查询 detach 排空后释放；失败/未知提交同样保留原请求以支持既有重试。QueryService 的计划展示只在 Observe 时格式化：未渲染诊断共享既有不可变计划引用，首次成功渲染后仅缓存最多32768字节文本并释放该引用；历史最多保留16条观测及其未渲染计划或缓存文本，逐出时一起释放，不保留运行状态或输出选择权威。查询退出清空 pending 交接、OutputTracker 的选中记录/失效历史/物化及 Shuffle 布局；在途回调和独立结果租约仍按原生命周期排空。
 
-Stage 的状态事实只由 DAGScheduler 持有，不另设 StageExecutionState。提交时核对父依赖及合法缺失任务子集并递增轮次；事件须匹配运行状态、当前 TaskSet 和轮次。已尝试 Stage 即使回到等待补算也不能再作 AQE 任务域替换；AQE 安装调用在输出/Shuffle 修改前核对非空任务集合、重复项、不变依赖和从未尝试的状态，并保留准备好的任务集合用于安装。查询失败/取消停止 DAG 推进并封闭未完成 Stage，TaskSet 退出和资源回收仍由共享调度与 Coordinator 负责。
+Stage 的状态事实只由 DAGScheduler 持有，不另设 StageExecutionState。提交时核对父依赖及合法缺失任务子集并递增轮次；事件须匹配运行状态、当前 TaskSet 和轮次。已尝试 Stage 即使回到等待补算也不能再作 AQE 任务域替换；AQE 安装调用在输出/Shuffle 修改前核对非空任务集合、重复项、不变依赖和从未尝试的状态，并保留准备好的任务集合用于安装。查询失败/取消停止 DAG 推进并封闭未完成 Stage，TaskSet 退出和资源回收仍由共享调度与 Coordinator 负责。DAG 的任务域或图安装回调一旦抛错，立即封闭该 DAG 并原样上抛；后续安装、提交及执行入口拒绝推进，迟到 TaskSet 完成、FetchFailed、Worker 丢失与显式输出失效不再改变其输出或 Stage。安装前的候选拒绝仍可保留旧计划继续运行；Coordinator 的图拒绝检查在进入 DAG 安装边界前完成。安装回调可能已经写入部分输出状态，因此失败后不重试该 DAG、不声称跨对象回滚；成功完成但尚未发布的 DAG 仍允许原有最终输出丢失修复。
 
 AQE 仅使用当前有效物化结果的统计，调整尚未执行的下游工作，保持快照、类型和结果语义；已经运行的任务不原地改变。规划调整与所依据的输出必须对应。行数、存储字节、网络累计量和运行内存分别表达。
+
+这组失败围栏对照固定 Spark 4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的 `AdaptiveSparkPlanExec.withFinalPlanUpdate/cleanUpAndThrowException/reOptimize`，以及 `AdaptiveQueryExecSuite` 的 SPARK-47148（取消后不再提交 Shuffle）和 SPARK-49979（失败计划重复 collect 不挂起）。采用失败终止、阻止延迟提交及保留原错误的约束；Lemo 的查询级 DAG 与共享调度分离，封闭 DAG 不等于 Worker 已退出，不清除 Registry 的未知占用。`master_control` 的恢复场景与 `native_job` 的图安装场景补充前/后输出写入失败、取消、再次安装/推进拒绝及迟到事件断言；新增 C++ 断言尚未编译运行，上游测试未运行，真实 AQE 网络故障组合仍待验收。
 
 ### 基本定义与 Spark 对应
 
@@ -100,7 +102,7 @@ flowchart LR
 | 启动和重连风暴 | Worker 首次随机延迟、正常心跳抖动和失败随机指数退避；master 对反向注册核验单独限并发 | 重复注册不续租；核验在锁外完成，返回后重验代次，迟到旧核验不能覆盖新成员 |
 | 心跳放大为双向 RPC | 首次核验真实进程；正常 HeartbeatReport 携带本地 inventory，master 本地安装并续租 | 旧 Heartbeat 保留反向核验；非法资源或能力变更不能续租；丢 ACK 保留本地关系，明确围栏才重新注册 |
 | 每次续租扫描全体成员 | registration/endpoint 索引及有序到期索引，每身份仅保留一个期限；到期失效与历史回收使用同一索引 | 期限维护 O(log N)，到期批次按实际到期数处理；大量同时失效仍有批量锁内成本 |
-| 慢关闭阻塞健康续租 | 固定后台维护线程在锁外核对关闭，每成员最多一项在途，失败延后并轮转待关闭查询 | 未确认关闭保留预留；回执按原注册关系核对，不能释放新代账本 |
+| 慢关闭阻塞健康续租 | 固定后台维护线程消费异步关闭完成事件；容量核对与读取退出核对合计最多8项在途，每成员容量核对最多一项，失败延后并轮转待关闭查询 | 未确认关闭保留预留；回执按原注册关系核对，不能释放新代账本 |
 | 调度反复重建成员视图 | membership revision 只随注册、容量、可调度状态或失联变化；未变化不生成快照，Backend 跳过重建 | 快照包含 draining/updating 的有效成员，不能将不可派发解释为输出丢失；快照不是容量预留证明 |
 | 多查询重复统计与扣费 | 同一资源域每轮共享 offers；Registry 增量维护活动 Attempt 与预留的并集计数，最终原子预留 | offers 仍遍历 alive 成员；inventory 更新仍核对该节点活动集合与预留；共享快照不代替最终锁内裁决 |
 | 失联历史和网络资源增长 | 有界成员记录、lost 历史回收；gRPC 有界连接、工作池、排队与客户端准入，channel 按端点及普通控制/生命周期/数据域复用 | 显式 drain 策略不随普通历史回收丢失；连接、channel、在途 RPC、Worker 槽位是不同预算 |
@@ -303,6 +305,10 @@ QueryService 的执行阶段由一份类型化阶段值表示，对外仍输出 
 <a id="metadata-planning-isolation"></a>
 `DescribeNative` 与 `ExplainPlan` 共用独立两线程、64 排队项的元信息规划池；解析、目录准备和规划不占 Control RPC 池，不创建 Query、Stage 或 Task。RPC 回调非等待取得登记锁，登记锁繁忙或队列满返回可重试 `RESOURCE_EXHAUSTED`，停服围栏返回 `UNAVAILABLE`。已接纳请求完成后才回复，原元信息错误映射保留。客户端取消/期限和服务停止通过同一 `PlanningCheck` 传给 resolver；排队取消跳过 resolver，协作式执行取消返回 `57014`，晚到结果不交付。Describe 的生产适配将检查传给固定来源解析，并在原生 Binder 调用前后检查；不承诺中断 Binder 内部或不支持取消的底层调用。停服先取消并停止接纳，再排空规划池和延迟回复，最后销毁 RPC 所有者；非协作调用可能延长退出。
 
+`ReadContext` 也复用上述两线程、64排队项的元信息池与停服围栏，不再同步占用 Control RPC 线程；三个入口共享预算，不能各自解释为独立的64项队列。请求只取得来源描述，不创建 Query 或读取事务。内部 resolver 取得原请求取消上下文，生产 `describe_source_bindings` 在授权前、每个来源读取前后检查，并将同一上下文交给 `FixedSourceResolver` 的 Describe 路径；支持的 Metadata Describe 等待沿既有 gRPC TryCancel 退出，原期限、权限、Schema、来源顺序及固定身份校验保持。排队取消不调用 resolver，在途取消不继续后续来源，晚到描述不交付。ReadContext wire 没有 error 字段，保留原 gRPC 错误映射，协作式取消/停服取消返回 CANCELLED；登记锁繁忙/池满为 RESOURCE_EXHAUSTED，已停止接纳为 UNAVAILABLE，不改变 DescribeNative/ExplainPlan 的结构化 SQLSTATE。
+
+`metadata_planning` 增加 ReadContext 的真实 RPC Control/Submit 接纳隔离、来源顺序、原错误映射、排队取消、混合入口共用64项预算及停服排空断言；`query_preparation` 通过生产描述适配与回环 Metadata peer 检查非协作服务端仍阻塞时客户端取消、停止后续来源、授权拒绝、独立请求及固定身份。新增 C++ 断言按用户要求未编译运行；上述两层夹具不等于整个 application→Master→真实元信息服务的端到端验收。共享元信息池饱和仍可推迟其他元信息请求，非协作目录/文件读取仍可能延长排空；LookupWriteReceipt、SchemaControl 及其写入未知语义保持原范围，未随本项异步化或获得取消。
+
 隔离与延迟回复采用同一固定 Spark 4.0.1 commit 的 `BlockManagerStorageEndpoint.doAsync` 及 `RpcEnvSuite` isolated endpoints 机制；取消核对 [DAGScheduler.cancelJob/handleJobCancellation](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala) 和 [JobCancellationSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/JobCancellationSuite.scala) 的取消组及后续工作断言，采用显式取消传播和取消后不执行待办原则。这里仅适配元信息规划请求，不把它注册为 Spark Job，也不采用 JVM 中断、无界队列或上游停服的强制线程中断。`metadata_planning` 用真实 RPC 与 resolver 闸门检查 Control 隔离、两个入口的取消、64 项排队拒绝、错误映射及关闭围栏/排空；它不执行 SQL/Binder，不代表多机容量验证，未运行上游测试。
 
 <a id="metadata-planning-integration-validation"></a>
@@ -333,9 +339,23 @@ Coordinator 组织查询结束后的 Worker 清理，经 TaskScheduler 的查询
 
 定向工作定位依据 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `TaskSchedulerImpl.addRunningTask/killAllTaskAttempts`、`CoarseGrainedSchedulerBackend.KillTask`，及 `TaskSchedulerImplSuite` 的 “killAllTaskAttempts shall kill all the running tasks”。采用按任务已关联 Executor 定向处理、没有派发则不发送的语义；lemo 保留预留后可能未确认派发的目标，以及 Query 关闭围栏和 Registry 确认释放，不复制 JVM Executor 生命周期，也不声称 Spark 提供逐 Query 的同名关闭机制。
 
-Coordinator 只发出一次关闭请求，保持原诊断及跨模块清理顺序，将是否确认关闭连同原 Worker 注册身份交给 Registry 后台追踪。Registry 是容量权威：确认关闭才释放对应 Query 的残留预留；draining 或异常保留预留及后续核对责任，旧注册关闭回执不得释放新注册的资源。Backend 和 TaskScheduler 的关闭入口不自行释放资源或改变 Query 终态；查询已取消或节点被标为不可派发也不能阻止清理尝试。
+Coordinator 对原清理集合的首次关闭采用有界并发：每查询最多4个在途调用，复用共享的 `AsyncWorkPool` 清理执行池（4个线程、最多64个排队项），不按Worker或查询增加线程池。完成事件唤醒调用方，按已完成项补入窗口，不等待最早请求才处理其他完成。关闭仍经TaskScheduler→SchedulerBackend，调用及等待期间不持有调度状态锁；确认和错误观察只在调用方串行交接。队列满或启动异常按未确认结果交回，不改为同步串行调用。成功、失败、取消及SQL执行域最后释放共用该入口，不把用户取消传给清理等待。首次请求至多发出一次，保持原诊断及跨模块清理顺序，将是否确认关闭连同原 Worker 注册身份交给 Registry 后台追踪。Registry 是容量权威：确认关闭才释放对应 Query 的残留预留；draining 或异常保留预留及后续核对责任，旧注册关闭回执不得释放新注册的资源。Backend 和 TaskScheduler 的关闭入口不自行释放资源或改变 Query 终态；查询已取消或节点被标为不可派发也不能阻止清理尝试。
 
 成功、失败和取消共用 Coordinator 的清理流程。调度回调退出并排空后才退役输出；未发布结果持有的回收异常、单个 Worker 的关闭异常或 Registry 交接异常单独记录，不跳过其余 Worker 的关闭及后续本地退出。无法核定结果发布标记时保留远端结果持有，由原租约回收；资源交接异常不声明已释放预留。若调度 detach 本身失败，则停止删除仍可能被回调访问的资源，记录清理未完成且不改写原查询结果。文件服务退出并排空读取者后才删除镜像；已发布结果与不确定的 publication 暂存继续服从原保留条件。
+
+关闭批次排空所有已接纳调用后才返回；单项RPC异常不停止其余目标，观察回调异常延后到批次排空并完成其他目标交接后上抛。Backend/查询及共享执行池必须覆盖在途调用，清理观察不拥有资源释放权威。该入口只降低首次关闭的串行等待，不提前报告本地退出、不把结果成功改成资源已释放；慢RPC仍受原期限约束，不能推导查询返回延迟已消除。Registry 后续核对采用下述有界异步机制。
+
+固定上游依据为Spark4.0.1提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：实际核对 `BlockManagerMasterEndpoint.removeRdd` 的异步请求与 `Future.sequence` 汇聚，`BlockManagerStorageEndpoint.doAsync` 的后台处理、成功回复及错误回复，以及 `BlockManagerSuite` 的正常超时失败与SPARK-32091丢失Executor清理场景。采用异步发起、收敛完成与逐项错误保留原则；4/64共享池、每查询4路、队列拒绝交接和等待排空是Lemo适配。保留原身份、Registry确认释放及读取参与者证明，不采用Spark按Executor丢失忽略错误的释放规则；未运行上游测试。
+
+`master_control` 的 `parallel_query_close` 使用真实TaskScheduler和受控Backend，覆盖4路窗口、最早请求阻塞时的完成收敛/补入、原身份关闭、draining/未知分别交回、取消不跳过清理、观察异常排空，以及宿主退出后分离查询句柄的池寿命。新增C++断言尚未编译运行；队列饱和交接、真实网络超时和端到端延迟仍待运行验收，不宣称性能收益。
+
+Registry 的后台容量清理与来源读取退出核对共用最多 **8 个在途关闭 RPC**，复用传输层 callback unary API，不为请求增加等待线程。两个原维护线程在锁内选取到期项并登记原身份，在锁外启动 RPC；回调仅通知独立唤醒对象，已就绪 future 由维护循环消费，后完成的请求不必等待最早请求。满额后保留原到期队列，完成一项再补一项；该上限不是待核对集合或进程总内存上限，不承诺所有8项均慢时后续请求仍可立即启动。
+
+容量回执仍核对原 endpoint/incarnation/registration，只有 closed 释放原 Query 残留预留；draining、协议错误及网络失败沿原1秒重试，不把失联解释为来源退出。来源观察仍只接受精确实例的关闭或既有根目录独占锁/启动代次替代证明，回调失败保留尚未确认的后缀，新追加的观察者不被旧完成项丢弃。来源确认回调仍在维护线程锁外执行，慢回调 I/O 可以占住这两个线程，本次只隔离远端关闭等待。销毁先关闭启动入口，再用 Registry 专用取消源撤销已接纳 RPC并排空 future；取消不算关闭成功，RPC回调不捕获 Registry。
+
+固定上游依据为 Spark **4.0.1** commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：读取 [BlockManagerMasterEndpoint.removeRdd](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/storage/BlockManagerMasterEndpoint.scala)、[EventLoop](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/util/EventLoop.scala)、EventLoopSuite 的顺序处理/启停/错误处理，以及 BlockManagerSuite 的 SPARK-32091 超时断言。采用远端异步清理和完成事件交接；保留 Lemo 的8项预算、原双维护线程和取消排空，不迁入上游无界队列，也不采用失联 Executor 可忽略清理失败作为来源退出证明。上游测试只读未运行。
+
+`registry` 新增真实 callback RPC 夹具，覆盖容量清理与读取核对共用8项窗口、未知结果保留预留/来源持有、后发先完成补入排队项及停止取消不启动剩余项；既有 draining/旧实例/回调失败重试断言保留。按用户要求尚未编译或执行这些C++断言；真实网络故障、长期饱和及端到端延迟仍缺运行证据，不声明性能收益。
 
 上述关闭确认作用于有效成员关系；Registry 的成员失效/替换会撤销旧域账本，不是向旧 Worker 成功关闭的证据。来源读取持有和远端文件的物理退出仍须独立核对，不能从新注册可派发推导旧任务已经终止。完整持有与等待关系见[Worker 资源设计](worker.md#资源退出与活性边界)。
 
@@ -487,24 +507,42 @@ Spark v4.0.1 [resourceOffers/resourceOfferSingleTaskSet](https://github.com/apac
 调度状态归属的上游依据为 Spark 4.0.1、提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：实际核对 [TaskSchedulerImpl](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/TaskSchedulerImpl.scala) 的 `submitTasks/resourceOffers/handleSuccessfulTask/handleFailedTask` 锁归属、[Pool](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/Pool.scala) 的排序队列、[SchedulingAlgorithm](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/SchedulingAlgorithm.scala) 的 FIFO 比较，以及 [PoolSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/scheduler/PoolSuite.scala) FIFO/FAIR 测试和 [TaskSchedulerImplSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/scheduler/TaskSchedulerImplSuite.scala) SPARK-18886 本地性等待场景。采用统一调度状态锁与按有序 TaskSet 尝试资源的约束；不把 FIFO 解释为所有 Task 严格按提交先后启动。Lemo 保留单控制线程、有界异步工作池、Query 优先级票据、Registry 原子资源账本和 SQL 内多 Job 的 Attempt/轮次；DAG 的显式交接深度是锁外准备的就绪门禁，不持有另一份 Task/资源状态。没有迁入 JVM、FAIR 调度池、动态资源分配或抢占，也未改变失败/Worker 丢失/取消的原有身份及恢复裁决。上游测试只读未运行；性能及运行正确性不由静态接线证明。
 
 <a id="scheduling-wait-diagnostics"></a>
-**调度等待原因的进一步定位（证据缺口；部分补齐）**。主 owner 为本节。FIFO 标签仍只表达最近上报的 pending 数；`TaskSchedulerImpl::diagnostics` 已通过现有 QueryService 诊断请求补充只读准备/就绪队列和全局/查询派发额度快照。具体字段、繁忙及截断含义由[操作指南](../guides/deployment/cluster.md#按需派发快照)维护，不另设资源权威或调整调度策略。读取只在请求时发生，复制既有计数，使用非等待锁并限制采样条目，不增加周期采集、逐Task扫描或热路径计数更新；锁内短时读取及请求整理仍有成本，不声称绝对零性能影响。
+**调度等待原因的进一步定位（证据缺口；部分补齐）**。主 owner 为本节。FIFO 标签仍只表达最近上报的 pending 数；`TaskSchedulerImpl::diagnostics` 已通过现有 QueryService 诊断请求补充只读准备/就绪队列和全局/查询派发额度快照。具体字段、繁忙及截断含义由[操作指南](../guides/deployment/cluster.md#按需派发快照)维护，不另设资源权威或调整调度策略。队列和额度读取只在请求时发生，使用非等待锁并限制采样条目，不增加周期采集或逐Task扫描。真实放置沿既有候选遍历记录资格、发送就绪、预留拒绝与均衡等待，每TaskSet至多保留一份带时间的失败观测；offer轮次保留候选/可用/余槽数。诊断不重新执行这些谓词或调用Registry预留，不成为另一份调度权威。锁内有界读取、少量观测更新及请求整理仍有成本，不声称绝对零性能影响。
+
+放置门槛另核对固定提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `TaskSchedulerImpl.resourceOfferSingleTaskSet`（resource profile、可用资源与实际 `resourceOffer` 分步判断），以及 `TaskSchedulerImplSuite` 的 bulk offers顺序、SPARK-32653和SPARK-16106场景。采用资格、容量和实际放置结果分开表达的约束；发送额度、预留拒绝、失败摘要和采样年龄是Lemo现有分层的诊断适配，没有迁移Spark的动态资源分配、排除超时或调度策略。
 
 该只读方式对照固定 Spark 4.0.1 的 [TaskSchedulerImpl](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/TaskSchedulerImpl.scala) 锁归属及 `getExecutorsAliveOnHost/isExecutorBusy`、[TaskSchedulerImplSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/scheduler/TaskSchedulerImplSuite.scala) 的 SPARK-32653、SPARK-16106 与 executor 丢失状态断言：状态仍由原调度器维护，观察不成为调度依据。lemo 的准备/发送阶段、诊断 try-lock 和有界采样是本项目适配，不迁入 JVM、Spark UI/status store 或其采集机制；上游测试未执行。
 
-已闭合的是基础只读状态观察子项。`master_dispatch_pipeline` 在原慢准备屏障和32个在途发送的场景中核对相应快照、状态快照锁忙返回与截断；原有不提前预留、其他查询推进和取消排空断言保留，`plan_service` 检查真实诊断RPC保留旧段并提供新段。剩余范围：未测量真实集群误诊频率、诊断请求压力或墙钟影响，未提供逐Worker占用和唯一阻塞原因。单次或非原子快照不能区分所有额度、能力、成员变化和执行拖尾。父问题继续保留；最小下一步是在实际持续等待场景关联多次诊断与Attempt事件，再判断是否需要独立的归因或容量测量，不据计数直接更改策略。
+已闭合的是基础只读状态观察子项。`master_dispatch_pipeline` 在原慢准备屏障和32个在途发送的场景中核对相应快照、状态快照锁忙返回与截断；原有不提前预留、其他查询推进和取消排空断言保留，`plan_service` 检查真实诊断RPC保留旧段并提供新段。等待门槛子项按采样任务实际计费字节补充全局/查询准备、发送额度条件，并用独立年龄的真实放置/offer观测区分资格拒绝、发送门槛、预留拒绝和余槽情况；快照忙或计费字节未知时明确缺证据。新增`master_dispatch_pipeline`受控场景、额度边界及放置参考算法断言尚未编译运行，不能写作运行验收。剩余范围：未测量真实集群误诊频率、诊断请求压力或墙钟影响，仍未提供逐Worker占用和唯一阻塞原因；工作池、Busy冷却、执行拖尾及真实持续等待仍需关联取证。单次或非原子快照不能区分所有额度、能力、成员变化和执行拖尾。父问题继续保留；最小下一步是在实际持续等待场景关联多次诊断与Attempt事件，再判断是否需要独立的归因或容量测量，不据计数直接更改策略。
 
 <a id="planning-cancellation-cooperation"></a>
 **在途规划操作的中断与等待（部分实现，剩余影响待测量）**。主 owner 为本节。`ClusterPlanResolver` 与 `ClusterWriteResolver` 接收 `PlanningCheck`，该类型沿用现有 `CancellationContext`，同时携带同步检查和阻塞等待通知。QueryService 仍在原锁和 publication 围栏下裁决取消；接纳后触发本查询的规划取消源，通知只用于唤醒或取消等待，不成为第二份取消裁决。回调仅在调用期间使用上下文，不得在返回后保存；订阅回调只可唤醒独立等待或取消 RPC，不进入角色锁、执行 I/O 或等待线程退出。调用者退出仍由原线程确认，不能因通知已发出提前 release。
 
 生产入口通过 `resolve_native_sources` 在每个固定来源获取前后检查取消，进入原生编译前再次检查；写入准备在目标目录读取、目标格式规划及输入编译之间也检查。受管读取获取将同一上下文传给 `MetadataReadScope::acquire`、`MetadataClient::begin_read_transaction` 及其必要的表身份查询；Master manifest 扫描的容量回退沿原 transaction ID 重放获取，也携带该上下文。已进入的 gRPC 等待通过既有 `ClientContext::TryCancel` 退出，原 300000ms 期限保持。该行为适用于 SELECT 和写入输入准备，不新增线协议、RPC 方法或 TM 终态。
 
+源表 Describe 的当前版本和固定历史版本查询，以及写入目标准备的 `DescribeCatalog`、`DescribeTableVersion`，也沿同一规划上下文取消客户端等待，保留原 300000ms 期限与固定身份/版本校验。这些调用仅描述目标或来源，不建立持久写入；不将已取消上下文传入写入 begin、seal、commit、abort 或恢复收尾。写入回执查询及其他维护/描述入口不据此声明可取消，原生编译和 manifest 扫描仍受下述剩余边界约束。
+
+`query_preparation` 的回环 gRPC 场景经过生产 `FixedSourceResolver`，分别覆盖当前/历史源表 Describe；`query_write_preparation` 经过生产 `QueryWritePreparer` 和目标描述适配，分别阻塞目录或历史版本读取。断言覆盖提前取消不发 RPC、在途取消先于非协作服务端退出、独立描述不受影响、固定身份保留，以及写入取消后没有后续描述或输入编译；正常写入准备对照推进到输入编译入口后以测试哨兵结束，不代表完整写入执行或提交验证。运行结论以实际 runner 报告为准。
+
+受管 Master 固定快照的 `plan_pinned` 扫描沿同一上下文在元信息读取前后、manifest/条目遍历和返回前检查取消；查询私有 Executor 订阅永久 `request_stop`，避免下一条语句重置普通中断标记后继续工作。生产来源适配同时订阅本次扫描私有 HDFS FileIO 的既有停止接口，覆盖元信息 stat/正文和 manifest 读取；订阅先于对象销毁排空，取消回调只通知停止，不执行读取、角色状态更新或 join。固定版本、路径校验、容量回退的原 transaction ID 和读取保护收尾保持原合同。LocalFileIO 只保证同步读取前后的检查，不承诺中断已进入的本地系统调用；未传上下文的扫描入口、其他表格式及原生编译不据此声明支持在途取消。
+
+扫描依据另核对仓库固定 SHA-256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00` 的 DuckDB 2.0.0 源码归档：`ClientContext::Interrupt/ClearInterrupt/SuppressInterrupts`、`test/api/test_api.cpp` 的中断状态断言及 `test/api/capi/v1/test_capi_streaming.cpp` 的 pending 中断测试。固定归档是实际依赖依据，不将可变化的 tag 页面替代归档内容。Iceberg 1.10.0 的 [ParallelIterable.close](https://github.com/apache/iceberg/blob/apache-iceberg-1.10.0/core/src/main/java/org/apache/iceberg/util/ParallelIterable.java) 和 [TestParallelIterable](https://github.com/apache/iceberg/blob/apache-iceberg-1.10.0/core/src/test/java/org/apache/iceberg/util/TestParallelIterable.java) 提供先关闭以阻止后续提交、再取消/清理的对照。Lemo 保留同步扫描，沿原 Executor/HDFS 停止及读取作用域完成退出，不引入其并行任务队列或 JVM 线程中断；上游测试未运行。
+
+`manifest_cancellation` 通过生产 FixedSourceResolver、真实 MetadataReadManager 日志及回环 gRPC，在受控 WebHDFS 的元信息 stat/正文、manifest-list、首个 manifest 处阻塞，核对客户端在服务端屏障仍关闭时退出等待、不再访问后续 manifest、独立扫描正常，以及调用者实际退出和原身份收尾前日志/模拟 TM 持有仍保留。LocalFileIO 另覆盖提前取消、元信息读取后取消、Executor 配置中取消和后续 manifest 围栏。正常对照核对一个合成数据文件的固定 URI、Schema、snapshot 和大小，未读取业务 Parquet 文件；不代表完整数据规划语义、真实 HDFS 集群或 native HDFS 后端验收，运行结论以实际 runner 报告为准。
+
 客户端等待退出不证明服务端未建立读取事务或已经退出。读取获取前仍先持久记录原 transaction ID，异常沿原作用域记录结束意图；TM 的取消获取围栏、远端参与者关闭确认和重启恢复继续遵守[可恢复读取作用域](managed-tables.md#自动释放的目标与尚未闭合处)。收尾使用独立于已取消规划上下文的原身份调用，不因用户取消而再次被中断或直接解除 pin。
 
 固定上游依据为 Spark 4.0.1、提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [DAGScheduler.handleJobCancellation](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala)、[TaskContextImpl.markInterrupted/killTaskIfInterrupted](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/TaskContextImpl.scala)、[InterruptibleIterator.hasNext](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/InterruptibleIterator.scala)，以及 [Executor.killTask](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/executor/Executor.scala)、[SparkContext.setJobGroup](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/SparkContext.scala) 和 [JobCancellationSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/JobCancellationSuite.scala) 的 job group 屏障、可中断任务及 TaskReaper 场景。采用原上下文记录取消、消费边界检查和阻塞操作配合退出的约束；Spark 的线程中断默认关闭，不能将其解释为任意调用立即停止。Lemo 使用 C++ 原查询裁决、可订阅上下文和 gRPC 定向取消，不移植 JVM 线程中断、TaskReaper 杀进程或 Spark 的 Task 生命周期；持久读取获取的未知结果及收尾是本项目适配。上游测试未运行。
 
-`plan_service` 保留来源获取步骤间的取消断言，并增加真实 QueryService→读取作用域→MetadataClient→回环 gRPC 的等待测试。SELECT/写入准备分别对照正常回复、显式取消和服务停服；测试 peer 在建立读取前后阻塞回复，检查调用者先退出、无后续编译/发布、原身份日志保留和读取管理器重启后的原身份收尾。必要表身份查询也覆盖取消。peer 模拟 TM 的持久围栏，真实 TM 的迟到 Begin、终态重放和保护隔离由 `metadata_runtime` 既有断言负责。读取获取 RPC 的源码接线已完成，QueryService 集成运行验收仍待完成，尚不关闭该子项；测试存在和静态审查不替代运行证据。
+`plan_service` 覆盖来源获取步骤间的取消，以及真实 QueryService→读取作用域→MetadataClient→回环 gRPC 的等待。SELECT/写入准备分别对照正常回复、显式取消和服务停服；测试 peer 在建立读取前后阻塞回复，检查调用者先退出、无后续编译/发布、原身份日志保留和读取管理器重启后的原身份收尾。必要表身份查询也覆盖取消。peer 模拟 TM 的持久围栏，真实 TM 的迟到 Begin、终态重放和保护隔离由 `metadata_runtime` 既有断言负责；这些回环交接场景不替代真实 TM 与生产编译器的完整组合，运行结论以实际 runner 报告为准。
 
-剩余范围：原生 DuckDB 编译、Master 本地 manifest I/O、写入目标准备和其他元信息 RPC 尚未因此获得在途取消。检查与下一次调用之间的竞争也不提供原子“取消即停止”保证；未测量真实存储压力下的退出延迟或 64 个 caller 饱和。父问题继续按 L2 保留剩余取证，不宣称全部规划可立即中断；下一步按具体阻塞边界测量后再讨论扩展。
+QueryService 的 caller 名额覆盖规划、等待执行及结果/表交接线程，不等同于 Worker 槽位。派发循环在 caller 发布实际完成后回收并 join，再接纳排队查询；取消已接纳、RPC 客户端退出和整个 resolver 退出是三个边界。`plan_service` 的受控 64-caller 场景分别核对非协作 resolver 接纳取消后仍占名额，以及 SELECT/写入准备在真实元信息获取 RPC 的客户端等待被取消后，resolver 收尾仍持有名额、实际退出才让独立排队查询继续。测试 peer 保持服务端操作未退出，未知获取的持久身份继续保留；63 个同伴仅为受控等待，不是 64 条实际业务 SQL 或存储并发容量测量。断言依据为现有实际退出后释放合同，以及固定 Spark `JobCancellationSuite` 在取消后继续运行独立 Job、`TaskContextImpl` 区分中断标记与检查/退出的约束；没有迁移 Spark 线程中断或提前归还资源。
+
+固定 DuckDB 2.0.0 的 [ClientContext::Interrupt/InterruptCheck](https://github.com/duckdb/duckdb/blob/v2.0.0/src/main/client_context.cpp#L1014) 通过引擎中断标记与消费检查协作；[Optimizer::RunOptimizer](https://github.com/duckdb/duckdb/blob/v2.0.0/src/optimizer/optimizer.cpp#L130) 在规则入口检查中断，不承诺任意单条规则或阻塞 I/O 即时退出。默认 Spark 读取/写入输入规划在 `NativeReadPlanningApplication::compile` 内建立 `NativePlanningCancellationScope`，将原规划取消上下文关联到该次实际创建的 DuckDB Connection。订阅只调用连接的原生 Interrupt，不进入规划 owner、Query 锁或执行 I/O；连接 attachment 在取得原生连接前继续检查同一取消上下文，避免引擎清除中断标记后后续 attachment 入口继续绑定。订阅仅存活于同步编译作用域，退出时排空订阅；逃逸计划只保留弱检查引用，不延长 Query/服务取消回调的寿命，也不接受退出后的迟到中断。正常连接与独立查询保持隔离，caller 仍在实际 resolver 退出后归还，未改提交、恢复或来源释放权威。
+
+该适配采用固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [Connect ExecuteThreadRunner](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/execution/ExecuteThreadRunner.scala) 未启动即取消、运行中请求中断及完成竞争围栏；读取 ReattachableExecuteSuite 的 SPARK-46186 启动即取消和 SparkConnectServiceSuite 的 canceled request events 断言，未运行上游测试。Classic SparkSession.interrupt* 走 Job tag 取消，不能据此声称其可中断任意尚未提交 Job 的规划。Lemo 保留现有 Query 状态机与实际退出后归还 caller，原生局部绑定使用 DuckDB 2.0.0 Connection/ClientContext 中断机制，不移植 JVM 线程中断或 Connect 服务。`native_semantic` 增加真实连接/原生事务检查点、提前取消、原生中断清除后的 attachment 拒绝、独立绑定、订阅退出和连接回收断言；`native_read_planning` 保留生产 compile 的跨查询隔离并改用可订阅上下文，增加提前取消不进入配置的断言。新增 C++ 断言按用户要求尚未编译运行，不能用静态接线替代实际 Binder/优化器的取消运行证据。
+
+剩余范围：显式 DuckDB 兼容规划、未接入上下文的 manifest 扫描入口、子查询结果文件读取、写入目标分区值的原生绑定，以及未接入规划上下文的其他元信息 RPC 尚未因此获得在途取消。DuckDB 的入口重置/提交后抑制中断、单条无检查点规则或外部 I/O 都可能推迟退出；一次 Interrupt 不构成持续强制中断，attachment 检查也不覆盖已借出的原生指针内部的每一步；本地同步文件系统调用仍无强制中断保证。检查与下一次调用之间的竞争不提供原子“取消即停止”保证。父问题继续按 L2 保留剩余取证；真实编译、引擎重置竞争、存储压力下的退出延迟、吞吐及容量仍待运行验证。
 
 <a id="fetch-failure-coalescing"></a>
 ### FetchFailed 事实汇聚与恢复窗口
@@ -558,10 +596,12 @@ Shuffle 分区合并采用 Spark 4.0.1 `CoalesceShufflePartitions` / `ShufflePar
 |---|---|
 | 候选与证明核验 | 仍使用原有效图；候选不适用时保持原方案，证明不足不能激活 |
 | 独立候选快照形成 | `prepare_revision` 交付候选快照、基版本及安装证明，并核验能力、物化证据和修订预算。当前版本、修订次数及累计字节仍以已安装状态为准 |
-| 输出/布局、Stage 守卫、Coordinator 计划依次安装 | `commit_revision` 先核对候选仍基于当前版本，再在同一串行回合调用 Coordinator 安装。DAG 先准备未启动 Stage 的替换任务集合，然后调用输出/布局安装，成功后交换已准备集合并保存同一快照；Coordinator 更新当前快照和任务计算基底。安装成功返回后才推进 AQE 版本及修订次数和字节预算。安装校验失败不会推进 AQE 状态；安装异常仍沿现有查询失败与清理路径处理 |
+| 输出/布局、Stage 守卫、Coordinator 计划依次安装 | `commit_revision` 先核对候选仍基于当前版本，再在同一串行回合调用 Coordinator 安装。DAG 先准备未启动 Stage 的替换任务集合；输出侧检查选中事实后仅采用变化后缀的 Shuffle 注册，未变化生产者的注册对象、选中 Attempt 与物化 generation 保留，详见[增量布局采用](execution/shuffle.md#aqe-layout-adoption)。DAG 成功后交换已准备集合并保存同一快照；Coordinator 更新当前快照和任务计算基底。安装成功返回后才推进 AQE 版本及修订次数和字节预算。安装校验失败不会推进 AQE 状态；安装异常仍沿现有查询失败与清理路径处理 |
 | 安装完成后继续 DAG 推进 | 新任务只使用有效内存图与当前选中输出；既有运行任务不原地改写 |
 
 异常后的诊断允许观察已完成安装步骤，但不授权再执行。更强的事务安装、逐步失败注入覆盖及状态不可再访问的证明仍需独立设计/验证；跨进程接续或持久链重放属于待明确目标，须另行规定状态持久化、接管与围栏机制。
+
+这里采用 Spark 的查询级串行计划采用与物化前缀复用原则，不把 AQE、DAG、Shuffle 和 Job 建成一个跨对象回滚事务。首个收敛范围仅是 Shuffle 布局增量采用；Coordinator、NativeJob、DAG 与有效计划版本的既有交接继续保留，不能由该增量宣称完整安装原子性或全部失败步骤已验收。源码与测试断言已接入，最终组合尚未编译、未运行验证。
 
 Spark controller 接入的内部候选准入与 Coordinator 分流代码见[Source 候选与唯一 EP 准入](../reference/spark-aqe.md#source-adaptive-revision-admission)：source 模式不并行调用旧 native 候选选择，仍由 AdaptivePlanState 校验当前版本和真实物化围栏，经原 DAG/OutputTracker/Coordinator 安装。当前仅接入该边界，生产 source provider 尚未安装、未编译或运行验证，不升级完整 AQE 能力。
 

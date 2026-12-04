@@ -75,11 +75,23 @@ struct SchedulingReadiness {
     WorkerEligibility ready; // Transient sender availability, separate from execution capacity.
     bool wait_for_balance = false;
 };
+// Evidence from an actual placement attempt, never an admission decision.
+// Rejections count only visited candidates; several gates may reject together.
+struct PlacementObservation {
+    bool observed = false, balance_wait = false;
+    size_t workers = 0, available = 0, free = 0;
+    size_t capability = 0, sender = 0, reservation = 0;
+};
 class SchedulingOfferBatch {
 public:
     explicit SchedulingOfferBatch(std::vector<SchedulingCandidate> candidates);
     const std::vector<SchedulingCandidate> &candidates() const { return candidates_; }
     bool empty() const { return available_.empty(); }
+    size_t available_workers() const { return available_workers_; }
+    size_t free_workers() const { return available_.size(); }
+    PlacementObservation *exchange_observation(PlacementObservation *observation) {
+        std::swap(observation_, observation); return observation;
+    }
     void update(size_t index, bool available, uint32_t occupied);
     WorkerEligibility exchange_eligibility(WorkerEligibility eligibility) {
         eligibility_.swap(eligibility); return eligibility;
@@ -105,13 +117,15 @@ private:
     std::set<OfferKey, OfferLess> available_;
     WorkerEligibility eligibility_;
     SchedulingReadiness readiness_;
+    size_t available_workers_ = 0;
+    PlacementObservation *observation_ = nullptr;
 };
 // Prefer the lowest occupied/slot ratio; rotate equal-load candidates. A returned index owns a
 // successful resource reservation when hooks.reserve is present. No candidate
 // means wait for capacity; this function neither retries nor changes a Task.
 std::optional<size_t> reserve_worker(SchedulingOfferBatch &offers,
     size_t start, const TaskIdentity &attempt, const SchedulingHooks &hooks,
-    WorkerEligibility eligibility = {}, SchedulingReadiness readiness = {});
+    WorkerEligibility eligibility = {}, SchedulingReadiness readiness = {}, PlacementObservation *observation = nullptr);
 
 // Check the scheduling boundary independently of SQL/input validation. Recovery
 // may submit only a subset of a Stage, but cannot mix queries/stages or repeat a

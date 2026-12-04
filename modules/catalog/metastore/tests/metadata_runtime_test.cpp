@@ -18,6 +18,7 @@
 #include <atomic>
 #include <thread>
 #include <future>
+#include <condition_variable>
 #include <chrono>
 #include <fstream>
 #include <iomanip>
@@ -298,6 +299,286 @@ void metadata_observation_write_lock_contract(const fs::path &root) {
     held.release(); pending.get();
     check(ready,"metadata observations waited for SQLite's writer to be released");
     observations();
+    server.stop(); server.join();
+}
+
+// The test executable is also a single-process bridge: no shell or descendants.
+int external_description_bridge(const fs::path &table,const fs::path &output) {
+    {std::ofstream pid(table/"bridge.pid");pid<<getpid();}
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(30);
+    while(!fs::exists(table/"bridge.release")) {
+        if(std::chrono::steady_clock::now()>=deadline)return 9;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    if(fs::exists(table/"bridge.fail"))return 7;
+    std::string identity;std::ifstream(table/"bridge.identity")>>identity;
+    std::ofstream out(output);
+    out<<"LEMO_HUDI_METADATA 1 "<<std::quoted(identity)<<' '<<std::quoted("version-"+identity)<<'\n';
+    metadata_schema(out,{{1,"x",{TypeKind::BigInt},true}});
+    return out?0:8;
+}
+void external_description_contract(const fs::path &root,const std::string &bridge) {
+    for(unsigned mode=0;mode<3;++mode) {
+        const auto directory=root/std::to_string(mode);
+        const auto old_root=directory/"old",new_root=directory/"new";
+        const auto old_table=old_root/"db"/"orders",new_table=new_root/"db"/"orders";
+        fs::create_directories(old_table/".hoodie");fs::create_directories(new_table/".hoodie");
+        std::ofstream(old_table/"bridge.identity")<<"old-source";
+        std::ofstream(new_table/"bridge.identity")<<"new-source";
+        std::ofstream(new_table/"bridge.release").close();
+        if(mode==2)std::ofstream(old_table/"bridge.fail").close();
+        metadata::Service service(directory/"service",{},{},bridge);
+        NetworkServer server({"127.0.0.1",0},"127.0.0.1",directory/"service");
+        service.install_rpc(server);server.start();MetadataClient client(server.endpoint());
+        client.attach_catalog("outside","hudi-cow-local",old_root.string(),"attach-old");
+        const auto old_id=client.describe_catalog("outside").id;
+        auto stub=wire::Metadata::NewStub(transport_detail::channel_for(server.endpoint()));
+        grpc::ClientContext context;
+        context.set_deadline(std::chrono::system_clock::now()+std::chrono::seconds(15));
+        const auto request=protobuf::to_wire(MetadataTable{"outside","db","orders"});
+        wire::MetadataTableDescription response;
+        auto pending=std::async(std::launch::async,[&] {return stub->DescribeTable(&context,request,&response);});
+        struct Release {fs::path table;~Release(){std::ofstream(table/"bridge.release").close();}} release{old_table};
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        while(!fs::exists(old_table/"bridge.pid")) {
+            check(std::chrono::steady_clock::now()<deadline,"external description did not start its bridge");
+            std::this_thread::yield();
+        }
+        pid_t pid=-1;
+        while(pid<=0) {
+            std::ifstream(old_table/"bridge.pid")>>pid;
+            check(std::chrono::steady_clock::now()<deadline,"bridge PID not published");
+        }
+        auto management=std::async(std::launch::async,[&] {
+            client.detach_catalog("outside","detach-old");
+            client.attach_catalog("outside","hudi-cow-local",new_root.string(),"attach-new");
+            return client.describe_catalog("outside").id;
+        });
+        const bool unlocked=management.wait_for(std::chrono::seconds(2))==std::future_status::ready;
+        if(!unlocked)std::ofstream(old_table/"bridge.release").close();
+        const auto new_id=management.get();
+        check(unlocked && old_id!=new_id,"slow external description retained catalog lock or reused mount identity");
+        const auto current=client.describe_table_v2({"outside","db","orders"});
+        check(current.table.table_id==new_id+":new-source" && current.source_identity=="new-source",
+              "replacement description reused old source/mount identity");
+        if(mode==1) {
+            check(kill(pid,0)==0,"bridge exited before the cancellation trigger");
+            context.TryCancel();
+        }
+        else std::ofstream(old_table/"bridge.release").close();
+        const auto status=pending.get();
+        if(mode==0) {
+            const auto old=protobuf::from_wire(response);
+            check(status.ok() && old.table.table_id==old_id+":old-source" && old.source_identity=="old-source",
+                  "in-flight description followed a detached/replaced catalog name");
+        } else check(!status.ok(),"cancelled or failed external description returned success");
+        if(mode==1) {
+            const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+            while(kill(pid,0)==0) {
+                check(std::chrono::steady_clock::now()<until,"request cancellation did not terminate and reap its bridge");
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            check(errno==ESRCH,"cancelled bridge exit could not be confirmed");
+        }
+        server.stop();server.join(); // All handlers/child guards have exited before checking reap.
+        errno=0;
+        check(waitpid(pid,nullptr,WNOHANG)==-1 && errno==ECHILD,"external description retained an unreaped child");
+        for(const auto &entry:fs::directory_iterator(directory/"service"))
+            check(entry.path().filename().string().rfind("external-description-",0)!=0,
+                  "external bridge response directory survived its owner");
+    }
+}
+struct DescriptionBarrier {
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::string metadata;
+    unsigned entered = 0, released = 0;
+    bool fail = false;
+    void observe(const std::string &path) {
+        std::unique_lock guard(mutex);
+        if (path != metadata) return;
+        const auto ticket = ++entered;
+        changed.notify_all();
+        if (!changed.wait_for(guard, std::chrono::seconds(10), [&] { return released >= ticket; }))
+            throw std::runtime_error("description fixture release expired");
+        if (fail) throw std::runtime_error("description fixture read failed");
+    }
+    void wait(unsigned count) {
+        std::unique_lock guard(mutex);
+        check(changed.wait_for(guard, std::chrono::seconds(3), [&] { return entered == count; }),
+              "description did not enter protected lock-free read");
+    }
+    void release(unsigned count) {
+        std::lock_guard guard(mutex);
+        released = count; changed.notify_all();
+    }
+    struct Drain {
+        DescriptionBarrier &barrier;
+        ~Drain() { barrier.release(~0u); }
+    };
+};
+
+void await_description_purge(MetadataClient &client, const std::string &operation) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (client.drop_table_status(operation).state != "done") {
+        check(std::chrono::steady_clock::now() < deadline, "description hold did not release purge");
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+}
+
+void await_description_maintenance(MetadataClient &client) {
+    const MetadataTable peer{"local", "default", "description_maintenance_peer"};
+    const auto created = client.create(peer, "description-peer-create", {{1, "x", {TypeKind::BigInt}, true}});
+    client.drop_table(peer, "description-peer-drop", created.table_id, created.metadata, "purge");
+    // pending_drops is visited in insertion order by the single maintenance
+    // thread. This later purge proves it has visited the earlier protected
+    // purge, or completed the previous expiration pass, without a timed guess.
+    await_description_purge(client, "description-peer-drop");
+}
+
+// Hold two real RPC descriptions after capture. Publication and same-name
+// replacement must progress, while each reader still owns the original JSON.
+void metadata_description_lifetime_contract(const fs::path &root) {
+    for (int kind = 0; kind < 3; ++kind) {
+        const auto directory = root / std::to_string(kind);
+        DescriptionBarrier barrier;
+        metadata::Service service(directory, {}, [&](const auto &path) { barrier.observe(path); });
+        NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", directory);
+        service.install_rpc(server); server.start();
+        MetadataClient client(server.endpoint());
+        const MetadataTable table{"local", "default", "description"};
+        const Schema schema{{1, "x", {TypeKind::BigInt}, true}};
+        const auto original = client.create(table, "description-create", schema);
+        barrier.metadata = original.metadata;
+        std::vector<std::future<MetadataTableDescription>> reads;
+        std::future<MetadataRead> publisher;
+        DescriptionBarrier::Drain drain{barrier}; // Release before futures drain on failure.
+        for (int i = 0; i < 2; ++i) reads.push_back(std::async(std::launch::async, [&] {
+            MetadataClient reader(server.endpoint());
+            if (kind == 0) return reader.describe_table_v2(table);
+            if (kind == 1) return reader.describe_table_version(table, original.metadata);
+            return reader.describe_layout(table, original.metadata);
+        }));
+        barrier.wait(2);
+        publisher = std::async(std::launch::async, [&] {
+            return client.add_nullable_column({table, "description-add", original.table_id,
+                original.metadata, original.schema_id, "note", {TypeKind::Varchar}});
+        });
+        check(publisher.wait_for(std::chrono::seconds(2)) == std::future_status::ready,
+              "slow description retained the table publication lock");
+        const auto updated = publisher.get();
+        check(updated.schema.size() == 2, "concurrent Schema publication did not complete");
+        check(scalar(directory, "SELECT count(*) FROM ice_reads") == 0 &&
+              scalar(directory, "SELECT count(*) FROM ice_read_transactions") == 0,
+              "ordinary description allocated a persistent read transaction");
+        client.drop_table(table, "description-drop", updated.table_id, updated.metadata, "purge");
+        const auto replacement = client.create(table, "description-replace", schema);
+        check(replacement.table_id != original.table_id, "same-name replacement reused the old identity");
+        barrier.release(1);
+        const auto one_done = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (reads[0].wait_for(std::chrono::milliseconds(0)) != std::future_status::ready &&
+               reads[1].wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
+            check(std::chrono::steady_clock::now() < one_done, "first description did not complete");
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        await_description_maintenance(client);
+        const auto pending_drop = client.drop_table_status("description-drop");
+        check(pending_drop.state == "waiting_readers" && pending_drop.error.empty() &&
+              fs::exists(original.metadata), "purge ignored a remaining description of the old identity");
+        check(client.describe_table(table).table_id == replacement.table_id,
+              "old description hold blocked the replacement table");
+        barrier.release(2);
+        for (auto &read : reads) {
+            const auto result = read.get().table;
+            check(result.table_id == original.table_id && result.metadata == original.metadata &&
+                  result.revision == original.revision && result.schema_id == original.schema_id &&
+                  result.schema == (kind == 2 ? Schema{} : schema),
+                  "description mixed captured version with current table identity or Schema");
+        }
+        await_description_purge(client, "description-drop");
+        check(!fs::exists(original.metadata) && fs::exists(replacement.metadata),
+              "description purge retained old JSON or deleted its replacement");
+        server.stop(); server.join();
+    }
+}
+
+void metadata_description_error_contract(const fs::path &root) {
+    for (bool failed_read : {false, true}) {
+        const auto directory = root / (failed_read ? "exception" : "cancel");
+        DescriptionBarrier barrier;
+        barrier.fail = failed_read;
+        metadata::Service service(directory, {}, [&](const auto &path) { barrier.observe(path); });
+        NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", directory);
+        service.install_rpc(server); server.start();
+        MetadataClient client(server.endpoint());
+        const MetadataTable table{"local", "default", "description_error"};
+        const auto original = client.create(table, "description-error-create", {{1, "x", {TypeKind::BigInt}, true}});
+        barrier.metadata = original.metadata;
+        auto stub = wire::Metadata::NewStub(grpc::CreateChannel(server.endpoint().str(), grpc::InsecureChannelCredentials()));
+        grpc::ClientContext context;
+        context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(10));
+        auto request = protobuf::to_wire(table);
+        wire::MetadataTableDescription response;
+        std::future<grpc::Status> read;
+        DescriptionBarrier::Drain drain{barrier};
+        read = std::async(std::launch::async, [&] { return stub->DescribeTable(&context, request, &response); });
+        barrier.wait(1);
+        if (!failed_read) {
+            context.TryCancel();
+            check(read.wait_for(std::chrono::seconds(2)) == std::future_status::ready,
+                  "cancelled client did not exit while physical reader remained active");
+        }
+        client.drop_table(table, "description-error-drop", original.table_id, original.metadata, "purge");
+        await_description_maintenance(client);
+        const auto pending_drop = client.drop_table_status("description-error-drop");
+        check(pending_drop.state == "waiting_readers" && pending_drop.error.empty() && fs::exists(original.metadata),
+              "client cancellation or failed read released protection before server exit");
+        barrier.release(1);
+        check(!read.get().ok(), "cancelled or failed description returned success");
+        await_description_purge(client, "description-error-drop");
+        check(!fs::exists(original.metadata) && scalar(directory, "SELECT count(*) FROM ice_reads") == 0,
+              "description error retained its file or a durable pin");
+        server.stop(); server.join();
+    }
+}
+
+void metadata_description_expiration_contract(const fs::path &root) {
+    DescriptionBarrier barrier;
+    metadata::Service service(root, {}, [&](const auto &path) { barrier.observe(path); });
+    NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root);
+    service.install_rpc(server); server.start();
+    MetadataClient client(server.endpoint());
+    const MetadataTable table{"local", "default", "description_expire"};
+    const auto original = client.create(table, "description-expire-create", {{1, "x", {TypeKind::BigInt}, true}});
+    barrier.metadata = original.metadata;
+    std::future<MetadataTableDescription> read;
+    DescriptionBarrier::Drain drain{barrier};
+    read = std::async(std::launch::async, [&] { return MetadataClient(server.endpoint()).describe_table_version(table, original.metadata); });
+    barrier.wait(1);
+    auto head = original;
+    for (int i = 0; i < 3; ++i) head = client.add_nullable_column({table, "description-expire-add-" + std::to_string(i),
+        head.table_id, head.metadata, head.schema_id, "added_" + std::to_string(i), {TypeKind::Varchar}});
+    client.expire_snapshots(table, "description-expire", head.metadata, 2000000000000, 1, 2);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (client.maintenance_status(table, "description-expire").state != "published") {
+        check(std::chrono::steady_clock::now() < deadline, "expiration did not publish while description was active");
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    await_description_maintenance(client);
+    check(client.maintenance_status(table, "description-expire").error.empty(),
+          "expiration retained description JSON because collection failed");
+    // Publication fences new acquisition even while an existing reader retains the JSON.
+    bool rejected = false;
+    try { client.describe_table_version(table, original.metadata); }
+    catch (const MetadataError &error) { rejected = error.code == MetadataErrorCode::NotFound; }
+    check(rejected && fs::exists(original.metadata), "retired description version was reacquired or deleted while in use");
+    barrier.release(1);
+    check(read.get().table.table_id == original.table_id, "active historical description did not finish its original version");
+    while (client.maintenance_status(table, "description-expire").state != "done") {
+        check(std::chrono::steady_clock::now() < deadline, "expiration did not resume after description exit");
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    check(!fs::exists(original.metadata), "expiration retained a released description JSON");
     server.stop(); server.join();
 }
 void catalog_reload_rpc_contract(const fs::path &root) {
@@ -1060,6 +1341,7 @@ void legacy_empty_partition_bounds_contract() {
     }
 }
 int main(int argc, char **argv) {
+    if(argc==4 && std::string(argv[1])=="describe")return external_description_bridge(argv[2],argv[3]);
     auto root = fs::temp_directory_path() / ("lemo-metadata-runtime-" + std::to_string(getpid()));
     try {
         check(argc==2,"metadata service executable required");
@@ -1068,6 +1350,10 @@ int main(int argc, char **argv) {
         metadata_observation_write_lock_contract(root / "observation-write-lock");
         metadata_observation_cancellation_contract(root / "observation-cancellation");
         metadata_observation_before_io_contract(root / "observation-before-io");
+        external_description_contract(root / "external-description",fs::absolute(argv[0]).string());
+        metadata_description_lifetime_contract(root / "description-lifetime");
+        metadata_description_error_contract(root / "description-error");
+        metadata_description_expiration_contract(root / "description-expiration");
         drop_contract(root / "drop-contract");
         schema_contract(root / "schema-contract");
         seal_budget_contract(root / "seal-budget-contract");

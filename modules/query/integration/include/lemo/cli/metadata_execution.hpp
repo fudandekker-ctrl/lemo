@@ -1,5 +1,6 @@
 #pragma once
 #include "lemo/catalog/metadata_model.hpp"
+#include "lemo/common/cancellation.hpp"
 #include <functional>
 #include <optional>
 namespace lemo {
@@ -22,7 +23,7 @@ struct ManagedIcebergWriteTarget {
 };
 ManagedIcebergWriteTarget prepare_managed_iceberg_target(
     MetadataClient &, const MetadataTable &, const StatementPlan &, NativePlanningRuntime &,
-    const std::string &operation, bool pg_receipt);
+    const std::string &operation, bool pg_receipt, const CancellationContext & = {});
 // Connect the Master's selected-output callbacks to durable metadata handoff.
 PreparedClusterWrite make_cluster_metadata_write(
     CompiledQuery &&, const Endpoint &, const std::filesystem::path &,

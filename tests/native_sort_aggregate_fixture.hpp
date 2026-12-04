@@ -101,6 +101,7 @@ inline e::PlanningBorrow<const a::SortAggregateExec> sort_node(const a::Aggregat
         r.grouping_expressions,r.aggregate_expressions,r.aggregate_attributes,r.initial_input_buffer_offset,r.result_expressions,r.child);
 }
 enum class GeneratedInput { None, Duplicates, Empty, Null };
+enum class GeneratedProjection { None, Aliases, ParentOnly };
 struct Fixture {
     std::shared_ptr<NativePlanningRuntime> runtime=NativePlanningRuntime::create_native_safe();
     std::shared_ptr<NativeSparkContext> context=NativeSparkContext::create_native_safe(
@@ -117,7 +118,8 @@ struct Fixture {
     // Request-local record: every Borrow below belongs to this constructor's
     // explicit owner frame; callers export only sealed cores/native artifacts.
     Fixture(e::PlanningOwnerAccess &access,const TableDefinition &fixed,bool enabled,bool complete,bool empty=false,bool single_final=false,bool cleanup_enabled=true,
-            GeneratedInput generated=GeneratedInput::None,bool outer=false,std::optional<double> sample_fraction={}) {
+            GeneratedInput generated=GeneratedInput::None,bool outer=false,std::optional<double> sample_fraction={},
+            GeneratedProjection projection=GeneratedProjection::None) {
         BoundRelation relation{9,"orders","o",fixed};
         relation.definition.files.clear();relation.definition.object_uris.clear();
         relation.definition.file_statistics.clear();relation.definition.file_row_groups.clear();
@@ -134,7 +136,7 @@ struct Fixture {
             e::SparkPlan::Expressions{},std::optional<c::SortOrder::Ordering>{},table);
         scan->set_logical_link(logical);
         auto metadata=services->open_compile_session();
-        auto key=scan->output()[0];const auto value=scan->output()[1];
+        auto key=scan->output()[0];auto value=scan->output()[1];
         e::SparkPlan::Ptr input=scan;
         if(generated!=GeneratedInput::None) {
             check(!complete,"generated fixture retains its real Partial/Shuffle/Final pair");
@@ -152,6 +154,22 @@ struct Fixture {
                 std::optional<std::string>{},fields,logical);
             input->set_logical_link(logical);
             key=fields[0];
+        }
+        if(projection!=GeneratedProjection::None) {
+            check(generated!=GeneratedInput::None,"generated projection requires an actual Generate parent");
+            // Retain NULL generated elements; filter on the retained parent
+            // value so the oracle can distinguish filtering from expansion.
+            auto condition=native_rdd::make<c::IsNotNull>(value);
+            input=native_rdd::make<e::FilterExec>(condition,input);
+            logical=native_rdd::make<c::Filter>(condition,logical);
+            auto projected_key=native_rdd::make<c::Alias>(
+                projection==GeneratedProjection::ParentOnly?value:key,"key");
+            auto projected_value=native_rdd::make<c::Alias>(value,"value");
+            e::ProjectExec::NamedList projects{projected_key,projected_value};
+            input=native_rdd::make<e::ProjectExec>(projects,input);
+            logical=native_rdd::make<c::Project>(projects,logical);
+            input->set_logical_link(logical);
+            key=projected_key->to_attribute();value=projected_value->to_attribute();
         }
         auto count=native_rdd::make<c::AggregateExpression>(bind_native_count(metadata->connection(),value),
             c::AggregateMode::Complete,false,native_rdd::make<c::IsNull>(key));

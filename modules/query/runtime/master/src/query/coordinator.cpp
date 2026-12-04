@@ -63,11 +63,9 @@ SqlExecutionDomain::~SqlExecutionDomain() {
     try {
         scheduler_->detach();
         if(outputs_)outputs_->retire();
-        for(const auto &worker:scheduler_->cleanup_workers()) {
-            bool closed=false;
-            try{closed=scheduler_->close_query(worker);}catch(...){}
+        scheduler_->close_queries(scheduler_->cleanup_workers(),[&](const auto &worker,bool closed,std::exception_ptr) {
             try{if(closing_hooks_.finish_query)closing_hooks_.finish_query(worker,query_,closed);}catch(...){}
-        }
+        });
         if(outputs_) {outputs_->release();outputs_->retire_diagnostics(diagnostics_directory_);}
         closed_=true;
     } catch(...) {note_log_capture_failure();}
@@ -785,11 +783,15 @@ struct NetworkCoordinator::Impl {
                 adaptive_state->commit_revision(std::move(prepared), [&](const auto &installation) {
                     const auto &decision = installation.revision();
                     auto next_plan = decision.snapshot;
+                    // A safe candidate refusal must precede the DAG's install
+                    // boundary: exceptions inside that boundary are fail-stop.
+                    if (installation.proof().graph_replacement()) {
+                        const bool abort = graph_install_abort_check && graph_install_abort_check(installation.proof());
+                        check_cancelled();
+                        if (abort) throw AbortBeforeGraphWrite{};
+                    }
                     const auto install_outputs = [&] {
                         if (installation.proof().graph_replacement()) {
-                            const bool abort = graph_install_abort_check && graph_install_abort_check(installation.proof());
-                            check_cancelled();
-                            if (abort) throw AbortBeforeGraphWrite{};
                             outputs->replace_unstarted_graph(installation.proof(), decision.revised_stages);
                         } else outputs->replace_unstarted_tasks(next_plan->plan(), decision.revised_stages, &installation.proof());
                         if (job_installation) native_job->install_plan(std::move(*job_installation));
@@ -1222,20 +1224,18 @@ struct NetworkCoordinator::Impl {
                 capture_log([&] {log.append(LogRecord("master", "coordinator", "WARN", "remote_result_cleanup_unconfirmed")
                     .field("message", error.what()).context(query_context()));});
             }
-            const auto workers = task_scheduler->cleanup_workers();
-            for (const auto &node : workers) {
-                if (node.incarnation.empty()) continue;
-                bool closed = false;
+            task_scheduler->close_queries(task_scheduler->cleanup_workers(),[&](const auto &node,bool closed,std::exception_ptr error) {
                 try {
-                    // Draining is an accepted background-cleanup handoff.
-                    // Registry retains unconfirmed reservations and retries;
-                    // do not poll physical reclamation on the result path.
-                    closed = task_scheduler->close_query(node);
+                    // Draining/unknown closes retain Registry's original ledger.
+                    if(error)std::rethrow_exception(error);
                     capture_log([&] {log.append(LogRecord("master", "coordinator", "INFO", "worker_query_close")
                         .field("message", "").context(worker_context(node)).field("state", closed ? "closed" : "draining"));});
                 } catch (const std::exception &error) {
                     capture_log([&] {log.append(LogRecord("master", "coordinator", "WARN", "worker_query_close_unconfirmed")
                         .field("message", error.what()).context(worker_context(node)));});
+                } catch (...) {
+                    capture_log([&] {log.append(LogRecord("master", "coordinator", "WARN", "worker_query_close_unconfirmed")
+                        .field("message", "unknown close failure").context(worker_context(node)));});
                 }
                 try {
                     if (scheduling.finish_query) scheduling.finish_query(node,query,closed);
@@ -1244,8 +1244,11 @@ struct NetworkCoordinator::Impl {
                     // closing other Workers and draining local file readers.
                     capture_log([&] {log.append(LogRecord("master", "coordinator", "WARN", "worker_resource_cleanup_unconfirmed")
                         .field("message", error.what()).context(worker_context(node)));});
+                } catch (...) {
+                    capture_log([&] {log.append(LogRecord("master", "coordinator", "WARN", "worker_resource_cleanup_unconfirmed")
+                        .field("message", "unknown cleanup handoff failure").context(worker_context(node)));});
                 }
-            }
+            });
             {
                 std::lock_guard<SchedulingMutex<std::mutex>> lock(terminal_mutex);
                 final_executor.reset();

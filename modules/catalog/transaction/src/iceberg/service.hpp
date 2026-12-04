@@ -7,7 +7,9 @@ namespace lemo { class NetworkServer; }
 namespace lemo::metadata {
 class Service {
   public:
-    explicit Service(std::filesystem::path root, std::function<void(bool)> publication_observer = {});
+    explicit Service(std::filesystem::path root, std::function<void(bool)> publication_observer = {},
+                     std::function<void(const std::string &)> description_observer = {},
+                     std::string hudi_bridge = {});
     ~Service();
     void install_rpc(NetworkServer &server);
 

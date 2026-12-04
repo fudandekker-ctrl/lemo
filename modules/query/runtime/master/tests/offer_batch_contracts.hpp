@@ -83,7 +83,8 @@ void offer_batch_equivalence() {
         const size_t start = random();
         const TaskIdentity task{"batch-equivalence", 1, static_cast<uint32_t>(step), 0};
         const auto expected = reference.reserve(start, task, expected_hooks, eligible, readiness);
-        const auto actual = reserve_worker(batch, start, task, hooks, eligible, readiness);
+        PlacementObservation observation;
+        const auto actual = reserve_worker(batch, start, task, hooks, eligible, readiness, &observation);
         check(actual == expected && attempted == expected_attempts,
             "batch reuse changed load, rotation, compatibility, readiness, or reservation fallback");
         if (actual) {
@@ -92,6 +93,40 @@ void offer_batch_equivalence() {
             reference.update(*actual, true, batch.candidates()[*actual].occupied);
         }
     }
+}
+
+void placement_observation_contract() {
+    const SchedulingWorker worker{{"observe",1},"instance","generation",1};
+    const TaskIdentity task{"observe",0,0,0};
+    SchedulingOfferBatch offers({{worker,true,0},{worker,true,0}});
+    PlacementObservation observation;
+    unsigned reserved = 0;
+    SchedulingHooks hooks;
+    hooks.reserve = [&](const auto &,const auto &) { ++reserved; return false; };
+    check(!reserve_worker(offers,0,task,hooks,[](const auto &) { return false; },{},&observation) &&
+        observation.observed && observation.free==2 && observation.capability==2 && !observation.sender && !reserved,
+        "capability rejection was reported as capacity or invoked reservation");
+    SchedulingReadiness readiness{[](const auto &) { return false; },true};
+    check(!reserve_worker(offers,0,task,hooks,{},readiness,&observation) && observation.sender==2 &&
+        observation.balance_wait && !observation.capability && !observation.reservation && !reserved,
+        "sender or balance gate retained stale capability evidence");
+    check(!reserve_worker(offers,0,task,hooks,{},{},&observation) && observation.reservation==2 && reserved==2 &&
+        !observation.sender && !observation.balance_wait,"reservation rejection was collapsed into sender capacity");
+    offers.update(0,true,1);offers.update(1,false,0);
+    check(!reserve_worker(offers,0,task,hooks,{},{},&observation) && observation.available==1 &&
+        !observation.free && !observation.capability && reserved==2,"full and unavailable Workers were conflated");
+    offers.update(0,false,1);offers.update(0,false,1);
+    check(!reserve_worker(offers,0,task,hooks,{},{},&observation) && !observation.available,
+        "duplicate offer update corrupted availability evidence");
+    hooks.place_offers=[](auto &,size_t,const auto &) { return std::optional<size_t>{}; };
+    check(!reserve_worker(offers,0,task,hooks,{},{},&observation) && !observation.observed,
+        "custom placement without observed gates fabricated a reason");
+    hooks.place_offers=[](auto &,size_t,const auto &) -> std::optional<size_t> { throw std::runtime_error("observe failure"); };
+    rejects([&] { reserve_worker(offers,0,task,hooks,{},{},&observation); });
+    hooks.place_offers={};
+    observation.capability=99;
+    reserve_worker(offers,0,task,hooks);
+    check(observation.capability==99,"exception leaked a borrowed diagnostic observer into another placement");
 }
 
 // In-memory only: 1024 placements into 100/1000 one-slot Workers. Release a

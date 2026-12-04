@@ -1,5 +1,6 @@
 #include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/query_binding.hpp"
+#include "lemo/duckdb/binding_environment.hpp"
 #include "lemo/native_planning/fragment_compilation.hpp"
 #include "lemo/common/startup_trace.hpp"
 #include "fragment_validation.hpp"
@@ -23,6 +24,7 @@ NativeLogicalPlan plan_native_query(d::Connection &connection, d::unique_ptr<d::
     require(statement && statement->type == d::StatementType::SELECT_STATEMENT,
         "native planning first slice accepts SELECT only");
     NativeLogicalPlan result;
+    result.binding_environment=capture_native_binding_environment(connection);
     connection.context->RunFunctionInTransaction([&] {
         d::Planner planner(*connection.context);
         { StartupTrace timing("master","native.binder"); planner.CreatePlan(std::move(statement)); }
@@ -39,6 +41,7 @@ NativeLogicalPlan plan_native_query(d::Connection &connection, d::unique_ptr<d::
         result.names = std::move(planner.names); result.types = std::move(planner.types);
         result.root = std::move(planner.plan);
     });
+    validate_native_binding_environment(connection,result.binding_environment);
     return result;
 }
 } // namespace lemo

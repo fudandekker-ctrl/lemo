@@ -72,8 +72,9 @@ public:
             {"outer", batch_pp_detail::json(outer())},
             {"generatorOutput", batch_pp_detail::json(generator_output())}};
     }
-    void Trace(cppgc::Visitor *visitor) const override { Shape::Trace(visitor); fields_.Trace(visitor); metrics_.Trace(visitor); }
+    void Trace(cppgc::Visitor *visitor) const override { Shape::Trace(visitor); fields_.Trace(visitor); metrics_.Trace(visitor); visitor->Trace(native_observation_); }
     metric::SQLMetricMap metrics() const override {
+        if (native_observation_) return catalyst::CurrentAccess::get().local(native_observation_)->metrics();
         auto &cached = metrics_.get<1>();
         if (!cached) {
             auto session = catalyst::CurrentAccess::get().local(metrics_.get<0>());
@@ -85,6 +86,9 @@ public:
         }
         return cached->get().get();
     }
+    // Native views share the actual source metric, unlike ordinary PP copies.
+    PlanningBorrow<const GenerateExec> with_native_input(Ptr) const;
+    metric::SQLMetric::Ptr native_output_rows_metric(const std::shared_ptr<SparkContext> &expected_context = {}) const;
 
     InputRDDs input_rdds() const override {
         auto role = catalyst::CurrentAccess::get().cast<const CodegenSupport>(child());
@@ -145,6 +149,7 @@ protected:
         return role->produce(context, access.cast<const CodegenSupport>(self()));
     }
 private:
+    mutable cppgc::Member<const GenerateExec> native_observation_;
     Fields fields_;
 
     mutable catalyst::PlanningFields<cppgc::Member<const QueryExecutionSession>, std::optional<catalyst::QualifiedNative<metric::SQLMetricMapLease>>> metrics_;

@@ -59,6 +59,8 @@ public:
     // the exact registered Runtime and Context, including their identities.
     static NativePlanningServicesAttachment create_runtime(
         std::shared_ptr<NativePlanningRuntime>, std::shared_ptr<NativeSparkContext>);
+    // Query-owned view: every later compile/AQE session adopts this environment.
+    NativePlanningServicesAttachment with_environment(duckdb::Connection &) const;
     template<class Concrete>
     static NativePlanningServicesAttachment from(
             catalyst::QualifiedNative<std::shared_ptr<Concrete>> services) {

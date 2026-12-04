@@ -27,6 +27,7 @@ struct Payload {
     d::vector<PayloadSource> sources;
     d::vector<d::LogicalType> outputs;
     std::string plan;
+    std::string environment;
     void Serialize(d::Serializer &s) const;
     static Payload Deserialize(d::Deserializer &s);
 };
@@ -96,7 +97,8 @@ std::optional<std::vector<uint32_t>> subquery_probe_path(d::ClientContext &conte
 NativePartitionContract partitioned_subquery_contract(d::ClientContext &context, d::LogicalOperator &root,uint32_t probe,const std::vector<uint32_t> &builds);
 NativePartitionContract nested_loop_contract(d::LogicalOperator &root, NativeBroadcastJoin roles, bool extended=false,
                                             bool left_build=false);
-NativePartitionContract seeded_generator_contract(d::LogicalOperator &root);
+NativePartitionContract seeded_generator_contract(d::LogicalOperator &root,
+    const std::vector<NativeMetricsMarker> &metrics = {});
 bool local_pipeline_zero_limit(d::LogicalOperator &root);
 NativePartitionContract local_pipeline_contract(d::LogicalOperator &root, bool zero_limit = false);
 NativeTopNContract topn_contract(d::LogicalOperator &root,NativeTopNRole role,bool codec_candidate=false);

@@ -29,6 +29,8 @@ void dispatch_budget_contract() {
     check(observed && observed->prepared_tasks==2 && observed->prepared_bytes==1000 &&
         observed->query_prepared_tasks==1 && observed->query_prepared_bytes==600 &&
         observed->limits.query_prepared_tasks==1,"budget snapshot changed scope or units");
+    check(observed->blockers(true,1).global_count && observed->blockers(true,1).query_count,
+        "full preparation count limits were not diagnosed");
     auto alias=a;a.reset();
     check(!budget.prepare("a",1),"shared credit released before its last owner");
     alias.reset();b.reset();check(bool(budget.prepare("a",1024)),"ready credits leaked");
@@ -42,6 +44,22 @@ void dispatch_budget_contract() {
     check(empty && !empty->prepared_tasks && !empty->sends && !empty->query_sends,
         "budget observation retained or fabricated credits");
     rejects([&]{budget.send("a",1025,w1);});
+    DispatchPipelineLimits byte_limits;
+    byte_limits.prepared_bytes=byte_limits.query_prepared_bytes=1000;
+    byte_limits.send_bytes=byte_limits.query_send_bytes=byte_limits.worker_send_bytes=1000;
+    DispatchBudget bytes(byte_limits);
+    auto prepared=bytes.prepare("bytes",600), sending=bytes.send("bytes",600,w1);
+    const auto sample=bytes.snapshot("bytes");
+    const auto prepare_blocked=sample->blockers(true,401), send_blocked=sample->blockers(false,401);
+    check(prepare_blocked.global_bytes && prepare_blocked.query_bytes && !prepare_blocked.global_count &&
+        !prepare_blocked.query_count && send_blocked.global_bytes && send_blocked.query_bytes &&
+        !send_blocked.global_count && !send_blocked.query_count,"byte headroom was mistaken for available admission");
+    check(!sample->blockers(true,400).global_bytes && !sample->blockers(false,400).query_bytes &&
+        !sample->blockers(false,UINT64_MAX).global_count && sample->blockers(false,UINT64_MAX).global_bytes,
+        "quota observation lost exact-fit or overflow boundary");
+    prepared.reset();sending.reset();
+    check(!bytes.snapshot("bytes")->blockers(true,401).query_bytes &&
+        !bytes.snapshot("bytes")->blockers(false,401).global_bytes,"released credits left stale quota blockers");
 }
 struct PipelineReplies {
     struct Reply { std::promise<int> promise;std::function<void()> done;std::shared_ptr<void> lease; };
@@ -85,7 +103,64 @@ public:
 private:
     std::shared_ptr<PipelineReplies> replies_;
 };
+void placement_wait_diagnostics() {
+    for (unsigned mode=0;mode<3;++mode) {
+        TaskSchedulerImpl owner;
+        auto backend=std::make_unique<AsyncBackend>();auto *remote=backend.get();
+        remote->nodes.resize(1);remote->nodes.front().slots=1;
+        const auto worker=remote->nodes.front().descriptor();
+        std::atomic<unsigned> reservations{0};
+        SchedulingHooks resources;
+        resources.discover=[worker] { return std::vector<SchedulingWorker>{worker}; };
+        resources.offers=[worker,mode] { return std::vector<SchedulingCandidate>{{worker,true,mode==0?1U:0U}}; };
+        resources.reserve=[&](const auto &,const auto &) { ++reservations;return false; };
+        resources.release=[](const auto &,const auto &) {};
+        resources.valid=[](const auto &) { return true; };
+        resources.accept=[](const auto &,const auto &action) {action();return true;};
+        resources.finish_query=[](const auto &,const auto &,bool) {};
+        NetworkSchedulingCallbacks callbacks;
+        callbacks.check_cancelled=[]{};callbacks.submit_fenced=[](const auto &action) {action();};
+        callbacks.prepare_task=[](RemoteTask task) {return make_remote_task_snapshot(std::move(task));};
+        callbacks.read_result=[](const auto &,const auto &,const auto &) {return std::vector<std::string>{};};
+        callbacks.confirm_result=[](const auto &,const auto &,const auto &,const auto &) {return PreparedTaskResult{[]{}};};
+        callbacks.event=[](const auto &) {};
+        auto query=owner.create_query("wait-gate",{},resources,lemo::test::with_dispatch(callbacks),std::move(backend));
+        query->initialize();
+        if(mode==1) {auto lock=query->lock_state();remote->nodes.front().task_protocol=1;}
+        for(uint32_t stage=7;stage<(mode==0?27U:8U);++stage)
+            query->submit_tasks({stage,3},{simulated_task("wait-gate",stage,0)});
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        bool observed=false;
+        while(!observed) {
+            check(std::chrono::steady_clock::now()<deadline,"placement wait diagnostic deadline");
+            std::istringstream lines(owner.diagnostics());std::string line;
+            while(std::getline(lines,line)) {
+                if(mode==0)observed=observed || (line.rfind("offers \"wait-gate\" ",0)==0 &&
+                    line.find("workers=1 available=1 free=0")!=line.npos);
+                else observed=observed || (line.rfind("wait \"wait-gate\" stage=7 round=3 task=0 phase=send",0)==0 &&
+                    line.find("placement=last_attempt")!=line.npos &&
+                    line.find(mode==1?"capability_rejections=1":"reservation_rejections=1")!=line.npos);
+            }
+            if(!observed)std::this_thread::yield();
+        }
+        if(mode==0) {
+            bool truncated=false;
+            while(!truncated) {
+                check(std::chrono::steady_clock::now()<deadline,"wait sample truncation deadline");
+                const auto text=owner.diagnostics();
+                truncated=text.find("wait_samples=16 waits_truncated=1")!=text.npos;
+                if(!truncated)std::this_thread::yield();
+            }
+        }
+        {auto lock=query->lock_state();const auto before=reservations.load();
+            for(unsigned i=0;i<4;++i)(void)owner.diagnostics();
+            check(reservations==before,"diagnostic request performed a resource reservation");}
+        check(mode==2 || !reservations,"capacity or capability failure reached reservation");
+        query->abandon(true);query->detach();
+    }
+}
 void dispatch_pipeline_contract(const fs::path &) {
+    placement_wait_diagnostics();
     DispatchPipelineLimits limits;
     limits.prepared_tasks=64;limits.query_prepared_tasks=48;
     limits.sends=64;limits.query_sends=32;limits.worker_sends=1;
@@ -136,6 +211,13 @@ void dispatch_pipeline_contract(const fs::path &) {
     };
     wait([&]{return slow.entered && replies->outstanding==32;});
     wait([&] {
+        const auto text=owner.diagnostics();std::istringstream lines(text);std::string line;
+        while(std::getline(lines,line)) if(line.rfind("wait \"pipeline-main\" ",0)==0 &&
+            line.find("phase=send")!=line.npos && line.find("query_count_blocked=1")!=line.npos &&
+            line.find("charge_bytes=0")==line.npos) return true;
+        return false;
+    });
+    wait([&] {
         std::istringstream lines(owner.diagnostics());std::string line;
         while(std::getline(lines,line)) {
             if(line.rfind("query \"pipeline-main\" ",0)!=0 || line.find("unavailable=")!=line.npos)continue;
@@ -177,6 +259,10 @@ void dispatch_pipeline_contract(const fs::path &) {
     slow.open();replies->resume();bool done=false;
     wait([&]{for(const auto &event:lemo::test::observe_scheduler(*main)) {check(event.kind==TaskSetEventKind::Completed && event.results.size()==256,"pipeline lost Tasks");done=true;}return done;});
     main->detach();
+    wait([&] {
+        const auto text=owner.diagnostics();
+        return text.find("wait \"pipeline-main\"")==text.npos;
+    });
     {std::lock_guard<std::mutex> lock(ledger);check(reservations.empty(),"pipeline leaked reservations");}
     check(replies->sends==257 && !replies->outstanding,"pipeline duplicated sends or leaked in-flight work");
     std::vector<std::shared_ptr<TaskSchedulerQuery>> diagnostic_queries;

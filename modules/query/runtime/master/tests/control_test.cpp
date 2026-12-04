@@ -48,6 +48,7 @@ void async_completion_notification() {
     }
 }
 void offer_batch_contract() {
+    placement_observation_contract();
     const SchedulingWorker worker{{"worker", 1}, "instance", "generation", 1};
     const TaskIdentity task{"offers", 0, 0, 0};
     std::vector<SchedulingCandidate> candidates{{worker, false, 0}, {worker, true, 1}, {worker, true, 0}, {worker, true, 0}};
@@ -267,6 +268,93 @@ void backend_close(const fs::path &root) {
             "cleanup changed Worker or Query identity");
     check(ledger_changes == 0, "Backend close bypassed Coordinator resource reconciliation");
 }
+// Real scheduler/backend boundary; only remote close replies are controlled.
+void parallel_query_close() {
+    struct Probe {
+        std::mutex mutex;std::condition_variable changed;
+        bool release_wave=false,release_first=false;
+        unsigned entered=0,active=0,maximum=0,finished=0;
+        std::map<uint16_t,std::pair<bool,std::exception_ptr>> outcomes;
+        std::vector<SchedulingWorker> requests;
+        std::exception_ptr remote_error=std::make_exception_ptr(NetworkError("close reply unknown"));
+        void open() {std::lock_guard<std::mutex> lock(mutex);release_wave=release_first=true;changed.notify_all();}
+        void await(const std::function<bool()> &ready,const char *message) {
+            std::unique_lock<std::mutex> lock(mutex);
+            check(changed.wait_for(lock,std::chrono::seconds(5),ready),message);
+        }
+    };
+    class CloseBackend final : public AsyncBackend {
+    public:
+        explicit CloseBackend(std::shared_ptr<Probe> probe):probe_(std::move(probe)) {}
+        bool close_query(const SchedulingWorker &worker,const std::string &query) override {
+            check(query=="parallel-close" && worker.incarnation=="historical" && worker.registration=="original",
+                "close batch rediscovered or changed its owned registration");
+            const auto index=worker.endpoint.port-1000;
+            std::unique_lock<std::mutex> lock(probe_->mutex);
+            probe_->requests.push_back(worker);++probe_->entered;++probe_->active;
+            probe_->maximum=std::max(probe_->maximum,probe_->active);probe_->changed.notify_all();
+            if(index<4)probe_->changed.wait(lock,[&] {return probe_->release_wave;});
+            if(index==0)probe_->changed.wait(lock,[&] {return probe_->release_first;});
+            --probe_->active;++probe_->finished;probe_->changed.notify_all();
+            if(index==2)std::rethrow_exception(probe_->remote_error);
+            return index!=3;
+        }
+    private:
+        std::shared_ptr<Probe> probe_;
+    };
+    for(unsigned mode=0;mode<3;++mode) {
+        auto probe=std::make_shared<Probe>();
+        std::atomic<bool> cancelled{false};
+        NetworkSchedulingCallbacks hooks;
+        hooks.prepare_task=[](RemoteTask task) {return make_remote_task_snapshot(std::move(task));};
+        hooks.check_cancelled=[&] {if(cancelled)throw Cancelled();};
+        hooks.submit_fenced=[](const auto &action) {action();};hooks.event=[](const auto &) {};
+        hooks.read_result=[](const auto &,const auto &,const auto &) {return std::vector<std::string>{};};
+        hooks.confirm_result=[](const auto &,const auto &,const auto &,const auto &) {return PreparedTaskResult{[]{}};};
+        std::shared_ptr<TaskSchedulerQuery> query;
+        { // Closing still works after the host is gone: the detached handle owns its cleanup pool.
+            TaskSchedulerImpl owner;
+            query=owner.create_query("parallel-close",{},{},lemo::test::with_dispatch(hooks),std::make_unique<CloseBackend>(probe));
+            query->initialize();
+            rejects([&] {query->close_queries({},[](const auto &,bool,std::exception_ptr) {});});
+            if(mode==1){cancelled=true;query->abandon(true);}
+            query->detach();
+        }
+        std::vector<SchedulingWorker> workers;
+        for(uint16_t i=0;i<10;++i)workers.push_back({{"close",static_cast<uint16_t>(1000+i)},"historical","original",1});
+        const auto observer_error=std::make_exception_ptr(std::runtime_error("close observer failure"));
+        auto running=std::async(std::launch::async,[&,query,workers] {
+            const auto caller=std::this_thread::get_id();
+            try {
+                query->close_queries(workers,[&](const auto &worker,bool closed,std::exception_ptr error) {
+                    check(std::this_thread::get_id()==caller,"close observer ran on a pool thread");
+                    {std::lock_guard<std::mutex> lock(probe->mutex);
+                        check(probe->outcomes.emplace(worker.endpoint.port,std::make_pair(closed,error)).second,
+                            "close batch reported the same target twice");probe->changed.notify_all();}
+                    if(mode==2 && worker.endpoint.port==1001)std::rethrow_exception(observer_error);
+                });
+                return std::exception_ptr{};
+            } catch(...) {return std::current_exception();}
+        });
+        struct Open {std::shared_ptr<Probe> probe;~Open(){probe->open();}} open{probe};
+        probe->await([&] {return probe->entered==4;},"first close window did not run concurrently");
+        {std::lock_guard<std::mutex> lock(probe->mutex);
+            check(probe->active==4 && probe->maximum==4,"close window exceeded or lost its bound");
+            probe->release_wave=true;probe->changed.notify_all();}
+        probe->await([&] {return probe->outcomes.size()==9;},"oldest close blocked other completions or window refill");
+        check(running.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready,
+            "close batch returned before its last accepted RPC drained");
+        probe->open();const auto error=running.get();
+        check(error==(mode==2?observer_error:std::exception_ptr{}),"close batch changed observer error or query cancellation");
+        {std::lock_guard<std::mutex> lock(probe->mutex);
+            check(probe->entered==10 && probe->finished==10 && !probe->active && probe->maximum<=4 &&
+                probe->outcomes.size()==10 && probe->outcomes.at(1002).second==probe->remote_error &&
+                !probe->outcomes.at(1002).first && !probe->outcomes.at(1003).first && !probe->outcomes.at(1003).second,
+                "partial close failure lost targets or treated unknown/draining as closed");
+            for(const auto &outcome:probe->outcomes)if(outcome.first!=1002 && outcome.first!=1003)
+                check(outcome.second.first && !outcome.second.second,"confirmed close changed identity/outcome");}
+    }
+}
 enum class RecoveryScenario { None, SingleLoss, StaleConsumer, ConcurrentConsumers, Cancel, Preselected, WorkerLoss, WorkerLossNoDemand, SharedOutputLoss, SharedSingleOutputLoss };
 void optional_preparation_contract() {
     using Clock = OptionalPreparation::Clock;
@@ -383,15 +471,30 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
     std::vector<uint32_t> unstarted;
     for (const auto &stage : plan.stages) unstarted.push_back(stage.id);
     {
-        DAGScheduler failed_install(initial_definition, outputs);
         auto refused = make_plan_snapshot(plan, "dag");
         const std::weak_ptr<const ExecutionPlanSnapshot> refused_lifetime = refused;
-        rejects([&] { failed_install.replace_unstarted_tasks(refused, unstarted, [] {
-            throw std::runtime_error("injected output install failure");
-        }); });
+        for (const bool cancelled : {false, true}) {
+            DAGScheduler stopped(initial_definition, outputs);
+            const auto error = cancelled ? std::make_exception_ptr(Cancelled()) :
+                std::make_exception_ptr(std::runtime_error("injected output install failure"));
+            try {
+                stopped.replace_unstarted_tasks(refused, unstarted, [&] { std::rethrow_exception(error); });
+                check(false, "failed installation returned success");
+            } catch (...) { check(std::current_exception() == error, "installation replaced its original error"); }
+            bool installed = false;
+            unsigned factories = 0;
+            DAGScheduler::Callbacks stopped_hooks;
+            stopped_hooks.make_task = [&](const PlanStage &, const PlanTask &) -> RemoteTask {
+                ++factories;
+                throw std::runtime_error("aborted DAG reached task preparation");
+            };
+            rejects([&] { stopped.replace_unstarted_tasks(refused, unstarted, [&] { installed = true; }); });
+            rejects([&] { stopped.submit_ready(scheduler, stopped_hooks); });
+            rejects([&] { stopped.run(scheduler, stopped_hooks); });
+            check(!installed && !factories, "failed task installation accepted another plan or prepared work");
+        }
         refused.reset();
         check(refused_lifetime.expired(), "failed DAG install retained the rejected version");
-        failed_install.abort(false);
     }
     auto installed_definition = make_plan_snapshot(plan, "dag");
     const std::weak_ptr<const ExecutionPlanSnapshot> installed_lifetime = installed_definition;
@@ -558,6 +661,20 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
     check(lemo::test::observe_scheduler(scheduler).empty(), "completion delivered twice");
     rejects([&] { scheduler.submit_tasks({30, 1}, {request(30)}); });
     if (repair_failure) check(gate->producer_recomputed, "producer was not repaired beside the running sibling");
+    const auto *retained = outputs.find(40,0);
+    const auto materialization = outputs.materialization_snapshot(40);
+    const auto loss_count = worker_loss_events;
+    dag.abort(false);dag.abort(true);
+    TaskSetEvent late;
+    late.kind = TaskSetEventKind::Completed;
+    late.execution = {40,1};
+    late.task_set = empty;
+    dag.handle_events(scheduler, hooks, {late}, {gate->nodes[0].descriptor()});
+    check(!dag.output_lost(retained->local.identity, scheduler, hooks, "late loss after abort") &&
+        outputs.find(40,0) == retained && outputs.materialization_snapshot(40) == materialization &&
+        worker_loss_events == loss_count, "aborted DAG consumed late completion or output loss");
+    rejects([&] { dag.submit_ready(scheduler, hooks); });
+    rejects([&] { dag.run(scheduler, hooks); });
     scheduler.detach();
 }
 RemoteTask simulated_task(const std::string &query, uint32_t stage, uint32_t task) {

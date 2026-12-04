@@ -33,6 +33,7 @@
 #include <iomanip>
 #include <iostream>
 #include <sstream>
+#include <set>
 #include <thread>
 #include <unistd.h>
 using namespace lemo;
@@ -334,6 +335,15 @@ void query_admission_contract(const fs::path &root,const fs::path &file) {
     const auto cancelled=query_status_until([&]{return client.wait_query(ids.at(limit+1),500);},
         std::chrono::steady_clock::now()+std::chrono::seconds(5));
     check(cancelled.state=="cancelled" && cancelled.sqlstate=="57014","queued cancellation was not immediately observable");
+    // A cancellation request does not terminate a non-cooperating resolver.
+    // Its caller must still count against admission until the real exit.
+    client.cancel_query(ids.at(0));
+    const auto active_cancelled=query_status_until([&]{return client.query_status(ids.at(0));},
+        std::chrono::steady_clock::now()+std::chrono::seconds(5));
+    const auto still_queued=query_status_until([&]{return client.query_status(ids.at(limit));},
+        std::chrono::steady_clock::now()+std::chrono::seconds(5));
+    check(active_cancelled.state=="running" && still_queued.state=="queued",
+          "accepted planning cancellation returned capacity before resolver exit");
     release(0);await_entry(limit);
     {
         std::lock_guard<std::mutex> lock(mutex);
@@ -625,6 +635,125 @@ public:
         return grpc::Status::OK;
     }
 };
+void planning_read_rpc_capacity_contract(const fs::path &root,const fs::path &file) {
+    constexpr size_t limit=64;
+    const auto query=test::scan_query_fixture("a",TableDefinition({file},{{1,"k",{TypeKind::BigInt},false}}));
+    for(bool writing:{false,true}) {
+        const auto directory=root/(writing?"write":"select");
+        ReadAcquisitionPeer peer;
+        grpc::ServerBuilder builder;int port=0;
+        builder.AddListeningPort("127.0.0.1:0",grpc::InsecureServerCredentials(),&port);
+        builder.RegisterService(&peer);auto rpc=builder.BuildAndStart();
+        check(bool(rpc) && port>0,"capacity acquisition peer did not listen");
+        struct StopPeer {ReadAcquisitionPeer &peer;grpc::Server &rpc;
+            ~StopPeer(){peer.open();rpc.Shutdown();rpc.Wait();}} stop_peer{peer,*rpc};
+        const Endpoint endpoint{"127.0.0.1",static_cast<uint16_t>(port)};
+        MetadataReadManager manager(endpoint,directory/"metadata-reads");
+        manager.activate([](const auto &,const auto &,auto){throw std::runtime_error("unexpected capacity participant");});
+        auto scope=manager.create();manager.stop();
+        std::mutex mutex;std::condition_variable changed;
+        std::set<std::string> entered;
+        size_t active=0,peak=0;
+        bool rpc_exited=false,exit_open=false,fillers_open=false;
+        const auto lower=[&](const NativeQuery &,uint32_t,const std::string &principal,
+                             const PlanningCheck &cancelled)->CompiledQuery {
+            {
+                std::lock_guard<std::mutex> guard(mutex);
+                entered.insert(principal);++active;peak=std::max(peak,active);changed.notify_all();
+            }
+            struct Exit {
+                std::mutex &mutex;std::condition_variable &changed;size_t &active;
+                ~Exit(){std::lock_guard<std::mutex> guard(mutex);--active;changed.notify_all();}
+            } exit{mutex,changed,active};
+            if(principal=="rpc") {
+                try {
+                    scope->acquire({"local","default","a"},7,"fixed-table",{},false,cancelled);
+                    throw std::runtime_error("capacity RPC unexpectedly acquired its blocked source");
+                } catch(const Cancelled &) {
+                    scope->finish(false);
+                    std::unique_lock<std::mutex> guard(mutex);
+                    rpc_exited=true;changed.notify_all();
+                    // Model actual resolver cleanup after its client wait has
+                    // exited. Admission must not equate those two boundaries.
+                    changed.wait(guard,[&]{return exit_open;});
+                    throw;
+                }
+            }
+            if(principal!="queued") {
+                std::unique_lock<std::mutex> guard(mutex);
+                changed.wait(guard,[&]{return fillers_open;});
+            }
+            cancelled();
+            throw ClusterQueryError("22012","capacity control stops before compilation");
+        };
+        auto service=std::make_unique<ClusterQueryService>(Endpoint{"127.0.0.1",0},"127.0.0.1",directory/"master",
+            NetworkOptions{},5000,lower,QueryConsumptionOptions{},ClusterReadContextResolver{},std::vector<ClusterCatalogSource>{},
+            [&](const StatementPlan &statement,uint32_t partitions,const std::string &principal,
+                const std::string &,bool,const PlanningCheck &cancelled,PlanningJobExecutor &)->PreparedClusterWrite {
+                (void)lower(statement.query,partitions,principal,cancelled);
+                throw std::runtime_error("cancelled capacity write reached publication preparation");
+            });
+        struct OpenGates {
+            std::mutex &mutex;std::condition_variable &changed;bool &exit_open,&fillers_open;ReadAcquisitionPeer &peer;
+            ~OpenGates(){ {std::lock_guard<std::mutex> guard(mutex);exit_open=true;fillers_open=true;changed.notify_all();}peer.open(); }
+        } gates{mutex,changed,exit_open,fillers_open,peer};
+        const auto await=[&](const std::function<bool()> &ready,const char *message) {
+            std::unique_lock<std::mutex> guard(mutex);
+            check(changed.wait_for(guard,std::chrono::seconds(5),ready),message);
+        };
+        ClusterClient client(service->endpoint(),1000);
+        const auto status=[&](const std::string &query_id) {
+            return query_status_until([&]{return client.query_status(query_id);},
+                std::chrono::steady_clock::now()+std::chrono::seconds(5));
+        };
+        SourceBinding target{"target",{{1,"k",{TypeKind::BigInt},false}},SourceSnapshot{"target",1,"/target",1}};
+        const auto id=writing?client.submit_write("capacity-read-rpc",1,"rpc",{query,target}):client.submit_plan(1,"rpc",query);
+        peer.await([&]{return peer.entered;},"capacity query did not enter metadata RPC");
+        for(size_t i=1;i<limit;++i) {
+            const auto principal="filler-"+std::to_string(i);
+            client.submit_plan(1,principal,query);
+            await([&]{return entered.count(principal)!=0;},"capacity filler did not enter planning");
+        }
+        const auto queued=client.submit_plan(1,"queued",query);
+        check(status(queued).state=="queued","capacity probe bypassed full caller admission");
+        client.cancel_query(id);
+        await([&]{return rpc_exited;},"planning cancellation did not exit its metadata client wait");
+        {
+            std::lock_guard<std::mutex> guard(peer.mutex);
+            check(!peer.opened && !peer.returned,"client cancellation depended on the remote operation exiting");
+        }
+        check(status(id).state=="running" && status(queued).state=="queued",
+              "RPC client exit prematurely returned the still-active resolver's caller");
+        {
+            std::lock_guard<std::mutex> guard(mutex);
+            check(active==limit && peak==limit && !entered.count("queued"),"cancellation changed active caller accounting");
+            exit_open=true;changed.notify_all();
+        }
+        await([&]{return entered.count("queued")!=0;},"actual cancelled caller exit did not admit the queued query");
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        const auto terminal=[&](const std::string &query_id) {
+            for(;;) {
+                const auto status=query_status_until([&]{return client.query_status(query_id);},deadline);
+                if(status.state=="failed" || status.state=="cancelled")return status;
+                check(std::chrono::steady_clock::now()<deadline,"capacity query did not reach its terminal outcome");
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        };
+        check(terminal(id).state=="cancelled" && terminal(queued).sqlstate=="22012",
+              "returned caller changed cancellation or the independent queued query outcome");
+        {
+            std::lock_guard<std::mutex> guard(mutex);
+            check(peak==limit,"caller admission exceeded its limit during cancellation");
+            fillers_open=true;changed.notify_all();
+        }
+        unsigned journals=0;
+        for(const auto &entry:fs::directory_iterator(directory/"metadata-reads"))if(entry.path().extension()==".read")++journals;
+        check(journals==1,"caller exit erased an unknown remote acquisition identity");
+        service.reset();
+        std::cout<<"PASS planning RPC cancellation capacity: "<<(writing?"write":"SELECT")
+                 <<" 64 callers, client exit retains slot, actual exit admits peer\n";
+    }
+}
 void planning_read_rpc_cancellation_contract(const fs::path &root,const fs::path &file) {
     const auto query=test::scan_query_fixture("a",TableDefinition({file},{{1,"k",{TypeKind::BigInt},false}}));
     for(bool writing:{false,true}) for(unsigned mode:{0u,1u,2u}) for(bool pin_first:{false,true}) {
@@ -765,6 +894,7 @@ int main() {
         preparation_cleanup_contract(root/"preparation-cleanup",planning_source);
         coordinator_construction_cleanup_contract(root/"coordinator-construction-cleanup");
         planning_read_rpc_cancellation_contract(root/"planning-read-rpc",planning_source);
+        planning_read_rpc_capacity_contract(root/"planning-read-capacity",planning_source);
         // Two physical files retain the former 33-occurrence bag without
         // depending on the retired source-partition callback to pack it.
         std::vector<fs::path> scan_files;
@@ -805,7 +935,7 @@ int main() {
                 check(principal=="reader","unrecognized frontend principal");
                 const std::vector<fs::path> files=!bound.native_blocks.back().aggregation?scan_files:std::vector<fs::path>{source};
                 return compile_native_query(bound,{{"orders",TableDefinition(files,raw_schema())}},partitions);
-            },QueryConsumptionOptions{120000,250},[&](const std::vector<std::string> &names,const std::string &principal) {
+            },QueryConsumptionOptions{120000,250},[&](const std::vector<std::string> &names,const std::string &principal,const lemo::PlanningCheck &) {
                 check(names==std::vector<std::string>{"orders"} && principal=="reader","invalid read authorization");
                 return std::vector<SourceBinding>{source_binding("orders",TableDefinition({source},raw_schema()))};
             });

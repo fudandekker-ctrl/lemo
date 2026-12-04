@@ -173,7 +173,7 @@ master 按查询接纳优先级、查询内 Stage ID 排序已就绪 TaskSet，�
 
 ### 按需派发快照
 
-`cluster-diagnostics` 在原诊断段之外追加 `LEMO_DISPATCH 1`。只在收到请求时读取现有状态，不增加后台轮询、逐任务日志或调度热路径计数器。诊断读取对查询句柄注册表、共享调度状态和额度锁均使用非等待尝试；繁忙时分别显示 `unavailable=scheduler_busy`、`unavailable=query_busy` 或 `budget_unavailable=budget_busy`（全局行使用 `unavailable=budget_busy`），不能把未取得的计数解释成零。`query_busy` 表示该查询的状态快照未取得共享调度状态锁，也可能由其他查询的状态事务或调度轮次占锁导致，不能据此判定该查询自身有慢操作。
+`cluster-diagnostics` 在原诊断段之外追加 `LEMO_DISPATCH 1`。只在收到请求时读取队列和额度，不增加后台轮询或逐任务日志。放置路径仅在已有候选遍历中累计本次门槛观测，每个TaskSet最多保留一份失败放置摘要；诊断本身不遍历Worker或调用预留/资格/发送回调。诊断读取对查询句柄注册表、共享调度状态和额度锁均使用非等待尝试；繁忙时分别显示 `unavailable=scheduler_busy`、`unavailable=query_busy` 或 `budget_unavailable=budget_busy`（全局行使用 `unavailable=budget_busy`），不能把未取得的计数解释成零。`query_busy` 表示该查询的状态快照未取得共享调度状态锁，也可能由其他查询的状态事务或调度轮次占锁导致，不能据此判定该查询自身有慢操作。
 
 | 字段 | 含义与边界 |
 |---|---|
@@ -185,6 +185,14 @@ master 按查询接纳优先级、查询内 Stage ID 排序已就绪 TaskSet，�
 | `*_limit` | 相应全局或查询额度上限；全局行另展示单 Worker 发送上限，不遍历所有 Worker 统计其占用 |
 
 全局行与各查询行的额度分别读取；队列和额度也分别取样，不承诺跨锁原子快照。诊断最多检查256个调度器查询条目、每查询1024个TaskSet，`sampled_entries` / `sampled_tasksets` 表示采样量，`truncated=1` 表示后续条目未计入；已过期弱引用不产生查询行，`query_entries` 不是存活查询数。截断或繁忙时不外推完整总量。准备/发送接近上限可辅助解释等待，不能据此断言唯一原因、实际 CPU/内存压力或应当扩容。
+
+查询行追加 `dag_handoff`（DAG 正在交接、该查询暂停推进）、`stopped`（已停止/失败/退出派发）、`wait_samples` 和 `waits_truncated`。每查询最多16条 `wait` 明细，来自已采样活跃TaskSet的首个待准备任务和一个就绪任务；若有仍匹配同一准备对象的失败放置样本，优先展示该任务。停止的查询不再输出等待明细。未采样任务不能由这些行推断原因。
+
+- `wait "query" stage=… round=… task=… phase=prepare|send charge_bytes=…` 标识逻辑任务与Stage轮次；不是已分配Attempt或全查询的唯一阻塞原因。`global_count_blocked` / `query_count_blocked` 和 `global_bytes_blocked` / `query_bytes_blocked` 按同一查询额度快照及该任务的计费字节分别核对全局/查询的准备或发送门槛。字节尚未计算时显示 `quota_unavailable=charge_unknown`，锁忙时显示 `quota_unavailable=budget_busy`；缺失不等于没有阻塞。发送明细的额度字段不含单Worker额度。
+- `placement=last_attempt age_ms=…` 是该任务最近一次真实失败放置中执行到的检查，不是当前资源快照。`workers` 是该轮候选数，`available` 是成员/调度允许使用的候选数，`free` 是其中尚有槽位的候选数。`capability_rejections` 包含实际资格谓词拒绝（协议/传输能力及Busy重选目标约束），`sender_rejections` 表示发送就绪谓词拒绝（含单Worker发送额度），`reservation_rejections` 表示权威预留拒绝，`balance_wait=1` 表示没有进入更高负载组；同一轮可以有多类拒绝。只统计访问到的候选，满载或不可用候选未做能力检查，不能把零次拒绝当作全体兼容。成功派发、更换准备对象或退役后不沿用该样本；没有可用观测或自定义放置没有经过内置检查时显示 `placement=unobserved`。
+- `offers "query" evidence=last_offer age_ms=… workers=… available=… free=…` 保留该查询最近一次实际资源offer轮次的候选门槛，包括没有空槽、未进入逐任务放置的情况。`available=0` 和 `available>0 free=0` 分别说明该轮没有可用候选、可用候选没有余槽；不证明能力匹配、当前仍满载或死锁。该行与 `wait` 中的放置观测有各自年龄，不能拼成一个原子决定。
+
+当前额度条件、历史offer及历史放置分别表达。所有阻塞字段为0也不保证立即派发，仍可能等待DAG交接、准备/发送工作池、调度轮次、Busy冷却或状态变化。需要结合多次采样和Attempt事件判断；不据单条诊断更改并发、扩容或释放未知占用。
 
 Stage 状态与轮次由 master 内存维护，当前不生成 `stages.log` 或 `stage-rounds/` 恢复标记。查询目录 `events.log` 记录 Attempt 事件，并以 `round=N` 关联执行轮次；诊断文件不授权 master 重启后接管查询。有效数据统计只使用验收并选中的完整输出，不累加历史失败或重复 Attempt。
 

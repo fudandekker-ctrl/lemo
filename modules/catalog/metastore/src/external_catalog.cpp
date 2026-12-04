@@ -63,7 +63,9 @@ struct Temporary {
     }
     ~Temporary() { std::error_code ec; fs::remove_all(path, ec); }
 };
-void hudi(const std::string &bridge, const fs::path &table, const fs::path &result, const fs::path &log) {
+void hudi(const std::string &bridge, const fs::path &table, const fs::path &result, const fs::path &log,
+          const std::function<void()> &cancelled) {
+    if(cancelled)cancelled();
     if (!fs::is_regular_file(bridge)) fail(MetadataErrorCode::Unsupported, "provision native Hudi bridge before describing tables");
     std::vector<std::string> args{bridge, "describe", table.string(), result.string()};
     std::vector<char *> argv; for (auto &arg : args) argv.push_back(arg.data()); argv.push_back(nullptr);
@@ -74,19 +76,30 @@ void hudi(const std::string &bridge, const fs::path &table, const fs::path &resu
     int code = setup ? setup : posix_spawn(&pid, bridge.c_str(), &actions, nullptr, argv.data(), environ);
     posix_spawn_file_actions_destroy(&actions);
     if (code) fail(MetadataErrorCode::IO, "cannot start native Hudi metadata bridge");
+    struct Child {
+        pid_t pid;
+        ~Child() {
+            if(pid<=0)return;
+            kill(pid,SIGKILL);
+            while(waitpid(pid,nullptr,0)==-1 && errno==EINTR) {}
+        }
+    } child{pid};
     int status = 0;
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     while (true) {
+        if(cancelled)cancelled();
         auto waited = waitpid(pid, &status, WNOHANG);
-        if (waited == pid) break;
-        if (waited == -1 && errno != EINTR) fail(MetadataErrorCode::IO, "wait for Hudi metadata bridge");
+        if (waited == pid) {child.pid=-1;break;}
+        if (waited == -1 && errno != EINTR) {
+            if(errno==ECHILD)child.pid=-1;
+            fail(MetadataErrorCode::IO, "wait for Hudi metadata bridge");
+        }
         if (std::chrono::steady_clock::now() >= deadline) {
-            kill(pid, SIGKILL);
-            while (waitpid(pid, &status, 0) == -1 && errno == EINTR) {}
             fail(MetadataErrorCode::IO, "native Hudi metadata bridge timed out");
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
+    if(cancelled)cancelled();
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) fail(MetadataErrorCode::IO, "native Hudi metadata bridge failed");
 }
 }
@@ -160,10 +173,24 @@ bool CatalogRouter::exists(const MetadataTable &t) const {
 }
 MetadataTableDescription CatalogRouter::table(const MetadataTable &t, const std::string &version) const {
     if (!external(t.catalog)) return internal_.table(t,version);
+    return read_description(prepare_description(t,version));
+}
+CatalogRouter::DescriptionRead CatalogRouter::prepare_description(const MetadataTable &t, const std::string &version) const {
     if (!version.empty()) fail(MetadataErrorCode::Unsupported, "external historical descriptions unsupported");
-    auto m = mount(t.catalog);
-    if (!marker(m,directory(m,t.ns,t.name))) fail(MetadataErrorCode::NotFound, "source table marker absent");
-    try { return load(m,t); }
+    if(!identifier(t.catalog) || !identifier(t.ns) || !identifier(t.name))
+        fail(MetadataErrorCode::Validation,"invalid source identifier");
+    return {mount(t.catalog),t};
+}
+MetadataTableDescription CatalogRouter::read_description(DescriptionRead read, const std::function<void()> &cancelled) const {
+    if(cancelled)cancelled();
+    try {
+        if (!marker(read.mount_,directory(read.mount_,read.table_.ns,read.table_.name)))
+            fail(MetadataErrorCode::NotFound, "source table marker absent");
+        if(cancelled)cancelled();
+        auto result=load(read.mount_,read.table_,cancelled);
+        if(cancelled)cancelled();
+        return result;
+    }
     catch (const fs::filesystem_error &e) { fail(MetadataErrorCode::IO,e.what()); }
 }
 MetadataTableDescription CatalogRouter::table_layout(const MetadataTable &t, const std::string &version) const {
@@ -215,7 +242,8 @@ void CatalogRouter::manage(const std::string &op,const std::string &verb,const s
         fail(MetadataErrorCode::Unsupported,"external catalog is read-only; use explicit detach");
     internal_.manage(op,verb,name,ns,props);
 }
-MetadataTableDescription CatalogRouter::load(const Mount &m,const MetadataTable &t) const {
+MetadataTableDescription CatalogRouter::load(const Mount &m,const MetadataTable &t,const std::function<void()> &cancelled) const {
+    if(cancelled)cancelled();
     auto dir=directory(m,t.ns,t.name); MetadataTableDescription result; auto &info=result.table;
     info.table=t;info.format=m.connector=="iceberg-hadoop-local"?"iceberg":"hudi";info.ownership="external";info.location=dir.string();
     if (info.format=="iceberg") {
@@ -233,6 +261,7 @@ MetadataTableDescription CatalogRouter::load(const Mount &m,const MetadataTable 
         if (compressed(version)) fail(MetadataErrorCode::Unsupported,"compressed Hadoop metadata unsupported");
         if (!fs::is_regular_file(file(version))) fail(MetadataErrorCode::IO,"hinted uncompressed metadata version missing");
         while (true) {
+            if(cancelled)cancelled();
             if (compressed(version+1)) fail(MetadataErrorCode::Unsupported,"compressed successor metadata unsupported");
             if (!fs::is_regular_file(file(version+1))) break;
             if (fs::is_symlink(file(version+1))) fail(MetadataErrorCode::Unsupported,"metadata file symlinks unsupported");
@@ -241,6 +270,7 @@ MetadataTableDescription CatalogRouter::load(const Mount &m,const MetadataTable 
         auto location=file(version);
         if (fs::is_symlink(location)) fail(MetadataErrorCode::Unsupported,"metadata file symlinks unsupported");
         auto io=iceberg::arrow::ArrowFileSystemFileIO::MakeLocalFileIO();
+        if(cancelled)cancelled();
         auto md=take(iceberg::TableMetadataUtil::Read(*io,location.string()));
         info.metadata=location.string();info.revision=version;info.schema_id=md->current_schema_id;
         info.snapshot=md->current_snapshot_id>0?md->current_snapshot_id:0;info.schema=iceberg_public_schema(*take(md->Schema()));
@@ -253,7 +283,8 @@ MetadataTableDescription CatalogRouter::load(const Mount &m,const MetadataTable 
         }
     } else {
         Temporary tmp(root_); auto output=tmp.path/"description.wire";
-        hudi(hudi_bridge_,dir,output,tmp.path/"bridge.log");
+        hudi(hudi_bridge_,dir,output,tmp.path/"bridge.log",cancelled);
+        if(cancelled)cancelled();
         std::istringstream in(text_file(output));std::string magic;int version=0;in>>magic>>version;
         if (magic=="LEMO_HUDI_METADATA_ERROR") {
             std::string message;in>>std::quoted(message);fail(version==6?MetadataErrorCode::Unsupported:MetadataErrorCode::IO,message);

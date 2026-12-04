@@ -20,6 +20,8 @@ struct PhysicalBuildOptions {
     std::function<std::optional<NativeSourceLayout>(const std::string &, const TableDefinition &)> source_layout;
     physical::EquiJoinSelector equi_join_selector;
     physical::NonEquiJoinSelector non_equi_join_selector;
+    // Filled by the first binding session and retained by all replanning paths.
+    std::string binding_environment;
 };
 // Planning supplies choices; the bridge only consumes them and proves native
 // implementability. Diagnostic recording is separate from the selected shape.

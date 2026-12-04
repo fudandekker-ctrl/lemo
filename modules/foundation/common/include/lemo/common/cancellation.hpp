@@ -13,7 +13,8 @@
 
 namespace lemo {
 // Process-local cancellation. Callbacks may only signal independent wait state
-// or cancel an RPC; they must never enter role locks, perform IO or join work.
+// or cancel an RPC/set a native connection interrupt flag; they must never
+// enter role locks, perform IO or join work.
 class CancellationSource {
     struct Callback {
         std::mutex mutex;

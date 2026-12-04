@@ -1,6 +1,9 @@
 #pragma once
 #include "lemo/cluster/resources.hpp"
 #include "lemo/cluster/scheduling_signal.hpp"
+#include "lemo/common/cancellation.hpp"
+#include <future>
+#include <atomic>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -74,7 +77,28 @@ private:
     // Exactly one deadline per identity, including bounded lost-record retention.
     std::set<std::pair<Clock::time_point, std::string>> deadlines_, cleanup_;
     std::unordered_map<std::string, std::string> endpoints_, registrations_;
-    std::condition_variable_any maintenance_wake_;
+    struct MaintenanceSignal {
+        std::atomic<uint64_t> version{0};
+        std::mutex mutex;
+        std::condition_variable changed;
+        void notify() {
+            {std::lock_guard<std::mutex> lock(mutex);++version;}
+            changed.notify_all();
+        }
+    };
+    // Completion callbacks retain only this independent wake state.
+    std::shared_ptr<MaintenanceSignal> maintenance_wake_=std::make_shared<MaintenanceSignal>();
+    CancellationSource maintenance_stop_;
+    struct PendingClose {
+        SchedulingWorker worker;
+        std::string query,watch;
+        std::vector<std::function<void()>> callbacks;
+        std::future<std::string> reply;
+        std::exception_ptr error;
+        bool launched=false,closed=false;
+    };
+    std::vector<std::shared_ptr<PendingClose>> pending_closes_;
+    static constexpr size_t close_limit_=8;
     std::vector<std::thread> maintenance_;
     bool stopping_ = false;
     size_t registrations_inflight_ = 0;

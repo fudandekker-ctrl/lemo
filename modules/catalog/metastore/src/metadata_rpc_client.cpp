@@ -214,9 +214,9 @@ void MetadataClient::seal(const MetadataWrite &w,const std::vector<MetadataFile>
         throw MetadataError(MetadataErrorCode::Validation, "SealWrite request too large (limit 8 MiB)");
     (void)exchange<wire::Empty>(endpoint_,request,&wire::Metadata::Stub::SealWrite);
 }
-MetadataCatalogDescription MetadataClient::describe_catalog_v2(const std::string &name) {
+MetadataCatalogDescription MetadataClient::describe_catalog_v2(const std::string &name, const CancellationContext &cancelled) {
     auto q=name_request(name);
-    auto r=exchange<wire::MetadataCatalogDescription>(endpoint_,q,&wire::Metadata::Stub::DescribeCatalog);return protobuf::from_wire(r);
+    auto r=exchange<wire::MetadataCatalogDescription>(endpoint_,q,&wire::Metadata::Stub::DescribeCatalog,300000,cancelled);return protobuf::from_wire(r);
 }
 MetadataTableDescription MetadataClient::describe_layout(const MetadataTable &table,const std::string &metadata_uri) {
     wire::MetadataLayoutRequest request;*request.mutable_table()=protobuf::to_wire(table);request.set_metadata_uri(metadata_uri);
@@ -226,9 +226,10 @@ MetadataTableDescription MetadataClient::describe_table_v2(const MetadataTable &
     auto q=protobuf::to_wire(t);
     auto r=exchange<wire::MetadataTableDescription>(endpoint_,q,&wire::Metadata::Stub::DescribeTable,300000,cancelled);return protobuf::from_wire(r);
 }
-MetadataTableDescription MetadataClient::describe_table_version(const MetadataTable &table,const std::string &metadata_uri) {
+MetadataTableDescription MetadataClient::describe_table_version(const MetadataTable &table,const std::string &metadata_uri,
+    const CancellationContext &cancelled) {
     wire::MetadataDescribeVersionRequest request;*request.mutable_table()=protobuf::to_wire(table);request.set_metadata_uri(metadata_uri);
-    return protobuf::from_wire(exchange<wire::MetadataTableDescription>(endpoint_,request,&wire::Metadata::Stub::DescribeTableVersion));
+    return protobuf::from_wire(exchange<wire::MetadataTableDescription>(endpoint_,request,&wire::Metadata::Stub::DescribeTableVersion,300000,cancelled));
 }
 bool MetadataClient::table_exists(const MetadataTable &t) {
     auto q=protobuf::to_wire(t);

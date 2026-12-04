@@ -1,5 +1,6 @@
 #include "lemo/native_planning/metrics.hpp"
 #include "fragment_internal.hpp"
+#include "lemo/duckdb/binding_environment.hpp"
 #include "lemo/native_planning/full_outer_join.hpp"
 #include <duckdb/planner/expression/bound_window_expression.hpp>
 #include <duckdb/main/client_context.hpp>
@@ -38,6 +39,8 @@ namespace native_fragment_detail {
 NativeFragment serialize_fragment(d::Connection &connection, NativeLogicalPlan &plan,const std::optional<NativeRangeContract> &range,bool extended_nested_loop,
         const d::LogicalOperator *collection_input, bool expand) {
     check_version(); require(bool(plan.root), "missing native logical plan");
+    const auto environment=capture_native_binding_environment(connection);
+    if(!plan.binding_environment.empty())validate_native_binding_environment(connection,plan.binding_environment);
     NativeLogicalPlan sampled_canonical;
     if(range && range->sampled)sampled_canonical=native_sampled_range_plan(connection,*range,native_fragment_sources(*plan.root));
     NativeFragment result;
@@ -79,6 +82,7 @@ NativeFragment serialize_fragment(d::Connection &connection, NativeLogicalPlan &
         d::BinarySerializer::Serialize(*plan.root, stream);
         require(stream.GetPosition() <= max_payload, "native fragment payload limit");
         Payload payload;
+        payload.environment=environment;
         for(auto &source:native_fragment_sources(*plan.root))payload.sources.push_back({std::move(source)});
         payload.outputs.assign(plan.root->types.begin(),plan.root->types.end());
         payload.plan.assign(reinterpret_cast<const char *>(stream.GetData()),stream.GetPosition());
@@ -646,7 +650,7 @@ NativeFragment serialize_native_seeded_generator_fragment(d::Connection &connect
     require(result.generators && !result.subqueries && !result.values && !result.composition && !result.window &&
         !result.any_join && !result.set_operations && !result.join_keys && !result.topn && !result.range && result.output_lineage.empty(),
         "partitioned Generator mixed capabilities");
-    result.partitioning=seeded_generator_contract(*plan.root); result.seeded_generator=true;
+    result.partitioning=seeded_generator_contract(*plan.root,result.metrics); result.seeded_generator=true;
     return result;
 }
 

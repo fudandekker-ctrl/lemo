@@ -108,7 +108,7 @@ void run(const fs::path &root) {
         [&](const NativeQuery &, uint32_t, const std::string &,const lemo::PlanningCheck &) -> ExecutionPlan {
             ++lowered; throw std::runtime_error("Describe reached executable plan resolver");
         }, {},
-        [&](const std::vector<std::string> &names, const std::string &principal) {
+        [&](const std::vector<std::string> &names, const std::string &principal, const PlanningCheck &) {
             ++contexts;
             if (principal != "reader") throw ClusterQueryError("42501", "source not authorized");
             require(names == std::vector<std::string>{"orders"}, "source context identity changed");

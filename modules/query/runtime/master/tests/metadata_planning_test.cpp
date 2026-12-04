@@ -1,6 +1,7 @@
 #include "lemo/common/wire_namespace.hpp"
 #include "lemo/master/query_service.hpp"
 #include "lemo/plan/query_wire.hpp"
+#include "lemo/plan/source_binding.hpp"
 #include <transport.grpc.pb.h>
 #include <grpcpp/grpcpp.h>
 #include <atomic>
@@ -66,7 +67,12 @@ public:
                     const PlanningCheck &check) -> CompiledQuery {
                 resolve(principal, check);
                 throw ClusterQueryError("42501", "fixture explain denied");
-            }, QueryConsumptionOptions{600000, 10}, ClusterReadContextResolver{},
+            }, QueryConsumptionOptions{600000, 10},
+            [this](const std::vector<std::string> &names,const std::string &principal,const PlanningCheck &check) {
+                resolve(principal,check);std::vector<SourceBinding> result;
+                for(const auto &name:names)result.push_back(source_binding(name,TableDefinition({},Schema{{1,"v",{TypeKind::BigInt},false}})));
+                return result;
+            },
             std::vector<ClusterCatalogSource>{}, ClusterWriteResolver{},
             [this](const NativeAnalysisRequest &, const std::string &principal, const PlanningCheck &check) {
                 resolve(principal, check);
@@ -108,10 +114,15 @@ public:
         if (principal == "failure") throw std::runtime_error("fixture failure");
         if (principal == "unknown") throw 42;
     }
-    Reply invoke(bool explain, const std::string &principal, grpc::ClientContext &context) {
+    Reply invoke(int kind, const std::string &principal, grpc::ClientContext &context) {
         auto stub = wire::Cluster::NewStub(channel);
         Reply result;
-        if (explain) {
+        if (kind==2) {
+            wire::ReadContextRequest request;request.set_principal(principal);
+            request.add_sources("second");request.add_sources("first");
+            wire::ReadContextResponse response;
+            result.status=stub->ReadContext(&context,request,&response);result.result=response.SerializeAsString();
+        } else if (kind==1) {
             wire::PlanExplanationRequest request;
             request.set_principal(principal); request.set_partitions(1);
             request.set_plan(encode_native_query(query()));
@@ -128,11 +139,11 @@ public:
         }
         return result;
     }
-    size_t launch(bool explain, const std::string &principal, int timeout_ms = 10000) {
+    size_t launch(int kind, const std::string &principal, int timeout_ms = 10000) {
         auto context = std::make_shared<grpc::ClientContext>();
         context->set_deadline(std::chrono::system_clock::now() + std::chrono::milliseconds(timeout_ms));
-        auto reply = std::async(std::launch::async, [this, explain, principal, context] {
-            return invoke(explain, principal, *context);
+        auto reply = std::async(std::launch::async, [this, kind, principal, context] {
+            return invoke(kind, principal, *context);
         });
         calls.push_back({std::move(context), std::move(reply)}); return calls.size() - 1;
     }
@@ -161,7 +172,7 @@ public:
         bool full = false;
         unsigned pending = 0;
         for (unsigned i = 0; i < 140 && !full; ++i) {
-            auto index = launch(i % 2, "queued");
+            auto index = launch(i % 3, "queued");
             if (calls[index].reply.wait_for(std::chrono::milliseconds(10)) != std::future_status::ready) {
                 if (!pending) first = index;
                 ++pending; continue;
@@ -178,6 +189,53 @@ public:
         changed.notify_all();
     }
 };
+void read_context(const fs::path &root) {
+    Harness h(root);
+    auto reply=h.get(h.launch(2,"ok"));wire::ReadContextResponse response;
+    require(reply.status.ok() && response.ParseFromString(reply.result) && response.bindings_size()==2 &&
+        response.bindings(0).source_name()=="second" && response.bindings(1).source_name()=="first",
+        "ReadContext changed source order");
+    for(const auto &principal:{"denied","invalid","allocation","failure"}) {
+        auto denied=h.get(h.launch(2,principal));
+        require(denied.status.error_code()==grpc::StatusCode::INVALID_ARGUMENT && denied.result.empty(),
+            "ReadContext changed legacy transport error mapping");
+    }
+    require(h.get(h.launch(2,"unknown")).status.error_code()==grpc::StatusCode::INTERNAL,
+        "ReadContext unknown failure stranded response");
+    auto a=h.launch(2,"hold");h.wait_active(1);
+    auto b=h.launch(2,"hold");h.wait_active(2);h.control();
+    auto stub=wire::Cluster::NewStub(h.channel);grpc::ClientContext submit_context;
+    submit_context.set_deadline(std::chrono::system_clock::now()+std::chrono::seconds(1));
+    wire::SubmitPlanRequest submit;submit.set_submission_version(1);submit.set_partitions(1);submit.set_principal("ok");
+    *submit.mutable_plan()=protobuf::to_wire(query());wire::QuerySubmission submitted;
+    require(stub->SubmitPlan(&submit_context,submit,&submitted).ok() && !submitted.query_id().empty(),
+        "ReadContext blocked independent query admission");
+    const auto queued=h.launch(2,"queued",80);
+    require(h.get(queued).status.error_code()==grpc::StatusCode::DEADLINE_EXCEEDED,"queued ReadContext ignored deadline");
+    h.calls[a].context->TryCancel();h.calls[b].context->TryCancel();
+    h.get(a);h.get(b);
+    eventually([&]{std::lock_guard<std::mutex> lock(h.mutex);return h.cancelled["hold"]==2;},
+        "ReadContext cancellation did not reach resolver");
+    require(h.get(h.launch(2,"barrier")).status.ok(),"ReadContext did not reclaim planning capacity");
+    std::lock_guard<std::mutex> lock(h.mutex);
+    require(!h.entered["queued"],"cancelled queued ReadContext reached resolver");
+}
+void read_context_shutdown(const fs::path &root) {
+    Harness h(root);auto slow=h.launch(2,"uncancellable");h.wait_active(1);
+    h.launch(2,"hold");h.wait_active(2);const auto queued=h.launch(2,"queued");
+    require(h.calls[queued].reply.wait_for(std::chrono::milliseconds(20))==std::future_status::timeout,
+        "ReadContext was not queued before shutdown");
+    h.stopping=std::async(std::launch::async,[&]{h.service.reset();});
+    eventually([&]{std::lock_guard<std::mutex> lock(h.mutex);return h.cancelled["hold"]==1;},
+        "shutdown did not cancel ReadContext resolver");
+    require(h.get(queued).status.error_code()==grpc::StatusCode::CANCELLED,"shutdown ran queued ReadContext");
+    require(h.stopping.wait_for(std::chrono::milliseconds(20))==std::future_status::timeout,
+        "shutdown did not drain noncooperative ReadContext");
+    h.release();auto late=h.get(slow);
+    require(late.status.error_code()==grpc::StatusCode::CANCELLED && late.result.empty(),"late ReadContext result escaped stop fence");
+    require(h.stopping.wait_for(std::chrono::seconds(5))==std::future_status::ready,"ReadContext shutdown did not drain");
+    h.stopping.get();
+}
 void ordinary(const fs::path &root) {
     Harness h(root);
     auto success = h.get(h.launch(false, "ok"));
@@ -253,6 +311,7 @@ void shutdown(const fs::path &root) {
 int main() {
     const auto root = fs::temp_directory_path() / ("lemo-metadata-planning-" + std::to_string(getpid()));
     try {
+        read_context(root/"read-context");read_context_shutdown(root/"read-context-stop");
         ordinary(root / "ordinary"); cancellation(root / "cancel"); saturation(root / "full"); shutdown(root / "stop");
         fs::remove_all(root);
         return 0;

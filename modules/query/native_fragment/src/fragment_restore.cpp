@@ -233,7 +233,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             require(fragment.generators && !fragment.subqueries && !fragment.values && !fragment.composition && !fragment.window &&
                 !fragment.any_join && !fragment.set_operations && !fragment.join_keys && !fragment.topn && !fragment.range &&
                 fragment.output_lineage.empty(), "partitioned Generator mixed capabilities");
-            actual_partition=seeded_generator_contract(*root);
+            actual_partition=seeded_generator_contract(*root,fragment.metrics);
         }
         if (fragment.partitioning && fragment.partitioning->scope == NativePartitionScope::MapPipeline) {
             if(fragment.rank)actual_partition=rank_partition(*root,*fragment.rank,*rank_canonical.root);

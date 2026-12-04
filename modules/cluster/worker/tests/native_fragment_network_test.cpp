@@ -60,8 +60,13 @@ template<class F> void rejects(F action) {
 }
 Schema columns() {return {{1,"k",{},true},{2,"v",{},true},{3,"unused",{TypeKind::Varchar,0,0},true}};}
 NativeTaskSource source(std::string identity="source@11") {return {1,std::move(identity),columns()};}
-NativeTaskFragment compile(const std::string &sql,const std::vector<NativeTaskSource> &sources,Schema output) {
+NativeTaskFragment compile(const std::string &sql,const std::vector<NativeTaskSource> &sources,Schema output,
+        const std::string &dialect = "") {
     duckdb::DuckDB database(nullptr);duckdb::Connection connection(database);
+    if (!dialect.empty()) {
+        auto configured=connection.Query("SET SESSION dialect_compatibility_mode="+sql_string(dialect));
+        require(configured && !configured->HasError(),"native dialect fixture setup failed");
+    }
     for(const auto &item:sources) {
         NativeFragmentSource input{item.port,item.identity,{},{}};
         // This fixture uses only BIGINT/VARCHAR. Production conversion is in the bridge.
@@ -569,6 +574,38 @@ void run(const fs::path &executable,const fs::path &root) {
     right.submit(second.incarnation,one);right.submit(second.incarnation,two);
     success(second,one);auto two_result=success(second,two);
     require(two_result.outputs[0].rows==12002,"concurrent connection source contracts interfered");
+
+    // DuckDB 2.0.0 LambdaExecuteInfo reads the execution ClientContext: the
+    // same input-dependent lambda index is zero in SPARK and one in NONE.
+    // Region execution must carry it from the restoring helper to the actual
+    // execution connection, without changing the shared database's defaults.
+    const std::string lambda_sql="SELECT list_extract(list_transform([k],lambda x,i:x+i),1)::BIGINT AS k "
+        "FROM lemo_fragment_input_1() WHERE k=2";
+    const Schema lambda_schema{{1,"k",{},true}};
+    auto spark_code=compile(lambda_sql,{source()},lambda_schema,"SPARK");
+    auto default_code=compile(lambda_sql,{source()},lambda_schema,"NONE");
+    NativeExecutionRegionNode lambda_node;lambda_node.identity=1;lambda_node.fragment=spark_code;
+    lambda_node.inputs.push_back({1,0,1,{}});
+    auto spark_request=produce;spark_request.spec.identity={"semantic-environment",80,0,0};
+    spark_request.spec.native_fragment=make_native_region_base({{lambda_node},{{0,1}}},spark_code.sources)->fragment();
+    auto default_request=produce;default_request.spec.identity={"semantic-environment",81,0,0};
+    default_request.spec.native_fragment=default_code;
+    right.submit(second.incarnation,spark_request);right.submit(second.incarnation,default_request);
+    const auto check_lambda=[&](const Worker &worker,NetworkClient &client,const RemoteTask &request,int64_t expected,
+            const std::string &name) {
+        const auto result=success(worker,request);
+        const auto path=root/(name+".parquet");
+        client.download(key(result),result.outputs.at(0).bytes,path);
+        require(scalar(oracle,"SELECT count(*) FROM read_parquet("+sql_string(path.string())+")")==3 &&
+            scalar(oracle,"SELECT count(*) FROM read_parquet("+sql_string(path.string())+") WHERE k IS NULL OR k<>"+
+                std::to_string(expected))==0,"Worker changed the fixed lambda environment");
+    };
+    check_lambda(second,right,spark_request,2,"spark-environment");
+    check_lambda(second,right,default_request,3,"default-environment");
+    // Attempt retry on another physical Worker process retains the same bytes.
+    auto retried=spark_request;retried.spec.identity.attempt_id=1;
+    left.submit(first.incarnation,retried);
+    check_lambda(first,left,retried,2,"retried-environment");
 
     auto cancelled=produce;cancelled.spec.identity.stage_id=5;
     cancelled.spec.native_fragment=compile("SELECT a.k FROM lemo_fragment_input_1() a CROSS JOIN lemo_fragment_input_1() b CROSS JOIN lemo_fragment_input_1() c",

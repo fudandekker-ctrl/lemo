@@ -1,10 +1,22 @@
 #pragma once
 #include "lemo/catalog/provider.hpp"
 #include <filesystem>
+#include <functional>
 namespace lemo::metadata {
 // Routes object access without copying external Schema or table heads into SQLite.
 class CatalogRouter final : public CatalogProvider {
+    struct Mount { std::string id, name, connector, warehouse; };
   public:
+    class DescriptionRead {
+        friend class CatalogRouter;
+        Mount mount_;
+        MetadataTable table_;
+        DescriptionRead(Mount mount, MetadataTable table):mount_(std::move(mount)),table_(std::move(table)) {}
+    };
+    // Capture only the mount registration under the service catalog lock.
+    // Source filesystem/bridge work then uses owned values, never name lookup.
+    DescriptionRead prepare_description(const MetadataTable &, const std::string &) const;
+    MetadataTableDescription read_description(DescriptionRead, const std::function<void()> & = {}) const;
     CatalogRouter(CatalogProvider &, std::filesystem::path service_root, std::string hudi_bridge);
     std::vector<MetadataCatalog> catalogs() const override;
     MetadataCatalogDescription catalog(const std::string &) const override;
@@ -21,7 +33,6 @@ class CatalogRouter final : public CatalogProvider {
     void manage(const std::string &, const std::string &, const std::string &, const std::string &,
                 const MetadataProperties &) override;
   private:
-    struct Mount { std::string id, name, connector, warehouse; };
     CatalogProvider &internal_;
     std::filesystem::path root_;
     std::string hudi_bridge_;
@@ -30,6 +41,6 @@ class CatalogRouter final : public CatalogProvider {
     void change(const std::string &, const std::string &, const std::string &, const std::string &, const std::string &);
     std::filesystem::path directory(const Mount &, const std::string &ns = "", const std::string &table = "") const;
     bool marker(const Mount &, const std::filesystem::path &) const;
-    MetadataTableDescription load(const Mount &, const MetadataTable &) const;
+    MetadataTableDescription load(const Mount &, const MetadataTable &, const std::function<void()> &) const;
 };
 } // namespace lemo::metadata

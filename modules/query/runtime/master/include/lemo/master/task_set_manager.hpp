@@ -113,6 +113,14 @@ private:
     std::vector<Task> tasks_;
     std::set<size_t> pending_, active_, local_waiters_;
     std::set<size_t> unprepared_, producing_;
+    struct PlacementWait {
+        size_t task;
+        std::weak_ptr<const RemoteTask> prepared;
+        PlacementObservation observation;
+        Clock::time_point at;
+    };
+    // At most one diagnostic sample per TaskSet; never consulted by scheduling.
+    std::optional<PlacementWait> placement_wait_;
     struct SendAdmission {
         std::mutex mutex;
         bool open = true;

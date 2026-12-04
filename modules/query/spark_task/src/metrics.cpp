@@ -168,6 +168,8 @@ public:
         auto session = services.get()->open_compile_session();
         engine_ = std::make_shared<NativeMetricsAggregation>(std::move(definition), session->connection().context->db);
     }
+    NativeMetricsKernel(MetricsAggregationDefinition definition, d::Connection &connection)
+        : engine_(std::make_shared<NativeMetricsAggregation>(std::move(definition), connection.context->db)) {}
     const std::string &identity() const override { return engine_->identity(); }
     Buffer create_buffer() const override { return std::make_shared<EngineMetricsBuffer>(engine_->create_buffer()); }
     Buffer copy_buffer(const Buffer &source) const override { return std::make_shared<EngineMetricsBuffer>(engine_->copy_buffer(actual(source).state)); }
@@ -199,5 +201,18 @@ namespace lemo {
 e::MetricsAggregateKernelAttachment make_metrics_aggregate_kernel(MetricsAggregationDefinition definition,
         NativePlanningServicesAttachment services) {
     return e::MetricsAggregateKernelAttachment::from(c::qualify_native(std::make_shared<NativeMetricsKernel>(std::move(definition), std::move(services))));
+}
+TaskMetricsBinding bind_native_output_rows_metric(d::Connection &connection, const e::metric::SQLMetric::Ptr &metric) {
+    if (!metric) throw std::invalid_argument("native output rows require their original SQLMetric");
+    auto access = c::CurrentAccess::get();
+    auto count = bind_native_count_star(connection)->to_aggregate_expression();
+    auto named = c::NodeFactory<c::Alias>::make(access, count, "numOutputRows");
+    // COUNT(*) has no business inputs. The existing native kernel supplies its
+    // private boolean carrier, preserving zero-column and nested output bags.
+    auto definition = compile_metrics_aggregation(connection, {named}, {});
+    auto kernel = e::MetricsAggregateKernelAttachment::from(c::qualify_native(
+        std::make_shared<NativeMetricsKernel>(definition, connection)));
+    metric->bind_native_row_count(std::move(kernel));
+    return {metric->id(), std::move(definition)};
 }
 } // namespace lemo

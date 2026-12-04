@@ -1,4 +1,5 @@
 #include "lemo/common/environment.hpp"
+#include "lemo/duckdb/binding_environment.hpp"
 #include "lemo/cli/query_planning.hpp"
 #include "lemo/plan/capacity.hpp"
 #include "lemo/native_planning/range.hpp"
@@ -948,6 +949,11 @@ void verify_logical_physical_handoff(const TableCatalog &tables) {
     namespace p = physical;
     size_t selections = 0;
     auto options = join_selection_options({});
+    options.runtime=NativePlanningRuntime::create_native_safe(options.optimizer);
+    d::Connection settings_connection(options.runtime->database());
+    auto configured=settings_connection.Query("SET GLOBAL integer_division=true");
+    check(configured && !configured->HasError(),"logical environment fixture setup failed");
+    const auto fixed_environment=capture_native_binding_environment(settings_connection);
     options.buckets = 3;
     options.equi_join_selector = [&](const auto &node, const auto &join, const auto &inputs) {
         ++selections;
@@ -957,15 +963,27 @@ void verify_logical_physical_handoff(const TableCatalog &tables) {
         auto query = test::join_query_fixture(tables, "l", "r");
         return build_native_logical_query(query, tables, options);
     }();
+    configured=settings_connection.Query("SET GLOBAL integer_division=false");
+    check(configured && !configured->HasError(),"logical environment fixture default change failed");
     check(selections == 0, "logical planning selected a distributed Join implementation");
     const auto identity = logical.identity();
     const auto session = logical.session_id();
     check(logical.options().buckets == 3, "logical handoff lost effective build options");
+    check(logical.options().binding_environment==fixed_environment,
+        "logical handoff lost the query environment required by replanning");
+    {
+        auto isolated_options=logical.options();
+        isolated_options.runtime.reset();
+        auto isolated=build_native_logical_query(test::join_query_fixture(tables,"l","r"),tables,isolated_options);
+        check(isolated.copy_plan().binding_environment==fixed_environment,
+            "isolated replanning Runtime replaced the original query environment");
+    }
     {
         auto first = logical.copy_plan();
         auto second = logical.copy_plan();
         check(first.root && second.root && first.root.get() != second.root.get() &&
-            first.types == second.types && first.names == second.names,
+            first.types == second.types && first.names == second.names &&
+            first.binding_environment==fixed_environment && first.binding_environment==second.binding_environment,
             "logical inspection shares mutable state or changes its result");
         first.root.reset();
         first.names.clear();
@@ -993,7 +1011,12 @@ void verify_logical_physical_handoff(const TableCatalog &tables) {
     auto prepared = p::prepare_physical_plan(std::move(physical.plan));
     auto partitioned = p::lower_physical_partitions(prepared);
     const auto lowered = p::lower_physical_stages(prepared, partitioned, [&](const auto &request) {
-        return encode_native_region(*physical.session, request);
+        auto encoded=encode_native_region(*physical.session, request);
+        d::Connection restored(options.runtime->database());
+        (void)native_fragment_layout(restored,encoded.fragment.payload);
+        check(capture_native_binding_environment(restored)==fixed_environment,
+            "compatibility encoding adopted changed global defaults instead of the bound query environment");
+        return encoded;
     });
     validate_plan(lowered.execution);
     check(selections == 1, "preparation or lowering reselected a Join");

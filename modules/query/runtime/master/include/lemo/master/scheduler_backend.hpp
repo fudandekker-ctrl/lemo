@@ -47,6 +47,8 @@ public:
     virtual std::vector<SchedulingNode> &workers() = 0;
     // True confirms all work for this query closed on the exact incarnation;
     // false means draining. Exceptions mean unknown. No resource-ledger changes.
+    // Descriptor closes may run concurrently after the query is detached;
+    // membership is then quiescent, and implementations synchronize diagnostics.
     virtual bool close_query(size_t worker, const std::string &query) = 0;
     virtual bool close_query(const SchedulingWorker &worker, const std::string &query) {
         auto &nodes = workers();

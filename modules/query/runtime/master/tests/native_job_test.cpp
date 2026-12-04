@@ -3,6 +3,7 @@
 #include "../../../rdd/tests/context_fixture.hpp"
 #include "lemo/master/native_job.hpp"
 #include "lemo/master/adaptive_plan_state.hpp"
+#include "lemo/master/dag_scheduler.hpp"
 #include "lemo/cli/native_result_action.hpp"
 #include "lemo/common/cancelled.hpp"
 #include "lemo/master/stage_outputs.hpp"
@@ -510,8 +511,18 @@ void source_graph_installation() {
     for (const bool empty : {false,true}) {
         Fixture f;
         f.owner->before_begin(f.snapshot,0,1,{2,5});
-        f.select(0,2);f.select(0,5);f.outputs->commit(0,1);f.owner->stage_completed(0,1);
+        f.select(0,2);
+        const auto *partial=f.outputs->find(0,2);
+        rejects([&]{f.outputs->replace_unstarted_tasks(f.plan,{0});});
+        check(partial && f.outputs->find(0,2)==partial && !f.outputs->ready(0),
+            "rejected partial prefix replacement changed its selected Attempt");
+        f.select(0,5);f.outputs->commit(0,1);f.owner->stage_completed(0,1);
         const auto selected=f.outputs->materialization_snapshot(0);
+        const auto *selected_attempt=f.outputs->find(0,2);
+        check(selected_attempt && selected,"source AQE requires its actual selected producer");
+        rejects([&]{f.outputs->replace_unstarted_tasks(f.plan,{0});});
+        check(f.outputs->find(0,2)==selected_attempt && f.outputs->materialization_snapshot(0)==selected,
+            "rejected prefix replacement changed selected facts");
         auto plan=f.plan;
         if(!empty) {
             auto &target=plan.stages.back().tasks.front();
@@ -555,6 +566,42 @@ void source_graph_installation() {
             throw std::runtime_error("installation failure fixture");
         },lookup); });
         check(state.validated_plan().snapshot()==f.snapshot,"failed installation callback cannot publish a plan receipt");
+        for (const bool after_outputs : {false,true}) for (const bool cancelled : {false,true}) {
+            StageOutputTracker failed_outputs(f.snapshot,f.snapshot->query(),f.snapshot->sha256(),
+                f.directory.path / (std::string("failed-install-") + (after_outputs ? "after" : "before") +
+                    (cancelled ? "-cancel" : "-error")));
+            for (auto output : f.outputs->completed(0)) failed_outputs.register_selected(std::move(output));
+            failed_outputs.commit(0,1);
+            const auto *retained = failed_outputs.find(0,2);
+            const auto materialization = failed_outputs.materialization_snapshot(0);
+            DAGScheduler failed_dag(f.snapshot,failed_outputs);
+            AdaptivePlanState failed_state(f.snapshot);
+            const auto failed_lookup = [&](uint32_t id) { return failed_outputs.materialization_snapshot(id); };
+            auto failed_proposal = proposal;
+            failed_proposal.sources = {materialization};
+            auto candidate = failed_state.prepare_source_revision(failed_proposal,failed_lookup,[](const auto &) { return true; });
+            check(bool(candidate),"failure fixture requires an admitted graph revision");
+            const auto error = cancelled ? std::make_exception_ptr(Cancelled()) :
+                std::make_exception_ptr(std::runtime_error("graph install failure"));
+            try {
+                failed_state.commit_revision(std::move(*candidate),[&](const auto &installation) {
+                    failed_dag.replace_unstarted_graph(installation.proof(),{1},[&] {
+                        if (after_outputs) failed_outputs.replace_unstarted_graph(installation.proof(),{1});
+                        std::rethrow_exception(error);
+                    });
+                },failed_lookup);
+                check(false,"failed graph installation returned success");
+            } catch (...) { check(std::current_exception()==error,"graph installation replaced its original error"); }
+            bool installed = false;
+            auto retry = failed_state.prepare_source_revision(failed_proposal,failed_lookup,[](const auto &) { return true; });
+            check(bool(retry),"DAG failure must not publish the adaptive revision");
+            rejects([&] { failed_dag.replace_unstarted_graph(retry->proof(),{1},[&] { installed = true; }); });
+            check(!installed && failed_state.validated_plan().snapshot()==f.snapshot &&
+                failed_outputs.find(0,2)==retained && failed_outputs.materialization_snapshot(0)==materialization &&
+                failed_outputs.missing(1).size()==(after_outputs ? (empty ? 0U : 1U) : 2U),
+                "failed graph adoption resumed, rolled back output state or changed producer facts");
+            failed_outputs.retire();failed_outputs.release();
+        }
         auto prepared=state.prepare_source_revision(proposal,lookup,[](const auto &) { return true; });
         check(bool(prepared),"source graph fixture requires a real authenticated revision proof");
         auto compilation=std::make_shared<NativeJobCompilation>(*f.compilation);
@@ -573,7 +620,9 @@ void source_graph_installation() {
             f.owner->install_plan(std::move(token));
         },lookup);
         rejects([&] { f.owner->install_plan(std::move(stale)); });
-        check(f.outputs->materialization_snapshot(0)==selected && !f.owner->job() && f.state->registrations==0,
+        check(f.outputs->materialization_snapshot(0)==selected && f.outputs->find(0,2)==selected_attempt &&
+            f.outputs->materialization_snapshot(0)->generation==selected->generation &&
+            !f.owner->job() && f.state->registrations==0,
             "graph installation retains actual selected outputs without registering another action");
         std::vector<uint32_t> missing;if(!empty)missing.push_back(2);
         f.owner->before_begin(snapshot,1,1,missing);

@@ -22,6 +22,17 @@ class InternalIcebergProvider final : public CatalogProvider {
     MetadataTableDescription table_layout(const MetadataTable &, const std::string &) const override;
     MetadataTableDescription table(const MetadataTable &, const std::string &, const std::function<void()> &) const;
     MetadataTableDescription table_layout(const MetadataTable &, const std::string &, const std::function<void()> &) const;
+    // Capture under the service's catalog/table locks. The service protects this
+    // exact immutable JSON until read_description returns; no store/name lookup
+    // is allowed after releasing those locks.
+    struct DescriptionRead {
+        std::string catalog_id;
+        MetadataTableDescription description;
+        std::shared_ptr<iceberg::FileIO> io;
+        bool schema;
+    };
+    DescriptionRead prepare_description(const MetadataTable &, const std::string &, bool schema) const;
+    MetadataTableDescription read_description(DescriptionRead, const std::function<void()> & = {}) const;
     void manage(const std::string &, const std::string &, const std::string &, const std::string &,
                 const MetadataProperties &) override;
   private:

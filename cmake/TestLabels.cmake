@@ -309,7 +309,7 @@ lemo_label_tests(it
   native_range_region_contract native_range_read_lifecycle
   metadata_planning explicit_release
   metadata_read_scope
-  query_preparation query_write_preparation
+  query_preparation query_write_preparation manifest_cancellation
   catalyst_push_foldable_into_branches
   catalyst_optimize_window_functions
   catalyst_optimize_one_row_plan
@@ -634,7 +634,7 @@ lemo_label_tests(storage
 lemo_label_tests(plan
   native_range_limit_copy
   native_range_region_contract native_range_read_lifecycle
-  query_preparation query_write_preparation
+  query_preparation query_write_preparation manifest_cancellation
   file_io_contracts file_io_binding_api rdd_columns_api rdd_input_analysis_api rdd_computations_api rdd_read_domains_api ordinary_observer_api source_observer_api aqe_task_plan_api query_handoff_api read_adapter_api write_adapter_api adaptive_statistics_api native_adaptive_api physical_compilation_api compilation_contracts_api query_compilation_api native_read_environment_api native_read_api native_read_result_api
   native_materialization_failure
   catalyst_planning_deferred catalyst_managed_rules catalyst_planning_sql_conf planning_failure_record

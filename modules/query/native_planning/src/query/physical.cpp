@@ -1,6 +1,7 @@
 #include <duckdb/main/connection.hpp>
 #include "lemo/common/startup_trace.hpp"
 #include "lemo/native_planning/physical.hpp"
+#include "lemo/duckdb/binding_environment.hpp"
 #include "lemo/native_planning/query_binding.hpp"
 #include "lemo/native_planning/optimizer.hpp"
 #include "lemo/native_planning/runtime.hpp"
@@ -180,6 +181,8 @@ NativePlanningSession::Impl::Impl(const PhysicalBuildOptions &options, const Nat
     runtime->require_options(options.optimizer);
     database = &runtime->database();
     connection = std::make_unique<d::Connection>(*database);
+    if(options.binding_environment.empty())freeze_native_binding_environment(*connection);
+    else adopt_native_binding_environment(*connection,options.binding_environment);
 }
 
 void NativePlanningSession::Impl::import_source(const NativeTaskSource &source, const TableDefinition &fixed) {
@@ -198,12 +201,15 @@ p::PhysicalOutput NativePlanningSession::Impl::output(p::Columns columns) {
 NativeLogicalPlan NativePlanningSession::Impl::copy(const NativeLogicalPlan &plan) const {
     require(bool(plan.root), "missing native logical plan");
     NativeLogicalPlan result;
+    const auto environment=capture_native_binding_environment(*connection);
+    if(!plan.binding_environment.empty())validate_native_binding_environment(*connection,plan.binding_environment);
     connection->context->RunFunctionInTransaction([&] {
         result.root = plan.root->Copy(*connection->context);
         result.root->ResolveOperatorTypes();
     });
     result.names = plan.names;
     result.types = plan.types;
+    result.binding_environment=environment;
     return result;
 }
 
@@ -523,9 +529,11 @@ NativeLogicalBuild bind_native_logical_query(const NativeQuery &query, const Tab
     validate_native_query(query);
     auto result = std::make_unique<NativeLogicalBuild::Impl>();
     result->session.reset(new NativePlanningSession(options, joins));
-    auto logical_plan = result->session->state().build_logical_plan(query, fixed, options);
+    auto effective=options;
+    effective.binding_environment=capture_native_binding_environment(*result->session->state().connection);
+    auto logical_plan = result->session->state().build_logical_plan(query, fixed, effective);
     if (!logical_plan) {
-        auto retained = options;
+        auto retained = effective;
         retained.runtime.reset();
         retained.optimizer.rules[NativeOptimizerRule::JoinOrder] = false;
         retained.optimizer.rules[NativeOptimizerRule::BuildSideProbeSide] = false;
@@ -535,7 +543,7 @@ NativeLogicalBuild bind_native_logical_query(const NativeQuery &query, const Tab
     const auto &root_block = query.native_blocks.at(query.native_root - 1);
     result->public_schema = root_block.output_schema;
     if (!root_block.grouping_sets.empty()) result->grouping = root_block;
-    result->options = options;
+    result->options = std::move(effective);
     return NativeLogicalBuild(std::move(result));
 }
 

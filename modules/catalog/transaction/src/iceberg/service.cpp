@@ -994,6 +994,35 @@ struct Service::Impl : wire::Metadata::CallbackService {
     using TableKey = std::tuple<std::string, std::string, std::string>;
     std::map<TableKey, std::weak_ptr<std::shared_mutex>> table_locks;
 
+    using DescriptionKey = std::tuple<std::string, std::string, std::string>;
+    std::mutex description_mutex;
+    std::map<DescriptionKey, size_t> description_reads;
+    struct DescriptionHold {
+        Impl &owner;
+        DescriptionKey key;
+        DescriptionHold(Impl &service, const InternalIcebergProvider::DescriptionRead &read)
+            : owner(service), key(read.catalog_id, read.description.table.table_id,
+                                  read.description.table.metadata) {
+            std::lock_guard guard(owner.description_mutex);
+            ++owner.description_reads[key];
+        }
+        DescriptionHold(const DescriptionHold &) = delete;
+        DescriptionHold &operator=(const DescriptionHold &) = delete;
+        ~DescriptionHold() {
+            std::lock_guard guard(owner.description_mutex);
+            auto found = owner.description_reads.find(key);
+            if (!--found->second) owner.description_reads.erase(found);
+        }
+    };
+    bool description_held(const std::string &catalog_id, const std::string &table_id,
+                          const std::string &metadata = {}) {
+        std::lock_guard guard(description_mutex);
+        if (!metadata.empty()) return description_reads.contains({catalog_id, table_id, metadata});
+        const auto found = description_reads.lower_bound({catalog_id, table_id, {}});
+        return found != description_reads.end() && std::get<0>(found->first) == catalog_id &&
+            std::get<1>(found->first) == table_id;
+    }
+
     std::shared_ptr<std::shared_mutex> table_lock(const MetadataTable &table) {
         std::lock_guard guard(table_locks_mutex);
         std::erase_if(table_locks, [](const auto &entry) { return entry.second.expired(); });
@@ -1015,10 +1044,12 @@ struct Service::Impl : wire::Metadata::CallbackService {
     std::unique_ptr<InternalIcebergProvider> provider;
     std::unique_ptr<CatalogRouter> router;
     std::function<void(bool)> publication_observer;
+    std::function<void(const std::string &)> description_observer;
     const int rewrite_threshold = manifest_rewrite_threshold();
-    explicit Impl(fs::path p, std::function<void(bool)> observer)
+    explicit Impl(fs::path p, std::function<void(bool)> observer,
+                  std::function<void(const std::string &)> read_observer, std::string hudi_bridge)
         : root(fs::absolute(p).lexically_normal()), database(root / "catalog.db"),
-          publication_observer(std::move(observer)) {
+          publication_observer(std::move(observer)), description_observer(std::move(read_observer)) {
         fs::create_directories(root);
         root = fs::canonical(root);
         database = root / "catalog.db";
@@ -1074,7 +1105,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
             [this](std::shared_ptr<SqliteStore> source) {
                 return std::make_shared<OwnedIO>(root, warehouse->independent_reader(), std::move(source));
             }, warehouse->location());
-        router = std::make_unique<CatalogRouter>(*provider, root, LEMO_HUDI_BRIDGE);
+        router = std::make_unique<CatalogRouter>(*provider, root, hudi_bridge.empty()?LEMO_HUDI_BRIDGE:std::move(hudi_bridge));
         maintenance_thread=std::thread([this] {maintenance_loop();});
     }
     ~Impl() {
@@ -1678,6 +1709,26 @@ struct Service::Impl : wire::Metadata::CallbackService {
         }
         check();
         Response response;
+        if (internal_description && (verb == "table-describe" || verb == "table-layout")) {
+            auto prepared = provider->prepare_description(target, call.root, verb == "table-describe");
+            // Registration precedes releasing the table lock. Retirement/drop
+            // fences new acquisitions under that same lock before GC can run.
+            DescriptionHold hold(*this, prepared);
+            if (table_read.owns_lock()) table_read.unlock();
+            if (table_write.owns_lock()) table_write.unlock();
+            catalog_read.unlock();
+            if (description_observer) description_observer(prepared.description.table.metadata);
+            response.table = provider->read_description(std::move(prepared), check);
+            return response;
+        }
+        if (!internal_description && (verb == "table-describe" || verb == "table-layout")) {
+            auto prepared = router->prepare_description(target,call.root);
+            if(table_read.owns_lock())table_read.unlock();
+            if(table_write.owns_lock())table_write.unlock();
+            catalog_read.unlock();
+            response.table = router->read_description(std::move(prepared),check);
+            return response;
+        }
         if(verb=="catalogs"){response.catalogs=router->catalogs();return response;}
         if(verb=="catalog-describe"){identifier(call.name);response.catalog=router->catalog(call.name);return response;}
         if(verb=="namespaces"){identifier(call.name);response.namespaces=router->namespaces(call.name);return response;}
@@ -2099,6 +2150,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
     void collect_expiration(const MetadataTable &t,const SqliteStore::Maintenance &job) {
         std::shared_lock catalog_guard(catalog_changes);
         auto s=store(t);std::set<std::string> protected_paths;
+        const auto catalog_id = manager->get(t.catalog).id;
+        const auto table_id = take(s->table_identity(t.ns, t.name));
         // New acquisitions of retired versions are atomically fenced at publication.
         // Remaining old roots can only disappear. New writes own fresh immutable URIs.
         for(const auto &location:take(s->read_roots(t.ns,t.name)))add_protected_files(t,location,s,protected_paths,false);
@@ -2115,6 +2168,9 @@ struct Service::Impl : wire::Metadata::CallbackService {
         for(const auto &object:take(s->gc_objects(job.operation))) {
             if(maintenance_stopping)return;
             if(protected_paths.count(object.path))continue;
+            // Retired versions cannot acquire new description holds. A hold
+            // registered before retirement keeps its JSON until physical read exit.
+            if(description_held(catalog_id, table_id, object.path))continue;
             require(object.bytes>=0 && object.sha256.size()==64,"GC ownership confirmation missing");
             take(s->fence_gc(job.operation,object.path));
             remove_committed_object(object, "GC object identity changed");
@@ -2126,6 +2182,9 @@ struct Service::Impl : wire::Metadata::CallbackService {
     void collect_drop(const MetadataTable &t,const std::shared_ptr<SqliteStore> &s,const SqliteStore::Drop &job) {
         std::shared_lock catalog_guard(catalog_changes);
         if(take(s->drop_readers(job)))return;
+        // The old name is already tombstoned. New same-name tables have a new
+        // ID and cannot add holds to this purge generation.
+        if(description_held(manager->get(t.catalog).id, job.table_id))return;
         if(job.state!="deleting") {
             // Materialize every original result before deleting any native JSON.
             // These queries are fixed to the tombstoned ID, never the current name.
@@ -3264,8 +3323,9 @@ struct Service::Impl : wire::Metadata::CallbackService {
     }
 
 };
-Service::Service(fs::path root, std::function<void(bool)> observer)
-    : impl_(std::make_unique<Impl>(std::move(root), std::move(observer))) {}
+Service::Service(fs::path root, std::function<void(bool)> observer,
+                 std::function<void(const std::string &)> read_observer, std::string hudi_bridge)
+    : impl_(std::make_unique<Impl>(std::move(root), std::move(observer), std::move(read_observer),std::move(hudi_bridge))) {}
 Service::~Service() = default;
 void Service::install_rpc(NetworkServer &server) {
     if(impl_->rpc_server)throw std::invalid_argument("metadata RPC already installed");

@@ -550,7 +550,7 @@ PrettyAttribute 只移植打印占位合同，不是可绑定列；exprId、qual
 
 实际核读 Spark 固定 higherOrderFunctions.scala 的 ArrayTransform、HigherOrderFunctionsSuite 对应测试；DuckDB 固定 v2.0.0 的 list_transform.cpp、lambda_functions.cpp、bind_lambda.cpp、bind_function_expression.cpp 的 capture 交接，以及 lambda_scope.test、transform_with_index.test。语言/执行差异是把 Spark 的 eval/value cell 改为完整原生表达式；未移植 Spark 计算循环，也不增加普通算子物化或 Gather。原生其他高阶函数不在本次支持范围。
 
-内部 NativeExpressionSnapshot 升为 v2，记录 dialect_compatibility_mode；恢复前核对版本、构建和 consuming connection 的 dialect，再由引擎恢复表达式并验收类型/属性与完整载荷。旧 v1 和不同 dialect 拒绝；callable 相等也包含该环境事实。它不是 Task wire 变更。调用者必须保持编译、snapshot、执行期间的绑定上下文稳定；尚未保证同一连接中途改配置安全，也未代替完整 BindingEnvironment/UDF/扩展部署身份。
+内部 NativeExpressionSnapshot v3 在恢复原生表达式前核对版本、构建及版本化语义环境，再验收类型/属性与完整载荷；旧 v1/v2 和环境不符均拒绝。callable 相等包含环境载荷。设置集、连接固定、Task 交接与剩余范围统一见[查询语义环境](planning-kernel.md#查询语义环境的固定与执行交接)，不由局部 lambda 恢复推导完整 BindingEnvironment/UDF/扩展部署能力。
 
 [native_lambda](../../modules/engine/duckdb/tests/native_lambda_test.cpp)只链接语义库，验证原生元素/外部捕获、NULL/空列表、嵌套作用域、两种 dialect 的索引、独立实例恢复及错布局/类型/版本/环境拒绝。[catalyst_array_transform](../../modules/engine/duckdb/tests/catalyst_array_transform_test.cpp)组合真实 ResolveLambdaVariables/RuleExecutor、BindReferences、编译器和原生 ExpressionExecutor，覆盖局部遮蔽、隐藏 lambda、逐层输入捕获、外层 index 捕获、重复捕获、lambda 内数组索引、完整 UUID 的游离变量拒绝、原生产实例销毁后的恢复、固定 ARRAY/字符串、5,000 元素跨批次及重复选择向量。它们证明局部表达式组合，不代表完整 Analyzer、PG SQL、分布式 Task 或整套高阶函数已完成。
 
@@ -665,7 +665,7 @@ Sum 的 nullable=true/defaultResult=None；结果类型由 DuckDB 实际绑定�
 
 参数 datatype/collation、嵌套 annotations、参数数量或 resolved 状态变化会使 binding 失效；取 buffer Schema 或恢复时明确要求重绑。兼容的列名/外层 nullability 改写不改变类型绑定。NativeAggregateFunction 的规划结构相等包含冻结定义与普通 children，不把每次绑定的新 ExprId 当作函数语义；相同定义和输入可供 EquivalentExpressions 去重。类型不符不回退旧 Planner 或 Gather。
 
-恢复前在消费上下文重新绑定 typed slot，检查实际 facts、完整 payload、固定 build 和 dialect；再通过原生恢复得到完整聚合树。默认 collation 等造成可见绑定变化时拒绝陈旧计划。复用既有内部 NativeExpressionSnapshot v2，不新增 Task wire 或值 codec；这仍不等于完整 BindingEnvironment/扩展/UDF 身份已闭合。恢复接口返回的是 slot-based 函数定义，Task backend 仍须投影/固定参数并按布局重定位 slots；AggregateMode 的 PartialMerge/Final、DISTINCT/顺序域及分布资格不能仅从函数名或 stateExport 成功推断。
+恢复前在消费上下文重新绑定 typed slot，检查实际 facts、完整 payload、固定 build 和 dialect；再通过原生恢复得到完整聚合树。默认 collation 等造成可见绑定变化时拒绝陈旧计划。复用内部 NativeExpressionSnapshot v3，环境合同见[规划内核参考](planning-kernel.md#查询语义环境的固定与执行交接)；不增加聚合值 codec，也不等于完整 BindingEnvironment/扩展/UDF 身份已闭合。恢复接口返回的是 slot-based 函数定义，Task backend 仍须投影/固定参数并按布局重定位 slots；AggregateMode 的 PartialMerge/Final、DISTINCT/顺序域及分布资格不能仅从函数名或 stateExport 成功推断。
 
 [catalyst_native_aggregate](../../modules/engine/duckdb/tests/native_aggregate_function_test.cpp) 在生产实例销毁后，由新实例恢复定义，放入真实 LogicalAggregate，经 LogicalPlanStatement 正常优化/执行，并由原生投影执行 finalize、原生 combine_aggr 执行状态合并。SQL 仅用于夹具输入和 oracle；输入在 ColumnBindingResolver 之前取得，根先 ResolveOperatorTypes，避免将 ExtractPlan 已解析的位置引用拼回逻辑树。覆盖 Max、First 两种 NULL 模式、空/全 NULL、BOOLEAN、DECIMAL、长字符串、LIST、NULL struct 与含 NULL 字段 struct、collated Max 派生 key 与状态 roundtrip、partial/merge/finalize、定义去重/复制、类型/annotations 失效及默认 collation 变化拒绝。取首值验证固定 threads=1，合并例中各分区首值相同，不扩大顺序保证。
 
