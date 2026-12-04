@@ -48,6 +48,7 @@
 #include "lemo/spark_task/native_rdd_services.hpp"
 #include <thread>
 #include <future>
+#include <optional>
 #include <mutex>
 #include <chrono>
 #include "../../../../tests/native_query_fixture.hpp"
@@ -214,8 +215,8 @@ void independent_query_planning_owners() {
         configured=true;return configuration(access);
     },CancellationContext{}.with(early.token()));});
     check(!configured,"pre-cancelled native compilation entered configuration/binding");
-    auto retained = compile(configuration, [] {});
-    check(bool(retained.query.result_action_factory), "default query retains its actual Result factory");
+    std::optional<NativeReadCompilationResult> retained{compile(configuration, [] {})};
+    check(bool(retained->query.result_action_factory), "default query retains its actual Result factory");
 
     CancellationSource cancellation;
     std::promise<std::thread::id> entered;
@@ -256,7 +257,7 @@ void independent_query_planning_owners() {
         }, [] {}, true);
     });
     factory_progress = std::async(std::launch::async, [&] {
-        auto action = retained.query.result_action_factory->create();
+        auto action = retained->query.result_action_factory->create();
         check(bool(action), "earlier query factory still enters its original planning owner");
     });
     const bool second_finished = second.wait_for(timeout) == std::future_status::ready;
@@ -264,12 +265,12 @@ void independent_query_planning_owners() {
     cancellation.cancel();
     release.set_value();
     first.get();
-    auto independent = second.get();
+    std::optional<NativeReadCompilationResult> independent{second.get()};
     factory_progress.get();
     check(second_finished && factory_finished && first_owner != second_owner,
         "blocked query neither serializes another query's planning nor an earlier query's factory");
-    check(independent.query.validation && !independent.query.stages.empty() &&
-        !independent.query.result_action_factory,
+    check(independent->query.validation && !independent->query.stages.empty() &&
+        !independent->query.result_action_factory,
         "cancelling another domain preserves the independent table-input artifact");
 
     // A failed fresh domain cannot poison the reusable application services.
@@ -284,14 +285,14 @@ void independent_query_planning_owners() {
         failed = true;
     }
     check(failed, "fresh query-domain failure reaches its caller");
-    auto next = compile(configuration, [] {});
-    check(bool(next.query.validation), "fresh compilation succeeds after another domain fails");
-    next = {}; independent = {};
+    std::optional<NativeReadCompilationResult> next{compile(configuration, [] {})};
+    check(bool(next->query.validation), "fresh compilation succeeds after another domain fails");
+    next.reset(); independent.reset();
     application.reset(); runtime.reset();
     check(!runtime_owner.expired(), "retained Result factory outlives its application and local heap facade");
-    auto action = retained.query.result_action_factory->create();
+    auto action = retained->query.result_action_factory->create();
     check(bool(action), "retained Result factory remains usable after application release");
-    action.reset(); retained = {};
+    action.reset(); retained.reset();
     check(runtime_owner.expired(), "last query artifact release frees its planning runtime");
     check(!util::ThreadContext::is_bound() && !NativeReadSession::active_session(),
         "independent query domains leave the original caller context unchanged");
