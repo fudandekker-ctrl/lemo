@@ -595,7 +595,8 @@ void run_pg_aqe_recovery_master(const fs::path &root, std::vector<fs::path> file
                 bindings.push_back(source_binding(name, orders));
             }
             return bindings;
-        }, {}, {}, [&](const NativeAnalysisRequest &request, const std::string &) {
+        }, {}, {}, [&](const NativeAnalysisRequest &request, const std::string &, const PlanningCheck &check) {
+            check();
             return analyze_native_query(request, {{"orders", orders}}, runtime);
         });
     std::cout << "coordinator=" << service.endpoint().str() << std::endl;

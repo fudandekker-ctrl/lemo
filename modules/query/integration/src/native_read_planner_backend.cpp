@@ -41,6 +41,19 @@ template<class T> execution::PlanningBorrow<const T> required(execution::Plannin
 }
 class NativeReadPlannerBackend final : public e::SparkPlannerBackend {
 public:
+    bool broadcast_hash_key_supported(const c::Expression::Ptr &expression) const override {
+        auto access = e::CurrentAccess::get();
+        if (!expression || !expression->resolved() || !expression->deterministic()) return false;
+        // Qualify the computation without moving it out of DuckDB's Join.
+        // Hash/equality eligibility concerns its scalar VALUE, not whether
+        // evaluating the original checked expression can raise an error.
+        const auto connection = fields_.get<0>().get().get();
+        (void)CatalystExpressionCompiler(*connection, c::AttributeSeq(expression->references().to_seq())).compile(expression);
+        auto slot = c::NodeFactory<c::AttributeReference>::make(access, "__native_join_key_type",
+            expression->data_type(), expression->nullable());
+        slot = access.cast<const c::AttributeReference>(slot->with_type_annotations(expression->type_annotations()));
+        return hash_value_supported(slot);
+    }
     bool hash_key_supported(const c::Expression::Ptr &expression) const override {
         auto access = e::CurrentAccess::get();
         auto connection = fields_.get<0>().get().get();

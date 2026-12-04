@@ -13,6 +13,22 @@ public:
     using Ptr = execution::PlanningBorrow<const NativeAdaptivePlanServices>;
     using Rules = std::vector<execution::PlanningBorrow<const catalyst::Rule<execution::SparkPlan>>>;
     virtual int32_t runtime_default_parallelism() const { throw std::logic_error("actual native scheduler parallelism unavailable"); }
+    // Serial construction actions lower and execute each source Exchange via
+    // the SQL-owned preparation bridge, before lowering the final Result.
+    virtual bool owns_preparation_jobs() const { return false; }
+    struct ShuffleRuntime {
+        execution::adaptive::NativeShuffleRuntime runtime;
+        execution::adaptive::MaterializationOutcome::Ptr outcome;
+        execution::PlanningRDD::Ptr read_source;
+    };
+    virtual ShuffleRuntime shuffle_runtime(execution::PlanningBorrow<const execution::exchange::ShuffleExchangeLike>) const {
+        throw std::logic_error("preparation Shuffle runtime unavailable");
+    }
+    virtual bool range_preparation_required(execution::SparkPlan::Ptr) const { return false; }
+    virtual bool supports_prepared_reads(execution::SparkPlan::Ptr) const { return true; }
+    virtual void validate_prepared_candidate(execution::SparkPlan::Ptr) const {
+        throw std::logic_error("preparation candidate validation unavailable");
+    }
     virtual Rules preprocessing_rules(execution::adaptive::AdaptiveExecutionContext::Ptr) const = 0;
     virtual execution::SparkPlan::Ptr post_stage_creation(execution::SparkPlan::Ptr, bool outputs_columnar) const = 0;
     struct BroadcastRuntime {
@@ -22,6 +38,9 @@ public:
     virtual BroadcastRuntime broadcast_runtime(execution::PlanningBorrow<const execution::exchange::BroadcastExchangeLike>) const = 0;
     virtual execution::adaptive::TableCacheQueryStageExec::Handler table_cache_materialization_handler() const { return {}; }
     virtual void register_non_shuffle_submission(execution::adaptive::StageMaterializationSubmission::Ptr) const = 0;
+    virtual void register_submission(execution::adaptive::StageMaterializationSubmission::Ptr value) const {
+        register_non_shuffle_submission(value);
+    }
 protected:
     explicit NativeAdaptivePlanServices(execution::PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 };
@@ -69,6 +88,7 @@ public:
     void validate_stage_reuse_selection() const;
     void close_stage_reuse_selection() const;
     void bind_replan_candidate(execution::SparkPlan::Ptr plan) const { bind_reoptimized_plan(plan); }
+    void validate_result_candidate(execution::SparkPlan::Ptr plan) const;
     execution::SparkPlan::Ptr provisional_shuffle_plan() const;
     execution::SparkPlan::Ptr conservative_shuffle_plan() const;
     bool has_pending_shuffle_admission(uint32_t producer_stage) const;
@@ -83,6 +103,9 @@ public:
     void Trace(cppgc::Visitor *) const override;
 protected:
     int32_t runtime_default_parallelism() const override;
+    bool supports_query_stage_rule_result(execution::SparkPlan::Ptr plan) const override {
+        return registry() || services()->supports_prepared_reads(plan);
+    }
     bool defer_result_stage(execution::SparkPlan::Ptr, execution::SparkPlan::Ptr) const override;
     bool defer_shuffle_stage(execution::SparkPlan::Ptr, execution::SparkPlan::Ptr) const override;
     bool defer_reoptimized_plan(execution::SparkPlan::Ptr) const override;

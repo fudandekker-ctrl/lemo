@@ -1,0 +1,60 @@
+#pragma once
+#include "lemo/cli/native_adaptive_spark_plan.hpp"
+#include "lemo/cli/native_read_planning.hpp"
+#include "lemo/cli/native_read_session.hpp"
+#include "lemo/cli/native_job_compilation.hpp"
+
+namespace lemo {
+class NativeSparkPlanRDDBackend;
+class NativePreparedExchangeData;
+// Execution-frame leases only. Neither a GC field nor a qualified native
+// provider may retain this object or its producer/managed submission root.
+struct NativePreparedExchangeJob {
+    CompiledQuery query;
+    std::vector<uint32_t> targets;
+    std::shared_ptr<NativePreparedExchangeData> source;
+    execution::PlanningRoot<const execution::adaptive::StageMaterializationSubmission> submission;
+    execution::adaptive::MaterializationProducerGuard producer;
+    bool settled = false;
+};
+struct NativePreparedResultJob {
+    execution::PlanningRoot<const execution::adaptive::StageMaterializationSubmission> submission;
+    execution::adaptive::MaterializationProducerGuard producer;
+};
+class NativeReadPreparedServices final : public NativeAdaptivePlanServices {
+    struct State;
+    struct GCArgs { cppgc::Member<const State> state; };
+    friend struct catalyst::NodeFactory<NativeReadPreparedServices>;
+    static GCArgs prepare(execution::PlanningOwnerAccess &, NativeReadSession::Ptr,
+        execution::QueryExecution::Ptr, execution::PlanningBorrow<const NativeSparkPlanRDDBackend>,
+        std::shared_ptr<NativeJobStageIds>);
+public:
+    using Ptr = execution::PlanningBorrow<const NativeReadPreparedServices>;
+    NativeReadPreparedServices(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : NativeAdaptivePlanServices(access), state_(args.state) {}
+    bool owns_preparation_jobs() const override { return true; }
+    int32_t runtime_default_parallelism() const override;
+    Rules preprocessing_rules(execution::adaptive::AdaptiveExecutionContext::Ptr) const override;
+    execution::SparkPlan::Ptr post_stage_creation(execution::SparkPlan::Ptr, bool) const override;
+    ShuffleRuntime shuffle_runtime(execution::PlanningBorrow<const execution::exchange::ShuffleExchangeLike>) const override;
+    BroadcastRuntime broadcast_runtime(execution::PlanningBorrow<const execution::exchange::BroadcastExchangeLike>) const override;
+    bool range_preparation_required(execution::SparkPlan::Ptr) const override;
+    bool supports_prepared_reads(execution::SparkPlan::Ptr) const override;
+    void validate_prepared_candidate(execution::SparkPlan::Ptr) const override;
+    void register_non_shuffle_submission(execution::adaptive::StageMaterializationSubmission::Ptr) const override;
+    void register_submission(execution::adaptive::StageMaterializationSubmission::Ptr) const override;
+    std::vector<NativePreparedExchangeJob> take_jobs(execution::PlanningOwnerAccess &) const;
+    NativePreparedResultJob take_result(execution::PlanningOwnerAccess &) const;
+    void completed(execution::PlanningOwnerAccess &, NativePreparedExchangeJob &, const PreparedExchangeOutputs &) const;
+    void close(execution::PlanningOwnerAccess &, std::exception_ptr) const;
+    std::string execution_query() const;
+    execution::adaptive::ResultQueryStageExec::Handler result_handler() const;
+    void Trace(cppgc::Visitor *) const override;
+private:
+    mutable cppgc::Member<const State> state_;
+};
+bool supports_native_read_preparation_aqe(execution::SparkPlan::Ptr);
+std::shared_ptr<const ResultActionFactory> make_native_prepared_result_action(
+    execution::PlanningOwnerAccess &, NativeAdaptiveSparkPlanExec::NativePtr, NativeReadPreparedServices::Ptr,
+    NativeReadSession::Ptr, execution::SparkPlan::Ptr, const NativeRDDExecution &, PlanningRequestContext);
+} // namespace lemo

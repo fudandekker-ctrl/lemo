@@ -46,9 +46,15 @@ struct NativeCompiledStage {
     bool broadcast = false; // A build collection ResultStage, never a synthetic Shuffle.
 };
 struct NativeJobCompilation {
-    enum class Action { Result, TableWrite };
+    enum class Action { Result, TableWrite, ExchangePreparation };
     Action action = Action::Result;
+    // The source AQE action has already selected this frozen native graph.
+    // DAG output recovery remains active; legacy native rule selection does not.
+    bool source_plan_selected = false;
     int32_t result_stage = 0;
+    // Execution Stage ids, restricted to actual Exchange producers. The
+    // original Result remains a schema/lineage description and is not run.
+    std::vector<uint32_t> preparation_stages;
     std::vector<NativeCompiledStage> stages;
     std::shared_ptr<const ExecutionPlanValidation> definition;
     std::shared_ptr<const LocalProperties> properties;

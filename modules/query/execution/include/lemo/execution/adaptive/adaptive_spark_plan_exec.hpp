@@ -207,6 +207,7 @@ protected:
     // Default preparation and optimizer lists are retained by this controller.
     virtual int32_t runtime_default_parallelism() const { return context()->session()->adaptive_default_parallelism(); }
     virtual PhysicalRules query_stage_optimizer_rules() const;
+    virtual bool supports_query_stage_rule_result(SparkPlan::Ptr) const { return true; }
     virtual PhysicalRules query_post_planner_strategy_rules() const;
     virtual PhysicalRules preprocessing_rules() const { throw std::logic_error("AQE preprocessing rules unavailable"); }
     // Native backends may reject an optional physical rewrite with

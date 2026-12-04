@@ -58,7 +58,7 @@ void collect_column_facts(const e::PlanningBorrow<const NativeBatchPlanningRDD> 
         }
         if(const auto join=e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(region.boundary))
             if(!join->single_input_domain())for(bool side:{false,true})record_hash_binding(join->input_hash_binding(side));
-        if(const auto join=e::CurrentAccess::get().cast<const NativeBroadcastJoinPlanningRDD>(region.boundary); join && !join->is_nested_loop()) {
+        if(const auto join=e::CurrentAccess::get().cast<const NativeBroadcastJoinPlanningRDD>(region.boundary); join && !join->is_nested_loop() && !join->has_computed_keys()) {
             join->validate();
             for(bool build_side:{false,true}) {
                 const auto input=build_side?join->build():join->stream();
@@ -190,13 +190,12 @@ void collect_column_facts(const e::PlanningBorrow<const NativeBatchPlanningRDD> 
         (void)encode_duckdb_type(type); // The result descriptor/stream is direct scalar storage.
     }
     auto &direct_aliases = facts.direct_aliases;
-    for(const auto &region:lineage) {
-        const auto owner=e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(region.root);
+    const auto record_aliases=[&](e::PlanningBorrow<const NativeNarrowPlanningRDD> owner) {
         // Window upper P/F carries ordinal expression provenance below, not
         // an ordered-local certificate or globally inferred Alias identity.
-        if(!owner || native_window_input(*owner))continue;
+        if(!owner || native_window_input(*owner))return;
         const auto mapping=native_ordered_local_input_mapping(*owner);
-        if(!mapping)continue;
+        if(!mapping)return;
         const auto child=owner->parent()->region()->output(),output=owner->region()->output();
         for(size_t i=0;i<output.size();++i) {
             if(!mapping->at(i))continue;
@@ -205,6 +204,14 @@ void collect_column_facts(const e::PlanningBorrow<const NativeBatchPlanningRDD> 
             const auto inserted=direct_aliases.emplace(output[i]->expr_id(),actual->expr_id());
             require(inserted.second || inserted.first->second==actual->expr_id(),"native Project alias has conflicting actual input occurrences");
         }
+    };
+    for(const auto &region:lineage) {
+        record_aliases(e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(region.root));
+        if(const auto join=e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(region.boundary))
+            for(auto input:{join->left_input(),join->right_input()})
+                while(const auto narrow=e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(input)) {
+                    record_aliases(narrow);input=narrow->parent();
+                }
     }
     for(const auto &region:lineage) if(const auto topk=e::CurrentAccess::get().cast<const NativeTakeOrderedPlanningRDD>(region.root)) {
         const auto &phase=*topk->phase_binding();

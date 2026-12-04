@@ -20,8 +20,8 @@ public:
     static NativeBroadcastPayload from_any(std::any value) {
         if (value.type() == typeid(NativeBroadcastPayload))
             return std::any_cast<NativeBroadcastPayload>(std::move(value));
-        // These are the complete preexisting supported fixture domains. There
-        // is no concrete native Broadcast implementation in the production PP.
+        // Retain the preexisting fixture domains. Production native providers
+        // must supply the explicitly qualified wrapper above.
         if (value.type() == typeid(std::string)) return NativeBroadcastPayload(std::move(value));
         using EmptyBroadcast = std::shared_ptr<broadcast::Broadcast<int>>;
         if (value.type() == typeid(EmptyBroadcast) && !std::any_cast<const EmptyBroadcast &>(value))
@@ -52,7 +52,7 @@ class PlanningBroadcastStage final {
         cppgc::Member<const catalyst::PlanningFailure>, bool>;
 public:
     PlanningBroadcastStage() noexcept : fields_(Stored{std::nullopt, nullptr, false}) {}
-    template<class F> std::any get(F &&initialize) const {
+    template<class F> NativeBroadcastPayload get_qualified(F &&initialize) const {
         auto access = CurrentAccess::get();
         if (!fields_.get<2>()) {
             try {
@@ -67,7 +67,10 @@ public:
             }
         }
         if (fields_.get<1>()) catalyst::PlanningFailure::rethrow(access, access.local(fields_.get<1>()));
-        return fields_.get<0>()->get().value();
+        return fields_.get<0>()->get();
+    }
+    template<class F> std::any get(F &&initialize) const {
+        return get_qualified(std::forward<F>(initialize)).value();
     }
     void Trace(cppgc::Visitor *visitor) const { fields_.Trace(visitor); }
 private:

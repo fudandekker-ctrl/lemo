@@ -36,6 +36,7 @@ void validate_source(const NativeFragmentSource &source);
 bool same_types(const std::vector<d::LogicalType> &left, const std::vector<d::LogicalType> &right);
 void check_source(const NativeFragmentSource &actual, const NativeFragmentSource &expected);
 const NativeFragmentSource &registered_source(d::ClientContext &context, uint32_t port);
+uint32_t unused_native_fragment_port(d::Connection &connection);
 d::unique_ptr<d::FunctionData> bind_source(d::ClientContext &context, d::TableFunctionBindInput &input,
     d::vector<d::LogicalType> &types, d::vector<d::Identifier> &names);
 d::unique_ptr<d::GlobalTableFunctionState> init_input(d::ClientContext &context,d::TableFunctionInitInput &input);

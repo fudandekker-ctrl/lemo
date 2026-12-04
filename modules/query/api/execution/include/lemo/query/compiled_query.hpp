@@ -5,6 +5,7 @@
 #include "lemo/query/execution_lifecycle.hpp"
 #include <memory>
 #include <functional>
+#include <stdexcept>
 
 namespace lemo {
 // Query-owned cancellation check and blocking-wait notification. Resolvers must
@@ -15,6 +16,15 @@ struct SchedulingWorker;
 struct NativeJobCompilation;
 class NetworkCoordinator;
 struct DeliveredQueryResult;
+struct Materialization;
+// Read-only observations of the SQL-owned OutputTracker. Holding these values
+// does not keep a selection valid or authorize reuse. The execution owner must
+// recheck the selected Attempt/generation when the continuation is installed.
+struct PreparedExchangeOutputs {
+    std::shared_ptr<const ExecutionPlanSnapshot> definition;
+    std::vector<std::shared_ptr<const Materialization>> outputs;
+    uint32_t default_parallelism = 0;
+};
 enum class QueryResultDelivery;
 class ResultActionFactory;
 class NativeSubqueryPreparationBuilder;
@@ -87,5 +97,8 @@ class PlanningJobExecutor {
 public:
     virtual ~PlanningJobExecutor() = default;
     virtual DeliveredQueryResult run_job(CompiledQuery) = 0;
+    virtual PreparedExchangeOutputs run_exchanges(CompiledQuery, const std::vector<uint32_t> &) {
+        throw std::logic_error("Exchange preparation requires the SQL execution owner");
+    }
 };
 } // namespace lemo

@@ -2,6 +2,7 @@
 #include "../src/rdd_graph/region_analysis.hpp"
 #include <cctype>
 #include "lemo/master/task_scheduler.hpp"
+#include "lemo/query/native_job.hpp"
 #include <cstdlib>
 #include <set>
 #include <algorithm>
@@ -13,11 +14,16 @@
 #include "lemo/catalyst/rules/rule.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/cli/native_read_planning.hpp"
+#include "lemo/cli/native_aqe_task_plan.hpp"
+#include "lemo/execution/empty_relation_exec.hpp"
+#include "lemo/execution/exchange/broadcast_exchange_exec.hpp"
 #include "lemo/cli/native_read_session.hpp"
 #include "lemo/cli/metadata_read_scope.hpp"
 #include <condition_variable>
 #include <mutex>
 #include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_query.hpp"
+#include "lemo/native_planning/fixed_scan.hpp"
 #include "lemo/native_planning/catalyst_local_relation.hpp"
 #include "lemo/duckdb/local_relation_data.hpp"
 #include "lemo/duckdb/types.hpp"
@@ -29,9 +35,11 @@
 #include <limits>
 #include "lemo/cli/query_planning.hpp"
 #include "lemo/execution/experimental_methods.hpp"
+#include "lemo/execution/spark_optimizer.hpp"
 #include "lemo/execution/sql_execution_rdd.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/analysis/eliminate_subquery_aliases.hpp"
 #include "lemo/catalyst/catalog/catalog_manager.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
@@ -526,6 +534,348 @@ std::vector<std::vector<std::string>> values(d::Connection &connection,const std
     }
     return output;
 }
+// Actual serial preparation actions share the SQL output owner with sampling
+// and Result. Expected rows are independently computed by DuckDB below.
+class PreparedJobs final : public PlanningJobExecutor {
+public:
+    PreparedJobs(fs::path root,const std::vector<Endpoint> &workers,bool state_replay=true)
+        : root_(std::move(root)),cluster_(workers),domain_(std::make_shared<SqlExecutionDomain>()),state_replay_(state_replay) {}
+    ~PreparedJobs() override { if(!jobs_.empty()) jobs_.back()->finish_shared_execution(); }
+    PreparedExchangeOutputs run_exchanges(CompiledQuery query,const std::vector<uint32_t> &targets) override {
+        ++prefix_calls;
+        for(const auto &stage:query.stages)for(const auto &task:stage.tasks)
+            for(const auto &read:task.input_ports)pair_reads+=read.kind==PartitionReadKind::PartitionPairs;
+        for(const auto &stage:query.stages) if(std::find(targets.begin(),targets.end(),stage.id)!=targets.end())
+            for(const auto &exchange:stage.exchanges) {
+                if(exchange.kind==ExchangeKind::Hash)hash_map_widths.push_back(stage.tasks.size());
+                if(exchange.kind==ExchangeKind::Gather) {
+                check(exchange.buckets==1,"Single preparation changed its original bucket domain");++gather_calls;
+                }
+            }
+        const auto description=std::find_if(query.stages.begin(),query.stages.end(),[&](const auto &stage){return stage.id==query.result_stage;});
+        check(description!=query.stages.end(),"prefix lost its unused Result description");
+        const auto schema=stage_output_schema(*description,query.result_port);
+        const bool broadcast=std::any_of(description->exchanges.begin(),description->exchanges.end(),
+            [](const auto &exchange){return exchange.kind==ExchangeKind::Broadcast;});
+        if(broadcast) {
+            // This fixture broadcasts one public BIGINT Parquet column, not
+            // a Shuffle's unused constant-projection Result suffix.
+            check(schema.size()==1 && schema.front().type.kind==TypeKind::BigInt,
+                "Broadcast preparation changed its public scalar build schema");
+        } else check(schema.size()==1 && schema.front().type.kind==TypeKind::Integer,
+            "Shuffle prefix Result description must never expose native aggregate carriers");
+        if(prefix_calls==1 && state_replay_) for(bool snapshot:{false,true}) {
+            NetworkOptions options;options.aqe_enabled=false;
+            test::MetadataCoordinator replay(root_/(snapshot?"snapshot-replay":"raw-replay"),options,
+                cluster_.scheduling(),cluster_.scheduler());
+            const auto bytes=encode_plan(static_cast<const ExecutionPlan &>(query),replay.query_id());
+            const auto plan=decode_plan(bytes,replay.query_id());
+            const auto result=snapshot?replay.execute_result(make_plan_snapshot(plan,replay.query_id()),{},QueryResultDelivery::LocalFile):
+                replay.execute_result(plan,QueryResultDelivery::LocalFile);
+            d::DuckDB database;d::Connection oracle(database);
+            const auto rows=values(oracle,"SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")");
+            check(!rows.empty() && std::all_of(rows.begin(),rows.end(),[](const auto &row){return row==std::vector<std::string>{"1"};}),
+                "stripped/replayed preparation description leaked internal aggregate state");
+        }
+        auto native=std::make_shared<NativeJobCompilation>(*query.native_job);
+        native->action=NativeJobCompilation::Action::ExchangePreparation;
+        native->preparation_stages=targets;native->make_result_observer={};query.native_job=std::move(native);
+        query.adaptive.reset();query.result_action_factory.reset();
+        auto &coordinator=create(true);
+        const auto result=coordinator.execute_exchanges(std::move(query).bind_execution(coordinator.query_id()));
+        for(const auto &attempt:coordinator.attempts())
+            if(attempt.state=="selected") prefix_tasks.insert({attempt.identity.stage_id,attempt.identity.task_id});
+        return result;
+    }
+    DeliveredQueryResult run_job(CompiledQuery query) override {
+        const auto stage=std::find_if(query.stages.begin(),query.stages.end(),[&](const auto &value){return value.id==query.result_stage;});
+        check(stage!=query.stages.end() && stage->native_fragment && is_native_range_sample(*stage->native_fragment),
+            "prepared AQE issued an unrelated preparation action");
+        sample_widths.push_back(stage->tasks.size());
+        if(stage->tasks.size()==1 && proof_checks==0) {
+            const auto &task=stage->tasks.front();
+            for(size_t i=0;i<task.inputs.size();++i) {
+                const auto &input=task.inputs[i];
+                if(!input.shuffle || !input.producer || input.shuffle->map_end<=input.shuffle->map_begin+1 ||
+                        input.shuffle->bucket_end<=input.producer->partition+1)continue;
+                for(int defect:{0,1,2}) {
+                    auto invalid=static_cast<const ExecutionPlan &>(query);
+                    auto bad=std::find_if(invalid.stages.begin(),invalid.stages.end(),[&](const auto &value){return value.id==query.result_stage;});
+                    auto &changed=bad->tasks.front();
+                    if(defect==0)--changed.inputs[i].shuffle->map_end;
+                    else if(defect==1)--changed.inputs[i].shuffle->bucket_end;
+                    else {
+                        const auto duplicate=uint32_t(changed.inputs.size());changed.inputs.push_back(changed.inputs[i]);
+                        for(auto &port:changed.input_ports)if(std::find(port.inputs.begin(),port.inputs.end(),i)!=port.inputs.end())
+                            port.inputs.push_back(duplicate);
+                    }
+                    bool refused=false;
+                    try {(void)validate_plan(invalid);}catch(const std::invalid_argument &){refused=true;}
+                    check(refused,"complete grouped input proof accepted a missing map/bucket or overlapping read");++proof_checks;
+                }
+                break;
+            }
+        }
+        return create(true).execute_result(query,QueryResultDelivery::LocalFile);
+    }
+    DeliveredQueryResult result(CompiledQuery query) {
+        for(const auto &stage:query.stages)for(const auto &task:stage.tasks)
+            for(const auto &read:task.input_ports)pair_reads+=read.kind==PartitionReadKind::PartitionPairs;
+        auto &coordinator=create(false);
+        auto definition=std::move(query).bind_execution(coordinator.query_id());
+        if (auto factory=std::move(definition.result_action_factory)) {
+            definition.result_action_factory.reset();
+            return factory->create()->execute(coordinator,std::move(definition),QueryResultDelivery::LocalFile);
+        }
+        return coordinator.execute_result(std::move(definition),QueryResultDelivery::LocalFile);
+    }
+    size_t prefix_calls=0,proof_checks=0,gather_calls=0,pair_reads=0;
+    std::vector<size_t> hash_map_widths;
+    std::vector<size_t> sample_widths;
+    std::set<std::pair<uint32_t,uint32_t>> prefix_tasks;
+private:
+    test::MetadataCoordinator &create(bool preparation) {
+        NetworkOptions options;
+        auto next=std::make_unique<test::MetadataCoordinator>(root_/std::to_string(jobs_.size()),options,
+            cluster_.scheduling(),cluster_.scheduler(),domain_,preparation);
+        auto &result=*next; jobs_.push_back(std::move(next));return result;
+    }
+    fs::path root_;
+    test::RegisteredWorkers cluster_;
+    std::shared_ptr<SqlExecutionDomain> domain_;
+    std::vector<std::unique_ptr<test::MetadataCoordinator>> jobs_;
+    bool state_replay_;
+};
+void reused_output_nullability() {
+    e::PlanningHeapHost host;
+    host.invoke([](e::PlanningOwnerAccess &access) {
+        for(bool original_nullable:{false,true})for(bool visible_nullable:{false,true}) {
+            const auto original=make<c::AttributeReference>("original",d::LogicalType::BIGINT,original_nullable);
+            const auto visible=make<c::AttributeReference>("visible",d::LogicalType::BIGINT,visible_nullable)->with_qualifier({"reuse"});
+            const auto leaf=make<e::EmptyRelationExec>(make<c::LocalRelation>(c::LogicalPlan::Attributes{original}));
+            const auto exchange=make<e::exchange::BroadcastExchangeExec>(c::IdentityBroadcastMode::instance(),leaf);
+            const auto reused=make<e::exchange::ReusedExchangeExec>(e::SparkPlan::Attributes{visible},exchange);
+            bool rejected=false;
+            try {
+                const auto adapted=native_adaptive_task_plan(access,reused);
+                check(!original_nullable || visible_nullable,"reuse narrowed nullable source without rejection");
+                check(adapted->output().size()==1 && adapted->output()[0]->fast_equals(*visible),
+                    "reuse view must preserve visible ExprId, qualifier, name and conservative nullability");
+            } catch(const e::UnsupportedQueryExecutionPath &) { rejected=true; }
+            check(rejected==(original_nullable && !visible_nullable),"reuse nullability qualification changed");
+        }
+    });
+    host.collect();host.close();
+}
+void prepared_source_exchange(const Directory &directory,const std::vector<Endpoint> &workers) {
+    const auto file=directory.path/"prepared-source.parquet";
+    d::DuckDB db;d::Connection oracle(db);
+    auto written=oracle.Query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,1::BIGINT),(1,2),(1,2),(2,NULL))t(key,value)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
+    check(!written->HasError(),"prepared AQE source creation failed");
+    const auto fixed=discover_parquet_table({file,file,file});
+    const auto source="read_parquet(["+sql_string(file.string())+","+sql_string(file.string())+","+sql_string(file.string())+"])";
+    for(int mode:{0,1,2}) {
+        auto runtime=NativePlanningRuntime::create_native_safe();
+        auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+            NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+        NativeReadPlanningApplication app(runtime,context);
+        auto query=test::scan_query_fixture("orders",fixed);
+        auto &block=query.native_blocks.front();const auto key=test::query_column(query,1,"key");
+        block.aggregation=true;block.groups={key};block.aggregates={{"count_star",{TypeKind::BigInt},{}}};
+        test::query_outputs(query,{{"key",key},{"rows",test::aggregate_reference({TypeKind::BigInt},1,false)}});
+        block.order={{key,true,true}};
+        NativePlanningOptions options;
+        options.source_small_file_packing=false;
+        const auto preparation=prepare_native_read_query(query,4,options,mode!=1,mode!=2,false);
+        auto conf=preparation.conf;
+        check(conf->num_shuffle_partitions()==4 && conf->default_num_shuffle_partitions()==4,
+            "initial and AQE requirements must share the frozen query partition budget");
+        conf->set_conf_string("spark.sql.adaptive.coalescePartitions.parallelismFirst","false");
+        PreparedJobs jobs(directory.path/("prepared-"+std::to_string(mode)),workers);
+        const auto compiled=app.compile(query,{{"orders",fixed}},conf,preparation.configure,
+            preparation.identity,preparation.session,[]{},{},&jobs);
+        const auto result=jobs.result(compiled.query);
+        const auto actual=values(oracle,"SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")");
+        const auto expected=values(oracle,"SELECT key,count(*) FROM "+source+" GROUP BY key ORDER BY key DESC NULLS FIRST");
+        if(actual!=expected) {
+            std::cerr<<"prepared AQE result mode="<<mode<<'\n';
+            for(const auto &rows:{actual,expected}) {
+                for(const auto &row:rows) { for(const auto &value:row)std::cerr<<value<<' ';std::cerr<<'\n'; }
+                std::cerr<<"---\n";
+            }
+        }
+        check(actual==expected,
+            "prepared AQE changed grouped NULLs, duplicate-file multiplicity or global ordering");
+        check(!jobs.sample_widths.empty() && jobs.sample_widths.front()==(mode==0?1U:4U),
+            "Range sampled an uncoalesced child or changed the disabled-optimization domain");
+        check((jobs.prefix_calls>0)==(mode!=1),"AQE disabled path acquired source preparation actions");
+        if(mode==0)check(jobs.proof_checks==3,"coalesced grouping fixture did not exercise its malformed-domain controls");
+    }
+}
+class PreparedSingleInput final : public c::Rule<c::LogicalPlan> {
+    using GCArgs=std::tuple<cppgc::Member<const c::LogicalPlan>>;
+    friend struct c::NodeFactory<PreparedSingleInput>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access,c::LogicalPlan::Ptr plan) { return {access.member(plan)}; }
+public:
+    PreparedSingleInput(e::PlanningOwnerAccess &access,GCArgs &&args) noexcept
+        : Rule(access,"test.PreparedSingleInput"),fields_(std::move(args)) {}
+    Ptr apply(const Ptr &plan) const override {
+        if(used_)return plan;
+        used_=true;
+        auto result=make<c::EliminateSubqueryAliases>()->apply(e::CurrentAccess::get().local(fields_.get<0>()));
+        // This fixture enters after the normal scan-preparation batch. Apply
+        // that same Session-owned batch to its injected fixed relations.
+        const auto session=e::QueryExecutionSession::active_session();
+        const auto optimizer=session?cast<e::SparkOptimizer>(session->optimizer()):Borrow<e::SparkOptimizer>{};
+        check(bool(optimizer),"Single fixture requires its actual Spark optimizer");
+        for(const auto &rule:optimizer->early_scan_push_down_rules())result=rule->apply(result);
+        return result;
+    }
+    void Trace(cppgc::Visitor *visitor) const override { Rule::Trace(visitor);fields_.Trace(visitor); }
+private:
+    c::PlanningFields<cppgc::Member<const c::LogicalPlan>> fields_;
+    mutable bool used_=false;
+};
+void prepared_single_exchange(const Directory &directory,const std::vector<Endpoint> &workers,unsigned single_mode=0,bool source_preparation=true) {
+    const bool reused_hash=single_mode==10;
+    const bool reused_single=single_mode==8 || reused_hash;
+    const bool broadcast_join=single_mode!=0 && !reused_single;
+    const bool cartesian=(single_mode&4U)!=0;
+    for(unsigned empty_mode:{0U,1U,2U,3U})for(bool aqe:{false,true}) {
+        if (!broadcast_join && empty_mode>=2) continue;
+        const bool empty=empty_mode&1U,empty_build=empty_mode&2U;
+        const auto root=directory.path/("prepared-single-"+std::to_string(single_mode)+"-"+std::to_string(empty_mode)+"-"+std::to_string(aqe)+(reused_hash?"-source-"+std::to_string(source_preparation):""));
+        fs::create_directories(root);
+        std::cerr<<"prepared_single_case mode="<<single_mode<<" empty="<<empty_mode<<" aqe="<<aqe<<'\n';
+        const auto left_file=root/"left.parquet",right_file=root/"right.parquet";
+        d::DuckDB db;d::Connection oracle(db);
+        const auto written_left=oracle.Query("COPY (SELECT range AS value FROM range("+std::string(empty?"0":"13")+
+            ")"+std::string(reused_single && !empty?" UNION ALL SELECT NULL::BIGINT":"")+") TO "+sql_string(left_file.string())+" (FORMAT PARQUET)");
+        const auto written_right=oracle.Query("COPY (SELECT range AS value FROM range("+std::string(broadcast_join?(empty_build?"0,0":"0,7"):"13,20")+")) TO "+
+            sql_string(right_file.string())+" (FORMAT PARQUET)");
+        check(!written_left->HasError() && !written_right->HasError(),"Single fixture Parquet creation failed");
+        const auto left=discover_parquet_table({left_file,left_file,left_file});
+        const auto right=discover_parquet_table({right_file});
+        auto runtime=NativePlanningRuntime::create_native_safe();
+        auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+            NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+        auto host=std::make_shared<e::PlanningHeapHost>();NativeReadPlanningRoots roots;
+        host->invoke([&](e::PlanningOwnerAccess &access) {
+            auto thread=util::ThreadContext::bind_root();
+            auto connection=NativePlanningConnection::create(std::make_unique<d::Connection>(runtime->database()));
+            auto split=NativeFixedSplitProvider::make(access,std::tuple<>{},
+                +[](e::PlanningOwnerAccess &,const std::tuple<> &,p::SourcePartitionDomain domain) {
+                    return p::fixed_source_domain_partitions(domain);
+                });
+            const auto left_builder=make_native_fixed_read_builder(access,{{"left",left}},split,reused_single);
+            const auto input=build_catalyst_query(connection,test::scan_query_fixture("left",left),left_builder);
+            const c::LogicalPlan::Ptr single=reused_hash?c::LogicalPlan::Ptr(make<c::Aggregate>(
+                c::LogicalPlan::Expressions{input->output()[0]},c::Aggregate::AggregateList{input->output()[0]},input)):
+                c::LogicalPlan::Ptr(make<c::Repartition>(1,true,input));
+            c::LogicalPlan::Ptr other=build_catalyst_query(connection,test::scan_query_fixture("right",right),
+                make_native_fixed_read_builder(access,{{"right",right}}));
+            c::LogicalPlan::Ptr combined;
+            if (reused_single) {
+                // The ordinary case shares a real Single writer with fresh
+                // ExprIds. Nested DISTINCT checks refusal of incompatible reuse.
+                other=build_catalyst_query(connection,test::scan_query_fixture("left",left),left_builder);
+                check(input->output()[0]->expr_id()!=other->output()[0]->expr_id(),
+                    "shared Batch must retain independently bound output identities");
+                other=reused_hash?c::LogicalPlan::Ptr(make<c::Aggregate>(
+                    c::LogicalPlan::Expressions{other->output()[0]},c::Aggregate::AggregateList{other->output()[0]},other)):
+                    c::LogicalPlan::Ptr(make<c::Repartition>(1,true,other));
+                CatalystExpressionCompiler ordering(*connection.get(),c::AttributeSeq(other->output()));
+                const auto key=ordering.bind_order(make<c::SortOrder>(other->output()[0],
+                    c::SortDirection::ascending(),c::NullOrdering::nulls_first()));
+                other=make<c::Sort>(c::SortOrder::Ordering{key},false,other);
+            }
+            if (broadcast_join) {
+                const c::LogicalPlan::Ptr stream=(single_mode&1U)?single:input;
+                if (single_mode&2U) other=make<c::Repartition>(1,true,other);
+                c::AttributeSeq scope(c::LogicalPlan::Attributes{stream->output()[0],other->output()[0]});
+                CatalystExpressionCompiler join_compiler(*connection.get(),scope);
+                const auto condition=join_compiler.bind_equality(make<c::EqualTo>(stream->output()[0],other->output()[0]));
+                const auto join=make<c::Join>(stream,other,make<c::Inner>(),condition,c::JoinHint{{},c::HintInfo{cartesian?c::SHUFFLE_REPLICATE_NL:c::BROADCAST}});
+                combined=make<c::Project>(c::Project::ProjectList{stream->output()[0]},join);
+            } else combined=make<c::Union>(c::LogicalPlan::Children{single,other});
+            // Preserve a real grouped-aggregate suffix, as in Q2. A bare
+            // Shuffle-to-Range recipe is a separate, unsupported input family.
+            // Explicit four-bucket input keeps Range/source preparation reachable
+            // even when the Broadcast stream itself is SinglePartition.
+            if (broadcast_join) combined=make<c::RepartitionByExpression>(
+                c::LogicalPlan::Expressions{combined->output()[0]},combined,std::optional<int32_t>(4));
+            const auto hashed=make<c::Aggregate>(c::LogicalPlan::Expressions{combined->output()[0]},
+                c::Aggregate::AggregateList{combined->output()[0]},combined);
+            CatalystExpressionCompiler compiler(*connection.get(),c::AttributeSeq(combined->output()));
+            const auto order=compiler.bind_order(make<c::SortOrder>(combined->output()[0],
+                c::SortDirection::descending(),c::NullOrdering::nulls_first()));
+            const auto logical=make<c::Sort>(c::SortOrder::Ordering{order},true,hashed);
+            check(logical->resolved(),"Single/Union/Hash/Range fixture must be resolved");
+            auto experimental=make<sql::ExperimentalMethods>();
+            experimental->set_extra_optimizations({make<PreparedSingleInput>(logical)});
+            roots.catalog=access.export_root(make_bound_native_read_catalog(access));
+            roots.hints=access.export_root(access.cast<const c::HintErrorHandler>(make<Hints>()));
+            roots.experimental=access.export_root(experimental);
+            roots.diagnostics=access.export_root(make_native_read_log_diagnostics(access));
+        });
+        NativeReadPlanningApplication app(runtime,context,host,std::move(roots));
+        auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
+        conf->set_conf_string("spark.sql.adaptive.enabled",aqe?"true":"false");
+        conf->set_conf_string("spark.sql.shuffle.partitions","4");
+        conf->set_conf_string("spark.sql.optimizer.excludedRules",conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("")+
+            ",org.apache.spark.sql.catalyst.optimizer.ConvertToLocalRelation,org.apache.spark.sql.catalyst.optimizer.PropagateEmptyRelation");
+        conf->set_conf_string("spark.sql.adaptive.optimizer.excludedRules",
+            "org.apache.spark.sql.execution.adaptive.AQEPropagateEmptyRelation");
+        const auto configuration=[reused_single,source_preparation](e::PlanningOwnerAccess &) {
+            NativeReadPlanningConfiguration value;value.source_preparation_aqe=source_preparation;
+            value.session.preparations.requirements.num_shuffle_partitions=4;
+            value.session.preparations.requirements.default_num_shuffle_partitions=4;
+            value.session.preparations.optimize_out_repartition=false;
+            value.session.preparations.exchange_reuse=reused_single;
+            return value;
+        };
+        PreparedJobs jobs(root,workers,false);
+        const auto compiled=app.compile(test::resource_query_fixture(),{},conf,configuration,
+            {p::PlanId(native_physical::compilation_identity()),0},p::SessionId(native_physical::compilation_identity()),[]{},{},&jobs);
+        const auto result=jobs.result(compiled.query);
+        const auto left_source="read_parquet(["+sql_string(left_file.string())+","+sql_string(left_file.string())+","+
+            sql_string(left_file.string())+"])";
+        const auto expected=reused_single?"SELECT DISTINCT value FROM "+left_source+" ORDER BY value DESC NULLS FIRST":broadcast_join?
+            "SELECT DISTINCT l.value FROM "+left_source+" l JOIN read_parquet("+sql_string(right_file.string())+
+                ") r ON l.value=r.value ORDER BY l.value DESC NULLS FIRST":
+            "SELECT DISTINCT value FROM read_parquet(["+sql_string(left_file.string())+","+
+                sql_string(left_file.string())+","+sql_string(left_file.string())+","+sql_string(right_file.string())+
+                "]) ORDER BY value DESC NULLS FIRST";
+        const auto expected_rows=values(oracle,expected);
+        check(values(oracle,"SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")")==expected_rows,
+            "Single preparation changed empty/nonempty Union/Broadcast rows or global ordering");
+        if(broadcast_join && !expected_rows.empty())check((jobs.pair_reads>0)==cartesian,
+            "fixture must execute its selected Broadcast or Cartesian input recipe");
+        check((jobs.gather_calls>0)==(aqe && !reused_hash),"Single preparation must follow the AQE switch");
+        if (reused_hash) {
+            check((jobs.prefix_calls>0)==(source_preparation && aqe),
+                "nested DISTINCT must continue preparation when enabled");
+            if(source_preparation && aqe)check(std::count(jobs.hash_map_widths.begin(),jobs.hash_map_widths.end(),3U)==2,
+                "renamed local-key producers must retain two independently certified Hash writers");
+        }
+        if (reused_single && !reused_hash && aqe) check(jobs.gather_calls==1,
+            "fresh-output Single occurrences must share one actual prepared writer");
+        // CoalesceShufflePartitions excludes REPARTITION_BY_NUM: explicit
+        // four-bucket Hash stays four; the ordinary Union fixture may coalesce.
+        const auto expected_width=!broadcast_join && aqe && source_preparation?1U:4U;
+        // Runtime empty-Join propagation may eliminate the complete Range
+        // subtree after preparation. Only an independently verified empty
+        // result may omit sampling; any retained sampler keeps its exact domain.
+        const bool empty_pruned=(broadcast_join || reused_single) && aqe && expected_rows.empty() && jobs.sample_widths.empty();
+        if (!empty_pruned && (jobs.sample_widths.empty() || jobs.sample_widths.front()!=expected_width)) {
+            std::string widths;
+            for (const auto width:jobs.sample_widths) widths+=std::to_string(width)+",";
+            throw std::runtime_error("Single/Broadcast/Union sampling domain: mode="+std::to_string(single_mode)+
+                " empty_mode="+std::to_string(empty_mode)+" aqe="+std::to_string(aqe)+" expected="+
+                std::to_string(expected_width)+" actual=["+widths+"] gathers="+std::to_string(jobs.gather_calls));
+        }
+    }
+}
 void ordinary_sort_exchange(const Directory &directory,const std::vector<Endpoint> &workers,bool local_only=false) {
     size_t serial=0;
     // Range same-direction requires no Exchange; opposite-direction must sample
@@ -1000,9 +1350,18 @@ int main(int argc,char **argv) {
         }), lemo::TaskSchedulerImpl::is_current_scheduler_thread);
         auto binding=util::ThreadContext::bind_root();Directory directory;
         if(argc==2 && std::string(argv[1])=="--range-shuffle") {
+            reused_output_nullability();
             WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
             WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
             ordinary_sort_exchange(directory,{first.endpoint(),second.endpoint()},true);
+            prepared_source_exchange(directory,{first.endpoint(),second.endpoint()});
+            prepared_single_exchange(directory,{first.endpoint(),second.endpoint()});
+            for(unsigned mode:{1U,2U,3U,5U,6U,7U,8U}) prepared_single_exchange(directory,{first.endpoint(),second.endpoint()},mode);
+        } else if(argc==2 && std::string(argv[1])=="--nested-distinct-fallback") {
+            WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
+            WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
+            prepared_single_exchange(directory,{first.endpoint(),second.endpoint()},10,false);
+            prepared_single_exchange(directory,{first.endpoint(),second.endpoint()},10,true);
         } else if(argc==2 && std::string(argv[1])=="--range-region-contract") {
             detached_range_region_contract();
         } else if(argc==2 && std::string(argv[1])=="--read-lifecycle") {

@@ -269,12 +269,13 @@ void independent_query_planning_owners() {
     check(failed, "fresh query-domain failure reaches its caller");
     auto next = compile(configuration, [] {});
     check(bool(next.query.validation), "fresh compilation succeeds after another domain fails");
-    next = {}; independent = {};
+    next = {CompiledQuery(ExecutionPlan{}), {}, {}, {}};
+    independent = {CompiledQuery(ExecutionPlan{}), {}, {}, {}};
     application.reset(); runtime.reset();
     check(!runtime_owner.expired(), "retained Result factory outlives its application and local heap facade");
     auto action = retained.query.result_action_factory->create();
     check(bool(action), "retained Result factory remains usable after application release");
-    action.reset(); retained = {};
+    action.reset(); retained = {CompiledQuery(ExecutionPlan{}), {}, {}, {}};
     check(runtime_owner.expired(), "last query artifact release frees its planning runtime");
     check(!util::ThreadContext::is_bound() && !NativeReadSession::active_session(),
         "independent query domains leave the original caller context unchanged");

@@ -255,6 +255,43 @@ void success_and_selection() {
     f.owner->published(publication, false);
     check(f.state->receipts.size() == 2 && f.state->registrations == 1, "publication and registration are not duplicated during retry");
 }
+void exchange_preparation_handoff() {
+    const auto prepare = [](Fixture &f, std::vector<uint32_t> targets) {
+        f.owner->close({});
+        f.compilation->action = NativeJobCompilation::Action::ExchangePreparation;
+        f.compilation->preparation_stages = std::move(targets);
+        f.compilation->make_result_observer = {};
+        f.owner = std::make_unique<NativeJobExecution>(f.compilation, f.snapshot, f.outputs, AsyncLogFile{});
+    };
+    {
+        Fixture f(false);
+        prepare(f, {0});
+        f.owner->before_begin(f.snapshot, 0, 1, {2, 5});
+        f.select(0, 2); f.select(0, 5); f.outputs->commit(0, 1);
+        f.owner->stage_completed(0, 1);
+        const auto selected = f.outputs->materialization_snapshot(0);
+        f.owner->exchanges_prepared();
+        check(selected && f.outputs->materialization_snapshot(0) == selected && !f.owner->job() &&
+            !f.outputs->ready(1) && f.state->registrations == 0 && f.state->receipts.empty(),
+            "Exchange preparation preserves the original selection without submitting or publishing Result");
+        rejects([&] { f.owner->exchanges_prepared(); });
+    }
+    {
+        Fixture f(false);
+        prepare(f, {0});
+        f.owner->before_begin(f.snapshot, 0, 1, {2, 5});
+        f.select(0, 2); f.select(0, 5); f.outputs->commit(0, 1);
+        f.owner->stage_completed(0, 1);
+        check(f.outputs->invalidate({f.snapshot->query(), 0, 2, 0}), "fixture invalidates a selected prefix output");
+        rejects([&] { f.owner->exchanges_prepared(); });
+        f.owner->close(std::make_exception_ptr(std::runtime_error("cancel prefix")));
+        check(!f.outputs->ready(1) && !f.owner->job(), "failed prefix cannot publish a result");
+    }
+    for (const auto &targets : std::vector<std::vector<uint32_t>>{{}, {1}, {0, 0}, {99}}) {
+        Fixture f(false);
+        rejects([&] { prepare(f, targets); });
+    }
+}
 void table_action_handoff() {
     for(bool empty : {false,true}) {
         Fixture f(false,{},empty,true);
@@ -552,7 +589,12 @@ void source_graph_installation() {
     }
 }
 }
-int main() {
-    try { source_graph_installation(); zero_result_job(); success_and_selection(); table_action_handoff(); listener_and_terminal_cleanup(); result_action_terminal_handoff(); managed_result_action_handoff(); std::cout << "native source Job handoff contracts passed\n"; return 0; }
+int main(int argc,char **argv) {
+    try {
+        if(argc==2 && std::string(argv[1])=="--exchange-preparation") {
+            exchange_preparation_handoff();std::cout<<"native Exchange preparation contracts passed\n";return 0;
+        }
+        if(argc!=1)throw std::invalid_argument("unknown native Job test selection");
+        source_graph_installation(); zero_result_job(); success_and_selection(); exchange_preparation_handoff(); table_action_handoff(); listener_and_terminal_cleanup(); result_action_terminal_handoff(); managed_result_action_handoff(); std::cout << "native source Job handoff contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

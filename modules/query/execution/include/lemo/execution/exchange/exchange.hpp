@@ -61,7 +61,7 @@ protected:
     Ptr do_canonicalize() const override { return child()->canonicalized(); }
     PlanningRDD::Ptr do_execute() const override { return child()->execute(); }
     PlanningRDD::Ptr do_execute_columnar() const override { return child()->execute_columnar(); }
-    std::any do_execute_broadcast() const override { return child()->execute_broadcast_value(); }
+    std::any do_execute_broadcast() const override { return child()->execute_broadcast_payload(); }
 private:
 public:
     // Source updateAttr is also consumed by local AQE shuffle reads.

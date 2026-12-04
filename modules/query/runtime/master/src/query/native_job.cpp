@@ -121,6 +121,15 @@ class LoggingListener final : public s::JobListener {
 public:
     LoggingListener(AsyncLogFile log, std::string query) : log_(std::move(log)), query_(std::move(query)) {}
     void task_succeeded(int32_t index, const std::any &result) override {
+        if (result.type() == typeid(std::shared_ptr<const Materialization>)) {
+            const auto &source = std::any_cast<const std::shared_ptr<const Materialization> &>(result);
+            require(index == 0 && source && source->generation && source->statistics.query_id == query_,
+                "native Exchange Job listener receipt mismatch");
+            log_.append(LogRecord("master", "native_job", "INFO", "native_exchange_prepared")
+                .field("query_id", query_).field("stage", source->statistics.stage_id)
+                .field("generation", source->generation));
+            return;
+        }
         if (result.type() == typeid(NativeTablePartitionReceipt)) {
             const auto &receipt = std::any_cast<const NativeTablePartitionReceipt &>(result);
             require(receipt.selected && receipt.selected->table_output && receipt.definition && receipt.stage_round &&
@@ -174,6 +183,7 @@ struct NativeJobExecution::Impl {
     std::map<int32_t, s::ActiveJob::Ptr> jobs;
     s::ActiveJob::Ptr result_job;
     std::map<int32_t,s::ActiveJob::Ptr> broadcast_jobs;
+    std::map<int32_t,s::ActiveJob::Ptr> preparation_jobs;
     int32_t next_broadcast_job_id = 1;
     std::shared_ptr<const Materialization> prepared;
     std::shared_ptr<const ExecutionPlanSnapshot> prepared_definition;
@@ -222,7 +232,8 @@ struct NativeJobExecution::Impl {
         s::Stage::Ptr stage;
         if (id == compilation->result_stage || definition.broadcast) {
             if(definition.broadcast) {
-                require(id!=compilation->result_stage && definition.exchange && !definition.shuffle_id,
+                require((id!=compilation->result_stage || compilation->action==NativeJobCompilation::Action::ExchangePreparation) &&
+                    definition.exchange && !definition.shuffle_id,
                     "native broadcast ResultStage has a result/Shuffle role collision");
                 const auto &planned=stage_definition(*snapshot,definition.execution_stage);
                 const auto exchange=std::find_if(planned.exchanges.begin(),planned.exchanges.end(),[&](const auto &entry) {
@@ -260,7 +271,9 @@ struct NativeJobExecution::Impl {
             pending.insert(pending.end(), stage->parents.begin(), stage->parents.end());
         }
         jobs.emplace(job->job_id, job);
-        std::dynamic_pointer_cast<s::ResultStage>(job->final_stage)->set_active_job(job);
+        if (auto result = std::dynamic_pointer_cast<s::ResultStage>(job->final_stage)) result->set_active_job(job);
+        else if (auto map = std::dynamic_pointer_cast<s::ShuffleMapStage>(job->final_stage)) map->add_active_job(job);
+        else throw std::logic_error("native Job has an unsupported final Stage");
     }
     void unlink(const s::ActiveJob::Ptr &job) noexcept {
         // Also covers an allocation failure between inserting a membership and
@@ -280,6 +293,20 @@ NativeJobExecution::NativeJobExecution(std::shared_ptr<const NativeJobCompilatio
     require(snapshot->plan().historical_stages.empty(),"initial native Job cannot claim AQE historical Stages");
     require(execution_plan_matches_validation(snapshot->plan(), compilation->definition), "native Job compilation differs from initial plan");
     const bool table_write = compilation->action == NativeJobCompilation::Action::TableWrite;
+    const bool preparing = compilation->action == NativeJobCompilation::Action::ExchangePreparation;
+    require(preparing == !compilation->preparation_stages.empty(), "native Exchange action has no exact target domain");
+    require(!preparing || !compilation->make_result_observer, "Exchange preparation cannot publish a Result receipt");
+    if (preparing) {
+        std::set<uint32_t> targets;
+        for (auto id : compilation->preparation_stages) {
+            const auto &stage = stage_definition(*snapshot, id);
+            require(!stage.table_output && !stage.exchanges.empty() &&
+                targets.insert(id).second, "native Exchange action has a foreign or repeated producer");
+            require(std::any_of(compilation->stages.begin(), compilation->stages.end(), [&](const auto &source) {
+                return source.execution_stage == id && source.exchange.has_value();
+            }), "native Exchange target has no source Stage witness");
+        }
+    }
     require(is_table_output(stage_definition(*snapshot,snapshot->plan().result_stage)) == table_write,
         "native Job action differs from its terminal output contract");
     require(!table_write || !compilation->make_result_observer,
@@ -308,8 +335,11 @@ NativeJobExecution::NativeJobExecution(std::shared_ptr<const NativeJobCompilatio
             "native metrics require an unambiguous source Task role and completion adapter");
     }
     const auto &result = *impl_->definitions.at(impl_->compilation->result_stage);
-    require(!result.broadcast && !result.exchange && !result.shuffle_id && result.execution_stage == impl_->initial->plan().result_stage &&
-        result.output_port == impl_->initial->plan().result_port, "native Result Stage mapping differs from execution result");
+    require(result.execution_stage == impl_->initial->plan().result_stage && result.output_port == impl_->initial->plan().result_port &&
+        (preparing ? (result.broadcast && result.exchange && !result.shuffle_id) ||
+            (!result.broadcast && !result.exchange && !result.shuffle_id) :
+            (!result.broadcast && !result.exchange && !result.shuffle_id)),
+        "native Result/Exchange action mapping differs from its execution target");
     if (impl_->compilation->make_result_observer) {
         // Prepare the incomplete-close error before any producer escapes. A
         // noexcept close never allocates an exception or invents success.
@@ -352,6 +382,8 @@ NativeJobExecution::PlanInstallation NativeJobExecution::prepare_plan(const Vali
         "native graph replacement follows Result submission or lacks compilation");
     require(execution_plan_matches_validation(next->plan(), replacement->definition) &&
         replacement->action == impl_->compilation->action &&
+        replacement->source_plan_selected == impl_->compilation->source_plan_selected &&
+        replacement->preparation_stages == impl_->compilation->preparation_stages &&
         replacement->result_stage == impl_->compilation->result_stage,
         "native graph replacement changed Result identity or its validated definition");
 
@@ -485,6 +517,17 @@ void NativeJobExecution::before_begin(std::shared_ptr<const ExecutionPlanSnapsho
         auto source = impl_->ensure_stage(definition.id, snapshot, stage, visiting);
         source->observe_native_attempt(next_round, count(missing.size()));
         source->latest_info()->submission_time = now_ms();
+        if (impl_->compilation->action == NativeJobCompilation::Action::ExchangePreparation && !definition.broadcast &&
+                std::find(impl_->compilation->preparation_stages.begin(), impl_->compilation->preparation_stages.end(), stage) !=
+                    impl_->compilation->preparation_stages.end() && !impl_->preparation_jobs.count(definition.id)) {
+            require(impl_->next_broadcast_job_id < std::numeric_limits<int32_t>::max(), "native preparation Job id capacity");
+            auto job = std::make_shared<s::ActiveJob>(impl_->next_broadcast_job_id++, source, source->call_site,
+                std::make_shared<LoggingListener>(impl_->log, impl_->initial->query()), nullptr,
+                impl_->compilation->properties ? impl_->compilation->properties->clone() : nullptr);
+            try { impl_->register_job(job); impl_->preparation_jobs.emplace(definition.id, job); }
+            catch (...) { impl_->unlink(job); throw; }
+            impl_->event("native_exchange_job_registered");
+        }
         if(definition.broadcast && !impl_->broadcast_jobs.count(definition.id)) {
             require(impl_->next_broadcast_job_id<std::numeric_limits<int32_t>::max(),"native broadcast Job id capacity");
             auto job=std::make_shared<s::ActiveJob>(impl_->next_broadcast_job_id++,source,source->call_site,
@@ -496,6 +539,7 @@ void NativeJobExecution::before_begin(std::shared_ptr<const ExecutionPlanSnapsho
         }
     }
     const auto &result = *impl_->definitions.at(impl_->compilation->result_stage);
+    if (impl_->compilation->action == NativeJobCompilation::Action::ExchangePreparation) return;
     if (stage != result.execution_stage || impl_->result_job) return;
     require(planned.tasks.size() == missing.size(), "native Result Job initial domain is not complete");
     auto listener = impl_->compilation->make_listener ? impl_->compilation->make_listener() :
@@ -557,6 +601,30 @@ void NativeJobExecution::stage_completed(uint32_t stage, uint64_t round) {
         for(size_t i=0;i<receipts.size();++i)job->listener->task_succeeded(int32_t(i),receipts[i]);
         impl_->event("native_broadcast_job_completed");
     }
+}
+void NativeJobExecution::exchanges_prepared() {
+    require(!impl_->closed && !impl_->publication && !impl_->result_job &&
+        impl_->compilation->action == NativeJobCompilation::Action::ExchangePreparation,
+        "native Exchange completion outside preparation action");
+    impl_->outputs->require_active();
+    for (auto id : impl_->compilation->preparation_stages) {
+        const auto source = impl_->outputs->materialization_snapshot(id);
+        require(source && source->generation && impl_->outputs->missing(id).empty(),
+            "native Exchange completion has no current complete selection");
+    }
+    while (!impl_->preparation_jobs.empty()) {
+        const auto entry = *impl_->preparation_jobs.begin();
+        const auto &definition = *impl_->definitions.at(entry.first);
+        const auto source = impl_->outputs->materialization_snapshot(definition.execution_stage);
+        const auto job = entry.second;
+        std::fill(job->finished.begin(), job->finished.end(), true);
+        job->num_finished = job->num_partitions;
+        impl_->unlink(job);
+        impl_->preparation_jobs.erase(entry.first);
+        job->listener->task_succeeded(0, source);
+    }
+    impl_->publication = true; // Preparation handoff only; no result publication.
+    impl_->event("native_exchange_preparation_completed");
 }
 void NativeJobExecution::prepare_result(std::shared_ptr<const ExecutionPlanSnapshot> snapshot,
     std::shared_ptr<const Materialization> materialization) {
@@ -702,6 +770,7 @@ void NativeJobExecution::close(std::exception_ptr error) noexcept {
     // planning handles; terminal notification alone is not a drain proof.
     impl_->result_observer.reset();
     impl_->broadcast_jobs.clear();
+    impl_->preparation_jobs.clear();
     impl_->job_stages.clear();
     impl_->prepared_results.clear(); impl_->prepared.reset(); impl_->prepared_definition.reset();
     impl_->event(error ? "native_job_closed_failure" : "native_job_closed");

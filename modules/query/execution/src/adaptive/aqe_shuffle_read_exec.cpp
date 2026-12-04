@@ -248,7 +248,7 @@ PlanningRDD::Ptr AQEShuffleReadExec::do_execute() const {
         const auto context = session->spark_context();
         if (!context) throw UnsupportedQueryExecutionPath("AQE Shuffle execution requires its actual SparkContext");
         send_driver_metrics(*context);
-        const auto rdd = stage->runtime()->get_shuffle_rdd(stage->shuffle(), partition_specs(), stage->read_source());
+        const auto rdd = stage->runtime()->get_shuffle_rdd(stage->shuffle(), partition_specs(), stage->read_source(), self());
         if (!rdd) throw std::logic_error("AQE Shuffle backend returned no actual RDD");
         return rdd;
     });

@@ -57,7 +57,7 @@ std::string DebugExec::do_consume(Context &context, const ExprCodes &input, Expr
     // Source ignores the supplied row and uses consume(ctx, input) default row.
     return consume(context, input);
 }
-std::any DebugExec::do_execute_broadcast() const { return child()->execute_broadcast_value(); }
+std::any DebugExec::do_execute_broadcast() const { return child()->execute_broadcast_payload(); }
 PlanningRDD::Ptr DebugExec::do_execute_columnar() const { return child()->execute_columnar(); }
 SparkPlan::Ptr DebugExec::copy_with_children(Children children) const {
     if (children.size() != 1) throw std::invalid_argument("DebugExec requires one child");

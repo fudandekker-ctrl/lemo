@@ -40,10 +40,16 @@ uint32_t NativeJobStageIds::exchange(int32_t shuffle) {
     if(found!=exchanges_.end())return found->second;
     const auto id=fresh_exchange();exchanges_.emplace(shuffle,id);return id;
 }
-uint32_t NativeJobStageIds::producer(const std::vector<int32_t> &sources,const PlanStage &stage) {
-    if(sources.empty())return fresh_stage();
+uint32_t NativeJobStageIds::broadcast_exchange(int32_t build_rdd) {
+    const auto found = broadcasts_.find(build_rdd);
+    if (found != broadcasts_.end()) return found->second;
+    const auto id = fresh_exchange(); broadcasts_.emplace(build_rdd, id); return id;
+}
+uint32_t NativeJobStageIds::producer(const std::vector<int32_t> &sources,const PlanStage &stage,
+        const std::vector<int32_t> &broadcasts) {
+    if(sources.empty() && broadcasts.empty())return fresh_stage();
     auto candidate=stage;candidate.id=0;
-    auto &versions=producers_[sources];
+    auto &versions=producers_[{sources,broadcasts}];
     for(const auto &previous:versions) {
         auto normalized=previous;normalized.id=0;
         if(plan_comparison_detail::Comparison::same(normalized,candidate))return previous.id;
@@ -184,7 +190,7 @@ std::shared_ptr<const NativeJobCompilation> capture_native_job_compilation(
                 require(!(capture.hash_partitioned && capture.range_partitioned) &&
                     exchange.kind==(capture.range_partitioned?ExchangeKind::Range:
                         capture.hash_partitioned?ExchangeKind::Hash:ExchangeKind::Gather) &&
-                    exchange.buckets==(capture.cartesian_map?1U:uint32_t(capture.shuffle->get_num_partitions())) &&
+                    exchange.buckets==(capture.cartesian_map?1U:uint32_t(capture.shuffle->handle()->num_partitions())) &&
                     (!capture.cartesian_map || (!capture.hash_partitioned && !capture.range_partitioned)),
                     "native Job actual Shuffle differs from final EP Exchange");
                 stage.execution_stage=execution.id;stage.output_port=exchange.port;++owners;

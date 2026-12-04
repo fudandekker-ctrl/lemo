@@ -80,7 +80,7 @@ e::SparkPlan::Ptr bind_source_lineage(e::PlanningOwnerAccess &access, e::Plannin
 NativeAdaptiveSparkPlanExec::GCArgs NativeAdaptiveSparkPlanExec::prepare(e::PlanningOwnerAccess &access,
         e::SparkPlan::Ptr input, a::AdaptiveExecutionContext::Ptr context, a::QueryStageIdGenerator::Ptr ids,
         NativeSourceShuffleStageRegistry::Ptr registry, NativeAdaptivePlanServices::Ptr services, bool columnar, bool subquery) {
-    if (!registry || !services)
+    if (!services || (!registry && !services->owns_preparation_jobs()))
         throw std::invalid_argument("native adaptive controller requires its actual registry and complete execution services");
     return {prepare_base(access, input, context, ids, columnar, subquery), {access.member(registry), access.member(services)}};
 }
@@ -126,6 +126,13 @@ bool NativeAdaptiveSparkPlanExec::defer_result_stage(e::SparkPlan::Ptr before, e
 e::SparkPlan::Ptr NativeAdaptiveSparkPlanExec::provisional_result_plan() const {
     return e::CurrentAccess::get().local(pending_result_.get<1>());
 }
+void NativeAdaptiveSparkPlanExec::validate_result_candidate(e::SparkPlan::Ptr plan) const {
+    auto candidate = provisional_result_plan();
+    auto access = e::CurrentAccess::get();
+    if (!plan || !candidate || !native_adaptive_task_plan(access,plan)->fast_equals(
+            *native_adaptive_task_plan(access,candidate)))
+        throw std::invalid_argument("native Result binding changed its source-selected computation");
+}
 e::SparkPlan::Ptr NativeAdaptiveSparkPlanExec::conservative_result_plan() const {
     return e::CurrentAccess::get().local(pending_result_.get<0>());
 }
@@ -163,8 +170,21 @@ NativeAdaptiveSparkPlanExec::StageReuseSelection NativeAdaptiveSparkPlanExec::se
         e::PlanningBorrow<const a::ExchangeQueryStageExec> existing,
         e::PlanningBorrow<const e::exchange::Exchange> exchange) const {
     auto access = e::CurrentAccess::get();
-    const auto shuffle = access.cast<const e::exchange::ShuffleExchangeLike>(exchange);
     const auto cached = access.cast<const a::ShuffleQueryStageExec>(existing);
+    const auto reader = cached ? access.cast<const NativeShuffledPlanningRDD>(cached->read_source()) :
+        e::PlanningBorrow<const NativeShuffledPlanningRDD>{};
+    const auto keys = reader ? access.cast<const NativeAggregatePlanningRDD>(reader->parent()) :
+        e::PlanningBorrow<const NativeAggregatePlanningRDD>{};
+    if (keys && keys->phase_binding()->distinct_role() == NativeCountDistinctRole::LocalKeys && exchange) {
+        const auto actual=reader->region()->output(), visible=exchange->output();
+        // GlobalKeys certifies the exact local producer, including ExprIds.
+        // Until it admits an alias witness, keep this candidate's own Stage.
+        if(actual.size()!=visible.size() || !std::equal(actual.begin(),actual.end(),visible.begin(),
+                [](const auto &left,const auto &right){return left->fast_equals(*right);}))
+            return StageReuseSelection::Create;
+    }
+    if (!registry()) return StageReuseSelection::Reuse;
+    const auto shuffle = access.cast<const e::exchange::ShuffleExchangeLike>(exchange);
     if (!shuffle || !cached)
         throw e::UnsupportedQueryExecutionPath("native source reuse requires ordinary Hash Stage ownership");
     const auto before = registry()->binding_for(shuffle);
@@ -269,6 +289,12 @@ NativeAdaptiveSparkPlanExec::ActionProgress NativeAdaptiveSparkPlanExec::resolve
     return resume_reoptimized_plan(installed);
 }
 bool NativeAdaptiveSparkPlanExec::defer_shuffle_stage(e::SparkPlan::Ptr before,e::SparkPlan::Ptr optimized) const {
+    if (!registry()) {
+        if (!services()->range_preparation_required(optimized)) return false;
+        auto access = e::CurrentAccess::get();
+        pending_shuffles_.push_back({access.member(before), access.member(optimized), {}});
+        return true;
+    }
     if (!shuffle_admission_enabled_) return false;
     auto access = e::CurrentAccess::get();
     const auto domain = registry()->binding_for(access.cast<const e::exchange::ShuffleExchangeLike>(before)).exchange_id;
@@ -306,6 +332,7 @@ e::SparkPlan::Ptr NativeAdaptiveSparkPlanExec::prepared_shuffle_stage(e::SparkPl
     }
     auto exchange = access.cast<const e::exchange::ShuffleExchangeLike>(plan);
     if (!exchange) return {};
+    if (!registry()) return {};
     // Replay installed intervals or the submitted conservative domain, without a new
     // revision or changing the native Task domain of an attempted Stage.
     if (!registry()->has_admitted_shuffle(exchange)) return {};
@@ -315,6 +342,7 @@ e::SparkPlan::Ptr NativeAdaptiveSparkPlanExec::prepared_shuffle_stage(e::SparkPl
     return apply_post_stage_creation_rules(restored,plan->supports_columnar());
 }
 bool NativeAdaptiveSparkPlanExec::can_restore_admitted_read(e::PlanningBorrow<const a::AQEShuffleReadExec> read) const {
+    if (!registry()) { services()->validate_prepared_candidate(read); return true; }
     return registry()->admits_intermediate_read(read);
 }
 int32_t NativeAdaptiveSparkPlanExec::runtime_default_parallelism() const {
@@ -332,6 +360,7 @@ NativeAdaptiveSparkPlanExec::PhysicalRules NativeAdaptiveSparkPlanExec::query_st
 e::SparkPlan::Ptr NativeAdaptiveSparkPlanExec::exchange_with_child(
         e::PlanningBorrow<const e::exchange::Exchange> plan,e::SparkPlan::Ptr child) const {
     auto shuffle = e::CurrentAccess::get().cast<const e::exchange::ShuffleExchangeLike>(plan);
+    if (!registry()) return AdaptiveSparkPlanExec::exchange_with_child(plan,child);
     if (!shuffle) throw e::UnsupportedQueryExecutionPath("native source child substitution requires a lowered Hash Exchange");
     return registry()->with_source_child(shuffle,child);
 }
@@ -340,12 +369,13 @@ e::SparkPlan::Ptr NativeAdaptiveSparkPlanExec::optimize_query_stage(e::SparkPlan
     // The original producer EP has fixed mapper Tasks. A source read rewrite
     // below another Exchange requires its own native revision/admission;
     // preserve the conservative producer while retaining normal final gating.
-    if (!is_final_stage && !shuffle_admission_enabled_ && optimized->exists([](const auto &node) {
+    if (registry() && !is_final_stage && !shuffle_admission_enabled_ && optimized->exists([](const auto &node) {
             return bool(e::CurrentAccess::get().cast<const a::AQEShuffleReadExec>(node));
         })) return plan;
     return e::prepare_native_window_consumers(e::prepare_native_window_frames(optimized));
 }
 void NativeAdaptiveSparkPlanExec::validate_reoptimized_plan(e::SparkPlan::Ptr candidate) const {
+    if (!registry()) { services()->validate_prepared_candidate(candidate); return; }
     auto access = e::CurrentAccess::get();
     const auto current = executed_plan();
     if (!candidate || !current) throw std::logic_error("native AQE replan requires current and candidate plans");
@@ -394,6 +424,10 @@ NativeAdaptiveSparkPlanExec::ShuffleStageRuntime NativeAdaptiveSparkPlanExec::sh
         e::PlanningBorrow<const e::exchange::ShuffleExchangeLike> exchange) const {
     // Exact lowering identity is required. An optimizer-created Exchange needs
     // new native lowering proof, not a canonical-name alias to old EP output.
+    if (!registry()) {
+        auto runtime = services()->shuffle_runtime(exchange);
+        return {std::move(runtime.runtime), runtime.outcome, runtime.read_source};
+    }
     auto runtime = registry()->runtime_for(exchange);
     return {std::move(runtime.runtime), runtime.outcome, runtime.read_source};
 }
@@ -406,6 +440,7 @@ a::TableCacheQueryStageExec::Handler NativeAdaptiveSparkPlanExec::table_cache_ma
     return services()->table_cache_materialization_handler();
 }
 void NativeAdaptiveSparkPlanExec::on_stage_submitted(a::StageMaterializationSubmission::Ptr submission) const {
+    if (!registry()) { services()->register_submission(submission); return; }
     if (e::CurrentAccess::get().cast<const a::ShuffleQueryStageExec>(submission->stage())) registry()->attach(submission);
     else services()->register_non_shuffle_submission(submission);
 }

@@ -768,6 +768,22 @@ void source_recovery_boundaries(e::PlanningOwnerAccess &access,const NativeRDDEx
         if(auto actual=access.cast<const aq::AQEShuffleReadExec>(node))read=actual;
     });
     auto old_core=access.cast<const NativeAQEShuffleReadPlanningRDD>(read->execute())->read_core();
+    {
+        const auto stage = access.cast<const aq::ShuffleQueryStageExec>(read->child());
+        const auto original = access.cast<const NativeShuffledPlanningRDD>(stage->read_source());
+        const auto view = make<NativeShuffledPlanningRDD>(read, original);
+        check(view->dependency() == original->dependency() && view->parent() == original->parent() &&
+            view->handle() == original->handle() && view->actual_exchange() == original->actual_exchange() &&
+            view->get_num_partitions() == int32_t(read->partition_specs().size()),
+            "lowerable AQE read must retain the actual writer/dependency and source-selected partition domain");
+        auto rdd = make<e::SQLPlanningRDD>(view, *qe->session()->sql_conf());
+        const auto lowered = lower_native_rdd_execution(rdd, {physical::PlanId(993), 0}, physical::SessionId(994));
+        const auto consumer = std::find_if(lowered.query.stages.begin(), lowered.query.stages.end(), [&](const auto &value) {
+            return value.id == lowered.query.result_stage;
+        });
+        check(consumer != lowered.query.stages.end() && consumer->tasks.size() == read->partition_specs().size(),
+            "AQE reducer intervals must lower without expanding back to the original bucket count");
+    }
     observer->invalidated(first->statistics.selected.front(),"fixture pre-Result generation loss");
     driver->invalidated(first->statistics.selected.front());
     observer->invalidated(first->statistics.selected.front(),"duplicate current loss");
@@ -3515,6 +3531,56 @@ void wait_context_diagnostics(const std::filesystem::path &root) {
 
 // Independent execution: cancellation starts only after the real final Task
 // has produced an engine batch, not merely after source Job registration.
+void running_exchange_preparation_cancellation(const Directory &directory) {
+    const auto fixed=discover_parquet_table({directory.path/"a.parquet",directory.path/"b.parquet",directory.path/"a.parquet"});
+    auto built=compile(fixed,{});
+    const auto first_root=directory.path/"prefix-cancel-worker-a",second_root=directory.path/"prefix-cancel-worker-b";
+    WorkerServer first({"127.0.0.1",0},"127.0.0.1",first_root);first.start();
+    WorkerServer second({"127.0.0.1",0},"127.0.0.1",second_root);second.start();
+    test::RegisteredWorkers cluster({first.endpoint(),second.endpoint()});
+    auto domain=std::make_shared<SqlExecutionDomain>();
+    NetworkOptions options;options.aqe_enabled=false;
+    test::MetadataCoordinator coordinator(directory.path/"prefix-running-cancel",options,cluster.scheduling(),cluster.scheduler(),domain,true);
+    struct Close {NetworkCoordinator &coordinator;~Close(){coordinator.finish_shared_execution();}} close{coordinator};
+    auto native=std::make_shared<NativeJobCompilation>(*built.execution.query.native_job);
+    const auto producer=built.execution.query.stages.front().id;
+    const auto result_stage=built.execution.query.result_stage;
+    native->action=NativeJobCompilation::Action::ExchangePreparation;native->preparation_stages={producer};
+    native->make_result_observer={};built.execution.query.native_job=std::move(native);built.execution.query.adaptive.reset();
+    const TaskIdentity target{coordinator.query_id(),producer,0,0};
+    const auto gate=std::make_shared<test::native_job_cancel::BatchGate>(target,false,false);
+    test::native_job_cancel::GateScope scope(gate);
+    auto execution=std::async(std::launch::async,[&] {
+        auto context=util::ThreadContext::bind_root();
+        try {coordinator.execute_exchanges(std::move(built.execution.query).bind_execution(coordinator.query_id()));return false;}
+        catch(const Cancelled &) {return true;}
+    });
+    struct Release {std::shared_ptr<test::native_job_cancel::BatchGate> gate;~Release(){gate->release();}} release{gate};
+    gate->wait();
+    size_t running=0;
+    for(const auto *worker:{&first,&second}) {
+        try {
+            const auto status=NetworkClient(worker->endpoint(),1000).status(worker->incarnation(),target);
+            running+=status.state=="running" && !status.result && !status.failure;
+        } catch(const NetworkError &) {}
+    }
+    check(running==1,"gated prefix output has no unique running Worker Attempt");
+    check(coordinator.request_cancel(),"running Exchange preparation did not accept cancellation");
+    gate->release();
+    check(execution.get() && !gate->timed_out(),"running Exchange preparation replaced actual cancellation with success/failure");
+    for(const auto &attempt:coordinator.attempts())
+        check(attempt.identity.stage_id!=result_stage && (attempt.identity==target ? attempt.state!="selected" : true),
+            "cancelled Exchange preparation submitted Result or accepted unfinished outputs");
+    coordinator.finish_shared_execution();
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+    for(const auto *worker:{&first,&second}) {
+        NetworkClient client(worker->endpoint(),1000);
+        while(client.capacity(worker->incarnation()).running) {
+            check(std::chrono::steady_clock::now()<deadline,"cancelled preparation did not drain its Worker slots");
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    }
+}
 void running_job_cancellation(const Directory &directory) {
     const auto fixed=discover_parquet_table({directory.path/"a.parquet",directory.path/"b.parquet",directory.path/"a.parquet"});
     auto built=compile(fixed,{});
@@ -3692,10 +3758,12 @@ int main(int argc,char **argv) {
             run(directory,true,true,true);directory.success=true;return 0;
         }
         if(argc==2 && (std::string(argv[1])=="--source-graph" || std::string(argv[1])=="--source-graph-loss")) {
-            run(directory,true,std::string(argv[1])=="--source-graph-loss");directory.success=true;std::cout<<"Native source graph replan passed\n";return 0;
+            run(directory,true,std::string(argv[1])=="--source-graph-loss");
+            if(std::string(argv[1])=="--source-graph")running_exchange_preparation_cancellation(directory);
+            directory.success=true;std::cout<<"Native source graph replan passed\n";return 0;
         }
         run(directory);
-        generation_recovery(directory);source_shuffle_recovery(directory);lifecycle_network(directory);final_result_recovery(directory);final_result_recovery(directory,QueryResultDelivery::RemotePartitions);running_job_cancellation(directory);native_task_context_lifecycle(directory);directory.success=true;
+        generation_recovery(directory);source_shuffle_recovery(directory);lifecycle_network(directory);final_result_recovery(directory);final_result_recovery(directory,QueryResultDelivery::RemotePartitions);running_job_cancellation(directory);running_exchange_preparation_cancellation(directory);native_task_context_lifecycle(directory);directory.success=true;
         std::cout<<"Native AQE qualified read-domain on/off/explicit-origin and artifact replay passed\n";return 0;
     } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}
 }

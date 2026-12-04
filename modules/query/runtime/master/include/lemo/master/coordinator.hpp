@@ -47,6 +47,7 @@ public:
     void attach_observed_materialization(ObservedMaterialization);
     void attach_lifecycle(std::shared_ptr<ExecutionLifecycle>);
     void finish_shared_execution() noexcept;
+    PreparedExchangeOutputs execute_exchanges(QueryExecutionDefinition);
     DeliveredQueryResult execute_result(const ExecutionPlan &plan, QueryResultDelivery delivery);
     DeliveredQueryResult execute_result(const CompiledQuery &plan, QueryResultDelivery delivery);
     DeliveredQueryResult execute_result(QueryExecutionDefinition definition, QueryResultDelivery delivery);

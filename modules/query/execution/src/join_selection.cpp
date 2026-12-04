@@ -92,8 +92,13 @@ JoinSelection::Candidates JoinSelection::apply(const c::LogicalPlan::Ptr &plan) 
                 return std::get<0>(captures)->hash_key_supported(key);
             });
         const bool hash_support = hash_join_supported(keys->left_keys, keys->right_keys, hash_key_support);
+        const auto broadcast_key_support = HashKeySupport::make(access, HashCaptures{provider},
+            +[](PlanningOwnerAccess &, const HashCaptures &captures, const c::Expression::Ptr &key) {
+                return std::get<0>(captures)->broadcast_hash_key_supported(key);
+            });
+        const bool broadcast_support = hash_join_supported(keys->left_keys, keys->right_keys, broadcast_key_support);
         auto broadcast_hash = [&](bool hint_only) -> PhysicalPtr {
-            if (!hash_support) return {};
+            if (!broadcast_support) return {};
             const auto side = get_broadcast_build_side(*join, hint_only, options);
             check_hint_build_side(hint_only, side, type, hint, true);
             if (!side) return {};

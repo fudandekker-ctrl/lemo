@@ -21,6 +21,22 @@
 #include <limits>
 #include <numeric>
 namespace lemo::execution::adaptive {
+PlanningRDD::Ptr ShuffleExchangeRuntime::get_shuffle_rdd(const ShufflePtr &shuffle,
+        const PartitionSpecs &specs, PlanningRDD::Ptr source, SparkPlan::Ptr physical) {
+    if (source && specs.empty()) {
+        const auto stage = catalyst::CurrentAccess::get().cast<const ShuffleQueryStageExec>(physical);
+        if (!stage || stage->shuffle() != shuffle || stage->read_source() != source)
+            throw std::invalid_argument("ordinary Shuffle reader requires its original Stage lineage");
+        return source;
+    }
+    return get_shuffle_rdd(shuffle, specs, source);
+}
+PlanningRDD::Ptr ShuffleQueryStageExec::do_execute() const {
+    const auto source = read_source();
+    // Empty specs preserve the ordinary reader domain. Native providers may
+    // adapt only its positional output view for a ReusedExchange instance.
+    return source ? runtime()->get_shuffle_rdd(shuffle(), {}, source, self()) : plan()->execute();
+}
 QueryStageExec::GCBase QueryStageExec::prepare_stage(PlanningOwnerAccess &access, int32_t id,
         Ptr plan, std::string class_name, MaterializationOutcome::Ptr outcome, MaterializationPublication::Ptr publication) {
     if (!plan) throw std::invalid_argument("QueryStageExec requires its retained physical plan");

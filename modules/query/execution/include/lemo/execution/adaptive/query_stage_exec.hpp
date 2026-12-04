@@ -71,7 +71,7 @@ protected:
     size_t parameter_hash() const override;
     PlanningRDD::Ptr do_execute() const override { return plan()->execute(); }
     PlanningRDD::Ptr do_execute_columnar() const override { return plan()->execute_columnar(); }
-    std::any do_execute_broadcast() const override { return plan()->execute_broadcast_value(); }
+    std::any do_execute_broadcast() const override { return plan()->execute_broadcast_payload(); }
     MaterializationPublication::Ptr publication() const { return catalyst::CurrentAccess::get().local(fields_.get<4>()); }
     void publish_result(NativeMaterializationResult value) const { publication()->publish_result(std::move(value)); }
     void publish_error(catalyst::PlanningFailure::Ptr value) const {
@@ -182,6 +182,10 @@ public:
         if (source) throw std::logic_error("native Shuffle reader lineage provider unavailable");
         return get_shuffle_rdd(shuffle,specs);
     }
+    // The actual managed read is a lexical owner-local argument. Providers
+    // must not retain/recover it through a qualified native runtime.
+    virtual PlanningRDD::Ptr get_shuffle_rdd(const ShufflePtr &shuffle, const PartitionSpecs &specs,
+            PlanningRDD::Ptr source, SparkPlan::Ptr physical);
 };
 class NativeShuffleRuntime final {
 public:
@@ -216,7 +220,7 @@ public:
     std::string node_name() const override { return "ShuffleQueryStage"; }
     void Trace(cppgc::Visitor *visitor) const override { ExchangeQueryStageExec::Trace(visitor); fields_.Trace(visitor); }
 protected:
-    PlanningRDD::Ptr do_execute() const override { auto source = read_source(); return source ? source : plan()->execute(); }
+    PlanningRDD::Ptr do_execute() const override;
     MaterializationFuture do_materialize() const override;
     void do_cancel(const std::string &) const override;
     Ptr copy_with_children(Children) const override;

@@ -7,6 +7,7 @@
 #include "lemo/execution/shuffle_partition_spec.hpp"
 #include "lemo/duckdb/local_relation_data.hpp"
 #include <mutex>
+#include <optional>
 
 namespace lemo {
 class NativeBatchPlanningRDD;
@@ -230,7 +231,8 @@ protected:
 private:
     friend class NativeShuffledPlanningRDD;
     NativeShuffledRDD(std::shared_ptr<NativeBatchRDD>, std::shared_ptr<NativeBatchShuffleDependency>,
-        std::shared_ptr<const NativeRDDPlanningServices>, Schema);
+        std::shared_ptr<const NativeRDDPlanningServices>, Schema,
+        std::optional<execution::PartitionSpecs> = {});
     const std::shared_ptr<NativeBatchRDD> parent_;
     const std::shared_ptr<NativeBatchShuffleDependency> dependency_;
     const std::shared_ptr<const NativeShuffleHandle> handle_;

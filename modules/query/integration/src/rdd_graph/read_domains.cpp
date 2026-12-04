@@ -23,6 +23,16 @@ uint32_t ReadDomainBinder::attach_exchange(const e::PlanningBorrow<const NativeS
     auto &next_exchange = next_exchange_;
 
     auto &maps=graph.computations.at(outputs.at(parent).computation);
+    // Distinct AQE occurrences may read different intervals of the same real
+    // dependency. They still have one writer and one original reducer domain.
+    for (const auto &cut : job_shuffles) if (cut.shuffle && cut.shuffle->dependency() == shuffle->dependency()) {
+        require(maps.exchanges.size() == 1 && maps.exchanges.front().id == cut.exchange &&
+            maps.request.output_schema == shuffle->input_schema() &&
+            maps.partitions.size() == size_t(shuffle->parent()->get_num_partitions()),
+            "AQE Shuffle occurrence changed its actual producer");
+        exchanges.emplace(&*shuffle, cut.exchange);
+        return cut.exchange;
+    }
     if(const auto found=exchanges.find((shuffle ? &*shuffle : nullptr));found!=exchanges.end()) {
         require(maps.exchanges.size()==1 && maps.exchanges.front().id==found->second &&
             maps.exchanges.front().port==0 && maps.request.output_schema==shuffle->input_schema() &&
@@ -52,7 +62,7 @@ uint32_t ReadDomainBinder::attach_exchange(const e::PlanningBorrow<const NativeS
         require(!maps.range_map,"native Range producer has another completed partitioner");
         maps.range_map=std::move(spec);
     }
-    if(const auto actual=e::CurrentAccess::get().cast<const e::exchange::ShuffleExchangeExec>(shuffle->region())) {
+    if(const auto actual=e::CurrentAccess::get().cast<const e::exchange::ShuffleExchangeExec>(shuffle->actual_exchange())) {
         shuffle_origins.emplace(id,actual->shuffle_origin());
         if(shuffle==eligible_shuffle) {
             require(actual->shuffle_origin()==e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS && bool(hash),
@@ -77,8 +87,14 @@ void ReadDomainBinder::shuffle_read(size_t region,uint32_t computation,pc::Compu
         require(read_computations.emplace(std::make_pair(region,port),ReadComputation{computation,port,exchange}).second,
             "source read computation repeats its physical input port");
     const auto &maps=graph.computations.at(outputs.at(parent).computation);
-    PlanInput input;input.producer=ProducerPartition{maps.id,maps.partitions.empty()?0:maps.partitions.front().id,bucket,0};
-    input.shuffle=SharedShuffleRead{0,uint32_t(maps.partitions.size()),bucket+1};
+    const auto &specs = shuffle->partition_specs();
+    require(bucket < specs.size(), "native Shuffle read has a foreign partition");
+    const auto interval = dynamic_cast<const e::CoalescedPartitionSpec *>(specs[bucket].get());
+    require(interval && interval->start_reducer_index >= 0 && interval->end_reducer_index > interval->start_reducer_index,
+        "native Shuffle read requires its complete reducer interval");
+    PlanInput input;input.producer=ProducerPartition{maps.id,maps.partitions.empty()?0:maps.partitions.front().id,
+        uint32_t(interval->start_reducer_index),0};
+    input.shuffle=SharedShuffleRead{0,uint32_t(maps.partitions.size()),uint32_t(interval->end_reducer_index)};
     const auto slot=uint32_t(task.inputs.size());task.inputs.push_back(std::move(input));
     task.input_ports.push_back({port,{slot},(shuffle->hash_binding() || shuffle->range_binding())?PartitionReadKind::Shuffle:PartitionReadKind::Gather,exchange});
 
@@ -143,7 +159,7 @@ NativeShuffleQueryStageBinding NativeResultPlanBinding::source_shuffle(execution
         execution::PlanningBorrow<const NativeShuffledPlanningRDD> reader, const CompiledQuery &query) const {
     require(reader && validation_ && query.validation == validation_ && execution_plan_matches_validation(query,validation_),
         "source Shuffle binding requires its actual validated lowering");
-    auto exchange = access.cast<const execution::exchange::ShuffleExchangeLike>(reader->region());
+    auto exchange = reader->actual_exchange();
     for (const auto &b : shuffles_) if (access.matches_identity(b.reader,reader)) {
         require(exchange && access.matches_identity(b.exchange,exchange) && reader->handle()->shuffle_id() == b.shuffle,
             "source Shuffle lineage changed after lowering");

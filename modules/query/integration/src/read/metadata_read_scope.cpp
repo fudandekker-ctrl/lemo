@@ -268,9 +268,21 @@ MetadataReadPlanningJobs::MetadataReadPlanningJobs(PlanningJobExecutor &jobs,Met
         std::vector<MetadataReadJobVersion> versions, PlanningCheck check_cancelled)
     : jobs_(jobs),manager_(manager),versions_(std::move(versions)),check_cancelled_(std::move(check_cancelled)) {}
 DeliveredQueryResult MetadataReadPlanningJobs::run_job(CompiledQuery job) {
+    auto prepared = prepare_job(std::move(job));
+    const auto scope = prepared.lifecycle;
+    try { return jobs_.run_job(std::move(prepared)); }
+    catch (...) { if (scope) scope->finish(false); throw; }
+}
+PreparedExchangeOutputs MetadataReadPlanningJobs::run_exchanges(CompiledQuery job, const std::vector<uint32_t> &targets) {
+    auto prepared = prepare_job(std::move(job));
+    const auto scope = prepared.lifecycle;
+    try { return jobs_.run_exchanges(std::move(prepared), targets); }
+    catch (...) { if (scope) scope->finish(false); throw; }
+}
+CompiledQuery MetadataReadPlanningJobs::prepare_job(CompiledQuery job) {
     check_cancelled_();
     require(!job.lifecycle,"preparation Job already owns a read lifecycle");
-    if(!manager_ || job.snapshots.empty())return jobs_.run_job(std::move(job));
+    if(!manager_ || job.snapshots.empty())return job;
     const auto same=[](const SourceSnapshot &a,const SourceSnapshot &b) {
         return a.table_id==b.table_id && a.catalog_revision==b.catalog_revision &&
             a.metadata_uri==b.metadata_uri && a.snapshot_id==b.snapshot_id;
@@ -297,7 +309,7 @@ DeliveredQueryResult MetadataReadPlanningJobs::run_job(CompiledQuery job) {
         }
         check_cancelled_();
         job.lifecycle=scope;
-        return jobs_.run_job(std::move(job));
+        return job;
     } catch(...) {scope->finish(false);throw;}
 }
 

@@ -66,6 +66,7 @@ public:
     using Ptr = PlanningBorrow<const StageMaterializationSubmission>;
     StageMaterializationSubmission(PlanningOwnerAccess &access,GCArgs &&args) noexcept : PlanningHeapObject(access),fields_(std::move(args.fields)) {}
     PlanningBorrow<const QueryStageExec> stage() const { return catalyst::CurrentAccess::get().local(fields_.get<0>()); }
+    MaterializationOutcome::Ptr outcome() const { return catalyst::CurrentAccess::get().local(fields_.get<1>()); }
     MaterializationHandle future() const;
     // Completion adapter invokes this on the original owner after readiness;
     // enqueue precedes cleanup, and repeated delivery cannot repeat cleanup.

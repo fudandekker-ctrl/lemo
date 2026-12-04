@@ -96,13 +96,17 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
     if(stage_ids) {
         std::map<uint32_t,uint32_t> exchanges,stages;
         std::map<uint32_t,int32_t> shuffle_ids;
+        std::map<uint32_t,int32_t> broadcast_ids;
         for(const auto &capture:job_shuffles) {
             const auto dependency=capture.shuffle?capture.shuffle->dependency():capture.cartesian_map->dependency();
             const auto shuffle=dependency->shuffle_id();
             exchanges.emplace(capture.exchange,stage_ids->exchange(shuffle));
             shuffle_ids.emplace(capture.exchange,shuffle);
         }
-        for(const auto &capture:job_broadcasts)exchanges.emplace(capture.exchange,stage_ids->fresh_exchange());
+        for(const auto &capture:job_broadcasts) {
+            exchanges.emplace(capture.exchange,stage_ids->broadcast_exchange(capture.build->id()));
+            broadcast_ids.emplace(capture.exchange,capture.build->id());
+        }
         std::shared_ptr<const ExecutionPlanValidation> verified;
         PlanValidationReuse reuse;
         const auto order=validate_plan_reusing(lowered.execution,lowered.validation,verified,reuse);
@@ -111,9 +115,12 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
         for(auto id:order) {
             auto &stage=*original_stages.at(id);
             std::vector<int32_t> sources;
+            std::vector<int32_t> broadcasts;
             for(auto &exchange:stage.exchanges) {
                 const auto source=shuffle_ids.find(exchange.id);
                 if(source!=shuffle_ids.end())sources.push_back(source->second);
+                const auto broadcast=broadcast_ids.find(exchange.id);
+                if(broadcast!=broadcast_ids.end())broadcasts.push_back(broadcast->second);
                 exchange.id=exchanges.at(exchange.id);
             }
             for(auto &task:stage.tasks) {
@@ -122,7 +129,8 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
             }
             for(auto &group:stage.shuffle_reads)for(auto &input:group.inputs)if(input.exchange)input.exchange=exchanges.at(input.exchange);
             std::sort(sources.begin(),sources.end());
-            const auto next=stage_ids->producer(sources,stage);stages.emplace(id,next);stage.id=next;
+            std::sort(broadcasts.begin(),broadcasts.end());
+            const auto next=stage_ids->producer(sources,stage,broadcasts);stages.emplace(id,next);stage.id=next;
         }
         lowered.execution.result_stage=stages.at(lowered.execution.result_stage);
         for(auto &entry:lowered.outputs) {

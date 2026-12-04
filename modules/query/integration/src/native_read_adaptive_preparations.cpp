@@ -1,0 +1,673 @@
+#include "native_read_adaptive_preparations.hpp"
+#include "lemo/cli/planning_request_context.hpp"
+#include "lemo/cli/native_materialization_failure.hpp"
+#include "lemo/cli/native_result_action.hpp"
+#include "lemo/cli/native_shuffle_map_sizes.hpp"
+#include "lemo/execution/adaptive/aqe_shuffle_read_exec.hpp"
+#include "lemo/execution/adaptive/plan_adaptive_subqueries.hpp"
+#include "lemo/execution/adaptive/invalid_aqe_plan_exception.hpp"
+#include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
+#include "lemo/execution/exchange/validate_requirements.hpp"
+#include "lemo/execution/native_preparations.hpp"
+#include "lemo/execution/sql_execution_rdd.hpp"
+#include "lemo/execution/subquery.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/execution/scalar_subquery.hpp"
+#include "lemo/execution/window/window_exec_base.hpp"
+#include "lemo/execution/limit.hpp"
+#include "lemo/execution/exchange/broadcast_exchange_exec.hpp"
+#include "lemo/execution/adaptive/query_stage_id_generator.hpp"
+#include <thread>
+#include "lemo/spark_task/native_rdd.hpp"
+#include "lemo/native_planning/compilation_identity.hpp"
+#include "lemo/query/native_job.hpp"
+#include "lemo/master/coordinator.hpp"
+#include <algorithm>
+#include <mutex>
+#include "lemo/common/log_record.hpp"
+
+namespace lemo {
+namespace e = execution;
+namespace a = execution::adaptive;
+namespace c = catalyst;
+namespace {
+void require_prepared(bool value, const char *message) {
+    if (!value) throw std::invalid_argument(message);
+}
+bool same_output(const e::SparkPlan::Attributes &left, const e::SparkPlan::Attributes &right) {
+    return left.size() == right.size() && std::equal(left.begin(), left.end(), right.begin(),
+        [](const auto &l, const auto &r) { return l->fast_equals(*r); });
+}
+e::PlanningRDD::Ptr read_with_output(e::PlanningOwnerAccess &access,
+        e::PlanningBorrow<const a::AQEShuffleReadExec> read,
+        e::PlanningBorrow<const NativeShuffledPlanningRDD> source) {
+    if (same_output(read->output(), source->region()->output()))
+        return c::NodeFactory<NativeShuffledPlanningRDD>::make(access, read, source);
+    const auto stage = access.cast<const a::ShuffleQueryStageExec>(read->child());
+    require_prepared(bool(stage), "prepared read lost its actual Shuffle Stage");
+    const auto actual = source->region()->output(), visible = read->output();
+    require_prepared(actual.size() == visible.size(), "prepared reuse changed output width");
+    const auto original = stage->new_reuse_instance(stage->id(), actual);
+    const auto normalized = c::NodeFactory<a::AQEShuffleReadExec>::make(access, original, read->partition_specs());
+    const auto input = c::NodeFactory<NativeShuffledPlanningRDD>::make(access, normalized, source);
+    e::ProjectExec::NamedList values;
+    for (size_t i = 0; i < actual.size(); ++i) {
+        require_prepared(actual[i]->data_type().EqualsIncludingCollation(visible[i]->data_type()) &&
+            c::same_type_annotations(actual[i]->type_annotations(), visible[i]->type_annotations()) &&
+            (!actual[i]->nullable() || visible[i]->nullable()), "prepared reuse changed positional type/nullability");
+        if (actual[i]->fast_equals(*visible[i])) values.push_back(actual[i]);
+        else values.push_back(c::NodeFactory<c::Alias>::make(access, actual[i]->with_nullability(visible[i]->nullable()), visible[i]->name(), visible[i]->expr_id(),
+            visible[i]->qualifier(), std::optional<c::Metadata>(visible[i]->metadata())));
+    }
+    const auto project = c::NodeFactory<e::ProjectExec>::make(access, std::move(values), normalized);
+    const auto session = e::QueryExecutionSession::active_session();
+    require_prepared(session && session->native_rdd_backend(), "prepared reuse requires its actual native Session");
+    return session->native_rdd_backend()->project(project, input);
+}
+// Runtime facts and weak identity only. No managed plan, producer lease,
+// execution callback, selected output cache or cancellation authority.
+class PreparedRuntime final : public a::ShuffleExchangeRuntime, public a::BroadcastExchangeRuntime {
+public:
+    static std::shared_ptr<PreparedRuntime> create(e::PlanningObjectIdentity key, int32_t shuffle, int32_t maps, int32_t reducers) {
+        auto result = std::shared_ptr<PreparedRuntime>(new PreparedRuntime(std::move(key), shuffle, maps, reducers));
+        result->issued_ = result; return result;
+    }
+    static bool is_issued(const std::shared_ptr<PreparedRuntime> &value) {
+        if (!value) return false;
+        const auto issued = value->issued_.lock();
+        return issued.get() == value.get() && !issued.owner_before(value) && !value.owner_before(issued);
+    }
+    a::NativeMaterializationSignal signal() const override { return signal_; }
+    a::NativeMaterializationSignal submit_shuffle_job(const ShufflePtr &exchange) override { check(exchange); return signal_; }
+    a::NativeMaterializationSignal submit_broadcast_job(const BroadcastPtr &exchange) override { check(exchange); return signal_; }
+    void cancel_shuffle_job(const ShufflePtr &exchange, const std::string &) override { check(exchange); cancelled_ = true; }
+    void cancel_broadcast_job(const BroadcastPtr &exchange, const std::string &) override { check(exchange); cancelled_ = true; }
+    bool cancelled() const { return cancelled_; }
+    c::Statistics runtime_statistics(const ShufflePtr &exchange) const override { check(exchange); return statistics(); }
+    c::Statistics runtime_statistics(const BroadcastPtr &exchange) const override { check(exchange); return statistics(); }
+    int32_t shuffle_id(const ShufflePtr &exchange) const override { check(exchange); return shuffle_; }
+    int32_t num_mappers(const ShufflePtr &exchange) const override { check(exchange); return maps_; }
+    int32_t num_partitions(const ShufflePtr &exchange) const override { check(exchange); return reducers_; }
+    std::vector<int64_t> map_sizes_for_reduce_id(const ShufflePtr &exchange, int32_t shuffle, int32_t reducer) const override {
+        check(exchange); require_prepared(shuffle == shuffle_, "prepared map sizes use another Shuffle");
+        return map_sizes_ ? map_sizes_->for_reducer(reducer) : std::vector<int64_t>(maps_, -1);
+    }
+    e::PlanningRDD::Ptr get_shuffle_rdd(const ShufflePtr &exchange, const e::PartitionSpecs &specs,
+            e::PlanningRDD::Ptr lineage, e::SparkPlan::Ptr physical) override {
+        check(exchange);
+        auto access = e::CurrentAccess::get();
+        const auto source = access.cast<const NativeShuffledPlanningRDD>(lineage);
+        if (const auto stage = access.cast<const a::ShuffleQueryStageExec>(physical)) {
+            require_prepared(specs.empty() && source && stage->shuffle() == exchange &&
+                stage->read_source() == lineage && exchange->execute() == lineage &&
+                source->handle()->shuffle_id() == shuffle_ && source->handle()->num_partitions() == reducers_ &&
+                source->parent()->get_num_partitions() == maps_, "ordinary prepared read lost its original lineage");
+            const auto actual = source->region()->output(), visible = stage->output();
+            if (same_output(actual, visible)) return source;
+            require_prepared(actual.size() == visible.size(), "ordinary prepared reuse changed output width");
+            e::ProjectExec::NamedList values;
+            for (size_t i = 0; i < actual.size(); ++i) {
+                require_prepared(actual[i]->data_type().EqualsIncludingCollation(visible[i]->data_type()) &&
+                    c::same_type_annotations(actual[i]->type_annotations(), visible[i]->type_annotations()) &&
+                    (!actual[i]->nullable() || visible[i]->nullable()), "ordinary prepared reuse changed positional type/nullability");
+                values.push_back(c::NodeFactory<c::Alias>::make(access,
+                    actual[i]->with_nullability(visible[i]->nullable()), visible[i]->name(), visible[i]->expr_id(),
+                    visible[i]->qualifier(), std::optional<c::Metadata>(visible[i]->metadata())));
+            }
+            const auto project = c::NodeFactory<e::ProjectExec>::make(access, std::move(values), source->region());
+            const auto session = e::QueryExecutionSession::active_session();
+            require_prepared(session && session->native_rdd_backend(), "ordinary prepared reuse requires its actual native Session");
+            return session->native_rdd_backend()->project(project, source);
+        }
+        const auto read = access.cast<const a::AQEShuffleReadExec>(physical);
+        require_prepared(ready_ && source && read && read->partition_specs() == specs &&
+            source->handle()->shuffle_id() == shuffle_ && source->handle()->num_partitions() == reducers_ &&
+            source->parent()->get_num_partitions() == maps_, "prepared read differs from its native lowering");
+        return read_with_output(access, read, source);
+    }
+    a::NativeMaterializationResult publish(const Materialization &source, const std::vector<uint32_t> &maps, uint32_t port) {
+        require_prepared(!ready_ && !cancelled_, "prepared runtime already completed or cancelled");
+        if (maps.empty()) {
+            ready_ = true;
+            return a::NativeMaterializationResult::from(c::qualify_native(a::NativeMaterializationMapStats::null()));
+        }
+        c::BigInt bytes = 0, rows = 0;
+        std::vector<uint64_t> sizes;
+        for (int32_t bucket = 0; bucket < reducers_; ++bucket) {
+            const auto &part = source.statistics.port_partitions.at({port, uint32_t(bucket)});
+            bytes += part.stored_bytes; rows += part.rows; sizes.push_back(part.stored_bytes);
+        }
+        bytes_ = std::move(bytes); rows_ = std::move(rows);
+        if (shuffle_ >= 0) map_sizes_ = NativeShuffleMapSizes::create(source, maps, port, reducers_);
+        ready_ = true;
+        const auto stats = shuffle_ < 0 || maps.empty() ? a::NativeMaterializationMapStats::null() :
+            a::NativeMaterializationMapStats::create(shuffle_, std::move(sizes));
+        return a::NativeMaterializationResult::from(c::qualify_native(stats));
+    }
+private:
+    PreparedRuntime(e::PlanningObjectIdentity key, int32_t shuffle, int32_t maps, int32_t reducers)
+        : key_(std::move(key)), shuffle_(shuffle), maps_(maps), reducers_(reducers), signal_(a::NativeMaterializationSignal::create()) {}
+    void check(e::SparkPlan::Ptr exchange) const {
+        require_prepared(e::CurrentAccess::get().matches_identity(key_, exchange), "foreign prepared Exchange runtime");
+    }
+    c::Statistics statistics() const {
+        require_prepared(ready_, "prepared statistics requested before completion");
+        return c::Statistics(bytes_, rows_, {}, true);
+    }
+    e::PlanningObjectIdentity key_;
+    int32_t shuffle_, maps_, reducers_;
+    a::NativeMaterializationSignal signal_;
+    std::weak_ptr<PreparedRuntime> issued_;
+    std::optional<NativeShuffleMapSizes> map_sizes_;
+    c::BigInt bytes_ = 0, rows_ = 0;
+    bool ready_ = false, cancelled_ = false;
+};
+} // namespace
+
+// A sealed compile-local action value. Capture creates the callbacks from the
+// original native RDDs; no managed graph, Root, lease or arbitrary caller
+// callback can be supplied to this constructor.
+class NativePreparedExchangeData final {
+    friend class NativeReadPreparedServices;
+public:
+    static bool is_issued(const std::shared_ptr<NativePreparedExchangeData> &value) {
+        if (!value) return false;
+        const auto issued = value->issued_.lock();
+        return issued.get() == value.get() && !issued.owner_before(value) && !value.owner_before(issued);
+    }
+private:
+    NativePreparedExchangeData(CompiledQuery query, uint32_t target, uint32_t port,
+            std::shared_ptr<PreparedRuntime> runtime)
+        : query_(std::move(query)), validation_(query_->validation), target_(target), port_(port), runtime_(std::move(runtime)) {
+        require_prepared(query_->native_job && validation_ && !query_->adaptive && !query_->preparation &&
+            !query_->lifecycle && !query_->result_action_factory && !query_->subquery_preparation,
+            "prepared action retained an unqualified execution owner");
+        for (const auto &stage : query_->stages) if (stage.id == target_) {
+            for (const auto &task : stage.tasks) maps_.push_back(task.id);
+        }
+    }
+    std::optional<CompiledQuery> query_;
+    std::shared_ptr<const ExecutionPlanValidation> validation_;
+    uint32_t target_, port_;
+    std::vector<uint32_t> maps_;
+    std::shared_ptr<PreparedRuntime> runtime_;
+    std::weak_ptr<NativePreparedExchangeData> issued_;
+};
+} // namespace lemo
+
+namespace lemo::catalyst {
+template<> struct NativeQualification<std::shared_ptr<PreparedRuntime>> {
+    static std::shared_ptr<PreparedRuntime> prepare(std::shared_ptr<PreparedRuntime> value) { validate(value); return value; }
+    static void validate(const std::shared_ptr<PreparedRuntime> &value) {
+        if (!PreparedRuntime::is_issued(value)) throw std::invalid_argument("foreign prepared runtime");
+    }
+};
+template<> struct NativeQualification<std::shared_ptr<NativePreparedExchangeData>> {
+    static std::shared_ptr<NativePreparedExchangeData> prepare(std::shared_ptr<NativePreparedExchangeData> value) { validate(value); return value; }
+    static void validate(const std::shared_ptr<NativePreparedExchangeData> &value) {
+        if (!NativePreparedExchangeData::is_issued(value)) throw std::invalid_argument("foreign prepared action value");
+    }
+};
+template<> struct NativeQualification<std::shared_ptr<NativeJobStageIds>> {
+    static std::shared_ptr<NativeJobStageIds> prepare(std::shared_ptr<NativeJobStageIds> value) { validate(value); return value; }
+    static void validate(const std::shared_ptr<NativeJobStageIds> &value) {
+        if (!value) throw std::invalid_argument("missing query-local native Stage namespace");
+    }
+};
+} // namespace lemo::catalyst
+
+namespace lemo {
+struct NativeReadPreparedServices::State final : e::PlanningHeapObject {
+    struct Entry {
+        cppgc::Member<const e::SparkPlan> exchange;
+        cppgc::Member<const NativeShuffledPlanningRDD> reader;
+        c::QualifiedNative<std::shared_ptr<NativePreparedExchangeData>> data;
+        cppgc::Member<const a::MaterializationOutcome> outcome;
+        std::vector<cppgc::Member<const a::StageMaterializationSubmission>> submissions;
+        void Trace(cppgc::Visitor *visitor) const {
+            visitor->Trace(exchange); visitor->Trace(reader); visitor->Trace(outcome);
+            for (const auto &submission : submissions) visitor->Trace(submission);
+        }
+    };
+    using Fields = std::tuple<cppgc::Member<const NativeReadSession>, cppgc::Member<const e::QueryExecution>,
+        cppgc::Member<const NativeSparkPlanRDDBackend>, c::QualifiedNative<std::shared_ptr<NativeJobStageIds>>,
+        cppgc::Member<const a::PlanAdaptiveSubqueries>>;
+    using GCArgs = Fields;
+    friend struct c::NodeFactory<State>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, NativeReadSession::Ptr session,
+            e::QueryExecution::Ptr query, e::PlanningBorrow<const NativeSparkPlanRDDBackend> backend,
+            std::shared_ptr<NativeJobStageIds> ids) {
+        require_prepared(session && query && backend && query->session() == session, "prepared services have foreign query owners");
+        ids->bind_context(backend->spark_context());
+        auto rule = c::NodeFactory<a::PlanAdaptiveSubqueries>::make(access, a::PlanAdaptiveSubqueries::SubqueryMap{}, session);
+        return {access.member(session), access.member(query), access.member(backend), c::qualify_native(std::move(ids)), access.member(rule)};
+    }
+public:
+    State(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : PlanningHeapObject(access), fields_(std::move(args)) {}
+    NativeReadSession::Ptr session() const { return e::CurrentAccess::get().local(fields_.get<0>()); }
+    e::QueryExecution::Ptr query() const { return e::CurrentAccess::get().local(fields_.get<1>()); }
+    e::PlanningBorrow<const NativeSparkPlanRDDBackend> backend() const { return e::CurrentAccess::get().local(fields_.get<2>()); }
+    const std::shared_ptr<NativeJobStageIds> &ids() const { return fields_.get<3>().get(); }
+    a::MaterializationOutcome::Ptr outcome(e::PlanningOwnerAccess &access, a::NativeMaterializationSignal signal) const {
+        c::PlanningFailure::Ptr closed;
+        try { throw std::runtime_error("native Exchange preparation source closed before completion"); }
+        catch (...) { closed = c::PlanningFailure::capture_current(access); }
+        return a::MaterializationOutcome::from_signal(access, std::move(signal), closed);
+    }
+    const Entry *find(e::PlanningOwnerAccess &access, e::SparkPlan::Ptr exchange) const {
+        for (const auto &entry : entries_) if (access.local(entry.exchange) == exchange) return &entry;
+        return nullptr;
+    }
+    const Entry &shuffle(e::PlanningOwnerAccess &access, e::PlanningBorrow<const e::exchange::ShuffleExchangeLike> exchange) const {
+        if (const auto previous = find(access, exchange)) return *previous;
+        auto active = session()->activate_query();
+        exchange->bind_rdd_backend(backend());
+        const auto reader = access.cast<const NativeShuffledPlanningRDD>(exchange->execute());
+        if (!reader || (!reader->hash_binding() && !reader->range_binding() &&
+                !access.cast<const c::SinglePartition>(reader->routing_partitioning())))
+            throw e::UnsupportedQueryExecutionPath("prepared source requires Single, ordinary Hash or completed Range reader");
+        // The ordinary Result description is never submitted by the prefix.
+        // Keep its public schema harmless even if a caller strips the Job
+        // attachment or replays the EP: aggregate state remains only on the
+        // actual Exchange writer, under the existing transport contract.
+        const auto one=c::NodeFactory<c::Literal>::make(access,duckdb::Value::INTEGER(1));
+        const auto value=c::NodeFactory<c::Alias>::make(access,one,"__exchange_preparation_schema");
+        const auto project=c::NodeFactory<e::ProjectExec>::make(access,e::ProjectExec::NamedList{value},reader->region());
+        const auto schema_only=backend()->project(project,reader);
+        auto sql = c::NodeFactory<e::SQLPlanningRDD>::make(access, schema_only, *session()->sql_conf());
+        auto lowered = lower_native_rdd_execution(sql, {physical::PlanId(native_physical::compilation_identity()), 0},
+            physical::SessionId(native_physical::compilation_identity()), {}, access.dispatcher(), nullptr, {}, ids().get());
+        uint32_t target = 0, port = 0;
+        size_t matches = 0;
+        const auto cut = ids()->exchange(reader->handle()->shuffle_id());
+        for (const auto &stage : lowered.query.stages) for (const auto &output : stage.exchanges) if (output.id == cut) {
+            target = stage.id; port = output.port; ++matches;
+        }
+        require_prepared(matches == 1, "prepared Shuffle has no unique native writer");
+        auto runtime = PreparedRuntime::create(access.identity_key(exchange), reader->handle()->shuffle_id(),
+            reader->parent()->get_num_partitions(), reader->handle()->num_partitions());
+        CompiledQuery action(static_cast<const ExecutionPlan &>(lowered.query));
+        action.validation = lowered.query.validation; action.native_job = lowered.query.native_job;
+        auto data = std::shared_ptr<NativePreparedExchangeData>(new NativePreparedExchangeData(std::move(action), target, port, runtime));
+        data->issued_ = data;
+        entries_.push_back({access.member(e::SparkPlan::Ptr(exchange)), access.member(reader), c::qualify_native(data),
+            access.member(outcome(access, runtime->signal())), {}});
+        return entries_.back();
+    }
+    const Entry &broadcast(e::PlanningOwnerAccess &access, e::PlanningBorrow<const e::exchange::BroadcastExchangeLike> exchange) const {
+        if (const auto previous = find(access, exchange)) return *previous;
+        auto active = session()->activate_query();
+        const auto actual = access.cast<const e::exchange::BroadcastExchangeExec>(exchange);
+        require_prepared(bool(actual), "prepared broadcast requires its actual native Exchange");
+        actual->child()->bind_rdd_backend(backend());
+        const auto parent = access.cast<const NativeBatchPlanningRDD>(actual->child()->execute());
+        require_prepared(bool(parent), "prepared broadcast lost its actual child RDD");
+        auto sql = c::NodeFactory<e::SQLPlanningRDD>::make(access, parent, *session()->sql_conf());
+        auto lowered = lower_native_rdd_execution(sql, {physical::PlanId(native_physical::compilation_identity()), 0},
+            physical::SessionId(native_physical::compilation_identity()), {}, access.dispatcher(), nullptr, {}, ids().get());
+        CompiledQuery action(static_cast<const ExecutionPlan &>(lowered.query));
+        auto target = std::find_if(action.stages.begin(), action.stages.end(), [&](const auto &stage) { return stage.id == action.result_stage; });
+        require_prepared(target != action.stages.end() && target->exchanges.empty() && !target->table_output,
+            "prepared broadcast child has another output action");
+        const auto cut = ids()->broadcast_exchange(parent->id());
+        target->exchanges.emplace_back(cut, action.result_port, ExchangeKind::Broadcast, 1, 0);
+        const auto previous = target->id;
+        target->id = ids()->producer({}, *target, {parent->id()}); action.result_stage = target->id;
+        PlanValidationReuse reuse;
+        validate_plan_reusing(action, lowered.query.validation, action.validation, reuse);
+        auto native = std::make_shared<NativeJobCompilation>(*lowered.query.native_job);
+        native->definition = action.validation; native->make_result_observer = {};
+        for (auto &stage : native->stages) if (stage.id == native->result_stage) {
+            require_prepared(stage.execution_stage == previous, "prepared build changed its original Result provenance");
+            stage.execution_stage = target->id; stage.exchange = cut; stage.broadcast = true;
+        }
+        action.native_job = std::move(native);
+        auto runtime = PreparedRuntime::create(access.identity_key(exchange), -1, parent->get_num_partitions(), 1);
+        const auto target_id = target->id;
+        auto data = std::shared_ptr<NativePreparedExchangeData>(new NativePreparedExchangeData(std::move(action), target_id,
+            lowered.query.result_port, runtime));
+        data->issued_ = data;
+        entries_.push_back({access.member(e::SparkPlan::Ptr(exchange)), {}, c::qualify_native(data),
+            access.member(outcome(access, runtime->signal())), {}});
+        return entries_.back();
+    }
+    void Trace(cppgc::Visitor *visitor) const override {
+        PlanningHeapObject::Trace(visitor); fields_.Trace(visitor);
+        for (const auto &entry : entries_) entry.Trace(visitor);
+        visitor->Trace(result_outcome_); visitor->Trace(result_submission_);
+    }
+    mutable catalyst::PlanningFields<cppgc::Member<const NativeReadSession>, cppgc::Member<const e::QueryExecution>,
+        cppgc::Member<const NativeSparkPlanRDDBackend>, c::QualifiedNative<std::shared_ptr<NativeJobStageIds>>,
+        cppgc::Member<const a::PlanAdaptiveSubqueries>> fields_;
+    mutable std::vector<Entry> entries_;
+    mutable cppgc::Member<const a::MaterializationOutcome> result_outcome_;
+    mutable cppgc::Member<const a::StageMaterializationSubmission> result_submission_;
+    mutable std::string execution_query_;
+    mutable int32_t parallelism_ = 0;
+    mutable bool result_taken_ = false;
+};
+} // namespace lemo
+
+namespace lemo {
+NativeReadPreparedServices::GCArgs NativeReadPreparedServices::prepare(e::PlanningOwnerAccess &access,
+        NativeReadSession::Ptr session, e::QueryExecution::Ptr query,
+        e::PlanningBorrow<const NativeSparkPlanRDDBackend> backend, std::shared_ptr<NativeJobStageIds> ids) {
+    require_prepared(supports_native_read_preparation_aqe(query->executed_plan()), "query is outside the prepared AQE domain");
+    return {access.member(c::NodeFactory<State>::make(access, session, query, backend, std::move(ids)))};
+}
+std::string NativeReadPreparedServices::execution_query() const { return e::CurrentAccess::get().local(state_)->execution_query_; }
+int32_t NativeReadPreparedServices::runtime_default_parallelism() const {
+    const auto state = e::CurrentAccess::get().local(state_);
+    // Before the first publication there are no usable MapStats. The empty
+    // scheduler snapshot has the same minimum of one as TaskSchedulerQuery.
+    return state->parallelism_ ? state->parallelism_ : 1;
+}
+NativeAdaptivePlanServices::Rules NativeReadPreparedServices::preprocessing_rules(a::AdaptiveExecutionContext::Ptr context) const {
+    auto access = e::CurrentAccess::get(); const auto state = access.local(state_);
+    require_prepared(context && context->session() == state->session() && context->query_execution() == state->query(),
+        "prepared preprocessing belongs to another query");
+    return {access.local(state->fields_.get<4>())};
+}
+bool NativeReadPreparedServices::supports_prepared_reads(e::SparkPlan::Ptr plan) const {
+    auto access = e::CurrentAccess::get(); bool supported = true;
+    plan->foreach([&](const auto &node) {
+        const auto read = access.cast<const a::AQEShuffleReadExec>(node);
+        if (!read) return;
+        const auto stage = access.cast<const a::ShuffleQueryStageExec>(read->child());
+        if (!stage) { supported = false; return; }
+        int32_t end = 0;
+        const auto reducers = stage->runtime()->num_partitions(stage->shuffle());
+        for (const auto &spec : read->partition_specs()) {
+            const auto *interval = dynamic_cast<const e::CoalescedPartitionSpec *>(spec.get());
+            if (!interval || interval->start_reducer_index != end || interval->end_reducer_index <= end ||
+                    interval->end_reducer_index > reducers) { supported = false; return; }
+            end = interval->end_reducer_index;
+        }
+        // The native publication contract currently supports ordinary bucket
+        // coordinates or one independently proved complete-input reader. A
+        // multi-group layout needs its own declared output-domain proof.
+        const bool ordinary=read->partition_specs().size()==size_t(reducers) &&
+            std::all_of(read->partition_specs().begin(),read->partition_specs().end(),[](const auto &spec) {
+                const auto *interval=dynamic_cast<const e::CoalescedPartitionSpec *>(spec.get());
+                return interval && interval->end_reducer_index==interval->start_reducer_index+1;
+            });
+        supported = supported && end == reducers && (ordinary || read->partition_specs().size()==1);
+    });
+    return supported;
+}
+void NativeReadPreparedServices::validate_prepared_candidate(e::SparkPlan::Ptr plan) const {
+    auto access = e::CurrentAccess::get(); const auto state = access.local(state_);
+    require_prepared(bool(plan), "prepared AQE candidate is null");
+    if (!supports_prepared_reads(plan)) throw a::InvalidAQEPlanException("native prepared read arrangement is unsupported", plan);
+    plan->foreach([&](const auto &node) {
+        const auto stage = access.cast<const a::QueryStageExec>(node);
+        if (!stage) return;
+        require_prepared(std::any_of(state->entries_.begin(), state->entries_.end(), [&](const auto &entry) {
+            return access.local(entry.outcome)->signal().same_source(stage->outcome()->signal());
+        }), "prepared candidate imported a foreign source Stage");
+    });
+    try {
+        const auto options = state->session()->native_batch_preparation_options();
+        require_prepared(bool(options), "prepared AQE lost its native preparation profile");
+        e::validate_native_batch_preparation_output(native_adaptive_task_plan(access, plan), *options);
+    } catch (const e::UnsupportedNativePreparation &error) {
+        throw a::InvalidAQEPlanException(error.what(), plan);
+    }
+}
+e::SparkPlan::Ptr NativeReadPreparedServices::post_stage_creation(e::SparkPlan::Ptr plan, bool columnar) const {
+    require_prepared(!columnar, "prepared AQE uses the native row-mode source contract");
+    validate_prepared_candidate(plan);
+    require_prepared(e::exchange::ValidateRequirements::validate(*plan), "prepared source violates distribution or ordering");
+    return plan;
+}
+NativeAdaptivePlanServices::ShuffleRuntime NativeReadPreparedServices::shuffle_runtime(
+        e::PlanningBorrow<const e::exchange::ShuffleExchangeLike> exchange) const {
+    auto access = e::CurrentAccess::get(); const auto state = access.local(state_);
+    const auto &entry = state->shuffle(access, exchange);
+    return {a::NativeShuffleRuntime::make(c::qualify_native(entry.data.get()->runtime_)),
+        access.local(entry.outcome), access.local(entry.reader)};
+}
+NativeAdaptivePlanServices::BroadcastRuntime NativeReadPreparedServices::broadcast_runtime(
+        e::PlanningBorrow<const e::exchange::BroadcastExchangeLike> exchange) const {
+    auto access = e::CurrentAccess::get(); const auto state = access.local(state_);
+    const auto &entry = state->broadcast(access, exchange);
+    return {a::NativeBroadcastRuntime::make(c::qualify_native(entry.data.get()->runtime_)), access.local(entry.outcome)};
+}
+bool NativeReadPreparedServices::range_preparation_required(e::SparkPlan::Ptr plan) const {
+    auto access = e::CurrentAccess::get();
+    const auto exchange = access.cast<const e::exchange::ShuffleExchangeExec>(plan);
+    return exchange && access.cast<const c::RangePartitioning>(exchange->output_partitioning()) &&
+        !access.local(state_)->backend()->range_shuffle(exchange);
+}
+void NativeReadPreparedServices::register_non_shuffle_submission(a::StageMaterializationSubmission::Ptr submission) const {
+    register_submission(submission);
+}
+void NativeReadPreparedServices::register_submission(a::StageMaterializationSubmission::Ptr submission) const {
+    auto access = e::CurrentAccess::get(); const auto state = access.local(state_);
+    require_prepared(bool(submission), "prepared source has no actual submission");
+    if (access.cast<const a::ResultQueryStageExec>(submission->stage())) {
+        require_prepared(state->result_outcome_ && !state->result_submission_ &&
+            access.local(state->result_outcome_)->signal().same_source(submission->outcome()->signal()),
+            "prepared Result submission differs from its handler");
+        state->result_submission_ = access.member(submission); return;
+    }
+    for (auto &entry : state->entries_) if (access.local(entry.outcome)->signal().same_source(submission->stage()->outcome()->signal())) {
+        entry.submissions.push_back(access.member(submission));
+        if (access.local(entry.outcome)->ready()) submission->deliver_ready();
+        return;
+    }
+    throw std::invalid_argument("prepared submission has no native lowering witness");
+}
+std::vector<NativePreparedExchangeJob> NativeReadPreparedServices::take_jobs(e::PlanningOwnerAccess &access) const {
+    const auto state = access.local(state_); std::vector<NativePreparedExchangeJob> result;
+    for (const auto &entry : state->entries_) {
+        const auto &data = entry.data.get();
+        if (!data->query_ || entry.submissions.empty()) continue;
+        const auto submission = access.local(entry.submissions.front());
+        auto producer = a::MaterializationProducerGuard::create(access, access.local(entry.outcome));
+        result.push_back({std::move(*data->query_), {data->target_}, data, access.export_root(submission), std::move(producer)});
+        data->query_.reset();
+        if (data->runtime_->cancelled()) throw Cancelled();
+    }
+    return result;
+}
+void NativeReadPreparedServices::completed(e::PlanningOwnerAccess &access, NativePreparedExchangeJob &job,
+        const PreparedExchangeOutputs &receipt) const {
+    const auto state = access.local(state_); const auto &data = job.source;
+    require_prepared(data && receipt.definition && execution_plan_matches_validation(receipt.definition->plan(), data->validation_) &&
+        receipt.outputs.size() == 1 && receipt.outputs.front() && receipt.outputs.front()->generation &&
+        receipt.outputs.front()->statistics.query_id == receipt.definition->query() &&
+        receipt.outputs.front()->statistics.plan_sha256 == receipt.definition->sha256() &&
+        receipt.outputs.front()->statistics.stage_id == data->target_ &&
+        receipt.default_parallelism > 0 && receipt.default_parallelism <= uint32_t(INT32_MAX),
+        "prepared completion differs from its actual native action");
+    require_prepared(state->execution_query_.empty() || state->execution_query_==receipt.definition->query(),
+        "prepared actions crossed SQL execution domains");
+    state->execution_query_=receipt.definition->query();
+    state->parallelism_ = int32_t(receipt.default_parallelism);
+    const auto value = data->runtime_->publish(*receipt.outputs.front(), data->maps_, data->port_);
+    job.producer.success(value); job.settled = true;
+    for (const auto &entry : state->entries_) if (entry.data.get() == data) {
+        for (const auto &submission : entry.submissions) access.local(submission)->deliver_ready();
+        return;
+    }
+    throw std::logic_error("prepared completion lost its owner record");
+}
+a::ResultQueryStageExec::Handler NativeReadPreparedServices::result_handler() const {
+    auto access = e::CurrentAccess::get();
+    using Capture = std::tuple<e::PlanningBorrow<const State>>;
+    return a::ResultQueryStageExec::Handler::make(access, Capture{access.local(state_)},
+        [](e::PlanningOwnerAccess &access, const Capture &capture, e::SparkPlan::Ptr) {
+            const auto state = std::get<0>(capture);
+            require_prepared(!state->result_outcome_, "prepared Result handler submitted twice");
+            const auto result = state->outcome(access, a::NativeMaterializationSignal::create());
+            state->result_outcome_ = access.member(result);
+            return a::MaterializationFuture(result);
+        });
+}
+NativePreparedResultJob NativeReadPreparedServices::take_result(e::PlanningOwnerAccess &access) const {
+    const auto state = access.local(state_);
+    require_prepared(state->result_submission_ && state->result_outcome_ && !state->result_taken_,
+        "prepared Result has no unique source submission");
+    auto producer = a::MaterializationProducerGuard::create(access, access.local(state->result_outcome_));
+    state->result_taken_ = true;
+    return {access.export_root(access.local(state->result_submission_)), std::move(producer)};
+}
+void NativeReadPreparedServices::close(e::PlanningOwnerAccess &access, std::exception_ptr error) const {
+    const auto state = access.local(state_);
+    const auto settle = [&](a::MaterializationOutcome::Ptr outcome) {
+        if (!outcome || outcome->ready()) return;
+        auto producer = a::MaterializationProducerGuard::create(access, outcome);
+        if (error) producer.failure(c::PlanningFailure::export_handle(access, capture_native_materialization_failure(access, error)));
+        else producer.close();
+    };
+    for (const auto &entry : state->entries_) if (entry.data.get()->query_) settle(access.local(entry.outcome));
+    if (!state->result_taken_) settle(access.local(state->result_outcome_));
+}
+void NativeReadPreparedServices::Trace(cppgc::Visitor *visitor) const {
+    NativeAdaptivePlanServices::Trace(visitor); visitor->Trace(state_);
+}
+} // namespace lemo
+
+namespace lemo {
+bool supports_native_read_preparation_aqe(e::SparkPlan::Ptr plan) {
+    auto access = e::CurrentAccess::get();
+    bool has_range = false, supported = bool(plan);
+    std::vector<std::string> rejected;
+    const auto reject = [&](std::string reason) {
+        supported = false;
+        if (std::find(rejected.begin(),rejected.end(),reason)==rejected.end()) rejected.push_back(std::move(reason));
+    };
+    if (!plan) return false;
+    plan->foreach([&](const auto &node) {
+        if (access.cast<const e::CollectedSubqueryExec>(node) || access.cast<const e::window::WindowExecBase>(node) ||
+                access.cast<const e::CollectLimitExec>(node) || access.cast<const e::CollectTailExec>(node) ||
+                access.cast<const e::TakeOrderedAndProjectExec>(node)) reject(node->node_name());
+        for (const auto &expression : node->expressions())
+            if (expression->exists([](const auto &value) {
+                return bool(e::CurrentAccess::get().cast<const e::ExecSubqueryExpression>(value));
+            })) reject("execution-subquery");
+        if (const auto exchange = access.cast<const e::exchange::ShuffleExchangeExec>(node)) {
+            const auto partitioning = exchange->output_partitioning();
+            has_range |= bool(access.cast<const c::RangePartitioning>(partitioning));
+            if (!access.cast<const c::RangePartitioning>(partitioning) &&
+                !access.cast<const c::HashPartitioning>(partitioning) &&
+                !access.cast<const c::SinglePartition>(partitioning)) reject("other Shuffle partitioning");
+        }
+    });
+    capture_log([&] {
+        std::string reasons;
+        for (const auto &reason:rejected) { if (!reasons.empty()) reasons+=","; reasons+=reason; }
+        LogRecord record("master", "native_read", "INFO", "source_preparation_aqe_shape");
+        record.field("has_range",has_range).field("supported",supported).field("rejected",reasons);
+        emit_log(std::clog,std::move(record));
+    });
+    return supported && has_range;
+}
+namespace {
+struct PreparedResultInputs {
+    PreparedResultInputs(e::PlanningOwnerAccess &access,NativeAdaptiveSparkPlanExec::NativePtr controller,
+            NativeReadPreparedServices::Ptr services,NativeReadSession::Ptr session,
+            std::shared_ptr<const NativeJobCompilation> compilation,PlanningRequestContext request)
+        : owner(access.dispatcher()),controller(access.export_root(controller)),services(access.export_root(services)),
+          session(access.export_root(session)),compilation(std::move(compilation)),request(std::move(request)),query(services->execution_query()) {}
+    e::PlanningDispatcher owner;
+    e::PlanningRoot<const NativeAdaptiveSparkPlanExec> controller;
+    e::PlanningRoot<const NativeReadPreparedServices> services;
+    e::PlanningRoot<const NativeReadSession> session;
+    std::shared_ptr<const NativeJobCompilation> compilation;
+    PlanningRequestContext request;
+    const std::string query;
+    std::mutex mutex;
+    bool used = false;
+};
+class PreparedResultAction final : public ResultAction {
+public:
+    explicit PreparedResultAction(std::shared_ptr<PreparedResultInputs> inputs) : inputs_(std::move(inputs)) {}
+    DeliveredQueryResult execute(NetworkCoordinator &coordinator, QueryExecutionDefinition definition, QueryResultDelivery delivery) override {
+        const auto input = inputs_;
+        std::thread::id thread;
+        input->owner.invoke([&](e::PlanningOwnerAccess &) { thread = std::this_thread::get_id(); });
+        require_prepared(thread != std::this_thread::get_id(), "prepared Result cannot block its planning owner");
+        std::lock_guard<std::mutex> lock(input->mutex);
+        require_prepared(!input->used, "prepared Result action has already been consumed");
+        input->used = true;
+        require_prepared(definition.plan && definition.plan->query() == coordinator.query_id() &&
+            (input->query.empty() || input->query==coordinator.query_id()) &&
+            definition.native_job == input->compilation && !definition.result_action_factory &&
+            execution_plan_matches_validation(definition.plan->plan(), input->compilation->definition),
+            "prepared Result action differs from its actual lowering");
+        NativePreparedResultJob result;
+        bool settled = false;
+        const char *phase = "admit";
+        const auto turn = [&](const auto &fn) {
+            input->owner.invoke([&](e::PlanningOwnerAccess &access) {
+                auto captured = input->request.activate_captured();
+                auto active = access.borrow(input->session)->activate_query(); fn(access);
+            });
+        };
+        try {
+            turn([&](e::PlanningOwnerAccess &access) {
+                const auto controller = access.borrow(input->controller);
+                controller->resolve_result_admission(true);
+                result = access.borrow(input->services)->take_result(access);
+            });
+            auto captured = input->request.activate_captured();
+            // All source Stage choices are now frozen in this native lowering.
+            // The original DAG remains the only owner of missing-output recovery.
+            definition.adaptive_controller.reset();
+            phase = "execute";
+            auto value = execute_native_result_handler(coordinator, std::move(definition), delivery, input->owner);
+            phase = "publish";
+            result.producer.success(value); settled = true;
+            phase = "complete";
+            turn([&](e::PlanningOwnerAccess &access) {
+                access.borrow(result.submission)->deliver_ready();
+                const auto controller = access.borrow(input->controller);
+                const auto progress = controller->advance_final_plan_update();
+                require_prepared(progress.result && progress.result->same_instance(value) && controller->is_final_plan(),
+                    "prepared Result did not complete its original AQE action");
+            });
+            return value.get<NativeResultHandlerValue>().result();
+        } catch (...) {
+            const auto error = std::current_exception();
+            capture_log([&] {
+                LogRecord record("master", "native_read", "ERROR", "prepared_result_failure");
+                record.field("phase", phase).field("query_id", coordinator.query_id());
+                emit_log(std::clog, std::move(record));
+            });
+            try { turn([&](e::PlanningOwnerAccess &access) {
+                if (result.submission && !settled) {
+                    result.producer.failure(c::PlanningFailure::export_handle(access, capture_native_materialization_failure(access, error)));
+                    try { access.borrow(result.submission)->deliver_ready(); } catch (...) {}
+                }
+                access.borrow(input->services)->close(access, error);
+            }); } catch (...) { /* Preserve the actual Result/cancellation failure. */ }
+            std::rethrow_exception(error);
+        }
+    }
+private:
+    std::shared_ptr<PreparedResultInputs> inputs_;
+};
+class PreparedResultFactory final : public ResultActionFactory {
+public:
+    explicit PreparedResultFactory(std::shared_ptr<PreparedResultInputs> inputs) : inputs_(std::move(inputs)) {}
+    std::unique_ptr<ResultAction> create() const override { return std::make_unique<PreparedResultAction>(inputs_); }
+private:
+    std::shared_ptr<PreparedResultInputs> inputs_;
+};
+}
+std::shared_ptr<const ResultActionFactory> make_native_prepared_result_action(e::PlanningOwnerAccess &access,
+        NativeAdaptiveSparkPlanExec::NativePtr controller, NativeReadPreparedServices::Ptr services,
+        NativeReadSession::Ptr session, e::SparkPlan::Ptr native_plan, const NativeRDDExecution &execution, PlanningRequestContext request) {
+    require_prepared(controller && services && session && execution.query.native_job &&
+        execution.result_plan.matches(access, native_plan, execution.query),
+        "prepared Result factory requires its exact lowered candidate");
+    // Validate the lowering view without replacing the source candidate:
+    // the original QueryStages own completion events and Shuffle IDs.
+    controller->validate_result_candidate(native_plan);
+    auto inputs = std::make_shared<PreparedResultInputs>(access,controller,services,session,execution.query.native_job,std::move(request));
+    return std::make_shared<PreparedResultFactory>(std::move(inputs));
+}
+} // namespace lemo

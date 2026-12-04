@@ -7,6 +7,7 @@
 #include "input_analysis.hpp"
 #include "read_domains.hpp"
 #include "column_binding.hpp"
+#include "lemo/common/compilation_diagnostic_scope.hpp"
 #include "lemo/spark_task/scalar_eval.hpp"
 #include "lemo/execution/expand_exec.hpp"
 #include "lemo/execution/replicate_rows_exec.hpp"
@@ -228,6 +229,24 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
             for(size_t i=0;i<source->region()->output().size();++i)
                 inherit(source->region()->output()[i]->expr_id(),source_output_columns[i]);
         }
+        const auto pass_through = [&](const e::SparkPlan::Attributes &attributes, const ColumnScope &scope) {
+            return diagnose_compilation("ep.provenance",__FILE__,__LINE__,[&] {
+                std::string text="region="+std::to_string(ordinal)+" root="+region.root->region()->node_name()+
+                    " boundary="+region.boundary->region()->node_name()+" steps="+std::to_string(region.steps.size())+" missing=";
+                size_t count=0;
+                for (const auto &attribute:attributes) if (!scope.count(attribute->expr_id()) && count++<8)
+                    text+=std::to_string(attribute->expr_id().id)+",";
+                text+=" parents=";
+                for (const auto index:region.parents) {
+                    text+=std::to_string(index)+":"+outputs.at(index).layout->owner()->region()->node_name()+"[";
+                    size_t slots=0;
+                    for(const auto &attribute:outputs.at(index).layout->business_attributes())
+                        if(slots++<16)text+=std::to_string(attribute->expr_id().id)+",";
+                    text+="]";
+                }
+                return text;
+            },[&] { return passthrough_references(attributes,scope); });
+        };
         InputReferences value_references;
         if(united_body || local_table || range || empty_branch || one_row) {
             value_references.resize(layout->business_attributes().size());
@@ -237,7 +256,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 value_references.emplace_back(parent.output.columns.at(parent.layout->business_to_storage().at(i)));
         } else if(candidate_body) {
             candidate->validate();
-            value_references=passthrough_references(candidate->region()->output(),input_columns);
+            value_references=pass_through(candidate->region()->output(),input_columns);
         } else if(window_body) {
             window->validate();
             const auto &binding=*window->window_binding();
@@ -247,7 +266,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 "native Window output does not append its actual bound functions to the complete child");
             // Child positions retain their authenticated values. Window results
             // are newly evaluated values, never aliases selected by ExprId.
-            value_references=passthrough_references(input,input_columns);
+            value_references=pass_through(input,input_columns);
             value_references.resize(layout->business_attributes().size());
         } else if(aggregate_body) {
             const auto &phase=*aggregate->phase_binding();const auto &actual=phase.request();
@@ -268,7 +287,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
             }
         } else if(topk_body && topk_final) {
             const auto &phase=*topk->phase_binding();const auto &input=phase.input_layout()->business_attributes();
-            value_references=projected_references(phase.actual()->project_list(),input,passthrough_references(input,input_columns));
+            value_references=projected_references(phase.actual()->project_list(),input,pass_through(input,input_columns));
         } else if (join_body && region.parents.at(0) == region.parents.at(1)) {
             const auto &parent = outputs.at(region.parents[0]);
             for (auto input : {join->left_input(), join->right_input()}) {
@@ -281,7 +300,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 for (auto leaf = input; auto narrow = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(leaf);
                         leaf = narrow->parent()) steps.push_back(narrow->region());
                 auto current = parent.layout->business_attributes();
-                auto references = passthrough_references(current, input_columns);
+                auto references = pass_through(current, input_columns);
                 for (auto step = steps.rbegin(); step != steps.rend(); ++step) {
                     require((*step)->children().size() == 1 && same_attributes((*step)->children()[0]->output(), current),
                         "native shared Join input lost its actual child attributes");
@@ -296,6 +315,50 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
             // Two reads of the same dataset can contribute different rows to
             // one joined tuple. Do not inherit a single ValueId for both sides.
             value_references.resize(layout->business_attributes().size());
+        } else if (join_body) {
+            // A reused reader keeps its writer's slots but presents fresh
+            // ExprIds. Follow each actual input chain even when the two map
+            // producers differ; raw writer ExprIds are not the Join's scope.
+            ColumnScope visible;
+            for(size_t side=0;side<2;++side) {
+                const auto input=side?join->right_input():join->left_input();
+                const auto &parent=outputs.at(region.parents.at(side));
+                auto current=parent.layout->business_attributes();
+                InputReferences references;
+                for(auto slot:parent.layout->business_to_storage())references.emplace_back(parent.output.columns.at(slot));
+                if(join->computed_input(side!=0)) {
+                    require(parent.layout->owner()==input && same_attributes(current,input->region()->output()),
+                        "native Join computed provenance lost its actual producer");
+                } else {
+                    const auto reader=side?join->right():join->left();
+                    require(parent.layout->owner()==reader->parent() && same_attributes(current,reader->region()->output()),
+                        "native Join reader provenance lost its original writer output");
+                    std::vector<e::SparkPlan::Ptr> steps;
+                    auto leaf=input;
+                    while(const auto narrow=e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(leaf)) {
+                        steps.push_back(narrow->region());leaf=narrow->parent();
+                    }
+                    require(leaf==reader,"native Join provenance crossed a foreign reader");
+                    for(auto step=steps.rbegin();step!=steps.rend();++step) {
+                        require((*step)->children().size()==1 && same_attributes((*step)->children()[0]->output(),current),
+                            "native Join provenance lost its actual child attributes");
+                        if(const auto project=::lemo::native_project_view(*step))
+                            references=projected_references(project->project_list(),current,references);
+                        current=(*step)->output();
+                    }
+                    require(same_attributes(current,input->region()->output()) &&
+                        std::all_of(references.begin(),references.end(),[](const auto &value){return bool(value);}),
+                        "native Join input requires direct producer columns");
+                }
+                require(current.size()==references.size(),"native Join input provenance width differs");
+                for(size_t i=0;i<current.size();++i) {
+                    require(bool(references[i]),"native Join input has no actual producer value");
+                    const auto inserted=visible.emplace(current[i]->expr_id(),*references[i]);
+                    require(inserted.second || same_column(inserted.first->second,*references[i]),
+                        "native Join visible ExprId has ambiguous actual producers");
+                }
+            }
+            value_references=pass_through(layout->business_attributes(),visible);
         } else if (full_stage) {
             if(full_stage->phase()==e::joins::FullOuterStage::NumberBuild) {
                 const auto &parent=outputs.at(region.parents.at(0));
@@ -335,7 +398,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                     same_attributes(current,parent.layout->business_attributes()) &&
                     parent.schema==native_rdd_task_output_schema(*window),
                     "native Window consumer changed its complete common output layout");
-                value_references=passthrough_references(current,input_columns);
+                value_references=pass_through(current,input_columns);
             } else if(union_after_cutoff) {
                 require(region.parents.size()==1 && native_union_input(*region.root)==united,
                     "native Union consumer lost its qualified actual cutoff");
@@ -350,7 +413,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 // native compiler), without globally weakening ColumnScope.
                 for(size_t i=0;i<current.size();++i)
                     value_references.emplace_back(parent.output.columns.at(parent.layout->business_to_storage().at(i)));
-            } else value_references=passthrough_references(current,input_columns);
+            } else value_references=pass_through(current,input_columns);
             for(const auto &step:region.steps) {
                 require(step->children().size()==1 && same_attributes(step->children()[0]->output(),current),
                     "native local expression provenance differs from its actual child output");
@@ -369,7 +432,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
             // Source slots and the sealed Shuffle/Sort/Limit/Collect/Candidate/
             // Join structures retain actual input provenance; columns() assigns a
             // fresh ValueId when outer null extension changes a field contract.
-            value_references=passthrough_references(layout->business_attributes(),input_columns);
+            value_references=pass_through(layout->business_attributes(),input_columns);
         }
         const p::NodeId node_id(next_node++);
         auto output_columns = layout_columns(*layout,value_references, aggregate_body && !complete_aggregate && !final_aggregate &&
@@ -913,13 +976,13 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 request.selected_node=std::make_shared<p::PartitionedNestedLoopJoinNode>(description,
                     p::PartitionedNestedLoopJoinSpec{p::JoinType::Inner,predicate,0,1,true});
             } else if(broadcast_body) {
-                if(broadcast->is_nested_loop()) {
+                if(broadcast->is_nested_loop() || broadcast->has_computed_keys()) {
                     const p::RegionRef predicate{session,p::RegionId(next_region++)};description.regions.push_back(predicate);
                     request.kind=p::PhysicalNodeKind::PartitionedNestedLoopJoin;
                     const auto roles=broadcast->sides();
                     const uint32_t build_port=roles.build_index,probe_port=roles.stream_index;
                     request.broadcast=p::PhysicalBroadcastPorts{build_port,probe_port};
-                    const auto physical=e::CurrentAccess::get().cast<const e::joins::BroadcastNestedLoopJoinExec>(broadcast->region());
+                    const auto physical=e::CurrentAccess::get().cast<const e::joins::BaseJoinExec>(broadcast->region());
                     const auto type=e::CurrentAccess::get().cast<const c::LeftSemi>(physical->join_type())?p::JoinType::LeftSemi:
                         e::CurrentAccess::get().cast<const c::LeftAnti>(physical->join_type())?p::JoinType::LeftAnti:
                         e::CurrentAccess::get().cast<const c::RightOuter>(physical->join_type())?p::JoinType::Right:
@@ -987,7 +1050,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 }
             } else if(region.steps.empty()) {
                 require(bool(shuffle),"empty native local computation is not a real Shuffle reader");
-                p::ExchangeSpec spec;spec.buckets=uint32_t(shuffle->get_num_partitions());
+                p::ExchangeSpec spec;spec.buckets=uint32_t(shuffle->handle()->num_partitions());
                 if(const auto &hash=shuffle->hash_binding()) {
                     spec.mode=p::ExchangeMode::Hash;spec.hash=hash->hash().physical_contract();
                     for(auto index:hash->input_ordinals()) spec.keys.push_back({description.inputs[0].producer,index,description.inputs[0].columns.at(index).value});

@@ -132,8 +132,10 @@ private:
 class MetadataCoordinator : private RegisteredShuffleMetadata, public NetworkCoordinator {
 public:
     MetadataCoordinator(std::filesystem::path job,NetworkOptions options,SchedulingHooks hooks,
-                        std::shared_ptr<TaskSchedulerImpl> scheduler)
-        : RegisteredShuffleMetadata(job),NetworkCoordinator(std::move(job),metadata_options(options),std::move(hooks),std::move(scheduler)) {metadata_bind(this);}
+                        std::shared_ptr<TaskSchedulerImpl> scheduler,
+                        std::shared_ptr<SqlExecutionDomain> domain = {}, bool preparation = false)
+        : RegisteredShuffleMetadata(job),NetworkCoordinator(std::move(job),metadata_options(options),std::move(hooks),std::move(scheduler),
+            {}, {}, std::move(domain), preparation) {metadata_bind(this);}
     ~MetadataCoordinator() {request_cancel();metadata_stop();}
 };
 class RegisteredCoordinator : private RegisteredClusterLease, private RegisteredShuffleMetadata, public NetworkCoordinator {

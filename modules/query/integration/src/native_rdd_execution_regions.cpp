@@ -94,7 +94,7 @@ void validate_shuffle(const e::PlanningBorrow<const NativeShuffledPlanningRDD> &
     require(bool(shuffle->handle()) && shuffle->handle()->dependency() == dependency,
         "native Shuffle requires its live native declaration handle");
     shuffle->handle()->validate(dependency);
-    const auto physical = e::CurrentAccess::get().cast<const e::exchange::ShuffleExchangeExec>(shuffle->region());
+    const auto physical = e::CurrentAccess::get().cast<const e::exchange::ShuffleExchangeExec>(shuffle->actual_exchange());
     const auto &collect = shuffle->collect_origin();
     const auto &topk = shuffle->take_ordered_origin();
     const auto &tail = shuffle->tail_origin();
@@ -135,7 +135,7 @@ void validate_shuffle(const e::PlanningBorrow<const NativeShuffledPlanningRDD> &
                 "native offset-only Collect Gather requires its actual child output");
         }
     } else require(physical && physical->children().size() == 1 &&
-        physical->children()[0]->fast_equals(*parent->region()) && same_attributes(physical->output(), parent->region()->output()),
+        (shuffle->range_binding() || physical->children()[0]->fast_equals(*parent->region())) && same_attributes(physical->output(), parent->region()->output()),
         "native Shuffle does not match its selected physical Exchange");
     require(shuffle->input_schema() == native_rdd_task_output_schema(*parent),
         "native Shuffle input schema differs from its producer output");
@@ -166,16 +166,20 @@ void validate_shuffle(const e::PlanningBorrow<const NativeShuffledPlanningRDD> &
     require(dependency->partitioner()->num_partitions() == count,
         "native Shuffle dependency partitioner count differs");
     const auto parts = shuffle->partitions();
-    require(parts->size() == size_t(count) && shuffle->partition_specs().size() == size_t(count),
-        "native Shuffle requires its complete ordinary reducer partition domain");
-    for (int32_t i = 0; i < count; ++i) {
+    require(parts->size() == shuffle->partition_specs().size() && parts->size() <= size_t(count),
+        "native Shuffle read differs from its reducer interval domain");
+    int32_t end = 0;
+    for (int32_t i = 0; i < int32_t(parts->size()); ++i) {
         const auto part = std::dynamic_pointer_cast<const NativeShuffledRDDPartition>(parts->at(size_t(i)));
         require(part && part->index() == i && part->spec() == shuffle->partition_specs()[size_t(i)],
             "native Shuffle partition differs from its original spec");
         const auto spec = std::dynamic_pointer_cast<const e::CoalescedPartitionSpec>(part->spec());
-        require(spec && spec->start_reducer_index == i && spec->end_reducer_index == i + 1,
-            "native Shuffle requires ordinary per-reducer CoalescedPartitionSpec [i,i+1)");
+        require(spec && spec->start_reducer_index == end && spec->end_reducer_index > end && spec->end_reducer_index <= count,
+            "native Shuffle read omits or overlaps original reducers");
+        end = spec->end_reducer_index;
     }
+    require(end == count || (parts->empty() && parent->get_num_partitions() == 0),
+        "native Shuffle read does not cover its complete producer domain");
 }
 
 void validate_cartesian(const e::PlanningBorrow<const NativeCartesianPlanningRDD> &product) {
@@ -327,7 +331,7 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
     std::unordered_set<const NativeBatchPlanningRDD *> seen;
     uint64_t next_evaluation_scope=1;
     std::unordered_map<const NativeBatchPlanningRDD *,uint64_t> numbered_scopes;
-    std::unordered_map<const NativeShuffledPlanningRDD *,uint64_t> shuffle_producer_scopes;
+    std::unordered_map<const NativeBatchShuffleDependency *,uint64_t> shuffle_producer_scopes;
     std::function<size_t(e::PlanningBorrow<const NativeBatchPlanningRDD>,uint64_t)> visit;
     visit=[&](e::PlanningBorrow<const NativeBatchPlanningRDD> current,uint64_t scope)->size_t {
         if(const auto full=e::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(current->region());
@@ -342,7 +346,7 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
         const auto shuffle_producer=[&](e::PlanningBorrow<const NativeShuffledPlanningRDD> reader) {
             // Consumption occurrences may have distinct Union/Broadcast scopes,
             // but one actual materialized Shuffle owns one map computation.
-            const auto entry=shuffle_producer_scopes.emplace(&*reader,scope);
+            const auto entry=shuffle_producer_scopes.emplace(reader->dependency().get(),scope);
             return visit(reader->parent(),entry.first->second);
         };
         Region region;region.root=current;

@@ -1,8 +1,11 @@
 #include "lemo/cli/native_aqe_task_plan.hpp"
 #include "lemo/execution/adaptive/query_stage_exec.hpp"
+#include "lemo/execution/adaptive/broadcast_query_stage_exec.hpp"
 #include "lemo/execution/adaptive/aqe_shuffle_read_exec.hpp"
 #include "lemo/execution/exchange/exchange.hpp"
 #include "lemo/execution/query_execution_errors.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/catalyst/expressions/named_expression.hpp"
 #include <algorithm>
 
 namespace lemo {
@@ -17,11 +20,24 @@ e::SparkPlan::Ptr native_adaptive_task_plan(e::PlanningOwnerAccess &access, e::S
     }
     if (auto stage = access.cast<const aq::ShuffleQueryStageExec>(plan))
         return native_adaptive_task_plan(access,stage->plan());
+    if (auto stage = access.cast<const aq::BroadcastQueryStageExec>(plan))
+        return native_adaptive_task_plan(access,stage->plan());
     if (auto reused = access.cast<const e::exchange::ReusedExchangeExec>(plan)) {
         const auto output = reused->output(), original = reused->child()->output();
         if (output.size() == original.size() && std::equal(output.begin(), output.end(), original.begin(),
                 [](const auto &left, const auto &right) { return left->fast_equals(*right); }))
             return native_adaptive_task_plan(access,reused->child());
+        if (output.size() != original.size()) throw e::UnsupportedQueryExecutionPath("native reuse changed positional width");
+        e::ProjectExec::NamedList aliases;
+        for (size_t i = 0; i < output.size(); ++i) {
+            if (!original[i]->data_type().EqualsIncludingCollation(output[i]->data_type()) ||
+                    !catalyst::same_type_annotations(original[i]->type_annotations(),output[i]->type_annotations()) ||
+                    (original[i]->nullable() && !output[i]->nullable()))
+                throw e::UnsupportedQueryExecutionPath("native reuse changed positional type/nullability");
+            aliases.push_back(catalyst::NodeFactory<catalyst::Alias>::make(access,original[i]->with_nullability(output[i]->nullable()),output[i]->name(),
+                output[i]->expr_id(),output[i]->qualifier(),std::optional<catalyst::Metadata>(output[i]->metadata())));
+        }
+        return catalyst::NodeFactory<e::ProjectExec>::make(access,std::move(aliases),native_adaptive_task_plan(access,reused->child()));
     }
     e::SparkPlan::Children children;
     bool changed = false;

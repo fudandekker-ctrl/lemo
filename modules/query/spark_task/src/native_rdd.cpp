@@ -49,8 +49,20 @@ template<class T> e::PlanningBorrow<const T> actual_input_regions(e::PlanningBor
         const auto &input=inputs[i];
         require(bool(input),"native input alignment requires actual native RDDs");
         if(!children[i]->fast_equals(*input->region())) {
-            require(children[i]->execute()==input && same_attributes(children[i]->output(),input->region()->output()),
-                "native input alignment has a foreign RDD or changed output");
+            const bool exact_rdd=children[i]->execute()==input;
+            const auto visible=children[i]->output(),actual=input->region()->output();
+            if(!exact_rdd || !same_attributes(visible,actual)) {
+                std::string detail="native input alignment has a foreign RDD or changed output: node="+node->node_name()+
+                    " child="+children[i]->node_name()+" actual="+input->region()->node_name()+
+                    " exact_rdd="+std::to_string(exact_rdd)+" widths="+std::to_string(visible.size())+"/"+std::to_string(actual.size());
+                for(size_t slot=0;slot<std::min(visible.size(),actual.size());++slot)if(!visible[slot]->fast_equals(*actual[slot])) {
+                    detail+=" slot="+std::to_string(slot)+" visible="+visible[slot]->simple_string(4)+
+                        " nullable="+std::to_string(visible[slot]->nullable())+" actual="+actual[slot]->simple_string(4)+
+                        " nullable="+std::to_string(actual[slot]->nullable());
+                    break;
+                }
+                throw std::invalid_argument(detail);
+            }
             changed=true;
         }
         regions.push_back(input->region());
@@ -61,6 +73,21 @@ template<class T> e::PlanningBorrow<const T> actual_input_regions(e::PlanningBor
         return access.cast<const T>(collector->with_native_input(regions[0]));
     }
     return access.cast<const T>(node->make_copy(std::move(regions)));
+}
+// A Broadcast build remains its authenticated Exchange/payload boundary.
+// Only the stream is an ordinary RDD input; align its AQE facade using the
+// same exact-return and output proof as other native consumers above.
+template<class T> e::PlanningBorrow<const T> actual_broadcast_stream(e::PlanningBorrow<const T> node,
+        NativeBatchPlanningRDD::Ptr stream, uint32_t index) {
+    require(node && stream && node->children().size()==2 && index<2,
+        "native broadcast alignment requires its actual stream");
+    const auto child=node->children()[index];
+    if (child->fast_equals(*stream->region())) return node;
+    require(child->execute()==stream && same_attributes(child->output(),stream->region()->output()),
+        "native broadcast stream has a foreign RDD or changed output");
+    e::SparkPlan::Children children(node->children().begin(),node->children().end());
+    children[index]=stream->region();
+    return e::CurrentAccess::get().cast<const T>(node->make_copy(std::move(children)));
 }
 }
 NativePartitionCoalescer::Groups NativeContiguousPartitionCoalescer::coalesce(int32_t requested,
@@ -323,7 +350,11 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffle_exchan
         e::PlanningBorrow<const e::exchange::ShuffleExchangeExec> node, BatchRDDPtr input) const {
     auto access = e::CurrentAccess::get();
     auto parent = access.cast<const NativeBatchPlanningRDD>(input);
-    node=actual_input_regions(node,{parent});
+    // Range preparation is authenticated to the original Exchange identity.
+    // Its binding proves the actual returned parent when AQE wrappers changed
+    // the native region; copying this node would discard that preparation.
+    if (!node || !access.cast<const c::RangePartitioning>(node->output_partitioning()))
+        node=actual_input_regions(node,{parent});
     // Exchange consumes the actual computed parent output, independent of its
     // leaf family. Hash qualification below binds that complete output layout;
     // tracing back to OneRow/Range would reject legal projected business keys.
@@ -353,8 +384,11 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffle_exchan
     auto range = access.cast<const c::RangePartitioning>(node->output_partitioning());
     auto range_binding=range?range_shuffle(node):NativeRangeShuffleBinding::Ptr{};
     require(single || hash || (range && range_binding), "native Shuffle requires Single, Hash or completed Range preparation");
-    if(range_binding)require(range_binding->parent()->native_core()==parent->native_core(),"Range Shuffle input changed after sampling");
-    require(node->child()->fast_equals(*parent->region()) && same_attributes(node->output(), parent->region()->output()),
+    if(range_binding) {
+        range_binding->validate();
+        require(range_binding->parent()->native_core()==parent->native_core(),"Range Shuffle input changed after sampling");
+    }
+    require((range_binding || node->child()->fast_equals(*parent->region())) && same_attributes(node->output(), parent->region()->output()),
         "native Gather parent does not match physical input");
     const auto schema = native_rdd_task_output_schema(*parent);
     NativeHashShuffleBinding::Ptr binding;
@@ -373,7 +407,8 @@ std::any NativeSparkPlanRDDBackend::broadcast_exchange(
     const auto mode=node?access.cast<const e::joins::HashedRelationBroadcastMode>(node->mode()):nullptr;
     const bool identity=node && bool(access.cast<const c::IdentityBroadcastMode>(node->mode()));
     require(node && parent && (identity || mode) && parent->context()==context() && parent->services()==services() &&
-        node->child()->fast_equals(*parent->region()) && same_attributes(node->output(),parent->region()->output()),
+        (node->child()->fast_equals(*parent->region()) || node->child()->execute()==parent) &&
+        same_attributes(node->output(),parent->region()->output()),
         "native BroadcastExchange requires its actual same-query hashed/identity build child");
     NativeBroadcastBuild value(parent->native_core(),native_rdd_task_output_schema(*parent));
     return e::NativeBroadcastPayload::make(c::qualify_native(std::move(value)));
@@ -383,7 +418,8 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::broadcast_nest
     auto access=e::CurrentAccess::get();auto stream=access.cast<const NativeBatchPlanningRDD>(input);
     require(node && payload.type()==typeid(NativeBroadcastBuild),"native BNLJ requires its closed build declaration");
     const e::joins::NativeBroadcastJoinSides sides(node->build_side());
-    const auto exchange=access.cast<const e::exchange::BroadcastExchangeExec>(node->children()[sides.build_index]);
+    node=actual_broadcast_stream(node,stream,sides.stream_index);
+    const auto exchange=native_broadcast_exchange(node->children()[sides.build_index]);
     require(bool(exchange),"native BNLJ requires its actual BroadcastExchange");
     const auto build=access.cast<const NativeBatchPlanningRDD>(exchange->child()->execute());
     auto declaration=std::any_cast<const NativeBroadcastBuild &>(payload);
@@ -408,7 +444,8 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::broadcast_hash
     auto access=e::CurrentAccess::get();auto stream=access.cast<const NativeBatchPlanningRDD>(input);
     require(node && payload.type()==typeid(NativeBroadcastBuild),"native BHJ requires its closed build declaration");
     const e::joins::NativeBroadcastJoinSides sides(node->build_side());
-    const auto exchange=access.cast<const e::exchange::BroadcastExchangeExec>(node->children()[sides.build_index]);
+    node=actual_broadcast_stream(node,stream,sides.stream_index);
+    const auto exchange=native_broadcast_exchange(node->children()[sides.build_index]);
     require(bool(exchange),"native BHJ requires the actual BroadcastExchange");
     // execute is lazy/cached on this same child: recover its owner-local view,
     // never a new source plan or another build evaluation.
@@ -550,6 +587,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::cartesian_prod
     require(node && left && right && left->context() == context() && right->context() == context() &&
         left->services() == services() && right->services() == services(),
         "Cartesian requires its actual same-query native inputs");
+    node=actual_input_regions(node,{left,right});
     if (left->get_num_partitions()==0 || right->get_num_partitions()==0)
         return c::NodeFactory<NativeEmptyPlanningRDD>::make(access,node,services_attachment(),left,right);
     const auto qualify = [&](const auto &self, NativeBatchPlanningRDD::Ptr parent) -> void {

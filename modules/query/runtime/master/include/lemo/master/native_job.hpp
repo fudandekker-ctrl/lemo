@@ -50,6 +50,7 @@ public:
         std::shared_ptr<const NativeJobCompilation> = {}) const;
     void install_plan(PlanInstallation);
     void stage_completed(uint32_t stage, uint64_t round);
+    void exchanges_prepared();
     void prepare_result(std::shared_ptr<const ExecutionPlanSnapshot>,
         std::shared_ptr<const Materialization>);
     void published(const FileFingerprint &, bool remote) noexcept;

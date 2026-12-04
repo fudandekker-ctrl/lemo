@@ -54,6 +54,11 @@ public:
     // Coordinator driver for initial execution and output-loss repair, using
     // the same submit/consume transitions and query-owned event mailbox.
     void run(TaskSchedulerQuery &scheduler, const Callbacks &callbacks);
+    // Execute only the dependency closure of these real Exchange producers.
+    // The SQL owner retains outputs; this does not publish a Result or cancel
+    // the never-submitted suffix. Recovery uses the same event pump.
+    void run_exchanges(TaskSchedulerQuery &scheduler, const Callbacks &callbacks,
+        const std::set<uint32_t> &producers);
     // Caller-driven query shutdown seals Stage facts; TaskSet cleanup stays with the scheduler.
     void abort(bool cancelled);
     bool output_lost(const TaskIdentity &identity, TaskSchedulerQuery &scheduler,
@@ -98,5 +103,6 @@ private:
     std::map<uint32_t, Stage> stages_;
     std::set<uint32_t> retired_stage_ids_;
     uint64_t graph_generation_ = 0;
+    std::set<uint32_t> exchange_roots_;
 };
 } // namespace lemo

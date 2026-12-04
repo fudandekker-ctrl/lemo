@@ -102,6 +102,16 @@ bool SourceData::Equals(const d::FunctionData &other) const {
 }
 
 namespace native_fragment_detail {
+// Task inputs already occupy their immutable connection-local ports. Range
+// projection proxies are eliminated before execution and use another local
+// port; external region input ports retain the existing >=1024 namespace.
+uint32_t unused_native_fragment_port(d::Connection &connection) {
+    const auto state=connection.context->registered_state->Get<SourceState>("lemo_native_sources_v1");
+    for(uint32_t port=1;port<1024;++port) {
+        if(!state || !state->sources.count(port))return port;
+    }
+    throw std::invalid_argument("native Range projection exhausted local source ports");
+}
 const NativeFragmentSource &registered_source(d::ClientContext &context, uint32_t port) {
     auto state = context.registered_state->Get<SourceState>("lemo_native_sources_v1");
     require(state && state->sources.count(port), "native source not registered on this connection");

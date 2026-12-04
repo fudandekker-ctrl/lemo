@@ -35,7 +35,7 @@ InputAnalysis analyze_inputs(const e::PlanningBorrow<const NativeBatchPlanningRD
         if(final->phase_binding()->phase()==c::AggregateMode::Final &&
                 !final->phase_binding()->group_input_ordinals().empty()) {
             const auto shuffle=aggregate_shuffle_reader(final);
-            const auto exchange=shuffle?e::CurrentAccess::get().cast<const e::exchange::ShuffleExchangeExec>(shuffle->region()):e::PlanningBorrow<const e::exchange::ShuffleExchangeExec>{};
+            const auto exchange=shuffle?e::CurrentAccess::get().cast<const e::exchange::ShuffleExchangeExec>(shuffle->actual_exchange()):e::PlanningBorrow<const e::exchange::ShuffleExchangeExec>{};
             // The first closed read domain has no per-Exchange advisory
             // override. Such overrides retain the original static reader.
             if(shuffle && shuffle->hash_binding() && exchange &&
@@ -124,7 +124,7 @@ InputAnalysis analyze_inputs(const e::PlanningBorrow<const NativeBatchPlanningRD
             return;
         }
         if(const auto join=e::CurrentAccess::get().cast<const NativeBroadcastJoinPlanningRDD>(input)) {
-            if(!join->is_nested_loop()) {
+            if(!join->is_nested_loop() && !join->has_computed_keys()) {
                 keyed_outputs.insert(&*input);retain_window_input(join->stream());
             }
         }

@@ -64,7 +64,7 @@ e::PlanningBorrow<const NativeShuffledPlanningRDD> final_hash_input(const Native
     }
     const auto shuffle=e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(parent);
     if(!shuffle || !shuffle->hash_binding())return {};
-    const auto hash=e::CurrentAccess::get().cast<const c::HashPartitioning>(shuffle->region()->output_partitioning());
+    const auto hash=e::CurrentAccess::get().cast<const c::HashPartitioning>(shuffle->routing_partitioning());
     require(bool(hash),"native Final lineage lost its actual Hash Shuffle");
     for(auto route:shuffle->hash_binding()->input_ordinals())
         require(std::find(phase->group_input_ordinals().begin(),phase->group_input_ordinals().end(),route)!=phase->group_input_ordinals().end(),
@@ -93,7 +93,7 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
             "local Sort lineage requires its actual partition-local Sort RDD and binding");
     } else if(lineage==NativeRegionLineage::HashShuffle) {
         const auto shuffle=e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(selection.root);
-        const auto hash=shuffle?e::CurrentAccess::get().cast<const c::HashPartitioning>(shuffle->region()->output_partitioning()):e::PlanningBorrow<const c::HashPartitioning>{};
+        const auto hash=shuffle?e::CurrentAccess::get().cast<const c::HashPartitioning>(shuffle->routing_partitioning()):e::PlanningBorrow<const c::HashPartitioning>{};
         require(shuffle && hash && shuffle->hash_binding(),"Hash reader lineage requires actual Hash Shuffle binding");
         shuffle->handle()->validate(shuffle->dependency());
         shuffle->hash_binding()->validate(*hash,shuffle->parent()->region()->output(),shuffle->input_schema());
@@ -633,7 +633,7 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
         aggregate->phase_binding()->request().aggregate_expressions.empty();
     auto fragment=partial_groups ? serialize_native_partial_groups_fragment(connection,plan) :
         native_subquery ? serialize_native_partitioned_subquery_fragment(connection,plan,
-        broadcast_roles.probe_port,{broadcast_roles.build_port}) : candidate ? serialize_native_general_window_group_limit_fragment(connection,plan) : cartesian ? serialize_native_partitioned_nested_loop_fragment(connection,plan,NativeBroadcastJoin{2,1}) : e::CurrentAccess::get().cast<const e::GenerateExec>(rdd.region()) ? serialize_native_seeded_generator_fragment(connection,plan) : e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(rdd.region()) ? serialize_native_replicate_rows_fragment(connection,plan) : e::CurrentAccess::get().cast<const e::ExpandExec>(rdd.region()) ? serialize_native_expand_fragment(connection,plan) : ordered_join ? serialize_native_ordered_join_fragment(connection,plan,ordered_left_join,ordered_existence_join,ordered_outer_join) : broadcast && broadcast->is_nested_loop() ? serialize_native_partitioned_nested_loop_fragment(connection,plan,broadcast_roles) : broadcast ? (composite_join ? serialize_native_composite_join_fragment(connection,plan,broadcast_roles) :
+        broadcast_roles.probe_port,{broadcast_roles.build_port}) : candidate ? serialize_native_general_window_group_limit_fragment(connection,plan) : cartesian ? serialize_native_partitioned_nested_loop_fragment(connection,plan,NativeBroadcastJoin{2,1}) : e::CurrentAccess::get().cast<const e::GenerateExec>(rdd.region()) ? serialize_native_seeded_generator_fragment(connection,plan) : e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(rdd.region()) ? serialize_native_replicate_rows_fragment(connection,plan) : e::CurrentAccess::get().cast<const e::ExpandExec>(rdd.region()) ? serialize_native_expand_fragment(connection,plan) : ordered_join ? serialize_native_ordered_join_fragment(connection,plan,ordered_left_join,ordered_existence_join,ordered_outer_join) : broadcast && (broadcast->is_nested_loop() || broadcast->has_computed_keys()) ? serialize_native_partitioned_nested_loop_fragment(connection,plan,broadcast_roles) : broadcast ? (composite_join ? serialize_native_composite_join_fragment(connection,plan,broadcast_roles) :
         serialize_native_broadcast_fragment(connection,plan,broadcast_roles,lineage==NativeRegionLineage::HashOutput)) :
         lineage==NativeRegionLineage::LocalSort ? serialize_native_local_sort_lineage_fragment(connection,plan) :
         lineage==NativeRegionLineage::HashShuffle ? serialize_native_hash_lineage_fragment(connection,plan) :

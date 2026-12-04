@@ -219,22 +219,37 @@ NativeShuffledRDDPartition::NativeShuffledRDDPartition(int32_t index, std::share
     : index_(index), spec_(std::move(spec)) {
     const auto range = std::dynamic_pointer_cast<const execution::CoalescedPartitionSpec>(spec_);
     require(index_ >= 0 && index_ < std::numeric_limits<int32_t>::max() && range &&
-        range->start_reducer_index == index_ && range->end_reducer_index == index_ + 1,
-        "native Shuffle partition requires ordinary CoalescedPartitionSpec [i,i+1)");
+        range->start_reducer_index >= 0 && range->end_reducer_index > range->start_reducer_index,
+        "native Shuffle partition requires a positive ordinary reducer interval");
 }
 NativeShuffledRDD::NativeShuffledRDD(std::shared_ptr<NativeBatchRDD> parent,
-        std::shared_ptr<NativeBatchShuffleDependency> dependency, std::shared_ptr<const NativeRDDPlanningServices> services, Schema schema)
+        std::shared_ptr<NativeBatchShuffleDependency> dependency, std::shared_ptr<const NativeRDDPlanningServices> services, Schema schema,
+        std::optional<execution::PartitionSpecs> selected)
     : NativeBatchRDD(parent ? parent->context() : nullptr, {dependency}, std::move(services)), parent_(std::move(parent)),
       dependency_(std::move(dependency)), handle_(dependency_ ? std::dynamic_pointer_cast<const NativeShuffleHandle>(dependency_->shuffle_handle()) : nullptr),
       input_schema_(std::move(schema)) {
     require(handle_ && dependency_->rdd() == parent_, "native Gather requires its actual native parent and NativeShuffleHandle");
     handle_->validate(dependency_);
-    std::vector<int32_t> starts;
-    for (int32_t i = 0; i < handle_->num_partitions(); ++i) {
-        auto spec = std::make_shared<const execution::CoalescedPartitionSpec>(i, i + 1);
-        specs_.push_back(spec); starts.push_back(i);
-        partitions_.push_back(std::make_shared<NativeShuffledRDDPartition>(i, std::move(spec)));
+    if (!selected) {
+        execution::PartitionSpecs ordinary;
+        for (int32_t i = 0; i < handle_->num_partitions(); ++i)
+            ordinary.push_back(std::make_shared<const execution::CoalescedPartitionSpec>(i, i + 1));
+        selected = std::move(ordinary);
     }
+    require(selected->size() <= size_t(INT32_MAX), "native Shuffle read exceeds Int partition domain");
+    std::vector<int32_t> starts;
+    int32_t end = 0;
+    for (const auto &spec : *selected) {
+        const auto *interval = dynamic_cast<const execution::CoalescedPartitionSpec *>(spec.get());
+        require(interval && interval->start_reducer_index == end && interval->end_reducer_index > end &&
+            interval->end_reducer_index <= handle_->num_partitions(),
+            "native Shuffle read must cover consecutive complete reducer intervals");
+        starts.push_back(end); end = interval->end_reducer_index;
+        specs_.push_back(spec);
+        partitions_.push_back(std::make_shared<NativeShuffledRDDPartition>(int32_t(partitions_.size()), spec));
+    }
+    require(end == handle_->num_partitions() || (selected->empty() && parent_->get_num_partitions() == 0),
+        "native Shuffle read omits reducers from a nonempty mapper domain");
     partitioner_ = std::make_shared<rdd::CoalescedPartitioner>(dependency_->partitioner(), std::move(starts));
 }
 std::vector<std::string> NativeShuffledRDD::get_preferred_locations(const rdd::Partition &) const {

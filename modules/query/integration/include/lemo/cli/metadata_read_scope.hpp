@@ -37,7 +37,9 @@ class MetadataReadPlanningJobs final : public PlanningJobExecutor {
 public:
     MetadataReadPlanningJobs(PlanningJobExecutor &, MetadataReadManager *, std::vector<MetadataReadJobVersion>, PlanningCheck);
     DeliveredQueryResult run_job(CompiledQuery) override;
+    PreparedExchangeOutputs run_exchanges(CompiledQuery, const std::vector<uint32_t> &) override;
 private:
+    CompiledQuery prepare_job(CompiledQuery);
     PlanningJobExecutor &jobs_;
     MetadataReadManager *manager_;
     const std::vector<MetadataReadJobVersion> versions_;

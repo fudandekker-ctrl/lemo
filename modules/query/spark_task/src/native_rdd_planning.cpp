@@ -19,6 +19,9 @@
 #include "lemo/spark_task/native_rdd_core.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
+#include "lemo/execution/adaptive/aqe_shuffle_read_exec.hpp"
+#include "lemo/execution/adaptive/query_stage_exec.hpp"
+#include "lemo/execution/adaptive/broadcast_query_stage_exec.hpp"
 #include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
 #include "lemo/execution/joins/broadcast_hash_join_exec.hpp"
 #include "lemo/execution/exchange/broadcast_exchange_exec.hpp"
@@ -33,11 +36,19 @@
 #include <limits>
 
 namespace lemo {
+execution::PlanningBorrow<const execution::exchange::BroadcastExchangeExec> native_broadcast_exchange(execution::SparkPlan::Ptr node) {
+    auto access = execution::CurrentAccess::get();
+    if (auto stage = access.cast<const execution::adaptive::BroadcastQueryStageExec>(node)) node = stage->broadcast();
+    if (auto reused = access.cast<const execution::exchange::ReusedExchangeExec>(node)) node = reused->child();
+    return access.cast<const execution::exchange::BroadcastExchangeExec>(node);
+}
 // Native RDD snapshots clone ordinary PP nodes, but an observation retains the
 // actual source node that owns its registered accumulator. A deep TreeNode
 // clone would silently create a second lazy collector under a Project/Join.
 execution::SparkPlan::Ptr clone_native_region(execution::SparkPlan::Ptr node) {
     if (execution::CurrentAccess::get().cast<const execution::CollectMetricsExec>(node)) return node;
+    if (execution::CurrentAccess::get().cast<const execution::adaptive::AQEShuffleReadExec>(node) ||
+        execution::CurrentAccess::get().cast<const execution::adaptive::QueryStageExec>(node)) return node;
     execution::SparkPlan::Children children;
     for (auto child : node->children()) children.push_back(clone_native_region(child));
     return node->make_copy(std::move(children));
@@ -51,6 +62,12 @@ std::vector<e::SparkPlan::Ptr> find_input_boundaries(const e::SparkPlan::Ptr &ro
     require(bool(root), "native RDD requires a detached physical region");
     std::vector<e::SparkPlan::Ptr> result;
     const auto visit = [&](const auto &self, const e::SparkPlan::Ptr &node) -> void {
+        if (execution::CurrentAccess::get().cast<const e::adaptive::AQEShuffleReadExec>(node)) {
+            result.push_back(node); return;
+        }
+        if (execution::CurrentAccess::get().cast<const e::adaptive::BroadcastQueryStageExec>(node)) {
+            result.push_back(node); return;
+        }
         if (const auto collector = execution::CurrentAccess::get().cast<const e::CollectMetricsExec>(node)) {
             self(self, collector->child()); return;
         }
@@ -94,10 +111,11 @@ std::vector<e::SparkPlan::Ptr> find_input_boundaries(const e::SparkPlan::Ptr &ro
             self(self,merge->left());self(self,merge->right());return;
         }
         const auto join = execution::CurrentAccess::get().cast<const e::joins::ShuffledHashJoinExec>(node);
-        require(bool(aggregate) || bool(sort_aggregate) || bool(execution::CurrentAccess::get().cast<const e::window::WindowExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CoalesceExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::TakeOrderedAndProjectExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CollectLimitExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CollectTailExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::BaseLimitExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::ExpandExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::ReplicateRowsExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::GenerateExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(node)) || bool(::lemo::is_native_projection(node)) || bool(execution::CurrentAccess::get().cast<const e::FilterExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::SortExec>(node)) ||
+        const bool supported = bool(aggregate) || bool(sort_aggregate) || bool(execution::CurrentAccess::get().cast<const e::window::WindowExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CoalesceExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::TakeOrderedAndProjectExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CollectLimitExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CollectTailExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::BaseLimitExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::ExpandExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::ReplicateRowsExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::GenerateExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(node)) || bool(::lemo::is_native_projection(node)) || bool(execution::CurrentAccess::get().cast<const e::FilterExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::SortExec>(node)) ||
             (join && (execution::CurrentAccess::get().cast<const c::InnerLike>(join->join_type()) ||
-                execution::CurrentAccess::get().cast<const c::LeftOuter>(join->join_type()) || (execution::CurrentAccess::get().cast<const c::RightOuter>(join->join_type()) && join->build_side()==c::BuildLeft) || execution::CurrentAccess::get().cast<const c::FullOuter>(join->join_type()) || ((execution::CurrentAccess::get().cast<const c::LeftSemi>(join->join_type()) || execution::CurrentAccess::get().cast<const c::LeftAnti>(join->join_type())) && join->build_side()==c::BuildRight)) && !join->is_skew_join()),
-            "native RDD supports only prepared Scan/Project/Filter/Sort/Window/HashAggregate/Inner/Cross/LeftOuter/RightOuter-BuildLeft/FullOuter/LeftSemi/LeftAnti ShuffledHashJoin regions");
+                execution::CurrentAccess::get().cast<const c::LeftOuter>(join->join_type()) || (execution::CurrentAccess::get().cast<const c::RightOuter>(join->join_type()) && join->build_side()==c::BuildLeft) || execution::CurrentAccess::get().cast<const c::FullOuter>(join->join_type()) || ((execution::CurrentAccess::get().cast<const c::LeftSemi>(join->join_type()) || execution::CurrentAccess::get().cast<const c::LeftAnti>(join->join_type())) && join->build_side()==c::BuildRight)) && !join->is_skew_join());
+        if (!supported) throw std::invalid_argument(
+            "native RDD supports only prepared Scan/Project/Filter/Sort/Window/HashAggregate/Inner/Cross/LeftOuter/RightOuter-BuildLeft/FullOuter/LeftSemi/LeftAnti ShuffledHashJoin regions: " + node->simple_string(8) + " (root " + root->node_name() + ")");
         require(node->children().size() == (join ? 2U : 1U), "native physical region arity differs");
         for (const auto &child : node->children()) self(self,child);
     };
@@ -132,6 +150,7 @@ NativeBatchPlanningRDD::BaseGCArgs NativeBatchPlanningRDD::prepare_base(executio
         if(!cartesian_map && partition_input && (access.cast<const NativeRangePlanningRDD>(partition_input) || partition_input->get_num_partitions()>0))
             require(bool(::lemo::is_native_projection(region)) || bool(access.cast<const execution::FilterExec>(region)) ||
                 bool(access.cast<const execution::ExpandExec>(region)) || bool(access.cast<const execution::ReplicateRowsExec>(region)) || bool(access.cast<const execution::GenerateExec>(region)) || bool(access.cast<const execution::joins::FullOuterStageExec>(region)) || bool(access.cast<const execution::CollectMetricsExec>(region)) ||
+                bool(access.cast<const execution::adaptive::AQEShuffleReadExec>(region)) ||
                 bool(access.cast<const execution::aggregate::HashAggregateExec>(region)) ||
                 bool(access.cast<const execution::aggregate::SortAggregateExec>(region)) ||
                 bool(access.cast<const execution::window::WindowExec>(region)) ||
@@ -154,6 +173,7 @@ NativeBatchPlanningRDD::BaseGCArgs NativeBatchPlanningRDD::prepare_base(executio
         if (!cartesian_map && find_native_one_row_input(*inputs[i]))
             require(bool(::lemo::is_native_projection(region)) || bool(access.cast<const execution::FilterExec>(region)) ||
                 bool(access.cast<const execution::ExpandExec>(region)) || bool(access.cast<const execution::ReplicateRowsExec>(region)) || bool(access.cast<const execution::GenerateExec>(region)) || bool(access.cast<const execution::joins::FullOuterStageExec>(region)) || bool(access.cast<const execution::CollectMetricsExec>(region)) ||
+                bool(access.cast<const execution::adaptive::AQEShuffleReadExec>(region)) ||
                 bool(access.cast<const execution::aggregate::HashAggregateExec>(region)) ||
                 bool(access.cast<const execution::aggregate::SortAggregateExec>(region)) ||
                 bool(access.cast<const execution::window::WindowExec>(region)) ||
@@ -619,7 +639,7 @@ void validate_shuffle(execution::PlanningOwnerAccess &access, execution::SparkPl
         return;
     }
     auto exchange = access.cast<const execution::exchange::ShuffleExchangeExec>(region);
-    require(exchange && region->children().size() == 1 && region->children()[0]->fast_equals(*parent->region()) &&
+    require(exchange && region->children().size() == 1 && (range_binding || region->children()[0]->fast_equals(*parent->region())) &&
         same_attributes(region->output(), parent->region()->output()), "native Gather physical child differs");
     (void)native_rdd_task_output_schema(*parent, core->input_schema());
     require(!(hash_binding && range_binding),"Shuffle cannot have both Hash and Range bindings");
@@ -657,12 +677,40 @@ NativeShuffledPlanningRDD::GCArgs NativeShuffledPlanningRDD::prepare(execution::
     auto schema = native_rdd_task_output_schema(*parent);
     auto core = std::shared_ptr<NativeShuffledRDD>(new NativeShuffledRDD(parent->native_core(), std::move(dependency), services.get(), std::move(schema)));
     validate_shuffle(access, region, parent, hash, range, collect, topk, tail, core);
-    return {prepare_base(access, region, {parent}, NativeRDDCoreAttachment(std::move(core))), {stored_hash, stored_collect, stored_topk,stored_range,stored_tail}};
+    return {prepare_base(access, region, {parent}, NativeRDDCoreAttachment(std::move(core))), {stored_hash, stored_collect, stored_topk,stored_range,stored_tail,{}}};
+}
+NativeShuffledPlanningRDD::GCArgs NativeShuffledPlanningRDD::prepare(execution::PlanningOwnerAccess &access,
+        execution::PlanningBorrow<const execution::adaptive::AQEShuffleReadExec> read,
+        execution::PlanningBorrow<const NativeShuffledPlanningRDD> source) {
+    const auto stage = read ? access.cast<const execution::adaptive::ShuffleQueryStageExec>(read->child()) :
+        execution::PlanningBorrow<const execution::adaptive::ShuffleQueryStageExec>{};
+    require(stage && stage->is_materialized() && source && stage->read_source() == source &&
+        (source->hash_binding() || source->range_binding() ||
+            access.cast<const catalyst::SinglePartition>(source->routing_partitioning())) &&
+        same_attributes(read->output(), source->region()->output()),
+        "native AQE read requires its materialized Stage and exact native reader");
+    auto exchange = source->actual_exchange();
+    require(exchange && (stage->shuffle()->fast_equals(*exchange) || stage->shuffle()->execute()==source),
+        "native AQE read changed its original Exchange");
+    auto core = std::shared_ptr<NativeShuffledRDD>(new NativeShuffledRDD(source->parent()->native_core(),
+        source->dependency(), source->services(), source->input_schema(),
+        execution::NativePartitionSpecs::create(read->partition_specs()).get()));
+    return {prepare_base(access, read, {source->parent()}, NativeRDDCoreAttachment(std::move(core))),
+        {access.member(source->hash_binding()), {}, {}, access.member(source->range_binding()), {}, access.member(exchange)}};
 }
 NativeBatchPlanningRDD::Ptr NativeShuffledPlanningRDD::parent() const { return actual_parent(*this); }
 std::shared_ptr<NativeShuffledRDD> NativeShuffledPlanningRDD::typed_core() const { return std::static_pointer_cast<NativeShuffledRDD>(native_core()); }
 NativeHashShuffleBinding::Ptr NativeShuffledPlanningRDD::hash_binding() const { return execution::CurrentAccess::get().local(fields_.get<0>()); }
 NativeRangeShuffleBinding::Ptr NativeShuffledPlanningRDD::range_binding() const { return execution::CurrentAccess::get().local(fields_.get<3>()); }
+execution::PlanningBorrow<const execution::exchange::ShuffleExchangeLike> NativeShuffledPlanningRDD::actual_exchange() const {
+    auto access = execution::CurrentAccess::get();
+    auto original = access.local(fields_.get<5>());
+    return original ? original : access.cast<const execution::exchange::ShuffleExchangeLike>(region());
+}
+execution::PlanningBorrow<const catalyst::Partitioning> NativeShuffledPlanningRDD::routing_partitioning() const {
+    const auto exchange = actual_exchange();
+    return exchange ? exchange->output_partitioning() : region()->output_partitioning();
+}
 execution::PlanningBorrow<const execution::CollectTailExec> NativeShuffledPlanningRDD::tail_origin() const { return execution::CurrentAccess::get().local(fields_.get<4>()); }
 execution::PlanningBorrow<const execution::CollectLimitExec> NativeShuffledPlanningRDD::collect_origin() const { return execution::CurrentAccess::get().local(fields_.get<1>()); }
 execution::PlanningBorrow<const execution::TakeOrderedAndProjectExec> NativeShuffledPlanningRDD::take_ordered_origin() const { return execution::CurrentAccess::get().local(fields_.get<2>()); }
@@ -757,7 +805,7 @@ void qualify_join(const Join &join,
         "native Join requires the same qualified native Hash family on both inputs");
     const auto validate_side = [&](const execution::PlanningBorrow<const NativeShuffledPlanningRDD> &shuffle,
             NativeBatchPlanningRDD::Ptr input, const e::SparkPlan::Expressions &keys) {
-        const auto physical=execution::CurrentAccess::get().cast<const e::exchange::ShuffleExchangeExec>(shuffle->region());
+        const auto physical=execution::CurrentAccess::get().cast<const e::exchange::ShuffleExchangeExec>(shuffle->actual_exchange());
         const auto hash=physical ? execution::CurrentAccess::get().cast<const c::HashPartitioning>(physical->output_partitioning()) : execution::PlanningBorrow<const c::HashPartitioning>{};
         require(hash && shuffle->hash_binding(), "native Join requires its real Hash Exchange");
         shuffle->hash_binding()->validate(*hash,shuffle->parent()->region()->output(),shuffle->input_schema());
@@ -770,18 +818,26 @@ void qualify_join(const Join &join,
                 "native Join key differs from its exact Hash input occurrence");
         }
         const auto parts=shuffle->partitions();
-        require(parts->size()==size_t(hash->num_partitions()) && parts->size()==shuffle->partition_specs().size(),
-            "native Join requires the complete ordinary reducer domain");
+        require(parts->size()==shuffle->partition_specs().size(), "native Join read domain differs from its partitions");
+        int32_t end=0;
         for(size_t i=0;i<parts->size();++i) {
             const auto part=std::dynamic_pointer_cast<const NativeShuffledRDDPartition>(parts->at(i));
             const auto spec=part ? std::dynamic_pointer_cast<const e::CoalescedPartitionSpec>(part->spec()) : nullptr;
             require(part && spec && part->spec()==shuffle->partition_specs()[i] && part->index()==int32_t(i) &&
-                spec->start_reducer_index==int32_t(i) && spec->end_reducer_index==int32_t(i+1),
-                "native Join requires matching ordinary bucket indices");
+                spec->start_reducer_index==end && spec->end_reducer_index>end && spec->end_reducer_index<=hash->num_partitions(),
+                "native Join requires a complete consecutive reducer cover");
+            end=spec->end_reducer_index;
         }
+        require(end==hash->num_partitions(),"native Join read omitted reducers");
     };
     validate_side(left,left_input,join.left_keys());validate_side(right,right_input,join.right_keys());
     require(left->get_num_partitions()==right->get_num_partitions(), "native Join cannot zip unequal partition counts");
+    for(size_t i=0;i<left->partition_specs().size();++i) {
+        const auto l=std::dynamic_pointer_cast<const e::CoalescedPartitionSpec>(left->partition_specs()[i]);
+        const auto r=std::dynamic_pointer_cast<const e::CoalescedPartitionSpec>(right->partition_specs()[i]);
+        require(l && r && l->start_reducer_index==r->start_reducer_index && l->end_reducer_index==r->end_reducer_index,
+            "native Join cannot zip different reducer intervals");
+    }
 }
 } // namespace
 
@@ -845,11 +901,15 @@ void qualify_broadcast_parent(NativeBatchPlanningRDD::Ptr parent,bool complete_b
 bool matches_broadcast_build(e::PlanningBorrow<const e::exchange::BroadcastExchangeExec> exchange,
         NativeBatchPlanningRDD::Ptr build) {
     if(!exchange || !build)return false;
-    if(exchange->child()->fast_equals(*build->region()))return true;
+    const auto matches_parent=[&](const NativeBatchPlanningRDD::Ptr &parent) {
+        return parent && same_attributes(exchange->output(),parent->region()->output()) &&
+            (exchange->child()->fast_equals(*parent->region()) || exchange->child()->execute()==parent);
+    };
+    if(matches_parent(build))return true;
     const auto empty=e::CurrentAccess::get().cast<const NativeCoalescedPlanningRDD>(build);
     if(!empty || empty->parent()->get_num_partitions()!=0)return false;
     const auto node=e::CurrentAccess::get().cast<const e::CoalesceExec>(empty->region());
-    if(!node || node->num_partitions()!=1 || !exchange->child()->fast_equals(*empty->parent()->region()))return false;
+    if(!node || node->num_partitions()!=1 || !matches_parent(empty->parent()))return false;
     empty->validate();
     return same_attributes(exchange->output(),empty->region()->output());
 }
@@ -877,6 +937,14 @@ NativeBatchPlanningRDD::Ptr NativeBroadcastJoinPlanningRDD::build() const {
 bool NativeBroadcastJoinPlanningRDD::is_nested_loop() const {
     return bool(execution::CurrentAccess::get().cast<const e::joins::BroadcastNestedLoopJoinExec>(region()));
 }
+bool NativeBroadcastJoinPlanningRDD::has_computed_keys() const {
+    auto access = execution::CurrentAccess::get();
+    const auto join = access.cast<const e::joins::BroadcastHashJoinExec>(region());
+    if (!join) return false;
+    const auto computed = [&](const auto &key) { return !access.cast<const c::AttributeReference>(key); };
+    const auto left = join->left_keys(), right = join->right_keys();
+    return std::any_of(left.begin(), left.end(), computed) || std::any_of(right.begin(), right.end(), computed);
+}
 e::joins::NativeBroadcastJoinSides NativeBroadcastJoinPlanningRDD::sides() const {
     auto access=e::CurrentAccess::get();
     if(const auto hash=access.cast<const e::joins::BroadcastHashJoinExec>(region()))return e::joins::NativeBroadcastJoinSides(hash->build_side());
@@ -894,7 +962,7 @@ std::vector<uint32_t> NativeBroadcastJoinPlanningRDD::key_ordinals(bool build_si
     require(bool(join),"native broadcast lost its selected physical type");
     const auto index=build_side?sides().build_index:sides().stream_index;
     const auto keys=index?join->right_keys():join->left_keys();
-    const auto attributes=(build_side?build():stream())->region()->output();
+    const auto attributes=region()->children()[index]->output();
     std::vector<uint32_t> result;
     for(const auto &key:keys) {
         const auto reference=access.cast<const c::AttributeReference>(key);
@@ -914,7 +982,7 @@ void NativeBroadcastJoinPlanningRDD::validate() const {
     const auto loop=access.cast<const e::joins::BroadcastNestedLoopJoinExec>(region());
     const auto join=access.cast<const e::joins::BaseJoinExec>(region());
     const auto roles=sides();
-    const auto exchange=join?access.cast<const e::exchange::BroadcastExchangeExec>(join->children()[roles.build_index]):nullptr;
+    const auto exchange=join?native_broadcast_exchange(join->children()[roles.build_index]):nullptr;
     const auto mode=exchange?access.cast<const e::joins::HashedRelationBroadcastMode>(exchange->mode()):nullptr;
     const bool hash_valid=hash && roles.supports(hash->join_type()) &&
         mode && mode->is_null_aware()==hash->is_null_aware_anti_join();
@@ -936,6 +1004,16 @@ void NativeBroadcastJoinPlanningRDD::validate() const {
         deps->front()->rdd_node()==stream()->native_core() && *partitions()==*stream()->partitions(),
         "native broadcast must retain only its actual streamed narrow RDD dependency");
     if(loop)return; // Identity mode has no equi-key or hash-family contract.
+    if (has_computed_keys()) {
+        const auto left = hash->left_keys(), right = hash->right_keys();
+        require(!left.empty() && left.size() == right.size(), "native broadcast requires paired computed keys");
+        for (size_t i = 0; i < left.size(); ++i)
+            require(left[i]->resolved() && right[i]->resolved() && left[i]->deterministic() && right[i]->deterministic() &&
+                left[i]->data_type().EqualsIncludingCollation(right[i]->data_type()) &&
+                c::same_type_annotations(left[i]->type_annotations(), right[i]->type_annotations()),
+                "native broadcast computed keys changed type or evaluation properties");
+        return; // Full predicate remains in DuckDB's Join; no routing slots are claimed.
+    }
     const auto left=key_ordinals(false),right=key_ordinals(true);
     require(!left.empty() && left.size()==right.size(),"native broadcast requires nonempty paired keys");
     for(size_t i=0;i<left.size();++i)

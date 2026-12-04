@@ -44,6 +44,9 @@
 #include "lemo/execution/adaptive/validate_spark_plan.hpp"
 #include "lemo/execution/adaptive/adaptive_rules_holder.hpp"
 #include "lemo/execution/spark_planner.hpp"
+#include "lemo/execution/spark_plan_rdd_backend.hpp"
+#include "lemo/execution/debug/debug_exec.hpp"
+#include "lemo/rdd/native_spark_context.hpp"
 #include "lemo/native_planning/catalyst_local_relation.hpp"
 #include "lemo/catalyst/plans/logical/return_answer.hpp"
 #include "lemo/catalyst/planning_sql_conf.hpp"
@@ -146,11 +149,11 @@ public:
 class Input final : public e::SparkPlan {
     using StoredAttributes = std::vector<cppgc::Member<const c::Attribute>>;
     using StoredChildren = std::vector<cppgc::Member<const e::SparkPlan>>;
-    struct GCArgs { PreparedOrigin origin; std::tuple<StoredAttributes, StoredChildren, bool, bool> fields; };
+    struct GCArgs { PreparedOrigin origin; std::tuple<StoredAttributes, StoredChildren, bool, bool, bool> fields; };
     struct Prepared { GCArgs args; };
     friend struct c::NodeFactory<Input>;
-    static Prepared prepare(e::PlanningOwnerAccess &access, Attributes output, Children children = {}, bool columnar = true, bool row = false) {
-        return {{capture_origin(), {c::FieldCodec<Attributes>::store(access, output), c::FieldCodec<Children>::store(access, children), columnar, row}}};
+    static Prepared prepare(e::PlanningOwnerAccess &access, Attributes output, Children children = {}, bool columnar = true, bool row = false, bool qualified_broadcast = false) {
+        return {{capture_origin(), {c::FieldCodec<Attributes>::store(access, output), c::FieldCodec<Children>::store(access, children), columnar, row, qualified_broadcast}}};
     }
 public:
     Input(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : SparkPlan(access, std::move(args.origin)), fields_(std::move(args.fields)) {}
@@ -174,17 +177,21 @@ public:
     void Trace(cppgc::Visitor *visitor) const override { SparkPlan::Trace(visitor); fields_.Trace(visitor); }
 protected:
     Expressions expression_arguments() const override { return {}; }
-    Ptr copy_with_children(Children children) const override { return make<Input>(output(),std::move(children),supports_columnar(),supports_row_based()); }
+    Ptr copy_with_children(Children children) const override { return make<Input>(output(),std::move(children),supports_columnar(),supports_row_based(),fields_.get<4>()); }
     Ptr copy_with_expressions(Expressions expressions) const override { check(expressions.empty(),"fixture expressions"); auto view=children(); return copy_with_children({view.begin(),view.end()}); }
     bool same_parameters(const e::SparkPlan &other) const override {
-        const auto &input=static_cast<const Input &>(other); return output()==input.output() && supports_columnar()==input.supports_columnar() && supports_row_based()==input.supports_row_based();
+        const auto &input=static_cast<const Input &>(other); return output()==input.output() && supports_columnar()==input.supports_columnar() && supports_row_based()==input.supports_row_based() && fields_.get<4>()==input.fields_.get<4>();
     }
     size_t parameter_hash() const override { return output().size(); }
     e::PlanningRDD::Ptr do_execute() const override { ++rows; return {}; }
     e::PlanningRDD::Ptr do_execute_columnar() const override { ++columns; return {}; }
-    std::any do_execute_broadcast() const override { ++broadcasts; return std::string("opaque broadcast fixture"); }
+    std::any do_execute_broadcast() const override {
+        ++broadcasts;
+        if(fields_.get<4>())return e::NativeBroadcastPayload::make(c::qualify_native(TestValue{23}));
+        return std::string("opaque broadcast fixture");
+    }
 private:
-    c::PlanningFields<StoredAttributes,StoredChildren,bool,bool> fields_;
+    c::PlanningFields<StoredAttributes,StoredChildren,bool,bool,bool> fields_;
 };
 // Metadata-only LP permits source Statistics' unconstrained BigInt fallback.
 class StageFallbackStats final : public c::LeafNode {
@@ -393,6 +400,22 @@ auto make_stage(int32_t id,PP plan,c::Statistics stats) {
     return make<Stage>(id,plan,std::move(stats),outcome);
 }
 auto attribute() { return make<c::AttributeReference>("k",duckdb::LogicalType::INTEGER); }
+class QualifiedBroadcastBackend final : public e::SparkPlanRDDBackend {
+    struct GCArgs {};
+    struct Prepared { GCArgs args; };
+    friend struct c::NodeFactory<QualifiedBroadcastBackend>;
+    static Prepared prepare(e::PlanningOwnerAccess &) { return {{}}; }
+public:
+    QualifiedBroadcastBackend(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : SparkPlanRDDBackend(access) {}
+    BatchRDDPtr data_source(e::PlanningBorrow<const e::datasources::v2::BatchScanExec>) const override { throw std::logic_error("unused fixture scan"); }
+    BatchRDDPtr project(e::PlanningBorrow<const e::ProjectExec>, BatchRDDPtr) const override { throw std::logic_error("unused fixture project"); }
+    BatchRDDPtr filter(e::PlanningBorrow<const e::FilterExec>, BatchRDDPtr) const override { throw std::logic_error("unused fixture filter"); }
+    std::any broadcast_exchange(e::PlanningBorrow<const e::exchange::BroadcastExchangeExec>, BatchRDDPtr) const override {
+        ++calls;
+        return e::NativeBroadcastPayload::make(c::qualify_native(TestValue{23}));
+    }
+    mutable int calls = 0;
+};
 void stage_contract() {
     static_assert(std::is_abstract_v<aq::QueryStageExec> && std::is_abstract_v<aq::ExchangeQueryStageExec>);
     auto access=e::CurrentAccess::get();auto k=attribute();auto input=make<Input>(e::SparkPlan::Attributes{k});
@@ -422,6 +445,19 @@ void stage_contract() {
     check(stage->canonicalized()->fast_equals(*input->canonicalized()),"canonical identity uses frozen plan");
     auto pending=make_stage(44,input,c::Statistics(3));pending->fail_submit=true;
     rejects([&]{pending->materialize();});check(!pending->has_failed() && !pending->is_materialized(),"synchronous failure remains with AQE event owner");
+    const auto native_input=make<Input>(e::SparkPlan::Attributes{k},e::SparkPlan::Children{},true,false,true);
+    const auto native_stage=make_stage(45,native_input,c::Statistics(3));
+    const auto forwarded=make_stage(46,native_stage,c::Statistics(3));
+    check(std::any_cast<TestValue>(forwarded->execute_broadcast_value()).value==23 &&
+        std::any_cast<TestValue>(forwarded->execute_broadcast_value()).value==23 && native_input->broadcasts==1,
+        "nested QueryStages must preserve native payload qualification and the original broadcast cache");
+    const auto backend=make<QualifiedBroadcastBackend>();
+    const auto exchange=make<e::exchange::BroadcastExchangeExec>(c::IdentityBroadcastMode::instance(),make<Input>(Attributes{k}));
+    exchange->bind_rdd_backend(backend);
+    const auto reused_exchange=make<e::exchange::ReusedExchangeExec>(exchange->output(),exchange);
+    check(std::any_cast<TestValue>(reused_exchange->execute_broadcast_value()).value==23 &&
+        std::any_cast<TestValue>(reused_exchange->execute_broadcast_value()).value==23 && backend->calls==1,
+        "ReusedExchange preserves qualified native payload and initializes the actual Exchange provider once");
 }
 
 class ShuffleRuntime final : public aq::ShuffleExchangeRuntime {
@@ -494,6 +530,41 @@ struct ShuffleSource {
     aq::MaterializationProducerGuard producer;
     e::PlanningBorrow<const aq::ShuffleQueryStageExec> stage;
 };
+// Identity-only planning attachment: this fixture never exports Task data.
+class StageReadView final : public e::PlanningRDD {
+    using Inputs = std::vector<cppgc::Member<const e::PlanningRDD>>;
+    using GCArgs = std::tuple<cppgc::Member<const e::SparkPlan>, Inputs>;
+    friend struct c::NodeFactory<StageReadView>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, PP plan) { return {access.member(plan), {}}; }
+public:
+    StageReadView(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : PlanningRDD(access), fields_(std::move(args)) {}
+    PP region() const override { return e::CurrentAccess::get().local(fields_.get<0>()); }
+    BatchRDDPtr core() const override { throw Error("metadata Stage fixture must not export data"); }
+    c::PlanningChildrenView<const e::PlanningRDD> inputs() const override { return member_view(fields_.get<1>()); }
+    void Trace(cppgc::Visitor *v) const override { PlanningRDD::Trace(v); fields_.Trace(v); }
+protected:
+    void seal_for_execution() const override { throw Error("metadata Stage fixture must not seal data"); }
+private:
+    c::PlanningFields<cppgc::Member<const e::SparkPlan>, Inputs> fields_;
+};
+void ordinary_shuffle_reader() {
+    auto access=e::CurrentAccess::get();auto k=attribute();auto input=make<Input>(e::SparkPlan::Attributes{k});
+    auto shuffle=make<e::exchange::ShuffleExchangeExec>(make<c::HashPartitioning>(c::Expression::Children{k},2),input,e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS);
+    ShuffleSource issued(70,shuffle,shuffle->canonicalized());
+    const auto source=make<StageReadView>(shuffle),foreign=make<StageReadView>(shuffle);
+    const auto stage=make<aq::ShuffleQueryStageExec>(70,shuffle,shuffle->canonicalized(),
+        aq::NativeShuffleRuntime::make(c::qualify_native(issued.runtime)),issued.outcome,aq::MaterializationPublication::Ptr{},source);
+    const auto reused=cast<aq::ShuffleQueryStageExec>(stage->new_reuse_instance(71,{attribute()}));
+    check(stage->execute()==source && reused->execute()==source && reused->execute()==source,
+        "ordinary Stage/reuse must forward its exact registered reader without submitting work");
+    auto &runtime=static_cast<aq::ShuffleExchangeRuntime &>(*issued.runtime);
+    rejects([&]{runtime.get_shuffle_rdd(shuffle,{},foreign,stage);});
+    rejects([&]{runtime.get_shuffle_rdd(shuffle,{},source,input);});
+    const auto other=make<e::exchange::ShuffleExchangeExec>(make<c::HashPartitioning>(c::Expression::Children{k},3),input,e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS);
+    rejects([&]{runtime.get_shuffle_rdd(other,{},source,stage);});
+    rejects([&]{runtime.get_shuffle_rdd(shuffle,e::PartitionSpecs{std::make_shared<const e::CoalescedPartitionSpec>(0,2,1)},source,stage);});
+    check(issued.runtime->jobs==0 && input->rows==0,"ordinary reader view submitted or recomputed its source");
+}
 void concrete_shuffle_stage() {
     static_assert(!std::is_constructible_v<aq::NativeMaterializationMapStats, aq::ShuffleQueryStageExec::MapStatsPtr>);
     auto access=e::CurrentAccess::get();auto k=attribute();auto input=make<Input>(e::SparkPlan::Attributes{k});
@@ -660,6 +731,13 @@ public:
     CreationSession(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : QueryExecutionSession(access), fields_(std::move(args)) {}
     void Trace(cppgc::Visitor *visitor) const override { QueryExecutionSession::Trace(visitor); fields_.Trace(visitor); }
     auto configuration() const { return fields_.get<0>().get().get(); }
+    void enable_debug_context() const { debug_context_ = true; }
+    std::shared_ptr<lemo::SparkContext> spark_context() const override {
+        if (!debug_context_) return QueryExecutionSession::spark_context();
+        static const auto context = lemo::NativeSparkContext::create_native_safe(
+            +[]() -> lemo::util::CallSite { return {"broadcast forwarding fixture", "qualified payload"}; });
+        return context;
+    }
     std::shared_ptr<const lemo::sql::internal::SQLConf> sql_conf() const override { return configuration(); }
     aq::AdaptiveRulesHolder::Ptr adaptive_rules_holder() const override {
         auto rules = c::CurrentAccess::get().local(fields_.get<2>());
@@ -703,9 +781,20 @@ public:
     void check_for_batch(LogicalPtr) const override { throw Error("unused creation fixture batch checker"); }
     void analysis_error(e::PlanningBorrow<const e::QueryExecution>, c::PlanningFailure::Ptr) const override { throw Error("unused creation fixture analysis error"); }
 private:
+    mutable bool debug_context_ = false;
     mutable c::PlanningFields<c::QualifiedNative<c::NativeSQLConfLease>, cppgc::Member<const c::LocalRelationEvaluator>,
         cppgc::Member<const aq::AdaptiveRulesHolder>, cppgc::Member<const aq::CostEvaluator>, cppgc::Member<const e::SparkPlanner>> fields_;
 };
+void debug_broadcast_forwarding() {
+    const auto session=make<CreationSession>();
+    session->enable_debug_context();
+    const auto input=make<Input>(Attributes{attribute()},Children{},true,false,true);
+    auto active=session->activate_query();
+    const auto wrapper=make<e::debug::DebugExec>(input);
+    check(std::any_cast<TestValue>(wrapper->execute_broadcast_value()).value==23 &&
+        std::any_cast<TestValue>(wrapper->execute_broadcast_value()).value==23 && input->broadcasts==1,
+        "Debug preserves qualified native payload and initializes the child broadcast once");
+}
 class CreationPlan final : public aq::AdaptiveSparkPlanExec {
     struct GCArgs { BaseGCArgs base; std::tuple<std::vector<int>, cppgc::Member<const aq::ExchangeQueryStageExec>, bool> fields; };
     friend struct c::NodeFactory<CreationPlan>;
@@ -3013,10 +3102,24 @@ void NativeQualification<std::shared_ptr<stage_fixture::BroadcastRuntime>>::vali
 }
 
 }
-int main() {
+int main(int argc, char **argv) {
     try {
         lemo::execution::PlanningHeapHost host;
-        host.invoke([](lemo::execution::PlanningOwnerAccess &){stage_fixture::stage_contract();stage_fixture::concrete_shuffle_stage();stage_fixture::concrete_broadcast_stage();stage_fixture::logical_stage_strategy();stage_fixture::dynamic_join_selection();stage_fixture::adaptive_stage_creation();stage_fixture::adaptive_insertion_and_helpers();stage_fixture::adaptive_dpp_planning();stage_fixture::adaptive_assembly_dependencies();stage_fixture::adaptive_replanning_core();stage_fixture::adaptive_materialization_events();stage_fixture::adaptive_final_plan_action();stage_fixture::aqe_shuffle_coalescing();stage_fixture::optimize_shuffle_with_local_read();stage_fixture::optimize_skew_in_rebalance_partitions();stage_fixture::optimize_skewed_join();stage_fixture::logical_stats();stage_fixture::adaptive_empty_propagation();});
+        if (argc == 2 && std::string(argv[1]) == "--broadcast-forwarding") {
+            host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+                stage_fixture::stage_contract();
+                stage_fixture::debug_broadcast_forwarding();
+            });
+            host.collect(); host.close();
+            return 0;
+        }
+        if (argc == 2 && std::string(argv[1]) == "--shuffle-stage") {
+            host.invoke([](lemo::execution::PlanningOwnerAccess &) { stage_fixture::concrete_shuffle_stage(); stage_fixture::ordinary_shuffle_reader(); });
+            host.collect(); host.close();
+            return 0;
+        }
+        if (argc != 1) throw std::invalid_argument("unknown QueryStage test selection");
+        host.invoke([](lemo::execution::PlanningOwnerAccess &){stage_fixture::stage_contract();stage_fixture::debug_broadcast_forwarding();stage_fixture::concrete_shuffle_stage();stage_fixture::ordinary_shuffle_reader();stage_fixture::concrete_broadcast_stage();stage_fixture::logical_stage_strategy();stage_fixture::dynamic_join_selection();stage_fixture::adaptive_stage_creation();stage_fixture::adaptive_insertion_and_helpers();stage_fixture::adaptive_dpp_planning();stage_fixture::adaptive_assembly_dependencies();stage_fixture::adaptive_replanning_core();stage_fixture::adaptive_materialization_events();stage_fixture::adaptive_final_plan_action();stage_fixture::aqe_shuffle_coalescing();stage_fixture::optimize_shuffle_with_local_read();stage_fixture::optimize_skew_in_rebalance_partitions();stage_fixture::optimize_skewed_join();stage_fixture::logical_stats();stage_fixture::adaptive_empty_propagation();});
         host.collect();host.close();
         stage_fixture::query_stage_id_scope();stage_fixture::skew_join_wrapper_lifetime();stage_fixture::adaptive_assembly_lifetime();stage_fixture::adaptive_replanning_lifetime();stage_fixture::materialization_failure_group_lifetime();stage_fixture::adaptive_event_queue_lifetime();stage_fixture::adaptive_final_action_lifetime();stage_fixture::result_handler_stage();stage_fixture::publication_concurrency();stage_fixture::pinned_back_link_lifetime();stage_fixture::future_lifetime_contract();stage_fixture::managed_failure_future();stage_fixture::producer_close_during_collection();
     } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}

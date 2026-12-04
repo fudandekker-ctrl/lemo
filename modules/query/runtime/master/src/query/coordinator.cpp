@@ -92,6 +92,8 @@ struct NetworkCoordinator::Impl {
     fs::path job;
     std::shared_ptr<SqlExecutionDomain> domain;
     bool preparation_job = false;
+    std::set<uint32_t> exchange_preparation_roots;
+    PreparedExchangeOutputs prepared_exchanges;
     std::string query;
     NetworkOptions options;
     std::function<bool(const ValidatedAdaptivePlan &)> graph_install_abort_check;
@@ -813,6 +815,8 @@ struct NetworkCoordinator::Impl {
         };
         dag_callbacks.prepare = [&](uint32_t id) {
             if(!options.aqe_enabled){return;}
+            if (native_job_compilation && (native_job_compilation->action == NativeJobCompilation::Action::ExchangePreparation ||
+                    native_job_compilation->source_plan_selected)) return;
             if (table_mode) return;
             if (source_controls_replanning) {
                 if (!checked_stages.insert(id).second) return;
@@ -1085,6 +1089,29 @@ struct NetworkCoordinator::Impl {
             for(const auto &node:task_scheduler->worker_snapshot())
                 if(node.outputs_lost)lost.push_back(node.descriptor());
             for(const auto &worker:lost)dag_callbacks.worker_lost(worker);
+        }
+        if (!exchange_preparation_roots.empty()) {
+            check(preparation_job && domain && native_job &&
+                native_job_compilation->action == NativeJobCompilation::Action::ExchangePreparation,
+                "Exchange preparation requires its SQL-owned native action");
+            dag.run_exchanges(*task_scheduler, dag_callbacks, exchange_preparation_roots);
+            PreparedExchangeOutputs receipt;
+            receipt.definition = active_plan;
+            receipt.default_parallelism = task_scheduler->default_parallelism();
+            for (auto id : exchange_preparation_roots) {
+                auto current = outputs->materialization_snapshot(id);
+                check(current && current->generation && outputs->missing(id).empty(),
+                    "Exchange preparation has no complete selected output");
+                receipt.outputs.push_back(std::move(current));
+            }
+            {
+                std::lock_guard<SchedulingMutex<std::mutex>> lock(terminal_mutex);
+                check_cancelled();
+                terminal = true;
+            }
+            native_job->exchanges_prepared();
+            prepared_exchanges = std::move(receipt);
+            return {};
         }
         dag.run(*task_scheduler, dag_callbacks);
 
@@ -1580,6 +1607,8 @@ DeliveredQueryResult NetworkCoordinator::execute_result_impl(const ExecutionPlan
     return {std::move(artifact), std::move(impl_->remote_result_files),receipt.bytes,std::move(receipt.sha256),impl_->sealed_empty_result};
 }
 DeliveredQueryResult NetworkCoordinator::execute_result(const CompiledQuery &plan, QueryResultDelivery delivery) {
+    check(!plan.native_job || plan.native_job->action != NativeJobCompilation::Action::ExchangePreparation,
+        "Exchange preparation cannot enter result publication");
     impl_->native_job_compilation=plan.native_job;
     struct ReleaseNativeJob {std::shared_ptr<const NativeJobCompilation> &definition;
         ~ReleaseNativeJob(){definition.reset();}} release_native_job{impl_->native_job_compilation};
@@ -1595,6 +1624,8 @@ DeliveredQueryResult NetworkCoordinator::execute_result(std::shared_ptr<const Ex
 }
 DeliveredQueryResult NetworkCoordinator::execute_result(QueryExecutionDefinition definition, QueryResultDelivery delivery) {
     check(bool(definition.plan), "missing execution definition");
+    check(!definition.native_job || definition.native_job->action != NativeJobCompilation::Action::ExchangePreparation,
+        "Exchange preparation cannot enter result publication");
     impl_->adaptive_controller = std::move(definition.adaptive_controller);
     struct ReleaseController { std::shared_ptr<const AdaptiveControllerContext> &value;
         ~ReleaseController(){value.reset();} } release_controller{impl_->adaptive_controller};
@@ -1607,6 +1638,30 @@ DeliveredQueryResult NetworkCoordinator::execute_result(QueryExecutionDefinition
     struct ReleasePlanning { std::shared_ptr<const AdaptivePhysicalPlan> &context; ~ReleasePlanning(){context.reset();} } release{impl_->physical_plan};
     // Keep the argument owner alive while run borrows its plan reference.
     return execute_result_impl(definition.plan->plan(), delivery, definition.plan);
+}
+PreparedExchangeOutputs NetworkCoordinator::execute_exchanges(QueryExecutionDefinition definition) {
+    check(definition.plan && definition.native_job &&
+        definition.native_job->action == NativeJobCompilation::Action::ExchangePreparation &&
+        !definition.result_action_factory && !definition.adaptive_controller &&
+        !definition.native_job->preparation_stages.empty(), "missing native Exchange preparation action");
+    check(impl_->domain && impl_->preparation_job && !impl_->table_mode,
+        "Exchange preparation requires its retained SQL execution domain");
+    impl_->exchange_preparation_roots = std::set<uint32_t>(definition.native_job->preparation_stages.begin(),
+        definition.native_job->preparation_stages.end());
+    check(impl_->exchange_preparation_roots.size() == definition.native_job->preparation_stages.size(),
+        "Exchange preparation repeats a target");
+    impl_->native_job_compilation = std::move(definition.native_job);
+    impl_->physical_plan = std::move(definition.adaptive);
+    impl_->preparation_factory = std::move(definition.preparation);
+    struct Release {
+        Impl &impl;
+        ~Release() { impl.native_job_compilation.reset(); impl.physical_plan.reset(); impl.preparation_factory = {}; }
+    } release{*impl_};
+    run(definition.plan->plan(), definition.plan);
+    check(impl_->prepared_exchanges.definition &&
+        impl_->prepared_exchanges.outputs.size() == impl_->exchange_preparation_roots.size(),
+        "Exchange action returned without its selected outputs");
+    return std::move(impl_->prepared_exchanges);
 }
 fs::path NetworkCoordinator::execute(const CompiledQuery &plan) {
     return execute_result(plan,QueryResultDelivery::LocalFile).artifact;

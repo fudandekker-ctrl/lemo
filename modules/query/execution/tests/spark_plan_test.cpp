@@ -1580,7 +1580,7 @@ protected:
         const auto a = metadata(), b = static_cast<const AdapterChildProbe &>(other).metadata();
         if (std::get<3>(a) != std::get<3>(b) || std::get<4>(a) != std::get<4>(b) ||
             std::get<0>(a).size() != std::get<0>(b).size() || std::get<2>(a).size() != std::get<2>(b).size() ||
-            !std::get<1>(a)->fast_equals(*std::get<1>(b))) return false;
+            !(*std::get<1>(a) == *std::get<1>(b))) return false;
         for (size_t i = 0; i < std::get<0>(a).size(); ++i)
             if (!std::get<0>(a)[i]->fast_equals(*std::get<0>(b)[i])) return false;
         for (size_t i = 0; i < std::get<2>(a).size(); ++i)
@@ -2576,4 +2576,10 @@ void concurrent_lifecycle() {
 }
 
 }
-int main() { try { lemo::test::initialize_planner_conf(); lemo::test::physical::owner_run(run); lemo::test::physical::owner_run(codegen_support_definition); input_adapter_lifetimes(); concurrent_lifecycle(); std::cout << "SparkPlan tree and execution lifecycle contracts passed\n"; return 0; } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; } }
+int main(int argc, char **argv) { try { lemo::test::initialize_planner_conf();
+    if (argc == 2 && std::string(argv[1]) == "--broadcast-cache") {
+        lemo::test::physical::owner_run(input_adapter_definition);
+        input_adapter_lifetimes();
+        return 0;
+    }
+    if (argc != 1) throw std::invalid_argument("unknown SparkPlan test selection"); lemo::test::physical::owner_run(run); lemo::test::physical::owner_run(codegen_support_definition); input_adapter_lifetimes(); concurrent_lifecycle(); std::cout << "SparkPlan tree and execution lifecycle contracts passed\n"; return 0; } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; } }

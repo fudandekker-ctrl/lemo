@@ -67,6 +67,7 @@ public:
     // Native type-erasure bridge for generic broadcast delegation by reuse.
     // The same source prepare/wait/canonicalization/cache path owns both APIs.
     virtual std::any execute_broadcast_value() const final;
+    NativeBroadcastPayload execute_broadcast_payload() const;
     template<class T> std::shared_ptr<broadcast::Broadcast<T>> execute_broadcast() const {
         return std::any_cast<std::shared_ptr<broadcast::Broadcast<T>>>(execute_broadcast_value());
     }

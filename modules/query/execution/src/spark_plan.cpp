@@ -172,7 +172,10 @@ PlanningRDD::Ptr SparkPlan::execute_columnar() const {
     return execute_query([&] { reject_canonicalized_execution(); return execute_columnar_rdd_.get([&] { fields_.get<2>() = true; return do_execute_columnar(); }); });
 }
 std::any SparkPlan::execute_broadcast_value() const {
-    return execute_query([&] { reject_canonicalized_execution(); return execute_broadcast_.get([&] { fields_.get<2>() = true; return do_execute_broadcast(); }); });
+    return execute_broadcast_payload().value();
+}
+NativeBroadcastPayload SparkPlan::execute_broadcast_payload() const {
+    return execute_query([&] { reject_canonicalized_execution(); return execute_broadcast_.get_qualified([&] { fields_.get<2>() = true; return do_execute_broadcast(); }); });
 }
 SparkPlan::WriteRDDPtr SparkPlan::execute_write(const WriteFilesSpec &spec) const {
     return execute_query([&] { reject_canonicalized_execution(); return do_execute_write(spec); });

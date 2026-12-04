@@ -324,7 +324,8 @@ SparkPlan::Ptr AdaptiveSparkPlanExec::optimize_query_stage(SparkPlan::Ptr plan, 
         const auto applied = rule->apply(optimized);
         if (!applied) throw std::logic_error("AQE query stage rule returned no physical plan");
         auto result = applied;
-        if (c::CurrentAccess::get().cast<const AQEShuffleReadRule>(rule) && !applied->fast_equals(*optimized)) {
+        if (!supports_query_stage_rule_result(applied)) result = optimized;
+        if (result == applied && c::CurrentAccess::get().cast<const AQEShuffleReadRule>(rule) && !applied->fast_equals(*optimized)) {
             auto access = c::CurrentAccess::get();
             auto distribution = final ? required_distribution() : std::optional<PlanningBorrow<const c::Distribution>>{};
             const auto required = distribution ? *distribution : PlanningBorrow<const c::Distribution>(c::NodeFactory<c::UnspecifiedDistribution>::make(access));

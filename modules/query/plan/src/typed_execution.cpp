@@ -908,9 +908,14 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
     };
     const auto complete_partition_reads = [&](const NodeView &stage, const TaskView &task) {
         if (stage.tasks.size() == 1)
-            return std::all_of(task.input_ports.begin(),task.input_ports.end(),[](const auto &port) {
-                return port.kind == PartitionReadKind::Source || port.kind == PartitionReadKind::Gather ||
-                    port.kind == PartitionReadKind::Narrow;
+            return std::all_of(task.input_ports.begin(),task.input_ports.end(),[&](const auto &port) {
+                if (port.kind == PartitionReadKind::Source || port.kind == PartitionReadKind::Gather ||
+                        port.kind == PartitionReadKind::Narrow || port.kind == PartitionReadKind::Broadcast) return true;
+                if (port.kind != PartitionReadKind::Shuffle || port.inputs.empty()) return false;
+                const auto exchange=exchanges.find(port.exchange);
+                // A single reader is complete only when its actual authenticated
+                // inputs cover every mapper and original reducer, including empties.
+                return exchange!=exchanges.end() && shared_complete(task,port,0,exchange->second.second.buckets);
             });
         // Union concatenates parent partitions. A branch with one complete
         // input stays complete even when its Task now shares a larger Stage.

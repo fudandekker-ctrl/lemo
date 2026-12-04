@@ -34,6 +34,11 @@ public:
     virtual catalyst::Expression::Ptr normalize_key(const catalyst::Expression::Ptr &) const = 0;
     virtual PlanningBorrow<const catalyst::Literal> default_literal(const catalyst::Expression::Ptr &) const = 0;
     virtual bool hash_key_supported(const catalyst::Expression::Ptr &) const = 0;
+    // Broadcast keeps key evaluation inside the task-local Join. Unlike a
+    // Shuffle key it need not be evaluated in a preceding routing Project.
+    virtual bool broadcast_hash_key_supported(const catalyst::Expression::Ptr &key) const {
+        return hash_key_supported(key);
+    }
     virtual bool orderable_keys(const catalyst::Expression::Children &) const = 0;
     virtual PlanningBorrow<const catalyst::HintErrorHandler> hint_error_handler() const = 0;
 };

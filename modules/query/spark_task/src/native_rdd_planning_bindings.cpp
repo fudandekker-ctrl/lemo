@@ -212,7 +212,8 @@ void require_range_declaration(e::PlanningBorrow<const e::exchange::ShuffleExcha
     const auto range=exchange?e::CurrentAccess::get().cast<const c::RangePartitioning>(exchange->output_partitioning()):
         e::PlanningBorrow<const c::RangePartitioning>{};
     require(range && sort && sort->global() && parent &&
-        sort->child()->fast_equals(*exchange) && exchange->child()->fast_equals(*parent->region()) &&
+        sort->child()->fast_equals(*exchange) &&
+        (exchange->child()->fast_equals(*parent->region()) || exchange->child()->execute()==parent) &&
         same_attributes(exchange->output(),parent->region()->output()) &&
         range->num_partitions()>0 && range->num_partitions()<=4096 &&
         facts.partitioner()->ascending() && facts.partitioner()->num_partitions()<=range->num_partitions(),
@@ -690,8 +691,8 @@ e::PlanningBorrow<const NativeAggregatePlanningRDD> global_distinct_keys_produce
         same_attributes(parent->region()->output(), producer->region()->output()),
         "DISTINCT global keys require their actual local key producer");
     if (shuffle) {
-        const auto hash = access.cast<const c::HashPartitioning>(shuffle->region()->output_partitioning());
-        require(hash && shuffle->hash_binding() && hash->num_partitions() == shuffle->get_num_partitions(),
+        const auto hash = access.cast<const c::HashPartitioning>(shuffle->routing_partitioning());
+        require(hash && shuffle->hash_binding() && hash->num_partitions() == shuffle->handle()->num_partitions(),
             "DISTINCT keys require their actual complete Hash Shuffle");
         shuffle->handle()->validate(shuffle->dependency());
         shuffle->hash_binding()->validate(*hash, producer->region()->output(), shuffle->input_schema());
@@ -1220,11 +1221,11 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
         }
         if (shuffle) {
             shuffle->handle()->validate(shuffle->dependency());
-            if(groups.empty() || (is_sort && access.cast<const c::SinglePartition>(shuffle->region()->output_partitioning()))) {
-                require(access.cast<const c::SinglePartition>(shuffle->region()->output_partitioning()) &&
+            if(groups.empty() || (is_sort && access.cast<const c::SinglePartition>(shuffle->routing_partitioning()))) {
+                require(access.cast<const c::SinglePartition>(shuffle->routing_partitioning()) &&
                     shuffle->get_num_partitions()==1 && !shuffle->hash_binding(),"native global Final requires actual Single Shuffle domain");
             } else {
-                const auto hash=access.cast<const c::HashPartitioning>(shuffle->region()->output_partitioning());
+                const auto hash=access.cast<const c::HashPartitioning>(shuffle->routing_partitioning());
                 require(hash && shuffle->hash_binding(),"native grouped Final requires its actual qualified Hash reader");
                 shuffle->hash_binding()->validate(*hash,partial->region()->output(),shuffle->input_schema());
                 for(size_t i=0;i<shuffle->hash_binding()->input_ordinals().size();++i)

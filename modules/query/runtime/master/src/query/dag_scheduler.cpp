@@ -257,10 +257,13 @@ std::set<uint32_t> DAGScheduler::required_stages() const {
         if (stage.state == State::Running) return;
         for (auto parent : stage.parents) self(self, parent);
     };
-    visit(visit, plan_->result_stage);
+    if (exchange_roots_.empty()) visit(visit, plan_->result_stage);
+    else for (auto root : exchange_roots_) visit(visit, root);
     return required;
 }
 bool DAGScheduler::finished() const {
+    if (!exchange_roots_.empty()) return std::all_of(exchange_roots_.begin(), exchange_roots_.end(),
+        [&](auto id) { return stages_.at(id).state == State::Completed; });
     return stages_.at(plan_->result_stage).state == State::Completed;
 }
 std::optional<uint32_t> DAGScheduler::apply_fetch_failure(const TaskSetEvent &event,
@@ -478,5 +481,19 @@ void DAGScheduler::run(TaskSchedulerQuery &scheduler, const Callbacks &callbacks
         abort(false);
         throw;
     }
+}
+void DAGScheduler::run_exchanges(TaskSchedulerQuery &scheduler, const Callbacks &callbacks,
+        const std::set<uint32_t> &producers) {
+    require(!producers.empty() && exchange_roots_.empty(), "Exchange preparation requires fresh nonempty roots");
+    for (auto id : producers) {
+        const auto stage = std::find_if(plan_->stages.begin(), plan_->stages.end(),
+            [&](const auto &value) { return value.id == id; });
+        require(stage != plan_->stages.end() &&
+            !stage->table_output && !stage->exchanges.empty(), "Exchange preparation root is not an actual producer");
+    }
+    exchange_roots_ = producers;
+    // Keep the restricted roots through shutdown. Resetting them would allow
+    // an accidental later pump to submit the unprepared Result suffix.
+    run(scheduler, callbacks);
 }
 } // namespace lemo

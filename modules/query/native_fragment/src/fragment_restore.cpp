@@ -359,7 +359,7 @@ NativeLogicalPlan native_range_keys(duckdb::Connection &connection,std::shared_p
     const auto quote=[](const std::string &name) {
         std::string result="\"";for(char c:name){result+=c;if(c=='\"')result+='\"';}return result+'\"';
     };
-    NativeFragmentSource source;source.port=1;source.identity="__spark_range_key_input";
+    NativeFragmentSource source;source.port=unused_native_fragment_port(connection);source.identity="__spark_range_key_input";
     source.types.assign(input->types.begin(),input->types.end());
     for(const auto &name:input->names)source.names.push_back(name.GetIdentifierName());
     require(source.names.size()==source.types.size(),"Range key input width differs");
@@ -372,7 +372,7 @@ NativeLogicalPlan native_range_keys(duckdb::Connection &connection,std::shared_p
             " NULLS "+(order.nulls_first?"FIRST":"LAST")+"'";
     }
     key+=",''::VARCHAR,'ASC NULLS LAST')";
-    const std::string sql="SELECT "+std::string(retain_data?"*,":"")+key+" AS __spark_key FROM "+native_source_function(1)+"()";
+    const std::string sql="SELECT "+std::string(retain_data?"*,":"")+key+" AS __spark_key FROM "+native_source_function(source.port)+"()";
     NativeLogicalPlan result;
     register_native_fragment_source(connection,source);
     connection.context->RunFunctionInTransaction([&] {
@@ -385,7 +385,7 @@ NativeLogicalPlan native_range_keys(duckdb::Connection &connection,std::shared_p
         // unresolved. Source replacement compares the actual LogicalGet types.
         result.root->ResolveOperatorTypes();
         NativeFragmentInput binding;binding.source=source;binding.logical=std::move(input);
-        std::map<uint32_t,const NativeFragmentInput *> by_port{{1,&binding}};
+        std::map<uint32_t,const NativeFragmentInput *> by_port{{source.port,&binding}};
         rebind_owned_sources(connection,result.root,by_port,std::vector<d::LogicalType>(result.types.begin(),result.types.end()));
     });
     return result;

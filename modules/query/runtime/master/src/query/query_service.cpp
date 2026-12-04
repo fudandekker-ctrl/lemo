@@ -1,3 +1,4 @@
+#include "lemo/query/native_job.hpp"
 #include "lemo/common/compilation_diagnostic.hpp"
 #include "lemo/common/environment.hpp"
 #include "lemo/common/fingerprint.hpp"
@@ -1598,17 +1599,41 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                     for(auto it=owned_jobs.rbegin();it!=owned_jobs.rend();++it)
                         if((*it)->execution) {(*it)->execution->finish_shared_execution();break;}
                 }
+                std::optional<PreparedExchangeOutputs> prepared_exchanges;
+                PreparedExchangeOutputs run_exchanges(CompiledQuery compiled, const std::vector<uint32_t> &targets) override {
+                    require(compiled.native_job && !targets.empty(), "Exchange preparation requires a native Job and targets");
+                    auto native = std::make_shared<NativeJobCompilation>(*compiled.native_job);
+                    require(native->action == NativeJobCompilation::Action::Result,
+                        "Exchange preparation requires an ordinary read computation");
+                    native->action = NativeJobCompilation::Action::ExchangePreparation;
+                    native->preparation_stages = targets;
+                    native->make_result_observer = {};
+                    compiled.native_job = std::move(native);
+                    compiled.result_action_factory.reset();
+                    compiled.adaptive.reset(); // The continuation consumes these facts; this prefix is fixed.
+                    prepared_exchanges.reset();
+                    (void)run_preparation(std::move(compiled), true);
+                    require(prepared_exchanges.has_value(), "Exchange preparation returned without a receipt");
+                    auto result = std::move(*prepared_exchanges);
+                    prepared_exchanges.reset();
+                    return result;
+                }
                 DeliveredQueryResult run_job(CompiledQuery compiled) override {
+                    require(!compiled.native_job || compiled.native_job->action != NativeJobCompilation::Action::ExchangePreparation,
+                        "Exchange preparation requires its explicit action entry");
+                    return run_preparation(std::move(compiled), false);
+                }
+                DeliveredQueryResult run_preparation(CompiledQuery compiled, bool exchanges) {
                     struct ReadGuard {
                         std::shared_ptr<ExecutionLifecycle> lifecycle;
                         ~ReadGuard() {if(lifecycle)try {lifecycle->finish(false);}catch(...) {}}
                     } read_guard{compiled.lifecycle};
                     check_cancelled();
                     require(bool(compiled.validation),"preparation Job requires a validated definition");
-                    bool preparation_action=false;
+                    bool preparation_action=exchanges;
                     for (const auto &stage : compiled.stages) {
                         require(!stage.table_output,"preparation Job cannot acquire table-write responsibilities");
-                        if(stage.id==compiled.result_stage) {
+                        if(stage.id==compiled.result_stage && !exchanges) {
                             const bool range=stage.native_fragment && is_native_range_sample(*stage.native_fragment);
                             const bool subquery=compiled.subquery_preparation &&
                                 compiled.subquery_preparation->matches(compiled.validation,compiled.result_stage);
@@ -1657,6 +1682,12 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                             if (query->execution == execution) query->execution.reset();
                         }
                     } uninstall{service, query, execution};
+                    if (exchanges) {
+                        prepared_exchanges = execution->execute_exchanges(std::move(definition));
+                        check_cancelled();
+                        if(read_guard.lifecycle)read_guard.lifecycle->finish(true);
+                        return {};
+                    }
                     auto factory = std::move(definition.result_action_factory);
                     auto result = [&] {
                         if (!factory) return execution->execute_result(std::move(definition), QueryResultDelivery::LocalFile);

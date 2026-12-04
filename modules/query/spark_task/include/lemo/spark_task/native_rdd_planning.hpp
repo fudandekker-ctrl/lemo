@@ -12,9 +12,12 @@
 
 namespace lemo::execution::window { class WindowGroupLimitExec; }
 namespace lemo::execution { class LocalTableScanExec; }
+namespace lemo::execution::adaptive { class AQEShuffleReadExec; }
+namespace lemo::execution::exchange { class BroadcastExchangeExec; }
 namespace lemo {
 // Preserve actual observation owners while detaching ordinary native PP regions.
 execution::SparkPlan::Ptr clone_native_region(execution::SparkPlan::Ptr);
+execution::PlanningBorrow<const execution::exchange::BroadcastExchangeExec> native_broadcast_exchange(execution::SparkPlan::Ptr);
 class NativeLocalRelationData;
 // Fragment budgets/leaf parallelism apply to partition execution only. Direct
 // collection shares the same immutable native data and schema/NULL proof.
@@ -327,13 +330,17 @@ public:
 class NativeShuffledPlanningRDD final : public NativeBatchPlanningRDD {
     struct GCArgs { BaseGCArgs base; std::tuple<cppgc::Member<const NativeHashShuffleBinding>,
         cppgc::Member<const execution::CollectLimitExec>, cppgc::Member<const execution::TakeOrderedAndProjectExec>,
-        cppgc::Member<const NativeRangeShuffleBinding>, cppgc::Member<const execution::CollectTailExec>> fields; };
+        cppgc::Member<const NativeRangeShuffleBinding>, cppgc::Member<const execution::CollectTailExec>,
+        cppgc::Member<const execution::exchange::ShuffleExchangeLike>> fields; };
     friend struct catalyst::NodeFactory<NativeShuffledPlanningRDD>;
     using InternalOrigin = std::variant<std::monostate, execution::PlanningBorrow<const execution::CollectLimitExec>,
         execution::PlanningBorrow<const execution::TakeOrderedAndProjectExec>, execution::PlanningBorrow<const execution::CollectTailExec>>;
     static GCArgs prepare(execution::PlanningOwnerAccess &, execution::SparkPlan::Ptr, Ptr,
         std::shared_ptr<NativeBatchShuffleDependency>, NativePlanningServicesAttachment,
         NativeHashShuffleBinding::Ptr, InternalOrigin = {}, NativeRangeShuffleBinding::Ptr = {});
+    static GCArgs prepare(execution::PlanningOwnerAccess &,
+        execution::PlanningBorrow<const execution::adaptive::AQEShuffleReadExec>,
+        execution::PlanningBorrow<const NativeShuffledPlanningRDD>);
 public:
     NativeShuffledPlanningRDD(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : NativeBatchPlanningRDD(access, std::move(args.base)), fields_(std::move(args.fields)) {}
@@ -341,6 +348,8 @@ public:
     std::shared_ptr<NativeShuffledRDD> typed_core() const;
     NativeHashShuffleBinding::Ptr hash_binding() const;
     NativeRangeShuffleBinding::Ptr range_binding() const;
+    execution::PlanningBorrow<const execution::exchange::ShuffleExchangeLike> actual_exchange() const;
+    execution::PlanningBorrow<const catalyst::Partitioning> routing_partitioning() const;
     execution::PlanningBorrow<const execution::CollectLimitExec> collect_origin() const;
     execution::PlanningBorrow<const execution::CollectTailExec> tail_origin() const;
     execution::PlanningBorrow<const execution::TakeOrderedAndProjectExec> take_ordered_origin() const;
@@ -354,7 +363,7 @@ public:
 private:
     catalyst::PlanningFields<cppgc::Member<const NativeHashShuffleBinding>, cppgc::Member<const execution::CollectLimitExec>,
         cppgc::Member<const execution::TakeOrderedAndProjectExec>, cppgc::Member<const NativeRangeShuffleBinding>,
-        cppgc::Member<const execution::CollectTailExec>> fields_;
+        cppgc::Member<const execution::CollectTailExec>, cppgc::Member<const execution::exchange::ShuffleExchangeLike>> fields_;
 };
 class NativeBroadcastJoinPlanningRDD final : public NativeBatchPlanningRDD {
     struct GCArgs { BaseGCArgs base; std::tuple<cppgc::Member<const NativeBatchPlanningRDD>,
@@ -368,6 +377,7 @@ public:
     Ptr stream() const;
     Ptr build() const;
     bool is_nested_loop() const;
+    bool has_computed_keys() const;
     execution::joins::NativeBroadcastJoinSides sides() const;
     bool build_left() const;
     // Logical left/right order is independent of the streamed/build roles.

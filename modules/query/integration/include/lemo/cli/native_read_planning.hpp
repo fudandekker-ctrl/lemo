@@ -67,6 +67,8 @@ struct NativeReadPlanningConfiguration {
     // Optional external composition for the admitted source Hash action.
     // Consumed during compilation on the planning owner.
     NativeAdaptiveRevisionDriverDecorator decorate_source_revision;
+    // Materialize source Exchanges before sampling the AQE-selected Range child.
+    bool source_preparation_aqe = false;
 };
 class NativeReadPlanningApplication final {
 public:

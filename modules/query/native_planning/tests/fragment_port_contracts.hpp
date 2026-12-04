@@ -28,9 +28,15 @@ inline void verify_native_range_key_contracts() {
         }
         return values;
     };
-    for(bool retain:{false,true})for(bool resample:{false,true}) {
+    for(bool occupied:{false,true})for(bool retain:{false,true})for(bool resample:{false,true}) {
         if(retain && resample)continue;
         d::Connection connection(database);
+        const NativeFragmentSource prior{1,"__native_shuffle_input",{"k"},{d::LogicalType::BIGINT}};
+        const NativeFragmentSource second{2,"another_input",{"other"},{d::LogicalType::VARCHAR}};
+        if(occupied) {
+            register_native_fragment_source(connection,prior);
+            register_native_fragment_source(connection,second);
+        }
         d::Parser parser(*connection.context);parser.ParseQuery("SELECT k FROM "+rows);
         auto input=std::make_shared<NativeLogicalPlan>(plan_native_query(connection,std::move(parser.statements[0])));
         NativeLogicalPlan planned;
@@ -47,6 +53,16 @@ inline void verify_native_range_key_contracts() {
             "create_sort_key(k,'ASC NULLS FIRST',''::VARCHAR,'ASC NULLS LAST') FROM "+rows);
         if(collect(*actual)!=collect(*expected))
             throw std::runtime_error("Range key binding changed DuckDB keys, NULLs or duplicate rows");
+        if(occupied) {
+            // Both original contracts remain immutable after nested binding.
+            register_native_fragment_source(connection,prior);
+            register_native_fragment_source(connection,second);
+            auto forged=prior;forged.identity="forged_after_range";
+            bool rejected=false;
+            try { register_native_fragment_source(connection,forged); }
+            catch(const std::invalid_argument &) { rejected=true; }
+            if(!rejected)throw std::runtime_error("Range proxy weakened original source identity rejection");
+        }
     }
 }
 inline void verify_fragment_port_contracts() {
