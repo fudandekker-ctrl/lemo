@@ -148,14 +148,19 @@ metric::SQLMetric::Ptr GenerateExec::native_output_rows_metric(const std::shared
     if (native_observation_) return access.local(native_observation_)->native_output_rows_metric(expected_context);
     const auto explode = access.cast<const catalyst::ExplodeBase>(generator());
     const auto inline_generator = access.cast<const catalyst::Inline>(generator());
-    if (!inline_generator && (!explode || (!access.cast<const catalyst::Explode>(generator()) &&
+    const auto stack = access.cast<const catalyst::Stack>(generator());
+    if (!stack && !inline_generator && (!explode || (!access.cast<const catalyst::Explode>(generator()) &&
             !access.cast<const catalyst::PosExplode>(generator())))) return {};
     if (!generator()->resolved() ||
             (inline_generator && inline_generator->check_input_data_types().is_failure())) return {};
-    const auto input = inline_generator ? inline_generator->child() : explode->child();
-    const auto type = input->data_type().id();
-    if (type != duckdb::LogicalTypeId::LIST && type != duckdb::LogicalTypeId::ARRAY &&
-            !(explode && type == duckdb::LogicalTypeId::MAP)) return {};
+    if (stack) {
+        if (!stack->binding_matches_input() || stack->num_rows() <= 0) return {};
+    } else {
+        const auto input = inline_generator ? inline_generator->child() : explode->child();
+        const auto type = input->data_type().id();
+        if (type != duckdb::LogicalTypeId::LIST && type != duckdb::LogicalTypeId::ARRAY &&
+                !(explode && type == duckdb::LogicalTypeId::MAP)) return {};
+    }
     // An unhosted PP fixture has no source SQLMetric to update. A captured
     // Session with a missing Context still fails through metrics(), as before.
     auto session = access.local(metrics_.get<0>());
