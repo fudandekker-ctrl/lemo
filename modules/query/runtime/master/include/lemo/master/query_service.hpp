@@ -18,7 +18,7 @@ using ClusterJobPlanResolver = std::function<CompiledQuery(const NativeQuery &, 
 using ClusterNativeDescribeResolver = std::function<NativeAnalysisResult(const NativeAnalysisRequest &, const std::string &, const PlanningCheck &)>;
 using ClusterSchemaResolver = std::function<std::string(const std::string &)>;
 using ClusterReadContextResolver = std::function<std::vector<SourceBinding>(const std::vector<std::string> &, const std::string &, const PlanningCheck &)>;
-using ClusterWriteReceiptResolver = std::function<std::string(const std::string &, const std::string &)>;
+using ClusterWriteReceiptResolver = std::function<std::string(const std::string &, const std::string &, const PlanningCheck &)>;
 using ClusterWriteResolver = std::function<PreparedClusterWrite(const StatementPlan &, uint32_t,
                                                                const std::string &, const std::string &, bool, const PlanningCheck &, PlanningJobExecutor &)>;
 struct QueryConsumptionOptions {

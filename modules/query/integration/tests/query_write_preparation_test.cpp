@@ -15,6 +15,10 @@ static_assert(!Complete<lemo::CatalogClient>::value && !Complete<lemo::CatalogSt
 #include "lemo/plan/statement.hpp"
 #include "description_rpc_fixture.hpp"
 #include "../../../../tests/native_query_fixture.hpp"
+#include <atomic>
+#include <condition_variable>
+#include <future>
+#include <mutex>
 #include <iostream>
 #include <vector>
 namespace {
@@ -100,6 +104,88 @@ void target_description_cancellation() {
             "normal target descriptions did not reach input compilation with fixed identity");
     }
 }
+void receipt_lookup_cancellation() {
+    using namespace std::chrono_literals;
+    class ReceiptPeer final : public wire::Metadata::Service {
+        std::mutex mutex_;std::condition_variable changed_;
+        bool entered_=false,opened_=false,exited_=false;
+        std::unique_ptr<grpc::Server> server_;
+    public:
+        Endpoint endpoint;std::atomic<unsigned> calls{0};std::atomic<bool> wrong_identity{false};
+        std::string state="committed";bool conflict=false;
+        void set_state(const std::string &value){std::lock_guard<std::mutex> lock(mutex_);state=value;}
+        void set_conflict(){std::lock_guard<std::mutex> lock(mutex_);conflict=true;}
+        ReceiptPeer() {
+            grpc::ServerBuilder builder;int port=0;
+            builder.AddListeningPort("127.0.0.1:0",grpc::InsecureServerCredentials(),&port);builder.RegisterService(this);
+            server_=builder.BuildAndStart();check(bool(server_) && port,"receipt peer failed to listen");
+            endpoint={"127.0.0.1",static_cast<uint16_t>(port)};
+        }
+        ~ReceiptPeer(){open();server_->Shutdown();server_->Wait();}
+        void open(){std::lock_guard<std::mutex> lock(mutex_);opened_=true;changed_.notify_all();}
+        void await(){std::unique_lock<std::mutex> lock(mutex_);
+            check(changed_.wait_for(lock,5s,[&]{return entered_;}),"receipt RPC did not enter");}
+        bool held(){std::lock_guard<std::mutex> lock(mutex_);return entered_ && !opened_ && !exited_;}
+        grpc::Status LookupWriteReceipt(grpc::ServerContext *,const wire::WriteReceiptRequest *request,
+            wire::WriteReceiptResponse *response) override {
+            ++calls;
+            if(!request->principal().empty() || (request->operation()!="original-operation" && request->operation()!="independent"))
+                wrong_identity=true;
+            if(request->operation()=="original-operation") {
+                std::unique_lock<std::mutex> lock(mutex_);entered_=true;changed_.notify_all();
+                changed_.wait(lock,[&]{return opened_;});exited_=true;
+            }
+            std::lock_guard<std::mutex> reply_lock(mutex_);
+            if(conflict){response->mutable_error()->set_sqlstate("40001");response->mutable_error()->set_message("fixture conflict");return grpc::Status::OK;}
+            response->set_state(state);
+            if(state=="committed") {
+                auto *receipt=response->mutable_receipt();receipt->set_operation(request->operation());
+                receipt->set_table_id("fixed-table");receipt->set_metadata("file:///fixed.metadata.json");
+                receipt->set_revision(7);receipt->set_rows(42);
+            }
+            return grpc::Status::OK;
+        }
+    } peer;
+    unsigned authorized=0;
+    QueryWriteReceiptLookup lookup([&](const std::string &principal){check(principal=="reader","receipt principal changed");++authorized;},
+        peer.endpoint,true);
+    CancellationSource stop;
+    auto pending=std::async(std::launch::async,[&] {
+        try {(void)lookup("original-operation","reader",CancellationContext{}.with(stop.token()));}
+        catch(const Cancelled &) {return true;}
+        return false;
+    });
+    struct Open {ReceiptPeer &peer;~Open(){peer.open();}} release{peer};
+    peer.await();stop.cancel();
+    check(pending.wait_for(3s)==std::future_status::ready && pending.get(),"receipt RPC did not cancel before its original deadline");
+    check(peer.held(),"receipt cancellation required remote completion");
+    const auto count=peer.calls.load(),auth=authorized;bool rejected=false;
+    try {(void)lookup("original-operation","reader",CancellationContext{}.with(stop.token()));}
+    catch(const Cancelled &) {rejected=true;}
+    check(rejected && peer.calls==count && authorized==auth,"pre-cancelled receipt authorized or dispatched");
+    wire::WriteReceiptResponse result;
+    check(result.ParseFromString(lookup("independent","reader")) && result.state()=="committed" &&
+        result.receipt().operation()=="independent","cancel affected independent receipt lookup");
+    peer.open();
+    check(result.ParseFromString(lookup("original-operation","reader")) && result.state()=="committed" &&
+        result.receipt().operation()=="original-operation" && result.receipt().table_id()=="fixed-table" &&
+        result.receipt().revision()==7 && result.receipt().rows()==42 && !peer.wrong_identity,
+        "cancel changed original operation or durable receipt outcome");
+    // Requests below run serially; the fixture changes replies only between calls.
+    for(const auto &state:{"unknown","preparing","ready","committing","aborted"}) {
+        peer.set_state(state);
+        check(result.ParseFromString(lookup("independent","reader")) && result.state()==state && !result.has_receipt(),
+            "read-only receipt lookup changed intermediate/unknown state");
+    }
+    peer.set_conflict();
+    check(result.ParseFromString(lookup("independent","reader")) && result.error().sqlstate()=="40001" &&
+        result.error().message()=="fixture conflict","receipt lookup changed structured metadata error");
+    const auto before=peer.calls.load();bool denied=false;
+    QueryWriteReceiptLookup forbidden([](const std::string &){throw ClusterQueryError("42501","denied");},peer.endpoint,true);
+    try {(void)forbidden("original-operation","reader");}
+    catch(const ClusterQueryError &error) {denied=error.sqlstate=="42501";}
+    check(denied && peer.calls==before,"denied receipt lookup contacted metadata");
+}
 void copied_receipt_callbacks() {
     struct Denied {};
     struct Authorize {
@@ -131,6 +217,6 @@ void schema_rejects_before_dispatch() {
 }
 }
 int main() {
-    try { target_description_cancellation(); cancellation_and_authorization(); copied_receipt_callbacks(); schema_rejects_before_dispatch(); return 0; }
+    try { target_description_cancellation(); cancellation_and_authorization(); receipt_lookup_cancellation(); copied_receipt_callbacks(); schema_rejects_before_dispatch(); return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

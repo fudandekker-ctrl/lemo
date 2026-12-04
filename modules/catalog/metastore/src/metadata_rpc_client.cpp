@@ -54,11 +54,11 @@ wire::MetadataAddColumnRequest schema_request(const MetadataAddColumn &value) {
     q.set_column_name(value.name);*q.mutable_column_type()=protobuf::to_wire(value.type);return q;
 }
 }
-std::string MetadataClient::lookup_write_receipt(const std::string &operation) {
+std::string MetadataClient::lookup_write_receipt(const std::string &operation,const CancellationContext &cancelled) {
     wire::WriteReceiptRequest request;
     request.set_operation(operation);
     return exchange<wire::WriteReceiptResponse>(endpoint_, request,
-        &wire::Metadata::Stub::LookupWriteReceipt, 5000).SerializeAsString();
+        &wire::Metadata::Stub::LookupWriteReceipt, 5000,cancelled).SerializeAsString();
 }
 std::string MetadataClient::schema_control(const std::string &request) {
     wire::SchemaControlRequest q;if(request.size()>1024*1024 || !q.ParseFromString(request))throw std::invalid_argument("invalid Schema control request");

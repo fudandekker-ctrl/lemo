@@ -179,13 +179,17 @@ std::string QuerySchemaControl::operator()(const std::string &bytes) const { ret
 QueryWriteReceiptLookup::QueryWriteReceiptLookup(QueryWritePreparer::Authorize authorize,
     std::optional<Endpoint> catalog_endpoint, bool iceberg_metadata)
     : lookup_([authorize=std::move(authorize),catalog_endpoint=std::move(catalog_endpoint),iceberg_metadata]
-            (const std::string &operation,const std::string &principal) {
+            (const std::string &operation,const std::string &principal,const PlanningCheck &check) {
+                if(check)check();
                 authorize(principal);
                 if (!iceberg_metadata || !catalog_endpoint)
                     throw lemo::ClusterQueryError("0A000", "write receipt lookup requires managed Iceberg");
-                return lemo::MetadataClient(*catalog_endpoint).lookup_write_receipt(operation);
+                if(check)check();
+                auto result=lemo::MetadataClient(*catalog_endpoint).lookup_write_receipt(operation,check);
+                if(check)check();
+                return result;
             }) {}
-std::string QueryWriteReceiptLookup::operator()(const std::string &operation, const std::string &principal) const {
-    return lookup_(operation, principal);
+std::string QueryWriteReceiptLookup::operator()(const std::string &operation, const std::string &principal, const PlanningCheck &check) const {
+    return lookup_(operation, principal,check);
 }
 } // namespace lemo

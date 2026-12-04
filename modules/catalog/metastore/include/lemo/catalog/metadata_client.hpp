@@ -6,7 +6,7 @@
 namespace lemo {
 class MetadataClient {
   public:
-    std::string lookup_write_receipt(const std::string &operation);
+    std::string lookup_write_receipt(const std::string &operation, const CancellationContext & = {});
     std::string schema_control(const std::string &request);
     MetadataRead add_nullable_column(const MetadataAddColumn &);
     std::string schema_change_status(const MetadataAddColumn &);
