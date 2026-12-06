@@ -298,7 +298,7 @@
 | 280 | `CreateFunction` | CreateFunctionCommand → ExecutedCommandExec | 已解析且限定为 V1 会话目录的目标已按固定 Spark ResolveSessionCatalog 转换合同接入现有命令和 PP。本地转换在物理策略，保留类名、资源、IF NOT EXISTS 和 replace，使用原限定标识。 旧命令 run 仍缺生产函数宿主。未编译或运行。 |
 | 281 | `CreateUserDefinedFunction` | CreateSQLFunctionCommand → ExecutedCommandExec | 阻塞。现有 SQL 函数命令已有分派，缺对函数语言、参数、返回类型和函数体的分析转换。 本轮静态核对，未编译或运行。 |
 | 282 | `DropFunction` | DropFunctionCommand → ExecutedCommandExec | 已解析且限定为 V1 会话目录的目标已按固定 Spark ResolveSessionCatalog 转换合同接入现有命令和 PP。本地转换在物理策略，保留原限定标识和 IF EXISTS；不存在时的 Noop 仍归分析规则。 旧命令 run 仍缺生产函数宿主。未编译或运行。 |
-| 283 | `AnalyzeTables` | AnalyzeTablesCommand → ExecutedCommandExec | 阻塞。缺将解析后的命名空间与 noScan 转交旧版数据库统计命令的转换。 本轮静态核对，未编译或运行。 |
+| 283 | `AnalyzeTables` | AnalyzeTablesCommand → ExecutedCommandExec | 已解析的内置 V1 会话数据库接入现有命令，保留数据库名和 noScan。参照固定 Spark ResolveSessionCatalog 的 ResolvedV1Database；本地使用已有 catalog manager 配置。上游 CatalogExtension 形态与现有命令的统计宿主仍待接入。未编译或运行。 |
 | 284 | `DropView` | DropTempViewCommand / DropTableCommand → ExecutedCommandExec | 已解析形态在本地物理策略接线。沿用固定 Spark ResolveSessionCatalog 的 FakeSystemCatalog 临时视图路径及 V1 持久视图路径，保留限定标识与 IF EXISTS，禁止 purge。两种命令的生产目录宿主仍待接入。 未编译或运行。 |
 | 285 | `AlterViewAs` | 待视图命令适配 | 阻塞。缺视图查询分析转换，且现有 AlterViewAsCommand 的 RunnableCommandRole 与 ExecutedCommandExec 的构造角色不兼容。 本轮静态核对，未编译或运行。 |
 | 286 | `AlterViewSchemaBinding` | AlterViewSchemaBindingCommand → ExecutedCommandExec | 已解析视图沿固定 Spark ResolveSessionCatalog 的 ResolvedViewIdentifier 约束接入现有命令，保留 schema 绑定模式。持久视图识别及现有命令的生产目录宿主仍待接入。未编译或运行。 |

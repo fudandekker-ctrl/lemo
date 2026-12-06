@@ -21,6 +21,7 @@
 #include "lemo/execution/local_table_scan_exec.hpp"
 #include "lemo/execution/spark_strategies.hpp"
 #include "lemo/execution/command/executed_command_exec.hpp"
+#include "lemo/execution/command/database_descriptions.hpp"
 #include "lemo/execution/command/alter_view_schema_binding_command.hpp"
 #include "lemo/catalyst/plans/logical/catalog_relation_descriptions.hpp"
 #include "lemo/catalyst/plans/logical/v2_view_commands.hpp"
@@ -355,6 +356,21 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         const auto session = active_session();
         const auto command = c::NodeFactory<command::RefreshFunctionCommand>::make(access,
             std::optional<std::string>(names.front()), identifier->name());
+        return {c::NodeFactory<command::ExecutedCommandExec>::make(access, command, session)};
+    }
+    if (const auto analyze = access.cast<const c::AnalyzeTables>(plan)) {
+        const auto resolved = access.cast<const c::ResolvedNamespace>(analyze->namespace_plan());
+        if (!resolved) return {};
+        const auto session = active_session();
+        const auto catalog = resolved->catalog();
+        const auto manager = session->analyzer()->catalog_manager();
+        if (!c::CatalogV2Util::is_session_catalog(catalog) ||
+            manager->settings()->v2_session_catalog_implementation() != "builtin")
+            throw UnsupportedQueryExecutionPath("ANALYZE TABLES requires the built-in V1 session catalog");
+        if (resolved->name_space().size() != 1)
+            throw UnsupportedQueryExecutionPath("ANALYZE TABLES requires one database in the session catalog");
+        const auto command = c::NodeFactory<command::AnalyzeTablesCommand>::make(access,
+            std::optional<std::string>(resolved->name_space().front()), analyze->no_scan());
         return {c::NodeFactory<command::ExecutedCommandExec>::make(access, command, session)};
     }
     if (const auto show = access.cast<const c::ShowViews>(plan)) {
