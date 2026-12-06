@@ -261,6 +261,7 @@
 | 243 | `UnresolvedIdentifier` | ResolvedIdentifier → 命令 PP | ResolveCatalogs 保留目录与标识符归属，允许临时视图时保留其 FakeSystemCatalog 特殊路径。变量命令限定仍明确拒绝。 本轮静态核对，未编译或运行。 |
 | 244 | `UnresolvedFunctionName` | ResolvedPersistentFunc / ResolvedNonPersistentFunc | ResolveFunctions 解析临时/非持久或 catalog 持久函数；只提供父命令输入，具体函数命令分派独立。 本轮静态核对，未编译或运行。 |
 | 245 | `ResolvedPersistentFunc` | 待函数命令分派 | 阻塞。ResolveFunctions 已保存 FunctionCatalog、标识符与函数实例，现有 DataSourceV2Strategy 未接对应函数操作分支。 本轮静态核对，未编译或运行。 |
+| 246 | `ResolvedNonPersistentFunc` | 待旧版函数命令分派 | 阻塞。保留解析后函数名和函数实例，缺将父命令降为可由 ExecutedCommandExec 消费的会话命令的分支。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
