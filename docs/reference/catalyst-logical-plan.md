@@ -302,6 +302,7 @@
 | 284 | `DropView` | DropTempViewCommand 或持久目录操作 | 阻塞。缺区分临时和持久视图的分析分派，临时视图命令单独已有物理分派。 本轮静态核对，未编译或运行。 |
 | 285 | `AlterViewAs` | 待视图命令适配 | 阻塞。缺视图查询分析转换，且现有 AlterViewAsCommand 的 RunnableCommandRole 与 ExecutedCommandExec 的构造角色不兼容。 本轮静态核对，未编译或运行。 |
 | 286 | `AlterViewSchemaBinding` | AlterViewSchemaBindingCommand → ExecutedCommandExec | 阻塞。旧绑定模式命令已有物理分派，缺从已解析视图构造它的规则。 本轮静态核对，未编译或运行。 |
+| 287 | `CreateView` | 待视图命令适配 | 阻塞。缺从逻辑声明构造带分析状态的视图命令，且现有 CreateViewCommand 的 runnable 角色无法直接交给 ExecutedCommandExec。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
