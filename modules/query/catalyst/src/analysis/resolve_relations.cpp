@@ -25,6 +25,7 @@
 #include "lemo/catalyst/plans/logical/view.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/expressions/subquery_expression.hpp"
 #include "lemo/catalyst/analysis/analysis_context.hpp"
 #include "lemo/catalyst/analysis/resolver/analyzer_bridge_state.hpp"
 namespace lemo::catalyst {
@@ -54,12 +55,12 @@ PlanningBorrow<const ResolvedTable> lookup_ddl_table(const RelationResolution &r
 }
 } // namespace
 ResolveRelations::GCArgs ResolveRelations::prepare(PlanningOwnerAccess &access,PlanningBorrow<const RelationResolution> relations,
-        ViewResolution::ResolveChild resolve, ViewResolution::CheckChild check) {
+        ViewResolution::ResolveChild resolve, ViewResolution::CheckChild check, EvaluateTimestamp timestamp) {
     std::string name="org.apache.spark.sql.catalyst.analysis.Analyzer$ResolveRelations";
     if (!relations) throw std::invalid_argument("null ResolveRelations RelationResolution");
     if (bool(resolve) != bool(check)) throw std::invalid_argument("ViewResolution requires both original Analyzer callbacks");
     return {std::move(name),{access.member(relations), FieldCodec<ViewResolution::ResolveChild>::store(access, resolve),
-        FieldCodec<ViewResolution::CheckChild>::store(access, check)}};
+        FieldCodec<ViewResolution::CheckChild>::store(access, check), FieldCodec<EvaluateTimestamp>::store(access, timestamp)}};
 }
 LogicalPlan::Ptr ResolveRelations::resolve_views(const Ptr &plan) const {
     auto access = CurrentAccess::get();
@@ -98,13 +99,28 @@ LogicalPlan::Ptr ResolveRelations::apply(const Ptr &plan) const {
                 return relation ? std::optional<Ptr>(resolve_views(*relation)) : std::nullopt;
             }
             const auto access = CurrentAccess::get();
-            if (const auto travel = access.cast<const RelationTimeTravel>(node);
-                    travel && !travel->timestamp() && travel->version()) {
+            if (const auto travel = access.cast<const RelationTimeTravel>(node)) {
                 const auto input = access.cast<const UnresolvedRelation>(travel->relation());
                 if (!input) return {};
-                // Keep the version in the relation cache key and out of the
-                // single-pass bridge, which keys only on the unresolved input.
-                return relation_resolution()->resolve_relation(input, TimeTravelSpec{AsOfVersion{*travel->version()}});
+                std::optional<TimeTravelSpec> spec;
+                if (const auto timestamp = travel->timestamp()) {
+                    const auto expression = *timestamp;
+                    if (!expression->resolved() || SubqueryExpression<LogicalPlan>::has_subquery(*expression))
+                        return {};
+                    if (travel->version())
+                        throw AnalysisException("INVALID_TIME_TRAVEL_SPEC", "42K0E", {}, travel->origin(),
+                            "Cannot specify both version and timestamp");
+                    const auto evaluate = evaluate_timestamp();
+                    if (!evaluate || expression->data_type().id() != duckdb::LogicalTypeId::TIMESTAMP_TZ)
+                        return {};
+                    spec = AsOfTimestamp{evaluate(expression)};
+                } else if (travel->version()) {
+                    spec = AsOfVersion{*travel->version()};
+                } else {
+                    return {};
+                }
+                // The single-pass bridge keys only on the unresolved input.
+                return relation_resolution()->resolve_relation(input, spec);
             }
             if (const auto table = access.cast<const UnresolvedTable>(node)) {
                 const auto &name = table->multipart_identifier();
@@ -147,8 +163,6 @@ LogicalPlan::Ptr ResolveRelations::apply(const Ptr &plan) const {
                         target->origin(), "Expected a view, but the identifier resolves to a table");
                 }
             }
-            // Timestamp expressions still need analysis-time evaluation and
-            // session time-zone binding before they can reach the catalog.
             return {};
         });
 }

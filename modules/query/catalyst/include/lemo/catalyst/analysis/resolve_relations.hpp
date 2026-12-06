@@ -22,12 +22,19 @@
 namespace lemo::catalyst {
 // Analyzer.scala's nested ResolveRelations. Default Analyzer batch assembly is separate.
 class ResolveRelations final : public Rule<LogicalPlan> {
+public:
+    using EvaluateTimestamp = PlanningClosure<int64_t(Expression::Ptr)>;
+private:
     using StoredResolve = FieldCodec<ViewResolution::ResolveChild>::Stored;
     using StoredCheck = FieldCodec<ViewResolution::CheckChild>::Stored;
-    struct GCArgs { std::string name; std::tuple<cppgc::Member<const RelationResolution>, StoredResolve, StoredCheck> fields; };
+    using StoredTimestamp = FieldCodec<EvaluateTimestamp>::Stored;
+    struct GCArgs {
+        std::string name;
+        std::tuple<cppgc::Member<const RelationResolution>, StoredResolve, StoredCheck, StoredTimestamp> fields;
+    };
     friend struct NodeFactory<ResolveRelations>;
     static GCArgs prepare(PlanningOwnerAccess &,PlanningBorrow<const RelationResolution>,
-        ViewResolution::ResolveChild = {}, ViewResolution::CheckChild = {});
+        ViewResolution::ResolveChild = {}, ViewResolution::CheckChild = {}, EvaluateTimestamp = {});
 public:
     ResolveRelations(PlanningOwnerAccess &access,GCArgs &&args) noexcept:Rule(access,std::move(args.name)),fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *v) const override { Rule::Trace(v);fields_.Trace(v); }
@@ -39,6 +46,10 @@ private:
     ViewResolution::ResolveChild resolve_child() const { auto access = CurrentAccess::get(); return FieldRead<StoredResolve>::read(access, fields_.get<1>()); }
     ViewResolution::CheckChild check_child() const { auto access = CurrentAccess::get(); return FieldRead<StoredCheck>::read(access, fields_.get<2>()); }
     PlanningBorrow<const RelationResolution> relation_resolution() const {auto access=CurrentAccess::get();return access.local(fields_.get<0>());}
-    PlanningFields<cppgc::Member<const RelationResolution>, StoredResolve, StoredCheck> fields_;
+    EvaluateTimestamp evaluate_timestamp() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<StoredTimestamp>::read(access, fields_.get<3>());
+    }
+    PlanningFields<cppgc::Member<const RelationResolution>, StoredResolve, StoredCheck, StoredTimestamp> fields_;
 };
 } // namespace lemo::catalyst

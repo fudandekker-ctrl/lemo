@@ -303,10 +303,22 @@ Analyzer::Batch Analyzer::resolution_batch() const {
         [](PlanningOwnerAccess &, const AnalyzerCapture &values, const Ptr &child) {
             std::get<0>(values)->check_analysis(child);
         });
+    const auto evaluate_timestamp = ResolveRelations::EvaluateTimestamp::make(access,
+        AnalyzerCapture{local_self<Analyzer>()},
+        [](PlanningOwnerAccess &, const AnalyzerCapture &values, Expression::Ptr expression) -> int64_t {
+            const auto prepared = EvalHelper::prepare_for_eval(expression);
+            if (!prepared->foldable() || !prepared->deterministic() || !prepared->references().empty())
+                throw UnsupportedAnalysisPath("TimeTravelSpec requires a bound constant timestamp");
+            const auto value = std::get<0>(values)->evaluate_constant(prepared);
+            if (value.IsNull())
+                throw AnalysisException("INVALID_TIME_TRAVEL_TIMESTAMP_EXPR.INPUT", "42K0E",
+                    {{"expr", expression->sql()}}, expression->origin(), "Invalid timestamp for time travel");
+            return value.GetValue<duckdb::timestamp_tz_t>().value;
+        });
     std::vector<PlanningBorrow<const Rule<LogicalPlan>>> rules{
         [&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveCatalogs>::make(access, manager, configuration().single_pass_resolver.lookup_catalog); }(),
         // Insert/partition/DDL producers are rejected by the read verifier.
-        [&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveRelations>::make(access, s.relations, execute, check_view); }(), [&] { auto access = CurrentAccess::get(); return NodeFactory<AddMetadataColumns>::make(access); }(),
+        [&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveRelations>::make(access, s.relations, execute, check_view, evaluate_timestamp); }(), [&] { auto access = CurrentAccess::get(); return NodeFactory<AddMetadataColumns>::make(access); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<DeduplicateRelations>::make(access); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveReferences>::make(access, manager, s.columns, s.collation); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveLateralColumnAliasReference>::make(access, s.columns.lateral_column_alias_implicit_enabled); }(),
