@@ -268,7 +268,7 @@
 | 250 | `WriteToDataSourceV2` | WriteToDataSourceV2Exec | 采用固定 Spark DataSourceV2Strategy：保留 BatchWrite、原自定义指标和待规划查询；现有 PP 的缓存回调仅在有目标关系时级联失效。固定 Iceberg SparkWrite 的 BatchWrite 提交和 abort 仍归 writer。 本轮静态核对，未编译或运行。 |
 | 251 | `CreateVariable` | CreateVariableExec | 按固定 Spark V2CommandStrategy 交接已解析标识、默认表达式与 replace。原生分析入口仍缺变量作用域限定。 本轮静态核对，未编译或运行。 |
 | 252 | `DropVariable` | DropVariableExec | 按固定 Spark V2CommandStrategy 交接已解析变量标识的名称及 IF EXISTS。原生分析入口仍缺变量作用域限定。 本轮静态核对，未编译或运行。 |
-| 253 | `SetVariable` | SetVariableExec | 阻塞。现有 PP 接受绑定后的 VariableReference 序列与查询；本地缺 Analyzer 对目标作用域、列数与类型的赋值绑定。 本轮静态核对，未编译或运行。 |
+| 253 | `SetVariable` | SetVariableExec | 交接按原顺序绑定的 VariableReference 和待规划查询；非变量目标不进入 PP。原生分析入口仍缺目标、列数与类型绑定。 本轮静态核对，未编译或运行。 |
 | 254 | `UnresolvedProcedure` | ResolvedProcedure → 过程结果 PP | 阻塞。缺 ProcedureCatalog 查找并绑定过程的分析规则。 本轮静态核对，未编译或运行。 |
 | 255 | `ResolvedProcedure` | Call → 过程结果 PP | 阻塞。现有描述持有 catalog、标识符和过程，缺把绑定的过程交给可用分析期调用宿主。 本轮静态核对，未编译或运行。 |
 | 256 | `Call` | 分析期产物 → 对应 PP | 阻塞。节点保留参数绑定元信息及 ExecutableDuringAnalysis 角色，缺实际过程调用和将过程结果发布为可规划关系的宿主。 本轮静态核对，未编译或运行。 |
