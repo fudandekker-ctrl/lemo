@@ -25412,7 +25412,7 @@
         "status": "方案成型",
         "next": "围绕已确认缺口补齐最小行为边界，先核当前源码/实测制品差异；执行与验证另行授权。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "固定源核查：output, outputPartitioning, executeCollect, serializer, writeMetrics, readMetrics, metrics, doExecute, childRDD, singlePartitionRDD, locallyLimited, takeRight, context, queue；已确认范围：永久节点、非负 bound、Single 输出和 SpecialLimits 的 Tail 选择已有实现。；确认缺口：CollectTailExec::do_execute 明确拒绝 distributed native collection and Task lowering；typed backend 无 Tail。；待核实：源按分片 takeRight→Single→takeRight、limit=0/零分区及结果顺序尚无已核实等价执行。；真实消费者/明确门禁：modules/query/execution/src/limit.cpp:123、modules/query/execution/src/spark_strategies.cpp:190；已有验证：spark_special_limits=passed [source cdd4bf45ea2a]；本轮静态核查，未修改产品实现、构建或运行测试。",
+        "note": "固定源核查：output, outputPartitioning, executeCollect, serializer, writeMetrics, readMetrics, metrics, doExecute, childRDD, singlePartitionRDD, locallyLimited, takeRight, context, queue；已确认范围：永久节点、非负 bound、Single 输出和 SpecialLimits 的 Tail 选择已有实现。；确认缺口：CollectTailExec::do_execute 明确拒绝 distributed native collection and Task lowering；typed backend 无 Tail。；待核实：源按分片 takeRight→Single→takeRight、limit=0/零分区及结果顺序尚无已核实等价执行。；真实消费者/明确门禁：modules/query/execution/src/limit.cpp:123、modules/query/execution/src/spark_strategies.cpp:190；已有验证：spark_special_limits=passed [source cdd4bf45ea2a]；本轮静态核查，未修改产品实现、构建或运行测试。 本轮：ReturnAnswer Tail 已由 SpecialLimits 选型；单分区直接进入 Final，多分区走局部取尾和 Single 汇聚。Task 明确要求输入顺序并保留存储行布局；跨 Worker 的输入顺序与失败恢复仍待验收。 未编译或运行测试。",
         "published": true,
         "delivery": "本地已登记 origin/develop-spark=caa92ce4fe2d 含 4 个本节点引用文件；只证明已交部分，不代表完整节点验收。未联网刷新远端。",
         "accepted": false,
