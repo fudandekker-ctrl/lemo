@@ -265,6 +265,7 @@
 | 247 | `ResolvedPersistentView` | 待视图命令分派 | 阻塞。保存持久视图的 catalog 和标识符，本地缺从该描述分派到可执行视图命令的策略。 本轮静态核对，未编译或运行。 |
 | 248 | `ResolvedTempView` | 待视图命令分派 | 阻塞。保留临时视图标识，本地缺父视图命令到相应会话命令的改写。 本轮静态核对，未编译或运行。 |
 | 249 | `TemporaryViewRelation` | 展开视图后交给子计划 PP | RelationResolution 的临时视图 lookup 将此元描述交给 SessionCatalog 取视图，再进入原有视图解析；元描述本身不作为扫描输入。 本轮静态核对，未编译或运行。 |
+| 250 | `WriteToDataSourceV2` | WriteToDataSourceV2Exec | 采用固定 Spark DataSourceV2Strategy：保留 BatchWrite、原自定义指标和待规划查询；现有 PP 的缓存回调仅在有目标关系时级联失效。固定 Iceberg SparkWrite 的 BatchWrite 提交和 abort 仍归 writer。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 

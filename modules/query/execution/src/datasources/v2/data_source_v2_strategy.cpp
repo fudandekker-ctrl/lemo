@@ -21,6 +21,8 @@
 #include "lemo/execution/local_table_scan_exec.hpp"
 #include "lemo/execution/spark_strategies.hpp"
 #include "lemo/execution/datasources/v2/append_data_exec_v1.hpp"
+#include "lemo/execution/datasources/v2/write_to_data_source_v2.hpp"
+#include "lemo/execution/datasources/v2/write_to_data_source_v2_exec.hpp"
 #include "lemo/execution/datasources/v2/overwrite_by_expression_exec_v1.hpp"
 #include "lemo/execution/datasources/v2/existing_table_write_execs.hpp"
 #include "lemo/execution/datasources/v2/merge_rows_exec.hpp"
@@ -81,6 +83,35 @@ catalyst::connector::filter::Predicate::Ptr DataSourceV2Strategy::translate_filt
 
 namespace c = catalyst;
 namespace {
+class InvalidateWriteRelation final : public UnitFunction0 {
+    friend struct c::NodeFactory<InvalidateWriteRelation>;
+    struct GCArgs {
+        cppgc::Member<const QueryExecutionSession> session;
+        cppgc::Member<const c::DataSourceV2Relation> relation;
+    };
+    static GCArgs prepare(PlanningOwnerAccess &access, QueryExecutionSession::Ptr session,
+            PlanningBorrow<const c::DataSourceV2Relation> relation) {
+        return {access.member(session), access.member(relation)};
+    }
+public:
+    InvalidateWriteRelation(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : UnitFunction0(access), session_(args.session), relation_(args.relation) {}
+    void Trace(cppgc::Visitor *visitor) const override {
+        UnitFunction0::Trace(visitor);
+        visitor->Trace(session_);
+        visitor->Trace(relation_);
+    }
+    void apply() const override {
+        auto access = c::CurrentAccess::get();
+        const auto relation = access.local(relation_);
+        if (!relation) return;
+        const auto session = access.local(session_);
+        session->cache_manager()->uncache_query(session, relation, true);
+    }
+private:
+    cppgc::Member<const QueryExecutionSession> session_;
+    cppgc::Member<const c::DataSourceV2Relation> relation_;
+};
 class RefreshWriteRelation final : public UnitFunction0 {
     friend struct c::NodeFactory<RefreshWriteRelation>;
     struct GCArgs {
@@ -223,6 +254,12 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         if (!session) throw UnsupportedQueryExecutionPath("V2 command strategy requires the active query Session");
         return session;
     };
+    if (const auto write = access.cast<const WriteToDataSourceV2>(plan)) {
+        const auto session = active_session();
+        const auto invalidate = c::NodeFactory<InvalidateWriteRelation>::make(access, session, write->relation());
+        return {c::NodeFactory<WriteToDataSourceV2Exec>::make(access, session, write->batch_write(),
+            invalidate, write->custom_metrics(), plan_later(write->query()))};
+    }
     if (const auto append = access.cast<const c::AppendData>(plan)) {
         const auto relation = access.cast<const c::DataSourceV2Relation>(append->table());
         const auto write = append->write();
