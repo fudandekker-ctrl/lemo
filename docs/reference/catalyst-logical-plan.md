@@ -17,7 +17,7 @@
 | 顺序 | LP 与 Spark 解析输入 | Spark 选出的 PP | Lemo 源码状态及剩余依赖 |
 |---|---|---|---|
 | 1 | `CreateNamespace` + `ResolvedNamespace` | `CreateNamespaceExec` | V2 策略已将已解析 LP 接到现有 PP，传递实际 namespace catalog、名称、存在标志和属性，并拒绝空 location。可信 owner 由现有 PP 在创建时写入。生产目录命令入口与 provider 尚未联通；未编译或运行。 |
-| 2 | `DropTable` + `ResolvedIdentifier` | `DropTableExec` | V2 策略缺分派。需要保留目标 identifier、ifExists/purge 和实际缓存失效回调。 |
+| 2 | `DropTable` + `ResolvedIdentifier` | `DropTableExec` | 已接 V2 分派，保留实际 catalog、identifier、ifExists/purge；缓存回调按完整限定名级联失效，沿 Spark CommandUtils 的行为。Iceberg 1.10.0 SparkCatalog 保持 drop 与 purge 独立，实际目录操作仍由现有 PP 委托。生产命令 provider 待接；未编译或运行。 |
 | 3 | `RenameTable` + `ResolvedTable` | `RenameTableExec` | V2 策略缺分派。需要保留 table/view 门禁、目标名称、旧缓存失效以及按原缓存级别重新登记。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。

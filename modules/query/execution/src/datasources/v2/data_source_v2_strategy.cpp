@@ -20,6 +20,8 @@
 #include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
 #include "lemo/execution/datasources/v2/cache_table_exec.hpp"
 #include "lemo/execution/datasources/v2/create_namespace_exec.hpp"
+#include "lemo/execution/datasources/v2/drop_table_exec.hpp"
+#include "lemo/execution/cache_manager.hpp"
 #include "lemo/catalyst/plans/logical/cache_table.hpp"
 #include "lemo/catalyst/plans/logical/v2_commands.hpp"
 #include "lemo/catalyst/plans/logical/v2_catalog_commands.hpp"
@@ -35,6 +37,36 @@ catalyst::connector::filter::Predicate::Ptr DataSourceV2Strategy::translate_filt
 }
 
 namespace c = catalyst;
+namespace {
+class UncacheDroppedTable final : public UnitFunction0 {
+    friend struct c::NodeFactory<UncacheDroppedTable>;
+    struct GCArgs {
+        cppgc::Member<const QueryExecutionSession> session;
+        std::vector<std::string> name;
+    };
+    static GCArgs prepare(PlanningOwnerAccess &access, QueryExecutionSession::Ptr session,
+            const c::ResolvedIdentifier &resolved) {
+        auto name = resolved.identifier()->name_space();
+        name.insert(name.begin(), resolved.catalog()->name());
+        name.push_back(resolved.identifier()->name());
+        return {access.member(session), std::move(name)};
+    }
+public:
+    UncacheDroppedTable(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : UnitFunction0(access), session_(args.session), name_(std::move(args.name)) {}
+    void Trace(cppgc::Visitor *visitor) const override {
+        UnitFunction0::Trace(visitor);
+        visitor->Trace(session_);
+    }
+    void apply() const override {
+        auto session = c::CurrentAccess::get().local(session_);
+        session->cache_manager()->uncache_table_or_view(session, name_, true);
+    }
+private:
+    cppgc::Member<const QueryExecutionSession> session_;
+    std::vector<std::string> name_;
+};
+}
 DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPlan::Ptr &plan) const {
     auto access = c::CurrentAccess::get();
     if (!plan) throw std::invalid_argument("null DataSourceV2Strategy input");
@@ -55,6 +87,16 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
             throw std::invalid_argument("CREATE NAMESPACE location must not be empty");
         return {c::NodeFactory<CreateNamespaceExec>::make(access, active_session(), catalog,
             resolved->name_space(), create->if_not_exists(), properties)};
+    }
+    if (const auto drop = access.cast<const c::DropTable>(plan)) {
+        const auto resolved = access.cast<const c::ResolvedIdentifier>(drop->child());
+        if (!resolved) return {};
+        const auto catalog = access.cast<const c::TableCatalog>(resolved->catalog());
+        if (!catalog) throw UnsupportedQueryExecutionPath("DROP TABLE requires a table catalog");
+        const auto session = active_session();
+        const auto invalidate = c::NodeFactory<UncacheDroppedTable>::make(access, session, *resolved);
+        return {c::NodeFactory<DropTableExec>::make(access, session, catalog, resolved->identifier(),
+            drop->if_exists(), drop->purge(), invalidate)};
     }
     if (const auto cache = access.cast<const c::CacheTable>(plan))
         return {c::NodeFactory<CacheTableExec>::make(access, active_session(), cache->table(),
