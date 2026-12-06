@@ -1,6 +1,6 @@
 # Lemo
 
-Lemo 是独立的分布式 OLAP SQL 引擎，采用 C++ 执行与调度、DuckDB 局部计算，以及可扩展的 SQL 协议前端；当前已实现 PostgreSQL 前端。
+Lemo 是独立的分布式 OLAP SQL 引擎，采用 C++ 执行与调度、DuckDB 局部计算，以及可扩展的 SQL 协议前端；当前已实现 PostgreSQL 前端。PostgreSQL 兼容范围仅限协议，业务查询采用 DuckDB 计算语义。
 
 ## 架构与当前范围
 
@@ -78,7 +78,7 @@ psql 'host=/tmp/lemo-frontend port=55432 dbname=postgres' -c 'SELECT user_id, CO
 
 新增签名的兼容部署应使用新的 `pg_frontend.py init` 目录并保留旧目录；`start` 不迁移已标记 bootstrapped 的数据库。兼容签名由新部署建立，计划与 Worker 能力必须符合[当前协议](docs/reference/protocols/task.md)，不能沿用历史版本号判断兼容性。
 
-PG 使用原生密码文件/认证与表权限，默认 SCRAM；不在每次查询启动 PG。结果经 PG 原生协议返回。Catalog 配置、只读事务和缓存 Schema 策略见[常驻 frontend](docs/guides/deployment/frontend.md)。不承诺完整 PostgreSQL/JDBC 兼容或 PG 本地事务与业务表事务一体化。旧 SQL 集群入口仅在显式兼容模式使用，见[集群说明](docs/guides/deployment/cluster.md)。回环示例不证明物理多机、HA 或性能。
+PG 使用原生密码文件/认证与表权限，默认 SCRAM；不在每次查询启动 PG。结果经 PG 原生协议返回。Catalog 配置、只读事务和缓存 Schema 策略见[常驻 frontend](docs/guides/deployment/frontend.md)。PG 本地事务与业务表事务独立。旧 SQL 集群入口仅在显式兼容模式使用，见[集群说明](docs/guides/deployment/cluster.md)。回环示例不证明物理多机、HA 或性能。
 
 ## 表与元信息入口
 

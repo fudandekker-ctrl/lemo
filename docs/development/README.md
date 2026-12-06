@@ -23,7 +23,6 @@
 | 子查询约束的日期广播裁剪 | [Runtime Filter 待办](../reference/optimizer-framework.md#runtime-filter-subquery-partition-pruning) |
 | 共享周聚合的日期分区裁剪 | [Runtime Filter 待办](../reference/optimizer-framework.md#runtime-filter-shared-aggregate-partition-pruning) |
 | 受管分区裁剪的性能与恢复验证 | [Runtime Filter 验证待办](../reference/optimizer-framework.md#runtime-filter-partition-pruning-validation) |
-| PG 语义前端迁移评估 | [前端架构待办](../design/frontend.md#pg-semantic-frontend-migration) |
 | 真实派发吞吐与千 Worker 提交超时 | [master 调度](../design/master.md#dispatch-scale-rpc-timeouts) |
 | 慢目录描述和同表等待对 RPC 容量的影响 | [元信息服务](../design/metadata.md#metadata-description-lock-blocking) |
 | 受管内表 V1 的恢复、长期验证及扩展待办 | [内表后续项](../design/managed-tables.md#managed-iceberg-v1-followups) |

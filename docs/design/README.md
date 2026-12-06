@@ -2,7 +2,7 @@
 
 产品展示名为 **Lemo**，命令、源码命名空间和构建目标使用 `lemo`，环境变量前缀使用 `LEMO_`。
 对外角色统一为 `frontend`、`master`、`worker`、`metadata`；前端类型按协议区分，
-例如 PostgreSQL Frontend（`frontend pg`）。当前仅实现 PG 前端；协议接入不表示完整数据库语义兼容。
+例如 PostgreSQL Frontend（`frontend pg`）。当前仅实现 PG 前端。Lemo 的 PostgreSQL 兼容范围仅限协议，业务查询采用 DuckDB 计算语义。
 正式命名与旧制品不兼容边界见[部署指南](../guides/deployment/cluster.md#名称与兼容入口)。
 
 本文定义系统目标、角色职责和跨模块不变量。详细设计细化这些契约；[源码归属](../reference/modules.md)、[当前能力](../development/capabilities.md)和[源码对照](../work-items/README.md)分别描述实现与机制依据。设计目标不代表已经实现。
@@ -24,7 +24,7 @@ lemo 面向批处理 OLAP SQL。PG 完成协议接入、会话、解析、前端
 <a id="cpp-spark-target"></a>
 ### 分布式计算设计依据
 
-以固定 Spark 源码作为所选分布式规划、执行和调度机制的设计依据，保留 Dataset/RDD/Stage/Task/Shuffle 及对应正确性约束。不承诺 Spark API、流处理、完整 PG 兼容或全部表格式功能。节点内向量化、局部物理实现和 spill 由 DuckDB 承担。
+以固定 Spark 源码作为所选分布式规划、执行和调度机制的设计依据，保留 Dataset/RDD/Stage/Task/Shuffle 及对应正确性约束。不承诺 Spark API、流处理或全部表格式功能。节点内向量化、局部物理实现和 spill 由 DuckDB 承担。
 
 <a id="single-engine-execution-boundary"></a>
 ### 单机 engine 执行边界与性能原则
