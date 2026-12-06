@@ -20,6 +20,9 @@
 #include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
 #include "lemo/execution/local_table_scan_exec.hpp"
 #include "lemo/execution/spark_strategies.hpp"
+#include "lemo/execution/command/executed_command_exec.hpp"
+#include "lemo/execution/command/legacy_function_descriptions.hpp"
+#include "lemo/catalyst/plans/logical/v2_function_commands.hpp"
 #include "lemo/execution/command/v2/create_variable_exec.hpp"
 #include "lemo/execution/command/v2/drop_variable_exec.hpp"
 #include "lemo/execution/command/v2/set_variable_exec.hpp"
@@ -280,6 +283,22 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         }
         return {c::NodeFactory<command::v2::SetVariableExec>::make(access, active_session(),
             std::move(variables), plan_later(set->source_query()))};
+    }
+    if (const auto create = access.cast<const c::CreateFunction>(plan)) {
+        const auto resolved = access.cast<const c::ResolvedIdentifier>(create->child());
+        if (!resolved) return {};
+        const auto catalog = resolved->catalog();
+        if (!catalog || !c::CatalogV2Util::is_session_catalog(catalog))
+            throw UnsupportedQueryExecutionPath("CreateFunction requires the V1 session function catalog");
+        const auto &identifier = resolved->identifier();
+        const auto &names = identifier->name_space();
+        if (names.size() != 1)
+            throw UnsupportedQueryExecutionPath("CreateFunction requires a qualified V1 function database");
+        const auto session = active_session();
+        const auto command = c::NodeFactory<command::CreateFunctionCommand>::make(access,
+            c::FunctionIdentifier(identifier->name(), names.front(), catalog->name()),
+            create->function_class_name(), create->resources(), false, create->if_exists(), create->replace());
+        return {c::NodeFactory<command::ExecutedCommandExec>::make(access, command, session)};
     }
     if (const auto write = access.cast<const WriteToDataSourceV2>(plan)) {
         const auto session = active_session();
