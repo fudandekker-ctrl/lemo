@@ -64,6 +64,7 @@
 | 46 | `ReplaceTable` + `ResolvedIdentifier` | ReplaceTableExec / AtomicReplaceTableExec | 待接。两种 PP 都要求原生分区表示；缺保留 LP connector Transform 的转换。Spark 按 StagingTableCatalog 选型，Iceberg stageReplace 使用 replaceTransaction，不能因转换缺失降级为普通替换。 |
 | 47 | `CreateTableAsSelect` + `ResolvedIdentifier` | CreateTableAsSelectExec / AtomicCreateTableAsSelectExec | 待接。两种 PP 需要同一分区变换交接。Spark 保留原查询 LP、表定义、写入选项与存在标志，并按 StagingTableCatalog 分流；Iceberg stageCreate 使用 createTransaction。现有 PP 写入 helper 仍为占位。 |
 | 48 | `ReplaceTableAsSelect` + `ResolvedIdentifier` | ReplaceTableAsSelectExec / AtomicReplaceTableAsSelectExec | 待接。两种 PP 需要同一分区变换交接；还须保留原查询 LP、写入选项、orCreate 与缓存回调。Spark 按 StagingTableCatalog 分流；Iceberg 保留 replaceTransaction。现有 PP 写入 helper 仍为占位。 |
+| 49 | `AppendData` + 已构造 Write | `AppendDataExecV1` / `AppendDataExec` | 已按 Spark 对 V1_BATCH_WRITE 使用 V1Write 与保存的已分析查询；V2 使用 PlanLater 规划当前查询。两条路径刷新实际目标关系的缓存。Write 构造、实际批写入及 Iceberg 提交仍由各自执行边界承担；现有执行缺口保留。未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 

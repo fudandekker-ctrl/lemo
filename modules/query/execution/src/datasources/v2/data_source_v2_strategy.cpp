@@ -19,6 +19,10 @@
 #include "lemo/catalyst/expressions/v2_expression_builder.hpp"
 #include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
 #include "lemo/execution/local_table_scan_exec.hpp"
+#include "lemo/execution/spark_strategies.hpp"
+#include "lemo/execution/datasources/v2/append_data_exec_v1.hpp"
+#include "lemo/execution/datasources/v2/existing_table_write_execs.hpp"
+#include "lemo/catalyst/plans/logical/v2_write_commands.hpp"
 #include "lemo/execution/datasources/v2/cache_table_exec.hpp"
 #include "lemo/execution/datasources/v2/create_namespace_exec.hpp"
 #include "lemo/execution/datasources/v2/describe_namespace_exec.hpp"
@@ -69,6 +73,33 @@ catalyst::connector::filter::Predicate::Ptr DataSourceV2Strategy::translate_filt
 
 namespace c = catalyst;
 namespace {
+class RefreshWriteRelation final : public UnitFunction0 {
+    friend struct c::NodeFactory<RefreshWriteRelation>;
+    struct GCArgs {
+        cppgc::Member<const QueryExecutionSession> session;
+        cppgc::Member<const c::DataSourceV2Relation> relation;
+    };
+    static GCArgs prepare(PlanningOwnerAccess &access, QueryExecutionSession::Ptr session,
+            PlanningBorrow<const c::DataSourceV2Relation> relation) {
+        return {access.member(session), access.member(relation)};
+    }
+public:
+    RefreshWriteRelation(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : UnitFunction0(access), session_(args.session), relation_(args.relation) {}
+    void Trace(cppgc::Visitor *visitor) const override {
+        UnitFunction0::Trace(visitor);
+        visitor->Trace(session_);
+        visitor->Trace(relation_);
+    }
+    void apply() const override {
+        auto access = c::CurrentAccess::get();
+        const auto session = access.local(session_);
+        session->cache_manager()->recache_by_plan(session, access.local(relation_));
+    }
+private:
+    cppgc::Member<const QueryExecutionSession> session_;
+    cppgc::Member<const c::DataSourceV2Relation> relation_;
+};
 class RecacheResolvedTable final : public UnitFunction0 {
     friend struct c::NodeFactory<RecacheResolvedTable>;
     struct GCArgs {
@@ -184,6 +215,23 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         if (!session) throw UnsupportedQueryExecutionPath("V2 command strategy requires the active query Session");
         return session;
     };
+    if (const auto append = access.cast<const c::AppendData>(plan)) {
+        const auto relation = access.cast<const c::DataSourceV2Relation>(append->table());
+        const auto write = append->write();
+        if (!relation || !write) return {};
+        const auto session = active_session();
+        const auto refresh = c::NodeFactory<RefreshWriteRelation>::make(access, session, relation);
+        const auto table = access.cast<const c::SupportsWrite>(relation->table());
+        if (table && relation->table()->capabilities().count(c::TableCapability::V1_BATCH_WRITE)) {
+            const auto legacy = access.cast<const c::connector::V1Write>(write);
+            const auto analyzed = append->analyzed_query();
+            if (!legacy || !analyzed)
+                throw UnsupportedQueryExecutionPath("V1 append requires a V1Write and its analyzed query");
+            return {c::NodeFactory<AppendDataExecV1>::make(access, session, table, *analyzed, refresh, legacy)};
+        }
+        const auto query = c::NodeFactory<PlanLater>::make(access, append->query());
+        return {c::NodeFactory<AppendDataExec>::make(access, session, refresh, write, query)};
+    }
     if (const auto set = access.cast<const c::SetCatalogAndNamespace>(plan)) {
         const auto resolved = access.cast<const c::ResolvedNamespace>(set->child());
         if (!resolved) return {};
