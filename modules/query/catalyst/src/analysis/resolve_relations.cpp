@@ -29,11 +29,24 @@
 #include "lemo/catalyst/analysis/resolver/analyzer_bridge_state.hpp"
 namespace lemo::catalyst {
 namespace {
-std::optional<LogicalPlan::Ptr> lookup_ddl_table(const RelationResolution &relations,
-        const std::vector<std::string> &name) {
+LogicalPlan::Ptr resolve_ddl_temp_view(PlanningOwnerAccess &access,
+        const std::vector<std::string> &name, const TemporaryViewRelation &view, bool allow_temp,
+        const std::string &command, const Origin &origin) {
+    if (!allow_temp)
+        throw AnalysisException("EXPECT_PERMANENT_VIEW_NOT_TEMP", "42809",
+            {{"viewName", quote_resolution_name(name)}, {"operation", command}},
+            origin, "Expected a permanent view, but the identifier resolves to a temporary view");
+    return NodeFactory<ResolvedTempView>::make(access, Identifier::of(
+        std::vector<std::string>(name.begin(), name.end() - 1), name.back()), view.table_meta());
+}
+
+PlanningBorrow<const ResolvedTable> lookup_ddl_table(const RelationResolution &relations,
+        const std::vector<std::string> &name, bool view_only = false) {
     const auto located = relations.catalog_and_identifier(relations.expand_identifier(name));
     if (!located) return {};
     const auto &[catalog, identifier] = *located;
+    if (view_only && !CatalogV2Util::is_session_catalog(catalog))
+        throw UnsupportedAnalysisPath("ResolveRelations view lookup requires the session catalog");
     const auto table = CatalogV2Util::load_table(catalog, *identifier);
     if (!table) return {};
     auto access = CurrentAccess::get();
@@ -102,24 +115,37 @@ LogicalPlan::Ptr ResolveRelations::apply(const Ptr &plan) const {
                         {{"viewName", quote_resolution_name(name)}, {"operation", table->command_name()}},
                         table->origin(), "Expected a table, but the identifier resolves to a temporary view");
                 }
-                return lookup_ddl_table(*relations, name);
+                if (const auto resolved = lookup_ddl_table(*relations, name)) return Ptr(resolved);
+                return {};
             }
             if (const auto target = access.cast<const UnresolvedTableOrView>(node)) {
                 const auto &name = target->multipart_identifier();
                 if (name.empty()) return {};
                 const auto relations = relation_resolution();
-                if (const auto view = relations->lookup_temp_view(name)) {
-                    if (!target->allow_temp_view())
-                        throw AnalysisException("EXPECT_PERMANENT_VIEW_NOT_TEMP", "42809",
-                            {{"viewName", quote_resolution_name(name)}, {"operation", target->command_name()}},
-                            target->origin(), "Expected a permanent view, but the identifier resolves to a temporary view");
-                    auto qualifier = name;
-                    auto leaf = qualifier.back();
-                    qualifier.pop_back();
-                    return NodeFactory<ResolvedTempView>::make(access,
-                        Identifier::of(std::move(qualifier), std::move(leaf)), (*view)->table_meta());
+                if (const auto view = relations->lookup_temp_view(name))
+                    return resolve_ddl_temp_view(access, name, **view, target->allow_temp_view(),
+                        target->command_name(), target->origin());
+                if (const auto resolved = lookup_ddl_table(*relations, name)) return Ptr(resolved);
+                return {};
+            }
+            if (const auto target = access.cast<const UnresolvedView>(node)) {
+                const auto &name = target->multipart_identifier();
+                if (name.empty()) return {};
+                const auto relations = relation_resolution();
+                if (const auto view = relations->lookup_temp_view(name))
+                    return resolve_ddl_temp_view(access, name, **view, target->allow_temp(),
+                        target->command_name(), target->origin());
+                if (const auto table = lookup_ddl_table(*relations, name, true)) {
+                    const auto &identifier = table->identifier();
+                    auto qualified_name = identifier->name_space();
+                    const auto catalog = access.cast<const CatalogPlugin>(table->catalog());
+                    if (catalog) qualified_name.insert(qualified_name.begin(), catalog->name());
+                    qualified_name.push_back(identifier->name());
+                    const auto suffix = target->suggest_alternative() ? "USE_ALTER_TABLE" : "NO_ALTERNATIVE";
+                    throw AnalysisException(std::string("EXPECT_VIEW_NOT_TABLE.") + suffix, "42809",
+                        {{"tableName", quote_resolution_name(qualified_name)}, {"operation", target->command_name()}},
+                        target->origin(), "Expected a view, but the identifier resolves to a table");
                 }
-                return lookup_ddl_table(*relations, name);
             }
             // Timestamp expressions still need analysis-time evaluation and
             // session time-zone binding before they can reach the catalog.

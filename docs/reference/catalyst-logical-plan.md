@@ -273,7 +273,7 @@
 | 255 | `ResolvedProcedure` | Call → 过程结果 PP | 阻塞。现有描述持有 catalog、标识符和过程，缺把绑定的过程交给可用分析期调用宿主。 本轮静态核对，未编译或运行。 |
 | 256 | `Call` | 分析期产物 → 对应 PP | 阻塞。节点保留参数绑定元信息及 ExecutableDuringAnalysis 角色，缺实际过程调用和将过程结果发布为可规划关系的宿主。 本轮静态核对，未编译或运行。 |
 | 257 | `UnresolvedTable` | ResolvedTable → 命令 PP | ResolveRelations 先拒绝同名临时视图，再用扩展后的标识符委派 catalog，保留 catalog/table/identifier 给父命令；缺表时保留未解析。持久 V1 视图诊断和生产 catalog 入口仍缺接线。 本轮静态核对，未编译或运行。 |
-| 258 | `UnresolvedView` | 解析后的视图 → 命令 PP | 阻塞。缺专用限定视图查找和临时/持久视图标识分派，不走普通关系扫描。 本轮静态核对，未编译或运行。 |
+| 258 | `UnresolvedView` | ResolvedTempView → 父命令 PP | ResolveRelations 按固定 Spark 顺序优先查临时视图并遵守 allowTemp；目录查到普通表时给出视图类型错误。会话目录的持久 V1 视图元数据识别仍缺，站外 catalog 视图查找不进入此 V1 路径。本轮静态核对，未编译或运行。 |
 | 259 | `UnresolvedTableOrView` | ResolvedTable / ResolvedTempView → 父命令 PP | ResolveRelations 优先查临时视图，按 allowTempView 拒绝或保留标识和元数据；其余使用现有 catalog 的表查找。持久 V1 视图元数据和相应父命令分派仍未接入。 本轮静态核对，未编译或运行。 |
 | 260 | `UnresolvedDataSource` | 已解析数据源 LP → 对应扫描 PP | 阻塞。缺按 provider、path、schema 和 options 解析数据源的宿主；不能直接生成扫描。 本轮静态核对，未编译或运行。 |
 | 261 | `UpdateTable` | ReplaceData / WriteDelta → 对应 PP | 阻塞。固定 Spark 对支持行级操作的表先改写，残余 UpdateTable 由 BasicOperators 拒绝。本地缺将行级能力、行标识和原表达式绑定为写 LP 的 Analyzer 规则。 本轮静态核对，未编译或运行。 |
