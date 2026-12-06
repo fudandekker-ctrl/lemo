@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/analysis/resolve_references.hpp"
+#include "lemo/catalyst/plans/logical/data_frame_drop_columns.hpp"
 #include "lemo/catalyst/analysis/analysis_context.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
 #include "lemo/catalyst/analysis/unresolved_having.hpp"
@@ -192,7 +193,34 @@ LogicalPlan::Ptr ResolveReferences::apply(const Ptr &plan) const {
 LogicalPlan::Ptr ResolveReferences::do_apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null ResolveReferences plan");
     return plan->resolve_operators_up([&](const Ptr &node) -> std::optional<Ptr> {
-        if (!node->children_resolved() || has_conflicting_attrs(node)) return {};
+        if (!node->children_resolved()) return {};
+        if (const auto drop = CurrentAccess::get().cast<const DataFrameDropColumns>(node)) {
+            auto access = CurrentAccess::get();
+            Expression::Children dropped;
+            for (const auto &expression : drop->drop_list()) {
+                const auto attribute = access.cast<const UnresolvedAttribute>(expression);
+                if (!attribute) {
+                    dropped.push_back(expression);
+                } else if (attribute->get_tag_value(LogicalPlan::plan_id_tag)) {
+                    if (const auto resolved = try_resolve_column_by_plan_children(attribute, node))
+                        dropped.push_back(*resolved);
+                } else {
+                    dropped.push_back(resolve_expression_by_plan_children(attribute, node));
+                }
+            }
+            const auto child = drop->child();
+            const auto output = child->output();
+            Project::ProjectList remaining;
+            for (const auto &attribute : output) {
+                const bool remove = std::any_of(dropped.begin(), dropped.end(), [&](const auto &expression) {
+                    return expression->semantic_equals(*attribute);
+                });
+                if (!remove) remaining.push_back(attribute);
+            }
+            if (remaining.size() == output.size()) return child;
+            return NodeFactory<Project>::make(access, std::move(remaining), child);
+        }
+        if (has_conflicting_attrs(node)) return {};
         if (const auto project = dynamic_cast<const Project *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
             if (contains_star({project->project_list().begin(), project->project_list().end()})) {
                 auto list = build_expanded_project_list([&] { const auto view = project->project_list(); return std::vector<LogicalPlan::Named>(view.begin(), view.end()); }(), project->child());
