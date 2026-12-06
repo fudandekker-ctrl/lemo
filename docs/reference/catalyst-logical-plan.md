@@ -283,6 +283,7 @@
 | 265 | `catalyst.plans.logical.SQLFunctionNode` | child 的 PP | 固定 inventory 的另一 FQN 映射到同一个本地 SQLFunctionNode。FinishAnalysis 复用同一规则剥离 wrapper，由原子树选 PP。 本轮静态核对，未编译或运行。 |
 | 266 | `IfElseStatement` | 选中分支的语句 PP | 阻塞。缺脚本解释器依序判断条件并执行选中的 CompoundBody。 本轮静态核对，未编译或运行。 |
 | 267 | `WhileStatement` | 循环体语句 PP | 阻塞。缺脚本解释器在每次进入循环体前计算条件。 本轮静态核对，未编译或运行。 |
+| 268 | `RepeatStatement` | 循环体语句 PP | 阻塞。缺脚本解释器执行循环体后判断终止条件。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
