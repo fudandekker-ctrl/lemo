@@ -1,3 +1,9 @@
+#include "lemo/execution/datasources/v2/data_source_v2_strategy.hpp"
+#include "lemo/execution/command/table_listing_descriptions.hpp"
+#include "lemo/execution/command/legacy_table_metadata_descriptions.hpp"
+#include "lemo/execution/command/table_descriptions.hpp"
+#include "lemo/catalyst/plans/logical/v2_show_commands.hpp"
+#include "lemo/catalyst/plans/logical/v2_control_commands.hpp"
 // Spark 4.0.1 commands.scala/DataWritingCommand.scala/V2CommandExec.scala.
 // QueryExecutionSuite SPARK-35378 and SPARK-44145 supply eager/result boundaries.
 #include "lemo/execution/command/executed_command_exec.hpp"
@@ -1283,6 +1289,36 @@ void show_namespaces_definition(Borrow<Session> session) {
     check(plugin->calls == 0, "construction/copy/legacy rewrite/mock do not name/list/load the namespace provider");
     rejects<std::invalid_argument>([&] { make<Show>(session, output, Borrow<c::SupportsNamespaces>{}, ns, std::nullopt); });
     rejects<std::invalid_argument>([&] { plan->with_new_children({plan}); });
+}
+void resolved_view_command_planning(Borrow<Session> session) {
+    auto access = e::CurrentAccess::get();
+    const auto active = session->activate_query();
+    const auto strategy = make<e::datasources::v2::DataSourceV2Strategy>();
+    const auto catalog = make<DefinitionCatalog>("spark_catalog");
+    const auto ns = make<c::ResolvedNamespace>(catalog, std::vector<std::string>{"MiXed"},
+        c::ResolvedNamespace::Properties{});
+    const auto show = make<c::ShowViews>(ns, std::optional<std::string>{"a*"});
+    const auto show_pp = access.cast<const cmd::ExecutedCommandExec>(strategy->apply(show).at(0));
+    check(bool(show_pp), "view strategy must return ExecutedCommandExec");
+    const auto show_cmd = access.cast<const cmd::ShowViewsCommand>(show_pp->cmd());
+    check(show_cmd && show_pp->session() == session && show_cmd->database_name() == "MiXed" &&
+        show_cmd->table_identifier_pattern() == std::optional<std::string>{"a*"} && show_pp->output() == show->output(),
+        "SHOW VIEWS planning hands the original output identities and pattern to the V1 command");
+
+    const auto ident = c::Identifier::of({"MiXed"}, "V");
+    const auto drop = make<c::DropView>(make<c::ResolvedIdentifier>(catalog, ident), true);
+    const auto drop_pp = access.cast<const cmd::ExecutedCommandExec>(strategy->apply(drop).at(0));
+    check(bool(drop_pp), "view strategy must return ExecutedCommandExec");
+    const auto drop_cmd = access.cast<const cmd::DropTableCommand>(drop_pp->cmd());
+    check(drop_cmd && drop_cmd->is_view() && drop_cmd->if_exists() && !drop_cmd->purge() &&
+        drop_cmd->table_name() == c::TableIdentifier("V", "MiXed", "spark_catalog"),
+        "DROP VIEW planning retains the qualified identity and uses the non-purge view command");
+
+    const auto temp = make<c::DropView>(make<c::ResolvedIdentifier>(c::FakeSystemCatalog::instance(), ident), false);
+    const auto temp_pp = access.cast<const cmd::ExecutedCommandExec>(strategy->apply(temp).at(0));
+    check(bool(temp_pp), "view strategy must return ExecutedCommandExec");
+    const auto temp_cmd = access.cast<const cmd::DropTempViewCommand>(temp_pp->cmd());
+    check(bool(temp_cmd), "DROP VIEW of a temporary identity uses the temporary view command");
 }
 void show_tables_definition(Borrow<Session> session) {
     using Show = e::datasources::v2::ShowTablesExec;
@@ -4488,6 +4524,7 @@ void contracts(){
     show_functions_definition(session);
     show_namespaces_definition(session);
     show_tables_definition(session);
+    resolved_view_command_planning(session);
     show_tables_extended_definition(session);
     refresh_table_definition(session);
     drop_table_definition(session);
