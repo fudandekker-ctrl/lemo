@@ -155,6 +155,7 @@
 | 137 | `WriteFiles` | `WriteFilesExec` | BasicOperators 已交接子计划、格式、分区列、bucket spec、options 和静态分区。该节点走写路径，原生读的 Analyzer 和 Optimizer 不接纳。 本轮静态核对，未编译或运行。 |
 | 138 | `LogicalRelation` | FileSourceScanExec / RowDataSourceScanExec | 阻塞。固定 Spark FileSourceStrategy 按 HadoopFsRelation 分派，DataSourceStrategy 按具体 scan provider 分派。本地未注册对应 V1 扫描策略，HadoopFsRelation 也未提供 PP 所需的 FileSourceScanRelation，通用关系缺可交接的扫描输入。 本轮静态核对，未编译或运行。 |
 | 139 | `InsertIntoHadoopFsRelationCommand` | DataWritingCommandExec | BasicOperators 通过 DataWritingCommand 保留命令身份、活动 Session 和待规划查询。V1Writes 优化开启时可先生成 WriteFiles，继续到 WriteFilesExec；写入与提交仍由现有命令和宿主负责。 本轮静态核对，未编译或运行。 |
+| 140 | `InsertIntoDataSourceCommand` | ExecutedCommandExec | LeafRunnableCommand 经 BasicOperators 交接原命令和活动 Session，relation、查询与 overwrite 留在命令内。固定 Spark DataSourceAnalysis 的上游 InsertIntoStatement 转换单独核对。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
