@@ -116,6 +116,7 @@
 | 98 | `SubqueryAlias` | 子计划的 PP | Finish Analysis 的 EliminateSubqueryAliases 去除包装，列绑定已在分析时完成；物理策略消费实际子树。 本轮静态核对，未编译或运行。 |
 | 99 | `View` | 展开后的子计划 PP | Finish Analysis 的 EliminateView 将已解析 View 替换为其 child；物理策略消费视图展开后的计划。缓存命令内部持有的视图另由缓存分派读出。 本轮静态核对，未编译或运行。 |
 | 100 | `ResolvedHint` | JoinSelection 选择的 Join PP | EliminateResolvedHint 将匹配提示合并进 JoinHint 后移除包装，未匹配提示走 handler；若残留到 BasicOperators 则明确拒绝。 本轮静态核对，未编译或运行。 |
+| 101 | `UnresolvedHint` | ResolvedHint 或分区 LP → 对应 PP | Analyzer 的 ResolveJoinStrategyHints 与 ResolveCoalesceHints 消费已知提示，其余由 RemoveAllHints 交 handler 后移除；已解析提示、分区节点或原 child 继续规划。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
