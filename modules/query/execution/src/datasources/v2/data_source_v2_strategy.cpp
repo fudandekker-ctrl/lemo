@@ -18,6 +18,7 @@
 #include "lemo/execution/datasources/v2/data_source_v2_strategy.hpp"
 #include "lemo/catalyst/expressions/v2_expression_builder.hpp"
 #include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
+#include "lemo/execution/local_table_scan_exec.hpp"
 #include "lemo/execution/datasources/v2/cache_table_exec.hpp"
 #include "lemo/execution/datasources/v2/create_namespace_exec.hpp"
 #include "lemo/execution/datasources/v2/describe_namespace_exec.hpp"
@@ -176,6 +177,8 @@ public:
 DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPlan::Ptr &plan) const {
     auto access = c::CurrentAccess::get();
     if (!plan) throw std::invalid_argument("null DataSourceV2Strategy input");
+    if (access.cast<const c::NoopCommand>(plan))
+        return {c::NodeFactory<LocalTableScanExec>::make(access, SparkPlan::Attributes{})};
     const auto active_session = [] {
         const auto session = QueryExecutionSession::active_session();
         if (!session) throw UnsupportedQueryExecutionPath("V2 command strategy requires the active query Session");
