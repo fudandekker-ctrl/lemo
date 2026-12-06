@@ -170,6 +170,7 @@
 | 152 | `UnresolvedSubqueryColumnAliases` | Project → ProjectExec | ResolveSubqueryColumnAliases 对已解析 child 校验列数，按输出位置构造 Alias 和 Project。单遍 Resolver 也有独立分支；保留的投影交给 BasicOperators。 本轮静态核对，未编译或运行。 |
 | 153 | `UnresolvedTableValuedFunction` | 函数返回的 LP → 对应 PP | ResolveFunctions 在参数解析后调用内建、临时或 session catalog 函数，保留 builder 返回的计划供下游规划；未注册的函数在分析时报错，具体 PP 由 builder 返回节点决定。 本轮静态核对，未编译或运行。 |
 | 154 | `UnresolvedTVFAliases` | Project → ProjectExec | ResolveFunctions 等待 TVF 子树解析，检查别名数量，再按位置构造 Alias 和 Project。保留的投影交给 BasicOperators。 本轮静态核对，未编译或运行。 |
+| 155 | `UnresolvedHaving` | Filter / Aggregate / Project → 对应 PP | ResolveAggregateFunctions 对已解析的 Aggregate 和 HAVING 条件构造 Filter，必要时补充聚合表达式并恢复输出。分组分析另处理 grouping analytics；无法解析时不生成物理过滤。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
