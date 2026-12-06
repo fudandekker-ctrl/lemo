@@ -218,6 +218,18 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         return {c::NodeFactory<DescribeColumnExec>::make(access, active_session(), describe->output(),
             column, describe->is_extended(), resolved->table())};
     }
+    if (const auto truncate = access.cast<const c::TruncatePartition>(plan)) {
+        const auto resolved = access.cast<const c::ResolvedTable>(truncate->table());
+        if (!resolved) return {};
+        const auto table = access.cast<const c::SupportsPartitionManagement>(resolved->table());
+        if (!table)
+            throw UnsupportedQueryExecutionPath("TRUNCATE PARTITION requires partition management support");
+        const auto partition = access.cast<const c::ResolvedPartitionSpec>(truncate->partition_spec());
+        if (!partition) return {};
+        const auto session = active_session();
+        const auto recache = c::NodeFactory<RecacheResolvedTable>::make(access, session, resolved);
+        return {c::NodeFactory<TruncatePartitionExec>::make(access, session, table, partition, recache)};
+    }
     if (const auto truncate = access.cast<const c::TruncateTable>(plan)) {
         const auto resolved = access.cast<const c::ResolvedTable>(truncate->child());
         if (!resolved) return {};
