@@ -35,6 +35,8 @@
 #include <duckdb/common/identifier.hpp>
 #include <algorithm>
 #include "lemo/execution/datasources/v2/alter_namespace_set_properties_exec.hpp"
+#include "lemo/execution/datasources/v2/alter_table_exec.hpp"
+#include "lemo/catalyst/plans/logical/v2_alter_table_commands.hpp"
 #include "lemo/execution/datasources/v2/drop_table_exec.hpp"
 #include "lemo/execution/datasources/v2/drop_namespace_exec.hpp"
 #include "lemo/execution/datasources/v2/rename_table_exec.hpp"
@@ -388,6 +390,12 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
             throw UnsupportedQueryExecutionPath("DESCRIBE NAMESPACE requires a catalog that supports namespaces");
         return {c::NodeFactory<DescribeNamespaceExec>::make(access, active_session(), describe->output(),
             catalog, resolved->name_space(), describe->extended())};
+    }
+    if (const auto set = access.cast<const c::SetTableProperties>(plan)) {
+        const auto resolved = access.cast<const c::ResolvedTable>(set->table());
+        if (!resolved) return {};
+        return {c::NodeFactory<AlterTableExec>::make(access, active_session(), resolved->catalog(),
+            resolved->identifier(), set->changes())};
     }
     if (const auto set = access.cast<const c::SetNamespaceProperties>(plan)) {
         const auto resolved = access.cast<const c::ResolvedNamespace>(set->namespace_plan());
