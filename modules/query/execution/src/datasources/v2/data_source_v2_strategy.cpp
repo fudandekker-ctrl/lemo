@@ -20,6 +20,7 @@
 #include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
 #include "lemo/execution/datasources/v2/cache_table_exec.hpp"
 #include "lemo/execution/datasources/v2/create_namespace_exec.hpp"
+#include "lemo/execution/datasources/v2/describe_namespace_exec.hpp"
 #include "lemo/execution/datasources/v2/alter_namespace_set_properties_exec.hpp"
 #include "lemo/execution/datasources/v2/drop_table_exec.hpp"
 #include "lemo/execution/datasources/v2/drop_namespace_exec.hpp"
@@ -137,6 +138,15 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
             throw std::invalid_argument("CREATE NAMESPACE location must not be empty");
         return {c::NodeFactory<CreateNamespaceExec>::make(access, active_session(), catalog,
             resolved->name_space(), create->if_not_exists(), properties)};
+    }
+    if (const auto describe = access.cast<const c::DescribeNamespace>(plan)) {
+        const auto resolved = access.cast<const c::ResolvedNamespace>(describe->namespace_plan());
+        if (!resolved) return {};
+        const auto catalog = access.cast<const c::SupportsNamespaces>(resolved->catalog());
+        if (!catalog)
+            throw UnsupportedQueryExecutionPath("DESCRIBE NAMESPACE requires a catalog that supports namespaces");
+        return {c::NodeFactory<DescribeNamespaceExec>::make(access, active_session(), describe->output(),
+            catalog, resolved->name_space(), describe->extended())};
     }
     if (const auto set = access.cast<const c::SetNamespaceProperties>(plan)) {
         const auto resolved = access.cast<const c::ResolvedNamespace>(set->namespace_plan());
