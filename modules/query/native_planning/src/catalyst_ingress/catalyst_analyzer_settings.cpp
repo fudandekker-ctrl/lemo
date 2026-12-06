@@ -29,6 +29,8 @@
 #include "lemo/duckdb/semantic.hpp"
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/main/client_context.hpp>
+#include <duckdb/parser/parser.hpp>
+#include <duckdb/parser/expression/columnref_expression.hpp>
 #include "lemo/catalyst/analysis/analyzer_resolution_services.hpp"
 #include "lemo/catalyst/analysis/function_resolution.hpp"
 #include "lemo/catalyst/analysis/stack_type_coercion.hpp"
@@ -103,6 +105,17 @@ c::AnalyzerSettings make_native_read_analyzer_settings(
             throw c::UnsupportedAnalysisPath("single-pass native expression binding is not qualified: " + expression->node_name());
         });
     result.hints.resolver = names;
+    result.hints.parse_multipart_identifier = decltype(result.hints.parse_multipart_identifier)::make(
+        access, std::tuple<>{},
+        [](c::PlanningOwnerAccess &, const std::tuple<> &, const std::string &name) {
+            const auto parsed = duckdb::Parser::ParseExpressionList(name);
+            if (parsed.size() != 1 || parsed.front()->GetExpressionClass() != duckdb::ExpressionClass::COLUMN_REF ||
+                !parsed.front()->GetAlias().empty())
+                throw c::AnalysisException("INVALID_IDENTIFIER", "42601", {{"identifier", name}},
+                    c::Origin{}, "Expected a single multipart identifier");
+            const auto &names = parsed.front()->Cast<duckdb::ColumnRefExpression>().column_names;
+            return std::vector<std::string>(names.begin(), names.end());
+        });
     result.check_analysis.name_comparator = names;
     result.check_analysis.native_bigint_slice_counts = true;
     result.check_analysis.grouping_type_check = decltype(result.check_analysis.grouping_type_check)::make(access, captures,
