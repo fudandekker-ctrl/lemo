@@ -251,6 +251,15 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         return {c::NodeFactory<OverwriteByExpressionExec>::make(access, session, refresh, write,
             c::NodeFactory<PlanLater>::make(access, overwrite->query()))};
     }
+    if (const auto overwrite = access.cast<const c::OverwritePartitionsDynamic>(plan)) {
+        const auto relation = access.cast<const c::DataSourceV2Relation>(overwrite->table());
+        const auto write = overwrite->write();
+        if (!relation || !write) return {};
+        const auto session = active_session();
+        const auto refresh = c::NodeFactory<RefreshWriteRelation>::make(access, session, relation);
+        return {c::NodeFactory<OverwritePartitionsDynamicExec>::make(access, session, refresh, write,
+            c::NodeFactory<PlanLater>::make(access, overwrite->query()))};
+    }
     if (const auto set = access.cast<const c::SetCatalogAndNamespace>(plan)) {
         const auto resolved = access.cast<const c::ResolvedNamespace>(set->child());
         if (!resolved) return {};
