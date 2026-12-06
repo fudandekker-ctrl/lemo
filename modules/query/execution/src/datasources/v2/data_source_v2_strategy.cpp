@@ -254,6 +254,18 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         return {c::NodeFactory<DropPartitionExec>::make(access, session, table,
             std::move(partitions), drop->if_exists(), drop->purge(), recache)};
     }
+    if (const auto rename = access.cast<const c::RenamePartitions>(plan)) {
+        const auto resolved = access.cast<const c::ResolvedTable>(rename->table());
+        if (!resolved) return {};
+        const auto table = access.cast<const c::SupportsPartitionManagement>(resolved->table());
+        if (!table) return {};
+        const auto from = access.cast<const c::ResolvedPartitionSpec>(rename->from());
+        const auto to = access.cast<const c::ResolvedPartitionSpec>(rename->to());
+        if (!from || !to) return {};
+        const auto session = active_session();
+        const auto recache = c::NodeFactory<RecacheResolvedTable>::make(access, session, resolved);
+        return {c::NodeFactory<RenamePartitionExec>::make(access, session, table, from, to, recache)};
+    }
     if (const auto truncate = access.cast<const c::TruncatePartition>(plan)) {
         const auto resolved = access.cast<const c::ResolvedTable>(truncate->table());
         if (!resolved) return {};
