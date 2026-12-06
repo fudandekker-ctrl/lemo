@@ -128,6 +128,7 @@
 | 110 | `InMemoryRelation` | `InMemoryTableScanExec` | 默认 InMemoryScans 在 PhysicalOperation 中识别真实缓存关系，经 prune_filter_project 传递扫描属性与批剪枝谓词，同时将原行谓词留给物理 Filter。 本轮静态核对，未编译或运行。 |
 | 111 | `ArrowEvalPython` | `ArrowEvalPythonExec` | 默认 PythonEvals 已按固定 Spark 4.0.1 分派。保留 UDF、输出属性与 Arrow eval type；现有 native 路径要求合资格原生投影视图。 本轮静态核对，未编译或运行。 |
 | 112 | `BatchEvalPython` | `BatchEvalPythonExec` | 默认 PythonEvals 已按固定 Spark 4.0.1 分派。保留 UDF 和输出属性；现有 native 路径要求合资格原生投影视图。 本轮静态核对，未编译或运行。 |
+| 113 | `BatchEvalPythonUDTF` | `BatchEvalPythonUDTFExec` | 默认 PythonEvals 已按固定 Spark 4.0.1 分派。保留表函数、required child 输出、结果属性和待规划子树；普通 batch Python UDTF 的 native provider 尚缺。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
