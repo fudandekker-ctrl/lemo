@@ -296,7 +296,7 @@
 | 278 | `RefreshFunction` | RefreshFunctionCommand → ExecutedCommandExec | 已解析且限定为 V1 会话目录的目标已按固定 Spark ResolveSessionCatalog 转换合同接入现有命令和 PP。本地转换在物理策略，保留已限定的数据库和函数名。 旧命令 run 仍缺生产函数宿主。未编译或运行。 |
 | 279 | `DescribeFunction` | DescribeFunctionCommand → ExecutedCommandExec | 阻塞。已解析函数描述可作为输入，缺根据函数类别转换为描述命令的分派。 本轮静态核对，未编译或运行。 |
 | 280 | `CreateFunction` | CreateFunctionCommand → ExecutedCommandExec | 已解析且限定为 V1 会话目录的目标已按固定 Spark ResolveSessionCatalog 转换合同接入现有命令和 PP。本地转换在物理策略，保留类名、资源、IF NOT EXISTS 和 replace，使用原限定标识。 旧命令 run 仍缺生产函数宿主。未编译或运行。 |
-| 281 | `CreateUserDefinedFunction` | CreateSQLFunctionCommand → ExecutedCommandExec | 阻塞。现有 SQL 函数命令已有分派，缺对函数语言、参数、返回类型和函数体的分析转换。 本轮静态核对，未编译或运行。 |
+| 281 | `CreateUserDefinedFunction` | CreateSQLFunctionCommand → ExecutedCommandExec | 按固定 Spark ResolveSessionCatalog，将已解析会话目录的持久函数交给现有工厂，保留 SQL 文本、参数、返回类型、语言和全部注册选项。本地在物理策略转换，命令 run 仍缺 SQL 函数注册宿主。未编译或运行。 |
 | 282 | `DropFunction` | DropFunctionCommand → ExecutedCommandExec | 已解析且限定为 V1 会话目录的目标已按固定 Spark ResolveSessionCatalog 转换合同接入现有命令和 PP。本地转换在物理策略，保留原限定标识和 IF EXISTS；不存在时的 Noop 仍归分析规则。 旧命令 run 仍缺生产函数宿主。未编译或运行。 |
 | 283 | `AnalyzeTables` | AnalyzeTablesCommand → ExecutedCommandExec | 已解析的内置 V1 会话数据库接入现有命令，保留数据库名和 noScan。参照固定 Spark ResolveSessionCatalog 的 ResolvedV1Database；本地使用已有 catalog manager 配置。上游 CatalogExtension 形态与现有命令的统计宿主仍待接入。未编译或运行。 |
 | 284 | `DropView` | DropTempViewCommand / DropTableCommand → ExecutedCommandExec | 已解析形态在本地物理策略接线。沿用固定 Spark ResolveSessionCatalog 的 FakeSystemCatalog 临时视图路径及 V1 持久视图路径，保留限定标识与 IF EXISTS，禁止 purge。两种命令的生产目录宿主仍待接入。 未编译或运行。 |

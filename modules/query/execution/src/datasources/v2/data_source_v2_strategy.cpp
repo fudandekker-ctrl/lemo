@@ -21,6 +21,7 @@
 #include "lemo/execution/local_table_scan_exec.hpp"
 #include "lemo/execution/spark_strategies.hpp"
 #include "lemo/execution/command/executed_command_exec.hpp"
+#include "lemo/execution/command/create_sql_function_command.hpp"
 #include "lemo/execution/command/database_descriptions.hpp"
 #include "lemo/execution/command/alter_view_schema_binding_command.hpp"
 #include "lemo/catalyst/plans/logical/catalog_relation_descriptions.hpp"
@@ -311,6 +312,24 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         }
         return {c::NodeFactory<command::v2::SetVariableExec>::make(access, active_session(),
             std::move(variables), plan_later(set->source_query()))};
+    }
+    if (const auto create = access.cast<const c::CreateUserDefinedFunction>(plan)) {
+        const auto resolved = access.cast<const c::ResolvedIdentifier>(create->child());
+        if (!resolved) return {};
+        const auto catalog = resolved->catalog();
+        const auto &identifier = resolved->identifier();
+        const auto &database = identifier->name_space();
+        if (!c::CatalogV2Util::is_session_catalog(catalog) || database.size() != 1)
+            throw UnsupportedQueryExecutionPath("CREATE FUNCTION requires a qualified function in the session catalog");
+        const auto session = active_session();
+        const auto logical_command = command::CreateUserDefinedFunctionCommand::create(
+            c::FunctionIdentifier(identifier->name(), database.front(), catalog->name()),
+            create->input_param_text(), create->return_type_text(), create->expr_text(), create->query_text(),
+            create->comment(), create->is_deterministic(), create->contains_sql(), create->language(),
+            create->is_table_func(), false, create->ignore_if_exists(), create->replace());
+        const auto runnable = access.cast<const command::RunnableCommand>(logical_command);
+        if (!runnable) throw std::logic_error("SQL function factory returned a non-runnable command");
+        return {c::NodeFactory<command::ExecutedCommandExec>::make(access, runnable, session)};
     }
     if (const auto create = access.cast<const c::CreateFunction>(plan)) {
         const auto resolved = access.cast<const c::ResolvedIdentifier>(create->child());
