@@ -138,6 +138,7 @@
 | 120 | `FlatMapCoGroupsInArrow` | `FlatMapCoGroupsInArrowExec` | BasicOperators 已分派。分别保留左右分组属性和左右子计划，并传递函数及原输出；缺两侧分组 Arrow evaluator。 本轮静态核对，未编译或运行。 |
 | 121 | `MapPartitionsInRWithArrow` | `MapPartitionsInRWithArrowExec` | BasicOperators 已分派。交接 R 函数、包、广播变量、输入 schema 和原输出；缺 Arrow R 批执行宿主。 本轮静态核对，未编译或运行。 |
 | 122 | `FlatMapGroupsInR` | `FlatMapGroupsInRExec` | BasicOperators 已分派。交接 R 函数、键/值反序列化、输入/输出 schema、分组与数据属性；缺 R 分组宿主。 本轮静态核对，未编译或运行。 |
+| 123 | `FlatMapGroupsInRWithArrow` | `FlatMapGroupsInRWithArrowExec` | BasicOperators 已分派。交接 R 函数、键反序列化、分组属性、输入 schema 和原输出；缺 R Arrow 分组宿主。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
