@@ -24,6 +24,7 @@
 #include "lemo/execution/datasources/v2/overwrite_by_expression_exec_v1.hpp"
 #include "lemo/execution/datasources/v2/existing_table_write_execs.hpp"
 #include "lemo/execution/datasources/v2/merge_rows_exec.hpp"
+#include "lemo/execution/datasources/v2/delete_from_table_exec.hpp"
 #include "lemo/catalyst/plans/logical/v2_write_commands.hpp"
 #include "lemo/execution/datasources/v2/cache_table_exec.hpp"
 #include "lemo/execution/datasources/v2/create_namespace_exec.hpp"
@@ -282,6 +283,16 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         const auto query = c::NodeFactory<PlanLater>::make(access, command->query());
         return {c::NodeFactory<WriteDeltaExec>::make(access, session, refresh,
             command->projections(), write, query)};
+    }
+    if (const auto removal = access.cast<const c::DeleteFromTableWithFilters>(plan)) {
+        const auto relation = access.cast<const c::DataSourceV2Relation>(removal->table());
+        if (!relation) return {};
+        const auto table = access.cast<const c::SupportsDeleteV2>(relation->table());
+        if (!table) throw UnsupportedQueryExecutionPath("Filtered DELETE requires a deletable table");
+        const auto session = active_session();
+        const auto refresh = c::NodeFactory<RefreshWriteRelation>::make(access, session, relation);
+        const auto filters = c::NodeFactory<c::connector::filter::PredicateArray>::make(access, removal->condition());
+        return {c::NodeFactory<DeleteFromTableExec>::make(access, session, table, filters, refresh)};
     }
     if (const auto merge = access.cast<const c::MergeRows>(plan)) {
         return {c::NodeFactory<MergeRowsExec>::make(access, merge->is_source_row_present(),
