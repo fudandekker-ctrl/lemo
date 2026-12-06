@@ -187,6 +187,7 @@
 | 169 | `Pivot` | Aggregate → 聚合 PP | 阻塞。固定 Spark ResolvePivot 选择 PivotFirst 或逐值条件聚合路径；本地 ResolveAliases 只处理分组别名，缺生成 Aggregate 子树的分析规则。 本轮静态核对，未编译或运行。 |
 | 170 | `AsOfJoin` | Project / Filter / Aggregate / Join → 对应 PP | FinishAnalysis 的 RewriteAsOfJoin 消费已绑定方向和容差的 LP，经 MinBy 标量子查询保留最近行和外连接行为，再由子查询改写与普通关系策略规划。原生读 Analyzer/Optimizer 仍拒绝该 LP，缺生产入口到已绑定形态的接线。 本轮静态核对，未编译或运行。 |
 | 171 | `MultiResult` | MultiResultExec | 按固定 Spark BasicOperators 逐个生成 PlanLater，保留所有子计划的顺序和空列表。PP 沿用末子计划输出和既有空结果处理。 本轮静态核对，未编译或运行。 |
+| 172 | `SingleStatement` | 语句自身的 LP → 对应 PP | 阻塞。SQL scripting 解释器应按语句作用域提取并提交子树，现有 SingleStatement 只保留包裹描述，缺该消费路径。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
