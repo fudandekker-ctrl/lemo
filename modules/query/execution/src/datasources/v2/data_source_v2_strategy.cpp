@@ -31,6 +31,8 @@
 #include "lemo/execution/datasources/v2/drop_table_exec.hpp"
 #include "lemo/execution/datasources/v2/drop_namespace_exec.hpp"
 #include "lemo/execution/datasources/v2/rename_table_exec.hpp"
+#include "lemo/execution/datasources/v2/set_catalog_and_namespace_exec.hpp"
+#include "lemo/catalyst/analysis/analyzer.hpp"
 #include "lemo/execution/cache_manager.hpp"
 #include "lemo/execution/columnar/in_memory_relation.hpp"
 #include "lemo/catalyst/plans/logical/cache_table.hpp"
@@ -135,6 +137,19 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         if (!session) throw UnsupportedQueryExecutionPath("V2 command strategy requires the active query Session");
         return session;
     };
+    if (const auto set = access.cast<const c::SetCatalogAndNamespace>(plan)) {
+        const auto resolved = access.cast<const c::ResolvedNamespace>(set->child());
+        if (!resolved) return {};
+        const auto session = active_session();
+        const auto analyzer = session->analyzer();
+        if (!analyzer)
+            throw UnsupportedQueryExecutionPath("USE requires the active Session analyzer and catalog manager");
+        std::optional<std::vector<std::string>> name_space;
+        if (!resolved->name_space().empty()) name_space = resolved->name_space();
+        return {c::NodeFactory<SetCatalogAndNamespaceExec>::make(access, session,
+            analyzer->catalog_manager(), std::optional<std::string>(resolved->catalog()->name()),
+            std::move(name_space))};
+    }
     if (const auto create = access.cast<const c::CreateNamespace>(plan)) {
         const auto resolved = access.cast<const c::ResolvedNamespace>(create->name());
         if (!resolved) return {};
