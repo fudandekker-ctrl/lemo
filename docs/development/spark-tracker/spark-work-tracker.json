@@ -28090,7 +28090,7 @@
         "status": "待讨论",
         "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；不重新讨论跨语言是否必做。",
         "acceptance": "本节点批处理职责有源码依据的翻译/等价适配、真实Worker消费者及匹配制品验证，保函数/类型、分布/排序、异常和取消/退出合同；不得靠跨语言范围排除或拒绝执行关闭。",
-        "note": "复核结论：确认当前主链缺少承接；固定源职责：Pandas分组聚合UDF/Arrow runner与函数结果字段，不能用内置COUNT声明已支持。；实际已有：已有函数/类型的原生绑定及封闭Task基础；没有据此认定任意Python/R/JVM用户代码可执行。；确认缺口：生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。；待核：跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。；依据：modules/query/execution/src/spark_planner.cpp:34、modules/query/native_planning/src/catalyst_analyzer_read.cpp:167、modules/query/spark_task/src/region.cpp:132、modules/query/native_planning/src/runtime.cpp:52；本轮静态复核，未修改实现或运行测试。",
+        "note": "Aggregation 已对纯 PythonUDAF 分支保留分组、聚合、输出和 child，混合 SQL/Python 聚合明确拒绝。实际 grouped aggregate provider 尚未接入。 本轮未编译或运行测试。",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
         "accepted": false,

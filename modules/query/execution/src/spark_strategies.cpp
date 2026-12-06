@@ -6,6 +6,8 @@
 #include "lemo/execution/generate_exec.hpp"
 #include "lemo/execution/r_object_execs.hpp"
 #include "lemo/execution/python/batch_python_execs.hpp"
+#include "lemo/execution/python/aggregate_in_pandas_exec.hpp"
+#include "lemo/catalyst/expressions/python_udaf.hpp"
 #include "lemo/catalyst/plans/logical/python_logical_operators.hpp"
 #include "lemo/catalyst/plans/logical/python_group_descriptions.hpp"
 #include "lemo/catalyst/plans/logical/python_batch_map_descriptions.hpp"
@@ -92,6 +94,18 @@ Aggregation::Candidates Aggregation::apply(const catalyst::LogicalPlan::Ptr &pla
     namespace c = catalyst;
     auto extracted = c::PhysicalAggregation::unapply(plan);
     if (!extracted) return {};
+    const auto &expressions = extracted->aggregate_expressions;
+    const auto python_count = std::count_if(expressions.begin(), expressions.end(),
+        [&](const auto &expression) {
+            return bool(access.cast<const c::PythonUDAF>(expression->aggregate_function()));
+        });
+    if (python_count != 0) {
+        if (static_cast<size_t>(python_count) != expressions.size())
+            throw std::invalid_argument("Grouped Pandas UDAFs cannot be mixed with SQL aggregates");
+        return {c::NodeFactory<python::AggregateInPandasExec>::make(access,
+            extracted->grouping_expressions, extracted->aggregate_expressions,
+            extracted->result_expressions, plan_later(extracted->child))};
+    }
     // Match the source PhysicalAggregation branch before demanding its native
     // collaborators. An unrelated read strategy must not need aggregate code.
     auto provider = backend();
