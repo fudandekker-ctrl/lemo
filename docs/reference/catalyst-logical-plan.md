@@ -164,6 +164,7 @@
 | 146 | `InsertIntoHiveTable` | DataWritingCommandExec | 通过 V1WriteCommand 的 DataWritingCommand 角色进入 BasicOperators，保留命令、待规划 query 和活动 Session。Hive 表分析与写入宿主仍独立。 本轮静态核对，未编译或运行。 |
 | 147 | `InsertIntoStatement` | ExecutedCommandExec / DataWritingCommandExec | 阻塞。固定 Spark DataSourceAnalysis 在空 partition spec 且未请求 IF NOT EXISTS 时将 InsertableRelation 分支改写成 InsertIntoDataSourceCommand；文件分支还须还原静态分区投影、解析分区 schema、验证单根路径及覆盖安全。HiveAnalysis 另分派 Hive 表。本地缺实际分析改写与相应覆盖证明。 本轮静态核对，未编译或运行。 |
 | 148 | `UnresolvedCatalogRelation` | LogicalRelation / HiveTableRelation → 扫描 PP | 阻塞。固定 Spark FindDataSourceTable 以目录表和 options 查缓存或解析 V1 relation，再选数据源或 Hive 表；本地缺同等目录与关系解析接线，尚无稳定的已解析扫描输入。 本轮静态核对，未编译或运行。 |
+| 149 | `HiveTableRelation` | HiveTableScanExec | 阻塞。固定 Spark HiveTableScans 用 PhysicalOperation 取投影和过滤、规范化确定性谓词并提取分区裁剪。现有 PP 接受原 HiveTableRelation，但策略未注册，缺 Hive Session 对应扫描策略及 cast factory 的实际装配。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
