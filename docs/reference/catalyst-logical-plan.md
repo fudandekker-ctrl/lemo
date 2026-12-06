@@ -183,6 +183,7 @@
 | 165 | `ExecuteImmediateQuery` | 解析和绑定后的查询 → 对应 PP | 阻塞。固定 Spark 动态 SQL 分析需要解析 SQL 文本或变量、再处理参数与 INTO；本地节点仅保存描述，缺会话变量、重解析与目标绑定接线。 本轮静态核对，未编译或运行。 |
 | 166 | `DummyExpressionHolder` | 无独立 PP | 固定 Spark ExpressionEncoder 将它作为分析表达式的临时宿主，读取处理后的表达式。本地保留空输出宿主描述；编码消费者未接入，不存在将宿主作为查询根的有效 PP 路径。 本轮静态核对，未编译或运行。 |
 | 167 | `LogicalQueryStage` | 已有 physical_spark_plan | AQE 构造阶段回链，默认 SparkPlanner 中 LogicalQueryStageStrategy 返回原物理子树，对 Join 等外层继续使用正常策略。保留阶段物理身份。 本轮静态核对，未编译或运行。 |
+| 168 | `ScanBuilderHolder` | DataSourceV2ScanRelation → BatchScanExec | V2ScanRelationPushDown 持有同一 relation 与 builder，完成 build/schema 与列绑定后发布扫描 LP；聚合下推支路同时恢复输出身份。DataSourceV2Strategy 消费最终扫描 LP。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
