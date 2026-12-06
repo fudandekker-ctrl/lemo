@@ -37,6 +37,7 @@
 | 19 | `TruncateTable` + `ResolvedTable` | `TruncateTableExec` | 已接 V2 分派，要求 TruncatableTable，并用实际表、catalog 和 identifier 构造缓存刷新回调。现有 PP 仅在 connector 返回成功时刷新；Iceberg 的表发布能力仍由实际 connector 提供。未编译或运行。 |
 | 20 | `TruncatePartition` + `ResolvedTable` + `ResolvedPartitionSpec` | `TruncatePartitionExec` | 已接 V2 分派，要求 SupportsPartitionManagement，保留已解析完整或部分规格和原表缓存刷新回调。实际分区清空由现有 PP 委托 connector；Iceberg 1.10.0 SparkTable 未声明该接口。未编译或运行。 |
 | 21 | `AddPartitions` + `ResolvedTable` | `AddPartitionExec` | 已按 Spark 接入支持分区管理的表，按原顺序传递全部已解析分区规格、IF NOT EXISTS 和缓存刷新回调。批量增分区的原子性由现有 PP 与 connector 决定；Iceberg 1.10.0 SparkTable 未声明该接口。未编译或运行。 |
+| 22 | `DropPartitions` + `ResolvedTable` | `DropPartitionExec` | 已按 Spark 接入支持分区管理的表，保留分区规格顺序、IF EXISTS、PURGE 与缓存刷新回调。删除、清理与原子性由现有 PP 和 connector 承担；Iceberg 1.10.0 SparkTable 未声明该分区管理接口。未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
