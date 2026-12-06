@@ -124,6 +124,7 @@
 | 106 | `UnresolvedInlineTable` | ResolvedInlineTable 或 LocalRelation → LocalTableScanExec | Analyzer 校验值和类型；有已安装的内联表类型及求值服务时解析。提前求值的表直接进入 LocalRelation，延后求值的表由 FinishAnalysis 消费。 本轮静态核对，未编译或运行。 |
 | 107 | `ResolvedInlineTable` | EvalInlineTables → LocalRelation → LocalTableScanExec | FinishAnalysis 的 EvalInlineTables（含子查询）使用实际求值服务生成 LocalRelation，之后走普通叶节点选型。 本轮静态核对，未编译或运行。 |
 | 108 | `LogicalRDD` | `RDDScanExec` | BasicOperators 对批处理传递实际 RDD、输出属性、分区和排序；流输入明确拒绝。 本轮静态核对，未编译或运行。 |
+| 109 | `ExternalRDD` | `ExternalRDDScanExec` | BasicOperators 传递对象输出属性及实际外部 RDD。该规划分派不证明存在对象批消费或生产外部 RDD 宿主。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
