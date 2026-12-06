@@ -24,6 +24,7 @@
 #include "lemo/execution/datasources/v2/describe_table_exec.hpp"
 #include "lemo/execution/datasources/v2/describe_column_exec.hpp"
 #include "lemo/execution/datasources/v2/show_namespaces_exec.hpp"
+#include "lemo/execution/datasources/v2/show_tables_exec.hpp"
 #include "lemo/execution/datasources/v2/alter_namespace_set_properties_exec.hpp"
 #include "lemo/execution/datasources/v2/drop_table_exec.hpp"
 #include "lemo/execution/datasources/v2/drop_namespace_exec.hpp"
@@ -159,6 +160,15 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
             throw UnsupportedQueryExecutionPath("DESCRIBE TABLE COLUMN does not support nested fields");
         return {c::NodeFactory<DescribeColumnExec>::make(access, active_session(), describe->output(),
             column, describe->is_extended(), resolved->table())};
+    }
+    if (const auto show = access.cast<const c::ShowTables>(plan)) {
+        const auto resolved = access.cast<const c::ResolvedNamespace>(show->namespace_plan());
+        if (!resolved) return {};
+        const auto catalog = access.cast<const c::TableCatalog>(resolved->catalog());
+        if (!catalog)
+            throw UnsupportedQueryExecutionPath("SHOW TABLES requires a table catalog");
+        return {c::NodeFactory<ShowTablesExec>::make(access, active_session(), show->output(),
+            catalog, resolved->name_space(), show->pattern())};
     }
     if (const auto show = access.cast<const c::ShowNamespaces>(plan)) {
         const auto resolved = access.cast<const c::ResolvedNamespace>(show->namespace_plan());
