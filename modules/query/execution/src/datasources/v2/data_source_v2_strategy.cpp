@@ -26,6 +26,7 @@
 #include "lemo/execution/datasources/v2/show_namespaces_exec.hpp"
 #include "lemo/execution/datasources/v2/show_tables_exec.hpp"
 #include "lemo/execution/datasources/v2/show_tables_extended_exec.hpp"
+#include "lemo/execution/datasources/v2/show_table_partition_exec.hpp"
 #include "lemo/execution/datasources/v2/alter_namespace_set_properties_exec.hpp"
 #include "lemo/execution/datasources/v2/drop_table_exec.hpp"
 #include "lemo/execution/datasources/v2/drop_namespace_exec.hpp"
@@ -37,6 +38,7 @@
 #include "lemo/catalyst/plans/logical/v2_catalog_commands.hpp"
 #include "lemo/catalyst/plans/logical/v2_describe_commands.hpp"
 #include "lemo/catalyst/plans/logical/v2_show_commands.hpp"
+#include "lemo/catalyst/plans/logical/v2_partition_commands.hpp"
 #include "lemo/catalyst/plans/logical/v2_resolution_plans.hpp"
 #include "lemo/catalyst/plans/logical/view.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
@@ -162,6 +164,17 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
             throw UnsupportedQueryExecutionPath("DESCRIBE TABLE COLUMN does not support nested fields");
         return {c::NodeFactory<DescribeColumnExec>::make(access, active_session(), describe->output(),
             column, describe->is_extended(), resolved->table())};
+    }
+    if (const auto show = access.cast<const c::ShowTablePartition>(plan)) {
+        const auto resolved = access.cast<const c::ResolvedTable>(show->table());
+        if (!resolved) return {};
+        const auto table = access.cast<const c::SupportsPartitionManagement>(resolved->table());
+        if (!table)
+            throw UnsupportedQueryExecutionPath("SHOW TABLE PARTITION requires partition management support");
+        const auto partition = access.cast<const c::ResolvedPartitionSpec>(show->partition_spec());
+        if (!partition) return {};
+        return {c::NodeFactory<ShowTablePartitionExec>::make(access, active_session(), show->output(),
+            resolved->catalog(), resolved->identifier(), table, partition)};
     }
     if (const auto show = access.cast<const c::ShowTablesExtended>(plan)) {
         const auto resolved = access.cast<const c::ResolvedNamespace>(show->namespace_plan());
