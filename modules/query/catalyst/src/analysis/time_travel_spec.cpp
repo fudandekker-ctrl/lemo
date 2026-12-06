@@ -20,11 +20,20 @@
 #include "lemo/catalyst/analysis/check_analysis.hpp"
 namespace lemo::catalyst {
 std::optional<TimeTravelSpec> time_travel_spec_from_options(const CaseInsensitiveStringMap &options,
-        const std::string &timestamp_key, const std::string &version_key, const std::string &) {
+        const std::string &timestamp_key, const std::string &version_key, const std::string &zone,
+        const std::function<std::optional<int64_t>(const std::string &, const std::string &)> &parse_timestamp) {
     const auto timestamp = options.get(timestamp_key), version = options.get(version_key);
     if (timestamp && version)
         throw AnalysisException("INVALID_TIME_TRAVEL_SPEC", "42K0E", {}, Origin{}, "Cannot specify both version and timestamp");
-    if (timestamp) throw UnsupportedAnalysisPath("TimeTravelSpec timestamp option native Cast and time zone binding");
+    if (timestamp) {
+        if (!parse_timestamp)
+            throw UnsupportedAnalysisPath("TimeTravelSpec timestamp option native Cast and time zone binding");
+        const auto value = parse_timestamp(*timestamp, zone);
+        if (!value)
+            throw AnalysisException("INVALID_TIME_TRAVEL_TIMESTAMP_EXPR.OPTION", "42K0E",
+                {{"expr", *timestamp}}, Origin{}, "Invalid timestamp option for time travel");
+        return TimeTravelSpec{AsOfTimestamp{*value}};
+    }
     if (version) return TimeTravelSpec{AsOfVersion{*version}};
     return {};
 }

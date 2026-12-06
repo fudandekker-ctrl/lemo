@@ -27,15 +27,18 @@ struct RelationResolutionSettings {
     std::string timestamp_key = "timestampAsOf";
     std::string version_key = "versionAsOf";
     std::string session_time_zone = "UTC";
+    using ParseTimestamp = PlanningClosure<std::optional<int64_t>(const std::string &, const std::string &)>;
+    ParseTimestamp parse_timestamp;
 };
 class RelationResolutionSettingsStored {
     friend struct FieldCodec<RelationResolutionSettings>;friend struct FieldRead<RelationResolutionSettingsStored>;
-    explicit RelationResolutionSettingsStored(std::tuple<std::string,std::string,std::string> &&v) noexcept:fields_(std::move(v)) {}
+    using TimestampParserField = FieldCodec<RelationResolutionSettings::ParseTimestamp>::Stored;
+    explicit RelationResolutionSettingsStored(std::tuple<std::string,std::string,std::string,TimestampParserField> &&v) noexcept:fields_(std::move(v)) {}
 public:
     RelationResolutionSettingsStored(RelationResolutionSettingsStored &&) noexcept=default;
     RelationResolutionSettingsStored(const RelationResolutionSettingsStored &)=default;
     void Trace(cppgc::Visitor *v) const { fields_.Trace(v); }
-private:PlanningFields<std::string,std::string,std::string> fields_;
+private:PlanningFields<std::string,std::string,std::string,TimestampParserField> fields_;
 };
 template<> struct PlanningFieldTraits<RelationResolutionSettingsStored> {
     static constexpr bool allowed=true;
@@ -44,11 +47,14 @@ template<> struct PlanningFieldTraits<RelationResolutionSettingsStored> {
 };
 template<> struct FieldCodec<RelationResolutionSettings> {
     using Stored=RelationResolutionSettingsStored;
-    static Stored store(PlanningOwnerAccess &,RelationResolutionSettings x){return Stored({std::move(x.timestamp_key),std::move(x.version_key),std::move(x.session_time_zone)});}
+    static Stored store(PlanningOwnerAccess &access, RelationResolutionSettings x) {
+        return Stored({std::move(x.timestamp_key), std::move(x.version_key), std::move(x.session_time_zone),
+            FieldCodec<RelationResolutionSettings::ParseTimestamp>::store(access, x.parse_timestamp)});
+    }
 };
 template<> struct FieldRead<RelationResolutionSettingsStored> {
     using Local=RelationResolutionSettings;
-    static Local read(PlanningOwnerAccess &access,const RelationResolutionSettingsStored &x){(void)access.frame_stamp();return {x.fields_.get<0>(),x.fields_.get<1>(),x.fields_.get<2>()};}
+    static Local read(PlanningOwnerAccess &access,const RelationResolutionSettingsStored &x){(void)access.frame_stamp();return {x.fields_.get<0>(),x.fields_.get<1>(),x.fields_.get<2>(), FieldRead<RelationResolutionSettingsStored::TimestampParserField>::read(access, x.fields_.get<3>())};}
 };
 class RelationResolution : public execution::PlanningHeapObject,public LookupCatalog {
 public:

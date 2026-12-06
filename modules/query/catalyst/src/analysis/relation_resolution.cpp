@@ -50,8 +50,14 @@ std::vector<std::string> RelationResolution::expand_identifier(const std::vector
 std::optional<LogicalPlan::Ptr> RelationResolution::resolve_relation(
         const PlanningBorrow<const UnresolvedRelation> &u, std::optional<TimeTravelSpec> time_travel) const {
     if (!u) throw std::invalid_argument("null UnresolvedRelation");
-    const auto options_spec = time_travel_spec_from_options(u->options(), settings().timestamp_key,
-        settings().version_key, settings().session_time_zone);
+    const auto options = settings();
+    std::function<std::optional<int64_t>(const std::string &, const std::string &)> parse_timestamp;
+    if (options.parse_timestamp)
+        parse_timestamp = [&](const std::string &value, const std::string &zone) {
+            return options.parse_timestamp(value, zone);
+        };
+    const auto options_spec = time_travel_spec_from_options(u->options(), options.timestamp_key,
+        options.version_key, options.session_time_zone, parse_timestamp);
     if (time_travel && options_spec)
         throw AnalysisException("MULTIPLE_TIME_TRAVEL_SPEC", "42K0E", {}, Origin{}, "Multiple time travel specifications");
     if (!time_travel) time_travel = options_spec;

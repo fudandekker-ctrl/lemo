@@ -20,6 +20,7 @@
 #include <string>
 #include <variant>
 #include <optional>
+#include <functional>
 namespace lemo::catalyst {
 // TimeTravelSpec.scala's frozen identities. Expression/options evaluation is a
 // separate native semantic binding operation, not a context responsibility.
@@ -36,5 +37,6 @@ struct AsOfVersion {
 using TimeTravelSpec = std::variant<AsOfTimestamp, AsOfVersion>;
 class CaseInsensitiveStringMap;
 std::optional<TimeTravelSpec> time_travel_spec_from_options(const CaseInsensitiveStringMap &,
-    const std::string &timestamp_key, const std::string &version_key, const std::string &session_time_zone);
+    const std::string &timestamp_key, const std::string &version_key, const std::string &session_time_zone,
+    const std::function<std::optional<int64_t>(const std::string &, const std::string &)> &parse_timestamp = {});
 } // namespace lemo::catalyst

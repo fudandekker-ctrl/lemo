@@ -31,6 +31,8 @@
 #include "lemo/catalyst/analysis/function_resolution.hpp"
 #include "lemo/catalyst/analysis/stack_type_coercion.hpp"
 #include "lemo/catalyst/analysis/relation_resolution.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include <duckdb/common/types/timestamp.hpp>
 #include <utility>
 namespace lemo {
 namespace {
@@ -143,10 +145,27 @@ c::AnalyzerSettings make_native_read_analyzer_settings(
     c::AnalyzerResolutionServices::Arguments services;
     services.columns.name_comparator = names;
     c::RelationResolutionSettings relation_settings;
-    // No time-travel or unresolved relation enters this proven read domain.
-    // Do not eagerly query an unavailable timezone qualifier or substitute UTC.
-    // Expansion of this domain must supply the real query-conf zone provider.
     relation_settings.session_time_zone.clear();
+    using TimestampBindings = std::tuple<decltype(result.single_pass_resolver.expression_types.bind_cast),
+        c::ConstantEvaluator>;
+    relation_settings.parse_timestamp = c::RelationResolutionSettings::ParseTimestamp::make(access,
+        TimestampBindings{result.single_pass_resolver.expression_types.bind_cast, result.check_analysis.constant_evaluator},
+        [](c::PlanningOwnerAccess &owner, const TimestampBindings &bindings, const std::string &text,
+                const std::string &zone) -> std::optional<int64_t> {
+            const auto literal = c::NodeFactory<c::Literal>::make(owner, duckdb::Value(text));
+            const auto request = c::NodeFactory<c::Cast>::make(owner, literal, duckdb::LogicalType::TIMESTAMP_TZ, c::CastMode::Try);
+            const auto bound = std::get<0>(bindings)(request,
+                zone.empty() ? sql::internal::SQLConf::get()->session_local_time_zone() : zone);
+            const auto evaluated = std::get<1>(bindings)(bound);
+            if (const auto error = evaluated.error()) std::rethrow_exception(error);
+            const auto value = evaluated.value();
+            if (!value || value->type().id() != duckdb::LogicalTypeId::TIMESTAMP_TZ)
+                throw c::UnsupportedAnalysisPath("TimeTravelSpec timestamp option was not evaluated as TIMESTAMP_TZ");
+            if (value->IsNull()) return {};
+            const auto timestamp = value->GetValue<duckdb::timestamp_tz_t>();
+            if (!duckdb::Timestamp::IsFinite(timestamp)) return {};
+            return timestamp.value;
+        });
     services.relations = c::NodeFactory<c::RelationResolution>::make(access, catalog_manager, names,
         c::LookupCatalogSettings{}, std::move(relation_settings));
     services.functions = c::NodeFactory<c::FunctionResolution>::make(access, catalog_manager, services.relations, internal_registry);
