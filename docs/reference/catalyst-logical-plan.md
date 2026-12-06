@@ -103,6 +103,7 @@
 | 85 | `OneRowRelation` | `RDDScanExec` | BasicOperators 选用单行 RDDScan 构造，native backend 使用独立 one_row 入口。 本轮静态核对，未编译或运行。 |
 | 86 | `EmptyRelation` | `EmptyRelationExec` | BasicOperators 将被包装的原逻辑计划交给 EmptyRelationExec 保留输出合同，native backend 接空 RDD。 本轮静态核对，未编译或运行。 |
 | 87 | `Sample` | `SampleExec` | BasicOperators 交接上下界、是否放回、seed 和待规划 child；具体采样组合的执行资格由现有 native 入口决定。 本轮静态核对，未编译或运行。 |
+| 88 | `Expand` | ExpandExec | BasicOperators 将投影组、原输出和待规划 child 传入，保留 grouping sets 等上游生成的属性身份。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
