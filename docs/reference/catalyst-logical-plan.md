@@ -292,6 +292,7 @@
 | 274 | `ForStatement` | 输入查询和循环体的 PP | 阻塞。缺脚本解释器消费查询结果并绑定每轮变量作用域。 本轮静态核对，未编译或运行。 |
 | 275 | `ErrorCondition` | 无独立 PP | 阻塞。缺解释器把条件声明登记到当前脚本作用域。 本轮静态核对，未编译或运行。 |
 | 276 | `ExceptionHandler` | 处理体语句 PP | 阻塞。缺脚本异常匹配及 EXIT/CONTINUE 恢复控制。 本轮静态核对，未编译或运行。 |
+| 277 | `ShowViews` | ShowViewsCommand → ExecutedCommandExec | 阻塞。旧命令已有物理分派，缺按 ResolvedNamespace 选择旧 catalog 并生成命令的分析路径。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
