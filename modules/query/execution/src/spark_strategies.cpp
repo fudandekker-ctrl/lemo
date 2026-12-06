@@ -36,6 +36,7 @@
 #include "lemo/execution/collect_metrics_exec.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/local_table_scan_exec.hpp"
+#include "lemo/execution/hive/hive_table_scan_exec.hpp"
 #include "lemo/execution/empty_relation_exec.hpp"
 #include "lemo/execution/range_exec.hpp"
 #include "lemo/catalyst/plans/logical/empty_relation.hpp"
@@ -258,6 +259,12 @@ SpecialLimits::Candidates SpecialLimits::apply(const catalyst::LogicalPlan::Ptr 
 BasicOperators::Candidates BasicOperators::apply(const catalyst::LogicalPlan::Ptr &plan) const {
     auto access = catalyst::CurrentAccess::get();
     namespace c=catalyst;
+    if (const auto hive_table = access.cast<const c::HiveTableRelation>(plan)) {
+        const auto session = QueryExecutionSession::active_session();
+        if (!session) throw UnsupportedQueryExecutionPath("Hive table planning requires its active query Session");
+        return {c::NodeFactory<hive::HiveTableScanExec>::make(access, hive_table->output(), hive_table,
+            SparkPlan::Expressions{}, session)};
+    }
     if (auto metrics = access.cast<const c::CollectMetrics>(plan))
         return {c::NodeFactory<CollectMetricsExec>::make(access, metrics->name(), metrics->metrics(), plan_later(metrics->child()))};
     if (const auto writing = access.cast<const command::DataWritingCommand>(plan)) {
