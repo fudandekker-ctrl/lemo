@@ -105,6 +105,7 @@
 | 87 | `Sample` | `SampleExec` | BasicOperators 交接上下界、是否放回、seed 和待规划 child；具体采样组合的执行资格由现有 native 入口决定。 本轮静态核对，未编译或运行。 |
 | 88 | `Expand` | ExpandExec | BasicOperators 将投影组、原输出和待规划 child 传入，保留 grouping sets 等上游生成的属性身份。 本轮静态核对，未编译或运行。 |
 | 89 | `Generate` | GenerateExec / ReplicateRowsExec | 默认生成器分支保留 outer、required child 输出和带限定符的生成输出；仅无 outer 且无 qualifier 的 ReplicateRows 走独立物理分支。 本轮静态核对，未编译或运行。 |
+| 90 | `CollectMetrics` | CollectMetricsExec | BasicOperators 保留观察名、指标表达式和 child；实际累加器与指标计算由现有 native backend 提供。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
