@@ -81,6 +81,7 @@
 | 63 | `DropIndex` + `ResolvedTable` | `DropIndexExec` | 已接 Spark V2 分派，要求 SupportsIndex，保留名称和 IF EXISTS。Iceberg 1.10.0 SparkTable 未声明该接口；索引执行由实际 connector 承担。未编译或运行。 |
 | 64 | `Project` | `ProjectExec` | BasicOperators 现传递原投影列表和 LP 的 AliasProjectionOptions，修复普通策略丢失分区/排序推导选项的问题。V2 扫描取出投影的组合仍由其策略处理。 未编译或运行。 |
 | 65 | `Filter` | `FilterExec` | 普通 BasicOperators 已传递谓词与 PlanLater child；V2 扫描策略将剩余谓词交给 FilterExec。 未编译或运行。 |
+| 66 | `Sort` | `SortExec` | 普通 BasicOperators 已传递排序表达式、global 与 PlanLater child；带有界全局排序时 SpecialLimits 可优先选择 TakeOrderedAndProjectExec。 未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
