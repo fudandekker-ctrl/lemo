@@ -200,6 +200,7 @@
 | 182 | `AddArchivesCommand` | ExecutedCommandExec | BasicOperators 按固定 Spark RunnableCommand 分派，原命令和活动 Session 交给现有 PP。保留原归档路径列表；归档登记归命令宿主。 本轮静态核对，未编译或运行。 |
 | 183 | `ListFilesCommand` | ExecutedCommandExec | BasicOperators 按固定 Spark RunnableCommand 分派，原命令和活动 Session 交给现有 PP。保留文件资源筛选参数及命令输出属性。 本轮静态核对，未编译或运行。 |
 | 184 | `ListJarsCommand` | ExecutedCommandExec | BasicOperators 按固定 Spark RunnableCommand 分派，原命令和活动 Session 交给现有 PP。保留 JAR 资源筛选参数及命令输出属性。 本轮静态核对，未编译或运行。 |
+| 185 | `ListArchivesCommand` | ExecutedCommandExec | BasicOperators 按固定 Spark RunnableCommand 分派，原命令和活动 Session 交给现有 PP。保留归档资源筛选参数及命令输出属性。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
