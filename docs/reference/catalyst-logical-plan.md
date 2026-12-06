@@ -209,6 +209,7 @@
 | 191 | `RefreshResource` | ExecutedCommandExec | BasicOperators 按固定 Spark RunnableCommand 分派，原命令和活动 Session 交给现有 PP。保留未经改写的路径，缓存刷新仍由命令处理；本地 run 显式拒绝。 本轮静态核对，未编译或运行。 |
 | 192 | `CreateDataSourceTableCommand` | ExecutedCommandExec | BasicOperators 按固定 Spark RunnableCommand 分派，原命令和活动 Session 交给现有 PP。保留 V1 catalog 表描述与 ignoreIfExists；这里只核已生成命令的物理分派，V1 表解析和 catalog 写入由命令及其宿主负责。 本轮静态核对，未编译或运行。 |
 | 193 | `CreateDataSourceTableAsSelectCommand` | ExecutedCommandExec | BasicOperators 按固定 Spark RunnableCommand 分派，原命令和活动 Session 交给现有 PP。保留 V1 catalog 表描述、SaveMode、查询与输出列名。尽管包含查询字段，源角色为 RunnableCommand，查询规划由命令控制。 本轮静态核对，未编译或运行。 |
+| 194 | `CreateHiveTableAsSelectCommand` | ExecutedCommandExec | BasicOperators 按固定 Spark RunnableCommand 分派，原命令和活动 Session 交给现有 PP。保留 Hive 表描述、查询、列名与 SaveMode。源角色为 RunnableCommand，建表和后续写入由命令及 Hive 宿主控制。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
