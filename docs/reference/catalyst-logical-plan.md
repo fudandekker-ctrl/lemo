@@ -308,6 +308,7 @@
 | 290 | `execution.datasources.CreateTable` | V1/Hive 命令 → 对应 PP | 阻塞。固定 Spark 按 provider 及是否有查询生成 V1/Hive 创建命令，本地缺 DataSourceAnalysis/HiveAnalysis 的对应转换。此处为带 SaveMode 的旧版计划。 本轮静态核对，未编译或运行。 |
 | 291 | `ResolvedNamespace` | 父命令 → namespace PP | DataSourceV2Strategy 从已解析描述交接 catalog、命名空间段与所需元数据，按父命令和 catalog 能力选 PP；该描述无独立策略。 本轮静态核对，未编译或运行。 |
 | 292 | `ResolvedTable` | 父命令 → 表操作 PP | DataSourceV2Strategy 从已解析描述交接 catalog、identifier 和 table，按父命令及表能力选 PP；该描述无独立策略。 本轮静态核对，未编译或运行。 |
+| 293 | `ResolvedIdentifier` | 父命令 → DDL PP | 作为 CreateTable、DropTable 等父命令输入，保留 catalog 和 identifier，DataSourceV2Strategy 据父命令选择具体 PP。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
