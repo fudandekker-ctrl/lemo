@@ -26550,7 +26550,7 @@
         "status": "待讨论",
         "next": "沿原owner补实际原生provider及剩余策略；本批仅定义/合同，不把明确执行拒绝作为完成。",
         "acceptance": "本节点批处理职责有源码依据的翻译/等价适配、真实Worker消费者及匹配制品验证，保函数/类型、分布/排序、异常和取消/退出合同；不得靠跨语言范围排除或拒绝执行关闭。",
-        "note": "2026-12-03：固定Spark 4.0.1具体PP定义及必要父类/辅助角色已写入；字段、复制/身份、属性与诊断按源保留。对应BasicOperators LP→PP选择已接。实际对象函数及R/Arrow分组执行provider未安装，do_execute明确拒绝；未创建解释器、进程或行编解码。 用户要求仅写代码：未编译/测试/独立review，未提交或发布；不认证执行完成。",
+        "note": "2026-12-03：固定Spark 4.0.1具体PP定义及必要父类/辅助角色已写入；字段、复制/身份、属性与诊断按源保留。对应BasicOperators LP→PP选择已接。实际对象函数及R/Arrow分组执行provider未安装，do_execute明确拒绝；未创建解释器、进程或行编解码。 用户要求仅写代码：未编译/测试/独立review，未提交或发布；不认证执行完成。 本轮：BasicOperators 已传递函数、包名、广播变量、输入 schema、输出和 child。PP 执行明确拒绝，尚缺实际 R 批执行 provider 和 Arrow batch 生命周期。 未编译或运行测试。",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
         "accepted": false,
