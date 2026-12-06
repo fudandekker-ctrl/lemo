@@ -37,6 +37,7 @@
 #include "lemo/execution/datasources/v2/drop_table_exec.hpp"
 #include "lemo/execution/datasources/v2/drop_namespace_exec.hpp"
 #include "lemo/execution/datasources/v2/rename_table_exec.hpp"
+#include "lemo/execution/datasources/v2/truncate_table_exec.hpp"
 #include "lemo/execution/datasources/v2/set_catalog_and_namespace_exec.hpp"
 #include "lemo/catalyst/analysis/analyzer.hpp"
 #include "lemo/execution/cache_manager.hpp"
@@ -47,6 +48,7 @@
 #include "lemo/catalyst/plans/logical/v2_describe_commands.hpp"
 #include "lemo/catalyst/plans/logical/v2_show_commands.hpp"
 #include "lemo/catalyst/plans/logical/v2_partition_commands.hpp"
+#include "lemo/catalyst/plans/logical/v2_control_commands.hpp"
 #include "lemo/catalyst/plans/logical/v2_resolution_plans.hpp"
 #include "lemo/catalyst/plans/logical/view.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
@@ -60,6 +62,36 @@ catalyst::connector::filter::Predicate::Ptr DataSourceV2Strategy::translate_filt
 
 namespace c = catalyst;
 namespace {
+class RecacheResolvedTable final : public UnitFunction0 {
+    friend struct c::NodeFactory<RecacheResolvedTable>;
+    struct GCArgs {
+        cppgc::Member<const QueryExecutionSession> session;
+        cppgc::Member<const c::ResolvedTable> table;
+    };
+    static GCArgs prepare(PlanningOwnerAccess &access, QueryExecutionSession::Ptr session,
+            PlanningBorrow<const c::ResolvedTable> table) {
+        return {access.member(session), access.member(table)};
+    }
+public:
+    RecacheResolvedTable(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : UnitFunction0(access), session_(args.session), table_(args.table) {}
+    void Trace(cppgc::Visitor *visitor) const override {
+        UnitFunction0::Trace(visitor);
+        visitor->Trace(session_);
+        visitor->Trace(table_);
+    }
+    void apply() const override {
+        auto access = c::CurrentAccess::get();
+        const auto session = access.local(session_);
+        const auto table = access.local(table_);
+        const auto plugin = access.cast<const c::CatalogPlugin>(table->catalog());
+        const auto relation = c::DataSourceV2Relation::create(access, table->table(), plugin, table->identifier());
+        session->cache_manager()->recache_by_plan(session, relation);
+    }
+private:
+    cppgc::Member<const QueryExecutionSession> session_;
+    cppgc::Member<const c::ResolvedTable> table_;
+};
 class UncacheDroppedTable final : public UnitFunction0 {
     friend struct c::NodeFactory<UncacheDroppedTable>;
     struct GCArgs {
@@ -185,6 +217,15 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
             throw UnsupportedQueryExecutionPath("DESCRIBE TABLE COLUMN does not support nested fields");
         return {c::NodeFactory<DescribeColumnExec>::make(access, active_session(), describe->output(),
             column, describe->is_extended(), resolved->table())};
+    }
+    if (const auto truncate = access.cast<const c::TruncateTable>(plan)) {
+        const auto resolved = access.cast<const c::ResolvedTable>(truncate->child());
+        if (!resolved) return {};
+        const auto table = access.cast<const c::TruncatableTable>(resolved->table());
+        if (!table) throw UnsupportedQueryExecutionPath("TRUNCATE TABLE requires a truncatable table");
+        const auto session = active_session();
+        const auto recache = c::NodeFactory<RecacheResolvedTable>::make(access, session, resolved);
+        return {c::NodeFactory<TruncateTableExec>::make(access, session, table, recache)};
     }
     if (const auto show = access.cast<const c::ShowCreateTable>(plan)) {
         const auto resolved = access.cast<const c::ResolvedTable>(show->child());
