@@ -75,6 +75,7 @@
 | 57 | `DataSourceV2ScanRelation` | BatchScanExec | 默认 DataSourceV2Strategy 的 PhysicalOperation 分支读取真实 Scan、输出属性、表、顺序和分区信息，生成 BatchScanExec，并保留残余 Filter 与必要 Project；动态剪枝明确拒绝。Spark 与 Iceberg 的 scan builder/物理扫描边界已对照，connector 的可用性由生产入口决定。 本轮静态核对，未编译或运行。 |
 | 58 | `DataSourceV2Relation` | V2ScanRelationPushDown → DataSourceV2ScanRelation → BatchScanExec | SparkOptimizer 的 V2ScanRelationPushDown 从具备 BATCH_READ 的表取得 ScanBuilder，完成下推和裁剪后构造 DataSourceV2ScanRelation；默认 V2 策略随后选型。Iceberg SparkTable 的 newScanBuilder 是对应的 connector 入口。未构造 Scan 的关系不能直接进入该物理分支。 本轮静态核对，未编译或运行。 |
 | 59 | `CacheTable` | `CacheTableExec` | 已有 V2 分派，传递原表 LP、多段标识、lazy 和选项；物化由实际 CacheManager 与缓存宿主负责。 本轮静态核对，未编译或运行。 |
+| 60 | `CacheTableAsSelect` | `CacheTableAsSelectExec` | 已有 V2 分派，传递临时视图名、原查询 LP、SQL 原文、lazy、选项和临时函数快照；创建视图和物化由现有 PP 委托宿主。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
