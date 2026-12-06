@@ -285,6 +285,7 @@
 | 267 | `WhileStatement` | 循环体语句 PP | 阻塞。缺脚本解释器在每次进入循环体前计算条件。 本轮静态核对，未编译或运行。 |
 | 268 | `RepeatStatement` | 循环体语句 PP | 阻塞。缺脚本解释器执行循环体后判断终止条件。 本轮静态核对，未编译或运行。 |
 | 269 | `LeaveStatement` | 无独立 PP | 阻塞。缺解释器内按标签退出作用域的控制转移。 本轮静态核对，未编译或运行。 |
+| 270 | `IterateStatement` | 无独立 PP | 阻塞。缺解释器内按标签继续目标循环的控制转移。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
