@@ -28,6 +28,10 @@
 #include "lemo/execution/datasources/v2/show_tables_extended_exec.hpp"
 #include "lemo/execution/datasources/v2/show_table_partition_exec.hpp"
 #include "lemo/execution/datasources/v2/show_table_properties_exec.hpp"
+#include "lemo/execution/datasources/v2/show_columns_exec.hpp"
+#include "lemo/sql/internal/sql_conf.hpp"
+#include <duckdb/common/identifier.hpp>
+#include <algorithm>
 #include "lemo/execution/datasources/v2/alter_namespace_set_properties_exec.hpp"
 #include "lemo/execution/datasources/v2/drop_table_exec.hpp"
 #include "lemo/execution/datasources/v2/drop_namespace_exec.hpp"
@@ -180,6 +184,23 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
             throw UnsupportedQueryExecutionPath("DESCRIBE TABLE COLUMN does not support nested fields");
         return {c::NodeFactory<DescribeColumnExec>::make(access, active_session(), describe->output(),
             column, describe->is_extended(), resolved->table())};
+    }
+    if (const auto show = access.cast<const c::ShowColumns>(plan)) {
+        const auto resolved = access.cast<const c::ResolvedTable>(show->child());
+        if (!resolved) return {};
+        const auto session = active_session();
+        if (const auto &name_space = show->namespace_parts()) {
+            const auto conf = session->sql_conf();
+            if (!conf) throw UnsupportedQueryExecutionPath("SHOW COLUMNS requires the Session name resolver");
+            const auto &actual = resolved->identifier()->name_space();
+            const bool sensitive = conf->case_sensitive_analysis();
+            if (!std::equal(name_space->begin(), name_space->end(), actual.begin(), actual.end(),
+                    [sensitive](const std::string &left, const std::string &right) {
+                        return sensitive ? left == right : duckdb::Identifier(left) == duckdb::Identifier(right);
+                    }))
+                throw UnsupportedQueryExecutionPath("SHOW COLUMNS namespace differs from the resolved table namespace");
+        }
+        return {c::NodeFactory<ShowColumnsExec>::make(access, session, show->output(), resolved)};
     }
     if (const auto show = access.cast<const c::ShowTableProperties>(plan)) {
         const auto resolved = access.cast<const c::ResolvedTable>(show->table());
