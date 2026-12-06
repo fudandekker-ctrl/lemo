@@ -172,6 +172,7 @@
 | 154 | `UnresolvedTVFAliases` | Project → ProjectExec | ResolveFunctions 等待 TVF 子树解析，检查别名数量，再按位置构造 Alias 和 Project。保留的投影交给 BasicOperators。 本轮静态核对，未编译或运行。 |
 | 155 | `UnresolvedHaving` | Filter / Aggregate / Project → 对应 PP | ResolveAggregateFunctions 对已解析的 Aggregate 和 HAVING 条件构造 Filter，必要时补充聚合表达式并恢复输出。分组分析另处理 grouping analytics；无法解析时不生成物理过滤。 本轮静态核对，未编译或运行。 |
 | 156 | `WithWindowDefinition` | Window → WindowExec / WindowInPandasExec | WindowsSubstitution 先将具名窗口引用替换成 WindowExpression 并移除 wrapper，缺定义时拒绝。窗口提取及实际 analyzer 准入后，Window LP 继续走既有窗口策略。 本轮静态核对，未编译或运行。 |
+| 157 | `DataFrameDropColumns` | Project → ProjectExec | 阻塞。固定 Spark ResolveDataFrameDropColumns 绑定待删除表达式并以投影保留其他列，找不到列时可沿用子树。本地仅有节点描述，Analyzer 未注册对应改写。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
