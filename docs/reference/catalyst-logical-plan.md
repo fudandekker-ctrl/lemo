@@ -175,6 +175,7 @@
 | 157 | `DataFrameDropColumns` | Project → ProjectExec | Analyzer 的 ResolveReferences 复用列绑定，按语义相等删除命中的输出属性，无匹配时返回 child。现存投影由 BasicOperators 分派。按固定 Spark ResolveDataFrameDropColumns 保留 tagged attribute 的可选解析及失败传播。本轮静态核对，未编译或运行。 |
 | 158 | `Transpose` | LocalRelation → LocalTableScanExec | FinishAnalysis 的 ReplaceTranspose 保留结果属性和已物化数据，交给既有本地扫描。 本轮静态核对，未编译或运行。 |
 | 159 | `UnresolvedTranspose` | Transpose → LocalTableScanExec | 阻塞。缺 ResolveTranspose 分析阶段所需的子查询收集和输出 schema 构造，现有 ReplaceTranspose 只接收已物化的 Transpose。 本轮静态核对，未编译或运行。 |
+| 160 | `PipeOperator` | child 的 PP | FinishAnalysis 的 EliminatePipeOperators 移除 wrapper 并保留子树，物理策略消费改写后的节点。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
