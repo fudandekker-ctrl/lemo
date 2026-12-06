@@ -176,6 +176,7 @@
 | 158 | `Transpose` | LocalRelation → LocalTableScanExec | FinishAnalysis 的 ReplaceTranspose 保留结果属性和已物化数据，交给既有本地扫描。 本轮静态核对，未编译或运行。 |
 | 159 | `UnresolvedTranspose` | Transpose → LocalTableScanExec | 阻塞。缺 ResolveTranspose 分析阶段所需的子查询收集和输出 schema 构造，现有 ReplaceTranspose 只接收已物化的 Transpose。 本轮静态核对，未编译或运行。 |
 | 160 | `PipeOperator` | child 的 PP | FinishAnalysis 的 EliminatePipeOperators 移除 wrapper 并保留子树，物理策略消费改写后的节点。 本轮静态核对，未编译或运行。 |
+| 161 | `OrderedJoin` | Join → JoinSelection | CostBasedJoinReorder 内部标记已处理连接，输出前还原 Join，保留两侧、类型与条件，后续由现有 JoinSelection 分派。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
