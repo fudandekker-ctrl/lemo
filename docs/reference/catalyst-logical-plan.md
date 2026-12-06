@@ -264,6 +264,7 @@
 | 246 | `ResolvedNonPersistentFunc` | 待旧版函数命令分派 | 阻塞。保留解析后函数名和函数实例，缺将父命令降为可由 ExecutedCommandExec 消费的会话命令的分支。 本轮静态核对，未编译或运行。 |
 | 247 | `ResolvedPersistentView` | 待视图命令分派 | 阻塞。保存持久视图的 catalog 和标识符，本地缺从该描述分派到可执行视图命令的策略。 本轮静态核对，未编译或运行。 |
 | 248 | `ResolvedTempView` | 待视图命令分派 | 阻塞。保留临时视图标识，本地缺父视图命令到相应会话命令的改写。 本轮静态核对，未编译或运行。 |
+| 249 | `TemporaryViewRelation` | 展开视图后交给子计划 PP | RelationResolution 的临时视图 lookup 将此元描述交给 SessionCatalog 取视图，再进入原有视图解析；元描述本身不作为扫描输入。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
