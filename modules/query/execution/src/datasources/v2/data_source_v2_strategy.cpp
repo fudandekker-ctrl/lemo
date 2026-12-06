@@ -20,6 +20,7 @@
 #include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
 #include "lemo/execution/local_table_scan_exec.hpp"
 #include "lemo/execution/spark_strategies.hpp"
+#include "lemo/execution/command/v2/create_variable_exec.hpp"
 #include "lemo/execution/datasources/v2/append_data_exec_v1.hpp"
 #include "lemo/execution/datasources/v2/write_to_data_source_v2.hpp"
 #include "lemo/execution/datasources/v2/write_to_data_source_v2_exec.hpp"
@@ -254,6 +255,12 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         if (!session) throw UnsupportedQueryExecutionPath("V2 command strategy requires the active query Session");
         return session;
     };
+    if (const auto create = access.cast<const c::CreateVariable>(plan)) {
+        const auto identifier = access.cast<const c::ResolvedIdentifier>(create->child());
+        if (!identifier || !create->resolved()) return {};
+        return {c::NodeFactory<command::v2::CreateVariableExec>::make(access, active_session(), identifier,
+            create->default_expr(), create->replace())};
+    }
     if (const auto write = access.cast<const WriteToDataSourceV2>(plan)) {
         const auto session = active_session();
         const auto invalidate = c::NodeFactory<InvalidateWriteRelation>::make(access, session, write->relation());
