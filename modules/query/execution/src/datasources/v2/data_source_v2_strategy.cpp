@@ -392,6 +392,13 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         const auto command = c::NodeFactory<command::AlterViewSchemaBindingCommand>::make(access, *identifier, alter->view_schema_mode());
         return {c::NodeFactory<command::ExecutedCommandExec>::make(access, command, session)};
     }
+    if (const auto set_view = access.cast<const c::SetViewProperties>(plan)) {
+        const auto identifier = legacy_view_identifier(set_view->child());
+        if (!identifier) return {};
+        const auto session = active_session();
+        const auto command = c::NodeFactory<command::AlterTableSetPropertiesCommand>::make(access, *identifier, set_view->properties(), true);
+        return {c::NodeFactory<command::ExecutedCommandExec>::make(access, command, session)};
+    }
     if (const auto write = access.cast<const WriteToDataSourceV2>(plan)) {
         const auto session = active_session();
         const auto invalidate = c::NodeFactory<InvalidateWriteRelation>::make(access, session, write->relation());
