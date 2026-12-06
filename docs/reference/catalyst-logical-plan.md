@@ -96,6 +96,7 @@
 | 78 | `Window` | WindowExec / WindowInPandasExec | PhysicalWindow 按 SQL/Python 函数类型分派，保留原窗口表达式、分区、排序和待规划 child；Python 窗口执行仍为占位。 本轮静态核对，未编译或运行。 |
 | 79 | `WindowGroupLimit` | WindowGroupLimitExec（Partial 和 Final） | 默认策略构造 Partial 后接 Final，保留分区键、排序键、排名函数和界限；物理准备按现有合同负责必要分布和排序。 本轮静态核对，未编译或运行。 |
 | 80 | `Repartition` | ShuffleExchangeExec / CoalesceExec | BasicOperators 按 shuffle 标志选择 Exchange 或 Coalesce，保留原分区描述或分区数。 本轮静态核对，未编译或运行。 |
+| 81 | `RepartitionByExpression` | ShuffleExchangeExec | BasicOperators 依据表达式和显式分区数选择 ShuffleOrigin，传递分区描述及 advisory size；具体分区类型的 Worker 支持由执行端决定。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
