@@ -21,6 +21,7 @@
 #include "lemo/execution/local_table_scan_exec.hpp"
 #include "lemo/execution/spark_strategies.hpp"
 #include "lemo/execution/command/executed_command_exec.hpp"
+#include "lemo/execution/command/table_listing_descriptions.hpp"
 #include "lemo/execution/command/legacy_function_descriptions.hpp"
 #include "lemo/catalyst/catalog/catalog_v2_util.hpp"
 #include "lemo/catalyst/plans/logical/v2_function_commands.hpp"
@@ -330,6 +331,16 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         const auto session = active_session();
         const auto command = c::NodeFactory<command::RefreshFunctionCommand>::make(access,
             std::optional<std::string>(names.front()), identifier->name());
+        return {c::NodeFactory<command::ExecutedCommandExec>::make(access, command, session)};
+    }
+    if (const auto show = access.cast<const c::ShowViews>(plan)) {
+        const auto resolved = access.cast<const c::ResolvedNamespace>(show->namespace_plan());
+        if (!resolved) return {};
+        if (!c::CatalogV2Util::is_session_catalog(resolved->catalog()) || resolved->name_space().size() != 1)
+            throw UnsupportedQueryExecutionPath("SHOW VIEWS requires one database in the session catalog");
+        const auto session = active_session();
+        const auto command = c::NodeFactory<command::ShowViewsCommand>::make(access,
+            resolved->name_space().front(), show->pattern(), show->output());
         return {c::NodeFactory<command::ExecutedCommandExec>::make(access, command, session)};
     }
     if (const auto write = access.cast<const WriteToDataSourceV2>(plan)) {
