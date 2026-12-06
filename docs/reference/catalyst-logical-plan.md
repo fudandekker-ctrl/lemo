@@ -253,6 +253,7 @@
 | 235 | `DescribeFunctionCommand` | ExecutedCommandExec | BasicOperators 交接原 RunnableCommand 与活动 Session，保留函数名、扩展选项及描述输出；实际目录操作由命令负责。 本轮静态核对，未编译或运行。 |
 | 236 | `DropFunctionCommand` | ExecutedCommandExec | BasicOperators 交接原 RunnableCommand 与活动 Session，保留函数标识、临时选项及 IF EXISTS；实际目录操作由命令负责。 本轮静态核对，未编译或运行。 |
 | 237 | `ShowFunctionsCommand` | ExecutedCommandExec | BasicOperators 交接原 RunnableCommand 与活动 Session，保留 pattern、作用域选项和输出属性；实际目录操作由命令负责。 本轮静态核对，未编译或运行。 |
+| 238 | `RefreshFunctionCommand` | ExecutedCommandExec | BasicOperators 交接原 RunnableCommand 与活动 Session，保留原函数标识；实际目录操作由命令负责。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
