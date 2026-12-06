@@ -91,6 +91,7 @@
 | 73 | `Distinct` | Aggregate → 聚合 PP | 默认优化器的 ReplaceDistinctWithAggregate 将输出列变成分组键；Aggregation 选择聚合 PP，残留 Distinct 在 BasicOperators 明确拒绝。 本轮静态核对，未编译或运行。 |
 | 74 | `Intersect` | LeftSemi Join + Aggregate；ALL 走 Union/Aggregate/ReplicateRows | ReplaceIntersectWithSemiJoin 生成左半连接及 Distinct，后者继续改写为 Aggregate；ALL 由 RewriteIntersectAll 统计两侧次数并按较小次数复制行，进入 UnionExec、聚合 PP 和 ReplicateRowsExec。 本轮静态核对，未编译或运行。 |
 | 75 | `Except` | LeftAnti Join + Aggregate；ALL 走 Union/Aggregate/ReplicateRows | ReplaceExceptWithAntiJoin 生成左反连接及 Distinct；ALL 由 RewriteExceptAll 聚合两侧计数差、筛掉非正差值并复制行，通过 UnionExec、聚合 PP 和 ReplicateRowsExec 执行。 本轮静态核对，未编译或运行。 |
+| 76 | `Join` | BroadcastHashJoinExec / ShuffledHashJoinExec / SortMergeJoinExec / BroadcastNestedLoopJoinExec / CartesianProductExec | JoinSelection 按等值键、join 类型、hint、build-side 资格和可排序性选择 PP，保留剩余条件；候选的生产执行准入仍由各 PP 执行边界决定。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
