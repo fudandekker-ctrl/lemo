@@ -40,6 +40,7 @@
 #include "lemo/execution/expand_exec.hpp"
 #include "lemo/execution/limit.hpp"
 #include "lemo/execution/objects.hpp"
+#include "lemo/execution/serialize_from_object_exec.hpp"
 #include "lemo/catalyst/plans/logical/object.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/execution/window/window_exec.hpp"
@@ -299,6 +300,10 @@ BasicOperators::Candidates BasicOperators::apply(const catalyst::LogicalPlan::Pt
             grouped->grouping_attributes(), plan_later(grouped->child()))};
     if (auto object = access.cast<const c::DeserializeToObject>(plan))
         return {c::NodeFactory<DeserializeToObjectExec>::make(access, object->deserializer(), object->output_obj_attr(), plan_later(object->child()))};
+    if (auto object = access.cast<const c::SerializeFromObject>(plan)) {
+        return {c::NodeFactory<SerializeFromObjectExec>::make(access, object->serializer(),
+            plan_later(object->child()))};
+    }
     if(const auto sort=catalyst::CurrentAccess::get().cast<const c::Sort>(plan))return {catalyst::NodeFactory<SortExec>::make(access, sort->order(),sort->global(),plan_later(sort->child()))};
     if(const auto project=catalyst::CurrentAccess::get().cast<const c::Project>(plan))return {catalyst::NodeFactory<ProjectExec>::make(access, project->project_list().to_vector(),plan_later(project->child()))};
     if(const auto filter=catalyst::CurrentAccess::get().cast<const c::Filter>(plan))return {catalyst::NodeFactory<FilterExec>::make(access, filter->condition(),plan_later(filter->child()))};
