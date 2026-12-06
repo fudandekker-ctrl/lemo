@@ -305,10 +305,16 @@ Analyzer::Batch Analyzer::resolution_batch() const {
         [](PlanningOwnerAccess &, const AnalyzerCapture &values, const Ptr &child) {
             std::get<0>(values)->check_analysis(child);
         });
+    using TimestampCapture = std::tuple<PlanningBorrow<const Analyzer>, decltype(s.snapshot_clock)>;
     const auto evaluate_timestamp = ResolveRelations::EvaluateTimestamp::make(access,
-        AnalyzerCapture{local_self<Analyzer>()},
-        [](PlanningOwnerAccess &owner, const AnalyzerCapture &values, Expression::Ptr expression) -> int64_t {
+        TimestampCapture{local_self<Analyzer>(), s.snapshot_clock},
+        [](PlanningOwnerAccess &owner, const TimestampCapture &values, Expression::Ptr expression) -> int64_t {
             auto prepared = EvalHelper::prepare_for_eval(expression);
+            if (prepared->tree_pattern_bits().contains_pattern(TreePattern::CURRENT_LIKE)) {
+                const auto clock = std::get<1>(values);
+                if (!clock) throw UnsupportedAnalysisPath("TimeTravelSpec query clock is unavailable");
+                prepared = clock(prepared);
+            }
             if (!prepared->foldable() || !prepared->deterministic() || !prepared->references().empty())
                 throw UnsupportedAnalysisPath("TimeTravelSpec requires a bound constant timestamp");
             const auto analyzer = std::get<0>(values);

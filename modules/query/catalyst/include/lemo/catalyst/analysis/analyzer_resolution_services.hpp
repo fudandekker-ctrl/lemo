@@ -79,6 +79,7 @@ public:
     PlanningBorrow<const IntegralDivisionTypeCoercion> integral_division;
     PlanningBorrow<const WindowFrameTypeCoercion> window_frame;
     PlanningBorrow<const StringLiteralTypeCoercion> string_literal;
+    PlanningClosure<Expression::Ptr(Expression::Ptr)> snapshot_clock;
     };
 private:
     using S0 = typename FieldCodec<decltype(Arguments::columns)>::Stored;
@@ -108,7 +109,8 @@ private:
     using S24 = typename FieldCodec<decltype(Arguments::integral_division)>::Stored;
     using S25 = typename FieldCodec<decltype(Arguments::window_frame)>::Stored;
     using S26 = typename FieldCodec<decltype(Arguments::string_literal)>::Stored;
-    struct GCArgs { std::tuple<S0, S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13, S14, S15, S16, S17, S18, S19, S20, S21, S22, S23, S24, S25, S26> fields; };
+    using S27 = typename FieldCodec<decltype(Arguments::snapshot_clock)>::Stored;
+    struct GCArgs { std::tuple<S0, S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13, S14, S15, S16, S17, S18, S19, S20, S21, S22, S23, S24, S25, S26, S27> fields; };
     friend struct NodeFactory<AnalyzerResolutionServices>;
     static GCArgs prepare(PlanningOwnerAccess &access, Arguments args) {
         return {{FieldCodec<decltype(Arguments::columns)>::store(access, std::move(args.columns)),
@@ -137,7 +139,8 @@ private:
             FieldCodec<decltype(Arguments::division)>::store(access, std::move(args.division)),
             FieldCodec<decltype(Arguments::integral_division)>::store(access, std::move(args.integral_division)),
             FieldCodec<decltype(Arguments::window_frame)>::store(access, std::move(args.window_frame)),
-            FieldCodec<decltype(Arguments::string_literal)>::store(access, std::move(args.string_literal))}};
+            FieldCodec<decltype(Arguments::string_literal)>::store(access, std::move(args.string_literal)),
+            FieldCodec<decltype(Arguments::snapshot_clock)>::store(access, args.snapshot_clock)}};
     }
 public:
     AnalyzerResolutionServices(PlanningOwnerAccess &access, GCArgs &&args) noexcept
@@ -171,9 +174,10 @@ public:
             FieldRead<S23>::read(access, fields_.get<23>()),
             FieldRead<S24>::read(access, fields_.get<24>()),
             FieldRead<S25>::read(access, fields_.get<25>()),
-            FieldRead<S26>::read(access, fields_.get<26>())};
+            FieldRead<S26>::read(access, fields_.get<26>()),
+            FieldRead<S27>::read(access, fields_.get<27>())};
     }
 private:
-    PlanningFields<S0, S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13, S14, S15, S16, S17, S18, S19, S20, S21, S22, S23, S24, S25, S26> fields_;
+    PlanningFields<S0, S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13, S14, S15, S16, S17, S18, S19, S20, S21, S22, S23, S24, S25, S26, S27> fields_;
 };
 } // namespace lemo::catalyst

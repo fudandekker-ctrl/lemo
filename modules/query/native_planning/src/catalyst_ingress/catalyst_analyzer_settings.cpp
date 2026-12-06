@@ -21,6 +21,8 @@
 #include "lemo/catalyst/rules/planning_rules_settings.hpp"
 #include "lemo/native_planning/catalyst_analyzer_read.hpp"
 #include "lemo/native_planning/catalyst_collation.hpp"
+#include "lemo/native_planning/catalyst_current_time.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/catalyst_inline_table.hpp"
 #include "lemo/native_planning/catalyst_type_coercion.hpp"
@@ -144,6 +146,18 @@ c::AnalyzerSettings make_native_read_analyzer_settings(
     });
     c::AnalyzerResolutionServices::Arguments services;
     services.columns.name_comparator = names;
+    const auto clock = c::NodeFactory<NativeCurrentTimeProvider>::make(access, connection_lease);
+    using SnapshotClock = std::tuple<c::PlanningBorrow<const c::ComputeCurrentTime>>;
+    services.snapshot_clock = decltype(services.snapshot_clock)::make(access,
+        SnapshotClock{c::NodeFactory<c::ComputeCurrentTime>::make(access, clock)},
+        [](c::PlanningOwnerAccess &owner, const SnapshotClock &values, c::Expression::Ptr expression) {
+            const auto alias = c::NodeFactory<c::Alias>::make(owner, expression, "snapshot_timestamp");
+            const auto row = c::NodeFactory<c::OneRowRelation>::make(owner);
+            const auto project = c::NodeFactory<c::Project>::make(owner, c::Project::ProjectList{alias}, row);
+            const auto resolved = owner.cast<const c::Project>(std::get<0>(values)->apply(project));
+            const auto value = owner.cast<const c::Alias>(resolved->project_list()[0]);
+            return value->child();
+        });
     c::RelationResolutionSettings relation_settings;
     relation_settings.session_time_zone.clear();
     using TimestampBindings = std::tuple<decltype(result.single_pass_resolver.expression_types.bind_cast),
