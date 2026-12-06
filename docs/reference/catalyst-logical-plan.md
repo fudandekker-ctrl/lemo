@@ -249,6 +249,7 @@
 | 231 | `AlterViewSchemaBindingCommand` | ExecutedCommandExec | BasicOperators 交接原 RunnableCommand 与活动 Session，保留视图标识及绑定模式；实际目录操作由命令负责。 本轮静态核对，未编译或运行。 |
 | 232 | `ShowViewsCommand` | ExecutedCommandExec | BasicOperators 交接原 RunnableCommand 与活动 Session，保留数据库名、pattern 和输出属性；实际目录操作由命令负责。 本轮静态核对，未编译或运行。 |
 | 233 | `CreateSQLFunctionCommand` | ExecutedCommandExec | BasicOperators 交接原 RunnableCommand 与活动 Session，保留函数描述及 IgnoreCachedData 角色；实际目录操作由命令负责。 本轮静态核对，未编译或运行。 |
+| 234 | `CreateFunctionCommand` | ExecutedCommandExec | BasicOperators 交接原 RunnableCommand 与活动 Session，保留函数标识、类名与资源声明；实际目录操作由命令负责。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
