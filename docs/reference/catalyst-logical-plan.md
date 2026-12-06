@@ -185,6 +185,7 @@
 | 167 | `LogicalQueryStage` | 已有 physical_spark_plan | AQE 构造阶段回链，默认 SparkPlanner 中 LogicalQueryStageStrategy 返回原物理子树，对 Join 等外层继续使用正常策略。保留阶段物理身份。 本轮静态核对，未编译或运行。 |
 | 168 | `ScanBuilderHolder` | DataSourceV2ScanRelation → BatchScanExec | V2ScanRelationPushDown 持有同一 relation 与 builder，完成 build/schema 与列绑定后发布扫描 LP；聚合下推支路同时恢复输出身份。DataSourceV2Strategy 消费最终扫描 LP。 本轮静态核对，未编译或运行。 |
 | 169 | `Pivot` | Aggregate → 聚合 PP | 阻塞。固定 Spark ResolvePivot 选择 PivotFirst 或逐值条件聚合路径；本地 ResolveAliases 只处理分组别名，缺生成 Aggregate 子树的分析规则。 本轮静态核对，未编译或运行。 |
+| 170 | `AsOfJoin` | Project / Filter / Aggregate / Join → 对应 PP | FinishAnalysis 的 RewriteAsOfJoin 消费已绑定方向和容差的 LP，经 MinBy 标量子查询保留最近行和外连接行为，再由子查询改写与普通关系策略规划。原生读 Analyzer/Optimizer 仍拒绝该 LP，缺生产入口到已绑定形态的接线。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
