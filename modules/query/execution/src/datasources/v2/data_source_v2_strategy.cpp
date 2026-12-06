@@ -21,6 +21,7 @@
 #include "lemo/execution/local_table_scan_exec.hpp"
 #include "lemo/execution/spark_strategies.hpp"
 #include "lemo/execution/datasources/v2/append_data_exec_v1.hpp"
+#include "lemo/execution/datasources/v2/overwrite_by_expression_exec_v1.hpp"
 #include "lemo/execution/datasources/v2/existing_table_write_execs.hpp"
 #include "lemo/catalyst/plans/logical/v2_write_commands.hpp"
 #include "lemo/execution/datasources/v2/cache_table_exec.hpp"
@@ -231,6 +232,24 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         }
         const auto query = c::NodeFactory<PlanLater>::make(access, append->query());
         return {c::NodeFactory<AppendDataExec>::make(access, session, refresh, write, query)};
+    }
+    if (const auto overwrite = access.cast<const c::OverwriteByExpression>(plan)) {
+        const auto relation = access.cast<const c::DataSourceV2Relation>(overwrite->table());
+        const auto write = overwrite->write();
+        if (!relation || !write) return {};
+        const auto session = active_session();
+        const auto refresh = c::NodeFactory<RefreshWriteRelation>::make(access, session, relation);
+        const auto table = access.cast<const c::SupportsWrite>(relation->table());
+        if (table && relation->table()->capabilities().count(c::TableCapability::V1_BATCH_WRITE)) {
+            const auto legacy = access.cast<const c::connector::V1Write>(write);
+            const auto analyzed = overwrite->analyzed_query();
+            if (!legacy || !analyzed)
+                throw UnsupportedQueryExecutionPath("V1 overwrite requires a V1Write and its analyzed query");
+            return {c::NodeFactory<OverwriteByExpressionExecV1>::make(access, session, table,
+                *analyzed, refresh, legacy)};
+        }
+        return {c::NodeFactory<OverwriteByExpressionExec>::make(access, session, refresh, write,
+            c::NodeFactory<PlanLater>::make(access, overwrite->query()))};
     }
     if (const auto set = access.cast<const c::SetCatalogAndNamespace>(plan)) {
         const auto resolved = access.cast<const c::ResolvedNamespace>(set->child());
