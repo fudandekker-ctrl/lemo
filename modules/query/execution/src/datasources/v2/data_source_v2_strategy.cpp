@@ -330,6 +330,10 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         if (access.cast<const c::ResolvedTable>(analyze->child()))
             throw UnsupportedQueryExecutionPath("ANALYZE TABLE is not supported for V2 tables");
     }
+    if (const auto repair = access.cast<const c::RepairTable>(plan)) {
+        if (access.cast<const c::ResolvedTable>(repair->child()))
+            throw UnsupportedQueryExecutionPath("REPAIR TABLE is not supported for V2 tables");
+    }
     if (const auto analyze = access.cast<const c::AnalyzeColumn>(plan)) {
         if (access.cast<const c::ResolvedTable>(analyze->child()))
             throw UnsupportedQueryExecutionPath("ANALYZE TABLE is not supported for V2 tables");

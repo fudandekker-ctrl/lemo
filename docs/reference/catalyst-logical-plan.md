@@ -55,6 +55,7 @@
 | 37 | `AlterTableClusterBy` + `ResolvedTable` | `AlterTableExec` | 已接 Spark AlterTableCommand 路径，交接 LP 生成的 ClusterBy 变更，保留聚簇列顺序及清空聚簇的空列表。Iceberg 1.10.0 Spark3Util schema 更新未为 ClusterBy 提供分支，实际执行仍取决于 connector。未编译或运行。 |
 | 38 | `AnalyzeTable` + `ResolvedTable` | 规划阶段拒绝 | 按固定 Spark V2 策略明确拒绝，避免误交接到统计执行 PP。仅匹配 V2 ResolvedTable；未编译或运行。 |
 | 39 | `AnalyzeColumn` + `ResolvedTable` | 规划阶段拒绝 | 按固定 Spark V2 策略明确拒绝，避免误交接到统计执行 PP。仅匹配 V2 ResolvedTable；未编译或运行。 |
+| 40 | `RepairTable` + `ResolvedTable` | 规划阶段拒绝 | 沿固定 Spark V2 策略拒绝已解析 V2 表的 REPAIR TABLE；目录扫描修复与 Iceberg 快照元数据管理各走原路径。未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
