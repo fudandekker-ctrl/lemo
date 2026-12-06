@@ -99,6 +99,7 @@
 | 81 | `RepartitionByExpression` | ShuffleExchangeExec | BasicOperators 依据表达式和显式分区数选择 ShuffleOrigin，传递分区描述及 advisory size；具体分区类型的 Worker 支持由执行端决定。 本轮静态核对，未编译或运行。 |
 | 82 | `RebalancePartitions` | ShuffleExchangeExec | BasicOperators 按是否携带分区表达式选择 REBALANCE_PARTITIONS_BY_NONE 或 BY_COL，并保留 advisory size；AQE 改写由现有规则负责。 本轮静态核对，未编译或运行。 |
 | 83 | `Range` | `RangeExec` | BasicOperators 传递原 Range 和叶节点默认并行度，native backend 有对应 Range RDD 入口。 本轮静态核对，未编译或运行。 |
+| 84 | `LocalRelation` | `LocalTableScanExec` | BasicOperators 交接原输出、数据、stream 标记和默认并行度。批结果可由现有 direct local result 路径消费。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
