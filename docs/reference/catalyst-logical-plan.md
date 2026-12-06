@@ -166,7 +166,7 @@
 | 148 | `UnresolvedCatalogRelation` | LogicalRelation / HiveTableRelation → 扫描 PP | 阻塞。固定 Spark FindDataSourceTable 以目录表和 options 查缓存或解析 V1 relation，再选数据源或 Hive 表；本地缺同等目录与关系解析接线，尚无稳定的已解析扫描输入。 本轮静态核对，未编译或运行。 |
 | 149 | `HiveTableRelation` | HiveTableScanExec | 阻塞。固定 Spark HiveTableScans 用 PhysicalOperation 取投影和过滤、规范化确定性谓词并提取分区裁剪。现有 PP 接受原 HiveTableRelation，但策略未注册，缺 Hive Session 对应扫描策略及 cast factory 的实际装配。 本轮静态核对，未编译或运行。 |
 | 150 | `UnresolvedRelation` | 解析后的关系 → 对应扫描 PP | CTESubstitution 可先替换 CTE 引用；Analyzer 的 ResolveRelations 或单遍 Resolver 查找具体关系。PP 由解析后的关系决定，未找到关系时保持分析失败。V1 关系的扫描限制见 LogicalRelation。 本轮静态核对，未编译或运行。 |
-| 151 | `RelationTimeTravel` | 解析后的版本关系 → 对应扫描 PP | 阻塞。固定 Spark 将时间或版本规格传给关系解析。本地 RelationResolution 接受 TimeTravelSpec，但 Analyzer 的 ResolveRelations 显式排除外层 time-travel 描述，缺将规格传入该入口的分析接线。 本轮静态核对，未编译或运行。 |
+| 151 | `RelationTimeTravel` | 解析后的版本关系 → 对应扫描 PP | VERSION AS OF 已由 ResolveRelations 将原版本交给现有 RelationResolution，后者按版本区分缓存并委派 catalog；解析成功沿 DataSourceV2Relation 的扫描路径。仍阻塞：TIMESTAMP AS OF 需要表达式求值和会话时区绑定，PG 生产查询入口也未获得版本表加载能力。本轮静态核对，未编译或运行。 |
 | 152 | `UnresolvedSubqueryColumnAliases` | Project → ProjectExec | ResolveSubqueryColumnAliases 对已解析 child 校验列数，按输出位置构造 Alias 和 Project。单遍 Resolver 也有独立分支；保留的投影交给 BasicOperators。 本轮静态核对，未编译或运行。 |
 | 153 | `UnresolvedTableValuedFunction` | 函数返回的 LP → 对应 PP | ResolveFunctions 在参数解析后调用内建、临时或 session catalog 函数，保留 builder 返回的计划供下游规划；未注册的函数在分析时报错，具体 PP 由 builder 返回节点决定。 本轮静态核对，未编译或运行。 |
 | 154 | `UnresolvedTVFAliases` | Project → ProjectExec | ResolveFunctions 等待 TVF 子树解析，检查别名数量，再按位置构造 Alias 和 Project。保留的投影交给 BasicOperators。 本轮静态核对，未编译或运行。 |
@@ -481,6 +481,8 @@ BooleanType 分别适配既有 DuckDB VARCHAR/BOOLEAN，不新增本地数据计
 Optimizer Before/After 对五项继续拒绝，不新增 SHOW 执行消费者。新增描述已完成独立静态审查，实例合同与真实准入拒绝已通过聚焦运行验证。
 
 ### RelationTimeTravel 描述
+
+固定 Spark 4.0.1 的 Analyzer.ResolveRelations 将隐藏的 UnresolvedRelation 和版本规格交给关系解析。现有本地版本路径保留版本字符串（包括空字符串）的 catalog 解释权，查找失败时保留原 LP。版本结果只写已有的分版本关系缓存，避免无版本字段的单遍分析桥把同一输入句柄解析成错误版本。对照 Iceberg 1.10.0 SparkCatalog.loadTable 的 snapshot/tag/branch 查找，Planner 不解释版本字符串。静态参考 DataSourceV2SQLSuite 的版本快照选择及缺表案例，本轮未编译或运行。时间戳求值及实际生产 catalog 版本加载仍待接入。
 
 新增 [RelationTimeTravel](../../modules/query/catalyst/include/lemo/catalyst/analysis/relation_time_travel.hpp)。
 实读固定 RelationTimeTravel.scala 完整声明、QueryPlan.expressions、TreeNode.clone，

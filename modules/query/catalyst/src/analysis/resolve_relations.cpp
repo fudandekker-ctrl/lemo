@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/analysis/resolve_relations.hpp"
+#include "lemo/catalyst/analysis/relation_time_travel.hpp"
 #include "lemo/catalyst/plans/logical/view.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
@@ -66,8 +67,17 @@ LogicalPlan::Ptr ResolveRelations::apply(const Ptr &plan) const {
                 const auto relation = resolve_relation(input);
                 return relation ? std::optional<Ptr>(resolve_views(*relation)) : std::nullopt;
             }
-            // DDL/write/time-travel descriptors are not yet in the supported node domain.
-            // Do not reinterpret unrelated operators or fabricate a partially resolved command.
+            const auto access = CurrentAccess::get();
+            if (const auto travel = access.cast<const RelationTimeTravel>(node);
+                    travel && !travel->timestamp() && travel->version()) {
+                const auto input = access.cast<const UnresolvedRelation>(travel->relation());
+                if (!input) return {};
+                // Keep the version in the relation cache key and out of the
+                // single-pass bridge, which keys only on the unresolved input.
+                return relation_resolution()->resolve_relation(input, TimeTravelSpec{AsOfVersion{*travel->version()}});
+            }
+            // Timestamp expressions still need analysis-time evaluation and
+            // session time-zone binding before they can reach the catalog.
             return {};
         });
 }
