@@ -132,6 +132,7 @@
 | 114 | `ArrowEvalPythonUDTF` | `ArrowEvalPythonUDTFExec` | 默认 PythonEvals 已按固定 Spark 4.0.1 分派。保留表函数、required child 输出、结果属性、Arrow eval type 和待规划子树；实际 Arrow UDTF provider 尚缺。 本轮静态核对，未编译或运行。 |
 | 115 | `MapInPandas` | `MapInPandasExec` | BasicOperators 已分派。保留函数、输出、barrier、资源 profile 和子计划；缺实际批 evaluator。 本轮静态核对，未编译或运行。 |
 | 116 | `MapInArrow` | `MapInArrowExec` | BasicOperators 已分派。保留函数、输出、barrier、资源 profile 和子计划；缺实际 Arrow 批 evaluator。 本轮静态核对，未编译或运行。 |
+| 117 | `FlatMapGroupsInPandas` | `FlatMapGroupsInPandasExec` | BasicOperators 已分派。保留分组属性、函数、输出和子计划；缺分组 Pandas evaluator。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
