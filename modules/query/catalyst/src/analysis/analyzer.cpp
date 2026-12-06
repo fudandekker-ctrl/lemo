@@ -59,6 +59,9 @@
 #include "lemo/catalyst/analysis/resolve_binary_arithmetic.hpp"
 #include "lemo/catalyst/analysis/resolve_union.hpp"
 #include "lemo/catalyst/analysis/parameters.hpp"
+#include "lemo/catalyst/analysis/plan_with_unresolved_identifier.hpp"
+#include "lemo/catalyst/expressions/alias_helper.hpp"
+#include "lemo/catalyst/expressions/eval_helper.hpp"
 #include "lemo/catalyst/analysis/resolve_with_cte.hpp"
 #include "lemo/catalyst/analysis/resolve_update_event_time_watermark_column.hpp"
 #include "lemo/catalyst/analysis/datetime_operations.hpp"
@@ -218,6 +221,73 @@ std::vector<PlanningBorrow<const Rule<LogicalPlan>>> Analyzer::type_coercion_rul
     else result.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<CombinedTypeCoercionRule>::make(access, std::move(combined)); }());
     return result;
 }
+class Analyzer::ResolveIdentifierClause final : public Rule<LogicalPlan>, private AliasHelper {
+    class EarlyBatches final : public RuleExecutor<LogicalPlan> {
+        friend struct NodeFactory<EarlyBatches>;
+        using GCArgs = cppgc::Member<const Analyzer>;
+        static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const Analyzer> analyzer) {
+            return access.member(analyzer);
+        }
+    public:
+        EarlyBatches(PlanningOwnerAccess &access, GCArgs &&analyzer) noexcept
+            : RuleExecutor(access), analyzer_(analyzer) {}
+        void Trace(cppgc::Visitor *visitor) const override {
+            RuleExecutor::Trace(visitor);
+            visitor->Trace(analyzer_);
+        }
+    protected:
+        std::string name() const override { return "ResolveIdentifierClause early batches"; }
+        std::vector<Batch> batches() const override {
+            return CurrentAccess::get().local(analyzer_)->early_batches();
+        }
+    private:
+        cppgc::Member<const Analyzer> analyzer_;
+    };
+
+    friend struct NodeFactory<ResolveIdentifierClause>;
+    using GCArgs = cppgc::Member<const Analyzer>;
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const Analyzer> analyzer) {
+        return access.member(analyzer);
+    }
+public:
+    ResolveIdentifierClause(PlanningOwnerAccess &access, GCArgs &&analyzer)
+        : Rule(access, "org.apache.spark.sql.catalyst.analysis.ResolveIdentifierClause"), analyzer_(analyzer) {}
+    void Trace(cppgc::Visitor *visitor) const override {
+        Rule::Trace(visitor);
+        visitor->Trace(analyzer_);
+    }
+    Ptr apply(const Ptr &plan) const override {
+        return plan->resolve_operators_up_with_pruning([](const TreePatternBits &bits) {
+            return bits.contains_pattern(TreePattern::UNRESOLVED_IDENTIFIER);
+        }, unknown_rule_id, [&](const Ptr &node) -> std::optional<Ptr> {
+            auto access = CurrentAccess::get();
+            const auto wrapped = access.cast<const PlanWithUnresolvedIdentifier>(node);
+            if (!wrapped || !wrapped->identifier_expr()->resolved() || !wrapped->children_resolved()) return {};
+            const auto original = wrapped->identifier_expr();
+            const auto expression = trim_aliases(EvalHelper::prepare_for_eval(original));
+            const auto reject = [&](const std::string &reason, std::map<std::string, std::string> parameters) {
+                parameters.emplace("name", "IDENTIFIER");
+                parameters.emplace("expr", original->sql());
+                throw AnalysisException("NOT_A_CONSTANT_STRING." + reason, "", std::move(parameters),
+                    original->origin(), "IDENTIFIER requires a non-null constant string");
+            };
+            if (!expression->foldable()) reject("NOT_CONSTANT", {});
+            if (expression->data_type().id() != duckdb::LogicalTypeId::VARCHAR)
+                reject("WRONG_TYPE", {{"dataType", expression->data_type().ToString()}});
+            const auto analyzer = access.local(analyzer_);
+            const auto value = analyzer->evaluate_constant(expression);
+            if (value.IsNull()) reject("NULL", {});
+            const auto parser = analyzer->configuration().hints.parse_multipart_identifier;
+            if (!parser) throw UnsupportedAnalysisPath("ResolveIdentifierClause multipart identifier parser unavailable");
+            const auto replacement = wrapped->plan_builder()(parser(value.GetValue<std::string>()),
+                wrapped->children().to_vector());
+            return NodeFactory<EarlyBatches>::make(access, analyzer)->execute(replacement);
+        });
+    }
+private:
+    cppgc::Member<const Analyzer> analyzer_;
+};
+
 Analyzer::Batch Analyzer::resolution_batch() const {
     const auto &s = resolution_services();
     auto manager = catalog_manager();
@@ -268,6 +338,7 @@ Analyzer::Batch Analyzer::resolution_batch() const {
         configuration().resolver_guard.case_sensitive_analysis}, s.named_struct); }());
     rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<MoveParameterizedQueriesDown>::make(access); }());
     rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<BindParameters>::make(access); }());
+    rules.push_back(NodeFactory<ResolveIdentifierClause>::make(access, local_self<Analyzer>()));
     auto types = type_coercion_rules();
     rules.insert(rules.end(), types.begin(), types.end());
     rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveWithCTE>::make(access); }());

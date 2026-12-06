@@ -182,6 +182,7 @@ protected:
     }
 private:
     class HandleSpecialCommand;
+    class ResolveIdentifierClause;
     Ptr execute_same_context(const Ptr &) const;
     AnalyzerResolutionServices::Arguments resolution_services() const;
     std::vector<PlanningBorrow<const Rule<LogicalPlan>>> type_coercion_rules() const;

@@ -144,10 +144,10 @@ protected:
     }
     virtual bool is_view(const std::vector<std::string> &) const = 0;
     static void check_trailing_comma_in_select(const LogicalPlan::Ptr &, bool star_removed = false);
+    duckdb::Value evaluate_constant(const Expression::Ptr &) const;
     void clear_preempted_error() const { deferred_error().clear(); }
 private:
     void check_limit_like_clause(const std::string &, const Expression::Ptr &) const;
-    duckdb::Value evaluate_constant(const Expression::Ptr &) const;
     void fail_type_check(const Expression::Ptr &, const TypeCheckResult &) const;
     static Expression::Children get_all_expressions(const LogicalPlan::Ptr &);
     static void check_collected_metrics(const LogicalPlan::Ptr &);

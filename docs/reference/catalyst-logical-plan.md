@@ -179,7 +179,7 @@
 | 161 | `OrderedJoin` | Join → JoinSelection | CostBasedJoinReorder 内部标记已处理连接，输出前还原 Join，保留两侧、类型与条件，后续由现有 JoinSelection 分派。 本轮静态核对，未编译或运行。 |
 | 162 | `NameParameterizedQuery` | 绑定后的 child → 对应 PP | Analyzer 注册 BindParameters。CTE wrapper 消解且实参已解析后，校验实参，按名称绑定标记并移除 wrapper；最终 PP 由绑定后的子树决定。 本轮静态核对，未编译或运行。 |
 | 163 | `PosParameterizedQuery` | 绑定后的 child → 对应 PP | 同一 BindParameters 按参数标记出现位置排序后映射实参，移除 wrapper，保留未绑定标记供分析报错。 本轮静态核对，未编译或运行。 |
-| 164 | `PlanWithUnresolvedIdentifier` | builder 生成的 LP → 对应 PP | 阻塞。固定 Spark ResolveIdentifierClause 校验标识符表达式并调用 builder。本地保留回调和输入，但 Analyzer 缺消费该节点的规则。 本轮静态核对，未编译或运行。 |
+| 164 | `PlanWithUnresolvedIdentifier` | builder 生成的 LP → 对应 PP | Analyzer 已注册计划级 ResolveIdentifierClause：等待表达式和子树解析，展开可替代表达式并去别名，通过已有求值和 multipart parser 接口调用原 builder，再执行早期批次。生产读取入口仍未装配 multipart parser。未编译或运行。 |
 | 165 | `ExecuteImmediateQuery` | 解析和绑定后的查询 → 对应 PP | 阻塞。固定 Spark 动态 SQL 分析需要解析 SQL 文本或变量、再处理参数与 INTO；本地节点仅保存描述，缺会话变量、重解析与目标绑定接线。 本轮静态核对，未编译或运行。 |
 | 166 | `DummyExpressionHolder` | 无独立 PP | 固定 Spark ExpressionEncoder 将它作为分析表达式的临时宿主，读取处理后的表达式。本地保留空输出宿主描述；编码消费者未接入，不存在将宿主作为查询根的有效 PP 路径。 本轮静态核对，未编译或运行。 |
 | 167 | `LogicalQueryStage` | 已有 physical_spark_plan | AQE 构造阶段回链，默认 SparkPlanner 中 LogicalQueryStageStrategy 返回原物理子树，对 Join 等外层继续使用正常策略。保留阶段物理身份。 本轮静态核对，未编译或运行。 |
@@ -498,6 +498,8 @@ Analyzer.ResolveRelations/ResolveSubquery 消费分支及 PlanParserSuite 的 as
 执行或元数据服务能力；新增描述已完成独立静态审查，实例合同与真实准入拒绝已通过聚焦运行验证。
 
 ### PlanWithUnresolvedIdentifier 描述
+
+按固定 Spark 4.0.1 ResolveIdentifierClause 注册计划级分析规则，安排在参数绑定之后；按 AnalysisSuite 的 alias/RuntimeReplaceable 场景先 prepareForEval 再 trimAliases，使用已有 DuckDB 常量求值以及会话注入的 multipart parser。非折叠、非字符串和 NULL 分别拒绝；错误保留原表达式及其 origin。生成子树重跑已有早期 Analyzer 批次后用正常分析和物理策略。生产读取入口的 parser 装配与表达式级 IDENTIFIER 属独立接线，本次未改。未编译或运行。
 
 新增 [PlanWithUnresolvedIdentifier](../../modules/query/catalyst/include/lemo/catalyst/analysis/plan_with_unresolved_identifier.hpp)。
 实读固定 unresolved.scala 的完整声明及辅助构造、ResolveIdentifierClause 的正常/拒绝
