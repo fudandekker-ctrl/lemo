@@ -37,6 +37,7 @@
 #include "lemo/execution/datasources/v2/alter_namespace_set_properties_exec.hpp"
 #include "lemo/execution/datasources/v2/alter_table_exec.hpp"
 #include "lemo/catalyst/plans/logical/v2_alter_table_commands.hpp"
+#include "lemo/catalyst/plans/logical/v2_column_commands.hpp"
 #include "lemo/execution/datasources/v2/drop_table_exec.hpp"
 #include "lemo/execution/datasources/v2/drop_namespace_exec.hpp"
 #include "lemo/execution/datasources/v2/rename_table_exec.hpp"
@@ -392,8 +393,9 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
             catalog, resolved->name_space(), describe->extended())};
     }
     if (access.cast<const c::SetTableProperties>(plan) || access.cast<const c::UnsetTableProperties>(plan) ||
-            access.cast<const c::CommentOnTable>(plan)) {
+            access.cast<const c::CommentOnTable>(plan) || access.cast<const c::AddColumns>(plan)) {
         const auto alter = access.cast<const c::AlterTableCommand>(plan);
+        if (!alter->resolved()) return {};
         const auto resolved = access.cast<const c::ResolvedTable>(alter->table());
         if (!resolved) return {};
         return {c::NodeFactory<AlterTableExec>::make(access, active_session(), resolved->catalog(),
