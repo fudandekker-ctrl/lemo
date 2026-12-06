@@ -281,6 +281,7 @@
 | 263 | `catalyst.analysis.SQLFunctionNode` | child 的 PP | FinishAnalysis 调用 EliminateSQLFunctionNode，移除函数体 wrapper，保留已生成的函数体子树；原生读入口仍不接收未降低 wrapper。 本轮静态核对，未编译或运行。 |
 | 264 | `SQLTableFunction` | 展开后的查询 → 对应 PP | 阻塞。缺 ResolveSQLTableFunctions 对函数体、输入参数与输出属性的展开；FinishAnalysis 明确拒绝残余节点。 本轮静态核对，未编译或运行。 |
 | 265 | `catalyst.plans.logical.SQLFunctionNode` | child 的 PP | 固定 inventory 的另一 FQN 映射到同一个本地 SQLFunctionNode。FinishAnalysis 复用同一规则剥离 wrapper，由原子树选 PP。 本轮静态核对，未编译或运行。 |
+| 266 | `IfElseStatement` | 选中分支的语句 PP | 阻塞。缺脚本解释器依序判断条件并执行选中的 CompoundBody。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
