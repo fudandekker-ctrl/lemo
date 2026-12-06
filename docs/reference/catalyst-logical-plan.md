@@ -207,6 +207,7 @@
 | 189 | `ShowCurrentNamespaceCommand` | ExecutedCommandExec | BasicOperators 按固定 Spark RunnableCommand 分派，原命令和活动 Session 交给现有 PP。保留稳定的 catalog 与 namespace 输出属性；Session 当前作用域读取的 run 仍显式拒绝。 本轮静态核对，未编译或运行。 |
 | 190 | `UnsetNamespacePropertiesCommand` | ExecutedCommandExec | BasicOperators 按固定 Spark RunnableCommand 分派，原命令和活动 Session 交给现有 PP。UnaryRunnableCommand 的 ident 子树及属性键随原命令保留；策略不把 ident 当待执行查询，目录属性修改的 run 仍显式拒绝。 本轮静态核对，未编译或运行。 |
 | 191 | `RefreshResource` | ExecutedCommandExec | BasicOperators 按固定 Spark RunnableCommand 分派，原命令和活动 Session 交给现有 PP。保留未经改写的路径，缓存刷新仍由命令处理；本地 run 显式拒绝。 本轮静态核对，未编译或运行。 |
+| 192 | `CreateDataSourceTableCommand` | ExecutedCommandExec | BasicOperators 按固定 Spark RunnableCommand 分派，原命令和活动 Session 交给现有 PP。保留 V1 catalog 表描述与 ignoreIfExists；这里只核已生成命令的物理分派，V1 表解析和 catalog 写入由命令及其宿主负责。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
