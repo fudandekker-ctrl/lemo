@@ -299,7 +299,7 @@
 | 281 | `CreateUserDefinedFunction` | CreateSQLFunctionCommand → ExecutedCommandExec | 阻塞。现有 SQL 函数命令已有分派，缺对函数语言、参数、返回类型和函数体的分析转换。 本轮静态核对，未编译或运行。 |
 | 282 | `DropFunction` | DropFunctionCommand → ExecutedCommandExec | 已解析且限定为 V1 会话目录的目标已按固定 Spark ResolveSessionCatalog 转换合同接入现有命令和 PP。本地转换在物理策略，保留原限定标识和 IF EXISTS；不存在时的 Noop 仍归分析规则。 旧命令 run 仍缺生产函数宿主。未编译或运行。 |
 | 283 | `AnalyzeTables` | AnalyzeTablesCommand → ExecutedCommandExec | 阻塞。缺将解析后的命名空间与 noScan 转交旧版数据库统计命令的转换。 本轮静态核对，未编译或运行。 |
-| 284 | `DropView` | DropTempViewCommand 或持久目录操作 | 阻塞。缺区分临时和持久视图的分析分派，临时视图命令单独已有物理分派。 本轮静态核对，未编译或运行。 |
+| 284 | `DropView` | DropTempViewCommand / DropTableCommand → ExecutedCommandExec | 已解析形态在本地物理策略接线。沿用固定 Spark ResolveSessionCatalog 的 FakeSystemCatalog 临时视图路径及 V1 持久视图路径，保留限定标识与 IF EXISTS，禁止 purge。两种命令的生产目录宿主仍待接入。 未编译或运行。 |
 | 285 | `AlterViewAs` | 待视图命令适配 | 阻塞。缺视图查询分析转换，且现有 AlterViewAsCommand 的 RunnableCommandRole 与 ExecutedCommandExec 的构造角色不兼容。 本轮静态核对，未编译或运行。 |
 | 286 | `AlterViewSchemaBinding` | AlterViewSchemaBindingCommand → ExecutedCommandExec | 阻塞。旧绑定模式命令已有物理分派，缺从已解析视图构造它的规则。 本轮静态核对，未编译或运行。 |
 | 287 | `CreateView` | 待视图命令适配 | 阻塞。缺从逻辑声明构造带分析状态的视图命令，且现有 CreateViewCommand 的 runnable 角色无法直接交给 ExecutedCommandExec。 本轮静态核对，未编译或运行。 |

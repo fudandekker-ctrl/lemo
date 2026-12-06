@@ -21,6 +21,8 @@
 #include "lemo/execution/local_table_scan_exec.hpp"
 #include "lemo/execution/spark_strategies.hpp"
 #include "lemo/execution/command/executed_command_exec.hpp"
+#include "lemo/execution/command/legacy_table_metadata_descriptions.hpp"
+#include "lemo/execution/command/table_descriptions.hpp"
 #include "lemo/execution/command/table_listing_descriptions.hpp"
 #include "lemo/execution/command/legacy_function_descriptions.hpp"
 #include "lemo/catalyst/catalog/catalog_v2_util.hpp"
@@ -341,6 +343,24 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         const auto session = active_session();
         const auto command = c::NodeFactory<command::ShowViewsCommand>::make(access,
             resolved->name_space().front(), show->pattern(), show->output());
+        return {c::NodeFactory<command::ExecutedCommandExec>::make(access, command, session)};
+    }
+    if (const auto drop_view = access.cast<const c::DropView>(plan)) {
+        const auto resolved = access.cast<const c::ResolvedIdentifier>(drop_view->child());
+        if (!resolved) return {};
+        const auto catalog = resolved->catalog();
+        const auto &identifier = resolved->identifier();
+        if (access.cast<const c::FakeSystemCatalog>(catalog)) {
+            const auto session = active_session();
+            const auto command = c::NodeFactory<command::DropTempViewCommand>::make(access, identifier);
+            return {c::NodeFactory<command::ExecutedCommandExec>::make(access, command, session)};
+        }
+        const auto &names = identifier->name_space();
+        if (!c::CatalogV2Util::is_session_catalog(catalog) || names.size() != 1)
+            throw UnsupportedQueryExecutionPath("DROP VIEW requires a qualified view in the session catalog");
+        const auto session = active_session();
+        const auto command = c::NodeFactory<command::DropTableCommand>::make(access,
+            c::TableIdentifier(identifier->name(), names.front(), catalog->name()), drop_view->if_exists(), true, false);
         return {c::NodeFactory<command::ExecutedCommandExec>::make(access, command, session)};
     }
     if (const auto write = access.cast<const WriteToDataSourceV2>(plan)) {
