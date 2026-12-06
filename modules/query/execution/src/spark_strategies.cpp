@@ -330,6 +330,10 @@ BasicOperators::Candidates BasicOperators::apply(const catalyst::LogicalPlan::Pt
         return {c::NodeFactory<ProjectExec>::make(access, project->project_list().to_vector(),
             plan_later(project->child()), project->projection_options())};
     }
+    if (const auto typed_filter = access.cast<const c::TypedFilter>(plan)) {
+        const auto condition = typed_filter->typed_condition(typed_filter->deserializer());
+        return {c::NodeFactory<FilterExec>::make(access, condition, plan_later(typed_filter->child()))};
+    }
     if(const auto filter=catalyst::CurrentAccess::get().cast<const c::Filter>(plan))return {catalyst::NodeFactory<FilterExec>::make(access, filter->condition(),plan_later(filter->child()))};
     if (const auto repartition = catalyst::CurrentAccess::get().cast<const c::Repartition>(plan)) {
         if (repartition->shuffle()) return {catalyst::NodeFactory<exchange::ShuffleExchangeExec>::make(access,
