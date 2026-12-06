@@ -94,6 +94,7 @@
 | 76 | `Join` | BroadcastHashJoinExec / ShuffledHashJoinExec / SortMergeJoinExec / BroadcastNestedLoopJoinExec / CartesianProductExec | JoinSelection 按等值键、join 类型、hint、build-side 资格和可排序性选择 PP，保留剩余条件；候选的生产执行准入仍由各 PP 执行边界决定。 本轮静态核对，未编译或运行。 |
 | 77 | `Aggregate` | HashAggregateExec / AggregateInPandasExec | Aggregation 提取 PhysicalAggregation，通过 AggUtils 划分普通及 DISTINCT 聚合阶段；生产 native backend 构造 HashAggregateExec。纯 PythonUDAF 走 AggregateInPandasExec，其运行 provider 尚缺。 本轮静态核对，未编译或运行。 |
 | 78 | `Window` | WindowExec / WindowInPandasExec | PhysicalWindow 按 SQL/Python 函数类型分派，保留原窗口表达式、分区、排序和待规划 child；Python 窗口执行仍为占位。 本轮静态核对，未编译或运行。 |
+| 79 | `WindowGroupLimit` | WindowGroupLimitExec（Partial 和 Final） | 默认策略构造 Partial 后接 Final，保留分区键、排序键、排名函数和界限；物理准备按现有合同负责必要分布和排序。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
