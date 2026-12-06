@@ -21,6 +21,7 @@
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/native_planning/catalyst_ranking_window.hpp"
+#include "lemo/catalyst/analysis/plan_with_unresolved_identifier.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/expressions/random_expressions.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
@@ -523,6 +524,33 @@ void original_analyzer(d::DuckDB &,const NativePlanningConnection &owner) {
             auto direct = analyzer->execute(direct_input);
             check(checks->value() == before_direct + 2 && !direct->analyzed(),
                 "direct execute runs unconditional pre/post proof and leaves analysis marking to CheckAnalysis");
+            using IdentifierPlan = c::PlanWithUnresolvedIdentifier;
+            const auto identifier_input = planning_node<c::OneRowRelation>();
+            const auto identifier_text = planning_node<c::Literal>(d::Value(std::string("schema.\"part.name\"")));
+            const auto builder = IdentifierPlan::PlanBuilder::make(access, std::tuple<>{},
+                [](c::PlanningOwnerAccess &, const std::tuple<> &, const std::vector<std::string> &parts,
+                        const c::LogicalPlan::Children &children) -> LP {
+                    check(parts == std::vector<std::string>{"schema", "part.name"},
+                        "native IDENTIFIER parser must keep the quoted part together");
+                    return children.at(0);
+                });
+            const auto dynamic_identifier = planning_node<IdentifierPlan>(identifier_text,
+                c::LogicalPlan::Children{identifier_input}, builder);
+            check(bool(planning_cast<const c::OneRowRelation>(analyzer->execute(dynamic_identifier))),
+                "native Analyzer lowers a qualified identifier wrapper to its builder output");
+            rejects<std::invalid_argument>([&] {
+                analyzer->execute(planning_node<IdentifierPlan>(planning_node<c::Literal>(d::Value::INTEGER(1)),
+                    c::LogicalPlan::Children{identifier_input}, builder));
+            });
+            const auto rejected_builder = IdentifierPlan::PlanBuilder::make(access, std::tuple<>{},
+                [](c::PlanningOwnerAccess &access, const std::tuple<> &, const std::vector<std::string> &,
+                        const c::LogicalPlan::Children &children) -> LP {
+                    return c::NodeFactory<c::Distinct>::make(access, children.at(0));
+                });
+            rejects<c::UnsupportedAnalysisPath>([&] {
+                analyzer->execute(planning_node<IdentifierPlan>(identifier_text,
+                    c::LogicalPlan::Children{identifier_input}, rejected_builder));
+            });
             const auto sort_input=read_query(connection);
             const auto bound_order=CatalystExpressionCompiler(connection,c::AttributeSeq(sort_input->output())).bind_order(
                 planning_node<c::SortOrder>(sort_input->output()[0],c::SortDirection::ascending(),c::NullOrdering::nulls_last()));
