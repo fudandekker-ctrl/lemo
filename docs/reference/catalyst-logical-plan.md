@@ -191,6 +191,7 @@
 | 173 | `CompoundBody` | 语句结果 → MultiResultExec | 阻塞。CompoundBody 是脚本作用域入口，缺有序执行、变量作用域和异常处理的解释器。MultiResult 的接线只消费显式构造的结果树。 本轮静态核对，未编译或运行。 |
 | 174 | `SetCommand` | ExecutedCommandExec | LeafRunnableCommand 分派保留原键值与活动 Session，配置读写归命令。 本轮静态核对，未编译或运行。 |
 | 175 | `ResetCommand` | ExecutedCommandExec | LeafRunnableCommand 分派保留可选键和活动 Session，IgnoreCachedData 仍由逻辑命令角色表达。 本轮静态核对，未编译或运行。 |
+| 176 | `ExplainCommand` | ExecutedCommandExec | LeafRunnableCommand 分派保留被解释计划和 ExplainMode，SupervisingCommand 仍持有自己的子计划，BasicOperators 不预执行该查询。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
