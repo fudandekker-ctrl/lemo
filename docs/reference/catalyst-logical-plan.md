@@ -300,6 +300,7 @@
 | 282 | `DropFunction` | DropFunctionCommand → ExecutedCommandExec | 阻塞。缺将解析后的会话函数转为旧版命令，V2 函数也没有相应策略分支。 本轮静态核对，未编译或运行。 |
 | 283 | `AnalyzeTables` | AnalyzeTablesCommand → ExecutedCommandExec | 阻塞。缺将解析后的命名空间与 noScan 转交旧版数据库统计命令的转换。 本轮静态核对，未编译或运行。 |
 | 284 | `DropView` | DropTempViewCommand 或持久目录操作 | 阻塞。缺区分临时和持久视图的分析分派，临时视图命令单独已有物理分派。 本轮静态核对，未编译或运行。 |
+| 285 | `AlterViewAs` | 待视图命令适配 | 阻塞。缺视图查询分析转换，且现有 AlterViewAsCommand 的 RunnableCommandRole 与 ExecutedCommandExec 的构造角色不兼容。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
