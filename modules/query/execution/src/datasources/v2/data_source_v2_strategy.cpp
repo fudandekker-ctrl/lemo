@@ -21,6 +21,7 @@
 #include "lemo/execution/datasources/v2/cache_table_exec.hpp"
 #include "lemo/execution/datasources/v2/create_namespace_exec.hpp"
 #include "lemo/execution/datasources/v2/drop_table_exec.hpp"
+#include "lemo/execution/datasources/v2/drop_namespace_exec.hpp"
 #include "lemo/execution/datasources/v2/rename_table_exec.hpp"
 #include "lemo/execution/cache_manager.hpp"
 #include "lemo/execution/columnar/in_memory_relation.hpp"
@@ -135,6 +136,12 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
             throw std::invalid_argument("CREATE NAMESPACE location must not be empty");
         return {c::NodeFactory<CreateNamespaceExec>::make(access, active_session(), catalog,
             resolved->name_space(), create->if_not_exists(), properties)};
+    }
+    if (const auto drop = access.cast<const c::DropNamespace>(plan)) {
+        const auto resolved = access.cast<const c::ResolvedNamespace>(drop->namespace_plan());
+        if (!resolved) return {};
+        return {c::NodeFactory<DropNamespaceExec>::make(access, active_session(), resolved->catalog(),
+            resolved->name_space(), drop->if_exists(), drop->cascade())};
     }
     if (const auto drop = access.cast<const c::DropTable>(plan)) {
         const auto resolved = access.cast<const c::ResolvedIdentifier>(drop->child());
