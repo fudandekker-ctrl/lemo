@@ -21,6 +21,7 @@
 #include "lemo/execution/local_table_scan_exec.hpp"
 #include "lemo/execution/spark_strategies.hpp"
 #include "lemo/execution/command/v2/create_variable_exec.hpp"
+#include "lemo/execution/command/v2/drop_variable_exec.hpp"
 #include "lemo/execution/datasources/v2/append_data_exec_v1.hpp"
 #include "lemo/execution/datasources/v2/write_to_data_source_v2.hpp"
 #include "lemo/execution/datasources/v2/write_to_data_source_v2_exec.hpp"
@@ -260,6 +261,12 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         if (!identifier || !create->resolved()) return {};
         return {c::NodeFactory<command::v2::CreateVariableExec>::make(access, active_session(), identifier,
             create->default_expr(), create->replace())};
+    }
+    if (const auto drop = access.cast<const c::DropVariable>(plan)) {
+        const auto identifier = access.cast<const c::ResolvedIdentifier>(drop->child());
+        if (!identifier) return {};
+        return {c::NodeFactory<command::v2::DropVariableExec>::make(access, active_session(),
+            identifier->identifier()->name(), drop->if_exists())};
     }
     if (const auto write = access.cast<const WriteToDataSourceV2>(plan)) {
         const auto session = active_session();
