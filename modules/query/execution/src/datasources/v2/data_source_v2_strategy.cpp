@@ -23,6 +23,7 @@
 #include "lemo/execution/datasources/v2/append_data_exec_v1.hpp"
 #include "lemo/execution/datasources/v2/overwrite_by_expression_exec_v1.hpp"
 #include "lemo/execution/datasources/v2/existing_table_write_execs.hpp"
+#include "lemo/execution/datasources/v2/merge_rows_exec.hpp"
 #include "lemo/catalyst/plans/logical/v2_write_commands.hpp"
 #include "lemo/execution/datasources/v2/cache_table_exec.hpp"
 #include "lemo/execution/datasources/v2/create_namespace_exec.hpp"
@@ -281,6 +282,12 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         const auto query = c::NodeFactory<PlanLater>::make(access, command->query());
         return {c::NodeFactory<WriteDeltaExec>::make(access, session, refresh,
             command->projections(), write, query)};
+    }
+    if (const auto merge = access.cast<const c::MergeRows>(plan)) {
+        return {c::NodeFactory<MergeRowsExec>::make(access, merge->is_source_row_present(),
+            merge->is_target_row_present(), merge->matched_instructions(), merge->not_matched_instructions(),
+            merge->not_matched_by_source_instructions(), merge->check_cardinality(), merge->output(),
+            c::NodeFactory<PlanLater>::make(access, merge->child()))};
     }
     if (const auto set = access.cast<const c::SetCatalogAndNamespace>(plan)) {
         const auto resolved = access.cast<const c::ResolvedNamespace>(set->child());

@@ -69,6 +69,7 @@
 | 51 | `OverwritePartitionsDynamic` + 已构造 Write | `OverwritePartitionsDynamicExec` | 已按 Spark 接线并传递实际目标关系的缓存刷新回调。直接使用构造完成的动态分区覆盖 Write 和 PlanLater；动态边界由 connector 的 WriteBuilder 承载。 批写入和 Iceberg 提交仍由执行端负责。未编译或运行。 |
 | 52 | `ReplaceData` + 已构造 Write | `ReplaceDataExec` | 已按 Spark 匹配写入关系及原关系，保留投影和既有 Write，以原关系刷新缓存，并通过 PlanLater 规划当前查询。Iceberg 的 OverwriteFiles 仍由写入端提交；现有批写入缺口保留。未编译或运行。 |
 | 53 | `WriteDelta` + 已构造 Write | `WriteDeltaExec` | 已按 Spark 匹配写入关系及原关系，保留投影和既有 Write，以原关系刷新缓存，并通过 PlanLater 规划当前查询。Iceberg 的 RowDelta 仍由写入端提交；现有批写入缺口保留。未编译或运行。 |
+| 54 | `MergeRows` | `MergeRowsExec` | 已按 Spark 交接源/目标行存在表达式、三组指令、基数检查与原输出，并通过 PlanLater 规划 child。Iceberg 的写入提交仍在外层 ReplaceData/WriteDelta；本项仅接行处理 PP。未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
