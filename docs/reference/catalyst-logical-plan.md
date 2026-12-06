@@ -148,6 +148,7 @@
 | 130 | `AppendColumnsWithObject` | `AppendColumnsWithObjectExec` | 阻塞。EliminateSerialization 可在本地 identity codec 证明成立后生成此节点，保留原函数及两组 serializer。Spark 策略直接交接这三项，本地 NativeFunctionDefinition 仍缺 PP 所需的 AnyFunction1 绑定。 本轮静态核对，未编译或运行。 |
 | 131 | `MapGroups` | `MapGroupsExec` | 阻塞。Spark 交接分组函数、键值反序列化、分组与数据属性、数据排序和对象输出。本地 GroupMappingFunctionDescription 缺 PP 所需的 MapGroupsFunction2 绑定。 本轮静态核对，未编译或运行。 |
 | 132 | `CoGroup` | `CoGroupExec` | 阻塞。Spark 交接原函数、三路反序列化及左右各自的属性、排序和待规划子树。本地 CoGroupMappingFunctionDescription 缺 PP 所需的 CoGroupFunction3 绑定。 本轮静态核对，未编译或运行。 |
+| 133 | `MapPartitionsInR` | `MapPartitionsExec` | 阻塞。Spark 先用 MapPartitionsRWrapper 将 R 函数、包、广播值与 schema 封装成迭代器函数。本地保留这些规划描述，现有 MapPartitionsExec 要求 ObjectIteratorFunction1，缺非 Arrow R wrapper。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
