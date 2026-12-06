@@ -397,7 +397,8 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
             access.cast<const c::CommentOnTable>(plan) || access.cast<const c::AddColumns>(plan) ||
             access.cast<const c::DropColumns>(plan) || access.cast<const c::RenameColumn>(plan) ||
             access.cast<const c::AlterColumns>(plan) || access.cast<const c::ReplaceColumns>(plan) ||
-            access.cast<const c::AlterTableCollation>(plan) || access.cast<const c::SetTableLocation>(plan)) {
+            access.cast<const c::AlterTableCollation>(plan) || access.cast<const c::SetTableLocation>(plan) ||
+            access.cast<const c::AlterTableClusterBy>(plan)) {
         const auto alter = access.cast<const c::AlterTableCommand>(plan);
         if (!alter->resolved()) return {};
         const auto resolved = access.cast<const c::ResolvedTable>(alter->table());
