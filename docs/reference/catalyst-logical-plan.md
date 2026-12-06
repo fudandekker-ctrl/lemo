@@ -272,7 +272,7 @@
 | 254 | `UnresolvedProcedure` | ResolvedProcedure → 过程结果 PP | 阻塞。缺 ProcedureCatalog 查找并绑定过程的分析规则。 本轮静态核对，未编译或运行。 |
 | 255 | `ResolvedProcedure` | Call → 过程结果 PP | 阻塞。现有描述持有 catalog、标识符和过程，缺把绑定的过程交给可用分析期调用宿主。 本轮静态核对，未编译或运行。 |
 | 256 | `Call` | 分析期产物 → 对应 PP | 阻塞。节点保留参数绑定元信息及 ExecutableDuringAnalysis 角色，缺实际过程调用和将过程结果发布为可规划关系的宿主。 本轮静态核对，未编译或运行。 |
-| 257 | `UnresolvedTable` | ResolvedTable → 命令 PP | 阻塞。ResolveRelations 处理 UnresolvedRelation，但尚未按命令上下文将专用 UnresolvedTable 解析为表描述。 本轮静态核对，未编译或运行。 |
+| 257 | `UnresolvedTable` | ResolvedTable → 命令 PP | ResolveRelations 先拒绝同名临时视图，再用扩展后的标识符委派 catalog，保留 catalog/table/identifier 给父命令；缺表时保留未解析。持久 V1 视图诊断和生产 catalog 入口仍缺接线。 本轮静态核对，未编译或运行。 |
 | 258 | `UnresolvedView` | 解析后的视图 → 命令 PP | 阻塞。缺专用限定视图查找和临时/持久视图标识分派，不走普通关系扫描。 本轮静态核对，未编译或运行。 |
 | 259 | `UnresolvedTableOrView` | 表或视图描述 → 命令 PP | 阻塞。缺带命令上下文的表或视图解析和类别校验，父命令尚未获得可分派的描述。 本轮静态核对，未编译或运行。 |
 | 260 | `UnresolvedDataSource` | 已解析数据源 LP → 对应扫描 PP | 阻塞。缺按 provider、path、schema 和 options 解析数据源的宿主；不能直接生成扫描。 本轮静态核对，未编译或运行。 |

@@ -17,12 +17,29 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/analysis/resolve_relations.hpp"
 #include "lemo/catalyst/analysis/relation_time_travel.hpp"
+#include "lemo/catalyst/analysis/unresolved_catalog_relations.hpp"
+#include "lemo/catalyst/analysis/name_resolution_error.hpp"
+#include "lemo/catalyst/catalog/catalog_v2_util.hpp"
+#include "lemo/catalyst/plans/logical/catalog_relation_descriptions.hpp"
+#include "lemo/catalyst/plans/logical/v2_resolution_plans.hpp"
 #include "lemo/catalyst/plans/logical/view.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
 #include "lemo/catalyst/analysis/analysis_context.hpp"
 #include "lemo/catalyst/analysis/resolver/analyzer_bridge_state.hpp"
 namespace lemo::catalyst {
+namespace {
+std::optional<LogicalPlan::Ptr> lookup_ddl_table(const RelationResolution &relations,
+        const std::vector<std::string> &name) {
+    const auto located = relations.catalog_and_identifier(relations.expand_identifier(name));
+    if (!located) return {};
+    const auto &[catalog, identifier] = *located;
+    const auto table = CatalogV2Util::load_table(catalog, *identifier);
+    if (!table) return {};
+    auto access = CurrentAccess::get();
+    return ResolvedTable::create(access, as_table_catalog(catalog), identifier, table);
+}
+} // namespace
 ResolveRelations::GCArgs ResolveRelations::prepare(PlanningOwnerAccess &access,PlanningBorrow<const RelationResolution> relations,
         ViewResolution::ResolveChild resolve, ViewResolution::CheckChild check) {
     std::string name="org.apache.spark.sql.catalyst.analysis.Analyzer$ResolveRelations";
@@ -75,6 +92,17 @@ LogicalPlan::Ptr ResolveRelations::apply(const Ptr &plan) const {
                 // Keep the version in the relation cache key and out of the
                 // single-pass bridge, which keys only on the unresolved input.
                 return relation_resolution()->resolve_relation(input, TimeTravelSpec{AsOfVersion{*travel->version()}});
+            }
+            if (const auto table = access.cast<const UnresolvedTable>(node)) {
+                const auto &name = table->multipart_identifier();
+                const auto relations = relation_resolution();
+                if (relations->lookup_temp_view(name)) {
+                    const auto suffix = table->suggest_alternative() ? "USE_ALTER_VIEW" : "NO_ALTERNATIVE";
+                    throw AnalysisException(std::string("EXPECT_TABLE_NOT_VIEW.") + suffix, "42809",
+                        {{"viewName", quote_resolution_name(name)}, {"operation", table->command_name()}},
+                        table->origin(), "Expected a table, but the identifier resolves to a temporary view");
+                }
+                return lookup_ddl_table(*relations, name);
             }
             // Timestamp expressions still need analysis-time evaluation and
             // session time-zone binding before they can reach the catalog.
