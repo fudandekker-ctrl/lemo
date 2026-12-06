@@ -238,6 +238,7 @@
 | 220 | `TruncateTableCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，表标识与可选分区随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
 | 221 | `RefreshTableCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，原始表标识随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
 | 222 | `DescribeRelationJsonCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，原关系描述子树与命令选项随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
+| 223 | `DescribeTableCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，表标识、分区规格、扩展选项和输出属性随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
