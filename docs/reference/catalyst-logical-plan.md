@@ -298,6 +298,7 @@
 | 280 | `CreateFunction` | CreateFunctionCommand → ExecutedCommandExec | 阻塞。缺解析函数标识及资源声明后生成旧版命令的路径。 本轮静态核对，未编译或运行。 |
 | 281 | `CreateUserDefinedFunction` | CreateSQLFunctionCommand → ExecutedCommandExec | 阻塞。现有 SQL 函数命令已有分派，缺对函数语言、参数、返回类型和函数体的分析转换。 本轮静态核对，未编译或运行。 |
 | 282 | `DropFunction` | DropFunctionCommand → ExecutedCommandExec | 阻塞。缺将解析后的会话函数转为旧版命令，V2 函数也没有相应策略分支。 本轮静态核对，未编译或运行。 |
+| 283 | `AnalyzeTables` | AnalyzeTablesCommand → ExecutedCommandExec | 阻塞。缺将解析后的命名空间与 noScan 转交旧版数据库统计命令的转换。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
