@@ -37,6 +37,8 @@
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/local_table_scan_exec.hpp"
 #include "lemo/execution/hive/hive_table_scan_exec.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/subquery_expression.hpp"
 #include "lemo/execution/empty_relation_exec.hpp"
 #include "lemo/execution/range_exec.hpp"
 #include "lemo/catalyst/plans/logical/empty_relation.hpp"
@@ -356,7 +358,29 @@ BasicOperators::Candidates BasicOperators::apply(const catalyst::LogicalPlan::Pt
         const auto condition = typed_filter->typed_condition(typed_filter->deserializer());
         return {c::NodeFactory<FilterExec>::make(access, condition, plan_later(typed_filter->child()))};
     }
-    if(const auto filter=catalyst::CurrentAccess::get().cast<const c::Filter>(plan))return {catalyst::NodeFactory<FilterExec>::make(access, filter->condition(),plan_later(filter->child()))};
+    if (const auto filter = access.cast<const c::Filter>(plan)) {
+        const auto condition = filter->condition();
+        const auto hive_table = access.cast<const c::HiveTableRelation>(filter->child());
+        if (hive_table && condition->resolved() && condition->deterministic() && !condition->throwable() &&
+                !c::SubqueryExpression<c::LogicalPlan>::has_subquery(*condition)) {
+            const auto partitions = hive_table->partition_cols();
+            const auto keys = c::AttributeSet::from_expressions(
+                c::Expression::Children(partitions.begin(), partitions.end()));
+            SparkPlan::Expressions pruning;
+            for (const auto &predicate : c::PredicateHelper::split_conjunctive_predicates(condition)) {
+                const auto refs = predicate->references();
+                if (!refs.empty() && refs.subset_of(keys)) pruning.push_back(predicate);
+            }
+            if (!pruning.empty()) {
+                const auto session = QueryExecutionSession::active_session();
+                if (!session) throw UnsupportedQueryExecutionPath("Hive table planning requires its active query Session");
+                const auto scan = c::NodeFactory<hive::HiveTableScanExec>::make(access, hive_table->output(),
+                    hive_table, std::move(pruning), session);
+                return {c::NodeFactory<FilterExec>::make(access, condition, scan)};
+            }
+        }
+        return {c::NodeFactory<FilterExec>::make(access, condition, plan_later(filter->child()))};
+    }
     if (const auto repartition = catalyst::CurrentAccess::get().cast<const c::Repartition>(plan)) {
         if (repartition->shuffle()) return {catalyst::NodeFactory<exchange::ShuffleExchangeExec>::make(access,
             repartition->partitioning(), plan_later(repartition->child()), exchange::ShuffleOrigin::REPARTITION_BY_NUM)};
