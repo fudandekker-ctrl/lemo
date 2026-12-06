@@ -482,7 +482,7 @@ Optimizer Before/After 对五项继续拒绝，不新增 SHOW 执行消费者。
 
 ### RelationTimeTravel 描述
 
-固定 Spark 4.0.1 的 Analyzer.ResolveRelations 将隐藏的 UnresolvedRelation 和版本规格交给关系解析。现有本地版本路径保留版本字符串（包括空字符串）的 catalog 解释权，查找失败时保留原 LP。版本结果只写已有的分版本关系缓存，避免无版本字段的单遍分析桥把同一输入句柄解析成错误版本。对照 Iceberg 1.10.0 SparkCatalog.loadTable 的 snapshot/tag/branch 查找，Planner 不解释版本字符串。静态参考 DataSourceV2SQLSuite 的版本快照选择及缺表案例，本轮未编译或运行。常量时间戳沿固定 Spark TimeTravelSpec.create 的 Cast/NULL 检查顺序，转换与时区验证复用查询 DuckDB 连接的已有 binder 和 evaluator。拒绝非有限时间戳。timestampAsOf 选项经会话注入的带时区 TRY_CAST 解析；没有注入时继续显式拒绝。时钟表达式和实际生产 catalog 版本加载仍待接入。
+固定 Spark 4.0.1 的 Analyzer.ResolveRelations 将隐藏的 UnresolvedRelation 和版本规格交给关系解析。现有本地版本路径保留版本字符串（包括空字符串）的 catalog 解释权，查找失败时保留原 LP。版本结果只写已有的分版本关系缓存，避免无版本字段的单遍分析桥把同一输入句柄解析成错误版本。对照 Iceberg 1.10.0 SparkCatalog.loadTable 的 snapshot/tag/branch 查找，Planner 不解释版本字符串。静态参考 DataSourceV2SQLSuite 的版本快照选择及缺表案例，本轮未编译或运行。常量时间戳沿固定 Spark TimeTravelSpec.create 的 Cast/NULL 检查顺序，转换与时区验证复用查询 DuckDB 连接的已有 binder 和 evaluator。拒绝非有限时间戳。timestampAsOf 选项经会话注入的带时区 TRY_CAST 解析；没有注入时继续显式拒绝。时钟表达式和实际生产 catalog 版本加载仍待接入。 RelationResolution 夹具增加自定义时区和键、版本冲突、无效值以及显式时间戳与选项共享缓存但保留独立 ExprId 的源码断言，未执行。
 
 新增 [RelationTimeTravel](../../modules/query/catalyst/include/lemo/catalyst/analysis/relation_time_travel.hpp)。
 实读固定 RelationTimeTravel.scala 完整声明、QueryPlan.expressions、TreeNode.clone，

@@ -200,6 +200,32 @@ int main() {
             auto custom = f.resolution(RelationResolutionSettings{"at_time", "at_version", "UTC"});
             custom->resolve_relation(unresolved("custom", CaseInsensitiveStringMap({{"at_version", "V"}})));
             check(f.tables->versions().back() == "V", "configured SQLConf key snapshot");
+
+            RelationResolutionSettings timestamp_settings{"at_time", "at_version", "Asia/Shanghai"};
+            timestamp_settings.parse_timestamp = make_closure<RelationResolutionSettings::ParseTimestamp>(
+                std::tuple<>{}, [](PlanningOwnerAccess &, const std::tuple<> &, const std::string &text,
+                        const std::string &zone) -> std::optional<int64_t> {
+                    check(zone == "Asia/Shanghai", "timestamp option uses the configured zone");
+                    if (text == "2024-01-01 00:00:00") return 1704038400000000LL;
+                    return {};
+                });
+            const auto timed = f.resolution(std::move(timestamp_settings));
+            const auto input = unresolved("history", CaseInsensitiveStringMap({{"AT_TIME", "2024-01-01 00:00:00"}}));
+            const auto first = timed->resolve_relation(input);
+            check(first && f.tables->timestamps() == std::vector<int64_t>{1704038400000000LL},
+                "case-insensitive timestamp option reaches the timestamp-specific load overload");
+            const auto second = timed->resolve_relation(unresolved("history"), TimeTravelSpec{AsOfTimestamp{1704038400000000LL}});
+            check(second && f.tables->timestamps().size() == 1 &&
+                !(leaf(*first)->output()[0]->expr_id() == leaf(*second)->output()[0]->expr_id()),
+                "explicit and option timestamps share one cache slot while yielding fresh output identities");
+            const auto before_invalid_timestamp = f.tables->loads();
+            rejects<AnalysisException>([&] {
+                timed->resolve_relation(unresolved("history", CaseInsensitiveStringMap({{"at_time", "invalid"}})));
+            }, "invalid timestamp option fails before catalog access");
+            rejects<AnalysisException>([&] {
+                timed->resolve_relation(input, TimeTravelSpec{AsOfVersion{"v"}});
+            }, "explicit version conflicts with timestamp option");
+            check(f.tables->loads() == before_invalid_timestamp, "rejected snapshot options do not load a table");
         });
         });
         std::cout << "RelationResolution load/cache contracts passed\n";
