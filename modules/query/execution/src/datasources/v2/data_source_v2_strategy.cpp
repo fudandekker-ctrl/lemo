@@ -317,6 +317,20 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         return {c::NodeFactory<ShowTablePropertiesExec>::make(access, active_session(), show->output(),
             resolved->table(), resolved->name(), show->property_key())};
     }
+    if (const auto show = access.cast<const c::ShowPartitions>(plan)) {
+        const auto resolved = access.cast<const c::ResolvedTable>(show->table());
+        if (!resolved) return {};
+        const auto table = access.cast<const c::SupportsPartitionManagement>(resolved->table());
+        if (!table) return {};
+        std::optional<PlanningBorrow<const c::ResolvedPartitionSpec>> partition;
+        if (const auto pattern = show->pattern()) {
+            const auto spec = access.cast<const c::ResolvedPartitionSpec>(*pattern);
+            if (!spec) return {};
+            partition = spec;
+        }
+        return {c::NodeFactory<ShowPartitionsExec>::make(access, active_session(), show->output(),
+            resolved->catalog(), table, partition)};
+    }
     if (const auto show = access.cast<const c::ShowTablePartition>(plan)) {
         const auto resolved = access.cast<const c::ResolvedTable>(show->table());
         if (!resolved) return {};
