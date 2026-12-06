@@ -141,6 +141,7 @@
 | 123 | `FlatMapGroupsInRWithArrow` | `FlatMapGroupsInRWithArrowExec` | BasicOperators 已分派。交接 R 函数、键反序列化、分组属性、输入 schema 和原输出；缺 R Arrow 分组宿主。 本轮静态核对，未编译或运行。 |
 | 124 | `AttachDistributedSequence` | `AttachDistributedSequenceExec` | BasicOperators 已分派。交接序号属性和待规划子树；缺全局连续偏移执行。 本轮静态核对，未编译或运行。 |
 | 125 | `DeserializeToObject` | `DeserializeToObjectExec` | BasicOperators 已分派。交接反序列化表达式、对象输出属性和待规划子树；缺实际对象 evaluator。 本轮静态核对，未编译或运行。 |
+| 126 | `SerializeFromObject` | `SerializeFromObjectExec` | BasicOperators 已分派。交接 serializer 表达式和待规划子树；执行与 codegen 消费仍为占位。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
