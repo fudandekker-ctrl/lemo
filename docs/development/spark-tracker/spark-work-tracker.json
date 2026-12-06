@@ -28609,7 +28609,7 @@
         "status": "待讨论",
         "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；不重新讨论跨语言是否必做。",
         "acceptance": "本节点批处理职责有源码依据的翻译/等价适配、真实Worker消费者及匹配制品验证，保函数/类型、分布/排序、异常和取消/退出合同；不得靠跨语言范围排除或拒绝执行关闭。",
-        "note": "复核结论：已有底座，算子主链未接；固定源职责：真实分片计数/前缀得到全局连续index并按策略缓存/清理；这是批处理辅助算子，不是Python解释器本身。；实际已有：已有AttachDistributedSequence LP、DeduplicateRelations与ColumnPruning消费者；旧native rank/offset的Count/Prefix基础也存在，但未接该算子的真实zipWithIndex/缓存策略。；确认缺口：生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。；待核：跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。；依据：modules/query/execution/src/spark_planner.cpp:34、modules/query/native_planning/src/catalyst_analyzer_read.cpp:167、modules/query/spark_task/src/region.cpp:132、modules/query/native_planning/src/runtime.cpp:52、modules/query/catalyst/include/lemo/catalyst/plans/logical/attach_distributed_sequence.hpp:23、modules/query/catalyst/src/optimizer/column_pruning.cpp:61、modules/cluster/protocol/include/lemo/protocol/native_fragment.hpp:103；本轮静态复核，未修改实现或运行测试。",
+        "note": "BasicOperators 已接序号属性与 child；缺按分区计数并分配全局连续偏移的执行能力。 未编译或运行测试。",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
         "accepted": false,

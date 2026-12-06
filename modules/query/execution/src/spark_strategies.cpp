@@ -6,6 +6,8 @@
 #include "lemo/execution/generate_exec.hpp"
 #include "lemo/execution/r_object_execs.hpp"
 #include "lemo/execution/python/batch_python_execs.hpp"
+#include "lemo/execution/python/attach_distributed_sequence_exec.hpp"
+#include "lemo/catalyst/plans/logical/attach_distributed_sequence.hpp"
 #include "lemo/execution/python/aggregate_in_pandas_exec.hpp"
 #include "lemo/catalyst/expressions/python_udaf.hpp"
 #include "lemo/catalyst/plans/logical/python_logical_operators.hpp"
@@ -312,6 +314,10 @@ BasicOperators::Candidates BasicOperators::apply(const catalyst::LogicalPlan::Pt
         return {c::NodeFactory<FlatMapGroupsInRWithArrowExec>::make(access, grouped->func(), grouped->package_names(),
             grouped->broadcast_vars(), grouped->input_schema(), grouped->output(), grouped->key_deserializer(),
             grouped->grouping_attributes(), plan_later(grouped->child()))};
+    if (auto sequence = access.cast<const c::AttachDistributedSequence>(plan)) {
+        return {c::NodeFactory<python::AttachDistributedSequenceExec>::make(access,
+            sequence->sequence_attr(), plan_later(sequence->child()))};
+    }
     if (auto object = access.cast<const c::DeserializeToObject>(plan))
         return {c::NodeFactory<DeserializeToObjectExec>::make(access, object->deserializer(), object->output_obj_attr(), plan_later(object->child()))};
     if (auto object = access.cast<const c::SerializeFromObject>(plan)) {
