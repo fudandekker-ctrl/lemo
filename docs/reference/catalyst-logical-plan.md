@@ -85,6 +85,7 @@
 | 67 | `GlobalLimit` | GlobalLimitExec / CollectLimitExec / TakeOrderedAndProjectExec | 普通子计划由 BasicOperators 处理；ReturnAnswer 的常量界限优先选 SpecialLimits。全局排序满足阈值时选 Top-K。 本轮静态核对，未编译或运行。 |
 | 68 | `LocalLimit` | LocalLimitExec | BasicOperators 对整数界限生成单分区内限制；当与 GlobalLimit 形成查询根部的 Limit 形状时由 SpecialLimits 整体匹配。 本轮静态核对，未编译或运行。 |
 | 69 | `Offset` | GlobalLimitExec / CollectLimitExec / TakeOrderedAndProjectExec | 独立 Offset 使用 -1 无上界标记，根部可选 CollectLimit；与 Limit 组合时先匹配组合形状，保留 offset 和候选上界。 本轮静态核对，未编译或运行。 |
+| 70 | `Tail` | CollectTailExec | SpecialLimits 对 ReturnAnswer 内的整数 Tail 选型；核对到的默认策略只处理这个根部形状。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
