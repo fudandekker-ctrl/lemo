@@ -162,6 +162,7 @@
 | 144 | `InsertIntoDir` | ExecutedCommandExec / DataWritingCommandExec | 阻塞。固定 Spark DataSourceAnalysis 对已解析非 Hive provider 先验证覆盖路径不与读路径重叠，再生成 InsertIntoDataSourceDirCommand；HiveAnalysis 生成 InsertIntoHiveDirCommand。本地缺对应规则与覆盖路径证明，不能直接交给 PP。 本轮静态核对，未编译或运行。 |
 | 145 | `InsertIntoHiveDirCommand` | DataWritingCommandExec | 通过 DataWritingCommand 交接命令、待规划 query 和活动 Session。该分派不建立从 InsertIntoDir 的 Hive 分析规则。 本轮静态核对，未编译或运行。 |
 | 146 | `InsertIntoHiveTable` | DataWritingCommandExec | 通过 V1WriteCommand 的 DataWritingCommand 角色进入 BasicOperators，保留命令、待规划 query 和活动 Session。Hive 表分析与写入宿主仍独立。 本轮静态核对，未编译或运行。 |
+| 147 | `InsertIntoStatement` | ExecutedCommandExec / DataWritingCommandExec | 阻塞。固定 Spark DataSourceAnalysis 在空 partition spec 且未请求 IF NOT EXISTS 时将 InsertableRelation 分支改写成 InsertIntoDataSourceCommand；文件分支还须还原静态分区投影、解析分区 schema、验证单根路径及覆盖安全。HiveAnalysis 另分派 Hive 表。本地缺实际分析改写与相应覆盖证明。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
