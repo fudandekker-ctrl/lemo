@@ -18236,7 +18236,7 @@
         "depends_on": [],
         "related_task_ids": [],
         "coverage_records": [],
-        "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/RenameTableExec.scala:30",
+        "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/RenameTableExec.scala:32",
         "implementation_files": [
           "modules/query/catalyst/include/lemo/catalyst/catalog/table_catalog.hpp",
           "modules/catalog/metastore/src/metadata_rpc_client.cpp",
