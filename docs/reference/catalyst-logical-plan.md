@@ -153,6 +153,7 @@
 | 135 | `ScriptTransformation` | `SparkScriptTransformationExec` | 按固定 Spark SparkScripts 保留脚本、输出与待规划子树，复用物理 I/O schema 的逻辑元信息转换。默认 Planner 已接线，HiveScripts 的选择仍缺 Hive Session 策略装配，执行宿主未改。 本轮静态核对，未编译或运行。 |
 | 136 | `CommandResult` | `CommandResultExec` | BasicOperators 已传递输出、源物理计划和完成数据，并要求活动 Session。QueryExecution 先收集 eager command 结果，后续物理规划消费已有结果。 本轮静态核对，未编译或运行。 |
 | 137 | `WriteFiles` | `WriteFilesExec` | BasicOperators 已交接子计划、格式、分区列、bucket spec、options 和静态分区。该节点走写路径，原生读的 Analyzer 和 Optimizer 不接纳。 本轮静态核对，未编译或运行。 |
+| 138 | `LogicalRelation` | FileSourceScanExec / RowDataSourceScanExec | 阻塞。固定 Spark FileSourceStrategy 按 HadoopFsRelation 分派，DataSourceStrategy 按具体 scan provider 分派。本地未注册对应 V1 扫描策略，HadoopFsRelation 也未提供 PP 所需的 FileSourceScanRelation，通用关系缺可交接的扫描输入。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
