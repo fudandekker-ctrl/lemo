@@ -38,6 +38,7 @@
 #include "lemo/execution/datasources/v2/drop_namespace_exec.hpp"
 #include "lemo/execution/datasources/v2/rename_table_exec.hpp"
 #include "lemo/execution/datasources/v2/truncate_table_exec.hpp"
+#include "lemo/execution/datasources/v2/refresh_table_exec.hpp"
 #include "lemo/execution/datasources/v2/set_catalog_and_namespace_exec.hpp"
 #include "lemo/catalyst/analysis/analyzer.hpp"
 #include "lemo/execution/cache_manager.hpp"
@@ -412,6 +413,14 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         const auto invalidate = c::NodeFactory<UncacheDroppedTable>::make(access, session, *resolved);
         return {c::NodeFactory<DropTableExec>::make(access, session, catalog, resolved->identifier(),
             drop->if_exists(), drop->purge(), invalidate)};
+    }
+    if (const auto refresh = access.cast<const c::RefreshTable>(plan)) {
+        const auto resolved = access.cast<const c::ResolvedTable>(refresh->child());
+        if (!resolved) return {};
+        const auto session = active_session();
+        const auto recache = c::NodeFactory<RecacheResolvedTable>::make(access, session, resolved);
+        return {c::NodeFactory<RefreshTableExec>::make(access, session, resolved->catalog(),
+            resolved->identifier(), recache)};
     }
     if (const auto rename = access.cast<const c::RenameTable>(plan)) {
         const auto resolved = access.cast<const c::ResolvedTable>(rename->child());

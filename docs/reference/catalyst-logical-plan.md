@@ -40,6 +40,7 @@
 | 22 | `DropPartitions` + `ResolvedTable` | `DropPartitionExec` | 已按 Spark 接入支持分区管理的表，保留分区规格顺序、IF EXISTS、PURGE 与缓存刷新回调。删除、清理与原子性由现有 PP 和 connector 承担；Iceberg 1.10.0 SparkTable 未声明该分区管理接口。未编译或运行。 |
 | 23 | `RenamePartitions` + `ResolvedTable` | `RenamePartitionExec` | 已按 Spark 接入支持分区管理的表，分别传递已解析的源规格、目标规格和缓存刷新回调。重命名由现有 PP 委托 connector；Iceberg 1.10.0 SparkTable 未声明该接口。未编译或运行。 |
 | 24 | `ShowPartitions` + `ResolvedTable` | `ShowPartitionsExec` | 已按 Spark 接入支持分区管理的表，保留原输出、catalog 与可选已解析分区规格；有过滤条件时须先解析完成。现有 PP 结果执行为占位，Iceberg 1.10.0 SparkTable 未声明该分区管理接口。未编译或运行。 |
+| 25 | `RefreshTable` + `ResolvedTable` | `RefreshTableExec` | 已按 Spark 交接实际 catalog、identifier 和原表关系的缓存刷新回调。现有 PP 先请求目录元数据失效，再刷新缓存；Iceberg SparkCatalog 将失效操作委托底层目录。未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
