@@ -60,6 +60,8 @@
 #include "lemo/execution/command/data_writing_command_exec.hpp"
 #include "lemo/execution/command_result.hpp"
 #include "lemo/execution/command_result_exec.hpp"
+#include "lemo/catalyst/plans/logical/script_transformation.hpp"
+#include "lemo/execution/spark_script_transformation_exec.hpp"
 #include "lemo/execution/datasources/write_files.hpp"
 #include <limits>
 namespace lemo::execution {
@@ -269,6 +271,10 @@ BasicOperators::Candidates BasicOperators::apply(const catalyst::LogicalPlan::Pt
     if (const auto files = access.cast<const datasources::WriteFiles>(plan)) {
         return {c::NodeFactory<datasources::WriteFilesExec>::make(access, plan_later(files->child()),
             files->file_format(), files->partition_columns(), files->bucket_spec(), files->options(), files->static_partitions())};
+    }
+    if (const auto script = access.cast<const c::ScriptTransformation>(plan)) {
+        return {c::NodeFactory<SparkScriptTransformationExec>::make(access, script->script(), script->output(),
+            plan_later(script->child()), ScriptTransformationIOSchema::apply(script->ioschema()))};
     }
     if (const auto result = access.cast<const c::CommandResult>(plan)) {
         const auto session = QueryExecutionSession::active_session();
