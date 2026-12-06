@@ -29644,7 +29644,7 @@
         "status": "待讨论",
         "next": "沿原owner补实际原生provider及剩余策略；本批仅定义/合同，不把明确执行拒绝作为完成。",
         "acceptance": "本节点批处理职责有源码依据的翻译/等价适配、真实Worker消费者及匹配制品验证，保函数/类型、分布/排序、异常和取消/退出合同；不得靠跨语言范围排除或拒绝执行关闭。",
-        "note": "2026-12-03：固定Spark 4.0.1具体PP定义及必要父类/辅助角色已写入；字段、复制/身份、属性与诊断按源保留。对应BasicOperators LP→PP选择已接。实际grouped/cogrouped/map batch evaluator、runner配置及作业制品承接未安装；barrier/profile仅保留元描述，执行明确拒绝。 用户要求仅写代码：未编译/测试/独立review，未提交或发布；不认证执行完成。",
+        "note": "2026-12-03：固定Spark 4.0.1具体PP定义及必要父类/辅助角色已写入；字段、复制/身份、属性与诊断按源保留。对应BasicOperators LP→PP选择已接。实际grouped/cogrouped/map batch evaluator、runner配置及作业制品承接未安装；barrier/profile仅保留元描述，执行明确拒绝。 用户要求仅写代码：未编译/测试/独立review，未提交或发布；不认证执行完成。 本轮：PP 已声明分组分布和排序；缺消费分组并按声明 schema 返回的 Pandas evaluator。 未编译或运行测试。",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
         "accepted": false,
