@@ -48,6 +48,7 @@
 #include "lemo/catalyst/plans/logical/object.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/execution/window/window_exec.hpp"
+#include "lemo/execution/python/window_in_pandas_exec.hpp"
 #include "lemo/execution/window/window_group_limit_exec.hpp"
 #include "lemo/catalyst/plans/logical/hint_nodes.hpp"
 #include "lemo/catalyst/plans/logical/return_answer.hpp"
@@ -429,8 +430,11 @@ Window::Candidates Window::apply(const catalyst::LogicalPlan::Ptr &plan) const {
     auto access = catalyst::CurrentAccess::get();
     const auto extracted = catalyst::PhysicalWindow::unapply(plan);
     if (!extracted) return {};
-    if (extracted->window_function_type != catalyst::WindowFunctionType::SQL)
-        throw std::logic_error("Python WindowInPandas planning is not supported");
+    if (extracted->window_function_type == catalyst::WindowFunctionType::Python) {
+        return {catalyst::NodeFactory<python::WindowInPandasExec>::make(access,
+            extracted->window_expressions, extracted->partition_spec, extracted->order_spec,
+            plan_later(extracted->child))};
+    }
     return {catalyst::NodeFactory<window::WindowExec>::make(access, extracted->window_expressions, extracted->partition_spec,
                                                 extracted->order_spec, plan_later(extracted->child), require_all_)};
 }
