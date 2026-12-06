@@ -69,6 +69,8 @@
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/subquery_expression.hpp"
 namespace lemo::execution::datasources::v2 {
 catalyst::connector::filter::Predicate::Ptr DataSourceV2Strategy::translate_filter_v2(catalyst::Expression::Ptr expression) {
     return catalyst::translate_filter_v2(std::move(expression));
@@ -283,6 +285,35 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         const auto query = c::NodeFactory<PlanLater>::make(access, command->query());
         return {c::NodeFactory<WriteDeltaExec>::make(access, session, refresh,
             command->projections(), write, query)};
+    }
+    if (const auto removal = access.cast<const c::DeleteFromTable>(plan)) {
+        const auto scan = access.cast<const c::DataSourceV2ScanRelation>(removal->table());
+        if (!scan) return {};
+        const auto original = removal->condition();
+        if (c::SubqueryExpression::has_subquery(*original))
+            throw UnsupportedQueryExecutionPath("DELETE by condition does not support subqueries");
+        const auto normalized = c::LogicalPlan::normalize_expressions(original, scan->output());
+        c::SupportsDeleteV2::Predicates filters;
+        for (const auto &term : c::PredicateHelper::split_conjunctive_predicates(normalized)) {
+            const auto filter = translate_filter_v2(term);
+            if (!filter) throw UnsupportedQueryExecutionPath("DELETE condition cannot be translated to connector filters");
+            filters.push_back(filter);
+        }
+        const auto relation = scan->relation();
+        const auto session = active_session();
+        const auto refresh = c::NodeFactory<RefreshWriteRelation>::make(access, session, relation);
+        if (const auto table = access.cast<const c::SupportsDeleteV2>(relation->table())) {
+            if (!table->can_delete_where(filters))
+                throw UnsupportedQueryExecutionPath("Table cannot delete using the translated filters");
+            const auto predicates = c::NodeFactory<c::connector::filter::PredicateArray>::make(access, std::move(filters));
+            return {c::NodeFactory<DeleteFromTableExec>::make(access, session, table, predicates, refresh)};
+        }
+        const auto table = access.cast<const c::TruncatableTable>(relation->table());
+        const auto literal = access.cast<const c::Literal>(original);
+        if (table && literal && literal->data_type() == duckdb::LogicalType::BOOLEAN &&
+                literal->value() == duckdb::Value::BOOLEAN(true))
+            return {c::NodeFactory<TruncateTableExec>::make(access, session, table, refresh)};
+        throw UnsupportedQueryExecutionPath("Table does not support DELETE");
     }
     if (const auto removal = access.cast<const c::DeleteFromTableWithFilters>(plan)) {
         const auto relation = access.cast<const c::DataSourceV2Relation>(removal->table());

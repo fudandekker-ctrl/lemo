@@ -71,6 +71,7 @@
 | 53 | `WriteDelta` + 已构造 Write | `WriteDeltaExec` | 已按 Spark 匹配写入关系及原关系，保留投影和既有 Write，以原关系刷新缓存，并通过 PlanLater 规划当前查询。Iceberg 的 RowDelta 仍由写入端提交；现有批写入缺口保留。未编译或运行。 |
 | 54 | `MergeRows` | `MergeRowsExec` | 已按 Spark 交接源/目标行存在表达式、三组指令、基数检查与原输出，并通过 PlanLater 规划 child。Iceberg 的写入提交仍在外层 ReplaceData/WriteDelta；本项仅接行处理 PP。未编译或运行。 |
 | 55 | `DeleteFromTableWithFilters` + `DataSourceV2Relation` | `DeleteFromTableExec` | 已按 Spark 交接 SupportsDeleteV2、原 connector 谓词数组和目标关系缓存刷新回调。Iceberg SparkTable 的 deleteWhere 负责构造和提交删除操作；策略沿用已翻译谓词。未编译或运行。 |
+| 56 | `DeleteFromTable` + `DataSourceV2ScanRelation` | `DeleteFromTableExec` / `TruncateTableExec` | 已接 Spark V2 扫描路径：拒绝子查询，按扫描输出规范化并翻译全部合取项，调用 connector 能力检查；仅布尔 TRUE 可进入仅支持 truncate 的表分支。目录删除仍由 connector 执行，其他关系形态不由本分支接管。未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
