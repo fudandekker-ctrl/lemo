@@ -218,6 +218,24 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         return {c::NodeFactory<DescribeColumnExec>::make(access, active_session(), describe->output(),
             column, describe->is_extended(), resolved->table())};
     }
+    if (const auto add = access.cast<const c::AddPartitions>(plan)) {
+        const auto resolved = access.cast<const c::ResolvedTable>(add->table());
+        if (!resolved) return {};
+        const auto table = access.cast<const c::SupportsPartitionManagement>(resolved->table());
+        if (!table) return {};
+        std::vector<PlanningBorrow<const c::ResolvedPartitionSpec>> partitions;
+        const auto parts = add->parts();
+        partitions.reserve(parts.size());
+        for (const auto &part : parts) {
+            const auto partition = access.cast<const c::ResolvedPartitionSpec>(part);
+            if (!partition) return {};
+            partitions.push_back(partition);
+        }
+        const auto session = active_session();
+        const auto recache = c::NodeFactory<RecacheResolvedTable>::make(access, session, resolved);
+        return {c::NodeFactory<AddPartitionExec>::make(access, session, table,
+            std::move(partitions), add->if_not_exists(), recache)};
+    }
     if (const auto truncate = access.cast<const c::TruncatePartition>(plan)) {
         const auto resolved = access.cast<const c::ResolvedTable>(truncate->table());
         if (!resolved) return {};
