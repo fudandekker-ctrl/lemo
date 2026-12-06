@@ -24,6 +24,8 @@
 #include "lemo/execution/datasources/v2/overwrite_by_expression_exec_v1.hpp"
 #include "lemo/execution/datasources/v2/existing_table_write_execs.hpp"
 #include "lemo/execution/datasources/v2/merge_rows_exec.hpp"
+#include "lemo/catalyst/plans/logical/create_index.hpp"
+#include "lemo/execution/datasources/v2/create_index_exec.hpp"
 #include "lemo/execution/datasources/v2/delete_from_table_exec.hpp"
 #include "lemo/catalyst/plans/logical/v2_write_commands.hpp"
 #include "lemo/execution/datasources/v2/cache_table_exec.hpp"
@@ -330,6 +332,19 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
             merge->is_target_row_present(), merge->matched_instructions(), merge->not_matched_instructions(),
             merge->not_matched_by_source_instructions(), merge->check_cardinality(), merge->output(),
             c::NodeFactory<PlanLater>::make(access, merge->child()))};
+    }
+    if (const auto index = access.cast<const c::CreateIndex>(plan)) {
+        const auto resolved = access.cast<const c::ResolvedTable>(index->table());
+        if (!resolved) return {};
+        const auto table = access.cast<const c::index::SupportsIndex>(resolved->table());
+        if (!table) throw UnsupportedQueryExecutionPath("CREATE INDEX requires index support");
+        CreateIndexExec::Columns columns;
+        for (const auto &[field, properties] : index->columns()) {
+            if (!field->resolved()) return {};
+            columns.emplace_back(c::NodeFactory<c::connector::FieldReference>::make(access, field->name()), properties);
+        }
+        return {c::NodeFactory<CreateIndexExec>::make(access, active_session(), table, index->index_name(),
+            index->index_type(), index->ignore_if_exists(), std::move(columns), index->properties())};
     }
     if (const auto set = access.cast<const c::SetCatalogAndNamespace>(plan)) {
         const auto resolved = access.cast<const c::ResolvedNamespace>(set->child());
