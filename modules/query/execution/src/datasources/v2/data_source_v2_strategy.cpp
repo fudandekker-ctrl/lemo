@@ -29,6 +29,7 @@
 #include "lemo/execution/datasources/v2/show_table_partition_exec.hpp"
 #include "lemo/execution/datasources/v2/show_table_properties_exec.hpp"
 #include "lemo/execution/datasources/v2/show_columns_exec.hpp"
+#include "lemo/execution/datasources/v2/show_functions_exec.hpp"
 #include "lemo/execution/datasources/v2/show_create_table_exec.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
 #include <duckdb/common/identifier.hpp>
@@ -294,6 +295,15 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         if (show->as_serde())
             throw UnsupportedQueryExecutionPath("SHOW CREATE TABLE AS SERDE is not supported for V2 tables");
         return {c::NodeFactory<ShowCreateTableExec>::make(access, active_session(), show->output(), resolved)};
+    }
+    if (const auto show = access.cast<const c::ShowFunctions>(plan)) {
+        const auto resolved = access.cast<const c::ResolvedNamespace>(show->namespace_plan());
+        if (!resolved) return {};
+        const auto catalog = access.cast<const c::FunctionCatalog>(resolved->catalog());
+        if (!catalog)
+            throw UnsupportedQueryExecutionPath("SHOW FUNCTIONS requires a function catalog");
+        return {c::NodeFactory<ShowFunctionsExec>::make(access, active_session(), show->output(),
+            catalog, resolved->name_space(), show->user_scope(), show->system_scope(), show->pattern())};
     }
     if (const auto show = access.cast<const c::ShowColumns>(plan)) {
         const auto resolved = access.cast<const c::ResolvedTable>(show->child());
