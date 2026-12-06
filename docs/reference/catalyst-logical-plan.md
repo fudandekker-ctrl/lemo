@@ -217,6 +217,7 @@
 | 199 | `DescribeDatabaseCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，库名、扩展选项与显式输出属性随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
 | 200 | `AnalyzeTablesCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，数据库与 noScan 条件随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
 | 201 | `DropTableCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，原表标识与 IF EXISTS、临时表及 PURGE 标志随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
+| 202 | `DropTempViewCommand` | ExecutedCommandExec | 固定 Spark BasicOperators 通过 RunnableCommand 交接原命令；本地同一分派传递活动 Session，临时视图标识随命令交给 PP。这里只核物理分派，目录操作由命令消费者负责。本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
