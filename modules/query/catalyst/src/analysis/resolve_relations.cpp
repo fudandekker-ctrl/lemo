@@ -104,6 +104,23 @@ LogicalPlan::Ptr ResolveRelations::apply(const Ptr &plan) const {
                 }
                 return lookup_ddl_table(*relations, name);
             }
+            if (const auto target = access.cast<const UnresolvedTableOrView>(node)) {
+                const auto &name = target->multipart_identifier();
+                if (name.empty()) return {};
+                const auto relations = relation_resolution();
+                if (const auto view = relations->lookup_temp_view(name)) {
+                    if (!target->allow_temp_view())
+                        throw AnalysisException("EXPECT_PERMANENT_VIEW_NOT_TEMP", "42809",
+                            {{"viewName", quote_resolution_name(name)}, {"operation", target->command_name()}},
+                            target->origin(), "Expected a permanent view, but the identifier resolves to a temporary view");
+                    auto qualifier = name;
+                    auto leaf = qualifier.back();
+                    qualifier.pop_back();
+                    return NodeFactory<ResolvedTempView>::make(access,
+                        Identifier::of(std::move(qualifier), std::move(leaf)), (*view)->table_meta());
+                }
+                return lookup_ddl_table(*relations, name);
+            }
             // Timestamp expressions still need analysis-time evaluation and
             // session time-zone binding before they can reach the catalog.
             return {};
