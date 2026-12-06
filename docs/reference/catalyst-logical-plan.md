@@ -256,6 +256,7 @@
 | 238 | `RefreshFunctionCommand` | ExecutedCommandExec | BasicOperators 交接原 RunnableCommand 与活动 Session，保留原函数标识；实际目录操作由命令负责。 本轮静态核对，未编译或运行。 |
 | 239 | `CreateViewCommand` | 待 ExecutedCommandExec 适配 | 阻塞。HandleSpecialCommand 可标记已分析并保留隐藏查询，但 LP 只实现 RunnableCommandRole，现有 ExecutedCommandExec 工厂要求具体 RunnableCommand。 本轮静态核对，未编译或运行。 |
 | 240 | `AlterViewAsCommand` | 待 ExecutedCommandExec 适配 | 阻塞。分析后保存新查询和引用的临时函数，当前 RunnableCommandRole 无法通过现有 ExecutedCommandExec 的具体 RunnableCommand 构造约束。 本轮静态核对，未编译或运行。 |
+| 241 | `CurrentNamespace` | ResolvedNamespace → 命令 PP | ResolveCatalogs 捕获活动 catalog 与当前 namespace，真实 ResolvedNamespace 随父命令继续分派。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
