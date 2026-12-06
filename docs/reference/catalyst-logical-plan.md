@@ -193,6 +193,7 @@
 | 175 | `ResetCommand` | ExecutedCommandExec | LeafRunnableCommand 分派保留可选键和活动 Session，IgnoreCachedData 仍由逻辑命令角色表达。 本轮静态核对，未编译或运行。 |
 | 176 | `ExplainCommand` | ExecutedCommandExec | LeafRunnableCommand 分派保留被解释计划和 ExplainMode，SupervisingCommand 仍持有自己的子计划，BasicOperators 不预执行该查询。 本轮静态核对，未编译或运行。 |
 | 177 | `DescribeQueryCommand` | ExecutedCommandExec | DescribeCommandBase 继承 LeafRunnableCommand，交接活动 Session 和原命令；所描述的查询由命令持有。 本轮静态核对，未编译或运行。 |
+| 178 | `ClearCacheCommand` | ExecutedCommandExec | LeafRunnableCommand 分派交接清缓存命令和活动 Session，保留 IgnoreCachedData，未在策略中持有或改变缓存。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
