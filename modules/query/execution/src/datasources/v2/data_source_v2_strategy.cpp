@@ -397,6 +397,12 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         return {c::NodeFactory<AlterTableExec>::make(access, active_session(), resolved->catalog(),
             resolved->identifier(), set->changes())};
     }
+    if (const auto unset = access.cast<const c::UnsetTableProperties>(plan)) {
+        const auto resolved = access.cast<const c::ResolvedTable>(unset->table());
+        if (!resolved) return {};
+        return {c::NodeFactory<AlterTableExec>::make(access, active_session(), resolved->catalog(),
+            resolved->identifier(), unset->changes())};
+    }
     if (const auto set = access.cast<const c::SetNamespaceProperties>(plan)) {
         const auto resolved = access.cast<const c::ResolvedNamespace>(set->namespace_plan());
         if (!resolved) return {};

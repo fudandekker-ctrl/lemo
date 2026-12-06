@@ -43,6 +43,7 @@
 | 25 | `RefreshTable` + `ResolvedTable` | `RefreshTableExec` | 已按 Spark 交接实际 catalog、identifier 和原表关系的缓存刷新回调。现有 PP 先请求目录元数据失效，再刷新缓存；Iceberg SparkCatalog 将失效操作委托底层目录。未编译或运行。 |
 | 26 | `ShowFunctions` + `ResolvedNamespace` | `ShowFunctionsExec` | 已按 Spark 交接 FunctionCatalog、命名空间、用户/系统范围、pattern 与原输出。PP 的函数枚举和过滤仍为占位；此项无 Iceberg 表事务。未编译或运行。 |
 | 27 | `SetTableProperties` + `ResolvedTable` | `AlterTableExec` | 已接 Spark AlterTableCommand 策略中的此具体分支，原样传递 catalog、标识与 LP 生成的 TableChange。Iceberg SparkCatalog 的 alterTable 负责提交属性更新；未编译或运行。 |
+| 28 | `UnsetTableProperties` + `ResolvedTable` | `AlterTableExec` | 已按 Spark AlterTableCommand 分派，交接实际 catalog、表标识和 LP 生成的 RemoveProperty 序列；IF EXISTS 不作为独立 PP 参数。Iceberg SparkCatalog 将 RemoveProperty 加入属性更新事务。未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
