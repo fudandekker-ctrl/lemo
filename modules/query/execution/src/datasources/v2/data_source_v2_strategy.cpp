@@ -271,6 +271,17 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         return {c::NodeFactory<ReplaceDataExec>::make(access, session, refresh,
             command->projections(), write, query)};
     }
+    if (const auto command = access.cast<const c::WriteDelta>(plan)) {
+        const auto target = access.cast<const c::DataSourceV2Relation>(command->table());
+        const auto original = access.cast<const c::DataSourceV2Relation>(command->original_table());
+        const auto write = command->write();
+        if (!target || !original || !write) return {};
+        const auto session = active_session();
+        const auto refresh = c::NodeFactory<RefreshWriteRelation>::make(access, session, original);
+        const auto query = c::NodeFactory<PlanLater>::make(access, command->query());
+        return {c::NodeFactory<WriteDeltaExec>::make(access, session, refresh,
+            command->projections(), write, query)};
+    }
     if (const auto set = access.cast<const c::SetCatalogAndNamespace>(plan)) {
         const auto resolved = access.cast<const c::ResolvedNamespace>(set->child());
         if (!resolved) return {};
