@@ -30802,7 +30802,7 @@
         "status": "待讨论",
         "next": "沿原owner补实际原生provider及剩余策略；本批仅定义/合同，不把明确执行拒绝作为完成。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "2026-12-03：固定Spark 4.0.1具体PP定义及必要父类/辅助角色已写入；字段、复制/身份、属性与诊断按源保留。对应默认Planner选择仍未接。V1/Hive reader、通用对象RDD和Generator的实际原生执行仍未安装；outer/terminate/分区初始化不能由ReplicateRows专项替代。 用户要求仅写代码：未编译/测试/独立review，未提交或发布；不认证执行完成。",
+        "note": "2026-12-03：固定Spark 4.0.1具体PP定义及必要父类/辅助角色已写入；字段、复制/身份、属性与诊断按源保留。对应默认Planner选择仍未接。V1/Hive reader、通用对象RDD和Generator的实际原生执行仍未安装；outer/terminate/分区初始化不能由ReplicateRows专项替代。 用户要求仅写代码：未编译/测试/独立review，未提交或发布；不认证执行完成。 当前源码核对：HiveTableRelation LP 与 HiveTableScanExec 已存在，PP 可以解析请求属性和保留分区裁剪表达式；缺将 catalog relation/分区裁剪绑定到生产扫描策略的入口，以及 Hive 输入格式、分区解析和向 Worker 交付原生批的 reader。do_execute 明确拒绝。 未编译或运行测试。",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
         "accepted": false,
