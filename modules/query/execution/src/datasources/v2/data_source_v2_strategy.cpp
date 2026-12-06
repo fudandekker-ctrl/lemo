@@ -21,7 +21,9 @@
 #include "lemo/execution/datasources/v2/cache_table_exec.hpp"
 #include "lemo/execution/datasources/v2/create_namespace_exec.hpp"
 #include "lemo/execution/datasources/v2/drop_table_exec.hpp"
+#include "lemo/execution/datasources/v2/rename_table_exec.hpp"
 #include "lemo/execution/cache_manager.hpp"
+#include "lemo/execution/columnar/in_memory_relation.hpp"
 #include "lemo/catalyst/plans/logical/cache_table.hpp"
 #include "lemo/catalyst/plans/logical/v2_commands.hpp"
 #include "lemo/catalyst/plans/logical/v2_catalog_commands.hpp"
@@ -66,6 +68,52 @@ private:
     cppgc::Member<const QueryExecutionSession> session_;
     std::vector<std::string> name_;
 };
+class UncacheRenamedTable final : public StorageLevelFunction0 {
+    friend struct c::NodeFactory<UncacheRenamedTable>;
+    struct GCArgs {
+        cppgc::Member<const QueryExecutionSession> session;
+        cppgc::Member<const c::ResolvedTable> table;
+    };
+    static GCArgs prepare(PlanningOwnerAccess &access, QueryExecutionSession::Ptr session,
+            PlanningBorrow<const c::ResolvedTable> table) {
+        return {access.member(session), access.member(table)};
+    }
+public:
+    UncacheRenamedTable(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : StorageLevelFunction0(access), session_(args.session), table_(args.table) {}
+    void Trace(cppgc::Visitor *visitor) const override {
+        StorageLevelFunction0::Trace(visitor);
+        visitor->Trace(session_);
+        visitor->Trace(table_);
+    }
+    Result apply() const override {
+        auto access = c::CurrentAccess::get();
+        const auto session = access.local(session_);
+        const auto table = access.local(table_);
+        const auto plugin = access.cast<const c::CatalogPlugin>(table->catalog());
+        const auto relation = c::DataSourceV2Relation::create(access, table->table(), plugin, table->identifier());
+        const auto cache = session->cache_manager();
+        const auto entry = cache->lookup_cached_data(session, relation);
+        Result level;
+        if (entry) level = entry->cached_representation()->cache_builder()->storage_level();
+        cache->uncache_query(session, relation, true);
+        return level;
+    }
+private:
+    cppgc::Member<const QueryExecutionSession> session_;
+    cppgc::Member<const c::ResolvedTable> table_;
+};
+class CacheRenamedTable final : public CacheTableFunction4 {
+    friend struct c::NodeFactory<CacheRenamedTable>;
+    struct GCArgs {};
+    static GCArgs prepare(PlanningOwnerAccess &) { return {}; }
+public:
+    CacheRenamedTable(PlanningOwnerAccess &access, GCArgs &&) noexcept : CacheTableFunction4(access) {}
+    void apply(QueryExecutionSession::Ptr session, c::LogicalPlan::Ptr relation,
+            std::optional<std::string> name, storage::StorageLevel::Ptr level) const override {
+        session->cache_manager()->cache_query(session, relation, std::move(name), std::move(level));
+    }
+};
 }
 DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPlan::Ptr &plan) const {
     auto access = c::CurrentAccess::get();
@@ -97,6 +145,20 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         const auto invalidate = c::NodeFactory<UncacheDroppedTable>::make(access, session, *resolved);
         return {c::NodeFactory<DropTableExec>::make(access, session, catalog, resolved->identifier(),
             drop->if_exists(), drop->purge(), invalidate)};
+    }
+    if (const auto rename = access.cast<const c::RenameTable>(plan)) {
+        const auto resolved = access.cast<const c::ResolvedTable>(rename->child());
+        if (!resolved) return {};
+        if (rename->is_view())
+            throw UnsupportedQueryExecutionPath("ALTER VIEW cannot rename a resolved table");
+        const auto &name = rename->new_name();
+        if (name.empty()) throw std::invalid_argument("RENAME TABLE requires a target name");
+        const auto target = c::Identifier::of(std::vector<std::string>(name.begin(), name.end() - 1), name.back());
+        const auto session = active_session();
+        const auto invalidate = c::NodeFactory<UncacheRenamedTable>::make(access, session, resolved);
+        const auto recache = c::NodeFactory<CacheRenamedTable>::make(access);
+        return {c::NodeFactory<RenameTableExec>::make(access, session, resolved->catalog(),
+            resolved->identifier(), target, invalidate, recache)};
     }
     if (const auto cache = access.cast<const c::CacheTable>(plan))
         return {c::NodeFactory<CacheTableExec>::make(access, active_session(), cache->table(),
