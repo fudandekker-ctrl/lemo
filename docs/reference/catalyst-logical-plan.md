@@ -67,6 +67,7 @@
 | 49 | `AppendData` + 已构造 Write | `AppendDataExecV1` / `AppendDataExec` | 已按 Spark 对 V1_BATCH_WRITE 使用 V1Write 与保存的已分析查询；V2 使用 PlanLater 规划当前查询。两条路径刷新实际目标关系的缓存。Write 构造、实际批写入及 Iceberg 提交仍由各自执行边界承担；现有执行缺口保留。未编译或运行。 |
 | 50 | `OverwriteByExpression` + 已构造 Write | `OverwriteByExpressionExec` / `OverwriteByExpressionExecV1` | 已按 Spark 接线并传递实际目标关系的缓存刷新回调。V1 使用保存的已分析查询与 V1Write；V2 使用 PlanLater。覆盖谓词由上游构造的 Write 承载。 批写入和 Iceberg 提交仍由执行端负责。未编译或运行。 |
 | 51 | `OverwritePartitionsDynamic` + 已构造 Write | `OverwritePartitionsDynamicExec` | 已按 Spark 接线并传递实际目标关系的缓存刷新回调。直接使用构造完成的动态分区覆盖 Write 和 PlanLater；动态边界由 connector 的 WriteBuilder 承载。 批写入和 Iceberg 提交仍由执行端负责。未编译或运行。 |
+| 52 | `ReplaceData` + 已构造 Write | `ReplaceDataExec` | 已按 Spark 匹配写入关系及原关系，保留投影和既有 Write，以原关系刷新缓存，并通过 PlanLater 规划当前查询。Iceberg 的 OverwriteFiles 仍由写入端提交；现有批写入缺口保留。未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
