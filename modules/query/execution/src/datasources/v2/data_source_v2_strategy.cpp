@@ -22,6 +22,7 @@
 #include "lemo/execution/spark_strategies.hpp"
 #include "lemo/execution/command/executed_command_exec.hpp"
 #include "lemo/execution/command/legacy_function_descriptions.hpp"
+#include "lemo/catalyst/catalog/catalog_v2_util.hpp"
 #include "lemo/catalyst/plans/logical/v2_function_commands.hpp"
 #include "lemo/catalyst/plans/logical/resolved_function_plans.hpp"
 #include "lemo/execution/command/v2/create_variable_exec.hpp"
@@ -314,6 +315,21 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         const auto session = active_session();
         const auto command = c::NodeFactory<command::DropFunctionCommand>::make(access,
             c::FunctionIdentifier(identifier->name(), names.front(), catalog->name()), drop->if_exists(), false);
+        return {c::NodeFactory<command::ExecutedCommandExec>::make(access, command, session)};
+    }
+    if (const auto refresh = access.cast<const c::RefreshFunction>(plan)) {
+        const auto resolved = access.cast<const c::ResolvedPersistentFunc>(refresh->child());
+        if (!resolved) return {};
+        const auto catalog = access.cast<const c::CatalogPlugin>(resolved->catalog());
+        if (!catalog || !c::CatalogV2Util::is_session_catalog(catalog))
+            throw UnsupportedQueryExecutionPath("RefreshFunction requires the V1 session function catalog");
+        const auto &identifier = resolved->identifier();
+        const auto &names = identifier->name_space();
+        if (names.size() != 1)
+            throw UnsupportedQueryExecutionPath("RefreshFunction requires a qualified V1 function database");
+        const auto session = active_session();
+        const auto command = c::NodeFactory<command::RefreshFunctionCommand>::make(access,
+            std::optional<std::string>(names.front()), identifier->name());
         return {c::NodeFactory<command::ExecutedCommandExec>::make(access, command, session)};
     }
     if (const auto write = access.cast<const WriteToDataSourceV2>(plan)) {

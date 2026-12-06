@@ -293,7 +293,7 @@
 | 275 | `ErrorCondition` | 无独立 PP | 阻塞。缺解释器把条件声明登记到当前脚本作用域。 本轮静态核对，未编译或运行。 |
 | 276 | `ExceptionHandler` | 处理体语句 PP | 阻塞。缺脚本异常匹配及 EXIT/CONTINUE 恢复控制。 本轮静态核对，未编译或运行。 |
 | 277 | `ShowViews` | ShowViewsCommand → ExecutedCommandExec | 阻塞。旧命令已有物理分派，缺按 ResolvedNamespace 选择旧 catalog 并生成命令的分析路径。 本轮静态核对，未编译或运行。 |
-| 278 | `RefreshFunction` | RefreshFunctionCommand → ExecutedCommandExec | 阻塞。旧命令已有物理分派，缺从已解析函数生成对应刷新命令的分析路径。 本轮静态核对，未编译或运行。 |
+| 278 | `RefreshFunction` | RefreshFunctionCommand → ExecutedCommandExec | 已解析且限定为 V1 会话目录的目标已按固定 Spark ResolveSessionCatalog 转换合同接入现有命令和 PP。本地转换在物理策略，保留已限定的数据库和函数名。 旧命令 run 仍缺生产函数宿主。未编译或运行。 |
 | 279 | `DescribeFunction` | DescribeFunctionCommand → ExecutedCommandExec | 阻塞。已解析函数描述可作为输入，缺根据函数类别转换为描述命令的分派。 本轮静态核对，未编译或运行。 |
 | 280 | `CreateFunction` | CreateFunctionCommand → ExecutedCommandExec | 已解析且限定为 V1 会话目录的目标已按固定 Spark ResolveSessionCatalog 转换合同接入现有命令和 PP。本地转换在物理策略，保留类名、资源、IF NOT EXISTS 和 replace，使用原限定标识。 旧命令 run 仍缺生产函数宿主。未编译或运行。 |
 | 281 | `CreateUserDefinedFunction` | CreateSQLFunctionCommand → ExecutedCommandExec | 阻塞。现有 SQL 函数命令已有分派，缺对函数语言、参数、返回类型和函数体的分析转换。 本轮静态核对，未编译或运行。 |
