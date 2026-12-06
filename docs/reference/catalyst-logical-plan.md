@@ -78,6 +78,7 @@
 | 60 | `CacheTableAsSelect` | `CacheTableAsSelectExec` | 已有 V2 分派，传递临时视图名、原查询 LP、SQL 原文、lazy、选项和临时函数快照；创建视图和物化由现有 PP 委托宿主。 本轮静态核对，未编译或运行。 |
 | 61 | `UncacheTable` | `UncacheTableExec` | 已有 V2 分派，从 LP 的 table getter 读取分析后隐藏的表；临时视图采用非级联，其余采用级联，匹配 Spark 的缓存失效边界。 本轮静态核对，未编译或运行。 |
 | 62 | `CreateIndex` + `ResolvedTable` | `CreateIndexExec` | 已接 Spark V2 分派，要求 SupportsIndex，保留名称、类型、IF NOT EXISTS、已解析列路径与逐列和全局属性。Iceberg 1.10.0 SparkTable 未声明该接口；索引执行由实际 connector 承担。未编译或运行。 |
+| 63 | `DropIndex` + `ResolvedTable` | `DropIndexExec` | 已接 Spark V2 分派，要求 SupportsIndex，保留名称和 IF EXISTS。Iceberg 1.10.0 SparkTable 未声明该接口；索引执行由实际 connector 承担。未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
