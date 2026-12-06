@@ -283,6 +283,8 @@ public:
             if (!parser) throw UnsupportedAnalysisPath("ResolveIdentifierClause multipart identifier parser unavailable");
             const auto replacement = wrapped->plan_builder()(parser(value.GetValue<std::string>()),
                 wrapped->children().to_vector());
+            if (analyzer->configuration().resolution_services)
+                analyzer->resolution_services().validate_read_plan(replacement);
             return NodeFactory<EarlyBatches>::make(access, analyzer)->execute(replacement);
         });
     }

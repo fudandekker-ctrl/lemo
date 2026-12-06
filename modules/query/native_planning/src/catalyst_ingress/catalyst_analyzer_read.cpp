@@ -1,5 +1,6 @@
 #include <cmath>
 #include <limits>
+#include "lemo/catalyst/analysis/plan_with_unresolved_identifier.hpp"
 #include "lemo/catalyst/plans/logical/command.hpp"
 #include "lemo/catalyst/plans/logical/logical_query_stage.hpp"
 #include "lemo/catalyst/plans/logical/row_level_predicate_commands.hpp"
@@ -698,6 +699,20 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
     return lemo::diagnose_compilation("lp.analysis.validate",__FILE__,__LINE__,[&] { return lemo::compilation_node_summary(node); },[&]() -> void {
         require(bool(node), "null native read analysis node");
         if (ctes.visit(node, true, visit, [](bool valid, const char *message) { require(valid, message); })) return;
+        if (const auto identifier = c::CurrentAccess::get().cast<const c::PlanWithUnresolvedIdentifier>(node)) {
+            const auto expression = identifier->identifier_expr();
+            require(identifier->children_resolved() && expression->resolved() && expression->foldable() &&
+                expression->deterministic() && expression->references().empty() &&
+                expression->data_type().id() == duckdb::LogicalTypeId::VARCHAR &&
+                !contains_planning_subquery(expression),
+                "native IDENTIFIER requires resolved children and a constant string without references or subqueries");
+            for (const auto &child : identifier->children()) visit(child);
+            const Attributes visible;
+            CatalystExpressionCompiler compiler(connection, c::AttributeSeq(visible));
+            check_expression(expression, visible, compiler, connection);
+            (void)compiler.compile(expression);
+            return;
+        }
         check_composition_consumer(node);
         if (c::CurrentAccess::get().cast<const c::LogicalQueryStage>(node))
             unsupported("native read LogicalQueryStage requires its qualified AQE replanning and physical-plan lifecycle scope");
