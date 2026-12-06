@@ -21,6 +21,7 @@
 #include "lemo/execution/datasources/v2/cache_table_exec.hpp"
 #include "lemo/execution/datasources/v2/create_namespace_exec.hpp"
 #include "lemo/execution/datasources/v2/describe_namespace_exec.hpp"
+#include "lemo/execution/datasources/v2/describe_table_exec.hpp"
 #include "lemo/execution/datasources/v2/show_namespaces_exec.hpp"
 #include "lemo/execution/datasources/v2/alter_namespace_set_properties_exec.hpp"
 #include "lemo/execution/datasources/v2/drop_table_exec.hpp"
@@ -31,6 +32,7 @@
 #include "lemo/catalyst/plans/logical/cache_table.hpp"
 #include "lemo/catalyst/plans/logical/v2_commands.hpp"
 #include "lemo/catalyst/plans/logical/v2_catalog_commands.hpp"
+#include "lemo/catalyst/plans/logical/v2_describe_commands.hpp"
 #include "lemo/catalyst/plans/logical/v2_resolution_plans.hpp"
 #include "lemo/catalyst/plans/logical/view.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
@@ -139,6 +141,14 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
             throw std::invalid_argument("CREATE NAMESPACE location must not be empty");
         return {c::NodeFactory<CreateNamespaceExec>::make(access, active_session(), catalog,
             resolved->name_space(), create->if_not_exists(), properties)};
+    }
+    if (const auto describe = access.cast<const c::DescribeRelation>(plan)) {
+        const auto resolved = access.cast<const c::ResolvedTable>(describe->relation());
+        if (!resolved) return {};
+        if (!describe->partition_spec().empty())
+            throw UnsupportedQueryExecutionPath("DESCRIBE TABLE PARTITION is not supported for V2 tables");
+        return {c::NodeFactory<DescribeTableExec>::make(access, active_session(), describe->output(),
+            resolved->table(), describe->is_extended())};
     }
     if (const auto show = access.cast<const c::ShowNamespaces>(plan)) {
         const auto resolved = access.cast<const c::ResolvedNamespace>(show->namespace_plan());

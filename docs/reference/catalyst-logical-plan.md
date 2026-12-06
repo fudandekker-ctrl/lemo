@@ -25,6 +25,7 @@
 | 7 | `CommentOnNamespace` + `ResolvedNamespace` | `AlterNamespaceSetPropertiesExec` | 已接 V2 分派。按 Spark 把注释放入 PROP_COMMENT，现有 PP 委托 catalog；Iceberg SparkCatalog 将该变更交给 namespace 元数据更新。生产 provider 待接；未编译或运行。 |
 | 8 | `DescribeNamespace` + `ResolvedNamespace` | `DescribeNamespaceExec` | 已接 V2 分派，保留 LP 输出属性身份、namespace catalog、命名空间与 EXTENDED；元数据读取仍由现有 PP 与 catalog 承担，沿用 Iceberg SparkCatalog 的 loadNamespaceMetadata 边界。未编译或运行。 |
 | 9 | `ShowNamespaces` + `ResolvedNamespace` | `ShowNamespacesExec` | 已接 V2 分派，保留 LP 输出属性、目录角色、命名空间和可选 pattern，空 namespace 原样交接。Spark/Iceberg 的根级与子级枚举由执行端选择；现有 PP 的结果执行仍为占位。未编译或运行。 |
+| 10 | `DescribeRelation` + `ResolvedTable` | `DescribeTableExec` | 已接 V2 分派，保留 resolved table、输出属性身份与 EXTENDED；沿 Spark 拒绝非空分区规格，其他 relation 角色保留原策略边界。Iceberg SparkCatalog 的 loadTable 提供表对象，规划器不重新加载。未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
