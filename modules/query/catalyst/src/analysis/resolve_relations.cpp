@@ -111,8 +111,7 @@ LogicalPlan::Ptr ResolveRelations::apply(const Ptr &plan) const {
                         throw AnalysisException("INVALID_TIME_TRAVEL_SPEC", "42K0E", {}, travel->origin(),
                             "Cannot specify both version and timestamp");
                     const auto evaluate = evaluate_timestamp();
-                    if (!evaluate || expression->data_type().id() != duckdb::LogicalTypeId::TIMESTAMP_TZ)
-                        return {};
+                    if (!evaluate) return {};
                     spec = AsOfTimestamp{evaluate(expression)};
                 } else if (travel->version()) {
                     spec = AsOfVersion{*travel->version()};

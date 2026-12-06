@@ -62,6 +62,8 @@
 #include "lemo/catalyst/analysis/plan_with_unresolved_identifier.hpp"
 #include "lemo/catalyst/expressions/alias_helper.hpp"
 #include "lemo/catalyst/expressions/eval_helper.hpp"
+#include "lemo/catalyst/expressions/cast.hpp"
+#include <duckdb/common/types/timestamp.hpp>
 #include "lemo/catalyst/analysis/resolve_with_cte.hpp"
 #include "lemo/catalyst/analysis/resolve_update_event_time_watermark_column.hpp"
 #include "lemo/catalyst/analysis/datetime_operations.hpp"
@@ -305,15 +307,32 @@ Analyzer::Batch Analyzer::resolution_batch() const {
         });
     const auto evaluate_timestamp = ResolveRelations::EvaluateTimestamp::make(access,
         AnalyzerCapture{local_self<Analyzer>()},
-        [](PlanningOwnerAccess &, const AnalyzerCapture &values, Expression::Ptr expression) -> int64_t {
-            const auto prepared = EvalHelper::prepare_for_eval(expression);
+        [](PlanningOwnerAccess &owner, const AnalyzerCapture &values, Expression::Ptr expression) -> int64_t {
+            auto prepared = EvalHelper::prepare_for_eval(expression);
             if (!prepared->foldable() || !prepared->deterministic() || !prepared->references().empty())
                 throw UnsupportedAnalysisPath("TimeTravelSpec requires a bound constant timestamp");
-            const auto value = std::get<0>(values)->evaluate_constant(prepared);
-            if (value.IsNull())
-                throw AnalysisException("INVALID_TIME_TRAVEL_TIMESTAMP_EXPR.INPUT", "42K0E",
+            const auto analyzer = std::get<0>(values);
+            const auto invalid_timestamp = [&] {
+                return AnalysisException("INVALID_TIME_TRAVEL_TIMESTAMP_EXPR.INPUT", "42K0E",
                     {{"expr", expression->sql()}}, expression->origin(), "Invalid timestamp for time travel");
-            return value.GetValue<duckdb::timestamp_tz_t>().value;
+            };
+            if (prepared->data_type().id() != duckdb::LogicalTypeId::TIMESTAMP_TZ) {
+                const auto bind_cast = analyzer->configuration().single_pass_resolver.expression_types.bind_cast;
+                if (!bind_cast)
+                    throw UnsupportedAnalysisPath("TimeTravelSpec requires a session-qualified native timestamp cast");
+                const auto request = NodeFactory<Cast>::make(owner, prepared, duckdb::LogicalType::TIMESTAMP_TZ, CastMode::Try);
+                const auto cast = bind_cast(request, analyzer->conf()->session_local_time_zone());
+                if (!cast || !cast->resolved() || !cast->is_try_cast() || !cast->binding_matches_input() ||
+                    cast->data_type().id() != duckdb::LogicalTypeId::TIMESTAMP_TZ ||
+                    !cast->child()->fast_equals(*prepared))
+                    throw invalid_timestamp();
+                prepared = cast;
+            }
+            const auto value = analyzer->evaluate_constant(prepared);
+            if (value.IsNull()) throw invalid_timestamp();
+            const auto timestamp = value.GetValue<duckdb::timestamp_tz_t>();
+            if (!duckdb::Timestamp::IsFinite(timestamp)) throw invalid_timestamp();
+            return timestamp.value;
         });
     std::vector<PlanningBorrow<const Rule<LogicalPlan>>> rules{
         [&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveCatalogs>::make(access, manager, configuration().single_pass_resolver.lookup_catalog); }(),
