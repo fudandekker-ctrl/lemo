@@ -147,6 +147,16 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         return {c::NodeFactory<AlterNamespaceSetPropertiesExec>::make(access, active_session(), catalog,
             resolved->name_space(), set->properties())};
     }
+    if (const auto comment = access.cast<const c::CommentOnNamespace>(plan)) {
+        const auto resolved = access.cast<const c::ResolvedNamespace>(comment->child());
+        if (!resolved) return {};
+        const auto catalog = access.cast<const c::SupportsNamespaces>(resolved->catalog());
+        if (!catalog)
+            throw UnsupportedQueryExecutionPath("COMMENT ON NAMESPACE requires a catalog that supports namespaces");
+        return {c::NodeFactory<AlterNamespaceSetPropertiesExec>::make(access, active_session(), catalog,
+            resolved->name_space(), std::map<std::string, std::string>{
+                {c::SupportsNamespaces::PROP_COMMENT, comment->comment()}})};
+    }
     if (const auto drop = access.cast<const c::DropNamespace>(plan)) {
         const auto resolved = access.cast<const c::ResolvedNamespace>(drop->namespace_plan());
         if (!resolved) return {};
