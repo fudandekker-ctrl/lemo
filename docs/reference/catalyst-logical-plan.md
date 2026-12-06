@@ -184,7 +184,7 @@
 | 166 | `DummyExpressionHolder` | 无独立 PP | 固定 Spark ExpressionEncoder 将它作为分析表达式的临时宿主，读取处理后的表达式。本地保留空输出宿主描述；编码消费者未接入，不存在将宿主作为查询根的有效 PP 路径。 本轮静态核对，未编译或运行。 |
 | 167 | `LogicalQueryStage` | 已有 physical_spark_plan | AQE 构造阶段回链，默认 SparkPlanner 中 LogicalQueryStageStrategy 返回原物理子树，对 Join 等外层继续使用正常策略。保留阶段物理身份。 本轮静态核对，未编译或运行。 |
 | 168 | `ScanBuilderHolder` | DataSourceV2ScanRelation → BatchScanExec | V2ScanRelationPushDown 持有同一 relation 与 builder，完成 build/schema 与列绑定后发布扫描 LP；聚合下推支路同时恢复输出身份。DataSourceV2Strategy 消费最终扫描 LP。 本轮静态核对，未编译或运行。 |
-| 169 | `Pivot` | Aggregate → 聚合 PP | 阻塞。固定 Spark ResolvePivot 选择 PivotFirst 或逐值条件聚合路径；本地 ResolveAliases 只处理分组别名，缺生成 Aggregate 子树的分析规则。 本轮静态核对，未编译或运行。 |
+| 169 | `Pivot` | Aggregate → 聚合 PP | 阻塞。固定 Spark 4.0.1 ResolvePivot 按聚合结果类型选择双层 Aggregate/PivotFirst 或条件聚合。现有 NativeAggregateFunction 可承接绑定后的普通聚合，并支持 FILTER，但 FILTER 不能直接替代两条源分支：PivotFirst 的缺失槽为 NULL，条件分支要保持 First/Last 的忽略 NULL 与近似百分位的常量参数。最小规划接线须选择实际可用的原生聚合、验证并转换 pivot 值、保持分组与列序，为每个结果分配新 ExprId；若无能保留缺失槽语义的既有算子，须先确认新增计算实现范围。本轮静态核对，未编译或运行。 |
 | 170 | `AsOfJoin` | Project / Filter / Aggregate / Join → 对应 PP | FinishAnalysis 的 RewriteAsOfJoin 消费已绑定方向和容差的 LP，经 MinBy 标量子查询保留最近行和外连接行为，再由子查询改写与普通关系策略规划。原生读 Analyzer/Optimizer 仍拒绝该 LP，缺生产入口到已绑定形态的接线。 本轮静态核对，未编译或运行。 |
 | 171 | `MultiResult` | MultiResultExec | 按固定 Spark BasicOperators 逐个生成 PlanLater，保留所有子计划的顺序和空列表。PP 沿用末子计划输出和既有空结果处理。 本轮静态核对，未编译或运行。 |
 | 172 | `SingleStatement` | 语句自身的 LP → 对应 PP | 阻塞。SQL scripting 解释器应按语句作用域提取并提交子树，现有 SingleStatement 只保留包裹描述，缺该消费路径。 本轮静态核对，未编译或运行。 |
