@@ -274,6 +274,7 @@
 | 256 | `Call` | 分析期产物 → 对应 PP | 阻塞。节点保留参数绑定元信息及 ExecutableDuringAnalysis 角色，缺实际过程调用和将过程结果发布为可规划关系的宿主。 本轮静态核对，未编译或运行。 |
 | 257 | `UnresolvedTable` | ResolvedTable → 命令 PP | 阻塞。ResolveRelations 处理 UnresolvedRelation，但尚未按命令上下文将专用 UnresolvedTable 解析为表描述。 本轮静态核对，未编译或运行。 |
 | 258 | `UnresolvedView` | 解析后的视图 → 命令 PP | 阻塞。缺专用限定视图查找和临时/持久视图标识分派，不走普通关系扫描。 本轮静态核对，未编译或运行。 |
+| 259 | `UnresolvedTableOrView` | 表或视图描述 → 命令 PP | 阻塞。缺带命令上下文的表或视图解析和类别校验，父命令尚未获得可分派的描述。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
