@@ -122,6 +122,7 @@
 | 104 | `DomainJoin` | Aggregate/Join → 聚合和 Join PP | 去相关规则中的 rewrite_domain_joins 在标量、谓词和 LATERAL 子查询路径消费 DomainJoin，将 domain 分组和 join 条件展开成普通逻辑节点。 本轮静态核对，未编译或运行。 |
 | 105 | `Unpivot` | Expand → ExpandExec | Analyzer 的 ResolveUnpivot 生成投影组和输出属性，BasicOperators 消费改写后的 Expand。 本轮静态核对，未编译或运行。 |
 | 106 | `UnresolvedInlineTable` | ResolvedInlineTable 或 LocalRelation → LocalTableScanExec | Analyzer 校验值和类型；有已安装的内联表类型及求值服务时解析。提前求值的表直接进入 LocalRelation，延后求值的表由 FinishAnalysis 消费。 本轮静态核对，未编译或运行。 |
+| 107 | `ResolvedInlineTable` | EvalInlineTables → LocalRelation → LocalTableScanExec | FinishAnalysis 的 EvalInlineTables（含子查询）使用实际求值服务生成 LocalRelation，之后走普通叶节点选型。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
