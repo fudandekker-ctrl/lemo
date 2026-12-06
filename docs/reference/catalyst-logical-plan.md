@@ -119,6 +119,7 @@
 | 101 | `UnresolvedHint` | ResolvedHint 或分区 LP → 对应 PP | Analyzer 的 ResolveJoinStrategyHints 与 ResolveCoalesceHints 消费已知提示，其余由 RemoveAllHints 交 handler 后移除；已解析提示、分区节点或原 child 继续规划。 本轮静态核对，未编译或运行。 |
 | 102 | `Subquery` | 子查询 child 的 PP | FinishAnalysis 用 Subquery 包装表达式内部的计划以递归应用规则，再把改写后的 child 放回表达式；物理 PlanSubqueries 规划实际查询，不给此优化包装分配 PP。 本轮静态核对，未编译或运行。 |
 | 103 | `LateralJoin` | Join → JoinSelection | RewriteLateralSubquery 先改写 domain join，再合并相关条件与显式 ON，保留 join 类型及右侧 hint，交普通 JoinSelection。具体相关形状受原生分析准入约束。 本轮静态核对，未编译或运行。 |
+| 104 | `DomainJoin` | Aggregate/Join → 聚合和 Join PP | 去相关规则中的 rewrite_domain_joins 在标量、谓词和 LATERAL 子查询路径消费 DomainJoin，将 domain 分组和 join 条件展开成普通逻辑节点。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
