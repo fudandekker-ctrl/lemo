@@ -28,6 +28,7 @@
 | 10 | `DescribeRelation` + `ResolvedTable` | `DescribeTableExec` | 已接 V2 分派，保留 resolved table、输出属性身份与 EXTENDED；沿 Spark 拒绝非空分区规格，其他 relation 角色保留原策略边界。Iceberg SparkCatalog 的 loadTable 提供表对象，规划器不重新加载。未编译或运行。 |
 | 11 | `DescribeColumn` + `ResolvedTable` | `DescribeColumnExec` | 已接 V2 分派，沿 Spark 只接受 Attribute，拒绝嵌套字段；保留 LP 输出、列身份、EXTENDED 与实际 table 对象。Iceberg SparkTable 暴露绑定版本的 schema，策略不重新加载。PP 结果执行仍为占位；未编译或运行。 |
 | 12 | `ShowTables` + `ResolvedNamespace` | `ShowTablesExec` | 已接 V2 分派，沿 Spark 传递 TableCatalog、命名空间、原输出属性和可选 pattern。Iceberg SparkCatalog 将列表请求委托目录；现有 PP 的结果执行仍为占位。未编译或运行。 |
+| 13 | `ShowTablesExtended` + `ResolvedNamespace` | `ShowTablesExtendedExec` | 已接 V2 分派，保留命名空间、TableCatalog、必填 pattern 和原输出属性。沿 Spark 保留单分区命令独立分派；Iceberg 枚举仍由 catalog 承担。现有 PP 结果执行为占位；未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
