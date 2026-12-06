@@ -87,6 +87,7 @@
 | 69 | `Offset` | GlobalLimitExec / CollectLimitExec / TakeOrderedAndProjectExec | 独立 Offset 使用 -1 无上界标记，根部可选 CollectLimit；与 Limit 组合时先匹配组合形状，保留 offset 和候选上界。 本轮静态核对，未编译或运行。 |
 | 70 | `Tail` | CollectTailExec | SpecialLimits 对 ReturnAnswer 内的整数 Tail 选型；核对到的默认策略只处理这个根部形状。 本轮静态核对，未编译或运行。 |
 | 71 | `ReturnAnswer` | SpecialLimits → 对应 PP 或 PlanLater | SpecialLimits 优先匹配 Top-K、CollectLimit 与 CollectTail；其余交给 PlanLater 规划实际子计划。 本轮静态核对，未编译或运行。 |
+| 72 | `Union` | UnionExec | BasicOperators 按原顺序将每个 child 交给 PlanLater；按名称的对齐属于 Analyzer。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
