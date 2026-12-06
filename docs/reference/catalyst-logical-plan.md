@@ -50,6 +50,7 @@
 | 32 | `RenameColumn` + `ResolvedTable` | `AlterTableExec` | 已接 Spark AlterTableCommand 路径，保留 LP 生成的 RenameColumn 变更中的已解析原列路径及新列名。Iceberg Spark3Util 将二者传给同一个 schema update。未编译或运行。 |
 | 33 | `AlterColumns` + `ResolvedTable` | `AlterTableExec` | 已接 Spark AlterTableCommand 路径，保留 LP 生成的类型、可空性、注释、位置和默认值变更序列。设置非空默认表达式仍依赖默认值分析 provider；实际可用的 schema 变更由 connector 决定。未编译或运行。 |
 | 34 | `ReplaceColumns` + `ResolvedTable` | `AlterTableExec` | 已接 Spark AlterTableCommand 路径，LP 生成的先删除原顶层列、再加入新列的变更序列随一个 PP 交接。SQL 默认值仍依赖现有默认值分析 provider。Iceberg 将 schema 变更交目录事务处理，实际可执行范围由 connector 决定。未编译或运行。 |
+| 35 | `AlterTableCollation` + `ResolvedTable` | `AlterTableExec` | 已接 Spark AlterTableCommand 路径，交接 LP 生成的 PROP_COLLATION 属性更新。Iceberg SparkCatalog 的 SetProperty 分支负责目录属性提交；实际属性支持与计算语义由各自执行边界决定。未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
