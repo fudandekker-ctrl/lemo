@@ -8,6 +8,20 @@
 不再只以 PG SELECT 会产生哪些节点筛选。完整具名清单维护在
 [LP 实现与基类清单](spark-lp-inventory.json)，PG 映射仍归下节的两层对账，二者分别记账。
 
+### LP 到 PP 对接进度
+
+以现有清单中 293 个非流式具体 LP 为核对范围。每项沿实际入口检查构造位置、分析或优化后的节点、默认 Planner 策略、输出 PP 及剩余依赖。固定 Spark 策略若要求 LP 在规划前消除，就跟踪对应规则及消除后的 PP。执行与运行验收沿[物理节点清单](spark-plan.md#按清单顺序推进)维护。
+
+下表记录已逐项核对的 LP，其余条目按[现有清单](spark-lp-inventory.json)继续核对。首批按已解析目录命令的接线依赖排序。Spark 对照为固定提交的 [DataSourceV2Strategy](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/DataSourceV2Strategy.scala#L327-L368)。
+
+| 顺序 | LP 与 Spark 解析输入 | Spark 选出的 PP | Lemo 源码状态及剩余依赖 |
+|---|---|---|---|
+| 1 | `CreateNamespace` + `ResolvedNamespace` | `CreateNamespaceExec` | V2 策略已将已解析 LP 接到现有 PP，传递实际 namespace catalog、名称、存在标志和属性，并拒绝空 location。可信 owner 由现有 PP 在创建时写入。生产目录命令入口与 provider 尚未联通；未编译或运行。 |
+| 2 | `DropTable` + `ResolvedIdentifier` | `DropTableExec` | V2 策略缺分派。需要保留目标 identifier、ifExists/purge 和实际缓存失效回调。 |
+| 3 | `RenameTable` + `ResolvedTable` | `RenameTableExec` | V2 策略缺分派。需要保留 table/view 门禁、目标名称、旧缓存失效以及按原缓存级别重新登记。 |
+
+生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
+
 已校验完整源码归档 SHA256
 `62d6cf79217d2b08990210848c5f7aab8d3df9925bd2169547c3b2b67dc8404a`，
 扫描全部 `src/main` Scala/Java 文件（3949 文件），按 Scala package/import 解析

@@ -19,8 +19,11 @@
 #include "lemo/catalyst/expressions/v2_expression_builder.hpp"
 #include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
 #include "lemo/execution/datasources/v2/cache_table_exec.hpp"
+#include "lemo/execution/datasources/v2/create_namespace_exec.hpp"
 #include "lemo/catalyst/plans/logical/cache_table.hpp"
 #include "lemo/catalyst/plans/logical/v2_commands.hpp"
+#include "lemo/catalyst/plans/logical/v2_catalog_commands.hpp"
+#include "lemo/catalyst/plans/logical/v2_resolution_plans.hpp"
 #include "lemo/catalyst/plans/logical/view.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
@@ -37,9 +40,22 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
     if (!plan) throw std::invalid_argument("null DataSourceV2Strategy input");
     const auto active_session = [] {
         const auto session = QueryExecutionSession::active_session();
-        if (!session) throw UnsupportedQueryExecutionPath("cache command strategy requires the active query Session");
+        if (!session) throw UnsupportedQueryExecutionPath("V2 command strategy requires the active query Session");
         return session;
     };
+    if (const auto create = access.cast<const c::CreateNamespace>(plan)) {
+        const auto resolved = access.cast<const c::ResolvedNamespace>(create->name());
+        if (!resolved) return {};
+        const auto catalog = access.cast<const c::SupportsNamespaces>(resolved->catalog());
+        if (!catalog)
+            throw UnsupportedQueryExecutionPath("CREATE NAMESPACE requires a catalog that supports namespaces");
+        const auto &properties = create->properties();
+        const auto location = properties.find(c::SupportsNamespaces::PROP_LOCATION);
+        if (location != properties.end() && location->second.empty())
+            throw std::invalid_argument("CREATE NAMESPACE location must not be empty");
+        return {c::NodeFactory<CreateNamespaceExec>::make(access, active_session(), catalog,
+            resolved->name_space(), create->if_not_exists(), properties)};
+    }
     if (const auto cache = access.cast<const c::CacheTable>(plan))
         return {c::NodeFactory<CacheTableExec>::make(access, active_session(), cache->table(),
             cache->multipart_identifier(), cache->is_lazy(), cache->options())};
