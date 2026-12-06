@@ -268,6 +268,7 @@
 | 250 | `WriteToDataSourceV2` | WriteToDataSourceV2Exec | 采用固定 Spark DataSourceV2Strategy：保留 BatchWrite、原自定义指标和待规划查询；现有 PP 的缓存回调仅在有目标关系时级联失效。固定 Iceberg SparkWrite 的 BatchWrite 提交和 abort 仍归 writer。 本轮静态核对，未编译或运行。 |
 | 251 | `CreateVariable` | CreateVariableExec | 阻塞。现有 PP 接受已限定的 ResolvedIdentifier；ResolveCatalogs 对未解析变量名明确拒绝，当前 SQL 路径缺变量命名空间限定。 本轮静态核对，未编译或运行。 |
 | 252 | `DropVariable` | DropVariableExec | 阻塞。现有 PP 接受限定后变量名及 IF EXISTS，当前 ResolveCatalogs 拒绝未解析变量标识；缺按脚本及会话作用域限定的入口。 本轮静态核对，未编译或运行。 |
+| 253 | `SetVariable` | SetVariableExec | 阻塞。现有 PP 接受绑定后的 VariableReference 序列与查询；本地缺 Analyzer 对目标作用域、列数与类型的赋值绑定。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
