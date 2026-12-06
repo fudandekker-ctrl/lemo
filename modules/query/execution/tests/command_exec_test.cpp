@@ -55,6 +55,7 @@
 #include "lemo/execution/datasources/v2/describe_column_exec.hpp"
 #include "lemo/execution/datasources/v2/show_table_properties_exec.hpp"
 #include "lemo/execution/datasources/v2/drop_namespace_exec.hpp"
+#include "lemo/catalyst/catalog/namespace_change.hpp"
 #include "lemo/execution/datasources/v2/alter_namespace_set_properties_exec.hpp"
 #include "lemo/execution/datasources/v2/create_namespace_exec.hpp"
 #include "lemo/execution/datasources/v2/describe_namespace_exec.hpp"
@@ -683,12 +684,7 @@ void drop_namespace_definition(Borrow<Session> session) {
         check(variant->if_exists() == if_exists && variant->cascade() == cascade &&
             variant->fast_equals(*plan) == (!if_exists && !cascade),
             "DropNamespace keeps ifExists and cascade as independent explicit parameters");
-        bool unsupported = false;
-        try { variant->execute_collect(); }
-        catch (const std::logic_error &error) {
-            unsupported = std::string(error.what()).find("DropNamespaceExec execution is not implemented") != std::string::npos;
-        }
-        check(unsupported, "DropNamespace mock rejects every flag combination without pretending to delete a namespace");
+        rejects<c::UnsupportedMetadataOperation>([&] { (void)variant->execute_collect(); });
     }
     check(catalog->initialize_calls == 0 && catalog->name_reads == 0 && catalog->default_namespace_reads == 0,
         "DropNamespace construction, equality, clone and mock do not invoke the catalog");
@@ -711,9 +707,41 @@ public:
     std::vector<Namespace> list_namespaces() const override { ++calls; return {}; }
     std::vector<Namespace> list_namespaces(const Namespace &) const override { ++calls; return {}; }
     Properties load_namespace_metadata(const Namespace &) const override { ++calls; return {}; }
-    void create_namespace(const Namespace &, const Properties &) const override { ++calls; }
-    void alter_namespace(const Namespace &, const std::vector<std::shared_ptr<const c::NamespaceChange>> &) const override { ++calls; }
-    bool drop_namespace(const Namespace &, bool) const override { ++calls; return false; }
+    bool namespace_exists(const Namespace &) const override { ++calls; return exists; }
+    void create_namespace(const Namespace &parts, const Properties &properties) const override {
+        ++calls;
+        ++create_calls;
+        if (concurrent_create)
+            throw c::AnalysisException("SCHEMA_ALREADY_EXISTS", "42P06", {}, c::Origin{}, "concurrent creation");
+        last_namespace = parts;
+        last_properties = properties;
+        exists = true;
+    }
+    mutable bool exists = false;
+    mutable bool concurrent_create = false;
+    mutable int create_calls = 0;
+    void alter_namespace(const Namespace &parts,
+            const std::vector<std::shared_ptr<const c::NamespaceChange>> &changes) const override {
+        ++calls;
+        last_namespace = parts;
+        last_properties.clear();
+        for (const auto &change : changes) {
+            const auto &set = dynamic_cast<const c::NamespaceChange::SetProperty &>(*change);
+            last_properties.emplace(set.property(), set.value());
+        }
+    }
+    mutable Namespace last_namespace;
+    mutable Properties last_properties;
+    bool drop_namespace(const Namespace &parts, bool cascade) const override {
+        ++calls;
+        ++drop_calls;
+        last_namespace = parts;
+        last_cascade = cascade;
+        exists = false;
+        return true;
+    }
+    mutable int drop_calls = 0;
+    mutable bool last_cascade = false;
     void Trace(cppgc::Visitor *visitor) const override {
         CatalogPlugin::Trace(visitor); SupportsNamespaces::Trace(visitor); fields_.Trace(visitor);
     }
@@ -760,16 +788,15 @@ void alter_namespace_set_properties_definition(Borrow<Session> session) {
     int expression_visits = 0;
     auto mapped = plan->map_expressions([&](const c::Expression::Ptr &expression) { ++expression_visits; return expression; });
     check(expression_visits == 0 && mapped->fast_equals(*plan), "namespace and properties are not expression fields");
-    for (auto candidate : {plan, empty}) {
-        bool unsupported = false;
-        try { candidate->execute_collect(); }
-        catch (const std::logic_error &error) {
-            unsupported = std::string(error.what()).find("AlterNamespaceSetPropertiesExec execution is not implemented") != std::string::npos;
-        }
-        check(unsupported, "AlterNamespaceSetProperties mock refuses both nonempty and empty updates");
-    }
-    check(catalog->calls == 0 && other_catalog->calls == 0,
-        "AlterNamespaceSetProperties definition operations and mock neither read nor mutate the catalog");
+    check(catalog->calls == 0 && other_catalog->calls == 0, "definition does not call the catalog");
+    const auto result = plan->execute_collect();
+    check(result->row_count() == 0 && plan->execute_collect() == result && catalog->calls == 1 &&
+        catalog->last_namespace == parts && catalog->last_properties.size() == 2 &&
+        catalog->last_properties.at("Key").empty() && catalog->last_properties.at("key") == "value",
+        "AlterNamespace dispatches case-sensitive property changes once");
+    check(empty->execute_collect()->row_count() == 0 && catalog->calls == 2 &&
+        catalog->last_namespace.empty() && catalog->last_properties.empty() && other_catalog->calls == 0,
+        "empty change set still reaches its original catalog");
     rejects<std::invalid_argument>([&] { make<Alter>(session, Borrow<c::SupportsNamespaces>{}, parts, Properties{}); });
 }
 template<class T, class = void> struct HasPublicProperties : std::false_type {};
@@ -820,16 +847,35 @@ void create_namespace_definition(Borrow<Session> session) {
     int expression_visits = 0;
     auto mapped = plan->map_expressions([&](const c::Expression::Ptr &expression) { ++expression_visits; return expression; });
     check(expression_visits == 0 && mapped->fast_equals(*plan), "CreateNamespace exposes no expressions to rewrite");
-    for (auto candidate : {plan, if_not_exists, empty}) {
-        bool unsupported = false;
-        try { candidate->execute_collect(); }
-        catch (const std::logic_error &error) {
-            unsupported = std::string(error.what()).find("CreateNamespaceExec execution is not implemented") != std::string::npos;
-        }
-        check(unsupported, "CreateNamespace mock never creates a namespace or treats IF NOT EXISTS as successful execution");
-    }
-    check(catalog->calls == 0 && other_catalog->calls == 0,
-        "CreateNamespace definition operations and mock neither inspect nor mutate the catalog");
+    check(catalog->calls == 0 && other_catalog->calls == 0, "definition does not access providers");
+    c::CurrentUserContext::Scope owner(std::string("pg_owner"));
+    const auto result = plan->execute_collect();
+    check(result->row_count() == 0 && plan->execute_collect() == result && catalog->create_calls == 1 &&
+        catalog->last_namespace == parts && catalog->last_properties.at("owner") == "pg_owner" &&
+        catalog->last_properties.at("key") == "value" && catalog->last_properties.at("Key").empty(),
+        "creation uses the current owner and preserves case-sensitive properties");
+    check(if_not_exists->execute_collect()->row_count() == 0 && catalog->create_calls == 1,
+        "an existing namespace with IF NOT EXISTS does not invoke create");
+    rejects<c::AnalysisException>([&] { (void)same_input->execute_collect(); });
+    catalog->exists = false;
+    catalog->concurrent_create = true;
+    check(empty->execute_collect()->row_count() == 0 && catalog->create_calls == 2,
+        "IF NOT EXISTS accepts the structured concurrent creation conflict");
+    rejects<c::AnalysisException>([&] { (void)other_namespace->execute_collect(); });
+    check(catalog->create_calls == 3 && other_catalog->calls == 0,
+        "concurrent creation conflict propagates without IF NOT EXISTS");
+    using Drop = e::datasources::v2::DropNamespaceExec;
+    auto missing = make<Drop>(session, catalog, parts, false, false);
+    rejects<c::NoSuchNamespaceException>([&] { (void)missing->execute_collect(); });
+    auto ignore_missing = make<Drop>(session, catalog, parts, true, false);
+    check(ignore_missing->execute_collect()->row_count() == 0 && catalog->drop_calls == 0,
+        "missing namespace never reaches the drop provider");
+    catalog->exists = true;
+    auto drop = make<Drop>(session, catalog, parts, false, true);
+    const auto dropped = drop->execute_collect();
+    check(dropped->row_count() == 0 && drop->execute_collect() == dropped && catalog->drop_calls == 1 &&
+        catalog->last_namespace == parts && catalog->last_cascade,
+        "DropNamespace delegates exact parts and cascade once");
     rejects<std::invalid_argument>([&] { make<Create>(session, Borrow<c::SupportsNamespaces>{}, parts, false, Properties{}); });
 }
 void describe_namespace_definition(Borrow<Session> session) {
@@ -898,11 +944,35 @@ public:
     void initialize(std::string, c::CaseInsensitiveStringMap) const override { ++calls; }
     std::string name() const override { ++calls; return fields_.get<0>(); }
     std::vector<std::shared_ptr<const c::Identifier>> list_tables(const std::vector<std::string> &) const override { ++calls; return {}; }
-    TablePtr load_table(const c::Identifier &) const override { ++calls; return {}; }
+    TablePtr load_table(const c::Identifier &id) const override {
+        ++calls;
+        ++load_calls;
+        if (load_named_table) return make<DefinitionTable>(id.name());
+        return {};
+    }
+    mutable int load_calls = 0;
+    mutable bool load_named_table = false;
     void invalidate_table(const c::Identifier &) const override { ++calls; }
-    TablePtr alter_table(const c::Identifier &, const std::vector<c::TableChange::Ptr> &) const override { ++calls; return {}; }
-    bool drop_table(const c::Identifier &) const override { ++calls; return false; }
-    void rename_table(const c::Identifier &, const c::Identifier &) const override { ++calls; }
+    TablePtr alter_table(const c::Identifier &, const std::vector<c::TableChange::Ptr> &changes) const override {
+        ++calls;
+        if (reject_alter) throw std::invalid_argument("unsupported fixture change");
+        last_change_count = changes.size();
+        return {};
+    }
+    mutable bool reject_alter = false;
+    mutable size_t last_change_count = 0;
+    bool table_exists(const c::Identifier &) const override { ++calls; return exists_for_drop; }
+    bool drop_table(const c::Identifier &) const override { ++calls; ++drop_calls; return true; }
+    bool purge_table(const c::Identifier &) const override { ++calls; ++purge_calls; return true; }
+    mutable bool exists_for_drop = false;
+    mutable int drop_calls = 0, purge_calls = 0;
+    void rename_table(const c::Identifier &, const c::Identifier &target) const override {
+        ++calls;
+        renamed_namespace = target.name_space();
+        renamed_name = target.name();
+    }
+    mutable std::vector<std::string> renamed_namespace;
+    mutable std::string renamed_name;
     void Trace(cppgc::Visitor *visitor) const override {
         CatalogPlugin::Trace(visitor); TableCatalog::Trace(visitor); fields_.Trace(visitor);
     }
@@ -1373,13 +1443,11 @@ void refresh_table_definition(Borrow<Session> session) {
     int expression_visits = 0;
     auto mapped = plan->map_expressions([&](const c::Expression::Ptr &expression) { ++expression_visits; return expression; });
     check(expression_visits == 0 && mapped->fast_equals(*plan), "RefreshTable fields are not expressions");
-    bool unsupported = false;
-    try { plan->execute_collect(); }
-    catch (const std::logic_error &error) {
-        unsupported = std::string(error.what()).find("RefreshTableExec execution is not implemented") != std::string::npos;
-    }
-    check(unsupported && catalog->calls == 0 && other_catalog->calls == 0 && callback->calls == 0 && another_function->calls == 0,
-        "RefreshTable mock neither invalidates table metadata nor invokes refresh callbacks");
+    check(catalog->calls == 0 && callback->calls == 0, "RefreshTable definition does not invoke providers");
+    const auto result = plan->execute_collect();
+    check(result->row_count() == 0 && plan->execute_collect() == result &&
+        catalog->calls == 1 && callback->calls == 1 && other_catalog->calls == 0 && another_function->calls == 0,
+        "RefreshTable invalidates and refreshes once per successful command result");
     rejects<std::invalid_argument>([&] { make<Refresh>(session, Borrow<c::TableCatalog>{}, ident, callback); });
     rejects<std::invalid_argument>([&] { make<Refresh>(session, capability, std::shared_ptr<const c::Identifier>{}, callback); });
     rejects<std::invalid_argument>([&] { make<Refresh>(session, capability, ident, e::UnitFunction0::Ptr{}); });
@@ -1418,23 +1486,25 @@ void drop_table_definition(Borrow<Session> session) {
         auto variant = make<Drop>(session, capability, ident, if_exists, purge, callback);
         check(variant->if_exists() == if_exists && variant->purge() == purge &&
             variant->fast_equals(*plan) == (if_exists && purge), "DropTable ifExists and purge remain independent source parameters");
-        bool unsupported = false;
-        try { variant->run(); }
-        catch (const std::logic_error &error) {
-            unsupported = std::string(error.what()).find("DropTableExec execution is not implemented") != std::string::npos;
-        }
-        check(unsupported, "DropTable public run explicitly mocks every flag combination");
+
     }
     int expression_visits = 0;
     auto mapped = plan->map_expressions([&](const c::Expression::Ptr &expression) { ++expression_visits; return expression; });
     check(expression_visits == 0 && mapped->fast_equals(*plan), "DropTable has no expression-valued constructor fields");
-    bool unsupported = false;
-    try { plan->execute_collect(); }
-    catch (const std::logic_error &error) {
-        unsupported = std::string(error.what()).find("DropTableExec execution is not implemented") != std::string::npos;
-    }
-    check(unsupported && catalog->calls == 0 && other_catalog->calls == 0 && callback->calls == 0 && another_function->calls == 0,
-        "DropTable command entry and direct run mocks never inspect/delete tables or invalidate caches");
+    check(plan->execute_collect()->row_count() == 0 && callback->calls == 0 &&
+        catalog->drop_calls == 0 && catalog->purge_calls == 0, "IF EXISTS skips invalidation and deletion when absent");
+    auto required = make<Drop>(session, capability, ident, false, false, callback);
+    rejects<c::NoSuchTableException>([&] { (void)required->execute_collect(); });
+    catalog->exists_for_drop = true;
+    auto drop = make<Drop>(session, capability, ident, false, false, callback);
+    auto purge = make<Drop>(session, capability, ident, false, true, callback);
+    const auto ordinary = drop->execute_collect();
+    check(ordinary->row_count() == 0 && drop->execute_collect() == ordinary &&
+        catalog->drop_calls == 1 && catalog->purge_calls == 0 && callback->calls == 1,
+        "ordinary drop invalidates once before dispatch");
+    check(purge->execute_collect()->row_count() == 0 && catalog->drop_calls == 1 &&
+        catalog->purge_calls == 1 && callback->calls == 2 && other_catalog->calls == 0,
+        "purge dispatch remains distinct from ordinary drop");
     rejects<std::invalid_argument>([&] { make<Drop>(session, Borrow<c::TableCatalog>{}, ident, false, false, callback); });
     rejects<std::invalid_argument>([&] { make<Drop>(session, capability, std::shared_ptr<const c::Identifier>{}, false, false, callback); });
     rejects<std::invalid_argument>([&] { make<Drop>(session, capability, ident, false, false, e::UnitFunction0::Ptr{}); });
@@ -1482,17 +1552,14 @@ void truncate_table_definition(Borrow<Session> session) {
     int expression_visits = 0;
     auto mapped = plan->map_expressions([&](const c::Expression::Ptr &expression) { ++expression_visits; return expression; });
     check(expression_visits == 0 && mapped->fast_equals(*plan), "TruncateTable table and function fields are not expressions");
-    for (auto candidate : {plan, other_identity}) {
-        bool unsupported = false;
-        try { candidate->execute_collect(); }
-        catch (const std::logic_error &error) {
-            unsupported = std::string(error.what()).find("TruncateTableExec execution is not implemented") != std::string::npos;
-        }
-        check(unsupported, "TruncateTable mock rejects without inspecting the provider's boolean outcome");
-    }
-    check(table->metadata_reads == 0 && table->truncate_calls == 0 && other_table->metadata_reads == 0 &&
-        other_table->truncate_calls == 0 && callback->calls == 0 && another_function->calls == 0 && capture->calls == 0,
-        "TruncateTable definition operations and mock do not call table metadata, truncate or refresh functions");
+    check(table->truncate_calls == 0 && other_table->truncate_calls == 0 && callback->calls == 0,
+        "TruncateTable definition does not invoke providers");
+    const auto result = plan->execute_collect();
+    check(result->row_count() == 0 && plan->execute_collect() == result && table->truncate_calls == 1 &&
+        callback->calls == 1, "TruncateTable refreshes once after successful truncation");
+    check(other_identity->execute_collect()->row_count() == 0 && other_table->truncate_calls == 1 &&
+        callback->calls == 1 && another_function->calls == 0 && capture->calls == 0,
+        "TruncateTable returns an empty result without refreshing when the provider returns false");
     rejects<std::invalid_argument>([&] { make<Truncate>(session, Borrow<c::TruncatableTable>{}, callback); });
     rejects<std::invalid_argument>([&] { make<Truncate>(session, capability, e::UnitFunction0::Ptr{}); });
 }
@@ -1518,9 +1585,10 @@ public:
     DefinitionCatalogManager(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : CatalogManager(access, std::move(args.base)) {}
     Borrow<c::CatalogPlugin> current_catalog() const override { ++calls; return {}; }
     std::vector<std::string> current_namespace() const override { ++calls; return {}; }
-    void set_current_catalog(const std::string &) const override { ++calls; }
-    void set_current_namespace(std::vector<std::string>) const override { ++calls; }
+    void set_current_catalog(const std::string &) const override { ++calls; mutations.emplace_back("catalog"); }
+    void set_current_namespace(std::vector<std::string>) const override { ++calls; mutations.emplace_back("namespace"); }
     mutable int calls = 0;
+    mutable std::vector<std::string> mutations;
 };
 void set_catalog_and_namespace_definition(Borrow<Session> session) {
     using Set = e::datasources::v2::SetCatalogAndNamespaceExec;
@@ -1560,15 +1628,17 @@ void set_catalog_and_namespace_definition(Borrow<Session> session) {
     int expression_visits = 0;
     auto mapped = plan->map_expressions([&](const c::Expression::Ptr &expression) { ++expression_visits; return expression; });
     check(expression_visits == 0 && mapped->fast_equals(*plan), "SetCatalogAndNamespace option strings are not expressions");
-    for (auto candidate : {plan, absent, empty_catalog, empty_namespace}) {
-        bool unsupported = false;
-        try { candidate->execute_collect(); }
-        catch (const std::logic_error &error) {
-            unsupported = std::string(error.what()).find("SetCatalogAndNamespaceExec execution is not implemented") != std::string::npos;
-        }
-        check(unsupported, "SetCatalogAndNamespace mock never changes current catalog/namespace or fakes no-op success");
-    }
-    check(manager->calls == 0 && other_manager->calls == 0, "SetCatalogAndNamespace definition operations and mock never read or mutate manager state");
+    check(manager->calls == 0 && other_manager->calls == 0, "definition does not access the catalog manager");
+    const auto result = plan->execute_collect();
+    check(result->row_count() == 0 && plan->execute_collect() == result &&
+        manager->mutations == std::vector<std::string>{"catalog", "namespace"},
+        "command changes catalog before namespace and caches completion");
+    check(absent->execute_collect()->row_count() == 0 && manager->calls == 2,
+        "absent options leave the catalog manager untouched");
+    (void)empty_catalog->execute_collect();
+    (void)empty_namespace->execute_collect();
+    check(manager->mutations == std::vector<std::string>{"catalog", "namespace", "catalog", "namespace"},
+        "present empty values still reach their corresponding setters");
     rejects<std::invalid_argument>([&] { make<Set>(session, Borrow<c::CatalogManager>{}, std::nullopt, std::nullopt); });
 }
 class DefinitionIndexTable final : public c::Table, public c::index::SupportsIndex {
@@ -1721,7 +1791,13 @@ public:
     c::PlanSchema schema() const override { ++metadata_reads; return {}; }
     std::set<c::TableCapability> capabilities() const override { ++metadata_reads; return {}; }
     bool can_delete_where(const Predicates &) const override { ++can_delete_calls; return true; }
-    void delete_where(const Predicates &) const override { ++delete_calls; }
+    void delete_where(const Predicates &predicates) const override {
+        ++delete_calls;
+        if (fail_delete) throw std::runtime_error("fixture delete failure");
+        last_predicate_count = predicates.size();
+    }
+    mutable bool fail_delete = false;
+    mutable size_t last_predicate_count = 0;
     void Trace(cppgc::Visitor *visitor) const override { Table::Trace(visitor); SupportsDeleteV2::Trace(visitor); fields_.Trace(visitor); }
     mutable int metadata_reads = 0, can_delete_calls = 0, delete_calls = 0;
 private:
@@ -1780,17 +1856,20 @@ void delete_from_table_definition(Borrow<Session> session) {
     int expression_visits = 0;
     auto mapped = plan->map_expressions([&](const c::Expression::Ptr &expression) { ++expression_visits; return expression; });
     check(expression_visits == 0 && mapped->fast_equals(*plan), "DeleteFromTable connector predicates are not Catalyst expression arguments");
-    for (auto candidate : {plan, empty}) {
-        bool unsupported = false;
-        try { candidate->execute_collect(); }
-        catch (const std::logic_error &error) {
-            unsupported = std::string(error.what()).find("DeleteFromTableExec execution is not implemented") != std::string::npos;
-        }
-        check(unsupported, "DeleteFromTable mock never deletes or pretends an empty predicate array was executed");
-    }
-    check(table->metadata_reads == 0 && table->can_delete_calls == 0 && table->delete_calls == 0 && other_table->metadata_reads == 0 &&
-        other_table->delete_calls == 0 && callback->calls == 0 && another_function->calls == 0 && capture->calls == 0,
-        "DeleteFromTable mock does not inspect table metadata, recheck capability, delete rows or refresh caches");
+    rejects<std::invalid_argument>([&] { (void)plan->execute_collect(); });
+    check(table->delete_calls == 0 && callback->calls == 0, "null predicate rejects before deletion");
+    slots->update(2, second);
+    table->fail_delete = true;
+    rejects<std::runtime_error>([&] { (void)plan->execute_collect(); });
+    check(table->delete_calls == 1 && callback->calls == 0, "provider failure does not refresh the cache");
+    table->fail_delete = false;
+    const auto result = plan->execute_collect();
+    check(result->row_count() == 0 && plan->execute_collect() == result &&
+        table->delete_calls == 2 && table->last_predicate_count == 3 && callback->calls == 1,
+        "successful deletion retains predicate occurrences and refreshes once");
+    check(empty->execute_collect()->row_count() == 0 && table->delete_calls == 3 &&
+        table->last_predicate_count == 0 && callback->calls == 2 && table->can_delete_calls == 0,
+        "empty predicate list is delegated without repeating planner capability checks");
     rejects<std::invalid_argument>([&] { make<Delete>(session, Borrow<c::SupportsDeleteV2>{}, slots, callback); });
     rejects<std::invalid_argument>([&] { make<Delete>(session, capability, Array::Ptr{}, callback); });
     rejects<std::invalid_argument>([&] { make<Delete>(session, capability, slots, e::UnitFunction0::Ptr{}); });
@@ -1816,7 +1895,17 @@ class DefinitionCacheTableFunction final : public e::datasources::v2::CacheTable
     }
 public:
     DefinitionCacheTableFunction(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : CacheTableFunction4(access), fields_(std::move(args)) {}
-    void apply(e::QueryExecutionSession::Ptr, c::LogicalPlan::Ptr, std::optional<std::string>, lemo::storage::StorageLevel::Ptr) const override { ++calls; }
+    void apply(e::QueryExecutionSession::Ptr session, c::LogicalPlan::Ptr plan, std::optional<std::string> name,
+            lemo::storage::StorageLevel::Ptr level) const override {
+        ++calls;
+        const auto relation = e::CurrentAccess::get().cast<const c::DataSourceV2Relation>(plan);
+        check(session == captured_session() && relation && relation->identifier() && level,
+            "RenameTable recache uses the actual Session and V2 relation");
+        registered_name = std::move(name);
+        registered_identifier = relation->identifier()->name();
+    }
+    mutable std::optional<std::string> registered_name;
+    mutable std::string registered_identifier;
     e::QueryExecutionSession::Ptr captured_session() const { return e::CurrentAccess::get().local(fields_.get<0>()); }
     c::LogicalPlan::Ptr captured_plan() const { return e::CurrentAccess::get().local(fields_.get<1>()); }
     void Trace(cppgc::Visitor *visitor) const override { CacheTableFunction4::Trace(visitor); fields_.Trace(visitor); }
@@ -1870,13 +1959,20 @@ void rename_table_definition(Borrow<Session> session) {
     int expression_visits = 0;
     auto mapped = plan->map_expressions([&](const c::Expression::Ptr &expression) { ++expression_visits; return expression; });
     check(expression_visits == 0 && mapped->fast_equals(*plan), "RenameTable captured callback plans do not become PP expression fields or children");
-    bool unsupported = false;
-    try { plan->execute_collect(); }
-    catch (const std::logic_error &error) {
-        unsupported = std::string(error.what()).find("RenameTableExec execution is not implemented") != std::string::npos;
-    }
-    check(unsupported && catalog->calls == 0 && other_catalog->calls == 0 && invalidate->calls == 0 && cache->calls == 0 &&
-        other_invalidate->calls == 0 && other_cache->calls == 0, "RenameTable mock never invalidates, renames, reloads or recaches tables");
+    check(catalog->calls == 0 && other_catalog->calls == 0 && invalidate->calls == 0 && cache->calls == 0,
+        "definition does not call either provider");
+    catalog->load_named_table = true;
+    const auto completed = plan->execute_collect();
+    check(completed->row_count() == 0 && plan->execute_collect() == completed &&
+        catalog->renamed_namespace == old_ident->name_space() && catalog->renamed_name == "new_table" &&
+        catalog->load_calls == 1 && invalidate->calls == 1 && cache->calls == 1 &&
+        cache->registered_name == "`a.b`.`MixedCase`.`new_table`" && cache->registered_identifier == "new_table",
+        "unqualified rename stays in the source namespace and recaches once");
+    auto target = c::Identifier::of({"target"}, "renamed");
+    auto no_cache = make<Rename>(session, capability, old_ident, target, other_invalidate, other_cache);
+    check(no_cache->execute_collect()->row_count() == 0 && catalog->renamed_namespace == target->name_space() &&
+        catalog->renamed_name == target->name() && catalog->load_calls == 1 && other_cache->calls == 0,
+        "qualified rename without a previous cache does not reload or register a table");
     rejects<std::invalid_argument>([&] { make<Rename>(session, Borrow<c::TableCatalog>{}, old_ident, new_ident, invalidate, cache); });
     rejects<std::invalid_argument>([&] { make<Rename>(session, capability, std::shared_ptr<const c::Identifier>{}, new_ident, invalidate, cache); });
     rejects<std::invalid_argument>([&] { make<Rename>(session, capability, old_ident, std::shared_ptr<const c::Identifier>{}, invalidate, cache); });
@@ -1996,15 +2092,22 @@ void alter_table_definition(Borrow<Session> session) {
     auto empty = make<Alter>(session, capability, ident, Alter::Changes{});
     check(plan->changes().size() == 5 && empty->changes().empty() && empty->children().empty() && empty->output().empty() &&
         empty->expressions().empty() && empty->produced_attributes().empty() && empty->references().empty(), "native Seq container is owned and empty changes remain legal metadata");
-    for (auto candidate : {plan, empty}) {
-        bool unsupported = false;
-        try { candidate->execute_collect(); }
-        catch (const std::logic_error &error) {
-            unsupported = std::string(error.what()).find("AlterTableExec execution is not implemented") != std::string::npos;
-        }
-        check(unsupported, "AlterTable mock must not return empty success");
+    check(catalog->calls == 0 && other_catalog->calls == 0, "definition operations do not call the provider");
+    catalog->reject_alter = true;
+    bool unsupported = false;
+    try { (void)plan->execute_collect(); }
+    catch (const c::AnalysisException &error) {
+        unsupported = error.condition == "_LEGACY_ERROR_TEMP_2045" &&
+            error.parameters.at("message") == "unsupported fixture change";
     }
-    check(catalog->calls == 0 && other_catalog->calls == 0, "AlterTable definitions and mock perform no provider operation");
+    check(unsupported && catalog->calls == 1, "unstructured invalid provider changes retain the Spark error condition");
+    catalog->reject_alter = false;
+    const auto result = plan->execute_collect();
+    check(result->row_count() == 0 && plan->execute_collect() == result && catalog->calls == 2 &&
+        catalog->last_change_count == 5, "successful ordered change dispatch is cached after the failed attempt");
+    check(empty->execute_collect()->row_count() == 0 && catalog->calls == 3 &&
+        catalog->last_change_count == 0 && other_catalog->calls == 0,
+        "empty change sequence is delegated to the same provider");
 }
 void create_table_definition(Borrow<Session> session) {
     using Create = e::datasources::v2::CreateTableExec;
@@ -4402,6 +4505,12 @@ void contracts(){
     auto state=make<State>(rows);auto logical=make<Run>(state);auto executed=make<cmd::ExecutedCommandExec>(logical,session);
     check(executed->children().empty()&&executed->inner_children().size()==1&&executed->inner_children()[0]==logical&&
         executed->output()==logical->output()&&executed->node_name()=="Execute FixtureCommand"&&executed->metrics().empty(),"ExecutedCommand source tree/output/metric roles");
+    auto unbound_state = make<State>(rows);
+    auto unbound = make<cmd::ExecutedCommandExec>(make<Run>(unbound_state), session);
+    rejects<std::logic_error>([&] { unbound->execute(); });
+    check(unbound_state->calls == 0, "missing command RDD backend must reject before effects");
+    check(unbound->execute_collect() == rows && unbound_state->calls == 1,
+        "direct command collection does not require an RDD backend");
     shared_entry_points(executed,state,backend);
     auto build=make<c::LocalRelation>(logical->output());auto physical=make<e::EmptyRelationExec>(build);
     auto unary=make<UnaryRun>(make<State>(rows),build);
@@ -4410,6 +4519,10 @@ void contracts(){
     auto unary_exec=make<cmd::ExecutedCommandExec>(unary,session);
     check(unary_exec->execute_collect()==rows,"executed command supports the source unary runnable trait");
     auto write_state=make<State>(rows);auto write=make<Write>(write_state,build);auto writing=make<cmd::DataWritingCommandExec>(write,physical,session);
+    auto unbound_write_state = make<State>(rows);
+    auto unbound_write = make<cmd::DataWritingCommandExec>(make<Write>(unbound_write_state, build), physical, session);
+    rejects<std::logic_error>([&] { unbound_write->execute(); });
+    check(unbound_write_state->calls == 0, "missing write RDD backend must reject before effects");
     check(write->query()==build&&write->output_columns()[0]->name()=="renamed"&&
         write->output_columns()[0]->expr_id()==build->output()[0]->expr_id()&&writing->arg_string(25)=="write-args","DataWriting retains query/output names and physical display contract");
     static_assert(std::is_abstract_v<cmd::DataWritingCommand>, "source write command requires concrete names and run");

@@ -3462,7 +3462,7 @@
       "published": false,
       "accepted": false,
       "delivery": "同块Join→Window及Aggregate→HAVING→Window入口源码已接，按实际child Attribute/ExprId解析aggregate/grouping窗口键；既有六类输入补ingress/正式compile/双Worker独立SQL断言源码。尚未编译运行，独立完整隔离快照静态复审完成，一处负例异常文本已修正复核，无剩余可操作问题。",
-      "next": "UNION ALL→上层SHJ/SMJ已补配套断言源码及原owner，保HUGEINT键门禁；不可变Git tree源码快照独立静态复审已完成，HUGEINT负例资格边界修订已复核，无剩余可操作问题，全部未编译/测试/runner。后续按原基本SQL边界做终态盘点，运行验收仍开放，见rdd-core.md#native-union-return-bridge。",
+      "next": "首批 PP Window 输入组合状态见 docs/reference/rdd-core.md#pp-window-progress；UNION ALL→上层SHJ/SMJ已补配套断言源码及原owner，保HUGEINT键门禁；不可变Git tree源码快照独立静态复审已完成，HUGEINT负例资格边界修订已复核，无剩余可操作问题，全部未编译/测试/runner。后续按原基本SQL边界做终态盘点，运行验收仍开放，见rdd-core.md#native-union-return-bridge。",
       "note": "复用已接Single/Hash/Narrow、冻结排序与lineage/完整读域；无新公共描述、Stage/Worker协议。原始列逃逸/越界槽/非Attribute键拒绝源码保留；默认/可选清理关闭是未运行compile断言，双Worker矩阵关闭AQE及候选推导，不外推完整生产或运行资格。独立复审正向矩阵仅ROW_NUMBER，分组HAVING后保留组较少，不外推其它函数、类型及复杂多组行为。d7e96db42终端guard已按确认范围移除，复用terminal/原Sort/TopK/Collect；八类ingress/正式compile/网络断言源码与两条过期异常文本已同步，均未编译/运行。范围及证据见rdd-core.md#native-window-terminal-clauses，独立完整隔离快照静态复审已完成，无剩余可操作问题。终端SUM payload配套修正scalar对已认证aggregate Window marker的重复PG暂定类型比较，保真实native类型直到公开bridge；排序键仍限原资格，不放宽HUGEINT/codec或ordered-local完整映射。新增PushProjectionThroughLimit默认/排除与SUM bridge断言源码，全部未运行。同块不同Window规格已按确认范围接入：Builder保序分组/原槽身份/普通参数提取，实际Single或Hash路由子集贯穿binding、WindowSpec、PP/factory/EP；Worker完整G合同与exact恢复不变，不增Stage/Worker协议，不强加Shuffle。新增ingress、physical、正式compile及双Worker独立SQL断言源码，均未编译/运行，完整隔离快照独立静态复审完成，legacy缺省请求兼容与路由负例前置合同修订已复核，无剩余可操作问题；见rdd-core.md#native-window-spec-grouping。Window→上层Aggregate/HAVING已按授权补路由子集与Single grouped Complete源码：Master AggregateSpec可选routing_keys、实际Partial/Final/Complete域、PP/lineage/EP同包修改，复用原Worker协议且不强加Shuffle；新增正式compile/physical及独立SQL网络断言源码，全部未编译/运行，完整隔离快照独立静态复审完成，隐藏分组键及空输入增量亦已复核，无可操作问题，见rdd-core.md#native-window-aggregate-consumers。Window→上层SHJ/SMJ已按授权接入源码：实际Window/PF/Sort父级、完整Hash元组或Single完整域、collector/cutoff/键布局/PP/EP/Task同包承接；复用JoinSpec/SingleJoinSpec及原Worker协议，不增公共描述/阶段，不强加Shuffle。新增正式入口/独立SQL网络断言源码，覆盖原Inner/Left/Right/Full及复合键逆序拒绝，原semi/anti门禁保持；全部未编译/运行，完整隔离快照独立静态复审完成，无可操作问题；底层semi/anti及上层P/F整段编译配套亦已复核，见rdd-core.md#native-window-join-consumers。Window→DISTINCT/集合操作本包为覆盖补强：已核实keyed-chain对Aggregate根（包括仅分组Partial）走原FinalAggregate共享lineage，复用原helper/format54/62与EP同桶重证，产品源码无行为改动。正式compile及独立SQL网络断言源码覆盖六类集合操作、COUNT/MAX BIGINT、nullable/空侧/重排/ALL重数与伪造同型lineage拒绝，全部未编译/运行，完整隔离快照独立静态复审已完成，首轮错误根因结论已撤回，修订后无可操作问题。UNION ALL的原生返回桥已按限定范围接入，其他集合与Hash键资格保原门禁，见rdd-core.md#native-window-set-consumers。UNION ALL返回型桥：Builder先构建两侧实际LP，仅既有HUGEINT/公开DECIMAL(38,0)返回桥位置复用native共同类型/注解及必要Cast；普通列保PG类型、嵌套/派生保实际native值，公开桥仍在最外层，不增公共描述/Worker协议/Stage或Shuffle。Builder/正式compile/双Worker独立SQL断言源码已补，全部未编译/运行，完整隔离快照独立静态复审完成，无可操作问题；其他集合HUGEINT门禁不放开，见rdd-core.md#native-union-return-bridge。UNION ALL→上层Aggregate/HAVING本包仅补断言源码：复用原实际父级cutoff与native参数/Partial-Final状态交接，11类组合覆盖普通键/全局SUM/MAX/COUNT及HAVING、混合/嵌套/NULL/空侧/全空/Single分支；正式compile默认/可选清理关闭、HUGEINT分组与COUNT(DISTINCT)拒绝和失败后复用，双Worker独立SQL袋对照及冻结制品断言均未运行。无产品实现改动，完整隔离源码快照独立静态复审已完成，无剩余可操作问题，父项运行/取消恢复/GC及性能证据缺口保留，见rdd-core.md#native-union-return-bridge。UNION ALL→上层Window本包仅补断言及文档：12类分区/全局聚合、混合/嵌套/NULL/空侧/全空/Single分支、RANGE peers及排名/ROWS前缀组合；Builder核原生参数/frame/最终桥，正式compile默认/可选清理关闭核真实Exchange并恢复片段核HUGEINT参数，双Worker独立SQL袋对照/冻结制品和HUGEINT分区拒绝及失败后复用均仅源码。排名预期不固定ties内不同payload的ROW_NUMBER赋号，无产品改动或资格放宽；不可变Git tree源码快照独立静态复审已完成，frame边界增量亦已复核，无剩余可操作问题，父项运行/取消恢复/GC及性能缺口保留，见rdd-core.md#native-union-return-bridge。UNION ALL→上层SHJ/SMJ本包仅补断言及文档：12类单/双侧Union、混合/嵌套/NULL/空侧/Single分支/复合键/重排/residual ON，Builder保独立ExprId/native类型/Outer NULL与最终桥；正式入口保真实Shuffle cutoff、算法/有序键及恢复payload，双Worker独立SQL袋对照/冻结制品均未运行。Inner/Left/Right/Full覆盖基础/左右空侧/residual，其余profile只Inner；默认/清理关闭、HUGEINT Hash/SMJ资格拒绝及后续合法编译保原边界；原planner可已有合法非Hash路径，不要求整query必拒绝，不新增替代能力。无产品实现/公共描述/协议/Stage扩展；不可变Git tree源码快照独立静态复审已完成，HUGEINT负例资格边界修订已复核，无剩余可操作问题，父项运行/取消恢复/GC/性能缺口保持，后续原范围终态盘点，见rdd-core.md#native-union-return-bridge。",
       "documents": [
         "docs/reference/rdd-core.md#native-general-window-input"
@@ -6442,7 +6442,7 @@
         "goal": "承接 CollectMetricsExec 在固定 Spark 源码中的职责，按 Epic 原则完成翻译或 DuckDB 等价适配并接入真实消费者；保留已有完成范围，补齐剩余能力及匹配验收。",
         "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
         "confirmed_gaps": [
-          "原生有限 Limit/CollectLimit/TakeOrdered 提前消费上游指标的逐行等价尚缺；当前资格明确拒绝，不静默多计。"
+          "同 Region 直接相邻的正数 LocalLimit 已接裁剪后观察，新增断言未运行；LIMIT 0、GlobalLimit、CollectLimit、TakeOrdered 及间接父级仍保留原资格门禁。"
         ],
         "pending_verification": [
           "新增断言均未运行：编译、本地/远端、失败/取消、重算计数、缓存/子查询收集；提前消费适配仍独立保留。"
@@ -6538,7 +6538,7 @@
         "status": "待讨论",
         "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；不重新讨论跨语言是否必做。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "复核结论：等价映射仍需裁定；固定源职责：源在Spark ColumnarBatch与InternalRow间转换并传播模式/属性；具体UnsafeRow/向量实现属于Spark本地引擎。；实际已有：本项目Task数据保持DuckDB DataChunk，原生输入scan/输出批次和PG最终结果编码已实现；存在真实批次交接，不是没有列式计算。；确认缺口：SparkPlan execute_columnar默认拒绝且BatchScan列式路径未接；但不能由此要求新增C++逐行转换，既定单机边界禁止自造行内核。；待核：须确认哪些源模式/转换职责可由单一原生批次体系消除、哪些接口仍要适配；当前不能诚实判全部缺失或完整等价。；依据：modules/query/execution/src/spark_plan.cpp:165、modules/query/native_planning/include/lemo/native_planning/fragment.hpp:47、modules/query/native_planning/src/task.cpp:770、modules/frontend/postgres/src/pg/runtime.c:207；本轮静态复核，未修改实现或运行测试。",
+        "note": "复核结论：等价映射仍需裁定；固定源职责：源在Spark ColumnarBatch与InternalRow间转换并传播模式/属性；具体UnsafeRow/向量实现属于Spark本地引擎。；实际已有：本项目Task数据保持DuckDB DataChunk，原生输入scan/输出批次和PG最终结果编码已实现；存在真实批次交接，不是没有列式计算。；确认缺口：002静态复核：默认DuckDB批次链无中间行式消费者，当前无需插入转换。保留定义及执行拒绝，出现具体行式消费者后再评估输入、资源释放和指标合同。；待核：须确认哪些源模式/转换职责可由单一原生批次体系消除、哪些接口仍要适配；当前不能诚实判全部缺失或完整等价。；依据：modules/query/execution/src/spark_plan.cpp:165、modules/query/native_planning/include/lemo/native_planning/fragment.hpp:47、modules/query/native_planning/src/task.cpp:770、modules/frontend/postgres/src/pg/runtime.c:207；本轮静态复核，未修改实现或运行测试。",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
         "accepted": false,
@@ -6560,7 +6560,7 @@
         "goal": "承接 ColumnarToRowExec 在固定 Spark 源码中的职责，按 Epic 原则完成翻译或 DuckDB 等价适配并接入真实消费者；保留已有完成范围，补齐剩余能力及匹配验收。",
         "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
         "confirmed_gaps": [
-          "SparkPlan execute_columnar默认拒绝且BatchScan列式路径未接；但不能由此要求新增C++逐行转换，既定单机边界禁止自造行内核。"
+          "002静态复核：默认DuckDB批次链无中间行式消费者，当前无需插入转换。保留定义及执行拒绝，出现具体行式消费者后再评估输入、资源释放和指标合同。"
         ],
         "pending_verification": [
           "须确认哪些源模式/转换职责可由单一原生批次体系消除、哪些接口仍要适配；当前不能诚实判全部缺失或完整等价。"
@@ -6631,7 +6631,7 @@
           },
           "previous_status": "待讨论",
           "method": "静态源码/调用方/既有报告核查；未编译、未运行测试",
-          "status_basis": "等价映射仍需裁定：本项目Task数据保持DuckDB DataChunk，原生输入scan/输出批次和PG最终结果编码已实现；存在真实批次交接，不是没有列式计算。 尚缺：SparkPlan execute_columnar默认拒绝且BatchScan列式路径未接；但不能由此要求新增C++逐行转换，既定单机边界禁止自造行内核。",
+          "status_basis": "等价映射仍需裁定：本项目Task数据保持DuckDB DataChunk，原生输入scan/输出批次和PG最终结果编码已实现；存在真实批次交接，不是没有列式计算。 尚缺：002静态复核：默认DuckDB批次链无中间行式消费者，当前无需插入转换。保留定义及执行拒绝，出现具体行式消费者后再评估输入、资源释放和指标合同。",
           "name_search": {
             "src": [],
             "include": [],
@@ -6656,7 +6656,7 @@
         "basic_implementation": {
           "classification": "等价映射仍需裁定",
           "at": "2026-11-25T18:44:55+08:00",
-          "basis": "本项目Task数据保持DuckDB DataChunk，原生输入scan/输出批次和PG最终结果编码已实现；存在真实批次交接，不是没有列式计算。 SparkPlan execute_columnar默认拒绝且BatchScan列式路径未接；但不能由此要求新增C++逐行转换，既定单机边界禁止自造行内核。",
+          "basis": "本项目Task数据保持DuckDB DataChunk，原生输入scan/输出批次和PG最终结果编码已实现；存在真实批次交接，不是没有列式计算。 002静态复核：默认DuckDB批次链无中间行式消费者，当前无需插入转换。保留定义及执行拒绝，出现具体行式消费者后再评估输入、资源释放和指标合同。",
           "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
         },
         "status_revision": {
@@ -6669,7 +6669,7 @@
           "kind": "等价映射仍需裁定",
           "source_contract": "源在Spark ColumnarBatch与InternalRow间转换并传播模式/属性；具体UnsafeRow/向量实现属于Spark本地引擎。",
           "existing": "本项目Task数据保持DuckDB DataChunk，原生输入scan/输出批次和PG最终结果编码已实现；存在真实批次交接，不是没有列式计算。",
-          "confirmed_gap": "SparkPlan execute_columnar默认拒绝且BatchScan列式路径未接；但不能由此要求新增C++逐行转换，既定单机边界禁止自造行内核。",
+          "confirmed_gap": "002静态复核：默认DuckDB批次链无中间行式消费者，当前无需插入转换。保留定义及执行拒绝，出现具体行式消费者后再评估输入、资源释放和指标合同。",
           "evidence": [
             {
               "path": "modules/query/execution/src/spark_plan.cpp",
@@ -6736,12 +6736,12 @@
         "component": "算子",
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
-        "status": "待讨论",
-        "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；不重新讨论跨语言是否必做。",
+        "status": "方案成型",
+        "next": "等待明确行式来源和实际列式消费者，再评估转换指标与资源寿命。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "复核结论：等价映射仍需裁定；固定源职责：源在Spark ColumnarBatch与InternalRow间转换并传播模式/属性；具体UnsafeRow/向量实现属于Spark本地引擎。；实际已有：本项目Task数据保持DuckDB DataChunk，原生输入scan/输出批次和PG最终结果编码已实现；存在真实批次交接，不是没有列式计算。；确认缺口：SparkPlan execute_columnar默认拒绝且BatchScan列式路径未接；但不能由此要求新增C++逐行转换，既定单机边界禁止自造行内核。；待核：须确认哪些源模式/转换职责可由单一原生批次体系消除、哪些接口仍要适配；当前不能诚实判全部缺失或完整等价。；依据：modules/query/execution/src/spark_plan.cpp:165、modules/query/native_planning/include/lemo/native_planning/fragment.hpp:47、modules/query/native_planning/src/task.cpp:770、modules/frontend/postgres/src/pg/runtime.c:207；本轮静态复核，未修改实现或运行测试。",
+        "note": "复核结论：等价映射仍需裁定；固定源职责：源在Spark ColumnarBatch与InternalRow间转换并传播模式/属性；具体UnsafeRow/向量实现属于Spark本地引擎。；实际已有：本项目Task数据保持DuckDB DataChunk，原生输入scan/输出批次和PG最终结果编码已实现；存在真实批次交接，不是没有列式计算。；确认缺口：实际行转列和转换指标尚未接入。默认 DuckDB 批次链无需插入此节点。；待核：须确认哪些源模式/转换职责可由单一原生批次体系消除、哪些接口仍要适配；当前不能诚实判全部缺失或完整等价。；依据：modules/query/execution/src/spark_plan.cpp:165、modules/query/native_planning/include/lemo/native_planning/fragment.hpp:47、modules/query/native_planning/src/task.cpp:770、modules/frontend/postgres/src/pg/runtime.c:207；本轮静态复核，未修改实现或运行测试。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "普通执行和认证广播委托子节点的源码已接，断言未运行，未发布。",
         "accepted": false,
         "documents": [
           "/Users/dekker/.codex/worktrees/d3da/lemo/docs/reference/spark-plan.md#operator-migration-register",
@@ -6757,11 +6757,11 @@
           "modules/query/native_planning/src/task.cpp",
           "modules/frontend/postgres/src/pg/runtime.c"
         ],
-        "completed_scope": "本项目Task数据保持DuckDB DataChunk，原生输入scan/输出批次和PG最终结果编码已实现；存在真实批次交接，不是没有列式计算。",
+        "completed_scope": "普通执行和完整认证广播直接委托 child，复用其执行缓存与错误处理。",
         "goal": "承接 RowToColumnarExec 在固定 Spark 源码中的职责，按 Epic 原则完成翻译或 DuckDB 等价适配并接入真实消费者；保留已有完成范围，补齐剩余能力及匹配验收。",
         "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
         "confirmed_gaps": [
-          "SparkPlan execute_columnar默认拒绝且BatchScan列式路径未接；但不能由此要求新增C++逐行转换，既定单机边界禁止自造行内核。"
+          "002静态复核：默认DuckDB批次链无中间行式消费者，当前无需插入转换。保留定义及执行拒绝，出现具体行式消费者后再评估输入、资源释放和指标合同。"
         ],
         "pending_verification": [
           "须确认哪些源模式/转换职责可由单一原生批次体系消除、哪些接口仍要适配；当前不能诚实判全部缺失或完整等价。"
@@ -6821,7 +6821,7 @@
           },
           "previous_status": "待讨论",
           "method": "静态源码/调用方/既有报告核查；未编译、未运行测试",
-          "status_basis": "等价映射仍需裁定：本项目Task数据保持DuckDB DataChunk，原生输入scan/输出批次和PG最终结果编码已实现；存在真实批次交接，不是没有列式计算。 尚缺：SparkPlan execute_columnar默认拒绝且BatchScan列式路径未接；但不能由此要求新增C++逐行转换，既定单机边界禁止自造行内核。",
+          "status_basis": "等价映射仍需裁定：本项目Task数据保持DuckDB DataChunk，原生输入scan/输出批次和PG最终结果编码已实现；存在真实批次交接，不是没有列式计算。 尚缺：002静态复核：默认DuckDB批次链无中间行式消费者，当前无需插入转换。保留定义及执行拒绝，出现具体行式消费者后再评估输入、资源释放和指标合同。",
           "name_search": {
             "src": [],
             "include": [],
@@ -6838,7 +6838,7 @@
         "basic_implementation": {
           "classification": "等价映射仍需裁定",
           "at": "2026-11-25T18:44:55+08:00",
-          "basis": "本项目Task数据保持DuckDB DataChunk，原生输入scan/输出批次和PG最终结果编码已实现；存在真实批次交接，不是没有列式计算。 SparkPlan execute_columnar默认拒绝且BatchScan列式路径未接；但不能由此要求新增C++逐行转换，既定单机边界禁止自造行内核。",
+          "basis": "本项目Task数据保持DuckDB DataChunk，原生输入scan/输出批次和PG最终结果编码已实现；存在真实批次交接，不是没有列式计算。 002静态复核：默认DuckDB批次链无中间行式消费者，当前无需插入转换。保留定义及执行拒绝，出现具体行式消费者后再评估输入、资源释放和指标合同。",
           "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
         },
         "status_revision": {
@@ -6851,7 +6851,7 @@
           "kind": "等价映射仍需裁定",
           "source_contract": "源在Spark ColumnarBatch与InternalRow间转换并传播模式/属性；具体UnsafeRow/向量实现属于Spark本地引擎。",
           "existing": "本项目Task数据保持DuckDB DataChunk，原生输入scan/输出批次和PG最终结果编码已实现；存在真实批次交接，不是没有列式计算。",
-          "confirmed_gap": "SparkPlan execute_columnar默认拒绝且BatchScan列式路径未接；但不能由此要求新增C++逐行转换，既定单机边界禁止自造行内核。",
+          "confirmed_gap": "002静态复核：默认DuckDB批次链无中间行式消费者，当前无需插入转换。保留定义及执行拒绝，出现具体行式消费者后再评估输入、资源释放和指标合同。",
           "evidence": [
             {
               "path": "modules/query/execution/src/spark_plan.cpp",
@@ -8067,7 +8067,7 @@
         "goal": "承接 ExpandExec 在固定 Spark 源码中的职责，按 Epic 原则完成翻译或 DuckDB 等价适配并接入真实消费者；保留已有完成范围，补齐剩余能力及匹配验收。",
         "pre_audit_note": "主体：主体已有（侧聊静态核查）；执行：侧聊记录断点，待当前消费者复核；验证：逐项报告待对齐，不判整个算子完成。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
         "confirmed_gaps": [
-          "ExpandExec::do_execute 仍明确抛出 complete DuckDB Task backend；SparkPlanRDDBackend 无 Expand 分支，QE native-ready 未准入。"
+          "已接默认选择、QE 资格和原生 RDD／Task。逐组求值资格及相邻消费者的运行验收仍开放。"
         ],
         "pending_verification": [
           "逐组求值与 list 构造的异常/非确定性等价域、版本化 native 资格及真实 Worker 交接仍待核实。"
@@ -8671,12 +8671,12 @@
         "component": "算子",
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
-        "status": "待讨论",
-        "next": "按固定MultiResultExec源码形成独立完整模块；本批Command包不包含其实现。",
+        "status": "方案成型",
+        "next": "沿具体 SQL scripting 消费者核对顺序、失败及结果交接；节点源码验收另跟踪。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
         "note": "SQL scripting/MultiResultExec尚缺最后child执行、空children及失败重入合同。通用CommandResult/Executed/QE eager骨架本批已落地，未编译验收；不能再据旧COMMAND拒绝判定所有命令未接。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "本地源码已接末 child 与原生空 RDD 两条节点执行路径，新增断言未运行。",
         "accepted": false,
         "documents": [
           "/Users/dekker/.codex/worktrees/d3da/lemo/docs/reference/spark-plan.md#operator-migration-register",
@@ -8696,7 +8696,7 @@
         "goal": "承接 MultiResultExec 在固定 Spark 源码中的职责，按 Epic 原则完成翻译或 DuckDB 等价适配并接入真实消费者；保留已有完成范围，补齐剩余能力及匹配验收。",
         "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
         "confirmed_gaps": [
-          "MultiResultExec本体及其SQL scripting消费者尚未翻译。"
+          "SQL scripting 与默认生产策略尚无消费者接线。"
         ],
         "pending_verification": [
           "对本卡分别核side-effect-once、结果缓存/Schema、空children/最后child与失败重入，不能把副作用当普通数据查询重跑。"
@@ -8829,7 +8829,7 @@
         "goal": "承接 SortExec 在固定 Spark 源码中的职责，按 Epic 原则完成翻译或 DuckDB 等价适配并接入真实消费者；保留已有完成范围，补齐剩余能力及匹配验收。",
         "pre_audit_note": "主体：主体已有（侧聊静态核查）；执行：限定域已接入（侧聊记录，需结合后续分支）；验证：逐项报告待对齐，不判整个算子完成。 已有完成范围：侧聊及owner记有已贯通/限定验证范围；具体报告与制品尚需逐项对齐，不重置为未做。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
         "confirmed_gaps": [
-          "native backend 明确拒绝未汇合的 global Sort；Range Shuffle 未安装。"
+          "Single 和限定 Range Shuffle 已接。Q2 制品有聚合后 Range 的结果与顺序证据；其他父级、恢复和当前版本验收仍开放。"
         ],
         "pending_verification": [
           "LocalTable/Range 新分片排序路径仅见源码，未对齐当前版本的网络验收；不据旧单 Task 排序报告判全局排序完成。"
@@ -10193,7 +10193,7 @@
         "goal": "承接 AdaptiveSparkPlanExec 在固定 Spark 源码中的职责，按 Epic 原则完成翻译或 DuckDB 等价适配并接入真实消费者；保留已有完成范围，补齐剩余能力及匹配验收。",
         "pre_audit_note": "主体：发现同名C++声明，主体语义待核；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
         "confirmed_gaps": [
-          "C++ 类仍是 abstract：默认规则组、post-stage、runtime providers 依赖未装配；完整事件循环/重规划/合法安装不在已核实生产消费者内；table-cache 分支明确未翻译。"
+          "已有 NativeAdaptiveSparkPlanExec 具体生产消费者，完整规则、缓存 provider 与失败恢复验证仍开放。"
         ],
         "pending_verification": [
           "完整 AQE 查询及失败/取消生命周期不能由 stage/规则测试通过推定。"
@@ -10421,7 +10421,7 @@
         "goal": "承接 SkewJoinChildWrapper 在固定 Spark 源码中的职责，按 Epic 原则完成翻译或 DuckDB 等价适配并接入真实消费者；保留已有完成范围，补齐剩余能力及匹配验收。",
         "pre_audit_note": "主体：待核C++直接或等价承接；执行：待核实际消费者；验证：尚未对齐专项证据。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
         "confirmed_gaps": [
-          "生产AdaptiveSparkPlanExec的完整stage optimizer规则组仍为抽象依赖，没有核实到OptimizeSkewedJoin创建/消除wrapper的消费者；缺的是优化机制，不是Worker算法。"
+          "优化规则已构造并消去临时 wrapper；剩余实际 skew reader、Join backend 资格与运行证据。"
         ],
         "pending_verification": [
           "需要核完整skew规则与已有规格/属性的等价方式；不因源doExecute拒绝报运行算子缺陷。"
@@ -10561,7 +10561,7 @@
         "goal": "承接 ShuffleQueryStageExec 在固定 Spark 源码中的职责，按 Epic 原则完成翻译或 DuckDB 等价适配并接入真实消费者；保留已有完成范围，补齐剩余能力及匹配验收。",
         "pre_audit_note": "主体：发现同名C++声明，主体语义待核；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
         "confirmed_gaps": [
-          "完整默认 AdaptiveSparkPlanExec 控制器仍缺装配，不由单个 Stage 已有 native runtime 接缝推定闭合。"
+          "普通与列式入口已共享已登记的原生 reader 和缓存，顺序与复用断言未运行；完整故障矩阵仍开放。"
         ],
         "pending_verification": [
           "每种 Stage 的真实生产 factory/物化/共享复用、迟到失败与取消退出需按对应范围核证。"
@@ -10699,7 +10699,7 @@
         "goal": "承接 BroadcastQueryStageExec 在固定 Spark 源码中的职责，按 Epic 原则完成翻译或 DuckDB 等价适配并接入真实消费者；保留已有完成范围，补齐剩余能力及匹配验收。",
         "pre_audit_note": "主体：发现同名C++声明，主体语义待核；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
         "confirmed_gaps": [
-          "完整默认 AdaptiveSparkPlanExec 控制器仍缺装配，不由单个 Stage 已有 native runtime 接缝推定闭合。"
+          "实际生产 runtime 已接；Q2 有限定验证，失败、取消及完整共享复用矩阵仍开放。"
         ],
         "pending_verification": [
           "每种 Stage 的真实生产 factory/物化/共享复用、迟到失败与取消退出需按对应范围核证。"
@@ -10981,7 +10981,7 @@
         "goal": "承接 ResultQueryStageExec 在固定 Spark 源码中的职责，按 Epic 原则完成翻译或 DuckDB 等价适配并接入真实消费者；保留已有完成范围，补齐剩余能力及匹配验收。",
         "pre_audit_note": "主体：发现同名C++声明，主体语义待核；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
         "confirmed_gaps": [
-          "完整默认 AdaptiveSparkPlanExec 控制器仍缺装配，不由单个 Stage 已有 native runtime 接缝推定闭合。"
+          "正式 Result action 已接 submission 和完成回执，剩余 action 组合、失败恢复与取消矩阵仍待核。"
         ],
         "pending_verification": [
           "每种 Stage 的真实生产 factory/物化/共享复用、迟到失败与取消退出需按对应范围核证。"
@@ -14917,12 +14917,12 @@
         "component": "算子",
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
-        "status": "待讨论",
-        "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；不重新讨论跨语言是否必做。",
+        "status": "方案成型",
+        "next": "核对实际 provider 与生产策略接线。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
         "note": "复核结论：已有底座，算子主链未接；固定源职责：源将给定键值转换为NamespaceChange.setProperty，增量修改namespace。；实际已有：metadata-namespace replace和原operation事务回放存在。；确认缺口：当前replace_namespace_properties整体替换属性，不能直接当源setProperty增量更新；BoundCatalogManager/COMMAND入口亦未接。；待核：必须保持未指定属性，核冲突/原子更新后再承接源命令；已有全量replace不等于无metadata能力。；依据：modules/catalog/metastore/src/metadata_rpc_client.cpp:296、modules/catalog/metastore/src/catalog_manager.cpp:202、modules/query/integration/src/native_read_planning.cpp:91、modules/query/execution/src/query_execution.cpp:523；本轮静态复核，未修改实现或运行测试。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "已接 SupportsNamespaces 逐键增量更新；实际目录 provider 与生产策略待接。 新增断言未运行，未发布。",
         "accepted": false,
         "documents": [
           "/Users/dekker/.codex/worktrees/d3da/lemo/docs/reference/spark-plan.md#operator-migration-register",
@@ -15067,11 +15067,11 @@
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
         "status": "方案成型",
-        "next": "保留已确认的限定承接，围绕剩余源差异接线/完善，实际实施及验证另行授权。",
+        "next": "核对实际 provider 与生产策略接线。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
         "note": "复核结论：限定等价基础已确认；固定源职责：源将TableChange序列交catalog.alterTable，要求变更与schema结果一致。；实际已有：PG schema utility已有单nullable列ADD COLUMN：复核固定schema→prepare→PG映射更新→commit→回执/恢复；MetadataClient.add_nullable_column有真实服务调用。；确认缺口：不是完整TableChange族；drop/rename/type/default等未由单列追加承接，C++TableCatalog接口本身仍不能替代生产provider。；待核：按变更种类核原子性、错误/恢复和公开schema兼容；原报告不能覆盖新增族。；依据：modules/frontend/postgres/src/pg/ddl.c:635、modules/catalog/metastore/src/metadata_rpc_client.cpp:67、modules/frontend/postgres/src/pg/ddl.c:282；本轮静态复核，未修改实现或运行测试。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "已接 TableCatalog 的有序变更委托及非法变更错误映射；实际 provider 与生产策略待接。 新增断言未运行，未发布。",
         "accepted": false,
         "documents": [
           "/Users/dekker/.codex/worktrees/d3da/lemo/docs/reference/spark-plan.md#operator-migration-register",
@@ -15410,7 +15410,7 @@
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
         "note": "CacheTable LP/分析及具名PP已接，按同QE analyzed/normalized登记、storage/LAZY选项、非LAZY count与失败uncache源顺序调用typed host。 本包按用户要求仅写源码：未build、未运行产品测试、未新增tests、未执行review，未验收；不登记通过或完成比例。 生产CacheRuntime encode/filter/decode/persist、RDD getOrCompute/Context持久化、跨query缓存分区持有与输入/释放、Session clone、catalog/hint匹配、count/tempview、path/FileIndex、columnstats及真实全partition Stage submit provider均未安装。缺provider明确拒绝；未新增wire，也未新增Attempt/输出选择权威。",
         "published": false,
-        "delivery": "缓存完整源码包已本地commit 17c440990；pending publication，尚未push/发布，未验收。",
+        "delivery": "缓存完整源码包已本地commit 17c440990；pending publication，尚未push/发布，未验收。 宿主空结果在缓存登记与 eager count 之前完成校验。",
         "accepted": false,
         "documents": [
           "docs/reference/spark-plan.md#sql-cache-lifecycle",
@@ -15513,7 +15513,7 @@
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
         "note": "CacheTableAsSelect LP/分析及具名PP已接，保临时函数依赖、建view/登记/count及失败删除view的源生命周期；具体tempview/count host尚缺。 本包按用户要求仅写源码：未build、未运行产品测试、未新增tests、未执行review，未验收；不登记通过或完成比例。 生产CacheRuntime encode/filter/decode/persist、RDD getOrCompute/Context持久化、跨query缓存分区持有与输入/释放、Session clone、catalog/hint匹配、count/tempview、path/FileIndex、columnstats及真实全partition Stage submit provider均未安装。缺provider明确拒绝；未新增wire，也未新增Attempt/输出选择权威。",
         "published": false,
-        "delivery": "缓存完整源码包已本地commit 17c440990；pending publication，尚未push/发布，未验收。",
+        "delivery": "缓存完整源码包已本地commit 17c440990；pending publication，尚未push/发布，未验收。 宿主空结果在临时视图创建之前完成校验。",
         "accepted": false,
         "documents": [
           "docs/reference/spark-plan.md#sql-cache-lifecycle",
@@ -15634,7 +15634,7 @@
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
         "note": "已有Uncache节点接入同Session唯一managed CacheManager与具名PP；源码包含uncache/cascade依赖与重规划顺序，实际provider和跨query释放尚未供给。 本包按用户要求仅写源码：未build、未运行产品测试、未新增tests、未执行review，未验收；不登记通过或完成比例。 生产CacheRuntime encode/filter/decode/persist、RDD getOrCompute/Context持久化、跨query缓存分区持有与输入/释放、Session clone、catalog/hint匹配、count/tempview、path/FileIndex、columnstats及真实全partition Stage submit provider均未安装。缺provider明确拒绝；未新增wire，也未新增Attempt/输出选择权威。",
         "published": false,
-        "delivery": "缓存完整源码包已本地commit 17c440990；pending publication，尚未push/发布，未验收。",
+        "delivery": "缓存完整源码包已本地commit 17c440990；pending publication，尚未push/发布，未验收。 宿主空结果在取消缓存之前完成校验。",
         "accepted": false,
         "documents": [
           "docs/reference/spark-plan.md#sql-cache-lifecycle",
@@ -15889,7 +15889,7 @@
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
         "note": "复核结论：限定等价基础已确认；固定源职责：源校验namespace存在性并创建namespace及properties，含owner/ifNotExists。；实际已有：metadata-namespace create→MetadataClient.create_namespace→CreateNamespace RPC→catalog manager事务写入；operation回放与重复冲突有实际实现。；确认缺口：现支持ASCII单级namespace；保留不同owner/ifNotExists与Spark多级namespace差异；BoundCatalogManager仍未向Spark命令提供catalog lookup。；待核：需补Spark命令到现metadata owner的适配和源结果/error语义；基础能力不是新造需求。；依据：modules/query/integration/src/metadata_execution.cpp:185、modules/catalog/metastore/src/metadata_rpc_client.cpp:295、modules/catalog/metastore/src/catalog_manager.cpp:191、modules/query/integration/src/native_read_planning.cpp:91；本轮静态复核，未修改实现或运行测试。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "已接目录委托、当前用户 owner 和结构化并发冲突处理；断言未运行。实际生产策略与 provider 待接。",
         "accepted": false,
         "documents": [
           "/Users/dekker/.codex/worktrees/d3da/lemo/docs/reference/spark-plan.md#operator-migration-register",
@@ -16209,12 +16209,12 @@
         "component": "算子",
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
-        "status": "待讨论",
-        "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；不重新讨论跨语言是否必做。",
+        "status": "方案成型",
+        "next": "核对实际 provider 与默认生产策略接线。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
         "note": "复核结论：已有底座，算子主链未接；固定源职责：源写入/行级操作有各自query→writer task→commit/abort或row-level/cardinality合同；CTAS/RTAS还包含建表或staged publication。；实际已有：现PG INSERT、限定copy-on-write DELETE/UPDATE、plan_table_output→Worker原生写出→独立metadata commit/回执已存在；不是产品没有写入。；确认缺口：SparkPlan::do_execute_write默认拒绝；默认物理策略无V1/V2 writer/MergeRows消费者，COMMAND未接。对write source的普通SELECT规划成功不等于上述写入算子已翻译；CTAS还被PG utility_guard显式拒绝。；待核：按本节点具体mode、原operation、选中Attempt集合与源staged/row-level语义逐项接线；旧链写入及Task codec报告只保原适用范围。；依据：modules/frontend/postgres/src/pg/plan_adapter.c:1913、modules/frontend/postgres/src/pg/plan_adapter.c:1914、modules/query/execution/src/spark_plan.cpp:167、modules/application/src/cluster.cpp:1220、modules/cluster/worker/src/fragment_execution.cpp:48、modules/query/execution/src/query_execution.cpp:523、modules/query/execution/src/spark_planner.cpp:34；本轮静态复核，未修改实现或运行测试。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "已按当前谓词数组的顺序委托 delete_where，provider 成功后刷新缓存。空谓词列表仍由 provider 解释；含空槽的列表在删除前拒绝，以免歧义。生产策略和实际业务 provider 待接。 新增断言未运行，未发布。",
         "accepted": false,
         "documents": [
           "/Users/dekker/.codex/worktrees/d3da/lemo/docs/reference/spark-plan.md#operator-migration-register",
@@ -16987,11 +16987,11 @@
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
         "status": "方案成型",
-        "next": "保留已确认的限定承接，围绕剩余源差异接线/完善，实际实施及验证另行授权。",
+        "next": "核对实际 provider 与默认生产策略接线。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
         "note": "复核结论：限定等价基础已确认；固定源职责：源按存在性和cascade标志dropNamespace。；实际已有：metadata-namespace drop→DropNamespace RPC→catalog manager检查表/operation/read引用后事务删除；原operation幂等回放存在。；确认缺口：只支持受保护空namespace；有历史持有时拒绝，未实现Spark cascade递归删除或全部ifExists语义；源命令分派未接。；待核：不能用强行绕过持有实现cascade；差异需在已有metadata所有者下明确。；依据：modules/query/integration/src/metadata_execution.cpp:187、modules/catalog/metastore/src/metadata_rpc_client.cpp:297、modules/catalog/metastore/src/catalog_manager.cpp:198、modules/query/integration/src/native_read_planning.cpp:91；本轮静态复核，未修改实现或运行测试。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "运行时验证 SupportsNamespaces，按存在性委托 drop_namespace 并保留 cascade；缺失按 IF EXISTS 决定正常空结果或带目录名的结构化错误。Provider 的非空或其它失败直接传播。生产分派仍待接。 新增断言未运行，未发布。",
         "accepted": false,
         "documents": [
           "/Users/dekker/.codex/worktrees/d3da/lemo/docs/reference/spark-plan.md#operator-migration-register",
@@ -17353,11 +17353,11 @@
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
         "status": "方案成型",
-        "next": "保留已确认的限定承接，围绕剩余源差异接线/完善，实际实施及验证另行授权。",
+        "next": "核对实际 provider 与默认生产策略接线。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
         "note": "复核结论：限定等价基础已确认；固定源职责：源按存在性和purge调用dropTable/purgeTable并处理缓存失效。；实际已有：PG drop_utility做权限、锁、稳定table/mapping身份和RESTRICT检查，prepare/commit远端drop，保未知结果与恢复；metadata-drop另有retain/purge实际RPC入口。；确认缺口：PG首域不接missing_ok/cascade/multi-target；Spark缓存失效与全部purge语义不能从metadata-drop推定相同。；待核：核原生purge/历史引用安全及源ignoreIfNotExists/cache失效差异。；依据：modules/frontend/postgres/src/pg/ddl.c:410、modules/frontend/postgres/src/pg/ddl.c:246、modules/catalog/metastore/src/metadata_rpc_client.cpp:76、modules/query/integration/src/metadata_execution.cpp:220；本轮静态复核，未修改实现或运行测试。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "已接表存在性检查、缓存失效、独立 drop/purge 分派及缺表错误。空成功结果由原节点缓存，实际 provider 和生产策略仍待接。 新增断言未运行，未发布。",
         "accepted": false,
         "documents": [
           "/Users/dekker/.codex/worktrees/d3da/lemo/docs/reference/spark-plan.md#operator-migration-register",
@@ -17874,12 +17874,12 @@
         "component": "算子",
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
-        "status": "待讨论",
-        "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；不重新讨论跨语言是否必做。",
+        "status": "方案成型",
+        "next": "生产单表失效／recache provider 和默认策略仍待接。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
         "note": "复核结论：已有底座，算子主链未接；固定源职责：源invalidateTable/renameTable后更新缓存关系与新身份。；实际已有：C++TableCatalog有invalidate/rename接口，metadata提供refresh_catalog和catalog改名；这些不是rename/refresh单表缓存。；确认缺口：BoundCatalogManager拒绝catalog lookup；生产metadata RPC未提供对应单表rename/invalidate-with-cache操作，COMMAND未接。TableCatalog.invalidate_table默认no-op不证明真实刷新。；待核：需在已有metadata owner保持稳定table身份和原生提交语义，不能用catalog级管理冒充单表命令。；依据：modules/query/catalyst/include/lemo/catalyst/catalog/table_catalog.hpp:49、modules/query/catalyst/include/lemo/catalyst/catalog/table_catalog.hpp:58、modules/catalog/metastore/src/metadata_rpc_client.cpp:246、proto/transport.proto:467、modules/query/execution/src/query_execution.cpp:523；本轮静态复核，未修改实现或运行测试。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "调用目录失效后刷新缓存，成功返回原生空结果。 新增断言未运行，未发布。",
         "accepted": false,
         "documents": [
           "/Users/dekker/.codex/worktrees/d3da/lemo/docs/reference/spark-plan.md#operator-migration-register",
@@ -17898,7 +17898,7 @@
         "goal": "承接 RefreshTableExec 在固定 Spark 源码中的职责，按 Epic 原则完成翻译或 DuckDB 等价适配并接入真实消费者；保留已有完成范围，补齐剩余能力及匹配验收。",
         "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
         "confirmed_gaps": [
-          "BoundCatalogManager拒绝catalog lookup；生产metadata RPC未提供对应单表rename/invalidate-with-cache操作，COMMAND未接。TableCatalog.invalidate_table默认no-op不证明真实刷新。"
+          "生产单表失效／recache provider 和默认策略仍待接。"
         ],
         "pending_verification": [
           "需在已有metadata owner保持稳定table身份和原生提交语义，不能用catalog级管理冒充单表命令。"
@@ -18222,12 +18222,12 @@
         "component": "算子",
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
-        "status": "待讨论",
-        "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；不重新讨论跨语言是否必做。",
+        "status": "方案成型",
+        "next": "核对实际 provider 与默认生产策略接线。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
         "note": "复核结论：已有底座，算子主链未接；固定源职责：源invalidateTable/renameTable后更新缓存关系与新身份。；实际已有：C++TableCatalog有invalidate/rename接口，metadata提供refresh_catalog和catalog改名；这些不是rename/refresh单表缓存。；确认缺口：BoundCatalogManager拒绝catalog lookup；生产metadata RPC未提供对应单表rename/invalidate-with-cache操作，COMMAND未接。TableCatalog.invalidate_table默认no-op不证明真实刷新。；待核：需在已有metadata owner保持稳定table身份和原生提交语义，不能用catalog级管理冒充单表命令。；依据：modules/query/catalyst/include/lemo/catalyst/catalog/table_catalog.hpp:49、modules/query/catalyst/include/lemo/catalyst/catalog/table_catalog.hpp:58、modules/catalog/metastore/src/metadata_rpc_client.cpp:246、proto/transport.proto:467、modules/query/execution/src/query_execution.cpp:523；本轮静态复核，未修改实现或运行测试。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "已接旧缓存失效、目标 namespace 补齐、目录重命名以及按原 StorageLevel 选择性重新加载和登记缓存；失败直接传播。实际生产 provider 与分派仍待接。 新增断言未运行，未发布。",
         "accepted": false,
         "documents": [
           "/Users/dekker/.codex/worktrees/d3da/lemo/docs/reference/spark-plan.md#operator-migration-register",
@@ -18730,12 +18730,12 @@
         "component": "算子",
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
-        "status": "待讨论",
-        "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；不重新讨论跨语言是否必做。",
+        "status": "方案成型",
+        "next": "默认生产策略以及实际会话切换验证仍待接。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
         "note": "复核结论：已有底座，算子主链未接；固定源职责：源先切换catalog，再设置namespace，保持当前会话命名上下文。；实际已有：CatalogManager.set_current_catalog/set_current_namespace具备重置namespace、数据库默认值和namespace存在性校验。；确认缺口：生产BoundCatalogManager对应方法明确拒绝namespace/catalog mutation，命令eager路径未接；不能用metadata catalog改名替代会话切换。；待核：核会话持有、前端namespace映射与错误后状态；不重造现manager。；依据：modules/query/catalyst/src/catalog/catalog_manager.cpp:96、modules/query/catalyst/src/catalog/catalog_manager.cpp:102、modules/query/integration/src/native_read_planning.cpp:107、modules/query/execution/src/query_execution.cpp:523；本轮静态复核，未修改实现或运行测试。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "通过既有 CatalogManager 先设置 catalog，再设置 namespace。 新增断言未运行，未发布。",
         "accepted": false,
         "documents": [
           "/Users/dekker/.codex/worktrees/d3da/lemo/docs/reference/spark-plan.md#operator-migration-register",
@@ -18754,7 +18754,7 @@
         "goal": "承接 SetCatalogAndNamespaceExec 在固定 Spark 源码中的职责，按 Epic 原则完成翻译或 DuckDB 等价适配并接入真实消费者；保留已有完成范围，补齐剩余能力及匹配验收。",
         "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
         "confirmed_gaps": [
-          "生产BoundCatalogManager对应方法明确拒绝namespace/catalog mutation，命令eager路径未接；不能用metadata catalog改名替代会话切换。"
+          "默认生产策略以及实际会话切换验证仍待接。"
         ],
         "pending_verification": [
           "核会话持有、前端namespace映射与错误后状态；不重造现manager。"
@@ -20493,12 +20493,12 @@
         "component": "算子",
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
-        "status": "待讨论",
-        "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；不重新讨论跨语言是否必做。",
+        "status": "方案成型",
+        "next": "真实表 provider 的原子清空能力与默认生产策略仍待接。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
         "note": "复核结论：确认当前主链缺少承接；固定源职责：源调用table.truncateTable并刷新缓存，返回truncate成功事实。；实际已有：项目已有受管写入/overwrite事务和表身份；未因此认定truncate命令已提供。；确认缺口：PG utility_guard明确拒绝TruncateStmt；Spark COMMAND亦拒绝；没有已核实对应业务truncate消费者。；待核：核合法空表publication和读持有/未知结果，而非在元信息路径直接删文件。；依据：modules/frontend/postgres/src/pg/resident.c:244、modules/query/execution/src/query_execution.cpp:523；本轮静态复核，未修改实现或运行测试。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "委托 TruncatableTable，只有返回 true 才刷新缓存，正常交付原生空结果。 新增断言未运行，未发布。",
         "accepted": false,
         "documents": [
           "/Users/dekker/.codex/worktrees/d3da/lemo/docs/reference/spark-plan.md#operator-migration-register",
@@ -20516,7 +20516,7 @@
         "goal": "承接 TruncateTableExec 在固定 Spark 源码中的职责，按 Epic 原则完成翻译或 DuckDB 等价适配并接入真实消费者；保留已有完成范围，补齐剩余能力及匹配验收。",
         "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
         "confirmed_gaps": [
-          "PG utility_guard明确拒绝TruncateStmt；Spark COMMAND亦拒绝；没有已核实对应业务truncate消费者。"
+          "真实表 provider 的原子清空能力与默认生产策略仍待接。"
         ],
         "pending_verification": [
           "核合法空表publication和读持有/未知结果，而非在元信息路径直接删文件。"
@@ -20622,7 +20622,7 @@
         "status": "待讨论",
         "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；不重新讨论跨语言是否必做。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "复核结论：已有底座，算子主链未接；固定源职责：源写入/行级操作有各自query→writer task→commit/abort或row-level/cardinality合同；CTAS/RTAS还包含建表或staged publication。；实际已有：现PG INSERT、限定copy-on-write DELETE/UPDATE、plan_table_output→Worker原生写出→独立metadata commit/回执已存在；不是产品没有写入。；确认缺口：SparkPlan::do_execute_write默认拒绝；默认物理策略无V1/V2 writer/MergeRows消费者，COMMAND未接。对write source的普通SELECT规划成功不等于上述写入算子已翻译；CTAS还被PG utility_guard显式拒绝。；待核：按本节点具体mode、原operation、选中Attempt集合与源staged/row-level语义逐项接线；旧链写入及Task codec报告只保原适用范围。；依据：modules/frontend/postgres/src/pg/plan_adapter.c:1913、modules/frontend/postgres/src/pg/plan_adapter.c:1914、modules/query/execution/src/spark_plan.cpp:167、modules/application/src/cluster.cpp:1220、modules/cluster/worker/src/fragment_execution.cpp:48、modules/query/execution/src/query_execution.cpp:523、modules/query/execution/src/spark_planner.cpp:34；本轮静态复核，未修改实现或运行测试。",
+        "note": "本轮源码核对：V1Write 已声明 to_insertable_relation，但 InsertableRelation 只有前置声明；追加缺实际 relation 与 query 消费宿主，SupportsV1Write 默认拒绝。 详见物理节点清单；执行仍未验收。",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
         "accepted": false,
@@ -20798,7 +20798,7 @@
         "status": "待讨论",
         "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；不重新讨论跨语言是否必做。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "复核结论：已有底座，算子主链未接；固定源职责：源写入/行级操作有各自query→writer task→commit/abort或row-level/cardinality合同；CTAS/RTAS还包含建表或staged publication。；实际已有：现PG INSERT、限定copy-on-write DELETE/UPDATE、plan_table_output→Worker原生写出→独立metadata commit/回执已存在；不是产品没有写入。；确认缺口：SparkPlan::do_execute_write默认拒绝；默认物理策略无V1/V2 writer/MergeRows消费者，COMMAND未接。对write source的普通SELECT规划成功不等于上述写入算子已翻译；CTAS还被PG utility_guard显式拒绝。；待核：按本节点具体mode、原operation、选中Attempt集合与源staged/row-level语义逐项接线；旧链写入及Task codec报告只保原适用范围。；依据：modules/frontend/postgres/src/pg/plan_adapter.c:1913、modules/frontend/postgres/src/pg/plan_adapter.c:1914、modules/query/execution/src/spark_plan.cpp:167、modules/application/src/cluster.cpp:1220、modules/cluster/worker/src/fragment_execution.cpp:48、modules/query/execution/src/query_execution.cpp:523、modules/query/execution/src/spark_planner.cpp:34；本轮静态复核，未修改实现或运行测试。",
+        "note": "本轮源码核对：与追加共用 V1FallbackWriters，覆盖由传入的 V1Write 决定；缺可消费查询的 relation 和实际覆盖 provider，不能用普通 append 代替。 详见物理节点清单；执行仍未验收。",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
         "accepted": false,
@@ -20974,7 +20974,7 @@
         "status": "待讨论",
         "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；不重新讨论跨语言是否必做。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "复核结论：已有底座，算子主链未接；固定源职责：源写入/行级操作有各自query→writer task→commit/abort或row-level/cardinality合同；CTAS/RTAS还包含建表或staged publication。；实际已有：现PG INSERT、限定copy-on-write DELETE/UPDATE、plan_table_output→Worker原生写出→独立metadata commit/回执已存在；不是产品没有写入。；确认缺口：SparkPlan::do_execute_write默认拒绝；默认物理策略无V1/V2 writer/MergeRows消费者，COMMAND未接。对write source的普通SELECT规划成功不等于上述写入算子已翻译；CTAS还被PG utility_guard显式拒绝。；待核：按本节点具体mode、原operation、选中Attempt集合与源staged/row-level语义逐项接线；旧链写入及Task codec报告只保原适用范围。；依据：modules/frontend/postgres/src/pg/plan_adapter.c:1913、modules/frontend/postgres/src/pg/plan_adapter.c:1914、modules/query/execution/src/spark_plan.cpp:167、modules/application/src/cluster.cpp:1220、modules/cluster/worker/src/fragment_execution.cpp:48、modules/query/execution/src/query_execution.cpp:523、modules/query/execution/src/spark_planner.cpp:34；本轮静态复核，未修改实现或运行测试。",
+        "note": "本轮源码核对：get_v2_columns 与 write_to_table 均为占位；缺查询 schema 转列与建表后 V2 写入入口，当前无法覆盖写失败后的新表清理。 详见物理节点清单；执行仍未验收。",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
         "accepted": false,
@@ -21184,7 +21184,7 @@
         "status": "待讨论",
         "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；不重新讨论跨语言是否必做。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "复核结论：已有底座，算子主链未接；固定源职责：源写入/行级操作有各自query→writer task→commit/abort或row-level/cardinality合同；CTAS/RTAS还包含建表或staged publication。；实际已有：现PG INSERT、限定copy-on-write DELETE/UPDATE、plan_table_output→Worker原生写出→独立metadata commit/回执已存在；不是产品没有写入。；确认缺口：SparkPlan::do_execute_write默认拒绝；默认物理策略无V1/V2 writer/MergeRows消费者，COMMAND未接。对write source的普通SELECT规划成功不等于上述写入算子已翻译；CTAS还被PG utility_guard显式拒绝。；待核：按本节点具体mode、原operation、选中Attempt集合与源staged/row-level语义逐项接线；旧链写入及Task codec报告只保原适用范围。；依据：modules/frontend/postgres/src/pg/plan_adapter.c:1913、modules/frontend/postgres/src/pg/plan_adapter.c:1914、modules/query/execution/src/spark_plan.cpp:167、modules/application/src/cluster.cpp:1220、modules/cluster/worker/src/fragment_execution.cpp:48、modules/query/execution/src/query_execution.cpp:523、modules/query/execution/src/spark_planner.cpp:34；本轮静态复核，未修改实现或运行测试。",
+        "note": "本轮源码核对：有 StagingTableCatalog 接口；缺 staged table 的实际 writer 与发布实现，必须先能写入暂存目标并由同一 provider 处理 commit/abort。 详见物理节点清单；执行仍未验收。",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
         "accepted": false,
@@ -21395,7 +21395,7 @@
         "status": "待讨论",
         "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；不重新讨论跨语言是否必做。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "复核结论：已有底座，算子主链未接；固定源职责：源写入/行级操作有各自query→writer task→commit/abort或row-level/cardinality合同；CTAS/RTAS还包含建表或staged publication。；实际已有：现PG INSERT、限定copy-on-write DELETE/UPDATE、plan_table_output→Worker原生写出→独立metadata commit/回执已存在；不是产品没有写入。；确认缺口：SparkPlan::do_execute_write默认拒绝；默认物理策略无V1/V2 writer/MergeRows消费者，COMMAND未接。对write source的普通SELECT规划成功不等于上述写入算子已翻译；CTAS还被PG utility_guard显式拒绝。；待核：按本节点具体mode、原operation、选中Attempt集合与源staged/row-level语义逐项接线；旧链写入及Task codec报告只保原适用范围。；依据：modules/frontend/postgres/src/pg/plan_adapter.c:1913、modules/frontend/postgres/src/pg/plan_adapter.c:1914、modules/query/execution/src/spark_plan.cpp:167、modules/application/src/cluster.cpp:1220、modules/cluster/worker/src/fragment_execution.cpp:48、modules/query/execution/src/query_execution.cpp:523、modules/query/execution/src/spark_planner.cpp:34；本轮静态复核，未修改实现或运行测试。",
+        "note": "本轮源码核对：缺 V2 schema/分区转换与写入链；不能在后续 create/write 仍然不可用时启用前置 drop。 详见物理节点清单；执行仍未验收。",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
         "accepted": false,
@@ -21617,7 +21617,7 @@
         "status": "待讨论",
         "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；不重新讨论跨语言是否必做。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "复核结论：已有底座，算子主链未接；固定源职责：源写入/行级操作有各自query→writer task→commit/abort或row-level/cardinality合同；CTAS/RTAS还包含建表或staged publication。；实际已有：现PG INSERT、限定copy-on-write DELETE/UPDATE、plan_table_output→Worker原生写出→独立metadata commit/回执已存在；不是产品没有写入。；确认缺口：SparkPlan::do_execute_write默认拒绝；默认物理策略无V1/V2 writer/MergeRows消费者，COMMAND未接。对write source的普通SELECT规划成功不等于上述写入算子已翻译；CTAS还被PG utility_guard显式拒绝。；待核：按本节点具体mode、原operation、选中Attempt集合与源staged/row-level语义逐项接线；旧链写入及Task codec报告只保原适用范围。；依据：modules/frontend/postgres/src/pg/plan_adapter.c:1913、modules/frontend/postgres/src/pg/plan_adapter.c:1914、modules/query/execution/src/spark_plan.cpp:167、modules/application/src/cluster.cpp:1220、modules/cluster/worker/src/fragment_execution.cpp:48、modules/query/execution/src/query_execution.cpp:523、modules/query/execution/src/spark_planner.cpp:34；本轮静态复核，未修改实现或运行测试。",
+        "note": "本轮源码核对：缺 staged replace/create 后写入、发布及失败处置的实际 provider；普通替换不能承担该节点的暂存与原子发布。 详见物理节点清单；执行仍未验收。",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
         "accepted": false,
@@ -21842,7 +21842,7 @@
         "status": "待讨论",
         "next": "沿原owner补实际原生provider及剩余策略；本批仅定义/合同，不把明确执行拒绝作为完成。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "2026-12-03：固定Spark 4.0.1具体PP定义及必要父类/辅助角色已写入；字段、复制/身份、属性与诊断按源保留。对应默认Planner选择仍未接。既有writeWithV2/driver metrics及新row-level writing任务执行仍未安装；本批不新增Task/wire/提交权威。 用户要求仅写代码：未编译/测试/独立review，未提交或发布；不认证执行完成。",
+        "note": "本轮源码核对：run 已执行 to_batch→write_with_v2、finally 指标回报、成功后刷新；缺 BatchWrite Task/提交消费者与生产 post_driver_metrics。 详见物理节点清单；执行仍未验收。",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
         "accepted": false,
@@ -22049,7 +22049,7 @@
         "status": "待讨论",
         "next": "沿原owner补实际原生provider及剩余策略；本批仅定义/合同，不把明确执行拒绝作为完成。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "2026-12-03：固定Spark 4.0.1具体PP定义及必要父类/辅助角色已写入；字段、复制/身份、属性与诊断按源保留。对应默认Planner选择仍未接。既有writeWithV2/driver metrics及新row-level writing任务执行仍未安装；本批不新增Task/wire/提交权威。 用户要求仅写代码：未编译/测试/独立review，未提交或发布；不认证执行完成。",
+        "note": "本轮源码核对：复用 V2 写入命令顺序；缺由覆盖 Write 生成的 BatchWrite 的生产消费者及 driver 指标发布，普通追加不能替代覆盖。 详见物理节点清单；执行仍未验收。",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
         "accepted": false,
@@ -22256,7 +22256,7 @@
         "status": "待讨论",
         "next": "沿原owner补实际原生provider及剩余策略；本批仅定义/合同，不把明确执行拒绝作为完成。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "2026-12-03：固定Spark 4.0.1具体PP定义及必要父类/辅助角色已写入；字段、复制/身份、属性与诊断按源保留。对应默认Planner选择仍未接。既有writeWithV2/driver metrics及新row-level writing任务执行仍未安装；本批不新增Task/wire/提交权威。 用户要求仅写代码：未编译/测试/独立review，未提交或发布；不认证执行完成。",
+        "note": "本轮源码核对：复用 V2 写入命令顺序；缺动态分区覆盖 Write 的生产消费者及 driver 指标发布，分区替换边界仍由 provider 承担。 详见物理节点清单；执行仍未验收。",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
         "accepted": false,
@@ -22463,7 +22463,7 @@
         "status": "待讨论",
         "next": "沿原owner补实际原生provider及剩余策略；本批仅定义/合同，不把明确执行拒绝作为完成。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "2026-12-03：固定Spark 4.0.1具体PP定义及必要父类/辅助角色已写入；字段、复制/身份、属性与诊断按源保留。对应默认Planner选择仍未接。既有writeWithV2/driver metrics及新row-level writing任务执行仍未安装；本批不新增Task/wire/提交权威。 用户要求仅写代码：未编译/测试/独立review，未提交或发布；不认证执行完成。",
+        "note": "本轮源码核对：writing_task 已按 metadata projection 选择 DataAndMetadataWritingSparkTask 或 DataWritingSparkTask；缺 BatchWrite 路径及 Worker 对所选 writing task 的执行。 详见物理节点清单；执行仍未验收。",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
         "accepted": false,
@@ -22672,7 +22672,7 @@
         "status": "待讨论",
         "next": "沿原owner补实际原生provider及剩余策略；本批仅定义/合同，不把明确执行拒绝作为完成。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "2026-12-03：固定Spark 4.0.1具体PP定义及必要父类/辅助角色已写入；字段、复制/身份、属性与诊断按源保留。对应默认Planner选择仍未接。既有writeWithV2/driver metrics及新row-level writing任务执行仍未安装；本批不新增Task/wire/提交权威。 用户要求仅写代码：未编译/测试/独立review，未提交或发布；不认证执行完成。",
+        "note": "本轮源码核对：writing_task 已缓存带 projections 的 delta task；缺 Worker 对 delta operation/projected row 的消费及 BatchWrite commit/abort。 详见物理节点清单；执行仍未验收。",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
         "accepted": false,
@@ -22881,7 +22881,7 @@
         "status": "待讨论",
         "next": "沿原owner补实际原生provider及剩余策略；本批仅定义/合同，不把明确执行拒绝作为完成。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "2026-12-03：固定Spark 4.0.1具体PP定义及必要父类/辅助角色已写入；字段、复制/身份、属性与诊断按源保留。对应默认Planner选择仍未接。既有writeWithV2/driver metrics及新row-level writing任务执行仍未安装；本批不新增Task/wire/提交权威。 用户要求仅写代码：未编译/测试/独立review，未提交或发布；不认证执行完成。",
+        "note": "本轮源码核对：run 已尝试 write_with_v2(batch_write())，成功后刷新；当前直接落入父类默认拒绝，缺既有 BatchWrite 到 writer factory、选中 attempt 回执与 commit/abort 的生产绑定。 详见物理节点清单；执行仍未验收。",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
         "accepted": false,
@@ -23105,7 +23105,7 @@
         "status": "待讨论",
         "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；不重新讨论跨语言是否必做。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "复核结论：确认当前主链缺少承接；固定源职责：CollectMetrics是用户表达式Observation聚合，Task完成后发布有效值；Debug统计tuple count与每列实际类型，均不能由一般trace替代。；实际已有：项目有日志/trace、执行指标和通用accumulator框架，原数据计算可执行。；确认缺口：生产策略/native-ready/region没有这些数据观测算子，未接源用户指标聚合或per-column runtime-type数据收集。通用Observe RPC不是CollectMetricsExec语义。；待核：需核selected Attempt与重试不重复计、取消/失败发布及数据通路成本；不把观测缺口说成计算主干未实现。；依据：modules/query/execution/src/spark_planner.cpp:34、modules/query/execution/src/query_execution.cpp:334、modules/query/spark_task/src/region.cpp:132、modules/cluster/client/src/cluster.cpp:119；本轮静态复核，未修改实现或运行测试。",
+        "note": "本轮源码核对：列式和广播已委托 child；行执行和 dump_stats 明确拒绝，缺采集行数和每列运行时类型并由调试入口汇总的执行宿主。 详见物理节点清单；执行仍未验收。",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
         "accepted": false,
@@ -23284,7 +23284,7 @@
         "status": "方案成型",
         "next": "围绕已确认缺口补齐最小行为边界，先核当前源码/实测制品差异；执行与验证另行授权。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "固定源核查：metrics, outputPartitioning, doCanonicalize, runtimeStatistics, dataSize, rowCount, promise, completionFuture, timeout, maxBroadcastRows, relationFuture, beforeCollect, beforeBuild, relation；已确认范围：永久广播描述、hashed/identity mode、完整 build RDD 元信息与既有 collection Result Job 消费接通；不把业务载荷经 Master 转发。；确认缺口：最新广播网络报告的关闭后失败通知断言失败，通知/关闭边界尚未闭合；null-aware mode 当前 backend 拒绝。；待核实：完整 timeout/size guard、重用和迟到事件的源等价未逐项证明。；真实消费者/明确门禁：modules/query/execution/src/exchange/broadcast_exchange_exec.cpp:68、modules/query/spark_task/src/native_rdd.cpp:171；已有验证：native_broadcast_join_rdd_execution=failed [source 49935ea3664b]；本轮静态核查，未修改产品实现、构建或运行测试。",
+        "note": "PP 委托 native backend 生成同查询的 build 声明；原 DAG 选中输出后由 NativeJobExecution 收集元数据，DuckDB 在 Worker 消费。现有失败通知用例原先未启用日志尾部缓存，已修正夹具，关闭后的通知次数仍待运行确认。超时、容量及 null-aware Join 准入待独立核验。；已有验证：native_broadcast_join_rdd_execution=failed [source 49935ea3664b] 本轮仅静态核对，未运行测试。",
         "published": true,
         "delivery": "本地已登记 origin/develop-spark=caa92ce4fe2d 含 9 个本节点引用文件；只证明已交部分，不代表完整节点验收。未联网刷新远端。",
         "accepted": false,
@@ -23442,7 +23442,7 @@
         "status": "方案成型",
         "next": "围绕已确认缺口补齐最小行为边界，先核当前源码/实测制品差异；执行与验证另行授权。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "固定源核查：output, supportsColumnar, doCanonicalize, doExecute, doExecuteColumnar, doExecuteBroadcast, updateAttr, originalAttrToNewAttr, outputPartitioning, outputOrdering, verboseStringWithOperatorId, reuse_op_str；已确认范围：永久复用包装、canonical/属性身份映射和委托、ReuseExchangeAndSubquery 实际规则消费者存在；最新限定复用规则测试通过。；确认缺口：普通具体 Subquery/Broadcast-key 收集和默认完整 AQE 不能由包装节点或规则通过推定接通。；待核实：真实多消费者数据执行、缓存共享生命周期与失败取消尚未逐项核实。；真实消费者/明确门禁：modules/query/execution/src/reuse/reuse_exchange_and_subquery.cpp:35、modules/query/execution/src/reused_subquery_exec.cpp:27、modules/query/execution/src/exchange/exchange.cpp:39；已有验证：spark_reuse_exchange_and_subquery=passed [source 49935ea3664b]；本轮静态核查，未修改产品实现、构建或运行测试。",
+        "note": "复用规则生成包装，包装重写输出属性并委托同一 Exchange 的普通、列式和广播入口。真实多消费者共享同一 Task 输出、失败取消及保留期限仍需匹配制品验证。；已有验证：spark_reuse_exchange_and_subquery=passed [source 49935ea3664b] 本轮仅静态核对，未运行测试。",
         "published": true,
         "delivery": "本地已登记 origin/develop-spark=caa92ce4fe2d 含 7 个本节点引用文件；只证明已交部分，不代表完整节点验收。未联网刷新远端。",
         "accepted": false,
@@ -23590,7 +23590,7 @@
         "status": "方案成型",
         "next": "围绕已确认缺口补齐最小行为边界，先核当前源码/实测制品差异；执行与验证另行授权。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "固定源核查：outputPartitioning, writeMetrics, readMetrics, metrics, nodeName, serializer, inputRDD, mapOutputStatisticsFuture, numMappers, numPartitions, getShuffleRDD, runtimeStatistics, dataSize, rowCount；已确认范围：永久 Exchange 描述、Single/合资格 Hash 的实际 ShuffleDependency/封闭 Task/原 writer 与有效输出消费者已接通；Gather 具名网络通过。；确认缺口：native backend 只接 Single 或合资格 Hash；Range/RoundRobin/复杂键与其它分布不能仅凭 PP 存在推为可执行。；待核实：AQE 可变读取布局、所有重试/FetchFailed/取消组合需分开核实。；真实消费者/明确门禁：modules/query/execution/src/exchange/shuffle_exchange_exec.cpp:112、modules/query/spark_task/src/native_rdd.cpp:139；已有验证：native_gather_rdd_execution=passed [source 49935ea3664b]；本轮静态核查，未修改产品实现、构建或运行测试。",
+        "note": "native backend 支持 Single、合资格 Hash，以及安装采样绑定并校验原 Exchange 与实际 parent 的 Range；AQE 有 CoalescedPartitionSpec 读取链。RoundRobin 仍不准入，任意键、其他分区规格及重试/FetchFailed/取消组合尚未验收。；已有验证：native_gather_rdd_execution=passed [source 49935ea3664b] 本轮仅静态核对，未运行测试。",
         "published": true,
         "delivery": "本地已登记 origin/develop-spark=caa92ce4fe2d 含 13 个本节点引用文件；只证明已交部分，不代表完整节点验收。未联网刷新远端。",
         "accepted": false,
@@ -23784,7 +23784,7 @@
         "status": "方案成型",
         "next": "围绕已确认缺口补齐最小行为边界，先核当前源码/实测制品差异；执行与验证另行授权。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "固定源核查：metrics, requiredChildDistribution, mode, outputPartitioning, streamedKeyToBuildKeyMapping, mapping, key, expandOutputPartitioning, doExecute, numOutputRows, broadcastRelation, hashed, keyGenerator, lookupKey；已确认范围：真实 BroadcastExchange→完整 build declaration/collection→streamed 分片→NativeBroadcastJoinPlanningRDD/EP 接线已存在；Inner 两 build、Left/Semi/Anti BuildRight、Right BuildLeft 见当前准入。；确认缺口：最新 Inner/LeftOuter 报告在 broadcast collection failure notification 断言失败；Semi/Anti 真实 Analyzer 先拒绝；BHJ null-aware 在 QE/backend 明确不准入。；待核实：RightOuter 新分支、完整取消/超时/通知一次性和全 build 域当前制品验收待核；既有失败不证明所有正常 Join 行袋都错误。；真实消费者/明确门禁：modules/query/spark_task/src/native_rdd.cpp:171、modules/query/spark_task/src/native_rdd.cpp:194、modules/query/execution/include/lemo/execution/joins/native_broadcast_join.hpp:9；已有验证：native_broadcast_join_rdd_execution=failed [source 49935ea3664b]；native_left_outer_broadcast_join_rdd_execution=failed [source 49935ea3664b]；native_broadcast_nested_loop_join_rdd_execution=failed [source 49935ea3664b]；native_left_outer_broadcast_nested_loop_join_rdd_execution=failed [source 49935ea3664b]；native_left_semi_broadcast_join_rdd_execution=failed [source 49935ea3664b]；本轮静态核查，未修改产品实现、构建或运行测试。",
+        "note": "JoinSelection 已接 hashed broadcast；RDD 校验 mode 与 null-aware 标志一致，Task 编译能传递该标志，DuckDB 使用 MARK 路径。当前 Catalyst read 已准入普通 Semi/Anti；普通、null-aware、空 build 与关闭通知仍需分别验收。；历史验证：native_broadcast_join_rdd_execution=failed [source 49935ea3664b]；native_left_outer_broadcast_join_rdd_execution=failed [source 49935ea3664b]；native_broadcast_nested_loop_join_rdd_execution=failed [source 49935ea3664b]；native_left_outer_broadcast_nested_loop_join_rdd_execution=failed [source 49935ea3664b]；native_left_semi_broadcast_join_rdd_execution=failed [source 49935ea3664b] 本轮仅静态核对。",
         "published": true,
         "delivery": "本地已登记 origin/develop-spark=caa92ce4fe2d 含 17 个本节点引用文件；只证明已交部分，不代表完整节点验收。未联网刷新远端。",
         "accepted": false,
@@ -24070,7 +24070,7 @@
         "status": "方案成型",
         "next": "围绕已确认缺口补齐最小行为边界，先核当前源码/实测制品差异；执行与验证另行授权。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "固定源核查：leftKeys, rightKeys, metrics, simpleStringWithNodeId, opId, requiredChildDistribution, outputPartitioning, outputOrdering, genResultProjection, output, boundCondition, innerJoin, buildRows, joinedRow；已确认范围：真实 BroadcastExchange→完整 build declaration/collection→streamed 分片→NativeBroadcastJoinPlanningRDD/EP 接线已存在；Inner 两 build、Left/Semi/Anti BuildRight、Right BuildLeft 见当前准入。；确认缺口：最新 Inner/LeftOuter 报告在 broadcast collection failure notification 断言失败；Semi/Anti 真实 Analyzer 先拒绝；BHJ null-aware 在 QE/backend 明确不准入。；待核实：RightOuter 新分支、完整取消/超时/通知一次性和全 build 域当前制品验收待核；既有失败不证明所有正常 Join 行袋都错误。；真实消费者/明确门禁：modules/query/spark_task/src/native_rdd.cpp:171、modules/query/spark_task/src/native_rdd.cpp:194、modules/query/execution/include/lemo/execution/joins/native_broadcast_join.hpp:9；已有验证：native_broadcast_join_rdd_execution=failed [source 49935ea3664b]；native_left_outer_broadcast_join_rdd_execution=failed [source 49935ea3664b]；native_broadcast_nested_loop_join_rdd_execution=failed [source 49935ea3664b]；native_left_outer_broadcast_nested_loop_join_rdd_execution=failed [source 49935ea3664b]；native_left_semi_broadcast_join_rdd_execution=failed [source 49935ea3664b]；本轮静态核查，未修改产品实现、构建或运行测试。",
+        "note": "JoinSelection 已接 identity broadcast；RDD 校验完整 build 与 streamed 侧，DuckDB 编译完整 ON。Inner/Cross 双 build、LeftOuter/Semi/Anti BuildRight 和 RightOuter BuildLeft 有源码路径。FullOuter 仍超出该 RDD 的准入，需要跨 streamed 分区汇总 build 侧未匹配行的执行职责。；历史验证：native_broadcast_join_rdd_execution=failed [source 49935ea3664b]；native_left_outer_broadcast_join_rdd_execution=failed [source 49935ea3664b]；native_broadcast_nested_loop_join_rdd_execution=failed [source 49935ea3664b]；native_left_outer_broadcast_nested_loop_join_rdd_execution=failed [source 49935ea3664b]；native_left_semi_broadcast_join_rdd_execution=failed [source 49935ea3664b] 本轮仅静态核对。",
         "published": true,
         "delivery": "本地已登记 origin/develop-spark=caa92ce4fe2d 含 16 个本节点引用文件；只证明已交部分，不代表完整节点验收。未联网刷新远端。",
         "accepted": false,
@@ -24384,7 +24384,7 @@
         "status": "方案成型",
         "next": "围绕已确认缺口补齐最小行为边界，先核当前源码/实测制品差异；执行与验证另行授权。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "固定源核查：joinType, leftKeys, rightKeys, output, metrics, doExecute, numOutputRows, leftResults, rightResults, pair, joiner, filtered, boundCondition, joined；已确认范围：永久双输入节点、JoinSelection、region 与 compile_native_cartesian_product 的 keyless Inner/完整条件编译已有实现。 具名 spark_native_join 报告通过；其断言为本地 Cartesian 的 NULL/重复/空输入/完整条件，不是 M×N Worker 证明。；确认缺口：节点 do_execute 明确要求 native cartesian Task backend；typed backend 无 Cartesian、执行图无已核实的 M×N 配对消费者。；待核实：M×N actual partition/依赖、空父和重复袋及 Worker 路径未验证；局部 cross product 不等于分布式 Cartesian 已闭合。；真实消费者/明确门禁：modules/query/execution/src/joins/cartesian_product_exec.cpp:59、modules/query/spark_task/src/region.cpp:103；已有验证：spark_native_join=passed [source cdd4bf45ea2a]；本轮静态核查，未修改产品实现、构建或运行测试。",
+        "note": "JoinSelection 生成双输入 PP；RDD graph 按左右分区对构造 Task，DuckDB 编译完整 ON 或无条件 CROSS。历史本地断言覆盖 NULL、重复和空输入；实际 M×N Worker 行袋与失败恢复仍待验收。；历史验证：spark_native_join=passed [source cdd4bf45ea2a] 本轮仅静态核对。",
         "published": true,
         "delivery": "本地已登记 origin/develop-spark=caa92ce4fe2d 含 8 个本节点引用文件；只证明已交部分，不代表完整节点验收。未联网刷新远端。",
         "accepted": false,
@@ -24522,7 +24522,7 @@
         "status": "方案成型",
         "next": "围绕已确认缺口补齐最小行为边界，先核当前源码/实测制品差异；执行与验证另行授权。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "固定源核查：metrics, output, outputPartitioning, outputOrdering, validCondForIgnoreDupKey, buildKeysSet, streamedOutputAttrs, validCond, ignoreDuplicatedKey, buildHashedRelation, buildDataSize, buildTime, start, context；已确认范围：双 Hash Shuffle/实际 reducer zip、完整 ON 与 native Join→EP/Worker 已接；Inner、LeftOuter、RightOuter BuildLeft、FullOuter 双 build、Semi/Anti BuildRight 均见源码。最新报告限定 LeftOuter/RightOuter 网络通过。；确认缺口：当前 Analyzer 只准入 Inner/Left/Right/Full，Semi/Anti 在真实 read 入口拒绝；native_join_rdd 实测 exact Hash occurrence 失败；NULL-safe/skew 等仍有明确拒绝。；待核实：FullOuter 新增代码无匹配报告；精确身份失败根因及修补后复验未完成；不能从 UT 失败否定已经通过的两个网络切片。；真实消费者/明确门禁：modules/query/execution/src/joins/shuffled_hash_join_exec.cpp:97、modules/query/spark_task/src/native_rdd.cpp:216、modules/query/native_planning/src/catalyst_analyzer_read.cpp:395、modules/query/spark_task/src/native_rdd_planning.cpp:680；已有验证：native_join_rdd=failed [source 49935ea3664b]；native_left_outer_join_rdd_execution=passed [source 49935ea3664b]；native_right_outer_join_rdd_execution=passed [source 49935ea3664b]；native_left_semi_join_rdd_execution=failed [source 49935ea3664b]；native_left_anti_join_rdd_execution=failed [source 49935ea3664b]；本轮静态核查，未修改产品实现、构建或运行测试。",
+        "note": "Task 仍校验同一 Hash 家族、精确键出现位置与相同 reducer 区间；当前 Catalyst read 已准入普通 Semi/Anti。历史精确键断言失败仍待针对当前制品定位；本轮保留身份校验。FullOuter 两种 build 和 Semi/Anti 需要对应验收。；历史验证：native_join_rdd=failed [source 49935ea3664b]；native_left_outer_join_rdd_execution=passed [source 49935ea3664b]；native_right_outer_join_rdd_execution=passed [source 49935ea3664b]；native_left_semi_join_rdd_execution=failed [source 49935ea3664b]；native_left_anti_join_rdd_execution=failed [source 49935ea3664b] 本轮仅静态核对。",
         "published": true,
         "delivery": "本地已登记 origin/develop-spark=caa92ce4fe2d 含 14 个本节点引用文件；只证明已交部分，不代表完整节点验收。未联网刷新远端。",
         "accepted": false,
@@ -24877,7 +24877,7 @@
         "status": "方案成型",
         "next": "围绕已确认缺口补齐最小行为边界，先核当前源码/实测制品差异；执行与验证另行授权。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "固定源核查：metrics, outputOrdering, leftKeyOrdering, rightKeyOrdering, sameOrderExpressions, getKeyOrdering, requiredOrdering, sameOrderExpressionsSet, requiredChildOrdering, requiredOrders, getSpillThreshold, onlyBufferFirstMatchedRow, getInMemoryThreshold, doExecute；已确认范围：永久 clustered/ordering、Inner/LeftOuter/Semi/Anti 的 native ordered Join RDD/EP 源码接通；局部 Join 算法由 DuckDB 选择，保输出排序合同。；确认缺口：当前生产 NativeReadPlannerBackend.orderable_keys 明确抛错，Inner/LeftOuter 网络报告因此拒绝；Semi/Anti 先受 Analyzer Join kind 门禁；Right/Full/skew 未准入。；待核实：有序 Join Task 封装的 protocol 报告亦失败；需定位其触发与当前版本关系，不把局部编译成功写成默认入口已通。；真实消费者/明确门禁：modules/query/execution/src/joins/sort_merge_join_exec.cpp:97、modules/query/integration/src/native_read_session.cpp:144、modules/query/spark_task/src/native_rdd.cpp:208；已有验证：native_sort_merge_join_rdd_execution=failed [source 49935ea3664b]；native_left_outer_sort_merge_join_rdd_execution=failed [source 49935ea3664b]；native_left_semi_sort_merge_join_rdd_execution=failed [source 49935ea3664b]；task_protocol=failed [source 49935ea3664b]；本轮静态核查，未修改产品实现、构建或运行测试。",
+        "note": "当前生产 orderable_keys 已检查可路由键并调用 DuckDB 排序绑定。Task 接受普通 Inner/Cross、Left/Right/Full Outer、Semi/Anti；Right/Full 已有对应 Task 格式断言源码。局部算法由 DuckDB 选择并保留 PP 输出顺序合同。Skew 仍明确拒绝；旧网络和协议失败需用当前制品复核。；历史验证：native_sort_merge_join_rdd_execution=failed [source 49935ea3664b]；native_left_outer_sort_merge_join_rdd_execution=failed [source 49935ea3664b]；native_left_semi_sort_merge_join_rdd_execution=failed [source 49935ea3664b]；task_protocol=failed [source 49935ea3664b] 本轮仅静态核对。",
         "published": true,
         "delivery": "本地已登记 origin/develop-spark=caa92ce4fe2d 含 14 个本节点引用文件；只证明已交部分，不代表完整节点验收。未联网刷新远端。",
         "accepted": false,
@@ -31773,7 +31773,7 @@
         "published": false,
         "accepted": false,
         "delivery": "同块Join→Window及Aggregate→HAVING→Window入口源码已接，按实际child Attribute/ExprId解析aggregate/grouping窗口键；既有六类输入补ingress/正式compile/双Worker独立SQL断言源码。尚未编译运行，独立完整隔离快照静态复审完成，一处负例异常文本已修正复核，无剩余可操作问题。",
-        "next": "UNION ALL→上层SHJ/SMJ已补配套断言源码及原owner，保HUGEINT键门禁；不可变Git tree源码快照独立静态复审已完成，HUGEINT负例资格边界修订已复核，无剩余可操作问题，全部未编译/测试/runner。后续按原基本SQL边界做终态盘点，运行验收仍开放，见rdd-core.md#native-union-return-bridge。",
+        "next": "首批 PP Window 输入组合状态见 docs/reference/rdd-core.md#pp-window-progress；UNION ALL→上层SHJ/SMJ已补配套断言源码及原owner，保HUGEINT键门禁；不可变Git tree源码快照独立静态复审已完成，HUGEINT负例资格边界修订已复核，无剩余可操作问题，全部未编译/测试/runner。后续按原基本SQL边界做终态盘点，运行验收仍开放，见rdd-core.md#native-union-return-bridge。",
         "note": "复用已接Single/Hash/Narrow、冻结排序与lineage/完整读域；无新公共描述、Stage/Worker协议。原始列逃逸/越界槽/非Attribute键拒绝源码保留；默认/可选清理关闭是未运行compile断言，双Worker矩阵关闭AQE及候选推导，不外推完整生产或运行资格。独立复审正向矩阵仅ROW_NUMBER，分组HAVING后保留组较少，不外推其它函数、类型及复杂多组行为。d7e96db42终端guard已按确认范围移除，复用terminal/原Sort/TopK/Collect；八类ingress/正式compile/网络断言源码与两条过期异常文本已同步，均未编译/运行。范围及证据见rdd-core.md#native-window-terminal-clauses，独立完整隔离快照静态复审已完成，无剩余可操作问题。终端SUM payload配套修正scalar对已认证aggregate Window marker的重复PG暂定类型比较，保真实native类型直到公开bridge；排序键仍限原资格，不放宽HUGEINT/codec或ordered-local完整映射。新增PushProjectionThroughLimit默认/排除与SUM bridge断言源码，全部未运行。同块不同Window规格已按确认范围接入：Builder保序分组/原槽身份/普通参数提取，实际Single或Hash路由子集贯穿binding、WindowSpec、PP/factory/EP；Worker完整G合同与exact恢复不变，不增Stage/Worker协议，不强加Shuffle。新增ingress、physical、正式compile及双Worker独立SQL断言源码，均未编译/运行，完整隔离快照独立静态复审完成，legacy缺省请求兼容与路由负例前置合同修订已复核，无剩余可操作问题；见rdd-core.md#native-window-spec-grouping。Window→上层Aggregate/HAVING已按授权补路由子集与Single grouped Complete源码：Master AggregateSpec可选routing_keys、实际Partial/Final/Complete域、PP/lineage/EP同包修改，复用原Worker协议且不强加Shuffle；新增正式compile/physical及独立SQL网络断言源码，全部未编译/运行，完整隔离快照独立静态复审完成，隐藏分组键及空输入增量亦已复核，无可操作问题，见rdd-core.md#native-window-aggregate-consumers。Window→上层SHJ/SMJ已按授权接入源码：实际Window/PF/Sort父级、完整Hash元组或Single完整域、collector/cutoff/键布局/PP/EP/Task同包承接；复用JoinSpec/SingleJoinSpec及原Worker协议，不增公共描述/阶段，不强加Shuffle。新增正式入口/独立SQL网络断言源码，覆盖原Inner/Left/Right/Full及复合键逆序拒绝，原semi/anti门禁保持；全部未编译/运行，完整隔离快照独立静态复审完成，无可操作问题；底层semi/anti及上层P/F整段编译配套亦已复核，见rdd-core.md#native-window-join-consumers。Window→DISTINCT/集合操作本包为覆盖补强：已核实keyed-chain对Aggregate根（包括仅分组Partial）走原FinalAggregate共享lineage，复用原helper/format54/62与EP同桶重证，产品源码无行为改动。正式compile及独立SQL网络断言源码覆盖六类集合操作、COUNT/MAX BIGINT、nullable/空侧/重排/ALL重数与伪造同型lineage拒绝，全部未编译/运行，完整隔离快照独立静态复审已完成，首轮错误根因结论已撤回，修订后无可操作问题。UNION ALL的原生返回桥已按限定范围接入，其他集合与Hash键资格保原门禁，见rdd-core.md#native-window-set-consumers。UNION ALL返回型桥：Builder先构建两侧实际LP，仅既有HUGEINT/公开DECIMAL(38,0)返回桥位置复用native共同类型/注解及必要Cast；普通列保PG类型、嵌套/派生保实际native值，公开桥仍在最外层，不增公共描述/Worker协议/Stage或Shuffle。Builder/正式compile/双Worker独立SQL断言源码已补，全部未编译/运行，完整隔离快照独立静态复审完成，无可操作问题；其他集合HUGEINT门禁不放开，见rdd-core.md#native-union-return-bridge。UNION ALL→上层Aggregate/HAVING本包仅补断言源码：复用原实际父级cutoff与native参数/Partial-Final状态交接，11类组合覆盖普通键/全局SUM/MAX/COUNT及HAVING、混合/嵌套/NULL/空侧/全空/Single分支；正式compile默认/可选清理关闭、HUGEINT分组与COUNT(DISTINCT)拒绝和失败后复用，双Worker独立SQL袋对照及冻结制品断言均未运行。无产品实现改动，完整隔离源码快照独立静态复审已完成，无剩余可操作问题，父项运行/取消恢复/GC及性能证据缺口保留，见rdd-core.md#native-union-return-bridge。UNION ALL→上层Window本包仅补断言及文档：12类分区/全局聚合、混合/嵌套/NULL/空侧/全空/Single分支、RANGE peers及排名/ROWS前缀组合；Builder核原生参数/frame/最终桥，正式compile默认/可选清理关闭核真实Exchange并恢复片段核HUGEINT参数，双Worker独立SQL袋对照/冻结制品和HUGEINT分区拒绝及失败后复用均仅源码。排名预期不固定ties内不同payload的ROW_NUMBER赋号，无产品改动或资格放宽；不可变Git tree源码快照独立静态复审已完成，frame边界增量亦已复核，无剩余可操作问题，父项运行/取消恢复/GC及性能缺口保留，见rdd-core.md#native-union-return-bridge。UNION ALL→上层SHJ/SMJ本包仅补断言及文档：12类单/双侧Union、混合/嵌套/NULL/空侧/Single分支/复合键/重排/residual ON，Builder保独立ExprId/native类型/Outer NULL与最终桥；正式入口保真实Shuffle cutoff、算法/有序键及恢复payload，双Worker独立SQL袋对照/冻结制品均未运行。Inner/Left/Right/Full覆盖基础/左右空侧/residual，其余profile只Inner；默认/清理关闭、HUGEINT Hash/SMJ资格拒绝及后续合法编译保原边界；原planner可已有合法非Hash路径，不要求整query必拒绝，不新增替代能力。无产品实现/公共描述/协议/Stage扩展；不可变Git tree源码快照独立静态复审已完成，HUGEINT负例资格边界修订已复核，无剩余可操作问题，父项运行/取消恢复/GC/性能缺口保持，后续原范围终态盘点，见rdd-core.md#native-union-return-bridge。",
         "documents": [
           "docs/reference/rdd-core.md#native-general-window-input"
@@ -32155,7 +32155,7 @@
           "translation": "本项目Task数据保持DuckDB DataChunk，原生输入scan/输出批次和PG最终结果编码已实现；存在真实批次交接，不是没有列式计算。",
           "execution": "modules/query/execution/src/spark_plan.cpp:165；modules/query/native_planning/include/lemo/native_planning/fragment.hpp:47；modules/query/native_planning/src/task.cpp:770；modules/frontend/postgres/src/pg/runtime.c:207",
           "verification": "未对齐完整节点专项报告，不是未实现结论",
-          "remaining": "SparkPlan execute_columnar默认拒绝且BatchScan列式路径未接；但不能由此要求新增C++逐行转换，既定单机边界禁止自造行内核。 待核：须确认哪些源模式/转换职责可由单一原生批次体系消除、哪些接口仍要适配；当前不能诚实判全部缺失或完整等价。",
+          "remaining": "002静态复核：默认DuckDB批次链无中间行式消费者，当前无需插入转换。保留定义及执行拒绝，出现具体行式消费者后再评估输入、资源释放和指标合同。 待核：须确认哪些源模式/转换职责可由单一原生批次体系消除、哪些接口仍要适配；当前不能诚实判全部缺失或完整等价。",
           "issue": "OPERATOR-ColumnarToRowExec",
           "parents": [
             "ColumnarToRowTransition",
@@ -32167,7 +32167,7 @@
           "basic_implementation": {
             "classification": "等价映射仍需裁定",
             "at": "2026-11-25T18:44:55+08:00",
-            "basis": "本项目Task数据保持DuckDB DataChunk，原生输入scan/输出批次和PG最终结果编码已实现；存在真实批次交接，不是没有列式计算。 SparkPlan execute_columnar默认拒绝且BatchScan列式路径未接；但不能由此要求新增C++逐行转换，既定单机边界禁止自造行内核。",
+            "basis": "本项目Task数据保持DuckDB DataChunk，原生输入scan/输出批次和PG最终结果编码已实现；存在真实批次交接，不是没有列式计算。 002静态复核：默认DuckDB批次链无中间行式消费者，当前无需插入转换。保留定义及执行拒绝，出现具体行式消费者后再评估输入、资源释放和指标合同。",
             "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
           },
           "followup_kind": "等价映射仍需裁定"
@@ -32182,7 +32182,7 @@
           "translation": "本项目Task数据保持DuckDB DataChunk，原生输入scan/输出批次和PG最终结果编码已实现；存在真实批次交接，不是没有列式计算。",
           "execution": "modules/query/execution/src/spark_plan.cpp:165；modules/query/native_planning/include/lemo/native_planning/fragment.hpp:47；modules/query/native_planning/src/task.cpp:770；modules/frontend/postgres/src/pg/runtime.c:207",
           "verification": "未对齐完整节点专项报告，不是未实现结论",
-          "remaining": "SparkPlan execute_columnar默认拒绝且BatchScan列式路径未接；但不能由此要求新增C++逐行转换，既定单机边界禁止自造行内核。 待核：须确认哪些源模式/转换职责可由单一原生批次体系消除、哪些接口仍要适配；当前不能诚实判全部缺失或完整等价。",
+          "remaining": "002静态复核：默认DuckDB批次链无中间行式消费者，当前无需插入转换。保留定义及执行拒绝，出现具体行式消费者后再评估输入、资源释放和指标合同。 待核：须确认哪些源模式/转换职责可由单一原生批次体系消除、哪些接口仍要适配；当前不能诚实判全部缺失或完整等价。",
           "issue": "OPERATOR-RowToColumnarExec",
           "parents": [
             "RowToColumnarTransition"
@@ -32193,7 +32193,7 @@
           "basic_implementation": {
             "classification": "等价映射仍需裁定",
             "at": "2026-11-25T18:44:55+08:00",
-            "basis": "本项目Task数据保持DuckDB DataChunk，原生输入scan/输出批次和PG最终结果编码已实现；存在真实批次交接，不是没有列式计算。 SparkPlan execute_columnar默认拒绝且BatchScan列式路径未接；但不能由此要求新增C++逐行转换，既定单机边界禁止自造行内核。",
+            "basis": "本项目Task数据保持DuckDB DataChunk，原生输入scan/输出批次和PG最终结果编码已实现；存在真实批次交接，不是没有列式计算。 002静态复核：默认DuckDB批次链无中间行式消费者，当前无需插入转换。保留定义及执行拒绝，出现具体行式消费者后再评估输入、资源释放和指标合同。",
             "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
           },
           "followup_kind": "等价映射仍需裁定"

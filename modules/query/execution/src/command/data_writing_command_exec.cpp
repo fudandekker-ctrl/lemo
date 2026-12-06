@@ -48,8 +48,9 @@ CollectedPlanResult::Ptr DataWritingCommandExec::execute_take(int32_t limit) con
 CollectedPlanResult::Ptr DataWritingCommandExec::execute_tail(int32_t limit) const { return side_effect_result()->tail(limit); }
 CollectedPlanResult::IteratorPtr DataWritingCommandExec::execute_to_iterator() const { return side_effect_result()->to_iterator(); }
 PlanningRDD::Ptr DataWritingCommandExec::do_execute() const {
+    const auto backend = rdd_backend();
     const auto rows = side_effect_result();
-    auto result = rdd_backend()->completed_result_rdd(local_self<SparkPlan>(), rows, 1);
+    auto result = backend->completed_result_rdd(local_self<SparkPlan>(), rows, 1);
     if (!result) throw std::logic_error("completed command result backend returned no single-partition RDD");
     return result;
 }

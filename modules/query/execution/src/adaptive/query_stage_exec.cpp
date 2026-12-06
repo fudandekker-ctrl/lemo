@@ -37,6 +37,11 @@ PlanningRDD::Ptr ShuffleQueryStageExec::do_execute() const {
     // adapt only its positional output view for a ReusedExchange instance.
     return source ? runtime()->get_shuffle_rdd(shuffle(), {}, source, self()) : plan()->execute();
 }
+PlanningRDD::Ptr ShuffleQueryStageExec::do_execute_columnar() const {
+    // Native readers carry batches already. Keep the ordinary reader's
+    // Stage-specific view and its cache when a source was registered.
+    return read_source() ? execute() : QueryStageExec::do_execute_columnar();
+}
 QueryStageExec::GCBase QueryStageExec::prepare_stage(PlanningOwnerAccess &access, int32_t id,
         Ptr plan, std::string class_name, MaterializationOutcome::Ptr outcome, MaterializationPublication::Ptr publication) {
     if (!plan) throw std::invalid_argument("QueryStageExec requires its retained physical plan");

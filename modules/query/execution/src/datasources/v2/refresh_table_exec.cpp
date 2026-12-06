@@ -59,6 +59,9 @@ size_t RefreshTableExec::parameter_hash() const {
     return hash * 31 + access.identity_hash(refresh_cache());
 }
 CollectedPlanResult::Ptr RefreshTableExec::run() const {
-    throw std::logic_error("RefreshTableExec execution is not implemented (definition-only translation)");
+    auto result = CollectedPlanResult::empty(output());
+    catalog()->invalidate_table(*ident());
+    refresh_cache()->apply();
+    return result;
 }
 } // namespace lemo::execution::datasources::v2

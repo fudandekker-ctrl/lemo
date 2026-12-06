@@ -223,14 +223,13 @@ void multi_result_definition() {
         replaced->output()[0]->expr_id() == first_attribute->expr_id(), "MultiResult child replacement changes the selected output");
     check(plan->clone()->fast_equals(*plan), "MultiResult clone preserves its structural definition");
     rejects([&] { make<e::MultiResultExec>(e::SparkPlan::Children{e::SparkPlan::Ptr{}}); });
-    for (const e::SparkPlan::Ptr candidate : e::SparkPlan::Children{empty, plan}) {
-        bool unsupported = false;
-        try { candidate->execute(); }
-        catch (const std::logic_error &error) {
-            unsupported = std::string(error.what()).find("MultiResultExec execution is not implemented") != std::string::npos;
-        }
-        check(unsupported, "definition-only MultiResult execution must fail explicitly");
-    }
+    auto earlier = make<Probe>("multi-result-earlier");
+    auto selected = make<Probe>("multi-result-selected");
+    auto executable = make<e::MultiResultExec>(e::SparkPlan::Children{earlier, selected});
+    check(executable->execute() == selected->execute() &&
+        earlier->state()->rows() == 0 && selected->state()->rows() == 1,
+        "MultiResult executes only the final child and reuses its result");
+    rejects([&] { empty->execute(); }); // This fixture has no native backend for the empty RDD.
 }
 void explain_only_definition() {
     namespace v2 = e::datasources::v2;
@@ -373,13 +372,15 @@ void row_to_columnar_definition() {
         "RowToColumnar child replacement uses the new child's attributes and properties");
     check(plan->clone()->fast_equals(*plan) && plan->expressions().empty() && plan->produced_attributes().empty(),
         "RowToColumnar has only its child parameter and does not produce new attributes");
-    auto mock = make<e::RowToColumnarExec>(empty);
-    rejects([&] { mock->execute(); });
-    rejects([&] { mock->execute_columnar(); });
-    rejects([&] { mock->execute_broadcast_value(); });
-    rejects([&] { mock->metrics(); });
-    check(empty->state()->rows() == 0 && empty->state()->columnar() == 0 && empty->state()->broadcast() == 0,
-        "RowToColumnar mock modes do not execute the child or synthesize conversion results");
+    auto transition = make<e::RowToColumnarExec>(empty);
+    check(transition->execute() == empty->execute() && empty->state()->rows() == 1,
+        "RowToColumnar row entry delegates to the cached child execution");
+    const auto value = transition->execute_broadcast_value();
+    check(value.type() == typeid(std::shared_ptr<lemo::broadcast::Broadcast<int>>) &&
+        empty->state()->broadcast() == 1, "RowToColumnar preserves the child broadcast value");
+    rejects([&] { transition->execute_columnar(); });
+    rejects([&] { transition->metrics(); });
+    check(empty->state()->columnar() == 0, "unimplemented conversion does not execute the child");
 }
 // Abstract-trait probe only. Its leaf shape belongs to the fixture, not to
 // ObjectProducerExec; the real unary consumer below uses the same trait.

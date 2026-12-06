@@ -78,6 +78,13 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_task_region(d::Connec
         }
         for(auto &child:input.children)register_input(*child,reserved);
     };
+    const auto observe = [&](const e::CollectMetricsExec &collector, d::unique_ptr<d::LogicalOperator> child) {
+        auto definition = compile_metrics_aggregation(connection, collector.metric_expressions(), collector.child()->output());
+        require(definition.identity == collector.accumulator()->definition_identity(),
+            "metric binding environment changed before Task compilation");
+        return d::make_uniq<LogicalMetricsFilter>(
+            TaskMetricsBinding{collector.accumulator_id(), std::move(definition)}, std::move(child));
+    };
     std::unordered_set<const e::SparkPlan *> used_inputs;
     std::function<d::unique_ptr<d::LogicalOperator>(const e::SparkPlan::Ptr &)> compile;
     compile=[&](const e::SparkPlan::Ptr &node)->d::unique_ptr<d::LogicalOperator>{
@@ -93,14 +100,23 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_task_region(d::Connec
             used_inputs.insert((node ? &*node : nullptr));validate_layout(*node,*native);return native;
         }
         if (const auto collector = c::CurrentAccess::get().cast<const e::CollectMetricsExec>(node)) {
-            auto child = compile(collector->child());
-            auto definition = compile_metrics_aggregation(connection, collector->metric_expressions(), collector->child()->output());
-            require(definition.identity == collector->accumulator()->definition_identity(), "metric binding environment changed before Task compilation");
-            auto native = d::make_uniq<LogicalMetricsFilter>(TaskMetricsBinding{collector->accumulator_id(), std::move(definition)}, std::move(child));
-            validate_layout(*node, *native); return native;
+            auto native = observe(*collector, compile(collector->child()));
+            validate_layout(*node, *native);
+            return native;
         }
-        if (const auto limit = c::CurrentAccess::get().cast<const e::BaseLimitExec>(node); limit && limit->limit() >= 0)
+        if (const auto limit = c::CurrentAccess::get().cast<const e::BaseLimitExec>(node); limit && limit->limit() >= 0) {
+            const auto collector = native_local_limit_metrics(*limit);
+            if (collector && !boundaries.count(&*collector)) {
+                require(e::exchange::ValidateRequirements::validate_node(*limit),
+                    "Native LocalLimit has unmet physical requirements");
+                // Observe the sliced output. The unchanged LocalLimit schema carries all metric inputs.
+                auto limited = compile_native_limit(*limit, compile(collector->child()));
+                auto native = observe(*collector, std::move(limited));
+                validate_layout(*node, *native);
+                return native;
+            }
             require_native_metrics_full_input(limit->child());
+        }
         if (const auto broadcast=c::CurrentAccess::get().cast<const e::joins::BroadcastHashJoinExec>(node)) {
             require(e::exchange::ValidateRequirements::validate_node(*node),"Native broadcast hash join has unmet physical requirements");
             auto left=compile(broadcast->left());auto right=compile(broadcast->right());

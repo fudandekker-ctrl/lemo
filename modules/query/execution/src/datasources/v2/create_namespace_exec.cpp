@@ -17,6 +17,8 @@
 // Apache Spark 4.0.1 CreateNamespaceExec.scala, fixed
 // 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/datasources/v2/create_namespace_exec.hpp"
+#include "lemo/catalyst/current_user_context.hpp"
+#include "lemo/catalyst/errors/data_type_errors_base.hpp"
 #include <functional>
 
 namespace lemo::execution::datasources::v2 {
@@ -93,6 +95,24 @@ size_t CreateNamespaceExec::parameter_hash() const {
     return hash;
 }
 CollectedPlanResult::Ptr CreateNamespaceExec::run() const {
-    throw std::logic_error("CreateNamespaceExec execution is not implemented (definition-only translation)");
+    auto result = CollectedPlanResult::empty(output());
+    if (catalog()->namespace_exists(namespace_parts())) {
+        if (!if_not_exists()) {
+            const auto name = lemo::sql::errors::DataTypeErrorsBase{}.to_sql_id(namespace_parts());
+            throw catalyst::AnalysisException("SCHEMA_ALREADY_EXISTS", "42P06", {{"schemaName", name}},
+                origin(), "Namespace already exists: " + name);
+        }
+        return result;
+    }
+
+    auto requested = properties();
+    requested.insert_or_assign(catalyst::SupportsNamespaces::PROP_OWNER,
+        catalyst::CurrentUserContext::get_current_user());
+    try {
+        catalog()->create_namespace(namespace_parts(), requested);
+    } catch (const catalyst::AnalysisException &error) {
+        if (!if_not_exists() || error.condition != "SCHEMA_ALREADY_EXISTS") throw;
+    }
+    return result;
 }
 } // namespace lemo::execution::datasources::v2

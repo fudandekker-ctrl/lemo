@@ -17,6 +17,8 @@
 // Apache Spark 4.0.1 RenameTableExec.scala, fixed
 // 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/datasources/v2/rename_table_exec.hpp"
+#include "lemo/catalyst/analysis/name_resolution_error.hpp"
+#include "lemo/catalyst/plans/logical/data_source_v2_relation.hpp"
 
 namespace lemo::execution::datasources::v2 {
 RenameTableExec::GCArgs RenameTableExec::prepare(PlanningOwnerAccess &access,
@@ -67,6 +69,25 @@ size_t RenameTableExec::parameter_hash() const {
     return hash * 31 + access.identity_hash(cache_table());
 }
 CollectedPlanResult::Ptr RenameTableExec::run() const {
-    throw std::logic_error("RenameTableExec execution is not implemented (definition-only translation)");
+    auto result = CollectedPlanResult::empty(output());
+    auto access = catalyst::CurrentAccess::get();
+    const auto target = new_ident()->name_space().empty()
+        ? catalyst::Identifier::of(old_ident()->name_space(), new_ident()->name())
+        : new_ident();
+
+    const auto level = invalidate_cache()->apply();
+    const auto plugin = access.cast<const catalyst::CatalogPlugin>(catalog());
+    if (level && (!*level || !plugin))
+        throw std::logic_error("RenameTableExec recache requires a storage level and catalog plugin");
+    catalog()->invalidate_table(*old_ident());
+    catalog()->rename_table(*old_ident(), *target);
+    if (level) {
+        const auto table = catalog()->load_table(*target);
+        const auto relation = catalyst::DataSourceV2Relation::create(access, table, plugin, target);
+        auto parts = target->name_space();
+        parts.push_back(target->name());
+        cache_table()->apply(session(), relation, catalyst::quote_resolution_name(parts), *level);
+    }
+    return result;
 }
 } // namespace lemo::execution::datasources::v2

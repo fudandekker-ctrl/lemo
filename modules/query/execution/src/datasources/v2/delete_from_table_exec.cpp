@@ -79,6 +79,17 @@ size_t DeleteFromTableExec::parameter_hash() const {
     return hash * 31 + access.identity_hash(refresh_cache());
 }
 CollectedPlanResult::Ptr DeleteFromTableExec::run() const {
-    throw std::logic_error("DeleteFromTableExec execution is not implemented (definition-only translation)");
+    auto result = CollectedPlanResult::empty(output());
+    const auto array = condition();
+    catalyst::SupportsDeleteV2::Predicates predicates;
+    predicates.reserve(array->length());
+    for (int32_t i = 0; i < array->length(); ++i) {
+        const auto predicate = array->apply(i);
+        if (!predicate) throw std::invalid_argument("DeleteFromTableExec requires nonnull predicates");
+        predicates.push_back(predicate);
+    }
+    table()->delete_where(predicates);
+    refresh_cache()->apply();
+    return result;
 }
 } // namespace lemo::execution::datasources::v2

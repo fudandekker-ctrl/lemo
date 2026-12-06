@@ -565,7 +565,8 @@ void NativeTakeOrderedBinding::revalidate(d::Connection &connection, const e::Ta
 
 NativeLimitBinding::GCArgs NativeLimitBinding::prepare(e::PlanningOwnerAccess &access,
         e::PlanningBorrow<const e::BaseLimitExec> node, e::PlanningBorrow<const NativeBatchPlanningRDD> parent) {
-    if (node->limit() >= 0) require_native_metrics_full_input(node->child());
+    if (node->limit() >= 0 && !native_local_limit_metrics(*node))
+        require_native_metrics_full_input(node->child());
     auto actual = access.cast<const e::BaseLimitExec>(clone_native_region(node));
     const auto global = access.cast<const e::GlobalLimitExec>(node);
     const auto scope = global ? NativeLimitScope::Global : NativeLimitScope::Local;

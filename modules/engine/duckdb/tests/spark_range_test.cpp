@@ -167,7 +167,13 @@ void region_and_refusals() {
     constexpr auto low=std::numeric_limits<int64_t>::min(),high=std::numeric_limits<int64_t>::max();
     auto too_large=planning_node<e::RangeExec>(planning_node<c::Range>(low,high,1,1));rejects([&] { compile(connection,too_large,0); },"signed ordinal");
     auto split=planning_node<e::RangeExec>(planning_node<c::Range>(low,high,1,3));
-    check(bool(compile(connection,split,1)),"BigInt total beyond int64 remains supported when selected native partition is within ordinal capacity");
+    for (int32_t partition = 0; partition < split->num_slices(); ++partition)
+        check(bool(compile(connection,split,partition)),
+            "each Range slice remains compilable when the total exceeds the signed ordinal capacity");
+    const auto negative_split = planning_node<e::RangeExec>(planning_node<c::Range>(high,low,-1,3));
+    for (int32_t partition = 0; partition < negative_split->num_slices(); ++partition)
+        check(bool(compile(connection,negative_split,partition)),
+            "descending Range slices must use their own signed ordinal capacity");
 }
 } // namespace
 int main() {

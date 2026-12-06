@@ -17,6 +17,9 @@
 // Apache Spark 4.0.1 MultiResultExec.scala, fixed
 // 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/multi_result_exec.hpp"
+#include "lemo/execution/empty_relation_exec.hpp"
+#include "lemo/execution/spark_plan_rdd_backend.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
 
 namespace lemo::execution {
 MultiResultExec::GCArgs MultiResultExec::prepare(PlanningOwnerAccess &access, Children children) {
@@ -49,8 +52,14 @@ SparkPlan::Ptr MultiResultExec::copy_with_expressions(Expressions replacement) c
     return copy_with_children(Children(children().begin(), children().end()));
 }
 PlanningRDD::Ptr MultiResultExec::do_execute() const {
-    // Definition-only translation. Spark delegates to the last child's RDD,
-    // or creates an empty RDD. Do not simulate either result with a null RDD.
-    throw std::logic_error("MultiResultExec execution is not implemented (definition-only translation)");
+    const auto inputs = children();
+    if (!inputs.empty()) return inputs[inputs.size() - 1]->execute();
+
+    auto access = catalyst::CurrentAccess::get();
+    const auto backend = rdd_backend();
+    const auto logical = catalyst::NodeFactory<catalyst::LocalRelation>::make(access, Attributes{});
+    const auto empty = catalyst::NodeFactory<EmptyRelationExec>::make(access, logical);
+    empty->bind_rdd_backend(backend);
+    return empty->execute();
 }
 } // namespace lemo::execution

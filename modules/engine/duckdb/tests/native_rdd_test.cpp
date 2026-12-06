@@ -611,7 +611,7 @@ void sample_source_domains(const Directory &directory) {
         sql_string(file.string()) + " (FORMAT PARQUET,ROW_GROUP_SIZE 2048)");
     const auto fixed = discover_parquet_table({file,file});
     d::DuckDB oracle_database(nullptr); d::Connection connection(oracle_database);
-    for (double fraction : {0.0,0.5,1.0}) for (unsigned shape = 0; shape < 8; ++shape) {
+    for (double fraction : {0.0,0.5,1.0}) for (unsigned shape = 0; shape < 9; ++shape) {
         auto services = Services::create(directory.path / ("sample-" + std::to_string(fraction) + "-" + std::to_string(shape)));
         e::PlanningHeapHost heap; std::shared_ptr<NativeNarrowRDD> core;
         heap.invoke([&](e::PlanningOwnerAccess &) {
@@ -648,6 +648,10 @@ void sample_source_domains(const Directory &directory) {
                 e::ProjectExec::NamedList{consumer->output()[0],consumer->output()[1],consumer->output()[2]}, consumer);
             if (shape >= 2 && shape < 7) consumer = test::native_rdd::make<e::LocalLimitExec>(shape == 4 ? 0 : 7, consumer);
             if (shape == 5) consumer = sorted(consumer);
+            if (shape == 8) {
+                auto predicate = test::native_rdd::make<c::IsNotNull>(consumer->output()[0]);
+                consumer = test::native_rdd::make<e::FilterExec>(predicate, consumer);
+            }
             consumer->bind_rdd_backend(backend);
             sampled = test::native_rdd::cast<NativeNarrowPlanningRDD>(consumer->execute());
             if (shape == 7) {
@@ -692,6 +696,7 @@ void sample_source_domains(const Directory &directory) {
             if (shape >= 2 && shape < 7) oracle_sql = "SELECT * FROM (" + oracle_sql + ") LIMIT " + (shape == 4 ? "0" : "7");
             if (shape == 5) oracle_sql = "SELECT * FROM (" + oracle_sql + ")" + ordering;
             if (shape == 7) oracle_sql = "SELECT 1::BIGINT FROM (" + oracle_sql + ")";
+            if (shape == 8) oracle_sql = "SELECT * FROM (" + oracle_sql + ") WHERE value IS NOT NULL";
             auto expected = connection.Query(oracle_sql);
             if (expected->HasError()) expected->ThrowError();
             Rows oracle;
@@ -713,6 +718,7 @@ void collect_metrics(const Directory &directory) {
     auto services = Services::create(directory.path / "metrics");
     e::AggregatingAccumulator::NativePtr accumulator;
     std::shared_ptr<NativeNarrowRDD> core;
+    std::shared_ptr<NativeNarrowRDD> limited_core;
     e::PlanningHeapHost heap;
     heap.invoke([&](e::PlanningOwnerAccess &) {
         auto root = util::ThreadContext::bind_root();
@@ -763,15 +769,36 @@ void collect_metrics(const Directory &directory) {
         check(ordering.size() == original.size(), "metrics changed ordering width");
         for (size_t i = 0; i < ordering.size(); ++i)
             check(ordering[i]->fast_equals(*original[i]), "metrics changed business ordering");
-        auto cutoff = test::native_rdd::make<e::LocalLimitExec>(1, plan); cutoff->bind_rdd_backend(backend);
+        auto cutoff = test::native_rdd::make<e::LocalLimitExec>(0, plan); cutoff->bind_rdd_backend(backend);
         auto projected = test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{plan->output()[0]}, plan);
         projected->bind_rdd_backend(backend);
         rejects([&] { cutoff->execute(); }, "short-circuit consumer");
+        auto limited = test::native_rdd::make<e::LocalLimitExec>(1, plan);
+        limited->bind_rdd_backend(backend);
+        limited_core = test::native_rdd::export_core<NativeNarrowRDD>(
+            test::native_rdd::cast<NativeNarrowPlanningRDD>(limited->execute()));
         auto rdd = test::native_rdd::cast<NativeNarrowPlanningRDD>(projected->execute());
         core = test::native_rdd::export_core<NativeNarrowRDD>(rdd);
     });
     heap.collect(); heap.close();
-    // Actual frozen native pipeline runs after planning ownership is gone.
+    // Actual frozen native pipelines run after planning ownership is gone.
+    auto limited_metrics = std::dynamic_pointer_cast<e::AggregatingAccumulator>(accumulator->copy_and_reset());
+    Rows limited_rows;
+    for (int32_t p = 0; p < 2; ++p) {
+        auto task = std::make_shared<Context>(p, 2); TaskContextScope scope(task);
+        auto iterator = limited_core->compute(*limited_core->partitions()->at(p), *task);
+        const auto rows = drain(iterator);
+        limited_rows.insert(limited_rows.end(), rows.begin(), rows.end());
+        task->mark_task_completed(); iterator.reset();
+        const auto candidates = task->completed_native_metrics();
+        check(candidates.size() == 1, "LocalLimit lost its metric contribution");
+        auto update = limited_metrics->native_metric_update(candidates.front().definition, candidates.front().state);
+        limited_metrics->merge_node(*update);
+    }
+    const auto observed = limited_metrics->value();
+    check(limited_rows == Rows({"0", "3"}) && observed->GetValue(0, 0).ToString() == "2" &&
+        observed->GetValue(1, 0).ToString() == "3",
+        "LocalLimit metrics must observe only the rows returned from each partition");
     Rows business;
     for (int32_t p = 0; p < 2; ++p) {
         auto task = std::make_shared<Context>(p, 2); TaskContextScope scope(task);

@@ -17,6 +17,7 @@
 // Apache Spark 4.0.1 DropTableExec.scala, fixed
 // 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/datasources/v2/drop_table_exec.hpp"
+#include "lemo/catalyst/catalog/catalog_errors.hpp"
 
 namespace lemo::execution::datasources::v2 {
 DropTableExec::GCArgs DropTableExec::prepare(PlanningOwnerAccess &access,
@@ -63,6 +64,21 @@ size_t DropTableExec::parameter_hash() const {
     return hash * 31 + access.identity_hash(invalidate_cache());
 }
 CollectedPlanResult::Ptr DropTableExec::run() const {
-    throw std::logic_error("DropTableExec execution is not implemented (definition-only translation)");
+    auto result = CollectedPlanResult::empty(output());
+    if (catalog()->table_exists(*ident())) {
+        invalidate_cache()->apply();
+        if (purge()) {
+            (void)catalog()->purge_table(*ident());
+        } else {
+            (void)catalog()->drop_table(*ident());
+        }
+    } else if (!if_exists()) {
+        auto qualified = ident()->name_space();
+        const auto plugin = catalyst::CurrentAccess::get().cast<const catalyst::CatalogPlugin>(catalog());
+        if (plugin) qualified.insert(qualified.begin(), plugin->name());
+        qualified.push_back(ident()->name());
+        throw catalyst::NoSuchTableException(qualified);
+    }
+    return result;
 }
 } // namespace lemo::execution::datasources::v2

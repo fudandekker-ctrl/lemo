@@ -88,12 +88,12 @@ SparkPlan::Ptr RowToColumnarExec::copy_with_expressions(Expressions replacement)
     return copy_with_children({child()});
 }
 PlanningRDD::Ptr RowToColumnarExec::do_execute() const {
-    throw std::logic_error("RowToColumnarExec row execution is not implemented (definition-only translation)");
+    return child()->execute();
 }
 PlanningRDD::Ptr RowToColumnarExec::do_execute_columnar() const {
     throw std::logic_error("RowToColumnarExec columnar execution is not implemented (definition-only translation)");
 }
 std::any RowToColumnarExec::do_execute_broadcast() const {
-    throw std::logic_error("RowToColumnarExec broadcast execution is not implemented (definition-only translation)");
+    return child()->execute_broadcast_payload();
 }
 } // namespace lemo::execution

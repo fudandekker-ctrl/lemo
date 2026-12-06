@@ -17,6 +17,7 @@
 // Apache Spark 4.0.1 AlterTableExec.scala, fixed
 // 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/datasources/v2/alter_table_exec.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
 
 namespace lemo::execution::datasources::v2 {
 AlterTableExec::GCArgs AlterTableExec::prepare(PlanningOwnerAccess &access,
@@ -70,6 +71,15 @@ size_t AlterTableExec::parameter_hash() const {
     return hash;
 }
 CollectedPlanResult::Ptr AlterTableExec::run() const {
-    throw std::logic_error("AlterTableExec execution is not implemented (definition-only translation)");
+    auto result = CollectedPlanResult::empty(output());
+    const auto requested = changes();
+    try {
+        (void)catalog()->alter_table(*ident(), requested);
+    } catch (const std::invalid_argument &error) {
+        if (dynamic_cast<const catalyst::PlanningFailureSource *>(&error)) throw;
+        throw catalyst::AnalysisException("_LEGACY_ERROR_TEMP_2045", "0A000",
+            {{"message", error.what()}}, origin(), error.what(), std::current_exception());
+    }
+    return result;
 }
 } // namespace lemo::execution::datasources::v2

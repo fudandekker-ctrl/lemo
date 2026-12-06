@@ -555,8 +555,9 @@ void ordinary_shuffle_reader() {
     const auto stage=make<aq::ShuffleQueryStageExec>(70,shuffle,shuffle->canonicalized(),
         aq::NativeShuffleRuntime::make(c::qualify_native(issued.runtime)),issued.outcome,aq::MaterializationPublication::Ptr{},source);
     const auto reused=cast<aq::ShuffleQueryStageExec>(stage->new_reuse_instance(71,{attribute()}));
-    check(stage->execute()==source && reused->execute()==source && reused->execute()==source,
-        "ordinary Stage/reuse must forward its exact registered reader without submitting work");
+    check(stage->execute_columnar()==source && reused->execute()==source &&
+        stage->execute()==source && reused->execute_columnar()==source,
+        "ordinary and columnar Stage/reuse must share the registered reader regardless of entry order");
     auto &runtime=static_cast<aq::ShuffleExchangeRuntime &>(*issued.runtime);
     rejects([&]{runtime.get_shuffle_rdd(shuffle,{},foreign,stage);});
     rejects([&]{runtime.get_shuffle_rdd(shuffle,{},source,input);});

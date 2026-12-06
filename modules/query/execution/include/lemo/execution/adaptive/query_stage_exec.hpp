@@ -221,6 +221,7 @@ public:
     void Trace(cppgc::Visitor *visitor) const override { ExchangeQueryStageExec::Trace(visitor); fields_.Trace(visitor); }
 protected:
     PlanningRDD::Ptr do_execute() const override;
+    PlanningRDD::Ptr do_execute_columnar() const override;
     MaterializationFuture do_materialize() const override;
     void do_cancel(const std::string &) const override;
     Ptr copy_with_children(Children) const override;

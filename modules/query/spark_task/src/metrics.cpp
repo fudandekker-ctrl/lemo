@@ -27,6 +27,13 @@ void require_native_metrics_full_input(e::SparkPlan::Ptr node) {
         throw std::invalid_argument("native metrics before a short-circuit consumer require demand-aware observation");
     for (auto child : node->children()) require_native_metrics_full_input(child);
 }
+execution::PlanningBorrow<const execution::CollectMetricsExec> native_local_limit_metrics(
+        const execution::BaseLimitExec &limit) {
+    if (limit.limit() <= 0 || !dynamic_cast<const execution::LocalLimitExec *>(&limit)) return {};
+    const auto collector = c::CurrentAccess::get().cast<const execution::CollectMetricsExec>(limit.child());
+    if (collector) require_native_metrics_full_input(collector->child());
+    return collector;
+}
 namespace {
 void require(bool value, const char *message) { if (!value) throw std::invalid_argument(message); }
 d::unique_ptr<d::Expression> bind_columns(d::unique_ptr<d::Expression> expression,

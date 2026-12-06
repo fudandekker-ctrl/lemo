@@ -55,6 +55,8 @@ size_t TruncateTableExec::parameter_hash() const {
     return access.identity_hash(table()) * 31 + access.identity_hash(refresh_cache());
 }
 CollectedPlanResult::Ptr TruncateTableExec::run() const {
-    throw std::logic_error("TruncateTableExec execution is not implemented (definition-only translation)");
+    auto result = CollectedPlanResult::empty(output());
+    if (table()->truncate_table()) refresh_cache()->apply();
+    return result;
 }
 } // namespace lemo::execution::datasources::v2

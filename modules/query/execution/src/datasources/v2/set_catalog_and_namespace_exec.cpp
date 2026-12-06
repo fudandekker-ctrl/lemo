@@ -78,6 +78,9 @@ size_t SetCatalogAndNamespaceExec::parameter_hash() const {
     return hash;
 }
 CollectedPlanResult::Ptr SetCatalogAndNamespaceExec::run() const {
-    throw std::logic_error("SetCatalogAndNamespaceExec execution is not implemented (definition-only translation)");
+    auto result = CollectedPlanResult::empty(output());
+    if (const auto name = catalog_name()) catalog_manager()->set_current_catalog(*name);
+    if (const auto parts = namespace_parts()) catalog_manager()->set_current_namespace(*parts);
+    return result;
 }
 } // namespace lemo::execution::datasources::v2

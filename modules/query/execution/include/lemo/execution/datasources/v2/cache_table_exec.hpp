@@ -21,6 +21,7 @@ protected:
     BaseCacheTableExec(PlanningOwnerAccess &access, BaseGCArgs &&args) noexcept
         : LeafV2CommandExec(access, std::move(args.children), std::move(args.origin), args.session) {}
     CacheTableCommandHost::Ptr command_host() const;
+    void cache_table(CacheTableCommandHost::Ptr) const;
     CollectedPlanResult::Ptr run() const override;
     Expressions expression_arguments() const final { return {}; }
 };

@@ -73,7 +73,12 @@ size_t options_hash(const BaseCacheTableExec::Options &options) {
 }
 CacheTableCommandHost::Ptr BaseCacheTableExec::command_host() const { return host_for(session()); }
 CollectedPlanResult::Ptr BaseCacheTableExec::run() const {
-    auto host = command_host();
+    const auto host = command_host();
+    const auto result = empty_result(host);
+    cache_table(host);
+    return result;
+}
+void BaseCacheTableExec::cache_table(CacheTableCommandHost::Ptr host) const {
     const c::CaseInsensitiveStringMap normalized_options(options());
     const auto requested = normalized_options.get("storagelevel");
     const auto level = requested ? storage::StorageLevel::from_string(upper_storage_name(*requested)) :
@@ -105,7 +110,6 @@ CollectedPlanResult::Ptr BaseCacheTableExec::run() const {
             std::rethrow_exception(error);
         }
     }
-    return empty_result(host);
 }
 CacheTableExec::GCArgs CacheTableExec::prepare(PlanningOwnerAccess &access, QueryExecutionSession::Ptr session,
         LogicalPtr relation, std::vector<std::string> identifier, bool lazy, Options options) {
@@ -135,8 +139,9 @@ BaseCacheTableExec::LogicalPtr CacheTableAsSelectExec::plan_to_cache() const {
 }
 CollectedPlanResult::Ptr CacheTableAsSelectExec::run() const {
     const auto host = command_host();
+    const auto result = empty_result(host);
     host->create_local_temp_view(session(),CacheTableTempView{c::TableIdentifier(temp_view_name()),query(),original_text(),referred_temp_functions()});
-    try { return BaseCacheTableExec::run(); }
+    try { cache_table(host); }
     catch (const lemo::Cancelled &) { throw; }
     catch (const util::EventLoopInterrupted &) { throw; }
     catch (const std::bad_alloc &) { throw; }
@@ -148,6 +153,7 @@ CollectedPlanResult::Ptr CacheTableAsSelectExec::run() const {
         });
         std::rethrow_exception(error);
     }
+    return result;
 }
 SparkPlan::Ptr CacheTableAsSelectExec::copy_with_children(Children children) const {
     require_leaf(children); auto access = c::CurrentAccess::get();
@@ -169,8 +175,9 @@ UncacheTableExec::GCArgs UncacheTableExec::prepare(PlanningOwnerAccess &access, 
     return {capture_origin(),prepare_children(access,{}),prepare_session(access,session),{access.member(relation),cascade}};
 }
 CollectedPlanResult::Ptr UncacheTableExec::run() const {
+    const auto result = empty_result(host_for(session()));
     manager_for(session())->uncache_query(session(),relation(),cascade());
-    return empty_result(host_for(session()));
+    return result;
 }
 SparkPlan::Ptr UncacheTableExec::copy_with_children(Children children) const {
     require_leaf(children); auto access = c::CurrentAccess::get();

@@ -959,6 +959,17 @@ r5崩溃栈与夹具寿命补齐（未重验）：query ingress在ranking_window
 
 已补断言源码：ingress核同块Join、grouping及aggregate-slot窗口键、真实HAVING Filter位于Aggregate与Window之间，拒绝raw列逃逸、越界槽及非Attribute键；正式compile在默认/可选清理关闭下核六类输入产物；现有双Worker聚合窗口用例追加这六类描述的独立SQL双向EXCEPT ALL袋对照，覆盖重复文件、Join NULL扩展及COUNT HAVING过滤，冻结产物不变。原父域/伪造lineage/缺桶/错端口拒绝继续由既有消费者承担，本轮没有新增其运行证据。仅新增断言源码不代表验证通过，运行仍待授权。跨Worker、取消/FetchFailed/迟到代、GC寿命与性能未由本次静态核查证明。
 
+<a id="pp-window-progress"></a>
+#### PP 完善进度：Window 输入组合
+
+每行跟踪一个可独立验收的查询形态。实现列使用「待核、缺实现、缺接线、已接待验、已验收」，并在运行证据列注明实际场景、制品与报告。历史通过记录只适用于其原场景与制品。
+
+| 查询形态 | LP → PP | PP → RDD / Task | Task → DuckDB | 运行证据 | 下一步 |
+|---|---|---|---|---|---|
+| 固定来源 → 排名 Window | 已接待验：固定来源和直接窗口键 | 已接待验：完整 Single 或 Hash 输入，保留必要排序 | 已接待验：原生排名窗口及输出排序 | 有历史限定通过记录，见[固定来源基线](#native-hash-window-rdd)及 [PG 入口证据](planning-kernel.md#native-pg-hash-ranking-window) | 复用同场景作为新制品的对照 |
+| 同块 Join → Window | 已接待验：从 Join 实际输出解析窗口列 | 已接待验：按实际父级分布和排序准备，校验完整读域 | 已接待验：复用原生窗口计算，保留 Join 的可空输出 | 已有正式编译与双 Worker 独立 SQL 袋对照断言，当前无运行结果 | 聚焦验收普通 Join、外连接 NULL 扩展和空输入，检查已满足分布时是否复用 |
+| 同块 Aggregate／HAVING → Window | 已接待验：从实际分组输出及聚合槽解析窗口列，HAVING 先于 Window | 已接待验：复用合法 Single／Hash 父域及必要排序 | 已接待验：原生窗口消费聚合后数据 | 已有正式编译与双 Worker 独立 SQL 袋对照断言，当前无运行结果 | 聚焦验收分组与聚合槽、HAVING 过滤及空输入，核结果和完整读域 |
+
 **固定源依据与差异。** 实读Spark4.0.1 commit`29434ea766b0fc3c3bf6eaadb43a8f931133649e`的WindowExecBase.scala、WindowExec.scala、EnsureRequirements.scala的分布已满足分支，以及Analyzer.scala::ExtractWindowExpressions的聚合/非聚合与HAVING路径：先Aggregate、再HAVING Filter、再Window和最终Project，Window不规定child必须scan；实读DataFrameWindowFunctionsSuite相关窗口/聚合片段，未运行上游suite。采用其阶段/作用域与完整分布排序约束，不迁JVM窗口循环；局部计算仍复用固定DuckDB原生构图。本轮已按确认范围修改源码及断言，未编译、未运行测试或runner；完整隔离快照独立静态复审已完成：一处前置validator异常文本断言已修正并复核，未发现剩余可操作问题；新增正向矩阵仅ROW_NUMBER，不能外推更多函数/类型。typed空域、取消恢复、GC寿命及性能仍待后续授权验证，不以本轮六类断言源码关闭父问题全部证据缺口。
 
 <a id="native-window-set-consumers"></a>

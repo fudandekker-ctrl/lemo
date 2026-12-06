@@ -17,6 +17,7 @@
 // Apache Spark 4.0.1 AlterNamespaceSetPropertiesExec.scala, fixed
 // 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/datasources/v2/alter_namespace_set_properties_exec.hpp"
+#include "lemo/catalyst/catalog/namespace_change.hpp"
 #include <functional>
 
 namespace lemo::execution::datasources::v2 {
@@ -95,6 +96,12 @@ size_t AlterNamespaceSetPropertiesExec::parameter_hash() const {
     return hash;
 }
 CollectedPlanResult::Ptr AlterNamespaceSetPropertiesExec::run() const {
-    throw std::logic_error("AlterNamespaceSetPropertiesExec execution is not implemented (definition-only translation)");
+    auto result = CollectedPlanResult::empty(output());
+    std::vector<std::shared_ptr<const catalyst::NamespaceChange>> changes;
+    changes.reserve(props().size());
+    for (const auto &[property, value] : props())
+        changes.push_back(std::make_shared<const catalyst::NamespaceChange::SetProperty>(property, value));
+    catalog()->alter_namespace(namespace_parts(), changes);
+    return result;
 }
 } // namespace lemo::execution::datasources::v2

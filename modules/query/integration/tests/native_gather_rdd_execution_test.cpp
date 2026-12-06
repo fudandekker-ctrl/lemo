@@ -1002,7 +1002,8 @@ void check_broadcast_job_lifecycle(const NativeRDDExecution &execution,const fs:
     for(bool cancel:{false,true}) {
         const auto path=directory/(cancel?"cancel":"complete");fs::create_directories(path);
         auto outputs=std::make_shared<StageOutputTracker>(snapshot,snapshot->query(),snapshot->sha256(),path);
-        AsyncLogFile log(path/"events.log");
+        constexpr size_t event_tail_bytes = 1U << 20;
+        AsyncLogFile log(path/"events.log", event_tail_bytes);
         NativeJobExecution owner(execution.query.native_job,snapshot,outputs,log);
         std::shared_ptr<const scheduler::ActiveJob> final_job;
         try {
@@ -1039,7 +1040,7 @@ void check_broadcast_job_lifecycle(const NativeRDDExecution &execution,const fs:
                     result->job_ids.empty() && collection->job_ids.empty(),"broadcast cancellation retained Job/Stage backlinks");
             }
             drain_logging();
-            const auto events=log.tail(1U<<20);const std::string failure="native_broadcast_job_failed";
+            const auto events=log.tail(event_tail_bytes);const std::string failure="native_broadcast_job_failed";
             const auto first=events.find(failure);
             check(cancel?(first!=std::string::npos && events.find(failure,first+failure.size())==std::string::npos):
                 first==std::string::npos,"broadcast collection failure notification was lost or repeated after close");

@@ -17,6 +17,7 @@
 // Apache Spark 4.0.1 DropNamespaceExec.scala, fixed
 // 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/datasources/v2/drop_namespace_exec.hpp"
+#include "lemo/catalyst/catalog/supports_namespaces.hpp"
 #include <functional>
 
 namespace lemo::execution::datasources::v2 {
@@ -71,6 +72,16 @@ size_t DropNamespaceExec::parameter_hash() const {
     return hash * 31 + size_t(cascade());
 }
 CollectedPlanResult::Ptr DropNamespaceExec::run() const {
-    throw std::logic_error("DropNamespaceExec execution is not implemented (definition-only translation)");
+    const auto namespaces = catalyst::CurrentAccess::get().cast<const catalyst::SupportsNamespaces>(catalog());
+    if (!namespaces) throw catalyst::UnsupportedMetadataOperation("catalog does not support namespaces");
+    auto result = CollectedPlanResult::empty(output());
+    if (namespaces->namespace_exists(namespace_parts())) {
+        (void)namespaces->drop_namespace(namespace_parts(), cascade());
+    } else if (!if_exists()) {
+        auto qualified = namespace_parts();
+        qualified.insert(qualified.begin(), catalog()->name());
+        throw catalyst::NoSuchNamespaceException(qualified);
+    }
+    return result;
 }
 } // namespace lemo::execution::datasources::v2
