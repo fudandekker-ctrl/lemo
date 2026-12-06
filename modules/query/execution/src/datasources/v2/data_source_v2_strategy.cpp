@@ -22,6 +22,7 @@
 #include "lemo/execution/datasources/v2/create_namespace_exec.hpp"
 #include "lemo/execution/datasources/v2/describe_namespace_exec.hpp"
 #include "lemo/execution/datasources/v2/describe_table_exec.hpp"
+#include "lemo/execution/datasources/v2/describe_column_exec.hpp"
 #include "lemo/execution/datasources/v2/show_namespaces_exec.hpp"
 #include "lemo/execution/datasources/v2/alter_namespace_set_properties_exec.hpp"
 #include "lemo/execution/datasources/v2/drop_table_exec.hpp"
@@ -149,6 +150,15 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
             throw UnsupportedQueryExecutionPath("DESCRIBE TABLE PARTITION is not supported for V2 tables");
         return {c::NodeFactory<DescribeTableExec>::make(access, active_session(), describe->output(),
             resolved->table(), describe->is_extended())};
+    }
+    if (const auto describe = access.cast<const c::DescribeColumn>(plan)) {
+        const auto resolved = access.cast<const c::ResolvedTable>(describe->relation());
+        if (!resolved) return {};
+        const auto column = access.cast<const c::Attribute>(describe->column());
+        if (!column)
+            throw UnsupportedQueryExecutionPath("DESCRIBE TABLE COLUMN does not support nested fields");
+        return {c::NodeFactory<DescribeColumnExec>::make(access, active_session(), describe->output(),
+            column, describe->is_extended(), resolved->table())};
     }
     if (const auto show = access.cast<const c::ShowNamespaces>(plan)) {
         const auto resolved = access.cast<const c::ResolvedNamespace>(show->namespace_plan());
