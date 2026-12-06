@@ -334,6 +334,10 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         if (access.cast<const c::ResolvedTable>(command->child()))
             throw UnsupportedQueryExecutionPath("ALTER TABLE SET SERDE PROPERTIES is not supported for V2 tables");
     }
+    if (const auto command = access.cast<const c::RecoverPartitions>(plan)) {
+        if (access.cast<const c::ResolvedTable>(command->child()))
+            throw UnsupportedQueryExecutionPath("ALTER TABLE RECOVER PARTITIONS is not supported for V2 tables");
+    }
     if (const auto repair = access.cast<const c::RepairTable>(plan)) {
         if (access.cast<const c::ResolvedTable>(repair->child()))
             throw UnsupportedQueryExecutionPath("REPAIR TABLE is not supported for V2 tables");
