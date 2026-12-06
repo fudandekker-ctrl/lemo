@@ -111,6 +111,7 @@
 | 93 | `WithCTE` | InlineCTE / ReplaceCTERefWithRepartition | 符合内联条件的定义直接展开；保留的 WithCTE 由 SparkOptimizer 的 Replace CTE with Repartition 批次消费。 本轮静态核对，未编译或运行。 |
 | 94 | `CTERelationDef` | 定义子树或 Repartition 系列 → ShuffleExchangeExec | 按 CTE ID 保存定义后的替代计划。普通策略按需使用 RepartitionByExpression；生产读 profile 使用带 CTE 身份的单分区 Repartition。 本轮静态核对，未编译或运行。 |
 | 95 | `CTERelationRef` | 替代子树，必要时 ProjectExec | 按 CTE ID 使用原定义的替代计划；输出身份不一致时先去重属性身份，再用 Project 恢复引用侧的名称和 ExprId。 本轮静态核对，未编译或运行。 |
+| 96 | `UnionLoop` | 待物理消费者 | ResolveWithCTE 和受限 Catalyst ingress 都能构造 anchor/recursive 两分支；默认策略无循环 PP，须有按 loop ID 管理迭代、终止和递归输入的物理消费者，不能用普通 UnionExec 替代。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
