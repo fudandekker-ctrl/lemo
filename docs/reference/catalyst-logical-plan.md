@@ -167,6 +167,7 @@
 | 149 | `HiveTableRelation` | HiveTableScanExec | 阻塞。固定 Spark HiveTableScans 用 PhysicalOperation 取投影和过滤、规范化确定性谓词并提取分区裁剪。现有 PP 接受原 HiveTableRelation，但策略未注册，缺 Hive Session 对应扫描策略及 cast factory 的实际装配。 本轮静态核对，未编译或运行。 |
 | 150 | `UnresolvedRelation` | 解析后的关系 → 对应扫描 PP | CTESubstitution 可先替换 CTE 引用；Analyzer 的 ResolveRelations 或单遍 Resolver 查找具体关系。PP 由解析后的关系决定，未找到关系时保持分析失败。V1 关系的扫描限制见 LogicalRelation。 本轮静态核对，未编译或运行。 |
 | 151 | `RelationTimeTravel` | 解析后的版本关系 → 对应扫描 PP | 阻塞。固定 Spark 将时间或版本规格传给关系解析。本地 RelationResolution 接受 TimeTravelSpec，但 Analyzer 的 ResolveRelations 显式排除外层 time-travel 描述，缺将规格传入该入口的分析接线。 本轮静态核对，未编译或运行。 |
+| 152 | `UnresolvedSubqueryColumnAliases` | Project → ProjectExec | ResolveSubqueryColumnAliases 对已解析 child 校验列数，按输出位置构造 Alias 和 Project。单遍 Resolver 也有独立分支；保留的投影交给 BasicOperators。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
