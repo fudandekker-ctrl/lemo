@@ -294,6 +294,7 @@
 | 276 | `ExceptionHandler` | 处理体语句 PP | 阻塞。缺脚本异常匹配及 EXIT/CONTINUE 恢复控制。 本轮静态核对，未编译或运行。 |
 | 277 | `ShowViews` | ShowViewsCommand → ExecutedCommandExec | 阻塞。旧命令已有物理分派，缺按 ResolvedNamespace 选择旧 catalog 并生成命令的分析路径。 本轮静态核对，未编译或运行。 |
 | 278 | `RefreshFunction` | RefreshFunctionCommand → ExecutedCommandExec | 阻塞。旧命令已有物理分派，缺从已解析函数生成对应刷新命令的分析路径。 本轮静态核对，未编译或运行。 |
+| 279 | `DescribeFunction` | DescribeFunctionCommand → ExecutedCommandExec | 阻塞。已解析函数描述可作为输入，缺根据函数类别转换为描述命令的分派。 本轮静态核对，未编译或运行。 |
 
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
