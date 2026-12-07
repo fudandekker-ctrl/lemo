@@ -1638,7 +1638,7 @@ Worker 准入后，原 Coordinator 调用 source observer 的 validate_source_re
 
 用户已确认按固定 Spark 实现推进；不再将普通源码机制翻译／必要适配列为待确认阻塞。当前已写入共用 `execution::shuffle_partition_range`，严格按 ShuffledRowRDD 四种规格生成半开 mapper×reducer 区间；原 NativeAQE reader 与 candidate compiler 共用这一转换，不再各自解释规格。compiler 为每个真实输入记录原 mapper 基数及数值矩形，在既有输入围栏复核基数不变；坐标仍是排序域序号，不转成或冒充 Task ID。
 
-`plan/shuffle_read_layout.hpp` 提供值类型覆盖证明：独立读取用矩形边界扫描证明覆盖不重不漏，Join 配对按 source 顺序检查两侧 reducer 域一致，再证明 mapper 配对空间覆盖，并显式限制可拆侧；空 partner 不能用空笛卡尔积掩盖 outer 未匹配行重复。存储只随规格数增长，不展开 mapper×reducer 块矩阵。普通 reducer replay 已消费独立覆盖证明，省略桶只能加入原实际 MapStats／零 mapper 证明的 padding。Join 配对函数尚未接到 native Task 签发，不据函数存在宣称 skew Join 可执行。
+`plan/shuffle_read_layout.hpp` 提供值类型覆盖证明：独立读取用矩形边界扫描证明覆盖不重不漏，Join 配对按 source 顺序检查两侧 reducer 域一致，再证明 mapper 配对空间覆盖，并显式限制可拆侧；空 partner 不能用空笛卡尔积掩盖 outer 未匹配行重复。存储只随规格数增长，不展开 mapper×reducer 块矩阵。普通 reducer replay 已消费独立覆盖证明，省略桶只能加入原实际 MapStats／零 mapper 证明的 padding。终端单键 Inner SHJ 的 source 安装已消费该配对证明，见[终端 Skew Join](#aqe-terminal-skew-join)。
 
 当前模块完成的是规格转换、输入域捕获/围栏与覆盖证明原语；完整 mapper/split Task 重放、真实 Join 类型到允许拆分侧的签发、后续 mapper 域重绑及 registry 恢复接线仍未完成，旧 mapper/split 执行资格拒绝保留。source LP/PP、Worker 数据协议和原调度／输出权威未改变。用户要求本模块收尾推送 main 后停下，后续接线不在本次停止前启动。未新增或执行测试、未编译或独立 review，无本模块运行报告；未验证任何新的运行支持范围。
 
@@ -1812,7 +1812,7 @@ NativeSourceReplanPrefix.registry_bindings 只在原规划 owner 借用这些见
 |---|---|---|---|
 | coalesce | ASPE默认阶段优化组含CoalesceShufflePartitions，真实scheduler parallelism与SQLConf供给已有 | prepared services接受完整普通reducer序列或一个完整输入组；source driver消费连续完整CoalescedPartitionSpec区间。已有单Hash、链式Hash/共享图、空结果、关闭及PG Portal断言 | 限定接线已有，不能外推任意多组prepared read；读取布局的实际发布域/完整覆盖继续逐域核对。 |
 | 动态Join | AQEOptimizer含DynamicJoinSelection，Session供同一native sentinel和统计；候选沿Planner/原后缀lowering | 广播build及Result替换、拒绝、输出丢失修复、第二次改写/live Broadcast保留已有网络断言 | 复用八mode见证，不重复实现controller或broadcast；全部Join类型/算法与性能效果未由此认证。 |
-| skew Join / Rebalance | OptimizeSkewedJoin在准备组，OptimizeSkewInRebalancePartitions在阶段优化组 | partition spec/范围描述存在；ordinary NativeJoinPlanningRDD仍要求!is_skew_join，prepared services只接Coalesced规格 | 规则已装配但native mapper/split及paired输入尚有资格缺口，不能仅开配置就声明执行支持。 |
+| skew Join / Rebalance | OptimizeSkewedJoin在准备组，OptimizeSkewInRebalancePartitions在阶段优化组 | 规则已装配。终端单键 Inner SHJ 走 source graph 配对安装，prepared Result 接入单输入 Rebalance 热点拆分 | 终端路径已接线，运行验收待完成。通用消费者仍需单独证明。 |
 | local read | OptimizeShuffleWithLocalRead已装入阶段优化组，已有规则级规格/计数断言 | source compiler可把各spec转成map×reducer范围；prepared read及普通Join消费者仍限定Coalesced/完整桶路径 | 范围转换不是Task发布与恢复证明。需要逐入口核合法本地/mapper读域与Task输入，保原保守候选拒绝。 |
 | Stage/Exchange reuse | source registry/cache实际身份、pending reuse选择及安装回执已有；普通Exchange reuse另按其开关 | 缓存命中要认证实际producer/输出映射和当前registry；连续修订保已物化Broadcast已有场景 | 复用限定生产链与原测试；未知来源/失效代际不按canonical名直接取得执行资格。 |
 | adaptive subquery reuse | ASPE阶段优化组已有ReuseAdaptiveSubquery，context cache及原规则消费者已有 | native batch profile明确拒绝subquery_reuse安装；不能从规则/缓存存在推导通用native子查询执行接通 | 后续先核实际host/producer与默认profile交接，保原必要scalar准备独立路径。 |
@@ -1831,7 +1831,7 @@ NativeSourceReplanPrefix.registry_bindings 只在原规划 owner 借用这些见
 | 规格→选中输出切片 | [NativeAQEShuffleReadRDD](../../modules/query/integration/src/native_aqe_shuffle_read.cpp) 可为四类规格生成分区，generation.select 根据实际 mapper slots 选择 producer 身份和 reducer 文件；撤销后拒绝消费 | compute 明确要求现有 Worker EP lowering，preferred locations 亦要求真实位置 tracker；切片存在不等于 Task 已执行，也不能承诺本地放置 |
 | source 候选→Task 读域 | [source replay](../../modules/query/integration/src/native_source_replan_reads.cpp) 的 ordinary_boundaries 对非 Coalesced 显式抛 UnsupportedQueryExecutionPath；仅完整普通覆盖及当前统计证明的空桶补齐进入 replay | 此处是 source 路径明确缺失的消费者。不能删检查后直接把 mapper 范围当 reducer 边界 |
 | Task 修改→输出布局 | [native replay](../../modules/query/adaptive/native/src/shuffle_reads.cpp) 按已认证 read group 的 reducer boundaries 合并 Task，并保护 retained prefix；已有 map 子域重绑定检查 | 现有协议/矩形完整性工具不等于任意 mapper 子域的 Task、下游布局和恢复已接通；需逐个能力证明 |
-| 双输入 Join | [Join 资格](../../modules/query/spark_task/src/native_rdd_planning.cpp) 要求两侧完整连续 reducer 覆盖、相同区间，并限制普通非 skew Join；[布局工具](../../modules/query/plan/include/lemo/plan/shuffle_read_layout.hpp) 已有 complete_shuffle_join_layout | paired 笛卡尔覆盖与允许拆分侧已有数值证明工具；尚未由此证明生产 Join 消费/发布接线，不能把单侧完整性用于 skew 配对 |
+| 双输入 Join | [Join 资格](../../modules/query/spark_task/src/native_rdd_planning.cpp) 要求两侧完整连续 reducer 覆盖、相同区间，并限制普通非 skew Join；[布局工具](../../modules/query/plan/include/lemo/plan/shuffle_read_layout.hpp) 已有 complete_shuffle_join_layout | [终端 Skew Join](#aqe-terminal-skew-join) 使用双侧配对覆盖。其他 Join 形态和下游读仍待接线。 |
 | 准入、安装、恢复 | prepared services 仅准普通桶或一个完整组；coalesced revision driver 只接连续完整 Coalesced；source replay 也保守拒绝 mapper/split | 当前安装/拒绝和 generation 失效链可复用；尚无本轮核实的 mapper/split Task 安装后丢失修复证据 |
 
 已有 native_aqe_rdd_execution_test 的非连续 mapper TaskId 场景，证明当前 coalesce 后 selected_inputs 使用已接纳 mapper 域并仍认证原 lowering dependency；该断言不能算作 PartialMapper/PartialReducer 执行验收。本轮只读相关断言，未运行。
@@ -1876,4 +1876,11 @@ NativeSourceReplanPrefix.registry_bindings 只在原规划 owner 借用这些见
 
 源码接入无键 RoundRobin 和有键 Hash 的单输入直出 Result 已物化读。有键入口要求真实的 `REBALANCE_PARTITIONS_BY_COL`，沿用固定版本 [SparkStrategies](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkStrategies.scala#L976) 的来源标记和 Exchange 专属 advisory 大小。沿固定 Spark 4.0.1 的 [OptimizeSkewInRebalancePartitions](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/OptimizeSkewInRebalancePartitions.scala#L34) 选择 PartialReducer 与普通 Coalesced 规格。沿用原阈值、逐 map 大小、无法拆分时保持原规格和规则关闭行为。Spark 的 [SPARK-35725](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala#L2087) 用结果对照和实际规格数验证拆分。未运行上游测试。
 
-复用 prepared Result 的矩形读证明和现有 Task 输入。一份规格生成一个 Result 分区，普通和热点桶的所有非空 mapper × reducer 单元恰好覆盖一次。既有调度处理块失效与精确补算。未移入新 Stage、协议或状态权威，双侧 skew Join 留作独立范围。现有网络夹具添加选中 PartialReducer 时的 Task 数、矩形和结果袋断言，有键场景覆盖 Exchange 专属 advisory 大小、NULL 和重复键。未编译或运行。
+复用 prepared Result 的矩形读证明和现有 Task 输入。一份规格生成一个 Result 分区，普通和热点桶的所有非空 mapper × reducer 单元恰好覆盖一次。既有调度处理块失效与精确补算。这条路径沿用现有 Stage、协议和状态权威。现有网络夹具添加选中 PartialReducer 时的 Task 数、矩形和结果袋断言，有键场景覆盖 Exchange 专属 advisory 大小、NULL 和重复键。未编译或运行。
+
+<a id="aqe-terminal-skew-join"></a>
+### 终端单键 Inner ShuffledHashJoin 热点拆分
+
+固定 Spark 4.0.1 的 [OptimizeSkewedJoin](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/OptimizeSkewedJoin.scala#L58) 按侧判断热点，配对同一 reducer 的左右规格。Lemo 由现有 source 规则选择规格，安装时证明整个 mapper 对的覆盖，保留原规格顺序和原 Hash producer 身份。只准入终端单键 Inner SHJ 及能编入同一 HashJoin fragment 的确定性 Project／Filter。SortMergeJoin、其他 Join 类型和 Join 下游的 Shuffle 消费继续留在原路径。
+
+[Source replay](../../modules/query/integration/src/native_source_replan_reads.cpp) 使用现有 format27／Task37 和 PartitionPairs。安装仍走 source graph 的选中输出栅栏，拒绝时执行原计划。Result 提交时逐对核对 source 规格和已安装读取，读取丢失继续由现有 DAG 补算。网络夹具加入规则关闭、实际安装、拒绝安装和选中块丢失四个场景，用独立 DuckDB 比对结果袋和检查双侧拆分数量。未编译或运行。

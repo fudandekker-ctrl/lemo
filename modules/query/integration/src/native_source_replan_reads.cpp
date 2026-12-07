@@ -1,7 +1,10 @@
 #include "lemo/cli/native_source_replan.hpp"
+#include "lemo/cli/native_aqe_task_plan.hpp"
 #include "lemo/adaptive/native_planning.hpp"
 #include "lemo/plan/comparison.hpp"
 #include "lemo/execution/adaptive/query_stage_exec.hpp"
+#include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
+#include "lemo/plan/shared_shuffle.hpp"
 #include "lemo/rdd/map_output_statistics.hpp"
 #include <algorithm>
 #include <numeric>
@@ -70,11 +73,98 @@ ReadLayout ordinary_boundaries(const NativeSourceReplanCompilation::Input &input
 }
 } // namespace
 
+void NativeSourceReplanCompilation::replay_skew_join_reads(NativeSourceReplanPrefix &prefix) const {
+    const auto &base = prefix.definition_->plan();
+    const auto stage = std::find_if(base.stages.begin(),base.stages.end(),[&](const auto &value) {
+        return value.id == base.result_stage;
+    });
+    if (inputs_.size()!=2 || stage==base.stages.end() || stage->tasks.empty() || stage->table_output ||
+            !stage->exchanges.empty() || !stage->native_fragment || !stage->native_variants.empty() ||
+            stage->native_fragment->format_version!=2 ||
+            stage->native_fragment->partitioning.scope!=NativePartitionScope::HashJoin ||
+            !stage->native_fragment->output_lineage.empty() ||
+            std::find(prefix.revised_.begin(),prefix.revised_.end(),stage->id)==prefix.revised_.end())
+        unsupported("Skew Join requires an isolated native Result");
+    const auto &left=inputs_[0];
+    const auto &right=inputs_[1];
+    if (!left.mappers || !right.mappers || left.buckets!=right.buckets || left.read_ranges.size()>4096 ||
+            !complete_shuffle_join_layout(left.mappers,right.mappers,left.buckets,
+                left.read_ranges,right.read_ranges,ShuffleJoinSplit::Both))
+        unsupported("invalid or oversized source Skew Join pair layout");
+
+    const PlanShuffleDomains domains(base);
+    std::vector<PlanInputPort> ports;
+    for (const auto &input : inputs_) {
+        if (input.native_reads.size()!=input.buckets || input.native_reads.empty())
+            unsupported("Skew Join occurrence has no complete native reducer witness");
+        const auto port=input.native_reads.front().port;
+        std::set<uint32_t> buckets;
+        for (const auto &read : input.native_reads) {
+            if (prefix.stage_ids_.at(read.stage)!=stage->id || read.port!=port || read.read_group ||
+                    prefix.exchange_ids_.at(read.exchange)!=input.exchange_id ||
+                    read.original_partition>=input.buckets || !buckets.insert(read.original_partition).second)
+                unsupported("Skew Join read moved away from its authenticated cut");
+        }
+        const auto &domain=domains.domain({input.producer_stage,0,0,input.output_port});
+        if (domain.exchange!=input.exchange_id || domain.kind!=ExchangeKind::Hash ||
+                domain.buckets!=input.buckets || domain.maps->size()!=input.mappers)
+            unsupported("Skew Join changed its installed mapper or reducer domain");
+        ports.push_back({port,{},PartitionReadKind::PartitionPairs,input.exchange_id});
+    }
+    if (ports[0].port==ports[1].port || std::any_of(stage->tasks.begin(),stage->tasks.end(),[&](const auto &task) {
+            return !plan_comparison_detail::Comparison::sequence(task.output_ports,stage->tasks.front().output_ports) ||
+                task.input_ports.size()!=2;
+        })) unsupported("Skew Join changed its native input or output roles");
+
+    auto revised=base;
+    auto &result=revised.stages.at(size_t(stage-base.stages.begin()));
+    auto &fragment=*result.native_fragment;
+    fragment.format_version=27;
+    fragment.partition_pairs=true;
+    result.checked_computations={make_task_computation_base(fragment)};
+    result.shuffle_reads.clear();
+    result.tasks.clear();
+    for (size_t i=0;i<left.read_ranges.size();++i) {
+        PlanTask task;
+        task.id=uint32_t(i);
+        task.output_ports=stage->tasks.front().output_ports;
+        for (size_t side=0;side<inputs_.size();++side) {
+            const auto &input=inputs_[side];
+            const auto &range=input.read_ranges[i];
+            if (range.reducer_end!=range.reducer_begin+1)
+                unsupported("Skew Join pair spans multiple reducers");
+            const auto &domain=domains.domain({input.producer_stage,0,0,input.output_port});
+            PlanInput selected;
+            selected.producer=ProducerPartition{input.producer_stage,domain.maps->at(range.map_begin),
+                range.reducer_begin,input.output_port};
+            selected.shuffle=SharedShuffleRead{range.map_begin,range.map_end,range.reducer_end};
+            auto port=ports[side];
+            port.inputs.push_back(uint32_t(task.inputs.size()));
+            task.inputs.push_back(std::move(selected));
+            task.input_ports.push_back(std::move(port));
+        }
+        result.tasks.push_back(std::move(task));
+    }
+    std::shared_ptr<const ExecutionPlanValidation> validation;
+    PlanValidationReuse reuse;
+    validate_plan_reusing(revised,prefix.native_job_->definition,validation,reuse);
+    auto job=std::make_shared<NativeJobCompilation>(*prefix.native_job_);
+    job->definition=validation;
+    prefix.definition_=make_plan_snapshot_from_validation(std::move(revised),base_->query(),validation);
+    prefix.native_job_=std::move(job);
+}
+
 void NativeSourceReplanCompilation::replay_reads(execution::PlanningOwnerAccess &access,
         NativeSourceReplanPrefix &prefix) const {
     validate_current_inputs(access);
     require(prefix.base_==base_ && prefix.definition_ && prefix.native_job_ && !prefix.read_specs_replayed_,
         "source read replay requires its unconsumed actual prefix");
+    if (terminal_source_skew_join(access,candidate(access))) {
+        replay_skew_join_reads(prefix);
+        validate_current_inputs(access);
+        prefix.read_specs_replayed_=true;
+        return;
+    }
     using Key = std::tuple<uint32_t,uint32_t,uint32_t>;
     struct Fact { size_t input; const NativeResultPlanBinding::ReadInput *read; };
     std::map<Key,Fact> facts;

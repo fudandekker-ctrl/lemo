@@ -14,6 +14,7 @@
 #include "lemo/plan/comparison.hpp"
 #include "lemo/plan/shuffle_read_layout.hpp"
 #include "lemo/execution/joins/broadcast_hash_join_exec.hpp"
+#include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
 #include "lemo/adaptive/native_planning.hpp"
 #include "lemo/query/native_job.hpp"
 #include "lemo/native_planning/compilation_identity.hpp"
@@ -242,6 +243,20 @@ public:
         require(provisional && !pending_ && !receipt_,"source Result candidate is missing or already awaiting a receipt");
         pending_shuffle_ = intermediate;
         terminal_local_read_ = false;
+        if (!intermediate) {
+            const auto &terminal=stage_at(base->plan(),stage);
+            if (terminal_source_skew_join(access,before) &&
+                    terminal.native_fragment && terminal.native_fragment->format_version==27 &&
+                    terminal.native_fragment->partition_pairs) {
+                // The selected pair layout was installed with the source graph.
+                // Later query-stage read rules cannot revise either side alone.
+                require(before==access.borrow(original_),"installed source Skew Join lost its physical plan");
+                fallback_=access.export_root(before);
+                installed_=false;
+                receipt_=false;
+                return {};
+            }
+        }
         auto original = intermediate ? native_adaptive_task_plan(access,before) : access.borrow(original_);
         if (!intermediate) {
             // Rebuild the original lowered computation using only exact source
@@ -440,6 +455,13 @@ public:
     }
     void validate_result_plan(e::PlanningOwnerAccess &access, e::SparkPlan::Ptr plan) override {
         require(!closed_ && !pending_ && !receipt_,"source Result precedes its native admission receipt");
+        const auto &terminal=stage_at(admitted_->plan(),admitted_->plan().result_stage);
+        if (terminal_source_skew_join(access,plan) &&
+                terminal.native_fragment && terminal.native_fragment->format_version==27 &&
+                terminal.native_fragment->partition_pairs) {
+            require(fallback_ && plan==access.borrow(fallback_),"source Result changed its installed Skew Join");
+            return;
+        }
         if (installed_) require(candidate_ && plan == access.borrow(candidate_),"source Result differs from its installed coalesced PP");
         else {
             if (!allow_coalescing_) require(fallback_ && plan == access.borrow(fallback_),

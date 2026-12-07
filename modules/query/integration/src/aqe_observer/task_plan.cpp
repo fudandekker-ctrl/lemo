@@ -5,12 +5,26 @@
 #include "lemo/execution/exchange/exchange.hpp"
 #include "lemo/execution/query_execution_errors.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
 #include "lemo/catalyst/expressions/named_expression.hpp"
 #include <algorithm>
 
 namespace lemo {
 namespace e = execution;
 namespace aq = execution::adaptive;
+e::PlanningBorrow<const e::joins::ShuffledHashJoinExec> terminal_source_skew_join(
+        e::PlanningOwnerAccess &access,e::SparkPlan::Ptr plan) {
+    while (access.cast<const e::ProjectExec>(plan) || access.cast<const e::FilterExec>(plan)) {
+        const auto expressions=plan->expressions();
+        if (std::any_of(expressions.begin(),expressions.end(),[](const auto &expr) {
+                return !expr || !expr->deterministic();
+            })) return {};
+        plan=plan->children().at(0);
+    }
+    const auto join=access.cast<const e::joins::ShuffledHashJoinExec>(plan);
+    return join && join->is_skew_join() ? join : e::PlanningBorrow<const e::joins::ShuffledHashJoinExec>{};
+}
+
 e::SparkPlan::Ptr native_adaptive_task_plan(e::PlanningOwnerAccess &access, e::SparkPlan::Ptr plan) {
     if (!plan) throw e::UnsupportedQueryExecutionPath("native AQE Task validation requires a physical plan");
     if (auto read = access.cast<const aq::AQEShuffleReadExec>(plan)) {

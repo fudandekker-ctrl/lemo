@@ -141,6 +141,7 @@ public:
     void validate_prefix(execution::PlanningOwnerAccess &, const NativeSourceReplanPrefix &) const;
 private:
     void replay_reads(execution::PlanningOwnerAccess &, NativeSourceReplanPrefix &) const;
+    void replay_skew_join_reads(NativeSourceReplanPrefix &) const;
     void bind_registry(execution::PlanningOwnerAccess &, NativeSourceReplanPrefix &) const;
     struct Boundary {
         execution::PlanningRoot<const execution::SparkPlan> stage;

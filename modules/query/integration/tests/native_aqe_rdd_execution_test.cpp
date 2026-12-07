@@ -1899,6 +1899,7 @@ struct CoalescedDriverFacts {
     uint32_t result_stage=0;
     bool final=false;
     bool reject_broadcast=false;
+    bool reject_skew_join=false;
     bool reject_second_graph=false;
     bool reject_live_broadcast_graph=false;
     bool result_has_broadcast=false;
@@ -1991,6 +1992,9 @@ public:
     }
     bool validate_prepared(e::PlanningOwnerAccess &access,NativeAdaptiveSparkPlanExec::NativePtr controller,
             std::shared_ptr<const ExecutionPlanSnapshot> base,std::shared_ptr<const ExecutionPlanSnapshot> proposed) override {
+        if (facts_->reject_skew_join && std::any_of(proposed->plan().stages.begin(),proposed->plan().stages.end(),
+                [](const auto &stage) { return stage.native_fragment && stage.native_fragment->format_version==27; }))
+            return false;
         if (facts_->reject_live_broadcast_graph && controller->provisional_replan_plan() &&
             std::any_of(base->plan().stages.begin(),base->plan().stages.end(),[](const auto &stage) {
                 return std::any_of(stage.exchanges.begin(),stage.exchanges.end(),[](const auto &exchange) {
@@ -3425,6 +3429,133 @@ void source_result_driver(const Directory &directory,const TableDefinition &fixe
     factory={};execution.reset();heap.collect();check(runtime_probe.expired(),"source Result factory/driver roots must release their Session Runtime");
 }
 
+void source_skew_join_replan(const Directory &directory,const std::vector<Endpoint> &workers) {
+    DuckDBExecutor oracle((directory.path/"skew-join-oracle").string());
+    const auto lhs=directory.path/"skew-join-left.parquet",rhs=directory.path/"skew-join-right.parquet";
+    oracle.query("COPY (SELECT * FROM (VALUES (1::BIGINT,10::BIGINT),(1,NULL),(1,30)) t(key,value)) TO "+
+        sql_string(lhs.string())+" (FORMAT PARQUET)");
+    oracle.query("COPY (SELECT * FROM (VALUES (1::BIGINT,20::BIGINT),(1,20),(1,40)) t(key,value)) TO "+
+        sql_string(rhs.string())+" (FORMAT PARQUET)");
+    const auto left=discover_parquet_table({lhs,lhs,lhs}),right=discover_parquet_table({rhs,rhs,rhs});
+    const auto repeated_scan=[](const fs::path &path) {
+        const auto file=sql_string(path.string());
+        return "read_parquet(["+file+","+file+","+file+"])";
+    };
+    const auto expected="SELECT l.value,r.value FROM "+repeated_scan(lhs)+" l JOIN "+repeated_scan(rhs)+" r ON l.key=r.key";
+    enum class Scenario { Disabled, Installed, Rejected, LostBlock };
+    for (const auto scenario : {Scenario::Disabled,Scenario::Installed,Scenario::Rejected,Scenario::LostBlock}) {
+        const bool installed=scenario==Scenario::Installed || scenario==Scenario::LostBlock;
+        const auto name="source-skew-join-"+std::to_string(int(scenario));
+        auto facts=std::make_shared<CoalescedDriverFacts>();
+        facts->reject_skew_join=scenario==Scenario::Rejected;
+        auto runtime=NativePlanningRuntime::create_native_safe();
+        auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+            NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+        NativeReadPlanningApplication application(runtime,context);
+        auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
+        conf->set_conf_string("spark.sql.shuffle.partitions","4");
+        conf->set_conf_string("spark.sql.autoBroadcastJoinThreshold","-1");
+        conf->set_conf_string("spark.sql.adaptive.autoBroadcastJoinThreshold","-1");
+        conf->set_conf_string("spark.sql.adaptive.enabled","true");
+        conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled","false");
+        conf->set_conf_string("spark.sql.adaptive.localShuffleReader.enabled","false");
+        conf->set_conf_string("spark.sql.adaptive.skewJoin.enabled",scenario==Scenario::Disabled?"false":"true");
+        conf->set_conf_string("spark.sql.adaptive.skewJoin.skewedPartitionThresholdInBytes","1");
+        conf->set_conf_string("spark.sql.adaptive.advisoryPartitionSizeInBytes","1");
+        auto query=test::scan_query_fixture("skew_left",left);
+        TableDefinition relation({},right.schema);relation.snapshot=right.snapshot;
+        query.relational->relations.push_back({2,"skew_right","skew_right",relation});
+        auto &block=query.native_blocks.front();
+        block.inputs.push_back({2,0,"skew_right",right.schema});
+        block.joins.push_back({2,0,0,NativeJoinKind::Inner,{}});
+        block.joins.push_back({0,1,2,NativeJoinKind::Inner,comparison_expression("=",
+            test::query_column(query,1,"key"),test::query_column(query,2,"key"))});
+        block.join_root=3;
+        test::query_outputs(query,{{"left_value",test::query_column(query,1,"value")},
+            {"right_value",test::query_column(query,2,"value")}});
+        auto execution=application.compile(query,{{"skew_left",left},{"skew_right",right}},conf,[&](e::PlanningOwnerAccess &) {
+            NativeReadPlanningConfiguration value;
+            value.source_coalesced_aqe=true;
+            auto &join=value.session.planner.join_selection.join_selection;
+            join.testing=true;join.force_apply_shuffled_hash_join="true";
+            join.auto_broadcast_join_threshold=-1;join.num_shuffle_partitions=4;
+            value.session.preparations.requirements.num_shuffle_partitions=4;
+            value.session.preparations.requirements.default_num_shuffle_partitions=4;
+            value.decorate_source_revision=[facts](NativeAdaptiveRevisionDriverFactory next) {
+                return [facts,next=std::move(next)](auto &access,auto controller,auto base) {
+                    facts->result_stage=base->plan().result_stage;
+                    return std::make_unique<RecordedCoalescedRevision>(access,controller,std::move(base),facts,next);
+                };
+            };
+            return value;
+        },{p::PlanId(710+int(scenario)),0},p::SessionId(720+int(scenario)),[] {},block.output_schema);
+        std::optional<TaskIdentity> removed;
+        SchedulingHooks hooks;
+        hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &consumer) {
+            if (scenario!=Scenario::LostBlock || removed || consumer.stage_id!=facts->result_stage) return true;
+            check(bool(facts->admitted),"missing installed Skew Join");
+            const auto &plan=facts->admitted->plan();
+            const auto stage=std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &value) {
+                return value.id==consumer.stage_id;
+            });
+            check(stage!=plan.stages.end(),"missing installed Result");
+            const auto &task=stage->tasks.at(consumer.task_id);
+            const PlanShuffleDomains domains(plan);
+            for (const auto &input : task.inputs) {
+                const auto &domain=domains.check(input);
+                const auto &ref=*input.producer;
+                for (const auto &generation : facts->generations) {
+                    if (generation->statistics.stage_id!=ref.stage_id) continue;
+                    for (const auto &map : generation->blocks.producers) {
+                        const auto &range=*input.shuffle;
+                        if (!std::binary_search(domain.maps->begin()+range.map_begin,domain.maps->begin()+range.map_end,
+                                map->identity.task_id)) continue;
+                        for (const auto &file : map->outputs) {
+                            if (file.port!=ref.port || file.partition!=ref.partition || !file.rows || !file.bytes) continue;
+                            for (const auto *worker : {"graph-worker-a","graph-worker-b"})
+                                for (const auto &session : fs::directory_iterator(directory.path/worker)) {
+                                    const auto path=session.path()/"tasks"/remote_task_key(map->identity)/"output"/
+                                        output_file_name(file.port,file.partition);
+                                    if (!fs::is_regular_file(path)) continue;
+                                    check(fs::remove(path),"cannot remove selected skew pair block");
+                                    removed=map->identity;
+                                    return true;
+                                }
+                        }
+                    }
+                }
+            }
+            return true; // Cold reducer Tasks may precede the hot reducer.
+        };
+        test::RegisteredCoordinator coordinator(directory.path/name,workers,{},hooks);
+        const auto result=execute_source_action(coordinator,execution.query);
+        const auto actual="SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")";
+        check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+
+            ") (SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
+            "source Skew Join changed the result bag");
+        check(facts->graph_installations.size()==size_t(installed) && facts->submitted==1,
+            "source Skew Join must honor its rule and installation receipt");
+        if (scenario==Scenario::Rejected) check(facts->proposals==1 && facts->installed==0,
+            "source Skew Join rejection must keep the original graph");
+        if (!installed) continue;
+        const auto &plan=facts->admitted->plan();
+        const auto terminal=std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &value) {
+            return value.id==plan.result_stage;
+        });
+        check(terminal!=plan.stages.end() && terminal->native_fragment && terminal->native_fragment->format_version==27 &&
+            terminal->tasks.size()==12,"expected nine hot pairs and three ordinary reducer pairs");
+        const auto split=[](const PlanInput &input) {
+            return input.shuffle && input.shuffle->map_end==input.shuffle->map_begin+1;
+        };
+        check(std::count_if(terminal->tasks.begin(),terminal->tasks.end(),[&](const auto &task) {
+            return task.inputs.size()==2 && split(task.inputs[0]) && split(task.inputs[1]);
+        })==9,"both sides of the hot reducer must split");
+        if (scenario==Scenario::LostBlock) check(removed &&
+            std::find(facts->invalidated.begin(),facts->invalidated.end(),*removed)!=facts->invalidated.end(),
+            "the same installed skew Result must recover a consumed block");
+    }
+}
+
 void run(const Directory &directory,bool source_graph_only=false,bool graph_loss=false,bool shared_graph_loss=false) {
     auto planning_heap = std::make_unique<e::PlanningHeapHost>();
     auto planning_owner = planning_heap->dispatcher();
@@ -3451,6 +3582,7 @@ void run(const Directory &directory,bool source_graph_only=false,bool graph_loss
         if(!graph_loss) {
             source_empty_graph_application(directory,fixed,source,workers);
             source_broadcast_join_replan(directory,fixed,source,workers);
+            source_skew_join_replan(directory,workers);
         }
         source_chained_application_entry(directory,fixed,source,oracle,workers,true,graph_loss);
         return;
