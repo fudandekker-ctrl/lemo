@@ -29,36 +29,44 @@ std::optional<size_t> SchedulingOfferBatch::reserve(size_t start, const TaskIden
     if (observation_) *observation_ = {true, false, candidates_.size(), available_workers_, available_.size(), 0, 0, 0};
     if (empty()) return std::nullopt;
     start %= candidates_.size();
-    // Like Spark's resourceOffers, reuse the resource view across Tasks and
-    // stop on successful placement. Keep lemo's normalized-load policy:
-    // rotate by original index within each equal-load group, then try heavier
-    // groups only when the existing balance/readiness policy permits it.
-    for (auto group = available_.begin(); group != available_.end();) {
-        const auto occupied = group->occupied, slots = group->slots;
-        const auto end = available_.lower_bound({occupied, slots, candidates_.size()});
-        auto current = available_.lower_bound({occupied, slots, start});
-        if (current == end) current = group;
-        const auto first = current;
-        bool compatible = false;
-        do {
-            const auto index = current->index;
-            const auto &worker = candidates_[index].worker;
-            if (!eligibility_ || eligibility_(worker)) {
-                compatible = true;
-                if (!readiness_.ready || readiness_.ready(worker)) {
-                    if (!reserve || reserve(worker, attempt)) return index;
-                    if (observation_) ++observation_->reservation;
-                } else if (observation_) ++observation_->sender;
-            } else if (observation_) ++observation_->capability;
-            if (++current == end) current = group;
-        } while (current != first);
-        if (compatible && readiness_.wait_for_balance) {
-            if (observation_) observation_->balance_wait = true;
-            return std::nullopt;
+    const auto place = [&](bool preferred_only) -> std::optional<size_t> {
+        for (auto group = available_.begin(); group != available_.end();) {
+            const auto occupied = group->occupied, slots = group->slots;
+            const auto end = available_.lower_bound({occupied, slots, candidates_.size()});
+            auto current = available_.lower_bound({occupied, slots, start});
+            if (current == end) current = group;
+            const auto first = current;
+            bool compatible = false;
+            do {
+                const auto index = current->index;
+                const auto &worker = candidates_[index].worker;
+                const bool preferred = readiness_.preferred && readiness_.preferred(worker);
+                const bool eligible = !eligibility_ || eligibility_(worker);
+                if (preferred_only == preferred) {
+                    compatible |= eligible;
+                    if (eligible) {
+                        if (!readiness_.ready || readiness_.ready(worker)) {
+                            if (!reserve || reserve(worker, attempt)) return index;
+                            if (observation_) ++observation_->reservation;
+                        } else if (observation_) ++observation_->sender;
+                    } else if (observation_) ++observation_->capability;
+                } else if (!preferred_only) compatible |= eligible;
+                if (++current == end) current = group;
+            } while (current != first);
+            if (!preferred_only && compatible && readiness_.wait_for_balance) {
+                if (observation_) observation_->balance_wait = true;
+                return std::nullopt;
+            }
+            group = end;
         }
-        group = end;
+        return std::nullopt;
+    };
+    // Like Spark, try a preferred process before falling back to general offers.
+    // Keep normalized load and rotation within each pass.
+    if (readiness_.preferred) {
+        if (const auto local=place(true)) return local;
     }
-    return std::nullopt;
+    return place(false);
 }
 std::optional<size_t> reserve_worker(SchedulingOfferBatch &offers,
     size_t start, const TaskIdentity &attempt, const SchedulingHooks &hooks, WorkerEligibility eligibility,

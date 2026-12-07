@@ -129,6 +129,41 @@ void placement_observation_contract() {
     check(observation.capability==99,"exception leaked a borrowed diagnostic observer into another placement");
 }
 
+void shuffle_placement_preference_contract() {
+    const SchedulingWorker remote{{"remote",1},"remote-instance","registration",2};
+    const SchedulingWorker local{{"local",1},"local-instance","registration",2};
+    const TaskIdentity task{"shuffle-locality",1,0,0};
+    SchedulingOfferBatch offers({{remote,true,0},{local,true,1}});
+    SchedulingReadiness readiness;
+    readiness.preferred=[&](const auto &worker) {
+        return worker.endpoint.str()==local.endpoint.str() && worker.incarnation==local.incarnation;
+    };
+    check(reserve_worker(offers,0,task,{}, {},readiness)==1,
+        "available producer locality must precede a lighter remote offer");
+    check(reserve_worker(offers,0,task,{},[&](const auto &worker) {
+        return worker.incarnation!=local.incarnation;
+    },readiness)==0,"locality must not override task protocol eligibility");
+    readiness.ready=[&](const auto &worker) { return worker.incarnation!=local.incarnation; };
+    check(reserve_worker(offers,0,task,{}, {},readiness)==0,"locality must not override sender readiness");
+    readiness.ready={};
+    std::vector<std::string> reserved;
+    SchedulingHooks hooks;
+    hooks.reserve=[&](const auto &worker,const auto &) {
+        reserved.push_back(worker.incarnation);
+        return worker.incarnation!=local.incarnation;
+    };
+    check(reserve_worker(offers,0,task,hooks,{},readiness)==0 &&
+            reserved==std::vector<std::string>{local.incarnation,remote.incarnation},
+        "local reservation rejection must fall back without duplicate attempts");
+    offers.update(1,true,2);
+    check(reserve_worker(offers,0,task,{}, {},readiness)==0,"full producer must not block remote execution");
+    auto restarted=local;
+    restarted.incarnation="new-instance";
+    SchedulingOfferBatch replacements({{remote,true,0},{restarted,true,1}});
+    check(reserve_worker(replacements,0,task,{}, {},readiness)==0,
+        "a Worker restart must not inherit the old incarnation's local preference");
+}
+
 // In-memory only: 1024 placements into 100/1000 one-slot Workers. Release a
 // completed wave before filling the next. No RPC, SQL, threads or execution.
 void offer_batch_mock() {

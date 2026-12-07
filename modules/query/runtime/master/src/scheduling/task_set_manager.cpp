@@ -43,6 +43,8 @@ uint64_t dispatch_charge(const RemoteTask &request) {
     for(const auto &file:request.files)add(256+file.owner.host.size()+file.fallback.host.size()+file.key.size()+file.fallback_key.size());
     for(const auto &entry:request.input_sha256)add(128+entry.second.size());
     for(const auto &entry:request.broadcast_inputs)add(256+entry.second.size());
+    for (const auto &[endpoint,incarnation] : request.preferred_shuffle_workers)
+        add(128+endpoint.size()+incarnation.size());
     for(const auto &domain:request.scan_keys) {
         add(128);schema(domain.schema);
         for(const auto &block:domain.blocks)add(512+block.producer.query_id.size()+block.incarnation.size()+
@@ -643,6 +645,13 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                     return scheduler.dispatch_budget_->can_send(scheduler.query_,state.dispatch_bytes,worker);
                 };
                 readiness.wait_for_balance=!state.balance_wait_until || Clock::now()<*state.balance_wait_until;
+                if (!request.preferred_shuffle_workers.empty()) {
+                    readiness.preferred=[&](const SchedulingWorker &worker) {
+                        const auto key=std::make_pair(worker.endpoint.str(),worker.incarnation);
+                        const auto &preferred=request.preferred_shuffle_workers;
+                        return std::binary_search(preferred.begin(),preferred.end(),key);
+                    };
+                }
             }
             const auto different_target=[&](const SchedulingWorker &worker) {
                 const auto &old=state.rejected_worker;

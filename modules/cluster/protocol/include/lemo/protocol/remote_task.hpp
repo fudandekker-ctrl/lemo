@@ -6,6 +6,7 @@
 #include <optional>
 #include <map>
 #include <memory>
+#include <utility>
 
 namespace lemo {
 struct WorkerCapacity { uint32_t slots = 0, running = 0, queued = 0; };
@@ -139,6 +140,9 @@ struct RemoteTask {
     std::vector<RemoteShuffleRead> shuffle_reads = {};
     // Sender-local lifetime only; excluded from wire/canonical comparison.
     std::shared_ptr<const void> shuffle_snapshot_hold = {};
+    // Sender-local process placement hints from that same selected snapshot.
+    // Sorted and unique by canonical Worker endpoint and incarnation.
+    std::vector<std::pair<std::string,std::string>> preferred_shuffle_workers = {};
 };
 
 // Location-independent selected-content fingerprint. Keeps order/occurrences,

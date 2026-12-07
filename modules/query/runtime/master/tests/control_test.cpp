@@ -49,6 +49,7 @@ void async_completion_notification() {
 }
 void offer_batch_contract() {
     placement_observation_contract();
+    shuffle_placement_preference_contract();
     const SchedulingWorker worker{{"worker", 1}, "instance", "generation", 1};
     const TaskIdentity task{"offers", 0, 0, 0};
     std::vector<SchedulingCandidate> candidates{{worker, false, 0}, {worker, true, 1}, {worker, true, 0}, {worker, true, 0}};

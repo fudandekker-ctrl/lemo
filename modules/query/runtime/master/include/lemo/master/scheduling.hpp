@@ -74,6 +74,7 @@ using WorkerEligibility = std::function<bool(const SchedulingWorker &)>;
 struct SchedulingReadiness {
     WorkerEligibility ready; // Transient sender availability, separate from execution capacity.
     bool wait_for_balance = false;
+    WorkerEligibility preferred; // Optional process-local offer preference.
 };
 // Evidence from an actual placement attempt, never an admission decision.
 // Rejections count only visited candidates; several gates may reject together.
