@@ -310,6 +310,8 @@
 | 292 | `ResolvedTable` | 父命令 → 表操作 PP | DataSourceV2Strategy 从已解析描述交接 catalog、identifier 和 table，按父命令及表能力选 PP；该描述无独立策略。 本轮静态核对，未编译或运行。 |
 | 293 | `ResolvedIdentifier` | 父命令 → DDL PP | 作为 CreateTable、DropTable 等父命令输入，保留 catalog 和 identifier，DataSourceV2Strategy 据父命令选择具体 PP。 本轮静态核对，未编译或运行。 |
 
+第 38–43 项复核：固定 Spark ResolveSessionCatalog 依赖带 V1Table 元数据的 ResolvedTable 才选择旧版命令。当前 TableCatalog 的 ResolvedTable 没有可证明该身份的 producer，仅根据 catalog 名称分派会把同一目录的 V2 表误交给 Hive/文件维护命令。已有旧版命令可以进 ExecutedCommandExec；最小扩展是让实际 V1 目录宿主在解析阶段提供 V1 表元数据，后续再按命令保留分区、统计及修复参数。确认接口范围前保持既有 V2 拒绝，Iceberg 快照/文件维护仍沿其现有元数据 owner。
+
 生产 [PG DDL](../../modules/frontend/postgres/src/pg/ddl.c) 有独立的元数据控制入口。当前 [BoundCatalogManager](../../modules/query/integration/src/native_read_planning.cpp) 拒绝 catalog lookup 及 namespace mutation。接通已解析 LP→PP 后，生产命令的 catalog/provider 接线仍需独立核对。
 
 已校验完整源码归档 SHA256
