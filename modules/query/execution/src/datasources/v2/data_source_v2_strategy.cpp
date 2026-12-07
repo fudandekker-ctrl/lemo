@@ -24,6 +24,7 @@
 #include "lemo/execution/command/create_sql_function_command.hpp"
 #include "lemo/execution/command/database_descriptions.hpp"
 #include "lemo/execution/command/alter_view_schema_binding_command.hpp"
+#include "lemo/execution/command/resolve_view_commands.hpp"
 #include "lemo/catalyst/plans/logical/catalog_relation_descriptions.hpp"
 #include "lemo/catalyst/plans/logical/v2_view_commands.hpp"
 #include "lemo/execution/command/legacy_table_metadata_descriptions.hpp"
@@ -101,25 +102,6 @@ catalyst::connector::filter::Predicate::Ptr DataSourceV2Strategy::translate_filt
 
 namespace c = catalyst;
 namespace {
-std::optional<c::TableIdentifier> legacy_view_identifier(const c::LogicalPlan::Ptr &plan) {
-    auto access = c::CurrentAccess::get();
-    if (const auto view = access.cast<const c::ResolvedPersistentView>(plan)) {
-        const auto &identifier = view->identifier();
-        const auto &names = identifier->name_space();
-        if (!c::CatalogV2Util::is_session_catalog(view->catalog()) || names.size() != 1)
-            throw UnsupportedQueryExecutionPath("view command requires a qualified view in the session catalog");
-        return c::TableIdentifier(identifier->name(), names.front(), view->catalog()->name());
-    }
-    if (const auto view = access.cast<const c::ResolvedTempView>(plan)) {
-        const auto &identifier = view->identifier();
-        const auto &names = identifier->name_space();
-        if (names.size() > 1)
-            throw UnsupportedQueryExecutionPath("temporary view identifier has more than one namespace part");
-        const auto database = names.empty() ? std::nullopt : std::optional<std::string>(names.front());
-        return c::TableIdentifier(identifier->name(), database);
-    }
-    return {};
-}
 class InvalidateWriteRelation final : public UnitFunction0 {
     friend struct c::NodeFactory<InvalidateWriteRelation>;
     struct GCArgs {
@@ -440,21 +422,21 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         return {c::NodeFactory<command::ExecutedCommandExec>::make(access, command, session)};
     }
     if (const auto alter = access.cast<const c::AlterViewSchemaBinding>(plan)) {
-        const auto identifier = legacy_view_identifier(alter->child());
+        const auto identifier = command::legacy_view_identifier(alter->child());
         if (!identifier) return {};
         const auto session = active_session();
         const auto command = c::NodeFactory<command::AlterViewSchemaBindingCommand>::make(access, *identifier, alter->view_schema_mode());
         return {c::NodeFactory<command::ExecutedCommandExec>::make(access, command, session)};
     }
     if (const auto set_view = access.cast<const c::SetViewProperties>(plan)) {
-        const auto identifier = legacy_view_identifier(set_view->child());
+        const auto identifier = command::legacy_view_identifier(set_view->child());
         if (!identifier) return {};
         const auto session = active_session();
         const auto command = c::NodeFactory<command::AlterTableSetPropertiesCommand>::make(access, *identifier, set_view->properties(), true);
         return {c::NodeFactory<command::ExecutedCommandExec>::make(access, command, session)};
     }
     if (const auto unset_view = access.cast<const c::UnsetViewProperties>(plan)) {
-        const auto identifier = legacy_view_identifier(unset_view->child());
+        const auto identifier = command::legacy_view_identifier(unset_view->child());
         if (!identifier) return {};
         const auto session = active_session();
         const auto command = c::NodeFactory<command::AlterTableUnsetPropertiesCommand>::make(access, *identifier, unset_view->property_keys(), unset_view->if_exists(), true);

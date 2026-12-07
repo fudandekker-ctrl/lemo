@@ -1,5 +1,5 @@
 #include "lemo/execution/command/create_view_command.hpp"
-#include "lemo/execution/command/resolve_create_view.hpp"
+#include "lemo/execution/command/resolve_view_commands.hpp"
 #include "lemo/execution/command/create_sql_function_command.hpp"
 #include "lemo/catalyst/plans/logical/v2_function_commands.hpp"
 #include "lemo/catalyst/catalog/functions/v1_function.hpp"
@@ -1385,7 +1385,7 @@ void resolved_sql_function_planning(Borrow<Session> session) {
 }
 void create_view_resolution() {
     auto access = e::CurrentAccess::get();
-    const auto rule = make<cmd::ResolveCreateView>();
+    const auto rule = make<cmd::ResolveViewCommands>();
     const auto query = make<c::OneRowRelation>();
     const c::CreateView::UserSpecifiedColumns columns{{"col", std::string{"column comment"}}};
     const c::CreateView::Properties properties{{"key", "value"}};
@@ -1408,6 +1408,25 @@ void create_view_resolution() {
     check(rule->apply(rewritten) == rewritten, "CREATE VIEW resolution is idempotent");
     rejects<c::AnalysisException>([&] { rule->apply(declaration("external", {"db"})); });
     rejects<c::AnalysisException>([&] { rule->apply(declaration("spark_catalog", {"db", "nested"})); });
+}
+void alter_view_as_resolution() {
+    auto access = e::CurrentAccess::get();
+    const auto rule = make<cmd::ResolveViewCommands>();
+    const auto query = make<c::OneRowRelation>();
+    const c::CatalogTable metadata(c::TableIdentifier("v"), c::CatalogTableType::VIEW,
+        c::CatalogStorageFormat{}, c::PlanSchema{}, {}, {}, {}, "owner", 0, 0, "", {}, {}, {}, {}, {}, {}, false, true, {}, {});
+    const auto catalog = make<DefinitionCatalog>("spark_catalog");
+    const auto persistent = make<c::ResolvedPersistentView>(catalog, c::Identifier::of({"db"}, "v"), metadata);
+    const auto temporary = make<c::ResolvedTempView>(c::Identifier::of({}, "v"), metadata);
+    const auto check_resolution = [&](c::LogicalPlan::Ptr view, const c::TableIdentifier &name) {
+        const auto original = make<c::AlterViewAs>(view, "SELECT 1", query);
+        const auto command = access.cast<const cmd::AlterViewAsCommand>(rule->apply(original));
+        check(command && command->name() == name && command->query() == query &&
+            command->original_text() == "SELECT 1" && !command->is_analyzed(),
+            "ALTER VIEW AS carries the original query and resolved view identity into command analysis");
+    };
+    check_resolution(persistent, c::TableIdentifier("v", "db", "spark_catalog"));
+    check_resolution(temporary, c::TableIdentifier("v"));
 }
 void analyzed_view_command_planning(Borrow<Session> session) {
     auto access = e::CurrentAccess::get();
@@ -4665,6 +4684,7 @@ void contracts(){
     show_namespaces_definition(session);
     show_tables_definition(session);
     create_view_resolution();
+    alter_view_as_resolution();
     analyzed_view_command_planning(session);
     resolved_view_command_planning(session);
     describe_function_planning(session);
