@@ -23,6 +23,8 @@
 #include "lemo/catalyst/analysis/resolver/resolver.hpp"
 #include "lemo/catalyst/analysis/resolver/resolution_validator.hpp"
 #include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/analysis/unresolved_catalog_relations.hpp"
+#include "lemo/catalyst/plans/logical/v2_resolution_plans.hpp"
 #include "lemo/catalyst/catalog/table_catalog.hpp"
 #include "lemo/catalyst/catalog/catalog_errors.hpp"
 #include "lemo/catalyst/plans/logical/data_source_v2_relation.hpp"
@@ -155,6 +157,32 @@ int main() {
                   !resolved_project->output()[0]->nullable() && !resolved_project->analyzed(), "real table relation output binds Project in fixed-point rule components");
             auto project_validator=make_node<ResolutionValidator>();
             project_validator->validate_plan(resolved_project);
+            auto access = CurrentAccess::get();
+            const std::vector<std::string> target_name{"prod", "ns", "t"};
+            const auto ddl = make_node<UnresolvedTable>(target_name, "COMMENT ON TABLE");
+            const auto table_or_view = make_node<UnresolvedTableOrView>(target_name, "DESCRIBE TABLE", false);
+            const auto relation = access.cast<const DataSourceV2Relation>(
+                access.cast<const SubqueryAlias>(result->child())->child());
+            for (const auto &target : LogicalPlan::Children{ddl, table_or_view}) {
+                const auto resolved = access.cast<const ResolvedTable>(rule->apply(target));
+                check(resolved && resolved->catalog() == access.cast<const TableCatalog>(tables) &&
+                    resolved->identifier()->equals(*Identifier::of({"ns"}, "t")) &&
+                    resolved->table() == relation->table(),
+                    "DDL uses the loaded table and the original catalog-qualified identifier");
+            }
+            tables->missing(true);
+            check(rule->apply(ddl) == ddl && rule->apply(table_or_view) == table_or_view,
+                "a missing DDL target retains its original unresolved descriptor");
+            tables->missing(false);
+
+            const auto before_view = tables->loads();
+            const auto unsupported_view = make_node<UnresolvedView>(target_name, "ALTER VIEW", false);
+            try {
+                (void)rule->apply(unsupported_view);
+                throw std::runtime_error("view resolution unexpectedly accepted a non-session catalog");
+            } catch (const UnsupportedAnalysisPath &) {
+                check(tables->loads() == before_view, "view-only lookup refuses the non-session catalog before table loading");
+            }
         });});
         std::cout << "ResolveRelations contracts passed\n";
         return 0;
