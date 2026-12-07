@@ -1690,6 +1690,26 @@ void adaptive_final_plan_action() {
                 return aq::MaterializationFuture(std::get<0>(captures));
             });
     };
+    auto cache_scan = make<LoadedCacheScan>(k);
+    cache_scan->set_logical_link(lp);
+    auto cache_controller = make<ReplanController>(cache_scan,context,optimizer,
+        make<ReplanPlanner>(make<ReplanStrategy>()),make<aq::SimpleCostEvaluator>(false),make<ReplanTrace>());
+    auto cache_result = aq::MaterializationOutcome::from_signal(access,
+        aq::NativeMaterializationSignal::create(),close_failure(access));
+    auto cache_result_producer = aq::MaterializationProducerGuard::create(access,cache_result);
+    const auto cache_first = cache_controller->begin_final_plan_update(handler_for(cache_result));
+    check(!cache_first.completed() && cache_first.submissions.size()==2 &&
+        cast<aq::TableCacheQueryStageExec>(cache_first.submissions.front()->stage()) &&
+        cache_first.submissions.front()->stage()->is_materialized() &&
+        cast<aq::ResultQueryStageExec>(cache_first.submissions.back()->stage()) &&
+        !cache_first.submissions.back()->future().ready(),
+        "a ready cache-only first batch must progress to the pending Result in the same action turn");
+    const auto cache_value = native(TestValue{29});
+    cache_result_producer.success(cache_value);
+    cache_first.submissions.back()->deliver_ready();
+    const auto cache_finished = cache_controller->advance_final_plan_update();
+    check(cache_finished.completed() && cache_finished.result->same_instance(cache_value),
+        "Result completion resumes the same action after draining the ready cache event");
     auto outcome = aq::MaterializationOutcome::from_signal(access,
         aq::NativeMaterializationSignal::create(), close_failure(access));
     auto producer = aq::MaterializationProducerGuard::create(access, outcome);

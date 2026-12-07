@@ -294,12 +294,25 @@ AdaptiveSparkPlanExec::ActionProgress AdaptiveSparkPlanExec::advance_final_plan_
 }
 AdaptiveSparkPlanExec::ActionProgress AdaptiveSparkPlanExec::continue_final_plan_update(
         const CreateStageResult &result) const {
+    ActionProgress progress;
+    auto next = std::optional<CreateStageResult>(result);
+    auto access = c::CurrentAccess::get();
     // Cache selection may suspend a creation traversal before any of its new
     // Stages is submitted. The native receipt must adopt the complete graph.
-    if (pending_reoptimized_plan()) return {};
-    if (!result.all_child_stages_materialized) return {materialize_new_stages(result), {}};
-    auto stage = c::CurrentAccess::get().cast<const ResultQueryStageExec>(executed_plan());
-    if (!stage || result.new_plan != stage || !stage->is_materialized())
+    while (next && !pending_reoptimized_plan() && !next->all_child_stages_materialized) {
+        auto submissions = materialize_new_stages(*next);
+        progress.submissions.insert(progress.submissions.end(),submissions.begin(),submissions.end());
+        // Completed cache stages enqueue their event during submission, so
+        // there need not be a native Job to wake the next action turn.
+        const auto cache_event = std::any_of(submissions.begin(),submissions.end(),[&](const auto &submission) {
+            return access.cast<const TableCacheQueryStageExec>(submission->stage()) && submission->delivered();
+        });
+        if (!cache_event || awaiting_plan_admission()) return progress;
+        next = process_materialization_events(action_handler());
+    }
+    if (!next || pending_reoptimized_plan()) return progress;
+    auto stage = access.cast<const ResultQueryStageExec>(executed_plan());
+    if (!stage || next->new_plan != stage || !stage->is_materialized())
         throw std::logic_error("AQE final plan action requires its materialized Result stage");
     is_final_plan_ = true;
     if (!final_plan_update_done_) {
@@ -308,7 +321,8 @@ AdaptiveSparkPlanExec::ActionProgress AdaptiveSparkPlanExec::continue_final_plan
     }
     auto value = stage->take_result();
     release_action_state();
-    return {{}, std::move(value)};
+    progress.result = std::move(value);
+    return progress;
 }
 SparkPlan::Ptr AdaptiveSparkPlanExec::optimize_query_stage(SparkPlan::Ptr plan, bool final) const {
     const auto configuration = std::const_pointer_cast<sql::internal::SQLConf>(context()->session()->sql_conf());
