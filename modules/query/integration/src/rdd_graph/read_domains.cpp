@@ -24,6 +24,10 @@ uint32_t ReadDomainBinder::attach_exchange(const e::PlanningBorrow<const NativeS
     auto &next_exchange = next_exchange_;
 
     auto &maps=graph.computations.at(outputs.at(parent).computation);
+    if (shuffle->typed_core()->rectangular_read())
+        require(std::is_sorted(maps.partitions.begin(),maps.partitions.end(),[](const auto &left,const auto &right) {
+            return left.id < right.id;
+        }), "mapper read requires the original Task-ID-sorted producer domain");
     // Distinct AQE occurrences may read different intervals of the same real
     // dependency. They still have one writer and one original reducer domain.
     for (const auto &cut : job_shuffles) if (cut.shuffle && cut.shuffle->dependency() == shuffle->dependency()) {
@@ -52,10 +56,6 @@ uint32_t ReadDomainBinder::attach_exchange(const e::PlanningBorrow<const NativeS
             family.bucket_mapping=="unsigned_hash_modulo","native Shuffle differs from actual Worker Hash family");
         for(auto ordinal:hash->input_ordinals()) fields.push_back(shuffle->input_schema().at(ordinal).id);
     }
-    if (shuffle->typed_core()->rectangular_read())
-        require(std::is_sorted(maps.partitions.begin(),maps.partitions.end(),[](const auto &left,const auto &right) {
-            return left.id < right.id;
-        }), "mapper read requires the original Task-ID-sorted producer domain");
     const auto id=next_exchange++;
     const uint32_t range_key=range_binding?shuffle->input_schema().at(range_binding->keys().front().column_index).id:0;
     const bool round_robin = bool(e::CurrentAccess::get().cast<const c::RoundRobinPartitioning>(shuffle->routing_partitioning()));

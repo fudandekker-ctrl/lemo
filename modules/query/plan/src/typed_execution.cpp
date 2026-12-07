@@ -1672,8 +1672,12 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                 // and must pass the exact block-coverage checks below.
                 const bool row_group = (contract.scope == NativePartitionScope::RowLocal || contract.scope == NativePartitionScope::GroupedUnionLocal) &&
                     (port.kind == PartitionReadKind::Shuffle || port.kind == PartitionReadKind::Gather);
-                const bool terminal_mapper_read = port.kind == PartitionReadKind::MapRange &&
-                    stage.id == plan.result_stage && stage.exchanges.empty() && !stage.table_output &&
+                // A fresh Hash writer routes every received row by its own key.
+                // Arbitrary mapper rectangles therefore carry no inherited distribution.
+                const bool mapper_read = port.kind == PartitionReadKind::MapRange && !stage.table_output &&
+                    ((stage.id == plan.result_stage && stage.exchanges.empty()) ||
+                        (stage.id != plan.result_stage && stage.exchanges.size() == 1 &&
+                            stage.exchanges.front().kind == ExchangeKind::Hash)) &&
                     contract.scope == NativePartitionScope::RowLocal && sources.size() == 1 &&
                     !plan_native_fragment(stage,task).topn && !plan_native_fragment(stage,task).offset &&
                     !plan_native_fragment(stage,task).rank && !plan_native_fragment(stage,task).range &&
@@ -1698,7 +1702,7 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                         return broadcast_probe_leaf(region,size_t(&stage.leaf(task)-region.nodes.data()));
                     }();
                 require((!port.read_group || row_narrow || row_group || general_range || has_native_partition_domains(stage)) && (general_range || port.kind == PartitionReadKind::Source || port.kind == PartitionReadKind::Shuffle ||
-                    port.kind == PartitionReadKind::Gather || row_narrow || broadcast || (terminal_mapper_read || region_probe_read || (probe && port.kind==PartitionReadKind::MapRange)) || (plan_native_fragment(stage,task).partition_pairs && port.kind==PartitionReadKind::PartitionPairs)), "unsupported native read kind");
+                    port.kind == PartitionReadKind::Gather || row_narrow || broadcast || (mapper_read || region_probe_read || (probe && port.kind==PartitionReadKind::MapRange)) || (plan_native_fragment(stage,task).partition_pairs && port.kind==PartitionReadKind::PartitionPairs)), "unsupported native read kind");
 
             std::set<Block> task_blocks;
             SharedShuffleCoverage shared_task;
@@ -1740,8 +1744,7 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                     const auto &domain = shared_domains.check(input);
                     require(port.exchange == domain.exchange && port.kind != PartitionReadKind::Narrow &&
                         (domain.kind != ExchangeKind::RoundRobin || port.kind == PartitionReadKind::Shuffle ||
-                            (port.kind == PartitionReadKind::MapRange && stage.id == plan.result_stage &&
-                             plan_native_fragment(stage,task).partitioning.scope == NativePartitionScope::RowLocal)) &&
+                            mapper_read) &&
                         (((port.kind == PartitionReadKind::Shuffle || port.kind == PartitionReadKind::PartitionPairs || port.kind == PartitionReadKind::MapRange) && partitioned_exchange(domain.kind)) ||
                         (port.kind == PartitionReadKind::Broadcast && (domain.kind == ExchangeKind::Broadcast || domain.kind == ExchangeKind::Hash)) ||
                         (port.kind == PartitionReadKind::Gather && domain.kind == ExchangeKind::Gather) ||

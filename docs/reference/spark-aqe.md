@@ -1907,3 +1907,8 @@ MapRange 和分块 Join 通过[现有 Master offer 路径](../design/master.md#s
 DPP 已有逻辑插入、普通与自适应物理改写，以及 DynamicPruningExpression 子表达式的本地编译。分区裁剪需要实际扫描消费。当前 [BatchScanExec](../../modules/query/execution/src/datasources/v2/batch_scan_exec.cpp) 仍明确拒绝非空 runtime filters，固定文件 native 输入也没有生成 DPP 分区裁剪证据。Spark 的 [BatchScanExec](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/BatchScanExec.scala#L60) 先向声明 SupportsRuntimeV2Filtering 的 connector 下推过滤，再重新计划输入分区并校验原分区合同。Lemo 的最小生产切片是对一个实际 connector 接通已准备子查询、runtime filter 与分区重装，并验证空域、分区身份和关闭时等价结果。按行求值和标量收集均不能提供这项裁剪证据。
 
 缓存 QueryStage 已实现已加载快速完成与冷缓存等待两个分支。Lemo 的冷缓存分支要求实际 baseCacheRDD 和全分区异步提交，生产 NativeAdaptivePlanServices 尚未供给 handler，仓库里的 CacheRuntime 实现为测试夹具。Spark 的 [TableCacheQueryStageExec](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/QueryStageExec.scala#L264) 通过原 SparkContext 提交全部缓存分区，由真实物化完成推动阶段更新。此处的前置工作是接通真实缓存 runtime 的持久化、分区执行和完成发布，由原 CacheManager 继续拥有登记失效。现有 Shuffle 选中输出或扫描统计均不能签发缓存完成。
+
+
+### Rebalance 拆分供给下游 Hash Exchange
+
+固定 Spark 4.0.1 的 [AdaptiveSparkPlanExec.newQueryStage](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/AdaptiveSparkPlanExec.scala) 等待子阶段物化后才优化 Exchange 的实际 child。Lemo 沿 prepared AQE 的同一阶段创建路径，接收原 Rebalance 的完整矩形域，通过确定性逐行计算交给单个新 Hash writer。每个已选矩形成为新 writer 的一个 mapper，重新按实际键分桶，旧 producer 保留原 Task-ID 顺序和输出身份。执行计划校验继续拒绝漏读或重叠。保留现有 Shuffle Job、Worker Task 合同和输出恢复 owner。网络夹具额外断言两次实际 Exchange 准备、新 mapper 数、缺矩形拒绝，以及 DuckDB 结果袋一致性。未编译或运行。通用 source replay 和其他非终端消费者仍待接入。

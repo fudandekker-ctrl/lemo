@@ -834,17 +834,18 @@ void prepared_round_robin_local_read(const Directory &directory) {
     const auto written = oracle.Query("COPY (SELECT * FROM (VALUES (NULL::BIGINT),(1),(1),(2)) t(value)) TO " +
         sql_string(file.string()) + " (FORMAT PARQUET)");
     check(!written->HasError(), "Local Shuffle Read fixture source creation failed");
-    enum class Scenario { Ordinary, Local, Loss, Cancel, Rebalance, KeyedRebalance, FilteredRebalance, ScalarReuse, ScalarNoReuse };
+    enum class Scenario { Ordinary, Local, Loss, Cancel, Rebalance, KeyedRebalance, FilteredRebalance, ScalarReuse, ScalarNoReuse, HashWriter };
     for (const auto &[maps,scenario] : std::vector<std::pair<int,Scenario>>{
             {3,Scenario::Ordinary},{5,Scenario::Ordinary},
             {3,Scenario::Local},{5,Scenario::Local},
             {3,Scenario::Loss},{5,Scenario::Loss},{5,Scenario::Cancel},
             {3,Scenario::Rebalance},{3,Scenario::KeyedRebalance},{3,Scenario::FilteredRebalance},
-            {3,Scenario::ScalarReuse},{3,Scenario::ScalarNoReuse}}) {
+            {3,Scenario::ScalarReuse},{3,Scenario::ScalarNoReuse},{3,Scenario::HashWriter}}) {
         const bool keyed = scenario == Scenario::KeyedRebalance;
         const bool filtered = scenario == Scenario::FilteredRebalance;
         const bool scalar = scenario == Scenario::ScalarReuse || scenario == Scenario::ScalarNoReuse;
-        const bool split = keyed || filtered || scalar || scenario == Scenario::Rebalance;
+        const bool writer = scenario == Scenario::HashWriter;
+        const bool split = keyed || filtered || scalar || writer || scenario == Scenario::Rebalance;
         const bool local = !split && scenario != Scenario::Ordinary;
         const auto fixed = discover_parquet_table(std::vector<fs::path>(size_t(maps),file));
         auto runtime = NativePlanningRuntime::create_native_safe();
@@ -868,6 +869,11 @@ void prepared_round_robin_local_read(const Directory &directory) {
                 c::LogicalPlan::Ptr(make<c::RepartitionByExpression>(c::LogicalPlan::Expressions{}, input,
                     std::optional<int32_t>{},std::optional<int64_t>{},c::PartitionExpressionOptions{4}));
             if (filtered) repartition=make<c::Filter>(make<c::IsNotNull>(input->output()[0]),repartition);
+            if (writer) {
+                repartition=make<c::Filter>(make<c::IsNotNull>(input->output()[0]),repartition);
+                repartition=make<c::RepartitionByExpression>(c::LogicalPlan::Expressions{input->output()[0]},
+                    repartition,std::optional<int32_t>{4},std::optional<int64_t>{},c::PartitionExpressionOptions{4});
+            }
             if (scalar) {
                 c::Project::ProjectList columns{input->output()[0]};
                 for (const auto *name : {"first_value","second_value"})
@@ -905,6 +911,38 @@ void prepared_round_robin_local_read(const Directory &directory) {
             {p::PlanId(native_physical::compilation_identity()),0},p::SessionId(native_physical::compilation_identity()),[]{},{},&jobs);
         if (scalar) check(jobs.subquery_calls==(scenario==Scenario::ScalarReuse?1U:2U),
             "source AQE scalar reuse must publish one shared result only when enabled");
+        if (writer) {
+            const auto &plan=compiled.query;
+            const auto upstream=std::find_if(plan.stages.begin(),plan.stages.end(),[](const auto &stage) {
+                return stage.exchanges.size()==1 && stage.exchanges.front().kind==ExchangeKind::RoundRobin;
+            });
+            const auto downstream=std::find_if(plan.stages.begin(),plan.stages.end(),[](const auto &stage) {
+                return stage.exchanges.size()==1 && stage.exchanges.front().kind==ExchangeKind::Hash;
+            });
+            check(jobs.prefix_calls==2 && upstream!=plan.stages.end() && downstream!=plan.stages.end() &&
+                upstream->tasks.size()==size_t(maps) && downstream->tasks.size()==4*size_t(maps) &&
+                jobs.hash_map_widths==std::vector<size_t>{4*size_t(maps)},
+                "fresh Hash writer did not use the selected Rebalance partition domain");
+            for (const auto &task : downstream->tasks)
+                check(task.input_ports.size()==1 && task.input_ports.front().kind==PartitionReadKind::MapRange &&
+                    task.inputs.size()==1 && task.inputs.front().producer && task.inputs.front().shuffle &&
+                    task.inputs.front().producer->stage_id==upstream->id,
+                    "fresh Hash writer lost the original mapper rectangle");
+            auto invalid=static_cast<const ExecutionPlan &>(plan);
+            auto &broken=invalid.stages.at(size_t(downstream-plan.stages.begin()));
+            --broken.tasks.front().inputs.front().shuffle->bucket_end;
+            bool rejected=false;
+            try { (void)validate_plan(invalid); } catch (const std::invalid_argument &) { rejected=true; }
+            check(rejected,"fresh Hash writer accepted an incomplete input rectangle");
+            const auto delivered=jobs.result(plan);
+            const auto actual="SELECT value FROM read_parquet("+sql_string(delivered.artifact.string())+")";
+            const auto expected="SELECT value FROM read_parquet("+sql_string(file.string())+") CROSS JOIN range("+
+                std::to_string(maps)+") WHERE value IS NOT NULL";
+            const auto compared=oracle.Query("("+actual+" EXCEPT ALL "+expected+") UNION ALL ("+
+                expected+" EXCEPT ALL "+actual+")");
+            check(!compared->HasError() && compared->RowCount()==0,"fresh Hash writer changed the filtered result bag");
+            continue;
+        }
         check(jobs.prefix_calls == 1, "RoundRobin did not publish an actual Exchange preparation");
         const auto &plan = compiled.query;
         const auto result = std::find_if(plan.stages.begin(), plan.stages.end(),

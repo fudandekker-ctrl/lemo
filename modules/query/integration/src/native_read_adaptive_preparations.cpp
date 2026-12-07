@@ -55,6 +55,11 @@ bool keyed_rebalance(e::SparkPlan::Ptr plan) {
     return exchange && exchange->shuffle_origin() == e::exchange::ShuffleOrigin::REBALANCE_PARTITIONS_BY_COL &&
         bool(access.cast<const c::HashPartitioning>(exchange->output_partitioning()));
 }
+e::SparkPlan::Ptr fresh_hash_input(e::PlanningOwnerAccess &access,e::SparkPlan::Ptr plan) {
+    const auto exchange=access.cast<const e::exchange::ShuffleExchangeExec>(plan);
+    if (!exchange || !access.cast<const c::HashPartitioning>(exchange->output_partitioning())) return {};
+    return terminal_row_local_input(access,exchange->child());
+}
 bool prepared_scalar_subqueries(e::SparkPlan::Ptr plan, a::PlanAdaptiveSubqueries::SubqueryMap &subqueries) {
     auto access=e::CurrentAccess::get();
     auto terminal=terminal_row_local_input(access,plan);
@@ -449,11 +454,12 @@ NativeAdaptivePlanServices::Rules NativeReadPreparedServices::preprocessing_rule
 bool NativeReadPreparedServices::supports_prepared_reads(e::SparkPlan::Ptr plan) const {
     auto access = e::CurrentAccess::get(); bool supported = true;
     const auto terminal_input=terminal_row_local_input(access,plan);
+    const auto fresh_input=fresh_hash_input(access,terminal_input);
     plan->foreach([&](const auto &node) {
         const auto read = access.cast<const a::AQEShuffleReadExec>(node);
         if (!read) return;
         if (read->is_local_read() || read->has_skewed_partition()) {
-            supported = supported && read == terminal_input && terminal_rectangular_read(read);
+            supported = supported && (read == terminal_input || read == fresh_input) && terminal_rectangular_read(read);
             return;
         }
         const auto stage = access.cast<const a::ShuffleQueryStageExec>(read->child());
@@ -627,6 +633,8 @@ bool supports_native_read_preparation_aqe(e::SparkPlan::Ptr plan) {
     bool has_range = false, supported = bool(plan);
     const auto terminal_input=terminal_row_local_input(access,plan);
     const bool root_rebalance = ordinary_round_robin(terminal_input) || keyed_rebalance(terminal_input);
+    const auto writer_input=fresh_hash_input(access,terminal_input);
+    const bool feeds_hash_writer=ordinary_round_robin(writer_input) || keyed_rebalance(writer_input);
     size_t exchanges = 0;
     std::vector<std::string> rejected;
     const auto reject = [&](std::string reason) {
@@ -647,7 +655,8 @@ bool supports_native_read_preparation_aqe(e::SparkPlan::Ptr plan) {
             if (!access.cast<const c::RangePartitioning>(partitioning) &&
                 !access.cast<const c::HashPartitioning>(partitioning) &&
                 !access.cast<const c::SinglePartition>(partitioning) &&
-                !(root_rebalance && node == terminal_input)) reject("other Shuffle partitioning");
+                !(root_rebalance && node == terminal_input) &&
+                !(feeds_hash_writer && node == writer_input)) reject("other Shuffle partitioning");
         }
     });
     capture_log([&] {
@@ -657,7 +666,7 @@ bool supports_native_read_preparation_aqe(e::SparkPlan::Ptr plan) {
         record.field("has_range",has_range).field("supported",supported).field("rejected",reasons);
         emit_log(std::clog,std::move(record));
     });
-    return supported && (root_rebalance ? exchanges == 1 : has_range);
+    return supported && (root_rebalance ? exchanges == 1 : feeds_hash_writer ? exchanges == 2 : has_range);
 }
 namespace {
 struct PreparedResultInputs {
