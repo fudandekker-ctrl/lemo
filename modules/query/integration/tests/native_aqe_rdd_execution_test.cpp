@@ -3246,10 +3246,11 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         sql_string(miss_file.string())+" (FORMAT PARQUET)");
     const auto miss=discover_parquet_table({miss_file});
     const auto local_probe=discover_parquet_table({probe_file,probe_file});
-    for(int mode : {0,1,2,3,4,5,6,7,8,9}) {
-        const bool second=mode>=4 && mode<=7,adaptive=mode!=0,installed=mode==1 || mode>=3;
+    for(int mode : {0,1,2,3,4,5,6,7,8,9,10,11}) {
+        const bool demote=mode>=10, prefer_hash=mode==11;
+        const bool second=mode>=4 && mode<=7,adaptive=mode!=0,installed=!demote && (mode==1 || mode>=3);
         const bool live_broadcast=second && mode>=6;
-        const bool local=mode>=8;
+        const bool local=mode==8 || mode==9;
         const auto &input=local?local_probe:second && !live_broadcast?miss:probe;
         auto facts=std::make_shared<CoalescedDriverFacts>();
         facts->reject_broadcast=mode==2;
@@ -3267,6 +3268,14 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled","false");
         conf->set_conf_string("spark.sql.adaptive.localShuffleReader.enabled",local?"true":"false");
         if (local) conf->set_conf_string("spark.sql.adaptive.applyFinalStageShuffleOptimizations","true");
+        if (demote) {
+            conf->set_conf_string("spark.sql.adaptive.nonEmptyPartitionRatioForBroadcastJoin","0.75");
+            conf->set_conf_string("spark.sql.adaptive.skewJoin.enabled","false");
+            if (prefer_hash) {
+                conf->set_conf_string("spark.sql.adaptive.advisoryPartitionSizeInBytes","4096");
+                conf->set_conf_string("spark.sql.adaptive.maxShuffledHashJoinLocalMapThreshold","4096");
+            }
+        }
         auto query=test::scan_query_fixture("probe",input);
         TableDefinition relation({},fixed.schema);relation.snapshot=fixed.snapshot;
         query.relational->relations.push_back({2,"build","build",relation});
@@ -3462,6 +3471,21 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
             "only AQE must install and complete a new Broadcast build Stage");
         if (adaptive) check(facts->result_has_broadcast==installed,
             "only an installed Broadcast candidate may change the submitted Result Join");
+        if (demote) {
+            const auto sparse=std::count_if(facts->generations.begin(),facts->generations.end(),[](const auto &source) {
+                size_t nonempty=0;
+                uint64_t bytes=0;
+                for (const auto &[bucket,stats] : source->statistics.port_partitions) {
+                    nonempty+=stats.stored_bytes!=0;
+                    bytes+=stats.stored_bytes;
+                }
+                return nonempty>0 && nonempty<3 && bytes<=4096;
+            });
+            check(sparse==1,"broadcast demotion fixture needs a sparse, otherwise broadcast-eligible build");
+            check(facts->result_has_shuffled_hash==prefer_hash &&
+                    facts->graph_installations.size()==size_t(prefer_hash) && facts->submitted==1,
+                "sparse build must stay shuffled, with SHJ only when the local map threshold qualifies");
+        }
         if (installed) {
             check(facts->admitted &&
                 std::any_of(facts->admitted->plan().stages.begin(),facts->admitted->plan().stages.end(),[&](const auto &stage) {
@@ -3520,8 +3544,8 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
                 "Broadcast Join recovery must replace the exact lost selected Attempt");
         }
         owner.invoke([&](e::PlanningOwnerAccess &access) {
-            check((access.borrow(observed)->broadcast_candidates()>0)==adaptive,
-                "runtime Broadcast candidate must be observed only with AQE enabled");
+            check((access.borrow(observed)->broadcast_candidates()>0)==(adaptive && !demote),
+                "runtime Broadcast candidate must respect both AQE and sparse-build demotion");
         });
     }
 }
