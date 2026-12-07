@@ -3460,3 +3460,22 @@ protected 可覆写 postDriverMetrics 的签名保留，执行体在 reportDrive
 最小交付先只完成上述公共组合、现有消费者/夹具和真实角色/单根/跨frame-GC 源码断言；CollectedSubqueryExec 暂留为旧收集适配，不将其改名便宣称已消除偏差。随后逐个对齐普通/广播节点的 metrics、字段、复制、接口和明确 mock，再把其旧收集适配从 PP 继承链退出，并连同 native_read/backend 消费者成批修改。执行收集状态的进一步差异必须另有固定源依据及授权，不在此次组合审批中顺带引入。
 
 替代是保留当前身份缺口、继续其他可独立翻译的合同；不能把两个根、假的 ExecNode marker 或泛型 arity 当作 1:1。此变更涉及公共继承合同和类型化 PlanExpression 计划视图，按[架构变更规则](../design/README.md#architecture-change-policy)先确认。仍不编译、不执行 C++ 测试；实施后只做文档/模块脚本与固定快照独立静态审查，分别报告未验的 ABI/模板/GC 运行行为。
+
+
+<a id="aggregate-preparation-reuse-audit"></a>
+### 第三包聚合、必要准备及复用对账（2026-12-07）
+
+已静态阅读 AggUtils、native_preparations、ReuseExchangeAndSubquery 及 agg_utils_test、native_preparations_test、reuse_exchange_and_subquery_test 的相关断言，另核正式应用的可选关闭和CTE编译矩阵。未重新核对完整固定上游源码、未编译或运行、未核验当前制品报告。原有详细合同继续归本页对应章节。
+
+| 范围 | 当前生产接线 | 已有断言及剩余边界 |
+|---|---|---|
+| 普通聚合阶段 | AggUtils.plan_aggregate_without_distinct 构造 Partial→Final；input buffer/result attribute与grouping attributes沿原身份交接。create_aggregate只在Partial/Complete保留FILTER，其余phase移除 | agg_utils_test检查两阶段、FILTER及真实Aggregation策略消费。native_aggregate_rdd_execution已有阶段/输入状态/Worker矩阵；不因阶段名称存在认证所有函数、类型或场景。 |
+| 单DISTINCT | AggUtils构造Partial/PartialMerge/合并distinct/Final，原RewriteDistinctAggregates负责其前置形状 | 原夹具验证phase、buffer及拒绝不合格FILTER/参数；多DISTINCT/Expand沿B02和已有测试，不另建聚合算法。 |
+| Complete及分组Final | 阶段声明与native Complete消费者按已有单分区/输入域资格；SMJ后Partial→Final若缺原生输出血缘证明，prepare_native_grouped_final_inputs补真实Hash Exchange并补必要Sort | 此Exchange是当前native证明边界下的必要物化。物理分区已满足不等于codec可证明完整输出路由，不能为减少Exchange直接删除；扩大输出lineage须独立源码/Worker证明。 |
+| 必要准备 | native六规则保EnsureRequirements；可选Project/Hash→Sort/冗余Sort/WGL/重分区消除关闭不移除必要分布排序。后置修订或reuse后重新ValidateRequirements | native_preparations_test已有可选全关仍保global Range及合法要求的断言；agg_utils/JoinSelection/EnsureRequirements相邻测试复用。未知/非法计划仍拒绝。 |
+| 可选Exchange复用 | ReuseExchangeAndSubquery按canonical结构及开启配置选代表；native Join Hash复用另查deterministic、实际输入/schema/逻辑身份和限定类型 | 原reuse测试覆盖开关矩阵、碰撞全结构比较、嵌套子查询和调用域；正式应用有复用关闭编译矩阵，PG共享Shuffle场景已有。native profile未安装通用subquery reuse，不能用普通复用规则存在推成默认可用。 |
+| 必需CTE共享 | native CTE ID按lexical定义选择实际producer，独立于可选结构Exchange开关；布局/定义身份仍核对 | materialized_cte_execution_contract含开启/关闭及unmaterialized独立occurrence检查；CTE共享与可选公共子计划复用各按原合同，不混算为同一开关。 |
+
+**第三包当前结论。** 聚合阶段、必要准备和已有限定复用机制均有接线及断言，本轮未确认可直接修复的生产缺陷。SMJ computed两条新增网络场景是源码完成待验证；此状态不外推上述全部组合。本轮新增的是覆盖对账记录，未重写实现、默认开关或测试。
+
+**下一工作包。** 按路线图进入第四包，先核RDD→EP真实父/来源/输出身份、窄融合与Shuffle边界的已有覆盖；把尚缺的具体输入域留原任务，优先复用已定位的三表CBO和本次SMJ源码。第三包运行验收、通用subquery reuse及SMJ输出lineage证明保留为明确边界，不能以推进第四包视为完成。

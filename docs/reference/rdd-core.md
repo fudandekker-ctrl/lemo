@@ -578,7 +578,7 @@ RDD 保存左右实际父对象和两个真正的 `OneToOneDependency<DataChunk>
 
 **多输入身份与生命周期：** `task_inputs()`返回实际 detached 物理叶边界及其真实 RDD owner，Source/Shuffle 各一叶，Join 两叶，Project/Filter 沿真实父链重定位到本 detached 树的边界指针。临时返回 vector 强持 owner，自身不缓存含 self 的 vector；RDD 只持 detached 计划及实际父 RDD，避免原 SparkPlan 执行 LazyTry 与自身 RDD 形成环。多叶的 `input_boundary`、`boundary_rdd`、`scan_boundary`、`source_rdd`单值访问明确拒绝，不能任选一侧冒充 Source。Join 缺 MapOutputTracker 的位置查询、本地 compute 缺实际 Shuffle IO 均明确拒绝，未通过逐父 iterator 或空成功实现计算。
 
-**CBO 与显式 SHJ 策略的组合见证：** [原网络测试](../../modules/query/integration/tests/native_gather_rdd_execution_test.cpp)新增真实三 fixed Scan 的已知 footer 行数→[默认 CBO 配置/DP 批次](catalyst-rules.md#cost-based-join-reorder)→Planner/RDD/EP/双 Worker 对照，保留原两表场景。测试只在原 `ExperimentalMethods.extra_optimizations` 的 User Provided Optimizers 批次为已完成 DP 的 Join 附加现有 SHUFFLE_HASH hint；对应固定 Spark `SparkOptimizer.scala:98` 的公开扩展位置，不前置 hint 令 DP 跳过，也不替换默认规则或手造优化后物理计划。不同键链 `A.key=B.key`、`B.value=C.key` 使上层 Hash 为真实分布要求；若上层直接满足下层 Join 的已有分布，当前 backend 仍要求两端实际 Shuffle RDD，不为本见证额外插 Exchange 或放宽父类型。默认 CBO 仍 off；仅设 preferSortMergeJoin=false 不能把 fixed Scan 的未知 size 证明成可建本地 Hash 表，固定 `joins.scala:314–336,530–543` 另要求 local-size 与 muchSmaller，测试不以 stored bytes 伪造该资格。新增 off/on/unknown 三制品及 on 制品重放独立计为四执行，代码按真实三来源 3+2+1 map 与两个 4-reducer Join 检查每执行 14 selected Tasks、完整读取域及 schema/NULL/重复袋；上述四执行/56 selected已由CBO网络组合记录通过，原两表场景保持；隔离独立静态审查无可操作问题。不声明默认 Join 策略、任意三表 Join、星型/列统计或恢复已闭合。
+**CBO 与显式 SHJ 策略的组合见证：** [原网络测试](../../modules/query/integration/tests/native_gather_rdd_execution_test.cpp)新增真实三 fixed Scan 的已知 footer 行数→[默认 CBO 配置/DP 批次](catalyst-rules.md#cost-based-join-reorder)→Planner/RDD/EP/双 Worker 对照，保留原两表场景。测试只在原 `ExperimentalMethods.extra_optimizations` 的 User Provided Optimizers 批次为已完成 DP 的 Join 附加现有 SHUFFLE_HASH hint；对应固定 Spark `SparkOptimizer.scala:98` 的公开扩展位置，不前置 hint 令 DP 跳过，也不替换默认规则或手造优化后物理计划。不同键链 `A.key=B.key`、`B.value=C.key` 使上层 Hash 为真实分布要求；该 SHJ 见证仍使用两端实际 Shuffle RDD；当前 SMJ 已另有 Aggregate/Inner SMJ computed 输入接线，见下方分区沿用复核，不能把本见证限制扩大为全部 Join backend。默认 CBO 仍 off；仅设 preferSortMergeJoin=false 不能把 fixed Scan 的未知 size 证明成可建本地 Hash 表，固定 `joins.scala:314–336,530–543` 另要求 local-size 与 muchSmaller，测试不以 stored bytes 伪造该资格。新增 off/on/unknown 三制品及 on 制品重放独立计为四执行，代码按真实三来源 3+2+1 map 与两个 4-reducer Join 检查每执行 14 selected Tasks、完整读取域及 schema/NULL/重复袋；上述四执行/56 selected已由CBO网络组合记录通过，原两表场景保持；隔离独立静态审查无可操作问题。不声明默认 Join 策略、任意三表 Join、星型/列统计或恢复已闭合。
 
 普通 RightOuter SHJ 的源码增量限定 BuildLeft，复用同一双 Hash 父、真实双 OneToOne 依赖和 reducer zip 域；左输出 nullable 扩展、右输出及 partitioning 保持。RightOuter BuildRight 继续拒绝，无新 Stage/协议/输出权威。资格、上游证据和未执行验证见 [RightOuter SHJ](spark-plan.md#rightouter-shuffledhashjoinbuildleft)。
 
@@ -1349,3 +1349,59 @@ CLI 在每个 Expand 的 actual child 切断真实 computation：先编 seed 的
 固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 实际核读 `ExpandExec.scala::doExecute/outputPartitioning`：对真实 child RDD 做 mapPartitions，每行依次应用所有 projections，不传播输出分布；`Optimizer.scala::prunedChild` 按引用裁剪，允许真实零字段 Project。原为躲避 Expand 非零输出资格而跳过空裁剪的特例已退出，COUNTSTAR 恢复正常 ColumnPruning；固定源码测试与局部求值差异另见 [Expand owner](spark-plan.md#native-expand-codec-decision)。不迁入 JVM UnsafeProjection/codegen，向量计算、排序与 spill 继续由固定 DuckDB 承担。
 
 [调用及 Worker 图夹具](../../modules/query/integration/tests/native_rdd_execution_test.cpp)按 8 类 seed × 10 类消费者 × 可选准备开/关写入矩阵：含非空/空 Range、原生 LocalTable/空 LocalTable、OneRow、固定文件/正片全空及嵌套 Union/Coalesce；消费者含 P/F、LocalLimit、局部 Sort、必要 Single GlobalLimit、Single/Hash Exchange、零业务生成再公开投影及零业务 LocalLimit。测试源码对 160 个组合安排 native 编译和实际分区/Task、Stage 图断言；在既有 120 秒夹具预算内选 31 个覆盖来源、消费者、空域、零列和关闭优化的代表组合，准备在 planning owner 关闭后交原 Worker/双 Worker Coordinator 核完整 NULL/重复袋或逐片截取行数。Analyzer/Optimizer metadata-only、ColumnPruning/COUNTSTAR 与旧固定源 Expand 夹具同步。**本次未编译、未运行测试/runner；以上是源码覆盖及静态边界，不是运行验收、恢复或性能证明。**
+
+
+<a id="computed-join-partition-audit"></a>
+### 第三包 computed 输入与分区沿用复核（2026-12-07）
+
+已读 native_rdd_planning.cpp 的 is_computed_join_input、join_key_ordinals、join_input_hash、qualify_join_inputs，以及 native_rdd_execution_regions.cpp 的验证和父级收集。未编译/运行、未复核全部上游 Join 语义或现有测试报告。
+
+| 路径 | 当前资格及交接 | 剩余边界 |
+|---|---|---|
+| 原 Shuffle reader | join_shuffle 可穿过限定 Project/Filter/local Sort，最终取得真实 NativeShuffledPlanningRDD | 保原精确键、查询服务、完整Hash族、reducer域与输入位置检查。 |
+| Window computed 输入 | is_computed_join_input 在 SHJ/SMJ 均识别 NativeWindowPlanningRDD，可穿限定窄链 | 依原窗口输入域和完整实际输出布局；不是任意computed算子。 |
+| Aggregate computed 输入 | 仅 sort_merge 分支识别 NativeAggregatePlanningRDD | SHJ 不据该分支取得聚合computed资格，不能通过取消Exchange准备来强行接纳。 |
+| 同键嵌套 Join | 仅 sort_merge 分支识别实际 NativeJoinPlanningRDD，且内部必须为 InnerLike SortMergeJoinExec | 下层SHJ、非Inner SMJ等不在此computed分支；“嵌套Join全部缺”与“全部支持”均不符合源码。 |
+| Hash/布局事实 | join_key_ordinals 要求实际直接AttributeReference/ordinal及获准native类型；join_input_hash匹配完整同序tuple、实际分区数、native输出layout | 路由子集、错序/缺键、别名类型/未知Hash族不放宽；Single域沿原完整输入合同。 |
+| RDD→EP | validator仅对非computed侧调用validate_shuffle，computed侧保实际OneToOne父及同族Hash；collector用scoped_visit(actual input)，reader侧用shuffle_producer | 已有统一collector接线，无需为认定“旧backend只收reader”另建执行图；实际各输入域仍需匹配运行证据。 |
+
+**旧结论处置。** CBO显式SHJ见证的reader限制仍有效，但旧的全部backend均要求双Shuffle表述已被上述computed接线部分替代；本次只收窄原文，不改变生产资格。此前Window专项中的“computed分支只承接Window”描述限定其原批次，当前入口另有SMJ Aggregate/Inner SMJ能力。
+
+**下一执行项。** 在原物理准备任务下核这两个SMJ输入域的实际producer、物理属性与已有正式compile/Worker断言，确认“源码已接但缺证据”或实际缺接缝；SHJ computed扩展保留独立范围。未完成该组合核查前不新增算法、强制Exchange或测试，也不将本包升级为集成闭合。
+
+
+<a id="smj-computed-consumer-audit"></a>
+### SMJ 聚合与嵌套输入消费者复核（2026-12-07）
+
+沿 [ShuffledJoin](../../modules/query/execution/src/joins/shuffled_join.cpp) 的 Inner PartitioningCollection、[SMJ](../../modules/query/execution/src/joins/sort_merge_join_exec.cpp) 的输出排序及前节 NativeJoinPlanningRDD computed 资格，物理属性可传到既有真实输入认证。native_rdd_execution_regions 验证 actual physical child、实际 OneToOne 父、同族完整Hash与普通桶映射；computed父级进入 scoped_visit(actual left/right)，保留上游计算及其输出schema，未被旧reader替换。Aggregate父另沿原aggregate region的scoped_visit(parent)收集。故这两种输入已有生产接线，不能按旧双reader门禁重写。
+
+| 证据层 | 本次已读范围 | 本次结论 |
+|---|---|---|
+| 物理属性 | shuffled_join.cpp、sort_merge_join_exec.cpp；native_rdd_planning.cpp 的 computed域、精确Hash及键ordinal | Inner SMJ的分区候选与排序有来源；后续需完整证明才能通过，不从物理属性声明直接推断执行成功。 |
+| EP交接 | native_rdd_execution_regions.cpp 的 Join验证、OneToOne父和computed/reader分流；Aggregate父收集 | 同一collector保留真实computed生产者和子图，尚未据静态路径证明任意聚合/Join嵌套均可执行。 |
+| 已有相邻断言 | native_join_rdd_test.cpp 的直接reader SMJ/Right-Full及Window computed；native_gather_rdd_execution_test.cpp 的两表SMJ与三表post-DP SHJ；native_aggregate_rdd_execution_test.cpp 的聚合阶段/Hash输入 | 各自限定范围继续复用，三表SHJ或Window computed不能代替本两条精确输入路径的证据。 |
+| 精确组合证据 | 本轮读取上述文件及native_read_planning的Join/Window组合，尚未定位Aggregate→SMJ与Inner SMJ→SMJ完整专用Worker断言 | 标为待核实证据，非确认缺实现、非确认全仓无测试；未运行，未审全部夹具及历史报告。 |
+
+**第三包当前出口。** 已核生产者资格、物理属性和EP父交接；没有确认需要改动的生产缺陷。聚合及Inner SMJ computed两条精确组合的既有覆盖仍待定位，不提升整包为模块/集成闭合。SHJ computed扩展仍是独立范围，不以本核查授权扩展。
+
+**下一项及最小范围。** 先沿原测试注册及原Join/聚合owner查找上述两条精确组合，读实际断言而非标签；找到则记录复用。若仍无匹配断言，最小后续是扩展现有SMJ夹具，使用同键聚合父/同键Inner SMJ父各一条，断言无多余Exchange、真实父计算与完整行袋，同时保留不兼容键必须新Shuffle的反例；先确认夹具范围后编写，继续不编译或运行。此处是补证候选，尚未新增测试或改生产资格。
+
+
+<a id="smj-computed-coverage-plan"></a>
+### SMJ 精确组合的注册与夹具对账（2026-12-07）
+
+已沿 modules/query/tests/registration/main.cmake 确认 native_sort_merge_join_rdd_execution 使用 native_gather_rdd_execution_test --merge-join；Semi/Anti/LeftOuter 各自使用原相邻入口。run_left_join/compile_join 的 SMJ检查要求 count==1，输入是两表；run_join 的三表 CBO另走PostCBOHashHint。native_join_rdd_test 的直接backend调用分别为直接Shuffle父和Window父，不能充当Aggregate/Inner SMJ computed父的执行见证。native_read_session_test 的三表同键夹具止于executed_plan，不枚举来源，不进入to_rdd/EP/Worker。已读这些断言及注册，未穷尽全部仓库夹具和历史报告，未运行。
+
+**已定位的覆盖缺口。** 在上述相关注册及夹具中，没有匹配本两条精确computed输入的完整证据。生产接线已有，当前登记为补证范围；没有确认产品缺陷。既有两表SMJ、Window输入和三表SHJ各自保留，不把它们改名算作本范围完成。
+
+**下一代码包。** 在现有SMJ网络夹具内复用来源、双Worker、独立DuckDB EXCEPT ALL oracle和artifact重放，补同键聚合结果→SMJ、同键Inner SMJ结果→上层SMJ两条。每条必须在实际RDD检查computed_input及真实父，在EP检查完整来源/字段与读域，证明已有分区不被不必要Exchange替换；更换上层键的反例沿必要新Shuffle执行。覆盖NULL、重复和空输入时沿既有数据夹具，不添加新协议或调度机制。先读取原查询构造/Task编译路径后编写，若生产路径出现资格阻塞再定位并记录，不能只放宽门禁。用户当前限制不编译、不运行，写成源码完成待验证。Aggregate与嵌套SMJ逐条交付并记录，Worker断言未运行时不关闭集成验收。
+
+
+<a id="smj-computed-cases-implementation"></a>
+### SMJ computed 组合断言源码交付（2026-12-07）
+
+前节补证包已在原 native_gather_rdd_execution_test.cpp 中写入 compile_computed_merge/run_computed_merge，由既有 --merge-join/native_sort_merge_join_rdd_execution 调用，沿原180秒及资源配置，不新增入口。实际 NativeQuery 派生块构造 grouped COUNT 或 Inner Join，使用原 MERGE hint、Session、四分区准备、RDD和lowering；广播与AQE显式关闭，非默认阈值/AQE组合证明。
+
+每种父级包含同键、改变上层键和运行时过滤为空三种场景，各用同一冻结制品执行及重放。断言 actual NativeJoinPlanningRDD.computed_input、聚合/Join真实父类型、分区域、必要属性校验、输出ExprId/类型/nullable及EP validation。换键场景要求新增Hash Exchange且实际computed父改为reader，正常同键场景保持actual computed输入。双Worker结果按独立原文件SQL双向EXCEPT ALL对照，选中Task身份与声明域逐项对应，规划owner关闭后runtime弱引用释放。额外(2,4)右侧数据使换键结果非空，预期行数另查正常非空与空输入为零，保原重复/NULL数据。
+
+本轮只写断言，未编译、未运行测试或文档runner，不宣称两条消费者已通过执行验收。初轮独立静态审阅发现换键预期恒空，已修夹具并完成增量复核，未发现剩余可操作问题。审阅使用共享checkout只读源码，无独立源码副本或运行环境隔离；不能用静态复核替代运行证据。生产实现与资格未修改；实际Stage/schema/layout/空域是否通过仍待后续授权验证。下一步从本包源码静态复核发现的问题收敛，之后按路线图继续第三包剩余物理准备范围。

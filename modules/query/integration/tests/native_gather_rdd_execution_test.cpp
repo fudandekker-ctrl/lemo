@@ -1018,6 +1018,196 @@ void run_cbo_join(const Directory &directory,DuckDBExecutor &oracle,const TableD
     std::cout<<"CBO three-source off/on/unknown plus on replay: 4 executions, "<<total_selected<<" selected Tasks\n";
 }
 
+// Reuse the ordinary MERGE-hint planner and the real fixed-source/Worker path.
+Built compile_computed_merge(const TableDefinition &left, const TableDefinition &right,
+        bool aggregate, bool different_key, bool empty, bool owner_call = false) {
+    if (!owner_call) {
+        e::PlanningHeapHost host;
+        std::optional<Built> result;
+        host.invoke([&](e::PlanningOwnerAccess &) {
+            auto binding = util::ThreadContext::bind_root();
+            result.emplace(compile_computed_merge(left, right, aggregate, different_key, empty, true));
+        });
+        host.collect();
+        host.close();
+        result->owner_closed = true;
+        return std::move(*result);
+    }
+    auto access = e::CurrentAccess::get();
+    auto runtime = NativePlanningRuntime::create_native_safe();
+    auto context = NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+        NativeShuffleHostOptions(false, NoExternalDriverRegistration{}, {}));
+    auto services = Services::create(runtime, context);
+    auto connection_owner = NativeReadConnectionAttachment::create(std::make_unique<d::Connection>(runtime->database()));
+    auto connection = connection_owner.get();
+    auto conf = sql::internal::SQLConf::create_native_safe();
+    configure(conf);
+    conf->set_conf_string("spark.sql.autoBroadcastJoinThreshold", "-1");
+    conf->set_conf_string("spark.sql.adaptive.enabled", "false");
+    conf->set_conf_string("spark.sql.shuffle.partitions", "4");
+    NativeReadSessionOptions options;
+    options.planner.join_selection.join_selection.num_shuffle_partitions = 4;
+    options.preparations.requirements.num_shuffle_partitions = 4;
+    options.preparations.requirements.default_num_shuffle_partitions = 4;
+    auto session = NativeReadSession::create(access, connection_owner, make_bound_native_read_catalog(access),
+        make<Hints>(), c::NativeSQLConfLease::acquire(conf), make<sql::ExperimentalMethods>(),
+        make<NativeSparkPlanRDDBackend>(NativePlanningServicesAttachment::from(c::qualify_native(services))),
+        make_native_read_log_diagnostics(access), NativeReadCachePolicy::DisabledRegistration, options);
+
+    auto query = test::scan_query_fixture("computed_left", left);
+    TableDefinition bound({}, right.schema);
+    bound.snapshot = right.snapshot;
+    query.relational->relations.push_back({2, "computed_right", "r", bound});
+    const auto key = test::query_column(query, 1, "key");
+    if (empty)
+        query.native_blocks[0].filter = comparison_expression("=", key, integer_expression(-999));
+    if (aggregate) {
+        auto &child = query.native_blocks[0];
+        child.aggregation = true;
+        child.groups = {key};
+        child.aggregates = {{"count_star", {TypeKind::BigInt}, {}}};
+        test::query_outputs(query, {{"key", key}, {"value", test::aggregate_reference({TypeKind::BigInt}, 1, false)}});
+    } else {
+        auto &child = query.native_blocks[0];
+        child.inputs.push_back({2, 0, "r", right.schema});
+        child.joins.push_back({2, 0, 0, NativeJoinKind::Inner, {}});
+        child.joins.push_back({0, 1, 2, NativeJoinKind::Inner,
+            comparison_expression("=", key, bind_column(2, "r", right.schema, "key"))});
+        child.join_root = 3;
+        test::query_outputs(query, {{"key", key}, {"value", bind_column(2, "r", right.schema, "value")}});
+    }
+    query.native_blocks[0].parent = 2;
+    const auto child_schema = query.native_blocks[0].output_schema;
+    NativeQueryBlock outer;
+    outer.inputs = {{0, 1, "d", child_schema}, {2, 0, "r", right.schema}};
+    outer.joins = {{1, 0, 0, NativeJoinKind::Inner, {}}, {2, 0, 0, NativeJoinKind::Inner, {}},
+        {0, 1, 2, NativeJoinKind::Inner, comparison_expression("=",
+            bind_column(1, "d", child_schema, different_key ? "value" : "key"),
+            bind_column(2, "r", right.schema, "key"))}};
+    outer.join_root = 3;
+    outer.projections = {{"key", bind_column(1, "d", child_schema, "key")},
+        {"value", bind_column(1, "d", child_schema, "value")},
+        {"right_value", bind_column(2, "r", right.schema, "value")}};
+    for (const auto &projection : outer.projections)
+        outer.output_schema.push_back({uint32_t(outer.output_schema.size() + 1), projection.name,
+            projection.expression->type, projection.expression->nullable});
+    query.native_blocks.push_back(std::move(outer));
+    query.native_root = 2;
+    auto logical = build_catalyst_query(*connection, query,
+        make_native_fixed_read_builder(access, {{"computed_left", left}, {"computed_right", right}}));
+    const auto public_output = logical->output();
+    logical = logical->transform_up([](const c::LogicalPlan::Ptr &node) -> c::LogicalPlan::Ptr {
+        if (const auto join = cast<c::Join>(node))
+            return make<c::Join>(join->left(), join->right(), join->join_type(), join->condition(),
+                c::JoinHint{{}, c::HintInfo{c::SHUFFLE_MERGE}});
+        return node;
+    });
+    auto qe = session->execute_plan(logical);
+    const auto prepared = qe->executed_plan();
+    check(e::exchange::ValidateRequirements::validate(*prepared),
+        "computed SMJ must satisfy actual distribution and ordering requirements");
+    const auto view = qe->to_rdd();
+    auto root = cast<NativeBatchPlanningRDD>(cast<e::SQLPlanningRDD>(view)->sql_rdd());
+    while (const auto narrow = cast<NativeNarrowPlanningRDD>(root)) root = narrow->parent();
+    const auto join = cast<NativeJoinPlanningRDD>(root);
+    check(join && cast<e::joins::SortMergeJoinExec>(join->region()),
+        "computed consumer must be an actual SortMergeJoin RDD");
+    join->validate_inputs();
+    check(join->computed_input(false) == !different_key && !join->computed_input(true),
+        "same-key SMJ must retain its computed parent; a changed key must receive a real Shuffle");
+    if (!different_key) {
+        auto parent = join->left_input();
+        while (const auto narrow = cast<NativeNarrowPlanningRDD>(parent)) parent = narrow->parent();
+        check(aggregate ? bool(cast<NativeAggregatePlanningRDD>(parent)) : bool(cast<NativeJoinPlanningRDD>(parent)),
+            "computed SMJ must retain the actual aggregate or inner Join computation");
+        check(parent->get_num_partitions() == join->get_num_partitions(),
+            "computed SMJ changed its parent's reducer domain");
+    }
+    auto compiled = lower_native_rdd_execution(view, {p::PlanId(192), 0}, p::SessionId(193));
+    check(compiled.query.validation && !compiled.query.stages.empty(),
+        "computed SMJ must produce a validated actual Stage/Task graph");
+    check(compiled.output_expr_ids.size() == public_output.size(), "computed SMJ changed output width");
+    for (size_t index = 0; index < public_output.size(); ++index)
+        check(compiled.output_expr_ids[index] == public_output[index]->expr_id(),
+            "computed SMJ changed public output identity or order");
+    check(compiled.public_schema.fields.size() == public_output.size(),
+        "computed SMJ public schema width differs from its output");
+    for (size_t index = 0; index < public_output.size(); ++index)
+        check(compiled.public_schema.fields[index].data_type.EqualsIncludingCollation(public_output[index]->data_type()) &&
+            compiled.public_schema.fields[index].nullable == public_output[index]->nullable(),
+            "computed SMJ changed public output type or nullability");
+    return {std::move(compiled), false, runtime};
+}
+
+void run_computed_merge(const Directory &directory, DuckDBExecutor &oracle,
+        const TableDefinition &left, const std::string &left_sql,
+        const std::string &source_right_sql, const Endpoint &first, const Endpoint &second) {
+    // Keep changed-key results nonempty: value=4 differs from key=2 and
+    // matches a real outer key. Retain the original NULL and duplicate rows.
+    const auto file = directory.path / "computed-smj-right.parquet";
+    oracle.query("COPY (SELECT * FROM " + source_right_sql +
+        " UNION ALL SELECT 2::BIGINT,4::BIGINT) TO " + sql_string(file.string()) + " (FORMAT PARQUET)");
+    const auto right = discover_parquet_table({file});
+    const auto right_sql = "read_parquet(" + sql_string(file.string()) + ")";
+    for (bool aggregate : {false, true}) {
+        size_t compatible_exchanges = 0;
+        for (unsigned mode : {0U, 1U, 2U}) {
+            const bool different_key = mode == 1, empty = mode == 2;
+            const auto built = compile_computed_merge(left, right, aggregate, different_key, empty);
+            check(built.owner_closed && built.runtime.expired(),
+                "computed SMJ artifact retained its planning owner");
+            size_t exchanges = 0;
+            for (const auto &stage : built.execution.query.stages)
+                for (const auto &exchange : stage.exchanges) {
+                    check(exchange.kind == ExchangeKind::Hash, "computed SMJ inserted an unrelated Exchange");
+                    ++exchanges;
+                }
+            if (mode == 0) compatible_exchanges = exchanges;
+            if (different_key)
+                check(exchanges > compatible_exchanges, "changed computed Join key must add a required Hash Exchange");
+            const auto input = left_sql + (empty ? " WHERE key=-999" : "");
+            const auto child = aggregate ?
+                "SELECT key,count(*) AS value FROM " + input + " GROUP BY key" :
+                "SELECT l.key,r.value FROM " + left_sql + " l JOIN " + right_sql +
+                    " r ON l.key=r.key" + (empty ? " WHERE l.key=-999" : "");
+            const auto expected = "SELECT d.key,d.value,r.value FROM (" + child + ") d JOIN " +
+                right_sql + " r ON d." + (different_key ? "value" : "key") + "=r.key";
+            const auto expected_rows = oracle.query("SELECT * FROM (" + expected + ") expected");
+            check(empty ? expected_rows.rows == 0 : expected_rows.rows > 0,
+                "computed SMJ fixture must distinguish nonempty routing from runtime-empty input");
+            for (unsigned replay : {0U, 1U}) {
+                test::RegisteredCoordinator coordinator(directory.path /
+                    ("computed-smj-" + std::to_string(aggregate) + "-" + std::to_string(mode) + "-" +
+                     std::to_string(replay)), {first, second});
+                const auto result = coordinator.execute(built.execution.query);
+                const auto actual = "SELECT * FROM read_parquet(" + sql_string(result.string()) + ")";
+                check(oracle.query("WITH e AS MATERIALIZED (" + expected + "),a AS MATERIALIZED (" + actual +
+                    ") (SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL "
+                    "(SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows == 0,
+                    "computed SMJ/replay changed NULL, duplicate or empty input row bags");
+                std::map<uint32_t, std::set<uint32_t>> selected;
+                size_t attempts = 0;
+                for (const auto &attempt : coordinator.attempts()) if (attempt.state == "selected") {
+                    ++attempts;
+                    check(selected[attempt.identity.stage_id].insert(attempt.identity.task_id).second,
+                        "computed SMJ selected one Task more than once");
+                }
+                size_t declared = 0;
+                for (const auto &stage : built.execution.query.stages) {
+                    declared += stage.tasks.size();
+                    check(selected[stage.id].size() == stage.tasks.size(),
+                        "computed SMJ omitted part of a declared Stage");
+                    for (const auto &task : stage.tasks)
+                        check(selected[stage.id].count(task.id) == 1,
+                            "computed SMJ selected a different Task domain");
+                }
+                check(attempts == declared && selected.size() == built.execution.query.stages.size(),
+                    "computed SMJ dispatched an undeclared selected Task");
+            }
+        }
+    }
+}
+
 void run_join(const Directory &directory,bool merge=false) {
     DuckDBExecutor oracle((directory.path/"oracle").string());
     const auto a=directory.path/"left-a.parquet",b=directory.path/"left-b.parquet";
@@ -1226,6 +1416,8 @@ void run_left_join(const Directory &directory,unsigned existence=0,bool broadcas
     }
     WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
     WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
+    if (merge && !existence && !broadcast_outer && !right_outer && !full_outer)
+        run_computed_merge(directory, oracle, left, l, r, first.endpoint(), second.endpoint());
     for(size_t index=0;index<scenarios.size();++index) {
         const auto &scenario=scenarios[index];
         auto plan=compile_join(scenario.nonnull_left?nonnull_right:scenario.empty_left?empty_left:left,scenario.nonnull_right?nonnull_right:scenario.empty_right?empty_right:right,
