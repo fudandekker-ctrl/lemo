@@ -298,7 +298,7 @@ CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, co
         bool has_fragment = false;
         stage.id = root.id; stage.exchanges = root.exchanges; stage.table_output = root.table_output;
         stage.range_map = std::move(root.range_map);
-        if ((group->second.size() == 1 && !is_native_sample(root.fragment) && root.fragment.format_version != 100) ||
+        if ((group->second.size() == 1 && !is_native_sample(root.fragment) && root.fragment.format_version != 101) ||
             root.partitions.empty()) {
             // A zero-Task region never evaluates its internal graph. Retain
             // the actual root's checked output declaration; do not manufacture
