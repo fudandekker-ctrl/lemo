@@ -14,6 +14,8 @@ psql / libpq → 常驻 PG 17.4
 
 业务查询使用 `lemo_pg_adapt_native_query`，类型分析使用 `lemo_pg_adapt_native_analysis`；`LemoPgQuery` 是这些入口共用的 owned 描述。`pg_adapter.cpp` 管理 NativeQuery 句柄、独立 SourceBinding 元数据和 INSERT 包装；Statement 将 native 输入和元数据目标分开编码，格式与准入规则见[frontend–master 协议](protocols/frontend-master.md)。
 
+PG 侧内部职责由现有入口分工。`resident.c` 初始化时注册准入钩子，查询准备阶段执行现有权限和读取事务检查，缓存执行阶段复核权限。`plan_adapter.c` 的 `native_prepare_scope` 编排类型准备，`native_analyze_scope` 消费后端分析结果，`native_apply_scope_types` 回写 PG 声明。`PlanContext` 内的 `NativeBlockContext` 保存当前查询块的字段映射、窗口、聚合和生成器状态，在查询块边界整体保存及恢复；`NativeAnalysisContext` 保存跨块共享的分析观察和 probe 状态。参数、来源绑定和转换预算仍归请求级上下文。`native_cache_query` / `native_cached_query` 集中构造与读取 SELECT 缓存描述，`native_adapt_write` 解包写入目标及操作信息，并复用同一 SELECT 适配入口。SQL 函数展开中的即时权限检查和写入专用准入仍由原调用点负责。
+
 缓存描述仅含可复制自有计划；运行句柄在每次执行独立建立。PG 错误只在 C++ 调用返回后触发，PG API 不在后台助手线程调用。取消/事务及子事务回调主动清理，master 消费租约兜底 backend 死亡。源码和构建归属见[模块表](modules.md)，协议见[frontend–master](protocols/frontend-master.md)。
 
 `PlanContext` 只保存实际的词法作用域、参数、分析与校验状态，以及 RANGE、VALUES、生成器和聚合/窗口归属。外层列按祖先作用域解析，子查询和生成器校验身份。分析模板与执行计划的隔离保持不变。
