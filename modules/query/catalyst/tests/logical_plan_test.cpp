@@ -1,5 +1,6 @@
 #include "lemo/catalyst/analysis/rewrite_update_table.hpp"
 #include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
 #include "lemo/execution/datasources/hadoop_fs_relation.hpp"
 #include "lemo/execution/datasources/insert_into_hadoop_fs_relation_command.hpp"
 #include "lemo/execution/datasources/write_files.hpp"
@@ -6372,6 +6373,19 @@ void rewrite_update_copy_on_write_contracts() {
     check(conditional->predicate() == condition && conditional->true_value() == value && conditional->false_value() == row &&
         replacement->projections().row_projection.col_ordinals == std::vector<int32_t>{1},
         "COW UPDATE keeps unmatched rows and projects data after the operation marker");
+
+    const auto predicate_column = make<c::AttributeReference>("matched", d::LogicalType::BOOLEAN, true);
+    const auto subquery = make<c::ScalarSubquery>(make<c::LocalRelation>(Attrs{predicate_column}));
+    const auto update_with_subquery = make<c::UpdateTable>(relation, assignments, std::optional<Expr>{subquery});
+    const auto combined = cast<const c::ReplaceData>(make<c::RewriteUpdateTable>()->apply(update_with_subquery));
+    check(combined && combined->resolved(), "COW UPDATE with a scalar predicate produces resolved ReplaceData");
+    const auto branches = cast<const c::Union>(cast<const c::Project>(combined->query())->child());
+    check(branches && branches->duplicate_resolved(), "COW UPDATE UNION keeps the two output identities disjoint");
+    const auto unchanged = cast<const c::Filter>(branches->children()[1]);
+    const auto complement = cast<const c::Not>(unchanged->condition());
+    const auto coalesce = cast<const c::Coalesce>(complement->child());
+    check(coalesce && coalesce->children()[1]->fast_equals(*c::Literal::false_literal()),
+        "COW UPDATE retains unmatched rows for false and null scalar predicates");
 }
 void replace_data_source_contracts() {
     auto access = c::CurrentAccess::get();

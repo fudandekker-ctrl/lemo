@@ -16,8 +16,11 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/analysis/rewrite_update_table.hpp"
+#include "lemo/catalyst/analysis/deduplicate_relations.hpp"
 #include "lemo/catalyst/connector/write/row_level_operation_table.hpp"
 #include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/subquery_expression.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/metadata_attribute.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
@@ -61,8 +64,8 @@ LogicalPlan::Ptr RewriteUpdateTable::apply(const Ptr &plan) const {
         if (!relation) return {};
 
         const auto condition = update->condition().value_or(Literal::true_literal());
-        if (condition->data_type() != duckdb::LogicalType::BOOLEAN ||
-                condition->tree_pattern_bits().contains_pattern(TreePattern::PLAN_EXPRESSION)) return {};
+        if (condition->data_type() != duckdb::LogicalType::BOOLEAN) return {};
+        const bool has_subquery = SubqueryExpression<LogicalPlan>::has_subquery(*condition);
         const auto row = relation->output();
         for (const auto &attribute : row)
             if (attribute->metadata().contains("__CHAR_VARCHAR_TYPE_STRING")) return {};
@@ -107,25 +110,41 @@ LogicalPlan::Ptr RewriteUpdateTable::apply(const Ptr &plan) const {
 
         const auto read = NodeFactory<DataSourceV2Relation>::make(access, operation_table, read_output,
             relation->catalog(), relation->identifier(), relation->options());
-        Project::ProjectList projected;
-        projected.push_back(NodeFactory<Alias>::make(access,
+        const auto operation_column = NodeFactory<Alias>::make(access,
             NodeFactory<Literal>::make(access, duckdb::Value::INTEGER(RowDeltaUtils::WRITE_WITH_METADATA_OPERATION)),
-            RowDeltaUtils::OPERATION_COLUMN));
+            RowDeltaUtils::OPERATION_COLUMN);
+        const auto update_condition = has_subquery ? Expression::Ptr(Literal::true_literal()) : condition;
+        Project::ProjectList projected;
+        if (!has_subquery) projected.push_back(operation_column);
         for (size_t index = 0; index < read_output.size(); ++index) {
             const auto &attribute = read_output[index];
             if (index < row.size()) {
-                const auto value = NodeFactory<If>::make(access, condition, assignments[index]->value(), attribute);
+                const auto value = NodeFactory<If>::make(access, update_condition, assignments[index]->value(), attribute);
                 projected.push_back(NodeFactory<Alias>::make(access, value, attribute->name()));
             } else if (MetadataAttribute::is_preserved_on_update(*attribute)) {
                 projected.push_back(attribute);
             } else {
                 const auto null = NodeFactory<Literal>::make(access, duckdb::Value(attribute->data_type()), attribute->type_annotations());
-                const auto value = NodeFactory<If>::make(access, condition, null, attribute);
+                const auto value = NodeFactory<If>::make(access, update_condition, null, attribute);
                 projected.push_back(NodeFactory<Alias>::make(access, value, attribute->name(), ExprId::new_expr_id(),
                     std::vector<std::string>{}, attribute->metadata()));
             }
         }
-        const auto query = NodeFactory<Project>::make(access, std::move(projected), read);
+        LogicalPlan::Ptr matched_input = read;
+        if (has_subquery) matched_input = NodeFactory<Filter>::make(access, condition, read);
+        LogicalPlan::Ptr query = NodeFactory<Project>::make(access, std::move(projected), matched_input);
+        if (has_subquery) {
+            // The complement includes NULL, matching Spark's NOT (condition <=> true).
+            const auto non_null = NodeFactory<Coalesce>::make(access,
+                Expression::Children{condition, Literal::false_literal()});
+            const auto remaining = NodeFactory<Filter>::make(access, NodeFactory<Not>::make(access, non_null), read);
+            const auto branches = NodeFactory<Union>::make(access, query, remaining);
+            const auto deduplicated = NodeFactory<DeduplicateRelations>::make(access)->apply(branches);
+            const auto output = deduplicated->output();
+            Project::ProjectList with_operation{operation_column};
+            with_operation.insert(with_operation.end(), output.begin(), output.end());
+            query = NodeFactory<Project>::make(access, std::move(with_operation), deduplicated);
+        }
         const auto query_output = query->output();
         ReplaceDataProjections projections{build_projection(row, query_output, ordinals), {}};
         if (!metadata.empty()) projections.metadata_projection = build_projection(metadata, query_output, ordinals);
