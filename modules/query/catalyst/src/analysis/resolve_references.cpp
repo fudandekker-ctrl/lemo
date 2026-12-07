@@ -19,6 +19,7 @@
 #include "lemo/catalyst/plans/logical/data_frame_drop_columns.hpp"
 #include "lemo/catalyst/analysis/analysis_context.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/analysis/name_resolution_error.hpp"
 #include "lemo/catalyst/analysis/unresolved_having.hpp"
 #include "lemo/catalyst/analysis/unresolved_alias.hpp"
 #include "lemo/catalyst/analysis/unresolved_function.hpp"
@@ -374,6 +375,24 @@ LogicalPlan::Ptr ResolveReferences::do_apply(const Ptr &plan) const {
             const auto source = merge->source_table();
             const auto target_scope = NodeFactory<Project>::make(access, Project::ProjectList{}, target);
             const auto source_scope = NodeFactory<Project>::make(access, Project::ProjectList{}, source);
+            const auto resolve_assignment = [&](const Expression::Ptr &expression, const LogicalPlan::Ptr &scope) {
+                if (expression->resolved()) return expression;
+                const auto resolved = resolve_expr_in_assignment(expression, scope);
+                for (const auto &reference : resolved->references().iterator()) {
+                    const auto unresolved = access.cast<const UnresolvedAttribute>(reference);
+                    if (!unresolved) continue;
+
+                    std::string proposal;
+                    for (const auto &candidate : scope->input_set().to_seq()) {
+                        if (!proposal.empty()) proposal += ", ";
+                        proposal += quote_resolution_name({candidate->name()});
+                    }
+                    throw AnalysisException("UNRESOLVED_COLUMN.WITH_SUGGESTION", "42703",
+                        {{"objectName", quote_resolution_name(unresolved->name_parts())}, {"proposal", proposal}},
+                        unresolved->origin(), "MERGE assignment references a column outside its resolution scope");
+                }
+                return resolved;
+            };
             const auto matched_end = 1 + merge->matched_actions().size();
             const auto not_matched_end = matched_end + merge->not_matched_actions().size();
             size_t index = 0;
@@ -396,7 +415,7 @@ LogicalPlan::Ptr ResolveReferences::do_apply(const Ptr &plan) const {
                 if (update_star || insert_star) {
                     MergeAction::Assignments assignments;
                     for (const auto &attribute : target->output()) {
-                        const auto value = resolve_expr_in_assignment(UnresolvedAttribute::quoted(attribute->name()), source_scope);
+                        const auto value = resolve_assignment(UnresolvedAttribute::quoted(attribute->name()), source_scope);
                         assignments.push_back(NodeFactory<Assignment>::make(access, attribute, value));
                     }
                     if (update_star) {
@@ -417,8 +436,7 @@ LogicalPlan::Ptr ResolveReferences::do_apply(const Ptr &plan) const {
                     const auto key = assignment->key();
                     const auto value = assignment->value();
                     children.push_back(assignment->with_new_children({
-                        key->resolved() ? key : resolve_expr_in_assignment(key, target_scope),
-                        value->resolved() ? value : resolve_expr_in_assignment(value, value_scope)}));
+                        resolve_assignment(key, target_scope), resolve_assignment(value, value_scope)}));
                 }
                 return action->with_new_children(std::move(children));
             });
