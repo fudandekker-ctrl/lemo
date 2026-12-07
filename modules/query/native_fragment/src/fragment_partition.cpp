@@ -12,6 +12,8 @@
 #include <duckdb/function/table_function.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
+#include <duckdb/planner/expression/bound_constant_expression.hpp>
+#include <duckdb/planner/expression/bound_operator_expression.hpp>
 #include <duckdb/planner/operator/logical_get.hpp>
 #include <duckdb/planner/operator/logical_comparison_join.hpp>
 #include <duckdb/planner/operator/logical_any_join.hpp>
@@ -111,7 +113,7 @@ NativePartitionContract hash_window_partition(d::LogicalOperator &root,bool comp
     return result;
 }
 
-NativePartitionContract partition_contract(d::LogicalOperator &root,bool broad_join_keys,bool ordered_distinct,bool composite_join_keys,bool composite_window_keys,bool composite_distinct_keys,bool composite_set_keys,bool composite_aggregate,bool ordered_join) {
+NativePartitionContract partition_contract(d::LogicalOperator &root,bool broad_join_keys,bool ordered_distinct,bool composite_join_keys,bool composite_window_keys,bool composite_distinct_keys,bool composite_set_keys,bool composite_aggregate,bool ordered_join,bool ordered_mark) {
     std::vector<uint32_t> ports;
     if (row_local(root, ports) && ports.size() == 1) return {NativePartitionScope::RowLocal, {}};
     std::set<uint32_t> union_ports; bool has_union = false;
@@ -182,7 +184,7 @@ NativePartitionContract partition_contract(d::LogicalOperator &root,bool broad_j
     if (op->type != d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN || op->children.size() != 2) return {};
     ports.clear();
     if (!row_local(*op->children[0], ports,ordered_join) || !row_local(*op->children[1], ports,ordered_join) || ports.size() != 2 || ports[0] == ports[1]) return {};
-    const auto requirements = native_distribution_requirements(*op, 1,broad_join_keys,composite_join_keys).front();
+    const auto requirements = native_distribution_requirements(*op, 1,broad_join_keys,composite_join_keys,false,false,false,ordered_mark).front();
     NativePartitionContract result{partial?NativePartitionScope::PartialAggregate:join_aggregate?NativePartitionScope::HashJoinAggregate:NativePartitionScope::HashJoin, {}};
     for (size_t side = 0; side < 2; ++side) {
         const auto &requirement = requirements.children.at(side);
@@ -200,16 +202,45 @@ NativePartitionContract partition_contract(d::LogicalOperator &root,bool broad_j
 }
 
 NativePartitionContract ordered_join_contract(d::LogicalOperator &root,bool left_outer,uint32_t existence,uint32_t outer) {
-    require(existence<=2 && outer<=2 && unsigned(left_outer)+unsigned(existence!=0)+unsigned(outer!=0)<=1,
+    require(existence<=3 && outer<=2 && unsigned(left_outer)+unsigned(existence!=0)+unsigned(outer!=0)<=1,
         "ordered Join mixed type qualification");
-    auto contract=partition_contract(root,true,false,true,false,false,false,false,true);
+    auto contract=partition_contract(root,true,false,true,false,false,false,false,true,existence==3);
     require(contract.scope==NativePartitionScope::HashJoin && contract.keys.size()>=2 && contract.keys.size()%2==0,
         "ordered Join requires complete paired Hash keys");
     auto *join=&root;
+    d::LogicalOperator *parent = nullptr;
     while((join->type==d::LogicalOperatorType::LOGICAL_PROJECTION || join->type==d::LogicalOperatorType::LOGICAL_FILTER ||
-        join->type==d::LogicalOperatorType::LOGICAL_ORDER_BY) && join->children.size()==1)join=join->children[0].get();
+        join->type==d::LogicalOperatorType::LOGICAL_ORDER_BY) && join->children.size()==1) {
+        parent = join;
+        join = join->children[0].get();
+    }
     require(join->type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
-        join->Cast<d::LogicalComparisonJoin>().join_type==(outer==2?d::JoinType::OUTER:outer==1?d::JoinType::RIGHT:existence==1?d::JoinType::SEMI:existence==2?d::JoinType::ANTI:left_outer?d::JoinType::LEFT:d::JoinType::INNER),"ordered Join type differs from its explicit Join qualification");
+        join->Cast<d::LogicalComparisonJoin>().join_type==(outer==2?d::JoinType::OUTER:outer==1?d::JoinType::RIGHT:existence==1?d::JoinType::SEMI:existence==2?d::JoinType::ANTI:existence==3?d::JoinType::MARK:left_outer?d::JoinType::LEFT:d::JoinType::INNER),"ordered Join type differs from its explicit Join qualification");
+    if (existence == 3) {
+        const auto left = join->children[0]->GetColumnBindings();
+        const auto bindings = join->GetColumnBindings();
+        require(bindings.size() == left.size() + 1 &&
+            std::equal(left.begin(), left.end(), bindings.begin()) &&
+            parent && parent->type == d::LogicalOperatorType::LOGICAL_PROJECTION &&
+            parent->expressions.size() == bindings.size(),
+            "ordered MARK requires left output and an explicit Boolean projection");
+        for (size_t i = 0; i < left.size(); ++i) {
+            const auto &value = *parent->expressions[i];
+            require(value.GetExpressionClass() == d::ExpressionClass::BOUND_COLUMN_REF &&
+                value.Cast<d::BoundColumnRefExpression>().Binding() == left[i],
+                "ordered MARK must retain the actual left output");
+        }
+        const auto &value = *parent->expressions.back();
+        require(value.GetExpressionType() == d::ExpressionType::OPERATOR_COALESCE &&
+            value.GetReturnType() == d::LogicalType::BOOLEAN,
+            "ordered MARK requires a two-valued EXISTS result");
+        const auto &children = value.Cast<d::BoundOperatorExpression>().GetChildren();
+        require(children.size() == 2 && children[0]->GetExpressionClass() == d::ExpressionClass::BOUND_COLUMN_REF &&
+            children[0]->Cast<d::BoundColumnRefExpression>().Binding() == bindings.back() &&
+            children[1]->GetExpressionClass() == d::ExpressionClass::BOUND_CONSTANT &&
+            children[1]->Cast<d::BoundConstantExpression>().GetValue() == d::Value::BOOLEAN(false),
+            "ordered MARK must turn only its unmatched Boolean into false");
+    }
     for(const auto &condition:join->Cast<d::LogicalComparisonJoin>().conditions)
         require(!condition.IsComparison() || condition.GetComparisonType()!=d::ExpressionType::COMPARE_NOT_DISTINCT_FROM,
             "ordered Join currently requires ordinary equality");

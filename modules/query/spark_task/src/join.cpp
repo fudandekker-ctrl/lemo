@@ -188,12 +188,19 @@ static duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_join_impl(
         conditions.emplace_back(std::move(predicate));
     }
     d::unique_ptr<d::LogicalOperator> result;
-    const bool dependent=(type==d::JoinType::MARK && !null_aware_anti) || type==d::JoinType::SINGLE;
+    const bool ordered_mark = type == d::JoinType::MARK && dynamic_cast<const j::SortMergeJoinExec *>(&join);
+    const bool dependent=(type==d::JoinType::MARK && !null_aware_anti && !ordered_mark) || type==d::JoinType::SINGLE;
     if(dependent) {
         d::unique_ptr<d::Expression> predicate;
         if(conditions.empty())predicate=d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(true));
         else predicate=d::JoinCondition::CreateExpression(std::move(conditions));
         result=native_dependent_join(type,std::move(left),std::move(right),std::move(predicate),indexes);
+    } else if (ordered_mark) {
+        auto mark = d::make_uniq<d::LogicalComparisonJoin>(type);
+        mark->conditions = std::move(conditions);
+        mark->children.push_back(std::move(left));
+        mark->children.push_back(std::move(right));
+        result = std::move(mark);
     } else if (conditions.empty() && type == d::JoinType::INNER)
         result = d::make_uniq<d::LogicalCrossProduct>(std::move(left), std::move(right));
     else result = d::LogicalComparisonJoin::CreateJoin(type, d::JoinRefType::REGULAR,

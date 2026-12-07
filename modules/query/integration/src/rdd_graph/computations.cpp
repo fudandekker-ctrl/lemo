@@ -362,7 +362,18 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                         "native Join visible ExprId has ambiguous actual producers");
                 }
             }
-            value_references=pass_through(layout->business_attributes(),visible);
+            const auto physical = e::CurrentAccess::get().cast<const e::joins::ShuffledJoin>(join->region());
+            if (const auto exists = e::CurrentAccess::get().cast<const c::ExistenceJoin>(physical->join_type())) {
+                const auto left = join->left_input()->region()->output();
+                const auto marker = exists->exists();
+                auto expected = left;
+                expected.push_back(marker);
+                require(marker->data_type() == duckdb::LogicalType::BOOLEAN && !marker->nullable() &&
+                    !visible.count(marker->expr_id()) && same_attributes(expected, layout->business_attributes()),
+                    "native ExistenceJoin must append its own non-null Boolean marker");
+                value_references = pass_through(left, visible);
+                value_references.emplace_back();
+            } else value_references=pass_through(layout->business_attributes(),visible);
         } else if (full_stage) {
             if(full_stage->phase()==e::joins::FullOuterStage::NumberBuild) {
                 const auto &parent=outputs.at(region.parents.at(0));
@@ -1034,6 +1045,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 else if(e::CurrentAccess::get().cast<const c::LeftAnti>(physical->join_type()))spec.type=p::JoinType::LeftAnti;
                 else if(e::CurrentAccess::get().cast<const c::RightOuter>(physical->join_type()))spec.type=p::JoinType::Right;
                 else if(e::CurrentAccess::get().cast<const c::FullOuter>(physical->join_type()))spec.type=p::JoinType::Full;
+                else if(e::CurrentAccess::get().cast<const c::ExistenceJoin>(physical->join_type()))spec.type=p::JoinType::Existence;
                 else spec.type=e::CurrentAccess::get().cast<const c::LeftOuter>(physical->join_type())?p::JoinType::Left:p::JoinType::Inner;
                 spec.buckets=uint32_t(join->get_num_partitions());
                 if(!join->single_input_domain())spec.hash=join->input_hash_binding(false)->hash().physical_contract();

@@ -34,6 +34,7 @@
 #include <duckdb/planner/logical_operator_visitor.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
+#include <duckdb/planner/expression/bound_operator_expression.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
 #include <duckdb/planner/expression/bound_cast_expression.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
@@ -496,8 +497,8 @@ void distribution_contracts() {
 void ordered_join_contracts() {
     using namespace lemo;
     // Spark 4.0.1 InnerJoinSuite: duplicates, NULL keys, full residual ON.
-    for(unsigned kind:{0u,1u,2u,3u,4u,5u}) for(bool composite:{false,true}) {
-        const bool left_outer=kind==1;const uint32_t existence=kind==2?1:kind==3?2:0;
+    for(unsigned kind:{0u,1u,2u,3u,4u,5u,6u}) for(bool composite:{false,true}) {
+        const bool left_outer=kind==1;const uint32_t existence=kind==2?1:kind==3?2:kind==6?3:0;
         const uint32_t outer=kind==4?1:kind==5?2:0;
         d::DuckDB database(nullptr);d::Connection owner(database);
         execute(owner,"PRAGMA disable_optimizer");
@@ -512,21 +513,49 @@ void ordered_join_contracts() {
         const std::string predicate="a.k=b.k"+std::string(composite?" AND a.v=b.v":"")+" AND a.v<=b.v";
         const std::string select=outer==2?"SELECT a.k,a.v,b.k AS rk,b.v AS rv":outer==1?"SELECT b.k,b.v,a.v AS lv":
             existence?"SELECT a.k,a.v":"SELECT a.k,a.v,b.v AS rv";
-        const std::string join=outer==2?"FULL JOIN ":outer==1?"RIGHT JOIN ":existence==1?"SEMI JOIN ":existence==2?"ANTI JOIN ":left_outer?"LEFT JOIN ":"JOIN ";
+        const std::string join=outer==2?"FULL JOIN ":outer==1?"RIGHT JOIN ":(existence==1 || existence==3)?"SEMI JOIN ":existence==2?"ANTI JOIN ":left_outer?"LEFT JOIN ":"JOIN ";
         const auto output_sort=outer==2?std::string():" ORDER BY "+output_keys;
         const auto sql=select+" FROM "+lhs+" a "+join+rhs+" b ON "+predicate+output_sort;
         auto graph=plan_native_query(owner,parse(owner,sql));
+        if (existence == 3) {
+            // Build the same direct MARK and immediate projection used by the physical compiler.
+            auto *projection = graph.root.get();
+            while (projection->children[0]->type != d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN)
+                projection = projection->children[0].get();
+            require(projection->type == d::LogicalOperatorType::LOGICAL_PROJECTION, "MARK fixture projection");
+            auto &mark = projection->children[0]->Cast<d::LogicalComparisonJoin>();
+            mark.join_type = d::JoinType::MARK;
+            mark.mark_index = d::TableIndex(1000);
+            mark.convert_mark_to_semi = false;
+            auto exists = d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_COALESCE, d::LogicalType::BOOLEAN);
+            exists->GetChildrenMutable().push_back(d::make_uniq<d::BoundColumnRefExpression>(
+                d::LogicalType::BOOLEAN, mark.GetColumnBindings().back()));
+            exists->GetChildrenMutable().push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(false)));
+            projection->expressions.push_back(std::move(exists));
+            graph.root->ResolveOperatorTypes();
+            graph.types.push_back(d::LogicalType::BOOLEAN);
+            graph.names.push_back("exists");
+        }
         const auto ordinary=serialize_native_fragment(owner,graph);
         require(ordinary.partitioning->scope==NativePartitionScope::Single,"ordinary codec silently admitted ordered Join");
         const auto fragment=serialize_native_ordered_join_fragment(owner,graph,left_outer,existence,outer);
         auto schema=native_intermediate_schema(graph.types);
         for(size_t i=0;i<schema.size();++i)schema[i].name=fragment.names[i];
         const auto task=native_task_fragment(fragment,{left,right},schema);
-        require(task.format_version==(outer?91u+outer:existence?75u+existence:left_outer?72u:65u) && native_task_protocol(task)==(outer?104u:existence?90u:left_outer?88u:86u) && task.partitioning.keys.size()==(composite?4:2),
+        require(task.format_version==(outer?91u+outer:existence==3?ordered_mark_join_format:existence?75u+existence:left_outer?72u:65u) && native_task_protocol(task)==(outer?104u:existence==3?ordered_mark_join_protocol:existence?90u:left_outer?88u:86u) && task.partitioning.keys.size()==(composite?4:2),
             "ordered Join lost its explicit format/complete keys");
-        require(!existence || task.output_schema.size()==left.schema.size(),"ordered existence leaked right output");
+        require(!existence || task.output_schema.size()==left.schema.size()+(existence==3),"ordered existence leaked right output");
         const auto decoded=decode_native_task_fragment(encode_native_task_fragment(task));
         (void)restore_native_task_plan(owner,decoded);
+        if (existence == 3) {
+            auto altered = restore_native_task_plan(owner, decoded);
+            auto *projection = altered.root.get();
+            while (projection->children[0]->type != d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN)
+                projection = projection->children[0].get();
+            auto &args = projection->expressions.back()->Cast<d::BoundOperatorExpression>().GetChildrenMutable();
+            args[1] = d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(true));
+            fails([&] { serialize_native_ordered_join_fragment(owner, altered, false, 3); }, "unmatched Boolean into false");
+        }
         if (kind == 0) {
             const auto retained = serialize_native_ordered_join_fragment(owner,graph,false,0,0,true);
             const auto wire = native_task_fragment(retained,{left,right},schema);
@@ -574,7 +603,10 @@ void ordered_join_contracts() {
         for(const auto &source:sources)inputs.push_back({source,query(owner,source.port==1?l:r)});
         auto restored=restore_native_fragment(owner,fragment,inputs);
         auto actual=collect(*owner.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(restored))));
-        auto expected=collect(*owner.Query(select+" FROM ("+l+") a "+join+"("+r+") b ON "+predicate+output_sort));
+        const auto reference = existence == 3
+            ? "SELECT a.k,a.v,EXISTS(SELECT 1 FROM ("+r+") b WHERE "+predicate+") FROM ("+l+") a"+output_sort
+            : select+" FROM ("+l+") a "+join+"("+r+") b ON "+predicate+output_sort;
+        auto expected=collect(*owner.Query(reference));
         using Key=std::pair<bool,long long>; // NULL sorts first, matching Spark ASC.
         const auto key=[](const std::string &value)->Key {return value=="<NULL>"?Key{false,0}:Key{true,std::stoll(value)};};
         std::vector<std::pair<Key,Key>> actual_keys;

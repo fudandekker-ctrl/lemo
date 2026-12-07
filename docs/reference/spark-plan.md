@@ -881,6 +881,9 @@ EnsureRequirements 按固定 `232–290,314–374` 接入具体两类 Join 的�
 <a id="native-existence-single"></a>
 ## ExistenceJoin 与 LeftSingle 的原生降低
 
+生产物理选型对 `ExistenceJoin` 先提取等值键。已选普通非 skew SMJ 复用两侧同序 Hash Shuffle 与局部排序，EP 从左输入继承字段，并为非空 Boolean 标记分配新的值身份。Worker 通过[格式102/Task113](protocols/task.md#ordered-mark-join)复验两输入及标记。Spark 4.0.1 的 `SortMergeJoinExec::codegenExistence` 和 `ExistenceJoinSuite` 保留每条左行一次，仅将完整条件为 TRUE 的候选计入匹配。此处沿用 DuckDB MARK 计算并通过原生投影归一成两值，计算内存与 spill 继续由 DuckDB 管理。生产验收范围为有等值键的 SMJ；NullableMarkJoin 和 LeftSingle 保留各自路径。
+
+
 在同一[原生 Join 编译器](../../modules/query/spark_task/src/join.cpp)中，ExistenceJoin 对应 native MARK，按 Task owner 分配的 NativeJoinIndexes.mark 设置 mark_index，关闭 mark-to-semi 转换，并用 NativeJoinIndexes.projection 的原生 Projection 输出 left + COALESCE(mark,FALSE)。MARK 的 UNKNOWN 不能直接当作 Spark existence 输出：Spark `HashJoin.scala:268–294` 对每个流式输入总是输出布尔值，NULL key、无匹配、ON 为 FALSE/UNKNOWN 或空 RHS 都是 FALSE。SMJ 及 SHJ 的 Existence 都沿相同语义降低，并通过已有原生 Order 兑现各自输出排序。两个索引来自现有 whole-Task 域；helper 独立调用仍要求调用方保证其与输入内部索引不冲突。
 
 LeftSingle 对应 native SINGLE，完整 ON 仍在 JoinCondition 内。固定 `HashJoin.scala:192–239,326–343` 将它作为 singleJoin=true 的 outerJoin：没有满足完整 ON 的记录则补右侧 NULL；多条 raw key 候选但仅一条 ON 匹配不能报错；第二条真正匹配才报多行错误。固定 DuckDB `join_hashtable.cpp:90–92,2225–2244` 从 scalar_subquery_error_on_multiple_rows 读取错误模式，并在后续 ResolvePredicates 后检测第二条匹配。本适配要求该设置为 true；false 时明确拒绝编译，不静默接受任意一条记录，也不临时改会话设置。当前 native LogicalJoin 没有 per-operator 覆盖字段，该配置资格及编译到执行间的上下文稳定性由 Task owner 保证；per-operator 覆盖能力未实现。SMJ 的 LeftSingle 输出排序仍按源类不支持，不能因 native SINGLE 可用而扩展该 PP 合同。

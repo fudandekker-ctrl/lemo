@@ -727,6 +727,43 @@ SparkPlan::Ptr prepare_native_grouped_final_inputs(const SparkPlan::Ptr &plan) {
         return node->with_new_children({input});
     });
 }
+// These ordered fragments preserve partitioning in Spark, while their native
+// codecs certify only input routing. Materialize an actual route for the consumer.
+SparkPlan::Ptr prepare_native_existence_inputs(const SparkPlan::Ptr &plan) {
+    auto access = c::CurrentAccess::get();
+    return plan->transform_up([&](const SparkPlan::Ptr &node) -> std::optional<SparkPlan::Ptr> {
+        const auto join = access.cast<const joins::SortMergeJoinExec>(node);
+        if (!join || !access.cast<const c::ExistenceJoin>(join->join_type())) return {};
+        SparkPlan::Children inputs{node->children()[0], node->children()[1]};
+        const auto distributions = node->required_child_distribution();
+        const auto orderings = node->required_child_ordering();
+        bool changed = false;
+        for (size_t side = 0; side < inputs.size(); ++side) {
+            auto source = inputs[side];
+            while (access.cast<const ProjectExec>(source) || access.cast<const FilterExec>(source) ||
+                   access.cast<const SortExec>(source)) {
+                source = source->children()[0];
+            }
+            const auto producer = access.cast<const joins::SortMergeJoinExec>(source);
+            if (!producer || (!c::LeftSemiOrAnti::unapply(producer->join_type()) &&
+                              !access.cast<const c::ExistenceJoin>(producer->join_type()))) continue;
+            const auto distribution = access.cast<const c::ClusteredDistribution>(distributions[side]);
+            if (!distribution) continue;
+            const auto route = grouped_hash_route(inputs[side]->output_partitioning(), *distribution);
+            if (!route || route->num_partitions() <= 1) continue;
+            auto input = inputs[side];
+            if (const auto sort = access.cast<const SortExec>(input); sort && !sort->global())
+                input = sort->child();
+            SparkPlan::Ptr exchange = c::NodeFactory<exchange::ShuffleExchangeExec>::make(
+                access, route, input, exchange::ShuffleOrigin::ENSURE_REQUIREMENTS);
+            inputs[side] = c::NodeFactory<SortExec>::make(access, orderings[side], false, exchange);
+            changed = true;
+        }
+        if (changed) return node->with_new_children(inputs);
+        return {};
+    });
+}
+
 }
 SparkPlan::Ptr prepare_native_batch_plan(const SparkPlan::Ptr &plan,
     const NativeBatchPreparationOptions &options, catalyst::PlanChangeLogSettings logging) {
@@ -745,6 +782,7 @@ SparkPlan::Ptr prepare_native_batch_plan(const SparkPlan::Ptr &plan,
     }
     result = prepare_native_window_frames(result);
     result = prepare_native_window_consumers(result);
+    result = prepare_native_existence_inputs(result);
     {
         auto access = catalyst::CurrentAccess::get();
         auto rule = catalyst::NodeFactory<reuse::ReuseExchangeAndSubquery>::make(access, options.exchange_reuse, false, true);

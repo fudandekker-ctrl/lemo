@@ -12,6 +12,7 @@
 #include <iostream>
 #include <cctype>
 #include "managed_physical_fixture.hpp"
+#include "lemo/sql/internal/sql_conf.hpp"
 namespace {
 namespace c=lemo::catalyst;namespace e=lemo::execution;namespace j=e::joins;
 using lemo::test::physical::make;using lemo::test::physical::cast;
@@ -66,9 +67,9 @@ enum class LiteralMode { Missing, Normal, Count };
 enum class Eligibility { Missing, Yes, No, Throw };
 auto defaults=LiteralMode::Normal;auto support=Eligibility::Yes;auto orderable=Eligibility::Yes;
 class Backend final:public e::SparkPlannerBackend {
-    struct GCArgs{std::tuple<LiteralMode,Eligibility,Eligibility,cppgc::Member<const c::HintErrorHandler>,int> fields;};
+    struct GCArgs{std::tuple<LiteralMode,Eligibility,Eligibility,cppgc::Member<const c::HintErrorHandler>,int,bool> fields;};
     friend struct c::NodeFactory<Backend>;
-    static GCArgs prepare(e::PlanningOwnerAccess &access,LiteralMode literal,Eligibility hash,Eligibility order,e::PlanningBorrow<const c::HintErrorHandler> hint){return {{literal,hash,order,access.member(hint),0}};}
+    static GCArgs prepare(e::PlanningOwnerAccess &access,LiteralMode literal,Eligibility hash,Eligibility order,e::PlanningBorrow<const c::HintErrorHandler> hint,bool allow_hash_existence=true){return {{literal,hash,order,access.member(hint),0,allow_hash_existence}};}
 public:
     Backend(e::PlanningOwnerAccess &access,GCArgs &&args)noexcept:SparkPlannerBackend(access),fields_(std::move(args.fields)){}
     e::SparkPlan::Ptr make_aggregate(e::aggregate::AggregateExecRequest)const override{throw std::logic_error("AggUtils requires an explicit native aggregate node factory");}
@@ -81,13 +82,14 @@ public:
     bool hash_key_supported(const c::Expression::Ptr &)const override{
         switch(fields_.get<1>()){case Eligibility::Missing:throw std::logic_error("hash/equality support provider");case Eligibility::Throw:throw std::runtime_error("native type facts unavailable");case Eligibility::Yes:return true;case Eligibility::No:return false;}throw std::logic_error("unknown hash mode");
     }
+    bool supports_hash_existence_join() const override { return fields_.get<5>(); }
     bool orderable_keys(const c::Expression::Children &)const override{
         switch(fields_.get<2>()){case Eligibility::Missing:throw std::logic_error("native orderability");case Eligibility::Throw:throw std::runtime_error("native ordering failure");case Eligibility::Yes:return true;case Eligibility::No:return false;}throw std::logic_error("unknown order mode");
     }
     e::PlanningBorrow<const c::HintErrorHandler> hint_error_handler()const override{return c::CurrentAccess::get().local(fields_.get<3>());}
     int literal_calls()const{return fields_.get<4>();}
     void Trace(cppgc::Visitor *visitor)const override{SparkPlannerBackend::Trace(visitor);fields_.Trace(visitor);}
-private:mutable c::PlanningFields<LiteralMode,Eligibility,Eligibility,cppgc::Member<const c::HintErrorHandler>,int> fields_;
+private:mutable c::PlanningFields<LiteralMode,Eligibility,Eligibility,cppgc::Member<const c::HintErrorHandler>,int,bool> fields_;
 };
 auto make_backend(LiteralMode literal={},Eligibility hash={},Eligibility order={},e::PlanningBorrow<const c::HintErrorHandler> hint={}){return make<Backend>(literal,hash,order,hint);}
 auto make_selection(e::JoinSelectionConfig config,LiteralMode literal={},Eligibility hash={},Eligibility order={},e::PlanningBorrow<const c::HintErrorHandler> hint={}){return make<e::JoinSelection>(config,make_backend(literal,hash,order,hint));}
@@ -302,7 +304,36 @@ void internal_join_hint_diagnostic_laziness(){
     bool actual_invalid=false;
     try{select(strategy,f.join(type,lh(c::BROADCAST)));}catch(const std::logic_error &error){actual_invalid=std::string(error.what()).find("internal join type")!=std::string::npos;}
     check(actual_invalid,"a real invalid internal-type hint retains source diagnostic error instead of silently hiding it");
+
+    const auto ordered_only = make<e::JoinSelection>(config, make<Backend>(defaults, support, orderable, h, false));
+    for (const auto hint : {rh(c::SHUFFLE_HASH), rh(c::BROADCAST)}) {
+        const auto merge = as<j::SortMergeJoinExec>(select(ordered_only, f.join(type, hint)));
+        check(merge->condition() && *merge->condition() == f.residual,
+            "ordered-only backend selects SMJ with the original residual ON");
+    }
+    const auto keyless = as<j::BroadcastNestedLoopJoinExec>(select(ordered_only, f.join(type, c::JoinHint::NONE, false)));
+    check(keyless->build_side() == c::BuildRight, "keyless existence keeps the established complete-build path");
 }
 
 }
-int main(){try{lemo::test::physical::owner_run([]{selection_order_and_conditions();diagnostic_and_non_equi();recursive_planner_preparation();null_aware_and_errors();internal_join_hint_diagnostic_laziness();});std::cout<<"JoinSelection fixed-source contracts passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main() {
+    class TestingHost final : public lemo::sql::internal::SQLConfRuntime {
+    public:
+        bool is_scheduler_event_loop_thread() const override { return false; }
+        bool is_testing() const override { return true; }
+    };
+    try {
+        lemo::sql::internal::SQLConf::set_runtime(std::make_shared<TestingHost>());
+        lemo::test::physical::owner_run([] {
+            selection_order_and_conditions();
+            diagnostic_and_non_equi();
+            recursive_planner_preparation();
+            null_aware_and_errors();
+            internal_join_hint_diagnostic_laziness();
+        });
+        std::cout << "JoinSelection fixed-source contracts passed\n";
+    } catch (const std::exception &error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

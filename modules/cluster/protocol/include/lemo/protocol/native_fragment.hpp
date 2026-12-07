@@ -12,6 +12,11 @@
 namespace lemo {
 
 inline constexpr uint32_t ordered_inner_join_lineage_format = 99;
+inline constexpr uint32_t ordered_mark_join_format = 102;
+constexpr bool is_ordered_join_format(uint32_t format) {
+    return format == ordered_inner_join_lineage_format || format == ordered_mark_join_format ||
+        format == 65 || format == 72 || format == 76 || format == 77 || format == 92 || format == 93;
+}
 // Range actions retain a bounded child computation recipe and optional bounds.
 constexpr uint64_t native_fragment_payload_limit(uint32_t format) {
     return ((format == 85 || format == 87 || format == 91) ? 5u : (format == 84 || format == 86 || format == 88 || format == 90) ? 3u : format == 52 ? 2u : 1u) * 1024u * 1024u;

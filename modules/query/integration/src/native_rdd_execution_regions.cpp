@@ -234,7 +234,8 @@ void validate_join(const e::PlanningBorrow<const NativeJoinPlanningRDD> &join) {
     const auto merge=e::CurrentAccess::get().cast<const e::joins::SortMergeJoinExec>(join->region());
     require(physical && !physical->is_skew_join() &&
         ((merge && (e::CurrentAccess::get().cast<const c::InnerLike>(merge->join_type()) || e::CurrentAccess::get().cast<const c::LeftOuter>(merge->join_type()) ||
-            e::CurrentAccess::get().cast<const c::RightOuter>(merge->join_type()) || e::CurrentAccess::get().cast<const c::FullOuter>(merge->join_type()) || c::LeftSemiOrAnti::unapply(merge->join_type()))) ||
+            e::CurrentAccess::get().cast<const c::RightOuter>(merge->join_type()) || e::CurrentAccess::get().cast<const c::FullOuter>(merge->join_type()) || c::LeftSemiOrAnti::unapply(merge->join_type()) ||
+            e::CurrentAccess::get().cast<const c::ExistenceJoin>(merge->join_type()))) ||
          (hash && (e::CurrentAccess::get().cast<const c::InnerLike>(hash->join_type()) ||
             e::CurrentAccess::get().cast<const c::LeftOuter>(hash->join_type()) ||
             (e::CurrentAccess::get().cast<const c::RightOuter>(hash->join_type()) && hash->build_side()==c::BuildLeft) ||

@@ -110,7 +110,8 @@ std::vector<e::SparkPlan::Ptr> find_input_boundaries(const e::SparkPlan::Ptr &ro
         if (merge) {
             require((execution::CurrentAccess::get().cast<const c::InnerLike>(merge->join_type()) || execution::CurrentAccess::get().cast<const c::LeftOuter>(merge->join_type()) ||
             execution::CurrentAccess::get().cast<const c::RightOuter>(merge->join_type()) || execution::CurrentAccess::get().cast<const c::FullOuter>(merge->join_type()) ||
-            c::LeftSemiOrAnti::unapply(merge->join_type())) && !merge->is_skew_join(),
+            c::LeftSemiOrAnti::unapply(merge->join_type()) ||
+            e::CurrentAccess::get().cast<const c::ExistenceJoin>(merge->join_type())) && !merge->is_skew_join(),
                 "native SMJ requires ordinary Inner/Cross/LeftOuter/RightOuter/FullOuter/LeftSemi/LeftAnti");
             self(self,merge->left());self(self,merge->right());return;
         }
@@ -1138,6 +1139,7 @@ void qualify_join_inputs(e::SparkPlan::Ptr node,NativeBatchPlanningRDD::Ptr left
     const bool kind=access.cast<const c::InnerLike>(physical->join_type()) || access.cast<const c::LeftOuter>(physical->join_type()) ||
         access.cast<const c::FullOuter>(physical->join_type()) ||
         (access.cast<const c::RightOuter>(physical->join_type()) && (!hash || hash->build_side()==c::BuildLeft)) ||
+        (merge && access.cast<const c::ExistenceJoin>(physical->join_type())) ||
         (c::LeftSemiOrAnti::unapply(physical->join_type()) && (!hash || hash->build_side()==c::BuildRight));
     require(kind,"native Join type/build side is outside its original qualified domain");
     require(node->children()[0]->fast_equals(*left->region()) && node->children()[1]->fast_equals(*right->region()) &&

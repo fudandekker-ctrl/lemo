@@ -596,7 +596,8 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
             ordered_outer_join=e::CurrentAccess::get().cast<const c::RightOuter>(join->join_type())?1:
                 e::CurrentAccess::get().cast<const c::FullOuter>(join->join_type())?2:0;
             any_join=true;ordered_join=true;ordered_left_join=bool(e::CurrentAccess::get().cast<const c::LeftOuter>(join->join_type()));
-            ordered_existence_join=e::CurrentAccess::get().cast<const c::LeftSemi>(join->join_type())?1:e::CurrentAccess::get().cast<const c::LeftAnti>(join->join_type())?2:0;
+            ordered_existence_join=e::CurrentAccess::get().cast<const c::LeftSemi>(join->join_type())?1:e::CurrentAccess::get().cast<const c::LeftAnti>(join->join_type())?2:
+                e::CurrentAccess::get().cast<const c::ExistenceJoin>(join->join_type())?3:0;
         }
         if(const auto join=e::CurrentAccess::get().cast<const e::joins::ShuffledHashJoinExec>(node)) {
             any_join=true;composite_join|=join->left_keys().size()>1;

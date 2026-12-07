@@ -833,12 +833,14 @@ int main() {
                 rejects([&]{encode_task_spec(mapped);});
             }
             {
-                for(unsigned kind:{0u,1u,2u,3u,4u,5u,6u}) {
+                for(unsigned kind:{0u,1u,2u,3u,4u,5u,6u,7u}) {
                     // Metadata transport only; the codec suite independently proves
                     // both sorted inputs and the actual Inner/LEFT/output Order graph.
                     const bool lineage=kind==6;
-                    const uint32_t required=lineage?ordered_inner_join_lineage_protocol:kind>=4?104:kind>=2?90:kind==1?88:86;
-                    auto ordered=identity;ordered.format_version=lineage?ordered_inner_join_lineage_format:kind>=4?88+kind:kind>=2?74+kind:kind==1?72:65;ordered.join_keys=true;
+                    const bool mark=kind==7;
+                    const uint32_t required=mark?ordered_mark_join_protocol:lineage?ordered_inner_join_lineage_protocol:kind>=4?104:kind>=2?90:kind==1?88:86;
+                    auto ordered=identity;ordered.format_version=mark?ordered_mark_join_format:lineage?ordered_inner_join_lineage_format:kind>=4?88+kind:kind>=2?74+kind:kind==1?72:65;ordered.join_keys=true;
+                    ordered.subqueries=mark;
                     auto right=ordered.sources.front();right.port=ordered.sources.front().port+1;right.identity+="-right";
                     ordered.sources.push_back(right);
                     const auto l=ordered.sources[0].port,r=ordered.sources[1].port;

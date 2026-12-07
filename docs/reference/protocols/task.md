@@ -4,7 +4,7 @@ Worker 只执行 NativeTaskFragment。protobuf 操作码固定为 9，文本固�
 
 Worker 接纳 1–128 个独立布局的输出端口，每个端口可包含多个 Hash/Range 桶；全部端口共同提交、选择和重试一个 Attempt。公共定义见[TaskSpec / ResultManifest](../../../modules/cluster/protocol/include/lemo/protocol/task.hpp)和[NativeTaskFragment](../../../modules/cluster/protocol/include/lemo/protocol/native_fragment.hpp)，编码见[task.cpp](../../../modules/cluster/protocol/src/task.cpp)。
 
-Task 编解码支持原生 v6～v76（不含 v27）及受限 v82/v83/v84/v85/v86/v87/v88/v89/v90/v91/v92/v93/v94/v95/v96/v97/v98/v99/v100/v101/v102 及 [v110](#ordered-inner-join)：v101/v102 对应[通用 Range actions](#general-range-actions)；v100 对应[有序 WindowGroupLimit 候选](#ordered-window-group-limit)；v99 对应[多父窄依赖 Region V4](#native-many-to-one-region)；v98 对应[CollectTail](#native-collect-tail)；v96/v97 对应[固定来源 Range Shuffle](#fixed-source-range-shuffle)；v94/v95 对应[普通 Sort 的采样与固定 Range 路由](#ordinary-sort-range-shuffle)；v93 对应[Expand](#native-expand)；v92 对应[分片输入局部 Sort](#partition-input-local-sort)；v91 对应[分片输入 TopK](#partition-input-topk)；v90 对应[有序 Semi/Anti Join](#ordered-existence-join)；v89 对应[分片输入局部 LIMIT evaluator](#partition-input-limit-evaluator)；v88 对应[LeftOuter 有序 Join](#ordered-left-join)；v87 为[分片 P/F evaluator](#partition-input-evaluator)；v86 对应[有序双输入 Inner Join](#ordered-inner-join)；v85 为 [Range 输入分片](#range-input-partition)；v84 对应独立原生集合的真实 Partition 绑定，见[并行集合合同](#parallel-collection-partition)；v83 对应无源 RowLocal 空计算、format67 零上界 LocalLimit 或含这些子计算的 Region；v82只对应format66或含该子计算的原生Region，支持原结果端口/稀疏封装且完整所需能力仍为82；format65 只按 Task86 的显式有序 Inner Join 合同接纳。table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
+Task 编解码支持原生 v6～v76（不含 v27）及受限 v82/v83/v84/v85/v86/v87/v88/v89/v90/v91/v92/v93/v94/v95/v96/v97/v98/v99/v100/v101/v102 及 [v110](#ordered-inner-join)、v111/v112、[v113](#ordered-mark-join)：v111/v112 对应 [MERGE 行动作与目标行编号](../spark-plan.md#merge-rows-definition)；v101/v102 对应[通用 Range actions](#general-range-actions)；v100 对应[有序 WindowGroupLimit 候选](#ordered-window-group-limit)；v99 对应[多父窄依赖 Region V4](#native-many-to-one-region)；v98 对应[CollectTail](#native-collect-tail)；v96/v97 对应[固定来源 Range Shuffle](#fixed-source-range-shuffle)；v94/v95 对应[普通 Sort 的采样与固定 Range 路由](#ordinary-sort-range-shuffle)；v93 对应[Expand](#native-expand)；v92 对应[分片输入局部 Sort](#partition-input-local-sort)；v91 对应[分片输入 TopK](#partition-input-topk)；v90 对应[有序 Semi/Anti Join](#ordered-existence-join)；v89 对应[分片输入局部 LIMIT evaluator](#partition-input-limit-evaluator)；v88 对应[LeftOuter 有序 Join](#ordered-left-join)；v87 为[分片 P/F evaluator](#partition-input-evaluator)；v86 对应[有序双输入 Inner Join](#ordered-inner-join)；v85 为 [Range 输入分片](#range-input-partition)；v84 对应独立原生集合的真实 Partition 绑定，见[并行集合合同](#parallel-collection-partition)；v83 对应无源 RowLocal 空计算、format67 零上界 LocalLimit 或含这些子计算的 Region；v82只对应format66或含该子计算的原生Region，支持原结果端口/稀疏封装且完整所需能力仍为82；format65 只按 Task86 的显式有序 Inner Join 合同接纳。table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
 
 内部 RPC 使用生成的 protobuf；下文版本号是保存格式及能力门禁，不是网络文本信封。
 
@@ -865,6 +865,11 @@ Task 110 接纳有序 Inner Join 的 fragment format99。片段保留有序 Join
 ### 有序 Semi/Anti Join：format76/77 / Task90
 
 format76 严格 native SEMI，format77 严格 native ANTI；两者最低Task90。恢复时分别重证实际类型、隔离来源、完整同序Hash键、双侧局部Sort和左键输出排序；互改76/77或降级成65/72均拒绝。输出仅左schema，不使用null-aware Anti合同。Inner65/86、LEFT72/88及输入P/F70/71/87保持。普通/Region/计算定义/结果/sparse保留90，Worker89在派发前拒绝，表写/mapped-read组合继续拒绝。无新行编码、Protobuf字段或Stage；语义和未验证范围归[SMJ owner](../spark-plan.md#ordered-hash-join-codec-decision)，本批未编译/未测试。
+
+<a id="ordered-mark-join"></a>
+## Task113 有序 ExistenceJoin
+
+格式102沿用有序 Join 的编码结构及双输入 Hash 分区合同。实际片段是隔离的等值 MARK 比较 Join，执行完整 ON 条件，双侧局部排序并恢复左侧输出排序。Join 继承左字段并新增 BOOLEAN 标记，原生投影将 MARK 的 UNKNOWN 变成 FALSE。Worker 恢复时重证同序键元组、实际左右数据来源、排序及标记投影。普通 Task、Region、计算定义、结果及 sparse 封套保留 Task113 的最低能力。旧 Worker、降级片段、表写及 mapped-read 组合拒绝。沿用现有消息字段及 Shuffle。
 
 <a id="ordered-left-join"></a>
 ### LeftOuter 有序 Join：format72 / Task88

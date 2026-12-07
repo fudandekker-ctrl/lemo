@@ -333,7 +333,7 @@ public:
             else if (spec.type == JoinType::Inner) {
                 // Independent tuples from both inputs, never a concatenation of the two.
                 for (const auto &input : node.inputs()) retain_hash(node, c.children->at(input.port), c.output, true);
-            } else if (spec.type == JoinType::Left || spec.type == JoinType::LeftSemi || spec.type == JoinType::LeftAnti) {
+            } else if (spec.type == JoinType::Left || spec.type == JoinType::Existence || spec.type == JoinType::LeftSemi || spec.type == JoinType::LeftAnti) {
                 retain_hash(node, c.children->at(node.inputs()[0].port), c.output, true);
             } else if (spec.type == JoinType::Right || spec.type == JoinType::RightSemi || spec.type == JoinType::RightAnti) {
                 retain_hash(node, c.children->at(node.inputs()[1].port), c.output, true);

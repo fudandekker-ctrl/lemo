@@ -125,7 +125,7 @@ PartitionedFields partitioned_fields(duckdb::LogicalOperator &op, uint32_t bucke
     return result;
 }
 void visit(duckdb::LogicalOperator &op, uint32_t buckets, std::vector<uint32_t> &path,
-    std::vector<NativeOperatorRequirements> &result, bool broad_join_keys, bool composite_join_keys, bool composite_window_keys, bool composite_distinct_keys, bool composite_set_keys) {
+    std::vector<NativeOperatorRequirements> &result, bool broad_join_keys, bool composite_join_keys, bool composite_window_keys, bool composite_distinct_keys, bool composite_set_keys, bool ordered_mark) {
     using O = duckdb::LogicalOperatorType;
     NativeOperatorRequirements requirements;
     requirements.path = path;
@@ -135,7 +135,7 @@ void visit(duckdb::LogicalOperator &op, uint32_t buckets, std::vector<uint32_t> 
         for (auto &child : requirements.children) child = {NativeDistributionKind::Any, 1, {}};
     if (op.type == O::LOGICAL_COMPARISON_JOIN && op.children.size() == 2) {
         auto &join = op.Cast<duckdb::LogicalComparisonJoin>();
-        if (ordinary_join(join.join_type)) for (const auto &condition : join.conditions) {
+        if (ordinary_join(join.join_type) || (ordered_mark && path.empty() && join.join_type==duckdb::JoinType::MARK)) for (const auto &condition : join.conditions) {
             if (!condition.IsComparison()) continue;
             const auto comparison = condition.GetComparisonType();
             if (comparison != duckdb::ExpressionType::COMPARE_EQUAL &&
@@ -260,7 +260,7 @@ void visit(duckdb::LogicalOperator &op, uint32_t buckets, std::vector<uint32_t> 
     result.push_back(std::move(requirements));
     for (uint32_t i = 0; i < op.children.size(); ++i) {
         path.push_back(i);
-        visit(*op.children[i], buckets, path, result, broad_join_keys, composite_join_keys, composite_window_keys, composite_distinct_keys, composite_set_keys);
+        visit(*op.children[i], buckets, path, result, broad_join_keys, composite_join_keys, composite_window_keys, composite_distinct_keys, composite_set_keys, ordered_mark);
         path.pop_back();
     }
 }
@@ -274,11 +274,11 @@ bool native_join_hash_type(const duckdb::LogicalType &type,bool broad) {
         id==T::DATE || id==T::TIME || id==T::TIMESTAMP || id==T::TIMESTAMP_TZ || id==T::UUID || id==T::BLOB;
 }
 std::vector<NativeOperatorRequirements> native_distribution_requirements(
-    duckdb::LogicalOperator &root, uint32_t buckets, bool broad_join_keys, bool composite_join_keys, bool composite_window_keys, bool composite_distinct_keys, bool composite_set_keys) {
+    duckdb::LogicalOperator &root, uint32_t buckets, bool broad_join_keys, bool composite_join_keys, bool composite_window_keys, bool composite_distinct_keys, bool composite_set_keys, bool ordered_mark) {
     if (!buckets || buckets > 4096) throw std::invalid_argument("native distribution: invalid bucket count");
     std::vector<NativeOperatorRequirements> result;
     std::vector<uint32_t> path;
-    visit(root, buckets, path, result, broad_join_keys, composite_join_keys, composite_window_keys, composite_distinct_keys, composite_set_keys);
+    visit(root, buckets, path, result, broad_join_keys, composite_join_keys, composite_window_keys, composite_distinct_keys, composite_set_keys, ordered_mark);
     return result;
 }
 std::optional<uint32_t> native_partitioned_group_key(duckdb::LogicalOperator &root, uint32_t buckets) {

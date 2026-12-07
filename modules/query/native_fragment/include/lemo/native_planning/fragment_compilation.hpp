@@ -96,7 +96,7 @@ struct NativeFragment {
     bool values = false; // Format 14: internal LogicalExpressionGet.
     bool window_ranges = false; // Format 13: typed RANGE offsets.
     bool partition_pairs = false; // Hash-bucket Inner pairs or global INNER/CROSS pairs, qualified by scope.
-    uint32_t ordered_existence_join = 0; // Format76 Semi / 77 Anti, exact type; 0 otherwise.
+    uint32_t ordered_existence_join = 0; // Format76 Semi / 77 Anti / 102 MARK; 0 otherwise.
     uint32_t ordered_outer_join = 0; // Format92 RIGHT / 93 FULL; FULL has no output ordering.
     bool ordered_left_join = false; // Format72: exact LEFT qualification, requires ordered_join.
     bool ordered_join = false; // Formats65/72: isolated ordered Hash Join, exact type proved separately.

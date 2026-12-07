@@ -333,6 +333,12 @@ EncodedPhysicalFragment compile_fragment(const FragmentRequest &request, const N
         require(encoded.fragment.partitioning.scope == NativePartitionScope::PartitionedNestedLoopJoin &&
             encoded.fragment.partitioning.keys.empty() && encoded.fragment.partition_pairs==request.partition_pairs &&
             (!request.partition_pairs || encoded.fragment.format_version==53), "native codec changed non-equi distribution");
+    if (request.kind == PhysicalNodeKind::HashPartitionedJoin) {
+        const auto &join = dynamic_cast<const HashPartitionedJoinNode &>(*request.selected_node);
+        require((join.parameters().type == JoinType::Existence) ==
+                (encoded.fragment.format_version == ordered_mark_join_format),
+            "native codec changed selected ordered ExistenceJoin semantics");
+    }
         if(request.kind==PhysicalNodeKind::ClosedSubquery) {
             const auto &spec=dynamic_cast<const ClosedSubqueryNode &>(*request.selected_node).parameters();
             if(spec.stream_port) {

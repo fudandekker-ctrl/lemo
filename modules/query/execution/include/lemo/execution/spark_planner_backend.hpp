@@ -39,6 +39,8 @@ public:
     virtual bool broadcast_hash_key_supported(const catalyst::Expression::Ptr &key) const {
         return hash_key_supported(key);
     }
+    // A backend can limit physical candidates to the ExistenceJoin domains it executes.
+    virtual bool supports_hash_existence_join() const { return true; }
     virtual bool orderable_keys(const catalyst::Expression::Children &) const = 0;
     virtual PlanningBorrow<const catalyst::HintErrorHandler> hint_error_handler() const = 0;
 };

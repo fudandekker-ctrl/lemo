@@ -77,11 +77,13 @@ JoinSelection::Candidates JoinSelection::apply(const c::LogicalPlan::Ptr &plan) 
     const auto &options = configuration.join_selection;
     const auto &type = join->join_type();
     const auto &hint = join->hint();
+    const bool ordered_existence_only = access.cast<const c::ExistenceJoin>(type) &&
+        !provider->supports_hash_existence_join();
     const auto &left = join->left(), &right = join->right();
     // A nullable mark has a complete candidate-pair predicate, including its
-    // correlation-domain guard. Existence and cardinality checks likewise use
-    // the complete build until their narrower distributed domains are proven.
-    if (access.cast<const c::NullableMarkJoin>(type) || access.cast<const c::ExistenceJoin>(type) ||
+    // correlation-domain guard. Cardinality checks likewise use the complete
+    // build until their narrower distributed domains are proven.
+    if (access.cast<const c::NullableMarkJoin>(type) ||
             access.cast<const c::LeftSingle>(type))
         return {c::NodeFactory<joins::BroadcastNestedLoopJoinExec>::make(access,
             plan_later(left), plan_later(right), c::BuildRight, type, join->condition())};
@@ -96,7 +98,8 @@ JoinSelection::Candidates JoinSelection::apply(const c::LogicalPlan::Ptr &plan) 
             +[](PlanningOwnerAccess &, const HashCaptures &captures, const c::Expression::Ptr &key) {
                 return std::get<0>(captures)->broadcast_hash_key_supported(key);
             });
-        const bool broadcast_support = hash_join_supported(keys->left_keys, keys->right_keys, broadcast_key_support);
+        const bool broadcast_support = !ordered_existence_only &&
+            hash_join_supported(keys->left_keys, keys->right_keys, broadcast_key_support);
         auto broadcast_hash = [&](bool hint_only) -> PhysicalPtr {
             if (!broadcast_support) return {};
             const auto side = get_broadcast_build_side(*join, hint_only, options);
@@ -106,7 +109,7 @@ JoinSelection::Candidates JoinSelection::apply(const c::LogicalPlan::Ptr &plan) 
                 *side, keys->other_condition, plan_later(left), plan_later(right), false, configuration.broadcast_hash_join);
         };
         auto shuffled_hash = [&](bool hint_only) -> PhysicalPtr {
-            if (!hash_support) return {};
+            if (ordered_existence_only || !hash_support) return {};
             const auto side = get_shuffle_hash_join_build_side(*join, hint_only, options);
             check_hint_build_side(hint_only, side, type, hint, false);
             if (!side) return {};
@@ -115,7 +118,7 @@ JoinSelection::Candidates JoinSelection::apply(const c::LogicalPlan::Ptr &plan) 
         };
         auto sort_merge = [&]() -> PhysicalPtr {
             if (c::CurrentAccess::get().cast<const c::LeftSingle>(type)) return {};
-            if (!provider->orderable_keys(keys->left_keys)) return {};
+            if ((ordered_existence_only && !hash_support) || !provider->orderable_keys(keys->left_keys)) return {};
             return c::NodeFactory<joins::SortMergeJoinExec>::make(access, keys->left_keys, keys->right_keys, type,
                 keys->other_condition, plan_later(left), plan_later(right), false, configuration.require_all_cluster_keys);
         };
@@ -129,7 +132,8 @@ JoinSelection::Candidates JoinSelection::apply(const c::LogicalPlan::Ptr &plan) 
             if (auto result = sort_merge()) return result;
             if (auto result = cartesian()) return result;
             const auto required = get_broadcast_nested_loop_join_build_side(hint, type);
-            const auto side = required ? *required : get_smaller_side(*left, *right, options.statistics);
+            const auto side = ordered_existence_only ? c::BuildRight :
+                required ? *required : get_smaller_side(*left, *right, options.statistics);
             return c::NodeFactory<joins::BroadcastNestedLoopJoinExec>::make(access, plan_later(left), plan_later(right), side, type, join->condition());
         };
         if (!hint.is_empty()) {
@@ -140,6 +144,9 @@ JoinSelection::Candidates JoinSelection::apply(const c::LogicalPlan::Ptr &plan) 
         }
         return {without_hint()};
     }
+    if (ordered_existence_only)
+        return {c::NodeFactory<joins::BroadcastNestedLoopJoinExec>::make(access,
+            plan_later(left), plan_later(right), c::BuildRight, type, join->condition())};
     if (const auto keys = c::ExtractSingleColumnNullAwareAntiJoin::unapply(*join, options.optimize_null_aware_anti_join))
         return {c::NodeFactory<joins::BroadcastHashJoinExec>::make(access, keys->first, keys->second, c::NodeFactory<c::LeftAnti>::make(access),
             c::BuildRight, std::nullopt, plan_later(left), plan_later(right), true, configuration.broadcast_hash_join)};

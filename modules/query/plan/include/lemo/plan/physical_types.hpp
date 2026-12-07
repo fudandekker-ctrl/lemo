@@ -289,7 +289,7 @@ struct ExchangeSpec {
     SortKeys range_order;
     std::optional<std::vector<std::string>> fixed_range_bounds;
 };
-enum class JoinType { Inner, Left, Right, Full, LeftSemi, RightSemi, LeftAnti, RightAnti, Cross };
+enum class JoinType { Inner, Left, Right, Full, LeftSemi, RightSemi, LeftAnti, RightAnti, Cross, Existence };
 enum class EqualityMode { Ordinary, NotDistinct };
 struct JoinKey {
     PhysicalValueRef left, right;

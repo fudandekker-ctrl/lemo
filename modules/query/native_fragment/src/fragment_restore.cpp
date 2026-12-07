@@ -175,7 +175,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         require(fragment.generators==generators_graph(*root),"native generator graph capability mismatch");
         require(bool(fragment.range_input) || bool(subquery_map) || fragment.seeded_generator || fragment.replicate_rows || !fragment.generators || (fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty() && !fragment.topn),"native generators require complete Single domain");
         require(fragment.subqueries==subqueries_graph(*root),"native subquery graph capability mismatch");
-        require(bool(subquery_map) || !fragment.subqueries || (fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty() && !fragment.topn),"native subqueries require complete Single domain");
+        require(fragment.ordered_existence_join==3 || bool(subquery_map) || !fragment.subqueries || (fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty() && !fragment.topn),"native subqueries require complete Single domain");
         const auto *collection_input = fragment.collection_partitions ?
             &native_collection_partition_scan(*root,fragment.collection_partitions,fragment.input_pipeline,fragment.input_limits,fragment.input_topk,fragment.input_sort) : nullptr;
         require(fragment.values==values_graph(*root,collection_input),"native VALUES graph capability mismatch");
@@ -232,7 +232,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         if (fragment.collection_partitions) {
             actual_partition = NativePartitionContract{NativePartitionScope::RowLocal, {}};
         }
-        if(fragment.generators || fragment.values || fragment.subqueries || fragment.any_join || (fragment.set_operations && actual_partition.scope!=NativePartitionScope::HashSet) || (fragment.composition && actual_partition.scope!=NativePartitionScope::HashDistinct && actual_partition.scope!=NativePartitionScope::HashSet && actual_partition.scope!=NativePartitionScope::UnionLocal && actual_partition.scope!=NativePartitionScope::GroupedUnionLocal))actual_partition=NativePartitionContract{};
+        if(fragment.generators || fragment.values || (fragment.subqueries && fragment.ordered_existence_join != 3) || fragment.any_join || (fragment.set_operations && actual_partition.scope!=NativePartitionScope::HashSet) || (fragment.composition && actual_partition.scope!=NativePartitionScope::HashDistinct && actual_partition.scope!=NativePartitionScope::HashSet && actual_partition.scope!=NativePartitionScope::UnionLocal && actual_partition.scope!=NativePartitionScope::GroupedUnionLocal))actual_partition=NativePartitionContract{};
         if (fragment.seeded_generator) {
             require(fragment.generators && !fragment.subqueries && !fragment.values && !fragment.composition && !fragment.window &&
                 !fragment.any_join && !fragment.set_operations && !fragment.join_keys && !fragment.topn && !fragment.range &&

@@ -3,6 +3,23 @@ from collections import Counter
 from decimal import Decimal
 import duckdb
 
+def run_ordered_exists(*, distributed_explain, native_expected, numeric_bag, query):
+    for right, expected in (
+        ('native_values', [['10'], ['11'], [None]]),
+        ('native_empty', [[None]]),
+    ):
+        exists = (
+            'SELECT a.amount FROM business.native_values a WHERE a.user_id=2 OR EXISTS ('
+            f'SELECT 1 FROM business.{right} b WHERE b.user_id=a.user_id AND b.amount>=10 AND b.amount<=11)'
+        )
+        reference = numeric_bag(native_expected(exists).elements())
+        assert reference == numeric_bag(expected), reference
+        plan = distributed_explain(exists)
+        assert 'required_task_protocol 113' in plan, plan
+        actual = numeric_bag(query(exists))
+        assert actual == reference, (exists, actual, reference)
+    print('PASS ordered EXISTS with duplicate, NULL and empty inputs', flush=True)
+
 def run_scopes(*, assert_composition, client, distributed_explain, failed, literal, native_expected, native_ordered_expected, numeric_bag, query):
     # A later scope can hit the same source through a different PG mapping.
     # Reuse must retain occurrence-specific Schema checks, even for an unused

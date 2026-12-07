@@ -131,7 +131,7 @@ void check_complete_domain(const NodeDescription &node) {
         require(input.domain == ConsumptionDomain::Complete, "complete native region requires complete input");
 }
 void check_join_type(JoinType type) {
-    require(static_cast<unsigned>(type) <= static_cast<unsigned>(JoinType::Cross), "invalid JoinType");
+    require(static_cast<unsigned>(type) <= static_cast<unsigned>(JoinType::Existence), "invalid JoinType");
 }
 void check_states(const std::vector<AggregateStateSignature> &states) {
     require(!states.empty(), "aggregate stage has no state signature");
