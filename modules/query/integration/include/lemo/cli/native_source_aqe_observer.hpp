@@ -15,7 +15,7 @@ class NativeSourceShuffleStageRegistry final : public execution::PlanningHeapObj
     friend struct native_aqe_detail::SourceObserverEnvelope;
     friend class native_aqe_detail::SourceOwnerObserver;
     static GCArgs prepare(execution::PlanningOwnerAccess &, std::shared_ptr<const ExecutionPlanSnapshot>,
-        std::vector<NativeShuffleQueryStageBinding>);
+        std::vector<NativeShuffleQueryStageBinding>, bool preparing_revision = false);
 public:
     using Ptr = execution::PlanningBorrow<const NativeSourceShuffleStageRegistry>;
     struct ShuffleRuntime {

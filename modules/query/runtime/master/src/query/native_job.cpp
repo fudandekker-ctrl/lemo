@@ -377,9 +377,19 @@ NativeJobExecution::PlanInstallation NativeJobExecution::prepare_plan(const Vali
         require(!replacement, "native read revision cannot replace source Stage witnesses");
         return result;
     }
-    require(replacement && !impl_->result_job && impl_->jobs.empty() && impl_->broadcast_jobs.empty() &&
+    require(replacement && !impl_->result_job && impl_->preparation_jobs.empty() &&
+        impl_->jobs.size() == impl_->broadcast_jobs.size() &&
         !impl_->prepared && !impl_->stages.count(impl_->compilation->result_stage),
         "native graph replacement follows Result submission or lacks compilation");
+    for (const auto &entry : impl_->broadcast_jobs) {
+        const auto &job = entry.second;
+        const auto registered = impl_->jobs.find(job->job_id);
+        const auto stage = impl_->stages.find(entry.first);
+        require(registered != impl_->jobs.end() && registered->second == job &&
+            stage != impl_->stages.end() && stage->second == job->final_stage &&
+            impl_->definitions.at(entry.first)->broadcast,
+            "native graph replacement has a foreign active Broadcast Job");
+    }
     require(execution_plan_matches_validation(next->plan(), replacement->definition) &&
         replacement->action == impl_->compilation->action &&
         replacement->source_plan_selected == impl_->compilation->source_plan_selected &&

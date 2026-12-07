@@ -813,8 +813,14 @@ std::optional<AdaptiveSparkPlanExec::CreateStageResult> AdaptiveSparkPlanExec::p
                 return access.local(outcome) == stage->outcome();
             })) continue;
         current_event = true;
-        if (auto error=event->failure()) { stage->publish_error(error);errors.push_back(error); }
-        else stage->publish_result(event->result());
+        if (auto error=event->failure()) {
+            stage->publish_error(error);
+            errors.push_back(error);
+        } else if (const auto broadcast=access.cast<const BroadcastQueryStageExec>(stage)) {
+            BroadcastQueryStageCompletion::success(*broadcast,event->result());
+        } else {
+            stage->publish_result(event->result());
+        }
     }
     if (!current_event) return {};
     if (!errors.empty()) clean_up_and_throw_exception(errors,{});
