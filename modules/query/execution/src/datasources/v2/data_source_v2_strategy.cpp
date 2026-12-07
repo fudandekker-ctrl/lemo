@@ -17,6 +17,8 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/datasources/v2/data_source_v2_strategy.hpp"
 #include "lemo/catalyst/expressions/v2_expression_builder.hpp"
+#include "lemo/catalyst/expressions/dynamic_pruning.hpp"
+#include "lemo/catalyst/expressions/dynamic_pruning_subquery.hpp"
 #include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
 #include "lemo/execution/local_table_scan_exec.hpp"
 #include "lemo/execution/spark_strategies.hpp"
@@ -1025,18 +1027,26 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
     if (!operation) return {};
     const auto relation = c::CurrentAccess::get().cast<const c::DataSourceV2ScanRelation>(operation->child);
     if (!relation) return {};
+    SparkPlan::Expressions runtime_filters;
+    SparkPlan::Expressions residual_filters;
     for (const auto &filter : operation->filters) {
-        if (filter->tree_pattern_bits().contains_pattern(c::TreePattern::DYNAMIC_PRUNING_EXPRESSION) ||
-            filter->tree_pattern_bits().contains_pattern(c::TreePattern::DYNAMIC_PRUNING_SUBQUERY))
-            throw c::UnsupportedScanPath("DataSourceV2Strategy runtime filtering is not installed");
+        if (access.cast<const c::DynamicPruningSubquery>(filter) ||
+            access.cast<const c::DynamicPruningExpression>(filter)) {
+            runtime_filters.push_back(filter);
+        } else {
+            if (filter->tree_pattern_bits().contains_pattern(c::TreePattern::DYNAMIC_PRUNING_EXPRESSION) ||
+                filter->tree_pattern_bits().contains_pattern(c::TreePattern::DYNAMIC_PRUNING_SUBQUERY))
+                throw c::UnsupportedScanPath("DataSourceV2Strategy runtime filtering requires a top-level predicate");
+            residual_filters.push_back(filter);
+        }
     }
     auto scan = c::NodeFactory<BatchScanExec>::make(access, relation->output(), relation->scan(),
-        SparkPlan::Expressions{}, relation->ordering(), relation->relation()->table(), relation->key_grouped_partitioning());
+        std::move(runtime_filters), relation->ordering(), relation->relation()->table(), relation->key_grouped_partitioning());
     SparkPlan::Ptr result = scan;
-    if (!operation->filters.empty()) {
-        auto condition = operation->filters.front();
-        for (size_t i = 1; i < operation->filters.size(); ++i)
-            condition = c::NodeFactory<c::And>::make(access, std::move(condition), operation->filters[i]);
+    if (!residual_filters.empty()) {
+        auto condition = residual_filters.front();
+        for (size_t i = 1; i < residual_filters.size(); ++i)
+            condition = c::NodeFactory<c::And>::make(access, std::move(condition), residual_filters[i]);
         result = c::NodeFactory<FilterExec>::make(access, std::move(condition), result);
     }
     const auto output = result->output();

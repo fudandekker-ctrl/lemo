@@ -20,16 +20,15 @@
 #include "lemo/catalyst/catalog/table.hpp"
 #include "lemo/catalyst/connector/read/scan.hpp"
 namespace lemo::execution::datasources::v2 {
-// BatchScanExec.scala ordinary batch fields. Storage partition joins, reported
-// ordering and runtime filtering require their original mechanisms before use.
-// The query owns Scan; the separate ordinary lazy values retry failed initializers.
+// The query owns Scan. The original batch identifies the scan independently
+// of the runtime-filtered input partition snapshot.
 class BatchScanExec final : public LeafExecNode {
     using StoredAttributes = std::vector<cppgc::Member<const catalyst::Attribute>>;
     using StoredExpressions = std::vector<cppgc::Member<const catalyst::Expression>>;
     using StoredOrdering = std::vector<cppgc::Member<const catalyst::SortOrder>>;
     using Stored = std::tuple<StoredAttributes, cppgc::Member<const catalyst::Scan>, StoredExpressions,
         std::optional<StoredOrdering>, cppgc::Member<const catalyst::Table>, std::optional<StoredExpressions>,
-        cppgc::Member<const catalyst::Batch>, bool, std::vector<cppgc::Member<const catalyst::InputPartition>>, bool>;
+        cppgc::Member<const catalyst::Batch>, bool, std::vector<cppgc::Member<const catalyst::InputPartition>>, bool, bool>;
     struct GCArgs { GCBase base; Stored fields; };
     friend struct catalyst::NodeFactory<BatchScanExec>;
     static GCArgs prepare(PlanningOwnerAccess &, Attributes, catalyst::Scan::Ptr, Expressions,
@@ -52,7 +51,7 @@ public:
     JsonFields json_fields() const override;
     void Trace(cppgc::Visitor *v) const override { LeafExecNode::Trace(v); fields_.Trace(v); }
 protected:
-    Expressions expression_arguments() const override { auto result = output(); return {result.begin(), result.end()}; }
+    Expressions expression_arguments() const override;
     Ptr copy_with_children(Children) const override;
     Ptr copy_with_expressions(Expressions) const override;
     bool same_parameters(const SparkPlan &) const override;

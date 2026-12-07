@@ -24,6 +24,10 @@
 #include "lemo/catalyst/catalog/supports_read.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/connector/read/supports_runtime_v2_filtering.hpp"
+#include "lemo/catalyst/expressions/dynamic_pruning.hpp"
+#include "lemo/execution/in_subquery_exec.hpp"
+#include "lemo/execution/subquery_exec.hpp"
 #include <atomic>
 #include <iostream>
 #include <thread>
@@ -133,6 +137,50 @@ private:
     State::Ptr state() const { return c::CurrentAccess::get().local(fields_.get<0>()); }
     c::PlanningFields<cppgc::Member<const State>, cppgc::Member<const c::Batch>> fields_;
 
+};
+class RuntimeFilteringScan final : public c::SupportsRuntimeV2Filtering {
+    struct GCArgs { cppgc::Member<const State> state; };
+    friend struct c::NodeFactory<RuntimeFilteringScan>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, State::Ptr state) {
+        return {access.member(state)};
+    }
+public:
+    RuntimeFilteringScan(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : c::SupportsRuntimeV2Filtering(access), state_(args.state) {}
+    void Trace(cppgc::Visitor *visitor) const override {
+        c::Scan::Trace(visitor);
+        visitor->Trace(state_);
+    }
+    c::PlanSchema read_schema() const override { return state()->schema(); }
+    References filter_attributes() const override { return {}; }
+    c::Batch::Ptr to_batch() const override {
+        ++state()->batches();
+        return make<Batch>(state());
+    }
+    void filter(const Predicates &predicates) const override {
+        check(!state()->empty(), "successful runtime filter is applied once");
+        check(predicates.size() == 1 && predicates.front()->name() == "IN" &&
+            predicates.front()->children().size() == 1, "empty membership translates to IN with only its field");
+        state()->empty() = true;
+    }
+private:
+    State::Ptr state() const { return c::CurrentAccess::get().local(state_); }
+    cppgc::Member<const State> state_;
+};
+class EmptyMembershipRuntime final : public e::InSubqueryRuntime {
+    struct GCArgs {};
+    friend struct c::NodeFactory<EmptyMembershipRuntime>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    EmptyMembershipRuntime(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : InSubqueryRuntime(access) {}
+    e::CollectedSubqueryResult::Ptr select_values(e::CollectedSubqueryResult::Ptr rows,
+        const d::LogicalType &, bool) const override { return rows; }
+    e::SubqueryResultBroadcast::Ptr broadcast(e::CollectedSubqueryResult::Ptr) const override { return {}; }
+    e::PlanningBorrow<const c::InSet> make_in_set(c::Expression::Ptr input,
+        e::CollectedSubqueryResult::Ptr values) const override {
+        check(values && values->row_count() == 0, "connector translation reads a completed empty result");
+        return make<c::InSet>(input, c::LiteralValueSet{});
+    }
 };
 class Builder final : public c::ScanBuilder {
 private:
@@ -357,6 +405,41 @@ void failures_and_capability_boundaries() {
         e::SparkPlan::Expressions{physical->output()[0]}); }, "storage partition joins");
     check(make<v::DataSourceV2Strategy>()->apply(source).empty(), "unbuilt DataSourceV2Relation does not silently bypass scan planning");
 }
+void runtime_filter_replans_inputs() {
+    auto state = make<State>();
+    auto source = relation(state);
+    auto scan = make<RuntimeFilteringScan>(state);
+    auto physical = build_scan(state);
+    auto output = physical->output();
+    auto subquery = make<e::SubqueryExec>("pruning", physical);
+    auto runtime = make<EmptyMembershipRuntime>();
+    const auto pruning = [&](e::CollectedSubqueryResult::Ptr result) {
+        return make<c::DynamicPruningExpression>(make<e::InSubqueryExec>(
+            output.front(), subquery, c::ExprId(10), runtime, true, e::SubqueryResultBroadcast::Ptr{}, result));
+    };
+    const auto batch_scan = [&](e::SparkPlan::Expressions filters) {
+        return make<v::BatchScanExec>(output, scan, std::move(filters), std::nullopt, source->table());
+    };
+
+    auto disabled = batch_scan({make<c::DynamicPruningExpression>(c::Literal::true_literal())});
+    check(disabled->input_partitions().size() == 2 && state->batches() == 1 && !state->empty(),
+        "disabled pruning plans the original inputs without invoking the connector filter");
+    auto unfinished = batch_scan({pruning({})});
+    rejects([&] { unfinished->input_partitions(); }, "has not finished");
+    check(!state->empty(), "unfinished membership does not mutate connector partitions");
+
+    auto filtered = batch_scan({pruning(e::CollectedPlanResult::empty({output.front()}))});
+    check(filtered->expressions().size() == output.size() + 1, "subquery is reachable through the scan expression tree");
+    auto filtered_original = filtered->batch();
+    state->fail_partitions() = 1;
+    rejects([&] { filtered->input_partitions(); }, "partition planning failure");
+    const auto batches_before_retry = state->batches();
+    check(filtered->input_partitions().empty() && filtered->batch() == filtered_original &&
+        state->batches() == batches_before_retry + 1, "retry uses a freshly planned filtered batch with stable original identity");
+    check(filtered->input_partitions().empty() && state->batches() == batches_before_retry + 1,
+        "successful empty input snapshot is cached");
+}
+
 }
 int main() {
     try {
@@ -364,6 +447,7 @@ int main() {
         lemo::test::physical::owner_run(planning_and_occurrences);
         ordinary_lazy_values_and_copy();
         lemo::test::physical::owner_run(failures_and_capability_boundaries);
+        lemo::test::physical::owner_run(runtime_filter_replans_inputs);
         std::cout << "native V2 batch scan planning passed\n"; return 0;
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }
