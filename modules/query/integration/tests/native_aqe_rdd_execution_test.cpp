@@ -1926,7 +1926,9 @@ struct CoalescedDriverFacts {
     bool final=false;
     bool reject_broadcast=false;
     bool reject_second_graph=false;
+    bool reject_live_broadcast_graph=false;
     bool result_has_broadcast=false;
+    bool result_has_sort_aggregate=false;
     size_t broadcast_rejections=0;
     std::exception_ptr error;
     e::PlanningObjectIdentity result_identity;
@@ -1960,6 +1962,9 @@ public:
         const bool supported=next_->result_submitted(access,controller,record);
         facts_->result_has_broadcast=record->stage()->plan()->exists([&](const auto &node) {
             return bool(access.cast<const e::joins::BroadcastHashJoinExec>(node));
+        });
+        facts_->result_has_sort_aggregate=record->stage()->plan()->exists([&](const auto &node) {
+            return bool(access.cast<const e::aggregate::SortAggregateExec>(node));
         });
         ++facts_->submitted;facts_->result_identity=access.identity_key(record->stage());
         return supported;
@@ -2011,6 +2016,15 @@ public:
     }
     bool validate_prepared(e::PlanningOwnerAccess &access,NativeAdaptiveSparkPlanExec::NativePtr controller,
             std::shared_ptr<const ExecutionPlanSnapshot> base,std::shared_ptr<const ExecutionPlanSnapshot> proposed) override {
+        if (facts_->reject_live_broadcast_graph && controller->provisional_replan_plan() &&
+            std::any_of(base->plan().stages.begin(),base->plan().stages.end(),[](const auto &stage) {
+                return std::any_of(stage.exchanges.begin(),stage.exchanges.end(),[](const auto &exchange) {
+                    return exchange.kind==ExchangeKind::Broadcast;
+                });
+            })) {
+            ++facts_->broadcast_rejections;
+            return false;
+        }
         if (facts_->reject_second_graph && controller->provisional_replan_plan()) {
             const auto &plan=proposed->plan();
             for (const auto &stage : plan.stages) if (std::find(plan.historical_stages.begin(),
@@ -3037,12 +3051,12 @@ void source_empty_graph_application(const Directory &directory,const TableDefini
 }
 
 class BroadcastReplanProbe final : public c::Rule<e::SparkPlan> {
-    struct GCArgs { std::string name; };
+    struct GCArgs { std::string name; bool rewrite_final; };
     friend struct c::NodeFactory<BroadcastReplanProbe>;
-    static GCArgs prepare(e::PlanningOwnerAccess &) { return {"test.BroadcastReplanProbe"}; }
+    static GCArgs prepare(e::PlanningOwnerAccess &,bool rewrite_final=false) { return {"test.BroadcastReplanProbe",rewrite_final}; }
 public:
     BroadcastReplanProbe(e::PlanningOwnerAccess &access,GCArgs &&args) noexcept
-        : Rule(access,std::move(args.name)) {}
+        : Rule(access,std::move(args.name)),rewrite_final_(args.rewrite_final) {}
     Ptr apply(const Ptr &plan) const override {
         auto access=e::CurrentAccess::get();
         plan->foreach([&](const Ptr &node) {
@@ -3051,11 +3065,28 @@ public:
                 ++broadcast_candidates_;
             }
         });
-        return plan;
+        if (!rewrite_final_) return plan;
+        return plan->transform_up([&](const Ptr &node) -> std::optional<Ptr> {
+            const auto hash=access.cast<const e::aggregate::HashAggregateExec>(node);
+            if (!hash || hash->grouping_expressions().size()!=1 || hash->aggregate_expressions().empty() ||
+                hash->aggregate_expressions().front()->mode()!=c::AggregateMode::Final) return {};
+            const auto upstream=access.cast<const e::adaptive::ShuffleQueryStageExec>(hash->child());
+            if (!upstream || !upstream->is_materialized() || !upstream->plan()->exists([&](const Ptr &value) {
+                    return bool(access.cast<const e::joins::BroadcastHashJoinExec>(value));
+                })) return {};
+            ++downstream_candidates_;
+            c::SortOrder::Ordering order{make<c::SortOrder>(hash->grouping_expressions().front(),c::SortDirection::ascending())};
+            auto sorted=hash->to_sort_aggregate()->with_new_children({make<e::SortExec>(order,false,hash->child())});
+            sorted->set_logical_link(hash->logical_link());
+            return sorted;
+        });
     }
     size_t broadcast_candidates() const { return broadcast_candidates_; }
+    size_t downstream_candidates() const { return downstream_candidates_; }
 private:
+    bool rewrite_final_;
     mutable size_t broadcast_candidates_=0;
+    mutable size_t downstream_candidates_=0;
 };
 
 void source_broadcast_join_replan(const Directory &directory,const TableDefinition &fixed,
@@ -3069,12 +3100,14 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
     oracle.query("COPY (SELECT 100+range%127 AS key,range AS value FROM range(4096)) TO "+
         sql_string(miss_file.string())+" (FORMAT PARQUET)");
     const auto miss=discover_parquet_table({miss_file});
-    for(int mode : {0,1,2,3,4,5}) {
+    for(int mode : {0,1,2,3,4,5,6,7}) {
         const bool second=mode>=4,adaptive=mode!=0,installed=mode==1 || mode>=3;
-        const auto &input=second?miss:probe;
+        const bool live_broadcast=mode>=6;
+        const auto &input=second && !live_broadcast?miss:probe;
         auto facts=std::make_shared<CoalescedDriverFacts>();
         facts->reject_broadcast=mode==2;
         facts->reject_second_graph=mode==5;
+        facts->reject_live_broadcast_graph=mode==7;
         auto runtime=NativePlanningRuntime::create_native_safe();
         auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
             NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
@@ -3115,7 +3148,7 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
                     return std::make_unique<RecordedCoalescedRevision>(local,controller,std::move(base),facts,next);
                 };
             };
-            auto probe_rule=make<BroadcastReplanProbe>();
+            auto probe_rule=make<BroadcastReplanProbe>(live_broadcast);
             owner=access.dispatcher();
             observed=access.export_root(probe_rule);
             value.session.adaptive_rules=make<e::adaptive::AdaptiveRulesHolder>(
@@ -3162,17 +3195,28 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         test::RegisteredCoordinator coordinator(directory.path/("adaptive-broadcast-"+std::to_string(mode)),workers,{},hooks);
         const auto result=execute_source_action(coordinator,execution.query);
         if (second) {
-            const auto expected="SELECT l.value,count(*) FROM read_parquet("+sql_string(miss_file.string())+
+            const auto expected="SELECT l.value,count(*) FROM read_parquet("+sql_string((live_broadcast?probe_file:miss_file).string())+
                 ") l JOIN "+source+" r ON l.key=r.key GROUP BY l.value";
-            check(oracle.query(expected).rows==0,"two-replan fixture requires an independently empty result");
-            check(result.sealed_empty || oracle.query("SELECT * FROM read_parquet("+
-                sql_string(result.artifact.string())+")").rows==0,"second AQE round changed the result");
+            check((oracle.query(expected).rows>0)==live_broadcast,"two-replan fixture has unexpected oracle cardinality");
+            if (live_broadcast) {
+                check(!result.sealed_empty,"live Broadcast must produce a nonempty Result");
+                const auto actual="SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")";
+                check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+
+                    ") (SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
+                    "second AQE round with live Broadcast changed the result");
+                owner.invoke([&](e::PlanningOwnerAccess &access) {
+                    check(access.borrow(observed)->downstream_candidates()>0,"live Broadcast fixture never proposed a downstream rewrite");
+                });
+            } else {
+                check(result.sealed_empty || oracle.query("SELECT * FROM read_parquet("+
+                    sql_string(result.artifact.string())+")").rows==0,"second AQE round changed the result");
+            }
             const auto first_broadcast=std::find_if(facts->graph_installations.begin(),facts->graph_installations.end(),[](const auto &version) {
                 return std::any_of(version->plan().stages.begin(),version->plan().stages.end(),[](const auto &stage) {
                     return stage.exchanges.size()==1 && stage.exchanges.front().kind==ExchangeKind::Broadcast;
                 });
             });
-            check(first_broadcast!=facts->graph_installations.end() && (mode==4 || facts->broadcast_rejections>0),
+            check(first_broadcast!=facts->graph_installations.end() && ((mode==4 || mode==6) || facts->broadcast_rejections>0),
                 "second source graph must follow a real Broadcast installation and observe any explicit rejection");
             const auto &first=(*first_broadcast)->plan();
             const auto &last=facts->admitted->plan();
@@ -3189,6 +3233,16 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
                 check(decoded.historical_stages==last.historical_stages &&
                     std::find(decoded.historical_stages.begin(),decoded.historical_stages.end(),build->id)!=
                         decoded.historical_stages.end(),"historical Broadcast must survive the v26 codec");
+            }
+            if (live_broadcast) {
+                check(std::find(last.historical_stages.begin(),last.historical_stages.end(),build->id)==last.historical_stages.end(),
+                    "downstream rewrite must retain the Broadcast in the active dependency closure");
+                if (mode==6) check(facts->admitted!=*first_broadcast,"downstream rewrite must actually install");
+                check(facts->result_has_sort_aggregate==(mode==6),
+                    "only an installed downstream candidate may change the final aggregate");
+                check(std::count_if(facts->generations.begin(),facts->generations.end(),[&](const auto &materialized) {
+                    return materialized->statistics.stage_id==build->id;
+                })==1,"downstream rewrite must keep the original selected Broadcast generation");
             }
             size_t attempts=0;
             for(const auto &attempt : coordinator.attempts()) if(attempt.identity.stage_id==build->id) {
