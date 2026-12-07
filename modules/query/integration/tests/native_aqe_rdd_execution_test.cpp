@@ -1925,6 +1925,7 @@ struct CoalescedDriverFacts {
     uint32_t result_stage=0;
     bool final=false;
     bool reject_broadcast=false;
+    bool reject_second_graph=false;
     bool result_has_broadcast=false;
     size_t broadcast_rejections=0;
     std::exception_ptr error;
@@ -2006,6 +2007,7 @@ public:
     }
     bool validate_prepared(e::PlanningOwnerAccess &access,NativeAdaptiveSparkPlanExec::NativePtr controller,
             std::shared_ptr<const ExecutionPlanSnapshot> base,std::shared_ptr<const ExecutionPlanSnapshot> proposed) override {
+        if (facts_->reject_second_graph && facts_->admitted && controller->provisional_replan_plan()) return false;
         if (facts_->reject_broadcast) for (const auto &stage : proposed->plan().stages)
             for (const auto &exchange : stage.exchanges) if (exchange.kind==ExchangeKind::Broadcast) {
                 ++facts_->broadcast_rejections;
@@ -3050,10 +3052,16 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
     oracle.query("COPY (SELECT range%127 AS key,range AS value FROM range(4096)) TO "+
         sql_string(probe_file.string())+" (FORMAT PARQUET)");
     const auto probe=discover_parquet_table({probe_file});
-    for(int mode : {0,1,2,3}) {
-        const bool adaptive=mode!=0,installed=mode==1 || mode==3;
+    const auto miss_file=directory.path/"broadcast-join-miss.parquet";
+    oracle.query("COPY (SELECT 100+range%127 AS key,range AS value FROM range(4096)) TO "+
+        sql_string(miss_file.string())+" (FORMAT PARQUET)");
+    const auto miss=discover_parquet_table({miss_file});
+    for(int mode : {0,1,2,3,4,5}) {
+        const bool second=mode>=4,adaptive=mode!=0,installed=mode==1 || mode>=3;
+        const auto &input=second?miss:probe;
         auto facts=std::make_shared<CoalescedDriverFacts>();
         facts->reject_broadcast=mode==2;
+        facts->reject_second_graph=mode==5;
         auto runtime=NativePlanningRuntime::create_native_safe();
         auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
             NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
@@ -3064,7 +3072,7 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         conf->set_conf_string("spark.sql.adaptive.autoBroadcastJoinThreshold","4096");
         conf->set_conf_string("spark.sql.adaptive.enabled",adaptive?"true":"false");
         conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled","false");
-        auto query=test::scan_query_fixture("probe",probe);
+        auto query=test::scan_query_fixture("probe",input);
         TableDefinition relation({},fixed.schema);relation.snapshot=fixed.snapshot;
         query.relational->relations.push_back({2,"build","build",relation});
         auto &block=query.native_blocks.front();
@@ -3073,11 +3081,19 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         block.joins.push_back({0,1,2,NativeJoinKind::Inner,comparison_expression("=",
             test::query_column(query,1,"key"),test::query_column(query,2,"key"))});
         block.join_root=3;
-        test::query_outputs(query,{{"probe_value",test::query_column(query,1,"value")},
-            {"build_value",test::query_column(query,2,"value")}});
+        const auto probe_value=test::query_column(query,1,"value");
+        if (second) {
+            block.aggregation=true;
+            block.groups={probe_value};
+            block.aggregates={{"count_star",{TypeKind::BigInt},{}}};
+            test::query_outputs(query,{{"probe_value",probe_value},
+                {"rows",test::aggregate_reference({TypeKind::BigInt},1,false)}});
+        } else {
+            test::query_outputs(query,{{"probe_value",probe_value},{"build_value",test::query_column(query,2,"value")}});
+        }
         e::PlanningDispatcher owner;
         e::PlanningRoot<const BroadcastReplanProbe> observed;
-        auto execution=application.compile(query,{{"probe",probe},{"build",fixed}},conf,[&](e::PlanningOwnerAccess &access) {
+        auto execution=application.compile(query,{{"probe",input},{"build",fixed}},conf,[&](e::PlanningOwnerAccess &access) {
             NativeReadPlanningConfiguration value;
             value.source_coalesced_aqe=true;
             value.decorate_source_revision=[facts](NativeAdaptiveRevisionDriverFactory next) {
@@ -3100,7 +3116,8 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         size_t hashes=0;
         for(const auto &stage:execution.query.stages)for(const auto &exchange:stage.exchanges)
             hashes+=exchange.kind==ExchangeKind::Hash;
-        check(hashes==2 && execution.query.stages.size()==3,"initial no-hint Join must have two Hash producers");
+        check(hashes==(second?3U:2U) && execution.query.stages.size()==hashes+1,
+            "initial no-hint Join lost its expected Hash producers");
         std::optional<TaskIdentity> removed;
         SchedulingHooks hooks;
         hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &consumer) {
@@ -3131,6 +3148,30 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         };
         test::RegisteredCoordinator coordinator(directory.path/("adaptive-broadcast-"+std::to_string(mode)),workers,{},hooks);
         const auto result=execute_source_action(coordinator,execution.query);
+        if (second) {
+            const auto expected="SELECT l.value,count(*) FROM read_parquet("+sql_string(miss_file.string())+
+                ") l JOIN "+source+" r ON l.key=r.key GROUP BY l.value";
+            check(oracle.query(expected).rows==0,"two-replan fixture requires an independently empty result");
+            check(result.sealed_empty || oracle.query("SELECT * FROM read_parquet("+
+                sql_string(result.artifact.string())+")").rows==0,"second AQE round changed the result");
+            check(facts->installations.size()==(mode==4?2U:1U) && (mode==4 || facts->rejected>0),
+                "second source graph must install or receive an explicit rejection");
+            const auto &first=facts->installations.front().second->plan();
+            const auto &last=facts->admitted->plan();
+            const auto build=std::find_if(first.stages.begin(),first.stages.end(),[](const auto &stage) {
+                return stage.exchanges.size()==1 && stage.exchanges.front().kind==ExchangeKind::Broadcast;
+            });
+            check(build!=first.stages.end() && std::any_of(last.stages.begin(),last.stages.end(),[&](const auto &stage) {
+                return stage.id==build->id && plan_comparison_detail::Comparison::same(stage,*build);
+            }),"second AQE round must preserve the original Broadcast Stage domain");
+            size_t attempts=0;
+            for(const auto &attempt : coordinator.attempts()) if(attempt.identity.stage_id==build->id) {
+                check(attempt.identity.attempt_id==0 && attempt.state=="selected","second round replayed the Broadcast build");
+                ++attempts;
+            }
+            check(attempts==build->tasks.size(),"second round changed the number of Broadcast build Tasks");
+            continue;
+        }
         const auto actual="SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")";
         const auto expected="SELECT l.value,r.value FROM read_parquet("+sql_string(probe_file.string())+
             ") l JOIN "+source+" r ON l.key=r.key";
