@@ -6381,6 +6381,21 @@ void rewrite_single_insert_merge_contracts() {
         anti->condition() == std::optional<Expr>{on} && filter->child() == source &&
         filter->condition() == only_insert && value->child() == source_id && value->name() == target_id->name(),
         "single insert MERGE filters source rows, removes matches and projects target columns");
+
+    const auto default_insert = make<c::InsertAction>(std::optional<Expr>{},
+        c::MergeAction::Assignments{make<c::Assignment>(target_id, source_id)});
+    const auto multi_merge = make<c::MergeIntoTable>(target, source, on, c::MergeIntoTable::Actions{},
+        c::MergeIntoTable::Actions{insertion, default_insert}, c::MergeIntoTable::Actions{}, false);
+    const auto multi_append = cast<const c::AppendData>(make<c::RewriteMergeIntoTable>()->apply(multi_merge));
+    check(multi_append && multi_append->resolved(), "multiple inserts MERGE yields resolved AppendData");
+    const auto rows = cast<const c::MergeRows>(multi_append->query());
+    const auto multi_anti = cast<const c::Join>(rows->child());
+    const auto instructions = rows->not_matched_instructions();
+    check(!rows->check_cardinality() && multi_anti->left() == source && instructions.size() == 2 &&
+        instructions.front()->condition() == only_insert &&
+        instructions.back()->condition()->fast_equals(*c::Literal::true_literal()),
+        "multiple inserts retain both ordered predicates above the unfiltered anti join");
+
 }
 void rewrite_update_copy_on_write_contracts() {
     using Op = c::connector::RowLevelOperation;
