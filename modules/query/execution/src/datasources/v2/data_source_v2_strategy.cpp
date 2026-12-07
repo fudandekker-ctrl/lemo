@@ -54,6 +54,8 @@
 #include "lemo/execution/datasources/v2/cache_table_exec.hpp"
 #include "lemo/execution/datasources/v2/create_namespace_exec.hpp"
 #include "lemo/execution/datasources/v2/create_table_exec.hpp"
+#include "lemo/execution/datasources/v2/replace_table_exec.hpp"
+#include "lemo/execution/datasources/v2/atomic_replace_table_exec.hpp"
 #include "lemo/execution/datasources/v2/create_table_as_select_exec.hpp"
 #include "lemo/execution/datasources/v2/atomic_create_table_as_select_exec.hpp"
 #include "lemo/execution/datasources/v2/replace_table_as_select_exec.hpp"
@@ -110,6 +112,26 @@ catalyst::connector::filter::Predicate::Ptr DataSourceV2Strategy::translate_filt
 
 namespace c = catalyst;
 namespace {
+c::ColumnArray::Ptr convert_table_columns(PlanningOwnerAccess &access, const c::TableCatalog &catalog,
+        const c::V2CreateTablePlan::Columns &definitions, const std::string &statement) {
+    using Capability = c::TableCatalogCapability;
+    const auto capabilities = catalog.capabilities();
+    for (const auto &column : definitions) {
+        if (column->default_value() && !capabilities.count(Capability::SUPPORT_COLUMN_DEFAULT_VALUE))
+            throw UnsupportedQueryExecutionPath(statement + " catalog does not support column default values");
+        if (column->generation_expression() || column->metadata().contains("GENERATION_EXPRESSION"))
+            throw UnsupportedQueryExecutionPath(statement + " generated column validation is not available");
+        if (column->metadata().contains("identity.start") && !column->identity_column_spec())
+            throw UnsupportedQueryExecutionPath(statement + " identity columns require a typed identity specification");
+        if (column->identity_column_spec() && !capabilities.count(Capability::SUPPORTS_CREATE_TABLE_WITH_IDENTITY_COLUMNS))
+            throw UnsupportedQueryExecutionPath(statement + " catalog does not support identity columns");
+    }
+
+    c::ColumnArray::Values columns;
+    columns.reserve(definitions.size());
+    for (const auto &column : definitions) columns.push_back(column->to_v2_column(statement));
+    return c::NodeFactory<c::ColumnArray>::make(access, std::move(columns));
+}
 class InvalidateWriteRelation final : public UnitFunction0 {
     friend struct c::NodeFactory<InvalidateWriteRelation>;
     struct GCArgs {
@@ -885,26 +907,32 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         if (location && !location->empty() && location->front() == '/')
             throw UnsupportedQueryExecutionPath("CREATE TABLE requires a qualified URI for an absolute location");
 
-        using Capability = c::TableCatalogCapability;
-        const auto capabilities = catalog->capabilities();
-        const auto definitions = create->columns();
-        for (const auto &column : definitions) {
-            if (column->default_value() && !capabilities.count(Capability::SUPPORT_COLUMN_DEFAULT_VALUE))
-                throw UnsupportedQueryExecutionPath("CREATE TABLE catalog does not support column default values");
-            if (column->generation_expression() || column->metadata().contains("GENERATION_EXPRESSION"))
-                throw UnsupportedQueryExecutionPath("CREATE TABLE generated column validation is not available");
-            if (column->metadata().contains("identity.start") && !column->identity_column_spec())
-                throw UnsupportedQueryExecutionPath("CREATE TABLE identity columns require a typed identity specification");
-            if (column->identity_column_spec() && !capabilities.count(Capability::SUPPORTS_CREATE_TABLE_WITH_IDENTITY_COLUMNS))
-                throw UnsupportedQueryExecutionPath("CREATE TABLE catalog does not support identity columns");
-        }
-
-        c::ColumnArray::Values columns;
-        columns.reserve(definitions.size());
-        for (const auto &column : definitions) columns.push_back(column->to_v2_column("CREATE TABLE"));
+        const auto columns = convert_table_columns(access, *catalog, create->columns(), "CREATE TABLE");
         return {c::NodeFactory<CreateTableExec>::make(access, active_session(), catalog, resolved->identifier(),
-            c::NodeFactory<c::ColumnArray>::make(access, std::move(columns)), create->partitioning(), *spec,
+            columns, create->partitioning(), *spec,
             create->ignore_if_exists())};
+    }
+    if (const auto replace = access.cast<const c::ReplaceTable>(plan)) {
+        const auto resolved = access.cast<const c::ResolvedIdentifier>(replace->name());
+        const auto specification = replace->table_spec();
+        const auto *spec = std::get_if<c::TableSpec::Ptr>(&specification);
+        if (!resolved || !spec || !replace->resolved()) return {};
+
+        const auto catalog = access.cast<const c::TableCatalog>(resolved->catalog());
+        if (!catalog) throw UnsupportedQueryExecutionPath("REPLACE TABLE requires a table catalog");
+        const auto &location = (*spec)->location();
+        if (location && !location->empty() && location->front() == '/')
+            throw UnsupportedQueryExecutionPath("REPLACE TABLE requires a qualified URI for an absolute location");
+
+        const auto columns = convert_table_columns(access, *catalog, replace->columns(), "REPLACE TABLE");
+        const auto session = active_session();
+        const auto invalidate = c::NodeFactory<InvalidateReplacedTable>::make(access, session);
+        if (const auto staging = access.cast<const c::StagingTableCatalog>(resolved->catalog())) {
+            return {c::NodeFactory<AtomicReplaceTableExec>::make(access, session, staging,
+                resolved->identifier(), columns, replace->partitioning(), *spec, replace->or_create(), invalidate)};
+        }
+        return {c::NodeFactory<ReplaceTableExec>::make(access, session, catalog, resolved->identifier(),
+            columns, replace->partitioning(), *spec, replace->or_create(), invalidate)};
     }
     if (const auto create = access.cast<const c::CreateTableAsSelect>(plan)) {
         const auto resolved = access.cast<const c::ResolvedIdentifier>(create->name());
