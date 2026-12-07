@@ -178,6 +178,17 @@ void view_metadata_contract(const fs::path &root) {
         {"spark", "SELECT 1 AS x", "spark_catalog", {"db"}, {}, 1}, {{"comment", "original"}}));
     const auto replacement = unwrap(initial.Replace(schema,
         {"spark", "SELECT 2 AS x", "spark_catalog", {"db"}, {}, 2}));
+    const auto generated = unwrap(ViewMetadata::Create(initial.uuid(), location, schema,
+        {"spark", "SELECT 1 AS x", "spark_catalog", {"db"}, {}, 1},
+        {{"comment", "persistent"}, {"view.query.out.col.1", "old"}, {"lemo.view.column-comment.0", "old"}}));
+    const auto refresh = unwrap(generated.Replace(schema, {"spark", "SELECT 2 AS x", "spark_catalog", {"db"}, {}, 2},
+        {{"view.query.out.col.0", "x"}}, ViewMetadata::PropertyUpdate::RefreshDefinition));
+    const auto &refreshed_properties = refresh.document().at("properties");
+    check(refreshed_properties.at("comment") == "persistent" && !refreshed_properties.contains("view.query.out.col.1") &&
+        !refreshed_properties.contains("lemo.view.column-comment.0"), "ALTER VIEW retains comments only at view level");
+    const auto fresh = unwrap(generated.Replace(schema, {"spark", "SELECT 2 AS x", "spark_catalog", {"db"}, {}, 2},
+        {}, ViewMetadata::PropertyUpdate::Replace));
+    check(!fresh.document().contains("properties"), "CREATE OR REPLACE retained the previous view properties");
     check(initial.document().at("current-version-id") == 1 &&
         replacement.document().at("current-version-id") == 2 &&
         replacement.document().at("versions").size() == 2 &&

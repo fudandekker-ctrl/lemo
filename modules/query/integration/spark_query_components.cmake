@@ -9,6 +9,11 @@ target_link_libraries(lemo_spark_read_session
   PUBLIC lemo_query_integration_headers lemo_spark_execution lemo_duckdb_types lemo_sql_configuration
   PRIVATE lemo_spark_read_adapters lemo_catalyst_ingress lemo_catalyst_duckdb lemo_spark_task)
 
+lemo_module(lemo_metadata_view_command_host modules/query/integration/src/metadata_view_command_host.cpp)
+target_link_libraries(lemo_metadata_view_command_host
+  PUBLIC lemo_query_integration_headers lemo_spark_execution lemo_metadata_model lemo_endpoint
+  PRIVATE lemo_duckdb_types lemo_sql_configuration lemo_metadata_client)
+
 # Validate and encode individual regions of the actual RDD graph.
 lemo_module(lemo_native_rdd_regions modules/query/integration/src/native_rdd_execution_regions.cpp
   modules/query/integration/src/native_rdd_execution_encode.cpp)

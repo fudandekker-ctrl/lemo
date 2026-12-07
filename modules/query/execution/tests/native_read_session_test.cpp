@@ -1,3 +1,4 @@
+#include "lemo/cli/metadata_view_command_host.hpp"
 #include "lemo/execution/command/executed_command_exec.hpp"
 #include "lemo/execution/command_result.hpp"
 #include "lemo/execution/command/resolve_view_commands.hpp"
@@ -386,6 +387,20 @@ void analyzer_session_extensions(const Directory &directory) {
     rejects<c::UnsupportedAnalysisPath>([&] {
         (void)view_session->execute_plan(foreign_view)->analyzed();
     });
+    const auto denied_host = make<MetadataViewCommandHost>(Endpoint{"127.0.0.1", 1},
+        MetadataViewCommandHost::Authorize::make(access, std::tuple<>{},
+            [](e::PlanningOwnerAccess &, const std::tuple<> &, const c::TableIdentifier &name,
+                    ViewWriteIntent intent) -> AuthorizedViewWrite {
+                check(name == c::TableIdentifier("v", "db", "spark_catalog") && intent == ViewWriteIntent::Create,
+                    "view authorization receives its analyzed identity and write intent");
+                throw MetadataError(MetadataErrorCode::PermissionDenied, "view write denied by fixture");
+            }));
+    try {
+        denied_host->create_view(*analyzed_view);
+        throw std::runtime_error("unauthorized view reached metadata");
+    } catch (const MetadataError &error) {
+        check(error.code == MetadataErrorCode::PermissionDenied, "authorization must fail before catalog I/O");
+    }
     auto trace = make<AnalyzerExtensionTrace>();
     auto options = analyzer_extension_options(trace);
     auto restored = NativeReadSessionOptions::read(access, options.store(access));

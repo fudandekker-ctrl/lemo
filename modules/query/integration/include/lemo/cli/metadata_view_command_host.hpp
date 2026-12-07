@@ -1,0 +1,42 @@
+#pragma once
+
+#include "lemo/catalog/metadata_model.hpp"
+#include "lemo/transport/endpoint.hpp"
+#include "lemo/execution/command/create_view_command.hpp"
+
+namespace lemo {
+
+// The entry point supplies the authorized destination and the SQL resolution
+// scope captured for this request.
+struct AuthorizedViewWrite {
+    MetadataTable view;
+    std::optional<std::string> default_catalog;
+    std::vector<std::string> default_namespace;
+};
+
+enum class ViewWriteIntent { Create, CreateOrReplace, Alter };
+
+class MetadataViewCommandHost final : public execution::command::ViewCommandHost {
+public:
+    using Authorize = catalyst::PlanningClosure<AuthorizedViewWrite(const catalyst::TableIdentifier &, ViewWriteIntent)>;
+
+    void create_view(const execution::command::CreateViewCommand &) const override;
+    void alter_view_as(const execution::command::AlterViewAsCommand &) const override;
+    void Trace(cppgc::Visitor *visitor) const override { ViewCommandHost::Trace(visitor); fields_.Trace(visitor); }
+
+private:
+    using StoredAuthorize = catalyst::FieldCodec<Authorize>::Stored;
+    using Fields = catalyst::PlanningFields<std::string, uint16_t, StoredAuthorize>;
+    friend struct catalyst::NodeFactory<MetadataViewCommandHost>;
+    static Fields prepare(execution::PlanningOwnerAccess &, Endpoint, Authorize);
+
+public:
+    MetadataViewCommandHost(execution::PlanningOwnerAccess &access, Fields &&fields) noexcept
+        : ViewCommandHost(access), fields_(std::move(fields)) {}
+
+private:
+    AuthorizedViewWrite authorize(const catalyst::TableIdentifier &, ViewWriteIntent) const;
+    Endpoint endpoint() const { return {fields_.get<0>(), fields_.get<1>()}; }
+    Fields fields_;
+};
+} // namespace lemo

@@ -19,12 +19,14 @@ struct MetadataTable {
     std::string catalog = "local", ns = "default", name;
 };
 using MetadataProperties = std::map<std::string, std::string>;
+enum class MetadataViewPropertyUpdate { Merge, Replace, RefreshDefinition };
 struct MetadataViewDefinition {
     std::string sql, dialect;
     std::optional<std::string> default_catalog;
     std::vector<std::string> default_namespace;
     Schema schema;
     MetadataProperties properties;
+    MetadataViewPropertyUpdate property_update = MetadataViewPropertyUpdate::Merge;
 };
 struct MetadataViewHead {
     std::string view_id, metadata;

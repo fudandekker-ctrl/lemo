@@ -3171,7 +3171,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         }); }, RpcDispatch::Control);
     }
 
-    grpc::ServerUnaryReactor *CommitView(grpc::CallbackServerContext *context, const wire::MetadataViewCommit *request,
+    grpc::ServerUnaryReactor *CommitViewDefinition(grpc::CallbackServerContext *context, const wire::MetadataViewCommit *request,
             wire::MetadataViewSnapshot *response) override {
         return rpc_server->dispatch(context, [this, request, response] { checked([&] {
             require(request->has_view() && request->ByteSizeLong() <= 8 * 1024 * 1024, "invalid view request size or target");
@@ -3199,13 +3199,20 @@ struct Service::Impl : wire::Metadata::CallbackService {
             if (request->has_default_catalog()) definition.default_catalog = request->default_catalog();
             MetadataProperties properties;
             for (const auto &[key, value] : request->properties()) properties.emplace(key, value);
+            auto update = ViewMetadata::PropertyUpdate::Merge;
+            switch (request->property_update()) {
+            case wire::MetadataViewCommit::MERGE: break;
+            case wire::MetadataViewCommit::REPLACE: update = ViewMetadata::PropertyUpdate::Replace; break;
+            case wire::MetadataViewCommit::REFRESH_DEFINITION: update = ViewMetadata::PropertyUpdate::RefreshDefinition; break;
+            default: throw MetadataError(MetadataErrorCode::Validation, "unknown view property update mode");
+            }
             const auto head = take(catalog_store->LoadViewHead(view.ns, view.name));
             const auto new_definition = [&]() -> ViewMetadata {
                 if (request->has_expected_metadata()) {
                     if (!head || head->view_id != request->expected_view_id() ||
                             head->metadata_location != request->expected_metadata())
                         throw MetadataError(MetadataErrorCode::Conflict, "view metadata base changed");
-                    return take(read_view_definition(*head, catalog_store).Replace(*ice_schema(schema), definition, properties));
+                    return take(read_view_definition(*head, catalog_store).Replace(*ice_schema(schema), definition, properties, update));
                 }
                 if (head || take(catalog_store->TableExists(view.ns, view.name)))
                     throw MetadataError(MetadataErrorCode::Conflict, "catalog name already exists");
@@ -3225,7 +3232,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
             if (!warehouse->remote()) durable_directories(fs::path(file).parent_path(), root);
             const auto expected = request->has_expected_metadata()
                 ? std::optional<std::string_view>{request->expected_metadata()} : std::nullopt;
-            take(CommitViewDefinition(*warehouse, *catalog_store, view.ns, view.name, file, new_definition, expected));
+            take(lemo::metadata::CommitViewDefinition(*warehouse, *catalog_store, view.ns, view.name, file, new_definition, expected));
         }); }, RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *BeginReadTransaction(grpc::CallbackServerContext *context,const wire::MetadataBeginReadTransactionRequest *request,wire::MetadataRead *response) override {

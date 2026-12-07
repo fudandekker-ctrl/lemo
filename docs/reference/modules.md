@@ -93,6 +93,8 @@ CollectMetricsExec、AggregatingAccumulator 的源生命周期归 `lemo_spark_ex
 
 Catalog 元信息值、错误、限制和原文本编解码归 `modules/catalog/model` 的 `metadata_model.hpp/.cpp` 与 `lemo_metadata_model`；原 `metadata_client.hpp` 兼容包含模型，仅再声明客户端，具体 RPC/错误映射归 `lemo_metadata_client`。模型不含 Endpoint、客户端或 transport；需要客户端的实现显式包含客户端头，按引用声明的头可前置声明客户端。独立 C++23 metadata 服务重新编译同一份模型源码，不与主工程跨工具链共享对象。
 
+持久视图命令的目录 RPC 适配归 `lemo_metadata_view_command_host`。入口向它提供授权与解析作用域，具体 RPC 由 `lemo_metadata_client` 承担。原生读取 Session 只持有命令宿主角色。
+
 旧自有 Catalog 与独立 Iceberg metadata 模型分别维护。[catalog_model.hpp](../../modules/catalog/model/include/lemo/catalog/catalog_model.hpp) 和 `lemo_catalog_model` 只提供原 CatalogSnapshot/CatalogCommit/PublishedFile/ReferenceIndex/WriteState 及冲突类型；[catalog.hpp](../../modules/catalog/metastore/include/lemo/catalog/catalog.hpp) 兼容包含模型并声明 SQLite CatalogStore，原 `lemo_catalog` 仅编译 store。CatalogClient 由 [catalog_client.hpp](../../modules/catalog/metastore/include/lemo/catalog/catalog_client.hpp) 和 `lemo_catalog_client` 提供，公开依赖模型和 endpoint；[catalog_rpc_service.hpp](../../modules/catalog/metastore/include/lemo/catalog/catalog_rpc_service.hpp) 只声明 RPC 宿主，`lemo_catalog_rpc` 私有链接 store 和 transport。二者共用一份私有 catalog_wire.cpp 中的原 protobuf 转换；客户端调用、服务处理、状态/异常映射及字段均未改变。旧 catalog_service.hpp 保留兼容聚合包含，生产消费者和夹具改为显式消费实际角色；只使用客户端不再连带 SQLite store 或服务实现。
 
 [internal_metadata.hpp](../../modules/catalog/metastore/include/lemo/catalog/internal_metadata.hpp) 只消费值模型和 FileIO/指纹契约，不再包含 catalog_service.hpp；编解码与 manifest 校验正文保持。Iceberg 引用遍历仍保留固定 DuckDB 版本检查、Avro 加载、边界限制及原失败行为，未重写为通用解析器。FileIO 的文件访问与原生扫描配置已分离，见下文；旧事务文件校验及独立 C++23 metadata 服务仍保留各自实现。
@@ -646,6 +648,7 @@ CMake 检查传递依赖：engine-free 公共/查询协议库不依赖角色或 
 | `lemo_aqe_shuffle_read` | 应用契约头、query_execution_contracts、compilation_contracts、Spark 任务编译 | 通过已认证物化读取原 Shuffle 分区范围 |
 | `lemo_spark_read_adapters` | 应用契约头、Spark 执行模型、DuckDB 类型 | Catalyst 绑定、原生片段和 Spark 任务编译 |
 | `lemo_spark_read_session` | 应用契约头、Spark 执行模型、DuckDB 类型、SQL 配置 | 读规划协作者与端口绑定 |
+| `lemo_metadata_view_command_host` | 持久视图命令的授权目标与目录 RPC 适配，元信息客户端只在该宿主内链接。 |
 | `lemo_native_rdd_graph` | 公开编译结果契约、Spark 执行模型 | 输入分析、计算描述、读取域绑定、静态物理编译、Spark 任务编译、region、Job capture、SQL 配置 |
 | `lemo_native_rdd_input_headers` | 公开结果值、编译契约、Spark 执行头 | 输入分析头需求，不传播 Spark 任务头搜索路径或完整计算记录 |
 | `lemo_native_rdd_column_headers` | planning_heap、Spark 执行头、plan | 列事实/来源声明头需求 |

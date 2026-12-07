@@ -196,10 +196,24 @@ Result<ViewMetadata> ViewMetadata::Read(FileIO &io, const std::string &file) {
 }
 
 Result<ViewMetadata> ViewMetadata::Replace(const Schema &schema, const Definition &definition,
-        const std::map<std::string, std::string> &updates) const {
+        const std::map<std::string, std::string> &updates, PropertyUpdate update) const {
     auto next = document_;
-    for (const auto &[key, value] : updates) next["properties"][key] = value;
-    const auto properties = next.value("properties", Json::object());
+    auto properties = next.value("properties", Json::object());
+    if (update == PropertyUpdate::Replace) {
+        properties = Json::object();
+    } else if (update == PropertyUpdate::RefreshDefinition) {
+        for (auto item = properties.begin(); item != properties.end();) {
+            const auto &key = item.key();
+            if (key.starts_with("view.query.out.") || key.starts_with("view.sqlConfig.") ||
+                    key.starts_with("lemo.view.column-comment."))
+                item = properties.erase(item);
+            else
+                ++item;
+        }
+    }
+    for (const auto &[key, value] : updates) properties[key] = value;
+    if (properties.empty()) next.erase("properties");
+    else next["properties"] = properties;
     if (ascii_lower(properties.value("replace.drop-dialect.allowed", std::string{"false"})) != "true") {
         const auto dialect = ascii_lower(definition.dialect);
         for (const auto &version : document_.at("versions")) {

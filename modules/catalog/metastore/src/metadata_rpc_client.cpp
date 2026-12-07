@@ -146,11 +146,20 @@ MetadataViewSnapshot MetadataClient::commit_view(const MetadataTable &view, cons
     for (const auto &part : definition.default_namespace) request.add_default_namespace(part);
     for (const auto &field : definition.schema) *request.add_schema() = protobuf::to_wire(field);
     for (const auto &[key, value] : definition.properties) (*request.mutable_properties())[key] = value;
+    switch (definition.property_update) {
+    case MetadataViewPropertyUpdate::Merge: break;
+    case MetadataViewPropertyUpdate::Replace:
+        request.set_property_update(wire::MetadataViewCommit::REPLACE);
+        break;
+    case MetadataViewPropertyUpdate::RefreshDefinition:
+        request.set_property_update(wire::MetadataViewCommit::REFRESH_DEFINITION);
+        break;
+    }
     if (expected) {
         request.set_expected_view_id(expected->view_id);
         request.set_expected_metadata(expected->metadata);
     }
-    const auto reply = exchange<wire::MetadataViewSnapshot>(endpoint_, request, &wire::Metadata::Stub::CommitView);
+    const auto reply = exchange<wire::MetadataViewSnapshot>(endpoint_, request, &wire::Metadata::Stub::CommitViewDefinition);
     return {{reply.view_id(), reply.metadata()}, reply.document()};
 }
 

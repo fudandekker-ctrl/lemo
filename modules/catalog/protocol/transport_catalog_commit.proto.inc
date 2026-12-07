@@ -183,6 +183,12 @@ message MetadataViewCommit {
   map<string,string> properties = 7;
   optional string expected_view_id = 8;
   optional string expected_metadata = 9;
+  enum PropertyUpdate {
+    MERGE = 0;
+    REPLACE = 1;
+    REFRESH_DEFINITION = 2;
+  }
+  PropertyUpdate property_update = 10;
 }
 message MetadataViewSnapshot {
   string view_id = 1;
@@ -315,7 +321,7 @@ service Metadata {
   rpc RefreshCatalog(.lemo.wire.MetadataName) returns (.lemo.wire.Empty);
   rpc CreateTable(.lemo.wire.MetadataCreateRequest) returns (.lemo.wire.MetadataRead);
   rpc LoadView(.lemo.wire.MetadataTable) returns (.lemo.wire.MetadataViewSnapshot);
-  rpc CommitView(.lemo.wire.MetadataViewCommit) returns (.lemo.wire.MetadataViewSnapshot);
+  rpc CommitViewDefinition(.lemo.wire.MetadataViewCommit) returns (.lemo.wire.MetadataViewSnapshot);
   rpc BeginReadTransaction(.lemo.wire.MetadataBeginReadTransactionRequest) returns (.lemo.wire.MetadataRead);
   rpc CommitReadTransaction(.lemo.wire.MetadataReadTransactionRequest) returns (.lemo.wire.Empty);
   rpc AbortReadTransaction(.lemo.wire.MetadataReadTransactionRequest) returns (.lemo.wire.Empty);
