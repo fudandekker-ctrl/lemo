@@ -32,6 +32,8 @@
 #include "lemo/execution/adaptive/adaptive_rules_holder.hpp"
 #include "lemo/execution/adaptive/aqe_optimizer.hpp"
 #include "lemo/catalyst/catalog/catalog_manager.hpp"
+#include "lemo/catalyst/analysis/analyzer_resolution_services.hpp"
+#include "lemo/catalyst/analysis/unresolved_catalog_relations.hpp"
 #include "lemo/execution/spark_planner_backend.hpp"
 #include "lemo/execution/command/resolve_view_commands.hpp"
 #include <thread>
@@ -114,14 +116,53 @@ protected:
 };
 c::AnalyzerSettings analyzer_settings(NativeReadConnectionAttachment connection,
         e::PlanningBorrow<const c::CatalogManager> catalog, e::PlanningBorrow<const c::HintErrorHandler> hints,
-        NativeReadSQLConfAttachment conf) {
+        NativeReadSQLConfAttachment conf, bool view_commands) {
     const auto sensitive = conf.get()->case_sensitive_analysis();
     auto access = e::CurrentAccess::get();
     auto names = c::PlanningClosure<bool(const std::string &, const std::string &)>::make(access, std::tuple<bool>{sensitive},
         [](e::PlanningOwnerAccess &, const std::tuple<bool> &state, const std::string &left, const std::string &right) {
             return std::get<0>(state) ? left == right : duckdb::Identifier(left) == duckdb::Identifier(right);
         });
-    return make_native_read_analyzer_settings(access, std::move(connection), catalog, hints, std::move(conf), std::move(names));
+    auto settings = make_native_read_analyzer_settings(access, std::move(connection), catalog, hints, std::move(conf), std::move(names));
+    if (!view_commands) return settings;
+
+    auto services = settings.resolution_services->values();
+    using Validator = decltype(services.validate_read_plan);
+    services.validate_read_plan = Validator::make(access, std::tuple<Validator>{services.validate_read_plan},
+        [](e::PlanningOwnerAccess &owner, const std::tuple<Validator> &captured, const c::LogicalPlan::Ptr &plan) {
+            const auto &validate = std::get<0>(captured);
+            const auto validate_name = [](const c::TableIdentifier &name) {
+                if (name.table.empty() || (name.database && name.database->empty()) ||
+                    (name.catalog && !(duckdb::Identifier(*name.catalog) ==
+                        duckdb::Identifier(std::string(c::CatalogManager::SESSION_CATALOG_NAME)))))
+                    throw c::UnsupportedAnalysisPath("view command requires a valid session catalog identifier");
+            };
+            if (const auto create = owner.cast<const c::CreateView>(plan)) {
+                if (!owner.cast<const c::UnresolvedIdentifier>(create->child()) &&
+                    !owner.cast<const c::ResolvedIdentifier>(create->child()))
+                    throw c::UnsupportedAnalysisPath("CREATE VIEW requires a catalog identifier");
+                validate(create->query());
+            } else if (const auto alter = owner.cast<const c::AlterViewAs>(plan)) {
+                if (!owner.cast<const c::UnresolvedView>(alter->child()) &&
+                    !owner.cast<const c::ResolvedPersistentView>(alter->child()) &&
+                    !owner.cast<const c::ResolvedTempView>(alter->child()))
+                    throw c::UnsupportedAnalysisPath("ALTER VIEW AS requires a view identifier");
+                validate(alter->query());
+            } else if (const auto command = owner.cast<const e::command::CreateViewCommand>(plan)) {
+                const auto name = command->name();
+                validate_name(name);
+                if ((command->view_type() == c::ViewType::PersistedView) != name.catalog.has_value())
+                    throw c::UnsupportedAnalysisPath("CREATE VIEW identity must match its view type");
+                validate(command->plan());
+            } else if (const auto command = owner.cast<const e::command::AlterViewAsCommand>(plan)) {
+                validate_name(command->name());
+                validate(command->query());
+            } else {
+                validate(plan);
+            }
+        });
+    settings.resolution_services = c::NodeFactory<c::AnalyzerResolutionServices>::make(access, std::move(services));
+    return settings;
 }
 class SessionActivation final : public e::QueryExecutionSession::ActiveScope {
 public:
@@ -327,7 +368,7 @@ NativeReadSession::GCArgs NativeReadSession::prepare(e::PlanningOwnerAccess &acc
     if (!options.in_subquery_runtime)
         options.in_subquery_runtime = c::NodeFactory<NativeInSubqueryRuntime>::make(access, connection);
     auto analyzer = c::NodeFactory<ReadAnalyzer>::make(access, catalog,
-        analyzer_settings(connection, catalog, hints, conf), options);
+        analyzer_settings(connection, catalog, hints, conf, bool(options.view_host)), options);
     auto optimizer = c::NodeFactory<ReadOptimizer>::make(access, catalog, catalog->v1_session_catalog(), experimental,
         make_native_read_optimizer_settings(access, connection, catalog, hints, conf), connection);
     // Capture once from the actual query configuration. Physical property

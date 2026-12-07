@@ -349,6 +349,27 @@ void analyzer_session_extensions(const Directory &directory) {
     check(!plain->view_command_host() && view_session->view_command_host() == view_host &&
         view_rules.size() == 1 && access.cast<const e::command::ResolveViewCommands>(view_rules.front()),
         "view host identity survives Session option storage and registers the view resolution rule");
+    const auto query_body = make<c::OneRowRelation>();
+    const auto view_target = make<c::ResolvedIdentifier>(make<Plugin>(), c::Identifier::of({"db"}, "v"));
+    const auto create_view = [&](const LP &body) {
+        return make<c::CreateView>(view_target, c::CreateView::UserSpecifiedColumns{}, std::nullopt, std::nullopt,
+            c::CreateView::Properties{}, std::optional<std::string>{"SELECT 1"}, body, false, false, c::ViewSchemaMode::Binding);
+    };
+    const auto declaration = create_view(query_body);
+    rejects<c::UnsupportedAnalysisPath>([&] { (void)plain->execute_plan(declaration)->analyzed(); });
+    const auto analyzed_view = access.cast<const e::command::CreateViewCommand>(view_session->execute_plan(declaration)->analyzed());
+    check(analyzed_view && analyzed_view->is_analyzed() && analyzed_view->plan()->resolved() &&
+        analyzed_view->name() == c::TableIdentifier("v", "db", "spark_catalog"),
+        "the view-enabled Analyzer lowers and checks CREATE VIEW before any catalog write");
+    rejects<c::UnsupportedAnalysisPath>([&] {
+        (void)view_session->execute_plan(create_view(make<c::Distinct>(query_body)))->analyzed();
+    });
+
+    const auto foreign_view = make<e::command::AlterViewAsCommand>(
+        c::TableIdentifier("v", "db", "other_catalog"), "SELECT 1", query_body, true);
+    rejects<c::UnsupportedAnalysisPath>([&] {
+        (void)view_session->execute_plan(foreign_view)->analyzed();
+    });
     auto trace = make<AnalyzerExtensionTrace>();
     auto options = analyzer_extension_options(trace);
     auto restored = NativeReadSessionOptions::read(access, options.store(access));
