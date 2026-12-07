@@ -25,6 +25,13 @@
 #include "lemo/catalyst/plans/logical/merge_rows.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/plans/logical/v2_write_commands.hpp"
+#include "lemo/catalyst/connector/write/row_level_operation_table.hpp"
+#include "lemo/catalyst/expressions/exists.hpp"
+#include "lemo/catalyst/expressions/metadata_attribute.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/sub_expr_utils.hpp"
+#include "lemo/catalyst/plans/logical/resolve_connector_references.hpp"
+#include <limits>
 
 namespace lemo::catalyst {
 namespace {
@@ -39,6 +46,170 @@ void validate_condition(const char *name, const Expression::Ptr &condition) {
         throw AnalysisException(error, "42K0E", {{"condName", name}, {"cond", condition->sql()}},
             condition->origin(), std::string("Unsupported MERGE ") + name + " condition");
 }
+
+ProjectingInternalRow merge_projection(const LogicalPlan::Attributes &output, size_t start, size_t count,
+        const std::vector<bool> &nullable, size_t nullable_start) {
+    PlanSchema schema;
+    std::vector<int32_t> ordinals;
+    for (size_t index = start; index < start + count; ++index) {
+        const auto &field = output[index];
+        schema.fields.push_back({field->name(), field->data_type(), nullable[nullable_start + index - start],
+            field->metadata(), field->type_annotations()});
+        ordinals.push_back(static_cast<int32_t>(index));
+    }
+    return {std::move(schema), std::move(ordinals)};
+}
+
+std::optional<MergeRows::Instructions> group_instructions(PlanningOwnerAccess &access,
+        const MergeIntoTable::Actions &actions, bool insert_group, const AttributeSet &inputs,
+        const LogicalPlan::Attributes &row, const LogicalPlan::Attributes &metadata) {
+    MergeRows::Instructions instructions;
+    for (const auto &action : actions) {
+        const bool insert = bool(access.cast<const InsertAction>(action));
+        const bool update = bool(access.cast<const UpdateAction>(action));
+        const bool remove = bool(access.cast<const DeleteAction>(action));
+        if (insert_group ? !insert : !update && !remove) return {};
+        auto predicate = action->condition().value_or(Literal::true_literal());
+        validate_condition(insert ? "INSERT" : update ? "UPDATE" : "DELETE", predicate);
+        if (predicate->data_type() != duckdb::LogicalType::BOOLEAN ||
+            !predicate->references().subset_of(inputs)) return {};
+        if (remove) {
+            instructions.push_back(NodeFactory<MergeRows::Discard>::make(access, predicate));
+            continue;
+        }
+        const auto assignments = action->assignments();
+        Expression::Children values{NodeFactory<Literal>::make(access, duckdb::Value::INTEGER(
+            insert ? RowDeltaUtils::WRITE_OPERATION : RowDeltaUtils::WRITE_WITH_METADATA_OPERATION))};
+        for (size_t index = 0; index < row.size(); ++index) {
+            const auto key = access.cast<const AttributeReference>(assignments[index]->key());
+            const auto value = assignments[index]->value();
+            if (!key || key->expr_id() != row[index]->expr_id() || !value->references().subset_of(inputs)) return {};
+            values.push_back(value);
+        }
+        for (const auto &attribute : metadata) {
+            if (update && MetadataAttribute::is_preserved_on_update(*attribute)) values.push_back(attribute);
+            else values.push_back(NodeFactory<Literal>::make(access, duckdb::Value(attribute->data_type()),
+                attribute->type_annotations()));
+        }
+        instructions.push_back(NodeFactory<MergeRows::Keep>::make(access, predicate, std::move(values)));
+    }
+    return instructions;
+}
+
+std::optional<LogicalPlan::Ptr> rewrite_group_merge(PlanningOwnerAccess &access, const MergeIntoTable &merge,
+        const PlanningBorrow<const DataSourceV2Relation> &relation) {
+    const auto matched = merge.matched_actions();
+    // The remaining cases need a stable synthetic target row ID for the
+    // cardinality check. Spark omits it for one unconditional matched DELETE.
+    if (!matched.empty() && (matched.size() != 1 || !access.cast<const DeleteAction>(matched.front()) ||
+        matched.front()->condition())) return {};
+    const auto source = merge.source_table();
+    const auto condition = merge.merge_condition();
+    const auto all_inputs = relation->output_set().united(source->output_set());
+    validate_condition("SEARCH", condition);
+    if (condition->data_type() != duckdb::LogicalType::BOOLEAN || !condition->references().subset_of(all_inputs)) return {};
+
+    const auto capability = access.cast<const SupportsRowLevelOperations>(relation->table());
+    using Op = connector::RowLevelOperation;
+    const auto info = NodeFactory<connector::RowLevelOperationInfoImpl>::make(access, Op::Command::MERGE,
+        CaseInsensitiveStringMap{});
+    const auto builder = capability->new_row_level_operation_builder(info);
+    if (!builder) throw std::logic_error("MERGE row-level operation builder is missing");
+    const auto operation = builder->build();
+    if (!operation || operation->command() != Op::Command::MERGE)
+        throw std::logic_error("MERGE row-level operation is missing or has the wrong command");
+    if (access.cast<const connector::SupportsDelta>(operation)) return {};
+    const auto operation_table = NodeFactory<connector::RowLevelOperationTable>::make(access, relation->table(), operation);
+    const auto row = relation->output();
+    auto read_fields = row;
+    LogicalPlan::Attributes metadata;
+    auto read_keys = relation->output_set();
+    for (const auto &named : resolve_connector_references(operation->required_metadata_attributes(), relation)) {
+        const auto attribute = access.cast<const AttributeReference>(named);
+        if (!attribute || read_keys.contains(*attribute)) return {};
+        metadata.push_back(attribute);
+        read_fields.push_back(attribute);
+        read_keys = read_keys.added(attribute);
+    }
+    if (read_fields.size() >= static_cast<size_t>(std::numeric_limits<int32_t>::max()))
+        throw std::overflow_error("MERGE projection ordinal exceeds Int32");
+
+    auto matched_steps = group_instructions(access, matched, false, all_inputs, row, metadata);
+    auto insert_steps = group_instructions(access, merge.not_matched_actions(), true, source->output_set(), row, metadata);
+    auto target_steps = group_instructions(access, merge.not_matched_by_source_actions(), false, relation->output_set(), row, metadata);
+    if (!matched_steps || !insert_steps || !target_steps) return {};
+
+    const auto write_marker = NodeFactory<Literal>::make(access,
+        duckdb::Value::INTEGER(RowDeltaUtils::WRITE_WITH_METADATA_OPERATION));
+    Expression::Children original{write_marker};
+    original.insert(original.end(), read_fields.begin(), read_fields.end());
+    const auto keep_original = NodeFactory<MergeRows::Keep>::make(access, Literal::true_literal(), std::move(original));
+    matched_steps->push_back(keep_original);
+    target_steps->push_back(keep_original);
+
+    const auto read = NodeFactory<DataSourceV2Relation>::make(access, operation_table, read_fields,
+        relation->catalog(), relation->identifier(), relation->options());
+    const auto write = NodeFactory<DataSourceV2Relation>::make(access, operation_table, row,
+        relation->catalog(), relation->identifier(), relation->options());
+    const auto target_marker = NodeFactory<Alias>::make(access, Literal::true_literal(), "__row_from_target");
+    const auto source_marker = NodeFactory<Alias>::make(access, Literal::true_literal(), "__row_from_source");
+    Project::ProjectList target_project(read_fields.begin(), read_fields.end());
+    target_project.push_back(target_marker);
+    const auto source_fields = source->output();
+    Project::ProjectList source_project(source_fields.begin(), source_fields.end());
+    source_project.push_back(source_marker);
+    JoinType::Ptr join_type = insert_steps->empty() ? JoinType::Ptr(NodeFactory<LeftOuter>::make(access))
+        : JoinType::Ptr(NodeFactory<FullOuter>::make(access));
+    const auto join = NodeFactory<Join>::make(access, NodeFactory<Project>::make(access, std::move(target_project), read),
+        NodeFactory<Project>::make(access, std::move(source_project), source), join_type, condition);
+    const auto joined = join->output();
+    const auto has_target = NodeFactory<IsNotNull>::make(access, joined[read_fields.size()]);
+    const auto has_source = NodeFactory<IsNotNull>::make(access, joined.back());
+
+    const auto merge_nullability = [](std::vector<bool> &nullable, const MergeRows::Instructions &instructions) {
+        for (const auto &instruction : instructions)
+            for (const auto &values : instruction->outputs())
+                for (size_t index = 0; index < nullable.size(); ++index)
+                    nullable[index] = nullable[index] || values[index + 1]->nullable();
+    };
+    std::vector<bool> with_metadata_nullable(read_fields.size(), false);
+    merge_nullability(with_metadata_nullable, *matched_steps);
+    merge_nullability(with_metadata_nullable, *target_steps);
+    auto nullable = with_metadata_nullable;
+    merge_nullability(nullable, *insert_steps);
+    LogicalPlan::Attributes output{NodeFactory<AttributeReference>::make(access,
+        RowDeltaUtils::OPERATION_COLUMN, duckdb::LogicalType::INTEGER, false)};
+    for (size_t index = 0; index < read_fields.size(); ++index) {
+        const auto &attribute = read_fields[index];
+        output.push_back(NodeFactory<AttributeReference>::make(access, attribute->name(), attribute->data_type(),
+            static_cast<bool>(nullable[index]), attribute->metadata(), ExprId::new_expr_id(),
+            std::vector<std::string>{}, attribute->type_annotations()));
+    }
+    const auto query = NodeFactory<MergeRows>::make(access, has_source, has_target, std::move(*matched_steps),
+        std::move(*insert_steps), std::move(*target_steps), false, output, join);
+    ReplaceDataProjections projections{merge_projection(output, 1, row.size(), nullable, 0), {}};
+    if (!metadata.empty()) projections.metadata_projection = merge_projection(output, row.size() + 1, metadata.size(),
+        with_metadata_nullable, row.size());
+
+    Expression::Ptr pushable = Literal::true_literal();
+    std::optional<Expression::Ptr> group_filter;
+    if (merge.not_matched_by_source_actions().empty()) {
+        pushable = condition;
+        const auto outer = condition->transform_up([&](const Expression::Ptr &value) -> std::optional<Expression::Ptr> {
+            const auto attribute = access.cast<const Attribute>(value);
+            if (attribute && relation->output_set().contains(*attribute))
+                return NodeFactory<OuterReference>::make(access, attribute);
+            return {};
+        });
+        group_filter = NodeFactory<Exists>::make(access, NodeFactory<Filter>::make(access, outer, source),
+            SubExprUtils::get_outer_references(*outer));
+    }
+    const auto result = NodeFactory<ReplaceData>::make(access, write, pushable, query, relation,
+        std::move(projections), group_filter);
+    result->copy_tags_from(merge);
+    return result;
+}
+
 }
 
 LogicalPlan::Ptr RewriteMergeIntoTable::apply(const Ptr &plan) const {
@@ -49,11 +220,9 @@ LogicalPlan::Ptr RewriteMergeIntoTable::apply(const Ptr &plan) const {
         auto access = CurrentAccess::get();
         const auto merge = access.cast<const MergeIntoTable>(node);
         if (!merge || !merge->resolved() || !merge->duplicate_resolved() || !merge->rewritable() ||
-            merge->skip_schema_resolution() || merge->with_schema_evolution() ||
-            !merge->matched_actions().empty() || !merge->not_matched_by_source_actions().empty()) return {};
+            merge->skip_schema_resolution() || merge->with_schema_evolution()) return {};
 
         const auto actions = merge->not_matched_actions();
-        if (actions.empty()) return {};
 
         auto target = merge->target_table();
         while (const auto alias = access.cast<const SubqueryAlias>(target)) target = alias->child();
@@ -63,6 +232,9 @@ LogicalPlan::Ptr RewriteMergeIntoTable::apply(const Ptr &plan) const {
         for (const auto &column : output)
             if (column->metadata().contains("__CHAR_VARCHAR_TYPE_STRING")) return {};
         if (!merge->aligned()) return {};
+        if (!merge->matched_actions().empty() || !merge->not_matched_by_source_actions().empty())
+            return rewrite_group_merge(access, *merge, relation);
+        if (actions.empty()) return {};
 
         const auto condition = merge->merge_condition();
         validate_condition("SEARCH", condition);
