@@ -777,7 +777,19 @@ std::vector<StageMaterializationSubmission::Ptr> AdaptiveSparkPlanExec::material
             if (!future.valid()) throw std::logic_error("AQE materialize returned no actual future");
             auto submission=c::NodeFactory<StageMaterializationSubmission>::make(access,
                 StageMaterializationSubmission::Source{stage,future.outcome()},access.local(fields_.get<7>()),context());
-            on_stage_submitted(submission);
+            // A cache hit already has a settled future and has no Job to
+            // register. Publish through the same action queue as a cold fill.
+            if (access.cast<const TableCacheQueryStageExec>(stage) && future.outcome()->ready()) {
+                try {
+                    submission->deliver_ready();
+                } catch (...) {
+                    // Once queued, a cleanup exception cannot change the
+                    // settled outcome into a submission failure.
+                    if (!submission->delivered()) throw;
+                }
+            } else {
+                on_stage_submitted(submission);
+            }
             submissions.push_back(submission);
         } catch (const std::bad_alloc &) { throw; }
         catch (const lemo::Cancelled &) {

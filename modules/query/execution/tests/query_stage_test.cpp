@@ -1,4 +1,5 @@
 #include "lemo/execution/adaptive/plan_adaptive_dynamic_pruning_filters.hpp"
+#include "lemo/execution/columnar/in_memory_table_scan_exec.hpp"
 #include "lemo/execution/subquery_exec.hpp"
 #include "lemo/execution/sort_exec.hpp"
 #include "lemo/execution/in_subquery_exec.hpp"
@@ -1521,6 +1522,44 @@ void adaptive_replanning_core() {
     auto same_shape=make<Input>(Attributes{k});strategy->candidate(same_shape);
     check(!controller->adopt() && controller->executed_plan()==equal_clone,"equal-cost structural equality is not mistaken for pointer inequality");
 }
+class LoadedCacheScan final : public e::columnar::InMemoryTableScanLike {
+    struct GCArgs { GCBase base; cppgc::Member<const c::Attribute> key; };
+    friend struct c::NodeFactory<LoadedCacheScan>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, c::AttributePtr key) {
+        return {prepare_base(access),access.member(key)};
+    }
+public:
+    LoadedCacheScan(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : InMemoryTableScanLike(access,std::move(args.base)),key_(args.key) {}
+    Attributes output() const override { return {e::CurrentAccess::get().local(key_)}; }
+    std::string node_name() const override { return "LoadedCacheScan"; }
+    std::string arg_string(int32_t) const override { return {}; }
+    std::string code_arguments() const override { return {}; }
+    JsonFields json_fields() const override { return {}; }
+    bool is_materialized() const override { return true; }
+    e::PlanningRDD::Ptr base_cache_rdd() const override { throw Error("warm cache evaluated its fill RDD"); }
+    c::Statistics runtime_statistics() const override { return c::Statistics(8,c::BigInt(2)); }
+    void cleanup_resources() const override { throw Error("warm cache fixture cleanup fails after enqueue"); }
+    void Trace(cppgc::Visitor *visitor) const override {
+        InMemoryTableScanLike::Trace(visitor);
+        visitor->Trace(key_);
+    }
+protected:
+    Expressions expression_arguments() const override { return {}; }
+    Ptr copy_with_children(Children children) const override {
+        check(children.empty(),"loaded cache fixture is a leaf");
+        return make<LoadedCacheScan>(output().front());
+    }
+    Ptr copy_with_expressions(Expressions expressions) const override {
+        check(expressions.empty(),"loaded cache fixture has no expressions");
+        return copy_with_children({});
+    }
+    bool same_parameters(const e::SparkPlan &other) const override { return output() == other.output(); }
+    size_t parameter_hash() const override { return output().size(); }
+    e::PlanningRDD::Ptr do_execute() const override { throw Error("warm cache fixture must only materialize its stage"); }
+private:
+    cppgc::Member<const c::Attribute> key_;
+};
 void adaptive_materialization_events() {
     lemo::test::initialize_planner_conf();auto access=c::CurrentAccess::get();
     duckdb::DuckDB database(nullptr);auto lease=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
@@ -1554,6 +1593,17 @@ void adaptive_materialization_events() {
         shuffled.stage->is_materialized() && broadcasted.stage->is_materialized() && trace->events()==std::vector<int>({1,2,3}),
         "one ready batch publishes both stages, replans once, then creates next actual Result stage");
     check(!controller->advance(noop),"already drained completion batch cannot replan again");
+    auto cache_scan = make<LoadedCacheScan>(k);
+    auto cache_stage = make<aq::TableCacheQueryStageExec>(1015,cache_scan);
+    cache_stage->set_logical_link(lp);
+    strategy->candidate(cache_stage);
+    controller->start(cache_stage);
+    const auto cache_submissions = controller->submit(cache_stage,{cache_stage});
+    check(cache_submissions.size()==1 && cache_submissions.front()->future().ready() && !cache_stage->is_materialized(),
+        "warm cache stage must enqueue completion without early publication");
+    const auto after_cache = controller->advance(noop);
+    check(after_cache && cache_stage->is_materialized() && cache_stage->compute_stats()->row_count==c::BigInt(2),
+        "AQE must consume the warm cache event and publish its runtime statistics");
     // A new action gets a fresh source queue, not a generation/Attempt ledger.
     auto old=make_stage(1011,input,c::Statistics(8,c::BigInt(2)));old->set_logical_link(lp);
     controller->start(old);auto old_submissions=controller->submit(old,{old});

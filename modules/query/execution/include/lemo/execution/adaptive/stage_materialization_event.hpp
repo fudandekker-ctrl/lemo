@@ -73,6 +73,7 @@ public:
     void deliver_ready() const;
     void Trace(cppgc::Visitor *v) const override { PlanningHeapObject::Trace(v);fields_.Trace(v); }
 private:
+    bool delivered() const { return fields_.get<4>(); }
     mutable catalyst::PlanningFields<cppgc::Member<const QueryStageExec>,cppgc::Member<const MaterializationOutcome>,
         cppgc::Member<const StageMaterializationQueue>,cppgc::Member<const AdaptiveExecutionContext>,bool> fields_;
 };
