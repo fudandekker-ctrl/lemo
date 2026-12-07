@@ -1681,8 +1681,21 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                     task.input_ports.size() == 1 && port.inputs.size() == 1 && !port.read_group &&
                     task.inputs.at(port.inputs.front()).shuffle &&
                     shared_domains.check(task.inputs.at(port.inputs.front())).kind == ExchangeKind::RoundRobin;
+                // The wide probe may enter through an inlined row-local
+                // reader. Prove its sole consumer is the actual broadcast
+                // probe port before allowing mapper reads on that leaf.
+                const bool region_probe_read = port.kind == PartitionReadKind::MapRange &&
+                    stage.evidence.original.id == stages.at(plan.result_stage)->evidence.original.id &&
+                    stage.definition.region && contract.scope == NativePartitionScope::RowLocal &&
+                    sources.size() == 1 && task.input_ports.size() == 1 &&
+                    port.inputs.size() == 1 && !port.read_group && [&] {
+                        const auto &input = task.inputs.at(port.inputs.front());
+                        if (!input.shuffle || shared_domains.check(input).kind != ExchangeKind::Hash) return false;
+                        const auto &region = *stage.evidence.regions.at(task.native_variant);
+                        return broadcast_probe_leaf(region,size_t(&stage.leaf(task)-region.nodes.data()));
+                    }();
                 require((!port.read_group || row_narrow || row_group || general_range || has_native_partition_domains(stage)) && (general_range || port.kind == PartitionReadKind::Source || port.kind == PartitionReadKind::Shuffle ||
-                    port.kind == PartitionReadKind::Gather || row_narrow || broadcast || (terminal_mapper_read || (probe && port.kind==PartitionReadKind::MapRange)) || (plan_native_fragment(stage,task).partition_pairs && port.kind==PartitionReadKind::PartitionPairs)), "unsupported native read kind");
+                    port.kind == PartitionReadKind::Gather || row_narrow || broadcast || (terminal_mapper_read || region_probe_read || (probe && port.kind==PartitionReadKind::MapRange)) || (plan_native_fragment(stage,task).partition_pairs && port.kind==PartitionReadKind::PartitionPairs)), "unsupported native read kind");
 
             std::set<Block> task_blocks;
             SharedShuffleCoverage shared_task;

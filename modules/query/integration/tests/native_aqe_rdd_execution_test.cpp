@@ -1963,7 +1963,8 @@ public:
                 pending_graph_=result->decision.snapshot;
                 return result;
             }
-            check(result->decision.task_groups.size()==1 && result->sources.size()==1 && result->changed_computations.empty(),
+            check((result->decision.rule==AdaptiveRule::LocalRead ? result->decision.task_groups.empty() :
+                    result->decision.task_groups.size()==1) && result->sources.size()==1 && result->changed_computations.empty(),
                 "ordinary source coalescing changed computation or selected-source authority");
             for(const auto &producer:base->plan().stages)if(std::find(result->decision.revised_stages.begin(),
                     result->decision.revised_stages.end(),producer.id)==result->decision.revised_stages.end()) {
@@ -3074,10 +3075,12 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
     oracle.query("COPY (SELECT 100+range%127 AS key,range AS value FROM range(4096)) TO "+
         sql_string(miss_file.string())+" (FORMAT PARQUET)");
     const auto miss=discover_parquet_table({miss_file});
-    for(int mode : {0,1,2,3,4,5,6,7}) {
-        const bool second=mode>=4,adaptive=mode!=0,installed=mode==1 || mode>=3;
-        const bool live_broadcast=mode>=6;
-        const auto &input=second && !live_broadcast?miss:probe;
+    const auto local_probe=discover_parquet_table({probe_file,probe_file});
+    for(int mode : {0,1,2,3,4,5,6,7,8,9}) {
+        const bool second=mode>=4 && mode<=7,adaptive=mode!=0,installed=mode==1 || mode>=3;
+        const bool live_broadcast=second && mode>=6;
+        const bool local=mode>=8;
+        const auto &input=local?local_probe:second && !live_broadcast?miss:probe;
         auto facts=std::make_shared<CoalescedDriverFacts>();
         facts->reject_broadcast=mode==2;
         facts->reject_second_graph=mode==5;
@@ -3092,6 +3095,8 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         conf->set_conf_string("spark.sql.adaptive.autoBroadcastJoinThreshold","4096");
         conf->set_conf_string("spark.sql.adaptive.enabled",adaptive?"true":"false");
         conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled","false");
+        conf->set_conf_string("spark.sql.adaptive.localShuffleReader.enabled",local?"true":"false");
+        if (local) conf->set_conf_string("spark.sql.adaptive.applyFinalStageShuffleOptimizations","true");
         auto query=test::scan_query_fixture("probe",input);
         TableDefinition relation({},fixed.schema);relation.snapshot=fixed.snapshot;
         query.relational->relations.push_back({2,"build","build",relation});
@@ -3141,8 +3146,48 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         std::optional<TaskIdentity> removed;
         SchedulingHooks hooks;
         hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &consumer) {
-            if(mode!=3 || removed || consumer.stage_id!=execution.query.result_stage) return true;
+            if((mode!=3 && mode!=9) || removed || consumer.stage_id!=execution.query.result_stage) return true;
             check(bool(facts->admitted),"Broadcast loss fixture requires the installed candidate");
+            if (mode==9) {
+                const auto &plan=facts->admitted->plan();
+                const auto result=std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &stage) {
+                    return stage.id==consumer.stage_id;
+                });
+                check(result!=plan.stages.end(),"probe loss has no installed Result");
+                const auto task=std::find_if(result->tasks.begin(),result->tasks.end(),[&](const auto &candidate) {
+                    return candidate.id==consumer.task_id;
+                });
+                check(task!=result->tasks.end(),"probe loss targeted a foreign Result partition");
+                const auto port=std::find_if(task->input_ports.begin(),task->input_ports.end(),[](const auto &candidate) {
+                    return candidate.kind==PartitionReadKind::MapRange;
+                });
+                check(port!=task->input_ports.end() && port->inputs.size()==1,"probe loss has no installed mapper range");
+                const auto &input=task->inputs.at(port->inputs.front());
+                const auto &ref=*input.producer;
+                const auto &range=*input.shuffle;
+                PlanShuffleDomains domains(plan);
+                const auto &domain=domains.check(input);
+                for (const auto &generation : facts->generations) {
+                    if (generation->statistics.stage_id!=ref.stage_id) continue;
+                    for (const auto &manifest : generation->blocks.producers) {
+                        if (manifest->identity.task_id!=domain.maps->at(range.map_begin)) continue;
+                        for (const auto &file : manifest->outputs) {
+                            if (file.port!=ref.port || !file.rows || !file.bytes ||
+                                    file.partition<ref.partition || file.partition>=range.bucket_end) continue;
+                            for (const auto *worker : {"graph-worker-a","graph-worker-b"})
+                                for (const auto &session : fs::directory_iterator(directory.path/worker)) {
+                                    const auto path=session.path()/"tasks"/remote_task_key(manifest->identity)/"output"/
+                                        output_file_name(file.port,file.partition);
+                                    if (!fs::is_regular_file(path)) continue;
+                                    check(fs::remove(path),"cannot remove selected local probe block");
+                                    removed=manifest->identity;
+                                    return true;
+                                }
+                        }
+                    }
+                }
+                throw std::runtime_error("no consumed local probe block at Result dispatch");
+            }
             for(const auto &stage : facts->admitted->plan().stages) {
                 if(stage.exchanges.size()!=1 || stage.exchanges.front().kind!=ExchangeKind::Broadcast) continue;
                 for(const auto &generation : facts->generations) {
@@ -3227,8 +3272,9 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
             continue;
         }
         const auto actual="SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")";
-        const auto expected="SELECT l.value,r.value FROM read_parquet("+sql_string(probe_file.string())+
-            ") l JOIN "+source+" r ON l.key=r.key";
+        const auto file=sql_string(probe_file.string());
+        const auto scan=local?"read_parquet(["+file+","+file+"])":"read_parquet("+file+")";
+        const auto expected="SELECT l.value,r.value FROM "+scan+" l JOIN "+source+" r ON l.key=r.key";
         check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+
             ") (SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
             "Join result differs from DuckDB after adaptive Broadcast admission");
@@ -3255,8 +3301,30 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         }
         if (mode==2) check(facts->broadcast_rejections>0 && facts->rejected>0,
             "rejected Broadcast admission must keep the original graph");
-        if(mode==3) {
-            check(bool(removed),"Broadcast loss fixture did not remove a selected output");
+        if (local) {
+            check(facts->admitted && !facts->graph_installations.empty() &&
+                facts->admitted != facts->graph_installations.back(),
+                "Broadcast must install a later probe read-only revision");
+            const auto &before=facts->graph_installations.back()->plan();
+            const auto &after=facts->admitted->plan();
+            const auto result=std::find_if(after.stages.begin(),after.stages.end(),[&](const auto &stage) {
+                return stage.id==after.result_stage;
+            });
+            check(result!=after.stages.end(),"installed probe layout lost its Result");
+            for (const auto &task : result->tasks)
+                check(std::count_if(task.input_ports.begin(),task.input_ports.end(),[](const auto &port) {
+                    return port.kind==PartitionReadKind::MapRange;
+                })==1 && std::count_if(task.input_ports.begin(),task.input_ports.end(),[](const auto &port) {
+                    return port.kind==PartitionReadKind::Broadcast;
+                })==1,"installed Result must preserve one complete build and one local probe domain");
+            for (const auto &build : before.stages) if (std::any_of(build.exchanges.begin(),build.exchanges.end(),
+                    [](const auto &edge) { return edge.kind==ExchangeKind::Broadcast; }))
+                check(std::any_of(after.stages.begin(),after.stages.end(),[&](const auto &same) {
+                    return same.id==build.id && plan_comparison_detail::Comparison::same(same,build);
+                }),"probe layout revised the selected Broadcast build");
+        }
+        if(mode==3 || mode==9) {
+            check(bool(removed),"Broadcast Join loss fixture did not remove a selected output");
             size_t repairs=0;
             bool fetched=false;
             for(const auto &attempt : coordinator.attempts()) {
@@ -3267,10 +3335,10 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
                 }
                 if(!id.attempt_id) continue;
                 check(id.stage_id==removed->stage_id && id.task_id==removed->task_id && attempt.state=="selected",
-                    "Broadcast loss re-executed a healthy producer or did not select its replacement");
+                    "Broadcast Join loss re-executed a healthy producer or did not select its replacement");
                 ++repairs;
             }
-            check(fetched && repairs==1,"Broadcast loss must trigger one exact build repair");
+            check(fetched && repairs==1,"Broadcast Join loss must trigger one exact producer repair");
             std::vector<std::shared_ptr<const Materialization>> builds;
             for(const auto &generation : facts->generations)
                 if(generation->statistics.stage_id==removed->stage_id) builds.push_back(generation);
@@ -3279,7 +3347,7 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
                     builds.front()->statistics.selected.end() &&
                 std::find(builds.back()->statistics.selected.begin(),builds.back()->statistics.selected.end(),*removed)==
                     builds.back()->statistics.selected.end(),
-                "Broadcast recovery must replace the lost selected attempt with a newer build generation");
+                "Broadcast Join recovery must replace the exact lost selected Attempt");
         }
         owner.invoke([&](e::PlanningOwnerAccess &access) {
             check((access.borrow(observed)->broadcast_candidates()>0)==adaptive,

@@ -86,7 +86,7 @@ public:
         const BroadcastFrontier & = {}) const;
     // Actual revision driver confirms the unique terminal Result record only
     // after consuming an installed receipt. This is a witness, not EP install.
-    void confirm_terminal_coalescing(execution::adaptive::StageMaterializationSubmission::Ptr) const;
+    void confirm_terminal_coalescing(execution::adaptive::StageMaterializationSubmission::Ptr, bool local_probe = false) const;
     std::vector<execution::PlanningBorrow<const execution::adaptive::ShuffleQueryStageExec>> invalidated_stages() const;
     void abort_before_observer(std::exception_ptr) const;
     void Trace(cppgc::Visitor *) const override;

@@ -695,10 +695,10 @@ public:
         nd::require(reads == 1,"admitted intermediate recovery requires one actual read");
         return with_source_child(exchange,restored);
     }
-    void confirm_terminal_coalescing(aq::StageMaterializationSubmission::Ptr record) const {
-        if (bindings().size() <= 1) return; // Existing single-domain contract.
+    void confirm_terminal_coalescing(aq::StageMaterializationSubmission::Ptr record, bool local_probe) const {
+        if (!local_probe && bindings().size() <= 1) return;
         auto access = e::CurrentAccess::get();
-        nd::require(!closed_ && !result_reads_ && bindings().size() >= 2 && !admitted_result_ && record &&
+        nd::require(!closed_ && !result_reads_ && !admitted_result_ && record &&
             access.cast<const aq::ResultQueryStageExec>(record->stage()),"terminal coalescing confirmation requires its unique actual Result record");
         admitted_result_ = access.member(record);
     }
@@ -733,23 +733,30 @@ public:
                 return {cut->first};
             }
             if (const auto read = access.cast<const aq::AQEShuffleReadExec>(node)) {
-                nd::require(!multiple_domains || (level == 0 && access.local(admitted_result_) == record) ||
+                const bool local_probe = read->is_local_read();
+                nd::require(local_probe ? level > 0 && access.local(admitted_result_) == record :
+                    !multiple_domains || (level == 0 && access.local(admitted_result_) == record) ||
                     (multiple_domains && level > 0 && admits_intermediate_read(read)),
                     "multi-domain coalesced Result read lacks its installed terminal receipt");
                 const auto stage = access.cast<const aq::ShuffleQueryStageExec>(read->child());
                 nd::require(bool(stage),"native Result read has no actual Shuffle Stage");
                 const auto b = binding(stage->shuffle());
-                uint32_t end = 0;
-                for (const auto &spec : read->partition_specs()) {
-                    const auto *coalesced = dynamic_cast<const e::CoalescedPartitionSpec *>(spec.get());
-                    nd::require(coalesced && coalesced->start_reducer_index >= 0 &&
-                        uint32_t(coalesced->start_reducer_index) == end &&
-                        coalesced->end_reducer_index > coalesced->start_reducer_index &&
-                        uint32_t(coalesced->end_reducer_index) <= b.buckets,
-                        "native Result recovery cannot freeze skew/local/partial reducer domains");
-                    end = uint32_t(coalesced->end_reducer_index);
+                // The exact submitted Result and the installed immutable EP
+                // already authenticate the terminal mapper layout. Its child
+                // publication and recovery ancestry are checked below.
+                if (!local_probe) {
+                    uint32_t end = 0;
+                    for (const auto &spec : read->partition_specs()) {
+                        const auto *coalesced = dynamic_cast<const e::CoalescedPartitionSpec *>(spec.get());
+                        nd::require(coalesced && coalesced->start_reducer_index >= 0 &&
+                            uint32_t(coalesced->start_reducer_index) == end &&
+                            coalesced->end_reducer_index > coalesced->start_reducer_index &&
+                            uint32_t(coalesced->end_reducer_index) <= b.buckets,
+                            "native Result recovery needs ordinary coalesced reducer intervals");
+                        end = uint32_t(coalesced->end_reducer_index);
+                    }
+                    nd::require(end == b.buckets,"native Result recovery requires complete reducer coverage");
                 }
-                nd::require(end == b.buckets,"native Result recovery requires complete reducer coverage");
             }
             if (const auto stage = access.cast<const aq::ShuffleQueryStageExec>(node)) {
                 const auto b = binding(stage->shuffle());
@@ -1009,8 +1016,9 @@ e::SparkPlan::Ptr NativeSourceShuffleStageRegistry::restore_admitted_shuffle(
         e::PlanningBorrow<const e::exchange::ShuffleExchangeLike> exchange,e::SparkPlan::Ptr child) const {
     return e::CurrentAccess::get().local(state_)->restore_admitted_shuffle(exchange,child);
 }
-void NativeSourceShuffleStageRegistry::confirm_terminal_coalescing(aq::StageMaterializationSubmission::Ptr record) const {
-    e::CurrentAccess::get().local(state_)->confirm_terminal_coalescing(record);
+void NativeSourceShuffleStageRegistry::confirm_terminal_coalescing(aq::StageMaterializationSubmission::Ptr record,
+        bool local_probe) const {
+    e::CurrentAccess::get().local(state_)->confirm_terminal_coalescing(record,local_probe);
 }
 void NativeSourceShuffleStageRegistry::handoff_result_reads(aq::StageMaterializationSubmission::Ptr record,
         const BroadcastFrontier &broadcast) const {

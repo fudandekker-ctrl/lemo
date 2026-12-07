@@ -136,7 +136,7 @@ std::optional<AdaptivePlanState::PreparedRevision> AdaptivePlanState::prepare_so
     }
     require(decision.rule == AdaptiveRule::Coalesce || decision.rule == AdaptiveRule::Broadcast ||
         decision.rule == AdaptiveRule::Skew || decision.rule == AdaptiveRule::NonEquiSplit ||
-        decision.rule == AdaptiveRule::SourceReplan,
+        decision.rule == AdaptiveRule::SourceReplan || decision.rule == AdaptiveRule::LocalRead,
         "source candidate has no supported revision kind");
     const bool graph_replacement = decision.rule == AdaptiveRule::SourceReplan;
     require(graph_replacement || !source_candidate.native_job,

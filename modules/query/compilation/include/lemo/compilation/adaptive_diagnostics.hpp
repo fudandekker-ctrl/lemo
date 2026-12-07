@@ -10,7 +10,7 @@
 #include <iomanip>
 
 namespace lemo {
-enum class AdaptiveRule { None, Coalesce, Broadcast, Skew, NonEquiSplit, SourceReplan };
+enum class AdaptiveRule { None, Coalesce, Broadcast, Skew, NonEquiSplit, SourceReplan, LocalRead };
 enum class AdaptiveCandidateResult { Disabled, NoCandidate, Selected, NotReached };
 struct AdaptiveDecisionDiagnostic {
     uint32_t stage = 0;

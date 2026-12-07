@@ -1863,3 +1863,10 @@ NativeSourceReplanPrefix.registry_bindings 只在原规划 owner 借用这些见
 现有 prefix merge 明确只接完整 provisional map 域，所以 mapper 请求应在导入实际 source 域后回放，不能把部分 provisional 范围按总数缩放。SharedShuffleRead 与 PlanShuffleDomains 已有 mapper 坐标/anchor 校验，尚不能据此宣称 Worker 与所有恢复消费者已验证。实际本地位置偏好继续独立，不作为本包完成条件。
 
 **实施及验证出口。** 同一行为包内完成编译期请求、资格证明、Task/Result 改写、source 准入、已有夹具及独立源码审查，不能先单独放开门禁。扩展 native_aqe_rdd_execution_test 的真实 source/Worker 场景，分别触发 advisory parallelism 大于等于和小于 mapper 数两类规格，核 Task 声明及独立 DuckDB 多重集结果；覆盖 NULL/重复、空桶、零 mapper 原路径、非连续 TaskId、关闭规则、用户 repartition 不适用、非法覆盖、安装拒绝、选中输出丢失修复、取消和第二修订。若真实默认候选无法到达限定后缀，先报告入口依据和最小范围调整。[现有准备执行夹具](../../modules/query/integration/tests/native_range_rdd_execution_test.cpp)包含两种 mapper 规格、规则关闭、矩形缺口拒绝、含 NULL 和重复行的结果断言。两类 mapper 规格各删除一个实际读取的选中块，核对原 Result 分区触发 FetchFailed、只重算对应 mapper 并重试消费。合并 mapper 规格还在真实 Worker 写出第一批 Result 后取消，检查 Worker 退场、TaskContext 释放和结果文件未发布。断言尚未编译或运行。
+
+<a id="aqe-broadcast-probe-local-read"></a>
+### 广播 Join probe 侧 Local Shuffle Read
+
+源码已接入终端 Inner BroadcastHashJoin 的 BuildRight 形态，运行验收待完成。复用固定 Spark 4.0.1 的 [OptimizeShuffleWithLocalRead](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/OptimizeShuffleWithLocalRead.scala#L89)。默认阶段规则选择 probe 规格，已有按成本决定的广播转换仍负责 Join 选型。经真实广播 Stage 与物化 probe 认证后，现有 Result 准入用 MapRange 重放规格。完整广播端口、原计算、Stage 依赖和输出选择继续使用原定义。若 probe 经原生 Region 的逐行叶子进入，则校验该叶子唯一地馈入实际广播 probe 端口。未扩大 Worker 协议或恢复所有权。
+
+[源 AQE 集成夹具](../../modules/query/integration/tests/native_aqe_rdd_execution_test.cpp)保留关闭规则和仅转换广播的对照，补上 probe 读布局采用、广播 build 保持、独立结果多重集及一个真实 probe 块丢失后的对应 mapper 补算断言。未编译或执行这些场景。Worker 位置偏好、多级 probe、BuildLeft、Outer、复合源和后续 Shuffle 未纳入本包。

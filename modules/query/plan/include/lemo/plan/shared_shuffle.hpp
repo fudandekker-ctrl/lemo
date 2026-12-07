@@ -26,6 +26,27 @@ inline bool coalescible_sort_final_region(const NativeTaskRegion &region) {
     }
     return region.nodes[offset+1].fragment.partitioning.keys.size()==1;
 }
+// Within one terminal computation, a row-local reader must feed exactly
+// one real Broadcast Hash Join probe and must not publish its own output.
+inline bool broadcast_probe_leaf(const NativeTaskRegion &region, size_t leaf_index) {
+    const auto &leaf = region.nodes.at(leaf_index);
+    const auto &fragment = leaf.fragment;
+    if (fragment.partitioning.scope != NativePartitionScope::RowLocal || fragment.sources.size() != 1 ||
+            leaf.shared || leaf.partition_id || leaf.inputs.size() != 1 || fragment.topn ||
+            fragment.offset || fragment.rank || fragment.range || !fragment.output_lineage.empty()) return false;
+    const auto index = uint32_t(leaf_index + 1);
+    if (std::any_of(region.outputs.begin(),region.outputs.end(),
+            [&](const auto &output) { return output.node == index; })) return false;
+    unsigned consumers = 0;
+    for (const auto &node : region.nodes) for (const auto &binding : node.inputs) {
+        if (std::find(binding.nodes.begin(),binding.nodes.end(),index) != binding.nodes.end()) return false;
+        if (binding.node != index) continue;
+        if (node.fragment.partitioning.scope != NativePartitionScope::BroadcastJoin ||
+                !native_probe_port(node.fragment.partitioning,binding.port)) return false;
+        ++consumers;
+    }
+    return consumers == 1;
+}
 // Derived immutable layout evidence. This owns no selected Attempt or location.
 // Build once for a plan, not once for every reduce partition.
 class PlanShuffleDomains {

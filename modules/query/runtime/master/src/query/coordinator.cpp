@@ -990,6 +990,7 @@ struct NetworkCoordinator::Impl {
                     case AdaptiveRule::Skew: rule="skew";break;
                     case AdaptiveRule::NonEquiSplit: rule="non_equi_split";break;
                     case AdaptiveRule::SourceReplan: rule="source_replan";break;
+                    case AdaptiveRule::LocalRead: rule="local_read";break;
                     }
                     record.context(context).field("outcome",outcome).field("candidate_rule",rule)
                         .field("tasks_before",uint64_t(tasks_before)).field("tasks_after",uint64_t(tasks_after))
