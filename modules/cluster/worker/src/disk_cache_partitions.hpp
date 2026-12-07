@@ -25,7 +25,7 @@ public:
     };
     class ReadLease {
         friend class DiskCachePartitions;
-        ReadLease(std::shared_ptr<State>, std::shared_ptr<const Block>);
+        ReadLease(std::shared_ptr<State>, uint32_t, std::shared_ptr<const Block>);
     public:
         ReadLease(ReadLease &&) noexcept = default;
         ReadLease &operator=(ReadLease &&) = delete;
@@ -34,6 +34,7 @@ public:
         const FileFingerprint &fingerprint() const;
     private:
         std::shared_ptr<State> state_;
+        uint32_t partition_;
         std::shared_ptr<const Block> block_;
     };
 
@@ -51,6 +52,9 @@ public:
     std::optional<ReadLease> read(uint32_t partition) const;
     // Revokes exactly the old fill. A replacement uses the new ticket.
     bool invalidate(const Ticket &, const TaskIdentity &);
+    // A reader which cannot open or verify its file can report the exact
+    // publication it consumed. An older lease cannot revoke a replacement.
+    bool invalidate(const ReadLease &);
     // Refuse new reads and publication immediately. Repeated calls retry
     // deletion and report success only after all leases and writes drain.
     bool retire();

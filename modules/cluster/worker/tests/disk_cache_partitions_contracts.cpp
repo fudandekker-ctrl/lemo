@@ -49,9 +49,22 @@ void disk_cache_partitions_contract(const std::filesystem::path &root) {
     auto fresh = cache.read(0);
     check(fresh && fresh->path() != old_path && !cache.publish_selected(*second, replacement, file, digest),
         "replacement reused an old file or quota ignored its live reader");
+    check(!cache.invalidate(*old) && cache.read(0),
+        "late read failure invalidated the replacement partition");
     old.reset();
     check(!fs::exists(old_path) && cache.charged_bytes() == digest.bytes, "last reader failed to release old disk charge");
     check(cache.publish_selected(*second, replacement, file, digest), "freed disk quota was not reusable");
+
+    auto missing = cache.read(1);
+    check(missing && fs::remove(missing->path()), "could not inject loss of the cached file");
+    check(!other.invalidate(*missing) && cache.invalidate(*missing) && !cache.read(1),
+        "read failure must revoke the exact publication on its own cache");
+    missing.reset();
+    const auto retry = cache.ticket(1, attempt);
+    check(retry && cache.publish_selected(*retry, attempt, file, digest),
+        "read-side invalidation did not admit a selected refill");
+    check(!cache.invalidate(*second, replacement) && cache.read(1),
+        "stale producer invalidation discarded the refill");
 
     check(!cache.retire() && !cache.read(0) && !cache.ticket(1, replacement) && fs::exists(fresh->path()),
         "retirement must refuse new readers while preserving existing leases");

@@ -32,6 +32,17 @@ struct DiskCachePartitions::State {
             throw std::invalid_argument("cache directory must be private and new");
     }
 
+    static void revoke(Slot &slot) {
+        if (slot.epoch == std::numeric_limits<uint64_t>::max())
+            throw std::overflow_error("cache partition epoch exhausted");
+        ++slot.epoch;
+        slot.selected.reset();
+        if (slot.current) {
+            slot.current->retired = true;
+            slot.current.reset();
+        }
+    }
+
     void reap() {
         // The last reader must not lose its cleanup turn to a concurrent
         // reaper that already took its snapshot. No state lock is held here.
@@ -81,8 +92,9 @@ struct DiskCachePartitions::State {
 DiskCachePartitions::Ticket::Ticket(std::shared_ptr<State> owner, uint32_t partition, uint64_t epoch)
     : owner_(std::move(owner)), partition_(partition), epoch_(epoch) {}
 
-DiskCachePartitions::ReadLease::ReadLease(std::shared_ptr<State> state, std::shared_ptr<const Block> block)
-    : state_(std::move(state)), block_(std::move(block)) {}
+DiskCachePartitions::ReadLease::ReadLease(std::shared_ptr<State> state, uint32_t partition,
+        std::shared_ptr<const Block> block)
+    : state_(std::move(state)), partition_(partition), block_(std::move(block)) {}
 
 DiskCachePartitions::ReadLease::~ReadLease() {
     if (!state_) return;
@@ -173,7 +185,7 @@ std::optional<DiskCachePartitions::ReadLease> DiskCachePartitions::read(uint32_t
     if (state_->retired) return {};
     const auto &block = state_->slots.at(partition).current;
     if (!block) return {};
-    return ReadLease(state_, block);
+    return ReadLease(state_, partition, block);
 }
 
 bool DiskCachePartitions::invalidate(const Ticket &ticket, const TaskIdentity &attempt) {
@@ -183,14 +195,19 @@ bool DiskCachePartitions::invalidate(const Ticket &ticket, const TaskIdentity &a
         auto &slot = state_->slots.at(ticket.partition_);
         if (state_->retired || slot.epoch != ticket.epoch_ ||
             !slot.selected || !(*slot.selected == attempt)) return false;
-        if (slot.epoch == std::numeric_limits<uint64_t>::max())
-            throw std::overflow_error("cache partition epoch exhausted");
-        ++slot.epoch;
-        slot.selected.reset();
-        if (slot.current) {
-            slot.current->retired = true;
-            slot.current.reset();
-        }
+        State::revoke(slot);
+    }
+    state_->reap();
+    return true;
+}
+
+bool DiskCachePartitions::invalidate(const ReadLease &reader) {
+    if (reader.state_ != state_ || !reader.block_) return false;
+    {
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        auto &slot = state_->slots.at(reader.partition_);
+        if (state_->retired || slot.current != reader.block_) return false;
+        State::revoke(slot);
     }
     state_->reap();
     return true;
