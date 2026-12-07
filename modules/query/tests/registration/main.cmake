@@ -1574,6 +1574,7 @@ macro(lemo_register_query_tests_part_092)
 
   add_executable(native_job_test modules/query/runtime/master/tests/native_job_test.cpp)
   target_link_libraries(native_job_test PRIVATE lemo_native_result_action lemo_master lemo_spark_read_application lemo_table lemo_scheduler_core)
+  target_link_libraries(native_job_test PRIVATE lemo_cluster_membership lemo_worker_client lemo_task_wire)
   target_compile_options(native_job_test PRIVATE -Wall -Wextra -Wpedantic)
   add_test(NAME native_job COMMAND native_job_test)
   add_test(NAME native_exchange_preparation COMMAND native_job_test --exchange-preparation)

@@ -1,7 +1,14 @@
+#include "lemo/common/wire_namespace.hpp"
 #include "../../../../../tests/native_task_plan_fixture.hpp"
 #include "../../../../../tests/selected_output_fixture.hpp"
 #include "../../../rdd/tests/context_fixture.hpp"
 #include "lemo/master/native_job.hpp"
+#include "lemo/master/task_scheduler.hpp"
+#include "lemo/cluster/registry.hpp"
+#include "../../../../../tests/scheduler_backend_fixture.hpp"
+#include <atomic>
+#include <future>
+#include <thread>
 #include "lemo/master/adaptive_plan_state.hpp"
 #include "lemo/master/dag_scheduler.hpp"
 #include "lemo/cli/native_result_action.hpp"
@@ -507,6 +514,199 @@ void listener_and_terminal_cleanup() {
         check(f.state->failures == 1, "terminal source cleanup is idempotent");
     }
 }
+// Real installation owners with a test-only Backend barrier. This exercises
+// the Coordinator's installation order through the production DAG boundary,
+// without adding a fault switch to Coordinator or running a payload engine.
+class InstallationGate {
+public:
+    void enter() {
+        entered_.set_value();
+        if (released_.wait_for(std::chrono::seconds(5)) != std::future_status::ready)
+            throw std::runtime_error("installation barrier release deadline");
+    }
+    void await() {
+        check(entered_.get_future().wait_for(std::chrono::seconds(3)) == std::future_status::ready,
+            "installation barrier was not reached");
+    }
+    void open() { if (!open_.exchange(true)) release_.set_value(); }
+private:
+    std::atomic<bool> open_{false};
+    std::promise<void> entered_, release_;
+    std::shared_future<void> released_ = release_.get_future().share();
+};
+struct OpenInstallationGate {
+    std::shared_ptr<InstallationGate> gate;
+    ~OpenInstallationGate() { gate->open(); }
+};
+class InstallationBackend final : public test::SchedulerBackendFixture {
+public:
+    InstallationBackend(SchedulingWorker worker, std::shared_ptr<InstallationGate> gate, bool reading)
+        : gate_(std::move(gate)), reading_(reading) {
+        SchedulingNode node{worker.endpoint, worker.incarnation, true, worker.slots, worker.registration};
+        node.task_protocol = worker.task_protocol; node.worker_id = worker.worker_id;
+        node.remote_protocol = worker.remote_protocol;
+        nodes_.push_back(std::move(node));
+    }
+    void initialize() override {}
+    void refresh() override {}
+    std::vector<SchedulingNode> &workers() override { return nodes_; }
+    void submit(size_t, const RemoteTask &) override {
+        ++sent;
+        // SchedulerBackendFixture holds the actual dispatch permit here.
+        if (!reading_) gate_->enter();
+    }
+    RemoteStatus status(size_t, const TaskIdentity &id) override {
+        return {"succeeded", 1, {}, ResultManifest{id,
+            {{0, std::filesystem::path("/objects") / (remote_task_key(id)+"-port-0-part-0"), 1, 100}}}, {}};
+    }
+    void cancel(size_t, const TaskIdentity &) override {}
+    bool close_query(size_t, const std::string &) override { ++closes; return closed; }
+    void cancel_submission_waiters(const std::set<uint32_t> & = {}) override { ++stops; }
+    std::atomic<unsigned> sent{0}, closes{0}, stops{0};
+    bool closed = false;
+private:
+    std::vector<SchedulingNode> nodes_;
+    std::shared_ptr<InstallationGate> gate_;
+    bool reading_;
+};
+void source_graph_installation_inflight() {
+    for (const bool after_job : {false, true}) for (const bool reading : {false, true})
+        for (const bool cancelled : {false, true}) {
+        Fixture f;
+        f.select(0, 2); f.select(0, 5); f.outputs->commit(0, 1);
+        WorkerInventory inventory;
+        inventory.worker_id = "installation-worker"; inventory.duckdb_version = "v2.0.0";
+        inventory.hash_semantics = "duckdb_hash_2_0_0"; inventory.slots = 3;
+        ClusterRegistry registry(60000, 50, [inventory](const auto &, const auto &) { return inventory; });
+        registry.register_worker(inventory.worker_id, "installation-incarnation", {"127.0.0.1", 1});
+        const auto worker = registry.members().front().worker;
+        auto gate = std::make_shared<InstallationGate>();
+        auto backend = std::make_unique<InstallationBackend>(worker, gate, reading);
+        auto *remote = backend.get();
+        std::atomic<unsigned> selected{0};
+        NetworkSchedulingCallbacks callbacks;
+        callbacks.check_cancelled = [] {};
+        callbacks.prepare_task = [](RemoteTask task) { return make_remote_task_snapshot(std::move(task)); };
+        callbacks.submit_fenced = [](const auto &send) { send(); };
+        callbacks.event = [](const auto &) {};
+        callbacks.read_result = [gate, reading](const auto &, const auto &, const auto &) {
+            if (reading) gate->enter();
+            return std::vector<std::string>{std::string(64, 'a')};
+        };
+        callbacks.confirm_result = [&](const auto &, const auto &, const auto &, const auto &) {
+            return PreparedTaskResult{[&] { ++selected; }};
+        };
+        TaskSchedulerImpl host;
+        auto query = host.create_query(f.snapshot->query(), {}, registry.scheduling(),
+            test::with_dispatch(callbacks), std::move(backend));
+        query->initialize();
+        OpenInstallationGate release{gate};
+        DAGScheduler dag(f.snapshot, *f.outputs);
+        DAGScheduler::Callbacks hooks;
+        hooks.make_task = [](const PlanStage &, const PlanTask &) -> RemoteTask {
+            throw std::runtime_error("installation failure reached suffix task creation");
+        };
+        hooks.before_begin = [&](const auto &stage, auto round, const auto &missing) {
+            f.owner->before_begin(f.snapshot, stage.id, round, missing);
+        };
+        hooks.committed = [&](auto stage, auto round) { f.owner->stage_completed(stage, round); };
+        // Complete the retained producer via a real empty TaskSet event before
+        // attempting its unstarted consumer revision.
+        dag.submit_ready(*query, hooks);
+        const auto events = query->wait_events(std::chrono::steady_clock::now()+std::chrono::seconds(3));
+        check(events.size() == 1 && events.front().kind == TaskSetEventKind::Completed,
+            "retained producer did not reach the real DAG completion boundary");
+        dag.handle_events(*query, hooks, events, {}); query->acknowledge_events();
+        const auto materialization = f.outputs->materialization_snapshot(0);
+        const auto *prefix = f.outputs->find(0, 2);
+        auto plan = f.plan;
+        auto &target = plan.stages.back().tasks.front();
+        for (const auto &input : plan.stages.back().tasks.back().inputs) {
+            target.input_ports.front().inputs.push_back(uint32_t(target.inputs.size()));
+            target.inputs.push_back(input);
+        }
+        plan.stages.back().tasks.resize(1);
+        auto snapshot = make_plan_snapshot(plan, f.snapshot->query(), f.snapshot);
+        auto compilation = std::make_shared<NativeJobCompilation>(*f.compilation);
+        PlanValidationReuse reuse; validate_plan_reusing(plan, f.compilation->definition, compilation->definition, reuse);
+        AdaptiveResultPlan decision;
+        decision.snapshot = snapshot; decision.consumer_stage = 1; decision.revised_stages = {1};
+        decision.query_id = f.snapshot->query(); decision.original_plan_sha256 = f.snapshot->sha256();
+        decision.producer_stage = 0; decision.producer_generation = materialization->generation;
+        decision.selected = materialization->statistics.selected; decision.rule = AdaptiveRule::SourceReplan;
+        SourceAdaptiveRevision proposal{f.snapshot, std::move(decision), {1}, {materialization}};
+        AdaptivePlanState state(f.snapshot);
+        const auto lookup = [&](uint32_t stage) { return f.outputs->materialization_snapshot(stage); };
+        auto candidate = state.prepare_source_revision(proposal, lookup, [](const auto &) { return true; });
+        check(bool(candidate), "in-flight installation requires an admitted source revision");
+        auto token = f.owner->prepare_plan(candidate->proof(), compilation);
+        RemoteTask sibling;
+        sibling.spec.identity = {f.snapshot->query(), 90, 0, 0};
+        sibling.spec.native_fragment = test::native_dependency_fragment(1);
+        sibling.spec.input_ports = {{sibling.spec.native_fragment->sources.front().port, {0}}};
+        sibling.spec.output_ports = {{0, OutputLayout::Single, 1, 0, 0}};
+        sibling.spec.output_directory = "/output";
+        sibling.spec.inputs = {{{}, 0, {}, true}}; sibling.files = {{}};
+        query->submit_tasks({90, 1}, {sibling}); gate->await();
+        const auto reserved = registry.members().front().reserved;
+        check(remote->sent == 1 && (reading || reserved == 1),
+            "fixture did not hold the intended in-flight work and reservation");
+        const auto original = cancelled ? std::make_exception_ptr(Cancelled()) :
+            std::make_exception_ptr(std::runtime_error("failure after actual graph installation step"));
+        hooks.prepare = [&](uint32_t stage) {
+            check(stage == 1, "installation did not target the ready unstarted consumer");
+            state.commit_revision(std::move(*candidate), [&](const auto &installation) {
+                dag.replace_unstarted_graph(installation.proof(), {1}, [&] {
+                    f.outputs->replace_unstarted_graph(installation.proof(), {1});
+                    if (after_job) f.owner->install_plan(std::move(token));
+                    std::rethrow_exception(original);
+                });
+            }, lookup);
+        };
+        try { dag.submit_ready(*query, hooks); check(false, "partial installation returned success"); }
+        catch (...) { check(std::current_exception() == original, "partial installation replaced its original error"); }
+        check(state.validated_plan().snapshot() == f.snapshot && f.outputs->missing(1).size() == 1 &&
+            f.outputs->find(0, 2) == prefix && lookup(0) == materialization,
+            "failed installation published a receipt, reverted its output step or changed selected prefix facts");
+        auto retry = state.prepare_source_revision(proposal, lookup, [](const auto &) { return true; });
+        check(bool(retry), "failed installation advanced adaptive state");
+        bool installed = false;
+        rejects([&] { dag.replace_unstarted_graph(retry->proof(), {1}, [&] { installed = true; }); });
+        check(!installed, "failed DAG resumed graph installation");
+        if (after_job) rejects([&] { (void)f.owner->prepare_plan(retry->proof(), compilation); });
+        else (void)f.owner->prepare_plan(retry->proof(), compilation);
+        auto refused = sibling; refused.spec.identity.stage_id = 91;
+        rejects([&] { query->submit_tasks({91, 1}, {refused}); });
+        std::promise<void> detaching;
+        auto detached = std::async(std::launch::async, [&] { detaching.set_value(); query->detach(); });
+        OpenInstallationGate release_detach{gate}; // Opens before the future unwinds on assertion failure.
+        detaching.get_future().wait();
+        const auto detach_deadline = std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        while (remote->stops < 2) {
+            check(std::chrono::steady_clock::now() < detach_deadline, "detach did not reach its backend stop boundary");
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        check(detached.wait_for(std::chrono::milliseconds(20)) == std::future_status::timeout,
+            "local drain completed while a send/result callback still used the query");
+        gate->open(); detached.get();
+        check(remote->sent == 1 && selected == 0, "failed installation dispatched or selected late work");
+        check(query->attempts().size() == 1 && query->attempts().front().state ==
+            (cancelled ? "cancelled" : "abandoned"), "installation failure lost its cancellation classification");
+        f.owner->close(original);
+        const auto finish = [&](const auto &node, bool closed, std::exception_ptr error) {
+            check(!error, "fixture close unexpectedly threw");
+            registry.finish_query(node, f.snapshot->query(), closed);
+        };
+        const auto cleanup_workers = query->cleanup_workers();
+        check(cleanup_workers.size() == 1, "in-flight work lost its historical cleanup owner");
+        query->close_queries(cleanup_workers, finish);
+        check(remote->closes == 1 && registry.members().front().reserved == reserved,
+            "unconfirmed remote close released the original Registry reservation");
+        remote->closed = true;
+        query->close_queries(cleanup_workers, finish);
+        check(remote->closes == 2 && registry.members().front().reserved == 0, "confirmed close failed to release the original reservation");
+    }
+}
 void source_graph_installation() {
     for (const bool empty : {false,true}) {
         Fixture f;
@@ -648,6 +848,6 @@ int main(int argc,char **argv) {
             exchange_preparation_handoff();std::cout<<"native Exchange preparation contracts passed\n";return 0;
         }
         if(argc!=1)throw std::invalid_argument("unknown native Job test selection");
-        source_graph_installation(); zero_result_job(); success_and_selection(); exchange_preparation_handoff(); table_action_handoff(); listener_and_terminal_cleanup(); result_action_terminal_handoff(); managed_result_action_handoff(); std::cout << "native source Job handoff contracts passed\n"; return 0; }
+        source_graph_installation(); source_graph_installation_inflight(); zero_result_job(); success_and_selection(); exchange_preparation_handoff(); table_action_handoff(); listener_and_terminal_cleanup(); result_action_terminal_handoff(); managed_result_action_handoff(); std::cout << "native source Job handoff contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }
