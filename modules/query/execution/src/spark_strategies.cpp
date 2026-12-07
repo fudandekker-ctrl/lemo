@@ -378,9 +378,12 @@ BasicOperators::Candidates BasicOperators::apply(const catalyst::LogicalPlan::Pt
             SparkPlan::Attributes requested;
             for (const auto &attribute : hive_table->output())
                 if (required.contains(*attribute)) requested.push_back(attribute);
-            // Keep the unpruned path for zero-column projections and subqueries.
-            if (!requested.empty() && (!condition || !c::SubqueryExpression<c::LogicalPlan>::has_subquery(*condition)) &&
-                    std::none_of(project->project_list().begin(), project->project_list().end(), [](const auto &expression) {
+            const auto projections = project->project_list();
+            // A missing reference cannot be repaired by selecting only the
+            // matching columns. Keep ordinary planning for that input.
+            if (required.subset_of(hive_table->output_set()) && !requested.empty() &&
+                    (!condition || !c::SubqueryExpression<c::LogicalPlan>::has_subquery(*condition)) &&
+                    std::none_of(projections.begin(), projections.end(), [](const auto &expression) {
                         return c::SubqueryExpression<c::LogicalPlan>::has_subquery(*expression);
                     })) {
                 return {c::NodeFactory<ProjectExec>::make(access, project->project_list().to_vector(),

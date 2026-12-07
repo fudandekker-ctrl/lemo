@@ -1321,6 +1321,12 @@ void hive_projection_planning(Borrow<Session> session) {
         scan->requested_attributes() == c::LogicalPlan::Attributes{value, part} &&
         scan->partition_pruning_pred() == e::SparkPlan::Expressions{condition},
         "Hive scan keeps required columns in source order and receives the partition predicate");
+
+    const auto foreign = make<c::AttributeReference>("foreign", d::LogicalType::INTEGER, true);
+    const auto incomplete = make<c::Project>(c::Project::ProjectList{value, foreign}, filter);
+    const auto unpruned = access.cast<const e::ProjectExec>(strategy->apply(incomplete).at(0));
+    check(unpruned && access.cast<const e::PlanLater>(unpruned->child()),
+        "a missing projection reference cannot produce a pruned Hive scan candidate");
 }
 void resolved_sql_function_planning(Borrow<Session> session) {
     auto access = e::CurrentAccess::get();
