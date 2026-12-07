@@ -174,7 +174,7 @@
 | 156 | `WithWindowDefinition` | Window → WindowExec / WindowInPandasExec | WindowsSubstitution 先将具名窗口引用替换成 WindowExpression 并移除 wrapper，缺定义时拒绝。窗口提取及实际 analyzer 准入后，Window LP 继续走既有窗口策略。 本轮静态核对，未编译或运行。 |
 | 157 | `DataFrameDropColumns` | Project → ProjectExec | Analyzer 的 ResolveReferences 复用列绑定，按语义相等删除命中的输出属性，无匹配时返回 child。现存投影由 BasicOperators 分派。按固定 Spark ResolveDataFrameDropColumns 保留 tagged attribute 的可选解析及失败传播。本轮静态核对，未编译或运行。 |
 | 158 | `Transpose` | LocalRelation → LocalTableScanExec | FinishAnalysis 的 ReplaceTranspose 保留结果属性和已物化数据，交给既有本地扫描。 本轮静态核对，未编译或运行。 |
-| 159 | `UnresolvedTranspose` | Transpose → LocalTableScanExec | 阻塞。缺 ResolveTranspose 分析阶段所需的子查询收集和输出 schema 构造，现有 ReplaceTranspose 只接收已物化的 Transpose。 本轮静态核对，未编译或运行。 |
+| 159 | `UnresolvedTranspose` | Transpose → LocalRelation → LocalTableScanExec | 阻塞。固定 Spark 4.0.1 ResolveTranspose 在子树和索引解析后构造非空索引 Filter、排序、类型对齐及精确 maxValues+1 Limit，再用活动 Session 收集实际行以决定输出列。现有 ReplaceTranspose 只接受已物化结果。最小扩展是向 Analyzer 注入受限的查询收集入口，复用已有限额及 Session 查询生命周期；在超限/失败时不得发布部分 schema。仍待确认分析期执行范围。 本轮静态核对，未编译或运行。 |
 | 160 | `PipeOperator` | child 的 PP | FinishAnalysis 的 EliminatePipeOperators 移除 wrapper 并保留子树，物理策略消费改写后的节点。 本轮静态核对，未编译或运行。 |
 | 161 | `OrderedJoin` | Join → JoinSelection | CostBasedJoinReorder 内部标记已处理连接，输出前还原 Join，保留两侧、类型与条件，后续由现有 JoinSelection 分派。 本轮静态核对，未编译或运行。 |
 | 162 | `NameParameterizedQuery` | 绑定后的 child → 对应 PP | Analyzer 注册 BindParameters。CTE wrapper 消解且实参已解析后，校验实参，按名称绑定标记并移除 wrapper；最终 PP 由绑定后的子树决定。 本轮静态核对，未编译或运行。 |
