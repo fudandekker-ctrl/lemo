@@ -143,12 +143,12 @@ def make_kit(environment, destination, expected, key):
     environment.command(['cmake', '--build', build, '-j', str(environment.args.build_jobs), '--target', 'install'])
     workspace_index.write_text(json.dumps({'path': str(build), 'abi': workspace_abi}) + '\n')
     shutil.copytree(environment.deps / 'arrow25', destination / 'arrow')
-    # Existing FileIO integration uses this pinned exported class. Upstream's
-    # install helper filters every '*internal*' header, so carry this one exact
-    # header rather than leaking the producer source tree into consumers.
-    internal_header = Path('iceberg/arrow/arrow_io_internal.h')
-    shutil.copy2(environment.deps / 'iceberg-pinned/src' / internal_header,
-                 destination / 'include' / internal_header)
+    # Existing FileIO integration uses pinned exported interfaces. Upstream's
+    # install helper filters every '*internal*' header, so carry only the exact
+    # headers rather than leaking the producer source tree into consumers.
+    for internal_header in (Path('iceberg/arrow/arrow_io_internal.h'), Path('iceberg/json_serde_internal.h')):
+        shutil.copy2(environment.deps / 'iceberg-pinned/src' / internal_header,
+                     destination / 'include' / internal_header)
     # Upstream exports use prefix-relative targets. Keep pkg-config relocatable too.
     native_package.relocate_pkgconfig(destination, destination)
     # CMake installs SONAME links. Archives contain independent regular files.

@@ -1,4 +1,5 @@
 #include "sqlite_store.hpp"
+#include "view_metadata.hpp"
 #include "sqlite_write_transaction.hpp"
 #include "iceberg/catalog/sql/sql_catalog.h"
 #include "iceberg/file_io.h"
@@ -111,7 +112,45 @@ void view_head_publication_contract(const fs::path &database) {
 // Metadata-only FileIO for this integration test. Append/scan need real format IO;
 // this test deliberately exercises upstream SqlCatalog without a fake Catalog.
 class MetadataIO final : public FileIO {
+    class Stream final : public PositionOutputStream {
+    public:
+        Stream(MetadataIO &io, std::string path) : io_(io), path_(std::move(path)) {}
+        Result<int64_t> Position() const override { return static_cast<int64_t>(contents_.size()); }
+        Status Write(std::span<const std::byte> bytes) override {
+            contents_.append(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+            return {};
+        }
+        Status Flush() override { return {}; }
+        Status Close() override {
+            if (closed_) return {};
+            closed_ = true;
+            return io_.WriteFile(path_, contents_);
+        }
+    private:
+        MetadataIO &io_;
+        std::string path_;
+        std::string contents_;
+        bool closed_ = false;
+    };
+    class Output final : public OutputFile {
+    public:
+        Output(MetadataIO &io, std::string path) : io_(io), path_(std::move(path)) {}
+        std::string_view location() const override { return path_; }
+        Result<std::unique_ptr<PositionOutputStream>> Create() override {
+            if (fs::exists(path_)) return AlreadyExists("immutable metadata exists");
+            return std::make_unique<Stream>(io_, path_);
+        }
+        Result<std::unique_ptr<PositionOutputStream>> CreateOrOverwrite() override {
+            return NotAllowed("view metadata must not use overwrite");
+        }
+    private:
+        MetadataIO &io_;
+        std::string path_;
+    };
   public:
+    Result<std::unique_ptr<OutputFile>> NewOutputFile(std::string path) override {
+        return std::make_unique<Output>(*this, std::move(path));
+    }
     Result<std::string> ReadFile(const std::string &path, std::optional<size_t>) override {
         std::ifstream in(path, std::ios::binary);
         if (!in)
@@ -131,6 +170,42 @@ class MetadataIO final : public FileIO {
     }
     Status DeleteFile(const std::string &) override { return NotAllowed("automatic deletion disabled"); }
 };
+void view_metadata_contract(const fs::path &root) {
+    using lemo::metadata::ViewMetadata;
+    const Schema schema({SchemaField::MakeRequired(1, "x", int64())}, 0);
+    const auto location = (root / "view").string();
+    const auto initial = unwrap(ViewMetadata::Create("01234567-89ab-cdef-0123-456789abcdef", location, schema,
+        {"spark", "SELECT 1 AS x", "spark_catalog", {"db"}, {}, 1}, {{"comment", "original"}}));
+    const auto replacement = unwrap(initial.Replace(schema,
+        {"spark", "SELECT 2 AS x", "spark_catalog", {"db"}, {}, 2}));
+    check(initial.document().at("current-version-id") == 1 &&
+        replacement.document().at("current-version-id") == 2 &&
+        replacement.document().at("versions").size() == 2 &&
+        replacement.document().at("schemas").size() == 1 &&
+        replacement.document().at("version-log").size() == 2,
+        "view replacement preserves the base, appends history, and reuses the schema");
+    MetadataIO io;
+    const auto path = (root / "view-v2.metadata.json").string();
+    ok(replacement.Write(io, path));
+    check(!initial.Write(io, path), "view metadata file was overwritten");
+    const auto decoded = unwrap(ViewMetadata::Parse(unwrap(io.ReadFile(path, std::nullopt))));
+    check(decoded.uuid() == initial.uuid() && decoded.document() == replacement.document(),
+        "Iceberg view metadata roundtrip changed the view definition");
+    check(!decoded.Replace(schema, {"other", "SELECT 3 AS x", "spark_catalog", {"db"}, {}, 3}),
+        "view replacement silently dropped the existing Spark dialect");
+    const auto short_history = unwrap(ViewMetadata::Create(initial.uuid(), location, schema,
+        {"spark", "SELECT 1", "spark_catalog", {"db"}, {}, 1}, {{"version.history.num-entries", "1"}}));
+    const auto compact = unwrap(short_history.Replace(schema, {"spark", "SELECT 2", "spark_catalog", {"db"}, {}, 2}));
+    check(compact.document().at("versions").size() == 1 && compact.document().at("version-log").size() == 1 &&
+        compact.document().at("version-log").front().at("version-id") == 2,
+        "view metadata expires old versions and prunes their history");
+    auto invalid = decoded.document();
+    invalid["current-version-id"] = 404;
+    check(!ViewMetadata::Parse(invalid.dump()), "view metadata accepted a missing current version");
+    auto invalid_schema = decoded.document();
+    invalid_schema.at("versions").front()["schema-id"] = int64_t{4294967296};
+    check(!ViewMetadata::Parse(invalid_schema.dump()), "view metadata truncated an out-of-range schema ID");
+}
 int main(int argc, char **argv) {
     try {
         if (argc == 4) {
@@ -156,6 +231,7 @@ int main(int argc, char **argv) {
         fs::create_directories(root);
         schema_initialization_contract(root / "schema-failure.db");
         view_head_publication_contract(root / "view-head.db");
+        view_metadata_contract(root);
         auto database = root / "catalog.db";
         CommitContext create{"create", "create-payload", "stable-table", "db", "t"};
         auto store = std::make_shared<SqliteStore>(database, "local", create);
