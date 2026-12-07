@@ -606,10 +606,26 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
         // DuckDB evaluates every list entry. Spark In can skip candidates after
         // a match or NULL value; admit only candidates for which skipped work
         // is unobservable. Check actual compiled facts, as the consumer does.
-        for(size_t i=1;i<children.size();++i) {
-            const auto candidate=compiler.compile(children[i]);
-            require(candidate->IsConsistent() && !candidate->IsVolatile() && !candidate->CanThrow(),
-                "Catalyst ingress IN list requires total deterministic candidates");
+        for (size_t i = 1; i < children.size(); ++i) {
+            auto &entry = children[i];
+            const auto candidate = compiler.compile(entry);
+            if (candidate->IsConsistent() && !candidate->IsVolatile()) {
+                if (!candidate->CanThrow()) continue;
+                // Spark can fold these after analysis. Prove the constant
+                // value here before admitting it to DuckDB's eager IN.
+                if (entry->foldable() && candidate->IsFoldable()) {
+                    const auto evaluation = compiler.evaluate_for_folding(entry);
+                    if (const auto *value = evaluation.value()) {
+                        require(value->type().EqualsIncludingCollation(entry->data_type()),
+                            "Catalyst ingress IN constant changed its bound type");
+                        auto literal = c::NodeFactory<c::Literal>::make(access, *value, entry->type_annotations());
+                        literal->copy_tags_from(*entry);
+                        entry = literal;
+                        continue;
+                    }
+                }
+            }
+            require(false, "Catalyst ingress IN list requires total deterministic candidates");
         }
         c::Expression::Children list(children.begin()+1,children.end());
         auto in=compiler.bind_in(c::NodeFactory<c::In>::make(access,children[0],std::move(list)));

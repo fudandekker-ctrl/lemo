@@ -1020,6 +1020,8 @@ Bindings 只为新 EqualTo、去重 In、InSet 提供查询级原生准备。规
 
 [独立验证](../../modules/engine/duckdb/tests/optimize_in_test.cpp)通过真实永久树、原生绑定和 DuckDB 向量执行，覆盖默认/恰好阈值/11项、去重后阈值与单项优先、0/负数/Int 极值、结构构造器精确门禁、foldable/Attribute/volatile 非 Literal 保持、volatile probe 保守属性、collation 原始集合保留、legacy×规则开关矩阵及转换前后 NULL 结果。还验证外层 IN 先于内层改写、Project/Filter LP 遍历、Origin/tags、两层无效规则裁剪的公开回调行为，以及缺失/错误/抛错原生服务的拒绝。
 
+SQL 原生入口在候选类型对齐后、DuckDB eager IN 资格检查完成前，使用已有的原生常量求值器证明可能抛错的确定性候选。只有成功返回同类型值时才替换为 Literal，保留类型注解和 NULL。失败的常量或未能证明安全的行相关候选继续被入口拒绝。这一步提供执行所需的资格，OptimizeIn 仍只负责可选的去重与集合选择。
+
 RuleExecutor 组合夹具验证 OptimizeIn→ConstantFolding 的后续效果，及首次保留非 Literal、ConstantFolding 将其变成 Literal、下一轮 OptimizeIn 转换的固定点链。源 OptimizeInSuite:32–40 还包含 NullPropagation/BooleanSimplification，因此其中 NULL probe 简化、legacy 非 nullable 空列表最终 false 不能归功于 OptimizeIn 单独执行。本地直接规则测试明确保留 legacy If，组合测试才将常量 If 折为 false。固定 `EmptyInSuite:35–77` 的开关/legacy 与 ANSI 默认矩阵只作来源依据，没有运行 JVM suites。
 
 [NullPropagation](#null-propagation) 的测试另补源 OptimizeInSuite 的原四规则 FixedPoint 批次及前置 EliminateSubqueryAliases，验证 NULL/空列表/legacy 和重复单项收敛，不等于源 suite 全量移植。默认 `make_native_read_optimizer_settings` 已装配真实 EqualTo/In/InSet 绑定并读取阈值，保留两个 Operator Optimization FixedPoint 批次的规则位置与顺序。前后置 read proof 对 In/InSet 检查所捕获 legacy 模式与查询 SQLConf 一致，再核对已有绑定、重新取得 DuckDB 事实并编译，随后递归校验所有子表达式；未绑定、过期或被篡改的描述明确失败。原生编译继续由 DuckDB 完成，不新增逐值求值或 JVM 执行。`modules/query/native_planning/tests/optimizer_read_test.cpp::optimize_in_default_profile` 补写默认工厂/完整默认批次的阈值、去重、单项优先、legacy×规则开关、原生 NULL 结果、原式消费者和配置/绑定损坏边界；本次新增代码未编译、未运行，不能复用旧独立规则证据宣称默认链已验收。其余未迁批次、完整 BindingEnvironment、完整生产 CBO、生产 adapter/Stage/AQE/恢复仍未闭合。原生向量测试不等于经完整 Task 优化后的任意 UDF 副作用/求值次数或真实集群验收；本节不宣称这些已完成。

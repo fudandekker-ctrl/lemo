@@ -5,6 +5,25 @@ import math
 import struct
 
 def run_scalars(*, client, literal, native_expected, query):
+    # Exercise necessary candidate preparation through the normal PG path,
+    # with a row-dependent probe and the same NULL results as DuckDB.
+    for operator in ("IN", "NOT IN"):
+        sql = (
+            f"SELECT user_id, amount {operator} (9::BIGINT+1, CAST('11'::TEXT AS BIGINT), NULL::BIGINT) "
+            "FROM business.native_values"
+        )
+        assert Counter(map(tuple, query(sql))) == native_expected(sql), sql
+    for probe in ("amount", "NULL::BIGINT"):
+        sql = (
+            f"SELECT {probe} IN (10::BIGINT, 9223372036854775807::BIGINT+1::BIGINT) "
+            "FROM business.native_values"
+        )
+        _, errors, _, _ = client.query(sql)
+        assert errors and errors[0]["C"] == "0A000" and (
+            "IN list requires total deterministic candidates" in errors[0]["M"]
+        ), (sql, errors)
+    print("PASS native IN constant arithmetic, casts, NULL and overflow", flush=True)
+
     expression_sql='SELECT l.user_id,l.amount+2::BIGINT AS plus,r.amount-3::BIGINT AS minus,abs(l.amount-11::BIGINT) AS magnitude,COALESCE(l.amount,99::BIGINT) AS chosen,CASE WHEN l.amount IS NULL THEN 77::BIGINT ELSE CAST(l.amount AS INTEGER) END AS branch,CAST(l.amount AS NUMERIC(18,2)) AS fixed FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id WHERE l.user_id<30'
     assert Counter(map(tuple,query(expression_sql)))==native_expected(expression_sql)
     # Exercise public scalar families through the owned native builder.
