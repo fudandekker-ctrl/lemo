@@ -49,7 +49,7 @@ void DuckDBShuffleWriter::append_round_robin(duckdb_data_chunk handle, uint32_t 
     const auto &input = *reinterpret_cast<const duckdb::DataChunk *>(handle);
     duckdb::Vector partitions(duckdb::LogicalType::BIGINT, input.size());
     duckdb::FlatVector::SetSize(partitions, input.size());
-    auto *values = duckdb::FlatVector::GetData<int64_t>(partitions);
+    auto *values = duckdb::FlatVector::GetDataMutable<int64_t>(partitions);
     for (duckdb::idx_t row = 0; row < input.size(); ++row) {
         values[row] = next_bucket;
         next_bucket = (next_bucket + 1) % port_.buckets;

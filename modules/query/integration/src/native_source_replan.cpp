@@ -181,8 +181,8 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
                 } else if (const auto join=access.cast<const e::joins::ShuffledHashJoinExec>(node);
                         join && join->is_skew_join()) {
                     const auto original=join->children();
-                    const auto left=access.cast<const a::AQEShuffleReadExec>(original.at(0));
-                    const auto right=access.cast<const a::AQEShuffleReadExec>(original.at(1));
+                    const auto left=access.cast<const a::AQEShuffleReadExec>(original[0]);
+                    const auto right=access.cast<const a::AQEShuffleReadExec>(original[1]);
                     const auto supported_read=[&](e::PlanningBorrow<const a::AQEShuffleReadExec> read) {
                         if (!read || read->partition_specs().size()>4096) return false;
                         const auto stage=access.cast<const a::ShuffleQueryStageExec>(read->child());

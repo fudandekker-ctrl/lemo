@@ -68,7 +68,7 @@ bool prepared_scalar_subqueries(e::SparkPlan::Ptr plan, a::PlanAdaptiveSubquerie
     if (const auto stage=access.cast<const a::ShuffleQueryStageExec>(source)) source=stage->shuffle();
     const bool rebalance=ordinary_round_robin(source) || keyed_rebalance(source);
     std::set<const e::SparkPlan *> local;
-    if (rebalance) for (auto node=plan;node!=terminal;node=node->children().at(0)) local.insert(&*node);
+    if (rebalance) for (auto node=plan;node!=terminal;node=node->children().front()) local.insert(&*node);
     bool supported=true;
     plan->foreach([&](const auto &node) {
         for (const auto &expr : node->expressions()) expr->foreach([&](const auto &value) {

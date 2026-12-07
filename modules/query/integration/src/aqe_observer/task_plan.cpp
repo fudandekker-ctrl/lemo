@@ -18,7 +18,7 @@ e::SparkPlan::Ptr terminal_row_local_input(e::PlanningOwnerAccess &access,e::Spa
         if (std::any_of(expressions.begin(),expressions.end(),[](const auto &expr) {
                 return !expr || !expr->deterministic();
             })) return {};
-        plan=plan->children().at(0);
+        plan=plan->children().front();
     }
     return plan;
 }
