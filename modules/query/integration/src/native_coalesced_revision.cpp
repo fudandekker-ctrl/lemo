@@ -31,6 +31,15 @@ const PlanStage &stage_at(const ExecutionPlan &plan,uint32_t id) {
     const auto found=std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s) { return s.id==id; });
     require(found!=plan.stages.end(),"source replan has an absent Stage");return *found;
 }
+bool installed_terminal_rectangles(e::PlanningOwnerAccess &access,e::SparkPlan::Ptr plan,const PlanStage &terminal) {
+    if (terminal_source_skew_join(access,plan))
+        return terminal.native_fragment && terminal.native_fragment->format_version==27 &&
+            terminal.native_fragment->partition_pairs;
+    const auto read=access.cast<const a::AQEShuffleReadExec>(terminal_row_local_input(access,plan));
+    return read && (read->is_local_read() || read->has_skewed_partition()) && !terminal.tasks.empty() &&
+        terminal.tasks.front().input_ports.size()==1 &&
+        terminal.tasks.front().input_ports.front().kind==PartitionReadKind::MapRange;
+}
 std::optional<AdaptiveResultPlan> terminal_broadcast_probe_read(
         const std::shared_ptr<const ExecutionPlanSnapshot> &base,
         const Materialization &source, uint32_t exchange, uint32_t maps, uint32_t buckets,
@@ -245,12 +254,9 @@ public:
         terminal_local_read_ = false;
         if (!intermediate) {
             const auto &terminal=stage_at(base->plan(),stage);
-            if (terminal_source_skew_join(access,before) &&
-                    terminal.native_fragment && terminal.native_fragment->format_version==27 &&
-                    terminal.native_fragment->partition_pairs) {
-                // The selected pair layout was installed with the source graph.
-                // Later query-stage read rules cannot revise either side alone.
-                require(before==access.borrow(original_),"installed source Skew Join lost its physical plan");
+            if (installed_terminal_rectangles(access,before,terminal)) {
+                // The source graph already installed these Task coordinates.
+                require(before==access.borrow(original_),"installed source read lost its physical plan");
                 fallback_=access.export_root(before);
                 installed_=false;
                 receipt_=false;
@@ -456,10 +462,8 @@ public:
     void validate_result_plan(e::PlanningOwnerAccess &access, e::SparkPlan::Ptr plan) override {
         require(!closed_ && !pending_ && !receipt_,"source Result precedes its native admission receipt");
         const auto &terminal=stage_at(admitted_->plan(),admitted_->plan().result_stage);
-        if (terminal_source_skew_join(access,plan) &&
-                terminal.native_fragment && terminal.native_fragment->format_version==27 &&
-                terminal.native_fragment->partition_pairs) {
-            require(fallback_ && plan==access.borrow(fallback_),"source Result changed its installed Skew Join");
+        if (installed_terminal_rectangles(access,plan,terminal)) {
+            require(fallback_ && plan==access.borrow(fallback_),"source Result changed its installed read layout");
             return;
         }
         if (installed_) require(candidate_ && plan == access.borrow(candidate_),"source Result differs from its installed coalesced PP");

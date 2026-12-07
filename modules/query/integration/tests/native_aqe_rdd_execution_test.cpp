@@ -38,6 +38,7 @@
 #include "lemo/execution/spark_strategies.hpp"
 #include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
+#include "lemo/execution/adaptive/optimize_skew_in_rebalance_partitions.hpp"
 #include "lemo/execution/joins/broadcast_hash_join_exec.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "lemo/plan/shared_shuffle.hpp"
@@ -2821,6 +2822,84 @@ public:
 private:
     c::PlanningFields<cppgc::Member<const c::LogicalPlan>> fields_;
 };
+class SourceRebalanceInput final : public c::Rule<c::LogicalPlan> {
+    struct GCArgs {};
+    friend struct c::NodeFactory<SourceRebalanceInput>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    SourceRebalanceInput(e::PlanningOwnerAccess &access,GCArgs &&) noexcept
+        : Rule(access,"test.SourceRebalanceInput",true) {}
+    Ptr apply(const Ptr &plan) const override {
+        auto access=e::CurrentAccess::get();
+        if (plan->exists([&](const Ptr &node) {
+                return bool(access.cast<const e::adaptive::LogicalQueryStage>(node)) ||
+                    bool(access.cast<const c::RebalancePartitions>(node));
+            })) return plan;
+        return make<c::RebalancePartitions>(c::LogicalPlan::Expressions{plan->output().at(0)},plan,
+            std::optional<int32_t>{4});
+    }
+};
+
+void source_rebalance_rectangle_replay(const Directory &directory,const std::vector<Endpoint> &workers) {
+    DuckDBExecutor oracle((directory.path/"source-rectangle-oracle").string());
+    const auto path=directory.path/"source-rectangle.parquet";
+    const auto file=sql_string(path.string());
+    oracle.query("COPY (SELECT * FROM (VALUES (1::BIGINT),(1),(1)) t(key)) TO "+file+" (FORMAT PARQUET)");
+    const auto fixed=discover_parquet_table({path,path,path});
+    auto runtime=NativePlanningRuntime::create_native_safe();
+    auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+        NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+    auto host=std::make_shared<e::PlanningHeapHost>();
+    NativeReadPlanningRoots roots;
+    host->invoke([&](e::PlanningOwnerAccess &access) {
+        auto thread=util::ThreadContext::bind_root();
+        auto experimental=make<sql::ExperimentalMethods>();
+        experimental->set_extra_optimizations({make<SourceRebalanceInput>()});
+        roots.catalog=access.export_root(make_bound_native_read_catalog(access));
+        roots.hints=access.export_root(access.cast<const c::HintErrorHandler>(make<Hints>()));
+        roots.experimental=access.export_root(experimental);
+        roots.diagnostics=access.export_root(make_native_read_log_diagnostics(access));
+    });
+    NativeReadPlanningApplication application(runtime,context,host,std::move(roots));
+    auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
+    conf->set_conf_string("spark.sql.shuffle.partitions","4");
+    conf->set_conf_string("spark.sql.adaptive.enabled","true");
+    conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled","false");
+    conf->set_conf_string("spark.sql.adaptive.advisoryPartitionSizeInBytes","1");
+    auto query=test::scan_query_fixture("source_rectangles",fixed);
+    auto facts=std::make_shared<CoalescedDriverFacts>();
+    auto execution=application.compile(query,{{"source_rectangles",fixed}},conf,[&](e::PlanningOwnerAccess &) {
+        NativeReadPlanningConfiguration value;
+        value.source_coalesced_aqe=true;
+        value.session.preparations.optimize_out_repartition=false;
+        value.session.adaptive_rules=make<e::adaptive::AdaptiveRulesHolder>(
+            e::adaptive::AdaptiveRulesHolder::PhysicalRules{make<e::adaptive::OptimizeSkewInRebalancePartitions>()});
+        value.decorate_source_revision=[facts](NativeAdaptiveRevisionDriverFactory next) {
+            return [facts,next=std::move(next)](e::PlanningOwnerAccess &access,auto controller,auto base) {
+                facts->result_stage=base->plan().result_stage;
+                return std::make_unique<RecordedCoalescedRevision>(access,controller,std::move(base),facts,next);
+            };
+        };
+        return value;
+    },{p::PlanId(780),0},p::SessionId(781),[] {},query.native_blocks.front().output_schema);
+    test::RegisteredCoordinator coordinator(directory.path/"source-rectangle-replay",workers);
+    const auto result=execute_source_action(coordinator,execution.query);
+    check(facts->graph_installations.size()==1 && facts->submitted==1 && facts->admitted,
+        "source Rebalance rectangles must install once before Result submission");
+    const auto &installed=facts->admitted->plan();
+    const auto terminal=std::find_if(installed.stages.begin(),installed.stages.end(),[&](const auto &stage) {
+        return stage.id==installed.result_stage;
+    });
+    check(terminal!=installed.stages.end() && terminal->tasks.size()==6 &&
+            std::all_of(terminal->tasks.begin(),terminal->tasks.end(),[](const auto &task) {
+                return task.input_ports.size()==1 && task.input_ports.front().kind==PartitionReadKind::MapRange;
+            }),"source replay lost the three hot rectangles or three ordinary reducers");
+    const auto actual="SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")";
+    const auto expected="SELECT * FROM read_parquet(["+file+","+file+","+file+"])";
+    check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+
+        ") (SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
+        "source rectangle replay changed the result bag");
+}
 // Extend the actual prepared input. Rebuilding a raw relation here would bypass
 // FinishAnalysis and native scan preparation, which precede extra rules.
 class PreparedChainedApplicationInput final : public c::Rule<c::LogicalPlan> {
@@ -3606,6 +3685,7 @@ void run(const Directory &directory,bool source_graph_only=false,bool graph_loss
             source_empty_graph_application(directory,fixed,source,workers);
             source_broadcast_join_replan(directory,fixed,source,workers);
             source_shuffle_join_replan(directory,workers);
+            source_rebalance_rectangle_replay(directory,workers);
         }
         source_chained_application_entry(directory,fixed,source,oracle,workers,true,graph_loss);
         return;

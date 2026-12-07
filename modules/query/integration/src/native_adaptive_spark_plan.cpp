@@ -157,9 +157,13 @@ void NativeAdaptiveSparkPlanExec::enable_replan_admission() const {
     replan_admission_enabled_ = true;
 }
 bool NativeAdaptiveSparkPlanExec::defer_reoptimized_plan(e::SparkPlan::Ptr candidate) const {
+    if (!replan_admission_enabled_) return false;
     auto access = e::CurrentAccess::get();
-    return replan_admission_enabled_ &&
-        !native_adaptive_task_plan(access,candidate)->fast_equals(*native_adaptive_task_plan(access,executed_plan()));
+    const auto installed=executed_plan();
+    const auto terminal=access.cast<const a::AQEShuffleReadExec>(terminal_row_local_input(access,candidate));
+    if (terminal && (terminal->is_local_read() || terminal->has_skewed_partition()) &&
+            !candidate->fast_equals(*installed)) return true;
+    return !native_adaptive_task_plan(access,candidate)->fast_equals(*native_adaptive_task_plan(access,installed));
 }
 bool NativeAdaptiveSparkPlanExec::defer_result_stage(e::SparkPlan::Ptr before, e::SparkPlan::Ptr optimized) const {
     if (!result_admission_enabled_) return false;

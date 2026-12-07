@@ -1912,3 +1912,9 @@ DPP 已有逻辑插入、普通与自适应物理改写，以及 DynamicPruningE
 ### Rebalance 拆分供给下游 Hash Exchange
 
 固定 Spark 4.0.1 的 [AdaptiveSparkPlanExec.newQueryStage](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/AdaptiveSparkPlanExec.scala) 等待子阶段物化后才优化 Exchange 的实际 child。Lemo 沿 prepared AQE 的同一阶段创建路径，接收原 Rebalance 的完整矩形域，通过确定性逐行计算交给单个新 Hash writer。每个已选矩形成为新 writer 的一个 mapper，重新按实际键分桶，旧 producer 保留原 Task-ID 顺序和输出身份。执行计划校验继续拒绝漏读或重叠。保留现有 Shuffle Job、Worker Task 合同和输出恢复 owner。网络夹具额外断言两次实际 Exchange 准备、新 mapper 数、缺矩形拒绝，以及 DuckDB 结果袋一致性。未编译或运行。通用 source replay 和其他非终端消费者仍待接入。
+
+### Source graph 重放终端矩形
+
+[Source compiler](../../modules/query/integration/src/native_source_replan_reads.cpp) 对单个已物化 Hash 输入的终端 RowLocal Result 重放四类 PartitionSpec 的矩形坐标。沿固定 Spark 4.0.1 的 [ShuffledRowRDD.compute](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/ShuffledRowRDD.scala#L192)，每份规格保留一个 Task。仅重建新 Result 后缀。从实际读取位置核对原 reducer Task，再证明所有矩形完整且不重复，旧 Shuffle 的已选输出与 mapper 顺序仍由原 owner 管理。现有 source graph 准入负责安装和拒绝，Result 边界按 Task 顺序核对物理规格与已安装输入，并沿用原补算机制。
+
+现有网络夹具通过阶段准备扩展点调用真实 Rebalance 拆分规则，补充实际 graph 安装、Task 规格及结果袋断言。未编译或运行。默认阶段规则到这个重放入口的通用路由，以及非终端 source graph 后缀重绑，仍需后续接线。

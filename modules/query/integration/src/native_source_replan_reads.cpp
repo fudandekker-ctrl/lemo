@@ -3,6 +3,7 @@
 #include "lemo/adaptive/native_planning.hpp"
 #include "lemo/plan/comparison.hpp"
 #include "lemo/execution/adaptive/query_stage_exec.hpp"
+#include "lemo/execution/adaptive/aqe_shuffle_read_exec.hpp"
 #include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
 #include "lemo/plan/shared_shuffle.hpp"
 #include "lemo/rdd/map_output_statistics.hpp"
@@ -154,6 +155,81 @@ void NativeSourceReplanCompilation::replay_skew_join_reads(NativeSourceReplanPre
     prefix.native_job_=std::move(job);
 }
 
+void NativeSourceReplanCompilation::replay_terminal_rectangles(NativeSourceReplanPrefix &prefix) const {
+    const auto &base=prefix.definition_->plan();
+    const auto stage=std::find_if(base.stages.begin(),base.stages.end(),[&](const auto &current) {
+        return current.id==base.result_stage;
+    });
+    const auto &input=inputs_.front();
+    if (stage==base.stages.end() || stage->table_output || !stage->exchanges.empty() ||
+            !stage->native_fragment || !stage->native_variants.empty() ||
+            stage->native_fragment->partitioning.scope!=NativePartitionScope::RowLocal ||
+            stage->native_fragment->topn || stage->native_fragment->offset || stage->native_fragment->rank ||
+            stage->native_fragment->range || !stage->native_fragment->output_lineage.empty() ||
+            stage->tasks.size()!=input.buckets || input.native_reads.size()!=input.buckets ||
+            stage->tasks.empty() || input.read_ranges.empty() || input.read_ranges.size()>4096 ||
+            std::find(prefix.revised_.begin(),prefix.revised_.end(),stage->id)==prefix.revised_.end())
+        unsupported("terminal rectangle needs a fresh isolated row-local Result");
+    const PlanShuffleDomains domains(base);
+    const auto &domain=domains.domain({input.producer_stage,0,0,input.output_port});
+    if (domain.exchange!=input.exchange_id || domain.kind!=ExchangeKind::Hash ||
+            domain.buckets!=input.buckets || domain.maps->size()!=input.mappers || !input.mappers ||
+            !complete_shuffle_read_layout(input.mappers,input.buckets,input.read_ranges))
+        unsupported("terminal rectangles differ from the complete installed Hash read domain");
+
+    const auto &prototype=stage->tasks.front();
+    std::map<uint32_t,const NativeResultPlanBinding::ReadInput *> witnesses;
+    for (const auto &read : input.native_reads) {
+        if (prefix.stage_ids_.at(read.stage)!=stage->id || read.read_group ||
+                prefix.exchange_ids_.at(read.exchange)!=input.exchange_id ||
+                !witnesses.emplace(read.task,&read).second)
+            unsupported("terminal rectangle read moved away from its certified occurrence");
+    }
+    std::set<uint32_t> reducers;
+    for (const auto &task : stage->tasks) {
+        const auto found=witnesses.find(task.id);
+        if (found==witnesses.end() || task.inputs.size()!=1 || task.input_ports.size()!=1 ||
+                task.input_ports.front().port!=prototype.input_ports.front().port ||
+                !plan_comparison_detail::Comparison::sequence(task.output_ports,prototype.output_ports))
+            unsupported("terminal rectangle changed the task computation or public output");
+        const auto &read=*found->second;
+        const auto &port=task.input_ports.front();
+        const auto &selected=task.inputs.front();
+        if (port.kind!=PartitionReadKind::Shuffle || port.read_group || port.port!=read.port ||
+                port.exchange!=domain.exchange || port.inputs!=std::vector<uint32_t>{0} ||
+                !selected.producer || !selected.shuffle || selected.producer->stage_id!=domain.stage ||
+                selected.producer->port!=domain.port || selected.producer->partition!=read.original_partition ||
+                selected.shuffle->map_begin || selected.shuffle->map_end!=input.mappers ||
+                selected.shuffle->bucket_end!=read.original_partition+1 ||
+                !reducers.insert(read.original_partition).second)
+            unsupported("terminal rectangle has no complete ordinary reducer witness");
+    }
+
+    auto revised=base;
+    auto &target=revised.stages.at(size_t(stage-base.stages.begin()));
+    target.tasks.clear();
+    target.shuffle_reads.clear();
+    for (const auto &range : input.read_ranges) {
+        if (range.map_begin==range.map_end || range.reducer_begin==range.reducer_end)
+            unsupported("terminal rectangle cannot issue an empty mapper Task");
+        auto task=prototype;
+        task.id=uint32_t(target.tasks.size());
+        if (task.partition_id) task.partition_id=task.id;
+        task.input_ports.front().kind=PartitionReadKind::MapRange;
+        auto &selected=task.inputs.front();
+        selected.producer=ProducerPartition{domain.stage,domain.maps->at(range.map_begin),range.reducer_begin,domain.port};
+        selected.shuffle=SharedShuffleRead{range.map_begin,range.map_end,range.reducer_end};
+        target.tasks.push_back(std::move(task));
+    }
+    std::shared_ptr<const ExecutionPlanValidation> validation;
+    PlanValidationReuse reuse;
+    validate_plan_reusing(revised,prefix.native_job_->definition,validation,reuse);
+    auto job=std::make_shared<NativeJobCompilation>(*prefix.native_job_);
+    job->definition=validation;
+    prefix.definition_=make_plan_snapshot_from_validation(std::move(revised),base_->query(),validation);
+    prefix.native_job_=std::move(job);
+}
+
 void NativeSourceReplanCompilation::replay_reads(execution::PlanningOwnerAccess &access,
         NativeSourceReplanPrefix &prefix) const {
     validate_current_inputs(access);
@@ -161,6 +237,19 @@ void NativeSourceReplanCompilation::replay_reads(execution::PlanningOwnerAccess 
         "source read replay requires its unconsumed actual prefix");
     if (terminal_source_skew_join(access,candidate(access))) {
         replay_skew_join_reads(prefix);
+        validate_current_inputs(access);
+        prefix.read_specs_replayed_=true;
+        return;
+    }
+    const auto terminal=access.cast<const execution::adaptive::AQEShuffleReadExec>(
+        terminal_row_local_input(access,candidate(access)));
+    if (terminal && (terminal->is_local_read() || terminal->has_skewed_partition())) {
+        const auto source=access.cast<const execution::adaptive::ShuffleQueryStageExec>(terminal->child());
+        if (!source || !source->is_materialized() || inputs_.size()!=1 ||
+                !access.matches_identity(inputs_.front().node,terminal) ||
+                !terminal->output_ordering().empty())
+            unsupported("terminal rectangle requires its actual materialized source");
+        replay_terminal_rectangles(prefix);
         validate_current_inputs(access);
         prefix.read_specs_replayed_=true;
         return;

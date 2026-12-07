@@ -720,37 +720,43 @@ public:
         std::set<uint32_t> visiting;
         std::set<const aq::MaterializationOutcome *> verified;
         const bool multiple_domains = values.size() > 1;
-        std::set<const e::SparkPlan *> certified_skew_reads;
+        std::set<const e::SparkPlan *> certified_rectangular_reads;
         const auto &installed=fields_.get<9>().get()->plan();
         const auto terminal=std::find_if(installed.stages.begin(),installed.stages.end(),[&](const auto &stage) {
             return stage.id==installed.result_stage;
         });
-        if (const auto skew_join=terminal_source_skew_join(access,result->plan())) {
-            nd::require(source_graph_ && terminal!=installed.stages.end() && terminal->native_fragment &&
-                terminal->native_fragment->format_version==27,"source Skew Join requires its installed pair graph");
-            const auto children=skew_join->children();
-            for (size_t side=0;side<children.size();++side) {
-                const auto read=access.cast<const aq::AQEShuffleReadExec>(children[side]);
-                const auto stage=read?access.cast<const aq::ShuffleQueryStageExec>(read->child()):
-                    e::PlanningBorrow<const aq::ShuffleQueryStageExec>{};
-                nd::require(stage && read->partition_specs().size()==terminal->tasks.size(),
-                    "source Skew Join changed its paired partition count");
-                const auto cut=binding(stage->shuffle());
-                const auto maps=stage->runtime()->num_mappers(stage->shuffle());
-                for (size_t i=0;i<terminal->tasks.size();++i) {
-                    const auto &task=terminal->tasks[i];
-                    const auto &port=task.input_ports.at(side);
-                    const auto &input=task.inputs.at(port.inputs.at(0));
-                    const auto range=e::shuffle_partition_range(*read->partition_specs()[i],maps,int32_t(cut.buckets));
-                    nd::require(port.kind==PartitionReadKind::PartitionPairs && port.exchange==cut.exchange_id &&
-                        port.inputs.size()==1 && input.producer && input.shuffle &&
-                        input.producer->stage_id==cut.producer_stage && input.producer->port==cut.output_port &&
-                        input.producer->partition==uint32_t(range.first_reducer) &&
-                        *input.shuffle==SharedShuffleRead{uint32_t(range.first_map),uint32_t(range.end_map),uint32_t(range.end_reducer)},
-                        "source Skew Join changed its installed pair");
-                }
-                certified_skew_reads.insert(&*read);
+        const auto certify_read=[&](e::SparkPlan::Ptr node,size_t side,PartitionReadKind kind) {
+            const auto read=access.cast<const aq::AQEShuffleReadExec>(node);
+            const auto stage=read?access.cast<const aq::ShuffleQueryStageExec>(read->child()):
+                e::PlanningBorrow<const aq::ShuffleQueryStageExec>{};
+            nd::require(source_graph_ && terminal!=installed.stages.end() && stage &&
+                read->partition_specs().size()==terminal->tasks.size(),
+                "source rectangular read changed its installed partition count");
+            const auto cut=binding(stage->shuffle());
+            const auto maps=stage->runtime()->num_mappers(stage->shuffle());
+            for (size_t i=0;i<terminal->tasks.size();++i) {
+                const auto &task=terminal->tasks[i];
+                const auto &port=task.input_ports.at(side);
+                const auto &input=task.inputs.at(port.inputs.at(0));
+                const auto range=e::shuffle_partition_range(*read->partition_specs()[i],maps,int32_t(cut.buckets));
+                nd::require(port.kind==kind && port.exchange==cut.exchange_id &&
+                    port.inputs.size()==1 && input.producer && input.shuffle &&
+                    input.producer->stage_id==cut.producer_stage && input.producer->port==cut.output_port &&
+                    input.producer->partition==uint32_t(range.first_reducer) &&
+                    *input.shuffle==SharedShuffleRead{uint32_t(range.first_map),uint32_t(range.end_map),uint32_t(range.end_reducer)},
+                    "source rectangular read changed its installed Task input");
             }
+            certified_rectangular_reads.insert(&*read);
+        };
+        if (const auto skew_join=terminal_source_skew_join(access,result->plan())) {
+            const auto children=skew_join->children();
+            certify_read(children.at(0),0,PartitionReadKind::PartitionPairs);
+            certify_read(children.at(1),1,PartitionReadKind::PartitionPairs);
+        } else if (source_graph_) {
+            const auto input=terminal_row_local_input(access,result->plan());
+            const auto read=access.cast<const aq::AQEShuffleReadExec>(input);
+            if (read && (read->is_local_read() || read->has_skewed_partition()))
+                certify_read(input,0,PartitionReadKind::MapRange);
         }
         const std::function<std::set<uint32_t>(e::SparkPlan::Ptr,size_t)> visit =
             [&](e::SparkPlan::Ptr node,size_t level) -> std::set<uint32_t> {
@@ -767,8 +773,8 @@ public:
             }
             if (const auto read = access.cast<const aq::AQEShuffleReadExec>(node)) {
                 const bool local_probe = read->is_local_read();
-                const bool skew_read=certified_skew_reads.count(&*read);
-                nd::require(skew_read || (local_probe ? level > 0 && access.local(admitted_result_) == record :
+                const bool rectangular_read=certified_rectangular_reads.count(&*read);
+                nd::require(rectangular_read || (local_probe ? level > 0 && access.local(admitted_result_) == record :
                     !multiple_domains || (level == 0 && access.local(admitted_result_) == record) ||
                     (multiple_domains && level > 0 && admits_intermediate_read(read))),
                     "multi-domain coalesced Result read lacks its installed terminal receipt");
@@ -778,7 +784,7 @@ public:
                 // The exact submitted Result and the installed immutable EP
                 // already authenticate the terminal mapper layout. Its child
                 // publication and recovery ancestry are checked below.
-                if (!local_probe && !skew_read) {
+                if (!local_probe && !rectangular_read) {
                     uint32_t end = 0;
                     for (const auto &spec : read->partition_specs()) {
                         const auto *coalesced = dynamic_cast<const e::CoalescedPartitionSpec *>(spec.get());
