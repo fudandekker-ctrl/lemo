@@ -3050,8 +3050,8 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
     oracle.query("COPY (SELECT range%127 AS key,range AS value FROM range(4096)) TO "+
         sql_string(probe_file.string())+" (FORMAT PARQUET)");
     const auto probe=discover_parquet_table({probe_file});
-    for(int mode : {0,1,2}) {
-        const bool adaptive=mode!=0,installed=mode==1;
+    for(int mode : {0,1,2,3}) {
+        const bool adaptive=mode!=0,installed=mode==1 || mode==3;
         auto facts=std::make_shared<CoalescedDriverFacts>();
         facts->reject_broadcast=mode==2;
         auto runtime=NativePlanningRuntime::create_native_safe();
@@ -3101,7 +3101,35 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         for(const auto &stage:execution.query.stages)for(const auto &exchange:stage.exchanges)
             hashes+=exchange.kind==ExchangeKind::Hash;
         check(hashes==2 && execution.query.stages.size()==3,"initial no-hint Join must have two Hash producers");
-        test::RegisteredCoordinator coordinator(directory.path/("adaptive-broadcast-"+std::to_string(mode)),workers);
+        std::optional<TaskIdentity> removed;
+        SchedulingHooks hooks;
+        hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &consumer) {
+            if(mode!=3 || removed || consumer.stage_id!=execution.query.result_stage) return true;
+            check(bool(facts->admitted),"Broadcast loss fixture requires the installed candidate");
+            for(const auto &stage : facts->admitted->plan().stages) {
+                if(stage.exchanges.size()!=1 || stage.exchanges.front().kind!=ExchangeKind::Broadcast) continue;
+                for(const auto &generation : facts->generations) {
+                    if(generation->statistics.stage_id!=stage.id) continue;
+                    for(const auto &manifest : generation->blocks.producers) {
+                        for(const auto *worker : {"graph-worker-a","graph-worker-b"})
+                        for(const auto &session : fs::directory_iterator(directory.path/worker)) {
+                            const auto output=session.path()/
+                                "tasks"/remote_task_key(manifest->identity)/"output";
+                            for(const auto &file : manifest->outputs) {
+                                const auto path=output/output_file_name(file.port,file.partition);
+                                if(file.port!=stage.exchanges.front().port || !file.rows || !file.bytes ||
+                                    !fs::is_regular_file(path)) continue;
+                                check(fs::remove(path),"cannot remove selected Broadcast payload");
+                                removed=manifest->identity;
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+            throw std::runtime_error("no selected Broadcast file at Result dispatch");
+        };
+        test::RegisteredCoordinator coordinator(directory.path/("adaptive-broadcast-"+std::to_string(mode)),workers,{},hooks);
         const auto result=execute_source_action(coordinator,execution.query);
         const auto actual="SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")";
         const auto expected="SELECT l.value,r.value FROM read_parquet("+sql_string(probe_file.string())+
@@ -3132,6 +3160,32 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         }
         if (mode==2) check(facts->broadcast_rejections>0 && facts->rejected>0,
             "rejected Broadcast admission must keep the original graph");
+        if(mode==3) {
+            check(bool(removed),"Broadcast loss fixture did not remove a selected output");
+            size_t repairs=0;
+            bool fetched=false;
+            for(const auto &attempt : coordinator.attempts()) {
+                const auto &id=attempt.identity;
+                if(id.stage_id==execution.query.result_stage) {
+                    fetched |= attempt.state=="fetch_failed";
+                    continue;
+                }
+                if(!id.attempt_id) continue;
+                check(id.stage_id==removed->stage_id && id.task_id==removed->task_id && attempt.state=="selected",
+                    "Broadcast loss re-executed a healthy producer or did not select its replacement");
+                ++repairs;
+            }
+            check(fetched && repairs==1,"Broadcast loss must trigger one exact build repair");
+            std::vector<std::shared_ptr<const Materialization>> builds;
+            for(const auto &generation : facts->generations)
+                if(generation->statistics.stage_id==removed->stage_id) builds.push_back(generation);
+            check(builds.size()==2 && builds.back()->generation>builds.front()->generation &&
+                std::find(builds.front()->statistics.selected.begin(),builds.front()->statistics.selected.end(),*removed)!=
+                    builds.front()->statistics.selected.end() &&
+                std::find(builds.back()->statistics.selected.begin(),builds.back()->statistics.selected.end(),*removed)==
+                    builds.back()->statistics.selected.end(),
+                "Broadcast recovery must replace the lost selected attempt with a newer build generation");
+        }
         owner.invoke([&](e::PlanningOwnerAccess &access) {
             check((access.borrow(observed)->broadcast_candidates()>0)==adaptive,
                 "runtime Broadcast candidate must be observed only with AQE enabled");
@@ -3219,8 +3273,7 @@ void run(const Directory &directory,bool source_graph_only=false,bool graph_loss
     const auto fixed=discover_parquet_table({a,b,a});
     const auto source="read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"])";
     if(source_graph_only) {
-        std::optional<FileBackedShuffleFixture> file_backed;
-        if(graph_loss)file_backed.emplace();
+        FileBackedShuffleFixture file_backed;
         planning_owner={};planning_heap->close();
         WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"graph-worker-a");first.start();
         WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"graph-worker-b");second.start();
