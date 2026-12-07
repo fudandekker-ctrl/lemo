@@ -1680,7 +1680,10 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                     plan_native_fragment(stage,task).output_lineage.empty() &&
                     task.input_ports.size() == 1 && port.inputs.size() == 1 && !port.read_group &&
                     task.inputs.at(port.inputs.front()).shuffle &&
-                    shared_domains.check(task.inputs.at(port.inputs.front())).kind == ExchangeKind::RoundRobin;
+                    [&] {
+                        const auto kind = shared_domains.check(task.inputs.at(port.inputs.front())).kind;
+                        return kind == ExchangeKind::RoundRobin || kind == ExchangeKind::Hash;
+                    }();
                 // The wide probe may enter through an inlined row-local
                 // reader. Prove its sole consumer is the actual broadcast
                 // probe port before allowing mapper reads on that leaf.

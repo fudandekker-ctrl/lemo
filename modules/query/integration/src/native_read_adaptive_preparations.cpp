@@ -47,11 +47,18 @@ bool ordinary_round_robin(e::SparkPlan::Ptr plan) {
         !exchange->advisory_partition_size() &&
         bool(access.cast<const c::RoundRobinPartitioning>(exchange->output_partitioning()));
 }
+bool keyed_rebalance(e::SparkPlan::Ptr plan) {
+    auto access = e::CurrentAccess::get();
+    const auto exchange = access.cast<const e::exchange::ShuffleExchangeExec>(plan);
+    return exchange && exchange->shuffle_origin() == e::exchange::ShuffleOrigin::REBALANCE_PARTITIONS_BY_COL &&
+        bool(access.cast<const c::HashPartitioning>(exchange->output_partitioning()));
+}
 bool terminal_rectangular_read(e::PlanningBorrow<const a::AQEShuffleReadExec> read) {
     auto access = e::CurrentAccess::get();
     const auto stage = access.cast<const a::ShuffleQueryStageExec>(read->child());
-    if (!stage || !stage->is_materialized() || !ordinary_round_robin(stage->shuffle()) ||
-            !read->output_ordering().empty()) return false;
+    if (!stage || !stage->is_materialized() || !read->output_ordering().empty() ||
+            !(ordinary_round_robin(stage->shuffle()) ||
+                (read->has_skewed_partition() && !read->is_local_read() && keyed_rebalance(stage->shuffle())))) return false;
     const auto maps = stage->runtime()->num_mappers(stage->shuffle());
     const auto reducers = stage->runtime()->num_partitions(stage->shuffle());
     const auto source = access.cast<const NativeShuffledPlanningRDD>(stage->read_source());
@@ -587,7 +594,7 @@ namespace lemo {
 bool supports_native_read_preparation_aqe(e::SparkPlan::Ptr plan) {
     auto access = e::CurrentAccess::get();
     bool has_range = false, supported = bool(plan);
-    const bool root_round_robin = ordinary_round_robin(plan);
+    const bool root_rebalance = ordinary_round_robin(plan) || keyed_rebalance(plan);
     size_t exchanges = 0;
     std::vector<std::string> rejected;
     const auto reject = [&](std::string reason) {
@@ -610,7 +617,7 @@ bool supports_native_read_preparation_aqe(e::SparkPlan::Ptr plan) {
             if (!access.cast<const c::RangePartitioning>(partitioning) &&
                 !access.cast<const c::HashPartitioning>(partitioning) &&
                 !access.cast<const c::SinglePartition>(partitioning) &&
-                !(root_round_robin && node == plan)) reject("other Shuffle partitioning");
+                !(root_rebalance && node == plan)) reject("other Shuffle partitioning");
         }
     });
     capture_log([&] {
@@ -620,7 +627,7 @@ bool supports_native_read_preparation_aqe(e::SparkPlan::Ptr plan) {
         record.field("has_range",has_range).field("supported",supported).field("rejected",reasons);
         emit_log(std::clog,std::move(record));
     });
-    return supported && (root_round_robin ? exchanges == 1 : has_range);
+    return supported && (root_rebalance ? exchanges == 1 : has_range);
 }
 namespace {
 struct PreparedResultInputs {

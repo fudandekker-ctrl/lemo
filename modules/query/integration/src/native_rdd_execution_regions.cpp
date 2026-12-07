@@ -175,8 +175,10 @@ void validate_shuffle(const e::PlanningBorrow<const NativeShuffledPlanningRDD> &
     const bool rectangular_read = shuffle->typed_core()->rectangular_read();
     const auto adaptive_read = e::CurrentAccess::get().cast<const e::adaptive::AQEShuffleReadExec>(shuffle->region());
     require(!rectangular_read || (adaptive_read && (adaptive_read->is_local_read() || adaptive_read->has_skewed_partition()) &&
-        e::CurrentAccess::get().cast<const c::RoundRobinPartitioning>(partitioning)),
-        "rectangular read requires an actual RoundRobin AQE occurrence");
+        (e::CurrentAccess::get().cast<const c::RoundRobinPartitioning>(partitioning) ||
+            (physical && adaptive_read->has_skewed_partition() && !adaptive_read->is_local_read() && hash &&
+                physical->shuffle_origin() == e::exchange::ShuffleOrigin::REBALANCE_PARTITIONS_BY_COL))),
+        "rectangular read requires an actual Rebalance AQE occurrence");
     require(parts->size() == shuffle->partition_specs().size() && (rectangular_read || parts->size() <= size_t(count)),
         "native Shuffle read differs from its reducer interval domain");
     int32_t end = 0;

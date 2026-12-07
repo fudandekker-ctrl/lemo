@@ -827,12 +827,13 @@ void prepared_round_robin_local_read(const Directory &directory) {
     const auto written = oracle.Query("COPY (SELECT * FROM (VALUES (NULL::BIGINT),(1),(1),(2)) t(value)) TO " +
         sql_string(file.string()) + " (FORMAT PARQUET)");
     check(!written->HasError(), "Local Shuffle Read fixture source creation failed");
-    enum class Scenario { Ordinary, Local, Loss, Cancel, Rebalance };
+    enum class Scenario { Ordinary, Local, Loss, Cancel, Rebalance, KeyedRebalance };
     for (const auto &[maps,scenario] : std::vector<std::pair<int,Scenario>>{
             {3,Scenario::Ordinary},{5,Scenario::Ordinary},
             {3,Scenario::Local},{5,Scenario::Local},
-            {3,Scenario::Loss},{5,Scenario::Loss},{5,Scenario::Cancel},{3,Scenario::Rebalance}}) {
-        const bool split = scenario == Scenario::Rebalance;
+            {3,Scenario::Loss},{5,Scenario::Loss},{5,Scenario::Cancel},{3,Scenario::Rebalance},{3,Scenario::KeyedRebalance}}) {
+        const bool keyed = scenario == Scenario::KeyedRebalance;
+        const bool split = keyed || scenario == Scenario::Rebalance;
         const bool local = !split && scenario != Scenario::Ordinary;
         const auto fixed = discover_parquet_table(std::vector<fs::path>(size_t(maps),file));
         auto runtime = NativePlanningRuntime::create_native_safe();
@@ -849,8 +850,11 @@ void prepared_round_robin_local_read(const Directory &directory) {
                 });
             const auto provider = make_native_fixed_read_builder(access,{{"local_input",fixed}},split);
             const auto input = build_catalyst_query(connection,test::scan_query_fixture("local_input",fixed),provider);
-            const auto repartition = make<c::RepartitionByExpression>(c::LogicalPlan::Expressions{}, input,
-                std::optional<int32_t>{}, std::optional<int64_t>{}, c::PartitionExpressionOptions{4});
+            const c::LogicalPlan::Ptr repartition = keyed ?
+                c::LogicalPlan::Ptr(make<c::RebalancePartitions>(c::LogicalPlan::Expressions{input->output()[0]},input,
+                    std::optional<int32_t>{},std::optional<int64_t>{1},c::PartitionExpressionOptions{4})) :
+                c::LogicalPlan::Ptr(make<c::RepartitionByExpression>(c::LogicalPlan::Expressions{}, input,
+                    std::optional<int32_t>{},std::optional<int64_t>{},c::PartitionExpressionOptions{4}));
             auto experimental = make<sql::ExperimentalMethods>();
             experimental->set_extra_optimizations({make<PreparedSingleInput>(repartition)});
             roots.catalog = access.export_root(make_bound_native_read_catalog(access));
@@ -869,7 +873,7 @@ void prepared_round_robin_local_read(const Directory &directory) {
         conf->set_conf_string("spark.sql.adaptive.optimizeSkewsInRebalancePartitions.enabled",split?"true":"false");
         // Each map emits one row per reducer. All nonempty Parquet blocks
         // exceed one byte, so the source rule keeps each mapper separate.
-        conf->set_conf_string("spark.sql.adaptive.advisoryPartitionSizeInBytes","1");
+        conf->set_conf_string("spark.sql.adaptive.advisoryPartitionSizeInBytes",keyed?"64MB":"1");
         const auto configuration = [](e::PlanningOwnerAccess &) {
             NativeReadPlanningConfiguration value;
             value.source_preparation_aqe = true;
@@ -886,10 +890,13 @@ void prepared_round_robin_local_read(const Directory &directory) {
         const auto producer = std::find_if(plan.stages.begin(), plan.stages.end(),
             [&](const auto &stage) { return stage.id != plan.result_stage; });
         check(result != plan.stages.end() && producer != plan.stages.end() && producer->tasks.size() == size_t(maps) &&
-            producer->exchanges.size() == 1 && producer->exchanges.front().kind == ExchangeKind::RoundRobin,
-            "Local Read changed the original RoundRobin producer");
+            producer->exchanges.size() == 1 &&
+            producer->exchanges.front().kind == (keyed ? ExchangeKind::Hash : ExchangeKind::RoundRobin),
+            "Rebalance changed its original producer");
         const size_t expected_tasks = split ? 4 * size_t(maps) : local && maps < 4 ? size_t(maps) : 4U;
-        check(result->tasks.size() == expected_tasks, "Rebalance or Local Read changed selected spec cardinality");
+        check(keyed ? result->tasks.size() > 4 : result->tasks.size() == expected_tasks,
+            "Rebalance or Local Read changed selected spec cardinality");
+        size_t partial_reducers = 0;
         for (const auto &task : result->tasks) {
             check(task.inputs.size() == 1 && task.input_ports.size() == 1 && task.inputs.front().shuffle &&
                 task.inputs.front().producer &&
@@ -901,10 +908,13 @@ void prepared_round_robin_local_read(const Directory &directory) {
             if (local) check(task.inputs.front().producer->partition == 0 && range.bucket_end == 4 &&
                 (maps < 4 ? range.map_end == range.map_begin + 1 : range.map_end > range.map_begin),
                 "Local Read did not preserve full-reducer mapper coverage");
-            if (split) check(range.map_end == range.map_begin + 1 &&
-                range.bucket_end == task.inputs.front().producer->partition + 1,
-                "Rebalance did not split within its original reducer bucket");
+            if (split) {
+                check(range.bucket_end == task.inputs.front().producer->partition + 1,
+                    "Rebalance did not split within its original reducer bucket");
+                if (range.map_begin || range.map_end != uint32_t(maps)) ++partial_reducers;
+            }
         }
+        if (split) check(partial_reducers != 0,"Rebalance did not use any partial reducer");
         if (local || split) {
             auto invalid = static_cast<const ExecutionPlan &>(plan);
             auto broken = std::find_if(invalid.stages.begin(), invalid.stages.end(),

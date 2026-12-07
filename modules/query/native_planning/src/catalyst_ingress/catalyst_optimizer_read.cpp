@@ -968,12 +968,20 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
         // Their existing Catalyst Command base supplies the conservative gate.
         if (c::CurrentAccess::get().cast<const c::Command>(node))
             unsupported("native read logical node family Command requires a qualified command physical consumer");
-        if (!(exact<c::Project>(*node) || exact<c::Filter>(*node) || exact<c::SubqueryAlias>(*node) || exact<c::Sort>(*node) || exact<c::LocalLimit>(*node) || exact<c::GlobalLimit>(*node) || exact<c::Offset>(*node) || exact<c::Aggregate>(*node) || exact<c::Repartition>(*node) || exact<c::RepartitionByExpression>(*node) || exact<c::Join>(*node)))
+        if (!(exact<c::Project>(*node) || exact<c::Filter>(*node) || exact<c::SubqueryAlias>(*node) || exact<c::Sort>(*node) || exact<c::LocalLimit>(*node) || exact<c::GlobalLimit>(*node) || exact<c::Offset>(*node) || exact<c::Aggregate>(*node) || exact<c::Repartition>(*node) || exact<c::RepartitionByExpression>(*node) || exact<c::RebalancePartitions>(*node) || exact<c::Join>(*node)))
             unsupported("native read optimizer logical node family is not supported");
         if (const auto repartition = c::CurrentAccess::get().cast<const c::Repartition>(node)) {
             if (!repartition->shuffle()) check_coalesce(*repartition);
             else if (repartition->num_partitions() != 1)
                 unsupported("native read Shuffle only supports Repartition(1, shuffle=true)");
+        }
+        if (const auto rebalance = c::CurrentAccess::get().cast<const c::RebalancePartitions>(node)) {
+            if (rebalance->partition_expressions().empty() || rebalance->num_partitions() < 2 ||
+                    rebalance->num_partitions() > 4096)
+                unsupported("native keyed Rebalance needs a multi-bucket value-key layout");
+            for (const auto &key : rebalance->partition_expressions())
+                if (!key || exact<c::SortOrder>(*key) || !key->resolved() || !key->deterministic())
+                    unsupported("native keyed Rebalance requires resolved deterministic value keys");
         }
         if (const auto hash = c::CurrentAccess::get().cast<const c::RepartitionByExpression>(node)) {
             const bool explicit_count = hash->opt_num_partitions().has_value();

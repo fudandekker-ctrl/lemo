@@ -698,8 +698,10 @@ NativeShuffledPlanningRDD::GCArgs NativeShuffledPlanningRDD::prepare(execution::
         execution::PlanningBorrow<const execution::adaptive::ShuffleQueryStageExec>{};
     const bool round_robin = source && bool(access.cast<const catalyst::RoundRobinPartitioning>(source->routing_partitioning()));
     const bool rectangular_read = read && (read->is_local_read() || read->has_skewed_partition());
+    const bool keyed_rebalance = stage && source && source->hash_binding() && !read->is_local_read() &&
+        stage->shuffle()->shuffle_origin() == execution::exchange::ShuffleOrigin::REBALANCE_PARTITIONS_BY_COL;
     require(stage && stage->is_materialized() && source && stage->read_source() == source &&
-        (!rectangular_read || round_robin) &&
+        (!rectangular_read || round_robin || keyed_rebalance) &&
         (source->hash_binding() || source->range_binding() || round_robin ||
             access.cast<const catalyst::SinglePartition>(source->routing_partitioning())) &&
         same_attributes(read->output(), source->region()->output()),

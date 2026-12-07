@@ -610,7 +610,7 @@ Task35 输出 port 沿用 Task34 的有序复合键尾部编码，即使本任�
 
 图格式27在原 HashJoin scope2 上增加 `partition_pairs=true`，文本信封在分区键后追加 `native_partition_pairs 1`，protobuf NativeTaskFragment 使用新字段23。旧图格式18、scope9与Task27继续拒绝；不重排已有编号。Task最低能力为37，旧Worker36派发前不得接收该片段。
 
-仅接受两个来源、两个实际等值键、无宽 Join/聚合状态/窗口/Range/Union 等混合能力的普通 Inner 图。Worker 恢复实际 LP 后再次核验 Inner、Hash 分区资格和固定键；标志不授权 Outer 拆分。配对完整性由执行计划的 PartitionPairs(9) 读取集合证明；Task仍携带不可变的实际文件集合，不新增 Worker 调度权威。MapRange(10) 是 master 的 Shuffle 读取安排，供广播/MapPipeline probe 和终端 RoundRobin Local Read 使用。Worker 仍接收现有的已解析文件输入。
+仅接受两个来源、两个实际等值键、无宽 Join/聚合状态/窗口/Range/Union 等混合能力的普通 Inner 图。Worker 恢复实际 LP 后再次核验 Inner、Hash 分区资格和固定键；标志不授权 Outer 拆分。配对完整性由执行计划的 PartitionPairs(9) 读取集合证明；Task仍携带不可变的实际文件集合，不新增 Worker 调度权威。MapRange(10) 是 master 的 Shuffle 读取安排，供广播/MapPipeline probe 、终端 RoundRobin Local Read 和终端 Rebalance 热点拆分使用。Worker 仍接收现有的已解析文件输入。
 
 ## 格式26：完整执行区域
 
