@@ -34,16 +34,20 @@ def run_grouping_sets(*, assert_composition, client, db, execute_native, explain
     native_grouping_projection='user_id,GROUPING(user_id) AS mask,count(*) AS n'
     native_grouping_cases=[
         'SELECT '+native_grouping_projection+native_grouping_from+' GROUP BY ROLLUP(user_id)',
+        'SELECT '+native_grouping_projection+' FROM business.native_empty GROUP BY ROLLUP(user_id)',
         'SELECT '+native_grouping_projection+native_grouping_from+' GROUP BY GROUPING SETS ((user_id),(user_id),(),())',
+        "SELECT user_id,GROUPING(user_id) AS mask,count(*) AS n,"
+        "CAST(sum(CAST(COALESCE(CAST(amount AS TEXT),'seed') AS BIGINT)) "
+        "FILTER (WHERE CAST(COALESCE(CAST(amount AS TEXT),'seed') AS BIGINT)>0) AS BIGINT) AS total "
+        "FROM business.native_values WHERE amount IS NOT NULL GROUP BY GROUPING SETS ((user_id),(),())",
         'SELECT user_id,CAST(sum(amount) AS DECIMAL(38,0)) AS total'+native_grouping_from+' GROUP BY ROLLUP(user_id)',
         'SELECT user_id,total FROM (SELECT user_id,CAST(sum(amount) AS DECIMAL(38,0)) AS total'+native_grouping_from+' GROUP BY GROUPING SETS ((user_id),(),(user_id))) g',
+        'SELECT user_id,GROUPING(user_id) AS mask,count(DISTINCT amount) FILTER (WHERE amount>10) AS n,CAST(sum(DISTINCT amount) FILTER (WHERE amount>10) AS BIGINT) AS total,stddev_pop(amount::DOUBLE PRECISION) AS spread'+native_grouping_from+' GROUP BY ROLLUP(user_id) HAVING count(*)>0 ORDER BY mask,user_id NULLS LAST LIMIT 3',
         'SELECT * FROM (SELECT user_id,total,rank() OVER (PARTITION BY user_id ORDER BY total DESC) AS rk FROM (SELECT user_id,CAST(sum(amount) AS DECIMAL(38,0)) AS total'+native_grouping_from+' GROUP BY GROUPING SETS ((user_id),(),(user_id))) g) ranked WHERE rk<=2',
-        'SELECT '+native_grouping_projection+' FROM business.native_empty GROUP BY ROLLUP(user_id)',
         'SELECT count(*) AS n,CAST(sum(amount) AS BIGINT) AS total'+native_grouping_from+' GROUP BY GROUPING SETS ((),())',
         'SELECT count(*) AS n,CAST(sum(amount) AS BIGINT) AS total FROM business.native_empty GROUP BY GROUPING SETS ((),())',
         'SELECT count(*) AS n FROM business.native_empty GROUP BY ()',
         'SELECT user_id,amount,GROUPING(user_id,amount) AS forward,GROUPING(amount,user_id) AS reverse,count(*) AS n'+native_grouping_from+' GROUP BY CUBE(user_id,amount)',
-        'SELECT user_id,GROUPING(user_id) AS mask,count(DISTINCT amount) FILTER (WHERE amount>10) AS n,CAST(sum(DISTINCT amount) FILTER (WHERE amount>10) AS BIGINT) AS total,stddev_pop(amount::DOUBLE PRECISION) AS spread'+native_grouping_from+' GROUP BY ROLLUP(user_id) HAVING count(*)>0 ORDER BY mask,user_id NULLS LAST LIMIT 3',
         'SELECT '+native_grouping_projection+native_grouping_from+' GROUP BY user_id',
         'SELECT '+native_grouping_projection+native_grouping_from+' GROUP BY GROUPING SETS ((user_id))',
         'WITH a AS MATERIALIZED (SELECT '+native_grouping_projection+native_grouping_from+' GROUP BY ROLLUP(user_id)) SELECT user_id,mask,n FROM a',

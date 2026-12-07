@@ -809,38 +809,40 @@ Built compile_grouping_sets(const TableDefinition &fixed,bool empty,bool descrip
                 make<c::Alias>(bind_native_count_star(*connection)->to_aggregate_expression(),"rows")},cast<c::Aggregate>(logical)->child());
             rejects([&] { session->execute_plan(wrong); });
         }
-        const auto invalid=make<c::Aggregate>(c::LogicalPlan::Expressions{make<c::GroupingSets>(c::BaseGroupingSets::Groups{{input[0]}, {}, {}})},
+        const auto duplicate_totals=make<c::Aggregate>(c::LogicalPlan::Expressions{make<c::GroupingSets>(c::BaseGroupingSets::Groups{{input[0]}, {}, {}})},
             cast<c::Aggregate>(logical)->aggregate_expressions(),cast<c::Aggregate>(logical)->child());
-        rejects([&] { session->execute_plan(invalid); });
-        if(grouping_syntax) {
-            for(const auto &raw:std::vector<c::BaseGroupingSets::Groups>{{},{{input[0]},{input[1]}},{{input[0],input[1]}},{{input[0]},{}}}) {
-                c::Expression::Ptr refused=grouping_syntax==1?c::Expression::Ptr(make<c::Rollup>(raw)):
-                    c::Expression::Ptr(make<c::Cube>(raw));
-                const auto candidate=make<c::Aggregate>(c::LogicalPlan::Expressions{refused},
-                    cast<c::Aggregate>(logical)->aggregate_expressions(),cast<c::Aggregate>(logical)->child());
-                rejects([&] { session->execute_plan(candidate); });
-            }
-        }
+        const auto duplicate_plan=session->execute_plan(duplicate_totals)->logical();
+        check(duplicate_plan->exists([](const c::LogicalPlan::Ptr &node) {
+            return cast<c::Union>(node) && node->children().size()==3 &&
+                cast<c::Expand>(node->children().front()) &&
+                cast<c::Expand>(node->children().front())->projections().size()==3;
+        }), "duplicate empty grouping sets lost their independent markers");
         if(input[0]->nullable()) {
             const auto unsafe=input[0]->with_nullability(false);
             const auto malformed=make<c::Aggregate>(c::LogicalPlan::Expressions{
                 make<c::GroupingSets>(c::BaseGroupingSets::Groups{{unsafe},{}})},
                 c::Aggregate::AggregateList{unsafe,make<c::Alias>(bind_native_count_star(*connection)->to_aggregate_expression(),"rows")},
                 cast<c::Aggregate>(logical)->child());
-            rejects([&] { session->execute_plan(malformed)->analyzed(); });
+            check(session->execute_plan(malformed)->analyzed()->output()[0]->nullable(),
+                "GroupingSets accepted stale non-nullability for its output key");
         }
     }
     const auto original=logical->output();auto qe=session->execute_plan(logical);
     const auto analyzed=qe->analyzed();check(analyzed->output().size()==original.size() && analyzed->output()[0]->nullable(),
         "GroupingSets lost nullable total key or output positions");
-    for(size_t i=0;i<original.size();++i)check(analyzed->output()[i]->expr_id()==original[i]->expr_id() &&
-        analyzed->output()[i]->name()==original[i]->name() && analyzed->output()[i]->metadata()==original[i]->metadata(),
-        "GroupingSets changed the public output identity/metadata");
+    const auto prepared_output = qe->logical()->output();
+    for (size_t i = 0; i < original.size(); ++i) {
+        check(prepared_output[i]->expr_id() == original[i]->expr_id(),
+            "GroupingSets lowering changed a public output ExprId");
+        check(analyzed->output()[i]->name() == original[i]->name() &&
+            analyzed->output()[i]->metadata() == original[i]->metadata(),
+            "GroupingSets changed a public output name or metadata");
+    }
     const auto view=qe->to_rdd();auto native=cast<NativeBatchPlanningRDD>(cast<e::SQLPlanningRDD>(view)->sql_rdd());
     while(const auto narrow=cast<NativeNarrowPlanningRDD>(native))native=narrow->parent();
-    const auto united=cast<NativeUnionPlanningRDD>(native);
-    check(united && united->parents().size()==2 && united->get_num_partitions()==5,
-        "GroupingSets did not retain grouped/global Final partition domains");
+    const auto final=cast<NativeAggregatePlanningRDD>(native);
+    check(final && final->phase_binding()->phase()==c::AggregateMode::Final && final->get_num_partitions()==4,
+        "GroupingSets needs one grouped Final over the full grouping key");
     auto execution=lower_native_rdd_execution(view,{p::PlanId(122),0},p::SessionId(123));
     validate_plan(execution.query);
     if(with_grouping) {
