@@ -2395,7 +2395,7 @@ C++ [节点定义](../../modules/query/execution/include/lemo/execution/datasour
 
 已按当前谓词数组的顺序委托 delete_where，provider 成功后刷新缓存。空谓词列表仍由 provider 解释；含空槽的列表在删除前拒绝，以免歧义。生产策略和实际业务 provider 待接。 [现有夹具](../../modules/query/execution/tests/command_exec_test.cpp)已补对应委托、缺失或结果复用断言，未编译或运行。
 
-现有 SupportsDeleteV2 provider 接口仍接收只读 vector，OptimizeMetadataOnlyDeleteFromTable 与其默认 truncate 消费者沿原路径；本次不修改它们的公共签名，也不声称把新数组转成 vector 就保留了源数组可变别名。后续真实调用前仍需核对 provider 的数组交接语义。PG INSERT/限定 copy-on-write DELETE/UPDATE、Worker 写出及独立 metadata commit/回执底座独立，当前写入回调固定 DuckDB 规划、COMMAND/通用写入门禁和原运行证据范围不因 PP 定义改变。
+现有 SupportsDeleteV2 provider 接口仍接收只读 vector，OptimizeMetadataOnlyDeleteFromTable 与其默认 truncate 消费者沿原路径；本次不修改它们的公共签名，也不声称把新数组转成 vector 就保留了源数组可变别名。后续真实调用前仍需核对 provider 的数组交接语义。PG INSERT/限定 copy-on-write DELETE/UPDATE、Worker 写出及独立 metadata commit/回执底座独立，当前写入输入沿 C++ Spark 静态规划、COMMAND/通用写入门禁和原运行证据范围不因 PP 定义改变。
 
 原生诊断以 Table.name/能力标记和 Predicate.describe 展示当前数组内容，null 槽保留 null，不保证 JVM 字符串/JSON 字节一致。[定义断言](../../modules/query/execution/tests/command_exec_test.cpp)依据源 case-class 数组身份、TreeNode clone 和 Array 接口，覆盖三字段、数组空槽/固定长度/更新/浅复制/边界、共享与独立数组区别、槽位更新后的 PP clone/相等/hash、table/回调身份、空输出/表达式、空依赖及 mock 不调用 provider/回调。按用户要求未编译，亦未运行 C++ 断言；数组 GC、跨 owner 交接、真实删除与失败/缓存行为均未验收。
 

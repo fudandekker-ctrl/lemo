@@ -6,7 +6,7 @@
 
 ### 自有 LP 的局部语义绑定基础
 
-长期规划目标见 [Spark 框架与 DuckDB 语义](../design/planning/spark-framework.md)。默认生产入口采用 C++ Spark 规划，显式 DuckDB 规划保留兼容链；局部绑定服务归独立 [duckdb/semantic.hpp](../../modules/engine/duckdb/include/lemo/duckdb/semantic.hpp) 与 [实现](../../modules/engine/duckdb/src/semantic.cpp)，构建为 `lemo_duckdb_semantics`，该服务不调用 Parser 或全局 Planner/Optimizer。表达式定义快照/恢复归独立 [duckdb/expression_definition.hpp](../../modules/engine/duckdb/include/lemo/duckdb/expression_definition.hpp) 与 [实现](../../modules/engine/duckdb/src/expression_definition.cpp)，同属该语义库；兼容头 [native_planning/semantic.hpp](../../modules/query/native_planning/include/lemo/native_planning/semantic.hpp) 只保留兼容 include。原生 build 身份归 SDK 无关的 common/native_engine_identity.hpp，fragment 常量别名保持相同字节；内部环境与载荷的版本边界见下文。
+长期规划目标见 [Spark 框架与 DuckDB 语义](../design/planning/spark-framework.md)。生产入口统一采用 C++ Spark 规划；局部绑定服务归独立 [duckdb/semantic.hpp](../../modules/engine/duckdb/include/lemo/duckdb/semantic.hpp) 与 [实现](../../modules/engine/duckdb/src/semantic.cpp)，构建为 `lemo_duckdb_semantics`，该服务不调用 Parser 或全局 Planner/Optimizer。表达式定义快照/恢复归独立 [duckdb/expression_definition.hpp](../../modules/engine/duckdb/include/lemo/duckdb/expression_definition.hpp) 与 [实现](../../modules/engine/duckdb/src/expression_definition.cpp)，同属该语义库；兼容头 [native_planning/semantic.hpp](../../modules/query/native_planning/include/lemo/native_planning/semantic.hpp) 只保留兼容 include。原生 build 身份归 SDK 无关的 common/native_engine_identity.hpp，fragment 常量别名保持相同字节；内部环境与载荷的版本边界见下文。
 
 标量重载由固定 DuckDB FunctionBinder 选择，隐式转换保留在原生表达式；CAST/TRY_CAST 使用原生绑定，聚合使用原生 AggregateFunctionCatalogEntry/FunctionBinder，状态导出使用 ExportAggregateFunction。lemo 只取得类型、foldable/consistent/volatile/can_throw 等事实，NULL 性证明仍单独处理。常量计算交 ExpressionExecutor，拒绝输入依赖、非一致或易变表达式，原生转换/溢出异常向上传播。
 

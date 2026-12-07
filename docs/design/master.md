@@ -607,6 +607,8 @@ DAG 的 `prepare` 回调覆盖候选准备与安装。回调抛出失败或取�
 
 上游依据为 Spark 4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的 [AdaptiveSparkPlanExec.cleanUpAndThrowException](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/AdaptiveSparkPlanExec.scala#L825) 及 [AdaptiveQueryExecSuite 的 SPARK-47148](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala#L854)。采用先尽力取消其他 Stage、再传播原始错误的顺序；Lemo 以现有查询停止标志和发送门适配后台 TaskScheduler 的交接边界。`control_test` 增加普通失败、取消、readiness 撤回异常和同宿主健康查询推进断言。本次未编译、未运行这些断言或 Spark 上游测试。
 
+现有围栏断言由 `master_control_recovery` 的 `preparation_failure_fence` 触发生产 `submit_ready` 准备边界，覆盖普通错误、取消、readiness 撤回失败及同宿主健康查询推进。该夹具登记的是尚未派发的兄弟 TaskSet，没有实际执行 Coordinator 的多对象安装，也没有制造已进入发送许可的工作。剩余验证须分别覆盖输出/布局安装后的异常、DAG 与 NativeJob 交接异常、已有发送或结果回调的排空，并观察原始错误、未新增派发/选择、本地退出和 Registry 的未确认关闭责任；正常候选拒绝须有继续执行的对照。故障注入沿测试夹具提供，不在生产路径新增开关。已有断言的运行结果与这些尚未补齐的组合场景分别记录，不能据边界断言存在关闭完整安装验证。
+
 异常后的诊断允许观察已完成安装步骤，但不授权再执行。更强的事务安装、逐步失败注入覆盖及状态不可再访问的证明仍需独立设计/验证；跨进程接续或持久链重放属于待明确目标，须另行规定状态持久化、接管与围栏机制。
 
 这里采用 Spark 的查询级串行计划采用与物化前缀复用原则，不把 AQE、DAG、Shuffle 和 Job 建成一个跨对象回滚事务。首个收敛范围仅是 Shuffle 布局增量采用；Coordinator、NativeJob、DAG 与有效计划版本的既有交接继续保留，不能由该增量宣称完整安装原子性或全部失败步骤已验收。源码与测试断言已接入，最终组合尚未编译、未运行验证。

@@ -1,6 +1,6 @@
 # PG frontend 整体设计
 
-本文细化[总体设计](README.md)的前端职责：PG 完成协议、会话、解析绑定、权限和改写；adapter 交接 owned 查询语义；master 使用固定 DuckDB 规划内核并完成分布式规划；Worker 执行固定片段。实际支持与限制见[能力矩阵](../development/capabilities.md)。
+本文细化[总体设计](README.md)的前端职责：PG 完成协议、会话、解析绑定、权限和改写；adapter 交接 owned 查询语义；master 沿 C++ Spark 链完成全局规划，并使用固定 DuckDB 绑定计算语义；Worker 执行固定片段。实际支持与限制见[能力矩阵](../development/capabilities.md)。
 
 ## 1. 目标和边界
 
