@@ -20,6 +20,9 @@ public:
     bool stateful() const override { return true; }
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::BIGINT; }
     std::string node_name() const override { return "monotonically_increasing_id"; }
+    std::string arg_string(int32_t) const override { return {}; }
+    std::string code_arguments() const override { return {}; }
+    JsonFields json_fields() const override { return {}; }
 protected:
     bool same_parameters(const Expression &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
