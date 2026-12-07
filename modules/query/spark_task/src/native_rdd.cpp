@@ -395,8 +395,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffle_exchan
     auto range_binding=range?range_shuffle(node):NativeRangeShuffleBinding::Ptr{};
     const auto round_robin = access.cast<const c::RoundRobinPartitioning>(node->output_partitioning());
     const bool ordinary_round_robin = round_robin && round_robin->num_partitions() > 1 &&
-        node->shuffle_origin() == e::exchange::ShuffleOrigin::REBALANCE_PARTITIONS_BY_NONE &&
-        !node->advisory_partition_size();
+        node->shuffle_origin() == e::exchange::ShuffleOrigin::REBALANCE_PARTITIONS_BY_NONE;
     require(single || hash || (range && range_binding) || ordinary_round_robin,
         "native Shuffle requires Single, Hash, completed Range or unkeyed RoundRobin");
     if(range_binding) {

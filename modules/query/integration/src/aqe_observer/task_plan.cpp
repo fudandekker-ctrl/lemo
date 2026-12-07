@@ -12,8 +12,7 @@
 namespace lemo {
 namespace e = execution;
 namespace aq = execution::adaptive;
-e::PlanningBorrow<const e::joins::ShuffledHashJoinExec> terminal_source_skew_join(
-        e::PlanningOwnerAccess &access,e::SparkPlan::Ptr plan) {
+e::SparkPlan::Ptr terminal_row_local_input(e::PlanningOwnerAccess &access,e::SparkPlan::Ptr plan) {
     while (access.cast<const e::ProjectExec>(plan) || access.cast<const e::FilterExec>(plan)) {
         const auto expressions=plan->expressions();
         if (std::any_of(expressions.begin(),expressions.end(),[](const auto &expr) {
@@ -21,7 +20,12 @@ e::PlanningBorrow<const e::joins::ShuffledHashJoinExec> terminal_source_skew_joi
             })) return {};
         plan=plan->children().at(0);
     }
-    const auto join=access.cast<const e::joins::ShuffledHashJoinExec>(plan);
+    return plan;
+}
+
+e::PlanningBorrow<const e::joins::ShuffledHashJoinExec> terminal_source_skew_join(
+        e::PlanningOwnerAccess &access,e::SparkPlan::Ptr plan) {
+    const auto join=access.cast<const e::joins::ShuffledHashJoinExec>(terminal_row_local_input(access,plan));
     return join && join->is_skew_join() ? join : e::PlanningBorrow<const e::joins::ShuffledHashJoinExec>{};
 }
 

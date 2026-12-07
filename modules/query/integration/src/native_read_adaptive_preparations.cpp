@@ -12,6 +12,7 @@
 #include "lemo/execution/sql_execution_rdd.hpp"
 #include "lemo/execution/subquery.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/cli/native_aqe_task_plan.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/execution/scalar_subquery.hpp"
 #include "lemo/execution/window/window_exec_base.hpp"
@@ -44,7 +45,6 @@ bool ordinary_round_robin(e::SparkPlan::Ptr plan) {
     auto access = e::CurrentAccess::get();
     const auto exchange = access.cast<const e::exchange::ShuffleExchangeExec>(plan);
     return exchange && exchange->shuffle_origin() == e::exchange::ShuffleOrigin::REBALANCE_PARTITIONS_BY_NONE &&
-        !exchange->advisory_partition_size() &&
         bool(access.cast<const c::RoundRobinPartitioning>(exchange->output_partitioning()));
 }
 bool keyed_rebalance(e::SparkPlan::Ptr plan) {
@@ -67,17 +67,11 @@ bool terminal_rectangular_read(e::PlanningBorrow<const a::AQEShuffleReadExec> re
         return false;
     const auto &specs = read->partition_specs();
     if (specs.empty()) return false;
-    const bool split_reducer = read->has_skewed_partition();
-    const bool partial_mapper = bool(dynamic_cast<const e::PartialMapperPartitionSpec *>(specs.front().get()));
     std::vector<ShuffleReadRectangle> ranges;
     ranges.reserve(specs.size());
     for (const auto &spec : specs) {
-        const bool supported = split_reducer ?
-            dynamic_cast<const e::PartialReducerPartitionSpec *>(spec.get()) ||
-                dynamic_cast<const e::CoalescedPartitionSpec *>(spec.get()) :
-            partial_mapper ? bool(dynamic_cast<const e::PartialMapperPartitionSpec *>(spec.get())) :
-                bool(dynamic_cast<const e::CoalescedMapperPartitionSpec *>(spec.get()));
-        if (!supported) return false;
+        // Coverage is a property of the selected coordinates, independent
+        // of the source rule that supplied each immutable spec.
         const auto range = e::shuffle_partition_range(*spec, maps, reducers);
         if (range.first_map == range.end_map || range.first_reducer == range.end_reducer) return false;
         ranges.push_back({uint32_t(range.first_map),uint32_t(range.end_map),
@@ -421,11 +415,12 @@ NativeAdaptivePlanServices::Rules NativeReadPreparedServices::preprocessing_rule
 }
 bool NativeReadPreparedServices::supports_prepared_reads(e::SparkPlan::Ptr plan) const {
     auto access = e::CurrentAccess::get(); bool supported = true;
+    const auto terminal_input=terminal_row_local_input(access,plan);
     plan->foreach([&](const auto &node) {
         const auto read = access.cast<const a::AQEShuffleReadExec>(node);
         if (!read) return;
         if (read->is_local_read() || read->has_skewed_partition()) {
-            supported = supported && read == plan && terminal_rectangular_read(read);
+            supported = supported && read == terminal_input && terminal_rectangular_read(read);
             return;
         }
         const auto stage = access.cast<const a::ShuffleQueryStageExec>(read->child());
@@ -594,7 +589,8 @@ namespace lemo {
 bool supports_native_read_preparation_aqe(e::SparkPlan::Ptr plan) {
     auto access = e::CurrentAccess::get();
     bool has_range = false, supported = bool(plan);
-    const bool root_rebalance = ordinary_round_robin(plan) || keyed_rebalance(plan);
+    const auto terminal_input=terminal_row_local_input(access,plan);
+    const bool root_rebalance = ordinary_round_robin(terminal_input) || keyed_rebalance(terminal_input);
     size_t exchanges = 0;
     std::vector<std::string> rejected;
     const auto reject = [&](std::string reason) {
@@ -617,7 +613,7 @@ bool supports_native_read_preparation_aqe(e::SparkPlan::Ptr plan) {
             if (!access.cast<const c::RangePartitioning>(partitioning) &&
                 !access.cast<const c::HashPartitioning>(partitioning) &&
                 !access.cast<const c::SinglePartition>(partitioning) &&
-                !(root_rebalance && node == plan)) reject("other Shuffle partitioning");
+                !(root_rebalance && node == terminal_input)) reject("other Shuffle partitioning");
         }
     });
     capture_log([&] {

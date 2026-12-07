@@ -950,12 +950,11 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
                 unsupported("native read Shuffle only supports Repartition(1, shuffle=true)");
         }
         if (const auto rebalance = c::CurrentAccess::get().cast<const c::RebalancePartitions>(node)) {
-            if (rebalance->partition_expressions().empty() || rebalance->num_partitions() < 2 ||
-                    rebalance->num_partitions() > 4096)
-                unsupported("native keyed Rebalance needs a multi-bucket value-key layout");
+            if (rebalance->num_partitions() < 2 || rebalance->num_partitions() > 4096)
+                unsupported("native Rebalance needs a multi-bucket layout");
             for (const auto &key : rebalance->partition_expressions())
                 if (!key || exact<c::SortOrder>(*key) || !key->resolved() || !key->deterministic())
-                    unsupported("native keyed Rebalance requires resolved deterministic value keys");
+                    unsupported("native Rebalance requires resolved deterministic value keys");
         }
         if (const auto hash = c::CurrentAccess::get().cast<const c::RepartitionByExpression>(node)) {
             const bool explicit_count = hash->opt_num_partitions().has_value();

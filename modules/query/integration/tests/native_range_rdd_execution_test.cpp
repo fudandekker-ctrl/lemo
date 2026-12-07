@@ -827,13 +827,15 @@ void prepared_round_robin_local_read(const Directory &directory) {
     const auto written = oracle.Query("COPY (SELECT * FROM (VALUES (NULL::BIGINT),(1),(1),(2)) t(value)) TO " +
         sql_string(file.string()) + " (FORMAT PARQUET)");
     check(!written->HasError(), "Local Shuffle Read fixture source creation failed");
-    enum class Scenario { Ordinary, Local, Loss, Cancel, Rebalance, KeyedRebalance };
+    enum class Scenario { Ordinary, Local, Loss, Cancel, Rebalance, KeyedRebalance, FilteredRebalance };
     for (const auto &[maps,scenario] : std::vector<std::pair<int,Scenario>>{
             {3,Scenario::Ordinary},{5,Scenario::Ordinary},
             {3,Scenario::Local},{5,Scenario::Local},
-            {3,Scenario::Loss},{5,Scenario::Loss},{5,Scenario::Cancel},{3,Scenario::Rebalance},{3,Scenario::KeyedRebalance}}) {
+            {3,Scenario::Loss},{5,Scenario::Loss},{5,Scenario::Cancel},
+            {3,Scenario::Rebalance},{3,Scenario::KeyedRebalance},{3,Scenario::FilteredRebalance}}) {
         const bool keyed = scenario == Scenario::KeyedRebalance;
-        const bool split = keyed || scenario == Scenario::Rebalance;
+        const bool filtered = scenario == Scenario::FilteredRebalance;
+        const bool split = keyed || filtered || scenario == Scenario::Rebalance;
         const bool local = !split && scenario != Scenario::Ordinary;
         const auto fixed = discover_parquet_table(std::vector<fs::path>(size_t(maps),file));
         auto runtime = NativePlanningRuntime::create_native_safe();
@@ -850,11 +852,13 @@ void prepared_round_robin_local_read(const Directory &directory) {
                 });
             const auto provider = make_native_fixed_read_builder(access,{{"local_input",fixed}},split);
             const auto input = build_catalyst_query(connection,test::scan_query_fixture("local_input",fixed),provider);
-            const c::LogicalPlan::Ptr repartition = keyed ?
-                c::LogicalPlan::Ptr(make<c::RebalancePartitions>(c::LogicalPlan::Expressions{input->output()[0]},input,
+            c::LogicalPlan::Ptr repartition = keyed || filtered ?
+                c::LogicalPlan::Ptr(make<c::RebalancePartitions>(
+                    keyed ? c::LogicalPlan::Expressions{input->output()[0]} : c::LogicalPlan::Expressions{}, input,
                     std::optional<int32_t>{},std::optional<int64_t>{1},c::PartitionExpressionOptions{4})) :
                 c::LogicalPlan::Ptr(make<c::RepartitionByExpression>(c::LogicalPlan::Expressions{}, input,
                     std::optional<int32_t>{},std::optional<int64_t>{},c::PartitionExpressionOptions{4}));
+            if (filtered) repartition=make<c::Filter>(make<c::IsNotNull>(input->output()[0]),repartition);
             auto experimental = make<sql::ExperimentalMethods>();
             experimental->set_extra_optimizations({make<PreparedSingleInput>(repartition)});
             roots.catalog = access.export_root(make_bound_native_read_catalog(access));
@@ -873,7 +877,7 @@ void prepared_round_robin_local_read(const Directory &directory) {
         conf->set_conf_string("spark.sql.adaptive.optimizeSkewsInRebalancePartitions.enabled",split?"true":"false");
         // Each map emits one row per reducer. All nonempty Parquet blocks
         // exceed one byte, so the source rule keeps each mapper separate.
-        conf->set_conf_string("spark.sql.adaptive.advisoryPartitionSizeInBytes",keyed?"64MB":"1");
+        conf->set_conf_string("spark.sql.adaptive.advisoryPartitionSizeInBytes",keyed || filtered?"64MB":"1");
         const auto configuration = [](e::PlanningOwnerAccess &) {
             NativeReadPlanningConfiguration value;
             value.source_preparation_aqe = true;
@@ -980,7 +984,7 @@ void prepared_round_robin_local_read(const Directory &directory) {
         }
         const auto actual = "SELECT value FROM read_parquet(" + sql_string(delivered.artifact.string()) + ")";
         const auto expect = "SELECT value FROM read_parquet(" + sql_string(file.string()) + ") CROSS JOIN range(" +
-            std::to_string(maps) + ")";
+            std::to_string(maps) + ")" + (filtered ? " WHERE value IS NOT NULL" : "");
         const auto compared = oracle.Query("(" + actual + " EXCEPT ALL " + expect + ") UNION ALL (" +
             expect + " EXCEPT ALL " + actual + ")");
         check(!compared->HasError() && compared->RowCount() == 0,

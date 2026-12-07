@@ -6,6 +6,7 @@ namespace lemo {
 // Normalize source Stage/read wrappers for the existing native Task comparison.
 // This does not choose or install an adaptive plan or retain a planning object.
 execution::SparkPlan::Ptr native_adaptive_task_plan(execution::PlanningOwnerAccess &, execution::SparkPlan::Ptr);
+execution::SparkPlan::Ptr terminal_row_local_input(execution::PlanningOwnerAccess &, execution::SparkPlan::Ptr);
 // Finds the Result's Join through row-local operators which cannot change its input domain.
 execution::PlanningBorrow<const execution::joins::ShuffledHashJoinExec> terminal_source_skew_join(
     execution::PlanningOwnerAccess &, execution::SparkPlan::Ptr);
