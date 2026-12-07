@@ -195,6 +195,25 @@ void view_metadata_contract(const fs::path &root) {
         replacement.document().at("schemas").size() == 1 &&
         replacement.document().at("version-log").size() == 2,
         "view replacement preserves the base, appends history, and reuses the schema");
+    const auto changed_properties = unwrap(replacement.UpdateProperties({{"view.schemaMode", "COMPENSATION"}}, {"comment"}));
+    auto expected_properties_only = replacement.document();
+    expected_properties_only["properties"] = {{"view.schemaMode", "COMPENSATION"}};
+    check(changed_properties.document() == expected_properties_only,
+        "view property update preserves current version, SQL and history");
+    check(!replacement.UpdateProperties({{"comment", "contradiction"}}, {"comment"}),
+        "view property update accepted the same key in updates and removals");
+
+    auto rolled_back = replacement.document();
+    rolled_back["current-version-id"] = 1;
+    rolled_back["version-log"].push_back({{"version-id", 1}, {"timestamp-ms", 3}});
+    const auto rolled_back_view = unwrap(ViewMetadata::Parse(rolled_back.dump()));
+    const auto compacted_properties = unwrap(rolled_back_view.UpdateProperties({{"version.history.num-entries", "1"}}));
+    check(compacted_properties.document().at("current-version-id") == 1 &&
+        compacted_properties.document().at("versions").size() == 1 &&
+        compacted_properties.document().at("versions").front().at("version-id") == 1 &&
+        compacted_properties.document().at("version-log").size() == 1,
+        "view property retention protects an older current version");
+
     MetadataIO io;
     const auto path = (root / "view-v2.metadata.json").string();
     ok(replacement.Write(io, path));

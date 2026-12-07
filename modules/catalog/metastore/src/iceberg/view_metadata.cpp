@@ -100,10 +100,13 @@ Status expire_versions(Json &document) {
     auto &versions = document.at("versions");
     if (versions.size() <= static_cast<size_t>(history_size)) return {};
 
-    // This builder adds exactly one version, which becomes current. Keep
-    // that version and the latest remaining IDs, like Iceberg's builder.
-    std::sort(versions.begin(), versions.end(), [](const Json &left, const Json &right) {
-        return metadata_id(left.at("version-id")) > metadata_id(right.at("version-id"));
+    // The current version may be older than the highest ID after a rollback.
+    const auto current = metadata_id(document.at("current-version-id"));
+    std::sort(versions.begin(), versions.end(), [current](const Json &left, const Json &right) {
+        const auto left_id = metadata_id(left.at("version-id"));
+        const auto right_id = metadata_id(right.at("version-id"));
+        if (left_id == current || right_id == current) return left_id == current && right_id != current;
+        return left_id > right_id;
     });
     versions.erase(versions.begin() + history_size, versions.end());
     std::set<int32_t> retained;
@@ -226,6 +229,22 @@ Result<ViewMetadata> ViewMetadata::Replace(const Schema &schema, const Definitio
         }
     }
     ICEBERG_RETURN_UNEXPECTED(append_version(next, schema, definition));
+    return ViewMetadata(std::move(next));
+}
+
+Result<ViewMetadata> ViewMetadata::UpdateProperties(const std::map<std::string, std::string> &updates,
+        const std::set<std::string> &removals) const {
+    auto next = document_;
+    auto properties = next.value("properties", Json::object());
+    for (const auto &[key, value] : updates) {
+        if (removals.contains(key))
+            return ValidationFailed("cannot set and remove the same Iceberg view property");
+        properties[key] = value;
+    }
+    for (const auto &key : removals) properties.erase(key);
+    if (properties.empty()) next.erase("properties");
+    else next["properties"] = std::move(properties);
+    ICEBERG_RETURN_UNEXPECTED(expire_versions(next));
     return ViewMetadata(std::move(next));
 }
 

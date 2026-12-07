@@ -5,6 +5,7 @@
 #include <nlohmann/json.hpp>
 
 #include <map>
+#include <set>
 
 namespace lemo::metadata {
 // Iceberg view metadata v1. Metadata files are immutable; the catalog head is
@@ -27,6 +28,8 @@ public:
     enum class PropertyUpdate { Merge, Replace, RefreshDefinition };
     iceberg::Result<ViewMetadata> Replace(const iceberg::Schema &, const Definition &,
         const std::map<std::string, std::string> &properties = {}, PropertyUpdate = PropertyUpdate::Merge) const;
+    iceberg::Result<ViewMetadata> UpdateProperties(const std::map<std::string, std::string> &updates,
+        const std::set<std::string> &removals = {}) const;
     iceberg::Result<std::string> Serialize() const;
     iceberg::Status Write(iceberg::FileIO &, const std::string &file) const;
     std::string uuid() const;
