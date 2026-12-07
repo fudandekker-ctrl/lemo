@@ -1836,6 +1836,15 @@ NativeSourceReplanPrefix.registry_bindings 只在原规划 owner 借用这些见
 
 已有 native_aqe_rdd_execution_test 的非连续 mapper TaskId 场景，证明当前 coalesce 后 selected_inputs 使用已接纳 mapper 域并仍认证原 lowering dependency；该断言不能算作 PartialMapper/PartialReducer 执行验收。本轮只读相关断言，未运行。
 
+<a id="aqe-round-robin-prerequisite"></a>
+#### RoundRobin Shuffle 前置包
+
+前置包的源码接线覆盖多分区、无键且未指定分区数的 REPARTITION，使用原 Native RDD/Task lowering 和 Worker 输出，运行验收待完成。首批以 AQE 关闭的普通执行为边界。AQE 的独立 Exchange 准备入口当前只接 Single、普通 Hash 或已完成的 Range reader，Local Shuffle Read 接入时仍需补齐该入口。单 Hash source AQE 入口要求分组 Final，无法覆盖本场景。入口依据见 [Exchange 准备](../../modules/query/integration/src/native_read_adaptive_preparations.cpp)和[单 Hash source AQE](../../modules/query/integration/src/native_adaptive_plan_services.cpp)。
+
+固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [ShuffleExchangeExec](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/ShuffleExchangeExec.scala#L354) 使用稳定 mapper 分区身份决定起点，逐行轮转。多分区在启用 `sortBeforeRepartition` 时先做分区内排序，关闭排序时标记顺序敏感。首包须证明补算保持逐桶内容，沿用 DuckDB 的 Task 内计算与现有 Attempt/选中输出权威。Lemo 由现有 Worker Task 在 DuckDB 内按所有输出列做 ASC NULLS FIRST 排序，使用稳定 Task ID 派生起桶，以独立桶号向量交给原 Parquet writer。首批准入有符号整数、布尔和无排序规则的 VARCHAR；其它类型保守拒绝。Task114 参与 Worker 能力准入。Spark 的 [SPARK-35650 用例](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala#L2072) 验证同类 REPARTITION 能在后续 AQE 采用 Local Shuffle Read。上游测试未运行。
+
+前置包以 AQE 关闭时的真实 Worker 执行为出口，核对分区数、含 NULL 和重复行的结果多重集、输入顺序改变后补算的逐桶结果，以及既有 Gather/Hash/Range 路径。通过后复用同一个生产入口验收下述 mapper 读取包。带键分区、倾斜拆分和 Worker 位置偏好另行处理。
+
 <a id="aqe-local-read-minimal-design"></a>
 #### 单输入 local read 最小方案
 

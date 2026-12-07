@@ -59,7 +59,7 @@ Gather 表达的完整域要求可以由已有分布满足，保存图不要求�
 
 [保存 codec](../../../modules/query/plan/src/plan_codec.cpp)以 `LEMO_EXECUTION_PLAN VERSION` 开头，依次保存 query、DuckDBHash 分区规则、结果 Stage、策略说明、固定 snapshots、result_port 和 Stage 集合。Stage 必须携带 native_plan。
 
-Task 保存 task ID、原生变体/逻辑分区身份和精确输入集合。输入按 producer（Stage/Task/partition/port）、empty 或 uri 编码，始终保存 range 标志；输入端口包含 kind、Exchange、输入索引及 read_group 标志。读取种类接受 Source(0)、Narrow(1)、Shuffle(2)、Broadcast(3)、Gather(4)、PartitionPairs(9)、MapRange(10)；旧 skew 读取编号 5..8 废弃、不复用，内存校验和解码均拒绝。PartitionPairs 要求图格式26的实际 Inner Join 资格，逐桶核对不交叠左子集与每组右侧完整覆盖；MapRange 仅允许广播/MapPipeline 的 probe，保持完整且不重复的块覆盖，不继承原 Hash/顺序属性。TableOutput 和 Range 读取继续由原生图合同校验。
+Task 保存 task ID、原生变体/逻辑分区身份和精确输入集合。输入按 producer（Stage/Task/partition/port）、empty 或 uri 编码，始终保存 range 标志；输入端口包含 kind、Exchange、输入索引及 read_group 标志。读取种类接受 Source(0)、Narrow(1)、Shuffle(2)、Broadcast(3)、Gather(4)、PartitionPairs(9)、MapRange(10)；旧 skew 读取编号 5..8 废弃、不复用，内存校验和解码均拒绝。PartitionPairs 要求图格式26的实际 Inner Join 资格，逐桶核对不交叠左子集与每组右侧完整覆盖；MapRange 仅允许广播/MapPipeline 的 probe，保持完整且不重复的块覆盖，不继承原 Hash/顺序属性。TableOutput 和 Range 读取继续由原生图合同校验。 RoundRobin Exchange(4) 使用无键、多桶的普通 Shuffle 读取，生产端要求 RoundRobin 输出布局(3)，不授予 Hash 共置或 Range 顺序属性。
 
 native_variants、shuffle_reads 始终显式保存（可为空），不接纳 physical_read；Exchange 和 Task 输出键统一保存有序字段 ID 列表，Single/Broadcast/Gather 为空，单列 Hash/Range 为一列，复合 Hash 为多列。不补全旧占位或转换旧表示。输入完整性、分区证明及 AQE 修订校验保持。
 

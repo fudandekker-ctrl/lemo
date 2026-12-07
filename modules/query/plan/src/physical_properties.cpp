@@ -289,6 +289,10 @@ public:
         c.requirements = {any(node.inputs().front().port)};
         const auto &spec = node.parameters();
         if (spec.mode == ExchangeMode::Gather) { establish_single(c); return; }
+        if (spec.mode == ExchangeMode::RoundRobin) {
+            c.output.partitioning.partitions = spec.buckets;
+            return;
+        }
         if (spec.mode == ExchangeMode::Broadcast) {
             c.output.partitioning.kind = PartitioningKind::Replicated;
             c.output.partitioning.partitions = 1;

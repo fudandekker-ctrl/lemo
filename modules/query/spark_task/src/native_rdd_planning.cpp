@@ -174,7 +174,8 @@ NativeBatchPlanningRDD::BaseGCArgs NativeBatchPlanningRDD::prepare_base(executio
                 (access.cast<const execution::exchange::ShuffleExchangeExec>(region) &&
                  (access.cast<const catalyst::SinglePartition>(region->output_partitioning()) ||
                   access.cast<const catalyst::HashPartitioning>(region->output_partitioning()) ||
-                  access.cast<const catalyst::RangePartitioning>(region->output_partitioning())) &&
+                  access.cast<const catalyst::RangePartitioning>(region->output_partitioning()) ||
+                  access.cast<const catalyst::RoundRobinPartitioning>(region->output_partitioning())) &&
                  !access.cast<const NativeCollectLimitPlanningRDD>(inputs[i])),
                 "partition input requires a qualified narrow, collection or Exchange consumer");
         if (!cartesian_map && find_native_one_row_input(*inputs[i]))
@@ -660,6 +661,10 @@ void validate_shuffle(execution::PlanningOwnerAccess &access, execution::SparkPl
         require(hash && dynamic_cast<const rdd::PartitionIdPassthrough *>(dependency->partitioner().get()) &&
             hash->num_partitions() == handle->num_partitions(), "native Hash declaration partitioner differs");
         hash_binding->validate(*hash, parent->region()->output(), core->input_schema());
+    } else if (const auto round_robin = access.cast<const catalyst::RoundRobinPartitioning>(exchange->output_partitioning())) {
+        require(round_robin->num_partitions() > 1 && handle->num_partitions() == round_robin->num_partitions() &&
+            dynamic_cast<const rdd::PartitionIdPassthrough *>(dependency->partitioner().get()),
+            "native RoundRobin declaration partitioner differs");
     } else require(access.cast<const catalyst::SinglePartition>(exchange->output_partitioning()) &&
         dynamic_cast<const rdd::ConstantPartitioner *>(dependency->partitioner().get()) && handle->num_partitions() == 1,
         "native Single declaration partitioner differs");

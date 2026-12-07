@@ -38,6 +38,7 @@ struct NativeJobShuffleCapture {
     bool hash_partitioned = false;
     bool range_partitioned = false;
     std::shared_ptr<NativeCartesianMapRDD> cartesian_map;
+    bool round_robin = false;
 };
 struct NativeJobBroadcastCapture {
     std::shared_ptr<NativeBatchRDD> build;

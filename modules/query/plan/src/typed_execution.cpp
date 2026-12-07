@@ -891,7 +891,8 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                 auto output = std::find_if(task.output_ports.begin(),task.output_ports.end(),[&](const auto &o) { return o.port == exchange.port; });
                 require(output != task.output_ports.end(), "exchange has no output contract");
                 if (partitioned_exchange(exchange.kind))
-                    require(partitioned_output(output->layout) && output->layout==(exchange.kind==ExchangeKind::Range?OutputLayout::Range:OutputLayout::Hash) && output->buckets == exchange.buckets && output->key_fields == exchange.key_fields, "exchange/task layout mismatch");
+                    require(partitioned_output(output->layout) && output->layout==(exchange.kind==ExchangeKind::Range?OutputLayout::Range:
+                        exchange.kind==ExchangeKind::RoundRobin?OutputLayout::RoundRobin:OutputLayout::Hash) && output->buckets == exchange.buckets && output->key_fields == exchange.key_fields, "exchange/task layout mismatch");
                 else require(output->layout == OutputLayout::Single && !output->partition, "broadcast/gather block layout mismatch");
             }
             for (const auto &output : task.output_ports)
@@ -1176,7 +1177,7 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
             std::optional<std::tuple<uint32_t,uint32_t,uint32_t,uint32_t>> grouped_domain;
             std::set<uint32_t> grouped_buckets;
             for (const auto &exchange : stage.exchanges)
-                require(exchange.kind == ExchangeKind::Hash || exchange.kind == ExchangeKind::Gather || exchange.kind == ExchangeKind::Broadcast || (exchange.kind==ExchangeKind::Range && stage.native_fragment->range && stage.native_fragment->range->role==NativeRangeRole::Route),
+                require(exchange.kind == ExchangeKind::Hash || exchange.kind == ExchangeKind::RoundRobin || exchange.kind == ExchangeKind::Gather || exchange.kind == ExchangeKind::Broadcast || (exchange.kind==ExchangeKind::Range && stage.native_fragment->range && stage.native_fragment->range->role==NativeRangeRole::Route),
                     "unsupported native exchange kind");
             for (const auto &task : stage.tasks) {
                 const auto &contract = plan_native_fragment(stage, task).partitioning;
@@ -1713,6 +1714,7 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                 if (input.shuffle) {
                     const auto &domain = shared_domains.check(input);
                     require(port.exchange == domain.exchange && port.kind != PartitionReadKind::Narrow &&
+                        (domain.kind != ExchangeKind::RoundRobin || port.kind == PartitionReadKind::Shuffle) &&
                         (((port.kind == PartitionReadKind::Shuffle || port.kind == PartitionReadKind::PartitionPairs || port.kind == PartitionReadKind::MapRange) && partitioned_exchange(domain.kind)) ||
                         (port.kind == PartitionReadKind::Broadcast && (domain.kind == ExchangeKind::Broadcast || domain.kind == ExchangeKind::Hash)) ||
                         (port.kind == PartitionReadKind::Gather && domain.kind == ExchangeKind::Gather) ||
@@ -1737,6 +1739,8 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                     auto exchange = exchanges.find(port.exchange);
                     require(exchange != exchanges.end() && exchange->second.first == ref.stage_id && exchange->second.second.port == ref.port, "read exchange identity mismatch");
                     const auto kind = exchange->second.second.kind;
+                    require(kind != ExchangeKind::RoundRobin || port.kind == PartitionReadKind::Shuffle,
+                        "RoundRobin requires ordinary full-mapper bucket reads");
                     require(((port.kind == PartitionReadKind::Shuffle || port.kind==PartitionReadKind::PartitionPairs || port.kind==PartitionReadKind::MapRange) && partitioned_exchange(kind)) ||
                         (port.kind == PartitionReadKind::Broadcast && (kind == ExchangeKind::Broadcast || kind == ExchangeKind::Hash)) ||
                         (port.kind == PartitionReadKind::Gather && kind == ExchangeKind::Gather) ||

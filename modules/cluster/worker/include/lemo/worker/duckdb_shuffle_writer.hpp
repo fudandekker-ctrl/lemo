@@ -16,6 +16,7 @@ public:
     ~DuckDBShuffleWriter();
     void set_file_metadata(const std::map<std::string, std::string> &metadata);
     void append(duckdb_data_chunk chunk);
+    void append_round_robin(duckdb_data_chunk chunk, uint32_t &next_bucket);
     void append_range(duckdb_data_chunk chunk, const NativeRangeContract &range);
     void append_range_map(duckdb_data_chunk chunk, const NativeRangeMapSpec &range);
     std::vector<OutputFile> finish(std::vector<std::string> *hashes = nullptr, std::vector<MaterializedShuffleBlock> *blocks = nullptr);

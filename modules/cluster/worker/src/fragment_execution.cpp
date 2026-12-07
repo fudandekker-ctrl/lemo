@@ -29,6 +29,7 @@
 #include <duckdb/planner/logical_operator.hpp>
 #include <duckdb/planner/operator/logical_extension_operator.hpp>
 #include <duckdb/planner/operator/logical_copy_to_file.hpp>
+#include <duckdb/planner/operator/logical_order.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/execution/physical_plan_generator.hpp>
 #include <duckdb/common/vector/flat_vector.hpp>
@@ -507,7 +508,13 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
     const bool native_copy=!native_storage && native_setting && std::string_view(native_setting)=="1" &&
         single_result && spec.output_ports.size()==1 && !table_output && spec.sparse_shuffle &&
         !consolidated && port.layout==OutputLayout::Hash && port.buckets>1;
-    const bool sinks = region && !native_copy && !native_storage;
+    const bool round_robin = port.layout == OutputLayout::RoundRobin;
+    if (round_robin && (!single_result || spec.output_ports.size() != 1 || table_output || port.buckets < 2))
+        throw std::invalid_argument("RoundRobin requires one ordinary Shuffle output");
+    // The sorted stream must reach the router in order, including across chunks.
+    const bool sinks = region && !native_copy && !native_storage && !round_robin;
+    const uint64_t mapper = spec.identity.task_id;
+    uint32_t next_bucket = round_robin ? uint32_t(((mapper * 2654435761ULL) ^ (mapper >> 16)) % port.buckets) : 0;
     const auto copy_directory=temporary/"native-copy";
     if (native_copy) {
         const auto disk_setting=lemo::get_environment("LEMO_WORKER_SHUFFLE_OUTPUT_DISK_BYTES");
@@ -596,6 +603,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
         }
         const auto &leaf=leaves.at(output); auto &writer=*writers.at(output);
         const auto chunk=reinterpret_cast<duckdb_data_chunk>(&native);
+        if (round_robin) { writer.append_round_robin(chunk, next_bucket); return; }
         if(is_native_range_map(leaf)) {writer.append_range_map(chunk,*range_map);return;}
         if(leaf.range && leaf.range->role==NativeRangeRole::Route) { writer.append_range(chunk,*leaf.range); return; }
         if(std::none_of(native.data.begin(),native.data.end(),[](const auto &v){return native_value_codec_type(v.GetType());}))
@@ -658,7 +666,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
     if(is_native_range_sample(*task_native_fragment(spec)))sample_spec=computation && computation->range_sample() ?
         *computation->range_sample():decode_native_range_sample(*task_native_fragment(spec)).sample;
     std::unique_ptr<NativeRangeSampleState> range_sample;
-    DuckDBPlan plan{[fragment = *task_native_fragment(spec), inputs = std::move(inputs),writers,runtime_inputs,&executor,&append,&set_native_metadata,&spec,sinks,computation,&now,&ns,&bind_ns,trace,native_copy,native_storage,&copy_directory,&port,&leaves,&range_sample,&sample_spec](duckdb::Connection &connection) {
+    DuckDBPlan plan{[fragment = *task_native_fragment(spec), inputs = std::move(inputs),writers,runtime_inputs,&executor,&append,&set_native_metadata,&spec,sinks,computation,&now,&ns,&bind_ns,trace,native_copy,native_storage,&copy_directory,&port,&leaves,&range_sample,&sample_spec,round_robin](duckdb::Connection &connection) {
         const auto bind_begin = now();
         if(runtime_inputs)executor.initialize_shared("shuffle-input-files-v1",[&] {
             auto &fs=duckdb::FileSystem::GetFileSystem(*connection.context);
@@ -677,6 +685,25 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
         if(runtime_inputs && !runtime_inputs->scan_keys.empty())prepare_native_scan_filters(connection);
         if(fragment.offset || fragment.rank)bind_native_task_partition(*root,spec.identity.task_id);
         root->ResolveOperatorTypes();
+        if (round_robin) {
+            const auto &schema = leaves.at(port.port).output_schema;
+            const auto columns = root->GetColumnBindings();
+            if (schema.empty() || columns.size() != schema.size() || root->types.size() != schema.size())
+                throw std::invalid_argument("RoundRobin output width mismatch");
+            d::vector<d::BoundOrderByNode> orders;
+            for (size_t i = 0; i < columns.size(); ++i) {
+                const auto &type = root->types[i];
+                if (!round_robin_field(schema[i]) ||
+                    (type.id() == d::LogicalTypeId::VARCHAR && !d::StringType::GetCollation(type).empty()))
+                    throw std::invalid_argument("RoundRobin output has no deterministic scalar ordering");
+                orders.emplace_back(d::OrderType::ASCENDING, d::OrderByNullType::NULLS_FIRST,
+                    d::make_uniq<d::BoundColumnRefExpression>(type, columns[i]));
+            }
+            auto sorted = d::make_uniq<d::LogicalOrder>(std::move(orders));
+            sorted->children.push_back(std::move(root));
+            sorted->ResolveOperatorTypes();
+            root = std::move(sorted);
+        }
         if (native_copy) {
             connection.context->RunFunctionInTransaction([&] {
                 root=native_shuffle_copy(connection,std::move(root),leaves.at(port.port).output_schema,port,copy_directory);
@@ -686,7 +713,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
         return root;
 
     }};
-    plan.preserve_input_order = native_fragment_requires_input_order(*task_native_fragment(spec));
+    plan.preserve_input_order = round_robin || native_fragment_requires_input_order(*task_native_fragment(spec));
     if (native_storage) plan.statement = [&](d::Connection &connection, d::unique_ptr<d::LogicalOperator> root) {
         const auto &schema = leaves.at(port.port).output_schema;
         const auto expected = decode_duckdb_schema(schema);

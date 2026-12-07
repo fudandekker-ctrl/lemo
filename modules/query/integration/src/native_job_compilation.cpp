@@ -199,7 +199,8 @@ std::shared_ptr<const NativeJobCompilation> capture_native_job_compilation(
             if(exchange.id==capture.exchange) {
                 require(!(capture.hash_partitioned && capture.range_partitioned) &&
                     exchange.kind==(capture.range_partitioned?ExchangeKind::Range:
-                        capture.hash_partitioned?ExchangeKind::Hash:ExchangeKind::Gather) &&
+                        capture.hash_partitioned?ExchangeKind::Hash:
+                        capture.round_robin?ExchangeKind::RoundRobin:ExchangeKind::Gather) &&
                     exchange.buckets==(capture.cartesian_map?1U:uint32_t(capture.shuffle->handle()->num_partitions())) &&
                     (!capture.cartesian_map || (!capture.hash_partitioned && !capture.range_partitioned)),
                     "native Job actual Shuffle differs from final EP Exchange");

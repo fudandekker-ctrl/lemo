@@ -113,14 +113,14 @@ struct Built {
     std::weak_ptr<NativePlanningRuntime> runtime;
     size_t cbo_scans = 0;
 };
-Built compile(const TableDefinition &fixed,bool outer_project,bool hash=false,bool owner_call=false) {
+Built compile(const TableDefinition &fixed,bool outer_project,bool hash=false,bool owner_call=false,bool round_robin=false) {
     if (!owner_call) {
         e::PlanningHeapHost host;std::optional<Built> result;
-        host.invoke([&](e::PlanningOwnerAccess &) {auto binding=util::ThreadContext::bind_root();result.emplace(compile(fixed,outer_project,hash,true));});
+        host.invoke([&](e::PlanningOwnerAccess &) {auto binding=util::ThreadContext::bind_root();result.emplace(compile(fixed,outer_project,hash,true,round_robin));});
         host.collect();host.close();result->owner_closed=true;return std::move(*result);
     }
     auto access=e::CurrentAccess::get();
-    const uint32_t buckets=hash?16:1;
+    const uint32_t buckets=hash?16:round_robin?4:1;
     auto runtime=NativePlanningRuntime::create_native_safe();
     auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
         NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
@@ -128,6 +128,10 @@ Built compile(const TableDefinition &fixed,bool outer_project,bool hash=false,bo
     auto connection_owner=NativeReadConnectionAttachment::create(std::make_unique<d::Connection>(runtime->database()));
     auto connection=connection_owner.get();
     auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
+    if (round_robin) {
+        conf->set_conf_string("spark.sql.adaptive.enabled", "false");
+        conf->set_conf_string("spark.sql.shuffle.partitions", "4");
+    }
     auto catalog=make_bound_native_read_catalog(access);
     NativeReadSessionOptions options;
     auto session=NativeReadSession::create(access,connection_owner,catalog,make<Hints>(),c::NativeSQLConfLease::acquire(conf),
@@ -148,6 +152,8 @@ Built compile(const TableDefinition &fixed,bool outer_project,bool hash=false,bo
     c::LogicalPlan::Ptr wide;
     if(hash) wide=make<c::RepartitionByExpression>(c::LogicalPlan::Expressions{
         input_attributes[1],input_attributes[0],input_attributes[1]},logical,int32_t(buckets));
+    else if (round_robin) wide=make<c::RepartitionByExpression>(c::LogicalPlan::Expressions{}, logical,
+        std::optional<int32_t>{}, std::optional<int64_t>{}, c::PartitionExpressionOptions{int32_t(buckets)});
     else wide=make<c::Repartition>(1,true,logical);
     if(outer_project) {
         auto attrs=wide->output();
@@ -175,7 +181,7 @@ Built compile(const TableDefinition &fixed,bool outer_project,bool hash=false,bo
         check(partition && partition->index()==int32_t(bucket) && partition->spec()==shuffle->partition_specs()[bucket],
             "native Shuffle partition index/spec identity changed");
     }
-    if(!hash)e::require_single_coalesced_spec(*shuffle->partition_specs()[0]);
+    if(!hash && !round_robin)e::require_single_coalesced_spec(*shuffle->partition_specs()[0]);
     shuffle->handle()->validate(shuffle->dependency());
     check(shuffle->dependency()->rdd()==shuffle->parent()->native_core() && shuffle->dependencies()->size()==1 &&
         shuffle->dependencies()->at(0).get()==shuffle->dependency().get() &&
@@ -228,7 +234,10 @@ Built compile(const TableDefinition &fixed,bool outer_project,bool hash=false,bo
         const auto binding=shuffle->hash_binding();
         check(binding && binding->input_ordinals()==expected_ordinals && binding->key_expr_ids()==expected_expr_ids,
             "Hash binding differs from selected keys/actual parent ordinals or ExprIds");
-    } else check(!shuffle->hash_binding() &&
+    } else if (round_robin) check(!shuffle->hash_binding() &&
+        bool(std::dynamic_pointer_cast<const rdd::PartitionIdPassthrough>(shuffle->dependency()->partitioner())),
+        "RoundRobin must preserve its reducer domain without hash keys");
+    else check(!shuffle->hash_binding() &&
         bool(std::dynamic_pointer_cast<const rdd::ConstantPartitioner>(shuffle->dependency()->partitioner())),
         "Gather lost ConstantPartitioner or acquired a Hash binding");
     const auto coalesced=std::dynamic_pointer_cast<const rdd::CoalescedPartitioner>(shuffle->partitioner());
@@ -257,7 +266,7 @@ Built compile(const TableDefinition &fixed,bool outer_project,bool hash=false,bo
         if(stage.id==compiled.query.result_stage)reducer=&stage;else producer=&stage;
     }
     check(producer && reducer && producer->tasks.size()==3 && reducer->tasks.size()==buckets &&
-        producer->exchanges.size()==1 && producer->exchanges[0].kind==(hash?ExchangeKind::Hash:ExchangeKind::Gather) &&
+        producer->exchanges.size()==1 && producer->exchanges[0].kind==(hash?ExchangeKind::Hash:round_robin?ExchangeKind::RoundRobin:ExchangeKind::Gather) &&
         producer->exchanges[0].buckets==buckets,"real Shuffle changed source/map/reducer topology");
     check(reducer->native_fragment && reducer->native_fragment->output_schema==storage &&
         producer->native_fragment && producer->native_fragment->output_schema==shuffle->input_schema(),
@@ -266,7 +275,7 @@ Built compile(const TableDefinition &fixed,bool outer_project,bool hash=false,bo
     for(uint32_t bucket=0;bucket<buckets;++bucket) {
         const auto &task=reducer->tasks[bucket];
         check(task.id==bucket && task.partition_id==bucket && task.input_ports.size()==1 &&
-            task.input_ports[0].kind==(hash?PartitionReadKind::Shuffle:PartitionReadKind::Gather) &&
+            task.input_ports[0].kind==(hash || round_robin?PartitionReadKind::Shuffle:PartitionReadKind::Gather) &&
             task.input_ports[0].exchange==producer->exchanges[0].id && task.inputs.size()==1,
             "Shuffle lost its reducer coordinates or expanded compact map inputs");
         const auto &input=task.inputs[0];
@@ -279,7 +288,7 @@ Built compile(const TableDefinition &fixed,bool outer_project,bool hash=false,bo
     }
     for(const auto &map:producer->tasks) {
         check(!map.inputs.empty() && map.input_ports.size()==1,"map source port was lost");
-        check(map.output_ports.size()==1 && map.output_ports[0].layout==(hash?OutputLayout::Hash:OutputLayout::Single) &&
+        check(map.output_ports.size()==1 && map.output_ports[0].layout==(hash?OutputLayout::Hash:round_robin?OutputLayout::RoundRobin:OutputLayout::Single) &&
             map.output_ports[0].buckets==buckets && map.output_ports[0].key_fields==expected_keys,
             "map output layout differs from the sealed Shuffle contract");
         for(const auto &file:map.inputs)check(!file.producer && !file.shuffle,"ordinary Filter/Project was materialized");
@@ -1805,16 +1814,16 @@ void run_expand(const Directory &directory) {
         check(selected_attempts==3,"Expand changed its actual source Task count");
     }
 }
-void run(const Directory &directory,bool hash) {
+void run(const Directory &directory,bool hash,bool round_robin=false) {
     DuckDBExecutor oracle((directory.path/"oracle").string());
     auto a=directory.path/"a.parquet",b=directory.path/"b.parquet";
     oracle.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,10::BIGINT),(1,NULL),(2,20),(2,20))t(key,value)) TO "+sql_string(a.string())+" (FORMAT PARQUET)");
     oracle.query("COPY (SELECT * FROM (VALUES (2::BIGINT,20::BIGINT),(3,30),(NULL,40))t(key,value)) TO "+sql_string(b.string())+" (FORMAT PARQUET)");
     auto fixed=discover_parquet_table({a,b,a});fixed.snapshot=SourceSnapshot{"gather-source",11,"hdfs://nn/gather-11.json",42};
-    auto compiled=compile(fixed,true,hash);
+    auto compiled=compile(fixed,true,hash,false,round_robin);
     check(compiled.owner_closed && compiled.runtime.expired(),
         "encoded EP retained Session/runtime/source owner instead of Task value bytes");
-    auto bare=compile(fixed,false,hash);
+    auto bare=compile(fixed,false,hash,false,round_robin);
     check(bare.owner_closed && bare.runtime.expired(),"bare Exchange EP retained planner owners");
     // Fault injection needs file-backed producer blocks, rather than deleting
     // logical names whose bytes are still retained in the Worker output store.
@@ -1912,7 +1921,9 @@ void run(const Directory &directory,bool hash) {
     for(unsigned iteration=0;iteration<3;++iteration) {
         const bool bare_exchange=iteration==2;
         const auto &plan=bare_exchange?bare.execution.query:compiled.execution.query;
-        test::RegisteredCoordinator coordinator(directory.path/("query-"+std::to_string(iteration)),workers);
+        NetworkOptions options;
+        if (round_robin) options.aqe_enabled = false;
+        test::RegisteredCoordinator coordinator(directory.path/("query-"+std::to_string(iteration)),workers,options);
         auto output=coordinator.execute(plan);
         auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
         auto expected="SELECT value,key"+std::string(bare_exchange?"":",key")+" FROM "+source+" WHERE key>0";
@@ -1921,7 +1932,7 @@ void run(const Directory &directory,bool hash) {
             "actual network Gather/replay changed NULL values, duplicate-file multiplicity or projection ordinals");
         unsigned selected=0;
         for(const auto &attempt:coordinator.attempts())if(attempt.state=="selected")++selected;
-        check(selected==(hash?19U:4U),"original Worker dispatch did not select the exact map/reducer domain");
+        check(selected==(hash?19U:round_robin?7U:4U),"original Worker dispatch did not select the exact map/reducer domain");
     }
 
 }
@@ -1967,7 +1978,15 @@ int main(int argc,char **argv) {
                 run_left_join(selected,0,true,false,false,false,false,false,build_left,true);
                 selected.success=true;
             }
-        } else if(nested_full_join)run_left_join(directory,0,true,false,false,true,false,true);else if(broadcast_build_left_join)run_left_join(directory,0,true,false,false,false,false,false,true);else if(nested_build_left_join)run_left_join(directory,0,true,false,false,true,false,false,true);else if(full_join)run_left_join(directory,0,false,false,false,false,false,true);else if(nested_right_join)run_left_join(directory,0,true,false,false,true,true);else if(broadcast_right_join)run_left_join(directory,0,true,false,false,false,true);else if(right_join)run_left_join(directory,0,false,false,false,false,true);else if(merge_semi_join || merge_anti_join)run_left_join(directory,merge_semi_join?1:2,false,false,true);else if(nested_semi_join || nested_anti_join)run_left_join(directory,nested_semi_join?1:2,true,false,false,true);else if(nested_left_join)run_left_join(directory,0,true,true,false,true);else if(nested_join)run_left_join(directory,0,true,false,false,true);else if(merge_left_join)run_left_join(directory,0,false,true,true);else if(merge_join)run_left_join(directory,0,false,false,true);else if(broadcast_semi_join || broadcast_anti_join)run_left_join(directory,broadcast_semi_join?1:2,true);else if(broadcast_left_join)run_left_join(directory,0,true,true);else if(broadcast_join)run_left_join(directory,0,true);else if(semi_join || anti_join)run_left_join(directory,semi_join?1:2);else if(left_join)run_left_join(directory);else if(join)run_join(directory);else if(global_sort || local_sort)run_sort(directory,global_sort);else if(expand)run_expand(directory);else run(directory,hash);directory.success=true;
+        } else if(nested_full_join)run_left_join(directory,0,true,false,false,true,false,true);else if(broadcast_build_left_join)run_left_join(directory,0,true,false,false,false,false,false,true);else if(nested_build_left_join)run_left_join(directory,0,true,false,false,true,false,false,true);else if(full_join)run_left_join(directory,0,false,false,false,false,false,true);else if(nested_right_join)run_left_join(directory,0,true,false,false,true,true);else if(broadcast_right_join)run_left_join(directory,0,true,false,false,false,true);else if(right_join)run_left_join(directory,0,false,false,false,false,true);else if(merge_semi_join || merge_anti_join)run_left_join(directory,merge_semi_join?1:2,false,false,true);else if(nested_semi_join || nested_anti_join)run_left_join(directory,nested_semi_join?1:2,true,false,false,true);else if(nested_left_join)run_left_join(directory,0,true,true,false,true);else if(nested_join)run_left_join(directory,0,true,false,false,true);else if(merge_left_join)run_left_join(directory,0,false,true,true);else if(merge_join)run_left_join(directory,0,false,false,true);else if(broadcast_semi_join || broadcast_anti_join)run_left_join(directory,broadcast_semi_join?1:2,true);else if(broadcast_left_join)run_left_join(directory,0,true,true);else if(broadcast_join)run_left_join(directory,0,true);else if(semi_join || anti_join)run_left_join(directory,semi_join?1:2);else if(left_join)run_left_join(directory);else if(join)run_join(directory);else if(global_sort || local_sort)run_sort(directory,global_sort);else if(expand)run_expand(directory);else {
+            run(directory,hash);
+            if (!hash) {
+                Directory cyclic;
+                run(cyclic,false,true);
+                cyclic.success=true;
+            }
+        }
+        directory.success=true;
         std::cout<<"Native QueryExecution "<<(expand?"Expand":nested_full_join?"BroadcastNestedLoopFullOuterJoin":broadcast_build_left_join?"BroadcastInnerBuildLeftJoin":nested_build_left_join?"BroadcastNestedLoopInnerBuildLeftJoin":full_join?"FullOuterJoin":nested_right_join?"BroadcastNestedLoopRightOuterJoin":broadcast_right_join?"BroadcastRightOuterJoin":right_join?"RightOuterJoin":merge_semi_join?"SortMergeLeftSemiJoin":merge_anti_join?"SortMergeLeftAntiJoin":merge_left_join?"SortMergeLeftOuterJoin":nested_semi_join?"BroadcastNestedLoopLeftSemiJoin":nested_anti_join?"BroadcastNestedLoopLeftAntiJoin":nested_left_join?"BroadcastNestedLoopLeftOuterJoin":nested_join?"BroadcastNestedLoopInnerJoin":merge_join?"SortMergeInnerJoin":broadcast_semi_join?"BroadcastLeftSemiJoin":broadcast_anti_join?"BroadcastLeftAntiJoin":broadcast_left_join?"BroadcastLeftOuterJoin":broadcast_join?"BroadcastInnerJoin":semi_join?"LeftSemiJoin":anti_join?"LeftAntiJoin":left_join?"LeftOuterJoin":join?"ShuffledJoin":global_sort?"SingleSort":local_sort?"LocalSort":hash?"Hash":"Gather")<<" EP and two-Worker network replay passed\n";return 0;
     } catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
 }

@@ -14,7 +14,8 @@ namespace lemo {
 
 inline constexpr uint32_t ordered_inner_join_lineage_protocol = 110;
 inline constexpr uint32_t ordered_mark_join_protocol = 113;
-inline constexpr uint32_t current_task_protocol = ordered_mark_join_protocol;
+inline constexpr uint32_t round_robin_task_protocol = 114;
+inline constexpr uint32_t current_task_protocol = round_robin_task_protocol;
 
 struct TaskIdentity {
     std::string query_id;
@@ -45,8 +46,15 @@ struct TaskInputPort {
     uint32_t port = 0;
     std::vector<uint32_t> inputs;
 };
-enum class OutputLayout { Single, Hash, Range };
-inline bool partitioned_output(OutputLayout layout) { return layout==OutputLayout::Hash || layout==OutputLayout::Range; }
+enum class OutputLayout { Single, Hash, Range, RoundRobin };
+inline bool partitioned_output(OutputLayout layout) { return layout==OutputLayout::Hash || layout==OutputLayout::Range || layout==OutputLayout::RoundRobin; }
+// Scalar types whose native binary ordering can distinguish different output
+// values. Floating point and encoded containers need a separate tie contract.
+inline bool round_robin_field(const ColumnField &field) {
+    return field.type.kind == TypeKind::Boolean || field.type.kind == TypeKind::TinyInt ||
+        field.type.kind == TypeKind::SmallInt || field.type.kind == TypeKind::Integer ||
+        field.type.kind == TypeKind::BigInt || field.type.kind == TypeKind::Varchar;
+}
 struct TaskOutputPort {
     uint32_t port = 0;
     OutputLayout layout = OutputLayout::Single;

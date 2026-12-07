@@ -53,9 +53,10 @@ uint32_t ReadDomainBinder::attach_exchange(const e::PlanningBorrow<const NativeS
     }
     const auto id=next_exchange++;
     const uint32_t range_key=range_binding?shuffle->input_schema().at(range_binding->keys().front().column_index).id:0;
-    job_shuffles.push_back({shuffle->typed_core(),id,bool(hash),bool(range_binding)});
-    maps.exchanges.emplace_back(id,0,range_binding?ExchangeKind::Range:hash?ExchangeKind::Hash:ExchangeKind::Gather,buckets,range_key,fields);
-    for(auto &part:maps.partitions) part.output_ports={{0,range_binding?OutputLayout::Range:hash?OutputLayout::Hash:OutputLayout::Single,buckets,0,range_key,fields}};
+    const bool round_robin = bool(e::CurrentAccess::get().cast<const c::RoundRobinPartitioning>(shuffle->routing_partitioning()));
+    job_shuffles.push_back({shuffle->typed_core(),id,bool(hash),bool(range_binding),{},round_robin});
+    maps.exchanges.emplace_back(id,0,range_binding?ExchangeKind::Range:hash?ExchangeKind::Hash:round_robin?ExchangeKind::RoundRobin:ExchangeKind::Gather,buckets,range_key,fields);
+    for(auto &part:maps.partitions) part.output_ports={{0,range_binding?OutputLayout::Range:hash?OutputLayout::Hash:round_robin?OutputLayout::RoundRobin:OutputLayout::Single,buckets,0,range_key,fields}};
     if(range_binding) {
         NativeRangeMapSpec spec;spec.input_partitions=uint32_t(shuffle->parent()->get_num_partitions());
         spec.buckets=buckets;spec.keys=range_binding->keys();spec.bounds=range_binding->partitioner().range_bounds();
@@ -96,7 +97,8 @@ void ReadDomainBinder::shuffle_read(size_t region,uint32_t computation,pc::Compu
         uint32_t(interval->start_reducer_index),0};
     input.shuffle=SharedShuffleRead{0,uint32_t(maps.partitions.size()),uint32_t(interval->end_reducer_index)};
     const auto slot=uint32_t(task.inputs.size());task.inputs.push_back(std::move(input));
-    task.input_ports.push_back({port,{slot},(shuffle->hash_binding() || shuffle->range_binding())?PartitionReadKind::Shuffle:PartitionReadKind::Gather,exchange});
+    task.input_ports.push_back({port,{slot},(shuffle->hash_binding() || shuffle->range_binding() ||
+        e::CurrentAccess::get().cast<const c::RoundRobinPartitioning>(shuffle->routing_partitioning()))?PartitionReadKind::Shuffle:PartitionReadKind::Gather,exchange});
 
 }
 } // namespace lemo::native_rdd_execution_detail

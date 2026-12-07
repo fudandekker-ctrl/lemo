@@ -5,7 +5,7 @@
 #include <functional>
 
 namespace lemo {
-enum class DependencyKind { Narrow, HashExchange, Gather, Broadcast, RangeExchange };
+enum class DependencyKind { Narrow, HashExchange, Gather, Broadcast, RangeExchange, RoundRobinExchange };
 } // namespace lemo
 
 // Native physical-plan derivation.

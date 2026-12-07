@@ -1087,6 +1087,8 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                         spec.keys.push_back(ref);
                         spec.range_order.push_back({ref,key.descending,key.nulls_first,column.comparison});
                     }
+                } else if (e::CurrentAccess::get().cast<const c::RoundRobinPartitioning>(shuffle->routing_partitioning())) {
+                    spec.mode = p::ExchangeMode::RoundRobin;
                 } else spec.mode=p::ExchangeMode::Gather;
                 request.kind=p::PhysicalNodeKind::Exchange;request.selected_node=std::make_shared<p::ExchangeNode>(description,spec);
             } else {

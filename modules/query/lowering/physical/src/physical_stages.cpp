@@ -359,16 +359,17 @@ struct ComputationContext : VisitContext {
         const auto &spec = node.parameters();
         const auto exchange_id = next_exchange++;
         const bool hash = spec.mode == ExchangeMode::Hash;
-        const auto kind = hash ? ExchangeKind::Hash :
+        const bool round_robin = spec.mode == ExchangeMode::RoundRobin;
+        const auto kind = hash ? ExchangeKind::Hash : round_robin ? ExchangeKind::RoundRobin :
             spec.mode == ExchangeMode::Broadcast ? ExchangeKind::Broadcast : ExchangeKind::Gather;
-        stage->exchanges = {{exchange_id, 0, kind, hash ? spec.buckets : 1, key, keys}};
+        stage->exchanges = {{exchange_id, 0, kind, hash || round_robin ? spec.buckets : 1, key, keys}};
         for (auto &task : stage->partitions)
-            task.output_ports = {{0, hash ? OutputLayout::Hash : OutputLayout::Single,
-                hash ? spec.buckets : 1, 0, key, keys}};
+            task.output_ports = {{0, hash ? OutputLayout::Hash : round_robin ? OutputLayout::RoundRobin : OutputLayout::Single,
+                hash || round_robin ? spec.buckets : 1, 0, key, keys}};
         const OutputRef ref{node.id(), node.outputs().front().port};
         PhysicalStageOutput output; output.rdd = partitioned.output(ref).id;
         output.stage = stage->id; output.exchange = exchange_id;
-        output.read_kind = hash ? PartitionReadKind::Shuffle :
+        output.read_kind = hash || round_robin ? PartitionReadKind::Shuffle :
             spec.mode == ExchangeMode::Broadcast ? PartitionReadKind::Broadcast : PartitionReadKind::Gather;
         output.shared_maps = PhysicalStageOutput::SharedMaps{static_cast<uint32_t>(stage->partitions.size()),
             std::min_element(stage->partitions.begin(),stage->partitions.end(),[](const auto &a,const auto &b) {return a.id < b.id;})->id};
@@ -383,7 +384,9 @@ struct ComputationContext : VisitContext {
         require(next_computation <= 10000 && next_exchange <= 10000, "Exchange Stage count limit");
         if (range_exchange(node)) return;
         const auto &spec = node.parameters();
-        if (spec.mode != ExchangeMode::Hash && spec.mode != ExchangeMode::Gather && spec.mode != ExchangeMode::Broadcast)
+        const bool round_robin = spec.mode == ExchangeMode::RoundRobin;
+        const bool partitioned = spec.mode == ExchangeMode::Hash || round_robin;
+        if (!partitioned && spec.mode != ExchangeMode::Gather && spec.mode != ExchangeMode::Broadcast)
             throw PhysicalCapabilityUnavailable("Stage Exchange mode is not connected");
         uint32_t key = 0;
         std::vector<uint32_t> keys;
@@ -404,6 +407,7 @@ struct ComputationContext : VisitContext {
             if (keys.size() == 1) { key = keys.front(); keys.clear(); }
             result.execution.partition_count = std::max(result.execution.partition_count, spec.buckets);
         }
+        if (round_robin) result.execution.partition_count = std::max(result.execution.partition_count, spec.buckets);
         if (exchange_writer(node, key, keys)) return;
         const auto producer = node.inputs().front().producer;
         const auto &parent = result.outputs.at(producer);
@@ -414,18 +418,18 @@ struct ComputationContext : VisitContext {
         std::vector<FragmentPortBinding> ports; register_computation(stage, requested, ports);
         require(ports.size() == 1, "Exchange map requires one input");
         const auto exchange_id = next_exchange++;
-        const auto exchange_kind = spec.mode == ExchangeMode::Hash ? ExchangeKind::Hash :
+        const auto exchange_kind = spec.mode == ExchangeMode::Hash ? ExchangeKind::Hash : round_robin ? ExchangeKind::RoundRobin :
             spec.mode == ExchangeMode::Broadcast ? ExchangeKind::Broadcast : ExchangeKind::Gather;
         stage.exchanges = {{exchange_id, 0, exchange_kind,
-            spec.mode == ExchangeMode::Hash ? spec.buckets : 1, key, keys}};
+            partitioned ? spec.buckets : 1, key, keys}};
         const OutputRef ref{node.id(), node.outputs().front().port};
         PhysicalStageOutput output; output.rdd = partitioned.output(ref).id; output.stage = stage.id; output.exchange = exchange_id;
-        output.read_kind = spec.mode == ExchangeMode::Hash ? PartitionReadKind::Shuffle :
+        output.read_kind = partitioned ? PartitionReadKind::Shuffle :
             spec.mode == ExchangeMode::Broadcast ? PartitionReadKind::Broadcast : PartitionReadKind::Gather;
         for (auto partition : partitioned.output(producer).partitions) {
             ComputationPartition task; task.id = partition; input(task, ports.front().native_port, parent, partition);
-            task.output_ports = {{0, spec.mode == ExchangeMode::Hash ? OutputLayout::Hash : OutputLayout::Single,
-                spec.mode == ExchangeMode::Hash ? spec.buckets : 1, 0, key, keys}};
+            task.output_ports = {{0, spec.mode == ExchangeMode::Hash ? OutputLayout::Hash : round_robin ? OutputLayout::RoundRobin : OutputLayout::Single,
+                partitioned ? spec.buckets : 1, 0, key, keys}};
             stage.partitions.push_back(std::move(task));
         }
         output.shared_maps = PhysicalStageOutput::SharedMaps{static_cast<uint32_t>(stage.partitions.size()),

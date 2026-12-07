@@ -53,8 +53,8 @@ struct PlanInputPort {
     // dependency. Coverage and ownership apply to the original dependency.
     std::optional<uint32_t> read_group = {};
 };
-enum class ExchangeKind { Hash, Broadcast, Gather, Range };
-inline bool partitioned_exchange(ExchangeKind kind) { return kind==ExchangeKind::Hash || kind==ExchangeKind::Range; }
+enum class ExchangeKind { Hash, Broadcast, Gather, Range, RoundRobin };
+inline bool partitioned_exchange(ExchangeKind kind) { return kind==ExchangeKind::Hash || kind==ExchangeKind::Range || kind==ExchangeKind::RoundRobin; }
 struct PlanExchange {
     uint32_t id = 0;
     uint32_t port = 0;

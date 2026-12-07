@@ -54,7 +54,8 @@ void validate_computation_graph(const PhysicalComputationPlan &plan) {
         }
         require(!record.partitions.empty() || record.exchanges.empty() ||
             std::all_of(record.exchanges.begin(), record.exchanges.end(), [&](const auto &exchange) {
-                return exchange.kind == ExchangeKind::Hash || exchange.kind == ExchangeKind::Gather ||
+                return exchange.kind == ExchangeKind::Hash || exchange.kind == ExchangeKind::RoundRobin ||
+                    exchange.kind == ExchangeKind::Gather ||
                     (exchange.kind == ExchangeKind::Range && record.range_map &&
                      record.range_map->input_partitions == 0 && record.range_map->buckets == 1 &&
                      record.range_map->bounds.empty());

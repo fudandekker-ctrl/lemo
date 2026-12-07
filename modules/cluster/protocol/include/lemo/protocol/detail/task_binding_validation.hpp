@@ -47,6 +47,9 @@ template<class Binding, class Require> void validate(const NativeTaskFragment &c
             require(output.buckets == 1 && output.key_fields.empty(), "invalid native Single output");
         else {
             require(leaf.format_version >= 2 && (output.layout == OutputLayout::Hash ||
+                (output.layout == OutputLayout::RoundRobin && spec.output_ports.size() == 1 &&
+                 !spec.table_output && !spec.result_port && !leaf.range && !leaf.output_schema.empty() &&
+                 output.buckets > 1 && std::all_of(leaf.output_schema.begin(),leaf.output_schema.end(),round_robin_field)) ||
                 (output.layout == OutputLayout::Range && leaf.range && leaf.range->role == NativeRangeRole::Route &&
                  output.buckets == leaf.range->buckets)) && output.buckets && output.buckets <= 4096,
                 "unsupported native partitioned output");

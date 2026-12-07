@@ -393,7 +393,12 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffle_exchan
     auto hash = access.cast<const c::HashPartitioning>(node->output_partitioning());
     auto range = access.cast<const c::RangePartitioning>(node->output_partitioning());
     auto range_binding=range?range_shuffle(node):NativeRangeShuffleBinding::Ptr{};
-    require(single || hash || (range && range_binding), "native Shuffle requires Single, Hash or completed Range preparation");
+    const auto round_robin = access.cast<const c::RoundRobinPartitioning>(node->output_partitioning());
+    const bool ordinary_round_robin = round_robin && round_robin->num_partitions() > 1 &&
+        node->shuffle_origin() == e::exchange::ShuffleOrigin::REBALANCE_PARTITIONS_BY_NONE &&
+        !node->advisory_partition_size();
+    require(single || hash || (range && range_binding) || ordinary_round_robin,
+        "native Shuffle requires Single, Hash, completed Range or unkeyed RoundRobin");
     if(range_binding) {
         range_binding->validate();
         require(range_binding->parent()->native_core()==parent->native_core(),"Range Shuffle input changed after sampling");
@@ -401,12 +406,22 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffle_exchan
     require((range_binding || node->child()->fast_equals(*parent->region())) && same_attributes(node->output(), parent->region()->output()),
         "native Gather parent does not match physical input");
     const auto schema = native_rdd_task_output_schema(*parent);
+    if (ordinary_round_robin) {
+        const auto attributes = parent->region()->output();
+        require(!schema.empty() && schema.size() == attributes.size() &&
+            std::all_of(schema.begin(),schema.end(),round_robin_field) &&
+            std::all_of(attributes.begin(),attributes.end(),[](const auto &attribute) {
+                const auto type = attribute->data_type();
+                return type.id() != duckdb::LogicalTypeId::VARCHAR || duckdb::StringType::GetCollation(type).empty();
+            }), "native RoundRobin requires a deterministically sortable scalar output");
+    }
     NativeHashShuffleBinding::Ptr binding;
     if (hash) binding = c::NodeFactory<NativeHashShuffleBinding>::make(access, hash, parent->region()->output(), schema);
     NativeBatchShuffleDependency::Options roles;
     roles.serializer = std::shared_ptr<serializer::Serializer>{};
     roles.shuffle_writer_processor = std::shared_ptr<shuffle::ShuffleWriteProcessor>{};
     rdd::Partitioner::Ptr partitioner = range_binding ? rdd::Partitioner::Ptr(range_binding->native_partitioner()) : hash ? rdd::Partitioner::Ptr(std::make_shared<rdd::PartitionIdPassthrough>(hash->num_partitions())) :
+        ordinary_round_robin ? rdd::Partitioner::Ptr(std::make_shared<rdd::PartitionIdPassthrough>(round_robin->num_partitions())) :
         rdd::Partitioner::Ptr(std::make_shared<rdd::ConstantPartitioner>());
     auto dependency = NativeBatchShuffleDependency::create(parent->native_core(), std::move(partitioner), roles);
     return c::NodeFactory<NativeShuffledPlanningRDD>::make(access, node, parent, std::move(dependency), services_attachment(), binding,std::monostate{},range_binding);

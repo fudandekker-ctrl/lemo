@@ -279,7 +279,7 @@ struct LocalRegionSpec {
     SortKeys input_order;
     bool partitioned_order = false;
 };
-enum class ExchangeMode { Hash, Broadcast, Gather, Range };
+enum class ExchangeMode { Hash, Broadcast, Gather, Range, RoundRobin };
 struct ExchangeSpec {
     ExchangeMode mode = ExchangeMode::Gather;
     PhysicalKey keys;

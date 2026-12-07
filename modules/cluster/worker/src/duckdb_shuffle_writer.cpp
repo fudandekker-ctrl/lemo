@@ -18,7 +18,9 @@ DuckDBShuffleWriter::DuckDBShuffleWriter(DuckDBExecutor &executor, const Schema 
     if ((port.layout != OutputLayout::Single && !partitioned_output(port.layout)) || !port.buckets ||
         port.buckets > 10000 || port.partition >= port.buckets ||
         (port.layout == OutputLayout::Single && !port.key_fields.empty()) ||
-        (partitioned_output(port.layout) && (port.key_fields.empty() || (port.layout==OutputLayout::Range && port.key_fields.size()!=1))) ||
+        (port.layout == OutputLayout::Hash && port.key_fields.empty()) ||
+        (port.layout == OutputLayout::Range && port.key_fields.size()!=1) ||
+        (port.layout == OutputLayout::RoundRobin && (!port.key_fields.empty() || port.buckets < 2)) ||
         (partitioned_output(port.layout) && port.partition != 0))
         throw std::invalid_argument("shuffle writer: invalid output layout");
     const auto count = partitioned_output(port.layout) ? port.buckets : 1;
@@ -35,12 +37,25 @@ DuckDBShuffleWriter::DuckDBShuffleWriter(DuckDBExecutor &executor, const Schema 
         const auto partition = partitioned_output(port.layout) ? bucket : port.partition;
         files_.push_back(temporary / output_file_name(port.port,partition));
     }
-    writer_ = std::make_unique<ParquetOutputWriter>(executor,schema,files_,std::nullopt,field_ids,port.layout==OutputLayout::Range,mode,std::move(keys),
+    writer_ = std::make_unique<ParquetOutputWriter>(executor,schema,files_,std::nullopt,field_ids,port.layout==OutputLayout::Range || port.layout==OutputLayout::RoundRobin,mode,std::move(keys),
         !output_store && consolidated && partitioned_output(port.layout) && count>1 ?
             std::optional<std::filesystem::path>(temporary/("port-"+std::to_string(port.port)+".data")):std::nullopt,sparse && partitioned_output(port.layout) && count>1,std::move(output_store),!field_ids && partitioned_output(port.layout));
 }
 void DuckDBShuffleWriter::set_file_metadata(const std::map<std::string, std::string> &metadata) { writer_->set_file_metadata(metadata); }
 void DuckDBShuffleWriter::append(duckdb_data_chunk chunk) { writer_->append(chunk); }
+void DuckDBShuffleWriter::append_round_robin(duckdb_data_chunk handle, uint32_t &next_bucket) {
+    if (port_.layout != OutputLayout::RoundRobin || next_bucket >= port_.buckets)
+        throw std::invalid_argument("invalid RoundRobin writer domain");
+    const auto &input = *reinterpret_cast<const duckdb::DataChunk *>(handle);
+    duckdb::Vector partitions(duckdb::LogicalType::BIGINT, input.size());
+    duckdb::FlatVector::SetSize(partitions, input.size());
+    auto *values = duckdb::FlatVector::GetData<int64_t>(partitions);
+    for (duckdb::idx_t row = 0; row < input.size(); ++row) {
+        values[row] = next_bucket;
+        next_bucket = (next_bucket + 1) % port_.buckets;
+    }
+    writer_->append_partitioned(handle, partitions);
+}
 void DuckDBShuffleWriter::append_range(duckdb_data_chunk handle,const NativeRangeContract &range) {
     auto &input=*reinterpret_cast<duckdb::DataChunk *>(handle);
     const auto width=range.bucket_column;

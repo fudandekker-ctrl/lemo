@@ -639,6 +639,9 @@ void validate_parameters(const ExchangeSpec &spec, const NodeDescription &node, 
         require(((spec.bounds && bool(*spec.bounds)) || spec.fixed_range_bounds) && !spec.hash && !spec.range_order.empty(),
             "Range Exchange has no bounds/order");
         check_keys(spec.keys, node); check_order(spec.range_order, node); break;
+    case ExchangeMode::RoundRobin:
+        require(spec.buckets > 1 && spec.keys.empty() && !spec.hash && !spec.bounds && spec.range_order.empty(),
+            "RoundRobin requires an unkeyed multi-partition output"); break;
     case ExchangeMode::Gather:
         require(spec.buckets == 1 && spec.keys.empty() && !spec.hash && !spec.bounds && spec.range_order.empty(),
             "Gather must have a single complete output"); break;

@@ -250,10 +250,11 @@ public:
             std::vector<uint32_t> domain(spec.buckets); std::iota(domain.begin(), domain.end(), 0);
             c.add(node, std::move(domain), {}, {}, DependencyKind::RangeExchange); return;
         }
-        if (spec.mode != ExchangeMode::Hash)
-            throw PhysicalCapabilityUnavailable("RDD lowering only supports Hash/Gather Exchange");
+        if (spec.mode != ExchangeMode::Hash && spec.mode != ExchangeMode::RoundRobin)
+            throw PhysicalCapabilityUnavailable("RDD lowering has no selected Exchange mode");
         std::vector<uint32_t> domain(spec.buckets); std::iota(domain.begin(), domain.end(), 0);
-        c.add(node, std::move(domain), {}, {}, DependencyKind::HashExchange);
+        c.add(node, std::move(domain), {}, {},
+            spec.mode == ExchangeMode::Hash ? DependencyKind::HashExchange : DependencyKind::RoundRobinExchange);
     }
 };
 } // namespace

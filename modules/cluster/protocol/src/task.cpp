@@ -1500,10 +1500,18 @@ bool list_storage_task(const TaskSpec &spec) {
     return fragment && (list_storage_schema(fragment->output_schema) ||
         std::any_of(fragment->sources.begin(), fragment->sources.end(), [](const auto &source) { return list_storage_schema(source.schema); }));
 }
+bool round_robin_task(const TaskSpec &spec) {
+    return std::any_of(spec.output_ports.begin(), spec.output_ports.end(), [](const auto &port) {
+        return port.layout == OutputLayout::RoundRobin;
+    });
 }
-uint32_t required_task_protocol(const TaskSpec &spec) {
+uint32_t task_protocol_without_round_robin(const TaskSpec &spec) {
     const auto base = base_task_protocol(spec);
     return list_storage_task(spec) ? std::max(108u, base) : base;
+}
+}
+uint32_t required_task_protocol(const TaskSpec &spec) {
+    return round_robin_task(spec) ? round_robin_task_protocol : task_protocol_without_round_robin(spec);
 }
 bool task_protocol_compatible(const TaskSpec &spec, uint32_t advertised_protocol) {
     const auto *fragment = task_native_fragment(spec);
@@ -1573,6 +1581,8 @@ std::string encode_task_spec_impl(const TaskSpec &spec, bool include_computation
     }
     std::ostringstream out;
     out << "LEMO_TASK " << required_task_protocol(spec) << '\n';
+    if (round_robin_task(spec))
+        out << "round_robin_task_protocol " << task_protocol_without_round_robin(spec) << '\n';
     if (list_storage_task(spec)) out << "storage_task_protocol " << base_task_protocol(spec) << '\n';
     identity(out, spec.identity);
     out << "operation local_plan\n";
@@ -1689,7 +1699,7 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
         for(size_t i=0;i<count;++i){field(in,"mapped");mappings.push_back(number(in,1)?schema(in,"read_schema"):Schema{});}
         field(in,"ordinary_task");in>>std::ws;const std::string ordinary{std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>()};
         std::istringstream header(ordinary);field(header,"LEMO_TASK");const auto nested=number(header,current_task_protocol);
-        require(nested<=76 || nested==96 || nested==97 || nested==101 || nested==102 || nested==108 || nested==109 || nested==111 || nested==112,"unsupported mapped-read computation wrapper");
+        require(nested<=76 || nested==96 || nested==97 || nested==101 || nested==102 || nested==108 || nested==109 || nested==111 || nested==112 || nested==round_robin_task_protocol,"unsupported mapped-read computation wrapper");
         auto result=decode_task_spec_impl(ordinary,std::move(base));require(result.inputs.size()==count,"read schema count mismatch");
         for(size_t i=0;i<count;++i)result.inputs[i].parquet_read_schema=std::move(mappings[i]);
         const auto *fragment=task_native_fragment(result);
@@ -1719,17 +1729,22 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
         auto result=decode_task_spec_impl(ordinary,std::move(base));
         result.result_port=port;check_spec(result);return result;
     }
+    if (transport_version == round_robin_task_protocol) {
+        field(in, "round_robin_task_protocol");
+        wire_version = number(in, round_robin_task_protocol - 1);
+    }
+    const auto storage_version = wire_version;
     bool versioned_storage = false;
-    if (transport_version == 109 || transport_version == ordered_inner_join_lineage_protocol || transport_version == 111 || transport_version == 112 || transport_version == ordered_mark_join_protocol) {
+    if (storage_version == 109 || storage_version == ordered_inner_join_lineage_protocol || storage_version == 111 || storage_version == 112 || storage_version == ordered_mark_join_protocol) {
         const auto position = in.tellg(); std::string tag;
         require(bool(in >> tag), "missing versioned Task header");
         versioned_storage = tag == "storage_task_protocol";
         in.clear(); in.seekg(position);
     }
-    if (transport_version == 108 || versioned_storage) {
+    if (storage_version == 108 || versioned_storage) {
         field(in, "storage_task_protocol");
-        wire_version = number(in, transport_version == 108 ? 109u : transport_version);
-        require(!versioned_storage || wire_version == transport_version, "storage wrapper changed its computation capability");
+        wire_version = number(in, storage_version == 108 ? 109u : storage_version);
+        require(!versioned_storage || wire_version == storage_version, "storage wrapper changed its computation capability");
         require(wire_version >= 6 && wire_version != 27 && wire_version != 75 && wire_version != 77 &&
             wire_version != 78 && wire_version != 79 && wire_version != 80 && wire_version != 81 && wire_version != 103,
             "nested storage Task requires an ordinary computation header");
@@ -1912,7 +1927,7 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
         field(in, "output_ports"); count = number(in, max_entries);
         for (uint64_t i = 0; i < count; ++i) {
             field(in, "port"); TaskOutputPort port; port.port = number(in, UINT32_MAX);
-            port.layout = static_cast<OutputLayout>(number(in, 2)); port.buckets = number(in, max_entries);
+            port.layout = static_cast<OutputLayout>(number(in, transport_version == round_robin_task_protocol ? 3 : 2)); port.buckets = number(in, max_entries);
             port.partition = number(in, UINT32_MAX);
             const auto keys = number(in, max_entries);
             for (uint64_t k = 0; k < keys; ++k) port.key_fields.push_back(number(in, UINT32_MAX));
@@ -1938,7 +1953,8 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
     end(in);
     check_spec(spec);
     require(version==ordinary_task_protocol(spec),"native input Task version mismatch");
-    require(transport_version==required_task_protocol(spec),"native wrapper Task version mismatch");
+    require(transport_version==required_task_protocol(spec) && storage_version==task_protocol_without_round_robin(spec),
+        "native wrapper Task version mismatch");
     return spec;
 }
 

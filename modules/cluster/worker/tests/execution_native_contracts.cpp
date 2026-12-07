@@ -1,9 +1,49 @@
 #include "execution_fixture.hpp"
 
 namespace lemo::test::worker_contracts {
+namespace {
+void round_robin_retry(const std::filesystem::path &directory) {
+    namespace fs = std::filesystem;
+    DuckDBExecutor executor((directory / "round-robin-spill").string());
+    const Schema schema{{1,"k",{},true},{2,"v",{TypeKind::Varchar},false}};
+    std::vector<ResultManifest> manifests;
+    for (uint32_t attempt = 0; attempt < 2; ++attempt) {
+        const auto input = directory / ("round-robin-" + std::to_string(attempt) + ".parquet");
+        executor.query("COPY (SELECT CASE WHEN i%17=0 THEN NULL ELSE i%31 END::BIGINT k, "
+            "(i%37)::VARCHAR v FROM range(6000) t(i) ORDER BY i " +
+            std::string(attempt ? "DESC" : "ASC") + ") TO " + sql_string(input.string()) + " (FORMAT PARQUET)");
+        const TableDefinition source({input},schema);
+        TaskSpec spec;
+        spec.identity = {"round-robin", 1, 42, attempt};
+        spec.output_directory = directory / ("round-robin-output-" + std::to_string(attempt));
+        spec.native_fragment = test::fixed_task_fragment(test::scan_query_fixture("round_robin_input",source),
+            {{"round_robin_input",source}});
+        spec.inputs = {{input,fs::file_size(input)}};
+        spec.input_ports = {{spec.native_fragment->sources.at(0).port,{0}}};
+        spec.output_ports = {{0,OutputLayout::RoundRobin,4,0,0}};
+        const auto decoded = decode_task_spec(encode_task_spec(spec));
+        require(decoded.output_ports.front().layout == OutputLayout::RoundRobin &&
+            !task_protocol_compatible(decoded,round_robin_task_protocol-1),
+            "RoundRobin round-trip lost its layout or accepted an older Worker");
+        execute_task(decoded);
+        auto manifest = read_result_manifest(spec.output_directory / "manifest.txt");
+        validate_result_layout(decoded,manifest);
+        require(manifest.outputs.size() == 4,"RoundRobin changed the expected bucket domain");
+        for (const auto &output : manifest.outputs) require(output.rows == 1500,"RoundRobin did not distribute rows evenly");
+        manifests.push_back(std::move(manifest));
+    }
+    for (size_t bucket = 0; bucket < 4; ++bucket) {
+        const auto lhs = "SELECT * FROM read_parquet(" + sql_string(manifests[0].outputs[bucket].path.string()) + ")";
+        const auto rhs = "SELECT * FROM read_parquet(" + sql_string(manifests[1].outputs[bucket].path.string()) + ")";
+        require(executor.query("(" + lhs + " EXCEPT ALL " + rhs + ") UNION ALL (" + rhs + " EXCEPT ALL " + lhs + ")").rows == 0,
+            "RoundRobin retry changed the bucket multiset when input order changed");
+    }
+}
+} // namespace
 void native_execution_contract(const std::filesystem::path &directory) {
     using namespace lemo;
     namespace fs = std::filesystem;
+    round_robin_retry(directory);
     const auto instance=std::make_shared<DuckDBInstance>((directory / "spill").string(),ExecutorResources{});
     DuckDBExecutor executor(instance);
         {

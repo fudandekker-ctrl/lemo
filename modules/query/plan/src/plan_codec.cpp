@@ -227,7 +227,7 @@ static void validate_snapshot_capacity(const ExecutionPlan &plan, const std::str
         require(stage.native_variants.size() <= 128, "native variant limit");
         count(stage.exchanges.size());
         for (const auto &exchange : stage.exchanges) {
-            require(unsigned(exchange.kind) <= 3 && exchange.buckets <= max_entries, "exchange field limit");
+            require(unsigned(exchange.kind) <= 4 && exchange.buckets <= max_entries, "exchange field limit");
             // v18 counts every output key list; empty lists add zero.
             count(exchange.key_fields.size());
         }
@@ -247,7 +247,7 @@ static void validate_snapshot_capacity(const ExecutionPlan &plan, const std::str
             }
             count(task.output_ports.size());
             for (const auto &port : task.output_ports) {
-                require(unsigned(port.layout) <= 2 && port.buckets <= max_entries, "output field limit");
+                require(unsigned(port.layout) <= 3 && port.buckets <= max_entries, "output field limit");
                 count(port.key_fields.size());
             }
         }
@@ -347,7 +347,7 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
         r.field("exchanges"); auto count = r.count();
         for (uint64_t j = 0; j < count; ++j) {
             r.field("exchange"); PlanExchange exchange; exchange.id = r.number(); exchange.port = r.number();
-            exchange.kind = static_cast<ExchangeKind>(r.number(3)); exchange.buckets = r.number(max_entries);
+            exchange.kind = static_cast<ExchangeKind>(r.number(4)); exchange.buckets = r.number(max_entries);
             {
                 const auto keys = r.count();
                 for (uint64_t k = 0; k < keys; ++k) exchange.key_fields.push_back(r.number());
@@ -406,7 +406,7 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
             r.field("output_ports"); count = r.count();
             for (uint64_t k = 0; k < count; ++k) {
                 r.field("output_port"); TaskOutputPort port; port.port = r.number();
-                port.layout = static_cast<OutputLayout>(r.number(2)); port.buckets = r.number(max_entries);
+                port.layout = static_cast<OutputLayout>(r.number(3)); port.buckets = r.number(max_entries);
                 port.partition = r.number();
                 {
                     const auto keys = r.count();

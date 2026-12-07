@@ -999,3 +999,7 @@ Range map 在[完整 Region 收尾](../rdd-core.md#native-range-writer-finalizat
 ### Full BNLJ 完整输入阶段：format95/96 / Task106
 
 源码接入、未编译/未测试。format95 是专用 build 行编号，format96 是去 NULL 的全局匹配 ID 集合；两者只接受唯一 typed 来源、完整 Single 域及互斥能力。95 独立重证原生 row_number 函数身份、完整输入透传及固定无分区无排序 frame；96 重证单 BIGINT 原槽的 IS NOT NULL 与单组 DISTINCT，无聚合状态。master 只将专用 `WindowSpec.full_outer_numbering` / `DistinctSpec.full_outer_match_set` 编码为对应格式，不能用普通 Window/Distinct 资格替代。最低 Task106 沿 Region/base/sparse/结果/Protobuf 和既有指标封套传播；旧 Worker、降级封套、表输出、mapped-read 及未知格式拒绝。未增加 Worker 行数据字段，机制及恢复边界见[消费者 owner](../catalyst-rules.md#optimizer-basic-sql-closure)。
+
+## Task114 RoundRobin Shuffle 输出
+
+RoundRobin 输出布局(3)要求一个普通 Shuffle 输出端口、至少两个桶及空键列表。发送前要求 Worker 宣告 Task114。生产 Task 在 DuckDB 内稳定排序，按不含 Attempt 的 Task ID 派生起桶，再用现有 Parquet writer 的独立桶号向量路由。桶号不进入数据文件的业务 Schema。首批接受有符号整型、BOOLEAN 和无排序规则的 VARCHAR。能力范围及验收见 [RoundRobin 前置包](../spark-aqe.md#aqe-round-robin-prerequisite)。

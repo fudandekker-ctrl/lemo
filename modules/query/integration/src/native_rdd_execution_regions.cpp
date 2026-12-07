@@ -155,6 +155,9 @@ void validate_shuffle(const e::PlanningBorrow<const NativeShuffledPlanningRDD> &
             range_binding->parent()->native_core()==parent->native_core() &&
             dependency->partitioner()==range_binding->native_partitioner(),
             "native Range requires its completed actual partitioner and producer");
+    } else if (e::CurrentAccess::get().cast<const c::RoundRobinPartitioning>(partitioning)) {
+        require(!binding && count > 1 && dynamic_cast<const rdd::PartitionIdPassthrough *>(dependency->partitioner().get()),
+            "native RoundRobin requires its actual cyclic output domain");
     } else if (single) {
         require(!binding && count == 1 &&
             bool(std::dynamic_pointer_cast<const rdd::ConstantPartitioner>(dependency->partitioner())),

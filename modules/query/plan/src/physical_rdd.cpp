@@ -332,14 +332,15 @@ std::vector<PhysicalPartitionRead> physical_partition_reads(
         return {{partition, {}}};
     }
     require(found->exchange.has_value(), "wide read has no physical Exchange");
-    if (found->kind != DependencyKind::HashExchange && found->kind != DependencyKind::RangeExchange && found->kind != DependencyKind::Gather &&
+    if (found->kind != DependencyKind::HashExchange && found->kind != DependencyKind::RangeExchange && found->kind != DependencyKind::RoundRobinExchange && found->kind != DependencyKind::Gather &&
         found->kind != DependencyKind::Broadcast)
         throw PhysicalCapabilityUnavailable("physical partition read kind is not connected");
     if (found->kind == DependencyKind::Gather) require(partition == 0, "Gather partition must be zero");
     if (found->kind == DependencyKind::Broadcast) require(partition == 0, "Broadcast logical partition must be zero");
     std::vector<PhysicalPartitionRead> result;
     for (auto id : parent.partitions)
-        result.push_back({id, found->kind == DependencyKind::HashExchange || found->kind == DependencyKind::RangeExchange ?
+        result.push_back({id, found->kind == DependencyKind::HashExchange || found->kind == DependencyKind::RangeExchange ||
+            found->kind == DependencyKind::RoundRobinExchange ?
             std::optional<uint32_t>(partition) : std::nullopt});
     return result;
 }
@@ -445,6 +446,9 @@ void validate_physical_rdd_graph(const PreparedPhysicalPlan &prepared, const Phy
                 if (spec.mode == ExchangeMode::Hash) {
                     require(dependency.kind == DependencyKind::HashExchange && rdd.partitions == bucket_domain(spec.buckets),
                         "Hash dependency changed the selected bucket domain");
+                } else if (spec.mode == ExchangeMode::RoundRobin) {
+                    require(dependency.kind == DependencyKind::RoundRobinExchange && rdd.partitions == bucket_domain(spec.buckets),
+                        "RoundRobin dependency changed the selected bucket domain");
                 } else if (spec.mode == ExchangeMode::Gather) {
                     require(dependency.kind == DependencyKind::Gather && rdd.partitions == std::vector<uint32_t>{0},
                         "Gather dependency changed its complete domain");

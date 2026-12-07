@@ -71,7 +71,7 @@ struct ParquetOutputWriter::Impl {
             if (!hash_columns.empty()) throw std::invalid_argument("ambiguous hash columns");
             hash_columns.push_back(*key);
         }
-        const bool keyed = !hash_columns.empty();
+        const bool keyed = direct_buckets || !hash_columns.empty();
         container=std::move(backing);
         // Partitioned Shuffle must not retain one pinned Parquet append state
         // per bucket. Native collections release append pins between chunks,
@@ -81,7 +81,7 @@ struct ParquetOutputWriter::Impl {
         if(container && (!keyed || files.size()<=1 || container->parent_path()!=files.front().parent_path()))
             throw std::invalid_argument("Shuffle container requires partitioned output in one private directory");
         if (DuckDBExecutor::version() != "v2.0.0") throw std::runtime_error("output writer requires DuckDB v2.0.0");
-        if (files.empty() || files.size() > UINT32_MAX || (direct && hash_columns.size() != 1) || (!keyed && files.size() != 1) ||
+        if (files.empty() || files.size() > UINT32_MAX || (direct && hash_columns.size() > 1) || (!keyed && files.size() != 1) ||
             std::any_of(hash_columns.begin(), hash_columns.end(), [&](size_t column) { return column >= schema.size(); }))
             throw std::invalid_argument("invalid output writer layout");
         check_stopped();
@@ -265,7 +265,11 @@ struct ParquetOutputWriter::Impl {
         add(validation_ns,validation_begin);
         auto &chunk = *reinterpret_cast<d::DataChunk *>(handle);
         if (!chunk.size()) return;
-        if (hash_columns.empty()) { write(0, chunk); return; }
+        if (hash_columns.empty()) {
+            if (direct_buckets) throw std::logic_error("direct output requires an explicit partition sidecar");
+            write(0, chunk);
+            return;
+        }
         static_assert(std::is_same<d::sel_t, uint32_t>::value, "partition row index representation changed");
         if (chunk.size() > UINT32_MAX) throw std::invalid_argument("partition batch exceeds row index capacity");
         const auto count = static_cast<uint32_t>(chunk.size());
