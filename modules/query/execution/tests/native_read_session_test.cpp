@@ -5,6 +5,7 @@
 #include "lemo/execution/command/resolve_view_commands.hpp"
 #include "lemo/execution/command/catalog_control_descriptions.hpp"
 #include "lemo/execution/command/database_descriptions.hpp"
+#include "lemo/execution/command/resolve_describe_function.hpp"
 #include "lemo/execution/sql_execution_rdd.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
@@ -391,6 +392,20 @@ void analyzer_session_extensions(const Directory &directory) {
     check(bool(completed_catalogs), "native catalog command returns a completed CommandResult");
     const auto other_catalog_session = create(catalog_options);
     rejects<c::UnsupportedOptimizerPath>([&] { other_catalog_session->check_for_batch(completed_catalogs); });
+
+    const auto info = make<c::ExpressionInfo>(std::optional<std::string>{"example.Function"}, std::string{"example"});
+    const auto function = make<c::V1Function>(info);
+    const auto target = make<c::ResolvedNonPersistentFunc>("example", function);
+    const auto describe = make<c::DescribeFunction>(target, true);
+    check(describe->output().empty(), "V2 function description starts without output");
+    const auto describe_query = catalog_session->execute_plan(describe);
+    const auto analyzed_description = access.cast<const e::command::DescribeFunctionCommand>(describe_query->analyzed());
+    check(analyzed_description && analyzed_description->info() == info &&
+        analyzed_description->output().size() == 1 && analyzed_description->output()[0]->name() == "function_desc",
+        "the Analyzer installs the legacy function metadata and output");
+    const auto described = describe_query->executed_plan()->execute_collect();
+    check(described->row_count() == 4 && described->types().size() == 1,
+        "the native command result uses the analyzed description output");
 
     const auto refresh_host = make<RefreshCacheHost>();
     NativeReadSessionOptions refresh_options;

@@ -37,6 +37,7 @@
 #include "lemo/catalyst/analysis/unresolved_catalog_relations.hpp"
 #include "lemo/execution/spark_planner_backend.hpp"
 #include "lemo/execution/command/resolve_view_commands.hpp"
+#include "lemo/execution/command/resolve_describe_function.hpp"
 #include "lemo/execution/command/executed_command_exec.hpp"
 #include "lemo/execution/command/catalog_control_descriptions.hpp"
 #include "lemo/execution/command/database_descriptions.hpp"
@@ -88,6 +89,8 @@ private:
         auto resolution_rules = options.resolution_rules;
         if (options.view_host)
             resolution_rules.push_back(c::NodeFactory<e::command::ResolveViewCommands>::make(access));
+        if (options.catalog_commands)
+            resolution_rules.push_back(c::NodeFactory<e::command::ResolveDescribeFunction>::make(access));
         return {c::Analyzer::prepare_base(access, catalog, std::move(settings)), {
             c::FieldCodec<NativeReadSessionOptions::LogicalRules>::store(access, resolution_rules),
             c::FieldCodec<NativeReadSessionOptions::LogicalRules>::store(access, options.hint_resolution_rules),
@@ -124,7 +127,8 @@ bool catalog_control_command(const c::LogicalPlan::Ptr &plan) {
     return access.cast<const e::command::SetCatalogCommand>(plan) ||
         access.cast<const e::command::SetNamespaceCommand>(plan) ||
         access.cast<const e::command::ShowCatalogsCommand>(plan) ||
-        access.cast<const e::command::ShowCurrentNamespaceCommand>(plan);
+        access.cast<const e::command::ShowCurrentNamespaceCommand>(plan) ||
+        access.cast<const e::command::DescribeFunctionCommand>(plan);
 }
 
 bool session_control_command(const c::LogicalPlan::Ptr &plan, bool catalog_commands, bool refresh_resource) {
@@ -198,6 +202,16 @@ c::AnalyzerSettings analyzer_settings(NativeReadConnectionAttachment connection,
         [](e::PlanningOwnerAccess &owner, const Captures &captured, const c::LogicalPlan::Ptr &plan) {
             const auto &validate = std::get<0>(captured);
             if (session_control_command(plan, std::get<2>(captured), std::get<3>(captured))) return;
+            if (std::get<2>(captured)) {
+                if (const auto describe = owner.cast<const c::DescribeFunction>(plan)) {
+                    const auto target = describe->child();
+                    if (owner.cast<const c::UnresolvedFunctionName>(target) ||
+                            owner.cast<const c::ResolvedNonPersistentFunc>(target) ||
+                            owner.cast<const c::ResolvedPersistentFunc>(target))
+                        return;
+                    throw c::UnsupportedAnalysisPath("DESCRIBE FUNCTION requires a function identifier");
+                }
+            }
             if (!std::get<1>(captured)) { validate(plan); return; }
             if (const auto create = owner.cast<const c::CreateView>(plan)) {
                 if (!owner.cast<const c::UnresolvedIdentifier>(create->child()) &&
