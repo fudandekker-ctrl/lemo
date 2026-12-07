@@ -81,10 +81,14 @@ PlanningBorrow<const BinaryArithmetic> BinaryArithmetic::with_native_definition(
 }
 TypeCheckResult BinaryArithmetic::check_input_data_types() const {
     const auto l = left()->data_type(), r = right()->data_type();
-    if (l.id() == duckdb::LogicalTypeId::DECIMAL && r.id() == duckdb::LogicalTypeId::DECIMAL && input_type().accepts_type(l) && input_type().accepts_type(r)) {
-        // Native binding supplies the result domain; do not copy Spark's
-        // precision/scale formula into a second arithmetic type system.
-    } else {
+    const auto expected = input_type();
+    const bool accepted_numeric = l.IsNumeric() && r.IsNumeric() &&
+        expected.accepts_type(l) && expected.accepts_type(r);
+    // A native numeric overload supplies each operand type independently.
+    // A rewrite still has to match its exact definition and literal context.
+    if (accepted_numeric && binding_matches_input()) return {};
+    if (!(accepted_numeric && l.id() == duckdb::LogicalTypeId::DECIMAL &&
+            r.id() == duckdb::LogicalTypeId::DECIMAL)) {
         const auto check = BinaryOperator::check_input_data_types(); if (check.is_failure()) return check;
     }
     if (!binding_matches_input()) return {TypeCheckResult::Kind::Failure, "NATIVE_BINARY_ARITHMETIC_NOT_BOUND", {}};

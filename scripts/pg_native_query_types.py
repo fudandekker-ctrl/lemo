@@ -4,6 +4,27 @@ import struct
 from test_pg_custom_scan import packet
 
 def run_types(*, client, db, file, literal, query):
+    derived_sum = (
+        "SELECT s.total FROM (SELECT sum(amount) AS total FROM business.orders) s "
+        "ORDER BY s.total"
+    )
+    expected = db.execute("SELECT sum(amount) FROM read_parquet(" + literal(file) + ")").fetchone()[0]
+    statement = b"derived_sum_type"
+    client.socket.sendall(
+        packet(b"P", statement + b"\0" + derived_sum.encode() + b"\0" + struct.pack("!H", 0))
+        + packet(b"D", b"S" + statement + b"\0")
+        + packet(b"S")
+    )
+    _, errors, prepared_description, _ = client.read_until(b"Z")
+    assert not errors and prepared_description, errors
+    rows, errors, description, _ = client.query(derived_sum)
+    assert not errors and rows == [[str(expected)]], (rows, errors)
+    for metadata in (prepared_description, description):
+        field = metadata.index(b"\0", 2) + 1
+        assert struct.unpack_from("!I", metadata, field + 6)[0] == 1700
+        assert struct.unpack_from("!i", metadata, field + 12)[0] == (38 << 16) + 4
+    print("PASS derived integer SUM with PG NUMERIC(38,0) output", flush=True)
+
     # Public PG values retain their declared result types across both wire
     # input formats; bound values belong to each Portal, not the template.
     import datetime as native_datetime

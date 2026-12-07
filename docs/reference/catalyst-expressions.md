@@ -805,6 +805,8 @@ NativeConcatDefinition 承接不可变原生签名与属性，NativeConcatKind �
 
 Add/Multiply 保留原 CommutativeExpression 的 gather、按 hash 排序、阈值/左归约/Multi 机制及相同 evalMode 筛选，Add 仍有 SPARK-40903 输出类型守护；资格由不可变 native 定义限制。目前只证明原始/准备后完整域均对称、无 alias 的 integral/Decimal **两个 operand**，且 child 确定、不抛错、原 probes 非 Literal。FLOAT/DOUBLE、不同 Decimal 域、可能失败或有副作用的 child 保留原形；native reassociation 资格为 false，不展平任意结合树。Multi 的算术类型路径验证两个完整参数，身份/hash 保留 native 定义，不能丢掉原 logical arguments 和结果域；没有用原 root 类型冒充任意 n 项 Decimal 类型归约。后者及更广的原生等价证明仍未完成。
 
+已绑定的二元数值算术按 DuckDB 为每个操作数选出的签名校验。Catalyst 核对输入类别、完整类型和 annotations、求值模式及原始 Cast/Literal 上下文。两个实际参数类型可以不同，结果类型来自原生绑定。改写使绑定不再匹配时，表达式保持未解析，直到重新绑定。
+
 这些守护有计算依据：`MAX+(1+-1)` 与 `(MAX+1)+-1`、`MAX*(2*0)` 与 `(MAX*2)*0` 的原生执行器错误行为不同；DOUBLE 两种结合顺序可给出不同值。它们不仅影响执行树，也影响会用于 CSE/替换的 semantic identity，不能仅凭源 canonicalization 命名或类型相同判为等价。未把排序后的 canonical 描述交给原生执行器计算。
 
 实际 Spark 测试来源为 ArithmeticExpressionSuite:56–103、159–234、239–320、754–810 及 CanonicalizeSuite:201–242、458–475，已核读相应值、NULL、模式/overflow、Decimal 公式和 SPARK-40903/48035 案例；未运行 JVM suites。已核 DuckDB integer_literal_binding.test:23–30、decimal_arithmetic.test 的不同类型相加、乘法返回类型/scale错误及 test_arithmetic.test 的普通/NULL/方向案例。

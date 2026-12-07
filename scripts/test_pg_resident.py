@@ -2999,6 +2999,14 @@ print(json.dumps(result))
             (root/'q19-acceptance.json').write_text(json.dumps({'sql_sha256':pin['query_sha256']['q19.sql'],'expected':expected_q19,'original_source_types':True,'partitions':3,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
         db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
         if args.case=='integer-types':
+            rows, errors, desc, _ = client.query(
+                'SELECT value FROM business.ubigint_values WHERE value=18446744073709551615'
+            )
+            assert not errors and rows and all(row == ['18446744073709551615'] for row in rows), (rows, errors)
+            at = desc.index(b'\0', 2) + 1
+            assert struct.unpack_from('!I', desc, at + 6)[0] == 1700
+            assert struct.unpack_from('!i', desc, at + 12)[0] == (20 << 16) + 4
+            print('PASS UBIGINT maximum with PG NUMERIC(20,0) output', flush=True)
             evidence=[];parameter_cases=0
             def numeric_binary(value):
                 if value==0:return struct.pack('!hhhh',0,0,0,0)

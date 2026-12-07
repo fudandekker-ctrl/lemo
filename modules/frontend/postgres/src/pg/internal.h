@@ -67,6 +67,7 @@ bool lemo_pg_generator(Node *node);
 bool lemo_pg_local_guard(Node *node, void *context);
 void lemo_pg_check_parameters(Query *query);
 Oid lemo_pg_output_type(uint32_t type);
+int32 lemo_pg_output_typmod(const LemoPgField *field);
 void *lemo_pg_read_sources(const char **names, uint32_t count);
 /* Registered once at module startup. Called for preparation and cached execution. */
 typedef enum LemoPgAdmissionPhase {

@@ -169,6 +169,36 @@ void matrix(Fixture &f){
         }
     }
 }
+void mixed_numeric_multiplication(Fixture &f) {
+    const auto wide = d::LogicalType::HUGEINT;
+    const auto decimal = d::LogicalType::DECIMAL(4, 3);
+    auto integral_input = attr("wide", true, wide);
+    auto decimal_input = attr("decimal", true, decimal);
+    Plan leaf = planning_node<c::LocalRelation>(Attrs{integral_input, decimal_input});
+    const Rows rows{
+        {d::Value("12").DefaultCastAs(wide), d::Value("1.125").DefaultCastAs(decimal)},
+        {d::Value(wide), d::Value("1.125").DefaultCastAs(decimal)},
+        {d::Value("12").DefaultCastAs(wide), d::Value(decimal)}
+    };
+    for (bool reverse : {false, true}) {
+        auto expression = reverse ? binary(f, Kind::Multiply, decimal_input, integral_input)
+                                  : binary(f, Kind::Multiply, integral_input, decimal_input);
+        auto oracle = f.connection.Query(std::string("SELECT ") + (reverse ? "b * a" : "a * b") +
+            " FROM (VALUES (12::HUGEINT, 1.125::DECIMAL(4,3)),"
+            "(NULL, 1.125::DECIMAL(4,3)), (12::HUGEINT, NULL)) t(a,b)");
+        oracle->Complete();
+        if (oracle->HasError()) oracle->ThrowError();
+        check(expression->resolved() && expression->binding_matches_input() &&
+            expression->data_type().EqualsIncludingCollation(oracle->GetTypes()[0]),
+            "mixed numeric multiplication retains the actual DuckDB signature");
+        std::vector<std::string> expected;
+        for (size_t row = 0; row < oracle->RowCount(); ++row)
+            expected.push_back(oracle->Collection().GetValue(0, row).ToString());
+        check(execute_branch(f, project(expression, leaf), leaf, rows) == expected,
+            "both mixed numeric operand orders preserve native values and NULLs");
+    }
+}
+
 void coercion_and_restore(Fixture &f){
     const auto tiny=d::LogicalType(d::LogicalType::TINYINT);auto a=attr("a",true,tiny);Plan leaf=planning_node<c::LocalRelation>(Attrs{a});
     auto small=binary(f,Kind::Add,a,number(100));check(small->data_type()==tiny&&dynamic_cast<const c::Cast *>(small->right().operator->()),"actual integer literal context creates explicit narrow Cast");
@@ -176,7 +206,7 @@ void coercion_and_restore(Fixture &f){
     const auto original_cast=planning_cast<const c::Cast>(small->right());
     auto changed_literal=original_cast->with_new_children({number(10000)});
     auto stale_literal=planning_cast<const c::BinaryArithmetic>(small->with_new_children({a,changed_literal}));
-    check(!stale_literal->binding_matches_input(),"changed integer literal context invalidates native binding");
+    check(!stale_literal->binding_matches_input() && !stale_literal->resolved(),"changed integer literal context invalidates native binding");
     auto changed_variable=original_cast->with_new_children({attr("variable")});
     check(!planning_cast<const c::BinaryArithmetic>(small->with_new_children({a,changed_variable}))->binding_matches_input(),"literal context cannot be replaced by arbitrary variable");
     auto large=binary(f,Kind::Add,a,number(10000));check(large->data_type()==d::LogicalType::INTEGER,"out-of-range literal selects wider native domain");
@@ -373,6 +403,7 @@ int main(int argc, char **argv) {
         host.invoke([nested_only](e::PlanningOwnerAccess &) {
             Fixture f;
             nested_arithmetic_and_casts(f);
+            mixed_numeric_multiplication(f);
             if (nested_only) return;
             matrix(f);
             coercion_and_restore(f);

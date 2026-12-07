@@ -66,7 +66,7 @@ static void start(Portal portal,ParamListInfo params,int flags) {
         state->input=palloc0(sizeof(Oid)*count);state->parameter=palloc0(sizeof(Oid)*count);
         for(i=0;i<count;++i){LemoPgField field;
             if(!lemo_pg_field(owned,i,&field))lemo_pg_unsupported("missing Portal result field");
-            TupleDescInitEntry(portal->tupDesc,i+1,(const char *)list_nth(labels,i),lemo_pg_output_type(field.type),field.type==1?(int32)(((field.precision<<16)|field.scale)+VARHDRSZ):-1,0);
+            TupleDescInitEntry(portal->tupDesc,i+1,(const char *)list_nth(labels,i),lemo_pg_output_type(field.type),lemo_pg_output_typmod(&field),0);
             getTypeInputInfo(lemo_pg_output_type(field.type),&state->input[i],&state->parameter[i]);
         }
         state->slot=MakeSingleTupleTableSlot(portal->tupDesc,&TTSOpsVirtual);
