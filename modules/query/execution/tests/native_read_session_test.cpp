@@ -124,8 +124,10 @@ Rows drain(const std::shared_ptr<Iterator<d::DataChunk>> &iterator) {
 class Catalog final : public c::SessionCatalog {
     friend struct c::NodeFactory<Catalog>;
     struct GCArgs { BaseGCArgs base; bool knows_temp_views; };
-    static GCArgs prepare(e::PlanningOwnerAccess &access, bool knows_temp_views = false) {
-        return {prepare_base(access), knows_temp_views};
+    static GCArgs prepare(e::PlanningOwnerAccess &access, bool knows_temp_views = false,
+            Borrow<c::FunctionRegistry> scalars = {}, Borrow<c::FunctionRegistry> builtins = {},
+            Borrow<c::TableFunctionRegistry> tables = {}) {
+        return {prepare_base(access, scalars, builtins, tables), knows_temp_views};
     }
 public:
     Catalog(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
@@ -406,6 +408,50 @@ void analyzer_session_extensions(const Directory &directory) {
     const auto described = describe_query->executed_plan()->execute_collect();
     check(described->row_count() == 4 && described->types().size() == 1,
         "the native command result uses the analyzed description output");
+
+    const auto scalars = make<c::SimpleFunctionRegistry>();
+    const auto builtins = make<c::SimpleFunctionRegistry>();
+    const auto tables = make<c::SimpleTableFunctionRegistry>();
+    const auto registry_catalog = make<Catalog>(false, scalars, builtins, tables);
+    const auto registry_manager = make<c::CatalogManager>(make<Plugin>(), registry_catalog);
+    const auto function_session = NativeReadSession::create(access, owner.connection, registry_manager, owner.hints,
+        owner.conf_lease, owner.extensions, owner.backend, owner.diagnostics, NativeReadCachePolicy::DisabledRegistration,
+        catalog_options);
+
+    using ScalarBuilder = c::PlanningClosure<c::Expression::Ptr(const c::Expression::Children &)>;
+    const auto scalar_builder = make<c::FunctionRegistry::Builder>("fixture",
+        ScalarBuilder::make(access, std::tuple<>{},
+            [](e::PlanningOwnerAccess &, const std::tuple<> &, const c::Expression::Children &) -> c::Expression::Ptr {
+                throw std::logic_error("temporary function deletion must not bind the scalar");
+            }));
+    using TableBuilder = c::PlanningClosure<LP(const c::Expression::Children &)>;
+    const auto table_builder = make<c::TableFunctionRegistry::Builder>("fixture",
+        TableBuilder::make(access, std::tuple<>{},
+            [](e::PlanningOwnerAccess &, const std::tuple<> &, const c::Expression::Children &) -> LP {
+                throw std::logic_error("temporary function deletion must not bind the table function");
+            }));
+    const c::FunctionIdentifier temporary("temp_fn"), builtin("builtin_fn"), table("table_fn");
+    scalars->register_function(temporary, info, scalar_builder);
+    scalars->register_function(builtin, info, scalar_builder);
+    builtins->register_function(builtin, info, scalar_builder);
+    tables->register_function(table, info, table_builder);
+
+    const auto drop = make<e::command::DropFunctionCommand>(temporary, false, true);
+    const auto drop_query = function_session->execute_plan(drop);
+    (void)drop_query->analyzed();
+    check(scalars->function_exists(temporary), "temporary function is still registered during analysis");
+    check(drop_query->executed_plan()->execute_collect()->row_count() == 0 && !scalars->function_exists(temporary),
+        "native DROP TEMPORARY FUNCTION removes a scalar registration");
+    const auto table_drop = make<e::command::DropFunctionCommand>(table, false, true);
+    check(function_session->execute_plan(table_drop)->executed_plan()->execute_collect()->row_count() == 0 &&
+        !tables->function_exists(table), "native DROP TEMPORARY FUNCTION falls back to the table registry");
+    const auto ignored = make<e::command::DropFunctionCommand>(temporary, true, true);
+    check(function_session->execute_plan(ignored)->executed_plan()->execute_collect()->row_count() == 0,
+        "IF EXISTS tolerates an absent temporary function");
+    const auto protected_drop = make<e::command::DropFunctionCommand>(builtin, true, true);
+    rejects<c::AnalysisException>([&] { (void)protected_drop->run(function_session); });
+    check(scalars->function_exists(builtin) && builtins->function_exists(builtin),
+        "IF EXISTS does not allow deleting a built-in function");
 
     const auto refresh_host = make<RefreshCacheHost>();
     NativeReadSessionOptions refresh_options;

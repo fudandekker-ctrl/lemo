@@ -124,6 +124,7 @@ protected:
 };
 bool catalog_control_command(const c::LogicalPlan::Ptr &plan) {
     auto access = e::CurrentAccess::get();
+    if (const auto drop = access.cast<const e::command::DropFunctionCommand>(plan)) return drop->is_temp();
     return access.cast<const e::command::SetCatalogCommand>(plan) ||
         access.cast<const e::command::SetNamespaceCommand>(plan) ||
         access.cast<const e::command::ShowCatalogsCommand>(plan) ||

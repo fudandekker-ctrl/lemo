@@ -19,6 +19,7 @@
 #include "lemo/execution/command/runnable_command.hpp"
 #include "lemo/execution/command/command_string_result.hpp"
 #include "lemo/catalyst/catalog/catalog_manager.hpp"
+#include "lemo/catalyst/analysis/analyzer.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
 #include <duckdb/common/string_util.hpp>
 #include "lemo/catalyst/function_identifier.hpp"
@@ -140,7 +141,17 @@ public:
     catalyst::FunctionIdentifier identifier() const { return function_description_detail::identifier(fields_.get<0>()); }
     bool if_exists() const { return fields_.get<1>(); }
     bool is_temp() const { return fields_.get<2>(); }
-    CollectedPlanResult::Ptr run(QueryExecutionSession::Ptr) const override { throw std::logic_error("DropFunctionCommand LP has no enabled function consumer"); }
+    CollectedPlanResult::Ptr run(QueryExecutionSession::Ptr session) const override {
+        if (!is_temp()) throw UnsupportedQueryExecutionPath("DROP FUNCTION requires a persistent function catalog");
+        const auto name = identifier();
+        if (name.database || name.catalog)
+            throw UnsupportedQueryExecutionPath("DROP TEMPORARY FUNCTION requires an unqualified name");
+        const auto analyzer = session ? session->analyzer() : PlanningBorrow<const catalyst::Analyzer>{};
+        if (!analyzer) throw UnsupportedQueryExecutionPath("DROP TEMPORARY FUNCTION requires the active session catalog");
+        const auto result = CollectedPlanResult::empty(output());
+        analyzer->catalog_manager()->v1_session_catalog()->drop_temporary_function(name.func_name, if_exists());
+        return result;
+    }
     void Trace(cppgc::Visitor *visitor) const override { LeafRunnableCommand::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "DropFunctionCommand"; }
     std::string arg_string(int32_t) const override { return function_description_detail::identifier_json(fields_.get<0>()); }

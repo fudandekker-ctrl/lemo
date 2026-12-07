@@ -18,7 +18,23 @@
 #include "lemo/catalyst/catalog/session_catalog.hpp"
 #include "lemo/catalyst/analysis/function_registry.hpp"
 #include "lemo/catalyst/analysis/analysis_context.hpp"
+#include "lemo/catalyst/analysis/name_resolution_error.hpp"
 namespace lemo::catalyst {
+void SessionCatalog::drop_temporary_function(const std::string &name, bool ignore_if_missing) const {
+    const auto scalars = function_registry();
+    const auto builtins = builtin_registry();
+    const auto tables = table_function_registry();
+    if (!scalars || !builtins || !tables)
+        throw UnsupportedAnalysisPath("DROP TEMPORARY FUNCTION requires the session function registries");
+
+    const FunctionIdentifier identifier(name);
+    if (builtins->function_exists(identifier))
+        throw AnalysisException("_LEGACY_ERROR_TEMP_1255", "", {{"functionName", name}},
+            CurrentOrigin::get(), "cannot drop a built-in function");
+    if (!scalars->drop_function(identifier) && !tables->drop_function(identifier) && !ignore_if_missing)
+        throw AnalysisException("ROUTINE_NOT_FOUND", "42883", {{"routineName", quote_resolution_name({name})}},
+            CurrentOrigin::get(), "temporary function does not exist");
+}
 std::vector<CatalogTablePartition> SessionCatalog::list_partitions(const TableIdentifier &,
         const std::optional<std::map<std::string, std::string>> &) const {
     throw UnsupportedAnalysisPath("SessionCatalog.listPartitions requires the actual catalog provider");
