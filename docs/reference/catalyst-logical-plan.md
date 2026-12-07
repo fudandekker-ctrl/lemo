@@ -254,8 +254,8 @@
 | 236 | `DropFunctionCommand` | ExecutedCommandExec | BasicOperators 交接原 RunnableCommand 与活动 Session，保留函数标识、临时选项及 IF EXISTS；实际目录操作由命令负责。 本轮静态核对，未编译或运行。 |
 | 237 | `ShowFunctionsCommand` | ExecutedCommandExec | BasicOperators 交接原 RunnableCommand 与活动 Session，保留 pattern、作用域选项和输出属性；实际目录操作由命令负责。 本轮静态核对，未编译或运行。 |
 | 238 | `RefreshFunctionCommand` | ExecutedCommandExec | BasicOperators 交接原 RunnableCommand 与活动 Session，保留原函数标识；实际目录操作由命令负责。 本轮静态核对，未编译或运行。 |
-| 239 | `CreateViewCommand` | 待 ExecutedCommandExec 适配 | 阻塞。HandleSpecialCommand 可标记已分析并保留隐藏查询，但 LP 只实现 RunnableCommandRole，现有 ExecutedCommandExec 工厂要求具体 RunnableCommand。 本轮静态核对，未编译或运行。 |
-| 240 | `AlterViewAsCommand` | 待 ExecutedCommandExec 适配 | 阻塞。分析后保存新查询和引用的临时函数，当前 RunnableCommandRole 无法通过现有 ExecutedCommandExec 的具体 RunnableCommand 构造约束。 本轮静态核对，未编译或运行。 |
+| 239 | `CreateViewCommand` | ExecutedCommandExec | BasicOperators 接受已分析的 RunnableCommandRole，原命令与活动 Session 交给现有 PP；未分析命令会被拒绝。命令保留已保存的查询与临时函数引用。生产视图目录执行仍待接入。未编译或运行。 |
+| 240 | `AlterViewAsCommand` | ExecutedCommandExec | BasicOperators 接受已分析的 RunnableCommandRole，原命令与活动 Session 交给现有 PP；未分析命令会被拒绝。命令保留已保存的查询与临时函数引用。生产视图目录执行仍待接入。未编译或运行。 |
 | 241 | `CurrentNamespace` | ResolvedNamespace → 命令 PP | ResolveCatalogs 捕获活动 catalog 与当前 namespace，真实 ResolvedNamespace 随父命令继续分派。 本轮静态核对，未编译或运行。 |
 | 242 | `UnresolvedNamespace` | ResolvedNamespace → 命令 PP | ResolveCatalogs 使用原名称段定位 catalog，支持且请求元数据时加载属性；父命令消费所得 ResolvedNamespace。 本轮静态核对，未编译或运行。 |
 | 243 | `UnresolvedIdentifier` | ResolvedIdentifier → 命令 PP | ResolveCatalogs 保留目录与标识符归属，允许临时视图时保留其 FakeSystemCatalog 特殊路径。变量命令限定仍明确拒绝。 本轮静态核对，未编译或运行。 |
@@ -300,9 +300,9 @@
 | 282 | `DropFunction` | DropFunctionCommand → ExecutedCommandExec | 已解析且限定为 V1 会话目录的目标已按固定 Spark ResolveSessionCatalog 转换合同接入现有命令和 PP。本地转换在物理策略，保留原限定标识和 IF EXISTS；不存在时的 Noop 仍归分析规则。 旧命令 run 仍缺生产函数宿主。未编译或运行。 |
 | 283 | `AnalyzeTables` | AnalyzeTablesCommand → ExecutedCommandExec | 已解析的内置 V1 会话数据库接入现有命令，保留数据库名和 noScan。参照固定 Spark ResolveSessionCatalog 的 ResolvedV1Database；本地使用已有 catalog manager 配置。上游 CatalogExtension 形态与现有命令的统计宿主仍待接入。未编译或运行。 |
 | 284 | `DropView` | DropTempViewCommand / DropTableCommand → ExecutedCommandExec | 已解析形态在本地物理策略接线。沿用固定 Spark ResolveSessionCatalog 的 FakeSystemCatalog 临时视图路径及 V1 持久视图路径，保留限定标识与 IF EXISTS，禁止 purge。两种命令的生产目录宿主仍待接入。 未编译或运行。 |
-| 285 | `AlterViewAs` | AlterViewAsCommand → 待命令消费 | 阻塞。固定 Spark ResolveSessionCatalog 先转换 ResolvedViewIdentifier 与原查询，HandleSpecialCommand 再保存已检查子树及临时函数引用。不能在 Planner 中补造已分析状态。本地缺分析期注册和 AnalysisOnlyRunnableCommand 消费，运行宿主尚缺循环引用校验与视图替换。原生读取 Analyzer 在 Resolution 前即拒绝该命令，单独增加 Resolution 扩展无法接通生产入口。固定 SQLViewTestSuite 覆盖递归引用和自动生成别名拒绝。 未编译或运行。 |
+| 285 | `AlterViewAs` | AlterViewAsCommand → ExecutedCommandExec | 阻塞。固定 Spark ResolveSessionCatalog 先转换 ResolvedViewIdentifier 与原查询，HandleSpecialCommand 再保存已检查子树及临时函数引用。不能在 Planner 中补造已分析状态。本地缺分析期注册，运行宿主尚缺循环引用校验与视图替换。原生读取 Analyzer 在 Resolution 前即拒绝该命令，单独增加 Resolution 扩展无法接通生产入口。固定 SQLViewTestSuite 覆盖递归引用和自动生成别名拒绝。 未编译或运行。 |
 | 286 | `AlterViewSchemaBinding` | AlterViewSchemaBindingCommand → ExecutedCommandExec | 已解析视图沿固定 Spark ResolveSessionCatalog 的 ResolvedViewIdentifier 约束接入现有命令，保留 schema 绑定模式。持久视图识别及现有命令的生产目录宿主仍待接入。未编译或运行。 |
-| 287 | `CreateView` | CreateViewCommand → 待命令消费 | 阻塞。固定 Spark ResolveSessionCatalog 将会话目录目标、列名及注释、排序规则、属性、文本、查询、存在与替换标志以及绑定模式传给 PersistedView 旧命令，并拒绝外部目录。应在接受 DDL 的 Analyzer 上沿用现有 Resolution 扩展，以便 HandleSpecialCommand 保存实际分析状态。当前原生读取 Analyzer 在规则执行前拒绝该命令，Planner 仍缺分析型命令消费和视图目录写入。Iceberg 1.10.0 ViewCatalog 的 loadView/buildView 是独立持久视图目录接口，不能替代会话临时视图和分析上下文。 未编译或运行。 |
+| 287 | `CreateView` | CreateViewCommand → ExecutedCommandExec | 阻塞。固定 Spark ResolveSessionCatalog 将会话目录目标、列名及注释、排序规则、属性、文本、查询、存在与替换标志以及绑定模式传给 PersistedView 旧命令，并拒绝外部目录。应在接受 DDL 的 Analyzer 上沿用现有 Resolution 扩展，以便 HandleSpecialCommand 保存实际分析状态。当前原生读取 Analyzer 在规则执行前拒绝该命令，Planner 已能消费已分析命令，生产视图目录写入仍待接入。Iceberg 1.10.0 ViewCatalog 的 loadView/buildView 是独立持久视图目录接口，不能替代会话临时视图和分析上下文。 未编译或运行。 |
 | 288 | `SetViewProperties` | AlterTableSetPropertiesCommand → ExecutedCommandExec | 已解析视图沿固定 Spark ResolveSessionCatalog 的 ResolvedViewIdentifier 约束接入现有命令，保留原属性映射及 is_view。持久视图识别及现有命令的生产目录宿主仍待接入。未编译或运行。 |
 | 289 | `UnsetViewProperties` | AlterTableUnsetPropertiesCommand → ExecutedCommandExec | 已解析视图沿固定 Spark ResolveSessionCatalog 的 ResolvedViewIdentifier 约束接入现有命令，保留原属性键、IF EXISTS 及 is_view。持久视图识别及现有命令的生产目录宿主仍待接入。未编译或运行。 |
 | 290 | `execution.datasources.CreateTable` | V1/Hive 命令 → 对应 PP | 阻塞。固定 Spark 按 provider 及是否有查询生成 V1/Hive 创建命令，本地缺 DataSourceAnalysis/HiveAnalysis 的对应转换。此处为带 SaveMode 的旧版计划。 本轮静态核对，未编译或运行。 |

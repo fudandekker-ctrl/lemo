@@ -20,9 +20,18 @@
 namespace lemo::execution::command {
 namespace c = catalyst;
 ExecutedCommandExec::GCArgs ExecutedCommandExec::prepare(PlanningOwnerAccess &access,
-        PlanningBorrow<const RunnableCommand> cmd, QueryExecutionSession::Ptr session) {
+        PlanningBorrow<const c::Command> cmd, QueryExecutionSession::Ptr session) {
     if (!cmd || !session) throw std::invalid_argument("ExecutedCommandExec requires its actual command and Session");
+    if (!dynamic_cast<const RunnableCommandRole *>(&*cmd))
+        throw std::invalid_argument("ExecutedCommandExec requires a runnable command");
+    if (const auto analysis_only = access.cast<const c::AnalysisOnlyCommand>(cmd);
+            analysis_only && !analysis_only->is_analyzed())
+        throw UnsupportedQueryExecutionPath("command planning requires completed command analysis");
     return {prepare_base(access), {access.member(cmd), access.member(session)}};
+}
+const RunnableCommandRole &ExecutedCommandExec::runnable() const {
+    const auto logical_command = cmd();
+    return dynamic_cast<const RunnableCommandRole &>(*logical_command);
 }
 CollectedPlanResult::Ptr ExecutedCommandExec::side_effect_result() const {
     std::lock_guard<std::recursive_mutex> lock(result_mutex_);
@@ -32,7 +41,7 @@ CollectedPlanResult::Ptr ExecutedCommandExec::side_effect_result() const {
         if (!active) throw UnsupportedQueryExecutionPath("command Session activation unavailable");
         // Ordinary Scala lazy val: publish only a successful converted result.
         // A run/schema failure leaves this field empty and can be retried.
-        const auto rows = cmd()->run(session());
+        const auto rows = runnable().run(session());
         validate_command_result(output(), rows);
         result_ = access.member(rows);
     }
@@ -40,7 +49,7 @@ CollectedPlanResult::Ptr ExecutedCommandExec::side_effect_result() const {
 }
 metric::SQLMetricMap ExecutedCommandExec::metrics() const {
     std::lock_guard<std::recursive_mutex> lock(metrics_mutex_);
-    if (!metrics_) metrics_.emplace(c::qualify_native(metric::SQLMetricMapLease::acquire(cmd()->metrics(session()))));
+    if (!metrics_) metrics_.emplace(c::qualify_native(metric::SQLMetricMapLease::acquire(runnable().metrics(session()))));
     return metrics_->get().get();
 }
 CollectedPlanResult::Ptr ExecutedCommandExec::execute_collect() const { return side_effect_result(); }

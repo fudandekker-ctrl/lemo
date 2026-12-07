@@ -20,13 +20,13 @@
 #include "lemo/execution/command/runnable_command.hpp"
 namespace lemo::execution::command {
 class ExecutedCommandExec final : public LeafExecNode {
-    struct GCArgs { GCBase base; std::tuple<cppgc::Member<const RunnableCommand>, cppgc::Member<const QueryExecutionSession>> fields; };
+    struct GCArgs { GCBase base; std::tuple<cppgc::Member<const catalyst::Command>, cppgc::Member<const QueryExecutionSession>> fields; };
     friend struct catalyst::NodeFactory<ExecutedCommandExec>;
-    static GCArgs prepare(PlanningOwnerAccess &, PlanningBorrow<const RunnableCommand>, QueryExecutionSession::Ptr);
+    static GCArgs prepare(PlanningOwnerAccess &, PlanningBorrow<const catalyst::Command>, QueryExecutionSession::Ptr);
 public:
     ExecutedCommandExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : LeafExecNode(access, std::move(args.base)), fields_(std::move(args.fields)) {}
-    PlanningBorrow<const RunnableCommand> cmd() const { return catalyst::CurrentAccess::get().local(fields_.get<0>()); }
+    PlanningBorrow<const catalyst::Command> cmd() const { return catalyst::CurrentAccess::get().local(fields_.get<0>()); }
     QueryExecutionSession::Ptr session() const { return catalyst::CurrentAccess::get().local(fields_.get<1>()); }
     Attributes output() const override { return cmd()->output(); }
     std::vector<AnyPtr> inner_children() const override { return {cmd()}; }
@@ -50,8 +50,9 @@ protected:
     size_t parameter_hash() const override;
     PlanningRDD::Ptr do_execute() const override;
 private:
+    const RunnableCommandRole &runnable() const;
     CollectedPlanResult::Ptr side_effect_result() const;
-    catalyst::PlanningFields<cppgc::Member<const RunnableCommand>, cppgc::Member<const QueryExecutionSession>> fields_;
+    catalyst::PlanningFields<cppgc::Member<const catalyst::Command>, cppgc::Member<const QueryExecutionSession>> fields_;
     mutable cppgc::Member<const CollectedPlanResult> result_;
     mutable std::optional<catalyst::QualifiedNative<metric::SQLMetricMapLease>> metrics_;
     mutable std::recursive_mutex result_mutex_, metrics_mutex_;

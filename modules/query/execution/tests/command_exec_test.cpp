@@ -1,3 +1,4 @@
+#include "lemo/execution/command/create_view_command.hpp"
 #include "lemo/execution/command/create_sql_function_command.hpp"
 #include "lemo/catalyst/plans/logical/v2_function_commands.hpp"
 #include "lemo/catalyst/catalog/functions/v1_function.hpp"
@@ -1380,6 +1381,27 @@ void resolved_sql_function_planning(Borrow<Session> session) {
         !command->is_temp() && !command->is_table_func() && command->ignore_if_exists() && !command->replace(),
         "resolved SQL function planning preserves its declaration metadata and activity scope");
     rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(declaration("external")); });
+}
+void analyzed_view_command_planning(Borrow<Session> session) {
+    auto access = e::CurrentAccess::get();
+    const auto active = session->activate_query();
+    const auto strategy = make<e::BasicOperators>();
+    const auto name = c::TableIdentifier("v", "db");
+    const auto query = make<c::OneRowRelation>();
+    const auto context = make<c::AnalysisContext>();
+    context->values().referred_temp_function_names->insert("temporary_function");
+    const auto create = make<cmd::CreateViewCommand>(name, cmd::CreateViewCommand::UserColumns{},
+        std::nullopt, std::nullopt, std::map<std::string, std::string>{},
+        std::optional<std::string>{"SELECT 1"}, query, false, false, c::ViewType::PersistedView);
+    const auto alter = make<cmd::AlterViewAsCommand>(name, "SELECT 1", query);
+    for (const auto &command : {c::LogicalPlan::Ptr(create), c::LogicalPlan::Ptr(alter)}) {
+        rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(command); });
+        const auto analysis_only = access.cast<const c::AnalysisOnlyCommand>(command);
+        const auto analyzed = analysis_only->mark_as_analyzed(*context);
+        const auto physical = access.cast<const cmd::ExecutedCommandExec>(strategy->apply(analyzed).at(0));
+        check(physical && physical->cmd() == analyzed && physical->session() == session &&
+            physical->output() == analyzed->output(), "analyzed view command reaches the existing command executor");
+    }
 }
 void resolved_view_command_planning(Borrow<Session> session) {
     auto access = e::CurrentAccess::get();
@@ -4615,6 +4637,7 @@ void contracts(){
     show_functions_definition(session);
     show_namespaces_definition(session);
     show_tables_definition(session);
+    analyzed_view_command_planning(session);
     resolved_view_command_planning(session);
     describe_function_planning(session);
     resolved_sql_function_planning(session);

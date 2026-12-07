@@ -291,7 +291,8 @@ BasicOperators::Candidates BasicOperators::apply(const catalyst::LogicalPlan::Pt
         if (!session) throw UnsupportedQueryExecutionPath("command planning requires its active query Session");
         return {c::NodeFactory<command::DataWritingCommandExec>::make(access, writing, plan_later(writing->query()), session)};
     }
-    if (const auto runnable = access.cast<const command::RunnableCommand>(plan)) {
+    if (const auto runnable = access.cast<const c::Command>(plan);
+            runnable && dynamic_cast<const command::RunnableCommandRole *>(&*runnable)) {
         const auto session = QueryExecutionSession::active_session();
         if (!session) throw UnsupportedQueryExecutionPath("command planning requires its active query Session");
         return {c::NodeFactory<command::ExecutedCommandExec>::make(access, runnable, session)};
