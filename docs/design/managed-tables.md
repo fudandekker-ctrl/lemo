@@ -44,6 +44,8 @@ native 表 action 在完整选中集合交接后发出 NativeTablePartitionRecei
 
 单表写入由 master 选定完整 Attempt 集合，入口在持久 `metadata-writes/OPERATION/` 保存原请求和精确文件描述，Worker 直接写表存储并关闭文件，Master 仅交接候选描述，服务验收后调用原生事务。Query 清理不删除交接记录。网络/提交未知只允许原 operation 确认；不重算 SQL、不自动换身份或删除。PG 开放受限自动提交 INSERT SELECT、显式分区覆盖和单表 COW DELETE／UPDATE。读取保护、恢复、显式放弃及回收边界见[Iceberg 指南](../guides/tables/internal.md)。旧自有路径的分层引用索引及后台放弃策略不自动套用到 Iceberg；受管写入的自动放弃条件与手动恢复入口见上述指南。已封存且确认关闭的落选 Attempt 由持久队列后台回收。
 
+等值谓词 COW DELETE／UPDATE 从请求固定的基准表元数据读取各自的 Iceberg 写入模式和隔离级别，沿 Iceberg 1.10.0 默认使用 copy-on-write 和 serializable。两种隔离均校验冲突删除及被替换文件，serializable 同时校验匹配的并发新增数据。当前 COW 入口明确拒绝其他模式，包括 merge-on-read。重试仍使用同一基准元数据；发布、冲突结果和未知回执沿用原提交合同。
+
 ### 隔离与扩展边界
 
 内部单表固定读取、单表原子发布、跨表原子提交和跨表一致快照是不同保证。当前没有跨表原子提交、多语句业务事务或全局读时点；PG BEGIN/COMMIT 不自动映射为内部或外部表联合事务。

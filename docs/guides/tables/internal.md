@@ -110,7 +110,7 @@ Master 在终端写 Task 派发前向 TM 持久登记其规范 URI 和 Worker �
 
 `DELETE FROM business.orders WHERE user_id = 42` 在可写 READ COMMITTED 自动提交中支持单张无分区受管 Iceberg v2 表。谓词为一个 BIGINT 列与整数常量的等值比较。PG 检查目标 DELETE 权限及谓词列 SELECT 权限。该入口要求基准快照使用当前 Schema，并拒绝 delete files。
 
-TM 从固定基准快照按等值条件筛出可能命中的 Parquet 文件。Worker 在该文件集合内保留谓词结果为 false 或 NULL 的行。TM 使用原生 OverwriteFiles 在一次快照提交中移除候选旧文件并加入保留行文件。基准后可能命中的新增或删除文件引起冲突，可证明无关的追加保留。零匹配提交持久回执，但不推进表头。已固定的旧读者仍能读原数据。
+TM 从固定基准快照按等值条件筛出可能命中的 Parquet 文件。Worker 在该文件集合内保留谓词结果为 false 或 NULL 的行。TM 使用原生 OverwriteFiles 在一次快照提交中移除候选旧文件并加入保留行文件。`write.delete.mode` 默认为 `copy-on-write`，此入口拒绝其他模式。`write.delete.isolation-level` 默认为 `serializable`，检查基准后可能命中的新增及删除文件。`snapshot` 保留并发追加，仍检查并发 delete files；实际替换时，被替换文件必须仍在当前快照中。零匹配提交持久回执，但不推进表头。已固定的旧读者仍能读原数据。
 
 首次使用需要带 DELETE Portal 支持的 PG 构建。可在写入前设置客户端操作 ID，按下一节查询结果。回执及命令标签的行数是实际删除数。
 
@@ -148,7 +148,7 @@ lemo metadata-resume-rewrite METADATA CATALOG.NAMESPACE.TABLE OPERATION
 
 ### PG 单表 COW UPDATE
 
-`UPDATE business.orders SET amount = 0.00 WHERE user_id = 42` 沿用 COW DELETE 的单表、无分区、受管 Iceberg v2、可写 READ COMMITTED 自动提交和 BIGINT 等值范围。只允许给一个非谓词列赋类型匹配的常量。PG 检查目标列 UPDATE 和谓词列 SELECT 权限。
+`UPDATE business.orders SET amount = 0.00 WHERE user_id = 42` 沿用 COW DELETE 的单表、无分区、受管 Iceberg v2、可写 READ COMMITTED 自动提交和 BIGINT 等值范围。只允许给一个非谓词列赋类型匹配的常量。PG 检查目标列 UPDATE 和谓词列 SELECT 权限。 UPDATE 读取自己的 `write.update.mode` 和 `write.update.isolation-level`，默认值及冲突规则与上述 COW DELETE 一致。
 
 Worker 对候选文件逐行更新，保留未命中行和原总行数。内部 BOOLEAN 匹配标记在 Parquet 写入前移除，计数只取选中 Attempt，随封存文件记录持久化。TM 在提交时核对输入输出总行数相等，在原子提交中保存实际命中行数。赋相同的值仍计入命中行。没有匹配时保存 `UPDATE 0` 回执，表头保持原版本。写入需要支持 UPDATE 的 PG、Master、TM 和 Task80 Worker。
 

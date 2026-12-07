@@ -1278,10 +1278,31 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 "invalid partition file ordinal");
         return candidate_path(w,file,location,ordinal);
     }
+    enum class RowWriteIsolation { Serializable, Snapshot };
+    static RowWriteIsolation copy_on_write_isolation(const ice::TableMetadata &metadata, bool update) {
+        const auto normalize = [](std::string value) {
+            for (auto &character : value)
+                if (character >= 'A' && character <= 'Z') character += 'a' - 'A';
+            return value;
+        };
+        const auto operation = update ? "UPDATE" : "DELETE";
+        const auto mode = normalize(metadata.properties.Get(
+            update ? ice::TableProperties::kUpdateMode : ice::TableProperties::kDeleteMode));
+        if (mode != "copy-on-write")
+            throw MetadataError(MetadataErrorCode::Unsupported,
+                std::string(operation) + " write mode is not supported by the copy-on-write path: " + mode);
+        const auto isolation = normalize(metadata.properties.Get(
+            update ? ice::TableProperties::kUpdateIsolationLevel : ice::TableProperties::kDeleteIsolationLevel));
+        if (isolation == "serializable") return RowWriteIsolation::Serializable;
+        if (isolation == "snapshot") return RowWriteIsolation::Snapshot;
+        throw MetadataError(MetadataErrorCode::Unsupported,
+            std::string(operation) + " isolation level is not supported: " + isolation);
+    }
     struct WriteTarget {
         std::string location;
         std::shared_ptr<ice::PartitionSpec> spec;
         std::shared_ptr<ice::Table> base, current;
+        RowWriteIsolation row_write_isolation;
     };
     WriteTarget validate_target(const MetadataWrite &w, std::shared_ptr<SqliteStore> s,
                                 const std::shared_ptr<Warehouse> &storage) {
@@ -1316,7 +1337,9 @@ struct Service::Impl : wire::Metadata::CallbackService {
         if (!w.rewrite_files.empty())
             require((!w.rewrite_partition || bigint_identity) && base->metadata()->current_snapshot_id > 0,
                 "file rewrite requires a current snapshot and a partition value matching the table layout");
+        auto row_write_isolation = RowWriteIsolation::Serializable;
         if (w.cow_delete) {
+            row_write_isolation = copy_on_write_isolation(*base->metadata(), w.cow_update);
             require(!source && !w.overwrite && !w.is_partition_overwrite(), "COW DELETE requires an unpartitioned table");
             (void)delete_filter(w);
             if (base->metadata()->current_snapshot_id > 0) {
@@ -1331,7 +1354,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
             (void)typed_overwrite_literals(w);
         } else if (w.is_partition_overwrite()) require(w.overwrite && bigint_identity, "partition overwrite requires BIGINT identity and overwrite intent");
         else require(!source || !w.overwrite,"partitioned writes require append");
-        return {base->metadata()->location,std::move(spec),std::move(base),std::move(current)};
+        return {base->metadata()->location,std::move(spec),std::move(base),std::move(current),row_write_isolation};
     }
     std::shared_ptr<ice::Expression> delete_filter(const MetadataWrite &w) {
         const auto &predicate = *w.cow_delete;
@@ -1533,8 +1556,10 @@ struct Service::Impl : wire::Metadata::CallbackService {
                         throw MetadataError(MetadataErrorCode::Conflict, status.error().message);
                     take(std::move(status));
                 };
-                check_history(PartitionOverwriteHistory::ValidateAddedDataFiles(*md, start, filter, parent, table->io()));
-                check_history(PartitionOverwriteHistory::ValidateDeletedDataFiles(*md, start, filter, parent, table->io()));
+                if (target.row_write_isolation == RowWriteIsolation::Serializable) {
+                    check_history(PartitionOverwriteHistory::ValidateAddedDataFiles(*md, start, filter, parent, table->io()));
+                    check_history(PartitionOverwriteHistory::ValidateDeletedDataFiles(*md, start, filter, parent, table->io()));
+                }
                 check_history(PartitionOverwriteHistory::ValidateNoNewDeleteFiles(*md, start, filter, parent, table->io()));
             } else if (start) {
                 throw MetadataError(MetadataErrorCode::Conflict, "partition overwrite base snapshot is no longer an ancestor");
@@ -1570,10 +1595,16 @@ struct Service::Impl : wire::Metadata::CallbackService {
         } else if (w.cow_delete) {
             auto update = take(transaction->NewOverwrite());
             if (base_snapshot > 0) update->ValidateFromSnapshot(base_snapshot);
-            update->ConflictDetectionFilter(filter).ValidateNoConflictingData().ValidateNoConflictingDeletes();
+            update->ConflictDetectionFilter(filter);
+            if (target.row_write_isolation == RowWriteIsolation::Serializable)
+                update->ValidateNoConflictingData();
+            update->ValidateNoConflictingDeletes();
             for (const auto &file : replaced) update->DeleteFile(file);
             for (const auto &file : data) update->AddFile(file);
-            take(update->Commit());
+            auto staged = update->Commit();
+            if (!staged && staged.error().kind == ice::ErrorKind::kValidationFailed)
+                throw MetadataError(MetadataErrorCode::Conflict, staged.error().message);
+            take(std::move(staged));
         } else if (w.overwrite) {
             auto update = take(transaction->NewOverwrite());
             update->OverwriteByRowFilter(filter);
@@ -1605,7 +1636,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 cleanup_seal(w,s);
                 return committed_result(w.table,ctx,s,{},storage);
             }
-            if (!w.rewrite_files.empty() && result.error().kind == ice::ErrorKind::kValidationFailed)
+            if ((w.cow_delete || !w.rewrite_files.empty()) && result.error().kind == ice::ErrorKind::kValidationFailed)
                 throw MetadataError(MetadataErrorCode::Conflict, result.error().message);
             throw convert(result.error());
         }
