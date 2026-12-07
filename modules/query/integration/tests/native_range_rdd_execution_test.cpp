@@ -752,6 +752,97 @@ private:
     c::PlanningFields<cppgc::Member<const c::LogicalPlan>> fields_;
     mutable bool used_=false;
 };
+void prepared_round_robin_local_read(const Directory &directory, const std::vector<Endpoint> &workers) {
+    const auto file = directory.path / "local-read-source.parquet";
+    d::DuckDB database;
+    d::Connection oracle(database);
+    const auto written = oracle.Query("COPY (SELECT * FROM (VALUES (NULL::BIGINT),(1),(1),(2)) t(value)) TO " +
+        sql_string(file.string()) + " (FORMAT PARQUET)");
+    check(!written->HasError(), "Local Shuffle Read fixture source creation failed");
+    for (const int maps : {3, 5}) for (const bool local : {false, true}) {
+        const auto fixed = discover_parquet_table(std::vector<fs::path>(size_t(maps),file));
+        auto runtime = NativePlanningRuntime::create_native_safe();
+        auto context = NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+            NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+        auto host = std::make_shared<e::PlanningHeapHost>();
+        NativeReadPlanningRoots roots;
+        host->invoke([&](e::PlanningOwnerAccess &access) {
+            auto thread = util::ThreadContext::bind_root();
+            auto connection = NativePlanningConnection::create(std::make_unique<d::Connection>(runtime->database()));
+            const auto split = NativeFixedSplitProvider::make(access,std::tuple<>{},
+                +[](e::PlanningOwnerAccess &,const std::tuple<> &,p::SourcePartitionDomain domain) {
+                    return p::fixed_source_domain_partitions(domain);
+                });
+            const auto provider = make_native_fixed_read_builder(access,{{"local_input",fixed}},split);
+            const auto input = build_catalyst_query(connection,test::scan_query_fixture("local_input",fixed),provider);
+            const auto repartition = make<c::RepartitionByExpression>(c::LogicalPlan::Expressions{}, input,
+                std::optional<int32_t>{}, std::optional<int64_t>{}, c::PartitionExpressionOptions{4});
+            auto experimental = make<sql::ExperimentalMethods>();
+            experimental->set_extra_optimizations({make<PreparedSingleInput>(repartition)});
+            roots.catalog = access.export_root(make_bound_native_read_catalog(access));
+            roots.hints = access.export_root(access.cast<const c::HintErrorHandler>(make<Hints>()));
+            roots.experimental = access.export_root(experimental);
+            roots.diagnostics = access.export_root(make_native_read_log_diagnostics(access));
+        });
+        NativeReadPlanningApplication app(runtime,context,host,std::move(roots));
+        auto conf = sql::internal::SQLConf::create_native_safe();
+        configure(conf);
+        conf->set_conf_string("spark.sql.adaptive.enabled","true");
+        conf->set_conf_string("spark.sql.shuffle.partitions","4");
+        conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled","false");
+        conf->set_conf_string("spark.sql.adaptive.applyFinalStageShuffleOptimizations","true");
+        conf->set_conf_string("spark.sql.adaptive.localShuffleReader.enabled",local?"true":"false");
+        const auto configuration = [](e::PlanningOwnerAccess &) {
+            NativeReadPlanningConfiguration value;
+            value.source_preparation_aqe = true;
+            value.session.preparations.optimize_out_repartition = false;
+            return value;
+        };
+        PreparedJobs jobs(directory.path/("local-read-"+std::to_string(maps)+"-"+std::to_string(local)),workers,false);
+        const auto compiled = app.compile(test::resource_query_fixture(),{},conf,configuration,
+            {p::PlanId(native_physical::compilation_identity()),0},p::SessionId(native_physical::compilation_identity()),[]{},{},&jobs);
+        check(jobs.prefix_calls == 1, "RoundRobin did not publish an actual Exchange preparation");
+        const auto &plan = compiled.query;
+        const auto result = std::find_if(plan.stages.begin(), plan.stages.end(),
+            [&](const auto &stage) { return stage.id == plan.result_stage; });
+        const auto producer = std::find_if(plan.stages.begin(), plan.stages.end(),
+            [&](const auto &stage) { return stage.id != plan.result_stage; });
+        check(result != plan.stages.end() && producer != plan.stages.end() && producer->tasks.size() == size_t(maps) &&
+            producer->exchanges.size() == 1 && producer->exchanges.front().kind == ExchangeKind::RoundRobin,
+            "Local Read changed the original RoundRobin producer");
+        check(result->tasks.size() == (local && maps < 4 ? size_t(maps) : 4U), "Local Read changed selected spec cardinality");
+        for (const auto &task : result->tasks) {
+            check(task.inputs.size() == 1 && task.input_ports.size() == 1 && task.inputs.front().shuffle &&
+                task.inputs.front().producer &&
+                task.input_ports.front().kind == (local ? PartitionReadKind::MapRange : PartitionReadKind::Shuffle),
+                "Local Read did not lower the selected mapper read kind");
+            const auto &range = *task.inputs.front().shuffle;
+            check(task.inputs.front().producer->task_id == producer->tasks.at(range.map_begin).id,
+                "Local Read treated a mapper slot as a Task ID");
+            if (local) check(task.inputs.front().producer->partition == 0 && range.bucket_end == 4 &&
+                (maps < 4 ? range.map_end == range.map_begin + 1 : range.map_end > range.map_begin),
+                "Local Read did not preserve full-reducer mapper coverage");
+        }
+        if (local) {
+            auto invalid = static_cast<const ExecutionPlan &>(plan);
+            auto broken = std::find_if(invalid.stages.begin(), invalid.stages.end(),
+                [&](const auto &stage) { return stage.id == invalid.result_stage; });
+            --broken->tasks.front().inputs.front().shuffle->bucket_end;
+            bool rejected = false;
+            try { (void)validate_plan(invalid); } catch (const std::invalid_argument &) { rejected = true; }
+            check(rejected, "Local Read accepted a missing mapper/reducer cell");
+        }
+        const auto delivered = jobs.result(plan);
+        const auto actual = "SELECT value FROM read_parquet(" + sql_string(delivered.artifact.string()) + ")";
+        const auto expect = "SELECT value FROM read_parquet(" + sql_string(file.string()) + ") CROSS JOIN range(" +
+            std::to_string(maps) + ")";
+        const auto compared = oracle.Query("(" + actual + " EXCEPT ALL " + expect + ") UNION ALL (" +
+            expect + " EXCEPT ALL " + actual + ")");
+        check(!compared->HasError() && compared->RowCount() == 0,
+            "Local Read changed the result multiset including NULL and duplicate values");
+    }
+}
+
 void prepared_single_exchange(const Directory &directory,const std::vector<Endpoint> &workers,unsigned single_mode=0,bool source_preparation=true) {
     const bool reused_hash=single_mode==10;
     const bool reused_single=single_mode==8 || reused_hash;
@@ -1371,6 +1462,7 @@ int main(int argc,char **argv) {
             WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
             ordinary_sort_exchange(directory,{first.endpoint(),second.endpoint()},true);
             prepared_source_exchange(directory,{first.endpoint(),second.endpoint()});
+            prepared_round_robin_local_read(directory,{first.endpoint(),second.endpoint()});
             prepared_single_exchange(directory,{first.endpoint(),second.endpoint()});
             for(unsigned mode:{1U,2U,3U,5U,6U,7U,8U}) prepared_single_exchange(directory,{first.endpoint(),second.endpoint()},mode);
         } else if(argc==2 && std::string(argv[1])=="--nested-distinct-fallback") {

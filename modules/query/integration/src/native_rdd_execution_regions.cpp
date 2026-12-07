@@ -20,6 +20,7 @@
 #include "lemo/catalyst/plans/join_types.hpp"
 #include <functional>
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
+#include "lemo/execution/adaptive/aqe_shuffle_read_exec.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
 #include "lemo/rdd/dependency.hpp"
 #include <algorithm>
@@ -171,19 +172,28 @@ void validate_shuffle(const e::PlanningBorrow<const NativeShuffledPlanningRDD> &
     require(dependency->partitioner()->num_partitions() == count,
         "native Shuffle dependency partitioner count differs");
     const auto parts = shuffle->partitions();
-    require(parts->size() == shuffle->partition_specs().size() && parts->size() <= size_t(count),
+    const bool mapper_read = shuffle->typed_core()->mapper_read();
+    const auto adaptive_read = e::CurrentAccess::get().cast<const e::adaptive::AQEShuffleReadExec>(shuffle->region());
+    require(!mapper_read || (adaptive_read && adaptive_read->is_local_read() &&
+        e::CurrentAccess::get().cast<const c::RoundRobinPartitioning>(partitioning)),
+        "mapper read requires an actual RoundRobin AQE occurrence");
+    require(parts->size() == shuffle->partition_specs().size() && (mapper_read || parts->size() <= size_t(count)),
         "native Shuffle read differs from its reducer interval domain");
     int32_t end = 0;
     for (int32_t i = 0; i < int32_t(parts->size()); ++i) {
         const auto part = std::dynamic_pointer_cast<const NativeShuffledRDDPartition>(parts->at(size_t(i)));
         require(part && part->index() == i && part->spec() == shuffle->partition_specs()[size_t(i)],
             "native Shuffle partition differs from its original spec");
+        if (mapper_read) {
+            (void)e::shuffle_partition_range(*part->spec(), parent->get_num_partitions(), count);
+            continue;
+        }
         const auto spec = std::dynamic_pointer_cast<const e::CoalescedPartitionSpec>(part->spec());
         require(spec && spec->start_reducer_index == end && spec->end_reducer_index > end && spec->end_reducer_index <= count,
             "native Shuffle read omits or overlaps original reducers");
         end = spec->end_reducer_index;
     }
-    require(end == count || (parts->empty() && parent->get_num_partitions() == 0),
+    require(mapper_read || end == count || (parts->empty() && parent->get_num_partitions() == 0),
         "native Shuffle read does not cover its complete producer domain");
 }
 

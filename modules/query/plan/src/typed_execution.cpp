@@ -1672,8 +1672,17 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                 // and must pass the exact block-coverage checks below.
                 const bool row_group = (contract.scope == NativePartitionScope::RowLocal || contract.scope == NativePartitionScope::GroupedUnionLocal) &&
                     (port.kind == PartitionReadKind::Shuffle || port.kind == PartitionReadKind::Gather);
+                const bool terminal_mapper_read = port.kind == PartitionReadKind::MapRange &&
+                    stage.id == plan.result_stage && stage.exchanges.empty() && !stage.table_output &&
+                    contract.scope == NativePartitionScope::RowLocal && sources.size() == 1 &&
+                    !plan_native_fragment(stage,task).topn && !plan_native_fragment(stage,task).offset &&
+                    !plan_native_fragment(stage,task).rank && !plan_native_fragment(stage,task).range &&
+                    plan_native_fragment(stage,task).output_lineage.empty() &&
+                    task.input_ports.size() == 1 && port.inputs.size() == 1 && !port.read_group &&
+                    task.inputs.at(port.inputs.front()).shuffle &&
+                    shared_domains.check(task.inputs.at(port.inputs.front())).kind == ExchangeKind::RoundRobin;
                 require((!port.read_group || row_narrow || row_group || general_range || has_native_partition_domains(stage)) && (general_range || port.kind == PartitionReadKind::Source || port.kind == PartitionReadKind::Shuffle ||
-                    port.kind == PartitionReadKind::Gather || row_narrow || broadcast || (probe && port.kind==PartitionReadKind::MapRange) || (plan_native_fragment(stage,task).partition_pairs && port.kind==PartitionReadKind::PartitionPairs)), "unsupported native read kind");
+                    port.kind == PartitionReadKind::Gather || row_narrow || broadcast || (terminal_mapper_read || (probe && port.kind==PartitionReadKind::MapRange)) || (plan_native_fragment(stage,task).partition_pairs && port.kind==PartitionReadKind::PartitionPairs)), "unsupported native read kind");
 
             std::set<Block> task_blocks;
             SharedShuffleCoverage shared_task;
@@ -1714,7 +1723,9 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                 if (input.shuffle) {
                     const auto &domain = shared_domains.check(input);
                     require(port.exchange == domain.exchange && port.kind != PartitionReadKind::Narrow &&
-                        (domain.kind != ExchangeKind::RoundRobin || port.kind == PartitionReadKind::Shuffle) &&
+                        (domain.kind != ExchangeKind::RoundRobin || port.kind == PartitionReadKind::Shuffle ||
+                            (port.kind == PartitionReadKind::MapRange && stage.id == plan.result_stage &&
+                             plan_native_fragment(stage,task).partitioning.scope == NativePartitionScope::RowLocal)) &&
                         (((port.kind == PartitionReadKind::Shuffle || port.kind == PartitionReadKind::PartitionPairs || port.kind == PartitionReadKind::MapRange) && partitioned_exchange(domain.kind)) ||
                         (port.kind == PartitionReadKind::Broadcast && (domain.kind == ExchangeKind::Broadcast || domain.kind == ExchangeKind::Hash)) ||
                         (port.kind == PartitionReadKind::Gather && domain.kind == ExchangeKind::Gather) ||

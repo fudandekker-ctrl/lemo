@@ -22,6 +22,7 @@
 #include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/native_planning/compilation_identity.hpp"
 #include "lemo/query/native_job.hpp"
+#include "lemo/plan/shuffle_read_layout.hpp"
 #include "lemo/master/coordinator.hpp"
 #include <algorithm>
 #include <mutex>
@@ -38,6 +39,38 @@ void require_prepared(bool value, const char *message) {
 bool same_output(const e::SparkPlan::Attributes &left, const e::SparkPlan::Attributes &right) {
     return left.size() == right.size() && std::equal(left.begin(), left.end(), right.begin(),
         [](const auto &l, const auto &r) { return l->fast_equals(*r); });
+}
+bool ordinary_round_robin(e::SparkPlan::Ptr plan) {
+    auto access = e::CurrentAccess::get();
+    const auto exchange = access.cast<const e::exchange::ShuffleExchangeExec>(plan);
+    return exchange && exchange->shuffle_origin() == e::exchange::ShuffleOrigin::REBALANCE_PARTITIONS_BY_NONE &&
+        !exchange->advisory_partition_size() &&
+        bool(access.cast<const c::RoundRobinPartitioning>(exchange->output_partitioning()));
+}
+bool terminal_mapper_read(e::PlanningBorrow<const a::AQEShuffleReadExec> read) {
+    auto access = e::CurrentAccess::get();
+    const auto stage = access.cast<const a::ShuffleQueryStageExec>(read->child());
+    if (!stage || !stage->is_materialized() || !ordinary_round_robin(stage->shuffle()) ||
+            !read->output_ordering().empty()) return false;
+    const auto maps = stage->runtime()->num_mappers(stage->shuffle());
+    const auto reducers = stage->runtime()->num_partitions(stage->shuffle());
+    const auto source = access.cast<const NativeShuffledPlanningRDD>(stage->read_source());
+    if (maps <= 0 || reducers <= 1 || !source || source->parent()->get_num_partitions() != maps ||
+            source->handle()->num_partitions() != reducers || !same_output(read->output(), source->region()->output()))
+        return false;
+    const auto &specs = read->partition_specs();
+    if (specs.empty()) return false;
+    const bool partial = bool(dynamic_cast<const e::PartialMapperPartitionSpec *>(specs.front().get()));
+    std::vector<ShuffleReadRectangle> ranges;
+    for (const auto &spec : specs) {
+        if (partial ? !dynamic_cast<const e::PartialMapperPartitionSpec *>(spec.get()) :
+                !dynamic_cast<const e::CoalescedMapperPartitionSpec *>(spec.get())) return false;
+        const auto range = e::shuffle_partition_range(*spec, maps, reducers);
+        if (range.first_map == range.end_map || range.first_reducer == range.end_reducer) return false;
+        ranges.push_back({uint32_t(range.first_map),uint32_t(range.end_map),
+            uint32_t(range.first_reducer),uint32_t(range.end_reducer)});
+    }
+    return complete_shuffle_read_layout(uint32_t(maps),uint32_t(reducers),ranges);
 }
 e::PlanningRDD::Ptr read_with_output(e::PlanningOwnerAccess &access,
         e::PlanningBorrow<const a::AQEShuffleReadExec> read,
@@ -268,8 +301,9 @@ public:
         exchange->bind_rdd_backend(backend());
         const auto reader = access.cast<const NativeShuffledPlanningRDD>(exchange->execute());
         if (!reader || (!reader->hash_binding() && !reader->range_binding() &&
-                !access.cast<const c::SinglePartition>(reader->routing_partitioning())))
-            throw e::UnsupportedQueryExecutionPath("prepared source requires Single, ordinary Hash or completed Range reader");
+                !access.cast<const c::SinglePartition>(reader->routing_partitioning()) &&
+                !ordinary_round_robin(exchange)))
+            throw e::UnsupportedQueryExecutionPath("prepared source requires Single, ordinary Hash, RoundRobin or completed Range reader");
         // The ordinary Result description is never submitted by the prefix.
         // Keep its public schema harmless even if a caller strips the Job
         // attachment or replays the EP: aggregate state remains only on the
@@ -377,6 +411,10 @@ bool NativeReadPreparedServices::supports_prepared_reads(e::SparkPlan::Ptr plan)
     plan->foreach([&](const auto &node) {
         const auto read = access.cast<const a::AQEShuffleReadExec>(node);
         if (!read) return;
+        if (read->is_local_read()) {
+            supported = supported && read == plan && terminal_mapper_read(read);
+            return;
+        }
         const auto stage = access.cast<const a::ShuffleQueryStageExec>(read->child());
         if (!stage) { supported = false; return; }
         int32_t end = 0;
@@ -543,6 +581,8 @@ namespace lemo {
 bool supports_native_read_preparation_aqe(e::SparkPlan::Ptr plan) {
     auto access = e::CurrentAccess::get();
     bool has_range = false, supported = bool(plan);
+    const bool root_round_robin = ordinary_round_robin(plan);
+    size_t exchanges = 0;
     std::vector<std::string> rejected;
     const auto reject = [&](std::string reason) {
         supported = false;
@@ -557,12 +597,14 @@ bool supports_native_read_preparation_aqe(e::SparkPlan::Ptr plan) {
             if (expression->exists([](const auto &value) {
                 return bool(e::CurrentAccess::get().cast<const e::ExecSubqueryExpression>(value));
             })) reject("execution-subquery");
+        exchanges += bool(access.cast<const e::exchange::Exchange>(node));
         if (const auto exchange = access.cast<const e::exchange::ShuffleExchangeExec>(node)) {
             const auto partitioning = exchange->output_partitioning();
             has_range |= bool(access.cast<const c::RangePartitioning>(partitioning));
             if (!access.cast<const c::RangePartitioning>(partitioning) &&
                 !access.cast<const c::HashPartitioning>(partitioning) &&
-                !access.cast<const c::SinglePartition>(partitioning)) reject("other Shuffle partitioning");
+                !access.cast<const c::SinglePartition>(partitioning) &&
+                !(root_round_robin && node == plan)) reject("other Shuffle partitioning");
         }
     });
     capture_log([&] {
@@ -572,7 +614,7 @@ bool supports_native_read_preparation_aqe(e::SparkPlan::Ptr plan) {
         record.field("has_range",has_range).field("supported",supported).field("rejected",reasons);
         emit_log(std::clog,std::move(record));
     });
-    return supported && has_range;
+    return supported && (root_round_robin ? exchanges == 1 : has_range);
 }
 namespace {
 struct PreparedResultInputs {

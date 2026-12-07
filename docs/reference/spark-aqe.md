@@ -1839,7 +1839,7 @@ NativeSourceReplanPrefix.registry_bindings 只在原规划 owner 借用这些见
 <a id="aqe-round-robin-prerequisite"></a>
 #### RoundRobin Shuffle 前置包
 
-前置包的源码接线覆盖多分区、无键且未指定分区数的 REPARTITION，使用原 Native RDD/Task lowering 和 Worker 输出，运行验收待完成。首批以 AQE 关闭的普通执行为边界。AQE 的独立 Exchange 准备入口当前只接 Single、普通 Hash 或已完成的 Range reader，Local Shuffle Read 接入时仍需补齐该入口。单 Hash source AQE 入口要求分组 Final，无法覆盖本场景。入口依据见 [Exchange 准备](../../modules/query/integration/src/native_read_adaptive_preparations.cpp)和[单 Hash source AQE](../../modules/query/integration/src/native_adaptive_plan_services.cpp)。
+前置包的源码接线覆盖多分区、无键且未指定分区数的 REPARTITION，使用原 Native RDD/Task lowering 和 Worker 输出，运行验收待完成。首批以 AQE 关闭的普通执行为边界。AQE 的独立 Exchange 准备入口已在下述 Local Shuffle Read 包内接入根 RoundRobin，运行验收待完成。单 Hash source AQE 入口要求分组 Final，无法覆盖本场景。入口依据见 [Exchange 准备](../../modules/query/integration/src/native_read_adaptive_preparations.cpp)和[单 Hash source AQE](../../modules/query/integration/src/native_adaptive_plan_services.cpp)。
 
 固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [ShuffleExchangeExec](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/ShuffleExchangeExec.scala#L354) 使用稳定 mapper 分区身份决定起点，逐行轮转。多分区在启用 `sortBeforeRepartition` 时先做分区内排序，关闭排序时标记顺序敏感。首包须证明补算保持逐桶内容，沿用 DuckDB 的 Task 内计算与现有 Attempt/选中输出权威。Lemo 由现有 Worker Task 在 DuckDB 内按所有输出列做 ASC NULLS FIRST 排序，使用稳定 Task ID 派生起桶，以独立桶号向量交给原 Parquet writer。首批准入有符号整数、布尔和无排序规则的 VARCHAR；其它类型保守拒绝。Task114 参与 Worker 能力准入。Spark 的 [SPARK-35650 用例](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala#L2072) 验证同类 REPARTITION 能在后续 AQE 采用 Local Shuffle Read。上游测试未运行。
 
@@ -1848,13 +1848,13 @@ NativeSourceReplanPrefix.registry_bindings 只在原规划 owner 借用这些见
 <a id="aqe-local-read-minimal-design"></a>
 #### 单输入 local read 最小方案
 
-本节为方案，尚未实施。首批限定一个已物化 Shuffle 输入、无必需分布或顺序、直接产出 Result 的未执行 RowLocal 后缀。资格须同时查实际 PP、RDD、fragment 和消费要求，不能只凭 RowLocal 枚举。保留公开 Schema、ExprId、NULL 性及结果多重集。Join、聚合、Window、Limit/TopN、表写入及后续 Shuffle 保持独立范围。只消费原规则合法产出的 PartialMapperPartitionSpec / CoalescedMapperPartitionSpec，不新增并行度策略。
+首批源码接线落在 prepared Result 路径，运行验收待完成。根 RoundRobin 通过原 Exchange 准备发布统计，默认阶段规则所选的两类 mapper 规格通过真实 Stage 与 native reader 绑定。终端 Result lowering 直接按规格构造 RDD 分区、Task 和共享读矩形，复用原准备动作与最终 Job 的输出权威。首批限定一个已物化 Shuffle 输入、无必需分布或顺序、直接产出 Result 的未执行 RowLocal 后缀。资格须同时查实际 PP、RDD、fragment 和消费要求，不能只凭 RowLocal 枚举。保留公开 Schema、ExprId、NULL 性及结果多重集。Join、聚合、Window、Limit/TopN、表写入及后续 Shuffle 保持独立范围。只消费原规则合法产出的 PartialMapperPartitionSpec / CoalescedMapperPartitionSpec，不新增并行度策略。
 
 **固定上游依据。** 实读固定 Spark 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 OptimizeShuffleWithLocalRead.scala，以及 [AdaptiveQueryExecSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala) 中复用 coalesced/default 并行度、SPARK-35650 local read 和 SPARK-33494 用户 repartition 边界。保留原规则的 Shuffle origin、Single 排除、并行度算法与物理要求校验。未运行上游测试，未审完上游恢复套件。Lemo 仍由 Worker DuckDB 执行；实际本地放置和性能收益须另有 tracker/调度及测量证据。
 
 | 交付部分 | 最小改动与不变量 |
 |---|---|
-| 编译期请求 | SourceShuffleReadBoundaries 目前只表达 reducer 边界；沿 compilation/adaptive 增加不可变 mapper 矩形请求及实际 Stage/read group/occurrence 绑定。不能把 mapper 坐标塞入 reducer 数组。此为编译期接口扩展，实施前确认范围；沿用现有 Worker wire、执行阶段和状态权威 |
+| 编译期请求 | prepared Result 直接消费原 AQEShuffleReadExec 的 mapper 规格和实际 Stage 绑定。原 source 后缀重放继续使用 reducer 边界，不参与此入口 |
 | 完整读域 | complete_shuffle_read_layout 证明所有非空 map×reducer 单元恰好一次覆盖。拒绝越界、重复、遗漏和不支持的混合规格。slot 映射当前 producer 的 Task-ID 排序域，anchor 使用真实 TaskId；分别认证原 lowering mapper 数和已接纳 mapper 域 |
 | RDD 与 Task | 复用 NativeAQEShuffleReadRDD 的不可变 specs、分区及 generation 切片能力，保留普通 NativeShuffledRDD 的完整桶合同。从真实 row-local 模板生成每个 spec 的 Task，使用现有 SharedShuffleRead 的 map_begin/map_end/bucket_end 和 producer.partition；核至少一个真实默认候选可达生产消费者，不能只加孤立 helper |
 | Result 与属性 | 同步重建 Task、Result 分区、validation、native_job 与 PP/RDD 分区数证据。不冒用原 reducer Hash 保证，也不随意覆盖 Spark 已证明可保留的上游分区属性 |
@@ -1862,4 +1862,4 @@ NativeSourceReplanPrefix.registry_bindings 只在原规划 owner 借用这些见
 
 现有 prefix merge 明确只接完整 provisional map 域，所以 mapper 请求应在导入实际 source 域后回放，不能把部分 provisional 范围按总数缩放。SharedShuffleRead 与 PlanShuffleDomains 已有 mapper 坐标/anchor 校验，尚不能据此宣称 Worker 与所有恢复消费者已验证。实际本地位置偏好继续独立，不作为本包完成条件。
 
-**实施及验证出口。** 同一行为包内完成编译期请求、资格证明、Task/Result 改写、source 准入、已有夹具及独立源码审查，不能先单独放开门禁。扩展 native_aqe_rdd_execution_test 的真实 source/Worker 场景，分别触发 advisory parallelism 大于等于和小于 mapper 数两类规格，核 Task 声明及独立 DuckDB 多重集结果；覆盖 NULL/重复、空桶、零 mapper 原路径、非连续 TaskId、关闭规则、用户 repartition 不适用、非法覆盖、安装拒绝、选中输出丢失修复、取消和第二修订。若真实默认候选无法到达限定后缀，先报告入口依据和最小范围调整。本轮仅形成方案和更新记录，未新增断言、编译或运行；完整运行验收待后续授权。
+**实施及验证出口。** 同一行为包内完成编译期请求、资格证明、Task/Result 改写、source 准入、已有夹具及独立源码审查，不能先单独放开门禁。扩展 native_aqe_rdd_execution_test 的真实 source/Worker 场景，分别触发 advisory parallelism 大于等于和小于 mapper 数两类规格，核 Task 声明及独立 DuckDB 多重集结果；覆盖 NULL/重复、空桶、零 mapper 原路径、非连续 TaskId、关闭规则、用户 repartition 不适用、非法覆盖、安装拒绝、选中输出丢失修复、取消和第二修订。若真实默认候选无法到达限定后缀，先报告入口依据和最小范围调整。现有准备执行夹具已补两种 mapper 规格、规则关闭、矩形缺口拒绝和含 NULL/重复行的结果断言。未编译或运行，补算与取消的 Local Read 专项证据仍待补齐。

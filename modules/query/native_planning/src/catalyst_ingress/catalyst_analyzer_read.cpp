@@ -950,11 +950,12 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
                 unsupported("native read Shuffle only supports Repartition(1, shuffle=true)");
         }
         if (const auto hash = c::CurrentAccess::get().cast<const c::RepartitionByExpression>(node)) {
-            // Native execution currently accepts ordinary explicit Hash reducers.
-            // The actual backend separately seals engine/type/comparison facts.
-            if (!hash->opt_num_partitions() || hash->num_partitions() < 2 || hash->num_partitions() > 4096 ||
-                hash->opt_advisory_partition_size() || hash->partition_expressions().empty())
-                unsupported("native read Hash requires explicit ordinary reducer count and nonempty keys");
+            const bool explicit_count = hash->opt_num_partitions().has_value();
+            const bool keyed = !hash->partition_expressions().empty();
+            // Native lowering seals the actual routing and its input schema.
+            if (explicit_count != keyed || hash->num_partitions() < 2 || hash->num_partitions() > 4096 ||
+                hash->opt_advisory_partition_size())
+                unsupported("native read requires explicit keyed Hash or default-count unkeyed RoundRobin");
             for (const auto &key : hash->partition_expressions())
                 if (!key || exact<c::SortOrder>(*key) || !key->resolved() || !key->deterministic())
                     unsupported("native read Hash requires resolved deterministic value keys");

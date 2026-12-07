@@ -224,6 +224,8 @@ public:
     const Schema &input_schema() const { return input_schema_; }
     const std::vector<std::shared_ptr<const execution::ShufflePartitionSpec>> &partition_specs() const { return specs_; }
     rdd::Partitioner::Ptr partitioner() const override { return partitioner_; }
+    // Mapper rectangles carry no reducer partitioner guarantee.
+    bool mapper_read() const { return !partitioner_; }
     std::string formatted_class_name() const override { return "NativeShuffledRDD"; }
 protected:
     Partitions get_partitions() const override { return partitions_; }
@@ -232,7 +234,7 @@ private:
     friend class NativeShuffledPlanningRDD;
     NativeShuffledRDD(std::shared_ptr<NativeBatchRDD>, std::shared_ptr<NativeBatchShuffleDependency>,
         std::shared_ptr<const NativeRDDPlanningServices>, Schema,
-        std::optional<execution::PartitionSpecs> = {});
+        std::optional<execution::PartitionSpecs> = {}, bool mapper_read = false);
     const std::shared_ptr<NativeBatchRDD> parent_;
     const std::shared_ptr<NativeBatchShuffleDependency> dependency_;
     const std::shared_ptr<const NativeShuffleHandle> handle_;

@@ -6,6 +6,7 @@
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/execution/query_execution_errors.hpp"
 #include <duckdb/main/database.hpp>
+#include <algorithm>
 #include <map>
 #include <tuple>
 
@@ -51,6 +52,10 @@ uint32_t ReadDomainBinder::attach_exchange(const e::PlanningBorrow<const NativeS
             family.bucket_mapping=="unsigned_hash_modulo","native Shuffle differs from actual Worker Hash family");
         for(auto ordinal:hash->input_ordinals()) fields.push_back(shuffle->input_schema().at(ordinal).id);
     }
+    if (shuffle->typed_core()->mapper_read())
+        require(std::is_sorted(maps.partitions.begin(),maps.partitions.end(),[](const auto &left,const auto &right) {
+            return left.id < right.id;
+        }), "mapper read requires the original Task-ID-sorted producer domain");
     const auto id=next_exchange++;
     const uint32_t range_key=range_binding?shuffle->input_schema().at(range_binding->keys().front().column_index).id:0;
     const bool round_robin = bool(e::CurrentAccess::get().cast<const c::RoundRobinPartitioning>(shuffle->routing_partitioning()));
@@ -90,6 +95,20 @@ void ReadDomainBinder::shuffle_read(size_t region,uint32_t computation,pc::Compu
     const auto &maps=graph.computations.at(outputs.at(parent).computation);
     const auto &specs = shuffle->partition_specs();
     require(bucket < specs.size(), "native Shuffle read has a foreign partition");
+    if (shuffle->typed_core()->mapper_read()) {
+        require(maps.partitions.size() == size_t(shuffle->parent()->get_num_partitions()),
+            "mapper read lost its lowering mapper domain");
+        const auto range = e::shuffle_partition_range(*specs[bucket],shuffle->parent()->get_num_partitions(),
+            shuffle->handle()->num_partitions());
+        PlanInput input;
+        input.producer = ProducerPartition{maps.id,maps.partitions.at(size_t(range.first_map)).id,
+            uint32_t(range.first_reducer),0};
+        input.shuffle = SharedShuffleRead{uint32_t(range.first_map),uint32_t(range.end_map),uint32_t(range.end_reducer)};
+        const auto slot = uint32_t(task.inputs.size());
+        task.inputs.push_back(std::move(input));
+        task.input_ports.push_back({port,{slot},PartitionReadKind::MapRange,exchange});
+        return;
+    }
     const auto interval = dynamic_cast<const e::CoalescedPartitionSpec *>(specs[bucket].get());
     require(interval && interval->start_reducer_index >= 0 && interval->end_reducer_index > interval->start_reducer_index,
         "native Shuffle read requires its complete reducer interval");

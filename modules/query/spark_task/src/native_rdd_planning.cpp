@@ -696,8 +696,10 @@ NativeShuffledPlanningRDD::GCArgs NativeShuffledPlanningRDD::prepare(execution::
         execution::PlanningBorrow<const NativeShuffledPlanningRDD> source) {
     const auto stage = read ? access.cast<const execution::adaptive::ShuffleQueryStageExec>(read->child()) :
         execution::PlanningBorrow<const execution::adaptive::ShuffleQueryStageExec>{};
+    const bool round_robin = source && bool(access.cast<const catalyst::RoundRobinPartitioning>(source->routing_partitioning()));
     require(stage && stage->is_materialized() && source && stage->read_source() == source &&
-        (source->hash_binding() || source->range_binding() ||
+        (!read->is_local_read() || round_robin) &&
+        (source->hash_binding() || source->range_binding() || round_robin ||
             access.cast<const catalyst::SinglePartition>(source->routing_partitioning())) &&
         same_attributes(read->output(), source->region()->output()),
         "native AQE read requires its materialized Stage and exact native reader");
@@ -706,7 +708,7 @@ NativeShuffledPlanningRDD::GCArgs NativeShuffledPlanningRDD::prepare(execution::
         "native AQE read changed its original Exchange");
     auto core = std::shared_ptr<NativeShuffledRDD>(new NativeShuffledRDD(source->parent()->native_core(),
         source->dependency(), source->services(), source->input_schema(),
-        execution::NativePartitionSpecs::create(read->partition_specs()).get()));
+        execution::NativePartitionSpecs::create(read->partition_specs()).get(), read->is_local_read()));
     return {prepare_base(access, read, {source->parent()}, NativeRDDCoreAttachment(std::move(core))),
         {access.member(source->hash_binding()), {}, {}, access.member(source->range_binding()), {}, access.member(exchange)}};
 }
