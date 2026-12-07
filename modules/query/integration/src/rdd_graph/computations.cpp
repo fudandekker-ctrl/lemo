@@ -1353,11 +1353,16 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
             graph.execution.result_stage = output.id;
             graph.computations.push_back(std::move(output));
         }
-        if(aggregate_body && aggregate->phase_binding()->is_sort_aggregate()) {
-            encodings.at(node_id).aggregate=AggregateEncoding::Core;
-            const auto &ordering=aggregate->phase_binding()->output_ordering();
+        const bool sort_aggregate = aggregate_body && aggregate->phase_binding()->is_sort_aggregate();
+        const bool ordered_nested_loop = broadcast_body && request.kind == p::PhysicalNodeKind::PartitionedNestedLoopJoin &&
+            !broadcast->region()->output_ordering().empty();
+        if (sort_aggregate || ordered_nested_loop) {
+            encodings.at(node_id).ordered_body = sort_aggregate ? OrderedBodyEncoding::AggregateCore :
+                OrderedBodyEncoding::NestedLoopCore;
+            const auto ordering = sort_aggregate ? aggregate->phase_binding()->output_ordering() :
+                broadcast->region()->output_ordering();
             if(!ordering.empty()) {
-                // One real SortAggregate owns both computations. The core's
+                // One real RDD owns both computations. The core's
                 // immutable layout and values cross an internal narrow edge;
                 // the output Sort, not a fabricated RDD, is the public endpoint.
                 const auto core=outputs.back();
@@ -1372,11 +1377,11 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 const auto &attributes=layout->business_attributes();
                 for(const auto &key:ordering) {
                     const auto attribute=e::CurrentAccess::get().cast<const c::AttributeReference>(key->child());
-                    require(bool(attribute),"native SortAggregate ordering requires an actual output occurrence");
+                    require(bool(attribute),"native output Sort requires an actual output occurrence");
                     const auto found=std::find_if(attributes.begin(),attributes.end(),[&](const auto &candidate) {
                         return candidate->expr_id()==attribute->expr_id() && matching_reference(*attribute,*candidate);
                     });
-                    require(found!=attributes.end(),"native SortAggregate ordering lost its actual output occurrence");
+                    require(found!=attributes.end(),"native output Sort lost its actual output occurrence");
                     const auto slot=layout->business_to_storage().at(size_t(found-attributes.begin()));
                     const auto &column=input.columns.at(slot);
                     require(column.role!=p::ValueRole::AggregateState,"native aggregate state cannot be an ordering key");
@@ -1387,8 +1392,9 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 sort_request.kind=p::PhysicalNodeKind::Sort;sort_request.node=sorted;
                 // Match the output codec's actual Final Hash domain for every
                 // tuple width, including the existing single-key path.
-                sort_request.hash_lineage=request.hash_lineage || aggregate->phase_binding()->inherits_group_hash() ||
-                    (final_aggregate && aggregate_shuffle && aggregate_shuffle->hash_binding());
+                sort_request.hash_lineage = sort_aggregate && (request.hash_lineage ||
+                    aggregate->phase_binding()->inherits_group_hash() ||
+                    (final_aggregate && aggregate_shuffle && aggregate_shuffle->hash_binding()));
                 sort_request.synthetic_order=order;sort_request.output_schema=output_schema;
                 sort_request.selected_node=std::make_shared<p::SortNode>(sorted,order);
                 p::FragmentInput source;source.port=0;source.producer=core.ref;source.columns=input.columns;
@@ -1396,7 +1402,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 sort_request.inputs.push_back(std::move(source));
                 p::NodeValidationContext sort_validation;sort_validation.session=session;
                 sort_validation.resolve_output=[&](p::OutputRef ref)->const p::PhysicalOutput & {
-                    require(ref==core.ref,"native SortAggregate output Sort names another producer");return core.output;
+                    require(ref==core.ref,"native output Sort names another producer");return core.output;
                 };
                 sort_request.selected_node->validate(sort_validation);
                 pc::PhysicalComputation sorted_computation;sorted_computation.id=next_computation++;
@@ -1408,7 +1414,9 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                     target.output_ports={{0,OutputLayout::Single,1,0,0}};sorted_computation.partitions.push_back(std::move(target));
                 }
                 task_count+=sorted_computation.partitions.size();require(task_count<=max_rdd_partition_entries,"native RDD task-domain capacity");
-                encodings.emplace(sort_id,Encoding{region.root,sort_request.kind,output_schema,sort_request.selected_node,{},layout,{},{},AggregateEncoding::OutputSort});
+                const auto encoding = sort_aggregate ? OrderedBodyEncoding::AggregateOutputSort :
+                    OrderedBodyEncoding::NestedLoopOutputSort;
+                encodings.emplace(sort_id,Encoding{region.root,sort_request.kind,output_schema,sort_request.selected_node,{},layout,{},{},encoding});
                 outputs.back()={{sort_id,0},sorted.outputs.front(),output_schema,graph.computations.size(),layout};
                 graph.execution.result_stage=sorted_computation.id;
                 graph.computations.push_back(std::move(sorted_computation));

@@ -84,7 +84,7 @@ bool inherited_aggregate_hash_input(const NativeAggregatePlanningRDD &aggregate)
 
 namespace native_rdd_compile_detail {
 NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSelection &selection,
-        const std::optional<Schema> &storage_schema,NativeRegionLineage lineage) {
+        const std::optional<Schema> &storage_schema,NativeRegionLineage lineage, bool separate_join_sort) {
     if(lineage==NativeRegionLineage::LocalSort) {
         const auto narrow=e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(selection.root);
         const auto sort=narrow?e::CurrentAccess::get().cast<const e::SortExec>(narrow->region()):e::PlanningBorrow<const e::SortExec>{};
@@ -581,6 +581,18 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
         return NativeAggregateDistinctInput::PreparedByPlanner;
     };
     NativeLogicalPlan plan;plan.root=compile_native_task_region(connection,rdd.region(),bindings,options);
+    if (separate_join_sort) {
+        // Region compilation seals the output slots above the Join's local
+        // Order. Its one-to-one Sort consumer will restore the same ordering.
+        require(plan.root->type == d::LogicalOperatorType::LOGICAL_PROJECTION &&
+            plan.root->children.size() == 1 &&
+            plan.root->children.front()->type == d::LogicalOperatorType::LOGICAL_ORDER_BY &&
+            plan.root->children.front()->children.size() == 1,
+            "nested-loop core lost its explicit output Order");
+        auto order = std::move(plan.root->children.front());
+        plan.root->children.front() = std::move(order->children.front());
+        plan.root->ResolveOperatorTypes();
+    }
     auto output_layout=(native_rdd_output_layout(rdd.self(),storage_schema));
     const auto row_domain=retain_native_row_domains(plan.root,*binder);
     output_layout->validate_native(rdd,*plan.root,row_domain);
@@ -828,6 +840,43 @@ NativeRDDCompiledRegion compile_native_aggregate_output_sort(const NativeAggrega
         serialize_native_local_sort_lineage_fragment(connection,plan):serialize_native_local_pipeline_fragment(connection,plan);
     auto checked=finalize_native_task_fragment(fragment,{source},layout->storage_schema());
     return {std::move(checked),1,{{0,1}},std::move(layout)};
+}
+
+NativeRDDCompiledRegion compile_native_nested_loop_core(const NativeRDDRegionSelection &selection, const Schema &storage_schema) {
+    const auto join = e::CurrentAccess::get().cast<const NativeBroadcastJoinPlanningRDD>(selection.root);
+    require(join && (join->is_nested_loop() || join->has_computed_keys()) &&
+        !join->region()->output_ordering().empty(), "nested-loop core requires its actual ordered Join");
+    return compile_native_rdd_region_impl(selection, storage_schema, NativeRegionLineage::None, true);
+}
+
+NativeRDDCompiledRegion compile_native_nested_loop_output_sort(const NativeBroadcastJoinPlanningRDD &rdd,
+        const Schema &storage_schema) {
+    const auto ordering = rdd.region()->output_ordering();
+    require((rdd.is_nested_loop() || rdd.has_computed_keys()) && !ordering.empty(),
+        "nested-loop output Sort requires its actual ordered Join");
+    rdd.validate();
+    auto session = rdd.planning_services()->open_compile_session();
+    require(bool(session), "nested-loop output Sort compile session unavailable");
+    auto &connection = session->connection();
+    auto binder = d::Binder::CreateBinder(*connection.context);
+    auto layout = native_rdd_output_layout(rdd.self(), storage_schema);
+    NativeTaskSource source;
+    source.port = 1;
+    source.identity = "__native_nested_loop_core";
+    source.schema = layout->storage_schema();
+    NativeLogicalPlan plan;
+    plan.root = compile_native_boundary_input(connection, layout->business_attributes(), source, *binder,
+        NativeInputProjection::columns(layout->business_to_storage()));
+    auto access = e::CurrentAccess::get();
+    const auto sort = c::NodeFactory<e::SortExec>::make(access, ordering, false, rdd.region());
+    plan.root = compile_native_sort(connection, *sort, std::move(plan.root));
+    const auto proof = retain_native_row_domains(plan.root, *binder);
+    layout->validate_native(rdd, *plan.root, proof);
+    plan.types = plan.root->types;
+    for (const auto &field : layout->storage_schema()) plan.names.emplace_back(field.name);
+    auto checked = finalize_native_task_fragment(serialize_native_local_pipeline_fragment(connection, plan),
+        {source}, layout->storage_schema());
+    return {std::move(checked), 1, {{0,1}}, std::move(layout)};
 }
 
 } // namespace lemo

@@ -4,6 +4,7 @@
 #include "lemo/execution/sort_exec.hpp"
 #include "lemo/catalyst/plans/logical/logical_plan.hpp"
 #include <iostream>
+#include "../../catalyst/tests/planner_conf_fixture.hpp"
 #include "managed_physical_fixture.hpp"
 
 namespace {
@@ -261,4 +262,4 @@ void broadcast() {
     rejects([&] { make<x::BroadcastExchangeExec>(nullptr,input); });
 }
 }
-int main() { try { lemo::test::physical::owner_run([] { hash_reuse_configuration(); ordinary_and_root(); co_partition_matrix(); single_and_repartition(); broadcast(); }); std::cout << "EnsureRequirements ordinary planning contracts passed\n"; } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; } }
+int main() { try { lemo::test::initialize_planner_conf(); lemo::test::physical::owner_run([] { hash_reuse_configuration(); ordinary_and_root(); co_partition_matrix(); single_and_repartition(); broadcast(); }); std::cout << "EnsureRequirements ordinary planning contracts passed\n"; } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; } }

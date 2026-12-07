@@ -35,7 +35,7 @@ NativeRDDCompiledRegion compile_collect_phase(const NativeCollectLimitPlanningRD
         const std::optional<Schema> &storage_schema);
 e::PlanningBorrow<const NativeShuffledPlanningRDD> final_hash_input(const NativeAggregatePlanningRDD &aggregate);
 NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSelection &selection,
-        const std::optional<Schema> &storage_schema,NativeRegionLineage lineage);
+        const std::optional<Schema> &storage_schema,NativeRegionLineage lineage, bool separate_join_sort = false);
 NativeRDDCompiledRegion compile_native_aggregate_core_impl(const NativeAggregatePlanningRDD &rdd,
         const std::optional<Schema> &storage_schema,NativeRegionLineage lineage);
 void direct_orders(const c::SortOrder::Ordering &orders, const e::SparkPlan::Attributes &input,

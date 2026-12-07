@@ -13,6 +13,7 @@
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/nondeterministic.hpp"
 #include <iostream>
+#include "../../catalyst/tests/planner_conf_fixture.hpp"
 namespace {
 namespace c=lemo::catalyst; namespace e=lemo::execution; namespace j=e::joins; namespace x=e::exchange;
 using Exprs=e::SparkPlan::Expressions; using Attrs=e::SparkPlan::Attributes;
@@ -193,6 +194,32 @@ void broadcast_properties(){
     auto outer=make_node<j::BroadcastNestedLoopJoinExec>(left,right,c::BuildRight,make_node<c::LeftOuter>());
     check(!outer->output()[0]->nullable() && outer->output()[1]->nullable(),"BNLJ left outer retains left attributes and extends right nullability");
     check(outer->simple_string_with_node_id().find("BuildRight")!=std::string::npos,"BNLJ source diagnostics include build side");
+
+    const auto hash = make_node<c::HashPartitioning>(Exprs{a}, 7);
+    const auto coalesced = make_node<c::CoalescedHashPartitioning>(hash,
+        std::vector<c::CoalescedBoundary>{{0, 3}, {3, 7}});
+    const auto range = make_node<c::RangePartitioning>(asc({a}), 7);
+    const auto collection = make_node<c::PartitioningCollection>(std::vector<c::PartitioningPtr>{hash, range});
+    const auto distribution = make_node<c::ClusteredDistribution>(Exprs{a});
+    const auto prepare = make_node<x::EnsureRequirements>(true, distribution);
+    for (const auto &partitioning : std::vector<c::PartitioningPtr>{hash, coalesced, range, collection}) {
+        const auto stream = leaf({a}, partitioning, asc({a}));
+        const auto join = make_node<j::BroadcastNestedLoopJoinExec>(stream, right, c::BuildRight, make_node<c::Inner>());
+        check(!join->output_partitioning()->satisfies(*distribution) &&
+            join->output_partitioning()->num_partitions() == partitioning->num_partitions() &&
+            join->output_ordering() == stream->output_ordering(),
+            "BNLJ must retain its count and order without claiming an unproved keyed route");
+        const auto prepared = prepare->apply(join);
+        const auto shuffle = c::CurrentAccess::get().cast<const x::ShuffleExchangeExec>(prepared);
+        check(shuffle && c::CurrentAccess::get().cast<const c::HashPartitioning>(shuffle->output_partitioning()) &&
+            shuffle->output_partitioning()->satisfies(*distribution) &&
+            c::CurrentAccess::get().cast<const j::BroadcastNestedLoopJoinExec>(shuffle->child()),
+            "EnsureRequirements must place a Hash Shuffle after the BNLJ");
+    }
+    const auto single = leaf({a}, c::SinglePartition::instance(), asc({a}));
+    const auto single_join = make_node<j::BroadcastNestedLoopJoinExec>(single, right, c::BuildRight, make_node<c::Inner>());
+    check(bool(c::CurrentAccess::get().cast<const j::BroadcastNestedLoopJoinExec>(prepare->apply(single_join))),
+        "a complete single BNLJ partition needs no keyed Shuffle");
 }
 void cartesian_properties(){
     auto a=attr("a"),b=attr("b");auto left=leaf({a},make_node<c::UnknownPartitioning>(7),asc({a}));
@@ -262,4 +289,4 @@ void reordering(){
     check(guarded->left_keys()==nondet->left_keys() && guarded->right_keys()==nondet->right_keys(),"nondeterministic key guard keeps original paired sequence");
 }
 }
-int main(){try{e::PlanningHeapHost host;host.invoke([](e::PlanningOwnerAccess &){properties();broadcast_hash_properties();broadcast_properties();cartesian_properties();reordering();});host.collect();host.close();std::cout<<"Concrete shuffled join planning contracts passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){try{ lemo::test::initialize_planner_conf(); e::PlanningHeapHost host;host.invoke([](e::PlanningOwnerAccess &){properties();broadcast_hash_properties();broadcast_properties();cartesian_properties();reordering();});host.collect();host.close();std::cout<<"Concrete shuffled join planning contracts passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

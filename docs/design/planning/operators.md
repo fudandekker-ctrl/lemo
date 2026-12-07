@@ -215,6 +215,14 @@ O26/O27 是计算共享而非 Catalog 中间表；SharedRead 的生产引用构�
 
 对保留侧固定的非等值 Join，Draft PP 校验保留侧为 `PerPartition`，完整复制侧为 `ReplicatedBuild`。准备后，RDD 从同一端口合同继承保留侧分区域，每个 Task 映射到对应保留侧分区及完整 build 的逻辑分区 0。双侧分区配对的两端口都是 `PerPartition`，按已选 Cartesian 映射读取。RDD 可按槽位直接确认连续输出域中的分区成员，其他编号沿实际分区域查找。左右父分区域仍按位置映射，支持非连续编号。EP 使用 RDD 的读取映射，并在片段校验中复核原生 Join 的端口和保留侧。该边界对应 Spark v4.0.1 的已选 build 侧、`requiredChildDistribution` 和 streamed 分区域，Lemo 继续使用 DuckDB 计算原谓词。[BroadcastNestedLoopJoinExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/BroadcastNestedLoopJoinExec.scala) · [CartesianRDD](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/rdd/CartesianRDD.scala) · [JoinSuite](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/JoinSuite.scala)
 
+<a id="nested-loop-computed-input-boundary"></a>
+
+**继承输出顺序的广播 Nested Loop Join。** 本地 SF 0.01 Q23 曾在 `task.fragment` 被拒绝。完整 native 计划确认两个子计划各有自己的 Source 端口，实际冲突来自 Join 上方的局部 Order。Spark 4.0.1 的 `BroadcastNestedLoopJoinExec` 从 streamed 分区迭代器继承排列，Lemo 的 DuckDB 局部 Join 在输出端显式恢复已声明的排序。RDD 到执行片段的转换沿用 SortAggregate 的一对一本地 Sort 分解，Join 核心继续复核两侧端口和分区，Sort 引用同一实际输出布局。现有 Region 融合规则和 Stage 数量校验约束这条窄依赖，无新增 Task 格式。 [BroadcastNestedLoopJoinExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/BroadcastNestedLoopJoinExec.scala#L64)
+
+双 Worker 回归已验证 Join 核心与输出 Sort 在同一 Region，以及非空、重复和空 build 的完整结果行袋。现有 Nested Loop Join 片段无法证明 streamed 侧的键路由，规划器将其 Hash（含合并桶）、Range 和分区集合属性降为保留分区数的 Unknown。下游确实需要键分布时，`EnsureRequirements` 通过现有 Exchange 建立新布局；完整单分区和局部输出顺序仍可复用。执行图和 Worker 继续核对实际读、桶域及来源。 [Spark 4.0.1 EnsureRequirements](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/EnsureRequirements.scala#L51)
+
+本地双 Worker、SF 0.01 的原版 Q23 已在 AQE 开启和关闭时完成执行，两个结果都与固定 DuckDB oracle 按顺序比较一致。该结果只覆盖本地小规模场景。
+
 普通聚合在 DuckDB 能提供完整整数分组键范围时，按各键范围的组合数估算最终输出行数，每个键为 NULL 预留一组。最终输出按现有行宽模型登记字节估算，供广播选型使用。未知范围和乘法溢出保留原回退。Spark 使用分组列 NDV，本项目复用固定源已有的精确范围来估算可能的分组数。
 
 左右选边依据实际读取固定 Spark **v4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`** 的 `SparkStrategies.JoinSelection.createBroadcastNLJoin`、`JoinSelectionHelper.getSmallerSide` 和 `BroadcastNestedLoopJoinExec` 的 build/stream、requiredChildDistribution 与原左右输出投影；测试读取 `JoinSuite` 的选型、BuildLeft 控制和 SPARK-34593 分布属性断言。采用双侧资格、较小侧及相等选右规则；复用本项目端口、完整 Broadcast 输入与 DuckDB 原生局部计算，不交换关系树，不接入 Spark JVM 广播对象、运行期改选、更多 Join 类型或内存保证。固定 DuckDB v2.0.0 的 `BuildProbeSideOptimizer` 及其测试说明已有局部换边；它可关闭且成本口径不同，不能代替独立分布选边。未运行上游测试；失败、取消、输入失效和 Attempt 选择沿原所有者，不新增恢复语义。

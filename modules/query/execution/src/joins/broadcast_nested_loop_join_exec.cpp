@@ -40,7 +40,17 @@ bool BroadcastNestedLoopJoinExec::preserves_streamed_properties() const {
             access.cast<const c::LeftSingle>(type) || access.cast<const c::LeftSemi>(type) || access.cast<const c::LeftAnti>(type)));
 }
 c::PartitioningPtr BroadcastNestedLoopJoinExec::output_partitioning() const {
-    return preserves_streamed_properties() ? streamed()->output_partitioning() : SparkPlan::output_partitioning();
+    if (!preserves_streamed_properties()) return SparkPlan::output_partitioning();
+    const auto partitioning = streamed()->output_partitioning();
+    auto access = c::CurrentAccess::get();
+    // The native nested-loop fragment cannot prove a route through its
+    // output columns. Keep the partition count and let EnsureRequirements
+    // supply a new distribution wherever a consumer needs one.
+    if (access.cast<const c::HashPartitioningLike>(partitioning) ||
+        access.cast<const c::RangePartitioning>(partitioning) ||
+        access.cast<const c::PartitioningCollection>(partitioning))
+        return c::NodeFactory<c::UnknownPartitioning>::make(access, partitioning->num_partitions());
+    return partitioning;
 }
 c::SortOrder::Ordering BroadcastNestedLoopJoinExec::output_ordering() const {
     return preserves_streamed_properties() ? streamed()->output_ordering() : c::SortOrder::Ordering{};

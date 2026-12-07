@@ -353,6 +353,7 @@ struct JoinCase {
     bool all_fail=false;
     bool filter_left=false;
     bool input_project=false;
+    bool ordered_stream=false;
     unsigned nested=0; // 1: <, 2: >, 3: <=, 4: OR, 5: interval, 6: all ON candidates fail
     int64_t checked_offset=0;
     bool partition_pruning=false;
@@ -375,6 +376,11 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
     auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
     conf->set_conf_string("spark.sql.shuffle.partitions","4");
     NativeReadSessionOptions options;
+    if (options_join.ordered_stream) {
+        conf->set_conf_string("spark.sql.optimizer.excludedRules",
+            conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("") +
+            ",org.apache.spark.sql.catalyst.optimizer.EliminateSorts");
+    }
     options.planner.join_selection.join_selection.num_shuffle_partitions=4;
     if(options_join.merge)options.planner.join_selection.join_selection.auto_broadcast_join_threshold=-1;
     if(options_join.broadcast_threshold) {
@@ -455,6 +461,13 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
                 left_input=make<c::Filter>(make<c::IsNotNull>(lhs[1]),left_input);
                 right_input=make<c::Filter>(make<c::IsNotNull>(rhs[1]),right_input);
                 left_input=make<c::Project>(c::Project::ProjectList{lhs[1],lhs[0]},left_input);
+            }
+            if (options_join.ordered_stream) {
+                auto &stream = broadcast_build_left ? right_input : left_input;
+                CatalystExpressionCompiler compiler(*connection, c::AttributeSeq(stream->output()));
+                const auto key = compiler.bind_order(make<c::SortOrder>(stream->output()[0],
+                    c::SortDirection::descending(), c::NullOrdering::nulls_last()));
+                stream = make<c::Sort>(c::SortOrder::Ordering{key}, false, stream);
             }
             return make<c::Join>(left_input,right_input,options_join.existence==1?c::JoinType::Ptr(make<c::LeftSemi>()):
                 options_join.existence==2?c::JoinType::Ptr(make<c::LeftAnti>()):join->join_type(),join->condition(),
@@ -622,6 +635,8 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
                     options_join.outer?bool(cast<c::LeftOuter>(join->join_type())):bool(cast<c::Inner>(join->join_type()))) &&
                     join->build_side()==(broadcast_build_left?c::BuildLeft:c::BuildRight) && exchange &&
                     cast<c::IdentityBroadcastMode>(exchange->mode()),"BNLJ lost selected JoinType/BuildRight/Identity mode");
+                if (options_join.ordered_stream)
+                    check(!join->output_ordering().empty(), "BNLJ did not inherit the actual stream order");
             }
             if(options_join.existence)if(const auto join=cast<e::joins::BroadcastNestedLoopJoinExec>(node)) {
                 const auto output=join->output(),left=join->left()->output();
@@ -702,6 +717,20 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
     rejects([&]{native->scan_boundary();});rejects([&]{native->source_rdd();});
     NativeJobCaptures captures;
     auto compiled=lower_native_rdd_execution(view,{p::PlanId(90),0},p::SessionId(91),{},access.dispatcher(),&captures);
+    if (options_join.ordered_stream) {
+        bool fused_sort = false;
+        for (const auto &stage : compiled.query.stages) {
+            if (!stage.native_fragment || !is_native_region(*stage.native_fragment)) continue;
+            const auto region = decode_native_region(*stage.native_fragment);
+            for (const auto &node : region.nodes) {
+                if (node.fragment.format_version != 39 || node.inputs.size() != 1) continue;
+                const auto parent = node.inputs.front().node;
+                if (parent && region.nodes.at(parent - 1).fragment.partitioning.scope ==
+                    NativePartitionScope::PartitionedNestedLoopJoin) fused_sort = true;
+            }
+        }
+        check(fused_sort, "BNLJ output Sort did not fuse with its actual Join core");
+    }
     if(options_join.full_outer) {
         const auto &fields=compiled.public_schema.fields;
         check(fields.size()==(projected?3U:4U),"FullOuter public output width differs");
@@ -772,7 +801,8 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
             // Additional local key filters can shift the fused region's port
             // ordinals. The exchange and producer checks bind the build input.
             check(port!=task.input_ports.end() &&
-                (options_join.checked_offset || options_join.broadcast_threshold || port->port==(broadcast_build_left?1U:2U)) &&
+                (options_join.checked_offset || options_join.broadcast_threshold || options_join.ordered_stream ||
+                    port->port==(broadcast_build_left?1U:2U)) &&
                 port->exchange==build_stage->exchanges[0].id && port->inputs.size()==1,
                 "BHJ task lost its explicit complete broadcast input");
             const auto &input=task.inputs.at(port->inputs[0]);
@@ -1518,6 +1548,16 @@ void run_left_join(const Directory &directory,unsigned existence=0,bool broadcas
     if(nested && (broadcast_outer || right_outer || existence || inner_build_left)) {
         JoinCase options;options.broadcast=true;options.outer=broadcast_outer;options.existence=existence;options.nested=6;options.right_outer=right_outer;options.build_left=right_outer || inner_build_left;
         scenarios.push_back({options,true});
+    }
+    if (nested && !inner_build_left && !broadcast_outer && !right_outer && !full_outer && !existence) {
+        JoinCase ordered;
+        ordered.broadcast = true;
+        ordered.nested = 1;
+        ordered.ordered_stream = true;
+        // Keep both stream columns visible through the Join so the inherited
+        // order refers to a real output slot.
+        scenarios.push_back({ordered, false});
+        scenarios.push_back({ordered, false, false, true});
     }
     if(inner_build_left && !nested) {
         JoinCase failed;failed.broadcast=true;failed.build_left=true;failed.all_fail=true;scenarios.push_back({failed,false});

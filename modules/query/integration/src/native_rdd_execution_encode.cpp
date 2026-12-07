@@ -115,12 +115,19 @@ p::EncodedPhysicalFragment encode_selected_region(const p::FragmentRequest &sele
                     "native Expand body lost its complete selected parent layout");
                 compiled = compile_native_expand_body(*body, *encoding.selection->inputs[0].storage_schema, encoding.schema);
             }
-        } else if(encoding.aggregate!=AggregateEncoding::None) {
+        } else if (encoding.ordered_body == OrderedBodyEncoding::NestedLoopCore) {
+            require(bool(encoding.selection), "nested-loop core lost its selected inputs");
+            compiled = compile_native_nested_loop_core(*encoding.selection, encoding.schema);
+        } else if (encoding.ordered_body == OrderedBodyEncoding::NestedLoopOutputSort) {
+            const auto join = e::CurrentAccess::get().cast<const NativeBroadcastJoinPlanningRDD>(encoding.root);
+            require(bool(join), "nested-loop output Sort lost its actual Join");
+            compiled = compile_native_nested_loop_output_sort(*join, encoding.schema);
+        } else if(encoding.ordered_body!=OrderedBodyEncoding::None) {
             const auto aggregate=e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(encoding.root);
             require(aggregate && aggregate->phase_binding()->is_sort_aggregate(),"native aggregate encoder lost its actual SortAggregate");
-            if(encoding.aggregate==AggregateEncoding::Core && encoding.keyed==KeyedEncoding::Chain)
+            if(encoding.ordered_body==OrderedBodyEncoding::AggregateCore && encoding.keyed==KeyedEncoding::Chain)
                 compiled=compile_native_keyed_chain_lineage(NativeRDDRegionSelection{aggregate,{}},encoding.schema);
-            else compiled=encoding.aggregate==AggregateEncoding::Core?compile_native_aggregate_core(*aggregate,encoding.schema):
+            else compiled=encoding.ordered_body==OrderedBodyEncoding::AggregateCore?compile_native_aggregate_core(*aggregate,encoding.schema):
                 compile_native_aggregate_output_sort(*aggregate,encoding.schema);
         } else if(encoding.keyed!=KeyedEncoding::None) {
             require(encoding.selection.has_value(),"keyed input lineage lost its actual selected cutoff");
