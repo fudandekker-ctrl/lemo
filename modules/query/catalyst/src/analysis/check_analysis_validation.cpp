@@ -38,6 +38,7 @@
 #include "lemo/catalyst/expressions/cast.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/analysis/relation_time_travel.hpp"
 #include "lemo/catalyst/plans/logical/hint_nodes.hpp"
 #include "lemo/catalyst/plans/logical/plan_helper.hpp"
 #include "lemo/catalyst/plans/logical/unpivot.hpp"
@@ -273,6 +274,11 @@ void CheckAnalysis::check_analysis0(const Plan &plan) const {
                 fail("MULTI_ALIAS_WITHOUT_GENERATOR", "42K0E", {{"expr", sql_expr(*a->child())}, {"names", joined(a->names(), [](const auto &s) { return s; })}}, e->origin());
         });
         if (staged_error) fail("UNSUPPORTED_GROUPING_EXPRESSION", "42K0E", {}, staged_error->origin());
+        if (const auto travel = CurrentAccess::get().cast<const RelationTimeTravel>(p)) {
+            if (const auto relation = CurrentAccess::get().cast<const UnresolvedRelation>(travel->relation()))
+                fail("TABLE_OR_VIEW_NOT_FOUND", "42P01",
+                    {{"relationName", quote_resolution_name(relation->multipart_identifier())}}, relation->origin());
+        }
         // First operator match: the source cases are mutually exclusive.
         if (const auto *f = dynamic_cast<const Filter *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); f && f->condition()->data_type() != duckdb::LogicalType::BOOLEAN)
             fail("DATATYPE_MISMATCH.FILTER_NOT_BOOLEAN", "42K09", {{"sqlExpr", expressions_sql(p->expressions())}, {"filter", sql_expr(*f->condition())}, {"type", sql_type(f->condition()->data_type())}}, p->origin());
