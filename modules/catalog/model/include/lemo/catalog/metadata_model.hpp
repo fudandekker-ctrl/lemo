@@ -19,7 +19,7 @@ struct MetadataTable {
     std::string catalog = "local", ns = "default", name;
 };
 using MetadataProperties = std::map<std::string, std::string>;
-enum class IcebergRowWriteCommand { Delete, Update, Merge };
+enum class IcebergRowWriteCommand { Delete = 1, Update = 2, Merge = 3 };
 enum class IcebergRowWriteMode { CopyOnWrite, MergeOnRead };
 enum class IcebergRowWriteIsolation { Serializable, Snapshot };
 struct IcebergRowWriteSettings {
@@ -122,6 +122,10 @@ struct MetadataRead {
     std::optional<uint64_t> deleted_rows;
     std::string pinned_iceberg_uuid = {};
 };
+struct MetadataPositionDeleteFile {
+    // The list is verified against the Parquet positions during Seal.
+    std::vector<std::string> referenced_data_files;
+};
 struct MetadataFile {
     std::string query;
     uint32_t stage = 0, task = 0, attempt = 0;
@@ -129,12 +133,17 @@ struct MetadataFile {
     uint64_t rows = 0, bytes = 0;
     std::string sha256;
     std::optional<uint64_t> matched_rows;
+    std::optional<MetadataPositionDeleteFile> position_delete = {};
 };
 // Iceberg binary single-value encoding; absence denotes the NULL partition.
 // The fixed write Schema and source_id provide the logical type.
 struct MetadataPartitionValues {
     uint32_t source_id = 0;
     std::vector<std::optional<std::string>> values;
+};
+struct MetadataRowDelta {
+    IcebergRowWriteCommand command;
+    int64_t base_snapshot = 0; // Zero means the fixed table has no snapshot.
 };
 struct MetadataWrite {
     MetadataTable table;
@@ -150,9 +159,12 @@ struct MetadataWrite {
     std::vector<std::string> rewrite_files = {};
     std::optional<int64_t> rewrite_partition = {};
     std::optional<MetadataPartitionValues> overwrite_values = {};
+    std::optional<MetadataRowDelta> row_delta = {};
     bool is_partition_overwrite() const { return overwrite_partition || overwrite_partitions || overwrite_values; }
 };
 inline constexpr size_t metadata_overwrite_partition_limit = 10000;
+void validate_metadata_row_delta(const MetadataWrite &);
+void normalize_position_delete_references(MetadataPositionDeleteFile &);
 void normalize_overwrite_partitions(std::vector<int64_t> &);
 void normalize_overwrite_values(MetadataPartitionValues &);
 void metadata_schema(std::ostream &, const Schema &);

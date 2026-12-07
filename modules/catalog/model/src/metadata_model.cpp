@@ -196,7 +196,35 @@ void normalize_overwrite_values(MetadataPartitionValues &scope) {
     if (std::adjacent_find(scope.values.begin(), scope.values.end()) != scope.values.end())
         throw MetadataError(MetadataErrorCode::Validation, "partition overwrite values must be distinct");
 }
+void validate_metadata_row_delta(const MetadataWrite &write) {
+    if (!write.row_delta) return;
+    const auto command = static_cast<unsigned>(write.row_delta->command);
+    if (command < static_cast<unsigned>(IcebergRowWriteCommand::Delete) ||
+        command > static_cast<unsigned>(IcebergRowWriteCommand::Merge) ||
+        write.row_delta->base_snapshot < 0 || write.schema_id < 0 || write.base_metadata.empty() ||
+        write.overwrite || write.is_partition_overwrite() || write.cow_delete || write.cow_update ||
+        !write.rewrite_files.empty() || write.rewrite_partition)
+        throw MetadataError(MetadataErrorCode::Validation, "invalid Iceberg row delta envelope");
+}
+void normalize_position_delete_references(MetadataPositionDeleteFile &file) {
+    auto &references = file.referenced_data_files;
+    if (references.empty() || references.size() > metadata_seal_file_limit ||
+        std::any_of(references.begin(), references.end(), [](const std::string &path) {
+            return path.empty() || path.size() > 1048576 || path.find('\0') != std::string::npos;
+        }))
+        throw MetadataError(MetadataErrorCode::Validation, "invalid position delete references");
+    size_t bytes = 0;
+    for (const auto &path : references) {
+        if (path.size() > metadata_seal_selection_limit - bytes)
+            throw MetadataError(MetadataErrorCode::Validation, "position delete references exceed the Seal limit");
+        bytes += path.size();
+    }
+    std::sort(references.begin(), references.end());
+    if (std::adjacent_find(references.begin(), references.end()) != references.end())
+        throw MetadataError(MetadataErrorCode::Validation, "position delete references must be distinct");
+}
 void metadata_write(std::ostream &out, const MetadataWrite &w) {
+    validate_metadata_row_delta(w);
     if (w.overwrite_values && (w.overwrite_partition || w.overwrite_partitions || w.cow_delete ||
         w.rewrite_partition || !w.rewrite_files.empty() || !w.overwrite))
         throw MetadataError(MetadataErrorCode::Validation, "typed overwrite envelopes are mutually exclusive");
@@ -207,6 +235,8 @@ void metadata_write(std::ostream &out, const MetadataWrite &w) {
         for (const auto &file : w.rewrite_files) out << std::quoted(file) << ' ';
     }
     if (w.pg_receipt) out << "pg_receipt ";
+    if (w.row_delta)
+        out << "row_delta " << static_cast<unsigned>(w.row_delta->command) << ' ' << w.row_delta->base_snapshot << ' ';
     if (w.cow_delete) out << (w.cow_update ? "cow_update " : "cow_delete ") << w.cow_delete->field_id << ' ' << w.cow_delete->value << ' ';
     if (w.overwrite_values) {
         auto scope = *w.overwrite_values;
@@ -233,15 +263,26 @@ void metadata_write(std::ostream &out, const MetadataWrite &w) {
 }
 MetadataWrite metadata_write(std::istream &in) {
     MetadataWrite w;
+    const auto read_row_delta = [&] {
+        require(!w.row_delta);
+        auto &delta = w.row_delta.emplace();
+        unsigned command;
+        require(bool(in >> command >> delta.base_snapshot));
+        delta.command = static_cast<IcebergRowWriteCommand>(command);
+    };
     in >> std::ws;
     if (in.peek() == 'r') {
         std::string marker;
-        size_t count;
         require(bool(in >> marker));
-        if (marker == "rewrite_partition") require(bool(in >> w.rewrite_partition.emplace()));
-        else require(marker == "rewrite_files");
-        require(bool(in >> count) && count >= 2 && count <= 32);
-        for (size_t i = 0; i < count; ++i) w.rewrite_files.push_back(text(in));
+        if (marker == "row_delta") {
+            read_row_delta();
+        } else {
+            if (marker == "rewrite_partition") require(bool(in >> w.rewrite_partition.emplace()));
+            else require(marker == "rewrite_files");
+            size_t count;
+            require(bool(in >> count) && count >= 2 && count <= 32);
+            for (size_t i = 0; i < count; ++i) w.rewrite_files.push_back(text(in));
+        }
         in >> std::ws;
     }
     std::string tag;
@@ -252,6 +293,12 @@ MetadataWrite metadata_write(std::istream &in) {
             tag.clear();
             in >> std::ws;
         }
+    }
+    if (w.pg_receipt && in.peek() == 'r') {
+        std::string marker;
+        require(bool(in >> marker) && marker == "row_delta");
+        read_row_delta();
+        in >> std::ws;
     }
     if (tag.empty() && in.peek() == 'c') {
         std::string marker;
@@ -291,17 +338,31 @@ MetadataWrite metadata_write(std::istream &in) {
     w.base_metadata = text(in);
     require(bool(in >> w.overwrite >> w.schema_id));
     w.schema = metadata_schema(in);
+    validate_metadata_row_delta(w);
     return w;
 }
 void metadata_files(std::ostream &out, const std::vector<MetadataFile> &files) {
     const bool counted = std::any_of(files.begin(), files.end(), [](const auto &f) {return f.matched_rows.has_value();});
+    const bool typed = std::any_of(files.begin(), files.end(), [](const auto &f) { return f.position_delete.has_value(); });
+    if (counted && typed)
+        throw MetadataError(MetadataErrorCode::Validation, "position delete files cannot carry UPDATE match counts");
     if (counted) out << "matched_rows ";
+    if (typed) out << "position_deletes ";
     out << files.size() << ' ';
     for (const auto &f : files) {
         require(!counted || f.matched_rows.has_value());
         out << std::quoted(f.query) << ' ' << f.stage << ' ' << f.task << ' ' << f.attempt << ' '
             << std::quoted(f.path) << ' ' << f.rows << ' ' << f.bytes << ' ' << std::quoted(f.sha256) << ' ';
         if (counted) out << *f.matched_rows << ' ';
+        if (typed) {
+            out << f.position_delete.has_value() << ' ';
+            if (f.position_delete) {
+                auto deletion = *f.position_delete;
+                normalize_position_delete_references(deletion);
+                out << deletion.referenced_data_files.size() << ' ';
+                for (const auto &path : deletion.referenced_data_files) out << std::quoted(path) << ' ';
+            }
+        }
     }
 }
 std::string encode_metadata_seal_selection(const std::vector<MetadataFile> &files) {
@@ -318,6 +379,8 @@ std::vector<MetadataFile> metadata_files(std::istream &in) {
     in >> std::ws;
     const bool counted = in.peek() == 'm';
     if (counted) { std::string tag; require(bool(in >> tag) && tag == "matched_rows"); }
+    const bool typed = !counted && in.peek() == 'p';
+    if (typed) { std::string tag; require(bool(in >> tag) && tag == "position_deletes"); }
     size_t count = 0;
     require(bool(in >> count) && count <= metadata_seal_file_limit);
     std::vector<MetadataFile> files;
@@ -329,8 +392,21 @@ std::vector<MetadataFile> metadata_files(std::istream &in) {
         require(bool(in >> f.rows >> f.bytes));
         f.sha256 = text(in);
         if (counted) require(bool(in >> f.matched_rows.emplace()) && *f.matched_rows <= f.rows);
-        files.push_back(f);
+        if (typed) {
+            bool deletion;
+            require(bool(in >> deletion));
+            if (deletion) {
+                size_t references;
+                require(bool(in >> references) && references > 0 && references <= metadata_seal_file_limit);
+                auto &position = f.position_delete.emplace();
+                for (size_t index = 0; index < references; ++index)
+                    position.referenced_data_files.push_back(text(in));
+                normalize_position_delete_references(position);
+            }
+        }
+        files.push_back(std::move(f));
     }
+    require(!typed || std::any_of(files.begin(), files.end(), [](const auto &file) { return file.position_delete.has_value(); }));
     return files;
 }
 void metadata_read(std::ostream &out, const MetadataRead &r) {

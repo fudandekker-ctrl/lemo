@@ -124,6 +124,10 @@ message MetadataFile {
   uint64 bytes = 7;
   string sha256 = 8;
   optional uint64 matched_rows = 9;
+  MetadataPositionDeleteFile position_delete = 10;
+}
+message MetadataPositionDeleteFile {
+  repeated string referenced_data_files = 1;
 }
 message MetadataWrite {
   MetadataTable table = 1;
@@ -144,6 +148,18 @@ message MetadataWrite {
   int32 rewrite_schema_id = 16;
   MetadataPartitionOverwrite rewrite_partition = 17;
   MetadataPartitionValuesOverwrite partition_values_overwrite = 18;
+  MetadataRowDelta row_delta = 19;
+}
+message MetadataRowDelta {
+  enum Command {
+    COMMAND_UNSPECIFIED = 0;
+    DELETE = 1;
+    UPDATE = 2;
+    MERGE = 3;
+  }
+  Command command = 1;
+  optional int64 base_snapshot = 2;
+  optional int32 schema_id = 3;
 }
 message MetadataPartitionValue {
   optional bytes value = 1; // Iceberg single-value bytes; absent is SQL NULL.

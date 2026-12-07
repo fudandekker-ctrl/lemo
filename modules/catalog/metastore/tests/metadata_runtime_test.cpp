@@ -1282,6 +1282,32 @@ void partition_overwrite_contract(const fs::path &root) {
             !typed_wire.partition_values_overwrite().values(0).has_value() &&
             protobuf::from_wire(typed_wire).overwrite_values->values == decoded.overwrite_values->values,
             "typed RPC lost logical source or the old-service rejection fence");
+        auto delta = typed_append;
+        delta.operation = delta.query = "row-delta-contract";
+        delta.base_metadata = typed_base.metadata;
+        delta.row_delta = MetadataRowDelta{IcebergRowWriteCommand::Merge, typed_base.snapshot};
+        auto delta_wire = protobuf::to_wire(delta);
+        const auto decoded_delta = protobuf::from_wire(delta_wire);
+        check(delta_wire.schema_id() == -1 && decoded_delta.row_delta &&
+            decoded_delta.row_delta->base_snapshot == typed_base.snapshot &&
+            decoded_delta.row_delta->command == IcebergRowWriteCommand::Merge,
+            "row delta RPC retains its command and snapshot and fences old services");
+        auto unfenced = delta_wire;
+        unfenced.set_schema_id(delta.schema_id);
+        rejects(MetadataErrorCode::Validation,[&] {protobuf::from_wire(unfenced);});
+        auto missing_snapshot = delta_wire;
+        missing_snapshot.mutable_row_delta()->clear_base_snapshot();
+        rejects(MetadataErrorCode::Validation,[&] {protobuf::from_wire(missing_snapshot);});
+        auto mixed_intent = delta_wire;
+        mixed_intent.set_overwrite(true);
+        rejects(MetadataErrorCode::Validation,[&] {protobuf::from_wire(mixed_intent);});
+        MetadataFile position_file;
+        position_file.position_delete = MetadataPositionDeleteFile{{"data/source.parquet"}};
+        const auto decoded_file = protobuf::from_wire(protobuf::to_wire(position_file));
+        check(decoded_file.position_delete && decoded_file.position_delete->referenced_data_files ==
+            position_file.position_delete->referenced_data_files, "position delete RPC retains distinct file role and references");
+        rejects(MetadataErrorCode::Validation,[&] {c.seal(typed_append, {position_file});});
+        rejects(MetadataErrorCode::Unsupported,[&] {c.begin(delta);});
         auto invalid = typed_clear;
         invalid.overwrite_values->values.push_back(std::nullopt);
         rejects(MetadataErrorCode::Validation,[&] {c.begin(invalid);});

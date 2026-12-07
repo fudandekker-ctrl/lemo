@@ -220,9 +220,17 @@ void MetadataClient::cancel_read_acquisition(const MetadataTable &t,const std::s
     wire::MetadataReadTransactionRequest q;*q.mutable_table()=protobuf::to_wire(t);q.set_transaction_id(id);
     (void)exchange<wire::Empty>(endpoint_,q,&wire::Metadata::Stub::CancelReadAcquisition,300000,cancelled);
 }
+namespace {
+void require_compatible_write_file(const MetadataWrite &write, const MetadataFile &file) {
+    if ((file.position_delete && !write.row_delta) || (write.row_delta && file.matched_rows))
+        throw MetadataError(MetadataErrorCode::Validation, "file role does not match the Iceberg write intent");
+}
+}
+
 void MetadataClient::record_write_attempt(const MetadataWrite &write, const MetadataFile &file,
                                           const std::string &worker, bool closed, const std::string &previous_worker,
                                           int timeout_ms, const CancellationContext &cancelled) {
+    require_compatible_write_file(write, file);
     wire::MetadataWriteAttempt request;
     *request.mutable_write() = protobuf::to_wire(write);
     *request.mutable_file() = protobuf::to_wire(file);
@@ -245,12 +253,18 @@ void MetadataClient::register_attempt_uploads(const std::string &root,const std:
     wire::MetadataUploadIntent request;
     request.set_root(root);
     request.set_worker(worker);
-    for(const auto &file:files)*request.add_files()=protobuf::to_wire(file);
+    for (const auto &file : files) {
+        if (file.position_delete)
+            throw MetadataError(MetadataErrorCode::Validation, "upload intent does not carry a position delete role");
+        *request.add_files() = protobuf::to_wire(file);
+    }
     (void)exchange<wire::Empty>(endpoint_,request,&wire::Metadata::Stub::RegisterAttemptUploads,3000);
 }
 void MetadataClient::record_partition_attempt(const MetadataWrite &write, const MetadataFile &root,
     const std::string &worker, const std::string &previous_worker, const std::vector<MetadataFile> &files,
     int timeout_ms, const CancellationContext &cancelled) {
+    require_compatible_write_file(write, root);
+    for (const auto &file : files) require_compatible_write_file(write, file);
     wire::MetadataWriteAttempt request;
     *request.mutable_write()=protobuf::to_wire(write);
     *request.mutable_file()=protobuf::to_wire(root);
@@ -262,6 +276,7 @@ void MetadataClient::record_partition_attempt(const MetadataWrite &write, const 
     (void)exchange<wire::Empty>(endpoint_,request,&wire::Metadata::Stub::RecordWriteAttempt,timeout_ms,cancelled);
 }
 void MetadataClient::seal(const MetadataWrite &w,const std::vector<MetadataFile> &files) {
+    for (const auto &file : files) require_compatible_write_file(w, file);
     (void)encode_metadata_seal_selection(files);
     wire::MetadataSealRequest request;
     *request.mutable_write() = protobuf::to_wire(w);

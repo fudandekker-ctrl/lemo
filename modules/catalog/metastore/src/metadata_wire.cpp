@@ -191,6 +191,14 @@ wire::MetadataFile to_wire(const MetadataFile &value) {
     result.set_bytes(value.bytes);
     result.set_sha256(value.sha256);
     if (value.matched_rows) result.set_matched_rows(*value.matched_rows);
+    if (value.position_delete) {
+        if (value.matched_rows)
+            throw MetadataError(MetadataErrorCode::Validation, "position delete files cannot carry UPDATE match counts");
+        auto deletion = *value.position_delete;
+        normalize_position_delete_references(deletion);
+        for (const auto &path : deletion.referenced_data_files)
+            result.mutable_position_delete()->add_referenced_data_files(path);
+    }
     return result;
 }
 MetadataFile from_wire(const wire::MetadataFile &value) {
@@ -204,9 +212,18 @@ MetadataFile from_wire(const wire::MetadataFile &value) {
     result.bytes=value.bytes();
     result.sha256=value.sha256();
     if (value.has_matched_rows()) result.matched_rows=value.matched_rows();
+    if (value.has_position_delete()) {
+        if (result.matched_rows)
+            throw MetadataError(MetadataErrorCode::Validation, "position delete files cannot carry UPDATE match counts");
+        const auto &paths = value.position_delete().referenced_data_files();
+        auto &deletion = result.position_delete.emplace();
+        deletion.referenced_data_files.assign(paths.begin(), paths.end());
+        normalize_position_delete_references(deletion);
+    }
     return result;
 }
 wire::MetadataWrite to_wire(const MetadataWrite &value) {
+    validate_metadata_row_delta(value);
     wire::MetadataWrite result;
     *result.mutable_table()=to_wire(value.table);
     result.set_operation(value.operation);
@@ -222,7 +239,14 @@ wire::MetadataWrite to_wire(const MetadataWrite &value) {
     }
     result.set_overwrite(value.overwrite);
     // An older service must reject this request at Schema validation.
-    result.set_schema_id(value.cow_delete || value.is_partition_overwrite() || value.rewrite_partition || !value.rewrite_files.empty() ? -1 : value.schema_id);
+    result.set_schema_id(value.row_delta || value.cow_delete || value.is_partition_overwrite() ||
+        value.rewrite_partition || !value.rewrite_files.empty() ? -1 : value.schema_id);
+    if (value.row_delta) {
+        auto *delta = result.mutable_row_delta();
+        delta->set_command(static_cast<wire::MetadataRowDelta::Command>(value.row_delta->command));
+        delta->set_base_snapshot(value.row_delta->base_snapshot);
+        delta->set_schema_id(value.schema_id);
+    }
     if (value.rewrite_partition || !value.rewrite_files.empty()) {
         result.set_rewrite_schema_id(value.rewrite_partition ? -1 : value.schema_id);
         if (value.rewrite_partition) {
@@ -331,6 +355,16 @@ MetadataWrite from_wire(const wire::MetadataWrite &value) {
         result.overwrite_partition = value.partition_overwrite().value();
         result.schema_id = value.partition_overwrite().schema_id();
     }
+    if (value.has_row_delta()) {
+        if (value.schema_id() != -1)
+            throw MetadataError(MetadataErrorCode::Validation, "row delta must fence legacy metadata services");
+        const auto &delta = value.row_delta();
+        if (!delta.has_base_snapshot() || !delta.has_schema_id())
+            throw MetadataError(MetadataErrorCode::Validation, "row delta requires a fixed snapshot and Schema ID");
+        result.row_delta = MetadataRowDelta{static_cast<IcebergRowWriteCommand>(delta.command()), delta.base_snapshot()};
+        result.schema_id = delta.schema_id();
+    }
+    validate_metadata_row_delta(result);
     for(const auto &item:value.schema())result.schema.push_back(from_wire(item));
     return result;
 }

@@ -24,6 +24,28 @@ int main() {
     } catch (const lemo::MetadataError &error) {
         if (error.code != lemo::MetadataErrorCode::Unsupported) return 1;
     }
+    lemo::MetadataWrite write;
+    write.table.name = "orders";
+    write.base_metadata = "metadata/00001.metadata.json";
+    write.pg_receipt = true;
+    write.row_delta = lemo::MetadataRowDelta{Command::Merge, 123};
+    std::stringstream request;
+    lemo::metadata_write(request, write);
+    if (request.str().find("pg_receipt row_delta ") != 0) return 1;
+    const auto decoded = lemo::metadata_write(request);
+    if (!decoded.pg_receipt || !decoded.row_delta || decoded.row_delta->command != Command::Merge ||
+        decoded.row_delta->base_snapshot != 123) return 1;
+    lemo::MetadataFile data, deletion_file;
+    data.path = "data/new.parquet";
+    deletion_file.path = "data/deletes.parquet";
+    deletion_file.position_delete = lemo::MetadataPositionDeleteFile{{"data/b.parquet", "data/a.parquet"}};
+    std::istringstream files(lemo::encode_metadata_seal_selection({data, deletion_file}));
+    const auto selected = lemo::metadata_files(files);
+    if (selected.size() != 2 || selected[0].position_delete || !selected[1].position_delete ||
+        selected[1].position_delete->referenced_data_files !=
+            std::vector<std::string>{"data/a.parquet", "data/b.parquet"}) return 1;
+    std::istringstream legacy(lemo::encode_metadata_seal_selection({data}));
+    if (lemo::metadata_files(legacy).front().position_delete) return 1;
     const auto table = lemo::resolve_metadata_table("sales.orders");
     std::stringstream encoded;
     lemo::metadata_table(encoded, table);

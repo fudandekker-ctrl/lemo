@@ -78,6 +78,8 @@ COW DELETE 的 `MetadataWrite.cow_delete` 携带固定 Schema 中的 BIGINT 字�
 
 COW UPDATE 使用同一文件替换协议，另带 `cow_update` 和每个选中文件的 `matched_rows`。TM 核对匹配计数不超过文件行数、重写前后总行数一致，将实际匹配数与原子提交回执一起保存。
 
+行增量请求的 `row_delta` 带 DELETE／UPDATE／MERGE 命令、固定基准快照和 Schema ID。RPC 将外层旧 Schema ID 置为 -1，使旧服务拒绝新请求。选中清单通过 `position_delete` 区分位置删除文件，记录规范排序且互异的被引用数据文件路径。旧请求与数据文件清单保留原编码；PG 回执作用域标记仍放在持久请求开头。当前代码仅接通 RPC 和持久记录编解码，服务在实际扫描和提交 provider 装配前拒绝这类请求。
+
 `LookupWriteReceipt` 是受信任 Master 使用的只读 RPC。仅识别由 PG frontend 派生且在 `MetadataWrite.pg_receipt` 中声明的操作；该标记随不可变原请求一起持久化。TM 在一个 SQLite 读取快照中取得登记状态、提交记录和选中文件行数。已提交状态返回原表身份、metadata、revision 和写入行数。未登记返回 `unknown`。此 RPC 不执行 `WriteStatus` 的内部对账，也不规划文件、获取 pin 或启动提交。
 
 `CommitWrite` 沿用 MetadataRead 消息承载已提交版本描述，`transaction_id` 与 `files` 为空；成功提交及原操作回执重放不启动读取事务、不规划全表文件。只有 `BeginReadTransaction` 返回可执行的固定文件集合。两者不得因复用消息载体而复用扫描或 pin 生命周期。

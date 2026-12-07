@@ -1405,6 +1405,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
         const auto summary = seal_summary(*record);
         require(!summary || summary->has_log, "unpublished write has no seal log");
         const auto files = decode_seal(summary ? read_seal_log(seal_log_path(root, ctx.payload), summary) : *record);
+        if (std::any_of(files.begin(), files.end(), [](const MetadataFile &file) { return file.position_delete.has_value(); }))
+            throw MetadataError(MetadataErrorCode::Unsupported, "sealed position deletes require the row delta commit provider");
         std::vector<std::shared_ptr<ice::DataFile>> data;
         { MetadataPhase phase("commit.files",w.operation);
           ValidatedFiles validation(root,storage);
@@ -1806,6 +1808,10 @@ struct Service::Impl : wire::Metadata::CallbackService {
             response.read=describe(t,location,id,s,{},storage,call.equality,call.snapshot_only);return response;
         }
         auto w=call.write;validate_schema(w.schema);
+        if (w.row_delta || std::any_of(call.files.begin(), call.files.end(),
+                [](const MetadataFile &file) { return file.position_delete.has_value(); }))
+            throw MetadataError(MetadataErrorCode::Unsupported,
+                "Iceberg position deletes require the row delta scan and commit provider");
         table_identifier(w.table);
         identifier(w.operation);
         require(!w.query.empty(), "query identity required");
@@ -3376,6 +3382,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
             std::vector<SqliteStore::Object> files;
             for(int index=0;index<request->files_size();++index) {
                 const auto &file=request->files(index);
+                require(!file.has_position_delete(), "upload intent does not carry a position delete role");
                 const auto expected_path = partitioned ? prefix + std::to_string(index) + ".parquet" : root_uri;
                 require(file.path() == expected_path &&
                         file.query()==first.query() && file.stage()==first.stage() && file.task()==first.task() &&
