@@ -57,6 +57,7 @@ message CacheControlRequest {
   uint32 output_partition = 11;
   string sha256 = 12;
   uint64 registration_epoch = 13;
+  bool terminal_rejection = 14;
 }
 message CacheControlReply { string state = 1; string artifact_key = 2; uint64 registration_epoch = 3; }
 service Worker {

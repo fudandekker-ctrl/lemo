@@ -1008,7 +1008,7 @@ RoundRobin 输出布局(3)要求一个普通 Shuffle 输出端口、至少两个
 <a id="disk-cache-control"></a>
 ## Worker 磁盘缓存控制
 
-内部 ControlCache RPC 绑定 Worker incarnation 和当前 registration。Master 在该注册内单调分配缓存 ID，登记时指定分区数和磁盘预算。Worker 返回本地注册代次，后续请求必须携带该代次。旧 Worker 可返回 UNIMPLEMENTED，调用方保留原计算输入。Worker 用 LEMO_WORKER_DISK_CACHE_BYTES 限定所有实例的总保留量，默认 1 GiB，零值拒绝登记。
+内部 ControlCache RPC 绑定 Worker incarnation 和当前 registration。Master 在该注册内单调分配缓存 ID，登记时指定分区数和磁盘预算。Worker 返回本地注册代次，后续请求必须携带该代次。旧 Worker 可返回 UNIMPLEMENTED，调用方保留原计算输入。Worker 用 LEMO_WORKER_DISK_CACHE_BYTES 限定所有实例的总保留量，默认 1 GiB，零值拒绝登记。有效 ID 因容量拒绝时封住该 ID 的迟到登记，并向声明能识别终态拒绝的调用方返回 rejected。旧 Worker 的 missing 回执无法确认超时登记已结束，Master 保留释放责任。
 
 发布携带缓存分区代次、已选中 Attempt、输出端口、输出分区及完整 Parquet 文件的指纹。Worker 核对成功回执，固定文件并在状态锁外复制，随后核对回执和注册再公开不可变文件键。文件下载沿用现有传输。重复请求必须匹配原代次和输出回执。撤销先封住同一代次后续发布，再阻止新下载并等待读者排空。后续代次独立发布。释放封住整个缓存实例，在文件、读者及在途写入都排空后返回 closed。注册更换同步撤销旧文件的新传输资格，再由维护线程确认排空，普通查询关闭后已发布缓存仍可读取。
 

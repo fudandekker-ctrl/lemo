@@ -1,3 +1,4 @@
+#include "lemo/master/disk_cache_generation.hpp"
 #include "lemo/master/native_job.hpp"
 #include "lemo/cli/detail/native_rdd_lowering.hpp"
 #include "lemo/cli/native_job_compilation.hpp"
@@ -1851,18 +1852,27 @@ void run(const Directory &directory,bool hash,bool round_robin=false) {
     // Fault injection needs file-backed producer blocks, rather than deleting
     // logical names whose bytes are still retained in the Worker output store.
     struct OutputMemoryScope {
-        std::optional<std::string> previous;
+        std::optional<std::string> previous, previous_cache;
         bool active;
         explicit OutputMemoryScope(bool enabled):active(enabled) {
             if(!active)return;
             if(const auto value=std::getenv("LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES"))previous=value;
+            if(const auto value=std::getenv("LEMO_WORKER_DISK_CACHE_BYTES"))previous_cache=value;
             if(::setenv("LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES","0",1)!=0)
                 throw std::runtime_error("cannot prepare file-backed prefix loss fixture");
+            if(::setenv("LEMO_WORKER_DISK_CACHE_BYTES","1048576",1)!=0) {
+                restore("LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES",previous);
+                throw std::runtime_error("cannot configure cache fill fixture");
+            }
         }
         ~OutputMemoryScope() {
             if(!active)return;
-            if(previous)::setenv("LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES",previous->c_str(),1);
-            else ::unsetenv("LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES");
+            restore("LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES",previous);
+            restore("LEMO_WORKER_DISK_CACHE_BYTES",previous_cache);
+        }
+        static void restore(const char *name,const std::optional<std::string> &value) {
+            if(value)::setenv(name,value->c_str(),1);
+            else ::unsetenv(name);
         }
     } file_backed(true);
     WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
@@ -1940,6 +1950,33 @@ void run(const Directory &directory,bool hash,bool round_robin=false) {
         check(oracle.query("WITH e AS MATERIALIZED (" + expected + "), a AS MATERIALIZED (" + actual + ") "
             "(SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows == 0,
             "Exchange prefix/continuation changed the NULL and duplicate-preserving result");
+    }
+    if (hash && !round_robin) {
+        const auto &query=compiled.execution.query;
+        const auto final=std::find_if(query.stages.begin(),query.stages.end(),
+            [&](const auto &stage) { return stage.id==query.result_stage; });
+        check(final!=query.stages.end() && !final->tasks.empty(),"cache fixture lost its result partitions");
+        DiskCacheGeneration cache(uint32_t(final->tasks.size()));
+        test::RegisteredCoordinator coordinator(directory.path/"cache-fill",workers);
+        check(coordinator.execute_cache_fill(make_plan_snapshot_from_validation(query,coordinator.query_id(),
+                query.validation),cache),"selected result partitions did not fill the Worker cache");
+        std::string inputs;
+        for (uint32_t part=0;part<final->tasks.size();++part) {
+            const auto entry=cache.partition(part);
+            check(bool(entry),"cache fill published an incomplete partition domain");
+            const auto path=directory.path/("cached-"+std::to_string(part)+".parquet");
+            NetworkClient(entry->file.owner,3000).download(entry->file.key,entry->fingerprint.bytes,path);
+            check(fingerprint_local_file(path).sha256==entry->fingerprint.sha256,
+                "cache copy no longer matches the selected receipt");
+            if (!inputs.empty()) inputs+=",";
+            inputs+=sql_string(path.string());
+        }
+        const auto actual="SELECT * FROM read_parquet(["+inputs+"])";
+        const auto expected="SELECT value,key,key FROM "+source+" WHERE key>0";
+        check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
+            "(SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
+            "cache fill changed the selected result bag");
+        check(cache.release() && !cache.partition(0),"cache release retained readable Master coordinates");
     }
     for(unsigned iteration=0;iteration<3;++iteration) {
         const bool bare_exchange=iteration==2;

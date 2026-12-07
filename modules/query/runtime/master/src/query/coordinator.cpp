@@ -1,3 +1,4 @@
+#include "disk_cache_fill.hpp"
 #include "lemo/common/environment.hpp"
 #include "table_attempt_observation.hpp"
 #include "lemo/common/startup_trace.hpp"
@@ -92,6 +93,8 @@ struct NetworkCoordinator::Impl {
     bool preparation_job = false;
     std::set<uint32_t> exchange_preparation_roots;
     PreparedExchangeOutputs prepared_exchanges;
+    DiskCacheGeneration *cache_fill = nullptr;
+    bool cache_fill_ready = false;
     std::string query;
     NetworkOptions options;
     std::function<bool(const ValidatedAdaptivePlan &)> graph_install_abort_check;
@@ -1135,6 +1138,23 @@ struct NetworkCoordinator::Impl {
         }
         dag.run(*task_scheduler, dag_callbacks);
 
+        if (cache_fill) {
+            const auto &stage = find_stage(plan().result_stage);
+            check(!native_job && !table_mode && !remote_result && outputs->missing(stage.id).empty() &&
+                outputs->materialization(stage.id), "cache fill requires a complete ordinary result stage");
+            master_detail::DiskCacheFill fill(*cache_fill,stage,plan().result_port,std::max(3000,options.rpc_timeout_ms));
+            const auto stop = CancellationContext([this] {check_cancelled();}).with(result_cancellation.token());
+            const bool ready = fill.publish(outputs->completed(stage.id),stop);
+            {
+                std::lock_guard<SchedulingMutex<std::mutex>> lock(terminal_mutex);
+                check_cancelled();
+                terminal = true;
+                if (ready) fill.complete();
+                cache_fill_ready = ready;
+            }
+            return {};
+        }
+
         std::vector<Selected> results;
         std::vector<fs::path> result_files;
         while (true) {
@@ -1684,6 +1704,25 @@ PreparedExchangeOutputs NetworkCoordinator::execute_exchanges(QueryExecutionDefi
         "Exchange action returned without its selected outputs");
     return std::move(impl_->prepared_exchanges);
 }
+bool NetworkCoordinator::execute_cache_fill(std::shared_ptr<const ExecutionPlanSnapshot> definition,
+        DiskCacheGeneration &cache) {
+    check(definition && !impl_->used && !impl_->table_mode && !impl_->remote_result,
+        "cache fill requires an unused read coordinator");
+    const auto &plan = definition->plan();
+    const auto stage = std::find_if(plan.stages.begin(),plan.stages.end(),
+        [&](const auto &candidate) { return candidate.id == plan.result_stage; });
+    check(stage != plan.stages.end(),"cache fill definition has no result stage");
+    const master_detail::DiskCacheFill admission(cache,*stage,plan.result_port,std::max(3000,impl_->options.rpc_timeout_ms));
+    if (!admission.eligible()) return false;
+    impl_->cache_fill = &cache;
+    struct Reset {
+        Impl &impl;
+        ~Reset() { impl.cache_fill = nullptr; }
+    } reset{*impl_};
+    run(definition->plan(),definition);
+    return impl_->cache_fill_ready;
+}
+
 fs::path NetworkCoordinator::execute(const CompiledQuery &plan) {
     return execute_result(plan,QueryResultDelivery::LocalFile).artifact;
 }

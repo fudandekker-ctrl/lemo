@@ -1,0 +1,193 @@
+#include "disk_cache_fill.hpp"
+#include "lemo/worker/client.hpp"
+#include <atomic>
+#include <limits>
+#include <map>
+#include <stdexcept>
+#include <tuple>
+
+namespace lemo {
+namespace {
+uint64_t next_cache_id() {
+    static std::atomic<uint64_t> value{1};
+    auto current = value.load(std::memory_order_relaxed);
+    do {
+        if (current == std::numeric_limits<uint64_t>::max())
+            throw std::overflow_error("Master cache identity exhausted");
+    } while (!value.compare_exchange_weak(current,current+1,std::memory_order_relaxed));
+    return current;
+}
+}
+
+struct DiskCacheGeneration::State {
+    struct Target {
+        SchedulingWorker worker;
+        CacheControlRequest request;
+        uint64_t epoch = 0;
+    };
+    explicit State(uint32_t count) : partitions(count), id(next_cache_id()) {}
+    std::vector<std::optional<Partition>> partitions;
+    const uint64_t id;
+    std::vector<Target> retained;
+    int timeout_ms = 500;
+    bool started = false, ready = false, retiring = false;
+};
+
+DiskCacheGeneration::DiskCacheGeneration(uint32_t partitions) {
+    if (partitions > 4096) throw std::invalid_argument("cache partition domain exceeds Worker admission");
+    state_ = std::make_unique<State>(partitions);
+}
+
+DiskCacheGeneration::~DiskCacheGeneration() {
+    try { (void)release(); } catch (...) {}
+}
+
+std::optional<DiskCacheGeneration::Partition> DiskCacheGeneration::partition(uint32_t index) const {
+    if (!state_->ready || state_->retiring) return {};
+    return state_->partitions.at(index);
+}
+
+bool DiskCacheGeneration::release() {
+    state_->retiring = true;
+    state_->ready = false;
+    for (auto it = state_->retained.begin(); it != state_->retained.end();) {
+        bool done = false;
+        try {
+            NetworkClient client(it->worker.endpoint,state_->timeout_ms);
+            if (client.health() != it->worker.incarnation) {
+                it = state_->retained.erase(it);
+                continue;
+            }
+            if (!it->epoch) {
+                // Unknown registration acknowledgement. Reconcile the same
+                // id and exact parameters before releasing it.
+                const auto registered = client.control_cache(it->worker.incarnation,it->request);
+                it->epoch = registered.registration_epoch;
+                done = registered.state == "unsupported" || registered.state == "rejected";
+            }
+            if (it->epoch) {
+                auto request = it->request;
+                request.action = CacheControlAction::Release;
+                request.registration_epoch = it->epoch;
+                const auto result = client.control_cache(it->worker.incarnation,request);
+                done = result.state == "closed" || result.state == "missing";
+            }
+        } catch (const std::exception &) {
+            // Preserve the registration until a subsequent cleanup turn.
+        }
+        if (done) it = state_->retained.erase(it);
+        else ++it;
+    }
+    return state_->retained.empty();
+}
+
+namespace master_detail {
+DiskCacheFill::DiskCacheFill(DiskCacheGeneration &cache,const PlanStage &stage,uint32_t port,int timeout_ms)
+    : cache_(cache),stage_(stage),port_(port),timeout_ms_(timeout_ms) {}
+
+bool DiskCacheFill::eligible() const {
+    const auto &state = *cache_.state_;
+    return !state.started && !state.retiring && !stage_.table_output && stage_.exchanges.empty() &&
+        stage_.tasks.size() == state.partitions.size();
+}
+
+bool DiskCacheFill::publish(const std::vector<SelectedStageOutput> &selected,const CancellationContext &stop) {
+    if (!eligible() || selected.size() != stage_.tasks.size()) return false;
+    auto &state = *cache_.state_;
+    state.started = true;
+    state.timeout_ms = timeout_ms_;
+    struct File {
+        CacheControlRequest request;
+        size_t target;
+    };
+    using WorkerKey = std::tuple<std::string,std::string,std::string>;
+    std::map<WorkerKey,size_t> workers;
+    std::map<uint32_t,const PlanTask *> tasks;
+    for (const auto &task : stage_.tasks) tasks.emplace(task.id,&task);
+    std::vector<DiskCacheGeneration::State::Target> targets;
+    std::vector<File> files;
+    std::vector<bool> mapped(state.partitions.size());
+    files.reserve(selected.size());
+    for (const auto &result : selected) {
+        const auto &identity = result.local.identity;
+        const auto &worker = result.worker;
+        const auto task = tasks.find(identity.task_id);
+        if (identity.stage_id != stage_.id || task == tasks.end() || result.local.table_output ||
+            result.local.outputs.size() != 1 || result.sha256.size() != 1 || worker.incarnation.empty()) return false;
+        const auto partition = task->second->partition_id.value_or(task->second->id);
+        if (partition >= mapped.size() || mapped[partition]) return false;
+        mapped[partition] = true;
+        const auto &file = result.local.outputs.front();
+        if (file.port != port_ || file.partition || !file.uri.empty() || !file.bytes ||
+            file.format != ShuffleFormat::Parquet || !file.parquet_parts.empty() || result.sha256.front().size() != 64)
+            return false;
+        const auto key = std::make_tuple(worker.endpoint.str(),worker.incarnation,worker.registration);
+        const auto target = workers.emplace(key, targets.size());
+        if (target.second) {
+            CacheControlRequest request{CacheControlAction::Register};
+            request.registration = worker.registration;
+            request.cache_id = state.id;
+            request.partition_count = uint32_t(state.partitions.size());
+            targets.push_back({worker,std::move(request)});
+        }
+        auto &registration = targets.at(target.first->second).request;
+        if (file.bytes > std::numeric_limits<uint64_t>::max()-registration.bytes) return false;
+        registration.bytes += file.bytes;
+        CacheControlRequest publication{CacheControlAction::Publish};
+        publication.registration = registration.registration;
+        publication.cache_id = registration.cache_id;
+        publication.partition_version = 1;
+        publication.partition = partition;
+        publication.bytes = file.bytes;
+        publication.attempt = identity;
+        publication.output_port = file.port;
+        publication.output_partition = file.partition;
+        publication.sha256 = result.sha256.front();
+        files.push_back({std::move(publication),target.first->second});
+    }
+    state.retained.reserve(targets.size());
+    try {
+        for (auto &target : targets) {
+            stop();
+            NetworkClient client(target.worker.endpoint,timeout_ms_);
+            const auto inventory = client.inventory(target.worker.incarnation);
+            if (inventory.registration_protocol) {
+                if (!inventory.registration_ready || inventory.installed_registration != target.worker.registration)
+                    return false;
+            } else {
+                target.request.registration.clear();
+            }
+            state.retained.push_back(std::move(target));
+            auto &owned = state.retained.back();
+            const auto reply = client.control_cache(owned.worker.incarnation,owned.request,stop);
+            if (reply.state != "registered") {
+                state.retained.pop_back();
+                return false;
+            }
+            owned.epoch = reply.registration_epoch;
+        }
+        for (auto &file : files) {
+            stop();
+            const auto &target = state.retained.at(file.target);
+            file.request.registration_epoch = target.epoch;
+            file.request.registration = target.request.registration;
+            const auto reply = NetworkClient(target.worker.endpoint,timeout_ms_).control_cache(
+                target.worker.incarnation,file.request,stop);
+            if (reply.state != "published") return false;
+            state.partitions.at(file.request.partition) = DiskCacheGeneration::Partition{
+                RemoteFile{target.worker.endpoint,reply.artifact_key,file.request.bytes},
+                FileFingerprint{file.request.bytes,std::move(file.request.sha256)},std::move(file.request.attempt)};
+        }
+    } catch (const NetworkError &) {
+        stop();
+        return false;
+    } catch (const WorkerBusy &) {
+        stop();
+        return false;
+    }
+    return true;
+}
+
+void DiskCacheFill::complete() { cache_.state_->ready = true; }
+} // namespace master_detail
+} // namespace lemo

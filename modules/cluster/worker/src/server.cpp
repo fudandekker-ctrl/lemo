@@ -987,6 +987,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             call.output_port=request->output_port();
             call.output_partition=request->output_partition();
             call.sha256=request->sha256();
+            call.terminal_rejection=request->terminal_rejection();
             if (call.action==CacheControlAction::Publish || call.action==CacheControlAction::Invalidate)
                 (void)remote_task_key(call.attempt);
             const auto current=[&] {

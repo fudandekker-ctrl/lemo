@@ -256,6 +256,7 @@ CacheControlReply NetworkClient::control_cache(const std::string &incarnation,
     request.set_registration(value.registration);
     request.set_cache_id(value.cache_id);
     request.set_registration_epoch(value.registration_epoch);
+    request.set_terminal_rejection(true);
     request.set_partition_version(value.partition_version);
     request.set_partition(value.partition);
     request.set_partition_count(value.partition_count);
@@ -269,7 +270,8 @@ CacheControlReply NetworkClient::control_cache(const std::string &incarnation,
             &wire::Worker::Stub::ControlCache,
             value.action == CacheControlAction::Publish ? RpcClass::Control : RpcClass::Lifecycle,cancelled);
         require(reply.state()=="registered" || reply.state()=="published" || reply.state()=="missing" ||
-            reply.state()=="closed" || reply.state()=="draining", "invalid cache control reply");
+            reply.state()=="closed" || reply.state()=="draining" ||
+            (value.action==CacheControlAction::Register && reply.state()=="rejected"), "invalid cache control reply");
         require((reply.state()=="published") == !reply.artifact_key().empty(), "invalid cache artifact reply");
         require((reply.state()=="registered") == bool(reply.registration_epoch()), "invalid cache registration epoch");
         return {reply.state(),reply.artifact_key(),reply.registration_epoch()};

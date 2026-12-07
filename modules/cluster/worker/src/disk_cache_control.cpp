@@ -49,8 +49,15 @@ CacheControlReply DiskCacheControl::apply(const CacheControlRequest &request,con
                 return {"registered",{},registration_epoch_};
             return {"missing",{}};
         }
+        const auto rejected = request.terminal_rejection ? "rejected" : "missing";
         if (request.cache_id <= high_id_ || !request.partition_count || request.partition_count > 4096 ||
-            !request.bytes || request.bytes > budget_-reserved_ || caches_.size() >= 64) return {"missing",{}};
+            !request.bytes) return {rejected,{}};
+        // A registration may have timed out on another control thread. A
+        // refusal for this valid ID must also fence that delayed request.
+        if (request.bytes > budget_-reserved_ || caches_.size() >= 64) {
+            high_id_ = request.cache_id;
+            return {rejected,{}};
+        }
         if (next_local_id_ == std::numeric_limits<uint64_t>::max()) throw std::overflow_error("Worker cache identity exhausted");
         Cache cache{nullptr,std::vector<Partition>(request.partition_count),registration_epoch_,request.bytes,++next_local_id_};
         cache.storage = std::make_unique<DiskCachePartitions>(directory_/std::to_string(cache.local_id),

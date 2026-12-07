@@ -15,6 +15,7 @@ struct CacheControlRequest {
     TaskIdentity attempt;
     uint32_t output_port = 0, output_partition = 0;
     std::string sha256;
+    bool terminal_rejection = false;
 };
 struct CacheControlReply {
     std::string state;

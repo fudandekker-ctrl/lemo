@@ -1913,6 +1913,8 @@ DPP 已有逻辑插入、普通与自适应物理改写，以及 DynamicPruningE
 缓存 QueryStage 已实现已加载快速完成与冷缓存等待两个分支。Lemo 的冷缓存分支要求实际 baseCacheRDD 和全分区异步提交，生产 NativeAdaptivePlanServices 尚未供给 handler，仓库里的 CacheRuntime 实现为测试夹具。Spark 的 [TableCacheQueryStageExec](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/QueryStageExec.scala#L264) 通过原 SparkContext 提交全部缓存分区，由真实物化完成推动阶段更新。此处的前置工作是接通真实缓存 runtime 的持久化、分区执行和完成发布，由原 CacheManager 继续拥有登记失效。现有 Shuffle 选中输出或扫描统计均不能签发缓存完成。
 
 
+Master 的磁盘缓存填充入口复用普通执行图和 OutputTracker，按完整 Result Stage 的原 RDD 分区位置将选中输出发布到 Worker。产物在原 SQL 结果合并前交接，缓存接纳失败按原计算回退。整个分区域在原取消栅栏下完成后才对缓存消费者可见。暂存失败的 Worker 登记保留在缓存实例的释放任务里，拒绝新增读取后可重试释放。新增源码夹具核对查询结束后缓存文件指纹、结果袋和释放。生产 CacheRuntime 与 TableCacheQueryStage 回执尚待接入，未编译或运行。
+
 ### Rebalance 拆分供给下游 Hash Exchange
 
 固定 Spark 4.0.1 的 [AdaptiveSparkPlanExec.newQueryStage](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/AdaptiveSparkPlanExec.scala) 等待子阶段物化后才优化 Exchange 的实际 child。Lemo 沿 prepared AQE 的同一阶段创建路径，接收原 Rebalance 的完整矩形域，通过确定性逐行计算交给单个新 Hash writer。每个已选矩形成为新 writer 的一个 mapper，重新按实际键分桶，旧 producer 保留原 Task-ID 顺序和输出身份。执行计划校验继续拒绝漏读或重叠。保留现有 Shuffle Job、Worker Task 合同和输出恢复 owner。网络夹具额外断言两次实际 Exchange 准备、新 mapper 数、缺矩形拒绝，以及 DuckDB 结果袋一致性。未编译或运行。通用 source replay 和其他非终端消费者仍待接入。

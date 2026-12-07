@@ -396,6 +396,18 @@ void worker_policy_contract(const fs::path &root, bool buffered, bool file_backe
         duplicate.action=CacheControlAction::Publish;
         registration_cache=client.control_cache(server.incarnation(),duplicate);
         require(registration_cache.state=="published","registration fence fixture did not publish");
+        auto quota=duplicate;
+        quota.action=CacheControlAction::Register;
+        quota.cache_id=3;
+        quota.bytes=1048576-2*file.bytes;
+        require(client.control_cache(server.incarnation(),quota).state=="registered","cache quota fixture did not register");
+        auto denied=quota;
+        denied.cache_id=4;
+        denied.bytes=file.bytes;
+        require(client.control_cache(server.incarnation(),denied).state=="rejected","exhausted cache quota admitted registration");
+        quota.action=CacheControlAction::Release;
+        require(client.control_cache(server.incarnation(),quota).state=="closed","cache quota fixture did not release");
+        require(client.control_cache(server.incarnation(),denied).state=="rejected","delayed registration resurrected after quota freed");
     }
     while(!client.close_query(server.incarnation(),task.spec.identity.query_id)) {
         require(Clock::now()<deadline,"default storage query cleanup");
@@ -417,7 +429,7 @@ void worker_policy_contract(const fs::path &root, bool buffered, bool file_backe
         cache.action=CacheControlAction::Release;
         require(client.control_cache(server.incarnation(),cache).state=="closed","cache release did not drain");
         cache.action=CacheControlAction::Register;
-        require(client.control_cache(server.incarnation(),cache).state=="missing","released cache id reopened");
+        require(client.control_cache(server.incarnation(),cache).state=="rejected","released cache id reopened");
         server.set_cluster_registration("cache-registration");
         bool rejected_read=false;
         try { client.download(registration_cache.artifact_key,file.bytes,root/"old-registration.parquet"); }

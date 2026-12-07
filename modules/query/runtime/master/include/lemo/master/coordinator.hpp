@@ -12,6 +12,7 @@
 
 namespace lemo {
 class AdaptiveMaterializationObserver;
+class DiskCacheGeneration;
 class TaskSchedulerImpl;
 class ValidatedAdaptivePlan;
 class StageOutputTracker;
@@ -48,6 +49,10 @@ public:
     void attach_lifecycle(std::shared_ptr<ExecutionLifecycle>);
     void finish_shared_execution() noexcept;
     PreparedExchangeOutputs execute_exchanges(QueryExecutionDefinition);
+    // Execute the fixed cache-fill computation, using the same DAGScheduler
+    // and OutputTracker as reads. No SQL result or Exchange is synthesized.
+    // False is a cache admission miss. The cache owner must release it.
+    bool execute_cache_fill(std::shared_ptr<const ExecutionPlanSnapshot>, DiskCacheGeneration &);
     DeliveredQueryResult execute_result(const ExecutionPlan &plan, QueryResultDelivery delivery);
     DeliveredQueryResult execute_result(const CompiledQuery &plan, QueryResultDelivery delivery);
     DeliveredQueryResult execute_result(QueryExecutionDefinition definition, QueryResultDelivery delivery);
