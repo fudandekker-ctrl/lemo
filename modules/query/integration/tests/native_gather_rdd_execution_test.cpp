@@ -1998,8 +1998,17 @@ void run(const Directory &directory,bool hash,bool round_robin=false) {
         check(final!=query.stages.end() && !final->tasks.empty(),"cache fixture lost its result partitions");
         DiskCacheGeneration cache(uint32_t(final->tasks.size()));
         test::RegisteredCoordinator coordinator(directory.path/"cache-fill",workers);
-        check(coordinator.execute_cache_fill(make_plan_snapshot_from_validation(query,coordinator.query_id(),
-                query.validation),cache),"selected result partitions did not fill the Worker cache");
+        const auto definition = make_plan_snapshot_from_validation(query,coordinator.query_id(),query.validation);
+        DiskCacheGeneration wrong_domain(0);
+        check(!coordinator.execute_cache_fill(definition,wrong_domain) && coordinator.attempts().empty(),
+            "cache fill executed a Job for a mismatched partition domain");
+        check(coordinator.execute_cache_fill(definition,cache),"selected result partitions did not fill the Worker cache");
+        std::set<uint32_t> expected_tasks, selected_tasks;
+        for (const auto &task : final->tasks) expected_tasks.insert(task.id);
+        for (const auto &attempt : coordinator.attempts())
+            if (attempt.state == "selected" && attempt.identity.stage_id == final->id)
+                selected_tasks.insert(attempt.identity.task_id);
+        check(selected_tasks == expected_tasks,"cache fill changed the admitted Result Task domain");
         std::string inputs;
         for (uint32_t part=0;part<final->tasks.size();++part) {
             const auto entry=cache.partition(part);

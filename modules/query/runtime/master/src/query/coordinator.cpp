@@ -836,7 +836,9 @@ struct NetworkCoordinator::Impl {
             return true;
         };
         dag_callbacks.prepare = [&](uint32_t id) {
-            if(!options.aqe_enabled){return;}
+            // A cache fill has already admitted the exact result partition domain.
+            // Keep it fixed while the ordinary DAG handles selected-output recovery.
+            if (!options.aqe_enabled || cache_fill) return;
             if (native_job_compilation && (native_job_compilation->action == NativeJobCompilation::Action::ExchangePreparation ||
                     native_job_compilation->source_plan_selected)) return;
             if (table_mode) return;

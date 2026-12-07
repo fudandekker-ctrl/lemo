@@ -87,8 +87,15 @@ DiskCacheFill::DiskCacheFill(DiskCacheGeneration &cache,const PlanStage &stage,u
 
 bool DiskCacheFill::eligible() const {
     const auto &state = *cache_.state_;
-    return !state.started && !state.retiring && !stage_.table_output && stage_.exchanges.empty() &&
-        stage_.tasks.size() == state.partitions.size();
+    if (state.started || state.retiring || stage_.table_output || !stage_.exchanges.empty() ||
+        stage_.tasks.size() != state.partitions.size()) return false;
+    std::vector<bool> seen(state.partitions.size());
+    for (const auto &task : stage_.tasks) {
+        const auto partition = task.partition_id.value_or(task.id);
+        if (partition >= seen.size() || seen[partition]) return false;
+        seen[partition] = true;
+    }
+    return true;
 }
 
 bool DiskCacheFill::publish(const std::vector<SelectedStageOutput> &selected,const CancellationContext &stop) {
