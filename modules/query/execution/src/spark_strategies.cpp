@@ -71,6 +71,27 @@
 #include <limits>
 namespace lemo::execution {
 namespace {
+SparkPlan::Ptr plan_hive_scan(PlanningOwnerAccess &access,
+        PlanningBorrow<const catalyst::HiveTableRelation> relation, SparkPlan::Attributes output,
+        catalyst::Expression::Ptr condition = {}) {
+    namespace c = catalyst;
+    const auto session = QueryExecutionSession::active_session();
+    if (!session) throw UnsupportedQueryExecutionPath("Hive table planning requires its active query Session");
+    SparkPlan::Expressions pruning;
+    if (condition && condition->resolved() && condition->deterministic() && !condition->throwable() &&
+            !c::SubqueryExpression<c::LogicalPlan>::has_subquery(*condition)) {
+        const auto partitions = relation->partition_cols();
+        const auto keys = c::AttributeSet::from_expressions(c::Expression::Children(partitions.begin(), partitions.end()));
+        for (const auto &predicate : c::PredicateHelper::split_conjunctive_predicates(condition)) {
+            const auto refs = predicate->references();
+            if (!refs.empty() && refs.subset_of(keys)) pruning.push_back(predicate);
+        }
+    }
+    const auto scan = c::NodeFactory<hive::HiveTableScanExec>::make(access, std::move(output),
+        relation, std::move(pruning), session);
+    if (condition) return c::NodeFactory<FilterExec>::make(access, condition, scan);
+    return scan;
+}
 int32_t limit_offset_sum(int32_t offset, int32_t limit) {
     const auto bits = static_cast<uint32_t>(offset) + static_cast<uint32_t>(limit);
     return bits <= static_cast<uint32_t>(std::numeric_limits<int32_t>::max())
@@ -261,12 +282,8 @@ SpecialLimits::Candidates SpecialLimits::apply(const catalyst::LogicalPlan::Ptr 
 BasicOperators::Candidates BasicOperators::apply(const catalyst::LogicalPlan::Ptr &plan) const {
     auto access = catalyst::CurrentAccess::get();
     namespace c=catalyst;
-    if (const auto hive_table = access.cast<const c::HiveTableRelation>(plan)) {
-        const auto session = QueryExecutionSession::active_session();
-        if (!session) throw UnsupportedQueryExecutionPath("Hive table planning requires its active query Session");
-        return {c::NodeFactory<hive::HiveTableScanExec>::make(access, hive_table->output(), hive_table,
-            SparkPlan::Expressions{}, session)};
-    }
+    if (const auto hive_table = access.cast<const c::HiveTableRelation>(plan))
+        return {plan_hive_scan(access, hive_table, hive_table->output())};
     if (auto metrics = access.cast<const c::CollectMetrics>(plan))
         return {c::NodeFactory<CollectMetricsExec>::make(access, metrics->name(), metrics->metrics(), plan_later(metrics->child()))};
     if (const auto writing = access.cast<const command::DataWritingCommand>(plan)) {
@@ -351,6 +368,25 @@ BasicOperators::Candidates BasicOperators::apply(const catalyst::LogicalPlan::Pt
     }
     if(const auto sort=catalyst::CurrentAccess::get().cast<const c::Sort>(plan))return {catalyst::NodeFactory<SortExec>::make(access, sort->order(),sort->global(),plan_later(sort->child()))};
     if (const auto project = access.cast<const c::Project>(plan)) {
+        const auto filter = access.cast<const c::Filter>(project->child());
+        const auto input = filter ? filter->child() : project->child();
+        const auto hive_table = access.cast<const c::HiveTableRelation>(input);
+        if (hive_table && project->resolved()) {
+            const auto condition = filter ? filter->condition() : c::Expression::Ptr{};
+            auto required = project->references();
+            if (condition) required = required.united(condition->references());
+            SparkPlan::Attributes requested;
+            for (const auto &attribute : hive_table->output())
+                if (required.contains(*attribute)) requested.push_back(attribute);
+            // Keep the unpruned path for zero-column projections and subqueries.
+            if (!requested.empty() && (!condition || !c::SubqueryExpression<c::LogicalPlan>::has_subquery(*condition)) &&
+                    std::none_of(project->project_list().begin(), project->project_list().end(), [](const auto &expression) {
+                        return c::SubqueryExpression<c::LogicalPlan>::has_subquery(*expression);
+                    })) {
+                return {c::NodeFactory<ProjectExec>::make(access, project->project_list().to_vector(),
+                    plan_hive_scan(access, hive_table, std::move(requested), condition), project->projection_options())};
+            }
+        }
         return {c::NodeFactory<ProjectExec>::make(access, project->project_list().to_vector(),
             plan_later(project->child()), project->projection_options())};
     }
@@ -361,24 +397,7 @@ BasicOperators::Candidates BasicOperators::apply(const catalyst::LogicalPlan::Pt
     if (const auto filter = access.cast<const c::Filter>(plan)) {
         const auto condition = filter->condition();
         const auto hive_table = access.cast<const c::HiveTableRelation>(filter->child());
-        if (hive_table && condition->resolved() && condition->deterministic() && !condition->throwable() &&
-                !c::SubqueryExpression<c::LogicalPlan>::has_subquery(*condition)) {
-            const auto partitions = hive_table->partition_cols();
-            const auto keys = c::AttributeSet::from_expressions(
-                c::Expression::Children(partitions.begin(), partitions.end()));
-            SparkPlan::Expressions pruning;
-            for (const auto &predicate : c::PredicateHelper::split_conjunctive_predicates(condition)) {
-                const auto refs = predicate->references();
-                if (!refs.empty() && refs.subset_of(keys)) pruning.push_back(predicate);
-            }
-            if (!pruning.empty()) {
-                const auto session = QueryExecutionSession::active_session();
-                if (!session) throw UnsupportedQueryExecutionPath("Hive table planning requires its active query Session");
-                const auto scan = c::NodeFactory<hive::HiveTableScanExec>::make(access, hive_table->output(),
-                    hive_table, std::move(pruning), session);
-                return {c::NodeFactory<FilterExec>::make(access, condition, scan)};
-            }
-        }
+        if (hive_table) return {plan_hive_scan(access, hive_table, hive_table->output(), condition)};
         return {c::NodeFactory<FilterExec>::make(access, condition, plan_later(filter->child()))};
     }
     if (const auto repartition = catalyst::CurrentAccess::get().cast<const c::Repartition>(plan)) {
