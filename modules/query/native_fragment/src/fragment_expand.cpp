@@ -140,8 +140,8 @@ void validate_merge_actions(d::ClientContext &context, const d::Expression &expr
         "MERGE without a source or target row must produce an empty list");
     validate_generated_list(context, *without_source.ElseExpression(), row_type, true);
 }
-NativePartitionContract validate_merge_guard(d::Connection &connection, d::LogicalOperator &filter,
-        const d::Expression &actions) {
+NativePartitionContract validate_merge_guard(d::LogicalOperator &filter,
+        const d::Expression &actions, const MergeGuardBindings &expected) {
     using O = d::LogicalOperatorType;
     require(filter.type == O::LOGICAL_FILTER && filter.expressions.size() == 1 &&
         filter.children.size() == 1, "MERGE cardinality requires one filter");
@@ -156,10 +156,10 @@ NativePartitionContract validate_merge_guard(d::Connection &connection, d::Logic
     auto matched = d::make_uniq<d::BoundConjunctionExpression>(d::ExpressionType::CONJUNCTION_AND,
         source_branch.when_expr->Copy(), target_branch.when_expr->Copy());
     const auto &count = window.expressions.front()->Cast<d::BoundWindowExpression>();
-    auto native_count = bind_native_aggregate(connection, "main", "count_star", {});
+    const auto &native_count = expected.count->Cast<d::BoundAggregateExpression>();
     require(count.GetReturnType() == d::LogicalType::BIGINT && count.AggregateFunction() &&
-        *count.AggregateFunction() == native_count->Function() && !count.WindowFunction() &&
-        !count.BindInfo() && !native_count->BindInfo() && count.Filter() && count.Filter()->Equals(*matched) &&
+        *count.AggregateFunction() == native_count.Function() && !count.WindowFunction() &&
+        !count.BindInfo() && !native_count.BindInfo() && count.Filter() && count.Filter()->Equals(*matched) &&
         count.GetChildren().empty() && count.Partitions().size() == 1 && count.OrderBy().empty() &&
         !count.IgnoreNulls() && !count.Distinct() && count.ArgOrders().empty() &&
         count.WindowStart() == d::WindowBoundary::UNBOUNDED_PRECEDING &&
@@ -173,10 +173,8 @@ NativePartitionContract validate_merge_guard(d::Connection &connection, d::Logic
         d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(1)));
     auto invalid = d::make_uniq<d::BoundConjunctionExpression>(d::ExpressionType::CONJUNCTION_AND,
         std::move(matched), std::move(duplicate));
-    auto error = bind_native_error(connection, d::make_uniq<d::BoundConstantExpression>(
-        d::Value("MERGE_CARDINALITY_VIOLATION: multiple source rows matched the same target row")));
     auto guard = d::make_uniq<d::BoundCaseExpression>(std::move(invalid),
-        bind_native_cast(connection, std::move(error), d::LogicalType::BOOLEAN),
+        expected.failure->Copy(),
         d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(true)));
     require(filter.expressions.front()->Equals(*guard), "MERGE cardinality filter differs from its matched-row guard");
 
@@ -192,7 +190,7 @@ NativePartitionContract validate_merge_guard(d::Connection &connection, d::Logic
 }
 
 static NativePartitionContract generated_projection_contract(d::ClientContext &context, d::LogicalOperator &root,
-        d::Connection *merge, bool cardinality = false) {
+        bool merge, const MergeGuardBindings *cardinality = nullptr) {
     using O = d::LogicalOperatorType;
     require(root.type == O::LOGICAL_PROJECTION && root.children.size() == 1 && !root.types.empty(),
         "Expand requires its sealed nonzero output projection");
@@ -240,7 +238,7 @@ static NativePartitionContract generated_projection_contract(d::ClientContext &c
         validate_expand_binding(context, extract);
     }
     auto *seed = unnest.children[0].get();
-    if (cardinality) return validate_merge_guard(*merge, *seed, *generated.Child());
+    if (cardinality) return validate_merge_guard(*seed, *generated.Child(), *cardinality);
     size_t depth = 0;
     while (seed->type == O::LOGICAL_PROJECTION || seed->type == O::LOGICAL_FILTER) {
         require(++depth < 128 && seed->children.size() == 1 && !seed->HasSideEffects() &&
@@ -254,11 +252,19 @@ static NativePartitionContract generated_projection_contract(d::ClientContext &c
 }
 
 NativePartitionContract expand_contract(d::ClientContext &context, d::LogicalOperator &root) {
-    return generated_projection_contract(context, root, nullptr);
+    return generated_projection_contract(context, root, false);
 }
 
-NativePartitionContract merge_actions_contract(d::Connection &connection, d::LogicalOperator &root, bool cardinality) {
-    return generated_projection_contract(*connection.context, root, &connection, cardinality);
+MergeGuardBindings bind_merge_guard(d::Connection &connection) {
+    auto count = bind_native_aggregate(connection, "main", "count_star", {});
+    auto error = bind_native_error(connection, d::make_uniq<d::BoundConstantExpression>(
+        d::Value("MERGE_CARDINALITY_VIOLATION: multiple source rows matched the same target row")));
+    return {std::move(count), bind_native_cast(connection, std::move(error), d::LogicalType::BOOLEAN)};
+}
+
+NativePartitionContract merge_actions_contract(d::ClientContext &context, d::LogicalOperator &root,
+        const MergeGuardBindings *cardinality) {
+    return generated_projection_contract(context, root, true, cardinality);
 }
 
 } // namespace lemo::native_fragment_detail

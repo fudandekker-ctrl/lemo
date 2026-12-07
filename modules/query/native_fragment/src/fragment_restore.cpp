@@ -135,6 +135,8 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
     // Binding acquires the connection mutex; finish before the restore transaction owns it.
     d::unique_ptr<d::BoundWindowExpression> full_outer_numbering;
     if(fragment.full_outer_stage==1)full_outer_numbering=native_full_join_row_number(connection);
+    const auto merge_guard = fragment.merge_rows && fragment.window
+        ? std::optional<MergeGuardBindings>{bind_merge_guard(connection)} : std::nullopt;
     d::unique_ptr<d::LogicalOperator> root;
     connection.context->RunFunctionInTransaction([&] {
         // Payload is internal compiler output, not an arbitrary remote/untrusted plan.
@@ -298,7 +300,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
                 !fragment.offset && !fragment.rank && !fragment.local_pipeline && !fragment.seeded_generator &&
                 !fragment.range_input && !fragment.collection_partitions && !fragment.window_ranges &&
                 fragment.output_lineage.empty() && fragment.metrics.empty(), "MERGE mixed capabilities");
-            actual_partition = merge_actions_contract(connection, *root, fragment.window);
+            actual_partition = merge_actions_contract(*connection.context, *root, merge_guard ? &*merge_guard : nullptr);
         }
         if (fragment.expand) {
             require(!fragment.state_codec && !fragment.state_window && !fragment.composition && !fragment.window &&

@@ -43,6 +43,8 @@ NativeFragment serialize_fragment(d::Connection &connection, NativeLogicalPlan &
     if(!plan.binding_environment.empty())validate_native_binding_environment(connection,plan.binding_environment);
     NativeLogicalPlan sampled_canonical;
     if(range && range->sampled)sampled_canonical=native_sampled_range_plan(connection,*range,native_fragment_sources(*plan.root));
+    const auto merge_guard = merge_rows && window_graph(*plan.root)
+        ? std::optional<MergeGuardBindings>{bind_merge_guard(connection)} : std::nullopt;
     NativeFragment result;
     result.metrics = native_metrics_markers(*plan.root);
     result.engine_version = d::DuckDB::LibraryVersion();
@@ -74,7 +76,7 @@ NativeFragment serialize_fragment(d::Connection &connection, NativeLogicalPlan &
             require(!result.state_codec && !result.state_window && !result.composition && !result.values &&
                 !result.generators && !result.subqueries && !result.any_join && !result.set_operations &&
                 !result.join_keys && !result.window_ranges && result.metrics.empty(), "MERGE mixed capabilities");
-            result.partitioning = merge_actions_contract(connection, *plan.root, result.window);
+            result.partitioning = merge_actions_contract(*connection.context, *plan.root, merge_guard ? &*merge_guard : nullptr);
             result.merge_rows = true;
         }
         require(bool(range) || !range_functions(*plan.root),"native range factory requires explicit range capability");
