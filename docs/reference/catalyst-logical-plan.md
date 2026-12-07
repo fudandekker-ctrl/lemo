@@ -262,8 +262,8 @@
 | 244 | `UnresolvedFunctionName` | ResolvedPersistentFunc / ResolvedNonPersistentFunc | ResolveFunctions 解析临时/非持久或 catalog 持久函数；只提供父命令输入，具体函数命令分派独立。 本轮静态核对，未编译或运行。 |
 | 245 | `ResolvedPersistentFunc` | 父命令 → ExecutedCommandExec | ResolveFunctions 保留 FunctionCatalog、标识符与函数实例。已解析会话目录目标已有 DropFunction、RefreshFunction 和 DescribeFunction 分派；DescribeFunction 要求 V1 元数据。生产函数目录及命令执行仍未闭合。未编译或运行。 |
 | 246 | `ResolvedNonPersistentFunc` | DescribeFunctionCommand → ExecutedCommandExec | ResolveFunctions 将内置或临时的标量函数和表值函数元数据包装为 V1Function。DescribeFunction 分派消费已解析描述；原生读取使用的 BoundSessionCatalog 仍拒绝内置或临时函数元数据查询，命令执行仍未接入。未编译或运行。 |
-| 247 | `ResolvedPersistentView` | 待视图命令分派 | 阻塞。保存持久视图的 catalog 和标识符，本地缺从该描述分派到可执行视图命令的策略。 本轮静态核对，未编译或运行。 |
-| 248 | `ResolvedTempView` | 待视图命令分派 | 阻塞。保留临时视图标识，本地缺父视图命令到相应会话命令的改写。 本轮静态核对，未编译或运行。 |
+| 247 | `ResolvedPersistentView` | 父命令 → ExecutedCommandExec | 现有 legacy_view_identifier 已接受单层命名空间的会话目录持久视图，并交给绑定模式及属性命令。生产 ResolveRelations 尚不能生成持久视图描述；ALTER VIEW AS 另缺分析期转换与命令消费。 未编译或运行。 |
+| 248 | `ResolvedTempView` | 父命令 → ExecutedCommandExec | ResolveRelations 可生成临时视图描述，现有绑定模式及属性分派可提取至多一层命名空间的临时视图标识。DROP VIEW 使用 ResolveCatalogs 生成的 FakeSystemCatalog 标识；ALTER VIEW AS 仍缺分析期转换与命令消费。 未编译或运行。 |
 | 249 | `TemporaryViewRelation` | 展开视图后交给子计划 PP | RelationResolution 的临时视图 lookup 将此元描述交给 SessionCatalog 取视图，再进入原有视图解析；元描述本身不作为扫描输入。 本轮静态核对，未编译或运行。 |
 | 250 | `WriteToDataSourceV2` | WriteToDataSourceV2Exec | 采用固定 Spark DataSourceV2Strategy：保留 BatchWrite、原自定义指标和待规划查询；现有 PP 的缓存回调仅在有目标关系时级联失效。固定 Iceberg SparkWrite 的 BatchWrite 提交和 abort 仍归 writer。 本轮静态核对，未编译或运行。 |
 | 251 | `CreateVariable` | CreateVariableExec | 按固定 Spark V2CommandStrategy 交接已解析标识、默认表达式与 replace。原生分析入口仍缺变量作用域限定。 本轮静态核对，未编译或运行。 |
@@ -300,9 +300,9 @@
 | 282 | `DropFunction` | DropFunctionCommand → ExecutedCommandExec | 已解析且限定为 V1 会话目录的目标已按固定 Spark ResolveSessionCatalog 转换合同接入现有命令和 PP。本地转换在物理策略，保留原限定标识和 IF EXISTS；不存在时的 Noop 仍归分析规则。 旧命令 run 仍缺生产函数宿主。未编译或运行。 |
 | 283 | `AnalyzeTables` | AnalyzeTablesCommand → ExecutedCommandExec | 已解析的内置 V1 会话数据库接入现有命令，保留数据库名和 noScan。参照固定 Spark ResolveSessionCatalog 的 ResolvedV1Database；本地使用已有 catalog manager 配置。上游 CatalogExtension 形态与现有命令的统计宿主仍待接入。未编译或运行。 |
 | 284 | `DropView` | DropTempViewCommand / DropTableCommand → ExecutedCommandExec | 已解析形态在本地物理策略接线。沿用固定 Spark ResolveSessionCatalog 的 FakeSystemCatalog 临时视图路径及 V1 持久视图路径，保留限定标识与 IF EXISTS，禁止 purge。两种命令的生产目录宿主仍待接入。 未编译或运行。 |
-| 285 | `AlterViewAs` | 待视图命令适配 | 阻塞。缺视图查询分析转换，且现有 AlterViewAsCommand 的 RunnableCommandRole 与 ExecutedCommandExec 的构造角色不兼容。 本轮静态核对，未编译或运行。 |
+| 285 | `AlterViewAs` | AlterViewAsCommand → 待命令消费 | 阻塞。固定 Spark ResolveSessionCatalog 先转换 ResolvedViewIdentifier 与原查询，HandleSpecialCommand 再保存已检查子树及临时函数引用。不能在 Planner 中补造已分析状态。本地缺分析期注册和 AnalysisOnlyRunnableCommand 消费，运行宿主尚缺循环引用校验与视图替换。固定 SQLViewTestSuite 覆盖递归引用和自动生成别名拒绝。 未编译或运行。 |
 | 286 | `AlterViewSchemaBinding` | AlterViewSchemaBindingCommand → ExecutedCommandExec | 已解析视图沿固定 Spark ResolveSessionCatalog 的 ResolvedViewIdentifier 约束接入现有命令，保留 schema 绑定模式。持久视图识别及现有命令的生产目录宿主仍待接入。未编译或运行。 |
-| 287 | `CreateView` | 待视图命令适配 | 阻塞。缺从逻辑声明构造带分析状态的视图命令，且现有 CreateViewCommand 的 runnable 角色无法直接交给 ExecutedCommandExec。 本轮静态核对，未编译或运行。 |
+| 287 | `CreateView` | CreateViewCommand → 待命令消费 | 阻塞。固定 Spark ResolveSessionCatalog 将会话目录目标、列名及注释、排序规则、属性、文本、查询、存在与替换标志以及绑定模式传给 PersistedView 旧命令，并拒绝外部目录。应在现有 Resolution 扩展中转换，以便 HandleSpecialCommand 保存实际分析状态；Planner 仍缺分析型命令消费和视图目录写入。Iceberg 1.10.0 ViewCatalog 的 loadView/buildView 是独立持久视图目录接口，不能替代会话临时视图和分析上下文。 未编译或运行。 |
 | 288 | `SetViewProperties` | AlterTableSetPropertiesCommand → ExecutedCommandExec | 已解析视图沿固定 Spark ResolveSessionCatalog 的 ResolvedViewIdentifier 约束接入现有命令，保留原属性映射及 is_view。持久视图识别及现有命令的生产目录宿主仍待接入。未编译或运行。 |
 | 289 | `UnsetViewProperties` | AlterTableUnsetPropertiesCommand → ExecutedCommandExec | 已解析视图沿固定 Spark ResolveSessionCatalog 的 ResolvedViewIdentifier 约束接入现有命令，保留原属性键、IF EXISTS 及 is_view。持久视图识别及现有命令的生产目录宿主仍待接入。未编译或运行。 |
 | 290 | `execution.datasources.CreateTable` | V1/Hive 命令 → 对应 PP | 阻塞。固定 Spark 按 provider 及是否有查询生成 V1/Hive 创建命令，本地缺 DataSourceAnalysis/HiveAnalysis 的对应转换。此处为带 SaveMode 的旧版计划。 本轮静态核对，未编译或运行。 |
