@@ -22,10 +22,15 @@
 namespace lemo::catalyst {
 // Source name routing and expression validation; builders own native binding.
 class FunctionResolution : public execution::PlanningHeapObject,public LookupCatalog {
+public:
+    using DescribeLookup = PlanningClosure<FunctionRegistry::Info(const std::string &)>;
+    bool has_describe_lookup() const { return bool(describe_lookup()); }
+    FunctionRegistry::Info describe_builtin_or_temp(const std::string &) const;
 private:
-    struct GCArgs { LookupBaseGCArgs lookup;std::tuple<cppgc::Member<const CatalogManager>,cppgc::Member<const RelationResolution>,cppgc::Member<const SessionCatalog>,cppgc::Member<const FunctionRegistry>> fields; };
+    using StoredDescribe = FieldCodec<DescribeLookup>::Stored;
+    struct GCArgs { LookupBaseGCArgs lookup;std::tuple<cppgc::Member<const CatalogManager>,cppgc::Member<const RelationResolution>,cppgc::Member<const SessionCatalog>,cppgc::Member<const FunctionRegistry>,StoredDescribe> fields; };
     friend struct NodeFactory<FunctionResolution>;
-    static GCArgs prepare(PlanningOwnerAccess &,PlanningBorrow<const CatalogManager>,PlanningBorrow<const RelationResolution>,PlanningBorrow<const FunctionRegistry> = {},LookupCatalogSettings = {});
+    static GCArgs prepare(PlanningOwnerAccess &,PlanningBorrow<const CatalogManager>,PlanningBorrow<const RelationResolution>,PlanningBorrow<const FunctionRegistry> = {},LookupCatalogSettings = {}, DescribeLookup = {});
 public:
     FunctionResolution(PlanningOwnerAccess &access,GCArgs &&args) noexcept:PlanningHeapObject(access),LookupCatalog(access,std::move(args.lookup)),fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *visitor) const override {PlanningHeapObject::Trace(visitor);LookupCatalog::Trace(visitor);fields_.Trace(visitor);}
@@ -47,6 +52,10 @@ private:
         const Expression::Children &, const UnresolvedFunction &) const;
     PlanningBorrow<const SessionCatalog> v1_session_catalog() const {auto access=CurrentAccess::get();return access.local(fields_.get<2>());}
     PlanningBorrow<const FunctionRegistry> internal_registry() const {auto access=CurrentAccess::get();return access.local(fields_.get<3>());}
-    PlanningFields<cppgc::Member<const CatalogManager>,cppgc::Member<const RelationResolution>,cppgc::Member<const SessionCatalog>,cppgc::Member<const FunctionRegistry>> fields_;
+    DescribeLookup describe_lookup() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<StoredDescribe>::read(access, fields_.get<4>());
+    }
+    PlanningFields<cppgc::Member<const CatalogManager>,cppgc::Member<const RelationResolution>,cppgc::Member<const SessionCatalog>,cppgc::Member<const FunctionRegistry>,StoredDescribe> fields_;
 };
 } // namespace lemo::catalyst

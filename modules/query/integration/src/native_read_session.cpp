@@ -192,7 +192,7 @@ c::AnalyzerSettings analyzer_settings(NativeReadConnectionAttachment connection,
         [](e::PlanningOwnerAccess &, const std::tuple<bool> &state, const std::string &left, const std::string &right) {
             return std::get<0>(state) ? left == right : duckdb::Identifier(left) == duckdb::Identifier(right);
         });
-    auto settings = make_native_read_analyzer_settings(access, std::move(connection), catalog, hints, std::move(conf), std::move(names), {}, std::move(view_lookup));
+    auto settings = make_native_read_analyzer_settings(access, std::move(connection), catalog, hints, std::move(conf), std::move(names), {}, std::move(view_lookup), catalog_commands);
     if (!view_commands && !catalog_commands && !refresh_resource) return settings;
 
     auto services = settings.resolution_services->values();

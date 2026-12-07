@@ -30,6 +30,8 @@
 #include "lemo/catalyst/catalog/catalog_errors.hpp"
 #include "lemo/catalyst/plans/logical/resolved_function_plans.hpp"
 #include "lemo/catalyst/catalog/functions/v1_function.hpp"
+#include "lemo/catalyst/plans/logical/v2_function_commands.hpp"
+#include "lemo/catalyst/errors/query_compilation_errors.hpp"
 #include <limits>
 namespace lemo::catalyst {
 namespace {
@@ -46,6 +48,25 @@ std::string sql_function_name(const std::vector<std::string> &parts) {
 }
 LogicalPlan::Ptr ResolveFunctions::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null ResolveFunctions plan");
+    auto owner = CurrentAccess::get();
+    if (const auto describe = owner.cast<const DescribeFunction>(plan);
+            describe && function_resolution()->has_describe_lookup()) {
+        const auto name = owner.cast<const UnresolvedFunctionName>(describe->child());
+        if (name && !name->require_persistent() && name->multipart_identifier().size() == 1) {
+            const auto &simple_name = name->multipart_identifier().front();
+            const auto info = function_resolution()->describe_builtin_or_temp(simple_name);
+            if (!info)
+                throw QueryCompilationErrors::unresolved_routine_error(name->multipart_identifier(),
+                    {"system.builtin", "system.session"}, name->origin());
+            return CurrentOrigin::with_origin(describe->origin(), [&]() -> Ptr {
+                const auto function = NodeFactory<V1Function>::make(owner, info);
+                const auto target = NodeFactory<ResolvedNonPersistentFunc>::make(owner, simple_name, function);
+                const auto resolved = NodeFactory<DescribeFunction>::make(owner, target, describe->is_extended());
+                resolved->copy_tags_from(*describe);
+                return resolved;
+            });
+        }
+    }
     return plan->resolve_operators_up_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_any_pattern({TreePattern::UNRESOLVED_FUNC,TreePattern::UNRESOLVED_FUNCTION,TreePattern::GENERATOR,
             TreePattern::UNRESOLVED_TABLE_VALUED_FUNCTION,TreePattern::UNRESOLVED_TVF_ALIASES});

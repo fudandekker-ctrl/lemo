@@ -38,9 +38,47 @@
 #include "lemo/catalyst/expressions/literal.hpp"
 #include <duckdb/common/types/timestamp.hpp>
 #include <utility>
+#include <set>
 namespace lemo {
 namespace {
 namespace c = catalyst;
+c::FunctionRegistry::Info describe_duckdb_function(c::PlanningOwnerAccess &access,
+        duckdb::Connection &connection, const std::string &name) {
+    const auto result = connection.Query(
+        "SELECT function_name, coalesce(array_to_string(parameter_types, ', '), ''), "
+        "varargs, return_type, description, array_to_string(examples, chr(10)) "
+        "FROM system.main.duckdb_functions() WHERE database_name = 'system' AND schema_name = 'main' "
+        "AND function_type <> 'pragma' AND lower(function_name) = lower(" + duckdb::Value(name).ToSQLString() + ")");
+    if (!result || result->HasError())
+        throw c::UnsupportedAnalysisPath(result ? result->GetError() : "DuckDB function catalog unavailable");
+    if (!result->RowCount()) return {};
+    const auto display = result->GetValue(0, 0).GetValue<std::string>();
+    std::set<std::string> signatures, details;
+    for (duckdb::idx_t row = 0; row < result->RowCount(); ++row) {
+        auto parameters = result->GetValue(1, row).GetValue<std::string>();
+        if (const auto varargs = result->GetValue(2, row); !varargs.IsNull()) {
+            if (!parameters.empty()) parameters += ", ";
+            parameters += varargs.GetValue<std::string>() + "...";
+        }
+        auto signature = display + "(" + parameters + ")";
+        if (const auto result_type = result->GetValue(3, row); !result_type.IsNull())
+            signature += " -> " + result_type.GetValue<std::string>();
+        signatures.insert(std::move(signature));
+        for (const auto column : {4, 5})
+            if (const auto value = result->GetValue(column, row); !value.IsNull())
+                details.insert(value.GetValue<std::string>());
+    }
+    const auto join = [](const std::set<std::string> &lines) {
+        std::string text;
+        for (const auto &line : lines) {
+            if (!text.empty()) text += '\n';
+            text += line;
+        }
+        return text;
+    };
+    return c::NodeFactory<c::ExpressionInfo>::make(access, std::optional<std::string>{},
+        std::optional<std::string>{}, display, std::optional<std::string>(join(signatures)), join(details));
+}
 } // namespace
 c::AnalyzerSettings make_native_read_analyzer_settings(
         c::PlanningOwnerAccess &access,
@@ -50,7 +88,7 @@ c::AnalyzerSettings make_native_read_analyzer_settings(
         c::NativeSQLConfLease conf_lease,
         c::PlanningClosure<bool(const std::string &, const std::string &)> names,
         c::PlanningBorrow<const c::FunctionRegistry> internal_registry,
-        c::RelationResolutionSettings::LookupPersistentView persistent_view_lookup) {
+        c::RelationResolutionSettings::LookupPersistentView persistent_view_lookup, bool describe_functions) {
     (void)connection_lease.get();
     const auto query_conf = conf_lease.get();
     if (!catalog_manager || !hint_error_handler || !names)
@@ -197,7 +235,15 @@ c::AnalyzerSettings make_native_read_analyzer_settings(
         });
     services.relations = c::NodeFactory<c::RelationResolution>::make(access, catalog_manager, names,
         c::LookupCatalogSettings{}, std::move(relation_settings));
-    services.functions = c::NodeFactory<c::FunctionResolution>::make(access, catalog_manager, services.relations, internal_registry);
+    c::FunctionResolution::DescribeLookup describe;
+    if (describe_functions) {
+        describe = c::FunctionResolution::DescribeLookup::make(access, captures,
+            [](c::PlanningOwnerAccess &owner, const Captures &state, const std::string &name) {
+                return describe_duckdb_function(owner, *std::get<0>(state).get().get(), name);
+            });
+    }
+    services.functions = c::NodeFactory<c::FunctionResolution>::make(access, catalog_manager, services.relations,
+        internal_registry, c::LookupCatalogSettings{}, std::move(describe));
     services.default_collation = c::NodeFactory<c::ApplyDefaultCollationToStringType>::make(access);
     services.collation_type_casts = c::NodeFactory<c::CollationTypeCasts>::make(access,
         make_native_collation_type_coercion(access, connection_lease));

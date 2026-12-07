@@ -124,6 +124,16 @@ PlanningBorrow<const ExpressionInfo> SessionCatalog::lookup_builtin_or_temp_func
         [&](const FunctionIdentifier &id) { return builtin_registry()->function_exists(id); },
         [&](const FunctionIdentifier &id) { return function_registry()->lookup_function(id); });
 }
+PlanningBorrow<const ExpressionInfo> SessionCatalog::lookup_registered_function_description(const std::string &name) const {
+    const auto &operators = FunctionRegistry::builtin_operators();
+    const auto found = operators.find(lower_operator_name(name));
+    if (found != operators.end()) return found->second;
+    if (function_registry() && builtin_registry())
+        if (auto info = lookup_builtin_or_temp_function(name)) return info;
+    if (table_function_registry() && builtin_table_registry())
+        return lookup_builtin_or_temp_table_function(name);
+    return {};
+}
 PlanningBorrow<const ExpressionInfo> SessionCatalog::lookup_builtin_or_temp_table_function(const std::string &name) const {
     if (!table_function_registry() || !builtin_table_registry())
         throw UnsupportedAnalysisPath("SessionCatalog builtin/session table function registries are not configured");

@@ -23,11 +23,18 @@
 #include "lemo/catalyst/catalog/function_catalog.hpp"
 #include "lemo/catalyst/catalog/catalog_v2_util.hpp"
 namespace lemo::catalyst {
-FunctionResolution::GCArgs FunctionResolution::prepare(PlanningOwnerAccess &access,PlanningBorrow<const CatalogManager> manager,PlanningBorrow<const RelationResolution> relations,PlanningBorrow<const FunctionRegistry> internal,LookupCatalogSettings settings) {
+FunctionResolution::GCArgs FunctionResolution::prepare(PlanningOwnerAccess &access,PlanningBorrow<const CatalogManager> manager,PlanningBorrow<const RelationResolution> relations,PlanningBorrow<const FunctionRegistry> internal,LookupCatalogSettings settings, DescribeLookup describe) {
     auto lookup=prepare_lookup_base(access,std::move(settings));
     const auto session=manager?manager->v1_session_catalog():PlanningBorrow<const SessionCatalog>{};
     if (!manager || !relations || !session) throw std::invalid_argument("null FunctionResolution catalog dependency");
-    return {std::move(lookup),{access.member(manager),access.member(relations),access.member(session),access.member(internal)}};
+    return {std::move(lookup),{access.member(manager),access.member(relations),access.member(session),access.member(internal),
+        FieldCodec<DescribeLookup>::store(access, describe)}};
+}
+FunctionRegistry::Info FunctionResolution::describe_builtin_or_temp(const std::string &name) const {
+    const auto session = v1_session_catalog();
+    if (auto info = session->lookup_registered_function_description(name)) return info;
+    const auto lookup = describe_lookup();
+    return lookup ? lookup(name) : FunctionRegistry::Info{};
 }
 bool FunctionResolution::has_lambda_and_resolved_arguments(const Expression::Children &expressions) {
     bool lambda = false;

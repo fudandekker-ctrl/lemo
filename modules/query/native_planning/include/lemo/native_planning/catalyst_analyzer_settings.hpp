@@ -37,5 +37,6 @@ catalyst::AnalyzerSettings make_native_read_analyzer_settings(
     catalyst::NativeSQLConfLease,
     catalyst::PlanningClosure<bool(const std::string &, const std::string &)> names,
     catalyst::PlanningBorrow<const catalyst::FunctionRegistry> internal_registry = {},
-    catalyst::RelationResolutionSettings::LookupPersistentView persistent_view_lookup = {});
+    catalyst::RelationResolutionSettings::LookupPersistentView persistent_view_lookup = {},
+    bool describe_functions = false);
 } // namespace lemo

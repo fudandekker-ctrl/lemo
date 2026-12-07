@@ -460,8 +460,14 @@ void analyzer_session_extensions(const Directory &directory) {
     check(operator_command && operator_command->info()->get_name() == "case" &&
         operator_query->executed_plan()->execute_collect()->row_count() == 2,
         "bound catalog uses existing virtual operator metadata without configured registries");
-    rejects<c::UnsupportedAnalysisPath>([&] {
-        (void)bound_session->execute_plan(describe_name("sum"))->analyzed();
+    const auto sum = bound_session->execute_plan(describe_name("SUM"));
+    const auto sum_command = access.cast<const e::command::DescribeFunctionCommand>(sum->analyzed());
+    check(sum_command && sum_command->info()->get_name() == "sum" &&
+        sum_command->info()->get_usage().find("sum(") != std::string::npos &&
+        sum->executed_plan()->execute_collect()->row_count() == 2,
+        "bound catalog describes DuckDB aggregate overloads without registering a second implementation");
+    rejects<c::AnalysisException>([&] {
+        (void)bound_session->execute_plan(describe_name("lemo_missing_function_description"))->analyzed();
     });
 
     const auto drop = make<e::command::DropFunctionCommand>(temporary, false, true);
