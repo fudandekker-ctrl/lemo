@@ -279,7 +279,7 @@
 | 261 | `UpdateTable` | ReplaceData / WriteDelta → 对应 PP | 阻塞。固定 Spark 对支持行级操作的表先改写，残余 UpdateTable 由 BasicOperators 拒绝。本地缺将行级能力、行标识和原表达式绑定为写 LP 的 Analyzer 规则。 本轮静态核对，未编译或运行。 |
 | 262 | `MergeIntoTable` | MergeRows + ReplaceData / WriteDelta → 对应 PP | 阻塞。固定 Spark 按行级模式生成合并动作与写入子树，残余 MergeIntoTable 拒绝。本地虽有 MergeRows 分派，缺表能力与行标识驱动的整条改写。 本轮静态核对，未编译或运行。 |
 | 263 | `catalyst.analysis.SQLFunctionNode` | child 的 PP | FinishAnalysis 调用 EliminateSQLFunctionNode，移除函数体 wrapper，保留已生成的函数体子树；原生读入口仍不接收未降低 wrapper。 本轮静态核对，未编译或运行。 |
-| 264 | `SQLTableFunction` | 展开后的查询 → 对应 PP | 阻塞。缺 ResolveSQLTableFunctions 对函数体、输入参数与输出属性的展开；FinishAnalysis 明确拒绝残余节点。 本轮静态核对，未编译或运行。 |
+| 264 | `SQLTableFunction` | 展开后的查询 → 对应 PP | 阻塞。固定 Spark 4.0.1 ResolveSQLTableFunctions 使用函数保存的 SQLConf 与同一分析上下文重新分析函数体。SessionCatalog.makeSQLTableFunctionPlan 补参数默认值、转换并限定参数，在相关查询中保留外层引用，按输出位置转换并保留原 ExprId；只有能保持空输入聚合结果的情况才移除 lateral 关联。固定 SQLFunctionSuite 覆盖普通和 LATERAL 调用。本地已有 ParserInterface 与 SQLFunction.get_expression_and_query，生产 BoundSessionCatalog 仍拒绝表函数解析，Analyzer 未接入函数体解析和配置作用域，FinishAnalysis 明确拒绝残余节点。最小扩展是在现有 Resolution 批次注入受管的函数定义与查询解析宿主，复用现有 Project、LateralJoin 与 DuckDB 绑定；需要确认宿主范围。 本轮静态核对，未编译或运行。 |
 | 265 | `catalyst.plans.logical.SQLFunctionNode` | child 的 PP | 固定 inventory 的另一 FQN 映射到同一个本地 SQLFunctionNode。FinishAnalysis 复用同一规则剥离 wrapper，由原子树选 PP。 本轮静态核对，未编译或运行。 |
 | 266 | `IfElseStatement` | 选中分支的语句 PP | 阻塞。缺脚本解释器依序判断条件并执行选中的 CompoundBody。 本轮静态核对，未编译或运行。 |
 | 267 | `WhileStatement` | 循环体语句 PP | 阻塞。缺脚本解释器在每次进入循环体前计算条件。 本轮静态核对，未编译或运行。 |
