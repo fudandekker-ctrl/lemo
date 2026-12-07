@@ -4,6 +4,7 @@
 #include "lemo/execution/command_result.hpp"
 #include "lemo/execution/command/resolve_view_commands.hpp"
 #include "lemo/execution/command/catalog_control_descriptions.hpp"
+#include "lemo/execution/command/database_descriptions.hpp"
 #include "lemo/execution/sql_execution_rdd.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
@@ -346,6 +347,21 @@ void check_analyzer_extension_order(const std::vector<int> &events) {
     }
     check(offset == events.size(), "Analyzer extensions ran outside their source batch order");
 }
+class RefreshCacheHost final : public e::CacheManagerHost {
+    using GCArgs = std::tuple<>;
+    friend struct c::NodeFactory<RefreshCacheHost>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    RefreshCacheHost(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : CacheManagerHost(access) {}
+    e::QualifiedCachePath qualify_path(SessionPtr session, const std::string &path) const override {
+        check(session == e::QueryExecutionSession::active_session() && path == "/cache path",
+            "native REFRESH supplies the active session and original path");
+        ++calls;
+        return {"fixture-filesystem", {"cache path"}};
+    }
+    mutable int calls = 0;
+};
+
 void analyzer_session_extensions(const Directory &directory) {
     Owner owner(directory.path/"analyzer-extensions");
     auto access = e::CurrentAccess::get();
@@ -375,6 +391,28 @@ void analyzer_session_extensions(const Directory &directory) {
     check(bool(completed_catalogs), "native catalog command returns a completed CommandResult");
     const auto other_catalog_session = create(catalog_options);
     rejects<c::UnsupportedOptimizerPath>([&] { other_catalog_session->check_for_batch(completed_catalogs); });
+
+    const auto refresh_host = make<RefreshCacheHost>();
+    NativeReadSessionOptions refresh_options;
+    refresh_options.cache_host = refresh_host;
+    const auto disabled_refresh = create(refresh_options);
+    const auto enabled_refresh = NativeReadSession::create(access, owner.connection, owner.manager, owner.hints,
+        owner.conf_lease, owner.extensions, owner.backend, owner.diagnostics, NativeReadCachePolicy::SharedRegistry,
+        refresh_options);
+    const auto refresh = make<e::datasources::RefreshResource>("/cache path");
+    rejects<c::UnsupportedAnalysisPath>([&] { (void)disabled_refresh->execute_plan(refresh)->analyzed(); });
+    const auto refresh_query = enabled_refresh->execute_plan(refresh);
+    check(refresh_query->analyzed()->resolved() && refresh_host->calls == 0,
+        "native REFRESH analysis must not access the filesystem");
+    const auto refresh_result = refresh_query->executed_plan()->execute_collect();
+    check(refresh_result->row_count() == 0 && refresh_query->executed_plan()->execute_collect() == refresh_result &&
+        refresh_host->calls == 1, "native REFRESH uses the enabled cache host exactly once");
+    const auto completed_refresh = access.cast<const c::CommandResult>(refresh_query->command_executed());
+    check(bool(completed_refresh), "native REFRESH publishes a completed CommandResult");
+    const auto sibling_refresh = NativeReadSession::create(access, owner.connection, owner.manager, owner.hints,
+        owner.conf_lease, owner.extensions, owner.backend, owner.diagnostics, NativeReadCachePolicy::SharedRegistry,
+        refresh_options);
+    rejects<c::UnsupportedOptimizerPath>([&] { sibling_refresh->check_for_batch(completed_refresh); });
 
     const auto view_host = make<ViewHostFixture>();
     NativeReadSessionOptions view_options;

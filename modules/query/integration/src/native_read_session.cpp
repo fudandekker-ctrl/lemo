@@ -39,6 +39,7 @@
 #include "lemo/execution/command/resolve_view_commands.hpp"
 #include "lemo/execution/command/executed_command_exec.hpp"
 #include "lemo/execution/command/catalog_control_descriptions.hpp"
+#include "lemo/execution/command/database_descriptions.hpp"
 #include "lemo/execution/command_result.hpp"
 #include <thread>
 namespace lemo {
@@ -126,16 +127,23 @@ bool catalog_control_command(const c::LogicalPlan::Ptr &plan) {
         access.cast<const e::command::ShowCurrentNamespaceCommand>(plan);
 }
 
-bool catalog_control_plan(const c::LogicalPlan::Ptr &plan, e::QueryExecutionSession::Ptr session) {
+bool session_control_command(const c::LogicalPlan::Ptr &plan, bool catalog_commands, bool refresh_resource) {
+    return (catalog_commands && catalog_control_command(plan)) ||
+        (refresh_resource && e::CurrentAccess::get().cast<const e::datasources::RefreshResource>(plan));
+}
+
+bool session_control_plan(const c::LogicalPlan::Ptr &plan, e::QueryExecutionSession::Ptr session,
+        bool catalog_commands, bool refresh_resource) {
+    if (!catalog_commands && !refresh_resource) return false;
     auto access = e::CurrentAccess::get();
     if (const auto result = access.cast<const c::CommandResult>(plan)) {
         const auto command = result->command_logical_plan();
         const auto physical = access.cast<const e::command::ExecutedCommandExec>(result->command_physical_plan());
-        return catalog_control_command(command) && physical && physical->session() == session &&
+        return session_control_command(command, catalog_commands, refresh_resource) && physical && physical->session() == session &&
             physical->cmd()->fast_equals(*command) && result->output() == command->output() &&
             physical->has_completed_result(result->rows());
     }
-    return catalog_control_command(plan);
+    return session_control_command(plan, catalog_commands, refresh_resource);
 }
 
 bool valid_view_name(const c::TableIdentifier &name) {
@@ -171,7 +179,7 @@ c::LogicalPlan::Ptr view_command_definition(const c::LogicalPlan::Ptr &plan,
 
 c::AnalyzerSettings analyzer_settings(NativeReadConnectionAttachment connection,
         e::PlanningBorrow<const c::CatalogManager> catalog, e::PlanningBorrow<const c::HintErrorHandler> hints,
-        NativeReadSQLConfAttachment conf, bool view_commands, bool catalog_commands,
+        NativeReadSQLConfAttachment conf, bool view_commands, bool catalog_commands, bool refresh_resource,
         NativeReadSessionOptions::ViewLookup view_lookup) {
     const auto sensitive = conf.get()->case_sensitive_analysis();
     auto access = e::CurrentAccess::get();
@@ -180,15 +188,16 @@ c::AnalyzerSettings analyzer_settings(NativeReadConnectionAttachment connection,
             return std::get<0>(state) ? left == right : duckdb::Identifier(left) == duckdb::Identifier(right);
         });
     auto settings = make_native_read_analyzer_settings(access, std::move(connection), catalog, hints, std::move(conf), std::move(names), {}, std::move(view_lookup));
-    if (!view_commands && !catalog_commands) return settings;
+    if (!view_commands && !catalog_commands && !refresh_resource) return settings;
 
     auto services = settings.resolution_services->values();
     using Validator = decltype(services.validate_read_plan);
-    using Captures = std::tuple<Validator, bool, bool>;
-    services.validate_read_plan = Validator::make(access, Captures{services.validate_read_plan, view_commands, catalog_commands},
+    using Captures = std::tuple<Validator, bool, bool, bool>;
+    services.validate_read_plan = Validator::make(access,
+        Captures{services.validate_read_plan, view_commands, catalog_commands, refresh_resource},
         [](e::PlanningOwnerAccess &owner, const Captures &captured, const c::LogicalPlan::Ptr &plan) {
             const auto &validate = std::get<0>(captured);
-            if (std::get<2>(captured) && catalog_control_command(plan)) return;
+            if (session_control_command(plan, std::get<2>(captured), std::get<3>(captured))) return;
             if (!std::get<1>(captured)) { validate(plan); return; }
             if (const auto create = owner.cast<const c::CreateView>(plan)) {
                 if (!owner.cast<const c::UnresolvedIdentifier>(create->child()) &&
@@ -422,25 +431,27 @@ NativeReadSession::GCArgs NativeReadSession::prepare(e::PlanningOwnerAccess &acc
         options.scalar_subquery_runtime = c::NodeFactory<NativeScalarSubqueryRuntime>::make(access);
     if (!options.in_subquery_runtime)
         options.in_subquery_runtime = c::NodeFactory<NativeInSubqueryRuntime>::make(access, connection);
+    const auto cache_host = policy == NativeReadCachePolicy::SharedRegistry
+        ? options.cache_host : e::PlanningBorrow<const e::CacheManagerHost>{};
     auto analyzer = c::NodeFactory<ReadAnalyzer>::make(access, catalog,
         analyzer_settings(connection, catalog, hints, conf, bool(options.view_host), options.catalog_commands,
-            options.persistent_view_lookup), options);
+            bool(cache_host), options.persistent_view_lookup), options);
     auto optimizer_settings = make_native_read_optimizer_settings(access, connection, catalog, hints, conf);
-    if (options.view_host || options.catalog_commands) {
+    if (options.view_host || options.catalog_commands || cache_host) {
         using Validator = decltype(optimizer_settings.validate_read_plan);
         using Captures = std::tuple<Validator, e::PlanningBorrow<const e::command::ViewCommandHost>,
-            e::PlanningBorrow<const c::CatalogManager>, bool>;
+            e::PlanningBorrow<const c::CatalogManager>, bool, e::PlanningBorrow<const e::CacheManagerHost>>;
         optimizer_settings.validate_read_plan = Validator::make(access,
-            Captures{optimizer_settings.validate_read_plan, options.view_host, catalog, options.catalog_commands},
+            Captures{optimizer_settings.validate_read_plan, options.view_host, catalog, options.catalog_commands, cache_host},
             [](e::PlanningOwnerAccess &owner, const Captures &captured,
                     const c::LogicalPlan::Ptr &plan, c::OptimizerReadPhase phase) {
                 const auto active = e::QueryExecutionSession::active_session();
-                if (std::get<3>(captured)) {
-                    const auto native = owner.cast<const NativeReadSession>(active);
-                    if (native && std::get<18>(native->fields_.get<7>()) &&
-                            native->analyzer()->catalog_manager() == std::get<2>(captured) &&
-                            catalog_control_plan(plan, native))
-                        return;
+                if (const auto native = owner.cast<const NativeReadSession>(active)) {
+                    const bool catalog_commands = std::get<3>(captured) && std::get<18>(native->fields_.get<7>()) &&
+                        native->analyzer()->catalog_manager() == std::get<2>(captured);
+                    const auto &cache_host = std::get<4>(captured);
+                    const bool refresh_resource = cache_host && native->cache_manager_host() == cache_host;
+                    if (session_control_plan(plan, native, catalog_commands, refresh_resource)) return;
                 }
                 const auto definition = active && active->view_command_host() == std::get<1>(captured)
                     ? view_command_definition(plan, active) : c::LogicalPlan::Ptr{};
@@ -528,7 +539,7 @@ void NativeReadSession::check_for_batch(LogicalPtr plan) const {
         if (node->is_streaming()) throw e::UnsupportedQueryExecutionPath("streaming sources require streaming execution");
     });
     const auto self = local_self<NativeReadSession>();
-    if (std::get<18>(fields_.get<7>()) && catalog_control_plan(plan, self)) return;
+    if (session_control_plan(plan, self, std::get<18>(fields_.get<7>()), bool(cache_manager_host()))) return;
     const auto definition = view_command_definition(plan, self);
     validate_native_optimizer_read_plan(*connection(), definition ? definition : plan, c::OptimizerReadPhase::Before);
 }
