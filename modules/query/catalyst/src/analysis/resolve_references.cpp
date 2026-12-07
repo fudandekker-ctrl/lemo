@@ -30,6 +30,7 @@
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/sub_expr_utils.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/row_level_predicate_commands.hpp"
 #include "lemo/common/cancelled.hpp"
 #include <unordered_set>
 namespace lemo::catalyst {
@@ -354,6 +355,18 @@ LogicalPlan::Ptr ResolveReferences::do_apply(const Ptr &plan) const {
         }
         if (const auto sort = CurrentAccess::get().cast<const Sort>(node); sort && (!sort->resolved() || !sort->missing_input().empty()))
             return sort_resolver()->apply(sort);
+        if (const auto update = CurrentAccess::get().cast<const UpdateTable>(node)) {
+            if (update->resolved()) return {};
+            return update->map_expressions([&](const Expression::Ptr &expression) -> Expression::Ptr {
+                const auto assignment = CurrentAccess::get().cast<const Assignment>(expression);
+                if (!assignment) return resolve_expression_by_plan_children(expression, update);
+                const auto key = assignment->key();
+                const auto value = assignment->value();
+                return assignment->with_new_children({
+                    key->resolved() ? key : resolve_expr_in_assignment(key, update),
+                    value->resolved() ? value : resolve_expr_in_assignment(value, update)});
+            });
+        }
         return node->map_expressions([&](const Expression::Ptr &e) { return resolve_expression_by_plan_children(e, node, true); });
     });
 }
