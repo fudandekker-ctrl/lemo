@@ -21,10 +21,11 @@
 #include <utility>
 
 namespace lemo::catalyst {
-// Spark 4.0.1 NamespaceChange.SetProperty, adapted for SupportsNamespaces.
+// Spark 4.0.1 NamespaceChange property operations, adapted for SupportsNamespaces.
 class NamespaceChange {
 public:
     class SetProperty;
+    class RemoveProperty;
     virtual ~NamespaceChange() = default;
 };
 
@@ -39,5 +40,13 @@ public:
 private:
     std::string property_;
     std::string value_;
+};
+class NamespaceChange::RemoveProperty final : public NamespaceChange {
+public:
+    explicit RemoveProperty(std::string property) : property_(std::move(property)) {}
+    const std::string &property() const { return property_; }
+
+private:
+    std::string property_;
 };
 } // namespace lemo::catalyst

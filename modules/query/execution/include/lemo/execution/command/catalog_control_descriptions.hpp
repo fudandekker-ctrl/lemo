@@ -20,6 +20,9 @@
 #include "lemo/execution/command/command_string_result.hpp"
 #include "lemo/catalyst/analysis/analyzer.hpp"
 #include "lemo/catalyst/catalog/identifier.hpp"
+#include "lemo/catalyst/catalog/namespace_change.hpp"
+#include "lemo/catalyst/catalog/supports_namespaces.hpp"
+#include "lemo/catalyst/plans/logical/v2_resolution_plans.hpp"
 #include "lemo/catalyst/expressions/named_expression.hpp"
 #include "lemo/catalyst/plans/logical/ignore_cached_data.hpp"
 namespace lemo::execution::command {
@@ -231,7 +234,21 @@ public:
         : UnaryRunnableCommand(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
     const std::vector<std::string> &prop_keys() const { return fields_.get<0>(); }
     Ptr ident() const { return child(); }
-    CollectedPlanResult::Ptr run(QueryExecutionSession::Ptr) const override { throw std::logic_error("UnsetNamespacePropertiesCommand LP has no enabled command consumer"); }
+    CollectedPlanResult::Ptr run(QueryExecutionSession::Ptr) const override {
+        auto access = CurrentAccess::get();
+        const auto target = access.cast<const catalyst::ResolvedNamespace>(ident());
+        if (!target) throw UnsupportedQueryExecutionPath("UNSET NAMESPACE PROPERTIES requires a resolved namespace");
+        const auto catalog = access.cast<const catalyst::SupportsNamespaces>(target->catalog());
+        if (!catalog)
+            throw UnsupportedQueryExecutionPath("UNSET NAMESPACE PROPERTIES requires a catalog that supports namespaces");
+        std::vector<std::shared_ptr<const catalyst::NamespaceChange>> changes;
+        changes.reserve(prop_keys().size());
+        for (const auto &key : prop_keys())
+            changes.push_back(std::make_shared<const catalyst::NamespaceChange::RemoveProperty>(key));
+        const auto result = CollectedPlanResult::empty(output());
+        catalog->alter_namespace(target->name_space(), changes);
+        return result;
+    }
     void Trace(cppgc::Visitor *visitor) const override { UnaryRunnableCommand::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "UnsetNamespacePropertiesCommand"; }
     std::string arg_string(int32_t) const override { return parameter_json(); }

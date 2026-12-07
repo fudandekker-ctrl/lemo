@@ -776,11 +776,17 @@ public:
         ++calls;
         last_namespace = parts;
         last_properties.clear();
+        removed_properties.clear();
         for (const auto &change : changes) {
-            const auto &set = dynamic_cast<const c::NamespaceChange::SetProperty &>(*change);
-            last_properties.emplace(set.property(), set.value());
+            if (const auto *remove = dynamic_cast<const c::NamespaceChange::RemoveProperty *>(change.get())) {
+                removed_properties.push_back(remove->property());
+            } else {
+                const auto &set = dynamic_cast<const c::NamespaceChange::SetProperty &>(*change);
+                last_properties.emplace(set.property(), set.value());
+            }
         }
     }
+    mutable std::vector<std::string> removed_properties;
     mutable Namespace last_namespace;
     mutable Properties last_properties;
     bool drop_namespace(const Namespace &parts, bool cascade) const override {
@@ -800,6 +806,25 @@ public:
 private:
     c::PlanningFields<std::string> fields_;
 };
+void unset_namespace_properties_command_execution(Borrow<Session> session) {
+    const auto active = session->activate_query();
+    const auto catalog = make<DefinitionNamespaceCatalog>("managed");
+    const std::vector<std::string> parts{"with.dot", "MixedCase"};
+    const std::vector<std::string> keys{"Key", "missing", "Key"};
+    const auto target = make<c::ResolvedNamespace>(catalog, parts);
+    const auto command = make<cmd::UnsetNamespacePropertiesCommand>(target, keys);
+    const auto strategy = make<e::BasicOperators>();
+    const auto physical = strategy->apply(command).at(0);
+    check(catalog->calls == 0, "planning UNSET PROPERTIES does not query or update the catalog");
+    const auto result = physical->execute_collect();
+    check(result->row_count() == 0 && physical->execute_collect() == result &&
+        catalog->calls == 1 && catalog->last_namespace == parts && catalog->removed_properties == keys,
+        "UNSET PROPERTIES supplies all removals in one catalog call, without checking for existing keys");
+
+    const auto unresolved = make<cmd::UnsetNamespacePropertiesCommand>(make<c::OneRowRelation>(), keys);
+    const auto unresolved_physical = strategy->apply(unresolved).at(0);
+    rejects<e::UnsupportedQueryExecutionPath>([&] { (void)unresolved_physical->execute_collect(); });
+}
 void alter_namespace_set_properties_definition(Borrow<Session> session) {
     using Alter = e::datasources::v2::AlterNamespaceSetPropertiesExec;
     using Properties = std::map<std::string, std::string>;
@@ -4839,6 +4864,7 @@ void contracts(){
     show_table_properties_definition(session);
     drop_namespace_definition(session);
     alter_namespace_set_properties_definition(session);
+    unset_namespace_properties_command_execution(session);
     create_namespace_definition(session);
     describe_namespace_definition(session);
     show_columns_definition(session);
