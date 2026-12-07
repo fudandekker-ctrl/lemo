@@ -174,6 +174,7 @@ public:
     bool legacy_inline_cte_in_commands() const;
     std::string legacy_cte_precedence_policy() const;
     bool view_schema_binding_enabled() const;
+    bool view_schema_compensation() const;
     int32_t max_nested_view_depth() const;
     bool use_current_sql_configs_for_view() const;
     bool assume_ansi_false_if_not_persisted() const;

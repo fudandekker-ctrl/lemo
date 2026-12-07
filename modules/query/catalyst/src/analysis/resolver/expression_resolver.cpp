@@ -21,6 +21,7 @@
 #include "lemo/catalyst/analysis/resolver/alias_resolver.hpp"
 #include "lemo/catalyst/analysis/resolver/explicitly_unsupported_resolver_feature.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/analysis/get_column_by_ordinal.hpp"
 #include "lemo/catalyst/analysis/get_view_column_by_name_and_ordinal.hpp"
 #include "lemo/catalyst/analysis/view_resolution.hpp"
 #include "lemo/catalyst/analysis/unresolved_star.hpp"
@@ -110,6 +111,12 @@ Expression::Ptr ExpressionResolver::resolve(const Expression::Ptr &expression) c
         else if (CurrentAccess::get().cast<const CreateNamedStruct>(expression)) result = resolve_expression_generically(expression);
         else if (const auto conditional = CurrentAccess::get().cast<const ConditionalExpression>(expression))
             result = bind_native_expression(conditional_expression_resolver()->resolve(local_self<ExpressionResolver>(), conditional));
+        else if (const auto ordinal = CurrentAccess::get().cast<const GetColumnByOrdinal>(expression)) {
+            const auto candidates = get_name_scopes()->top()->output();
+            if (ordinal->ordinal() < 0 || static_cast<size_t>(ordinal->ordinal()) >= candidates.size())
+                throw QueryCompilationErrors::ordinal_out_of_bounds_error(ordinal->ordinal(), candidates);
+            result = candidates[ordinal->ordinal()];
+        }
         else if (const auto view_column = CurrentAccess::get().cast<const GetViewColumnByNameAndOrdinal>(expression)) {
             LogicalPlan::Attributes candidates;
             const auto key = ViewResolution::column_resolution_key(view_column->col_name());

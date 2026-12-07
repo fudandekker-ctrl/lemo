@@ -5,10 +5,12 @@
 #include "lemo/catalyst/analysis/analysis_context.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
 #include "lemo/catalyst/errors/query_compilation_errors.hpp"
+#include "lemo/catalyst/analysis/get_column_by_ordinal.hpp"
 #include "lemo/catalyst/analysis/get_view_column_by_name_and_ordinal.hpp"
 #include "lemo/catalyst/expressions/cast.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include <duckdb/common/string_util.hpp>
+#include <algorithm>
 #include <limits>
 #include <set>
 #include <unordered_map>
@@ -56,20 +58,25 @@ LogicalPlan::Ptr ViewResolution::project_saved_output(const CatalogTable &view, 
     if (!body) throw std::logic_error("persistent view body builder returned null");
     if (mode == ViewSchemaMode::Evolution) return body;
     if (mode == ViewSchemaMode::Unsupported)
-        throw UnsupportedAnalysisPath("legacy persistent view schema compensation is unavailable");
+        throw std::invalid_argument("persistent view projection requires an effective schema mode");
 
     const auto &fields = view.schema.fields;
     if (fields.size() > static_cast<size_t>(std::numeric_limits<int32_t>::max()))
         throw UnsupportedAnalysisPath("persistent view has too many columns");
     const auto saved_count = view.properties.find("view.query.out.numCols");
-    if (saved_count != view.properties.end() && saved_count->second != std::to_string(fields.size()))
+    const bool has_saved_names = saved_count != view.properties.end() && saved_count->second != "0";
+    if (has_saved_names && saved_count->second != std::to_string(fields.size()))
         throw UnsupportedAnalysisPath("persistent view column counts do not match");
+    const bool by_position = !has_saved_names && std::any_of(fields.begin(), fields.end(), [](const StructField &field) {
+        return field.name.size() > 2 && field.name.compare(0, 2, "_c") == 0 &&
+            field.name.find_first_not_of("0123456789", 2) == std::string::npos;
+    });
 
     std::vector<std::string> query_names;
     query_names.reserve(fields.size());
     std::unordered_map<std::string, int32_t> counts;
-    for (size_t index = 0; index < fields.size(); ++index) {
-        if (saved_count == view.properties.end()) {
+    for (size_t index = 0; !by_position && index < fields.size(); ++index) {
+        if (!has_saved_names) {
             query_names.push_back(fields[index].name);
         } else {
             const auto name = view.properties.find("view.query.out.col." + std::to_string(index));
@@ -85,10 +92,15 @@ LogicalPlan::Ptr ViewResolution::project_saved_output(const CatalogTable &view, 
     std::unordered_map<std::string, int32_t> ordinals;
     for (size_t index = 0; index < fields.size(); ++index) {
         const auto &field = fields[index];
-        const auto &name = query_names[index];
-        const auto key = column_resolution_key(name);
-        Expression::Ptr value = NodeFactory<GetViewColumnByNameAndOrdinal>::make(access, view.identifier.to_string(),
-            name, ordinals[key]++, counts.at(key));
+        Expression::Ptr value;
+        if (by_position) {
+            value = NodeFactory<GetColumnByOrdinal>::make(access, static_cast<int32_t>(index), field.data_type);
+        } else {
+            const auto &name = query_names[index];
+            const auto key = column_resolution_key(name);
+            value = NodeFactory<GetViewColumnByNameAndOrdinal>::make(access, view.identifier.to_string(),
+                name, ordinals[key]++, counts.at(key));
+        }
         if (mode == ViewSchemaMode::Binding)
             value = NodeFactory<UpCast>::make(access, value, UpCast::Target{field.data_type});
         else if (mode == ViewSchemaMode::Compensation)

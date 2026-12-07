@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/analysis/eliminate_view.hpp"
+#include "lemo/catalyst/analysis/get_column_by_ordinal.hpp"
 #include "lemo/catalyst/analysis/add_metadata_columns.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
 #include "lemo/catalyst/analysis/resolve_hints.hpp"
@@ -264,6 +265,26 @@ void effective_view_configuration_contracts() {
         if (found == previous.end()) active->unset_conf(key); else active->set_conf_string(key, found->second);
     }
 }
+void legacy_view_projection_contracts() {
+    auto metadata = descriptor();
+    metadata.schema.fields.resize(1);
+    metadata.schema.fields.front().name = "_c0";
+    metadata.properties["view.query.out.numCols"] = "0";
+    const auto body = project(integer(1));
+
+    const auto binding = cast<const Project>(ViewResolution::project_saved_output(metadata, ViewSchemaMode::Binding, body));
+    const auto saved_alias = cast<const Alias>(binding->project_list()[0]);
+    const auto upcast = cast<const UpCast>(saved_alias->child());
+    const auto ordinal = cast<const GetColumnByOrdinal>(upcast->child());
+    check(saved_alias->name() == "_c0" && ordinal && ordinal->ordinal() == 0,
+        "legacy Hive view binds its stored column by position");
+
+    const auto compensation = cast<const Project>(ViewResolution::project_saved_output(metadata, ViewSchemaMode::Compensation, body));
+    const auto compensated_alias = cast<const Alias>(compensation->project_list()[0]);
+    const auto compensated_cast = cast<const Cast>(compensated_alias->child());
+    check(compensated_cast && compensated_cast->mode() == CastMode::Native,
+        "legacy view compensation uses a throwing native cast");
+}
 void elimination_contracts() {
     auto row = make<OneRowRelation>();
     auto inner = make<View>(descriptor(),false,row);
@@ -375,7 +396,7 @@ auto consumer_contracts() {
 }
 }
 int main() {
-    try {lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](PlanningOwnerAccess &){metadata_contracts();view_and_canonical_contracts();complete_view_description_contracts();view_canonical_type_contracts();effective_view_configuration_contracts();elimination_contracts();return consumer_contracts();});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto view=access.borrow(root);check(view->metadata_output().empty() && view->desc()==descriptor() && !cast<const MetadataSource>(view->child())->exposed() && make<EliminateView>()->apply(view)==view->child(),"Root retains complete view metadata and scope barrier across frames");});}
+    try {lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](PlanningOwnerAccess &){metadata_contracts();view_and_canonical_contracts();complete_view_description_contracts();view_canonical_type_contracts();effective_view_configuration_contracts();legacy_view_projection_contracts();elimination_contracts();return consumer_contracts();});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto view=access.borrow(root);check(view->metadata_output().empty() && view->desc()==descriptor() && !cast<const MetadataSource>(view->child())->exposed() && make<EliminateView>()->apply(view)==view->child(),"Root retains complete view metadata and scope barrier across frames");});}
     catch(const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
     return 0;
 }
