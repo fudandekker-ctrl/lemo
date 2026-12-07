@@ -2,6 +2,7 @@
 #include "../src/task_runtime.hpp"
 #include "../src/result_store.hpp"
 #include "lemo/storage/immutable_file.hpp"
+#include "log_capture.hpp"
 #include <atomic>
 #include <fstream>
 #include <future>
@@ -32,6 +33,7 @@ void artifact_lifecycle_contracts(const fs::path &root) {
     fs::create_directories(root/"tasks");fs::create_directories(root/"results");
     std::mutex state,serial;
     std::atomic<bool> stopping{false};
+    WorkerLogCapture logs;
     NetworkServer transport({"127.0.0.1",0},"127.0.0.1",root);
     unsigned released=0,failed=0,recovered=0;
     ArtifactLifecycle artifacts(root/"tasks",state,transport,
@@ -55,7 +57,7 @@ void artifact_lifecycle_contracts(const fs::path &root) {
     std::weak_ptr<void> input_quota;
     {
         auto quota=std::make_shared<int>(1);input_quota=quota;
-        auto guard=artifacts.stage_inputs(key,record,std::move(quota),context);
+        auto guard=artifacts.stage_inputs(key,record,{5,std::move(quota)},context);
         check(!input_quota.expired(),"input staging reservation was not retained");
     }
     check(input_quota.expired() && !fs::exists(job/"inputs") && fs::exists(file),
@@ -134,6 +136,9 @@ void artifact_lifecycle_contracts(const fs::path &root) {
     // root. No production fault hook or weakened filesystem contract is needed.
     worker_detail::TaskRuntime runtime;
     RemoteTask request;request.spec.identity={"retry-artifact",0,0,0};
+    auto retry_context=std::make_shared<LogContext>();
+    retry_context->query_id="retry-artifact";
+    retry_context->task_id=0;
     const auto retry_key=remote_task_key(request.spec.identity);
     const auto retry_job=root/"tasks"/retry_key;fs::create_directories(retry_job/"inputs");
     {std::ofstream output(retry_job/"inputs"/"payload");output<<"payload";}
@@ -143,7 +148,7 @@ void artifact_lifecycle_contracts(const fs::path &root) {
     std::weak_ptr<void> quota;
     {
         auto reservation=std::make_shared<int>(2);quota=reservation;
-        auto guard=artifacts.stage_inputs(retry_key,entry->artifacts,std::move(reservation),context);
+        auto guard=artifacts.stage_inputs(retry_key,entry->artifacts,{7,std::move(reservation)},retry_context);
         fs::rename(root/"tasks",root/"saved-tasks");
         fs::create_directory_symlink("tasks",root/"tasks");
     }
@@ -153,20 +158,57 @@ void artifact_lifecycle_contracts(const fs::path &root) {
     check(!runtime.close_query_locked("retry-artifact"),"closure acknowledged a failed deletion");
     {
         std::unique_lock<std::mutex> lock(state);worker_detail::CleanupClaim cleanup(lock,serial);
-        check(!artifacts.remove_locked(retry_key,entry->artifacts,true,cleanup,*context),"blocked deletion unexpectedly completed");
-        check(!artifacts.remove_locked(retry_key,entry->artifacts,true,cleanup,*context) && failed==1 &&
+        check(!artifacts.remove_locked(retry_key,entry->artifacts,true,cleanup,*retry_context),"blocked deletion unexpectedly completed");
+        check(!artifacts.remove_locked(retry_key,entry->artifacts,true,cleanup,*retry_context) && failed==1 &&
             entry->artifacts->cleanup_pending_locked() && !quota.expired(),"retry lost ownership/quota or repeated its diagnostic");
         rejects([&] {runtime.forget_cleaned_locked(retry_key);});
     }
+    const auto blocked=logs.text();
+    check(blocked.find("\"event\":\"artifact_cleanup\"")!=std::string::npos &&
+        blocked.find("\"state\":\"failed\"")!=std::string::npos &&
+        blocked.find("\"query_id\":\"retry-artifact\"")!=std::string::npos &&
+        blocked.find("\"staging_reserved_bytes\":7")!=std::string::npos &&
+        blocked.find("\"error_code\":0")==std::string::npos,
+        "cleanup failure lost its retained quota, original error or Attempt context");
+    {
+        std::unique_lock<std::mutex> lock(state);worker_detail::CleanupClaim cleanup(lock,serial);
+        check(!artifacts.remove_locked(retry_key,entry->artifacts,true,cleanup,*retry_context),"blocked cleanup retry succeeded");
+    }
+    check(logs.text()==blocked,"unchanged cleanup failure repeated its diagnostic");
+    std::error_code loop_error;
+    fs::remove_all(retry_job,loop_error);
+    fs::remove(root/"tasks");
+    {std::ofstream obstruction(root/"tasks");obstruction<<"blocked parent";}
+    std::error_code changed_error;
+    fs::remove_all(retry_job,changed_error);
+    check(loop_error && changed_error && loop_error!=changed_error,"cleanup fixture did not change its filesystem error");
+    {
+        std::unique_lock<std::mutex> lock(state);worker_detail::CleanupClaim cleanup(lock,serial);
+        check(!artifacts.remove_locked(retry_key,entry->artifacts,true,cleanup,*retry_context) && !quota.expired(),
+            "changed cleanup error lost retained quota");
+    }
+    const auto changed=logs.text().substr(blocked.size());
+    check(changed.find("\"event\":\"artifact_cleanup\"")!=std::string::npos &&
+        changed.find("\"error_code\":"+std::to_string(changed_error.value()))!=std::string::npos &&
+        changed.find("\"staging_reserved_bytes\":7")!=std::string::npos,
+        "changed cleanup error was hidden by diagnostic deduplication");
+    const auto before_recovery=logs.text().size();
     fs::remove(root/"tasks");fs::rename(root/"saved-tasks",root/"tasks");
     {
         std::unique_lock<std::mutex> lock(state);worker_detail::CleanupClaim cleanup(lock,serial);
-        check(artifacts.remove_locked(retry_key,entry->artifacts,true,cleanup,*context) && !entry->artifacts,
+        check(artifacts.remove_locked(retry_key,entry->artifacts,true,cleanup,*retry_context) && !entry->artifacts,
             "repaired deletion did not confirm artifact exit");
         runtime.forget_cleaned_locked(retry_key);runtime.query_cleaned_locked("retry-artifact");
         check(runtime.close_query_locked("retry-artifact"),"confirmed deletion did not complete closed replay");
         check(quota.expired() && recovered==1 && runtime.receipts_locked().empty(),
             "successful retry did not return quota and permit receipt reclamation");
     }
+    const auto recovery=logs.text().substr(before_recovery);
+    check(recovery.find("\"event\":\"artifact_cleanup\"")!=std::string::npos &&
+        recovery.find("\"state\":\"recovered\"")!=std::string::npos &&
+        recovery.find("\"staging_reserved_bytes\":7")!=std::string::npos &&
+        recovery.find("\"cleanup_wait_ns\":")!=std::string::npos &&
+        recovery.find("\"cleanup_wait_ns\":0")==std::string::npos &&
+        recovery.find("\"error\":\"\"")!=std::string::npos,"cleanup recovery lost its quota or failure duration");
 }
 } // namespace lemo::test

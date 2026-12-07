@@ -123,3 +123,14 @@ Shuffle 输入采用本地借用、远端内存和磁盘三类介质。`LEMO_WOR
 `LEMO_WORKER_SHUFFLE_LOCAL_READ_ENABLED` 默认为1，设为0可单独关闭同 Worker 直读并回到既有 RPC/磁盘路径；与输入内存上限独立。内存层关闭不影响本地直读，本地直读关闭不影响其他 Worker 的内存输入。
 
 远端 Shuffle 小块默认可批量获取，设置 `LEMO_WORKER_SHUFFLE_BATCH_FETCH_ENABLED=0` 独立退回原单块下载；仅接受 0/1，需在 Worker 启动前设置。不改变计算槽、读取并发、同来源额度或后台维护周期。限制及恢复边界见[批量获取合同](../../design/execution/shuffle.md#有界-shuffle-批量获取)。
+
+### 暂存额度等待与清理失败排查
+
+在 Worker 进程日志中按 incarnation、query_id、task_id 和 attempt_id 关联 `shuffle_staging_wait` 与 `artifact_cleanup` 事件。字段与去重规则见[运行观测参考](../../reference/runtime-observability.md#暂存等待与清理积压)。
+
+1. 查看等待事件的 requested_bytes、used_bytes 和 limit_bytes，确定窗口请求及当时额度占用；等待开始的时间戳和结束的 wait_ns 用于观察持续时长。Task 已被接纳时，暂存等待计入任务总超时。master 的 `--task-timeout-ms` 默认60000，0关闭；超时或显式取消仍需等待执行及 I/O 退出。
+2. 按 artifact_cleanup 的 path、error_category、error_code 和最近 error 核对文件系统状态。恢复对应挂载、写入权限及目录删除条件后，当前进程的后台清理会继续重试。staging_reserved_bytes 表示该记录保留的暂存窗口额度。
+3. 观察 recovered 事件和后续 acquired 事件，核对清理恢复与等待推进。查询取消、执行槽位释放和文件删除分别完成；原有 attempt_diagnostic 的 cleanup_failed/cleanup_completed 继续可用。
+4. 需要取消查询时，用 master 公开 request_id 调用现有 `lemo cluster-cancel MASTER_ENDPOINT REQUEST_ID`。默认 Task 超时及有限重试会终结持续失败的执行，清理仍由原 Worker 所有者继续处理。
+
+Worker 启动时持有服务根独占锁，并尝试删除旧生成 session 目录。启动清理失败由 runtime_session_cleanup_failed 或 runtime_session_cleanup_unavailable 报告；当前进程的 Attempt 清理重试处理自身记录。重启后仍需核对启动清理日志和实际文件，底层持续删除故障会继续保留占用。当前作用域和引用排空条件见[Worker 生命周期](../../design/worker.md#资源退出与活性边界)。

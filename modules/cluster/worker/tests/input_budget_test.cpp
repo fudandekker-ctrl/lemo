@@ -8,6 +8,7 @@
 #include <fstream>
 #include "../src/cancellation_marks.hpp"
 #include "lemo/common/runtime_sessions.hpp"
+#include "log_capture.hpp"
 #include <atomic>
 #include <filesystem>
 #include <future>
@@ -60,6 +61,55 @@ void cancellation_event_contracts() {
 }
 void multi_fetch_contracts(const std::filesystem::path &,bool,bool);
 void shuffle_busy_contracts(const std::filesystem::path &,bool);
+namespace lemo::test {void artifact_lifecycle_contracts(const std::filesystem::path &);}
+void staging_wait_diagnostics() {
+    using namespace lemo;
+    using namespace std::chrono_literals;
+    test::WorkerLogCapture logs;
+    ShuffleReadBudget budget(8,1);
+    LogContext context;
+    context.query_id="staging-diagnostic";
+    context.task_id=0;
+    auto immediate=budget.reserve_task_staging(4,4,8,[]{},context);
+    require(logs.text().empty(),"immediate staging admission emitted a wait");
+    immediate.hold.reset();
+    for (const bool cancel : {false,true}) {
+        auto occupied=budget.reserve_staging(8,[]{});
+        CancellationSource source;
+        std::future<ShuffleStagingReservation> pending;
+        struct CancelOnExit {CancellationSource &source;~CancelOnExit(){source.cancel();}} stop{source};
+        context.attempt_id=cancel ? 1 : 0;
+        const auto before=logs.text().size();
+        pending=std::async(std::launch::async,[&] {
+            return budget.reserve_task_staging(4,4,8,CancellationContext{}.with(source.token()),context);
+        });
+        const auto deadline=std::chrono::steady_clock::now()+2s;
+        while (logs.text().substr(before).find("\"state\":\"waiting\"")==std::string::npos &&
+                std::chrono::steady_clock::now()<deadline)std::this_thread::sleep_for(1ms);
+        const auto waiting=logs.text().substr(before);
+        require(waiting.find("\"state\":\"waiting\"")!=std::string::npos &&
+            waiting.find("\"used_bytes\":8")!=std::string::npos &&
+            waiting.find("\"requested_bytes\":4")!=std::string::npos &&
+            waiting.find("\"limit_bytes\":8")!=std::string::npos &&
+            waiting.find("\"query_id\":\"staging-diagnostic\"")!=std::string::npos &&
+            waiting.find("\"task_id\":0")!=std::string::npos,"staging wait lost budget or Attempt context");
+        if(cancel)source.cancel();else occupied.reset();
+        require(pending.wait_for(2s)==std::future_status::ready,"staging wait diagnostic prevented progress");
+        if(cancel) {
+            bool cancelled=false;
+            try {pending.get();}catch(const Cancelled &){cancelled=true;}
+            require(cancelled,"staging diagnostic changed cancellation identity");
+        } else {
+            auto admitted=pending.get();
+            require(admitted.bytes==4 && admitted.hold,"staging diagnostic changed reservation");
+        }
+        const auto finished=logs.text().substr(before);
+        require(finished.find(cancel ? "\"state\":\"interrupted\"" : "\"state\":\"acquired\"")!=std::string::npos &&
+            finished.find("\"wait_ns\":")!=std::string::npos,"staging wait has no measured outcome");
+    }
+    auto reused=budget.reserve_staging(8,[]{});
+    require(bool(reused),"staging diagnostic leaked quota");
+}
 #include "input_admission_contracts.hpp"
 int main(int argc,char **argv) {
     using namespace lemo;
@@ -76,6 +126,8 @@ int main(int argc,char **argv) {
         }
         require(argc==1,"unexpected input budget argument");
         cancellation_event_contracts();
+        staging_wait_diagnostics();
+        test::artifact_lifecycle_contracts(directory/"artifact-lifecycle");
         multi_fetch_contracts(directory/"multi-contract",true,false);
         admission_fairness_contracts(directory/"fair-admission");
         ShuffleReadBudget budget(100, 1);

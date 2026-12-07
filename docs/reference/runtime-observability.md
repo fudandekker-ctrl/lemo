@@ -74,6 +74,20 @@ Console 和离线分析工具接受当前 JSON 事件，并保留对历史 Attem
 
 诊断回收的排队/消费分离与退出排空核对 Spark v4.0.1 AsyncEventQueue.scala / SparkListenerSuite.scala；只复用顺序交接，不在 Query 释放时全局 waitUntilEmpty。统计边界另核对 [MapOutputStatistics.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/MapOutputStatistics.scala) 和 [ShuffleMapStage.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/ShuffleMapStage.scala)：采用独立统计对象的读取寿命，C++ 以 shared_ptr<const Materialization> 适配，不把旧统计变成有效性权威。文件故障处理核对 glog **v0.7.1** [logging.cc](https://github.com/google/glog/blob/v0.7.1/src/logging.cc) 的 LogFileObject::Write / FlushUnlocked / CreateLogfile 与 [logging_unittest.cc](https://github.com/google/glog/blob/v0.7.1/src/logging_unittest.cc) 的文件/刷新用例；保留错误可观察、后续输出可以重试的原则，适配为标准文件流关闭重开及记录边界恢复，不采用其全局 stop_writing 时间窗或额外库。未运行上游测试，未宣称移植其完整磁盘故障、轮转或恢复机制。
 
+### 暂存等待与清理积压
+
+新增事件写入 Worker 的进程日志流；原有 attempt_diagnostic 继续通过服务根的 logs/worker.log 观察。
+
+`shuffle_staging_wait` 事件关联实际 Attempt 上下文，`reason` 为 `staging_capacity`。只有实际遇到额度不足时写入 `state=waiting`，结束时写入 `acquired` 或 `interrupted`。`requested_bytes` 为本次窗口请求，`used_bytes` 与 `limit_bytes` 是预算锁内取得的快照，`wait_ns` 使用单调时钟累计。取得额度事件的 used_bytes 包含新预留。非阻塞的完整驻留尝试失败后，按原有窗口规则继续申请；立即成功的申请没有等待事件。日志构造与异步入队在预算锁外执行。
+
+`interrupted` 表示等待因取消或检查异常退出，具体终态及错误仍由同一 Attempt 的执行诊断给出。等待期间可用 waiting 事件的时间戳观察持续时长，结束事件提供单调时钟测量值。额度归还与取消通知沿原有预算执行。
+
+`artifact_cleanup` 事件记录 `state=failed|recovered`、清理目标 `path`、`staging_reserved_bytes`、`cleanup_wait_ns`、`error`、`error_code` 和 `error_category`。失败时保留原 staging lease；相同路径和错误去重，路径或错误变化时补记最新事件。恢复事件记录从首次失败起的时长和即将归还的暂存额度，随后成功路径释放 lease。staging_reserved_bytes 是预留窗口额度，文件的实际字节数、输出文件和 DuckDB spill 分别核算。零值表示该记录当时没有暂存预留。
+
+这些事件由活跃执行作用域或独占清理所有者生成，字段只作诊断快照。日志仍服从异步队列的容量与错误报告；事件缺失时结合日志健康、旧 attempt_diagnostic 和实际文件状态核对。多次失败与恢复按 Worker incarnation、query_id、Task 和 Attempt 身份关联。
+
+上游核对固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [ShuffleBlockFetcherIterator.next/cleanup](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/storage/ShuffleBlockFetcherIterator.scala) 的等待计时与删除失败日志，以及 [ShuffleBlockFetcherIteratorSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/storage/ShuffleBlockFetcherIteratorSuite.scala) 的提前完成缓冲释放和实际字节日志断言。采用等待与清理分开观察的原则；Lemo 的窗口额度、错误去重、保留额度及后台重试沿既有实现适配。上游测试未执行，本次新增断言也未编译运行。
+
 ### 查询编译失败诊断
 
 查询编译链在失败点输出 `compilation_failure`，现有 QueryService 仍独立记录权威

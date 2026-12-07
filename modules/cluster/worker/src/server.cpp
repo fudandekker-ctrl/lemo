@@ -1289,9 +1289,10 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 staging_bytes += entry->execution->request.files[i].bytes;
                 largest_block=std::max(largest_block,entry->execution->request.files[i].bytes);
             }
-            auto staging=read_budget.reserve_task_staging(staging_bytes,largest_block,fs::space(folder).available,check_cancel);
+            auto staging=read_budget.reserve_task_staging(staging_bytes,largest_block,fs::space(folder).available,check_cancel,
+                *entry->log_context);
             staging_bytes=staging.bytes;
-            input_cleanup=artifacts->stage_inputs(key,entry->artifacts,std::move(staging.hold),entry->log_context);
+            input_cleanup=artifacts->stage_inputs(key,entry->artifacts,std::move(staging),entry->log_context);
             require(fs::space(folder).available >= staging_bytes, "insufficient free disk for task inputs");
             std::vector<ShuffleReadRequest> reads=std::move(shared_reads);
             for (size_t i = 0; i < entry->execution->request.files.size(); ++i) {

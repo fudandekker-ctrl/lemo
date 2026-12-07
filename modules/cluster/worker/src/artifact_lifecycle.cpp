@@ -91,6 +91,7 @@ bool ArtifactLifecycle::remove_locked(const std::string &key,Record &record,bool
     const auto folder=tasks_/key;
     const auto path=whole_task?folder:folder/"inputs";
     const auto error=cleanup.run([&] {return worker_detail::remove_private_files(path);});
+    cleanup.run([&] {report_cleanup(record,path,error,context);return true;});
     if(error) {
         record->cleanup_pending_=true;
         if(!record->cleanup_reported_) {
@@ -102,6 +103,7 @@ bool ArtifactLifecycle::remove_locked(const std::string &key,Record &record,bool
     if(record->cleanup_reported_)
         cleanup.run([&] {diagnostic_(key,"cleanup_completed",path.string(),context);return true;});
     record->staging_lease_.reset();
+    record->staging_bytes_=0;
     record->cleanup_pending_=false;record->cleanup_reported_=false;
     if (whole_task) record.reset();
     return true;
@@ -110,11 +112,37 @@ ArtifactLifecycle::InputCleanup::InputCleanup(fs::path path,Record record,std::s
     : path_(std::move(path)),record_(std::move(record)),context_(std::move(context)) {}
 ArtifactLifecycle::InputCleanup::~InputCleanup() {ArtifactLifecycle::release_inputs(path_,record_,*context_);}
 void ArtifactLifecycle::release_inputs(const fs::path &path,const Record &record,const LogContext &context) {
-    remove_staged_files(path,record->staging_lease_,context);
+    const auto error=remove_private_files(path);
+    report_cleanup(record,path,error,context);
+    if(error) {log_cleanup_error(path,error,context);return;}
+    record->staging_lease_.reset();
+    record->staging_bytes_=0;
+}
+void ArtifactLifecycle::report_cleanup(const Record &record,const fs::path &path,
+    const std::error_code &error,const LogContext &context) noexcept {
+    capture_log([&] {
+        if(!error && !record->cleanup_failed_since_)return;
+        const auto now=std::chrono::steady_clock::now();
+        const auto message=error ? error.message() : std::string{};
+        if(error && record->cleanup_failed_since_ && record->cleanup_error_==error && record->cleanup_path_==path)return;
+        if(!record->cleanup_failed_since_)record->cleanup_failed_since_=now;
+        record->cleanup_error_=error;
+        record->cleanup_path_=path;
+        const auto elapsed=std::chrono::duration_cast<std::chrono::nanoseconds>(
+            now-*record->cleanup_failed_since_).count();
+        LogRecord event("worker","artifact_lifecycle",error ? "WARN" : "INFO","artifact_cleanup");
+        event.context(context).field("state",error ? "failed" : "recovered")
+            .field("path",path.string()).field("staging_reserved_bytes",record->staging_bytes_)
+            .field("cleanup_wait_ns",uint64_t(elapsed)).field("error",message)
+            .field("error_code",uint64_t(error.value())).field("error_category",error.category().name());
+        emit_log(std::clog,std::move(event));
+        if(!error)record->cleanup_failed_since_.reset();
+    });
 }
 std::unique_ptr<ArtifactLifecycle::InputCleanup> ArtifactLifecycle::stage_inputs(const std::string &key,const Record &record,
-    std::shared_ptr<void> lease,std::shared_ptr<const LogContext> context) {
-    record->staging_lease_=std::move(lease);
+    ShuffleStagingReservation reservation,std::shared_ptr<const LogContext> context) {
+    record->staging_bytes_=reservation.bytes;
+    record->staging_lease_=std::move(reservation.hold);
     return std::unique_ptr<InputCleanup>(new InputCleanup(tasks_/key/"inputs",record,std::move(context)));
 }
 } // namespace lemo::worker_detail

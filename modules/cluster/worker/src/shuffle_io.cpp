@@ -980,7 +980,7 @@ std::shared_ptr<void> ShuffleReadBudget::reserve_staging(uint64_t bytes, const C
     return reserve_staging_for(bytes,true,check_cancelled);
 }
 ShuffleStagingReservation ShuffleReadBudget::reserve_task_staging(uint64_t total,uint64_t largest,uint64_t disk_available,
-    const CancellationContext &check_cancelled) {
+    const CancellationContext &check_cancelled,const LogContext &context) {
     if(largest>total || (total && !largest) || largest>staging_limit_)
         throw worker_detail::ShuffleStagingError("selected Shuffle block exceeds Worker staging budget");
     if(total<=staging_limit_ && total<=disk_available) {
@@ -989,10 +989,10 @@ ShuffleStagingReservation ShuffleReadBudget::reserve_task_staging(uint64_t total
     }
     const auto bytes=std::min(total,std::max(largest,std::min<uint64_t>(staging_limit_,64ULL*1024*1024)));
     if(bytes>disk_available)throw worker_detail::ShuffleStagingError("insufficient free disk for task inputs");
-    return {bytes,reserve_staging_for(bytes,true,check_cancelled)};
+    return {bytes,reserve_staging_for(bytes,true,check_cancelled,context)};
 }
 std::shared_ptr<void> ShuffleReadBudget::reserve_staging_for(uint64_t bytes,bool wait,
-    const CancellationContext &check_cancelled) {
+    const CancellationContext &check_cancelled,const LogContext &context) {
     if (bytes > staging_limit_) throw std::runtime_error("task inputs exceed Worker Shuffle staging budget");
     auto lease = std::make_shared<ReadLease>();
     lease->release = [this, bytes] {
@@ -1001,15 +1001,46 @@ std::shared_ptr<void> ShuffleReadBudget::reserve_staging_for(uint64_t bytes,bool
     };
     auto waiting=check_cancelled.subscribe(changed_.notifier());
     std::unique_lock<std::mutex> lock(mutex_);
-    while (true) {
-        const auto generation=changed_.version();
-        lock.unlock(); check_cancelled(); lock.lock();
-        if (bytes <= staging_limit_ - staged_) break;
-        if(!wait)return {};
-        changed_.wait(lock,generation);
+    std::optional<std::chrono::steady_clock::time_point> wait_started;
+    const auto report_wait = [&](const char *state, uint64_t used) noexcept {
+        if (!wait_started) return;
+        capture_log([&] {
+            const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - *wait_started).count();
+            LogRecord record("worker", "shuffle_io", "INFO", "shuffle_staging_wait");
+            record.context(context).field("state", state).field("reason", "staging_capacity")
+                .field("requested_bytes", bytes).field("used_bytes", used)
+                .field("limit_bytes", staging_limit_).field("wait_ns", uint64_t(elapsed));
+            emit_log(std::clog, std::move(record));
+        });
+    };
+    try {
+        while (true) {
+            const auto generation=changed_.version();
+            lock.unlock(); check_cancelled(); lock.lock();
+            if (bytes <= staging_limit_ - staged_) break;
+            if(!wait)return {};
+            if (!wait_started) {
+                wait_started = std::chrono::steady_clock::now();
+                const auto used = staged_;
+                lock.unlock();
+                report_wait("waiting", used);
+                lock.lock();
+            }
+            changed_.wait(lock,generation);
+        }
+    } catch (...) {
+        if (!lock.owns_lock()) lock.lock();
+        const auto used = staged_;
+        lock.unlock();
+        report_wait("interrupted", used);
+        throw;
     }
     staged_ += bytes;
     lease->active = true;
+    const auto used = staged_;
+    lock.unlock();
+    report_wait("acquired", used);
     return lease;
 }
 std::shared_ptr<void> ShuffleReadBudget::reserve_read(const CancellationContext &check_cancelled) {

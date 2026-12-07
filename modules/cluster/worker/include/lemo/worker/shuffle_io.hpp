@@ -66,7 +66,7 @@ public:
     // Prefer complete Task residency with one nonblocking admission. On miss,
     // wait only for the original bounded window; never hold a partial upgrade.
     ShuffleStagingReservation reserve_task_staging(uint64_t total, uint64_t largest, uint64_t disk_available,
-        const CancellationContext &check_cancelled);
+        const CancellationContext &check_cancelled, const LogContext &context = {});
     uint64_t staging_limit() const {return staging_limit_;}
     std::shared_ptr<void> reserve_read(const CancellationContext &check_cancelled);
     std::shared_ptr<void> reserve_read(const Endpoint &owner, const CancellationContext &check_cancelled);
@@ -78,7 +78,8 @@ private:
         const CancellationContext &check_cancelled,
         const std::function<void(uint32_t,bool)> &finished,bool retain_read);
     std::shared_ptr<void> try_reserve_read_locked(const std::string &owner);
-    std::shared_ptr<void> reserve_staging_for(uint64_t bytes, bool wait, const CancellationContext &check_cancelled);
+    std::shared_ptr<void> reserve_staging_for(uint64_t bytes, bool wait, const CancellationContext &check_cancelled,
+        const LogContext &context = {});
     std::shared_ptr<void> reserve_read_for(std::string owner, const CancellationContext &check_cancelled);
     std::mutex mutex_;
     CancellationEvent changed_;

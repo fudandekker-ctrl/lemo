@@ -55,11 +55,12 @@ public:
     // active. The execution scope retains the guard across service publication;
     // destruction follows downloader/native-reader unwind before slot release.
     // Failed deletion retains the record's staging hold.
-    std::unique_ptr<InputCleanup> stage_inputs(const std::string &key,const Record &,std::shared_ptr<void> lease,
+    std::unique_ptr<InputCleanup> stage_inputs(const std::string &key,const Record &,ShuffleStagingReservation,
         std::shared_ptr<const LogContext>);
 private:
     void release_reader(const Record &,const std::string &query) noexcept;
     static void release_inputs(const std::filesystem::path &,const Record &,const LogContext &);
+    static void report_cleanup(const Record &,const std::filesystem::path &,const std::error_code &,const LogContext &) noexcept;
     std::filesystem::path tasks_;
     std::mutex &state_;
     NetworkServer &transport_;
