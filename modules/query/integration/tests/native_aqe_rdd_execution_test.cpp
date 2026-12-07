@@ -2840,9 +2840,13 @@ public:
     }
 };
 
-void source_rebalance_rectangle_replay(const Directory &directory,const std::vector<Endpoint> &workers) {
-    DuckDBExecutor oracle((directory.path/"source-rectangle-oracle").string());
-    const auto path=directory.path/"source-rectangle.parquet";
+void source_rebalance_rectangle_replay(const Directory &directory,const std::vector<Endpoint> &workers,
+        bool graph_replay,bool split) {
+    const auto scenario=graph_replay?"graph":split?"default":"disabled";
+    const auto root=directory.path/("source-rectangle-"+std::string(scenario));
+    fs::create_directories(root);
+    DuckDBExecutor oracle((root/"oracle").string());
+    const auto path=root/"source.parquet";
     const auto file=sql_string(path.string());
     oracle.query("COPY (SELECT * FROM (VALUES (1::BIGINT),(1),(1)) t(key)) TO "+file+" (FORMAT PARQUET)");
     const auto fixed=discover_parquet_table({path,path,path});
@@ -2866,13 +2870,15 @@ void source_rebalance_rectangle_replay(const Directory &directory,const std::vec
     conf->set_conf_string("spark.sql.adaptive.enabled","true");
     conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled","false");
     conf->set_conf_string("spark.sql.adaptive.advisoryPartitionSizeInBytes","1");
+    conf->set_conf_string("spark.sql.adaptive.applyFinalStageShuffleOptimizations","true");
+    conf->set_conf_string("spark.sql.adaptive.optimizeSkewsInRebalancePartitions.enabled",split?"true":"false");
     auto query=test::scan_query_fixture("source_rectangles",fixed);
     auto facts=std::make_shared<CoalescedDriverFacts>();
     auto execution=application.compile(query,{{"source_rectangles",fixed}},conf,[&](e::PlanningOwnerAccess &) {
         NativeReadPlanningConfiguration value;
         value.source_coalesced_aqe=true;
         value.session.preparations.optimize_out_repartition=false;
-        value.session.adaptive_rules=make<e::adaptive::AdaptiveRulesHolder>(
+        if (graph_replay) value.session.adaptive_rules=make<e::adaptive::AdaptiveRulesHolder>(
             e::adaptive::AdaptiveRulesHolder::PhysicalRules{make<e::adaptive::OptimizeSkewInRebalancePartitions>()});
         value.decorate_source_revision=[facts](NativeAdaptiveRevisionDriverFactory next) {
             return [facts,next=std::move(next)](e::PlanningOwnerAccess &access,auto controller,auto base) {
@@ -2882,18 +2888,20 @@ void source_rebalance_rectangle_replay(const Directory &directory,const std::vec
         };
         return value;
     },{p::PlanId(780),0},p::SessionId(781),[] {},query.native_blocks.front().output_schema);
-    test::RegisteredCoordinator coordinator(directory.path/"source-rectangle-replay",workers);
+    test::RegisteredCoordinator coordinator(root/"coordinator",workers);
     const auto result=execute_source_action(coordinator,execution.query);
-    check(facts->graph_installations.size()==1 && facts->submitted==1 && facts->admitted,
+    check(facts->graph_installations.size()==size_t(graph_replay) && facts->submitted==1 &&
+            bool(facts->admitted)==split,
         "source Rebalance rectangles must install once before Result submission");
-    const auto &installed=facts->admitted->plan();
+    const auto &installed=split?facts->admitted->plan():static_cast<const ExecutionPlan &>(execution.query);
     const auto terminal=std::find_if(installed.stages.begin(),installed.stages.end(),[&](const auto &stage) {
         return stage.id==installed.result_stage;
     });
-    check(terminal!=installed.stages.end() && terminal->tasks.size()==6 &&
-            std::all_of(terminal->tasks.begin(),terminal->tasks.end(),[](const auto &task) {
-                return task.input_ports.size()==1 && task.input_ports.front().kind==PartitionReadKind::MapRange;
-            }),"source replay lost the three hot rectangles or three ordinary reducers");
+    check(terminal!=installed.stages.end() && terminal->tasks.size()==(split?6U:4U) &&
+            std::all_of(terminal->tasks.begin(),terminal->tasks.end(),[&](const auto &task) {
+                return task.input_ports.size()==1 &&
+                    task.input_ports.front().kind==(split?PartitionReadKind::MapRange:PartitionReadKind::Shuffle);
+            }),"source Rebalance did not preserve the selected input domain");
     const auto actual="SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")";
     const auto expected="SELECT * FROM read_parquet(["+file+","+file+","+file+"])";
     check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+
@@ -3685,7 +3693,9 @@ void run(const Directory &directory,bool source_graph_only=false,bool graph_loss
             source_empty_graph_application(directory,fixed,source,workers);
             source_broadcast_join_replan(directory,fixed,source,workers);
             source_shuffle_join_replan(directory,workers);
-            source_rebalance_rectangle_replay(directory,workers);
+            source_rebalance_rectangle_replay(directory,workers,true,true);
+            source_rebalance_rectangle_replay(directory,workers,false,true);
+            source_rebalance_rectangle_replay(directory,workers,false,false);
         }
         source_chained_application_entry(directory,fixed,source,oracle,workers,true,graph_loss);
         return;

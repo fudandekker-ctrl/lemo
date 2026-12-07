@@ -752,7 +752,7 @@ public:
             const auto children=skew_join->children();
             certify_read(children.at(0),0,PartitionReadKind::PartitionPairs);
             certify_read(children.at(1),1,PartitionReadKind::PartitionPairs);
-        } else if (source_graph_) {
+        } else if (source_graph_ && access.local(admitted_result_)!=record) {
             const auto input=terminal_row_local_input(access,result->plan());
             const auto read=access.cast<const aq::AQEShuffleReadExec>(input);
             if (read && (read->is_local_read() || read->has_skewed_partition()))
@@ -772,9 +772,9 @@ public:
                 return {cut->first};
             }
             if (const auto read = access.cast<const aq::AQEShuffleReadExec>(node)) {
-                const bool local_probe = read->is_local_read();
+                const bool rectangular_spec=read->is_local_read() || read->has_skewed_partition();
                 const bool rectangular_read=certified_rectangular_reads.count(&*read);
-                nd::require(rectangular_read || (local_probe ? level > 0 && access.local(admitted_result_) == record :
+                nd::require(rectangular_read || (rectangular_spec ? access.local(admitted_result_)==record :
                     !multiple_domains || (level == 0 && access.local(admitted_result_) == record) ||
                     (multiple_domains && level > 0 && admits_intermediate_read(read))),
                     "multi-domain coalesced Result read lacks its installed terminal receipt");
@@ -784,7 +784,7 @@ public:
                 // The exact submitted Result and the installed immutable EP
                 // already authenticate the terminal mapper layout. Its child
                 // publication and recovery ancestry are checked below.
-                if (!local_probe && !rectangular_read) {
+                if (!rectangular_spec && !rectangular_read) {
                     uint32_t end = 0;
                     for (const auto &spec : read->partition_specs()) {
                         const auto *coalesced = dynamic_cast<const e::CoalescedPartitionSpec *>(spec.get());

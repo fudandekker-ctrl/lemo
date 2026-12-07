@@ -40,10 +40,10 @@ bool installed_terminal_rectangles(e::PlanningOwnerAccess &access,e::SparkPlan::
         terminal.tasks.front().input_ports.size()==1 &&
         terminal.tasks.front().input_ports.front().kind==PartitionReadKind::MapRange;
 }
-std::optional<AdaptiveResultPlan> terminal_broadcast_probe_read(
+std::optional<AdaptiveResultPlan> terminal_rectangular_read(
         const std::shared_ptr<const ExecutionPlanSnapshot> &base,
         const Materialization &source, uint32_t exchange, uint32_t maps, uint32_t buckets,
-        const e::PartitionSpecs &specs) {
+        const e::PartitionSpecs &specs,bool broadcast_probe) {
     const auto &plan = base->plan();
     const auto &terminal = stage_at(plan,plan.result_stage);
     const auto &producer = stage_at(plan,source.statistics.stage_id);
@@ -55,11 +55,16 @@ std::optional<AdaptiveResultPlan> terminal_broadcast_probe_read(
     const auto &prototype = terminal.tasks.front();
     const auto probe = std::find_if(prototype.input_ports.begin(),prototype.input_ports.end(),
         [&](const auto &port) { return port.kind == PartitionReadKind::Shuffle && port.exchange == exchange; });
-    if (prototype.input_ports.size() != 2 || prototype.inputs.size() != 2 ||
+    const size_t arity=broadcast_probe?2:1;
+    if (prototype.input_ports.size()!=arity || prototype.inputs.size()!=arity ||
             probe == prototype.input_ports.end() || probe->inputs.size() != 1 || probe->read_group) return {};
     const auto computation = base->task_base(terminal.id,prototype.native_variant);
     const auto &region = computation->region();
-    if (region) {
+    if (!broadcast_probe) {
+        const auto &fragment=computation->computation()->fragment();
+        if (region || fragment.partitioning.scope!=NativePartitionScope::RowLocal || fragment.sources.size()!=1 ||
+                fragment.topn || fragment.offset || fragment.rank || fragment.range || !fragment.output_lineage.empty()) return {};
+    } else if (region) {
         size_t eligible = 0, observed = 0;
         for (size_t i = 0; i < region->nodes.size(); ++i) {
             const auto &node = region->nodes[i];
@@ -76,24 +81,26 @@ std::optional<AdaptiveResultPlan> terminal_broadcast_probe_read(
         if (contract.scope != NativePartitionScope::BroadcastJoin || !native_probe_port(contract,probe->port)) return {};
     }
     const size_t port_index = size_t(probe - prototype.input_ports.begin());
-    const auto &build = prototype.input_ports[1-port_index];
-    if (build.kind != PartitionReadKind::Broadcast || build.inputs.size() != 1 ||
-            !prototype.inputs.at(build.inputs.front()).shuffle) return {};
-    const auto &build_ref = prototype.inputs.at(build.inputs.front()).producer;
-    if (!build_ref || build_ref->stage_id == producer.id ||
+    const auto *build=broadcast_probe?&prototype.input_ports[1-port_index]:nullptr;
+    if (build) {
+        if (build->kind!=PartitionReadKind::Broadcast || build->inputs.size()!=1 ||
+                !prototype.inputs.at(build->inputs.front()).shuffle) return {};
+        const auto &build_ref=prototype.inputs.at(build->inputs.front()).producer;
+        if (!build_ref || build_ref->stage_id==producer.id ||
             !std::any_of(stage_at(plan,build_ref->stage_id).exchanges.begin(),stage_at(plan,build_ref->stage_id).exchanges.end(),
-                [&](const auto &value) { return value.id == build.exchange && value.kind == ExchangeKind::Broadcast &&
+                [&](const auto &value) { return value.id==build->exchange && value.kind==ExchangeKind::Broadcast &&
                     value.port == build_ref->port; })) return {};
+    }
 
     using Compare = plan_comparison_detail::Comparison;
     const PlanShuffleDomains domains(plan);
     std::set<uint32_t> original_buckets;
     for (const auto &task : terminal.tasks) {
-        if (task.native_variant != prototype.native_variant || task.input_ports.size() != 2 ||
-                task.inputs.size() != 2 || !Compare::sequence(task.output_ports,prototype.output_ports) ||
+        if (task.native_variant!=prototype.native_variant || task.input_ports.size()!=arity ||
+                task.inputs.size()!=arity || !Compare::sequence(task.output_ports,prototype.output_ports) ||
                 !Compare::same(task.input_ports[port_index],*probe) ||
-                !Compare::same(task.input_ports[1-port_index],build) ||
-                !Compare::same(task.inputs.at(build.inputs.front()),prototype.inputs.at(build.inputs.front()))) return {};
+                (build && (!Compare::same(task.input_ports[1-port_index],*build) ||
+                    !Compare::same(task.inputs.at(build->inputs.front()),prototype.inputs.at(build->inputs.front()))))) return {};
         const auto &input = task.inputs.at(probe->inputs.front());
         if (!input.producer || !input.shuffle || input.producer->stage_id != producer.id ||
                 input.producer->port != edge->port || input.shuffle->map_begin != 0 ||
@@ -102,11 +109,10 @@ std::optional<AdaptiveResultPlan> terminal_broadcast_probe_read(
     }
     const auto &domain = domains.check(prototype.inputs.at(probe->inputs.front()));
     std::vector<ShuffleReadRectangle> ranges;
-    const bool partial_mapper = bool(dynamic_cast<const e::PartialMapperPartitionSpec *>(specs.front().get()));
+    if (specs.size()>4096) return {};
     for (const auto &spec : specs) {
-        if (partial_mapper ? !dynamic_cast<const e::PartialMapperPartitionSpec *>(spec.get()) :
-                !dynamic_cast<const e::CoalescedMapperPartitionSpec *>(spec.get())) return {};
         const auto read = e::shuffle_partition_range(*spec,int32_t(maps),int32_t(buckets));
+        if (read.first_map==read.end_map || read.first_reducer==read.end_reducer) return {};
         ranges.push_back({uint32_t(read.first_map),uint32_t(read.end_map),
             uint32_t(read.first_reducer),uint32_t(read.end_reducer)});
     }
@@ -311,30 +317,25 @@ public:
         auto source = sources_.find(binding.producer_stage);
         require(source != sources_.end(),"source coalescing lacks its actual completed materialization");
         const auto &specs = read->partition_specs();
-        if (read->is_local_read()) {
-            // The source rule owns spec selection. Admit only the terminal
-            // Inner BuildRight shape and its exact already-materialized probe.
-            auto node = provisional;
-            while (access.cast<const e::ProjectExec>(node) || access.cast<const e::FilterExec>(node)) {
-                const auto children = node->children();
-                const auto expressions = node->expressions();
-                if (children.size() != 1 || std::any_of(expressions.begin(),expressions.end(),
-                        [](const auto &expr) { return !expr || !expr->deterministic(); })) return reject();
-                node = children[0];
-            }
-            const auto join = access.cast<const e::joins::BroadcastHashJoinExec>(node);
-            if (intermediate || !join || !(join->build_side() == catalyst::BuildRight) ||
-                    !access.cast<const catalyst::Inner>(join->join_type()) || join->left() != read ||
-                    !access.cast<const a::BroadcastQueryStageExec>(join->right())) return reject();
+        if (read->is_local_read() || read->has_skewed_partition()) {
+            if (intermediate) return reject();
+            const auto node=terminal_row_local_input(access,provisional);
+            const bool broadcast_probe=node!=read;
+            if (broadcast_probe) {
+                const auto join=access.cast<const e::joins::BroadcastHashJoinExec>(node);
+                if (!read->is_local_read() || !join || !(join->build_side()==catalyst::BuildRight) ||
+                        !access.cast<const catalyst::Inner>(join->join_type()) || join->left()!=read ||
+                        !access.cast<const a::BroadcastQueryStageExec>(join->right())) return reject();
+            } else if (!read->output_ordering().empty()) return reject();
             const auto lineage = access.cast<const NativeShuffledPlanningRDD>(source_stage->read_source());
-            require(bool(lineage),"local probe lacks its actual original reader");
+            require(bool(lineage),"rectangular read lacks its actual original reader");
             validate_native_aqe_shuffle_reader(binding.exchange,lineage,binding.shuffle_id,
                 int32_t(lineage->parent()->get_num_partitions()),int32_t(binding.buckets));
             const auto planned = access.cast<const NativeAQEShuffleReadPlanningRDD>(read->execute());
             require(planned && planned->read_core()->original() == lineage->typed_core() &&
-                planned->read_core()->matches_source(source->second),"local probe changed selected materialization");
-            auto decision = terminal_broadcast_probe_read(base,*source->second,binding.exchange_id,
-                uint32_t(source_stage->runtime()->num_mappers(source_stage->shuffle())),binding.buckets,specs);
+                planned->read_core()->matches_source(source->second),"rectangular read changed selected materialization");
+            auto decision = terminal_rectangular_read(base,*source->second,binding.exchange_id,
+                uint32_t(source_stage->runtime()->num_mappers(source_stage->shuffle())),binding.buckets,specs,broadcast_probe);
             if (!decision) return reject();
             planned->read_core()->assert_current();
             pending_ = decision->snapshot;
@@ -462,7 +463,7 @@ public:
     void validate_result_plan(e::PlanningOwnerAccess &access, e::SparkPlan::Ptr plan) override {
         require(!closed_ && !pending_ && !receipt_,"source Result precedes its native admission receipt");
         const auto &terminal=stage_at(admitted_->plan(),admitted_->plan().result_stage);
-        if (installed_terminal_rectangles(access,plan,terminal)) {
+        if (!installed_ && installed_terminal_rectangles(access,plan,terminal)) {
             require(fallback_ && plan==access.borrow(fallback_),"source Result changed its installed read layout");
             return;
         }

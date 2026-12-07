@@ -1917,4 +1917,4 @@ DPP 已有逻辑插入、普通与自适应物理改写，以及 DynamicPruningE
 
 [Source compiler](../../modules/query/integration/src/native_source_replan_reads.cpp) 对单个已物化 Hash 输入的终端 RowLocal Result 重放四类 PartitionSpec 的矩形坐标。沿固定 Spark 4.0.1 的 [ShuffledRowRDD.compute](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/ShuffledRowRDD.scala#L192)，每份规格保留一个 Task。仅重建新 Result 后缀。从实际读取位置核对原 reducer Task，再证明所有矩形完整且不重复，旧 Shuffle 的已选输出与 mapper 顺序仍由原 owner 管理。现有 source graph 准入负责安装和拒绝，Result 边界按 Task 顺序核对物理规格与已安装输入，并沿用原补算机制。
 
-现有网络夹具通过阶段准备扩展点调用真实 Rebalance 拆分规则，补充实际 graph 安装、Task 规格及结果袋断言。未编译或运行。默认阶段规则到这个重放入口的通用路由，以及非终端 source graph 后缀重绑，仍需后续接线。
+现有网络夹具通过阶段准备扩展点调用真实 Rebalance 拆分规则，补充实际 graph 安装、Task 规格及结果袋断言。未编译或运行。默认最终阶段规则也可通过原 Result 准入回执安装同一种坐标。这个入口针对已有的终端单输入 RowLocal 计算，直接更新 Task 读取和分区数。已添加默认规则开启／关闭对照，保留原扩展点图安装覆盖。非终端 source graph 后缀重绑以及其他消费者仍需后续接线。
