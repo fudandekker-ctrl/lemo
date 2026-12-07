@@ -517,7 +517,7 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         const auto scan = access.cast<const c::DataSourceV2ScanRelation>(removal->table());
         if (!scan) return {};
         const auto original = removal->condition();
-        if (c::SubqueryExpression::has_subquery(*original))
+        if (c::SubqueryExpression<c::LogicalPlan>::has_subquery(*original))
             throw UnsupportedQueryExecutionPath("DELETE by condition does not support subqueries");
         const auto normalized = c::LogicalPlan::normalize_expressions(original, scan->output());
         c::SupportsDeleteV2::Predicates filters;
