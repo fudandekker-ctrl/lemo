@@ -2000,7 +2000,8 @@ void run(const Directory &directory,bool hash,bool round_robin=false) {
         test::RegisteredCoordinator coordinator(directory.path/"cache-fill",workers);
         const auto definition = make_plan_snapshot_from_validation(query,coordinator.query_id(),query.validation);
         DiskCacheGeneration wrong_domain(0);
-        check(!coordinator.execute_cache_fill(definition,wrong_domain) && coordinator.attempts().empty(),
+        check(!cache.statistics() && !coordinator.execute_cache_fill(definition,wrong_domain) &&
+            !wrong_domain.statistics() && coordinator.attempts().empty(),
             "cache fill executed a Job for a mismatched partition domain");
         check(coordinator.execute_cache_fill(definition,cache),"selected result partitions did not fill the Worker cache");
         std::set<uint32_t> expected_tasks, selected_tasks;
@@ -2010,6 +2011,7 @@ void run(const Directory &directory,bool hash,bool round_robin=false) {
                 selected_tasks.insert(attempt.identity.task_id);
         check(selected_tasks == expected_tasks,"cache fill changed the admitted Result Task domain");
         std::string inputs;
+        uint64_t stored_bytes = 0;
         for (uint32_t part=0;part<final->tasks.size();++part) {
             const auto entry=cache.partition(part);
             check(bool(entry),"cache fill published an incomplete partition domain");
@@ -2017,15 +2019,20 @@ void run(const Directory &directory,bool hash,bool round_robin=false) {
             NetworkClient(entry->file.owner,3000).download(entry->file.key,entry->fingerprint.bytes,path);
             check(fingerprint_local_file(path).sha256==entry->fingerprint.sha256,
                 "cache copy no longer matches the selected receipt");
+            stored_bytes += fs::file_size(path);
             if (!inputs.empty()) inputs+=",";
             inputs+=sql_string(path.string());
         }
         const auto actual="SELECT * FROM read_parquet(["+inputs+"])";
         const auto expected="SELECT value,key,key FROM "+source+" WHERE key>0";
+        const auto statistics = cache.statistics();
+        check(statistics && statistics->bytes==stored_bytes && statistics->rows==oracle.query(expected).rows,
+            "cache statistics differ from the published files or the independent expected row count");
         check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
             "(SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
             "cache fill changed the selected result bag");
-        check(cache.release() && !cache.partition(0),"cache release retained readable Master coordinates");
+        check(cache.release() && !cache.partition(0) && !cache.statistics(),
+            "cache release retained readable Master coordinates or statistics");
     }
     for(unsigned iteration=0;iteration<3;++iteration) {
         const bool bare_exchange=iteration==2;

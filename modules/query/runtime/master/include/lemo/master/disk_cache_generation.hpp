@@ -20,6 +20,10 @@ public:
         FileFingerprint fingerprint;
         TaskIdentity attempt;
     };
+    struct Statistics {
+        uint64_t bytes = 0;
+        uint64_t rows = 0;
+    };
 
     explicit DiskCacheGeneration(uint32_t partitions);
     ~DiskCacheGeneration();
@@ -27,6 +31,8 @@ public:
     DiskCacheGeneration &operator=(const DiskCacheGeneration &) = delete;
 
     std::optional<Partition> partition(uint32_t) const;
+    // Complete selected partition files, measured in stored Parquet bytes.
+    std::optional<Statistics> statistics() const;
     // Refuse new reads immediately. A false return retains unfinished Worker
     // release obligations so the lifecycle owner can retry.
     bool release();

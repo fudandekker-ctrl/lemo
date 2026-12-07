@@ -27,6 +27,7 @@ struct DiskCacheGeneration::State {
     };
     explicit State(uint32_t count) : partitions(count), id(next_cache_id()) {}
     std::vector<std::optional<Partition>> partitions;
+    Statistics statistics;
     const uint64_t id;
     std::vector<Target> retained;
     int timeout_ms = 500;
@@ -45,6 +46,11 @@ DiskCacheGeneration::~DiskCacheGeneration() {
 std::optional<DiskCacheGeneration::Partition> DiskCacheGeneration::partition(uint32_t index) const {
     if (!state_->ready || state_->retiring) return {};
     return state_->partitions.at(index);
+}
+
+std::optional<DiskCacheGeneration::Statistics> DiskCacheGeneration::statistics() const {
+    if (!state_->ready || state_->retiring) return {};
+    return state_->statistics;
 }
 
 bool DiskCacheGeneration::release() {
@@ -114,6 +120,7 @@ bool DiskCacheFill::publish(const std::vector<SelectedStageOutput> &selected,con
     std::vector<DiskCacheGeneration::State::Target> targets;
     std::vector<File> files;
     std::vector<bool> mapped(state.partitions.size());
+    DiskCacheGeneration::Statistics statistics;
     files.reserve(selected.size());
     for (const auto &result : selected) {
         const auto &identity = result.local.identity;
@@ -128,6 +135,10 @@ bool DiskCacheFill::publish(const std::vector<SelectedStageOutput> &selected,con
         if (file.port != port_ || file.partition || !file.uri.empty() || !file.bytes ||
             file.format != ShuffleFormat::Parquet || !file.parquet_parts.empty() || result.sha256.front().size() != 64)
             return false;
+        if (file.bytes > std::numeric_limits<uint64_t>::max()-statistics.bytes ||
+            file.rows > std::numeric_limits<uint64_t>::max()-statistics.rows) return false;
+        statistics.bytes += file.bytes;
+        statistics.rows += file.rows;
         const auto key = std::make_tuple(worker.endpoint.str(),worker.incarnation,worker.registration);
         const auto target = workers.emplace(key, targets.size());
         if (target.second) {
@@ -138,7 +149,6 @@ bool DiskCacheFill::publish(const std::vector<SelectedStageOutput> &selected,con
             targets.push_back({worker,std::move(request)});
         }
         auto &registration = targets.at(target.first->second).request;
-        if (file.bytes > std::numeric_limits<uint64_t>::max()-registration.bytes) return false;
         registration.bytes += file.bytes;
         CacheControlRequest publication{CacheControlAction::Publish};
         publication.registration = registration.registration;
@@ -192,6 +202,7 @@ bool DiskCacheFill::publish(const std::vector<SelectedStageOutput> &selected,con
         stop();
         return false;
     }
+    state.statistics = statistics;
     return true;
 }
 
