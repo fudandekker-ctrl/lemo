@@ -22,47 +22,114 @@
 #include <unordered_map>
 
 namespace lemo::catalyst {
+namespace {
+using Assignments = MergeAction::Assignments;
+using Actions = MergeIntoTable::Actions;
+enum class AssignmentKind { Update, Insert };
+
+std::optional<Assignments> align_assignments(PlanningOwnerAccess &access, const LogicalPlan::Ptr &table,
+        const Assignments &assignments, AssignmentKind kind) {
+    const auto output = table->output();
+    for (const auto &column : output)
+        if (column->metadata().contains("__CHAR_VARCHAR_TYPE_STRING")) return {};
+
+    const auto target_attributes = table->output_set();
+    std::unordered_map<ExprId, PlanningBorrow<const Assignment>, ExprIdHash> by_column;
+    for (const auto &assignment : assignments) {
+        const auto key = access.cast<const AttributeReference>(assignment->key());
+        if (!key || !target_attributes.contains(*key)) return {};
+        if (!by_column.emplace(key->expr_id(), assignment).second)
+            throw AnalysisException("DATATYPE_MISMATCH.INVALID_ROW_LEVEL_OPERATION_ASSIGNMENTS", "42K09",
+                {{"errors", "Multiple assignments for '" + key->name() + "'"}},
+                assignment->origin(), "Row-level command assigns the same target column more than once");
+    }
+
+    Assignments aligned;
+    aligned.reserve(output.size());
+    for (const auto &column : output) {
+        const auto found = by_column.find(column->expr_id());
+        if (found == by_column.end() && kind == AssignmentKind::Insert) return {};
+        const auto assignment = found == by_column.end() ? PlanningBorrow<const Assignment>{} : found->second;
+        const Expression::Ptr value = assignment ? assignment->value() : Expression::Ptr(column);
+        if (!write_schema_description::compatible_type(value->data_type(), column->data_type(),
+                value->type_annotations(), column->type_annotations()) ||
+                (!column->nullable() && value->nullable())) return {};
+        if (assignment && assignment->key()->fast_equals(*column)) {
+            aligned.push_back(assignment);
+        } else {
+            aligned.push_back(NodeFactory<Assignment>::make(access, column, value));
+        }
+    }
+    return aligned;
+}
+
+std::optional<Actions> align_actions(PlanningOwnerAccess &access, const LogicalPlan::Ptr &target,
+        const Actions &actions) {
+    Actions aligned;
+    aligned.reserve(actions.size());
+    for (const auto &action : actions) {
+        if (access.cast<const DeleteAction>(action)) {
+            aligned.push_back(action);
+            continue;
+        }
+        const bool insert = bool(access.cast<const InsertAction>(action));
+        if (!insert && !access.cast<const UpdateAction>(action)) return {};
+        const auto assignments = action->assignments();
+        auto replacement = align_assignments(access, target, assignments,
+            insert ? AssignmentKind::Insert : AssignmentKind::Update);
+        if (!replacement) return {};
+        if (*replacement == assignments) {
+            aligned.push_back(action);
+            continue;
+        }
+        auto rewritten = CurrentOrigin::with_origin(action->origin(), [&]() -> PlanningBorrow<const MergeAction> {
+            if (insert) return NodeFactory<InsertAction>::make(access, action->condition(), std::move(*replacement));
+            return NodeFactory<UpdateAction>::make(access, action->condition(), std::move(*replacement));
+        });
+        rewritten->copy_tags_from(*action);
+        aligned.push_back(rewritten);
+    }
+    return aligned;
+}
+} // namespace
+
 LogicalPlan::Ptr ResolveRowLevelCommandAssignments::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null row-level assignment plan");
     return plan->resolve_operators_up_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::COMMAND);
     }, rule_id(), [](const Ptr &node) -> std::optional<Ptr> {
         auto access = CurrentAccess::get();
-        const auto update = access.cast<const UpdateTable>(node);
-        if (!update || !update->resolved() || update->skip_schema_resolution() ||
-                !update->rewritable()) return {};
-
-        const auto table = update->table();
-        const auto output = table->output();
-        for (const auto &column : output)
-            if (column->metadata().contains("__CHAR_VARCHAR_TYPE_STRING")) return {};
-        const auto target_attributes = table->output_set();
-        std::unordered_map<ExprId, Expression::Ptr, ExprIdHash> values;
-        const auto assignments = update->assignments();
-        for (const auto &assignment : assignments) {
-            const auto key = access.cast<const AttributeReference>(assignment->key());
-            if (!key || !target_attributes.contains(*key)) return {};
-            if (!values.emplace(key->expr_id(), assignment->value()).second)
-                throw AnalysisException("DATATYPE_MISMATCH.INVALID_ROW_LEVEL_OPERATION_ASSIGNMENTS", "42K09",
-                    {{"errors", "Multiple assignments for '" + key->name() + "'"}},
-                    assignment->origin(), "UPDATE assigns the same target column more than once");
+        if (const auto update = access.cast<const UpdateTable>(node)) {
+            if (!update->resolved() || update->skip_schema_resolution() || !update->rewritable()) return {};
+            const auto assignments = update->assignments();
+            auto aligned = align_assignments(access, update->table(), assignments, AssignmentKind::Update);
+            if (!aligned || *aligned == assignments) return {};
+            const auto replacement = NodeFactory<UpdateTable>::make(access, update->table(),
+                std::move(*aligned), update->condition());
+            replacement->copy_tags_from(*update);
+            return replacement;
         }
-
-        if (update->aligned()) return {};
-
-        MergeAction::Assignments aligned;
-        aligned.reserve(output.size());
-        for (const auto &column : output) {
-            const auto value = values.find(column->expr_id());
-            const Expression::Ptr expression = value == values.end() ? Expression::Ptr(column) : value->second;
-            if (!write_schema_description::compatible_type(expression->data_type(), column->data_type(),
-                    expression->type_annotations(), column->type_annotations()) ||
-                    (!column->nullable() && expression->nullable())) return {};
-            aligned.push_back(NodeFactory<Assignment>::make(access, column, expression));
+        if (const auto merge = access.cast<const MergeIntoTable>(node)) {
+            if (!merge->resolved() || merge->skip_schema_resolution() ||
+                    !merge->rewritable() || !merge->duplicate_resolved()) return {};
+            const auto target = merge->target_table();
+            const auto matched = merge->matched_actions();
+            const auto unmatched = merge->not_matched_actions();
+            const auto by_source = merge->not_matched_by_source_actions();
+            auto aligned_matched = align_actions(access, target, matched);
+            if (!aligned_matched) return {};
+            auto aligned_unmatched = align_actions(access, target, unmatched);
+            if (!aligned_unmatched) return {};
+            auto aligned_by_source = align_actions(access, target, by_source);
+            if (!aligned_by_source) return {};
+            if (*aligned_matched == matched && *aligned_unmatched == unmatched && *aligned_by_source == by_source) return {};
+            const auto replacement = NodeFactory<MergeIntoTable>::make(access, target, merge->source_table(),
+                merge->merge_condition(), std::move(*aligned_matched), std::move(*aligned_unmatched),
+                std::move(*aligned_by_source), merge->with_schema_evolution());
+            replacement->copy_tags_from(*merge);
+            return replacement;
         }
-        const auto replacement = NodeFactory<UpdateTable>::make(access, table, std::move(aligned), update->condition());
-        replacement->copy_tags_from(*update);
-        return replacement;
+        return {};
     });
 }
 } // namespace lemo::catalyst

@@ -1941,7 +1941,7 @@ ResolveCatalogs → ResolveInsertInto → ResolveRelations → ResolvePartitionS
 
 `ResolveReferences`与`ResolveLateralColumnAliasReference`必须紧邻，源425–428明确禁止插规则。`ResolveIdentifierClause`接收完整earlyBatches；动态执行回调用executeSameContext，不能重新reset AnalysisContext。Spark按ansiEnabled选择类型规则；这里只保留框架插入位置，类型/转换行为仍由DuckDB提供。已有UnpivotCoercion/WidenSetOperationTypes/CombinedTypeCoercionRule不等于完整类型批次，不能复制Spark类型提升内核来填列表。必要原生适配应在对应模块核读并明确差异后接入。
 
-[ResolveRowLevelCommandAssignments](../../modules/query/catalyst/src/analysis/resolve_row_level_command_assignments.cpp) 已在 ResolveUnion 后接收支持行级改写的已解析 UPDATE。对类型和可空性已匹配的顶层赋值按实际目标列身份重排，补齐未赋值列自引用并拒绝重复赋值。嵌套、原始 CHAR/VARCHAR 元数据、默认值和需要写入转换的输入仍待后续规则处理。MERGE 列对齐和写入改写仍待接通。仅静态核对，未编译或运行。
+[ResolveRowLevelCommandAssignments](../../modules/query/catalyst/src/analysis/resolve_row_level_command_assignments.cpp) 已在 ResolveUnion 后接收支持行级改写的已解析 UPDATE。对类型和可空性已匹配的顶层赋值按实际目标列身份重排，补齐未赋值列自引用并拒绝重复赋值。嵌套、原始 CHAR/VARCHAR 元数据、默认值和需要写入转换的输入仍待后续规则处理。MERGE 复用同一顶层对齐逻辑，INSERT 缺列时等待默认值处理，DELETE 保持原动作。写入改写仍待接通。仅静态核对，未编译或运行。
 
 ### CheckAnalysis检查体：顺序及权威
 
