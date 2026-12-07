@@ -54,6 +54,9 @@
 #include "lemo/execution/datasources/v2/cache_table_exec.hpp"
 #include "lemo/execution/datasources/v2/create_namespace_exec.hpp"
 #include "lemo/execution/datasources/v2/create_table_exec.hpp"
+#include "lemo/execution/datasources/v2/create_table_as_select_exec.hpp"
+#include "lemo/execution/datasources/v2/atomic_create_table_as_select_exec.hpp"
+#include "lemo/catalyst/plans/logical/v2_create_table_as_select.hpp"
 #include "lemo/catalyst/plans/logical/v2_create_table_commands.hpp"
 #include "lemo/execution/datasources/v2/describe_namespace_exec.hpp"
 #include "lemo/execution/datasources/v2/describe_table_exec.hpp"
@@ -876,6 +879,27 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         return {c::NodeFactory<CreateTableExec>::make(access, active_session(), catalog, resolved->identifier(),
             c::NodeFactory<c::ColumnArray>::make(access, std::move(columns)), create->partitioning(), *spec,
             create->ignore_if_exists())};
+    }
+    if (const auto create = access.cast<const c::CreateTableAsSelect>(plan)) {
+        const auto resolved = access.cast<const c::ResolvedIdentifier>(create->name());
+        const auto specification = create->table_spec();
+        const auto *spec = std::get_if<c::TableSpec::Ptr>(&specification);
+        if (!resolved || !spec || !create->is_analyzed() || !create->resolved()) return {};
+
+        const auto catalog = access.cast<const c::TableCatalog>(resolved->catalog());
+        if (!catalog) throw UnsupportedQueryExecutionPath("CREATE TABLE AS SELECT requires a table catalog");
+        const auto &location = (*spec)->location();
+        if (location && !location->empty() && location->front() == '/')
+            throw UnsupportedQueryExecutionPath("CREATE TABLE AS SELECT requires a qualified URI for an absolute location");
+
+        const auto session = active_session();
+        if (const auto staging = access.cast<const c::StagingTableCatalog>(resolved->catalog())) {
+            return {c::NodeFactory<AtomicCreateTableAsSelectExec>::make(access, session, staging,
+                resolved->identifier(), create->partitioning(), create->query(), *spec, create->write_options(),
+                create->ignore_if_exists())};
+        }
+        return {c::NodeFactory<CreateTableAsSelectExec>::make(access, session, catalog, resolved->identifier(),
+            create->partitioning(), create->query(), *spec, create->write_options(), create->ignore_if_exists())};
     }
     if (const auto drop = access.cast<const c::DropTable>(plan)) {
         const auto resolved = access.cast<const c::ResolvedIdentifier>(drop->child());
