@@ -142,7 +142,7 @@ public:
 private:
     void replay_reads(execution::PlanningOwnerAccess &, NativeSourceReplanPrefix &) const;
     void replay_skew_join_reads(NativeSourceReplanPrefix &) const;
-    void replay_terminal_rectangles(NativeSourceReplanPrefix &) const;
+    void replay_rectangles(NativeSourceReplanPrefix &,const Input &) const;
     void bind_registry(execution::PlanningOwnerAccess &, NativeSourceReplanPrefix &) const;
     struct Boundary {
         execution::PlanningRoot<const execution::SparkPlan> stage;

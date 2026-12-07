@@ -2823,26 +2823,31 @@ private:
     c::PlanningFields<cppgc::Member<const c::LogicalPlan>> fields_;
 };
 class SourceRebalanceInput final : public c::Rule<c::LogicalPlan> {
-    struct GCArgs {};
+    struct GCArgs { bool nested; };
     friend struct c::NodeFactory<SourceRebalanceInput>;
-    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+    static GCArgs prepare(e::PlanningOwnerAccess &,bool nested) { return {nested}; }
 public:
-    SourceRebalanceInput(e::PlanningOwnerAccess &access,GCArgs &&) noexcept
-        : Rule(access,"test.SourceRebalanceInput",true) {}
+    SourceRebalanceInput(e::PlanningOwnerAccess &access,GCArgs &&args) noexcept
+        : Rule(access,"test.SourceRebalanceInput",true),nested_(args.nested) {}
     Ptr apply(const Ptr &plan) const override {
         auto access=e::CurrentAccess::get();
         if (plan->exists([&](const Ptr &node) {
                 return bool(access.cast<const e::adaptive::LogicalQueryStage>(node)) ||
                     bool(access.cast<const c::RebalancePartitions>(node));
             })) return plan;
-        return make<c::RebalancePartitions>(c::LogicalPlan::Expressions{plan->output().at(0)},plan,
+        const c::LogicalPlan::Expressions keys{plan->output().at(0)};
+        auto input=make<c::RebalancePartitions>(keys,plan,
             std::optional<int32_t>{4});
+        if (nested_) return make<c::RepartitionByExpression>(keys,input,std::optional<int32_t>{4});
+        return input;
     }
+private:
+    bool nested_;
 };
 
 void source_rebalance_rectangle_replay(const Directory &directory,const std::vector<Endpoint> &workers,
-        bool graph_replay,bool split) {
-    const auto scenario=graph_replay?"graph":split?"default":"disabled";
+        bool graph_replay,bool split,bool nested=false) {
+    const auto scenario=nested?"writer":graph_replay?"graph":split?"default":"disabled";
     const auto root=directory.path/("source-rectangle-"+std::string(scenario));
     fs::create_directories(root);
     DuckDBExecutor oracle((root/"oracle").string());
@@ -2858,7 +2863,7 @@ void source_rebalance_rectangle_replay(const Directory &directory,const std::vec
     host->invoke([&](e::PlanningOwnerAccess &access) {
         auto thread=util::ThreadContext::bind_root();
         auto experimental=make<sql::ExperimentalMethods>();
-        experimental->set_extra_optimizations({make<SourceRebalanceInput>()});
+        experimental->set_extra_optimizations({make<SourceRebalanceInput>(nested)});
         roots.catalog=access.export_root(make_bound_native_read_catalog(access));
         roots.hints=access.export_root(access.cast<const c::HintErrorHandler>(make<Hints>()));
         roots.experimental=access.export_root(experimental);
@@ -2897,11 +2902,22 @@ void source_rebalance_rectangle_replay(const Directory &directory,const std::vec
     const auto terminal=std::find_if(installed.stages.begin(),installed.stages.end(),[&](const auto &stage) {
         return stage.id==installed.result_stage;
     });
-    check(terminal!=installed.stages.end() && terminal->tasks.size()==(split?6U:4U) &&
-            std::all_of(terminal->tasks.begin(),terminal->tasks.end(),[&](const auto &task) {
+    const auto consumer=nested?std::find_if(installed.stages.begin(),installed.stages.end(),[](const auto &stage) {
+        return stage.exchanges.size()==1 && !stage.tasks.empty() && stage.tasks.front().input_ports.size()==1 &&
+            stage.tasks.front().input_ports.front().kind==PartitionReadKind::MapRange;
+    }):terminal;
+    check(consumer!=installed.stages.end() && consumer->tasks.size()==(split?6U:4U) &&
+            std::all_of(consumer->tasks.begin(),consumer->tasks.end(),[&](const auto &task) {
                 return task.input_ports.size()==1 &&
                     task.input_ports.front().kind==(split?PartitionReadKind::MapRange:PartitionReadKind::Shuffle);
             }),"source Rebalance did not preserve the selected input domain");
+    if (nested) check(terminal!=installed.stages.end() && terminal->tasks.size()==4 &&
+            std::all_of(terminal->tasks.begin(),terminal->tasks.end(),[&](const auto &task) {
+                return task.inputs.size()==1 && task.inputs.front().producer && task.inputs.front().shuffle &&
+                    task.inputs.front().producer->stage_id==consumer->id &&
+                    task.inputs.front().shuffle->map_begin==0 &&
+                    task.inputs.front().shuffle->map_end==consumer->tasks.size();
+            }),"downstream Result did not rebind the full fresh mapper domain");
     const auto actual="SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")";
     const auto expected="SELECT * FROM read_parquet(["+file+","+file+","+file+"])";
     check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+
@@ -3696,6 +3712,7 @@ void run(const Directory &directory,bool source_graph_only=false,bool graph_loss
             source_rebalance_rectangle_replay(directory,workers,true,true);
             source_rebalance_rectangle_replay(directory,workers,false,true);
             source_rebalance_rectangle_replay(directory,workers,false,false);
+            source_rebalance_rectangle_replay(directory,workers,true,true,true);
         }
         source_chained_application_entry(directory,fixed,source,oracle,workers,true,graph_loss);
         return;

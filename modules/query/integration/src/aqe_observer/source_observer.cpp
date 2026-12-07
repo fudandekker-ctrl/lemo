@@ -564,10 +564,12 @@ public:
         size_t visible=0;bool hidden=false;
         std::set<uint32_t> visiting;
         std::set<const aq::MaterializationOutcome *> verified;
-        const std::function<std::set<uint32_t>(e::SparkPlan::Ptr,size_t)> visit =
-            [&](e::SparkPlan::Ptr node,size_t level) -> std::set<uint32_t> {
+        const std::function<std::set<uint32_t>(e::SparkPlan::Ptr,size_t,std::optional<uint32_t>)> visit =
+            [&](e::SparkPlan::Ptr node,size_t level,std::optional<uint32_t> consumer) -> std::set<uint32_t> {
             if (auto read=access.cast<const aq::AQEShuffleReadExec>(node))
-                nd::require(admits_intermediate_read(read),"historical Hash DAG has an unadmitted read rewrite");
+                nd::require((read->is_local_read() || read->has_skewed_partition()) ?
+                    consumer && matches_rectangular_writer(read,consumer) : admits_intermediate_read(read),
+                    "historical Hash DAG has an unadmitted read rewrite");
             if (auto parent=access.cast<const aq::ShuffleQueryStageExec>(node)) {
                 const auto domain=binding(parent->shuffle());
                 const auto runtime=fields_.get<4>().find(domain.exchange_id);
@@ -584,7 +586,7 @@ public:
                 const auto publication = &*parent->outcome();
                 if (!verified.count(publication)) {
                     nd::require(visiting.insert(domain.exchange_id).second,"historical Hash DAG contains a cycle");
-                    const auto parents=visit(parent->shuffle()->child(),level+1);
+                    const auto parents=visit(parent->shuffle()->child(),level+1,domain.producer_stage);
                     nd::require(parents==fields_.get<10>().at(domain.producer_stage),
                         "historical Hash DAG changed an authenticated dependency edge");
                     visiting.erase(domain.exchange_id);verified.insert(publication);
@@ -594,12 +596,12 @@ public:
             nd::require(!access.cast<const e::exchange::ShuffleExchangeLike>(node),"historical Hash DAG has an unmaterialized Shuffle");
             std::set<uint32_t> parents;
             for (auto child:node->children()) {
-                const auto branch=visit(child,level);parents.insert(branch.begin(),branch.end());
+                const auto branch=visit(child,level,consumer);parents.insert(branch.begin(),branch.end());
             }
             return parents;
         };
         current->foreach([&](const auto &node) {
-            if (auto outer=access.cast<const aq::ShuffleQueryStageExec>(node)) { ++visible;(void)visit(outer,0); }
+            if (auto outer=access.cast<const aq::ShuffleQueryStageExec>(node)) { ++visible;(void)visit(outer,0,{}); }
         });
         nd::require(visible>0 && hidden,"historical upstream is not hidden in the authenticated source Hash DAG");
         historical_.get<0>().insert(b.exchange_id);
@@ -638,7 +640,44 @@ public:
         return std::any_of(coalesced_stages_.get<0>().begin(),coalesced_stages_.get<0>().end(),
             [&](const auto &entry) { return entry.second == exchange_id; });
     }
+    bool matches_rectangular_writer(e::PlanningBorrow<const aq::AQEShuffleReadExec> read,
+            std::optional<uint32_t> consumer = {}) const {
+        if (!source_graph_ || !read || closed_) return false;
+        auto access=e::CurrentAccess::get();
+        const auto source=access.cast<const aq::ShuffleQueryStageExec>(read->child());
+        if (!source) return false;
+        const auto cut=binding(source->shuffle());
+        const auto maps=source->runtime()->num_mappers(source->shuffle());
+        for (const auto &stage : fields_.get<9>().get()->plan().stages) {
+            if ((consumer && stage.id!=*consumer) || stage.exchanges.size()!=1 ||
+                    stage.exchanges.front().kind!=ExchangeKind::Hash ||
+                    stage.tasks.size()!=read->partition_specs().size() || stage.tasks.empty()) continue;
+            bool exact=true;
+            for (size_t i=0;i<stage.tasks.size();++i) {
+                const auto &task=stage.tasks[i];
+                if (task.inputs.size()!=1 || task.input_ports.size()!=1 ||
+                        task.input_ports.front().kind!=PartitionReadKind::MapRange ||
+                        task.input_ports.front().exchange!=cut.exchange_id) {
+                    exact=false;
+                    break;
+                }
+                const auto &actual=task.inputs.front();
+                const auto range=e::shuffle_partition_range(*read->partition_specs()[i],maps,int32_t(cut.buckets));
+                if (!actual.producer || !actual.shuffle || actual.producer->stage_id!=cut.producer_stage ||
+                        actual.producer->port!=cut.output_port ||
+                        actual.producer->partition!=uint32_t(range.first_reducer) ||
+                        !(*actual.shuffle==SharedShuffleRead{uint32_t(range.first_map),uint32_t(range.end_map),uint32_t(range.end_reducer)})) {
+                    exact=false;
+                    break;
+                }
+            }
+            if (exact) return true;
+        }
+        return false;
+    }
     bool admits_intermediate_read(e::PlanningBorrow<const aq::AQEShuffleReadExec> read) const {
+        if (read && (read->is_local_read() || read->has_skewed_partition()))
+            return matches_rectangular_writer(read);
         if (coalesced_stages_.get<0>().empty() || !read || closed_) return false;
         auto access = e::CurrentAccess::get();
         auto stage = access.cast<const aq::ShuffleQueryStageExec>(read->child());
@@ -664,13 +703,40 @@ public:
         // An issued cell witnesses the decision already consumed for this
         // actual cut, including another occurrence in this creation traversal.
         // Retries cannot reopen optional admission for an attempted consumer.
-        return coalesced_stages_.get<0>().count(b.producer_stage) || fields_.get<4>().count(b.exchange_id);
+        return coalesced_stages_.get<0>().count(b.producer_stage) || fields_.get<4>().count(b.exchange_id) ||
+            bool(rectangular_writer_read(b));
+    }
+    e::PlanningBorrow<const aq::AQEShuffleReadExec> rectangular_writer_read(
+            const NativeShuffleQueryStageBinding &writer) const {
+        if (!source_graph_) return {};
+        auto access=e::CurrentAccess::get();
+        for (const auto &alias : derived_.get<0>()) {
+            if (alias.second!=writer.exchange_id) continue;
+            const auto read=access.cast<const aq::AQEShuffleReadExec>(
+                terminal_row_local_input(access,access.local(alias.first)->child()));
+            if (read && matches_rectangular_writer(read,writer.producer_stage)) return read;
+        }
+        return {};
     }
     e::SparkPlan::Ptr restore_admitted_shuffle(e::PlanningBorrow<const e::exchange::ShuffleExchangeLike> exchange,
             e::SparkPlan::Ptr child) const {
-        const auto consumer=binding(exchange).producer_stage;
+        const auto writer=binding(exchange);
+        const auto consumer=writer.producer_stage;
+        if (const auto installed=rectangular_writer_read(writer)) {
+            auto access=e::CurrentAccess::get();
+            const auto input=terminal_row_local_input(access,child);
+            const auto read=access.cast<const aq::AQEShuffleReadExec>(input);
+            const auto stage=access.cast<const aq::ShuffleQueryStageExec>(read?read->child():input);
+            nd::require(bool(stage),"installed rectangular writer lost its fresh Shuffle source");
+            auto restored=c::NodeFactory<aq::AQEShuffleReadExec>::make(access,stage,installed->partition_specs());
+            nd::require(matches_rectangular_writer(restored,consumer),"rectangular writer recovery changed the installed domain");
+            return with_source_child(exchange,child->transform_down([&](const e::SparkPlan::Ptr &node)->std::optional<e::SparkPlan::Ptr> {
+                if (node==input) return restored;
+                return {};
+            }));
+        }
         if (!coalesced_stages_.get<0>().count(consumer))
-            return fields_.get<4>().count(binding(exchange).exchange_id) ? e::SparkPlan::Ptr(exchange) : e::SparkPlan::Ptr{};
+            return fields_.get<4>().count(writer.exchange_id) ? e::SparkPlan::Ptr(exchange) : e::SparkPlan::Ptr{};
         auto access = e::CurrentAccess::get();
         const auto &stages = fields_.get<9>().get()->plan().stages;
         const auto &middle = *std::find_if(stages.begin(),stages.end(),[&](const auto &value) { return value.id == consumer; });
@@ -758,22 +824,23 @@ public:
             if (read && (read->is_local_read() || read->has_skewed_partition()))
                 certify_read(input,0,PartitionReadKind::MapRange);
         }
-        const std::function<std::set<uint32_t>(e::SparkPlan::Ptr,size_t)> visit =
-            [&](e::SparkPlan::Ptr node,size_t level) -> std::set<uint32_t> {
+        const std::function<std::set<uint32_t>(e::SparkPlan::Ptr,size_t,std::optional<uint32_t>)> visit =
+            [&](e::SparkPlan::Ptr node,size_t level,std::optional<uint32_t> consumer) -> std::set<uint32_t> {
             if (broadcast) if (const auto cut=broadcast(node)) {
                 sources.insert(cut->first);
                 nd::require(visiting.insert(cut->first).second,"Result Broadcast ancestry contains a cycle");
                 const auto stage=access.cast<const aq::BroadcastQueryStageExec>(node);
                 const auto exchange=stage ? stage->broadcast() : access.cast<const e::exchange::BroadcastExchangeLike>(node);
                 nd::require(bool(exchange),"Result Broadcast frontier has no actual Exchange");
-                const auto parents=visit(exchange->child(),level+1);
+                const auto parents=visit(exchange->child(),level+1,{});
                 nd::require(parents==fields_.get<10>().at(cut->second),"Result Broadcast changed its installed build dependencies");
                 visiting.erase(cut->first);
                 return {cut->first};
             }
             if (const auto read = access.cast<const aq::AQEShuffleReadExec>(node)) {
                 const bool rectangular_spec=read->is_local_read() || read->has_skewed_partition();
-                const bool rectangular_read=certified_rectangular_reads.count(&*read);
+                const bool rectangular_read=certified_rectangular_reads.count(&*read) ||
+                    (consumer && rectangular_spec && matches_rectangular_writer(read,consumer));
                 nd::require(rectangular_read || (rectangular_spec ? access.local(admitted_result_)==record :
                     !multiple_domains || (level == 0 && access.local(admitted_result_) == record) ||
                     (multiple_domains && level > 0 && admits_intermediate_read(read))),
@@ -825,7 +892,7 @@ public:
                 // constructing Stages. The original native DAG owns retries.
                 if (fresh) {
                     visiting.insert(b.exchange_id);
-                    auto parents=visit(stage->shuffle()->child(),level+1);
+                    auto parents=visit(stage->shuffle()->child(),level+1,b.producer_stage);
                     if(multiple_domains)nd::require(parents==fields_.get<10>().at(b.producer_stage),
                         "Result Hash DAG changed an authenticated dependency edge");
                     visiting.erase(b.exchange_id);
@@ -837,11 +904,11 @@ public:
                 "native Result recovery encountered an unmaterialized Shuffle");
             std::set<uint32_t> parents;
             for (auto child:node->children()) {
-                const auto branch=visit(child,level);parents.insert(branch.begin(),branch.end());
+                const auto branch=visit(child,level,consumer);parents.insert(branch.begin(),branch.end());
             }
             return parents;
         };
-        const auto roots=visit(result->plan(),0);
+        const auto roots=visit(result->plan(),0,{});
         nd::require(sources == required,"native Result handoff differs from its required source closure");
         if(multiple_domains || source_graph_)nd::require(roots==fields_.get<10>().at(fields_.get<9>().get()->plan().result_stage),
             "Result Hash DAG changed its actual root dependency frontier");

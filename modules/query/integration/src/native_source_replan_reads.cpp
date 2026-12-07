@@ -4,6 +4,8 @@
 #include "lemo/plan/comparison.hpp"
 #include "lemo/execution/adaptive/query_stage_exec.hpp"
 #include "lemo/execution/adaptive/aqe_shuffle_read_exec.hpp"
+#include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
+#include "lemo/catalyst/plans/physical/partitioning.hpp"
 #include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
 #include "lemo/plan/shared_shuffle.hpp"
 #include "lemo/rdd/map_output_statistics.hpp"
@@ -155,13 +157,16 @@ void NativeSourceReplanCompilation::replay_skew_join_reads(NativeSourceReplanPre
     prefix.native_job_=std::move(job);
 }
 
-void NativeSourceReplanCompilation::replay_terminal_rectangles(NativeSourceReplanPrefix &prefix) const {
+void NativeSourceReplanCompilation::replay_rectangles(NativeSourceReplanPrefix &prefix,const Input &input) const {
     const auto &base=prefix.definition_->plan();
+    if (input.native_reads.empty()) unsupported("rectangles require their actual native read occurrence");
+    const auto consumer=prefix.stage_ids_.at(input.native_reads.front().stage);
     const auto stage=std::find_if(base.stages.begin(),base.stages.end(),[&](const auto &current) {
-        return current.id==base.result_stage;
+        return current.id==consumer;
     });
-    const auto &input=inputs_.front();
-    if (stage==base.stages.end() || stage->table_output || !stage->exchanges.empty() ||
+    if (stage==base.stages.end() || stage->table_output ||
+            (stage->id==base.result_stage ? !stage->exchanges.empty() :
+                stage->exchanges.size()!=1 || stage->exchanges.front().kind!=ExchangeKind::Hash) ||
             !stage->native_fragment || !stage->native_variants.empty() ||
             stage->native_fragment->partitioning.scope!=NativePartitionScope::RowLocal ||
             stage->native_fragment->topn || stage->native_fragment->offset || stage->native_fragment->rank ||
@@ -169,7 +174,7 @@ void NativeSourceReplanCompilation::replay_terminal_rectangles(NativeSourceRepla
             stage->tasks.size()!=input.buckets || input.native_reads.size()!=input.buckets ||
             stage->tasks.empty() || input.read_ranges.empty() || input.read_ranges.size()>4096 ||
             std::find(prefix.revised_.begin(),prefix.revised_.end(),stage->id)==prefix.revised_.end())
-        unsupported("terminal rectangle needs a fresh isolated row-local Result");
+        unsupported("rectangles need a fresh row-local Result or Hash writer");
     const PlanShuffleDomains domains(base);
     const auto &domain=domains.domain({input.producer_stage,0,0,input.output_port});
     if (domain.exchange!=input.exchange_id || domain.kind!=ExchangeKind::Hash ||
@@ -221,6 +226,26 @@ void NativeSourceReplanCompilation::replay_terminal_rectangles(NativeSourceRepla
         selected.shuffle=SharedShuffleRead{range.map_begin,range.map_end,range.reducer_end};
         target.tasks.push_back(std::move(task));
     }
+    if (consumer!=base.result_stage) {
+        // The new writer routes every row afresh. Only a downstream complete
+        // mapper-domain read can be rebound without choosing another layout.
+        const auto &output=target.exchanges.front();
+        for (auto &child : revised.stages) {
+            bool rebound=false;
+            for (auto &task : child.tasks) for (auto &selected : task.inputs) {
+                if (!selected.producer || selected.producer->stage_id!=consumer) continue;
+                if (std::find(prefix.revised_.begin(),prefix.revised_.end(),child.id)==prefix.revised_.end() ||
+                        selected.producer->port!=output.port || !selected.shuffle ||
+                        selected.shuffle->map_begin || selected.shuffle->map_end!=stage->tasks.size())
+                    unsupported("rectangular writer has a downstream read of the original mapper subdomain");
+                selected.producer->task_id=target.tasks.front().id;
+                selected.shuffle->map_end=uint32_t(target.tasks.size());
+                rebound=true;
+            }
+            if (rebound && !child.shuffle_reads.empty())
+                child.shuffle_reads=analyze_physical_shuffle_reads(revised,child).groups;
+        }
+    }
     std::shared_ptr<const ExecutionPlanValidation> validation;
     PlanValidationReuse reuse;
     validate_plan_reusing(revised,prefix.native_job_->definition,validation,reuse);
@@ -249,11 +274,30 @@ void NativeSourceReplanCompilation::replay_reads(execution::PlanningOwnerAccess 
                 !access.matches_identity(inputs_.front().node,terminal) ||
                 !terminal->output_ordering().empty())
             unsupported("terminal rectangle requires its actual materialized source");
-        replay_terminal_rectangles(prefix);
+        replay_rectangles(prefix,inputs_.front());
         validate_current_inputs(access);
         prefix.read_specs_replayed_=true;
         return;
     }
+    std::set<size_t> rectangular_writers;
+    candidate(access)->foreach([&](const auto &node) {
+        const auto writer=access.cast<const execution::exchange::ShuffleExchangeExec>(node);
+        if (!writer || !access.cast<const catalyst::HashPartitioning>(writer->output_partitioning())) return;
+        const auto read=access.cast<const execution::adaptive::AQEShuffleReadExec>(
+            terminal_row_local_input(access,writer->child()));
+        if (!read || (!read->is_local_read() && !read->has_skewed_partition())) return;
+        const auto source=access.cast<const execution::adaptive::ShuffleQueryStageExec>(read->child());
+        if (!source || !source->is_materialized() || !read->output_ordering().empty())
+            unsupported("rectangular Hash writer requires its exact materialized source");
+        const auto input=std::find_if(inputs_.begin(),inputs_.end(),[&](const auto &value) {
+            return access.matches_identity(value.node,read);
+        });
+        if (input==inputs_.end() || input->paths.size()!=1)
+            unsupported("rectangular Hash writer requires one authenticated read occurrence");
+        rectangular_writers.insert(size_t(input-inputs_.begin()));
+    });
+    for (auto input : rectangular_writers) replay_rectangles(prefix,inputs_[input]);
+
     using Key = std::tuple<uint32_t,uint32_t,uint32_t>;
     struct Fact { size_t input; const NativeResultPlanBinding::ReadInput *read; };
     std::map<Key,Fact> facts;
@@ -262,6 +306,11 @@ void NativeSourceReplanCompilation::replay_reads(execution::PlanningOwnerAccess 
     const std::set<uint32_t> editable(prefix.revised_.begin(),prefix.revised_.end());
     std::set<uint32_t> consumers;
     for (size_t i=0;i<inputs_.size();++i) {
+        if (rectangular_writers.count(i)) {
+            boundaries.emplace_back();
+            changed.push_back(false);
+            continue;
+        }
         const auto &input = inputs_[i];
         const auto source = access.cast<const execution::adaptive::ShuffleQueryStageExec>(access.borrow(boundaries_[i].stage));
         const auto statistics = source->is_materialized()?source->map_stats():execution::adaptive::ShuffleQueryStageExec::MapStatsPtr{};
