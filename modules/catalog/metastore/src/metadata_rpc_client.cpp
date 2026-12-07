@@ -130,10 +130,33 @@ MetadataMaintenance MetadataClient::maintenance_status(const MetadataTable &tabl
     auto r=exchange<wire::MetadataMaintenanceResult>(endpoint_,q,&wire::Metadata::Stub::MaintenanceStatus);
     return {r.state(),r.metadata(),r.error()};
 }
+namespace {
+MetadataViewSnapshot view_snapshot(const wire::MetadataViewSnapshot &reply) {
+    MetadataViewSnapshot result{{reply.view_id(), reply.metadata()}, reply.document(), {}};
+    if (!reply.has_current()) return result;
+    const auto &current = reply.current();
+    auto &version = result.current.emplace();
+    version.version_id = current.version_id();
+    version.timestamp_ms = current.timestamp_ms();
+    for (const auto &column : current.schema()) version.schema.push_back(protobuf::from_wire(column));
+    for (const auto &[key, value] : current.properties()) version.properties.emplace(key, value);
+    if (current.has_default_catalog()) version.default_catalog = current.default_catalog();
+    version.default_namespace.assign(current.default_namespace().begin(), current.default_namespace().end());
+    for (const auto &representation : current.representations())
+        version.representations.push_back({representation.dialect(), representation.sql()});
+    return result;
+}
+}
 MetadataViewSnapshot MetadataClient::load_view(const MetadataTable &view) {
     const auto reply = exchange<wire::MetadataViewSnapshot>(endpoint_, protobuf::to_wire(view),
         &wire::Metadata::Stub::LoadView);
-    return {{reply.view_id(), reply.metadata()}, reply.document()};
+    return view_snapshot(reply);
+}
+
+MetadataViewSnapshot MetadataClient::load_current_view(const MetadataTable &view) {
+    const auto reply = exchange<wire::MetadataViewSnapshot>(endpoint_, protobuf::to_wire(view),
+        &wire::Metadata::Stub::LoadCurrentView);
+    return view_snapshot(reply);
 }
 
 MetadataViewSnapshot MetadataClient::commit_view(const MetadataTable &view, const MetadataViewDefinition &definition,
@@ -160,7 +183,7 @@ MetadataViewSnapshot MetadataClient::commit_view(const MetadataTable &view, cons
         request.set_expected_metadata(expected->metadata);
     }
     const auto reply = exchange<wire::MetadataViewSnapshot>(endpoint_, request, &wire::Metadata::Stub::CommitViewDefinition);
-    return {{reply.view_id(), reply.metadata()}, reply.document()};
+    return view_snapshot(reply);
 }
 
 MetadataRead MetadataClient::create(const MetadataTable &t,const std::string &op,const Schema &schema) {

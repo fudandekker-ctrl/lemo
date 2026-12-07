@@ -74,6 +74,60 @@ std::string schema_mode(c::ViewSchemaMode mode) {
 }
 } // namespace
 
+std::optional<c::CatalogTable> load_metadata_view(const Endpoint &endpoint, const MetadataTable &authorized_view,
+        const c::TableIdentifier &logical_name) {
+    MetadataClient client(endpoint);
+    const auto snapshot = [&]() -> std::optional<MetadataViewSnapshot> {
+        try {
+            return client.load_current_view(authorized_view);
+        } catch (const MetadataError &failure) {
+            if (failure.code != MetadataErrorCode::NotFound) throw;
+            return {};
+        }
+    }();
+    if (!snapshot) return {};
+    if (!snapshot->current || snapshot->head.view_id.empty() || snapshot->head.metadata.empty())
+        throw MetadataError(MetadataErrorCode::Unsupported, "view metadata response lacks a typed current version");
+
+    const auto &version = *snapshot->current;
+    auto properties = version.properties;
+    properties["lemo.view.id"] = snapshot->head.view_id;
+    properties["lemo.view.metadata"] = snapshot->head.metadata;
+    const auto default_catalog = version.default_catalog.value_or(logical_name.catalog.value_or(""));
+    if (default_catalog.empty())
+        throw MetadataError(MetadataErrorCode::Validation, "view resolution requires its catalog");
+    std::vector<std::string> resolution_scope{default_catalog};
+    resolution_scope.insert(resolution_scope.end(), version.default_namespace.begin(), version.default_namespace.end());
+    properties["view.catalogAndNamespace.numParts"] = std::to_string(resolution_scope.size());
+    for (size_t index = 0; index < resolution_scope.size(); ++index)
+        properties["view.catalogAndNamespace.part." + std::to_string(index)] = resolution_scope[index];
+
+    const auto property = [&](const std::string &name) -> std::optional<std::string> {
+        const auto found = properties.find(name);
+        return found == properties.end() ? std::nullopt : std::optional<std::string>(found->second);
+    };
+    c::PlanSchema schema;
+    for (size_t index = 0; index < version.schema.size(); ++index) {
+        const auto &column = version.schema[index];
+        c::MetadataBuilder metadata;
+        if (const auto comment = property("lemo.view.column-comment." + std::to_string(index)))
+            metadata.put("comment", *comment);
+        schema.fields.push_back({column.name, decode_duckdb_type(column.type), column.nullable, metadata.build(), {}});
+    }
+
+    std::optional<std::string> definition;
+    for (const auto &representation : version.representations) {
+        if (!duckdb::StringUtil::CIEquals(representation.dialect, "duckdb")) continue;
+        if (definition) throw MetadataError(MetadataErrorCode::Validation, "multiple DuckDB view definitions");
+        definition = representation.sql;
+    }
+    const auto comment = property("comment");
+    const auto collation = property("lemo.view.collation");
+    return c::CatalogTable(logical_name, c::CatalogTableType::VIEW, c::CatalogStorageFormat{},
+        std::move(schema), {}, {}, {}, "", 0, 0, "", std::move(properties), {},
+        definition, comment, collation, {}, false, true, {}, definition);
+}
+
 MetadataViewCommandHost::Fields MetadataViewCommandHost::prepare(e::PlanningOwnerAccess &access,
         Endpoint endpoint, Authorize authorize) {
     if (!authorize) throw std::invalid_argument("view command host requires an authorization callback");

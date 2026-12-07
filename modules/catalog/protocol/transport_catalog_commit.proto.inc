@@ -190,10 +190,21 @@ message MetadataViewCommit {
   }
   PropertyUpdate property_update = 10;
 }
+message MetadataViewCurrentVersion {
+  int32 version_id = 1;
+  int64 timestamp_ms = 2;
+  repeated ColumnField schema = 3;
+  map<string,string> properties = 4;
+  optional string default_catalog = 5;
+  repeated string default_namespace = 6;
+  message SqlRepresentation { string dialect = 1; string sql = 2; }
+  repeated SqlRepresentation representations = 7;
+}
 message MetadataViewSnapshot {
   string view_id = 1;
   string metadata = 2;
   bytes document = 3;
+  MetadataViewCurrentVersion current = 4;
 }
 message MetadataIntegerEquality { uint32 field_id = 1; sint64 value = 2; }
 message MetadataBeginReadTransactionRequest {
@@ -321,6 +332,7 @@ service Metadata {
   rpc RefreshCatalog(.lemo.wire.MetadataName) returns (.lemo.wire.Empty);
   rpc CreateTable(.lemo.wire.MetadataCreateRequest) returns (.lemo.wire.MetadataRead);
   rpc LoadView(.lemo.wire.MetadataTable) returns (.lemo.wire.MetadataViewSnapshot);
+  rpc LoadCurrentView(.lemo.wire.MetadataTable) returns (.lemo.wire.MetadataViewSnapshot);
   rpc CommitViewDefinition(.lemo.wire.MetadataViewCommit) returns (.lemo.wire.MetadataViewSnapshot);
   rpc BeginReadTransaction(.lemo.wire.MetadataBeginReadTransactionRequest) returns (.lemo.wire.MetadataRead);
   rpc CommitReadTransaction(.lemo.wire.MetadataReadTransactionRequest) returns (.lemo.wire.Empty);

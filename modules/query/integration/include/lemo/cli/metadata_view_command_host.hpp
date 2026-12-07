@@ -14,6 +14,11 @@ struct AuthorizedViewWrite {
     std::vector<std::string> default_namespace;
 };
 
+// The caller has already resolved and authorized the metadata target. The
+// logical identity remains in the SessionCatalog naming domain.
+std::optional<catalyst::CatalogTable> load_metadata_view(const Endpoint &, const MetadataTable &authorized_view,
+    const catalyst::TableIdentifier &logical_name);
+
 enum class ViewWriteIntent { Create, CreateOrReplace, Alter };
 
 class MetadataViewCommandHost final : public execution::command::ViewCommandHost {

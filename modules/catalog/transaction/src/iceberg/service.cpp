@@ -9,6 +9,7 @@
 #include "warehouse.hpp"
 #include "view_publication.hpp"
 #include <iceberg/util/uuid.h>
+#include <iceberg/json_serde_internal.h>
 #include "validated_files.hpp"
 #include "lemo/common/log_record.hpp"
 #include "../../../metastore/src/iceberg/sqlite_store.hpp"
@@ -3149,16 +3150,50 @@ struct Service::Impl : wire::Metadata::CallbackService {
     }
 
     void write_view_response(wire::MetadataViewSnapshot &response, const std::string &location,
-            const ViewMetadata &metadata) {
+            const ViewMetadata &metadata, bool typed = false) {
         response.set_view_id(metadata.uuid());
         response.set_metadata(location);
-        response.set_document(take(metadata.Serialize()));
+        if (typed) write_current_view_version(*response.mutable_current(), metadata);
+        else response.set_document(take(metadata.Serialize()));
         require(response.ByteSizeLong() <= 8 * 1024 * 1024, "view response exceeds metadata limit");
     }
 
-    grpc::ServerUnaryReactor *LoadView(grpc::CallbackServerContext *context, const wire::MetadataTable *request,
-            wire::MetadataViewSnapshot *response) override {
-        return rpc_server->dispatch(context, [this, request, response] { checked([&] {
+    void write_current_view_version(wire::MetadataViewCurrentVersion &current, const ViewMetadata &metadata) {
+        const auto &document = metadata.document();
+        const auto version_id = document.at("current-version-id").get<int32_t>();
+        const auto &versions = document.at("versions");
+        const auto version = std::find_if(versions.begin(), versions.end(), [&](const auto &candidate) {
+            return candidate.at("version-id") == version_id;
+        });
+        require(version != versions.end(), "view current version missing");
+        const auto &schemas = document.at("schemas");
+        const auto schema_json = std::find_if(schemas.begin(), schemas.end(), [&](const auto &candidate) {
+            return candidate.at("schema-id") == version->at("schema-id");
+        });
+        require(schema_json != schemas.end(), "view current schema missing");
+        current.set_version_id(version_id);
+        current.set_timestamp_ms(version->at("timestamp-ms").get<int64_t>());
+        for (const auto &field : iceberg_public_schema(*take(ice::SchemaFromJson(*schema_json))))
+            *current.add_schema() = protobuf::to_wire(field);
+        if (document.contains("properties")) {
+            const auto &properties = document.at("properties");
+            for (auto property = properties.begin(); property != properties.end(); ++property)
+                (*current.mutable_properties())[property.key()] = property->get<std::string>();
+        }
+        if (version->contains("default-catalog"))
+            current.set_default_catalog(version->at("default-catalog").get<std::string>());
+        for (const auto &part : version->at("default-namespace"))
+            current.add_default_namespace(part.get<std::string>());
+        for (const auto &sql : version->at("representations")) {
+            auto &representation = *current.add_representations();
+            representation.set_dialect(sql.at("dialect").get<std::string>());
+            representation.set_sql(sql.at("sql").get<std::string>());
+        }
+    }
+
+    grpc::ServerUnaryReactor *load_view_response(grpc::CallbackServerContext *context, const wire::MetadataTable *request,
+            wire::MetadataViewSnapshot *response, bool typed) {
+        return rpc_server->dispatch(context, [this, request, response, typed] { checked([&] {
             require(request->ByteSizeLong() <= 8 * 1024 * 1024, "metadata request too large");
             const auto view = protobuf::from_wire(*request);
             std::shared_lock catalog_guard(catalog_changes);
@@ -3167,8 +3202,18 @@ struct Service::Impl : wire::Metadata::CallbackService {
             const auto catalog_store = store(view);
             const auto head = take(catalog_store->LoadViewHead(view.ns, view.name));
             if (!head) throw MetadataError(MetadataErrorCode::NotFound, "view not found");
-            write_view_response(*response, head->metadata_location, read_view_definition(*head, catalog_store));
+            write_view_response(*response, head->metadata_location, read_view_definition(*head, catalog_store), typed);
         }); }, RpcDispatch::Control);
+    }
+
+    grpc::ServerUnaryReactor *LoadView(grpc::CallbackServerContext *context, const wire::MetadataTable *request,
+            wire::MetadataViewSnapshot *response) override {
+        return load_view_response(context, request, response, false);
+    }
+
+    grpc::ServerUnaryReactor *LoadCurrentView(grpc::CallbackServerContext *context, const wire::MetadataTable *request,
+            wire::MetadataViewSnapshot *response) override {
+        return load_view_response(context, request, response, true);
     }
 
     grpc::ServerUnaryReactor *CommitViewDefinition(grpc::CallbackServerContext *context, const wire::MetadataViewCommit *request,

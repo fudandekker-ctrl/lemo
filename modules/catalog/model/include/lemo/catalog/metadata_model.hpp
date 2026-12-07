@@ -31,9 +31,20 @@ struct MetadataViewDefinition {
 struct MetadataViewHead {
     std::string view_id, metadata;
 };
+struct MetadataViewCurrentVersion {
+    int32_t version_id = 0;
+    int64_t timestamp_ms = 0;
+    Schema schema;
+    MetadataProperties properties;
+    std::optional<std::string> default_catalog;
+    std::vector<std::string> default_namespace;
+    struct SqlRepresentation { std::string dialect, sql; };
+    std::vector<SqlRepresentation> representations;
+};
 struct MetadataViewSnapshot {
     MetadataViewHead head;
     std::string document;
+    std::optional<MetadataViewCurrentVersion> current;
 };
 struct MetadataCatalog {
     std::string id, name, type, warehouse;

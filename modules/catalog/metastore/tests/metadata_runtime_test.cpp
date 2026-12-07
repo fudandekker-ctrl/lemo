@@ -1395,6 +1395,12 @@ static void view_rpc_contract(const fs::path &root) {
     const auto replacement = client.commit_view(target, input, initial.head);
     const auto loaded = client.load_view(target);
     const auto parsed = unwrap(metadata::ViewMetadata::Parse(loaded.document));
+    const auto typed = client.load_current_view(target);
+    check(typed.head.metadata == loaded.head.metadata && typed.document.empty() &&
+        typed.current && typed.current->version_id == 2 && typed.current->schema == input.schema &&
+        typed.current->default_namespace == input.default_namespace && typed.current->representations.size() == 1 &&
+        typed.current->representations.front().sql == input.sql,
+        "load view RPC omitted the typed current definition");
     check(loaded.head.view_id == initial.head.view_id && loaded.head.metadata == replacement.head.metadata &&
         loaded.head.metadata != initial.head.metadata && parsed.document().at("current-version-id") == 2 &&
         parsed.document().at("properties").at("comment") == "replacement",

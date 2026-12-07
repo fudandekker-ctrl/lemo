@@ -7,6 +7,7 @@ namespace lemo {
 class MetadataClient {
   public:
     MetadataViewSnapshot load_view(const MetadataTable &);
+    MetadataViewSnapshot load_current_view(const MetadataTable &);
     MetadataViewSnapshot commit_view(const MetadataTable &, const MetadataViewDefinition &,
         const std::optional<MetadataViewHead> &expected = {});
     std::string lookup_write_receipt(const std::string &operation, const CancellationContext & = {});
