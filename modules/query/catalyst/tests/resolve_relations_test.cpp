@@ -30,6 +30,7 @@
 #include "lemo/catalyst/catalog/catalog_errors.hpp"
 #include "lemo/catalyst/plans/logical/data_source_v2_relation.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/view.hpp"
 #include "lemo/catalyst/rules/rule_executor.hpp"
 #include <iostream>
 #include <utility>
@@ -59,8 +60,10 @@ public:
     std::optional<CatalogTable> lookup_persistent_view(const TableIdentifier &requested) const override {
         if (requested.table != "persistent_view" && requested.table != "different_view") return {};
         return CatalogTable(TableIdentifier("persistent_view", "ns", "spark_catalog"), CatalogTableType::VIEW,
-            CatalogStorageFormat{}, PlanSchema{}, {}, {}, {}, "owner", 0, 0, "", {}, {}, {},
-            {}, {}, {}, false, true, {}, {});
+            CatalogStorageFormat{}, PlanSchema{}, {}, {}, {}, "owner", 0, 0, "",
+            {{"view.catalogAndNamespace.numParts", "2"}, {"view.catalogAndNamespace.part.0", "prod"},
+                {"view.catalogAndNamespace.part.1", "saved"}}, {}, {},
+            "SELECT * FROM dependency", {}, {}, false, true, {}, {});
     }
 };
 class Data final : public Table {
@@ -207,6 +210,37 @@ int main() {
             } catch (const UnsupportedAnalysisPath &) {
                 check(builtin->loads() == view_loads, "invalid persistent view metadata must not fall through");
             }
+
+            builtin->missing(true);
+            RelationResolutionSettings view_settings;
+            view_settings.build_persistent_view_body =
+                make_closure<RelationResolutionSettings::BuildPersistentViewBody>(std::tuple{},
+                    [](PlanningOwnerAccess &, const std::tuple<> &, const CatalogTable &view) -> Plan {
+                        check(view.view_text == "SELECT * FROM dependency", "builder receives saved SQL");
+                        return make_node<UnresolvedRelation>(std::vector<std::string>{"dependency"});
+                    });
+            const auto view_relations = make_node<RelationResolution>(manager, exact_names(),
+                LookupCatalogSettings{}, view_settings);
+            const auto view_rule = make_node<ResolveRelations>(view_relations,
+                make_closure<ViewResolution::ResolveChild>(std::tuple{view_relations},
+                    [](PlanningOwnerAccess &owner, const std::tuple<PlanningBorrow<const RelationResolution>> &captures,
+                            const Plan &body) -> Plan {
+                        const auto dependency = owner.cast<const UnresolvedRelation>(body);
+                        check(bool(dependency) && std::get<0>(captures)->expand_identifier(dependency->multipart_identifier()) ==
+                            std::vector<std::string>{"prod", "saved", "dependency"}, "dependency uses saved view scope");
+                        return *std::get<0>(captures)->resolve_relation(dependency);
+                    }),
+                make_closure<ViewResolution::CheckChild>(std::tuple{},
+                    [](PlanningOwnerAccess &, const std::tuple<> &, const Plan &body) {
+                        check(body->resolved(), "view child is resolved before checking");
+                    }));
+            const auto query_view = make_node<UnresolvedRelation>(persistent_name);
+            const auto view_alias = access.cast<const SubqueryAlias>(view_rule->apply(query_view));
+            const auto expanded = view_alias ? access.cast<const View>(view_alias->child()) : PlanningBorrow<const View>{};
+            check(bool(expanded) && expanded->resolved() && expanded->output().size() == 1 &&
+                expanded->output()[0]->name() == "id", "named persistent view exposes its resolved query");
+            check(AnalysisContext::get()->values().catalog_and_namespace.empty(), "view scope is restored");
+            builtin->missing(false);
 
             const auto before_view = tables->loads();
             const auto unsupported_view = make_node<UnresolvedView>(target_name, "ALTER VIEW", false);

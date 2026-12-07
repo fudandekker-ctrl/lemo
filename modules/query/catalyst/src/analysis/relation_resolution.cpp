@@ -22,6 +22,8 @@
 #include "lemo/catalyst/catalog/catalog_v2_util.hpp"
 #include "lemo/catalyst/plans/logical/data_source_v2_relation.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/view.hpp"
+#include "lemo/sql/internal/sql_conf.hpp"
 namespace lemo::catalyst {
 RelationResolution::BaseGCArgs RelationResolution::prepare_base(PlanningOwnerAccess &access,PlanningBorrow<const CatalogManager> catalog,NameComparator comparator,LookupCatalogSettings settings,RelationResolutionSettings relation_settings) {
     auto lookup=prepare_lookup_base(access,std::move(settings));
@@ -88,9 +90,16 @@ std::optional<LogicalPlan::Ptr> RelationResolution::resolve_relation(
         }
         return plan;
     };
-    const auto found=cache->lookup(key);
+    const auto write_privileges = u->options().get(UnresolvedRelation::required_write_privileges);
+    const auto found = cache->lookup(key);
     if (found) {
         if (!*found) throw std::logic_error("null cached relation");
+        if (write_privileges) {
+            auto access = CurrentAccess::get();
+            const auto alias = access.cast<const SubqueryAlias>(*found);
+            if (alias && access.cast<const View>(alias->child()))
+                throw UnsupportedAnalysisPath("persistent view only supports ordinary read relations");
+        }
         auto fresh = (*found)->transform([](const LogicalPlan::Ptr &plan) -> std::optional<LogicalPlan::Ptr> {
             if (const auto multi=CurrentAccess::get().cast<const MultiInstanceRelation>(plan)) {
                 auto replacement = multi->new_instance();
@@ -102,9 +111,28 @@ std::optional<LogicalPlan::Ptr> RelationResolution::resolve_relation(
         });
         return tag_for_connect(std::move(fresh));
     }
-    const auto table = CatalogV2Util::load_table(catalog, *id, time_travel,
-        u->options().get(UnresolvedRelation::required_write_privileges));
-    if (!table) return {};
+    const auto table = CatalogV2Util::load_table(catalog, *id, time_travel, write_privileges);
+    if (!table) {
+        if (!options.build_persistent_view_body || !CatalogV2Util::is_session_catalog(catalog) ||
+                id->name_space().size() != 1)
+            return {};
+        const TableIdentifier requested(id->name(), id->name_space().front(), catalog->name());
+        const auto view = lookup_persistent_view(requested);
+        if (!view) return {};
+        if (time_travel || write_privileges)
+            throw UnsupportedAnalysisPath("persistent view only supports ordinary read relations");
+        if (!view->view_text)
+            throw UnsupportedAnalysisPath("persistent view has no supported SQL representation");
+        const auto body = sql::internal::SQLConf::with_existing_conf(
+            View::effective_sql_conf(view->view_sql_configs(), false, view->create_version),
+            [&] { return options.build_persistent_view_body(*view); });
+        if (!body) throw std::logic_error("persistent view body builder returned null");
+        auto access = CurrentAccess::get();
+        const auto loaded_view = NodeFactory<View>::make(access, *view, false, body);
+        const auto alias = NodeFactory<SubqueryAlias>::make(access, parts, loaded_view);
+        cache->insert_or_assign(key, alias);
+        return tag_for_connect(alias);
+    }
     auto loaded = [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<SubqueryAlias>::make(planning_access,parts,
         DataSourceV2Relation::create(planning_access, table, catalog, id, u->clear_write_privileges()->options())); }();
     cache->insert_or_assign(key, loaded);
@@ -112,8 +140,15 @@ std::optional<LogicalPlan::Ptr> RelationResolution::resolve_relation(
 }
 std::optional<CatalogTable> RelationResolution::lookup_persistent_view(const TableIdentifier &name) const {
     const auto lookup = settings().lookup_persistent_view;
-    if (lookup) return lookup(name);
-    return v1_session_catalog()->lookup_persistent_view(name);
+    auto view = lookup ? lookup(name) : v1_session_catalog()->lookup_persistent_view(name);
+    if (!view) return {};
+    const auto matches = name_comparator();
+    const auto &actual = view->identifier;
+    if (view->table_type != CatalogTableType::VIEW || !actual.database || !name.database ||
+            !matches(*actual.database, *name.database) || !matches(actual.table, name.table) ||
+            (actual.catalog && (!name.catalog || !matches(*actual.catalog, *name.catalog))))
+        throw UnsupportedAnalysisPath("session catalog returned invalid persistent view metadata");
+    return view;
 }
 std::optional<PlanningBorrow<const TemporaryViewRelation>> RelationResolution::lookup_temp_view(
         const std::vector<std::string> &parts) const {

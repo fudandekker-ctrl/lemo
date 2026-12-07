@@ -32,17 +32,21 @@ struct RelationResolutionSettings {
     ParseTimestamp parse_timestamp;
     using LookupPersistentView = PlanningClosure<std::optional<CatalogTable>(const TableIdentifier &)>;
     LookupPersistentView lookup_persistent_view;
+    // The SQL ingress supplies a parsed body with the catalog's output projection.
+    using BuildPersistentViewBody = PlanningClosure<LogicalPlan::Ptr(const CatalogTable &)>;
+    BuildPersistentViewBody build_persistent_view_body;
 };
 class RelationResolutionSettingsStored {
     friend struct FieldCodec<RelationResolutionSettings>;friend struct FieldRead<RelationResolutionSettingsStored>;
     using TimestampParserField = FieldCodec<RelationResolutionSettings::ParseTimestamp>::Stored;
     using ViewLookupField = FieldCodec<RelationResolutionSettings::LookupPersistentView>::Stored;
-    explicit RelationResolutionSettingsStored(std::tuple<std::string,std::string,std::string,TimestampParserField,ViewLookupField> &&v) noexcept:fields_(std::move(v)) {}
+    using ViewBodyField = FieldCodec<RelationResolutionSettings::BuildPersistentViewBody>::Stored;
+    explicit RelationResolutionSettingsStored(std::tuple<std::string,std::string,std::string,TimestampParserField,ViewLookupField,ViewBodyField> &&v) noexcept:fields_(std::move(v)) {}
 public:
     RelationResolutionSettingsStored(RelationResolutionSettingsStored &&) noexcept=default;
     RelationResolutionSettingsStored(const RelationResolutionSettingsStored &)=default;
     void Trace(cppgc::Visitor *v) const { fields_.Trace(v); }
-private:PlanningFields<std::string,std::string,std::string,TimestampParserField,ViewLookupField> fields_;
+private:PlanningFields<std::string,std::string,std::string,TimestampParserField,ViewLookupField,ViewBodyField> fields_;
 };
 template<> struct PlanningFieldTraits<RelationResolutionSettingsStored> {
     static constexpr bool allowed=true;
@@ -54,13 +58,15 @@ template<> struct FieldCodec<RelationResolutionSettings> {
     static Stored store(PlanningOwnerAccess &access, RelationResolutionSettings x) {
         return Stored({std::move(x.timestamp_key), std::move(x.version_key), std::move(x.session_time_zone),
             FieldCodec<RelationResolutionSettings::ParseTimestamp>::store(access, x.parse_timestamp),
-            FieldCodec<RelationResolutionSettings::LookupPersistentView>::store(access, x.lookup_persistent_view)});
+            FieldCodec<RelationResolutionSettings::LookupPersistentView>::store(access, x.lookup_persistent_view),
+            FieldCodec<RelationResolutionSettings::BuildPersistentViewBody>::store(access, x.build_persistent_view_body)});
     }
 };
 template<> struct FieldRead<RelationResolutionSettingsStored> {
     using Local=RelationResolutionSettings;
     static Local read(PlanningOwnerAccess &access,const RelationResolutionSettingsStored &x){(void)access.frame_stamp();return {x.fields_.get<0>(),x.fields_.get<1>(),x.fields_.get<2>(), FieldRead<RelationResolutionSettingsStored::TimestampParserField>::read(access, x.fields_.get<3>()),
-        FieldRead<RelationResolutionSettingsStored::ViewLookupField>::read(access, x.fields_.get<4>())};}
+        FieldRead<RelationResolutionSettingsStored::ViewLookupField>::read(access, x.fields_.get<4>()),
+        FieldRead<RelationResolutionSettingsStored::ViewBodyField>::read(access, x.fields_.get<5>())};}
 };
 class RelationResolution : public execution::PlanningHeapObject,public LookupCatalog {
 public:
@@ -86,9 +92,6 @@ public:
     virtual std::optional<PlanningBorrow<const TemporaryViewRelation>> lookup_temp_view(const std::vector<std::string> &) const;
     std::optional<CatalogTable> lookup_persistent_view(const TableIdentifier &) const;
     PlanningBorrow<const SessionCatalog> v1_session_catalog() const {auto access=CurrentAccess::get();return access.local(fields_.get<3>());}
-    bool matches_name(const std::string &left, const std::string &right) const {
-        return name_comparator()(left, right);
-    }
 protected:
     PlanningBorrow<const CatalogManager> catalog_manager() const override {auto access=CurrentAccess::get();return access.local(fields_.get<0>());}
 private:

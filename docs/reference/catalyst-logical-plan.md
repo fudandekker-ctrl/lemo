@@ -114,7 +114,7 @@
 | 96 | `UnionLoop` | 待物理消费者 | ResolveWithCTE 和受限 Catalyst ingress 都能构造 anchor/recursive 两分支；默认策略无循环 PP，须有按 loop ID 管理迭代、终止和递归输入的物理消费者，不能用普通 UnionExec 替代。 本轮静态核对，未编译或运行。 |
 | 97 | `UnionLoopRef` | 待物理消费者 | 分析与 ingress 都生成携带 loop ID、输出与 accumulated 标志的引用；默认策略无可消费本轮或累计结果的 PP，依赖 UnionLoop 的执行所有者。 本轮静态核对，未编译或运行。 |
 | 98 | `SubqueryAlias` | 子计划的 PP | Finish Analysis 的 EliminateSubqueryAliases 去除包装，列绑定已在分析时完成；物理策略消费实际子树。 本轮静态核对，未编译或运行。 |
-| 99 | `View` | 展开后的子计划 PP | 原生 Analyzer 和优化前校验接受已解析的持久 View，并递归校验其子查询。Finish Analysis 的 EliminateView 移除包装，优化后校验拒绝残留 View，物理策略消费子计划。目录查询返回的 SQL 仍需接到定义展开入口。缓存命令内部持有的视图另由缓存分派读出。 本轮静态核对，未编译或运行。 |
+| 99 | `View` | 展开后的子计划 PP | 原生 Analyzer 和优化前校验接受已解析的持久 View，并递归校验其子查询。Finish Analysis 的 EliminateView 移除包装，优化后校验拒绝残留 View，物理策略消费子计划。Catalyst 配置定义计划构造器后，RelationResolution 在会话目录表查找未命中时加载持久视图，由 ViewResolution 在保存的作用域分析定义。原生入口仍需支持这些未绑定关系和视图配置作用域，并供应 DuckDB SQL 转换、目录输出投影和授权。缓存命令内部持有的视图另由缓存分派读出。 本轮静态核对，未编译或运行。 |
 | 100 | `ResolvedHint` | JoinSelection 选择的 Join PP | EliminateResolvedHint 将匹配提示合并进 JoinHint 后移除包装，未匹配提示走 handler；若残留到 BasicOperators 则明确拒绝。 本轮静态核对，未编译或运行。 |
 | 101 | `UnresolvedHint` | ResolvedHint 或分区 LP → 对应 PP | Analyzer 的 ResolveJoinStrategyHints 与 ResolveCoalesceHints 消费已知提示，其余由 RemoveAllHints 交 handler 后移除；已解析提示、分区节点或原 child 继续规划。 本轮静态核对，未编译或运行。 |
 | 102 | `Subquery` | 子查询 child 的 PP | FinishAnalysis 用 Subquery 包装表达式内部的计划以递归应用规则，再把改写后的 child 放回表达式；物理 PlanSubqueries 规划实际查询，不给此优化包装分配 PP。 本轮静态核对，未编译或运行。 |

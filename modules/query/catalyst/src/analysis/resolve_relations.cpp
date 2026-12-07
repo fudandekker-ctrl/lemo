@@ -55,11 +55,6 @@ LogicalPlan::Ptr lookup_ddl_target(const RelationResolution &relations,
         const TableIdentifier requested(identifier->name(), names.front(), catalog->name());
         if (const auto view = relations.lookup_persistent_view(requested)) {
             const auto &name = view->identifier;
-            if (view->table_type != CatalogTableType::VIEW || !name.database ||
-                    !relations.matches_name(*name.database, names.front()) ||
-                    !relations.matches_name(name.table, identifier->name()) ||
-                    (name.catalog && !relations.matches_name(*name.catalog, catalog->name())))
-                throw UnsupportedAnalysisPath("session catalog returned invalid persistent view metadata");
             return NodeFactory<ResolvedPersistentView>::make(access, catalog,
                 Identifier::of({*name.database}, name.table), *view);
         }
