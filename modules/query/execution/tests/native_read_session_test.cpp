@@ -1,3 +1,5 @@
+#include "lemo/execution/command/executed_command_exec.hpp"
+#include "lemo/execution/command_result.hpp"
 #include "lemo/execution/command/resolve_view_commands.hpp"
 #include "lemo/execution/sql_execution_rdd.hpp"
 /*
@@ -293,12 +295,14 @@ class ViewHostFixture final : public e::command::ViewCommandHost {
     static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
 public:
     ViewHostFixture(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : ViewCommandHost(access) {}
-    void create_view(const e::command::CreateViewCommand &) const override {
-        throw std::logic_error("Session assembly must not create a view");
+    void create_view(const e::command::CreateViewCommand &command) const override {
+        check(command.is_analyzed() && command.plan()->resolved(), "view fixture requires an analyzed definition");
+        ++creates;
     }
     void alter_view_as(const e::command::AlterViewAsCommand &) const override {
-        throw std::logic_error("Session assembly must not alter a view");
+        throw std::logic_error("fixture only executes CREATE VIEW");
     }
+    mutable int creates = 0;
 };
 NativeReadSessionOptions analyzer_extension_options(Borrow<AnalyzerExtensionTrace> trace) {
     auto access = e::CurrentAccess::get();
@@ -357,10 +361,22 @@ void analyzer_session_extensions(const Directory &directory) {
     };
     const auto declaration = create_view(query_body);
     rejects<c::UnsupportedAnalysisPath>([&] { (void)plain->execute_plan(declaration)->analyzed(); });
-    const auto analyzed_view = access.cast<const e::command::CreateViewCommand>(view_session->execute_plan(declaration)->analyzed());
+    const auto view_execution = view_session->execute_plan(declaration);
+    const auto analyzed_view = access.cast<const e::command::CreateViewCommand>(view_execution->analyzed());
     check(analyzed_view && analyzed_view->is_analyzed() && analyzed_view->plan()->resolved() &&
         analyzed_view->name() == c::TableIdentifier("v", "db", "spark_catalog"),
         "the view-enabled Analyzer lowers and checks CREATE VIEW before any catalog write");
+    check(view_host->creates == 0, "analysis does not write the view catalog");
+    const auto unexecuted = make<e::command::ExecutedCommandExec>(analyzed_view, view_session);
+    const auto forged_result = make<c::CommandResult>(c::LogicalPlan::Attributes{}, analyzed_view, unexecuted,
+        e::CollectedPlanResult::empty({}));
+    rejects<c::UnsupportedOptimizerPath>([&] { view_session->check_for_batch(forged_result); });
+    const auto completed_view = view_execution->executed_plan()->execute_collect();
+    check(completed_view && completed_view->row_count() == 0 && completed_view->types().empty() && view_host->creates == 1,
+        "the existing eager command execution publishes an empty result through the original Session");
+    check(view_execution->executed_plan()->execute_collect()->row_count() == 0 && view_host->creates == 1,
+        "collecting the completed view command does not repeat publication");
+
     rejects<c::UnsupportedAnalysisPath>([&] {
         (void)view_session->execute_plan(create_view(make<c::Distinct>(query_body)))->analyzed();
     });

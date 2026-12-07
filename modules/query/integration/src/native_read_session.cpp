@@ -36,6 +36,8 @@
 #include "lemo/catalyst/analysis/unresolved_catalog_relations.hpp"
 #include "lemo/execution/spark_planner_backend.hpp"
 #include "lemo/execution/command/resolve_view_commands.hpp"
+#include "lemo/execution/command/executed_command_exec.hpp"
+#include "lemo/execution/command_result.hpp"
 #include <thread>
 namespace lemo {
 namespace {
@@ -114,6 +116,37 @@ protected:
         throw c::UnsupportedAnalysisPath("native bound read does not provide View catalog lookup");
     }
 };
+bool valid_view_name(const c::TableIdentifier &name) {
+    return !name.table.empty() && (!name.database || !name.database->empty()) &&
+        (!name.catalog || duckdb::Identifier(*name.catalog) ==
+            duckdb::Identifier(std::string(c::CatalogManager::SESSION_CATALOG_NAME)));
+}
+
+c::LogicalPlan::Ptr view_command_definition(const c::LogicalPlan::Ptr &plan,
+        e::QueryExecutionSession::Ptr session) {
+    if (!session || !session->view_command_host()) return {};
+    auto access = e::CurrentAccess::get();
+    auto command = plan;
+    if (const auto result = access.cast<const c::CommandResult>(plan)) {
+        command = result->command_logical_plan();
+        const auto physical = access.cast<const e::command::ExecutedCommandExec>(result->command_physical_plan());
+        if (!physical || physical->session() != session || !physical->cmd()->fast_equals(*command) ||
+            !result->output().empty() || result->rows()->row_count() != 0 ||
+            !physical->has_completed_result(result->rows()))
+            return {};
+    }
+
+    if (const auto create = access.cast<const e::command::CreateViewCommand>(command)) {
+        const auto name = create->name();
+        if (create->is_analyzed() && valid_view_name(name) &&
+            (create->view_type() == c::ViewType::PersistedView) == name.catalog.has_value())
+            return create->plan();
+    } else if (const auto alter = access.cast<const e::command::AlterViewAsCommand>(command)) {
+        if (alter->is_analyzed() && valid_view_name(alter->name())) return alter->query();
+    }
+    return {};
+}
+
 c::AnalyzerSettings analyzer_settings(NativeReadConnectionAttachment connection,
         e::PlanningBorrow<const c::CatalogManager> catalog, e::PlanningBorrow<const c::HintErrorHandler> hints,
         NativeReadSQLConfAttachment conf, bool view_commands) {
@@ -131,12 +164,6 @@ c::AnalyzerSettings analyzer_settings(NativeReadConnectionAttachment connection,
     services.validate_read_plan = Validator::make(access, std::tuple<Validator>{services.validate_read_plan},
         [](e::PlanningOwnerAccess &owner, const std::tuple<Validator> &captured, const c::LogicalPlan::Ptr &plan) {
             const auto &validate = std::get<0>(captured);
-            const auto validate_name = [](const c::TableIdentifier &name) {
-                if (name.table.empty() || (name.database && name.database->empty()) ||
-                    (name.catalog && !(duckdb::Identifier(*name.catalog) ==
-                        duckdb::Identifier(std::string(c::CatalogManager::SESSION_CATALOG_NAME)))))
-                    throw c::UnsupportedAnalysisPath("view command requires a valid session catalog identifier");
-            };
             if (const auto create = owner.cast<const c::CreateView>(plan)) {
                 if (!owner.cast<const c::UnresolvedIdentifier>(create->child()) &&
                     !owner.cast<const c::ResolvedIdentifier>(create->child()))
@@ -150,12 +177,12 @@ c::AnalyzerSettings analyzer_settings(NativeReadConnectionAttachment connection,
                 validate(alter->query());
             } else if (const auto command = owner.cast<const e::command::CreateViewCommand>(plan)) {
                 const auto name = command->name();
-                validate_name(name);
+                if (!valid_view_name(name)) throw c::UnsupportedAnalysisPath("invalid view command identifier");
                 if ((command->view_type() == c::ViewType::PersistedView) != name.catalog.has_value())
                     throw c::UnsupportedAnalysisPath("CREATE VIEW identity must match its view type");
                 validate(command->plan());
             } else if (const auto command = owner.cast<const e::command::AlterViewAsCommand>(plan)) {
-                validate_name(command->name());
+                if (!valid_view_name(command->name())) throw c::UnsupportedAnalysisPath("invalid view command identifier");
                 validate(command->query());
             } else {
                 validate(plan);
@@ -369,8 +396,25 @@ NativeReadSession::GCArgs NativeReadSession::prepare(e::PlanningOwnerAccess &acc
         options.in_subquery_runtime = c::NodeFactory<NativeInSubqueryRuntime>::make(access, connection);
     auto analyzer = c::NodeFactory<ReadAnalyzer>::make(access, catalog,
         analyzer_settings(connection, catalog, hints, conf, bool(options.view_host)), options);
+    auto optimizer_settings = make_native_read_optimizer_settings(access, connection, catalog, hints, conf);
+    if (options.view_host) {
+        using Validator = decltype(optimizer_settings.validate_read_plan);
+        using Captures = std::tuple<Validator, e::PlanningBorrow<const e::command::ViewCommandHost>>;
+        optimizer_settings.validate_read_plan = Validator::make(access,
+            Captures{optimizer_settings.validate_read_plan, options.view_host},
+            [](e::PlanningOwnerAccess &, const Captures &captured,
+                    const c::LogicalPlan::Ptr &plan, c::OptimizerReadPhase phase) {
+                const auto active = e::QueryExecutionSession::active_session();
+                const auto definition = active && active->view_command_host() == std::get<1>(captured)
+                    ? view_command_definition(plan, active) : c::LogicalPlan::Ptr{};
+                // The saved definition is analyzed SQL. It is not optimized by
+                // this command, so its read proof remains in the input phase.
+                std::get<0>(captured)(definition ? definition : plan,
+                    definition ? c::OptimizerReadPhase::Before : phase);
+            });
+    }
     auto optimizer = c::NodeFactory<ReadOptimizer>::make(access, catalog, catalog->v1_session_catalog(), experimental,
-        make_native_read_optimizer_settings(access, connection, catalog, hints, conf), connection);
+        std::move(optimizer_settings), connection);
     // Capture once from the actual query configuration. Physical property
     // getters remain usable without a live Session or SQLConfRuntime host.
     options.planner.require_all_cluster_keys = conf.get()->require_all_cluster_keys_for_distribution();
@@ -446,7 +490,8 @@ void NativeReadSession::check_for_batch(LogicalPtr plan) const {
     plan->foreach_up([](const LogicalPtr &node) {
         if (node->is_streaming()) throw e::UnsupportedQueryExecutionPath("streaming sources require streaming execution");
     });
-    validate_native_optimizer_read_plan(*connection(), plan, c::OptimizerReadPhase::Before);
+    const auto definition = view_command_definition(plan, local_self<NativeReadSession>());
+    validate_native_optimizer_read_plan(*connection(), definition ? definition : plan, c::OptimizerReadPhase::Before);
 }
 c::StatisticsOptions NativeReadSession::cache_statistics_options() const {
     auto access = e::CurrentAccess::get();

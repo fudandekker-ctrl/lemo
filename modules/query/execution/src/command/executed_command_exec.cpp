@@ -53,6 +53,10 @@ metric::SQLMetricMap ExecutedCommandExec::metrics() const {
     return metrics_->get().get();
 }
 CollectedPlanResult::Ptr ExecutedCommandExec::execute_collect() const { return side_effect_result(); }
+bool ExecutedCommandExec::has_completed_result(CollectedPlanResult::Ptr rows) const {
+    std::lock_guard<std::recursive_mutex> lock(result_mutex_);
+    return rows && c::CurrentAccess::get().local(result_) == rows;
+}
 CollectedPlanResult::Ptr ExecutedCommandExec::execute_take(int32_t limit) const { return side_effect_result()->take(limit); }
 CollectedPlanResult::Ptr ExecutedCommandExec::execute_tail(int32_t limit) const { return side_effect_result()->tail(limit); }
 CollectedPlanResult::IteratorPtr ExecutedCommandExec::execute_to_iterator() const { return side_effect_result()->to_iterator(); }

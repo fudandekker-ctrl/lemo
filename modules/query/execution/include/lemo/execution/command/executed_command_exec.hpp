@@ -36,6 +36,7 @@ public:
     JsonFields json_fields() const override { return {}; }
     metric::SQLMetricMap metrics() const override;
     CollectedPlanResult::Ptr execute_collect() const override;
+    bool has_completed_result(CollectedPlanResult::Ptr) const;
     CollectedPlanResult::Ptr execute_take(int32_t) const override;
     CollectedPlanResult::Ptr execute_tail(int32_t) const override;
     CollectedPlanResult::IteratorPtr execute_to_iterator() const override;
