@@ -36,6 +36,50 @@ std::string partition_bytes(const std::string &hex) {
     return result;
 }
 } // namespace
+IcebergRowWriteSettings iceberg_row_write_settings(IcebergRowWriteCommand command,
+                                                    const MetadataProperties &properties) {
+    const char *name = nullptr;
+    const char *mode_key = nullptr;
+    const char *isolation_key = nullptr;
+    switch (command) {
+    case IcebergRowWriteCommand::Delete:
+        name = "DELETE";
+        mode_key = "write.delete.mode";
+        isolation_key = "write.delete.isolation-level";
+        break;
+    case IcebergRowWriteCommand::Update:
+        name = "UPDATE";
+        mode_key = "write.update.mode";
+        isolation_key = "write.update.isolation-level";
+        break;
+    case IcebergRowWriteCommand::Merge:
+        name = "MERGE";
+        mode_key = "write.merge.mode";
+        isolation_key = "write.merge.isolation-level";
+        break;
+    default:
+        throw MetadataError(MetadataErrorCode::Unsupported, "unsupported Iceberg row write command");
+    }
+    const auto property = [&](const char *key, const char *fallback) {
+        const auto found = properties.find(key);
+        auto value = found == properties.end() ? std::string(fallback) : found->second;
+        for (auto &character : value)
+            if (character >= 'A' && character <= 'Z') character += 'a' - 'A';
+        return value;
+    };
+    const auto mode_name = property(mode_key, "copy-on-write");
+    IcebergRowWriteMode mode;
+    if (mode_name == "copy-on-write") mode = IcebergRowWriteMode::CopyOnWrite;
+    else if (mode_name == "merge-on-read") mode = IcebergRowWriteMode::MergeOnRead;
+    else throw MetadataError(MetadataErrorCode::Unsupported,
+        std::string(name) + " write mode is not supported: " + mode_name);
+    const auto isolation_name = property(isolation_key, "serializable");
+    if (isolation_name == "serializable") return {mode, IcebergRowWriteIsolation::Serializable};
+    if (isolation_name == "snapshot") return {mode, IcebergRowWriteIsolation::Snapshot};
+    throw MetadataError(MetadataErrorCode::Unsupported,
+        std::string(name) + " isolation level is not supported: " + isolation_name);
+}
+
 MetadataTable resolve_metadata_table(const std::string &name, const std::string &catalog,
                                      const std::string &ns) {
     std::vector<std::string> parts;

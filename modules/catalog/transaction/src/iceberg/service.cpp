@@ -1278,31 +1278,20 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 "invalid partition file ordinal");
         return candidate_path(w,file,location,ordinal);
     }
-    enum class RowWriteIsolation { Serializable, Snapshot };
-    static RowWriteIsolation copy_on_write_isolation(const ice::TableMetadata &metadata, bool update) {
-        const auto normalize = [](std::string value) {
-            for (auto &character : value)
-                if (character >= 'A' && character <= 'Z') character += 'a' - 'A';
-            return value;
-        };
-        const auto operation = update ? "UPDATE" : "DELETE";
-        const auto mode = normalize(metadata.properties.Get(
-            update ? ice::TableProperties::kUpdateMode : ice::TableProperties::kDeleteMode));
-        if (mode != "copy-on-write")
-            throw MetadataError(MetadataErrorCode::Unsupported,
-                std::string(operation) + " write mode is not supported by the copy-on-write path: " + mode);
-        const auto isolation = normalize(metadata.properties.Get(
-            update ? ice::TableProperties::kUpdateIsolationLevel : ice::TableProperties::kDeleteIsolationLevel));
-        if (isolation == "serializable") return RowWriteIsolation::Serializable;
-        if (isolation == "snapshot") return RowWriteIsolation::Snapshot;
-        throw MetadataError(MetadataErrorCode::Unsupported,
-            std::string(operation) + " isolation level is not supported: " + isolation);
+    static IcebergRowWriteIsolation copy_on_write_isolation(const ice::TableMetadata &metadata, bool update) {
+        const auto command = update ? IcebergRowWriteCommand::Update : IcebergRowWriteCommand::Delete;
+        const auto &source = metadata.properties.configs();
+        const auto settings = iceberg_row_write_settings(command, MetadataProperties(source.begin(), source.end()));
+        if (settings.mode != IcebergRowWriteMode::CopyOnWrite)
+            throw MetadataError(MetadataErrorCode::Unsupported, std::string(update ? "UPDATE" : "DELETE") +
+                " write mode is not supported by the copy-on-write path: merge-on-read");
+        return settings.isolation;
     }
     struct WriteTarget {
         std::string location;
         std::shared_ptr<ice::PartitionSpec> spec;
         std::shared_ptr<ice::Table> base, current;
-        RowWriteIsolation row_write_isolation;
+        IcebergRowWriteIsolation row_write_isolation;
     };
     WriteTarget validate_target(const MetadataWrite &w, std::shared_ptr<SqliteStore> s,
                                 const std::shared_ptr<Warehouse> &storage) {
@@ -1337,7 +1326,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         if (!w.rewrite_files.empty())
             require((!w.rewrite_partition || bigint_identity) && base->metadata()->current_snapshot_id > 0,
                 "file rewrite requires a current snapshot and a partition value matching the table layout");
-        auto row_write_isolation = RowWriteIsolation::Serializable;
+        auto row_write_isolation = IcebergRowWriteIsolation::Serializable;
         if (w.cow_delete) {
             row_write_isolation = copy_on_write_isolation(*base->metadata(), w.cow_update);
             require(!source && !w.overwrite && !w.is_partition_overwrite(), "COW DELETE requires an unpartitioned table");
@@ -1556,7 +1545,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
                         throw MetadataError(MetadataErrorCode::Conflict, status.error().message);
                     take(std::move(status));
                 };
-                if (target.row_write_isolation == RowWriteIsolation::Serializable) {
+                if (target.row_write_isolation == IcebergRowWriteIsolation::Serializable) {
                     check_history(PartitionOverwriteHistory::ValidateAddedDataFiles(*md, start, filter, parent, table->io()));
                     check_history(PartitionOverwriteHistory::ValidateDeletedDataFiles(*md, start, filter, parent, table->io()));
                 }
@@ -1596,7 +1585,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
             auto update = take(transaction->NewOverwrite());
             if (base_snapshot > 0) update->ValidateFromSnapshot(base_snapshot);
             update->ConflictDetectionFilter(filter);
-            if (target.row_write_isolation == RowWriteIsolation::Serializable)
+            if (target.row_write_isolation == IcebergRowWriteIsolation::Serializable)
                 update->ValidateNoConflictingData();
             update->ValidateNoConflictingDeletes();
             for (const auto &file : replaced) update->DeleteFile(file);

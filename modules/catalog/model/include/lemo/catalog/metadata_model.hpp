@@ -19,6 +19,15 @@ struct MetadataTable {
     std::string catalog = "local", ns = "default", name;
 };
 using MetadataProperties = std::map<std::string, std::string>;
+enum class IcebergRowWriteCommand { Delete, Update, Merge };
+enum class IcebergRowWriteMode { CopyOnWrite, MergeOnRead };
+enum class IcebergRowWriteIsolation { Serializable, Snapshot };
+struct IcebergRowWriteSettings {
+    IcebergRowWriteMode mode;
+    IcebergRowWriteIsolation isolation;
+};
+// Use the properties of the immutable snapshot metadata selected for writing.
+IcebergRowWriteSettings iceberg_row_write_settings(IcebergRowWriteCommand, const MetadataProperties &);
 enum class MetadataViewPropertyUpdate { Merge, Replace, RefreshDefinition };
 struct MetadataViewDefinition {
     std::string sql, dialect;
