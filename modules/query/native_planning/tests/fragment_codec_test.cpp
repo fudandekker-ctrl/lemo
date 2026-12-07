@@ -1417,6 +1417,18 @@ void ordered_hash_window_contracts() {
                 (void)restore_native_task_plan(receiver,wrong);
             }
         }
+    auto retained=make("k","rank");
+    auto retained_fragment=serialize_native_fragment(owner,retained);
+    attach_native_window_lineage(retained_fragment,retained);
+    const auto retained_task=native_task_fragment(retained_fragment,{source},schema(retained,retained_fragment));
+    const std::vector<NativeOutputLineage> expected_lineage{
+        {retained_task.output_schema[0].id,{1,7}},
+        {retained_task.output_schema[1].id,{1,9}},
+        {retained_task.output_schema[2].id,{1,11}}};
+    require(retained_task.output_lineage==expected_lineage,
+        "ordered Window lost unchanged input columns or attributed the computed rank to an input");
+    (void)restore_native_task_plan(receiver,decode_native_task_fragment(encode_native_task_fragment(retained_task)));
+
     for(int invalid_wrapper=0;invalid_wrapper<3;++invalid_wrapper) {
         auto plan=make("k","rank");
         if(invalid_wrapper==1) {
@@ -1973,7 +1985,11 @@ int main(int argc, char **argv) {
             ordered_join_contracts();
             return 0;
         }
-        require(argc == 1,"expected --ordered-joins or no arguments");
+        if (argc == 2 && std::string(argv[1]) == "--ordered-windows") {
+            ordered_hash_window_contracts();
+            return 0;
+        }
+        require(argc == 1,"expected --ordered-joins, --ordered-windows, or no arguments");
         lemo::test::verify_fragment_port_contracts();
         partitioned_subquery_stability_contracts();
         partitioned_scalar_guard_roundtrip();

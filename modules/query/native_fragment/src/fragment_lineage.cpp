@@ -204,6 +204,8 @@ std::optional<NativeHashKey> retained_source_key(d::LogicalOperator &node, d::Co
     }
     if(node.type==O::LOGICAL_FILTER && node.children.size()==1)
         return retained_source_key(*node.children[0],binding,preserved_join,aggregate_lineage,window_lineage,composite_aggregate,dedup_lineage);
+    if(window_lineage && node.type==O::LOGICAL_ORDER_BY && hash_window_order_wrapper(node))
+        return retained_source_key(*node.children.front(),binding,false,false,true);
     if(dedup_lineage && node.type==O::LOGICAL_DISTINCT && node.children.size()==1) {
         if(node.Cast<d::LogicalDistinct>().distinct_type==d::DistinctType::DISTINCT_ON)return {};
         return retained_source_key(*node.children.front(),binding,false,false,false,false,true);
