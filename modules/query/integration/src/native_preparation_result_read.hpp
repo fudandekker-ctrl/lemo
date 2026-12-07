@@ -1,11 +1,11 @@
 #pragma once
-#include "lemo/duckdb/planning_connection.hpp"
 #include "lemo/executor/executor.hpp"
 #include "lemo/query/query_result.hpp"
 #include <duckdb.hpp>
 #include <duckdb/common/file_system.hpp>
 #include <duckdb/main/config.hpp>
 #include <filesystem>
+#include <memory>
 #include <stdexcept>
 
 namespace lemo::native_preparation_detail {
@@ -32,17 +32,18 @@ public:
         // this exact path; external access is disabled throughout.
         if(!path_.empty())duckdb::DBConfig::GetConfig(*database.instance).AddAllowedPath(path_.string());
         // ClientContext retains DatabaseInstance after this wrapper is gone.
-        connection_=NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+        // Reading a delivered artifact only needs the locked file-reader connection.
+        connection_=std::make_unique<duckdb::Connection>(database);
     }
-    const NativePlanningConnection &connection() const {return connection_;}
+    duckdb::Connection &connection() {return *connection_;}
     duckdb::unique_ptr<duckdb::QueryResult> read() const {
         if(path_.empty())throw std::logic_error("sealed empty preparation has no result file");
-        auto rows=connection_.get()->Query("SELECT * FROM read_parquet("+sql_string(path_.string())+")");
+        auto rows=connection_->Query("SELECT * FROM read_parquet("+sql_string(path_.string())+")");
         if(rows->HasError())rows->ThrowError();
         return rows;
     }
 private:
-    NativePlanningConnection connection_;
+    std::unique_ptr<duckdb::Connection> connection_;
     std::filesystem::path path_;
 };
 } // namespace lemo::native_preparation_detail
