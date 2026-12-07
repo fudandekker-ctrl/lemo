@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "lemo/execution/command/runnable_command.hpp"
+#include "lemo/execution/cache_manager.hpp"
 #include "lemo/catalyst/expressions/named_expression.hpp"
 #include <map>
 namespace lemo::execution::command {
@@ -240,7 +241,14 @@ public:
         : LeafRunnableCommand(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
     const std::string &path() const { return fields_.get<0>(); }
     void Trace(cppgc::Visitor *visitor) const override { LeafRunnableCommand::Trace(visitor); fields_.Trace(visitor); }
-    CollectedPlanResult::Ptr run(QueryExecutionSession::Ptr) const override { throw std::logic_error("RefreshResource LP has no enabled command consumer"); }
+    CollectedPlanResult::Ptr run(QueryExecutionSession::Ptr session) const override {
+        if (!session) throw UnsupportedQueryExecutionPath("REFRESH requires the active session cache manager");
+        const auto manager = session->cache_manager();
+        if (!manager) throw UnsupportedQueryExecutionPath("REFRESH requires the active session cache manager");
+        const auto result = CollectedPlanResult::empty(output());
+        manager->recache_by_path(session, path());
+        return result;
+    }
     std::string node_name() const override { return "RefreshResource"; }
     std::string arg_string(int32_t) const override { return code_arguments(); }
     std::string code_arguments() const override { return command::database_description_detail::json(path()); }

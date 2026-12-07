@@ -1,4 +1,5 @@
 #include "lemo/execution/command/catalog_control_descriptions.hpp"
+#include "lemo/execution/command/database_descriptions.hpp"
 #include "lemo/execution/command/create_view_command.hpp"
 #include "lemo/execution/command/resolve_view_commands.hpp"
 #include "lemo/execution/command/create_sql_function_command.hpp"
@@ -148,13 +149,13 @@ public:
 class Session final:public e::QueryExecutionSession {
     using GCArgs=std::tuple<c::QualifiedNative<c::NativeSQLConfLease>,cppgc::Member<const e::SparkPlanRDDBackend>,
         cppgc::Member<const cmd::ViewCommandHost>, cppgc::Member<const c::Analyzer>,
-        cppgc::Member<const cmd::CommandStringResultRuntime>>;
+        cppgc::Member<const cmd::CommandStringResultRuntime>, cppgc::Member<const e::CacheManagerHost>>;
     friend struct c::NodeFactory<Session>;
     static GCArgs prepare(e::PlanningOwnerAccess &access,Borrow<e::SparkPlanRDDBackend> backend,
             Borrow<cmd::ViewCommandHost> view_host = {}, Borrow<c::Analyzer> analyzer = {},
-            Borrow<cmd::CommandStringResultRuntime> string_result = {}) {
+            Borrow<cmd::CommandStringResultRuntime> string_result = {}, Borrow<e::CacheManagerHost> cache_host = {}) {
         return {c::qualify_native(c::NativeSQLConfLease::create()), access.member(backend), access.member(view_host),
-            access.member(analyzer), access.member(string_result)};
+            access.member(analyzer), access.member(string_result), access.member(cache_host)};
     }
 public:
     Session(e::PlanningOwnerAccess &access,GCArgs &&args)noexcept:QueryExecutionSession(access),fields_(std::move(args)){}
@@ -174,6 +175,9 @@ public:
     Borrow<cmd::ViewCommandHost> view_command_host() const override { return e::CurrentAccess::get().local(fields_.get<2>()); }
     Borrow<cmd::CommandStringResultRuntime> command_string_result_runtime() const override {
         return e::CurrentAccess::get().local(fields_.get<4>());
+    }
+    Borrow<e::CacheManagerHost> cache_manager_host() const override {
+        return e::CurrentAccess::get().local(fields_.get<5>());
     }
     struct Scope final:ActiveScope {
         explicit Scope(std::shared_ptr<lemo::sql::internal::SQLConf> conf):scope(std::move(conf)){}
@@ -196,7 +200,7 @@ public:
 private:
     c::PlanningFields<c::QualifiedNative<c::NativeSQLConfLease>,cppgc::Member<const e::SparkPlanRDDBackend>,
         cppgc::Member<const cmd::ViewCommandHost>, cppgc::Member<const c::Analyzer>,
-        cppgc::Member<const cmd::CommandStringResultRuntime>> fields_;
+        cppgc::Member<const cmd::CommandStringResultRuntime>, cppgc::Member<const e::CacheManagerHost>> fields_;
     mutable cppgc::Member<const c::LogicalPlan> observed_plan_;
 };
 class State final:public e::PlanningHeapObject {
@@ -1862,6 +1866,41 @@ public:
         throw std::logic_error("definition fixture has no namespace mutation");
     }
 };
+class RefreshPathFixture final : public e::CacheManagerHost {
+    using GCArgs = std::tuple<>;
+    friend struct c::NodeFactory<RefreshPathFixture>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    RefreshPathFixture(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : CacheManagerHost(access) {}
+    e::QualifiedCachePath qualify_path(SessionPtr session, const std::string &path) const override {
+        check(session == e::QueryExecutionSession::active_session(), "refresh path qualification uses the command session");
+        ++calls;
+        requested_path = path;
+        if (reject_path) throw std::invalid_argument("fixture rejected path");
+        return {"fixture-filesystem", {"qualified"}};
+    }
+    mutable int calls = 0;
+    mutable bool reject_path = false;
+    mutable std::string requested_path;
+};
+
+void refresh_resource_command_execution(Borrow<Session> original) {
+    const auto host = make<RefreshPathFixture>();
+    const auto session = make<Session>(original->native_rdd_backend(), Borrow<cmd::ViewCommandHost>{},
+        Borrow<c::Analyzer>{}, Borrow<cmd::CommandStringResultRuntime>{}, host);
+    const auto active = session->activate_query();
+    check(session->cache_manager()->is_empty(), "refresh fixture starts with an empty cache");
+    const auto strategy = make<e::BasicOperators>();
+    const auto logical = make<e::datasources::RefreshResource>("/a///b with space");
+    const auto physical = strategy->apply(logical).at(0);
+    check(host->calls == 0, "planning REFRESH does not qualify paths");
+    const auto result = physical->execute_collect();
+    check(result->row_count() == 0 && physical->execute_collect() == result && host->calls == 1 &&
+        host->requested_path == logical->path(), "REFRESH sends the original path to the cache manager once");
+    const auto failed = strategy->apply(logical).at(0);
+    host->reject_path = true;
+    rejects<std::invalid_argument>([&] { (void)failed->execute_collect(); });
+}
 class DefinitionCatalogManager final : public c::CatalogManager {
     struct GCArgs { BaseGCArgs base; };
     friend struct c::NodeFactory<DefinitionCatalogManager>;
@@ -4884,6 +4923,7 @@ void contracts(){
     drop_table_definition(session);
     truncate_table_definition(session);
     catalog_control_command_execution(session);
+    refresh_resource_command_execution(session);
     set_catalog_and_namespace_definition(session);
     drop_index_definition(session);
     create_index_definition(session);
