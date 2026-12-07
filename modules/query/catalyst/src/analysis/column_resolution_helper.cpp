@@ -34,6 +34,7 @@
 #include "lemo/catalyst/expressions/pipe_operators.hpp"
 #include "lemo/catalyst/analysis/get_column_by_ordinal.hpp"
 #include "lemo/catalyst/analysis/get_view_column_by_name_and_ordinal.hpp"
+#include "lemo/catalyst/analysis/view_resolution.hpp"
 #include "lemo/catalyst/errors/query_compilation_errors.hpp"
 #include <unordered_map>
 namespace lemo::catalyst {
@@ -79,8 +80,9 @@ Expression::Ptr ColumnResolutionHelper::resolve_expression(const Expression::Ptr
                 resolved = candidates[ordinal->ordinal()];
             } else if (const auto view = CurrentAccess::get().cast<const GetViewColumnByNameAndOrdinal>(e)) {
                 LogicalPlan::Attributes matched;
+                const auto key = ViewResolution::column_resolution_key(view->col_name());
                 for (const auto &candidate : get_candidates())
-                    if (column_resolution_settings().name_comparator(candidate->name(), view->col_name())) matched.push_back(candidate);
+                    if (ViewResolution::column_resolution_key(candidate->name()) == key) matched.push_back(candidate);
                 if (view->expected_num_candidates() < 0 || matched.size() != static_cast<size_t>(view->expected_num_candidates()))
                     throw QueryCompilationErrors::incompatible_view_schema_change_error(view->view_name(), view->col_name(),
                         view->expected_num_candidates(), matched, view->view_ddl());

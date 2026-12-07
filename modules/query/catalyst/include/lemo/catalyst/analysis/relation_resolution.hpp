@@ -32,7 +32,7 @@ struct RelationResolutionSettings {
     ParseTimestamp parse_timestamp;
     using LookupPersistentView = PlanningClosure<std::optional<CatalogTable>(const TableIdentifier &)>;
     LookupPersistentView lookup_persistent_view;
-    // The SQL ingress supplies a parsed body with the catalog's output projection.
+    // The SQL ingress supplies the parsed query. Catalyst applies the saved output schema.
     using BuildPersistentViewBody = PlanningClosure<LogicalPlan::Ptr(const CatalogTable &)>;
     BuildPersistentViewBody build_persistent_view_body;
 };

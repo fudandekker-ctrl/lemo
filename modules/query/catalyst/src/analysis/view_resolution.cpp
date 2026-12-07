@@ -5,7 +5,13 @@
 #include "lemo/catalyst/analysis/analysis_context.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
 #include "lemo/catalyst/errors/query_compilation_errors.hpp"
+#include "lemo/catalyst/analysis/get_view_column_by_name_and_ordinal.hpp"
+#include "lemo/catalyst/expressions/cast.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include <duckdb/common/string_util.hpp>
+#include <limits>
 #include <set>
+#include <unordered_map>
 namespace lemo::catalyst {
 void Analyzer::retain_resolution_configs_for_analysis(const sql::internal::SQLConf::Ptr &target,
         const sql::internal::SQLConf::Ptr &existing, const std::string &version) {
@@ -42,6 +48,56 @@ std::shared_ptr<sql::internal::SQLConf> View::effective_sql_conf(const std::map<
     }
     Analyzer::retain_resolution_configs_for_analysis(captured, active, version);
     return captured;
+}
+std::string ViewResolution::column_resolution_key(const std::string &name) {
+    return sql::internal::SQLConf::get()->case_sensitive_analysis() ? name : duckdb::StringUtil::Lower(name);
+}
+LogicalPlan::Ptr ViewResolution::project_saved_output(const CatalogTable &view, ViewSchemaMode mode, LogicalPlan::Ptr body) {
+    if (!body) throw std::logic_error("persistent view body builder returned null");
+    if (mode == ViewSchemaMode::Evolution) return body;
+    if (mode == ViewSchemaMode::Unsupported)
+        throw UnsupportedAnalysisPath("legacy persistent view schema compensation is unavailable");
+
+    const auto &fields = view.schema.fields;
+    if (fields.size() > static_cast<size_t>(std::numeric_limits<int32_t>::max()))
+        throw UnsupportedAnalysisPath("persistent view has too many columns");
+    const auto saved_count = view.properties.find("view.query.out.numCols");
+    if (saved_count != view.properties.end() && saved_count->second != std::to_string(fields.size()))
+        throw UnsupportedAnalysisPath("persistent view column counts do not match");
+
+    std::vector<std::string> query_names;
+    query_names.reserve(fields.size());
+    std::unordered_map<std::string, int32_t> counts;
+    for (size_t index = 0; index < fields.size(); ++index) {
+        if (saved_count == view.properties.end()) {
+            query_names.push_back(fields[index].name);
+        } else {
+            const auto name = view.properties.find("view.query.out.col." + std::to_string(index));
+            if (name == view.properties.end())
+                throw UnsupportedAnalysisPath("persistent view is missing a saved query column name");
+            query_names.push_back(name->second);
+        }
+        ++counts[column_resolution_key(query_names.back())];
+    }
+
+    auto access = CurrentAccess::get();
+    Project::ProjectList projection;
+    std::unordered_map<std::string, int32_t> ordinals;
+    for (size_t index = 0; index < fields.size(); ++index) {
+        const auto &field = fields[index];
+        const auto &name = query_names[index];
+        const auto key = column_resolution_key(name);
+        Expression::Ptr value = NodeFactory<GetViewColumnByNameAndOrdinal>::make(access, view.identifier.to_string(),
+            name, ordinals[key]++, counts.at(key));
+        if (mode == ViewSchemaMode::Binding)
+            value = NodeFactory<UpCast>::make(access, value, UpCast::Target{field.data_type});
+        else if (mode == ViewSchemaMode::Compensation)
+            value = NodeFactory<Cast>::make(access, value, field.data_type, CastMode::Native,
+                std::nullopt, field.type_annotations);
+        projection.push_back(NodeFactory<Alias>::make(access, value, field.name, ExprId::new_expr_id(),
+            std::vector<std::string>{}, field.metadata));
+    }
+    return NodeFactory<Project>::make(access, std::move(projection), body);
 }
 PlanningBorrow<const View> ViewResolution::resolve(PlanningBorrow<const View> view,
         const ResolveChild &resolve_child, const CheckChild &check_child) {

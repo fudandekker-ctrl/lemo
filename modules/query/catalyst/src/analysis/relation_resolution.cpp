@@ -22,7 +22,7 @@
 #include "lemo/catalyst/catalog/catalog_v2_util.hpp"
 #include "lemo/catalyst/plans/logical/data_source_v2_relation.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "lemo/catalyst/plans/logical/view.hpp"
+#include "lemo/catalyst/analysis/view_resolution.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
 namespace lemo::catalyst {
 RelationResolution::BaseGCArgs RelationResolution::prepare_base(PlanningOwnerAccess &access,PlanningBorrow<const CatalogManager> catalog,NameComparator comparator,LookupCatalogSettings settings,RelationResolutionSettings relation_settings) {
@@ -123,10 +123,10 @@ std::optional<LogicalPlan::Ptr> RelationResolution::resolve_relation(
             throw UnsupportedAnalysisPath("persistent view only supports ordinary read relations");
         if (!view->view_text)
             throw UnsupportedAnalysisPath("persistent view has no supported SQL representation");
+        const auto mode = view->view_schema_mode(sql::internal::SQLConf::get()->view_schema_binding_enabled());
         const auto body = sql::internal::SQLConf::with_existing_conf(
             View::effective_sql_conf(view->view_sql_configs(), false, view->create_version),
-            [&] { return options.build_persistent_view_body(*view); });
-        if (!body) throw std::logic_error("persistent view body builder returned null");
+            [&] { return ViewResolution::project_saved_output(*view, mode, options.build_persistent_view_body(*view)); });
         auto access = CurrentAccess::get();
         const auto loaded_view = NodeFactory<View>::make(access, *view, false, body);
         const auto alias = NodeFactory<SubqueryAlias>::make(access, parts, loaded_view);

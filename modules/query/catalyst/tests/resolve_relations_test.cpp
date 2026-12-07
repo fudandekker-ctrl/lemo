@@ -60,9 +60,11 @@ public:
     std::optional<CatalogTable> lookup_persistent_view(const TableIdentifier &requested) const override {
         if (requested.table != "persistent_view" && requested.table != "different_view") return {};
         return CatalogTable(TableIdentifier("persistent_view", "ns", "spark_catalog"), CatalogTableType::VIEW,
-            CatalogStorageFormat{}, PlanSchema{}, {}, {}, {}, "owner", 0, 0, "",
+            CatalogStorageFormat{}, PlanSchema{{{"saved_id", duckdb::LogicalType::INTEGER, false, {}, {}}}},
+            {}, {}, {}, "owner", 0, 0, "",
             {{"view.catalogAndNamespace.numParts", "2"}, {"view.catalogAndNamespace.part.0", "prod"},
-                {"view.catalogAndNamespace.part.1", "saved"}}, {}, {},
+                {"view.catalogAndNamespace.part.1", "saved"}, {"view.schemaMode", "TYPE EVOLUTION"},
+                {"view.query.out.numCols", "1"}, {"view.query.out.col.0", "id"}}, {}, {},
             "SELECT * FROM dependency", {}, {}, false, true, {}, {});
     }
 };
@@ -222,13 +224,18 @@ int main() {
             const auto view_relations = make_node<RelationResolution>(manager, exact_names(),
                 LookupCatalogSettings{}, view_settings);
             const auto view_rule = make_node<ResolveRelations>(view_relations,
-                make_closure<ViewResolution::ResolveChild>(std::tuple{view_relations},
-                    [](PlanningOwnerAccess &owner, const std::tuple<PlanningBorrow<const RelationResolution>> &captures,
-                            const Plan &body) -> Plan {
-                        const auto dependency = owner.cast<const UnresolvedRelation>(body);
-                        check(bool(dependency) && std::get<0>(captures)->expand_identifier(dependency->multipart_identifier()) ==
+                make_closure<ViewResolution::ResolveChild>(std::tuple{view_relations, references},
+                    [](PlanningOwnerAccess &owner, const std::tuple<PlanningBorrow<const RelationResolution>,
+                            PlanningBorrow<const ResolveReferences>> &captures, const Plan &body) -> Plan {
+                        const auto projection = owner.cast<const Project>(body);
+                        check(bool(projection), "Catalyst wraps the parsed definition in a saved output projection");
+                        const auto dependency = owner.cast<const UnresolvedRelation>(projection->child());
+                        const auto &relations = std::get<0>(captures);
+                        check(bool(dependency) && relations->expand_identifier(dependency->multipart_identifier()) ==
                             std::vector<std::string>{"prod", "saved", "dependency"}, "dependency uses saved view scope");
-                        return *std::get<0>(captures)->resolve_relation(dependency);
+                        const auto loaded = relations->resolve_relation(dependency);
+                        check(bool(loaded), "view dependency loads in saved scope");
+                        return std::get<1>(captures)->apply(projection->with_new_children(LogicalPlan::Children{*loaded}));
                     }),
                 make_closure<ViewResolution::CheckChild>(std::tuple{},
                     [](PlanningOwnerAccess &, const std::tuple<> &, const Plan &body) {
@@ -238,7 +245,7 @@ int main() {
             const auto view_alias = access.cast<const SubqueryAlias>(view_rule->apply(query_view));
             const auto expanded = view_alias ? access.cast<const View>(view_alias->child()) : PlanningBorrow<const View>{};
             check(bool(expanded) && expanded->resolved() && expanded->output().size() == 1 &&
-                expanded->output()[0]->name() == "id", "named persistent view exposes its resolved query");
+                expanded->output()[0]->name() == "saved_id", "expanded persistent view exposes its saved column name");
             check(AnalysisContext::get()->values().catalog_and_namespace.empty(), "view scope is restored");
             builtin->missing(false);
 

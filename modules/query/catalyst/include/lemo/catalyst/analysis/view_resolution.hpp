@@ -8,6 +8,8 @@ class ViewResolution {
 public:
     using ResolveChild = PlanningClosure<LogicalPlan::Ptr(const LogicalPlan::Ptr &)>;
     using CheckChild = PlanningClosure<void(const LogicalPlan::Ptr &)>;
+    static std::string column_resolution_key(const std::string &);
+    static LogicalPlan::Ptr project_saved_output(const CatalogTable &, ViewSchemaMode, LogicalPlan::Ptr);
     static PlanningBorrow<const View> resolve(PlanningBorrow<const View>, const ResolveChild &, const CheckChild &);
 };
 } // namespace lemo::catalyst

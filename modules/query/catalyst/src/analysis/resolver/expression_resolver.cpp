@@ -22,6 +22,7 @@
 #include "lemo/catalyst/analysis/resolver/explicitly_unsupported_resolver_feature.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
 #include "lemo/catalyst/analysis/get_view_column_by_name_and_ordinal.hpp"
+#include "lemo/catalyst/analysis/view_resolution.hpp"
 #include "lemo/catalyst/analysis/unresolved_star.hpp"
 #include "lemo/catalyst/errors/query_compilation_errors.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
@@ -110,7 +111,10 @@ Expression::Ptr ExpressionResolver::resolve(const Expression::Ptr &expression) c
         else if (const auto conditional = CurrentAccess::get().cast<const ConditionalExpression>(expression))
             result = bind_native_expression(conditional_expression_resolver()->resolve(local_self<ExpressionResolver>(), conditional));
         else if (const auto view_column = CurrentAccess::get().cast<const GetViewColumnByNameAndOrdinal>(expression)) {
-            const auto candidates = get_name_scopes()->top()->find_attributes_by_name(view_column->col_name());
+            LogicalPlan::Attributes candidates;
+            const auto key = ViewResolution::column_resolution_key(view_column->col_name());
+            for (const auto &candidate : get_name_scopes()->top()->output())
+                if (ViewResolution::column_resolution_key(candidate->name()) == key) candidates.push_back(candidate);
             if (view_column->expected_num_candidates() < 0 || candidates.size() != static_cast<size_t>(view_column->expected_num_candidates()))
                 throw QueryCompilationErrors::incompatible_view_schema_change_error(view_column->view_name(), view_column->col_name(),
                     view_column->expected_num_candidates(), candidates, view_column->view_ddl());
