@@ -16,13 +16,17 @@
  */
 #pragma once
 #include "lemo/execution/collected_plan_result.hpp"
+#include "lemo/execution/query_execution_errors.hpp"
 #include <string>
 namespace lemo::execution::command {
-// Final diagnostic/external-command result conversion, not Task value serde.
+// Completed text results for driver commands.
 class CommandStringResultRuntime : public PlanningHeapObject {
 public:
     using Ptr = PlanningBorrow<const CommandStringResultRuntime>;
     virtual CollectedPlanResult::Ptr rows(const std::vector<std::string> &) const = 0;
+    virtual CollectedPlanResult::Ptr row(const std::string &, const std::string &) const {
+        throw UnsupportedQueryExecutionPath("two-column command string result is unavailable");
+    }
 protected:
     explicit CommandStringResultRuntime(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 };

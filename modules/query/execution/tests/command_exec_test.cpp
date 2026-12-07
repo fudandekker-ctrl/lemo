@@ -1845,8 +1845,8 @@ class DefinitionCatalogManager final : public c::CatalogManager {
     }
 public:
     DefinitionCatalogManager(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : CatalogManager(access, std::move(args.base)) {}
-    Borrow<c::CatalogPlugin> current_catalog() const override { ++calls; return {}; }
-    std::vector<std::string> current_namespace() const override { ++calls; return {}; }
+    Borrow<c::CatalogPlugin> current_catalog() const override { ++calls; return v2_session_catalog(); }
+    std::vector<std::string> current_namespace() const override { ++calls; return namespace_argument; }
     void set_current_catalog(const std::string &name) const override {
         ++calls;
         catalog_argument = name;
@@ -1922,6 +1922,31 @@ void show_catalogs_command_execution(Borrow<Session> original, const lemo::Nativ
     check(batch && batch->GetValue(0, 0) == d::Value("catalog1") && batch->GetValue(0, 1) == d::Value("catalog2"),
         "SHOW CATALOGS returns the catalog names in manager order");
     cursor->close();
+}
+void show_current_namespace_command_execution(Borrow<Session> original, const lemo::NativePlanningConnection &connection) {
+    const auto manager = make<DefinitionCatalogManager>();
+    const auto analyzer = make<c::Analyzer>(manager);
+    const auto text = make<lemo::NativeCommandStringResultRuntime>(connection);
+    const auto session = make<Session>(original->native_rdd_backend(), Borrow<cmd::ViewCommandHost>{}, analyzer, text);
+    const auto active = session->activate_query();
+    const auto logical = make<cmd::ShowCurrentNamespaceCommand>();
+    const auto strategy = make<e::BasicOperators>();
+
+    const auto check_current = [&](const std::string &expected) {
+        const auto plan = strategy->apply(logical).at(0);
+        check(plan->output() == logical->output(), "SHOW CURRENT NAMESPACE preserves declared output");
+        const auto result = plan->execute_collect();
+        check(result->row_count() == 1 && result->types().size() == 2 && plan->execute_collect() == result,
+            "SHOW CURRENT NAMESPACE returns one completed two-column row");
+        auto cursor = result->to_iterator();
+        const auto batch = cursor->next();
+        check(batch->GetValue(0, 0) == d::Value("spark_catalog") && batch->GetValue(1, 0) == d::Value(expected),
+            "SHOW CURRENT NAMESPACE returns the catalog and quoted namespace separately");
+        cursor->close();
+    };
+    check_current("");
+    manager->set_current_namespace({"has.dot", "a`b", "plain"});
+    check_current("`has.dot`.`a``b`.plain");
 }
 void set_catalog_and_namespace_definition(Borrow<Session> session) {
     using Set = e::datasources::v2::SetCatalogAndNamespaceExec;
@@ -4920,6 +4945,7 @@ void contracts(){
     check(empty_exec->execute_collect()->row_count()==0&&empty_exec->output().empty(),"zero-column command has an actual completed empty result");
     text_commands(session,connection);
     show_catalogs_command_execution(session, connection);
+    show_current_namespace_command_execution(session, connection);
 }
 void retained_result(){
     e::PlanningHeapHost host;std::weak_ptr<d::Connection> connection;

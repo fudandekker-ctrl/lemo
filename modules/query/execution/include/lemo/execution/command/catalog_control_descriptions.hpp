@@ -19,6 +19,7 @@
 #include "lemo/execution/command/runnable_command.hpp"
 #include "lemo/execution/command/command_string_result.hpp"
 #include "lemo/catalyst/analysis/analyzer.hpp"
+#include "lemo/catalyst/catalog/identifier.hpp"
 #include "lemo/catalyst/expressions/named_expression.hpp"
 #include "lemo/catalyst/plans/logical/ignore_cached_data.hpp"
 namespace lemo::execution::command {
@@ -175,7 +176,23 @@ public:
     ShowCurrentNamespaceCommand(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : LeafRunnableCommand(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
     Attributes output() const override { return {CurrentAccess::get().local(fields_.get<0>()), CurrentAccess::get().local(fields_.get<1>())}; }
-    CollectedPlanResult::Ptr run(QueryExecutionSession::Ptr) const override { throw std::logic_error("ShowCurrentNamespaceCommand LP has no enabled command consumer"); }
+    CollectedPlanResult::Ptr run(QueryExecutionSession::Ptr session) const override {
+        const auto analyzer = session ? session->analyzer() : PlanningBorrow<const catalyst::Analyzer>{};
+        if (!analyzer) throw UnsupportedQueryExecutionPath("SHOW CURRENT NAMESPACE requires the active session catalog manager");
+        const auto runtime = session->command_string_result_runtime();
+        if (!runtime) throw UnsupportedQueryExecutionPath("SHOW CURRENT NAMESPACE requires a command string result runtime");
+        const auto manager = analyzer->catalog_manager();
+        const auto catalog = manager->current_catalog();
+        if (!catalog) throw std::logic_error("session catalog manager returned no current catalog");
+        auto parts = manager->current_namespace();
+        std::string qualified_namespace;
+        if (!parts.empty()) {
+            auto last = std::move(parts.back());
+            parts.pop_back();
+            qualified_namespace = catalyst::Identifier::of(std::move(parts), std::move(last))->to_string();
+        }
+        return runtime->row(catalog->name(), qualified_namespace);
+    }
     void Trace(cppgc::Visitor *visitor) const override { LeafRunnableCommand::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "ShowCurrentNamespaceCommand"; }
     std::string arg_string(int32_t) const override { return parameter_json(); }

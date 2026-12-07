@@ -19,8 +19,7 @@
 #include "lemo/cli/native_plan_result.hpp"
 #include "lemo/native_planning/planning_connection.hpp"
 namespace lemo {
-// Narrow final-text result adapter. DuckDB binds/materializes the VARCHAR
-// column. The parameter list is final text output, never a Task row codec.
+// DuckDB binds and materializes VARCHAR columns for completed driver commands.
 class NativeCommandStringResultRuntime final : public execution::command::CommandStringResultRuntime {
     using GCArgs = std::tuple<catalyst::QualifiedNative<NativePlanningConnection>>;
     friend struct catalyst::NodeFactory<NativeCommandStringResultRuntime>;
@@ -31,13 +30,22 @@ public:
     NativeCommandStringResultRuntime(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : CommandStringResultRuntime(access), fields_(std::move(args)) {}
     execution::CollectedPlanResult::Ptr rows(const std::vector<std::string> &lines) const override {
-        auto connection = fields_.get<0>().get().get();
-        auto statement = connection->Prepare("SELECT unnest(?::VARCHAR[]) AS command_output");
-        if (statement->HasError()) statement->GetErrorObject().Throw();
         duckdb::vector<duckdb::Value> values;
         for (const auto &line : lines) values.emplace_back(line);
         duckdb::vector<duckdb::Value> parameters;
         parameters.push_back(duckdb::Value::LIST(duckdb::LogicalType::VARCHAR, std::move(values)));
+        return collect("SELECT unnest(?::VARCHAR[]) AS command_output", parameters);
+    }
+    execution::CollectedPlanResult::Ptr row(const std::string &first, const std::string &second) const override {
+        duckdb::vector<duckdb::Value> parameters{duckdb::Value(first), duckdb::Value(second)};
+        return collect("SELECT ?::VARCHAR, ?::VARCHAR", parameters);
+    }
+    void Trace(cppgc::Visitor *visitor) const override { CommandStringResultRuntime::Trace(visitor); fields_.Trace(visitor); }
+private:
+    execution::CollectedPlanResult::Ptr collect(const char *sql, duckdb::vector<duckdb::Value> &parameters) const {
+        auto connection = fields_.get<0>().get().get();
+        auto statement = connection->Prepare(sql);
+        if (statement->HasError()) statement->GetErrorObject().Throw();
         auto result = statement->Execute(parameters);
         if (result->HasError()) result->ThrowError();
         std::vector<duckdb::unique_ptr<duckdb::DataChunk>> chunks;
@@ -46,8 +54,6 @@ public:
         for (auto &batch : chunks) views.emplace_back(*batch);
         return collected_native_plan_result(std::make_shared<NativeLocalRelationData>(fields_.get<0>().get(), result->GetTypes(), views));
     }
-    void Trace(cppgc::Visitor *visitor) const override { CommandStringResultRuntime::Trace(visitor); fields_.Trace(visitor); }
-private:
     catalyst::PlanningFields<catalyst::QualifiedNative<NativePlanningConnection>> fields_;
 };
 } // namespace lemo
