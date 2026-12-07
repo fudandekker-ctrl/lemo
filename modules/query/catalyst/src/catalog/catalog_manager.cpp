@@ -19,7 +19,42 @@
 #include "lemo/catalyst/catalog/supports_namespaces.hpp"
 #include "lemo/catalyst/util/attribute_name_parser.hpp"
 #include <algorithm>
+#include <locale>
+#include <regex>
+#include <string_view>
 namespace lemo::catalyst {
+namespace {
+// Spark 4.0.1 StringUtils.filterPattern supplies the alternative and wildcard rules.
+std::vector<std::regex> catalog_name_patterns(std::string_view pattern) {
+    while (!pattern.empty() && static_cast<unsigned char>(pattern.front()) <= ' ') pattern.remove_prefix(1);
+    while (!pattern.empty() && static_cast<unsigned char>(pattern.back()) <= ' ') pattern.remove_suffix(1);
+    std::vector<std::regex> patterns;
+    if (!pattern.empty()) {
+        while (!pattern.empty() && pattern.back() == '|') pattern.remove_suffix(1);
+        if (pattern.empty()) return patterns;
+    }
+    do {
+        const auto separator = pattern.find('|');
+        const auto alternative = pattern.substr(0, separator);
+        std::string expression;
+        for (const char character : alternative) {
+            if (character == '*') expression += ".*";
+            else expression += character;
+        }
+        try {
+            std::regex matcher;
+            matcher.imbue(std::locale::classic());
+            matcher.assign(expression, std::regex::ECMAScript | std::regex::icase);
+            patterns.push_back(std::move(matcher));
+        } catch (const std::regex_error &) {
+            // An invalid alternative does not affect any other alternative.
+        }
+        if (separator == std::string_view::npos) break;
+        pattern.remove_prefix(separator + 1);
+    } while (!pattern.empty());
+    return patterns;
+}
+}
 bool catalog_name_equals_ignore_case(const std::string &left, const std::string &right) {
     const auto lower = [](const std::string &text) {
         std::string value = text;
@@ -107,10 +142,18 @@ void CatalogManager::set_current_catalog(const std::string &name) const {
     v1_session_catalog()->set_current_database(settings()->default_database());
 }
 std::vector<std::string> CatalogManager::list_catalogs(std::optional<std::string> pattern) const {
-    if (pattern) throw UnsupportedMetadataOperation("StringUtils.filterPattern catalog listing");
     std::vector<std::string> names{SESSION_CATALOG_NAME};
     for (const auto &entry : fields_.get<3>()) names.push_back(entry.first);
-    std::sort(names.begin(), names.end()); names.erase(std::unique(names.begin(), names.end()), names.end());
+    std::sort(names.begin(), names.end());
+    names.erase(std::unique(names.begin(), names.end()), names.end());
+    if (pattern) {
+        const auto alternatives = catalog_name_patterns(*pattern);
+        names.erase(std::remove_if(names.begin(), names.end(), [&](const std::string &name) {
+            return std::none_of(alternatives.begin(), alternatives.end(), [&](const std::regex &matcher) {
+                return std::regex_match(name, matcher);
+            });
+        }), names.end());
+    }
     return names;
 }
 void CatalogManager::reset() const {

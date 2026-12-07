@@ -220,6 +220,13 @@ void failure_and_cache_boundaries(lemo::execution::PlanningHeapHost &host){
     host.invoke([&](PlanningOwnerAccess &access){auto fixture=access.borrow(root);
         check(fixture->counter()->value()==1 && fixture->recorded_lookups()==8,"owner-confined cache instantiates exactly once for concurrent callers");
         check(fixture->manager()->list_catalogs()==std::vector<std::string>{"parallel","spark_catalog"},"listing includes loaded catalogs only plus session, sorted and distinct");
+        check(fixture->manager()->list_catalogs("  SPARK*|[|PARA[L]LEL|SPARK_CATALOG  ") ==
+            std::vector<std::string>{"parallel", "spark_catalog"},
+            "catalog name filtering ignores invalid alternatives and preserves sorted distinct matches");
+        check(fixture->manager()->list_catalogs("PARA*") == std::vector<std::string>{"parallel"} &&
+            fixture->manager()->list_catalogs("ARA").empty() &&
+            fixture->manager()->list_catalogs("").empty(),
+            "catalog name filtering matches whole names, with optional wildcard and case folding");
         fixture->manager()->reset();check(fixture->manager()->list_catalogs()==std::vector<std::string>{"spark_catalog"},"reset clears loaded cache");
         fixture->settings()->set_v2_session_catalog_implementation("extension");
         try{fixture->manager()->catalog("spark_catalog");throw std::runtime_error("unported session extension accepted");}catch(const UnsupportedMetadataOperation &){}
