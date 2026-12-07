@@ -46,7 +46,7 @@ class CacheManager;
 class CacheManagerHost;
 namespace columnar { class CachedBatchSerializer; class CacheRuntime; }
 class MetadataOnlyQueryHost;
-namespace command { class ViewCommandHost; }
+namespace command { class CommandStringResultRuntime; class ViewCommandHost; }
 namespace datasources { class VariantScanHost; }
 namespace datasources::v2 {
 class CacheTableCommandHost;
@@ -106,6 +106,7 @@ public:
     virtual PlanningBorrow<const CacheManagerHost> cache_manager_host() const { return {}; }
     virtual PlanningBorrow<const MetadataOnlyQueryHost> metadata_only_query_host() const { return {}; }
     virtual PlanningBorrow<const command::ViewCommandHost> view_command_host() const { return {}; }
+    virtual PlanningBorrow<const command::CommandStringResultRuntime> command_string_result_runtime() const { return {}; }
     virtual PlanningBorrow<const catalyst::RuntimeFilterBackend> runtime_filter_backend() const { return {}; }
     virtual PlanningBorrow<const catalyst::ScalarSubqueryAggregateSupport> scalar_subquery_aggregate_support() const { return {}; }
     virtual PlanningBorrow<const python::PythonUDFTypeSupport> python_udf_type_support() const { return {}; }

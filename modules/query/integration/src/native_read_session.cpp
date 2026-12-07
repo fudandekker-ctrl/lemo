@@ -18,6 +18,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/cli/native_read_session.hpp"
+#include "lemo/cli/native_command_string_result.hpp"
 #include "native_read_planner_backend.hpp"
 #include "lemo/cli/native_scalar_subquery_runtime.hpp"
 #include "lemo/cli/native_in_subquery_runtime.hpp"
@@ -518,6 +519,10 @@ e::PlanningBorrow<const e::datasources::v2::CacheTableCommandHost> NativeReadSes
 }
 e::PlanningBorrow<const e::command::ViewCommandHost> NativeReadSession::view_command_host() const {
     return e::CurrentAccess::get().local(std::get<16>(fields_.get<7>()));
+}
+e::PlanningBorrow<const e::command::CommandStringResultRuntime> NativeReadSession::command_string_result_runtime() const {
+    auto access = e::CurrentAccess::get();
+    return c::NodeFactory<NativeCommandStringResultRuntime>::make(access, fields_.get<0>().get());
 }
 NativeReadSession::LogicalPtr NativeReadSession::use_cached_data(LogicalPtr normalized) const {
     (void)require_policy(fields_.get<6>());

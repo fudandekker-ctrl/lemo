@@ -63,6 +63,7 @@ public:
     execution::PlanningBorrow<const execution::CacheManagerHost> cache_manager_host() const override;
     execution::PlanningBorrow<const execution::MetadataOnlyQueryHost> metadata_only_query_host() const override;
     execution::PlanningBorrow<const execution::command::ViewCommandHost> view_command_host() const override;
+    execution::PlanningBorrow<const execution::command::CommandStringResultRuntime> command_string_result_runtime() const override;
     execution::PlanningBorrow<const execution::datasources::v2::DistributionAndOrderingResolution> write_distribution_resolution() const override;
     execution::PlanningBorrow<const execution::datasources::v2::CacheTableCommandHost> cache_table_command_host() const override;
     LogicalPtr use_cached_data(LogicalPtr) const override;

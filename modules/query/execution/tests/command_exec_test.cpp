@@ -147,12 +147,14 @@ public:
 };
 class Session final:public e::QueryExecutionSession {
     using GCArgs=std::tuple<c::QualifiedNative<c::NativeSQLConfLease>,cppgc::Member<const e::SparkPlanRDDBackend>,
-        cppgc::Member<const cmd::ViewCommandHost>, cppgc::Member<const c::Analyzer>>;
+        cppgc::Member<const cmd::ViewCommandHost>, cppgc::Member<const c::Analyzer>,
+        cppgc::Member<const cmd::CommandStringResultRuntime>>;
     friend struct c::NodeFactory<Session>;
     static GCArgs prepare(e::PlanningOwnerAccess &access,Borrow<e::SparkPlanRDDBackend> backend,
-            Borrow<cmd::ViewCommandHost> view_host = {}, Borrow<c::Analyzer> analyzer = {}) {
+            Borrow<cmd::ViewCommandHost> view_host = {}, Borrow<c::Analyzer> analyzer = {},
+            Borrow<cmd::CommandStringResultRuntime> string_result = {}) {
         return {c::qualify_native(c::NativeSQLConfLease::create()), access.member(backend), access.member(view_host),
-            access.member(analyzer)};
+            access.member(analyzer), access.member(string_result)};
     }
 public:
     Session(e::PlanningOwnerAccess &access,GCArgs &&args)noexcept:QueryExecutionSession(access),fields_(std::move(args)){}
@@ -170,6 +172,9 @@ public:
     LogicalPtr observed_plan()const{return e::CurrentAccess::get().local(observed_plan_);}
     Borrow<e::SparkPlanRDDBackend> native_rdd_backend()const override{return e::CurrentAccess::get().local(fields_.get<1>());}
     Borrow<cmd::ViewCommandHost> view_command_host() const override { return e::CurrentAccess::get().local(fields_.get<2>()); }
+    Borrow<cmd::CommandStringResultRuntime> command_string_result_runtime() const override {
+        return e::CurrentAccess::get().local(fields_.get<4>());
+    }
     struct Scope final:ActiveScope {
         explicit Scope(std::shared_ptr<lemo::sql::internal::SQLConf> conf):scope(std::move(conf)){}
         lemo::sql::internal::SQLConf::ExistingScope scope;
@@ -190,7 +195,8 @@ public:
     void Trace(cppgc::Visitor *v)const override{QueryExecutionSession::Trace(v);fields_.Trace(v);v->Trace(observed_plan_);}
 private:
     c::PlanningFields<c::QualifiedNative<c::NativeSQLConfLease>,cppgc::Member<const e::SparkPlanRDDBackend>,
-        cppgc::Member<const cmd::ViewCommandHost>, cppgc::Member<const c::Analyzer>> fields_;
+        cppgc::Member<const cmd::ViewCommandHost>, cppgc::Member<const c::Analyzer>,
+        cppgc::Member<const cmd::CommandStringResultRuntime>> fields_;
     mutable cppgc::Member<const c::LogicalPlan> observed_plan_;
 };
 class State final:public e::PlanningHeapObject {
@@ -1852,6 +1858,13 @@ public:
         namespace_argument = std::move(parts);
         mutations.emplace_back("namespace");
     }
+    std::vector<std::string> list_catalogs(std::optional<std::string> pattern) const override {
+        ++calls;
+        catalog_pattern = std::move(pattern);
+        return catalog_rows;
+    }
+    mutable std::optional<std::string> catalog_pattern;
+    std::vector<std::string> catalog_rows{"catalog1", "catalog2"};
     mutable bool reject_namespace = false;
     mutable std::vector<std::string> namespace_argument;
     mutable int calls = 0;
@@ -1888,6 +1901,27 @@ void catalog_control_command_execution(Borrow<Session> original) {
     manager->reject_namespace = true;
     rejects<c::NoSuchNamespaceException>([&] { (void)missing_plan->execute_collect(); });
     check(manager->namespace_argument == parts, "failed namespace changes propagate the catalog error");
+}
+void show_catalogs_command_execution(Borrow<Session> original, const lemo::NativePlanningConnection &connection) {
+    const auto manager = make<DefinitionCatalogManager>();
+    const auto analyzer = make<c::Analyzer>(manager);
+    const auto text = make<lemo::NativeCommandStringResultRuntime>(connection);
+    const auto session = make<Session>(original->native_rdd_backend(), Borrow<cmd::ViewCommandHost>{}, analyzer, text);
+    const auto active = session->activate_query();
+    const auto pattern = std::optional<std::string>{"Catalog*|extra"};
+    const auto logical = make<cmd::ShowCatalogsCommand>(pattern);
+    const auto plan = make<e::BasicOperators>()->apply(logical).at(0);
+    check(plan->output() == logical->output() && manager->calls == 0,
+        "SHOW CATALOGS planning retains its output and does not list catalogs");
+    const auto result = plan->execute_collect();
+    check(result->row_count() == 2 && plan->execute_collect() == result &&
+        manager->calls == 1 && manager->catalog_pattern == pattern,
+        "SHOW CATALOGS forwards the original pattern and materializes one result");
+    auto cursor = result->to_iterator();
+    const auto batch = cursor->next();
+    check(batch && batch->GetValue(0, 0) == d::Value("catalog1") && batch->GetValue(0, 1) == d::Value("catalog2"),
+        "SHOW CATALOGS returns the catalog names in manager order");
+    cursor->close();
 }
 void set_catalog_and_namespace_definition(Borrow<Session> session) {
     using Set = e::datasources::v2::SetCatalogAndNamespaceExec;
@@ -4885,6 +4919,7 @@ void contracts(){
     auto empty_exec=make<cmd::ExecutedCommandExec>(make<Run>(make<State>(empty)),session);
     check(empty_exec->execute_collect()->row_count()==0&&empty_exec->output().empty(),"zero-column command has an actual completed empty result");
     text_commands(session,connection);
+    show_catalogs_command_execution(session, connection);
 }
 void retained_result(){
     e::PlanningHeapHost host;std::weak_ptr<d::Connection> connection;
