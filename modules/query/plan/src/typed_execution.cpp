@@ -1809,8 +1809,9 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
     std::set<uint32_t> declared;
     for(const auto *stage:plan.original_stages)if(plan.historical_stages.count(stage->id)) {
         require(stage->id!=plan.result_stage && !stage->table_output && !stage->exchanges.empty() &&
-            std::all_of(stage->exchanges.begin(),stage->exchanges.end(),[](const auto &edge) { return edge.kind==ExchangeKind::Hash; }),
-            "historical Stage requires a nonterminal pure-read Hash cut");
+            std::all_of(stage->exchanges.begin(),stage->exchanges.end(),[](const auto &edge) {
+                return edge.kind==ExchangeKind::Hash || (edge.kind==ExchangeKind::Broadcast && edge.buckets==1);
+            }),"historical Stage requires a nonterminal pure-read Hash or Broadcast cut");
         declared.insert(stage->id);
     }
     require(declared==plan.historical_stages,"historical domain names a foreign Stage");

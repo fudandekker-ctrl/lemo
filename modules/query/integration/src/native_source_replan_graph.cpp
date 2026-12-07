@@ -333,8 +333,12 @@ std::unique_ptr<NativeSourceReplanPrefix> NativeSourceReplanCompilation::merge_p
             exchange.broadcast->payload});
     }
     for (const auto &entry : final_stages) for (const auto &exchange : entry.second->exchanges)
-        if (exchange.kind==ExchangeKind::Broadcast)
-            require(broadcasts.count(exchange.id),"source prefix has an unsigned Broadcast cut");
+        if (exchange.kind==ExchangeKind::Broadcast && !broadcasts.count(exchange.id)) {
+            const auto prior=before.find(entry.first);
+            require(prefix.count(entry.first) && prior!=before.end() &&
+                plan_comparison_detail::Comparison::same(*entry.second,*prior->second),
+                "source prefix has an unsigned or changed retained Broadcast cut");
+        }
     bind_registry(access,*result);
     validate_current_inputs(access);
     return result;

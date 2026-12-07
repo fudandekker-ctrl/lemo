@@ -210,10 +210,14 @@ std::optional<AdaptivePlanState::PreparedRevision> AdaptivePlanState::prepare_so
                 if(input.producer)retain(input.producer->stage_id);
         };
         for(auto id:decision.snapshot->plan().historical_stages)retain(id);
-        for(const auto &stage:next)if(!active.count(stage.first) || historical.count(stage.first))
+        for(const auto &stage:next)if(!active.count(stage.first) || historical.count(stage.first)) {
             require(previous.count(stage.first) && !revised.count(stage.first) &&
                 Comparison::same(*stage.second,*previous.at(stage.first)),
                 "source historical ancestry must preserve the complete base definition");
+            if (std::any_of(stage.second->exchanges.begin(),stage.second->exchanges.end(),
+                    [](const auto &exchange) { return exchange.kind==ExchangeKind::Broadcast; }))
+                require(source_ids.count(stage.first),"historical Broadcast requires a selected build materialization");
+        }
     }
     if (graph_replacement) {
         require(decision.task_groups.empty(), "source graph replacement is not a reducer grouping decision");

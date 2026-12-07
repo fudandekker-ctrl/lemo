@@ -407,9 +407,16 @@ e::SparkPlan::Ptr NativeAdaptiveSparkPlanExec::exchange_with_child(
         e::PlanningBorrow<const e::exchange::Exchange> plan,e::SparkPlan::Ptr child) const {
     auto shuffle = e::CurrentAccess::get().cast<const e::exchange::ShuffleExchangeLike>(plan);
     if (!registry()) return AdaptiveSparkPlanExec::exchange_with_child(plan,child);
-    if (e::CurrentAccess::get().cast<const e::exchange::BroadcastExchangeLike>(plan) && plan->child()==child)
-        return plan;
-    if (!shuffle) throw e::UnsupportedQueryExecutionPath("native source child substitution requires a lowered Hash Exchange");
+    auto access=e::CurrentAccess::get();
+    if (const auto broadcast=access.cast<const e::exchange::BroadcastExchangeLike>(plan)) {
+        if (plan->child()==child) return plan;
+        const auto read=access.cast<const a::AQEShuffleReadExec>(child);
+        if (read && read->child()==plan->child() &&
+            std::any_of(broadcast_bindings_.begin(),broadcast_bindings_.end(),[&](const auto &binding) {
+                return access.local(binding.exchange)==broadcast;
+            })) return plan; // The installed build owns its original read layout.
+    }
+    if (!shuffle) throw e::UnsupportedQueryExecutionPath("native source child substitution requires an installed Exchange input");
     return registry()->with_source_child(shuffle,child);
 }
 e::SparkPlan::Ptr NativeAdaptiveSparkPlanExec::optimize_query_stage(e::SparkPlan::Ptr plan,bool is_final_stage) const {

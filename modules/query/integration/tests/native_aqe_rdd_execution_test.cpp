@@ -1934,6 +1934,7 @@ struct CoalescedDriverFacts {
     std::vector<TaskIdentity> invalidated;
     std::shared_ptr<const ExecutionPlanSnapshot> admitted;
     std::vector<std::pair<std::shared_ptr<const ExecutionPlanSnapshot>,std::shared_ptr<const ExecutionPlanSnapshot>>> installations;
+    std::vector<std::shared_ptr<const ExecutionPlanSnapshot>> graph_installations;
 };
 class RecordedCoalescedRevision final : public NativeAdaptiveRevisionDriver {
 public:
@@ -1980,6 +1981,7 @@ public:
             ++facts_->proposals;
             if(result->decision.rule==AdaptiveRule::SourceReplan) {
                 check(result->native_job && !result->changed_computations.empty(),"graph proposal lacks native compilation");
+                pending_graph_=result->decision.snapshot;
                 return result;
             }
             check(result->decision.task_groups.size()==1 && result->sources.size()==1 && result->changed_computations.empty(),
@@ -2000,6 +2002,8 @@ public:
             "source Result precedes its installed/rejected receipt");
         facts_->installed+=installed;
         next_->finish(access,controller,base,proposed,installed);
+        if (installed && pending_graph_==proposed) facts_->graph_installations.push_back(proposed);
+        pending_graph_.reset();
         if(installed) {
             facts_->installations.push_back({std::move(base),proposed});
             facts_->admitted=std::move(proposed);
@@ -2007,7 +2011,15 @@ public:
     }
     bool validate_prepared(e::PlanningOwnerAccess &access,NativeAdaptiveSparkPlanExec::NativePtr controller,
             std::shared_ptr<const ExecutionPlanSnapshot> base,std::shared_ptr<const ExecutionPlanSnapshot> proposed) override {
-        if (facts_->reject_second_graph && facts_->admitted && controller->provisional_replan_plan()) return false;
+        if (facts_->reject_second_graph && controller->provisional_replan_plan()) {
+            const auto &plan=proposed->plan();
+            for (const auto &stage : plan.stages) if (std::find(plan.historical_stages.begin(),
+                    plan.historical_stages.end(),stage.id)!=plan.historical_stages.end())
+                for (const auto &exchange : stage.exchanges) if (exchange.kind==ExchangeKind::Broadcast) {
+                    ++facts_->broadcast_rejections;
+                    return false;
+                }
+        }
         if (facts_->reject_broadcast) for (const auto &stage : proposed->plan().stages)
             for (const auto &exchange : stage.exchanges) if (exchange.kind==ExchangeKind::Broadcast) {
                 ++facts_->broadcast_rejections;
@@ -2025,6 +2037,7 @@ private:
     std::unique_ptr<NativeAdaptiveRevisionDriver> next_;
     e::PlanningRoot<const NativeAdaptiveSparkPlanExec> controller_;
     std::shared_ptr<CoalescedDriverFacts> facts_;
+    std::shared_ptr<const ExecutionPlanSnapshot> pending_graph_;
 };
 void source_coalesced_driver(const Directory &directory,const TableDefinition &fixed,const std::string &source,
         DuckDBExecutor &oracle,const std::vector<Endpoint> &workers,e::PlanningHeapHost &heap,
@@ -3154,9 +3167,14 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
             check(oracle.query(expected).rows==0,"two-replan fixture requires an independently empty result");
             check(result.sealed_empty || oracle.query("SELECT * FROM read_parquet("+
                 sql_string(result.artifact.string())+")").rows==0,"second AQE round changed the result");
-            check(facts->installations.size()==(mode==4?2U:1U) && (mode==4 || facts->rejected>0),
-                "second source graph must install or receive an explicit rejection");
-            const auto &first=facts->installations.front().second->plan();
+            const auto first_broadcast=std::find_if(facts->graph_installations.begin(),facts->graph_installations.end(),[](const auto &version) {
+                return std::any_of(version->plan().stages.begin(),version->plan().stages.end(),[](const auto &stage) {
+                    return stage.exchanges.size()==1 && stage.exchanges.front().kind==ExchangeKind::Broadcast;
+                });
+            });
+            check(first_broadcast!=facts->graph_installations.end() && (mode==4 || facts->broadcast_rejections>0),
+                "second source graph must follow a real Broadcast installation and observe any explicit rejection");
+            const auto &first=(*first_broadcast)->plan();
             const auto &last=facts->admitted->plan();
             const auto build=std::find_if(first.stages.begin(),first.stages.end(),[](const auto &stage) {
                 return stage.exchanges.size()==1 && stage.exchanges.front().kind==ExchangeKind::Broadcast;
@@ -3164,6 +3182,14 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
             check(build!=first.stages.end() && std::any_of(last.stages.begin(),last.stages.end(),[&](const auto &stage) {
                 return stage.id==build->id && plan_comparison_detail::Comparison::same(stage,*build);
             }),"second AQE round must preserve the original Broadcast Stage domain");
+            if (mode==4) {
+                check(facts->admitted!=*first_broadcast,"second Broadcast graph must actually install");
+                const auto &query_id=facts->admitted->query();
+                const auto decoded=decode_plan(encode_plan(last,query_id),query_id);
+                check(decoded.historical_stages==last.historical_stages &&
+                    std::find(decoded.historical_stages.begin(),decoded.historical_stages.end(),build->id)!=
+                        decoded.historical_stages.end(),"historical Broadcast must survive the v26 codec");
+            }
             size_t attempts=0;
             for(const auto &attempt : coordinator.attempts()) if(attempt.identity.stage_id==build->id) {
                 check(attempt.identity.attempt_id==0 && attempt.state=="selected","second round replayed the Broadcast build");
