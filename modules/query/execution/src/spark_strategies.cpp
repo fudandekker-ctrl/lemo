@@ -487,6 +487,8 @@ BasicOperators::Candidates BasicOperators::apply(const catalyst::LogicalPlan::Pt
     }
     if (access.cast<const c::UpdateTable>(plan))
         throw UnsupportedQueryExecutionPath("UPDATE TABLE requires row-level rewrite before physical planning");
+    if (access.cast<const c::MergeIntoTable>(plan))
+        throw UnsupportedQueryExecutionPath("MERGE INTO TABLE requires row-level rewrite before physical planning");
     if(catalyst::CurrentAccess::get().cast<const c::Distinct>(plan) || catalyst::CurrentAccess::get().cast<const c::Intersect>(plan) ||
         catalyst::CurrentAccess::get().cast<const c::Except>(plan) || catalyst::CurrentAccess::get().cast<const c::ResolvedHint>(plan) ||
         (catalyst::CurrentAccess::get().cast<const c::Deduplicate>(plan) && !plan->is_streaming()))
