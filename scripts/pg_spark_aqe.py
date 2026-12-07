@@ -389,6 +389,43 @@ def _assert_branch_switches(observation, reuse_enabled):
         assert producers[0].isdisjoint(producers[1]), readers
 
 
+def _assert_static_join_aggregate(observation):
+    plan = observation.execution_plan
+    counts = task_counts(plan)
+    joins = [section for section in stage_sections(plan)
+             if '\nrequired_task_protocol 86\n' in section]
+    assert len(joins) == 1, plan
+    join_stage = int(joins[0].split()[0])
+    inputs = re.findall(r'(?m)^input_summary port (\d+) kind 2 exchange \d+ producer_stage_id (\d+)', joins[0])
+    assert len(inputs) == 2 and len({port for port, _ in inputs}) == 2, joins[0]
+    join_producers = {int(producer) for _, producer in inputs}
+
+    result = re.search(r'(?m)^result_stage (\d+)$', plan)
+    assert result, plan
+    result_stage = int(result[1])
+    reachable = {result_stage}
+    pending = [result_stage]
+    while pending:
+        for producer in producer_stages(plan, pending.pop()) - reachable:
+            reachable.add(producer)
+            pending.append(producer)
+    assert join_stage != result_stage and join_stage in reachable, plan
+    assert join_producers <= reachable and source_stages(plan), plan
+
+    selected = {}
+    for line in observation.stage_statistics.splitlines():
+        if line.startswith('stage '):
+            stage = int(line.split()[1])
+            selected[stage] = 0
+        elif line.startswith('selected '):
+            selected[stage] += 1
+    assert all(selected.get(stage) == counts[stage] > 0 for stage in reachable), (counts, selected, plan)
+    assert '"event":"adaptive_source_revision"' not in observation.events, observation.events
+    assert '"event":"adaptive_decision"' not in observation.events, observation.events
+    print(f'SPARK_STATIC_JOIN_AGGREGATE join={join_stage} result={result_stage} selected={selected}\n{plan}',
+          flush=True)
+
+
 def check_ordered_region(client, db, scan, endpoint, root, shared, grouped=False, branches=False, recovery=False, cancel=False, completion_gate=None, result_retention=False, result_read_loss=False, reuse_switch=None):
     aggregates = 'count(*),count(r.amount)' if shared else 'count(*)'
     sql = (f'SELECT l.amount,{aggregates} FROM business.orders l JOIN business.orders r '
@@ -459,6 +496,8 @@ def check_ordered_region(client, db, scan, endpoint, root, shared, grouped=False
     assert any(stage.startswith('format 26 ') and
                '\nrequired_task_protocol 86\n' in stage
                for stage in plan.split(' native_fragment\n')[1:]), plan
+    if not shared:
+        _assert_static_join_aggregate(observation)
     if reuse_switch is not None:
         _assert_branch_switches(observation, reuse_switch)
         _sync_after_result(client)

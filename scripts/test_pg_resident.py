@@ -417,7 +417,7 @@ def main():
                 master_args.extend(['--query-exchange-reuse-enabled','on'])
             if args.case == 'spark-shared-branches-reuse-off':
                 master_args.extend(['--query-exchange-reuse-enabled','off', '--query-aqe-enabled','on'])
-            if args.case in ('spark-aqe-off', 'spark-shared-branches-aqe-off'):
+            if args.case in ('spark-aqe-off', 'spark-ordered-region', 'spark-shared-branches-aqe-off'):
                 master_args.extend(['--query-aqe-enabled','off'])
             if args.case=='spark-aqe-coalesce-off':master_args.extend(['--query-aqe-rule','coalesce=off'])
         if args.case in ('distributed-global-windows','distributed-aggregates','distributed-topn','distributed-generators','distributed-order','distributed-limit'):

@@ -47,6 +47,30 @@ def run_spark_read(*, client, query, db, source_files, root, literal, failed, wo
         assert wire.startswith('LEMO_NATIVE_QUERY '), wire[:100]
         evidence.append({'sql': sql, 'rows': len(observed), 'public_columns': 3 if 'repeated_key' in sql else 2,
                          'tasks': counts, 'distributed_plan': physical})
+    # The existing SMALLINT fixture includes duplicate values, both endpoints,
+    # and NULL. Compare projected results so SQL UNKNOWN stays observable.
+    cast_sql = (
+        'SELECT id, CAST(value AS BIGINT) > 1::BIGINT AS ordinary, '
+        '1::BIGINT < CAST(value AS BIGINT) AS reversed, '
+        'CAST(value AS BIGINT) = 32767::BIGINT AS upper_endpoint, '
+        'CAST(value AS BIGINT) <= (-32768)::BIGINT AS lower_endpoint, '
+        'CAST(value AS BIGINT) IS NOT DISTINCT FROM 1::BIGINT AS null_safe, '
+        'CAST(value AS BIGINT) < 32768::BIGINT AS outside '
+        'FROM business.small_numbers'
+    )
+    reference = db.execute(cast_sql.replace('business.small_numbers', 'small_numbers')).fetchall()
+    expected = Counter((str(row[0]), *(None if value is None else 't' if value else 'f'
+                                       for value in row[1:])) for row in reference)
+    observed, errors, _, _ = client.query(cast_sql)
+    assert not errors, (cast_sql, errors)
+    assert Counter(map(tuple, observed)) == expected, (cast_sql, observed, expected)
+    explained = json.loads(query('EXPLAIN (FORMAT JSON) ' + cast_sql)[0][0])[0]
+    assert explained['Planning Path'] == 'native' and explained['Fallback'].startswith('disabled'), explained
+    physical = explained['Distributed Plan']
+    assert 'Spark SQLExecutionRDD' in physical, physical
+    print(f'SPARK_CAST_COMPARISON_PLAN rows={len(observed)}\n{physical}', flush=True)
+    evidence.append({'sql': cast_sql, 'rows': len(observed), 'public_columns': 7,
+                     'tasks': task_counts(physical), 'distributed_plan': physical})
     aggregate_queries = [
         ('SELECT count(*) AS row_count FROM business.orders', False, 1),
         ('SELECT count(*) AS row_count FROM business.orders '

@@ -1248,6 +1248,68 @@ PlanningBorrow<const c::LocalRelationData> native_data(NativePlanningConnection 
     for (auto &chunk : chunks) refs.push_back(*chunk);
     return catalyst_local_relation_data(std::make_shared<NativeLocalRelationData>(lease, types, refs));
 }
+// Exercise the native batch with its ordinary services and SQLConf exclusion.
+void unwrap_integer_comparison_default_profile(Fixture &f) {
+    const auto original_exclusions = *f.conf->optimizer_excluded_rules();
+    const std::string rule = "org.apache.spark.sql.catalyst.optimizer.UnwrapCastInBinaryComparison";
+    auto enabled_exclusions = original_exclusions;
+    const auto entry = enabled_exclusions.find(rule + ",");
+    check(entry != std::string::npos, "fixture explicitly excludes comparison unwrapping");
+    enabled_exclusions.erase(entry, rule.size() + 1);
+
+    const auto source = f.scan({TypeKind::Integer});
+    const auto key = source->output()[0];
+    CatalystExpressionCompiler compiler(*f.connection, c::AttributeSeq(source->output()));
+    const auto widened = compiler.bind_cast(node<c::Cast>(key, d::LogicalType::BIGINT, c::CastMode::Native));
+    const auto attempted = compiler.bind_cast(node<c::Cast>(key, d::LogicalType::BIGINT, c::CastMode::Try));
+    const auto literal = node<c::Literal>(d::Value::BIGINT(2));
+
+    for (bool enabled : {false, true}) {
+        f.conf->set_conf_string("spark.sql.optimizer.excludedRules",
+            enabled ? enabled_exclusions : original_exclusions);
+        auto optimizer = node<e::SparkOptimizer>(f.manager, f.session, f.extensions, f.settings());
+        const auto optimized_expression = [&](const c::Expression::Ptr &expression) {
+            auto optimized = optimizer->execute(project(expression, source));
+            validate_native_optimizer_read_plan(*f.connection, optimized, c::OptimizerReadPhase::After);
+            const auto projection = cast_node<const c::Project>(optimized);
+            check(bool(projection), "comparison remains a projected result");
+            const auto alias = cast_node<const c::Alias>(projection->project_list().front());
+            check(bool(alias), "comparison preserves its output alias");
+            return alias->child();
+        };
+        for (bool reversed : {false, true}) {
+            const c::Expression::Ptr left = reversed ? c::Expression::Ptr(literal) : c::Expression::Ptr(widened);
+            const c::Expression::Ptr right = reversed ? c::Expression::Ptr(widened) : c::Expression::Ptr(literal);
+            const std::vector<PlanningBorrow<const c::BinaryComparison>> comparisons{
+                node<c::EqualTo>(left, right),
+                node<c::EqualNullSafe>(left, right),
+                node<c::GreaterThan>(left, right),
+                node<c::GreaterThanOrEqual>(left, right),
+                node<c::LessThan>(left, right),
+                node<c::LessThanOrEqual>(left, right),
+            };
+            for (const auto &request : comparisons) {
+                const auto comparison = compiler.bind_comparison(request);
+                const auto result = cast_node<const c::BinaryComparison>(optimized_expression(comparison));
+                check(result && typeid(*result) == typeid(*comparison),
+                    "in-range integer widening preserves the comparison operator");
+                const auto type = enabled ? d::LogicalType::INTEGER : d::LogicalType::BIGINT;
+                check(result->left()->data_type() == type && result->right()->data_type() == type,
+                    "comparison operands narrow only when unwrapping is enabled");
+                const auto constant = cast_node<const c::Literal>(reversed ? result->left() : result->right());
+                const auto input = reversed ? result->right() : result->left();
+                check(constant && constant->value() == (enabled ? d::Value::INTEGER(2) : d::Value::BIGINT(2)) &&
+                    (enabled ? input->fast_equals(*key) : bool(cast_node<const c::Cast>(input))),
+                    "comparison preserves operand order and narrows the original constant");
+            }
+        }
+        const auto try_comparison = compiler.bind_comparison(node<c::GreaterThan>(attempted, literal));
+        const auto result = cast_node<const c::GreaterThan>(optimized_expression(try_comparison));
+        const auto retained = result ? cast_node<const c::Cast>(result->left()) : PlanningBorrow<const c::Cast>{};
+        check(retained && retained->is_try_cast(), "TRY_CAST is outside the comparison rewrite domain");
+    }
+    f.conf->set_conf_string("spark.sql.optimizer.excludedRules", original_exclusions);
+}
 // Spark 4.0.1 SimplifyCastsSuite: every source branch reaches the actual
 // default services and both read proofs, including the excluded-rule path.
 void simplify_casts_default_profile(Fixture &f) {
@@ -1738,8 +1800,18 @@ void cbo_configuration_profile(Fixture &f) {
             settings.services->values().join_reorder.star_schema.statistics.cbo_enabled==enabled.first &&
             settings.services->values().reorder_join.star_schema.statistics.cbo_enabled==enabled.first,
             "all first statistics consumers must share the query CBO snapshot");
-        auto plan=make_plan();auto optimizer=node<e::SparkOptimizer>(f.manager,f.session,f.extensions,settings);
-        const auto result=optimizer->execute(plan);
+        const auto plan = make_plan();
+        if (enabled.first) {
+            const auto &statistics = settings.services->values().join_reorder.star_schema.statistics;
+            const auto inputs = plan->left()->children();
+            check(inputs[0]->stats(statistics).row_count == c::BigInt(10000) &&
+                inputs[1]->stats(statistics).row_count == c::BigInt(100) &&
+                plan->right()->stats(statistics).row_count == c::BigInt(1),
+                "fixed scan reports reach the LP statistics consumed by join reorder");
+        }
+        auto optimizer = node<e::SparkOptimizer>(f.manager, f.session, f.extensions, settings);
+        validate_native_optimizer_read_plan(*f.connection, plan, c::OptimizerReadPhase::Before);
+        const auto result = optimizer->execute(plan);
         validate_native_optimizer_read_plan(*f.connection,result,c::OptimizerReadPhase::After);
         check(same_output(result,plan),"CBO changed ordered public output identity");
         check(searches->value()==(enabled.first && enabled.second?1U:0U),"default DP must require both independent switches");
@@ -1773,8 +1845,15 @@ void cbo_configuration_profile(Fixture &f) {
     validate_native_optimizer_read_plan(*f.connection,star_optimizer->execute(make_plan()),c::OptimizerReadPhase::After);
     check(star_searches->value()==1,"star filter with unknown column statistics must keep ordinary DP enumeration");
     star_searches->reset();
-    validate_native_optimizer_read_plan(*f.connection,star_optimizer->execute(make_plan(false)),c::OptimizerReadPhase::After);
-    check(star_searches->value()==0,"unknown fixed source rows must retain conservative no-search behavior");
+    const auto unknown_plan = make_plan(false);
+    const auto &statistics = star_settings.services->values().join_reorder.star_schema.statistics;
+    check(!unknown_plan->right()->stats(statistics).row_count,
+        "a stored row value without rows_known must remain unknown in LP statistics");
+    validate_native_optimizer_read_plan(*f.connection, unknown_plan, c::OptimizerReadPhase::Before);
+    const auto conservative = star_optimizer->execute(unknown_plan);
+    validate_native_optimizer_read_plan(*f.connection, conservative, c::OptimizerReadPhase::After);
+    check(star_searches->value() == 0, "unknown fixed source rows must retain conservative no-search behavior");
+    check(same_output(conservative, unknown_plan), "unknown source rows must preserve ordered public output identity");
     const auto frozen=f.settings();
     auto optimizer=node<e::SparkOptimizer>(f.manager,f.session,f.extensions,frozen);
     for(const auto &change:std::vector<std::pair<std::string,std::string>>{
@@ -1869,7 +1948,7 @@ int main(int argc, char **argv) {
             if (cte_only) { materialized_cte_boundary(fixture); return; }
             if (diagnostics_only) { optimizer_diagnostic_contract(fixture); return; }
             if (subquery_only) { subquery_optimizer_boundary(fixture); recursive_domain_join_boundary(fixture); return; }
-            materialized_cte_boundary(fixture); original_default_chain(fixture); optimize_in_default_profile(fixture); simplify_casts_default_profile(fixture); case_conversion_default_profile(fixture); combine_concats_default_profile(fixture); like_simplification_default_profile(fixture); decimal_sum_profile(fixture); json_pruning_profile(fixture); window_profile(fixture); union_profile(fixture); coalesce_profile(fixture); expand_profile(fixture); limit_profile(fixture); mixed_aggregate_filter_profile(fixture); count_one_shuffle_profile(fixture); inner_join_profile(fixture); sort_profile(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
+            materialized_cte_boundary(fixture); original_default_chain(fixture); optimize_in_default_profile(fixture); simplify_casts_default_profile(fixture); unwrap_integer_comparison_default_profile(fixture); case_conversion_default_profile(fixture); combine_concats_default_profile(fixture); like_simplification_default_profile(fixture); decimal_sum_profile(fixture); json_pruning_profile(fixture); window_profile(fixture); union_profile(fixture); coalesce_profile(fixture); expand_profile(fixture); limit_profile(fixture); mixed_aggregate_filter_profile(fixture); count_one_shuffle_profile(fixture); inner_join_profile(fixture); sort_profile(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
             real_local_relation(fixture); local_materialization_profile(fixture); json_round_trip_profile(fixture); cbo_configuration_profile(fixture); factory_contract(fixture);
             });
             if (!subquery_only && !diagnostics_only && !scan_only && !cte_only) factory_lifetime_contract(heap,ansi);

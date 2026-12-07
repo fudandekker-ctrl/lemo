@@ -30,8 +30,12 @@
 #include "lemo/execution/adaptive/adaptive_rules_holder.hpp"
 #include "native_query_services_fixture.hpp"
 #include "lemo/execution/experimental_methods.hpp"
+#include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
+#include "lemo/execution/exchange/validate_requirements.hpp"
+#include "lemo/execution/joins/shuffled_join.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/native_planning/fixed_scan.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/catalyst/catalog/catalog_manager.hpp"
 #include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include "lemo/catalyst/analysis/analyzer.hpp"
@@ -40,6 +44,7 @@
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/binary_comparison.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/table/parquet.hpp"
 #include "lemo/storage/storage.hpp"
@@ -226,9 +231,9 @@ public:
     SplitCounter(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : PlanningHeapObject(access) {}
     mutable int value = 0;
 };
-LP input(const TableDefinition &fixed, Borrow<SplitCounter> splits) {
+LP fixed_relation(const std::string &name, const TableDefinition &fixed, Borrow<SplitCounter> splits) {
     auto access = e::CurrentAccess::get();
-    BoundRelation descriptor{9,"orders","o",fixed};
+    BoundRelation descriptor{9, name, "o", fixed};
     descriptor.definition.files.clear(); descriptor.definition.object_uris.clear();
     descriptor.definition.file_statistics.clear(); descriptor.definition.file_row_groups.clear();
     using Capture = std::tuple<Borrow<SplitCounter>>;
@@ -238,9 +243,13 @@ LP input(const TableDefinition &fixed, Borrow<SplitCounter> splits) {
             for (auto &part : parts) part.id = 70 + part.id*9;
             return parts;
         });
-    auto provider = make_native_fixed_read_builder(access, {{"orders",fixed}}, split);
+    auto provider = make_native_fixed_read_builder(access, {{name, fixed}}, split);
     auto table = make<NativeQueryTable>(descriptor, provider);
-    auto source = c::DataSourceV2Relation::create(access, table);
+    return c::DataSourceV2Relation::create(access, table);
+}
+
+LP input(const TableDefinition &fixed, Borrow<SplitCounter> splits) {
+    auto source = fixed_relation("orders", fixed, splits);
     auto columns = source->output();
     auto filter = make<c::Filter>(make<c::IsNotNull>(columns[0]), source);
     return make<c::Project>(c::Project::ProjectList{
@@ -745,6 +754,67 @@ void actual_query_execution(const Directory &directory) {
     check(owner.catalog->namespace_calls == 0, "fully bound read never fabricates or requests namespace metadata");
     check(!NativeReadSession::active_session(), "all QueryExecution activation scopes restored no active Session");
 }
+void cbo_physical_preparation(const Directory &directory) {
+    for (const auto &[rows_known, reorder] : {std::pair{true, true}, std::pair{false, true}, std::pair{true, false}}) {
+        Owner owner(directory.path / "cbo-tasks");
+        owner.conf->set_conf_string("spark.sql.cbo.enabled", "true");
+        owner.conf->set_conf_string("spark.sql.cbo.joinReorder.enabled", reorder ? "true" : "false");
+        owner.conf->set_conf_string("spark.sql.autoBroadcastJoinThreshold", "-1");
+        owner.conf->set_conf_string("spark.sql.adaptive.enabled", "false");
+        auto session = owner.session();
+        auto splits = make<SplitCounter>();
+        const auto relation = [&](const std::string &name, uint64_t rows, bool known) {
+            TableDefinition fixed({directory.path / (name + ".parquet")}, {{7, "key", {TypeKind::BigInt}, false}});
+            TableStatistics statistics;
+            statistics.rows = rows;
+            statistics.rows_known = known;
+            fixed.statistics = statistics;
+            return fixed_relation(name, fixed, splits);
+        };
+        const auto large = relation("cbo_large", 10000, true);
+        const auto medium = relation("cbo_medium", 100, true);
+        const auto small = relation("cbo_small", 1, rows_known);
+        const c::LogicalPlan::Attributes keys{large->output()[0], medium->output()[0], small->output()[0]};
+        CatalystExpressionCompiler compiler(*session->connection(), c::AttributeSeq(keys));
+        const auto first = compiler.bind_equality(make<c::EqualTo>(keys[0], keys[1]));
+        const auto second = compiler.bind_equality(make<c::EqualTo>(keys[1], keys[2]));
+        const auto inner = make<c::Join>(large, medium, make<c::Inner>(), first);
+        const auto query = session->execute_plan(make<c::Join>(inner, small, make<c::Inner>(), second));
+
+        const auto optimized = query->optimized_plan();
+        const auto join_output = [](const auto &node, const auto &left, const auto &right) {
+            return node->output().size() == 2 && node->output_set().contains(*left) &&
+                node->output_set().contains(*right);
+        };
+        auto access = e::CurrentAccess::get();
+        c::LogicalPlan::Attributes intermediate;
+        const bool has_intermediate = optimized->exists([&](const LP &node) {
+            if (!access.cast<const c::Join>(node) || node->output().size() != 2) return false;
+            intermediate = node->output();
+            return true;
+        });
+        check(has_intermediate, "optimized plan must contain an intermediate Join");
+        if (rows_known && reorder)
+            check((intermediate[0]->expr_id() == keys[1]->expr_id() && intermediate[1]->expr_id() == keys[2]->expr_id()) ||
+                (intermediate[0]->expr_id() == keys[2]->expr_id() && intermediate[1]->expr_id() == keys[1]->expr_id()),
+                "CBO must select the smaller intermediate Join");
+        const auto prepared = query->executed_plan();
+        check(prepared->exists([&](const e::SparkPlan::Ptr &node) {
+            return access.cast<const e::joins::ShuffledJoin>(node) && join_output(node, intermediate[0], intermediate[1]);
+        }), "physical preparation must honor the optimized intermediate Join");
+        check(prepared->exists([&](const e::SparkPlan::Ptr &node) {
+            return bool(access.cast<const e::exchange::ShuffleExchangeExec>(node));
+        }) && e::exchange::ValidateRequirements::validate(*prepared),
+            "every CBO mode must supply the required Shuffle, distribution and ordering");
+        const auto output = prepared->output();
+        check(output.size() == keys.size(), "physical preparation must preserve the public output width");
+        for (size_t index = 0; index < keys.size(); ++index)
+            check(output[index]->expr_id() == keys[index]->expr_id(),
+                "physical preparation must preserve the order and identity of public fields");
+        check(splits->value == 0, "physical preparation must not enumerate fixed source splits");
+    }
+}
+
 void scopes_and_owners(const Directory &directory) {
     Owner owner(directory.path/"scope-tasks");
     auto session = owner.session();
@@ -869,7 +939,7 @@ int main() {
         e::PlanningHeapHost host;
         host.invoke([&](e::PlanningOwnerAccess &) {
             auto root = util::ThreadContext::bind_root(); test::initialize_planner_conf();
-            analyzer_session_extensions(directory); adaptive_session_dependencies(directory); actual_query_execution(directory); scopes_and_owners(directory);
+            analyzer_session_extensions(directory); adaptive_session_dependencies(directory); actual_query_execution(directory); cbo_physical_preparation(directory); scopes_and_owners(directory);
         });
         analyzer_extensions_lifetime(directory); session_and_connection_lifetime(directory);
         directory.success = true;
