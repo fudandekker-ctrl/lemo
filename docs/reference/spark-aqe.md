@@ -1896,3 +1896,14 @@ MapRange 和分块 Join 通过[现有 Master offer 路径](../design/master.md#s
 终端 Rebalance 上的 Project／Filter 可使用实际 SubqueryExec 的单列、两行上限标量子查询。Prepared services 用现有物理子查询和 ExprId 装配 PlanAdaptiveSubqueries，并通过同一 controller 的 [ReuseAdaptiveSubquery](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/ReuseAdaptiveSubquery.scala#L34) 选取共享代表。Exchange 前缀完成后，现有独立收集 Job 只准备代表一次，复用节点由原代表读取发布结果，各标量仍保留自身 ExprId 和输出绑定。关闭复用后分别收集。准备失败沿原异常出口关闭待处理的 prepared action，SQLSTATE 仍由原标量收集处理。Exchange producer 内的标量、IN／DPP、子查询内部的自适应阶段与跨查询复用仍是独立范围。
 
 固定 Spark 的 AdaptiveQueryExecSuite 的 Subquery reuse 及关闭复用分支已核读。Lemo 网络夹具加入重复标量的开关对照，断言收集 Job 数从两次降为一次、Result 保持结果袋。未编译或运行。
+
+
+### 动态 Join 的生产消费与验收
+
+实际 Shuffle 发布进入 LogicalQueryStage 后，[DynamicJoinSelection](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp) 从该 Stage 的 MapStats 推导提示。JoinSelectionHelper 消费 NO_BROADCAST_HASH、PREFER_SHUFFLE_HASH 和 SHUFFLE_HASH，生成的候选由现有 source graph 安装链处理。核对固定 Spark 4.0.1 的 [DynamicJoinSelection](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/DynamicJoinSelection.scala)：advisory 与逐桶上限同时满足时才偏好 SHJ，已有明确 hint 优先。现有规则级断言覆盖小桶和稀疏区。网络夹具新增从实际 SMJ 起步的阈值开关对照，检查是否安装 SHJ、保持一次 Result 提交并比对结果袋。未编译或运行。广播抑制及组合提示仍缺同等级网络验收。
+
+### DPP 与缓存 QueryStage 的生产消费者
+
+DPP 已有逻辑插入、普通与自适应物理改写，以及 DynamicPruningExpression 子表达式的本地编译。分区裁剪需要实际扫描消费。当前 [BatchScanExec](../../modules/query/execution/src/datasources/v2/batch_scan_exec.cpp) 仍明确拒绝非空 runtime filters，固定文件 native 输入也没有生成 DPP 分区裁剪证据。Spark 的 [BatchScanExec](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/BatchScanExec.scala#L60) 先向声明 SupportsRuntimeV2Filtering 的 connector 下推过滤，再重新计划输入分区并校验原分区合同。Lemo 的最小生产切片是对一个实际 connector 接通已准备子查询、runtime filter 与分区重装，并验证空域、分区身份和关闭时等价结果。按行求值和标量收集均不能提供这项裁剪证据。
+
+缓存 QueryStage 已实现已加载快速完成与冷缓存等待两个分支。Lemo 的冷缓存分支要求实际 baseCacheRDD 和全分区异步提交，生产 NativeAdaptivePlanServices 尚未供给 handler，仓库里的 CacheRuntime 实现为测试夹具。Spark 的 [TableCacheQueryStageExec](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/QueryStageExec.scala#L264) 通过原 SparkContext 提交全部缓存分区，由真实物化完成推动阶段更新。此处的前置工作是接通真实缓存 runtime 的持久化、分区执行和完成发布，由原 CacheManager 继续拥有登记失效。现有 Shuffle 选中输出或扫描统计均不能签发缓存完成。

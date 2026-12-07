@@ -37,6 +37,7 @@
 #include "lemo/execution/sort_exec.hpp"
 #include "lemo/execution/spark_strategies.hpp"
 #include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
+#include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/joins/broadcast_hash_join_exec.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "lemo/plan/shared_shuffle.hpp"
@@ -1903,6 +1904,7 @@ struct CoalescedDriverFacts {
     bool reject_second_graph=false;
     bool reject_live_broadcast_graph=false;
     bool result_has_broadcast=false;
+    bool result_has_shuffled_hash=false;
     bool result_has_sort_aggregate=false;
     size_t broadcast_rejections=0;
     std::exception_ptr error;
@@ -1937,6 +1939,9 @@ public:
         const bool supported=next_->result_submitted(access,controller,record);
         facts_->result_has_broadcast=record->stage()->plan()->exists([&](const auto &node) {
             return bool(access.cast<const e::joins::BroadcastHashJoinExec>(node));
+        });
+        facts_->result_has_shuffled_hash=record->stage()->plan()->exists([&](const auto &node) {
+            return bool(access.cast<const e::joins::ShuffledHashJoinExec>(node));
         });
         facts_->result_has_sort_aggregate=record->stage()->plan()->exists([&](const auto &node) {
             return bool(access.cast<const e::aggregate::SortAggregateExec>(node));
@@ -3429,7 +3434,7 @@ void source_result_driver(const Directory &directory,const TableDefinition &fixe
     factory={};execution.reset();heap.collect();check(runtime_probe.expired(),"source Result factory/driver roots must release their Session Runtime");
 }
 
-void source_skew_join_replan(const Directory &directory,const std::vector<Endpoint> &workers) {
+void source_shuffle_join_replan(const Directory &directory,const std::vector<Endpoint> &workers) {
     DuckDBExecutor oracle((directory.path/"skew-join-oracle").string());
     const auto lhs=directory.path/"skew-join-left.parquet",rhs=directory.path/"skew-join-right.parquet";
     oracle.query("COPY (SELECT * FROM (VALUES (1::BIGINT,10::BIGINT),(1,NULL),(1,30)) t(key,value)) TO "+
@@ -3442,9 +3447,12 @@ void source_skew_join_replan(const Directory &directory,const std::vector<Endpoi
         return "read_parquet(["+file+","+file+","+file+"])";
     };
     const auto expected="SELECT l.value,r.value FROM "+repeated_scan(lhs)+" l JOIN "+repeated_scan(rhs)+" r ON l.key=r.key";
-    enum class Scenario { Disabled, Installed, Rejected, LostBlock };
-    for (const auto scenario : {Scenario::Disabled,Scenario::Installed,Scenario::Rejected,Scenario::LostBlock}) {
+    enum class Scenario { Disabled, Installed, Rejected, LostBlock, DynamicOff, DynamicHash };
+    for (const auto scenario : {Scenario::Disabled,Scenario::Installed,Scenario::Rejected,Scenario::LostBlock,
+            Scenario::DynamicOff,Scenario::DynamicHash}) {
         const bool installed=scenario==Scenario::Installed || scenario==Scenario::LostBlock;
+        const bool dynamic=scenario==Scenario::DynamicOff || scenario==Scenario::DynamicHash;
+        const bool dynamic_hash=scenario==Scenario::DynamicHash;
         const auto name="source-skew-join-"+std::to_string(int(scenario));
         auto facts=std::make_shared<CoalescedDriverFacts>();
         facts->reject_skew_join=scenario==Scenario::Rejected;
@@ -3459,7 +3467,11 @@ void source_skew_join_replan(const Directory &directory,const std::vector<Endpoi
         conf->set_conf_string("spark.sql.adaptive.enabled","true");
         conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled","false");
         conf->set_conf_string("spark.sql.adaptive.localShuffleReader.enabled","false");
-        conf->set_conf_string("spark.sql.adaptive.skewJoin.enabled",scenario==Scenario::Disabled?"false":"true");
+        conf->set_conf_string("spark.sql.adaptive.skewJoin.enabled",dynamic || scenario==Scenario::Disabled?"false":"true");
+        if (dynamic) {
+            conf->set_conf_string("spark.sql.adaptive.nonEmptyPartitionRatioForBroadcastJoin","0");
+            conf->set_conf_string("spark.sql.adaptive.maxShuffledHashJoinLocalMapThreshold",dynamic_hash?"64MB":"0");
+        }
         conf->set_conf_string("spark.sql.adaptive.skewJoin.skewedPartitionThresholdInBytes","1");
         conf->set_conf_string("spark.sql.adaptive.advisoryPartitionSizeInBytes","1");
         auto query=test::scan_query_fixture("skew_left",left);
@@ -3477,13 +3489,18 @@ void source_skew_join_replan(const Directory &directory,const std::vector<Endpoi
             NativeReadPlanningConfiguration value;
             value.source_coalesced_aqe=true;
             auto &join=value.session.planner.join_selection.join_selection;
-            join.testing=true;join.force_apply_shuffled_hash_join="true";
+            join.testing=!dynamic;
+            join.force_apply_shuffled_hash_join=dynamic?"false":"true";
+            join.prefer_sort_merge_join=true;
             join.auto_broadcast_join_threshold=-1;join.num_shuffle_partitions=4;
             value.session.preparations.requirements.num_shuffle_partitions=4;
             value.session.preparations.requirements.default_num_shuffle_partitions=4;
-            value.decorate_source_revision=[facts](NativeAdaptiveRevisionDriverFactory next) {
-                return [facts,next=std::move(next)](auto &access,auto controller,auto base) {
+            value.decorate_source_revision=[facts,dynamic](NativeAdaptiveRevisionDriverFactory next) {
+                return [facts,dynamic,next=std::move(next)](e::PlanningOwnerAccess &access,auto controller,auto base) {
                     facts->result_stage=base->plan().result_stage;
+                    if (dynamic) check(controller->input_plan()->exists([&](const auto &node) {
+                        return bool(access.cast<const e::joins::SortMergeJoinExec>(node));
+                    }),"dynamic Join must begin with an actual SortMergeJoin");
                     return std::make_unique<RecordedCoalescedRevision>(access,controller,std::move(base),facts,next);
                 };
             };
@@ -3533,6 +3550,12 @@ void source_skew_join_replan(const Directory &directory,const std::vector<Endpoi
         check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+
             ") (SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
             "source Skew Join changed the result bag");
+        if (dynamic) {
+            check(facts->result_has_shuffled_hash==dynamic_hash &&
+                    facts->graph_installations.size()==size_t(dynamic_hash) && facts->submitted==1,
+                "published MapStats must drive the selected native Join strategy");
+            continue;
+        }
         check(facts->graph_installations.size()==size_t(installed) && facts->submitted==1,
             "source Skew Join must honor its rule and installation receipt");
         if (scenario==Scenario::Rejected) check(facts->proposals==1 && facts->installed==0,
@@ -3582,7 +3605,7 @@ void run(const Directory &directory,bool source_graph_only=false,bool graph_loss
         if(!graph_loss) {
             source_empty_graph_application(directory,fixed,source,workers);
             source_broadcast_join_replan(directory,fixed,source,workers);
-            source_skew_join_replan(directory,workers);
+            source_shuffle_join_replan(directory,workers);
         }
         source_chained_application_entry(directory,fixed,source,oracle,workers,true,graph_loss);
         return;
