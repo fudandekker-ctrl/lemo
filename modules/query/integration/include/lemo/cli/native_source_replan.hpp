@@ -56,6 +56,11 @@ public:
     const std::vector<uint32_t> &retired_stages() const { return retired_; }
     bool read_specs_replayed() const { return read_specs_replayed_; }
     const std::vector<EmptyReducerPadding> &empty_reducer_padding() const { return padding_; }
+    struct BroadcastBinding {
+        execution::PlanningRoot<const execution::SparkPlan> exchange;
+        NativeResultPlanBinding::BroadcastCut cut;
+    };
+    const std::vector<BroadcastBinding> &broadcast_bindings() const { return broadcasts_; }
     std::vector<NativeSourceShuffleStageRegistry::ReplanBinding> registry_bindings(execution::PlanningOwnerAccess &) const;
 private:
     friend class NativeSourceReplanCompilation;
@@ -77,6 +82,7 @@ private:
     };
     execution::PlanningDispatcher owner_;
     std::vector<BoundShuffle> bindings_;
+    std::vector<BroadcastBinding> broadcasts_;
 };
 
 // Compile-only product owned by the external native revision driver. Explicit
@@ -143,6 +149,7 @@ private:
     struct Exchange {
         execution::PlanningRoot<const execution::SparkPlan> source;
         execution::PlanningRoot<const execution::PlanningRDD> reader;
+        std::optional<NativeResultPlanBinding::BroadcastCut> broadcast;
     };
     struct CacheProbe {
         execution::PlanningRoot<const execution::SparkPlan> key, stage;

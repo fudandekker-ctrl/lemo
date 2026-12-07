@@ -57,6 +57,8 @@ LoweredReplan lower_source_replan(e::PlanningOwnerAccess &access,NativeAdaptiveS
         if (controller->registry()->has_admitted_shuffle(b.exchange)) frozen.insert(b.producer_stage);
     for (const auto &entry : sources) frozen.insert(entry.first);
     auto prefix=compilation->merge_prefix(access,*job,std::vector<uint32_t>(frozen.begin(),frozen.end()),identities);
+    if (!prefix->broadcast_bindings().empty())
+        throw e::UnsupportedQueryExecutionPath("source graph installation has no Broadcast completion binding");
     auto registry=controller->registry()->prepare_revision(*prefix);
     compilation->validate_prefix(access,*prefix);
     SourceAdaptiveRevision revision;

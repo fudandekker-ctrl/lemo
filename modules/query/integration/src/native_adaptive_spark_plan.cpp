@@ -1,5 +1,6 @@
 #include "lemo/cli/native_aqe_task_plan.hpp"
 #include "lemo/cli/native_adaptive_spark_plan.hpp"
+#include "lemo/execution/exchange/broadcast_exchange_exec.hpp"
 #include "lemo/execution/collect_metrics_exec.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/native_preparations.hpp"
@@ -391,6 +392,7 @@ void NativeAdaptiveSparkPlanExec::validate_reoptimized_plan(e::SparkPlan::Ptr ca
     if (replan_admission_enabled_) {
         candidate->foreach([&](const auto &node) {
             if (auto exchange=access.cast<const e::exchange::Exchange>(node)) {
+                if (access.cast<const e::exchange::BroadcastExchangeExec>(exchange)) return;
                 const auto shuffle=access.cast<const e::exchange::ShuffleExchangeLike>(exchange);
                 if (!shuffle || !access.cast<const c::HashPartitioning>(shuffle->output_partitioning()))
                     throw a::InvalidAQEPlanException("native source graph replan requires ordinary Hash Exchanges",candidate);

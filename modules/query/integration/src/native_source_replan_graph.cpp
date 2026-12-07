@@ -21,7 +21,9 @@ Stages stage_index(const ExecutionPlan &plan) {
         require(!stage.table_output && result.emplace(stage.id,&stage).second,
             "source prefix merge requires unique, pure-read Stages");
         for (const auto &exchange : stage.exchanges)
-            require(exchange.kind == ExchangeKind::Hash,"source prefix merge requires ordinary Hash cuts");
+            require(exchange.kind == ExchangeKind::Hash ||
+                (exchange.kind == ExchangeKind::Broadcast && exchange.buckets == 1),
+                "source prefix merge requires ordinary Hash or single-bucket Broadcast cuts");
     }
     return result;
 }
@@ -38,16 +40,19 @@ JobStages job_index(const NativeJobCompilation &job, const Stages &stages, uint3
     std::set<uint32_t> covered;
     std::set<int32_t> shuffles;
     for (const auto &source : job.stages) {
-        require(source.provenance && !source.broadcast && stages.count(source.execution_stage) &&
+        require(source.provenance && stages.count(source.execution_stage) &&
             index.emplace(source.id,&source).second,"source prefix Job has foreign or duplicate Stage witnesses");
         covered.insert(source.execution_stage);
         if (source.id == job.result_stage) {
-            require(source.execution_stage == result && source.output_port == port && !source.exchange && !source.shuffle_id,
+            require(!source.broadcast && source.execution_stage == result && source.output_port == port && !source.exchange && !source.shuffle_id,
                 "source prefix Job lost its unique Result identity");
         } else {
-            require(source.exchange && source.shuffle_id && shuffles.insert(*source.shuffle_id).second,
-                "source prefix Job lost its actual Shuffle identity");
-            (void)cut(*stages.at(source.execution_stage),*source.exchange,source.output_port);
+            require(source.exchange && source.broadcast != bool(source.shuffle_id),
+                "source prefix Job lost its actual Exchange identity");
+            const auto &exchange = cut(*stages.at(source.execution_stage),*source.exchange,source.output_port);
+            require(source.broadcast ? exchange.kind == ExchangeKind::Broadcast :
+                exchange.kind == ExchangeKind::Hash && shuffles.insert(*source.shuffle_id).second,
+                "source prefix Job has an inconsistent Broadcast or Shuffle witness");
         }
     }
     require(index.count(job.result_stage) && covered.size() == stages.size(),"source prefix Job has incomplete Stage coverage");
@@ -310,6 +315,21 @@ std::unique_ptr<NativeSourceReplanPrefix> NativeSourceReplanCompilation::merge_p
         result->definition_->plan().result_port);
     result->native_job_ = std::move(job);
     replay_reads(access,*result);
+    // Broadcast cuts have no Shuffle reader binding. Check their lowered
+    // producer/port after ID remapping before deciding runtime eligibility.
+    const auto final_stages=stage_index(result->definition_->plan());
+    std::set<uint32_t> broadcasts;
+    for (const auto &exchange : exchanges_) if (exchange.broadcast) {
+        const auto &binding=*exchange.broadcast;
+        const auto producer=result->stage_ids_.at(binding.producer);
+        const auto id=result->exchange_ids_.at(binding.exchange);
+        require(cut(*final_stages.at(producer),id,binding.port).kind==ExchangeKind::Broadcast &&
+            broadcasts.insert(id).second,"source prefix lost its actual Broadcast cut");
+        result->broadcasts_.push_back({access.export_root(access.borrow(exchange.source)),{id,producer,binding.port}});
+    }
+    for (const auto &entry : final_stages) for (const auto &exchange : entry.second->exchanges)
+        if (exchange.kind==ExchangeKind::Broadcast)
+            require(broadcasts.count(exchange.id),"source prefix has an unsigned Broadcast cut");
     bind_registry(access,*result);
     validate_current_inputs(access);
     return result;
@@ -370,6 +390,7 @@ void NativeSourceReplanCompilation::bind_registry(execution::PlanningOwnerAccess
         for (auto node : old.aliases) alias(index,node);
     }
     for (const auto &source : exchanges_) {
+        if (source.broadcast) continue;
         const auto reader = access.cast<const NativeShuffledPlanningRDD>(access.borrow(source.reader));
         auto b = lowered_.result_plan.source_shuffle(access,reader,lowered_.query);
         const auto mapped = prefix.stage_ids_.find(b.producer_stage);
@@ -394,9 +415,11 @@ void NativeSourceReplanCompilation::bind_registry(execution::PlanningOwnerAccess
         alias(index,node);
     }
     size_t cuts = 0;
-    for (const auto &stage : prefix.definition_->plan().stages) for (const auto &exchange : stage.exchanges) {
-        require(bound.count(exchange.id),"compiled source version omitted an actual final Hash cut"); ++cuts;
-    }
+    for (const auto &stage : prefix.definition_->plan().stages) for (const auto &exchange : stage.exchanges)
+        if (exchange.kind==ExchangeKind::Hash) {
+            require(bound.count(exchange.id),"compiled source version omitted an actual final Hash cut");
+            ++cuts;
+        }
     require(cuts==prefix.bindings_.size(),"compiled source version has extra native cut witnesses");
     validate_current_inputs(access);
 }

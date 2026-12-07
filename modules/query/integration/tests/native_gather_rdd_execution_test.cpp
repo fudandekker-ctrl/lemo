@@ -1,5 +1,6 @@
 #include "lemo/master/native_job.hpp"
 #include "lemo/cli/detail/native_rdd_lowering.hpp"
+#include "lemo/cli/native_job_compilation.hpp"
 #include "../src/rdd_graph/region_analysis.hpp"
 #include "lemo/execution/expand_exec.hpp"
 #include "lemo/master/task_scheduler.hpp"
@@ -683,7 +684,8 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
     auto native=managed;
     check(native && native->get_num_partitions()==(options_join.full_outer && options_join.nested?int32_t(std::max(size_t(1),(broadcast_build_left?right:left).files.size())+1):options_join.broadcast?int32_t(std::max(size_t(1),(broadcast_build_left?right:left).files.size())):4) && splits->value==2,"Join changed true source/reducer domains");
     rejects([&]{native->scan_boundary();});rejects([&]{native->source_rdd();});
-    auto compiled=lower_native_rdd_execution(view,{p::PlanId(90),0},p::SessionId(91));
+    NativeJobCaptures captures;
+    auto compiled=lower_native_rdd_execution(view,{p::PlanId(90),0},p::SessionId(91),{},access.dispatcher(),&captures);
     if(options_join.full_outer) {
         const auto &fields=compiled.public_schema.fields;
         check(fields.size()==(projected?3U:4U),"FullOuter public output width differs");
@@ -743,6 +745,10 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
             probe_stage->tasks.size()==std::max(size_t(1),(broadcast_build_left?right:left).files.size()) && build_stage->exchanges.size()==1 &&
             build_stage->exchanges[0].kind==ExchangeKind::Broadcast && build_stage->exchanges[0].buckets==1 &&
             probe_stage->exchanges.empty(),"BHJ changed the real fixed-source/build domain");
+        check(captures.broadcasts.size()==1,"BHJ must capture its single actual build");
+        const auto cut=compiled.result_plan.source_broadcast(captures.broadcasts.front().build,compiled.query);
+        check(cut.producer==build_stage->id && cut.exchange==build_stage->exchanges[0].id &&
+            cut.port==build_stage->exchanges[0].port,"lowered Broadcast witness lost the actual build cut");
         for(const auto &task:probe_stage->tasks) {
             const auto port=std::find_if(task.input_ports.begin(),task.input_ports.end(),[](const auto &port) {
                 return port.kind==PartitionReadKind::Broadcast;

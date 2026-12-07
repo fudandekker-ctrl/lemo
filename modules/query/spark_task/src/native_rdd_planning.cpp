@@ -923,6 +923,24 @@ NativeBroadcastJoinPlanningRDD::GCArgs NativeBroadcastJoinPlanningRDD::prepare(e
         stream->context()==build->context() && declaration.parent()==build->native_core() &&
         declaration.schema()==native_rdd_task_output_schema(*build),"native broadcast mixes query/build ownership or schema");
     qualify_broadcast_parent(stream);qualify_broadcast_parent(build,true);
+    const auto hash=access.cast<const e::joins::BroadcastHashJoinExec>(node);
+    const auto loop=access.cast<const e::joins::BroadcastNestedLoopJoinExec>(node);
+    require(hash || loop,"native broadcast requires its selected Hash/NestedLoop physical Join");
+    const e::joins::NativeBroadcastJoinSides sides(hash?hash->build_side():loop->build_side());
+    const auto exchange=access.cast<const e::exchange::BroadcastExchangeExec>(node->children()[sides.build_index]);
+    if (exchange && !exchange->child()->fast_equals(*build->region())) {
+        auto parent=build;
+        if (const auto empty=access.cast<const NativeCoalescedPlanningRDD>(build)) {
+            if (empty->parent()->get_num_partitions()==0) parent=empty->parent();
+        }
+        if (!exchange->child()->fast_equals(*parent->region())) {
+            require(exchange->child()->execute()==parent && same_attributes(exchange->output(),parent->region()->output()),
+                "native broadcast build facade differs from its actual RDD");
+            auto children=node->children().to_vector();
+            children[sides.build_index]=exchange->make_copy({parent->region()});
+            node=node->make_copy(std::move(children));
+        }
+    }
     auto region=clone_native_region(node);
     require(access.cast<const e::joins::BroadcastHashJoinExec>(region) || access.cast<const e::joins::BroadcastNestedLoopJoinExec>(region),
         "native broadcast requires its selected Hash/NestedLoop physical Join");

@@ -14,6 +14,7 @@ struct NativeShuffleQueryStageBinding;
 struct NativeJobCaptures;
 class NativeJobStageIds;
 class NativeShuffledPlanningRDD;
+class NativeBatchRDD;
 using NativeRDDPath = std::vector<uint32_t>;
 // Non-retaining association minted by actual lowering. It proves which live
 // physical plan produced this validated EP, without rooting that graph in the
@@ -29,6 +30,10 @@ public:
     bool matches(execution::PlanningOwnerAccess &, execution::PlanningBorrow<const execution::SparkPlan>, const CompiledQuery &) const;
     NativeShuffleQueryStageBinding source_shuffle(execution::PlanningOwnerAccess &,
         execution::PlanningBorrow<const NativeShuffledPlanningRDD>, const CompiledQuery &) const;
+    struct BroadcastCut {
+        uint32_t exchange, producer, port;
+    };
+    BroadcastCut source_broadcast(const std::shared_ptr<NativeBatchRDD> &build, const CompiledQuery &) const;
     const std::vector<ReadInput> &source_read(execution::PlanningOwnerAccess &, const NativeRDDPath &,
         execution::PlanningRDD::Ptr occurrence, const CompiledQuery &) const;
 private:
@@ -43,6 +48,11 @@ private:
         uint32_t id, producer, port, buckets;
     };
     std::vector<ShuffleBinding> shuffles_;
+    struct BroadcastBinding {
+        std::weak_ptr<NativeBatchRDD> build;
+        BroadcastCut cut;
+    };
+    std::vector<BroadcastBinding> broadcasts_;
     std::vector<ReadBinding> reads_;
     friend struct NativeRDDGraphCompiler;
     NativeResultPlanBinding(execution::PlanningObjectIdentity plan, std::shared_ptr<const ExecutionPlanValidation> validation)
