@@ -175,6 +175,7 @@ public:
     std::string legacy_cte_precedence_policy() const;
     bool view_schema_binding_enabled() const;
     bool view_schema_compensation() const;
+    bool v1_identifier_no_catalog() const;
     int32_t max_nested_view_depth() const;
     bool use_current_sql_configs_for_view() const;
     bool assume_ansi_false_if_not_persisted() const;

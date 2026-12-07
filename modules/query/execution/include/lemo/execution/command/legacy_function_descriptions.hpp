@@ -17,6 +17,10 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "lemo/execution/command/runnable_command.hpp"
+#include "lemo/execution/command/command_string_result.hpp"
+#include "lemo/catalyst/catalog/catalog_manager.hpp"
+#include "lemo/sql/internal/sql_conf.hpp"
+#include <duckdb/common/string_util.hpp>
 #include "lemo/catalyst/function_identifier.hpp"
 #include "lemo/catalyst/catalog/function_resources.hpp"
 #include "lemo/catalyst/expressions/expression_info.hpp"
@@ -224,7 +228,26 @@ public:
     PlanningBorrow<const catalyst::ExpressionInfo> info() const { return CurrentAccess::get().local(fields_.get<0>()); }
     bool is_extended() const { return fields_.get<1>(); }
     Attributes output() const override { return {CurrentAccess::get().local(fields_.get<2>())}; }
-    CollectedPlanResult::Ptr run(QueryExecutionSession::Ptr) const override { throw std::logic_error("DescribeFunctionCommand LP has no enabled function consumer"); }
+    CollectedPlanResult::Ptr run(QueryExecutionSession::Ptr session) const override {
+        const auto runtime = session ? session->command_string_result_runtime() : CommandStringResultRuntime::Ptr{};
+        if (!runtime) throw UnsupportedQueryExecutionPath("DESCRIBE FUNCTION requires a command string result runtime");
+        const auto metadata = info();
+        auto name = metadata->get_name();
+        if (const auto &database = metadata->get_db(); database) {
+            const auto conf = sql::internal::SQLConf::get();
+            const auto format = [&](const std::string &part) {
+                return conf->case_sensitive_analysis() ? part : duckdb::StringUtil::Lower(part);
+            };
+            std::optional<std::string> catalog;
+            if (!conf->v1_identifier_no_catalog()) catalog = catalyst::CatalogManager::SESSION_CATALOG_NAME;
+            name = catalyst::FunctionIdentifier(format(name), format(*database), std::move(catalog)).unquoted_string();
+        }
+        std::vector<std::string> rows{"Function: " + name};
+        if (const auto &class_name = metadata->get_class_name(); class_name) rows.push_back("Class: " + *class_name);
+        rows.push_back("Usage: " + metadata->get_usage());
+        if (is_extended()) rows.push_back("Extended Usage:" + metadata->get_extended());
+        return runtime->rows(rows);
+    }
     void Trace(cppgc::Visitor *visitor) const override { LeafRunnableCommand::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "DescribeFunctionCommand"; }
     std::string arg_string(int32_t) const override { return quote_json(info()->get_name()) + ',' + (is_extended() ? "true" : "false"); }

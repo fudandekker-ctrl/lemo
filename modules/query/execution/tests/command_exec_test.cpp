@@ -1398,7 +1398,10 @@ void hive_projection_planning(Borrow<Session> session) {
     check(unpruned && access.cast<const e::PlanLater>(unpruned->child()),
         "a missing projection reference cannot produce a pruned Hive scan candidate");
 }
-void describe_function_planning(Borrow<Session> session) {
+void describe_function_planning(Borrow<Session> original, const lemo::NativePlanningConnection &connection) {
+    const auto text = make<lemo::NativeCommandStringResultRuntime>(connection);
+    const auto session = make<Session>(original->native_rdd_backend(), Borrow<cmd::ViewCommandHost>{},
+        Borrow<c::Analyzer>{}, text);
     auto access = e::CurrentAccess::get();
     const auto active = session->activate_query();
     const auto strategy = make<e::datasources::v2::DataSourceV2Strategy>();
@@ -1416,9 +1419,35 @@ void describe_function_planning(Borrow<Session> session) {
         const auto command = access.cast<const cmd::DescribeFunctionCommand>(physical->cmd());
         check(command && command->info() == info && command->is_extended() == extended,
             "function description preserves resolved V1 metadata and the extended flag");
+        const auto result = physical->execute_collect();
+        check(result->row_count() == (extended ? 4 : 3) && physical->execute_collect() == result,
+            "function description emits its expected number of completed text rows");
+        auto cursor = result->to_iterator();
+        const auto batch = cursor->next();
+        check(batch->GetValue(0, 0) == d::Value("Function: f") &&
+            batch->GetValue(0, 1) == d::Value("Class: example.Function") &&
+            batch->GetValue(0, 2) == d::Value("Usage: N/A."),
+            "function description reads name, class and usage from ExpressionInfo");
+        cursor->close();
     };
     check_description(make<c::ResolvedNonPersistentFunc>("f", function), true);
     check_description(persistent("spark_catalog"), false);
+
+    const auto qualified_info = make<c::ExpressionInfo>(std::optional<std::string>{}, std::optional<std::string>{"Reporting"},
+        std::string{"MixedCase"}, std::optional<std::string>{"_FUNC_()"}, std::string{"Details for _FUNC_."});
+    const auto qualified = make<cmd::DescribeFunctionCommand>(qualified_info, true);
+    const auto verify_qualified = [&](const std::string &display) {
+        auto cursor = qualified->run(session)->to_iterator();
+        const auto batch = cursor->next();
+        check(batch->size() == 3 && batch->GetValue(0, 0) == d::Value(display) &&
+            batch->GetValue(0, 1) == d::Value("Usage: MixedCase()") &&
+            batch->GetValue(0, 2) == d::Value("Extended Usage:Details for MixedCase."),
+            "qualified function description respects naming policy and omits the absent class");
+        cursor->close();
+    };
+    verify_qualified("Function: spark_catalog.reporting.mixedcase");
+    lemo::sql::internal::SQLConf::get()->set_conf_string("spark.sql.legacy.v1IdentifierNoCatalog", "true");
+    verify_qualified("Function: reporting.mixedcase");
     rejects<e::UnsupportedQueryExecutionPath>([&] {
         strategy->apply(make<c::DescribeFunction>(persistent("external"), false));
     });
@@ -4915,7 +4944,6 @@ void contracts(){
     alter_view_as_resolution();
     analyzed_view_command_planning(session);
     resolved_view_command_planning(session);
-    describe_function_planning(session);
     resolved_sql_function_planning(session);
     hive_projection_planning(session);
     show_tables_extended_definition(session);
@@ -5010,6 +5038,7 @@ void contracts(){
     auto empty_exec=make<cmd::ExecutedCommandExec>(make<Run>(make<State>(empty)),session);
     check(empty_exec->execute_collect()->row_count()==0&&empty_exec->output().empty(),"zero-column command has an actual completed empty result");
     text_commands(session,connection);
+    describe_function_planning(session, connection);
     show_catalogs_command_execution(session, connection);
     show_current_namespace_command_execution(session, connection);
 }

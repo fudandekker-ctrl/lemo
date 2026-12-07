@@ -117,6 +117,7 @@ public:
     const Entry<std::string> legacy_cte_precedence_policy;
     const Entry<bool> view_schema_binding_enabled;
     const Entry<bool> view_schema_compensation;
+    const Entry<bool> v1_identifier_no_catalog;
     const Entry<int32_t> max_nested_view_depth;
     const Entry<bool> use_current_sql_configs_for_view;
     const Entry<bool> assume_ansi_false_if_not_persisted;
