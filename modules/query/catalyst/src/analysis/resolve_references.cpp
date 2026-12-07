@@ -367,6 +367,62 @@ LogicalPlan::Ptr ResolveReferences::do_apply(const Ptr &plan) const {
                     value->resolved() ? value : resolve_expr_in_assignment(value, update)});
             });
         }
+        if (const auto merge = CurrentAccess::get().cast<const MergeIntoTable>(node)) {
+            if (merge->resolved() || merge->skip_schema_resolution()) return {};
+            auto access = CurrentAccess::get();
+            const auto target = merge->target_table();
+            const auto source = merge->source_table();
+            const auto target_scope = NodeFactory<Project>::make(access, Project::ProjectList{}, target);
+            const auto source_scope = NodeFactory<Project>::make(access, Project::ProjectList{}, source);
+            const auto matched_end = 1 + merge->matched_actions().size();
+            const auto not_matched_end = matched_end + merge->not_matched_actions().size();
+            size_t index = 0;
+            return merge->map_expressions([&](const Expression::Ptr &expression) -> Expression::Ptr {
+                const auto position = index++;
+                if (position == 0) return resolve_expression_by_plan_children(expression, merge);
+
+                const bool matched = position < matched_end;
+                const bool by_source = position >= not_matched_end;
+                const auto action = access.cast<const MergeAction>(expression);
+                const bool update_star = matched && bool(access.cast<const UpdateStarAction>(action));
+                const bool insert_star = !matched && !by_source && bool(access.cast<const InsertStarAction>(action));
+                const auto condition = action->condition();
+                auto resolved_condition = condition;
+                if (condition) {
+                    resolved_condition = matched ? resolve_expression_by_plan_children(*condition, merge)
+                        : resolve_expression_by_plan_output(*condition, by_source ? target : source);
+                }
+
+                if (update_star || insert_star) {
+                    MergeAction::Assignments assignments;
+                    for (const auto &attribute : target->output()) {
+                        const auto value = resolve_expr_in_assignment(UnresolvedAttribute::quoted(attribute->name()), source_scope);
+                        assignments.push_back(NodeFactory<Assignment>::make(access, attribute, value));
+                    }
+                    if (update_star) {
+                        const auto replacement = NodeFactory<UpdateAction>::make(access, resolved_condition, std::move(assignments));
+                        replacement->copy_tags_from(*action);
+                        return replacement;
+                    }
+                    const auto replacement = NodeFactory<InsertAction>::make(access, resolved_condition, std::move(assignments));
+                    replacement->copy_tags_from(*action);
+                    return replacement;
+                }
+
+                const LogicalPlan::Ptr value_scope = by_source ? LogicalPlan::Ptr(target_scope)
+                    : matched ? LogicalPlan::Ptr(merge) : LogicalPlan::Ptr(source_scope);
+                Expression::Children children;
+                if (resolved_condition) children.push_back(*resolved_condition);
+                for (const auto &assignment : action->assignments()) {
+                    const auto key = assignment->key();
+                    const auto value = assignment->value();
+                    children.push_back(assignment->with_new_children({
+                        key->resolved() ? key : resolve_expr_in_assignment(key, target_scope),
+                        value->resolved() ? value : resolve_expr_in_assignment(value, value_scope)}));
+                }
+                return action->with_new_children(std::move(children));
+            });
+        }
         return node->map_expressions([&](const Expression::Ptr &e) { return resolve_expression_by_plan_children(e, node, true); });
     });
 }
