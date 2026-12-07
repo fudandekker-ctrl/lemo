@@ -3,6 +3,7 @@
 #include "lemo/native_planning/planning_connection.hpp"
 #include "lemo/catalyst/plans/logical/data_source_v2_relation.hpp"
 #include "lemo/catalyst/catalog/supports_read.hpp"
+#include "lemo/catalyst/catalog/supports_row_level_operations.hpp"
 #include "lemo/catalyst/trees/planning_callable.hpp"
 #include <duckdb/main/connection.hpp>
 namespace lemo::catalyst {
@@ -22,7 +23,7 @@ catalyst::LogicalPlan::Ptr build_catalyst_range(duckdb::Connection &,const catal
 // The source name/schema/snapshot stay attached to the permanent Table object.
 // NativeQuery excludes physical files; the later read provider owns file selection.
 // Read/Scan capability is not advertised until its real provider is installed.
-class NativeQueryTable final : public catalyst::Table, public catalyst::SupportsRead {
+class NativeQueryTable : public catalyst::Table, public catalyst::SupportsRead {
 public:
     // Query-owned read construction, called only by scan preparation. Returned
     // builders/scans must own any metadata and resources needed after this Table
@@ -31,7 +32,7 @@ public:
     // discovery, opening a reader or changing the relation/schema authority.
     using ReadBuilder = catalyst::PlanningClosure<execution::PlanningBorrow<const catalyst::ScanBuilder>(
         const BoundRelation &, const catalyst::CaseInsensitiveStringMap &)>;
-private:
+protected:
     using Fields = catalyst::PlanningFields<catalyst::QualifiedNative<BoundRelation>,
         typename catalyst::FieldCodec<ReadBuilder>::Stored>;
     struct GCArgs { Fields fields; };
@@ -54,6 +55,33 @@ private:
 public:
     void Trace(cppgc::Visitor *visitor) const override { catalyst::Table::Trace(visitor); catalyst::SupportsRead::Trace(visitor); fields_.Trace(visitor); }
 };
+// Only a write entry that owns the fixed source and its Iceberg operation
+// provider can construct this role. Ordinary bound relations keep NativeQueryTable.
+class NativeRowLevelQueryTable final : public NativeQueryTable, public catalyst::SupportsRowLevelOperations {
+public:
+    using OperationBuilder = catalyst::PlanningClosure<catalyst::connector::RowLevelOperationBuilder::Ptr(
+        const BoundRelation &, catalyst::connector::RowLevelOperationInfo::Ptr)>;
+private:
+    using Stored = typename catalyst::FieldCodec<OperationBuilder>::Stored;
+    struct GCArgs { NativeQueryTable::GCArgs table; catalyst::PlanningFields<Stored> builder; };
+    friend struct catalyst::NodeFactory<NativeRowLevelQueryTable>;
+    static GCArgs prepare(catalyst::PlanningOwnerAccess &, BoundRelation, ReadBuilder, OperationBuilder);
+public:
+    NativeRowLevelQueryTable(catalyst::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : NativeQueryTable(access, std::move(args.table)), builder_(std::move(args.builder)) {}
+    catalyst::connector::RowLevelOperationBuilder::Ptr new_row_level_operation_builder(
+        catalyst::connector::RowLevelOperationInfo::Ptr) const override;
+    void Trace(cppgc::Visitor *visitor) const override {
+        NativeQueryTable::Trace(visitor);
+        catalyst::SupportsRowLevelOperations::Trace(visitor);
+        builder_.Trace(visitor);
+    }
+private:
+    const catalyst::PlanningFields<Stored> builder_;
+};
+// This resolves the original source identity only. Callers still validate
+// the actual Scan and its output against that identity.
+execution::PlanningBorrow<const NativeQueryTable> native_scan_source(catalyst::Table::Ptr);
 // PG has already resolved relation/column IDs. This builds the permanent
 // Catalyst tree directly; it never invokes a whole-query DuckDB planner,
 // reads sources, or selects physical tasks.

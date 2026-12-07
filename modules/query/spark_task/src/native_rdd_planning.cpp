@@ -3,6 +3,7 @@
 #include "lemo/execution/generate_exec.hpp"
 #include "native_rdd_compile_internal.hpp"
 #include "lemo/native_planning/distribution.hpp"
+#include "lemo/native_planning/catalyst_query.hpp"
 #include <functional>
 #include "lemo/execution/joins/full_outer_stage_exec.hpp"
 #include "lemo/execution/replicate_rows_exec.hpp"
@@ -560,20 +561,18 @@ namespace lemo {
 NativeDataSourcePlanningRDD::GCArgs NativeDataSourcePlanningRDD::prepare(execution::PlanningOwnerAccess &access,
         execution::PlanningBorrow<const execution::datasources::v2::BatchScanExec> scan, NativePlanningServicesAttachment services) {
     require(bool(scan), "native RDD backend requires its physical Scan");
-    auto table = access.cast<const NativeQueryTable>(scan->table());
+    auto table = native_scan_source(scan->table());
     require(bool(table), "native source RDD requires its actual fixed-source Table");
-    validate_native_fixed_scan(*scan->scan(), table->relation());
+    const auto input = validate_native_fixed_scan(*scan->scan(), table->relation());
     const auto inputs = scan->input_partitions();
     require(!inputs.empty() && inputs.size() <= size_t(std::numeric_limits<int32_t>::max()),
         "native fixed source RDD requires its actual fixed input partitions");
-    execution::PlanningBorrow<const NativeFixedInput> input;
     StoredPartitions stored;
     Partitions native_parts;
     for (const auto &part : inputs) {
         auto fixed = access.cast<const NativeFixedInputPartition>(part);
         require(bool(fixed), "native source RDD requires NativeFixedInputPartition");
-        if (!input) input = fixed->input();
-        require(fixed->input() == input, "native Scan partitions have different fixed input owners");
+        require(fixed->input() == input, "native Scan partition belongs to a different fixed input");
         stored.push_back(access.member(fixed));
         auto artifact = native_fixed_uri_input(*fixed, 0);
         native_parts.push_back(std::make_shared<NativeSourceRDDPartition>(int32_t(native_parts.size()),

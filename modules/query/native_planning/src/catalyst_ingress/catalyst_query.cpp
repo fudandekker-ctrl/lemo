@@ -10,6 +10,7 @@
 #include <algorithm>
 #include "lemo/catalyst/expressions/grouping.hpp"
 #include "lemo/native_planning/catalyst_query.hpp"
+#include "lemo/catalyst/connector/write/row_level_operation_table.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/catalyst_type_coercion.hpp"
 #include "lemo/plan/native_subquery.hpp"
@@ -156,6 +157,30 @@ std::vector<c::Column::Ptr> NativeQueryTable::columns() const {
     return columns;
 }
 c::PlanSchema NativeQueryTable::schema() const { return c::CatalogV2Util::v2_columns_to_struct_type(columns()); }
+NativeRowLevelQueryTable::GCArgs NativeRowLevelQueryTable::prepare(c::PlanningOwnerAccess &access,
+        BoundRelation relation, ReadBuilder read, OperationBuilder operation) {
+    if (!relation.definition.snapshot || !read || !operation)
+        throw std::invalid_argument("row-level table requires its pinned source, scan and operation providers");
+    return {NativeQueryTable::prepare(access, std::move(relation), read),
+        c::PlanningFields<Stored>(std::make_tuple(c::FieldCodec<OperationBuilder>::store(access, operation)))};
+}
+c::connector::RowLevelOperationBuilder::Ptr NativeRowLevelQueryTable::new_row_level_operation_builder(
+        c::connector::RowLevelOperationInfo::Ptr info) const {
+    if (!info) throw std::invalid_argument("row-level operation requires command information");
+    auto access = c::CurrentAccess::get();
+    const auto provider = c::FieldRead<Stored>::read(access, builder_.get<0>());
+    auto result = provider(relation(), info);
+    if (!result) throw std::logic_error("row-level provider returned no operation builder");
+    return result;
+}
+execution::PlanningBorrow<const NativeQueryTable> native_scan_source(c::Table::Ptr table) {
+    auto access = c::CurrentAccess::get();
+    if (const auto operation = access.cast<const c::connector::RowLevelOperationTable>(table)) {
+        if (access.cast<const c::connector::SupportsDelta>(operation->operation())) return {};
+        return access.cast<const NativeRowLevelQueryTable>(operation->table());
+    }
+    return access.cast<const NativeQueryTable>(table);
+}
 c::LogicalPlan::Ptr build_catalyst_query(d::Connection &connection, const NativeQuery &query,
         NativeQueryTable::ReadBuilder read_builder) {
     size_t expanded_entries=0;

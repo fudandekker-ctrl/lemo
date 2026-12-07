@@ -5,6 +5,8 @@
 #include "lemo/catalyst/plans/logical/data_source_v2_relation.hpp"
 #include "lemo/catalyst/catalog/supports_write.hpp"
 #include "lemo/catalyst/connector/write/delta_write_builder.hpp"
+#include "lemo/catalyst/connector/write/row_level_operation_table.hpp"
+#include "lemo/catalyst/planning/group_based_row_level_operation.hpp"
 #include "lemo/catalyst/connector/write/supports_overwrite_v2.hpp"
 #include "lemo/catalyst/connector/write/supports_dynamic_overwrite.hpp"
 #include "lemo/catalyst/catalog/catalog_errors.hpp"
@@ -24,14 +26,17 @@ Options merge_options(const Options &command, const Options &source) {
 }
 v2::WriteBuilder::Ptr new_write_builder(PlanningBorrow<const c::Table> table, Options options,
         c::PlanSchema row_schema, std::optional<c::PlanSchema> metadata_schema = {},
-        std::optional<c::PlanSchema> row_id_schema = {}) {
+        std::optional<c::PlanSchema> row_id_schema = {}, bool target_scan_eliminated = false) {
     auto access = c::CurrentAccess::get();
     const auto query_id = duckdb::UUID::ToString(duckdb::UUID::GenerateRandomUUID());
     auto info = c::NodeFactory<v2::LogicalWriteInfoImpl>::make(access, query_id, std::move(row_schema),
         c::CaseInsensitiveStringMap(std::move(options)), std::move(row_id_schema), std::move(metadata_schema));
     auto writable = access.cast<const c::SupportsWrite>(table);
     if (!writable) throw std::logic_error("Table does not implement SupportsWrite: " + table->name());
-    auto builder = writable->new_write_builder(info);
+    const auto row_level = target_scan_eliminated ? access.cast<const v2::RowLevelOperationTable>(table) :
+        PlanningBorrow<const v2::RowLevelOperationTable>{};
+    auto builder = row_level ? row_level->operation()->new_write_builder_without_target_scan(info) :
+        writable->new_write_builder(info);
     if (!builder) throw std::logic_error("SupportsWrite.newWriteBuilder returned null");
     return builder;
 }
@@ -95,7 +100,10 @@ V2Writes::Ptr V2Writes::apply(const Ptr &plan) const {
             auto relation = access.cast<const c::DataSourceV2Relation>(replace->table());
             if (!relation || replace->write()) return {};
             auto options = merge_options({}, relation->options().as_case_sensitive_map());
-            auto builder = new_write_builder(relation->table(), std::move(options), replace->row_projection_schema(), replace->metadata_projection_schema());
+            const bool target_scan_eliminated = access.cast<const v2::RowLevelOperationTable>(relation->table()) &&
+                !c::GroupBasedRowLevelOperation::unapply(node);
+            auto builder = new_write_builder(relation->table(), std::move(options), replace->row_projection_schema(),
+                replace->metadata_projection_schema(), {}, target_scan_eliminated);
             auto write = build(builder);
             auto query = DistributionAndOrderingUtils::prepare_query(write, replace->query(), relation->fun_catalog(), resolution());
             return replace->with_write_and_query(write, query);

@@ -3,10 +3,20 @@
 #include "lemo/native_planning/query.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
+#include "lemo/execution/datasources/v2/group_based_row_level_operation_scan_planning.hpp"
+#include "lemo/execution/datasources/v2/v2_writes.hpp"
+#include "lemo/catalyst/analysis/rewrite_update_table.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/row_level_predicate_commands.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/v2_write_commands.hpp"
+#include "lemo/catalyst/util/row_level_projections.hpp"
 #include "lemo/catalyst/expressions/named_expression.hpp"
 #include "lemo/table/parquet.hpp"
 #include "lemo/executor/executor.hpp"
 #include "lemo/catalyst/connector/read/supports_report_statistics.hpp"
+#include "lemo/catalyst/connector/write/row_level_operation_table.hpp"
 #include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
 #include "lemo/catalyst/optimizer/cost_based_join_reorder.hpp"
 #include "lemo/catalyst/expressions/binary_comparison.hpp"
@@ -116,6 +126,146 @@ TableDefinition synthetic_table() {
     TableDefinition table({"never-opened.parquet"}, {{23,"key",{},false}, {71,"optional",{TypeKind::Varchar},true}});
     table.snapshot = SourceSnapshot{"uuid", 3, "hdfs://nn/metadata-3.json", 42};
     return table;
+}
+class FixedReplacementWriter final : public c::connector::WriteBuilder {
+    using Scan = cppgc::Member<const c::Scan>;
+    using GCArgs = Scan;
+    friend struct c::NodeFactory<FixedReplacementWriter>;
+    static Scan prepare(c::PlanningOwnerAccess &access, c::Scan::Ptr scan) { return access.member(scan); }
+public:
+    FixedReplacementWriter(c::PlanningOwnerAccess &access, Scan &&scan) noexcept
+        : WriteBuilder(access), scan_(std::move(scan)) {}
+    c::Scan::Ptr scan() const { return c::CurrentAccess::get().local(scan_); }
+    c::connector::Write::Ptr build() const override;
+    void Trace(cppgc::Visitor *visitor) const override { visitor->Trace(scan_); }
+private:
+    const Scan scan_;
+};
+class FixedReplacementWrite final : public c::connector::Write {
+    using Scan = cppgc::Member<const c::Scan>;
+    using GCArgs = Scan;
+    friend struct c::NodeFactory<FixedReplacementWrite>;
+    static Scan prepare(c::PlanningOwnerAccess &access, c::Scan::Ptr scan) { return access.member(scan); }
+public:
+    FixedReplacementWrite(c::PlanningOwnerAccess &access, Scan &&scan) noexcept
+        : Write(access), scan_(std::move(scan)) {}
+    c::Scan::Ptr scan() const { return c::CurrentAccess::get().local(scan_); }
+    void Trace(cppgc::Visitor *visitor) const override { visitor->Trace(scan_); }
+private:
+    const Scan scan_;
+};
+c::connector::Write::Ptr FixedReplacementWriter::build() const {
+    return make<FixedReplacementWrite>(scan());
+}
+class FixedDeltaOperation final : public c::connector::SupportsDelta {
+    struct GCArgs {};
+    friend struct c::NodeFactory<FixedDeltaOperation>;
+    static GCArgs prepare(c::PlanningOwnerAccess &) { return {}; }
+public:
+    FixedDeltaOperation(c::PlanningOwnerAccess &access, GCArgs &&) noexcept : SupportsDelta(access) {}
+    Command command() const override { return Command::UPDATE; }
+    c::PlanningBorrow<const c::ScanBuilder> new_scan_builder(const c::CaseInsensitiveStringMap &) const override {
+        throw std::logic_error("delta scan should not use the group replacement source");
+    }
+    c::connector::DeltaWriteBuilder::Ptr new_delta_write_builder(c::connector::LogicalWriteInfo::Ptr) const override {
+        throw std::logic_error("fixed scan fixture has no delta writer");
+    }
+    References row_id() const override { return {}; }
+};
+void fixed_replacement_scan(c::PlanningOwnerAccess &access) {
+    const auto actual = synthetic_table();
+    const auto relation = descriptor(actual);
+    const auto read = make_native_fixed_read_builder(access, {{"orders", actual}});
+    const auto write = FixedGroupWriteBuilder::make(access, std::tuple<>(),
+        [](c::PlanningOwnerAccess &access, const std::tuple<> &, const BoundRelation &source,
+                c::connector::RowLevelOperation::Command command, c::Scan::Ptr scan,
+                c::PlanningBorrow<const NativeFixedInput> input,
+                c::connector::LogicalWriteInfo::Ptr info) -> c::connector::WriteBuilder::Ptr {
+            check(source.table == "orders" && source.definition.snapshot &&
+                source.definition.snapshot->snapshot_id == 42 && !info->query_id().empty() &&
+                info->schema().fields.size() == source.definition.schema.size(),
+                "fixed group writer lost its write information or fixed snapshot");
+            if (input)
+                check(command == c::connector::RowLevelOperation::Command::UPDATE && scan &&
+                    input->table_name() == "orders" &&
+                    input->definition().files == std::vector<std::filesystem::path>{"never-opened.parquet"},
+                    "fixed group writer lost its exact replacement files");
+            else
+                check(!scan, "eliminated target scan must not carry a file inventory");
+            return c::NodeFactory<FixedReplacementWriter>::make(access, scan);
+        });
+    const auto builder = make_fixed_group_operation_builder(access, read, write);
+    const auto plain = make<NativeQueryTable>(relation, read);
+    check(!cast<const c::SupportsRowLevelOperations>(plain), "ordinary fixed scan advertised row operations");
+    auto unpinned = relation;
+    unpinned.definition.snapshot.reset();
+    rejects([&] { make<NativeRowLevelQueryTable>(unpinned, read, builder); }, "pinned source");
+    const auto target = make<NativeRowLevelQueryTable>(relation, read, builder);
+    const auto info = make<c::connector::RowLevelOperationInfoImpl>(
+        c::connector::RowLevelOperation::Command::UPDATE, c::CaseInsensitiveStringMap{});
+    const auto operation = target->new_row_level_operation_builder(info)->build();
+    const auto wrapped = make<c::connector::RowLevelOperationTable>(target, operation);
+    const auto source = native_scan_source(wrapped);
+    check(source && access.same_identity(source, target), "replacement scan lost the original fixed source");
+    const auto write_info = make<c::connector::LogicalWriteInfoImpl>("replace-1", target->schema(),
+        c::CaseInsensitiveStringMap{});
+    rejects([&] { wrapped->new_write_builder(write_info); }, "configured scan");
+    const auto scan_builder = wrapped->new_scan_builder(info->options());
+    rejects([&] { wrapped->new_write_builder(write_info); }, "configured scan");
+    const auto scan = scan_builder->build();
+    check(scan_builder->build() == scan, "fixed group scan was rebuilt after its first configuration");
+    validate_native_fixed_scan(*scan, source->relation());
+    const auto writer = cast<const FixedReplacementWriter>(wrapped->new_write_builder(write_info));
+    check(writer && writer->scan() == scan, "group writer did not receive the actual configured scan");
+    auto stale = relation;
+    stale.definition.snapshot->snapshot_id += 1;
+    source_error([&] { validate_native_fixed_scan(*scan, stale); }, "stale_source_snapshot");
+    const auto delta = make<c::connector::RowLevelOperationTable>(target, make<FixedDeltaOperation>());
+    check(!native_scan_source(delta), "delta wrapper passed group replacement scan admission");
+
+    const auto key = make<c::AttributeReference>("key", duckdb::LogicalType::BIGINT, false);
+    const auto optional = make<c::AttributeReference>("optional", duckdb::LogicalType::VARCHAR, true);
+    const auto input = make<c::DataSourceV2Relation>(target, c::LogicalPlan::Attributes{key, optional});
+    const auto assignment = make<c::Assignment>(key, make<c::Literal>(duckdb::Value::BIGINT(9)));
+    const auto keep_optional = make<c::Assignment>(optional, optional);
+    const auto update = make<c::UpdateTable>(input, c::MergeAction::Assignments{assignment, keep_optional},
+        std::optional<c::Expression::Ptr>{c::Literal::true_literal()});
+    const auto replace = cast<const c::ReplaceData>(make<c::RewriteUpdateTable>()->apply(update));
+    check(replace && !replace->write(), "aligned UPDATE did not produce unconfigured ReplaceData");
+    const auto local = make<c::LocalRelation>(replace->query()->output());
+    const auto without_scan = cast<const c::ReplaceData>(
+        make<v::V2Writes>()->apply(replace->with_new_query(local)));
+    check(bool(without_scan), "V2Writes lost the empty replacement command");
+    const auto local_write = cast<const FixedReplacementWrite>(without_scan->write());
+    check(local_write && !local_write->scan() && without_scan->query() == local,
+        "eliminated target scan did not retain its existing output query");
+
+    const auto merge_info = make<c::connector::RowLevelOperationInfoImpl>(
+        c::connector::RowLevelOperation::Command::MERGE, c::CaseInsensitiveStringMap{});
+    const auto merge_operation = target->new_row_level_operation_builder(merge_info)->build();
+    const auto merge_table = make<c::connector::RowLevelOperationTable>(target, merge_operation);
+    const auto merge_relation = make<c::DataSourceV2Relation>(merge_table, input->output());
+    const auto slots = replace->query()->output();
+    const auto inserted = make<c::Project>(c::Project::ProjectList{
+        make<c::Alias>(make<c::Literal>(duckdb::Value::INTEGER(c::RowDeltaUtils::WRITE_OPERATION)),
+            slots.at(0)->name(), slots.at(0)->expr_id()),
+        make<c::Alias>(make<c::Literal>(duckdb::Value::BIGINT(9)),
+            slots.at(1)->name(), slots.at(1)->expr_id()),
+        make<c::Alias>(make<c::Literal>(duckdb::Value(duckdb::LogicalType::VARCHAR)),
+            slots.at(2)->name(), slots.at(2)->expr_id())}, make<c::OneRowRelation>());
+    const auto merge = cast<const c::ReplaceData>(replace->with_new_table(merge_relation));
+    const auto insert_only = merge->with_new_query(inserted);
+    const auto planned_insert = cast<const c::ReplaceData>(make<v::V2Writes>()->apply(insert_only));
+    check(planned_insert && planned_insert->write() && planned_insert->query() == inserted &&
+        planned_insert->operation()->command() == c::connector::RowLevelOperation::Command::MERGE,
+        "scan-free MERGE lost its nonempty insertion query");
+    const auto prepared = make<v::GroupBasedRowLevelOperationScanPlanning>()->apply(replace);
+    const auto planned = cast<const c::ReplaceData>(make<v::V2Writes>()->apply(prepared));
+    check(bool(planned), "V2Writes lost the fixed replacement command");
+    const auto actual_write = cast<const FixedReplacementWrite>(planned->write());
+    const auto planned_scan = cast<const c::DataSourceV2ScanRelation>(planned->query()->children().at(0));
+    check(actual_write && planned_scan && actual_write->scan() == planned_scan->scan(),
+        "RewriteUpdateTable and V2Writes disagreed on the configured group scan");
 }
 void real_catalog_and_lifetimes() {
     Temporary temporary;execution::PlanningHeapHost host;
@@ -354,7 +504,9 @@ void empty_and_retry() {
 int main() {
     try {
         real_catalog_and_lifetimes();execution::PlanningHeapHost host;
-        host.invoke([](c::PlanningOwnerAccess &){fixed_statistics_and_cbo(); fixed_validation(); empty_and_retry();});
+        host.invoke([](c::PlanningOwnerAccess &access) {
+            fixed_statistics_and_cbo(); fixed_validation(); empty_and_retry(); fixed_replacement_scan(access);
+        });
         std::cout << "native fixed scan contracts passed\n"; return 0;
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

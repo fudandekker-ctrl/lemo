@@ -34,6 +34,9 @@ public:
     ~ParquetOutputWriter();
     // Set once before any rows/files are written, including empty partitions.
     void set_file_metadata(const std::map<std::string, std::string> &metadata);
+    // Encode top-level NOT NULL fields as required Parquet fields. Call before
+    // any output is opened; batches still obey the declared schema contract.
+    void encode_required_fields();
     void append(duckdb_data_chunk chunk);
     // Shuffle-owned routing IDs are a sidecar vector, not a stored business
     // column. Consumes borrowed native batches synchronously, as append does.

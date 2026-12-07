@@ -157,7 +157,7 @@ d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connec
         auto plan = std::make_shared<NativeLogicalPlan>();
         const auto partition = recipe && node.computation_identity == recipe->computation_identity ?
             std::optional<uint32_t>(recipe->partition) : node.partition_id;
-        if (node.fragment.format_version == 100) {
+        if (node.fragment.format_version == 101) {
             if (!partition) throw std::invalid_argument("MERGE target ID occurrence is missing its input partition");
             plan->root = restore_task_node(local, node.fragment, external, internal, metadata,
                 &plan->shared_references);

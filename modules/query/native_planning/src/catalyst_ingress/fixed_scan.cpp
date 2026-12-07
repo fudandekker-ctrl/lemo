@@ -150,12 +150,127 @@ public:
     }
     mutable std::map<std::string, cppgc::Member<const c::ScanBuilder>> builders;
 };
+
+class FixedGroupScanBuilder final : public c::ScanBuilder {
+    using Delegate = cppgc::Member<const c::ScanBuilder>;
+    using GCArgs = Delegate;
+    friend struct c::NodeFactory<FixedGroupScanBuilder>;
+    static Delegate prepare(Access &access, c::PlanningBorrow<const c::ScanBuilder> delegate) {
+        if (!delegate) throw c::UnsupportedScanPath("fixed group operation returned no scan builder");
+        return access.member(delegate);
+    }
+public:
+    FixedGroupScanBuilder(Access &access, Delegate &&delegate) noexcept
+        : ScanBuilder(access), delegate_(std::move(delegate)) {}
+    c::Scan::Ptr build() const override {
+        auto access = c::CurrentAccess::get();
+        if (!scan_) {
+            const auto result = access.local(delegate_)->build();
+            if (!result) throw c::UnsupportedScanPath("fixed group operation returned no scan");
+            scan_ = access.member(result);
+        }
+        return access.local(scan_);
+    }
+    c::Scan::Ptr configured_scan() const { return c::CurrentAccess::get().local(scan_); }
+    void Trace(cppgc::Visitor *visitor) const override {
+        visitor->Trace(delegate_);
+        visitor->Trace(scan_);
+    }
+private:
+    const Delegate delegate_;
+    mutable cppgc::Member<const c::Scan> scan_;
+};
+
+class FixedGroupOperation final : public c::connector::RowLevelOperation {
+    using Read = c::FieldCodec<NativeQueryTable::ReadBuilder>::Stored;
+    using Write = c::FieldCodec<FixedGroupWriteBuilder>::Stored;
+    using Fields = c::PlanningFields<c::QualifiedNative<BoundRelation>, Command, Read, Write>;
+    using GCArgs = Fields;
+    friend struct c::NodeFactory<FixedGroupOperation>;
+    static Fields prepare(Access &access, BoundRelation source, Command command,
+            NativeQueryTable::ReadBuilder read, FixedGroupWriteBuilder write) {
+        return Fields({c::qualify_native(std::move(source)), command,
+            c::FieldCodec<NativeQueryTable::ReadBuilder>::store(access, read),
+            c::FieldCodec<FixedGroupWriteBuilder>::store(access, write)});
+    }
+public:
+    FixedGroupOperation(Access &access, Fields &&fields) noexcept
+        : RowLevelOperation(access), fields_(std::move(fields)) {}
+    Command command() const override { return fields_.get<1>(); }
+    c::PlanningBorrow<const c::ScanBuilder> new_scan_builder(const c::CaseInsensitiveStringMap &options) const override {
+        auto access = c::CurrentAccess::get();
+        if (!scan_) {
+            const auto provider = c::FieldRead<Read>::read(access, fields_.get<2>());
+            scan_ = access.member(c::NodeFactory<FixedGroupScanBuilder>::make(access, provider(source(), options)));
+        }
+        return access.local(scan_);
+    }
+    c::connector::WriteBuilder::Ptr new_write_builder(c::connector::LogicalWriteInfo::Ptr info) const override {
+        return write_builder(info, false);
+    }
+    c::connector::WriteBuilder::Ptr new_write_builder_without_target_scan(
+            c::connector::LogicalWriteInfo::Ptr info) const override {
+        return write_builder(info, true);
+    }
+    void Trace(cppgc::Visitor *visitor) const override {
+        fields_.Trace(visitor);
+        visitor->Trace(scan_);
+    }
+private:
+    c::connector::WriteBuilder::Ptr write_builder(c::connector::LogicalWriteInfo::Ptr info,
+            bool target_scan_eliminated) const {
+        auto access = c::CurrentAccess::get();
+        const auto scan = scan_ ? access.local(scan_)->configured_scan() : c::Scan::Ptr{};
+        if ((!scan && !target_scan_eliminated) || !info)
+            throw std::logic_error("fixed group write requires its configured scan and write information");
+        const auto input = scan ? validate_native_fixed_scan(*scan, source()) : Input{};
+        const auto provider = c::FieldRead<Write>::read(access, fields_.get<3>());
+        auto writer = provider(source(), command(), scan, input, info);
+        if (!writer) throw std::logic_error("fixed group operation returned no write builder");
+        return writer;
+    }
+    const BoundRelation &source() const { return fields_.get<0>().get(); }
+    const Fields fields_;
+    mutable cppgc::Member<const FixedGroupScanBuilder> scan_;
+};
+
+class FixedGroupOperationBuilder final : public c::connector::RowLevelOperationBuilder {
+    using Operation = cppgc::Member<const FixedGroupOperation>;
+    using GCArgs = Operation;
+    friend struct c::NodeFactory<FixedGroupOperationBuilder>;
+    static Operation prepare(Access &access, c::PlanningBorrow<const FixedGroupOperation> operation) {
+        return access.member(operation);
+    }
+public:
+    FixedGroupOperationBuilder(Access &access, Operation &&operation) noexcept
+        : RowLevelOperationBuilder(access), operation_(std::move(operation)) {}
+    c::connector::RowLevelOperation::Ptr build() const override { return c::CurrentAccess::get().local(operation_); }
+    void Trace(cppgc::Visitor *visitor) const override { visitor->Trace(operation_); }
+private:
+    const Operation operation_;
+};
 }
-void validate_native_fixed_scan(const c::Scan &scan, const BoundRelation &relation) {
+NativeRowLevelQueryTable::OperationBuilder make_fixed_group_operation_builder(Access &access,
+        NativeQueryTable::ReadBuilder read, FixedGroupWriteBuilder write) {
+    if (!read || !write) throw std::invalid_argument("fixed group operation requires scan and write providers");
+    using Capture = std::tuple<NativeQueryTable::ReadBuilder, FixedGroupWriteBuilder>;
+    return NativeRowLevelQueryTable::OperationBuilder::make(access, Capture(std::move(read), std::move(write)),
+        [](Access &access, const Capture &capture, const BoundRelation &source,
+                c::connector::RowLevelOperationInfo::Ptr info) -> c::connector::RowLevelOperationBuilder::Ptr {
+            const auto operation = c::NodeFactory<FixedGroupOperation>::make(access, source, info->command(),
+                std::get<0>(capture), std::get<1>(capture));
+            return c::NodeFactory<FixedGroupOperationBuilder>::make(access, operation);
+        });
+}
+Input validate_native_fixed_scan(const c::Scan &scan, const BoundRelation &relation) {
     const auto *native = dynamic_cast<const NativeFixedScan *>(&scan);
-    if (!native || native->input()->table_name() != relation.table)
+    if (!native)
         throw c::UnsupportedScanPath("native optimizer requires its actual fixed-source Scan");
-    native_query_detail::require_fixed_native_source(relation, native->input()->catalog());
+    const auto input = native->input();
+    if (input->table_name() != relation.table)
+        throw c::UnsupportedScanPath("native optimizer requires its actual fixed-source Scan");
+    native_query_detail::require_fixed_native_source(relation, input->catalog());
+    return input;
 }
 NativeQueryTable::ReadBuilder make_native_fixed_read_builder(Access &access, TableCatalog fixed,
         NativeFixedSplitProvider split, bool share_fixed_scans) {

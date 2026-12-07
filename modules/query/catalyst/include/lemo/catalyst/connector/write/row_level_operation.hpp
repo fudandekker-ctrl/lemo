@@ -17,6 +17,11 @@ public:
     virtual Command command() const = 0;
     virtual PlanningBorrow<const ScanBuilder> new_scan_builder(const CaseInsensitiveStringMap &) const = 0;
     virtual WriteBuilder::Ptr new_write_builder(LogicalWriteInfo::Ptr) const = 0;
+    // Called by V2Writes only when optimization removed the target scan.
+    // The connector must still consume the query's output.
+    virtual WriteBuilder::Ptr new_write_builder_without_target_scan(LogicalWriteInfo::Ptr info) const {
+        return new_write_builder(info);
+    }
     virtual References required_metadata_attributes() const { return {}; }
 protected:
     explicit RowLevelOperation(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}

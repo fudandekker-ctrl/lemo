@@ -240,8 +240,10 @@ PreparedClusterWrite make_cluster_metadata_write(
             const auto write = make_write(query);
             try { prepare_metadata_output(catalog_endpoint,metadata_writes,write); }
             catch (const MetadataError &e) {
-                const auto state = !write.rewrite_files.empty() && e.code == MetadataErrorCode::Conflict
-                    ? "40001" : "08007";
+                const bool row_level = write.cow_delete.has_value() || write.row_delta.has_value();
+                const auto state = e.code == MetadataErrorCode::Conflict &&
+                        (!write.rewrite_files.empty() || row_level) ? "40001" :
+                    e.code == MetadataErrorCode::Unsupported && row_level ? "0A000" : "08007";
                 throw ClusterQueryError(state,std::string(e.what()) +
                     "; operation=" + operation + "; recovery=" + (metadata_writes/operation).string());
             }

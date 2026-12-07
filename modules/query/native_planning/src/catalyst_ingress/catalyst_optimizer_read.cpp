@@ -679,8 +679,9 @@ void check_window(const c::Window &node, const LP &, duckdb::Connection &connect
     }
     require(matching_candidate,"native WindowGroupLimit has no matching ranking result in its Window");
 }
-void check_source(const execution::PlanningBorrow<const c::DataSourceV2Relation> &relation) {
-    const auto source = c::CurrentAccess::get().cast<const NativeQueryTable>(relation->table());
+execution::PlanningBorrow<const NativeQueryTable> check_source(
+        const execution::PlanningBorrow<const c::DataSourceV2Relation> &relation) {
+    const auto source = native_scan_source(relation->table());
     if (!source) unsupported("native read optimizer requires an owned PG fixed-source table");
     const auto schema = source->schema(); const auto output = relation->output();
     require(schema.fields.size() == output.size(), "native source declaration width differs from fixed Schema");
@@ -692,6 +693,7 @@ void check_source(const execution::PlanningBorrow<const c::DataSourceV2Relation>
             output[i]->metadata() == field.metadata && (!field.nullable || output[i]->nullable()),
             "native source declaration differs from fixed Schema type/metadata");
     }
+    return source;
 }
 } // namespace
 void validate_native_optimizer_read_plan(duckdb::Connection &connection, const LP &plan, c::OptimizerReadPhase phase) {
@@ -883,8 +885,7 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
         }
         if (exact<c::DataSourceV2ScanRelation>(*node)) {
             const auto scan = c::CurrentAccess::get().cast<const c::DataSourceV2ScanRelation>(node);
-            check_source(scan->relation());
-            const auto table = c::CurrentAccess::get().cast<const NativeQueryTable>(scan->relation()->table());
+            const auto table = check_source(scan->relation());
             validate_native_fixed_scan(*scan->scan(), table->relation());
             c::validate_scan_output(*scan->scan(), scan->output());
             require((!scan->key_grouped_partitioning() || scan->key_grouped_partitioning()->empty()) &&

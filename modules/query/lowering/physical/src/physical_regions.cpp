@@ -365,7 +365,7 @@ CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, co
                     identity = occurrence->second;
                 }
                 NodeReference node{identity,id,id != root.id && record.request.kind == PhysicalNodeKind::SharedBoundary,&record.fragment,{},{}};
-                if (record.fragment.format_version == 100) node.partition_id = part.id;
+                if (record.fragment.format_version == 101) node.partition_id = part.id;
                 else if (record.fragment.collection_partitions || record.fragment.range_input || is_native_sample(record.fragment))
                     node.partition_id = part.partition_id.value_or(part.id);
                 // Occurrence identity and source-recipe coverage are separate facts.

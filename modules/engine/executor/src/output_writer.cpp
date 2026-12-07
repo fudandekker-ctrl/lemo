@@ -17,6 +17,7 @@
 #include <duckdb/execution/operator/persistent/copy_batch_slicer.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/parallel/thread_context.hpp>
+#include <duckdb/storage/statistics/base_statistics.hpp>
 
 namespace lemo {
 namespace d = duckdb;
@@ -34,6 +35,7 @@ struct ParquetOutputWriter::Impl {
     d::unique_ptr<d::FunctionData> bind;
     d::CopyInfo copy_info;
     bool metadata_set = false;
+    bool required_fields = false;
     std::string experiment = "baseline";
     executor_detail::OutputWriteTrace clock;
     uint64_t validation_ns=0, hash_ns=0, partition_ns=0, slice_ns=0, open_ns=0,
@@ -158,11 +160,36 @@ struct ParquetOutputWriter::Impl {
         owner.check_stopped();
         sink.check_stopped();
     }
+    bool output_started() const {
+        return finished || std::any_of(buckets.begin(), buckets.end(), [](const auto &bucket) {
+            return bucket.global || !bucket.pending.empty() || bucket.rows;
+        });
+    }
+    void apply_required_fields() {
+        if (!function.copy_to_propagate_statistics)
+            throw std::runtime_error("Parquet copy lacks nullability propagation");
+        d::vector<d::optional_ptr<d::BaseStatistics>> columns(schema.size());
+        d::vector<d::unique_ptr<d::BaseStatistics>> owned;
+        for (size_t index = 0; index < schema.size(); ++index) {
+            const auto &field = schema[index];
+            if (field.nullable) continue;
+            auto statistics = d::BaseStatistics::CreateUnknown(field.type);
+            statistics.Set(d::StatsInfo::CANNOT_HAVE_NULL_VALUES);
+            owned.push_back(d::make_uniq<d::BaseStatistics>(std::move(statistics)));
+            columns[index] = owned.back().get();
+        }
+        d::CopyToPropagateStatsInput input{*connection.context, *bind, columns};
+        function.copy_to_propagate_statistics(input);
+    }
+    void encode_required_fields() {
+        check_stopped();
+        if (output_started()) throw std::logic_error("Parquet field repetition must be set before writing");
+        apply_required_fields();
+        required_fields = true;
+    }
     void set_file_metadata(const std::map<std::string, std::string> &metadata) {
         check_stopped();
-        if (metadata_set || finished || std::any_of(buckets.begin(), buckets.end(), [](const auto &bucket) {
-            return bucket.global || !bucket.pending.empty() || bucket.rows;
-        })) throw std::logic_error("file metadata must be set once before writing");
+        if (metadata_set || output_started()) throw std::logic_error("file metadata must be set once before writing");
         if (metadata.empty()) throw std::invalid_argument("empty file metadata");
         d::child_list_t<d::Value> values;
         for (const auto &entry : metadata) {
@@ -178,6 +205,7 @@ struct ParquetOutputWriter::Impl {
         }
         d::CopyFunctionBindInput input(copy_info);
         bind = function.copy_to_bind(*connection.context, input, names, types);
+        if (required_fields) apply_required_fields();
         metadata_set = true;
     }
     void open(size_t index) {
@@ -368,6 +396,7 @@ ParquetOutputWriter::ParquetOutputWriter(DuckDBExecutor &executor, Schema schema
     : impl_(std::make_unique<Impl>(executor, std::move(schema), std::move(files), hash_column, executor.instance_, field_ids, direct_buckets, mode, std::move(hash_columns),std::move(container),omit_empty,std::move(output_store),shuffle_output,exact_partition_statistics_column)) {}
 ParquetOutputWriter::~ParquetOutputWriter() = default;
 void ParquetOutputWriter::set_file_metadata(const std::map<std::string, std::string> &metadata) { impl_->set_file_metadata(metadata); }
+void ParquetOutputWriter::encode_required_fields() { impl_->encode_required_fields(); }
 void ParquetOutputWriter::append(duckdb_data_chunk chunk) { impl_->append(chunk); }
 void ParquetOutputWriter::append_partitioned(duckdb_data_chunk chunk,duckdb::Vector &partitions) { impl_->append_partitioned(chunk,partitions); }
 std::vector<WrittenPartition> ParquetOutputWriter::finish() { return impl_->finish(); }

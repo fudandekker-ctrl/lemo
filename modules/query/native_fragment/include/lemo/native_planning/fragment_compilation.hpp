@@ -107,8 +107,8 @@ struct NativeFragment {
     bool seeded_generator = false;
     uint32_t full_outer_stage = 0; // Format95/96 / Task106: complete build numbering / matched ID set.
     bool replicate_rows = false; // Format94 / Task105: restricted set-operation streaming replication.
-    bool merge_target_id = false; // Format100 / Task111: original target occurrence numbering.
-    bool merge_rows = false; // Format99 / Task110: matched-row validation and ordered actions.
+    bool merge_target_id = false; // Format101 / Task112: original target occurrence numbering.
+    bool merge_rows = false; // Format100 / Task111: matched-row validation and ordered actions.
     bool expand = false; // Format82 / Task93: exact partition-local Spark Expand tree.
     bool composite_set_keys = false; // Format59 / Task70: complete corresponding Set tuples.
     bool composite_distinct_keys = false; // Format57/58: ordinary/ordered DISTINCT tuple.

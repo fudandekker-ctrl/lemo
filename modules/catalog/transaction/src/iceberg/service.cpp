@@ -36,6 +36,7 @@
 #include <iceberg/type.h>
 #include <iceberg/update/expire_snapshots.h>
 #include <iceberg/update/rewrite_files.h>
+#include <iceberg/update/row_delta.h>
 #include <iceberg/update/update_properties.h>
 #include <iceberg/update/update_schema.h>
 #include <iceberg/snapshot.h>
@@ -53,6 +54,7 @@
 #include <arrow/util/key_value_metadata.h>
 #include <arrow/util/thread_pool.h>
 #include <map>
+#include <parquet/column_reader.h>
 #include <parquet/file_reader.h>
 #include <parquet/arrow/reader.h>
 #include <parquet/statistics.h>
@@ -69,6 +71,7 @@
 #include <condition_variable>
 #include <thread>
 #include <atomic>
+#include <array>
 #include <charconv>
 #include <limits>
 
@@ -648,9 +651,125 @@ ice::Literal float_partition_value(const ::parquet::ColumnChunkMetaData &chunk) 
     if constexpr (std::is_same_v<T, float>) return ice::Literal::Float(value);
     else return ice::Literal::Double(value);
 }
+// The caller must supply file descriptors from the pinned scan, keyed by
+// their exact manifest path. Parquet contents cannot establish that a path
+// belongs to the table or determine its partition.
+using PositionDeleteInputs = std::map<std::string, std::shared_ptr<ice::DataFile>, std::less<>>;
+
+const ice::DataFile &validate_position_delete_rows(::parquet::ParquetFileReader &reader,
+    const MetadataFile &file, const ice::PartitionSpec &spec, const PositionDeleteInputs &inputs) {
+    const auto metadata = reader.metadata();
+    const auto schema = metadata->schema();
+    require(file.position_delete && metadata->num_rows() > 0 &&
+        static_cast<uint64_t>(metadata->num_rows()) == file.rows &&
+        schema->num_columns() == 2 && schema->group_node()->field_count() == 2,
+        "position delete Parquet row count or schema mismatch");
+    const auto path_column = schema->Column(0);
+    const auto position_column = schema->Column(1);
+    const auto path_node = path_column->schema_node();
+    const auto position_node = position_column->schema_node();
+    const auto path_type = path_node->logical_type();
+    const auto position_type = position_node->logical_type();
+    require(path_node->field_id() == 2147483546 && path_node->name() == "file_path" &&
+        path_column->physical_type() == ::parquet::Type::BYTE_ARRAY && path_type && path_type->is_string() &&
+        position_node->field_id() == 2147483545 && position_node->name() == "pos" &&
+        position_column->physical_type() == ::parquet::Type::INT64 &&
+        (!position_type || position_type->is_none() ||
+            (position_type->is_int() && static_cast<const ::parquet::IntLogicalType &>(*position_type).is_signed() &&
+                static_cast<const ::parquet::IntLogicalType &>(*position_type).bit_width() == 64)) &&
+        path_column->max_definition_level() == 0 && path_column->max_repetition_level() == 0 &&
+        position_column->max_definition_level() == 0 && position_column->max_repetition_level() == 0,
+        "invalid position delete Parquet fields");
+
+    auto declared = *file.position_delete;
+    normalize_position_delete_references(declared);
+    auto next_reference = declared.referenced_data_files.begin();
+    const ice::DataFile *first = nullptr;
+    const ice::DataFile *previous = nullptr;
+    int64_t previous_position = -1;
+    int64_t total_rows = 0;
+    constexpr int64_t batch_size = 1024;
+    std::array<::parquet::ByteArray, batch_size> paths;
+    std::array<int64_t, batch_size> positions;
+    for (int index = 0; index < metadata->num_row_groups(); ++index) {
+        const auto group = reader.RowGroup(index);
+        const auto path_reader = std::static_pointer_cast<::parquet::ByteArrayReader>(group->Column(0));
+        const auto position_reader = std::static_pointer_cast<::parquet::Int64Reader>(group->Column(1));
+        const auto group_rows = group->metadata()->num_rows();
+        require(group_rows >= 0 && group_rows <= metadata->num_rows() - total_rows,
+            "invalid position delete Parquet row group count");
+        int64_t position_count = 0;
+        int64_t position_offset = 0;
+        for (int64_t remaining = group_rows; remaining > 0;) {
+            int64_t path_count = 0;
+            const auto path_levels = path_reader->ReadBatch(std::min(batch_size, remaining),
+                nullptr, nullptr, paths.data(), &path_count);
+            require(path_count > 0 && path_levels == path_count, "truncated position delete paths");
+            for (int64_t row = 0; row < path_count; ++row) {
+                if (position_offset == position_count) {
+                    const auto position_levels = position_reader->ReadBatch(std::min(batch_size, remaining - row),
+                        nullptr, nullptr, positions.data(), &position_count);
+                    require(position_count > 0 && position_levels == position_count, "truncated delete positions");
+                    position_offset = 0;
+                }
+                require(paths[row].len > 0, "empty position delete path");
+                const std::string_view path(reinterpret_cast<const char *>(paths[row].ptr), paths[row].len);
+                if (!previous || path != previous->file_path) {
+                    require(next_reference != declared.referenced_data_files.end() && path == *next_reference,
+                        "position delete path differs from selected references or is out of order");
+                    const auto input = inputs.find(path);
+                    require(input != inputs.end() && input->second &&
+                        input->second->content == ice::DataFile::Content::kData &&
+                        input->second->partition_spec_id == spec.spec_id(),
+                        "position delete path is not a data file in the pinned partition spec");
+                    previous = input->second.get();
+                    if (!first) first = previous;
+                    require(same_rewrite_partition(first->partition, previous->partition),
+                        "position delete file spans different partition values");
+                    previous_position = -1;
+                    ++next_reference;
+                }
+                const auto position = positions[position_offset++];
+                require(position >= 0 && position >= previous_position && position < previous->record_count,
+                    "position delete row ordinal is out of range or out of order");
+                previous_position = position;
+            }
+            remaining -= path_count;
+        }
+        require(!path_reader->HasNext() && position_offset == position_count && !position_reader->HasNext(),
+            "position delete row group has extra values");
+        total_rows += group_rows;
+    }
+    require(total_rows == metadata->num_rows() && first && next_reference == declared.referenced_data_files.end(),
+        "position delete rows do not cover the declared references");
+    return *first;
+}
+
 std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, const MetadataFile &f,
                                                 const Schema &schema, const ice::PartitionSpec &spec,
-                                                const std::shared_ptr<Warehouse> &warehouse = {}, std::string *validated_identity = nullptr) {
+                                                const std::shared_ptr<Warehouse> &warehouse = {},
+                                                std::string *validated_identity = nullptr,
+                                                const PositionDeleteInputs *delete_inputs = nullptr) {
+    if (f.position_delete) {
+        require(delete_inputs && f.bytes <= INT64_MAX, "position delete requires a pinned input inventory");
+        const bool remote = warehouse && warehouse->remote();
+        const auto identity = remote ? warehouse->inspect(f.path).token : std::string{};
+        const auto local_path = remote ? warehouse->read(f.path, f.bytes) : path;
+        const auto fingerprint = fingerprint_local_file(local_path);
+        require(fingerprint.bytes == f.bytes && fingerprint.sha256 == f.sha256, "selected delete file content changed");
+        auto reader = ::parquet::ParquetFileReader::OpenFile(local_path.string(), false);
+        const auto &input = validate_position_delete_rows(*reader, f, spec, *delete_inputs);
+        if (remote) require(warehouse->identity(f.path) == identity, "selected HDFS delete file changed");
+        if (validated_identity) *validated_identity = identity;
+        auto file = std::make_shared<ice::DataFile>();
+        file->content = ice::DataFile::Content::kPositionDeletes;
+        file->file_path = f.path;
+        file->partition_spec_id = spec.spec_id();
+        file->partition = input.partition;
+        file->record_count = f.rows;
+        file->file_size_in_bytes = f.bytes;
+        return file;
+    }
     const auto partition_id = partition_source(spec,schema);
     std::shared_ptr<::parquet::FileMetaData> md;
     if(warehouse && warehouse->remote()) {
@@ -940,7 +1059,8 @@ public:
     }
 };
 ValidatedFileSet validate_remote_files(const std::vector<MetadataFile> &files,
-    const Schema &schema,const ice::PartitionSpec &spec,const std::shared_ptr<Warehouse> &warehouse) {
+    const Schema &schema,const ice::PartitionSpec &spec,const std::shared_ptr<Warehouse> &warehouse,
+    const PositionDeleteInputs *delete_inputs = nullptr) {
     ValidatedFileSet result;
     result.files.resize(files.size());result.identities.resize(files.size());
     const auto flag=lemo::get_environment("LEMO_METADATA_PARALLEL_VALIDATION_ENABLED");
@@ -951,7 +1071,7 @@ ValidatedFileSet validate_remote_files(const std::vector<MetadataFile> &files,
     for(size_t i=0;i<files.size();++i)group.Submit([&,i]() -> ice::Status {
         try {
             auto reader=warehouse->independent_reader();
-            result.files[i]=validate_parquet({},files[i],schema,spec,reader,&result.identities[i]);
+            result.files[i]=validate_parquet({},files[i],schema,spec,reader,&result.identities[i],delete_inputs);
             result.files[i]->file_path=files[i].path;
             return {};
         } catch(const std::exception &error) {return ice::IOError(error.what());}
@@ -1268,7 +1388,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
     }
     std::string selected_candidate(const MetadataWrite &w,const MetadataFile &file,const std::string &location,
                                    const ice::PartitionSpec &spec) {
-        if(spec.fields().empty())return candidate_path(w,file,location);
+        if(spec.fields().empty() && !w.row_delta)return candidate_path(w,file,location);
         const auto marker=file.path.rfind("-file-");
         require(marker!=std::string::npos && marker+6+8<file.path.size() && file.path.ends_with(".parquet"),"partition file ordinal missing");
         const auto number=std::string_view(file.path).substr(marker+6,file.path.size()-marker-6-8);
@@ -1299,9 +1419,9 @@ struct Service::Impl : wire::Metadata::CallbackService {
         require(manager->get(w.table.catalog).managed, "catalog has no write ownership");
         require(take(s->table_identity(w.table.ns, w.table.name)) == w.table_id,
                 "target table identity changed");
-        if (w.is_partition_overwrite() || w.cow_delete || !w.rewrite_files.empty())
+        if (w.is_partition_overwrite() || w.cow_delete || !w.rewrite_files.empty() || w.row_delta)
             require(take(s->metadata_identity(w.table.ns, w.table.name, w.base_metadata)) == w.table_id,
-                    "partition overwrite base belongs to another table");
+                    "write base belongs to another table");
         auto base = fixed(w.table, w.base_metadata, s, storage);
         require(base->metadata()->current_schema_id == w.schema_id &&
                     iceberg_public_schema(*take(base->schema())) == w.schema,
@@ -1327,6 +1447,22 @@ struct Service::Impl : wire::Metadata::CallbackService {
             require((!w.rewrite_partition || bigint_identity) && base->metadata()->current_snapshot_id > 0,
                 "file rewrite requires a current snapshot and a partition value matching the table layout");
         auto row_write_isolation = IcebergRowWriteIsolation::Serializable;
+        if (w.row_delta) {
+            const auto &metadata = *base->metadata();
+            const auto snapshot = std::max<int64_t>(0, metadata.current_snapshot_id);
+            require(w.row_delta->base_snapshot == snapshot, "row delta snapshot differs from the fixed metadata");
+            if (snapshot > 0) {
+                const auto pinned = take(metadata.SnapshotById(snapshot));
+                require(pinned->schema_id.value_or(ice::Schema::kInitialSchemaId) == w.schema_id,
+                    "row delta requires a base snapshot with the current schema");
+            }
+            const auto &properties = metadata.properties.configs();
+            const auto settings = iceberg_row_write_settings(w.row_delta->command,
+                MetadataProperties(properties.begin(), properties.end()));
+            if (settings.mode != IcebergRowWriteMode::MergeOnRead)
+                throw MetadataError(MetadataErrorCode::Unsupported, "row delta requires merge-on-read write mode");
+            row_write_isolation = settings.isolation;
+        }
         if (w.cow_delete) {
             row_write_isolation = copy_on_write_isolation(*base->metadata(), w.cow_update);
             require(!source && !w.overwrite && !w.is_partition_overwrite(), "COW DELETE requires an unpartitioned table");
@@ -1385,6 +1521,37 @@ struct Service::Impl : wire::Metadata::CallbackService {
         require(!inputs.empty(), "rewrite requires fixed input files");
         return inputs;
     }
+    PositionDeleteInputs position_delete_inputs(const MetadataWrite &w, const std::vector<MetadataFile> &selected,
+        const std::shared_ptr<ice::Table> &base) {
+        PositionDeleteInputs inputs;
+        for (const auto &file : selected) {
+            if (!file.position_delete) {
+                require(!w.row_delta || w.row_delta->command != IcebergRowWriteCommand::Delete || file.rows == 0,
+                    "row delta DELETE cannot add data rows");
+                continue;
+            }
+            require(w.row_delta.has_value(), "position delete file requires a row delta write");
+            for (const auto &path : file.position_delete->referenced_data_files)
+                inputs.try_emplace(path, nullptr);
+        }
+        if (inputs.empty()) return inputs;
+        const auto snapshot = w.row_delta->base_snapshot;
+        require(snapshot > 0, "position deletes require a nonempty base snapshot");
+        auto builder = take(base->NewScan());
+        builder->UseSnapshot(snapshot).Project(take(base->schema()));
+        size_t missing = inputs.size();
+        for (const auto &task : take(take(builder->Build())->PlanFiles())) {
+            const auto &file = task->data_file();
+            const auto input = inputs.find(file->file_path);
+            if (input == inputs.end()) continue;
+            require(!input->second && file->file_format == ice::FileFormatType::kParquet,
+                "row delta references a duplicate or non-Parquet data file");
+            input->second = file;
+            --missing;
+        }
+        require(missing == 0, "position delete path is not live in the fixed snapshot");
+        return inputs;
+    }
     MetadataRead commit(const MetadataWrite &w, std::shared_ptr<SqliteStore> s, const CommitContext &ctx,
                         const std::shared_ptr<Warehouse> &storage) {
         MetadataPhase phase("commit",w.operation);
@@ -1405,19 +1572,20 @@ struct Service::Impl : wire::Metadata::CallbackService {
         const auto summary = seal_summary(*record);
         require(!summary || summary->has_log, "unpublished write has no seal log");
         const auto files = decode_seal(summary ? read_seal_log(seal_log_path(root, ctx.payload), summary) : *record);
-        if (std::any_of(files.begin(), files.end(), [](const MetadataFile &file) { return file.position_delete.has_value(); }))
-            throw MetadataError(MetadataErrorCode::Unsupported, "sealed position deletes require the row delta commit provider");
+        const auto delete_inputs = position_delete_inputs(w, files, target.base);
         std::vector<std::shared_ptr<ice::DataFile>> data;
         { MetadataPhase phase("commit.files",w.operation);
           ValidatedFiles validation(root,storage);
-          auto verified=validation.load(w,files,ice_schema(w.schema),spec);
+          auto verified = w.row_delta ? std::optional<ValidatedFileSet>{} :
+              validation.load(w, files, ice_schema(w.schema), spec);
           const bool reused = verified.has_value();
           if(!reused) {
             verified.emplace();
-            if(storage->remote()) *verified=validate_remote_files(files,w.schema,*spec,storage);
+            if(storage->remote()) *verified=validate_remote_files(files,w.schema,*spec,storage,&delete_inputs);
             else for(size_t i=0;i<files.size();++i) {
                 const auto uri=files[i].path==selected_candidate(w,files[i],table_location,*spec)?files[i].path:data_path(w,i,table_location);
-                auto file=validate_parquet(uri,files[i],w.schema,*spec);
+                require(!w.row_delta || uri == files[i].path, "sealed row delta file is outside its Attempt namespace");
+                auto file=validate_parquet(uri,files[i],w.schema,*spec,{},nullptr,&delete_inputs);
                 file->file_path=uri;
                 verified->files.push_back(std::move(file));
                 verified->identities.emplace_back();
@@ -1438,10 +1606,16 @@ struct Service::Impl : wire::Metadata::CallbackService {
               }
               for (const auto token : namespaces) storage->require_gc_namespace(token);
           }
-          if (!reused) validation.save(w,files,*verified,ice_schema(w.schema),spec);
+          if (!reused && !w.row_delta) validation.save(w,files,*verified,ice_schema(w.schema),spec);
           data=std::move(verified->files);
         }
         auto commit_context = ctx;
+        if (w.row_delta) {
+            for (const auto &file : data)
+                if (!file->record_count) commit_context.unused_write_files.push_back(file->file_path);
+            std::erase_if(data, [](const auto &file) { return !file->record_count; });
+            s = store(w.table, commit_context);
+        }
         if (w.is_partition_overwrite()) {
             for (const auto &file : data) {
                 validate_overwrite_file(w, *file);
@@ -1572,9 +1746,41 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 return result;
             }
         }
+        if (w.row_delta && data.empty()) {
+            const std::string head(table->metadata_file_location());
+            auto result = describe(w.table, head, "", s, table);
+            std::ostringstream encoded;
+            metadata_read(encoded, result);
+            take(s->record_unchanged_write(head, encoded.str()));
+            cleanup_seal(w, s);
+            return result;
+        }
         auto transaction = take(table->NewTransaction());
         { MetadataPhase phase("commit.snapshot_update",w.operation);
-        if (!w.rewrite_files.empty()) {
+        if (w.row_delta) {
+            auto delta = take(transaction->NewRowDelta());
+            if (base_snapshot > 0) delta->ValidateFromSnapshot(base_snapshot);
+            std::vector<std::string> references;
+            references.reserve(delete_inputs.size());
+            for (const auto &entry : delete_inputs) references.push_back(entry.first);
+            delta->ValidateDataFilesExist(references);
+            if (w.row_delta->command != IcebergRowWriteCommand::Delete) {
+                delta->ValidateDeletedFiles();
+                delta->ValidateNoConflictingDeleteFiles();
+            }
+            // Until a bound scan predicate is part of the write contract,
+            // RowDelta's default true filter validates the full table.
+            if (target.row_write_isolation == IcebergRowWriteIsolation::Serializable)
+                delta->ValidateNoConflictingDataFiles();
+            for (const auto &file : data) {
+                if (file->content == ice::DataFile::Content::kPositionDeletes) delta->AddDeletes(file);
+                else delta->AddRows(file);
+            }
+            auto staged = delta->Commit();
+            if (!staged && staged.error().kind == ice::ErrorKind::kValidationFailed)
+                throw MetadataError(MetadataErrorCode::Conflict, staged.error().message);
+            take(std::move(staged));
+        } else if (!w.rewrite_files.empty()) {
             auto rewrite = take(transaction->NewRewriteFiles());
             rewrite->ValidateFromSnapshot(base_snapshot);
             for (const auto &file : replaced) rewrite->DeleteDataFile(file);
@@ -1627,7 +1833,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 cleanup_seal(w,s);
                 return committed_result(w.table,ctx,s,{},storage);
             }
-            if ((w.cow_delete || !w.rewrite_files.empty()) && result.error().kind == ice::ErrorKind::kValidationFailed)
+            if ((w.cow_delete || !w.rewrite_files.empty() || w.row_delta) &&
+                result.error().kind == ice::ErrorKind::kValidationFailed)
                 throw MetadataError(MetadataErrorCode::Conflict, result.error().message);
             throw convert(result.error());
         }
@@ -1642,9 +1849,11 @@ struct Service::Impl : wire::Metadata::CallbackService {
         try {
             return commit(w,s,ctx,storage);
         } catch (const MetadataError &error) {
-            if (!w.rewrite_files.empty() && error.code == MetadataErrorCode::Conflict && !take(s->receipt(ctx))) {
+            if ((!w.rewrite_files.empty() || w.row_delta) &&
+                error.code == MetadataErrorCode::Conflict && !take(s->receipt(ctx))) {
                 take(s->reconcile_unpublished(ctx));
-                take(s->abort_write(ctx,true,std::string_view(error.what()).substr(0,4096)));
+                if (w.row_delta) take(s->abort_write(ctx, true));
+                else take(s->abort_write(ctx,true,std::string_view(error.what()).substr(0,4096)));
                 cleanup_seal(w,s);
             }
             throw;
@@ -1811,7 +2020,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         if (w.row_delta || std::any_of(call.files.begin(), call.files.end(),
                 [](const MetadataFile &file) { return file.position_delete.has_value(); }))
             throw MetadataError(MetadataErrorCode::Unsupported,
-                "Iceberg position deletes require the row delta scan and commit provider");
+                "Iceberg position deletes require the row delta scan provider");
         table_identifier(w.table);
         identifier(w.operation);
         require(!w.query.empty(), "query identity required");
@@ -1917,13 +2126,14 @@ struct Service::Impl : wire::Metadata::CallbackService {
             const auto target = validate_target(w, s, storage);
             const auto &table_location = target.location;
             const auto &spec = target.spec;
+            const auto delete_inputs = position_delete_inputs(w, files, target.base);
             std::shared_ptr<ice::DataFile> rewrite_input;
             if (!w.rewrite_files.empty()) rewrite_input = rewrite_inputs(w,target.base).front();
             std::map<std::pair<uint32_t,uint32_t>,std::vector<const MetadataFile *>> tasks;
             for(const auto &file:files)tasks[{file.stage,file.task}].push_back(&file);
             for(const auto &[task,group]:tasks) {
                 const auto &first=*group.front();
-                if(spec->fields().empty()) {
+                if(spec->fields().empty() && !w.row_delta) {
                     require(group.size()==1,"mixed or duplicate selected Attempt");
                     continue;
                 }
@@ -1934,7 +2144,9 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 take(s->validate_partition_attempt(ctx,first.path,group.size()));
             }
             ValidatedFiles validation(root,storage);
-            auto cached=validation.load(w,files,ice_schema(w.schema),spec);
+            // The private validation manifest encodes data files only.
+            auto cached = w.row_delta ? std::optional<ValidatedFileSet>{} :
+                validation.load(w, files, ice_schema(w.schema), spec);
             ValidatedFileSet verified;
             std::string gc_namespace;
             if(storage->remote() && !cached) {
@@ -1942,7 +2154,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
                     require(file.path==selected_candidate(w,file,table_location,*spec),"selected file outside operation/Attempt namespace");
                     take(s->reserve_object(ctx,file.path));
                 }
-                cached=validate_remote_files(files,w.schema,*spec,storage);
+                cached=validate_remote_files(files,w.schema,*spec,storage,&delete_inputs);
             }
             for (size_t i = 0; i < files.size(); ++i) {
                 const auto candidate=selected_candidate(w,files[i],table_location,*spec);
@@ -1950,7 +2162,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
                     require(files[i].path==candidate,"selected file outside operation/Attempt namespace");
                     take(s->reserve_object(ctx,candidate));
                     std::string identity;
-                    auto file=cached?cached->files.at(i):validate_parquet(candidate,files[i],w.schema,*spec,storage,&identity);
+                    auto file=cached?cached->files.at(i):
+                        validate_parquet(candidate,files[i],w.schema,*spec,storage,&identity,&delete_inputs);
                     validate_overwrite_file(w, *file);
                     if (!w.rewrite_files.empty())
                         require(rewrite_partition_matches(*file,*spec,w.rewrite_partition) &&
@@ -1968,6 +2181,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
                     take(s->acknowledge_object(ctx,candidate,files[i].bytes,files[i].sha256,gc_identity));
                     continue;
                 }
+                require(!w.row_delta, "row delta selection requires a registered Attempt path");
                 auto destination = data_path(w, i,table_location);
                 take(s->reserve_object(ctx, destination));
                 // Local administrative compatibility import only. Production
@@ -1982,7 +2196,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 take(s->acknowledge_object(ctx, destination, files[i].bytes, files[i].sha256));
             }
             save_seal_log(w, ctx, selected);
-            if(storage->remote())validation.save(w,files,verified,ice_schema(w.schema),spec);
+            if(storage->remote() && !w.row_delta)validation.save(w,files,verified,ice_schema(w.schema),spec);
             std::vector<std::string> winner_paths(paths.begin(),paths.end());
             take(s->seal_write(ctx, summary.encode(), winner_paths));
             return response;

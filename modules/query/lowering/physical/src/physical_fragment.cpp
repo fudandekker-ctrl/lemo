@@ -276,10 +276,10 @@ EncodedPhysicalFragment compile_fragment(const FragmentRequest &request, const N
         require(replicate == (encoded.fragment.format_version == 94), "native codec changed selected ReplicateRows role");
         const bool merge_rows = seeded_generator &&
             dynamic_cast<const GeneratorNode &>(*request.selected_node).parameters().function == "spark_merge_rows";
-        require(merge_rows == (encoded.fragment.format_version == 99), "native codec changed selected MERGE action role");
+        require(merge_rows == (encoded.fragment.format_version == 100), "native codec changed selected MERGE action role");
         const bool merge_id = seeded_generator &&
             dynamic_cast<const GeneratorNode &>(*request.selected_node).parameters().function == "spark_merge_target_id";
-        require(merge_id == (encoded.fragment.format_version == 100), "native codec changed selected MERGE target ID role");
+        require(merge_id == (encoded.fragment.format_version == 101), "native codec changed selected MERGE target ID role");
         require(expand == (encoded.fragment.format_version == 82), "native codec changed selected Expand role");
         require(seeded_generator == (expand || replicate || merge_rows || merge_id || encoded.fragment.format_version==41 || encoded.fragment.format_version==42),
             "native codec changed selected Generator seed domain");

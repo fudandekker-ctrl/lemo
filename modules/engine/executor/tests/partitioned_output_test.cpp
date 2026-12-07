@@ -144,6 +144,23 @@ void native_partitioned_copy_contract(const fs::path &root) {
         "native partitioned COPY changed routing, NULLs or row multiplicity");
 }
 
+void required_parquet_fields(const fs::path &root) {
+    DuckDBExecutor executor((root / "required-fields-spill").string(), ExecutorResources{1, 128ULL * 1024 * 1024});
+    const auto path = root / "position-deletes.parquet";
+    const Schema fields{{2147483546, "file_path", {TypeKind::Varchar}, false},
+        {2147483545, "pos", {}, false}};
+    ParquetOutputWriter writer(executor, fields, {path}, {}, true);
+    writer.encode_required_fields();
+    writer.set_file_metadata({{"fixture", "position-delete"}});
+    executor.query("SELECT 'file:///data.parquet'::VARCHAR file_path, 1::BIGINT pos",
+        [&](duckdb_data_chunk chunk) { writer.append(chunk); return true; });
+    require(writer.finish().front().rows == 1, "required Parquet output lost its row");
+    require(executor.query("SELECT name FROM parquet_schema(" + sql_string(path.string()) +
+        ") WHERE repetition_type = 'REQUIRED' AND ((name = 'file_path' AND field_id = 2147483546) OR "
+        "(name = 'pos' AND field_id = 2147483545))").rows == 2,
+        "Parquet rebind lost required fields or Iceberg field IDs");
+}
+
 void native_row_group_contract(const fs::path &root) {
     DuckDBExecutor executor((root/"row-group-spill").string(),ExecutorResources{1,128ULL*1024*1024});
     const Schema fields{{1,"k",{},false},{2,"v",{},false}};
@@ -314,6 +331,7 @@ int main(int argc,char **argv) {
             range_and_failure(root);
             composite_hash(root);
             native_row_group_contract(root);
+            required_parquet_fields(root);
             native_partitioned_copy_contract(root);
             concurrent_fingerprints(root);
         }

@@ -753,7 +753,7 @@ int main() {
 
             {
                 auto merge = identity;
-                merge.format_version = 99;
+                merge.format_version = 100;
                 merge.partitioning = {NativePartitionScope::RowLocal, {}};
                 const auto port = merge.sources.front().port;
                 auto selected = task;
@@ -762,21 +762,21 @@ int main() {
                 empty.empty = true;
                 selected.inputs = {empty};
                 selected.input_ports = {{port, {0}}};
-                require(required_task_protocol(selected) == 110 && !task_protocol_compatible(selected, 109) &&
-                    task_protocol_compatible(selected, 110), "MERGE requires a Worker advertising Task110");
+                require(required_task_protocol(selected) == 111 && !task_protocol_compatible(selected, 110) &&
+                    task_protocol_compatible(selected, 111), "MERGE requires a Worker advertising Task111");
                 const auto encoded = encode_task_spec(selected);
-                require(encode_task_spec(decode_task_spec(encoded)) == encoded, "MERGE Task110 must round trip");
+                require(encode_task_spec(decode_task_spec(encoded)) == encoded, "MERGE Task111 must round trip");
                 auto downgraded = encoded;
-                downgraded.replace(0, std::string("LEMO_TASK 110").size(), "LEMO_TASK 109");
+                downgraded.replace(0, std::string("LEMO_TASK 111").size(), "LEMO_TASK 110");
                 rejects([&] { decode_task_spec(downgraded); });
                 auto region = make_native_region_base({{{1, merge, {{port, 0, port, {}}}}}, {{0, 1}}}, merge.sources);
-                require(region->required_protocol() == 110, "Region must advertise its MERGE child's protocol");
+                require(region->required_protocol() == 111, "Region must advertise its MERGE child's protocol");
                 auto checked = merge;
                 checked.window = true;
                 rejects([&] { validate_native_task_fragment(checked); });
 
                 auto numbered = merge;
-                numbered.format_version = 100;
+                numbered.format_version = 101;
                 numbered.window = true;
                 numbered.output_schema = {{1, "__row_id", {TypeKind::BigInt}, false}};
                 auto standalone = selected;
@@ -787,7 +787,7 @@ int main() {
                 numbering.nodes.front().partition_id = 0;
                 numbering.nodes.front().computation_identity = 1;
                 auto bound = make_native_region_base(numbering, numbered.sources);
-                require(bound->required_protocol() == 111 && bound->region()->nodes.front().partition_id == 0,
+                require(bound->required_protocol() == 112 && bound->region()->nodes.front().partition_id == 0,
                     "MERGE target numbering retains the actual partition including partition zero");
                 auto numbered_task = selected;
                 numbered_task.native_fragment = bound->fragment();

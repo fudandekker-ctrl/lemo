@@ -59,10 +59,22 @@ private:
     Fields fields_;
 };
 // Metadata only; no split policy, refresh, reader or Batch consumption.
-void validate_native_fixed_scan(const catalyst::Scan &, const BoundRelation &);
+execution::PlanningBorrow<const NativeFixedInput> validate_native_fixed_scan(
+    const catalyst::Scan &, const BoundRelation &);
 // Complete domain validation precedes publication of any partition; successful
 // lazy partition caching remains owned by BatchScanExec.
 NativeQueryTable::ReadBuilder make_native_fixed_read_builder(catalyst::PlanningOwnerAccess &, TableCatalog,
     NativeFixedSplitProvider, bool share_fixed_scans = false);
 NativeQueryTable::ReadBuilder make_native_fixed_read_builder(catalyst::PlanningOwnerAccess &, TableCatalog);
+
+// Bind a group write to the actual native scan constructed for its operation.
+// The read callback must describe complete replacement groups from the pinned
+// source, and the write callback owns durable publication of those groups.
+// If optimization eliminated the target scan, both scan and input are empty.
+// The bound source identity is still required to publish remaining output.
+using FixedGroupWriteBuilder = catalyst::PlanningClosure<catalyst::connector::WriteBuilder::Ptr(
+    const BoundRelation &, catalyst::connector::RowLevelOperation::Command, catalyst::Scan::Ptr,
+    execution::PlanningBorrow<const NativeFixedInput>, catalyst::connector::LogicalWriteInfo::Ptr)>;
+NativeRowLevelQueryTable::OperationBuilder make_fixed_group_operation_builder(catalyst::PlanningOwnerAccess &,
+    NativeQueryTable::ReadBuilder, FixedGroupWriteBuilder);
 } // namespace lemo
