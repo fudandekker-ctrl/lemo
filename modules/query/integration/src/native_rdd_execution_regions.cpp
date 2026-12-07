@@ -335,26 +335,31 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
     uint64_t next_evaluation_scope=1;
     std::unordered_map<const NativeBatchPlanningRDD *,uint64_t> numbered_scopes;
     std::unordered_map<const NativeBatchShuffleDependency *,uint64_t> shuffle_producer_scopes;
-    std::function<size_t(e::PlanningBorrow<const NativeBatchPlanningRDD>,uint64_t)> visit;
-    visit=[&](e::PlanningBorrow<const NativeBatchPlanningRDD> current,uint64_t scope)->size_t {
-        if(const auto full=e::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(current->region());
-                full && full->phase()==e::joins::FullOuterStage::NumberBuild) {
-            auto inserted=numbered_scopes.emplace(&*current,next_evaluation_scope);
-            if(inserted.second)++next_evaluation_scope;
-            scope=inserted.first->second;
-        }
-        const EvaluationKey key{scope,(current ? &*current : nullptr)};
-        if (const auto found=completed.find(key);found!=completed.end()) return found->second;
-        const auto scoped_visit=[&](const e::PlanningBorrow<const NativeBatchPlanningRDD> &parent) { return visit(parent,scope); };
-        const auto shuffle_producer=[&](e::PlanningBorrow<const NativeShuffledPlanningRDD> reader) {
-            // Consumption occurrences may have distinct Union/Broadcast scopes,
-            // but one actual materialized Shuffle owns one map computation.
-            const auto entry=shuffle_producer_scopes.emplace(reader->dependency().get(),scope);
-            return visit(reader->parent(),entry.first->second);
-        };
-        Region region;region.root=current;
-        auto boundary=current;auto physical=current->region();
+    using RDD = e::PlanningBorrow<const NativeBatchPlanningRDD>;
+    using Shuffle = e::PlanningBorrow<const NativeShuffledPlanningRDD>;
+    struct Parent {
+        RDD rdd;
+        bool fresh_scope = false;
+        Shuffle shuffle;
+    };
+    struct Frame {
+        EvaluationKey key;
+        Region region;
         std::vector<EvaluationKey> path;
+        std::vector<Parent> parents;
+        size_t next_parent = 0;
+        bool swap_parent_results = false;
+    };
+    const auto same_scope = [](RDD rdd) { return Parent{std::move(rdd), false, {}}; };
+    const auto new_scope = [](RDD rdd) { return Parent{std::move(rdd), true, {}}; };
+    const auto shuffle_producer = [](Shuffle reader) { return Parent{{}, false, std::move(reader)}; };
+    const auto discover = [&](RDD current, EvaluationKey key) {
+        const auto scope = key.first;
+        Frame frame{key, {}, {}, {}};
+        auto &region = frame.region;
+        auto &path = frame.path;
+        region.root = current;
+        auto boundary=current;auto physical=current->region();
         for (;;) {
             require(gray.insert({scope,(boundary ? &*boundary : nullptr)}).second,"cyclic native RDD lineage");path.push_back({scope,(boundary ? &*boundary : nullptr)});
             seen.insert((boundary ? &*boundary : nullptr));require(seen.size()<=max_rdd_partition_entries,"native RDD lineage capacity");
@@ -424,7 +429,7 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
             "native region boundary differs from real RDD");
         if (region.coalesced) {
             const auto source=e::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(boundary);
-            require(source && region.coalesced->source_rdd()==source && region.parents.empty(),
+            require(source && region.coalesced->source_rdd()==source && frame.parents.empty(),
                 "native Coalesce EP requires its actual fixed-source boundary");
             for(const auto &step:region.steps) {
                 require(bool(::lemo::is_native_projection(step)) ||
@@ -439,23 +444,23 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
         if (const auto grouped=e::CurrentAccess::get().cast<const NativeCoalescedPlanningRDD>(boundary)) {
             grouped->validate();
             if (current!=grouped) {
-                gray.erase({scope,&*grouped});path.pop_back();region.parents={scoped_visit(grouped)};
+                gray.erase({scope,&*grouped});path.pop_back();frame.parents={same_scope(grouped)};
             } else {
                 require(region.steps.empty(),"native Coalesce body acquired unrelated steps");
-                region.parents={scoped_visit(grouped->parent())};
+                frame.parents={same_scope(grouped->parent())};
             }
         } else if (const auto seed=e::CurrentAccess::get().cast<const NativeOneRowPlanningRDD>(boundary)) {
-            require(region.parents.empty() && seed->dependencies()->empty() &&
+            require(frame.parents.empty() && seed->dependencies()->empty() &&
                 seed->region()->output().empty() && seed->get_num_partitions()==1 &&
                 current->get_num_partitions()==1 && seed->partitions()->front()->index()==0,
                 "OneRowRelation must retain its independent singleton domain");
         } else if (const auto empty=e::CurrentAccess::get().cast<const NativeEmptyPlanningRDD>(boundary)) {
-            require(region.parents.empty() && empty->dependencies()->empty() &&
+            require(frame.parents.empty() && empty->dependencies()->empty() &&
                 current->get_num_partitions()==empty->get_num_partitions(),
                 "native empty branch must retain its actual independent core");
         } else if (const auto range=e::CurrentAccess::get().cast<const NativeRangePlanningRDD>(boundary)) {
             const auto node=range->range();
-            require(find_native_partition_input(*current)==range && region.parents.empty() &&
+            require(find_native_partition_input(*current)==range && frame.parents.empty() &&
                 range->dependencies()->empty() && range->task_inputs().empty(),
                 "native Range EP supports only its actual independent root leaf");
             // Each narrow RDD owns a detached copy of its physical subtree.
@@ -478,7 +483,7 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 require(std::dynamic_pointer_cast<const NativeRangeRDDPartition>(parts->at(i)) && parts->at(i)->index()==int32_t(i),
                     "native Range EP lost its actual indexed Partition");
         } else if (const auto local=e::CurrentAccess::get().cast<const NativeLocalTablePlanningRDD>(boundary)) {
-            require((find_native_partition_input(*current)==local || local->slice_count()==0) && region.parents.empty() &&
+            require((find_native_partition_input(*current)==local || local->slice_count()==0) && frame.parents.empty() &&
                 local->scan()->fast_equals(*physical) && local->dependencies()->empty(),
                 "native LocalTableScan EP requires its actual leaf");
             const auto count=local->slice_count();const auto parallelism=local->leaf_node_default_parallelism();
@@ -501,12 +506,12 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
         } else if (const auto candidate=e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(boundary)) {
             candidate->validate();one_to_one(candidate,candidate->parent());
             if(current!=candidate) {
-                gray.erase({scope,&*candidate});path.pop_back();region.parents={scoped_visit(candidate)};
+                gray.erase({scope,&*candidate});path.pop_back();frame.parents={same_scope(candidate)};
             } else {
                 require(region.steps.empty(),"WindowGroupLimit body acquired unrelated local steps");
                 const auto reader=candidate->hash_reader();
                 if(reader)validate_shuffle(reader);
-                region.parents={reader?shuffle_producer(reader):scoped_visit(candidate->parent())};
+                frame.parents={reader?shuffle_producer(reader):same_scope(candidate->parent())};
             }
         } else if (const auto window=e::CurrentAccess::get().cast<const NativeWindowPlanningRDD>(boundary)) {
             require(native_window_input(*current)==window,
@@ -525,13 +530,13 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 // The Window keeps the complete child + function layout. Its
                 // row-local consumer has its own root/output and may be fused
                 // into the same Task by the existing narrow-region selector.
-                gray.erase({scope,(window ? &*window : nullptr)});path.pop_back();region.parents={scoped_visit(window)};
+                gray.erase({scope,(window ? &*window : nullptr)});path.pop_back();frame.parents={same_scope(window)};
             } else {
                 require(region.steps.empty(),"native Window root acquired unrelated local steps");
                 // Hash Window compiles its actual Sort inside the same native
                 // computation, so its runtime input is the original explicit
                 // Shuffle bucket. Single keeps the original immediate Sort cut.
-                region.parents={hash_reader?shuffle_producer(hash_reader):scoped_visit(window->parent())};
+                frame.parents={hash_reader?shuffle_producer(hash_reader):same_scope(window->parent())};
             }
         } else if (const auto united=e::CurrentAccess::get().cast<const NativeUnionPlanningRDD>(boundary)) {
             require(native_union_input(*current)==united,
@@ -541,12 +546,12 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 // Preserve the actual common Union computation and its full
                 // ordinal layout. Its row-local consumer is a separate narrow
                 // computation, fused by the existing selector into the same Task.
-                gray.erase({scope,(united ? &*united : nullptr)});path.pop_back();region.parents={scoped_visit(united)};
+                gray.erase({scope,(united ? &*united : nullptr)});path.pop_back();frame.parents={same_scope(united)};
             } else {
                 // UnionRDD delegates each occurrence independently. A shared metadata
                 // parent is not a persisted computation to materialize across Tasks.
                 require(region.steps.empty(),"native Union root acquired unrelated local steps");
-                for(const auto &parent:united->parents())region.parents.push_back(visit(parent,next_evaluation_scope++));
+                for(const auto &parent:united->parents())frame.parents.push_back(new_scope(parent));
             }
         } else if(e::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(boundary->region())) {
             const auto body=e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(boundary);
@@ -554,19 +559,19 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
             body->validate();
             if(current!=body) {
                 require(!region.steps.empty(),"Full BNLJ consumer lost its local steps");
-                gray.erase({scope,&*boundary});path.pop_back();region.parents={scoped_visit(body)};
+                gray.erase({scope,&*boundary});path.pop_back();frame.parents={same_scope(body)};
             } else {
                 require(region.steps.empty(),"Full BNLJ phase acquired unrelated local steps");
-                one_to_one(body,body->parent());region.parents={scoped_visit(body->parent())};
+                one_to_one(body,body->parent());frame.parents={same_scope(body->parent())};
             }
         } else if (e::CurrentAccess::get().cast<const e::SampleExec>(boundary->region())) {
             if (current != boundary) {
                 require(!region.steps.empty(), "Sample consumer lost its actual local steps");
-                gray.erase({scope, &*boundary}); path.pop_back(); region.parents = {scoped_visit(boundary)};
+                gray.erase({scope, &*boundary}); path.pop_back(); frame.parents = {same_scope(boundary)};
             } else {
                 const auto body = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(boundary);
                 require(body && region.steps.empty(), "Sample body acquired unrelated steps");
-                one_to_one(body, body->parent()); region.parents = {scoped_visit(body->parent())};
+                one_to_one(body, body->parent()); frame.parents = {same_scope(body->parent())};
             }
         } else if (is_merge_target_id_project(boundary->region()) ||
             e::CurrentAccess::get().cast<const e::datasources::v2::MergeRowsExec>(boundary->region()) ||
@@ -575,17 +580,17 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
             require(expand == boundary, "Expand lost its actual generated input");
             if (current != boundary) {
                 require(!region.steps.empty(), "Expand consumer lost its actual row-local steps");
-                gray.erase({scope, &*boundary});path.pop_back();region.parents={scoped_visit(boundary)};
+                gray.erase({scope, &*boundary});path.pop_back();frame.parents={same_scope(boundary)};
             } else {
                 const auto body = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(boundary);
                 require(body && region.steps.empty(), "Expand body acquired unrelated steps");
                 one_to_one(body, body->parent());
-                region.parents = {scoped_visit(body->parent())};
+                frame.parents = {same_scope(body->parent())};
             }
         } else if (const auto source=e::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(boundary)) {
             require(source->dependencies()->empty(),"native Source has unexpected dependencies");
         } else if (const auto shuffle=e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(boundary)) {
-            validate_shuffle(shuffle);region.parents={shuffle_producer(shuffle)};
+            validate_shuffle(shuffle);frame.parents={shuffle_producer(shuffle)};
         } else if (const auto topk=e::CurrentAccess::get().cast<const NativeTakeOrderedPlanningRDD>(boundary)) {
             one_to_one(topk,topk->parent());
             const auto actual=e::CurrentAccess::get().cast<const e::TakeOrderedAndProjectExec>(topk->region());
@@ -600,15 +605,15 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                     "native TopK Final cutoff differs from its actual physical output");
                 require(current->region()->output_ordering().empty(),
                     "native TopK consumer ordering requires a qualified immediate input");
-                gray.erase({scope,(topk ? &*topk : nullptr)});path.pop_back();region.parents={scoped_visit(topk)};
+                gray.erase({scope,(topk ? &*topk : nullptr)});path.pop_back();frame.parents={same_scope(topk)};
             } else if(const auto reader=e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(topk->parent());
                     reader && reader->take_ordered_origin() && reader->take_ordered_origin()->fast_equals(*actual)) {
                 validate_shuffle(reader);
                 // As with FinalAggregate, the actual Shuffle RDD supplies the
                 // read contract; it is not an extra identity computation between
                 // the Candidate Gather and its paired Global TopN consumer.
-                region.parents={shuffle_producer(reader)};
-            } else if(!find_native_partition_input(*topk->parent()))region.parents={scoped_visit(topk->parent())};
+                frame.parents={shuffle_producer(reader)};
+            } else if(!find_native_partition_input(*topk->parent()))frame.parents={same_scope(topk->parent())};
         } else if (const auto tail=e::CurrentAccess::get().cast<const NativeCollectTailPlanningRDD>(boundary)) {
             one_to_one(tail, tail->parent());
             const auto actual = e::CurrentAccess::get().cast<const e::CollectTailExec>(tail->region());
@@ -619,10 +624,10 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 for(const auto &step:region.steps)
                     require(::lemo::is_native_projection(step) || e::CurrentAccess::get().cast<const e::FilterExec>(step),
                         "Tail Final cutoff requires actual Project/Filter consumers");
-                gray.erase({scope,&*tail});path.pop_back();region.parents={scoped_visit(tail)};
+                gray.erase({scope,&*tail});path.pop_back();frame.parents={same_scope(tail)};
             } else {
                 require(region.steps.empty(), "Tail phase acquired unrelated local steps");
-                region.parents={scoped_visit(tail->parent())};
+                frame.parents={same_scope(tail->parent())};
             }
         } else if (const auto collect=e::CurrentAccess::get().cast<const NativeCollectLimitPlanningRDD>(boundary)) {
             one_to_one(collect,collect->parent());
@@ -634,47 +639,48 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 for(const auto &step:region.steps)
                     require(::lemo::is_native_projection(step) || e::CurrentAccess::get().cast<const e::FilterExec>(step),
                         "Collect Final cutoff requires actual Project/Filter consumers");
-                gray.erase({scope,&*collect});path.pop_back();region.parents={scoped_visit(collect)};
+                gray.erase({scope,&*collect});path.pop_back();frame.parents={same_scope(collect)};
             } else {
                 require(region.steps.empty(), "Collect phase acquired unrelated local steps");
-                region.parents={scoped_visit(collect->parent())};
+                frame.parents={same_scope(collect->parent())};
             }
         } else if (const auto cartesian=e::CurrentAccess::get().cast<const NativeCartesianPlanningRDD>(boundary)) {
             validate_cartesian(cartesian);
             if(current!=cartesian) {
-                gray.erase({scope,&*cartesian});path.pop_back();region.parents={scoped_visit(cartesian)};
+                gray.erase({scope,&*cartesian});path.pop_back();frame.parents={same_scope(cartesian)};
             } else {
-                const auto left=visit(cartesian->input(0)->parent(),next_evaluation_scope++);
-                const auto right=visit(cartesian->input(1)->parent(),next_evaluation_scope++);
-                region.parents={left,right};
+                const auto left=new_scope(cartesian->input(0)->parent());
+                const auto right=new_scope(cartesian->input(1)->parent());
+                frame.parents={left,right};
             }
         } else if (const auto join=e::CurrentAccess::get().cast<const NativeBroadcastJoinPlanningRDD>(boundary)) {
             join->validate();one_to_one(join,join->stream());
             if(current!=join) {
-                gray.erase({scope,(join ? &*join : nullptr)});path.pop_back();region.parents={scoped_visit(join)};
+                gray.erase({scope,(join ? &*join : nullptr)});path.pop_back();frame.parents={same_scope(join)};
             } else {
-                const auto stream=scoped_visit(join->stream()),build=visit(join->build(),next_evaluation_scope++);
-                region.parents=join->build_left()?std::vector<size_t>{build,stream}:std::vector<size_t>{stream,build};
+                const auto stream=same_scope(join->stream()),build=new_scope(join->build());
+                frame.parents={stream,build};
+                frame.swap_parent_results=join->build_left();
             }
         } else if (const auto join=e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(boundary)) {
             validate_join(join);
             if (current!=join) {
                 // The Join itself is a distinct real computation; its consumer
                 // is a genuine local region that the existing selector may fuse.
-                gray.erase({scope,(join ? &*join : nullptr)});path.pop_back();region.parents={scoped_visit(join)};
+                gray.erase({scope,(join ? &*join : nullptr)});path.pop_back();frame.parents={same_scope(join)};
             } else {
-                region.parents={join->computed_input(false)?scoped_visit(join->left_input()):shuffle_producer(join->left()),
-                    join->computed_input(true)?scoped_visit(join->right_input()):shuffle_producer(join->right())};
+                frame.parents={join->computed_input(false)?same_scope(join->left_input()):shuffle_producer(join->left()),
+                    join->computed_input(true)?same_scope(join->right_input()):shuffle_producer(join->right())};
             }
         } else if(const auto aggregate=e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(boundary)) {
             validate_aggregate(aggregate);
             if(current!=aggregate) {
-                gray.erase({scope,(aggregate ? &*aggregate : nullptr)});path.pop_back();region.parents={scoped_visit(aggregate)};
+                gray.erase({scope,(aggregate ? &*aggregate : nullptr)});path.pop_back();frame.parents={same_scope(aggregate)};
             } else if(aggregate->phase_binding()->phase()==c::AggregateMode::Final &&
                     e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(aggregate->parent())) {
                 const auto shuffle=e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(aggregate->parent());
-                region.parents={shuffle_producer(shuffle)};
-            } else region.parents={scoped_visit(aggregate->parent())};
+                frame.parents={shuffle_producer(shuffle)};
+            } else frame.parents={same_scope(aggregate->parent())};
         } else if(e::CurrentAccess::get().cast<const e::SortExec>(boundary->region()) ||
                   e::CurrentAccess::get().cast<const e::BaseLimitExec>(boundary->region()) ||
                   (e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(boundary) &&
@@ -686,14 +692,56 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 narrow->limit_binding()->validate(*limit,*narrow->parent());
             }
             if(current!=boundary) {
-                gray.erase({scope,(boundary ? &*boundary : nullptr)});path.pop_back();region.parents={scoped_visit(boundary)};
-            } else region.parents={scoped_visit(narrow->parent())};
+                gray.erase({scope,(boundary ? &*boundary : nullptr)});path.pop_back();frame.parents={same_scope(boundary)};
+            } else frame.parents={same_scope(narrow->parent())};
         } else throw p::InvalidPhysicalPlan("unknown native RDD region role");
-        for(auto node:path) gray.erase(node);
-        const auto index=result.size();result.push_back(std::move(region));completed.emplace(key,index);
-        require(result.size()<=10000,"native RDD computation count limit");return index;
+        return frame;
     };
-    (void)visit(root,0);return result;
+    const auto evaluation_key = [&](const RDD &rdd, uint64_t scope) {
+        if (const auto full = e::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(rdd->region());
+                full && full->phase() == e::joins::FullOuterStage::NumberBuild) {
+            const auto entry = numbered_scopes.emplace(&*rdd, next_evaluation_scope);
+            if (entry.second) ++next_evaluation_scope;
+            scope = entry.first->second;
+        }
+        return EvaluationKey{scope, &*rdd};
+    };
+    std::vector<Frame> pending;
+    pending.push_back(discover(root, evaluation_key(root, 0)));
+    while (!pending.empty()) {
+        auto &frame = pending.back();
+        if (frame.next_parent < frame.parents.size()) {
+            const auto &parent = frame.parents[frame.next_parent++];
+            auto rdd = parent.rdd;
+            auto scope = frame.key.first;
+            // Assign scopes on descent, in the original visitation order.
+            if (parent.shuffle) {
+                // Separate consumers still use the same materialized map computation.
+                const auto entry = shuffle_producer_scopes.emplace(parent.shuffle->dependency().get(), scope);
+                rdd = parent.shuffle->parent();
+                scope = entry.first->second;
+            } else if (parent.fresh_scope) {
+                scope = next_evaluation_scope++;
+            }
+            const auto key = evaluation_key(rdd, scope);
+            if (const auto found = completed.find(key); found != completed.end()) {
+                frame.region.parents.push_back(found->second);
+            } else {
+                pending.push_back(discover(rdd, key));
+            }
+            continue;
+        }
+        if (frame.swap_parent_results)
+            std::swap(frame.region.parents[0], frame.region.parents[1]);
+        for (const auto &node : frame.path) gray.erase(node);
+        const auto index = result.size();
+        result.push_back(std::move(frame.region));
+        completed.emplace(frame.key, index);
+        require(result.size() <= 10000, "native RDD computation count limit");
+        pending.pop_back();
+        if (!pending.empty()) pending.back().region.parents.push_back(index);
+    }
+    return result;
 }
 
 std::vector<p::PhysicalSourcePartition> source_splits(const NativeDataSourcePlanningRDD &source) {

@@ -1878,6 +1878,45 @@ void cbo_configuration_profile(Fixture &f) {
             "spark.sql.cbo.joinReorder.dp.star.filter","spark.sql.cbo.starJoinFTRatio"})f.conf->unset_conf(key);
     check(f.splits->value()==0,"CBO configuration/DP must not split or read fixed sources");
 }
+void semi_anti_settings_contract(Fixture &f) {
+    auto access = CurrentAccess::get();
+    const auto left = f.scan();
+    const auto key = left->output().front();
+    const auto group = node<c::Aggregate>(c::Expression::Children{key}, c::Aggregate::AggregateList{key}, left);
+    const auto right_key = node<c::AttributeReference>("right_key", d::LogicalType::BIGINT);
+    const auto right = node<c::LocalRelation>(c::LogicalPlan::Attributes{right_key});
+    const auto condition = node<c::EqualNullSafe>(key, right_key);
+    for (const bool broadcast : {false, true}) {
+        const auto join = node<c::Join>(group, right, node<c::LeftSemi>(), condition, c::JoinHint::NONE);
+        c::LeftSemiAntiPushDownOptions input;
+        const int64_t input_threshold = broadcast ? 1024 : -1;
+        input.join_selection.auto_broadcast_join_threshold = input_threshold;
+        input.hash_key_support = closure<c::JoinSelectionHelper::HashKeySupport>(
+            std::tuple<>{}, [](PlanningOwnerAccess &, const std::tuple<> &, const c::Expression::Ptr &key) {
+                return key->data_type() == d::LogicalType::BIGINT || key->data_type() == d::LogicalType::BOOLEAN;
+            });
+        const auto settings = make_native_read_optimizer_settings(access, f.lease, f.manager, f.hints,
+            c::NativeSQLConfLease::acquire(f.conf), std::move(input));
+        const auto options = settings.services->values().semi_anti_push_down;
+        check(options.default_literal(key)->value() == d::Value::BIGINT(0),
+            "optimizer assembly must supply the typed NULL-safe key default");
+        check(options.join_selection.auto_broadcast_join_threshold == input_threshold,
+            "optimizer assembly must retain the configured broadcast threshold");
+        const auto keys = c::ExtractEquiJoinKeys::unapply(*join, options.default_literal);
+        check(keys && keys->left_keys.size() == 2 && keys->right_keys.size() == 2 &&
+                cast_node<const c::IsNull>(keys->left_keys[1]) && cast_node<const c::IsNull>(keys->right_keys[1]),
+            "NULL-safe key extraction must preserve a separate NULL indicator on each side");
+        const auto result = node<c::PushDownLeftSemiAntiJoin>(options)->apply(join);
+        if (broadcast) {
+            const auto aggregate = cast_node<const c::Aggregate>(result);
+            check(aggregate && cast_node<const c::Join>(aggregate->child()),
+                "broadcast-eligible NULL-safe semi join must move below the grouped aggregate");
+        } else {
+            check(result == join, "disabling automatic broadcast must retain the NULL-safe semi join");
+        }
+    }
+}
+
 void factory_contract(Fixture &f) {
     rejects<std::logic_error>([&] { native_settings({}, f.manager, f.hints, f.conf); });
     // Construction rejects a null native owner before the producer can run;
@@ -1938,20 +1977,22 @@ int main(int argc, char **argv) {
         const bool diagnostics_only=argc==2 && std::string(argv[1])=="--diagnostics";
         const bool scan_only=argc==2 && std::string(argv[1])=="--scan-description-boundary";
         const bool cte_only=argc==2 && std::string(argv[1])=="--cte-boundary";
-        if (argc!=1 && !subquery_only && !diagnostics_only && !scan_only && !cte_only) throw std::invalid_argument("unknown optimizer test selection");
+        const bool semi_anti_only=argc==2 && std::string(argv[1])=="--semi-anti-settings";
+        if (argc!=1 && !subquery_only && !diagnostics_only && !scan_only && !cte_only && !semi_anti_only) throw std::invalid_argument("unknown optimizer test selection");
         e::PlanningHeapHost heap;d::DuckDB database(nullptr);
         for (const bool ansi : {false, true}) {
             heap.invoke([&](PlanningOwnerAccess &){
             Fixture fixture(database);
             fixture.conf->set_conf_string("spark.sql.ansi.enabled", ansi ? "true" : "false");
+            if (semi_anti_only) { semi_anti_settings_contract(fixture); return; }
             if (scan_only) { fixed_scan_identity(fixture); return; }
             if (cte_only) { materialized_cte_boundary(fixture); return; }
             if (diagnostics_only) { optimizer_diagnostic_contract(fixture); return; }
             if (subquery_only) { subquery_optimizer_boundary(fixture); recursive_domain_join_boundary(fixture); return; }
             materialized_cte_boundary(fixture); original_default_chain(fixture); optimize_in_default_profile(fixture); simplify_casts_default_profile(fixture); unwrap_integer_comparison_default_profile(fixture); case_conversion_default_profile(fixture); combine_concats_default_profile(fixture); like_simplification_default_profile(fixture); decimal_sum_profile(fixture); json_pruning_profile(fixture); window_profile(fixture); union_profile(fixture); coalesce_profile(fixture); expand_profile(fixture); limit_profile(fixture); mixed_aggregate_filter_profile(fixture); count_one_shuffle_profile(fixture); inner_join_profile(fixture); sort_profile(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
-            real_local_relation(fixture); local_materialization_profile(fixture); json_round_trip_profile(fixture); cbo_configuration_profile(fixture); factory_contract(fixture);
+            real_local_relation(fixture); local_materialization_profile(fixture); json_round_trip_profile(fixture); cbo_configuration_profile(fixture); factory_contract(fixture); semi_anti_settings_contract(fixture);
             });
-            if (!subquery_only && !diagnostics_only && !scan_only && !cte_only) factory_lifetime_contract(heap,ansi);
+            if (!subquery_only && !diagnostics_only && !scan_only && !cte_only && !semi_anti_only) factory_lifetime_contract(heap,ansi);
         }
         std::cout << (scan_only ? "Native scan description/admission contracts passed\n" : "Original native read SparkOptimizer default assembly contracts passed\n");
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }

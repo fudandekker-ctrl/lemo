@@ -47,7 +47,8 @@ namespace lemo {
 namespace c = catalyst;
 c::OptimizerSettings make_native_read_optimizer_settings(c::PlanningOwnerAccess &access,
         NativePlanningConnection connection_lease, c::PlanningBorrow<const c::CatalogManager> manager,
-        c::PlanningBorrow<const c::HintErrorHandler> hints, c::NativeSQLConfLease conf_lease) {
+        c::PlanningBorrow<const c::HintErrorHandler> hints, c::NativeSQLConfLease conf_lease,
+        c::LeftSemiAntiPushDownOptions semi_anti_push_down) {
     (void)connection_lease.get();
     const auto query_conf = conf_lease.get();
     if (!manager || !hints)
@@ -374,6 +375,10 @@ c::OptimizerSettings make_native_read_optimizer_settings(c::PlanningOwnerAccess 
     statistics.constant_evaluator = native.constant_evaluator;
     statistics.distinct_keys = native.distinct_keys;
     native.statistics = statistics;
+    semi_anti_push_down.default_literal = native.distinct_keys.default_literal;
+    semi_anti_push_down.join_selection.statistics = statistics;
+    semi_anti_push_down.conjunction = native.predicate_comparisons;
+    native.semi_anti_push_down = std::move(semi_anti_push_down);
     native.join_reorder.star_schema.statistics = statistics;
     native.reorder_join.star_schema.statistics = statistics;
     native.join_reorder.join_reorder_enabled = join_reorder_enabled;

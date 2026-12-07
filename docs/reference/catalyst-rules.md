@@ -3258,6 +3258,8 @@ Join ON 分支保留两个默认 true 配置（predicate decorrelation、uncorre
 | 120–171 身份与残余 | condition.references ∩ right.output ∩ 所有目标input.output非空才阻止Project/Aggregate/Union移动，不按列名或无条件output overlap判断。push/stay稳定划分；stay引用right就不能移动。semi允许Filter保留残余，anti只允许全部condition下推；不把anti残余改成Filter |
 | 199–274 Join分支 | AllowedJoin精确Inner/Cross/LeftOuter/RightOuter。先left candidates再从rest取right/common；常量/仅external-right引用优先归左。空condition按原连接类型选方向，外连接只下推保留侧。parent condition/type/hint跟新semi/anti，child condition/type/hint留外层；不能把同时涉及两侧的condition拆成两个join |
 
+生产读会话从同一份查询配置构造逻辑优化器和物理规划器。聚合下推使用物理 Join 选择所用的原生 Hash 键资格检查，并由优化器服务提供类型化默认值与查询统计。`native_optimizer_semi_anti_settings` 核对广播阈值、NULL 安全双键和下推位置。
+
 [聚焦测试](../../modules/query/catalyst/tests/left_semi_anti_pushdown_test.cpp)以永久LP/ExprId/alias/统计helper及真实native SUM描述消费五类下推及anti残余、self-input、普通/相关scalar、复杂alias、Union重复semantic输出首位置、broadcast开关/hint、null-safe key、Window/Expand/Limit边界。Join方向覆盖semi/anti×五类child Join×child condition有/无×parent方向组合，核输入、condition、hint及有序输出身份；真实RuleExecutor按源six-rule FixedPoint组合CombineFilters/PushPredicateThroughNonJoin/两新Rule/BooleanSimplification/CollapseProject。首轮准备记录保留新增测试重复变量导致的编译失败；当时未进入测试执行，不能当产品断言失败或依赖/bootstrap故障。修订夹具并用真实DuckDB SUM描述验证聚合残余后，最终聚焦记录的下推UT和模块边界两项通过；范围以实际selection/results为准。
 
 **保留边界及原待办：**

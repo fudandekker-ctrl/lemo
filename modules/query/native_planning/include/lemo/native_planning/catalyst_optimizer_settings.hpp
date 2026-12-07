@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "lemo/catalyst/optimizer/optimizer.hpp"
+#include "lemo/catalyst/optimizer/push_down_left_semi_anti_join.hpp"
 #include "lemo/catalyst/planning_sql_conf.hpp"
 #include "lemo/native_planning/planning_connection.hpp"
 #include <duckdb.hpp>
@@ -42,5 +43,6 @@ catalyst::OptimizerSettings make_native_read_optimizer_settings(
     NativePlanningConnection,
     catalyst::PlanningBorrow<const catalyst::CatalogManager>,
     catalyst::PlanningBorrow<const catalyst::HintErrorHandler>,
-    catalyst::NativeSQLConfLease);
+    catalyst::NativeSQLConfLease,
+    catalyst::LeftSemiAntiPushDownOptions semi_anti_push_down = {});
 } // namespace lemo

@@ -241,6 +241,36 @@ void join_and_limit_requirements() {
     check(gathered && bool(cast<c::SinglePartition>(gathered->output_partitioning())),
         "global limit retains its necessary Single input contract");
 }
+void nested_existence_join_requirements() {
+    const auto left_key = key("left_key"), alternate_key = key("alternate_key");
+    const auto inner_key = key("inner_key"), outer_key = key("outer_key");
+    for (const bool anti : {false, true}) {
+        c::JoinType::Ptr inner_type = anti ? c::JoinType::Ptr(make<c::LeftAnti>()) : make<c::LeftSemi>();
+        const auto inner = make<e::joins::SortMergeJoinExec>(e::SparkPlan::Expressions{left_key},
+            e::SparkPlan::Expressions{inner_key}, inner_type, std::nullopt,
+            input({left_key, alternate_key}), input({inner_key}));
+        auto outer_input = input({outer_key});
+        for (const auto &demand : {left_key, alternate_key}) {
+            const auto outer = make<e::joins::SortMergeJoinExec>(e::SparkPlan::Expressions{demand},
+                e::SparkPlan::Expressions{outer_key}, make<c::Inner>(), std::nullopt, inner, outer_input);
+            const auto prepared = cast<e::joins::SortMergeJoinExec>(prepare(outer));
+            const auto left_sort = cast<e::SortExec>(prepared->left());
+            const auto right_sort = cast<e::SortExec>(prepared->right());
+            check(left_sort && !left_sort->global() && right_sort && !right_sort->global(),
+                "nested join must retain local ordering on both inputs");
+            const auto left_exchange = cast<e::exchange::ShuffleExchangeExec>(left_sort->child());
+            const auto right_exchange = cast<e::exchange::ShuffleExchangeExec>(right_sort->child());
+            check(left_exchange && right_exchange && cast<e::joins::SortMergeJoinExec>(left_exchange->child()) &&
+                right_exchange->child()->fast_equals(*outer_input),
+                "materialize only the missing route; keep the peer's direct shuffle");
+            const auto hash = cast<c::HashPartitioning>(left_exchange->output_partitioning());
+            check(hash && hash->expressions().size() == 1 && hash->expressions()[0]->semantic_equals(*demand) &&
+                hash->num_partitions() == right_exchange->output_partitioning()->num_partitions() &&
+                e::exchange::ValidateRequirements::validate(*prepared),
+                "materialized route must satisfy the actual join key and paired bucket domain");
+        }
+    }
+}
 void capability_failures() {
     auto k = key("k"); auto scan = input({k});
     auto range = make<c::Range>(0, 10, 1, 2);
@@ -311,6 +341,7 @@ int main() {
             lemo::test::initialize_planner_conf();
             source_order_and_required_preparation();
             join_and_limit_requirements();
+            nested_existence_join_requirements();
             capability_failures();
         });
         std::cout << "native batch preparations passed\n";

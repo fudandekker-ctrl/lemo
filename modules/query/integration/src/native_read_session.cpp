@@ -451,7 +451,25 @@ NativeReadSession::GCArgs NativeReadSession::prepare(e::PlanningOwnerAccess &acc
     auto analyzer = c::NodeFactory<ReadAnalyzer>::make(access, catalog,
         analyzer_settings(connection, catalog, hints, conf, bool(options.view_host), options.catalog_commands,
             bool(cache_host), options.persistent_view_lookup), options);
-    auto optimizer_settings = make_native_read_optimizer_settings(access, connection, catalog, hints, conf);
+    // Capture once from the actual query configuration. Physical property
+    // getters remain usable without a live Session or SQLConfRuntime host.
+    options.planner.require_all_cluster_keys = conf.get()->require_all_cluster_keys_for_distribution();
+    auto &join_selection = options.planner.join_selection.join_selection;
+    if (conf.get()->contains("spark.sql.autoBroadcastJoinThreshold"))
+        join_selection.auto_broadcast_join_threshold = conf.get()->auto_broadcast_join_threshold();
+    if (conf.get()->contains("spark.sql.adaptive.autoBroadcastJoinThreshold"))
+        join_selection.adaptive_auto_broadcast_join_threshold = conf.get()->adaptive_auto_broadcast_join_threshold();
+    auto planner_backend = make_native_read_planner_backend(access, connection, hints, options.planner.require_all_cluster_keys);
+    c::LeftSemiAntiPushDownOptions semi_anti_push_down;
+    semi_anti_push_down.join_selection = join_selection;
+    using PlannerBackendCapture = std::tuple<e::SparkPlannerBackend::Ptr>;
+    semi_anti_push_down.hash_key_support = c::JoinSelectionHelper::HashKeySupport::make(access,
+        PlannerBackendCapture{planner_backend},
+        [](e::PlanningOwnerAccess &, const PlannerBackendCapture &captures, const c::Expression::Ptr &key) {
+            return std::get<0>(captures)->hash_key_supported(key);
+        });
+    auto optimizer_settings = make_native_read_optimizer_settings(access, connection, catalog, hints, conf,
+        std::move(semi_anti_push_down));
     if (options.view_host || options.catalog_commands || cache_host) {
         using Validator = decltype(optimizer_settings.validate_read_plan);
         using Captures = std::tuple<Validator, e::PlanningBorrow<const e::command::ViewCommandHost>,
@@ -478,15 +496,6 @@ NativeReadSession::GCArgs NativeReadSession::prepare(e::PlanningOwnerAccess &acc
     }
     auto optimizer = c::NodeFactory<ReadOptimizer>::make(access, catalog, catalog->v1_session_catalog(), experimental,
         std::move(optimizer_settings), connection);
-    // Capture once from the actual query configuration. Physical property
-    // getters remain usable without a live Session or SQLConfRuntime host.
-    options.planner.require_all_cluster_keys = conf.get()->require_all_cluster_keys_for_distribution();
-    auto &join_selection = options.planner.join_selection.join_selection;
-    if (conf.get()->contains("spark.sql.autoBroadcastJoinThreshold"))
-        join_selection.auto_broadcast_join_threshold = conf.get()->auto_broadcast_join_threshold();
-    if (conf.get()->contains("spark.sql.adaptive.autoBroadcastJoinThreshold"))
-        join_selection.adaptive_auto_broadcast_join_threshold = conf.get()->adaptive_auto_broadcast_join_threshold();
-    auto planner_backend = make_native_read_planner_backend(access, connection, hints, options.planner.require_all_cluster_keys);
     auto planner = c::NodeFactory<e::SparkPlanner>::make(access, options.planner, planner_backend, experimental);
     auto stored_options = options.store(access);
     return {c::qualify_native(std::move(connection)), access.member(catalog), access.member(hints), c::qualify_native(std::move(conf)),

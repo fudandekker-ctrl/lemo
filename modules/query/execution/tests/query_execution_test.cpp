@@ -18,6 +18,10 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "../../catalyst/tests/planner_conf_fixture.hpp"
 #include "lemo/execution/query_execution.hpp"
+#include "../src/native_rdd_plan_validation.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/empty_relation_exec.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/execution/sql_execution_rdd.hpp"
 #include "lemo/execution/spark_planner.hpp"
 #include "lemo/execution/exchange/ensure_requirements.hpp"
@@ -586,6 +590,28 @@ protected:
 private:
     c::PlanningFields<std::string, std::vector<cppgc::Member<const e::SparkPlan>>> fields_;
 };
+void deep_native_rdd_admission() {
+    const auto condition = make<c::Literal>(duckdb::Value::BOOLEAN(true));
+    const auto wrap = [&](PP plan) {
+        for (int depth = 0; depth < 128; ++depth) plan = make<e::FilterExec>(condition, plan);
+        return plan;
+    };
+    const auto empty = [](bool nullable) {
+        const auto value = make<c::AttributeReference>("value", duckdb::LogicalType::BIGINT, nullable);
+        return make<e::EmptyRelationExec>(make<c::LocalRelation>(c::LogicalPlan::Attributes{value}));
+    };
+    const auto first = empty(false);
+    const auto second = empty(true);
+    e::detail::require_native_rdd_plan(wrap(first));
+    const auto union_plan = make<e::UnionExec>(e::SparkPlan::Children{first, second, first});
+    e::detail::require_native_rdd_plan(wrap(union_plan));
+    check(union_plan->output()[0]->expr_id() == first->output()[0]->expr_id() &&
+        union_plan->output()[0]->nullable(), "Union must retain the first branch identity and combine branch nullability");
+    rejects<e::UnsupportedQueryExecutionPath>([&] {
+        e::detail::require_native_rdd_plan(wrap(make<Physical>("unsupported deep leaf")));
+    });
+}
+
 void adaptive_context_cache_lifetime() {
     e::PlanningHeapHost host;
     auto root = host.export_root([](Access &) {
@@ -672,6 +698,7 @@ int main() {
         host.invoke([](lemo::execution::PlanningOwnerAccess &) {
             auto thread_context = lemo::util::ThreadContext::bind_root();
             lemo::test::initialize_planner_conf();
+            qe_fixture::deep_native_rdd_admission();
             qe_fixture::ordinary_preparation_entry_points();
             qe_fixture::phases_and_clones(); qe_fixture::rdd_handoff(); qe_fixture::cached_failures();
             qe_fixture::command_modes(); qe_fixture::normalization_and_lazy_detection();

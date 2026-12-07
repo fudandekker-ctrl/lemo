@@ -223,6 +223,22 @@ void detached_range_region_contract() {
         check(copied->region()->children()[0]!=parent->range(),"Range fixture must cross a detached physical copy");
         check(native_rdd_execution_detail::regions(copied).size()==1,
             "detached equivalent Range must retain its one actual region");
+        constexpr size_t depth = 64;
+        NativeBatchPlanningRDD::Ptr nested = copied;
+        for (size_t level = 0; level < depth; ++level) {
+            const auto union_plan = make<e::UnionExec>(e::SparkPlan::Children{nested->region(), copied->region()});
+            nested = make<NativeUnionPlanningRDD>(union_plan,
+                std::vector<NativeBatchPlanningRDD::Ptr>{nested, copied}, attachment);
+        }
+        const auto regions = native_rdd_execution_detail::regions(nested);
+        check(regions.size() == 2 * depth + 1 && regions.back().root == nested,
+            "deep Union must lower all repeated source occurrences independently");
+        for (size_t index = 2; index < regions.size(); index += 2) {
+            check(regions[index - 1].root == copied &&
+                regions[index].parents == std::vector<size_t>{index - 2, index - 1},
+                "deep Union must retain child-first output order and both parent slots");
+        }
+
         // Same logical Range, different resolved leaf default: logical equality
         // alone cannot prove the actual partition domain.
         const auto wrong_default=narrow(make<e::RangeExec>(logical,4));

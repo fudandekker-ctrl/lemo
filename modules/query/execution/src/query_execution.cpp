@@ -31,6 +31,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/query_execution.hpp"
+#include "native_rdd_plan_validation.hpp"
 #include "lemo/execution/bucketing/coalesce_buckets_in_join.hpp"
 #include "lemo/execution/bucketing/disable_unnecessary_bucketed_scan.hpp"
 #include "lemo/execution/dynamicpruning/plan_dynamic_pruning_filters.hpp"
@@ -78,6 +79,7 @@
 #include <algorithm>
 #include <atomic>
 #include <unordered_set>
+#include <variant>
 namespace lemo::execution {
 catalyst::StatisticsOptions QueryExecutionSession::cache_statistics_options() const {
     throw UnsupportedQueryExecutionPath("actual cache planning statistics snapshot unavailable");
@@ -330,10 +332,26 @@ void require_window_group_limit(PlanningBorrow<const window::WindowGroupLimitExe
     } else if(node->mode()!=window::WindowGroupLimitMode::Partial)
         throw UnsupportedQueryExecutionPath("native WindowGroupLimit mode is unsupported");
 }
+} // namespace
+namespace detail {
 void require_native_rdd_plan(const SparkPlan::Ptr &root) {
-    std::function<void(const SparkPlan::Ptr &)> visit;
-    visit = [&](const SparkPlan::Ptr &node) {
-        if (!node) throw UnsupportedQueryExecutionPath("null native RDD physical node");
+    struct UnionFrame {
+        PlanningBorrow<const UnionExec> node;
+        SparkPlan::Attributes output;
+        SparkPlan::Attributes first;
+        std::vector<bool> nullable;
+        size_t next_child = 0;
+    };
+    struct LeaveNode { SparkPlan::Ptr node; };
+    using Work = std::variant<SparkPlan::Ptr, UnionFrame, LeaveNode>;
+    std::vector<Work> pending{root};
+    std::unordered_set<const SparkPlan *> active;
+    const auto visit = [&](const SparkPlan::Ptr &node) { pending.emplace_back(node); };
+    const auto visit_pair = [&](const SparkPlan::Ptr &first, const SparkPlan::Ptr &second) {
+        visit(second);
+        visit(first);
+    };
+    const auto check_node = [&](const SparkPlan::Ptr &node) {
         if (const auto collector = plan_cast<const CollectMetricsExec>(node)) {
             visit(collector->child());
             return; // The actual backend qualifies every native aggregate state.
@@ -475,29 +493,11 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             if (children.size() > 128 || output.size() > 10000)
                 throw UnsupportedQueryExecutionPath("native Union exceeds its positional batch domain");
             if (children.empty()) return;
+            if (!children.front()) throw UnsupportedQueryExecutionPath("null native RDD physical node");
             const auto first = children.front()->output();
             if (output.size() != first.size())
                 throw UnsupportedQueryExecutionPath("native Union output width differs from actual branches");
-            std::vector<bool> nullable(first.size(), false);
-            for (const auto &child : children) {
-                const auto branch = child->output();
-                if (branch.size() != first.size())
-                    throw UnsupportedQueryExecutionPath("native Union branch output widths differ");
-                for (size_t i = 0; i < branch.size(); ++i) {
-                    if (!branch[i] || !first[i] ||
-                            !branch[i]->data_type().EqualsIncludingCollation(first[i]->data_type()) ||
-                            !c::same_type_annotations(branch[i]->type_annotations(), first[i]->type_annotations()))
-                        throw UnsupportedQueryExecutionPath("native Union requires aligned actual branch types/annotations");
-                    nullable[i] = nullable[i] || branch[i]->nullable();
-                }
-                // Each branch is qualified recursively, including its own
-                // phases and preparation. Union does not infer the producer
-                // algorithm from a fixed Scan/P/F/COUNT tree shape.
-                visit(child);
-            }
-            for (size_t i = 0; i < output.size(); ++i)
-                if (!output[i] || !output[i]->fast_equals(*first[i]->with_nullability(nullable[i])))
-                    throw UnsupportedQueryExecutionPath("native Union output identity/nullability differs from actual branches");
+            pending.emplace_back(UnionFrame{union_node, output, first, std::vector<bool>(first.size(), false)});
             return; // Backend checks actual occurrence domains and complete layouts.
         }
         if (plan_cast<const datasources::v2::BatchScanExec>(node)) return;
@@ -525,7 +525,7 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             const joins::NativeBroadcastJoinSides sides(join->build_side());
             const auto build=plan_cast<const exchange::BroadcastExchangeExec>(join->children()[sides.build_index]);
             if((sides.supports(join->join_type()) || plan_cast<const c::FullOuter>(join->join_type())) && build) {
-                visit(join->children()[sides.stream_index]);visit(build->child());return;
+                visit_pair(join->children()[sides.stream_index], build->child());return;
             }
         }
         if (const auto join = plan_cast<const joins::BroadcastHashJoinExec>(node)) {
@@ -535,14 +535,14 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             // validates the null-aware broadcast mode; Task lowers it to native
             // three-valued MARK + NOT/Filter, including the empty RHS domain.
             if (sides.supports(join->join_type()) && build) {
-                visit(join->children()[sides.stream_index]);visit(build->child());return;
+                visit_pair(join->children()[sides.stream_index], build->child());return;
             }
         }
 
         if (const auto product=plan_cast<const joins::CartesianProductExec>(node)) {
             // The native backend authenticates both actual inputs and their
             // complete M x N domain. Admission must still qualify each child.
-            visit(product->left());visit(product->right());return;
+            visit_pair(product->left(), product->right());return;
         }
 
         if (plan_cast<const EmptyRelationExec>(node) || plan_cast<const RDDScanExec>(node)) return;
@@ -550,13 +550,13 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             if (!join->is_skew_join() && (plan_cast<const c::InnerLike>(join->join_type()) || plan_cast<const c::LeftOuter>(join->join_type()) ||
                     plan_cast<const c::RightOuter>(join->join_type()) || plan_cast<const c::FullOuter>(join->join_type()) ||
                     c::LeftSemiOrAnti::unapply(join->join_type()) || plan_cast<const c::ExistenceJoin>(join->join_type()))) {
-                visit(join->left()); visit(join->right()); return;
+                visit_pair(join->left(), join->right()); return;
             }
         }
         if (const auto join = plan_cast<const joins::ShuffledHashJoinExec>(node)) {
             if (!join->is_skew_join() && (plan_cast<const c::InnerLike>(join->join_type()) ||
                     plan_cast<const c::LeftOuter>(join->join_type()) || (plan_cast<const c::RightOuter>(join->join_type()) && join->build_side()==c::BuildLeft) || plan_cast<const c::FullOuter>(join->join_type()) || ((plan_cast<const c::LeftSemi>(join->join_type()) || plan_cast<const c::LeftAnti>(join->join_type())) && join->build_side()==c::BuildRight)) && node->children().size() == 2) {
-                visit(node->children()[0]); visit(node->children()[1]); return;
+                visit_pair(node->children()[0], node->children()[1]); return;
             }
         }
         if (const auto aggregation=plan_cast<const aggregate::HashAggregateExec>(node)) {
@@ -643,9 +643,47 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
         }
         throw UnsupportedQueryExecutionPath("native RDD physical operator is not qualified: " + node->node_name());
     };
-    visit(root);
+    while (!pending.empty()) {
+        auto work = std::move(pending.back());
+        pending.pop_back();
+        if (const auto *leave = std::get_if<LeaveNode>(&work)) {
+            active.erase(leave->node.operator->());
+            continue;
+        }
+        if (auto *frame = std::get_if<UnionFrame>(&work)) {
+            const auto children = frame->node->children();
+            if (frame->next_child == children.size()) {
+                for (size_t i = 0; i < frame->output.size(); ++i)
+                    if (!frame->output[i] || !frame->output[i]->fast_equals(*frame->first[i]->with_nullability(frame->nullable[i])))
+                        throw UnsupportedQueryExecutionPath("native Union output identity/nullability differs from actual branches");
+                continue;
+            }
+            const auto child = children[frame->next_child++];
+            if (!child) throw UnsupportedQueryExecutionPath("null native RDD physical node");
+            const auto branch = child->output();
+            if (branch.size() != frame->first.size())
+                throw UnsupportedQueryExecutionPath("native Union branch output widths differ");
+            for (size_t i = 0; i < branch.size(); ++i) {
+                if (!branch[i] || !frame->first[i] ||
+                        !branch[i]->data_type().EqualsIncludingCollation(frame->first[i]->data_type()) ||
+                        !c::same_type_annotations(branch[i]->type_annotations(), frame->first[i]->type_annotations()))
+                    throw UnsupportedQueryExecutionPath("native Union requires aligned actual branch types/annotations");
+                frame->nullable[i] = frame->nullable[i] || branch[i]->nullable();
+            }
+            // Resume the Union only after this branch has passed admission.
+            pending.emplace_back(std::move(*frame));
+            visit(child);
+            continue;
+        }
+        const auto &node = std::get<SparkPlan::Ptr>(work);
+        if (!node) throw UnsupportedQueryExecutionPath("null native RDD physical node");
+        if (!active.insert(node.operator->()).second)
+            throw UnsupportedQueryExecutionPath("cycle in native RDD physical plan");
+        pending.emplace_back(LeaveNode{node});
+        check_node(node);
+    }
 }
-}
+} // namespace detail
 QueryExecution::BaseGCArgs QueryExecution::prepare_base(PlanningOwnerAccess &access, QueryExecutionSession::Ptr session_value,
         LogicalPtr logical_value, c::QueryPlanningTracker::Ptr tracker_value, CommandExecutionMode mode,
         ShuffleCleanupMode cleanup, c::PlanningPlanChangeLogSettings logging) {
@@ -804,7 +842,7 @@ PlanningRDD::Ptr QueryExecution::to_rdd() const {
         if (profile->options()) {
             auto active = session()->activate_query();
             if (!active) throw UnsupportedQueryExecutionPath("session activation scope unavailable");
-            require_native_rdd_plan(plan);
+            detail::require_native_rdd_plan(plan);
             plan->bind_rdd_backend(require(profile->backend(), "native RDD backend unavailable"));
             auto parent = plan->execute();
             auto conf = require(session()->sql_conf(), "SQLConf unavailable");

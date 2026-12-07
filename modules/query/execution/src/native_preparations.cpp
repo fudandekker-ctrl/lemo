@@ -731,11 +731,11 @@ SparkPlan::Ptr prepare_native_grouped_final_inputs(const SparkPlan::Ptr &plan) {
 }
 // These ordered fragments preserve partitioning in Spark, while their native
 // codecs certify only input routing. Materialize an actual route for the consumer.
-SparkPlan::Ptr prepare_native_existence_inputs(const SparkPlan::Ptr &plan) {
+SparkPlan::Ptr prepare_native_merge_join_inputs(const SparkPlan::Ptr &plan) {
     auto access = c::CurrentAccess::get();
     return plan->transform_up([&](const SparkPlan::Ptr &node) -> std::optional<SparkPlan::Ptr> {
         const auto join = access.cast<const joins::SortMergeJoinExec>(node);
-        if (!join || !access.cast<const c::ExistenceJoin>(join->join_type())) return {};
+        if (!join || join->is_skew_join()) return {};
         SparkPlan::Children inputs{node->children()[0], node->children()[1]};
         const auto distributions = node->required_child_distribution();
         const auto orderings = node->required_child_ordering();
@@ -784,7 +784,7 @@ SparkPlan::Ptr prepare_native_batch_plan(const SparkPlan::Ptr &plan,
     }
     result = prepare_native_window_frames(result);
     result = prepare_native_window_consumers(result);
-    result = prepare_native_existence_inputs(result);
+    result = prepare_native_merge_join_inputs(result);
     {
         auto access = catalyst::CurrentAccess::get();
         auto rule = catalyst::NodeFactory<reuse::ReuseExchangeAndSubquery>::make(access, options.exchange_reuse, false, true);
