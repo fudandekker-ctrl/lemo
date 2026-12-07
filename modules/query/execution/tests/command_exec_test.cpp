@@ -1,5 +1,8 @@
 #include "lemo/execution/command/create_sql_function_command.hpp"
 #include "lemo/catalyst/plans/logical/v2_function_commands.hpp"
+#include "lemo/catalyst/catalog/functions/v1_function.hpp"
+#include "lemo/execution/command/legacy_function_descriptions.hpp"
+#include "lemo/catalyst/plans/logical/resolved_function_plans.hpp"
 #include "lemo/execution/hive/hive_table_scan_exec.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/execution/datasources/v2/data_source_v2_strategy.hpp"
@@ -1327,6 +1330,31 @@ void hive_projection_planning(Borrow<Session> session) {
     const auto unpruned = access.cast<const e::ProjectExec>(strategy->apply(incomplete).at(0));
     check(unpruned && access.cast<const e::PlanLater>(unpruned->child()),
         "a missing projection reference cannot produce a pruned Hive scan candidate");
+}
+void describe_function_planning(Borrow<Session> session) {
+    auto access = e::CurrentAccess::get();
+    const auto active = session->activate_query();
+    const auto strategy = make<e::datasources::v2::DataSourceV2Strategy>();
+    const auto info = make<c::ExpressionInfo>(std::optional<std::string>{"example.Function"}, std::string{"f"});
+    const auto function = make<c::V1Function>(info);
+    const auto name = c::Identifier::of({"db"}, "f");
+    const auto persistent = [&](const std::string &catalog) {
+        return make<c::ResolvedPersistentFunc>(
+            access.cast<const c::FunctionCatalog>(make<DefinitionFunctionCatalog>(catalog)), name, function);
+    };
+    const auto check_description = [&](c::LogicalPlan::Ptr target, bool extended) {
+        const auto plan = make<c::DescribeFunction>(target, extended);
+        const auto physical = access.cast<const cmd::ExecutedCommandExec>(strategy->apply(plan).at(0));
+        check(physical && physical->session() == session, "function description uses the active command session");
+        const auto command = access.cast<const cmd::DescribeFunctionCommand>(physical->cmd());
+        check(command && command->info() == info && command->is_extended() == extended,
+            "function description preserves resolved V1 metadata and the extended flag");
+    };
+    check_description(make<c::ResolvedNonPersistentFunc>("f", function), true);
+    check_description(persistent("spark_catalog"), false);
+    rejects<e::UnsupportedQueryExecutionPath>([&] {
+        strategy->apply(make<c::DescribeFunction>(persistent("external"), false));
+    });
 }
 void resolved_sql_function_planning(Borrow<Session> session) {
     auto access = e::CurrentAccess::get();
@@ -4588,6 +4616,7 @@ void contracts(){
     show_namespaces_definition(session);
     show_tables_definition(session);
     resolved_view_command_planning(session);
+    describe_function_planning(session);
     resolved_sql_function_planning(session);
     hive_projection_planning(session);
     show_tables_extended_definition(session);

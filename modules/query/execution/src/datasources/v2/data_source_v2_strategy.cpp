@@ -33,6 +33,7 @@
 #include "lemo/catalyst/catalog/catalog_v2_util.hpp"
 #include "lemo/catalyst/plans/logical/v2_function_commands.hpp"
 #include "lemo/catalyst/plans/logical/resolved_function_plans.hpp"
+#include "lemo/catalyst/catalog/functions/v1_function.hpp"
 #include "lemo/execution/command/v2/create_variable_exec.hpp"
 #include "lemo/execution/command/v2/drop_variable_exec.hpp"
 #include "lemo/execution/command/v2/set_variable_exec.hpp"
@@ -361,6 +362,24 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         const auto command = c::NodeFactory<command::DropFunctionCommand>::make(access,
             c::FunctionIdentifier(identifier->name(), names.front(), catalog->name()), drop->if_exists(), false);
         return {c::NodeFactory<command::ExecutedCommandExec>::make(access, command, session)};
+    }
+    if (const auto describe = access.cast<const c::DescribeFunction>(plan)) {
+        PlanningBorrow<const c::V1Function> function;
+        if (const auto local = access.cast<const c::ResolvedNonPersistentFunc>(describe->child())) {
+            function = access.cast<const c::V1Function>(local->func());
+        } else if (const auto persistent = access.cast<const c::ResolvedPersistentFunc>(describe->child())) {
+            const auto catalog = access.cast<const c::CatalogPlugin>(persistent->catalog());
+            if (!catalog || !c::CatalogV2Util::is_session_catalog(catalog))
+                throw UnsupportedQueryExecutionPath("DescribeFunction requires the V1 session function catalog");
+            function = access.cast<const c::V1Function>(persistent->func());
+        } else {
+            return {};
+        }
+        if (!function)
+            throw UnsupportedQueryExecutionPath("DescribeFunction requires V1 function metadata");
+        const auto command = c::NodeFactory<command::DescribeFunctionCommand>::make(
+            access, function->info(), describe->is_extended());
+        return {c::NodeFactory<command::ExecutedCommandExec>::make(access, command, active_session())};
     }
     if (const auto refresh = access.cast<const c::RefreshFunction>(plan)) {
         const auto resolved = access.cast<const c::ResolvedPersistentFunc>(refresh->child());
