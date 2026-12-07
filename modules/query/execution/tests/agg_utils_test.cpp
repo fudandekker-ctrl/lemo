@@ -129,12 +129,35 @@ void run() {
         log->calls()[1].required_child_distribution_expressions->empty() && log->calls()[1].initial_input_buffer_offset == 0 &&
         bool(cast<c::AllTuples>(global[0]->required_child_distribution()[0])), "only global final requires single partition, partial still distributable");
     log->clear();
+    a::AggUtils complete_planner(backend, false);
+    auto complete = complete_planner.plan_aggregate_without_distinct({key}, {normal}, results, input);
+    check(complete.size() == 1 && log->calls().size() == 1 && log->calls()[0].child == input &&
+        log->calls()[0].aggregate_expressions[0]->mode() == c::AggregateMode::Complete &&
+        log->calls()[0].aggregate_expressions[0]->filter() &&
+        log->calls()[0].required_child_distribution_expressions->size() == 1 &&
+        log->calls()[0].initial_input_buffer_offset == 0 &&
+        log->calls()[0].aggregate_attributes[0]->expr_id() == normal->result_id() &&
+        log->calls()[0].result_expressions == results,
+        "disabled state aggregation consumes grouped raw input once, retaining FILTER and result identity");
+    log->clear();
+    auto complete_global = complete_planner.plan_aggregate_without_distinct({}, {normal}, {alias(normal,"g")}, input);
+    check(log->calls().size() == 1 && log->calls()[0].required_child_distribution_expressions &&
+        log->calls()[0].required_child_distribution_expressions->empty() &&
+        bool(cast<c::AllTuples>(complete_global[0]->required_child_distribution()[0])),
+        "global Complete requires the entire input in one partition");
+    log->clear();
+    complete_planner.plan_aggregate_without_distinct({key}, {}, {key}, input);
+    check(log->calls().size() == 2, "key-only dedup retains its necessary preparation chain");
+    log->clear();
     auto complex = make<c::Coalesce>(c::Expression::Children{value, other});
     auto literal = make<c::Literal>(d::Value::INTEGER(7));
     auto distinct_fn = make<Function>(c::Expression::Children{complex, literal}, "distinct");
     auto distinct = distinct_fn->to_aggregate_expression(true);
     auto named_distinct = alias(complex, "distinct_key");
     Names mixed_results{key, alias(normal,"n"), alias(distinct,"d")};
+    complete_planner.plan_aggregate_with_one_distinct({key}, {distinct}, {normal}, {complex}, {named_distinct}, mixed_results, input);
+    check(log->calls().size() == 4, "disabled optional state split retains the required DISTINCT chain");
+    log->clear();
     auto mixed = planner.plan_aggregate_with_one_distinct({key}, {distinct}, {normal}, {complex}, {named_distinct}, mixed_results, input);
     check(mixed.size() == 1 && log->calls().size() == 4 && log->calls()[0].child == input && mixed[0]->children()[0]->children()[0]->children()[0]->children()[0] == input,
         "source single-distinct path creates exactly four permanent physical nodes");

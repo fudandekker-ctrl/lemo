@@ -50,6 +50,10 @@
 
 关系优化由 Catalyst Optimizer 与 SparkOptimizer 执行，物理策略由 SparkPlanner 选择。必要分布与排序准备在 QueryExecution 的 preparations 阶段完成，随后进入 RDD、Stage 和 Task 编译。类型、函数及任务片段的计算资格由 DuckDB 绑定与原生片段校验负责。
 
+生产初始广播配置由 `prepare_native_read_query` 写入查询独立的 `spark.sql.autoBroadcastJoinThreshold`，`NativeReadSession` 将其捕获到 Planner 的 JoinSelectionOptions。`--query-auto-broadcast-enabled off` 使用负阈值关闭自动候选；开启时采用 `--query-broadcast-threshold-bytes` 的原整数值，零只接纳已知零大小，负值关闭自动候选。必要正确性校验、显式 hint 和其他合法策略仍按 Planner 合同处理。初始配置写入前冻结已有运行时阈值到 `spark.sql.adaptive.autoBroadcastJoinThreshold`，保持初始策略与 AQE 策略独立；AQE 总开关及子规则开关仍由原控制路径处理。
+
+依据固定 Spark 4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的 [JoinSelectionHelper.canBroadcastBySize](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/joins.scala#L335)、[SQLConf 的 adaptive 阈值](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala#L883) 和 [JoinSelectionHelperSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/test/scala/org/apache/spark/sql/catalyst/optimizer/JoinSelectionHelperSuite.scala#L137)：按非负估计大小与初始/运行时阈值比较。Spark 未配置 adaptive 阈值时回落到初始值；Lemo 为保持现有 CLI 的初始/AQE 独立合同，显式保存修改初始值之前的 runtime fallback。`native_read_planning` 增加生产配置入口到真实 NativeReadSession/Planner 快照的默认、开关、负/零/自定义阈值及跨查询隔离断言；本次未编译、未运行这些断言或上游测试，也不据此声明完整 PG/Worker 广播选择已验收。
+
 配置、规则准入和保守路径由[规划内核](planning-kernel.md)、[Spark 规则参考](catalyst-rules.md)及[Spark 物理计划参考](spark-plan.md)维护。运行时物化事实和 AQE 安装归[自适应修订合同](../design/planning/adaptive.md)，结果与失败行为以实际制品的测试报告为准。
 
 <a id="metadata-only-query"></a>
@@ -174,3 +178,13 @@ PythonEvals、四类物理 Eval 和纯参数布局的接续范围见[物理 owne
 
 
 TABLE 参数表达式、计划生成及 AnalyzeResult 属性合并已按[Analyzer owner](catalyst-rules.md#function-table-argument)接续；多态 analyze 调用、完整 TVF 解析与 UDTF 原生执行仍未接通，提取/物理节点状态不因此升级。
+
+### 查询策略接线
+
+`prepare_native_read_query` 将 Join 策略、非等值自动广播行数上限、聚合状态开关和 Hash 分区复用开关捕获到每个查询独立的 Session／准备快照。JoinSelection 的自动选择继续使用 Spark 统计字节；有限行数上限只补充约束纯非等值 InnerLike 的自动候选，未知行数不满足该约束，显式广播请求或 hint 不受此自动候选门槛限制。必要的外连接广播后备仍按合法性处理。
+
+普通非 DISTINCT 聚合关闭状态拆分时，AggUtils 生成单个 Complete，保留 FILTER 与结果身份；原生后端规范化分组键并申请完整输入分布，绑定层继续验证实际分区与完整键域，DuckDB 直接计算原始输入。DISTINCT、Expand 和仅键去重保持必要链，不增加函数家族或中间状态编码。Hash 复用关闭仅恢复计算／继承的多分区 Hash 属性上方的必要 Exchange；直接 Exchange 本身已提供边界，避免重复准备无限叠加。
+
+源码依据：Spark 4.0.1 固定提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [JoinSelection](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkStrategies.scala)、[AggUtils](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/AggUtils.scala)、[EnsureRequirementsSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/exchange/EnsureRequirementsSuite.scala)，以及 DuckDB v2.0.0 的 [PhysicalHashAggregate](https://github.com/duckdb/duckdb/blob/v2.0.0/src/execution/operator/aggregate/physical_hash_aggregate.cpp) 和 [SUM 语义测试](https://github.com/duckdb/duckdb/blob/v2.0.0/test/sql/aggregate/aggregates/test_sum.test)。Spark 普通批聚合原实现固定 Partial／Final；本项目的显式关闭开关适配为已存在的 Complete 原生执行接缝，并保留分布证明。显式 Join 策略和额外行数门槛也是项目策略，不声明为 Spark 默认行为。
+
+本轮补充配置捕获、Join 候选、Hash 准备幂等、Complete 分布／FILTER／原生 NULL 与重复值断言，并经过源码检查；按用户要求未编译、未运行测试，不能据此宣称上述运行场景已验证。

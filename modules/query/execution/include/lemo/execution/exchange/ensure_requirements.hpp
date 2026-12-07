@@ -30,6 +30,7 @@ struct EnsureRequirementsOptions {
     int64_t max_single_partition_bytes = 128LL << 20;
     catalyst::ShuffleSpecOptions shuffle_spec;
     catalyst::StatisticsOptions statistics;
+    bool reuse_hash_partitioning = true;
 };
 // Source rule structure and generic distribution/ordering preparation. The
 // KeyGrouped/BatchScan branches require their original node modules, which
@@ -38,7 +39,7 @@ class EnsureRequirements final : public catalyst::Rule<SparkPlan> {
 public:
     using DistributionPtr = PlanningBorrow<const catalyst::Distribution>;
     using StoredOptions = std::tuple<int32_t, int32_t, int64_t, bool,
-        typename catalyst::FieldCodec<catalyst::StatisticsOptions>::Stored>;
+        typename catalyst::FieldCodec<catalyst::StatisticsOptions>::Stored, bool>;
     static StoredOptions store_options(PlanningOwnerAccess &, EnsureRequirementsOptions);
     static EnsureRequirementsOptions read_options(PlanningOwnerAccess &, const StoredOptions &);
 private:

@@ -20,17 +20,22 @@
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/joins/cartesian_product_exec.hpp"
 #include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
+#include "lemo/execution/query_execution_errors.hpp"
 #include <cctype>
 #include <algorithm>
 namespace lemo::execution {
 namespace c = catalyst;
 JoinSelectionConfig::Stored JoinSelectionConfig::store(PlanningOwnerAccess &access, const JoinSelectionConfig &value) {
+    if (value.requested_strategy != RequestedJoinStrategy::Auto && value.requested_strategy != RequestedJoinStrategy::Shuffle &&
+            value.requested_strategy != RequestedJoinStrategy::BroadcastRight)
+        throw std::invalid_argument("unknown requested Join strategy");
     return {c::FieldCodec<c::JoinSelectionOptions>::store(access, value.join_selection),
-        value.broadcast_hash_join.output_partitioning_expand_limit, value.require_all_cluster_keys};
+        value.broadcast_hash_join.output_partitioning_expand_limit, value.require_all_cluster_keys,
+        static_cast<int32_t>(value.requested_strategy), value.non_equi_broadcast_max_rows};
 }
 JoinSelectionConfig JoinSelectionConfig::read(PlanningOwnerAccess &access, const Stored &stored) {
     return {c::FieldRead<typename c::FieldCodec<c::JoinSelectionOptions>::Stored>::read(access, std::get<0>(stored)),
-        {std::get<1>(stored)}, std::get<2>(stored)};
+        {std::get<1>(stored)}, std::get<2>(stored), static_cast<RequestedJoinStrategy>(std::get<3>(stored)), std::get<4>(stored)};
 }
 void JoinSelection::check_hint_build_side(bool hint_only, const std::optional<c::BuildSide> &side,
         const c::JoinType::Ptr &type, const c::JoinHint &hint, bool broadcast) const {
@@ -80,6 +85,10 @@ JoinSelection::Candidates JoinSelection::apply(const c::LogicalPlan::Ptr &plan) 
     const bool ordered_existence_only = access.cast<const c::ExistenceJoin>(type) &&
         !provider->supports_hash_existence_join();
     const auto &left = join->left(), &right = join->right();
+    const auto strategy = configuration.requested_strategy;
+    if (strategy == RequestedJoinStrategy::Shuffle && (access.cast<const c::NullableMarkJoin>(type) ||
+            access.cast<const c::LeftSingle>(type) || ordered_existence_only))
+        throw UnsupportedQueryExecutionPath("requested Shuffle has no qualified implementation for this Join");
     // A nullable mark has a complete candidate-pair predicate, including its
     // correlation-domain guard. Cardinality checks likewise use the complete
     // build until their narrower distributed domains are proven.
@@ -126,6 +135,25 @@ JoinSelection::Candidates JoinSelection::apply(const c::LogicalPlan::Ptr &plan) 
             if (!c::CurrentAccess::get().cast<const c::InnerLike>(type) || hint_to_not_broadcast_and_replicate(hint)) return {};
             return c::NodeFactory<joins::CartesianProductExec>::make(access, plan_later(left), plan_later(right), join->condition());
         };
+        if (strategy == RequestedJoinStrategy::BroadcastRight) {
+            if (!broadcast_support || !can_build_broadcast_right(type))
+                throw UnsupportedQueryExecutionPath("requested right broadcast has no qualified implementation for this Join");
+            return {c::NodeFactory<joins::BroadcastHashJoinExec>::make(access, keys->left_keys, keys->right_keys, type,
+                c::BuildRight, keys->other_condition, plan_later(left), plan_later(right), false, configuration.broadcast_hash_join)};
+        }
+        if (strategy == RequestedJoinStrategy::Shuffle) {
+            const bool build_left = can_build_shuffled_hash_join_left(type);
+            const bool build_right = can_build_shuffled_hash_join_right(type);
+            if (hash_support && (build_left || build_right)) {
+                const auto side = build_left && build_right ? get_smaller_side(*left, *right, options.statistics) :
+                    (build_left ? c::BuildLeft : c::BuildRight);
+                return {c::NodeFactory<joins::ShuffledHashJoinExec>::make(access, keys->left_keys, keys->right_keys, type,
+                    side, keys->other_condition, plan_later(left), plan_later(right), false, configuration.require_all_cluster_keys)};
+            }
+            if (auto result = sort_merge()) return {result};
+            if (auto result = cartesian()) return {result};
+            throw UnsupportedQueryExecutionPath("requested Shuffle has no qualified implementation for this Join");
+        }
         auto without_hint = [&]() -> PhysicalPtr {
             if (auto result = broadcast_hash(false)) return result;
             if (auto result = shuffled_hash(false)) return result;
@@ -147,17 +175,27 @@ JoinSelection::Candidates JoinSelection::apply(const c::LogicalPlan::Ptr &plan) 
     if (ordered_existence_only)
         return {c::NodeFactory<joins::BroadcastNestedLoopJoinExec>::make(access,
             plan_later(left), plan_later(right), c::BuildRight, type, join->condition())};
-    if (const auto keys = c::ExtractSingleColumnNullAwareAntiJoin::unapply(*join, options.optimize_null_aware_anti_join))
+    if (const auto keys = c::ExtractSingleColumnNullAwareAntiJoin::unapply(*join, options.optimize_null_aware_anti_join)) {
+        if (strategy == RequestedJoinStrategy::Shuffle)
+            throw UnsupportedQueryExecutionPath("requested Shuffle cannot preserve null-aware anti Join semantics");
         return {c::NodeFactory<joins::BroadcastHashJoinExec>::make(access, keys->first, keys->second, c::NodeFactory<c::LeftAnti>::make(access),
             c::BuildRight, std::nullopt, plan_later(left), plan_later(right), true, configuration.broadcast_hash_join)};
+    }
     check_hint_non_equi_join(hint);
     const auto desired = c::CurrentAccess::get().cast<const c::InnerLike>(type) || c::CurrentAccess::get().cast<const c::FullOuter>(type)
         ? get_smaller_side(*left, *right, options.statistics) : (can_build_broadcast_left(type) ? c::BuildLeft : c::BuildRight);
+    const bool capped = access.cast<const c::InnerLike>(type) &&
+        configuration.non_equi_broadcast_max_rows != std::numeric_limits<uint64_t>::max();
+    const auto within_row_cap = [&](const c::LogicalPlan::Ptr &input) {
+        if (!capped) return true;
+        const auto count = input->stats(options.statistics).row_count;
+        return count && *count >= 0 && *count <= configuration.non_equi_broadcast_max_rows;
+    };
     auto broadcast_loop = [&](bool hint_only) -> PhysicalPtr {
         const bool build_left = hint_only ? hint_to_broadcast_left(hint) :
-            can_broadcast_by_size(*left, options) && !hint_to_not_broadcast_and_replicate_left(hint);
+            can_broadcast_by_size(*left, options) && within_row_cap(left) && !hint_to_not_broadcast_and_replicate_left(hint);
         const bool build_right = hint_only ? hint_to_broadcast_right(hint) :
-            can_broadcast_by_size(*right, options) && !hint_to_not_broadcast_and_replicate_right(hint);
+            can_broadcast_by_size(*right, options) && within_row_cap(right) && !hint_to_not_broadcast_and_replicate_right(hint);
         if (!build_left && !build_right) return {};
         const auto side = build_left && build_right ? desired : (build_left ? c::BuildLeft : c::BuildRight);
         return c::NodeFactory<joins::BroadcastNestedLoopJoinExec>::make(access, plan_later(left), plan_later(right), side, type, join->condition());
@@ -166,6 +204,13 @@ JoinSelection::Candidates JoinSelection::apply(const c::LogicalPlan::Ptr &plan) 
         if (!c::CurrentAccess::get().cast<const c::InnerLike>(type) || hint_to_not_broadcast_and_replicate(hint)) return {};
         return c::NodeFactory<joins::CartesianProductExec>::make(access, plan_later(left), plan_later(right), join->condition());
     };
+    if (strategy == RequestedJoinStrategy::BroadcastRight)
+        return {c::NodeFactory<joins::BroadcastNestedLoopJoinExec>::make(access,
+            plan_later(left), plan_later(right), c::BuildRight, type, join->condition())};
+    if (strategy == RequestedJoinStrategy::Shuffle) {
+        if (auto result = cartesian()) return {result};
+        throw UnsupportedQueryExecutionPath("requested Shuffle requires a qualified non-equi Inner/Cross Join");
+    }
     if (!hint.is_empty()) {
         if (auto result = broadcast_loop(true)) return {result};
         if (hint_to_shuffle_replicate_nl(hint)) if (auto result = cartesian()) return {result};

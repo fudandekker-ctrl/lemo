@@ -30,8 +30,9 @@ struct SparkPlannerSettings {
     int32_t top_k_sort_fallback_threshold = std::numeric_limits<int32_t>::max() - 15;
     // Captured by the query owner for aggregate and Window requirements.
     bool require_all_cluster_keys = false;
+    bool state_aggregates = true;
     using Stored = std::tuple<JoinSelectionConfig::Stored, catalyst::CollapseProjectOptionsStored,
-        std::optional<int32_t>, int32_t, bool>;
+        std::optional<int32_t>, int32_t, bool, bool>;
     static Stored store(PlanningOwnerAccess &, const SparkPlannerSettings &);
     static SparkPlannerSettings read(PlanningOwnerAccess &, const Stored &);
 };

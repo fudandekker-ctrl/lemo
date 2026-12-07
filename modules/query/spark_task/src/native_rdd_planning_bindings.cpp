@@ -965,9 +965,8 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
         mixed ? c::AggregateMode::Partial : request.aggregate_expressions.front()->mode();
     require(keys_only || phase==c::AggregateMode::Partial || phase==c::AggregateMode::Final ||
         phase==c::AggregateMode::PartialMerge ||
-        (is_sort && phase==c::AggregateMode::Complete),
-        is_sort ? "native Sort aggregate RDD requires Partial, PartialMerge, Final or Complete" :
-            "native aggregate RDD currently supports Partial or Final only");
+        phase==c::AggregateMode::Complete,
+        "native aggregate RDD requires a qualified batch phase");
     const bool expanded_input = native_expand_in_local_lineage(*parent);
     if (expanded_input && !keys_only) {
         require(phase == c::AggregateMode::Partial,
@@ -1238,7 +1237,7 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
         }
     }
     if (phase==c::AggregateMode::Complete) {
-        require(is_sort && request.initial_input_buffer_offset>=0 &&
+        require(request.initial_input_buffer_offset>=0 &&
             request.required_child_distribution_expressions.has_value(),
             "native Complete requires the actual source Complete request");
         const auto partitioning=parent->region()->output_partitioning();

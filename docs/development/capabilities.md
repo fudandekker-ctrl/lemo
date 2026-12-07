@@ -6,13 +6,13 @@
 
 ## 当前 NativeQuery 物理链的支持边界
 
-正常链路为 `PG Query → owned NativeQuery / SourceBinding → DuckDB Binder/Planner/Optimizer → PhysicalPlan → PhysicalRDD → Stage/Task → NativeTaskFragment → Worker/DuckDB`。PG PlannedStmt 仅承载外部执行、权限、缓存和 Portal 描述；业务执行不回退 PG Executor。
+正常链路为 `PG Query → owned NativeQuery / SourceBinding → Catalyst LP → Spark Optimizer/Planner/物理准备 → RDD/Stage/Task → NativeTaskFragment → Worker/DuckDB`。PG PlannedStmt 仅承载外部执行、权限、缓存和 Portal 描述；业务执行不回退 PG Executor。
 
-源码入口：[PG Query 接管](../../modules/frontend/postgres/src/pg/plan_adapter.c)、[owned adapter](../../modules/frontend/postgres/src/pg_adapter.cpp)、[原生查询构造](../../modules/query/native_planning/src/query/query.cpp)、[统一编译组合](../../modules/query/integration/src/sql_execution.cpp)。Task 和片段版本以[协议](../reference/protocols/task.md)为准。
+源码入口：[PG Query 接管](../../modules/frontend/postgres/src/pg/plan_adapter.c)、[owned adapter](../../modules/frontend/postgres/src/pg_adapter.cpp)、[Catalyst 查询构造](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query.cpp)、[生产编译组合](../../modules/query/integration/src/query_preparation.cpp)。Task 和片段版本以[协议](../reference/protocols/task.md)为准。
 
 ### Spark RDD 组合的源码边界
 
-显式 Spark 规划链当前补充 Hash 重分区输入、Union/Coalesce、OneRow/内部零业务列、LIMIT/TopK 边界及 CollectTail，详细准入由 [RDD owner](../reference/rdd-core.md#native-single-shuffled-rdd) 与 [SparkPlan owner](../reference/spark-plan.md#special-limits)维护。Tail 使用 format88/Task98，通用 Coalesce 的同 Task 多父组合使用 Region V4/Task99；新增实现与测试源码未编译或运行，不扩大正常 PG ingress、公开零列结果或完整恢复的验收范围。
+统一 Spark 规划链已接入受限的 Hash 重分区输入、Union/Coalesce、OneRow/内部零业务列、LIMIT/TopK 边界及 CollectTail，详细准入由 [RDD owner](../reference/rdd-core.md#native-single-shuffled-rdd) 与 [SparkPlan owner](../reference/spark-plan.md#special-limits)维护。Tail 使用 format88/Task98，通用 Coalesce 的同 Task 多父组合使用 Region V4/Task99；新增实现与测试源码未编译或运行，不扩大正常 PG ingress、公开零列结果或完整恢复的验收范围。
 
 ### HDFS SELECT 结果生命周期
 
@@ -28,8 +28,8 @@ PG/RemotePartitions 成功结果已接入默认 8 小时保留、Master/Worker �
 | Hash Join | 从真实 LP 的合格等值或 NOT DISTINCT 条件构造左右对应的有序路由元组，不合格组合保留合法单键/完整域路径；完整残余谓词继续执行。所选 Inner/Outer/Semi/Anti 仍分别接受原生类型与输入域核验，精确资格见下方 Join 复合路由键 | `physical.cpp::relational` |
 | Broadcast Join | 显式 BroadcastRight 与 Auto 大小选择均接通。自动合法侧为 Inner 任一侧、Left/LeftSemi/LeftAnti 右侧、Right 左侧；Full 等不自动广播。显式侧仍须通过实际原生图的角色/codec 校验，不以换边绕过拒绝 | `physical.cpp::relational`、`optimizer/broadcast.cpp::select_equi_join/select_broadcast_join` |
 | 非等值 / Cross / Any Join | 确定性 INNER/CROSS 可用左右分区配对（P×Q Task），右侧满足广播门限或显式 BroadcastRight 时保留复制；Left、Right、Semi/Anti 使用保留侧流分区、另一侧完整复制；Full 无可用 Hash 键且谓词不可抛错、一致时，使用共享右侧全局行编号、原生 LEFT 业务/标记分支、全局匹配编号 DISTINCT 与等值 ANTI 补行；切分后仍可能抛错或不一致的条件保留完整域原生 FULL，避免空侧改变异常激活。精确合同与成本见[非等值 Join](../design/planning/operators.md#非等值与任意条件-joindistinct-on)。右侧 Semi/Anti 在键物化后无可用 Hash 键时补做既有换边归一化（该换边补充的记录未提供构建或运行验证，不据源码接入宣称通过）；易变/副作用及未证明形态保留完整域，不提供失败后备 | `physical.cpp::relational/extended` |
-| 完整聚合 | 普通分组对完整组键建立 Hash 合同，全局完整域；保留全部函数、FILTER、DISTINCT 和原生表达式。原生 LP 已有状态导出仍按 Complete 执行，不能由导出标记推断 Partial | `physical.cpp::relational` |
-| 显式 Partial / Merge / Final | 按原生状态类型/合并及序列化回调证明选择 map Partial 和组内合并/Final，FILTER 保留局部调用，DISTINCT 先独立去重；资格不符或关闭时保留合法 Complete；无分组键的完整聚合受 [Stage 生成前的单任务检查](../design/planning/compilation.md#stage-生成前的单任务检查) 约束。普通分组聚合可保留已证明的完整有序组键 Hash 输出，供同元组 Hash Join 或普通分组聚合沿用，受键映射、类型/比较域和桶域证明约束。只有键的 GROUP BY 使用局部分组及完整组归并；分阶段的全局聚合只收集局部状态 | `physical_aggregate.cpp`；[编译 API](../reference/optimizer-framework.md#状态聚合开关)及[部署开关](../guides/deployment/cluster.md#优化开关使用手册) |
+| 完整聚合 | 已准入的普通非 DISTINCT 聚合在状态开关关闭时使用 Complete；规范化组键后要求完整分组输入，全局要求 Single。FILTER、结果身份和 DuckDB 原生计算保持不变；函数资格不扩大。DISTINCT、Expand 与仅键去重保留必要链；本轮未编译或运行测试 | `spark_strategies.cpp::Aggregation`、`agg_utils.cpp`、`native_read_planner_backend.cpp`、`native_rdd_planning_bindings.cpp` |
+| 显式 Partial / Merge / Final | 默认普通聚合采用 Spark Partial／Final，原生状态类型、合并回调和完整分布继续校验。显式关闭的 Complete 边界及 DISTINCT／Expand 例外见[查询策略接线](../reference/optimizer-framework.md#查询策略接线)。关闭开关不自动使未准入函数可执行；分阶段全局聚合只收集局部状态 | `agg_utils.cpp`、`native_read_planner_backend.cpp`、`native_rdd_planning_bindings.cpp`；[部署开关](../guides/deployment/cluster.md#优化开关使用手册) |
 | DISTINCT / DISTINCT ON / 集合 | 普通完整元组 DISTINCT 和 INTERSECT/EXCEPT DISTINCT 已接局部完整元组去重候选，复用 `state_aggregates` 开关与 PartialAggregate；ALL 不去重。最终普通 DISTINCT 的所有键受支持时按完整元组Hash，否则保留合法单键/完整域；INTERSECT/EXCEPT ALL/DISTINCT 的受支持完整对应元组在双侧键数预算内按Hash分桶，超出或不支持时保留合法单键/完整域回退；完整元组比较及重复次数仍由 DuckDB 执行；原有非首键回退保留。DISTINCT ON 的全部物化目标键受支持时按完整有序目标元组聚集完整组，不支持时保留原合法单键/完整域，由原生 ordered FIRST 选行；无法证明的形态保留 Single。UnionAll 按 occurrence 拼接分区域并保留重复分支，不继承文件顺序 | `physical.cpp::extended`、`physical_rdd.cpp`、`physical_stages.cpp` |
 | Sort / TopN / Limit / Offset | 完整排序在 Range 合同证明成立时使用加权采样边界、Range Shuffle、桶内完整排序及桶序交付；终端和中间排序的分布及后备准入见下方 Range Sort；有限 TopN 默认使用逐分区 N+offset 候选、Gather、最终 TopN/offset，关闭 distributed-topn 时完整 Global 受 [Stage 前准入检查](../design/planning/compilation.md#stage-生成前的单任务检查) 约束；内部宽值沿独立 codec 门禁。PP Limit 只接受已绑定常量/UNSET，动态、百分比及未消费 scan-pruned offset 拒绝。PG 外部参数可先 Bind 成值；不能把 PP 不支持动态节点解释成不支持参数 | `physical.cpp::relational`、PG adapter |
 | Generator 分布 | 内置三 BIGINT generate_series 沿物化种子分区展开；单种子常量范围按元素序号静态切片，精确恢复 ordinality。规范物化 seed 已有动态元素位置切片及基于 seed/元素位置的连续编号；未证明布局、动态/相关参数及未知来源仍守既有资格，见[生成器边界](../work-items/native-generators.md#动态-seed-的元素位置切片)；不增加一般 table function/SRF 准入 | `physical_session_generator.cpp`、`fragment.cpp`、`GeneratorSpec.partitioned_seed` |
@@ -52,13 +52,13 @@ PG/RemotePartitions 成功结果已接入默认 8 小时保留、Master/Worker �
 
 | 能力 | 当前接入范围 | 开关与保守行为 |
 |---|---|---|
-| 关系 RBO/CBO | 使用固定 DuckDB 内核；来源已知总行数交扫描 cardinality 回调，未知不置零。没有旧手写估计器、3～8 关系 DP Join 搜索或独立反馈模型 | `filter-pushdown`、`unused-columns`、`join-order`、`build-side-probe-side`、`top-n` 分别控制对应内核规则；两项会移除分布证明所需 Window 的内核优化固定禁用 |
-| 初始自动广播 | 消费可选估计 bytes，默认阈值 10 MiB；合格且合法侧中选较小，相等选右。私有状态/值信封等 codec 不支持形态保持 Hash | 默认开启；未知/超阈值/关闭自动选择保持 Hash，显式 Shuffle 优先；不代表运行时广播 |
+| 关系 RBO/CBO | Catalyst Optimizer/SparkOptimizer 执行关系规则；CostBasedJoinReorder 已进入默认批次，DP 搜索仍受 CBO、Join reorder 开关、规模及完整行数资格约束。DuckDB 提供计算语义和 Task 内局部优化 | 固定来源事实、估计与未知分开；默认选择和原生统计适配的源码/组合验证边界见[统计 owner](../reference/optimizer-statistics.md#default-join-selection-audit)，不声明完整 CBO 已验收 |
+| 初始自动广播 | 消费可选估计 bytes，默认阈值 10 MiB；合格且合法侧中选较小，相等选右。私有状态/值信封等 codec 不支持形态保持 Hash | 默认开启；未知/超阈值/关闭自动选择保留合法非自动广播方案，显式 Shuffle 优先；不代表运行时广播 |
 | Join 复合路由键 | 合格等值条件按左右对应顺序组成元组，允许混合类型和重复键；安全局部表达式可投影为隐藏键。完整 NULL/残余谓词仍由 DuckDB 执行，Hash 由原生批次组合 | 格式51 / Task62 支持复合路由；跨 HashJoin 计算沿用另需格式60 / Task71 的元组证明，旧格式保持各自资格。不支持键重排优化 |
 | 已有 Hash 分布沿用 | 真正 HashExchange 经直接列保持链、HashJoin 合法保留侧、普通分组聚合、普通 Window、DISTINCT 和集合输出传播受证明的有序元组；FULL 不推导多分区 Hash。省 Exchange 的消费者限 HashJoin 与普通分组聚合；BroadcastJoin 输出选择仍限既有单键资格，AQE 桶组不取得此证明。实际省 Exchange 仍核验字段、类型/Hash、桶域和 lineage；各阶段独立版本门禁见[沿用合同](../reference/optimizer-framework.md#已有单键-hash-分区利用) | `reuse_hash_partitioning` 独立控制；关闭保留必要交换与实际布局校验。Hash 元组沿用的静态补核基线为 2026-11-05 的 `4bada02f` |
 | 已有 Exchange 复用 | 同一编译会话的已有 Hash/Broadcast Exchange，在来源/范围/重复次数、受支持计算、字段和实际布局等价证明后安装代表引用并裁剪重复独占任务 | `exchange_reuse` 默认开启且独立；不支持 Gather、聚合/排序/窗口/共享 CTE、跨查询缓存或通用中间结果复用 |
 | 窄链与 Union 组合 | Stage lowering 已调用原生片段 composer，融合可证明的窄链及 Union 分支，计算后 Exchange 可直接由生产 writer 写出 | `narrow_pipeline` 默认开启；不跨必要 Shuffle 或未经证明的共享/求值边界，关闭仍生成合法保守计划 |
-| AQE coalesce | Coordinator 在依赖就绪、消费者未开始时调用当前物化证明与 `select_adaptive_plan`；显式读取组支持受控一/二生产者兼容桶区间合并，分支分别校验 | AQE 总开关、coalesce 子开关与编译读取合同各有门禁；关闭仍保留合法初始图 |
+| AQE coalesce | 已接 source controller 的查询沿物化事件、候选和安装回执推进；其余受限执行侧候选仍由 Coordinator 按当前物化与未启动前沿选择。source 与执行侧候选不并行决策，具体范围见[Source 主链](../reference/spark-aqe.md#native-source-replan-graph) | AQE 总开关、coalesce 子开关与编译读取合同各有门禁；关闭仍保留合法初始图 |
 | AQE 物理 Join | 保留冻结物理计划及原生区域，基于当前物化选择动态广播或热点块配对，保留原输出 Exchange 并重绑消费者 | 三规则独立开关；具体前沿、预算及保守跳过范围见[物理修订合同](../design/planning/adaptive.md#物化输入上的物理-join-修订)，不是通用逻辑重优化 |
 
 源码：[内核规则映射](../../modules/query/native_fragment/src/optimizer.cpp)、独立初始选择、[必要准备](../../modules/query/lowering/physical/src/physical.cpp)、复用安装、[统一编译及组合开关](../../modules/query/integration/src/sql_execution.cpp)、[当前 AQE 选择器](../../modules/query/adaptive/native/src/selection.cpp)、[Coordinator 激活](../../modules/query/runtime/master/src/query/coordinator.cpp)。精确资格、默认值及例外由[优化器参考](../reference/optimizer-framework.md)与[配置手册](../guides/deployment/cluster.md#优化开关使用手册)维护；本页未审计全部 DuckDB 内核规则，不宣称其全部优化均适合任意分布形态。

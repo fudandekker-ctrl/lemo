@@ -66,11 +66,11 @@ public:
 // explicit: source UnsafeRow normalization must not become a DuckDB value kernel.
 // A provider must qualify its backend's equality/hash semantics for these keys.
 class Aggregation final : public SparkStrategy {
-    struct GCArgs { std::tuple<cppgc::Member<const SparkPlannerBackend>> fields; };
+    struct GCArgs { std::tuple<cppgc::Member<const SparkPlannerBackend>, bool> fields; };
     struct Prepared { GCArgs args; };
     friend struct catalyst::NodeFactory<Aggregation>;
-    static Prepared prepare(PlanningOwnerAccess &access, SparkPlannerBackend::Ptr backend) {
-        return {{{access.member(backend)}}};
+    static Prepared prepare(PlanningOwnerAccess &access, SparkPlannerBackend::Ptr backend, bool state_aggregates = true) {
+        return {{{access.member(backend), state_aggregates}}};
     }
 public:
     Aggregation(PlanningOwnerAccess &access, GCArgs &&args) noexcept : SparkStrategy(access), fields_(std::move(args.fields)) {}
@@ -78,15 +78,18 @@ public:
     void Trace(cppgc::Visitor *v) const override { SparkStrategy::Trace(v); fields_.Trace(v); }
 private:
     SparkPlannerBackend::Ptr backend() const { return catalyst::CurrentAccess::get().local(fields_.get<0>()); }
-    catalyst::PlanningFields<cppgc::Member<const SparkPlannerBackend>> fields_;
+    catalyst::PlanningFields<cppgc::Member<const SparkPlannerBackend>, bool> fields_;
 };
 // Fixed SparkStrategies.JoinSelection. Session SQLConf is an immutable query
 // snapshot; native equality/hash and ordering eligibility are backend contracts.
+enum class RequestedJoinStrategy { Auto, Shuffle, BroadcastRight };
 struct JoinSelectionConfig {
     catalyst::JoinSelectionOptions join_selection;
     joins::BroadcastHashJoinOptions broadcast_hash_join;
     bool require_all_cluster_keys = false;
-    using Stored = std::tuple<typename catalyst::FieldCodec<catalyst::JoinSelectionOptions>::Stored, int32_t, bool>;
+    RequestedJoinStrategy requested_strategy = RequestedJoinStrategy::Auto;
+    uint64_t non_equi_broadcast_max_rows = std::numeric_limits<uint64_t>::max();
+    using Stored = std::tuple<typename catalyst::FieldCodec<catalyst::JoinSelectionOptions>::Stored, int32_t, bool, int32_t, uint64_t>;
     static Stored store(PlanningOwnerAccess &, const JoinSelectionConfig &);
     static JoinSelectionConfig read(PlanningOwnerAccess &, const Stored &);
 };

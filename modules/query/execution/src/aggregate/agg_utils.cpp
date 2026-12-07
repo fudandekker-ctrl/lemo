@@ -61,7 +61,8 @@ void require_non_session_groups(const Names &groups) {
         throw std::logic_error("AggUtils requires session-window UpdatingSessions/MergingSessions planning support");
 }
 }
-AggUtils::AggUtils(PlanningBorrow<const SparkPlannerBackend> backend) : backend_(backend) {
+AggUtils::AggUtils(PlanningBorrow<const SparkPlannerBackend> backend, bool state_aggregates)
+    : backend_(backend), state_aggregates_(state_aggregates) {
     if (!backend_) throw std::invalid_argument("AggUtils requires an explicit native aggregate node factory");
 }
 SparkPlan::Ptr AggUtils::create_aggregate(AggregateExecRequest request) const {
@@ -78,6 +79,11 @@ SparkPlan::Ptr AggUtils::create_aggregate(AggregateExecRequest request) const {
 std::vector<SparkPlan::Ptr> AggUtils::plan_aggregate_without_distinct(const NamedList &groups, const AggregateList &aggregates,
     const NamedList &results, SparkPlan::Ptr child) const {
     require_non_session_groups(groups);
+    if (!state_aggregates_ && !aggregates.empty()) {
+        const auto complete = with_mode(aggregates, c::AggregateMode::Complete);
+        return {create_aggregate({expressions(groups), false, std::nullopt, groups, complete,
+            result_attributes(complete), 0, results, std::move(child)})};
+    }
     const auto grouping_attributes = attributes(groups);
     const auto partial = with_mode(aggregates, c::AggregateMode::Partial);
     Names partial_results = grouping_attributes;

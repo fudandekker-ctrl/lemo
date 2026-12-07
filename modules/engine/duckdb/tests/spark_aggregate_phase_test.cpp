@@ -71,6 +71,18 @@ void run(){
     auto empty=execute(con,normal.compile(con,"SELECT NULL::INTEGER k,NULL::INTEGER v WHERE false"));
     check(empty->RowCount()==1 && empty->Collection().GetValue(0,0).GetValue<int64_t>()==0 && empty->Collection().GetValue(1,0).IsNull() &&
         empty->Collection().GetValue(2,0).GetValue<int64_t>()==0,"empty global phases derive native defaults without synthetic C++ rows");
+    Plans complete_grouped;
+    a::AggUtils(complete_grouped.backend, false).plan_aggregate_without_distinct({k},{count,sum,star},
+        {k,output(count,"n"),output(sum,"s"),output(star,"rows")},leaf);
+    check(complete_grouped.phases().size()==1 && complete_grouped.phases()[0].aggregate_expressions[0]->mode()==c::AggregateMode::Complete,
+        "disabled state path emits one raw-input Complete request");
+    auto complete_rows=execute(con,complete_grouped.compile(con,
+        "SELECT * FROM (VALUES (1::INTEGER,2::INTEGER),(1,2),(1,NULL)) t(k,v)"));
+    check(complete_rows->RowCount()==1 && complete_rows->Collection().GetValue(1,0).GetValue<int64_t>()==2 &&
+        complete_rows->Collection().GetValue(2,0).GetValue<int64_t>()==4 && complete_rows->Collection().GetValue(3,0).GetValue<int64_t>()==3,
+        "Complete preserves duplicate and NULL aggregate semantics without exported partial states");
+    check(execute(con,complete_grouped.compile(con,"SELECT NULL::INTEGER k,NULL::INTEGER v WHERE false"))->RowCount()==0,
+        "empty grouped Complete emits no rows");
     Plans grouped;grouped.planner().plan_aggregate_without_distinct({k},{sum},{k,output(sum,"s")},leaf);
     check(execute(con,grouped.compile(con,"SELECT NULL::INTEGER k,NULL::INTEGER v WHERE false"))->RowCount()==0,"empty grouped phases emit no rows");
     auto distinct=lemo::bind_native_count(con,v)->to_aggregate_expression(true);

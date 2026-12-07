@@ -40,7 +40,7 @@ public:
     // boundary: Spark UnsafeRow/JVM-object capability is not DuckDB capability.
     // A production provider must qualify the native implementation explicitly.
     // No implicit Hash/Sort/Single fallback is supplied by this module.
-    explicit AggUtils(PlanningBorrow<const SparkPlannerBackend>);
+    explicit AggUtils(PlanningBorrow<const SparkPlannerBackend>, bool state_aggregates = true);
     std::vector<SparkPlan::Ptr> plan_aggregate_without_distinct(const NamedList &, const AggregateList &,
         const NamedList &result_expressions, SparkPlan::Ptr child) const;
     std::vector<SparkPlan::Ptr> plan_aggregate_with_one_distinct(const NamedList &,
@@ -51,5 +51,6 @@ private:
     SparkPlan::Ptr create_aggregate(AggregateExecRequest) const;
     // Stack-local utility; never an owning field of a managed strategy.
     PlanningBorrow<const SparkPlannerBackend> backend_;
+    bool state_aggregates_;
 };
 } // namespace lemo::execution::aggregate

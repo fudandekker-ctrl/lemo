@@ -184,12 +184,17 @@ public:
             if (!call || (!mixed && call->mode()!=mode) || !function || (function->order_dependent() && !mixed_two_distinct &&
                      !native_first_ignore_nulls(*connection,*function).has_value() &&
                      !native_source_combinable_aggregate(*connection,*function)) ||
-                    (mode!=c::AggregateMode::Partial && mode!=c::AggregateMode::PartialMerge && mode!=c::AggregateMode::Final))
+                    (mode!=c::AggregateMode::Partial && mode!=c::AggregateMode::PartialMerge && mode!=c::AggregateMode::Final && mode!=c::AggregateMode::Complete))
                 throw e::UnsupportedQueryExecutionPath("native read aggregation requires batch phases with certified native state merges");
         }
         for (const auto &call : request.aggregate_expressions)
             if (call->is_distinct() && call->filter())
                 throw e::UnsupportedQueryExecutionPath("physical DISTINCT requires RewriteDistinctAggregates to lower FILTER first");
+        if (mode == c::AggregateMode::Complete) {
+            request.required_child_distribution_expressions.emplace();
+            for (const auto &group : request.grouping_expressions)
+                request.required_child_distribution_expressions->push_back(group->to_attribute());
+        }
         const auto support=qualify_native_hash_aggregate(*connection,request);
         e::SparkPlan::Ptr result=c::NodeFactory<e::aggregate::HashAggregateExec>::make(access,request.required_child_distribution_expressions,
             request.is_streaming,request.num_shuffle_partitions,std::move(request.grouping_expressions),

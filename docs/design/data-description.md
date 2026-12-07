@@ -140,19 +140,19 @@ LogicalPlan → 分布式 PhysicalPlan → Stage/Task → 执行的分层、物�
 
 ### 初始自动 MapJoin
 
-当前 Auto 先构造 Hash Join，再依据可选规模选择并安装合法侧广播；缺少合格统计或关闭自动规则时保持 Hash。显式 Shuffle 保持 Hash，BroadcastRight 构造右广播。来源及简单 Filter/Project 的可选物理规模交接已实现，自动广播规则默认开启，转换只改变输入分布实现并接受冻结计算证明校验。统计单位见[统计信息策略](../reference/optimizer-statistics.md#原生物理计划的统计交接)，选择合同及显式策略优先见[优化器参考](../reference/optimizer-framework.md#初始自动广播的选择合同)。
+初始 Join 实现由 SparkPlanner 的 JoinSelection 按 Join 类型、hint、统计与能力资格选择。自动广播候选使用查询级阈值；关闭或缺少合格统计时仍须由 Planner 选择合法方案。DuckDB 负责所选片段的计算语义与原生资格。统计单位见[统计信息策略](../reference/optimizer-statistics.md#原生物理计划的统计交接)，选择合同及显式策略优先见[优化器参考](../reference/optimizer-framework.md#初始自动广播的选择合同)。
 
 ## 来源统计与中间关系估计
 
 `TableStatistics` 保留固定来源的实测 rows、stored bytes，列统计按字段 ID 与类型绑定：NDV 不含 NULL，null_count 是 NULL 行数，average_width 是非 NULL VARCHAR 的 UTF-8 / BLOB 有效载荷平均字节数。全来源 NDV 不能相加；文件行数和存储字节可按袋重数累加，合并NULL和包含范围须完整覆盖；NDV不跨文件相加。各指标可独立未知，清单及回退见[统计信息策略](../reference/optimizer-statistics.md)。固定来源约束与元信息读取边界见[扫描规划](../reference/scan-planning.md#显式来源列统计)。
 
-来源统计不等于中间关系实测，也不建立第二份持久 Catalog 统计权威。关系估计交给固定 DuckDB 规划内核，分布式策略只消费有来源和单位的统计。物理计划以 `OutputRef` 关联统计描述：已知行数、预计行数、行数上界、固定来源存储字节和模型输出大小分别保留含义；预计行数有独立来源，不能转为计数事实、空关系或上界证明。native_planning 交接已优化的原生关系估计，plan 的公共模型负责大小计算和传播，optimizer 只消费估计选择分布实现。节点替换使既有估计失效；缺少有效映射和输入依据时保持未知。当前算子覆盖和字节模型以[统计信息参考](../reference/optimizer-statistics.md#原生物理计划的统计交接)为准。
+来源统计不等于中间关系实测，也不建立第二份持久 Catalog 统计权威。Catalyst 统计层推导关系估计，Spark 关系优化与物理策略消费有来源和单位的统计。物理计划以 `OutputRef` 关联统计描述：已知行数、预计行数、行数上界、固定来源存储字节和模型输出大小分别保留含义；预计行数有独立来源，不能转为计数事实、空关系或上界证明。原生来源适配交接固定来源事实与可用估计，公共物理模型保留输出身份和派生大小；各消费者按自身资格使用。节点替换使既有估计失效；缺少有效映射和输入依据时保持未知。当前算子覆盖和字节模型以[统计信息参考](../reference/optimizer-statistics.md#原生物理计划的统计交接)为准。
 
 AQE 继续读取已选中有效输出的实际 rows/bytes；未来全局 Shuffle NDV 必须用可合并 sketch 或实际全局去重，不能累加各分区 NDV。统计单位与采集边界见[统计信息参考](../reference/optimizer-statistics.md)。
 
 ### 关系规则与统计
 
-正常查询的关系规则和成本选择由固定 DuckDB 内核负责，lemo 负责现有分布要求、Stage/Task 与运行时修订。分布式层不另建通用关系优化图。
+正常查询的关系规则与受限成本选择沿 Catalyst Optimizer/SparkOptimizer，物理实现与必要属性准备沿 SparkPlanner/QueryExecution；RDD、Stage/Task 与运行时修订继续消费同一查询定义。DuckDB 保留计算语义绑定和任务内局部优化职责。
 
 ### 初始成本选择
 

@@ -645,11 +645,24 @@ NativeReadPlanningApplication::Configure native_read_partition_configuration(
     const auto target_bytes = native_options.source_partition_bytes;
     const auto open_cost = native_options.source_file_open_cost_bytes;
     const auto single_source = native_options.single_source_partition;
-    return [count, row_groups, packing, target_bytes, open_cost, partitions, exchange_reuse_enabled, single_source](execution::PlanningOwnerAccess &access) {
+    const auto strategy = native_options.join_strategy;
+    const auto row_cap = native_options.non_equi_broadcast_max_rows;
+    const auto states = native_options.state_aggregates;
+    const auto reuse_hash = native_options.reuse_hash_partitioning;
+    return [count, row_groups, packing, target_bytes, open_cost, partitions, exchange_reuse_enabled, single_source, strategy, row_cap, states, reuse_hash](execution::PlanningOwnerAccess &access) {
         NativeReadPlanningConfiguration configuration;
         configuration.source_single_hash_aqe = true;
         configuration.source_preparation_aqe = true;
         auto &options = configuration.session;
+        switch (strategy) {
+            case JoinStrategy::Auto: options.planner.join_selection.requested_strategy = e::RequestedJoinStrategy::Auto; break;
+            case JoinStrategy::Shuffle: options.planner.join_selection.requested_strategy = e::RequestedJoinStrategy::Shuffle; break;
+            case JoinStrategy::BroadcastRight: options.planner.join_selection.requested_strategy = e::RequestedJoinStrategy::BroadcastRight; break;
+            default: throw std::invalid_argument("unknown requested Join strategy");
+        }
+        options.planner.join_selection.non_equi_broadcast_max_rows = row_cap;
+        options.planner.state_aggregates = states;
+        options.preparations.requirements.reuse_hash_partitioning = reuse_hash;
         // This query's explicit native partition budget also
         // supplies the Session-owned Range/LocalTable leaf policy.
         options.planner.leaf_node_default_parallelism = count;
@@ -694,8 +707,14 @@ NativeReadQueryPreparation prepare_native_read_query(
     if (partitions == 0 || partitions > 4096)
         throw std::invalid_argument("Spark read partition count must be 1..4096");
     auto conf = sql::internal::SQLConf::create_native_safe();
-    // AQE re-planning reads SQLConf, while initial native requirements use the
-    // same frozen query budget below. Do not fall back to Spark's default 200.
+    // The CLI's initial broadcast policy is independent of adaptive broadcast.
+    // Freeze the existing runtime fallback before changing the initial threshold.
+    const auto adaptive_broadcast = conf->adaptive_auto_broadcast_join_threshold()
+        .value_or(conf->auto_broadcast_join_threshold());
+    conf->set_conf_string("spark.sql.adaptive.autoBroadcastJoinThreshold", std::to_string(adaptive_broadcast));
+    conf->set_conf_string("spark.sql.autoBroadcastJoinThreshold",
+        std::to_string(options.auto_broadcast ? options.auto_broadcast_threshold_bytes : int64_t(-1)));
+    // Initial requirements and AQE share the frozen query partition budget.
     conf->set_conf_string("spark.sql.shuffle.partitions", std::to_string(partitions));
     conf->set_conf_string("spark.sql.adaptive.enabled", aqe_enabled ? "true" : "false");
     conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled", coalesce_enabled ? "true" : "false");

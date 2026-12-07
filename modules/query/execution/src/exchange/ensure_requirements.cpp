@@ -28,15 +28,26 @@
 
 namespace lemo::execution::exchange {
 namespace c = catalyst;
+namespace {
+bool contains_hash_partitioning(const c::PartitioningPtr &partitioning) {
+    auto access = c::CurrentAccess::get();
+    if (access.cast<const c::HashPartitioning>(partitioning)) return true;
+    if (const auto collection = access.cast<const c::PartitioningCollection>(partitioning))
+        for (const auto &member : collection->partitionings())
+            if (contains_hash_partitioning(member)) return true;
+    return false;
+}
+}
+
 EnsureRequirements::StoredOptions EnsureRequirements::store_options(PlanningOwnerAccess &access,
         EnsureRequirementsOptions options) {
     return {options.num_shuffle_partitions, options.default_num_shuffle_partitions, options.max_single_partition_bytes,
         options.shuffle_spec.require_all_cluster_keys_for_co_partition,
-        c::FieldCodec<c::StatisticsOptions>::store(access, std::move(options.statistics))};
+        c::FieldCodec<c::StatisticsOptions>::store(access, std::move(options.statistics)), options.reuse_hash_partitioning};
 }
 EnsureRequirementsOptions EnsureRequirements::read_options(PlanningOwnerAccess &access, const StoredOptions &stored) {
     return {std::get<0>(stored), std::get<1>(stored), std::get<2>(stored), {std::get<3>(stored)},
-        c::FieldRead<typename c::FieldCodec<c::StatisticsOptions>::Stored>::read(access, std::get<4>(stored))};
+        c::FieldRead<typename c::FieldCodec<c::StatisticsOptions>::Stored>::read(access, std::get<4>(stored)), std::get<5>(stored)};
 }
 EnsureRequirements::GCArgs EnsureRequirements::prepare(PlanningOwnerAccess &access, bool optimize,
         DistributionPtr required, EnsureRequirementsOptions options) {
@@ -63,7 +74,14 @@ SparkPlan::Children EnsureRequirements::ensure_distribution_and_ordering(
         const auto &child = original_children[i];
         const auto &distribution = distributions[i];
         if (!distribution) throw c::CatalystInternalError("null required child distribution", parent ? parent->origin() : c::Origin{});
-        if (child->output_partitioning()->satisfies(*distribution)) {
+        // An explicit Exchange already supplies the requested boundary. For
+        // computed/inherited Hash properties, disabling reuse restores a fresh
+        // ordinary Exchange without altering the correctness proof itself.
+        const bool fresh_hash = !options().reuse_hash_partitioning &&
+            c::CurrentAccess::get().cast<const c::ClusteredDistribution>(distribution) &&
+            child->output_partitioning()->num_partitions() > 1 && contains_hash_partitioning(child->output_partitioning()) &&
+            !c::CurrentAccess::get().cast<const ShuffleExchangeExec>(child);
+        if (!fresh_hash && child->output_partitioning()->satisfies(*distribution)) {
             // ensureOrdering's only special case is KeyGrouped/BatchScan.
             children.push_back(child);
         } else if (auto broadcast = c::CurrentAccess::get().cast<const c::BroadcastDistribution>(distribution)) {

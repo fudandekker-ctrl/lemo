@@ -164,7 +164,10 @@ Aggregation::Candidates Aggregation::apply(const catalyst::LogicalPlan::Ptr &pla
         }
         return candidates;
     };
-    aggregate::AggUtils aggregates(provider);
+    // Expand/explicit DISTINCT retain their existing required preparation chain.
+    // The optional state switch selects Complete only for ordinary aggregates.
+    const bool expanded = extracted->child->exists([&](const auto &node) { return bool(access.cast<const c::Expand>(node)); });
+    aggregate::AggUtils aggregates(provider, fields_.get<1>() || expanded);
     aggregate::AggUtils::AggregateList distinct, ordinary;
     std::vector<c::ExpressionSet> distinct_sets;
     for (const auto &expression : extracted->aggregate_expressions) {

@@ -21,6 +21,7 @@
 #include "lemo/cli/native_read_application.hpp"
 #include "lemo/cli/native_job_compilation.hpp"
 #include "lemo/cli/native_read_session.hpp"
+#include "lemo/execution/spark_planner.hpp"
 #include "lemo/master/task_scheduler.hpp"
 #include "lemo/cli/native_aqe_observer.hpp"
 #include "lemo/execution/experimental_methods.hpp"
@@ -358,6 +359,90 @@ void application_release_keeps_actual_observer_owner() {
         survivor.reset();
     }
     check(expired_runtime.expired(), "last actual artifact/factory/observer release frees the original runtime");
+}
+void query_policy_configuration() {
+    const Schema schema{{1, "key", {TypeKind::BigInt}, false}};
+    const TableDefinition fixed({"complete-a.parquet", "complete-b.parquet"}, schema);
+    auto runtime = NativePlanningRuntime::create_native_safe();
+    auto application = make_native_read_application(runtime);
+    e::PlanningHeapHost host;
+    for (const auto strategy : {JoinStrategy::Auto, JoinStrategy::Shuffle, JoinStrategy::BroadcastRight})
+        for (const bool enabled : {false, true}) {
+        NativePlanningOptions options;
+        options.join_strategy = strategy;
+        options.state_aggregates = enabled;
+        options.reuse_hash_partitioning = enabled;
+        options.non_equi_broadcast_max_rows = 17;
+        auto query = test::scan_query_fixture("orders", fixed);
+        const auto prepared = prepare_native_read_query(query, 4, options, false, false, false);
+        host.invoke([&](e::PlanningOwnerAccess &access) {
+            auto configuration = prepared.configure(access);
+            const auto expected = strategy == JoinStrategy::Auto ? e::RequestedJoinStrategy::Auto :
+                strategy == JoinStrategy::Shuffle ? e::RequestedJoinStrategy::Shuffle : e::RequestedJoinStrategy::BroadcastRight;
+            check(configuration.session.planner.join_selection.requested_strategy == expected &&
+                configuration.session.planner.join_selection.non_equi_broadcast_max_rows == 17 &&
+                configuration.session.planner.state_aggregates == enabled &&
+                configuration.session.preparations.requirements.reuse_hash_partitioning == enabled,
+                "production configuration must capture all four query policies");
+        });
+        for (const bool grouped : {false, true}) {
+            auto &block = query.native_blocks.front();
+            block.aggregation = true;
+            const auto key = test::query_column(query, 1, "key");
+            block.groups.clear();
+            if (grouped) block.groups.push_back(key);
+            block.aggregates = {{"count_star", {TypeKind::BigInt}, {}}};
+            if (grouped) test::query_outputs(query, {{"key", key}, {"rows", test::aggregate_reference({TypeKind::BigInt}, 1, false)}});
+            else test::query_outputs(query, {{"rows", test::aggregate_reference({TypeKind::BigInt}, 1, false)}});
+            // Compile through the production adapter and actual native RDD binding.
+            // These named files must not be opened during planning.
+            auto artifact = application->compile(query, {{"orders", fixed}}, prepared.conf, prepared.configure,
+                identity(), session_identity(), [] {});
+            check(bool(artifact.query.result_action_factory), "ordinary aggregation must retain a legal native Result action");
+        }
+    }
+    host.collect(); host.close();
+}
+void initial_broadcast_configuration() {
+    const Schema schema{{1, "key", {TypeKind::BigInt}, false}};
+    const TableDefinition fixed({"broadcast-configuration.parquet"}, schema);
+    const auto query = test::scan_query_fixture("source", fixed);
+    const auto defaults = prepare_native_read_query(query, 4, NativePlanningOptions{}, true, true, false);
+    check(defaults.conf->auto_broadcast_join_threshold() == 10 * 1024 * 1024 &&
+        defaults.conf->adaptive_auto_broadcast_join_threshold() == std::optional<int64_t>(10 * 1024 * 1024),
+        "production broadcast defaults differ from the documented initial/runtime policy");
+    auto runtime = NativePlanningRuntime::create_native_safe();
+    auto context = NativeSparkContext::create_native_safe(native_read_stack_call_site_capture());
+    auto services = NativePlanningServicesAttachment::create_runtime(runtime, context);
+    e::PlanningHeapHost host;
+    for (const bool enabled : {false, true}) for (const int64_t threshold : {int64_t(-7), int64_t(0), int64_t(4096)})
+        for (const bool aqe : {false, true}) {
+        NativePlanningOptions options; options.auto_broadcast = enabled;
+        options.auto_broadcast_threshold_bytes = threshold;
+        const auto prepared = prepare_native_read_query(query, 4, options, aqe, true, false);
+        const auto expected = enabled ? threshold : int64_t(-1);
+        check(prepared.conf->auto_broadcast_join_threshold() == expected &&
+            prepared.conf->adaptive_auto_broadcast_join_threshold() == defaults.conf->adaptive_auto_broadcast_join_threshold() &&
+            prepared.conf->adaptive_execution_enabled() == aqe,
+            "initial broadcast policy did not reach query SQLConf or altered adaptive policy");
+        host.invoke([&](e::PlanningOwnerAccess &access) {
+            auto thread = util::ThreadContext::bind_root();
+            auto configuration = prepared.configure(access);
+            auto connection = NativeReadConnectionAttachment::create(std::make_unique<duckdb::Connection>(runtime->database()));
+            auto session = NativeReadSession::create(access, connection, make_bound_native_read_catalog(access),
+                c::NodeFactory<Hints>::make(access), NativeReadSQLConfAttachment::acquire(prepared.conf),
+                c::NodeFactory<sql::ExperimentalMethods>::make(access),
+                c::NodeFactory<NativeSparkPlanRDDBackend>::make(access, services), make_native_read_log_diagnostics(access),
+                NativeReadCachePolicy::DisabledRegistration, std::move(configuration.session));
+            const auto settings = session->planner()->settings().join_selection.join_selection;
+            check(settings.auto_broadcast_join_threshold == expected &&
+                settings.adaptive_auto_broadcast_join_threshold == defaults.conf->adaptive_auto_broadcast_join_threshold(),
+                "production NativeReadSession did not capture the exact initial/runtime planner thresholds");
+        });
+        check(defaults.conf->auto_broadcast_join_threshold() == 10 * 1024 * 1024,
+            "one query's disabled/custom broadcast policy changed another query");
+    }
+    host.collect(); host.close();
 }
 void default_batch_assembly() {
     auto runtime=NativePlanningRuntime::create_native_safe();
@@ -1857,6 +1942,8 @@ int main(int argc,char **argv) {
         sql_job_stage_identity_contract();
         std::cerr << "NATIVE_READ phase=independent_query_owners\n"; independent_query_planning_owners();
         std::cerr << "NATIVE_READ phase=contracts\n"; contracts();
+        query_policy_configuration();
+        initial_broadcast_configuration();
         std::cerr << "NATIVE_READ phase=default_batches\n"; default_batch_assembly();
         std::cerr << "NATIVE_READ phase=default_pipeline\n"; default_pipeline_composition();
         std::cerr << "NATIVE_READ phase=observer_owner_release\n"; application_release_keeps_actual_observer_owner(); std::cout << "Actual native read entry composition contracts passed\n";

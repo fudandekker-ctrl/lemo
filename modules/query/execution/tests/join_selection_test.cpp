@@ -26,14 +26,14 @@ template<class F> void rejects_missing_provider(F action,const std::string &capa
     throw std::runtime_error("actual Join did not reject a missing native collaborator");
 }
 class StatsPlan final:public c::LeafNode {
-    struct GCArgs { PreparedOrigin origin;PreparedChildren children;std::tuple<cppgc::Member<const c::Attribute>,int64_t,bool> fields; };
+    struct GCArgs { PreparedOrigin origin;PreparedChildren children;std::tuple<cppgc::Member<const c::Attribute>,int64_t,bool,std::optional<int64_t>> fields; };
     friend struct c::NodeFactory<StatsPlan>;
-    static GCArgs prepare(e::PlanningOwnerAccess &access,const char *name,int64_t bytes){return {capture_origin(),prepare_children(access,{}),{access.member(make<c::AttributeReference>(name,duckdb::LogicalType::INTEGER)),bytes,false}};}
+    static GCArgs prepare(e::PlanningOwnerAccess &access,const char *name,int64_t bytes,std::optional<int64_t> rows={}){return {capture_origin(),prepare_children(access,{}),{access.member(make<c::AttributeReference>(name,duckdb::LogicalType::INTEGER)),bytes,false,rows}};}
 public:
     StatsPlan(e::PlanningOwnerAccess &access,GCArgs &&args)noexcept:LeafNode(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}
     void Trace(cppgc::Visitor *visitor)const override{LeafNode::Trace(visitor);fields_.Trace(visitor);}
     Attributes output()const override{return {attribute()};}
-    c::Statistics stats(const c::StatisticsOptions &)const override{if(fail())throw std::runtime_error("statistics unavailable");return c::Statistics(bytes());}
+    c::Statistics stats(const c::StatisticsOptions &)const override{if(fail())throw std::runtime_error("statistics unavailable");auto result=c::Statistics(bytes());if(fields_.get<3>())result.row_count=c::BigInt(*fields_.get<3>());return result;}
     std::string node_name()const override{return "StatsPlan";}
     std::string arg_string(int32_t)const override{return {};}
     std::string code_arguments()const override{return {};}
@@ -41,14 +41,14 @@ public:
     bool &fail()const{return fields_.get<2>();}
 protected:
     Expressions expression_arguments()const override{return {};}
-    Ptr copy_with_children(Children cs)const override{check(cs.empty(),"leaf");return make<StatsPlan>(attribute()->name().c_str(),bytes());}
+    Ptr copy_with_children(Children cs)const override{check(cs.empty(),"leaf");return make<StatsPlan>(attribute()->name().c_str(),bytes(),fields_.get<3>());}
     Ptr copy_with_expressions(Expressions es)const override{check(es.empty(),"leaf");return copy_with_children({});}
     bool same_parameters(const c::LogicalPlan &p)const override{return this==&p;}
     size_t parameter_hash()const override{return 0;}
 private:
  c::AttributePtr attribute()const{return c::CurrentAccess::get().local(fields_.get<0>());}
  int64_t bytes()const{return fields_.get<1>();}
- mutable c::PlanningFields<cppgc::Member<const c::Attribute>,int64_t,bool> fields_;
+ mutable c::PlanningFields<cppgc::Member<const c::Attribute>,int64_t,bool,std::optional<int64_t>> fields_;
 };
 class Handler final:public c::HintErrorHandler {
     struct GCArgs{};friend struct c::NodeFactory<Handler>;
@@ -107,6 +107,41 @@ struct Fixture {
 };
 e::SparkPlan::Ptr select(e::PlanningBorrow<const e::JoinSelection> strategy,const c::LogicalPlan::Ptr &logical){auto result=strategy->apply(logical);check(result.size()==1,"exactly one source JoinSelection candidate");return result[0];}
 template<class T>e::PlanningBorrow<const T> as(const e::SparkPlan::Ptr &p){auto result=cast<T>(p);check(bool(result),"unexpected selected join class");return result;}
+void requested_strategy_configuration() {
+    Fixture f;
+    e::JoinSelectionConfig config;
+    config.requested_strategy = e::RequestedJoinStrategy::Shuffle;
+    as<j::ShuffledHashJoinExec>(select(make_selection(config,defaults,support,orderable),f.join()));
+    as<j::CartesianProductExec>(select(make_selection(config,defaults,support,orderable),f.join(make<c::Inner>(),c::JoinHint::NONE,false)));
+    config.requested_strategy = e::RequestedJoinStrategy::BroadcastRight;
+    auto forced = as<j::BroadcastHashJoinExec>(select(make_selection(config,defaults,support,orderable),f.join()));
+    check(forced->build_side() == c::BuildRight, "forced broadcast preserves the requested right build side");
+    rejects([&] { select(make_selection(config,defaults,support,orderable),f.join(make<c::FullOuter>())); });
+    config.requested_strategy = e::RequestedJoinStrategy::Auto;
+    config.non_equi_broadcast_max_rows = 10;
+    as<j::CartesianProductExec>(select(make_selection(config,defaults,support,orderable),f.join(make<c::Inner>(),c::JoinHint::NONE,false)));
+    for (const int64_t rows : {int64_t(0), int64_t(10), int64_t(11)}) {
+        auto right = make<StatsPlan>("small",1000,rows);
+        auto condition = make<c::GreaterThan>(f.left->output()[0],right->output()[0],binding());
+        auto logical = make<c::Join>(f.left,right,make<c::Inner>(),condition,c::JoinHint::NONE);
+        auto chosen = select(make_selection(config,defaults,support,orderable),logical);
+        check(rows <= 10 ? bool(cast<j::BroadcastNestedLoopJoinExec>(chosen)) : bool(cast<j::CartesianProductExec>(chosen)),
+            "automatic non-equi broadcast requires known row count within the inclusive cap");
+        config.requested_strategy = e::RequestedJoinStrategy::BroadcastRight;
+        check(as<j::BroadcastNestedLoopJoinExec>(select(make_selection(config,defaults,support,orderable),logical))->build_side() == c::BuildRight,
+            "explicit right broadcast overrides the automatic row cap");
+        config.requested_strategy = e::RequestedJoinStrategy::Auto;
+    }
+    config.non_equi_broadcast_max_rows = 0;
+    for (const int64_t rows : {int64_t(0), int64_t(1)}) {
+        auto right = make<StatsPlan>("zero-cap",1000,rows);
+        auto condition = make<c::GreaterThan>(f.left->output()[0],right->output()[0],binding());
+        auto logical = make<c::Join>(f.left,right,make<c::Inner>(),condition,c::JoinHint::NONE);
+        auto chosen = select(make_selection(config,defaults,support,orderable),logical);
+        check(rows == 0 ? bool(cast<j::BroadcastNestedLoopJoinExec>(chosen)) : bool(cast<j::CartesianProductExec>(chosen)),
+            "zero automatic row cap admits known empty input only");
+    }
+}
 void selection_order_and_conditions(){
     Fixture f;auto handler=make<Handler>();e::JoinSelectionConfig config;
     auto automatic=make_selection(config,defaults,support,orderable,handler);
@@ -325,6 +360,7 @@ int main() {
     try {
         lemo::sql::internal::SQLConf::set_runtime(std::make_shared<TestingHost>());
         lemo::test::physical::owner_run([] {
+            requested_strategy_configuration();
             selection_order_and_conditions();
             diagnostic_and_non_equi();
             recursive_planner_preparation();

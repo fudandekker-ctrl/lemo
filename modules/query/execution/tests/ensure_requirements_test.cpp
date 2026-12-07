@@ -96,6 +96,26 @@ auto clustered(Plan::Ptr l, Plan::Ptr r, Keys lk, Keys rk, bool ordering = true)
         std::vector<Orders>{ordering ? asc(lk) : Orders{}, ordering ? asc(rk) : Orders{}});
 }
 Plan::Ptr under_sort(Plan::Ptr p) { if (auto sort = cast<e::SortExec>(p)) { check(!sort->global(), "preparation sort is local"); return sort->child(); } return p; }
+void hash_reuse_configuration() {
+    auto a = key("a"), b = key("b");
+    auto input = clustered(leaf(hash({a}, 4)), leaf(hash({b}, 4)), {a}, {b}, false);
+    x::EnsureRequirementsOptions options;
+    auto reused = make<x::EnsureRequirements>(true, Dist{}, options)->apply(input);
+    check(!cast<x::ShuffleExchangeExec>(reused->children()[0]), "enabled reuse retains matching computed Hash");
+    options.reuse_hash_partitioning = false;
+    auto rule = make<x::EnsureRequirements>(true, Dist{}, options);
+    auto prepared = rule->apply(input);
+    check(bool(cast<x::ShuffleExchangeExec>(prepared->children()[0])) &&
+        bool(cast<x::ShuffleExchangeExec>(prepared->children()[1])), "disabled reuse restores explicit Shuffle boundaries");
+    check(x::ValidateRequirements::validate(*prepared), "disabled reuse must preserve required distributions");
+    check(rule->apply(prepared)->fast_equals(*prepared), "existing explicit Exchange must not be duplicated");
+    auto collection = make<c::PartitioningCollection>(std::vector<c::PartitioningPtr>{hash({a}, 4), hash({b}, 4)});
+    auto collected = rule->apply(clustered(leaf(collection), leaf(hash({b}, 4)), {a}, {b}, false));
+    check(bool(cast<x::ShuffleExchangeExec>(collected->children()[0])) && x::ValidateRequirements::validate(*collected),
+        "disabled reuse also covers inherited Hash alternatives in a PartitioningCollection");
+    auto single = rule->apply(clustered(leaf(c::SinglePartition::instance()), leaf(c::SinglePartition::instance()), {a}, {b}, false));
+    check(!cast<x::ShuffleExchangeExec>(single->children()[0]), "single partition already contains the complete key domain");
+}
 void ordinary_and_root() {
     auto a = key("a"), b = key("b");
     x::EnsureRequirementsOptions options; options.num_shuffle_partitions = 10; options.default_num_shuffle_partitions = 8;
@@ -241,4 +261,4 @@ void broadcast() {
     rejects([&] { make<x::BroadcastExchangeExec>(nullptr,input); });
 }
 }
-int main() { try { lemo::test::physical::owner_run([] { ordinary_and_root(); co_partition_matrix(); single_and_repartition(); broadcast(); }); std::cout << "EnsureRequirements ordinary planning contracts passed\n"; } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; } }
+int main() { try { lemo::test::physical::owner_run([] { hash_reuse_configuration(); ordinary_and_root(); co_partition_matrix(); single_and_repartition(); broadcast(); }); std::cout << "EnsureRequirements ordinary planning contracts passed\n"; } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; } }

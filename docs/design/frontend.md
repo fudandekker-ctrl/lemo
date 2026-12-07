@@ -57,7 +57,7 @@ Explain 明确标注 Worker 能力尚未检查；版本门槛仍在实际派发�
 接口及大小限制见[frontend–master 协议](../reference/protocols/frontend-master.md#只规划解释-v1)，
 实现与选定验证见[诊断记录](../work-items/native-planning-diagnostics.md)。
 
-真实 PostgreSQL 17.4 服务及 backend 进程保留连接、认证、协议、会话、解析、绑定、改写及已采用的前端规范化。关系优化由 master 内固定 DuckDB 内核承担，分布式物理规划和 AQE 由 lemo 的 C++ 主体承担；本设计不接入 JVM Catalyst/Spark Driver/Executor 或 JNI 计算路径。业务查询编译后在 Portal 执行分派层接管，由 adapter 转公共计划交 lemo master/worker。PG 的本地执行、数据存储及事务不承担业务数据职责。PG 元信息/会话事务仍正常服务编译与协议。
+真实 PostgreSQL 17.4 服务及 backend 进程保留连接、认证、协议、会话、解析、绑定、改写及已采用的前端规范化。关系优化、分布式物理规划和 AQE 由 master 的 C++ Spark 链承担，DuckDB 提供计算语义绑定与 Worker 局部计算；本设计不接入 JVM Catalyst/Spark Driver/Executor 或 JNI 计算路径。业务查询编译后在 Portal 执行分派层接管，由 adapter 转公共计划交 lemo master/worker。PG 的本地执行、数据存储及事务不承担业务数据职责。PG 元信息/会话事务仍正常服务编译与协议。
 
 PG core 适配须保持协议、缓存与 Portal 生命周期；跨模块接口变化遵守现有职责和契约，不由前端引入全局规划或执行权威。
 

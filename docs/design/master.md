@@ -615,7 +615,7 @@ DAG 的 `prepare` 回调覆盖候选准备与安装。回调抛出失败或取�
 
 这里采用 Spark 的查询级串行计划采用与物化前缀复用原则，不把 AQE、DAG、Shuffle 和 Job 建成一个跨对象回滚事务。首个收敛范围仅是 Shuffle 布局增量采用；Coordinator、NativeJob、DAG 与有效计划版本的既有交接继续保留，不能由该增量宣称完整安装原子性或全部失败步骤已验收。源码与测试断言已接入，最终组合尚未编译、未运行验证。
 
-Spark controller 接入的内部候选准入与 Coordinator 分流代码见[Source 候选与唯一 EP 准入](../reference/spark-aqe.md#source-adaptive-revision-admission)：source 模式不并行调用旧 native 候选选择，仍由 AdaptivePlanState 校验当前版本和真实物化围栏，经原 DAG/OutputTracker/Coordinator 安装。当前仅接入该边界，生产 source provider 尚未安装、未编译或运行验证，不升级完整 AQE 能力。
+Spark controller 接入的内部候选准入与 Coordinator 分流代码见[Source 候选与唯一 EP 准入](../reference/spark-aqe.md#source-adaptive-revision-admission)：source 模式不并行调用旧 native 候选选择，仍由 AdaptivePlanState 校验当前版本和真实物化围栏，经原 DAG/OutputTracker/Coordinator 安装。生产编译已为满足资格的单 Hash、共享 Hash 以及准备阶段结果接入 source Result action/controller；具体输入域、历史运行证据和剩余拒绝范围见[Source 主链](../reference/spark-aqe.md#native-source-replan-graph)。该限定接线不代表所有 source provider、mapper/split 或完整 AQE 已验收。
 
 ### AQE 候选、核验和激活诊断
 

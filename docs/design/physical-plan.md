@@ -407,3 +407,9 @@ Spark 主参照继续为 **v4.0.1**；Velox 的辅助参照固定到 **`94467766
 ### 已有 Exchange 的代表引用
 
 已有 Hash/Broadcast Exchange 的等价候选由固定原生桥接证明，master 在必要准备之后选择只读代表引用，展开任务前重新核验。保留冻结物理/RDD合同图及引用方字段身份，实际展开沿代表前进并裁剪重复独占祖先；逻辑等价不是任意字段或生产者替换权限，不引入新的物化边界、Task协议或运行输出权威。当前准入、开关、正常执行证据及未完成的故障专项见[复用合同](../reference/optimizer-framework.md#exchange-复用候选证明)。
+
+### 普通聚合的 Complete 接缝
+
+查询级 `state_aggregates=false` 对已准入的普通非 DISTINCT 聚合生成单阶段 Complete；默认仍采用 Spark Partial／Final。Complete 接收原始输入而非导出的聚合状态，DuckDB 执行本地聚合，Shuffle 负责建立完整输入域。全局聚合必须有 AllTuples 请求及一个实际分区；分组聚合必须证明完整组键共置或实际 Single。分组键规范化后的属性身份用于请求分布，FILTER 与结果身份保留。绑定层的实际分布检查不因开关关闭而绕过。
+
+DISTINCT、含 Expand 的聚合及仅键去重保留既有必要准备；本接缝不扩大原生函数、DISTINCT、流式或中间编码支持。上游差异和本轮未运行的断言范围见[查询策略接线](../reference/optimizer-framework.md#查询策略接线)。
