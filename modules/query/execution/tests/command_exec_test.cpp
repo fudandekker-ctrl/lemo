@@ -124,11 +124,31 @@ e::CollectedPlanResult::Ptr collect(const lemo::NativePlanningConnection &connec
     for(auto &batch:owned)chunks.emplace_back(*batch);
     return lemo::collected_native_subquery_result(std::make_shared<lemo::NativeLocalRelationData>(connection,result->GetTypes(),chunks));
 }
+class ViewCommandFixture final : public cmd::ViewCommandHost {
+    struct GCArgs {};
+    friend struct c::NodeFactory<ViewCommandFixture>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    ViewCommandFixture(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : ViewCommandHost(access) {}
+    void create_view(const cmd::CreateViewCommand &command) const override {
+        check(command.is_analyzed() && command.plan()->resolved(), "view host receives the analyzed CREATE definition");
+        ++creates;
+        if (creates == 1) throw std::domain_error("view publication failed");
+    }
+    void alter_view_as(const cmd::AlterViewAsCommand &command) const override {
+        check(command.is_analyzed() && command.query()->resolved(), "view host receives the analyzed ALTER definition");
+        ++alters;
+    }
+    mutable int creates = 0;
+    mutable int alters = 0;
+};
 class Session final:public e::QueryExecutionSession {
-    using GCArgs=std::tuple<c::QualifiedNative<c::NativeSQLConfLease>,cppgc::Member<const e::SparkPlanRDDBackend>>;
+    using GCArgs=std::tuple<c::QualifiedNative<c::NativeSQLConfLease>,cppgc::Member<const e::SparkPlanRDDBackend>,
+        cppgc::Member<const cmd::ViewCommandHost>>;
     friend struct c::NodeFactory<Session>;
-    static GCArgs prepare(e::PlanningOwnerAccess &access,Borrow<e::SparkPlanRDDBackend> backend) {
-        return {c::qualify_native(c::NativeSQLConfLease::create()),access.member(backend)};
+    static GCArgs prepare(e::PlanningOwnerAccess &access,Borrow<e::SparkPlanRDDBackend> backend,
+            Borrow<cmd::ViewCommandHost> view_host = {}) {
+        return {c::qualify_native(c::NativeSQLConfLease::create()),access.member(backend),access.member(view_host)};
     }
 public:
     Session(e::PlanningOwnerAccess &access,GCArgs &&args)noexcept:QueryExecutionSession(access),fields_(std::move(args)){}
@@ -145,6 +165,7 @@ public:
     mutable int execute_plan_calls=0;mutable e::CommandExecutionMode last_mode=e::CommandExecutionMode::All;
     LogicalPtr observed_plan()const{return e::CurrentAccess::get().local(observed_plan_);}
     Borrow<e::SparkPlanRDDBackend> native_rdd_backend()const override{return e::CurrentAccess::get().local(fields_.get<1>());}
+    Borrow<cmd::ViewCommandHost> view_command_host() const override { return e::CurrentAccess::get().local(fields_.get<2>()); }
     struct Scope final:ActiveScope {
         explicit Scope(std::shared_ptr<lemo::sql::internal::SQLConf> conf):scope(std::move(conf)){}
         lemo::sql::internal::SQLConf::ExistingScope scope;
@@ -160,7 +181,8 @@ public:
     void analysis_error(e::QueryExecution::Ptr,c::PlanningFailure::Ptr)const override{throw std::logic_error("no fixture analysis");}
     void Trace(cppgc::Visitor *v)const override{QueryExecutionSession::Trace(v);fields_.Trace(v);v->Trace(observed_plan_);}
 private:
-    c::PlanningFields<c::QualifiedNative<c::NativeSQLConfLease>,cppgc::Member<const e::SparkPlanRDDBackend>> fields_;
+    c::PlanningFields<c::QualifiedNative<c::NativeSQLConfLease>,cppgc::Member<const e::SparkPlanRDDBackend>,
+        cppgc::Member<const cmd::ViewCommandHost>> fields_;
     mutable cppgc::Member<const c::LogicalPlan> observed_plan_;
 };
 class State final:public e::PlanningHeapObject {
@@ -1429,6 +1451,8 @@ void alter_view_as_resolution() {
     check_resolution(temporary, c::TableIdentifier("v"));
 }
 void analyzed_view_command_planning(Borrow<Session> session) {
+    const auto view_host = make<ViewCommandFixture>();
+    session = make<Session>(session->native_rdd_backend(), view_host);
     auto access = e::CurrentAccess::get();
     const auto active = session->activate_query();
     const auto strategy = make<e::BasicOperators>();
@@ -1447,7 +1471,13 @@ void analyzed_view_command_planning(Borrow<Session> session) {
         const auto physical = access.cast<const cmd::ExecutedCommandExec>(strategy->apply(analyzed).at(0));
         check(physical && physical->cmd() == analyzed && physical->session() == session &&
             physical->output() == analyzed->output(), "analyzed view command reaches the existing command executor");
+        if (access.cast<const cmd::CreateViewCommand>(analyzed))
+            rejects<std::domain_error>([&] { physical->execute_collect(); });
+        const auto result = physical->execute_collect();
+        check(result->row_count() == 0 && result->types().empty() && physical->execute_collect() == result,
+            "successful view publication returns the existing cached empty command result");
     }
+    check(view_host->creates == 2 && view_host->alters == 1, "view execution retries failure and caches each success");
 }
 void resolved_view_command_planning(Borrow<Session> session) {
     auto access = e::CurrentAccess::get();

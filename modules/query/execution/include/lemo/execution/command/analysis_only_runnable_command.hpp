@@ -24,7 +24,6 @@ namespace lemo::execution::command {
 // Compose on one AnalysisOnlyCommand GC root; runnable metadata is an interface.
 class AnalysisOnlyRunnableCommand : public catalyst::AnalysisOnlyCommand, public RunnableCommandRole, public catalyst::CTEInChildrenMarker {
 public:
-    CollectedPlanResult::Ptr run(QueryExecutionSession::Ptr) const override { throw std::logic_error("view command LP has no enabled view catalog consumer"); }
     Ptr mark_as_analyzed(const catalyst::AnalysisContext &context) const override {
         const auto names = context.values().referred_temp_function_names;
         if (!names) throw std::logic_error("view command requires the actual analysis temporary-function name set");

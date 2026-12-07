@@ -254,8 +254,8 @@
 | 236 | `DropFunctionCommand` | ExecutedCommandExec | BasicOperators 交接原 RunnableCommand 与活动 Session，保留函数标识、临时选项及 IF EXISTS；实际目录操作由命令负责。 本轮静态核对，未编译或运行。 |
 | 237 | `ShowFunctionsCommand` | ExecutedCommandExec | BasicOperators 交接原 RunnableCommand 与活动 Session，保留 pattern、作用域选项和输出属性；实际目录操作由命令负责。 本轮静态核对，未编译或运行。 |
 | 238 | `RefreshFunctionCommand` | ExecutedCommandExec | BasicOperators 交接原 RunnableCommand 与活动 Session，保留原函数标识；实际目录操作由命令负责。 本轮静态核对，未编译或运行。 |
-| 239 | `CreateViewCommand` | ExecutedCommandExec | BasicOperators 接受已分析的 RunnableCommandRole，原命令与活动 Session 交给现有 PP；未分析命令会被拒绝。命令保留已保存的查询与临时函数引用。生产视图目录执行仍待接入。未编译或运行。 |
-| 240 | `AlterViewAsCommand` | ExecutedCommandExec | BasicOperators 接受已分析的 RunnableCommandRole，原命令与活动 Session 交给现有 PP；未分析命令会被拒绝。命令保留已保存的查询与临时函数引用。生产视图目录执行仍待接入。未编译或运行。 |
+| 239 | `CreateViewCommand` | ExecutedCommandExec | BasicOperators 接受已分析的 RunnableCommandRole，原命令与活动 Session 交给现有 PP；未分析命令会被拒绝。命令保留已保存的查询与临时函数引用。run 委派给当前 Session 的 ViewCommandHost，成功返回空命令结果；生产宿主仍待装配。未编译或运行。 |
+| 240 | `AlterViewAsCommand` | ExecutedCommandExec | BasicOperators 接受已分析的 RunnableCommandRole，原命令与活动 Session 交给现有 PP；未分析命令会被拒绝。命令保留已保存的查询与临时函数引用。run 委派给当前 Session 的 ViewCommandHost，成功返回空命令结果；生产宿主仍待装配。未编译或运行。 |
 | 241 | `CurrentNamespace` | ResolvedNamespace → 命令 PP | ResolveCatalogs 捕获活动 catalog 与当前 namespace，真实 ResolvedNamespace 随父命令继续分派。 本轮静态核对，未编译或运行。 |
 | 242 | `UnresolvedNamespace` | ResolvedNamespace → 命令 PP | ResolveCatalogs 使用原名称段定位 catalog，支持且请求元数据时加载属性；父命令消费所得 ResolvedNamespace。 本轮静态核对，未编译或运行。 |
 | 243 | `UnresolvedIdentifier` | ResolvedIdentifier → 命令 PP | ResolveCatalogs 保留目录与标识符归属，允许临时视图时保留其 FakeSystemCatalog 特殊路径。变量命令限定仍明确拒绝。 本轮静态核对，未编译或运行。 |

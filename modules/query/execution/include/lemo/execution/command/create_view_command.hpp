@@ -21,6 +21,17 @@
 #include "lemo/catalyst/plans/logical/v2_view_commands.hpp"
 #include "lemo/catalyst/analysis/view_type.hpp"
 namespace lemo::execution::command {
+class CreateViewCommand;
+class AlterViewAsCommand;
+
+class ViewCommandHost : public PlanningHeapObject {
+public:
+    virtual void create_view(const CreateViewCommand &) const = 0;
+    virtual void alter_view_as(const AlterViewAsCommand &) const = 0;
+protected:
+    using PlanningHeapObject::PlanningHeapObject;
+};
+
 namespace view_description_detail {
 inline std::string columns_json(const std::vector<std::pair<std::string, std::optional<std::string>>> &columns) {
     std::string text = "[";
@@ -72,6 +83,14 @@ public:
     const std::vector<std::string> &referred_temp_functions() const { return fields_.get<12>(); }
     catalyst::PlanningChildrenView<const catalyst::LogicalPlan> children_to_analyze() const override { return this->member_view(fields_.get<6>()); }
     void Trace(cppgc::Visitor *visitor) const override { AnalysisOnlyRunnableCommand::Trace(visitor); fields_.Trace(visitor); }
+    CollectedPlanResult::Ptr run(QueryExecutionSession::Ptr session) const override {
+        const auto host = session ? session->view_command_host() : PlanningBorrow<const ViewCommandHost>{};
+        if (!host) throw std::logic_error("view command LP has no enabled view catalog consumer");
+        if (!is_analyzed()) throw UnsupportedQueryExecutionPath("view command requires completed analysis");
+        const auto result = CollectedPlanResult::empty(output());
+        host->create_view(*this);
+        return result;
+    }
     std::string node_name() const override { return "CreateViewCommand"; }
     std::string arg_string(int32_t) const override { return code_arguments(); }
     std::string code_arguments() const override {
@@ -139,6 +158,14 @@ public:
     const std::vector<std::string> &referred_temp_functions() const { return fields_.get<4>(); }
     catalyst::PlanningChildrenView<const catalyst::LogicalPlan> children_to_analyze() const override { return this->member_view(fields_.get<2>()); }
     void Trace(cppgc::Visitor *visitor) const override { AnalysisOnlyRunnableCommand::Trace(visitor); fields_.Trace(visitor); }
+    CollectedPlanResult::Ptr run(QueryExecutionSession::Ptr session) const override {
+        const auto host = session ? session->view_command_host() : PlanningBorrow<const ViewCommandHost>{};
+        if (!host) throw std::logic_error("view command LP has no enabled view catalog consumer");
+        if (!is_analyzed()) throw UnsupportedQueryExecutionPath("view command requires completed analysis");
+        const auto result = CollectedPlanResult::empty(output());
+        host->alter_view_as(*this);
+        return result;
+    }
     std::string node_name() const override { return "AlterViewAsCommand"; }
     std::string arg_string(int32_t) const override { return code_arguments(); }
     std::string code_arguments() const override { return table_description_detail::json(fields_.get<0>()) + ',' + quote_json(original_text()) + ',' + query()->as_code() + ',' + (is_analyzed() ? "true" : "false") + ',' + table_description_detail::json(referred_temp_functions()); }
