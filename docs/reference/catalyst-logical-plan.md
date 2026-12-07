@@ -202,7 +202,7 @@
 | 184 | `ListJarsCommand` | ExecutedCommandExec | BasicOperators 按固定 Spark RunnableCommand 分派，原命令和活动 Session 交给现有 PP。保留 JAR 资源筛选参数及命令输出属性。 本轮静态核对，未编译或运行。 |
 | 185 | `ListArchivesCommand` | ExecutedCommandExec | BasicOperators 按固定 Spark RunnableCommand 分派，原命令和活动 Session 交给现有 PP。保留归档资源筛选参数及命令输出属性。 本轮静态核对，未编译或运行。 |
 | 186 | `SetCatalogCommand` | ExecutedCommandExec | BasicOperators 按固定 Spark RunnableCommand 分派，原命令和活动 Session 交给现有 PP。命令执行时通过活动 Session 的 Analyzer 获取现有 CatalogManager，原样交付 catalogName 并返回空结果。生产入口仍需提供可切换的目录管理器及命令准入。 本轮静态核对，未编译或运行。 |
-| 187 | `SetNamespaceCommand` | ExecutedCommandExec | BasicOperators 按固定 Spark RunnableCommand 分派，原命令和活动 Session 交给现有 PP。命名空间分段随原命令交接；Session 命名空间切换的 run 仍显式拒绝。 本轮静态核对，未编译或运行。 |
+| 187 | `SetNamespaceCommand` | ExecutedCommandExec | BasicOperators 按固定 Spark RunnableCommand 分派，原命令和活动 Session 交给现有 PP。执行时将原命名空间分段交给活动 Session 的 CatalogManager 校验及切换，成功返回空结果。生产入口仍需提供可切换的目录管理器及命令准入。 本轮静态核对，未编译或运行。 |
 | 188 | `ShowCatalogsCommand` | ExecutedCommandExec | BasicOperators 按固定 Spark RunnableCommand 分派，原命令和活动 Session 交给现有 PP。保留可选 pattern 与输出属性；Session catalog 枚举的 run 仍显式拒绝。 本轮静态核对，未编译或运行。 |
 | 189 | `ShowCurrentNamespaceCommand` | ExecutedCommandExec | BasicOperators 按固定 Spark RunnableCommand 分派，原命令和活动 Session 交给现有 PP。保留稳定的 catalog 与 namespace 输出属性；Session 当前作用域读取的 run 仍显式拒绝。 本轮静态核对，未编译或运行。 |
 | 190 | `UnsetNamespacePropertiesCommand` | ExecutedCommandExec | BasicOperators 按固定 Spark RunnableCommand 分派，原命令和活动 Session 交给现有 PP。UnaryRunnableCommand 的 ident 子树及属性键随原命令保留；策略不把 ident 当待执行查询，目录属性修改的 run 仍显式拒绝。 本轮静态核对，未编译或运行。 |

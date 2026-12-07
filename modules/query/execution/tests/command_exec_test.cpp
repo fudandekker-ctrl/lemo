@@ -1846,12 +1846,19 @@ public:
         catalog_argument = name;
         mutations.emplace_back("catalog");
     }
-    void set_current_namespace(std::vector<std::string>) const override { ++calls; mutations.emplace_back("namespace"); }
+    void set_current_namespace(std::vector<std::string> parts) const override {
+        ++calls;
+        if (reject_namespace) throw c::NoSuchNamespaceException(parts);
+        namespace_argument = std::move(parts);
+        mutations.emplace_back("namespace");
+    }
+    mutable bool reject_namespace = false;
+    mutable std::vector<std::string> namespace_argument;
     mutable int calls = 0;
     mutable std::vector<std::string> mutations;
     mutable std::string catalog_argument;
 };
-void set_catalog_command_execution(Borrow<Session> original) {
+void catalog_control_command_execution(Borrow<Session> original) {
     const auto manager = make<DefinitionCatalogManager>();
     const auto analyzer = make<c::Analyzer>(manager);
     const auto session = make<Session>(original->native_rdd_backend(), Borrow<cmd::ViewCommandHost>{}, analyzer);
@@ -1864,6 +1871,23 @@ void set_catalog_command_execution(Borrow<Session> original) {
     check(result->row_count() == 0 && command->execute_collect() == result &&
         manager->calls == 1 && manager->catalog_argument == "named_catalog",
         "SET CATALOG passes the original name to the active session once");
+
+    const std::vector<std::string> parts{"region.with.dot", "MixedCase"};
+    const auto namespace_command = make<cmd::SetNamespaceCommand>(parts);
+    const auto physical = make<e::BasicOperators>()->apply(namespace_command).at(0);
+    const auto set_namespace = e::CurrentAccess::get().cast<const cmd::ExecutedCommandExec>(physical);
+    check(set_namespace && manager->calls == 1, "planning USE NAMESPACE does not change the session");
+    const auto namespace_result = set_namespace->execute_collect();
+    check(namespace_result->row_count() == 0 && set_namespace->execute_collect() == namespace_result &&
+        manager->calls == 2 && manager->namespace_argument == parts &&
+        manager->mutations == std::vector<std::string>{"catalog", "namespace"},
+        "USE NAMESPACE preserves parts and changes only the namespace once");
+
+    const auto missing = make<cmd::SetNamespaceCommand>(std::vector<std::string>{"missing"});
+    const auto missing_plan = make<e::BasicOperators>()->apply(missing).at(0);
+    manager->reject_namespace = true;
+    rejects<c::NoSuchNamespaceException>([&] { (void)missing_plan->execute_collect(); });
+    check(manager->namespace_argument == parts, "failed namespace changes propagate the catalog error");
 }
 void set_catalog_and_namespace_definition(Borrow<Session> session) {
     using Set = e::datasources::v2::SetCatalogAndNamespaceExec;
@@ -4774,7 +4798,7 @@ void contracts(){
     refresh_table_definition(session);
     drop_table_definition(session);
     truncate_table_definition(session);
-    set_catalog_command_execution(session);
+    catalog_control_command_execution(session);
     set_catalog_and_namespace_definition(session);
     drop_index_definition(session);
     create_index_definition(session);

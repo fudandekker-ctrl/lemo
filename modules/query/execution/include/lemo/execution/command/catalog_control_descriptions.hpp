@@ -78,7 +78,13 @@ public:
     SetNamespaceCommand(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : LeafRunnableCommand(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
     const std::vector<std::string> &name_space() const { return fields_.get<0>(); }
-    CollectedPlanResult::Ptr run(QueryExecutionSession::Ptr) const override { throw std::logic_error("SetNamespaceCommand LP has no enabled command consumer"); }
+    CollectedPlanResult::Ptr run(QueryExecutionSession::Ptr session) const override {
+        const auto analyzer = session ? session->analyzer() : PlanningBorrow<const catalyst::Analyzer>{};
+        if (!analyzer) throw UnsupportedQueryExecutionPath("USE NAMESPACE requires the active session catalog manager");
+        auto result = CollectedPlanResult::empty(output());
+        analyzer->catalog_manager()->set_current_namespace(name_space());
+        return result;
+    }
     void Trace(cppgc::Visitor *visitor) const override { LeafRunnableCommand::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "SetNamespaceCommand"; }
     std::string arg_string(int32_t) const override { return parameter_json(); }
