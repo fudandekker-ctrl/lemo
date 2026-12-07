@@ -836,9 +836,19 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
         }
         if(stage.native_fragment && stage.native_fragment->range_input) {
             const auto count=stage.native_fragment->range_input->partitions;
-            require(stage.native_variants.empty() && stage.exchanges.empty() && !stage.table_output &&
-                (stage.tasks.size()==count || ((stage.definition.partition_domain_slice && stage.tasks.size()==1) || selected_domains.count(stage.id))),
-                "Range input Stage must cover its actual standalone RDD domain");
+            if (!(stage.native_variants.empty() && stage.exchanges.empty() && !stage.table_output &&
+                    (stage.tasks.size() == count || (stage.definition.partition_domain_slice && stage.tasks.size() == 1) ||
+                        selected_domains.count(stage.id)))) {
+                std::ostringstream detail;
+                detail << "Range input Stage must cover its actual standalone RDD domain"
+                    << " [stage=" << stage.evidence.original.id << ", node=" << stage.id
+                    << ", format=" << stage.native_fragment->format_version << ", partitions=" << count
+                    << ", tasks=" << stage.tasks.size() << ", variants=" << stage.native_variants.size()
+                    << ", exchanges=" << stage.exchanges.size() << ", table_output=" << bool(stage.table_output)
+                    << ", region=" << stage.definition.region << ", partition_slice=" << stage.definition.partition_domain_slice
+                    << ", selected_domain=" << selected_domains.count(stage.id) << ']';
+                require(false, detail.str().c_str());
+            }
             std::set<uint32_t> partitions;
             for(const auto &task:stage.tasks)
                 require(task.partition_id && *task.partition_id<count && partitions.insert(*task.partition_id).second &&

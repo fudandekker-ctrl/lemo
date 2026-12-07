@@ -1190,14 +1190,22 @@ void prepared_single_exchange(const Directory &directory,const std::vector<Endpo
         }
     }
 }
-void ordinary_sort_exchange(const Directory &directory,const std::vector<Endpoint> &workers,bool local_only=false) {
+enum class OrdinarySortCases { Regular, LocalOnly, MiddleLimit };
+void ordinary_sort_exchange(const Directory &directory,const std::vector<Endpoint> &workers,
+        OrdinarySortCases cases = OrdinarySortCases::Regular) {
     size_t serial=0;
     // Range same-direction requires no Exchange; opposite-direction must sample
     // and reshuffle. Empty Range has zero maps and one actual reducer.
-    for(bool local:{false,true})for(bool descending:{false,true})for(int mode:{0,1,2,3}) {
-        if(local_only && !local)continue;
+    constexpr int limit = 12, offset = 13;
+    for(bool local:{false,true})for(bool descending:{false,true})for(int mode:{0,1,2,3,4}) {
         if(!local && mode==3)continue;
-        const auto root=directory.path/("ordinary-sort-"+std::to_string(serial++));fs::create_directories(root);
+        const bool middle_limit = mode == 4;
+        if (middle_limit != (cases == OrdinarySortCases::MiddleLimit)) continue;
+        if (middle_limit && (local || !descending)) continue;
+        if (cases == OrdinarySortCases::LocalOnly && !local) continue;
+        const auto root = directory.path /
+            (middle_limit ? "middle-global-limit" : "ordinary-sort-" + std::to_string(serial++));
+        fs::create_directories(root);
         auto runtime=NativePlanningRuntime::create_native_safe();
         auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
             NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
@@ -1220,8 +1228,9 @@ void ordinary_sort_exchange(const Directory &directory,const std::vector<Endpoin
                     make<c::AttributeReference>("v",d::LogicalType::VARCHAR,true)},catalyst_local_relation_data(data));
                 oracle_sql="SELECT * FROM ("+sql+") t";
             } else {
-                logical=make<c::Range>(0,mode==1?0:13,1,6);
-                oracle_sql="SELECT range FROM range("+std::string(mode==1?"0":"13")+")";
+                const int end = mode == 1 ? 0 : middle_limit ? 64 : 13;
+                logical=make<c::Range>(0,end,1,6);
+                oracle_sql="SELECT range FROM range("+std::to_string(end)+")";
             }
             if(mode==2) {logical=make<c::Filter>(make<c::Literal>(d::Value::BOOLEAN(false)),logical);oracle_sql+=" WHERE FALSE";}
             c::Project::ProjectList projects;for(auto attr:logical->output())projects.push_back(make<c::Alias>(attr,attr->name()));
@@ -1235,6 +1244,17 @@ void ordinary_sort_exchange(const Directory &directory,const std::vector<Endpoin
             CatalystExpressionCompiler compiler(ordering_connection,attributes);
             for(auto &key:order)key=compiler.bind_order(key);
             logical=make<c::Sort>(order,true,logical);
+            if (middle_limit) {
+                const auto integer = [](int32_t value) { return make<c::Literal>(d::Value::INTEGER(value)); };
+                logical = make<c::LocalLimit>(integer(limit + offset), logical);
+                logical = make<c::Offset>(integer(offset), logical);
+                logical = make<c::GlobalLimit>(integer(limit), logical);
+                // Keep the slice below ReturnAnswer so SpecialLimits cannot
+                // use the terminal CollectLimit fallback.
+                const auto predicate = compiler.bind_comparison(
+                    make<c::GreaterThan>(logical->output()[0], make<c::Literal>(d::Value::BIGINT(0))));
+                logical = make<c::Filter>(predicate, logical);
+            }
             check(logical->resolved(),"ordinary Sort test extension must provide a resolved plan");
             auto experimental=make<sql::ExperimentalMethods>();experimental->set_extra_optimizations({make<OrdinarySortInput>(logical)});
             roots.catalog=access.export_root(make_bound_native_read_catalog(access));
@@ -1247,9 +1267,10 @@ void ordinary_sort_exchange(const Directory &directory,const std::vector<Endpoin
             ",org.apache.spark.sql.catalyst.optimizer.ConvertToLocalRelation,org.apache.spark.sql.catalyst.optimizer.PruneFilters,org.apache.spark.sql.catalyst.optimizer.PropagateEmptyRelation,org.apache.spark.sql.catalyst.optimizer.EliminateSorts");
         conf->set_conf_string("spark.sql.adaptive.enabled","false");
         PreparationJobs jobs(root/"preparation",workers);jobs.expected_budget=200; // ceil(3 * 100 * 4 / 6)
-        auto configure_sort=[](e::PlanningOwnerAccess &) {
+        auto configure_sort=[middle_limit](e::PlanningOwnerAccess &) {
             NativeReadPlanningConfiguration result;auto &options=result.session;
             options.planner.leaf_node_default_parallelism=6;
+            if (middle_limit) options.planner.top_k_sort_fallback_threshold = 0;
             options.preparations.requirements.num_shuffle_partitions=4;
             options.preparations.requirements.default_num_shuffle_partitions=4;
             options.preparations.remove_redundant_projects=false;options.preparations.ordering_aware_limit_offset=false;
@@ -1261,8 +1282,18 @@ void ordinary_sort_exchange(const Directory &directory,const std::vector<Endpoin
         const auto identity=p::PlanIdentity{p::PlanId(native_physical::compilation_identity()),0};
         auto compiled=app.compile(input,{},conf,configure_sort,identity,p::SessionId(native_physical::compilation_identity()),[]{},{},&jobs);
         const bool exchange=local || descending || mode==1;
-        check(compiled.query.stages.size()==size_t(exchange?2:1),"ordinary Sort acquired or lost a real Shuffle boundary");
-        if(exchange) {
+        if (middle_limit) {
+            const auto &stages = compiled.query.stages;
+            check(stages.size() == 3 && stages.front().exchanges.size() == 1 &&
+                stages.front().exchanges[0].kind == ExchangeKind::Range && stages.front().exchanges[0].buckets > 1 &&
+                stages[1].tasks.size() == stages.front().exchanges[0].buckets &&
+                stages[1].exchanges.size() == 1 && stages[1].exchanges[0].kind == ExchangeKind::Gather &&
+                stages.back().tasks.size() == 1 && jobs.calls == 1,
+                "middle GlobalLimit must consume multiple Range reducers through a Single Gather");
+        } else {
+            check(compiled.query.stages.size()==size_t(exchange?2:1),"ordinary Sort acquired or lost a real Shuffle boundary");
+        }
+        if(exchange && !middle_limit) {
             const auto &maps=compiled.query.stages.front();
             check(is_native_range_map(*maps.native_fragment) && maps.exchanges.size()==1 && maps.exchanges[0].kind==ExchangeKind::Range,
                 "ordinary Sort lost its completed Range writer");
@@ -1273,13 +1304,22 @@ void ordinary_sort_exchange(const Directory &directory,const std::vector<Endpoin
             if(mode==3)check(map.buckets==2 && compiled.query.stages.back().tasks.size()==2,
                 "nonempty duplicate complete keys must shrink four requested reducers to two actual reducers");
             check(jobs.calls==unsigned(mode==1?0:1),"ordinary Sort sampled the wrong source domain");
-        } else check(jobs.calls==0,"already ordered Range distribution must skip sampling");
+        } else if (!exchange) check(jobs.calls==0,"already ordered Range distribution must skip sampling");
         test::RegisteredCoordinator coordinator(root/"result",workers);
         auto result=coordinator.execute_result(compiled.query,QueryResultDelivery::LocalFile);
         d::DuckDB oracle_database;
         d::Connection oracle(oracle_database);
         oracle_sql+=" ORDER BY 1 "+std::string(descending?"DESC":"ASC")+(local?" NULLS LAST":" NULLS FIRST");
         if(local)oracle_sql+=", 2 DESC NULLS FIRST";
+        if (middle_limit) {
+            oracle_sql = "SELECT * FROM (" + oracle_sql + " LIMIT " + std::to_string(limit) +
+                " OFFSET " + std::to_string(offset) + ") AS sliced WHERE range > 0 ORDER BY range";
+            check(!result.artifact.empty() &&
+                values(oracle, "SELECT * FROM read_parquet(" + sql_string(result.artifact.string()) +
+                    ") ORDER BY 1") == values(oracle, oracle_sql),
+                "middle GlobalLimit chose the wrong rows across Range reducers with ordering compensation disabled");
+            continue;
+        }
         auto expected=values(oracle,oracle_sql);
         check(!result.artifact.empty() && values(oracle,"SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")")==expected,
             "global Sort must match the exact independent SQL sequence, including NULL/duplicate peers");
@@ -1667,7 +1707,8 @@ int main(int argc,char **argv) {
             reused_output_nullability();
             WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
             WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
-            ordinary_sort_exchange(directory,{first.endpoint(),second.endpoint()},true);
+            ordinary_sort_exchange(directory,{first.endpoint(),second.endpoint()},OrdinarySortCases::MiddleLimit);
+            ordinary_sort_exchange(directory,{first.endpoint(),second.endpoint()},OrdinarySortCases::LocalOnly);
             prepared_source_exchange(directory,{first.endpoint(),second.endpoint()});
             prepared_round_robin_local_read(directory);
             prepared_single_exchange(directory,{first.endpoint(),second.endpoint()});
