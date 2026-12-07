@@ -1909,7 +1909,7 @@ F=`FixedPoint(analyzerMaxIterations,errorOnExceed=true,maxIterationsSetting=spar
 | 10 / 487–488 | Nondeterministic / O | 已接真实PullOutNondeterministic；不误用FixedPoint |
 | 11 / 489–496 | ScalaUDF Null Handling / F | read域保留真实UpdateAttributeNullability；UDF producer由前后证明排除，完整UDF循环待原生适配 |
 | 12 / 497–498 | UDF / O | read域证明排除UDF，不安装假规则；完整编码/UDF域待接 |
-| 13 / 503–506 | DML rewrite / F | 已接 [RewriteUpdateTable](../../modules/query/catalyst/src/analysis/rewrite_update_table.cpp) 的整组替换分支，消费已对齐赋值并生成 ReplaceData。含子查询时将更新行和保留行拆成 UNION 两支，保留条件为 NULL 的原行，并复用去重规则分离读属性身份。SupportsDelta 走 WriteDelta，可保留原行标识或按 connector 要求拆成 DELETE/REINSERT，投影可空性按各自的操作输出计算。生产 read 域仍排除 DML，Iceberg provider 以及 DELETE、MERGE 改写待接。 |
+| 13 / 503–506 | DML rewrite / F | 已接 [RewriteUpdateTable](../../modules/query/catalyst/src/analysis/rewrite_update_table.cpp) 的整组替换分支，消费已对齐赋值并生成 ReplaceData。含子查询时将更新行和保留行拆成 UNION 两支，保留条件为 NULL 的原行，并复用去重规则分离读属性身份。SupportsDelta 走 WriteDelta，可保留原行标识或按 connector 要求拆成 DELETE/REINSERT，投影可空性按各自的操作输出计算。[RewriteMergeIntoTable](../../modules/query/catalyst/src/analysis/rewrite_merge_into_table.cpp) 对已对齐的单条 NOT MATCHED INSERT 检查谓词，经源侧过滤与 LeftAnti Join 生成按位置追加。生产 read 域仍排除 DML，Iceberg provider、DELETE 改写及其他 MERGE 动作待接。 |
 | 14 / 507–508 | Subquery / O | 已接真实[UpdateOuterReferences](#subquery-outputs)，保留Once |
 | 15 / 509–510 | Cleanup / F | 已接真实CleanupAliases；不加入EliminateSubqueryAliases等源批次没有的规则 |
 | 16 / 511–512 | HandleSpecialCommand / O | [已接原命令生命周期规则](#handle-special-command)，同一Analyzer CheckAnalysis/context；具体命令生产入口仍缺 |
