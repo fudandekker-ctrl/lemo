@@ -1698,8 +1698,12 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                     port.inputs.size() == 1 && !port.read_group && [&] {
                         const auto &input = task.inputs.at(port.inputs.front());
                         if (!input.shuffle || shared_domains.check(input).kind != ExchangeKind::Hash) return false;
-                        const auto &region = *stage.evidence.regions.at(task.native_variant);
-                        return broadcast_probe_leaf(region,size_t(&stage.leaf(task)-region.nodes.data()));
+                        const auto *original_task = stage.find_task(task.id);
+                        require(original_task, "broadcast probe read has no original region Task");
+                        const auto variant = original_task->native_variant;
+                        const auto &region = *stage.evidence.regions.at(variant);
+                        const auto &binding = stage.definition.bindings.at(variant);
+                        return broadcast_probe_leaf(region, binding.node);
                     }();
                 require((!port.read_group || row_narrow || row_group || general_range || has_native_partition_domains(stage)) && (general_range || port.kind == PartitionReadKind::Source || port.kind == PartitionReadKind::Shuffle ||
                     port.kind == PartitionReadKind::Gather || row_narrow || broadcast || (mapper_read || region_probe_read || (probe && port.kind==PartitionReadKind::MapRange)) || (plan_native_fragment(stage,task).partition_pairs && port.kind==PartitionReadKind::PartitionPairs)), "unsupported native read kind");

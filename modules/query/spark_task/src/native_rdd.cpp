@@ -389,14 +389,12 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffle_exchan
     if (const auto window = access.cast<const NativeWindowPlanningRDD>(parent)) window->validate();
     if (access.cast<const NativeCollectLimitPlanningRDD>(parent) || access.cast<const NativeCollectTailPlanningRDD>(parent))
         qualify_native_collection_final_output(*parent);
-    auto single = access.cast<const c::SinglePartition>(node->output_partitioning());
     auto hash = access.cast<const c::HashPartitioning>(node->output_partitioning());
     auto range = access.cast<const c::RangePartitioning>(node->output_partitioning());
     auto range_binding=range?range_shuffle(node):NativeRangeShuffleBinding::Ptr{};
-    const auto round_robin = access.cast<const c::RoundRobinPartitioning>(node->output_partitioning());
-    const bool ordinary_round_robin = round_robin && round_robin->num_partitions() > 1 &&
-        node->shuffle_origin() == e::exchange::ShuffleOrigin::REBALANCE_PARTITIONS_BY_NONE;
-    require(single || hash || (range && range_binding) || ordinary_round_robin,
+    const auto layout = e::exchange::native_shuffle_layout(*node);
+    const bool ordinary_round_robin = layout == e::exchange::NativeShuffleLayout::RoundRobin;
+    require(layout != e::exchange::NativeShuffleLayout::Unsupported && (!range || range_binding),
         "native Shuffle requires Single, Hash, completed Range or unkeyed RoundRobin");
     if(range_binding) {
         range_binding->validate();
@@ -420,7 +418,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffle_exchan
     roles.serializer = std::shared_ptr<serializer::Serializer>{};
     roles.shuffle_writer_processor = std::shared_ptr<shuffle::ShuffleWriteProcessor>{};
     rdd::Partitioner::Ptr partitioner = range_binding ? rdd::Partitioner::Ptr(range_binding->native_partitioner()) : hash ? rdd::Partitioner::Ptr(std::make_shared<rdd::PartitionIdPassthrough>(hash->num_partitions())) :
-        ordinary_round_robin ? rdd::Partitioner::Ptr(std::make_shared<rdd::PartitionIdPassthrough>(round_robin->num_partitions())) :
+        ordinary_round_robin ? rdd::Partitioner::Ptr(std::make_shared<rdd::PartitionIdPassthrough>(node->output_partitioning()->num_partitions())) :
         rdd::Partitioner::Ptr(std::make_shared<rdd::ConstantPartitioner>());
     auto dependency = NativeBatchShuffleDependency::create(parent->native_core(), std::move(partitioner), roles);
     return c::NodeFactory<NativeShuffledPlanningRDD>::make(access, node, parent, std::move(dependency), services_attachment(), binding,std::monostate{},range_binding);

@@ -616,17 +616,9 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             ((plan_cast<const LocalLimitExec>(node) && limit->limit()>=0) ||
              (global_limit && plan_cast<const c::SinglePartition>(global_limit->child()->output_partitioning())));
         const auto shuffle = plan_cast<const exchange::ShuffleExchangeExec>(node);
-        const bool single = shuffle && plan_cast<const c::SinglePartition>(shuffle->output_partitioning());
-        const bool native_range = shuffle && bool(plan_cast<const c::RangePartitioning>(shuffle->output_partitioning()));
-        const auto hash = shuffle ? plan_cast<const c::HashPartitioning>(shuffle->output_partitioning()) : PlanningBorrow<const c::HashPartitioning>();
-        const bool native_hash = [&] {
-            if (!hash || hash->num_partitions() < 2 || hash->num_partitions() > 4096) return false;
-            const auto keys = hash->expressions();
-            return !keys.empty() && std::all_of(keys.begin(), keys.end(), [](const auto &key) {
-                return bool(plan_cast<const c::AttributeReference>(key)) && key->deterministic();
-            });
-        }();
-        if ((plan_cast<const ProjectExec>(node) || plan_cast<const FilterExec>(node) || single || native_hash || native_range || native_sort || native_limit) &&
+        const bool native_shuffle = shuffle &&
+            exchange::native_shuffle_layout(*shuffle) != exchange::NativeShuffleLayout::Unsupported;
+        if ((plan_cast<const ProjectExec>(node) || plan_cast<const FilterExec>(node) || native_shuffle || native_sort || native_limit) &&
                 node->children().size() == 1) {
             visit(node->children()[0]); return;
         }

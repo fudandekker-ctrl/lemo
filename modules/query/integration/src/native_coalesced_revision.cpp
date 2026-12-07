@@ -317,7 +317,7 @@ public:
                 node = children[0];
             }
             const auto join = access.cast<const e::joins::BroadcastHashJoinExec>(node);
-            if (intermediate || !join || join->build_side() != catalyst::BuildRight ||
+            if (intermediate || !join || !(join->build_side() == catalyst::BuildRight) ||
                     !access.cast<const catalyst::Inner>(join->join_type()) || join->left() != read ||
                     !access.cast<const a::BroadcastQueryStageExec>(join->right())) return reject();
             const auto lineage = access.cast<const NativeShuffledPlanningRDD>(source_stage->read_source());

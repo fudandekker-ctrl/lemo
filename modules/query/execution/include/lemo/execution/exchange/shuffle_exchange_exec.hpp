@@ -68,4 +68,9 @@ protected:
 private:
     catalyst::PlanningFields<Stored> fields_;
 };
+// Eligibility based on the PP alone. Actual parent, storage and Range proofs
+// are checked by the native RDD backend.
+enum class NativeShuffleLayout { Unsupported, Single, Hash, Range, RoundRobin };
+NativeShuffleLayout native_shuffle_layout(const ShuffleExchangeExec &);
+
 } // namespace lemo::execution::exchange

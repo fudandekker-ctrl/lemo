@@ -25,6 +25,7 @@
 #include "lemo/execution/sql_execution_rdd.hpp"
 #include "lemo/execution/spark_planner.hpp"
 #include "lemo/execution/exchange/ensure_requirements.hpp"
+#include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/catalyst/analysis/analyzer.hpp"
 #include "lemo/catalyst/analysis/lazy_expression.hpp"
 #include "lemo/catalyst/optimizer/optimizer.hpp"
@@ -603,6 +604,25 @@ void deep_native_rdd_admission() {
     const auto first = empty(false);
     const auto second = empty(true);
     e::detail::require_native_rdd_plan(wrap(first));
+    using e::exchange::ShuffleExchangeExec;
+    using e::exchange::ShuffleOrigin;
+    const auto hash = make<c::HashPartitioning>(c::Expression::Children{first->output()[0]}, 1);
+    e::detail::require_native_rdd_plan(make<ShuffleExchangeExec>(hash, first, ShuffleOrigin::ENSURE_REQUIREMENTS));
+
+    const auto round_robin = make<c::RoundRobinPartitioning>(4);
+    e::detail::require_native_rdd_plan(
+        make<ShuffleExchangeExec>(round_robin, first, ShuffleOrigin::REBALANCE_PARTITIONS_BY_NONE));
+    rejects<e::UnsupportedQueryExecutionPath>([&] {
+        e::detail::require_native_rdd_plan(
+            make<ShuffleExchangeExec>(round_robin, first, ShuffleOrigin::REPARTITION_BY_NUM));
+    });
+    e::detail::require_native_rdd_plan(make<ShuffleExchangeExec>(
+        round_robin, first, ShuffleOrigin::REBALANCE_PARTITIONS_BY_NONE, std::optional<int64_t>{1024}));
+    rejects<e::UnsupportedQueryExecutionPath>([&] {
+        e::detail::require_native_rdd_plan(make<ShuffleExchangeExec>(
+            make<c::RoundRobinPartitioning>(4097), first, ShuffleOrigin::REBALANCE_PARTITIONS_BY_NONE));
+    });
+
     const auto union_plan = make<e::UnionExec>(e::SparkPlan::Children{first, second, first});
     e::detail::require_native_rdd_plan(wrap(union_plan));
     check(union_plan->output()[0]->expr_id() == first->output()[0]->expr_id() &&

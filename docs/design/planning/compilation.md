@@ -176,6 +176,8 @@ Exchange 复用是独立可选规则，其证明见[复用合同](../../referenc
 
 ### PP 输入合同与 Stage 读取方式
 
+普通 QueryExecution 的 PP 准入与原生 Shuffle RDD 后端共用 Exchange 布局判定。Hash 接受 1–4096 个桶和确定性的直接列键。无键 RoundRobin 要求 2–4096 个分区，允许提供 advisory size，且 origin 为 `REBALANCE_PARTITIONS_BY_NONE`。直接绑定后端的 AQE 路径也执行这份判定。后端在获得实际父 RDD 后校验 Hash 的列绑定及类型、RoundRobin 的实际存储列，以及 Range 的采样绑定。
+
 PP 定义消费域和分布要求，prepare 满足必要布局，RDD 派生并校验精确分区域。普通计算节点的 Stage 逐端口调用 `PartitionedPhysicalPlan::reads`，按其已声明的父逻辑分区取已选生产坐标；不再自行按 Broadcast Join 或 Range Route 的角色推断 partition 0/同号分区。`replicated_input` 仍要求唯一完整 Broadcast 域，普通同域读取保留生产输出的 Narrow/Shuffle/Gather 种类和 Exchange 身份。UnionAll 的拼域和同号分区路径都消费这份读取映射。拼域为各分支 occurrence 编译规范化片段，同号分区将缺失分支绑定为类型化空输入。Range writer 布局仍有专用展开。
 
 Broadcast probe 的 PP 要求保持 Any，RDD 输出域精确沿用 probe；Stage 不额外限制为 Narrow。执行合同接受原有 Narrow、Shuffle 和 Gather 读取；若 probe 本身来自逻辑单分区 Broadcast，只允许一个完整消费者，不能把 probe 当 build 重复到多个任务。原有完整块覆盖、重复块拒绝、Exchange 身份/种类和 Shuffle 桶唯一归属校验继续生效；不更改 Worker 协议、布局选择、AQE 或恢复状态。

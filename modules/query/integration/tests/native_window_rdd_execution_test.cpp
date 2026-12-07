@@ -954,19 +954,33 @@ void run_aggregate(const Directory &directory) {
     }
     // Independent bag oracle for stacked specification groups. The original
     // duplicate files and NULLs are retained; no compiler output defines expected.
-    for(unsigned profile=0;profile<5;++profile)for(bool require_all:{false,true}) {
+    for (unsigned scenario = 0; scenario < 11; ++scenario) {
+        const bool single_bucket = scenario == 10;
+        const unsigned profile = single_bucket ? 0 : scenario / 2;
+        const bool require_all = scenario % 2 != 0;
+        const int shuffle_partitions = single_bucket ? 1 : 2;
         auto query=test::grouped_window_query(fixed,profile);
         auto conf=sql::internal::SQLConf::create_native_safe();
         conf->set_conf_string("spark.sql.adaptive.enabled","false");
         conf->set_conf_string("spark.sql.requireAllClusterKeysForDistribution",require_all?"true":"false");
         conf->set_conf_string("spark.sql.optimizer.excludedRules",
             "org.apache.spark.sql.catalyst.optimizer.CollapseWindow,org.apache.spark.sql.catalyst.optimizer.TransposeWindow");
-        auto compiled=application.compile(query,{{"window_source",fixed}},conf,[](e::PlanningOwnerAccess &access) {
-            NativeReadSessionOptions options;options.preparations.requirements.num_shuffle_partitions=2;
-            options.preparations.requirements.default_num_shuffle_partitions=2;
+        auto compiled=application.compile(query,{{"window_source",fixed}},conf,[shuffle_partitions](e::PlanningOwnerAccess &access) {
+            NativeReadSessionOptions options;
+            options.preparations.requirements.num_shuffle_partitions = shuffle_partitions;
+            options.preparations.requirements.default_num_shuffle_partitions = shuffle_partitions;
             return NativeReadPlanningConfiguration{std::move(options),NativeFixedSplitProvider::make(access,std::tuple<>{},
                 [](e::PlanningOwnerAccess &,const std::tuple<> &,p::SourcePartitionDomain domain){return p::fixed_source_domain_partitions(domain);})};
-        },{p::PlanId(1300+profile*2+require_all),0},p::SessionId(1400+profile*2+require_all),[]{},query.native_blocks[0].output_schema);
+        },{p::PlanId(1300+scenario),0},p::SessionId(1400+scenario),[]{},query.native_blocks[0].output_schema);
+        if (single_bucket) {
+            const auto has_hash_exchange = std::any_of(compiled.query.stages.begin(), compiled.query.stages.end(),
+                [](const auto &stage) {
+                    return std::any_of(stage.exchanges.begin(), stage.exchanges.end(), [](const auto &exchange) {
+                        return exchange.kind == ExchangeKind::Hash && exchange.buckets == 1;
+                    });
+                });
+            check(has_hash_exchange, "partitioned Window must exercise a real single-bucket Hash Exchange");
+        }
         const std::vector<std::string> calls{"count(*)",profile==4?"count(value+1)":"count(value)",
             profile==4?"sum(value+1)":"sum(value)","avg(value)","min(value)","max(value)"};
         std::string expected="SELECT grp,key,value";
@@ -982,7 +996,7 @@ void run_aggregate(const Directory &directory) {
         }
         expected+=" FROM "+scan;
         const auto artifact=encode_plan(compiled.query,"window-groups-replay");
-        test::RegisteredCoordinator coordinator(directory.path/("window-groups-"+std::to_string(profile)+"-"+std::to_string(require_all)),
+        test::RegisteredCoordinator coordinator(directory.path/("window-groups-"+std::to_string(scenario)),
             {first.endpoint(),second.endpoint()});
         const auto result=coordinator.execute(compiled.query);
         const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";

@@ -385,8 +385,8 @@ struct ComputationContext : VisitContext {
         if (range_exchange(node)) return;
         const auto &spec = node.parameters();
         const bool round_robin = spec.mode == ExchangeMode::RoundRobin;
-        const bool partitioned = spec.mode == ExchangeMode::Hash || round_robin;
-        if (!partitioned && spec.mode != ExchangeMode::Gather && spec.mode != ExchangeMode::Broadcast)
+        const bool partitioned_exchange = spec.mode == ExchangeMode::Hash || round_robin;
+        if (!partitioned_exchange && spec.mode != ExchangeMode::Gather && spec.mode != ExchangeMode::Broadcast)
             throw PhysicalCapabilityUnavailable("Stage Exchange mode is not connected");
         uint32_t key = 0;
         std::vector<uint32_t> keys;
@@ -421,15 +421,15 @@ struct ComputationContext : VisitContext {
         const auto exchange_kind = spec.mode == ExchangeMode::Hash ? ExchangeKind::Hash : round_robin ? ExchangeKind::RoundRobin :
             spec.mode == ExchangeMode::Broadcast ? ExchangeKind::Broadcast : ExchangeKind::Gather;
         stage.exchanges = {{exchange_id, 0, exchange_kind,
-            partitioned ? spec.buckets : 1, key, keys}};
+            partitioned_exchange ? spec.buckets : 1, key, keys}};
         const OutputRef ref{node.id(), node.outputs().front().port};
         PhysicalStageOutput output; output.rdd = partitioned.output(ref).id; output.stage = stage.id; output.exchange = exchange_id;
-        output.read_kind = partitioned ? PartitionReadKind::Shuffle :
+        output.read_kind = partitioned_exchange ? PartitionReadKind::Shuffle :
             spec.mode == ExchangeMode::Broadcast ? PartitionReadKind::Broadcast : PartitionReadKind::Gather;
         for (auto partition : partitioned.output(producer).partitions) {
             ComputationPartition task; task.id = partition; input(task, ports.front().native_port, parent, partition);
             task.output_ports = {{0, spec.mode == ExchangeMode::Hash ? OutputLayout::Hash : round_robin ? OutputLayout::RoundRobin : OutputLayout::Single,
-                partitioned ? spec.buckets : 1, 0, key, keys}};
+                partitioned_exchange ? spec.buckets : 1, 0, key, keys}};
             stage.partitions.push_back(std::move(task));
         }
         output.shared_maps = PhysicalStageOutput::SharedMaps{static_cast<uint32_t>(stage.partitions.size()),

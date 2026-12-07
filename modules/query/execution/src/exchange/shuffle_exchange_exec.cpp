@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
+#include <algorithm>
 #include <typeinfo>
 #include "lemo/execution/spark_plan_rdd_backend.hpp"
 
@@ -31,6 +32,25 @@ const char *shuffle_origin_name(ShuffleOrigin origin) {
     case ShuffleOrigin::REQUIRED_BY_STATEFUL_OPERATOR: return "REQUIRED_BY_STATEFUL_OPERATOR";
     }
     throw std::invalid_argument("invalid ShuffleOrigin");
+}
+NativeShuffleLayout native_shuffle_layout(const ShuffleExchangeExec &exchange) {
+    auto access = c::CurrentAccess::get();
+    const auto partitioning = exchange.output_partitioning();
+    if (access.cast<const c::SinglePartition>(partitioning)) return NativeShuffleLayout::Single;
+    if (auto hash = access.cast<const c::HashPartitioning>(partitioning)) {
+        const auto keys = hash->expressions();
+        if (hash->num_partitions() >= 1 && hash->num_partitions() <= 4096 && !keys.empty() &&
+                std::all_of(keys.begin(), keys.end(), [&](const auto &key) {
+                    return access.cast<const c::AttributeReference>(key) && key->deterministic();
+                }))
+            return NativeShuffleLayout::Hash;
+    }
+    if (access.cast<const c::RangePartitioning>(partitioning)) return NativeShuffleLayout::Range;
+    if (access.cast<const c::RoundRobinPartitioning>(partitioning) &&
+            partitioning->num_partitions() >= 2 && partitioning->num_partitions() <= 4096 &&
+            exchange.shuffle_origin() == ShuffleOrigin::REBALANCE_PARTITIONS_BY_NONE)
+        return NativeShuffleLayout::RoundRobin;
+    return NativeShuffleLayout::Unsupported;
 }
 namespace {
 std::string describe_partitioning(const c::PartitioningPtr &partitioning, int32_t fields) {
