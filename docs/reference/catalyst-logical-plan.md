@@ -482,6 +482,8 @@ Optimizer Before/After 对五项继续拒绝，不新增 SHOW 执行消费者。
 
 ### RelationTimeTravel 描述
 
+生产接线边界：integration 的 BoundCatalogPlugin 只实现 CatalogPlugin，BoundCatalogManager 拒绝按名查找；TableCatalog 的默认版本/时间戳重载返回缺表，不能用当前表替代。metadata_read_scope 只对已绑定的 table ID、catalog revision、metadata URI、snapshot ID 及 schema 注册读版本。最小扩展应由现有元数据 owner 先按 Iceberg 的 snapshot ID/tag/branch 或时间查找选定快照，然后把完整固定来源交给现有读取范围，复用其身份检查和读事务生命周期。需要确认生产 catalog 装配及快照选择的授权，暂不改 adapter、协议或提交逻辑。
+
 固定 Spark 4.0.1 的 Analyzer.ResolveRelations 将隐藏的 UnresolvedRelation 和版本规格交给关系解析。现有本地版本路径保留版本字符串（包括空字符串）的 catalog 解释权，查找失败时保留原 LP。版本结果只写已有的分版本关系缓存，避免无版本字段的单遍分析桥把同一输入句柄解析成错误版本。对照 Iceberg 1.10.0 SparkCatalog.loadTable 的 snapshot/tag/branch 查找，Planner 不解释版本字符串。静态参考 DataSourceV2SQLSuite 的版本快照选择及缺表案例，本轮未编译或运行。常量时间戳沿固定 Spark TimeTravelSpec.create 的 Cast/NULL 检查顺序，转换与时区验证复用查询 DuckDB 连接的已有 binder 和 evaluator。拒绝非有限时间戳。timestampAsOf 选项经会话注入的带时区 TRY_CAST 解析；没有注入时继续显式拒绝。时钟表达式在快照常量求值前重用 ComputeCurrentTime，经查询连接取得时间。实际生产 catalog 版本加载仍待接入。 RelationResolution 夹具增加自定义时区和键、版本冲突、无效值以及显式时间戳与选项共享缓存但保留独立 ExprId 的源码断言，未执行。
 
 新增 [RelationTimeTravel](../../modules/query/catalyst/include/lemo/catalyst/analysis/relation_time_travel.hpp)。
