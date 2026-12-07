@@ -1,3 +1,4 @@
+#include "lemo/execution/datasources/v2/merge_rows_exec.hpp"
 #include "lemo/execution/sample_exec.hpp"
 #include "lemo/spark_task/generate.hpp"
 #include "lemo/spark_task/full_outer_join.hpp"
@@ -59,13 +60,14 @@ NativeRDDCompiledRegion compile_native_expand_body(const NativeNarrowPlanningRDD
         const Schema &input_storage, const std::optional<Schema> &output_storage) {
     auto access = e::CurrentAccess::get();
     const auto actual = access.cast<const e::ExpandExec>(rdd.region());
+    const auto merge = access.cast<const e::datasources::v2::MergeRowsExec>(rdd.region());
     const auto replicate = access.cast<const e::ReplicateRowsExec>(rdd.region());
     const auto generate = access.cast<const e::GenerateExec>(rdd.region());
-    require((actual || replicate || generate) && rdd.parent(), "Expand body requires its actual unary RDD owner");
+    require((actual || replicate || generate || merge) && rdd.parent(), "Expand body requires its actual unary RDD owner");
     rdd.validate();
     auto input_layout = native_rdd_output_layout(rdd.parent(), input_storage);
     input_layout->validate(*rdd.parent(), input_storage);
-    NativeTaskSource source; source.port = 1; source.identity = "__native_expand_seed_output";
+    NativeTaskSource source; source.port = 1; source.identity = merge ? "__native_merge_rows_input" : "__native_expand_seed_output";
     source.schema = input_storage;
     auto session = rdd.planning_services()->open_compile_session();
     require(bool(session), "Expand body compile session unavailable");
@@ -91,7 +93,7 @@ NativeRDDCompiledRegion compile_native_expand_body(const NativeNarrowPlanningRDD
     }
     plan.root->ResolveOperatorTypes(); plan.types = plan.root->types;
     for (const auto &field : output) plan.names.emplace_back(field.name);
-    auto checked = finalize_native_task_fragment(generate ? serialize_native_seeded_generator_fragment(connection, plan) : replicate ? serialize_native_replicate_rows_fragment(connection, plan) : serialize_native_expand_fragment(connection, plan), {source}, output);
+    auto checked = finalize_native_task_fragment(merge ? serialize_native_merge_rows_fragment(connection, plan) : generate ? serialize_native_seeded_generator_fragment(connection, plan) : replicate ? serialize_native_replicate_rows_fragment(connection, plan) : serialize_native_expand_fragment(connection, plan), {source}, output);
     return {std::move(checked), 1, {{0, 1}}, std::move(layout)};
 }
 
@@ -143,6 +145,7 @@ bool has_local_expand(const NativeBatchPlanningRDD &root) {
     auto current = root.self();
     while (const auto narrow = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(current)) {
         if (e::CurrentAccess::get().cast<const e::ExpandExec>(narrow->region()) ||
+            e::CurrentAccess::get().cast<const e::datasources::v2::MergeRowsExec>(narrow->region()) ||
             (e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(narrow->region()) || e::CurrentAccess::get().cast<const e::GenerateExec>(narrow->region()))) return true;
         if (!::lemo::is_native_projection(narrow->region()) &&
             !e::CurrentAccess::get().cast<const e::FilterExec>(narrow->region()) &&
@@ -213,7 +216,8 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchPlanningRDD &
         if (!rdd.get_num_partitions())
             return compile_native_rdd_region(NativeRDDRegionSelection{rdd.self(), {}}, storage_schema);
         auto producer = compile_native_rdd_region(*narrow->parent());
-        if (e::CurrentAccess::get().cast<const e::ExpandExec>(rdd.region()) || (e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(rdd.region()) || e::CurrentAccess::get().cast<const e::GenerateExec>(rdd.region()))) {
+        if (e::CurrentAccess::get().cast<const e::ExpandExec>(rdd.region()) ||
+            e::CurrentAccess::get().cast<const e::datasources::v2::MergeRowsExec>(rdd.region()) || (e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(rdd.region()) || e::CurrentAccess::get().cast<const e::GenerateExec>(rdd.region()))) {
             auto body = compile_native_expand_body(*narrow, producer.output_layout->storage_schema(), storage_schema);
             auto result = compose_expand_output(std::move(producer), std::move(body));
             if (rdd.region()->output().empty())
@@ -342,7 +346,8 @@ e::PlanningBorrow<const NativeNarrowPlanningRDD> native_expand_input(const Nativ
     std::vector<e::PlanningBorrow<const NativeNarrowPlanningRDD>> prefix;
     e::PlanningBorrow<const NativeNarrowPlanningRDD> expand;
     while (const auto narrow = access.cast<const NativeNarrowPlanningRDD>(current)) {
-        if (access.cast<const e::ExpandExec>(narrow->region()) || (access.cast<const e::ReplicateRowsExec>(narrow->region()) || access.cast<const e::GenerateExec>(narrow->region()))) { expand = narrow; break; }
+        if (access.cast<const e::ExpandExec>(narrow->region()) ||
+            access.cast<const e::datasources::v2::MergeRowsExec>(narrow->region()) || (access.cast<const e::ReplicateRowsExec>(narrow->region()) || access.cast<const e::GenerateExec>(narrow->region()))) { expand = narrow; break; }
         if (!::lemo::is_native_projection(narrow->region()) && !access.cast<const e::FilterExec>(narrow->region())) return {};
         prefix.push_back(narrow);
         current = narrow->parent();

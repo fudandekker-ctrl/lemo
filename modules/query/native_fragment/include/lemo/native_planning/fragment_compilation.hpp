@@ -107,6 +107,7 @@ struct NativeFragment {
     bool seeded_generator = false;
     uint32_t full_outer_stage = 0; // Format95/96 / Task106: complete build numbering / matched ID set.
     bool replicate_rows = false; // Format94 / Task105: restricted set-operation streaming replication.
+    bool merge_rows = false; // Format99 / Task110: matched-row validation and ordered actions.
     bool expand = false; // Format82 / Task93: exact partition-local Spark Expand tree.
     bool composite_set_keys = false; // Format59 / Task70: complete corresponding Set tuples.
     bool composite_distinct_keys = false; // Format57/58: ordinary/ordered DISTINCT tuple.
@@ -178,6 +179,7 @@ NativeFragment serialize_native_seeded_generator_fragment(duckdb::Connection &co
 NativeFragment serialize_native_full_outer_stage_fragment(duckdb::Connection &, NativeLogicalPlan &,uint32_t phase);
 NativeFragment serialize_native_replicate_rows_fragment(duckdb::Connection &, NativeLogicalPlan &);
 NativeFragment serialize_native_expand_fragment(duckdb::Connection &, NativeLogicalPlan &);
+NativeFragment serialize_native_merge_rows_fragment(duckdb::Connection &, NativeLogicalPlan &);
 NativeFragment serialize_native_local_pipeline_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);
 NativeFragment serialize_native_local_sort_lineage_fragment(duckdb::Connection &, NativeLogicalPlan &);
 NativeFragment serialize_native_topn_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan, NativeTopNRole role);

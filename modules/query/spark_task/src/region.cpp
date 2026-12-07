@@ -14,6 +14,7 @@
 #include "lemo/spark_task/native_window_rdd.hpp"
 #include "lemo/spark_task/unary.hpp"
 #include "lemo/spark_task/expand.hpp"
+#include "lemo/spark_task/merge_rows.hpp"
 #include "lemo/execution/exchange/validate_requirements.hpp"
 #include "lemo/execution/spark_strategies.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
@@ -195,11 +196,12 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_task_region(d::Connec
         const auto limit=c::CurrentAccess::get().cast<const e::BaseLimitExec>(node);
         const auto aggregate=c::CurrentAccess::get().cast<const e::aggregate::SortAggregateExec>(node);
         const auto expand=c::CurrentAccess::get().cast<const e::ExpandExec>(node);
+        const auto merge=c::CurrentAccess::get().cast<const e::datasources::v2::MergeRowsExec>(node);
         const auto replicate=c::CurrentAccess::get().cast<const e::ReplicateRowsExec>(node);
         const auto generate=c::CurrentAccess::get().cast<const e::GenerateExec>(node);
         const auto full=c::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(node);
         const auto hash=c::CurrentAccess::get().cast<const e::aggregate::HashAggregateExec>(node);
-        if(!project && !filter && !sort && !aggregate && !hash && !expand && !replicate && !generate && !full && !limit)throw std::invalid_argument("Unsupported physical node " + node->node_name() + " in closed native Task region; explicit input binding or implementation required");
+        if(!project && !filter && !sort && !aggregate && !hash && !expand && !merge && !replicate && !generate && !full && !limit)throw std::invalid_argument("Unsupported physical node " + node->node_name() + " in closed native Task region; explicit input binding or implementation required");
         if(!e::exchange::ValidateRequirements::validate_node(*node))throw std::invalid_argument("Native Task region has unmet physical distribution or ordering requirements at " + node->node_name());
         require(node->children().size()==1,"Native unary region node must have one child");
         auto native=compile(node->children()[0]);
@@ -216,6 +218,13 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_task_region(d::Connec
         }
         else if(replicate){const auto parameters=allocate();const auto range=allocate();const auto projection=allocate();native=compile_native_replicate_rows(connection,*replicate,std::move(native),parameters,range,projection);}
         else if(expand){const auto unnest=allocate();const auto projection=allocate();native=compile_native_expand(connection,*expand,std::move(native),unnest,projection);}
+        else if(merge) {
+            const auto unnest = allocate();
+            const auto projection = allocate();
+            std::optional<d::TableIndex> cardinality;
+            if (merge->check_cardinality()) cardinality = allocate();
+            native = compile_native_merge_actions(connection, *merge, std::move(native), unnest, projection, cardinality);
+        }
         else if(sort)native=compile_native_sort(connection,*sort,std::move(native));
         else if(limit)native=compile_native_limit(*limit,std::move(native));
         else {

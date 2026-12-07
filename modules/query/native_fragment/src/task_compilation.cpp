@@ -65,6 +65,7 @@ NativeFragment native_fragment(d::Connection &connection,const NativeTaskFragmen
     }
     result.ordered_join=fragment.format_version==92 || fragment.format_version==93 || fragment.format_version==65 || fragment.format_version==72 || fragment.format_version==76 || fragment.format_version==77;
     result.expand=fragment.format_version==82;
+    result.merge_rows=fragment.format_version==99;
     result.replicate_rows=fragment.format_version==94;
     result.full_outer_stage=fragment.format_version==95?1:fragment.format_version==96?2:0;
     result.ordered_window_candidates=fragment.format_version==89 || fragment.format_version==97;
@@ -272,6 +273,7 @@ static NativeTaskFragment assemble_native_task_fragment(const NativeFragment &fr
     if(fragment.ordered_join) {result.format_version=fragment.ordered_outer_join?91+fragment.ordered_outer_join:fragment.ordered_existence_join?75+fragment.ordered_existence_join:fragment.ordered_left_join?72:65;result.join_keys=true;}
     if(fragment.local_sort_lineage) {result.format_version=66;result.state_codec=fragment.state_codec;}
     if(fragment.expand) {result.format_version=82;}
+    if(fragment.merge_rows) {result.format_version=99;}
     if(fragment.replicate_rows) {result.format_version=94;}
     if(fragment.full_outer_stage) {
         if(fragment.full_outer_stage>2 || !fragment.partitioning || fragment.partitioning->scope!=NativePartitionScope::Single)throw std::invalid_argument("Full BNLJ phase requires complete Single input");

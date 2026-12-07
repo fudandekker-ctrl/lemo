@@ -63,6 +63,7 @@ public:
     BatchRDDPtr replicate_rows(execution::PlanningBorrow<const execution::ReplicateRowsExec>, BatchRDDPtr) const override;
     BatchRDDPtr generate(execution::PlanningBorrow<const execution::GenerateExec>, BatchRDDPtr) const override;
     BatchRDDPtr expand(execution::PlanningBorrow<const execution::ExpandExec>, BatchRDDPtr) const override;
+    BatchRDDPtr merge_rows(execution::PlanningBorrow<const execution::datasources::v2::MergeRowsExec>, BatchRDDPtr) const override;
     execution::AggregatingAccumulator::NativePtr aggregating_accumulator(execution::PlanningBorrow<const execution::CollectMetricsExec>) const override;
     BatchRDDPtr collect_metrics(execution::PlanningBorrow<const execution::CollectMetricsExec>, BatchRDDPtr, execution::AggregatingAccumulator::NativePtr) const override;
     BatchRDDPtr project(execution::PlanningBorrow<const execution::ProjectExec>, BatchRDDPtr) const override;

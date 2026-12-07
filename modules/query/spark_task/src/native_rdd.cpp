@@ -1,3 +1,4 @@
+#include "lemo/execution/datasources/v2/merge_rows_exec.hpp"
 #include "lemo/spark_task/generate.hpp"
 #include "lemo/execution/replicate_rows_exec.hpp"
 #include "lemo/execution/sample_exec.hpp"
@@ -311,6 +312,10 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::replicate_rows
     return narrow(node, input);
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::expand(e::PlanningBorrow<const e::ExpandExec> node, BatchRDDPtr input) const {
+    return narrow(node, input);
+}
+NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::merge_rows(
+        e::PlanningBorrow<const e::datasources::v2::MergeRowsExec> node, BatchRDDPtr input) const {
     return narrow(node, input);
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::project(e::PlanningBorrow<const e::ProjectExec> node, BatchRDDPtr input) const {

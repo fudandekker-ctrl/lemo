@@ -1,3 +1,4 @@
+#include "lemo/execution/datasources/v2/merge_rows_exec.hpp"
 #include "lemo/execution/sample_exec.hpp"
 #include "lemo/execution/joins/full_outer_stage_exec.hpp"
 #include "native_rdd_execution_internal.hpp"
@@ -98,7 +99,8 @@ p::EncodedPhysicalFragment encode_selected_region(const p::FragmentRequest &sele
             compiled = compile_native_sample_body(*body, encoding.schema);
         } else if (encoding.expand != ExpandEncoding::None) {
             const auto body = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(encoding.root);
-            require(body && (e::CurrentAccess::get().cast<const e::ExpandExec>(body->region()) ||
+            require(body && (e::CurrentAccess::get().cast<const e::datasources::v2::MergeRowsExec>(body->region()) ||
+                e::CurrentAccess::get().cast<const e::ExpandExec>(body->region()) ||
                 e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(body->region()) ||
                 e::CurrentAccess::get().cast<const e::GenerateExec>(body->region())),
                 "native Expand encoder lost its actual body owner");

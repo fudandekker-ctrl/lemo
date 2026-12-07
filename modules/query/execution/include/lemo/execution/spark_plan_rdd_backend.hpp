@@ -34,7 +34,7 @@ class BaseLimitExec;
 class CollectLimitExec;
 class CollectTailExec;
 class TakeOrderedAndProjectExec;
-namespace datasources::v2 { class BatchScanExec; }
+namespace datasources::v2 { class BatchScanExec; class MergeRowsExec; }
 namespace python { class EvalPythonExec; class EvalPythonUDTFExec; }
 // Query-owned typed execution collaborator, not a planning/strategy callback.
 // Installed on the final prepared physical clone before execute's LazyTry starts.
@@ -119,6 +119,9 @@ public:
     }
     virtual BatchRDDPtr expand(PlanningBorrow<const ExpandExec>, BatchRDDPtr) const {
         throw std::logic_error("Expand requires its native partition-local RDD backend");
+    }
+    virtual BatchRDDPtr merge_rows(PlanningBorrow<const datasources::v2::MergeRowsExec>, BatchRDDPtr) const {
+        throw std::logic_error("MergeRows requires its actual native partition-local RDD backend");
     }
     virtual AggregatingAccumulator::NativePtr aggregating_accumulator(PlanningBorrow<const CollectMetricsExec>) const {
         throw std::logic_error("CollectMetrics requires its qualified DuckDB aggregate kernel");

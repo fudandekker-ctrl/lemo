@@ -751,6 +751,31 @@ int main() {
                 bad=full;bad.format_version=97;rejects([&]{validate_native_task_fragment(bad);});
             }
 
+            {
+                auto merge = identity;
+                merge.format_version = 99;
+                merge.partitioning = {NativePartitionScope::RowLocal, {}};
+                const auto port = merge.sources.front().port;
+                auto selected = task;
+                selected.native_fragment = merge;
+                TaskInput empty;
+                empty.empty = true;
+                selected.inputs = {empty};
+                selected.input_ports = {{port, {0}}};
+                require(required_task_protocol(selected) == 110 && !task_protocol_compatible(selected, 109) &&
+                    task_protocol_compatible(selected, 110), "MERGE requires a Worker advertising Task110");
+                const auto encoded = encode_task_spec(selected);
+                require(encode_task_spec(decode_task_spec(encoded)) == encoded, "MERGE Task110 must round trip");
+                auto downgraded = encoded;
+                downgraded.replace(0, std::string("LEMO_TASK 110").size(), "LEMO_TASK 109");
+                rejects([&] { decode_task_spec(downgraded); });
+                auto region = make_native_region_base({{{1, merge, {{port, 0, port, {}}}}}, {{0, 1}}}, merge.sources);
+                require(region->required_protocol() == 110, "Region must advertise its MERGE child's protocol");
+                auto checked = merge;
+                checked.window = true;
+                rejects([&] { validate_native_task_fragment(checked); });
+            }
+
             for (bool replicate : {false,true}) {
                 const uint32_t required = replicate ? 105u : 93u;
                 // Metadata-only fixture. spark_native_expand independently

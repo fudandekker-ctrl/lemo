@@ -218,9 +218,11 @@ EncodedPhysicalFragment compile_fragment(const FragmentRequest &request, const N
                 [&](const FragmentPortBinding &p) { return p.physical_port == key.port; });
             require(port != encoded.ports.end(), "key has no encoded port"); expected.push_back({port->native_port, key.field + 1});
         }
+        const bool merge_rows = request.kind == PhysicalNodeKind::Generator && request.selected_node &&
+            dynamic_cast<const GeneratorNode &>(*request.selected_node).parameters().function == "spark_merge_rows";
         const auto scope = request.broadcast ? NativePartitionScope::BroadcastJoin :
             request.kind == PhysicalNodeKind::HashPartitionedJoin ? NativePartitionScope::HashJoin :
-            request.kind == PhysicalNodeKind::Window ? NativePartitionScope::HashWindow :
+            (request.kind == PhysicalNodeKind::Window || merge_rows) ? NativePartitionScope::HashWindow :
             (request.kind == PhysicalNodeKind::Distinct || request.kind == PhysicalNodeKind::OrderedDistinct) ? NativePartitionScope::HashDistinct :
             request.kind == PhysicalNodeKind::SetOperation ? NativePartitionScope::HashSet : NativePartitionScope::HashAggregate;
         require(encoded.fragment.partitioning.scope == scope && encoded.fragment.partitioning.keys == expected,
@@ -272,8 +274,11 @@ EncodedPhysicalFragment compile_fragment(const FragmentRequest &request, const N
         const bool replicate = seeded_generator &&
             dynamic_cast<const GeneratorNode &>(*request.selected_node).parameters().function == "spark_replicate_rows";
         require(replicate == (encoded.fragment.format_version == 94), "native codec changed selected ReplicateRows role");
+        const bool merge_rows = seeded_generator &&
+            dynamic_cast<const GeneratorNode &>(*request.selected_node).parameters().function == "spark_merge_rows";
+        require(merge_rows == (encoded.fragment.format_version == 99), "native codec changed selected MERGE action role");
         require(expand == (encoded.fragment.format_version == 82), "native codec changed selected Expand role");
-        require(seeded_generator == (expand || replicate || encoded.fragment.format_version==41 || encoded.fragment.format_version==42),
+        require(seeded_generator == (expand || replicate || merge_rows || encoded.fragment.format_version==41 || encoded.fragment.format_version==42),
             "native codec changed selected Generator seed domain");
         const bool selected_range_sort = request.kind==PhysicalNodeKind::Sort &&
             request.range && request.range->role==NativeRangeRole::Sort;

@@ -144,7 +144,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         d::bound_parameter_map_t parameters;
         root = d::BinaryDeserializer::Deserialize<d::LogicalOperator>(stream, *connection.context, parameters);
         require(stream.GetPosition() == layout.plan.size(), "trailing native fragment payload");
-        root->ResolveOperatorTypes(); validate_fragment(*root,0,{},true,fragment.state_window,fragment.range && fragment.range->sampled,fragment.expand);
+        root->ResolveOperatorTypes(); validate_fragment(*root,0,{},true,fragment.state_window,fragment.range && fragment.range->sampled,fragment.expand || fragment.merge_rows);
         validate_native_metrics_markers(*root, fragment.metrics);
         require(state_window_graph(*root)==fragment.state_window,"state Window capability mismatch");
         if(fragment.state_window) {
@@ -290,6 +290,15 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
                 !fragment.seeded_generator && !fragment.range_input && !fragment.collection_partitions &&
                 fragment.output_lineage.empty(), "ReplicateRows mixed capabilities");
             actual_partition = replicate_rows_contract(*root);
+        }
+        if (fragment.merge_rows) {
+            require(!fragment.expand && !fragment.state_codec && !fragment.state_window && !fragment.composition &&
+                !fragment.values && !fragment.generators && !fragment.subqueries && !fragment.any_join &&
+                !fragment.set_operations && !fragment.join_keys && !fragment.topn && !fragment.range &&
+                !fragment.offset && !fragment.rank && !fragment.local_pipeline && !fragment.seeded_generator &&
+                !fragment.range_input && !fragment.collection_partitions && !fragment.window_ranges &&
+                fragment.output_lineage.empty() && fragment.metrics.empty(), "MERGE mixed capabilities");
+            actual_partition = merge_actions_contract(connection, *root, fragment.window);
         }
         if (fragment.expand) {
             require(!fragment.state_codec && !fragment.state_window && !fragment.composition && !fragment.window &&

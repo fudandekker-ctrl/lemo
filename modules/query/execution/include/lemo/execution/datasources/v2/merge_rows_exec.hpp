@@ -45,6 +45,8 @@ public:
     Instructions not_matched_by_source_instructions() const;
     bool check_cardinality() const { return std::get<5>(fields_.get<0>()); }
     Attributes output() const override;
+    catalyst::AttributePtr row_id_attribute() const;
+    std::vector<PlanningBorrow<const catalyst::Distribution>> required_child_distribution() const override;
     catalyst::AttributeSet produced_attributes() const override;
     catalyst::AttributeSet references() const override;
     std::string node_name() const override { return "MergeRows"; }

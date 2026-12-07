@@ -701,11 +701,13 @@ void merge_rows_definition() {
     check(refs == c::AttributeSet(source).added(target).added(payload).added(row_upper) &&
         plan->produced_attributes() == c::AttributeSet(produced),
         "references add the first resolver-matched ROW_ID and subtract produced output from all presence/instruction/output expressions");
+    const auto distribution = cast<c::ClusteredDistribution>(plan->required_child_distribution()[0]);
+    check(distribution && distribution->clustering() == c::Expression::Children{row_upper},
+        "checked MergeRows co-locates all matches of the same resolver-selected target row ID");
     check(plan->metrics().empty() && plan->output_ordering().empty() &&
         bool(cast<c::UnknownPartitioning>(plan->output_partitioning())) &&
-        bool(cast<c::UnspecifiedDistribution>(plan->required_child_distribution()[0])) &&
         plan->required_child_ordering().size() == 1 && plan->required_child_ordering()[0].empty(),
-        "MergeRows introduces no metrics, output ordering/partitioning or input requirement overrides");
+        "MergeRows claims no output ordering or distribution from the cardinality requirement");
     auto property_plan = cast<Merge>(plan->with_new_children({make<e::CoalesceExec>(1, leaf)}));
     check(bool(cast<c::UnknownPartitioning>(property_plan->output_partitioning())), "SinglePartition child is not promoted into an unsupported MergeRows output guarantee");
     auto copied = cast<Merge>(plan->clone());
@@ -787,9 +789,9 @@ void merge_rows_definition() {
     bool unsupported = false;
     try { empty->execute(); }
     catch (const std::logic_error &error) {
-        unsupported = std::string(error.what()) == "MergeRowsExec execution is not implemented (definition-only translation)";
+        unsupported = std::string(error.what()) == "SparkPlan native RDD backend unavailable";
     }
-    check(unsupported, "MergeRows refuses execution instead of planning predicates, starting a child iterator or applying instructions");
+    check(unsupported, "MergeRows requires its installed native RDD backend before executing the child");
 }
 // Any is transient at the callback boundary. This fixture stores only traced
 // graph captures and a Boolean, never an erased value or an evaluator closure.

@@ -1,3 +1,4 @@
+#include "lemo/execution/datasources/v2/merge_rows_exec.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/analysis/stack_type_coercion.hpp"
 #include <limits>
@@ -599,6 +600,57 @@ void stack_generate_contract() {
         result->Collection().GetValue(0,2).IsNull() && result->Collection().GetValue(0,2).type() == type,
         "Stack lost repeated nested values or their typed NULL padding");
 }
+void merge_rows_codec_contract() {
+    using Merge = e::datasources::v2::MergeRowsExec;
+    const auto id = planning_node<c::AttributeReference>("__row_id", d::LogicalType::BIGINT, false);
+    const auto value = planning_node<c::AttributeReference>("value", d::LogicalType::INTEGER, false);
+    const auto output = planning_node<c::AttributeReference>("out", d::LogicalType::INTEGER, false);
+    const auto leaf = planning_node<Input>(e::SparkPlan::Attributes{id, value}, planning_node<c::SinglePartition>());
+    const auto truth = c::Literal::true_literal();
+    const auto ten = planning_node<c::Literal>(d::Value::INTEGER(10));
+    const auto split = planning_node<c::MergeRows::Split>(truth,
+        c::Expression::Children{value}, c::Expression::Children{ten});
+    const auto discard = planning_node<c::MergeRows::Discard>(truth);
+    const auto keep = planning_node<c::MergeRows::Keep>(truth, c::Expression::Children{value});
+
+    d::DuckDB database(nullptr);
+    d::Connection sender(database);
+    lemo::NativeFragmentSource source;
+    source.port = 1;
+    source.identity = "merge-input";
+    source.names = {"__row_id", "value"};
+    source.types = {d::LogicalType::BIGINT, d::LogicalType::INTEGER};
+    lemo::register_native_fragment_source(sender, source);
+    const auto build = [&](Merge::Instructions matched, bool cardinality) {
+        const auto merge = planning_node<Merge>(truth, truth, std::move(matched),
+            Merge::Instructions{}, Merge::Instructions{}, cardinality, e::SparkPlan::Attributes{output}, leaf);
+        uint64_t next = 10000;
+        lemo::NativeTaskRegionOptions options;
+        options.allocate_index = [&] { return d::TableIndex(next++); };
+        lemo::NativeTaskInputBinding binding{leaf, [](d::Connection &connection, const lemo::NativeTaskIndexAllocator &) {
+            return input(connection, "SELECT * FROM " + lemo::native_source_function(1) + "()");
+        }};
+        lemo::NativeLogicalPlan plan;
+        plan.root = lemo::compile_native_task_region(sender, merge, {binding}, options);
+        plan.types = plan.root->types;
+        plan.names.emplace_back(output->name());
+        return lemo::serialize_native_merge_rows_fragment(sender, plan);
+    };
+    d::DuckDB independent(nullptr);
+    d::Connection receiver(independent);
+    lemo::register_native_fragment_source(receiver, source);
+    const std::string one = "SELECT 1::BIGINT __row_id, 7::INTEGER value";
+    const auto fragment = build({split, keep}, false);
+    auto result = execute(receiver, lemo::restore_native_fragment(receiver, fragment, {{source, one}}));
+    check(result->RowCount() == 2 && result->Collection().GetValue(0, 0).GetValue<int32_t>() == 7 &&
+        result->Collection().GetValue(0, 1).GetValue<int32_t>() == 10, "MERGE Split emits both rows before later actions");
+    const auto checked = build({discard, keep}, true);
+    auto discarded = execute(receiver, lemo::restore_native_fragment(receiver, checked, {{source, one}}));
+    check(discarded->RowCount() == 0, "MERGE Discard stops later matching actions");
+    const std::string duplicate = "SELECT * FROM (VALUES (1::BIGINT,7::INTEGER),(1,8)) t(__row_id,value)";
+    rejects([&] { execute(receiver, lemo::restore_native_fragment(receiver, checked, {{source, duplicate}})); },
+        "MERGE_CARDINALITY_VIOLATION");
+}
 void expand_codec_contract(const e::SparkPlan::Ptr &leaf, const e::SparkPlan::Ptr &expand) {
     d::DuckDB database(nullptr);d::Connection sender(database);
     lemo::NativeFragmentSource source;
@@ -822,4 +874,4 @@ void run(){
 
 }
 }
-int main(){try{lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{run();replicate_rows_contract();array_generate_contract();map_generate_contract();inline_generate_contract();stack_generate_contract();});std::cout<<"Native Expand and BasicOperators passed\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){try{lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{run();merge_rows_codec_contract();replicate_rows_contract();array_generate_contract();map_generate_contract();inline_generate_contract();stack_generate_contract();});std::cout<<"Native Expand and BasicOperators passed\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

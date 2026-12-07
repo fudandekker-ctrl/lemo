@@ -18,6 +18,8 @@
 // 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/datasources/v2/merge_rows_exec.hpp"
 #include "lemo/catalyst/plans/expression_fields.hpp"
+#include "lemo/execution/spark_plan_rdd_backend.hpp"
+#include "lemo/catalyst/plans/physical/partitioning.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
 namespace lemo::execution::datasources::v2 {
 namespace {
@@ -91,22 +93,27 @@ catalyst::AttributeSet MergeRowsExec::produced_attributes() const {
     }
     return catalyst::FieldRead<catalyst::AttributeSetStored>::read(access, *cached);
 }
+catalyst::AttributePtr MergeRowsExec::row_id_attribute() const {
+    auto access = catalyst::CurrentAccess::get();
+    const auto session = access.local(session_);
+    const auto conf = session ? session->sql_conf() : sql::internal::SQLConf::get();
+    if (!conf) throw std::logic_error("MergeRowsExec row ID requires SQLConf");
+    for (const auto &attribute : child()->output())
+        if (is_row_id(attribute->name(), conf->case_sensitive_analysis())) return attribute;
+    throw std::logic_error("Cannot find row ID attr");
+}
+std::vector<PlanningBorrow<const catalyst::Distribution>> MergeRowsExec::required_child_distribution() const {
+    if (!check_cardinality()) return SparkPlan::required_child_distribution();
+    auto access = catalyst::CurrentAccess::get();
+    return {catalyst::NodeFactory<catalyst::ClusteredDistribution>::make(access,
+        Expressions{row_id_attribute()})};
+}
 catalyst::AttributeSet MergeRowsExec::references() const {
     auto access = catalyst::CurrentAccess::get();
     auto &cached = cache_.get<1>();
     if (!cached) {
         Expressions used;
-        if (check_cardinality()) {
-            auto session = access.local(session_);
-            const auto conf = session ? session->sql_conf() : sql::internal::SQLConf::get();
-            if (!conf) throw std::logic_error("MergeRowsExec references require SQLConf");
-            const bool sensitive = conf->case_sensitive_analysis();
-            catalyst::AttributePtr row;
-            for (const auto &attribute : child()->output())
-                if (is_row_id(attribute->name(), sensitive)) { row = attribute; break; }
-            if (!row) throw std::logic_error("Cannot find row ID attr");
-            used.push_back(row);
-        }
+        if (check_cardinality()) used.push_back(row_id_attribute());
         const auto exprs = expressions();
         used.insert(used.end(), exprs.begin(), exprs.end());
         auto result = catalyst::AttributeSet::from_expressions(used).difference(produced_attributes());
@@ -176,6 +183,10 @@ SparkPlan::JsonFields MergeRowsExec::json_fields() const {
         {"notMatchedBySourceCount", std::to_string(not_matched_by_source_instructions().size())}};
 }
 PlanningRDD::Ptr MergeRowsExec::do_execute() const {
-    throw std::logic_error("MergeRowsExec execution is not implemented (definition-only translation)");
+    const auto backend = rdd_backend();
+    const auto actual = catalyst::CurrentAccess::get().cast<const MergeRowsExec>(self());
+    auto result = backend->merge_rows(actual, child()->execute());
+    if (!result) throw std::logic_error("MergeRows RDD backend returned null");
+    return result;
 }
 } // namespace lemo::execution::datasources::v2

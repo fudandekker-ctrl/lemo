@@ -1,3 +1,4 @@
+#include "lemo/execution/datasources/v2/merge_rows_exec.hpp"
 #include "lemo/execution/sample_exec.hpp"
 #include "lemo/spark_task/generate.hpp"
 #include "lemo/execution/joins/full_outer_stage_exec.hpp"
@@ -169,6 +170,21 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
     }
     if (const auto filter = access.cast<const e::FilterExec>(node); filter && parent)
         qualify_native_filter_nullability(*filter, *parent);
+    if (const auto merge = access.cast<const e::datasources::v2::MergeRowsExec>(node)) {
+        require(!merge->output().empty(), "MergeRows requires a business output schema");
+        require(parent && parent->services() == services && parent->context() == context &&
+            !sort_binding && !limit_binding && merge->child()->fast_equals(*parent->region()) &&
+            same_attributes(merge->child()->output(), parent->region()->output()),
+            "MergeRows requires its actual complete same-query parent output");
+        if (merge->check_cardinality())
+            require(parent->region()->output_partitioning()->satisfies(*merge->required_child_distribution().front()),
+                "MergeRows requires complete target row ID groups per Task");
+        require(merge->references().subset_of(merge->child()->output_set()),
+            "MergeRows action input is outside its child layout");
+        const auto layout = native_rdd_output_layout(parent);
+        layout->validate(*parent, native_rdd_task_output_schema(*parent));
+        return;
+    }
     if (parent && has_local_expand(*parent)) {
         require(node && (::lemo::is_native_projection(node) || access.cast<const e::FilterExec>(node) ||
             (access.cast<const e::BaseLimitExec>(node) && limit_binding) ||

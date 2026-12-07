@@ -1,10 +1,17 @@
 #include "fragment_internal.hpp"
+#include "lemo/duckdb/semantic.hpp"
+#include <duckdb/planner/expression/bound_aggregate_expression.hpp>
+#include <duckdb/planner/expression/bound_comparison_expression.hpp>
+#include <duckdb/planner/expression/bound_conjunction_expression.hpp>
+#include <duckdb/planner/expression/bound_window_expression.hpp>
+#include <duckdb/planner/operator/logical_window.hpp>
 #include <duckdb/main/connection.hpp>
 #include <limits>
 #include <iomanip>
 #include <sstream>
 #include <duckdb/planner/operator/logical_unnest.hpp>
 #include <duckdb/planner/expression/bound_unnest_expression.hpp>
+#include <duckdb/planner/expression/bound_case_expression.hpp>
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp>
 #include <duckdb/function/table_function.hpp>
@@ -60,7 +67,132 @@ void validate_expand_binding(d::ClientContext &context, const d::BoundFunctionEx
     require(call.Equals(*expected), "Expand private builtin binding differs from its arguments");
 }
 
-NativePartitionContract expand_contract(d::ClientContext &context, d::LogicalOperator &root) {
+namespace {
+void validate_generated_list(d::ClientContext &context, const d::Expression &expression,
+        const d::LogicalType &row_type, bool merge) {
+    const auto list_type = d::LogicalType::LIST(row_type);
+    require(expression.GetReturnType().EqualsIncludingCollation(list_type), "Generated list type differs from output");
+    if (merge && expression.GetExpressionClass() == d::ExpressionClass::BOUND_CONSTANT) {
+        const auto &value = expression.Cast<d::BoundConstantExpression>().GetValue();
+        require(!value.IsNull() && d::ListValue::GetChildren(value).empty(), "MERGE discard must produce an empty list");
+        return;
+    }
+    const auto &list = expand_builtin(context, expression, "list_value");
+    require(!list.GetChildren().empty() && (!merge || list.GetChildren().size() <= 2),
+        "Generated projection has an invalid row count");
+    validate_expand_binding(context, list);
+    for (const auto &row : list.GetChildren()) {
+        const auto &pack = expand_builtin(context, *row, "struct_pack");
+        require(pack.GetReturnType().EqualsIncludingCollation(row_type) &&
+            pack.GetChildren().size() == d::StructType::GetChildCount(row_type), "Generated projection row type or width differs");
+        for (size_t i = 0; i < pack.GetChildren().size(); ++i) {
+            const auto &field = pack.GetChildren()[i];
+            require(field->GetReturnType().EqualsIncludingCollation(d::StructType::GetChildType(row_type, i)),
+                "Generated projection field type differs");
+            if (!merge)
+                require(!field->CanThrow() && !field->IsVolatile() && field->IsConsistent(),
+                    "Expand requires deterministic nonthrowing native projection fields");
+        }
+        validate_expand_binding(context, pack, true);
+    }
+}
+
+const d::BoundCaseExpression &single_merge_case(const d::Expression &expression) {
+    require(expression.GetExpressionClass() == d::ExpressionClass::BOUND_CASE, "MERGE requires a presence CASE");
+    const auto &value = expression.Cast<d::BoundCaseExpression>();
+    require(value.CaseChecks().size() == 1 && value.CaseChecks().front().when_expr &&
+        value.CaseChecks().front().then_expr && value.ElseExpression() &&
+        value.CaseChecks().front().when_expr->GetReturnType() == d::LogicalType::BOOLEAN,
+        "MERGE presence CASE requires one Boolean condition and two results");
+    return value;
+}
+
+void validate_merge_group(d::ClientContext &context, const d::Expression &expression,
+        const d::LogicalType &row_type) {
+    if (expression.GetExpressionClass() != d::ExpressionClass::BOUND_CASE) {
+        require(expression.GetExpressionClass() == d::ExpressionClass::BOUND_CONSTANT,
+            "An empty MERGE action group must produce a constant empty list");
+        validate_generated_list(context, expression, row_type, true);
+        return;
+    }
+    const auto &group = expression.Cast<d::BoundCaseExpression>();
+    require(group.ElseExpression() && group.ElseExpression()->GetExpressionClass() == d::ExpressionClass::BOUND_CONSTANT &&
+        !group.CaseChecks().empty(), "MERGE action group requires an empty default");
+    validate_generated_list(context, *group.ElseExpression(), row_type, true);
+    for (const auto &branch : group.CaseChecks()) {
+        require(branch.when_expr && branch.then_expr && branch.when_expr->GetReturnType() == d::LogicalType::BOOLEAN,
+            "MERGE action requires a Boolean condition and a row list");
+        validate_generated_list(context, *branch.then_expr, row_type, true);
+    }
+}
+
+void validate_merge_actions(d::ClientContext &context, const d::Expression &expression,
+        const d::LogicalType &row_type) {
+    const auto &source = single_merge_case(expression);
+    const auto &with_source = single_merge_case(*source.CaseChecks().front().then_expr);
+    const auto &without_source = single_merge_case(*source.ElseExpression());
+    require(with_source.CaseChecks().front().when_expr->Equals(*without_source.CaseChecks().front().when_expr),
+        "MERGE branches disagree on target presence");
+    validate_merge_group(context, *with_source.CaseChecks().front().then_expr, row_type);
+    validate_merge_group(context, *with_source.ElseExpression(), row_type);
+    validate_merge_group(context, *without_source.CaseChecks().front().then_expr, row_type);
+    require(without_source.ElseExpression()->GetExpressionClass() == d::ExpressionClass::BOUND_CONSTANT,
+        "MERGE without a source or target row must produce an empty list");
+    validate_generated_list(context, *without_source.ElseExpression(), row_type, true);
+}
+NativePartitionContract validate_merge_guard(d::Connection &connection, d::LogicalOperator &filter,
+        const d::Expression &actions) {
+    using O = d::LogicalOperatorType;
+    require(filter.type == O::LOGICAL_FILTER && filter.expressions.size() == 1 &&
+        filter.children.size() == 1, "MERGE cardinality requires one filter");
+    auto &window = *filter.children.front();
+    require(window.type == O::LOGICAL_WINDOW && window.expressions.size() == 1 &&
+        window.children.size() == 1 && window.expressions.front()->GetExpressionClass() == d::ExpressionClass::BOUND_WINDOW,
+        "MERGE cardinality requires one input window");
+
+    const auto &source_case = single_merge_case(actions);
+    const auto &source_branch = source_case.CaseChecks().front();
+    const auto &target_branch = single_merge_case(*source_branch.then_expr).CaseChecks().front();
+    auto matched = d::make_uniq<d::BoundConjunctionExpression>(d::ExpressionType::CONJUNCTION_AND,
+        source_branch.when_expr->Copy(), target_branch.when_expr->Copy());
+    const auto &count = window.expressions.front()->Cast<d::BoundWindowExpression>();
+    auto native_count = bind_native_aggregate(connection, "main", "count_star", {});
+    require(count.GetReturnType() == d::LogicalType::BIGINT && count.AggregateFunction() &&
+        *count.AggregateFunction() == native_count->Function() && !count.WindowFunction() &&
+        !count.BindInfo() && !native_count->BindInfo() && count.Filter() && count.Filter()->Equals(*matched) &&
+        count.GetChildren().empty() && count.Partitions().size() == 1 && count.OrderBy().empty() &&
+        !count.IgnoreNulls() && !count.Distinct() && count.ArgOrders().empty() &&
+        count.WindowStart() == d::WindowBoundary::UNBOUNDED_PRECEDING &&
+        count.WindowEnd() == d::WindowBoundary::UNBOUNDED_FOLLOWING &&
+        count.WindowExclude() == d::WindowExcludeMode::NO_OTHER,
+        "MERGE cardinality requires the original whole-group count of matched rows");
+
+    auto duplicate = d::BoundComparisonExpression::Create(d::ExpressionType::COMPARE_GREATERTHAN,
+        d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT,
+            d::ColumnBinding(window.Cast<d::LogicalWindow>().window_index, d::ProjectionIndex(0))),
+        d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(1)));
+    auto invalid = d::make_uniq<d::BoundConjunctionExpression>(d::ExpressionType::CONJUNCTION_AND,
+        std::move(matched), std::move(duplicate));
+    auto error = bind_native_error(connection, d::make_uniq<d::BoundConstantExpression>(
+        d::Value("MERGE_CARDINALITY_VIOLATION: multiple source rows matched the same target row")));
+    auto guard = d::make_uniq<d::BoundCaseExpression>(std::move(invalid),
+        bind_native_cast(connection, std::move(error), d::LogicalType::BOOLEAN),
+        d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(true)));
+    require(filter.expressions.front()->Equals(*guard), "MERGE cardinality filter differs from its matched-row guard");
+
+    const auto &key = *count.Partitions().front();
+    require(key.GetExpressionClass() == d::ExpressionClass::BOUND_COLUMN_REF &&
+        key.GetReturnType() == d::LogicalType::BIGINT, "MERGE cardinality requires a direct BIGINT row ID");
+    const auto contract = hash_window_partition(window, false);
+    require(contract.scope == NativePartitionScope::HashWindow && contract.keys.size() == 1,
+        "MERGE cardinality requires a complete source row ID group");
+    return contract;
+}
+
+}
+
+static NativePartitionContract generated_projection_contract(d::ClientContext &context, d::LogicalOperator &root,
+        d::Connection *merge, bool cardinality = false) {
     using O = d::LogicalOperatorType;
     require(root.type == O::LOGICAL_PROJECTION && root.children.size() == 1 && !root.types.empty(),
         "Expand requires its sealed nonzero output projection");
@@ -88,23 +220,8 @@ NativePartitionContract expand_contract(d::ClientContext &context, d::LogicalOpe
         d::StructType::GetChildCount(row_type) == projection.expressions.size(),
         "Expand generated struct width differs from output");
     require(bool(generated.Child()), "Expand has no projection list");
-    const auto &list = expand_builtin(context, *generated.Child(), "list_value");
-    require(!list.GetChildren().empty() && list.GetReturnType().id() == d::LogicalTypeId::LIST &&
-        d::ListType::GetChildType(list.GetReturnType()).EqualsIncludingCollation(row_type),
-        "Expand requires a nonempty homogeneous projection list");
-    validate_expand_binding(context, list);
-    for (const auto &row : list.GetChildren()) {
-        const auto &pack = expand_builtin(context, *row, "struct_pack");
-        require(pack.GetReturnType().EqualsIncludingCollation(row_type) &&
-            pack.GetChildren().size() == projection.expressions.size(), "Expand projection row type/width");
-        for (size_t i = 0; i < pack.GetChildren().size(); ++i) {
-            const auto &field = pack.GetChildren()[i];
-            require(field->GetReturnType().EqualsIncludingCollation(d::StructType::GetChildType(row_type, i)) &&
-                !field->CanThrow() && !field->IsVolatile() && field->IsConsistent(),
-                "Expand requires deterministic nonthrowing native projection fields");
-        }
-        validate_expand_binding(context, pack, true);
-    }
+    if (merge) validate_merge_actions(context, *generated.Child(), row_type);
+    else validate_generated_list(context, *generated.Child(), row_type, false);
     const auto generated_binding = d::ColumnBinding(unnest.Cast<d::LogicalUnnest>().unnest_index,
         d::ProjectionIndex(0));
     for (size_t i = 0; i < projection.expressions.size(); ++i) {
@@ -123,6 +240,7 @@ NativePartitionContract expand_contract(d::ClientContext &context, d::LogicalOpe
         validate_expand_binding(context, extract);
     }
     auto *seed = unnest.children[0].get();
+    if (cardinality) return validate_merge_guard(*merge, *seed, *generated.Child());
     size_t depth = 0;
     while (seed->type == O::LOGICAL_PROJECTION || seed->type == O::LOGICAL_FILTER) {
         require(++depth < 128 && seed->children.size() == 1 && !seed->HasSideEffects() &&
@@ -133,6 +251,14 @@ NativePartitionContract expand_contract(d::ClientContext &context, d::LogicalOpe
     require(row_local(*seed, ports) && ports.size() == 1 && !seed->HasSideEffects(),
         "Expand requires one fixed source input");
     return {NativePartitionScope::RowLocal, {}};
+}
+
+NativePartitionContract expand_contract(d::ClientContext &context, d::LogicalOperator &root) {
+    return generated_projection_contract(context, root, nullptr);
+}
+
+NativePartitionContract merge_actions_contract(d::Connection &connection, d::LogicalOperator &root, bool cardinality) {
+    return generated_projection_contract(*connection.context, root, &connection, cardinality);
 }
 
 } // namespace lemo::native_fragment_detail

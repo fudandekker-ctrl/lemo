@@ -567,7 +567,7 @@ void validate_parameters(const GeneratorSpec &spec, const NodeDescription &node,
         require(spec.seed == SeedMode::PerSeedRow && node.inputs.size() == 1 &&
             node.inputs.front().domain == ConsumptionDomain::PerPartition, "partitioned Generator seed domain");
     else check_complete_domain(node);
-    if (spec.function == "spark_expand" || spec.function == "spark_replicate_rows") {
+    if (spec.function == "spark_expand" || spec.function == "spark_replicate_rows" || spec.function == "spark_merge_rows") {
         require(spec.partitioned_seed && !spec.ordinality && node.outputs.size() == 1 &&
             !node.outputs[0].columns.empty() && spec.result_type.id() == duckdb::LogicalTypeId::STRUCT &&
             duckdb::StructType::GetChildCount(spec.result_type) == node.outputs[0].columns.size(),
