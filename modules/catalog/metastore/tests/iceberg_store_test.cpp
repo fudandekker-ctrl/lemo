@@ -69,6 +69,45 @@ void prepare(SqliteStore &store, const CommitContext &ctx) {
     ok(store.seal_write(ctx, "selected-output-v1"));
     ok(store.mark_committing(ctx));
 }
+void view_head_publication_contract(const fs::path &database) {
+    SqliteStore catalog(database, "local");
+    ok(catalog.InitializeSchema());
+    const SqliteStore::ViewHead initial{"view-id", "metadata-v1"};
+    check(!catalog.PublishViewHead("db", "v", initial), "view publication accepted a missing namespace");
+    ok(catalog.InsertNamespaceProperty("db", "exists", "true"));
+    ok(catalog.PublishViewHead("db", "v", initial));
+    check(!catalog.PublishViewHead("db", "v", {"different-id", "conflicting-metadata"}),
+        "view name allowed a second creation");
+    check(!catalog.DeleteNamespace("db"), "namespace containing a view could be deleted");
+
+    SqliteStore writer(database, "local");
+    ok(writer.Initialize());
+    ok(writer.PublishViewHead("db", "v", {"view-id", "metadata-v2"}, "metadata-v1"));
+    check(!catalog.PublishViewHead("db", "v", {"view-id", "stale-metadata"}, "metadata-v1"),
+        "stale view replacement overwrote another writer");
+    check(!catalog.PublishViewHead("db", "v", {"different-id", "wrong-identity"}, "metadata-v2"),
+        "view replacement accepted a different identity");
+    const auto installed = unwrap(catalog.LoadViewHead("db", "v"));
+    check(installed && installed->view_id == "view-id" && installed->metadata_location == "metadata-v2",
+        "view read lost the published head after rejected replacement");
+    check(!unwrap(catalog.TableExists("db", "v")), "table lookup interpreted a view as a data table");
+
+    CommitContext collision{"collision", "create-payload", "table-id", "db", "v"};
+    SqliteStore table_writer(database, "local", collision);
+    ok(table_writer.Initialize());
+    prepare(table_writer, collision);
+    check(!table_writer.InsertTable("db", "v", "table-head"), "table creation replaced a view name");
+    check(!unwrap(catalog.TableExists("db", "v")), "table conflict published a table");
+
+    CommitContext table{"create-table", "create-payload", "second-table-id", "db", "t"};
+    SqliteStore existing_table(database, "local", table);
+    ok(existing_table.Initialize());
+    prepare(existing_table, table);
+    ok(existing_table.InsertTable("db", "t", "table-head"));
+    check(!catalog.PublishViewHead("db", "t", {"other-view-id", "metadata-v1"}),
+        "view creation claimed an existing table name");
+    check(!unwrap(catalog.LoadViewHead("db", "t")), "view conflict published a view");
+}
 // Metadata-only FileIO for this integration test. Append/scan need real format IO;
 // this test deliberately exercises upstream SqlCatalog without a fake Catalog.
 class MetadataIO final : public FileIO {
@@ -116,6 +155,7 @@ int main(int argc, char **argv) {
         fs::path root = fs::temp_directory_path() / ("lemo-iceberg-store-" + std::to_string(getpid()));
         fs::create_directories(root);
         schema_initialization_contract(root / "schema-failure.db");
+        view_head_publication_contract(root / "view-head.db");
         auto database = root / "catalog.db";
         CommitContext create{"create", "create-payload", "stable-table", "db", "t"};
         auto store = std::make_shared<SqliteStore>(database, "local", create);

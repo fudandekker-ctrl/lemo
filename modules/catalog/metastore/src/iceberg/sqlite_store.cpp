@@ -72,10 +72,10 @@ Status SqliteStore::Initialize() {
         if (!mode.next() || mode.text(0) != "wal")
             return ValidationFailed("metadata database requires startup schema initialization");
         Statement schema(db_, "SELECT name FROM sqlite_schema WHERE type='table' AND name IN "
-                              "('ice_tables','ice_read_identity','ice_schema_updates')");
+                              "('ice_tables','ice_read_identity','ice_schema_updates','ice_views')");
         size_t tables = 0;
         while (schema.next()) ++tables;
-        if (tables != 3)
+        if (tables != 4)
             return ValidationFailed("metadata database requires startup schema initialization");
     } catch (const SqlError &e) { return error(e); }
     // synchronous is a connection setting, unlike persistent journal_mode.
@@ -96,6 +96,18 @@ Status SqliteStore::InitializeSchema() {
             exec("CREATE TABLE IF NOT EXISTS ice_tables(catalog TEXT NOT NULL,ns TEXT NOT NULL,name TEXT NOT "
                  "NULL,table_id TEXT NOT NULL,metadata TEXT NOT NULL,previous TEXT,PRIMARY "
                  "KEY(catalog,ns,name),UNIQUE(catalog,table_id))"));
+        ICEBERG_RETURN_UNEXPECTED(exec(
+            "CREATE TABLE IF NOT EXISTS ice_views(catalog TEXT NOT NULL,ns TEXT NOT NULL,name TEXT NOT NULL,"
+            "view_id TEXT NOT NULL,metadata TEXT NOT NULL,previous TEXT,PRIMARY KEY(catalog,ns,name),"
+            "UNIQUE(catalog,view_id))"));
+        ICEBERG_RETURN_UNEXPECTED(exec(
+            "CREATE TRIGGER IF NOT EXISTS ice_table_name_not_view BEFORE INSERT ON ice_tables "
+            "WHEN EXISTS(SELECT 1 FROM ice_views WHERE catalog=NEW.catalog AND ns=NEW.ns AND name=NEW.name) "
+            "BEGIN SELECT RAISE(ABORT,'catalog name belongs to a view'); END"));
+        ICEBERG_RETURN_UNEXPECTED(exec(
+            "CREATE TRIGGER IF NOT EXISTS ice_view_name_not_table BEFORE INSERT ON ice_views "
+            "WHEN EXISTS(SELECT 1 FROM ice_tables WHERE catalog=NEW.catalog AND ns=NEW.ns AND name=NEW.name) "
+            "BEGIN SELECT RAISE(ABORT,'catalog name belongs to a table'); END"));
         ICEBERG_RETURN_UNEXPECTED(exec(
             "CREATE TABLE IF NOT EXISTS ice_operations(catalog TEXT NOT NULL,operation TEXT NOT NULL,payload "
             "TEXT NOT NULL,table_id TEXT NOT NULL,ns TEXT NOT NULL,name TEXT NOT NULL,state TEXT NOT NULL "
@@ -268,16 +280,25 @@ Status SqliteStore::DeleteNamespaceProperty(std::string_view ns, std::string_vie
     }
 }
 Result<int64_t> SqliteStore::DeleteNamespace(std::string_view ns) {
-    std::lock_guard lock(mutex_);
-    try {
-        Statement s(db_, "DELETE FROM ice_namespaces WHERE catalog=? AND ns=?");
-        s.bind(1, catalog_);
-        s.bind(2, ns);
-        s.next();
-        return sqlite3_changes64(db_);
-    } catch (const SqlError &e) {
-        return error(e);
-    }
+    int64_t deleted = 0;
+    auto status = mutate([&]() -> Status {
+        try {
+            Statement views(db_, "SELECT 1 FROM ice_views WHERE catalog=? AND ns=? LIMIT 1");
+            views.bind(1, catalog_);
+            views.bind(2, ns);
+            if (views.next()) return ValidationFailed("namespace contains views");
+            Statement remove(db_, "DELETE FROM ice_namespaces WHERE catalog=? AND ns=?");
+            remove.bind(1, catalog_);
+            remove.bind(2, ns);
+            remove.next();
+            deleted = sqlite3_changes64(db_);
+            return {};
+        } catch (const SqlError &e) {
+            return error(e);
+        }
+    });
+    if (!status) return unexpected(status.error());
+    return deleted;
 }
 Result<std::vector<std::string>> SqliteStore::ListTableNames(std::string_view ns) {
     std::lock_guard lock(mutex_);
@@ -312,6 +333,60 @@ Result<std::optional<std::string>> SqliteStore::GetTableMetadataLocation(std::st
         return error(e);
     }
 }
+Result<std::optional<SqliteStore::ViewHead>> SqliteStore::LoadViewHead(
+        std::string_view ns, std::string_view name) {
+    std::lock_guard lock(mutex_);
+    try {
+        Statement head(db_, "SELECT view_id,metadata FROM ice_views WHERE catalog=? AND ns=? AND name=?");
+        head.bind(1, catalog_);
+        head.bind(2, ns);
+        head.bind(3, name);
+        if (!head.next()) return std::optional<ViewHead>{};
+        return std::optional(ViewHead{head.text(0), head.text(1)});
+    } catch (const SqlError &e) {
+        return error(e);
+    }
+}
+
+Status SqliteStore::PublishViewHead(std::string_view ns, std::string_view name,
+        const ViewHead &head, std::optional<std::string_view> expected_metadata) {
+    if (!valid(ns) || !valid(name) || !valid(head.view_id) || !valid(head.metadata_location) ||
+        (expected_metadata && (!valid(*expected_metadata) || *expected_metadata == head.metadata_location)))
+        return ValidationFailed("invalid view metadata publication");
+    return mutate([&]() -> Status {
+        try {
+            if (expected_metadata) {
+                Statement replace(db_, "UPDATE ice_views SET previous=metadata,metadata=? "
+                    "WHERE catalog=? AND ns=? AND name=? AND view_id=? AND metadata=?");
+                replace.bind(1, head.metadata_location);
+                replace.bind(2, catalog_);
+                replace.bind(3, ns);
+                replace.bind(4, name);
+                replace.bind(5, head.view_id);
+                replace.bind(6, *expected_metadata);
+                replace.next();
+                if (sqlite3_changes64(db_) != 1)
+                    return CommitFailed("view metadata base changed");
+            } else {
+                Statement scope(db_, "SELECT 1 FROM ice_namespaces WHERE catalog=? AND ns=? LIMIT 1");
+                scope.bind(1, catalog_);
+                scope.bind(2, ns);
+                if (!scope.next()) return ValidationFailed("view namespace does not exist");
+                Statement create(db_, "INSERT INTO ice_views(catalog,ns,name,view_id,metadata) VALUES(?,?,?,?,?)");
+                create.bind(1, catalog_);
+                create.bind(2, ns);
+                create.bind(3, name);
+                create.bind(4, head.view_id);
+                create.bind(5, head.metadata_location);
+                create.next();
+            }
+            return {};
+        } catch (const SqlError &e) {
+            return error(e);
+        }
+    });
+}
+
 Result<std::optional<CommitReceipt>> SqliteStore::receipt(const CommitContext &ctx) {
     std::lock_guard lock(mutex_);
     try {

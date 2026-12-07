@@ -173,6 +173,7 @@ bool CatalogManager::manage(const std::string &operation, const std::string &pay
             if (verb == "catalog-rename" || verb == "catalog-drop") {
                 if (exists("SELECT 1 FROM ice_namespaces WHERE catalog=? LIMIT 1", c.id) ||
                     exists("SELECT 1 FROM ice_tables WHERE catalog=? LIMIT 1", c.id) ||
+                    exists("SELECT 1 FROM ice_views WHERE catalog=? LIMIT 1", c.id) ||
                     exists("SELECT 1 FROM ice_operations WHERE catalog=? LIMIT 1", c.id) ||
                     exists("SELECT 1 FROM ice_reads WHERE catalog=? LIMIT 1", c.id))
                     throw std::logic_error("catalog is not empty or retains transaction evidence");
@@ -193,6 +194,7 @@ bool CatalogManager::manage(const std::string &operation, const std::string &pay
                 } else if (!found) throw std::out_of_range("namespace not found");
                 if (verb == "namespace-drop") {
                     if (exists("SELECT 1 FROM ice_tables WHERE catalog=? AND ns=? LIMIT 1", c.id, true) ||
+                        exists("SELECT 1 FROM ice_views WHERE catalog=? AND ns=? LIMIT 1", c.id, true) ||
                         exists("SELECT 1 FROM ice_operations WHERE catalog=? AND ns=? LIMIT 1", c.id, true) ||
                         exists("SELECT 1 FROM ice_reads WHERE catalog=? AND ns=? LIMIT 1", c.id, true))
                         throw std::logic_error("namespace is not empty or retains transaction evidence");

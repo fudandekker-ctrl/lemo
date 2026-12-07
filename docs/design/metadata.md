@@ -169,6 +169,12 @@ Hudi、远程 Catalog 和只读外部目录的保护与 cleaner 约束按其原�
 
 表描述返回稳定 table ID、完整名称、格式、所有权、Schema/字段 ID、Schema ID、Catalog revision、snapshot ID、元信息位置和表位置；不扫描 manifest/数据文件，不建立读取 pin。它是观察接口，不能替代 TM 只读事务的固定读取契约。首期仅返回已支持的自有 Iceberg 表，所有权不从任意数据源类型推导。外部表注册、表改名、除新增可空列以外的 Schema 演进、跨 PG 实例映射同步、其他 SQL DDL 和 HA 留待后续；内部表快照过期与 GC 见上述持久维护合同。
 
+#### 持久视图元数据发布
+
+目录存储提供视图元数据位置的读取和原子发布。发布输入指向已写好的不可变文件。创建要求命名空间存在，目录内同名表与视图互斥。替换要求视图身份和预期旧元数据位置匹配，提交失败保留旧版本，提交结果未知由上层重读并确认。含视图的目录或命名空间不能按空目录删除。
+
+固定 Iceberg 1.10.0 的 [JdbcViewOperations](https://github.com/apache/iceberg/blob/apache-iceberg-1.10.0/core/src/main/java/org/apache/iceberg/jdbc/JdbcViewOperations.java) 和 [JdbcUtil](https://github.com/apache/iceberg/blob/apache-iceberg-1.10.0/core/src/main/java/org/apache/iceberg/jdbc/JdbcUtil.java) 在共享命名键上用记录类型隔离表与视图，并按旧位置更新。Lemo 沿用同样的命名互斥和条件发布，SQLite 以同一写事务内的表间约束隔离现有表快照路径与视图记录。视图文件编解码、生产 RPC 和命令宿主待接入。
+
 <a id="metadata-description-lock-blocking"></a>
 #### 目录注册锁与 RPC 容量
 

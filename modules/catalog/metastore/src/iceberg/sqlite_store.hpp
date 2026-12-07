@@ -53,6 +53,12 @@ class SqliteStore final : public iceberg::sql::CatalogStore {
     iceberg::Result<int64_t> RenameTable(std::string_view, std::string_view, std::string_view,
                                          std::string_view) override;
     iceberg::Status RunInTransaction(const std::function<iceberg::Status()> &) override;
+    struct ViewHead { std::string view_id, metadata_location; };
+    iceberg::Result<std::optional<ViewHead>> LoadViewHead(std::string_view ns, std::string_view name);
+    // Publishes an already-written immutable metadata file. A missing base
+    // creates the name; replacement requires the same view ID and exact base.
+    iceberg::Status PublishViewHead(std::string_view ns, std::string_view name,
+        const ViewHead &, std::optional<std::string_view> expected_metadata = {});
     iceberg::Status validate_new_write(const CommitContext &, std::string_view base_metadata);
     iceberg::Status begin_write(const CommitContext &, std::string_view base_metadata = {});
     iceberg::Status seal_write(const CommitContext &, std::string_view selected_files,
