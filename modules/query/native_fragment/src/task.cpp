@@ -122,14 +122,15 @@ d::unique_ptr<d::LogicalOperator> native_tail_plan(d::Connection &connection,
 
 d::unique_ptr<d::LogicalOperator> restore_task_node(d::Connection &connection,
     const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs,
-    const RegionPlans &internal, bool metadata, std::map<d::TableIndex,uint32_t> *shared_references, std::optional<uint32_t> sample_partition) {
+    const RegionPlans &internal, bool metadata, std::map<d::TableIndex,uint32_t> *shared_references,
+    std::optional<uint32_t> sample_partition, bool *freeze_joins) {
     validate_native_task_fragment(fragment);
     if (is_native_sample(fragment)) {
         const auto program = decode_native_sample(fragment);
         const auto &sample = program.sample;
         if (!metadata && (!sample_partition || *sample_partition >= sample.partitions))
             throw std::invalid_argument("Sample has a missing or foreign input Partition");
-        auto input = restore_task_node(connection, program.input, inputs, internal, metadata, shared_references);
+        auto input = restore_task_node(connection, program.input, inputs, internal, metadata, shared_references, {}, freeze_joins);
         if (metadata) return input;
         if (sample.fraction == 1) return input;
         if (sample.fraction == 0) {
@@ -145,9 +146,12 @@ d::unique_ptr<d::LogicalOperator> restore_task_node(d::Connection &connection,
     if (is_native_tail(fragment)) {
         const auto program = decode_native_tail(fragment);
         return native_tail_plan(connection, restore_task_node(connection, program.input, inputs, internal,
-            metadata, shared_references), program.limit);
+            metadata, shared_references, {}, freeze_joins), program.limit);
     }
-    if (is_native_region(fragment)) return restore_execution_region(connection, fragment, inputs, metadata);
+    if (is_native_region(fragment)) {
+        if (freeze_joins) *freeze_joins = true;
+        return restore_execution_region(connection, fragment, inputs, metadata);
+    }
     std::vector<NativeFragmentInput> bindings;
     for (auto definition : task_sources(connection,fragment)) {
         const auto port=definition.port;
@@ -182,21 +186,16 @@ d::unique_ptr<d::LogicalOperator> restore_task_node(d::Connection &connection,
     }
     if (!metadata && bindings.size() != inputs.size() + internal.size()) throw std::invalid_argument("unused native file input");
     auto root = restore_native_fragment(connection, native_fragment(connection,fragment), bindings, shared_references);
-    // Region composition still needs copyable native logical operators. Lower
-    // selected Joins once, after all CTE owners and consumers are assembled.
-    if (!shared_references && fragment.format_version==22) {
-        if (!metadata) prepare_native_scan_filters(connection);
-        lower_map_joins(root);
-    }
+    if (freeze_joins && fragment.format_version == 22) *freeze_joins = true;
     return root;
 }
 }
-d::unique_ptr<d::LogicalOperator> restore_native_task(d::Connection &connection,
+d::unique_ptr<d::LogicalOperator> native_task_detail::restore_task_tree(d::Connection &connection,
     const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs,
     const NativeTaskOutputFactory &outputs, std::shared_ptr<const TaskComputationBase> computation,
     std::optional<uint32_t> collection_partition, std::optional<uint32_t> range_partition,
     std::optional<uint32_t> input_partition, std::optional<NativeRegionRecipeSelection> region_recipe,
-    std::optional<uint32_t> sample_partition) {
+    std::optional<uint32_t> sample_partition, bool &freeze_joins) {
     if(computation && &computation->fragment()!=&fragment && !same_native_task_fragment(computation->fragment(),fragment))
         throw std::invalid_argument("native computation cache mismatch");
     if (region_recipe) {
@@ -220,9 +219,9 @@ d::unique_ptr<d::LogicalOperator> restore_native_task(d::Connection &connection,
         const auto &checked=computation->children().front();
         const auto &child=checked->fragment();
         auto input=std::make_shared<NativeLogicalPlan>();
-        input->root=restore_native_task(connection,child,inputs, {}, checked,
+        input->root=restore_task_tree(connection,child,inputs, {}, checked,
             child.collection_partitions?input_partition:std::optional<uint32_t>{},
-            child.range_input?input_partition:std::optional<uint32_t>{});
+            child.range_input?input_partition:std::optional<uint32_t>{}, {}, {}, {}, freeze_joins);
         if(child.offset || child.rank)bind_native_task_partition(*input->root,*input_partition);
         input->types=input->root->types;
         for(const auto &field:child.output_schema)input->names.emplace_back(field.name);
@@ -235,9 +234,12 @@ d::unique_ptr<d::LogicalOperator> restore_native_task(d::Connection &connection,
     if (bool(collection_partition) != bool(fragment.collection_partitions) ||
         (collection_partition && *collection_partition >= fragment.collection_partitions))
         throw std::invalid_argument("native collection Task has a missing or foreign Partition");
-    if (is_native_region(fragment)) return restore_execution_region(connection,fragment,inputs,false,outputs,
-        computation?computation->region().get():nullptr,region_recipe,sample_partition);
-    auto root = restore_task_node(connection, fragment, inputs, {}, false);
+    if (is_native_region(fragment)) {
+        freeze_joins = true;
+        return restore_execution_region(connection,fragment,inputs,false,outputs,
+            computation?computation->region().get():nullptr,region_recipe,sample_partition);
+    }
+    auto root = restore_task_node(connection, fragment, inputs, {}, false, nullptr, {}, &freeze_joins);
     if(range_partition)connection.context->RunFunctionInTransaction([&] {
         bind_native_range_partition(*root,*fragment.range_input,*range_partition,fragment.format_version==71,fragment.format_version==75,fragment.format_version==79,fragment.format_version==81);
     });
@@ -276,6 +278,24 @@ d::unique_ptr<d::LogicalOperator> restore_native_task(d::Connection &connection,
             root->estimated_cardinality = end - begin;
             root->has_estimated_cardinality = true;
         });
+    }
+    return root;
+}
+
+d::unique_ptr<d::LogicalOperator> restore_native_task(d::Connection &connection,
+    const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs,
+    const NativeTaskOutputFactory &outputs, std::shared_ptr<const TaskComputationBase> computation,
+    std::optional<uint32_t> collection_partition, std::optional<uint32_t> range_partition,
+    std::optional<uint32_t> input_partition, std::optional<NativeRegionRecipeSelection> region_recipe,
+    std::optional<uint32_t> sample_partition) {
+    bool freeze_joins = false;
+    auto root = restore_task_tree(connection, fragment, inputs, outputs, std::move(computation), collection_partition,
+        range_partition, input_partition, region_recipe, sample_partition, freeze_joins);
+    // Range keys and Region composition deep-copy their input trees.
+    // Install the execution-only Join wrappers once those copies are complete.
+    if (freeze_joins) {
+        prepare_native_scan_filters(connection);
+        lower_map_joins(root);
     }
     return root;
 }

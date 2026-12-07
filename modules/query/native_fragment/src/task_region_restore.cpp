@@ -10,7 +10,6 @@
 #include <duckdb/planner/operator/logical_cteref.hpp>
 #include <duckdb/planner/operator/logical_materialized_cte.hpp>
 #include <duckdb/planner/planner.hpp>
-#include "lemo/native_planning/scan_preparation.hpp"
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/binder.hpp>
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
@@ -168,9 +167,10 @@ d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connec
                 &plan->shared_references, selected);
         } else if (partition) {
             if (!external.empty() || !internal.empty()) throw std::invalid_argument("partition recipe acquired external inputs");
-            plan->root = restore_native_task(local,node.fragment,{}, {}, {},
+            bool freeze_joins = false;
+            plan->root = restore_task_tree(local,node.fragment,{}, {}, {},
                 node.fragment.collection_partitions ? partition : std::optional<uint32_t>{},
-                node.fragment.range_input ? partition : std::optional<uint32_t>{});
+                node.fragment.range_input ? partition : std::optional<uint32_t>{}, {}, {}, {}, freeze_joins);
         } else plan->root = restore_task_node(local, node.fragment, external, internal, metadata, &plan->shared_references);
         plan->binding_environment=capture_native_binding_environment(local);
         plan->types = plan->root->types;
@@ -262,8 +262,7 @@ d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connec
         if (item.second > 1024) throw std::invalid_argument("native execution region depth limit");
         for (const auto &child : item.first->children) pending.emplace_back(child.get(),item.second + 1);
     }
-    if (!metadata) prepare_native_scan_filters(connection);
-    lower_map_joins(root); return root;
+    return root;
 }
 }
 NativeRegionRecipeSelection qualify_native_region_recipe(const TaskComputationBase &computation,

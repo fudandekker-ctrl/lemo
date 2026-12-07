@@ -981,6 +981,8 @@ Task input_partition 绑定原父 RDD 分区，resample Task ID 可稠密重排�
 
 Range map 在[完整 Region 收尾](../rdd-core.md#native-range-writer-finalization)后封装，不作为 Region V4 的内部节点；窄融合先于 writer action，原格式不借此接纳嵌套 Range。
 
+Worker 在 Region 拼装及 Range 键投影期间保留可复制的 DuckDB Join 树。DuckDB 2.0.0 的 `LogicalOperatorDeepCopy::DeepCopy` 调用 `LogicalOperator::Copy`，后者需要序列化往返，因此只在整个 Task 树组装完成后安装执行期 `lemo_map_join`，再由 DuckDB 生成物理计划。该扩展没有反序列化入口，元数据恢复也保留可复制的逻辑树。
+
 外层 schema/输出及内部原 Join/聚合/Region 语义图同时检查，具体分桶、选中分区/完整 map 域、构造期 Job/固定读取生命周期见[唯一 owner](../rdd-core.md#native-general-range-input)。没有新 Coordinator、Stage 类型、Attempt 或恢复状态权威。本批仅源码交付，未编译/测试/review；协议往返、旧 Worker 拒绝和真实多 Stage 输入尚待运行验收。
 
 <a id="ordered-window-group-limit"></a>
