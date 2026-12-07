@@ -326,40 +326,10 @@ Range 证据包含边界生产身份、键方向/NULL 规则及桶顺序；仅�
 
 插入 Exchange 后默认清除输入顺序，重新推导父输出；随后满足局部排序要求。Range Exchange 本身不声明桶内已排序。相同前缀排序是否满足由方向、NULL/比较语义和局部读取保证共同判断，不跨越未证明的物化读取保序边界。
 
-## 独立的分布式 PP 优化器
+<a id="独立的分布式-pp-优化器"></a>
+## 分布式物理策略与必要准备
 
-优化器是 master 内可替换的编译期模块，通过 owned 物理计划及窄的证明接口接入正常规划链。它负责分布式实现选择，不拥有调度、Worker、Attempt、有效输出或恢复状态；不接管 DuckDB 的关系优化和任务内算法。独立指构建与依赖边界，不要求动态加载或复制一套类型/关系系统。
-
-按三个阶段接入。原生构造期间同步选择已证明的窗口候选、等值 Join 与非等值 Inner/Cross Join 的实现。左右子计划就绪后，Join 策略读取绑定后的输入与规模估计，桥接按选择构造实际节点并冻结原生区域。非等值保留侧连接按连接语义固定完整复制侧。构造完成后的 `log_physical_join_choices` 只读选择记录并输出诊断，必要准备直接消费已选节点。DraftPhysicalPlan 上选择 Hash 利用记录。必要准备及分区具体化完成后，选择已有 Exchange 的代表引用。Stage/Task 消费已选实现和布局。
-
-| 输入/输出 | 合同 |
-|---|---|
-| 基础物理计划 | 固定来源、PlanIdentity/SessionId、字段/端口/类型、原生 RegionRef 和结果合同；保留原生会话生命周期，不把连接或算子放入计划 |
-| 统计与物理事实 | 估计关联 OutputRef；未知不等于零。分布/顺序保证有独立证明，估计不能替代布局或内存预留 |
-| 配置与执行能力 | 独立开关、显式策略、阈值及原生可编码性约束；CLI 在组合层转换，不进入优化库 |
-| 原生证明服务 | 查询内同步借用的等价/资格证明，桥接层解释原生语义；不存入返回计划或 Task |
-| 物理选择输出 | 保持身份及计算合同的 DraftPhysicalPlan，附现有选择诊断；它不是 PreparedPhysicalPlan，仍须必要准备和校验 |
-| 复用选择输出 | 只读 PhysicalExchangeReusePlan；保留完整冻结图及引用方字段，代表引用不产生新的运行输出权威 |
-
-内部按职责分离：驱动负责顺序和配置；实现规则负责适用性与候选；属性服务复用 plan 的要求/保证/兼容判断；统计提供独立已知与未知信息；选择模块产生选定实现及原因。成本模型、候选管理和有预算搜索是扩展目标，未实现前不建立占位框架，也不宣称已比较全局代价。未来成本应包含必要 Exchange/Sort；最终必要准备和独立校验仍不依赖成本结果。
-
-规则不适用、估计未知或证明预算不足保留合法保守方案；取消传播，损坏图、字段丢失及合同违反报错，不能统一吞错回退。关闭可选规则不关闭输入要求、排序补齐、冻结核验或实际分区域检查。显式选择不因自动规则关闭而撤销。
-
-| 已有能力 | 决策与落实边界 |
-|---|---|
-| 初始广播 | 独立优化库提供选择，原生桥接在构造 Draft PP 时创建已选节点；保留大小阈值、合法侧、显式优先、未知回退及私有 codec 拒绝 |
-| 已有 Hash 分区利用 | 优化库按开关生成查询内节点/输出选择记录；plan 核对身份与准入，必要准备独立推导真实属性并满足要求；无选择记录采用保守准备 |
-| Exchange 复用 | 桥接分析计算等价；优化库选择代表；plan 强制验证来源/布局/字段/无环合同，Stage 展开重新验证 |
-| WindowGroupLimit | 桥接证明安全候选并提供查询内窗口编号、函数序号和上界；优化库按独立开关选择每窗口最小上界，桥接核对选择来自当次候选后构造区域，保留完整最终 Window/Filter |
-| 连续物理区域编译 | Stage 编译器按已选物理边界生成执行区域，不在 PP 搜索中猜测可融合性 |
-| AQE coalesce | 保留运行时修订入口；未来可复用选择组件，安装和输出权威仍归既有运行时 |
-| Range/聚合阶段 | 保留当前显式实现选择及状态合同；不把实现能力描述成自动成本搜索 |
-
-Join 的路由键是左右有序对应的键元组。每个键位置的类型与比较域须兼容，两侧使用同一 Hash 合同及桶域；重复键 occurrence 不单边去重。实际路由在 Shuffle 批次边界组合原生 Hash，局部 Join 保留完整谓词。复合元组的构造和编码合同见[优化器参考](../reference/optimizer-framework.md#join-的复合等值键路由)，单键沿用选择不自动授予复合布局跨算子沿用。
-
-Hash 复用选择记录准入已有 PartitionLocal / 非 FULL HashJoin / 单键合法 BroadcastJoin / 普通Hash Window、普通DISTINCT/Set及普通分组聚合的输出，以及HashJoin/普通分组聚合消费者，携带 PlanIdentity/SessionId。`retained_outputs` 表示允许省略额外 Exchange 的输出范围，不控制属性推导，也不提供可直接信任的分区保证。必要准备始终从真实节点及子输入推导、保留属性；未选消费者或不在已支持证明路径上的输入仍保留保守 Exchange，未知或不兼容输入补必要 Exchange。SharedBoundary/SharedRead 的真实属性照常保存，但跨该边界省略下游 Exchange 的原生证明尚未接通，不能据属性存在就绕过该围栏。已有 Exchange 布局可以直接满足兼容要求。关闭可选规则不隐藏已知属性、不撤销已有 Exchange 或关闭必要校验。
-
-合法 BroadcastJoin 仅传递探测侧输出中仍可见、类型和比较语义一致的普通单键 Hash 布局及已有备选键，重绑到自身输出；不从连接条件新增 build 侧等价键，不保留顺序，不把 AQE bucket_groups 当普通 modulo 桶。其输入仍为 probe Any / build Broadcast，RDD 沿 probe 域展开。后续 HashJoin 省略 Exchange 时，Stage 编码带能力门禁的直接列来源，Broadcast 仅允许 probe 列；Worker 根据实际原生树重证 Join 的合法保留侧、直接列来源及类型，计划校验沿真实读取追溯桶归属。缺失或伪造证明仍拒绝，不以 PP 属性代替执行合同。HashJoin 的 LEFT/SEMI/ANTI 仅保留左侧，RIGHT/RIGHT_SEMI/RIGHT_ANTI 仅保留右侧；FULL 不保留多分区 Hash。片段版本和旧 Worker 拒绝边界见[Task 协议](../reference/protocols/task.md#保留侧-join-血缘格式50--task61)。复合HashJoin经格式60/Task71接通，复合Broadcast与AQE桶组仍不进入跨计算省交换，见[Task71](../reference/protocols/task.md#task71复合-hash-join-沿用)。 固定 DuckDB 可能在等值连接后只投影 build 键、删除原 probe 键；即使业务表达式原先引用 probe，本规则也按实际 PP 输出保守处理，不据同名或逻辑等值冒认分区。测试区分该边界与使用另一列广播连接、原分区键仍可见的左右角色。
+SparkPlanner 选择分布式物理实现，QueryExecution 的准备规则满足输入分布和排序要求，再交 RDD、Stage 和 Task 展开。关闭可选规则后仍需合法计划，字段、完整输入域和计算资格校验始终执行。具体策略和准入见[Spark 物理计划参考](../reference/spark-plan.md)，规则实现见[优化器参考](../reference/optimizer-framework.md)。
 
 ### PP 职责与 Spark 对照审视
 
@@ -380,7 +350,7 @@ Hash 复用选择记录准入已有 PartitionLocal / 非 FULL HashJoin / 单键�
 
 Window 候选服务和选择器通过 plan 值合同交接；候选编号只在本次同步调用有效，不是持久身份。桥接保留表达式安全、Window 规格、直接键、投影绑定及 codec 证明，优化器不解释原生表达式。选择器只能返回已提供候选，每窗口至多一项；虚构窗口/函数/上界或重复选择报合同错误，无选择器不插入局部候选。生产组合层显式连接选择器并保留现有默认开启和最小上界首次命中语义，不新增 row_number 优先、统计收益门槛或 TopK 回退。选中局部候选仍需 Task/Worker 按真实树验证，线协议和完整域不变。
 
-正常路径为 build（窗口证明→选择回调→原生构造）→ 可选物理选择及 Hash 利用记录 → 必要 prepare → partition → 可选代表选择 → 强制校验及 stage。组合层显式调用优化库；基础 plan、必要准备、RDD/Stage、桥接和运行时不反向依赖优化库，因此可以省略或替换选择入口。独立优化测试仅链接优化库和计划基础；执行行为沿生产组合链验证。实际构建接口与范围见[优化器参考](../reference/optimizer-framework.md#独立-pp-优化模块)。
+正常路径为 build（窗口证明→选择回调→原生构造）→ 可选物理选择及 Hash 利用记录 → 必要 prepare → partition → 可选代表选择 → 强制校验及 stage。物理策略与必要准备沿 Spark 规划链交接，原生片段只负责计算资格和任务局部实现。实际构建接口与范围见[优化器参考](../reference/optimizer-framework.md)。
 
 开源对照固定 Spark v4.0.1：实际读取 `JoinSelectionHelper.getBroadcastBuildSide/canBroadcastBySize/getSmallerSide` 和 `JoinSelectionHelperSuite`，`ReuseExchangeAndSubquery.apply` 和 `ReuseExchangeAndSubquerySuite`，`EnsureRequirements.ensureDistributionAndOrdering`；Hash/Window 拆分另读其满足/共同分区分支、`PlannerSuite` 分区反例，以及 `InferWindowGroupLimit.apply/extractLimits` 和 `InferWindowGroupLimitSuite` 的开关、AND 上界、同规格多排名及不支持函数反例。采用选择与要求补齐分离、独立开关、原输出映射及已有边界复用；沿用本项目 DuckDB 类型、文件 Broadcast、查询内原生证明和独立合同校验，不导入 JVM 运行时、完整 Catalyst 规范化或新的恢复机制。未运行上游测试；完整成本搜索、AQE 和调度恢复不属于这次源码检查范围。
 

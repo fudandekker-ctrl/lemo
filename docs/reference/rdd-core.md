@@ -1125,7 +1125,7 @@ EP将已有Window colocation内部helper复用于受资格的聚合分组输入�
 
 routing_keys缺省时保旧hash宽度前缀语义，不推断任意子集；显式R非空且属于G，hash为空时不得携R。冻结节点等价性、参数校验及物理输入要求均消费新字段。单分区普通完整输入无需合成Hash witness；其G仍完整传入native qualification。真实Sort→Hash Shuffle沿原direct_hash_input边界；继承Window/Join/聚合分布保持实际即时computed cutoff。
 
-**分布与完整消费。** 保源EnsureRequirements的实际query配置：`requireAllClusterKeys=false`时Hash(A)可满足Clustered(A,B)/(B,A)，true时消费源规则实际准备的完整Hash，不改默认配置、不强加Shuffle。binding按捕获配置核实际R⊆G或精确元组，并重核真实属性身份。物理要求以R和真实Hash ABI/桶认证，输出只透传真实Hash(R)。新显式路由域的native body及Master factory codec request用完整G；composite-window资格由G宽度决定，即使R只有一项也不降为单键体。缺省字段的legacy factory/physical_session_encode仍保旧prefix及Single请求，不改变未在本入口认证的旧资格；global→grouped Single非空G由RDD compiler按冻结actual/layout严格核真实native完整元组，完整读域仍由EP证明。
+**分布与完整消费。** 保源EnsureRequirements的实际query配置：`requireAllClusterKeys=false`时Hash(A)可满足Clustered(A,B)/(B,A)，true时消费源规则实际准备的完整Hash，不改默认配置、不强加Shuffle。binding按捕获配置核实际R⊆G或精确元组，并重核真实属性身份。物理要求以R和真实Hash ABI/桶认证，输出只透传真实Hash(R)。新显式路由域的native body及Master factory codec request用完整G；composite-window资格由G宽度决定，即使R只有一项也不降为单键体。global→grouped Single非空G由RDD compiler按冻结actual/layout严格核真实native完整元组，完整读域仍由EP证明。
 
 EP仅新增Window专属colocation证明，Join等原exact tuple helper不放宽。直接Hash叶子读取真实有序R，要求每项存在于映射G，再交原exact tuple核验。Narrow沿Worker可重证的output_lineage按真实source port映射可追踪G，完整R须从一个真实来源追到叶端；额外G无需路由lineage，但不能拿它补缺失R。每个实际读输入保持同桶域，preserves_bucket及原emitted/read_blocks唯一/完整覆盖继续检查。未知来源、错桶/端口、缺路由拒绝；Single仍须完整输入。format89候选继续原单键完整Hash身份投影证明，不泛化候选截断资格。Worker fragment_partition/fragment_restore与lineage重算未放松。
 

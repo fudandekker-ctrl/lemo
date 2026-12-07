@@ -5,11 +5,11 @@ if(BUILD_TESTING)
   foreach(fixture_user IN ITEMS
     protocol_wire_fixture  worker_execution_test shuffle_materialization_test
     master_control_test  cluster_service_fixture cluster_registry_test
-    hdfs_test hdfs_result_test aggregate_contract_fixture scan_test 
+    hdfs_test hdfs_result_test aggregate_contract_fixture scan_test
     native_job_test stage_statistics_test dataset_test  native_query_test
       typed_execution_test
        task_test scheduler_test
-    network_test  
+    network_test
   )
     if(TARGET ${fixture_user})
       target_link_libraries(${fixture_user} PRIVATE lemo_test_expression_builders)

@@ -926,7 +926,7 @@ LeftSingle 对应 native SINGLE，完整 ON 仍在 JoinCondition 内。固定 `H
 
 不能将全部 BNLJ 组合直接降低成上述局部 join：固定 `defaultJoin:300–351` 对 FullOuter、LeftOuter+BuildLeft、RightOuter+BuildRight 将 streamed 匹配输出与全局未匹配 broadcast 输出 union；`getMatchedBroadcastRowsBitSetRDD:366–387` 每分区计算匹配集，随后 reduce/fold。BuildLeft 的 Semi/Anti/Existence 也依赖全流式输入的匹配信息，或无条件时的 executeTake(1) 全局存在性判定。每 Task 自行输出未匹配 broadcast 行会产生重复/错误结果，不能通过给整个 SQL 加 Gather 代替源机制。
 
-这些组合在 Spark RDD 接缝仍明确拒绝。另一原生物理路径已有 `physical_session_rewrite.cpp::partitioned_full_join` 的编号 build、身份匹配支路、Distinct/Anti/Union 及既有共享生产者恢复；它不等于本接缝已接通。拟复用范围、左右绑定、相位依赖、证据和待确认边界统一见 [FullOuter 广播接入方案](../design/distributed-execution.md#full-outer-broadcast-proposal)。数据/摘要的计算、读写和序列化仍由 DuckDB/Shuffle 拥有，不在 planner/Master 中新增逐行谓词或通用 row serde。
+这些组合在 Spark RDD 接缝仍明确拒绝。拟复用范围、左右绑定、相位依赖、证据和待确认边界统一见 [FullOuter 广播接入方案](../design/distributed-execution.md#full-outer-broadcast-proposal)。数据/摘要的计算、读写和序列化仍由 DuckDB/Shuffle 拥有，不在 planner/Master 中新增逐行谓词或通用 row serde。
 
 BuildRight keyless Existence/LeftSingle 虽可按流式分区独立判断，固定 native Any/blockwise 路径不支持 MARK/SINGLE，目前另以明确资格错误拒绝；已有 equi-mark/single 降低不能外推为任意 ON 的 keyless 实现。LeftSingle+BuildLeft 按源执行分派本身不合法，单独拒绝。完整节点定义不等于全部执行模式已闭合。
 
