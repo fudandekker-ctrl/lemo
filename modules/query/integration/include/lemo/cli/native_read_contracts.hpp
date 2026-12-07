@@ -21,6 +21,7 @@
 #include "lemo/execution/columnar/cached_batch_serializer.hpp"
 #include "lemo/execution/datasources/v2/cache_table_command_host.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/analysis/relation_resolution.hpp"
 #include "lemo/execution/spark_planner.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
 
@@ -62,6 +63,8 @@ struct NativeReadSessionOptions {
     execution::PlanningBorrow<const execution::datasources::v2::CacheTableCommandHost> cache_command_host;
     execution::PlanningBorrow<const execution::datasources::v2::DistributionAndOrderingResolution> write_resolution;
     execution::PlanningBorrow<const execution::command::ViewCommandHost> view_host;
+    using ViewLookup = catalyst::RelationResolutionSettings::LookupPersistentView;
+    ViewLookup persistent_view_lookup;
     using StoredRules = typename catalyst::FieldCodec<LogicalRules>::Stored;
     using StoredChecks = typename catalyst::FieldCodec<ExtendedChecks>::Stored;
     using Stored = std::tuple<execution::SparkPlannerSettings::Stored,
@@ -74,7 +77,7 @@ struct NativeReadSessionOptions {
         cppgc::Member<const execution::columnar::CacheRuntime>, cppgc::Member<const execution::columnar::CachedBatchSerializer>,
         cppgc::Member<const execution::CacheManagerHost>, cppgc::Member<const execution::datasources::v2::CacheTableCommandHost>,
         cppgc::Member<const execution::datasources::v2::DistributionAndOrderingResolution>,
-        cppgc::Member<const execution::command::ViewCommandHost>>;
+        cppgc::Member<const execution::command::ViewCommandHost>, catalyst::FieldCodec<ViewLookup>::Stored>;
     Stored store(execution::PlanningOwnerAccess &) const;
     static NativeReadSessionOptions read(execution::PlanningOwnerAccess &, const Stored &);
 };

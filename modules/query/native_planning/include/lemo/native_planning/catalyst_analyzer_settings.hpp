@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
+#include "lemo/catalyst/analysis/relation_resolution.hpp"
 #include "lemo/catalyst/analysis/analyzer.hpp"
 #include "lemo/catalyst/planning_sql_conf.hpp"
 #include "lemo/native_planning/planning_connection.hpp"
@@ -35,5 +36,6 @@ catalyst::AnalyzerSettings make_native_read_analyzer_settings(
     catalyst::PlanningBorrow<const catalyst::HintErrorHandler>,
     catalyst::NativeSQLConfLease,
     catalyst::PlanningClosure<bool(const std::string &, const std::string &)> names,
-    catalyst::PlanningBorrow<const catalyst::FunctionRegistry> internal_registry = {});
+    catalyst::PlanningBorrow<const catalyst::FunctionRegistry> internal_registry = {},
+    catalyst::RelationResolutionSettings::LookupPersistentView persistent_view_lookup = {});
 } // namespace lemo

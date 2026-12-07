@@ -128,6 +128,19 @@ std::optional<c::CatalogTable> load_metadata_view(const Endpoint &endpoint, cons
         definition, comment, collation, {}, false, true, {}, definition);
 }
 
+c::RelationResolutionSettings::LookupPersistentView make_metadata_view_lookup(
+        e::PlanningOwnerAccess &access, Endpoint endpoint, AuthorizeViewLookup authorize) {
+    if (!authorize || endpoint.host.empty() || endpoint.port == 0)
+        throw std::invalid_argument("view lookup requires metadata endpoint and read authorization");
+    using Capture = std::tuple<std::string, uint16_t, AuthorizeViewLookup>;
+    return c::RelationResolutionSettings::LookupPersistentView::make(access,
+        Capture{std::move(endpoint.host), endpoint.port, std::move(authorize)},
+        [](e::PlanningOwnerAccess &, const Capture &capture, const c::TableIdentifier &name) {
+            const auto authorized = std::get<2>(capture)(name);
+            return load_metadata_view({std::get<0>(capture), std::get<1>(capture)}, authorized, name);
+        });
+}
+
 MetadataViewCommandHost::Fields MetadataViewCommandHost::prepare(e::PlanningOwnerAccess &access,
         Endpoint endpoint, Authorize authorize) {
     if (!authorize) throw std::invalid_argument("view command host requires an authorization callback");

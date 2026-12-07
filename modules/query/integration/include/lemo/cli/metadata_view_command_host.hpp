@@ -1,6 +1,7 @@
 #pragma once
 
 #include "lemo/catalog/metadata_model.hpp"
+#include "lemo/catalyst/analysis/relation_resolution.hpp"
 #include "lemo/transport/endpoint.hpp"
 #include "lemo/execution/command/create_view_command.hpp"
 
@@ -18,6 +19,10 @@ struct AuthorizedViewWrite {
 // logical identity remains in the SessionCatalog naming domain.
 std::optional<catalyst::CatalogTable> load_metadata_view(const Endpoint &, const MetadataTable &authorized_view,
     const catalyst::TableIdentifier &logical_name);
+
+using AuthorizeViewLookup = catalyst::PlanningClosure<MetadataTable(const catalyst::TableIdentifier &)>;
+catalyst::RelationResolutionSettings::LookupPersistentView make_metadata_view_lookup(
+    execution::PlanningOwnerAccess &, Endpoint, AuthorizeViewLookup);
 
 enum class ViewWriteIntent { Create, CreateOrReplace, Alter };
 

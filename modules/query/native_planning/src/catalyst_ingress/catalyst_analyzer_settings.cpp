@@ -49,7 +49,8 @@ c::AnalyzerSettings make_native_read_analyzer_settings(
         c::PlanningBorrow<const c::HintErrorHandler> hint_error_handler,
         c::NativeSQLConfLease conf_lease,
         c::PlanningClosure<bool(const std::string &, const std::string &)> names,
-        c::PlanningBorrow<const c::FunctionRegistry> internal_registry) {
+        c::PlanningBorrow<const c::FunctionRegistry> internal_registry,
+        c::RelationResolutionSettings::LookupPersistentView persistent_view_lookup) {
     (void)connection_lease.get();
     const auto query_conf = conf_lease.get();
     if (!catalog_manager || !hint_error_handler || !names)
@@ -172,6 +173,7 @@ c::AnalyzerSettings make_native_read_analyzer_settings(
             return value->child();
         });
     c::RelationResolutionSettings relation_settings;
+    relation_settings.lookup_persistent_view = std::move(persistent_view_lookup);
     relation_settings.session_time_zone.clear();
     using TimestampBindings = std::tuple<decltype(result.single_pass_resolver.expression_types.bind_cast),
         c::ConstantEvaluator>;

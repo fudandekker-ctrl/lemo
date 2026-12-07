@@ -93,7 +93,7 @@ CollectMetricsExec、AggregatingAccumulator 的源生命周期归 `lemo_spark_ex
 
 Catalog 元信息值、错误、限制和原文本编解码归 `modules/catalog/model` 的 `metadata_model.hpp/.cpp` 与 `lemo_metadata_model`；原 `metadata_client.hpp` 兼容包含模型，仅再声明客户端，具体 RPC/错误映射归 `lemo_metadata_client`。模型不含 Endpoint、客户端或 transport；需要客户端的实现显式包含客户端头，按引用声明的头可前置声明客户端。独立 C++23 metadata 服务重新编译同一份模型源码，不与主工程跨工具链共享对象。
 
-持久视图命令的目录 RPC 适配归 `lemo_metadata_view_command_host`。入口向它提供授权与解析作用域，具体 RPC 由 `lemo_metadata_client` 承担。原生读取 Session 只持有命令宿主角色。
+持久视图命令的目录 RPC 适配归 `lemo_metadata_view_command_host`。入口向它提供写入授权与解析作用域，具体 RPC 由 `lemo_metadata_client` 承担。原生读取 Session 持有命令宿主角色及独立授权的持久视图查找闭包。
 
 旧自有 Catalog 与独立 Iceberg metadata 模型分别维护。[catalog_model.hpp](../../modules/catalog/model/include/lemo/catalog/catalog_model.hpp) 和 `lemo_catalog_model` 只提供原 CatalogSnapshot/CatalogCommit/PublishedFile/ReferenceIndex/WriteState 及冲突类型；[catalog.hpp](../../modules/catalog/metastore/include/lemo/catalog/catalog.hpp) 兼容包含模型并声明 SQLite CatalogStore，原 `lemo_catalog` 仅编译 store。CatalogClient 由 [catalog_client.hpp](../../modules/catalog/metastore/include/lemo/catalog/catalog_client.hpp) 和 `lemo_catalog_client` 提供，公开依赖模型和 endpoint；[catalog_rpc_service.hpp](../../modules/catalog/metastore/include/lemo/catalog/catalog_rpc_service.hpp) 只声明 RPC 宿主，`lemo_catalog_rpc` 私有链接 store 和 transport。二者共用一份私有 catalog_wire.cpp 中的原 protobuf 转换；客户端调用、服务处理、状态/异常映射及字段均未改变。旧 catalog_service.hpp 保留兼容聚合包含，生产消费者和夹具改为显式消费实际角色；只使用客户端不再连带 SQLite store 或服务实现。
 

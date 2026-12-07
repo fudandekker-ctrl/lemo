@@ -1,4 +1,5 @@
 #include "lemo/cli/metadata_view_command_host.hpp"
+#include "lemo/catalyst/analysis/unresolved_catalog_relations.hpp"
 #include "lemo/execution/command/executed_command_exec.hpp"
 #include "lemo/execution/command_result.hpp"
 #include "lemo/execution/command/resolve_view_commands.hpp"
@@ -119,16 +120,26 @@ Rows drain(const std::shared_ptr<Iterator<d::DataChunk>> &iterator) {
 // builtin registry is fabricated. The test fails if bound read requests one.
 class Catalog final : public c::SessionCatalog {
     friend struct c::NodeFactory<Catalog>;
-    using GCArgs = BaseGCArgs;
-    static GCArgs prepare(e::PlanningOwnerAccess &access) { return prepare_base(access); }
+    struct GCArgs { BaseGCArgs base; bool knows_temp_views; };
+    static GCArgs prepare(e::PlanningOwnerAccess &access, bool knows_temp_views = false) {
+        return {prepare_base(access), knows_temp_views};
+    }
 public:
-    Catalog(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : SessionCatalog(access, std::move(args)) {}
+    Catalog(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : SessionCatalog(access, std::move(args.base)), knows_temp_views_(args.knows_temp_views) {}
+    std::optional<Borrow<c::TemporaryViewRelation>> get_raw_local_or_global_temp_view(
+            const std::vector<std::string> &name) const override {
+        if (knows_temp_views_) return {};
+        return SessionCatalog::get_raw_local_or_global_temp_view(name);
+    }
     mutable int namespace_calls = 0;
     std::string get_current_database() const override { ++namespace_calls; throw c::UnsupportedAnalysisPath("fixture has no namespace"); }
     void set_current_database(const std::string &) const override { throw c::UnsupportedAnalysisPath("fixture has no namespace mutation"); }
     void set_current_database_with_name_check(const std::string &, const std::function<void(const std::string &)> &) const override {
         throw c::UnsupportedAnalysisPath("fixture has no namespace mutation");
     }
+private:
+    const bool knows_temp_views_;
 };
 class Plugin final : public c::CatalogPlugin {
     friend struct c::NodeFactory<Plugin>;
@@ -401,6 +412,38 @@ void analyzer_session_extensions(const Directory &directory) {
     } catch (const MetadataError &error) {
         check(error.code == MetadataErrorCode::PermissionDenied, "authorization must fail before catalog I/O");
     }
+    const auto denied_lookup = make_metadata_view_lookup(access, Endpoint{"127.0.0.1", 1},
+        AuthorizeViewLookup::make(access, std::tuple<>{},
+            [](e::PlanningOwnerAccess &, const std::tuple<> &, const c::TableIdentifier &name) -> MetadataTable {
+                check(name == c::TableIdentifier("v", "db", "spark_catalog"), "view read authorizer receives the full identity");
+                throw MetadataError(MetadataErrorCode::PermissionDenied, "view read denied by fixture");
+            }));
+    try {
+        (void)denied_lookup(c::TableIdentifier("v", "db", "spark_catalog"));
+        throw std::runtime_error("unauthorized view lookup reached metadata");
+    } catch (const MetadataError &error) {
+        check(error.code == MetadataErrorCode::PermissionDenied, "view read authorization must precede metadata I/O");
+    }
+    NativeReadSessionOptions alter_options;
+    alter_options.view_host = view_host;
+    alter_options.persistent_view_lookup = NativeReadSessionOptions::ViewLookup::make(access, std::tuple<>{},
+        [](e::PlanningOwnerAccess &, const std::tuple<> &, const c::TableIdentifier &name) -> std::optional<c::CatalogTable> {
+            check(name == c::TableIdentifier("v", "db", "spark_catalog"),
+                "persistent view lookup uses the resolved catalog, namespace and object");
+            return c::CatalogTable(name, c::CatalogTableType::VIEW, c::CatalogStorageFormat{}, c::PlanSchema{},
+                {}, {}, {}, "", 0, 0, "", {}, {}, {}, {}, {}, {}, false, true, {}, {});
+        });
+    const auto view_catalog = make<c::CatalogManager>(make<Plugin>(), make<Catalog>(true));
+    const auto alter_session = NativeReadSession::create(access, owner.connection, view_catalog, owner.hints,
+        owner.conf_lease, owner.extensions, owner.backend, owner.diagnostics,
+        NativeReadCachePolicy::DisabledRegistration, alter_options);
+    const auto alter_target = make<c::UnresolvedView>(std::vector<std::string>{"spark_catalog", "db", "v"}, "ALTER VIEW", true);
+    const auto alter_declaration = make<c::AlterViewAs>(alter_target, "SELECT 1", query_body);
+    const auto analyzed_alter = access.cast<const e::command::AlterViewAsCommand>(
+        alter_session->execute_plan(alter_declaration)->analyzed());
+    check(analyzed_alter && analyzed_alter->is_analyzed() &&
+        analyzed_alter->name() == c::TableIdentifier("v", "db", "spark_catalog"),
+        "ALTER VIEW AS is analyzed through the supplied persistent metadata lookup");
     auto trace = make<AnalyzerExtensionTrace>();
     auto options = analyzer_extension_options(trace);
     auto restored = NativeReadSessionOptions::read(access, options.store(access));

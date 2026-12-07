@@ -110,6 +110,11 @@ std::optional<LogicalPlan::Ptr> RelationResolution::resolve_relation(
     cache->insert_or_assign(key, loaded);
     return tag_for_connect(std::move(loaded));
 }
+std::optional<CatalogTable> RelationResolution::lookup_persistent_view(const TableIdentifier &name) const {
+    const auto lookup = settings().lookup_persistent_view;
+    if (lookup) return lookup(name);
+    return v1_session_catalog()->lookup_persistent_view(name);
+}
 std::optional<PlanningBorrow<const TemporaryViewRelation>> RelationResolution::lookup_temp_view(
         const std::vector<std::string> &parts) const {
     const auto &context = AnalysisContext::get()->values();

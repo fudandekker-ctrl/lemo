@@ -149,14 +149,14 @@ c::LogicalPlan::Ptr view_command_definition(const c::LogicalPlan::Ptr &plan,
 
 c::AnalyzerSettings analyzer_settings(NativeReadConnectionAttachment connection,
         e::PlanningBorrow<const c::CatalogManager> catalog, e::PlanningBorrow<const c::HintErrorHandler> hints,
-        NativeReadSQLConfAttachment conf, bool view_commands) {
+        NativeReadSQLConfAttachment conf, bool view_commands, NativeReadSessionOptions::ViewLookup view_lookup) {
     const auto sensitive = conf.get()->case_sensitive_analysis();
     auto access = e::CurrentAccess::get();
     auto names = c::PlanningClosure<bool(const std::string &, const std::string &)>::make(access, std::tuple<bool>{sensitive},
         [](e::PlanningOwnerAccess &, const std::tuple<bool> &state, const std::string &left, const std::string &right) {
             return std::get<0>(state) ? left == right : duckdb::Identifier(left) == duckdb::Identifier(right);
         });
-    auto settings = make_native_read_analyzer_settings(access, std::move(connection), catalog, hints, std::move(conf), std::move(names));
+    auto settings = make_native_read_analyzer_settings(access, std::move(connection), catalog, hints, std::move(conf), std::move(names), {}, std::move(view_lookup));
     if (!view_commands) return settings;
 
     auto services = settings.resolution_services->values();
@@ -234,7 +234,8 @@ NativeReadSessionOptions::Stored NativeReadSessionOptions::store(e::PlanningOwne
         c::FieldCodec<ExtendedChecks>::store(access, extended_check_rules),
         access.member(scalar_subquery_runtime), access.member(in_subquery_runtime),
         access.member(cache_runtime), access.member(cache_serializer), access.member(cache_host), access.member(cache_command_host),
-        access.member(write_resolution), access.member(view_host)};
+        access.member(write_resolution), access.member(view_host),
+        c::FieldCodec<ViewLookup>::store(access, persistent_view_lookup)};
 }
 NativeReadSessionOptions NativeReadSessionOptions::read(e::PlanningOwnerAccess &access, const Stored &stored) {
     return {e::SparkPlannerSettings::read(access, std::get<0>(stored)),
@@ -249,7 +250,8 @@ NativeReadSessionOptions NativeReadSessionOptions::read(e::PlanningOwnerAccess &
         access.local(std::get<9>(stored)), access.local(std::get<10>(stored)),
         access.local(std::get<11>(stored)), access.local(std::get<12>(stored)),
         access.local(std::get<13>(stored)), access.local(std::get<14>(stored)),
-        access.local(std::get<15>(stored)), access.local(std::get<16>(stored))};
+        access.local(std::get<15>(stored)), access.local(std::get<16>(stored)),
+        c::FieldRead<c::FieldCodec<ViewLookup>::Stored>::read(access, std::get<17>(stored))};
 }
 e::PlanningBorrow<const e::adaptive::AdaptiveRulesHolder> NativeReadSession::adaptive_rules_holder() const {
     auto holder = c::CurrentAccess::get().local(std::get<4>(fields_.get<7>()));
@@ -395,7 +397,7 @@ NativeReadSession::GCArgs NativeReadSession::prepare(e::PlanningOwnerAccess &acc
     if (!options.in_subquery_runtime)
         options.in_subquery_runtime = c::NodeFactory<NativeInSubqueryRuntime>::make(access, connection);
     auto analyzer = c::NodeFactory<ReadAnalyzer>::make(access, catalog,
-        analyzer_settings(connection, catalog, hints, conf, bool(options.view_host)), options);
+        analyzer_settings(connection, catalog, hints, conf, bool(options.view_host), options.persistent_view_lookup), options);
     auto optimizer_settings = make_native_read_optimizer_settings(access, connection, catalog, hints, conf);
     if (options.view_host) {
         using Validator = decltype(optimizer_settings.validate_read_plan);

@@ -53,7 +53,7 @@ LogicalPlan::Ptr lookup_ddl_target(const RelationResolution &relations,
     const auto &names = identifier->name_space();
     if (session_catalog && names.size() == 1) {
         const TableIdentifier requested(identifier->name(), names.front(), catalog->name());
-        if (const auto view = relations.v1_session_catalog()->lookup_persistent_view(requested)) {
+        if (const auto view = relations.lookup_persistent_view(requested)) {
             const auto &name = view->identifier;
             if (view->table_type != CatalogTableType::VIEW || !name.database ||
                     !relations.matches_name(*name.database, names.front()) ||
