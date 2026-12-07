@@ -714,11 +714,13 @@ SparkPlan::Ptr prepare_native_grouped_final_inputs(const SparkPlan::Ptr &plan) {
                 access.cast<const SortExec>(source)) {
             source = source->children()[0];
         }
-        if (!access.cast<const joins::SortMergeJoinExec>(source)) return {};
+        const auto join = access.cast<const joins::SortMergeJoinExec>(source);
+        if (!join) return {};
+        // Ordinary Inner SMJ publishes routing-key lineage through the
+        // inherited Partial/local Final keyed chain. Other Join variants keep
+        // their existing materialized proof boundary.
+        if (access.cast<const c::Inner>(join->join_type())) return {};
 
-        // The ordered Join fragment certifies its input routes, but does not
-        // publish output field lineage. Re-establish the Final's grouped
-        // distribution through the ordinary requirements Exchange.
         SparkPlan::Ptr input = c::NodeFactory<exchange::ShuffleExchangeExec>::make(access,
             route, partial, exchange::ShuffleOrigin::ENSURE_REQUIREMENTS);
         const auto ordering = node->required_child_ordering().at(0);

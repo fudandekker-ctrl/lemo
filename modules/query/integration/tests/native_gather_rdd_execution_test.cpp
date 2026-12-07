@@ -18,6 +18,7 @@
 #include "lemo/common/cancelled.hpp"
 #include "../../execution/tests/native_query_services_fixture.hpp"
 #include "lemo/spark_task/native_rdd_planning.hpp"
+#include "lemo/spark_task/native_rdd_planning_bindings.hpp"
 #include "lemo/cli/native_read_planning.hpp"
 #include "lemo/cli/native_read_session.hpp"
 #include "lemo/native_planning/catalyst_query.hpp"
@@ -1018,21 +1019,30 @@ void run_cbo_join(const Directory &directory,DuckDBExecutor &oracle,const TableD
     std::cout<<"CBO three-source off/on/unknown plus on replay: 4 executions, "<<total_selected<<" selected Tasks\n";
 }
 
+struct ComputedMergeCase {
+    bool aggregate = false;
+    bool different_key = false;
+    bool empty = false;
+    bool grouped_final = false;
+    bool cleanup_off = false;
+    bool left_outer = false;
+};
 // Reuse the ordinary MERGE-hint planner and the real fixed-source/Worker path.
 Built compile_computed_merge(const TableDefinition &left, const TableDefinition &right,
-        bool aggregate, bool different_key, bool empty, bool owner_call = false) {
+        const ComputedMergeCase &scenario, bool owner_call = false) {
     if (!owner_call) {
         e::PlanningHeapHost host;
         std::optional<Built> result;
         host.invoke([&](e::PlanningOwnerAccess &) {
             auto binding = util::ThreadContext::bind_root();
-            result.emplace(compile_computed_merge(left, right, aggregate, different_key, empty, true));
+            result.emplace(compile_computed_merge(left, right, scenario, true));
         });
         host.collect();
         host.close();
         result->owner_closed = true;
         return std::move(*result);
     }
+    const auto [aggregate, different_key, empty, grouped_final, cleanup_off, left_outer] = scenario;
     auto access = e::CurrentAccess::get();
     auto runtime = NativePlanningRuntime::create_native_safe();
     auto context = NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
@@ -1049,6 +1059,15 @@ Built compile_computed_merge(const TableDefinition &left, const TableDefinition 
     options.planner.join_selection.join_selection.num_shuffle_partitions = 4;
     options.preparations.requirements.num_shuffle_partitions = 4;
     options.preparations.requirements.default_num_shuffle_partitions = 4;
+    if (cleanup_off) {
+        options.preparations.remove_redundant_projects = false;
+        options.preparations.ordering_aware_limit_offset = false;
+        options.preparations.replace_hash_with_sort_aggregate = false;
+        options.preparations.remove_redundant_sorts = false;
+        options.preparations.remove_redundant_window_group_limits = false;
+        options.preparations.optimize_out_repartition = false;
+        options.preparations.exchange_reuse = false;
+    }
     auto session = NativeReadSession::create(access, connection_owner, make_bound_native_read_catalog(access),
         make<Hints>(), c::NativeSQLConfLease::acquire(conf), make<sql::ExperimentalMethods>(),
         make<NativeSparkPlanRDDBackend>(NativePlanningServicesAttachment::from(c::qualify_native(services))),
@@ -1071,28 +1090,39 @@ Built compile_computed_merge(const TableDefinition &left, const TableDefinition 
         auto &child = query.native_blocks[0];
         child.inputs.push_back({2, 0, "r", right.schema});
         child.joins.push_back({2, 0, 0, NativeJoinKind::Inner, {}});
-        child.joins.push_back({0, 1, 2, NativeJoinKind::Inner,
+        child.joins.push_back({0, 1, 2, left_outer ? NativeJoinKind::Left : NativeJoinKind::Inner,
             comparison_expression("=", key, bind_column(2, "r", right.schema, "key"))});
         child.join_root = 3;
         test::query_outputs(query, {{"key", key}, {"value", bind_column(2, "r", right.schema, "value")}});
     }
-    query.native_blocks[0].parent = 2;
-    const auto child_schema = query.native_blocks[0].output_schema;
-    NativeQueryBlock outer;
-    outer.inputs = {{0, 1, "d", child_schema}, {2, 0, "r", right.schema}};
-    outer.joins = {{1, 0, 0, NativeJoinKind::Inner, {}}, {2, 0, 0, NativeJoinKind::Inner, {}},
-        {0, 1, 2, NativeJoinKind::Inner, comparison_expression("=",
-            bind_column(1, "d", child_schema, different_key ? "value" : "key"),
-            bind_column(2, "r", right.schema, "key"))}};
-    outer.join_root = 3;
-    outer.projections = {{"key", bind_column(1, "d", child_schema, "key")},
-        {"value", bind_column(1, "d", child_schema, "value")},
-        {"right_value", bind_column(2, "r", right.schema, "value")}};
-    for (const auto &projection : outer.projections)
-        outer.output_schema.push_back({uint32_t(outer.output_schema.size() + 1), projection.name,
-            projection.expression->type, projection.expression->nullable});
-    query.native_blocks.push_back(std::move(outer));
-    query.native_root = 2;
+    if (grouped_final) {
+        check(!aggregate, "grouped Final fixture requires the actual Join as its input");
+        auto &child = query.native_blocks[0];
+        const auto group = different_key ? bind_column(2, "r", right.schema, "value") : key;
+        child.aggregation = true;
+        child.groups = {group};
+        child.aggregates = {{"count_star", {TypeKind::BigInt}, {}}};
+        test::query_outputs(query, {{"key", group},
+            {"value", test::aggregate_reference({TypeKind::BigInt}, 1, false)}});
+    } else {
+        query.native_blocks[0].parent = 2;
+        const auto child_schema = query.native_blocks[0].output_schema;
+        NativeQueryBlock outer;
+        outer.inputs = {{0, 1, "d", child_schema}, {2, 0, "r", right.schema}};
+        outer.joins = {{1, 0, 0, NativeJoinKind::Inner, {}}, {2, 0, 0, NativeJoinKind::Inner, {}},
+            {0, 1, 2, NativeJoinKind::Inner, comparison_expression("=",
+                bind_column(1, "d", child_schema, different_key ? "value" : "key"),
+                bind_column(2, "r", right.schema, "key"))}};
+        outer.join_root = 3;
+        outer.projections = {{"key", bind_column(1, "d", child_schema, "key")},
+            {"value", bind_column(1, "d", child_schema, "value")},
+            {"right_value", bind_column(2, "r", right.schema, "value")}};
+        for (const auto &projection : outer.projections)
+            outer.output_schema.push_back({uint32_t(outer.output_schema.size() + 1), projection.name,
+                projection.expression->type, projection.expression->nullable});
+        query.native_blocks.push_back(std::move(outer));
+        query.native_root = 2;
+    }
     auto logical = build_catalyst_query(*connection, query,
         make_native_fixed_read_builder(access, {{"computed_left", left}, {"computed_right", right}}));
     const auto public_output = logical->output();
@@ -1109,19 +1139,42 @@ Built compile_computed_merge(const TableDefinition &left, const TableDefinition 
     const auto view = qe->to_rdd();
     auto root = cast<NativeBatchPlanningRDD>(cast<e::SQLPlanningRDD>(view)->sql_rdd());
     while (const auto narrow = cast<NativeNarrowPlanningRDD>(root)) root = narrow->parent();
-    const auto join = cast<NativeJoinPlanningRDD>(root);
-    check(join && cast<e::joins::SortMergeJoinExec>(join->region()),
-        "computed consumer must be an actual SortMergeJoin RDD");
-    join->validate_inputs();
-    check(join->computed_input(false) == !different_key && !join->computed_input(true),
-        "same-key SMJ must retain its computed parent; a changed key must receive a real Shuffle");
-    if (!different_key) {
-        auto parent = join->left_input();
-        while (const auto narrow = cast<NativeNarrowPlanningRDD>(parent)) parent = narrow->parent();
-        check(aggregate ? bool(cast<NativeAggregatePlanningRDD>(parent)) : bool(cast<NativeJoinPlanningRDD>(parent)),
-            "computed SMJ must retain the actual aggregate or inner Join computation");
-        check(parent->get_num_partitions() == join->get_num_partitions(),
-            "computed SMJ changed its parent's reducer domain");
+    if (grouped_final) {
+        const auto final = cast<NativeAggregatePlanningRDD>(root);
+        check(bool(final), "Join grouping must retain its actual aggregate consumer");
+        const auto phase = final->phase_binding();
+        const bool complete = phase->phase() == c::AggregateMode::Complete;
+        const bool local = !different_key && !left_outer;
+        check(complete ? local && !cleanup_off : phase->phase() == c::AggregateMode::Final,
+            "only the existing optional sorted rewrite may replace local Partial/Final with Complete");
+        if (!complete)
+            check(bool(phase->local_partial_producer()) == local,
+                "only a co-located Inner SMJ grouping may keep the actual local Partial producer");
+        if (local) {
+            check(phase->inherits_group_hash(),
+                "local aggregation must preserve its complete grouped Hash certificate");
+            auto input = complete ? final->parent() : phase->local_partial_producer()->parent();
+            while (const auto narrow = cast<NativeNarrowPlanningRDD>(input)) input = narrow->parent();
+            const auto producer = cast<NativeJoinPlanningRDD>(input);
+            check(producer && cast<e::joins::SortMergeJoinExec>(producer->region()) &&
+                input->get_num_partitions() == final->get_num_partitions(),
+                "local Partial/Final must retain the actual same-domain SMJ producer");
+        }
+    } else {
+        const auto join = cast<NativeJoinPlanningRDD>(root);
+        check(join && cast<e::joins::SortMergeJoinExec>(join->region()),
+            "computed consumer must be an actual SortMergeJoin RDD");
+        join->validate_inputs();
+        check(join->computed_input(false) == !different_key && !join->computed_input(true),
+            "same-key SMJ must retain its computed parent; a changed key must receive a real Shuffle");
+        if (!different_key) {
+            auto parent = join->left_input();
+            while (const auto narrow = cast<NativeNarrowPlanningRDD>(parent)) parent = narrow->parent();
+            check(aggregate ? bool(cast<NativeAggregatePlanningRDD>(parent)) : bool(cast<NativeJoinPlanningRDD>(parent)),
+                "computed SMJ must retain the actual aggregate or inner Join computation");
+            check(parent->get_num_partitions() == join->get_num_partitions(),
+                "computed SMJ changed its parent's reducer domain");
+        }
     }
     auto compiled = lower_native_rdd_execution(view, {p::PlanId(192), 0}, p::SessionId(193));
     check(compiled.query.validation && !compiled.query.stages.empty(),
@@ -1153,7 +1206,7 @@ void run_computed_merge(const Directory &directory, DuckDBExecutor &oracle,
         size_t compatible_exchanges = 0;
         for (unsigned mode : {0U, 1U, 2U}) {
             const bool different_key = mode == 1, empty = mode == 2;
-            const auto built = compile_computed_merge(left, right, aggregate, different_key, empty);
+            const auto built = compile_computed_merge(left, right, ComputedMergeCase{aggregate, different_key, empty});
             check(built.owner_closed && built.runtime.expired(),
                 "computed SMJ artifact retained its planning owner");
             size_t exchanges = 0;
@@ -1204,6 +1257,59 @@ void run_computed_merge(const Directory &directory, DuckDBExecutor &oracle,
                 check(attempts == declared && selected.size() == built.execution.query.stages.size(),
                     "computed SMJ dispatched an undeclared selected Task");
             }
+        }
+    }
+    for (unsigned mode : {0U, 1U, 2U, 3U, 4U}) {
+        ComputedMergeCase scenario;
+        scenario.grouped_final = true;
+        scenario.cleanup_off = mode != 0;
+        scenario.empty = mode == 2;
+        scenario.different_key = mode == 3;
+        scenario.left_outer = mode == 4;
+        const auto built = compile_computed_merge(left, right, scenario);
+        check(built.owner_closed && built.runtime.expired(),
+            "SMJ grouped Final artifact retained its planning owner");
+        size_t exchanges = 0;
+        for (const auto &stage : built.execution.query.stages)
+            for (const auto &exchange : stage.exchanges) {
+                check(exchange.kind == ExchangeKind::Hash,
+                    "SMJ grouped Final inserted an unrelated Exchange");
+                ++exchanges;
+            }
+        check(exchanges == (scenario.different_key || scenario.left_outer ? 3U : 2U),
+            "Inner SMJ must retain two input Shuffles; incompatible grouping and outer Join retain Final materialization");
+        const std::string group = scenario.different_key ? "r.value" : "l.key";
+        const auto expected = "SELECT " + group + ",count(*) FROM " + left_sql + " l " +
+            (scenario.left_outer ? "LEFT JOIN " : "JOIN ") + right_sql + " r ON l.key=r.key" +
+            (scenario.empty ? " WHERE l.key=-999" : "") + " GROUP BY " + group;
+        const auto expected_rows = oracle.query(expected);
+        check(scenario.empty ? expected_rows.rows == 0 : expected_rows.rows > 0,
+            "SMJ grouping oracle must distinguish populated groups and runtime emptiness");
+        for (unsigned replay : {0U, 1U}) {
+            test::RegisteredCoordinator coordinator(directory.path /
+                ("smj-grouped-final-" + std::to_string(mode) + "-" + std::to_string(replay)), {first, second});
+            const auto result = coordinator.execute(built.execution.query);
+            const auto actual = "SELECT * FROM read_parquet(" + sql_string(result.string()) + ")";
+            check(oracle.query("WITH e AS MATERIALIZED (" + expected + "),a AS MATERIALIZED (" + actual +
+                ") (SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL "
+                "(SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows == 0,
+                "SMJ local Final/replay changed grouped counts, NULLs, duplicate multiplicity or empty input");
+            std::map<uint32_t, std::set<uint32_t>> selected;
+            size_t attempts = 0, declared = 0;
+            for (const auto &attempt : coordinator.attempts()) if (attempt.state == "selected") {
+                ++attempts;
+                check(selected[attempt.identity.stage_id].insert(attempt.identity.task_id).second,
+                    "SMJ local Final selected a Task twice");
+            }
+            for (const auto &stage : built.execution.query.stages) {
+                declared += stage.tasks.size();
+                check(selected[stage.id].size() == stage.tasks.size(),
+                    "SMJ local Final lost a declared partition");
+                for (const auto &task : stage.tasks)
+                    check(selected[stage.id].count(task.id) == 1, "SMJ local Final changed selected Task IDs");
+            }
+            check(attempts == declared && selected.size() == built.execution.query.stages.size(),
+                "SMJ local Final dispatched undeclared selected Tasks");
         }
     }
 }

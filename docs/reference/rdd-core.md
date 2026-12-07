@@ -1405,3 +1405,45 @@ CLI 在每个 Expand 的 actual child 切断真实 computation：先编 seed 的
 每种父级包含同键、改变上层键和运行时过滤为空三种场景，各用同一冻结制品执行及重放。断言 actual NativeJoinPlanningRDD.computed_input、聚合/Join真实父类型、分区域、必要属性校验、输出ExprId/类型/nullable及EP validation。换键场景要求新增Hash Exchange且实际computed父改为reader，正常同键场景保持actual computed输入。双Worker结果按独立原文件SQL双向EXCEPT ALL对照，选中Task身份与声明域逐项对应，规划owner关闭后runtime弱引用释放。额外(2,4)右侧数据使换键结果非空，预期行数另查正常非空与空输入为零，保原重复/NULL数据。
 
 本轮只写断言，未编译、未运行测试或文档runner，不宣称两条消费者已通过执行验收。初轮独立静态审阅发现换键预期恒空，已修夹具并完成增量复核，未发现剩余可操作问题。审阅使用共享checkout只读源码，无独立源码副本或运行环境隔离；不能用静态复核替代运行证据。生产实现与资格未修改；实际Stage/schema/layout/空域是否通过仍待后续授权验证。下一步从本包源码静态复核发现的问题收敛，之后按路线图继续第三包剩余物理准备范围。
+
+
+<a id="rdd-ep-identity-boundary-audit"></a>
+### 第四包 RDD→EP 身份、融合与边界对账（2026-12-07）
+
+已读 lower_native_rdd_execution→NativeRDDGraphCompiler、native_rdd_execution_regions及rdd_graph的attachments/column_binding/read_domains，并追踪原生有序Inner Join血缘生成/恢复。只读源码及相关测试断言，未编译、运行或复核历史报告。
+
+| 合同 | 当前实现与已有覆盖 | 保留范围 |
+|---|---|---|
+| 来源与计算身份 | collector按实际RDD与evaluation scope去重/防环，要求同Context/services；computed父级和真实Shuffle producer分别收集。native_rdd_execution_test已有重复来源、Union cutoff、foreign Partition与字段ordinal断言 | 同一物理来源的重复读取不可据文件名合并；未知scope/跨owner/缓存checkpoint等不凭结构相同放行。 |
+| 公开字段与实际载荷 | attachments从root实际输出生成public schema和ExprId；column_binding核实际reference、Hash/Sort/聚合state类型；business/storage layout独立校验 | nullable/qualifier适配不代替实际输入证明；新增SMJ网络源码核输出身份/类型，但未运行。 |
+| 窄融合与cutoff | collector仅沿已认证P/F/local链收steps；Sort/Limit、Window、聚合、Join等边界按实际producer和分区语义截断 | 不是所有OneToOne都可融合；已有Union/Coalesce、Sort/Limit/Expand组合及Window cutoff测试复用。 |
+| Shuffle与Task读域 | ReadDomainBinder按真实Shuffle handle/buckets/family/input schema发布map输出和reader端口，requested read按region/port关联；attachments检查真实物化数量 | 原gather/hash及三表CBO网络已有map/reducer/端口/完整读取域/selected断言；错桶/缺字段/外来来源不得靠诊断元数据补证。 |
+| 有序Inner Join输出血缘 | native_rdd_planning_compile在HashOutput且普通Inner ordered Join时传retain_lineage；fragment_serialization生成ordered_inner_join_lineage，仅追可见真实routing key，restore重新计算并比较 | 该限定能力已经存在，不能继续用“全部有序Join无输出血缘”描述当前实现。Left/Right/Full/existence及未请求HashOutput的路径不据此自动获得相同证明。 |
+
+**与第三包结论的关系。** prepare_native_grouped_final_inputs仍在SMJ→Partial→Final且已有grouped route的形状补真实Exchange，其注释“ordered fragment不发布输出lineage”比当前codec的限定HashOutput能力更宽。当前源码事实是“该准备路径仍补物化”及“普通Inner ordered Join可按需输出受限lineage”同时存在；尚未核明FinalAggregate编译请求是否能直接消费这一能力。本轮不认定Exchange冗余，不移除准备，不把注释当不可变架构限制。下一步只对这个精确接缝核HashOutput/FinalAggregate请求、codec格式和分组键映射，再判断是否存在可独立交付的兼容适配。
+
+定位依据为 [collector](../../modules/query/integration/src/native_rdd_execution_regions.cpp)、[公开输出/制品附件](../../modules/query/integration/src/rdd_graph/attachments.cpp)、[列绑定](../../modules/query/integration/src/rdd_graph/column_binding.cpp)、[读域](../../modules/query/integration/src/rdd_graph/read_domains.cpp)、[Task编译请求](../../modules/query/spark_task/src/native_rdd_planning_compile.cpp)、[血缘生成](../../modules/query/native_fragment/src/fragment_lineage.cpp)、[序列化](../../modules/query/native_fragment/src/fragment_serialization.cpp)及[恢复](../../modules/query/native_fragment/src/fragment_restore.cpp)。
+
+**本轮出口。** 身份、cutoff、Shuffle和公开输出已有实现及限定断言，未发现可直接修复的生产身份丢失。SMJ输出lineage与grouped Final物化接缝为具体待核实项；完整第四包不因静态核对升级集成闭合。保持不编译、不运行约束，现有测试直接复用。
+
+
+<a id="smj-local-final-proof-audit"></a>
+### Inner SMJ→local Final 证明链复核（2026-12-07）
+
+本轮静态追到完整请求链：无Shuffle Final的phase binding先验证真实Partial producer、group/input buffer身份、实际同分区和group Hash；input_analysis对多分区local Final调用retain_window_input(parent)，递归经Partial的inherits_group_hash、窄链到真实Inner SMJ，登记keyed_outputs；编码选KeyedEncoding::Chain，compile_native_keyed_chain_lineage对普通非aggregate父使用HashOutput，对聚合用FinalAggregate；Inner ordered serializer按实际routing key生成output_lineage，Worker恢复重算并比较，FinalAggregate另附聚合group lineage。已有请求能力并非缺少另一个codec或新协议。
+
+prepare_native_grouped_final_inputs仍在更早阶段为SMJ形状插入Exchange，因而普通查询可能根本不进入上述local Final分支。当前事实是保守物化与可用的限定证明链并存；本轮只修该函数过宽的旧注释，行为未改。未核完整固定Spark/DuckDB相关源测试、未编译/运行，不能据静态请求链认证所有Native tuple布局或删除后的结果，也不宣称减少Exchange带来实测性能收益。
+
+**最小适配候选。** 仅对普通Inner SortMergeJoin→P/F/local Sort→Partial→Final且现有grouped route匹配的形状，考虑保留原local Final路径；Left/Right/Full/existence等其它Join继续原处理。先按机制变更要求复核固定上游AggUtils/EnsureRequirements及本地aggregate tuple/Worker消费者，再在现有聚合夹具补默认/关闭优化、同键/不兼容键、NULL/重复/空、实际Exchange与oracle断言。若任何布局证明缺失，定位原边界而非取消校验。该项当前为已核清接线的适配候选，尚未实施，不新增执行阶段或协议。第四包其余既有身份/读域合同不因此重做。
+
+
+<a id="inner-smj-local-final-implementation"></a>
+### 普通 Inner SMJ 分组的 local Final 适配（2026-12-07，源码待验证）
+
+本轮按前节最小范围修改 prepare_native_grouped_final_inputs：实际Final/Partial形状和grouped Hash route仍先核对，仅对普通Inner SortMergeJoin跳过额外物化；非Inner仍保原Exchange。已有EnsureRequirements、native aggregate phase binding、完整状态/分组identity、同分区及Hash证明不变；local Final的input_analysis递归请求现有Partial/Inner Join血缘，Worker按实际原生图重算并比较。未新增函数内核、状态编解码、协议或执行阶段。
+
+**固定源码依据。** 实读固定Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e 的 AggUtils.scala::planAggregateWithoutDistinct（Partial输入buffer及Final分组/offset）、EnsureRequirements.scala::ensureDistributionAndOrdering（分布满足时保child，随后补缺排序），以及EnsureRequirementsSuite的兼容Hash/重复键/不兼容重分区和Single场景。采用其属性已满足则复用、必要分布/排序不可跳过的语义。DuckDB仍持有原生聚合状态与计算，本轮阅读固定2.0.0 physical_hash_aggregate.cpp的Combine/Finalize/GetData入口，未迁移或修改这些内核，也未完整重审DuckDB聚合测试。与Spark保留的差异为本项目实际native lineage/state/layout资格，以及非Inner的保守物化边界。所有上游测试均未运行。
+
+**断言与完成边界。** 原 --merge-join/native_sort_merge_join_rdd_execution 夹具新增SMJ→grouped COUNT五场景，同键默认/可选清理关闭、运行时空、改变分组键、LeftOuter（清理关闭）及各自制品重放。默认允许原Hash→Sort优化合法生成Complete；可选关闭必须走实际Partial/local Final；不兼容键和LeftOuter保实际Final Shuffle。检查actual producer/phase/group Hash、公开输出身份/类型、EP validation、两输入Hash Exchange与必要第三Exchange、声明Task选中域、owner释放，以及独立DuckDB SQL的NULL/重复/空行袋。保原资源/180秒入口，不宣称运行开销或性能收益。
+
+范围为普通Inner SMJ、既有scalar键/COUNT/真实native来源与phase资格；额外Join类型、复合/复杂分组及新函数族没有据本夹具获执行认证。源码完成，未编译、未运行任何测试/runner，parent集成验收保留。独立静态审阅采用完整tracked源码加完整diff的单独快照，同机器；覆盖local Final/Complete绑定、递归血缘、聚合编码及Join/聚合计算边界，未发现范围内可操作问题。未独立复核上游源码、未编译或运行，不替代端到端恢复/结果验证。

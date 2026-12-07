@@ -3471,7 +3471,7 @@ protected 可覆写 postDriverMetrics 的签名保留，执行体在 reportDrive
 |---|---|---|
 | 普通聚合阶段 | AggUtils.plan_aggregate_without_distinct 构造 Partial→Final；input buffer/result attribute与grouping attributes沿原身份交接。create_aggregate只在Partial/Complete保留FILTER，其余phase移除 | agg_utils_test检查两阶段、FILTER及真实Aggregation策略消费。native_aggregate_rdd_execution已有阶段/输入状态/Worker矩阵；不因阶段名称存在认证所有函数、类型或场景。 |
 | 单DISTINCT | AggUtils构造Partial/PartialMerge/合并distinct/Final，原RewriteDistinctAggregates负责其前置形状 | 原夹具验证phase、buffer及拒绝不合格FILTER/参数；多DISTINCT/Expand沿B02和已有测试，不另建聚合算法。 |
-| Complete及分组Final | 阶段声明与native Complete消费者按已有单分区/输入域资格；SMJ后Partial→Final若缺原生输出血缘证明，prepare_native_grouped_final_inputs补真实Hash Exchange并补必要Sort | 此Exchange是当前native证明边界下的必要物化。物理分区已满足不等于codec可证明完整输出路由，不能为减少Exchange直接删除；扩大输出lineage须独立源码/Worker证明。 |
+| Complete及分组Final | 阶段声明与native Complete消费者按已有单分区/输入域资格；SMJ后Partial→Final若缺原生输出血缘证明，prepare_native_grouped_final_inputs补真实Hash Exchange并补必要Sort | 普通Inner SMJ现沿已有HashOutput/FinalAggregate证明保local Final；非Inner保原物化，见 [限定源码适配](rdd-core.md#inner-smj-local-final-implementation)。新增真实场景断言未编译未运行，不能宣称布局/结果已验收。 |
 | 必要准备 | native六规则保EnsureRequirements；可选Project/Hash→Sort/冗余Sort/WGL/重分区消除关闭不移除必要分布排序。后置修订或reuse后重新ValidateRequirements | native_preparations_test已有可选全关仍保global Range及合法要求的断言；agg_utils/JoinSelection/EnsureRequirements相邻测试复用。未知/非法计划仍拒绝。 |
 | 可选Exchange复用 | ReuseExchangeAndSubquery按canonical结构及开启配置选代表；native Join Hash复用另查deterministic、实际输入/schema/逻辑身份和限定类型 | 原reuse测试覆盖开关矩阵、碰撞全结构比较、嵌套子查询和调用域；正式应用有复用关闭编译矩阵，PG共享Shuffle场景已有。native profile未安装通用subquery reuse，不能用普通复用规则存在推成默认可用。 |
 | 必需CTE共享 | native CTE ID按lexical定义选择实际producer，独立于可选结构Exchange开关；布局/定义身份仍核对 | materialized_cte_execution_contract含开启/关闭及unmaterialized独立occurrence检查；CTE共享与可选公共子计划复用各按原合同，不混算为同一开关。 |
