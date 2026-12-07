@@ -269,9 +269,9 @@
 | 251 | `CreateVariable` | CreateVariableExec | 按固定 Spark V2CommandStrategy 交接已解析标识、默认表达式与 replace。原生分析入口仍缺变量作用域限定。 本轮静态核对，未编译或运行。 |
 | 252 | `DropVariable` | DropVariableExec | 按固定 Spark V2CommandStrategy 交接已解析变量标识的名称及 IF EXISTS。原生分析入口仍缺变量作用域限定。 本轮静态核对，未编译或运行。 |
 | 253 | `SetVariable` | SetVariableExec | 交接按原顺序绑定的 VariableReference 和待规划查询；非变量目标不进入 PP。原生分析入口仍缺目标、列数与类型绑定。 本轮静态核对，未编译或运行。 |
-| 254 | `UnresolvedProcedure` | ResolvedProcedure → 过程结果 PP | 阻塞。缺 ProcedureCatalog 查找并绑定过程的分析规则。 本轮静态核对，未编译或运行。 |
-| 255 | `ResolvedProcedure` | Call → 过程结果 PP | 阻塞。现有描述持有 catalog、标识符和过程，缺把绑定的过程交给可用分析期调用宿主。 本轮静态核对，未编译或运行。 |
-| 256 | `Call` | 分析期产物 → 对应 PP | 阻塞。节点保留参数绑定元信息及 ExecutableDuringAnalysis 角色，缺实际过程调用和将过程结果发布为可规划关系的宿主。 本轮静态核对，未编译或运行。 |
+| 254 | `UnresolvedProcedure` | ResolvedProcedure → 过程结果 PP | 阻塞。固定 Spark 4.0.1 ResolveProcedures 只处理 Call 的过程子节点，限定 catalog/identifier 后调用 loadProcedure，并保留参数和 execute 标志。本地 ProcedureCatalogDescription 只有元描述，无加载接口。最小扩展为目录提供可失败的加载接口，保留原始底层错误和限定过程名。待确认接口范围。 |
+| 255 | `ResolvedProcedure` | Call → 过程结果 PP | 阻塞。固定 Spark BindProcedures 等参数已解析后根据参数名、类型和 NULL 属性绑定，验证只支持 IN 参数并重排列。本地 BoundProcedureDescription 只提供类型检查，缺实际 bind 与参数描述。需要单独确认从描述到可调用过程的合同。 |
+| 256 | `Call` | 分析期产物 → 对应 PP | 阻塞。本地 Explain 已通过 stage_for_explain 禁止副作用，CALL 仍缺实际调用与结果固定入口。须先确定调用权限、分析期副作用归属和重入/失败约束，再由现有结果计划消费。未加入执行阶段或占位 PP。 |
 | 257 | `UnresolvedTable` | ResolvedTable → 命令 PP | ResolveRelations 先拒绝同名临时视图，再用扩展后的标识符委派 catalog，保留 catalog/table/identifier 给父命令；缺表时保留未解析。持久 V1 视图诊断和生产 catalog 入口仍缺接线。 本轮静态核对，未编译或运行。 |
 | 258 | `UnresolvedView` | ResolvedTempView → 父命令 PP | ResolveRelations 按固定 Spark 顺序优先查临时视图并遵守 allowTemp；目录查到普通表时给出视图类型错误。会话目录的持久 V1 视图元数据识别仍缺，站外 catalog 视图查找不进入此 V1 路径。本轮静态核对，未编译或运行。 |
 | 259 | `UnresolvedTableOrView` | ResolvedTable / ResolvedTempView → 父命令 PP | ResolveRelations 优先查临时视图，按 allowTempView 拒绝或保留标识和元数据；其余使用现有 catalog 的表查找。持久 V1 视图元数据和相应父命令分派仍未接入。 本轮静态核对，未编译或运行。 |
