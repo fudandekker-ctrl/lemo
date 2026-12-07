@@ -329,6 +329,11 @@ NativeReadSession::GCArgs NativeReadSession::prepare(e::PlanningOwnerAccess &acc
     // Capture once from the actual query configuration. Physical property
     // getters remain usable without a live Session or SQLConfRuntime host.
     options.planner.require_all_cluster_keys = conf.get()->require_all_cluster_keys_for_distribution();
+    auto &join_selection = options.planner.join_selection.join_selection;
+    if (conf.get()->contains("spark.sql.autoBroadcastJoinThreshold"))
+        join_selection.auto_broadcast_join_threshold = conf.get()->auto_broadcast_join_threshold();
+    if (conf.get()->contains("spark.sql.adaptive.autoBroadcastJoinThreshold"))
+        join_selection.adaptive_auto_broadcast_join_threshold = conf.get()->adaptive_auto_broadcast_join_threshold();
     auto planner_backend = make_native_read_planner_backend(access, connection, hints, options.planner.require_all_cluster_keys);
     auto planner = c::NodeFactory<e::SparkPlanner>::make(access, options.planner, planner_backend, experimental);
     auto stored_options = options.store(access);

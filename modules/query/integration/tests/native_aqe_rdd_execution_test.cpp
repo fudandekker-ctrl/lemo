@@ -36,6 +36,7 @@
 #include "lemo/execution/sort_exec.hpp"
 #include "lemo/execution/spark_strategies.hpp"
 #include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
+#include "lemo/execution/joins/broadcast_hash_join_exec.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "lemo/plan/shared_shuffle.hpp"
 #include "lemo/cli/query_planning.hpp"
@@ -3005,6 +3006,96 @@ void source_empty_graph_application(const Directory &directory,const TableDefini
     }
 }
 
+class BroadcastReplanProbe final : public c::Rule<e::SparkPlan> {
+    struct GCArgs { std::string name; };
+    friend struct c::NodeFactory<BroadcastReplanProbe>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {"test.BroadcastReplanProbe"}; }
+public:
+    BroadcastReplanProbe(e::PlanningOwnerAccess &access,GCArgs &&args) noexcept
+        : Rule(access,std::move(args.name)) {}
+    Ptr apply(const Ptr &plan) const override {
+        auto access=e::CurrentAccess::get();
+        plan->foreach([&](const Ptr &node) {
+            if(const auto join=access.cast<const e::joins::BroadcastHashJoinExec>(node)) {
+                check(join->build_side()==c::BuildRight,"adaptive candidate chose the wrong build side");
+                ++broadcast_candidates_;
+            }
+        });
+        return plan;
+    }
+    size_t broadcast_candidates() const { return broadcast_candidates_; }
+private:
+    mutable size_t broadcast_candidates_=0;
+};
+
+void source_broadcast_join_fallback(const Directory &directory,const TableDefinition &fixed,
+        const std::string &source,const std::vector<Endpoint> &workers) {
+    DuckDBExecutor oracle((directory.path/"broadcast-join-oracle").string());
+    const auto probe_file=directory.path/"broadcast-join-probe.parquet";
+    oracle.query("COPY (SELECT range%127 AS key,range AS value FROM range(4096)) TO "+
+        sql_string(probe_file.string())+" (FORMAT PARQUET)");
+    const auto probe=discover_parquet_table({probe_file});
+    for(const bool adaptive : {false,true}) {
+        auto runtime=NativePlanningRuntime::create_native_safe();
+        auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+            NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+        NativeReadPlanningApplication application(runtime,context);
+        auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
+        conf->set_conf_string("spark.sql.shuffle.partitions","4");
+        conf->set_conf_string("spark.sql.autoBroadcastJoinThreshold","-1");
+        conf->set_conf_string("spark.sql.adaptive.autoBroadcastJoinThreshold","4096");
+        conf->set_conf_string("spark.sql.adaptive.enabled",adaptive?"true":"false");
+        conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled","false");
+        auto query=test::scan_query_fixture("probe",probe);
+        TableDefinition relation({},fixed.schema);relation.snapshot=fixed.snapshot;
+        query.relational->relations.push_back({2,"build","build",relation});
+        auto &block=query.native_blocks.front();
+        block.inputs.push_back({2,0,"build",fixed.schema});
+        block.joins.push_back({2,0,0,NativeJoinKind::Inner,{}});
+        block.joins.push_back({0,1,2,NativeJoinKind::Inner,comparison_expression("=",
+            test::query_column(query,1,"key"),test::query_column(query,2,"key"))});
+        block.join_root=3;
+        test::query_outputs(query,{{"probe_value",test::query_column(query,1,"value")},
+            {"build_value",test::query_column(query,2,"value")}});
+        e::PlanningDispatcher owner;
+        e::PlanningRoot<const BroadcastReplanProbe> observed;
+        auto execution=application.compile(query,{{"probe",probe},{"build",fixed}},conf,[&](e::PlanningOwnerAccess &access) {
+            NativeReadPlanningConfiguration value;
+            value.source_coalesced_aqe=true;
+            auto probe_rule=make<BroadcastReplanProbe>();
+            owner=access.dispatcher();
+            observed=access.export_root(probe_rule);
+            value.session.adaptive_rules=make<e::adaptive::AdaptiveRulesHolder>(
+                e::adaptive::AdaptiveRulesHolder::PhysicalRules{},e::adaptive::AdaptiveRulesHolder::LogicalRules{},
+                e::adaptive::AdaptiveRulesHolder::PhysicalRules{},e::adaptive::AdaptiveRulesHolder::PhysicalRules{probe_rule});
+            value.session.planner.join_selection.join_selection.num_shuffle_partitions=4;
+            value.session.preparations.requirements.num_shuffle_partitions=4;
+            value.session.preparations.requirements.default_num_shuffle_partitions=4;
+            return value;
+        },{p::PlanId(610+adaptive),0},p::SessionId(620+adaptive),[] {},block.output_schema);
+        size_t hashes=0;
+        for(const auto &stage:execution.query.stages)for(const auto &exchange:stage.exchanges)
+            hashes+=exchange.kind==ExchangeKind::Hash;
+        check(hashes==2 && execution.query.stages.size()==3,"initial no-hint Join must have two Hash producers");
+        test::RegisteredCoordinator coordinator(directory.path/(adaptive?"adaptive-broadcast-on":"adaptive-broadcast-off"),workers);
+        const auto result=execute_source_action(coordinator,execution.query);
+        const auto actual="SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")";
+        const auto expected="SELECT l.value,r.value FROM read_parquet("+sql_string(probe_file.string())+
+            ") l JOIN "+source+" r ON l.key=r.key";
+        check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+
+            ") (SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
+            "retained Join plan differs from DuckDB after adaptive Broadcast admission");
+        size_t reducers=0;
+        for(const auto &attempt:coordinator.attempts())
+            if(attempt.state=="selected" && attempt.identity.stage_id==execution.query.result_stage)++reducers;
+        check(reducers==4,"conservative AQE Join must finish the original four-reducer Result");
+        owner.invoke([&](e::PlanningOwnerAccess &access) {
+            check((access.borrow(observed)->broadcast_candidates()>0)==adaptive,
+                "runtime Broadcast candidate must be observed only with AQE enabled");
+        });
+    }
+}
+
 void source_result_driver(const Directory &directory,const TableDefinition &fixed,const std::string &source,
         DuckDBExecutor &oracle,const std::vector<Endpoint> &workers,e::PlanningHeapHost &heap) {
     std::optional<NativeRDDExecution> execution;
@@ -3098,7 +3189,10 @@ void run(const Directory &directory,bool source_graph_only=false,bool graph_loss
             source_chained_result_driver(directory,fixed,source,oracle,workers,heap,files,0,false,false,5,false,false,false,false,true,true);
             return;
         }
-        if(!graph_loss)source_empty_graph_application(directory,fixed,source,workers);
+        if(!graph_loss) {
+            source_empty_graph_application(directory,fixed,source,workers);
+            source_broadcast_join_fallback(directory,fixed,source,workers);
+        }
         source_chained_application_entry(directory,fixed,source,oracle,workers,true,graph_loss);
         return;
     }

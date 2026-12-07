@@ -613,6 +613,10 @@ void source_graph_installation() {
         rejects([&] { (void)f.owner->prepare_plan(prepared->proof(),foreign); });
         foreign=std::make_shared<NativeJobCompilation>(*compilation);++foreign->result_stage;
         rejects([&] { (void)f.owner->prepare_plan(prepared->proof(),foreign); });
+        foreign=std::make_shared<NativeJobCompilation>(*compilation);
+        foreign->stages[0].broadcast=true;
+        foreign->stages[0].shuffle_id.reset();
+        rejects([&] { (void)f.owner->prepare_plan(prepared->proof(),foreign); });
         auto token=f.owner->prepare_plan(prepared->proof(),compilation);
         auto stale=f.owner->prepare_plan(prepared->proof(),compilation);
         state.commit_revision(std::move(*prepared),[&](const auto &installation) {

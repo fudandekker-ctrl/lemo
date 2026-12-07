@@ -335,6 +335,7 @@ struct JoinCase {
     bool broadcast=false;
     bool merge=false;
     bool no_hint=false;
+    std::optional<int64_t> broadcast_threshold;
     bool right_outer=false;
     bool full_outer=false;
     bool all_fail=false;
@@ -363,6 +364,14 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
     NativeReadSessionOptions options;
     options.planner.join_selection.join_selection.num_shuffle_partitions=4;
     if(options_join.merge)options.planner.join_selection.join_selection.auto_broadcast_join_threshold=-1;
+    if(options_join.broadcast_threshold) {
+        conf->set_conf_string("spark.sql.autoBroadcastJoinThreshold",std::to_string(*options_join.broadcast_threshold));
+        conf->set_conf_string("spark.sql.adaptive.autoBroadcastJoinThreshold","4096");
+        if(options_join.broadcast) {
+            conf->set_conf_string("spark.sql.cbo.enabled","true");
+            options.planner.join_selection.join_selection.statistics.cbo_enabled=true;
+        }
+    }
     options.preparations.requirements.num_shuffle_partitions=4;
     options.preparations.requirements.default_num_shuffle_partitions=4;
     auto session=NativeReadSession::create(access,connection_owner,make_bound_native_read_catalog(access),make<Hints>(),c::NativeSQLConfLease::acquire(conf),
@@ -420,6 +429,10 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
     logical=logical->transform_up([&](const c::LogicalPlan::Ptr &node) -> c::LogicalPlan::Ptr {
         if(const auto join=cast<c::Join>(node)) {
             auto left_input=join->left(),right_input=join->right();
+            if(options_join.broadcast_threshold && options_join.broadcast) {
+                left_input=make<c::Filter>(make<c::IsNotNull>(left_input->output()[0]),left_input);
+                right_input=make<c::Filter>(make<c::IsNotNull>(right_input->output()[0]),right_input);
+            }
             if(options_join.input_project) {
                 const auto lhs=left_input->output(),rhs=right_input->output();
                 left_input=make<c::Filter>(make<c::IsNotNull>(lhs[1]),left_input);
@@ -447,6 +460,41 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
         logical=make<c::Filter>(make<c::IsNull>(output[(options_join.right_outer || options_join.filter_left)?(projected?0:1):options_join.existence?(projected?0:1):(projected?1:2)]),logical);
     }
     auto qe=session->execute_plan(logical);
+    if(options_join.broadcast_threshold) {
+        const auto selected=session->planner()->settings().join_selection.join_selection;
+        check(selected.auto_broadcast_join_threshold==*options_join.broadcast_threshold &&
+            selected.adaptive_auto_broadcast_join_threshold==4096,
+            "native session must capture distinct initial and adaptive broadcast thresholds");
+        if(options_join.broadcast) {
+            const auto &statistics=options.planner.join_selection.join_selection.statistics;
+            size_t logical_joins=0;
+            qe->optimized_plan()->foreach([&](const c::LogicalPlan::Ptr &node) {
+                if(const auto join=cast<c::Join>(node)) {
+                    ++logical_joins;
+                    const auto left_size=join->left()->stats(statistics).size_in_bytes;
+                    const auto right_size=join->right()->stats(statistics).size_in_bytes;
+                    check(join->hint().is_empty() &&
+                        (left_size<=*options_join.broadcast_threshold)==broadcast_build_left &&
+                        (right_size<=*options_join.broadcast_threshold)!=broadcast_build_left,
+                        "no-hint Join needs exactly one eligible Catalyst input size");
+                }
+            });
+            check(logical_joins==1,"expected one optimized no-hint Join");
+        }
+        size_t joins=0;
+        qe->spark_plan()->foreach([&](const e::SparkPlan::Ptr &node) {
+            if(const auto join=cast<e::joins::BroadcastHashJoinExec>(node)) {
+                check(options_join.broadcast && join->build_side()==(broadcast_build_left?c::BuildLeft:c::BuildRight),
+                    "initial no-hint broadcast Join chose the wrong build side");
+                ++joins;
+            }
+            if(cast<e::joins::SortMergeJoinExec>(node)) {
+                check(options_join.merge,"initial no-hint Join chose SortMergeJoin with an eligible broadcast side");
+                ++joins;
+            }
+        });
+        check(joins==1,"initial no-hint plan did not select the expected Join strategy");
+    }
     const auto view=qe->to_rdd();
     if(options_join.merge) {
         size_t count=0;
@@ -699,7 +747,11 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
             const auto port=std::find_if(task.input_ports.begin(),task.input_ports.end(),[](const auto &port) {
                 return port.kind==PartitionReadKind::Broadcast;
             });
-            check(port!=task.input_ports.end() && (options_join.checked_offset || port->port==(broadcast_build_left?1U:2U)) && port->exchange==build_stage->exchanges[0].id && port->inputs.size()==1,
+            // Additional local key filters can shift the fused region's port
+            // ordinals. The exchange and producer checks bind the build input.
+            check(port!=task.input_ports.end() &&
+                (options_join.checked_offset || options_join.broadcast_threshold || port->port==(broadcast_build_left?1U:2U)) &&
+                port->exchange==build_stage->exchanges[0].id && port->inputs.size()==1,
                 "BHJ task lost its explicit complete broadcast input");
             const auto &input=task.inputs.at(port->inputs[0]);
             check(input.producer && input.producer->stage_id==build_stage->id && input.shuffle &&
@@ -726,7 +778,10 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
     }
     check(compiled.query.validation && validate_plan(compiled.query).size()==3 && compiled.query.stages.size()==3,
         "Join readers/local projection acquired extra materialization stages");
-    check(services->compilations==((projected || options_join.filter_unmatched)?4:3),"Join/local selected computations were recompiled or duplicated");
+    const auto expected_compilations=((projected || options_join.filter_unmatched)?4:3)+
+        (options_join.merge && options_join.broadcast_threshold ? 2 : 0);
+    check(services->compilations==expected_compilations,
+        ("Join/local selected computations were recompiled or duplicated: "+std::to_string(services->compilations)).c_str());
     const PlanStage *join_stage=nullptr;std::map<uint32_t,const PlanStage *> maps;
     for(const auto &stage:compiled.query.stages) {
         if(stage.id==compiled.query.result_stage)join_stage=&stage;
@@ -987,7 +1042,39 @@ void run_join(const Directory &directory,bool merge=false) {
         unsigned selected=0;for(const auto &attempt:coordinator.attempts())if(attempt.state=="selected")++selected;
         check(selected==9,"Join did not dispatch exactly five maps and four two-input reducer Tasks");
     }
-    if(!merge)run_cbo_join(directory,oracle,left,right,l,r,first.endpoint(),second.endpoint());
+    if(!merge) {
+        check(left.statistics && right.statistics && left.statistics->rows_known &&
+            right.statistics->rows_known && left.statistics->rows>right.statistics->rows,
+            "no-hint Join fixture requires unequal known row counts");
+        // The child filters estimate logical rows of two BIGINTs. Stored Parquet
+        // bytes are deliberately absent from a fixed scan's Catalyst statistics.
+        const auto threshold=static_cast<int64_t>(right.statistics->rows)*24;
+        JoinCase broadcast;
+        broadcast.no_hint=true;
+        broadcast.broadcast=true;
+        broadcast.broadcast_threshold=threshold;
+        const auto right_build=compile_join(left,right,true,broadcast);
+        broadcast.build_left=true;
+        const auto left_build=compile_join(right,left,true,broadcast);
+        JoinCase no_broadcast;
+        no_broadcast.no_hint=true;
+        no_broadcast.merge=true;
+        no_broadcast.broadcast_threshold=-1;
+        const auto sort_merge=compile_join(left,right,true,no_broadcast);
+        const auto verify=[&](const Built &built,const std::string &name,const std::string &lhs,const std::string &rhs) {
+            test::RegisteredCoordinator coordinator(directory.path/name,{first.endpoint(),second.endpoint()});
+            const auto output=coordinator.execute(built.execution.query);
+            const auto expected="SELECT l.value,r.value,l.key FROM "+lhs+" l JOIN "+rhs+" r ON l.key=r.key";
+            const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+            check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
+                "(SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
+                "no-hint Join changed output ordinals, NULL keys or duplicate multiplicities");
+        };
+        verify(right_build,"automatic-build-right",l,r);
+        verify(left_build,"automatic-build-left",r,l);
+        verify(sort_merge,"automatic-broadcast-disabled",l,r);
+        run_cbo_join(directory,oracle,left,right,l,r,first.endpoint(),second.endpoint());
+    }
 }
 // Expected bags come from independent SQL, following Spark OuterJoinSuite's
 // NULL/duplicate/residual-ON contract. Ordinary nodes remain in one Join Task.

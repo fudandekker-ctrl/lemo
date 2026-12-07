@@ -247,13 +247,13 @@ class Analyzer::ResolveIdentifierClause final : public Rule<LogicalPlan>, privat
     };
 
     friend struct NodeFactory<ResolveIdentifierClause>;
-    using GCArgs = cppgc::Member<const Analyzer>;
+    using GCArgs = std::tuple<std::string, cppgc::Member<const Analyzer>>;
     static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const Analyzer> analyzer) {
-        return access.member(analyzer);
+        return {"org.apache.spark.sql.catalyst.analysis.ResolveIdentifierClause", access.member(analyzer)};
     }
 public:
-    ResolveIdentifierClause(PlanningOwnerAccess &access, GCArgs &&analyzer) noexcept
-        : Rule(access, "org.apache.spark.sql.catalyst.analysis.ResolveIdentifierClause"), analyzer_(analyzer) {}
+    ResolveIdentifierClause(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(std::get<0>(args))), analyzer_(std::get<1>(args)) {}
     void Trace(cppgc::Visitor *visitor) const override {
         Rule::Trace(visitor);
         visitor->Trace(analyzer_);
