@@ -933,7 +933,8 @@ endmacro()
 macro(lemo_register_query_tests_part_031)
 # Included in the root source scope; original ordering/conditions are preserved.
 
-  add_executable(native_range_rdd_execution_test modules/query/integration/tests/native_range_rdd_execution_test.cpp)
+  add_executable(native_range_rdd_execution_test modules/query/integration/tests/native_range_rdd_execution_test.cpp
+    modules/query/integration/tests/native_job_running_cancel_fragment.cpp)
   target_link_libraries(native_range_rdd_execution_test PRIVATE lemo_task_wire)
   target_link_libraries(native_range_rdd_execution_test PRIVATE lemo_spark_read_application lemo_query_read_adapter lemo_spark_task lemo_catalyst_ingress lemo_table lemo_storage lemo_worker lemo_master lemo_test_expression_builders lemo_query_compilation lemo_native_rdd_lowering lemo_native_aqe_observer)
   add_test(NAME native_range_rdd_execution COMMAND native_range_rdd_execution_test)

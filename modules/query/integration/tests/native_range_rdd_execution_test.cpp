@@ -1,3 +1,9 @@
+#include "file_backed_aqe_fixture.hpp"
+#include "native_job_running_cancel_fault.hpp"
+#include "lemo/common/cancelled.hpp"
+#include <chrono>
+#include <future>
+#include <thread>
 #include "lemo/cli/detail/native_rdd_lowering.hpp"
 #include "../src/rdd_graph/region_analysis.hpp"
 #include <cctype>
@@ -598,7 +604,17 @@ public:
         native->preparation_stages=targets;native->make_result_observer={};query.native_job=std::move(native);
         query.adaptive.reset();query.result_action_factory.reset();
         auto &coordinator=create(true);
+        const bool round_robin = std::any_of(query.stages.begin(), query.stages.end(), [&](const auto &stage) {
+            return std::find(targets.begin(), targets.end(), stage.id) != targets.end() &&
+                std::any_of(stage.exchanges.begin(), stage.exchanges.end(), [](const auto &exchange) {
+                    return exchange.kind == ExchangeKind::RoundRobin;
+                });
+        });
         const auto result=coordinator.execute_exchanges(std::move(query).bind_execution(coordinator.query_id()));
+        if (round_robin) {
+            check(result.outputs.size() == 1 && result.outputs.front(), "RoundRobin prefix lost its selected output");
+            round_robin_output = result.outputs.front();
+        }
         for(const auto &attempt:coordinator.attempts())
             if(attempt.state=="selected") prefix_tasks.insert({attempt.identity.stage_id,attempt.identity.task_id});
         return result;
@@ -634,17 +650,58 @@ public:
         }
         return create(true).execute_result(query,QueryResultDelivery::LocalFile);
     }
-    DeliveredQueryResult result(CompiledQuery query) {
+    DeliveredQueryResult result(CompiledQuery query, std::optional<uint32_t> cancel_task = {}) {
         for(const auto &stage:query.stages)for(const auto &task:stage.tasks)
             for(const auto &read:task.input_ports)pair_reads+=read.kind==PartitionReadKind::PartitionPairs;
         auto &coordinator=create(false);
+        const auto result_stage = query.result_stage;
         auto definition=std::move(query).bind_execution(coordinator.query_id());
-        if (auto factory=std::move(definition.result_action_factory)) {
-            definition.result_action_factory.reset();
-            return factory->create()->execute(coordinator,std::move(definition),QueryResultDelivery::LocalFile);
+        const auto execute = [&] {
+            if (auto factory=std::move(definition.result_action_factory)) {
+                definition.result_action_factory.reset();
+                return factory->create()->execute(coordinator,std::move(definition),QueryResultDelivery::LocalFile);
+            }
+            return coordinator.execute_result(std::move(definition),QueryResultDelivery::LocalFile);
+        };
+        if (!cancel_task) return execute();
+        check(bool(definition.result_action_factory), "cancellation requires the actual prepared Result action");
+        const auto gate = std::make_shared<test::native_job_cancel::BatchGate>(
+            TaskIdentity{coordinator.query_id(),result_stage,*cancel_task,0});
+        test::native_job_cancel::GateScope scope(gate);
+        auto running = std::async(std::launch::async,[&] {
+            auto thread = util::ThreadContext::bind_root();
+            try { (void)execute(); }
+            catch (const Cancelled &) { return true; }
+            return false;
+        });
+        // Release the Worker gate before joining the future on every exit.
+        struct Release {
+            std::shared_ptr<test::native_job_cancel::BatchGate> gate;
+            ~Release() { gate->release(); }
+        } release{gate};
+        gate->wait();
+        check(coordinator.request_cancel(), "running Local Read published before cancellation");
+        gate->release();
+        check(running.get() && !gate->timed_out(), "running Local Read did not report cancellation");
+        const auto workers = cluster_.scheduling().discover();
+        check(!workers.empty(), "cancelled Local Read lost its registered Workers");
+        coordinator.finish_shared_execution();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        for (const auto &worker : workers) {
+            NetworkClient client(worker.endpoint, 1000);
+            while (client.capacity(worker.incarnation).running ||
+                    !client.close_query(worker.incarnation, coordinator.query_id())) {
+                check(std::chrono::steady_clock::now() < deadline, "cancelled Local Read did not drain");
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
         }
-        return coordinator.execute_result(std::move(definition),QueryResultDelivery::LocalFile);
+        check(gate->callbacks_finished(true), "cancelled Local Read retained its Worker TaskContext");
+        check(!fs::exists(root_/std::to_string(jobs_.size()-1)/"result.parquet"),
+            "cancelled Local Read published a Result artifact");
+        return {};
     }
+    const auto &result_attempts() const { return jobs_.back()->attempts(); }
+    std::shared_ptr<const Materialization> round_robin_output;
     size_t prefix_calls=0,proof_checks=0,gather_calls=0,pair_reads=0;
     std::vector<size_t> hash_map_widths;
     std::vector<size_t> sample_widths;
@@ -752,14 +809,30 @@ private:
     c::PlanningFields<cppgc::Member<const c::LogicalPlan>> fields_;
     mutable bool used_=false;
 };
-void prepared_round_robin_local_read(const Directory &directory, const std::vector<Endpoint> &workers) {
+void prepared_round_robin_local_read(const Directory &directory) {
+    const auto first_root = directory.path / "local-read-worker-a";
+    const auto second_root = directory.path / "local-read-worker-b";
+    test::FileBackedShuffleFixture file_outputs;
+    WorkerServer first({"127.0.0.1",0},"127.0.0.1",first_root);
+    WorkerServer second({"127.0.0.1",0},"127.0.0.1",second_root);
+    file_outputs.restore();
+    first.start();
+    second.start();
+    const std::vector<Endpoint> workers{first.endpoint(),second.endpoint()};
+    const std::vector<std::pair<fs::path,std::string>> locations{
+        {first_root,first.incarnation()}, {second_root,second.incarnation()}};
     const auto file = directory.path / "local-read-source.parquet";
     d::DuckDB database;
     d::Connection oracle(database);
     const auto written = oracle.Query("COPY (SELECT * FROM (VALUES (NULL::BIGINT),(1),(1),(2)) t(value)) TO " +
         sql_string(file.string()) + " (FORMAT PARQUET)");
     check(!written->HasError(), "Local Shuffle Read fixture source creation failed");
-    for (const int maps : {3, 5}) for (const bool local : {false, true}) {
+    enum class Scenario { Ordinary, Local, Loss, Cancel };
+    for (const auto &[maps,scenario] : std::vector<std::pair<int,Scenario>>{
+            {3,Scenario::Ordinary},{5,Scenario::Ordinary},
+            {3,Scenario::Local},{5,Scenario::Local},
+            {3,Scenario::Loss},{5,Scenario::Loss},{5,Scenario::Cancel}}) {
+        const bool local = scenario != Scenario::Ordinary;
         const auto fixed = discover_parquet_table(std::vector<fs::path>(size_t(maps),file));
         auto runtime = NativePlanningRuntime::create_native_safe();
         auto context = NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
@@ -798,7 +871,7 @@ void prepared_round_robin_local_read(const Directory &directory, const std::vect
             value.session.preparations.optimize_out_repartition = false;
             return value;
         };
-        PreparedJobs jobs(directory.path/("local-read-"+std::to_string(maps)+"-"+std::to_string(local)),workers,false);
+        PreparedJobs jobs(directory.path/("local-read-"+std::to_string(maps)+"-"+std::to_string(int(scenario))),workers,false);
         const auto compiled = app.compile(test::resource_query_fixture(),{},conf,configuration,
             {p::PlanId(native_physical::compilation_identity()),0},p::SessionId(native_physical::compilation_identity()),[]{},{},&jobs);
         check(jobs.prefix_calls == 1, "RoundRobin did not publish an actual Exchange preparation");
@@ -832,7 +905,60 @@ void prepared_round_robin_local_read(const Directory &directory, const std::vect
             try { (void)validate_plan(invalid); } catch (const std::invalid_argument &) { rejected = true; }
             check(rejected, "Local Read accepted a missing mapper/reducer cell");
         }
+        const auto &consumer = result->tasks.front();
+        std::optional<TaskIdentity> lost;
+        if (scenario == Scenario::Loss) {
+            check(jobs.round_robin_output && jobs.round_robin_output->statistics.stage_id == producer->id,
+                "Local Read loss fixture did not retain the selected RoundRobin source");
+            const auto &read = *consumer.inputs.front().shuffle;
+            const auto &ref = *consumer.inputs.front().producer;
+            // Use the last mapper consumed by this Result partition. For a
+            // coalesced mapper read this intentionally differs from its anchor.
+            const auto map_id = producer->tasks.at(read.map_end - 1).id;
+            for (const auto &manifest : jobs.round_robin_output->blocks.producers) {
+                if (manifest->identity.task_id != map_id) continue;
+                for (const auto &file : manifest->outputs) {
+                    if (file.port != ref.port || !file.rows || !file.bytes ||
+                            file.partition < ref.partition || file.partition >= read.bucket_end) continue;
+                    for (const auto &[root,incarnation] : locations) {
+                        const auto path = root / ("session-" + incarnation) / "tasks" /
+                            remote_task_key(manifest->identity) / "output" / output_file_name(file.port,file.partition);
+                        if (!fs::is_regular_file(path)) continue;
+                        check(!lost && fs::remove(path), "could not remove one exact selected mapper block");
+                        lost = manifest->identity;
+                        break;
+                    }
+                    if (lost) break;
+                }
+                if (lost) break;
+            }
+            check(lost.has_value(), "Local Read recovery fixture removed no consumed block");
+        }
+        if (scenario == Scenario::Cancel) {
+            (void)jobs.result(plan,consumer.id);
+            continue;
+        }
         const auto delivered = jobs.result(plan);
+        if (lost) {
+            size_t replacements = 0;
+            bool fetch_failed = false, consumer_retried = false;
+            for (const auto &attempt : jobs.result_attempts()) {
+                if (attempt.identity.stage_id == producer->id && attempt.identity.attempt_id > 0 &&
+                        attempt.state == "selected") {
+                    check(attempt.identity.task_id == lost->task_id &&
+                        attempt.identity.attempt_id > lost->attempt_id,
+                        "Local Read recomputed an unrelated mapper");
+                    ++replacements;
+                }
+                if (attempt.identity.stage_id == result->id && attempt.identity.task_id == consumer.id) {
+                    fetch_failed |= attempt.state == "fetch_failed" && attempt.failure &&
+                        attempt.failure->category == TaskFailureCategory::Fetch;
+                    consumer_retried |= attempt.state == "selected" && attempt.identity.attempt_id > 0;
+                }
+            }
+            check(fetch_failed && replacements == 1 && consumer_retried,
+                "Local Read did not recover its exact mapper and retry the same Result partition");
+        }
         const auto actual = "SELECT value FROM read_parquet(" + sql_string(delivered.artifact.string()) + ")";
         const auto expect = "SELECT value FROM read_parquet(" + sql_string(file.string()) + ") CROSS JOIN range(" +
             std::to_string(maps) + ")";
@@ -1462,7 +1588,7 @@ int main(int argc,char **argv) {
             WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
             ordinary_sort_exchange(directory,{first.endpoint(),second.endpoint()},true);
             prepared_source_exchange(directory,{first.endpoint(),second.endpoint()});
-            prepared_round_robin_local_read(directory,{first.endpoint(),second.endpoint()});
+            prepared_round_robin_local_read(directory);
             prepared_single_exchange(directory,{first.endpoint(),second.endpoint()});
             for(unsigned mode:{1U,2U,3U,5U,6U,7U,8U}) prepared_single_exchange(directory,{first.endpoint(),second.endpoint()},mode);
         } else if(argc==2 && std::string(argv[1])=="--nested-distinct-fallback") {

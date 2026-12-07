@@ -1,3 +1,4 @@
+#include "file_backed_aqe_fixture.hpp"
 #include "lemo/cli/detail/native_rdd_lowering.hpp"
 #include "aqe_replan_fixture.hpp"
 #include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
@@ -419,34 +420,7 @@ Built compile(const TableDefinition &fixed,Case scenario,
     }
     return {std::move(execution),runtime,scenario,std::move(observed)};
 }
-// Reuse the production file-backed output mode only during construction of
-// this fault fixture's Workers. All query execution uses restored environment.
-// This mirrors physical_pipeline_test's FileBackedShuffleFixture.
-struct FileBackedShuffleFixture {
-    std::optional<std::string> memory,storage,buffering;
-    bool active=true;
-    FileBackedShuffleFixture() {
-        if(const auto value=std::getenv("LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES"))memory=value;
-        if(const auto value=std::getenv("LEMO_WORKER_SHUFFLE_STORAGE_MODE"))storage=value;
-        if(const auto value=std::getenv("LEMO_WORKER_SHUFFLE_BUFFERING_MODE"))buffering=value;
-        if(::setenv("LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES","0",1)!=0 ||
-            ::setenv("LEMO_WORKER_SHUFFLE_STORAGE_MODE","direct",1)!=0 ||
-            ::setenv("LEMO_WORKER_SHUFFLE_BUFFERING_MODE","immediate",1)!=0) {
-            restore();throw std::runtime_error("cannot configure native AQE file-loss fixture");
-        }
-    }
-    void restore() {
-        if(!active)return;
-        if(memory)::setenv("LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES",memory->c_str(),1);
-        else ::unsetenv("LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES");
-        if(storage)::setenv("LEMO_WORKER_SHUFFLE_STORAGE_MODE",storage->c_str(),1);
-        else ::unsetenv("LEMO_WORKER_SHUFFLE_STORAGE_MODE");
-        if(buffering)::setenv("LEMO_WORKER_SHUFFLE_BUFFERING_MODE",buffering->c_str(),1);
-        else ::unsetenv("LEMO_WORKER_SHUFFLE_BUFFERING_MODE");
-        active=false;
-    }
-    ~FileBackedShuffleFixture(){restore();}
-};
+using test::FileBackedShuffleFixture;
 void generation_recovery(const Directory &directory) {
     // The original matrix's two Workers have already been destroyed. Reuse
     // its immutable fixture files without increasing concurrent Worker count.
