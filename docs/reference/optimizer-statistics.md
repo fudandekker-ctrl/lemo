@@ -113,3 +113,40 @@ Project 保持点估计并按输出列重新计算大小；Inner Join 之后的 
 实际消费继续是原 LogicalPlanStats 缓存/两种 visitor、Project 的 Alias/输出统计映射、FilterEstimation 的计数/范围选择率、AggregateEstimation 的分组 NDV 和 JoinEstimation/CostBasedJoinReorder。没有第二份统计表或新 CBO 开关；原未知回退和禁用策略保持。每个 Scan 的报告只描述实际 read shape；本固定 Scan 尚未声明过滤/聚合下推，不能把它的整袋事实移给另一个改变行域的 Scan。原 clone/newInstance/改写后的实际输出重建 AttributeMap；缓存仍保留首次查询配置的结果，显式 invalidate 后重读，AQE reOptimize 仍用原失效入口及 runtime Stage 统计，不把静态报告标成 isRuntime。统计不证明 Hash/排序/输入域、权限或快照保留。
 
 **实际源码依据：** 固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 DataSourceV2Relation.scala::computeStats/transformV2Stats、Statistics.java 及 colstats/ColumnStatistics、Histogram、HistogramBin；读取 DataSourceV2Suite 的 size/rows reporter、现有 C++ data_source_v2_scan_relation/fixed_scan 测试的报告/缓存/未知及 CBO 场景和各下游估算器源码。source 的 NamedReference 描述文本匹配在这里适配为精确原子路径和当前输出名称；native 值代替 JVM Object。ScanRelation 不再通过 read schema 重定位列统计，符合源 metadata 描述域。LP 全量逐项复核批次已扩展实例与 native 门禁断言；`runs/test-runner/20261201T182719Z-916bbde3/report.json` 的 relation/scan 实例及现有 scan consumer 通过，扫描报告属性的新增拒绝断言异常类型预期有误，随后修正。独立审查发现旧 stats/schema 耦合并按源修订，新增无 schema 的 rows/bytes/列名称匹配反例，修订经独立复审，`runs/test-runner/20261201T183400Z-a23a8341/report.json` 通过 scan 描述/统计及 native 门禁和 consumer；只覆盖这些 LP 报告边界，不宣称固定来源全列统计 producer 或完整 raw fallback/CBO 组合验收。未覆盖的真实 PG/CBO 选型变化、完整嵌套/非法数据或 AQE 生命周期组合仍不能据此认证。
+
+
+<a id="v2-cbo-field-audit"></a>
+### 第二包逐字段与缓存复核（2026-12-07）
+
+本次沿当前 fixed_scan→transform_v2_stats→LogicalPlanStats→估算器/JoinReorder 静态阅读，未编译、运行或复核历史报告。使用原 T24/CORE-V2-COLUMN-STATISTICS 记录，不新增统计权威。
+
+| 字段 | 固定来源报告与 LP 交接 | 使用/缺失边界 |
+|---|---|---|
+| rows | rows_known 且位于 int64 域才报告；LP 转 BigInt，保留已知零与未知区别 | DP 要求全部 item 行数已知；缺任一输入行数走原不搜索路径。 |
+| sizeInBytes | 固定来源未将 stored file bytes 上报为计划 bytes；通用 V2 可独立报告，缺失使用配置默认 | 不能把 footer 文件大小当内存 Hash 表大小。默认 JoinSelection 的本地 Hash/广播资格需按真实估计及策略另核。 |
+| NDV、NULL count | 逐字段 ID/类型及 evidence 校验，计数越界/超过已知行数保持未知；NDV 与非空行数矛盾时撤回 NDV | LP 属性绑定当前输出 ExprId；Filter/Join 选择率和 Aggregate 分组估算沿已有计数消费者。未知不能补零。 |
+| min/max | 固定来源仅 exact range 已认证整数/DATE；typed Value 转入 ColumnStat，通用 V2 对端点类型校验 | Filter 范围与 Join 区间估算已有；更宽类型端点 producer 是独立事实来源工作。 |
+| avgLen | VARCHAR/BLOB 的已知有限平均 payload bytes 向上取整 | LP 保留 avgLen；输出大小与 Join 统计消费者复用，不能推成 maxLen。 |
+| maxLen、histogram | 通用 V2/LP 描述和转换已有；固定来源未生成这些字段 | 缺少真实 native producer，不能由平均宽度或 MCV 袋拼成事实。Join 既有 histogram/NDV 分支按实际字段选择。 |
+
+已读 [LogicalPlanStats](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/stats_estimation/logical_plan_stats.hpp) 的首次缓存与 invalidate_stats_cache 递归失效、[AQE reOptimize](../../modules/query/execution/src/adaptive/adaptive_spark_plan_exec.cpp) 的失效调用，以及原 [ScanRelation 测试](../../modules/query/catalyst/tests/data_source_v2_scan_relation_test.cpp) 的未知/零/独立rows-bytes/失效断言。缓存键未自动跟随任意 SQLConf 改写；已有查询快照及显式失效合同保持。该静态调用存在不代表缓存/物化/AQE全生命周期组合已验收。
+
+**本轮出口与下一项。** 字段报告、LP转换与估算消费的限定接线已有，本轮未发现可直接修复的字段丢失；缺失 maxLen/histogram 等归事实 producer，保持未知。下一核默认 JoinSelection 的 size-only/本地 Hash/广播选择与三表 CBO post-DP SHJ hint 测试之间的覆盖边界，再决定需要补事实、资格还是仅复用现有证据。三表 CBO→RDD/EP/双 Worker 的已有 off/on/unknown 和重放断言不重复新增。
+
+
+<a id="default-join-selection-audit"></a>
+### 默认 Join 选择与 CBO 组合边界（2026-12-07）
+
+已读 execution/join_selection.cpp、catalyst/optimizer/join_selection_helper.cpp、join_selection_test.cpp、native_read_session_test.cpp 的 cbo_physical_preparation，以及 native_gather_rdd_execution_test.cpp 的 PostCBOHashHint/compile_cbo_join/run_cbo_join。未重新核读固定上游 JoinSelection 全文或运行任何测试，本轮不认证完整策略迁移。
+
+| 决策 | 当前选择合同 | 已有证据边界 |
+|---|---|---|
+| 等值无 hint 默认路径 | 按 broadcast_hash(false)→shuffle_hash(false)→sort_merge 的顺序尝试；还须满足 Join 类型、合法构建侧、键类型/原生后端能力 | join_selection_test 已有独立策略/构建侧及递归 Planner/EnsureRequirements 断言；不是实际PG入口和全部CBO组合的运行证明。 |
+| 自动广播 | 使用 LP sizeInBytes 与 threshold，runtime 统计可取 adaptive threshold；构建侧依 Join 类型及合法候选大小选择 | 固定来源没有将 stored file bytes 冒充该值；缺可靠大小时保留原默认估计，不因已知rows就自动证明可广播。 |
+| 自动 Shuffled Hash | 非 hint 路径要求 preferSortMergeJoin=false、可建本地Hash的大小判断及 muchSmaller，或原限定测试强制开关；原prefer-shuffle-hash hint另有分支 | can_build_local_hash_map 使用 threshold×shuffle partitions，muchSmaller 使用 size×factor；单独关闭 preferSortMergeJoin 不保证选 SHJ。 |
+| 三表 CBO 网络组合 | 原公开 User Provided Optimizers 扩展在DP后才注入 SHUFFLE_HASH；首次观察要求DP输入无hint并断言中间Join | 真实三来源/双Worker/off-on-unknown/replay已覆盖此组合，不能将显式hint的构建侧/算法结论扩大为自动选型。 |
+| 默认Session三表物理准备 | cbo_physical_preparation 无Join hint，显式关闭广播和AQE；检查实际优化中间Join进入ShuffledJoin与必要要求准备 | 证明目标是受约束配置下的默认Planner交接，源码未运行；不能覆盖默认阈值下广播或AQE策略。 |
+
+**第二包出口。** 本轮没有确认默认 JoinSelection 生产缺陷。统计逐字段及策略接线核对完成，T24 的完整验收保留；真实默认阈值下的CBO自动选型与列统计/缓存/AQE组合仍是待核实证据范围。生产源码已有上述策略与回退，不能以尚未读取匹配报告为由重新实现选择器或新增同类测试。
+
+**下一包。** 第三包先核 Join 输入属性与当前 computed-input 消费者，重点对照旧“同键嵌套 Join 要求实际 Shuffle RDD”限制是否已由后续实现覆盖。沿实际 producer、output lineage、分区事实、RDD→EP输入证明核对，确认缺口后再确定最小代码包。保持原开关、阈值和分布要求，当前只改代码且不编译测试。

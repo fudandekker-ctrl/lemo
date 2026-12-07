@@ -28,6 +28,52 @@
 | B03 / 必要：表达式、类型绑定与准入闭包 | 入口已接通用已绑定Add/Subtract/Multiply、限定整除/Divide、ABS、decimal/浮点/DATE字面量及DATE±day；比较按原生type-only选择目标并显式Cast。CASE/COALESCE/NULL及隐藏计算排序键沿真实槽交接，准入恢复完整定义，Filter/Join保留error barrier。DOUBLE默认除法继续保留既有资格门禁；未认证表达式族仍拒绝，38的日期等role接口不算全算法完成 | 按基本表达式族核对PG已定型描述→永久节点→native绑定/重绑定→Before/After准入→Task编译；先闭合CASE/COALESCE、普通算术/比较、NULL、decimal及常见日期时间类型的实际绑定合同。保留collation、精度、ANSI/TRY、错误/确定性/NULL附件证明；不按函数名字放行或重新解析业务SQL |
 | B04 / 必要：正式入口与批次组合证据 | 正式入口已有LP→Before→Session→Analyzer/Optimizer→PP/RDD/Task交接；本轮补native profile的PlanSubqueries递归准备，并解除已有NAAJ消费者前的旧拒绝。默认批次/终止/非可排除规则已静态核对；运行证据仍缺 | 前三包接缝就绪后，以同一制品、同一query SQLConf及来源快照核对实际Analyzer/Optimizer/PP/RDD/Task计划、来源/输出身份、失败与可选优化关闭路径；保留当前单引擎职责，不能调用另一个planner补失败。该项是集成/证据工作，不再添加零散SQL特判 |
 
+### B01–B04 第一包复核记录（2026-12-07）
+
+本次静态复核基线为 fda4f4917，工作区另有路线图/看板整理和重复 PG 拓扑断言清理。未编译、未运行测试或读取历史运行报告；下表记录已读接线与断言，父包保持待验收。
+
+| 包 | 本次已读交接及现有断言 | 处理与剩余边界 |
+|---|---|---|
+| B01 子查询 | make_native_read_optimizer_settings 供给 decorrelation、predicate/scalar subquery 服务；正式应用夹具已有嵌套标量准备、0/1/2 行基数、错误与上下文恢复断言 | 保留已有降低与准备 Job 实现。fixture 结果执行器证明准备交接，真实 Worker 查询结果仍须匹配运行证据；本轮未发现可直接修改的生产缺口。 |
+| B02 聚合 | default_batches 的聚合/Distinct 降低与原服务装配已有；正式应用夹具含计算分组、HAVING、FILTER 和多个 DISTINCT 的编译消费者 | 原有限定聚合消费者继续复用；完整状态、类型及结果仍按本节 B02 逐域验收。不能从单条 Cast 或 Join 测试扩大本包状态。 |
+| B03 表达式 | 默认工厂供给 native Cast、比较、constant evaluator 和 associative arithmetic；Before/After 按实际绑定递归检查，已有规则/Task 与入口夹具分别覆盖 | integer Cast 新增断言只补默认批次/PG 组合。DOUBLE 除法、未知对象/类型、Rand 等资格门禁各自保留；未因缺本轮运行证据重新实现表达式算法。 |
+| B04 默认组合 | ReadOptimizer→SparkOptimizer 与 QueryExecution 实际 native 准备接线已有；正式入口夹具已有默认批次、不可排除降低、可选关闭及标量准备断言 | 已有完整源码接线与未验证域分别保留。下一步逐个确认 fixture 的排除理由、规则 provider 资格和实际 LP producer，确认缺口后再形成实施包。 |
+
+**启用边界对账。** [default_batches.cpp](../../modules/query/catalyst/src/optimizer/default_batches.cpp)依据本次 SQLConf 的 excludedRules 装配规则；[原生工厂](../../modules/query/native_planning/src/catalyst_ingress/catalyst_optimizer_settings.cpp)供给 query-owned 服务，未统一写入旧七项排除。optimizer_read/native_read_session 等 fixture 的七项列表只说明各自测试配置。OptimizeRand 的 native random_range 未由本工厂供给，[规则](../../modules/query/catalyst/src/optimizer/optimize_rand.cpp)在缺资格时保留原表达式；这与删除整条规则的默认批次位置不同。EliminateSerialization 已装配，但 [read proof](../../modules/query/native_planning/src/catalyst_ingress/catalyst_optimizer_read.cpp)对 SerializeFromObject/DeserializeToObject 等缺实际 native 消费者的节点仍明确拒绝，不能通过取消排除获得对象执行能力。
+
+**下一执行项。** 复用现有 OPTIMIZER-INVENTORY 和规则源卡，对 Rand、对象序列化及 JSON/CSV 的实际 producer、资格服务、消费者与 fixture 排除逐项核清；其余 Cast、NullPropagation、PushFoldableIntoBranches、整数重排按已有默认工厂及规则 owner 回填限定域。首先核 Rand 的真实来源与 DuckDB 随机函数语义资格，当前仅确认缺 native random_range 供给，尚未确认需要新增 provider 或放宽任何门禁。该项仍属核对阶段，不改变核心架构或默认配置。
+
+### 对象序列化与 JSON/CSV 复核（2026-12-07）
+
+本次只读当前源码与断言，未运行或新增产品实现；对象规则、JSON 和 CSV 的进度分别记录。
+
+| 能力 | 实际生产接线与已有断言 | 缺口及下一步 |
+|---|---|---|
+| EliminateSerialization | default_batches 已装配；本地四类对象改写使用 identity_codec 及类型/annotations/nullable 证明。SparkStrategies 已能生成 SerializeFromObjectExec/DeserializeToObjectExec | native read proof 仍拒绝 SerializeFromObject、DeserializeToObject、TypedFilter、AppendColumns 等缺合格消费者节点，基础读工厂没有因此获得对象执行能力。非 identity codec 的逆转换证明也未实现；归对象表达式/执行专项，不能只解除 fixture 排除。 |
+| JSON schema 裁剪 | native settings 已供给 NativeFormatOptimizerBackend，默认 OptimizeCsvJsonExprs 消费 format_expressions；原生 JsonToStructs/StructsToJson 恢复和 read proof 已接。optimizer_read_test 的 json_pruning_profile 去掉自身排除后检查 parser 宽度和输出身份 | 已有默认批次消费者及断言，退出“缺 provider/未装配”的待办。资格只覆盖获准类型、空 options、无时区/duplicate-key/required-schema/annotations 等条件；PG 业务表达式入口及完整运行证据另行核实。 |
+| JSON 往返消除 | json_round_trip_domain 与 provider 的 can_eliminate_round_trip 认证限定容器；json_round_trip_profile 已有显式排除/开启、LocalRelation 原生值对照与输出身份断言 | 沿已有严格类型、NULL、metadata 与选项合同复用。源码断言存在不证明当前制品运行通过；未知数值/时区等域保持原资格。 |
+| CSV 标量解析与裁剪 | 规则候选及 CsvToStructs 描述已有；format_template 明确拒绝并给出缺 native scalar CSV provider 的原因 | DuckDB read_csv 为表函数，不能直接充当逐行标量解析器。实现前先核官方标量能力/格式选项、错误与NULL合同及逐行消费者；本轮未读上游CSV源码，不据此断言上游完全没有可适配机制。 |
+
+定位依据为 [对象规则](../../modules/query/catalyst/src/optimizer/eliminate_serialization.cpp)、[普通物理策略](../../modules/query/execution/src/spark_strategies.cpp)、[read proof](../../modules/query/native_planning/src/catalyst_ingress/catalyst_optimizer_read.cpp)、[格式 provider](../../modules/query/native_planning/src/catalyst_binding/catalyst_optimizer_primitives.cpp)、[默认服务](../../modules/query/native_planning/src/catalyst_ingress/catalyst_optimizer_settings.cpp)、[格式规则](../../modules/query/catalyst/src/optimizer/optimize_csv_json_exprs.cpp)和[已有默认批次夹具](../../modules/query/native_planning/tests/optimizer_read_test.cpp)。全文中历史批次的“JSON/CSV 排除”只适用于其具名配置或历史迁移范围；当前基础工厂已供给 JSON provider，不再据该措辞判断所有 JSON 未实现。
+
+**后续顺序。** Rand、对象执行与 CSV 标量 provider 分别登记前置能力，保留现有拒绝/资格。下一步核第一包尚余 NullPropagation、PushFoldableIntoBranches、整数重排和 Cast 的实际默认资格与消费者；复用已有算法与断言，核完后汇总第一包的确认缺口及依赖，再决定实施包。
+
+<a id="optimizer-first-package-audit"></a>
+### 第一包剩余四组与核对出口（2026-12-07）
+
+| 规则组 | 本次已读源码事实 | 结论与边界 |
+|---|---|---|
+| NullPropagation | default_batches 装配，native settings 供给可信 Count 身份/重建、Cast 与 ANSI 配置；规则对丢弃表达式、IN/子查询及 Window 采用 deterministic/nonthrowing/相关性等证明 | 限定实现和服务已有。fixture 排除不能代表基础工厂无接线；全部错误域及实际默认执行证据仍归本规则 owner。保留未知查询失败/来源错误边界，不通过删除门禁扩大接纳。 |
+| PushFoldableIntoBranches | 默认批次直接装配六分支；safe_to_move 检查 deterministic/nonthrowing；右侧 IF/CASE 另查条件提前求值安全；既有表达式 binder/消费者按节点资格处理 | 源分支及错误保护已有。role allowlist 只证明结构识别，未实现表达式族仍是前置能力；历史 invalid_boolean 失败不改写为已通过，当前制品是否仍触发需匹配验证。 |
+| ReorderAssociativeOperator | 默认服务绑定 native arithmetic；规则先做保求值顺序的 +0/*1 恒等消除，进一步 flatten/reorder 要求 can_reassociate；catalyst_arithmetic 的原生定义明确返回 false | 接线已有，checked 算术的结合律证明尚缺。不能为启用优化将 can_reassociate 改 true；先证明中间溢出/类型/求值合同后再决定扩展。 |
+| Cast 比较 | 默认工厂供给 numeric/temporal literal、qualification、comparison/IN/InSet binder；规则按 native builtin/类型/异常资格处理；原有完整规则测试及新增默认批次/PG断言已有 | 限定消费者已有，DATE→TIMESTAMP 全域、别名/自定义转换、未资格类型等保留原式。新增断言未运行，整条规则不能标为已验证。 |
+
+定位依据为 [NULL规则](../../modules/query/catalyst/src/optimizer/null_propagation.cpp)、[分支下推](../../modules/query/catalyst/src/optimizer/push_foldable_into_branches.cpp)、[整数重排](../../modules/query/catalyst/src/optimizer/reorder_associative_operator.cpp)、[原生算术资格](../../modules/query/native_planning/src/catalyst_binding/catalyst_arithmetic.cpp)、[Cast证明](../../modules/query/native_planning/src/catalyst_binding/catalyst_cast_proofs.cpp)及前文默认批次/服务/夹具。本轮没有重新核读这些规则的完整固定上游算法，相关历史源证据仍见各原节。
+
+**第一包出口。** 本轮限定范围的源码接线核对完成，未发现可直接修复的生产装配缺口；不关闭 OPTIMIZER-INVENTORY 或 B01–B04 的集成验收。已确认的前置能力归 Rand Task provider、对象执行、CSV 标量 provider 与 checked arithmetic 结合律证明；限定 JSON、Cast、NULL及分支下推实现沿现有服务复用。默认SQLConf完整组合、现制品错误/Worker结果、历史失败是否仍可达属于待核实或补证。本轮不新增规则或测试，不运行任何验证。
+
+**下一包。** 按路线图推进 T24：先逐字段核 V2来源报告→LP转换→估算器/JoinReorder 的实际消费，记录缺失字段的未知回退和缓存/失效；随后核默认 JoinSelection 与已有 post-DP SHJ hint 见证的差异。已有三表网络测试直接复用，不能把缺当前运行报告写成生产实现缺失。
+
 ### B01 原生等价接入（源码实现，未运行）
 
 本项沿原显式Spark读入口实施，不改用旧planner兜底。固定Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的规则装配、批次、遍历及COUNT/HAVING纠正保持；nullable值位置与原生局部计算的适配差异如下。
@@ -1331,11 +1377,16 @@ Join 的源码门禁精确保留 `!left.isStreaming || !right.isStreaming`：仅
 
 按源 Rand 的 `[0,1)` 合同，> 在阈值<0为true、>=1为false；>= 在阈值<=0为true、>=1为false；< 在阈值>=1为true、<=0为false；<= 在阈值>=1为true、<0为false。其余保留比较；Literal在左的 ordering 按源先交换并翻转不等号，未被消除的比较也保持交换后的规范形状。EqualTo/EqualNullSafe、Randn、非DOUBLE及NULL literal不消除，NaN阈值不命中任何边界。交换保留原Rand/seed对象；若原比较已绑定，沿NativeComparisonBinding的四ordering共享同型事实保留附件，不改变输入类型或换用执行函数。
 
-这是**基本规则结构的独立候选实现**，CMake登记源文件，但默认工厂和精确排除不变。[Rand原生前置能力](catalyst-expressions.md#rand-native-prerequisite)的seed/partition/re-execution及实际范围、异常和状态消除资格仍未闭合；不能将本候选用于已验收的生产计算。固定DuckDB v2.0.0的 `extension/core_functions/scalar/random/random.cpp`、`modules/foundation/common/src/random_engine.cpp`、`src/include/duckdb/common/random_engine.hpp` 与 `test/sql/function/numeric/test_random.test` 已读：random是VOLATILE、从查询引擎取得local seed并调用NextRandom；不能直接替代Spark的seeded Rand，也不能仅据函数注释认定严格半开范围已证明（原实现由64位整数转double再ldexp）。这些是后续集中适配项，本批不修改生成器或seed协议。
+规则已由 default_batches 的 Operator 组装配，读取 OptimizerServices.random_range；当前基础 native 工厂未供给该资格服务，因此真实 Rand 比较保持原式。fixture 的显式排除配置另行保留，不能据此宣称生产工厂默认排除整条规则。[Rand原生前置能力](catalyst-expressions.md#rand-native-prerequisite)仍拥有 seed/partition/重执行、范围及求值消除资格的缺口。
 
+**2026-12-07 核对结论。** 已读本地 random_expressions、ResolveRandomSeed、OptimizeRand/default_batches、native settings、query scalar/compiler/read proof，以及固定 Spark 4.0.1 的 randomExpressions.scala 和 OptimizeRand.scala。永久 Rand/Randn 与未指定种子的规划补全已有，正式 SQL registry/PG builder 到专用 Rand 的接线和 native compiler/Task provider 尚缺，read proof 未接纳该表达式族。单独安装 random_range 无法闭合执行能力。
+
+本次实读固定 DuckDB 2.0.0 源归档的 extension/core_functions/scalar/random/random.cpp 和 src/common/random_engine.cpp：random 为无参数 VOLATILE DOUBLE；local state 从连接 RandomEngine 获取 seed，逐值调用 NextRandom。NextRandom 使用 uint64→double 后 ldexp(-64)，未以此证明 Spark 的严格半开范围。Spark 则按表达式 seed + partitionIndex 初始化局部 XORShiftRandom；两者的状态身份和初始化接缝不同。未运行任一上游测试或本地测试，不声称随机值序列或边界等价。
+
+**实现依赖与最小后续包。** 先在原表达式 owner 核实引擎内带 seed/partition 的随机函数、Task 身份及初始化/重执行能力，再连接专用 Rand producer、compiler 与读准入，最后供给范围及消除求值资格。仅移植 OptimizeRand 的四种比较不能交付这项前置能力。此包涉及原生函数与 Task 生命周期，需要先形成固定源码依据和适配方案；当前不新增生成器、协议或执行阶段。Randn 与其他随机表达式各自保留范围。
 [案例](../../modules/query/catalyst/tests/optimizer_framework_test.cpp)的 `optimize_rand_source_contracts` 按固定Spark suite和明确的端点真值表编写：四比较×双方向×9种阈值（含±0、±Inf、NaN）、原Rand/seed身份、规范比较类、Project输出身份和固定点，另含equality/NULL/type/Randn不改、嵌套And和无关计划剪枝。案例只证明待运行的规划结构断言，不冒充随机值/状态/异常、完整ConstantFolding/BooleanSimplification/PruneFilters组合或生产执行证据。未编译、未跑测试。
 
-本轮完成条件为整条源规则、构建登记、调用案例和文档；父目标仍保留原生资格、默认接入和运行验证。库存口径：主Operator中**完全缺规则候选为3条**（ReorderAssociativeOperator、EliminateSerialization、OptimizeCsvJsonExprs）；OptimizeRand转为“已有完整源码候选，资格/接入未闭合”，不计作已实现并验证。默认装配仍有原7项必须精确排除，数量未减少；外围批次与此前六类核查覆盖不因本批扩增，不重做或外推尚未核查部分。
+当前记录为“规则源码及默认装配已有，原生 producer/执行与资格未闭合”。旧候选数量和必须排除七项的历史计数退出当前结论；规则清单及其它剩余项继续由各原 owner 与 OPTIMIZER-INVENTORY 维护。
 
 <a id="simplify-casts"></a>
 ## UnwrapCastInBinaryComparison：源码分支与原生资格
