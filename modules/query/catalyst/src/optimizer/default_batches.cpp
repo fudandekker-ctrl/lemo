@@ -205,7 +205,7 @@ Optimizer::RuleList Optimizer::operator_optimization_rule_set() const {
     append("FoldablePropagation", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<FoldablePropagation>::make(access); }(); });
     append("OptimizeIn", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<OptimizeIn>::make(access, services().in_set_conversion_threshold, services().optimize_in); }(); });
     append("OptimizeRand", [&] { auto access = CurrentAccess::get(); return NodeFactory<OptimizeRand>::make(access, services().random_range); });
-    append("ConstantFolding", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<ConstantFolding>::make(access, services().constant_evaluator, prevent_constant_folding_for_count_bug()); }(); });
+    append("ConstantFolding", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<ConstantFolding>::make(access, services().constant_evaluator, prevent_constant_folding_for_count_bug(), services().associative_arithmetic); }(); });
     append("EliminateAggregateFilter", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateAggregateFilter>::make(access, services().empty_aggregate); }(); });
     append("ReorderAssociativeOperator", [&] { auto access = CurrentAccess::get(); return NodeFactory<ReorderAssociativeOperator>::make(access, services().associative_arithmetic); });
     append("LikeSimplification", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<LikeSimplification>::make(access, services().like_simplification); }(); });

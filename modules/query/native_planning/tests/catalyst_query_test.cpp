@@ -773,6 +773,15 @@ void materialized_cte_lp_ingress(d::Connection &connection) {
     const auto independent=build_catalyst_query(connection,unfenced);
     check(!independent->exists([](const auto &node){return bool(planning_cast<const c::WithCTE>(node));}),
         "nonmaterialized derived occurrences retain independent expansion");
+    unfenced.native_blocks[0].ordinary_cte=true;
+    const auto ordinary_query=decode_native_composition(encode_native_composition(unfenced));
+    const auto ordinary_plan=build_catalyst_query(connection,ordinary_query);
+    const auto ordinary=planning_cast<const c::WithCTE>(ordinary_plan);
+    check(ordinary && ordinary->cte_defs().size()==1 && !ordinary->cte_defs()[0]->materialized(),
+        "ordinary CTE survives the wire and reaches Catalyst without a materialization fence");
+    check(!c::NodeFactory<c::InlineCTE>::make(access)->apply(ordinary_plan)->exists([](const auto &node) {
+        return bool(planning_cast<const c::CTERelationRef>(node));
+    }),"Catalyst can inline an ordinary deterministic CTE with two references");
     // Repeat an entire owning query. Its local CTE must be instantiated in
     // each occurrence, rather than cached globally by NativeQuery block ID.
     query.native_blocks[1].parent=3;query.native_blocks.push_back(use_twice(2,root.output_schema));query.native_root=3;

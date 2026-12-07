@@ -274,7 +274,29 @@ static PlannedStmt *plan_business(Query *query,const char *text,int options,Para
 static bool admit_native_tablesample(Oid relation_id,Oid handler_id) {
     return handler_id==F_BERNOULLI && lemo_pg_mapped(relation_id);
 }
+LemoPgAdmissionHook lemo_pg_admission_hook = NULL;
+
+static void check_business_admission(LemoPgAdmissionPhase phase, Query *query, PlannedStmt *planned) {
+    if (phase == LEMO_PG_ADMISSION_EXECUTE) {
+        lemo_pg_check_function_permissions(planned->externalFunctionChecks);
+        ExecCheckPermissions(planned->rtable, planned->permInfos, true);
+        return;
+    }
+    if (!query->externalFunctionChecksSet)
+        lemo_pg_unsupported("business query lacks original function permission metadata");
+    lemo_pg_check_function_permissions(query->externalFunctionChecks);
+    if (query->commandType == CMD_INSERT || query->commandType == CMD_DELETE ||
+        query->commandType == CMD_UPDATE) return;
+    if (XactIsoLevel != XACT_READ_COMMITTED)
+        lemo_pg_unsupported("native business reads require READ COMMITTED");
+    if (IsTransactionBlock() && !XactReadOnly)
+        ereport(ERROR, (errcode(ERRCODE_READ_ONLY_SQL_TRANSACTION),
+            errmsg("lemo business queries require autocommit or BEGIN READ ONLY; PG local transactions do not enlist business data")));
+    ExecCheckPermissions(query->rtable, query->rteperminfos, true);
+}
+
 void _PG_init(void){
+    lemo_pg_admission_hook = check_business_admission;
     /* Reject obsolete placeholders before they can silently fall back to defaults. */
     if (GetConfigOptionByName("lemo.master_endpoint",NULL,true)) ereport(ERROR,(errmsg("parameter lemo.master_endpoint was renamed to lemo.frontend_pg_master_endpoint; update PostgreSQL configuration")));
     if (GetConfigOptionByName("lemo.partitions",NULL,true)) ereport(ERROR,(errmsg("parameter lemo.partitions was renamed to lemo.query_partitions; update PostgreSQL configuration")));

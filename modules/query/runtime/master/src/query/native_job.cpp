@@ -377,9 +377,19 @@ NativeJobExecution::PlanInstallation NativeJobExecution::prepare_plan(const Vali
         require(!replacement, "native read revision cannot replace source Stage witnesses");
         return result;
     }
-    require(replacement && !impl_->result_job && impl_->jobs.empty() && impl_->broadcast_jobs.empty() &&
+    require(replacement && !impl_->result_job && impl_->preparation_jobs.empty() &&
+        impl_->jobs.size() == impl_->broadcast_jobs.size() &&
         !impl_->prepared && !impl_->stages.count(impl_->compilation->result_stage),
         "native graph replacement follows Result submission or lacks compilation");
+    for (const auto &entry : impl_->broadcast_jobs) {
+        const auto &job = entry.second;
+        const auto registered = impl_->jobs.find(job->job_id);
+        const auto stage = impl_->stages.find(entry.first);
+        require(registered != impl_->jobs.end() && registered->second == job &&
+            stage != impl_->stages.end() && stage->second == job->final_stage &&
+            impl_->definitions.at(entry.first)->broadcast,
+            "native graph replacement has a foreign active Broadcast Job");
+    }
     require(execution_plan_matches_validation(next->plan(), replacement->definition) &&
         replacement->action == impl_->compilation->action &&
         replacement->source_plan_selected == impl_->compilation->source_plan_selected &&
@@ -395,23 +405,25 @@ NativeJobExecution::PlanInstallation NativeJobExecution::prepare_plan(const Vali
     std::map<int32_t,const NativeCompiledStage *> definitions;
     std::set<uint32_t> execution_stages;
     for (const auto &definition : compilation->stages) {
-        require(definition.provenance && !definition.broadcast && !impl_->retired_stage_ids.count(definition.id) &&
+        require(definition.provenance && !impl_->retired_stage_ids.count(definition.id) &&
             definitions.emplace(definition.id,&definition).second,
-            "native graph has duplicate, retired or non-Hash source Stage witnesses");
+            "native graph has duplicate, retired or unsigned source Stage witnesses");
         const auto &planned = stage_definition(*next,definition.execution_stage);
         execution_stages.insert(definition.execution_stage);
         if (definition.id == compilation->result_stage) {
-            require(!definition.exchange && !definition.shuffle_id &&
+            require(!definition.broadcast && !definition.exchange && !definition.shuffle_id &&
                 definition.execution_stage == next->plan().result_stage && definition.output_port == next->plan().result_port,
                 "native replacement lost its unique Result mapping");
         } else {
-            require(definition.exchange && definition.shuffle_id,
-                "native replacement map Stage lacks actual Shuffle identity");
+            require(definition.exchange && definition.broadcast != bool(definition.shuffle_id),
+                "native replacement Exchange Stage lacks an unambiguous Broadcast or Shuffle identity");
             const auto exchange = std::find_if(planned.exchanges.begin(),planned.exchanges.end(),[&](const auto &value) {
                 return value.id == *definition.exchange && value.port == definition.output_port;
             });
-            require(exchange != planned.exchanges.end() && exchange->kind == ExchangeKind::Hash,
-                "native replacement Stage differs from its actual Hash cut");
+            require(exchange != planned.exchanges.end() &&
+                (definition.broadcast ? exchange->kind == ExchangeKind::Broadcast && exchange->buckets == 1 :
+                    exchange->kind == ExchangeKind::Hash),
+                "native replacement Stage differs from its actual Exchange kind or domain");
         }
     }
     require(definitions.count(compilation->result_stage) && execution_stages.size() == next->plan().stages.size(),
@@ -424,7 +436,7 @@ NativeJobExecution::PlanInstallation NativeJobExecution::prepare_plan(const Vali
         has_metric_targets=true;
         bool source_result = false, source_map = false;
         for (const auto &source : compilation->stages) if (source.execution_stage == stage.id) {
-            if (source.id == compilation->result_stage) source_result = true;
+            if (source.broadcast || source.id == compilation->result_stage) source_result = true;
             else source_map = true;
         }
         require(source_result != source_map && bool(impl_->prepare_metrics),

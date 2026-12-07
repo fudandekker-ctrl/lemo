@@ -765,6 +765,18 @@ RequestedRead locate_read(const e::PlanningBorrow<const NativeBatchPlanningRDD> 
     size_t region = lineage.size()-1;
     std::optional<uint32_t> port;
     for (auto child : path) {
+        if (const auto join=e::CurrentAccess::get().cast<const NativeBroadcastJoinPlanningRDD>(current)) {
+            const auto &record=lineage.at(region);
+            require(child<2 && record.root==current && record.parents.size()==2,
+                "source read Broadcast Join path has no matching logical input");
+            const auto next=join->logical_input(child==1);
+            const auto parent=record.parents.at(child);
+            require(lineage.at(parent).root==next,"source read Broadcast Join path differs from its actual build or stream");
+            current=next;
+            region=parent;
+            port.reset();
+            continue;
+        }
         const auto children = current->inputs();
         require(child < children.size(),"source read path is outside actual RDD input positions");
         const auto next = e::CurrentAccess::get().cast<const NativeBatchPlanningRDD>(children[child]);

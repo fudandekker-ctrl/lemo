@@ -72,8 +72,16 @@ LP restore_grouping_output(const LP &branch, const c::Aggregate &original) {
     const auto fields = branch->output();
     require(fields.size() == original.aggregate_expressions().size() + 1, "native grouping output width changed");
     c::Project::ProjectList projected;
-    for (size_t i = 0; i < original.aggregate_expressions().size(); ++i)
-        projected.push_back(grouping_output(fields[i], original.aggregate_expressions()[i]));
+    const auto outputs = original.aggregate_expressions();
+    for (size_t i = 0; i < outputs.size(); ++i) {
+        const auto &field = fields[i];
+        const auto &expected = outputs[i];
+        if (field->expr_id() == expected->expr_id() && field->name() == expected->name() &&
+                field->qualifier() == expected->qualifier() && field->metadata() == expected->metadata())
+            projected.push_back(field);
+        else
+            projected.push_back(grouping_output(field, expected));
+    }
     projected.push_back(fields.back());
     return c::NodeFactory<c::Project>::make(access, std::move(projected), branch);
 }
@@ -94,73 +102,67 @@ LP prepare_grouping_operations(d::Connection &connection, const LP &plan) {
         return node->map_expressions([&](const Expr &expression) { return prepare_grouping_operations(connection, expression); });
     });
 }
-bool repeatable_grouping_input(const LP &plan) {
-    auto access = c::CurrentAccess::get();
-    if (plan->is_streaming()) return false;
-    const bool leaf = access.cast<const c::DataSourceV2Relation>(plan) || access.cast<const c::DataSourceV2ScanRelation>(plan) ||
-        access.cast<const c::LocalRelation>(plan) || access.cast<const c::Range>(plan) || access.cast<const c::OneRowRelation>(plan);
-    if (!leaf && !(access.cast<const c::Project>(plan) || access.cast<const c::Filter>(plan) ||
-            access.cast<const c::SubqueryAlias>(plan) || access.cast<const c::Join>(plan) || access.cast<const c::Union>(plan) ||
-            access.cast<const c::Repartition>(plan) || access.cast<const c::RepartitionByExpression>(plan) ||
-            access.cast<const c::Sort>(plan))) return false;
-    for (const auto &expression : plan->expressions()) {
-        if (!expression || !expression->deterministic() || expression->exists([&](const Expr &value) {
-                return bool(access.cast<const c::SubqueryExpression<c::LogicalPlan>>(value)) ||
-                    bool(access.cast<const c::OuterReference>(value));
-            })) return false;
-    }
-    for (const auto &child : plan->children()) if (!repeatable_grouping_input(child)) return false;
-    return true;
-}
 LP public_grouping_output(const LP &plan, const GroupingContext &context) {
     auto access = c::CurrentAccess::get();
     return c::NodeFactory<c::Project>::make(access,
         c::Project::ProjectList(context.public_output.begin(), context.public_output.end()), plan);
 }
-// Empty grouping sets must use native ungrouped initialization/finalize. A
-// separate output Project keeps absent keys as typed value slots, rather than
-// changing computed operands into INTEGER/STRING_LITERAL binding classes.
-LP empty_grouping_branch(d::Connection &connection, const c::Aggregate &original,
-        const c::Expression::Children &groups, const Expr &mask, const c::AttributePtr &gid) {
+// A marker creates the group but never contributes an input to an aggregate.
+LP seed_empty_grouping_sets(const c::Aggregate &aggregate, const c::Expand &expand,
+        const c::BaseGroupingSets::Groups &sets, size_t key_offset) {
     auto access = c::CurrentAccess::get();
-    c::Aggregate::AggregateList outputs;
-    Attributes null_keys;
-    for (size_t i = 0; i < groups.size(); ++i) {
-        auto column = c::NodeFactory<c::Alias>::make(access,
-            c::NodeFactory<c::Literal>::make(access, d::Value(groups[i]->data_type())), "_grouping_null_" + std::to_string(i));
-        outputs.push_back(column); null_keys.push_back(column->to_attribute());
-    }
-    const auto computed_mask = c::NodeFactory<c::ShiftRight>::make(access, mask,
-        c::NodeFactory<c::Literal>::make(access, d::Value::INTEGER(0)));
-    const auto gid_alias = c::NodeFactory<c::Alias>::make(access, computed_mask, gid->name(), gid->expr_id());
-    outputs.push_back(gid_alias);
-    std::vector<std::pair<Expr, c::AttributePtr>> aggregates;
-    std::function<Expr(const Expr &)> rewrite = [&](const Expr &value) -> Expr {
-        if (const auto aggregate = access.cast<const c::AggregateExpression>(value)) {
-            for (const auto &entry : aggregates) if (entry.first->semantic_equals(*value)) return entry.second;
-            require(aggregate->mode() == c::AggregateMode::Complete &&
-                bool(access.cast<const c::NativeAggregateFunction>(aggregate->aggregate_function())),
-                "native grouping sets requires bound Complete native aggregates");
-            const auto prepared = prepare_grouping_operations(connection,
-                c::ResolveGroupingAnalytics::replace_grouping_func(value, groups, computed_mask));
-            auto column = c::NodeFactory<c::Alias>::make(access, prepared, "_grouping_aggregate_" + std::to_string(aggregates.size()));
-            outputs.push_back(column); aggregates.emplace_back(value, column->to_attribute());
-            return column->to_attribute();
+    auto fields = expand.output();
+    auto projections = expand.projections();
+    const auto marker = c::NodeFactory<c::AttributeReference>::make(access,
+        "_grouping_live_input", d::LogicalType::BOOLEAN, false);
+    for (auto &projection : projections) projection.push_back(c::Literal::true_literal());
+    fields.push_back(marker);
+    c::LogicalPlan::Children branches{c::NodeFactory<c::Expand>::make(access, projections, fields, expand.child())};
+    for (size_t i = 0; i < sets.size(); ++i) {
+        if (!sets[i].empty()) continue;
+        c::Project::ProjectList row;
+        for (size_t j = 0; j < fields.size(); ++j) {
+            Expr value = c::Literal::false_literal();
+            if (j < key_offset)
+                value = c::NodeFactory<c::Literal>::make(access, d::Value(fields[j]->data_type()), fields[j]->type_annotations());
+            else if (j < projections[i].size() - 1)
+                value = projections[i][j];
+            row.push_back(c::NodeFactory<c::Alias>::make(access, value, fields[j]->name()));
         }
-        for (size_t i = 0; i < groups.size(); ++i) if (value->semantic_equals(*groups[i])) return null_keys[i];
-        if (access.cast<const c::Grouping>(value) || access.cast<const c::GroupingID>(value))
-            return prepare_grouping_operations(connection,
-                c::ResolveGroupingAnalytics::replace_grouping_func(value, groups, gid_alias->to_attribute()));
-        return value->map_children(rewrite);
-    };
-    c::Project::ProjectList projected;
-    for (const auto &named : original.aggregate_expressions()) {
-        projected.push_back(grouping_output(rewrite(named), named));
+        branches.push_back(c::NodeFactory<c::Project>::make(access, std::move(row), c::NodeFactory<c::OneRowRelation>::make(access)));
     }
-    projected.push_back(gid_alias->to_attribute());
-    auto aggregate = c::NodeFactory<c::Aggregate>::make(access, c::Expression::Children{}, outputs, original.child());
-    return c::NodeFactory<c::Project>::make(access, std::move(projected), aggregate);
+    auto united = c::NodeFactory<c::Union>::make(access, std::move(branches));
+    const auto input = united->output();
+    const auto remap = [&](const Expr &expression) {
+        return expression->transform_up([&](const Expr &value) -> std::optional<Expr> {
+            const auto attr = access.cast<const c::AttributeReference>(value);
+            if (!attr) return {};
+            for (const auto &field : input) if (field->expr_id() == attr->expr_id()) return field;
+            return {};
+        });
+    };
+    const auto guard = [&](const Expr &value, const Expr &otherwise) {
+        return c::NodeFactory<c::If>::make(access, marker, value, otherwise);
+    };
+    c::Aggregate::AggregateList outputs;
+    for (const auto &named : aggregate.aggregate_expressions()) {
+        const auto rewritten = remap(named)->transform_down([&](const Expr &value) -> std::optional<Expr> {
+            const auto call = access.cast<const c::AggregateExpression>(value);
+            if (!call) return {};
+            const auto function = access.cast<const c::AggregateFunction>(call->aggregate_function()->map_children([&](const Expr &arg) -> Expr {
+                return guard(arg, c::NodeFactory<c::Literal>::make(access, d::Value(arg->data_type()), arg->type_annotations()));
+            }));
+            const Expr filter = call->filter() ? Expr(guard(*call->filter(), c::Literal::false_literal())) : Expr(marker);
+            return c::NodeFactory<c::AggregateExpression>::make(access, function, call->mode(),
+                call->is_distinct(), filter, call->result_id());
+        });
+        outputs.push_back(access.cast<const c::NamedExpression>(rewritten));
+    }
+    c::LogicalPlan::Expressions grouping;
+    for (const auto &key : aggregate.grouping_expressions()) grouping.push_back(remap(key));
+    return c::NodeFactory<c::Aggregate>::make(access, std::move(grouping), std::move(outputs), united);
 }
+
 }
 c::LogicalPlan::Ptr lower_native_grouping_sets(d::Connection &connection, const LP &plan) {
     require(bool(plan), "null native grouping sets plan");
@@ -269,14 +271,6 @@ c::LogicalPlan::Ptr lower_native_grouping_sets(d::Connection &connection, const 
         const auto groups = c::GroupingAnalytics::unapply(aggregate->grouping_expressions());
         if (!groups) return working == node ? std::optional<LP>{} : std::optional<LP>{working};
         if (groups->group_by_exprs.size() > 64) throw c::QueryCompilationErrors::grouping_size_too_large_error(64);
-        const auto empty_sets = std::count_if(groups->selected_group_by_exprs.begin(), groups->selected_group_by_exprs.end(),
-            [](const auto &selected) { return selected.empty(); });
-        const bool has_nonempty = size_t(empty_sets) != groups->selected_group_by_exprs.size();
-        // Nonempty sets share one Expand pass. Only multiple actual branches
-        // repeat the input; a single branch retains its original computed
-        // cutoff, partition domain and evaluation without replay assumptions.
-        if (empty_sets > 1 || (empty_sets && has_nonempty))
-            require(repeatable_grouping_input(aggregate->child()), "native grouping sets branches require a repeatable fixed input composition");
         for (const auto &group : groups->group_by_exprs)
             require(group && group->resolved() && group->deterministic(),
                 "native grouping sets requires prepared deterministic grouping expressions");
@@ -285,28 +279,22 @@ c::LogicalPlan::Ptr lower_native_grouping_sets(d::Connection &connection, const 
         // that Project; no TRY or nonthrowing claim is attached to the key.
         for (const auto &result : aggregate->aggregate_expressions()) require_grouping_id_profile(result);
         auto gid = c::NodeFactory<c::AttributeReference>::make(access, c::VirtualColumn::grouping_id_name, d::LogicalType::BIGINT, false);
-        c::Aggregate::AggregateList outputs(aggregate->aggregate_expressions().begin(), aggregate->aggregate_expressions().end());
+        auto outputs = aggregate->aggregate_expressions();
         outputs.push_back(c::NodeFactory<c::Alias>::make(access, c::NodeFactory<c::GroupingID>::make(access, c::Expression::Children{}), gid->name(), gid->expr_id()));
-        // The existing source Expand factory owns selected-set masks, ordering
-        // and duplicate positions. This descriptor is not executed here.
-        auto descriptor = c::ResolveGroupingAnalytics::expand_grouping_aggregate(*groups, outputs, aggregate->child());
-        const auto expand = access.cast<const c::Expand>(descriptor->child());
-        require(bool(expand), "source grouping descriptor lost Expand");
-        std::vector<LP> branches;
-        c::BaseGroupingSets::Groups nonempty;
-        for (const auto &selected : groups->selected_group_by_exprs) if (!selected.empty()) nonempty.push_back(selected);
-        if (!nonempty.empty()) branches.push_back(prepare_grouping_operations(connection,
-            c::ResolveGroupingAnalytics::expand_grouping_aggregate({nonempty, groups->group_by_exprs}, outputs, aggregate->child())));
-        const auto mask_slot = aggregate->child()->output().size() + groups->group_by_exprs.size();
-        for (size_t i = 0; i < groups->selected_group_by_exprs.size(); ++i) if (groups->selected_group_by_exprs[i].empty())
-            branches.push_back(empty_grouping_branch(connection, *aggregate, groups->group_by_exprs, expand->projections()[i][mask_slot], gid));
-        for (auto &branch : branches) branch = restore_grouping_output(branch, *aggregate);
+        const auto descriptor = c::ResolveGroupingAnalytics::expand_grouping_aggregate(*groups, outputs, aggregate->child());
         LP result;
-        if (branches.empty()) {
+        if (groups->selected_group_by_exprs.empty()) {
             auto fields = aggregate->output(); fields.push_back(gid);
             result = c::NodeFactory<c::LocalRelation>::make(access, std::move(fields));
-        } else if (branches.size() == 1) result = branches[0];
-        else result = c::NodeFactory<c::Union>::make(access, std::move(branches));
+        } else {
+            const auto expand = access.cast<const c::Expand>(descriptor->child());
+            require(bool(expand), "source grouping descriptor lost Expand");
+            const bool needs_seed = std::any_of(groups->selected_group_by_exprs.begin(), groups->selected_group_by_exprs.end(),
+                [](const auto &selected) { return selected.empty(); });
+            const auto seeded = needs_seed ? seed_empty_grouping_sets(*descriptor, *expand,
+                groups->selected_group_by_exprs, aggregate->child()->output().size()) : LP(descriptor);
+            result = restore_grouping_output(prepare_grouping_operations(connection, seeded), *aggregate);
+        }
         const auto output = result->output();
         Attributes public_output(output.begin(), output.end() - 1);
         contexts.insert_or_assign(&*result, GroupingContext{groups->group_by_exprs, output.back(), std::move(public_output)});

@@ -63,7 +63,7 @@ NativeFragment native_fragment(d::Connection &connection,const NativeTaskFragmen
             key.field = static_cast<uint32_t>(field - source->schema.begin());
         }
     }
-    result.ordered_join=fragment.format_version==92 || fragment.format_version==93 || fragment.format_version==65 || fragment.format_version==72 || fragment.format_version==76 || fragment.format_version==77;
+    result.ordered_join=fragment.format_version==ordered_inner_join_lineage_format || fragment.format_version==92 || fragment.format_version==93 || fragment.format_version==65 || fragment.format_version==72 || fragment.format_version==76 || fragment.format_version==77;
     result.expand=fragment.format_version==82;
     result.merge_rows=fragment.format_version==100;
     result.merge_target_id=fragment.format_version==101;
@@ -271,7 +271,7 @@ static NativeTaskFragment assemble_native_task_fragment(const NativeFragment &fr
         throw std::invalid_argument("ordered existence requires one exact type qualification");
     if(fragment.ordered_outer_join && (!fragment.ordered_join || fragment.ordered_left_join || fragment.ordered_existence_join || fragment.ordered_outer_join>2))
         throw std::invalid_argument("ordered outer requires one exact SMJ type qualification");
-    if(fragment.ordered_join) {result.format_version=fragment.ordered_outer_join?91+fragment.ordered_outer_join:fragment.ordered_existence_join?75+fragment.ordered_existence_join:fragment.ordered_left_join?72:65;result.join_keys=true;}
+    if(fragment.ordered_join) {result.format_version=!fragment.output_lineage.empty()?ordered_inner_join_lineage_format:fragment.ordered_outer_join?91+fragment.ordered_outer_join:fragment.ordered_existence_join?75+fragment.ordered_existence_join:fragment.ordered_left_join?72:65;result.join_keys=true;}
     if(fragment.local_sort_lineage) {result.format_version=66;result.state_codec=fragment.state_codec;}
     if(fragment.expand) {result.format_version=82;}
     if(fragment.merge_rows) {result.format_version=100;}

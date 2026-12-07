@@ -9,6 +9,7 @@
 #include "lemo/execution/collect_metrics_exec.hpp"
 #include "lemo/execution/exchange/validate_requirements.hpp"
 #include "lemo/execution/exchange/exchange.hpp"
+#include "lemo/execution/exchange/broadcast_exchange_exec.hpp"
 #include "lemo/execution/native_preparations.hpp"
 #include "lemo/execution/sql_execution_rdd.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
@@ -140,10 +141,11 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
             if (access.cast<const a::QueryStageExec>(node))
                 throw e::UnsupportedQueryExecutionPath("source native replan currently lowers ordinary Hash Stage inputs");
             if (auto exchange=access.cast<const e::exchange::Exchange>(node)) {
+                const auto broadcast=access.cast<const e::exchange::BroadcastExchangeExec>(exchange);
                 auto hash=access.cast<const e::exchange::ShuffleExchangeExec>(exchange);
-                if (!hash || !access.cast<const c::HashPartitioning>(hash->output_partitioning()) || hash->advisory_partition_size())
+                if (!broadcast && (!hash || !access.cast<const c::HashPartitioning>(hash->output_partitioning()) || hash->advisory_partition_size()))
                     throw e::UnsupportedQueryExecutionPath("source native replan requires ordinary Hash cuts");
-                if (reuse_enabled) {
+                if (reuse_enabled && hash) {
                     if (!source_context)
                         throw e::UnsupportedQueryExecutionPath("source replan Exchange reuse requires its actual AdaptiveExecutionContext");
                     // Match the source quick check BEFORE child traversal. The
@@ -188,6 +190,12 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
         if (const auto found=input_nodes.find(&*node);found!=input_nodes.end()) {
             require(read_paths.size()<10000,"source replan read occurrence capacity");
             inputs.at(found->second).paths.push_back(path);read_paths.push_back(path);return;
+        }
+        if (const auto broadcast=access.cast<const e::exchange::BroadcastExchangeExec>(node)) {
+            // The Join's logical build input is the actual RDD under this
+            // Exchange. The Exchange declares the cut, not a narrow RDD step.
+            collect_paths(broadcast->child());
+            return;
         }
         const auto children=node->children();
         for (size_t i=0;i<children.size();++i) {
@@ -250,7 +258,7 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
                 if (original.size()!=actual.size() || !std::equal(original.begin(),original.end(),actual.begin(),
                         [](const auto &left,const auto &right) { return left->fast_equals(*right); }))
                     throw e::UnsupportedQueryExecutionPath("cached source occurrence requires a positional Project outside its Exchange");
-                exchanges.push_back({access.export_root(node),access.export_root(e::PlanningRDD::Ptr(reader))});
+                exchanges.push_back({access.export_root(node),access.export_root(e::PlanningRDD::Ptr(reader)),{}});
             }
             return; // The cached producer subtree remains clipped.
         }
@@ -259,12 +267,21 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
         // each node once. collect_paths above must still visit every consumer
         // path: distinct read positions may carry distinct source read specs.
         if (!witnessed.insert(&*node).second) return;
-        if (access.cast<const e::exchange::Exchange>(node)) {
+        if (access.cast<const e::exchange::BroadcastExchangeExec>(node)) {
+            const auto normalized=access.cast<const e::exchange::BroadcastExchangeExec>(memo.at(&*node));
+            require(bool(normalized),"source candidate lost its normalized Broadcast Exchange");
+            auto payload=normalized->execute_broadcast_payload();
+            const auto value=payload.value();
+            const auto build=std::any_cast<NativeBroadcastBuild>(&value);
+            require(build,"source candidate Broadcast does not carry its native build");
+            const auto cut=lowered.result_plan.source_broadcast(build->parent(),lowered.query);
+            exchanges.push_back({access.export_root(node),{},Exchange::Broadcast{cut,std::move(payload)}});
+        } else if (access.cast<const e::exchange::Exchange>(node)) {
             const auto normalized=memo.at(&*node);
             const auto reader=access.cast<const NativeShuffledPlanningRDD>(normalized->execute());
             require(bool(reader),"source candidate Exchange has no actual normalized native reader");
             (void)lowered.result_plan.source_shuffle(access,reader,lowered.query);
-            exchanges.push_back({access.export_root(node),access.export_root(e::PlanningRDD::Ptr(reader))});
+            exchanges.push_back({access.export_root(node),access.export_root(e::PlanningRDD::Ptr(reader)),{}});
         }
         for (auto child:node->children()) collect_exchanges(child);
     };

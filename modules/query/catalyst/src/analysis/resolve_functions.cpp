@@ -49,22 +49,24 @@ std::string sql_function_name(const std::vector<std::string> &parts) {
 LogicalPlan::Ptr ResolveFunctions::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null ResolveFunctions plan");
     auto owner = CurrentAccess::get();
+    PlanningBorrow<const UnresolvedFunctionName> described_name;
     if (const auto describe = owner.cast<const DescribeFunction>(plan);
             describe && function_resolution()->has_describe_lookup()) {
         const auto name = owner.cast<const UnresolvedFunctionName>(describe->child());
         if (name && !name->require_persistent() && name->multipart_identifier().size() == 1) {
             const auto &simple_name = name->multipart_identifier().front();
             const auto info = function_resolution()->describe_builtin_or_temp(simple_name);
-            if (!info)
+            if (!info && !function_resolution()->has_current_function_catalog())
                 throw QueryCompilationErrors::unresolved_routine_error(name->multipart_identifier(),
                     {"system.builtin", "system.session"}, name->origin());
-            return CurrentOrigin::with_origin(describe->origin(), [&]() -> Ptr {
+            if (info) return CurrentOrigin::with_origin(describe->origin(), [&]() -> Ptr {
                 const auto function = NodeFactory<V1Function>::make(owner, info);
                 const auto target = NodeFactory<ResolvedNonPersistentFunc>::make(owner, simple_name, function);
                 const auto resolved = NodeFactory<DescribeFunction>::make(owner, target, describe->is_extended());
                 resolved->copy_tags_from(*describe);
                 return resolved;
             });
+            described_name = name;
         }
     }
     return plan->resolve_operators_up_with_pruning([](const TreePatternBits &bits) {
@@ -74,8 +76,11 @@ LogicalPlan::Ptr ResolveFunctions::apply(const Ptr &plan) const {
         if (const auto command = CurrentAccess::get().cast<const UnresolvedFunctionName>(node)) {
             auto access = CurrentAccess::get();
             const auto functions = function_resolution();
-            auto info = functions->lookup_builtin_or_temp_function(command->multipart_identifier());
-            if (!info) info = functions->lookup_builtin_or_temp_table_function(command->multipart_identifier());
+            FunctionRegistry::Info info;
+            if (command != described_name) {
+                info = functions->lookup_builtin_or_temp_function(command->multipart_identifier());
+                if (!info) info = functions->lookup_builtin_or_temp_table_function(command->multipart_identifier());
+            }
             if (info) {
                 if (command->require_persistent())
                     throw AnalysisException("_LEGACY_ERROR_TEMP_1017", "",

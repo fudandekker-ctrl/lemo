@@ -791,8 +791,8 @@ int main() {
                     "MERGE target numbering retains the actual partition including partition zero");
                 auto numbered_task = selected;
                 numbered_task.native_fragment = bound->fragment();
-                require(!task_protocol_compatible(numbered_task, 110) && task_protocol_compatible(numbered_task, 111),
-                    "MERGE target numbering cannot be sent to a Task110 Worker");
+                require(!task_protocol_compatible(numbered_task, 111) && task_protocol_compatible(numbered_task, 112),
+                    "MERGE target numbering cannot be sent to a Task111 Worker");
                 numbering.nodes.front().partition_id = 10000;
                 rejects([&] { make_native_region_base(numbering, numbered.sources); });
             }
@@ -833,16 +833,18 @@ int main() {
                 rejects([&]{encode_task_spec(mapped);});
             }
             {
-                for(unsigned kind:{0u,1u,2u,3u,4u,5u}) {
+                for(unsigned kind:{0u,1u,2u,3u,4u,5u,6u}) {
                     // Metadata transport only; the codec suite independently proves
                     // both sorted inputs and the actual Inner/LEFT/output Order graph.
-                    const uint32_t required=kind>=4?104:kind>=2?90:kind==1?88:86;
-                    auto ordered=identity;ordered.format_version=kind>=4?88+kind:kind>=2?74+kind:kind==1?72:65;ordered.join_keys=true;
+                    const bool lineage=kind==6;
+                    const uint32_t required=lineage?ordered_inner_join_lineage_protocol:kind>=4?104:kind>=2?90:kind==1?88:86;
+                    auto ordered=identity;ordered.format_version=lineage?ordered_inner_join_lineage_format:kind>=4?88+kind:kind>=2?74+kind:kind==1?72:65;ordered.join_keys=true;
                     auto right=ordered.sources.front();right.port=ordered.sources.front().port+1;right.identity+="-right";
                     ordered.sources.push_back(right);
                     const auto l=ordered.sources[0].port,r=ordered.sources[1].port;
                     const auto key=ordered.sources[0].schema.front().id;
                     ordered.partitioning={NativePartitionScope::HashJoin,{{l,key},{r,key}}};
+                    if (lineage) ordered.output_lineage={{ordered.output_schema.front().id,{l,key}}};
                     check_fragment_size(ordered);
                     auto selected=task;selected.native_fragment=ordered;
                     TaskInput empty;empty.empty=true;selected.inputs={empty,empty};selected.input_ports={{l,{0}},{r,{1}}};
@@ -850,6 +852,10 @@ int main() {
                         !task_protocol_compatible(selected,required-1) && task_protocol_compatible(selected,required),"ordered Join admitted Worker85");
                     sparse_roundtrip(selected);result_port_roundtrip(selected);
                     if(kind>=4)metric_roundtrip(selected,required);
+                    if (lineage) {
+                        auto forged=ordered;forged.output_lineage.clear();
+                        rejects([&]{validate_native_task_fragment(forged);});
+                    }
                     auto downgraded=encode_task_spec(selected);
                     const auto header=downgraded.find("LEMO_TASK "+std::to_string(required));
                     require(header!=std::string::npos,"ordered Join lost Task86 envelope");

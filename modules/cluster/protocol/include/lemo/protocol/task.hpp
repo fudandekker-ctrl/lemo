@@ -12,6 +12,7 @@
 
 namespace lemo {
 
+inline constexpr uint32_t ordered_inner_join_lineage_protocol = 110;
 inline constexpr uint32_t current_task_protocol = 112;
 
 struct TaskIdentity {

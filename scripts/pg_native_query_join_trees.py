@@ -1,6 +1,29 @@
 """Native PG join trees scenarios, independent of other scenario sessions."""
 from decimal import Decimal
 
+def run_inner_partition_lineage(*, distributed_explain, native_expected, numeric_bag, query):
+    prefix = ('SELECT a.user_id,a.amount,b.amount,c.amount FROM business.native_values a '
+              'JOIN business.orders b ON a.user_id=b.user_id '
+              'JOIN business.native_values c ON ')
+    plans = []
+    for condition in ('b.user_id=c.user_id', 'a.amount=c.amount'):
+        body = prefix + condition
+        expected = native_expected(body)
+        actual = query(body)
+        assert expected and numeric_bag(actual) == numeric_bag(expected.elements()), (body, actual, expected)
+        plans.append(distributed_explain(body))
+
+    def hash_exchanges(plan):
+        return sum(' kind 0 buckets ' in line for line in plan.splitlines() if line.startswith('exchange '))
+
+    reused, repartitioned = plans
+    lineage_protocol = 'required_task_protocol 110'
+    assert lineage_protocol in reused.splitlines(), reused
+    assert lineage_protocol not in repartitioned.splitlines(), repartitioned
+    assert hash_exchanges(repartitioned) > hash_exchanges(reused), (reused, repartitioned)
+    print('PASS nonempty Inner SMJ chain reuses the same key and repartitions for a different key', flush=True)
+
+
 def run_join_trees(*, assert_composition, distributed_explain, failed, literal, native_expected, native_ordered_expected, numeric_bag, query):
     # Each FROM leaf has its own identity, including repeated base mappings.
     multi_inner=' FROM business.native_values a JOIN business.orders b ON a.user_id=b.user_id JOIN business.native_values c ON b.user_id=c.user_id'

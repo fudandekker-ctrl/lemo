@@ -2,6 +2,7 @@
 #include "lemo/cli/detail/native_rdd_lowering.hpp"
 #include "lemo/cli/native_source_aqe_observer.hpp"
 #include "lemo/execution/query_execution.hpp"
+#include "lemo/execution/native_broadcast_payload.hpp"
 #include "lemo/execution/shuffle_partition_spec.hpp"
 #include "lemo/query/native_job.hpp"
 #include "lemo/plan/shuffle_read_layout.hpp"
@@ -56,6 +57,12 @@ public:
     const std::vector<uint32_t> &retired_stages() const { return retired_; }
     bool read_specs_replayed() const { return read_specs_replayed_; }
     const std::vector<EmptyReducerPadding> &empty_reducer_padding() const { return padding_; }
+    struct BroadcastBinding {
+        execution::PlanningRoot<const execution::SparkPlan> exchange;
+        NativeResultPlanBinding::BroadcastCut cut;
+        execution::NativeBroadcastPayload payload;
+    };
+    const std::vector<BroadcastBinding> &broadcast_bindings() const { return broadcasts_; }
     std::vector<NativeSourceShuffleStageRegistry::ReplanBinding> registry_bindings(execution::PlanningOwnerAccess &) const;
 private:
     friend class NativeSourceReplanCompilation;
@@ -77,6 +84,7 @@ private:
     };
     execution::PlanningDispatcher owner_;
     std::vector<BoundShuffle> bindings_;
+    std::vector<BroadcastBinding> broadcasts_;
 };
 
 // Compile-only product owned by the external native revision driver. Explicit
@@ -143,6 +151,11 @@ private:
     struct Exchange {
         execution::PlanningRoot<const execution::SparkPlan> source;
         execution::PlanningRoot<const execution::PlanningRDD> reader;
+        struct Broadcast {
+            NativeResultPlanBinding::BroadcastCut cut;
+            execution::NativeBroadcastPayload payload;
+        };
+        std::optional<Broadcast> broadcast;
     };
     struct CacheProbe {
         execution::PlanningRoot<const execution::SparkPlan> key, stage;

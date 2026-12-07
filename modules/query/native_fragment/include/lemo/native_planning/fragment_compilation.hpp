@@ -159,7 +159,7 @@ NativeFragment serialize_native_window_group_limit_fragment(duckdb::Connection &
 NativeFragment serialize_native_ordered_window_group_limit_fragment(duckdb::Connection &, NativeLogicalPlan &);
 NativeFragment serialize_native_general_window_group_limit_fragment(duckdb::Connection &, NativeLogicalPlan &);
 NativeFragment serialize_native_complete_aggregate_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);
-NativeFragment serialize_native_ordered_join_fragment(duckdb::Connection &, NativeLogicalPlan &, bool left_outer = false, uint32_t existence = 0, uint32_t outer = 0);
+NativeFragment serialize_native_ordered_join_fragment(duckdb::Connection &, NativeLogicalPlan &, bool left_outer = false, uint32_t existence = 0, uint32_t outer = 0, bool retain_lineage = false);
 NativeFragment serialize_native_composite_join_fragment(duckdb::Connection &, NativeLogicalPlan &,
     std::optional<NativeBroadcastJoin> broadcast = {},bool inherited_domain = false);
 NativeFragment serialize_native_composite_set_fragment(duckdb::Connection &,NativeLogicalPlan &);

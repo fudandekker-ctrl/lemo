@@ -1,6 +1,7 @@
 #include "../src/native_preparation_result_read.hpp"
 #include "lemo/native_planning/runtime.hpp"
 #include "lemo/duckdb/local_relation_data.hpp"
+#include "lemo/duckdb/planning_connection.hpp"
 #include <iostream>
 #include <unistd.h>
 
@@ -40,9 +41,11 @@ void contracts() {
         while(auto chunk=rows->Fetch()){views.emplace_back(*chunk);chunks.push_back(std::move(chunk));}
         auto owner=NativePlanningConnection::create(std::make_unique<d::Connection>(runtime->database()));
         backing=std::make_shared<NativeLocalRelationData>(owner,rows->GetTypes(),views);
-        check(reader.connection().get()->Query(read_sql(other))->HasError(),"reader accepted another file in the same directory");
-        check(reader.connection().get()->Query("SET enable_external_access=true")->HasError(),"reader may not enable unrestricted access");
-        check(reader.connection().get()->Query("SET allowed_paths=[]")->HasError(),"reader configuration must remain locked");
+        check(reader.connection().Query(read_sql(other))->HasError(),"reader accepted another file in the same directory");
+        check(reader.connection().Query("SET enable_external_access=true")->HasError(),"reader may not enable unrestricted access");
+        check(reader.connection().Query("SET allowed_paths=[]")->HasError(),"reader configuration must remain locked");
+        check(reader.connection().Query("SET SESSION dialect_compatibility_mode='SPARK'")->HasError(),
+            "reader dialect configuration must remain locked");
         check(planner.Query(read_sql(selected))->HasError(),"reader changed shared planning access policy");
     }
     check(backing->has_controlled_native_owner() && backing->row_count()==3,"local collection lost its controlled connection");
@@ -56,7 +59,7 @@ void contracts() {
     check(values==2 && nulls==1,"reader or retained collection changed NULL/duplicate row bag");
     DeliveredQueryResult empty;empty.sealed_empty=true;
     native_preparation_detail::ResultReader empty_reader(empty);
-    check(empty_reader.connection().get()->Query(read_sql(selected))->HasError(),"sealed-empty reader granted a file");
+    check(empty_reader.connection().Query(read_sql(selected))->HasError(),"sealed-empty reader granted a file");
     for(int kind=0;kind<3;++kind) {
         auto invalid=delivered;
         if(kind==0)invalid.artifact.clear();

@@ -168,6 +168,19 @@ NativeShuffleQueryStageBinding NativeResultPlanBinding::source_shuffle(execution
     throw std::invalid_argument("source Shuffle reader was not issued by this lowering");
 }
 
+NativeResultPlanBinding::BroadcastCut NativeResultPlanBinding::source_broadcast(
+        const std::shared_ptr<NativeBatchRDD> &build, const CompiledQuery &query) const {
+    require(build && validation_ && query.validation == validation_ && execution_plan_matches_validation(query,validation_),
+        "source Broadcast binding requires its actual validated lowering");
+    const BroadcastCut *cut = nullptr;
+    for (const auto &binding : broadcasts_) if (binding.build.lock() == build) {
+        require(!cut,"source Broadcast build has ambiguous Exchange ownership");
+        cut = &binding.cut;
+    }
+    require(cut,"source Broadcast build was not issued by this lowering");
+    return *cut;
+}
+
 bool NativeResultPlanBinding::matches(execution::PlanningOwnerAccess &access,
         execution::PlanningBorrow<const execution::SparkPlan> plan, const CompiledQuery &query) const {
     return validation_ && plan && query.validation == validation_ &&

@@ -221,9 +221,20 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
     query.native_job=lemo::diagnose_compilation("ep.job.capture",__FILE__,__LINE__,[]{return "bind native Job Shuffle producers";},[&] {
         return capture_native_job_compilation(sql,query,job_shuffles,job_broadcasts);
     });
-    if(action_captures)*action_captures={std::move(job_shuffles),std::move(job_broadcasts)};
     auto result_binding = NativeResultPlanBinding(e::CurrentAccess::get().identity_key(wrapped->region()), query.validation);
     result_binding.shuffles_ = std::move(source_bindings);
+    for (const auto &capture : job_broadcasts) {
+        size_t owners = 0;
+        for (const auto &stage : query.stages) for (const auto &exchange : stage.exchanges) {
+            if (exchange.id != capture.exchange) continue;
+            require(exchange.kind == ExchangeKind::Broadcast && exchange.buckets == 1,
+                "source Broadcast binding differs from its actual lowered EP");
+            result_binding.broadcasts_.push_back({capture.build,{exchange.id,stage.id,exchange.port}});
+            ++owners;
+        }
+        require(owners == 1,"source Broadcast binding has ambiguous native ownership");
+    }
+    if(action_captures)*action_captures={std::move(job_shuffles),std::move(job_broadcasts)};
     issue_read_bindings(result_binding,query,inputs,descriptions,native_input_ports,lowered);
     return {{std::move(query),std::move(result),std::move(public_schema),std::move(expr_ids)},std::move(result_binding)};
 }

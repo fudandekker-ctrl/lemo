@@ -25,9 +25,9 @@ SharedShuffleRead 的 map 区间允许 `[0,0)`，但必须与冻结 producer 的
 
 ## AQE 历史 Stage 域（v26）
 
-`historical_stages` 显式保存按 ID 排序且不重复的历史域：Stage 定义仍在当前不可变版本中，供既有运行/物化 owner 保留，但当前 Result 不再读取它。它不是已选中 Attempt 或物化成功证明。历史根仅允许非 Result、无表输出的普通 Hash cut；历史根必须不可达，其完整先祖继续逐项校验。未被 Result 或历史根覆盖的 Stage 一律拒绝，完整依赖图仍须无环。原生 region 的内部节点随原 Stage 一同校验，不能用标记隐藏无签名的新计算。
+`historical_stages` 保存按 ID 排序且不重复的历史域。历史 Stage 的定义仍在当前不可变版本中，供既有运行和物化 owner 保留。历史根必须从当前 Result 不可达，且只允许无表输出的普通 Hash 或单桶 Broadcast cut。校验覆盖历史根的完整先祖和原生 region。所有 Stage 都必须从 Result 或历史根可达，完整依赖图必须无环。
 
-初始 Coordinator、NativeJob 和 AdaptivePlanState 拒绝任何历史域声明。仅 SourceReplan 的原安装证明可在候选中签发历史域，且只能保留 base 中定义完全相同、未修订且未退休的 Stage；普通读取区间修订不能改变历史域。后续调度仍由当前 Result 的实际依赖决定；运行中/已选中输出的状态权威与清理不变。v26 是原编码升版，不是新协议旁路；v25 及更早保存图仍按旧版本拒绝政策重新编译。Worker Task 能力版本不受此元数据改变影响。
+初始 Coordinator、NativeJob 和 AdaptivePlanState 拒绝任何历史域声明。SourceReplan 只能保留 base 中定义完全相同、未修订且未退休的 Stage。历史 Broadcast 还须携带当前选中的完整 build 物化，安装时沿既有物化校验复核。普通读取区间修订不能改变历史域。v26 的字段编码保持原样，只有支持历史 Broadcast 的读端才能接受该形态。v25 及更早保存图按旧版本政策重新编译。
 
 ## 分布、聚合与输出
 

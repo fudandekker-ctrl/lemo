@@ -769,14 +769,16 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                 auto builder=configuration.split ? make_native_fixed_read_builder(access,std::move(fixed),configuration.split,
                     configuration.session.preparations.exchange_reuse) :
                     make_native_fixed_read_builder(access,std::move(fixed));
-                auto logical=lower_native_window_keys(freeze_native_window_frame_constants(*connection.get(),build_catalyst_query(connection,query,std::move(builder))));
-                validate_native_optimizer_read_plan(*connection.get(),logical,c::OptimizerReadPhase::Before);
+                const auto logical=build_catalyst_query(connection,query,std::move(builder));
                 check_cancelled();
                 auto backend=c::NodeFactory<NativeSparkPlanRDDBackend>::make(access,planning_services_.with_environment(*connection.get()));
                 auto native_session=NativeReadSession::create(access,connection,access.borrow(roots.catalog),access.borrow(roots.hints),
                     NativeReadSQLConfAttachment::acquire(query_conf),access.borrow(roots.experimental),backend,
                     access.borrow(roots.diagnostics),NativeReadCachePolicy::DisabledRegistration,std::move(configuration.session));
-                return c::NodeFactory<NativeReadConstruction>::make(access,native_session,native_session->execute_plan(logical),backend,
+                const auto execution=native_session->execute_plan(logical);
+                validate_native_optimizer_read_plan(*connection.get(),execution->logical(),c::OptimizerReadPhase::Before);
+                check_cancelled();
+                return c::NodeFactory<NativeReadConstruction>::make(access,native_session,execution,backend,
                     configuration.source_coalesced_aqe,configuration.source_single_hash_aqe,configuration.source_preparation_aqe && !table_write);
 
                     });

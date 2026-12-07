@@ -1299,7 +1299,7 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                     const auto port = std::find_if(task.input_ports.begin(), task.input_ports.end(), [&](const auto &p) { return p.port == key.port; });
                     require(port != task.input_ports.end(), "native keyed operator missing input");
                     const auto join_format=plan_native_fragment(stage,task).format_version;
-                    const bool ordered_join=join_format==65 || join_format==72 || join_format==76 ||
+                    const bool ordered_join=join_format==ordered_inner_join_lineage_format || join_format==65 || join_format==72 || join_format==76 ||
                         join_format==77 || join_format==92 || join_format==93;
                     // Existing ordered codecs re-prove the complete paired key
                     // tuple and local Sorts. The actual Narrow bucket proof
@@ -1809,8 +1809,9 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
     std::set<uint32_t> declared;
     for(const auto *stage:plan.original_stages)if(plan.historical_stages.count(stage->id)) {
         require(stage->id!=plan.result_stage && !stage->table_output && !stage->exchanges.empty() &&
-            std::all_of(stage->exchanges.begin(),stage->exchanges.end(),[](const auto &edge) { return edge.kind==ExchangeKind::Hash; }),
-            "historical Stage requires a nonterminal pure-read Hash cut");
+            std::all_of(stage->exchanges.begin(),stage->exchanges.end(),[](const auto &edge) {
+                return edge.kind==ExchangeKind::Hash || (edge.kind==ExchangeKind::Broadcast && edge.buckets==1);
+            }),"historical Stage requires a nonterminal pure-read Hash or Broadcast cut");
         declared.insert(stage->id);
     }
     require(declared==plan.historical_stages,"historical domain names a foreign Stage");

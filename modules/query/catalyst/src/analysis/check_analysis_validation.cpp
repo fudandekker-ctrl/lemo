@@ -347,12 +347,17 @@ void CheckAnalysis::check_analysis0(const Plan &plan) const {
         } else if (const auto *o = dynamic_cast<const Offset *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) check_limit_like_clause("offset", o->offset_expr());
         else if (const auto *l = dynamic_cast<const Tail *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) check_limit_like_clause("tail", l->limit_expr());
         else if ((dynamic_cast<const Union *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const SetOperation *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) && p->children().size() > 1) {
+            auto access = CurrentAccess::get();
+            const auto intersect = access.cast<const Intersect>(p);
+            auto operation = SetOperationTypeCheck::Other;
+            if (access.cast<const Union>(p)) operation = SetOperationTypeCheck::Union;
+            else if (intersect && !intersect->is_all()) operation = SetOperationTypeCheck::IntersectDistinct;
             const auto output = p->children().front()->output();
             for (size_t i = 1; i < p->children().size(); ++i) {
                 const auto other = p->children()[i]->output();
                 if (other.size() != output.size()) fail("NUM_COLUMNS_MISMATCH", "42826", {{"operator", p->node_name()}, {"firstNumColumns", std::to_string(output.size())}, {"invalidOrdinalNum", ordinal(i)}, {"invalidNumColumns", std::to_string(other.size())}}, p->origin());
                 if (!checks_value().set_operation_types_compatible) throw UnsupportedAnalysisPath("CheckAnalysis native set-operation compatibility unavailable");
-                for (size_t c = 0; c < output.size(); ++c) if (!checks_value().set_operation_types_compatible(other[c]->data_type(), output[c]->data_type(), dynamic_cast<const Union *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) != nullptr))
+                for (size_t c = 0; c < output.size(); ++c) if (!checks_value().set_operation_types_compatible(other[c]->data_type(), output[c]->data_type(), operation))
                     fail("INCOMPATIBLE_COLUMN_TYPE", "42825", {{"operator", p->node_name()}, {"columnOrdinalNumber", ordinal(c)}, {"tableOrdinalNumber", ordinal(i)}, {"dataType1", sql_type(other[c]->data_type())}, {"dataType2", sql_type(output[c]->data_type())}, {"hint", ""}}, p->origin());
             }
         } else if (const auto *v = dynamic_cast<const CreateVariable *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); v && v->resolved() && v->default_expr()->child()->tree_pattern_bits().contains_pattern(TreePattern::PLAN_EXPRESSION)) {

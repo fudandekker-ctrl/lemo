@@ -36,8 +36,11 @@ Expression::Ptr ConstantPropagation::replace_constants(const Expression::Ptr &co
         // its set of retained witness predicates (only the rightmost survives).
         for (const auto &entry : entries) if (node->fast_equals(*entry.second.second)) return {};
         return node->transform([&](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
-            if (const auto *attribute = dynamic_cast<const AttributeReference *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))
-                if (auto value = mappings.get(*attribute)) return value->first;
+            const auto attribute = CurrentAccess::get().cast<const AttributeReference>(expression);
+            if (!attribute) return {};
+            const auto value = mappings.get(*attribute);
+            if (value && static_cast<const BinaryComparison &>(*value->second).supports_constraint_substitution())
+                return value->first;
             return {};
         });
     });
@@ -60,10 +63,10 @@ ConstantPropagation::Traversal ConstantPropagation::traverse(
             if (!null_is_false && literal->value().IsNull() &&
                 dynamic_cast<const EqualTo *>([&] { const auto planning_checked_borrow = condition; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))
                 throw UnsupportedOptimizerPath("ConstantPropagation: NULL witness under NOT is unqualified");
-            // DuckDB equality need not establish value identity (e.g. nocase).
-            // Reuse the existing native proof rather than assuming Spark types.
-            if (!comparison.supports_constraint_substitution())
-                throw UnsupportedOptimizerPath("ConstantPropagation: native equality substitution is unqualified");
+            if (!comparison.binding_matches_input())
+                throw UnsupportedOptimizerPath("ConstantPropagation: native equality binding is unqualified");
+            // A valid comparison is retained as a witness. Its native proof
+            // determines whether the value can be used at a replacement site.
             return {{}, Mapping({{attribute, {literal, condition}}})};
         }
     }

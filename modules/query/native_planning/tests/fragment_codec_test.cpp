@@ -527,6 +527,25 @@ void ordered_join_contracts() {
         require(!existence || task.output_schema.size()==left.schema.size(),"ordered existence leaked right output");
         const auto decoded=decode_native_task_fragment(encode_native_task_fragment(task));
         (void)restore_native_task_plan(owner,decoded);
+        if (kind == 0) {
+            const auto retained = serialize_native_ordered_join_fragment(owner,graph,false,0,0,true);
+            const auto wire = native_task_fragment(retained,{left,right},schema);
+            require(wire.format_version==ordered_inner_join_lineage_format &&
+                native_task_protocol(wire)==ordered_inner_join_lineage_protocol,
+                "ordered Inner Join lineage must require its new capability");
+            const auto restored = decode_native_task_fragment(encode_native_task_fragment(wire));
+            require(restored.output_lineage==wire.output_lineage &&
+                restored.output_lineage.size()==(composite?3u:1u) &&
+                restored.output_lineage.front().source==wire.partitioning.keys.front(),
+                "ordered Inner Join lost its visible Hash key origins");
+            (void)restore_native_task_plan(owner,restored);
+            auto forged = restored;
+            forged.output_lineage.front().source = wire.partitioning.keys[wire.partitioning.keys.size()/2];
+            fails([&]{(void)restore_native_task_plan(owner,forged);},"ordered Inner Join output lineage");
+            forged = restored;
+            forged.format_version = 65;
+            fails([&]{validate_native_task_fragment(forged);},"ordered Join mixed capabilities");
+        }
         auto changed=task;changed.partitioning.keys.front().field=2;
         fails([&]{restore_native_task_plan(owner,changed);},"partition contract mismatch");
         const auto rejected_restore=[&](const NativeTaskFragment &value) {
@@ -563,6 +582,16 @@ void ordered_join_contracts() {
         require(outer==2 || std::is_sorted(actual_keys.begin(),actual_keys.end()),"ordered Join native output violated its declared key order");
         std::sort(actual.begin(),actual.end());std::sort(expected.begin(),expected.end());
         require(actual==expected,"ordered Join changed duplicate/NULL/residual bag");
+        if (kind == 0) {
+            const auto retained = serialize_native_ordered_join_fragment(owner,graph,false,0,0,true);
+            std::vector<NativeFragmentInput> retained_inputs;
+            for (const auto &source : sources)
+                retained_inputs.push_back({source,query(owner,source.port==1?l:r)});
+            auto proven = restore_native_fragment(owner,retained,retained_inputs);
+            auto rows = collect(*owner.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(proven))));
+            std::sort(rows.begin(),rows.end());
+            require(!expected.empty() && rows==expected,"ordered lineage changed a nonempty Join result");
+        }
         if(outer) {
             auto wrong_output=plan_native_query(owner,parse(owner,select+" FROM "+lhs+" a "+join+rhs+
                 " b ON "+predicate+" ORDER BY a.k ASC NULLS FIRST"));
@@ -1905,8 +1934,13 @@ void optimizer_contract(){
 }
 
 }
-int main() {
+int main(int argc, char **argv) {
     try {
+        if (argc == 2 && std::string(argv[1]) == "--ordered-joins") {
+            ordered_join_contracts();
+            return 0;
+        }
+        require(argc == 1,"expected --ordered-joins or no arguments");
         lemo::test::verify_fragment_port_contracts();
         partitioned_subquery_stability_contracts();
         partitioned_scalar_guard_roundtrip();

@@ -210,17 +210,24 @@ std::optional<AdaptivePlanState::PreparedRevision> AdaptivePlanState::prepare_so
                 if(input.producer)retain(input.producer->stage_id);
         };
         for(auto id:decision.snapshot->plan().historical_stages)retain(id);
-        for(const auto &stage:next)if(!active.count(stage.first) || historical.count(stage.first))
+        for(const auto &stage:next)if(!active.count(stage.first) || historical.count(stage.first)) {
             require(previous.count(stage.first) && !revised.count(stage.first) &&
                 Comparison::same(*stage.second,*previous.at(stage.first)),
                 "source historical ancestry must preserve the complete base definition");
+            if (std::any_of(stage.second->exchanges.begin(),stage.second->exchanges.end(),
+                    [](const auto &exchange) { return exchange.kind==ExchangeKind::Broadcast; }))
+                require(source_ids.count(stage.first),"historical Broadcast requires a selected build materialization");
+        }
     }
     if (graph_replacement) {
         require(decision.task_groups.empty(), "source graph replacement is not a reducer grouping decision");
         for (const auto &next : decision.snapshot->plan().stages) {
             require(!next.table_output, "source graph replacement cannot introduce table actions");
-            for (const auto &exchange : next.exchanges)
-                require(exchange.kind == ExchangeKind::Hash, "source graph replacement requires ordinary Hash cuts");
+            for (const auto &exchange : next.exchanges) {
+                if (exchange.kind == ExchangeKind::Hash) continue;
+                require(exchange.kind == ExchangeKind::Broadcast && exchange.buckets == 1 && source_candidate.native_job,
+                    "source graph replacement requires a certified Hash or Broadcast cut");
+            }
             const auto old = std::find_if(base->plan().stages.begin(),base->plan().stages.end(),
                 [&](const auto &stage) { return stage.id == next.id; });
             if (old == base->plan().stages.end()) {

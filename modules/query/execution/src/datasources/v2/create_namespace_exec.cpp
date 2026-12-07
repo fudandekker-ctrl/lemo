@@ -98,7 +98,8 @@ CollectedPlanResult::Ptr CreateNamespaceExec::run() const {
     auto result = CollectedPlanResult::empty(output());
     if (catalog()->namespace_exists(namespace_parts())) {
         if (!if_not_exists()) {
-            const auto name = lemo::sql::errors::DataTypeErrorsBase{}.to_sql_id(namespace_parts());
+            struct NamespaceErrorFormatter final : lemo::sql::errors::DataTypeErrorsBase {};
+            const auto name = NamespaceErrorFormatter{}.to_sql_id(namespace_parts());
             throw catalyst::AnalysisException("SCHEMA_ALREADY_EXISTS", "42P06", {{"schemaName", name}},
                 origin(), "Namespace already exists: " + name);
         }

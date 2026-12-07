@@ -108,7 +108,7 @@ LogicalPlan::Ptr ResolveRelations::apply(const Ptr &plan) const {
                 const auto relation = resolve_relation(input);
                 return relation ? std::optional<Ptr>(resolve_views(*relation)) : std::nullopt;
             }
-            const auto access = CurrentAccess::get();
+            auto access = CurrentAccess::get();
             if (const auto travel = access.cast<const RelationTimeTravel>(node)) {
                 const auto input = access.cast<const UnresolvedRelation>(travel->relation());
                 if (!input) return {};

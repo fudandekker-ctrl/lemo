@@ -68,6 +68,14 @@ bool lemo_pg_local_guard(Node *node, void *context);
 void lemo_pg_check_parameters(Query *query);
 Oid lemo_pg_output_type(uint32_t type);
 void *lemo_pg_read_sources(const char **names, uint32_t count);
+/* Registered once at module startup. Called for preparation and cached execution. */
+typedef enum LemoPgAdmissionPhase {
+    LEMO_PG_ADMISSION_PREPARE,
+    LEMO_PG_ADMISSION_EXECUTE
+} LemoPgAdmissionPhase;
+typedef void (*LemoPgAdmissionHook)(LemoPgAdmissionPhase phase, Query *query, PlannedStmt *planned);
+extern LemoPgAdmissionHook lemo_pg_admission_hook;
+void lemo_pg_check_function_permissions(List *functions);
 PlannedStmt *lemo_pg_plan_business(Query *query, const char *text, int options, ParamListInfo params, planner_hook_type previous);
 char *lemo_pg_adapt_plan(PlannedStmt *plan, ParamListInfo params);
 /* Caller frees the C++ handle with lemo_pg_plan_free, including PG errors. */

@@ -67,7 +67,8 @@ PlanningBorrow<const Expand> Expand::from_grouping_sets(const std::vector<Attrib
         const auto &set = grouping_sets_attrs[i]; Expressions projection(input.begin(), input.end());
         for (const auto &attribute : group_by_attrs) {
             if (std::any_of(set.begin(), set.end(), [&](const auto &selected) { return selected->fast_equals(*attribute); })) projection.push_back(attribute);
-            else projection.push_back(NodeFactory<Literal>::make(access, duckdb::Value(attribute->data_type())));
+            else projection.push_back(NodeFactory<Literal>::make(access, duckdb::Value(attribute->data_type()),
+                attribute->type_annotations()));
         }
         const auto count = attribute_indexes.size();
         if (count > width) throw std::logic_error("grouping attribute count exceeds grouping id width");

@@ -3,6 +3,7 @@
 #include "lemo/cli/native_aqe_task_plan.hpp"
 #include "lemo/query/native_job.hpp"
 #include "lemo/execution/adaptive/adaptive_execution_context.hpp"
+#include "lemo/execution/adaptive/broadcast_query_stage_exec.hpp"
 #include "lemo/execution/adaptive/result_query_stage_exec.hpp"
 #include "lemo/execution/query_execution_errors.hpp"
 #include "lemo/cli/native_materialization_failure.hpp"
@@ -58,22 +59,38 @@ struct NativeSourceShuffleStageRegistry::State final : e::PlanningHeapObject {
         nd::require(execution_plan_matches_validation(definition.plan(),job.definition),
             "source registry Job and installed definition have different validation");
         std::map<uint32_t,const NativeShuffleQueryStageBinding *> cuts;
-        std::map<uint32_t,const NativeShuffleQueryStageBinding *> producers;
+        std::map<uint32_t,std::pair<uint32_t,uint32_t>> producers;
         for (const auto &value : bindings) {
             const auto &b = value.binding;
-            nd::require(cuts.emplace(b.exchange_id,&b).second && producers.emplace(b.producer_stage,&b).second,
+            nd::require(cuts.emplace(b.exchange_id,&b).second &&
+                producers.emplace(b.producer_stage,std::make_pair(b.exchange_id,b.output_port)).second,
                 "source registry graph requires unique cuts and producer Stages");
+        }
+        std::map<uint32_t,uint32_t> producer_by_cut;
+        for (const auto &value : cuts) producer_by_cut.emplace(value.first,value.second->producer_stage);
+        const auto &execution=definition.plan().stages;
+        for (const auto &stage : execution) for (const auto &exchange : stage.exchanges) {
+            if (exchange.kind != ExchangeKind::Broadcast) continue;
+            nd::require(exchange.buckets==1 &&
+                producers.emplace(stage.id,std::make_pair(exchange.id,exchange.port)).second &&
+                producer_by_cut.emplace(exchange.id,stage.id).second,
+                "source registry graph has an ambiguous Broadcast producer");
         }
         std::map<int32_t,const NativeCompiledStage *> stages;
         std::set<uint32_t> execution_stages;
         for (const auto &stage : job.stages) {
-            nd::require(!stage.broadcast && stage.provenance && stages.emplace(stage.id,&stage).second &&
+            nd::require(stage.provenance && stages.emplace(stage.id,&stage).second &&
                 execution_stages.insert(stage.execution_stage).second,
                 "source registry Job has a foreign or duplicate Stage");
             if (stage.id == job.result_stage) {
-                nd::require(!stage.exchange && !stage.shuffle_id && stage.execution_stage == definition.plan().result_stage &&
+                nd::require(!stage.broadcast && !stage.exchange && !stage.shuffle_id && stage.execution_stage == definition.plan().result_stage &&
                     stage.output_port == definition.plan().result_port,
                     "source registry Job changed its terminal Result role");
+            } else if (stage.broadcast) {
+                const auto producer=producers.find(stage.execution_stage);
+                nd::require(stage.exchange && !stage.shuffle_id && !cuts.count(*stage.exchange) &&
+                    producer!=producers.end() && producer->second==std::make_pair(*stage.exchange,stage.output_port),
+                    "source registry Job has a foreign Broadcast role");
             } else {
                 const auto cut = stage.exchange ? cuts.find(*stage.exchange) : cuts.end();
                 nd::require(cut != cuts.end() && stage.shuffle_id && *stage.shuffle_id == cut->second->shuffle_id &&
@@ -81,7 +98,7 @@ struct NativeSourceShuffleStageRegistry::State final : e::PlanningHeapObject {
                     "source registry Job has a foreign Shuffle role");
             }
         }
-        nd::require(stages.count(job.result_stage) && stages.size() == cuts.size()+1 &&
+        nd::require(stages.count(job.result_stage) && stages.size() == producer_by_cut.size()+1 &&
             execution_stages.size() == definition.plan().stages.size(),"source registry Job omitted an execution domain");
         Parents graph;
         for (const auto &entry : stages) {
@@ -99,8 +116,8 @@ struct NativeSourceShuffleStageRegistry::State final : e::PlanningHeapObject {
             nd::require(graph.count(stage.id),"source registry Job has an unbound execution Stage");
             for (const auto &task : stage.tasks) for (const auto &input : task.inputs) if (input.producer) {
                 const auto parent = producers.find(input.producer->stage_id);
-                nd::require(parent != producers.end() && input.producer->port == parent->second->output_port &&
-                    graph.at(stage.id).count(parent->second->exchange_id),
+                nd::require(parent != producers.end() && input.producer->port == parent->second.second &&
+                    graph.at(stage.id).count(parent->second.first),
                     "source registry Task edge differs from its source Job parent");
             }
         }
@@ -110,7 +127,7 @@ struct NativeSourceShuffleStageRegistry::State final : e::PlanningHeapObject {
         for (const auto &stage : graph) {
             missing.emplace(stage.first,stage.second.size());
             if (stage.second.empty()) ready.push_back(stage.first);
-            for (auto id : stage.second) children[cuts.at(id)->producer_stage].push_back(stage.first);
+            for (auto id : stage.second) children[producer_by_cut.at(id)].push_back(stage.first);
         }
         size_t visited = 0;
         while (!ready.empty()) {
@@ -125,7 +142,7 @@ struct NativeSourceShuffleStageRegistry::State final : e::PlanningHeapObject {
             if (!seen.insert(id).second) continue;
             for (auto cut : graph.at(id)) {
                 required.insert(cut);
-                pending.push_back(cuts.at(cut)->producer_stage);
+                pending.push_back(producer_by_cut.at(cut));
             }
         }
         if (verify_required) for (const auto &value : bindings)
@@ -134,7 +151,7 @@ struct NativeSourceShuffleStageRegistry::State final : e::PlanningHeapObject {
         return graph;
     }
     static GCArgs prepare(e::PlanningOwnerAccess &access, std::shared_ptr<const ExecutionPlanSnapshot> definition,
-            const std::vector<NativeShuffleQueryStageBinding> &bindings) {
+            const std::vector<NativeShuffleQueryStageBinding> &bindings, bool preparing_revision=false) {
         nd::require(bool(definition), "source registry requires an actual execution definition");
         auto factory = c::NodeFactory<nd::Factory>::make(access, bindings, true, true);
         Maps maps; Readers readers;
@@ -158,7 +175,8 @@ struct NativeSourceShuffleStageRegistry::State final : e::PlanningHeapObject {
             }
             maps.emplace(binding.exchange_id, std::move(tasks));
         }
-        return {access.member(factory), definition->query(), definition->sha256(), std::move(maps), {}, {}, {}, {}, std::move(readers), c::qualify_native(definition), dependency_graph(*definition,bindings)};
+        return {access.member(factory), definition->query(), definition->sha256(), std::move(maps), {}, {}, {}, {}, std::move(readers), c::qualify_native(definition),
+            preparing_revision ? Parents{} : dependency_graph(*definition,bindings)};
     }
 public:
     State(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : PlanningHeapObject(access), fields_(std::move(args)) {}
@@ -684,7 +702,7 @@ public:
             access.cast<const aq::ResultQueryStageExec>(record->stage()),"terminal coalescing confirmation requires its unique actual Result record");
         admitted_result_ = access.member(record);
     }
-    void handoff_result_reads(aq::StageMaterializationSubmission::Ptr record) const {
+    void handoff_result_reads(aq::StageMaterializationSubmission::Ptr record,const BroadcastFrontier &broadcast) const {
         auto access = e::CurrentAccess::get();
         const auto result = record ? access.cast<const aq::ResultQueryStageExec>(record->stage()) :
             e::PlanningBorrow<const aq::ResultQueryStageExec>{};
@@ -703,6 +721,17 @@ public:
         const bool multiple_domains = values.size() > 1;
         const std::function<std::set<uint32_t>(e::SparkPlan::Ptr,size_t)> visit =
             [&](e::SparkPlan::Ptr node,size_t level) -> std::set<uint32_t> {
+            if (broadcast) if (const auto cut=broadcast(node)) {
+                sources.insert(cut->first);
+                nd::require(visiting.insert(cut->first).second,"Result Broadcast ancestry contains a cycle");
+                const auto stage=access.cast<const aq::BroadcastQueryStageExec>(node);
+                const auto exchange=stage ? stage->broadcast() : access.cast<const e::exchange::BroadcastExchangeLike>(node);
+                nd::require(bool(exchange),"Result Broadcast frontier has no actual Exchange");
+                const auto parents=visit(exchange->child(),level+1);
+                nd::require(parents==fields_.get<10>().at(cut->second),"Result Broadcast changed its installed build dependencies");
+                visiting.erase(cut->first);
+                return {cut->first};
+            }
             if (const auto read = access.cast<const aq::AQEShuffleReadExec>(node)) {
                 nd::require(!multiple_domains || (level == 0 && access.local(admitted_result_) == record) ||
                     (multiple_domains && level > 0 && admits_intermediate_read(read)),
@@ -771,6 +800,10 @@ public:
             "Result Hash DAG changed its actual root dependency frontier");
         result_reads_ = true;
         admitted_result_ = nullptr;
+    }
+    bool contains_stage(uint32_t stage) const {
+        const auto &stages=fields_.get<9>().get()->plan().stages;
+        return std::any_of(stages.begin(),stages.end(),[&](const auto &value) { return value.id==stage; });
     }
     bool handles(uint32_t stage) const {
         const auto values = bindings();
@@ -951,8 +984,9 @@ private:
     mutable bool claimed_ = false, closed_ = false, result_reads_ = false;
 };
 NativeSourceShuffleStageRegistry::GCArgs NativeSourceShuffleStageRegistry::prepare(e::PlanningOwnerAccess &access,
-        std::shared_ptr<const ExecutionPlanSnapshot> definition, std::vector<NativeShuffleQueryStageBinding> bindings) {
-    return {access.member(c::NodeFactory<State>::make(access,std::move(definition),bindings))};
+        std::shared_ptr<const ExecutionPlanSnapshot> definition, std::vector<NativeShuffleQueryStageBinding> bindings,
+        bool preparing_revision) {
+    return {access.member(c::NodeFactory<State>::make(access,std::move(definition),bindings,preparing_revision))};
 }
 NativeSourceShuffleStageRegistry::Ptr NativeSourceShuffleStageRegistry::create(e::PlanningOwnerAccess &access,
         std::shared_ptr<const ExecutionPlanSnapshot> definition, std::vector<NativeShuffleQueryStageBinding> bindings) {
@@ -978,8 +1012,9 @@ e::SparkPlan::Ptr NativeSourceShuffleStageRegistry::restore_admitted_shuffle(
 void NativeSourceShuffleStageRegistry::confirm_terminal_coalescing(aq::StageMaterializationSubmission::Ptr record) const {
     e::CurrentAccess::get().local(state_)->confirm_terminal_coalescing(record);
 }
-void NativeSourceShuffleStageRegistry::handoff_result_reads(aq::StageMaterializationSubmission::Ptr record) const {
-    e::CurrentAccess::get().local(state_)->handoff_result_reads(record);
+void NativeSourceShuffleStageRegistry::handoff_result_reads(aq::StageMaterializationSubmission::Ptr record,
+        const BroadcastFrontier &broadcast) const {
+    e::CurrentAccess::get().local(state_)->handoff_result_reads(record,broadcast);
 }
 NativeShuffleQueryStageBinding NativeSourceShuffleStageRegistry::binding_for(e::PlanningBorrow<const e::exchange::ShuffleExchangeLike> exchange) const {
     return e::CurrentAccess::get().local(state_)->binding(exchange);
@@ -991,7 +1026,8 @@ NativeSourceShuffleStageRegistry::Ptr NativeSourceShuffleStageRegistry::prepare_
         std::shared_ptr<const ExecutionPlanSnapshot> base, std::shared_ptr<const ExecutionPlanSnapshot> proposed,
         std::vector<NativeShuffleQueryStageBinding> bindings, const NativeJobCompilation &job) const {
     auto access = e::CurrentAccess::get();
-    auto prepared = create(access,std::move(proposed),std::move(bindings));
+    auto prepared = c::NodeFactory<NativeSourceShuffleStageRegistry>::make(access,
+        std::move(proposed),std::move(bindings),true);
     access.local(prepared->state_)->retain_from(access.local(state_),std::move(base),job);
     return prepared;
 }
@@ -1115,9 +1151,8 @@ public:
         envelope_->owner.invoke([&](e::PlanningOwnerAccess &access) {
             auto state = access.local(access.borrow(envelope_->root)->state_);
             if (!envelope_->runtime.closed && !state->handles(stage)) {
-                require(source && source->statistics.query_id == envelope_->runtime.definition->query() && source->statistics.stage_id == stage &&
-                    std::any_of(envelope_->runtime.definition->plan().stages.begin(),envelope_->runtime.definition->plan().stages.end(),
-                        [&](const auto &value) { return value.id == stage; }), "source completion has foreign query/Stage");
+                require(source && source->statistics.query_id == envelope_->runtime.definition->query() &&
+                    source->statistics.stage_id == stage && state->contains_stage(stage), "source completion has foreign query/Stage");
                 changed = true; // Its own source adapter authenticates this other domain.
             } else changed = state->completed(envelope_->runtime,stage,source);
         });

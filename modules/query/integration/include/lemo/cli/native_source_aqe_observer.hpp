@@ -15,7 +15,7 @@ class NativeSourceShuffleStageRegistry final : public execution::PlanningHeapObj
     friend struct native_aqe_detail::SourceObserverEnvelope;
     friend class native_aqe_detail::SourceOwnerObserver;
     static GCArgs prepare(execution::PlanningOwnerAccess &, std::shared_ptr<const ExecutionPlanSnapshot>,
-        std::vector<NativeShuffleQueryStageBinding>);
+        std::vector<NativeShuffleQueryStageBinding>, bool preparing_revision = false);
 public:
     using Ptr = execution::PlanningBorrow<const NativeSourceShuffleStageRegistry>;
     struct ShuffleRuntime {
@@ -81,7 +81,9 @@ public:
     // Freeze one ordinary full-map domain or an authenticated Hash DAG after
     // unique Result admission; coalesced reads require their installed domain.
     // Replacement native generations never republish the old source Future.
-    void handoff_result_reads(execution::adaptive::StageMaterializationSubmission::Ptr) const;
+    using BroadcastFrontier = std::function<std::optional<std::pair<uint32_t,uint32_t>>(execution::SparkPlan::Ptr)>;
+    void handoff_result_reads(execution::adaptive::StageMaterializationSubmission::Ptr,
+        const BroadcastFrontier & = {}) const;
     // Actual revision driver confirms the unique terminal Result record only
     // after consuming an installed receipt. This is a witness, not EP install.
     void confirm_terminal_coalescing(execution::adaptive::StageMaterializationSubmission::Ptr) const;

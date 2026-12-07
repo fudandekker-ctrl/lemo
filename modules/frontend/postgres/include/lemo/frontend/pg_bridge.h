@@ -90,6 +90,7 @@ typedef struct LemoPgNativeSubquery {
     uint32_t kind,query;
     const LemoPgExpr *test;
 } LemoPgNativeSubquery;
+enum LemoPgCteMode { LEMO_PG_CTE_NONE, LEMO_PG_CTE_MATERIALIZED, LEMO_PG_CTE_ORDINARY };
 typedef struct LemoPgNativeBlock {
     /* 0 SELECT, 1/2 UNION ALL/DISTINCT, 3/4 INTERSECT DISTINCT/ALL, 5/6 EXCEPT DISTINCT/ALL. */
     uint32_t kind,left,right,inputs,joins,join_root,outputs,groups,orders;
@@ -100,7 +101,7 @@ typedef struct LemoPgNativeBlock {
     const LemoPgExpr *filter,*having;
     const LemoPgExpr **group;
     const LemoPgOrder *order;
-    int aggregation,distinct,materialized,has_slice,has_limit;
+    int aggregation,distinct,cte_mode,has_slice,has_limit;
     uint64_t limit,offset;
     uint32_t windows;
     const LemoPgNativeWindow *window;

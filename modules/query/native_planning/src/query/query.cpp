@@ -721,7 +721,7 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
                     }
                     ref=std::move(values);
                 } else if(input.source)ref=native_query_detail::logical_source(connection,input.source);
-                else if(query.native_blocks.at(input.query-1).materialized) {
+                else if(query.native_blocks.at(input.query-1).is_cte_definition()) {
                     auto table=d::make_uniq<d::BaseTableRef>();table->SetTable(d::Identifier(cte_name(input.query)));ref=std::move(table);
                 } else {
                     auto statement=d::make_uniq<d::SelectStatement>();statement->node=build(input.query);
@@ -960,9 +960,9 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
         }
         for(auto cte_id:reachable) {
             const auto &definition=query.native_blocks[cte_id-1];
-            if(cte_id==id || !definition.materialized || definition.parent!=id)continue;
+            if(cte_id==id || !definition.is_cte_definition() || definition.parent!=id)continue;
             auto cte=d::make_uniq<d::CommonTableExpressionInfo>();cte->query_node=build(cte_id);
-            cte->materialized=d::CTEMaterialize::CTE_MATERIALIZE_ALWAYS;
+            if(definition.materialized)cte->materialized=d::CTEMaterialize::CTE_MATERIALIZE_ALWAYS;
             result->cte_map.map.insert(d::Identifier(cte_name(cte_id)),std::move(cte));
         }
         if(query.native_analysis_only && block.output_schema.empty() && result->type==d::QueryNodeType::SELECT_NODE) {

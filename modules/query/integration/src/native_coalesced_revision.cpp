@@ -286,6 +286,7 @@ public:
                 // failure, never permission to execute a mismatched old PP.
                 require(validate_prepared(access,controller,base,proposed),"source inputs changed after native commit");
                 controller->registry()->install_revision(base,access.borrow(replan_->registry));
+                controller->install_broadcast_bindings(*replan_->prefix,*initial_);
                 controller->bind_replan_candidate(access.borrow(replan_->physical));
                 // Keep issued Exchange aliases for conservative reconstruction.
                 // Normalization is only a computation comparison, not identity.

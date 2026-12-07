@@ -10,6 +10,8 @@
 #include <algorithm>
 
 namespace lemo {
+
+inline constexpr uint32_t ordered_inner_join_lineage_format = 99;
 // Range actions retain a bounded child computation recipe and optional bounds.
 constexpr uint64_t native_fragment_payload_limit(uint32_t format) {
     return ((format == 85 || format == 87 || format == 91) ? 5u : (format == 84 || format == 86 || format == 88 || format == 90) ? 3u : format == 52 ? 2u : 1u) * 1024u * 1024u;

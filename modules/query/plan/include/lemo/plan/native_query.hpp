@@ -88,6 +88,8 @@ struct NativeQueryBlock {
     Expression filter, having;
     std::vector<Expression> groups;
     bool aggregation = false, distinct = false, materialized = false;
+    bool ordinary_cte = false;
+    bool is_cte_definition() const { return materialized || ordinary_cte; }
     std::vector<NativeQueryOrder> order;
     bool has_slice = false;
     std::optional<uint64_t> limit;

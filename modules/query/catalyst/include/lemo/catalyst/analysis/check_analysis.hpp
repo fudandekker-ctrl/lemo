@@ -70,12 +70,14 @@ template<> struct NativeQualification<UnsupportedAnalysisPath> {
     static void validate(const UnsupportedAnalysisPath &) {}
 };
 
+enum class SetOperationTypeCheck { Union, IntersectDistinct, Other };
+
 struct CheckAnalysisSettings {
     // Query-scoped native capabilities. An absent dependency rejects its path;
     // there is no second Catalyst type system or constant evaluator.
     ExprUtils::GroupingTypeCheck grouping_type_check;
     ExprUtils::GroupingTypeCheck ordering_type_check;
-    PlanningClosure<bool(const duckdb::LogicalType &, const duckdb::LogicalType &, bool is_union)> set_operation_types_compatible;
+    PlanningClosure<bool(const duckdb::LogicalType &, const duckdb::LogicalType &, SetOperationTypeCheck)> set_operation_types_compatible;
     ConstantEvaluator constant_evaluator;
     PlanningClosure<bool(const std::string &, const std::string &)> name_comparator;
     // PG/DuckDB signed BIGINT initialization counts allow NULL and independent

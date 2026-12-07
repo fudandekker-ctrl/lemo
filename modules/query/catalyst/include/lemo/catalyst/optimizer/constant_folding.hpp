@@ -20,18 +20,24 @@
 #include "lemo/catalyst/rules/rule.hpp"
 #include "lemo/catalyst/plans/logical/logical_plan.hpp"
 #include "lemo/catalyst/expressions/constant_evaluation.hpp"
+#include "lemo/catalyst/expressions/arithmetic.hpp"
 
 namespace lemo::catalyst {
 class ConstantFolding final : public Rule<LogicalPlan> {
 public:
     using Evaluator = ConstantEvaluator;
+    using BinaryBinder = PlanningClosure<PlanningBorrow<const BinaryArithmetic>(PlanningBorrow<const BinaryArithmetic>)>;
     inline static const TreeNodeTag<std::monostate> FAILED_TO_EVALUATE{"FAILED_TO_EVALUATE"};
 private:
-    struct GCArgs { std::string rule_name; std::tuple<typename FieldCodec<Evaluator>::Stored, bool> fields; };
+    using StoredEvaluator = typename FieldCodec<Evaluator>::Stored;
+    using StoredBinder = typename FieldCodec<BinaryBinder>::Stored;
+    struct GCArgs { std::string rule_name; std::tuple<StoredEvaluator, bool, StoredBinder> fields; };
     friend struct NodeFactory<ConstantFolding>;
-    static GCArgs prepare(PlanningOwnerAccess &access, Evaluator evaluator, bool prevent_count_bug_folding = true) {
+    static GCArgs prepare(PlanningOwnerAccess &access, Evaluator evaluator, bool prevent_count_bug_folding = true,
+            BinaryBinder bind_binary_arithmetic = {}) {
         auto rule_name = std::string("org.apache.spark.sql.catalyst.optimizer.ConstantFolding");
-        return {std::move(rule_name), {FieldCodec<Evaluator>::store(access, evaluator), prevent_count_bug_folding}};
+        return {std::move(rule_name), {FieldCodec<Evaluator>::store(access, evaluator), prevent_count_bug_folding,
+            FieldCodec<BinaryBinder>::store(access, bind_binary_arithmetic)}};
     }
 public:
     ConstantFolding(PlanningOwnerAccess &access, GCArgs &&args) noexcept
@@ -46,6 +52,10 @@ private:
 private:
     Evaluator evaluator_value() const { auto access = CurrentAccess::get(); return FieldRead<typename FieldCodec<Evaluator>::Stored>::read(access, fields_.get<0>()); }
     bool prevent_count_bug_folding_value() const { return fields_.get<1>(); }
-    PlanningFields<typename FieldCodec<Evaluator>::Stored, bool> fields_;
+    BinaryBinder binary_binder() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<StoredBinder>::read(access, fields_.get<2>());
+    }
+    PlanningFields<StoredEvaluator, bool, StoredBinder> fields_;
 };
 } // namespace lemo::catalyst

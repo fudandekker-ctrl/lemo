@@ -26,6 +26,7 @@ public:
     using DescribeLookup = PlanningClosure<FunctionRegistry::Info(const std::string &)>;
     bool has_describe_lookup() const { return bool(describe_lookup()); }
     FunctionRegistry::Info describe_builtin_or_temp(const std::string &) const;
+    bool has_current_function_catalog() const;
 private:
     using StoredDescribe = FieldCodec<DescribeLookup>::Stored;
     struct GCArgs { LookupBaseGCArgs lookup;std::tuple<cppgc::Member<const CatalogManager>,cppgc::Member<const RelationResolution>,cppgc::Member<const SessionCatalog>,cppgc::Member<const FunctionRegistry>,StoredDescribe> fields; };

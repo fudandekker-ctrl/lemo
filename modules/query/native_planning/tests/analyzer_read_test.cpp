@@ -558,11 +558,11 @@ void original_analyzer(d::DuckDB &,const NativePlanningConnection &owner) {
             check(sorted->analyzed() && planning_cast<const c::Sort>(sorted),
                 "real default Analyzer/CheckAnalysis did not consume its native ordering capability");
             check(bool(settings.check_analysis.set_operation_types_compatible) &&
-                settings.check_analysis.set_operation_types_compatible(d::LogicalType::BIGINT,d::LogicalType::BIGINT,true) &&
-                !settings.check_analysis.set_operation_types_compatible(d::LogicalType::BIGINT,d::LogicalType::INTEGER,true),
+                settings.check_analysis.set_operation_types_compatible(d::LogicalType::BIGINT,d::LogicalType::BIGINT,c::SetOperationTypeCheck::Union) &&
+                !settings.check_analysis.set_operation_types_compatible(d::LogicalType::BIGINT,d::LogicalType::INTEGER,c::SetOperationTypeCheck::Union),
                 "Union compatibility must consume aligned native types without widening");
             rejects<c::UnsupportedAnalysisPath>([&] {
-                settings.check_analysis.set_operation_types_compatible(d::LogicalType::BIGINT,d::LogicalType::BIGINT,false);
+                settings.check_analysis.set_operation_types_compatible(d::LogicalType::BIGINT,d::LogicalType::BIGINT,c::SetOperationTypeCheck::Other);
             });
             const auto union_first=read_query(connection), union_second=read_query(connection);
             const auto union_input=planning_node<c::Union>(c::LogicalPlan::Children{union_first,union_second,union_first});
@@ -610,6 +610,31 @@ void original_analyzer(d::DuckDB &,const NativePlanningConnection &owner) {
         }
     });
 }
+void intersect_distinct_compatibility(NativePlanningConnection owner) {
+    test::initialize_planner_conf();
+    const auto conf = c::NativeSQLConfLease::create();
+    sql::internal::SQLConf::with_existing_conf(conf.get(), [&] {
+        auto access = c::CurrentAccess::get();
+        const auto manager = planning_node<c::CatalogManager>(planning_node<Plugin>(), planning_node<Session>());
+        const auto settings = make_native_read_analyzer_settings(access, owner, manager, planning_node<Handler>(), conf, names());
+        const auto analyzer = planning_node<AnalyzerHost>(manager, settings);
+        const auto tracker = planning_node<c::QueryPlanningTracker>();
+        auto &connection = *owner.get();
+        const auto left = read_query(connection), right = read_query(connection);
+        const auto analyzed = analyzer->execute_and_check(planning_node<c::Intersect>(left, right, false), *tracker);
+        check(analyzed->analyzed() && planning_cast<const c::Intersect>(analyzed),
+            "real Analyzer must retain aligned INTERSECT DISTINCT for the optimizer");
+        check(!settings.check_analysis.set_operation_types_compatible(
+            d::LogicalType::BIGINT, d::LogicalType::INTEGER, c::SetOperationTypeCheck::IntersectDistinct),
+            "INTERSECT DISTINCT must reject unaligned native types");
+        rejects<c::UnsupportedAnalysisPath>([&] {
+            analyzer->execute_and_check(planning_node<c::Intersect>(left, right, true), *tracker);
+        });
+        rejects<c::UnsupportedAnalysisPath>([&] {
+            analyzer->execute_and_check(planning_node<c::Except>(left, right, false), *tracker);
+        });
+    });
+}
 void union_compatibility_lifetime(lemo::execution::PlanningHeapHost &heap,d::DuckDB &database) {
     std::weak_ptr<d::Connection> weak_connection;
     using Compatibility=decltype(c::CheckAnalysisSettings::set_operation_types_compatible);
@@ -627,7 +652,7 @@ void union_compatibility_lifetime(lemo::execution::PlanningHeapHost &heap,d::Duc
     heap.collect();
     heap.invoke([&](c::PlanningOwnerAccess &access) {
         Compatibility compatibility(access.borrow(retained));
-        check(!weak_connection.expired() && compatibility(d::LogicalType::BIGINT,d::LogicalType::BIGINT,true),
+        check(!weak_connection.expired() && compatibility(d::LogicalType::BIGINT,d::LogicalType::BIGINT,c::SetOperationTypeCheck::Union),
             "standalone Union compatibility callback must retain its actual native connection");
     });
     retained={};
@@ -638,8 +663,15 @@ void union_compatibility_lifetime(lemo::execution::PlanningHeapHost &heap,d::Duc
 }
 
 } // namespace
-int main() {
+int main(int argc, char **argv) {
     try { d::DuckDB database(nullptr);lemo::execution::PlanningHeapHost heap;
+        if (argc == 2 && std::string(argv[1]) == "--intersect-distinct") {
+            heap.invoke([&](c::PlanningOwnerAccess &) {
+                intersect_distinct_compatibility(NativePlanningConnection::create(std::make_unique<d::Connection>(database)));
+            });
+            heap.close();
+            return 0;
+        }
         heap.invoke([&](c::PlanningOwnerAccess &) {
             auto connection=NativePlanningConnection::create(std::make_unique<d::Connection>(database));
             native_domain(*connection.get());window_profile(*connection.get());union_profile(*connection.get());

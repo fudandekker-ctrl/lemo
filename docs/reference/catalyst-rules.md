@@ -658,6 +658,10 @@ Map 转 CaseKeyWhen 之前，规则内检查值/查找键的求值边界，再�
 
 每次求值前调用 freshCopyIfContainsStatefulExpression；成功后用 DuckDB Value 生成 Literal，校验原生类型并保留原 TypeAnnotations。条件分支中普通求值错误保留原节点，并设置原名 FAILED_TO_EVALUATE 的 Unit/monostate tag，避免后续计划/批次重复求值；非条件路径重新抛出原 exception_ptr。规则开关由 RuleExecutor 的规则排除消费，不改变必要类型/绑定校验。
 
+常量折叠改写已绑定的二元算术子节点后，若原绑定失效，主优化批次通过既有查询级
+原生算术服务重新绑定。只有新绑定有效且输入与结果类型、结果注解保持一致时才接受；
+缺少该服务或重绑结果不满足这些条件时保留原表达式。原生绑定继续校验依赖字面量值的参数。
+
 [ConstantEvaluation](../../modules/query/catalyst/include/lemo/catalyst/expressions/constant_evaluation.hpp)是语言/后端接缝，区分 value、not-foldable 和 recoverable execution error，不保留引擎连接或计算状态。[原生编译器 evaluate_for_folding](../../modules/query/native_planning/src/catalyst_binding/catalyst_expression.cpp)先完成编译/重绑定，再按 DuckDB 原生 IsFoldable/IsConsistent/IsVolatile 准入；不满足时原式保留且不加失败 tag。仅执行阶段采用固定 DuckDB Exception::IsExecutionError/ErrorData 分类返回可延迟错误；编译/绑定失败及取消、OOM、内部/非执行错误直接传播。已核读固定 DuckDB 2.0.0 的 ExpressionExecutor::EvaluateScalar/TryEvaluateScalar、ConstantFoldingRule 及异常分类源码。没有启用 allow_unfoldable，也没有通过文本解析执行用户 SQL；普通 UDF/自定义异常的完整错误域还需随生产函数服务接线核对。
 
 保留的原生差异：hasNoSideEffect 中 CAST 不使用 Spark !ansiEnabled 的推断，而要求原生绑定证明转换不会抛错且孩子安全。CreateArray 的安全结构长度可折成 INTEGER；DuckDB map() 的 NULL/重复键校验属于 fallible 计算，CreateMap 不提供 NoThrow 证明，因此不消除其求值；常量 Map/Size 仍可通过原生完整求值折叠。这些是既定 DuckDB 计算语义适配，不更改 Source 的遍历/失败状态和规则批次机制，也不以 Gather 回退。
@@ -3404,7 +3408,7 @@ Source叶子只声明bound元数据，不执行/生成行。原CombiningLimitsSu
 | Filter 入口和剪枝 | 原133–143：bottom-up、LITERAL/FILTER/BINARY_COMPARISON、真实 RuleId，只改条件 | 沿现有 TreeNode/QueryPlan 改写接口；保留 child/output/tags，映射不跨 Filter/Project/Join 传播；不新增计划模型或分布转换 |
 | AND、OR、NOT 和可空性 | 原163–220；suite50–152、169–215 | 四种直接 EqualTo/EqualNullSafe 属性/常量方向采集映射；AND 的 AttributeMap ++ 按 ExprId 右侧覆盖；OR 内部各自优化但不向外导出，NOT 强制 nullIsFalse=false，双重 NOT 不重置；只有最外当前 AND 作替换 |
 | 保留依据比较与替换顺序 | 原222–231；suite137–166、191–215 | surviving mapping 的比较按普通结构相等保护，独立副本也保护；被右侧冲突覆盖的旧比较不再保护。两层 pre-order 原样保留，只替换 BinaryComparison 内的属性，不能用 semantic ExpressionSet 或后序遍历代替 |
-| DuckDB 相等域适配 | 已有 NativeComparisonBinding/substitution_safe 和 ConstraintHelper 合同，非 Spark 新计算实现 | 采集映射处要求已有 supports_constraint_substitution；当前 native 证明为无 alias integral equality。未绑定、浮点、字符串/排序规则等未证域明确抛 UnsupportedOptimizerPath，不静默返回旧链。另外已批准的 NOT/普通NULL依据资格见下文。常量替换不求值；Add、比较、NULL 和折叠均由已有 DuckDB compiler/evaluator 完成 |
+| DuckDB 相等域适配 | 已有 NativeComparisonBinding/substitution_safe 和 ConstraintHelper 合同，非 Spark 新计算实现 | 采集需要有效原生绑定；在各替换位置检查 supports_constraint_substitution。目前值替换证明限于无 alias 的整数相等。有效但未获证明的比较保留原谓词，跳过对应替换；无效绑定仍拒绝。另外已批准的 NOT/普通NULL依据资格见下文。常量替换不求值；Add、比较、NULL 和折叠均由已有 DuckDB compiler/evaluator 完成 |
 | 规则组合与关闭优化 | suite33–40 FixedPoint(10)：ConstantPropagation、ConstantFolding、BooleanSimplification | [直接测试](../../modules/query/catalyst/tests/constant_propagation_test.cpp)有真实 RuleExecutor 组合及 Optimizer default_batches 扩展/排除消费者；折叠到11、冲突判false、重复去除由后续原规则完成，不算成本 Rule 单独计算能力。完整原默认组仍明确拒绝，未接生产 SQL |
 
 native 限定复用 `modules/query/native_planning/src/catalyst_binding/catalyst_expression.cpp:127–167` 和 `BinaryComparison::supports_constraint_substitution`；固定源机制与该类型资格分开。已有 [native 约束测试](../../modules/engine/duckdb/tests/constraints_test.cpp)的 nocase/value identity、signed zero/signbit 反例说明不能将 equality 一律当作值替换证明；本批不放宽该主干保护，也不引入 Spark 类型/行计算。已有绑定的同类型属性替成 Literal，沿原 immutable copy 保留 native definition；编译时继续核对绑定资格，不在普通算子间物化。
@@ -3413,7 +3417,7 @@ native 限定复用 `modules/query/native_planning/src/catalyst_binding/catalyst
 
 基础树结构正确，但期望树重新绑定常量专用 Add 后具有不同 native definition；修正夹具，以同一通用 native kernel 构造独立期望，不删除结构相等断言或 native 保护。
 
-**可暂缓待办（原 owner 即本节）：** 额外 equality 类型/alias/collation/float 的 value identity 证明归[表达式 owner](catalyst-expressions.md)及本节，未证路径继续拒绝；完整源 suite 的分析/多规则最终计划、更多复杂函数/类型/异常边界及生产 Filter Task 数据交接仍待后续接入与验证。本批不补齐所有重载，不阻塞其它主干接口推进，也不删除最终目标中的覆盖要求。完整默认 Operator Optimization 仍缺上方未迁列表及其它必要批次，接线仍归[原框架 owner](#optimizer-framework)。因此 Optimizer 继续“移植中”，没有整模块或生产集成闭合。
+**可暂缓待办（原 owner 即本节）：** 额外 equality 类型/alias/collation/float 的 value identity 证明归[表达式 owner](catalyst-expressions.md)及本节，未证值替换继续跳过；完整源 suite 的分析/多规则最终计划、更多复杂函数/类型/异常边界及生产 Filter Task 数据交接仍待后续接入与验证。本批不补齐所有重载，不阻塞其它主干接口推进，也不删除最终目标中的覆盖要求。完整默认 Operator Optimization 仍缺上方未迁列表及其它必要批次，接线仍归[原框架 owner](#optimizer-framework)。因此 Optimizer 继续“移植中”，没有整模块或生产集成闭合。
 
 
 ### 已批准适配：NOT 内普通等号的 NULL 常量依据

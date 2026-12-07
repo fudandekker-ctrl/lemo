@@ -126,10 +126,13 @@ public:
             source->parent()->get_num_partitions() == maps_, "prepared read differs from its native lowering");
         return read_with_output(access, read, source);
     }
-    a::NativeMaterializationResult publish(const Materialization &source, const std::vector<uint32_t> &maps, uint32_t port) {
+    a::NativeMaterializationResult publish(const Materialization &source, const std::vector<uint32_t> &maps, uint32_t port,
+            std::optional<e::NativeBroadcastPayload> broadcast) {
         require_prepared(!ready_ && !cancelled_, "prepared runtime already completed or cancelled");
+        require_prepared(broadcast.has_value() == (shuffle_ < 0), "prepared completion has the wrong Exchange payload");
         if (maps.empty()) {
             ready_ = true;
+            if (broadcast) return a::NativeMaterializationResult::from(c::qualify_native(std::move(*broadcast)));
             return a::NativeMaterializationResult::from(c::qualify_native(a::NativeMaterializationMapStats::null()));
         }
         c::BigInt bytes = 0, rows = 0;
@@ -141,8 +144,8 @@ public:
         bytes_ = std::move(bytes); rows_ = std::move(rows);
         if (shuffle_ >= 0) map_sizes_ = NativeShuffleMapSizes::create(source, maps, port, reducers_);
         ready_ = true;
-        const auto stats = shuffle_ < 0 || maps.empty() ? a::NativeMaterializationMapStats::null() :
-            a::NativeMaterializationMapStats::create(shuffle_, std::move(sizes));
+        if (broadcast) return a::NativeMaterializationResult::from(c::qualify_native(std::move(*broadcast)));
+        const auto stats = a::NativeMaterializationMapStats::create(shuffle_, std::move(sizes));
         return a::NativeMaterializationResult::from(c::qualify_native(stats));
     }
 private:
@@ -300,7 +303,7 @@ public:
         auto active = session()->activate_query();
         const auto actual = access.cast<const e::exchange::BroadcastExchangeExec>(exchange);
         require_prepared(bool(actual), "prepared broadcast requires its actual native Exchange");
-        actual->child()->bind_rdd_backend(backend());
+        actual->bind_rdd_backend(backend());
         const auto parent = access.cast<const NativeBatchPlanningRDD>(actual->child()->execute());
         require_prepared(bool(parent), "prepared broadcast lost its actual child RDD");
         auto sql = c::NodeFactory<e::SQLPlanningRDD>::make(access, parent, *session()->sql_conf());
@@ -486,7 +489,13 @@ void NativeReadPreparedServices::completed(e::PlanningOwnerAccess &access, Nativ
         "prepared actions crossed SQL execution domains");
     state->execution_query_=receipt.definition->query();
     state->parallelism_ = int32_t(receipt.default_parallelism);
-    const auto value = data->runtime_->publish(*receipt.outputs.front(), data->maps_, data->port_);
+    std::optional<e::NativeBroadcastPayload> broadcast;
+    const auto submission = access.borrow(job.submission);
+    if (const auto stage = access.cast<const a::BroadcastQueryStageExec>(submission->stage())) {
+        auto active = state->session()->activate_query();
+        broadcast = stage->broadcast()->execute_broadcast_payload();
+    }
+    const auto value = data->runtime_->publish(*receipt.outputs.front(), data->maps_, data->port_, std::move(broadcast));
     job.producer.success(value); job.settled = true;
     for (const auto &entry : state->entries_) if (entry.data.get() == data) {
         for (const auto &submission : entry.submissions) access.local(submission)->deliver_ready();

@@ -460,12 +460,16 @@ NativeFragment serialize_native_complete_aggregate_fragment(d::Connection &conne
     return result;
 }
 
-NativeFragment serialize_native_ordered_join_fragment(d::Connection &connection,NativeLogicalPlan &plan,bool left_outer,uint32_t existence,uint32_t outer) {
+NativeFragment serialize_native_ordered_join_fragment(d::Connection &connection,NativeLogicalPlan &plan,bool left_outer,uint32_t existence,uint32_t outer,bool retain_lineage) {
     auto result=serialize_native_fragment(connection,plan);
     require(!result.composition && !result.window && !result.state_codec && !result.any_join && !result.set_operations &&
         !result.values && !result.subqueries && !result.generators && !result.topn && !result.range &&
         !result.window_frames && !result.window_values && !result.window_ranges,"ordered Join requires ordinary graph");
     result.partitioning=ordered_join_contract(*plan.root,left_outer,existence,outer);
+    if (retain_lineage) {
+        require(!left_outer && !existence && !outer, "ordered output lineage requires an Inner Join");
+        result.output_lineage = ordered_inner_join_lineage(*plan.root, *result.partitioning);
+    }
     result.ordered_existence_join=existence;
     result.ordered_outer_join=outer;
     result.ordered_left_join=left_outer;

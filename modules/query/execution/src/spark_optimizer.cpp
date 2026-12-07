@@ -191,7 +191,7 @@ SparkOptimizer::Batch SparkOptimizer::infer_window_group_limit_batch() const {
         catalyst::NodeFactory<catalyst::LimitPushDown>::make(access, native.limit_push_down),
         catalyst::NodeFactory<catalyst::LimitPushDownThroughWindow>::make(access, native.window_group_limit.top_k_sort_fallback_threshold),
         catalyst::NodeFactory<catalyst::EliminateLimits>::make(access, catalyst::EliminateLimitsOptions{native.constant_evaluator, native.bind_least}),
-        catalyst::NodeFactory<catalyst::ConstantFolding>::make(access, native.constant_evaluator, prevent_constant_folding_for_count_bug())}};
+        catalyst::NodeFactory<catalyst::ConstantFolding>::make(access, native.constant_evaluator, prevent_constant_folding_for_count_bug(), native.associative_arithmetic)}};
 }
 SparkOptimizer::Batch SparkOptimizer::user_provided_optimizers_batch() const {
     return Batch{"User Provided Optimizers", optimizer_fixed_point(), experimental_methods()->extra_optimizations()};

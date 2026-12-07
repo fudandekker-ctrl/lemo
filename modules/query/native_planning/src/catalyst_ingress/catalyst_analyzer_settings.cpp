@@ -51,23 +51,26 @@ c::FunctionRegistry::Info describe_duckdb_function(c::PlanningOwnerAccess &acces
         "AND function_type <> 'pragma' AND lower(function_name) = lower(" + duckdb::Value(name).ToSQLString() + ")");
     if (!result || result->HasError())
         throw c::UnsupportedAnalysisPath(result ? result->GetError() : "DuckDB function catalog unavailable");
-    if (!result->RowCount()) return {};
-    const auto display = result->GetValue(0, 0).GetValue<std::string>();
+    std::string display;
     std::set<std::string> signatures, details;
-    for (duckdb::idx_t row = 0; row < result->RowCount(); ++row) {
-        auto parameters = result->GetValue(1, row).GetValue<std::string>();
-        if (const auto varargs = result->GetValue(2, row); !varargs.IsNull()) {
-            if (!parameters.empty()) parameters += ", ";
-            parameters += varargs.GetValue<std::string>() + "...";
+    while (auto batch = result->Fetch()) {
+        for (duckdb::idx_t row = 0; row < batch->size(); ++row) {
+            if (display.empty()) display = batch->GetValue(0, row).GetValue<std::string>();
+            auto parameters = batch->GetValue(1, row).GetValue<std::string>();
+            if (const auto varargs = batch->GetValue(2, row); !varargs.IsNull()) {
+                if (!parameters.empty()) parameters += ", ";
+                parameters += varargs.GetValue<std::string>() + "...";
+            }
+            auto signature = display + "(" + parameters + ")";
+            if (const auto result_type = batch->GetValue(3, row); !result_type.IsNull())
+                signature += " -> " + result_type.GetValue<std::string>();
+            signatures.insert(std::move(signature));
+            for (const auto column : {4, 5})
+                if (const auto value = batch->GetValue(column, row); !value.IsNull())
+                    details.insert(value.GetValue<std::string>());
         }
-        auto signature = display + "(" + parameters + ")";
-        if (const auto result_type = result->GetValue(3, row); !result_type.IsNull())
-            signature += " -> " + result_type.GetValue<std::string>();
-        signatures.insert(std::move(signature));
-        for (const auto column : {4, 5})
-            if (const auto value = result->GetValue(column, row); !value.IsNull())
-                details.insert(value.GetValue<std::string>());
     }
+    if (display.empty()) return {};
     const auto join = [](const std::set<std::string> &lines) {
         std::string text;
         for (const auto &line : lines) {
@@ -147,13 +150,17 @@ c::AnalyzerSettings make_native_read_analyzer_settings(
     result.hints.parse_multipart_identifier = decltype(result.hints.parse_multipart_identifier)::make(
         access, std::tuple<>{},
         [](c::PlanningOwnerAccess &, const std::tuple<> &, const std::string &name) {
-            const auto parsed = duckdb::Parser::ParseExpressionList(name);
+            auto parser = duckdb::Parser::GetBuiltinParser();
+            const auto parsed = parser.ParseExpressionList(name);
             if (parsed.size() != 1 || parsed.front()->GetExpressionClass() != duckdb::ExpressionClass::COLUMN_REF ||
                 !parsed.front()->GetAlias().empty())
                 throw c::AnalysisException("INVALID_IDENTIFIER", "42601", {{"identifier", name}},
                     c::Origin{}, "Expected a single multipart identifier");
-            const auto &names = parsed.front()->Cast<duckdb::ColumnRefExpression>().column_names;
-            return std::vector<std::string>(names.begin(), names.end());
+            const auto &names = parsed.front()->Cast<duckdb::ColumnRefExpression>().ColumnNames();
+            std::vector<std::string> parts;
+            parts.reserve(names.size());
+            for (const auto &part : names) parts.push_back(part.GetIdentifierName());
+            return parts;
         });
     result.check_analysis.name_comparator = names;
     result.check_analysis.native_bigint_slice_counts = true;
@@ -172,13 +179,11 @@ c::AnalyzerSettings make_native_read_analyzer_settings(
     });
     result.check_analysis.set_operation_types_compatible = decltype(result.check_analysis.set_operation_types_compatible)::make(access, captures,
         [](c::PlanningOwnerAccess &access, const Captures &stored,
-            const duckdb::LogicalType &left, const duckdb::LogicalType &right, bool is_union) {
+            const duckdb::LogicalType &left, const duckdb::LogicalType &right, c::SetOperationTypeCheck operation) {
         const auto connection = std::get<0>(stored).get().get();
-        // CheckAnalysis.scala compares Union columns after resolution, without
-        // widening them here. The read profile only admits exactly aligned
-        // native types; other set operators still require their own proof.
-        if (!is_union)
-            throw c::UnsupportedAnalysisPath("native read set-operation compatibility requires Union");
+        // The bound set branches already use their common DuckDB type.
+        if (operation == c::SetOperationTypeCheck::Other)
+            throw c::UnsupportedAnalysisPath("native read set-operation compatibility requires UNION or INTERSECT DISTINCT");
         if (!left.IsComplete() || !right.IsComplete() || !left.EqualsIncludingCollation(right)) return false;
         const auto common = find_native_set_operation_type(*connection, {left, right}, true);
         return common.EqualsIncludingCollation(left);
@@ -230,7 +235,7 @@ c::AnalyzerSettings make_native_read_analyzer_settings(
                 throw c::UnsupportedAnalysisPath("TimeTravelSpec timestamp option was not evaluated as TIMESTAMP_TZ");
             if (value->IsNull()) return {};
             const auto timestamp = value->GetValue<duckdb::timestamp_tz_t>();
-            if (!duckdb::Timestamp::IsFinite(timestamp)) return {};
+            if (!timestamp.IsFinite()) return {};
             return timestamp.value;
         });
     services.relations = c::NodeFactory<c::RelationResolution>::make(access, catalog_manager, names,

@@ -90,6 +90,20 @@ Expression::Ptr ConstantFolding::constant_folding(const Expression::Ptr &express
         return rewritten->foldable() ? try_fold(rewritten, conditional) : rewritten;
     }
     auto rewritten = expression->map_children([&](const auto &child) { return constant_folding(child, conditional); });
+    auto access = CurrentAccess::get();
+    const auto previous = access.cast<const BinaryArithmetic>(expression);
+    const auto arithmetic = access.cast<const BinaryArithmetic>(rewritten);
+    if (previous && previous->binding_matches_input() && arithmetic && !arithmetic->binding_matches_input()) {
+        const auto bind = binary_binder();
+        if (!bind || !arithmetic->children_resolved()) return expression;
+        const auto rebound = bind(arithmetic);
+        if (!rebound || !rebound->resolved() ||
+                rebound->function()->input_types() != previous->function()->input_types() ||
+                !rebound->data_type().EqualsIncludingCollation(previous->data_type()) ||
+                !same_type_annotations(rebound->type_annotations(), previous->type_annotations()))
+            return expression;
+        rewritten = rebound;
+    }
     return rewritten->foldable() ? try_fold(rewritten, conditional) : rewritten;
 }
 LogicalPlan::Ptr ConstantFolding::apply(const Ptr &plan) const {

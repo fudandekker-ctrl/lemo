@@ -272,6 +272,8 @@ c::OptimizerSettings make_native_read_optimizer_settings(c::PlanningOwnerAccess 
         [](c::PlanningOwnerAccess &, const std::tuple<> &, const c::Expression::Ptr &key) {
             return native_null_safe_join_default_literal(key);
         });
+    native.distinct_keys.default_literal = native.normalize_floating_numbers.default_literal;
+    native.eliminate_outer_join.distinct_keys = native.distinct_keys;
     native.normalize_floating_numbers.bind_normalize = decltype(native.normalize_floating_numbers.bind_normalize)::make(access, captures,
         [](c::PlanningOwnerAccess &, const Captures &stored, const c::PlanningBorrow<const c::NormalizeNaNAndZero> &expression) {
             return bind_native_normalize_nan_and_zero(*std::get<0>(stored).get().get(),expression);
