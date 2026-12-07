@@ -55,6 +55,7 @@
 #include "lemo/execution/window/window_group_limit_exec.hpp"
 #include "lemo/catalyst/plans/logical/hint_nodes.hpp"
 #include "lemo/catalyst/plans/logical/return_answer.hpp"
+#include "lemo/catalyst/plans/logical/row_level_predicate_commands.hpp"
 #include "lemo/catalyst/planning/patterns.hpp"
 #include "lemo/catalyst/expressions/expression_set.hpp"
 #include "lemo/catalyst/expressions/sort_order.hpp"
@@ -484,6 +485,8 @@ BasicOperators::Candidates BasicOperators::apply(const catalyst::LogicalPlan::Pt
         if (const auto skip = c::IntegerLiteral::unapply(*offset->offset_expr()))
             return {catalyst::NodeFactory<GlobalLimitExec>::make(access, -1, plan_later(offset->child()), *skip)};
     }
+    if (access.cast<const c::UpdateTable>(plan))
+        throw UnsupportedQueryExecutionPath("UPDATE TABLE requires row-level rewrite before physical planning");
     if(catalyst::CurrentAccess::get().cast<const c::Distinct>(plan) || catalyst::CurrentAccess::get().cast<const c::Intersect>(plan) ||
         catalyst::CurrentAccess::get().cast<const c::Except>(plan) || catalyst::CurrentAccess::get().cast<const c::ResolvedHint>(plan) ||
         (catalyst::CurrentAccess::get().cast<const c::Deduplicate>(plan) && !plan->is_streaming()))
