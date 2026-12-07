@@ -734,6 +734,8 @@ Hash 使用默认 BaseAggregateExec 分区保持基类，不混入排序保持�
 
 源构造器的 UnsafeRow buffer mutable / grouping binary-stable 资格在本后端由 [qualify_native_hash_aggregate](../../modules/query/spark_task/src/aggregate.cpp)提供原生事实：实际原生比较/collation/hash 资格、已冻结原生函数恢复与 combine、opaque AGGREGATE_STATE 缓冲。不可变 HashAggregateSupport 只保存 grouping/buffer AnnotatedType、固定 engine build/dialect 和资格结果，不持有 Connection、函数指针或状态值。节点构造和复制要求事实与实际类型/annotations 匹配；Task 区域编译在当前上下文重新资格对照。类型/环境改变明确要求重绑或重规划，不回退 Gather 或旧 Planner。全 BindingEnvironment 尚未闭合，资格也不证明整个计划、DISTINCT 域或跨 Worker 布局合法。
 
+批处理 HashAggregate 在 [QueryExecution](../../modules/query/execution/src/query_execution.cpp) 核对单输入和实际子节点分布，再由 [NativeAggregatePhaseBinding](../../modules/query/spark_task/src/native_rdd_planning_bindings.cpp) 校验具体阶段。单 DISTINCT 键集合沿 AggUtils 四阶段处理，局部键阶段保留普通聚合状态，跨分区合并阶段证明完整键已全局去重，混合阶段分别合并普通状态和更新 DISTINCT 状态，Final 消费对应的 Partial 状态。绑定验明实际生产者、键和状态身份后才编译 Task。片段分类将 DuckDB 的状态导出和已绑定、输入输出状态类型一致的单参数 `system.main.combine_aggr` 都识别为中间状态计算。是否已完成去重及分布是否满足要求，仍由实际 RDD 绑定证明。
+
 带 collation 的原始 group 必须先经过已有必要 LP 键/代表值适配。准备后键在后续 PartialMerge/Final 属性中可能仍带 collation 类型标记，不能凭类型当作原始列；资格沿永久 PP 的分组/Project ExprId 及身份保持的 unary 输出追溯准备事实，名称或同物理类型不构成证明。原始未准备键拒绝；已准备的跨 phase 属性接受，完整函数定义仍由标量/聚合恢复验证。
 
 区域编译复用相同原生 Partial/PartialMerge/Final/Complete 机制；Hash 不附加 Sort，SortAggregate 仍兑现其实际排序合同。原生算法、内存、spill 与错误清理归 DuckDB；没有迁入 UnsafeFixedWidthAggregationMap、TungstenAggregationIterator、JVM metrics、controlled fallback、forceSort/forceObjectHash 或 ObjectHash 选择机制。当前只有显式规划 factory 的资格与运行证据，默认生产实现选择/SQLConf 及相关优化规则仍待迁入。

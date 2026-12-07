@@ -559,26 +559,15 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
                 visit_pair(node->children()[0], node->children()[1]); return;
             }
         }
-        if (const auto aggregation=plan_cast<const aggregate::HashAggregateExec>(node)) {
-            if (!aggregation->is_streaming()) {
-                const auto calls = aggregation->aggregate_expressions();
-                // Empty functions describe genuine key-only phases. Their
-                // LocalKeys/GlobalKeys producer, offsets and full domain are
-                // authenticated by NativeAggregatePhaseBinding, not a fake
-                // AggregateExpression inserted just to pass this preflight.
-                if (calls.empty() && !aggregation->grouping_expressions().empty() &&
-                        aggregation->aggregate_attributes().empty() && node->children().size()==1 &&
-                        exchange::ValidateRequirements::validate_node(*aggregation)) {
-                    visit(node->children()[0]);return;
-                }
-                if (!calls.empty() && calls.front() && node->children().size()==1) {
-                    const auto mode=calls.front()->mode();
-                    if ((mode==c::AggregateMode::Partial || mode==c::AggregateMode::Final) &&
-                        std::all_of(calls.begin(),calls.end(),[&](const auto &call) {
-                            return call && call->mode()==mode && !call->is_distinct();
-                        })) {visit(node->children()[0]);return;}
-                }
+        if (const auto aggregation = plan_cast<const aggregate::HashAggregateExec>(node)) {
+            // NativeAggregatePhaseBinding checks the concrete RDD producer and
+            // state layout, including mixed PartialMerge/DISTINCT Partial.
+            if (!aggregation->is_streaming() && node->children().size() == 1 &&
+                    exchange::ValidateRequirements::validate_node(*aggregation)) {
+                visit(node->children()[0]);
+                return;
             }
+            throw UnsupportedQueryExecutionPath("native HashAggregate batch shape or input distribution is not qualified");
         }
         if (const auto aggregation=plan_cast<const aggregate::SortAggregateExec>(node)) {
             if (!aggregation->is_streaming()) {

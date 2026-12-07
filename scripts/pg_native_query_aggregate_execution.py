@@ -6,6 +6,15 @@ import struct
 from test_pg_custom_scan import packet
 
 def run_aggregate_execution(*, assert_composition, client, db, distributed_explain, file, literal, native_expected, native_files, native_stats, query):
+    distinct_with_sum = (
+        'SELECT count(DISTINCT user_id),CAST(sum(amount) AS NUMERIC(38,4)) FROM business.native_values'
+    )
+    for predicate in ('', ' WHERE user_id IS NULL', ' WHERE user_id < -1000000'):
+        sql = distinct_with_sum + predicate
+        assert Counter(map(tuple, query(sql))) == native_expected(sql), sql
+
+    print('PASS single DISTINCT with ordinary SUM: duplicate keys, NULL keys and empty input', flush=True)
+
     single_overflow='SELECT CAST(sum(o.amount) AS SMALLINT) FROM business.orders o'
     single_before=native_stats()
     _,errors,_,_=client.query(single_overflow)

@@ -469,7 +469,19 @@ bool native_partial_aggregate(d::LogicalOperator &op) {
     for(const auto &expression:op.expressions) {
         if(expression->GetExpressionClass()!=d::ExpressionClass::BOUND_AGGREGATE)return false;
         const auto &aggregate=expression->Cast<d::BoundAggregateExpression>();
-        if(!aggregate.GetReturnType().IsAggregateState() || aggregate.StateExportMode()!=d::AggregateStateExportMode::STATE_EXPORT || aggregate.IsDistinct())return false;
+        const auto &state_type = aggregate.GetReturnType();
+        if (!state_type.IsAggregateState() || aggregate.IsDistinct()) return false;
+        if (aggregate.StateExportMode() == d::AggregateStateExportMode::STATE_EXPORT) continue;
+
+        // PartialMerge produces the same intermediate state via DuckDB's
+        // native combine, without marking the expression as STATE_EXPORT.
+        const auto &function = aggregate.Function();
+        const auto &inputs = aggregate.GetChildren();
+        if (function.GetCatalogName() != "system" || function.GetSchemaName() != "main" ||
+                function.GetName() != "combine_aggr" || !aggregate.BindInfo() ||
+                aggregate.GetFilter() || inputs.size() != 1 ||
+                inputs.front()->GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF ||
+                !inputs.front()->GetReturnType().EqualsIncludingCollation(state_type)) return false;
     }
     return true;
 }
