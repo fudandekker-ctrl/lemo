@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/analysis/deduplicate_relations.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/plans/logical/row_level_predicate_commands.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/plans/logical/object.hpp"
 #include "lemo/catalyst/plans/logical/attach_distributed_sequence.hpp"
@@ -145,6 +146,26 @@ void subqueries() {
     check(exists->plan()->output()[0]->expr_id()==a->expr_id(),
           "inner relation renewal leaves outer reference attached to outer scope");
 }
+void merge_source_renewal() {
+    const auto a = attr();
+    const auto target = make_node<LocalRelation>(LogicalPlan::Attributes{a}, nullptr, true);
+    const auto source = relation(a);
+    const auto condition = make_node<Literal>(duckdb::Value::BOOLEAN(true));
+    const auto action = make_node<DeleteAction>(std::optional<Expression::Ptr>{});
+    const MergeIntoTable::Actions matched{action}, empty;
+    const auto merge = make_node<MergeIntoTable>(target, source, condition, matched, empty, empty, false);
+
+    const auto renewed = CurrentAccess::get().cast<const MergeIntoTable>(dedup(merge));
+    check(renewed->duplicate_resolved() && renewed->target_table() == target &&
+          renewed->source_table()->output().front()->expr_id() != a->expr_id(),
+          "second-pass MERGE deduplication refreshes only the source output identity");
+    check(renewed->merge_condition() == condition && renewed->matched_actions() == matched,
+          "MERGE deduplication preserves condition and actions");
+
+    const auto broken = make_node<Project>(Names{a}, relation(attr("b")));
+    const auto pending = make_node<MergeIntoTable>(target, broken, condition, matched, empty, empty, false);
+    check(dedup(pending) == pending, "MERGE keeps a source with missing input for later analysis");
+}
 void guards() {
     auto a = attr(); auto b = attr("b");
     auto streaming = make_node<LocalRelation>(LogicalPlan::Attributes{a},nullptr,true);
@@ -161,6 +182,6 @@ void guards() {
 
 }
 int main() {
-    try {lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){renewal(); collector(); complete_type_mapping(); subqueries(); guards();}); std::cout << "deduplicate relations contracts passed\n"; return 0; }
+    try {lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){renewal(); collector(); complete_type_mapping(); subqueries(); merge_source_renewal(); guards();}); std::cout << "deduplicate relations contracts passed\n"; return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/analysis/deduplicate_relations.hpp"
+#include "lemo/catalyst/plans/logical/row_level_predicate_commands.hpp"
 #include "lemo/catalyst/plans/logical/as_of_join.hpp"
 #include "lemo/catalyst/analysis/multi_instance_relation.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
@@ -247,6 +248,9 @@ LogicalPlan::Ptr DeduplicateRelations::apply(const Ptr &plan) const {
             }
             return copied(p, [&]() -> Plan { return [&] { auto access = CurrentAccess::get(); return NodeFactory<Union>::make(access, tail, u->by_name(), u->allow_missing_col(), u->options()); }(); });
         }
+        if (const auto merge = CurrentAccess::get().cast<const MergeIntoTable>(p);
+                merge && !merge->duplicate_resolved() && no_missing_input(merge->source_table()))
+            return merge->with_new_children({merge->target_table(), dedup_right(merge->target_table(), merge->source_table())});
         return p;
     });
 }

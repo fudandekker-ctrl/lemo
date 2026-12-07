@@ -244,7 +244,7 @@ Analyzer.scala:393–519的顺序如下；当前只登记源合同，不安装�
 | 待办 / 所属模块 | 影响与完成条件 |
 |---|---|
 | CoGroup、六种 Python/Arrow 输出节点 / logical-nodes + analysis | 节点尚未定义；引入时必须移植源 renewal/collector 及 CoGroup 专用字段更新，不能沿普通 rewriteAttrs 误更新反序列化字段；当前不宣称支持这些路径 |
-| AsOfJoin、MergeIntoTable / logical-nodes + analysis | AsOfJoin正式节点及源第二阶段去重已有[合同](#rewrite-as-of-join)；MergeIntoTable尚未定义。MergeRows 不等同于 MergeIntoTable |
+| AsOfJoin、MergeIntoTable / logical-nodes + analysis | AsOfJoin 正式节点及第二阶段去重见[合同](#rewrite-as-of-join)。MergeIntoTable 沿固定 Spark DeduplicateRelations，仅在两侧已解析、ExprId 冲突且源子树无缺失输入时更新源子树，保留目标与命令表达式。[回归夹具](../../modules/query/catalyst/tests/deduplicate_relations_test.cpp)覆盖源侧去重及缺失输入保护，未编译或运行。 |
 | 完整组合验证 / analysis | 已供真实 InlineCTE 输出重建消费；完整 Analyzer 接入后补 ListQuery childOutputs、自连接歧义诊断及尚未直接覆盖的分支测试。不由独立规则测试推导完整分析成功 |
 
 <a id="inline-cte"></a>
