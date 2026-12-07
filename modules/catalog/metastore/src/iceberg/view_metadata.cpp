@@ -213,20 +213,25 @@ Result<ViewMetadata> ViewMetadata::Replace(const Schema &schema, const Definitio
     return ViewMetadata(std::move(next));
 }
 
-Status ViewMetadata::Write(FileIO &io, const std::string &file) const {
+Result<std::string> ViewMetadata::Serialize() const {
     try {
-        const auto contents = document_.dump();
+        auto contents = document_.dump();
         if (contents.size() > max_view_metadata) return ValidationFailed("Iceberg view metadata exceeds size limit");
-        ICEBERG_ASSIGN_OR_RAISE(auto output, io.NewOutputFile(file));
-        ICEBERG_ASSIGN_OR_RAISE(auto stream, output->Create());
-        const auto bytes = std::as_bytes(std::span(contents.data(), contents.size()));
-        auto written = stream->Write(bytes);
-        if (written) written = stream->Flush();
-        const auto closed = stream->Close();
-        return written ? closed : written;
+        return contents;
     } catch (const Json::exception &failure) {
         return ValidationFailed(failure.what());
     }
+}
+
+Status ViewMetadata::Write(FileIO &io, const std::string &file) const {
+    ICEBERG_ASSIGN_OR_RAISE(auto contents, Serialize());
+    ICEBERG_ASSIGN_OR_RAISE(auto output, io.NewOutputFile(file));
+    ICEBERG_ASSIGN_OR_RAISE(auto stream, output->Create());
+    const auto bytes = std::as_bytes(std::span(contents.data(), contents.size()));
+    auto written = stream->Write(bytes);
+    if (written) written = stream->Flush();
+    const auto closed = stream->Close();
+    return written ? closed : written;
 }
 
 std::string ViewMetadata::uuid() const { return document_.at("view-uuid").get<std::string>(); }

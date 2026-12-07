@@ -6,6 +6,7 @@
 #include <array>
 #include <mutex>
 #include <map>
+#include <string_view>
 #include <vector>
 namespace lemo::metadata {
 // Table locations are URIs; the service database and staging remain local.
@@ -28,6 +29,7 @@ public:
     std::string range(const std::string &, uint64_t, uint64_t) const;
     FileFingerprint fingerprint(const std::string &, uint64_t bytes) const;
     void publish(const std::string &, const std::filesystem::path &) const;
+    void publish_bytes(const std::string &, std::string_view bytes) const;
     void remove(const std::string &) const;
     std::string gc_namespace() const;
     void require_gc_namespace(std::string_view identity) const;

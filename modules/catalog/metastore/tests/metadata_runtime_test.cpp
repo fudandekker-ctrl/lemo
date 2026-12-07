@@ -1,6 +1,8 @@
 #include "lemo/catalog/metadata_client.hpp"
+#include "lemo/common/environment.hpp"
 #include "lemo/common/wire_namespace.hpp"
 #include "service.hpp"
+#include "view_publication.hpp"
 #include "sqlite_write_transaction.hpp"
 #include "../src/catalog_manager.hpp"
 #include "lemo/transport/server.hpp"
@@ -1340,6 +1342,39 @@ void legacy_empty_partition_bounds_contract() {
         }
     }
 }
+static void view_publication_contract(const fs::path &root) {
+    // This fixture owns only its temporary local directory.
+    const auto configured = lemo::get_environment("LEMO_METADATA_WAREHOUSE_URI");
+    if (configured && *configured) return;
+    using namespace lemo::metadata;
+    fs::create_directories(root);
+    Warehouse warehouse(fs::canonical(root), false);
+    const auto view_location = warehouse.location() + "/view";
+    const auto first = view_location + "/first.metadata.json";
+    const auto second = view_location + "/second.metadata.json";
+    fs::create_directories(view_location);
+    SqliteStore store(root / "catalog.db", "local");
+    check(bool(store.InitializeSchema()) && bool(store.InsertNamespaceProperty("db", "exists", "true")),
+        "initialize view publication fixture");
+    const iceberg::Schema schema({iceberg::SchemaField::MakeRequired(1, "x", iceberg::int64())}, 0);
+    auto base = unwrap(ViewMetadata::Create("01234567-89ab-cdef-0123-456789abcdef", view_location, schema,
+        {"spark", "SELECT 1 AS x", "spark_catalog", {"db"}, {}, 1}));
+    check(bool(CommitViewDefinition(warehouse, store, "db", "v", first, base)),
+        "publish first view definition");
+    auto changed = unwrap(base.Replace(schema, {"spark", "SELECT 2 AS x", "spark_catalog", {"db"}, {}, 2}));
+    check(!CommitViewDefinition(warehouse, store, "db", "v", first, changed, first),
+        "a replacement cannot overwrite its base metadata file");
+    check(unwrap(store.LoadViewHead("db", "v"))->metadata_location == first,
+        "file publication failure changed the catalog head");
+    check(bool(CommitViewDefinition(warehouse, store, "db", "v", second, changed, first)),
+        "publish replacement view definition");
+    check(unwrap(store.LoadViewHead("db", "v"))->metadata_location == second && warehouse.exists(first),
+        "view replacement must preserve the old file and advance the catalog head");
+    const auto stale = view_location + "/stale.metadata.json";
+    check(!CommitViewDefinition(warehouse, store, "db", "v", stale, changed, first) && !warehouse.exists(stale),
+        "known stale view replacement should fail before file creation");
+}
+
 int main(int argc, char **argv) {
     if(argc==4 && std::string(argv[1])=="describe")return external_description_bridge(argv[2],argv[3]);
     auto root = fs::temp_directory_path() / ("lemo-metadata-runtime-" + std::to_string(getpid()));
@@ -1347,6 +1382,7 @@ int main(int argc, char **argv) {
         check(argc==2,"metadata service executable required");
         fs::create_directories(root);
         catalog_reload_contract(root);
+        view_publication_contract(root / "view-publication");
         metadata_observation_write_lock_contract(root / "observation-write-lock");
         metadata_observation_cancellation_contract(root / "observation-cancellation");
         metadata_observation_before_io_contract(root / "observation-before-io");

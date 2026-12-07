@@ -25,6 +25,7 @@ public:
     static iceberg::Result<ViewMetadata> Parse(std::string_view contents);
     static iceberg::Result<ViewMetadata> Read(iceberg::FileIO &, const std::string &file);
     iceberg::Result<ViewMetadata> Replace(const iceberg::Schema &, const Definition &) const;
+    iceberg::Result<std::string> Serialize() const;
     iceberg::Status Write(iceberg::FileIO &, const std::string &file) const;
     std::string uuid() const;
     const nlohmann::json &document() const { return document_; }

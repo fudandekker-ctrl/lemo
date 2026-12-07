@@ -289,6 +289,27 @@ void Warehouse::publish(const std::string &uri, const fs::path &source) const {
     require(!in.bad() && in.eof(), "cannot read native HDFS warehouse output");
     writer.close();
 }
+void Warehouse::publish_bytes(const std::string &uri, std::string_view bytes) const {
+    check(uri);
+    if (!remote()) {
+        publish_local_bytes(bytes, uri);
+        return;
+    }
+
+    // Use a separate staging name so a concurrent reader of a newly
+    // committed URI cannot confuse publication staging with its read cache.
+    const auto staging = fs::path(stage(uri).string() + ".publish");
+    publish_local_bytes(bytes, staging);
+    try {
+        publish(uri, staging);
+    } catch (...) {
+        std::error_code ignored;
+        fs::remove(staging, ignored);
+        throw;
+    }
+    std::error_code ignored;
+    fs::remove(staging, ignored);
+}
 int Warehouse::run_lease_client(std::vector<std::string> args) const {
     using namespace std::chrono;
     args.insert(args.begin(), lease_client_);
