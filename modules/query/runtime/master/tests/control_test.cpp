@@ -377,6 +377,82 @@ void optional_preparation_contract() {
     rejects([] { OptionalPreparation invalid(std::chrono::milliseconds(1001)); });
 }
 enum class StageBudgetCheck { None, Recovery, TotalAfterSuccess, ResetAfterSuccess };
+// Exercise the production preparation boundary while a sibling TaskSet is
+// pending under its DagAccess. Outer Coordinator cleanup has not run yet.
+void preparation_failure_fence(const fs::path &root, const ExecutionPlan &plan) {
+    for (const bool cancelled : {false, true}) for (const bool cleanup_failure : {false, true}) {
+        std::atomic<unsigned> sent{0}, selected{0};
+        std::atomic<bool> fail_cleanup{false};
+        class CountingBackend final : public AsyncBackend {
+        public:
+            explicit CountingBackend(std::atomic<unsigned> &sent) : sent_(sent) {}
+            void submit(size_t worker, const RemoteTask &task) override {
+                ++sent_; AsyncBackend::submit(worker, task);
+            }
+        private:
+            std::atomic<unsigned> &sent_;
+        };
+        SchedulingHooks placement;
+        placement.task_set_pending = [&](uint32_t, uint64_t, size_t count) {
+            if (!count && fail_cleanup.exchange(false))
+                throw std::runtime_error("injected readiness cleanup failure");
+        };
+        NetworkSchedulingCallbacks callbacks;
+        callbacks.prepare_task = [](RemoteTask task) { return make_remote_task_snapshot(std::move(task)); };
+        callbacks.check_cancelled = [] {};
+        callbacks.submit_fenced = [](const auto &action) { action(); };
+        callbacks.event = [](const auto &) {};
+        callbacks.read_result = [](const auto &, const auto &, const auto &) {
+            return std::vector<std::string>{std::string(64, 'a')};
+        };
+        callbacks.confirm_result = [&](const auto &, const auto &, const auto &, const auto &) {
+            return PreparedTaskResult{[&] { ++selected; }};
+        };
+        TaskSchedulerImpl owner;
+        auto query = owner.create_query("prepare-failure", {}, placement,
+            lemo::test::with_dispatch(callbacks), std::make_unique<CountingBackend>(sent));
+        query->initialize();
+        StageOutputTracker outputs(plan, "prepare-failure", std::string(64, 'a'), root);
+        DAGScheduler dag(plan, outputs);
+        const auto original = cancelled ? std::make_exception_ptr(Cancelled()) :
+            std::make_exception_ptr(std::runtime_error("injected adaptive installation failure"));
+        DAGScheduler::Callbacks hooks;
+        hooks.make_task = [](const PlanStage &, const PlanTask &) -> RemoteTask {
+            throw std::runtime_error("failed preparation reached task factory");
+        };
+        hooks.prepare = [&](uint32_t) {
+            query->submit_tasks({90, 1}, {simulated_task("prepare-failure", 90, 0)});
+            query->submit_tasks({91, 1}, {simulated_task("prepare-failure", 91, 0)});
+            fail_cleanup = cleanup_failure;
+            std::rethrow_exception(original);
+        };
+        try {
+            dag.submit_ready(*query, hooks);
+            check(false, "failed preparation returned success");
+        } catch (...) {
+            check(std::current_exception() == original, "preparation cleanup replaced original exception");
+        }
+        rejects([&] { query->submit_tasks({92, 1}, {simulated_task("prepare-failure", 92, 0)}); });
+        check(!fail_cleanup, "injected readiness cleanup boundary was not reached");
+        // A healthy query on the same host proves background scheduling can
+        // advance while failed-query outer cleanup is deliberately deferred.
+        auto healthy = owner.create_query("prepare-healthy", {}, {},
+            lemo::test::with_dispatch(callbacks), std::make_unique<AsyncBackend>());
+        healthy->initialize();
+        healthy->submit_tasks({1, 1}, {simulated_task("prepare-healthy", 1, 0)});
+        bool completed = false;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (!completed && std::chrono::steady_clock::now() < deadline)
+            for (const auto &event : lemo::test::observe_scheduler(*healthy)) {
+                check(event.kind == TaskSetEventKind::Completed, "healthy sibling query failed");
+                completed = true;
+            }
+        check(completed && selected == 1 && sent == 0,
+            "failed preparation allowed sibling dispatch/selection or blocked healthy query");
+        healthy->detach();
+        query->detach();
+    }
+}
 void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoveryScenario::None,
         bool optional_delay = false, unsigned repeated_failures = 0,
         NetworkOptions retry_options = {}, StageBudgetCheck budget_check = StageBudgetCheck::None) {
@@ -466,6 +542,8 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
         return task;
     };
     unsigned repairs = 0, invalidations = 0;
+    if (scenario == RecoveryScenario::None && !optional_delay && !repeated_failures)
+        preparation_failure_fence(root / "preparation-failure", plan);
     auto initial_definition = make_plan_snapshot(plan, "dag");
     DAGScheduler dag(initial_definition, outputs);
     std::vector<uint32_t> unstarted;

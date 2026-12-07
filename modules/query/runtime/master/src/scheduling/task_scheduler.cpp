@@ -332,7 +332,18 @@ void TaskSchedulerQuery::retire_stages(const std::set<uint32_t> &stages) {
 void TaskSchedulerQuery::abandon(bool cancelled) {
     auto lock = lock_state();
     stopped_ = true;
-    for (auto &entry : task_sets_) { entry.second->send_admission_->close(); entry.second->zombie_ = true; for(auto &task:entry.second->tasks_)if(task.result_cancellation)task.result_cancellation->cancel(); clear_result_waiters(*entry.second); withdraw(*entry.second); }
+    // Fence every queued send and result selection before invoking fallible
+    // cancellation/readiness callbacks for any individual TaskSet.
+    for (auto &entry : task_sets_) {
+        entry.second->send_admission_->close();
+        entry.second->zombie_ = true;
+    }
+    for (auto &entry : task_sets_) {
+        for (auto &task : entry.second->tasks_)
+            if (task.result_cancellation) task.result_cancellation->cancel();
+        clear_result_waiters(*entry.second);
+        withdraw(*entry.second);
+    }
     backend_->cancel_submission_waiters();
     for (size_t i = 0; i < history_.size(); ++i)
         if (history_[i].state == "running" || history_[i].state == "pending" || history_[i].state == "waiting_capacity")

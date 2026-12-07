@@ -347,7 +347,24 @@ void DAGScheduler::submit_ready(TaskSchedulerQuery &scheduler, const Callbacks &
                 }
             }
             const auto generation = graph_generation_;
-            if (callbacks.prepare) { StartupTrace timing("master", "stage.prepare", id, outputs_.query().c_str()); callbacks.prepare(id); }
+            if (callbacks.prepare) {
+                StartupTrace timing("master", "stage.prepare", id, outputs_.query().c_str());
+                // Keep DAG ownership until the query and all queued send gates
+                // are stopped. The outer query catch runs after this guard drops.
+                const auto stop = [&](bool cancelled) noexcept {
+                    try { scheduler.abandon(cancelled); }
+                    catch (...) {
+                        capture_log([&] {
+                            LogRecord record("master", "dag_scheduler", "WARN", "query_stop_cleanup_unconfirmed");
+                            record.context(outputs_.context()).field("message", "preparation failed; query fenced, cleanup incomplete");
+                            emit_log(std::clog, log_message(std::move(record)));
+                        });
+                    }
+                };
+                try { callbacks.prepare(id); }
+                catch (const Cancelled &) { stop(true); throw; }
+                catch (...) { stop(false); throw; }
+            }
             // No Stage reference, old dependency fact or traversal iterator may
             // cross graph activation. Recompute readiness on the installed version.
             if (generation != graph_generation_) { restart = true; break; }

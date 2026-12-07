@@ -603,6 +603,10 @@ Shuffle 分区合并采用 Spark 4.0.1 `CoalesceShufflePartitions` / `ShufflePar
 | 输出/布局、Stage 守卫、Coordinator 计划依次安装 | `commit_revision` 先核对候选仍基于当前版本，再在同一串行回合调用 Coordinator 安装。DAG 先准备未启动 Stage 的替换任务集合；输出侧检查选中事实后仅采用变化后缀的 Shuffle 注册，未变化生产者的注册对象、选中 Attempt 与物化 generation 保留，详见[增量布局采用](execution/shuffle.md#aqe-layout-adoption)。DAG 成功后交换已准备集合并保存同一快照；Coordinator 更新当前快照和任务计算基底。安装成功返回后才推进 AQE 版本及修订次数和字节预算。安装校验失败不会推进 AQE 状态；安装异常仍沿现有查询失败与清理路径处理 |
 | 安装完成后继续 DAG 推进 | 新任务只使用有效内存图与当前选中输出；既有运行任务不原地改写 |
 
+DAG 的 `prepare` 回调覆盖候选准备与安装。回调抛出失败或取消时，在释放 `DagAccess`、允许后台调度继续前调用查询 `abandon`，设置停止标志并关闭所有 TaskSet 的发送门、标记其结果不可再选取，再执行可能失败的取消与 readiness 撤回。撤回失败只记录清理未确认，继续传播原始异常并保留取消身份；外层 Coordinator 仍负责后续资源清理。正常候选拒绝及写图前安全放弃在回调内返回，继续使用原计划。已经获准发送的工作仍由既有取消和清理路径收敛，不承诺远端立即停止。
+
+上游依据为 Spark 4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的 [AdaptiveSparkPlanExec.cleanUpAndThrowException](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/AdaptiveSparkPlanExec.scala#L825) 及 [AdaptiveQueryExecSuite 的 SPARK-47148](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala#L854)。采用先尽力取消其他 Stage、再传播原始错误的顺序；Lemo 以现有查询停止标志和发送门适配后台 TaskScheduler 的交接边界。`control_test` 增加普通失败、取消、readiness 撤回异常和同宿主健康查询推进断言。本次未编译、未运行这些断言或 Spark 上游测试。
+
 异常后的诊断允许观察已完成安装步骤，但不授权再执行。更强的事务安装、逐步失败注入覆盖及状态不可再访问的证明仍需独立设计/验证；跨进程接续或持久链重放属于待明确目标，须另行规定状态持久化、接管与围栏机制。
 
 这里采用 Spark 的查询级串行计划采用与物化前缀复用原则，不把 AQE、DAG、Shuffle 和 Job 建成一个跨对象回滚事务。首个收敛范围仅是 Shuffle 布局增量采用；Coordinator、NativeJob、DAG 与有效计划版本的既有交接继续保留，不能由该增量宣称完整安装原子性或全部失败步骤已验收。源码与测试断言已接入，最终组合尚未编译、未运行验证。
