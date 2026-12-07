@@ -2846,8 +2846,8 @@ private:
 };
 
 void source_rebalance_rectangle_replay(const Directory &directory,const std::vector<Endpoint> &workers,
-        bool graph_replay,bool split,bool nested=false) {
-    const auto scenario=nested?"writer":graph_replay?"graph":split?"default":"disabled";
+        bool graph_replay,bool split,bool nested=false,bool lose_map=false) {
+    const auto scenario=lose_map?"writer-loss":nested?"writer":graph_replay?"graph":split?"default":"disabled";
     const auto root=directory.path/("source-rectangle-"+std::string(scenario));
     fs::create_directories(root);
     DuckDBExecutor oracle((root/"oracle").string());
@@ -2893,7 +2893,46 @@ void source_rebalance_rectangle_replay(const Directory &directory,const std::vec
         };
         return value;
     },{p::PlanId(780),0},p::SessionId(781),[] {},query.native_blocks.front().output_schema);
-    test::RegisteredCoordinator coordinator(root/"coordinator",workers);
+    std::optional<TaskIdentity> removed;
+    std::optional<TaskIdentity> affected;
+    SchedulingHooks hooks;
+    hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &identity) {
+        if (!lose_map || removed || !facts->admitted) return true;
+        const auto &plan=facts->admitted->plan();
+        const auto stage=std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &value) {
+            return value.id==identity.stage_id && value.exchanges.size()==1 && !value.tasks.empty() &&
+                value.tasks.front().input_ports.front().kind==PartitionReadKind::MapRange;
+        });
+        if (stage==plan.stages.end()) return true;
+        const auto &input=stage->tasks.at(identity.task_id).inputs.front();
+        const auto &ref=*input.producer;
+        const PlanShuffleDomains domains(plan);
+        const auto &domain=domains.check(input);
+        const auto &range=*input.shuffle;
+        for (const auto &generation : facts->generations) {
+            if (generation->statistics.stage_id!=ref.stage_id) continue;
+            for (const auto &map : generation->blocks.producers) {
+                if (!std::binary_search(domain.maps->begin()+range.map_begin,domain.maps->begin()+range.map_end,
+                        map->identity.task_id)) continue;
+                for (const auto &file : map->outputs) {
+                    if (file.port!=ref.port || file.partition<ref.partition || file.partition>=range.bucket_end ||
+                            !file.rows || !file.bytes) continue;
+                    for (const auto *worker : {"graph-worker-a","graph-worker-b"})
+                        for (const auto &session : fs::directory_iterator(directory.path/worker)) {
+                            const auto block=session.path()/"tasks"/remote_task_key(map->identity)/"output"/
+                                output_file_name(file.port,file.partition);
+                            if (!fs::is_regular_file(block)) continue;
+                            check(fs::remove(block),"cannot remove a selected upstream rectangle block");
+                            removed=map->identity;
+                            affected=identity;
+                            return true;
+                        }
+                }
+            }
+        }
+        return true;
+    };
+    test::RegisteredCoordinator coordinator(root/"coordinator",workers,{},hooks);
     const auto result=execute_source_action(coordinator,execution.query);
     check(facts->graph_installations.size()==size_t(graph_replay) && facts->submitted==1 &&
             bool(facts->admitted)==split,
@@ -2918,6 +2957,25 @@ void source_rebalance_rectangle_replay(const Directory &directory,const std::vec
                     task.inputs.front().shuffle->map_begin==0 &&
                     task.inputs.front().shuffle->map_end==consumer->tasks.size();
             }),"downstream Result did not rebind the full fresh mapper domain");
+    if (lose_map) {
+        check(removed && affected &&
+            std::find(facts->invalidated.begin(),facts->invalidated.end(),*removed)!=facts->invalidated.end(),
+            "nested rectangle loss did not invalidate its exact selected mapper");
+        size_t recomputed=0;
+        bool fetch_failed=false,retried=false;
+        for (const auto &attempt : coordinator.attempts()) {
+            if (attempt.identity.stage_id==removed->stage_id && attempt.identity.attempt_id>0 &&
+                    attempt.state=="selected") {
+                check(attempt.identity.task_id==removed->task_id,"nested rectangle recovery recomputed another mapper");
+                ++recomputed;
+            }
+            if (attempt.identity.stage_id==affected->stage_id && attempt.identity.task_id==affected->task_id) {
+                fetch_failed |= attempt.state=="fetch_failed";
+                retried |= attempt.identity.attempt_id>affected->attempt_id && attempt.state=="selected";
+            }
+        }
+        check(recomputed==1 && fetch_failed && retried,"nested rectangle recovery did not reuse the installed writer domain");
+    }
     const auto actual="SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")";
     const auto expected="SELECT * FROM read_parquet(["+file+","+file+","+file+"])";
     check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+
@@ -3713,6 +3771,7 @@ void run(const Directory &directory,bool source_graph_only=false,bool graph_loss
             source_rebalance_rectangle_replay(directory,workers,false,true);
             source_rebalance_rectangle_replay(directory,workers,false,false);
             source_rebalance_rectangle_replay(directory,workers,true,true,true);
+            source_rebalance_rectangle_replay(directory,workers,true,true,true,true);
         }
         source_chained_application_entry(directory,fixed,source,oracle,workers,true,graph_loss);
         return;
