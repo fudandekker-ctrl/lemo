@@ -2733,6 +2733,17 @@ void logical_stage_strategy() {
     auto both_hash = cast<e::joins::BroadcastHashJoinExec>(strategy->apply(joined(planned_left, planned_right, equal)).at(0));
     check(left_hash && both_hash && left_hash->build_side() == c::BuildLeft && both_hash->build_side() == c::BuildLeft,
         "stage strategy must prefer the existing left broadcast when both are available");
+    auto legal_outer = cast<e::joins::BroadcastHashJoinExec>(
+        strategy->apply(joined(left, planned_right, equal, make<c::LeftOuter>())).at(0));
+    check(legal_outer && legal_outer->build_side() == c::BuildRight,
+        "left outer BHJ may reuse the right broadcast stage");
+    auto illegal_outer = joined(planned_left, right, equal, make<c::LeftOuter>());
+    bool invalid_build = false;
+    try { strategy->apply(illegal_outer); }
+    catch (const aq::InvalidAQEPlanException &error) {
+        invalid_build = error.plan() == illegal_outer;
+    }
+    check(invalid_build, "left outer BHJ on its preserved side must reject the AQE candidate before preparation");
     auto null_safe = cast<e::joins::BroadcastHashJoinExec>(strategy->apply(joined(left, planned_right, make<c::EqualNullSafe>(a, b, binding))).at(0));
     check(null_safe && null_safe->left_keys().size() == 2 && null_safe->right_keys().size() == 2,
         "stage strategy must preserve the complete null-safe key expansion");
