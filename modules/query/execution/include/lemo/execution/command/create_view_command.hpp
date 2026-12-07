@@ -20,6 +20,9 @@
 #include "lemo/execution/command/table_descriptions.hpp"
 #include "lemo/catalyst/plans/logical/v2_view_commands.hpp"
 #include "lemo/catalyst/analysis/view_type.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/expressions/subquery_expression.hpp"
+#include "lemo/catalyst/plans/logical/view.hpp"
 namespace lemo::execution::command {
 class CreateViewCommand;
 class AlterViewAsCommand;
@@ -30,9 +33,40 @@ public:
     virtual void alter_view_as(const AlterViewAsCommand &) const = 0;
 protected:
     using PlanningHeapObject::PlanningHeapObject;
+    // The catalog supplies the identity of the existing persistent definition.
+    static void check_cyclic_view_reference(const catalyst::LogicalPlan::Ptr &, const catalyst::TableIdentifier &);
 };
 
 namespace view_description_detail {
+inline void require_acyclic_definition(const catalyst::LogicalPlan::Ptr &plan,
+        const catalyst::TableIdentifier &target, const std::vector<catalyst::TableIdentifier> &path) {
+    namespace c = catalyst;
+    auto access = c::CurrentAccess::get();
+    if (const auto view = access.cast<const c::View>(plan)) {
+        const auto &name = view->desc().identifier;
+        auto nested_path = path;
+        nested_path.push_back(name);
+        if (name == target) {
+            std::string cycle;
+            for (const auto &element : nested_path) {
+                if (!cycle.empty()) cycle += " -> ";
+                cycle += element.quoted_string();
+            }
+            throw c::AnalysisException("RECURSIVE_VIEW", "42K0H",
+                {{"viewIdent", target.quoted_string()}, {"newPath", cycle}},
+                view->origin(), "Recursive view definition: " + cycle);
+        }
+        require_acyclic_definition(view->child(), target, nested_path);
+    } else {
+        for (const auto &child : plan->children())
+            require_acyclic_definition(child, target, path);
+    }
+    for (const auto &expression : plan->expressions()) {
+        if (const auto subquery = access.cast<const c::SubqueryExpression<c::LogicalPlan>>(expression))
+            require_acyclic_definition(subquery->plan(), target, path);
+    }
+}
+
 inline std::string columns_json(const std::vector<std::pair<std::string, std::optional<std::string>>> &columns) {
     std::string text = "[";
     for (const auto &column : columns) { if (text.size() > 1) text += ','; text += '[' + table_description_detail::json(column.first) + ',' + table_description_detail::json(column.second) + ']'; }
@@ -47,7 +81,12 @@ inline std::string view_type_json(catalyst::ViewType type) {
     throw std::invalid_argument("unknown native ViewType");
 }
 }
-// Spark 4.0.1 command/views.scala:65-240. Runtime helpers remain disabled.
+inline void ViewCommandHost::check_cyclic_view_reference(const catalyst::LogicalPlan::Ptr &plan,
+        const catalyst::TableIdentifier &existing) {
+    view_description_detail::require_acyclic_definition(plan, existing, {existing});
+}
+
+// Spark 4.0.1 command/views.scala:65-240.
 class CreateViewCommand final : public AnalysisOnlyRunnableCommand, public catalyst::CreateTempView {
 public:
     using UserColumns = std::vector<std::pair<std::string, std::optional<std::string>>>;

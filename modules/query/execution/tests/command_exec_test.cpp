@@ -137,6 +137,8 @@ public:
     }
     void alter_view_as(const cmd::AlterViewAsCommand &command) const override {
         check(command.is_analyzed() && command.query()->resolved(), "view host receives the analyzed ALTER definition");
+        if (command.name().catalog)
+            check_cyclic_view_reference(command.query(), command.name());
         ++alters;
     }
     mutable int creates = 0;
@@ -1478,6 +1480,29 @@ void analyzed_view_command_planning(Borrow<Session> session) {
             "successful view publication returns the existing cached empty command result");
     }
     check(view_host->creates == 2 && view_host->alters == 1, "view execution retries failure and caches each success");
+    const auto target = c::TableIdentifier("v", "db", "spark_catalog");
+    const auto metadata = [](c::TableIdentifier name) {
+        return c::CatalogTable(std::move(name), c::CatalogTableType::VIEW, c::CatalogStorageFormat{},
+            c::PlanSchema{}, {}, {}, {}, "owner", 0, 0, "", {}, {}, {}, {}, {}, {}, false, true, {}, {});
+    };
+    const auto recursive_view = make<c::View>(metadata(target), false, query);
+    const auto dependency = make<c::View>(metadata(c::TableIdentifier("dependency", "db", "spark_catalog")),
+        false, recursive_view);
+    const auto cyclic = make<cmd::AlterViewAsCommand>(target, "SELECT * FROM dependency", dependency, true);
+    const auto cyclic_exec = access.cast<const cmd::ExecutedCommandExec>(strategy->apply(cyclic).at(0));
+    check(bool(cyclic_exec), "cyclic definition must reach the host validation boundary");
+    try {
+        cyclic_exec->execute_collect();
+        throw std::runtime_error("recursive view must reject before replacing the definition");
+    } catch (const c::AnalysisException &failure) {
+        check(failure.condition == "RECURSIVE_VIEW" &&
+            failure.parameters.at("viewIdent") == target.quoted_string() &&
+            failure.parameters.at("newPath") == target.quoted_string() + " -> " +
+                c::TableIdentifier("dependency", "db", "spark_catalog").quoted_string() + " -> " + target.quoted_string(),
+            "recursive view error preserves the catalog cycle");
+    }
+    check(view_host->alters == 1, "a recursive definition cannot replace the original view");
+
 }
 void resolved_view_command_planning(Borrow<Session> session) {
     auto access = e::CurrentAccess::get();
