@@ -1,3 +1,5 @@
+#include "lemo/execution/command/create_sql_function_command.hpp"
+#include "lemo/catalyst/plans/logical/v2_function_commands.hpp"
 #include "lemo/execution/hive/hive_table_scan_exec.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/execution/datasources/v2/data_source_v2_strategy.hpp"
@@ -1319,6 +1321,31 @@ void hive_projection_planning(Borrow<Session> session) {
         scan->requested_attributes() == c::LogicalPlan::Attributes{value, part} &&
         scan->partition_pruning_pred() == e::SparkPlan::Expressions{condition},
         "Hive scan keeps required columns in source order and receives the partition predicate");
+}
+void resolved_sql_function_planning(Borrow<Session> session) {
+    auto access = e::CurrentAccess::get();
+    const auto active = session->activate_query();
+    const auto strategy = make<e::datasources::v2::DataSourceV2Strategy>();
+    const auto name = c::Identifier::of({"MiXed"}, "function");
+    const auto declaration = [&](const std::string &catalog) {
+        return make<c::CreateUserDefinedFunction>(
+            make<c::ResolvedIdentifier>(make<DefinitionCatalog>(catalog), name),
+            std::optional<std::string>{"x INT"}, "INT", std::optional<std::string>{"x"}, std::nullopt,
+            std::optional<std::string>{"identity"}, std::optional<bool>{false}, std::optional<bool>{true},
+            c::RoutineLanguage::SQL, false, true, false);
+    };
+    const auto physical = access.cast<const cmd::ExecutedCommandExec>(strategy->apply(declaration("spark_catalog")).at(0));
+    check(bool(physical), "resolved SQL function planning uses ExecutedCommandExec");
+    const auto command = access.cast<const cmd::CreateSQLFunctionCommand>(physical->cmd());
+    check(command && physical->session() == session &&
+        command->name().name_parts() == std::vector<std::string>{"spark_catalog", "MiXed", "function"} &&
+        command->input_param_text() == std::optional<std::string>{"x INT"} && command->return_type_text() == "INT" &&
+        command->expr_text() == std::optional<std::string>{"x"} && !command->query_text() &&
+        command->comment() == std::optional<std::string>{"identity"} &&
+        command->is_deterministic() == std::optional<bool>{false} && command->contains_sql() == std::optional<bool>{true} &&
+        !command->is_temp() && !command->is_table_func() && command->ignore_if_exists() && !command->replace(),
+        "resolved SQL function planning preserves its declaration metadata and activity scope");
+    rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(declaration("external")); });
 }
 void resolved_view_command_planning(Borrow<Session> session) {
     auto access = e::CurrentAccess::get();
@@ -4555,6 +4582,7 @@ void contracts(){
     show_namespaces_definition(session);
     show_tables_definition(session);
     resolved_view_command_planning(session);
+    resolved_sql_function_planning(session);
     hive_projection_planning(session);
     show_tables_extended_definition(session);
     refresh_table_definition(session);
