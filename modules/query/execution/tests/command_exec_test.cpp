@@ -1,3 +1,5 @@
+#include "lemo/execution/hive/hive_table_scan_exec.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/execution/datasources/v2/data_source_v2_strategy.hpp"
 #include "lemo/execution/command/table_listing_descriptions.hpp"
 #include "lemo/execution/command/legacy_table_metadata_descriptions.hpp"
@@ -1289,6 +1291,34 @@ void show_namespaces_definition(Borrow<Session> session) {
     check(plugin->calls == 0, "construction/copy/legacy rewrite/mock do not name/list/load the namespace provider");
     rejects<std::invalid_argument>([&] { make<Show>(session, output, Borrow<c::SupportsNamespaces>{}, ns, std::nullopt); });
     rejects<std::invalid_argument>([&] { plan->with_new_children({plan}); });
+}
+void hive_projection_planning(Borrow<Session> session) {
+    auto access = e::CurrentAccess::get();
+    const auto active = session->activate_query();
+    c::PlanSchema schema;
+    for (const auto *name : {"value", "unused", "part"})
+        schema.fields.push_back({name, d::LogicalType::INTEGER, true, {}, {}});
+    const c::CatalogTable table(c::TableIdentifier("t", "db", "spark_catalog"),
+        c::CatalogTableType::EXTERNAL, c::CatalogStorageFormat{}, schema, std::string("hive"),
+        {"part"}, {}, "", 0, 0, "", {}, {}, {}, {}, {}, {}, false, true, {}, {});
+    const auto value = make<c::AttributeReference>("value", d::LogicalType::INTEGER, true);
+    const auto unused = make<c::AttributeReference>("unused", d::LogicalType::INTEGER, true);
+    const auto part = make<c::AttributeReference>("part", d::LogicalType::INTEGER, true);
+    const auto relation = make<c::HiveTableRelation>(table,
+        c::LogicalPlan::Attributes{value, unused}, c::LogicalPlan::Attributes{part});
+    const auto condition = make<c::IsNotNull>(part);
+    const auto filter = make<c::Filter>(condition, relation);
+    const auto project = make<c::Project>(c::Project::ProjectList{value}, filter);
+    const auto strategy = make<e::BasicOperators>();
+    const auto physical = access.cast<const e::ProjectExec>(strategy->apply(project).at(0));
+    check(physical && physical->output() == project->output(), "Hive projection preserves the original output identity");
+    const auto residual = access.cast<const e::FilterExec>(physical->child());
+    check(residual && residual->condition() == condition, "Hive pruning retains the original outer filter");
+    const auto scan = access.cast<const e::hive::HiveTableScanExec>(residual->child());
+    check(scan && scan->relation() == relation && scan->spark_session() == session &&
+        scan->requested_attributes() == c::LogicalPlan::Attributes{value, part} &&
+        scan->partition_pruning_pred() == e::SparkPlan::Expressions{condition},
+        "Hive scan keeps required columns in source order and receives the partition predicate");
 }
 void resolved_view_command_planning(Borrow<Session> session) {
     auto access = e::CurrentAccess::get();
@@ -4525,6 +4555,7 @@ void contracts(){
     show_namespaces_definition(session);
     show_tables_definition(session);
     resolved_view_command_planning(session);
+    hive_projection_planning(session);
     show_tables_extended_definition(session);
     refresh_table_definition(session);
     drop_table_definition(session);
