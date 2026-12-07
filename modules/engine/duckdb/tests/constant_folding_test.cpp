@@ -14,6 +14,7 @@
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/rules/rule_executor.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_arithmetic.hpp"
 #include "lemo/common/cancellation.hpp"
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
@@ -101,6 +102,36 @@ void run() {
             throw std::runtime_error("folded native value differs: " + expression->tree_string() +
                 "expected: " + expected.ToString() + ", actual: " + simplified->tree_string());
     };
+    {
+        const auto input = planning_node<c::AttributeReference>("measure", d::LogicalType::DOUBLE);
+        const auto decimal = compiler.bind_cast(planning_node<c::Cast>(
+            lit(d::Value("1.2")), d::LogicalType::DECIMAL(2, 1)));
+        const auto original = lemo::bind_native_binary_arithmetic(
+            connection, planning_node<c::Multiply>(input, decimal));
+        check(original->resolved() && bool(planning_cast<const c::Cast>(original->right())),
+            "mixed DOUBLE and DECIMAL has a qualified operand conversion");
+        const auto bind = c::ConstantFolding::BinaryBinder::make(access, captures,
+            [](e::PlanningOwnerAccess &, const Capture &capture, c::PlanningBorrow<const c::BinaryArithmetic> request) {
+                return lemo::bind_native_binary_arithmetic(*std::get<0>(capture).get().get(), request);
+            });
+        const auto evaluate = c::ConstantFolding::Evaluator::make(access, captures,
+            [](e::PlanningOwnerAccess &, const Capture &capture, const Expr &expression) {
+                return compiler_for(capture).evaluate_for_folding(expression);
+            });
+        const auto folding = planning_node<c::ConstantFolding>(evaluate, true, bind);
+        const auto folded = planning_cast<const c::BinaryArithmetic>(result(folding->apply(project(original))));
+        const auto factor = folded ? planning_cast<const c::Literal>(folded->right()) : nullptr;
+        check(folded && folded->resolved() && folded->binding_matches_input() && factor &&
+            d::Value::NotDistinctFrom(factor->value(), d::Value::DOUBLE(1.2)),
+            "a folded operand acquires a valid binding without restoring its cast");
+        const auto no_binder = planning_node<c::ConstantFolding>(evaluate);
+        const auto fallback = planning_cast<const c::BinaryArithmetic>(result(no_binder->apply(project(original))));
+        check(fallback && fallback->resolved() && fallback->fast_equals(*original),
+            "without a binder folding keeps the original valid expression");
+        const auto changed = planning_cast<const c::BinaryArithmetic>(
+            folded->with_new_children({folded->left(), lit(d::Value::DOUBLE(2.0))}));
+        check(changed && !changed->binding_matches_input(), "the refreshed binding rejects a different literal");
+    }
     auto bad_cast = [&] { return compiler.bind_cast(planning_node<c::Cast>(lit(d::Value("bad")), d::LogicalType::INTEGER)); };
     auto coalesce = [](c::Expression::Children children) { return planning_node<c::Coalesce>(std::move(children)); };
     auto literal = number(7);

@@ -818,7 +818,7 @@ static QueryScope *query_scope(Query *query,QueryScope *parent,int depth) {
         if(cte->search_clause || cte->cycle_clause)lemo_pg_unsupported("recursive SEARCH/CYCLE requires owned metadata");
         scope->cte_name=cte->ctename;scope->native_recursive=cte->cterecursive;
         scope->native_materialized=cte->cterecursive || cte->ctematerialized==CTEMaterializeAlways ||
-            (cte->ctematerialized==CTEMaterializeDefault && cte->cterefcount>1) || contain_volatile_functions(cte->ctequery);
+            contain_volatile_functions(cte->ctequery);
         parent->ctes=lappend(parent->ctes,scope);break;
     }}
     if(scope->native_recursive && (!query->setOperations || !IsA(query->setOperations,SetOperationStmt) || ((SetOperationStmt *)query->setOperations)->op!=SETOP_UNION || query->sortClause || query->limitCount || query->limitOffset))
@@ -1685,7 +1685,7 @@ static uint32 native_scope_value(QueryScope *scope,NativeComposeBuild *build) {
     if(q->setOperations){
         uint32 root=native_set_value(q->setOperations,scope,build);block=build->blocks[root-1];
         for(int i=1;i<257;++i)context->block.relation_ids[i]=1;
-        native_block_terminal(q,context,&block);block.materialized=scope->native_materialized;block.recursive=scope->native_recursive;build->blocks[root-1]=block;scope->native_id=root;if(scope->native_recursive)scope->native_loop_id=root;
+        native_block_terminal(q,context,&block);block.cte_mode=scope->native_materialized ? LEMO_PG_CTE_MATERIALIZED : (scope->cte_name ? LEMO_PG_CTE_ORDINARY : LEMO_PG_CTE_NONE);block.recursive=scope->native_recursive;build->blocks[root-1]=block;scope->native_id=root;if(scope->native_recursive)scope->native_loop_id=root;
         if(context->analysis.native_analysis && (context->analysis.native_set_probe_scope==scope || context->analysis.observation_scope==scope)){
             LemoPgNativeBlock probe;memset(&probe,0,sizeof(probe));
             LemoPgNativeInput *input=palloc0(sizeof(*input));input->query=root;input->alias="set_type_probe";input->fields=block.outputs;input->schema=block.schema;
@@ -1703,6 +1703,11 @@ static uint32 native_scope_value(QueryScope *scope,NativeComposeBuild *build) {
                 targets[col].name=block.schema[col].name;targets[col].expression=observe;
             }
             probe.inputs=1;probe.input=input;probe.joins=probe.join_root=1;probe.join=leaf;probe.outputs=block.outputs;probe.schema=block.schema;probe.target=targets;
+            if (block.cte_mode == LEMO_PG_CTE_ORDINARY) {
+                /* The observation wrapper is the block referenced by this CTE's consumers. */
+                probe.cte_mode = LEMO_PG_CTE_ORDINARY;
+                build->blocks[root-1].cte_mode = LEMO_PG_CTE_NONE;
+            }
             scope->native_id=native_append_block(build,&probe);
         }
     }else {
@@ -1733,7 +1738,7 @@ static uint32 native_scope_value(QueryScope *scope,NativeComposeBuild *build) {
                 a->schema=fields;NativeRecursiveInput *pending=palloc(sizeof(*pending));pending->input=a;pending->owner=scope->recursive_input[index];build->recursive_inputs=lappend(build->recursive_inputs,pending);
             }
             else {a->query=scope->children[index]->native_id;a->fields=build->blocks[a->query-1].outputs;a->schema=build->blocks[a->query-1].schema;}++slot;}
-        block.inputs=inputs;block.input=in;block.schema=native_target_fields(q,&block.outputs,context->analysis.native_analysis);block.aggregation=q->hasAggs || q->groupClause || q->groupingSets || q->havingQual;block.distinct=q->distinctClause!=NIL && !q->hasDistinctOn;block.materialized=scope->native_materialized;
+        block.inputs=inputs;block.input=in;block.schema=native_target_fields(q,&block.outputs,context->analysis.native_analysis);block.aggregation=q->hasAggs || q->groupClause || q->groupingSets || q->havingQual;block.distinct=q->distinctClause!=NIL && !q->hasDistinctOn;block.cte_mode=scope->native_materialized ? LEMO_PG_CTE_MATERIALIZED : (scope->cte_name ? LEMO_PG_CTE_ORDINARY : LEMO_PG_CTE_NONE);
         if(context->block.native_series_nodes){
             LemoPgNativeProjectSet *sets=palloc0(sizeof(*sets)*list_length(context->block.native_series_nodes));uint32 count=0,offset=0;ListCell *seriescell;
             foreach(seriescell,context->block.native_series_nodes){NativeSeriesItem *item=lfirst(seriescell);
@@ -1776,7 +1781,7 @@ static uint32 native_scope_value(QueryScope *scope,NativeComposeBuild *build) {
     return scope->native_id;
 }
 static bool native_needs_lexical_graph(QueryScope *scope,List **seen){
-    if(list_member_ptr(*seen,scope))return false;*seen=lappend(*seen,scope);if(scope->native_sublinks || scope->native_materialized || scope->native_recursive)return true;ListCell *cell;
+    if(list_member_ptr(*seen,scope))return false;*seen=lappend(*seen,scope);if(scope->native_sublinks || scope->cte_name || scope->native_recursive)return true;ListCell *cell;
     foreach(cell,scope->query->rtable)if(((RangeTblEntry *)lfirst(cell))->lateral)return true;
     foreach(cell,scope->ctes)if(native_needs_lexical_graph(lfirst(cell),seen))return true;
     for(int i=1;i<=list_length(scope->query->rtable);++i)if(scope->children[i] && native_needs_lexical_graph(scope->children[i],seen))return true;return false;

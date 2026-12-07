@@ -108,13 +108,17 @@ c::AnalyzerSettings make_native_read_analyzer_settings(
     result.hints.parse_multipart_identifier = decltype(result.hints.parse_multipart_identifier)::make(
         access, std::tuple<>{},
         [](c::PlanningOwnerAccess &, const std::tuple<> &, const std::string &name) {
-            const auto parsed = duckdb::Parser::ParseExpressionList(name);
+            auto parser = duckdb::Parser::GetBuiltinParser();
+            const auto parsed = parser.ParseExpressionList(name);
             if (parsed.size() != 1 || parsed.front()->GetExpressionClass() != duckdb::ExpressionClass::COLUMN_REF ||
                 !parsed.front()->GetAlias().empty())
                 throw c::AnalysisException("INVALID_IDENTIFIER", "42601", {{"identifier", name}},
                     c::Origin{}, "Expected a single multipart identifier");
-            const auto &names = parsed.front()->Cast<duckdb::ColumnRefExpression>().column_names;
-            return std::vector<std::string>(names.begin(), names.end());
+            const auto &names = parsed.front()->Cast<duckdb::ColumnRefExpression>().ColumnNames();
+            std::vector<std::string> parts;
+            parts.reserve(names.size());
+            for (const auto &part : names) parts.push_back(part.GetIdentifierName());
+            return parts;
         });
     result.check_analysis.name_comparator = names;
     result.check_analysis.native_bigint_slice_counts = true;
@@ -190,7 +194,7 @@ c::AnalyzerSettings make_native_read_analyzer_settings(
                 throw c::UnsupportedAnalysisPath("TimeTravelSpec timestamp option was not evaluated as TIMESTAMP_TZ");
             if (value->IsNull()) return {};
             const auto timestamp = value->GetValue<duckdb::timestamp_tz_t>();
-            if (!duckdb::Timestamp::IsFinite(timestamp)) return {};
+            if (!timestamp.IsFinite()) return {};
             return timestamp.value;
         });
     services.relations = c::NodeFactory<c::RelationResolution>::make(access, catalog_manager, names,

@@ -2268,10 +2268,11 @@ RANGE 无 ORDER 则全分区同 peer，沿既有 whole-partition 表达。
 <a id="bound-materialized-cte-lp"></a>
 ### Materialized CTE 的词法定义与引用
 
-本单元复用既有 NativeQueryBlock.materialized 和 parent，不扩 wire。PG frontend 保留
-显式 MATERIALIZED、默认多引用，以及含 volatile 的 CTE（包括显式 NOT MATERIALIZED）
-为共享定义；无 SubLink 的物化 CTE 也进入既有完整词法图 Describe/最终导出路径，
-携带 parent 并沿原 Query20 ABI 保留。普通非物化派生输入继续独立展开。纯 SELECT 范围不接写入型 CTE，递归另列。
+PG frontend 在完整词法图的 Describe 和最终导出中保留 CTE 定义身份及 parent。
+NativeQuery 的块分类保留旧值 0（普通查询块）和 1（带围栏 CTE），新增 2（普通 CTE 定义）。新读取器接受旧值，旧读取器不能消费值 2。
+普通 CTE 的引用次数不产生围栏，由 Catalyst InlineCTE 决定是否内联。显式 MATERIALIZED
+以及含 volatile 的 CTE（包括显式 NOT MATERIALIZED）继续保留共享约束。派生输入继续独立展开。
+纯 SELECT 范围不接写入型 CTE，递归另列。
 
 adapter 复用标准 WithCTE/CTERelationDef/CTERelationRef；定义按实际词法 owner 的
 Builder 实例保存，定义体用独立 Builder，不污染引用方的字段/聚合/窗口槽。
@@ -2359,7 +2360,7 @@ LP-BOUND-58 只消除 PG SELECT 入口把 `Query.hasRecursive` 当作真实递�
 置 false，依赖扫描只有发现自身引用才置 true，并对前向依赖排序。
 因此无自引用的 `WITH RECURSIVE` 沿既有非递归输入与标准
 `WithCTE/CTERelationDef/CTERelationRef` 路径，不产生 UnionLoop。
-普通非物化展开、显式 MATERIALIZED/NOT MATERIALIZED 和 volatile 围栏规则不变。
+该历史增量沿用当时的非物化展开规则；当前普通 CTE 导出见[词法定义与引用](#bound-materialized-cte-lp)。
 
 本历史增量的 `query_scope` 仍逐一定义检查 `cterecursive`，包括未被主查询引用的定义；
 该历史增量保留的 `self_reference` 拒绝后由 LP-BOUND-95 替换为受限符号接线。
@@ -3038,7 +3039,7 @@ PG 权限检查保留；安全/锁定不能当成可随意删掉的字段。
 | RTE_VALUES | 常量 ResolvedInlineTable/可选 LocalRelation；非恒定行 Project/OneRowRelation + Union ALL | 已接无 evaluator 和非恒定单元的标准 LP 路径；普通 lateral VALUES SQL 的派生内部相关行见 LP-BOUND-31；直接带标记 RTE_VALUES 不由本入口放行；未定型 numeric 及未登记表达式仍缺失 |
 | RTE_FUNCTION / ordinality | 标准 Generate；冻结无依赖整数序列复用 Range/Project | 冻结 inclusive integer generate_series 及 WITH ORDINALITY 已接标准组合（LP-BOUND-25），运行未验；单整数函数 lateral 见 LP-BOUND-98/99，非 ordinal 整数 ROWS FROM 见 LP-BOUND-101，多函数统一 ordinal 见 LP-BOUND-102；一般函数/参数与执行仍缺失 |
 | target SRF / ProjectSet | 标准 Generate；保 BeforeGroup/BeforeWindow/AfterWindow/AfterOrder 位置 | 单 series/phase 已经 LP-BOUND-92/93 接标准 Generate，四阶段及真实 INTEGER Cast 运行未验；限定整数同层 zip/NULL padding 见 LP-BOUND-100，嵌套与跨阶段描述见 LP-BOUND-103，均运行未验；一般函数/参数与执行仍留 LP-BOUND-02 |
-| 普通 CTE | WithCTE/Def/Ref；不要求物化者可内联为独立子计划 | 已接线 LP-BOUND-16；保 PG materialized/default 多引用/volatile 条件及词法 owner；完整表达式与相关组合仍待核对 |
+| 普通 CTE | WithCTE/Def/Ref；不要求物化者可内联为独立子计划 | 已接线 LP-BOUND-16；保 PG 显式物化和 volatile 围栏及词法 owner，普通多引用交给 Catalyst；完整表达式与相关组合仍待核对 |
 | recursive CTE | UnionLoop/UnionLoopRef；递归 DISTINCT 用标准 Distinct/Except 对累计历史去重 | v26 recursive UNION/符号工作表已接标准 LP（LP-BOUND-95）；无自引用关键字见 LP-BOUND-58，SEARCH/CYCLE、多引用和完整域/执行仍归 LP-BOUND-06 |
 | EXPR/EXISTS SubLink | ScalarSubquery / Exists + OuterReference | 普通形式已接；实际 native 类型穿透 scalar/outer 引用见 LP-BOUND-26，运行未验；ARRAY/ROWCOMPARE/MULTIEXPR 等仍缺描述/分类 |
 | ANY/ALL SubLink | 已绑定 testexpr、量词和 RHS 关系应整体保留 | DTO 已有 Any/All/test；按序 =ANY / <>ALL 用 IN/NOT IN（LP-BOUND-23）；非直接 Boolean test 接标准组合（LP-BOUND-44）；无相关单列有序比较见 LP-BOUND-59（下游拒绝），同类型 total 叶子的 =ALL / <>ANY 见 LP-BOUND-79，原生证明的计算左值见 LP-BOUND-86，相关有序 total 左值见 LP-BOUND-87，原生 total 混合比较转换见 LP-BOUND-88，其余直接比较仍拒绝 |

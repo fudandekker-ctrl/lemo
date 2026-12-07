@@ -47,7 +47,7 @@ int main(){
         {
             LemoPgNativeBlock empty{};LemoPgQuery zero{};zero.native_binder_types=1;
             zero.native_blocks=zero.native_root=1;zero.native_block=&empty;
-            std::unique_ptr<void,decltype(&lemo_pg_plan_free)> handle(lemo_pg_plan_native(&zero,&error),lemo_pg_plan_free);
+            std::unique_ptr<void,decltype(&lemo_pg_plan_free)> handle(lemo_pg_adapt_native_query(&zero,&error),lemo_pg_plan_free);
             check(bool(handle),error.message);
             const auto adapted=decode_native_query(lemo_pg_plan_wire(handle.get()));
             check(adapted.native_blocks[0].output_schema.empty() && adapted.native_blocks[0].projections.empty(),"zero-column ABI must not synthesize a public target");
@@ -342,8 +342,8 @@ int main(){
             for(uint32_t i=0;i<width;++i)check(lemo_pg_field(binding,i,&fields[i]),"source field");
             LemoPgField output{1,5,0,0,1,"__pg_col_1"};LemoPgOutput target{"__pg_col_1",&id};
             LemoPgNativeInput input{1,0,width,"s1",fields.data()};LemoPgNativeJoin leaf{1,0,0,0,nullptr};
-            LemoPgNativeBlock blocks[2]{};blocks[0].inputs=1;blocks[0].input=&input;blocks[0].joins=1;blocks[0].join_root=1;blocks[0].join=&leaf;blocks[0].outputs=1;blocks[0].schema=&output;blocks[0].target=&target;blocks[0].materialized=1;
-            LemoPgNativeInput derived{0,1,1,"s1",&output};blocks[1]=blocks[0];blocks[1].input=&derived;blocks[1].distinct=1;blocks[1].materialized=0;
+            LemoPgNativeBlock blocks[2]{};blocks[0].inputs=1;blocks[0].input=&input;blocks[0].joins=1;blocks[0].join_root=1;blocks[0].join=&leaf;blocks[0].outputs=1;blocks[0].schema=&output;blocks[0].target=&target;blocks[0].cte_mode=LEMO_PG_CTE_MATERIALIZED;
+            LemoPgNativeInput derived{0,1,1,"s1",&output};blocks[1]=blocks[0];blocks[1].input=&derived;blocks[1].distinct=1;blocks[1].cte_mode=LEMO_PG_CTE_NONE;
             LemoPgQuery compose{};compose.sources=1;compose.bindings=bindings;compose.native_blocks=2;compose.native_root=2;compose.native_block=blocks;
             Handle value(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(value),error.message);const std::string wire=lemo_pg_plan_wire(value.get());
             check(decode_native_query(wire).native_blocks.size()==2 && lemo_pg_native_signature(wire.c_str(),value.get(),&error),"composition adapter identity/signature");
@@ -352,6 +352,14 @@ int main(){
             const auto scoped=decode_native_query(lemo_pg_plan_wire(lexical.get()));
             check(scoped.native_blocks[0].parent==2 && scoped.native_blocks[0].materialized,
                 "materialized CTE lexical ownership survives ABI adaptation without expression subqueries");
+            blocks[0].cte_mode=LEMO_PG_CTE_ORDINARY;
+            Handle ordinary(lemo_pg_adapt_native_query(&compose,&error),lemo_pg_plan_free);check(bool(ordinary),error.message);
+            const auto ordinary_plan=decode_native_query(lemo_pg_plan_wire(ordinary.get()));
+            check(ordinary_plan.native_blocks[0].ordinary_cte && !ordinary_plan.native_blocks[0].materialized &&
+                ordinary_plan.native_blocks[0].parent==2,"ordinary CTE preserves ownership without acquiring a fence");
+            check(!lemo_pg_native_signature(lemo_pg_plan_wire(lexical.get()),ordinary.get(),&error),
+                "cached CTE classification changed silently");
+            blocks[0].cte_mode=LEMO_PG_CTE_MATERIALIZED;
             blocks[0].parent=0;
             auto binder_compose=compose;binder_compose.native_binder_types=1;
             Handle binder_value(lemo_pg_adapt_native_query(&binder_compose,&error),lemo_pg_plan_free);check(bool(binder_value),error.message);
@@ -716,7 +724,7 @@ int main(){
             for(auto &block:blocks){block.outputs=1;block.schema=&field;}
             blocks[0].parent=3;blocks[0].target=&seed;
             blocks[1].parent=3;blocks[1].inputs=1;blocks[1].input=&work;blocks[1].joins=blocks[1].join_root=1;blocks[1].join=&leaf;blocks[1].target=&next;
-            blocks[2].kind=1;blocks[2].left=1;blocks[2].right=2;blocks[2].recursive=1;blocks[2].materialized=1;blocks[2].parent=4;
+            blocks[2].kind=1;blocks[2].left=1;blocks[2].right=2;blocks[2].recursive=1;blocks[2].cte_mode=LEMO_PG_CTE_MATERIALIZED;blocks[2].parent=4;
             blocks[3].inputs=1;blocks[3].input=&use;blocks[3].joins=blocks[3].join_root=1;blocks[3].join=&leaf;blocks[3].target=&result;
             LemoPgQuery recursive{};recursive.native_blocks=recursive.native_root=4;recursive.native_block=blocks;recursive.native_binder_types=1;
             Handle adapted(lemo_pg_adapt_native_query(&recursive,&error),lemo_pg_plan_free);check(bool(adapted),error.message);

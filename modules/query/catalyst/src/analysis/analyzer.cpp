@@ -252,7 +252,7 @@ class Analyzer::ResolveIdentifierClause final : public Rule<LogicalPlan>, privat
         return access.member(analyzer);
     }
 public:
-    ResolveIdentifierClause(PlanningOwnerAccess &access, GCArgs &&analyzer)
+    ResolveIdentifierClause(PlanningOwnerAccess &access, GCArgs &&analyzer) noexcept
         : Rule(access, "org.apache.spark.sql.catalyst.analysis.ResolveIdentifierClause"), analyzer_(analyzer) {}
     void Trace(cppgc::Visitor *visitor) const override {
         Rule::Trace(visitor);
@@ -339,7 +339,7 @@ Analyzer::Batch Analyzer::resolution_batch() const {
             const auto value = analyzer->evaluate_constant(prepared);
             if (value.IsNull()) throw invalid_timestamp();
             const auto timestamp = value.GetValue<duckdb::timestamp_tz_t>();
-            if (!duckdb::Timestamp::IsFinite(timestamp)) throw invalid_timestamp();
+            if (!timestamp.IsFinite()) throw invalid_timestamp();
             return timestamp.value;
         });
     std::vector<PlanningBorrow<const Rule<LogicalPlan>>> rules{

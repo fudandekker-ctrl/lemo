@@ -21,7 +21,11 @@ using LP = LogicalPlan::Ptr;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F action, const char *fragment) {
     try { action(); } catch (const std::exception &error) {
-        check(std::string(error.what()).find(fragment) != std::string::npos, "unexpected rejection"); return;
+        if (std::string(error.what()).find(fragment) == std::string::npos) {
+            throw std::runtime_error(std::string("expected rejection containing ") + fragment +
+                                     ", received: " + error.what());
+        }
+        return;
     }
     throw std::runtime_error("expected rejection");
 }
@@ -133,7 +137,7 @@ void source_structure() {
     f.expected(distinct,distinct,"same name distinct ExprId");
     auto boolean=make<AttributeReference>("flag",duckdb::LogicalType::BOOLEAN);
     auto boolean_eq=f.eq(boolean,Literal::true_literal());
-    rejects([&]{f.rewrite(both(boolean_eq,boolean));},"unqualified");
+    f.expected(both(boolean_eq,boolean),both(boolean_eq,boolean),"valid unqualified boolean remains unchanged");
     auto input=f.filter(both(f.eq(f.a,num(1)),f.gt(f.b,f.a)));
     TreeNodeTag<std::string> tag{"constant-propagation"}; input->set_tag_value(tag,std::string("kept"));
     auto output=make<ConstantPropagation>()->apply(input);
@@ -225,16 +229,22 @@ auto combinations_and_native(duckdb::DuckDB &database) {
         });
     }
     check(!make<Exclusion>()->execute(simple)->fast_equals(*simple),"real Optimizer configured consumer");
-    rejects([&]{make<Unassembled>()->execute(simple);},"unavailable");
+    rejects([&]{make<Unassembled>()->execute(simple);},"default batches require query-owned OptimizerServices");
     auto raw=both(make<EqualTo>(f.a,num(1)),f.gt(f.b,f.a));
     rejects([&]{f.rewrite(raw);},"unqualified");
     auto float_a=make<AttributeReference>("f",duckdb::LogicalType::DOUBLE);
     auto fl=make<Literal>(duckdb::Value::DOUBLE(0.0));
     auto float_eq=f.eq(float_a,fl);
-    rejects([&]{f.rewrite(both(float_eq,f.eq(float_a,fl)));},"unqualified");
+    auto floating = both(float_eq,f.eq(float_a,make<Literal>(duckdb::Value::DOUBLE(1.0))));
+    f.expected(floating,floating,"floating equality without value identity stays unchanged");
     auto text=make<AttributeReference>("s",duckdb::LogicalType::VARCHAR);
     auto text_eq=f.eq(text,make<Literal>(duckdb::Value("A")));
-    rejects([&]{f.rewrite(both(text_eq,text_eq));},"unqualified");
+    auto text_check = both(text_eq,f.eq(text,make<Literal>(duckdb::Value("B"))));
+    f.expected(text_check,text_check,"valid string comparisons without proof remain unchanged");
+    auto integral = f.eq(f.a,num(1));
+    f.expected(both(text_check,both(integral,f.gt(f.b,f.a))),
+        both(text_check,both(integral,f.gt(f.b,num(1)))),
+        "an unqualified string witness does not block integral propagation");
     return executor;
 }
 }

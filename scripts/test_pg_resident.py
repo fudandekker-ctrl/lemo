@@ -2109,6 +2109,12 @@ print(json.dumps(result))
             print('PASS native planning/fresh preparation/cached native Portal',root)
             return
         if args.case=='native-set-scope':
+            set_cte = ("WITH q AS (SELECT user_id AS n FROM business.orders WHERE user_id=1 "
+                       "UNION ALL SELECT 2::bigint) SELECT n FROM q")
+            bound_plan, errors, _, _ = client.query('SELECT pg_catalog.lemo_compile(' + literal(set_cte) + ')')
+            assert bound_plan and not errors, errors
+            (root/'ordinary-set-cte.plan').write_text(bound_plan[0][0])
+            print('PASS ordinary set CTE Binder/export', flush=True)
             prefix='WITH x AS MATERIALIZED (SELECT user_id AS k FROM business.orders WHERE user_id<$1) '
             bodies=[
                 prefix+'SELECT u.k,u.v FROM (SELECT a.k,(SELECT AVG(b.k) FROM x b WHERE b.k<=a.k) AS v FROM x a UNION ALL SELECT a.k,CAST(NULL AS double precision) FROM x a) u ORDER BY 1,2 NULLS LAST',

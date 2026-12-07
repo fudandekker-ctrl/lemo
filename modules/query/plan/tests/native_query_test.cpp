@@ -16,7 +16,12 @@ bool current_layout_roundtrips(const NativeQuery &query) {
 namespace {
 void checked(bool ok,int line){if(!ok)throw std::runtime_error("native query contract assertion at line "+std::to_string(line));}
 #define check(...) checked((__VA_ARGS__),__LINE__)
-void rejects(const std::function<void()> &action){try{action();}catch(const std::exception &){return;}throw std::runtime_error("invalid native query accepted");}
+void check_rejected(const std::function<void()> &action, int line) {
+    try { action(); }
+    catch (const std::exception &) { return; }
+    throw std::runtime_error("invalid native query accepted at line " + std::to_string(line));
+}
+#define rejects(...) check_rejected((__VA_ARGS__), __LINE__)
 }
 int main(){
     try {

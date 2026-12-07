@@ -107,7 +107,7 @@ c::LogicalPlan::Ptr Builder::build_block(const NativeQuery &query,uint32_t id) {
             // Non-LATERAL FROM cannot capture this block's input fields,
             // but ancestors remain reachable through their real parent IDs.
             nested.outer_.push_back({this,block_id_,input.lateral?prefix:c::LogicalPlan::Attributes{}});
-            child=query.native_blocks[input.query-1].materialized?materialized_input(query,input.query):
+            child=query.native_blocks[input.query-1].is_cte_definition()?materialized_input(query,input.query):
                 nested.build_block(query,input.query);
         } else {
             const auto found=definitions.find(input.source);require(found!=definitions.end(),"Catalyst ingress fixed source ID is missing");
@@ -361,7 +361,7 @@ c::LogicalPlan::Ptr Builder::materialized_input(const NativeQuery &query,uint32_
         definition.outer_.push_back({owner,owner_id,{}});
         auto body=definition.build_block(query,id);
         const auto cte=c::NodeFactory<c::CTERelationDef>::make(access,body,definition.recursive_definition_id_?*definition.recursive_definition_id_:c::CTERelationDef::new_id(),
-            std::optional<c::CTERelationDef::OriginalPlanWithPredicates>{},false,true);
+            std::optional<c::CTERelationDef::OriginalPlanWithPredicates>{},false,query.native_blocks[id-1].materialized);
         found=owner->materialized_ctes_.emplace(id,cte).first;
         owner->building_ctes_.erase(id);
     }

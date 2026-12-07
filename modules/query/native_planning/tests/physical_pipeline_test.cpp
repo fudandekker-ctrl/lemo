@@ -950,7 +950,7 @@ void verify_logical_physical_handoff(const TableCatalog &tables) {
     size_t selections = 0;
     auto options = join_selection_options({});
     options.runtime=NativePlanningRuntime::create_native_safe(options.optimizer);
-    d::Connection settings_connection(options.runtime->database());
+    duckdb::Connection settings_connection(options.runtime->database());
     auto configured=settings_connection.Query("SET GLOBAL integer_division=true");
     check(configured && !configured->HasError(),"logical environment fixture setup failed");
     const auto fixed_environment=capture_native_binding_environment(settings_connection);
@@ -1012,7 +1012,7 @@ void verify_logical_physical_handoff(const TableCatalog &tables) {
     auto partitioned = p::lower_physical_partitions(prepared);
     const auto lowered = p::lower_physical_stages(prepared, partitioned, [&](const auto &request) {
         auto encoded=encode_native_region(*physical.session, request);
-        d::Connection restored(options.runtime->database());
+        duckdb::Connection restored(options.runtime->database());
         (void)native_fragment_layout(restored,encoded.fragment.payload);
         check(capture_native_binding_environment(restored)==fixed_environment,
             "compatibility encoding adopted changed global defaults instead of the bound query environment");
