@@ -130,9 +130,6 @@ public:
     }
     e::PlanningBorrow<const c::LogicalPlan> resolve_builtin_or_temp_table_function(const std::string &,
             const c::Expression::Children &) const override { metadata_unavailable("table function resolution"); }
-    e::PlanningBorrow<const c::ExpressionInfo> lookup_builtin_or_temp_function(const std::string &) const override {
-        metadata_unavailable("builtin/temporary function metadata");
-    }
     e::PlanningBorrow<const c::ExpressionInfo> lookup_builtin_or_temp_table_function(const std::string &) const override {
         metadata_unavailable("table function metadata");
     }

@@ -261,7 +261,7 @@
 | 243 | `UnresolvedIdentifier` | ResolvedIdentifier → 命令 PP | ResolveCatalogs 保留目录与标识符归属，允许临时视图时保留其 FakeSystemCatalog 特殊路径。变量命令限定仍明确拒绝。 本轮静态核对，未编译或运行。 |
 | 244 | `UnresolvedFunctionName` | ResolvedPersistentFunc / ResolvedNonPersistentFunc | ResolveFunctions 解析临时/非持久或 catalog 持久函数；只提供父命令输入，具体函数命令分派独立。 本轮静态核对，未编译或运行。 |
 | 245 | `ResolvedPersistentFunc` | 父命令 → ExecutedCommandExec | ResolveFunctions 保留 FunctionCatalog、标识符与函数实例。已解析会话目录目标已有 DropFunction、RefreshFunction 和 DescribeFunction 分派；DescribeFunction 要求 V1 元数据。生产函数目录及命令执行仍未闭合。未编译或运行。 |
-| 246 | `ResolvedNonPersistentFunc` | DescribeFunctionCommand → ExecutedCommandExec | ResolveFunctions 将内置或临时的标量函数和表值函数元数据包装为 V1Function。DescribeFunction 分派消费已解析描述；已有命令使用 ExpressionInfo 生成描述行。原生读取使用的 BoundSessionCatalog 仍拒绝内置或临时函数元数据查询。未编译或运行。 |
+| 246 | `ResolvedNonPersistentFunc` | DescribeFunctionCommand → ExecutedCommandExec | ResolveFunctions 将内置或临时的标量函数和表值函数元数据包装为 V1Function。DescribeFunction 分派消费已解析描述；已有命令使用 ExpressionInfo 生成描述行。原生读取使用的 BoundSessionCatalog 已沿 SessionCatalog 查询既有虚拟运算符说明。配置注册表的会话可从未解析名称查找标量或表函数，默认生产目录仍缺普通内置及临时函数的注册表装配。未编译或运行。 |
 | 247 | `ResolvedPersistentView` | 父命令 → ExecutedCommandExec | 现有 legacy_view_identifier 已接受单层命名空间的会话目录持久视图，并交给绑定模式及属性命令。生产 ResolveRelations 尚不能生成持久视图描述；ALTER VIEW AS 另缺分析期转换与命令消费。 未编译或运行。 |
 | 248 | `ResolvedTempView` | 父命令 → ExecutedCommandExec | ResolveRelations 可生成临时视图描述，现有绑定模式及属性分派可提取至多一层命名空间的临时视图标识。DROP VIEW 使用 ResolveCatalogs 生成的 FakeSystemCatalog 标识；ALTER VIEW AS 仍缺分析期转换与命令消费。 未编译或运行。 |
 | 249 | `TemporaryViewRelation` | 展开视图后交给子计划 PP | RelationResolution 的临时视图 lookup 将此元描述交给 SessionCatalog 取视图，再进入原有视图解析；元描述本身不作为扫描输入。 本轮静态核对，未编译或运行。 |

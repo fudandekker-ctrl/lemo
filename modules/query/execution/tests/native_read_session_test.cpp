@@ -1,4 +1,5 @@
 #include "lemo/cli/metadata_view_command_host.hpp"
+#include "lemo/cli/native_read_planning.hpp"
 #include "lemo/catalyst/analysis/unresolved_catalog_relations.hpp"
 #include "lemo/execution/command/executed_command_exec.hpp"
 #include "lemo/execution/command_result.hpp"
@@ -126,8 +127,8 @@ class Catalog final : public c::SessionCatalog {
     struct GCArgs { BaseGCArgs base; bool knows_temp_views; };
     static GCArgs prepare(e::PlanningOwnerAccess &access, bool knows_temp_views = false,
             Borrow<c::FunctionRegistry> scalars = {}, Borrow<c::FunctionRegistry> builtins = {},
-            Borrow<c::TableFunctionRegistry> tables = {}) {
-        return {prepare_base(access, scalars, builtins, tables), knows_temp_views};
+            Borrow<c::TableFunctionRegistry> tables = {}, Borrow<c::TableFunctionRegistry> builtin_tables = {}) {
+        return {prepare_base(access, scalars, builtins, tables, builtin_tables), knows_temp_views};
     }
 public:
     Catalog(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
@@ -412,7 +413,8 @@ void analyzer_session_extensions(const Directory &directory) {
     const auto scalars = make<c::SimpleFunctionRegistry>();
     const auto builtins = make<c::SimpleFunctionRegistry>();
     const auto tables = make<c::SimpleTableFunctionRegistry>();
-    const auto registry_catalog = make<Catalog>(false, scalars, builtins, tables);
+    const auto builtin_tables = make<c::SimpleTableFunctionRegistry>();
+    const auto registry_catalog = make<Catalog>(false, scalars, builtins, tables, builtin_tables);
     const auto registry_manager = make<c::CatalogManager>(make<Plugin>(), registry_catalog);
     const auto function_session = NativeReadSession::create(access, owner.connection, registry_manager, owner.hints,
         owner.conf_lease, owner.extensions, owner.backend, owner.diagnostics, NativeReadCachePolicy::DisabledRegistration,
@@ -435,6 +437,32 @@ void analyzer_session_extensions(const Directory &directory) {
     scalars->register_function(builtin, info, scalar_builder);
     builtins->register_function(builtin, info, scalar_builder);
     tables->register_function(table, info, table_builder);
+
+    const auto describe_name = [](const std::string &name) {
+        const auto target = make<c::UnresolvedFunctionName>(std::vector<std::string>{name},
+            "DESCRIBE FUNCTION", false, std::nullopt);
+        return make<c::DescribeFunction>(target, false);
+    };
+    for (const auto &name : {temporary, table}) {
+        const auto query = function_session->execute_plan(describe_name(name.func_name));
+        const auto command = access.cast<const e::command::DescribeFunctionCommand>(query->analyzed());
+        check(command && command->info() == info && command->output().size() == 1,
+            "DESCRIBE FUNCTION resolves names through the configured session registry");
+        check(query->executed_plan()->execute_collect()->row_count() == 3,
+            "registry metadata reaches the command result without binding the function implementation");
+    }
+    const auto bound_catalog = make_bound_native_read_catalog(access);
+    const auto bound_session = NativeReadSession::create(access, owner.connection, bound_catalog, owner.hints,
+        owner.conf_lease, owner.extensions, owner.backend, owner.diagnostics, NativeReadCachePolicy::DisabledRegistration,
+        catalog_options);
+    const auto operator_query = bound_session->execute_plan(describe_name("CASE"));
+    const auto operator_command = access.cast<const e::command::DescribeFunctionCommand>(operator_query->analyzed());
+    check(operator_command && operator_command->info()->get_name() == "case" &&
+        operator_query->executed_plan()->execute_collect()->row_count() == 2,
+        "bound catalog uses existing virtual operator metadata without configured registries");
+    rejects<c::UnsupportedAnalysisPath>([&] {
+        (void)bound_session->execute_plan(describe_name("sum"))->analyzed();
+    });
 
     const auto drop = make<e::command::DropFunctionCommand>(temporary, false, true);
     const auto drop_query = function_session->execute_plan(drop);
