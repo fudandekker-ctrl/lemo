@@ -42,7 +42,25 @@ message BroadcastLifecycleRequest {
   string version = 4;
   bool destroy = 5;
 }
+message CacheControlRequest {
+  enum Action { UNSPECIFIED = 0; REGISTER = 1; PUBLISH = 2; INVALIDATE = 3; RELEASE = 4; }
+  string incarnation = 1;
+  string registration = 2;
+  Action action = 3;
+  uint64 cache_id = 4;
+  uint64 partition_version = 5;
+  uint32 partition = 6;
+  uint32 partition_count = 7;
+  uint64 bytes = 8;
+  TaskIdentity attempt = 9;
+  uint32 output_port = 10;
+  uint32 output_partition = 11;
+  string sha256 = 12;
+  uint64 registration_epoch = 13;
+}
+message CacheControlReply { string state = 1; string artifact_key = 2; uint64 registration_epoch = 3; }
 service Worker {
+  rpc ControlCache(.lemo.wire.CacheControlRequest) returns (.lemo.wire.CacheControlReply);
   rpc ArchiveResult(.lemo.wire.ArchiveResultRequest) returns (.lemo.wire.ArchiveResultReply);
   rpc BroadcastLifecycle(.lemo.wire.BroadcastLifecycleRequest) returns (.lemo.wire.Ack);
   rpc ReadResult(.lemo.wire.ReadResultRequest) returns (.lemo.wire.FetchBatchResponse);

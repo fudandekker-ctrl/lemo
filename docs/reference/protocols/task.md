@@ -1003,3 +1003,13 @@ Range map 在[完整 Region 收尾](../rdd-core.md#native-range-writer-finalizat
 ## Task114 RoundRobin Shuffle 输出
 
 RoundRobin 输出布局(3)要求一个普通 Shuffle 输出端口、至少两个桶及空键列表。发送前要求 Worker 宣告 Task114。生产 Task 在 DuckDB 内稳定排序，按不含 Attempt 的 Task ID 派生起桶，再用现有 Parquet writer 的独立桶号向量路由。桶号不进入数据文件的业务 Schema。首批接受有符号整型、BOOLEAN 和无排序规则的 VARCHAR。能力范围及验收见 [RoundRobin 前置包](../spark-aqe.md#aqe-round-robin-prerequisite)。
+
+
+<a id="disk-cache-control"></a>
+## Worker 磁盘缓存控制
+
+内部 ControlCache RPC 绑定 Worker incarnation 和当前 registration。Master 在该注册内单调分配缓存 ID，登记时指定分区数和磁盘预算。Worker 返回本地注册代次，后续请求必须携带该代次。旧 Worker 可返回 UNIMPLEMENTED，调用方保留原计算输入。Worker 用 LEMO_WORKER_DISK_CACHE_BYTES 限定所有实例的总保留量，默认 1 GiB，零值拒绝登记。
+
+发布携带缓存分区代次、已选中 Attempt、输出端口、输出分区及完整 Parquet 文件的指纹。Worker 核对成功回执，固定文件并在状态锁外复制，随后核对回执和注册再公开不可变文件键。文件下载沿用现有传输。重复请求必须匹配原代次和输出回执。撤销先封住同一代次后续发布，再阻止新下载并等待读者排空。后续代次独立发布。释放封住整个缓存实例，在文件、读者及在途写入都排空后返回 closed。注册更换同步撤销旧文件的新传输资格，再由维护线程确认排空，普通查询关闭后已发布缓存仍可读取。
+
+依据固定 Spark 4.0.1 的 [DAGScheduler.handleTaskCompletion](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala#L1813) 和 [BlockManager.getOrElseUpdateRDDBlock](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/storage/BlockManager.scala#L1279)，采用成功后公开、缓存缺失后按原计算恢复的边界。Worker RPC 只核对调用者交付的选中身份，OutputTracker 仍负责选择。生产缓存调用方和 QueryStage 完成回执尚待接入。本包源码夹具覆盖实际文件发布、关闭普通查询后读取、重复发布与撤销围栏，未编译或运行。

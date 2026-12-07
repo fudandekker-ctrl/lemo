@@ -24,6 +24,7 @@
 #include "table_write.hpp"
 #include "scan_preparation.hpp"
 #include "artifact_lifecycle.hpp"
+#include "disk_cache_control.hpp"
 #include "task_result_metadata.hpp"
 #include "task_definition_cache.hpp"
 #include "resource_configuration.hpp"
@@ -256,6 +257,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     std::function<void()> task_status_callback;
     bool cluster_managed = false;
     uint64_t registration_sequence = 0, registration_request_sequence = 0;
+    uint64_t cache_registration_epoch = 1;
     std::set<std::string> registration_cleanup_queries;
     std::unique_ptr<WorkerNode> node;
     std::atomic<bool> stopping{false};
@@ -274,6 +276,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
     std::unique_ptr<worker_detail::ResourceConfiguration> resources;
     worker_detail::TaskRuntime attempts;
     std::unique_ptr<worker_detail::ArtifactLifecycle> artifacts;
+    std::unique_ptr<worker_detail::DiskCacheControl> disk_cache;
     std::chrono::steady_clock::time_point next_mark_cleanup{};
     struct PinnedResultSource final : worker_detail::ResultSource {
         Impl *owner;
@@ -347,6 +350,9 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             emit_log(std::cerr,message->record().relabel("ERROR","diagnostic_write_failed"));
         },8*1024*1024);
         fs::create_directory(session_root / "results");
+        const auto cache_bytes = lemo::get_environment("LEMO_WORKER_DISK_CACHE_BYTES");
+        disk_cache = std::make_unique<worker_detail::DiskCacheControl>(session_root / "disk-cache",
+            transport,cache_bytes ? integer(cache_bytes, INT64_MAX) : 1024ULL * 1024 * 1024);
         broadcast_cache = std::make_unique<BroadcastInputCache>(session_root / "broadcast", broadcast_cache_limit(), worker_context());
         resources=std::make_unique<worker_detail::ResourceConfiguration>(root,mutex,task_ready,stopping,
             worker_detail::ResourceConfiguration::Hooks{
@@ -952,6 +958,66 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             response->set_state(value.state);
         },RpcDispatch::Lifecycle);
     }
+    std::optional<std::pair<std::string,uint64_t>> cache_registration() {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (stopping || (cluster_managed && cluster_registration.empty())) return {};
+        return std::make_pair(cluster_registration,cache_registration_epoch);
+    }
+    grpc::ServerUnaryReactor *ControlCache(grpc::CallbackServerContext *context,
+        const wire::CacheControlRequest *request, wire::CacheControlReply *response) override {
+        return transport.dispatch(context,[this,request,response] {
+            require(request->ByteSizeLong() <= 4096 && request->incarnation()==session,
+                "invalid cache request or Worker incarnation");
+            CacheControlRequest call{};
+            switch (request->action()) {
+            case wire::CacheControlRequest::REGISTER: call.action=CacheControlAction::Register;break;
+            case wire::CacheControlRequest::PUBLISH: call.action=CacheControlAction::Publish;break;
+            case wire::CacheControlRequest::INVALIDATE: call.action=CacheControlAction::Invalidate;break;
+            case wire::CacheControlRequest::RELEASE: call.action=CacheControlAction::Release;break;
+            default: throw std::invalid_argument("invalid cache action");
+            }
+            call.registration=request->registration();
+            call.cache_id=request->cache_id();
+            call.registration_epoch=request->registration_epoch();
+            call.partition_version=request->partition_version();
+            call.partition=request->partition();
+            call.partition_count=request->partition_count();
+            call.bytes=request->bytes();
+            if (request->has_attempt()) call.attempt=protobuf::from_wire(request->attempt());
+            call.output_port=request->output_port();
+            call.output_partition=request->output_partition();
+            call.sha256=request->sha256();
+            if (call.action==CacheControlAction::Publish || call.action==CacheControlAction::Invalidate)
+                (void)remote_task_key(call.attempt);
+            const auto current=[&] {
+                return !stopping && cluster_registration==call.registration && cache_registration_epoch==call.registration_epoch &&
+                    (!cluster_managed || !call.registration.empty());
+            };
+            const auto find_attempt=[&]() -> std::shared_ptr<AttemptReceipt> {
+                const auto found=attempts.receipts_locked().find(remote_task_key(call.attempt));
+                if (!current() || found==attempts.receipts_locked().end() || found->second->state()!="succeeded" ||
+                    found->second->cancelled() || found->second->registration_retired() ||
+                    found->second->registration!=call.registration) return {};
+                return found->second;
+            };
+            const auto reply=disk_cache->apply(call,[this] {return cache_registration();},
+                [&]() -> std::unique_ptr<worker_detail::ArtifactLifecycle::CacheSource> {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    const auto attempt=find_attempt();
+                    if (!attempt) return {};
+                    return artifacts->pin_cache_source_locked(attempt->artifacts,call.attempt,call.output_port,
+                        call.output_partition,{call.bytes,call.sha256});
+                },[&](const ArtifactPublication &artifact) {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    if (!find_attempt()) return false;
+                    transport.publish_segments({artifact});
+                    return true;
+                });
+            response->set_state(reply.state);
+            response->set_artifact_key(reply.artifact_key);
+            response->set_registration_epoch(reply.registration_epoch);
+        },request->action()==wire::CacheControlRequest::PUBLISH ? RpcDispatch::Control : RpcDispatch::Lifecycle);
+    }
     grpc::ServerUnaryReactor *BroadcastLifecycle(grpc::CallbackServerContext *context,
         const wire::BroadcastLifecycleRequest *request, wire::Ack *response) override {
         return transport.dispatch(context, [this,request,response] {
@@ -1481,6 +1547,10 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                     lock.unlock();
                     const auto resident=worker_detail::MemoryAdmission::rss();
                     node->reclaim_output_memory();
+                    try { disk_cache->maintain([this] {return cache_registration();}); }
+                    catch (const std::exception &error) {
+                        capture_log([&] { log_stderr("worker","disk_cache","WARN","cache_cleanup_failed",error.what()); });
+                    }
                     // Diagnostic accounting only: no reservations, SQL or admission changes.
                     const auto trace_now = std::chrono::steady_clock::now();
                     if (lemo_query_trace_enabled() && trace_now >= memory_trace_due) {
@@ -1653,6 +1723,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         // implicit member destruction would destroy attempts before the cache.
         // No task or request can acquire another cache entry after these joins.
         broadcast_cache.reset();
+        disk_cache.reset();
         // Cache destruction also joins its loaders and drains resident leases.
         // Make one final cleanup attempt; failures stay in diagnostics and are
         // not claimed reclaimed.
@@ -1692,7 +1763,12 @@ void WorkerServer::set_cluster_registration(const std::string &registration, uin
     impl_->cluster_managed = true;
     if(registration.empty())impl_->resources->registration_cleared_locked();
     if (registration==impl_->cluster_registration) return;
+    require(impl_->cache_registration_epoch<UINT64_MAX,"cache registration epoch exhausted");
     impl_->cluster_registration = registration;
+    ++impl_->cache_registration_epoch;
+    // Same Worker state fence as exposure. Files and quota remain owned by
+    // the cache control reaper until existing transport senders drain.
+    impl_->transport.erase_artifacts("disk-cache-");
 
     impl_->attempts.retire_registration_locked(registration,[&](const std::string &query) {
         impl_->registration_cleanup_queries.insert(query);

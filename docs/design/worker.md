@@ -132,7 +132,7 @@ Worker 只校验容量并执行 master 分配的工作，不做全局任务放�
 
 查询关闭、注册退役和维护扫描继续由 Worker 组合层协调。执行退出、元信息读者排空及传输撤销/排空的检查时点和顺序不变；清理仍在原 Worker 状态锁内非阻塞取得同一 CleanupClaim，再通过 claim.run 释放状态锁进行删除。生命周期组件接管文件 I/O、首次失败/恢复诊断和重试状态：删除失败保留句柄及额度，重复失败不重复刷该诊断；成功删除输入仅释放相应持有，保留成功输出；全任务删除成功后才清空普通产物句柄，允许 TaskRuntime 确认回执退出。广播缓存保持自己的所有者与原回收顺序。
 
-显式单副本 DISK_ONLY 表缓存的 Worker 文件组件保存独立的缓存分区世代。调用者交付已选中 Attempt、输出端口、分区和指纹；ArtifactLifecycle 按普通输出读持有核对并固定完整 Parquet 文件。写入缓存所有权后释放普通文件持有，校验完成才允许新读。旧世代失效或 UNCACHE 立即阻止新读，既有读租约持有路径和磁盘额度直到排空。读者无法打开或验证文件时凭该租约撤销对应发布，迟到的失败无法撤销替代文件。磁盘删除失败保持额度并可重试。该组件按 RDD 缓存实例隔离文件，生产 CacheManager、缓存读取计划与 AQE 提交接线仍待完成。
+显式单副本 DISK_ONLY 表缓存的 Worker 文件组件保存独立的缓存分区世代。调用者交付已选中 Attempt、输出端口、分区和指纹；ArtifactLifecycle 按普通输出读持有核对并固定完整 Parquet 文件。写入缓存所有权后释放普通文件持有，校验完成才允许新读。旧世代失效或 UNCACHE 立即阻止新读，既有读租约持有路径和磁盘额度直到排空。读者无法打开或验证文件时凭该租约撤销对应发布，迟到的失败无法撤销替代文件。磁盘删除失败保持额度并可重试。该组件按 RDD 缓存实例隔离文件。Master 可用[缓存控制 RPC](../reference/protocols/task.md#disk-cache-control)发布已选中的完整文件。生产 CacheManager、缓存读取计划与 AQE 提交接线仍待完成。
 
 机制对照固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `ContextCleaner.keepCleaning/doCleanupShuffle`、`BlockManagerMaster.removeShuffle(blocking)` 和 `BlockManagerStorageEndpoint` 的 `RemoveShuffle/doAsync`，以及 `ContextCleanerSuite` 的显式清理、强引用保护和释放引用后回收断言：采用关闭请求与耗时物理回收分开推进。保留 lemo 显式 Query/Attempt 身份、原维护线程、`closed/draining` 与删除后归还额度，不引入 GC、Spark 线程池或新协议；未运行上游测试。后台回收可能延后磁盘额度可用时间，不承诺提高并发吞吐。
 

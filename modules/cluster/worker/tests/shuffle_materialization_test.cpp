@@ -280,7 +280,7 @@ void native_join_contract(const fs::path &root,bool consolidated=false) {
 }
 void worker_policy_contract(const fs::path &root, bool buffered, bool file_backed) {
     struct Environment {
-        const std::vector<const char *> names{"LEMO_WORKER_SHUFFLE_STORAGE_MODE", "LEMO_WORKER_SHUFFLE_BUFFERING_MODE", "LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES"};
+        const std::vector<const char *> names{"LEMO_WORKER_SHUFFLE_STORAGE_MODE", "LEMO_WORKER_SHUFFLE_BUFFERING_MODE", "LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES", "LEMO_WORKER_DISK_CACHE_BYTES"};
         std::vector<std::optional<std::string>> saved;
         Environment() {
             for (const auto name : names) {
@@ -295,6 +295,7 @@ void worker_policy_contract(const fs::path &root, bool buffered, bool file_backe
             }
         }
     } environment;
+    require(::setenv("LEMO_WORKER_DISK_CACHE_BYTES","1048576",1)==0,"cannot set fixture cache quota");
     if (file_backed) require(::setenv("LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES","0",1)==0,"cannot configure file output fixture");
     else require(::unsetenv("LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES")==0,"cannot configure default managed output fixture");
     require(fs::create_directory(root), "policy fixture exists");
@@ -362,6 +363,40 @@ void worker_policy_contract(const fs::path &root, bool buffered, bool file_backe
     const auto row_groups=executor.query("SELECT DISTINCT row_group_id FROM parquet_metadata("+sql_string(local.string())+")").rows;
     require(row_groups==1,"Writer split one native row group into vector-sized groups");
     const auto held=client.retain_result(server.incarnation(),*status.result,position,hashes[position],30000);
+    CacheControlRequest cache{CacheControlAction::Register};
+    cache.cache_id=1;
+    cache.partition_count=1;
+    cache.bytes=file.bytes;
+    CacheControlReply cached, registration_cache;
+    if (file_backed) {
+        const auto registered=client.control_cache(server.incarnation(),cache);
+        require(registered.state=="registered" && registered.registration_epoch &&
+            client.control_cache(server.incarnation(),cache).registration_epoch==registered.registration_epoch,
+            "cache registration did not replay");
+        cache.registration_epoch=registered.registration_epoch;
+        cache.action=CacheControlAction::Publish;
+        cache.partition_version=1;
+        cache.attempt=task.spec.identity;
+        cache.output_port=file.port+1;
+        cache.output_partition=file.partition;
+        cache.sha256=hashes[position];
+        require(client.control_cache(server.incarnation(),cache).state=="missing","wrong output port cached");
+        cache.output_port=file.port;
+        cache.sha256=std::string(64,'0');
+        require(client.control_cache(server.incarnation(),cache).state=="missing","wrong selected receipt cached");
+        cache.sha256=hashes[position];
+        cached=client.control_cache(server.incarnation(),cache);
+        require(cached.state=="published" &&
+            client.control_cache(server.incarnation(),cache).artifact_key==cached.artifact_key,
+            "selected cache publication did not replay");
+        auto duplicate=cache;
+        duplicate.cache_id=2;
+        duplicate.action=CacheControlAction::Register;
+        require(client.control_cache(server.incarnation(),duplicate).state=="registered","second cache registration failed");
+        duplicate.action=CacheControlAction::Publish;
+        registration_cache=client.control_cache(server.incarnation(),duplicate);
+        require(registration_cache.state=="published","registration fence fixture did not publish");
+    }
     while(!client.close_query(server.incarnation(),task.spec.identity.query_id)) {
         require(Clock::now()<deadline,"default storage query cleanup");
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -370,6 +405,33 @@ void worker_policy_contract(const fs::path &root, bool buffered, bool file_backe
     client.download(held,file.bytes,downloaded);
     require(fingerprint_local_file(downloaded).sha256==hashes[position],"direct result retention changed payload");
     require(client.release_result(server.incarnation(),held),"direct result retention cleanup");
+    if (file_backed) {
+        const auto cold_source_removed=root/"cached-after-query-close.parquet";
+        client.download(cached.artifact_key,file.bytes,cold_source_removed);
+        require(fingerprint_local_file(cold_source_removed).sha256==hashes[position],
+            "ordinary query cleanup revoked the independent disk cache");
+        cache.action=CacheControlAction::Invalidate;
+        require(client.control_cache(server.incarnation(),cache).state=="closed","cache invalidation did not drain");
+        cache.action=CacheControlAction::Publish;
+        require(client.control_cache(server.incarnation(),cache).state=="missing","late publish resurrected invalidated cache");
+        cache.action=CacheControlAction::Release;
+        require(client.control_cache(server.incarnation(),cache).state=="closed","cache release did not drain");
+        cache.action=CacheControlAction::Register;
+        require(client.control_cache(server.incarnation(),cache).state=="missing","released cache id reopened");
+        server.set_cluster_registration("cache-registration");
+        bool rejected_read=false;
+        try { client.download(registration_cache.artifact_key,file.bytes,root/"old-registration.parquet"); }
+        catch (const NetworkError &) { rejected_read=true; }
+        require(rejected_read,"registration transition allowed a new old-cache download");
+        cache.registration="cache-registration";
+        const auto current=client.control_cache(server.incarnation(),cache);
+        require(current.state=="registered" && current.registration_epoch!=cache.registration_epoch,
+            "new Worker registration reused the old cache epoch");
+        cache.action=CacheControlAction::Release;
+        require(client.control_cache(server.incarnation(),cache).state=="missing","old epoch closed the new cache");
+        cache.registration_epoch=current.registration_epoch;
+        require(client.control_cache(server.incarnation(),cache).state=="closed","new registration cache did not release");
+    }
     unsetenv("LEMO_WORKER_SHUFFLE_STORAGE_MODE");
     unsetenv("LEMO_WORKER_SHUFFLE_BUFFERING_MODE");
 }

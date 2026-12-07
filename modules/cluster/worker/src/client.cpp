@@ -244,6 +244,41 @@ std::future<std::string> NetworkClient::close_query_async(const std::string &inc
         },RpcClass::Lifecycle,cancelled,std::move(completed));
 }
 
+CacheControlReply NetworkClient::control_cache(const std::string &incarnation,
+        const CacheControlRequest &value, const CancellationContext &cancelled) {
+    auto request = session_request<wire::CacheControlRequest>(incarnation);
+    switch (value.action) {
+    case CacheControlAction::Register: request.set_action(wire::CacheControlRequest::REGISTER); break;
+    case CacheControlAction::Publish: request.set_action(wire::CacheControlRequest::PUBLISH); break;
+    case CacheControlAction::Invalidate: request.set_action(wire::CacheControlRequest::INVALIDATE); break;
+    case CacheControlAction::Release: request.set_action(wire::CacheControlRequest::RELEASE); break;
+    }
+    request.set_registration(value.registration);
+    request.set_cache_id(value.cache_id);
+    request.set_registration_epoch(value.registration_epoch);
+    request.set_partition_version(value.partition_version);
+    request.set_partition(value.partition);
+    request.set_partition_count(value.partition_count);
+    request.set_bytes(value.bytes);
+    if (!value.attempt.query_id.empty()) *request.mutable_attempt() = protobuf::to_wire(value.attempt);
+    request.set_output_port(value.output_port);
+    request.set_output_partition(value.output_partition);
+    request.set_sha256(value.sha256);
+    try {
+        const auto reply = call_worker<wire::CacheControlReply>(endpoint_,timeout_ms_,request,
+            &wire::Worker::Stub::ControlCache,
+            value.action == CacheControlAction::Publish ? RpcClass::Control : RpcClass::Lifecycle,cancelled);
+        require(reply.state()=="registered" || reply.state()=="published" || reply.state()=="missing" ||
+            reply.state()=="closed" || reply.state()=="draining", "invalid cache control reply");
+        require((reply.state()=="published") == !reply.artifact_key().empty(), "invalid cache artifact reply");
+        require((reply.state()=="registered") == bool(reply.registration_epoch()), "invalid cache registration epoch");
+        return {reply.state(),reply.artifact_key(),reply.registration_epoch()};
+    } catch (const RpcStatusError &error) {
+        if (error.status.error_code()==grpc::StatusCode::UNIMPLEMENTED) return {"unsupported",{}};
+        throw;
+    }
+}
+
 bool NetworkClient::broadcast_lifecycle(const std::string &incarnation, const std::string &query,
     const std::string &id, const std::string &version, bool destroy) {
     auto request=session_request<wire::BroadcastLifecycleRequest>(incarnation);

@@ -2,6 +2,7 @@
 #pragma once
 #include "lemo/transport/client.hpp"
 #include "lemo/protocol/remote_task.hpp"
+#include "lemo/protocol/cache_control.hpp"
 #include "lemo/protocol/result_batch.hpp"
 #include <future>
 #include <memory>
@@ -32,6 +33,10 @@ public:
     explicit NetworkClient(Endpoint endpoint, int timeout_ms = 500);
     ShuffleMetadataPage shuffle_metadata(const ShuffleMetadataRequest &request,
         const std::function<void()> &check_cancelled = {});
+    // A legacy Worker returns unsupported. Transport uncertainty is preserved
+    // so the caller can reconcile using the same cache and partition versions.
+    CacheControlReply control_cache(const std::string &incarnation, const CacheControlRequest &,
+        const CancellationContext &cancelled = {});
     WorkerCapacity capacity(const std::string &incarnation);
     WorkerInventory inventory(const std::string &incarnation);
     WorkerResourceStatus resources(const std::string &incarnation);
