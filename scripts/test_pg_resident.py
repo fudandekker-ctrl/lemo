@@ -7191,6 +7191,11 @@ print(json.dumps(result))
             print('PASS text functions, GROUP/count distinct/SUM, Sort/Limit and Join combinations',flush=True)
             return
         if args.case in ('decimal-comparison',):
+            for expression in ('price - price', 'CAST(price - price AS DECIMAL(38,0))'):
+                sql=f'SELECT {expression} FROM business.money WHERE id=1'
+                expected=db.execute(sql.replace('business.money','money')).fetchone()[0]
+                assert query(sql)==[[str(expected)]],sql
+            print('PASS native decimal subtraction and explicit cast',flush=True)
             decimal_queries=[
                 'SELECT id,CAST(price AS DECIMAL(38,2))>0.9*CAST(price AS DECIMAL(38,2)) AS compared FROM business.money ORDER BY id',
                 'SELECT id,CAST(price AS DECIMAL(38,2))=CAST(price AS DECIMAL(38,3)) AS compared FROM business.money ORDER BY id',

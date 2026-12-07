@@ -198,11 +198,15 @@ c::Expression::Ptr Builder::scalar(const Expression &value,const c::LogicalPlan:
              value->kind == ExpressionKind::Multiply || value->kind == ExpressionKind::Case ||
              value->kind == ExpressionKind::Coalesce ||
              (value->kind == ExpressionKind::Scalar && (value->name=="null_if" || value->name=="least" || value->name=="greatest" || value->name=="round" || value->name=="trunc" || value->name=="mod")));
-        // PG FuncExpr does not carry a NUMERIC result typmod. Its default
-        // DECIMAL(38,0) description is provisional; the analyzed native numeric
-        // result and the separate explicit/public Cast retain their own types.
-        const bool provisional_numeric_decimal=value->kind==ExpressionKind::Scalar &&
-            (value->name=="floor" || value->name=="ceil" || value->name=="ceiling" || value->name=="round" || value->name=="trunc" || value->name=="mod") &&
+        // PG OpExpr and FuncExpr do not carry a NUMERIC result typmod.
+        // Keep the native result behind their provisional DECIMAL(38,0)
+        // descriptor. Explicit and public casts remain separate nodes.
+        const bool decimal_arithmetic = value->kind == ExpressionKind::Add ||
+            value->kind == ExpressionKind::Subtract || value->kind == ExpressionKind::Multiply;
+        const bool decimal_function = value->kind == ExpressionKind::Scalar &&
+            (value->name=="floor" || value->name=="ceil" || value->name=="ceiling" ||
+             value->name=="round" || value->name=="trunc" || value->name=="mod");
+        const bool provisional_numeric_decimal = (decimal_arithmetic || decimal_function) &&
             declared==d::LogicalType::DECIMAL(38,0) && result->data_type().id()==d::LogicalTypeId::DECIMAL;
         // PG has no TINYINT OID. Native preparation retains a separate
         // explicit SMALLINT Cast around SIGN; never change its inner kernel type.
