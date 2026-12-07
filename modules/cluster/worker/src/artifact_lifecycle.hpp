@@ -1,5 +1,6 @@
 #pragma once
 #include "attempt_artifacts.hpp"
+#include "disk_cache_partitions.hpp"
 #include "staging_cleanup.hpp"
 #include "lemo/transport/server.hpp"
 #include <functional>
@@ -30,6 +31,24 @@ public:
     };
     // Acquire under state locking; destroy outside it, before owner shutdown.
     std::unique_ptr<MetadataRead> read_metadata_locked(const Record &,const std::string &query);
+    class CacheSource {
+    public:
+        // Invoke outside Worker state locking. The pin remains alive across
+        // verification and the immutable copy into cache ownership.
+        bool publish(DiskCachePartitions &, const DiskCachePartitions::Ticket &) const;
+    private:
+        friend class ArtifactLifecycle;
+        CacheSource(TaskIdentity, std::filesystem::path, FileFingerprint);
+        TaskIdentity identity_;
+        std::filesystem::path path_;
+        FileFingerprint fingerprint_;
+        std::unique_ptr<MetadataRead> reading_;
+    };
+    // The caller supplies the selected output coordinates. Only a whole closed
+    // native Parquet file with the matching local receipt can be retained.
+    // The returned pin must be destroyed outside Worker state locking.
+    std::unique_ptr<CacheSource> pin_cache_source_locked(const Record &, const TaskIdentity &,
+        uint32_t port, uint32_t partition, const FileFingerprint &);
     MaterializedShuffleBlock output_block_locked(const Record &,uint32_t index) const;
     std::vector<std::string> output_hashes(const MetadataRead &,const ResultManifest &,
         const std::function<void()> &check_cancelled) const;

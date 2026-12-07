@@ -62,13 +62,27 @@ void artifact_lifecycle_contracts(const fs::path &root) {
     }
     check(input_quota.expired() && !fs::exists(job/"inputs") && fs::exists(file),
         "input unwind did not release exactly the deleted input charge");
+    worker_detail::DiskCachePartitions cache(root/"disk-cache",1,hash.bytes);
+    const auto ticket = cache.ticket(0,identity);
+    std::unique_ptr<ArtifactLifecycle::CacheSource> cache_source;
+    check(bool(ticket),"cache fixture could not register a selected attempt");
     std::unique_ptr<ArtifactLifecycle::MetadataRead> reader,second;
     {
         std::lock_guard<std::mutex> lock(state);
         artifacts.publish_locked(key,record,TaskSpec{},manifest,{{file,0,hash.bytes,false,hash.sha256}},context);
         reader=artifacts.read_metadata_locked(record,"artifact");
         second=artifacts.read_metadata_locked(record,"artifact");
+        auto stale=identity;
+        ++stale.attempt_id;
+        check(!artifacts.pin_cache_source_locked(record,stale,0,0,hash) &&
+            !artifacts.pin_cache_source_locked(record,identity,0,1,hash) &&
+            !artifacts.pin_cache_source_locked(record,identity,0,0,{hash.bytes,std::string(64,'0')}),
+            "unmatched selected receipts acquired an ordinary output pin");
+        cache_source=artifacts.pin_cache_source_locked(record,identity,0,0,hash);
     }
+    check(cache_source && cache_source->publish(cache,*ticket),"selected output did not transfer to cache storage");
+    auto cache_read=cache.read(0);
+    check(cache_read && cache_read->path()!=file,"cache must own an independent immutable file");
     worker_detail::TaskRuntime reader_runtime;
     RemoteTask reader_task;reader_task.spec.identity=identity;
     auto reader_receipt=reader_runtime.admit_locked(reader_task,"reader-close",{false,false,false,true,{},1,1},
@@ -94,7 +108,12 @@ void artifact_lifecycle_contracts(const fs::path &root) {
     auto release=std::async(std::launch::async,[pin=std::move(second)]() mutable {pin.reset();});release.get();
     {
         std::lock_guard<std::mutex> lock(state);
-        check(!record->has_readers_locked() && released==2,"concurrent final reader did not release its pin");
+        check(record->has_readers_locked() && released==2,"normal reader release discarded the cache publication pin");
+    }
+    cache_source.reset();
+    {
+        std::lock_guard<std::mutex> lock(state);
+        check(!record->has_readers_locked() && released==3,"cache publication did not release its ordinary output pin");
     }
     worker_detail::ResultStore results(root/"results",state,serial,stopping,transport,
         [](const fs::path &,const ResultDescriptor &,uint64_t,const std::string &) -> std::shared_ptr<ResultCursor> {
@@ -126,6 +145,10 @@ void artifact_lifecycle_contracts(const fs::path &root) {
     }
     reader_receipt->artifacts.reset();reader_runtime.forget_cleaned_locked(key);reader_runtime.query_cleaned_locked("artifact");
     check(reader_runtime.close_query_locked("artifact"),"drained/deleted reader query did not confirm closure");
+    check(cache_read && fingerprint_local_file(cache_read->path()).sha256==hash.sha256 && !cache.retire(),
+        "ordinary attempt cleanup revoked a live cache lease or allowed premature cache removal");
+    cache_read.reset();
+    check(cache.retire(),"cache did not drain after the last independent reader released");
     results.renew(held,1000);
     auto retained=transport.acquire_local_artifact(held,hash.bytes);
     check(retained && fingerprint_local_file(retained->file).sha256==hash.sha256 && !fs::exists(job),

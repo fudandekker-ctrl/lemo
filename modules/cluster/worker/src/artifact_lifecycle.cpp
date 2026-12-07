@@ -1,6 +1,7 @@
 #include "artifact_lifecycle.hpp"
 #include "lemo/common/wire_text.hpp"
 #include "lemo/common/fingerprint.hpp"
+#include <algorithm>
 
 namespace lemo::worker_detail {
 namespace fs=std::filesystem;
@@ -25,6 +26,34 @@ void ArtifactLifecycle::release_reader(const Record &record,const std::string &q
         reader_released_(query,lock);
     } catch(...) { /* Original maintenance owner retains any failed cleanup. */ }
 }
+ArtifactLifecycle::CacheSource::CacheSource(TaskIdentity identity, fs::path path, FileFingerprint fingerprint)
+    : identity_(std::move(identity)), path_(std::move(path)), fingerprint_(std::move(fingerprint)) {}
+
+bool ArtifactLifecycle::CacheSource::publish(DiskCachePartitions &cache, const DiskCachePartitions::Ticket &ticket) const {
+    return cache.publish_selected(ticket, identity_, path_, fingerprint_);
+}
+
+std::unique_ptr<ArtifactLifecycle::CacheSource> ArtifactLifecycle::pin_cache_source_locked(const Record &record,
+        const TaskIdentity &identity, uint32_t port, uint32_t partition, const FileFingerprint &fingerprint) {
+    if (!record || record->cleanup_pending_locked() || !record->result_ ||
+        !(record->result_->identity == identity) || record->result_->table_output) return {};
+    const auto &outputs = record->result_->outputs;
+    const auto output = std::find_if(outputs.begin(), outputs.end(), [&](const auto &entry) {
+        return entry.port == port && entry.partition == partition;
+    });
+    if (output == outputs.end() || !output->uri.empty() || output->format != ShuffleFormat::Parquet ||
+        !output->parquet_parts.empty() || !output->bytes || output->bytes != fingerprint.bytes) return {};
+    const auto &block = record->output_blocks_.at(output - outputs.begin());
+    if (block.file.empty() || block.buffer || block.segmented || block.segments || block.offset ||
+        block.bytes != output->bytes || block.sha256.size() != 64 || block.sha256 != fingerprint.sha256) return {};
+
+    // Allocate first. Arming a MetadataRead before construction is complete
+    // would allow an allocation failure to reacquire the held Worker mutex.
+    auto source = std::unique_ptr<CacheSource>(new CacheSource(identity, block.file, fingerprint));
+    source->reading_ = read_metadata_locked(record, identity.query_id);
+    return source;
+}
+
 MaterializedShuffleBlock ArtifactLifecycle::output_block_locked(const Record &record,uint32_t index) const {
     return record->output_blocks_.at(index);
 }
