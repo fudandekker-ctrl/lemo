@@ -445,6 +445,50 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
     // apply in value positions too. Keep checked operands opaque throughout
     // a Boolean subtree without changing numeric Project optimization.
     scope.boolean_expression = scope.boolean_expression || expression->data_type()==d::LogicalType::BOOLEAN;
+    // Keep this recursive entry small. Only the matched expression family
+    // needs space for its native binding temporaries.
+    auto compiled = compile_scalar_and_string(expression, scope);
+    if (!compiled) compiled = compile_lambda_and_higher_order(expression, scope);
+    if (!compiled) compiled = compile_scalar_adapters(expression, scope);
+    if (!compiled) compiled = compile_arithmetic_and_predicates(expression, scope);
+    if (!compiled) compiled = compile_collection_and_conditional(expression, scope);
+    auto result = std::move(*compiled);
+    if (!result) {
+        // Only a root column or an outer lambda variable can reach this path.
+        // Capture it once in the immediate parent, chaining through any nested
+        // frames. Identity uses complete ExprId, never variable display names.
+        d::idx_t slot = scope.slots.size();
+        bool found = false;
+        for (const auto &capture : scope.captured) {
+            bool same = false;
+            if (auto reference = access.cast<const c::BoundReference>(expression)) {
+                auto other = access.cast<const c::BoundReference>(capture.source);
+                same = other && other->ordinal() == reference->ordinal();
+            } else if (auto variable = access.cast<const c::NamedLambdaVariable>(expression)) {
+                auto other = access.cast<const c::NamedLambdaVariable>(capture.source);
+                same = other && other->expr_id() == variable->expr_id();
+            }
+            if (same) {
+                if (!expression->data_type().EqualsIncludingCollation(capture.source->data_type()))
+                    throw std::invalid_argument("lambda capture type differs from lexical definition");
+                slot = capture.slot; found = true; break;
+            }
+        }
+        if (!found) {
+            if (!scope.parent) throw std::invalid_argument("lambda capture has no parent scope");
+            auto native = compile_bound(expression, *scope.parent);
+            scope.slots.push_back(native->GetReturnType());
+            scope.captured.push_back({expression, slot});
+            scope.native_captures.push_back(std::move(native));
+        }
+        result = d::make_uniq<d::BoundReferenceExpression>(expression->data_type(), slot);
+    }
+    if (!expression->data_type().EqualsIncludingCollation(result->GetReturnType())) throw std::invalid_argument("Catalyst expression type differs from native result");
+    return result;
+}
+CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_scalar_and_string(
+        const c::Expression::Ptr &expression, CompilationScope &scope) const {
+    auto access = execution::CurrentAccess::get();
     const auto compile_child = [&](const c::Expression::Ptr &child) { return compile_bound(child, scope); };
     d::unique_ptr<d::Expression> result;
     if (auto literal = access.cast<const c::Literal>(expression)) {
@@ -753,7 +797,18 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
                 node = arguments[reference.Index()]->Copy();
             });
         }
-    } else if (auto reference = access.cast<const c::BoundReference>(expression)) {
+    } else {
+        return std::nullopt;
+    }
+    return CompileMatch(std::move(result));
+}
+
+CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_lambda_and_higher_order(
+        const c::Expression::Ptr &expression, CompilationScope &scope) const {
+    auto access = execution::CurrentAccess::get();
+    const auto compile_child = [&](const c::Expression::Ptr &child) { return compile_bound(child, scope); };
+    d::unique_ptr<d::Expression> result;
+    if (auto reference = access.cast<const c::BoundReference>(expression)) {
         if (reference->ordinal() < 0 || static_cast<size_t>(reference->ordinal()) >= input_.size()) throw std::invalid_argument("Catalyst bound reference outside input layout");
         const auto &attribute = input_[static_cast<size_t>(reference->ordinal())];
         if (!reference->data_type().EqualsIncludingCollation(attribute->data_type())) throw std::invalid_argument("Catalyst bound reference type differs from input layout");
@@ -1148,7 +1203,18 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         d::vector<d::unique_ptr<d::Expression>> map_arguments;
         map_arguments.push_back(std::move(filtered));
         result = bind_native_scalar(connection_, "main", "map_from_entries", std::move(map_arguments));
-    } else if (auto nullif = access.cast<const c::NullIf>(expression)) {
+    } else {
+        return std::nullopt;
+    }
+    return CompileMatch(std::move(result));
+}
+
+CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_scalar_adapters(
+        const c::Expression::Ptr &expression, CompilationScope &scope) const {
+    auto access = execution::CurrentAccess::get();
+    const auto compile_child = [&](const c::Expression::Ptr &child) { return compile_bound(child, scope); };
+    d::unique_ptr<d::Expression> result;
+    if (auto nullif = access.cast<const c::NullIf>(expression)) {
         if(!nullif->resolved())throw std::invalid_argument("NULLIF requires an analyzed replacement");
         result=compile_child(nullif->replacement());
     } else if (auto attempt = access.cast<const c::TryArithmeticExpression>(expression)) {
@@ -1529,7 +1595,18 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         if (!body->GetReturnType().EqualsIncludingCollation(expression->data_type()))
             throw std::logic_error("native unary bitwise public result type changed");
         result = bind_native_lambda_invoke(connection_, compile_child(child), std::move(body));
-    } else if (auto last = access.cast<const c::LastDay>(expression)) {
+    } else {
+        return std::nullopt;
+    }
+    return CompileMatch(std::move(result));
+}
+
+CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_arithmetic_and_predicates(
+        const c::Expression::Ptr &expression, CompilationScope &scope) const {
+    auto access = execution::CurrentAccess::get();
+    const auto compile_child = [&](const c::Expression::Ptr &child) { return compile_bound(child, scope); };
+    d::unique_ptr<d::Expression> result;
+    if (auto last = access.cast<const c::LastDay>(expression)) {
         const auto type = last->child()->data_type();
         if (!last->resolved() || type != d::LogicalType::DATE || type.HasAlias() ||
                 type.HasExtensionInfo() || last->child()->type_annotations())
@@ -1879,7 +1956,18 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         if (!(rebound->native_binding() == cast->native_binding()))
             throw std::invalid_argument("Native cast properties changed since analysis");
         result = bind_native_cast(connection_, compile_child(cast->child()), cast->data_type(), cast->is_try_cast());
-    } else if (auto element = access.cast<const c::ElementAt>(expression)) {
+    } else {
+        return std::nullopt;
+    }
+    return CompileMatch(std::move(result));
+}
+
+CatalystExpressionCompiler::CompileMatch CatalystExpressionCompiler::compile_collection_and_conditional(
+        const c::Expression::Ptr &expression, CompilationScope &scope) const {
+    auto access = execution::CurrentAccess::get();
+    const auto compile_child = [&](const c::Expression::Ptr &child) { return compile_bound(child, scope); };
+    d::unique_ptr<d::Expression> result;
+    if (auto element = access.cast<const c::ElementAt>(expression)) {
         auto collection = compile_child(element->left());
         auto extraction = compile_child(element->right());
         result = bind_native_element_at(connection_, *element, std::move(collection), std::move(extraction), scope.slots);
@@ -2040,37 +2128,7 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         native->GetChildrenMutable().push_back(compile_child(expression->children()[0]));
         result = std::move(native);
     }
-    if (!result) {
-        // Only a root column or an outer lambda variable can reach this path.
-        // Capture it once in the immediate parent, chaining through any nested
-        // frames. Identity uses complete ExprId, never variable display names.
-        d::idx_t slot = scope.slots.size();
-        bool found = false;
-        for (const auto &capture : scope.captured) {
-            bool same = false;
-            if (auto reference = access.cast<const c::BoundReference>(expression)) {
-                auto other = access.cast<const c::BoundReference>(capture.source);
-                same = other && other->ordinal() == reference->ordinal();
-            } else if (auto variable = access.cast<const c::NamedLambdaVariable>(expression)) {
-                auto other = access.cast<const c::NamedLambdaVariable>(capture.source);
-                same = other && other->expr_id() == variable->expr_id();
-            }
-            if (same) {
-                if (!expression->data_type().EqualsIncludingCollation(capture.source->data_type()))
-                    throw std::invalid_argument("lambda capture type differs from lexical definition");
-                slot = capture.slot; found = true; break;
-            }
-        }
-        if (!found) {
-            if (!scope.parent) throw std::invalid_argument("lambda capture has no parent scope");
-            auto native = compile_bound(expression, *scope.parent);
-            scope.slots.push_back(native->GetReturnType());
-            scope.captured.push_back({expression, slot});
-            scope.native_captures.push_back(std::move(native));
-        }
-        result = d::make_uniq<d::BoundReferenceExpression>(expression->data_type(), slot);
-    }
-    if (!expression->data_type().EqualsIncludingCollation(result->GetReturnType())) throw std::invalid_argument("Catalyst expression type differs from native result");
-    return result;
+    return CompileMatch(std::move(result));
 }
+
 } // namespace lemo

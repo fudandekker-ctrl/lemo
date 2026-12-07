@@ -202,6 +202,16 @@ void coercion_and_restore(Fixture &f){
     Fixture consumer;check(frozen->fast_equals(*binary(consumer,Kind::Add,number(2),number(3)))&&consumer.compiler.evaluate_constant(frozen)==d::Value::INTEGER(5),"binary structural identity and cross-instance restore");
     auto setting=consumer.connection.Query("SET dialect_compatibility_mode='spark'");check(!setting->HasError(),"binary dialect fixture");rejects([&]{lemo::restore_native_binary_arithmetic(consumer.connection,static_cast<const c::BinaryArithmetic &>(*frozen));},"dialect mismatch");
 }
+void nested_arithmetic_and_casts(Fixture &f) {
+    Expr nested_casts = number(1);
+    for (int i = 0; i < 12; ++i) {
+        auto incremented = binary(f, Kind::Add, nested_casts, number(1));
+        auto widened = f.compiler.bind_cast(planning_node<c::Cast>(incremented, d::LogicalType::BIGINT));
+        nested_casts = f.compiler.bind_cast(planning_node<c::Cast>(widened, d::LogicalType::INTEGER));
+    }
+    check(f.compiler.evaluate_constant(nested_casts) == d::Value::INTEGER(13),
+          "deep arithmetic and cast compilation preserves the result");
+}
 void canonical_contracts(Fixture &f){
     auto a=attr("a",false),b=attr("b",false),c1=attr("c",false);
     for(auto kind:{Kind::Add,Kind::Multiply})for(int threshold:{1,3,10}){
@@ -354,4 +364,31 @@ void string_literal_native_task(Fixture &f) {
     }
 }
 } // namespace
-int main(){try{e::PlanningHeapHost host;host.invoke([](e::PlanningOwnerAccess &){Fixture f;matrix(f);coercion_and_restore(f);canonical_contracts(f);native_reassociation_counterexamples(f);checked_predicate_domain(f);integral_division_native_task(f);division_native_task(f);string_promotion_native_task(f);ansi_string_promotion_native_task(f);string_literal_native_task(f);});host.close();std::cout<<"Native binary arithmetic source contracts and Task matrix passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(int argc, char **argv) {
+    try {
+        const bool nested_only = argc == 2 && std::string(argv[1]) == "--nested-arithmetic";
+        if (argc != 1 && !nested_only)
+            throw std::invalid_argument("expected --nested-arithmetic or no arguments");
+        e::PlanningHeapHost host;
+        host.invoke([nested_only](e::PlanningOwnerAccess &) {
+            Fixture f;
+            nested_arithmetic_and_casts(f);
+            if (nested_only) return;
+            matrix(f);
+            coercion_and_restore(f);
+            canonical_contracts(f);
+            native_reassociation_counterexamples(f);
+            checked_predicate_domain(f);
+            integral_division_native_task(f);
+            division_native_task(f);
+            string_promotion_native_task(f);
+            ansi_string_promotion_native_task(f);
+            string_literal_native_task(f);
+        });
+        host.close();
+        std::cout << "Native binary arithmetic tests passed\n";
+    } catch (const std::exception &error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}
