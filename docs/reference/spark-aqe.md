@@ -1022,7 +1022,7 @@ with_new_plan/普通 child 复制保留结果、广播及原 ExprId，创建新�
 
 
 <a id="adaptive-replanning-core-translation"></a>
-### AQE 核心重规划方法组（已翻译，事件循环/生产安装未接、未验证）
+### AQE 核心重规划方法组（原翻译批次；当前接线见控制链复核）
 
 优先级已按用户要求转向首次真实重规划核心，暂停扩展 DPP 依赖；DPP/TableCache 仍属于完整 AQE 的待办。起点 `1c37aac29` 工作区干净，先同步核对的 `origin/develop-spark` / `4dabacfa55db26ccebc2d05791817aab14ca9f80`，期间保护本轮修改后同步并恢复。固定上游 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`，实际核读 [AdaptiveSparkPlanExec.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/AdaptiveSparkPlanExec.scala):275–390、759–844 的完成后处理/采用与三方法、costing.scala、simpleCosting.scala、InvalidAQEPlanException.scala，以及 AdaptiveQueryExecSuite.scala:658 起成本增加拒绝、2385 起 SPARK-35794 自定义成本主题、3140 起 test evaluator。未运行 JVM suite。源码 cost 文件实际为 costing.scala，不以此前 CostEvaluator.scala 路径未找到推断上游缺实现。
 
@@ -1051,7 +1051,7 @@ with_new_plan/普通 child 复制保留结果、广播及原 ExprId，创建新�
 
 
 <a id="adaptive-stage-event-processing"></a>
-### AQE 阶段事件推进（已翻译并接核心方法，生产回调/安装未接、未验证）
+### AQE 阶段事件推进（原翻译批次；当前接线见控制链复核）
 
 **范围与源码对应。** 在保留前一方法组未提交修改后，同步 `origin/develop-spark` 至 `ecfa08ae2` 并恢复，未改其它 worktree。本切片沿同一 AdaptiveSparkPlanExec 推进提交、完成批次、失败取消及下一次 createQueryStages。固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`，实际核读 AdaptiveSparkPlanExec.scala:290–380、879–907、969–979，QueryExecutionErrors.scala:1935 的多失败构造及 error-conditions.json 的 `_LEGACY_ERROR_TEMP_2235`；对照 AdaptiveQueryExecSuite 的 SPARK-30291 eager failure 和 SPARK-33933 Broadcast 优先主题。未运行上游测试。
 
@@ -1782,3 +1782,75 @@ NativeSourceReplanPrefix.registry_bindings 只在原规划 owner 借用这些见
 **断言依据与验证边界。** AggregatingAccumulatorSuite 的空聚合、copy/reset/setState、重复 merge 追加和 Task/DAGScheduler 的计数合同作为独立依据。[native_rdd_test](../../modules/engine/duckdb/tests/native_rdd_test.cpp)增加真实 Range 流水线在规划 heap 关闭后的 count=6/sum=15/avg=2.5、组合结果、属性透传、全 NULL 与空默认值、copy/reset/重复 merge、版本冲突、编译连接/source port 隔离、定义拒绝及上游指标/有限 Limit 拒绝；[native_rdd_execution_test](../../modules/query/integration/tests/native_rdd_execution_test.cpp)增加固定含 NULL/重复输入的 count=6/sum=90/avg=22.5、本地 Task103/legacy/protobuf 往返、重复投递/成功重算/ResultTask 身份及注册 Worker 完成链；[task_context_test](../../modules/query/rdd/tests/task_context_test.cpp)增加成功前不可见、失败/取消不可收集和封存后拒绝写入。task_result_metadata_test另补 typed metadata 的 zero 指标身份往返。以上均为已写但未运行的断言；缓存/子查询与同名覆盖需后续运行验收补证。未执行编译、runner 列表、注册检查、文档/模块检查或测试。
 
 合并交互断言另在 [native_aqe_rdd_execution_test](../../modules/query/integration/tests/native_aqe_rdd_execution_test.cpp)核对临时重规划编译器对 CollectMetrics 身份交接缺口的明确拒绝；该断言未运行。
+
+
+<a id="aqe-control-chain-audit-20261207"></a>
+### 第五包默认控制链及恢复覆盖复核（2026-12-07）
+
+本轮静态阅读当前Spark默认链及已有断言，未编译、运行、核验历史报告或重新审计完整固定上游AQE源码。原翻译批次中的“控制器/事件/安装未接”须按下面已接的限定native路径解释，其余策略/输入域不能因此升级为已支持。
+
+| 环节 | 实际调用与状态边界 | 已有覆盖与剩余范围 |
+|---|---|---|
+| 物化完成 | AdaptiveSparkPlanExec.process_materialization_events drain实际事件，忽略退休outcome，发布成功/失败，错误进入cleanup；无pending replan时调用replan_and_adopt | query_stage_test已有Stage identity、成功/失败与阶段替换断言；网络场景覆盖选中输出/generation。未认证任意外部provider。 |
+| 重规划与成本接纳 | replace stages→re_optimize→cost evaluator；更低成本或成本相同但结构不同才候选接纳，结构相等不因指针不同重规划 | query_stage_test覆盖更低/同成本、结构相等、真实planner错误传播；这属于现有Spark式cost合同，不能宣称已校准网络/CPU/内存收益。 |
+| 候选等待安装 | native source defer pending PP/LP，installed回执前保持原executed plan；awaiting_plan_admission停止action推进，stage reuse另核实际registry/cache身份 | 原controller/Session/registry测试与网络拒绝场景继续复用；候选生成不等于已发布。 |
+| Worker准入与图安装 | Coordinator的source prepare回调捕获exact active base，AdaptivePlanState.prepare_source_revision核实际materialization并调用admit/validate；install_candidate后才finish_source_revision回执 | 新图回执后重新开始原DAG遍历；普通read/rejection先完成同Stage fence再派发。源码不另建调度/输出权威。 |
+| native采用与继续 | native revision finish核exact pending base/proposed；成功后重验input、安装registry及broadcast binding并bind candidate；resume_reoptimized_plan(true)才采用PP/LP，false保旧计划 | registry/LP/PP/实际图必须同一修订；提交后input失效报安装失败，不执行不匹配旧PP。未完整重审多对象异常原子性。 |
+| 广播、连续修订与恢复 | source_broadcast_join_replan已有八mode，包括关闭AQE、接纳/拒绝、广播丢失修复、第二修订及live Broadcast保留/拒绝；另有source recovery与PG安装取消/abort场景 | 已读断言，不代表当前制品运行通过；不能外推skew/mapper-split/local-read/DPP等独立能力。 |
+
+定位依据为 [ASPE](../../modules/query/execution/src/adaptive/adaptive_spark_plan_exec.cpp)、[native controller](../../modules/query/integration/src/native_adaptive_spark_plan.cpp)、[revision driver](../../modules/query/integration/src/native_coalesced_revision.cpp)、[Coordinator](../../modules/query/runtime/master/src/query/coordinator.cpp)、[控制器夹具](../../modules/query/execution/tests/query_stage_test.cpp)及[网络夹具](../../modules/query/integration/tests/native_aqe_rdd_execution_test.cpp)。PG shared branches的安装前取消、提交后取消、abort及Result保留/丢失沿原scripts/pg_spark_aqe.py和正式runner入口维护。
+
+**第五包首轮出口。** 当前限定控制主链和恢复已有接线及断言，本轮没有确认可直接修复的主链缺陷。父AQE完整验收保留，原历史标题不再代表当前限定source路径全部未接。下一项按coalesce、动态Join、skew、local read、reuse、DPP逐策略核实际默认安装、规格→RDD/Task消费者及已有错误/关闭场景，先形成可执行策略矩阵，再确定首个确认缺口。已完成广播/连续修订网络场景直接复用，不因未运行本轮测试重复新增。
+
+
+<a id="aqe-strategy-consumer-matrix"></a>
+### 第五包策略→规格→消费者矩阵（2026-12-07）
+
+本次读 AQEOptimizer.default batches、ASPE.query_stage_optimizer_rules/query_stage_preparation_rules、NativeReadSession.adaptive_optimizer_inputs、prepared services、source revision driver、source replan和实际Join/RDD资格，另读query_stage_test与native_aqe_rdd_execution_test相关断言。未运行/核验报告，未重审完整固定上游算法。规则默认装配、表达式/规格可构造、native执行准入和运行验证各自记录。
+
+| 策略 | 默认规则/服务 | native规格及消费者 | 当前工作边界 |
+|---|---|---|---|
+| coalesce | ASPE默认阶段优化组含CoalesceShufflePartitions，真实scheduler parallelism与SQLConf供给已有 | prepared services接受完整普通reducer序列或一个完整输入组；source driver消费连续完整CoalescedPartitionSpec区间。已有单Hash、链式Hash/共享图、空结果、关闭及PG Portal断言 | 限定接线已有，不能外推任意多组prepared read；读取布局的实际发布域/完整覆盖继续逐域核对。 |
+| 动态Join | AQEOptimizer含DynamicJoinSelection，Session供同一native sentinel和统计；候选沿Planner/原后缀lowering | 广播build及Result替换、拒绝、输出丢失修复、第二次改写/live Broadcast保留已有网络断言 | 复用八mode见证，不重复实现controller或broadcast；全部Join类型/算法与性能效果未由此认证。 |
+| skew Join / Rebalance | OptimizeSkewedJoin在准备组，OptimizeSkewInRebalancePartitions在阶段优化组 | partition spec/范围描述存在；ordinary NativeJoinPlanningRDD仍要求!is_skew_join，prepared services只接Coalesced规格 | 规则已装配但native mapper/split及paired输入尚有资格缺口，不能仅开配置就声明执行支持。 |
+| local read | OptimizeShuffleWithLocalRead已装入阶段优化组，已有规则级规格/计数断言 | source compiler可把各spec转成map×reducer范围；prepared read及普通Join消费者仍限定Coalesced/完整桶路径 | 范围转换不是Task发布与恢复证明。需要逐入口核合法本地/mapper读域与Task输入，保原保守候选拒绝。 |
+| Stage/Exchange reuse | source registry/cache实际身份、pending reuse选择及安装回执已有；普通Exchange reuse另按其开关 | 缓存命中要认证实际producer/输出映射和当前registry；连续修订保已物化Broadcast已有场景 | 复用限定生产链与原测试；未知来源/失效代际不按canonical名直接取得执行资格。 |
+| adaptive subquery reuse | ASPE阶段优化组已有ReuseAdaptiveSubquery，context cache及原规则消费者已有 | native batch profile明确拒绝subquery_reuse安装；不能从规则/缓存存在推导通用native子查询执行接通 | 后续先核实际host/producer与默认profile交接，保原必要scalar准备独立路径。 |
+| DPP | PlanAdaptiveDynamicPruningFilters在默认阶段优化组，原规划模块已有 | native标量子查询、广播及scan准入各有独立合同；本轮未追完整DPP广播子查询到实际connector scan的消费 | 标为待核实，不能把基本scalar/广播支持算作DPP已闭合，也不凭缺本轮证据认定无实现。 |
+
+定位入口为 [ASPE默认组](../../modules/query/execution/src/adaptive/adaptive_spark_plan_exec.cpp)、[AQEOptimizer](../../modules/query/execution/src/adaptive/aqe_optimizer.cpp)、[Session供给](../../modules/query/integration/src/native_read_session.cpp)、[prepared读域](../../modules/query/integration/src/native_read_adaptive_preparations.cpp)、[source driver](../../modules/query/integration/src/native_coalesced_revision.cpp)、[规格范围捕获](../../modules/query/integration/src/native_source_replan.cpp)和[普通Join资格](../../modules/query/spark_task/src/native_rdd_planning.cpp)。本页旧节“规则默认未安装”的标题若指通用ASPE装配已不完整；其native消费者/输入域未接部分仍保留，具体判断以本矩阵限定范围和原owner源码依据为准。
+
+<a id="aqe-mapper-split-consumers"></a>
+#### mapper/split 执行消费者核查
+
+四种规格的值复制与半开 map×reducer 范围校验已在 [ShufflePartitionSpec](../../modules/query/execution/include/lemo/execution/shuffle_partition_spec.hpp) 实现。固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [ShuffledRowRDD.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/ShuffledRowRDD.scala) 实读 getPartitions、getPreferredLocations、compute，四类规格分别传递原 mapper/reducer 坐标给 Shuffle reader。Lemo 用 Worker EP 承载数据执行，保留选中 Attempt/generation 权威。本轮未读到上游对应测试，未复核完整 FetchFailed 链，不能据此宣称完整迁移。
+
+| 交接 | 当前源码事实 | 已确认边界 |
+|---|---|---|
+| 规格→普通 RDD | NativeShuffledPlanningRDD 把 specs 复制给 [NativeShuffledRDD](../../modules/query/spark_task/src/native_rdd_core.cpp)；其构造和分区要求完整连续 Coalesced reducer 覆盖 | mapper/split 在普通 RDD 构造即不合格，并非只差配置 |
+| 规格→选中输出切片 | [NativeAQEShuffleReadRDD](../../modules/query/integration/src/native_aqe_shuffle_read.cpp) 可为四类规格生成分区，generation.select 根据实际 mapper slots 选择 producer 身份和 reducer 文件；撤销后拒绝消费 | compute 明确要求现有 Worker EP lowering，preferred locations 亦要求真实位置 tracker；切片存在不等于 Task 已执行，也不能承诺本地放置 |
+| source 候选→Task 读域 | [source replay](../../modules/query/integration/src/native_source_replan_reads.cpp) 的 ordinary_boundaries 对非 Coalesced 显式抛 UnsupportedQueryExecutionPath；仅完整普通覆盖及当前统计证明的空桶补齐进入 replay | 此处是 source 路径明确缺失的消费者。不能删检查后直接把 mapper 范围当 reducer 边界 |
+| Task 修改→输出布局 | [native replay](../../modules/query/adaptive/native/src/shuffle_reads.cpp) 按已认证 read group 的 reducer boundaries 合并 Task，并保护 retained prefix；已有 map 子域重绑定检查 | 现有协议/矩形完整性工具不等于任意 mapper 子域的 Task、下游布局和恢复已接通；需逐个能力证明 |
+| 双输入 Join | [Join 资格](../../modules/query/spark_task/src/native_rdd_planning.cpp) 要求两侧完整连续 reducer 覆盖、相同区间，并限制普通非 skew Join；[布局工具](../../modules/query/plan/include/lemo/plan/shuffle_read_layout.hpp) 已有 complete_shuffle_join_layout | paired 笛卡尔覆盖与允许拆分侧已有数值证明工具；尚未由此证明生产 Join 消费/发布接线，不能把单侧完整性用于 skew 配对 |
+| 准入、安装、恢复 | prepared services 仅准普通桶或一个完整组；coalesced revision driver 只接连续完整 Coalesced；source replay 也保守拒绝 mapper/split | 当前安装/拒绝和 generation 失效链可复用；尚无本轮核实的 mapper/split Task 安装后丢失修复证据 |
+
+已有 native_aqe_rdd_execution_test 的非连续 mapper TaskId 场景，证明当前 coalesce 后 selected_inputs 使用已接纳 mapper 域并仍认证原 lowering dependency；该断言不能算作 PartialMapper/PartialReducer 执行验收。本轮只读相关断言，未运行。
+
+<a id="aqe-local-read-minimal-design"></a>
+#### 单输入 local read 最小方案
+
+本节为方案，尚未实施。首批限定一个已物化 Shuffle 输入、无必需分布或顺序、直接产出 Result 的未执行 RowLocal 后缀。资格须同时查实际 PP、RDD、fragment 和消费要求，不能只凭 RowLocal 枚举。保留公开 Schema、ExprId、NULL 性及结果多重集。Join、聚合、Window、Limit/TopN、表写入及后续 Shuffle 保持独立范围。只消费原规则合法产出的 PartialMapperPartitionSpec / CoalescedMapperPartitionSpec，不新增并行度策略。
+
+**固定上游依据。** 实读固定 Spark 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 OptimizeShuffleWithLocalRead.scala，以及 [AdaptiveQueryExecSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala) 中复用 coalesced/default 并行度、SPARK-35650 local read 和 SPARK-33494 用户 repartition 边界。保留原规则的 Shuffle origin、Single 排除、并行度算法与物理要求校验。未运行上游测试，未审完上游恢复套件。Lemo 仍由 Worker DuckDB 执行；实际本地放置和性能收益须另有 tracker/调度及测量证据。
+
+| 交付部分 | 最小改动与不变量 |
+|---|---|
+| 编译期请求 | SourceShuffleReadBoundaries 目前只表达 reducer 边界；沿 compilation/adaptive 增加不可变 mapper 矩形请求及实际 Stage/read group/occurrence 绑定。不能把 mapper 坐标塞入 reducer 数组。此为编译期接口扩展，实施前确认范围；沿用现有 Worker wire、执行阶段和状态权威 |
+| 完整读域 | complete_shuffle_read_layout 证明所有非空 map×reducer 单元恰好一次覆盖。拒绝越界、重复、遗漏和不支持的混合规格。slot 映射当前 producer 的 Task-ID 排序域，anchor 使用真实 TaskId；分别认证原 lowering mapper 数和已接纳 mapper 域 |
+| RDD 与 Task | 复用 NativeAQEShuffleReadRDD 的不可变 specs、分区及 generation 切片能力，保留普通 NativeShuffledRDD 的完整桶合同。从真实 row-local 模板生成每个 spec 的 Task，使用现有 SharedShuffleRead 的 map_begin/map_end/bucket_end 和 producer.partition；核至少一个真实默认候选可达生产消费者，不能只加孤立 helper |
+| Result 与属性 | 同步重建 Task、Result 分区、validation、native_job 与 PP/RDD 分区数证据。不冒用原 reducer Hash 保证，也不随意覆盖 Spark 已证明可保留的上游分区属性 |
+| 安装与恢复 | 复用 exact base/source/pending 和 Coordinator 回执，只改未执行后缀，保 producer/retained prefix/选中 Attempt。逐段核共享输入解析、FetchFailed 精确块身份、补算后 generation 重绑定、取消及旧回执围栏。不支持候选保留旧计划；身份损坏仍报错。需要改变核心恢复语义时先讨论 |
+
+现有 prefix merge 明确只接完整 provisional map 域，所以 mapper 请求应在导入实际 source 域后回放，不能把部分 provisional 范围按总数缩放。SharedShuffleRead 与 PlanShuffleDomains 已有 mapper 坐标/anchor 校验，尚不能据此宣称 Worker 与所有恢复消费者已验证。实际本地位置偏好继续独立，不作为本包完成条件。
+
+**实施及验证出口。** 同一行为包内完成编译期请求、资格证明、Task/Result 改写、source 准入、已有夹具及独立源码审查，不能先单独放开门禁。扩展 native_aqe_rdd_execution_test 的真实 source/Worker 场景，分别触发 advisory parallelism 大于等于和小于 mapper 数两类规格，核 Task 声明及独立 DuckDB 多重集结果；覆盖 NULL/重复、空桶、零 mapper 原路径、非连续 TaskId、关闭规则、用户 repartition 不适用、非法覆盖、安装拒绝、选中输出丢失修复、取消和第二修订。若真实默认候选无法到达限定后缀，先报告入口依据和最小范围调整。本轮仅形成方案和更新记录，未新增断言、编译或运行；完整运行验收待后续授权。
