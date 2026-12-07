@@ -39,7 +39,7 @@
 #include "lemo/execution/joins/broadcast_hash_join_exec.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "lemo/plan/shared_shuffle.hpp"
-#include "lemo/cli/query_planning.hpp"
+#include "lemo/cli/planning_runtime_bootstrap.hpp"
 #include "lemo/adaptive/native_planning.hpp"
 #include "lemo/compilation/table_output.hpp"
 #include "lemo/adaptive/materialization.hpp"

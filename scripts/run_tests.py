@@ -105,7 +105,7 @@ def select_tests(commands, tiers, suite, names, metadata_names=None):
         if optional not in names:
             main.discard(optional)
     auxiliary = {name for name, (tier, _) in AUXILIARY.items() if suite == 'all' or suite == tier}
-    for optional in ('hdfs_native', 'hdfs_result_contract', 'iceberg_partition_overwrite_hdfs_real', 'iceberg_upload_inode_hdfs_real', 'pg_hdfs_iceberg_real', 'pg_hdfs_iceberg_partition_overwrite_real', 'pg_hdfs_iceberg_partition_overwrite_types_real', 'pg_iceberg_partition_overwrite_types', 'pg_iceberg_rewrite_partition_types', 'pg_hdfs_iceberg_rewrite_files_real', 'pg_hdfs_iceberg_rewrite_partition_files_real', 'pg_hdfs_iceberg_auto_rewrite_real', 'pg_hdfs_iceberg_auto_rewrite_unsealed_real', 'pg_hdfs_iceberg_auto_rewrite_before_handoff_real', 'pg_hdfs_iceberg_auto_rewrite_before_begin_real', 'pg_hdfs_iceberg_auto_rewrite_worker_proof_real', 'pg_hdfs_iceberg_native_crash_real', 'pg_hdfs_iceberg_native_unpartitioned_crash_real', 'pg_hdfs_iceberg_sql_ddl_real'):
+    for optional in ('iceberg_partition_overwrite_hdfs_real', 'iceberg_upload_inode_hdfs_real', 'pg_hdfs_iceberg_real', 'pg_hdfs_iceberg_partition_overwrite_real', 'pg_hdfs_iceberg_partition_overwrite_types_real', 'pg_iceberg_partition_overwrite_types', 'pg_iceberg_rewrite_partition_types', 'pg_hdfs_iceberg_rewrite_files_real', 'pg_hdfs_iceberg_rewrite_partition_files_real', 'pg_hdfs_iceberg_auto_rewrite_real', 'pg_hdfs_iceberg_auto_rewrite_unsealed_real', 'pg_hdfs_iceberg_auto_rewrite_before_handoff_real', 'pg_hdfs_iceberg_auto_rewrite_before_begin_real', 'pg_hdfs_iceberg_auto_rewrite_worker_proof_real', 'pg_hdfs_iceberg_native_crash_real', 'pg_hdfs_iceberg_native_unpartitioned_crash_real', 'pg_hdfs_iceberg_sql_ddl_real'):
         if not names or optional not in names:
             main.discard(optional)
     for remote in ('compiler_cache_remote', 'membership_remote', 'membership_process_remote', 'scheduler_process_remote', 'scheduler_remote', 'tpcds_remote', 'duckdb_initialization', 's3_cancel_remote', 'hdfs_results_remote', 'hdfs_results_performance', 'hdfspp_contract', 'hdfs_writer_contract'):
@@ -145,10 +145,8 @@ def features_for(selection, commands, prepare_targets=()):
                 features.add(feature)
         if name.startswith('pg_hdfs_iceberg_') and name.endswith('_real') and '--webhdfs-read' not in body:
             features.update({'hdfspp', 'hdfs_writer', 'metadata_hdfs'})
-    if {'hdfs_result_contract', 'iceberg_upload_inode_hdfs_real', 'pg_hdfs_iceberg_native_crash_real'} & set(selection['main']):
+    if {'iceberg_upload_inode_hdfs_real', 'pg_hdfs_iceberg_native_crash_real'} & set(selection['main']):
         features.update({'native', 'hdfs_writer'})
-    if 'hdfs_native' in selection['main']:
-        features.update({'native', 'hdfspp', 'python'})
     if 'hdfs_writer_contract' in selection['auxiliary']:
         features.update({'native', 'hdfs_writer'})
     if 'hdfspp_contract' in selection['auxiliary']:
@@ -299,7 +297,6 @@ def parser():
     result.add_argument('--nightly-prepared', type=Path, help='Use an explicitly prepared nightly directory without compilation')
     result.add_argument('--nightly-deployment', type=Path, help='Installed environment returned by install_deploy.py; test without building or deploying')
     result.add_argument('--nightly-site', type=Path, help='Site configuration shared by build/package and installation')
-    result.add_argument('--planning-engine', choices=['spark', 'duckdb'], help='Planning path installed in this environment')
     result.add_argument('--worker-count', type=positive, help='Number of Workers to install; defaults to the site configuration')
     result.add_argument('--cleanup-deployment', action='store_true', help='Release the selected installed environment without executing SQL')
     result.add_argument('--nightly-check-tests', nargs='+', metavar='TEST', help='Select remote native tests: prepare-only builds; execute-only runs; check-only validates readiness without compilation')
@@ -905,7 +902,7 @@ def _main(args):
     if args.cleanup_deployment and (not args.nightly_deployment or args.prepare_only or args.deploy_only):
         print('--cleanup-deployment requires a deployed environment and cannot build or deploy', file=sys.stderr)
         return 2
-    if (args.nightly_site or args.nightly_deployment or args.planning_engine or args.worker_count) and not (
+    if (args.nightly_site or args.nightly_deployment or args.worker_count) and not (
             args.nightly or args.tpcds_lemo_once or args.tpcds_trace):
         print('nightly site/deployment/planning/worker options require a built-in SQL workflow', file=sys.stderr)
         return 2

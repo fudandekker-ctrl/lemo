@@ -16,7 +16,7 @@
 
 PG 在 analyze/rewrite 后交付 NativeQuery 和独立 SourceBinding，保留权限、参数、缓存、Describe 与 Portal。DuckDB 提供函数、类型和表达式语义绑定及 Worker 局部计算；全局关系与分布式选择归 C++ Spark 链。通用 transport、调度器和 PG core 不依赖 DuckDB 内部类。
 
-显式 `--planning-engine duckdb` 对普通查询和写入输入选择既有 DuckDB QueryNode/Binder/Planner/Optimizer 兼容链；不在 Spark 能力拒绝后自动切换。Describe 和写目标准备仍可调用固定 DuckDB 分析／定型服务，不因此取得全局查询规划权威。
+普通查询和写入输入统一使用 C++ Spark 规划。Describe 和写目标准备仍可调用固定 DuckDB 分析／定型服务，不因此取得全局查询规划权威。
 
 <a id="2-总体链路与职责"></a>
 ## 总体链路与职责

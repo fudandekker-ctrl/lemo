@@ -90,8 +90,6 @@ def digest(path):
 def site_config(path=None):
     site = read(path or os.environ.get('LEMO_NIGHTLY_SITE', DEFAULT_SITE))
     site.setdefault('downloads_dir', site['remote_parent'] + '/lemo-downloads')
-    if site.get('planning_engine', 'duckdb') not in ('spark', 'duckdb'):
-        raise ValueError('planning_engine must be spark or duckdb')
     for key in ('spark_baseline_allow_build_image_difference', 'spark_baseline_allow_cpu_affinity_difference'):
         if type(site.get(key, False)) is not bool:
             raise ValueError(key + ' must be boolean')
@@ -488,15 +486,14 @@ def make_config(root,site,directory,run_id,source_sha,facts):
                            'AQE on; 16 partitions; 300s query/task budget; exact numeric and duplicate-sensitive comparison; ORDER BY ties accepted only when proven',
                            'DuckDB 2.0.0 same-file oracle; no numerical tolerance; failed attempts explicitly counted'],
               'cohorts':read(root/'scripts/nightly/cohorts.json'),
-              'planning_engine':site.get('planning_engine', 'duckdb')}
+              'planning_engine':'spark'}
     if site.get('hdfs_dataset'):
         metadata['series'] = 'sf10-hdfs-single-host-dynamic-resources-v1'
         metadata['environment']['hdfs_rpc_endpoint'] = facts['hdfs_rpc_endpoint']
         metadata['dataset'].update(path=site['hdfs_dataset']['prefix'], oracle_path=site['dataset'])
         metadata['procedure'][1] = 'lemo and Spark scan fixed HDFS files; local oracle copy and SQL hashes verified'
-    if metadata['planning_engine'] == 'spark':
-        metadata['series'] += '-spark-planning'
-        metadata['procedure'].append('lemo uses the C++ Spark planning engine; unsupported SQL fails without fallback')
+    metadata['series'] += '-spark-planning'
+    metadata['procedure'].append('lemo uses the C++ Spark planning engine; unsupported SQL fails without fallback')
     return {'output':str(directory.relative_to(root)),'driver':'builtin-nightly',
             'main_commit':subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip(),
             'source_sha256':source_sha,'queries':list(range(1,100)),'rounds':[0,1,2,3],
@@ -788,8 +785,7 @@ class Deployment:
         container_env = {key: value for key, value in env.items()
                          if not key.startswith(('LEMO_',))}
         runtime_filter = config.get('runtime_filter')
-        options = {'--planning-engine': site.get('planning_engine', 'duckdb'),
-                   '--aqe': 'off' if runtime_filter is not None else 'on',
+        options = {'--aqe': 'off' if runtime_filter is not None else 'on',
                    '--task-timeout-ms': 300000, '--admission-timeout-ms': 300000}
         if runtime_filter is not None:
             options['--native-optimizer-rule'] = 'runtime-filter=' + runtime_filter

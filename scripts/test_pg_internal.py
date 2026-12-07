@@ -303,7 +303,7 @@ def main():
             client.read_until(b'Z')
             query(insert)
             assert client.tags == ['INSERT 0 3'], client.tags
-            # The omitted planning-engine option must use the default Spark
+            # The production compiler must produce the Spark
             # compiler and complete its native table action before TM commit.
             assert_native_table_handoff(root / 'master')
             assert query('SHOW lemo.session_last_query_id')[0][0].startswith('q-')

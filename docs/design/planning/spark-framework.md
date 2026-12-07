@@ -332,7 +332,6 @@ AQE拥有后续计划的策略修订；既有运行时继续拥有Task/Attempt�
 | plan/、physical_*、typed_execution | 在现有归属增加 LP/表达式；复用 PP 属性、prepare 和校验 |
 | native_planning/query/analysis/physical | 全局 QueryNode→Optimizer→LP 选择退役；收敛为语义绑定和原生 lowering |
 | optimizer/ | owned LP 规则、统计/CBO与策略；迁移已有 Join/Hash/Exchange/runtime-filter 机制 |
-| cli/query_planning.cpp | 仅组合阶段和附件，不成为规则所有者 |
 | master/planning/与 recovery/ | 保留 RDD/Stage/物化/安装，替换 DuckDB 树形识别的 AQE 模板 |
 | worker/、executor/、shuffle | 保留原生计算与批次/发布，补新合同和版本校验 |
 | Catalog/transaction/表适配 | 保留固定读取和提交；不转移 Worker 写入与元信息提交权威 |

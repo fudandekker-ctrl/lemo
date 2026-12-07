@@ -2,7 +2,7 @@
 #include "../../../../tests/registered_cluster_fixture.hpp"
 #include "lemo/master/task_scheduler.hpp"
 #include "../../../../tests/native_sort_aggregate_fixture.hpp"
-#include "lemo/cli/query_planning.hpp"
+#include "lemo/cli/planning_runtime_bootstrap.hpp"
 #include "lemo/worker/server.hpp"
 #include "lemo/query/native_job.hpp"
 #include "lemo/scheduler/job_listener.hpp"

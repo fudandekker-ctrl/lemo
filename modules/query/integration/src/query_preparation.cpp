@@ -1,7 +1,6 @@
 #include "lemo/cli/query_preparation.hpp"
 #include "lemo/cli/fixed_sources.hpp"
 #include "lemo/cli/metadata_read_scope.hpp"
-#include "lemo/cli/query_compilation.hpp"
 #include "lemo/cli/sql_execution.hpp"
 #include "lemo/cli/native_read_planning.hpp"
 #include "lemo/query/query_error.hpp"
@@ -11,7 +10,6 @@
 
 namespace lemo {
 namespace {
-using PlanningEngine = QueryPlanningEngine;
 void require(bool ok, const std::string &message) {
     if (!ok) throw std::invalid_argument(message);
 }
@@ -38,8 +36,7 @@ FixedQuerySources::FixedQuerySources(FixedSourceResolver resolve,
             iceberg_partition_pruning, iceberg_join_partition_pruning]
         (const lemo::NativeQuery &plan, const std::string &principal, lemo::SourceAccess access,
          const lemo::PlanningCheck &check_cancelled, const std::shared_ptr<lemo::MetadataReadScope> &scope,
-         std::optional<lemo::MetadataIntegerEquality> delete_equality, bool master_scan,
-         lemo::PartitionFileSelectors *selectors) {
+         std::optional<lemo::MetadataIntegerEquality> delete_equality, bool master_scan) {
 
                 if(check_cancelled)check_cancelled();
                 authorize(principal);
@@ -53,15 +50,14 @@ FixedQuerySources::FixedQuerySources(FixedSourceResolver resolve,
                     const auto pruning = per_source.find(name);
                     return resolve(name,snapshot,access,scope,snapshot ? equality : std::nullopt,master_scan,
                                    pruning == per_source.end() ? no_partitions : pruning->second,
-                                   iceberg_partition_pruning ? selectors : nullptr,check_cancelled);
+                                   nullptr,check_cancelled);
                 },check_cancelled);
         }) {}
 
 TableCatalog FixedQuerySources::operator()(const NativeQuery &plan, const std::string &principal,
     SourceAccess access, const PlanningCheck &check_cancelled, const std::shared_ptr<MetadataReadScope> &scope,
-    std::optional<MetadataIntegerEquality> delete_equality, bool master_scan,
-    PartitionFileSelectors *selectors) const {
-    return resolve_(plan, principal, access, check_cancelled, scope, delete_equality, master_scan, selectors);
+    std::optional<MetadataIntegerEquality> delete_equality, bool master_scan) const {
+    return resolve_(plan, principal, access, check_cancelled, scope, delete_equality, master_scan);
 }
 
 ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> read_manager,
@@ -83,19 +79,16 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
             state_aggregates = options.state_aggregates]
         (const lemo::NativeQuery &plan, uint32_t partitions, const std::string &principal,
          const lemo::PlanningCheck &check_cancelled, std::optional<lemo::MetadataIntegerEquality> delete_equality,
-         const std::vector<std::string> &rewrite_files, bool master_scan, PlanningEngine engine,
+         const std::vector<std::string> &rewrite_files, bool master_scan,
          lemo::PlanningJobExecutor *jobs, bool table_write) {
 
                 const auto scope=read_manager?read_manager->create():std::shared_ptr<lemo::MetadataReadScope>{};
                 try {
-                lemo::PartitionFileSelectors selectors;
                 auto fixed=[&] { lemo::StartupTrace timing("master","query.fixed_sources");
-                    return fixed_sources(plan,principal,lemo::SourceAccess::Read,check_cancelled,scope,delete_equality,master_scan,
-                        engine == PlanningEngine::Spark ? nullptr : &selectors); }();
+                    return fixed_sources(plan,principal,lemo::SourceAccess::Read,check_cancelled,scope,delete_equality,master_scan); }();
                 if (!rewrite_files.empty())
                     lemo::restrict_rewrite_sources(fixed, rewrite_files);
                 auto native_options=lemo::native_entry_options(strategy,native_optimizer);
-                if (rewrite_files.empty()) native_options.partition_files = std::move(selectors);
                 native_options.single_source_partition = !rewrite_files.empty();
                 native_options.runtime=planning_runtime;
                 native_options.auto_broadcast=auto_broadcast;
@@ -107,8 +100,6 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                 native_options.non_equi_broadcast_max_rows=non_equi_broadcast_max_rows;
                 check_cancelled();
                 auto compiled = [&]() -> lemo::CompiledQuery {
-                    if (engine == PlanningEngine::DuckDB)
-                        return lemo::compile_native_query(plan, fixed, partitions, native_options);
                     if (!spark_read_application)
                         throw lemo::ClusterQueryError("0A000", "Spark read planning application is unavailable");
                     if (!table_write && (delete_equality || !rewrite_files.empty()))
@@ -136,7 +127,7 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
 CompiledQuery ScopedQueryCompiler::operator()(const NativeQuery &plan, uint32_t partitions,
     const std::string &principal, const PlanningCheck &check_cancelled,
     std::optional<MetadataIntegerEquality> delete_equality, const std::vector<std::string> &rewrite_files,
-    bool master_scan, QueryPlanningEngine engine, PlanningJobExecutor *jobs, bool table_write) const {
-    return compile_(plan, partitions, principal, check_cancelled, delete_equality, rewrite_files, master_scan, engine, jobs, table_write);
+    bool master_scan, PlanningJobExecutor *jobs, bool table_write) const {
+    return compile_(plan, partitions, principal, check_cancelled, delete_equality, rewrite_files, master_scan, jobs, table_write);
 }
 } // namespace lemo

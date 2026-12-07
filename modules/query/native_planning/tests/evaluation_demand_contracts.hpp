@@ -1,3 +1,4 @@
+#include "../../../../tests/native_fragment_binding_fixture.hpp"
 #pragma once
 #include "../src/query/evaluation_demand.hpp"
 #include "lemo/native_planning/fragment.hpp"
@@ -32,7 +33,7 @@ inline void verify_evaluation_demand_contracts() {
         d::Parser parser(*connection.context); parser.ParseQuery(query);
         n::EvaluationDemands result;
         if (optimize) {
-            auto plan = plan_native_query(connection, std::move(parser.statements[0]));
+            auto plan = lemo::test::bind_fragment(connection, std::move(parser.statements[0]));
             result = n::evaluation_demands(*plan.root);
         } else connection.context->RunFunctionInTransaction([&] {
             // Keep the literal Limit-over-Project shape for this contract even

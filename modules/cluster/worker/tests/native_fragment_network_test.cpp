@@ -1,3 +1,4 @@
+#include "../../../../tests/native_fragment_binding_fixture.hpp"
 #include "lemo/common/environment.hpp"
 #include "lemo/common/wire_namespace.hpp"
 // Read the platform declaration before DuckDB's internal __restrict macro.
@@ -6,7 +7,6 @@
 #include "transport.grpc.pb.h"
 #include <grpcpp/grpcpp.h>
 #include "lemo/native_planning/task.hpp"
-#include "lemo/native_planning/query_binding.hpp"
 #include "lemo/executor/executor.hpp"
 #include "lemo/executor/native_plan.hpp"
 #include "lemo/worker/server.hpp"
@@ -77,7 +77,7 @@ NativeTaskFragment compile(const std::string &sql,const std::vector<NativeTaskSo
         register_native_fragment_source(connection,input);
     }
     duckdb::Parser parser(*connection.context);parser.ParseQuery(sql);
-    auto plan=plan_native_query(connection,std::move(parser.statements.at(0)));
+    auto plan=lemo::test::bind_fragment(connection,std::move(parser.statements.at(0)));
     return native_task_fragment(serialize_native_fragment(connection,plan),sources,std::move(output));
 }
 struct Worker {

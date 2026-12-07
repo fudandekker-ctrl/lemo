@@ -47,7 +47,7 @@ macro(lemo_register_integration_tests_part_075)
   add_test(NAME console_diagnostics COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/test_console_diagnostics.py")
   add_executable(protocol_wire_fixture tests/protocol_wire_fixture.cpp)
   target_link_libraries(protocol_wire_fixture PRIVATE lemo_task_wire)
-  target_link_libraries(protocol_wire_fixture PRIVATE lemo_protocol lemo_query_plan_wire lemo_duckdb_types lemo_duckdb_planning)
+  target_link_libraries(protocol_wire_fixture PRIVATE lemo_protocol lemo_query_plan_wire lemo_duckdb_types lemo_native_query_analysis)
   add_dependencies(lemo protocol_wire_fixture)
 endmacro()
 
@@ -260,8 +260,6 @@ macro(lemo_register_integration_tests_part_090)
 # Included in the root source scope; original ordering/conditions are preserved.
 
   if(LEMO_ICEBERG_FIXTURE)
-    add_test(NAME iceberg_scan COMMAND $<TARGET_FILE:scan_test> "${LEMO_ICEBERG_FIXTURE}" "${LEMO_DUCKDB_EXTENSIONS}" $<TARGET_FILE:lemo>)
-    set_tests_properties(iceberg_scan PROPERTIES TIMEOUT 180)
   endif()
 endmacro()
 

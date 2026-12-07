@@ -1,6 +1,4 @@
 #pragma once
-#include "lemo/native_planning/query.hpp"
-#include "lemo/query/compiled_query.hpp"
 #include "lemo/configuration/config_provider.hpp"
 
 namespace lemo {
@@ -11,8 +9,4 @@ namespace lemo {
 void install_native_planning_sql_conf_runtime(
     internal::config::SystemProvider, bool (&scheduler_thread)() noexcept);
 
-// Query compilation owns phase order and bounded compile-time retries. The
-// returned EP carries validation, AQE and optional execution-preparation attachments.
-CompiledQuery compile_native_query(const NativeQuery &, const TableCatalog &, uint32_t buckets,
-    const NativePlanningOptions & = {});
 } // namespace lemo

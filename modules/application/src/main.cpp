@@ -4,7 +4,7 @@
 #include "lemo/master/task_scheduler.hpp"
 #include "lemo/common/environment.hpp"
 #include "lemo/common/log_record.hpp"
-#include "lemo/cli/query_compilation.hpp"
+#include "lemo/cli/planning_runtime_bootstrap.hpp"
 #include "lemo/worker/server.hpp"
 #include "lemo/worker/task_execution.hpp"
 #include "cluster.hpp"

@@ -1,3 +1,4 @@
+#include "../../../../tests/native_fragment_binding_fixture.hpp"
 #pragma once
 #include "validation_view_contracts.hpp"
 #include <duckdb/planner/operator/logical_limit.hpp>
@@ -15,7 +16,7 @@ inline void verify_shared_region_execution(const std::filesystem::path &director
         {port,"shared-region",{"k","v"},{d::LogicalType::BIGINT,d::LogicalType::DOUBLE}});
     const auto fragment = [&](const std::string &sql, std::vector<NativeTaskSource> inputs) {
         const bool zero = sql.size()>=8 && sql.substr(sql.size()-8)==" LIMIT 0";
-        auto plan = plan_native_query(compiler,codec::parse(compiler,zero ? sql.substr(0,sql.size()-8) : sql));
+        auto plan = lemo::test::bind_fragment(compiler,codec::parse(compiler,zero ? sql.substr(0,sql.size()-8) : sql));
         if (zero) {
             // Retain the dormant producer in the frozen template. Optimizing
             // LIMIT 0 before region assembly would prune the entire input.
@@ -59,7 +60,7 @@ inline void verify_shared_region_execution(const std::filesystem::path &director
             "ordinary one-to-one region changed its V3 payload");
     }
     {
-        auto empty_plan=plan_native_query(compiler,codec::parse(compiler,
+        auto empty_plan=lemo::test::bind_fragment(compiler,codec::parse(compiler,
             "SELECT DISTINCT k,v FROM lemo_fragment_input_1() WHERE false"));
         auto empty=native_task_fragment(serialize_native_fragment(compiler,empty_plan),{},schema);
         auto empty_region=make_native_region_base({{{1,empty,{}},{2,identity,{{1,1,0,{}}}}},{{0,2}}},{})->fragment();
@@ -73,7 +74,7 @@ inline void verify_shared_region_execution(const std::filesystem::path &director
     for (bool reversed : {false,true}) {
         const Schema selected_schema=reversed ? Schema{{1,"a",{TypeKind::Double},true},{2,"b",{},false},{3,"c",{TypeKind::Double},true}} :
             Schema{{1,"a",{},false},{2,"b",{TypeKind::Double},true},{3,"c",{},false}};
-        auto selected=plan_native_query(compiler,codec::parse(compiler,
+        auto selected=lemo::test::bind_fragment(compiler,codec::parse(compiler,
             std::string("SELECT ")+(reversed?"v AS a,k AS b,v AS c":"k AS a,v AS b,k AS c")+" FROM lemo_fragment_input_1()"));
         auto selected_fragment=native_task_fragment(serialize_native_fragment(compiler,selected),
             {{1,"shared-region",schema}},selected_schema);
@@ -156,7 +157,7 @@ inline void verify_shared_region_execution(const std::filesystem::path &director
     codec::fails([&]{(void)make_native_region_base(forged,region.sources)->fragment();},"without native sharing");
     // Two actual Shuffle outputs with different schemas and bucket domains.
     const Schema text_schema{{1,"k",{},false},{2,"s",{TypeKind::Varchar},true}};
-    auto text_plan=plan_native_query(compiler,codec::parse(compiler,
+    auto text_plan=lemo::test::bind_fragment(compiler,codec::parse(compiler,
         "SELECT k,CAST(v AS VARCHAR) s FROM lemo_fragment_input_1()"));
     const auto text=native_task_fragment(serialize_native_fragment(compiler,text_plan),
         {{1,"shared-region",schema}},text_schema);

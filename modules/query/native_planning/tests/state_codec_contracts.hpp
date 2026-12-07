@@ -1,3 +1,4 @@
+#include "../../../../tests/native_fragment_binding_fixture.hpp"
 #include <iostream>
 #include <duckdb/common/serializer/memory_stream.hpp>
 #include <duckdb/common/serializer/binary_serializer.hpp>
@@ -8,7 +9,6 @@
 #pragma once
 // Codec contracts retained on the current PP pipeline test entry point.
 #include "lemo/native_planning/state.hpp"
-#include "lemo/native_planning/query_binding.hpp"
 #include <duckdb.hpp>
 #include "lemo/native_planning/distribution.hpp"
 #include <duckdb/parser/parser.hpp>
@@ -96,7 +96,7 @@ struct PackedState {
     std::string metadata;
 };
 inline PackedState pack_state(d::Connection &connection,const std::string &call,const std::string &filter={}) {
-    auto exported=lemo::plan_native_query(connection,parse(connection,
+    auto exported=lemo::test::bind_fragment(connection,parse(connection,
         "SELECT "+call+" EXPORT_STATE FROM lemo_fragment_input_1()"+filter));
     const auto fragment=lemo::serialize_native_fragment(connection,exported);
     require(fragment.state_codec,"native state output did not record I/O capability");
@@ -221,7 +221,7 @@ inline void aggregate_state_contracts() {
         wrong=average;wrong.metadata[0]^=1;invalid.push_back(wrong);
         wrong=average;wrong.metadata.resize(wrong.metadata.size()/2);invalid.push_back(wrong);
         wrong=average;wrong.metadata+="trailing";invalid.push_back(wrong);
-        auto exported=lemo::plan_native_query(owner,parse(owner,"SELECT avg(v) EXPORT_STATE FROM lemo_fragment_input_1()"));
+        auto exported=lemo::test::bind_fragment(owner,parse(owner,"SELECT avg(v) EXPORT_STATE FROM lemo_fragment_input_1()"));
         auto downgraded=lemo::serialize_native_fragment(owner,exported);downgraded.state_codec=false;
         fails([&]{run(owner,downgraded,bind_inputs(owner));},"state format mismatch");
         // The former SQL computation functions must no longer exist.
@@ -292,7 +292,7 @@ inline void file_read_error_contracts(const std::filesystem::path &directory) {
         d::Connection receiver(database);
         lemo::NativeFragmentSource source{1,"private-input@fixed",{"v"},{type}};
         lemo::register_native_fragment_source(receiver,source);
-        auto body=lemo::plan_native_query(receiver,parse(receiver,"SELECT v FROM lemo_fragment_input_1()"));
+        auto body=lemo::test::bind_fragment(receiver,parse(receiver,"SELECT v FROM lemo_fragment_input_1()"));
         const auto native=lemo::serialize_native_fragment(receiver,body);
         const lemo::Schema schema{{1,"v",lemo::encode_duckdb_storage_type(lemo::native_boundary_storage_type(type)),true}};
         const auto fragment=lemo::native_task_fragment(native,{{1,source.identity,schema}},schema);
@@ -372,7 +372,7 @@ inline void file_read_error_contracts(const std::filesystem::path &directory) {
         require(fixed_files(fragment,{1,{good.string(),good.string()},false,
             {ParquetReadRange{0,1},ParquetReadRange{1,2}}})==expected,
             "direct native scan range filter changed fixed file rows");
-        auto count_plan=lemo::plan_native_query(receiver,parse(receiver,
+        auto count_plan=lemo::test::bind_fragment(receiver,parse(receiver,
             "SELECT count(*) n FROM lemo_fragment_input_1()"));
         const auto projected=lemo::native_task_fragment(lemo::serialize_native_fragment(receiver,count_plan),
             {{1,source.identity,schema}},{{1,"n",{},false}});
@@ -406,7 +406,7 @@ inline void file_read_error_contracts(const std::filesystem::path &directory) {
             {"SELECT k FROM lemo_fragment_input_1() WHERE v>1::HUGEINT",{{"1"},{"2"}}},
             {"SELECT v,k FROM lemo_fragment_input_1() WHERE k>=1",{{"2","1"},{"3","2"}}}};
         for(const auto &check:checks) {
-            auto plan=lemo::plan_native_query(receiver,parse(receiver,check.first));
+            auto plan=lemo::test::bind_fragment(receiver,parse(receiver,check.first));
             auto storage=plan.types;for(auto &type:storage)type=lemo::native_boundary_storage_type(type);
             auto output=lemo::native_intermediate_schema(storage);
             for(size_t i=0;i<output.size();++i)output[i].name=plan.names[i].GetIdentifierName();

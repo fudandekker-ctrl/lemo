@@ -46,7 +46,7 @@ PG/RemotePartitions 成功结果已接入默认 8 小时保留、Master/Worker �
 | 内部状态和宽整数 | AggregateState 仅在布局可无损映射时按列传输；顶层 HUGEINT/UHUGEINT 使用 UUID 固定 16 字节载体，受限 STRUCT 递归使用原生嵌套列，真实类型/构建身份在 Parquet footer 核验。不支持布局拒绝逐值 BLOB 回退；可选部分聚合不合格时保留 Complete。内部角色不成为公开宽整数或一般嵌套类型能力，AggregateState 不能作键；列式 I/O 及 UHUGEINT/STRUCT 边界的静态补核基线为 2026-11-04 的 `2a58026a` | `state.cpp::native_boundary_storage_type`、`physical_aggregate.cpp`；布局、复制成本与源码依据由[聚合参考](../reference/aggregation.md#native-io-performance-audit)维护 |
 | 列映射、可空性与顺序 | SlotBinding 支持完整文件到消费者的子集/重排；公共结果只允许有证明的可空性拓宽；排序隐藏键沿行保持链保留、消费者重建顺序、末端裁列。公共 Schema 仍拒绝重复名称，一般非空证明与最小裁列不由本行宣称通用支持 | `physical.cpp`、`physical_plan.cpp`、`common/schema.cpp::validate_schema` |
 
-上述 `physical*.cpp/inc` 未写目录者属于 [native_planning](../../modules/query/native_planning/src/query/physical.cpp)；RDD/Stage 展开属于 [静态物理编译](../../modules/query/lowering/physical/src/physical_stages.cpp)。单个门禁接受不等于完整执行图可运行，最终仍须通过原生 codec、实际输入覆盖和 Worker 能力核验。
+上述 `physical*.cpp/inc` 未写目录者属于 native_planning；RDD/Stage 展开属于 [静态物理编译](../../modules/query/lowering/physical/src/physical_stages.cpp)。单个门禁接受不等于完整执行图可运行，最终仍须通过原生 codec、实际输入覆盖和 Worker 能力核验。
 
 ### 优化器、复用与 AQE
 
@@ -61,7 +61,7 @@ PG/RemotePartitions 成功结果已接入默认 8 小时保留、Master/Worker �
 | AQE coalesce | Coordinator 在依赖就绪、消费者未开始时调用当前物化证明与 `select_adaptive_plan`；显式读取组支持受控一/二生产者兼容桶区间合并，分支分别校验 | AQE 总开关、coalesce 子开关与编译读取合同各有门禁；关闭仍保留合法初始图 |
 | AQE 物理 Join | 保留冻结物理计划及原生区域，基于当前物化选择动态广播或热点块配对，保留原输出 Exchange 并重绑消费者 | 三规则独立开关；具体前沿、预算及保守跳过范围见[物理修订合同](../design/planning/adaptive.md#物化输入上的物理-join-修订)，不是通用逻辑重优化 |
 
-源码：[内核规则映射](../../modules/query/native_fragment/src/optimizer.cpp)、[独立初始选择](../../modules/query/optimizer/src/broadcast.cpp)、[必要准备](../../modules/query/lowering/physical/src/physical.cpp)、[复用安装](../../modules/query/optimizer/src/exchange_reuse.cpp)、[统一编译及组合开关](../../modules/query/integration/src/sql_execution.cpp)、[当前 AQE 选择器](../../modules/query/adaptive/native/src/selection.cpp)、[Coordinator 激活](../../modules/query/runtime/master/src/query/coordinator.cpp)。精确资格、默认值及例外由[优化器参考](../reference/optimizer-framework.md)与[配置手册](../guides/deployment/cluster.md#优化开关使用手册)维护；本页未审计全部 DuckDB 内核规则，不宣称其全部优化均适合任意分布形态。
+源码：[内核规则映射](../../modules/query/native_fragment/src/optimizer.cpp)、独立初始选择、[必要准备](../../modules/query/lowering/physical/src/physical.cpp)、复用安装、[统一编译及组合开关](../../modules/query/integration/src/sql_execution.cpp)、[当前 AQE 选择器](../../modules/query/adaptive/native/src/selection.cpp)、[Coordinator 激活](../../modules/query/runtime/master/src/query/coordinator.cpp)。精确资格、默认值及例外由[优化器参考](../reference/optimizer-framework.md)与[配置手册](../guides/deployment/cluster.md#优化开关使用手册)维护；本页未审计全部 DuckDB 内核规则，不宣称其全部优化均适合任意分布形态。
 
 ## 支持范围与源码坐标
 

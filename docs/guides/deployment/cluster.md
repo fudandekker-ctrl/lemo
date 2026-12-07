@@ -140,7 +140,7 @@ cluster-result 仅在查询成功后取回结果，并核对大小/SHA-256；acc
 - `--query-join-strategy auto|shuffle|broadcast-right` 指定 DuckDB 规划链的 Join 策略。Spark 读链按其 Session 的 Join 配置选路。旧策略的具体适用条件见[Join 策略工作项](../../work-items/native-join-strategies.md)。
 - <a id="aqe-rule-documentation-drift"></a>`--query-aqe-enabled on|off` 控制运行时 AQE，默认开启；`--query-aqe-rule coalesce=off`、`--query-aqe-rule broadcast=off`、`--query-aqe-rule skew=off` 分别关闭合并、动态广播、热点拆分，三者默认开启。规则只接受 `coalesce`、`broadcast`、`skew`、`non-equi-split`，值只接受 `on|off`；`avoid-sparse-broadcast` 等其他名称拒绝。
 - `--query-aqe-rule non-equi-split=on|off` 控制纯非等值配对的运行时拆分，默认开启。可用 `--query-aqe-rule non-equi-split=off` 单独关闭。`--query-aqe-non-equi-target-pairs N` 设置正整数候选行对目标，默认 100000000，仅在规则开启时使用。此值尚未做生产校准。
-- `--planning-engine spark|duckdb` 显式选择 SELECT 的规划链，默认 `spark`，可显式传 `--planning-engine duckdb` 使用旧 SELECT 规划链。`spark` 选择当前限定的 C++ Spark read 链（支持范围见下述固定 read 入口），不支持的查询返回 `0A000`，不回退旧规划器。写入、COW、rewrite/maintenance仍走原写链。新链保留原read pin与Worker读取；已接入限定的[单 Hash 分组 COUNT source AQE](../../reference/spark-aqe.md#pg-单-hash-source-aqe-入口)，由 AQE/coalesce 独立开关约束。完整Session/配置及其他AQE家族尚未闭合；当前默认选择覆盖该限定读入口。当前Debug限定PG验收使用 `LEMO_PG_RPC_TIMEOUT_MS=5000`（PG进程环境）；同步Explain可能超过产品500ms默认RPC预算。此配置不证明500ms响应目标已满足。源码及当前验证见[固定read入口](../../reference/catalyst-catalog.md#应用级固定-native-read-规划入口)与[迁移路线图](../../development/roadmap.md#spark-framework-migration)。
+- Master 固定使用 C++ Spark 规划。超出当前支持范围的查询会返回明确错误。读写入口及迁移范围见[总体架构](../../design/README.md)。
 - DuckDB 规划链接通兼容读取组 coalesce，以及有冻结物理/原生证明的 Join 动态广播和热点拆分；显式 Shuffle 仅禁止动态广播。总开关关闭保持合法初始任务域，单条规则关闭仍允许其他规则独立选择。边界见[物理读取修订](../../design/planning/adaptive.md#单输入-shuffle-coalesce-的物理读取修订)。
 
 

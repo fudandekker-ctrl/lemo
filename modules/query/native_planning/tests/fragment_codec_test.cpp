@@ -1,3 +1,4 @@
+#include "../../../../tests/native_fragment_binding_fixture.hpp"
 #include "state_codec_contracts.hpp"
 #include "fragment_port_contracts.hpp"
 #include "lemo/native_planning/range.hpp"
@@ -166,7 +167,7 @@ NativeFragment compile(const std::string &sql, bool optimize = true, bool custom
     lemo::register_native_fragment_source(connection, source_b());
     if (!optimize) execute(connection, "PRAGMA disable_optimizer");
     if (custom_function) register_test_function(connection);
-    auto plan = lemo::plan_native_query(connection, parse(connection, sql));
+    auto plan = lemo::test::bind_fragment(connection, parse(connection, sql));
     BindingCounter counter; counter.VisitOperator(*plan.root);
     require(counter.positions == 0, "planner returned position-bound expressions");
     if (sql.find("WHERE false") == std::string::npos) require(counter.columns > 0, "missing native column bindings");
@@ -203,7 +204,7 @@ void values_runtime_contracts() {
         "SELECT * FROM (VALUES (1::BIGINT,1.500::DECIMAL(12,3)),(NULL,0.125),(1,1.500)) v(k,n)",
         "SELECT * FROM (VALUES (1::BIGINT),(NULL)) v(k) WHERE false",
         "WITH v AS (SELECT * FROM (VALUES (1::BIGINT),(2),(NULL)) q(k)) SELECT k FROM (SELECT k FROM v) nested"}) {
-        auto plan=lemo::plan_native_query(owner,parse(owner,sql));
+        auto plan=lemo::test::bind_fragment(owner,parse(owner,sql));
         const auto fragment=lemo::serialize_native_fragment(owner,plan);
         require(lemo::native_fragment_sources(*plan.root).empty(),"VALUES became a fixed source proxy");
         require(run(receiver,fragment,{})==collect(*owner.Query(sql)),"VALUES cross-instance bag or NULL/decimal mismatch");
@@ -239,7 +240,7 @@ void values_runtime_contracts() {
     }
     for(const auto &predicate:{"IN","NOT IN"}) {
         const std::string sql="SELECT k,k "+std::string(predicate)+" (1,3,7,11,17,23,29,31,37,41,43,47,NULL,7) FROM (VALUES (1),(2),(7),(NULL)) v(k) ORDER BY k NULLS LAST";
-        auto plan=lemo::plan_native_query(owner,parse(owner,sql));
+        auto plan=lemo::test::bind_fragment(owner,parse(owner,sql));
         const auto fragment=lemo::serialize_native_fragment(owner,plan);
         require(fragment.values,"optimized constant IN collection lost VALUES capability");
         require(run(receiver,fragment,{})==collect(*owner.Query(sql)),"optimized constant IN collection lost NULL/duplicate semantics across instances");
@@ -260,7 +261,7 @@ void partitioned_subquery_stability_contracts() {
             function.SetStability(stability);d::CreateScalarFunctionInfo info(std::move(function));
             d::Catalog::GetSystemCatalog(*connection.context).CreateFunction(*connection.context,info);
         });
-        auto plan=lemo::plan_native_query(connection,parse(connection,
+        auto plan=lemo::test::bind_fragment(connection,parse(connection,
             "SELECT closed_region_identity(x.k),y.label FROM lemo_fragment_input_1() x CROSS JOIN lemo_fragment_input_2() y"));
         require(bool(lemo::native_subquery_probe_path(*connection.context, *plan.root))==(stability==d::FunctionStability::CONSISTENT),
             "closed region confused per-context stability with cross-task repeatability");
@@ -273,7 +274,7 @@ void partitioned_scalar_guard_roundtrip() {
         lemo::register_native_fragment_source(sender, source_a());
         lemo::register_native_fragment_source(sender, source_b());
         execute(sender, "PRAGMA disable_optimizer");
-        auto plan = lemo::plan_native_query(sender, parse(sender,
+        auto plan = lemo::test::bind_fragment(sender, parse(sender,
             "SELECT x.k, (SELECT y.k FROM lemo_fragment_input_2() y WHERE y.k=2) "
             "FROM lemo_fragment_input_1() x"));
         return lemo::serialize_native_partitioned_subquery_fragment(sender, plan, 1, {2});
@@ -398,8 +399,8 @@ void rejection_contracts() {
     aggregate.partitioning->scope=lemo::NativePartitionScope::RowLocal;
     fails([&]{run(receiver,aggregate,bind_inputs(receiver));},"partition contract mismatch");
     execute(receiver, "SELECT 1");
-    fails([&] { lemo::plan_native_query(receiver, parse(receiver, "CREATE TABLE forbidden(i INT)")); }, "SELECT only");
-    fails([&] { lemo::plan_native_query(receiver, parse(receiver, "SELECT $1")); }, "unresolved parameters");
+    fails([&] { lemo::test::bind_fragment(receiver, parse(receiver, "CREATE TABLE forbidden(i INT)")); }, "SELECT only");
+    fails([&] { lemo::test::bind_fragment(receiver, parse(receiver, "SELECT $1")); }, "unresolved parameters");
 }
 
 void distribution_contracts() {
@@ -412,7 +413,7 @@ void distribution_contracts() {
     const std::string right = " lemo_fragment_input_2() y ON ";
     for (const auto &join : {"JOIN", "LEFT JOIN", "RIGHT JOIN", "FULL JOIN", "SEMI JOIN", "ANTI JOIN"}) {
         for (const auto &condition : {"x.k=y.k", "x.k IS NOT DISTINCT FROM y.k", "x.k=y.k AND x.v>y.k"}) {
-            auto plan = lemo::plan_native_query(connection, parse(connection, "SELECT x.v" + from + join + right + condition));
+            auto plan = lemo::test::bind_fragment(connection, parse(connection, "SELECT x.v" + from + join + right + condition));
             auto before = lemo::serialize_native_fragment(connection, plan).payload;
             auto requirements = lemo::native_distribution_requirements(*plan.root, 7);
             size_t joins = 0;
@@ -438,7 +439,7 @@ void distribution_contracts() {
         }
     }
     for (const auto &condition : {"x.k<y.k", "x.k+1=y.k", "x.unused=y.label", "x.k IS DISTINCT FROM y.k"}) {
-        auto plan = lemo::plan_native_query(connection, parse(connection, "SELECT x.v" + from + "JOIN" + right + condition));
+        auto plan = lemo::test::bind_fragment(connection, parse(connection, "SELECT x.v" + from + "JOIN" + right + condition));
         for (const auto &entry : lemo::native_distribution_requirements(*plan.root, 3)) {
             auto *op = plan.root.get();
             for (auto index : entry.path) op = op->children[index].get();
@@ -447,7 +448,7 @@ void distribution_contracts() {
                 require(child.kind == K::Single && !child.key_field, "unsafe partitioned Join requirement");
         }
     }
-    auto reordered = lemo::plan_native_query(connection, parse(connection,
+    auto reordered = lemo::test::bind_fragment(connection, parse(connection,
         "SELECT x.v FROM (SELECT v,k FROM lemo_fragment_input_1()) x JOIN "
         "lemo_fragment_input_2() y ON x.k=y.k"));
     bool remapped = false;
@@ -458,7 +459,7 @@ void distribution_contracts() {
         remapped = true;
     }
     require(remapped, "reordered child Join not analyzed");
-    auto mark = lemo::plan_native_query(connection, parse(connection,
+    auto mark = lemo::test::bind_fragment(connection, parse(connection,
         "SELECT x.k IN (SELECT k FROM lemo_fragment_input_2())" + from));
     bool marked = false;
     for (const auto &entry : lemo::native_distribution_requirements(*mark.root, 3)) {
@@ -475,13 +476,13 @@ void distribution_contracts() {
         "SELECT count(*) OVER (PARTITION BY wide) FROM (SELECT CAST(k AS HUGEINT) wide FROM lemo_fragment_input_1()) x",
         "SELECT DISTINCT CAST(k AS HUGEINT) FROM lemo_fragment_input_1()",
         "SELECT CAST(k AS HUGEINT) FROM lemo_fragment_input_1() EXCEPT ALL SELECT CAST(k AS HUGEINT) FROM lemo_fragment_input_2()"}) {
-        auto declined=lemo::plan_native_query(connection,parse(connection,sql));
+        auto declined=lemo::test::bind_fragment(connection,parse(connection,sql));
         for(const auto &entry:lemo::native_distribution_requirements(*declined.root,3))
             for(const auto &child:entry.children)
                 require(child.kind!=K::Hash,"unsupported-only group keys acquired Hash routing");
     }
     execute(connection, "PRAGMA enable_optimizer");
-    auto plan = lemo::plan_native_query(connection, parse(connection,
+    auto plan = lemo::test::bind_fragment(connection, parse(connection,
         "SELECT x.v" + from + "JOIN" + right + "x.k=y.k ORDER BY x.v LIMIT 5"));
     size_t hash = 0, single = 0;
     for (const auto &entry : lemo::native_distribution_requirements(*plan.root, 5))
@@ -516,7 +517,7 @@ void ordered_join_contracts() {
         const std::string join=outer==2?"FULL JOIN ":outer==1?"RIGHT JOIN ":(existence==1 || existence==3)?"SEMI JOIN ":existence==2?"ANTI JOIN ":left_outer?"LEFT JOIN ":"JOIN ";
         const auto output_sort=outer==2?std::string():" ORDER BY "+output_keys;
         const auto sql=select+" FROM "+lhs+" a "+join+rhs+" b ON "+predicate+output_sort;
-        auto graph=plan_native_query(owner,parse(owner,sql));
+        auto graph=lemo::test::bind_fragment(owner,parse(owner,sql));
         if (existence == 3) {
             // Build the same direct MARK and immediate projection used by the physical compiler.
             auto *projection = graph.root.get();
@@ -625,7 +626,7 @@ void ordered_join_contracts() {
             require(!expected.empty() && rows==expected,"ordered lineage changed a nonempty Join result");
         }
         if(outer) {
-            auto wrong_output=plan_native_query(owner,parse(owner,select+" FROM "+lhs+" a "+join+rhs+
+            auto wrong_output=lemo::test::bind_fragment(owner,parse(owner,select+" FROM "+lhs+" a "+join+rhs+
                 " b ON "+predicate+" ORDER BY a.k ASC NULLS FIRST"));
             bool rejected=false;
             try {serialize_native_ordered_join_fragment(owner,wrong_output,false,0,outer);}catch(const std::exception &){rejected=true;}
@@ -635,7 +636,7 @@ void ordered_join_contracts() {
             "SELECT a.k FROM lemo_fragment_input_1() a JOIN lemo_fragment_input_2() b ON a.k=b.k",
             "SELECT a.k FROM "+lhs+" a "+(left_outer?"RIGHT JOIN ":"LEFT JOIN ")+rhs+" b ON a.k=b.k ORDER BY a.k ASC NULLS FIRST",
             sql+" LIMIT 1"}) {
-            auto bad=plan_native_query(owner,parse(owner,invalid));
+            auto bad=lemo::test::bind_fragment(owner,parse(owner,invalid));
             bool rejected=false;try {serialize_native_ordered_join_fragment(owner,bad,left_outer,existence,outer);}catch(const std::exception &){rejected=true;}
             require(rejected,"ordered Join accepted missing Sort/outer/Limit");
         }
@@ -653,7 +654,7 @@ void composite_join_contracts() {
         const std::string equality=null_safe?" IS NOT DISTINCT FROM ":" = ";
         const std::string join=kind==1?" LEFT JOIN ":kind==2?" RIGHT JOIN ":kind==3?" FULL JOIN ":" JOIN ";
         const auto condition="a.k=b.k AND a.v"+equality+"b.v AND a.p<=b.p"+(repeated?" AND a.k=b.p":"");
-        auto graph=plan_native_query(owner,parse(owner,"SELECT a.k,a.v,a.p AS lp,b.p AS rp FROM lemo_fragment_input_1() a"+
+        auto graph=lemo::test::bind_fragment(owner,parse(owner,"SELECT a.k,a.v,a.p AS lp,b.p AS rp FROM lemo_fragment_input_1() a"+
             join+"lemo_fragment_input_2() b ON "+condition));
         const auto fragment=serialize_native_composite_join_fragment(owner,graph);
         require(fragment.composite_join_keys && fragment.partitioning->keys.size()==(repeated?6u:4u),
@@ -731,7 +732,7 @@ void preserved_join_lineage_contracts() {
         const std::string equality=null_safe?" IS NOT DISTINCT FROM ":" = ";
         const bool right_existence=scenario.right && scenario.semi;
         const std::string body=std::string(right_existence?"JOIN":scenario.sql)+" lemo_fragment_input_2() b ON a.k"+equality+"b.k";
-        auto graph=plan_native_query(owner,parse(owner,"SELECT "+select+" FROM lemo_fragment_input_1() a "+body));
+        auto graph=lemo::test::bind_fragment(owner,parse(owner,"SELECT "+select+" FROM lemo_fragment_input_1() a "+body));
         // RIGHT_SEMI/ANTI are optimizer-produced forms, not parser syntax.
         if(right_existence) {
             auto *join=graph.root.get();
@@ -786,7 +787,7 @@ void join_key_capability_contracts() {
     NativeTaskSource left{1,"broad-left",{{1,"k",{TypeKind::Double},true}}},right{2,"broad-right",left.schema};
     register_native_fragment_source(owner,native_source_definition(left));register_native_fragment_source(owner,native_source_definition(right));
     const auto sql="SELECT a.k AS ak,b.k AS bk FROM lemo_fragment_input_1() a JOIN lemo_fragment_input_2() b ON a.k IS NOT DISTINCT FROM b.k";
-    auto graph=plan_native_query(owner,parse(owner,sql));const auto fragment=serialize_native_fragment(owner,graph);
+    auto graph=lemo::test::bind_fragment(owner,parse(owner,sql));const auto fragment=serialize_native_fragment(owner,graph);
     require(fragment.join_keys && fragment.partitioning->scope==NativePartitionScope::HashJoin,"same-type DOUBLE Join lost format17 eligibility");
     const auto sources=native_fragment_sources(*graph.root);
     // Raw fragment restore requires caller registration before deserialization;
@@ -822,7 +823,7 @@ void codec_topn_contracts() {
     d::Parser parser(*owner.context);
     parser.ParseQuery("SELECT k,v AS v FROM (SELECT k,CAST(v AS HUGEINT) AS v FROM "+
         native_source_function(1)+"() ORDER BY k DESC LIMIT 3) q");
-    auto plan=plan_native_query(owner,std::move(parser.statements.front()));
+    auto plan=lemo::test::bind_fragment(owner,std::move(parser.statements.front()));
     const auto fragment=serialize_native_topn_fragment(owner,plan,NativeTopNRole::Local);
     auto storage_types=plan.types;
     for (auto &type:storage_types) type=native_boundary_storage_type(type);
@@ -851,7 +852,7 @@ void seeded_generator_contracts() {
         execute(owner,"PRAGMA disable_optimizer");
         NativeTaskSource source{1,"generator-seeds",{{1,"k",{TypeKind::BigInt},true}}};
         register_native_fragment_source(owner,native_source_definition(source));
-        auto seed=plan_native_query(owner,parse(owner,"SELECT 1::BIGINT AS s,3::BIGINT AS e,1::BIGINT AS step,"+
+        auto seed=lemo::test::bind_fragment(owner,parse(owner,"SELECT 1::BIGINT AS s,3::BIGINT AS e,1::BIGINT AS step,"+
             std::string(codec?"k::HUGEINT":"k")+" AS payload FROM "+native_source_function(1)+"()"));
         NativeLogicalPlan plan;
         owner.context->RunFunctionInTransaction([&] {
@@ -963,7 +964,7 @@ void local_pipeline_contracts() {
     for (const auto &sql : {"SELECT k FROM "+scan+" LIMIT 5", "SELECT k+1 AS k FROM "+scan+" ORDER BY k DESC",
         "SELECT k FROM "+scan+" ORDER BY k LIMIT 5",
         "SELECT CAST(k AS HUGEINT) AS k FROM "+scan+" LIMIT 5"}) {
-        auto plan=plan_native_query(owner,parse(owner,sql));
+        auto plan=lemo::test::bind_fragment(owner,parse(owner,sql));
         auto fragment=serialize_native_local_pipeline_fragment(owner,plan);
         auto storage_types=plan.types;
     for (auto &type:storage_types) type=native_boundary_storage_type(type);
@@ -976,7 +977,7 @@ void local_pipeline_contracts() {
     }
     for (const auto &sql : {"SELECT k FROM "+scan+" LIMIT 5 OFFSET 1", "SELECT k FROM "+scan+" OFFSET 1",
         "SELECT COUNT(*) FROM "+scan, "SELECT k FROM "+scan}) {
-        auto plan=plan_native_query(owner,parse(owner,sql)); bool rejected=false;
+        auto plan=lemo::test::bind_fragment(owner,parse(owner,sql)); bool rejected=false;
         try {(void)serialize_native_local_pipeline_fragment(owner,plan);} catch(const std::invalid_argument &) {rejected=true;}
         require(rejected,"local pipeline admitted unproved global body or nonzero offset");
     }
@@ -989,7 +990,7 @@ void full_outer_stage_contracts() {
     execute(owner,"PRAGMA disable_optimizer");
     const auto scan=native_source_function(1)+"()";
     auto number_plan=[&] {
-        auto plan=plan_native_query(owner,parse(owner,"SELECT k FROM "+scan));
+        auto plan=lemo::test::bind_fragment(owner,parse(owner,"SELECT k FROM "+scan));
         // Source SELECT already owns table indexes; choose a disjoint fixture index.
         auto window=d::make_uniq<d::LogicalWindow>(d::TableIndex(100000));
         window->expressions.push_back(native_full_join_row_number(owner));
@@ -1024,7 +1025,7 @@ void full_outer_stage_contracts() {
     auto &function=ordered.root->expressions[0]->Cast<d::BoundWindowExpression>();
     function.WindowEndMutable()=d::WindowBoundary::UNBOUNDED_FOLLOWING;
     fails([&]{serialize_native_full_outer_stage_fragment(owner,ordered,1);},"Full BNLJ numbering changed");
-    auto matched=plan_native_query(owner,parse(owner,"SELECT k FROM "+scan+" WHERE k IS NOT NULL GROUP BY k"));
+    auto matched=lemo::test::bind_fragment(owner,parse(owner,"SELECT k FROM "+scan+" WHERE k IS NOT NULL GROUP BY k"));
     const auto matchset=serialize_native_full_outer_stage_fragment(owner,matched,2);
     auto match_schema=native_intermediate_schema(matched.types);match_schema[0].name="k";match_schema[0].nullable=false;
     const auto match_task=native_task_fragment(matchset,{source},match_schema);
@@ -1038,7 +1039,7 @@ void full_outer_stage_contracts() {
     empty_inputs.push_back({native_source_definition(source),query(receiver,"SELECT NULL::BIGINT WHERE false")});
     require(run(receiver,matchset,empty_inputs).empty(),
         "empty stream created a spurious matched build identity");
-    auto missing_filter=plan_native_query(owner,parse(owner,"SELECT k FROM "+scan+" GROUP BY k"));
+    auto missing_filter=lemo::test::bind_fragment(owner,parse(owner,"SELECT k FROM "+scan+" GROUP BY k"));
     fails([&]{serialize_native_full_outer_stage_fragment(owner,missing_filter,2);},"Full BNLJ match set requires NULL-marker removal");
     auto cross=numbered;cross.full_outer_stage=2;
     std::vector<NativeFragmentInput> cross_inputs;
@@ -1053,7 +1054,7 @@ void partial_group_contracts() {
     register_native_fragment_source(owner,native_source_definition(source));
     auto grouped=[&](const std::string &sql) {
         d::Parser parser(*owner.context);parser.ParseQuery(sql);
-        return plan_native_query(owner,std::move(parser.statements.front()));
+        return lemo::test::bind_fragment(owner,std::move(parser.statements.front()));
     };
     auto plan=grouped("SELECT k,v FROM "+native_source_function(1)+"() GROUP BY k,v");
     auto fragment=serialize_native_partial_groups_fragment(owner,plan);
@@ -1084,7 +1085,7 @@ void set_partition_contracts() {
         d::Parser parser(*owner.context);
         const std::string projection=layout==2?"CAST(k AS HUGEINT) AS k,v":layout==1?"k,CAST(v AS HUGEINT) AS v":"k,v";
         parser.ParseQuery("SELECT "+projection+" FROM "+native_source_function(1)+"() "+operation+" SELECT "+projection+" FROM "+native_source_function(2)+"()");
-        auto plan=plan_native_query(owner,std::move(parser.statements[0]));
+        auto plan=lemo::test::bind_fragment(owner,std::move(parser.statements[0]));
         // Binding DISTINCT set operations introduces an outer deduplication.
         // This fixture isolates the Set node just as the PP region boundary does.
         while(plan.root->type!=d::LogicalOperatorType::LOGICAL_EXCEPT && plan.root->type!=d::LogicalOperatorType::LOGICAL_INTERSECT) {
@@ -1109,7 +1110,7 @@ void set_partition_contracts() {
     }
     d::Parser parser(*owner.context);
     parser.ParseQuery("SELECT DISTINCT k,CAST(v AS HUGEINT) AS v FROM "+native_source_function(1)+"()");
-    auto distinct=plan_native_query(owner,std::move(parser.statements[0]));
+    auto distinct=lemo::test::bind_fragment(owner,std::move(parser.statements[0]));
     const auto fragment=serialize_native_fragment(owner,distinct);
     auto wire_types=distinct.types;
     for(auto &type:wire_types)type=native_boundary_storage_type(type);
@@ -1123,7 +1124,7 @@ void set_partition_contracts() {
     for(bool ordered:{false,true}) {
         const auto sql=std::string("SELECT DISTINCT ")+(ordered?"ON (k,v) ":"")+
             "k,v FROM (SELECT CAST(k AS HUGEINT) AS k,v FROM "+native_source_function(1)+"()) x";
-        auto later=plan_native_query(owner,parse(owner,sql));
+        auto later=lemo::test::bind_fragment(owner,parse(owner,sql));
         const auto encoded=ordered?serialize_native_ordered_distinct_fragment(owner,later):serialize_native_fragment(owner,later);
         require(encoded.partitioning && encoded.partitioning->scope==NativePartitionScope::HashDistinct &&
             encoded.partitioning->keys.size()==1 && encoded.partitioning->keys[0].field==1,
@@ -1149,7 +1150,7 @@ void composite_set_contracts() {
     register_native_fragment_source(owner,native_source_definition(left));register_native_fragment_source(owner,native_source_definition(right));
     for(bool except:{false,true})for(bool all:{false,true}) {
         const auto sql="SELECT k,v FROM "+native_source_function(1)+"() "+(except?"EXCEPT":"INTERSECT")+(all?" ALL ":" ")+"SELECT k,v FROM "+native_source_function(2)+"()";
-        auto plan=plan_native_query(owner,parse(owner,sql));
+        auto plan=lemo::test::bind_fragment(owner,parse(owner,sql));
         // Match the PP region cut: DISTINCT-set binding retains a separate
         // outer deduplication, whose whole-query behavior is tested end to end.
         while(plan.root->type!=d::LogicalOperatorType::LOGICAL_EXCEPT && plan.root->type!=d::LogicalOperatorType::LOGICAL_INTERSECT) {
@@ -1169,7 +1170,7 @@ void composite_set_contracts() {
         bad=task;bad.partitioning.keys.pop_back();fails([&]{validate_native_task_fragment(bad);},"composite Set");
         bad=task;bad.format_version=30;fails([&]{validate_native_task_fragment(bad);},"native partition key count");
     }
-    auto fallback=plan_native_query(owner,parse(owner,"SELECT CAST(k AS HUGEINT) wide,v FROM "+native_source_function(1)+"() EXCEPT ALL SELECT CAST(k AS HUGEINT),v FROM "+native_source_function(2)+"()"));
+    auto fallback=lemo::test::bind_fragment(owner,parse(owner,"SELECT CAST(k AS HUGEINT) wide,v FROM "+native_source_function(1)+"() EXCEPT ALL SELECT CAST(k AS HUGEINT),v FROM "+native_source_function(2)+"()"));
     bool found=false;
     for(const auto &entry:native_distribution_requirements(*fallback.root,3,false,false,false,false,true)) {
         auto *node=fallback.root.get();for(auto side:entry.path)node=node->children[side].get();
@@ -1188,7 +1189,7 @@ void composite_distinct_contracts() {
     register_native_fragment_source(owner,native_source_definition(source));
     for(bool ordered:{false,true})for(bool reverse:{false,true}) {
         const auto keys=std::string(reverse?"v,k":"k,v");
-        auto plan=plan_native_query(owner,parse(owner,"SELECT DISTINCT "+(ordered?"ON ("+keys+") ":"")+keys+
+        auto plan=lemo::test::bind_fragment(owner,parse(owner,"SELECT DISTINCT "+(ordered?"ON ("+keys+") ":"")+keys+
             (ordered?",CAST(k AS HUGEINT) wide":"")+" FROM "+native_source_function(1)+"()"));
         const auto fragment=ordered?serialize_native_ordered_distinct_fragment(owner,plan,true):serialize_native_composite_distinct_fragment(owner,plan);
         auto types=plan.types;for(auto &type:types)type=native_boundary_storage_type(type);
@@ -1201,7 +1202,7 @@ void composite_distinct_contracts() {
         bad=task;bad.partitioning.keys.resize(1);fails([&]{validate_native_task_fragment(bad);},"composite Distinct");
         bad=task;bad.format_version=ordered?36:7;fails([&]{validate_native_task_fragment(bad);},ordered?"partitioned DISTINCT ON":"native partition key count");
     }
-    auto fallback=plan_native_query(owner,parse(owner,"SELECT DISTINCT CAST(k AS HUGEINT) wide,v FROM "+native_source_function(1)+"()"));
+    auto fallback=lemo::test::bind_fragment(owner,parse(owner,"SELECT DISTINCT CAST(k AS HUGEINT) wide,v FROM "+native_source_function(1)+"()"));
     bool found=false;
     for(const auto &entry:native_distribution_requirements(*fallback.root,3,false,false,false,true)) {
         auto *node=fallback.root.get();for(auto side:entry.path)node=node->children[side].get();
@@ -1220,7 +1221,7 @@ void dedup_lineage_contracts() {
     for(const auto &source:{left,right})register_native_fragment_source(owner,native_source_definition(source));
     for(unsigned mode=0;mode<5;++mode) {
         const std::string operation=mode==1?" INTERSECT ALL ":mode==2?" EXCEPT ALL ":mode==3?" INTERSECT ":" EXCEPT ";
-        auto plan=plan_native_query(owner,parse(owner,mode==0?"SELECT DISTINCT v,k FROM "+native_source_function(1)+"()":
+        auto plan=lemo::test::bind_fragment(owner,parse(owner,mode==0?"SELECT DISTINCT v,k FROM "+native_source_function(1)+"()":
             "SELECT v,k FROM "+native_source_function(1)+"()"+operation+"SELECT v,k FROM "+native_source_function(2)+"()"));
         if(mode) {
             while(plan.root->type!=d::LogicalOperatorType::LOGICAL_EXCEPT && plan.root->type!=d::LogicalOperatorType::LOGICAL_INTERSECT) {
@@ -1252,7 +1253,7 @@ void dedup_lineage_contracts() {
         for(const auto &source:{a,b})register_native_fragment_source(wide,source);
         NativeTaskSource wa{1,a.identity,{{7,"k",{TypeKind::Uuid},true},{9,"v",{},true}}};auto wb=wa;wb.port=2;wb.identity=b.identity;
         for(bool set:{false,true}) {
-            auto graph=plan_native_query(wide,parse(wide,set?"SELECT k,v FROM "+native_source_function(1)+"() EXCEPT ALL SELECT k,v FROM "+native_source_function(2)+"()":
+            auto graph=lemo::test::bind_fragment(wide,parse(wide,set?"SELECT k,v FROM "+native_source_function(1)+"() EXCEPT ALL SELECT k,v FROM "+native_source_function(2)+"()":
                 "SELECT DISTINCT k,v FROM "+native_source_function(1)+"()"));
             if(set)while(graph.root->type!=d::LogicalOperatorType::LOGICAL_EXCEPT) {
                 require(graph.root->children.size()==1,"wide Set fixture lost operation");auto child=std::move(graph.root->children.front());graph.root=std::move(child);
@@ -1266,7 +1267,7 @@ void dedup_lineage_contracts() {
             (void)restore_native_task_plan(wide_receiver,task);
         }
     }
-    auto ordered=plan_native_query(owner,parse(owner,"SELECT DISTINCT ON(k,v) k,v FROM "+native_source_function(1)+"()"));
+    auto ordered=lemo::test::bind_fragment(owner,parse(owner,"SELECT DISTINCT ON(k,v) k,v FROM "+native_source_function(1)+"()"));
     auto encoded=serialize_native_ordered_distinct_fragment(owner,ordered,true);
     fails([&]{attach_native_dedup_lineage(encoded,ordered);},"ordinary DISTINCT or Set");
 }
@@ -1277,7 +1278,7 @@ void window_lineage_contracts() {
     NativeTaskSource source{1,"window-lineage",{{7,"k",{},true},{9,"v",{},true}}};
     register_native_fragment_source(owner,native_source_definition(source));
     for(bool tuple:{false,true})for(bool wide:{false,true}) {
-        auto plan=plan_native_query(owner,parse(owner,"SELECT v AS renamed,k,"+std::string(wide?"sum(v)":"count(*)")+
+        auto plan=lemo::test::bind_fragment(owner,parse(owner,"SELECT v AS renamed,k,"+std::string(wide?"sum(v)":"count(*)")+
             " OVER (PARTITION BY k"+(tuple?",v":"")+" ORDER BY v ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) n FROM "+native_source_function(1)+"()"));
         auto fragment=tuple?serialize_native_composite_window_fragment(owner,plan):serialize_native_fragment(owner,plan);
         attach_native_window_lineage(fragment,plan);
@@ -1296,7 +1297,7 @@ void window_lineage_contracts() {
             fails([&]{(void)restore_native_task_plan(receiver,wrong);},"lineage");
         }
     }
-    auto only_window=plan_native_query(owner,parse(owner,"SELECT count(*) OVER (PARTITION BY k) n FROM "+native_source_function(1)+"()"));
+    auto only_window=lemo::test::bind_fragment(owner,parse(owner,"SELECT count(*) OVER (PARTITION BY k) n FROM "+native_source_function(1)+"()"));
     auto fragment=serialize_native_fragment(owner,only_window);
     fails([&]{attach_native_window_lineage(fragment,only_window);},"Window lineage");
 }
@@ -1335,7 +1336,7 @@ void ordered_hash_window_contracts() {
     NativeTaskSource source{1,"ordered-hash-window",{{7,"k",{},true},{9,"v",{},true},{11,"payload",{},true}}};
     register_native_fragment_source(owner,native_source_definition(source));
     const auto make=[&](const std::string &partitions,const std::string &function) {
-        auto plan=plan_native_query(owner,parse(owner,"SELECT k,v,payload,n FROM (SELECT k,v,payload,"+function+
+        auto plan=lemo::test::bind_fragment(owner,parse(owner,"SELECT k,v,payload,n FROM (SELECT k,v,payload,"+function+
             "() OVER (PARTITION BY "+partitions+" ORDER BY v DESC NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) n FROM "+
             native_source_function(1)+"()) w WHERE n>1 ORDER BY k ASC NULLS FIRST,v DESC NULLS FIRST,payload ASC NULLS LAST"));
         auto &window=ordered_window_body(*plan.root);
@@ -1439,12 +1440,12 @@ void ordered_hash_window_contracts() {
         task.partitioning={NativePartitionScope::HashWindow,{{1,7}}};
         fails([&]{(void)restore_native_task_plan(receiver,task);},"partition contract mismatch");
     }
-    auto global=plan_native_query(owner,parse(owner,"SELECT row_number() OVER (ORDER BY v) n FROM "+native_source_function(1)+"() ORDER BY n"));
+    auto global=lemo::test::bind_fragment(owner,parse(owner,"SELECT row_number() OVER (ORDER BY v) n FROM "+native_source_function(1)+"() ORDER BY n"));
     const auto complete=serialize_native_fragment(owner,global);
     require(complete.window && complete.partitioning && complete.partitioning->scope==NativePartitionScope::Single &&
         complete.partitioning->keys.empty(),"global ordered Window lost its original complete Single domain");
     (void)restore_native_task_plan(receiver,native_task_fragment(complete,{source},schema(global,complete)));
-    auto plain_order=plan_native_query(owner,parse(owner,"SELECT k,v,payload FROM "+native_source_function(1)+"() ORDER BY k"));
+    auto plain_order=lemo::test::bind_fragment(owner,parse(owner,"SELECT k,v,payload FROM "+native_source_function(1)+"() ORDER BY k"));
     const auto conservative=serialize_native_fragment(owner,plain_order);
     require(!conservative.window && conservative.partitioning && conservative.partitioning->scope==NativePartitionScope::Single,
         "Window qualification generalized an unrelated Order to row-local");
@@ -1452,7 +1453,7 @@ void ordered_hash_window_contracts() {
 
 void unused_aggregate_index_copy_contract() {
     d::DuckDB database(nullptr);d::Connection connection(database);
-    auto plan=lemo::plan_native_query(connection,parse(connection,
+    auto plan=lemo::test::bind_fragment(connection,parse(connection,
         "SELECT k FROM (VALUES (1),(2),(2)) t(k) GROUP BY k"));
     bool exercised=false;
     const auto visit=[&](const auto &self,d::LogicalOperator &op)->void {
@@ -1480,7 +1481,7 @@ void window_frame_demand_contracts() {
     NativeTaskSource source{1,"frame-demand",{{1,"k",{},true}}};
     register_native_fragment_source(owner,native_source_definition(source));
     for (const auto &function : {"lag", "lead", "sum"}) {
-        auto plan=plan_native_query(owner,parse(owner,"SELECT "+std::string(function)+
+        auto plan=lemo::test::bind_fragment(owner,parse(owner,"SELECT "+std::string(function)+
             "(k) OVER (ORDER BY k RANGE BETWEEN 2 PRECEDING AND CURRENT ROW) FROM "+native_source_function(1)+"()"));
         bool changed=false;
         const auto narrow=[&](const auto &self,d::LogicalOperator &op)->void {
@@ -1511,7 +1512,7 @@ void composite_window_contracts() {
         "SELECT count(*) OVER (PARTITION BY k,v ORDER BY k ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS n FROM "+native_source_function(1)+"()",
         "SELECT sum(v) OVER (PARTITION BY v,k ORDER BY k RANGE BETWEEN 2 PRECEDING AND CURRENT ROW) AS n FROM "+native_source_function(1)+"()",
         "SELECT row_number() OVER (PARTITION BY k,k,v ORDER BY v DESC NULLS FIRST) AS n FROM "+native_source_function(1)+"()"}) {
-        auto plan=plan_native_query(owner,parse(owner,sql));
+        auto plan=lemo::test::bind_fragment(owner,parse(owner,sql));
         auto fragment=serialize_native_composite_window_fragment(owner,plan);
         auto types=plan.types;for(auto &type:types)type=native_boundary_storage_type(type);
         auto schema=native_intermediate_schema(types);for(size_t i=0;i<schema.size();++i)schema[i].name=fragment.names[i];
@@ -1526,7 +1527,7 @@ void composite_window_contracts() {
         fails([&]{validate_native_task_fragment(wrong);},"composite Window requires");
     }
     for(bool all_unsupported:{false,true}) {
-        auto plan=plan_native_query(owner,parse(owner,"SELECT count(*) OVER (PARTITION BY wide,"+
+        auto plan=lemo::test::bind_fragment(owner,parse(owner,"SELECT count(*) OVER (PARTITION BY wide,"+
             std::string(all_unsupported?"CAST(v AS HUGEINT)":"v")+
             ") n FROM (SELECT CAST(k AS HUGEINT) wide,v FROM "+native_source_function(1)+"()) x"));
         const auto requirements=native_distribution_requirements(*plan.root,3,false,false,true);
@@ -1557,7 +1558,7 @@ void codec_window_contracts() {
     register_native_fragment_source(owner,native_source_definition(source));
     d::Parser parser(*owner.context);
     parser.ParseQuery("SELECT SUM(v) OVER (PARTITION BY k ORDER BY v) AS total FROM "+native_source_function(1)+"()");
-    auto plan=plan_native_query(owner,std::move(parser.statements[0]));
+    auto plan=lemo::test::bind_fragment(owner,std::move(parser.statements[0]));
     const auto fragment=serialize_native_fragment(owner,plan);
     Schema schema{{1,"total",{TypeKind::Uuid},true}};
     auto task=native_task_fragment(fragment,{source},schema);
@@ -1570,7 +1571,7 @@ void codec_window_contracts() {
     fails([&]{validate_native_task_fragment(legacy);},"window graph requires");
     auto missing=task;missing.state_codec=false;
     fails([&]{validate_native_task_fragment(missing);},"format29 requires");
-    auto later=plan_native_query(owner,parse(owner,
+    auto later=lemo::test::bind_fragment(owner,parse(owner,
         "SELECT SUM(v) OVER (PARTITION BY wide,v ORDER BY k) AS total FROM "
         "(SELECT k,CAST(k AS HUGEINT) AS wide,v FROM "+native_source_function(1)+"()) x"));
     const auto encoded=serialize_native_fragment(owner,later);
@@ -1591,7 +1592,7 @@ void composite_aggregate_lineage_contracts() {
     for(unsigned mode=0;mode<3;++mode) {
         const auto sql="SELECT k,v"+std::string(mode==0?",count(*) n":mode==1?",count(*) EXPORT_STATE n":"")+
             " FROM "+native_source_function(1)+"() GROUP BY k,v";
-        auto plan=plan_native_query(owner,parse(owner,sql));
+        auto plan=lemo::test::bind_fragment(owner,parse(owner,sql));
         auto fragment=mode==2?serialize_native_partial_groups_fragment(owner,plan):serialize_native_fragment(owner,plan);
         attach_native_aggregate_lineage(fragment,plan,true);
         auto types=plan.types;for(auto &type:types)type=native_boundary_storage_type(type);
@@ -1613,7 +1614,7 @@ void composite_aggregate_lineage_contracts() {
         d::DuckDB wide_db(nullptr),wide_remote(nullptr);d::Connection wide(wide_db),wide_receiver(wide_remote);
         NativeFragmentSource typed{1,"wide-group",{"k","v"},{d::LogicalType::HUGEINT,d::LogicalType::BIGINT}};
         register_native_fragment_source(wide,typed);
-        auto graph=plan_native_query(wide,parse(wide,"SELECT k,v,count(*) n FROM "+native_source_function(1)+"() GROUP BY k,v"));
+        auto graph=lemo::test::bind_fragment(wide,parse(wide,"SELECT k,v,count(*) n FROM "+native_source_function(1)+"() GROUP BY k,v"));
         auto encoded=serialize_native_fragment(wide,graph);attach_native_aggregate_lineage(encoded,graph,true);
         auto storage=graph.types;for(auto &type:storage)type=native_boundary_storage_type(type);
         auto schema=native_intermediate_schema(storage);for(size_t i=0;i<schema.size();++i)schema[i].name=encoded.names[i];
@@ -1622,7 +1623,7 @@ void composite_aggregate_lineage_contracts() {
         require(task.state_codec && task.output_lineage.size()==2,"wide ordinary grouping tuple lost direct-key proof");
         (void)restore_native_task_plan(wide_receiver,task);
     }
-    auto grouping=plan_native_query(owner,parse(owner,"SELECT k,v,count(*) n FROM "+native_source_function(1)+
+    auto grouping=lemo::test::bind_fragment(owner,parse(owner,"SELECT k,v,count(*) n FROM "+native_source_function(1)+
         "() GROUP BY GROUPING SETS ((k,v),(k))"));
     auto fragment=serialize_native_fragment(owner,grouping);
     fails([&]{attach_native_aggregate_lineage(fragment,grouping,true);},"ordinary grouped aggregate");
@@ -1634,7 +1635,7 @@ void aggregate_lineage_contracts() {
     NativeTaskSource source{1,"aggregate-lineage",{{7,"k",{},true},{9,"v",{},true}}};
     register_native_fragment_source(owner,native_source_definition(source));
     for(bool wide:{false,true}) {
-        auto plan=plan_native_query(owner,parse(owner,"SELECT k AS renamed,"+std::string(wide?"sum(v)":"count(*)")+
+        auto plan=lemo::test::bind_fragment(owner,parse(owner,"SELECT k AS renamed,"+std::string(wide?"sum(v)":"count(*)")+
             " AS total FROM "+native_source_function(1)+"() GROUP BY k"));
         auto fragment=serialize_native_fragment(owner,plan);attach_native_aggregate_lineage(fragment,plan);
         require(fragment.output_lineage.size()==1 && fragment.output_lineage.front().output==0 &&
@@ -1656,12 +1657,12 @@ void aggregate_lineage_contracts() {
     }
     for(const auto &sql:{"SELECT k,v,count(*) n FROM "+native_source_function(1)+"() GROUP BY k,v",
                         "SELECT k,count(*) n FROM "+native_source_function(1)+"() GROUP BY GROUPING SETS ((k),())"}) {
-        auto unsupported=plan_native_query(owner,parse(owner,sql));
+        auto unsupported=lemo::test::bind_fragment(owner,parse(owner,sql));
         auto encoded=serialize_native_fragment(owner,unsupported);
         bool rejected=false;try{attach_native_aggregate_lineage(encoded,unsupported);}catch(const std::exception &){rejected=true;}
         require(rejected,"aggregate proof admitted multi-key or synthetic NULL groups");
     }
-    auto local=plan_native_query(owner,parse(owner,"SELECT k FROM "+native_source_function(1)+"()"));
+    auto local=lemo::test::bind_fragment(owner,parse(owner,"SELECT k FROM "+native_source_function(1)+"()"));
     auto fragment=serialize_native_fragment(owner,local);
     fails([&]{attach_native_aggregate_lineage(fragment,local);},"requires ordinary grouped aggregate");
 }
@@ -1673,7 +1674,7 @@ void codec_lineage_contracts() {
     NativeTaskSource source{1,"codec-lineage",{{7,"k",{TypeKind::BigInt},true},
         {9,"raw",{TypeKind::Uuid},true}}};
     register_native_fragment_source(owner,native_source_definition(source));
-    auto plan=plan_native_query(owner,parse(owner,
+    auto plan=lemo::test::bind_fragment(owner,parse(owner,
         "SELECT k,k::HUGEINT AS payload FROM lemo_fragment_input_1()"));
     const auto fragment=serialize_native_hash_lineage_fragment(owner,plan);
     require(fragment.state_codec && fragment.output_lineage.size()==1 &&
@@ -1691,7 +1692,7 @@ void codec_lineage_contracts() {
         "codec lineage lost its codec on restore");
     auto right=source;right.port=2;right.identity="codec-lineage-right";
     register_native_fragment_source(owner,native_source_definition(right));
-    auto joined=plan_native_query(owner,parse(owner,
+    auto joined=lemo::test::bind_fragment(owner,parse(owner,
         "SELECT a.k,a.k::HUGEINT AS payload "
         "FROM lemo_fragment_input_1() a JOIN lemo_fragment_input_2() b ON a.k=b.k"));
     for (bool broadcast : {false,true}) {
@@ -1731,7 +1732,7 @@ void iceberg_field_id_contracts() {
     d::DuckDB database(nullptr),worker(nullptr);d::Connection owner(database),receiver(worker);
     Schema schema{{7,"k",{TypeKind::BigInt},true},{12,"note",{TypeKind::Varchar},true}};
     NativeTaskSource source{1,"iceberg-fixed",schema};register_native_fragment_source(owner,native_source_definition(source));
-    auto graph=plan_native_query(owner,parse(owner,"SELECT k,note FROM lemo_fragment_input_1()"));
+    auto graph=lemo::test::bind_fragment(owner,parse(owner,"SELECT k,note FROM lemo_fragment_input_1()"));
     auto native=serialize_native_fragment(owner,graph);auto output=native_intermediate_schema(graph.types);
     for(size_t i=0;i<output.size();++i)output[i].name=native.names[i];
     auto fragment=native_task_fragment(native,{source},output);
@@ -1797,7 +1798,7 @@ void map_join_execution_contracts() {
                 " p ON a.k"+equality+"p.k "+kind+" JOIN "+tables[2]+
                 " b ON a.v"+equality+"b.k AND p.city<>b.city";
         };
-        auto graph = plan_native_query(owner,parse(owner,join({"lemo_fragment_input_1()",
+        auto graph = lemo::test::bind_fragment(owner,parse(owner,join({"lemo_fragment_input_1()",
             "lemo_fragment_input_2()","lemo_fragment_input_3()"})));
         const auto native = serialize_native_map_fragment(owner,graph,2,{1,3});
         auto output_schema = native_intermediate_schema(graph.types);
@@ -1842,7 +1843,7 @@ void map_join_execution_contracts() {
                 return "SELECT a.k,a.v FROM "+a+" a "+kind+" JOIN "+b+" b ON a.k"+
                     (null_safe?" IS NOT DISTINCT FROM ":"=")+"b.k";
             };
-            auto graph=plan_native_query(owner,parse(owner,sql("lemo_fragment_input_1()","lemo_fragment_input_2()")));
+            auto graph=lemo::test::bind_fragment(owner,parse(owner,sql("lemo_fragment_input_1()","lemo_fragment_input_2()")));
             const auto native=serialize_native_map_fragment(owner,graph,1,{2});
             auto schema=native_intermediate_schema(graph.types);
             for(size_t i=0;i<schema.size();++i)schema[i].name=native.names[i];
@@ -1902,14 +1903,14 @@ void pruned_map_filter_contracts() {
     const auto sql=[](const std::string &a,const std::string &b) {
         return "SELECT a.c15,a.c12,a.c0 FROM "+a+" a JOIN "+b+" b ON a.c12=b.c12";
     };
-    auto graph=plan_native_query(owner,parse(owner,sql("lemo_fragment_input_1()","lemo_fragment_input_2()")));
+    auto graph=lemo::test::bind_fragment(owner,parse(owner,sql("lemo_fragment_input_1()","lemo_fragment_input_2()")));
     const auto native=serialize_native_map_fragment(owner,graph,1,{2});
     auto output=native_intermediate_schema(graph.types);
     for (size_t i=0;i<output.size();++i)output[i].name=native.names[i];
     const auto fragment=native_task_fragment(native,sources,std::move(output));
     NativeExecutionRegionNode node{1,fragment,{{1,0,1},{2,0,2}}};
     const auto region=make_native_region_base({{node},{{0,1}}},sources)->fragment();
-    auto producer_graph=plan_native_query(owner,parse(owner,"SELECT * FROM lemo_fragment_input_2()"));
+    auto producer_graph=lemo::test::bind_fragment(owner,parse(owner,"SELECT * FROM lemo_fragment_input_2()"));
     const auto producer_native=serialize_native_fragment(owner,producer_graph);
     auto producer_schema=schema;
     for (size_t i=0;i<producer_schema.size();++i)producer_schema[i].name=producer_native.names[i];

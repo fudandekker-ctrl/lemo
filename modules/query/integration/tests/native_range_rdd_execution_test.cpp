@@ -33,7 +33,7 @@
 #include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/catalyst/plans/logical/range.hpp"
 #include <limits>
-#include "lemo/cli/query_planning.hpp"
+#include "lemo/cli/planning_runtime_bootstrap.hpp"
 #include "lemo/execution/experimental_methods.hpp"
 #include "lemo/execution/spark_optimizer.hpp"
 #include "lemo/execution/sql_execution_rdd.hpp"

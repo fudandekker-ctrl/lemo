@@ -9,13 +9,13 @@
 
 基础构造采用确定性规则，独立优化模块可选择已支持的实现；没有多候选全局成本搜索时仍须产生完整 PhysicalPlan。优化选择不改变后续必要准备和校验关口。
 
-`cli/query_planning.cpp` 的 `compile_native_query()` 统一组织查询编译阶段和既有编译期回退。它先完成 Join 实现选择，再将所选 `DraftPhysicalPlan` 和 Hash 复用选择交给统一的 `prepare_physical_plan()`。原生会话复核 Prepared PP 的分布式执行约束后，`partition_physical_plan()` 具体化来源切片和 RDD 依赖，核对原生执行约束及来源重分区后的依赖预算，交付 `PartitionedPhysicalPlan`。`compile_execution_plan()` 接收这一对 Prepared PP 与分区图，按实际布局选择 Exchange 复用，再生成 EP。普通编译和编译期回退使用同一次序。
+生产编译由 C++ Spark 查询应用组织逻辑规划、物理准备和 RDD/Stage 展开，原生片段由任务计算边界编译。
 
 阶段编排依据为 Spark v4.0.1 `QueryExecution.lazySparkPlan/createSparkPlan`、`lazyExecutedPlan/prepareForExecution/preparations` 与 `lazyToRdd`：所选物理计划先经过必要准备，再交执行展开；实际读取 `PlannerSuite` 的原始 `sparkPlan`、准备后 `executedPlan` 和关闭广播后的 `PartitioningCollection` 断言。本项目保留显式 owned 产物、同步编译、文件 Shuffle、AQE 附件及既有两类有界回退，不复制 Spark lazy 缓存、SQLExecutionRDD 或 JVM 执行。能力/容量之外的错误继续传播；运行时派发、安装和恢复由原状态所有者负责。上游测试仅阅读，未运行。
 
 | 顺序 | 处理及产物 | 边界 |
 |---|---|---|
-| 0 | 固定来源与 DuckDB 关系规划，冻结结果/来源语义 | 权限、参数、类型、作用域、必要兼容求值及共享边界完整 |
+| 0 | 固定来源与 C++ Spark 关系规划，冻结结果/来源语义 | 权限、参数、类型、作用域、必要兼容求值及共享边界完整 |
 | 1 | 逻辑节点/区域映射为具体物理节点 | 物理层集中选择 Join 分布/build 侧、聚合阶段、完整域/Range 等实现；使用选定的简单策略，不生成 Task |
 | 2 | 自底向上满足输入分布与多输入兼容，插入显式 Exchange，再推导输出 | 未知时使用合法保守交换；键和字段变化使原证据失效 |
 | 3 | 满足语义所需顺序、Limit 和共享发布合同，校验完整 PhysicalPlan | Exchange 后重新处理顺序；完整结果、聚合状态、能力和片段均可实现。未完成计划不能交给 lowering |
@@ -57,9 +57,8 @@
 
 可选物理决策沿下述独立优化器边界扩展；已有规则的具体阶段和准入由[当前参考](../../reference/optimizer-framework.md)维护。成本搜索是扩展目标，任何规则或搜索输出仍须经过同一校验和 lowering；不借模块独立改变 AQE、输入域或恢复权威。
 
-`build_native_logical_query` 绑定固定来源并生成已优化的 `NativeLogicalPlan`，以 move-only `NativeLogicalBuild` 同时持有原生树、所属会话、公开结果 Schema、必要的分组集描述和实际生效的构造配置。可失败 Join 键的换边检查在 LP 交接前完成，必要时沿保守配置重新绑定。`build_native_physical_plan` 一次性消费该对象，完成分布式 lowering 所需的规范化、字段绑定和原生区域冻结，交付携带同一会话的 `NativePhysicalBuild` 及其中的 `DraftPhysicalPlan`。移动或消费后的 LP 对象拒绝访问，构造失败也不保留可重用的部分 LP。检查 LP 通过 `copy_plan()` 返回独立副本，原始树只能由物理构造消费。阶段划分对应 Spark v4.0.1 [`QueryExecution.optimizedPlan` 与 `sparkPlan`](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/QueryExecution.scala#L180)，本项目由查询内会话持有 DuckDB 对象，并延续到片段编码。 Spark 通过 clone 隔离各阶段，本项目通过唯一所有权转移隔离 LP 与 PP 的可变树，检查副本复用固定 DuckDB v2.0.0 `LogicalOperator::Copy`。实际读取 `QueryExecutionSuite` 的 SPARK-28346 阶段隔离与异常传播场景、`SparkPlanner` 的策略及占位子计划接口，以及 DuckDB `test_plan_serialization.cpp` 的优化后 Copy 和后续规划断言。未运行上游测试。
+生产编译由 C++ Spark 查询应用组织逻辑规划、物理准备和 RDD/Stage 展开，原生片段由任务计算边界编译。
 
-`cli/query_planning.hpp/.cpp` 的 `build_native_logical_query` 先将请求选项适配为 `NativeJoinConstruction`，再交原生 `bind_native_logical_query`。该合同含等值/非等值选择回调、是否记录原有选择诊断及 Full Join 键准备要求。桥接只传递实际端口、Join 语义和估计事实，按回调结果构造节点并复核能力；缺少相应回调的 Join 构造报合同错误，不在桥接解释 `JoinStrategy` 或另选默认 build 侧。Full Join 的可失败表达式、完整消费与键证明仍归原生层，准备开关不代替安全证明。
 
 完整查询入口继续注入现有 `select_equi_join/select_non_equi_join`。底层便利 API 未传选择器时，组合层保留等值 Join 的保守 Hash（显式 BroadcastRight 除外）、非等值 Inner/Cross 的完整右侧 build，以及 Right 非等值 Join 的完整左侧 build；Outer/Semi/Anti 不调用可选 Inner/Cross 选择器。自定义回调优先级、调用次数及原诊断记录范围保持。该收口对照 Spark v4.0.1 `SparkStrategies.JoinSelection` 的选择/节点构造分工，以及 `JoinSuite` 的 Join 选型和 BNLJ build 侧断言；保留本项目既有默认值、能力拒绝、文件 Shuffle 与 DuckDB 局部计算，不迁移新的选择策略、运行时回退或恢复机制；上游测试仅阅读。
 
@@ -76,15 +75,13 @@
 // native_planning：消费已接线的选择合同，拥有原生树及会话。
 NativeLogicalBuild bind_native_logical_query(
     const NativeQuery &, const TableCatalog &, const PhysicalBuildOptions &,
-    const NativeJoinConstruction &);
-NativePhysicalBuild build_native_physical_plan(NativeLogicalBuild);
+生产编译由 C++ Spark 查询应用组织逻辑规划、物理准备和 RDD/Stage 展开，原生片段由任务计算边界编译。
 EncodedPhysicalFragment encode_native_region(
-    NativePlanningSession &, const FragmentRequest &);
 
 // cli/query_planning：适配请求策略，组合 LP、PP 和优化库的候选选择。
 NativeLogicalBuild build_native_logical_query(
     const NativeQuery &, const TableCatalog &, const PhysicalBuildOptions &);
-NativePhysicalBuild build_native_physical_query(
+生产编译由 C++ Spark 查询应用组织逻辑规划、物理准备和 RDD/Stage 展开，原生片段由任务计算边界编译。
     const NativeQuery &, const TableCatalog &, const PhysicalBuildOptions &);
 
 // master/planning：使用 DuckDB 类型值，不持有原生算子/连接。
@@ -97,7 +94,7 @@ LoweringResult lower_physical_stages(
     const NativeFragmentFactory &);
 ```
 
-`NativePhysicalBuild` 包含 Draft 图及独占 session；`NativeFragmentFactory` 是接收 owned FragmentRequest、返回拥有片段及端口映射的 EncodedPhysicalFragment 的回调。入口组合层统一通过 `modules/query/integration/src/query_planning.cpp` 组织 LP→PP→候选比较→只读选择诊断/Hash记录→prepare→partition→复用选择→stage，以及 AQE/可选执行准备附件和既有编译回退；`modules/query/integration/src/sql_execution.cpp` 保留来源解析与入口选项适配，回调借用当前 session 且不保存到运行层。物理链输入为 NativeQuery。
+生产编译由 C++ Spark 查询应用组织逻辑规划、物理准备和 RDD/Stage 展开，原生片段由任务计算边界编译。
 
 `SourceSplitProvider` 接收 SourceId 与固定范围，返回有确定分区 ID 的源分组；不能刷新 latest 或更改行袋。固定范围由来源 provider 提供。 默认 NativeQuery 编译以已有 Parquet row group 元信息选择单文件内连续范围，并按已知存储大小与打开成本将完整小文件装入同一Task；独立关闭、预算与无元信息回退、完整覆盖和不可变来源合同见[扫描规划](../../reference/scan-planning.md)。固定 `SourceRange.row_groups/file_bytes` 只描述页脚/文件事实，不能自行要求 Worker 读取；实际读取范围由经校验的 SourceSlice 冻结。`PartitionedPhysicalPlan` 包含 PhysicalRDDGraph 和 `OutputRef→RDD 输出/分区` 映射；引用匹配相同 PlanId/Revision/Session。它是 RDD 模块的派生值类型，不另建关系规划权威。
 

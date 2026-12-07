@@ -28,7 +28,7 @@ frontend 使用与固定读取视图匹配的 Schema 编译；master 按固定�
 
 master 负责 Task 重试、完整有效 Attempt 选择及结果交接。Worker 执行计算和对应 Writer。内部 transaction 接收选定结果并验证、持久化、封存及提交，独立负责发布快照及 Catalog CAS。外部 Writer 的键、分区、分布、索引、副作用和重试限制由适配表达，普通 Parquet 文件不能冒充合法 Hudi 写入。
 
-默认写入输入使用与 SELECT 相同的 Spark 查询翻译链，显式 `--planning-engine duckdb` 才选择兼容规划。QueryWritePreparer 在已编译查询上绑定现有 TableOutput，保留原生片段、Stage/Task、固定来源及 native Job 的真实 RDD provenance，并按完整输出合同重新校验；目的地、字段 ID、NULL 约束与 COW 匹配计数仍由 Writer 验收。
+写入输入使用与 SELECT 相同的 Spark 查询翻译链。QueryWritePreparer 在已编译查询上绑定现有 TableOutput，保留原生片段、Stage/Task、固定来源及 native Job 的真实 RDD provenance，并按完整输出合同重新校验；目的地、字段 ID、NULL 约束与 COW 匹配计数仍由 Writer 验收。
 
 native 表 action 在完整选中集合交接后发出 NativeTablePartitionReceipt，沿原 Job 退出与 detach 清理；它不生成查询结果文件摘要、结果租约或表提交回执。发布前取消不产生成功回执；交接后的 listener 错误独立记录，不撤销已交接集合。写入保持既有静态执行边界，不安装读结果 source AQE/action；子查询与 Range 准备仍由同一 QueryService 执行并清理。完整 Spark WriteFilesExec/V2 writer 家族不由此宣称接通。
 

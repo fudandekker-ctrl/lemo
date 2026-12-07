@@ -78,7 +78,6 @@ flowchart TD
     N -->|生产端口| D[Dataset / 列槽 / Value]
     D -->|输入引用 Edge| N
     N -->|要求与保证| A[Distribution / Ordering]
-    N -->|RegionId| R[NativePlanningSession 中的 Region]
     P -->|具体化| G[RDD / Partition / Dependency]
     G -->|展开与区域编码| T[Stage / Task / Fragment]
     R -->|片段工厂| T
@@ -186,7 +185,6 @@ DuckDB 本地 PhysicalPlan：执行该片段的 Join，输出分区结果
 <a id="35-原生区域持有与字段改写"></a>
 ### 原生区域持有与字段改写
 
-`NativePlanningSession` 在桥接内拥有 Database/Connection、优化逻辑树的受控副本、区域模板和值映射；构建返回 move-only 会话与 owned Draft 图。区域切割后边界由输入代理替换，模板记录真实谓词/表达式，不能靠公共键字段重建完整 Join 语义。重复输出经列槽保持，不用 ValueId 去重；新增表索引由固定 Binder 分配，不用自增公共 ValueId 代替 DuckDB 表索引。
 
 公共图拷贝不拷贝原生对象，图上的 RegionId 与 session 身份绑定；不能把某次编译的图交给另一 session 编码。会话至少活到所有 Stage 片段编码完成，随后输出 ExecutionPlan 完全拥有 payload，允许销毁 session。局部物理计划的创建继续在 Worker 连接内完成。编译异常销毁该设计产物，不安装半成品。
 

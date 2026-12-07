@@ -69,7 +69,6 @@ private:
 };
 
 namespace fs=std::filesystem;
-using PlanningEngine = lemo::QueryPlanningEngine;
 volatile std::sig_atomic_t stopped=0;
 void stop(int) { stopped=1; }
 void wait_for_stop() {
@@ -126,12 +125,10 @@ bool run_cluster_cli(int argc,char **argv) {
     const std::string command=argv[1];
     if (command=="master") {
         (void)lemo::query_result_storage_root();
-        require(argc>=6 && (argc-4)%2==0,"master HOST:PORT ROOT --master-shared-table NAME=FILE | --master-object-table NAME=URI | --master-catalog-table NAME=TABLE | --master-internal-table NAME=TABLE --master-legacy-catalog-endpoint ENDPOINT --master-internal-warehouse-directory ROOT [--master-frontend-role ROLE] [--planning-engine spark|duckdb] [--master-managed-namespace PG_SCHEMA=CATALOG.NAMESPACE] [--query-join-strategy auto|shuffle|broadcast-right] [--query-exchange-reuse-enabled on|off] [--query-hash-partition-reuse-enabled on|off] [--query-auto-broadcast-enabled on|off] [--query-broadcast-threshold-bytes N] [--query-non-equi-broadcast-max-rows N] [--query-aqe-enabled on|off] [--query-aqe-rule NAME=on|off] [--query-aqe-non-equi-target-pairs N] [--query-result-retain-concurrency 1..4] [--task-result-metadata-enabled on|off] [--task-definition-reuse-enabled on|off] [--task-broadcast-metadata-reuse-enabled on|off] [--master-auto-rewrite-enabled on|off] [--master-auto-rewrite-target SOURCE,PRINCIPAL] [--master-auto-rewrite-resource-percent N] [--master-auto-rewrite-target-bytes N] [--master-auto-rewrite-bytes-per-second N] [--master-auto-rewrite-min-files N] [--master-auto-rewrite-interval-ms MS]");
+        require(argc>=6 && (argc-4)%2==0,"master HOST:PORT ROOT --master-shared-table NAME=FILE | --master-object-table NAME=URI | --master-catalog-table NAME=TABLE | --master-internal-table NAME=TABLE --master-legacy-catalog-endpoint ENDPOINT --master-internal-warehouse-directory ROOT [--master-frontend-role ROLE] [--master-managed-namespace PG_SCHEMA=CATALOG.NAMESPACE] [--query-join-strategy auto|shuffle|broadcast-right] [--query-exchange-reuse-enabled on|off] [--query-hash-partition-reuse-enabled on|off] [--query-auto-broadcast-enabled on|off] [--query-broadcast-threshold-bytes N] [--query-non-equi-broadcast-max-rows N] [--query-aqe-enabled on|off] [--query-aqe-rule NAME=on|off] [--query-aqe-non-equi-target-pairs N] [--query-result-retain-concurrency 1..4] [--task-result-metadata-enabled on|off] [--task-definition-reuse-enabled on|off] [--task-broadcast-metadata-reuse-enabled on|off] [--master-auto-rewrite-enabled on|off] [--master-auto-rewrite-target SOURCE,PRINCIPAL] [--master-auto-rewrite-resource-percent N] [--master-auto-rewrite-target-bytes N] [--master-auto-rewrite-bytes-per-second N] [--master-auto-rewrite-min-files N] [--master-auto-rewrite-interval-ms MS]");
         const auto bind=bind_endpoint(argv[2]);std::string advertise=bind.host;
         lemo::NetworkOptions execution_options;int member_lease_ms=60000;
         lemo::NativeOptimizerOptions native_optimizer;
-        PlanningEngine planning_engine = PlanningEngine::Spark;
-        bool planning_engine_set = false;
         lemo::JoinStrategy strategy=lemo::JoinStrategy::Auto;bool strategy_set=false;bool auto_broadcast=true;bool reuse_hash_partitioning=true;bool exchange_reuse=true;bool state_aggregates=true;
         bool source_exchange_reuse=false;
         int64_t auto_broadcast_threshold_bytes=10*1024*1024;
@@ -152,12 +149,7 @@ bool run_cluster_cli(int argc,char **argv) {
                 else if (value == "false" || value == "0") value = "off";
             }
             if(option=="--advertise-host")advertise=value;
-            else if (option == "--planning-engine") {
-                require(!planning_engine_set && (value == "spark" || value == "duckdb"),
-                    "--planning-engine requires spark|duckdb and may occur once");
-                planning_engine_set = true;
-                planning_engine = value == "spark" ? PlanningEngine::Spark : PlanningEngine::DuckDB;
-            }
+
             else if (option == "--auto-rewrite-enabled") {
                 require(value == "on" || value == "off","--auto-rewrite-enabled requires on|off");
                 auto_rewrite.enabled = value == "on";
@@ -414,10 +406,7 @@ bool run_cluster_cli(int argc,char **argv) {
         const lemo::FixedQuerySources fixed_sources(resolve, authorize,
             iceberg_partition_pruning, iceberg_join_partition_pruning);
         auto planning_runtime=lemo::NativePlanningRuntime::create_native_safe(native_optimizer);
-        std::shared_ptr<lemo::NativeReadPlanningApplication> spark_read_application;
-        if (planning_engine == PlanningEngine::Spark) {
-            spark_read_application = lemo::make_native_read_application(planning_runtime);
-        }
+        auto spark_read_application = lemo::make_native_read_application(planning_runtime);
         const bool adaptive_coalesce = execution_options.aqe_enabled && execution_options.aqe_rules.coalesce;
         const bool source_aqe_enabled = execution_options.aqe_enabled;
         const bool source_coalesce_enabled = execution_options.aqe_rules.coalesce;
@@ -426,16 +415,16 @@ bool run_cluster_cli(int argc,char **argv) {
             {strategy, native_optimizer, auto_broadcast, auto_broadcast_threshold_bytes, non_equi_broadcast_max_rows,
              adaptive_coalesce, source_aqe_enabled, source_coalesce_enabled, source_exchange_reuse,
              reuse_hash_partitioning, exchange_reuse, state_aggregates});
-        const auto lower = [lower_with_scope,master_iceberg_scan,planning_engine](const auto &query, uint32_t partitions, const std::string &principal,
+        const auto lower = [lower_with_scope,master_iceberg_scan](const auto &query, uint32_t partitions, const std::string &principal,
             const lemo::PlanningCheck &check_cancelled) {
-            return lower_with_scope(query, partitions, principal, check_cancelled, std::nullopt, {},master_iceberg_scan,planning_engine);
+            return lower_with_scope(query, partitions, principal, check_cancelled, std::nullopt, {},master_iceberg_scan);
         };
         lemo::ClusterQueryService service(bind,advertise,argv[3],execution_options,member_lease_ms,
             lower,consumption,[resolve,authorize](const std::vector<std::string> &names,const std::string &principal,
                     const lemo::PlanningCheck &check) {
                 return lemo::describe_source_bindings(resolve,authorize,names,principal,check);
             },std::move(source_catalogs),
-            lemo::QueryWritePreparer(lower_with_scope,planning_engine,planning_runtime,authorize,internal_tables,
+            lemo::QueryWritePreparer(lower_with_scope,planning_runtime,authorize,internal_tables,
                 catalog_tables,catalog_endpoint,internal_warehouse,transaction_cleanup,iceberg_metadata,metadata_writes,internal_target),
             [planning_runtime,fixed_sources](const lemo::NativeAnalysisRequest &request,const std::string &principal,
                     const lemo::PlanningCheck &check) {
@@ -447,9 +436,9 @@ bool run_cluster_cli(int argc,char **argv) {
                 return result;
             },lemo::QuerySchemaControl(authorize,internal_target,managed_target,catalog_endpoint,iceberg_metadata),
             lemo::QueryWriteReceiptLookup(authorize,catalog_endpoint,iceberg_metadata),
-            [lower_with_scope,master_iceberg_scan,planning_engine](const lemo::NativeQuery &query,uint32_t partitions,
+            [lower_with_scope,master_iceberg_scan](const lemo::NativeQuery &query,uint32_t partitions,
                     const std::string &principal,const lemo::PlanningCheck &check,lemo::PlanningJobExecutor &jobs) {
-                return lower_with_scope(query,partitions,principal,check,std::nullopt,{},master_iceberg_scan,planning_engine,&jobs);
+                return lower_with_scope(query,partitions,principal,check,std::nullopt,{},master_iceberg_scan,&jobs);
             });
         struct StopReads {std::shared_ptr<lemo::MetadataReadManager> manager;~StopReads(){if(manager)manager->stop();}} stop_reads{read_manager};
         if(read_manager)read_manager->activate([&service](const lemo::SchedulingWorker &worker,const std::string &query,std::function<void()> closed) {

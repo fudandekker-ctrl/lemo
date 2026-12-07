@@ -546,7 +546,7 @@ QueryService 的 caller 名额覆盖规划、等待执行及结果/表交接线�
 
 该适配采用固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [Connect ExecuteThreadRunner](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/connect/server/src/main/scala/org/apache/spark/sql/connect/execution/ExecuteThreadRunner.scala) 未启动即取消、运行中请求中断及完成竞争围栏；读取 ReattachableExecuteSuite 的 SPARK-46186 启动即取消和 SparkConnectServiceSuite 的 canceled request events 断言，未运行上游测试。Classic SparkSession.interrupt* 走 Job tag 取消，不能据此声称其可中断任意尚未提交 Job 的规划。Lemo 保留现有 Query 状态机与实际退出后归还 caller，原生局部绑定使用 DuckDB 2.0.0 Connection/ClientContext 中断机制，不移植 JVM 线程中断或 Connect 服务。`native_semantic` 增加真实连接/原生事务检查点、提前取消、原生中断清除后的 attachment 拒绝、独立绑定、订阅退出和连接回收断言；`native_read_planning` 保留生产 compile 的跨查询隔离并改用可订阅上下文，增加提前取消不进入配置的断言。`native_semantic` 的上述连接层断言已通过本地聚焦运行。`native_read_planning` 在修正结果对象释放的编译夹具后运行到 `contracts`，其检查回调通过 `CurrentAccess` 直接借用规划对象，但新增取消 scope 在进入 owner 前也会同步检查，触发 live owner callback scope 保护，后续组合未验收。该用例还依赖固定五次检查的断言，本次未运行到该处；最小下一步是核对检查回调的作用域与断言依据、修正验证夹具后复验，不放宽生产借用规则。此阻塞不据以判定任意 Binder/优化器内部取消正确或错误。
 
-剩余范围：显式 DuckDB 兼容规划、未接入上下文的 manifest 扫描入口、子查询结果文件读取、写入目标分区值的原生绑定，以及未接入规划上下文的其他元信息 RPC 尚未因此获得在途取消。DuckDB 的入口重置/提交后抑制中断、单条无检查点规则或外部 I/O 都可能推迟退出；一次 Interrupt 不构成持续强制中断，attachment 检查也不覆盖已借出的原生指针内部的每一步；本地同步文件系统调用仍无强制中断保证。检查与下一次调用之间的竞争不提供原子“取消即停止”保证。父问题继续按 L2 保留剩余取证；真实编译、引擎重置竞争、存储压力下的退出延迟、吞吐及容量仍待运行验证。
+剩余范围：未接入上下文的 manifest 扫描入口、子查询结果文件读取、写入目标分区值的原生绑定，以及未接入规划上下文的其他元信息 RPC 尚未因此获得在途取消。DuckDB 的入口重置/提交后抑制中断、单条无检查点规则或外部 I/O 都可能推迟退出；一次 Interrupt 不构成持续强制中断，attachment 检查也不覆盖已借出的原生指针内部的每一步；本地同步文件系统调用仍无强制中断保证。检查与下一次调用之间的竞争不提供原子“取消即停止”保证。父问题继续按 L2 保留剩余取证；真实编译、引擎重置竞争、存储压力下的退出延迟、吞吐及容量仍待运行验证。
 
 <a id="fetch-failure-coalescing"></a>
 ### FetchFailed 事实汇聚与恢复窗口

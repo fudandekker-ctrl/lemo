@@ -4,7 +4,6 @@
 
 ## 范围与机制
 
-在 NativePlanningSession 中按函数、帧与求值证明选择分解，保留 DuckDB 的 Task 内执行边界，不改变一般 Window 的完整输入域校验。
 
 - 整分区、可合并的聚合窗口由 `select_global_aggregate_window` 校验帧、顺序依赖、参数和状态资格，交出已绑定的原生聚合。Draft PP 构造器复用普通 Partial/Final 状态接口。部分聚合和标量配对引用同一个已求值的输入，最终标量沿现有 Cross Join 合同交接给每个原始分区。物理准备满足聚合和连接各自的分布要求，RDD 和 EP 落实读取映射。空输入仍输出零行，COUNT、FILTER、NULL 与结果类型由 DuckDB 保持。Spark v4.0.1 的整帧在完整窗口组上聚合一次并复用结果，Lemo 以现有分布式状态聚合和标量配对实现同一语义。[Spark WindowExecBase](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowExecBase.scala) · [Spark UnboundedWindowFunctionFrame](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowFunctionFrame.scala)
 - ROW_NUMBER、RANK、DENSE_RANK、PERCENT_RANK、CUME_DIST、正整常量 NTILE：显式 Local/Count/Prefix/Apply。排序窗口按完整排序元组建立 Range 分布，完整 peer 元组不会跨桶；首排序键相同、后续键不同的行可以进入不同桶。Local 保留原始数据和局部排名；Count 与 Apply 读取同一份 Local 物化；Prefix 仅汇总每分区的行数与 peer 组数，再广播。

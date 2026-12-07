@@ -403,7 +403,7 @@ BoundCatalog是明确受限角色：元信息/namespace/View/function lookup全�
 
 覆盖foreign std::thread与已有binding恢复、取消、0A000、分片仅在toRDD消费及公共/存储metadata。测试刻意给不可读取文件名而只编译，证明规划不读数据，不把它写成PG/Worker数据验收；真实Worker数据证据归[RDD→EP合同](spark-plan.md#真实-sqlexecutionrdd--ep)。cluster SELECT resolver已在后续显式spark模式接入；真实PG验证状态见下段。完整SessionState/Builder、必要其它算子/零域及AQE仍缺。
 
-Coordinator `--planning-engine spark` 已将读SELECT resolver接到上述应用；默认读 SELECT 走 Spark，显式 duckdb 与所有写/COW/rewrite/maintenance 保留原链，不以异常回退选择。query SQLConf由coordinator实际创建并显式配置限定七排除，partitions沿原1..4096预算；source分片复用原fixed/parquet/packing，runtime文件排除优化无consumer时不请求selector，保守读完整已固定域且保留逻辑Filter。原parquet_read_schema/read pin不清空、不新建，成功附原lifecycle、异常原finish(false)。source_layout callback尚无消费者，显式拒绝；不据路径scheme一律拒绝已准入存储。
+Coordinator 将读 SELECT resolver 接到上述应用。生产环境统一使用 Spark 规划，写入输入的现行合同见[受管内表](../design/managed-tables.md#与前端计算的交接)。query SQLConf由coordinator实际创建并显式配置限定七排除，partitions沿原1..4096预算；source分片复用原fixed/parquet/packing，runtime文件排除优化无consumer时不请求selector，保守读完整已固定域且保留逻辑Filter。原parquet_read_schema/read pin不清空、不新建，成功附原lifecycle、异常原finish(false)。source_layout callback尚无消费者，显式拒绝；不据路径scheme一律拒绝已准入存储。
 
 它从真实PG wire进入新应用/原阶段/真实RDD/EP/网络Coordinator与Worker并回PG；四条分别11/3/9/0行，涵盖三源分片、重复文件、NULL、投影ordinal/quoted labels、非constant NULL组合零结果。Explain逐条证明真实SQLExecutionRDD和3 Task；跨整数宽度比较、Join/Agg均0A000，拒绝后再次读成功。当前实证是共享本地Parquet限定域，不升级Iceberg pin恢复、Shuffle、完整Session或AQE。
 
@@ -446,7 +446,7 @@ Analyzer/Optimizer 逐个认证实际 native 定义、参数和 FILTER 作用域
 <a id="pg-terminal-到现有-topkcollectlimit-执行链"></a>
 ### PG terminal 到现有 TopK/CollectLimit 执行链
 
-当前永久LP adapter已接单固定源正LIMIT/OFFSET及直接投影属性排序，身份映射、构造次序、固定Spark依据和拒绝域统一见[terminal owner](planning-kernel.md#native-pg-terminal-clauses)。这是现有PG NativeQuery描述进入原NativeReadPlanningApplication/Session/QueryExecution的兼容适配；不新增前端、协议、Stage、Attempt或结果权威，也不切换生产默认duckdb路径。原显式--planning-engine spark及拒绝无旧链回退保持；TopK/CollectLimit的限定RDD/EP执行证据按各自owner保留，本次PG运行只补以下正式交接，不升级这些owner的未覆盖域。
+当前永久LP adapter已接单固定源正LIMIT/OFFSET及直接投影属性排序，身份映射、构造次序、固定Spark依据和拒绝域统一见[terminal owner](planning-kernel.md#native-pg-terminal-clauses)。这是现有PG NativeQuery描述进入原NativeReadPlanningApplication/Session/QueryExecution的兼容适配；不新增前端、协议、Stage、Attempt或结果权威，生产入口统一使用 Spark 规划。TopK/CollectLimit的限定RDD/EP执行证据按各自owner保留，本次PG运行只补以下正式交接，不升级这些owner的未覆盖域。
 
 [正式spark-read夹具](../../scripts/pg_spark_read.py)增加三条有序切片及一条无序Collect切片，本次产品构建、五项C++/工程聚焦及正式PG spark-read均通过，**d2bd3990完整6文件独立固定快照审查未发现可操作问题**。新增查询覆盖多键方向/NULL顺序、输出重排与刻意交错的公开标签、同值重复公开user_id标签、NULL过滤及LIMIT/OFFSET；有序结果与独立DuckDB完整序列比较，无序只断言合法数量和输入子袋，不把oracle任意行序当合同。逐条核PG RowDescription标签/顺序、native/fallback-disabled及实际规划3map+1Final域；隐藏键/复杂键/WITH TIES实际均0A000，全部拒绝后有序读再次通过。复用原输入/双Worker/资源和RPC预算，不新增trace或把EXPLAIN等同selected Attempt证据。取消/故障/恢复、物理多机及AQE仍无本次实证。
 

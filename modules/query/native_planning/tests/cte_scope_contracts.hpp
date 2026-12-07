@@ -1,3 +1,4 @@
+#include "../../../../tests/native_fragment_binding_fixture.hpp"
 #pragma once
 #include "lemo/native_planning/fragment.hpp"
 #include "../src/query/cte_scopes.hpp"
@@ -17,7 +18,7 @@ inline void verify_cte_scope_contracts() {
     const auto base=native_source_function(1)+"()";
     const auto plan=[&](const std::string &sql) {
         d::Parser parser(*connection.context);parser.ParseQuery(sql);
-        return plan_native_query(connection,std::move(parser.statements[0]));
+        return lemo::test::bind_fragment(connection,std::move(parser.statements[0]));
     };
     struct Snapshot {
         std::set<const d::LogicalOperator *> nodes;

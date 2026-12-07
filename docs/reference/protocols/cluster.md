@@ -36,7 +36,7 @@
 
 结果保留不足抛 WorkerCapabilityError，QueryService 映射为0A000；这是查询准备失败，不能靠普通 Attempt 重试循环假装取得该能力。原注册/取消和未知占用规则仍适用。此查询可能已在别的 Worker 执行工作，失败退出须继续清理；transport 不替调用方自动重放或协商降级。
 
-已阅读 [consumption_test.cpp](../../../modules/query/runtime/master/tests/consumption_test.cpp) 的 capability_rejection 场景：旧能力 Worker 的游标查询失败且未向该 Worker Submit，随后独立的旧交付入口仍可使用它。此场景不证明整个混合能力集群可自动避让。[registry_test.cpp](../../../modules/query/runtime/master/tests/registry_test.cpp) 包含旧 inventory 能力缺省及状态能力解码断言；执行证据按迁移记录对应制品解释，未验证跨版本滚动部署。
+已阅读 consumption_test.cpp 的 capability_rejection 场景：旧能力 Worker 的游标查询失败且未向该 Worker Submit，随后独立的旧交付入口仍可使用它。此场景不证明整个混合能力集群可自动避让。[registry_test.cpp](../../../modules/query/runtime/master/tests/registry_test.cpp) 包含旧 inventory 能力缺省及状态能力解码断言；执行证据按迁移记录对应制品解释，未验证跨版本滚动部署。
 
 ### 注册与资源围栏
 

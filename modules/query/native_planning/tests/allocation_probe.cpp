@@ -1,3 +1,4 @@
+#include "../../../../tests/native_fragment_binding_fixture.hpp"
 #include "lemo/common/environment.hpp"
 #include "lemo/plan/plan.hpp"
 #include "lemo/native_planning/task.hpp"
@@ -384,7 +385,7 @@ int main() {
                     source.types = logical.types;
                     for (const auto &field : schema) source.names.push_back(field.name);
                     register_native_fragment_source(connection, source);
-                    auto aggregate = plan_native_query(connection, std::move(connection.ExtractStatements(
+                    auto aggregate = lemo::test::bind_fragment(connection, std::move(connection.ExtractStatements(
                         "SELECT finalize(combine(a.__physical_slot_9,b.__physical_slot_9)) AS n FROM "
                         "(SELECT __physical_slot_9 FROM lemo_fragment_input_127() LIMIT 1) a CROSS JOIN "
                         "(SELECT __physical_slot_9 FROM lemo_fragment_input_127() LIMIT 1) b").front()));

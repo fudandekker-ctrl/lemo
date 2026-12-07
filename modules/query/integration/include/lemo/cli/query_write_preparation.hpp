@@ -14,7 +14,6 @@ namespace lemo {
 class ScopedQueryCompiler;
 class NativePlanningRuntime;
 class PlanningJobExecutor;
-enum class QueryPlanningEngine;
 struct TableOutput;
 class InternalTransactionCleanup;
 struct NativeQuery;
@@ -29,7 +28,7 @@ class QueryWritePreparer final {
 public:
     using Authorize = std::function<void(const std::string &)>;
     using Target = std::function<MetadataTable(const std::string &)>;
-    QueryWritePreparer(ScopedQueryCompiler, QueryPlanningEngine, std::shared_ptr<NativePlanningRuntime>, Authorize,
+    QueryWritePreparer(ScopedQueryCompiler, std::shared_ptr<NativePlanningRuntime>, Authorize,
         std::set<std::string> internal_tables, std::map<std::string, std::string> catalog_tables,
         std::optional<Endpoint>, std::filesystem::path internal_warehouse,
         std::shared_ptr<InternalTransactionCleanup>, bool iceberg_metadata,

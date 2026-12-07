@@ -787,7 +787,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                             (offset?std::optional<bool>(*offset<0):std::nullopt):native_range_window_preceding(value);
                         require(bool(preceding),"native Window EP lost its frozen frame offset");
                         bound.kind=*preceding?p::FrameBoundary::Preceding:p::FrameBoundary::Following;
-                        // As in NativePlanningSession's Window region, the
+                        // The Window region's
                         // frozen native body owns both functions and controls.
                         bound.offset=spec.functions;
                     }

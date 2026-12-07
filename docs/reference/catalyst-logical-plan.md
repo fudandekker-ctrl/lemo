@@ -356,7 +356,7 @@ expressions/resolved、复制与替换、相等/hash/canonical、约束/行数�
 既有 SQL ingress 宿主还有已确认的编译与链接缺口：不匹配的类型/Access/表达式/QueryResult
 接口及缺括号，以及它拉入的 `bind_sample_controls` 实现在完整查询规划目标中、未由该宿主
 链接。该宿主源码本轮原样保留。独立测试和既有 ColumnPruning 消费夹具为闭合现有符号依赖，PRIVATE 链接已有
-lemo_duckdb_planning 及其诊断符号所需的 lemo_transport；这只改变测试组装，不改变产品模块依赖、迁移 Sample 实现或在准入
+lemo_native_query_analysis 及其诊断符号所需的 lemo_transport；这只改变测试组装，不改变产品模块依赖、迁移 Sample 实现或在准入
 检查中调用完整查询构造器。旧宿主的完整 SQL 场景未在本轮验证，
 不能由独立入口的结果推断其已修复或通过。新增描述的实例合同与真实准入拒绝已通过聚焦运行验证，清单分别保留对应报告路径。
 

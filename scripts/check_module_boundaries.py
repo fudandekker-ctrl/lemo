@@ -192,8 +192,7 @@ def main():
                         errors.append(f"{source.relative_to(ROOT)}: internal lowering contract belongs to query integration")
             if source_owner == "worker":
                 for name in includes(text):
-                    if name in {"lemo/native_planning/query.hpp", "lemo/native_planning/query_binding.hpp",
-                                "lemo/native_planning/fragment.hpp", "lemo/native_planning/physical.hpp"}:
+                    if name in {"lemo/native_planning/query.hpp", "lemo/native_planning/fragment.hpp"}:
                         errors.append(f"{source.relative_to(ROOT)}: Worker must consume shared task fragments, not global planning: {name}")
             cancelled_leaf = ROOT / "modules/foundation/common/include/lemo/common/cancelled.hpp"
             if source == cancelled_leaf and any(quoted or angled != "stdexcept" for quoted, angled in INCLUDE.findall(text)):

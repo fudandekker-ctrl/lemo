@@ -130,7 +130,7 @@ void compiler_preserves_source_failure() {
                   true, false, false, false, true, true, true});
     bool preserved = false;
     try {
-        lower(NativeQuery{}, 1, "reader", {}, {}, {}, false, QueryPlanningEngine::DuckDB);
+        lower(NativeQuery{}, 1, "reader", {}, {}, {}, false);
     } catch (const Failure &failure) { preserved = failure.identity == identity; }
     check(preserved, "query preparation must rethrow the original source failure");
 }

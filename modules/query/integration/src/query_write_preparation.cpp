@@ -56,13 +56,13 @@ void bind_table_write_output(CompiledQuery &query, TableOutput output) {
     candidate.preparation = {};
     query = std::move(candidate);
 }
-QueryWritePreparer::QueryWritePreparer(ScopedQueryCompiler lower_with_scope, QueryPlanningEngine engine,
+QueryWritePreparer::QueryWritePreparer(ScopedQueryCompiler lower_with_scope,
     std::shared_ptr<NativePlanningRuntime> planning_runtime, Authorize authorize,
     std::set<std::string> internal_tables, std::map<std::string, std::string> catalog_tables,
     std::optional<Endpoint> catalog_endpoint, std::filesystem::path internal_warehouse,
     std::shared_ptr<InternalTransactionCleanup> transaction_cleanup, bool iceberg_metadata,
     std::filesystem::path metadata_writes, Target internal_target)
-    : prepare_([lower_with_scope=std::move(lower_with_scope),engine,
+    : prepare_([lower_with_scope=std::move(lower_with_scope),
             planning_runtime=std::move(planning_runtime),authorize=std::move(authorize),
             internal_tables=std::move(internal_tables),catalog_tables=std::move(catalog_tables),
             catalog_endpoint=std::move(catalog_endpoint),internal_warehouse=std::move(internal_warehouse),
@@ -91,7 +91,7 @@ QueryWritePreparer::QueryWritePreparer(ScopedQueryCompiler lower_with_scope, Que
                         client, table, statement, *planning_runtime, operation, pg_receipt, check_cancelled);
                     check_cancelled();
                     auto plan = lower_with_scope(statement.query, statement.rewrite_files.empty() ? partitions : 1,
-                        principal, check_cancelled, target_write.delete_equality, statement.rewrite_files,false,engine,&jobs,true);
+                        principal, check_cancelled, target_write.delete_equality, statement.rewrite_files,false,&jobs,true);
                     const auto lifecycle=plan.lifecycle;
                     try {
                     TableOutput output{plan.result_port,target_write.schema};
@@ -117,7 +117,7 @@ QueryWritePreparer::QueryWritePreparer(ScopedQueryCompiler lower_with_scope, Que
                 check_cancelled();
                 lemo::InternalTableFormat{}.plan(base,lemo::LocalFileIO{});
                 check_cancelled();
-                auto plan=lower_with_scope(statement.query,partitions,principal,check_cancelled,{}, {},false,engine,&jobs,true);
+                auto plan=lower_with_scope(statement.query,partitions,principal,check_cancelled,{}, {},false,&jobs,true);
                 check_cancelled();
                 bind_table_write_output(plan,TableOutput{plan.result_port,base.schema});
                 return lemo::PreparedClusterWrite{std::move(plan),

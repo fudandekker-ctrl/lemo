@@ -586,7 +586,6 @@ class NightlyReport(unittest.TestCase):
                 events.attach_mock(deployment.launch, 'launch')
                 mounts = [('/remote/run', '/work', False), ('/data', '/work/dataset', True)]
                 if has_extensions:
-                    deployment.site['planning_engine'] = 'spark'
                     deployment.site['extensions'] = '/extensions-cache'
                     mounts += [('/extensions-cache', '/extensions', True)]
                 config = {'runtime_filter': 'on'} if has_extensions else {}
@@ -611,8 +610,7 @@ class NightlyReport(unittest.TestCase):
                     self.assertEqual(native_env['LEMO_FRONTEND_PG_RPC_TIMEOUT_MS'], '360000')
                     self.assertIn(f'192.0.2.10:{33190 + index}', args)
                     if not index:
-                        self.assertEqual(args[args.index('--planning-engine') + 1],
-                                         'spark' if has_extensions else 'duckdb')
+                        self.assertNotIn('--planning-engine', args)
                     if index:
                         self.assertEqual(args[-2:], [NAMES['cli']['worker']['--heartbeat-ms'], '1000'])
                         self.assertIn(f'/work/worker/state{index - 1}', args)
@@ -633,27 +631,6 @@ class NightlyReport(unittest.TestCase):
                             self.assertEqual(args[args.index(option('--extensions'))+1], '/extensions')
                         else:
                             self.assertNotIn(option('--extensions'), args)
-
-    def test_nightly_planning_engine_is_validated_and_separates_sampling_identity(self):
-        from unittest.mock import patch
-        from nightly_remote import ROOT, make_config, site_config
-        site = site_config(ROOT/'scripts/nightly/site.json')
-        facts = {'time': '2026-11-25T00:00:00+00:00', 'hardware': 'Model name: fixture\nCPU(s): 48\n',
-                 'memory': 'MemTotal: 1024\n', 'os_release': 'fixture', 'hdfs_rpc_endpoint': '192.0.2.1:8020'}
-        with patch('nightly_remote.subprocess.check_output', return_value='fixture'):
-            original = make_config(ROOT, site, ROOT/'runs/fixture', 'fixture', 'fixture', facts)['nightly']
-            site['planning_engine'] = 'spark'
-            selected = make_config(ROOT, site, ROOT/'runs/fixture', 'fixture', 'fixture', facts)['nightly']
-        self.assertEqual(original['planning_engine'], 'duckdb')
-        self.assertEqual(selected['planning_engine'], 'spark')
-        self.assertNotEqual(original['series'], selected['series'])
-        self.assertNotEqual(original['procedure'], selected['procedure'])
-        with tempfile.TemporaryDirectory() as temp:
-            path = Path(temp)/'site.json'
-            site['planning_engine'] = 'invalid'
-            write(path, site)
-            with self.assertRaisesRegex(ValueError, 'planning_engine'):
-                site_config(path)
 
     def test_nightly_hdfs_preflight_pins_the_active_endpoint_and_files(self):
         from unittest.mock import Mock

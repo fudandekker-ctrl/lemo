@@ -22,8 +22,6 @@ def options(args):
     site = site_config(args.nightly_site)
     if args.tpcds_trace and site.get('object_source'):
         site.pop('hdfs_dataset', None)
-    if args.planning_engine:
-        site['planning_engine'] = args.planning_engine
     if args.worker_count is not None:
         # Preserve each Worker's configured CPU width; allocation remains dynamic.
         groups = site['resources']['worker_cpus']
@@ -317,8 +315,6 @@ def test_deployment(root, args):
                              'lemo-single-round' if args.tpcds_lemo_once else None)
             if config.get('mode') != expected_mode:
                 raise ValueError('test mode differs from the installed workload; select the matching nightly/single-round/trace mode')
-        if args.planning_engine and args.planning_engine != config['nightly']['planning_engine']:
-            raise ValueError('planning-engine is fixed by installation')
         if args.trace_cpu_profile and not config.get('cpu_profile'):
             raise ValueError('CPU profiling must be selected during installation')
         if args.worker_count is not None and args.worker_count != len(site['resources']['worker_cpus']):

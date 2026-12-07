@@ -27,7 +27,7 @@ extern char **environ;
 #include "lemo/execution/local_table_scan_exec.hpp"
 #include "lemo/execution/empty_relation_exec.hpp"
 #include "lemo/execution/limit.hpp"
-#include "lemo/cli/query_planning.hpp"
+#include "lemo/cli/planning_runtime_bootstrap.hpp"
 #include "lemo/execution/experimental_methods.hpp"
 #include "lemo/execution/sql_execution_rdd.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"

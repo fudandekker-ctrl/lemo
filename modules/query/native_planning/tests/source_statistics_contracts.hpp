@@ -1,3 +1,4 @@
+#include "../../../../tests/native_fragment_binding_fixture.hpp"
 #pragma once
 #include "../../../../tests/native_query_fixture.hpp"
 #include "../src/query/query_internal.hpp"
@@ -96,7 +97,7 @@ inline void verify_native_source_statistics(const TableCatalog &tables) {
         parser.ParseQuery("SELECT a.k FROM " + native_source_function(1) + "() a JOIN " +
             native_source_function(2) + "() b ON a.k=b.k+1000 AND "
             "a.k::DECIMAL(38,2)*999999999999999999999999999999999999.99>b.k");
-        const auto pruned = plan_native_query(first,std::move(parser.statements[0]));
+        const auto pruned = lemo::test::bind_fragment(first,std::move(parser.statements[0]));
         check(pruned.root->type == d::LogicalOperatorType::LOGICAL_EMPTY_RESULT,
             "native column bounds did not let DuckDB prune an impossible Join before overflow");
         bounds.at(0).second = d::Value::BIGINT(23);

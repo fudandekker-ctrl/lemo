@@ -18,7 +18,6 @@ class MetadataReadManager;
 class NativePlanningRuntime;
 class NativeReadPlanningApplication;
 enum class SourceAccess;
-enum class QueryPlanningEngine { DuckDB, Spark };
 
 // Read-only source descriptions; no execution read transaction is acquired.
 std::vector<SourceBinding> describe_source_bindings(const FixedSourceResolver &,
@@ -33,12 +32,11 @@ public:
         bool iceberg_partition_pruning, bool iceberg_join_partition_pruning);
     TableCatalog operator()(const NativeQuery &, const std::string &principal, SourceAccess,
         const PlanningCheck &check_cancelled = {}, const std::shared_ptr<MetadataReadScope> &scope = {},
-        std::optional<MetadataIntegerEquality> delete_equality = {}, bool master_scan = false,
-        PartitionFileSelectors *selectors = nullptr) const;
+        std::optional<MetadataIntegerEquality> delete_equality = {}, bool master_scan = false) const;
 private:
     using Resolve = std::function<TableCatalog(const NativeQuery &, const std::string &, SourceAccess,
         const PlanningCheck &, const std::shared_ptr<MetadataReadScope> &,
-        std::optional<MetadataIntegerEquality>, bool, PartitionFileSelectors *)>;
+        std::optional<MetadataIntegerEquality>, bool)>;
     Resolve resolve_;
 };
 
@@ -60,12 +58,12 @@ public:
         FixedQuerySources, ScopedQueryCompilerOptions);
     CompiledQuery operator()(const NativeQuery &, uint32_t partitions, const std::string &principal,
         const PlanningCheck &, std::optional<MetadataIntegerEquality> delete_equality,
-        const std::vector<std::string> &rewrite_files, bool master_scan, QueryPlanningEngine,
+        const std::vector<std::string> &rewrite_files, bool master_scan,
         PlanningJobExecutor *jobs = nullptr, bool table_write = false) const;
 private:
     using Compile = std::function<CompiledQuery(const NativeQuery &, uint32_t, const std::string &,
         const PlanningCheck &, std::optional<MetadataIntegerEquality>, const std::vector<std::string> &,
-        bool, QueryPlanningEngine, PlanningJobExecutor *, bool)>;
+        bool, PlanningJobExecutor *, bool)>;
     Compile compile_;
 };
 } // namespace lemo

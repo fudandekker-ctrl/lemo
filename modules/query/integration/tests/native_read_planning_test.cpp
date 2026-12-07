@@ -44,7 +44,7 @@
 #include "lemo/catalyst/analysis/check_analysis.hpp"
 #include "lemo/rdd/dynamic_variable.hpp"
 #include "lemo/common/cancellation.hpp"
-#include "lemo/cli/query_planning.hpp"
+#include "lemo/cli/planning_runtime_bootstrap.hpp"
 #include "lemo/spark_task/native_rdd_services.hpp"
 #include <thread>
 #include <future>

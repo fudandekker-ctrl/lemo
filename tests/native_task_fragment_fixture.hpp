@@ -1,8 +1,10 @@
+#include "native_fragment_binding_fixture.hpp"
 #pragma once
 #include "native_query_fixture.hpp"
 #include "../modules/query/native_planning/src/query/query_internal.hpp"
 #include "lemo/native_planning/optimizer.hpp"
-#include "lemo/native_planning/query_binding.hpp"
+#include <duckdb/planner/planner.hpp>
+#include <duckdb/main/client_context.hpp>
 #include <duckdb/main/config.hpp>
 #include <duckdb/main/connection.hpp>
 #include <duckdb/main/database.hpp>
@@ -46,7 +48,7 @@ inline NativeTaskFragment fixed_task_fragment(const NativeQuery &query, const Ta
     const auto available = native_query_detail::bind_sources(connection,query,tables);
     auto statement = duckdb::make_uniq<duckdb::SelectStatement>();
     statement->node = native_query_detail::build_query(connection,query);
-    auto logical = plan_native_query(connection,std::move(statement));
+    auto logical = bind_fragment(connection, std::move(statement));
     const auto used = native_fragment_sources(*logical.root);
     std::vector<NativeTaskSource> sources;
     std::vector<NativeFragmentInput> bindings;

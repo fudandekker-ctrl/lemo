@@ -1,3 +1,4 @@
+#include "../../../../tests/native_fragment_binding_fixture.hpp"
 #pragma once
 #include "lemo/native_planning/fragment.hpp"
 #include <duckdb/main/client_context.hpp>
@@ -38,7 +39,7 @@ inline void verify_native_range_key_contracts() {
             register_native_fragment_source(connection,second);
         }
         d::Parser parser(*connection.context);parser.ParseQuery("SELECT k FROM "+rows);
-        auto input=std::make_shared<NativeLogicalPlan>(plan_native_query(connection,std::move(parser.statements[0])));
+        auto input=std::make_shared<NativeLogicalPlan>(lemo::test::bind_fragment(connection,std::move(parser.statements[0])));
         NativeLogicalPlan planned;
         if(retain) {
             NativeRangeMapSpec map;map.input_partitions=1;map.buckets=1;map.keys={{0,false,true}};
@@ -81,7 +82,7 @@ inline void verify_fragment_port_contracts() {
         d::Parser parser(*original.context);
         parser.ParseQuery("SELECT a.k AS x,b.k AS y FROM " + native_source_function(201) +
             "() a CROSS JOIN " + native_source_function(202) + "() b");
-        auto plan = plan_native_query(original, std::move(parser.statements[0]));
+        auto plan = lemo::test::bind_fragment(original, std::move(parser.statements[0]));
         auto local_a = a; local_a.port = 1; local_a.identity = "local-a";
         auto local_b = b; local_b.port = 2; local_b.identity = "local-b";
         register_native_fragment_source(encoding, local_a);
@@ -189,7 +190,7 @@ inline void verify_fragment_port_contracts() {
         register_native_fragment_source(sender,source);
         register_native_fragment_source(receiver,source);
         d::Parser parser(*sender.context);parser.ParseQuery(sql);
-        auto plan=plan_native_query(sender,std::move(parser.statements[0]));
+        auto plan=lemo::test::bind_fragment(sender,std::move(parser.statements[0]));
         auto fragment=serialize_native_fragment(sender,plan);
         d::Parser input(*receiver.context);
         input.ParseQuery("SELECT * FROM (VALUES (1::BIGINT,'a'::VARCHAR,1.5::DOUBLE),"

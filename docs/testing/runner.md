@@ -387,7 +387,7 @@ gRPC 保留上游 CMake 导入目标的相对前缀，pkg-config 元数据改为
 | 阶段 / 脚本 | 输入与参数 | 成功交付 |
 |---|---|---|
 | 编译打包：`python3 scripts/build_package.py` | 当前源码；`--build-type Debug\|Release\|RelWithDebInfo`、`--optimization O0\|O1\|O2\|O3\|Og\|Os`、`--build-jobs`、`--compiler-cache auto\|off\|ccache`、`--dependency-reuse auto\|off`、`--dependency-cache`、`--cppgc-dependency-cache`、`--build-keep-going`、`--prepare-timeout` | 基础包和来源/文件回执；输出 `Package:` 目录并登记 `runs/nightly/prepared.json`。不部署，不运行 SQL，也不校验 SF10 数据环境 |
-| 安装部署：`python3 scripts/install_deploy.py` | `--nightly-prepared <基础包目录>`；`--planning-engine spark\|duckdb`、`--worker-count`、测试模式与基线参数；需要性能独占时 `--nightly-exclusive` | 校验安装包和固定数据、申请运行资源、安装配置并启动 Master、Workers、PG 及相应 Spark 服务；等待服务就绪，输出 `Deployment:` 目录。测试客户端等待触发，不执行测试 SQL |
+| 安装部署：`python3 scripts/install_deploy.py` | `--nightly-prepared <基础包目录>`；`--worker-count`、测试模式与基线参数；需要性能独占时 `--nightly-exclusive` | 校验安装包和固定数据、申请运行资源、安装配置并启动 Master、Workers、PG 及相应 Spark 服务；等待服务就绪，输出 `Deployment:` 目录。测试客户端等待触发，不执行测试 SQL |
 | 执行测试：`python3 scripts/run_tests.py` | `--nightly`、`--tpcds-lemo-once` 或 `--tpcds-trace Q...`，以及 `--nightly-deployment <部署目录>` | 消费该部署，执行已选择的测试、oracle 和比较，生成 `nightly.html` 及原始记录，清理本次实例。失败直接报错，不隐式编译或重新部署 |
 
 `--nightly-site <站点文件>` 在编译和部署时选择环境；也兼容 `LEMO_NIGHTLY_SITE` / `LEMO_NIGHTLY_SITE`。第三阶段消费部署记录，不重新读取另一份站点配置。`--optimization` 只改变主工程编译选项，固定依赖仍用各自配方；切换优化等级会改变构建配置并按正常缓存键重编译，既有缓存不清空。默认远端构建仍为 Release 和站点登记的并发；不传优化参数时使用工具链对应构建类型的默认优化。
@@ -395,7 +395,7 @@ gRPC 保留上游 CMake 导入目标的相对前缀，pkg-config 元数据改为
 ```sh
 python3 scripts/build_package.py --build-type Release --build-jobs 16 --compiler-cache ccache
 # 将 PACKAGE 替换为上一步输出的绝对目录
-python3 scripts/install_deploy.py --nightly-prepared /absolute/PACKAGE --planning-engine spark --worker-count 2
+python3 scripts/install_deploy.py --nightly-prepared /absolute/PACKAGE --worker-count 2
 # 将 DEPLOYMENT 替换为上一步输出的绝对目录
 python3 scripts/run_tests.py --nightly --nightly-deployment /absolute/DEPLOYMENT
 ```
@@ -422,7 +422,7 @@ Nightly 是手动触发的测试，不代替默认功能回归。外部驱动 `L
 
 单轮安装时可加 `--skip-oracle`，跳过本轮 DuckDB oracle；执行阶段沿用安装时固定的选择（也可重复传入同一参数）。该参数仅允许 `--tpcds-lemo-once`，不改变 trace 的 `--trace-skip-oracle`。报告保留执行状态、耗时与历史 Spark 原始证据，但 oracle 和双引擎结果比较均标为未验证，不据此声称结果正确或等价性能。
 
-站点可用 `planning_engine: "spark"` 显式选择本轮 lemo 的 C++ Spark 规划路径；省略时仍使用产品默认的 `duckdb`。入口将选择传给 master 的 `--planning-engine`，并在报告配置 `nightly.planning_engine` 中记录。它不改变是否启动 Spark 引擎，也不为当前 Spark 规划路径未支持的 SQL 回退旧规划器。
+Lemo 固定使用 C++ Spark 规划，报告配置 `nightly.planning_engine` 记录实际规划器。对照测试中的 Spark 引擎由基线配置控制。
 
 只有用户明确允许本次历史参考的构建镜像差异时，站点才可设置 `spark_baseline_allow_build_image_difference: true`。默认仍要求全部镜像一致；例外只允许双方 `build` 镜像不同，运行镜像集合、主机、数据、SQL 和资源仍按原规则校验。报告正文及 `spark_reuse.environment_differences` 保留双方构建镜像及本次例外说明，不改写基线，也不形成同期性能结论。
 
