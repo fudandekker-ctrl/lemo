@@ -47,7 +47,7 @@ bool ordinary_round_robin(e::SparkPlan::Ptr plan) {
         !exchange->advisory_partition_size() &&
         bool(access.cast<const c::RoundRobinPartitioning>(exchange->output_partitioning()));
 }
-bool terminal_mapper_read(e::PlanningBorrow<const a::AQEShuffleReadExec> read) {
+bool terminal_rectangular_read(e::PlanningBorrow<const a::AQEShuffleReadExec> read) {
     auto access = e::CurrentAccess::get();
     const auto stage = access.cast<const a::ShuffleQueryStageExec>(read->child());
     if (!stage || !stage->is_materialized() || !ordinary_round_robin(stage->shuffle()) ||
@@ -60,11 +60,17 @@ bool terminal_mapper_read(e::PlanningBorrow<const a::AQEShuffleReadExec> read) {
         return false;
     const auto &specs = read->partition_specs();
     if (specs.empty()) return false;
-    const bool partial = bool(dynamic_cast<const e::PartialMapperPartitionSpec *>(specs.front().get()));
+    const bool split_reducer = read->has_skewed_partition();
+    const bool partial_mapper = bool(dynamic_cast<const e::PartialMapperPartitionSpec *>(specs.front().get()));
     std::vector<ShuffleReadRectangle> ranges;
+    ranges.reserve(specs.size());
     for (const auto &spec : specs) {
-        if (partial ? !dynamic_cast<const e::PartialMapperPartitionSpec *>(spec.get()) :
-                !dynamic_cast<const e::CoalescedMapperPartitionSpec *>(spec.get())) return false;
+        const bool supported = split_reducer ?
+            dynamic_cast<const e::PartialReducerPartitionSpec *>(spec.get()) ||
+                dynamic_cast<const e::CoalescedPartitionSpec *>(spec.get()) :
+            partial_mapper ? bool(dynamic_cast<const e::PartialMapperPartitionSpec *>(spec.get())) :
+                bool(dynamic_cast<const e::CoalescedMapperPartitionSpec *>(spec.get()));
+        if (!supported) return false;
         const auto range = e::shuffle_partition_range(*spec, maps, reducers);
         if (range.first_map == range.end_map || range.first_reducer == range.end_reducer) return false;
         ranges.push_back({uint32_t(range.first_map),uint32_t(range.end_map),
@@ -411,8 +417,8 @@ bool NativeReadPreparedServices::supports_prepared_reads(e::SparkPlan::Ptr plan)
     plan->foreach([&](const auto &node) {
         const auto read = access.cast<const a::AQEShuffleReadExec>(node);
         if (!read) return;
-        if (read->is_local_read()) {
-            supported = supported && read == plan && terminal_mapper_read(read);
+        if (read->is_local_read() || read->has_skewed_partition()) {
+            supported = supported && read == plan && terminal_rectangular_read(read);
             return;
         }
         const auto stage = access.cast<const a::ShuffleQueryStageExec>(read->child());

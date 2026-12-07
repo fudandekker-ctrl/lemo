@@ -224,7 +224,7 @@ NativeShuffledRDDPartition::NativeShuffledRDDPartition(int32_t index, std::share
 }
 NativeShuffledRDD::NativeShuffledRDD(std::shared_ptr<NativeBatchRDD> parent,
         std::shared_ptr<NativeBatchShuffleDependency> dependency, std::shared_ptr<const NativeRDDPlanningServices> services, Schema schema,
-        std::optional<execution::PartitionSpecs> selected, bool mapper_read)
+        std::optional<execution::PartitionSpecs> selected, bool rectangular_read)
     : NativeBatchRDD(parent ? parent->context() : nullptr, {dependency}, std::move(services)), parent_(std::move(parent)),
       dependency_(std::move(dependency)), handle_(dependency_ ? std::dynamic_pointer_cast<const NativeShuffleHandle>(dependency_->shuffle_handle()) : nullptr),
       input_schema_(std::move(schema)) {
@@ -237,16 +237,13 @@ NativeShuffledRDD::NativeShuffledRDD(std::shared_ptr<NativeBatchRDD> parent,
         selected = std::move(ordinary);
     }
     require(selected->size() <= size_t(INT32_MAX), "native Shuffle read exceeds Int partition domain");
-    if (mapper_read) {
-        require(!selected->empty() && parent_->get_num_partitions() > 0, "mapper read requires its materialized map domain");
-        const bool partial = bool(dynamic_cast<const execution::PartialMapperPartitionSpec *>(selected->front().get()));
+    if (rectangular_read) {
+        require(!selected->empty() && parent_->get_num_partitions() > 0, "rectangular read requires its materialized map domain");
         for (const auto &spec : *selected) {
-            require(partial ? bool(dynamic_cast<const execution::PartialMapperPartitionSpec *>(spec.get())) :
-                bool(dynamic_cast<const execution::CoalescedMapperPartitionSpec *>(spec.get())),
-                "mapper read mixes incompatible specifications");
+            require(bool(spec), "rectangular read requires an actual specification");
             const auto range = execution::shuffle_partition_range(*spec, parent_->get_num_partitions(), handle_->num_partitions());
             require(range.first_map < range.end_map && range.first_reducer < range.end_reducer,
-                "mapper read contains an empty rectangle");
+                "rectangular read contains an empty rectangle");
             specs_.push_back(spec);
             partitions_.push_back(std::make_shared<NativeShuffledRDDPartition>(int32_t(partitions_.size()), spec));
         }

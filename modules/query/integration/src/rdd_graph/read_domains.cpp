@@ -52,7 +52,7 @@ uint32_t ReadDomainBinder::attach_exchange(const e::PlanningBorrow<const NativeS
             family.bucket_mapping=="unsigned_hash_modulo","native Shuffle differs from actual Worker Hash family");
         for(auto ordinal:hash->input_ordinals()) fields.push_back(shuffle->input_schema().at(ordinal).id);
     }
-    if (shuffle->typed_core()->mapper_read())
+    if (shuffle->typed_core()->rectangular_read())
         require(std::is_sorted(maps.partitions.begin(),maps.partitions.end(),[](const auto &left,const auto &right) {
             return left.id < right.id;
         }), "mapper read requires the original Task-ID-sorted producer domain");
@@ -95,7 +95,7 @@ void ReadDomainBinder::shuffle_read(size_t region,uint32_t computation,pc::Compu
     const auto &maps=graph.computations.at(outputs.at(parent).computation);
     const auto &specs = shuffle->partition_specs();
     require(bucket < specs.size(), "native Shuffle read has a foreign partition");
-    if (shuffle->typed_core()->mapper_read()) {
+    if (shuffle->typed_core()->rectangular_read()) {
         require(maps.partitions.size() == size_t(shuffle->parent()->get_num_partitions()),
             "mapper read lost its lowering mapper domain");
         const auto range = e::shuffle_partition_range(*specs[bucket],shuffle->parent()->get_num_partitions(),

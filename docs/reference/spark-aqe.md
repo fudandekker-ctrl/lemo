@@ -1870,3 +1870,10 @@ NativeSourceReplanPrefix.registry_bindings 只在原规划 owner 借用这些见
 源码已接入终端 Inner BroadcastHashJoin 的 BuildRight 形态，运行验收待完成。复用固定 Spark 4.0.1 的 [OptimizeShuffleWithLocalRead](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/OptimizeShuffleWithLocalRead.scala#L89)。默认阶段规则选择 probe 规格，已有按成本决定的广播转换仍负责 Join 选型。经真实广播 Stage 与物化 probe 认证后，现有 Result 准入用 MapRange 重放规格。完整广播端口、原计算、Stage 依赖和输出选择继续使用原定义。若 probe 经原生 Region 的逐行叶子进入，则校验该叶子唯一地馈入实际广播 probe 端口。未扩大 Worker 协议或恢复所有权。
 
 [源 AQE 集成夹具](../../modules/query/integration/tests/native_aqe_rdd_execution_test.cpp)保留关闭规则和仅转换广播的对照，补上 probe 读布局采用、广播 build 保持、独立结果多重集及一个真实 probe 块丢失后的对应 mapper 补算断言。未编译或执行这些场景。Worker 位置偏好、多级 probe、BuildLeft、Outer、复合源和后续 Shuffle 未纳入本包。
+
+<a id="aqe-terminal-rebalance-split"></a>
+### 终端 RoundRobin Rebalance 热点拆分
+
+源码接入无键 RoundRobin、单输入直出 Result 的已物化读。沿固定 Spark 4.0.1 的 [OptimizeSkewInRebalancePartitions](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/OptimizeSkewInRebalancePartitions.scala#L34) 选择 PartialReducer 与普通 Coalesced 规格。沿用原阈值、逐 map 大小、无法拆分时保持原规格和规则关闭行为。Spark 的 [SPARK-35725](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala#L2087) 用结果对照和实际规格数验证拆分。未运行上游测试。
+
+复用 prepared Result 的矩形读证明和现有 Task 输入。一份规格生成一个 Result 分区，普通和热点桶的所有非空 mapper × reducer 单元恰好覆盖一次。既有调度处理块失效与精确补算。未移入新 Stage、协议或状态权威，按键 Rebalance 和双侧 skew Join 留作独立范围。现有网络夹具添加选中 PartialReducer 时的 Task 数、矩形和结果袋断言，未编译或运行。

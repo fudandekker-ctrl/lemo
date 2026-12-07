@@ -827,12 +827,13 @@ void prepared_round_robin_local_read(const Directory &directory) {
     const auto written = oracle.Query("COPY (SELECT * FROM (VALUES (NULL::BIGINT),(1),(1),(2)) t(value)) TO " +
         sql_string(file.string()) + " (FORMAT PARQUET)");
     check(!written->HasError(), "Local Shuffle Read fixture source creation failed");
-    enum class Scenario { Ordinary, Local, Loss, Cancel };
+    enum class Scenario { Ordinary, Local, Loss, Cancel, Rebalance };
     for (const auto &[maps,scenario] : std::vector<std::pair<int,Scenario>>{
             {3,Scenario::Ordinary},{5,Scenario::Ordinary},
             {3,Scenario::Local},{5,Scenario::Local},
-            {3,Scenario::Loss},{5,Scenario::Loss},{5,Scenario::Cancel}}) {
-        const bool local = scenario != Scenario::Ordinary;
+            {3,Scenario::Loss},{5,Scenario::Loss},{5,Scenario::Cancel},{3,Scenario::Rebalance}}) {
+        const bool split = scenario == Scenario::Rebalance;
+        const bool local = !split && scenario != Scenario::Ordinary;
         const auto fixed = discover_parquet_table(std::vector<fs::path>(size_t(maps),file));
         auto runtime = NativePlanningRuntime::create_native_safe();
         auto context = NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
@@ -865,6 +866,10 @@ void prepared_round_robin_local_read(const Directory &directory) {
         conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled","false");
         conf->set_conf_string("spark.sql.adaptive.applyFinalStageShuffleOptimizations","true");
         conf->set_conf_string("spark.sql.adaptive.localShuffleReader.enabled",local?"true":"false");
+        conf->set_conf_string("spark.sql.adaptive.optimizeSkewsInRebalancePartitions.enabled",split?"true":"false");
+        // Each map emits one row per reducer. All nonempty Parquet blocks
+        // exceed one byte, so the source rule keeps each mapper separate.
+        conf->set_conf_string("spark.sql.adaptive.advisoryPartitionSizeInBytes","1");
         const auto configuration = [](e::PlanningOwnerAccess &) {
             NativeReadPlanningConfiguration value;
             value.source_preparation_aqe = true;
@@ -883,11 +888,12 @@ void prepared_round_robin_local_read(const Directory &directory) {
         check(result != plan.stages.end() && producer != plan.stages.end() && producer->tasks.size() == size_t(maps) &&
             producer->exchanges.size() == 1 && producer->exchanges.front().kind == ExchangeKind::RoundRobin,
             "Local Read changed the original RoundRobin producer");
-        check(result->tasks.size() == (local && maps < 4 ? size_t(maps) : 4U), "Local Read changed selected spec cardinality");
+        const size_t expected_tasks = split ? 4 * size_t(maps) : local && maps < 4 ? size_t(maps) : 4U;
+        check(result->tasks.size() == expected_tasks, "Rebalance or Local Read changed selected spec cardinality");
         for (const auto &task : result->tasks) {
             check(task.inputs.size() == 1 && task.input_ports.size() == 1 && task.inputs.front().shuffle &&
                 task.inputs.front().producer &&
-                task.input_ports.front().kind == (local ? PartitionReadKind::MapRange : PartitionReadKind::Shuffle),
+                task.input_ports.front().kind == (local || split ? PartitionReadKind::MapRange : PartitionReadKind::Shuffle),
                 "Local Read did not lower the selected mapper read kind");
             const auto &range = *task.inputs.front().shuffle;
             check(task.inputs.front().producer->task_id == producer->tasks.at(range.map_begin).id,
@@ -895,8 +901,11 @@ void prepared_round_robin_local_read(const Directory &directory) {
             if (local) check(task.inputs.front().producer->partition == 0 && range.bucket_end == 4 &&
                 (maps < 4 ? range.map_end == range.map_begin + 1 : range.map_end > range.map_begin),
                 "Local Read did not preserve full-reducer mapper coverage");
+            if (split) check(range.map_end == range.map_begin + 1 &&
+                range.bucket_end == task.inputs.front().producer->partition + 1,
+                "Rebalance did not split within its original reducer bucket");
         }
-        if (local) {
+        if (local || split) {
             auto invalid = static_cast<const ExecutionPlan &>(plan);
             auto broken = std::find_if(invalid.stages.begin(), invalid.stages.end(),
                 [&](const auto &stage) { return stage.id == invalid.result_stage; });
