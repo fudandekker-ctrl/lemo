@@ -2628,6 +2628,8 @@ ResourceProfileDescription 只有 LP 元信息比较合同，没有 ID 分配、
 <a id="object-mapping-description"></a>
 ### MapPartitions / MapElements 对象映射描述
 
+本轮沿固定 Spark 4.0.1 SparkStrategies.BasicOperators 的 MapPartitions/MapElements/MapGroups/CoGroup 分支核对原函数的直接交接。当前本地四种描述角色没有调用方法，仓库内构造者只见描述/准入夹具；现有 PP 的四种函数接口则要求真实回调。最小可独立扩展是让一个实际 LP producer 持有可追踪的现有 PP callable，并让策略以同一函数引用完成交接；按对象、迭代器、分组和双分组四种签名分别接入。不从元描述推断回调，不通过通用行编解码补齐。此扩展涉及 producer/函数绑定合同，待确认；它只解决规划交接，PP 执行由现有 owner 独立负责。未编译或运行。
+
 逐项读取固定 object.scala:32–78/99–125/205–230，在[对象映射描述](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/map_partitions_description.hpp)保留 MapPartitions 三字段、MapElements 五字段及对应 ObjectConsumer/ObjectProducer 合同。迭代器函数与单对象函数是不同受管引用角色；Class 保引用身份，PlanSchema 保原生计算类型及注释。字段完整参与 code/JSON、等价/hash、expressions、复制与 clone，未借用 NativeScalarCallable 表示迭代器函数。
 
 CatalystSerde 和两个 companion 的逻辑组合保留为 DeserializeToObject → mapping → SerializeFromObject。Scala implicit Encoder 适配为显式 [ObjectEncoderPlan](../../modules/query/catalyst/include/lemo/catalyst/plans/logical/object_description_roles.hpp) AST 元描述，只提供 deserializer/namedExpressions/runtimeClass/schema，无 encode/decode 或对象行传输。generateObjAttr 保 fresh ExprId、`obj` 名称、primitive class 控制 nullable；类型使用既有 DuckDB 计算类型及附属注释，不引入 JVM Class 加载或 Spark ObjectType 运行时。
