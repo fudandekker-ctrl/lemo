@@ -19,6 +19,20 @@ struct MetadataTable {
     std::string catalog = "local", ns = "default", name;
 };
 using MetadataProperties = std::map<std::string, std::string>;
+struct MetadataViewDefinition {
+    std::string sql, dialect;
+    std::optional<std::string> default_catalog;
+    std::vector<std::string> default_namespace;
+    Schema schema;
+    MetadataProperties properties;
+};
+struct MetadataViewHead {
+    std::string view_id, metadata;
+};
+struct MetadataViewSnapshot {
+    MetadataViewHead head;
+    std::string document;
+};
 struct MetadataCatalog {
     std::string id, name, type, warehouse;
     int64_t configuration_version = 1;

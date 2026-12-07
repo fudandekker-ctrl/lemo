@@ -173,6 +173,22 @@ message MetadataNamespaceProperties { string operation = 1; string catalog = 2; 
 message MetadataAttachmentRequest { string operation = 1; string name = 2; string connector = 3; string root = 4; }
 message MetadataDetachRequest { string operation = 1; string name = 2; }
 message MetadataCreateRequest { MetadataTable table = 1; string operation = 2; repeated ColumnField schema = 3; }
+message MetadataViewCommit {
+  MetadataTable view = 1;
+  string sql = 2;
+  string dialect = 3;
+  optional string default_catalog = 4;
+  repeated string default_namespace = 5;
+  repeated ColumnField schema = 6;
+  map<string,string> properties = 7;
+  optional string expected_view_id = 8;
+  optional string expected_metadata = 9;
+}
+message MetadataViewSnapshot {
+  string view_id = 1;
+  string metadata = 2;
+  bytes document = 3;
+}
 message MetadataIntegerEquality { uint32 field_id = 1; sint64 value = 2; }
 message MetadataBeginReadTransactionRequest {
   MetadataTable table = 1;
@@ -298,6 +314,8 @@ service Metadata {
   rpc DetachCatalog(.lemo.wire.MetadataDetachRequest) returns (.lemo.wire.Empty);
   rpc RefreshCatalog(.lemo.wire.MetadataName) returns (.lemo.wire.Empty);
   rpc CreateTable(.lemo.wire.MetadataCreateRequest) returns (.lemo.wire.MetadataRead);
+  rpc LoadView(.lemo.wire.MetadataTable) returns (.lemo.wire.MetadataViewSnapshot);
+  rpc CommitView(.lemo.wire.MetadataViewCommit) returns (.lemo.wire.MetadataViewSnapshot);
   rpc BeginReadTransaction(.lemo.wire.MetadataBeginReadTransactionRequest) returns (.lemo.wire.MetadataRead);
   rpc CommitReadTransaction(.lemo.wire.MetadataReadTransactionRequest) returns (.lemo.wire.Empty);
   rpc AbortReadTransaction(.lemo.wire.MetadataReadTransactionRequest) returns (.lemo.wire.Empty);

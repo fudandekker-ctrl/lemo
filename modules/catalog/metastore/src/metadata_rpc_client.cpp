@@ -130,6 +130,30 @@ MetadataMaintenance MetadataClient::maintenance_status(const MetadataTable &tabl
     auto r=exchange<wire::MetadataMaintenanceResult>(endpoint_,q,&wire::Metadata::Stub::MaintenanceStatus);
     return {r.state(),r.metadata(),r.error()};
 }
+MetadataViewSnapshot MetadataClient::load_view(const MetadataTable &view) {
+    const auto reply = exchange<wire::MetadataViewSnapshot>(endpoint_, protobuf::to_wire(view),
+        &wire::Metadata::Stub::LoadView);
+    return {{reply.view_id(), reply.metadata()}, reply.document()};
+}
+
+MetadataViewSnapshot MetadataClient::commit_view(const MetadataTable &view, const MetadataViewDefinition &definition,
+        const std::optional<MetadataViewHead> &expected) {
+    wire::MetadataViewCommit request;
+    *request.mutable_view() = protobuf::to_wire(view);
+    request.set_sql(definition.sql);
+    request.set_dialect(definition.dialect);
+    if (definition.default_catalog) request.set_default_catalog(*definition.default_catalog);
+    for (const auto &part : definition.default_namespace) request.add_default_namespace(part);
+    for (const auto &field : definition.schema) *request.add_schema() = protobuf::to_wire(field);
+    for (const auto &[key, value] : definition.properties) (*request.mutable_properties())[key] = value;
+    if (expected) {
+        request.set_expected_view_id(expected->view_id);
+        request.set_expected_metadata(expected->metadata);
+    }
+    const auto reply = exchange<wire::MetadataViewSnapshot>(endpoint_, request, &wire::Metadata::Stub::CommitView);
+    return {{reply.view_id(), reply.metadata()}, reply.document()};
+}
+
 MetadataRead MetadataClient::create(const MetadataTable &t,const std::string &op,const Schema &schema) {
     wire::MetadataCreateRequest q;*q.mutable_table()=protobuf::to_wire(t);q.set_operation(op);for(const auto &f:schema)*q.add_schema()=protobuf::to_wire(f);
     auto r=exchange<wire::MetadataRead>(endpoint_,q,&wire::Metadata::Stub::CreateTable);return protobuf::from_wire(r);

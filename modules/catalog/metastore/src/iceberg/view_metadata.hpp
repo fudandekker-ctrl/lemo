@@ -24,7 +24,8 @@ public:
         const iceberg::Schema &, const Definition &, const std::map<std::string, std::string> &properties = {});
     static iceberg::Result<ViewMetadata> Parse(std::string_view contents);
     static iceberg::Result<ViewMetadata> Read(iceberg::FileIO &, const std::string &file);
-    iceberg::Result<ViewMetadata> Replace(const iceberg::Schema &, const Definition &) const;
+    iceberg::Result<ViewMetadata> Replace(const iceberg::Schema &, const Definition &,
+        const std::map<std::string, std::string> &properties = {}) const;
     iceberg::Result<std::string> Serialize() const;
     iceberg::Status Write(iceberg::FileIO &, const std::string &file) const;
     std::string uuid() const;

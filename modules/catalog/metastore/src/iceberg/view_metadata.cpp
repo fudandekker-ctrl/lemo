@@ -195,8 +195,11 @@ Result<ViewMetadata> ViewMetadata::Read(FileIO &io, const std::string &file) {
     return Parse(contents);
 }
 
-Result<ViewMetadata> ViewMetadata::Replace(const Schema &schema, const Definition &definition) const {
-    const auto properties = document_.value("properties", Json::object());
+Result<ViewMetadata> ViewMetadata::Replace(const Schema &schema, const Definition &definition,
+        const std::map<std::string, std::string> &updates) const {
+    auto next = document_;
+    for (const auto &[key, value] : updates) next["properties"][key] = value;
+    const auto properties = next.value("properties", Json::object());
     if (ascii_lower(properties.value("replace.drop-dialect.allowed", std::string{"false"})) != "true") {
         const auto dialect = ascii_lower(definition.dialect);
         for (const auto &version : document_.at("versions")) {
@@ -208,7 +211,6 @@ Result<ViewMetadata> ViewMetadata::Replace(const Schema &schema, const Definitio
             break;
         }
     }
-    auto next = document_;
     ICEBERG_RETURN_UNEXPECTED(append_version(next, schema, definition));
     return ViewMetadata(std::move(next));
 }

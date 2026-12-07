@@ -1375,6 +1375,43 @@ static void view_publication_contract(const fs::path &root) {
         "known stale view replacement should fail before file creation");
 }
 
+static void view_rpc_contract(const fs::path &root) {
+    const auto configured = lemo::get_environment("LEMO_METADATA_WAREHOUSE_URI");
+    if (configured && *configured) return;
+    fs::create_directories(root);
+    metadata::Service service(root);
+    NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root);
+    service.install_rpc(server);
+    server.start();
+    MetadataClient client(server.endpoint());
+    const MetadataTable target{"local", "view_defs", "rpc_view"};
+    client.create_namespace(target.catalog, target.ns, "create-view-namespace");
+    MetadataViewDefinition input{"SELECT 1 AS x", "spark", "spark_catalog", {"view_defs"},
+        {{1, "x", {TypeKind::BigInt}, true}}, {{"comment", "initial"}}};
+    const auto initial = client.commit_view(target, input);
+    check(client.load_view(target).document == initial.document, "load view RPC returned a different definition");
+    input.sql = "SELECT 2 AS x";
+    input.properties["comment"] = "replacement";
+    const auto replacement = client.commit_view(target, input, initial.head);
+    const auto loaded = client.load_view(target);
+    const auto parsed = unwrap(metadata::ViewMetadata::Parse(loaded.document));
+    check(loaded.head.view_id == initial.head.view_id && loaded.head.metadata == replacement.head.metadata &&
+        loaded.head.metadata != initial.head.metadata && parsed.document().at("current-version-id") == 2 &&
+        parsed.document().at("properties").at("comment") == "replacement",
+        "replace view RPC lost identity, metadata version, or properties");
+    bool stale_rejected = false;
+    try {
+        client.commit_view(target, input, initial.head);
+    } catch (const MetadataError &error) {
+        if (error.code != MetadataErrorCode::Conflict) throw;
+        stale_rejected = true;
+    }
+    check(stale_rejected && client.load_view(target).head.metadata == replacement.head.metadata,
+        "stale RPC replaced the view head");
+    server.stop();
+    server.join();
+}
+
 int main(int argc, char **argv) {
     if(argc==4 && std::string(argv[1])=="describe")return external_description_bridge(argv[2],argv[3]);
     auto root = fs::temp_directory_path() / ("lemo-metadata-runtime-" + std::to_string(getpid()));
@@ -1383,6 +1420,7 @@ int main(int argc, char **argv) {
         fs::create_directories(root);
         catalog_reload_contract(root);
         view_publication_contract(root / "view-publication");
+        view_rpc_contract(root / "view-rpc");
         metadata_observation_write_lock_contract(root / "observation-write-lock");
         metadata_observation_cancellation_contract(root / "observation-cancellation");
         metadata_observation_before_io_contract(root / "observation-before-io");

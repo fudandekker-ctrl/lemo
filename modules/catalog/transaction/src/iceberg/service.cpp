@@ -7,6 +7,8 @@
 #include <transport.grpc.pb.h>
 #include "service.hpp"
 #include "warehouse.hpp"
+#include "view_publication.hpp"
+#include <iceberg/util/uuid.h>
 #include "validated_files.hpp"
 #include "lemo/common/log_record.hpp"
 #include "../../../metastore/src/iceberg/sqlite_store.hpp"
@@ -67,6 +69,7 @@
 #include <thread>
 #include <atomic>
 #include <charconv>
+#include <limits>
 
 namespace lemo::metadata {
 namespace fs = std::filesystem;
@@ -3135,6 +3138,95 @@ struct Service::Impl : wire::Metadata::CallbackService {
             require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");Command call;call.action="create";call.table=protobuf::from_wire(request->table());call.operation=request->operation();for(const auto &field:request->schema())call.schema.push_back(protobuf::from_wire(field));
             const auto value=execute(call);*response=protobuf::to_wire(value.read);
         });},RpcDispatch::Control);
+    }
+    ViewMetadata read_view_definition(const SqliteStore::ViewHead &head,
+            const std::shared_ptr<SqliteStore> &catalog_store) {
+        OwnedIO io(root, warehouse->independent_reader(), catalog_store);
+        auto metadata = take(ViewMetadata::Read(io, head.metadata_location));
+        if (metadata.uuid() != head.view_id)
+            throw MetadataError(MetadataErrorCode::IO, "view metadata identity differs from catalog head");
+        return metadata;
+    }
+
+    void write_view_response(wire::MetadataViewSnapshot &response, const std::string &location,
+            const ViewMetadata &metadata) {
+        response.set_view_id(metadata.uuid());
+        response.set_metadata(location);
+        response.set_document(take(metadata.Serialize()));
+        require(response.ByteSizeLong() <= 8 * 1024 * 1024, "view response exceeds metadata limit");
+    }
+
+    grpc::ServerUnaryReactor *LoadView(grpc::CallbackServerContext *context, const wire::MetadataTable *request,
+            wire::MetadataViewSnapshot *response) override {
+        return rpc_server->dispatch(context, [this, request, response] { checked([&] {
+            require(request->ByteSizeLong() <= 8 * 1024 * 1024, "metadata request too large");
+            const auto view = protobuf::from_wire(*request);
+            std::shared_lock catalog_guard(catalog_changes);
+            if (router->external(view.catalog))
+                throw MetadataError(MetadataErrorCode::Unsupported, "attached catalogs do not expose view operations");
+            const auto catalog_store = store(view);
+            const auto head = take(catalog_store->LoadViewHead(view.ns, view.name));
+            if (!head) throw MetadataError(MetadataErrorCode::NotFound, "view not found");
+            write_view_response(*response, head->metadata_location, read_view_definition(*head, catalog_store));
+        }); }, RpcDispatch::Control);
+    }
+
+    grpc::ServerUnaryReactor *CommitView(grpc::CallbackServerContext *context, const wire::MetadataViewCommit *request,
+            wire::MetadataViewSnapshot *response) override {
+        return rpc_server->dispatch(context, [this, request, response] { checked([&] {
+            require(request->has_view() && request->ByteSizeLong() <= 8 * 1024 * 1024, "invalid view request size or target");
+            require(request->has_expected_view_id() == request->has_expected_metadata() &&
+                (!request->has_expected_view_id() || (!request->expected_view_id().empty() && !request->expected_metadata().empty())),
+                "view replacement requires the expected identity and metadata");
+            const auto view = protobuf::from_wire(request->view());
+            std::shared_lock catalog_guard(catalog_changes);
+            if (router->external(view.catalog) || !manager->get(view.catalog).managed)
+                throw MetadataError(MetadataErrorCode::Unsupported, "view publication requires a managed catalog");
+            const auto catalog_store = store(view);
+            const auto mutex = table_lock(view);
+            std::unique_lock view_guard(*mutex);
+            Schema schema;
+            for (const auto &field : request->schema()) {
+                const auto column = protobuf::from_wire(field);
+                require(column.id <= static_cast<uint32_t>(std::numeric_limits<int32_t>::max()),
+                    "view field ID exceeds the Iceberg integer range");
+                schema.push_back(column);
+            }
+            validate_schema(schema);
+            ViewMetadata::Definition definition{request->dialect(), request->sql(), {},
+                {request->default_namespace().begin(), request->default_namespace().end()}, {},
+                static_cast<int64_t>(durable_metadata::now_ms())};
+            if (request->has_default_catalog()) definition.default_catalog = request->default_catalog();
+            MetadataProperties properties;
+            for (const auto &[key, value] : request->properties()) properties.emplace(key, value);
+            const auto head = take(catalog_store->LoadViewHead(view.ns, view.name));
+            const auto new_definition = [&]() -> ViewMetadata {
+                if (request->has_expected_metadata()) {
+                    if (!head || head->view_id != request->expected_view_id() ||
+                            head->metadata_location != request->expected_metadata())
+                        throw MetadataError(MetadataErrorCode::Conflict, "view metadata base changed");
+                    return take(read_view_definition(*head, catalog_store).Replace(*ice_schema(schema), definition, properties));
+                }
+                if (head || take(catalog_store->TableExists(view.ns, view.name)))
+                    throw MetadataError(MetadataErrorCode::Conflict, "catalog name already exists");
+                if (take(catalog_store->GetNamespaceProperties(view.ns)).empty())
+                    throw MetadataError(MetadataErrorCode::NotFound, "view namespace does not exist");
+                const auto uuid = ice::Uuid::GenerateV4().ToString();
+                const auto location = warehouse->location() + "/" + manager->get(view.catalog).id + "/.views/" + uuid;
+                return take(ViewMetadata::Create(uuid, location, *ice_schema(schema), definition, properties));
+            }();
+            const auto location = warehouse->location() + "/" + manager->get(view.catalog).id + "/.views/" +
+                new_definition.uuid();
+            if (new_definition.document().at("location") != location)
+                throw MetadataError(MetadataErrorCode::IO, "view metadata location differs from the managed view root");
+            const auto file = location + "/metadata/" + ice::Uuid::GenerateV4().ToString() + ".metadata.json";
+            warehouse->check(file);
+            write_view_response(*response, file, new_definition);
+            if (!warehouse->remote()) durable_directories(fs::path(file).parent_path(), root);
+            const auto expected = request->has_expected_metadata()
+                ? std::optional<std::string_view>{request->expected_metadata()} : std::nullopt;
+            take(CommitViewDefinition(*warehouse, *catalog_store, view.ns, view.name, file, new_definition, expected));
+        }); }, RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *BeginReadTransaction(grpc::CallbackServerContext *context,const wire::MetadataBeginReadTransactionRequest *request,wire::MetadataRead *response) override {
         return rpc_server->dispatch(context,[this,context,request,response] {checked([&] {
