@@ -40,6 +40,7 @@
 #include "lemo/catalyst/analysis/resolve_up_cast.hpp"
 #include "lemo/catalyst/analysis/resolve_grouping_analytics.hpp"
 #include "lemo/catalyst/analysis/resolve_unpivot.hpp"
+#include "lemo/catalyst/analysis/resolve_row_level_command_assignments.hpp"
 #include "lemo/catalyst/analysis/resolve_ordinal_in_order_by_and_group_by.hpp"
 #include "lemo/catalyst/analysis/extract_generator.hpp"
 #include "lemo/catalyst/analysis/resolve_generate.hpp"
@@ -375,6 +376,7 @@ Analyzer::Batch Analyzer::resolution_batch() const {
     rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveBinaryArithmetic>::make(access); }());
     rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveUnion>::make(access, ResolveUnion::Options{
         configuration().resolver_guard.case_sensitive_analysis}, s.named_struct); }());
+    rules.push_back(NodeFactory<ResolveRowLevelCommandAssignments>::make(access));
     rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<MoveParameterizedQueriesDown>::make(access); }());
     rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<BindParameters>::make(access); }());
     rules.push_back(NodeFactory<ResolveIdentifierClause>::make(access, local_self<Analyzer>()));
