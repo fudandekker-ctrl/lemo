@@ -5,6 +5,10 @@
 #include "computation_records.hpp"
 #include "../native_rdd_execution_internal.hpp"
 #include "lemo/execution/sql_execution_rdd.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/joins/broadcast_hash_join_exec.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/plan/broadcast_coverage.hpp"
 #include "lemo/rdd/shuffle_dependency.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
 #include <algorithm>
@@ -18,6 +22,118 @@ namespace pc = p::compilation;
 namespace e = execution;
 namespace c = catalyst;
 using namespace native_rdd_execution_detail;
+namespace {
+std::vector<NativeBroadcastPartitionPruning> broadcast_partition_pruning(
+        const InputAnalysis &inputs, const ComputationDescription &description,
+        const std::map<p::NodeId,uint32_t> &computation_ids,
+        const std::map<std::pair<uint32_t,uint32_t>,uint32_t> &native_ports,
+        const p::LoweringResult &lowered) {
+    std::vector<NativeBroadcastPartitionPruning> result;
+    if (native_ports.empty()) return result;
+    auto access = e::CurrentAccess::get();
+    std::vector<size_t> consumers(inputs.lineage.size(), 0);
+    for (const auto &region : inputs.lineage)
+        for (auto parent : region.parents) ++consumers.at(parent);
+    for (size_t i = 0; i < inputs.lineage.size() && result.size() < 16; ++i) {
+        const auto &region = inputs.lineage[i];
+        const auto join = access.cast<const NativeBroadcastJoinPlanningRDD>(region.boundary);
+        if (!join || region.root != region.boundary || join->is_nested_loop() || join->has_computed_keys()) continue;
+        const auto actual = access.cast<const e::joins::BroadcastHashJoinExec>(join->region());
+        if (!actual || !access.cast<const c::Inner>(actual->join_type())) continue;
+        const auto probe_keys = join->key_ordinals(false);
+        const auto build_keys = join->key_ordinals(true);
+        if (probe_keys.size() != 1 || build_keys.size() != 1) continue;
+        if (!join->build()->region()->exists([&](const auto &node) {
+                const auto filter = access.cast<const e::FilterExec>(node);
+                return filter && c::PredicateHelper::is_likely_selective(filter->condition());
+            })) continue;
+
+        auto source_input = join->stream();
+        const auto probe_key = source_input->region()->output().at(probe_keys.front())->expr_id();
+        while (const auto narrow = access.cast<const NativeNarrowPlanningRDD>(source_input)) {
+            const auto node = narrow->region();
+            if (!access.cast<const e::ProjectExec>(node) && !access.cast<const e::FilterExec>(node)) break;
+            const auto expressions = node->expressions();
+            // Opening fewer files must not suppress errors or reorder a
+            // nondeterministic expression in the original probe scan.
+            if (std::any_of(expressions.begin(), expressions.end(),
+                    [](const auto &expr) { return !expr->deterministic() || expr->throwable(); })) break;
+            source_input = narrow->parent();
+        }
+        const auto source = access.cast<const NativeDataSourcePlanningRDD>(source_input);
+        if (!source || !source->input()->definition().snapshot) continue;
+        const auto &source_schema = source->input()->definition().schema;
+        const auto source_output = source->region()->output();
+        const auto column = std::find_if(source_output.begin(), source_output.end(),
+            [&](const auto &attr) { return attr->expr_id() == probe_key; });
+        if (column == source_output.end()) continue;
+        const auto &key = source_schema.at(source->output_to_source_column().at(column - source_output.begin()));
+        if (key.type.kind != TypeKind::BigInt) continue;
+
+        const auto source_region = region.parents.at(join->sides().stream_index);
+        // A shared or separately materialized probe might also feed a path
+        // that needs rows rejected by this join.
+        if (inputs.lineage.at(source_region).boundary != source_input || consumers.at(source_region) != 1) continue;
+        const auto source_node = description.outputs.at(source_region).ref.node;
+        const auto source_computation = computation_ids.find(source_node);
+        if (source_computation == computation_ids.end()) continue;
+        const auto &build_output = description.outputs.at(region.parents.at(join->sides().build_index));
+        const auto broadcast = std::find_if(description.job_broadcasts.begin(), description.job_broadcasts.end(),
+            [&](const auto &entry) { return entry.build == join->declaration().parent(); });
+        if (broadcast == description.job_broadcasts.end()) continue;
+        const auto build_column = build_output.layout->business_to_storage().at(build_keys.front());
+        const auto &stages = lowered.execution.stages;
+        const PlanStage *producer = nullptr;
+        uint32_t build_port = 0;
+        for (const auto &stage : stages) for (const auto &edge : stage.exchanges)
+            if (edge.kind == ExchangeKind::Broadcast && edge.id == broadcast->exchange) {
+                producer = &stage;
+                build_port = edge.port;
+            }
+        if (!producer) continue;
+        const auto schema = stage_output_schema(*producer, build_port);
+        if (build_column >= schema.size() || schema[build_column].type.kind != TypeKind::BigInt ||
+            schema.size() > 256 || std::any_of(schema.begin(), schema.end(),
+                [](const auto &field) { return internal_storage_type(field.type); })) continue;
+
+        const auto source_port = native_ports.find({source_computation->second, 0});
+        const auto join_computation = computation_ids.find(description.outputs.at(i).ref.node);
+        if (source_port == native_ports.end() || join_computation == computation_ids.end()) continue;
+        const auto join_port = native_ports.find({join_computation->second, join->sides().build_index});
+        if (join_port == native_ports.end()) continue;
+
+        std::optional<std::pair<uint32_t,uint32_t>> target;
+        std::set<uint32_t> tasks;
+        bool ambiguous = false;
+        for (const auto &trace : lowered.input_origins) {
+            if (trace.origin.computation != source_computation->second || trace.origin.port != source_port->second) continue;
+            const auto slot = std::make_pair(trace.stage, trace.port);
+            if ((target && *target != slot) || !tasks.insert(trace.task).second) {
+                ambiguous = true;
+                break;
+            }
+            target = slot;
+        }
+        if (!target || ambiguous || target->first == producer->id) continue;
+        const auto scan = std::find_if(stages.begin(), stages.end(),
+            [&](const auto &stage) { return stage.id == target->first; });
+        std::set<uint32_t> join_tasks;
+        for (const auto &trace : lowered.input_origins)
+            if (trace.stage == target->first && trace.origin.computation == join_computation->second &&
+                trace.origin.port == join_port->second) join_tasks.insert(trace.task);
+        if (scan == stages.end() || join_tasks != tasks || scan->tasks.size() != tasks.size() ||
+            !std::all_of(scan->tasks.begin(), scan->tasks.end(), [&](const auto &task) {
+                return tasks.count(task.id) && consumes_complete_broadcast(task, *producer, build_port, broadcast->exchange) &&
+                    std::any_of(task.input_ports.begin(), task.input_ports.end(), [&](const auto &port) {
+                        return port.kind == PartitionReadKind::Source && port.port == target->second;
+                    });
+            })) continue;
+        result.push_back({*source->input()->definition().snapshot, key.id, producer->id, build_port,
+            build_column, target->first, target->second, broadcast->exchange});
+    }
+    return result;
+}
+} // namespace
 NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &wrapped,
         const std::shared_ptr<e::SQLExecutionRDD> &sql,
         p::PlanIdentity identity, p::SessionId session,
@@ -60,6 +176,7 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
     std::map<p::NodeId,uint32_t> computation_ids;
     for (const auto &computation : graph.computations) computation_ids.emplace(computation.request.node.id,computation.id);
     std::map<std::pair<uint32_t,uint32_t>,uint32_t> native_input_ports;
+    const bool capture_ports = !requested_reads.empty() || !graph.execution.snapshots.empty();
     auto lowered=lemo::diagnose_compilation("ep.regions",__FILE__,__LINE__,[]{return "compile and validate execution regions";},[&] {
     StartupTrace timing("master", "spark_read.lower_regions");
     return pc::lower_execution_regions(std::move(graph),{identity,session,{},{}},
@@ -67,7 +184,7 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
             const auto found=encodings.find(selected.node.id);
             require(found!=encodings.end(),"native encoder received unknown selected computation");
             auto encoded=encode_selected_region(selected,found->second,identity,session);
-            if (!requested_reads.empty()) for (const auto &port : encoded.ports)
+            if (capture_ports) for (const auto &port : encoded.ports)
                 native_input_ports.emplace(std::make_pair(computation_ids.at(selected.node.id),port.physical_port),port.native_port);
             return encoded;
         });
@@ -183,6 +300,7 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
         require(owners==1,"native AQE actual Exchange has ambiguous EP ownership");
         observer_bindings.push_back(std::move(binding));
     }
+    auto partition_pruning = broadcast_partition_pruning(inputs, descriptions, computation_ids, native_input_ports, lowered);
     CompiledQuery query(std::move(lowered.execution));
     // Changed read-domain declarations invalidate the old stage fingerprint.
     // Reuse only matching immutable evidence; changed stages revalidate here.
@@ -236,7 +354,7 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
     }
     if(action_captures)*action_captures={std::move(job_shuffles),std::move(job_broadcasts)};
     issue_read_bindings(result_binding,query,inputs,descriptions,native_input_ports,lowered);
-    return {{std::move(query),std::move(result),std::move(public_schema),std::move(expr_ids)},std::move(result_binding)};
+    return {{std::move(query),std::move(result),std::move(public_schema),std::move(expr_ids),std::move(partition_pruning)},std::move(result_binding)};
 }
 
 } // namespace lemo

@@ -529,7 +529,7 @@ TableDefinition FixedSourceResolver::operator()(const std::string &name,
                                     .field("manifests_read",uint64_t(0)).field("files_selected",file_count-excluded.size());
                             });
                             return excluded;
-                        }});
+                        }, fixed});
                 }
                 auto result=std::move(scan.table);
                 result.snapshot=fixed;

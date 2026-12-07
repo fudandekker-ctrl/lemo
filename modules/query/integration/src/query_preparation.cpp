@@ -4,6 +4,8 @@
 #include "lemo/cli/sql_execution.hpp"
 #include "lemo/cli/native_read_planning.hpp"
 #include "lemo/query/query_error.hpp"
+#include "lemo/runtime_filter/program.hpp"
+#include "lemo/sql/internal/sql_conf.hpp"
 #include "lemo/common/startup_trace.hpp"
 #include <stdexcept>
 #include <utility>
@@ -36,7 +38,7 @@ FixedQuerySources::FixedQuerySources(FixedSourceResolver resolve,
             iceberg_partition_pruning, iceberg_join_partition_pruning]
         (const lemo::NativeQuery &plan, const std::string &principal, lemo::SourceAccess access,
          const lemo::PlanningCheck &check_cancelled, const std::shared_ptr<lemo::MetadataReadScope> &scope,
-         std::optional<lemo::MetadataIntegerEquality> delete_equality, bool master_scan) {
+         std::optional<lemo::MetadataIntegerEquality> delete_equality, bool master_scan, PartitionFileSelectors *selectors) {
 
                 if(check_cancelled)check_cancelled();
                 authorize(principal);
@@ -50,14 +52,15 @@ FixedQuerySources::FixedQuerySources(FixedSourceResolver resolve,
                     const auto pruning = per_source.find(name);
                     return resolve(name,snapshot,access,scope,snapshot ? equality : std::nullopt,master_scan,
                                    pruning == per_source.end() ? no_partitions : pruning->second,
-                                   nullptr,check_cancelled);
+                                   master_scan && iceberg_partition_pruning && iceberg_join_partition_pruning ? selectors : nullptr,
+                                   check_cancelled);
                 },check_cancelled);
         }) {}
 
 TableCatalog FixedQuerySources::operator()(const NativeQuery &plan, const std::string &principal,
     SourceAccess access, const PlanningCheck &check_cancelled, const std::shared_ptr<MetadataReadScope> &scope,
-    std::optional<MetadataIntegerEquality> delete_equality, bool master_scan) const {
-    return resolve_(plan, principal, access, check_cancelled, scope, delete_equality, master_scan);
+    std::optional<MetadataIntegerEquality> delete_equality, bool master_scan, PartitionFileSelectors *selectors) const {
+    return resolve_(plan, principal, access, check_cancelled, scope, delete_equality, master_scan, selectors);
 }
 
 ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> read_manager,
@@ -84,8 +87,10 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
 
                 const auto scope=read_manager?read_manager->create():std::shared_ptr<lemo::MetadataReadScope>{};
                 try {
+                PartitionFileSelectors selectors;
                 auto fixed=[&] { lemo::StartupTrace timing("master","query.fixed_sources");
-                    return fixed_sources(plan,principal,lemo::SourceAccess::Read,check_cancelled,scope,delete_equality,master_scan); }();
+                    return fixed_sources(plan,principal,lemo::SourceAccess::Read,check_cancelled,scope,delete_equality,master_scan,
+                        !table_write && source_aqe_enabled ? &selectors : nullptr); }();
                 if (!rewrite_files.empty())
                     lemo::restrict_rewrite_sources(fixed, rewrite_files);
                 auto native_options=lemo::native_entry_options(strategy,native_optimizer);
@@ -115,9 +120,23 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                                 "fixed read has no registered metadata table binding");
                             return lemo::resolve_metadata_table(dynamic ? *dynamic : named->second);
                         },check_cancelled);
+                    const bool dynamic_pruning = preparation.conf->dynamic_partition_pruning_enabled();
                     auto lowered = spark_read_application->compile(plan, std::move(fixed), std::move(preparation.conf),
                         std::move(preparation.configure), preparation.identity, preparation.session, check_cancelled,
                         plan.native_blocks.at(plan.native_root - 1).output_schema,fixed_jobs?&*fixed_jobs:nullptr,table_write);
+                    std::vector<runtime_filter::Binding> bindings;
+                    if (dynamic_pruning && !selectors.empty()) {
+                        for (const auto &candidate : lowered.partition_pruning) {
+                            const auto selector = selectors.find({candidate.snapshot.table_id, candidate.snapshot.metadata_uri});
+                            if (selector == selectors.end() || selector->second.field_id != candidate.field ||
+                                !selector->second.snapshot ||
+                                selector->second.snapshot->catalog_revision != candidate.snapshot.catalog_revision ||
+                                selector->second.snapshot->snapshot_id != candidate.snapshot.snapshot_id) continue;
+                            bindings.push_back({candidate.build_stage, candidate.build_port, candidate.build_column,
+                                candidate.scan_stage, candidate.scan_port, 0, selector->second, candidate.exchange});
+                        }
+                    }
+                    lowered.query.preparation = runtime_filter::make_preparation(std::move(bindings));
                     return std::move(lowered.query);
                 }();
                 compiled.lifecycle=scope;return compiled;

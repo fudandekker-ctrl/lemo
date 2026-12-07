@@ -10,11 +10,12 @@ int main() {
         const auto factory=runtime_filter::make_preparation({{1,0,0,2,9,1}},std::chrono::milliseconds(0));
         auto plugin=factory();
         bool ready=false;
+        uint32_t attempt=0;
         const SelectedDomainReader read=[&](uint32_t stage,uint32_t port)->std::optional<ScanKeyDomain> {
             check(stage==1 && port==0,"plugin requested an unrelated domain");
             if(!ready)return {};
             ScanKeyDomain value;value.schema={{1,"k",{},true}};
-            value.blocks.push_back({{"plugin-query",stage,0,0},"incarnation",port,0,{},std::string(64,'0'),true});return value;
+            value.blocks.push_back({{"plugin-query",stage,0,attempt},"incarnation",port,0,{},std::string(64,'0'),true});return value;
         };
         check(!plugin->before_stage(3,read),"unrelated stage was delayed");
         const auto deadline=plugin->before_stage(2,read);
@@ -47,6 +48,13 @@ int main() {
         const auto invalidated_partition=partition_plugin->partition_inputs(2,read);
         check(invalidated_partition.size()==1 && !invalidated_partition[0].domain,
             "invalidated broadcast retained a partition key domain");
+        ++attempt;
+        ready=true;
+        const auto replacement=partition_plugin->partition_inputs(2,read);
+        check(replacement.size()==1 && replacement[0].domain &&
+            replacement[0].domain->blocks.front().empty &&
+            replacement[0].domain->blocks.front().producer.attempt_id==attempt,
+            "a selected empty retry is a fresh complete key domain");
 
         PlanStage build;build.id=1;build.tasks.resize(2);build.tasks[0].id=0;build.tasks[1].id=1;
         PlanTask target;target.inputs={{"",ProducerPartition{1,0,0,0}}, {"",ProducerPartition{1,1,0,0}}};

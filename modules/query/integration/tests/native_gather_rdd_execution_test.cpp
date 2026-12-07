@@ -354,6 +354,7 @@ struct JoinCase {
     bool input_project=false;
     unsigned nested=0; // 1: <, 2: >, 3: <=, 4: OR, 5: interval, 6: all ON candidates fail
     int64_t checked_offset=0;
+    bool partition_pruning=false;
 };
 Built compile_join(const TableDefinition &left, const TableDefinition &right, bool projected,
         JoinCase options_join={},bool owner_call=false) {
@@ -422,6 +423,10 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
         left_column(options_join.composite?"key":"value"),right_column("value"))});
     if(options_join.all_fail)condition=boolean_expression(ExpressionKind::And,{condition,
         comparison_expression("<",left_column("value"),right_column("key"))});
+    if (options_join.partition_pruning)
+        condition = boolean_expression(ExpressionKind::And, {condition,
+            comparison_expression(">", broadcast_build_left ? left_column("value") : right_column("value"),
+                integer_expression(100))});
     block.joins.push_back({0,1,2,options_join.full_outer?NativeJoinKind::Full:options_join.right_outer?NativeJoinKind::Right:options_join.outer?NativeJoinKind::Left:NativeJoinKind::Inner,condition});
     block.join_root=3;
     if(options_join.existence)test::query_outputs(query,{{"left_value",left_column("value")},
@@ -1574,6 +1579,24 @@ void run_left_join(const Directory &directory,unsigned existence=0,bool broadcas
                 "LeftOuter changed actual map/reducer coverage");
             std::cout<<(full_outer?"FullOuter":right_outer?"RightOuter":merge?"SortMergeInner":broadcast && existence==1?"BroadcastLeftSemi":broadcast && existence==2?"BroadcastLeftAnti":broadcast_outer?"BroadcastLeftOuter":broadcast?"BroadcastInner":existence==1?"LeftSemi":existence==2?"LeftAnti":"LeftOuter")<<" case="<<index<<" build="<<(scenario.join.build_left?"left":"right")<<" replay="<<replay<<" selected="<<selected<<'\n';
         }
+    }
+    if (broadcast && !broadcast_outer && !existence && !nested && !right_outer && !full_outer && !computed_only) {
+        auto probe = left;
+        probe.snapshot = SourceSnapshot{"partition-pruning-fixture", 1, "file:///fixture/metadata.json", 1};
+        JoinCase options;
+        options.broadcast = true;
+        options.partition_pruning = true;
+        auto eligible = compile_join(probe, right, true, options);
+        const auto &candidates = eligible.execution.partition_pruning;
+        check(candidates.size() == 1 && candidates.front().field == probe.schema.front().id &&
+            candidates.front().snapshot.table_id == probe.snapshot->table_id,
+            "same-task broadcast must carry the probe's pinned partition-key provenance");
+        check(candidates.front().scan_stage == eligible.execution.query.result_stage &&
+            candidates.front().build_stage != candidates.front().scan_stage,
+            "partition pruning must read the existing broadcast before dispatching the probe");
+        options.outer = true;
+        check(compile_join(probe, right, true, options).execution.partition_pruning.empty(),
+            "a preserved LeftOuter probe cannot be pruned from broadcast membership");
     }
     if (computed_only) {
         JoinCase checked;checked.broadcast=true;checked.build_left=inner_build_left;

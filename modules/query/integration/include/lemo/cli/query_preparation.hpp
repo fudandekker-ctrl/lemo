@@ -32,11 +32,12 @@ public:
         bool iceberg_partition_pruning, bool iceberg_join_partition_pruning);
     TableCatalog operator()(const NativeQuery &, const std::string &principal, SourceAccess,
         const PlanningCheck &check_cancelled = {}, const std::shared_ptr<MetadataReadScope> &scope = {},
-        std::optional<MetadataIntegerEquality> delete_equality = {}, bool master_scan = false) const;
+        std::optional<MetadataIntegerEquality> delete_equality = {}, bool master_scan = false,
+        PartitionFileSelectors *selectors = nullptr) const;
 private:
     using Resolve = std::function<TableCatalog(const NativeQuery &, const std::string &, SourceAccess,
         const PlanningCheck &, const std::shared_ptr<MetadataReadScope> &,
-        std::optional<MetadataIntegerEquality>, bool)>;
+        std::optional<MetadataIntegerEquality>, bool, PartitionFileSelectors *)>;
     Resolve resolve_;
 };
 

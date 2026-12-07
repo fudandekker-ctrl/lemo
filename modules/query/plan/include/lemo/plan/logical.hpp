@@ -31,6 +31,7 @@ struct TableDefinition {
 struct PartitionFileSelector {
     uint32_t field_id;
     std::function<std::set<std::string>(const std::set<int64_t> &)> exclude;
+    std::optional<SourceSnapshot> snapshot;
 };
 using PartitionFileSelectors = std::map<std::pair<std::string,std::string>, PartitionFileSelector>;
 using TableCatalog = std::map<std::string, TableDefinition>;
