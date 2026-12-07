@@ -57,7 +57,7 @@ lemo_label_tests(ut
   native_optimizer_subquery_boundary
   native_optimizer_diagnostics
   native_optimizer_scan_description
-  native_analyzer_read
+  native_analyzer_read native_analyzer_intersect
   stage_metadata
   stage_core
   native_job native_exchange_preparation
@@ -687,7 +687,7 @@ lemo_label_tests(plan
   native_optimizer_subquery_boundary
   native_optimizer_diagnostics
   native_optimizer_scan_description
-  native_analyzer_read
+  native_analyzer_read native_analyzer_intersect
   stage_metadata
   stage_core
   native_job native_exchange_preparation

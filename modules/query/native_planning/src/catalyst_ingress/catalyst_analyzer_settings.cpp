@@ -137,13 +137,11 @@ c::AnalyzerSettings make_native_read_analyzer_settings(
     });
     result.check_analysis.set_operation_types_compatible = decltype(result.check_analysis.set_operation_types_compatible)::make(access, captures,
         [](c::PlanningOwnerAccess &access, const Captures &stored,
-            const duckdb::LogicalType &left, const duckdb::LogicalType &right, bool is_union) {
+            const duckdb::LogicalType &left, const duckdb::LogicalType &right, c::SetOperationTypeCheck operation) {
         const auto connection = std::get<0>(stored).get().get();
-        // CheckAnalysis.scala compares Union columns after resolution, without
-        // widening them here. The read profile only admits exactly aligned
-        // native types; other set operators still require their own proof.
-        if (!is_union)
-            throw c::UnsupportedAnalysisPath("native read set-operation compatibility requires Union");
+        // The bound set branches already use their common DuckDB type.
+        if (operation == c::SetOperationTypeCheck::Other)
+            throw c::UnsupportedAnalysisPath("native read set-operation compatibility requires UNION or INTERSECT DISTINCT");
         if (!left.IsComplete() || !right.IsComplete() || !left.EqualsIncludingCollation(right)) return false;
         const auto common = find_native_set_operation_type(*connection, {left, right}, true);
         return common.EqualsIncludingCollation(left);

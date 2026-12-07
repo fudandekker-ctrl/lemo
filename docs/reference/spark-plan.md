@@ -1840,11 +1840,13 @@ NativeAggregatePhaseBinding 沿原 LocalKeys→完整 Hash Shuffle 或实际 Sin
 固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 实读 Optimizer.scala 的 ReplaceDistinctWithAggregate、既有 C++ protected rule 列表/Replace Operators/AggUtils；固定 ReplaceOperatorSuite 的 Distinct→Aggregate 片段和 ColumnPruningSuite 的 Distinct/集合与被裁 Aggregate 输出片段只作源码依据。当前 native read checks、Session factory、NativeAggregatePhaseBinding/global_distinct_keys_producer、native group-only compiler、Project(empty) 行域和既有多 DISTINCT 夹具中 LocalKeys/GlobalKeys/空状态断言也已核读。**未编译、运行测试、新增/修改测试或独立 review；历史 COUNT DISTINCT、聚合或单块 PG 报告不认证本次 DISTINCT/UNION DISTINCT 新路径。**
 
 <a id="native-null-safe-set-keys"></a>
-### DISTINCT 集合降低与 NULL-safe Join 键槽（源码已写入，未运行）
+### DISTINCT 集合降低与 NULL-safe Join 键槽
 
-PG 已绑定的位置集合输入仍由 [LP 适配器](planning-kernel.md#bound-query-block-ingress)提供。两个 native read check 对非 ALL Intersect/Except 先递归核验分支，再核相同宽度/原生类型、独立字段身份及现有非空 INTEGER/BIGINT tuple 资格；Optimizer After 拒绝残留集合节点。实际降低仍是原不可排除 Replace Operators 批次的 ReplaceIntersectWithSemiJoin / ReplaceExceptWithFilter / ReplaceExceptWithAntiJoin，最终 DISTINCT 复用[无函数分组链](#native-key-only-distinct)，没有新增集合计算内核。ALL 的 SUM/计数/复制行执行域不在本包，继续明确拒绝。
+生产 Analyzer 对 `INTERSECT DISTINCT` 按位置验证已经对齐的 DuckDB 类型及排序规则。绑定块先按实际分支选择共同类型，CheckAnalysis 保留列数、类型及现有分组键资格校验，Optimizer 的 Replace Operators 批次再按集合语义改写。当前原生类型校验准入还包括 UNION。EXCEPT 和 INTERSECT ALL 保留原有拒绝。阶段划分参考 Spark 4.0.1 的 [WidenSetOperationTypes](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/TypeCoercionBase.scala#L130-L158) 和 [CheckAnalysis](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/CheckAnalysis.scala#L887-L896)。
 
-NativeReadPlannerBackend 与 AQE 的统计/重规划共用 `native_null_safe_join_default_literal`，只为既有整数键提供同类型、非 NULL 的 0。原 ExtractEquiJoinKeys 仍生成每列有序的 Coalesce(key,0)、IsNull(key) 两分量；NULL 与真实 0 由第二分量区分，不把原始 nullable key 冒充这对键。Planner 的 native Hash 资格承接这两种已解析、确定性的实际属性组件，复核原生表达式编译、相等与 grouping/raw scalar 路由事实；普通 Aggregate normalize_key 仍限直接属性。SMJ orderability 也经同一传输资格及原 native order binder/compiler 核验，保留源 JoinSelection 的 BHJ/SHJ/SMJ 选择，不为集合另指定算法或伪造统计。
+PG 已绑定的位置集合输入仍由 [LP 适配器](planning-kernel.md#bound-query-block-ingress)提供。两个 native read check 对非 ALL Intersect/Except 先递归核验分支，再核相同宽度/原生类型、独立字段身份及现有非空原生标量键元组资格；Optimizer After 拒绝残留集合节点。实际降低仍是原不可排除 Replace Operators 批次的 ReplaceIntersectWithSemiJoin / ReplaceExceptWithFilter / ReplaceExceptWithAntiJoin，最终 DISTINCT 复用[无函数分组链](#native-key-only-distinct)，没有新增集合计算内核。ALL 的 SUM/计数/复制行执行域不在本包，继续明确拒绝。
+
+NativeReadPlannerBackend 与 AQE 的统计/重规划共用 `native_null_safe_join_default_literal`，为经资格核验的原生标量键提供同类型、非 NULL 的默认值，例如整数 0、VARCHAR 或 BLOB 的空值。原 ExtractEquiJoinKeys 仍生成每列有序的 Coalesce(key,默认值)、IsNull(key) 两分量；NULL 与等于默认值的真实键由第二分量区分，不把原始 nullable key 冒充这对键。Planner 的 native Hash 资格承接这两种已解析、确定性的实际属性组件，复核原生表达式编译、相等与 grouping/raw scalar 路由事实；普通 Aggregate normalize_key 仍限直接属性。SMJ orderability 也经同一传输资格及原 native order binder/compiler 核验，保留源 JoinSelection 的 BHJ/SHJ/SMJ 选择，不为集合另指定算法或伪造统计。
 
 [现有必需键准备](../../modules/query/execution/src/native_preparations.cpp)在 EnsureRequirements 之前，为选中的 SHJ/BHJ/SMJ 两侧追加真实 ProjectExec/Alias 槽；原键对顺序、build side、residual、分布配置均保留。Join 消费真实槽位，后置 Project 恢复原公开字段/ExprId/顺序/NULL 性，内部键不会成为 DISTINCT 的公开分组域。传输 Schema 仍由原 NativeRDDOutputLayout 生成按位置唯一槽名；原 NativeHashShuffleBinding、Broadcast key ordinals 与完整有序元组验证不放宽。Project 后再要求的 Exchange/local Sort 仍由原 EnsureRequirements 插入，Slot 计算归 DuckDB，不新增 Stage、Task/wire 编码、路由函数或状态权威。 QueryExecution 的 RDD 前置结构检查同时承接真实 key-only Hash/Sort 聚合，不再用“函数非空”挡住集合去重；仍要求非空分组、空聚合输出属性及实际 requirements，LocalKeys/GlobalKeys/Complete 的生产者、offset、顺序/输入域继续由原 NativeAggregatePhaseBinding 认证。
 
@@ -1852,7 +1854,7 @@ NativeReadPlannerBackend 与 AQE 的统计/重规划共用 `native_null_safe_joi
 
 **源码依据与差异：** 实际核读固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 Optimizer.scala 两条 semi/anti 集合降低、patterns.scala::ExtractEquiJoinKeys 的双键/反向分支、HashJoin.scala 的 build/streamed bound keys 与 UnsafeProjection，以及 SparkStrategies.scala 的 source 选型/排序资格。读取 ReplaceOperatorSuite 的整数双列集合替换断言、本项目 replace_operators/join_selection 测试源码及真实 RDD/Task ordinal/完整元组消费者；未运行这些测试。Spark 的 UnsafeProjection 计算适配为 DuckDB 原生 Project，既有 native Hash/Sort/广播及 key-only 分组能力的限制仍保留。
 
-**未验收：** 本包未编译、测试或独立 review；未取得真实 PG、多 Worker、NULL/0、重复行、空分片、优化关闭、AQE 物化/重试/恢复的本包运行证据。整数以外 NULL-safe default、任意计算键、NAAJ/skew 计算键、未支持的 Join 算法/输入域及 ALL 集合保持各自拒绝/待办；源码接线不等于整个集合或 AQE 已完成。
+**原降低批次的验证边界：** 原批次未编译、测试或独立 review；未取得真实 PG、多 Worker、NULL/0、重复行、空分片、优化关闭、AQE 物化/重试/恢复的本包运行证据。任意计算键、NAAJ/skew 计算键、未支持的 Join 算法/输入域及 ALL 集合保持各自拒绝/待办；源码接线不等于整个集合或 AQE 已完成。
 
 <a id="native-key-only-sort-aggregate"></a>
 ### 无状态 SortAggregate 的阶段与排序包装（源码已接，未运行）

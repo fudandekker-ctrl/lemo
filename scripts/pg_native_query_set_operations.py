@@ -2,6 +2,17 @@
 from decimal import Decimal
 
 def run_set_operations(*, assert_composition, distributed_explain, literal, native_expected, native_ordered_expected, numeric_bag, query):
+    intersect_nulls = (
+        'SELECT CAST(user_id AS TEXT) FROM business.native_values WHERE user_id<=1 OR user_id IS NULL '
+        'INTERSECT '
+        'SELECT CAST(user_id AS TEXT) FROM business.native_values WHERE user_id>=1 OR user_id IS NULL'
+    )
+    observed = numeric_bag(query(intersect_nulls))
+    expected = numeric_bag(native_expected(intersect_nulls).elements())
+    assert expected == numeric_bag([['1'], [None]]), expected
+    assert observed == expected, observed
+    print('PASS native INTERSECT DISTINCT with duplicate and NULL inputs', flush=True)
+
     # Non-UNION set operators own complete tuple/bag domains. The
     # native engine retains NULL-safe equality and ALL multiplicities.
     native_set_cases=[]
