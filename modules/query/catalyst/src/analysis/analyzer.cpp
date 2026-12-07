@@ -41,6 +41,7 @@
 #include "lemo/catalyst/analysis/resolve_grouping_analytics.hpp"
 #include "lemo/catalyst/analysis/resolve_unpivot.hpp"
 #include "lemo/catalyst/analysis/resolve_row_level_command_assignments.hpp"
+#include "lemo/catalyst/analysis/rewrite_update_table.hpp"
 #include "lemo/catalyst/analysis/resolve_ordinal_in_order_by_and_group_by.hpp"
 #include "lemo/catalyst/analysis/extract_generator.hpp"
 #include "lemo/catalyst/analysis/resolve_generate.hpp"
@@ -412,7 +413,8 @@ Analyzer::Batch Analyzer::udf_batch() const {
 Analyzer::Batch Analyzer::dml_rewrite_batch() const {
     if (!configuration().resolution_services) throw UnsupportedAnalysisPath("Analyzer DML rewrite batch: source row-level rewrites unavailable");
     (void)resolution_services();
-    return {"DML rewrite", analyzer_fixed_point(), {}};
+    auto access = CurrentAccess::get();
+    return {"DML rewrite", analyzer_fixed_point(), {NodeFactory<RewriteUpdateTable>::make(access)}};
 }
 Analyzer::Batch Analyzer::subquery_batch() const {
     return {"Subquery", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<UpdateOuterReferences>::make(access); }()}};

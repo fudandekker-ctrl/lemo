@@ -1,3 +1,5 @@
+#include "lemo/catalyst/analysis/rewrite_update_table.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
 #include "lemo/execution/datasources/hadoop_fs_relation.hpp"
 #include "lemo/execution/datasources/insert_into_hadoop_fs_relation_command.hpp"
 #include "lemo/execution/datasources/write_files.hpp"
@@ -6305,20 +6307,72 @@ void row_level_write_source_contracts() {
     rejects([&] { delta->operation(); }, "Cannot obtain row-level operation");
 }
 
-class ReplaceTargetTableProbe final : public c::Table, public c::SupportsRowLevelOperations {
-    struct GCArgs { bool skip; };
-    friend struct c::NodeFactory<ReplaceTargetTableProbe>;
-    static GCArgs prepare(c::PlanningOwnerAccess &, bool skip = false) { return {skip}; }
+class RewriteUpdateBuilderProbe final : public c::connector::RowLevelOperationBuilder {
+    struct GCArgs { cppgc::Member<const c::connector::RowLevelOperation> operation; };
+    friend struct c::NodeFactory<RewriteUpdateBuilderProbe>;
+    static GCArgs prepare(c::PlanningOwnerAccess &access, c::connector::RowLevelOperation::Ptr operation) {
+        return {access.member(operation)};
+    }
 public:
-    ReplaceTargetTableProbe(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : Table(access), skip_(args.skip) {}
+    RewriteUpdateBuilderProbe(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : RowLevelOperationBuilder(access), operation_(args.operation) {}
+    c::connector::RowLevelOperation::Ptr build() const override {
+        return c::CurrentAccess::get().local(operation_);
+    }
+    void Trace(cppgc::Visitor *visitor) const override {
+        RowLevelOperationBuilder::Trace(visitor);
+        visitor->Trace(operation_);
+    }
+private:
+    cppgc::Member<const c::connector::RowLevelOperation> operation_;
+};
+class ReplaceTargetTableProbe final : public c::Table, public c::SupportsRowLevelOperations {
+    struct GCArgs { bool skip; cppgc::Member<const c::connector::RowLevelOperationBuilder> builder; };
+    friend struct c::NodeFactory<ReplaceTargetTableProbe>;
+    static GCArgs prepare(c::PlanningOwnerAccess &access, bool skip = false,
+            c::connector::RowLevelOperationBuilder::Ptr builder = {}) { return {skip, access.member(builder)}; }
+public:
+    ReplaceTargetTableProbe(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Table(access), skip_(args.skip), builder_(args.builder) {}
     std::string name() const override { return "replace-target"; }
     c::PlanSchema schema() const override { throw std::logic_error("metadata relation already supplies actual attributes"); }
     std::set<c::TableCapability> capabilities() const override { return skip_ ? std::set<c::TableCapability>{c::TableCapability::ACCEPT_ANY_SCHEMA} : std::set<c::TableCapability>{}; }
-    c::connector::RowLevelOperationBuilder::Ptr new_row_level_operation_builder(c::connector::RowLevelOperationInfo::Ptr) const override { throw std::logic_error("no row-operation builder in metadata fixture"); }
-    void Trace(cppgc::Visitor *visitor) const override { Table::Trace(visitor); c::SupportsRowLevelOperations::Trace(visitor); }
+    c::connector::RowLevelOperationBuilder::Ptr new_row_level_operation_builder(c::connector::RowLevelOperationInfo::Ptr info) const override {
+        if (!builder_) throw std::logic_error("no row-operation builder in metadata fixture");
+        check(info->command() == c::connector::RowLevelOperation::Command::UPDATE, "rewrite requests the UPDATE operation");
+        return c::CurrentAccess::get().local(builder_);
+    }
+    void Trace(cppgc::Visitor *visitor) const override {
+        Table::Trace(visitor);
+        c::SupportsRowLevelOperations::Trace(visitor);
+        visitor->Trace(builder_);
+    }
 private:
     bool skip_;
+    cppgc::Member<const c::connector::RowLevelOperationBuilder> builder_;
 };
+void rewrite_update_copy_on_write_contracts() {
+    using Op = c::connector::RowLevelOperation;
+    const auto operation = make<RowMetadataOperationProbe>(Op::References{}, false, std::optional<Op::Command>(Op::Command::UPDATE));
+    const auto builder = make<RewriteUpdateBuilderProbe>(operation);
+    const auto table = make<ReplaceTargetTableProbe>(false, builder);
+    const auto row = make<c::AttributeReference>("value", d::LogicalType::INTEGER, false);
+    const auto relation = make<c::DataSourceV2Relation>(table, Attrs{row});
+    const auto condition = c::Literal::false_literal();
+    const auto value = make<c::Literal>(d::Value::INTEGER(42));
+    const c::MergeAction::Assignments assignments{make<c::Assignment>(row, value)};
+    const auto update = make<c::UpdateTable>(relation, assignments, std::optional<Expr>{condition});
+    const auto replacement = cast<const c::ReplaceData>(make<c::RewriteUpdateTable>()->apply(update));
+    check(replacement && replacement->operation() == operation && replacement->original_table() == relation &&
+        replacement->group_filter_condition() == std::optional<Expr>{condition} && replacement->resolved(),
+        "aligned COW UPDATE becomes resolved ReplaceData using its connector operation");
+    const auto project = cast<const c::Project>(replacement->query());
+    const auto updated = cast<const c::Alias>(project->project_list()[1]);
+    const auto conditional = cast<const c::If>(updated->child());
+    check(conditional->predicate() == condition && conditional->true_value() == value && conditional->false_value() == row &&
+        replacement->projections().row_projection.col_ordinals == std::vector<int32_t>{1},
+        "COW UPDATE keeps unmatched rows and projects data after the operation marker");
+}
 void replace_data_source_contracts() {
     auto access = c::CurrentAccess::get();
     using Op = c::connector::RowLevelOperation;
@@ -7256,5 +7310,5 @@ void hive_relation_description_contracts() {
     }
 }
 
-int main(){try{const auto conf=lemo::test::initialize_planner_conf();lemo::execution::PlanningHeapHost host;host.invoke([](c::PlanningOwnerAccess &){main_contracts();range_expression_description_contracts();hive_relation_description_contracts();resolution_and_metadata();statistics_and_constraints();unresolved_basic_nodes();remaining_small_descriptions();alter_table_property_descriptions();unresolved_catalog_descriptions();catalog_command_descriptions();control_command_descriptions();show_command_descriptions();time_travel_description();unresolved_identifier_description();function_command_descriptions();catalog_relation_descriptions();view_command_descriptions();describe_command_descriptions();expression_host_descriptions();existing_analysis_description_contracts();tvf_and_window_description_contracts();namespace_identifier_description_contracts();existing_catalog_command_description_contracts();cache_variable_description_contracts();basic_boundary_description_contracts();python_group_description_contracts();python_evaluation_description_contracts();scripting_leaf_description_contracts();serde_and_hint_description_contracts();resource_command_description_contracts();catalog_control_description_contracts();legacy_function_description_contracts();database_description_contracts();limit_domain_description_contracts();table_command_description_contracts();resolved_function_and_empty_contracts();boundary_placeholder_contracts();table_listing_description_contracts();partition_command_description_contracts();distribution_and_observation_contracts();configuration_and_json_description_contracts();cte_description_contracts();legacy_table_metadata_contracts();legacy_describe_contracts();directory_writer_description_contracts();filter_alias_description_contracts();create_sql_function_description_contracts();column_identity_description_contracts();legacy_column_schema_description_contracts();table_creation_description_contracts();ctas_description_contracts();data_source_create_table_contracts();insert_data_source_description_contracts();create_index_description_contracts();window_expand_description_contracts();column_definition_metadata_contracts();v2_table_specification_contracts();v2_create_table_description_contracts();v2_ctas_description_contracts();insert_into_statement_contracts();legacy_view_binding_contracts();legacy_analysis_view_contracts();create_temp_view_using_contracts();scripting_control_description_contracts();text_command_description_contracts();unresolved_data_source_description_contracts();v2_partition_description_contracts();merge_rows_description_contracts();lateral_asof_description_contracts();resolved_table_description_contracts();write_v2_description_contracts();python_group_diagnostic_contracts();inline_tvf_transpose_diagnostic_contracts();python_batch_map_contracts();object_mapping_description_contracts();object_group_description_contracts();r_object_description_contracts();procedure_description_contracts();existing_rdd_description_contracts(); v2_column_description_contracts(); cluster_by_description_contracts(); shape_description_contracts(); source_set_description_contracts();object_tail_description_contracts();typed_filter_source_contracts();append_columns_source_contracts();append_with_object_source_contracts();project_schema_description_contracts();project_nested_schema_contracts();cache_tail_description_contracts();v2_write_command_source_contracts();append_data_source_contracts();overwrite_expression_source_contracts();overwrite_dynamic_source_contracts();row_level_write_source_contracts();replace_data_source_contracts();write_delta_source_contracts();delete_from_table_source_contracts();delete_filters_source_contracts();update_table_source_contracts();merge_table_source_contracts(); metadata_resolution_origin_contracts();logical_relation_source_contracts();insert_hadoop_source_contracts();write_files_source_contracts();save_hive_description_contracts();});std::cout<<"Formal LogicalPlan contracts passed\n";return 0;}
+int main(){try{const auto conf=lemo::test::initialize_planner_conf();lemo::execution::PlanningHeapHost host;host.invoke([](c::PlanningOwnerAccess &){main_contracts();range_expression_description_contracts();hive_relation_description_contracts();resolution_and_metadata();statistics_and_constraints();unresolved_basic_nodes();remaining_small_descriptions();alter_table_property_descriptions();unresolved_catalog_descriptions();catalog_command_descriptions();control_command_descriptions();show_command_descriptions();time_travel_description();unresolved_identifier_description();function_command_descriptions();catalog_relation_descriptions();view_command_descriptions();describe_command_descriptions();expression_host_descriptions();existing_analysis_description_contracts();tvf_and_window_description_contracts();namespace_identifier_description_contracts();existing_catalog_command_description_contracts();cache_variable_description_contracts();basic_boundary_description_contracts();python_group_description_contracts();python_evaluation_description_contracts();scripting_leaf_description_contracts();serde_and_hint_description_contracts();resource_command_description_contracts();catalog_control_description_contracts();legacy_function_description_contracts();database_description_contracts();limit_domain_description_contracts();table_command_description_contracts();resolved_function_and_empty_contracts();boundary_placeholder_contracts();table_listing_description_contracts();partition_command_description_contracts();distribution_and_observation_contracts();configuration_and_json_description_contracts();cte_description_contracts();legacy_table_metadata_contracts();legacy_describe_contracts();directory_writer_description_contracts();filter_alias_description_contracts();create_sql_function_description_contracts();column_identity_description_contracts();legacy_column_schema_description_contracts();table_creation_description_contracts();ctas_description_contracts();data_source_create_table_contracts();insert_data_source_description_contracts();create_index_description_contracts();window_expand_description_contracts();column_definition_metadata_contracts();v2_table_specification_contracts();v2_create_table_description_contracts();v2_ctas_description_contracts();insert_into_statement_contracts();legacy_view_binding_contracts();legacy_analysis_view_contracts();create_temp_view_using_contracts();scripting_control_description_contracts();text_command_description_contracts();unresolved_data_source_description_contracts();v2_partition_description_contracts();merge_rows_description_contracts();lateral_asof_description_contracts();resolved_table_description_contracts();write_v2_description_contracts();python_group_diagnostic_contracts();inline_tvf_transpose_diagnostic_contracts();python_batch_map_contracts();object_mapping_description_contracts();object_group_description_contracts();r_object_description_contracts();procedure_description_contracts();existing_rdd_description_contracts(); v2_column_description_contracts(); cluster_by_description_contracts(); shape_description_contracts(); source_set_description_contracts();object_tail_description_contracts();typed_filter_source_contracts();append_columns_source_contracts();append_with_object_source_contracts();project_schema_description_contracts();project_nested_schema_contracts();cache_tail_description_contracts();v2_write_command_source_contracts();append_data_source_contracts();overwrite_expression_source_contracts();overwrite_dynamic_source_contracts();row_level_write_source_contracts();replace_data_source_contracts();rewrite_update_copy_on_write_contracts();write_delta_source_contracts();delete_from_table_source_contracts();delete_filters_source_contracts();update_table_source_contracts();merge_table_source_contracts(); metadata_resolution_origin_contracts();logical_relation_source_contracts();insert_hadoop_source_contracts();write_files_source_contracts();save_hive_description_contracts();});std::cout<<"Formal LogicalPlan contracts passed\n";return 0;}
 catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
