@@ -18,6 +18,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/native_preparations.hpp"
+#include "lemo/execution/reused_subquery_exec.hpp"
 #include "lemo/catalyst/expressions/aggregate/native_aggregate.hpp"
 #include "lemo/execution/scalar_subquery.hpp"
 #include "lemo/execution/subquery_exec.hpp"
@@ -461,7 +462,8 @@ void validate_native_batch_preparation_input(const SparkPlan::Ptr &plan,
             if (access.cast<const exchange::ReusedExchangeExec>(node))
                 throw UnsupportedNativePreparation("Exchange reuse is not installed");
             if (access.cast<const BaseSubqueryExec>(node)) {
-                const auto scalar=access.cast<const SubqueryExec>(node);
+                const auto reused=access.cast<const ReusedSubqueryExec>(node);
+                const auto scalar=access.cast<const SubqueryExec>(reused ? reused->child() : node);
                 if (!scalar || scalar->max_num_rows()!=std::optional<int32_t>(2) || scalar->output().size()!=1)
                     throw UnsupportedNativePreparation("physical subquery execution requires a bounded ordinary scalar SubqueryExec");
             }

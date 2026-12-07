@@ -48,6 +48,7 @@
 #include "lemo/cli/native_materialization_failure.hpp"
 #include "lemo/execution/subquery_exec.hpp"
 #include "lemo/execution/scalar_subquery.hpp"
+#include "lemo/execution/reused_subquery_exec.hpp"
 #include "lemo/execution/limit.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/native_planning/compilation_identity.hpp"
@@ -476,17 +477,25 @@ public:
                 access.local(controller_)->advance_final_plan_update();
             }
             exchanges = access.local(prepared_services_)->take_jobs(access);
-            if (!exchanges.empty() || access.local(controller_)->provisional_result_plan()) return;
-            plan = access.local(controller_)->provisional_shuffle_plan();
-            require_range(bool(plan),"prepared AQE stalled without a source action or admission");
-            const auto exchange = access.cast<const e::exchange::ShuffleExchangeExec>(plan);
-            const auto range = exchange ? access.cast<const c::RangePartitioning>(exchange->output_partitioning()) : e::PlanningBorrow<const c::RangePartitioning>{};
-            require_range(bool(range),"prepared AQE admission is not a Range Exchange");
-            plan = c::NodeFactory<e::SortExec>::make(access,range->ordering(),true,exchange);
+            if (!exchanges.empty()) return;
+            const auto controller=access.local(controller_);
+            plan=controller->provisional_result_plan();
+            if (!plan) {
+                plan = controller->provisional_shuffle_plan();
+                require_range(bool(plan),"prepared AQE stalled without a source action or admission");
+                const auto exchange = access.cast<const e::exchange::ShuffleExchangeExec>(plan);
+                const auto range = exchange ? access.cast<const c::RangePartitioning>(exchange->output_partitioning()) : e::PlanningBorrow<const c::RangePartitioning>{};
+                require_range(bool(range),"prepared AQE admission is not a Range Exchange");
+                plan = c::NodeFactory<e::SortExec>::make(access,range->ordering(),true,exchange);
+            }
         }
         plan->bind_rdd_backend(backend());
         std::function<bool(e::SparkPlan::Ptr,e::PlanningBorrow<const e::SortExec>)> visit;
         visit=[&](e::SparkPlan::Ptr node,e::PlanningBorrow<const e::SortExec> enclosing) {
+            if (const auto reused=access.cast<const e::ReusedSubqueryExec>(node)) {
+                reused->child()->bind_rdd_backend(backend());
+                return visit(reused->child(),{});
+            }
             const auto sort=access.cast<const e::SortExec>(node);
             for(const auto &child:node->children())if(visit(child,sort))return true;
             for(const auto &expression:node->expressions()) {
@@ -855,21 +864,33 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                 continue;
             }
             if(subquery_pending) {
-                bool on_owner=false;
-                try { (void)e::CurrentAccess::get();on_owner=true; } catch(const std::logic_error &) {}
-                require_range(!on_owner,"subquery preparation must execute outside the planning owner");
-                auto active=request.activate_captured();
-                if(!jobs) lemo::diagnose_compilation("preparation.admission",__FILE__,__LINE__,[] {return "subquery Job executor missing";},[] {throw ClusterQueryError("0A000","subquery requires the query's preparation Job executor");});
-                const auto delivered=lemo::diagnose_compilation("preparation.execute",__FILE__,__LINE__,[] {return "subquery preparation Job";},[&] {return jobs->run_job(std::move(subquery_pending->query));});
-                check_execution();
-                auto rows=lemo::diagnose_compilation("preparation.result.read",__FILE__,__LINE__,[] {return "subquery result";},[&] {return read_subquery_preparation(delivered,*subquery_pending,runtime_,check_execution);});
-                planning_heap->invoke([&](e::PlanningOwnerAccess &access) {
-                    auto scope=request.activate_captured();
-                    return lemo::diagnose_compilation("query.compile.owner",__FILE__,__LINE__,[] { return "planning owner segment"; },[&] {
-                    access.borrow(construction)->complete_subquery(access,std::move(rows));
+                try {
+                    bool on_owner=false;
+                    try { (void)e::CurrentAccess::get();on_owner=true; } catch(const std::logic_error &) {}
+                    require_range(!on_owner,"subquery preparation must execute outside the planning owner");
+                    auto active=request.activate_captured();
+                    if(!jobs) lemo::diagnose_compilation("preparation.admission",__FILE__,__LINE__,[] {return "subquery Job executor missing";},[] {throw ClusterQueryError("0A000","subquery requires the query's preparation Job executor");});
+                    const auto delivered=lemo::diagnose_compilation("preparation.execute",__FILE__,__LINE__,[] {return "subquery preparation Job";},[&] {return jobs->run_job(std::move(subquery_pending->query));});
+                    check_execution();
+                    auto rows=lemo::diagnose_compilation("preparation.result.read",__FILE__,__LINE__,[] {return "subquery result";},[&] {return read_subquery_preparation(delivered,*subquery_pending,runtime_,check_execution);});
+                    planning_heap->invoke([&](e::PlanningOwnerAccess &access) {
+                        auto scope=request.activate_captured();
+                        return lemo::diagnose_compilation("query.compile.owner",__FILE__,__LINE__,[] { return "planning owner segment"; },[&] {
+                        access.borrow(construction)->complete_subquery(access,std::move(rows));
 
+                        });
                     });
-                });
+                } catch (...) {
+                    const auto error=std::current_exception();
+                    try {
+                        planning_heap->invoke([&](e::PlanningOwnerAccess &access) {
+                            auto scope=request.activate_captured();
+                            if (const auto services=access.borrow(construction)->prepared_services())
+                                services->close(access,error);
+                        });
+                    } catch (...) { /* Preserve the original scalar preparation failure. */ }
+                    std::rethrow_exception(error);
+                }
                 continue;
             }
             if(!pending)break;

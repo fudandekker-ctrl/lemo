@@ -19,6 +19,7 @@
 #include "lemo/native_planning/compilation_identity.hpp"
 #include "lemo/catalyst/rules/rule.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
 #include "lemo/cli/native_read_planning.hpp"
 #include "lemo/cli/native_aqe_task_plan.hpp"
 #include "lemo/execution/empty_relation_exec.hpp"
@@ -620,6 +621,12 @@ public:
         return result;
     }
     DeliveredQueryResult run_job(CompiledQuery query) override {
+        if (query.subquery_preparation) {
+            ++subquery_calls;
+            check(query.subquery_preparation->matches(query.validation,query.result_stage),
+                "prepared scalar lost its validated native action");
+            return create(true).execute_result(query,QueryResultDelivery::LocalFile);
+        }
         const auto stage=std::find_if(query.stages.begin(),query.stages.end(),[&](const auto &value){return value.id==query.result_stage;});
         check(stage!=query.stages.end() && stage->native_fragment && is_native_range_sample(*stage->native_fragment),
             "prepared AQE issued an unrelated preparation action");
@@ -702,7 +709,7 @@ public:
     }
     const auto &result_attempts() const { return jobs_.back()->attempts(); }
     std::shared_ptr<const Materialization> round_robin_output;
-    size_t prefix_calls=0,proof_checks=0,gather_calls=0,pair_reads=0;
+    size_t prefix_calls=0,proof_checks=0,gather_calls=0,pair_reads=0,subquery_calls=0;
     std::vector<size_t> hash_map_widths;
     std::vector<size_t> sample_widths;
     std::set<std::pair<uint32_t,uint32_t>> prefix_tasks;
@@ -827,15 +834,17 @@ void prepared_round_robin_local_read(const Directory &directory) {
     const auto written = oracle.Query("COPY (SELECT * FROM (VALUES (NULL::BIGINT),(1),(1),(2)) t(value)) TO " +
         sql_string(file.string()) + " (FORMAT PARQUET)");
     check(!written->HasError(), "Local Shuffle Read fixture source creation failed");
-    enum class Scenario { Ordinary, Local, Loss, Cancel, Rebalance, KeyedRebalance, FilteredRebalance };
+    enum class Scenario { Ordinary, Local, Loss, Cancel, Rebalance, KeyedRebalance, FilteredRebalance, ScalarReuse, ScalarNoReuse };
     for (const auto &[maps,scenario] : std::vector<std::pair<int,Scenario>>{
             {3,Scenario::Ordinary},{5,Scenario::Ordinary},
             {3,Scenario::Local},{5,Scenario::Local},
             {3,Scenario::Loss},{5,Scenario::Loss},{5,Scenario::Cancel},
-            {3,Scenario::Rebalance},{3,Scenario::KeyedRebalance},{3,Scenario::FilteredRebalance}}) {
+            {3,Scenario::Rebalance},{3,Scenario::KeyedRebalance},{3,Scenario::FilteredRebalance},
+            {3,Scenario::ScalarReuse},{3,Scenario::ScalarNoReuse}}) {
         const bool keyed = scenario == Scenario::KeyedRebalance;
         const bool filtered = scenario == Scenario::FilteredRebalance;
-        const bool split = keyed || filtered || scenario == Scenario::Rebalance;
+        const bool scalar = scenario == Scenario::ScalarReuse || scenario == Scenario::ScalarNoReuse;
+        const bool split = keyed || filtered || scalar || scenario == Scenario::Rebalance;
         const bool local = !split && scenario != Scenario::Ordinary;
         const auto fixed = discover_parquet_table(std::vector<fs::path>(size_t(maps),file));
         auto runtime = NativePlanningRuntime::create_native_safe();
@@ -859,6 +868,12 @@ void prepared_round_robin_local_read(const Directory &directory) {
                 c::LogicalPlan::Ptr(make<c::RepartitionByExpression>(c::LogicalPlan::Expressions{}, input,
                     std::optional<int32_t>{},std::optional<int64_t>{},c::PartitionExpressionOptions{4}));
             if (filtered) repartition=make<c::Filter>(make<c::IsNotNull>(input->output()[0]),repartition);
+            if (scalar) {
+                c::Project::ProjectList columns{input->output()[0]};
+                for (const auto *name : {"first_value","second_value"})
+                    columns.push_back(make<c::Alias>(make<c::ScalarSubquery>(make<c::Range>(7,8,1,1)),name));
+                repartition=make<c::Project>(std::move(columns),repartition);
+            }
             auto experimental = make<sql::ExperimentalMethods>();
             experimental->set_extra_optimizations({make<PreparedSingleInput>(repartition)});
             roots.catalog = access.export_root(make_bound_native_read_catalog(access));
@@ -875,6 +890,7 @@ void prepared_round_robin_local_read(const Directory &directory) {
         conf->set_conf_string("spark.sql.adaptive.applyFinalStageShuffleOptimizations","true");
         conf->set_conf_string("spark.sql.adaptive.localShuffleReader.enabled",local?"true":"false");
         conf->set_conf_string("spark.sql.adaptive.optimizeSkewsInRebalancePartitions.enabled",split?"true":"false");
+        if (scalar) conf->set_conf_string("spark.sql.execution.reuseSubquery",scenario==Scenario::ScalarReuse?"true":"false");
         // Each map emits one row per reducer. All nonempty Parquet blocks
         // exceed one byte, so the source rule keeps each mapper separate.
         conf->set_conf_string("spark.sql.adaptive.advisoryPartitionSizeInBytes",keyed || filtered?"64MB":"1");
@@ -887,6 +903,8 @@ void prepared_round_robin_local_read(const Directory &directory) {
         PreparedJobs jobs(directory.path/("local-read-"+std::to_string(maps)+"-"+std::to_string(int(scenario))),workers,false);
         const auto compiled = app.compile(test::resource_query_fixture(),{},conf,configuration,
             {p::PlanId(native_physical::compilation_identity()),0},p::SessionId(native_physical::compilation_identity()),[]{},{},&jobs);
+        if (scalar) check(jobs.subquery_calls==(scenario==Scenario::ScalarReuse?1U:2U),
+            "source AQE scalar reuse must publish one shared result only when enabled");
         check(jobs.prefix_calls == 1, "RoundRobin did not publish an actual Exchange preparation");
         const auto &plan = compiled.query;
         const auto result = std::find_if(plan.stages.begin(), plan.stages.end(),
@@ -982,8 +1000,10 @@ void prepared_round_robin_local_read(const Directory &directory) {
             check(fetch_failed && replacements == 1 && consumer_retried,
                 "Local Read did not recover its exact mapper and retry the same Result partition");
         }
-        const auto actual = "SELECT value FROM read_parquet(" + sql_string(delivered.artifact.string()) + ")";
-        const auto expect = "SELECT value FROM read_parquet(" + sql_string(file.string()) + ") CROSS JOIN range(" +
+        const auto columns = scalar ? "value, first_value, second_value" : "value";
+        const auto expected_columns = scalar ? "value, 7::BIGINT, 7::BIGINT" : "value";
+        const auto actual = std::string("SELECT ")+columns+" FROM read_parquet(" + sql_string(delivered.artifact.string()) + ")";
+        const auto expect = std::string("SELECT ")+expected_columns+" FROM read_parquet(" + sql_string(file.string()) + ") CROSS JOIN range(" +
             std::to_string(maps) + ")" + (filtered ? " WHERE value IS NOT NULL" : "");
         const auto compared = oracle.Query("(" + actual + " EXCEPT ALL " + expect + ") UNION ALL (" +
             expect + " EXCEPT ALL " + actual + ")");

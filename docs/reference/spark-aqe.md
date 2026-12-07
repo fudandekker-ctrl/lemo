@@ -1815,7 +1815,7 @@ NativeSourceReplanPrefix.registry_bindings 只在原规划 owner 借用这些见
 | skew Join / Rebalance | OptimizeSkewedJoin在准备组，OptimizeSkewInRebalancePartitions在阶段优化组 | 规则已装配。终端单键 Inner SHJ 走 source graph 配对安装，prepared Result 接入单输入 Rebalance 热点拆分 | 终端路径已接线，运行验收待完成。通用消费者仍需单独证明。 |
 | local read | OptimizeShuffleWithLocalRead已装入阶段优化组，已有规则级规格/计数断言 | source compiler可把各spec转成map×reducer范围；prepared read及普通Join消费者仍限定Coalesced/完整桶路径 | 范围转换不是Task发布与恢复证明。需要逐入口核合法本地/mapper读域与Task输入，保原保守候选拒绝。 |
 | Stage/Exchange reuse | source registry/cache实际身份、pending reuse选择及安装回执已有；普通Exchange reuse另按其开关 | 缓存命中要认证实际producer/输出映射和当前registry；连续修订保已物化Broadcast已有场景 | 复用限定生产链与原测试；未知来源/失效代际不按canonical名直接取得执行资格。 |
-| adaptive subquery reuse | ASPE阶段优化组已有ReuseAdaptiveSubquery，context cache及原规则消费者已有 | native batch profile明确拒绝subquery_reuse安装；不能从规则/缓存存在推导通用native子查询执行接通 | 后续先核实际host/producer与默认profile交接，保原必要scalar准备独立路径。 |
+| adaptive subquery reuse | ASPE阶段优化组已有ReuseAdaptiveSubquery，context cache及原规则消费者已有 | [终端标量复用](#aqe-prepared-scalar-reuse) 接入 prepared Rebalance 的同一 context 缓存与 native 收集 | 待运行验收，跨子查询 Exchange 及 DPP 仍需独立接线。 |
 | DPP | PlanAdaptiveDynamicPruningFilters在默认阶段优化组，原规划模块已有 | native标量子查询、广播及scan准入各有独立合同；本轮未追完整DPP广播子查询到实际connector scan的消费 | 标为待核实，不能把基本scalar/广播支持算作DPP已闭合，也不凭缺本轮证据认定无实现。 |
 
 定位入口为 [ASPE默认组](../../modules/query/execution/src/adaptive/adaptive_spark_plan_exec.cpp)、[AQEOptimizer](../../modules/query/execution/src/adaptive/aqe_optimizer.cpp)、[Session供给](../../modules/query/integration/src/native_read_session.cpp)、[prepared读域](../../modules/query/integration/src/native_read_adaptive_preparations.cpp)、[source driver](../../modules/query/integration/src/native_coalesced_revision.cpp)、[规格范围捕获](../../modules/query/integration/src/native_source_replan.cpp)和[普通Join资格](../../modules/query/spark_task/src/native_rdd_planning.cpp)。本页旧节“规则默认未安装”的标题若指通用ASPE装配已不完整；其native消费者/输入域未接部分仍保留，具体判断以本矩阵限定范围和原owner源码依据为准。
@@ -1889,3 +1889,10 @@ prepared Result 按 [ShuffledRowRDD.compute](https://github.com/apache/spark/blo
 ### Shuffle 读取位置偏好
 
 MapRange 和分块 Join 通过[现有 Master offer 路径](../design/master.md#shuffle-process-locality)优先使用该次选中 mapper 输出所在的 Worker。远程读取仍沿用相同快照和恢复路径。运行验收待完成。
+
+<a id="aqe-prepared-scalar-reuse"></a>
+### Prepared AQE 终端标量复用
+
+终端 Rebalance 上的 Project／Filter 可使用实际 SubqueryExec 的单列、两行上限标量子查询。Prepared services 用现有物理子查询和 ExprId 装配 PlanAdaptiveSubqueries，并通过同一 controller 的 [ReuseAdaptiveSubquery](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/ReuseAdaptiveSubquery.scala#L34) 选取共享代表。Exchange 前缀完成后，现有独立收集 Job 只准备代表一次，复用节点由原代表读取发布结果，各标量仍保留自身 ExprId 和输出绑定。关闭复用后分别收集。准备失败沿原异常出口关闭待处理的 prepared action，SQLSTATE 仍由原标量收集处理。Exchange producer 内的标量、IN／DPP、子查询内部的自适应阶段与跨查询复用仍是独立范围。
+
+固定 Spark 的 AdaptiveQueryExecSuite 的 Subquery reuse 及关闭复用分支已核读。Lemo 网络夹具加入重复标量的开关对照，断言收集 Job 数从两次降为一次、Result 保持结果袋。未编译或运行。

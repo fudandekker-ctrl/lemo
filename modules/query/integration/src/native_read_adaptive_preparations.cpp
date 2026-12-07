@@ -15,11 +15,13 @@
 #include "lemo/cli/native_aqe_task_plan.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/execution/scalar_subquery.hpp"
+#include "lemo/execution/reused_subquery_exec.hpp"
 #include "lemo/execution/window/window_exec_base.hpp"
 #include "lemo/execution/limit.hpp"
 #include "lemo/execution/exchange/broadcast_exchange_exec.hpp"
 #include "lemo/execution/adaptive/query_stage_id_generator.hpp"
 #include <thread>
+#include <set>
 #include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/native_planning/compilation_identity.hpp"
 #include "lemo/query/native_job.hpp"
@@ -52,6 +54,34 @@ bool keyed_rebalance(e::SparkPlan::Ptr plan) {
     const auto exchange = access.cast<const e::exchange::ShuffleExchangeExec>(plan);
     return exchange && exchange->shuffle_origin() == e::exchange::ShuffleOrigin::REBALANCE_PARTITIONS_BY_COL &&
         bool(access.cast<const c::HashPartitioning>(exchange->output_partitioning()));
+}
+bool prepared_scalar_subqueries(e::SparkPlan::Ptr plan, a::PlanAdaptiveSubqueries::SubqueryMap &subqueries) {
+    auto access=e::CurrentAccess::get();
+    auto terminal=terminal_row_local_input(access,plan);
+    auto source=terminal;
+    if (const auto read=access.cast<const a::AQEShuffleReadExec>(source)) source=read->child();
+    if (const auto stage=access.cast<const a::ShuffleQueryStageExec>(source)) source=stage->shuffle();
+    const bool rebalance=ordinary_round_robin(source) || keyed_rebalance(source);
+    std::set<const e::SparkPlan *> local;
+    if (rebalance) for (auto node=plan;node!=terminal;node=node->children().at(0)) local.insert(&*node);
+    bool supported=true;
+    plan->foreach([&](const auto &node) {
+        for (const auto &expr : node->expressions()) expr->foreach([&](const auto &value) {
+            const auto subquery=access.cast<const e::ExecSubqueryExpression>(value);
+            if (!subquery) return;
+            const auto scalar=access.cast<const e::ScalarSubquery>(value);
+            const auto reused=access.cast<const e::ReusedSubqueryExec>(subquery->plan());
+            const auto child=access.cast<const e::SubqueryExec>(reused ? reused->child() : e::SparkPlan::Ptr(subquery->plan()));
+            if (!local.count(&*node) || !scalar || !child || child->max_num_rows()!=std::optional<int32_t>(2) ||
+                    child->output().size()!=1) {
+                supported=false;
+                return;
+            }
+            const auto inserted=subqueries.emplace(scalar->expr_id().id,child->child());
+            if (!inserted.second && !inserted.first->second->fast_equals(*child->child())) supported=false;
+        });
+    });
+    return supported;
 }
 bool terminal_rectangular_read(e::PlanningBorrow<const a::AQEShuffleReadExec> read) {
     auto access = e::CurrentAccess::get();
@@ -283,7 +313,10 @@ struct NativeReadPreparedServices::State final : e::PlanningHeapObject {
             std::shared_ptr<NativeJobStageIds> ids) {
         require_prepared(session && query && backend && query->session() == session, "prepared services have foreign query owners");
         ids->bind_context(backend->spark_context());
-        auto rule = c::NodeFactory<a::PlanAdaptiveSubqueries>::make(access, a::PlanAdaptiveSubqueries::SubqueryMap{}, session);
+        a::PlanAdaptiveSubqueries::SubqueryMap subqueries;
+        require_prepared(prepared_scalar_subqueries(query->executed_plan(),subqueries),
+            "prepared services require actual bounded terminal scalar subqueries");
+        auto rule = c::NodeFactory<a::PlanAdaptiveSubqueries>::make(access,std::move(subqueries),session);
         return {access.member(session), access.member(query), access.member(backend), c::qualify_native(std::move(ids)), access.member(rule)};
     }
 public:
@@ -449,6 +482,9 @@ void NativeReadPreparedServices::validate_prepared_candidate(e::SparkPlan::Ptr p
     auto access = e::CurrentAccess::get(); const auto state = access.local(state_);
     require_prepared(bool(plan), "prepared AQE candidate is null");
     if (!supports_prepared_reads(plan)) throw a::InvalidAQEPlanException("native prepared read arrangement is unsupported", plan);
+    a::PlanAdaptiveSubqueries::SubqueryMap subqueries;
+    if (!prepared_scalar_subqueries(plan,subqueries))
+        throw a::InvalidAQEPlanException("native prepared scalar subquery moved below its terminal domain",plan);
     plan->foreach([&](const auto &node) {
         const auto stage = access.cast<const a::QueryStageExec>(node);
         if (!stage) return;
@@ -598,14 +634,12 @@ bool supports_native_read_preparation_aqe(e::SparkPlan::Ptr plan) {
         if (std::find(rejected.begin(),rejected.end(),reason)==rejected.end()) rejected.push_back(std::move(reason));
     };
     if (!plan) return false;
+    a::PlanAdaptiveSubqueries::SubqueryMap subqueries;
+    if (!prepared_scalar_subqueries(plan,subqueries)) reject("execution-subquery");
     plan->foreach([&](const auto &node) {
         if (access.cast<const e::CollectedSubqueryExec>(node) || access.cast<const e::window::WindowExecBase>(node) ||
                 access.cast<const e::CollectLimitExec>(node) || access.cast<const e::CollectTailExec>(node) ||
                 access.cast<const e::TakeOrderedAndProjectExec>(node)) reject(node->node_name());
-        for (const auto &expression : node->expressions())
-            if (expression->exists([](const auto &value) {
-                return bool(e::CurrentAccess::get().cast<const e::ExecSubqueryExpression>(value));
-            })) reject("execution-subquery");
         exchanges += bool(access.cast<const e::exchange::Exchange>(node));
         if (const auto exchange = access.cast<const e::exchange::ShuffleExchangeExec>(node)) {
             const auto partitioning = exchange->output_partitioning();
