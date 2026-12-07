@@ -1,4 +1,5 @@
 #include "lemo/execution/command/create_view_command.hpp"
+#include "lemo/execution/command/resolve_create_view.hpp"
 #include "lemo/execution/command/create_sql_function_command.hpp"
 #include "lemo/catalyst/plans/logical/v2_function_commands.hpp"
 #include "lemo/catalyst/catalog/functions/v1_function.hpp"
@@ -1381,6 +1382,32 @@ void resolved_sql_function_planning(Borrow<Session> session) {
         !command->is_temp() && !command->is_table_func() && command->ignore_if_exists() && !command->replace(),
         "resolved SQL function planning preserves its declaration metadata and activity scope");
     rejects<e::UnsupportedQueryExecutionPath>([&] { strategy->apply(declaration("external")); });
+}
+void create_view_resolution() {
+    auto access = e::CurrentAccess::get();
+    const auto rule = make<cmd::ResolveCreateView>();
+    const auto query = make<c::OneRowRelation>();
+    const c::CreateView::UserSpecifiedColumns columns{{"col", std::string{"column comment"}}};
+    const c::CreateView::Properties properties{{"key", "value"}};
+    const auto declaration = [&](const std::string &catalog, std::vector<std::string> names) {
+        return make<c::CreateView>(make<c::ResolvedIdentifier>(make<DefinitionCatalog>(catalog),
+            c::Identifier::of(std::move(names), "v")), columns, std::optional<std::string>{"comment"},
+            std::optional<std::string>{"UTF8_BINARY"}, properties, std::optional<std::string>{"SELECT 1"},
+            query, false, true, c::ViewSchemaMode::Binding);
+    };
+    const auto original = declaration("spark_catalog", {"db"});
+    const auto rewritten = rule->apply(original);
+    const auto command = access.cast<const cmd::CreateViewCommand>(rewritten);
+    check(command && command->name() == c::TableIdentifier("v", "db", "spark_catalog") &&
+        command->user_specified_columns() == columns && command->properties() == properties &&
+        command->comment() == original->comment() && command->collation() == original->collation() &&
+        command->original_text() == original->original_text() && command->plan() == query &&
+        !command->allow_existing() && command->replace() && command->view_type() == c::ViewType::PersistedView &&
+        command->view_schema_mode() == c::ViewSchemaMode::Binding && !command->is_analyzed(),
+        "CREATE VIEW resolution retains the original declaration and leaves analysis to HandleSpecialCommand");
+    check(rule->apply(rewritten) == rewritten, "CREATE VIEW resolution is idempotent");
+    rejects<c::AnalysisException>([&] { rule->apply(declaration("external", {"db"})); });
+    rejects<c::AnalysisException>([&] { rule->apply(declaration("spark_catalog", {"db", "nested"})); });
 }
 void analyzed_view_command_planning(Borrow<Session> session) {
     auto access = e::CurrentAccess::get();
@@ -4637,6 +4664,7 @@ void contracts(){
     show_functions_definition(session);
     show_namespaces_definition(session);
     show_tables_definition(session);
+    create_view_resolution();
     analyzed_view_command_planning(session);
     resolved_view_command_planning(session);
     describe_function_planning(session);
