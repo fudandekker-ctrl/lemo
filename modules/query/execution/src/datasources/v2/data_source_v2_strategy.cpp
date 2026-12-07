@@ -56,6 +56,8 @@
 #include "lemo/execution/datasources/v2/create_table_exec.hpp"
 #include "lemo/execution/datasources/v2/create_table_as_select_exec.hpp"
 #include "lemo/execution/datasources/v2/atomic_create_table_as_select_exec.hpp"
+#include "lemo/execution/datasources/v2/replace_table_as_select_exec.hpp"
+#include "lemo/execution/datasources/v2/atomic_replace_table_as_select_exec.hpp"
 #include "lemo/catalyst/plans/logical/v2_create_table_as_select.hpp"
 #include "lemo/catalyst/plans/logical/v2_create_table_commands.hpp"
 #include "lemo/execution/datasources/v2/describe_namespace_exec.hpp"
@@ -136,6 +138,30 @@ public:
 private:
     cppgc::Member<const QueryExecutionSession> session_;
     cppgc::Member<const c::DataSourceV2Relation> relation_;
+};
+class InvalidateReplacedTable final : public InvalidateTableCacheFunction3 {
+    friend struct c::NodeFactory<InvalidateReplacedTable>;
+    struct GCArgs { cppgc::Member<const QueryExecutionSession> session; };
+    static GCArgs prepare(PlanningOwnerAccess &access, QueryExecutionSession::Ptr session) {
+        return {access.member(session)};
+    }
+public:
+    InvalidateReplacedTable(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : InvalidateTableCacheFunction3(access), session_(args.session) {}
+    void Trace(cppgc::Visitor *visitor) const override {
+        InvalidateTableCacheFunction3::Trace(visitor);
+        visitor->Trace(session_);
+    }
+    void apply(PlanningBorrow<const c::TableCatalog> catalog, c::Table::Ptr table,
+            std::shared_ptr<const c::Identifier> identifier) const override {
+        auto access = c::CurrentAccess::get();
+        const auto session = access.local(session_);
+        const auto plugin = access.cast<const c::CatalogPlugin>(catalog);
+        const auto relation = c::DataSourceV2Relation::create(access, table, plugin, std::move(identifier));
+        session->cache_manager()->uncache_query(session, relation, true);
+    }
+private:
+    cppgc::Member<const QueryExecutionSession> session_;
 };
 class RefreshWriteRelation final : public UnitFunction0 {
     friend struct c::NodeFactory<RefreshWriteRelation>;
@@ -900,6 +926,28 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         }
         return {c::NodeFactory<CreateTableAsSelectExec>::make(access, session, catalog, resolved->identifier(),
             create->partitioning(), create->query(), *spec, create->write_options(), create->ignore_if_exists())};
+    }
+    if (const auto replace = access.cast<const c::ReplaceTableAsSelect>(plan)) {
+        const auto resolved = access.cast<const c::ResolvedIdentifier>(replace->name());
+        const auto specification = replace->table_spec();
+        const auto *spec = std::get_if<c::TableSpec::Ptr>(&specification);
+        if (!resolved || !spec || !replace->is_analyzed() || !replace->resolved()) return {};
+
+        const auto catalog = access.cast<const c::TableCatalog>(resolved->catalog());
+        if (!catalog) throw UnsupportedQueryExecutionPath("REPLACE TABLE AS SELECT requires a table catalog");
+        const auto &location = (*spec)->location();
+        if (location && !location->empty() && location->front() == '/')
+            throw UnsupportedQueryExecutionPath("REPLACE TABLE AS SELECT requires a qualified URI for an absolute location");
+
+        const auto session = active_session();
+        const auto invalidate = c::NodeFactory<InvalidateReplacedTable>::make(access, session);
+        if (const auto staging = access.cast<const c::StagingTableCatalog>(resolved->catalog())) {
+            return {c::NodeFactory<AtomicReplaceTableAsSelectExec>::make(access, session, staging,
+                resolved->identifier(), replace->partitioning(), replace->query(), *spec, replace->write_options(),
+                replace->or_create(), invalidate)};
+        }
+        return {c::NodeFactory<ReplaceTableAsSelectExec>::make(access, session, catalog, resolved->identifier(),
+            replace->partitioning(), replace->query(), *spec, replace->write_options(), replace->or_create(), invalidate)};
     }
     if (const auto drop = access.cast<const c::DropTable>(plan)) {
         const auto resolved = access.cast<const c::ResolvedIdentifier>(drop->child());
