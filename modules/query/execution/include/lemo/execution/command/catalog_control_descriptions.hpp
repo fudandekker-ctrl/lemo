@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "lemo/execution/command/runnable_command.hpp"
+#include "lemo/catalyst/analysis/analyzer.hpp"
 #include "lemo/catalyst/expressions/named_expression.hpp"
 #include "lemo/catalyst/plans/logical/ignore_cached_data.hpp"
 namespace lemo::execution::command {
@@ -33,7 +34,13 @@ public:
     SetCatalogCommand(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : LeafRunnableCommand(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
     const std::string &catalog_name() const { return fields_.get<0>(); }
-    CollectedPlanResult::Ptr run(QueryExecutionSession::Ptr) const override { throw std::logic_error("SetCatalogCommand LP has no enabled command consumer"); }
+    CollectedPlanResult::Ptr run(QueryExecutionSession::Ptr session) const override {
+        const auto analyzer = session ? session->analyzer() : PlanningBorrow<const catalyst::Analyzer>{};
+        if (!analyzer) throw UnsupportedQueryExecutionPath("SET CATALOG requires the active session catalog manager");
+        auto result = CollectedPlanResult::empty(output());
+        analyzer->catalog_manager()->set_current_catalog(catalog_name());
+        return result;
+    }
     void Trace(cppgc::Visitor *visitor) const override { LeafRunnableCommand::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "SetCatalogCommand"; }
     std::string arg_string(int32_t) const override { return parameter_json(); }

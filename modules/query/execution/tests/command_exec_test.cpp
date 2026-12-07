@@ -1,3 +1,4 @@
+#include "lemo/execution/command/catalog_control_descriptions.hpp"
 #include "lemo/execution/command/create_view_command.hpp"
 #include "lemo/execution/command/resolve_view_commands.hpp"
 #include "lemo/execution/command/create_sql_function_command.hpp"
@@ -146,11 +147,12 @@ public:
 };
 class Session final:public e::QueryExecutionSession {
     using GCArgs=std::tuple<c::QualifiedNative<c::NativeSQLConfLease>,cppgc::Member<const e::SparkPlanRDDBackend>,
-        cppgc::Member<const cmd::ViewCommandHost>>;
+        cppgc::Member<const cmd::ViewCommandHost>, cppgc::Member<const c::Analyzer>>;
     friend struct c::NodeFactory<Session>;
     static GCArgs prepare(e::PlanningOwnerAccess &access,Borrow<e::SparkPlanRDDBackend> backend,
-            Borrow<cmd::ViewCommandHost> view_host = {}) {
-        return {c::qualify_native(c::NativeSQLConfLease::create()),access.member(backend),access.member(view_host)};
+            Borrow<cmd::ViewCommandHost> view_host = {}, Borrow<c::Analyzer> analyzer = {}) {
+        return {c::qualify_native(c::NativeSQLConfLease::create()), access.member(backend), access.member(view_host),
+            access.member(analyzer)};
     }
 public:
     Session(e::PlanningOwnerAccess &access,GCArgs &&args)noexcept:QueryExecutionSession(access),fields_(std::move(args)){}
@@ -173,7 +175,11 @@ public:
         lemo::sql::internal::SQLConf::ExistingScope scope;
     };
     std::unique_ptr<ActiveScope> activate()const override{return std::make_unique<Scope>(fields_.get<0>().get().get());}
-    Borrow<c::Analyzer> analyzer()const override{throw std::logic_error("command run does not enter Analyzer");}
+    Borrow<c::Analyzer> analyzer() const override {
+        const auto analyzer = e::CurrentAccess::get().local(fields_.get<3>());
+        if (!analyzer) throw std::logic_error("command run does not enter Analyzer");
+        return analyzer;
+    }
     Borrow<c::Optimizer> optimizer()const override{throw std::logic_error("command run does not enter Optimizer");}
     Borrow<e::SparkPlanner> planner()const override{throw std::logic_error("command fixture has no relation planning");}
     LogicalRules plan_normalization_rules()const override{return {};}
@@ -184,7 +190,7 @@ public:
     void Trace(cppgc::Visitor *v)const override{QueryExecutionSession::Trace(v);fields_.Trace(v);v->Trace(observed_plan_);}
 private:
     c::PlanningFields<c::QualifiedNative<c::NativeSQLConfLease>,cppgc::Member<const e::SparkPlanRDDBackend>,
-        cppgc::Member<const cmd::ViewCommandHost>> fields_;
+        cppgc::Member<const cmd::ViewCommandHost>, cppgc::Member<const c::Analyzer>> fields_;
     mutable cppgc::Member<const c::LogicalPlan> observed_plan_;
 };
 class State final:public e::PlanningHeapObject {
@@ -1835,11 +1841,30 @@ public:
     DefinitionCatalogManager(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : CatalogManager(access, std::move(args.base)) {}
     Borrow<c::CatalogPlugin> current_catalog() const override { ++calls; return {}; }
     std::vector<std::string> current_namespace() const override { ++calls; return {}; }
-    void set_current_catalog(const std::string &) const override { ++calls; mutations.emplace_back("catalog"); }
+    void set_current_catalog(const std::string &name) const override {
+        ++calls;
+        catalog_argument = name;
+        mutations.emplace_back("catalog");
+    }
     void set_current_namespace(std::vector<std::string>) const override { ++calls; mutations.emplace_back("namespace"); }
     mutable int calls = 0;
     mutable std::vector<std::string> mutations;
+    mutable std::string catalog_argument;
 };
+void set_catalog_command_execution(Borrow<Session> original) {
+    const auto manager = make<DefinitionCatalogManager>();
+    const auto analyzer = make<c::Analyzer>(manager);
+    const auto session = make<Session>(original->native_rdd_backend(), Borrow<cmd::ViewCommandHost>{}, analyzer);
+    const auto active = session->activate_query();
+    const auto logical = make<cmd::SetCatalogCommand>("named_catalog");
+    const auto plan = make<e::BasicOperators>()->apply(logical).at(0);
+    const auto command = e::CurrentAccess::get().cast<const cmd::ExecutedCommandExec>(plan);
+    check(command && manager->calls == 0, "planning SET CATALOG does not change the session");
+    const auto result = command->execute_collect();
+    check(result->row_count() == 0 && command->execute_collect() == result &&
+        manager->calls == 1 && manager->catalog_argument == "named_catalog",
+        "SET CATALOG passes the original name to the active session once");
+}
 void set_catalog_and_namespace_definition(Borrow<Session> session) {
     using Set = e::datasources::v2::SetCatalogAndNamespaceExec;
     using Namespace = std::vector<std::string>;
@@ -4749,6 +4774,7 @@ void contracts(){
     refresh_table_definition(session);
     drop_table_definition(session);
     truncate_table_definition(session);
+    set_catalog_command_execution(session);
     set_catalog_and_namespace_definition(session);
     drop_index_definition(session);
     create_index_definition(session);
