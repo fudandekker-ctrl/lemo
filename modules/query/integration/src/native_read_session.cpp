@@ -33,6 +33,7 @@
 #include "lemo/execution/adaptive/aqe_optimizer.hpp"
 #include "lemo/catalyst/catalog/catalog_manager.hpp"
 #include "lemo/execution/spark_planner_backend.hpp"
+#include "lemo/execution/command/resolve_view_commands.hpp"
 #include <thread>
 namespace lemo {
 namespace {
@@ -77,8 +78,11 @@ private:
     };
     static GCArgs prepare(e::PlanningOwnerAccess &access, e::PlanningBorrow<const c::CatalogManager> catalog,
             c::AnalyzerSettings settings, const NativeReadSessionOptions &options) {
+        auto resolution_rules = options.resolution_rules;
+        if (options.view_host)
+            resolution_rules.push_back(c::NodeFactory<e::command::ResolveViewCommands>::make(access));
         return {c::Analyzer::prepare_base(access, catalog, std::move(settings)), {
-            c::FieldCodec<NativeReadSessionOptions::LogicalRules>::store(access, options.resolution_rules),
+            c::FieldCodec<NativeReadSessionOptions::LogicalRules>::store(access, resolution_rules),
             c::FieldCodec<NativeReadSessionOptions::LogicalRules>::store(access, options.hint_resolution_rules),
             c::FieldCodec<NativeReadSessionOptions::LogicalRules>::store(access, options.post_hoc_resolution_rules),
             c::FieldCodec<NativeReadSessionOptions::ExtendedChecks>::store(access, options.extended_check_rules)}};
@@ -162,7 +166,7 @@ NativeReadSessionOptions::Stored NativeReadSessionOptions::store(e::PlanningOwne
         c::FieldCodec<ExtendedChecks>::store(access, extended_check_rules),
         access.member(scalar_subquery_runtime), access.member(in_subquery_runtime),
         access.member(cache_runtime), access.member(cache_serializer), access.member(cache_host), access.member(cache_command_host),
-        access.member(write_resolution)};
+        access.member(write_resolution), access.member(view_host)};
 }
 NativeReadSessionOptions NativeReadSessionOptions::read(e::PlanningOwnerAccess &access, const Stored &stored) {
     return {e::SparkPlannerSettings::read(access, std::get<0>(stored)),
@@ -177,7 +181,7 @@ NativeReadSessionOptions NativeReadSessionOptions::read(e::PlanningOwnerAccess &
         access.local(std::get<9>(stored)), access.local(std::get<10>(stored)),
         access.local(std::get<11>(stored)), access.local(std::get<12>(stored)),
         access.local(std::get<13>(stored)), access.local(std::get<14>(stored)),
-        access.local(std::get<15>(stored))};
+        access.local(std::get<15>(stored)), access.local(std::get<16>(stored))};
 }
 e::PlanningBorrow<const e::adaptive::AdaptiveRulesHolder> NativeReadSession::adaptive_rules_holder() const {
     auto holder = c::CurrentAccess::get().local(std::get<4>(fields_.get<7>()));
@@ -423,6 +427,9 @@ e::PlanningBorrow<const e::CacheManagerHost> NativeReadSession::cache_manager_ho
 e::PlanningBorrow<const e::datasources::v2::CacheTableCommandHost> NativeReadSession::cache_table_command_host() const {
     if (fields_.get<6>() == NativeReadCachePolicy::DisabledRegistration) return {};
     return e::CurrentAccess::get().local(std::get<14>(fields_.get<7>()));
+}
+e::PlanningBorrow<const e::command::ViewCommandHost> NativeReadSession::view_command_host() const {
+    return e::CurrentAccess::get().local(std::get<16>(fields_.get<7>()));
 }
 NativeReadSession::LogicalPtr NativeReadSession::use_cached_data(LogicalPtr normalized) const {
     (void)require_policy(fields_.get<6>());

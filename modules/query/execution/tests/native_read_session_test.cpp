@@ -1,3 +1,4 @@
+#include "lemo/execution/command/resolve_view_commands.hpp"
 #include "lemo/execution/sql_execution_rdd.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
@@ -286,6 +287,19 @@ public:
 private:
     c::PlanningFields<cppgc::Member<const AnalyzerExtensionTrace>, int> fields_;
 };
+class ViewHostFixture final : public e::command::ViewCommandHost {
+    struct GCArgs {};
+    friend struct c::NodeFactory<ViewHostFixture>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    ViewHostFixture(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : ViewCommandHost(access) {}
+    void create_view(const e::command::CreateViewCommand &) const override {
+        throw std::logic_error("Session assembly must not create a view");
+    }
+    void alter_view_as(const e::command::AlterViewAsCommand &) const override {
+        throw std::logic_error("Session assembly must not alter a view");
+    }
+};
 NativeReadSessionOptions analyzer_extension_options(Borrow<AnalyzerExtensionTrace> trace) {
     auto access = e::CurrentAccess::get();
     NativeReadSessionOptions options;
@@ -326,6 +340,15 @@ void analyzer_session_extensions(const Directory &directory) {
     check(plain->analyzer()->extended_resolution_rules().empty() && plain->analyzer()->hint_resolution_rules().empty() &&
         plain->analyzer()->post_hoc_resolution_rules().empty() && plain->analyzer()->extended_check_rules().empty(),
         "default Session must not invent Analyzer extensions");
+    const auto view_host = make<ViewHostFixture>();
+    NativeReadSessionOptions view_options;
+    view_options.view_host = view_host;
+    const auto restored_view_options = NativeReadSessionOptions::read(access, view_options.store(access));
+    const auto view_session = create(restored_view_options);
+    const auto view_rules = view_session->analyzer()->extended_resolution_rules();
+    check(!plain->view_command_host() && view_session->view_command_host() == view_host &&
+        view_rules.size() == 1 && access.cast<const e::command::ResolveViewCommands>(view_rules.front()),
+        "view host identity survives Session option storage and registers the view resolution rule");
     auto trace = make<AnalyzerExtensionTrace>();
     auto options = analyzer_extension_options(trace);
     auto restored = NativeReadSessionOptions::read(access, options.store(access));
