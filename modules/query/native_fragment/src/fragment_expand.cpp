@@ -1,4 +1,8 @@
 #include "fragment_internal.hpp"
+#include "lemo/native_planning/full_outer_join.hpp"
+#include "lemo/native_planning/merge_row_id.hpp"
+#include "lemo/native_planning/offset.hpp"
+#include <duckdb/planner/expression_iterator.hpp>
 #include "lemo/duckdb/semantic.hpp"
 #include <duckdb/planner/expression/bound_aggregate_expression.hpp>
 #include <duckdb/planner/expression/bound_comparison_expression.hpp>
@@ -28,6 +32,39 @@
 #include <set>
 #include <stdexcept>
 #include <functional>
+namespace lemo {
+duckdb::unique_ptr<duckdb::Expression> bind_merge_target_row_id(duckdb::Connection &connection,
+        duckdb::ColumnBinding binding) {
+    namespace d = duckdb;
+    register_native_offset_functions(connection);
+    const auto number = [](int64_t value) -> d::unique_ptr<d::Expression> {
+        return d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(value));
+    };
+    const auto arithmetic = [&](const char *name, d::unique_ptr<d::Expression> left,
+            d::unique_ptr<d::Expression> right) {
+        d::vector<d::unique_ptr<d::Expression>> arguments;
+        arguments.push_back(std::move(left));
+        arguments.push_back(std::move(right));
+        return bind_native_scalar(connection, "main", name, std::move(arguments), true);
+    };
+    constexpr int64_t rows_per_partition = int64_t(1) << 33;
+    auto partition = bind_native_scalar(connection, "main", "__lemo_task_partition_id_v1", {});
+    auto ordinal = d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT, binding);
+    auto row_overflow = d::BoundComparisonExpression::Create(d::ExpressionType::COMPARE_GREATERTHAN,
+        ordinal->Copy(), number(rows_per_partition));
+    auto partition_overflow = d::BoundComparisonExpression::Create(d::ExpressionType::COMPARE_GREATERTHANOREQUALTO,
+        partition->Copy(), number(int64_t(1) << 30));
+    auto overflow = d::make_uniq<d::BoundConjunctionExpression>(d::ExpressionType::CONJUNCTION_OR,
+        std::move(row_overflow), std::move(partition_overflow));
+    auto error = bind_native_error(connection, d::make_uniq<d::BoundConstantExpression>(
+        d::Value("MERGE target partition exceeds the row ID limit")));
+    auto base = arithmetic("*", std::move(partition), number(rows_per_partition));
+    auto value = arithmetic("+", std::move(base), arithmetic("-", std::move(ordinal), number(1)));
+    return d::make_uniq<d::BoundCaseExpression>(std::move(overflow),
+        bind_native_cast(connection, std::move(error), d::LogicalType::BIGINT), std::move(value));
+}
+} // namespace lemo
+
 namespace lemo::native_fragment_detail {
 // list-of-structs Expand is admitted; this is not a general UNNEST capability.
 const d::BoundFunctionExpression &expand_builtin(d::ClientContext &context,
@@ -253,6 +290,56 @@ static NativePartitionContract generated_projection_contract(d::ClientContext &c
 
 NativePartitionContract expand_contract(d::ClientContext &context, d::LogicalOperator &root) {
     return generated_projection_contract(context, root, false);
+}
+
+MergeTargetIdBindings bind_merge_target_id_proof(d::Connection &connection) {
+    return {native_full_join_row_number(connection),
+        bind_merge_target_row_id(connection, d::ColumnBinding(d::TableIndex(0), d::ProjectionIndex(0)))};
+}
+
+NativePartitionContract merge_target_id_contract(d::LogicalOperator &root, const MergeTargetIdBindings &proof) {
+    using O = d::LogicalOperatorType;
+    require(root.type == O::LOGICAL_PROJECTION && root.children.size() == 1 && !root.expressions.empty(),
+        "MERGE target ID requires a sealed output projection");
+    auto &project = *root.children.front();
+    require(project.type == O::LOGICAL_PROJECTION && project.children.size() == 1 &&
+        project.expressions.size() == root.expressions.size(), "MERGE target ID projection shape");
+    const auto projected = project.GetColumnBindings();
+    for (size_t index = 0; index < root.expressions.size(); ++index) {
+        const auto &value = *root.expressions[index];
+        require(value.GetExpressionClass() == d::ExpressionClass::BOUND_COLUMN_REF &&
+            value.Cast<d::BoundColumnRefExpression>().Binding() == projected[index] &&
+            value.GetReturnType().EqualsIncludingCollation(project.types[index]),
+            "MERGE target ID output ordinal changed");
+    }
+    auto &window = *project.children.front();
+    require(window.type == O::LOGICAL_WINDOW && window.children.size() == 1 && window.expressions.size() == 1 &&
+        window.expressions.front()->Equals(*proof.numbering), "MERGE target ID requires native partition-local row numbering");
+    auto &seed = *window.children.front();
+    const auto bindings = seed.GetColumnBindings();
+    const auto ordinal = d::ColumnBinding(window.Cast<d::LogicalWindow>().window_index, d::ProjectionIndex(0));
+    auto expected = proof.identity->Copy();
+    d::ExpressionIterator::VisitExpressionMutable<d::BoundColumnRefExpression>(expected, [&](auto &, auto &node) {
+        node = d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT, ordinal);
+    });
+    require(project.expressions.front()->Equals(*expected), "MERGE target ID formula changed");
+    for (size_t index = 1; index < project.expressions.size(); ++index) {
+        const auto &value = *project.expressions[index];
+        if (value.GetExpressionClass() == d::ExpressionClass::BOUND_COLUMN_REF) {
+            const auto &column = value.Cast<d::BoundColumnRefExpression>();
+            require(!column.Depth() && std::find(bindings.begin(), bindings.end(), column.Binding()) != bindings.end(),
+                "MERGE target ID projection references a foreign input");
+        } else {
+            require(value.GetExpressionClass() == d::ExpressionClass::BOUND_CONSTANT &&
+                value.GetReturnType() == d::LogicalType::BOOLEAN, "MERGE target ID projection contains an unsupported expression");
+            const auto &marker = value.Cast<d::BoundConstantExpression>().GetValue();
+            require(!marker.IsNull() && marker.GetValue<bool>(), "MERGE target presence is not true");
+        }
+    }
+    std::vector<uint32_t> ports;
+    require(row_local(seed, ports) && ports.size() == 1 && !seed.HasSideEffects(),
+        "MERGE target ID requires one complete input Task partition");
+    return {NativePartitionScope::RowLocal, {}};
 }
 
 MergeGuardBindings bind_merge_guard(d::Connection &connection) {

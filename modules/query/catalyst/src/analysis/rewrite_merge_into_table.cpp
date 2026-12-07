@@ -28,6 +28,7 @@
 #include "lemo/catalyst/connector/write/row_level_operation_table.hpp"
 #include "lemo/catalyst/expressions/exists.hpp"
 #include "lemo/catalyst/expressions/metadata_attribute.hpp"
+#include "lemo/catalyst/expressions/monotonically_increasing_id.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/catalyst/expressions/sub_expr_utils.hpp"
 #include "lemo/catalyst/plans/logical/resolve_connector_references.hpp"
@@ -101,15 +102,19 @@ std::optional<MergeRows::Instructions> group_instructions(PlanningOwnerAccess &a
 using Ordinals = std::unordered_map<ExprId, size_t, ExprIdHash>;
 
 PlanningBorrow<const Join> merge_join(PlanningOwnerAccess &access, const LogicalPlan::Ptr &target,
-        const LogicalPlan::Ptr &source, const JoinType::Ptr &type, const Expression::Ptr &condition) {
+        const LogicalPlan::Ptr &source, const JoinType::Ptr &type, const Expression::Ptr &condition, bool checked) {
     const auto target_fields = target->output();
     const auto source_fields = source->output();
-    Project::ProjectList target_project(target_fields.begin(), target_fields.end());
+    Project::ProjectList target_project;
+    if (checked) target_project.push_back(NodeFactory<Alias>::make(access,
+        NodeFactory<MonotonicallyIncreasingID>::make(access), MergeRows::row_id));
+    target_project.insert(target_project.end(), target_fields.begin(), target_fields.end());
     target_project.push_back(NodeFactory<Alias>::make(access, Literal::true_literal(), "__row_from_target"));
     Project::ProjectList source_project(source_fields.begin(), source_fields.end());
     source_project.push_back(NodeFactory<Alias>::make(access, Literal::true_literal(), "__row_from_source"));
+    const auto hint = checked ? JoinHint{HintInfo{NO_BROADCAST_AND_REPLICATION}, {}} : JoinHint::NONE;
     return NodeFactory<Join>::make(access, NodeFactory<Project>::make(access, std::move(target_project), target),
-        NodeFactory<Project>::make(access, std::move(source_project), source), type, condition);
+        NodeFactory<Project>::make(access, std::move(source_project), source), type, condition, hint);
 }
 
 struct DeltaMergeLayout {
@@ -183,7 +188,7 @@ std::optional<MergeRows::Instructions> delta_instructions(PlanningOwnerAccess &a
 
 std::optional<LogicalPlan::Ptr> rewrite_delta_merge(PlanningOwnerAccess &access, const MergeIntoTable &merge,
         const PlanningBorrow<const DataSourceV2Relation> &relation,
-        const PlanningBorrow<const connector::SupportsDelta> &operation) {
+        const PlanningBorrow<const connector::SupportsDelta> &operation, bool checked) {
     const auto row = relation->output();
     DeltaMergeLayout layout{row, {}, {}, {}, row.size(), operation->represent_update_as_delete_and_insert()};
     Ordinals ordinals;
@@ -210,9 +215,10 @@ std::optional<LogicalPlan::Ptr> rewrite_delta_merge(PlanningOwnerAccess &access,
             const size_t slot = ordinals.at(id->expr_id()) - 1;
             if (slot >= row.size()) continue;
             bool changes = false;
-            for (const auto &action : merge.not_matched_by_source_actions())
-                if (const auto update = access.cast<const UpdateAction>(action))
-                    changes = changes || !id->semantic_equals(*update->assignments()[slot]->value());
+            for (const auto &actions : {merge.matched_actions(), merge.not_matched_by_source_actions()})
+                for (const auto &action : actions)
+                    if (const auto update = access.cast<const UpdateAction>(action))
+                        changes = changes || !id->semantic_equals(*update->assignments()[slot]->value());
             if (!changes) continue;
             id_ordinals.at(id->expr_id()) = layout.read.size() + layout.original_ids.size() + 1;
             layout.original_ids.push_back(slot);
@@ -252,9 +258,9 @@ std::optional<LogicalPlan::Ptr> rewrite_delta_merge(PlanningOwnerAccess &access,
         if (!target_terms.empty()) target_input = NodeFactory<Filter>::make(access, conjunction(target_terms), read);
         join_condition = conjunction(join_terms);
     }
-    const auto join = merge_join(access, target_input, source, type, join_condition);
+    const auto join = merge_join(access, target_input, source, type, join_condition, checked);
     const auto joined = join->output();
-    const auto has_target = NodeFactory<IsNotNull>::make(access, joined[layout.read.size()]);
+    const auto has_target = NodeFactory<IsNotNull>::make(access, joined[layout.read.size() + size_t(checked)]);
     const auto has_source = NodeFactory<IsNotNull>::make(access, joined.back());
 
     auto physical_fields = layout.read;
@@ -303,7 +309,7 @@ std::optional<LogicalPlan::Ptr> rewrite_delta_merge(PlanningOwnerAccess &access,
         project(layout.ids, id_ordinals, id_nullable), {}};
     if (!layout.metadata.empty()) projections.metadata_projection = project(layout.metadata, ordinals, metadata_nullable);
     const auto query = NodeFactory<MergeRows>::make(access, has_source, has_target, std::move(*matched),
-        std::move(*inserts), std::move(*target_only), false, output, join);
+        std::move(*inserts), std::move(*target_only), checked, output, join);
     const auto result = NodeFactory<WriteDelta>::make(access, write, merge.merge_condition(), query, relation,
         std::move(projections));
     result->copy_tags_from(merge);
@@ -313,10 +319,8 @@ std::optional<LogicalPlan::Ptr> rewrite_delta_merge(PlanningOwnerAccess &access,
 std::optional<LogicalPlan::Ptr> rewrite_group_merge(PlanningOwnerAccess &access, const MergeIntoTable &merge,
         const PlanningBorrow<const DataSourceV2Relation> &relation) {
     const auto matched = merge.matched_actions();
-    // The remaining cases need a stable synthetic target row ID for the
-    // cardinality check. Spark omits it for one unconditional matched DELETE.
-    if (!matched.empty() && (matched.size() != 1 || !access.cast<const DeleteAction>(matched.front()) ||
-        matched.front()->condition())) return {};
+    const bool checked = !matched.empty() && (matched.size() != 1 ||
+        !access.cast<const DeleteAction>(matched.front()) || matched.front()->condition());
     const auto source = merge.source_table();
     const auto condition = merge.merge_condition();
     const auto all_inputs = relation->output_set().united(source->output_set());
@@ -333,7 +337,7 @@ std::optional<LogicalPlan::Ptr> rewrite_group_merge(PlanningOwnerAccess &access,
     if (!operation || operation->command() != Op::Command::MERGE)
         throw std::logic_error("MERGE row-level operation is missing or has the wrong command");
     if (const auto delta = access.cast<const connector::SupportsDelta>(operation))
-        return rewrite_delta_merge(access, merge, relation, delta);
+        return rewrite_delta_merge(access, merge, relation, delta, checked);
     const auto operation_table = NodeFactory<connector::RowLevelOperationTable>::make(access, relation->table(), operation);
     const auto row = relation->output();
     auto read_fields = row;
@@ -368,9 +372,9 @@ std::optional<LogicalPlan::Ptr> rewrite_group_merge(PlanningOwnerAccess &access,
         relation->catalog(), relation->identifier(), relation->options());
     JoinType::Ptr join_type = insert_steps->empty() ? JoinType::Ptr(NodeFactory<LeftOuter>::make(access))
         : JoinType::Ptr(NodeFactory<FullOuter>::make(access));
-    const auto join = merge_join(access, read, source, join_type, condition);
+    const auto join = merge_join(access, read, source, join_type, condition, checked);
     const auto joined = join->output();
-    const auto has_target = NodeFactory<IsNotNull>::make(access, joined[read_fields.size()]);
+    const auto has_target = NodeFactory<IsNotNull>::make(access, joined[read_fields.size() + size_t(checked)]);
     const auto has_source = NodeFactory<IsNotNull>::make(access, joined.back());
 
     const auto merge_nullability = [](std::vector<bool> &nullable, const MergeRows::Instructions &instructions) {
@@ -393,7 +397,7 @@ std::optional<LogicalPlan::Ptr> rewrite_group_merge(PlanningOwnerAccess &access,
             std::vector<std::string>{}, attribute->type_annotations()));
     }
     const auto query = NodeFactory<MergeRows>::make(access, has_source, has_target, std::move(*matched_steps),
-        std::move(*insert_steps), std::move(*target_steps), false, output, join);
+        std::move(*insert_steps), std::move(*target_steps), checked, output, join);
     ReplaceDataProjections projections{merge_projection(output, 1, row.size(), nullable, 0), {}};
     if (!metadata.empty()) projections.metadata_projection = merge_projection(output, row.size() + 1, metadata.size(),
         with_metadata_nullable, row.size());

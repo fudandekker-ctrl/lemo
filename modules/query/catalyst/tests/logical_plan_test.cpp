@@ -1,3 +1,4 @@
+#include "lemo/catalyst/expressions/monotonically_increasing_id.hpp"
 #include "lemo/catalyst/analysis/rewrite_merge_into_table.hpp"
 #include "lemo/catalyst/analysis/rewrite_update_table.hpp"
 #include "lemo/catalyst/expressions/binary_comparison.hpp"
@@ -6447,6 +6448,24 @@ void rewrite_group_merge_contracts() {
     const auto all_groups = cast<const c::ReplaceData>(rule->apply(by_source));
     check(all_groups && all_groups->condition()->fast_equals(*c::Literal::true_literal()) &&
         !all_groups->group_filter_condition(), "NOT MATCHED BY SOURCE disables target group filtering");
+
+    const auto user_id = make<c::AttributeReference>(c::MergeRows::row_id, d::LogicalType::INTEGER, false);
+    const auto checked_target = make<c::DataSourceV2Relation>(target->table(), Attrs{user_id});
+    const auto checked_on = make<c::EqualTo>(user_id, source->output()[0], binding);
+    const auto update = make<c::UpdateAction>(std::optional<Expr>{},
+        c::MergeAction::Assignments{make<c::Assignment>(user_id, source->output()[0])});
+    const auto checked = make<c::MergeIntoTable>(checked_target, source, checked_on, c::MergeIntoTable::Actions{update},
+        c::MergeIntoTable::Actions{}, c::MergeIntoTable::Actions{}, false);
+    const auto updated = cast<const c::ReplaceData>(rule->apply(checked));
+    check(updated && updated->resolved(), "matched UPDATE MERGE resolves with a synthetic target row ID");
+    const auto checked_rows = cast<const c::MergeRows>(updated->query());
+    const auto checked_join = cast<const c::Join>(checked_rows->child());
+    const auto target_project = cast<const c::Project>(checked_join->left());
+    const auto row_id = cast<const c::Alias>(target_project->project_list().front());
+    check(checked_rows->check_cardinality() && row_id->data_type() == d::LogicalType::BIGINT &&
+        row_id->expr_id() != user_id->expr_id() && cast<const c::MonotonicallyIncreasingID>(row_id->child()) &&
+        checked_join->hint().left_hint->strategy == c::NO_BROADCAST_AND_REPLICATION,
+        "MERGE numbers the target before the join, ahead of any same-named user column");
 }
 
 void rewrite_update_copy_on_write_contracts() {

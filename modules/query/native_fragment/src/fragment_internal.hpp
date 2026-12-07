@@ -115,7 +115,7 @@ void check_range_type(const NativeRangeContract &contract,const d::LogicalType &
 NativePartitionContract range_partition(d::LogicalOperator &root,const NativeRangeContract &contract,d::LogicalOperator *canonical=nullptr);
 void sampled_range_same_tree(d::LogicalOperator &actual,d::LogicalOperator &expected);
 NativeFragment serialize_fragment(d::Connection &connection, NativeLogicalPlan &plan,const std::optional<NativeRangeContract> &range,bool extended_nested_loop=false,
-        const d::LogicalOperator *collection_input=nullptr, bool expand=false, bool merge_rows=false);
+        const d::LogicalOperator *collection_input=nullptr, bool expand=false, bool merge_rows=false, bool merge_target_id=false);
 d::LogicalGet &range_input_scan(d::LogicalOperator &root, const NativeRangeInputContract &range, bool input_pipeline = false, bool input_limits = false, bool input_topk = false, bool input_sort = false);
 bool partial_groups_graph(d::LogicalOperator &root);
 NativeLogicalPlan native_range_keys(duckdb::Connection &connection,std::shared_ptr<NativeLogicalPlan> input,
@@ -127,6 +127,12 @@ void validate_expand_binding(d::ClientContext &context, const d::BoundFunctionEx
 NativePartitionContract full_outer_stage_contract(d::LogicalOperator &,uint32_t,const d::Expression *);
 NativePartitionContract replicate_rows_contract(d::LogicalOperator &root);
 NativePartitionContract expand_contract(d::ClientContext &context, d::LogicalOperator &root);
+struct MergeTargetIdBindings {
+    d::unique_ptr<d::Expression> numbering;
+    d::unique_ptr<d::Expression> identity;
+};
+MergeTargetIdBindings bind_merge_target_id_proof(d::Connection &);
+NativePartitionContract merge_target_id_contract(d::LogicalOperator &, const MergeTargetIdBindings &);
 struct MergeGuardBindings {
     d::unique_ptr<d::Expression> count;
     d::unique_ptr<d::Expression> failure;

@@ -207,6 +207,11 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_task_region(d::Connec
         auto native=compile(node->children()[0]);
         if (const auto eval = c::CurrentAccess::get().cast<const e::python::EvalPythonExec>(node))
             native = compile_native_scalar_eval(connection, eval, std::move(native), allocate);
+        else if (project && projects_merge_target_id(*project)) {
+            const auto window = allocate();
+            const auto projection = allocate();
+            native = compile_native_merge_target_id(connection, *project, std::move(native), window, projection);
+        }
         else if(project)native=compile_native_project(connection,*project,std::move(native),allocate());
         else if(filter)native=compile_native_filter(connection,*filter,std::move(native));
         else if(full){const auto index=allocate();const auto aggregate=allocate();native=compile_native_full_outer_stage(connection,*full,std::move(native),index,aggregate);}

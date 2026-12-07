@@ -1,3 +1,4 @@
+#include "lemo/native_planning/offset.hpp"
 #include "task_internal.hpp"
 #include "lemo/duckdb/binding_environment.hpp"
 #include <duckdb/main/client_context.hpp>
@@ -156,7 +157,12 @@ d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connec
         auto plan = std::make_shared<NativeLogicalPlan>();
         const auto partition = recipe && node.computation_identity == recipe->computation_identity ?
             std::optional<uint32_t>(recipe->partition) : node.partition_id;
-        if (is_native_sample(node.fragment)) {
+        if (node.fragment.format_version == 100) {
+            if (!partition) throw std::invalid_argument("MERGE target ID occurrence is missing its input partition");
+            plan->root = restore_task_node(local, node.fragment, external, internal, metadata,
+                &plan->shared_references);
+            bind_native_task_partition(*plan->root, *partition);
+        } else if (is_native_sample(node.fragment)) {
             const auto selected = sample_partition ? sample_partition : partition;
             plan->root = restore_task_node(local, node.fragment, external, internal, metadata,
                 &plan->shared_references, selected);

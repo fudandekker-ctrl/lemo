@@ -1,3 +1,4 @@
+#include "lemo/spark_task/unary.hpp"
 #include "lemo/execution/datasources/v2/merge_rows_exec.hpp"
 #include "lemo/execution/sample_exec.hpp"
 #include "lemo/catalyst/expressions/ranking_window_functions.hpp"
@@ -177,7 +178,8 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
         const auto replicate=e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(region.root->region());
         const auto generate=e::CurrentAccess::get().cast<const e::GenerateExec>(region.root->region());
         const auto merge_rows=e::CurrentAccess::get().cast<const e::datasources::v2::MergeRowsExec>(region.root->region());
-        const bool generated_body=bool(expand) || bool(replicate) || bool(generate) || bool(merge_rows);
+        const bool merge_id=is_merge_target_id_project(region.root->region());
+        const bool generated_body=bool(expand) || bool(replicate) || bool(generate) || bool(merge_rows) || merge_id;
         const auto sample = e::CurrentAccess::get().cast<const e::SampleExec>(region.root->region());
         const auto sample_boundary = e::CurrentAccess::get().cast<const e::SampleExec>(region.boundary->region());
         const bool sample_body = bool(sample);
@@ -703,7 +705,8 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 duckdb::child_list_t<duckdb::LogicalType> fields;
                 for (const auto &column : description.outputs[0].columns) fields.emplace_back(column.name, column.type);
                 p::GeneratorSpec spec;
-                spec.function = generate ? "generate_series" : replicate ? "spark_replicate_rows" : merge_rows ? "spark_merge_rows" : "spark_expand";
+                spec.function = generate ? "generate_series" : replicate ? "spark_replicate_rows" : merge_rows ? "spark_merge_rows" :
+                    merge_id ? "spark_merge_target_id" : "spark_expand";
                 spec.parameters = expressions;
                 spec.seed = p::SeedMode::PerSeedRow;
                 spec.result_type = duckdb::LogicalType::STRUCT(std::move(fields));

@@ -1,3 +1,8 @@
+#include "lemo/catalyst/expressions/monotonically_increasing_id.hpp"
+#include "lemo/native_planning/full_outer_join.hpp"
+#include "lemo/native_planning/merge_row_id.hpp"
+#include <duckdb/planner/expression/bound_window_expression.hpp>
+#include <duckdb/planner/operator/logical_window.hpp>
 #include "lemo/spark_task/completed_subquery.hpp"
 #include "lemo/spark_task/unary.hpp"
 #include <algorithm>
@@ -89,6 +94,48 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_limit(const execution
     auto skip=bounds.skip?d::BoundLimitNode::ConstantValue(bounds.skip):d::BoundLimitNode();
     auto result = d::make_uniq<d::LogicalLimit>(std::move(count), std::move(skip));
     result->children.push_back(std::move(input));
+    result->ResolveOperatorTypes();
+    return result;
+}
+namespace {
+bool merge_target_id_alias(const c::NamedExpressionPtr &expression) {
+    auto access = c::CurrentAccess::get();
+    const auto alias = access.cast<const c::Alias>(expression);
+    return alias && access.cast<const c::MonotonicallyIncreasingID>(alias->child());
+}
+}
+
+bool projects_merge_target_id(const execution::ProjectExec &project) {
+    for (const auto expression : project.project_list())
+        if (merge_target_id_alias(expression)) return true;
+    return false;
+}
+
+bool is_merge_target_id_project(const execution::SparkPlan::Ptr &plan) {
+    const auto project = c::CurrentAccess::get().cast<const execution::ProjectExec>(plan);
+    return project && projects_merge_target_id(*project);
+}
+
+d::unique_ptr<d::LogicalOperator> compile_native_merge_target_id(d::Connection &connection,
+        const execution::ProjectExec &project, d::unique_ptr<d::LogicalOperator> input,
+        d::TableIndex window_index, d::TableIndex projection_index) {
+    require(input && window_index != projection_index, "Invalid MERGE target ID input");
+    check_input(*project.child(), *input);
+    const auto bindings = input->GetColumnBindings();
+    auto window = d::make_uniq<d::LogicalWindow>(window_index);
+    window->expressions.push_back(native_full_join_row_number(connection));
+    window->children.push_back(std::move(input));
+
+    auto id = bind_merge_target_row_id(connection, d::ColumnBinding(window_index, d::ProjectionIndex(0)));
+
+    CatalystExpressionCompiler compiler(connection, c::AttributeSeq(project.child()->output()));
+    d::vector<d::unique_ptr<d::Expression>> expressions;
+    for (const auto expression : project.project_list()) {
+        if (merge_target_id_alias(expression)) expressions.push_back(id->Copy());
+        else expressions.push_back(rebase(compiler.compile(completed_native_subqueries(expression)), bindings));
+    }
+    auto result = d::make_uniq<d::LogicalProjection>(projection_index, std::move(expressions));
+    result->children.push_back(std::move(window));
     result->ResolveOperatorTypes();
     return result;
 }

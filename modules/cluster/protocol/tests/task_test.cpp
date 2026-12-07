@@ -774,6 +774,27 @@ int main() {
                 auto checked = merge;
                 checked.window = true;
                 rejects([&] { validate_native_task_fragment(checked); });
+
+                auto numbered = merge;
+                numbered.format_version = 100;
+                numbered.window = true;
+                numbered.output_schema = {{1, "__row_id", {TypeKind::BigInt}, false}};
+                auto standalone = selected;
+                standalone.native_fragment = numbered;
+                rejects([&] { encode_task_spec(standalone); });
+                NativeTaskRegion numbering{{{1, numbered, {{port, 0, port, {}}}}}, {{0, 1}}};
+                rejects([&] { make_native_region_base(numbering, numbered.sources); });
+                numbering.nodes.front().partition_id = 0;
+                numbering.nodes.front().computation_identity = 1;
+                auto bound = make_native_region_base(numbering, numbered.sources);
+                require(bound->required_protocol() == 111 && bound->region()->nodes.front().partition_id == 0,
+                    "MERGE target numbering retains the actual partition including partition zero");
+                auto numbered_task = selected;
+                numbered_task.native_fragment = bound->fragment();
+                require(!task_protocol_compatible(numbered_task, 110) && task_protocol_compatible(numbered_task, 111),
+                    "MERGE target numbering cannot be sent to a Task110 Worker");
+                numbering.nodes.front().partition_id = 10000;
+                rejects([&] { make_native_region_base(numbering, numbered.sources); });
             }
 
             for (bool replicate : {false,true}) {

@@ -1,3 +1,4 @@
+#include "lemo/spark_task/unary.hpp"
 #include "lemo/execution/datasources/v2/merge_rows_exec.hpp"
 #include "lemo/execution/sample_exec.hpp"
 #include "lemo/spark_task/generate.hpp"
@@ -170,6 +171,15 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
     }
     if (const auto filter = access.cast<const e::FilterExec>(node); filter && parent)
         qualify_native_filter_nullability(*filter, *parent);
+    if (is_merge_target_id_project(node)) {
+        require(parent && parent->services() == services && parent->context() == context &&
+            !sort_binding && !limit_binding && node->children()[0]->fast_equals(*parent->region()) &&
+            same_attributes(node->children()[0]->output(), parent->region()->output()),
+            "MERGE target ID requires its actual one-to-one input domain");
+        auto layout = native_rdd_output_layout(parent);
+        layout->validate(*parent, native_rdd_task_output_schema(*parent));
+        return;
+    }
     if (const auto merge = access.cast<const e::datasources::v2::MergeRowsExec>(node)) {
         require(!merge->output().empty(), "MergeRows requires a business output schema");
         require(parent && parent->services() == services && parent->context() == context &&

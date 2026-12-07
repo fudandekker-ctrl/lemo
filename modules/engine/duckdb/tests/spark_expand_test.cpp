@@ -1,3 +1,5 @@
+#include "lemo/catalyst/expressions/monotonically_increasing_id.hpp"
+#include "lemo/native_planning/offset.hpp"
 #include "lemo/execution/datasources/v2/merge_rows_exec.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/analysis/stack_type_coercion.hpp"
@@ -600,6 +602,50 @@ void stack_generate_contract() {
         result->Collection().GetValue(0,2).IsNull() && result->Collection().GetValue(0,2).type() == type,
         "Stack lost repeated nested values or their typed NULL padding");
 }
+void merge_target_id_codec_contract() {
+    const auto value = planning_node<c::AttributeReference>("value", d::LogicalType::INTEGER, false);
+    const auto leaf = planning_node<Input>(e::SparkPlan::Attributes{value}, planning_node<c::SinglePartition>());
+    const auto row_id = planning_node<c::Alias>(planning_node<c::MonotonicallyIncreasingID>(), c::MergeRows::row_id);
+    const auto marker = planning_node<c::Alias>(c::Literal::true_literal(), "__row_from_target");
+    const auto project = planning_node<e::ProjectExec>(e::ProjectExec::NamedList{row_id, value, marker}, leaf);
+
+    d::DuckDB database(nullptr);
+    d::Connection sender(database);
+    lemo::NativeFragmentSource source;
+    source.port = 1;
+    source.identity = "merge-target-input";
+    source.names = {"value"};
+    source.types = {d::LogicalType::INTEGER};
+    lemo::register_native_fragment_source(sender, source);
+    uint64_t next = 10000;
+    lemo::NativeTaskRegionOptions options;
+    options.allocate_index = [&] { return d::TableIndex(next++); };
+    lemo::NativeTaskInputBinding binding{leaf, [](d::Connection &connection, const lemo::NativeTaskIndexAllocator &) {
+        return input(connection, "SELECT * FROM " + lemo::native_source_function(1) + "()");
+    }};
+    lemo::NativeLogicalPlan plan;
+    plan.root = lemo::compile_native_task_region(sender, project, {binding}, options);
+    plan.types = plan.root->types;
+    for (const auto &attribute : project->output()) plan.names.emplace_back(attribute->name());
+    const auto fragment = lemo::serialize_native_merge_target_id_fragment(sender, plan);
+    check(fragment.merge_target_id && fragment.partitioning->scope == lemo::NativePartitionScope::RowLocal,
+        "MERGE target ID proves partition-local numbering");
+
+    d::DuckDB independent(nullptr);
+    d::Connection receiver(independent);
+    lemo::register_native_fragment_source(receiver, source);
+    for (const uint32_t partition : {0u, 1u}) {
+        auto restored = lemo::restore_native_fragment(receiver, fragment,
+            {{source, "SELECT * FROM (VALUES (7::INTEGER), (8)) t(value)"}});
+        lemo::bind_native_task_partition(*restored, partition);
+        auto rows = execute(receiver, std::move(restored));
+        const auto base = static_cast<int64_t>(partition) << 33;
+        check(rows->RowCount() == 2 && rows->Collection().GetValue(0, 0).GetValue<int64_t>() == base &&
+            rows->Collection().GetValue(0, 1).GetValue<int64_t>() == base + 1,
+            "MERGE target IDs use actual partition bits and a zero-based native row ordinal");
+    }
+}
+
 void merge_rows_codec_contract() {
     using Merge = e::datasources::v2::MergeRowsExec;
     const auto id = planning_node<c::AttributeReference>("__row_id", d::LogicalType::BIGINT, false);
@@ -874,4 +920,4 @@ void run(){
 
 }
 }
-int main(){try{lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{run();merge_rows_codec_contract();replicate_rows_contract();array_generate_contract();map_generate_contract();inline_generate_contract();stack_generate_contract();});std::cout<<"Native Expand and BasicOperators passed\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){try{lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{run();merge_target_id_codec_contract();merge_rows_codec_contract();replicate_rows_contract();array_generate_contract();map_generate_contract();inline_generate_contract();stack_generate_contract();});std::cout<<"Native Expand and BasicOperators passed\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

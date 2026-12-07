@@ -1,3 +1,4 @@
+#include "lemo/spark_task/unary.hpp"
 #include "lemo/execution/datasources/v2/merge_rows_exec.hpp"
 #include "lemo/execution/sample_exec.hpp"
 #include "lemo/common/compilation_diagnostic.hpp"
@@ -392,7 +393,7 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 // Expand owns a complete immediate-parent computation input.
                 // Keep source-free recipes and preceding Sort/Limit outside
                 // its strict single-proxy native body, even at the root.
-                if ((e::CurrentAccess::get().cast<const e::datasources::v2::MergeRowsExec>(physical) || e::CurrentAccess::get().cast<const e::ExpandExec>(physical) || e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(physical) || e::CurrentAccess::get().cast<const e::GenerateExec>(physical) || e::CurrentAccess::get().cast<const e::SampleExec>(physical) || e::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(physical))) break;
+                if (is_merge_target_id_project(physical) || (e::CurrentAccess::get().cast<const e::datasources::v2::MergeRowsExec>(physical) || e::CurrentAccess::get().cast<const e::ExpandExec>(physical) || e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(physical) || e::CurrentAccess::get().cast<const e::GenerateExec>(physical) || e::CurrentAccess::get().cast<const e::SampleExec>(physical) || e::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(physical))) break;
                 // Only certified ordered P/F needs a one-step property cut.
                 // Ordinary local chains keep their original compilation path.
                 if(e::CurrentAccess::get().cast<const e::BaseLimitExec>(physical) &&
@@ -566,7 +567,8 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 require(body && region.steps.empty(), "Sample body acquired unrelated steps");
                 one_to_one(body, body->parent()); region.parents = {scoped_visit(body->parent())};
             }
-        } else if (e::CurrentAccess::get().cast<const e::datasources::v2::MergeRowsExec>(boundary->region()) ||
+        } else if (is_merge_target_id_project(boundary->region()) ||
+            e::CurrentAccess::get().cast<const e::datasources::v2::MergeRowsExec>(boundary->region()) ||
             e::CurrentAccess::get().cast<const e::ExpandExec>(boundary->region()) || e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(boundary->region()) || e::CurrentAccess::get().cast<const e::GenerateExec>(boundary->region())) {
             const auto expand = native_expand_input(*current);
             require(expand == boundary, "Expand lost its actual generated input");

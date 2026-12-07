@@ -137,6 +137,8 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
     if(fragment.full_outer_stage==1)full_outer_numbering=native_full_join_row_number(connection);
     const auto merge_guard = fragment.merge_rows && fragment.window
         ? std::optional<MergeGuardBindings>{bind_merge_guard(connection)} : std::nullopt;
+    const auto merge_id_proof = fragment.merge_target_id
+        ? std::optional<MergeTargetIdBindings>{bind_merge_target_id_proof(connection)} : std::nullopt;
     d::unique_ptr<d::LogicalOperator> root;
     connection.context->RunFunctionInTransaction([&] {
         // Payload is internal compiler output, not an arbitrary remote/untrusted plan.
@@ -188,7 +190,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         require(bool(subquery_map) || !fragment.any_join || (fragment.partitioning && (fragment.partitioning->scope==NativePartitionScope::Single ||
             (fragment.extended_nested_loop && fragment.partitioning->scope==NativePartitionScope::PartitionedNestedLoopJoin)) && fragment.partitioning->keys.empty() && !fragment.topn),"native arbitrary Join requires complete Single domain");
         const auto rank_proof=fragment.rank?std::optional<NativePartitionContract>(rank_partition(*root,*fragment.rank,*rank_canonical.root)):std::nullopt;
-        require((rank_proof && fragment.partitioning && *rank_proof==*fragment.partitioning) || bool(subquery_map) || !fragment.window || (fragment.partitioning && !fragment.topn &&
+        require((rank_proof && fragment.partitioning && *rank_proof==*fragment.partitioning) || bool(subquery_map) || !fragment.window || fragment.merge_target_id || (fragment.partitioning && !fragment.topn &&
             ((fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty()) ||
              (fragment.partitioning->scope==NativePartitionScope::PartialWindow && window_candidate_graph(*root,fragment.ordered_window_candidates,fragment.general_window_candidates)) ||
              (fragment.partitioning->scope==NativePartitionScope::HashWindow && (fragment.composite_window_keys?fragment.partitioning->keys.size()>1:fragment.partitioning->keys.size()==1) && !fragment.composition))),"native window domain contract");
@@ -293,6 +295,16 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
                 fragment.output_lineage.empty(), "ReplicateRows mixed capabilities");
             actual_partition = replicate_rows_contract(*root);
         }
+        if (merge_id_proof) {
+            require(fragment.window && !fragment.merge_rows && !fragment.expand && !fragment.state_codec &&
+                !fragment.state_window && !fragment.composition && !fragment.values && !fragment.generators &&
+                !fragment.subqueries && !fragment.any_join && !fragment.set_operations && !fragment.join_keys &&
+                !fragment.topn && !fragment.range && !fragment.offset && !fragment.rank && !fragment.local_pipeline &&
+                !fragment.seeded_generator && !fragment.range_input && !fragment.collection_partitions &&
+                !fragment.window_values && !fragment.window_ranges && fragment.output_lineage.empty() &&
+                fragment.metrics.empty(), "MERGE target ID mixed capabilities");
+            actual_partition = merge_target_id_contract(*root, *merge_id_proof);
+        }
         if (fragment.merge_rows) {
             require(!fragment.expand && !fragment.state_codec && !fragment.state_window && !fragment.composition &&
                 !fragment.values && !fragment.generators && !fragment.subqueries && !fragment.any_join &&
@@ -313,7 +325,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         }
         require(bool(fragment.range) || !range_functions(*root),"native range graph missing capability");
         if(fragment.range){require(!fragment.join_keys && !fragment.topn && !fragment.window && !fragment.composition && !fragment.generators && !fragment.subqueries && !fragment.values && !fragment.any_join && !fragment.set_operations,"native range mixed feature flags");actual_partition=range_partition(*root,*fragment.range,sampled_canonical.root.get());}
-        require(bool(fragment.offset) || bool(fragment.rank) || !offset_partition_functions(*root),"Offset task context requires explicit capability");
+        require(bool(fragment.offset) || bool(fragment.rank) || fragment.merge_target_id || !offset_partition_functions(*root),"Offset task context requires explicit capability");
         if(fragment.rank) actual_partition=rank_partition(*root,*fragment.rank,*rank_canonical.root);
         else if(fragment.offset) actual_partition=offset_partition(*root,*fragment.offset,offset_canonical.root.get());
         // Existing complete-Gather grouped fragments declared Single before keyed aggregation existed.

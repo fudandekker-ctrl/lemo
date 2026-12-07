@@ -17,6 +17,11 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_collect_limit(
 NativeLimitBounds native_limit_bounds(const execution::BaseLimitExec &);
 // Input is the native subtree for the exact planned child. Project's index is
 // allocated by the whole-Task owner and must not collide with that subtree.
+bool projects_merge_target_id(const execution::ProjectExec &);
+bool is_merge_target_id_project(const execution::SparkPlan::Ptr &);
+duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_merge_target_id(
+    duckdb::Connection &, const execution::ProjectExec &, duckdb::unique_ptr<duckdb::LogicalOperator>,
+    duckdb::TableIndex window_index, duckdb::TableIndex projection_index);
 duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_project(duckdb::Connection &,
     const execution::ProjectExec &,duckdb::unique_ptr<duckdb::LogicalOperator>,duckdb::TableIndex);
 duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_scalar_eval(duckdb::Connection &,

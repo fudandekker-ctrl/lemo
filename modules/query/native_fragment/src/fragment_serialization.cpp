@@ -37,7 +37,7 @@ namespace d = duckdb;
 using namespace native_fragment_detail;
 namespace native_fragment_detail {
 NativeFragment serialize_fragment(d::Connection &connection, NativeLogicalPlan &plan,const std::optional<NativeRangeContract> &range,bool extended_nested_loop,
-        const d::LogicalOperator *collection_input, bool expand, bool merge_rows) {
+        const d::LogicalOperator *collection_input, bool expand, bool merge_rows, bool merge_target_id) {
     check_version(); require(bool(plan.root), "missing native logical plan");
     const auto environment=capture_native_binding_environment(connection);
     if(!plan.binding_environment.empty())validate_native_binding_environment(connection,plan.binding_environment);
@@ -45,6 +45,8 @@ NativeFragment serialize_fragment(d::Connection &connection, NativeLogicalPlan &
     if(range && range->sampled)sampled_canonical=native_sampled_range_plan(connection,*range,native_fragment_sources(*plan.root));
     const auto merge_guard = merge_rows && window_graph(*plan.root)
         ? std::optional<MergeGuardBindings>{bind_merge_guard(connection)} : std::nullopt;
+    const auto merge_id_proof = merge_target_id ? std::optional<MergeTargetIdBindings>{bind_merge_target_id_proof(connection)}
+        : std::nullopt;
     NativeFragment result;
     result.metrics = native_metrics_markers(*plan.root);
     result.engine_version = d::DuckDB::LibraryVersion();
@@ -78,6 +80,14 @@ NativeFragment serialize_fragment(d::Connection &connection, NativeLogicalPlan &
                 !result.join_keys && !result.window_ranges && result.metrics.empty(), "MERGE mixed capabilities");
             result.partitioning = merge_actions_contract(*connection.context, *plan.root, merge_guard ? &*merge_guard : nullptr);
             result.merge_rows = true;
+        }
+        if (merge_id_proof) {
+            require(result.window && !result.state_codec && !result.state_window && !result.composition &&
+                !result.values && !result.generators && !result.subqueries && !result.any_join &&
+                !result.set_operations && !result.join_keys && !result.window_values && !result.window_ranges &&
+                result.metrics.empty(), "MERGE target ID mixed capabilities");
+            result.partitioning = merge_target_id_contract(*plan.root, *merge_id_proof);
+            result.merge_target_id = true;
         }
         require(bool(range) || !range_functions(*plan.root),"native range factory requires explicit range capability");
         if(range && range->sampled) {
@@ -642,6 +652,10 @@ NativeFragment serialize_native_replicate_rows_fragment(d::Connection &connectio
     result.partitioning = replicate_rows_contract(*plan.root);
     result.replicate_rows = true;
     return result;
+}
+
+NativeFragment serialize_native_merge_target_id_fragment(d::Connection &connection, NativeLogicalPlan &plan) {
+    return serialize_fragment(connection, plan, {}, false, nullptr, false, false, true);
 }
 
 NativeFragment serialize_native_merge_rows_fragment(d::Connection &connection, NativeLogicalPlan &plan) {
