@@ -26,7 +26,8 @@ macro(lemo_register_cluster_tests_part_077)
   add_executable(worker_execution_test modules/cluster/worker/tests/execution_contract_test.cpp
     modules/cluster/worker/tests/execution_native_contracts.cpp modules/cluster/worker/tests/execution_input_contracts.cpp
     modules/cluster/worker/tests/execution_output_contracts.cpp modules/cluster/worker/tests/execution_shuffle_contracts.cpp
-    modules/cluster/worker/tests/result_store_contracts.cpp)
+    modules/cluster/worker/tests/result_store_contracts.cpp
+    modules/cluster/worker/tests/disk_cache_partitions_contracts.cpp)
   target_link_libraries(worker_execution_test PRIVATE lemo_task_wire)
   target_link_libraries(worker_execution_test PRIVATE lemo_worker lemo_spark_read_application lemo_result lemo_storage_base)
   add_test(NAME worker_execution COMMAND worker_execution_test)
@@ -34,8 +35,9 @@ macro(lemo_register_cluster_tests_part_077)
   add_test(NAME worker_input_binding COMMAND worker_execution_test --case input)
   add_test(NAME worker_output_contract COMMAND worker_execution_test --case output)
   add_test(NAME worker_result_store COMMAND worker_execution_test --case result-store)
+  add_test(NAME worker_disk_cache_partitions COMMAND worker_execution_test --case disk-cache)
   add_test(NAME worker_shuffle_contract COMMAND worker_execution_test --case shuffle)
-  set_tests_properties(worker_input_binding worker_output_contract worker_result_store worker_shuffle_contract PROPERTIES TIMEOUT 30)
+  set_tests_properties(worker_input_binding worker_output_contract worker_result_store worker_shuffle_contract worker_disk_cache_partitions PROPERTIES TIMEOUT 30)
   # Fault boundaries exist only in this test host, which compiles the production
   # server/artifact/fragment sources instead of extracting those static objects.
   add_executable(worker_publication_cleanup_test modules/cluster/worker/tests/publication_cleanup_test.cpp
