@@ -53,6 +53,8 @@
 #include "lemo/catalyst/plans/logical/v2_write_commands.hpp"
 #include "lemo/execution/datasources/v2/cache_table_exec.hpp"
 #include "lemo/execution/datasources/v2/create_namespace_exec.hpp"
+#include "lemo/execution/datasources/v2/create_table_exec.hpp"
+#include "lemo/catalyst/plans/logical/v2_create_table_commands.hpp"
 #include "lemo/execution/datasources/v2/describe_namespace_exec.hpp"
 #include "lemo/execution/datasources/v2/describe_table_exec.hpp"
 #include "lemo/execution/datasources/v2/describe_column_exec.hpp"
@@ -841,6 +843,39 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         if (!resolved) return {};
         return {c::NodeFactory<DropNamespaceExec>::make(access, active_session(), resolved->catalog(),
             resolved->name_space(), drop->if_exists(), drop->cascade())};
+    }
+    if (const auto create = access.cast<const c::CreateTable>(plan)) {
+        const auto resolved = access.cast<const c::ResolvedIdentifier>(create->name());
+        const auto specification = create->table_spec();
+        const auto *spec = std::get_if<c::TableSpec::Ptr>(&specification);
+        if (!resolved || !spec || !create->resolved()) return {};
+
+        const auto catalog = access.cast<const c::TableCatalog>(resolved->catalog());
+        if (!catalog) throw UnsupportedQueryExecutionPath("CREATE TABLE requires a table catalog");
+        const auto &location = (*spec)->location();
+        if (location && !location->empty() && location->front() == '/')
+            throw UnsupportedQueryExecutionPath("CREATE TABLE requires a qualified URI for an absolute location");
+
+        using Capability = c::TableCatalogCapability;
+        const auto capabilities = catalog->capabilities();
+        const auto definitions = create->columns();
+        for (const auto &column : definitions) {
+            if (column->default_value() && !capabilities.count(Capability::SUPPORT_COLUMN_DEFAULT_VALUE))
+                throw UnsupportedQueryExecutionPath("CREATE TABLE catalog does not support column default values");
+            if (column->generation_expression() || column->metadata().contains("GENERATION_EXPRESSION"))
+                throw UnsupportedQueryExecutionPath("CREATE TABLE generated column validation is not available");
+            if (column->metadata().contains("identity.start") && !column->identity_column_spec())
+                throw UnsupportedQueryExecutionPath("CREATE TABLE identity columns require a typed identity specification");
+            if (column->identity_column_spec() && !capabilities.count(Capability::SUPPORTS_CREATE_TABLE_WITH_IDENTITY_COLUMNS))
+                throw UnsupportedQueryExecutionPath("CREATE TABLE catalog does not support identity columns");
+        }
+
+        c::ColumnArray::Values columns;
+        columns.reserve(definitions.size());
+        for (const auto &column : definitions) columns.push_back(column->to_v2_column("CREATE TABLE"));
+        return {c::NodeFactory<CreateTableExec>::make(access, active_session(), catalog, resolved->identifier(),
+            c::NodeFactory<c::ColumnArray>::make(access, std::move(columns)), create->partitioning(), *spec,
+            create->ignore_if_exists())};
     }
     if (const auto drop = access.cast<const c::DropTable>(plan)) {
         const auto resolved = access.cast<const c::ResolvedIdentifier>(drop->child());
