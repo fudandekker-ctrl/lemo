@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/analysis/resolve_relations.hpp"
+#include "lemo/catalyst/plans/logical/catalog_relation_descriptions.hpp"
 #include "lemo/catalyst/analysis/resolve_references.hpp"
 #include "lemo/catalyst/analysis/analysis_context.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
@@ -55,6 +56,12 @@ public:
     void set_current_database(const std::string &)const override{}
     void set_current_database_with_name_check(const std::string &s,const std::function<void(const std::string &)> &f)const override{f(s);}
     std::optional<PlanningBorrow<const TemporaryViewRelation>> get_raw_local_or_global_temp_view(const std::vector<std::string> &)const override{return {};}
+    std::optional<CatalogTable> lookup_persistent_view(const TableIdentifier &requested) const override {
+        if (requested.table != "persistent_view" && requested.table != "different_view") return {};
+        return CatalogTable(TableIdentifier("persistent_view", "ns", "spark_catalog"), CatalogTableType::VIEW,
+            CatalogStorageFormat{}, PlanSchema{}, {}, {}, {}, "owner", 0, 0, "", {}, {}, {},
+            {}, {}, {}, false, true, {}, {});
+    }
 };
 class Data final : public Table {
     struct GCArgs{};friend struct lemo::catalyst::NodeFactory<Data>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
@@ -174,6 +181,32 @@ int main() {
             check(rule->apply(ddl) == ddl && rule->apply(table_or_view) == table_or_view,
                 "a missing DDL target retains its original unresolved descriptor");
             tables->missing(false);
+
+            const std::vector<std::string> persistent_name{"spark_catalog", "ns", "persistent_view"};
+            const auto view_loads = builtin->loads();
+            const auto resolved_view = access.cast<const ResolvedPersistentView>(rule->apply(
+                make_node<UnresolvedView>(persistent_name, "ALTER VIEW", false)));
+            check(resolved_view && resolved_view->catalog() == builtin &&
+                resolved_view->identifier()->equals(*Identifier::of({"ns"}, "persistent_view")) &&
+                resolved_view->metadata().table_type == CatalogTableType::VIEW &&
+                builtin->loads() == view_loads,
+                "session view metadata is consumed without calling the table provider");
+            check(bool(access.cast<const ResolvedPersistentView>(rule->apply(
+                make_node<UnresolvedTableOrView>(persistent_name, "DESCRIBE", true)))),
+                "table-or-view resolution accepts persistent view metadata");
+            try {
+                (void)rule->apply(make_node<UnresolvedTable>(persistent_name, "ALTER TABLE"));
+                throw std::runtime_error("expected table-only command to reject persistent view");
+            } catch (const AnalysisException &error) {
+                check(error.condition == "EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE", "persistent view uses the table kind error");
+            }
+            try {
+                (void)rule->apply(make_node<UnresolvedView>(
+                    std::vector<std::string>{"spark_catalog", "ns", "different_view"}, "ALTER VIEW", false));
+                throw std::runtime_error("expected rejection for view metadata naming a different view");
+            } catch (const UnsupportedAnalysisPath &) {
+                check(builtin->loads() == view_loads, "invalid persistent view metadata must not fall through");
+            }
 
             const auto before_view = tables->loads();
             const auto unsupported_view = make_node<UnresolvedView>(target_name, "ALTER VIEW", false);

@@ -79,6 +79,9 @@ public:
     virtual std::optional<LogicalPlan::Ptr> resolve_relation(const PlanningBorrow<const UnresolvedRelation> &,std::optional<TimeTravelSpec> = {}) const;
     virtual std::optional<PlanningBorrow<const TemporaryViewRelation>> lookup_temp_view(const std::vector<std::string> &) const;
     PlanningBorrow<const SessionCatalog> v1_session_catalog() const {auto access=CurrentAccess::get();return access.local(fields_.get<3>());}
+    bool matches_name(const std::string &left, const std::string &right) const {
+        return name_comparator()(left, right);
+    }
 protected:
     PlanningBorrow<const CatalogManager> catalog_manager() const override {auto access=CurrentAccess::get();return access.local(fields_.get<0>());}
 private:

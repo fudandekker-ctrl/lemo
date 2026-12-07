@@ -41,16 +41,31 @@ LogicalPlan::Ptr resolve_ddl_temp_view(PlanningOwnerAccess &access,
         std::vector<std::string>(name.begin(), name.end() - 1), name.back()), view.table_meta());
 }
 
-PlanningBorrow<const ResolvedTable> lookup_ddl_table(const RelationResolution &relations,
+LogicalPlan::Ptr lookup_ddl_target(const RelationResolution &relations,
         const std::vector<std::string> &name, bool view_only = false) {
     const auto located = relations.catalog_and_identifier(relations.expand_identifier(name));
     if (!located) return {};
     const auto &[catalog, identifier] = *located;
-    if (view_only && !CatalogV2Util::is_session_catalog(catalog))
+    const bool session_catalog = CatalogV2Util::is_session_catalog(catalog);
+    if (view_only && !session_catalog)
         throw UnsupportedAnalysisPath("ResolveRelations view lookup requires the session catalog");
+    auto access = CurrentAccess::get();
+    const auto &names = identifier->name_space();
+    if (session_catalog && names.size() == 1) {
+        const TableIdentifier requested(identifier->name(), names.front(), catalog->name());
+        if (const auto view = relations.v1_session_catalog()->lookup_persistent_view(requested)) {
+            const auto &name = view->identifier;
+            if (view->table_type != CatalogTableType::VIEW || !name.database ||
+                    !relations.matches_name(*name.database, names.front()) ||
+                    !relations.matches_name(name.table, identifier->name()) ||
+                    (name.catalog && !relations.matches_name(*name.catalog, catalog->name())))
+                throw UnsupportedAnalysisPath("session catalog returned invalid persistent view metadata");
+            return NodeFactory<ResolvedPersistentView>::make(access, catalog,
+                Identifier::of({*name.database}, name.table), *view);
+        }
+    }
     const auto table = CatalogV2Util::load_table(catalog, *identifier);
     if (!table) return {};
-    auto access = CurrentAccess::get();
     return ResolvedTable::create(access, as_table_catalog(catalog), identifier, table);
 }
 } // namespace
@@ -130,7 +145,17 @@ LogicalPlan::Ptr ResolveRelations::apply(const Ptr &plan) const {
                         {{"viewName", quote_resolution_name(name)}, {"operation", table->command_name()}},
                         table->origin(), "Expected a table, but the identifier resolves to a temporary view");
                 }
-                if (const auto resolved = lookup_ddl_table(*relations, name)) return Ptr(resolved);
+                const auto resolved = lookup_ddl_target(*relations, name);
+                if (const auto view = access.cast<const ResolvedPersistentView>(resolved)) {
+                    auto qualified_name = view->identifier()->name_space();
+                    qualified_name.insert(qualified_name.begin(), view->catalog()->name());
+                    qualified_name.push_back(view->identifier()->name());
+                    const auto suffix = table->suggest_alternative() ? "USE_ALTER_VIEW" : "NO_ALTERNATIVE";
+                    throw AnalysisException(std::string("EXPECT_TABLE_NOT_VIEW.") + suffix, "42809",
+                        {{"viewName", quote_resolution_name(qualified_name)}, {"operation", table->command_name()}},
+                        table->origin(), "Expected a table, but the identifier resolves to a persistent view");
+                }
+                if (resolved) return resolved;
                 return {};
             }
             if (const auto target = access.cast<const UnresolvedTableOrView>(node)) {
@@ -140,7 +165,7 @@ LogicalPlan::Ptr ResolveRelations::apply(const Ptr &plan) const {
                 if (const auto view = relations->lookup_temp_view(name))
                     return resolve_ddl_temp_view(access, name, **view, target->allow_temp_view(),
                         target->command_name(), target->origin());
-                if (const auto resolved = lookup_ddl_table(*relations, name)) return Ptr(resolved);
+                if (const auto resolved = lookup_ddl_target(*relations, name)) return resolved;
                 return {};
             }
             if (const auto target = access.cast<const UnresolvedView>(node)) {
@@ -150,7 +175,8 @@ LogicalPlan::Ptr ResolveRelations::apply(const Ptr &plan) const {
                 if (const auto view = relations->lookup_temp_view(name))
                     return resolve_ddl_temp_view(access, name, **view, target->allow_temp(),
                         target->command_name(), target->origin());
-                if (const auto table = lookup_ddl_table(*relations, name, true)) {
+                const auto resolved = lookup_ddl_target(*relations, name, true);
+                if (const auto table = access.cast<const ResolvedTable>(resolved)) {
                     const auto &identifier = table->identifier();
                     auto qualified_name = identifier->name_space();
                     const auto catalog = access.cast<const CatalogPlugin>(table->catalog());
@@ -161,6 +187,7 @@ LogicalPlan::Ptr ResolveRelations::apply(const Ptr &plan) const {
                         {{"tableName", quote_resolution_name(qualified_name)}, {"operation", target->command_name()}},
                         target->origin(), "Expected a view, but the identifier resolves to a table");
                 }
+                if (resolved) return resolved;
             }
             return {};
         });
