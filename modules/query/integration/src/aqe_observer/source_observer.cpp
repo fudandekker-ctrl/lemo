@@ -3,6 +3,7 @@
 #include "lemo/cli/native_aqe_task_plan.hpp"
 #include "lemo/query/native_job.hpp"
 #include "lemo/execution/adaptive/adaptive_execution_context.hpp"
+#include "lemo/execution/adaptive/broadcast_query_stage_exec.hpp"
 #include "lemo/execution/adaptive/result_query_stage_exec.hpp"
 #include "lemo/execution/query_execution_errors.hpp"
 #include "lemo/cli/native_materialization_failure.hpp"
@@ -701,7 +702,7 @@ public:
             access.cast<const aq::ResultQueryStageExec>(record->stage()),"terminal coalescing confirmation requires its unique actual Result record");
         admitted_result_ = access.member(record);
     }
-    void handoff_result_reads(aq::StageMaterializationSubmission::Ptr record) const {
+    void handoff_result_reads(aq::StageMaterializationSubmission::Ptr record,const BroadcastFrontier &broadcast) const {
         auto access = e::CurrentAccess::get();
         const auto result = record ? access.cast<const aq::ResultQueryStageExec>(record->stage()) :
             e::PlanningBorrow<const aq::ResultQueryStageExec>{};
@@ -720,6 +721,17 @@ public:
         const bool multiple_domains = values.size() > 1;
         const std::function<std::set<uint32_t>(e::SparkPlan::Ptr,size_t)> visit =
             [&](e::SparkPlan::Ptr node,size_t level) -> std::set<uint32_t> {
+            if (broadcast) if (const auto cut=broadcast(node)) {
+                sources.insert(cut->first);
+                nd::require(visiting.insert(cut->first).second,"Result Broadcast ancestry contains a cycle");
+                const auto stage=access.cast<const aq::BroadcastQueryStageExec>(node);
+                const auto exchange=stage ? stage->broadcast() : access.cast<const e::exchange::BroadcastExchangeLike>(node);
+                nd::require(bool(exchange),"Result Broadcast frontier has no actual Exchange");
+                const auto parents=visit(exchange->child(),level+1);
+                nd::require(parents==fields_.get<10>().at(cut->second),"Result Broadcast changed its installed build dependencies");
+                visiting.erase(cut->first);
+                return {cut->first};
+            }
             if (const auto read = access.cast<const aq::AQEShuffleReadExec>(node)) {
                 nd::require(!multiple_domains || (level == 0 && access.local(admitted_result_) == record) ||
                     (multiple_domains && level > 0 && admits_intermediate_read(read)),
@@ -788,6 +800,10 @@ public:
             "Result Hash DAG changed its actual root dependency frontier");
         result_reads_ = true;
         admitted_result_ = nullptr;
+    }
+    bool contains_stage(uint32_t stage) const {
+        const auto &stages=fields_.get<9>().get()->plan().stages;
+        return std::any_of(stages.begin(),stages.end(),[&](const auto &value) { return value.id==stage; });
     }
     bool handles(uint32_t stage) const {
         const auto values = bindings();
@@ -996,8 +1012,9 @@ e::SparkPlan::Ptr NativeSourceShuffleStageRegistry::restore_admitted_shuffle(
 void NativeSourceShuffleStageRegistry::confirm_terminal_coalescing(aq::StageMaterializationSubmission::Ptr record) const {
     e::CurrentAccess::get().local(state_)->confirm_terminal_coalescing(record);
 }
-void NativeSourceShuffleStageRegistry::handoff_result_reads(aq::StageMaterializationSubmission::Ptr record) const {
-    e::CurrentAccess::get().local(state_)->handoff_result_reads(record);
+void NativeSourceShuffleStageRegistry::handoff_result_reads(aq::StageMaterializationSubmission::Ptr record,
+        const BroadcastFrontier &broadcast) const {
+    e::CurrentAccess::get().local(state_)->handoff_result_reads(record,broadcast);
 }
 NativeShuffleQueryStageBinding NativeSourceShuffleStageRegistry::binding_for(e::PlanningBorrow<const e::exchange::ShuffleExchangeLike> exchange) const {
     return e::CurrentAccess::get().local(state_)->binding(exchange);
@@ -1134,9 +1151,8 @@ public:
         envelope_->owner.invoke([&](e::PlanningOwnerAccess &access) {
             auto state = access.local(access.borrow(envelope_->root)->state_);
             if (!envelope_->runtime.closed && !state->handles(stage)) {
-                require(source && source->statistics.query_id == envelope_->runtime.definition->query() && source->statistics.stage_id == stage &&
-                    std::any_of(envelope_->runtime.definition->plan().stages.begin(),envelope_->runtime.definition->plan().stages.end(),
-                        [&](const auto &value) { return value.id == stage; }), "source completion has foreign query/Stage");
+                require(source && source->statistics.query_id == envelope_->runtime.definition->query() &&
+                    source->statistics.stage_id == stage && state->contains_stage(stage), "source completion has foreign query/Stage");
                 changed = true; // Its own source adapter authenticates this other domain.
             } else changed = state->completed(envelope_->runtime,stage,source);
         });

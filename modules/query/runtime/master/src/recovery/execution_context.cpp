@@ -219,8 +219,11 @@ std::optional<AdaptivePlanState::PreparedRevision> AdaptivePlanState::prepare_so
         require(decision.task_groups.empty(), "source graph replacement is not a reducer grouping decision");
         for (const auto &next : decision.snapshot->plan().stages) {
             require(!next.table_output, "source graph replacement cannot introduce table actions");
-            for (const auto &exchange : next.exchanges)
-                require(exchange.kind == ExchangeKind::Hash, "source graph replacement requires ordinary Hash cuts");
+            for (const auto &exchange : next.exchanges) {
+                if (exchange.kind == ExchangeKind::Hash) continue;
+                require(exchange.kind == ExchangeKind::Broadcast && exchange.buckets == 1 && source_candidate.native_job,
+                    "source graph replacement requires a certified Hash or Broadcast cut");
+            }
             const auto old = std::find_if(base->plan().stages.begin(),base->plan().stages.end(),
                 [&](const auto &stage) { return stage.id == next.id; });
             if (old == base->plan().stages.end()) {

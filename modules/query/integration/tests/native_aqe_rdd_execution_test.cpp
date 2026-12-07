@@ -1924,6 +1924,9 @@ struct CoalescedDriverFacts {
     size_t jobs=0, proposals=0, installed=0, results=0, submitted=0, rejected=0, closed=0;
     uint32_t result_stage=0;
     bool final=false;
+    bool reject_broadcast=false;
+    bool result_has_broadcast=false;
+    size_t broadcast_rejections=0;
     std::exception_ptr error;
     e::PlanningObjectIdentity result_identity;
     std::vector<std::shared_ptr<const Materialization>> generations;
@@ -1953,6 +1956,9 @@ public:
     bool result_submitted(e::PlanningOwnerAccess &access,NativeAdaptiveSparkPlanExec::NativePtr controller,
             e::adaptive::StageMaterializationSubmission::Ptr record) override {
         const bool supported=next_->result_submitted(access,controller,record);
+        facts_->result_has_broadcast=record->stage()->plan()->exists([&](const auto &node) {
+            return bool(access.cast<const e::joins::BroadcastHashJoinExec>(node));
+        });
         ++facts_->submitted;facts_->result_identity=access.identity_key(record->stage());
         return supported;
     }
@@ -1997,6 +2003,15 @@ public:
             facts_->installations.push_back({std::move(base),proposed});
             facts_->admitted=std::move(proposed);
         }
+    }
+    bool validate_prepared(e::PlanningOwnerAccess &access,NativeAdaptiveSparkPlanExec::NativePtr controller,
+            std::shared_ptr<const ExecutionPlanSnapshot> base,std::shared_ptr<const ExecutionPlanSnapshot> proposed) override {
+        if (facts_->reject_broadcast) for (const auto &stage : proposed->plan().stages)
+            for (const auto &exchange : stage.exchanges) if (exchange.kind==ExchangeKind::Broadcast) {
+                ++facts_->broadcast_rejections;
+                return false;
+            }
+        return next_->validate_prepared(access,controller,std::move(base),std::move(proposed));
     }
     void validate_result_plan(e::PlanningOwnerAccess &access,e::SparkPlan::Ptr plan) override {
         ++facts_->results; next_->validate_result_plan(access,plan);
@@ -3028,14 +3043,17 @@ private:
     mutable size_t broadcast_candidates_=0;
 };
 
-void source_broadcast_join_fallback(const Directory &directory,const TableDefinition &fixed,
+void source_broadcast_join_replan(const Directory &directory,const TableDefinition &fixed,
         const std::string &source,const std::vector<Endpoint> &workers) {
     DuckDBExecutor oracle((directory.path/"broadcast-join-oracle").string());
     const auto probe_file=directory.path/"broadcast-join-probe.parquet";
     oracle.query("COPY (SELECT range%127 AS key,range AS value FROM range(4096)) TO "+
         sql_string(probe_file.string())+" (FORMAT PARQUET)");
     const auto probe=discover_parquet_table({probe_file});
-    for(const bool adaptive : {false,true}) {
+    for(int mode : {0,1,2}) {
+        const bool adaptive=mode!=0,installed=mode==1;
+        auto facts=std::make_shared<CoalescedDriverFacts>();
+        facts->reject_broadcast=mode==2;
         auto runtime=NativePlanningRuntime::create_native_safe();
         auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
             NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
@@ -3062,6 +3080,12 @@ void source_broadcast_join_fallback(const Directory &directory,const TableDefini
         auto execution=application.compile(query,{{"probe",probe},{"build",fixed}},conf,[&](e::PlanningOwnerAccess &access) {
             NativeReadPlanningConfiguration value;
             value.source_coalesced_aqe=true;
+            value.decorate_source_revision=[facts](NativeAdaptiveRevisionDriverFactory next) {
+                return [facts,next=std::move(next)](auto &local,auto controller,auto base) {
+                    facts->result_stage=base->plan().result_stage;
+                    return std::make_unique<RecordedCoalescedRevision>(local,controller,std::move(base),facts,next);
+                };
+            };
             auto probe_rule=make<BroadcastReplanProbe>();
             owner=access.dispatcher();
             observed=access.export_root(probe_rule);
@@ -3072,23 +3096,42 @@ void source_broadcast_join_fallback(const Directory &directory,const TableDefini
             value.session.preparations.requirements.num_shuffle_partitions=4;
             value.session.preparations.requirements.default_num_shuffle_partitions=4;
             return value;
-        },{p::PlanId(610+adaptive),0},p::SessionId(620+adaptive),[] {},block.output_schema);
+        },{p::PlanId(610+mode),0},p::SessionId(620+mode),[] {},block.output_schema);
         size_t hashes=0;
         for(const auto &stage:execution.query.stages)for(const auto &exchange:stage.exchanges)
             hashes+=exchange.kind==ExchangeKind::Hash;
         check(hashes==2 && execution.query.stages.size()==3,"initial no-hint Join must have two Hash producers");
-        test::RegisteredCoordinator coordinator(directory.path/(adaptive?"adaptive-broadcast-on":"adaptive-broadcast-off"),workers);
+        test::RegisteredCoordinator coordinator(directory.path/("adaptive-broadcast-"+std::to_string(mode)),workers);
         const auto result=execute_source_action(coordinator,execution.query);
         const auto actual="SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")";
         const auto expected="SELECT l.value,r.value FROM read_parquet("+sql_string(probe_file.string())+
             ") l JOIN "+source+" r ON l.key=r.key";
         check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+
             ") (SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
-            "retained Join plan differs from DuckDB after adaptive Broadcast admission");
+            "Join result differs from DuckDB after adaptive Broadcast admission");
+        std::map<uint32_t,size_t> new_stages;
         size_t reducers=0;
-        for(const auto &attempt:coordinator.attempts())
-            if(attempt.state=="selected" && attempt.identity.stage_id==execution.query.result_stage)++reducers;
-        check(reducers==4,"conservative AQE Join must finish the original four-reducer Result");
+        for(const auto &attempt:coordinator.attempts()) {
+            if(attempt.state!="selected") continue;
+            const auto id=attempt.identity.stage_id;
+            if(id==execution.query.result_stage) ++reducers;
+            if(std::none_of(execution.query.stages.begin(),execution.query.stages.end(),
+                    [&](const auto &stage) { return stage.id==id; })) ++new_stages[id];
+        }
+        check(reducers==4,"Join must finish the original four-partition Result");
+        check(installed ? new_stages.size()==1 && new_stages.begin()->second==4 : new_stages.empty(),
+            "only AQE must install and complete a new Broadcast build Stage");
+        if (adaptive) check(facts->result_has_broadcast==installed,
+            "only an installed Broadcast candidate may change the submitted Result Join");
+        if (installed) {
+            check(facts->admitted &&
+                std::any_of(facts->admitted->plan().stages.begin(),facts->admitted->plan().stages.end(),[&](const auto &stage) {
+                    return stage.id==new_stages.begin()->first && stage.exchanges.size()==1 &&
+                        stage.exchanges.front().kind==ExchangeKind::Broadcast;
+                }),"newly completed Stage must be an installed Broadcast cut");
+        }
+        if (mode==2) check(facts->broadcast_rejections>0 && facts->rejected>0,
+            "rejected Broadcast admission must keep the original graph");
         owner.invoke([&](e::PlanningOwnerAccess &access) {
             check((access.borrow(observed)->broadcast_candidates()>0)==adaptive,
                 "runtime Broadcast candidate must be observed only with AQE enabled");
@@ -3191,7 +3234,7 @@ void run(const Directory &directory,bool source_graph_only=false,bool graph_loss
         }
         if(!graph_loss) {
             source_empty_graph_application(directory,fixed,source,workers);
-            source_broadcast_join_fallback(directory,fixed,source,workers);
+            source_broadcast_join_replan(directory,fixed,source,workers);
         }
         source_chained_application_entry(directory,fixed,source,oracle,workers,true,graph_loss);
         return;

@@ -310,6 +310,15 @@ public:
         state->owner_turn([&](e::PlanningOwnerAccess &access) {
             if (!state->detached) {
                 access.borrow(state->services)->set_parallelism(parallelism);
+                const auto controller=access.borrow(state->controller);
+                if (const auto port=controller->broadcast_output_port(stage)) {
+                    const auto &stats=source->statistics;
+                    const auto &partition=stats.port_partitions.at({*port,0});
+                    std::vector<uint32_t> tasks;
+                    for (const auto &identity : stats.selected) tasks.push_back(identity.task_id);
+                    controller->complete_broadcast(stage,stats.query_id,stats.plan_sha256,source->generation,
+                        std::move(tasks),partition.stored_bytes,partition.rows);
+                }
                 state->revisions->completed(stage,std::move(source)); state->advance(access);
             }
         });

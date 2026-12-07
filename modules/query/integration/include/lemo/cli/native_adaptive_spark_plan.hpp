@@ -88,6 +88,10 @@ public:
     void validate_stage_reuse_selection() const;
     void close_stage_reuse_selection() const;
     void bind_replan_candidate(execution::SparkPlan::Ptr plan) const { bind_reoptimized_plan(plan); }
+    void install_broadcast_bindings(const NativeSourceReplanPrefix &, const ExecutionPlanSnapshot &initial) const;
+    std::optional<uint32_t> broadcast_output_port(uint32_t stage) const;
+    void complete_broadcast(uint32_t stage,const std::string &query,const std::string &digest,
+        uint64_t generation,std::vector<uint32_t> tasks,uint64_t bytes,uint64_t rows) const;
     void validate_result_candidate(execution::SparkPlan::Ptr plan) const;
     execution::SparkPlan::Ptr provisional_shuffle_plan() const;
     execution::SparkPlan::Ptr conservative_shuffle_plan() const;
@@ -132,6 +136,17 @@ protected:
     execution::PlanningRDD::Ptr do_execute() const override;
 private:
     NativeAdaptivePlanServices::Ptr services() const;
+    struct BroadcastBinding {
+        cppgc::Member<const execution::exchange::BroadcastExchangeLike> exchange;
+        cppgc::Member<const execution::adaptive::MaterializationOutcome> outcome;
+        cppgc::Member<const execution::adaptive::StageMaterializationSubmission> submission;
+        execution::adaptive::NativeBroadcastRuntime runtime;
+        execution::NativeBroadcastPayload payload;
+        uint32_t producer,port,cut;
+        std::vector<uint32_t> tasks;
+        std::string query,digest;
+    };
+    mutable std::vector<BroadcastBinding> broadcast_bindings_;
     mutable bool result_admission_enabled_ = false, shuffle_admission_enabled_ = false;
     mutable bool replan_admission_enabled_ = false;
     struct ShuffleAdmission {

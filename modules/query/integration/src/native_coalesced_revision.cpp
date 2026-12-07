@@ -58,8 +58,6 @@ LoweredReplan lower_source_replan(e::PlanningOwnerAccess &access,NativeAdaptiveS
     for (const auto &entry : sources) frozen.insert(entry.first);
     auto prefix=compilation->merge_prefix(access,*job,std::vector<uint32_t>(frozen.begin(),frozen.end()),identities);
     auto registry=controller->registry()->prepare_revision(*prefix);
-    if (!prefix->broadcast_bindings().empty())
-        throw e::UnsupportedQueryExecutionPath("source graph installation has no Broadcast completion binding");
     compilation->validate_prefix(access,*prefix);
     SourceAdaptiveRevision revision;
     revision.base=base;revision.native_job=prefix->native_job();
@@ -288,6 +286,7 @@ public:
                 // failure, never permission to execute a mismatched old PP.
                 require(validate_prepared(access,controller,base,proposed),"source inputs changed after native commit");
                 controller->registry()->install_revision(base,access.borrow(replan_->registry));
+                controller->install_broadcast_bindings(*replan_->prefix,*initial_);
                 controller->bind_replan_candidate(access.borrow(replan_->physical));
                 // Keep issued Exchange aliases for conservative reconstruction.
                 // Normalization is only a computation comparison, not identity.
