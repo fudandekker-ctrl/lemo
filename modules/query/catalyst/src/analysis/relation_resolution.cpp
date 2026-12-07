@@ -18,6 +18,7 @@
 #include "lemo/catalyst/analysis/relation_resolution.hpp"
 #include "lemo/catalyst/analysis/analysis_context.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/analysis/name_resolution_error.hpp"
 #include "lemo/catalyst/catalog/catalog_v2_util.hpp"
 #include "lemo/catalyst/plans/logical/data_source_v2_relation.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
@@ -64,7 +65,13 @@ std::optional<LogicalPlan::Ptr> RelationResolution::resolve_relation(
     // Streaming nodes and actual temporary View expansion are separate source branches.
     if (u->is_streaming()) throw UnsupportedAnalysisPath("RelationResolution StreamingRelationV2/V1 streaming relation");
     const auto temp_view = lookup_temp_view(u->multipart_identifier());
-    if (temp_view) throw UnsupportedAnalysisPath("RelationResolution SessionCatalog.getTempViewRelation");
+    if (temp_view) {
+        if (time_travel)
+            throw AnalysisException("UNSUPPORTED_FEATURE.TIME_TRAVEL", "0A000",
+                {{"relationId", quote_resolution_name(u->multipart_identifier())}}, u->origin(),
+                "Time travel on a temporary view is not supported");
+        throw UnsupportedAnalysisPath("RelationResolution SessionCatalog.getTempViewRelation");
+    }
     const auto located = catalog_and_identifier(expand_identifier(u->multipart_identifier()));
     if (!located) return {};
     const auto &catalog = located->first;

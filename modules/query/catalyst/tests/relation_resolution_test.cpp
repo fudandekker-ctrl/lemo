@@ -195,6 +195,22 @@ int main() {
             const auto before_temp_guard = f.tables->loads();
             rejects<UnsupportedAnalysisPath>([&] { resolution->resolve_relation(unresolved("temp_present")); },
                 "present temp descriptor must reject unported expansion rather than fall through");
+            const auto reject_time_travel_on_temp = [&](const auto &attempt) {
+                try {
+                    attempt();
+                    throw std::runtime_error("time travel on a temporary view should fail");
+                } catch (const AnalysisException &error) {
+                    check(error.condition == "UNSUPPORTED_FEATURE.TIME_TRAVEL" && error.sql_state == "0A000" &&
+                        error.parameters.at("relationId") == "`temp_present`",
+                        "time travel reports that the temporary view cannot be read at a snapshot");
+                }
+            };
+            reject_time_travel_on_temp([&] {
+                resolution->resolve_relation(unresolved("temp_present"), TimeTravelSpec{AsOfTimestamp{42}});
+            });
+            reject_time_travel_on_temp([&] {
+                resolution->resolve_relation(unresolved("temp_present", CaseInsensitiveStringMap({{"versionAsOf", "v"}})));
+            });
             check(f.tables->loads() == before_temp_guard, "present temp cannot load permanent table");
             f.session->present_temp(false);
             auto custom = f.resolution(RelationResolutionSettings{"at_time", "at_version", "UTC"});
