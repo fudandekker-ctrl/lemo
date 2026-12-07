@@ -12,7 +12,8 @@
 
 namespace lemo {
 
-inline constexpr uint32_t current_task_protocol = 109;
+inline constexpr uint32_t ordered_inner_join_lineage_protocol = 110;
+inline constexpr uint32_t current_task_protocol = ordered_inner_join_lineage_protocol;
 
 struct TaskIdentity {
     std::string query_id;

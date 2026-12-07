@@ -84,6 +84,7 @@ NativePartitionContract ordinary_aggregate_partition(d::LogicalOperator &root);
 bool hash_window_order_wrapper(d::LogicalOperator &op);
 NativePartitionContract hash_window_partition(d::LogicalOperator &root,bool composite_window_keys);
 NativePartitionContract partition_contract(d::LogicalOperator &root,bool broad_join_keys=false,bool ordered_distinct=false,bool composite_join_keys=false,bool composite_window_keys=false,bool composite_distinct_keys=false,bool composite_set_keys=false,bool composite_aggregate=false,bool ordered_join=false);
+std::vector<NativeOutputLineage> ordered_inner_join_lineage(d::LogicalOperator &, const NativePartitionContract &);
 std::optional<NativeHashKey> ordered_join_source_key(d::LogicalOperator &op,d::ColumnBinding binding);
 NativePartitionContract ordered_join_contract(d::LogicalOperator &root,bool left_outer=false,uint32_t existence=0,uint32_t outer=0);
 std::optional<NativePartitionContract> complete_export_contract(d::LogicalOperator &root);

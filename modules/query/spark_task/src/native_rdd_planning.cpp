@@ -1055,8 +1055,14 @@ bool is_computed_join_input(NativeBatchPlanningRDD::Ptr input, bool sort_merge) 
     // The physical plan may preserve the grouping distribution through an
     // aggregate. Read the resulting partition, including the aggregation,
     // through the existing computed-input contract.
-    return access.cast<const NativeWindowPlanningRDD>(input) ||
-        (sort_merge && access.cast<const NativeAggregatePlanningRDD>(input));
+    if (access.cast<const NativeWindowPlanningRDD>(input)) return true;
+    if (!sort_merge) return false;
+    if (access.cast<const NativeAggregatePlanningRDD>(input)) return true;
+    if (const auto join = access.cast<const NativeJoinPlanningRDD>(input)) {
+        const auto merge = access.cast<const e::joins::SortMergeJoinExec>(join->region());
+        return merge && access.cast<const c::InnerLike>(merge->join_type());
+    }
+    return false;
 }
 std::vector<uint32_t> join_key_ordinals(NativeBatchPlanningRDD::Ptr input,const e::SparkPlan::Expressions &keys) {
     auto access=e::CurrentAccess::get();const auto attrs=input->region()->output();const c::AttributeSeq scope(attrs);
