@@ -38,6 +38,7 @@
 #include "lemo/execution/spark_planner_backend.hpp"
 #include "lemo/execution/command/resolve_view_commands.hpp"
 #include "lemo/execution/command/executed_command_exec.hpp"
+#include "lemo/execution/command/catalog_control_descriptions.hpp"
 #include "lemo/execution/command_result.hpp"
 #include <thread>
 namespace lemo {
@@ -117,6 +118,26 @@ protected:
         throw c::UnsupportedAnalysisPath("native bound read does not provide View catalog lookup");
     }
 };
+bool catalog_control_command(const c::LogicalPlan::Ptr &plan) {
+    auto access = e::CurrentAccess::get();
+    return access.cast<const e::command::SetCatalogCommand>(plan) ||
+        access.cast<const e::command::SetNamespaceCommand>(plan) ||
+        access.cast<const e::command::ShowCatalogsCommand>(plan) ||
+        access.cast<const e::command::ShowCurrentNamespaceCommand>(plan);
+}
+
+bool catalog_control_plan(const c::LogicalPlan::Ptr &plan, e::QueryExecutionSession::Ptr session) {
+    auto access = e::CurrentAccess::get();
+    if (const auto result = access.cast<const c::CommandResult>(plan)) {
+        const auto command = result->command_logical_plan();
+        const auto physical = access.cast<const e::command::ExecutedCommandExec>(result->command_physical_plan());
+        return catalog_control_command(command) && physical && physical->session() == session &&
+            physical->cmd()->fast_equals(*command) && result->output() == command->output() &&
+            physical->has_completed_result(result->rows());
+    }
+    return catalog_control_command(plan);
+}
+
 bool valid_view_name(const c::TableIdentifier &name) {
     return !name.table.empty() && (!name.database || !name.database->empty()) &&
         (!name.catalog || duckdb::Identifier(*name.catalog) ==
@@ -150,7 +171,8 @@ c::LogicalPlan::Ptr view_command_definition(const c::LogicalPlan::Ptr &plan,
 
 c::AnalyzerSettings analyzer_settings(NativeReadConnectionAttachment connection,
         e::PlanningBorrow<const c::CatalogManager> catalog, e::PlanningBorrow<const c::HintErrorHandler> hints,
-        NativeReadSQLConfAttachment conf, bool view_commands, NativeReadSessionOptions::ViewLookup view_lookup) {
+        NativeReadSQLConfAttachment conf, bool view_commands, bool catalog_commands,
+        NativeReadSessionOptions::ViewLookup view_lookup) {
     const auto sensitive = conf.get()->case_sensitive_analysis();
     auto access = e::CurrentAccess::get();
     auto names = c::PlanningClosure<bool(const std::string &, const std::string &)>::make(access, std::tuple<bool>{sensitive},
@@ -158,13 +180,16 @@ c::AnalyzerSettings analyzer_settings(NativeReadConnectionAttachment connection,
             return std::get<0>(state) ? left == right : duckdb::Identifier(left) == duckdb::Identifier(right);
         });
     auto settings = make_native_read_analyzer_settings(access, std::move(connection), catalog, hints, std::move(conf), std::move(names), {}, std::move(view_lookup));
-    if (!view_commands) return settings;
+    if (!view_commands && !catalog_commands) return settings;
 
     auto services = settings.resolution_services->values();
     using Validator = decltype(services.validate_read_plan);
-    services.validate_read_plan = Validator::make(access, std::tuple<Validator>{services.validate_read_plan},
-        [](e::PlanningOwnerAccess &owner, const std::tuple<Validator> &captured, const c::LogicalPlan::Ptr &plan) {
+    using Captures = std::tuple<Validator, bool, bool>;
+    services.validate_read_plan = Validator::make(access, Captures{services.validate_read_plan, view_commands, catalog_commands},
+        [](e::PlanningOwnerAccess &owner, const Captures &captured, const c::LogicalPlan::Ptr &plan) {
             const auto &validate = std::get<0>(captured);
+            if (std::get<2>(captured) && catalog_control_command(plan)) return;
+            if (!std::get<1>(captured)) { validate(plan); return; }
             if (const auto create = owner.cast<const c::CreateView>(plan)) {
                 if (!owner.cast<const c::UnresolvedIdentifier>(create->child()) &&
                     !owner.cast<const c::ResolvedIdentifier>(create->child()))
@@ -236,7 +261,7 @@ NativeReadSessionOptions::Stored NativeReadSessionOptions::store(e::PlanningOwne
         access.member(scalar_subquery_runtime), access.member(in_subquery_runtime),
         access.member(cache_runtime), access.member(cache_serializer), access.member(cache_host), access.member(cache_command_host),
         access.member(write_resolution), access.member(view_host),
-        c::FieldCodec<ViewLookup>::store(access, persistent_view_lookup)};
+        c::FieldCodec<ViewLookup>::store(access, persistent_view_lookup), catalog_commands};
 }
 NativeReadSessionOptions NativeReadSessionOptions::read(e::PlanningOwnerAccess &access, const Stored &stored) {
     return {e::SparkPlannerSettings::read(access, std::get<0>(stored)),
@@ -252,7 +277,7 @@ NativeReadSessionOptions NativeReadSessionOptions::read(e::PlanningOwnerAccess &
         access.local(std::get<11>(stored)), access.local(std::get<12>(stored)),
         access.local(std::get<13>(stored)), access.local(std::get<14>(stored)),
         access.local(std::get<15>(stored)), access.local(std::get<16>(stored)),
-        c::FieldRead<c::FieldCodec<ViewLookup>::Stored>::read(access, std::get<17>(stored))};
+        c::FieldRead<c::FieldCodec<ViewLookup>::Stored>::read(access, std::get<17>(stored)), std::get<18>(stored)};
 }
 e::PlanningBorrow<const e::adaptive::AdaptiveRulesHolder> NativeReadSession::adaptive_rules_holder() const {
     auto holder = c::CurrentAccess::get().local(std::get<4>(fields_.get<7>()));
@@ -398,16 +423,25 @@ NativeReadSession::GCArgs NativeReadSession::prepare(e::PlanningOwnerAccess &acc
     if (!options.in_subquery_runtime)
         options.in_subquery_runtime = c::NodeFactory<NativeInSubqueryRuntime>::make(access, connection);
     auto analyzer = c::NodeFactory<ReadAnalyzer>::make(access, catalog,
-        analyzer_settings(connection, catalog, hints, conf, bool(options.view_host), options.persistent_view_lookup), options);
+        analyzer_settings(connection, catalog, hints, conf, bool(options.view_host), options.catalog_commands,
+            options.persistent_view_lookup), options);
     auto optimizer_settings = make_native_read_optimizer_settings(access, connection, catalog, hints, conf);
-    if (options.view_host) {
+    if (options.view_host || options.catalog_commands) {
         using Validator = decltype(optimizer_settings.validate_read_plan);
-        using Captures = std::tuple<Validator, e::PlanningBorrow<const e::command::ViewCommandHost>>;
+        using Captures = std::tuple<Validator, e::PlanningBorrow<const e::command::ViewCommandHost>,
+            e::PlanningBorrow<const c::CatalogManager>, bool>;
         optimizer_settings.validate_read_plan = Validator::make(access,
-            Captures{optimizer_settings.validate_read_plan, options.view_host},
-            [](e::PlanningOwnerAccess &, const Captures &captured,
+            Captures{optimizer_settings.validate_read_plan, options.view_host, catalog, options.catalog_commands},
+            [](e::PlanningOwnerAccess &owner, const Captures &captured,
                     const c::LogicalPlan::Ptr &plan, c::OptimizerReadPhase phase) {
                 const auto active = e::QueryExecutionSession::active_session();
+                if (std::get<3>(captured)) {
+                    const auto native = owner.cast<const NativeReadSession>(active);
+                    if (native && std::get<18>(native->fields_.get<7>()) &&
+                            native->analyzer()->catalog_manager() == std::get<2>(captured) &&
+                            catalog_control_plan(plan, native))
+                        return;
+                }
                 const auto definition = active && active->view_command_host() == std::get<1>(captured)
                     ? view_command_definition(plan, active) : c::LogicalPlan::Ptr{};
                 // The saved definition is analyzed SQL. It is not optimized by
@@ -493,7 +527,9 @@ void NativeReadSession::check_for_batch(LogicalPtr plan) const {
     plan->foreach_up([](const LogicalPtr &node) {
         if (node->is_streaming()) throw e::UnsupportedQueryExecutionPath("streaming sources require streaming execution");
     });
-    const auto definition = view_command_definition(plan, local_self<NativeReadSession>());
+    const auto self = local_self<NativeReadSession>();
+    if (std::get<18>(fields_.get<7>()) && catalog_control_plan(plan, self)) return;
+    const auto definition = view_command_definition(plan, self);
     validate_native_optimizer_read_plan(*connection(), definition ? definition : plan, c::OptimizerReadPhase::Before);
 }
 c::StatisticsOptions NativeReadSession::cache_statistics_options() const {

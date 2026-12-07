@@ -3,6 +3,7 @@
 #include "lemo/execution/command/executed_command_exec.hpp"
 #include "lemo/execution/command_result.hpp"
 #include "lemo/execution/command/resolve_view_commands.hpp"
+#include "lemo/execution/command/catalog_control_descriptions.hpp"
 #include "lemo/execution/sql_execution_rdd.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
@@ -356,6 +357,25 @@ void analyzer_session_extensions(const Directory &directory) {
     check(plain->analyzer()->extended_resolution_rules().empty() && plain->analyzer()->hint_resolution_rules().empty() &&
         plain->analyzer()->post_hoc_resolution_rules().empty() && plain->analyzer()->extended_check_rules().empty(),
         "default Session must not invent Analyzer extensions");
+    NativeReadSessionOptions catalog_options;
+    catalog_options.catalog_commands = true;
+    const auto catalog_session = create(catalog_options);
+    const auto show_catalogs = make<e::command::ShowCatalogsCommand>(std::optional<std::string>{});
+    rejects<c::UnsupportedAnalysisPath>([&] { (void)plain->execute_plan(show_catalogs)->analyzed(); });
+    const auto catalog_query = catalog_session->execute_plan(show_catalogs);
+    const auto analyzed_catalogs = catalog_query->analyzed();
+    const auto unexecuted_catalogs = make<e::command::ExecutedCommandExec>(analyzed_catalogs, catalog_session);
+    const auto forged_catalogs = make<c::CommandResult>(analyzed_catalogs->output(), analyzed_catalogs, unexecuted_catalogs,
+        e::CollectedPlanResult::empty(analyzed_catalogs->output()));
+    rejects<c::UnsupportedOptimizerPath>([&] { catalog_session->check_for_batch(forged_catalogs); });
+    const auto catalog_result = catalog_query->executed_plan()->execute_collect();
+    check(catalog_result->row_count() == 1 && catalog_result->types().size() == 1,
+        "native catalog command publishes the single registered session catalog");
+    const auto completed_catalogs = access.cast<const c::CommandResult>(catalog_query->command_executed());
+    check(bool(completed_catalogs), "native catalog command returns a completed CommandResult");
+    const auto other_catalog_session = create(catalog_options);
+    rejects<c::UnsupportedOptimizerPath>([&] { other_catalog_session->check_for_batch(completed_catalogs); });
+
     const auto view_host = make<ViewHostFixture>();
     NativeReadSessionOptions view_options;
     view_options.view_host = view_host;

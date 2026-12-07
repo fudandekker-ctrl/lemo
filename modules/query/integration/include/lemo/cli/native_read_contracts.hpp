@@ -65,6 +65,8 @@ struct NativeReadSessionOptions {
     execution::PlanningBorrow<const execution::command::ViewCommandHost> view_host;
     using ViewLookup = catalyst::RelationResolutionSettings::LookupPersistentView;
     ViewLookup persistent_view_lookup;
+    // Enabled by hosts that supply a session-owned catalog manager for commands.
+    bool catalog_commands = false;
     using StoredRules = typename catalyst::FieldCodec<LogicalRules>::Stored;
     using StoredChecks = typename catalyst::FieldCodec<ExtendedChecks>::Stored;
     using Stored = std::tuple<execution::SparkPlannerSettings::Stored,
@@ -77,7 +79,7 @@ struct NativeReadSessionOptions {
         cppgc::Member<const execution::columnar::CacheRuntime>, cppgc::Member<const execution::columnar::CachedBatchSerializer>,
         cppgc::Member<const execution::CacheManagerHost>, cppgc::Member<const execution::datasources::v2::CacheTableCommandHost>,
         cppgc::Member<const execution::datasources::v2::DistributionAndOrderingResolution>,
-        cppgc::Member<const execution::command::ViewCommandHost>, catalyst::FieldCodec<ViewLookup>::Stored>;
+        cppgc::Member<const execution::command::ViewCommandHost>, catalyst::FieldCodec<ViewLookup>::Stored, bool>;
     Stored store(execution::PlanningOwnerAccess &) const;
     static NativeReadSessionOptions read(execution::PlanningOwnerAccess &, const Stored &);
 };
