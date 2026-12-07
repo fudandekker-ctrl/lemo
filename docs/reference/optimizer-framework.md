@@ -31,6 +31,21 @@
 <a id="runtime-filter-shared-aggregate-partition-pruning"></a>
 <a id="runtime-filter-partition-pruning-validation"></a>
 
+<a id="windowgrouplimit-的候选裁剪合同"></a>
+<a id="分布式-grouping-sets-与-in-表达式"></a>
+<a id="有限求值域的安全输入前置"></a>
+<a id="分布式-topn-候选"></a>
+<a id="复合-hash-沿用的上游依据与边界"></a>
+<a id="普通-hash-window-输出沿用"></a>
+<a id="复合聚合输出与消费者"></a>
+<a id="普通-distinct-与-set-输出沿用"></a>
+<a id="独立模块的支持范围"></a>
+<a id="子查询约束的日期广播裁剪"></a>
+<a id="共享周聚合的日期分区裁剪"></a>
+<a id="受管分区裁剪的性能与恢复验证"></a>
+<a id="原生消费及成本"></a>
+<a id="上游依据与验证边界"></a>
+
 ## Spark 规划的优化与执行交接
 
 关系优化由 Catalyst Optimizer 与 SparkOptimizer 执行，物理策略由 SparkPlanner 选择。必要分布与排序准备在 QueryExecution 的 preparations 阶段完成，随后进入 RDD、Stage 和 Task 编译。类型、函数及任务片段的计算资格由 DuckDB 绑定与原生片段校验负责。
