@@ -953,8 +953,14 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
             unsupported("native read DeserializeToObject requires a qualified native expression/RDD physical consumer");
         if (exact<c::HiveTableRelation>(*node))
             unsupported("native read HiveTableRelation requires a qualified Hive scan physical consumer");
-        if (exact<c::View>(*node))
-            unsupported("native read View requires qualified view resolution and EliminateView lowering before physical admission");
+        if (const auto view = c::CurrentAccess::get().cast<const c::View>(node)) {
+            if (phase == c::OptimizerReadPhase::After)
+                unsupported("native read optimizer left a View after EliminateView lowering");
+            if (view->is_temp_view() || view->desc().table_type != c::CatalogTableType::VIEW || !view->resolved())
+                unsupported("native read requires a resolved persistent View");
+            visit(view->child());
+            return;
+        }
         if (exact<c::Sample>(*node))
             unsupported("native read optimizer Sample has no qualified physical consumer");
         // Execution-owned command traits cannot be imported into ingress.

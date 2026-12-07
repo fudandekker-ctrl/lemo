@@ -918,8 +918,12 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
             unsupported("native read DeserializeToObject requires a qualified native expression/RDD physical consumer");
         if (exact<c::HiveTableRelation>(*node))
             unsupported("native read HiveTableRelation requires a qualified Hive scan physical consumer");
-        if (exact<c::View>(*node))
-            unsupported("native read View requires qualified view resolution and EliminateView lowering before physical admission");
+        if (const auto view = c::CurrentAccess::get().cast<const c::View>(node)) {
+            if (view->is_temp_view() || view->desc().table_type != c::CatalogTableType::VIEW || !view->resolved())
+                unsupported("native read requires a resolved persistent View");
+            visit(view->child());
+            return;
+        }
         if (const auto sample = c::CurrentAccess::get().cast<const c::Sample>(node)) {
             require(!sample->with_replacement() && sample->lower_bound() == 0 &&
                 std::isfinite(sample->upper_bound()) && sample->upper_bound() >= 0 && sample->upper_bound() <= 1 &&
