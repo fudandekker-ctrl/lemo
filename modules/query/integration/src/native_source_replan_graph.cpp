@@ -320,12 +320,17 @@ std::unique_ptr<NativeSourceReplanPrefix> NativeSourceReplanCompilation::merge_p
     const auto final_stages=stage_index(result->definition_->plan());
     std::set<uint32_t> broadcasts;
     for (const auto &exchange : exchanges_) if (exchange.broadcast) {
-        const auto &binding=*exchange.broadcast;
+        const auto &binding=exchange.broadcast->cut;
         const auto producer=result->stage_ids_.at(binding.producer);
         const auto id=result->exchange_ids_.at(binding.exchange);
+        const auto value=exchange.broadcast->payload.value();
+        const auto build=std::any_cast<NativeBroadcastBuild>(&value);
         require(cut(*final_stages.at(producer),id,binding.port).kind==ExchangeKind::Broadcast &&
-            broadcasts.insert(id).second,"source prefix lost its actual Broadcast cut");
-        result->broadcasts_.push_back({access.export_root(access.borrow(exchange.source)),{id,producer,binding.port}});
+            broadcasts.insert(id).second && build &&
+            build->schema()==stage_output_schema(*final_stages.at(producer),binding.port),
+            "source prefix lost its actual Broadcast cut or build schema");
+        result->broadcasts_.push_back({access.export_root(access.borrow(exchange.source)),{id,producer,binding.port},
+            exchange.broadcast->payload});
     }
     for (const auto &entry : final_stages) for (const auto &exchange : entry.second->exchanges)
         if (exchange.kind==ExchangeKind::Broadcast)

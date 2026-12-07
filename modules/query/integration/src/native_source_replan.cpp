@@ -270,10 +270,12 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
         if (access.cast<const e::exchange::BroadcastExchangeExec>(node)) {
             const auto normalized=access.cast<const e::exchange::BroadcastExchangeExec>(memo.at(&*node));
             require(bool(normalized),"source candidate lost its normalized Broadcast Exchange");
-            const auto payload=normalized->execute_broadcast_value();
-            const auto build=std::any_cast<NativeBroadcastBuild>(&payload);
+            auto payload=normalized->execute_broadcast_payload();
+            const auto value=payload.value();
+            const auto build=std::any_cast<NativeBroadcastBuild>(&value);
             require(build,"source candidate Broadcast does not carry its native build");
-            exchanges.push_back({access.export_root(node),{},lowered.result_plan.source_broadcast(build->parent(),lowered.query)});
+            const auto cut=lowered.result_plan.source_broadcast(build->parent(),lowered.query);
+            exchanges.push_back({access.export_root(node),{},Exchange::Broadcast{cut,std::move(payload)}});
         } else if (access.cast<const e::exchange::Exchange>(node)) {
             const auto normalized=memo.at(&*node);
             const auto reader=access.cast<const NativeShuffledPlanningRDD>(normalized->execute());
