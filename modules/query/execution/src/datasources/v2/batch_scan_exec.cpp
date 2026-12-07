@@ -18,6 +18,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
 #include "lemo/catalyst/connector/read/supports_runtime_v2_filtering.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "lemo/catalyst/expressions/dynamic_pruning.hpp"
 #include "lemo/catalyst/expressions/dynamic_pruning_subquery.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
@@ -174,15 +175,19 @@ SparkPlan::Ptr BatchScanExec::do_canonicalize() const {
         if (!normalized) throw std::logic_error("BatchScan canonicalization lost AttributeReference");
         output.push_back(std::move(normalized));
     }
-    Expressions filters;
+    c::Expression::Ptr conjunction;
     for (const auto &filter : runtime_filters()) {
         if (const auto pruning = access.cast<const c::DynamicPruningExpression>(filter)) {
             const auto literal = access.cast<const c::Literal>(pruning->child());
             if (literal && literal->data_type() == duckdb::LogicalType::BOOLEAN &&
                 !literal->value().IsNull() && literal->value().GetValue<bool>()) continue;
         }
-        filters.push_back(normalize_expressions(filter, original));
+        if (conjunction) conjunction = c::NodeFactory<c::And>::make(access, conjunction, filter);
+        else conjunction = filter;
     }
+    Expressions filters;
+    if (conjunction)
+        filters = c::PredicateHelper::split_conjunctive_predicates(normalize_expressions(conjunction, original));
     return c::NodeFactory<BatchScanExec>::make(access, std::move(output), scan(), std::move(filters),
         ordering(), table(), key_grouped_partitioning());
 }

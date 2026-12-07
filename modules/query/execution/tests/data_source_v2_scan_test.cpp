@@ -413,9 +413,9 @@ void runtime_filter_replans_inputs() {
     auto output = physical->output();
     auto subquery = make<e::SubqueryExec>("pruning", physical);
     auto runtime = make<EmptyMembershipRuntime>();
-    const auto pruning = [&](e::CollectedSubqueryResult::Ptr result) {
+    const auto pruning = [&](c::Expression::Ptr key, e::CollectedSubqueryResult::Ptr result) {
         return make<c::DynamicPruningExpression>(make<e::InSubqueryExec>(
-            output.front(), subquery, c::ExprId(10), runtime, true, e::SubqueryResultBroadcast::Ptr{}, result));
+            key, subquery, c::ExprId(10), runtime, true, e::SubqueryResultBroadcast::Ptr{}, result));
     };
     const auto batch_scan = [&](e::SparkPlan::Expressions filters) {
         return make<v::BatchScanExec>(output, scan, std::move(filters), std::nullopt, source->table());
@@ -424,11 +424,23 @@ void runtime_filter_replans_inputs() {
     auto disabled = batch_scan({make<c::DynamicPruningExpression>(c::Literal::true_literal())});
     check(disabled->input_partitions().size() == 2 && state->batches() == 1 && !state->empty(),
         "disabled pruning plans the original inputs without invoking the connector filter");
-    auto unfinished = batch_scan({pruning({})});
+    auto unfinished = batch_scan({pruning(output.front(), {})});
     rejects([&] { unfinished->input_partitions(); }, "has not finished");
     check(!state->empty(), "unfinished membership does not mutate connector partitions");
 
-    auto filtered = batch_scan({pruning(e::CollectedPlanResult::empty({output.front()}))});
+    const auto first = pruning(output[0], {});
+    const auto second = pruning(output[1], {});
+    const auto original_order = batch_scan({first, second});
+    const auto reversed_order = batch_scan({second, disabled->runtime_filters().front(), first});
+    const auto left = cast<v::BatchScanExec>(original_order->canonicalized())->runtime_filters();
+    const auto right = cast<v::BatchScanExec>(reversed_order->canonicalized())->runtime_filters();
+    check(left.size() == 2 && right.size() == 2 &&
+        left[0]->fast_equals(*right[0]) && left[1]->fast_equals(*right[1]),
+        "canonicalization normalizes the predicate conjunction and drops disabled pruning");
+    check(reversed_order->runtime_filters().front() == second,
+        "canonicalization preserves the actual connector filter order");
+
+    auto filtered = batch_scan({pruning(output.front(), e::CollectedPlanResult::empty({output.front()}))});
     check(filtered->expressions().size() == output.size() + 1, "subquery is reachable through the scan expression tree");
     auto filtered_original = filtered->batch();
     state->fail_partitions() = 1;

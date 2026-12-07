@@ -1904,7 +1904,7 @@ MapRange 和分块 Join 通过[现有 Master offer 路径](../design/master.md#s
 
 ### DPP 与缓存 QueryStage 的生产消费者
 
-DPP 已有逻辑插入、普通与自适应物理改写，以及 DynamicPruningExpression 子表达式的本地编译。V2 物理计划将顶层动态裁剪谓词放入 [BatchScanExec](../../modules/query/execution/src/datasources/v2/batch_scan_exec.cpp)，业务过滤仍由 FilterExec 消费。扫描通过已有准备链读取完成的子查询成员，向声明 SupportsRuntimeV2Filtering 的 connector 下推字段或嵌套字段上的 IN，再调用 toBatch 重新规划输入。未准备的子查询拒绝执行，恒真裁剪沿用原输入，分区规划失败可重试并保留原 Batch 身份。未接入的存储分区 Join 与报告排序分支仍按原边界拒绝。
+DPP 已有逻辑插入、普通与自适应物理改写，以及 DynamicPruningExpression 子表达式的本地编译。V2 物理计划将顶层动态裁剪谓词放入 [BatchScanExec](../../modules/query/execution/src/datasources/v2/batch_scan_exec.cpp)，业务过滤仍由 FilterExec 消费。扫描通过已有准备链读取完成的子查询成员，向声明 SupportsRuntimeV2Filtering 的 connector 下推字段或嵌套字段上的 IN，再调用 toBatch 重新规划输入。未准备的子查询拒绝执行，恒真裁剪沿用原输入，分区规划失败可重试并保留原 Batch 身份。计划比较沿 Spark 的谓词合取规范化处理，消除谓词次序和恒真标记对比较的影响。未接入的存储分区 Join 与报告排序分支仍按原边界拒绝。
 
 核对固定 Spark 4.0.1 的 [DataSourceV2Strategy](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/DataSourceV2Strategy.scala#L131)、[BatchScanExec](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/BatchScanExec.scala#L60) 和 [DynamicPartitionPruningSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/DynamicPartitionPruningSuite.scala#L1201) 的空结果及 V2 connector 分支。Lemo 扫描夹具覆盖恒真、未完成、空成员和重规划失败重试。未编译或运行。固定文件 NativeFixedScan 尚无 connector 分区裁剪能力，仍需实际数据源配合验证开启与关闭时结果一致及扫描分区数变化。
 
