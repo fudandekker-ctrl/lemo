@@ -1225,7 +1225,10 @@ struct NetworkCoordinator::Impl {
             dag.run(*task_scheduler, dag_callbacks);
         }
 
-        if (native_job) native_job->prepare_result(active_plan, outputs->materialization_snapshot(plan().result_stage));
+        if (native_job) {
+            if (table_mode) native_job->prepare_table_result(active_plan);
+            else native_job->prepare_result(active_plan, outputs->materialization_snapshot(plan().result_stage));
+        }
         const auto &result_stage = find_stage(plan().result_stage);
         // Spark collect preserves RDD partition order even without an explicit
         // Sort. Native result Jobs therefore concatenate selected partition

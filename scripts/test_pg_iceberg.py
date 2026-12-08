@@ -174,7 +174,13 @@ def main():
             time.sleep(.05)
 
     def new_ddl_client():
-        value = TaggedClient(sockets / '.s.PGSQL.55442');value.socket.settimeout(30)
+        value = TaggedClient(sockets / '.s.PGSQL.55442')
+        value.socket.settimeout(30)
+        if master_scan:
+            _, errors, _, _ = value.query('SET trace = on')
+            if errors:
+                value.close()
+                raise AssertionError(errors)
         return value
 
     def restart_ddl_frontend(action):
@@ -457,6 +463,12 @@ def main():
         if master_scan_contract:
             # Isolate static pruning from broadcast file pruning in the on/off comparison.
             coordinator_args += ['--join-strategy', 'shuffle']
+            if not real_hdfs:
+                # Keep the matching row and grow only the two eliminated partitions.
+                dpp_probe = root / 'dpp-probe.parquet'
+                pq.write_table(pa.table({'part_key': pa.array([-1] * 128 + [2] + [None] * 128, pa.int64()),
+                                         'v': pa.array([1] * 128 + [2] + [None] * 128, pa.int64())}), dpp_probe)
+                coordinator_args += ['--shared-table', f'dpp_probe={dpp_probe}']
         if master_scan:
             coordinator_args += ['--managed-iceberg-scan', 'master', '--extensions', master_scan]
             if not benchmark_source and not tpcds_nightly:
@@ -512,8 +524,7 @@ def main():
             bound_source = 'managed:auto:native_crash' if use_default_auto_budget and name == 'native_crash' else name
             run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'bind', frontend,
                  '--schema', 'business', '--relation', name, '--source', bound_source])
-        client = TaggedClient(sockets / '.s.PGSQL.55442')
-        client.socket.settimeout(30)
+        client = new_ddl_client()
         if sql_only:
             from metadata_partition_sql_cases import (exercise_boolean_decimal, exercise_date, exercise_integer,
                                                       exercise_interleaved_append, exercise_temporal_binary_float,
@@ -583,51 +594,64 @@ def main():
                 query('CREATE TABLE prune.keys (k BIGINT)')
                 query('INSERT INTO prune.keys SELECT user_id FROM business.input')
                 events_metadata = location('events')
-                join_partition_cases(root, next(root.glob('coordinator-*.log')), query,
-                                     reads_drained, events_metadata, enabled=True)
-                client.close()
-                client = None
-                for worker in workers:
-                    worker.terminate()
-                    worker.wait(timeout=10)
-                master.terminate()
-                master.wait(timeout=10)
+                coordinator_log = next(root.glob('coordinator-*.log'))
                 coordinator_args[2] = master_ep
-                master, _ = start(coordinator_args + ['--iceberg-join-partition-pruning', 'off'],
-                                  'coordinator', coordinator_env)
-                coordinator_log = Path(logs[-1].name)
-                off_workers = [start([binary, 'worker', master_ep, '127.0.0.1:0', root / f'worker-pruning-off-{n}'],
-                                     'worker', worker_env)[0] for n in range(len(workers))]
-                client = new_ddl_client()
-                assert location('events') == events_metadata
-                join_partition_cases(root, coordinator_log, query, reads_drained, events_metadata, enabled=False)
+
+                def restart_scan_master(label, options):
+                    nonlocal client, master, workers
+                    client.close()
+                    client = None
+                    for worker in workers:
+                        worker.terminate()
+                        worker.wait(timeout=10)
+                    master.terminate()
+                    master.wait(timeout=10)
+                    master, _ = start(coordinator_args + options, 'coordinator', coordinator_env)
+                    log = Path(logs[-1].name)
+                    workers = [start([binary, 'worker', master_ep, '127.0.0.1:0',
+                                      root / f'worker-{label}-{n}'], 'worker', worker_env)[0]
+                               for n in range(len(workers))]
+                    deadline = time.monotonic() + 20
+                    while True:
+                        members = run([binary, 'cluster-members', master_ep]).splitlines()[1:]
+                        if len(members) == len(workers) and all(shlex.split(row)[4] == 'alive' for row in members):
+                            break
+                        assert time.monotonic() < deadline, members
+                        time.sleep(.02)
+                    client = new_ddl_client()
+                    assert location('events') == events_metadata
+                    return log
+
                 if not real_hdfs:
+                    run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'bind', frontend,
+                         '--schema', 'business', '--relation', 'dpp_probe', '--source', 'dpp_probe'])
+                    query("CREATE TABLE prune.dpp_events (part_key BIGINT, v BIGINT) WITH (lemo_partition_by = 'part_key')")
+                    query('INSERT INTO prune.dpp_events SELECT part_key, v FROM business.dpp_probe')
+                    dpp_metadata = location('dpp_events')
                     query('CREATE TABLE prune.dpp_keys (k BIGINT, keep BIGINT)')
-                    query('INSERT INTO prune.dpp_keys VALUES (1, 0), (2, 1), (NULL, 0)')
+                    query('INSERT INTO prune.dpp_keys SELECT user_id, '
+                          'CASE WHEN user_id = 2 THEN 1::bigint ELSE 0::bigint END FROM business.input')
                     results = []
                     for enabled in (False, True):
                         mode = 'on' if enabled else 'off'
-                        client.close()
-                        client = None
-                        for worker in off_workers:
-                            worker.terminate()
-                            worker.wait(timeout=10)
-                        master.terminate()
-                        master.wait(timeout=10)
-                        master, _ = start(coordinator_args + ['--aqe', 'on', '--exchange-reuse', 'off',
-                                                               '--query-dpp-reuse-broadcast-only', 'off',
-                                                               '--iceberg-join-partition-pruning', mode],
-                                          'coordinator', coordinator_env)
-                        coordinator_log = Path(logs[-1].name)
-                        off_workers = [start([binary, 'worker', master_ep, '127.0.0.1:0',
-                                              root / f'worker-independent-dpp-{mode}-{n}'],
-                                             'worker', worker_env)[0] for n in range(len(workers))]
-                        client = new_ddl_client()
-                        assert location('events') == events_metadata
+                        coordinator_log = restart_scan_master('independent-dpp-' + mode,
+                            ['--aqe', 'on', '--exchange-reuse', 'off',
+                             '--query-dpp-reuse-broadcast-only', 'off', '--iceberg-join-partition-pruning', mode])
+                        assert location('dpp_events') == dpp_metadata
                         results.append(independent_partition_case(
-                            root, coordinator_log, query, reads_drained, events_metadata, enabled))
+                            root, coordinator_log, query, reads_drained, dpp_metadata, enabled))
                     (off_rows, off_files), (on_rows, on_files) = results
                     assert on_rows == off_rows and on_files < off_files, (on_rows, off_rows, on_files, off_files)
+                    (root / 'independent-dpp-result.json').write_text(json.dumps({
+                        'metadata': dpp_metadata,
+                        'off': {'rows': list(off_rows.elements()), 'worker_files': sorted(off_files)},
+                        'on': {'rows': list(on_rows.elements()), 'worker_files': sorted(on_files)},
+                    }, indent=2) + '\n')
+                    coordinator_log = restart_scan_master('pruning-on', [])
+
+                join_partition_cases(root, coordinator_log, query, reads_drained, events_metadata, enabled=True)
+                coordinator_log = restart_scan_master('pruning-off', ['--iceberg-join-partition-pruning', 'off'])
+                join_partition_cases(root, coordinator_log, query, reads_drained, events_metadata, enabled=False)
                 if real_hdfs and not webhdfs_read:
                     assert not any(q.get('user.name') == ['metadata-user'] for _, _, q in fixture.requests), (
                         'native TM issued WebHDFS requests')

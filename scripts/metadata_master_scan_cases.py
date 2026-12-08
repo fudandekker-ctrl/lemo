@@ -288,7 +288,7 @@ def join_partition_cases(root, log, query, reads_drained, metadata_uri, enabled)
 
 
 def independent_partition_case(root, log, query, reads_drained, metadata_uri, enabled):
-    sql = ('SELECT p.part_key, p.v FROM prune.events p JOIN prune.dpp_keys i '
+    sql = ('SELECT p.part_key, p.v FROM prune.dpp_events p JOIN prune.dpp_keys i '
            'ON p.part_key = i.k WHERE i.keep = 1')
     files = {task.file.file_path.removeprefix('file://'): task.file.partition[0]
              for task in StaticTable.from_metadata(metadata_uri).scan().plan_files()}
@@ -300,7 +300,7 @@ def independent_partition_case(root, log, query, reads_drained, metadata_uri, en
     master_events = trace_events(log, offset)
     published = [event for event in master_events if event.get('event') == 'independent_dpp_keys_published']
     assert not any(event.get('event') == 'iceberg_partition_pruning' and
-                   event.get('source') == 'managed:prune:events' and event.get('phase') == 'dispatch'
+                   event.get('source') == 'managed:prune:dpp_events' and event.get('phase') == 'dispatch'
                    for event in master_events), (sql, master_events)
     expected_paths = {path for path, key in files.items() if not enabled or key == 2}
     deadline = time.monotonic() + 3

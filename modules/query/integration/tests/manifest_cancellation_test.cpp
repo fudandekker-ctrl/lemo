@@ -123,6 +123,9 @@ void local_boundaries(const fs::path &extensions, const fs::path &root) {
         normal.table.files.front() == (root / "table/data/data.parquet").string() &&
         normal.table.schema == schema && normal.table_snapshot_id == 11,
         "local cancellation changed independent normal scan");
+    check(normal.table.statistics && normal.table.statistics->rows_known && normal.table.statistics->rows == 7 &&
+        normal.table.file_statistics.at(normal.table.files.front().string()).rows == 7,
+        "fixed snapshot scan lost manifest record counts");
 }
 void run(const std::string &endpoint, const fs::path &extensions, const fs::path &root) {
     using namespace std::chrono_literals;

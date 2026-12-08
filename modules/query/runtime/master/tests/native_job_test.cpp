@@ -301,20 +301,21 @@ void exchange_preparation_handoff() {
     }
 }
 void table_action_handoff() {
-    for(bool empty : {false,true}) {
-        Fixture f(false,{},empty,true);
-        std::shared_ptr<const s::ActiveJob> job;
-        if(empty) {
-            f.owner->before_begin(f.snapshot,1,1,{});
-            f.outputs->commit(1,1);f.owner->stage_completed(1,1);job=f.owner->job();
-        } else { job=f.begin();f.complete(); }
-        f.owner->prepare_result(f.snapshot,f.outputs->materialization_snapshot(1));
+    {
+        // A write needs a terminal writer even when it produces no rows.
+        rejects([] { Fixture invalid(false, {}, true, true); });
+        Fixture f(false, {}, false, true);
+        const auto job = f.begin();
+        f.complete();
+        check(!f.outputs->materialization_snapshot(1), "table completion created an Exchange materialization");
+        rejects([&] { f.owner->prepare_result(f.snapshot, {}); });
+        f.owner->prepare_table_result(f.snapshot);
         check(!job->num_finished && f.state->table_receipts.empty(),"table selection completed Job before handoff");
         f.owner->table_handed_off();f.owner->table_handed_off();
         check(job->num_finished==job->num_partitions && !f.owner->action_failure() &&
-            f.state->receipts.empty() && f.state->table_receipts.size()==(empty?0U:2U),
+            f.state->receipts.empty() && f.state->table_receipts.size()==2,
             "table handoff duplicated or manufactured a query-result publication");
-        if(!empty)check(f.state->table_receipts[0].selected->identity.task_id==2 &&
+        check(f.state->table_receipts[0].selected->identity.task_id==2 &&
             f.state->table_receipts[1].selected->identity.task_id==5 &&
             f.state->table_receipts[0].definition==f.snapshot && f.state->table_receipts[0].stage_round==1,
             "table handoff lost exact selected Attempts or source round");
@@ -328,16 +329,24 @@ void table_action_handoff() {
             "cancel before table handoff emitted success or lost original error");
     }
     {
-        Fixture f(false,{},false,true);auto job=f.begin();f.complete();
-        f.owner->prepare_result(f.snapshot,f.outputs->materialization_snapshot(1));
+        Fixture f(false,{},false,true);auto job=f.begin();
+        rejects([&] { f.owner->prepare_table_result(f.snapshot); });
+        f.complete();
+        check(f.outputs->invalidate({f.snapshot->query(), 1, 2, 0}), "fixture invalidates selected table output");
+        rejects([&] { f.owner->prepare_table_result(f.snapshot); });
+        f.owner->before_begin(f.snapshot,1,2,{2});
+        f.select(1,2,1);f.outputs->commit(1,2);f.owner->stage_completed(1,2);
+        f.owner->prepare_table_result(f.snapshot);
         auto error=std::make_exception_ptr(std::runtime_error("table listener"));
         f.state->throw_on_success=error;f.owner->table_handed_off();f.owner->close({});
-        check(job->num_finished==2 && f.state->table_receipts.size()==2 && f.owner->action_failure()==error,
+        check(job->num_finished==2 && f.state->table_receipts.size()==2 && f.owner->action_failure()==error &&
+            f.state->table_receipts[0].selected->identity.attempt_id==1 &&
+            f.state->table_receipts[0].stage_round==2,
             "listener error interrupted complete table handoff cleanup");
     }
     {
         Fixture f(false,{},false,true);f.begin();f.complete();
-        f.owner->prepare_result(f.snapshot,f.outputs->materialization_snapshot(1));
+        f.owner->prepare_table_result(f.snapshot);
         f.owner->published(fingerprint_bytes("not-a-table-handoff"),false);
         check(f.owner->action_failure() && f.state->receipts.empty() && f.state->table_receipts.empty(),
             "query publication was accepted for a table action");
@@ -597,7 +606,8 @@ void source_graph_installation_inflight() {
             return PreparedTaskResult{[&] { ++selected; }};
         };
         TaskSchedulerImpl host;
-        auto query = host.create_query(f.snapshot->query(), {}, registry.scheduling(),
+        const auto scheduling = registry.scheduling();
+        auto query = host.create_query(f.snapshot->query(), {}, scheduling,
             test::with_dispatch(callbacks), std::move(backend));
         query->initialize();
         OpenInstallationGate release{gate};
@@ -695,7 +705,7 @@ void source_graph_installation_inflight() {
         f.owner->close(original);
         const auto finish = [&](const auto &node, bool closed, std::exception_ptr error) {
             check(!error, "fixture close unexpectedly threw");
-            registry.finish_query(node, f.snapshot->query(), closed);
+            scheduling.finish_query(node, f.snapshot->query(), closed);
         };
         const auto cleanup_workers = query->cleanup_workers();
         check(cleanup_workers.size() == 1, "in-flight work lost its historical cleanup owner");

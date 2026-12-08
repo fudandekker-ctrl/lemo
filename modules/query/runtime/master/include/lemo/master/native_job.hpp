@@ -53,6 +53,7 @@ public:
     void exchanges_prepared();
     void prepare_result(std::shared_ptr<const ExecutionPlanSnapshot>,
         std::shared_ptr<const Materialization>);
+    void prepare_table_result(std::shared_ptr<const ExecutionPlanSnapshot>);
     void published(const FileFingerprint &, bool remote) noexcept;
     // Called after the coordinator's complete table handoff wins cancellation.
     // Catalog/TM still owns the subsequent durable table commit.

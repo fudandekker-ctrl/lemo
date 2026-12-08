@@ -193,6 +193,9 @@ struct NativeJobExecution::Impl {
     bool action_notified = false;
     bool closed = false, publication = false;
 
+    const NativeCompiledStage &result_for_preparation(
+        const std::shared_ptr<const ExecutionPlanSnapshot> &, NativeJobCompilation::Action) const;
+
     void event(const char *name) noexcept {
         capture_log([&] {log.append(LogRecord("master", "native_job", "INFO", name)
             .field("query_id", initial->query()));});
@@ -638,19 +641,23 @@ void NativeJobExecution::exchanges_prepared() {
     impl_->publication = true; // Preparation handoff only; no result publication.
     impl_->event("native_exchange_preparation_completed");
 }
-void NativeJobExecution::prepare_result(std::shared_ptr<const ExecutionPlanSnapshot> snapshot,
-    std::shared_ptr<const Materialization> materialization) {
-    require(!impl_->closed && !impl_->publication && impl_->result_job && snapshot &&
-        snapshot == impl_->installed && materialization,
-        "native Job result preparation outside active scope");
-    impl_->outputs->require_active();
-    const auto &definition = *impl_->definitions.at(impl_->compilation->result_stage);
-    impl_->domains.at(definition.id)->matches(*snapshot);
-    const auto source = impl_->stages.at(definition.id);
+const NativeCompiledStage &NativeJobExecution::Impl::result_for_preparation(
+    const std::shared_ptr<const ExecutionPlanSnapshot> &snapshot, NativeJobCompilation::Action action) const {
+    require(!closed && !publication && result_job && snapshot && snapshot == installed &&
+        compilation->action == action, "native Job result preparation outside active scope");
+    outputs->require_active();
+    const auto &definition = *definitions.at(compilation->result_stage);
+    domains.at(definition.id)->matches(*snapshot);
+    const auto source = stages.at(definition.id);
     require(source->native_round() && source->latest_info()->completion_time &&
         !source->latest_info()->failure_reason, "native Result Stage has no accepted completed round");
-    require(snapshot->plan().result_stage == definition.execution_stage && snapshot->plan().result_port == definition.output_port &&
-        impl_->outputs->materialization_snapshot(definition.execution_stage) == materialization &&
+    return definition;
+}
+void NativeJobExecution::prepare_result(std::shared_ptr<const ExecutionPlanSnapshot> snapshot,
+    std::shared_ptr<const Materialization> materialization) {
+    const auto &definition = impl_->result_for_preparation(snapshot, NativeJobCompilation::Action::Result);
+    require(materialization && snapshot->plan().result_stage == definition.execution_stage &&
+        snapshot->plan().result_port == definition.output_port && impl_->outputs->materialization_snapshot(definition.execution_stage) == materialization &&
         materialization->statistics.query_id == impl_->initial->query() &&
         materialization->statistics.plan_sha256 == impl_->initial->sha256() &&
         materialization->statistics.stage_id == definition.execution_stage && materialization->generation,
@@ -662,7 +669,7 @@ void NativeJobExecution::prepare_result(std::shared_ptr<const ExecutionPlanSnaps
     for (const auto &selected : materialization->blocks.producers) {
         require(selected && selected->identity.query_id == snapshot->query() &&
             selected->identity.stage_id == definition.execution_stage &&
-            selected->table_output == (impl_->compilation->action == NativeJobCompilation::Action::TableWrite) &&
+            !selected->table_output &&
             by_task.emplace(selected->identity.task_id, selected).second, "native Job invalid selected result");
         const auto current = impl_->outputs->find(definition.execution_stage, selected->identity.task_id);
         require(current && current->local.identity == selected->identity &&
@@ -677,6 +684,25 @@ void NativeJobExecution::prepare_result(std::shared_ptr<const ExecutionPlanSnaps
     }
     impl_->prepared_results.swap(ordered);
     impl_->prepared = std::move(materialization);
+    impl_->prepared_definition = std::move(snapshot);
+}
+void NativeJobExecution::prepare_table_result(std::shared_ptr<const ExecutionPlanSnapshot> snapshot) {
+    const auto &definition = impl_->result_for_preparation(snapshot, NativeJobCompilation::Action::TableWrite);
+    const auto &stage = stage_definition(*snapshot, definition.execution_stage);
+    require(snapshot->plan().result_stage == stage.id && snapshot->plan().result_port == definition.output_port &&
+        is_table_output(stage) && impl_->outputs->ready(stage.id),
+        "native table Job has no complete selected output");
+    // Table outputs live in the tracker without an Exchange materialization.
+    std::vector<std::shared_ptr<const ResultManifest>> ordered;
+    ordered.reserve(stage.tasks.size());
+    for (const auto &task : stage.tasks) {
+        const auto *selected = impl_->outputs->find(stage.id, task.id);
+        require(selected && selected->local.table_output && selected->local.identity.query_id == snapshot->query() &&
+            selected->local.identity.stage_id == stage.id && selected->local.identity.task_id == task.id,
+            "native table Job has an invalid selected Attempt");
+        ordered.push_back(std::make_shared<const ResultManifest>(selected->local));
+    }
+    impl_->prepared_results.swap(ordered);
     impl_->prepared_definition = std::move(snapshot);
 }
 void NativeJobExecution::published(const FileFingerprint &receipt, bool remote) noexcept {
@@ -733,7 +759,7 @@ void NativeJobExecution::table_handed_off() noexcept {
     uint64_t round = 0;
     try {
         require(impl_->compilation->action == NativeJobCompilation::Action::TableWrite &&
-            impl_->result_job && impl_->prepared && impl_->prepared_definition && !impl_->result_observer,
+            impl_->result_job && impl_->prepared_definition && !impl_->result_observer,
             "native table Job handoff missing its prepared selection");
         const auto source = impl_->result_job->final_stage;
         require(source->native_round() && source->latest_info()->completion_time &&

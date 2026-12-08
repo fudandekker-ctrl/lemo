@@ -308,6 +308,7 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
     std::set<std::string> unique;
     std::vector<std::string> identities;
     size_t entries = 0;
+    if (pinned_snapshot) result.table.statistics.emplace();
     for (const auto &entry : manifests) {
         check_cancelled();
         const auto &manifest = entry.first;
@@ -318,6 +319,7 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
             (matching_spec ? ",data_file.partition IS NULL," +
                 std::string(uuid_partition ? "CAST(struct_extract_at(data_file.partition,1) AS BLOB)"
                                            : "struct_extract_at(data_file.partition,1)") : "") +
+            (pinned_snapshot ? ",CAST(data_file.record_count AS VARCHAR)" : "") +
             " FROM read_avro(" + sql_string(io.scan_location(manifest)) + ")",
             [&](duckdb_data_chunk chunk) {
                 auto value = matching_spec ? duckdb_data_chunk_get_vector(chunk, 6) : nullptr;
@@ -399,7 +401,8 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
                         require(identity.rfind(managed_root + "/data/", 0) == 0, "data file outside managed table");
                         TableStatistics statistics;
                         statistics.data_bytes = integer(text(chunk, 4, row));
-                        statistics.rows_known = false;
+                        statistics.rows = integer(text(chunk, matching_spec ? 7 : 5, row));
+                        add_statistics(*result.table.statistics, statistics);
                         require(statistics.data_bytes > 0, "invalid Iceberg data file size");
                         result.table.file_statistics.emplace(identity, std::move(statistics));
                     }

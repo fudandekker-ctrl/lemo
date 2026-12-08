@@ -53,7 +53,8 @@ def fixtures(prefix):
         {'name': 'status', 'type': 'int'}, {'name': 'data_file', 'type': {
             'type': 'record', 'name': 'data_file', 'fields': [
                 {'name': 'content', 'type': 'int'}, {'name': 'file_path', 'type': 'string'},
-                {'name': 'file_format', 'type': 'string'}, {'name': 'file_size_in_bytes', 'type': 'long'}]}}]}
+                {'name': 'file_format', 'type': 'string'}, {'name': 'file_size_in_bytes', 'type': 'long'},
+                {'name': 'record_count', 'type': 'long'}]}}]}
     return {
         '/table/metadata/v1.json': metadata(prefix + '/table', [
             {'snapshot-id': 11, 'manifest-list': prefix + '/table/metadata/list.avro'}]),
@@ -61,7 +62,7 @@ def fixtures(prefix):
         '/table/metadata/list.avro': avro(list_schema, [text(prefix + '/table/metadata/' + name) + number(0)
                                                      for name in ('a.avro', 'b.avro')]),
         '/table/metadata/a.avro': avro(entry_schema, [number(1) + number(0) +
-            text(prefix + '/table/data/data.parquet') + text('PARQUET') + number(123)]),
+            text(prefix + '/table/data/data.parquet') + text('PARQUET') + number(123) + number(7)]),
         '/table/metadata/b.avro': avro(entry_schema, []),
     }
 
