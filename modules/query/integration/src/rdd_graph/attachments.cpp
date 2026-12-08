@@ -73,7 +73,7 @@ std::vector<NativeBroadcastPartitionPruning> broadcast_partition_pruning(
             [&](const auto &attr) { return attr->expr_id() == probe_key; });
         if (column == source_output.end()) continue;
         const auto &key = source_schema.at(source->output_to_source_column().at(column - source_output.begin()));
-        if (key.type.kind != TypeKind::BigInt) continue;
+        if (key.type.kind != TypeKind::BigInt && key.type.kind != TypeKind::Integer) continue;
 
         const auto source_region = region.parents.at(join->sides().stream_index);
         // A shared or separately materialized probe might also feed a path
@@ -97,7 +97,7 @@ std::vector<NativeBroadcastPartitionPruning> broadcast_partition_pruning(
             }
         if (!producer) continue;
         const auto schema = stage_output_schema(*producer, build_port);
-        if (build_column >= schema.size() || schema[build_column].type.kind != TypeKind::BigInt ||
+        if (build_column >= schema.size() || schema[build_column].type != key.type ||
             schema.size() > 256 || std::any_of(schema.begin(), schema.end(),
                 [](const auto &field) { return internal_storage_type(field.type); })) continue;
 

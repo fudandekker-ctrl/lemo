@@ -209,7 +209,8 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
                          column.type.kind == TypeKind::Uuid);
                 });
                 if (field != schema.end()) {
-                    if (field->type.kind == TypeKind::BigInt) result.integer_identity_partition = field->id;
+                    if (field->type.kind == TypeKind::BigInt || field->type.kind == TypeKind::Integer)
+                        result.integer_identity_partition = field->id;
                     const auto values = domains.find(field->id);
                     partition.emplace(IdentityPartition{integer(text(chunk, 0, 0)), field->type,
                         values == domains.end() ? nullptr : &values->second});

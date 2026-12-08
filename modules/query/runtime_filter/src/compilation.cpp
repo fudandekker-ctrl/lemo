@@ -77,9 +77,11 @@ ExecutionPreparationFactory compile_preparation(const physical::PhysicalPlan &pl
         if (*join_stages.begin() == *target_stage) {
             const auto &fixed = plan.sources().at(source->source);
             const auto selector = fixed.snapshot ? selectors.find({fixed.snapshot->table_id,fixed.snapshot->metadata_uri}) : selectors.end();
+            const auto &key_type = build_schema[candidate.build_column].type;
             const bool matching_field = selector != selectors.end() && target_column < source->proxy.schema.size() &&
                 source->proxy.schema[target_column].id == selector->second.field_id &&
-                build_schema[candidate.build_column].type.kind == TypeKind::BigInt;
+                source->proxy.schema[target_column].type == key_type &&
+                (key_type.kind == TypeKind::BigInt || key_type.kind == TypeKind::Integer);
             // Require this exact build port to be the ordinary broadcast input
             // of every task whose file selection could change.
             const bool consumes_build = matching_field && std::all_of(stage->tasks.begin(),stage->tasks.end(),[&](const auto &task) {

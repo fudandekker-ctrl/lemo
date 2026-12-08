@@ -1699,6 +1699,19 @@ void run_left_join(const Directory &directory,unsigned existence=0,bool broadcas
         check(compile_join(probe, right, true, options).execution.partition_pruning.empty(),
             "LeftAnti must retain rows without broadcast matches");
         options.existence = 0;
+        const auto integer_probe_file = directory.path/"integer-prune-probe.parquet";
+        const auto integer_build_file = directory.path/"integer-prune-build.parquet";
+        oracle.query("COPY (SELECT key::INTEGER key,value FROM read_parquet("+sql_string(a.string())+")) TO "+
+            sql_string(integer_probe_file.string())+" (FORMAT PARQUET)");
+        oracle.query("COPY (SELECT key::INTEGER key,value FROM read_parquet("+sql_string(cfile.string())+")) TO "+
+            sql_string(integer_build_file.string())+" (FORMAT PARQUET)");
+        auto integer_probe = discover_parquet_table({integer_probe_file});
+        integer_probe.snapshot = probe.snapshot;
+        const auto integer_build = discover_parquet_table({integer_build_file});
+        const auto integer_pruning = compile_join(integer_probe, integer_build, true, options);
+        check(integer_pruning.execution.partition_pruning.size() == 1 &&
+            integer_pruning.execution.partition_pruning.front().field == integer_probe.schema.front().id,
+            "same-type INTEGER broadcast keys must qualify for identity partition pruning");
         options.outer = true;
         check(compile_join(probe, right, true, options).execution.partition_pruning.empty(),
             "a preserved LeftOuter probe cannot be pruned from broadcast membership");
