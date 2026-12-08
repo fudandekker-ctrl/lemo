@@ -1689,6 +1689,16 @@ void run_left_join(const Directory &directory,unsigned existence=0,bool broadcas
         check(candidates.front().scan_stage == eligible.execution.query.result_stage &&
             candidates.front().build_stage != candidates.front().scan_stage,
             "partition pruning must read the existing broadcast before dispatching the probe");
+        options.existence = 1;
+        const auto semi = compile_join(probe, right, true, options);
+        check(semi.execution.partition_pruning.size() == 1 &&
+            semi.execution.partition_pruning.front().field == probe.schema.front().id &&
+            semi.execution.partition_pruning.front().scan_stage == semi.execution.query.result_stage,
+            "LeftSemi must prune the fixed stream using its selected broadcast");
+        options.existence = 2;
+        check(compile_join(probe, right, true, options).execution.partition_pruning.empty(),
+            "LeftAnti must retain rows without broadcast matches");
+        options.existence = 0;
         options.outer = true;
         check(compile_join(probe, right, true, options).execution.partition_pruning.empty(),
             "a preserved LeftOuter probe cannot be pruned from broadcast membership");

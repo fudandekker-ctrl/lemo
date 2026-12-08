@@ -8,6 +8,7 @@
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/joins/broadcast_hash_join_exec.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/optimizer/join_selection_helper.hpp"
 #include "lemo/plan/broadcast_coverage.hpp"
 #include "lemo/rdd/shuffle_dependency.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
@@ -39,7 +40,11 @@ std::vector<NativeBroadcastPartitionPruning> broadcast_partition_pruning(
         const auto join = access.cast<const NativeBroadcastJoinPlanningRDD>(region.boundary);
         if (!join || region.root != region.boundary || join->is_nested_loop() || join->has_computed_keys()) continue;
         const auto actual = access.cast<const e::joins::BroadcastHashJoinExec>(join->region());
-        if (!actual || !access.cast<const c::Inner>(actual->join_type())) continue;
+        if (!actual) continue;
+        const bool prune_probe = join->sides().stream_index == 0
+            ? c::JoinSelectionHelper::can_prune_left(actual->join_type())
+            : c::JoinSelectionHelper::can_prune_right(actual->join_type());
+        if (!prune_probe) continue;
         const auto probe_keys = join->key_ordinals(false);
         const auto build_keys = join->key_ordinals(true);
         if (probe_keys.size() != 1 || build_keys.size() != 1) continue;
