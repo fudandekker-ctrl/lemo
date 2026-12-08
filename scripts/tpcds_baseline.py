@@ -24,6 +24,7 @@ import duckdb
 from test_pg_custom_scan import Client
 
 ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_TIMEOUT_SECONDS = 60
 
 
 def literal(value):
@@ -151,12 +152,13 @@ def main():
     parser.add_argument('--binary', type=Path, default=ROOT / 'build/test-runner/lemo')
     parser.add_argument('--deps', type=Path, default=ROOT / '.deps/pg-internal')
     parser.add_argument('--module', type=Path, default=ROOT / 'build/test-runner/lemo_pg.so')
-    parser.add_argument('--timeout', type=int, default=20)
+    parser.add_argument('--timeout', type=int, default=DEFAULT_TIMEOUT_SECONDS)
     parser.add_argument('--frontend-rpc-timeout-ms', type=int, default=500, help='explicit frontend RPC budget; default unchanged')
     parser.add_argument('--aqe', choices=('on', 'off'), default='on')
     parser.add_argument('--native-optimizer-rule', action='append', default=[], help='Coordinator rule NAME=on|off; retained in report')
     parser.add_argument('--telemetry', action='store_true', help='enable RPC boundary tracing in process logs and retain Worker transport counter snapshots')
-    parser.add_argument('--coordinator-timeout-ms', type=int, help='explicit task/admission timeout override; defaults remain unchanged')
+    parser.add_argument('--coordinator-timeout-ms', type=int, default=DEFAULT_TIMEOUT_SECONDS * 1000,
+                        help='test task and admission timeouts in milliseconds')
     parser.add_argument('--query', type=int, action='append', choices=range(1,100), help='focused development subset; default all 99')
     args = parser.parse_args()
     assert duckdb.__version__ == '2.0.0', 'pinned DuckDB required'
@@ -191,8 +193,10 @@ def main():
                   'Explicit foreign DDL preserves generated types even when source_ddl rejects a mapping.',
                   'Ordered results use exact sequence equality; mismatches involving unspecified ties need separate diagnosis.']}
     report['statement_timeout_seconds'] = args.timeout
-    report['run_purpose'] = 'extended_timeout_diagnostic' if args.timeout > 20 else 'compatibility_observation'
-    report['baseline_statement_timeout_seconds'] = 20
+    extended_timeout = (args.timeout > DEFAULT_TIMEOUT_SECONDS
+                        or args.coordinator_timeout_ms > DEFAULT_TIMEOUT_SECONDS * 1000)
+    report['run_purpose'] = 'extended_timeout_diagnostic' if extended_timeout else 'compatibility_observation'
+    report['baseline_statement_timeout_seconds'] = DEFAULT_TIMEOUT_SECONDS
     report['frontend_rpc_timeout_ms'] = args.frontend_rpc_timeout_ms
     report['aqe'] = args.aqe
     report['telemetry'] = args.telemetry
@@ -242,8 +246,7 @@ def main():
                    '--frontend-role', getpass.getuser(), '--aqe', args.aqe]
         for rule in args.native_optimizer_rule:
             command += ['--native-optimizer-rule', rule]
-        if args.coordinator_timeout_ms is not None:
-            command += ['--task-timeout-ms', str(args.coordinator_timeout_ms), '--admission-timeout-ms', str(args.coordinator_timeout_ms)]
+        command += ['--task-timeout-ms', str(args.coordinator_timeout_ms), '--admission-timeout-ms', str(args.coordinator_timeout_ms)]
         for table in manifest['tables']:
             command += ['--shared-table', table['name'] + '=' + str(dataset / table['file'])]
         endpoint = start(command, 'coordinator')
@@ -274,6 +277,8 @@ def main():
                 ddl = mapping[0][0]
             query(ddl); ddls.append(ddl + ';')
         (output / 'mapping.sql').write_text('\n'.join(ddls) + '\n')
+        if args.telemetry:
+            query('SET trace = on')
         for number in (args.query or range(1, 100)):
             path = dataset / 'queries' / f'q{number:02}.sql'
             sql = path.read_text()

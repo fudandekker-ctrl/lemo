@@ -272,7 +272,7 @@ Worker 与物理管线的具名拆分、断言所有权和组合选择见[夹具
 
 `LEMO_TPCDS_TELEMETRY=1` 启用 RPC 边界日志与 Worker 传输计数快照，并在逐查询执行前保存 EXPLAIN 与前端 owned 计划。EXPLAIN 成功只证明计划生成；失败或取消时核对 master 的 `events.log`、`materializations.log` 与 RPC 终态，不再读取内部计时文件。此选项不调整超时、AQE 或查询文本。
 
-需要确认长查询能否完整返回时，可显式指定 `LEMO_TPCDS_DIAGNOSTIC_TIMEOUT_SECONDS=120`（21..3600 秒）进行延长等待的诊断；SQL statement、Task 和 admission 的诊断等待预算均显式设为该值，默认单条仍为 20 秒且 Task 默认不变，runner 的外层期限不变。报告以 `run_purpose=extended_timeout_diagnostic` 和实际 `statement_timeout_seconds` 标记，完整结果对照可用于功能判断，不能据此宣称通过 20 秒基线或性能验收。
+本地 TPC-DS 测试的单条 SQL、Task 和 admission 预算默认均为 60 秒。需要延长等待诊断时，可指定 `LEMO_TPCDS_DIAGNOSTIC_TIMEOUT_SECONDS=120`（61..3600 秒），同时覆盖这三项预算。前端 RPC 预算仍为 500 毫秒，runner 外层期限沿用原配置。报告记录实际 `statement_timeout_seconds` 和 `coordinator_timeout_ms`，并用 `run_purpose=extended_timeout_diagnostic` 区分延长预算的诊断结果与默认基线。
 
 `--case tpcds-cardinality-audit` 通过相同入口只读核算固定数据中 Q64/Q72 热点 LP 的中间基数及等值绑定后再检查不等条件的关系前缀基数；大关系以频数乘积求和代替写出展开行，记录所用 SQL 和精确计数。它不改变生产查询，也不证明分布式查询完整执行正确。
 

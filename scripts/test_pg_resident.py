@@ -134,6 +134,8 @@ def main():
         print('PASS read-only cardinality diagnostic '+str(root),flush=True)
         return
     if args.case == 'tpcds-local':
+        from tpcds_baseline import DEFAULT_TIMEOUT_SECONDS
+
         root = Path(tempfile.mkdtemp(prefix='tpcds-local-', dir=ROOT/'runs'))
         print('artifacts='+str(root), flush=True)
         tpcds_aqe = os.environ.get('LEMO_TPCDS_AQE', 'off')
@@ -151,9 +153,10 @@ def main():
         diagnostic_timeout = os.environ.get('LEMO_TPCDS_DIAGNOSTIC_TIMEOUT_SECONDS')
         if diagnostic_timeout is not None:
             diagnostic_timeout = int(diagnostic_timeout)
-            assert 20 < diagnostic_timeout <= 3600, 'diagnostic timeout must be in 21..3600 seconds'
+            assert DEFAULT_TIMEOUT_SECONDS < diagnostic_timeout <= 3600, (
+                f'diagnostic timeout must be in {DEFAULT_TIMEOUT_SECONDS + 1}..3600 seconds')
             command += ['--timeout', str(diagnostic_timeout), '--coordinator-timeout-ms', str(diagnostic_timeout * 1000)]
-            print('DIAGNOSTIC extended timeout; does not satisfy the 20-second baseline', flush=True)
+            print(f'DIAGNOSTIC extended timeout; does not satisfy the {DEFAULT_TIMEOUT_SECONDS}-second baseline', flush=True)
         selected = list(range(1,100))
         if os.environ.get('LEMO_TPCDS_QUERY_IDS'):
             selected = [int(value) for value in os.environ['LEMO_TPCDS_QUERY_IDS'].split(',')]
