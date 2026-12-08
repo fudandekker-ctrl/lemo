@@ -607,15 +607,21 @@ struct NetworkCoordinator::Impl {
                 const auto description=entry?entry->description:nullptr;
                 request.spec.inputs.clear();
                 std::set<uint32_t> pruned_inputs;
-                std::set<std::pair<std::string,std::string>> preferred_shuffle_workers;
-                std::set<uint32_t> mapper_inputs, pair_inputs, reducer_inputs;
-                for (const auto &port : task.input_ports)
+                ShuffleMetadataRegistry::WorkerLocations preferred_shuffle_workers;
+                std::vector<ShuffleMetadataRegistry::WorkerLocations> paired_workers;
+                std::set<uint32_t> mapper_inputs, reducer_inputs;
+                std::map<uint32_t,size_t> pair_inputs;
+                const auto *fragment=task_native_fragment(request.spec);
+                const bool hash_pairs=fragment && is_hash_partition_pair_format(fragment->format_version);
+                for (const auto &port : task.input_ports) {
                     if (port.kind == PartitionReadKind::MapRange)
                         mapper_inputs.insert(port.inputs.begin(),port.inputs.end());
-                    else if (port.kind == PartitionReadKind::PartitionPairs)
-                        pair_inputs.insert(port.inputs.begin(),port.inputs.end());
-                    else if (port.kind == PartitionReadKind::Shuffle)
+                    else if (port.kind == PartitionReadKind::PartitionPairs) {
+                        for (auto input : port.inputs) pair_inputs.emplace(input,paired_workers.size());
+                        if (hash_pairs) paired_workers.emplace_back();
+                    } else if (port.kind == PartitionReadKind::Shuffle)
                         reducer_inputs.insert(port.inputs.begin(),port.inputs.end());
+                }
                 for (const auto &selection : partition_files) {
                     const auto port = std::find_if(task.input_ports.begin(),task.input_ports.end(),[&](const auto &value) {
                         return value.kind == PartitionReadKind::Source && value.port == selection.first;
@@ -648,11 +654,15 @@ struct NetworkCoordinator::Impl {
                         const auto &read = *input.shuffle;
                         const auto &view = *shared_views.at({ref.stage_id,ref.port});
                         const auto slot=uint32_t(request.spec.inputs.size());
-                        if (mapper_inputs.count(slot) || (pair_inputs.count(slot) &&
-                                (read.map_begin || read.map_end != view.selected.size()))) {
+                        const auto pair=pair_inputs.find(slot);
+                        const bool complete=read.map_begin==0 && read.map_end==view.selected.size();
+                        if (hash_pairs && pair!=pair_inputs.end()) {
+                            auto &preferred=paired_workers.at(pair->second);
+                            if (complete) view.add_reducer_preferences(ref.partition,read.bucket_end,preferred);
+                            else view.add_mapper_preferences(read.map_begin,read.map_end,preferred);
+                        } else if (mapper_inputs.count(slot) || (pair!=pair_inputs.end() && !complete)) {
                             view.add_mapper_preferences(read.map_begin,read.map_end,preferred_shuffle_workers);
-                        } else if (reducer_inputs.count(slot) && read.map_begin == 0 &&
-                                read.map_end == view.selected.size()) {
+                        } else if (reducer_inputs.count(slot) && complete) {
                             view.add_reducer_preferences(ref.partition,read.bucket_end,preferred_shuffle_workers);
                         }
                         request.shuffle_reads.push_back({static_cast<uint32_t>(request.spec.inputs.size()),tracker,view.token,
@@ -724,6 +734,10 @@ struct NetworkCoordinator::Impl {
                     request.spec.inputs.back().range = input.range;
                         request.spec.inputs.back().parquet_read_schema=input.parquet_read_schema;
                     request.files.push_back(std::move(file));
+                }
+                if (paired_workers.size()==2) {
+                    const auto preferred=ShuffleMetadataRegistry::paired_preferences(paired_workers[0],paired_workers[1]);
+                    preferred_shuffle_workers.insert(preferred.begin(),preferred.end());
                 }
                 request.preferred_shuffle_workers.assign(preferred_shuffle_workers.begin(),preferred_shuffle_workers.end());
                 if(description) apply_shared_broadcast_description(request,description);

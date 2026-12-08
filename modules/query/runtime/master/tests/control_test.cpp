@@ -55,6 +55,14 @@ void reducer_locality_contract() {
     view.add_reducer_preferences(0,1,preferred);
     check(preferred==std::set<Location>{{"127.0.0.1:1001","a"},{"127.0.0.1:1002","b"}},
         "selected reducer locality must combine mapper bytes and include exactly 20 percent");
+    std::set<Location> partial;
+    view.add_mapper_preferences(2,4,partial);
+    check(ShuffleMetadataRegistry::paired_preferences(partial,preferred)==
+            std::set<Location>{{"127.0.0.1:1002","b"}},
+        "a Skew Join must prefer a Worker common to both selected read domains");
+    check(ShuffleMetadataRegistry::paired_preferences({{"127.0.0.1:1002","stale"}},preferred)==
+            std::set<Location>{{"127.0.0.1:1001","a"},{"127.0.0.1:1002","b"},{"127.0.0.1:1002","stale"}},
+        "disjoint Skew Join preferences must fall back to the union without matching stale incarnations");
     view.add_reducer_preferences(1,3,preferred);
     check(preferred.size()==3 && preferred.count({"127.0.0.1:1003","c"}),
         "coalesced reducer locality must use each nonempty bucket distribution");

@@ -2,6 +2,8 @@
 #include "lemo/master/output_tracker.hpp"
 #include "lemo/plan/shared_shuffle.hpp"
 #include "lemo/common/fingerprint.hpp"
+#include <algorithm>
+#include <iterator>
 #include <mutex>
 #include <iomanip>
 #include <limits>
@@ -14,12 +16,25 @@ namespace lemo {
 // the sole selection authority; a lease can never switch to a newer Attempt.
 class ShuffleMetadataRegistry {
 public:
+    using WorkerLocations = std::set<std::pair<std::string,std::string>>;
+
+    static WorkerLocations paired_preferences(const WorkerLocations &left, const WorkerLocations &right) {
+        WorkerLocations preferred;
+        std::set_intersection(left.begin(),left.end(),right.begin(),right.end(),
+            std::inserter(preferred,preferred.end()));
+        if (preferred.empty()) {
+            preferred.insert(left.begin(),left.end());
+            preferred.insert(right.begin(),right.end());
+        }
+        return preferred;
+    }
+
     struct View {
         std::string token, query;
         PlanShuffleDomains::Domain domain;
         std::vector<std::shared_ptr<const SelectedTaskOutput>> selected;
         void add_mapper_preferences(uint32_t begin, uint32_t end,
-                std::set<std::pair<std::string,std::string>> &preferred) const {
+                WorkerLocations &preferred) const {
             for (auto mapper = begin; mapper < end; ++mapper) {
                 const auto &worker = selected.at(mapper)->worker;
                 if (!worker.incarnation.empty())
@@ -27,7 +42,7 @@ public:
             }
         }
         void add_reducer_preferences(uint32_t begin, uint32_t end,
-                std::set<std::pair<std::string,std::string>> &preferred) const {
+                WorkerLocations &preferred) const {
             // Spark MapOutputTracker bounds reducer locality to small shuffle
             // domains, then uses each reducer's own distribution of bytes.
             constexpr size_t locality_limit = 1000;
