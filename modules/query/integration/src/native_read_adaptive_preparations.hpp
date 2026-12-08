@@ -55,6 +55,8 @@ public:
     std::vector<NativePreparedExchangeJob> take_jobs(execution::PlanningOwnerAccess &) const;
     std::vector<NativePreparedCacheJob> take_cache_jobs(execution::PlanningOwnerAccess &) const;
     bool completed_cache(execution::PlanningOwnerAccess &, NativePreparedCacheJob &) const;
+    void failed_cache(execution::PlanningOwnerAccess &, NativePreparedCacheJob &,
+        catalyst::PlanningFailureHandle) const;
     NativePreparedResultJob take_result(execution::PlanningOwnerAccess &) const;
     void completed(execution::PlanningOwnerAccess &, NativePreparedExchangeJob &, const PreparedExchangeOutputs &) const;
     void close(execution::PlanningOwnerAccess &, std::exception_ptr) const;

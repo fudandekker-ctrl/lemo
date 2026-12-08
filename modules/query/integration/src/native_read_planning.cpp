@@ -888,8 +888,8 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                                 try { access.borrow(exchange.submission)->deliver_ready(); } catch (...) {}
                             }
                             for (auto &cache : caches) if (!cache.settled) {
-                                try { cache.producer.failure(failure); cache.settled=true; } catch (...) {}
-                                try { access.borrow(cache.submission)->deliver_ready(); } catch (...) {}
+                                try { access.borrow(construction)->prepared_services()->failed_cache(access,cache,failure); }
+                                catch (...) { /* Preserve the actual preparation failure. */ }
                             }
                             access.borrow(construction)->prepared_services()->close(access,error);
                         });
