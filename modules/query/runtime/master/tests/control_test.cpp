@@ -13,6 +13,7 @@
 #include "lemo/compilation/table_output.hpp"
 #include "lemo/master/dispatch_fence.hpp"
 #include "lemo/master/coordinator.hpp"
+#include "lemo/master/shuffle_metadata.hpp"
 #include "lemo/transport/server.hpp"
 #include "lemo/worker/client.hpp"
 #include <filesystem>
@@ -33,6 +34,35 @@ using lemo::test::control::AsyncGate;
 using lemo::test::control::AsyncBackend;
 void check(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
 #include "offer_batch_contracts.hpp"
+void reducer_locality_contract() {
+    using Location = std::pair<std::string,std::string>;
+    ShuffleMetadataRegistry::View view;
+    view.domain.buckets = 3;
+    const auto add_map = [&](uint16_t port, std::string incarnation, uint64_t first, uint64_t second) {
+        auto selected = std::make_shared<SelectedTaskOutput>();
+        selected->worker.endpoint = {"127.0.0.1",port};
+        selected->worker.incarnation = std::move(incarnation);
+        selected->local.outputs = {{0,{},0,first},{1,{},0,second},{2,{},0,0}};
+        for (uint32_t bucket = 0; bucket < view.domain.buckets; ++bucket)
+            selected->output_indices.emplace(std::make_pair(0,bucket),bucket);
+        view.selected.push_back(std::move(selected));
+    };
+    add_map(1001,"a",41,0);
+    add_map(1001,"a",38,0);
+    add_map(1002,"b",20,0);
+    add_map(1003,"c",1,10);
+    std::set<Location> preferred;
+    view.add_reducer_preferences(0,1,preferred);
+    check(preferred==std::set<Location>{{"127.0.0.1:1001","a"},{"127.0.0.1:1002","b"}},
+        "selected reducer locality must combine mapper bytes and include exactly 20 percent");
+    view.add_reducer_preferences(1,3,preferred);
+    check(preferred.size()==3 && preferred.count({"127.0.0.1:1003","c"}),
+        "coalesced reducer locality must use each nonempty bucket distribution");
+    preferred.clear();
+    view.domain.buckets = 1000;
+    view.add_reducer_preferences(0,1,preferred);
+    check(preferred.empty(),"large reducer domains must skip locality accounting");
+}
 void async_completion_notification() {
     AsyncWorkPool pool(1);
     for (bool fail : {false, true}) {

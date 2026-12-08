@@ -1891,7 +1891,7 @@ prepared Result 按 [ShuffledRowRDD.compute](https://github.com/apache/spark/blo
 
 ### Shuffle 读取位置偏好
 
-MapRange 和分块 Join 通过[现有 Master offer 路径](../design/master.md#shuffle-process-locality)优先使用该次选中 mapper 输出所在的 Worker。远程读取仍沿用相同快照和恢复路径。运行验收待完成。
+MapRange 和分块 Join 通过[现有 Master offer 路径](../design/master.md#shuffle-process-locality)优先使用该次选中 mapper 输出所在的 Worker。完整 mapper 域的普通 reducer 读取依据各 reducer 的选中块字节分布给出偏好。远程读取仍沿用相同快照和恢复路径。运行验收待完成。
 
 <a id="aqe-prepared-scalar-reuse"></a>
 ### Prepared AQE 终端标量复用

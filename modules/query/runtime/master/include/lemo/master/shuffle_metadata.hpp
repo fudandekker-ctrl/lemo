@@ -4,6 +4,8 @@
 #include "lemo/common/fingerprint.hpp"
 #include <mutex>
 #include <iomanip>
+#include <limits>
+#include <set>
 #include <sstream>
 
 namespace lemo {
@@ -16,6 +18,31 @@ public:
         std::string token, query;
         PlanShuffleDomains::Domain domain;
         std::vector<std::shared_ptr<const SelectedTaskOutput>> selected;
+        void add_reducer_preferences(uint32_t begin, uint32_t end,
+                std::set<std::pair<std::string,std::string>> &preferred) const {
+            // Spark MapOutputTracker bounds reducer locality to small shuffle
+            // domains, then uses each reducer's own distribution of bytes.
+            constexpr size_t locality_limit = 1000;
+            constexpr double fraction = 0.2;
+            if (selected.size() >= locality_limit || domain.buckets >= locality_limit) return;
+            for (auto bucket = begin; bucket < end; ++bucket) {
+                std::map<std::pair<std::string,std::string>,uint64_t> locations;
+                uint64_t total = 0;
+                for (const auto &entry : selected) {
+                    if (entry->is_compact_empty(domain.port,bucket)) continue;
+                    const auto index = entry->output_index(domain.port,bucket);
+                    const auto bytes = entry->local.outputs.at(index).bytes;
+                    if (!bytes) continue;
+                    if (bytes > std::numeric_limits<uint64_t>::max()-total) return;
+                    total += bytes;
+                    const auto &worker = entry->worker;
+                    if (!worker.incarnation.empty())
+                        locations[{worker.endpoint.str(),worker.incarnation}] += bytes;
+                }
+                for (const auto &[location,bytes] : locations)
+                    if (double(bytes)/double(total) >= fraction) preferred.insert(location);
+            }
+        }
     };
     std::shared_ptr<const View> publish(const std::string &query,
         const PlanShuffleDomains::Domain &domain, const OutputTracker::InputSnapshot &outputs) {

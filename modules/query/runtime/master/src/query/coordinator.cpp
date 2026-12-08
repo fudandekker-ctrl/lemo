@@ -593,12 +593,14 @@ struct NetworkCoordinator::Impl {
                 request.spec.inputs.clear();
                 std::set<uint32_t> pruned_inputs;
                 std::set<std::pair<std::string,std::string>> preferred_shuffle_workers;
-                std::set<uint32_t> mapper_inputs, pair_inputs;
+                std::set<uint32_t> mapper_inputs, pair_inputs, reducer_inputs;
                 for (const auto &port : task.input_ports)
                     if (port.kind == PartitionReadKind::MapRange)
                         mapper_inputs.insert(port.inputs.begin(),port.inputs.end());
                     else if (port.kind == PartitionReadKind::PartitionPairs)
                         pair_inputs.insert(port.inputs.begin(),port.inputs.end());
+                    else if (port.kind == PartitionReadKind::Shuffle)
+                        reducer_inputs.insert(port.inputs.begin(),port.inputs.end());
                 for (const auto &selection : partition_files) {
                     const auto port = std::find_if(task.input_ports.begin(),task.input_ports.end(),[&](const auto &value) {
                         return value.kind == PartitionReadKind::Source && value.port == selection.first;
@@ -638,6 +640,9 @@ struct NetworkCoordinator::Impl {
                                 if (!worker.incarnation.empty())
                                     preferred_shuffle_workers.emplace(worker.endpoint.str(),worker.incarnation);
                             }
+                        } else if (reducer_inputs.count(slot) && read.map_begin == 0 &&
+                                read.map_end == view.selected.size()) {
+                            view.add_reducer_preferences(ref.partition,read.bucket_end,preferred_shuffle_workers);
                         }
                         request.shuffle_reads.push_back({static_cast<uint32_t>(request.spec.inputs.size()),tracker,view.token,
                             ref.stage_id,ref.port,view.domain.exchange,read.map_begin,read.map_end,ref.partition,read.bucket_end,

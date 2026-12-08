@@ -22,6 +22,7 @@ void run_control_group(const fs::path &root, const std::string &group) {
         target_binding_reservation_contract();
     }
     else if (group == "scheduling") {
+        reducer_locality_contract();
         optional_preparation_contract();
         scheduling_cycle(root / "cycle");
         offer_batch_contract();
