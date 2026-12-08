@@ -1912,6 +1912,7 @@ struct CoalescedDriverFacts {
     bool result_has_shuffled_hash=false;
     bool result_has_right_outer_build_right=false;
     bool result_has_skew_cross=false;
+    bool result_has_sorted_skew_merge=false;
     bool result_has_sort_aggregate=false;
     size_t broadcast_rejections=0;
     std::exception_ptr error;
@@ -1973,6 +1974,15 @@ public:
         facts_->result_has_skew_cross=record->stage()->plan()->exists([&](const auto &node) {
             const auto join=access.cast<const e::joins::ShuffledHashJoinExec>(node);
             return join && join->is_skew_join() && access.cast<const c::Cross>(join->join_type());
+        });
+        facts_->result_has_sorted_skew_merge=record->stage()->plan()->exists([&](const auto &node) {
+            const auto join=access.cast<const e::joins::SortMergeJoinExec>(node);
+            if (!join || !join->is_skew_join() || !access.cast<const c::Inner>(join->join_type())) return false;
+            const auto reads_below_sort=[&](auto child) {
+                const auto sort=access.cast<const e::SortExec>(child);
+                return sort && !sort->global() && access.cast<const e::adaptive::AQEShuffleReadExec>(sort->child());
+            };
+            return reads_below_sort(join->left()) && reads_below_sort(join->right());
         });
         facts_->result_has_sort_aggregate=record->stage()->plan()->exists([&](const auto &node) {
             return bool(access.cast<const e::aggregate::SortAggregateExec>(node));
@@ -3762,15 +3772,16 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
         sql_string(outer_rhs.string())+" (FORMAT PARQUET)");
     const auto outer_left=discover_parquet_table({outer_lhs});
     const auto outer_right=discover_parquet_table({outer_rhs});
-    enum class Scenario { Disabled, Installed, Rejected, LostBlock, DynamicOff, DynamicHash, DynamicRight, Cross, SkewLeftOuter, SkewRightOuter };
+    enum class Scenario { Disabled, Installed, Rejected, LostBlock, DynamicOff, DynamicHash, DynamicRight, Cross, SkewLeftOuter, SkewRightOuter, SkewMerge };
     for (const auto scenario : {Scenario::Disabled,Scenario::Installed,Scenario::Rejected,Scenario::LostBlock,
             Scenario::DynamicOff,Scenario::DynamicHash,Scenario::DynamicRight,Scenario::Cross,
-            Scenario::SkewLeftOuter,Scenario::SkewRightOuter}) {
+            Scenario::SkewLeftOuter,Scenario::SkewRightOuter,Scenario::SkewMerge}) {
         const bool cross=scenario==Scenario::Cross;
         const bool skew_left_outer=scenario==Scenario::SkewLeftOuter;
         const bool skew_right_outer=scenario==Scenario::SkewRightOuter;
         const bool skew_outer=skew_left_outer || skew_right_outer;
-        const bool installed=scenario==Scenario::Installed || scenario==Scenario::LostBlock || cross || skew_outer;
+        const bool skew_merge=scenario==Scenario::SkewMerge;
+        const bool installed=scenario==Scenario::Installed || scenario==Scenario::LostBlock || cross || skew_outer || skew_merge;
         const bool dynamic_right=scenario==Scenario::DynamicRight;
         const bool dynamic=scenario==Scenario::DynamicOff || scenario==Scenario::DynamicHash || dynamic_right;
         const bool dynamic_hash=scenario==Scenario::DynamicHash || dynamic_right;
@@ -3830,17 +3841,17 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
             value.source_coalesced_aqe=true;
             auto &join=value.session.planner.join_selection.join_selection;
             join.testing=!dynamic;
-            join.force_apply_shuffled_hash_join=dynamic?"false":"true";
+            join.force_apply_shuffled_hash_join=(dynamic || skew_merge)?"false":"true";
             join.prefer_sort_merge_join=true;
             join.auto_broadcast_join_threshold=-1;join.num_shuffle_partitions=4;
             value.session.preparations.requirements.num_shuffle_partitions=4;
             value.session.preparations.requirements.default_num_shuffle_partitions=4;
-            value.decorate_source_revision=[facts,dynamic,cross](NativeAdaptiveRevisionDriverFactory next) {
-                return [facts,dynamic,cross,next=std::move(next)](e::PlanningOwnerAccess &access,auto controller,auto base) {
+            value.decorate_source_revision=[facts,dynamic,cross,skew_merge](NativeAdaptiveRevisionDriverFactory next) {
+                return [facts,dynamic,cross,skew_merge,next=std::move(next)](e::PlanningOwnerAccess &access,auto controller,auto base) {
                     facts->result_stage=base->plan().result_stage;
-                    if (dynamic) check(controller->input_plan()->exists([&](const auto &node) {
+                    if (dynamic || skew_merge) check(controller->input_plan()->exists([&](const auto &node) {
                         return bool(access.cast<const e::joins::SortMergeJoinExec>(node));
-                    }),"dynamic Join must begin with an actual SortMergeJoin");
+                    }),"scenario must begin with an actual SortMergeJoin");
                     if (cross) check(controller->input_plan()->exists([&](const auto &node) {
                         const auto join=access.cast<const e::joins::ShuffledHashJoinExec>(node);
                         return join && access.cast<const c::Cross>(join->join_type());
@@ -3853,7 +3864,7 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
         std::optional<TaskIdentity> removed;
         SchedulingHooks hooks;
         hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &consumer) {
-            if ((scenario!=Scenario::LostBlock && !dynamic_right && !skew_outer) || removed || consumer.stage_id!=facts->result_stage) return true;
+            if ((scenario!=Scenario::LostBlock && !dynamic_right && !skew_outer && !skew_merge) || removed || consumer.stage_id!=facts->result_stage) return true;
             check(bool(facts->admitted),"missing installed Skew Join");
             const auto &plan=facts->admitted->plan();
             const auto stage=std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &value) {
@@ -3944,9 +3955,22 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
         const auto terminal=std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &value) {
             return value.id==plan.result_stage;
         });
-        const auto format=skew_left_outer?left_outer_skew_join_format:skew_right_outer?right_outer_skew_join_format:27u;
+        const auto format=skew_left_outer?left_outer_skew_join_format:skew_right_outer?right_outer_skew_join_format:skew_merge?ordered_inner_skew_join_format:27u;
         check(terminal!=plan.stages.end() && terminal->native_fragment && terminal->native_fragment->format_version==format &&
             terminal->tasks.size()==(skew_outer?6U:12U),"Skew Join installed the wrong format or pair count");
+        if (skew_merge) {
+            check(facts->result_has_sorted_skew_merge && !facts->result_has_shuffled_hash &&
+                facts->admitted->task_base(terminal->id,0)->required_protocol()==ordered_inner_skew_join_task_protocol,
+                "ordered Skew Join must submit SMJ with both local sorts and require the new Worker capability");
+            auto invalid=plan;
+            auto &stage=invalid.stages.at(size_t(terminal-plan.stages.begin()));
+            stage.native_variants.push_back(*stage.native_fragment);
+            stage.native_fragment->format_version=65;
+            stage.native_fragment->partition_pairs=false;
+            stage.checked_computations.clear();
+            for (auto &task : stage.tasks) task.native_variant=1;
+            rejects([&] { (void)validate_plan(invalid); });
+        }
         const auto split=[](const PlanInput &input) {
             return input.shuffle && input.shuffle->map_end==input.shuffle->map_begin+1;
         };
@@ -3972,7 +3996,7 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
                 return task.inputs.size()==2 && split(task.inputs[0]) && split(task.inputs[1]);
             })==9,"both sides of the hot reducer must split");
         }
-        if (scenario==Scenario::LostBlock || skew_outer) check(removed &&
+        if (scenario==Scenario::LostBlock || skew_outer || skew_merge) check(removed &&
             std::find(facts->invalidated.begin(),facts->invalidated.end(),*removed)!=facts->invalidated.end(),
             "the same installed skew Result must recover a consumed block");
     }

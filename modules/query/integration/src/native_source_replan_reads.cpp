@@ -83,7 +83,7 @@ void NativeSourceReplanCompilation::replay_skew_join_reads(NativeSourceReplanPre
     });
     if (inputs_.size()!=2 || stage==base.stages.end() || stage->tasks.empty() || stage->table_output ||
             !stage->exchanges.empty() || !stage->native_fragment || !stage->native_variants.empty() ||
-            stage->native_fragment->format_version!=2 ||
+            stage->native_fragment->format_version!=(format==ordered_inner_skew_join_format ? 65u : 2u) ||
             stage->native_fragment->partitioning.scope!=NativePartitionScope::HashJoin ||
             !stage->native_fragment->output_lineage.empty() ||
             std::find(prefix.revised_.begin(),prefix.revised_.end(),stage->id)==prefix.revised_.end())
@@ -264,7 +264,7 @@ void NativeSourceReplanCompilation::replay_reads(execution::PlanningOwnerAccess 
     require(prefix.base_==base_ && prefix.definition_ && prefix.native_job_ && !prefix.read_specs_replayed_,
         "source read replay requires its unconsumed actual prefix");
     if (const auto join=terminal_source_skew_join(access,candidate(access))) {
-        replay_skew_join_reads(prefix,terminal_skew_hash_join_format(access,*join));
+        replay_skew_join_reads(prefix,terminal_skew_join_format(access,join));
         validate_current_inputs(access);
         prefix.read_specs_replayed_=true;
         return;

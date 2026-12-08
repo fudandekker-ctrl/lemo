@@ -259,7 +259,13 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             actual_partition = nested_loop_contract(*root,*fragment.partitioning->broadcast,fragment.extended_nested_loop,
                 fragment.left_build_nested_loop);
         }else require(!fragment.partitioning || !fragment.partitioning->broadcast,"native Broadcast roles on other scope");
-        if(fragment.partition_pairs) {
+        if (fragment.partition_pairs && fragment.ordered_join) {
+            // ordered_join_contract proved the actual INNER and both local sorts above.
+            require(!fragment.ordered_left_join && !fragment.ordered_existence_join && !fragment.ordered_outer_join &&
+                fragment.outer_skew_join==NativeOuterSkewJoin::None && actual_partition.scope==NativePartitionScope::HashJoin &&
+                actual_partition.keys.size()==2 && fragment.output_lineage.empty(),
+                "ordered Skew Join requires an isolated single-key Inner contract");
+        } else if(fragment.partition_pairs) {
             auto *join=root.get();
             while((join->type==d::LogicalOperatorType::LOGICAL_PROJECTION || join->type==d::LogicalOperatorType::LOGICAL_FILTER) && join->children.size()==1)join=join->children.front().get();
             if(actual_partition.scope==NativePartitionScope::PartitionedNestedLoopJoin) {

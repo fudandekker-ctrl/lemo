@@ -6,7 +6,8 @@
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/execution/query_execution_errors.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
-#include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
+#include "lemo/execution/joins/sort_merge_join_exec.hpp"
+#include "lemo/execution/sort_exec.hpp"
 #include "lemo/catalyst/expressions/named_expression.hpp"
 #include "lemo/protocol/native_fragment.hpp"
 #include <algorithm>
@@ -31,14 +32,21 @@ e::SparkPlan::Ptr terminal_row_local_input(e::PlanningOwnerAccess &access,e::Spa
     return plan;
 }
 
-e::PlanningBorrow<const e::joins::ShuffledHashJoinExec> terminal_source_skew_join(
+e::PlanningBorrow<const e::joins::ShuffledJoin> terminal_source_skew_join(
         e::PlanningOwnerAccess &access,e::SparkPlan::Ptr plan) {
-    const auto join=access.cast<const e::joins::ShuffledHashJoinExec>(terminal_row_local_input(access,plan));
-    return join && join->is_skew_join() ? join : e::PlanningBorrow<const e::joins::ShuffledHashJoinExec>{};
+    const auto join=access.cast<const e::joins::ShuffledJoin>(terminal_row_local_input(access,plan));
+    return join && join->is_skew_join() ? join : e::PlanningBorrow<const e::joins::ShuffledJoin>{};
 }
 
-uint32_t terminal_skew_hash_join_format(e::PlanningOwnerAccess &access,const e::joins::ShuffledHashJoinExec &join) {
-    const auto type=join.join_type();
+e::SparkPlan::Ptr terminal_skew_join_read(e::PlanningOwnerAccess &access,e::SparkPlan::Ptr child,bool ordered) {
+    if (!ordered) return child;
+    const auto sort=access.cast<const e::SortExec>(child);
+    return sort && !sort->global() ? sort->child() : e::SparkPlan::Ptr{};
+}
+
+uint32_t terminal_skew_join_format(e::PlanningOwnerAccess &access,e::PlanningBorrow<const e::joins::ShuffledJoin> join) {
+    if (access.cast<const e::joins::SortMergeJoinExec>(join)) return ordered_inner_skew_join_format;
+    const auto type=join->join_type();
     if (access.cast<const catalyst::LeftOuter>(type)) return left_outer_skew_join_format;
     if (access.cast<const catalyst::RightOuter>(type)) return right_outer_skew_join_format;
     return 27;

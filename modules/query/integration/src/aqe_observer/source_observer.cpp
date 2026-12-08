@@ -818,10 +818,11 @@ public:
         };
         if (const auto skew_join=terminal_source_skew_join(access,result->plan())) {
             nd::require(terminal!=installed.stages.end() && terminal->native_fragment && terminal->native_fragment->partition_pairs &&
-                terminal->native_fragment->format_version==terminal_skew_hash_join_format(access,*skew_join),
+                terminal->native_fragment->format_version==terminal_skew_join_format(access,skew_join),
                 "source Skew Join changed its installed computation");
-            certify_read(skew_join->left(),0,PartitionReadKind::PartitionPairs);
-            certify_read(skew_join->right(),1,PartitionReadKind::PartitionPairs);
+            const bool ordered=terminal->native_fragment->format_version==ordered_inner_skew_join_format;
+            certify_read(terminal_skew_join_read(access,skew_join->left(),ordered),0,PartitionReadKind::PartitionPairs);
+            certify_read(terminal_skew_join_read(access,skew_join->right(),ordered),1,PartitionReadKind::PartitionPairs);
         } else if (source_graph_ && access.local(admitted_result_)!=record) {
             const auto input=terminal_row_local_input(access,result->plan());
             const auto read=access.cast<const aq::AQEShuffleReadExec>(input);

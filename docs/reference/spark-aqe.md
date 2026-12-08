@@ -1886,9 +1886,9 @@ NativeSourceReplanPrefix.registry_bindings 只在原规划 owner 借用这些见
 prepared Result 按 [ShuffledRowRDD.compute](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/ShuffledRowRDD.scala#L192) 将规格转为原 Shuffle 坐标，再按坐标证明覆盖并生成现有 Task 输入。一份规格生成一个 Result 分区，普通和热点桶的所有非空 mapper × reducer 单元恰好覆盖一次。既有调度处理块失效与精确补算。这条路径沿用现有 Stage、协议和状态权威。现有网络夹具添加选中 PartialReducer 时的 Task 数、矩形和结果袋断言，有键场景覆盖 Exchange 专属 advisory 大小、NULL 和重复键。无键 Filter 场景覆盖同一 advisory 覆盖后仍保留普通读桶与拆分桶，并由 DuckDB 对照过滤后的结果袋。未编译或运行。
 
 <a id="aqe-terminal-skew-join"></a>
-### 终端单键 ShuffledHashJoin 热点拆分
+### 终端单键 Shuffle Join 热点拆分
 
-固定 Spark 4.0.1 的 [OptimizeSkewedJoin](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/OptimizeSkewedJoin.scala#L58) 按侧判断热点，配对同一 reducer 的左右规格。Lemo 由现有 source 规则选择规格，安装时证明整个 mapper 对的覆盖，保留原规格顺序和原 Hash producer 身份。准入终端单等值键 Inner/Cross、LEFT OUTER 和 RIGHT OUTER SHJ，以及能编入同一 HashJoin fragment 的确定性 Project／Filter。SortMergeJoin、其他 Join 类型和 Join 下游的 Shuffle 消费继续留在原路径。
+固定 Spark 4.0.1 的 [OptimizeSkewedJoin](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/OptimizeSkewedJoin.scala#L58) 按侧判断热点，配对同一 reducer 的左右规格。Lemo 由现有 source 规则选择规格，安装时证明整个 mapper 对的覆盖，保留原规格顺序和原 Hash producer 身份。准入终端单等值键 Inner/Cross、LEFT OUTER 和 RIGHT OUTER SHJ，以及能编入同一 HashJoin fragment 的确定性 Project／Filter。单键 Inner SMJ 也可安装配对读域。其他 Join 类型和 Join 下游的 Shuffle 消费继续留在原路径。
 
 [Source replay](../../modules/query/integration/src/native_source_replan_reads.cpp) 对 Inner/Cross 使用现有 format27／Task37 和 PartitionPairs。安装仍走 source graph 的选中输出栅栏，拒绝时执行原计划。Result 提交时逐对核对 source 规格和已安装读取，读取丢失继续由现有 DAG 补算。网络夹具加入规则关闭、实际安装、拒绝安装和选中块丢失四个场景，用独立 DuckDB 比对结果袋和检查双侧拆分数量。未编译或运行。
 
@@ -1898,6 +1898,10 @@ prepared Result 按 [ShuffledRowRDD.compute](https://github.com/apache/spark/blo
 LEFT OUTER 只拆左侧，RIGHT OUTER 只拆右侧。每个 Task 读取同一 reducer 的完整非保留侧，Master 在安装时核对这一约束和两侧 mapper 配对的完整覆盖。两种 Join 分别用 fragment 103／104 标明保留侧，均要求 Worker 支持 Task115。Worker 恢复原生 fragment 时核对实际 DuckDB Join 类型。Result 提交仍核对已安装读域，选中块丢失沿原 DAG 恢复。固定 Spark 4.0.1 的实现和测试分别覆盖拆分资格及配对、两种外连接的拆分数量及结果袋。[OptimizeSkewedJoin.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/OptimizeSkewedJoin.scala#L77) · [AdaptiveQueryExecSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala#L766)
 
 Lemo 网络夹具增加两种外连接的场景，检查非保留侧完整读取、反向声明拒绝、残余条件下的未匹配行和选中块恢复。结果袋使用独立 DuckDB SQL 对照。未编译或运行。
+
+终端 Inner SMJ 同样按 reducer 和左右 mapper 范围生成配对。Source 保留两侧原局部 Sort，Worker 用现有 ordered Join 契约核对真实 Inner、输入排序键和输出排序，Task116 的 fragment 105 只允许终端配对。固定 Spark 4.0.1 在原两侧 Sort 下替换 Shuffle reader，验证 requirements 后采用候选。[OptimizeSkewedJoin.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/OptimizeSkewedJoin.scala#L178) · [AdaptiveQueryExecSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala#L766)
+
+网络夹具增加实际 SMJ 起步的双侧热点、选中块丢失和独立结果袋对照，并检查提交的物理计划仍持有两侧 Sort。未编译或运行。
 
 ### Shuffle 读取位置偏好
 

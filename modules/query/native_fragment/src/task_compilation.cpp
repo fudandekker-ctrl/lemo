@@ -278,7 +278,7 @@ static NativeTaskFragment assemble_native_task_fragment(const NativeFragment &fr
         throw std::invalid_argument("ordered existence requires one exact type qualification");
     if(fragment.ordered_outer_join && (!fragment.ordered_join || fragment.ordered_left_join || fragment.ordered_existence_join || fragment.ordered_outer_join>2))
         throw std::invalid_argument("ordered outer requires one exact SMJ type qualification");
-    if(fragment.ordered_join) {result.format_version=!fragment.output_lineage.empty()?ordered_inner_join_lineage_format:fragment.ordered_outer_join?91+fragment.ordered_outer_join:fragment.ordered_existence_join==3?ordered_mark_join_format:fragment.ordered_existence_join?75+fragment.ordered_existence_join:fragment.ordered_left_join?72:65;result.join_keys=true;}
+    if(fragment.ordered_join) {result.format_version=fragment.partition_pairs?ordered_inner_skew_join_format:!fragment.output_lineage.empty()?ordered_inner_join_lineage_format:fragment.ordered_outer_join?91+fragment.ordered_outer_join:fragment.ordered_existence_join==3?ordered_mark_join_format:fragment.ordered_existence_join?75+fragment.ordered_existence_join:fragment.ordered_left_join?72:65;result.join_keys=true;}
     if(fragment.local_sort_lineage) {result.format_version=66;result.state_codec=fragment.state_codec;}
     if(fragment.expand) {result.format_version=82;}
     if(fragment.merge_rows) {result.format_version=100;}

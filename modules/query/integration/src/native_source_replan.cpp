@@ -11,6 +11,7 @@
 #include "lemo/execution/exchange/exchange.hpp"
 #include "lemo/execution/exchange/broadcast_exchange_exec.hpp"
 #include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
+#include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/native_preparations.hpp"
 #include "lemo/execution/sql_execution_rdd.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
@@ -179,10 +180,12 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
                     require(children.size()==1,"source metrics normalization lost its unary input");
                     result=collector->with_native_input(children[0]);
                     metrics.push_back({access.export_root(node),access.export_root(result)});
-                } else if (const auto join=access.cast<const e::joins::ShuffledHashJoinExec>(node);
+                } else if (const auto join=access.cast<const e::joins::ShuffledJoin>(node);
                         join && join->is_skew_join()) {
-                    const auto left=access.cast<const a::AQEShuffleReadExec>(join->left());
-                    const auto right=access.cast<const a::AQEShuffleReadExec>(join->right());
+                    const auto merge=access.cast<const e::joins::SortMergeJoinExec>(join);
+                    const auto hash=access.cast<const e::joins::ShuffledHashJoinExec>(join);
+                    const auto left=access.cast<const a::AQEShuffleReadExec>(terminal_skew_join_read(access,join->left(),bool(merge)));
+                    const auto right=access.cast<const a::AQEShuffleReadExec>(terminal_skew_join_read(access,join->right(),bool(merge)));
                     const auto supported_read=[&](e::PlanningBorrow<const a::AQEShuffleReadExec> read) {
                         if (!read || read->partition_specs().size()>4096) return false;
                         const auto stage=access.cast<const a::ShuffleQueryStageExec>(read->child());
@@ -192,16 +195,19 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
                                     dynamic_cast<const e::CoalescedPartitionSpec *>(spec.get());
                             });
                     };
+                    const auto type=join->join_type();
+                    const bool supported_type=merge ? bool(access.cast<const c::Inner>(type)) :
+                        hash && (access.cast<const c::InnerLike>(type) || access.cast<const c::LeftOuter>(type) ||
+                            access.cast<const c::RightOuter>(type));
                     if (join!=terminal_source_skew_join(access,candidate) || !supported_read(left) || !supported_read(right) ||
-                            !(access.cast<const c::InnerLike>(join->join_type()) ||
-                                access.cast<const c::LeftOuter>(join->join_type()) ||
-                                access.cast<const c::RightOuter>(join->join_type())) ||
+                            !supported_type ||
                             join->left_keys().size()!=1 || join->right_keys().size()!=1 ||
                             (!left->has_skewed_partition() && !right->has_skewed_partition()))
-                        throw e::UnsupportedQueryExecutionPath("native source skew replay requires a terminal single-key Inner/Cross/LeftOuter/RightOuter SHJ");
+                        throw e::UnsupportedQueryExecutionPath("native source skew replay requires an eligible terminal single-key shuffled Join");
                     // Compile the same local Join against the ordinary cut.
                     // Prefix replay must certify and install the selected pair layout.
-                    result=join->with_skew_join_children(children.at(0),children.at(1),false);
+                    if (merge) result=merge->with_skew_join_children(children.at(0),children.at(1),false);
+                    else result=hash->with_skew_join_children(children.at(0),children.at(1),false);
                 } else result=changed?node->make_copy(std::move(children)):node;
             }
         }

@@ -247,14 +247,14 @@ template<class Plan,class Stage> void validate_shared_partition_pairs(const Plan
 template<class Plan,class Stage> void validate_partition_pairs(const Plan &plan, const Stage &stage, const PlanShuffleDomains &shared, bool selected_domain) {
     const auto format=stage.native_fragment->format_version;
     const bool selected_cartesian=selected_domain && format==53;
-    if (is_outer_skew_join_format(format))
+    if (is_terminal_skew_join_format(format))
         require(stage.id==plan.result_stage && !stage.table_output && stage.exchanges.empty() &&
-            !selected_domain,"outer Skew Join requires an isolated Result stage");
+            !selected_domain,"terminal Skew Join requires an isolated Result stage");
     if (std::any_of(stage.tasks.begin(),stage.tasks.end(),[](const auto &task) {
         return std::any_of(task.inputs.begin(),task.inputs.end(),[](const auto &input) {return bool(input.shuffle);});
     })) {validate_shared_partition_pairs(plan,stage,shared,selected_cartesian);return;}
     const auto &fragment=*stage.native_fragment;
-    require(!is_outer_skew_join_format(format),"outer Skew Join requires shared partition pairs");
+    require(!is_terminal_skew_join_format(format),"terminal Skew Join requires shared partition pairs");
     if(fragment.format_version==53) {
         require(fragment.partition_pairs && stage.native_variants.empty() && !stage.tasks.empty(),"unqualified Cartesian pairs");
         using Ref=std::tuple<uint32_t,uint32_t,uint32_t,uint32_t>;
@@ -895,6 +895,8 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
         uint32_t checked_variant=0;
         for (const auto &variant : stage.native_variants) {
             (void)checked_stage_computation(stage,++checked_variant);
+            require(!is_terminal_skew_join_format(variant.format_version),
+                "terminal Skew Join requires one stage-wide computation");
             require(variant.output_schema == stage.native_fragment->output_schema &&
                 variant.partitioning.scope != NativePartitionScope::Single,
                 "native variant changes output or complete-domain task scope");
