@@ -17,6 +17,7 @@
 
 #include "lemo/execution/adaptive/dynamic_join_selection.hpp"
 #include "lemo/execution/adaptive/logical_query_stage.hpp"
+#include "lemo/execution/adaptive/optimize_shuffle_with_local_read.hpp"
 #include "lemo/execution/adaptive/query_stage_exec.hpp"
 #include "lemo/catalyst/optimizer/join_selection_helper.hpp"
 #include <algorithm>
@@ -26,7 +27,8 @@ namespace {
 std::shared_ptr<const MapOutputStatistics> published_map_stats(const c::LogicalPlan::Ptr &plan) {
     auto access = c::CurrentAccess::get();
     const auto logical = access.cast<const LogicalQueryStage>(plan);
-    const auto stage = logical ? access.cast<const ShuffleQueryStageExec>(logical->physical_spark_plan())
+    const auto stage = logical ? access.cast<const ShuffleQueryStageExec>(
+        OptimizeShuffleWithLocalRead::probe_shuffle_input(logical->physical_spark_plan()))
         : PlanningBorrow<const ShuffleQueryStageExec>{};
     return stage && stage->is_materialized() ? stage->map_stats() : nullptr;
 }

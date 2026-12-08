@@ -509,8 +509,8 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::sort_merge_joi
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffled_hash_join(
         e::PlanningBorrow<const e::joins::ShuffledHashJoinExec> node, BatchRDDPtr left, BatchRDDPtr right) const {
     auto access = e::CurrentAccess::get();
-    auto l = access.cast<const NativeShuffledPlanningRDD>(left);
-    auto r = access.cast<const NativeShuffledPlanningRDD>(right);
+    auto l = access.cast<const NativeBatchPlanningRDD>(left);
+    auto r = access.cast<const NativeBatchPlanningRDD>(right);
     node=actual_input_regions(node,{l,r});
     require(node && l && r && l->context() == context() && r->context() == context() &&
         l->services() == services() && r->services() == services(), "native Join backend requires actual same-query Hash Shuffle RDDs");

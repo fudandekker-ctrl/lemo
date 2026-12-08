@@ -3353,8 +3353,10 @@ std::unique_ptr<NativeReadPlanningApplication> join_fixture_application(
     return std::make_unique<NativeReadPlanningApplication>(runtime,context,host,std::move(roots));
 }
 
+enum class BroadcastReplanSelection { All, ProjectedProbe, Demotion };
+
 void source_broadcast_join_replan(const Directory &directory,const TableDefinition &fixed,
-        const std::string &source,const std::vector<Endpoint> &workers,bool projected_probe_only=false) {
+        const std::string &source,const std::vector<Endpoint> &workers,BroadcastReplanSelection selection=BroadcastReplanSelection::All) {
     DuckDBExecutor oracle((directory.path/"broadcast-join-oracle").string());
     const auto probe_file=directory.path/"broadcast-join-probe.parquet";
     oracle.query("COPY (SELECT range%127 AS key,range AS value FROM range(4096)) TO "+
@@ -3365,7 +3367,8 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         sql_string(miss_file.string())+" (FORMAT PARQUET)");
     const auto miss=discover_parquet_table({miss_file});
     const auto local_probe=discover_parquet_table({probe_file,probe_file});
-    const auto modes=projected_probe_only ? std::vector<int>{8,9} :
+    const auto modes=selection==BroadcastReplanSelection::ProjectedProbe ? std::vector<int>{8,9} :
+        selection==BroadcastReplanSelection::Demotion ? std::vector<int>{10,11} :
         std::vector<int>{0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18};
     for(int mode : modes) {
         const bool demote=mode==10 || mode==11, prefer_hash=mode==11;
@@ -3626,9 +3629,20 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
                 return nonempty>0 && nonempty<3 && bytes<=4096;
             });
             check(sparse==1,"broadcast demotion fixture needs a sparse, otherwise broadcast-eligible build");
-            check(facts->result_has_shuffled_hash==prefer_hash &&
-                    facts->graph_installations.size()==size_t(prefer_hash) && facts->submitted==1,
+            check(facts->result_has_shuffled_hash==prefer_hash && facts->submitted==1 &&
+                    (!prefer_hash || !facts->graph_installations.empty()),
                 "sparse build must stay shuffled, with SHJ only when the local map threshold qualifies");
+            // Replanning can rebind the Result's projections without changing either Shuffle producer.
+            for (const auto &revision : facts->graph_installations) {
+                const auto &stages=revision->plan().stages;
+                check(stages.size()==execution.query.stages.size(),"broadcast demotion changed the Stage domain");
+                for (const auto &stage : execution.query.stages) {
+                    if (stage.id==execution.query.result_stage) continue;
+                    check(std::any_of(stages.begin(),stages.end(),[&](const auto &retained) {
+                        return retained.id==stage.id && plan_comparison_detail::Comparison::same(retained,stage);
+                    }),"broadcast demotion changed an existing Shuffle producer");
+                }
+            }
         }
         if (installed) {
             check(facts->admitted &&
@@ -4026,7 +4040,7 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
 }
 
 void run(const Directory &directory,bool source_graph_only=false,bool graph_loss=false,bool shared_graph_loss=false,
-        bool projected_probe_only=false) {
+        BroadcastReplanSelection broadcast_selection=BroadcastReplanSelection::All) {
     auto planning_heap = std::make_unique<e::PlanningHeapHost>();
     auto planning_owner = planning_heap->dispatcher();
     rejects([&] { make_native_shuffle_query_stage_observer({}, planning_owner); });
@@ -4042,8 +4056,8 @@ void run(const Directory &directory,bool source_graph_only=false,bool graph_loss
         WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"graph-worker-a");first.start();
         WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"graph-worker-b");second.start();
         const std::vector<Endpoint> workers{first.endpoint(),second.endpoint()};
-        if (projected_probe_only) {
-            source_broadcast_join_replan(directory,fixed,source,workers,true);
+        if (broadcast_selection!=BroadcastReplanSelection::All) {
+            source_broadcast_join_replan(directory,fixed,source,workers,broadcast_selection);
             return;
         }
         if(shared_graph_loss) {
@@ -4720,7 +4734,11 @@ int main(int argc,char **argv) {
         }
         Directory directory;
         if(argc==2 && std::string(argv[1])=="--projected-broadcast-probe") {
-            run(directory,true,false,false,true);
+            run(directory,true,false,false,BroadcastReplanSelection::ProjectedProbe);
+            directory.success=true;return 0;
+        }
+        if(argc==2 && std::string(argv[1])=="--broadcast-demotion") {
+            run(directory,true,false,false,BroadcastReplanSelection::Demotion);
             directory.success=true;return 0;
         }
         if(argc==2 && std::string(argv[1])=="--source-shared-graph-loss") {

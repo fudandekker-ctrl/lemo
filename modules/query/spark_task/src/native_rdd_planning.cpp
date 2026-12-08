@@ -22,6 +22,7 @@
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/execution/adaptive/aqe_shuffle_read_exec.hpp"
+#include "lemo/execution/adaptive/optimize_shuffle_with_local_read.hpp"
 #include "lemo/execution/adaptive/query_stage_exec.hpp"
 #include "lemo/execution/adaptive/broadcast_query_stage_exec.hpp"
 #include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
@@ -1109,6 +1110,14 @@ execution::PlanningBorrow<const NativeDataSourcePlanningRDD> NativeBroadcastJoin
     throw std::logic_error("multi-input native broadcast has no singular source RDD");
 }
 namespace {
+bool is_shuffled_hash_input(NativeBatchPlanningRDD::Ptr input,
+        execution::PlanningBorrow<const NativeShuffledPlanningRDD> reader) {
+    if (input == reader) return true;
+    const auto narrow = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(input);
+    return narrow && narrow->parent() == reader &&
+        e::adaptive::OptimizeShuffleWithLocalRead::probe_shuffle_input(narrow->region()) != narrow->region();
+}
+
 execution::PlanningBorrow<const NativeShuffledPlanningRDD> join_shuffle(NativeBatchPlanningRDD::Ptr input) {
     auto access=e::CurrentAccess::get();
     while (const auto narrow=access.cast<const NativeNarrowPlanningRDD>(input)) {
@@ -1202,12 +1211,18 @@ void qualify_join_inputs(e::SparkPlan::Ptr node,NativeBatchPlanningRDD::Ptr left
         same_attributes(node->children()[0]->output(),left->region()->output()) && same_attributes(node->children()[1]->output(),right->region()->output()) &&
         left->context()==right->context() && left->services()==right->services() &&
         e::exchange::ValidateRequirements::validate_node(*node),"native Join lost its actual prepared same-query inputs");
+    if (hash) {
+        const auto l=join_shuffle(left),r=join_shuffle(right);
+        require(is_shuffled_hash_input(left,l) && is_shuffled_hash_input(right,r),
+            "native SHJ requires its actual Shuffle readers or one column projection over each reader");
+        qualify_join(*hash,l,r,left,right);
+        return;
+    }
     const bool computed_left=is_computed_join_input(left, bool(merge)),
         computed_right=is_computed_join_input(right, bool(merge));
     if(!computed_left && !computed_right) {
         const auto l=join_shuffle(left),r=join_shuffle(right);
-        require(!hash || (left==l && right==r),"native SHJ requires its original direct shuffled parents");
-        if(hash)qualify_join(*hash,l,r,left,right);else qualify_join(*merge,l,r,left,right);
+        qualify_join(*merge,l,r,left,right);
         return;
     }
     qualify_broadcast_parent(left);qualify_broadcast_parent(right);
@@ -1215,10 +1230,7 @@ void qualify_join_inputs(e::SparkPlan::Ptr node,NativeBatchPlanningRDD::Ptr left
         "native computed Join requires paired actual partition domains");
     (void)join_key_ordinals(left,physical->left_keys());(void)join_key_ordinals(right,physical->right_keys());
     if(left->get_num_partitions()==1)return; // Complete input, not a synthetic Hash.
-    for(auto input:{left,right})if(!is_computed_join_input(input, bool(merge))) {
-        const auto reader=join_shuffle(input);
-        require(!hash || input==reader,"native SHJ must retain its original direct reader for a Shuffle input");
-    }
+    for(auto input:{left,right})if(!is_computed_join_input(input, bool(merge))) (void)join_shuffle(input);
     const auto l=join_input_hash(left,physical->left_keys()),r=join_input_hash(right,physical->right_keys());
     require(l->hash().equals(r->hash()),"native computed Join inputs have different native Hash families");
 }

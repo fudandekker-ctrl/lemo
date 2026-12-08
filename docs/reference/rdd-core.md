@@ -1034,7 +1034,7 @@ Window实际输出Hash(R)，DISTINCT完整G包含R且捕获的ClusteredDistribut
 `union_window_consumer_query`和既有Builder、正式compile、双Worker `--aggregate`夹具共同补覆盖；片段恢复使用每片段独立Connection，避免局部source port登记互相污染。实读固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的`WindowExecBase`（AllTuples/ClusteredDistribution及partition+order）、`EnsureRequirements`的已满足／真实Exchange分支和`DataFrameWindowFunctionsSuite`相关聚合窗口断言；固定DuckDB2.0.0上述归档的`physical_window.cpp`原生WindowAggregateExecutor分派与`window_aggregate_function.cpp`入口。保Spark完整域约束，局部计算适配DuckDB，不搬JVM循环；未审或运行全部上游suite。完整不可变Git tree源码快照独立静态复审已完成，frame上下界增量亦已复核，无剩余可操作问题；全部新增内容仅断言源码，未编译、未测试、未运行runner，不构成实际运行资格。原CORE-GENERAL-WINDOW-INPUT的运行、取消恢复/GC和性能证据缺口保持。
 
 
-**UNION ALL → 上层 SHJ／SMJ（配套断言源码，未运行）。** 基线`ccdf63500088b8d5b6f18aac254f5140d541f04b`沿真实消费者静态核对，未确认新增产品机制缺口，本包只补断言及原状态文档。Union保UnknownPartitioning、独立occurrence及实际native字段，Join通过原EnsureRequirements取得真实Hash父级；collector访问reader实际parent计算，普通Join Task在真实Shuffle cutoff截断，不需要把只接Window的computed-input特殊分支扩成Union白名单。SHJ核直接reader，SMJ保实际local Sort；两侧完整有序键、原生Hash族和普通reducer全域仍受认证。HUGEINT payload沿原native layout/codec恢复，在最终输出才公开转换；普通键、外连接补NULL和候选行对域的residual ON沿原Join lowering，不新增公共描述、Worker协议、Stage、产品实现或DuckDB补丁。
+**UNION ALL → 上层 SHJ／SMJ（配套断言源码，未运行）。** 基线`ccdf63500088b8d5b6f18aac254f5140d541f04b`沿真实消费者静态核对，未确认新增产品机制缺口，本包只补断言及原状态文档。Union保UnknownPartitioning、独立occurrence及实际native字段，Join通过原EnsureRequirements取得真实Hash父级；collector访问reader实际parent计算，普通Join Task在真实Shuffle cutoff截断，不需要把只接Window的computed-input特殊分支扩成Union白名单。该夹具的 SHJ 核对直接 reader，SMJ 保留实际 local Sort；两侧完整有序键、原生Hash族和普通reducer全域仍受认证。HUGEINT payload沿原native layout/codec恢复，在最终输出才公开转换；普通键、外连接补NULL和候选行对域的residual ON沿原Join lowering，不新增公共描述、Worker协议、Stage、产品实现或DuckDB补丁。
 
 | 断言依据检查点 | 生产入口／观察位置 | 独立预期与保留范围 |
 |---|---|---|
@@ -1358,14 +1358,14 @@ CLI 在每个 Expand 的 actual child 切断真实 computation：先编 seed 的
 
 | 路径 | 当前资格及交接 | 剩余边界 |
 |---|---|---|
-| 原 Shuffle reader | join_shuffle 可穿过限定 Project/Filter/local Sort，最终取得真实 NativeShuffledPlanningRDD | 保原精确键、查询服务、完整Hash族、reducer域与输入位置检查。 |
-| Window computed 输入 | is_computed_join_input 在 SHJ/SMJ 均识别 NativeWindowPlanningRDD，可穿限定窄链 | 依原窗口输入域和完整实际输出布局；不是任意computed算子。 |
+| 原 Shuffle reader | SHJ 使用真实 NativeShuffledPlanningRDD 或其上的一层列投影；SMJ 可再经过既有 Filter/local Sort 等窄依赖 | 保原精确键、查询服务、完整Hash族、reducer域与输入位置检查。 |
+| Window computed 输入 | SMJ 识别 NativeWindowPlanningRDD，可穿限定窄链；普通 SHJ 仍要求实际 Shuffle reader 域 | 依原窗口输入域和完整实际输出布局；不是任意computed算子。 |
 | Aggregate computed 输入 | 仅 sort_merge 分支识别 NativeAggregatePlanningRDD | SHJ 不据该分支取得聚合computed资格，不能通过取消Exchange准备来强行接纳。 |
 | 同键嵌套 Join | 仅 sort_merge 分支识别实际 NativeJoinPlanningRDD，且内部必须为 InnerLike SortMergeJoinExec | 下层SHJ、非Inner SMJ等不在此computed分支；“嵌套Join全部缺”与“全部支持”均不符合源码。 |
 | Hash/布局事实 | join_key_ordinals 要求实际直接AttributeReference/ordinal及获准native类型；join_input_hash匹配完整同序tuple、实际分区数、native输出layout | 路由子集、错序/缺键、别名类型/未知Hash族不放宽；Single域沿原完整输入合同。 |
 | RDD→EP | validator仅对非computed侧调用validate_shuffle，computed侧保实际OneToOne父及同族Hash；collector用scoped_visit(actual input)，reader侧用shuffle_producer | 已有统一collector接线，无需为认定“旧backend只收reader”另建执行图；实际各输入域仍需匹配运行证据。 |
 
-**旧结论处置。** CBO显式SHJ见证的reader限制仍有效，但旧的全部backend均要求双Shuffle表述已被上述computed接线部分替代；本次只收窄原文，不改变生产资格。此前Window专项中的“computed分支只承接Window”描述限定其原批次，当前入口另有SMJ Aggregate/Inner SMJ能力。
+**旧结论处置。** 普通 SHJ 的实际 Shuffle reader 和配对 reducer 域要求继续有效。列投影由真实窄依赖 RDD 传入并核对原 Shuffle 键。SMJ 沿用已有 computed 输入处理。
 
 **下一执行项。** 在原物理准备任务下核这两个SMJ输入域的实际producer、物理属性与已有正式compile/Worker断言，确认“源码已接但缺证据”或实际缺接缝；SHJ computed扩展保留独立范围。未完成该组合核查前不新增算法、强制Exchange或测试，也不将本包升级为集成闭合。
 
