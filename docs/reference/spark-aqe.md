@@ -1915,7 +1915,7 @@ DPP 已有逻辑插入、普通与自适应物理改写，以及 DynamicPruningE
 缓存 QueryStage 已实现已加载快速完成与冷缓存等待两个分支。已完成的缓存 future 直接进入当前 AQE action 的事件队列，由消费事件发布阶段和运行统计。提交当轮可继续消费已排队的缓存事件并创建下游阶段，到达待完成作业或安装接纳点时交回原驱动。待完成的 future 仍由实际提交者登记。Lemo 的冷缓存分支要求实际 baseCacheRDD 和全分区异步提交，生产 NativeAdaptivePlanServices 尚未供给 handler，仓库里的 CacheRuntime 实现为测试夹具。Spark 的 [TableCacheQueryStageExec](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/QueryStageExec.scala#L264) 通过原 SparkContext 提交全部缓存分区，由真实物化完成推动阶段更新。此处的前置工作是接通真实缓存 runtime 的持久化、分区执行和完成发布，由原 CacheManager 继续拥有登记失效。现有 Shuffle 选中输出或扫描统计均不能签发缓存完成。
 
 
-Master 的磁盘缓存填充入口复用普通执行图和 OutputTracker，按完整 Result Stage 的原 RDD 分区位置将选中输出发布到 Worker。产物在原 SQL 结果合并前交接，缓存接纳失败按原计算回退。提交前要求 Result Task 与缓存分区一一对应。填充 Job 沿接纳时的执行计划运行，普通 Attempt 重试与输出丢失恢复仍由原调度器处理。整个分区域在原取消栅栏下完成后才对缓存消费者可见，并随同一缓存世代公开选中输出的总行数与 Parquet 文件字节数。两项统计在发布前校验溢出，退役时与分区坐标一同关闭。暂存失败的 Worker 登记保留在缓存实例的释放任务里，拒绝新增读取后可重试释放。新增源码夹具核对查询结束后缓存文件指纹、结果袋和释放。生产 CacheRuntime 与 TableCacheQueryStage 回执尚待接入，未编译或运行。
+Master 的磁盘缓存填充入口复用普通执行图和 OutputTracker，按完整 Result Stage 的输出位置将选中输出发布到 Worker。位置取自已校验 Result Task 列表，Task 上用于读取的父 RDD 分区号保留原义。产物在原 SQL 结果合并前交接，缓存接纳失败按原计算回退。提交前要求 Result Task 与缓存分区一一对应。填充 Job 沿接纳时的执行计划运行，普通 Attempt 重试与输出丢失恢复仍由原调度器处理。整个分区域在原取消栅栏下完成后才对缓存消费者可见，并随同一缓存世代公开选中输出的总行数与 Parquet 文件字节数。两项统计在发布前校验溢出，退役时与分区坐标一同关闭。暂存失败的 Worker 登记保留在缓存实例的释放任务里，拒绝新增读取后可重试释放。新增源码夹具核对查询结束后缓存文件指纹、结果袋和释放。生产 CacheRuntime 与 TableCacheQueryStage 回执尚待接入，未编译或运行。
 
 ### Rebalance 拆分供给下游 Hash Exchange
 

@@ -1992,13 +1992,16 @@ void run(const Directory &directory,bool hash,bool round_robin=false) {
             "Exchange prefix/continuation changed the NULL and duplicate-preserving result");
     }
     if (hash && !round_robin) {
-        const auto &query=compiled.execution.query;
+        ExecutionPlan query = compiled.execution.query;
         const auto final=std::find_if(query.stages.begin(),query.stages.end(),
             [&](const auto &stage) { return stage.id==query.result_stage; });
-        check(final!=query.stages.end() && !final->tasks.empty(),"cache fixture lost its result partitions");
+        check(final!=query.stages.end() && final->tasks.size()>1,"cache fixture lost its result partitions");
+        std::reverse(final->tasks.begin(),final->tasks.end());
+        check(final->tasks.front().partition_id.value_or(final->tasks.front().id)!=0,
+            "cache fixture must distinguish the Result position from source partition identity");
         DiskCacheGeneration cache(uint32_t(final->tasks.size()));
         test::RegisteredCoordinator coordinator(directory.path/"cache-fill",workers);
-        const auto definition = make_plan_snapshot_from_validation(query,coordinator.query_id(),query.validation);
+        const auto definition = make_plan_snapshot(query,coordinator.query_id());
         DiskCacheGeneration wrong_domain(0);
         check(!cache.statistics() && !coordinator.execute_cache_fill(definition,wrong_domain) &&
             !wrong_domain.statistics() && coordinator.attempts().empty(),
@@ -2014,7 +2017,8 @@ void run(const Directory &directory,bool hash,bool round_robin=false) {
         uint64_t stored_bytes = 0;
         for (uint32_t part=0;part<final->tasks.size();++part) {
             const auto entry=cache.partition(part);
-            check(bool(entry),"cache fill published an incomplete partition domain");
+            check(entry && entry->attempt.task_id==final->tasks.at(part).id,
+                "cache fill did not publish the selected Task at its Result position");
             const auto path=directory.path/("cached-"+std::to_string(part)+".parquet");
             NetworkClient(entry->file.owner,3000).download(entry->file.key,entry->fingerprint.bytes,path);
             check(fingerprint_local_file(path).sha256==entry->fingerprint.sha256,

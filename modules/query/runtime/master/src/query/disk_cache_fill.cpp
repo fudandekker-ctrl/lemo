@@ -93,15 +93,8 @@ DiskCacheFill::DiskCacheFill(DiskCacheGeneration &cache,const PlanStage &stage,u
 
 bool DiskCacheFill::eligible() const {
     const auto &state = *cache_.state_;
-    if (state.started || state.retiring || stage_.table_output || !stage_.exchanges.empty() ||
-        stage_.tasks.size() != state.partitions.size()) return false;
-    std::vector<bool> seen(state.partitions.size());
-    for (const auto &task : stage_.tasks) {
-        const auto partition = task.partition_id.value_or(task.id);
-        if (partition >= seen.size() || seen[partition]) return false;
-        seen[partition] = true;
-    }
-    return true;
+    return !state.started && !state.retiring && !stage_.table_output && stage_.exchanges.empty() &&
+        stage_.tasks.size() == state.partitions.size();
 }
 
 bool DiskCacheFill::publish(const std::vector<SelectedStageOutput> &selected,const CancellationContext &stop) {
@@ -115,8 +108,11 @@ bool DiskCacheFill::publish(const std::vector<SelectedStageOutput> &selected,con
     };
     using WorkerKey = std::tuple<std::string,std::string,std::string>;
     std::map<WorkerKey,size_t> workers;
-    std::map<uint32_t,const PlanTask *> tasks;
-    for (const auto &task : stage_.tasks) tasks.emplace(task.id,&task);
+    // Match native ResultStage output IDs: the position in the validated
+    // Result task list, even when a task retains its parent RDD partition ID.
+    std::map<uint32_t,uint32_t> output_positions;
+    for (uint32_t index = 0; index < stage_.tasks.size(); ++index)
+        if (!output_positions.emplace(stage_.tasks[index].id,index).second) return false;
     std::vector<DiskCacheGeneration::State::Target> targets;
     std::vector<File> files;
     std::vector<bool> mapped(state.partitions.size());
@@ -125,11 +121,11 @@ bool DiskCacheFill::publish(const std::vector<SelectedStageOutput> &selected,con
     for (const auto &result : selected) {
         const auto &identity = result.local.identity;
         const auto &worker = result.worker;
-        const auto task = tasks.find(identity.task_id);
-        if (identity.stage_id != stage_.id || task == tasks.end() || result.local.table_output ||
+        const auto position = output_positions.find(identity.task_id);
+        if (identity.stage_id != stage_.id || position == output_positions.end() || result.local.table_output ||
             result.local.outputs.size() != 1 || result.sha256.size() != 1 || worker.incarnation.empty()) return false;
-        const auto partition = task->second->partition_id.value_or(task->second->id);
-        if (partition >= mapped.size() || mapped[partition]) return false;
+        const auto partition = position->second;
+        if (mapped[partition]) return false;
         mapped[partition] = true;
         const auto &file = result.local.outputs.front();
         if (file.port != port_ || file.partition || !file.uri.empty() || !file.bytes ||
