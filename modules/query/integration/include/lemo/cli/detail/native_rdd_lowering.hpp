@@ -9,6 +9,8 @@
 #include <vector>
 
 namespace lemo {
+namespace execution::columnar { class InMemoryTableScanLike; }
+namespace sql::internal { class SQLConf; }
 struct NativeRDDExecution;
 struct NativeShuffleQueryStageBinding;
 struct NativeJobCaptures;
@@ -76,4 +78,7 @@ NativeRDDExecution lower_native_rdd_execution(execution::PlanningRDD::Ptr,
     physical::PlanIdentity, physical::SessionId, const std::optional<Schema> &storage_output_schema = {},
     execution::PlanningDispatcher planning_owner = {}, NativeJobCaptures *action_captures = nullptr,
     const std::vector<NativeRDDPath> &source_read_paths = {}, NativeJobStageIds *stage_ids = nullptr);
+CompiledQuery lower_native_cache_fill(execution::PlanningBorrow<const execution::columnar::InMemoryTableScanLike>,
+    execution::PlanningRDD::Ptr, const std::vector<int32_t> &, const sql::internal::SQLConf &,
+    physical::PlanIdentity, physical::SessionId, NativeJobStageIds *stage_ids = nullptr);
 } // namespace lemo

@@ -43,6 +43,7 @@
 #include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/catalyst/expressions/struct_field.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/execution/columnar/in_memory_table_scan_exec.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/rdd/coalesced_partitioner.hpp"
 #include "lemo/rdd/dynamic_variable.hpp"
@@ -98,6 +99,37 @@ public:
     void hint_overridden(const c::HintInfo &) const override { fail(); }
 private:
     [[noreturn]] static void fail() { throw c::UnsupportedAnalysisPath("Gather fixture has no hints"); }
+};
+class CacheFillScan final : public e::columnar::InMemoryTableScanLike {
+    friend struct c::NodeFactory<CacheFillScan>;
+    struct GCArgs { GCBase base; cppgc::Member<const e::PlanningRDD> rdd; };
+    static GCArgs prepare(e::PlanningOwnerAccess &access, e::PlanningRDD::Ptr rdd) {
+        return {prepare_base(access),access.member(rdd)};
+    }
+public:
+    CacheFillScan(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : InMemoryTableScanLike(access,std::move(args.base)),rdd_(args.rdd) {}
+    e::PlanningRDD::Ptr base_cache_rdd() const override { return e::CurrentAccess::get().local(rdd_); }
+    Attributes output() const override { return base_cache_rdd()->region()->output(); }
+    bool is_materialized() const override { return false; }
+    c::Statistics runtime_statistics() const override { throw std::logic_error("cold cache has no runtime statistics"); }
+    std::string node_name() const override { return "CacheFillScan"; }
+    std::string arg_string(int32_t) const override { return {}; }
+    std::string code_arguments() const override { return {}; }
+    JsonFields json_fields() const override { return {}; }
+    void Trace(cppgc::Visitor *visitor) const override {
+        InMemoryTableScanLike::Trace(visitor);
+        visitor->Trace(rdd_);
+    }
+protected:
+    Expressions expression_arguments() const override { return {}; }
+    Ptr copy_with_children(Children) const override { throw std::logic_error("cache fill fixture cannot be rewritten"); }
+    Ptr copy_with_expressions(Expressions) const override { throw std::logic_error("cache fill fixture cannot be rewritten"); }
+    bool same_parameters(const e::SparkPlan &other) const override { return this == &other; }
+    size_t parameter_hash() const override { return 0; }
+    e::PlanningRDD::Ptr do_execute() const override { throw std::logic_error("cache fill must not execute the scan"); }
+private:
+    cppgc::Member<const e::PlanningRDD> rdd_;
 };
 void configure(const std::shared_ptr<sql::internal::SQLConf> &conf) {
     std::string excluded;
@@ -311,6 +343,23 @@ Built compile(const TableDefinition &fixed,bool outer_project,bool hash=false,bo
     check(literal_rdd && literal_rdd->get_num_partitions() == 2,
         "constant Hash key must preserve the explicitly requested partition domain");
     rejects([&]{session->execute_plan(make<c::Repartition>(2,true,logical))->to_rdd();}, "RoundRobin Shuffle");
+    if (hash && outer_project) {
+        const auto scan = make<CacheFillScan>(native);
+        std::vector<int32_t> ids;
+        for (const auto &partition : *native->partitions()) ids.push_back(partition->index());
+        const auto lower_cache = [&](e::PlanningRDD::Ptr rdd, const std::vector<int32_t> &domain) {
+            return lower_native_cache_fill(scan,rdd,domain,*conf,{p::PlanId(82),0},p::SessionId(83));
+        };
+        rejects([&] { (void)lower_cache(shuffle,ids); },"foreign cache RDD");
+        std::reverse(ids.begin(),ids.end());
+        rejects([&] { (void)lower_cache(native,ids); },"reordered cache partitions");
+        std::reverse(ids.begin(),ids.end());
+        const auto cache = lower_cache(native,ids);
+        check(cache.cache_preparation && cache.cache_preparation->matches(cache.validation,cache.result_stage) &&
+            !cache.cache_preparation->matches(compiled.query.validation,cache.result_stage) &&
+            !cache.adaptive && !cache.result_action_factory,
+            "cache lowering must bind just the original fixed Result computation");
+    }
     if(hash && !outer_project) {
         // Consumption scopes belong to reader occurrences; one real Shuffle
         // dependency still owns exactly one map producer (DAGScheduler).

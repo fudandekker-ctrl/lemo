@@ -29,6 +29,19 @@ struct PreparedExchangeOutputs {
 enum class QueryResultDelivery;
 class ResultActionFactory;
 class NativeSubqueryPreparationBuilder;
+class NativeCachePreparationBuilder;
+class NativeCachePreparation final {
+    friend class NativeCachePreparationBuilder;
+    NativeCachePreparation(std::shared_ptr<const ExecutionPlanValidation> validation, uint32_t stage)
+        : validation_(std::move(validation)), stage_(stage) {}
+public:
+    bool matches(const std::shared_ptr<const ExecutionPlanValidation> &validation, uint32_t stage) const {
+        return validation && validation_ == validation && stage_ == stage;
+    }
+private:
+    const std::shared_ptr<const ExecutionPlanValidation> validation_;
+    const uint32_t stage_;
+};
 // In-process construction proof, never a Worker protocol or a second Job
 // state authority. Only the native source adapter can bind it to a validated
 // ordinary SubqueryExec action and its actual result Stage.
@@ -80,6 +93,7 @@ struct CompiledQuery : ExecutionPlan {
     std::shared_ptr<const NativeJobCompilation> native_job;
     std::shared_ptr<const ResultActionFactory> result_action_factory;
     std::shared_ptr<const NativeSubqueryPreparation> subquery_preparation;
+    std::shared_ptr<const NativeCachePreparation> cache_preparation;
     CompiledQuery(ExecutionPlan plan) : ExecutionPlan(std::move(plan)) {}
 
     QueryExecutionDefinition bind_execution(const std::string &query) && {

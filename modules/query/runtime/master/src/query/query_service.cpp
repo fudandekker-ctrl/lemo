@@ -1645,9 +1645,12 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                     const bool exchanges = action == Action::Exchanges;
                     const bool cache_fill = action == Action::Cache;
                     if (cache_fill) {
-                        require(cache && compiled.native_job &&
+                        require(cache && compiled.cache_preparation &&
+                            compiled.cache_preparation->matches(compiled.validation,compiled.result_stage) &&
+                            compiled.native_job &&
                             compiled.native_job->action == NativeJobCompilation::Action::Result &&
-                            execution_plan_matches_validation(compiled, compiled.native_job->definition),
+                            compiled.native_job->definition == compiled.validation &&
+                            execution_plan_matches_validation(compiled, compiled.validation),
                             "cache preparation requires its validated native Result compilation");
                     }
                     bool preparation_action = exchanges;

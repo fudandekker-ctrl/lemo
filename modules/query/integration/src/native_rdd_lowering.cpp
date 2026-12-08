@@ -1,12 +1,53 @@
 #include "lemo/cli/detail/native_rdd_lowering.hpp"
 #include "native_rdd_graph_compiler.hpp"
+#include "lemo/execution/columnar/in_memory_table_scan_exec.hpp"
+#include "lemo/execution/sql_execution_rdd.hpp"
+#include "lemo/query/native_job.hpp"
+#include <algorithm>
 
 namespace lemo {
+class NativeCachePreparationBuilder final {
+public:
+    static CompiledQuery lower(execution::columnar::InMemoryTableScanLike const &scan,
+            execution::PlanningRDD::Ptr rdd, const std::vector<int32_t> &ids, const sql::internal::SQLConf &conf,
+            physical::PlanIdentity identity, physical::SessionId session, NativeJobStageIds *stage_ids) {
+        if (!rdd || scan.base_cache_rdd() != rdd || !rdd->core())
+            throw std::invalid_argument("cache preparation requires its exact baseCacheRDD");
+        const auto partitions = rdd->core()->partitions();
+        if (!partitions || ids.size() != partitions->size())
+            throw std::invalid_argument("cache preparation requires all baseCacheRDD partitions");
+        for (size_t index = 0; index < ids.size(); ++index)
+            if (ids[index] != partitions->at(index)->index())
+                throw std::invalid_argument("cache preparation changed the baseCacheRDD partition order");
+        auto access = execution::CurrentAccess::get();
+        const auto sql = catalyst::NodeFactory<execution::SQLPlanningRDD>::make(access,rdd,conf);
+        auto lowered = lower_native_rdd_execution(sql,identity,session,{},access.dispatcher(),nullptr,{},stage_ids);
+        auto &query = lowered.query;
+        const auto result = std::find_if(query.stages.begin(),query.stages.end(),
+            [&](const auto &stage) { return stage.id == query.result_stage; });
+        if (!query.validation || !query.native_job || query.native_job->action != NativeJobCompilation::Action::Result ||
+            result == query.stages.end() || !result->native_fragment || result->table_output ||
+            !result->exchanges.empty() || result->tasks.size() != ids.size())
+            throw std::invalid_argument("cache preparation did not lower a complete native Result");
+        CompiledQuery action(std::move(static_cast<ExecutionPlan &>(query)));
+        action.validation = std::move(query.validation);
+        action.native_job = std::move(query.native_job);
+        action.cache_preparation = std::shared_ptr<const NativeCachePreparation>(
+            new NativeCachePreparation(action.validation,action.result_stage));
+        return action;
+    }
+};
 NativeRDDExecution lower_native_rdd_execution(execution::PlanningRDD::Ptr root,
     physical::PlanIdentity identity, physical::SessionId session, const std::optional<Schema> &storage_output_schema,
     execution::PlanningDispatcher owner, NativeJobCaptures *captures, const std::vector<NativeRDDPath> &source_read_paths, NativeJobStageIds *stage_ids) {
     return NativeRDDGraphCompiler::lower(root, identity, session, storage_output_schema, std::move(owner),
         captures, source_read_paths, make_native_shuffle_query_stage_observer, stage_ids);
+}
+CompiledQuery lower_native_cache_fill(execution::PlanningBorrow<const execution::columnar::InMemoryTableScanLike> scan,
+        execution::PlanningRDD::Ptr rdd, const std::vector<int32_t> &ids, const sql::internal::SQLConf &conf,
+        physical::PlanIdentity identity, physical::SessionId session, NativeJobStageIds *stage_ids) {
+    if (!scan) throw std::invalid_argument("cache preparation requires its actual cache scan");
+    return NativeCachePreparationBuilder::lower(*scan,rdd,ids,conf,identity,session,stage_ids);
 }
 
 } // namespace lemo

@@ -12,6 +12,8 @@ static_assert(!Complete<lemo::NetworkCoordinator>::value && !Complete<lemo::Nati
     !Complete<lemo::OptionalPreparation>::value, "handoff contracts must not expose runtime owners");
 static_assert(!std::is_constructible_v<lemo::NativeSubqueryPreparation,
     std::shared_ptr<const lemo::ExecutionPlanValidation>, uint32_t>, "subquery proof issuance stays private");
+static_assert(!std::is_constructible_v<lemo::NativeCachePreparation,
+    std::shared_ptr<const lemo::ExecutionPlanValidation>, uint32_t>, "cache proof issuance stays private");
 static_assert(std::is_same_v<lemo::PreparationTime, std::chrono::steady_clock::time_point>);
 int main() {
     lemo::CompiledQuery compiled{lemo::ExecutionPlan{}};
