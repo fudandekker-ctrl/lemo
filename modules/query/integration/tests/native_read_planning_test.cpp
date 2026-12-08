@@ -416,6 +416,15 @@ void initial_broadcast_configuration() {
     auto context = NativeSparkContext::create_native_safe(native_read_stack_call_site_capture());
     auto services = NativePlanningServicesAttachment::create_runtime(runtime, context);
     e::PlanningHeapHost host;
+    for (const bool reuse : {false, true}) {
+        const auto prepared = prepare_native_read_query(query, 4, NativePlanningOptions{}, true, true, reuse);
+        host.invoke([&](e::PlanningOwnerAccess &access) {
+            const auto configuration = prepared.configure(access);
+            check(configuration.session.preparations.exchange_reuse == reuse &&
+                prepared.conf->exchange_reuse_enabled() == reuse,
+                "physical and adaptive Exchange reuse must use the same entry setting");
+        });
+    }
     for (const bool enabled : {false, true}) for (const int64_t threshold : {int64_t(-7), int64_t(0), int64_t(4096)})
         for (const bool aqe : {false, true}) {
         NativePlanningOptions options; options.auto_broadcast = enabled;

@@ -770,6 +770,7 @@ NativeReadQueryPreparation prepare_native_read_query(
     conf->set_conf_string("spark.sql.shuffle.partitions", std::to_string(partitions));
     conf->set_conf_string("spark.sql.adaptive.enabled", aqe_enabled ? "true" : "false");
     conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled", coalesce_enabled ? "true" : "false");
+    conf->set_conf_string("spark.sql.exchange.reuse", exchange_reuse_enabled ? "true" : "false");
     return {std::move(conf), native_read_partition_configuration(partitions, options, exchange_reuse_enabled),
         physical::PlanIdentity{physical::PlanId(native_physical::compilation_identity()), 0},
         physical::SessionId{native_physical::compilation_identity()}};
