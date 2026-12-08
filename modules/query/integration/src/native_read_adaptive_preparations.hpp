@@ -22,7 +22,7 @@ struct NativePreparedResultJob {
     execution::adaptive::MaterializationProducerGuard producer;
 };
 struct NativePreparedCacheJob {
-    CompiledQuery query;
+    std::optional<CompiledQuery> query;
     std::shared_ptr<DiskCacheGeneration> generation;
     execution::PlanningRoot<const execution::adaptive::StageMaterializationSubmission> submission;
     execution::adaptive::MaterializationProducerGuard producer;

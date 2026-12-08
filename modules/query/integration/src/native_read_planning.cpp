@@ -847,6 +847,10 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
             if (!exchanges.empty() || !caches.empty()) {
                 bool cache_declined = false;
                 try {
+                    if (std::any_of(caches.begin(),caches.end(),[](const auto &cache) { return !cache.query; })) {
+                        cache_declined = true;
+                        throw ClusterQueryError("0A000","cache preparation has no current Worker-backed generation");
+                    }
                     for (auto &exchange : exchanges) {
                         check_execution();
                         auto captured=request.activate_captured();
@@ -860,7 +864,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                     for (auto &cache : caches) {
                         check_execution();
                         auto captured=request.activate_captured();
-                        cache.published = jobs->run_cache_fill(std::move(cache.query),*cache.generation);
+                        cache.published = jobs->run_cache_fill(std::move(*cache.query),*cache.generation);
                         check_execution();
                         const bool accepted = cache.published && planning_heap->invoke([&](e::PlanningOwnerAccess &access) {
                             auto captured=request.activate_captured();

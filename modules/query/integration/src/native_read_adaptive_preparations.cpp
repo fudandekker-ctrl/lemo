@@ -277,10 +277,11 @@ private:
 };
 class NativePreparedCacheData final {
 public:
-    static auto create(CompiledQuery query, std::shared_ptr<DiskCacheGeneration> generation) {
-        require_prepared(query.cache_preparation && query.native_job && query.validation && generation &&
-            !query.adaptive && !query.preparation && !query.lifecycle && !query.result_action_factory &&
-            !query.subquery_preparation, "cache preparation retained an unqualified execution owner");
+    static auto create(std::optional<CompiledQuery> query, std::shared_ptr<DiskCacheGeneration> generation) {
+        require_prepared(bool(query)==bool(generation) &&
+            (!query || (query->cache_preparation && query->native_job && query->validation &&
+            !query->adaptive && !query->preparation && !query->lifecycle && !query->result_action_factory &&
+            !query->subquery_preparation)), "cache preparation retained an unqualified execution owner");
         auto data = std::shared_ptr<NativePreparedCacheData>(
             new NativePreparedCacheData(std::move(query),std::move(generation)));
         data->issued_ = data;
@@ -292,7 +293,7 @@ public:
     std::optional<CompiledQuery> query;
     const std::shared_ptr<DiskCacheGeneration> generation;
 private:
-    NativePreparedCacheData(CompiledQuery action, std::shared_ptr<DiskCacheGeneration> target)
+    NativePreparedCacheData(std::optional<CompiledQuery> action, std::shared_ptr<DiskCacheGeneration> target)
         : query(std::move(action)), generation(std::move(target)) {}
     std::weak_ptr<NativePreparedCacheData> issued_;
 };
@@ -346,6 +347,7 @@ struct NativeReadPreparedServices::State final : e::PlanningHeapObject {
         cppgc::Member<const a::MaterializationOutcome> outcome;
         std::vector<cppgc::Member<const a::StageMaterializationSubmission>> submissions;
         c::QualifiedNative<std::shared_ptr<NativePreparedCacheData>> data;
+        bool taken = false;
         void Trace(cppgc::Visitor *visitor) const {
             visitor->Trace(rdd);
             visitor->Trace(outcome);
@@ -628,10 +630,11 @@ a::TableCacheQueryStageExec::Handler NativeReadPreparedServices::table_cache_mat
             for (const auto &entry : state->cache_entries_)
                 if (access.local(entry.rdd)==rdd) return a::MaterializationFuture(access.local(entry.outcome));
             auto generation = state->session()->cache_runtime()->disk_generation(rdd);
-            require_prepared(bool(generation),"cache preparation has no Worker-backed generation");
-            auto query = lower_native_cache_fill(scan,rdd,partitions,*state->session()->sql_conf(),
-                {physical::PlanId(native_physical::compilation_identity()),0},
-                physical::SessionId(native_physical::compilation_identity()),state->ids().get());
+            std::optional<CompiledQuery> query;
+            if (generation)
+                query.emplace(lower_native_cache_fill(scan,rdd,partitions,*state->session()->sql_conf(),
+                    {physical::PlanId(native_physical::compilation_identity()),0},
+                    physical::SessionId(native_physical::compilation_identity()),state->ids().get()));
             auto data = NativePreparedCacheData::create(std::move(query),std::move(generation));
             const auto outcome = state->outcome(access,a::NativeMaterializationSignal::create());
             state->cache_entries_.push_back({access.member(rdd),access.member(outcome),{},c::qualify_native(data)});
@@ -641,13 +644,14 @@ a::TableCacheQueryStageExec::Handler NativeReadPreparedServices::table_cache_mat
 std::vector<NativePreparedCacheJob> NativeReadPreparedServices::take_cache_jobs(e::PlanningOwnerAccess &access) const {
     const auto state = access.local(state_);
     std::vector<NativePreparedCacheJob> jobs;
-    for (const auto &entry : state->cache_entries_) {
+    for (auto &entry : state->cache_entries_) {
         const auto &data = entry.data.get();
-        if (!data->query || entry.submissions.empty()) continue;
+        if (entry.taken || entry.submissions.empty()) continue;
         auto root = access.export_root(access.local(entry.submissions.front()));
         auto producer = a::MaterializationProducerGuard::create(access,access.local(entry.outcome));
-        jobs.push_back({std::move(*data->query),data->generation,std::move(root),std::move(producer)});
+        jobs.push_back({std::move(data->query),data->generation,std::move(root),std::move(producer)});
         data->query.reset();
+        entry.taken = true;
     }
     return jobs;
 }
@@ -743,7 +747,7 @@ void NativeReadPreparedServices::close(e::PlanningOwnerAccess &access, std::exce
         else producer.close();
     };
     for (const auto &entry : state->entries_) if (entry.data.get()->query_) settle(access.local(entry.outcome));
-    for (const auto &entry : state->cache_entries_) if (entry.data.get()->query) settle(access.local(entry.outcome));
+    for (const auto &entry : state->cache_entries_) if (!entry.taken) settle(access.local(entry.outcome));
     if (!state->result_taken_) settle(access.local(state->result_outcome_));
 }
 void NativeReadPreparedServices::Trace(cppgc::Visitor *visitor) const {
