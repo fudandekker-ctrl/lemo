@@ -650,11 +650,7 @@ struct NetworkCoordinator::Impl {
                         const auto slot=uint32_t(request.spec.inputs.size());
                         if (mapper_inputs.count(slot) || (pair_inputs.count(slot) &&
                                 (read.map_begin || read.map_end != view.selected.size()))) {
-                            for (auto map=read.map_begin;map<read.map_end;++map) {
-                                const auto &worker=view.selected.at(map)->worker;
-                                if (!worker.incarnation.empty())
-                                    preferred_shuffle_workers.emplace(worker.endpoint.str(),worker.incarnation);
-                            }
+                            view.add_mapper_preferences(read.map_begin,read.map_end,preferred_shuffle_workers);
                         } else if (reducer_inputs.count(slot) && read.map_begin == 0 &&
                                 read.map_end == view.selected.size()) {
                             view.add_reducer_preferences(ref.partition,read.bucket_end,preferred_shuffle_workers);

@@ -23,6 +23,7 @@ void run_control_group(const fs::path &root, const std::string &group) {
     }
     else if (group == "scheduling") {
         reducer_locality_contract();
+        mapper_locality_snapshot_contract();
         optional_preparation_contract();
         scheduling_cycle(root / "cycle");
         offer_batch_contract();

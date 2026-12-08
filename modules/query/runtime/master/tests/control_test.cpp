@@ -63,6 +63,40 @@ void reducer_locality_contract() {
     view.add_reducer_preferences(0,1,preferred);
     check(preferred.empty(),"large reducer domains must skip locality accounting");
 }
+void mapper_locality_snapshot_contract() {
+    using Location = std::pair<std::string,std::string>;
+    const auto output = [](uint32_t mapper, uint32_t attempt, std::string incarnation) {
+        auto selected = std::make_shared<SelectedTaskOutput>();
+        selected->local.identity = {"mapper-locality",1,mapper,attempt};
+        selected->local.outputs = {{0,{},1,10}};
+        selected->output_indices.emplace(std::make_pair(0,0),0);
+        selected->sha256 = {fingerprint_bytes("selected block").sha256};
+        selected->worker.endpoint = {"127.0.0.1",1001};
+        selected->worker.incarnation = std::move(incarnation);
+        return selected;
+    };
+    ShuffleMetadataRegistry registry;
+    const PlanShuffleDomains::Domain domain{1,0,4,1,ExchangeKind::Hash,
+        std::make_shared<const std::vector<uint32_t>>(std::initializer_list<uint32_t>{3,7})};
+    OutputTracker::InputSnapshot selected{
+        {{1,3},output(3,0,"old")},{{1,7},output(7,0,"other")}};
+    const auto before = registry.publish("mapper-locality",domain,selected);
+    selected.at({1,3})=output(3,1,"replacement");
+    const auto after = registry.publish("mapper-locality",domain,selected);
+    check(before->token!=after->token,"repaired mapper did not bind a new selected output snapshot");
+
+    std::set<Location> preferred;
+    before->add_mapper_preferences(0,1,preferred);
+    check(preferred==std::set<Location>{{"127.0.0.1:1001","old"}},
+        "an already bound read must retain only its original mapper incarnation");
+    preferred.clear();
+    after->add_mapper_preferences(0,1,preferred);
+    check(preferred==std::set<Location>{{"127.0.0.1:1001","replacement"}},
+        "the same mapper slot must prefer the replacement incarnation after recovery");
+    after->add_mapper_preferences(1,2,preferred);
+    check(preferred==std::set<Location>{{"127.0.0.1:1001","replacement"},{"127.0.0.1:1001","other"}},
+        "coalesced mapper preferences must include each selected mapper incarnation");
+}
 void async_completion_notification() {
     AsyncWorkPool pool(1);
     for (bool fail : {false, true}) {

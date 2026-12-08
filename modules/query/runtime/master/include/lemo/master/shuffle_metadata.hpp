@@ -18,6 +18,14 @@ public:
         std::string token, query;
         PlanShuffleDomains::Domain domain;
         std::vector<std::shared_ptr<const SelectedTaskOutput>> selected;
+        void add_mapper_preferences(uint32_t begin, uint32_t end,
+                std::set<std::pair<std::string,std::string>> &preferred) const {
+            for (auto mapper = begin; mapper < end; ++mapper) {
+                const auto &worker = selected.at(mapper)->worker;
+                if (!worker.incarnation.empty())
+                    preferred.emplace(worker.endpoint.str(),worker.incarnation);
+            }
+        }
         void add_reducer_preferences(uint32_t begin, uint32_t end,
                 std::set<std::pair<std::string,std::string>> &preferred) const {
             // Spark MapOutputTracker bounds reducer locality to small shuffle
