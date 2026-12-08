@@ -2,6 +2,8 @@
 import hashlib
 import json
 import os
+import shutil
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
@@ -71,6 +73,68 @@ class RepositoryDownloads(unittest.TestCase):
             source.write_text('version https://git-lfs.github.com/spec/v1\noid sha256:missing\nsize 10\n')
             with self.assertRaisesRegex(downloads.DownloadError, 'Unmaterialized Git LFS'):
                 downloads.archive(root, source.name, digest)
+
+    def test_preparation_materializes_only_a_matching_pointer(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(downloads.subprocess, 'run') as smudge:
+            root = Path(temp).resolve()
+            payload = b'fixed archive'
+            source, digest = self.fixture(root, payload=payload)
+            pointer = (f'version https://git-lfs.github.com/spec/v1\n'
+                       f'oid sha256:{digest}\nsize {len(payload)}\n').encode()
+
+            def materialize(args, **kwargs):
+                self.assertEqual(args, ['git-lfs', 'smudge', '--', str(source.relative_to(root))])
+                self.assertEqual(kwargs['input'], pointer)
+                kwargs['stdout'].write(payload)
+                return subprocess.CompletedProcess(args, 0, stderr=b'')
+
+            smudge.side_effect = materialize
+            with downloads.material_preparation(True):
+                self.assertEqual(downloads.archive(root, source.name), source)
+                smudge.assert_not_called()
+                source.write_bytes(pointer.replace(b'oid sha256:', b'oid sha256:1'))
+                with self.assertRaisesRegex(downloads.DownloadError, 'pointer disagrees'):
+                    downloads.archive(root, source.name)
+                smudge.assert_not_called()
+                source.write_bytes(pointer)
+                with downloads.material_preparation(False):
+                    with self.assertRaisesRegex(downloads.DownloadError, 'Unmaterialized'):
+                        downloads.archive(root, source.name)
+                smudge.assert_not_called()
+                with patch.dict(os.environ, {'LEMO_DOWNLOADS_DIR': str(root / 'downloads')}):
+                    with self.assertRaisesRegex(downloads.DownloadError, 'Unmaterialized'):
+                        downloads.archive(root, source.name)
+                smudge.assert_not_called()
+                source.write_bytes(pointer)
+                self.assertEqual(downloads.archive(root, source.name).read_bytes(), payload)
+                smudge.assert_called_once()
+                source.unlink()
+                with patch.object(downloads.subprocess, 'check_output', return_value=pointer) as index:
+                    self.assertEqual(downloads.archive(root, source.name).read_bytes(), payload)
+                    index.assert_called_once()
+                source.write_bytes(pointer)
+                smudge.side_effect = None
+                smudge.return_value = subprocess.CompletedProcess([], 1, stderr=b'object unavailable')
+                with self.assertRaisesRegex(downloads.DownloadError, 'object unavailable'):
+                    downloads.archive(root, source.name)
+                self.assertEqual(source.read_bytes(), pointer)
+                smudge.return_value = subprocess.CompletedProcess([], 0, stderr=b'')
+                with self.assertRaisesRegex(downloads.DownloadError, 'checksum/size mismatch'):
+                    downloads.archive(root, source.name)
+                self.assertEqual(source.read_bytes(), pointer)
+
+    @unittest.skipUnless(shutil.which('git-lfs'), 'Git LFS is unavailable')
+    def test_preparation_uses_actual_git_lfs_local_object(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            subprocess.run(['git', 'init', '-q', temp], check=True)
+            source, digest = self.fixture(root)
+            data = source.read_bytes()
+            pointer = subprocess.check_output(
+                ['git-lfs', 'clean', '--', str(source.relative_to(root))], cwd=root, input=data)
+            source.write_bytes(pointer)
+            with patch.dict(os.environ, {'GIT_LFS_SKIP_SMUDGE': '1'}), downloads.material_preparation(True):
+                self.assertEqual(downloads.archive(root, source.name, digest).read_bytes(), data)
 
     def test_source_paths_and_repository_are_not_writable_destinations(self):
         with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as other:

@@ -17,6 +17,7 @@ from test_environment import default_jobs
 def main(argv=None):
     jobs, build_jobs = default_jobs()
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--offline', action='store_true', help='Use only existing repository materials during preparation')
     parser.add_argument('--downloads-dir', type=Path, help='Read fixed materials here; default: project downloads/')
     parser.add_argument('--build-jobs', type=positive, default=build_jobs)
     parser.add_argument('--build-keep-going', action='store_true', help='Continue independent main-project Ninja build edges after errors; failures still fail preparation')
@@ -62,6 +63,8 @@ def main(argv=None):
                '--build-type', args.build_type, '--compiler-cache', args.compiler_cache, '--dependency-reuse', args.dependency_reuse,
                '--report-dir', str(report), '--jobs', str(args.jobs),
                '--prepare-timeout', str(args.prepare_timeout), '--debug-link-mode', args.debug_link_mode]
+    if args.offline:
+        command.append('--offline')
     if args.build_keep_going:
         command += ['--build-keep-going']
     if args.optimization:

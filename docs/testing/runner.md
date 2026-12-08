@@ -73,7 +73,9 @@ native 准备包含 Boost 1.84.0 standalone Multiprecision/Config 头文件快�
 <a id="repository-downloads"></a>
 ## 仓库内固定下载材料
 
-默认准备直接读取当前项目的 `downloads/`，不再临时访问外部下载源。`prepare_dev.py` 和 `run_tests.py` 均接受 `--downloads-dir /absolute/materials`，指定后所有 bootstrap、Python wheels 和 HDFS Git bundle 统一读取该目录；脚本通过继承的 `LEMO_DOWNLOADS_DIR` 传递路径。未传参数时保持项目默认目录，内部环境变量可用于嵌套调用。指定目录不可用时直接失败，不回退默认目录或外网。材料目录只读，解包、安装与编译输出仍归当前 checkout 的 `.deps/`、`build/`。`downloads/manifest.json` 记录每个材料的来源、固定 SHA-256、大小和路径；归档放在 `downloads/` 的分类子目录，Git LFS 管理大文件，清单、Python 锁文件及说明保持普通 Git 文本。首次 clone/worktree checkout 需安装 Git LFS 并执行 `git lfs pull`；工具发行包也保存在 `downloads/tools/`（普通 Git 文件），以便缺少 Git LFS 的机器引导安装。不能将 LFS 指针当作归档使用。
+本地依赖准备默认使用当前项目的 `downloads/`。首次用到某个归档时，已有文件先核对固定大小及 SHA-256。若只有 Git LFS 指针，或归档缺失但 Git 索引中有对应指针，runner 核对指针与清单后通过 Git LFS 补齐该对象，再校验内容并原子写入本地材料目录。内容损坏或来源不符时保留原文件并报错。此行为适用于 `prepare_dev.py` 和 `run_tests.py` 的本地依赖准备。使用 `--offline` 可禁止这一步的 LFS 获取，纯检查、纯编译、仅执行及 nightly 也不自动获取。归档的来源、固定 SHA-256、大小和路径记录在 `downloads/manifest.json`。
+
+`prepare_dev.py` 和 `run_tests.py` 均接受 `--downloads-dir /absolute/materials`，通过 `LEMO_DOWNLOADS_DIR` 将外部材料目录传给子进程。显式指定的材料目录按只读输入使用，缺项立即报错。解包、安装和编译输出仍归当前 checkout 的 `.deps/`、`build/`。工具发行包可从 `downloads/tools/` 引导安装 Git LFS。
 
 `prepare_dev.py`、runner 环境准备及对应 bootstrap 自动从该目录取得 DuckDB/httpfs、gRPC、PostgreSQL、Iceberg/Arrow、libhdfspp、Rust 工具链/crates 和 HDFS Git bundle，沿用各 bootstrap 原有固定摘要及安装回执校验。下载目录是只读输入，材料复制/解包/构建仍在当前 checkout 的 `.deps/`，保留其他 worktree 隔离。缺项、损坏、配方 pin 与清单不一致均立即报错，不回退外网。已有合格安装或编译制品仍优先复用；不为迁移材料目录强制清缓存或重复构建。
 

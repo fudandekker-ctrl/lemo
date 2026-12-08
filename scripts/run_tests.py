@@ -326,6 +326,7 @@ def parser():
                         help='Additional runtime artifact for prepare-only (no extra test dependencies)')
     result.add_argument('--build-dir', type=Path, default=Path('build/test-runner'))
     result.add_argument('--debug-link-mode', choices=['standard', 'fast'], default='fast', help='Apple Debug identical-function folding policy; full debug info is retained')
+    result.add_argument('--offline', action='store_true', help='Use only existing repository materials during local preparation')
     result.add_argument('--downloads-dir', type=Path, help='Fixed materials directory; nightly uses a remote host path')
     result.add_argument('--compiler-cache', choices=['auto', 'off', 'ccache'], default='auto', help='Use installed ccache without unsafe cache options')
     result.add_argument('--grpc-build', choices=['cached', 'embedded'], default='cached', help='Reuse verified checkout-owned dependency install across build directories')
@@ -726,6 +727,8 @@ class Runner:
         return all(r['status'] == 'passed' for r in self.report['results'])
 
     def run(self):
+        if self.args.offline and self.args.prepare_materials_only:
+            raise EnvironmentError('--offline cannot be combined with --prepare-materials-only')
         if self.args.native_package_only and not (self.args.prepare_only or self.args.list or self.args.preflight_only):
             raise EnvironmentError('--native-package-only requires --prepare-only')
         if self.args.nightly and not self.args.nightly_check_tests and (self.args.environment_only or self.args.build_only or self.args.execute_only):
@@ -822,20 +825,24 @@ class Runner:
                     self.report['material_exports'] = json.loads(material_report.read_text())
                     self.report['status'] = 'materials-prepared'
                     return 0
-                if (features & {'native', 'cppgc'}) and not (self.args.build_only or self.args.execute_only):
-                    import native_preflight
-                    self.report['dependency_preflight'] = native_preflight.inspect(environment, features)
-                    native_preflight.require(self.report['dependency_preflight'])
-                if self.args.preflight_only:
-                    if not (features & {'native', 'cppgc'}):
-                        raise EnvironmentError('--preflight-only requires selected native artifacts')
-                    self.report['status'] = 'preflighted'
-                    return 0
+                from repository_downloads import material_preparation
+                preparing = not (self.args.build_only or self.args.execute_only or self.args.preflight_only)
+                provision_lfs = preparing and not self.args.offline and not self.args.nightly
+                with material_preparation(provision_lfs):
+                    if (features & {'native', 'cppgc'}) and not (self.args.build_only or self.args.execute_only):
+                        import native_preflight
+                        self.report['dependency_preflight'] = native_preflight.inspect(environment, features)
+                        native_preflight.require(self.report['dependency_preflight'])
+                    if self.args.preflight_only:
+                        if not (features & {'native', 'cppgc'}):
+                            raise EnvironmentError('--preflight-only requires selected native artifacts')
+                        self.report['status'] = 'preflighted'
+                        return 0
+                    if features:
+                        environment.ensure(features, prepare=preparing)
                 if features:
-                    environment.ensure(features, prepare=not (self.args.build_only or self.args.execute_only))
                     if ('native' in features and self.args.grpc_build == 'cached'
                             and hasattr(environment, 'grpc') and not getattr(environment, 'grpc_prefix', '')):
-                        preparing = not (self.args.build_only or self.args.execute_only)
                         environment.grpc_prefix = str(build_cache.grpc_package(
                             self.root, environment.grpc, self.args.build_type, self.args.build_jobs,
                             build_cache.launcher(self.args.compiler_cache), self.command, preparing))

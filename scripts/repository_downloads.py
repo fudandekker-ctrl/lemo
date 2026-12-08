@@ -1,9 +1,12 @@
-"""Read immutable, checksum-pinned preparation inputs from this Git checkout."""
+"""Read and prepare checksum-pinned materials from this Git checkout."""
+from contextlib import contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
+import tempfile
 import uuid
 
 
@@ -40,6 +43,59 @@ def manifest(root, required=True):
     return value
 
 
+@contextmanager
+def material_preparation(enabled):
+    # Bootstrap subprocesses use the same policy as the runner's input checks.
+    name = 'LEMO_PREPARE_LFS_MATERIALS'
+    previous = os.environ.get(name)
+    os.environ[name] = '1' if enabled else '0'
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = previous
+
+
+def prepare_lfs_archive(root, path, item, pointer):
+    relative = item['path']
+    try:
+        if pointer is None:
+            pointer = subprocess.check_output(
+                ['git', 'show', ':' + relative], cwd=root, stderr=subprocess.PIPE, timeout=10)
+        expected = ['version https://git-lfs.github.com/spec/v1',
+                    'oid sha256:' + item['sha256'], 'size ' + str(item['size'])]
+        if pointer.decode('ascii').splitlines() != expected:
+            raise DownloadError('Git LFS pointer disagrees with the downloads manifest: ' + relative)
+
+        with tempfile.TemporaryDirectory(dir=path.parent, prefix='.lemo-lfs-') as temporary:
+            staged = Path(temporary) / 'archive'
+            env = dict(os.environ, GIT_TERMINAL_PROMPT='0')
+            env.pop('GIT_LFS_SKIP_SMUDGE', None)
+            with staged.open('wb') as output:
+                result = subprocess.run(
+                    ['git-lfs', 'smudge', '--', relative], cwd=root, env=env,
+                    input=pointer, stdout=output, stderr=subprocess.PIPE, timeout=120)
+            if result.returncode:
+                raise DownloadError('Git LFS could not prepare ' + relative + ': ' +
+                                    result.stderr.decode(errors='replace').strip())
+            if staged.stat().st_size != item['size'] or sha256(staged) != item['sha256']:
+                raise DownloadError('Prepared Git LFS archive checksum/size mismatch: ' + relative)
+            if path.is_symlink():
+                raise DownloadError('Git LFS destination changed during preparation: ' + relative)
+            if path.exists():
+                with path.open('rb') as current:
+                    initial = current.read(len(pointer) + 1)
+                if initial != pointer:
+                    if path.stat().st_size == item['size'] and sha256(path) == item['sha256']:
+                        return
+                    raise DownloadError('Git LFS destination changed during preparation: ' + relative)
+            staged.replace(path)
+    except (subprocess.SubprocessError, FileNotFoundError, UnicodeError) as error:
+        raise DownloadError('Could not prepare Git LFS archive ' + relative + ': ' + str(error)) from error
+
+
 def archive(root, name, expected=None):
     root = Path(root).resolve()
     data = manifest(root)
@@ -58,11 +114,23 @@ def archive(root, name, expected=None):
         raise DownloadError('Invalid repository download path: ' + item['path']) from error
     path = base / relative
     if (not path.resolve().is_relative_to(base) or path.is_symlink()
-            or not path.is_file()):
-        raise DownloadError('Repository download unavailable: ' + name + '; run git lfs pull')
-    with path.open('rb') as stream:
-        if stream.read(42).startswith(b'version https://git-lfs.github.com/spec/v1'):
+            or (path.exists() and not path.is_file())):
+        raise DownloadError('Repository download unavailable: ' + name)
+    pointer = None
+    if path.is_file():
+        with path.open('rb') as stream:
+            header = stream.read(42)
+            if header.startswith(b'version https://git-lfs.github.com/spec/v1'):
+                pointer = header + stream.read(1024)
+    if pointer is not None or not path.is_file():
+        if (os.environ.get('LEMO_PREPARE_LFS_MATERIALS') == '1' and not configured_directory()
+                and path.parent.resolve() == path.parent and path.parent.is_dir()):
+            prepare_lfs_archive(root, path, item, pointer)
+            return path
+        elif pointer is not None:
             raise DownloadError('Unmaterialized Git LFS download: ' + name + '; run git lfs pull')
+        else:
+            raise DownloadError('Repository download unavailable: ' + name + '; run git lfs pull')
     if path.stat().st_size != item['size'] or sha256(path) != item['sha256']:
         raise DownloadError('Repository download checksum/size mismatch: ' + name)
     return path
