@@ -1906,6 +1906,7 @@ struct CoalescedDriverFacts {
     bool reject_live_broadcast_graph=false;
     bool result_has_broadcast=false;
     bool result_has_left_broadcast=false;
+    bool result_has_cross_broadcast=false;
     bool result_has_semi_broadcast=false;
     bool result_has_anti_broadcast=false;
     bool result_has_shuffled_hash=false;
@@ -1949,6 +1950,10 @@ public:
         facts_->result_has_left_broadcast=record->stage()->plan()->exists([&](const auto &node) {
             const auto join = access.cast<const e::joins::BroadcastHashJoinExec>(node);
             return join && join->build_side() == c::BuildLeft;
+        });
+        facts_->result_has_cross_broadcast=record->stage()->plan()->exists([&](const auto &node) {
+            const auto join=access.cast<const e::joins::BroadcastHashJoinExec>(node);
+            return join && access.cast<const c::Cross>(join->join_type());
         });
         facts_->result_has_semi_broadcast=record->stage()->plan()->exists([&](const auto &node) {
             const auto join=access.cast<const e::joins::BroadcastHashJoinExec>(node);
@@ -3324,15 +3329,16 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         sql_string(miss_file.string())+" (FORMAT PARQUET)");
     const auto miss=discover_parquet_table({miss_file});
     const auto local_probe=discover_parquet_table({probe_file,probe_file});
-    for(int mode : {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16}) {
+    for(int mode : {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18}) {
         const bool demote=mode==10 || mode==11, prefer_hash=mode==11;
         const bool second=mode>=4 && mode<=7,adaptive=mode!=0,installed=!demote && (mode==1 || mode>=3);
         const bool live_broadcast=second && mode>=6;
         const bool outer = mode==13 || mode==14;
         const bool semi=mode==15, anti=mode==16;
-        const bool build_left = mode==12 || mode==14;
-        const bool local=mode==8 || mode==9 || build_left || outer || semi || anti;
-        const bool lose_probe = mode==9 || build_left || outer || semi || anti;
+        const bool cross=mode==17 || mode==18;
+        const bool build_left = mode==12 || mode==14 || mode==18;
+        const bool local=mode==8 || mode==9 || build_left || outer || semi || anti || cross;
+        const bool lose_probe = mode==9 || build_left || outer || semi || anti || cross;
         const auto &input=local?local_probe:second && !live_broadcast?miss:probe;
         auto facts=std::make_shared<CoalescedDriverFacts>();
         facts->reject_broadcast=mode==2;
@@ -3341,8 +3347,11 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         auto runtime=NativePlanningRuntime::create_native_safe();
         auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
             NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
-        auto application=join_fixture_application(runtime,context,semi?std::optional<ExplicitFixtureJoin>{ExplicitFixtureJoin::LeftSemi}:
-            anti?std::optional<ExplicitFixtureJoin>{ExplicitFixtureJoin::LeftAnti}:std::nullopt);
+        std::optional<ExplicitFixtureJoin> explicit_join;
+        if (semi) explicit_join=ExplicitFixtureJoin::LeftSemi;
+        if (anti) explicit_join=ExplicitFixtureJoin::LeftAnti;
+        if (cross) explicit_join=ExplicitFixtureJoin::Cross;
+        auto application=join_fixture_application(runtime,context,explicit_join);
         auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
         conf->set_conf_string("spark.sql.shuffle.partitions","4");
         conf->set_conf_string("spark.sql.autoBroadcastJoinThreshold","-1");
@@ -3594,6 +3603,8 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
             "rejected Broadcast admission must keep the original graph");
         if (semi || anti) check(facts->result_has_semi_broadcast==semi && facts->result_has_anti_broadcast==anti,
             "local probe fixture must submit the intended ordinary semi or anti broadcast Join");
+        if (cross) check(facts->result_has_cross_broadcast,
+            "local probe fixture must submit an explicit equi Cross broadcast hash Join");
         if (local) {
             check(facts->result_has_left_broadcast == build_left,
                 "probe local-read fixture must install the intended physical broadcast build side");

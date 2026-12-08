@@ -328,7 +328,7 @@ public:
                 const auto type = join->join_type();
                 // Each probe row has its own complete build. Preserved outer
                 // rows and semi/anti matches are therefore local decisions.
-                if (!access.cast<const catalyst::Inner>(type) &&
+                if (!access.cast<const catalyst::InnerLike>(type) &&
                     !(build_left ? bool(access.cast<const catalyst::RightOuter>(type))
                                  : bool(access.cast<const catalyst::LeftOuter>(type)) ||
                                    bool(catalyst::LeftSemiOrAnti::unapply(type)))) return reject();
