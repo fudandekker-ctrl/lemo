@@ -657,6 +657,7 @@ std::vector<NativePreparedCacheJob> NativeReadPreparedServices::take_cache_jobs(
 }
 bool NativeReadPreparedServices::completed_cache(e::PlanningOwnerAccess &access, NativePreparedCacheJob &job) const {
     const auto state = access.local(state_);
+    auto active = state->session()->activate_query();
     const auto submission = access.borrow(job.submission);
     for (const auto &entry : state->cache_entries_) {
         if (entry.submissions.empty() || access.local(entry.submissions.front())!=submission) continue;
