@@ -4103,7 +4103,8 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
 }
 
 void run(const Directory &directory,bool source_graph_only=false,bool graph_loss=false,bool shared_graph_loss=false,
-        BroadcastReplanSelection broadcast_selection=BroadcastReplanSelection::All,ShuffleReplanSelection shuffle_selection=ShuffleReplanSelection::All) {
+        BroadcastReplanSelection broadcast_selection=BroadcastReplanSelection::All,ShuffleReplanSelection shuffle_selection=ShuffleReplanSelection::All,
+        bool rebalance_only=false) {
     auto planning_heap = std::make_unique<e::PlanningHeapHost>();
     auto planning_owner = planning_heap->dispatcher();
     rejects([&] { make_native_shuffle_query_stage_observer({}, planning_owner); });
@@ -4119,6 +4120,15 @@ void run(const Directory &directory,bool source_graph_only=false,bool graph_loss
         WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"graph-worker-a");first.start();
         WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"graph-worker-b");second.start();
         const std::vector<Endpoint> workers{first.endpoint(),second.endpoint()};
+        const auto rebalance_result_cases = [&] {
+            source_rebalance_rectangle_replay(directory,workers,true,true);
+            source_rebalance_rectangle_replay(directory,workers,false,true);
+            source_rebalance_rectangle_replay(directory,workers,false,false);
+        };
+        if (rebalance_only) {
+            rebalance_result_cases();
+            return;
+        }
         if (shuffle_selection!=ShuffleReplanSelection::All) {
             source_shuffle_join_replan(directory, workers, shuffle_selection);
             return;
@@ -4138,9 +4148,7 @@ void run(const Directory &directory,bool source_graph_only=false,bool graph_loss
             source_empty_graph_application(directory,fixed,source,workers);
             source_broadcast_join_replan(directory,fixed,source,workers);
             source_shuffle_join_replan(directory,workers);
-            source_rebalance_rectangle_replay(directory,workers,true,true);
-            source_rebalance_rectangle_replay(directory,workers,false,true);
-            source_rebalance_rectangle_replay(directory,workers,false,false);
+            rebalance_result_cases();
             source_rebalance_rectangle_replay(directory,workers,true,true,true);
             source_rebalance_rectangle_replay(directory,workers,true,true,true,true);
             source_rebalance_rectangle_replay(directory,workers,true,true,true,true,true);
@@ -4800,6 +4808,10 @@ int main(int argc,char **argv) {
             }
         }
         Directory directory;
+        if(argc==2 && std::string(argv[1])=="--rebalance-rectangles") {
+            run(directory,true,false,false,BroadcastReplanSelection::All,ShuffleReplanSelection::All,true);
+            directory.success=true;return 0;
+        }
         if(argc==2 && std::string(argv[1])=="--skew-merge-join") {
             run(directory,true,false,false,BroadcastReplanSelection::All,ShuffleReplanSelection::SkewMerge);
             directory.success=true;return 0;

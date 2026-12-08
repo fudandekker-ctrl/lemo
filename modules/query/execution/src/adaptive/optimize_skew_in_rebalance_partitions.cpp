@@ -56,10 +56,22 @@ OptimizeSkewInRebalancePartitions::Ptr OptimizeSkewInRebalancePartitions::try_op
 OptimizeSkewInRebalancePartitions::Ptr OptimizeSkewInRebalancePartitions::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("OptimizeSkewInRebalancePartitions requires a plan");
     if (!conf()->adaptive_optimize_skews_in_rebalance_partitions_enabled()) return plan;
-    return plan->transform_up([&](const Ptr &node) -> std::optional<Ptr> {
-        const auto stage = c::CurrentAccess::get().cast<const ShuffleQueryStageExec>(node);
+    auto access = c::CurrentAccess::get();
+    const auto optimize = [&](const auto &self, const Ptr &node) -> Ptr {
+        // Source replanning can apply this rule before final Stage optimization.
+        // A selected read already owns this occurrence's partition specs.
+        if (access.cast<const AQEShuffleReadExec>(node)) return node;
+        const auto stage = access.cast<const ShuffleQueryStageExec>(node);
         if (stage && is_supported(stage->shuffle())) return try_optimize_skewed_partitions(stage);
-        return {};
-    });
+        SparkPlan::Children children;
+        bool changed = false;
+        for (const auto &child : node->children()) {
+            auto optimized = self(self, child);
+            changed |= optimized != child;
+            children.push_back(optimized);
+        }
+        return changed ? node->with_new_children(std::move(children)) : node;
+    };
+    return optimize(optimize, plan);
 }
 } // namespace lemo::execution::adaptive
