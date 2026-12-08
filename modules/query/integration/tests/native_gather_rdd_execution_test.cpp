@@ -44,6 +44,8 @@
 #include "lemo/catalyst/expressions/struct_field.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/execution/columnar/in_memory_table_scan_exec.hpp"
+#include "lemo/cli/native_aqe_task_plan.hpp"
+#include "lemo/execution/adaptive/query_stage_exec.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/rdd/coalesced_partitioner.hpp"
 #include "lemo/rdd/dynamic_variable.hpp"
@@ -345,6 +347,9 @@ Built compile(const TableDefinition &fixed,bool outer_project,bool hash=false,bo
     rejects([&]{session->execute_plan(make<c::Repartition>(2,true,logical))->to_rdd();}, "RoundRobin Shuffle");
     if (hash && outer_project) {
         const auto scan = make<CacheFillScan>(native);
+        const auto cache_stage = make<e::adaptive::TableCacheQueryStageExec>(101,scan);
+        check(native_adaptive_task_plan(access,cache_stage)==scan,
+            "cache stage Task validation must retain the actual underlying cache scan");
         std::vector<int32_t> ids;
         for (const auto &partition : *native->partitions()) ids.push_back(partition->index());
         const auto lower_cache = [&](e::PlanningRDD::Ptr rdd, const std::vector<int32_t> &domain) {

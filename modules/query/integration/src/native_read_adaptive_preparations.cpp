@@ -481,7 +481,9 @@ namespace lemo {
 NativeReadPreparedServices::GCArgs NativeReadPreparedServices::prepare(e::PlanningOwnerAccess &access,
         NativeReadSession::Ptr session, e::QueryExecution::Ptr query,
         e::PlanningBorrow<const NativeSparkPlanRDDBackend> backend, std::shared_ptr<NativeJobStageIds> ids) {
-    require_prepared(supports_native_read_preparation_aqe(query->executed_plan()), "query is outside the prepared AQE domain");
+    require_prepared(session && query &&
+        supports_native_read_preparation_aqe(query->executed_plan(),session->cache_runtime()),
+        "query is outside the prepared AQE domain");
     return {access.member(c::NodeFactory<State>::make(access, session, query, backend, std::move(ids)))};
 }
 std::string NativeReadPreparedServices::execution_query() const { return e::CurrentAccess::get().local(state_)->execution_query_; }
@@ -616,7 +618,8 @@ void NativeReadPreparedServices::register_submission(a::StageMaterializationSubm
 a::TableCacheQueryStageExec::Handler NativeReadPreparedServices::table_cache_materialization_handler() const {
     auto access = e::CurrentAccess::get();
     const auto state = access.local(state_);
-    if (!state->session()->cache_runtime()) return {};
+    const auto runtime = state->session()->cache_runtime();
+    if (!runtime || !runtime->supports_disk_fill()) return {};
     using Capture = std::tuple<e::PlanningBorrow<const State>>;
     return a::TableCacheQueryStageExec::Handler::make(access,Capture{state},
         [](e::PlanningOwnerAccess &access,const Capture &capture,a::TableCacheQueryStageExec::ScanPtr scan,
@@ -749,7 +752,7 @@ void NativeReadPreparedServices::Trace(cppgc::Visitor *visitor) const {
 } // namespace lemo
 
 namespace lemo {
-bool supports_native_read_preparation_aqe(e::SparkPlan::Ptr plan) {
+bool supports_native_read_preparation_aqe(e::SparkPlan::Ptr plan, e::columnar::CacheRuntime::Ptr cache_runtime) {
     auto access = e::CurrentAccess::get();
     bool has_range = false, supported = bool(plan);
     const auto terminal_input=terminal_row_local_input(access,plan);
@@ -757,6 +760,7 @@ bool supports_native_read_preparation_aqe(e::SparkPlan::Ptr plan) {
     const auto writer_input=fresh_hash_input(access,terminal_input);
     const bool feeds_hash_writer=ordinary_round_robin(writer_input) || keyed_rebalance(writer_input);
     size_t exchanges = 0;
+    bool adaptive_cache = false;
     std::vector<std::string> rejected;
     const auto reject = [&](std::string reason) {
         supported = false;
@@ -766,6 +770,10 @@ bool supports_native_read_preparation_aqe(e::SparkPlan::Ptr plan) {
     a::PlanAdaptiveSubqueries::SubqueryMap subqueries;
     if (!prepared_scalar_subqueries(plan,subqueries)) reject("execution-subquery");
     plan->foreach([&](const auto &node) {
+        if (const auto scan = access.cast<const e::columnar::InMemoryTableScanExec>(node)) {
+            if (!cache_runtime || !cache_runtime->supports_disk_fill()) reject("cache runtime unavailable");
+            adaptive_cache |= bool(access.cast<const a::AdaptiveSparkPlanExec>(scan->relation()->cached_plan()));
+        }
         if (access.cast<const e::CollectedSubqueryExec>(node) || access.cast<const e::window::WindowExecBase>(node) ||
                 access.cast<const e::CollectLimitExec>(node) || access.cast<const e::CollectTailExec>(node) ||
                 access.cast<const e::TakeOrderedAndProjectExec>(node)) reject(node->node_name());
@@ -787,7 +795,8 @@ bool supports_native_read_preparation_aqe(e::SparkPlan::Ptr plan) {
         record.field("has_range",has_range).field("supported",supported).field("rejected",reasons);
         emit_log(std::clog,std::move(record));
     });
-    return supported && (root_rebalance ? exchanges == 1 : feeds_hash_writer ? exchanges == 2 : has_range);
+    return supported && (root_rebalance ? exchanges == 1 : feeds_hash_writer ? exchanges == 2 :
+        has_range || (adaptive_cache && exchanges == 0));
 }
 namespace {
 struct PreparedResultInputs {

@@ -64,7 +64,8 @@ public:
 private:
     mutable cppgc::Member<const State> state_;
 };
-bool supports_native_read_preparation_aqe(execution::SparkPlan::Ptr);
+bool supports_native_read_preparation_aqe(execution::SparkPlan::Ptr,
+    execution::PlanningBorrow<const execution::columnar::CacheRuntime> cache_runtime);
 std::shared_ptr<const ResultActionFactory> make_native_prepared_result_action(
     execution::PlanningOwnerAccess &, NativeAdaptiveSparkPlanExec::NativePtr, NativeReadPreparedServices::Ptr,
     NativeReadSession::Ptr, execution::SparkPlan::Ptr, const NativeRDDExecution &, PlanningRequestContext);

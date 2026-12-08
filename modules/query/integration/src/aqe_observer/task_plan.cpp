@@ -40,6 +40,8 @@ e::SparkPlan::Ptr native_adaptive_task_plan(e::PlanningOwnerAccess &access, e::S
         return native_adaptive_task_plan(access,stage->plan());
     if (auto stage = access.cast<const aq::BroadcastQueryStageExec>(plan))
         return native_adaptive_task_plan(access,stage->plan());
+    if (auto stage = access.cast<const aq::TableCacheQueryStageExec>(plan))
+        return native_adaptive_task_plan(access,stage->plan());
     if (auto reused = access.cast<const e::exchange::ReusedExchangeExec>(plan)) {
         const auto output = reused->output(), original = reused->child()->output();
         if (output.size() == original.size() && std::equal(output.begin(), output.end(), original.begin(),

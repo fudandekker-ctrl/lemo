@@ -127,6 +127,7 @@ public:
     // Only runtimes with a Worker-backed generation opt into preparation.
     // Associate the exact RDD with its generation and retain deferred release
     // obligations if eviction races the fill.
+    virtual bool supports_disk_fill() const { return false; }
     virtual std::shared_ptr<DiskCacheGeneration> disk_generation(PlanningRDD::Ptr) const { return {}; }
     // Publish readiness and statistics together only while this is still
     // the runtime's current generation. Return false after retirement.
