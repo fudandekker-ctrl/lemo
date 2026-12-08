@@ -32,6 +32,7 @@
 #include <iostream>
 #include <thread>
 #include "managed_physical_fixture.hpp"
+#include "../../catalyst/tests/planner_conf_fixture.hpp"
 
 namespace {
 namespace c = lemo::catalyst;
@@ -455,6 +456,7 @@ void runtime_filter_replans_inputs() {
 }
 int main() {
     try {
+        lemo::test::initialize_planner_conf();
         lemo::test::physical::owner_run(scan_holder_description_contracts);
         lemo::test::physical::owner_run(planning_and_occurrences);
         ordinary_lazy_values_and_copy();

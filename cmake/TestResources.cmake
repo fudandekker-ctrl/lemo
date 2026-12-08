@@ -96,6 +96,7 @@ lemo_label_tests(resource_1
   spark_query_stage
   spark_shuffle_stage_reader
   spark_broadcast_forwarding
+  spark_broadcast_hash_key_admission
   spark_aqe_optimizer
   spark_shuffle_partitions_util
   native_shuffle_map_sizes

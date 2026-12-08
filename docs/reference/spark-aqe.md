@@ -735,7 +735,7 @@ Context/cache集中首轮在源码编译阶段停止、零测试执行（runner�
 
 沿已核读固定 LogicalQueryStageStrategy.scala:33–60 新增同名SparkStrategy，顺序保普通等值提取→右侧广播null-aware anti→一般Join→返回LogicalQueryStage实际PP。只认直接typed BroadcastQueryStageExec，左广播优先（含两侧广播），子LP通过原plan_later延迟规划；完整左右键、NULL-safe Coalesce/IsNull双键、residual condition及null-aware标志保持。不依据大小/hint重新挑广播侧，不启动Task或发布AQE状态。C++普通类型默认值复用原DefaultLiteralFactory受管闭包，原query JoinSelectionConfig供null-aware开关和BHJ展开上限，不引入另一份配置权威；无Broadcast Stage时不调用未使用的native默认值服务，正常交后续策略。
 
-重规划保留上述 Spark 候选顺序。Lemo 按原生 Broadcast Hash Join 的构建侧合同校验候选，在生成物理节点前拦截非法组合，避免后续物理准备读取非法的分布或排序属性。例如 LeftOuter 只能在右侧构建，左侧即使已有广播 Stage 也会以 `InvalidAQEPlanException` 拒绝该候选，沿既有重规划回退保留当前计划。
+重规划保留上述 Spark 候选顺序。Lemo 按原生 Broadcast Hash Join 的构建侧合同校验候选，在生成物理节点前拦截非法组合，避免后续物理准备读取非法的分布或排序属性。例如 LeftOuter 只能在右侧构建，左侧即使已有广播 Stage 也会以 `InvalidAQEPlanException` 拒绝该候选，沿既有重规划回退保留当前计划。 普通等值广播 Hash Join 的左右键也经过与普通 JoinSelection 共享的 backend 能力判定。任一提取键不合格时拒绝整次修订，真实表达式绑定错误继续传播。
 
 原Stage夹具新增实际Broadcast stage LP包装和四分支输入，检查左右/双侧广播、actual PlanLater孩子、NULL-safe双键、null-aware on/off、residual条件、原PP对象返回、普通/间接包裹Stage不误认及不提交工作。source factory仅为INTEGER夹具供应固定默认Literal，不声明其他类型已对齐。此包与Broadcast Stage实现已获下述限定集中验证，未新增独立审查；不自动装入默认Planner或解除set_logical_link保护，实际AdaptiveSparkPlanExec重规划/控制器环仍是后继主干。
 

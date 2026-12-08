@@ -48,7 +48,8 @@ SparkPlanner::GCBase SparkPlanner::prepare_planner(PlanningOwnerAccess &access, 
             return std::get<0>(captures)->default_literal(key);
         });
     std::vector<StrategyPtr> strategies{
-        catalyst::NodeFactory<adaptive::LogicalQueryStageStrategy>::make(access, defaults, settings.join_selection),
+        catalyst::NodeFactory<adaptive::LogicalQueryStageStrategy>::make(access, defaults, settings.join_selection,
+            SparkPlannerBackend::broadcast_hash_key_support(access, backend)),
         catalyst::NodeFactory<PythonEvals>::make(access),
         catalyst::NodeFactory<datasources::v2::DataSourceV2Strategy>::make(access, settings.scan_projection),
         catalyst::NodeFactory<SpecialLimits>::make(access, settings.top_k_sort_fallback_threshold),

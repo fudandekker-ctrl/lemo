@@ -24,6 +24,9 @@ LogicalQueryStageStrategy::Candidates LogicalQueryStageStrategy::apply(const c::
             if (const auto keys = c::ExtractEquiJoinKeys::unapply(*join, defaults())) {
                 if (!joins::NativeBroadcastJoinSides(build).supports(keys->join_type))
                     throw InvalidAQEPlanException("Invalid native broadcast hash join build side", plan);
+                const auto support = c::FieldRead<StoredKeySupport>::read(access, fields_.get<3>());
+                if (!hash_join_supported(keys->left_keys, keys->right_keys, support))
+                    throw InvalidAQEPlanException("Unsupported native broadcast hash join keys", plan);
                 return {c::NodeFactory<joins::BroadcastHashJoinExec>::make(access, keys->left_keys, keys->right_keys,
                     keys->join_type, build, keys->other_condition, plan_later(keys->left), plan_later(keys->right), false, options)};
             }

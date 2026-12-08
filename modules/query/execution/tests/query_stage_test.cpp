@@ -912,7 +912,11 @@ private:
 class ReplanStrategy final : public e::SparkStrategy {
     struct GCArgs { std::tuple<cppgc::Member<const e::SparkPlan>,int,cppgc::Member<const aq::LogicalQueryStageStrategy>> fields; };
     friend struct c::NodeFactory<ReplanStrategy>;
-    static GCArgs prepare(e::PlanningOwnerAccess &access) { return {{cppgc::Member<const e::SparkPlan>{},0,access.member(make<aq::LogicalQueryStageStrategy>())}}; }
+    static GCArgs prepare(e::PlanningOwnerAccess &access,
+            e::PlanningBorrow<const aq::LogicalQueryStageStrategy> stage_strategy = {}) {
+        if (!stage_strategy) stage_strategy = make<aq::LogicalQueryStageStrategy>();
+        return {{cppgc::Member<const e::SparkPlan>{}, 0, access.member(stage_strategy)}};
+    }
 public:
     ReplanStrategy(e::PlanningOwnerAccess &access,GCArgs &&args) noexcept : SparkStrategy(access),fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *v) const override { SparkStrategy::Trace(v);fields_.Trace(v); }
@@ -2771,7 +2775,11 @@ void logical_stage_strategy() {
             return make<c::Literal>(duckdb::Value::INTEGER(0));
         });
     e::JoinSelectionConfig config; config.broadcast_hash_join.output_partitioning_expand_limit = 3;
-    auto strategy = make<aq::LogicalQueryStageStrategy>(defaults, config);
+    auto key_support = c::JoinSelectionHelper::HashKeySupport::make(access, std::tuple<>{},
+        +[](e::PlanningOwnerAccess &, const std::tuple<> &, const c::Expression::Ptr &key) {
+            return key->data_type().id() != duckdb::LogicalTypeId::UUID;
+        });
+    auto strategy = make<aq::LogicalQueryStageStrategy>(defaults, config, key_support);
     auto a = attribute(); auto b = make<c::AttributeReference>("b", duckdb::LogicalType::INTEGER);
     auto left = make<c::LocalRelation>(c::LogicalPlan::Attributes{a});
     auto right = make<c::LocalRelation>(c::LogicalPlan::Attributes{b});
@@ -2814,6 +2822,50 @@ void logical_stage_strategy() {
         invalid_build = error.plan() == illegal_outer;
     }
     check(invalid_build, "left outer BHJ on its preserved side must reject the AQE candidate before preparation");
+    auto left_uuid = make<c::AttributeReference>("left_uuid", duckdb::LogicalType::UUID);
+    auto right_uuid = make<c::AttributeReference>("right_uuid", duckdb::LogicalType::UUID);
+    auto uuid_binding = binding;
+    uuid_binding.input_type = duckdb::LogicalType::UUID;
+    auto uuid_equal = make<c::EqualTo>(left_uuid, right_uuid, uuid_binding);
+    auto mixed_left = make<c::LocalRelation>(c::LogicalPlan::Attributes{a, left_uuid});
+    auto mixed_right = make<c::LocalRelation>(c::LogicalPlan::Attributes{b, right_uuid});
+    auto mixed_exchange = make<e::exchange::BroadcastExchangeExec>(c::IdentityBroadcastMode::instance(),
+        make<Input>(e::SparkPlan::Attributes{b, right_uuid}));
+    BroadcastSource mixed_source(mixed_exchange);
+    auto mixed_stage = make<aq::LogicalQueryStage>(mixed_right, mixed_source.stage);
+    auto mixed_join = joined(mixed_left, mixed_stage, make<c::And>(equal, uuid_equal));
+    bool invalid_keys = false;
+    try { strategy->apply(mixed_join); }
+    catch (const aq::InvalidAQEPlanException &error) {
+        invalid_keys = error.plan() == mixed_join &&
+            std::string(error.what()) == "Unsupported native broadcast hash join keys";
+    }
+    check(invalid_keys, "one unsupported broadcast hash key must reject the entire AQE candidate");
+    auto mixed_input = make<Input>(Attributes{a, left_uuid});
+    auto mixed_shuffle = make_stage(994, mixed_input, c::Statistics(80, c::BigInt(10)));
+    auto installed_logical = joined(mixed_left, mixed_right, make<c::And>(equal, uuid_equal));
+    auto installed_physical = make<Input>(installed_logical->output(), Children{mixed_shuffle, mixed_source.stage});
+    installed_physical->set_logical_link(installed_logical);
+    mixed_shuffle->set_logical_link(mixed_left);
+    mixed_source.stage->set_logical_link(mixed_right);
+    duckdb::DuckDB database(nullptr);
+    auto native_connection = lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+    auto session = make<CreationSession>();
+    aq::AQEOptimizerInputs optimizer_inputs;
+    optimizer_inputs.local_relations = make<lemo::NativeLocalRelationEvaluator>(native_connection);
+    auto optimizer = make<aq::AQEOptimizer>(
+        c::NativeSQLConfLease::acquire(session->configuration()), optimizer_inputs);
+    auto context = make<aq::AdaptiveExecutionContext>(session, make<e::QueryExecution>(session, installed_logical));
+    auto planner = make<ReplanPlanner>(make<ReplanStrategy>(strategy));
+    auto trace = make<ReplanTrace>();
+    auto controller = make<ReplanController>(installed_physical, context, optimizer, planner,
+        make<aq::SimpleCostEvaluator>(false), trace);
+    controller->start(installed_physical);
+    controller->created(installed_physical, {mixed_shuffle, mixed_source.stage});
+    check(!controller->adopt() && trace->events().empty() && controller->pending().size() == 2 &&
+        controller->executed_plan() == installed_physical && controller->logical() == installed_logical,
+        "unsupported broadcast key must preserve the installed plan before physical preparation");
+
     auto null_safe = cast<e::joins::BroadcastHashJoinExec>(strategy->apply(joined(left, planned_right, make<c::EqualNullSafe>(a, b, binding))).at(0));
     check(null_safe && null_safe->left_keys().size() == 2 && null_safe->right_keys().size() == 2,
         "stage strategy must preserve the complete null-safe key expansion");
@@ -2822,7 +2874,7 @@ void logical_stage_strategy() {
     check(null_aware && null_aware->is_null_aware_anti_join() && null_aware->build_side() == c::BuildRight && !null_aware->condition(),
         "stage strategy must preserve the source null-aware anti branch");
     config.join_selection.optimize_null_aware_anti_join = false;
-    auto disabled = make<aq::LogicalQueryStageStrategy>(defaults, config);
+    auto disabled = make<aq::LogicalQueryStageStrategy>(defaults, config, key_support);
     check(bool(cast<e::joins::BroadcastNestedLoopJoinExec>(disabled->apply(anti).at(0))),
         "disabling null-aware optimization must retain the general broadcast Join path");
     auto loop = cast<e::joins::BroadcastNestedLoopJoinExec>(strategy->apply(joined(left, planned_right, residual)).at(0));
@@ -3186,12 +3238,18 @@ void NativeQualification<std::shared_ptr<stage_fixture::BroadcastRuntime>>::vali
 }
 int main(int argc, char **argv) {
     try {
+        lemo::test::initialize_planner_conf();
         lemo::execution::PlanningHeapHost host;
         if (argc == 2 && std::string(argv[1]) == "--broadcast-forwarding") {
             host.invoke([](lemo::execution::PlanningOwnerAccess &) {
                 stage_fixture::stage_contract();
                 stage_fixture::debug_broadcast_forwarding();
             });
+            host.collect(); host.close();
+            return 0;
+        }
+        if (argc == 2 && std::string(argv[1]) == "--broadcast-hash-key-admission") {
+            host.invoke([](lemo::execution::PlanningOwnerAccess &) { stage_fixture::logical_stage_strategy(); });
             host.collect(); host.close();
             return 0;
         }

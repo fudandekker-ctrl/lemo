@@ -19,6 +19,7 @@
 #include "lemo/execution/aggregate/agg_utils.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/plans/logical/hints.hpp"
+#include "lemo/catalyst/optimizer/join_selection_helper.hpp"
 namespace lemo::execution {
 // Owner-local, traced planning collaborators. Implementations retain their true
 // managed fields and qualify only concrete, graph-free native engine services.
@@ -39,6 +40,7 @@ public:
     virtual bool broadcast_hash_key_supported(const catalyst::Expression::Ptr &key) const {
         return hash_key_supported(key);
     }
+    static catalyst::JoinSelectionHelper::HashKeySupport broadcast_hash_key_support(PlanningOwnerAccess &access, Ptr backend);
     // A backend can limit physical candidates to the ExistenceJoin domains it executes.
     virtual bool supports_hash_existence_join() const { return true; }
     virtual bool orderable_keys(const catalyst::Expression::Children &) const = 0;

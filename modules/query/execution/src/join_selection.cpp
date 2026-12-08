@@ -64,6 +64,14 @@ void JoinSelection::check_hint_non_equi_join(const c::JoinHint &hint) const {
         backend()->hint_error_handler()->join_hint_not_supported(hint.left_hint ? *hint.left_hint : *hint.right_hint, "no equi-join keys");
     }
 }
+c::JoinSelectionHelper::HashKeySupport SparkPlannerBackend::broadcast_hash_key_support(
+        PlanningOwnerAccess &access, Ptr backend) {
+    if (!backend) return {};
+    return c::JoinSelectionHelper::HashKeySupport::make(access, std::tuple<Ptr>{backend},
+        +[](PlanningOwnerAccess &, const std::tuple<Ptr> &captures, const c::Expression::Ptr &key) {
+            return std::get<0>(captures)->broadcast_hash_key_supported(key);
+        });
+}
 JoinSelection::Candidates JoinSelection::apply(const c::LogicalPlan::Ptr &plan) const {
     const auto join = c::CurrentAccess::get().cast<const c::Join>(plan);
     if (!join) return {};
@@ -103,10 +111,7 @@ JoinSelection::Candidates JoinSelection::apply(const c::LogicalPlan::Ptr &plan) 
                 return std::get<0>(captures)->hash_key_supported(key);
             });
         const bool hash_support = hash_join_supported(keys->left_keys, keys->right_keys, hash_key_support);
-        const auto broadcast_key_support = HashKeySupport::make(access, HashCaptures{provider},
-            +[](PlanningOwnerAccess &, const HashCaptures &captures, const c::Expression::Ptr &key) {
-                return std::get<0>(captures)->broadcast_hash_key_supported(key);
-            });
+        const auto broadcast_key_support = SparkPlannerBackend::broadcast_hash_key_support(access, provider);
         const bool broadcast_support = !ordered_existence_only &&
             hash_join_supported(keys->left_keys, keys->right_keys, broadcast_key_support);
         auto broadcast_hash = [&](bool hint_only) -> PhysicalPtr {
