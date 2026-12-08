@@ -61,6 +61,8 @@ private:
 // Metadata only; no split policy, refresh, reader or Batch consumption.
 execution::PlanningBorrow<const NativeFixedInput> validate_native_fixed_scan(
     const catalyst::Scan &, const BoundRelation &);
+execution::PlanningBorrow<const NativeFixedInput> native_fixed_read_input(
+    const NativeQueryTable &, const catalyst::CaseInsensitiveStringMap &);
 // Complete domain validation precedes publication of any partition; successful
 // lazy partition caching remains owned by BatchScanExec.
 NativeQueryTable::ReadBuilder make_native_fixed_read_builder(catalyst::PlanningOwnerAccess &, TableCatalog,

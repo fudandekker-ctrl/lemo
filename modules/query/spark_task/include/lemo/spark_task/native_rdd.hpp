@@ -60,6 +60,8 @@ public:
     execution::CollectedPlanResult::Ptr local_table_result(
         execution::PlanningBorrow<const execution::LocalTableScanExec>) const override;
     BatchRDDPtr data_source(execution::PlanningBorrow<const execution::datasources::v2::BatchScanExec>) const override;
+    BatchRDDPtr cached_data_source(execution::PlanningBorrow<const execution::columnar::InMemoryTableScanExec>,
+        Schema, uint64_t generation, uint32_t partitions) const;
     BatchRDDPtr replicate_rows(execution::PlanningBorrow<const execution::ReplicateRowsExec>, BatchRDDPtr) const override;
     BatchRDDPtr generate(execution::PlanningBorrow<const execution::GenerateExec>, BatchRDDPtr) const override;
     BatchRDDPtr expand(execution::PlanningBorrow<const execution::ExpandExec>, BatchRDDPtr) const override;

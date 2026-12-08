@@ -175,7 +175,9 @@ NativeDataSourceRDD::NativeDataSourceRDD(std::shared_ptr<SparkContext> context,
 std::vector<std::string> NativeDataSourceRDD::get_preferred_locations(const rdd::Partition &partition) const {
     require(partition.index() >= 0 && size_t(partition.index()) < partitions_.size() &&
         partitions_[size_t(partition.index())].get() == &partition, "native source preferred location received a foreign partition");
-    return static_cast<const NativeSourceRDDPartition &>(partition).preferred_locations();
+    if (const auto *fixed = dynamic_cast<const NativeSourceRDDPartition *>(&partition))
+        return fixed->preferred_locations();
+    return {};
 }
 NativeSingleParentRDD::NativeSingleParentRDD(std::shared_ptr<NativeBatchRDD> parent,
         std::shared_ptr<const NativeRDDPlanningServices> services)

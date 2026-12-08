@@ -32,6 +32,7 @@ public:
         CompiledQuery action(std::move(static_cast<ExecutionPlan &>(query)));
         action.validation = std::move(query.validation);
         action.native_job = std::move(query.native_job);
+        action.cache_generations = std::move(query.cache_generations);
         action.cache_preparation = std::shared_ptr<const NativeCachePreparation>(
             new NativeCachePreparation(action.validation,action.result_stage));
         return action;

@@ -1058,6 +1058,8 @@ int main() {
             }
             require(classified && cache->retired() && !cache->statistics() && !cache->partition(0) && !cache->storage_schema(),
                 "lost cache partition did not retire its exact sealed generation before retry exhaustion");
+            require(cache->sealed_storage_schema()==stage_output_schema(stage),
+                "retirement forgot the immutable layout of an already planned cache input");
             require(cache->release(),"retired cache generation retained its Worker registration");
         }
         {

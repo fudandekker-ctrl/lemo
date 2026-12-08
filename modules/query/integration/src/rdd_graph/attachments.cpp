@@ -61,7 +61,7 @@ std::vector<NativeBroadcastPartitionPruning> broadcast_partition_pruning(
             source_input = narrow->parent();
         }
         const auto source = access.cast<const NativeDataSourcePlanningRDD>(source_input);
-        if (!source || !source->input()->definition().snapshot) continue;
+        if (!source || source->cache_generation() || !source->input()->definition().snapshot) continue;
         const auto &source_schema = source->input()->definition().schema;
         const auto source_output = source->region()->output();
         const auto column = std::find_if(source_output.begin(), source_output.end(),

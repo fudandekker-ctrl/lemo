@@ -40,6 +40,7 @@ public:
     using ColumnStats = std::pair<int64_t, catalyst::AttributeMap<catalyst::ColumnStat>>;
     virtual SessionPtr session_for_cache(SessionPtr, const std::vector<std::string> &disable_keys) const;
     virtual PlanningBorrow<const catalyst::EliminateResolvedHint> hint_extractor() const;
+    virtual bool same_cache_result(LogicalPtr, LogicalPtr) const;
     virtual bool is_matched_table_or_view(LogicalPtr, const std::vector<std::string> &,
         const sql::internal::SQLConf &) const;
     virtual QualifiedCachePath qualify_path(SessionPtr, const std::string &) const;

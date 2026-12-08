@@ -21,7 +21,7 @@ uint64_t next_cache_id() {
 }
 
 struct DiskCacheGeneration::State {
-    enum class Phase { New, Filling, Ready, Retired };
+    enum class Phase { New, Filling, Ready, Retired, RetiredReady };
     struct Target {
         SchedulingWorker worker;
         CacheControlRequest request;
@@ -64,17 +64,24 @@ std::optional<Schema> DiskCacheGeneration::storage_schema() const {
     return state_->storage_schema;
 }
 
+std::optional<Schema> DiskCacheGeneration::sealed_storage_schema() const {
+    const auto phase = state_->phase.load();
+    if (phase != State::Phase::Ready && phase != State::Phase::RetiredReady) return {};
+    return state_->storage_schema;
+}
+
 bool DiskCacheGeneration::retired() const noexcept {
-    return state_->phase.load() == State::Phase::Retired;
+    const auto phase = state_->phase.load();
+    return phase == State::Phase::Retired || phase == State::Phase::RetiredReady;
 }
 
 void DiskCacheGeneration::retire_failed_read() const noexcept {
     auto expected = State::Phase::Ready;
-    state_->phase.compare_exchange_strong(expected,State::Phase::Retired);
+    state_->phase.compare_exchange_strong(expected,State::Phase::RetiredReady);
 }
 
 bool DiskCacheGeneration::release() {
-    state_->phase.exchange(State::Phase::Retired);
+    retire();
     std::unique_lock<std::mutex> operation(state_->operation,std::try_to_lock);
     if (!operation) return false;
     for (auto it = state_->retained.begin(); it != state_->retained.end();) {
@@ -114,6 +121,15 @@ bool DiskCacheGeneration::release() {
         else ++it;
     }
     return state_->retained.empty();
+}
+
+void DiskCacheGeneration::retire() noexcept {
+    using Phase = State::Phase;
+    auto phase = state_->phase.load();
+    while (phase != Phase::Retired && phase != Phase::RetiredReady) {
+        const auto retired = phase == Phase::Ready ? Phase::RetiredReady : Phase::Retired;
+        if (state_->phase.compare_exchange_weak(phase,retired)) return;
+    }
 }
 
 namespace master_detail {

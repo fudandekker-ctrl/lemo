@@ -124,6 +124,16 @@ private:
     const NativeFixedInputUris input_;
     const std::vector<std::string> locations_;
 };
+class NativeCachedRDDPartition final : public rdd::Partition {
+public:
+    NativeCachedRDDPartition(int32_t index, uint64_t generation)
+        : index_(index), generation_(generation) {}
+    int32_t index() const override { return index_; }
+    uint64_t generation() const { return generation_; }
+private:
+    const int32_t index_;
+    const uint64_t generation_;
+};
 class NativeDataSourceRDD final : public NativeBatchRDD {
 public:
     const std::vector<uint32_t> &output_to_source_column() const { return mapping_; }

@@ -1,11 +1,14 @@
 #include "lemo/common/compilation_diagnostic.hpp"
 #include "lemo/common/startup_trace.hpp"
 #include "native_rdd_graph_compiler.hpp"
+#include "native_disk_cache_runtime.hpp"
 #include "lemo/cli/native_job_compilation.hpp"
 #include "rdd_graph/input_analysis.hpp"
 #include "rdd_graph/region_analysis.hpp"
 #include "rdd_graph/computation_records.hpp"
 #include "lemo/execution/sql_execution_rdd.hpp"
+#include "lemo/execution/columnar/in_memory_table_scan_exec.hpp"
+#include <map>
 #include <typeinfo>
 
 namespace lemo {
@@ -42,7 +45,26 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
         return describe_computations(root,inputs,identity,session,storage_output_schema);
     }();
     StartupTrace timing("master", "spark_read.assemble_execution");
-    return assemble(wrapped,sql,identity,session,planning_owner,action_captures,build_observer,inputs,descriptions,stage_ids);
+    std::map<uint64_t, std::shared_ptr<const DiskCacheGeneration>> caches;
+    for (const auto &region : inputs.lineage) {
+        const auto source = access.cast<const NativeDataSourcePlanningRDD>(region.boundary);
+        if (!source || !source->cache_generation()) continue;
+        const auto scan = access.cast<const e::columnar::InMemoryTableScanExec>(source->region());
+        require(bool(scan), "cached RDD source has no actual cache scan");
+        const auto runtime = scan->relation()->cache_builder()->runtime();
+        require(bool(runtime), "cached RDD source has no owning runtime");
+        auto generation = runtime->retain_disk_generation(scan->base_cache_rdd(),
+            source->cache_generation(), static_cast<uint32_t>(source->get_num_partitions()));
+        if (!generation) throw NativeCacheReadMiss();
+        const auto &retained = caches.emplace(source->cache_generation(),generation).first->second;
+        require(retained == generation && !retained.owner_before(generation) && !generation.owner_before(retained),
+            "cached RDD source supplied another generation owner");
+    }
+    auto execution = assemble(wrapped,sql,identity,session,planning_owner,action_captures,build_observer,
+        inputs,descriptions,stage_ids);
+    for (auto &entry : caches)
+        execution.query.cache_generations.push_back(std::move(entry.second));
+    return execution;
     });
 }
 } // namespace lemo

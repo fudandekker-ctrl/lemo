@@ -1599,6 +1599,77 @@ void fixed_preparation_read_lifecycle(const Directory &directory) {
     wait([&] {return metadata.cancels==2;});
     primary->finish(true);wait([&] {return metadata.commits==2;});manager.stop();
 }
+void native_disk_cache_reads(const Directory &directory) {
+    const auto root = directory.path/"native-cache-read";
+    fs::create_directories(root);
+    d::DuckDB database(nullptr);
+    d::Connection oracle(database);
+    const auto file = root/"data.parquet";
+    const std::string expected = "SELECT k FROM (VALUES (7::BIGINT),(7),(9)) t(k) ORDER BY k";
+    const auto written = oracle.Query("COPY (" + expected + ") TO " + sql_string(file.string()) + " (FORMAT PARQUET)");
+    if (written->HasError()) written->ThrowError();
+    auto fixed = discover_parquet_table({file});
+    fixed.snapshot = SourceSnapshot{"native-cache-fixture",1,"fixture-version-1",100};
+    WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root/"worker");
+    worker.start();
+    ClusterRegistry registry(60000,500,test::polling_worker_inventory);
+    test::install_polling_worker_registration(registry,worker);
+    struct Jobs final : PlanningJobExecutor {
+        ClusterRegistry &registry;
+        std::shared_ptr<TaskSchedulerImpl> scheduler = std::make_shared<TaskSchedulerImpl>();
+        fs::path directory;
+        unsigned fills = 0;
+        Jobs(ClusterRegistry &workers, fs::path root) : registry(workers), directory(std::move(root)) {}
+        DeliveredQueryResult run_job(CompiledQuery) override {
+            throw std::logic_error("cache fixture unexpectedly ran an ordinary preparation Job");
+        }
+        bool run_cache_fill(CompiledQuery query, DiskCacheGeneration &generation) override {
+            test::MetadataCoordinator fill(directory/("fill-"+std::to_string(++fills)),{},
+                registry.scheduling(),scheduler);
+            check(bool(query.cache_preparation),"cold cache did not compile its exact base RDD");
+            auto definition = std::move(query).bind_execution(fill.query_id());
+            return fill.execute_cache_fill(std::move(definition.plan),generation,definition.cache_generations);
+        }
+    } jobs(registry,root);
+    auto runtime = NativePlanningRuntime::create_native_safe();
+    auto context = NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+        NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+    auto host = std::make_shared<e::PlanningHeapHost>();
+    NativeReadPlanningRoots roots;
+    host->invoke([&](e::PlanningOwnerAccess &access) {
+        auto thread = util::ThreadContext::bind_root();
+        roots.catalog = access.export_root(make_bound_native_read_catalog(access));
+        roots.hints = access.export_root(access.cast<const c::HintErrorHandler>(make<Hints>()));
+        roots.experimental = access.export_root(make<sql::ExperimentalMethods>());
+        roots.diagnostics = access.export_root(make_native_read_log_diagnostics(access));
+    });
+    NativeReadPlanningApplication app(runtime,context,host,std::move(roots));
+    const auto compile = [&](const TableDefinition &source, bool register_cache) {
+        auto conf = sql::internal::SQLConf::create_native_safe();
+        configure(conf);
+        conf->set_conf_string("spark.sql.adaptive.enabled","false");
+        const auto query = test::scan_query_fixture("cached_table",source);
+        return app.compile(query,{{"cached_table",source}},conf,[register_cache](e::PlanningOwnerAccess &) {
+            NativeReadPlanningConfiguration options;
+            if (register_cache) options.register_disk_cache = "cached_table";
+            return options;
+        }, {p::PlanId(native_physical::compilation_identity()),0},
+            p::SessionId(native_physical::compilation_identity()), [] {}, source.schema, &jobs).query;
+    };
+    auto cold = compile(fixed,true);
+    auto warm = compile(fixed,false);
+    check(jobs.fills==1 && cold.cache_generations.size()==1 && warm.cache_generations==cold.cache_generations,
+        "recompiled fixed query did not reuse its exact sealed cache generation");
+    auto changed = fixed;
+    changed.snapshot = SourceSnapshot{"native-cache-fixture",2,"fixture-version-2",101};
+    check(compile(changed,false).cache_generations.empty() && jobs.fills==1,
+        "a different table version reused the previous cache");
+    test::MetadataCoordinator reader(root/"read",{},registry.scheduling(),jobs.scheduler);
+    const auto result = reader.execute_result(std::move(warm).bind_execution(reader.query_id()),
+        QueryResultDelivery::LocalFile);
+    check(read(oracle,"SELECT k FROM read_parquet("+sql_string(result.artifact.string())+") ORDER BY k")==read(oracle,expected),
+        "cross-query cache changed the fixed query's row bag");
+}
 void copied_limit_execution(const Directory &directory) {
     std::vector<Built> plans;
     for(int mode:{2,5}) {
@@ -1731,6 +1802,7 @@ int main(int argc,char **argv) {
             detached_range_region_contract();
         } else if(argc==2 && std::string(argv[1])=="--read-lifecycle") {
             fixed_preparation_read_lifecycle(directory);
+            native_disk_cache_reads(directory);
         } else if(argc==2 && std::string(argv[1])=="--copied-limit") {
             copied_limit_execution(directory);
         } else {

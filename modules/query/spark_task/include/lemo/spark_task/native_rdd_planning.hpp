@@ -14,6 +14,7 @@ namespace lemo::execution::window { class WindowGroupLimitExec; }
 namespace lemo::execution { class LocalTableScanExec; }
 namespace lemo::execution::adaptive { class AQEShuffleReadExec; }
 namespace lemo::execution::exchange { class BroadcastExchangeExec; }
+namespace lemo::execution::columnar { class InMemoryTableScanExec; }
 namespace lemo {
 // Preserve actual observation owners while detaching ordinary native PP regions.
 execution::SparkPlan::Ptr clone_native_region(execution::SparkPlan::Ptr);
@@ -199,22 +200,31 @@ public:
 };
 class NativeDataSourcePlanningRDD final : public NativeBatchPlanningRDD {
     using StoredPartitions = std::vector<cppgc::Member<const NativeFixedInputPartition>>;
-    struct GCArgs { BaseGCArgs base; std::tuple<cppgc::Member<const NativeFixedInput>, StoredPartitions> fields; };
+    using Fields = catalyst::PlanningFields<cppgc::Member<const NativeFixedInput>, StoredPartitions,
+        catalyst::QualifiedNative<Schema>, uint64_t>;
+    struct GCArgs { BaseGCArgs base; Fields fields; };
     friend struct catalyst::NodeFactory<NativeDataSourcePlanningRDD>;
     static GCArgs prepare(execution::PlanningOwnerAccess &,
         execution::PlanningBorrow<const execution::datasources::v2::BatchScanExec>, NativePlanningServicesAttachment);
+    static GCArgs prepare(execution::PlanningOwnerAccess &,
+        execution::PlanningBorrow<const execution::columnar::InMemoryTableScanExec>, NativePlanningServicesAttachment,
+        Schema, uint64_t generation, uint32_t partitions);
 public:
     NativeDataSourcePlanningRDD(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : NativeBatchPlanningRDD(access, std::move(args.base)), fields_(std::move(args.fields)) {}
     std::shared_ptr<NativeDataSourceRDD> typed_core() const;
     const std::vector<uint32_t> &output_to_source_column() const;
     execution::PlanningBorrow<const NativeFixedInput> input() const;
+    uint64_t cache_generation() const { return fields_.get<3>(); }
+    const Schema &source_schema() const;
+    std::string source_identity() const;
+    execution::SparkPlan::Attributes source_attributes() const;
     catalyst::PlanningChildrenView<const NativeFixedInputPartition> source_partitions() const;
     Ptr boundary_rdd() const override { return self(); }
     execution::PlanningBorrow<const NativeDataSourcePlanningRDD> source_rdd() const override { return local_self<NativeDataSourcePlanningRDD>(); }
     void Trace(cppgc::Visitor *visitor) const override { NativeBatchPlanningRDD::Trace(visitor); fields_.Trace(visitor); }
 private:
-    catalyst::PlanningFields<cppgc::Member<const NativeFixedInput>, StoredPartitions> fields_;
+    Fields fields_;
 };
 class NativeNarrowPlanningRDD final : public NativeBatchPlanningRDD {
     struct GCArgs { BaseGCArgs base; std::tuple<cppgc::Member<const NativeSortBinding>, cppgc::Member<const NativeLimitBinding>> fields; };

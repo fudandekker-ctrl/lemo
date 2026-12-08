@@ -35,6 +35,9 @@
 #include <climits>
 #include "lemo/execution/exchange/validate_requirements.hpp"
 #include "lemo/execution/empty_relation_exec.hpp"
+#include "lemo/execution/columnar/in_memory_table_scan_exec.hpp"
+#include "lemo/duckdb/types.hpp"
+#include "lemo/native_planning/state.hpp"
 #include <limits>
 
 namespace lemo {
@@ -79,6 +82,7 @@ std::vector<e::SparkPlan::Ptr> find_input_boundaries(const e::SparkPlan::Ptr &ro
             require(node->children().empty(), "native LocalTableScan must remain a leaf");return;
         }
         if (execution::CurrentAccess::get().cast<const e::datasources::v2::BatchScanExec>(node) ||
+            execution::CurrentAccess::get().cast<const e::columnar::InMemoryTableScanExec>(node) ||
             execution::CurrentAccess::get().cast<const e::exchange::ShuffleExchangeExec>(node)) { result.push_back(node); return; }
         if(const auto union_node=execution::CurrentAccess::get().cast<const e::UnionExec>(node)) {
             require(union_node->children().size()<=128,"native Union exceeds the supported physical child domain");
@@ -588,7 +592,46 @@ NativeDataSourcePlanningRDD::GCArgs NativeDataSourcePlanningRDD::prepare(executi
     auto stored_input = access.member(input);
     auto core = std::shared_ptr<NativeDataSourceRDD>(new NativeDataSourceRDD(services.context(), services.get(),
         std::move(native_parts), std::move(mapping)));
-    return {prepare_base(access, region, {}, NativeRDDCoreAttachment(std::move(core))), {stored_input, std::move(stored)}};
+    return {prepare_base(access, region, {}, NativeRDDCoreAttachment(std::move(core))),
+        Fields({stored_input, std::move(stored), c::qualify_native(Schema{}), uint64_t(0)})};
+}
+NativeDataSourcePlanningRDD::GCArgs NativeDataSourcePlanningRDD::prepare(execution::PlanningOwnerAccess &access,
+        execution::PlanningBorrow<const execution::columnar::InMemoryTableScanExec> scan,
+        NativePlanningServicesAttachment services, Schema schema, uint64_t generation, uint32_t partitions) {
+    require(scan && generation && partitions && partitions <= 4096, "invalid native cache read domain");
+    validate_storage_schema(schema);
+    const auto attributes = scan->relation()->output();
+    require(attributes.size() == schema.size(), "cache storage schema differs from its complete output");
+    for (size_t i = 0; i < attributes.size(); ++i)
+        require(schema[i].type == encode_duckdb_storage_type(native_boundary_storage_type(attributes[i]->data_type())) &&
+            (!schema[i].nullable || attributes[i]->nullable()), "cache storage column type or nullability differs");
+    std::vector<uint32_t> mapping;
+    for (const auto &attribute : scan->output()) {
+        const auto slot = std::find_if(attributes.begin(), attributes.end(),
+            [&](const auto &candidate) { return candidate->expr_id() == attribute->expr_id(); });
+        require(slot != attributes.end() && (*slot)->data_type() == attribute->data_type() &&
+            (!(*slot)->nullable() || attribute->nullable()), "cache projection differs from its stored column");
+        mapping.push_back(static_cast<uint32_t>(slot - attributes.begin()));
+    }
+    Partitions parts;
+    parts.reserve(partitions);
+    for (uint32_t index = 0; index < partitions; ++index)
+        parts.push_back(std::make_shared<NativeCachedRDDPartition>(static_cast<int32_t>(index), generation));
+    auto core = std::shared_ptr<NativeDataSourceRDD>(new NativeDataSourceRDD(services.context(), services.get(),
+        std::move(parts), std::move(mapping)));
+    return {prepare_base(access, scan, {}, NativeRDDCoreAttachment(std::move(core))),
+        Fields({nullptr, {}, c::qualify_native(std::move(schema)), generation})};
+}
+const Schema &NativeDataSourcePlanningRDD::source_schema() const {
+    return cache_generation() ? fields_.get<2>().get() : input()->definition().schema;
+}
+std::string NativeDataSourcePlanningRDD::source_identity() const {
+    return cache_generation() ? "__native_cached_partition" : input()->table_name();
+}
+execution::SparkPlan::Attributes NativeDataSourcePlanningRDD::source_attributes() const {
+    if (cache_generation())
+        return execution::CurrentAccess::get().cast<const execution::columnar::InMemoryTableScanExec>(region())->relation()->output();
+    return region()->output();
 }
 std::shared_ptr<NativeDataSourceRDD> NativeDataSourcePlanningRDD::typed_core() const {
     return std::static_pointer_cast<NativeDataSourceRDD>(native_core());

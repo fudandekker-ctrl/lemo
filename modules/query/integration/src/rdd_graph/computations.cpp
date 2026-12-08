@@ -229,9 +229,10 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
         }
         p::Columns source_output_columns;
         if(source) {
-            source_output_columns=columns(source->region()->output(),InputReferences(source->region()->output().size()));
-            for(size_t i=0;i<source->region()->output().size();++i)
-                inherit(source->region()->output()[i]->expr_id(),source_output_columns[i]);
+            const auto attributes = source->source_attributes();
+            source_output_columns=columns(attributes,InputReferences(attributes.size()));
+            for(size_t i=0;i<attributes.size();++i)
+                inherit(attributes[i]->expr_id(),source_output_columns[i]);
         }
         const auto pass_through = [&](const e::SparkPlan::Attributes &attributes, const ColumnScope &scope) {
             return diagnose_compilation("ep.provenance",__FILE__,__LINE__,[&] {
@@ -633,7 +634,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
             if(source) {
                 const p::OutputRef ref{p::NodeId(next_node++),0};
                 const p::PhysicalOutput external{0,p::DatasetId(next_dataset++),source_output_columns};
-                add_input(0,ref,external,source->input()->definition().schema,p::ConsumptionDomain::PerPartition);
+                add_input(0,ref,external,source->source_schema(),p::ConsumptionDomain::PerPartition);
             } else if(cartesian_body) {
                 for(size_t side=0;side<2;++side) {
                     const auto &parent=outputs.at(region.parents.at(side));
@@ -1133,6 +1134,23 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
             for(int32_t i=0;i<region.root->get_num_partitions();++i) {
                 pc::ComputationPartition part;part.id=uint32_t(i);part.partition_id=uint32_t(i);
                 part.output_ports={{0,OutputLayout::Single,1,0,0}};
+                computation.partitions.push_back(std::move(part));
+            }
+        } else if(source && source->cache_generation()) {
+            require(!coalesced, "native Cache Source requires its ungrouped partition domain");
+            const auto parts = source->partitions();
+            for (size_t i = 0; i < parts->size(); ++i) {
+                const auto partition = std::dynamic_pointer_cast<const NativeCachedRDDPartition>(parts->at(i));
+                require(partition && partition->index() == int32_t(i) &&
+                    partition->generation() == source->cache_generation(), "cache read changed its exact partition domain");
+                pc::ComputationPartition part;
+                part.id = uint32_t(i);
+                part.partition_id = uint32_t(i);
+                PlanInput input;
+                input.cache = CachedPartitionRef{partition->generation(), uint32_t(i)};
+                part.inputs.push_back(std::move(input));
+                part.input_ports = {{0,{0},PartitionReadKind::Source,0}};
+                part.output_ports = {{0,OutputLayout::Single,1,0,0}};
                 computation.partitions.push_back(std::move(part));
             }
         } else if(source) {

@@ -53,7 +53,8 @@ public:
     // and OutputTracker as reads. No SQL result or Exchange is synthesized.
     // False means no publication by this action. An admitted action retires
     // its failed fill, preserving Worker release obligations for the owner.
-    bool execute_cache_fill(std::shared_ptr<const ExecutionPlanSnapshot>, DiskCacheGeneration &);
+    bool execute_cache_fill(std::shared_ptr<const ExecutionPlanSnapshot>, DiskCacheGeneration &,
+        const std::vector<std::shared_ptr<const DiskCacheGeneration>> &inputs = {});
     DeliveredQueryResult execute_result(const ExecutionPlan &plan, QueryResultDelivery delivery);
     DeliveredQueryResult execute_result(const CompiledQuery &plan, QueryResultDelivery delivery);
     DeliveredQueryResult execute_result(QueryExecutionDefinition definition, QueryResultDelivery delivery);

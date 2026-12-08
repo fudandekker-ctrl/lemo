@@ -48,7 +48,7 @@ namespace c = catalyst;
 c::OptimizerSettings make_native_read_optimizer_settings(c::PlanningOwnerAccess &access,
         NativePlanningConnection connection_lease, c::PlanningBorrow<const c::CatalogManager> manager,
         c::PlanningBorrow<const c::HintErrorHandler> hints, c::NativeSQLConfLease conf_lease,
-        c::LeftSemiAntiPushDownOptions semi_anti_push_down) {
+        c::LeftSemiAntiPushDownOptions semi_anti_push_down, NativeReadCacheLeaf cache_leaf) {
     (void)connection_lease.get();
     const auto query_conf = conf_lease.get();
     if (!manager || !hints)
@@ -389,9 +389,10 @@ c::OptimizerSettings make_native_read_optimizer_settings(c::PlanningOwnerAccess 
     native.reorder_join.star_schema.fact_table_ratio = fact_ratio;
     result.services = c::NodeFactory<c::OptimizerServices>::make(access, std::move(native));
     using ProofCaptures = std::tuple<c::QualifiedNative<NativePlanningConnection>, c::QualifiedNative<c::NativeSQLConfLease>,
-        bool, bool, bool, bool, int32_t, double, bool, double, int32_t, bool>;
+        bool, bool, bool, bool, int32_t, double, bool, double, int32_t, bool, NativeReadCacheLeaf>;
     const ProofCaptures proof{c::qualify_native(connection_lease), c::qualify_native(conf_lease), case_sensitive, ansi,
-        cbo_enabled, join_reorder_enabled, dp_threshold, card_weight, dp_star_filter, fact_ratio, in_set_threshold, legacy_empty_in};
+        cbo_enabled, join_reorder_enabled, dp_threshold, card_weight, dp_star_filter, fact_ratio, in_set_threshold, legacy_empty_in,
+        std::move(cache_leaf)};
     result.validate_read_plan = decltype(result.validate_read_plan)::make(access, proof,
         [](c::PlanningOwnerAccess &, const ProofCaptures &stored, const c::LogicalPlan::Ptr &plan, c::OptimizerReadPhase phase) {
         const auto connection = std::get<0>(stored).get().get();
@@ -418,7 +419,7 @@ c::OptimizerSettings make_native_read_optimizer_settings(c::PlanningOwnerAccess 
             !(query_conf->star_schema_ft_ratio() == fact_ratio ||
                 (std::isnan(query_conf->star_schema_ft_ratio()) && std::isnan(fact_ratio))))
             throw c::UnsupportedOptimizerPath("native read optimizer CBO SQLConf changed after assembly");
-            validate_native_optimizer_read_plan(*connection, plan, phase);
+            validate_native_optimizer_read_plan(*connection, plan, phase, std::get<12>(stored));
     });
     return result;
 }

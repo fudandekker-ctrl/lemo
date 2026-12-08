@@ -129,6 +129,10 @@ public:
     // obligations if eviction races the fill.
     virtual bool supports_disk_fill() const { return false; }
     virtual std::shared_ptr<DiskCacheGeneration> disk_generation(PlanningRDD::Ptr) const { return {}; }
+    // Retain the exact generation already selected by a cached read. This
+    // lookup does not create a generation or switch to a later publication.
+    virtual std::shared_ptr<const DiskCacheGeneration> retain_disk_generation(
+        PlanningRDD::Ptr, uint64_t, uint32_t) const { return {}; }
     // Publish readiness and statistics together only while this is still
     // the runtime's current generation. Return false after retirement.
     virtual bool disk_fill_completed(PlanningRDD::Ptr, const DiskCacheGeneration &) const { return false; }

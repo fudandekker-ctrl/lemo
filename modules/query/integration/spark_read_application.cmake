@@ -1,5 +1,6 @@
 # Included from the project root; source paths remain root-relative.
 lemo_module(lemo_spark_read_application modules/query/integration/src/native_read_planning.cpp
+    modules/query/integration/src/native_disk_cache_runtime.cpp
     modules/query/integration/src/native_read_adaptive_preparations.cpp)
 target_link_libraries(lemo_spark_read_application PRIVATE ${CMAKE_DL_LIBS})
 # Read application assembly and the planning contracts used by its callers.

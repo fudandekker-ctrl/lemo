@@ -34,6 +34,7 @@ CacheManagerHost::SessionPtr CacheManagerHost::session_for_cache(SessionPtr,
 PlanningBorrow<const c::EliminateResolvedHint> CacheManagerHost::hint_extractor() const {
     unavailable("resolved-hint extractor");
 }
+bool CacheManagerHost::same_cache_result(LogicalPtr a, LogicalPtr b) const { return a->same_result(*b); }
 bool CacheManagerHost::is_matched_table_or_view(LogicalPtr, const std::vector<std::string> &,
         const sql::internal::SQLConf &) const { unavailable("table/view metadata matcher"); }
 QualifiedCachePath CacheManagerHost::qualify_path(SessionPtr, const std::string &) const {
@@ -145,7 +146,11 @@ CachedData::Ptr CacheManager::lookup_cached_data(SessionPtr session, LogicalPtr 
 }
 CachedData::Ptr CacheManager::lookup_normalized(LogicalPtr plan) const {
     require_plan(plan);
-    for (const auto &entry : cached_data()) if (plan->same_result(*entry->plan())) return entry;
+    const auto session = QueryExecutionSession::active_session();
+    const auto host = session ? session->cache_manager_host() : CacheManagerHost::Ptr{};
+    for (const auto &entry : cached_data())
+        if (host ? host->same_cache_result(plan, entry->plan()) : plan->same_result(*entry->plan()))
+            return entry;
     return {};
 }
 CacheManager::LogicalPtr CacheManager::use_cached_data(LogicalPtr plan) const {
@@ -185,7 +190,10 @@ void CacheManager::uncache_query(SessionPtr session, LogicalPtr plan, bool casca
 }
 void CacheManager::uncache_normalized(SessionPtr session, LogicalPtr plan, bool cascade, bool blocking) const {
     require_session(session); require_plan(plan);
-    uncache_by_condition(session, [&](LogicalPtr candidate) { return candidate->same_result(*plan); }, cascade, blocking);
+    const auto host = session->cache_manager_host();
+    uncache_by_condition(session, [&](LogicalPtr candidate) {
+        return host ? host->same_cache_result(candidate, plan) : candidate->same_result(*plan);
+    }, cascade, blocking);
 }
 void CacheManager::uncache_table_or_view(SessionPtr session, const std::vector<std::string> &name, bool cascade) const {
     require_session(session);
@@ -213,8 +221,11 @@ void CacheManager::uncache_by_condition(SessionPtr session, const PlanCondition 
 void CacheManager::recache_by_plan(SessionPtr session, const LogicalPtr &plan) const {
     require_session(session); require_plan(plan);
     const auto normalized = QueryExecution::normalize(*session, plan);
+    const auto host = session->cache_manager_host();
     recache_by_condition(session, [&](CachedData::Ptr entry) {
-        return entry->plan()->exists([&](const LogicalPtr &fragment) { return fragment->same_result(*normalized); });
+        return entry->plan()->exists([&](const LogicalPtr &fragment) {
+            return host ? host->same_cache_result(fragment, normalized) : fragment->same_result(*normalized);
+        });
     });
 }
 void CacheManager::recache_by_condition(SessionPtr session, const CacheCondition &condition) const {

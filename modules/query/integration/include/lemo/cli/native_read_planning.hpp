@@ -69,6 +69,9 @@ struct NativeReadPlanningConfiguration {
     NativeAdaptiveRevisionDriverDecorator decorate_source_revision;
     // Materialize source Exchanges before sampling the AQE-selected Range child.
     bool source_preparation_aqe = false;
+    // Internal application entry for an explicitly selected, already bound
+    // read. The optional value is its cache display name, which may be empty.
+    std::optional<std::string> register_disk_cache;
 };
 class NativeReadPlanningApplication final {
 public:

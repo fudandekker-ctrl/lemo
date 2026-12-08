@@ -1639,6 +1639,24 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                     return std::get<bool>(run_preparation(std::move(compiled), Action::Cache, &cache));
                 }
                 Receipt run_preparation(CompiledQuery compiled, Action action, DiskCacheGeneration *cache = nullptr) {
+                    try {
+                        return run_preparation_attempt(std::move(compiled), action, cache);
+                    } catch (const CachePartitionUnavailable &) {
+                        // The failed attempt drained its coordinator. Earlier
+                        // prepared outputs belong to the old SQL domain.
+                        if (domain) {
+                            for (auto it = owned_jobs.rbegin(); it != owned_jobs.rend(); ++it) {
+                                if ((*it)->execution && (*it)->shared_native) {
+                                    (*it)->execution->finish_shared_execution();
+                                    break;
+                                }
+                            }
+                            domain.reset();
+                        }
+                        throw;
+                    }
+                }
+                Receipt run_preparation_attempt(CompiledQuery compiled, Action action, DiskCacheGeneration *cache) {
                     struct ReadGuard {
                         std::shared_ptr<ExecutionLifecycle> lifecycle;
                         ~ReadGuard() {if(lifecycle)try {lifecycle->finish(false);}catch(...) {}}
@@ -1717,7 +1735,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                         return receipt;
                     }
                     if (cache_fill) {
-                        const bool ready = execution->execute_cache_fill(std::move(definition.plan), *cache);
+                        const bool ready = execution->execute_cache_fill(std::move(definition.plan), *cache,
+                            definition.cache_generations);
                         try {
                             check_cancelled();
                             if (read_guard.lifecycle) read_guard.lifecycle->finish(ready);

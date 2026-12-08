@@ -6,6 +6,7 @@
 #include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/rdd_scan_exec.hpp"
+#include "lemo/execution/columnar/in_memory_table_scan_exec.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/spark_task/existing_rdd.hpp"
 #include "lemo/native_planning/catalyst_local_relation.hpp"
@@ -216,6 +217,13 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::union_all(
     }
     node = actual_input_regions(node, native);
     return c::NodeFactory<NativeUnionPlanningRDD>::make(access, node, std::move(native), services_attachment());
+}
+NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::cached_data_source(
+        e::PlanningBorrow<const e::columnar::InMemoryTableScanExec> scan, Schema schema,
+        uint64_t generation, uint32_t partitions) const {
+    auto access = e::CurrentAccess::get();
+    return c::NodeFactory<NativeDataSourcePlanningRDD>::make(access, scan, services_attachment(),
+        std::move(schema), generation, partitions);
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::range(e::PlanningBorrow<const e::RangeExec> node) const {
     auto access = e::CurrentAccess::get();

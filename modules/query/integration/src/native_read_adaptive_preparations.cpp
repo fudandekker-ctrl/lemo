@@ -437,6 +437,7 @@ public:
             reader->parent()->get_num_partitions(), reader->handle()->num_partitions());
         CompiledQuery action(static_cast<const ExecutionPlan &>(lowered.query));
         action.validation = lowered.query.validation; action.native_job = lowered.query.native_job;
+        action.cache_generations = std::move(lowered.query.cache_generations);
         auto data = std::shared_ptr<NativePreparedExchangeData>(new NativePreparedExchangeData(std::move(action), target, port, runtime));
         data->issued_ = data;
         entries_.push_back({access.member(e::SparkPlan::Ptr(exchange)), access.member(reader), c::qualify_native(data),
@@ -455,6 +456,7 @@ public:
         auto lowered = lower_native_rdd_execution(sql, {physical::PlanId(native_physical::compilation_identity()), 0},
             physical::SessionId(native_physical::compilation_identity()), {}, access.dispatcher(), nullptr, {}, ids().get());
         CompiledQuery action(static_cast<const ExecutionPlan &>(lowered.query));
+        action.cache_generations = std::move(lowered.query.cache_generations);
         auto target = std::find_if(action.stages.begin(), action.stages.end(), [&](const auto &stage) { return stage.id == action.result_stage; });
         require_prepared(target != action.stages.end() && target->exchanges.empty() && !target->table_output,
             "prepared broadcast child has another output action");

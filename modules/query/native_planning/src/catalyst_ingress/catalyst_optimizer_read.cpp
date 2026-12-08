@@ -696,7 +696,8 @@ execution::PlanningBorrow<const NativeQueryTable> check_source(
     return source;
 }
 } // namespace
-void validate_native_optimizer_read_plan(duckdb::Connection &connection, const LP &plan, c::OptimizerReadPhase phase) {
+void validate_native_optimizer_read_plan(duckdb::Connection &connection, const LP &plan, c::OptimizerReadPhase phase,
+        const NativeReadCacheLeaf &cache_leaf) {
     require(bool(plan), "null native read optimizer input");
     if (const auto invalid = c::LogicalPlanIntegrity::validate_expr_id_uniqueness(plan))
         throw std::invalid_argument(*invalid);
@@ -735,6 +736,7 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
             return;
         }
         require(!node->is_streaming(), "native read optimizer does not accept streaming plans");
+        if (cache_leaf && node->children().empty() && cache_leaf(node)) return;
         if (const auto boundary=c::CurrentAccess::get().cast<const c::Subquery>(node)) {
             // OptimizeSubqueries recursively executes the same optimizer on
             // this root boundary, then consumes its child. It is not a

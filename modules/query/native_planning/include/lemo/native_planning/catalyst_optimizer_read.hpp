@@ -19,8 +19,9 @@
 #include "lemo/catalyst/optimizer/optimizer.hpp"
 #include <duckdb.hpp>
 namespace lemo {
+using NativeReadCacheLeaf = catalyst::PlanningClosure<bool(const catalyst::LogicalPlan::Ptr &)>;
 // Metadata/binding proof for the exact native read optimization closure. Does
 // not execute query rows, open source files, plan partitions or mark analysis.
 void validate_native_optimizer_read_plan(duckdb::Connection &,
-    const catalyst::LogicalPlan::Ptr &, catalyst::OptimizerReadPhase);
+    const catalyst::LogicalPlan::Ptr &, catalyst::OptimizerReadPhase, const NativeReadCacheLeaf & = {});
 } // namespace lemo

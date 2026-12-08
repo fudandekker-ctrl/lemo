@@ -96,6 +96,18 @@ struct NetworkCoordinator::Impl {
     PreparedExchangeOutputs prepared_exchanges;
     DiskCacheGeneration *cache_fill = nullptr;
     std::map<uint64_t,std::shared_ptr<const DiskCacheGeneration>> cache_read_generations;
+    struct CacheReadBindings {
+        Impl &impl;
+        CacheReadBindings(Impl &owner, const std::vector<std::shared_ptr<const DiskCacheGeneration>> &generations)
+            : impl(owner) {
+            decltype(impl.cache_read_generations) bindings;
+            for (const auto &generation : generations)
+                check(generation && bindings.emplace(generation->identity(),generation).second,
+                    "duplicate or missing live cache generation");
+            impl.cache_read_generations = std::move(bindings);
+        }
+        ~CacheReadBindings() { impl.cache_read_generations.clear(); }
+    };
     bool cache_fill_ready = false;
     std::string query;
     NetworkOptions options;
@@ -1650,6 +1662,13 @@ fs::path NetworkCoordinator::run(const ExecutionPlan &plan, std::shared_ptr<cons
     }
     catch (...) {
         impl_->execution_error = std::current_exception();
+        try { std::rethrow_exception(impl_->execution_error); }
+        catch (const CachePartitionUnavailable &loss) {
+            const auto generation = impl_->cache_read_generations.find(loss.generation);
+            if (loss.dispatched && generation != impl_->cache_read_generations.end() &&
+                loss.partition < generation->second->partition_count())
+                generation->second->retire_failed_read();
+        } catch (...) {}
         impl_->close_materialization_observer(impl_->execution_error);
         std::error_code statistics_error;
         fs::remove(impl_->job / "stage-statistics.txt", statistics_error);
@@ -1705,14 +1724,7 @@ DeliveredQueryResult NetworkCoordinator::execute_result(QueryExecutionDefinition
     check(bool(definition.plan), "missing execution definition");
     check(!definition.native_job || definition.native_job->action != NativeJobCompilation::Action::ExchangePreparation,
         "Exchange preparation cannot enter result publication");
-    struct ReleaseCacheReads {
-        Impl &impl;
-        ~ReleaseCacheReads() { impl.cache_read_generations.clear(); }
-    } release_cache_reads{*impl_};
-    for (auto &generation : definition.cache_generations) {
-        check(generation && impl_->cache_read_generations.emplace(generation->identity(),generation).second,
-            "duplicate or missing live cache generation");
-    }
+    Impl::CacheReadBindings cache_reads(*impl_, definition.cache_generations);
     impl_->adaptive_controller = std::move(definition.adaptive_controller);
     struct ReleaseController { std::shared_ptr<const AdaptiveControllerContext> &value;
         ~ReleaseController(){value.reset();} } release_controller{impl_->adaptive_controller};
@@ -1724,15 +1736,7 @@ DeliveredQueryResult NetworkCoordinator::execute_result(QueryExecutionDefinition
     struct ReleasePreparation {ExecutionPreparationFactory &factory;~ReleasePreparation(){factory={};}} release_preparation{impl_->preparation_factory};
     struct ReleasePlanning { std::shared_ptr<const AdaptivePhysicalPlan> &context; ~ReleasePlanning(){context.reset();} } release{impl_->physical_plan};
     // Keep the argument owner alive while run borrows its plan reference.
-    try {
-        return execute_result_impl(definition.plan->plan(), delivery, definition.plan);
-    } catch (const CachePartitionUnavailable &loss) {
-        const auto generation = impl_->cache_read_generations.find(loss.generation);
-        if (loss.dispatched && generation != impl_->cache_read_generations.end() &&
-            loss.partition < generation->second->partition_count())
-            generation->second->retire_failed_read();
-        throw;
-    }
+    return execute_result_impl(definition.plan->plan(), delivery, definition.plan);
 }
 PreparedExchangeOutputs NetworkCoordinator::execute_exchanges(QueryExecutionDefinition definition) {
     check(definition.plan && definition.native_job &&
@@ -1741,6 +1745,7 @@ PreparedExchangeOutputs NetworkCoordinator::execute_exchanges(QueryExecutionDefi
         !definition.native_job->preparation_stages.empty(), "missing native Exchange preparation action");
     check(impl_->domain && impl_->preparation_job && !impl_->table_mode,
         "Exchange preparation requires its retained SQL execution domain");
+    Impl::CacheReadBindings cache_reads(*impl_, definition.cache_generations);
     impl_->exchange_preparation_roots = std::set<uint32_t>(definition.native_job->preparation_stages.begin(),
         definition.native_job->preparation_stages.end());
     check(impl_->exchange_preparation_roots.size() == definition.native_job->preparation_stages.size(),
@@ -1759,9 +1764,10 @@ PreparedExchangeOutputs NetworkCoordinator::execute_exchanges(QueryExecutionDefi
     return std::move(impl_->prepared_exchanges);
 }
 bool NetworkCoordinator::execute_cache_fill(std::shared_ptr<const ExecutionPlanSnapshot> definition,
-        DiskCacheGeneration &cache) {
+        DiskCacheGeneration &cache, const std::vector<std::shared_ptr<const DiskCacheGeneration>> &inputs) {
     check(definition && !impl_->used && !impl_->table_mode && !impl_->remote_result,
         "cache fill requires an unused read coordinator");
+    Impl::CacheReadBindings cache_reads(*impl_, inputs);
     const auto &plan = definition->plan();
     const auto stage = std::find_if(plan.stages.begin(),plan.stages.end(),
         [&](const auto &candidate) { return candidate.id == plan.result_stage; });

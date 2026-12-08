@@ -310,7 +310,7 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
             // The producer has already selected its physical columns. The
             // computation edge is identity-mapped, not its file-scan mapping.
         } else if (const auto source=e::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(input.owner)) {
-            native.identity=source->input()->table_name();native.schema=source->input()->definition().schema;
+            native.identity=source->source_identity();native.schema=source->source_schema();
             mapping=source->output_to_source_column();
             require(!input.storage_schema || *input.storage_schema==native.schema,
                 "native source cutoff cannot replace its fixed schema");
@@ -416,10 +416,15 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
             mapping=layout->business_to_storage();
             projections.push_back(NativeInputProjection::columns(mapping));
         } else if(input.boundary->output().empty()) {
-            const auto layout=native_rdd_output_layout(input.owner,native.schema);
-            require(layout->row_carrier_ordinal() && layout->business_to_storage().empty(),
-                "zero-column input has no actual row-domain output layout");
-            projections.push_back(NativeInputProjection::columns(layout->business_to_storage()));
+            const auto source = e::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(input.owner);
+            if (source && source->cache_generation() && input.role == NativeRDDRegionInputRole::Boundary) {
+                projections.push_back(NativeInputProjection::columns({}));
+            } else {
+                const auto layout=native_rdd_output_layout(input.owner,native.schema);
+                require(layout->row_carrier_ordinal() && layout->business_to_storage().empty(),
+                    "zero-column input has no actual row-domain output layout");
+                projections.push_back(NativeInputProjection::columns(layout->business_to_storage()));
+            }
         } else projections.push_back(mapping.empty()?NativeInputProjection::identity():NativeInputProjection::columns(mapping));
         validate_storage_schema(native.schema);sources.push_back(std::move(native));mappings.push_back(std::move(mapping));
     }

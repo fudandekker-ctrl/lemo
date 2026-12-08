@@ -21,6 +21,7 @@
 #include "lemo/catalyst/planning_sql_conf.hpp"
 #include "lemo/native_planning/planning_connection.hpp"
 #include <duckdb.hpp>
+#include "lemo/native_planning/catalyst_optimizer_read.hpp"
 namespace lemo {
 // Uses the original Optimizer/SparkOptimizer assembly. Caller must explicitly
 // configure the seven qualified native exclusions; this factory never edits
@@ -44,5 +45,5 @@ catalyst::OptimizerSettings make_native_read_optimizer_settings(
     catalyst::PlanningBorrow<const catalyst::CatalogManager>,
     catalyst::PlanningBorrow<const catalyst::HintErrorHandler>,
     catalyst::NativeSQLConfLease,
-    catalyst::LeftSemiAntiPushDownOptions semi_anti_push_down = {});
+    catalyst::LeftSemiAntiPushDownOptions semi_anti_push_down = {}, NativeReadCacheLeaf cache_leaf = {});
 } // namespace lemo

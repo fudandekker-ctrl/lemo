@@ -42,12 +42,89 @@
 #include "lemo/execution/command/catalog_control_descriptions.hpp"
 #include "lemo/execution/command/database_descriptions.hpp"
 #include "lemo/execution/command_result.hpp"
+#include "lemo/execution/columnar/in_memory_relation.hpp"
+#include "lemo/catalyst/optimizer/eliminate_resolved_hint.hpp"
+#include "lemo/native_planning/fixed_scan.hpp"
+#include "lemo/catalyst/plans/logical/data_source_v2_relation.hpp"
+#include <algorithm>
 #include <thread>
 namespace lemo {
 namespace {
 namespace c = catalyst;
 namespace e = execution;
 using SessionPtr = NativeReadSession::Ptr;
+class NativeReadCacheHost final : public e::CacheManagerHost {
+    struct GCArgs { cppgc::Member<const c::HintErrorHandler> hints; };
+    friend struct c::NodeFactory<NativeReadCacheHost>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, e::PlanningBorrow<const c::HintErrorHandler> hints) {
+        return {access.member(hints)};
+    }
+public:
+    NativeReadCacheHost(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : CacheManagerHost(access), hints_(args.hints) {}
+
+    e::PlanningBorrow<const c::EliminateResolvedHint> hint_extractor() const override {
+        auto access = e::CurrentAccess::get();
+        return c::NodeFactory<c::EliminateResolvedHint>::make(access, access.local(hints_));
+    }
+
+    bool same_cache_result(LogicalPtr left, LogicalPtr right) const override {
+        if (left->same_result(*right)) return true;
+        auto access = e::CurrentAccess::get();
+        struct Source {
+            c::Table::Ptr table;
+            e::PlanningBorrow<const NativeFixedInput> input;
+        };
+        std::vector<Source> representatives;
+        const auto canonicalize = [&](LogicalPtr plan) {
+            return plan->transform_down_with_subqueries([&](const LogicalPtr &node) -> std::optional<LogicalPtr> {
+                const auto relation = access.cast<const c::DataSourceV2Relation>(node);
+                if (!relation) return {};
+                const auto table = access.cast<const NativeQueryTable>(relation->table());
+                if (!table || typeid(*table) != typeid(NativeQueryTable)) return {};
+                const auto input = native_fixed_read_input(*table, relation->options());
+                if (!input || !input->definition().snapshot ||
+                    input->definition().snapshot->catalog_revision <= 0) return {};
+                const auto &value = input->definition();
+                const auto &snapshot = *value.snapshot;
+                const auto found = std::find_if(representatives.begin(), representatives.end(), [&](const auto &entry) {
+                    const auto &candidate = entry.input->definition();
+                    const auto &version = *candidate.snapshot;
+                    return entry.input->table_name() == input->table_name() &&
+                        version.table_id == snapshot.table_id && version.catalog_revision == snapshot.catalog_revision &&
+                        version.metadata_uri == snapshot.metadata_uri && version.snapshot_id == snapshot.snapshot_id &&
+                        candidate.files == value.files && candidate.object_uris == value.object_uris &&
+                        candidate.empty_source == value.empty_source && candidate.schema == value.schema &&
+                        candidate.parquet_read_schema == value.parquet_read_schema;
+                });
+                if (found == representatives.end()) {
+                    representatives.push_back({table,input});
+                    return {};
+                }
+                if (found->table == table) return {};
+                // This copy is only compared by same_result. Execution keeps
+                // the current plan and its query-owned source and split policy.
+                return c::NodeFactory<c::DataSourceV2Relation>::make(access, found->table, relation->output(),
+                    relation->catalog(), relation->identifier(), c::CaseInsensitiveStringMap(relation->options()));
+            });
+        };
+        const auto lhs = canonicalize(left);
+        const auto rhs = canonicalize(right);
+        return lhs->same_result(*rhs);
+    }
+
+    void Trace(cppgc::Visitor *visitor) const override { CacheManagerHost::Trace(visitor); visitor->Trace(hints_); }
+
+    e::QueryExecutionSession::Ptr session_for_cache(e::QueryExecutionSession::Ptr session,
+            const std::vector<std::string> &keys) const override {
+        const auto native = e::CurrentAccess::get().cast<const NativeReadSession>(session);
+        if (!native || native->cache_manager_host() != local_self<NativeReadCacheHost>())
+            throw e::UnsupportedQueryExecutionPath("cache plan requires its native shared Session");
+        return native->cache_session_with_configs_off(keys);
+    }
+private:
+    cppgc::Member<const c::HintErrorHandler> hints_;
+};
 // Only synchronous owner scopes borrow this pointer. No managed view is stored
 // in an inheritable ThreadContext/DynamicVariable or carried to a Task thread.
 const NativeReadSession *&active_binding() {
@@ -468,8 +545,18 @@ NativeReadSession::GCArgs NativeReadSession::prepare(e::PlanningOwnerAccess &acc
         [](e::PlanningOwnerAccess &, const PlannerBackendCapture &captures, const c::Expression::Ptr &key) {
             return std::get<0>(captures)->hash_key_supported(key);
         });
+    NativeReadCacheLeaf cache_leaf;
+    if (cache_host && options.cache_runtime) {
+        using CacheCapture = std::tuple<e::columnar::CacheRuntime::Ptr>;
+        cache_leaf = NativeReadCacheLeaf::make(access, CacheCapture{options.cache_runtime},
+            [](e::PlanningOwnerAccess &owner, const CacheCapture &capture, const c::LogicalPlan::Ptr &node) {
+                const auto cached = owner.cast<const e::columnar::InMemoryRelation>(node);
+                return cached && cached->cache_builder()->runtime() == std::get<0>(capture) &&
+                    cached->cache_builder()->uses_disk_fill();
+            });
+    }
     auto optimizer_settings = make_native_read_optimizer_settings(access, connection, catalog, hints, conf,
-        std::move(semi_anti_push_down));
+        std::move(semi_anti_push_down), std::move(cache_leaf));
     if (options.view_host || options.catalog_commands || cache_host) {
         using Validator = decltype(optimizer_settings.validate_read_plan);
         using Captures = std::tuple<Validator, e::PlanningBorrow<const e::command::ViewCommandHost>,
@@ -551,6 +638,28 @@ e::PlanningBorrow<const e::InSubqueryRuntime> NativeReadSession::in_subquery_run
 }
 NativeReadSessionOptions NativeReadSession::options() const {
     auto access = e::CurrentAccess::get(); return NativeReadSessionOptions::read(access, fields_.get<7>());
+}
+NativeReadSession::Ptr NativeReadSession::cache_session_with_configs_off(const std::vector<std::string> &keys) const {
+    auto access = e::CurrentAccess::get();
+    if (fields_.get<6>() != NativeReadCachePolicy::SharedRegistry || !cache_runtime())
+        throw e::UnsupportedQueryExecutionPath("cache Session clone requires a shared runtime");
+    auto conf = sql_conf()->clone();
+    for (const auto &key : keys) {
+        if (key != "spark.sql.sources.bucketing.autoBucketedScan.enabled" &&
+            key != "spark.sql.adaptive.applyFinalStageShuffleOptimizations")
+            throw std::invalid_argument("cache Session configuration override is outside the cache contract");
+        conf->set_conf_string(key,"false");
+    }
+    return create(access, fields_.get<0>().get(), access.local(fields_.get<1>()), access.local(fields_.get<2>()),
+        NativeReadSQLConfAttachment::acquire(conf), access.local(fields_.get<4>()), native_rdd_backend(),
+        access.local(fields_.get<5>()), fields_.get<6>(), options());
+}
+
+e::CacheManagerHost::Ptr make_native_read_cache_host(e::PlanningOwnerAccess &access,
+        e::PlanningBorrow<const c::HintErrorHandler> hints) {
+    return access.host_service<NativeReadCacheHost>("native-read-cache-host", [&](e::PlanningOwnerAccess &owner) {
+        return c::NodeFactory<NativeReadCacheHost>::make(owner,hints);
+    });
 }
 std::optional<e::NativeBatchPreparationOptions> NativeReadSession::native_batch_preparation_options() const {
     auto access = e::CurrentAccess::get(); return e::NativeBatchPreparationOptions::read(access, std::get<1>(fields_.get<7>()));

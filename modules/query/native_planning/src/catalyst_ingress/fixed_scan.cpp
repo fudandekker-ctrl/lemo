@@ -126,6 +126,7 @@ class NativeFixedScanBuilder final : public c::ScanBuilder {
     }
 public:
     NativeFixedScanBuilder(Access &access, GCArgs &&args) noexcept : ScanBuilder(access), fields_(std::move(args.fields)) {}
+    Input input() const { return execution::CurrentAccess::get().local(fields_.get<0>()); }
     c::Scan::Ptr build() const override {
         auto access = execution::CurrentAccess::get();
         if (scan_) return access.local(scan_);
@@ -301,5 +302,11 @@ NativeQueryTable::ReadBuilder make_native_fixed_read_builder(Access &access, Tab
     auto split = NativeFixedSplitProvider::make(access, std::tuple<>{},
         +[](Access &, const std::tuple<> &, p::SourcePartitionDomain domain) { return p::fixed_source_domain_partitions(domain); });
     return make_native_fixed_read_builder(access, std::move(fixed), std::move(split));
+}
+execution::PlanningBorrow<const NativeFixedInput> native_fixed_read_input(
+        const NativeQueryTable &table, const c::CaseInsensitiveStringMap &options) {
+    if (!table.capabilities().count(c::TableCapability::BATCH_READ)) return {};
+    const auto builder = execution::CurrentAccess::get().cast<const NativeFixedScanBuilder>(table.new_scan_builder(options));
+    return builder ? builder->input() : execution::PlanningBorrow<const NativeFixedInput>{};
 }
 } // namespace lemo

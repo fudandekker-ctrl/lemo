@@ -102,7 +102,7 @@ void NativeBatchPlanningRDD::seal_for_execution() const {
             }
             const auto source = actual_inputs.size() == 1 && actual_inputs.front().owner == source_owner
                 ? access.cast<const NativeDataSourcePlanningRDD>(source_owner) : nullptr;
-            if (source) {
+            if (source && !source->cache_generation()) {
                 const auto source_parts = source->partitions();
                 const auto actual_parts = core->partitions();
                 const auto fixed_parts = source->source_partitions();

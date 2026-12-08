@@ -34,6 +34,7 @@ public:
         catalyst::QueryPlanningTracker::Ptr = {}) const;
     execution::QueryExecution::Ptr execute_plan(LogicalPtr, execution::CommandExecutionMode) const override;
     static Ptr active_session();
+    Ptr cache_session_with_configs_off(const std::vector<std::string> &) const;
     // Application opt-in authenticates the actual native Hash graph and Result
     // consumer, without requiring a terminal grouped Final aggregate.
     std::shared_ptr<const ResultActionFactory> make_source_hash_result_action(
@@ -97,4 +98,6 @@ private:
         cppgc::Member<const catalyst::Analyzer>, cppgc::Member<const catalyst::Optimizer>,
         cppgc::Member<const execution::SparkPlanner>, cppgc::Member<const execution::SparkPlanRDDBackend>> fields_;
 };
+execution::CacheManagerHost::Ptr make_native_read_cache_host(execution::PlanningOwnerAccess &,
+    execution::PlanningBorrow<const catalyst::HintErrorHandler>);
 } // namespace lemo
