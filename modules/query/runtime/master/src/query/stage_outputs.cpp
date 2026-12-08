@@ -171,6 +171,17 @@ std::vector<TaskIdentity> StageOutputTracker::on_worker(const SchedulingWorker &
     return result;
 }
 
+std::optional<CachedPartitionRef> StageOutputTracker::cached_input(const RemoteTask &failed, uint32_t index) const {
+    require(failed.spec.identity.query_id == query_, "foreign query input failure");
+    require(index < failed.files.size(), "input failure missing remote source");
+    const auto &stage = tracker_.stage_definition(failed.spec.identity.stage_id);
+    const auto task = std::find_if(stage.tasks.begin(), stage.tasks.end(), [&](const auto &value) {
+        return value.id == failed.spec.identity.task_id;
+    });
+    require(task != stage.tasks.end() && index < task->inputs.size(), "input failure missing task lineage");
+    return task->inputs[index].cache;
+}
+
 std::optional<StageOutputTracker::InputLoss> StageOutputTracker::input_lost(const RemoteTask &failed, uint32_t index,
     const std::optional<ShuffleBlockIdentity> &shared) const {
     require(failed.spec.identity.query_id == query_, "foreign query input failure");

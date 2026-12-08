@@ -16,6 +16,8 @@ struct SchedulingWorker;
 struct NativeJobCompilation;
 class NetworkCoordinator;
 class DiskCacheGeneration;
+class PlanningJobExecutor;
+class CacheReadFallback;
 struct DeliveredQueryResult;
 struct Materialization;
 // Read-only observations of the SQL-owned OutputTracker. Holding these values
@@ -72,6 +74,8 @@ struct QueryExecutionDefinition {
     std::shared_ptr<const NativeJobCompilation> native_job;
     std::shared_ptr<const ResultActionFactory> result_action_factory;
     std::shared_ptr<const AdaptiveControllerContext> adaptive_controller;
+    // Session-issued live owners. A serialized plan cannot supply these.
+    std::vector<std::shared_ptr<const DiskCacheGeneration>> cache_generations;
 };
 class ResultAction {
 public:
@@ -94,14 +98,24 @@ struct CompiledQuery : ExecutionPlan {
     std::shared_ptr<const ResultActionFactory> result_action_factory;
     std::shared_ptr<const NativeSubqueryPreparation> subquery_preparation;
     std::shared_ptr<const NativeCachePreparation> cache_preparation;
+    std::vector<std::shared_ptr<const DiskCacheGeneration>> cache_generations;
+    std::shared_ptr<const CacheReadFallback> cache_read_fallback;
     CompiledQuery(ExecutionPlan plan) : ExecutionPlan(std::move(plan)) {}
 
     QueryExecutionDefinition bind_execution(const std::string &query) && {
         auto snapshot = make_plan_snapshot_from_validation(std::move(static_cast<ExecutionPlan &>(*this)),
             query, validation);
         return {std::move(snapshot), std::move(adaptive), std::move(preparation), std::move(native_job),
-            std::move(result_action_factory), {}};
+            std::move(result_action_factory), {}, std::move(cache_generations)};
     }
+};
+// A retry is compiled from the original fixed input bindings. It cannot
+// resolve the source again at a newer catalog revision.
+class CacheReadFallback {
+public:
+    virtual ~CacheReadFallback() = default;
+    virtual const std::vector<SourceSnapshot> &fixed_snapshots() const = 0;
+    virtual CompiledQuery compile(const PlanningCheck &, PlanningJobExecutor &) const = 0;
 };
 // Synchronous execution-owner bridge for construction-time RDD actions (Spark
 // SparkContext.runJob/collect). A resolver borrows it only for its call. Plans

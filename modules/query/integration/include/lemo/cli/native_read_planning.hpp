@@ -80,7 +80,8 @@ public:
         std::shared_ptr<sql::internal::SQLConf>, Configure,
         physical::PlanIdentity, physical::SessionId, const PlanningCheck &,
         const std::optional<Schema> &storage_output_schema = {}, PlanningJobExecutor *jobs = nullptr,
-        bool table_write = false) const;
+        bool table_write = false, bool bypass_cache = false) const;
+    bool has_shared_planning_owner() const { return bool(planning_heap_); }
 private:
     // Present only for explicit advanced composition. The default application
     // owns native services, never a process-wide managed planning domain.

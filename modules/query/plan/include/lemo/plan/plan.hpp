@@ -34,14 +34,22 @@ struct SharedShuffleRead {
         return map_begin == other.map_begin && map_end == other.map_end && bucket_end == other.bucket_end;
     }
 };
+struct CachedPartitionRef {
+    uint64_t generation = 0;
+    uint32_t partition = 0;
+    bool operator==(const CachedPartitionRef &other) const {
+        return generation == other.generation && partition == other.partition;
+    }
+};
 struct PlanInput {
-    // Exactly one source: Worker-readable storage URI, selected producer, or empty.
+    // Exactly one source: storage URI, selected producer, cache partition, or empty.
     std::string uri;
     std::optional<ProducerPartition> producer;
     bool empty = false;
     std::optional<ParquetReadRange> range = {};
     Schema parquet_read_schema = {}; // Empty retains strict physical matching.
     std::optional<SharedShuffleRead> shuffle = {};
+    std::optional<CachedPartitionRef> cache = {};
 };
 enum class PartitionReadKind { Source = 0, Narrow = 1, Shuffle = 2, Broadcast = 3, Gather = 4, PartitionPairs = 9, MapRange = 10 /* 5..8 retired; never reuse */ };
 struct PlanInputPort {
@@ -179,7 +187,7 @@ std::vector<uint32_t> validate_plan(const ExecutionPlan &plan);
 inline constexpr size_t max_plan_description_bytes = 480 * 1024;
 std::string describe_plan(const ExecutionPlan &plan, size_t max_bytes = max_plan_description_bytes);
 // Current plan interchange only; obsolete saved plans must be recompiled.
-inline constexpr uint32_t execution_plan_wire_version = 26;
+inline constexpr uint32_t execution_plan_wire_version = 27;
 // Versioned plan interchange, bound to the query. Decoding validates the whole graph.
 std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id);
 // Optionally retain the independent result of the same mandatory round-trip

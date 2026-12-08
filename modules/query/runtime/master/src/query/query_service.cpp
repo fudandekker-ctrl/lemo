@@ -31,6 +31,7 @@
 #include "lemo/worker/client.hpp"
 #include "lemo/protocol/cluster_identity.hpp"
 #include <condition_variable>
+#include <tuple>
 #include <variant>
 #include <mutex>
 #include <deque>
@@ -149,6 +150,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         bool pg_receipt=false;
         QueryPhase phase=QueryPhase::Admission;
         Schema result_schema;
+        fs::path result_path;
         std::string cursor_id;
         std::shared_ptr<ResultCursor> cursor;
         uint64_t fetching_sequence=0;
@@ -947,7 +949,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                         } else {
                             require(!q.partitioned_result,"remote result selection missing");
                             if(!result_instance)result_instance=std::make_shared<DuckDBInstance>((root/"result-spill").string(),ExecutorResources{1,64000000,{}});
-                            q.cursor=std::make_shared<ResultCursor>(result_instance,(root/q.id/"result.parquet").string(),ResultDescriptor{q.key,q.result_schema,limits});
+                            const auto path = q.result_path.empty() ? root/q.id/"result.parquet" : q.result_path;
+                            q.cursor=std::make_shared<ResultCursor>(result_instance,path.string(),ResultDescriptor{q.key,q.result_schema,limits});
                         }
                         q.cursor_id=cursor_id;
                         q.cursor_close_reported=false;q.result_eof_reported=false;q.last_fetch_error.clear();
@@ -1747,10 +1750,13 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 if (job_plan_resolver) return job_plan_resolver(q->plan,q->partitions,q->principal,check_cancelled,preparation_jobs);
                 return plan_resolver(q->plan,q->partitions,q->principal,check_cancelled);
             }();
+            auto cache_fallback = std::move(compiled.cache_read_fallback);
             struct LifecycleGuard {
                 std::shared_ptr<ExecutionLifecycle> lifecycle;
                 ~LifecycleGuard() {if(lifecycle)try {lifecycle->finish(false);}catch(...) {}}
             } lifecycle_guard{compiled.lifecycle};
+            require(compiled.cache_generations.empty() || (cache_fallback && !writing),
+                "a cache read requires an uncached fallback");
             {
                 std::lock_guard<std::mutex> guard(mutex);
                 if(q->cancel_accepted || stopping){q->state="cancelled";finish_execution(*q);return;}
@@ -1758,12 +1764,16 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
 
             const auto maintenance_percent = q->maintenance
                 ? std::optional<uint32_t>(options.automatic_rewrite_percent) : std::nullopt;
-            auto hooks=scheduling_queue.scheduling(q->ticket,registry.scheduling(maintenance_percent));
-            if (q->maintenance) hooks.priority = UINT64_MAX;
-            hooks.trace_parent=q->trace_parent;
-            execution=[&] { StartupTrace timing("master","query.coordinator_create");
+            const auto make_execution = [&](const fs::path &directory, std::shared_ptr<SqlExecutionDomain> domain) {
+                StartupTrace timing("master","query.coordinator_create");
+                auto hooks=scheduling_queue.scheduling(q->ticket,registry.scheduling(maintenance_percent));
+                if (q->maintenance) hooks.priority = UINT64_MAX;
+                hooks.trace_parent=q->trace_parent;
                 auto execution_options = options; execution_options.shuffle_metadata_endpoint = server->endpoint();
-                return std::make_shared<NetworkCoordinator>(root/q->id,execution_options,std::move(hooks),task_scheduler,root/".query-logs",query_history,compiled.native_job ? preparation_jobs.domain : nullptr); }();
+                return std::make_shared<NetworkCoordinator>(directory,execution_options,std::move(hooks),task_scheduler,
+                    root/".query-logs",query_history,std::move(domain));
+            };
+            execution = make_execution(root/q->id,compiled.native_job ? preparation_jobs.domain : nullptr);
 
             execution->attach_lifecycle(lifecycle_guard.lifecycle);
             if (writing) execution->attach_table_attempt_observer(writing->table_attempt);
@@ -1822,12 +1832,94 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             }
 
             const auto delivery = q->partitioned_result ? QueryResultDelivery::RemotePartitions : QueryResultDelivery::LocalFile;
-            auto delivered = [&] {
+            const auto attempted_definition = definition.plan;
+            const auto execute_read = [&](QueryExecutionDefinition definition) {
                 auto result_factory = std::move(definition.result_action_factory);
                 if (!result_factory) return execution->execute_result(std::move(definition), delivery);
                 auto action = result_factory->create();
                 require(bool(action), "Result action factory returned null");
                 return action->execute(*execution, std::move(definition), delivery);
+            };
+            auto delivered = [&] {
+                try { return execute_read(std::move(definition)); }
+                catch (const CachePartitionUnavailable &missing) {
+                    if (!cache_fallback) throw;
+                    const auto &stages = attempted_definition->plan().stages;
+                    const bool bound = std::any_of(stages.begin(),stages.end(),[&](const auto &stage) {
+                        return std::any_of(stage.tasks.begin(),stage.tasks.end(),[&](const auto &task) {
+                            return std::any_of(task.inputs.begin(),task.inputs.end(),[&](const auto &input) {
+                                return input.cache && input.cache->generation==missing.generation &&
+                                    input.cache->partition==missing.partition;
+                            });
+                        });
+                    });
+                    if (!bound) throw;
+                }
+                {
+                    std::unique_lock<std::mutex> guard(mutex);
+                    wake.wait(guard,[&] { return q->cancellation_checks==0; });
+                    if (q->cancel_accepted || stopping) throw Cancelled();
+                    q->execution.reset();
+                    q->phase=QueryPhase::Planning;
+                    query_event(*q,"cache_read_fallback");
+                }
+                const auto previous_diagnostics = execution->diagnostics();
+                execution.reset();
+                if (previous_diagnostics && !previous_diagnostics->owned_directory.empty()) {
+                    try { retire_log_files({previous_diagnostics->events},previous_diagnostics->owned_directory); }
+                    catch (...) { note_log_capture_failure(); }
+                }
+                LifecycleGuard previous_read{std::move(lifecycle_guard.lifecycle)};
+                check_cancelled();
+                PreparationJobs fallback_jobs(*this,q,check_cancelled);
+                fallback_jobs.next = preparation_jobs.next;
+                auto fallback = cache_fallback->compile(check_cancelled,fallback_jobs);
+                LifecycleGuard replacement_read{std::move(fallback.lifecycle)};
+                require(!previous_read.lifecycle || (fallback.snapshots.empty() && !replacement_read.lifecycle) ||
+                        (replacement_read.lifecycle && replacement_read.lifecycle != previous_read.lifecycle),
+                    "cache fallback requires an independent fixed read lifecycle");
+                lifecycle_guard.lifecycle = std::move(replacement_read.lifecycle);
+                const auto versions = [](const std::vector<SourceSnapshot> &sources) {
+                    std::set<std::tuple<std::string,int64_t,std::string,int64_t>> result;
+                    for (const auto &source : sources)
+                        result.emplace(source.table_id,source.catalog_revision,source.metadata_uri,source.snapshot_id);
+                    return result;
+                };
+                const auto fixed_versions = versions(cache_fallback->fixed_snapshots());
+                const auto used_versions = versions(fallback.snapshots);
+                require(std::includes(fixed_versions.begin(),fixed_versions.end(),used_versions.begin(),used_versions.end()),
+                    "cache fallback changed the fixed source snapshots");
+                require(fallback.cache_generations.empty() && !fallback.cache_read_fallback,
+                    "cache fallback acquired another cache action");
+                for (const auto &stage : fallback.stages) {
+                    require(!stage.table_output,"cache fallback cannot perform a table write");
+                    for (const auto &task : stage.tasks)
+                        for (const auto &input : task.inputs)
+                            require(!input.cache,"cache fallback still reads cached partitions");
+                }
+                const auto stage = std::find_if(fallback.stages.begin(),fallback.stages.end(),
+                    [&](const auto &value) { return value.id==fallback.result_stage; });
+                require(stage!=fallback.stages.end() && stage_output_schema(*stage,fallback.result_port)==result_schema,
+                    "cache fallback changed the result schema");
+                if (previous_read.lifecycle) {
+                    previous_read.lifecycle->finish(false);
+                    previous_read.lifecycle.reset();
+                }
+                check_cancelled();
+                execution = make_execution(root/q->id/"cache-fallback",fallback.native_job ? fallback_jobs.domain : nullptr);
+                execution->attach_lifecycle(lifecycle_guard.lifecycle);
+                auto replacement = std::move(fallback).bind_execution(execution->query_id());
+                {
+                    std::lock_guard<std::mutex> guard(mutex);
+                    if (q->cancel_accepted || stopping) throw Cancelled();
+                    q->execution=execution;
+                    q->diagnostics=execution->diagnostics();
+                    q->execution_id=execution->query_id();
+                    q->execution_plan=std::make_shared<const PlanDescription>(replacement.plan);
+                    q->phase=QueryPhase::Execution;
+                    query_state(*q);
+                }
+                return execute_read(std::move(replacement));
             }();
 
             if(lifecycle_guard.lifecycle)lifecycle_guard.lifecycle->finish(true);
@@ -1866,6 +1958,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             // execute() returned only after successful publication. Consumer
             // expiry/shutdown may discard the result, never cancel that fact.
             q->remote_files=std::move(remote_files);
+            q->result_path=std::move(result);
             q->result_renewals=std::move(renewals);
             q->renewal_due=std::move(renewal_due);
             // Even an expired consumer keeps the publication identity so its

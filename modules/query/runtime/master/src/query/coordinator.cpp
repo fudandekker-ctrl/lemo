@@ -1,4 +1,5 @@
 #include "disk_cache_fill.hpp"
+#include "lemo/query/query_error.hpp"
 #include "lemo/common/environment.hpp"
 #include "table_attempt_observation.hpp"
 #include "lemo/common/startup_trace.hpp"
@@ -94,6 +95,7 @@ struct NetworkCoordinator::Impl {
     std::set<uint32_t> exchange_preparation_roots;
     PreparedExchangeOutputs prepared_exchanges;
     DiskCacheGeneration *cache_fill = nullptr;
+    std::map<uint64_t,std::shared_ptr<const DiskCacheGeneration>> cache_read_generations;
     bool cache_fill_ready = false;
     std::string query;
     NetworkOptions options;
@@ -568,6 +570,7 @@ struct NetworkCoordinator::Impl {
                 if (!shared_views.count(key)) shared_views.emplace(key,shuffle_metadata.publish(query,domain,selected_inputs));
             }
             return [snapshot = active_plan, bases = std::move(bases), shared_views = std::move(shared_views), tracker = options.shuffle_metadata_endpoint, scan_keys=std::move(scan_keys),
+                    cache_generations = cache_read_generations,
                     partition_files = std::move(partition_files), tasks = std::move(tasks), master_session = scheduling.master_session,
                     common=std::make_shared<master_detail::StageBroadcastDescriptions>(broadcast_budget,outputs->inputs(planned.id)),
                     cancellation=result_cancellation.token(),
@@ -661,6 +664,21 @@ struct NetworkCoordinator::Impl {
                         request.files.push_back({}); continue;
                     }
                     RemoteFile file;
+                    if (input.cache) {
+                        const auto generation = cache_generations.find(input.cache->generation);
+                        check(generation != cache_generations.end(),"cache input has no live generation binding");
+                        check(input.cache->partition < generation->second->partition_count(),
+                            "cache partition is outside the bound generation");
+                        const auto part = generation->second->partition(input.cache->partition);
+                        if (!part) throw CachePartitionUnavailable(input.cache->generation,input.cache->partition);
+                        const auto index = static_cast<uint32_t>(request.files.size());
+                        request.input_sha256.emplace(index,part->fingerprint.sha256);
+                        request.spec.inputs.push_back({fs::path("/network") /
+                            ("input-" + std::to_string(index) + ".parquet"),part->fingerprint.bytes});
+                        request.spec.inputs.back().parquet_read_schema = input.parquet_read_schema;
+                        request.files.push_back(part->file);
+                        continue;
+                    }
                     check(input.producer.has_value(), "input requires Worker-readable storage or selected producer");
                     {
                         std::string sha256;
@@ -1654,6 +1672,10 @@ DeliveredQueryResult NetworkCoordinator::execute_result_impl(const ExecutionPlan
     return {std::move(artifact), std::move(impl_->remote_result_files),receipt.bytes,std::move(receipt.sha256),impl_->sealed_empty_result};
 }
 DeliveredQueryResult NetworkCoordinator::execute_result(const CompiledQuery &plan, QueryResultDelivery delivery) {
+    if (!plan.cache_generations.empty()) {
+        auto copy = plan;
+        return execute_result(std::move(copy).bind_execution(query_id()),delivery);
+    }
     check(!plan.native_job || plan.native_job->action != NativeJobCompilation::Action::ExchangePreparation,
         "Exchange preparation cannot enter result publication");
     impl_->native_job_compilation=plan.native_job;
@@ -1673,6 +1695,14 @@ DeliveredQueryResult NetworkCoordinator::execute_result(QueryExecutionDefinition
     check(bool(definition.plan), "missing execution definition");
     check(!definition.native_job || definition.native_job->action != NativeJobCompilation::Action::ExchangePreparation,
         "Exchange preparation cannot enter result publication");
+    struct ReleaseCacheReads {
+        Impl &impl;
+        ~ReleaseCacheReads() { impl.cache_read_generations.clear(); }
+    } release_cache_reads{*impl_};
+    for (auto &generation : definition.cache_generations) {
+        check(generation && impl_->cache_read_generations.emplace(generation->identity(),generation).second,
+            "duplicate or missing live cache generation");
+    }
     impl_->adaptive_controller = std::move(definition.adaptive_controller);
     struct ReleaseController { std::shared_ptr<const AdaptiveControllerContext> &value;
         ~ReleaseController(){value.reset();} } release_controller{impl_->adaptive_controller};

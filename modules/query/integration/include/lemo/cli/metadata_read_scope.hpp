@@ -39,8 +39,9 @@ public:
     DeliveredQueryResult run_job(CompiledQuery) override;
     PreparedExchangeOutputs run_exchanges(CompiledQuery, const std::vector<uint32_t> &) override;
     bool run_cache_fill(CompiledQuery, DiskCacheGeneration &) override;
+    CompiledQuery bind_fixed_read(CompiledQuery);
+    const std::vector<MetadataReadJobVersion> &fixed_versions() const { return versions_; }
 private:
-    CompiledQuery prepare_job(CompiledQuery);
     PlanningJobExecutor &jobs_;
     MetadataReadManager *manager_;
     const std::vector<MetadataReadJobVersion> versions_;

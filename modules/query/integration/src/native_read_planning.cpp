@@ -760,7 +760,7 @@ NativeReadPlanningApplication::NativeReadPlanningApplication(std::shared_ptr<Nat
 NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQuery &query, TableCatalog fixed,
         std::shared_ptr<sql::internal::SQLConf> query_conf, Configure configure,
         physical::PlanIdentity identity, physical::SessionId session, const PlanningCheck &check_cancelled,
-        const std::optional<Schema> &storage_output_schema, PlanningJobExecutor *jobs, bool table_write) const {
+        const std::optional<Schema> &storage_output_schema, PlanningJobExecutor *jobs, bool table_write, bool bypass_cache) const {
 
     return native_read_errors([&]() -> NativeReadCompilationResult {
         if (!query_conf || !configure || !check_cancelled || !identity.plan || !session)
@@ -810,7 +810,8 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                 auto native_session=NativeReadSession::create(access,connection,access.borrow(roots.catalog),access.borrow(roots.hints),
                     NativeReadSQLConfAttachment::acquire(query_conf),access.borrow(roots.experimental),backend,
                     access.borrow(roots.diagnostics),NativeReadCachePolicy::DisabledRegistration,std::move(configuration.session));
-                const auto execution=native_session->execute_plan(logical);
+                auto execution=native_session->execute_plan(logical);
+                if (bypass_cache) execution=execution->without_cache_substitution();
                 validate_native_optimizer_read_plan(*connection.get(),execution->logical(),c::OptimizerReadPhase::Before);
                 check_cancelled();
                 return c::NodeFactory<NativeReadConstruction>::make(access,native_session,execution,backend,

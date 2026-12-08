@@ -130,7 +130,7 @@ static bool same_validation_node(const validation_detail::NodeView &a,const vali
             x.inputs.size()!=y.inputs.size() || x.input_ports.size()!=y.input_ports.size() || x.output_ports.size()!=y.output_ports.size())return false;
         for(size_t j=0;j<x.inputs.size();++j) {const auto p=x.inputs[j],q=y.inputs[j];
             if(!Comparison::optional(p.producer,q.producer) || p.uri!=q.uri || p.empty!=q.empty ||
-                !(p.range==q.range) || !(p.shuffle==q.shuffle))return false;
+                !(p.range==q.range) || !(p.shuffle==q.shuffle) || !(p.cache==q.cache))return false;
         }
         for(size_t j=0;j<x.input_ports.size();++j) {const auto p=x.input_ports[j],q=y.input_ports[j];
             if(p.port!=q.port || p.kind!=q.kind || p.exchange!=q.exchange || p.read_group!=q.read_group || p.inputs.size()!=q.inputs.size())return false;

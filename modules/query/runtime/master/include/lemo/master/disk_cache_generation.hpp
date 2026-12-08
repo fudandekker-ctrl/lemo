@@ -31,6 +31,8 @@ public:
     DiskCacheGeneration &operator=(const DiskCacheGeneration &) = delete;
 
     std::optional<Partition> partition(uint32_t) const;
+    uint64_t identity() const;
+    uint32_t partition_count() const;
     // Complete selected partition files, measured in stored Parquet bytes.
     std::optional<Statistics> statistics() const;
     // Refuse new reads immediately. A false return retains unfinished Worker

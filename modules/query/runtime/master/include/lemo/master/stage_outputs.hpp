@@ -49,6 +49,7 @@ public:
     // Null means a stale failure against an already replaced output. An absent
     // selected producer still returns its stage, deduplicating an ongoing repair.
     struct InputLoss { uint32_t stage; std::optional<TaskIdentity> identity; };
+    std::optional<CachedPartitionRef> cached_input(const RemoteTask &, uint32_t index) const;
     std::optional<InputLoss> input_lost(const RemoteTask &task, uint32_t index,
         const std::optional<ShuffleBlockIdentity> &shared = {}) const;
 private:

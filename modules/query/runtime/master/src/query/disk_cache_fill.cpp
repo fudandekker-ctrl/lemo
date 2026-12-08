@@ -50,6 +50,8 @@ std::optional<DiskCacheGeneration::Partition> DiskCacheGeneration::partition(uin
     if (state_->phase.load() != State::Phase::Ready) return {};
     return state_->partitions.at(index);
 }
+uint64_t DiskCacheGeneration::identity() const { return state_->id; }
+uint32_t DiskCacheGeneration::partition_count() const { return static_cast<uint32_t>(state_->partitions.size()); }
 
 std::optional<DiskCacheGeneration::Statistics> DiskCacheGeneration::statistics() const {
     if (state_->phase.load() != State::Phase::Ready) return {};

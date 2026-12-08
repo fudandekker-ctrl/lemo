@@ -1726,7 +1726,11 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
             bool shared_port = false;
             for (auto index : port.inputs) {
                 const auto &input = task.inputs.at(index);
-                require(unsigned(input.producer.has_value()) + unsigned(!input.uri.empty()) + unsigned(input.empty) == 1, "input needs one Worker storage URI, producer or empty source");
+                require(unsigned(input.producer.has_value()) + unsigned(!input.uri.empty()) +
+                    unsigned(input.empty) + unsigned(input.cache.has_value()) == 1, "input needs exactly one source");
+                if (input.cache) require(port.kind == PartitionReadKind::Source && input.cache->generation &&
+                    input.cache->partition < 4096 && !input.shuffle && !input.range,
+                    "invalid cache partition source");
                 if (input.shuffle) (void)shared_domains.check(input);
                 if (input.range) require(!input.producer && !input.empty && input.range->begin < input.range->end &&
                     input.range->end <= uint64_t(INT64_MAX), "invalid Parquet source range");

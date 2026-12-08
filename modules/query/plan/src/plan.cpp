@@ -107,6 +107,8 @@ std::string task_preview(uint32_t stage,const PlanTask &task) {
             if(input.producer) {
                 const auto &ref=*input.producer;
                 written=text.line("producer ",ref.stage_id,' ',ref.task_id,' ',ref.port,' ',ref.partition);
+            } else if (input.cache) {
+                written=text.line("cache ",input.cache->generation,' ',input.cache->partition);
             } else written=input.empty?text.line("empty_source"):text.line("source ",display_field(input.uri));
             if(!written)break;
             if(input.shuffle)text.line("shared_shuffle maps ",input.shuffle->map_begin,' ',input.shuffle->map_end,

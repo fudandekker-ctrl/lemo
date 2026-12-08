@@ -14,6 +14,7 @@ namespace {
 constexpr size_t max_bytes = 64 * 1024 * 1024;
 constexpr uint64_t max_entries = 10000;
 constexpr uint64_t max_total_entries = 4000000;
+constexpr uint32_t execution_plan_version_without_cache = 26;
 const std::vector<std::pair<PartitionRule, std::string>> rules{
     {PartitionRule::DuckDBHash, "duckdb_hash_2_0_0"}};
 const std::vector<std::pair<TypeKind, std::string>> types{
@@ -93,7 +94,13 @@ template<class Writer> static void write_checked_fragment(Writer &out, const Nat
 }
 template<class Writer> static void write_plan(Writer &out, const ExecutionPlan &plan, const std::string &query_id,
     const ExecutionPlanSnapshot *definition = nullptr) {
-    out << "LEMO_EXECUTION_PLAN " << execution_plan_wire_version << "\nquery " << wire_quoted(query_id)
+    const bool has_cache = std::any_of(plan.stages.begin(),plan.stages.end(),[](const auto &stage) {
+        return std::any_of(stage.tasks.begin(),stage.tasks.end(),[](const auto &task) {
+            return std::any_of(task.inputs.begin(),task.inputs.end(),[](const auto &input) { return bool(input.cache); });
+        });
+    });
+    const auto version = has_cache ? execution_plan_wire_version : execution_plan_version_without_cache;
+    out << "LEMO_EXECUTION_PLAN " << version << "\nquery " << wire_quoted(query_id)
         << "\npartitions " << plan.partition_count << ' ' << name(plan.partition_rule, rules)
         << "\nresult " << plan.result_stage
         << "\nstrategy " << wire_quoted(plan.strategy_reason) << "\nsnapshots " << plan.snapshots.size() << '\n';
@@ -155,6 +162,7 @@ template<class Writer> static void write_plan(Writer &out, const ExecutionPlan &
                     out << ' ' << i.producer->port;
                 }
                 else if (i.empty) out << "empty";
+                else if (i.cache) out << "cache " << i.cache->generation << ' ' << i.cache->partition;
                 else if (!i.uri.empty()) out << "uri " << wire_quoted(i.uri);
                 else throw std::invalid_argument("input requires a Worker-readable storage URI");
                 out << " range " << i.range.has_value();
@@ -291,7 +299,9 @@ std::shared_ptr<const ExecutionPlanSnapshot> make_plan_snapshot_from_validation(
 ExecutionPlan decode_plan(const std::string &text, const std::string &expected_query_id) {
     if(text.size()>max_bytes)throw PlanCapacityExceeded("saved plan: byte capacity exceeded");
     require(!text.empty() && text.find('\0') == std::string::npos, "invalid payload size or NUL");
-    Reader r(text); r.field("LEMO_EXECUTION_PLAN"); const auto version = r.number(); require(version == execution_plan_wire_version, "unsupported version; recompile saved plan");
+    Reader r(text); r.field("LEMO_EXECUTION_PLAN"); const auto version = r.number();
+    require(version == execution_plan_version_without_cache || version == execution_plan_wire_version,
+        "unsupported version; recompile saved plan");
     r.field("query"); require(!expected_query_id.empty() && r.quoted() == expected_query_id, "query identity mismatch");
     ExecutionPlan plan;
     r.field("partitions"); plan.partition_count = static_cast<uint32_t>(r.number(max_entries)); plan.partition_rule = r.enumeration(rules);
@@ -368,6 +378,8 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
                 PlanInput input; const auto kind = r.token();
                 if (kind == "empty") input.empty = true;
                 else if (kind == "uri") input.uri = r.quoted();
+                else if (kind == "cache" && version == execution_plan_wire_version)
+                    input.cache = CachedPartitionRef{r.number(UINT64_MAX),static_cast<uint32_t>(r.number(4095))};
                 else if (kind == "file") throw std::invalid_argument("master-local input files are retired; use Worker-readable storage URI");
                 else if (kind == "producer") {
                     const auto stage = static_cast<uint32_t>(r.number());

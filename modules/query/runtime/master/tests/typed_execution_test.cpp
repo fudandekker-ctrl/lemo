@@ -972,6 +972,27 @@ int main() {
         WorkerServer server({"127.0.0.1",0},"127.0.0.1",root/"worker"); server.start();
         const auto native_plan=native_fixture({a,b},r);
         {
+            const auto ordinary_wire = encode_plan(native_plan,"cache-plan");
+            require(ordinary_wire.find("LEMO_EXECUTION_PLAN 26\n")==0,
+                "an ordinary plan must keep its existing wire bytes");
+            auto cached = native_plan;
+            auto &input = cached.stages.front().tasks.front().inputs.front();
+            require(!input.uri.empty() && !input.range && !input.producer,
+                "cache plan fixture needs an ordinary unsplit source");
+            input.uri.clear();
+            input.cache = CachedPartitionRef{UINT64_C(4294967297),7};
+            const auto wire = encode_plan(cached,"cache-plan");
+            const auto decoded = decode_plan(wire,"cache-plan");
+            require(decoded.stages.front().tasks.front().inputs.front().cache==input.cache &&
+                encode_plan(decoded,"cache-plan")==wire,"cache partition reference lost its wire identity");
+            std::shared_ptr<const ExecutionPlanValidation> definition;
+            PlanValidationReuse reuse;
+            validate_plan_reusing(cached,{},definition,reuse);
+            ++input.cache->partition;
+            require(!execution_plan_matches_validation(cached,definition),
+                "cached partition changes must invalidate the plan proof");
+        }
+        {
             auto mapped=native_plan;const Schema ids{{7,"k",{TypeKind::BigInt},true},{12,"v",{TypeKind::BigInt},true}};
             for(auto &stage:mapped.stages)for(auto &task:stage.tasks)for(auto &input:task.inputs)if(!input.producer)input.parquet_read_schema=ids;
             const auto wire=encode_plan(mapped,"mapped-schema");

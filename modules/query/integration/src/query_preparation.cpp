@@ -15,6 +15,24 @@ namespace {
 void require(bool ok, const std::string &message) {
     if (!ok) throw std::invalid_argument(message);
 }
+
+class FixedCacheReadFallback final : public CacheReadFallback {
+public:
+    using Compiler = std::function<CompiledQuery(const PlanningCheck &, PlanningJobExecutor &)>;
+
+    FixedCacheReadFallback(std::vector<SourceSnapshot> snapshots, Compiler compile)
+        : snapshots_(std::move(snapshots)), compile_(std::move(compile)) {}
+
+    const std::vector<SourceSnapshot> &fixed_snapshots() const override { return snapshots_; }
+
+    CompiledQuery compile(const PlanningCheck &check, PlanningJobExecutor &jobs) const override {
+        return compile_(check, jobs);
+    }
+
+private:
+    std::vector<SourceSnapshot> snapshots_;
+    Compiler compile_;
+};
 }
 std::vector<SourceBinding> describe_source_bindings(const FixedSourceResolver &resolve,
     const std::function<void(const std::string &)> &authorize, const std::vector<std::string> &names,
@@ -121,9 +139,33 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                             return lemo::resolve_metadata_table(dynamic ? *dynamic : named->second);
                         },check_cancelled);
                     const bool dynamic_pruning = preparation.conf->dynamic_partition_pruning_enabled();
+                    std::optional<TableCatalog> fallback_sources;
+                    if (!table_write && spark_read_application->has_shared_planning_owner())
+                        fallback_sources = fixed;
                     auto lowered = spark_read_application->compile(plan, std::move(fixed), std::move(preparation.conf),
                         std::move(preparation.configure), preparation.identity, preparation.session, check_cancelled,
                         plan.native_blocks.at(plan.native_root - 1).output_schema,fixed_jobs?&*fixed_jobs:nullptr,table_write);
+                    if (!lowered.query.cache_generations.empty()) {
+                        require(fallback_sources.has_value(), "cache read requires fixed fallback sources");
+                        std::vector<SourceSnapshot> snapshots;
+                        for (const auto &entry : *fallback_sources)
+                            if (entry.second.snapshot) snapshots.push_back(*entry.second.snapshot);
+                        auto versions = fixed_jobs ? fixed_jobs->fixed_versions() : std::vector<MetadataReadJobVersion>{};
+                        lowered.query.cache_read_fallback = std::make_shared<FixedCacheReadFallback>(
+                            std::move(snapshots),
+                            [plan, fixed = std::move(*fallback_sources), native_options, partitions,
+                             source_aqe_enabled, source_coalesce_enabled, source_exchange_reuse,
+                             read_manager, spark_read_application, versions = std::move(versions)]
+                            (const PlanningCheck &check, PlanningJobExecutor &jobs) {
+                                MetadataReadPlanningJobs retry_jobs(jobs, read_manager.get(), versions, check);
+                                auto retry = prepare_native_read_query(plan, partitions, native_options,
+                                    source_aqe_enabled, source_coalesce_enabled, source_exchange_reuse);
+                                auto original = spark_read_application->compile(plan, fixed, std::move(retry.conf),
+                                    std::move(retry.configure), retry.identity, retry.session, check,
+                                    plan.native_blocks.at(plan.native_root - 1).output_schema, &retry_jobs, false, true);
+                                return retry_jobs.bind_fixed_read(std::move(original.query));
+                            });
+                    }
                     std::vector<runtime_filter::Binding> bindings;
                     if (dynamic_pruning && !selectors.empty()) {
                         for (const auto &candidate : lowered.partition_pruning) {

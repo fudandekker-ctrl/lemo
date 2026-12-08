@@ -1,6 +1,7 @@
 #include "lemo/common/startup_trace.hpp"
 #include "lemo/master/dag_scheduler.hpp"
 #include "lemo/common/cancellation.hpp"
+#include "lemo/query/query_error.hpp"
 #include <algorithm>
 #include <limits>
 #include <stdexcept>
@@ -414,6 +415,15 @@ void DAGScheduler::handle_events(TaskSchedulerQuery &scheduler, const Callbacks 
     const std::vector<TaskSetEvent> &events, const std::vector<SchedulingWorker> &losses) {
     if (aborted_) return;
     auto access = scheduler.access_dag();
+    const auto check_cache_loss = [&](const TaskSetEvent &event) {
+        if (!event.failed_task || !event.failed_input || (event.failure && event.failure->shuffle)) return;
+        require(event.failed_task->spec.identity.stage_id == event.execution.stage_id,
+            "FetchFailed belongs to another stage");
+        if (const auto cache = outputs_.cached_input(*event.failed_task, *event.failed_input)) {
+            set_state(event.execution.stage_id, State::Failed, event.detail, &event);
+            throw CachePartitionUnavailable(cache->generation, cache->partition);
+        }
+    };
     for (const auto &worker : losses) {
         if (!callbacks.worker_lost) throw std::logic_error("Worker loss requires output invalidation callback");
         for (auto id : callbacks.worker_lost(worker)) invalidate_stage(id);
@@ -425,6 +435,7 @@ void DAGScheduler::handle_events(TaskSchedulerQuery &scheduler, const Callbacks 
         auto &stage=found->second;
         if (event.kind==TaskSetEventKind::FetchFailureNotice) {
             if (stage.round!=event.execution.round || stage.fetch_failed_task_set!=event.task_set) continue;
+            check_cache_loss(event);
             const auto producer=apply_fetch_failure(event,scheduler,callbacks);
             if (producer) defer_fetch_recovery(event.execution.stage_id,producer);
             continue;
@@ -458,6 +469,7 @@ void DAGScheduler::handle_events(TaskSchedulerQuery &scheduler, const Callbacks 
         } else {
             outputs_.collect(event.execution.stage_id, event.results);
             if (event.kind == TaskSetEventKind::FetchFailed) {
+                check_cache_loss(event);
                 stage.failed_rounds.insert(event.execution.round);
                 if (stage.failed_rounds.size() >= scheduler.max_consecutive_stage_attempts()) {
                     set_state(event.execution.stage_id,State::Failed,event.detail,&event);
