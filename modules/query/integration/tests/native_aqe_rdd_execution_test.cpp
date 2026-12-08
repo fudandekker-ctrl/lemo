@@ -3828,7 +3828,7 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
     const auto outer_right=discover_parquet_table({outer_rhs});
     enum class Scenario { Disabled, Installed, Rejected, LostBlock, DynamicOff, DynamicHash, DynamicRight, Cross, SkewLeftOuter, SkewRightOuter, SkewMerge, DynamicLeft };
     const auto scenarios = selection==ShuffleReplanSelection::ProjectedSkew ?
-        std::vector<Scenario>{Scenario::Disabled,Scenario::Installed,Scenario::Rejected,Scenario::LostBlock} :
+        std::vector<Scenario>{Scenario::Disabled,Scenario::Installed,Scenario::Rejected,Scenario::LostBlock,Scenario::Cross} :
         selection==ShuffleReplanSelection::DynamicInner ? std::vector<Scenario>{Scenario::DynamicOff,Scenario::DynamicHash} :
         std::vector<Scenario>{Scenario::Disabled,Scenario::Installed,Scenario::Rejected,Scenario::LostBlock,
             Scenario::DynamicOff,Scenario::DynamicHash,Scenario::DynamicRight,Scenario::Cross,
@@ -4033,7 +4033,7 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
                         stage.native_fragment->format_version==format && stage.native_fragment->partition_pairs;
                 });
             });
-        if (scenario==Scenario::Installed || scenario==Scenario::LostBlock)
+        if (scenario==Scenario::Installed || scenario==Scenario::LostBlock || cross)
             check(facts->result_has_projected_skew_join,"installed skew SHJ must preserve Result and both input Projects");
         check(skew_installations==int(installed) && facts->submitted==1,
             "source Skew Join must honor its rule and installation receipt");

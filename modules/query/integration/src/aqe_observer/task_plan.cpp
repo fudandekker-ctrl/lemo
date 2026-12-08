@@ -44,7 +44,7 @@ e::SparkPlan::Ptr terminal_skew_join_read(e::PlanningOwnerAccess &access,
         e::PlanningBorrow<const e::joins::ShuffledJoin> join,e::SparkPlan::Ptr child) {
     if (!access.cast<const e::joins::SortMergeJoinExec>(join)) {
         const bool projected=access.cast<const e::joins::ShuffledHashJoinExec>(join) &&
-            access.cast<const catalyst::Inner>(join->join_type()) && join->left_keys().size()==1 && join->right_keys().size()==1;
+            access.cast<const catalyst::InnerLike>(join->join_type()) && join->left_keys().size()==1 && join->right_keys().size()==1;
         return projected ? aq::OptimizeShuffleWithLocalRead::probe_shuffle_input(child) : child;
     }
     const auto sort=access.cast<const e::SortExec>(child);

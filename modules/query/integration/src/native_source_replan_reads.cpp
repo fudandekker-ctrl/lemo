@@ -95,10 +95,10 @@ void NativeSourceReplanCompilation::replay_skew_join_reads(NativeSourceReplanPre
         const auto root=sql ? access.cast<const NativeNarrowPlanningRDD>(sql->sql_rdd()) : nullptr;
         const auto join=root ? access.cast<const NativeJoinPlanningRDD>(root->parent()) : nullptr;
         const auto hash=join ? access.cast<const execution::joins::ShuffledHashJoinExec>(join->region()) : nullptr;
-        if (!hash || !access.cast<const catalyst::Inner>(hash->join_type()) || hash->left_keys().size()!=1 ||
+        if (!hash || !access.cast<const catalyst::InnerLike>(hash->join_type()) || hash->left_keys().size()!=1 ||
                 hash->right_keys().size()!=1 ||
                 execution::adaptive::OptimizeShuffleWithLocalRead::probe_shuffle_input(root->region())==root->region())
-            unsupported("Skew Join can fold only the terminal column Project over a single-key Inner SHJ");
+            unsupported("Skew Join can fold only the terminal column Project over a single-key Inner or Cross SHJ");
         const auto region=decode_native_region(fragment);
         if (region.nodes.size()!=2 || region.outputs.size()!=1 || region.outputs[0].port!=0 || region.outputs[0].node!=2 ||
                 region.nodes[0].fragment.format_version!=2 || region.nodes[1].fragment.partitioning.scope!=NativePartitionScope::RowLocal ||
