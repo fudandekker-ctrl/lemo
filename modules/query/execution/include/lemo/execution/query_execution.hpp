@@ -58,6 +58,7 @@ class ScalarSubqueryRuntime;
 class InSubqueryRuntime;
 
 enum class CommandExecutionMode { Skip, NonRoot, All };
+enum class CacheSubstitution { Enabled, Bypassed };
 enum class ShuffleCleanupMode { DoNotCleanup, SkipMigration, RemoveShuffleFiles };
 class QueryExecutionSession : public PlanningHeapObject {
 public:
@@ -144,6 +145,7 @@ public:
     CommandExecutionMode command_execution_mode() const { return fields_.get<3>(); }
     ShuffleCleanupMode shuffle_cleanup_mode() const { return fields_.get<4>(); }
     LogicalPtr logical() const;
+    PlanningBorrow<const QueryExecution> without_cache_substitution() const;
     catalyst::QueryPlanningTracker::Ptr tracker() const;
     bool is_lazy_analysis() const;
     LogicalPtr analyzed() const;
@@ -177,10 +179,11 @@ public:
 protected:
     using BaseGCArgs = std::tuple<cppgc::Member<const QueryExecutionSession>, cppgc::Member<const catalyst::LogicalPlan>,
         cppgc::Member<const catalyst::QueryPlanningTracker>, CommandExecutionMode, ShuffleCleanupMode,
-        catalyst::PlanningPlanChangeLogSettings::Stored, int64_t>;
+        catalyst::PlanningPlanChangeLogSettings::Stored, int64_t, CacheSubstitution>;
     static BaseGCArgs prepare_base(PlanningOwnerAccess &, QueryExecutionSession::Ptr, LogicalPtr,
         catalyst::QueryPlanningTracker::Ptr = {}, CommandExecutionMode = CommandExecutionMode::All,
-        ShuffleCleanupMode = ShuffleCleanupMode::DoNotCleanup, catalyst::PlanningPlanChangeLogSettings = {});
+        ShuffleCleanupMode = ShuffleCleanupMode::DoNotCleanup, catalyst::PlanningPlanChangeLogSettings = {},
+        CacheSubstitution = CacheSubstitution::Enabled);
     virtual PlanningBorrow<const SparkPlanner> planner() const;
     virtual PhysicalRules preparations() const;
     template<class F> decltype(auto) execute_phase(const std::string &phase, F &&action) const {
@@ -212,13 +215,14 @@ private:
     using GCArgs = BaseGCArgs;
     static GCArgs prepare(PlanningOwnerAccess &, QueryExecutionSession::Ptr, LogicalPtr,
         catalyst::QueryPlanningTracker::Ptr = {}, CommandExecutionMode = CommandExecutionMode::All,
-        ShuffleCleanupMode = ShuffleCleanupMode::DoNotCleanup, catalyst::PlanningPlanChangeLogSettings = {});
+        ShuffleCleanupMode = ShuffleCleanupMode::DoNotCleanup, catalyst::PlanningPlanChangeLogSettings = {},
+        CacheSubstitution = CacheSubstitution::Enabled);
 public:
     QueryExecution(PlanningOwnerAccess &access, GCArgs &&args) noexcept : PlanningHeapObject(access), fields_(std::move(args)) {}
 private:
     catalyst::PlanningFields<cppgc::Member<const QueryExecutionSession>, cppgc::Member<const catalyst::LogicalPlan>,
         cppgc::Member<const catalyst::QueryPlanningTracker>, CommandExecutionMode, ShuffleCleanupMode,
-        catalyst::PlanningPlanChangeLogSettings::Stored, int64_t> fields_;
+        catalyst::PlanningPlanChangeLogSettings::Stored, int64_t, CacheSubstitution> fields_;
     mutable bool is_lazy_analysis_ready_ = false, is_lazy_analysis_ = false;
     mutable catalyst::PlanningStageState<NativeBatchProfile> native_batch_profile_;
     mutable catalyst::PlanningStageState<catalyst::LogicalPlan> analyzed_, command_executed_, normalized_, cached_, optimized_;

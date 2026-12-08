@@ -6,7 +6,7 @@
 #include "lemo/rdd/accumulator.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/plans/logical/logical_plan.hpp"
-namespace lemo { class TaskContext; }
+namespace lemo { class TaskContext; class DiskCacheGeneration; }
 namespace lemo::sql::internal { class SQLConf; }
 namespace lemo::execution::columnar {
 // Source CachedBatch metadata. Payload remains a native DataChunk in the original
@@ -124,6 +124,13 @@ public:
     virtual PlanningRDD::Ptr persist(PlanningRDD::Ptr,storage::StorageLevel::Ptr,const std::string &,
         const CacheStatisticsCounters &) const = 0;
     virtual void unpersist(PlanningRDD::Ptr,bool blocking) const = 0;
+    // Only runtimes with a Worker-backed generation opt into preparation.
+    // Associate the exact RDD with its generation and retain deferred release
+    // obligations if eviction races the fill.
+    virtual std::shared_ptr<DiskCacheGeneration> disk_generation(PlanningRDD::Ptr) const { return {}; }
+    // Publish readiness and statistics together only while this is still
+    // the runtime's current generation. Return false after retirement.
+    virtual bool disk_fill_completed(PlanningRDD::Ptr, const DiskCacheGeneration &) const { return false; }
     virtual PlanningRDD::Ptr with_scan_metrics(PlanningRDD::Ptr,const CacheScanCounters &,
         bool row_path) const = 0;
 protected:

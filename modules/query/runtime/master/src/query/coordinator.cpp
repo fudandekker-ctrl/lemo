@@ -1720,7 +1720,16 @@ bool NetworkCoordinator::execute_cache_fill(std::shared_ptr<const ExecutionPlanS
         Impl &impl;
         ~Reset() { impl.cache_fill = nullptr; }
     } reset{*impl_};
-    run(definition->plan(),definition);
+    const auto retire = [&] {
+        try { (void)cache.release(); } catch (...) {}
+    };
+    try {
+        run(definition->plan(),definition);
+    } catch (...) {
+        retire();
+        throw;
+    }
+    if (!impl_->cache_fill_ready) retire();
     return impl_->cache_fill_ready;
 }
 

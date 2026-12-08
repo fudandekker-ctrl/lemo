@@ -21,6 +21,14 @@ struct NativePreparedResultJob {
     execution::PlanningRoot<const execution::adaptive::StageMaterializationSubmission> submission;
     execution::adaptive::MaterializationProducerGuard producer;
 };
+struct NativePreparedCacheJob {
+    CompiledQuery query;
+    std::shared_ptr<DiskCacheGeneration> generation;
+    execution::PlanningRoot<const execution::adaptive::StageMaterializationSubmission> submission;
+    execution::adaptive::MaterializationProducerGuard producer;
+    bool settled = false;
+    bool published = false;
+};
 class NativeReadPreparedServices final : public NativeAdaptivePlanServices {
     struct State;
     struct GCArgs { cppgc::Member<const State> state; };
@@ -43,7 +51,10 @@ public:
     void validate_prepared_candidate(execution::SparkPlan::Ptr) const override;
     void register_non_shuffle_submission(execution::adaptive::StageMaterializationSubmission::Ptr) const override;
     void register_submission(execution::adaptive::StageMaterializationSubmission::Ptr) const override;
+    execution::adaptive::TableCacheQueryStageExec::Handler table_cache_materialization_handler() const override;
     std::vector<NativePreparedExchangeJob> take_jobs(execution::PlanningOwnerAccess &) const;
+    std::vector<NativePreparedCacheJob> take_cache_jobs(execution::PlanningOwnerAccess &) const;
+    bool completed_cache(execution::PlanningOwnerAccess &, NativePreparedCacheJob &) const;
     NativePreparedResultJob take_result(execution::PlanningOwnerAccess &) const;
     void completed(execution::PlanningOwnerAccess &, NativePreparedExchangeJob &, const PreparedExchangeOutputs &) const;
     void close(execution::PlanningOwnerAccess &, std::exception_ptr) const;

@@ -667,19 +667,25 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
 } // namespace detail
 QueryExecution::BaseGCArgs QueryExecution::prepare_base(PlanningOwnerAccess &access, QueryExecutionSession::Ptr session_value,
         LogicalPtr logical_value, c::QueryPlanningTracker::Ptr tracker_value, CommandExecutionMode mode,
-        ShuffleCleanupMode cleanup, c::PlanningPlanChangeLogSettings logging) {
+        ShuffleCleanupMode cleanup, c::PlanningPlanChangeLogSettings logging, CacheSubstitution caching) {
     if (!session_value || !logical_value) throw std::invalid_argument("QueryExecution requires actual session and logical plan");
     if (!tracker_value) tracker_value = c::NodeFactory<c::QueryPlanningTracker>::make(access);
     auto session = access.member(session_value);
     auto logical = access.member(logical_value);
     auto tracker = access.member(tracker_value);
     auto stored_logging = logging.store(access);
-    return {session, logical, tracker, mode, cleanup, std::move(stored_logging), next_execution_id.fetch_add(1)};
+    return {session, logical, tracker, mode, cleanup, std::move(stored_logging), next_execution_id.fetch_add(1), caching};
 }
 QueryExecution::GCArgs QueryExecution::prepare(PlanningOwnerAccess &access, QueryExecutionSession::Ptr session,
         LogicalPtr logical, c::QueryPlanningTracker::Ptr tracker, CommandExecutionMode mode,
-        ShuffleCleanupMode cleanup, c::PlanningPlanChangeLogSettings logging) {
-    return prepare_base(access, session, logical, tracker, mode, cleanup, std::move(logging));
+        ShuffleCleanupMode cleanup, c::PlanningPlanChangeLogSettings logging, CacheSubstitution caching) {
+    return prepare_base(access, session, logical, tracker, mode, cleanup, std::move(logging), caching);
+}
+QueryExecution::Ptr QueryExecution::without_cache_substitution() const {
+    auto access = CurrentAccess::get();
+    const auto original = command_executed()->clone();
+    return c::NodeFactory<QueryExecution>::make(access,session(),original,c::QueryPlanningTracker::Ptr{},
+        CommandExecutionMode::Skip,fields_.get<4>(),c::PlanningPlanChangeLogSettings{},CacheSubstitution::Bypassed);
 }
 QueryExecutionSession::Ptr QueryExecution::session() const {
     auto access = CurrentAccess::get(); return access.local(fields_.get<0>());
@@ -767,6 +773,7 @@ QueryExecution::LogicalPtr QueryExecution::with_cached_data() const {
         auto active = session()->activate_query();
         if (!active) throw UnsupportedQueryExecutionPath("session activation scope unavailable");
         assert_analyzed(); assert_supported();
+        if (fields_.get<7>() == CacheSubstitution::Bypassed) return require_logical(normalized()->clone());
         return require_logical(session()->use_cached_data(normalized()->clone()));
     });
 

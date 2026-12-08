@@ -436,6 +436,11 @@ void phases_and_clones() {
     check(session->conf_calls == 0 && session->planning()->strategy()->execution()->calls == 1, "execute failure precedes config getter");
     rejects<std::logic_error>([&] { query->to_rdd(); });
     check(session->planning()->strategy()->execution()->calls == 1, "toRdd application failure is cached");
+    const auto fallback = query->without_cache_substitution();
+    const auto fallback_input = fallback->with_cached_data();
+    check(fallback->session() == query->session() && fallback_input->fast_equals(*query->normalized()) &&
+        fallback_input != cached && session->cache_calls == 1,
+        "cache decline replans the original normalized computation in the same Session without another lookup");
 }
 void rdd_handoff() {
     auto session = make<Session>();

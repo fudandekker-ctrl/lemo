@@ -71,9 +71,9 @@ public:
     // Completion adapter invokes this on the original owner after readiness;
     // enqueue precedes cleanup, and repeated delivery cannot repeat cleanup.
     void deliver_ready() const;
+    bool delivered() const { return fields_.get<4>(); }
     void Trace(cppgc::Visitor *v) const override { PlanningHeapObject::Trace(v);fields_.Trace(v); }
 private:
-    bool delivered() const { return fields_.get<4>(); }
     mutable catalyst::PlanningFields<cppgc::Member<const QueryStageExec>,cppgc::Member<const MaterializationOutcome>,
         cppgc::Member<const StageMaterializationQueue>,cppgc::Member<const AdaptiveExecutionContext>,bool> fields_;
 };

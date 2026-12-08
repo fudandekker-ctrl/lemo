@@ -4,6 +4,7 @@
 #include "lemo/common/compilation_diagnostic.hpp"
 #include "lemo/common/startup_trace.hpp"
 #include "lemo/cli/detail/native_rdd_lowering.hpp"
+#include "lemo/master/disk_cache_generation.hpp"
 #include "lemo/spark_task/scalar_eval.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
@@ -443,8 +444,13 @@ public:
     e::PlanningBorrow<const NativeSparkPlanRDDBackend> backend() const {return e::CurrentAccess::get().local(std::get<2>(fields_.get<0>()));}
     bool source_coalesced_aqe() const { return std::get<6>(fields_.get<0>()); }
     bool source_single_hash_aqe() const { return std::get<7>(fields_.get<0>()); }
+    e::PlanningBorrow<const NativeReadConstruction> without_cache_substitution(e::PlanningOwnerAccess &access) const {
+        return c::NodeFactory<NativeReadConstruction>::make(access,session(),query()->without_cache_substitution(),
+            backend(),source_coalesced_aqe(),source_single_hash_aqe(),preparation_aqe_);
+    }
     void next(e::PlanningOwnerAccess &access,const sql::internal::SQLConf &conf,std::optional<PendingRangeInput> &pending,
             std::optional<PendingSubqueryInput> &subquery_pending,std::vector<NativePreparedExchangeJob> &exchanges,
+            std::vector<NativePreparedCacheJob> &caches,
             const std::shared_ptr<NativeJobStageIds> &stage_ids,
             physical::PlanIdentity identity,physical::SessionId session) const {
         auto active=this->session()->activate_query();
@@ -477,7 +483,8 @@ public:
                 access.local(controller_)->advance_final_plan_update();
             }
             exchanges = access.local(prepared_services_)->take_jobs(access);
-            if (!exchanges.empty()) return;
+            caches = access.local(prepared_services_)->take_cache_jobs(access);
+            if (!exchanges.empty() || !caches.empty()) return;
             const auto controller=access.local(controller_);
             plan=controller->provisional_result_plan();
             if (!plan) {
@@ -812,6 +819,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                     });
                 });
         });
+        bool cache_bypassed = false;
         const PlanningCheck check_execution=[&] {
             planning_heap->invoke([&](e::PlanningOwnerAccess &) {
                 auto scope=request.activate_captured();
@@ -825,17 +833,19 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
             std::optional<PendingRangeInput> pending;
             std::optional<PendingSubqueryInput> subquery_pending;
             std::vector<NativePreparedExchangeJob> exchanges;
+            std::vector<NativePreparedCacheJob> caches;
             planning_heap->invoke([&](e::PlanningOwnerAccess &access) {
                 native_read_errors([&] {
                     RpcTraceContext trace_scope(trace_parent);
                     auto scope=request.activate_captured();
                     return lemo::diagnose_compilation("query.compile.owner",__FILE__,__LINE__,[] { return "planning owner segment"; },[&] {
-                    access.borrow(construction)->next(access,*query_conf,pending,subquery_pending,exchanges,jobs?stage_ids:nullptr,identity,session);
+                    access.borrow(construction)->next(access,*query_conf,pending,subquery_pending,exchanges,caches,jobs?stage_ids:nullptr,identity,session);
 
                     });
                 });
             });
-            if (!exchanges.empty()) {
+            if (!exchanges.empty() || !caches.empty()) {
+                bool cache_declined = false;
                 try {
                     for (auto &exchange : exchanges) {
                         check_execution();
@@ -847,8 +857,25 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                             access.borrow(construction)->prepared_services()->completed(access,exchange,receipt);
                         });
                     }
+                    for (auto &cache : caches) {
+                        check_execution();
+                        auto captured=request.activate_captured();
+                        cache.published = jobs->run_cache_fill(std::move(cache.query),*cache.generation);
+                        check_execution();
+                        const bool accepted = cache.published && planning_heap->invoke([&](e::PlanningOwnerAccess &access) {
+                            auto captured=request.activate_captured();
+                            return access.borrow(construction)->prepared_services()->completed_cache(access,cache);
+                        });
+                        if (!accepted) {
+                            cache_declined = true;
+                            throw ClusterQueryError("0A000","cache preparation did not publish its complete generation");
+                        }
+                    }
                 } catch (...) {
                     const auto error=std::current_exception();
+                    for (auto &cache : caches) if (cache.published && !cache.settled) {
+                        try { (void)cache.generation->release(); } catch (...) {}
+                    }
                     try {
                         planning_heap->invoke([&](e::PlanningOwnerAccess &access) {
                             const auto failure=c::PlanningFailure::export_handle(access,capture_native_materialization_failure(access,error));
@@ -856,9 +883,22 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                                 try { exchange.producer.failure(failure); exchange.settled=true; } catch (...) {}
                                 try { access.borrow(exchange.submission)->deliver_ready(); } catch (...) {}
                             }
+                            for (auto &cache : caches) if (!cache.settled) {
+                                try { cache.producer.failure(failure); cache.settled=true; } catch (...) {}
+                                try { access.borrow(cache.submission)->deliver_ready(); } catch (...) {}
+                            }
                             access.borrow(construction)->prepared_services()->close(access,error);
                         });
                     } catch (...) { /* Preserve the actual preparation/cancellation failure. */ }
+                    if (cache_declined && !cache_bypassed) {
+                        check_execution();
+                        construction = planning_heap->export_root([&](e::PlanningOwnerAccess &access) {
+                            auto captured=request.activate_captured();
+                            return access.borrow(construction)->without_cache_substitution(access);
+                        });
+                        cache_bypassed = true;
+                        continue;
+                    }
                     std::rethrow_exception(error);
                 }
                 continue;
