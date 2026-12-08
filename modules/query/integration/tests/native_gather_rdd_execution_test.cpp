@@ -1689,6 +1689,19 @@ void run_left_join(const Directory &directory,unsigned existence=0,bool broadcas
         check(candidates.front().scan_stage == eligible.execution.query.result_stage &&
             candidates.front().build_stage != candidates.front().scan_stage,
             "partition pruning must read the existing broadcast before dispatching the probe");
+        options.composite = true;
+        const auto composite = compile_join(probe, right, true, options);
+        const auto &composite_candidates = composite.execution.partition_pruning;
+        check(composite_candidates.size() == 2, "each direct composite equi key must qualify independently");
+        for (const auto &candidate : composite_candidates) {
+            const auto expected_column = candidate.field == probe.schema.front().id ? 0U : 1U;
+            check(candidate.field == probe.schema.at(expected_column).id &&
+                candidate.build_column == expected_column && candidate.scan_stage == composite.execution.query.result_stage,
+                "composite DPP must read the corresponding selected broadcast field");
+        }
+        check(composite_candidates[0].field != composite_candidates[1].field,
+            "composite DPP must emit distinct source fields");
+        options.composite = false;
         options.existence = 1;
         const auto semi = compile_join(probe, right, true, options);
         check(semi.execution.partition_pruning.size() == 1 &&

@@ -47,14 +47,14 @@ std::vector<NativeBroadcastPartitionPruning> broadcast_partition_pruning(
         if (!prune_probe) continue;
         const auto probe_keys = join->key_ordinals(false);
         const auto build_keys = join->key_ordinals(true);
-        if (probe_keys.size() != 1 || build_keys.size() != 1) continue;
+        if (probe_keys.empty() || probe_keys.size() != build_keys.size()) continue;
         if (!join->build()->region()->exists([&](const auto &node) {
                 const auto filter = access.cast<const e::FilterExec>(node);
                 return filter && c::PredicateHelper::is_likely_selective(filter->condition());
             })) continue;
 
         auto source_input = join->stream();
-        const auto probe_key = source_input->region()->output().at(probe_keys.front())->expr_id();
+        const auto probe_output = source_input->region()->output();
         while (const auto narrow = access.cast<const NativeNarrowPlanningRDD>(source_input)) {
             const auto node = narrow->region();
             if (!access.cast<const e::ProjectExec>(node) && !access.cast<const e::FilterExec>(node)) break;
@@ -69,12 +69,6 @@ std::vector<NativeBroadcastPartitionPruning> broadcast_partition_pruning(
         if (!source || source->cache_generation() || !source->input()->definition().snapshot) continue;
         const auto &source_schema = source->input()->definition().schema;
         const auto source_output = source->region()->output();
-        const auto column = std::find_if(source_output.begin(), source_output.end(),
-            [&](const auto &attr) { return attr->expr_id() == probe_key; });
-        if (column == source_output.end()) continue;
-        const auto &key = source_schema.at(source->output_to_source_column().at(column - source_output.begin()));
-        if (key.type.kind != TypeKind::BigInt && key.type.kind != TypeKind::Integer) continue;
-
         const auto source_region = region.parents.at(join->sides().stream_index);
         // A shared or separately materialized probe might also feed a path
         // that needs rows rejected by this join.
@@ -86,7 +80,6 @@ std::vector<NativeBroadcastPartitionPruning> broadcast_partition_pruning(
         const auto broadcast = std::find_if(description.job_broadcasts.begin(), description.job_broadcasts.end(),
             [&](const auto &entry) { return entry.build == join->declaration().parent(); });
         if (broadcast == description.job_broadcasts.end()) continue;
-        const auto build_column = build_output.layout->business_to_storage().at(build_keys.front());
         const auto &stages = lowered.execution.stages;
         const PlanStage *producer = nullptr;
         uint32_t build_port = 0;
@@ -97,8 +90,7 @@ std::vector<NativeBroadcastPartitionPruning> broadcast_partition_pruning(
             }
         if (!producer) continue;
         const auto schema = stage_output_schema(*producer, build_port);
-        if (build_column >= schema.size() || schema[build_column].type != key.type ||
-            schema.size() > 256 || std::any_of(schema.begin(), schema.end(),
+        if (schema.size() > 256 || std::any_of(schema.begin(), schema.end(),
                 [](const auto &field) { return internal_storage_type(field.type); })) continue;
 
         const auto source_port = native_ports.find({source_computation->second, 0});
@@ -133,8 +125,20 @@ std::vector<NativeBroadcastPartitionPruning> broadcast_partition_pruning(
                         return port.kind == PartitionReadKind::Source && port.port == target->second;
                     });
             })) continue;
-        result.push_back({*source->input()->definition().snapshot, key.id, producer->id, build_port,
-            build_column, target->first, target->second, broadcast->exchange});
+        std::set<uint32_t> emitted_fields;
+        for (size_t key_index = 0; key_index < probe_keys.size() && result.size() < 16; ++key_index) {
+            const auto probe_key = probe_output.at(probe_keys[key_index])->expr_id();
+            const auto column = std::find_if(source_output.begin(), source_output.end(),
+                [&](const auto &attr) { return attr->expr_id() == probe_key; });
+            if (column == source_output.end()) continue;
+            const auto &key = source_schema.at(source->output_to_source_column().at(column - source_output.begin()));
+            if (key.type.kind != TypeKind::BigInt && key.type.kind != TypeKind::Integer) continue;
+            const auto build_column = build_output.layout->business_to_storage().at(build_keys[key_index]);
+            if (build_column >= schema.size() || schema[build_column].type != key.type ||
+                !emitted_fields.insert(key.id).second) continue;
+            result.push_back({*source->input()->definition().snapshot, key.id, producer->id, build_port,
+                build_column, target->first, target->second, broadcast->exchange});
+        }
     }
     return result;
 }
