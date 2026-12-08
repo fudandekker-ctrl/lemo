@@ -3803,7 +3803,7 @@ void source_result_driver(const Directory &directory,const TableDefinition &fixe
     factory={};execution.reset();heap.collect();check(runtime_probe.expired(),"source Result factory/driver roots must release their Session Runtime");
 }
 
-enum class ShuffleReplanSelection { All, ProjectedSkew, DynamicInner };
+enum class ShuffleReplanSelection { All, ProjectedSkew, DynamicInner, DynamicRight };
 
 void source_shuffle_join_replan(const Directory &directory,const std::vector<Endpoint> &workers,
         ShuffleReplanSelection selection=ShuffleReplanSelection::All) {
@@ -3830,6 +3830,7 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
     const auto scenarios = selection==ShuffleReplanSelection::ProjectedSkew ?
         std::vector<Scenario>{Scenario::Disabled,Scenario::Installed,Scenario::Rejected,Scenario::LostBlock,Scenario::Cross} :
         selection==ShuffleReplanSelection::DynamicInner ? std::vector<Scenario>{Scenario::DynamicOff,Scenario::DynamicHash} :
+        selection==ShuffleReplanSelection::DynamicRight ? std::vector<Scenario>{Scenario::DynamicRight} :
         std::vector<Scenario>{Scenario::Disabled,Scenario::Installed,Scenario::Rejected,Scenario::LostBlock,
             Scenario::DynamicOff,Scenario::DynamicHash,Scenario::DynamicRight,Scenario::Cross,
             Scenario::SkewLeftOuter,Scenario::SkewRightOuter,Scenario::SkewMerge,Scenario::DynamicLeft};
@@ -4004,8 +4005,12 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
         };
         if (dynamic) {
             if (dynamic_outer) {
-                check(facts->result_has_shuffled_hash && facts->graph_installations.size()==1 && facts->submitted==1,
+                const bool installed_strategy = dynamic_right ?
+                    !facts->graph_installations.empty() && !facts->result_has_sort_merge :
+                    facts->graph_installations.size()==1;
+                check(facts->result_has_shuffled_hash && installed_strategy && facts->submitted==1,
                     "published MapStats must install the selected native Outer Join strategy");
+                if (dynamic_right) check_shuffle_producers();
                 bool qualifying=false, oversized=false;
                 for (const auto &generation : facts->generations) {
                     uint64_t largest=0;
@@ -4790,6 +4795,10 @@ int main(int argc,char **argv) {
             }
         }
         Directory directory;
+        if(argc==2 && std::string(argv[1])=="--dynamic-right-join") {
+            run(directory,true,false,false,BroadcastReplanSelection::All,ShuffleReplanSelection::DynamicRight);
+            directory.success=true;return 0;
+        }
         if(argc==2 && std::string(argv[1])=="--dynamic-inner-join") {
             run(directory,true,false,false,BroadcastReplanSelection::All,ShuffleReplanSelection::DynamicInner);
             directory.success=true;return 0;
