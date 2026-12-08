@@ -74,6 +74,14 @@ bool DiskCacheGeneration::release() {
                 const auto registered = client.control_cache(it->worker.incarnation,it->request);
                 it->epoch = registered.registration_epoch;
                 done = registered.state == "unsupported" || registered.state == "rejected";
+                if (registered.state == "missing") {
+                    // An installed replacement fences this old registration
+                    // even when the cache registration acknowledgement was lost.
+                    // Worker retirement owns draining any files from that epoch.
+                    const auto inventory = client.inventory(it->worker.incarnation);
+                    done = inventory.registration_protocol && !inventory.installed_registration.empty() &&
+                        inventory.installed_registration != it->request.registration;
+                }
             }
             if (it->epoch) {
                 auto request = it->request;

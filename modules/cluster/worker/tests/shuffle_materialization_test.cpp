@@ -431,6 +431,10 @@ void worker_policy_contract(const fs::path &root, bool buffered, bool file_backe
         cache.action=CacheControlAction::Register;
         require(client.control_cache(server.incarnation(),cache).state=="rejected","released cache id reopened");
         server.set_cluster_registration("cache-registration");
+        const auto changed = client.inventory(server.incarnation());
+        require(changed.registration_protocol && changed.installed_registration=="cache-registration" &&
+            client.control_cache(server.incarnation(),cache).state=="missing",
+            "replacement registration must fence an ambiguous retry under the old registration");
         bool rejected_read=false;
         try { client.download(registration_cache.artifact_key,file.bytes,root/"old-registration.parquet"); }
         catch (const NetworkError &) { rejected_read=true; }
