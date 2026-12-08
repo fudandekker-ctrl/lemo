@@ -1151,8 +1151,7 @@ struct NetworkCoordinator::Impl {
                 std::lock_guard<SchedulingMutex<std::mutex>> lock(terminal_mutex);
                 check_cancelled();
                 terminal = true;
-                if (ready) fill.complete();
-                cache_fill_ready = ready;
+                cache_fill_ready = ready && fill.complete();
             }
             return {};
         }
@@ -1714,8 +1713,8 @@ bool NetworkCoordinator::execute_cache_fill(std::shared_ptr<const ExecutionPlanS
     const auto stage = std::find_if(plan.stages.begin(),plan.stages.end(),
         [&](const auto &candidate) { return candidate.id == plan.result_stage; });
     check(stage != plan.stages.end(),"cache fill definition has no result stage");
-    const master_detail::DiskCacheFill admission(cache,*stage,plan.result_port,std::max(3000,impl_->options.rpc_timeout_ms));
-    if (!admission.eligible()) return false;
+    master_detail::DiskCacheFill admission(cache,*stage,plan.result_port,std::max(3000,impl_->options.rpc_timeout_ms));
+    if (!admission.begin()) return false;
     impl_->cache_fill = &cache;
     struct Reset {
         Impl &impl;

@@ -2055,6 +2055,10 @@ void run(const Directory &directory,bool hash,bool round_robin=false) {
         check(!cache.statistics() && !coordinator.execute_cache_fill(definition,wrong_domain) &&
             !wrong_domain.statistics() && coordinator.attempts().empty(),
             "cache fill executed a Job for a mismatched partition domain");
+        DiskCacheGeneration retired(uint32_t(final->tasks.size()));
+        check(retired.release() && !coordinator.execute_cache_fill(definition,retired) &&
+            !retired.statistics() && !retired.partition(0) && coordinator.attempts().empty(),
+            "cache fill must not reopen a retired generation");
         check(coordinator.execute_cache_fill(definition,cache),"selected result partitions did not fill the Worker cache");
         std::set<uint32_t> expected_tasks, selected_tasks;
         for (const auto &task : final->tasks) expected_tasks.insert(task.id);

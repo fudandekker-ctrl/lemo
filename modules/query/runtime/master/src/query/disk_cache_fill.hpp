@@ -7,11 +7,11 @@ namespace lemo::master_detail {
 class DiskCacheFill {
 public:
     DiskCacheFill(DiskCacheGeneration &, const PlanStage &, uint32_t port, int timeout_ms);
-    bool eligible() const;
+    bool begin();
     // Uses only the current results of the completed coordinator Stage.
     bool publish(const std::vector<SelectedStageOutput> &, const CancellationContext &);
     // Called only after the original coordinator cancellation fence.
-    void complete();
+    bool complete();
 private:
     DiskCacheGeneration &cache_;
     const PlanStage &stage_;

@@ -11,7 +11,7 @@ class NetworkCoordinator;
 namespace master_detail { class DiskCacheFill; }
 
 // One explicit DISK_ONLY cache instance, owned by the cache lifecycle. All
-// calls must be serialized by that owner. File locations are derived from the
+// calls must retain its lifetime. File locations are derived from the
 // coordinator's selected outputs, and do not participate in Attempt selection.
 class DiskCacheGeneration {
 public:

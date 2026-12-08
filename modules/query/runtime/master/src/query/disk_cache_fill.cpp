@@ -3,6 +3,7 @@
 #include <atomic>
 #include <limits>
 #include <map>
+#include <mutex>
 #include <stdexcept>
 #include <tuple>
 
@@ -20,6 +21,7 @@ uint64_t next_cache_id() {
 }
 
 struct DiskCacheGeneration::State {
+    enum class Phase { New, Filling, Ready, Retired };
     struct Target {
         SchedulingWorker worker;
         CacheControlRequest request;
@@ -31,7 +33,8 @@ struct DiskCacheGeneration::State {
     const uint64_t id;
     std::vector<Target> retained;
     int timeout_ms = 500;
-    bool started = false, ready = false, retiring = false;
+    std::mutex operation;
+    std::atomic<Phase> phase{Phase::New};
 };
 
 DiskCacheGeneration::DiskCacheGeneration(uint32_t partitions) {
@@ -44,18 +47,19 @@ DiskCacheGeneration::~DiskCacheGeneration() {
 }
 
 std::optional<DiskCacheGeneration::Partition> DiskCacheGeneration::partition(uint32_t index) const {
-    if (!state_->ready || state_->retiring) return {};
+    if (state_->phase.load() != State::Phase::Ready) return {};
     return state_->partitions.at(index);
 }
 
 std::optional<DiskCacheGeneration::Statistics> DiskCacheGeneration::statistics() const {
-    if (!state_->ready || state_->retiring) return {};
+    if (state_->phase.load() != State::Phase::Ready) return {};
     return state_->statistics;
 }
 
 bool DiskCacheGeneration::release() {
-    state_->retiring = true;
-    state_->ready = false;
+    state_->phase.exchange(State::Phase::Retired);
+    std::unique_lock<std::mutex> operation(state_->operation,std::try_to_lock);
+    if (!operation) return false;
     for (auto it = state_->retained.begin(); it != state_->retained.end();) {
         bool done = false;
         try {
@@ -91,16 +95,21 @@ namespace master_detail {
 DiskCacheFill::DiskCacheFill(DiskCacheGeneration &cache,const PlanStage &stage,uint32_t port,int timeout_ms)
     : cache_(cache),stage_(stage),port_(port),timeout_ms_(timeout_ms) {}
 
-bool DiskCacheFill::eligible() const {
-    const auto &state = *cache_.state_;
-    return !state.started && !state.retiring && !stage_.table_output && stage_.exchanges.empty() &&
-        stage_.tasks.size() == state.partitions.size();
+bool DiskCacheFill::begin() {
+    auto &state = *cache_.state_;
+    if (stage_.table_output || !stage_.exchanges.empty() || stage_.tasks.size() != state.partitions.size())
+        return false;
+    using Phase = DiskCacheGeneration::State::Phase;
+    auto expected = Phase::New;
+    return state.phase.compare_exchange_strong(expected,Phase::Filling);
 }
 
 bool DiskCacheFill::publish(const std::vector<SelectedStageOutput> &selected,const CancellationContext &stop) {
-    if (!eligible() || selected.size() != stage_.tasks.size()) return false;
+    if (selected.size() != stage_.tasks.size()) return false;
     auto &state = *cache_.state_;
-    state.started = true;
+    using Phase = DiskCacheGeneration::State::Phase;
+    std::unique_lock<std::mutex> operation(state.operation,std::try_to_lock);
+    if (!operation || state.phase.load() != Phase::Filling) return false;
     state.timeout_ms = timeout_ms_;
     struct File {
         CacheControlRequest request;
@@ -162,6 +171,7 @@ bool DiskCacheFill::publish(const std::vector<SelectedStageOutput> &selected,con
     try {
         for (auto &target : targets) {
             stop();
+            if (state.phase.load() == Phase::Retired) return false;
             NetworkClient client(target.worker.endpoint,timeout_ms_);
             const auto inventory = client.inventory(target.worker.incarnation);
             if (inventory.registration_protocol) {
@@ -181,6 +191,7 @@ bool DiskCacheFill::publish(const std::vector<SelectedStageOutput> &selected,con
         }
         for (auto &file : files) {
             stop();
+            if (state.phase.load() == Phase::Retired) return false;
             const auto &target = state.retained.at(file.target);
             file.request.registration_epoch = target.epoch;
             file.request.registration = target.request.registration;
@@ -202,6 +213,10 @@ bool DiskCacheFill::publish(const std::vector<SelectedStageOutput> &selected,con
     return true;
 }
 
-void DiskCacheFill::complete() { cache_.state_->ready = true; }
+bool DiskCacheFill::complete() {
+    using Phase = DiskCacheGeneration::State::Phase;
+    auto expected = Phase::Filling;
+    return cache_.state_->phase.compare_exchange_strong(expected,Phase::Ready);
+}
 } // namespace master_detail
 } // namespace lemo
