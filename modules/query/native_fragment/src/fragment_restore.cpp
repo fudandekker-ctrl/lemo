@@ -267,8 +267,14 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
                 const bool inner=(join->type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN || join->type==d::LogicalOperatorType::LOGICAL_ANY_JOIN) &&
                     join->Cast<d::LogicalJoin>().join_type==d::JoinType::INNER;
                 require((cross || inner) && !fragment.join_keys,"Cartesian requires pure Inner/Cross domain");
-            } else require(join->type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN && join->Cast<d::LogicalComparisonJoin>().join_type==d::JoinType::INNER &&
-                actual_partition.scope==NativePartitionScope::HashJoin && !fragment.join_keys,"partition pairs require ordinary Inner Hash domain");
+            } else {
+                const auto expected = fragment.outer_skew_join == NativeOuterSkewJoin::Left ? d::JoinType::LEFT :
+                    fragment.outer_skew_join == NativeOuterSkewJoin::Right ? d::JoinType::RIGHT : d::JoinType::INNER;
+                require(join->type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+                    join->Cast<d::LogicalComparisonJoin>().join_type==expected &&
+                    actual_partition.scope==NativePartitionScope::HashJoin && !fragment.join_keys,
+                    "partition pair format differs from the ordinary Hash Join type");
+            }
         }
         if(fragment.join_keys && !fragment.ordered_join && !fragment.composite_join_keys && actual_partition.scope!=NativePartitionScope::BroadcastJoin && actual_partition.scope!=NativePartitionScope::MapPipeline){
             require(actual_partition.scope==NativePartitionScope::HashJoin && !(partition_contract(*root)==actual_partition),"native broad Join capability mismatch");

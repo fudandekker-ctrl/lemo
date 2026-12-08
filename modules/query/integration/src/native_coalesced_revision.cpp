@@ -32,9 +32,9 @@ const PlanStage &stage_at(const ExecutionPlan &plan,uint32_t id) {
     require(found!=plan.stages.end(),"source replan has an absent Stage");return *found;
 }
 bool installed_terminal_rectangles(e::PlanningOwnerAccess &access,e::SparkPlan::Ptr plan,const PlanStage &terminal) {
-    if (terminal_source_skew_join(access,plan))
-        return terminal.native_fragment && terminal.native_fragment->format_version==27 &&
-            terminal.native_fragment->partition_pairs;
+    if (const auto join=terminal_source_skew_join(access,plan))
+        return terminal.native_fragment && terminal.native_fragment->partition_pairs &&
+            terminal.native_fragment->format_version==terminal_skew_hash_join_format(access,*join);
     const auto read=access.cast<const a::AQEShuffleReadExec>(terminal_row_local_input(access,plan));
     return read && (read->is_local_read() || read->has_skewed_partition()) && !terminal.tasks.empty() &&
         terminal.tasks.front().input_ports.size()==1 &&

@@ -11,4 +11,5 @@ execution::SparkPlan::Ptr terminal_row_local_input(execution::PlanningOwnerAcces
 // Finds the Result's Join through row-local operators which cannot change its input domain.
 execution::PlanningBorrow<const execution::joins::ShuffledHashJoinExec> terminal_source_skew_join(
     execution::PlanningOwnerAccess &, execution::SparkPlan::Ptr);
+uint32_t terminal_skew_hash_join_format(execution::PlanningOwnerAccess &, const execution::joins::ShuffledHashJoinExec &);
 } // namespace lemo

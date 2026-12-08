@@ -13,6 +13,14 @@ namespace lemo {
 
 inline constexpr uint32_t ordered_inner_join_lineage_format = 99;
 inline constexpr uint32_t ordered_mark_join_format = 102;
+inline constexpr uint32_t left_outer_skew_join_format = 103;
+inline constexpr uint32_t right_outer_skew_join_format = 104;
+constexpr bool is_outer_skew_join_format(uint32_t format) {
+    return format == left_outer_skew_join_format || format == right_outer_skew_join_format;
+}
+constexpr bool is_hash_partition_pair_format(uint32_t format) {
+    return format == 27 || is_outer_skew_join_format(format);
+}
 constexpr bool is_ordered_join_format(uint32_t format) {
     return format == ordered_inner_join_lineage_format || format == ordered_mark_join_format ||
         format == 65 || format == 72 || format == 76 || format == 77 || format == 92 || format == 93;
@@ -162,7 +170,7 @@ struct NativeTaskFragment {
     bool values = false; // Format 14: internal LogicalExpressionGet.
     bool window_ranges = false; // Format 13: typed RANGE offsets.
     bool generators = false; // Format 16: streaming builtin integer series.
-    bool partition_pairs = false; // Format27: Hash-bucket Inner pairs; format53: global INNER/CROSS partition pairs.
+    bool partition_pairs = false; // Hash-bucket Join pairs, or format53 global INNER/CROSS partition pairs.
     bool join_keys = false; // Format17: ordinary Join qualification. Format18 is retired.
     std::optional<NativeRangeContract> range = {}; // Format19, strict min/max range proof, terminal or intermediate.
     std::vector<NativeOutputLineage> output_lineage; // Explicit proof formats; format66 is local Sort lineage with a state flag.

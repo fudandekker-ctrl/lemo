@@ -120,6 +120,8 @@ NativeFragment native_fragment(d::Connection &connection,const NativeTaskFragmen
     result.subqueries=fragment.subqueries;
     result.generators=fragment.generators;
     result.join_keys=fragment.join_keys;result.partition_pairs=fragment.partition_pairs;
+    if (fragment.format_version==left_outer_skew_join_format) result.outer_skew_join=NativeOuterSkewJoin::Left;
+    if (fragment.format_version==right_outer_skew_join_format) result.outer_skew_join=NativeOuterSkewJoin::Right;
     result.any_join=fragment.any_join;
     result.set_operations=fragment.set_operations;
     return result;
@@ -250,7 +252,12 @@ static NativeTaskFragment assemble_native_task_fragment(const NativeFragment &fr
     if (fragment.partitioning && fragment.partitioning->scope == NativePartitionScope::UnionLocal) result.format_version = 23;
     if (fragment.partitioning && fragment.partitioning->scope == NativePartitionScope::GroupedUnionLocal) result.format_version = 24;
     if (fragment.partitioning && fragment.partitioning->scope == NativePartitionScope::PartialWindow) result.format_version = fragment.general_window_candidates ? 97 : fragment.ordered_window_candidates ? 89 : 25;
-    if(fragment.partition_pairs){result.partition_pairs=true;result.format_version=fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::PartitionedNestedLoopJoin?53:27;}
+    if(fragment.partition_pairs){
+        result.partition_pairs=true;
+        if (fragment.outer_skew_join==NativeOuterSkewJoin::Left) result.format_version=left_outer_skew_join_format;
+        else if (fragment.outer_skew_join==NativeOuterSkewJoin::Right) result.format_version=right_outer_skew_join_format;
+        else result.format_version=fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::PartitionedNestedLoopJoin?53:27;
+    }
     if (fragment.state_codec && fragment.window && fragment.partitioning &&
         fragment.partitioning->scope==NativePartitionScope::HashWindow) result.format_version=29;
     if (fragment.partitioning && (fragment.partitioning->scope==NativePartitionScope::HashSet ||

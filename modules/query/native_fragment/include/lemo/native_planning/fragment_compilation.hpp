@@ -73,6 +73,8 @@ NativeLogicalPlan copy_native_logical_plan(duckdb::Binder &, NativeLogicalPlan &
 std::vector<NativeFragmentSource> native_fragment_sources(duckdb::LogicalOperator &root);
 
 // Internal fixed-version experiment envelope. Not a production or untrusted-input wire API.
+enum class NativeOuterSkewJoin { None, Left, Right };
+
 struct NativeFragment {
     uint32_t format_version = 1;
     std::string engine_version;
@@ -95,7 +97,8 @@ struct NativeFragment {
     bool subqueries = false; // Format 15: closed native subquery domain.
     bool values = false; // Format 14: internal LogicalExpressionGet.
     bool window_ranges = false; // Format 13: typed RANGE offsets.
-    bool partition_pairs = false; // Hash-bucket Inner pairs or global INNER/CROSS pairs, qualified by scope.
+    bool partition_pairs = false;
+    NativeOuterSkewJoin outer_skew_join = NativeOuterSkewJoin::None;
     uint32_t ordered_existence_join = 0; // Format76 Semi / 77 Anti / 102 MARK; 0 otherwise.
     uint32_t ordered_outer_join = 0; // Format92 RIGHT / 93 FULL; FULL has no output ordering.
     bool ordered_left_join = false; // Format72: exact LEFT qualification, requires ordered_join.

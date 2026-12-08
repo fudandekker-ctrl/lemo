@@ -181,9 +181,8 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
                     metrics.push_back({access.export_root(node),access.export_root(result)});
                 } else if (const auto join=access.cast<const e::joins::ShuffledHashJoinExec>(node);
                         join && join->is_skew_join()) {
-                    const auto original=join->children();
-                    const auto left=access.cast<const a::AQEShuffleReadExec>(original[0]);
-                    const auto right=access.cast<const a::AQEShuffleReadExec>(original[1]);
+                    const auto left=access.cast<const a::AQEShuffleReadExec>(join->left());
+                    const auto right=access.cast<const a::AQEShuffleReadExec>(join->right());
                     const auto supported_read=[&](e::PlanningBorrow<const a::AQEShuffleReadExec> read) {
                         if (!read || read->partition_specs().size()>4096) return false;
                         const auto stage=access.cast<const a::ShuffleQueryStageExec>(read->child());
@@ -194,10 +193,12 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
                             });
                     };
                     if (join!=terminal_source_skew_join(access,candidate) || !supported_read(left) || !supported_read(right) ||
-                            !access.cast<const c::InnerLike>(join->join_type()) ||
+                            !(access.cast<const c::InnerLike>(join->join_type()) ||
+                                access.cast<const c::LeftOuter>(join->join_type()) ||
+                                access.cast<const c::RightOuter>(join->join_type())) ||
                             join->left_keys().size()!=1 || join->right_keys().size()!=1 ||
                             (!left->has_skewed_partition() && !right->has_skewed_partition()))
-                        throw e::UnsupportedQueryExecutionPath("native source skew replay requires a terminal single-key Inner/Cross SHJ");
+                        throw e::UnsupportedQueryExecutionPath("native source skew replay requires a terminal single-key Inner/Cross/LeftOuter/RightOuter SHJ");
                     // Compile the same local Join against the ordinary cut.
                     // Prefix replay must certify and install the selected pair layout.
                     result=join->with_skew_join_children(children.at(0),children.at(1),false);

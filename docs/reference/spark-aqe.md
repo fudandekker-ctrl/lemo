@@ -1640,7 +1640,7 @@ Worker 准入后，原 Coordinator 调用 source observer 的 validate_source_re
 
 用户已确认按固定 Spark 实现推进；不再将普通源码机制翻译／必要适配列为待确认阻塞。当前已写入共用 `execution::shuffle_partition_range`，严格按 ShuffledRowRDD 四种规格生成半开 mapper×reducer 区间；原 NativeAQE reader 与 candidate compiler 共用这一转换，不再各自解释规格。compiler 为每个真实输入记录原 mapper 基数及数值矩形，在既有输入围栏复核基数不变；坐标仍是排序域序号，不转成或冒充 Task ID。
 
-`plan/shuffle_read_layout.hpp` 提供值类型覆盖证明：独立读取用矩形边界扫描证明覆盖不重不漏，Join 配对按 source 顺序检查两侧 reducer 域一致，再证明 mapper 配对空间覆盖，并显式限制可拆侧；空 partner 不能用空笛卡尔积掩盖 outer 未匹配行重复。存储只随规格数增长，不展开 mapper×reducer 块矩阵。普通 reducer replay 已消费独立覆盖证明，省略桶只能加入原实际 MapStats／零 mapper 证明的 padding。终端单键 Inner/Cross SHJ 的 source 安装已消费该配对证明，见[终端 Skew Join](#aqe-terminal-skew-join)。
+`plan/shuffle_read_layout.hpp` 提供值类型覆盖证明：独立读取用矩形边界扫描证明覆盖不重不漏，Join 配对按 source 顺序检查两侧 reducer 域一致，再证明 mapper 配对空间覆盖，并显式限制可拆侧；空 partner 不能用空笛卡尔积掩盖 outer 未匹配行重复。存储只随规格数增长，不展开 mapper×reducer 块矩阵。普通 reducer replay 已消费独立覆盖证明，省略桶只能加入原实际 MapStats／零 mapper 证明的 padding。终端单键 Inner/Cross 与 LEFT/RIGHT OUTER SHJ 的 source 安装已消费该配对证明，见[终端 Skew Join](#aqe-terminal-skew-join)。
 
 当前模块完成的是规格转换、输入域捕获/围栏与覆盖证明原语；完整 mapper/split Task 重放、真实 Join 类型到允许拆分侧的签发、后续 mapper 域重绑及 registry 恢复接线仍未完成，旧 mapper/split 执行资格拒绝保留。source LP/PP、Worker 数据协议和原调度／输出权威未改变。用户要求本模块收尾推送 main 后停下，后续接线不在本次停止前启动。未新增或执行测试、未编译或独立 review，无本模块运行报告；未验证任何新的运行支持范围。
 
@@ -1814,7 +1814,7 @@ NativeSourceReplanPrefix.registry_bindings 只在原规划 owner 借用这些见
 |---|---|---|
 | Coalesce | Source graph 安装普通连续 reducer 区间。Prepared AQE 接受完整普通 reducer 序列或一个完整输入组。 | 多组 prepared read 仍需证明分区覆盖与消费端对齐。 |
 | 动态 Join | [逻辑提示及生产消费](#动态-join-的生产消费与验收)使用实际 Shuffle 统计，候选经现有 source graph 安装。 | 已有阈值、稀疏 build、广播改写和恢复断言。其他 Join 类型与算法组合仍需分别验收。 |
-| Skew Join 与 Rebalance | [终端单键 Inner/Cross SHJ](#aqe-terminal-skew-join)安装配对读域。[终端 Rebalance](#终端-rebalance-热点拆分)安装单输入拆分，并可在既有条件下[供给新 Hash writer](#source-graph-矩形读取供给新-hash-writer)。 | 多输入及其他下游消费者仍须确保完整读域和合法输出属性。 |
+| Skew Join 与 Rebalance | [终端单键 SHJ](#aqe-terminal-skew-join)安装配对读域。[终端 Rebalance](#终端-rebalance-热点拆分)安装单输入拆分，并可在既有条件下[供给新 Hash writer](#source-graph-矩形读取供给新-hash-writer)。 | 多输入及其他下游消费者仍须确保完整读域和合法输出属性。 |
 | Local Shuffle Read | [终端广播 Join probe](#aqe-broadcast-probe-local-read)与已支持的矩形读入口使用实际选择的 mapper 范围。[Worker offer](#shuffle-读取位置偏好)按选中 mapper 的进程身份给出位置偏好。 | 保留远程读取和原恢复路径。终端 Inner 和带等值键的 Cross 支持两个广播 build 方向，LeftOuter 与 RightOuter 已接各自的保留侧 probe，普通 LeftSemi 与 LeftAnti 已接左侧 probe。其他 Join 类型及多层后缀尚未覆盖。 |
 | Stage / Exchange 复用 | 已选生产者的身份、输出位置和当前 registry 均参与准入。已物化 Broadcast 可以保留到后续修订。 | 复用受实际发布和安装回执围栏约束。 |
 | 自适应子查询复用 | [终端标量复用](#aqe-prepared-scalar-reuse)沿同一 AQE context 收集并共用自适应子查询。 | 跨子查询 Exchange 复用仍待接入。 |
@@ -1886,14 +1886,18 @@ NativeSourceReplanPrefix.registry_bindings 只在原规划 owner 借用这些见
 prepared Result 按 [ShuffledRowRDD.compute](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/ShuffledRowRDD.scala#L192) 将规格转为原 Shuffle 坐标，再按坐标证明覆盖并生成现有 Task 输入。一份规格生成一个 Result 分区，普通和热点桶的所有非空 mapper × reducer 单元恰好覆盖一次。既有调度处理块失效与精确补算。这条路径沿用现有 Stage、协议和状态权威。现有网络夹具添加选中 PartialReducer 时的 Task 数、矩形和结果袋断言，有键场景覆盖 Exchange 专属 advisory 大小、NULL 和重复键。无键 Filter 场景覆盖同一 advisory 覆盖后仍保留普通读桶与拆分桶，并由 DuckDB 对照过滤后的结果袋。未编译或运行。
 
 <a id="aqe-terminal-skew-join"></a>
-### 终端单键 Inner/Cross ShuffledHashJoin 热点拆分
+### 终端单键 ShuffledHashJoin 热点拆分
 
-固定 Spark 4.0.1 的 [OptimizeSkewedJoin](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/OptimizeSkewedJoin.scala#L58) 按侧判断热点，配对同一 reducer 的左右规格。Lemo 由现有 source 规则选择规格，安装时证明整个 mapper 对的覆盖，保留原规格顺序和原 Hash producer 身份。准入终端单等值键 Inner/Cross SHJ 及能编入同一 HashJoin fragment 的确定性 Project／Filter。SortMergeJoin、其他 Join 类型和 Join 下游的 Shuffle 消费继续留在原路径。
+固定 Spark 4.0.1 的 [OptimizeSkewedJoin](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/OptimizeSkewedJoin.scala#L58) 按侧判断热点，配对同一 reducer 的左右规格。Lemo 由现有 source 规则选择规格，安装时证明整个 mapper 对的覆盖，保留原规格顺序和原 Hash producer 身份。准入终端单等值键 Inner/Cross、LEFT OUTER 和 RIGHT OUTER SHJ，以及能编入同一 HashJoin fragment 的确定性 Project／Filter。SortMergeJoin、其他 Join 类型和 Join 下游的 Shuffle 消费继续留在原路径。
 
-[Source replay](../../modules/query/integration/src/native_source_replan_reads.cpp) 使用现有 format27／Task37 和 PartitionPairs。安装仍走 source graph 的选中输出栅栏，拒绝时执行原计划。Result 提交时逐对核对 source 规格和已安装读取，读取丢失继续由现有 DAG 补算。网络夹具加入规则关闭、实际安装、拒绝安装和选中块丢失四个场景，用独立 DuckDB 比对结果袋和检查双侧拆分数量。未编译或运行。
+[Source replay](../../modules/query/integration/src/native_source_replan_reads.cpp) 对 Inner/Cross 使用现有 format27／Task37 和 PartitionPairs。安装仍走 source graph 的选中输出栅栏，拒绝时执行原计划。Result 提交时逐对核对 source 规格和已安装读取，读取丢失继续由现有 DAG 补算。网络夹具加入规则关闭、实际安装、拒绝安装和选中块丢失四个场景，用独立 DuckDB 比对结果袋和检查双侧拆分数量。未编译或运行。
 
 显式 Catalyst Cross 带一个等值键时沿用 Inner 的两侧拆分、format27 与 DuckDB Inner Hash Join。无等值键的笛卡尔积继续由原笛卡尔积路径处理。双 Worker 夹具通过现有 Session 扩展保留实际 Cross SHJ，检查安装后的热点配对数和独立结果袋。未编译或运行。
 
+
+LEFT OUTER 只拆左侧，RIGHT OUTER 只拆右侧。每个 Task 读取同一 reducer 的完整非保留侧，Master 在安装时核对这一约束和两侧 mapper 配对的完整覆盖。两种 Join 分别用 fragment 103／104 标明保留侧，均要求 Worker 支持 Task115。Worker 恢复原生 fragment 时核对实际 DuckDB Join 类型。Result 提交仍核对已安装读域，选中块丢失沿原 DAG 恢复。固定 Spark 4.0.1 的实现和测试分别覆盖拆分资格及配对、两种外连接的拆分数量及结果袋。[OptimizeSkewedJoin.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/OptimizeSkewedJoin.scala#L77) · [AdaptiveQueryExecSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala#L766)
+
+Lemo 网络夹具增加两种外连接的场景，检查非保留侧完整读取、反向声明拒绝、残余条件下的未匹配行和选中块恢复。结果袋使用独立 DuckDB SQL 对照。未编译或运行。
 
 ### Shuffle 读取位置偏好
 

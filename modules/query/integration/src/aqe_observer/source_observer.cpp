@@ -817,6 +817,9 @@ public:
             certified_rectangular_reads.insert(&*read);
         };
         if (const auto skew_join=terminal_source_skew_join(access,result->plan())) {
+            nd::require(terminal!=installed.stages.end() && terminal->native_fragment && terminal->native_fragment->partition_pairs &&
+                terminal->native_fragment->format_version==terminal_skew_hash_join_format(access,*skew_join),
+                "source Skew Join changed its installed computation");
             certify_read(skew_join->left(),0,PartitionReadKind::PartitionPairs);
             certify_read(skew_join->right(),1,PartitionReadKind::PartitionPairs);
         } else if (source_graph_ && access.local(admitted_result_)!=record) {

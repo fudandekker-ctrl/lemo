@@ -8,6 +8,7 @@
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
 #include "lemo/catalyst/expressions/named_expression.hpp"
+#include "lemo/protocol/native_fragment.hpp"
 #include <algorithm>
 
 namespace lemo {
@@ -34,6 +35,13 @@ e::PlanningBorrow<const e::joins::ShuffledHashJoinExec> terminal_source_skew_joi
         e::PlanningOwnerAccess &access,e::SparkPlan::Ptr plan) {
     const auto join=access.cast<const e::joins::ShuffledHashJoinExec>(terminal_row_local_input(access,plan));
     return join && join->is_skew_join() ? join : e::PlanningBorrow<const e::joins::ShuffledHashJoinExec>{};
+}
+
+uint32_t terminal_skew_hash_join_format(e::PlanningOwnerAccess &access,const e::joins::ShuffledHashJoinExec &join) {
+    const auto type=join.join_type();
+    if (access.cast<const catalyst::LeftOuter>(type)) return left_outer_skew_join_format;
+    if (access.cast<const catalyst::RightOuter>(type)) return right_outer_skew_join_format;
+    return 27;
 }
 
 e::SparkPlan::Ptr native_adaptive_task_plan(e::PlanningOwnerAccess &access, e::SparkPlan::Ptr plan) {

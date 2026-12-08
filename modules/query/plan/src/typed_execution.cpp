@@ -199,6 +199,11 @@ template<class Plan,class Stage> void validate_shared_partition_pairs(const Plan
                 if(!normalized.empty() && normalized.back().second==interval.first)normalized.back().second=interval.second;else normalized.push_back(interval);
             }
             intervals=std::move(normalized);
+            const bool must_be_complete = side==1 ? fragment.format_version==left_outer_skew_join_format :
+                fragment.format_version==right_outer_skew_join_format;
+            if (must_be_complete)
+                require(intervals.size()==1 && intervals.front()==BlockInterval{0,domain.maps.size()},
+                    "outer Skew Join must read the complete non-preserved side for each pair");
         }
         groups[cartesian?0:*bucket].push_back(std::move(pair));
     }
@@ -240,11 +245,16 @@ template<class Plan,class Stage> void validate_shared_partition_pairs(const Plan
     }
 }
 template<class Plan,class Stage> void validate_partition_pairs(const Plan &plan, const Stage &stage, const PlanShuffleDomains &shared, bool selected_domain) {
-    const bool selected_cartesian=selected_domain && stage.native_fragment->format_version==53;
+    const auto format=stage.native_fragment->format_version;
+    const bool selected_cartesian=selected_domain && format==53;
+    if (is_outer_skew_join_format(format))
+        require(stage.id==plan.result_stage && !stage.table_output && stage.exchanges.empty() &&
+            !selected_domain,"outer Skew Join requires an isolated Result stage");
     if (std::any_of(stage.tasks.begin(),stage.tasks.end(),[](const auto &task) {
         return std::any_of(task.inputs.begin(),task.inputs.end(),[](const auto &input) {return bool(input.shuffle);});
     })) {validate_shared_partition_pairs(plan,stage,shared,selected_cartesian);return;}
     const auto &fragment=*stage.native_fragment;
+    require(!is_outer_skew_join_format(format),"outer Skew Join requires shared partition pairs");
     if(fragment.format_version==53) {
         require(fragment.partition_pairs && stage.native_variants.empty() && !stage.tasks.empty(),"unqualified Cartesian pairs");
         using Ref=std::tuple<uint32_t,uint32_t,uint32_t,uint32_t>;

@@ -76,7 +76,7 @@ ReadLayout ordinary_boundaries(const NativeSourceReplanCompilation::Input &input
 }
 } // namespace
 
-void NativeSourceReplanCompilation::replay_skew_join_reads(NativeSourceReplanPrefix &prefix) const {
+void NativeSourceReplanCompilation::replay_skew_join_reads(NativeSourceReplanPrefix &prefix, uint32_t format) const {
     const auto &base = prefix.definition_->plan();
     const auto stage = std::find_if(base.stages.begin(),base.stages.end(),[&](const auto &value) {
         return value.id == base.result_stage;
@@ -90,9 +90,11 @@ void NativeSourceReplanCompilation::replay_skew_join_reads(NativeSourceReplanPre
         unsupported("Skew Join requires an isolated native Result");
     const auto &left=inputs_[0];
     const auto &right=inputs_[1];
+    const auto split=format==left_outer_skew_join_format ? ShuffleJoinSplit::Left :
+        format==right_outer_skew_join_format ? ShuffleJoinSplit::Right : ShuffleJoinSplit::Both;
     if (!left.mappers || !right.mappers || left.buckets!=right.buckets || left.read_ranges.size()>4096 ||
             !complete_shuffle_join_layout(left.mappers,right.mappers,left.buckets,
-                left.read_ranges,right.read_ranges,ShuffleJoinSplit::Both))
+                left.read_ranges,right.read_ranges,split))
         unsupported("invalid or oversized source Skew Join pair layout");
 
     const PlanShuffleDomains domains(base);
@@ -122,7 +124,7 @@ void NativeSourceReplanCompilation::replay_skew_join_reads(NativeSourceReplanPre
     auto revised=base;
     auto &result=revised.stages.at(size_t(stage-base.stages.begin()));
     auto &fragment=*result.native_fragment;
-    fragment.format_version=27;
+    fragment.format_version=format;
     fragment.partition_pairs=true;
     result.checked_computations={make_task_computation_base(fragment)};
     result.shuffle_reads.clear();
@@ -261,8 +263,8 @@ void NativeSourceReplanCompilation::replay_reads(execution::PlanningOwnerAccess 
     validate_current_inputs(access);
     require(prefix.base_==base_ && prefix.definition_ && prefix.native_job_ && !prefix.read_specs_replayed_,
         "source read replay requires its unconsumed actual prefix");
-    if (terminal_source_skew_join(access,candidate(access))) {
-        replay_skew_join_reads(prefix);
+    if (const auto join=terminal_source_skew_join(access,candidate(access))) {
+        replay_skew_join_reads(prefix,terminal_skew_hash_join_format(access,*join));
         validate_current_inputs(access);
         prefix.read_specs_replayed_=true;
         return;

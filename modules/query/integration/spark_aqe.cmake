@@ -1,6 +1,6 @@
 # Generic source Stage/read normalization, independent of observer state.
 lemo_module(lemo_native_aqe_task_plan modules/query/integration/src/aqe_observer/task_plan.cpp)
-target_link_libraries(lemo_native_aqe_task_plan PUBLIC lemo_query_integration_headers lemo_spark_execution)
+target_link_libraries(lemo_native_aqe_task_plan PUBLIC lemo_query_integration_headers lemo_spark_execution PRIVATE lemo_protocol)
 
 # Private shared authentication and native Submission/Factory contracts.
 lemo_module(lemo_native_aqe_observer_common modules/query/integration/src/aqe_observer/common.cpp)

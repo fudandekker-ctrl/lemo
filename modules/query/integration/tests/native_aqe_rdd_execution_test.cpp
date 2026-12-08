@@ -3762,11 +3762,15 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
         sql_string(outer_rhs.string())+" (FORMAT PARQUET)");
     const auto outer_left=discover_parquet_table({outer_lhs});
     const auto outer_right=discover_parquet_table({outer_rhs});
-    enum class Scenario { Disabled, Installed, Rejected, LostBlock, DynamicOff, DynamicHash, DynamicRight, Cross };
+    enum class Scenario { Disabled, Installed, Rejected, LostBlock, DynamicOff, DynamicHash, DynamicRight, Cross, SkewLeftOuter, SkewRightOuter };
     for (const auto scenario : {Scenario::Disabled,Scenario::Installed,Scenario::Rejected,Scenario::LostBlock,
-            Scenario::DynamicOff,Scenario::DynamicHash,Scenario::DynamicRight,Scenario::Cross}) {
+            Scenario::DynamicOff,Scenario::DynamicHash,Scenario::DynamicRight,Scenario::Cross,
+            Scenario::SkewLeftOuter,Scenario::SkewRightOuter}) {
         const bool cross=scenario==Scenario::Cross;
-        const bool installed=scenario==Scenario::Installed || scenario==Scenario::LostBlock || cross;
+        const bool skew_left_outer=scenario==Scenario::SkewLeftOuter;
+        const bool skew_right_outer=scenario==Scenario::SkewRightOuter;
+        const bool skew_outer=skew_left_outer || skew_right_outer;
+        const bool installed=scenario==Scenario::Installed || scenario==Scenario::LostBlock || cross || skew_outer;
         const bool dynamic_right=scenario==Scenario::DynamicRight;
         const bool dynamic=scenario==Scenario::DynamicOff || scenario==Scenario::DynamicHash || dynamic_right;
         const bool dynamic_hash=scenario==Scenario::DynamicHash || dynamic_right;
@@ -3775,7 +3779,9 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
         const auto expected=dynamic_right?
             "SELECT l.value,r.value FROM read_parquet("+sql_string(outer_lhs.string())+") l RIGHT JOIN read_parquet("+
                 sql_string(outer_rhs.string())+") r ON l.key=r.key":
-            "SELECT l.value,r.value FROM "+repeated_scan(lhs)+" l JOIN "+repeated_scan(rhs)+" r ON l.key=r.key";
+            "SELECT l.value,r.value FROM "+repeated_scan(lhs)+" l "+
+                (skew_left_outer?"LEFT JOIN ":skew_right_outer?"RIGHT JOIN ":"JOIN ")+repeated_scan(rhs)+
+                " r ON l.key=r.key"+(skew_outer?" AND l.value>r.value":"");
         const auto name="source-skew-join-"+std::to_string(int(scenario));
         auto facts=std::make_shared<CoalescedDriverFacts>();
         facts->reject_skew_join=scenario==Scenario::Rejected;
@@ -3804,17 +3810,21 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
         auto &block=query.native_blocks.front();
         block.inputs.push_back({2,0,"skew_right",right_input.schema});
         block.joins.push_back({2,0,0,NativeJoinKind::Inner,{}});
-        block.joins.push_back({0,1,2,dynamic_right?NativeJoinKind::Right:NativeJoinKind::Inner,comparison_expression("=",
-            test::query_column(query,1,"key"),test::query_column(query,2,"key"))});
+        auto condition=comparison_expression("=",test::query_column(query,1,"key"),test::query_column(query,2,"key"));
+        if (skew_outer) condition=boolean_expression(ExpressionKind::And,{condition,
+            comparison_expression(">",test::query_column(query,1,"value"),test::query_column(query,2,"value"))});
+        block.joins.push_back({0,1,2,skew_left_outer?NativeJoinKind::Left:
+            (dynamic_right || skew_right_outer)?NativeJoinKind::Right:NativeJoinKind::Inner,condition});
         block.join_root=3;
-        auto left_value=test::query_column(query,1,"value");
-        if (dynamic_right) {
-            auto nullable=*left_value;
+        const auto value=[&](uint32_t side,bool null_extended) {
+            auto original=test::query_column(query,side,"value");
+            if (!null_extended) return original;
+            auto nullable=*original;
             nullable.nullable=true;
-            left_value=std::make_shared<const BoundExpression>(std::move(nullable));
-        }
-        test::query_outputs(query,{{"left_value",left_value},
-            {"right_value",test::query_column(query,2,"value")}});
+            return Expression(std::make_shared<const BoundExpression>(std::move(nullable)));
+        };
+        test::query_outputs(query,{{"left_value",value(1,dynamic_right || skew_right_outer)},
+            {"right_value",value(2,skew_left_outer)}});
         auto execution=application->compile(query,{{"skew_left",left_input},{"skew_right",right_input}},conf,[&](e::PlanningOwnerAccess &) {
             NativeReadPlanningConfiguration value;
             value.source_coalesced_aqe=true;
@@ -3843,7 +3853,7 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
         std::optional<TaskIdentity> removed;
         SchedulingHooks hooks;
         hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &consumer) {
-            if ((scenario!=Scenario::LostBlock && !dynamic_right) || removed || consumer.stage_id!=facts->result_stage) return true;
+            if ((scenario!=Scenario::LostBlock && !dynamic_right && !skew_outer) || removed || consumer.stage_id!=facts->result_stage) return true;
             check(bool(facts->admitted),"missing installed Skew Join");
             const auto &plan=facts->admitted->plan();
             const auto stage=std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &value) {
@@ -3934,15 +3944,35 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
         const auto terminal=std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &value) {
             return value.id==plan.result_stage;
         });
-        check(terminal!=plan.stages.end() && terminal->native_fragment && terminal->native_fragment->format_version==27 &&
-            terminal->tasks.size()==12,"expected nine hot pairs and three ordinary reducer pairs");
+        const auto format=skew_left_outer?left_outer_skew_join_format:skew_right_outer?right_outer_skew_join_format:27u;
+        check(terminal!=plan.stages.end() && terminal->native_fragment && terminal->native_fragment->format_version==format &&
+            terminal->tasks.size()==(skew_outer?6U:12U),"Skew Join installed the wrong format or pair count");
         const auto split=[](const PlanInput &input) {
             return input.shuffle && input.shuffle->map_end==input.shuffle->map_begin+1;
         };
-        check(std::count_if(terminal->tasks.begin(),terminal->tasks.end(),[&](const auto &task) {
-            return task.inputs.size()==2 && split(task.inputs[0]) && split(task.inputs[1]);
-        })==9,"both sides of the hot reducer must split");
-        if (scenario==Scenario::LostBlock) check(removed &&
+        if (skew_outer) {
+            check(facts->admitted->task_base(terminal->id,0)->computation()->required_protocol()==outer_skew_join_task_protocol,
+                "outer Skew Join requires the new Worker Task capability");
+            const auto retained=skew_left_outer?0u:1u;
+            size_t partial=0;
+            for (const auto &task : terminal->tasks) {
+                check(task.inputs.size()==2 && task.inputs[1-retained].shuffle &&
+                    task.inputs[1-retained].shuffle->map_begin==0 && task.inputs[1-retained].shuffle->map_end==3,
+                    "each outer Join pair must read the complete non-preserved side");
+                partial+=split(task.inputs[retained]);
+            }
+            check(partial==3,"only the preserved side of the hot reducer must split");
+            auto invalid=plan;
+            auto &stage=invalid.stages.at(size_t(terminal-plan.stages.begin()));
+            stage.native_fragment->format_version=skew_left_outer?right_outer_skew_join_format:left_outer_skew_join_format;
+            stage.checked_computations={make_task_computation_base(*stage.native_fragment)};
+            rejects([&] { (void)validate_plan(invalid); });
+        } else {
+            check(std::count_if(terminal->tasks.begin(),terminal->tasks.end(),[&](const auto &task) {
+                return task.inputs.size()==2 && split(task.inputs[0]) && split(task.inputs[1]);
+            })==9,"both sides of the hot reducer must split");
+        }
+        if (scenario==Scenario::LostBlock || skew_outer) check(removed &&
             std::find(facts->invalidated.begin(),facts->invalidated.end(),*removed)!=facts->invalidated.end(),
             "the same installed skew Result must recover a consumed block");
     }
