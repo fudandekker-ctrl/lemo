@@ -81,11 +81,31 @@ private:
     const AttributeSetStored &state(PlanningOwnerAccess &access) const { return local_.checked(access); }
     FrameLocal<AttributeSetStored> local_;
 };
+class AttributeSetCacheReadTrace final {
+public:
+    explicit AttributeSetCacheReadTrace(bool enabled) noexcept;
+    ~AttributeSetCacheReadTrace() noexcept;
+    AttributeSetCacheReadTrace(const AttributeSetCacheReadTrace &) = delete;
+    AttributeSetCacheReadTrace &operator=(const AttributeSetCacheReadTrace &) = delete;
+    uint64_t reads() const noexcept { return reads_; }
+    uint64_t pin_ns() const noexcept { return pin_ns_; }
+    uint64_t copy_ns() const noexcept { return copy_ns_; }
+private:
+    friend struct FieldRead<AttributeSetStored>;
+    static thread_local AttributeSetCacheReadTrace *active_;
+    AttributeSetCacheReadTrace *previous_ = nullptr;
+    uint64_t reads_ = 0;
+    uint64_t pin_ns_ = 0;
+    uint64_t copy_ns_ = 0;
+    bool enabled_ = false;
+};
+
 template<> struct FieldRead<AttributeSetStored> {
     using Local = AttributeSet;
     static Local read(PlanningOwnerAccess &access, const AttributeSetStored &value) {
         return AttributeSet(FrameLocal<AttributeSetStored>::load(access, value));
     }
+    static Local read_cached(PlanningOwnerAccess &, const AttributeSetStored &);
 };
 template<> struct FieldCodec<AttributeSet> {
     using Stored = AttributeSetStored;

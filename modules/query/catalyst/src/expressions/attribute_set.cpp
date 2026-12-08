@@ -16,7 +16,37 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/expressions/attribute_set.hpp"
+#include <chrono>
 namespace lemo::catalyst {
+thread_local AttributeSetCacheReadTrace *AttributeSetCacheReadTrace::active_ = nullptr;
+
+AttributeSetCacheReadTrace::AttributeSetCacheReadTrace(bool enabled) noexcept : enabled_(enabled) {
+    if (!enabled_) return;
+    previous_ = active_;
+    active_ = this;
+}
+
+AttributeSetCacheReadTrace::~AttributeSetCacheReadTrace() noexcept {
+    if (!enabled_) return;
+    active_ = previous_;
+}
+
+AttributeSet FieldRead<AttributeSetStored>::read_cached(PlanningOwnerAccess &access, const AttributeSetStored &value) {
+    auto *trace = AttributeSetCacheReadTrace::active_;
+    if (!trace) return read(access, value);
+    const auto begin = std::chrono::steady_clock::now();
+    auto pin_end = begin;
+    auto copy_end = begin;
+    auto local = FrameLocal<AttributeSetStored>::load(access, value, [&] {
+        pin_end = copy_end;
+        copy_end = std::chrono::steady_clock::now();
+    });
+    ++trace->reads_;
+    trace->pin_ns_ += std::chrono::duration_cast<std::chrono::nanoseconds>(pin_end - begin).count();
+    trace->copy_ns_ += std::chrono::duration_cast<std::chrono::nanoseconds>(copy_end - pin_end).count();
+    return AttributeSet(std::move(local));
+}
+
 bool AttributeEquals::operator()(const AttributePtr &a, const AttributePtr &b) const {
     auto access = execution::CurrentAccess::get();
     const auto left = access.cast<const AttributeReference>(a), right = access.cast<const AttributeReference>(b);
@@ -93,7 +123,14 @@ AttributeSet AttributeSet::filter(const std::function<bool(const AttributePtr &)
     std::vector<AttributePtr> items; for (auto a : iterator()) if (predicate(a)) items.push_back(std::move(a)); return from_items(items);
 }
 bool AttributeSet::subset_of(const AttributeSet &other) const {
-    for (const auto &a : iterator()) if (!other.contains(*a)) return false; return true;
+    auto access = execution::CurrentAccess::get();
+    const auto &members = state(access).fields_.get<0>();
+    if (members.empty()) return true;
+    const auto &index = other.state(access).fields_.get<1>();
+    for (const auto &member : members) {
+        if (index.count(member) == 0) return false;
+    }
+    return true;
 }
 bool AttributeSet::operator==(const AttributeSet &other) const { return size() == other.size() && subset_of(other); }
 size_t AttributeSet::hash_code() const { size_t result = 0; for (const auto &a : iterator()) result += AttributeHash{}(a); return result; }

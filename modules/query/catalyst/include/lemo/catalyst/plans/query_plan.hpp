@@ -441,11 +441,10 @@ private:
             if (!slot) { auto next = (this->*compute)(); if (!slot) slot.emplace(next); }
             return *slot;
         } else {
-            if (!slot) {
-                auto next = (this->*compute)();
-                auto stored = FieldCodec<AttributeSet>::store(access, std::move(next));
-                if (!slot) slot.emplace(std::move(stored));
-            }
+            if (slot) return FieldRead<AttributeSetStored>::read_cached(access, *slot);
+            auto next = (this->*compute)();
+            auto stored = FieldCodec<AttributeSet>::store(access, std::move(next));
+            if (!slot) slot.emplace(std::move(stored));
             return FieldRead<AttributeSetStored>::read(access, *slot);
         }
     }

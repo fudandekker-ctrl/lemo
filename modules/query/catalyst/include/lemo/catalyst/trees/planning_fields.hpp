@@ -291,10 +291,13 @@ template<class Stored> class FrameLocal final {
     static_assert(PlanningFieldTraits<Stored>::allowed, "local storage must have a closed descriptor");
     static_assert(std::is_nothrow_move_constructible_v<Stored>, "field publication must move without throwing");
 public:
-    static FrameLocal load(PlanningOwnerAccess &access, const Stored &stored) {
+    template<class Checkpoint = std::nullptr_t>
+    static FrameLocal load(PlanningOwnerAccess &access, const Stored &stored, Checkpoint checkpoint = nullptr) {
         PlanningFieldTraits<Stored>::pin_into(access, stored);
+        if constexpr (!std::is_same_v<Checkpoint, std::nullptr_t>) checkpoint();
         // Pin every source edge before a possibly allocating/copying operation.
         Stored prepared(stored);
+        if constexpr (!std::is_same_v<Checkpoint, std::nullptr_t>) checkpoint();
         return FrameLocal(access.frame_stamp(), std::move(prepared));
     }
     FrameLocal(const FrameLocal &other)

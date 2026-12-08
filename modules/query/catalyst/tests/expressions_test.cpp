@@ -174,6 +174,11 @@ void attribute_containers() {
     check(a.contains(*lower) && !a.contains(*fake) && !a.contains(*b), "set id membership");
     check(a.added(lower).size() == 1 && a.united(bs).size() == 2, "set dedup/union");
     check(a.subset_of(a.united(bs)) && !a.united(bs).subset_of(a) && a == AttributeSet(lower), "set equality/subset");
+    const auto unresolved = planning_node<UnresolvedAttribute>(std::vector<std::string>{"field"});
+    const auto equivalent = planning_node<UnresolvedAttribute>(std::vector<std::string>{"field"});
+    const auto different = planning_node<UnresolvedAttribute>(std::vector<std::string>{"other"});
+    check(AttributeSet(unresolved).subset_of(AttributeSet(equivalent)) &&
+        !AttributeSet(unresolved).subset_of(AttributeSet(different)), "subset uses structural equality for unresolved attributes");
     auto pair = planning_node<Pair>(upper, planning_node<Alias>(b, "out"));
     check(AttributeSet::from_expressions({pair}) == a.united(bs), "recursive references must include Alias child");
     auto both = a.united(bs);
@@ -473,6 +478,10 @@ void real_heap_lifetime_and_frame_boundaries() {
         rejects([&] { (void)expired->name(); }, "scope");
         rejects([&] { (void)expired_set->size(); }, "frame");
         rejects([&] { AttributeSet copy(*expired_set); (void)copy; }, "frame");
+        check(AttributeSet().subset_of(*expired_set), "empty subset does not read the right-hand frame");
+        const AttributeSet live(attribute("live", 9002));
+        rejects([&] { (void)live.subset_of(*expired_set); }, "frame");
+        rejects([&] { (void)expired_set->subset_of(AttributeSet()); }, "frame");
     });
     retained.reset();
     host.collect();

@@ -516,6 +516,27 @@ public:
         }
         auto plan=[&] {
             StartupTrace timing("master", "spark_read.executed_plan");
+            if (lemo_query_trace_enabled()) {
+                c::AttributeSetCacheReadTrace cache_reads(true);
+                {
+                    StartupTrace optimize_timing("master", "query_execution.optimize");
+                    (void)query()->optimized_plan();
+                }
+                log_planning_decision("query_execution", "attribute_set_cache_read", [&](LogRecord &record) {
+                    record.field("reads", cache_reads.reads())
+                        .field("pin_ns", cache_reads.pin_ns()).field("copy_ns", cache_reads.copy_ns());
+                });
+                capture_log([&] {
+                    for (const auto &[name, summary] : query()->tracker()->top_rules_by_time(5)) {
+                        log_planning_decision("query_execution", "planning_rule_summary", [&](LogRecord &record) {
+                            record.field("rule", name)
+                                .field("time_ns", uint64_t(summary.total_time_ns))
+                                .field("invocations", uint64_t(summary.num_invocations))
+                                .field("effective_invocations", uint64_t(summary.num_effective_invocations));
+                        });
+                    }
+                });
+            }
             return query()->executed_plan(independent_pruning ? access.local(adaptive_context_) :
                 e::adaptive::AdaptiveExecutionContext::Ptr{});
         }();
