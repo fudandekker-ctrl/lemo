@@ -9,6 +9,7 @@
 #include "lemo/query/write_execution.hpp"
 #include <atomic>
 #include <memory>
+#include <vector>
 
 namespace lemo {
 class AdaptiveMaterializationObserver;
@@ -26,9 +27,11 @@ public:
     ~SqlExecutionDomain();
 private:
     friend class NetworkCoordinator;
+    void drain_preparation_reads() noexcept;
     std::string query_;
     std::shared_ptr<StageOutputTracker> outputs_;
     std::shared_ptr<TaskSchedulerQuery> scheduler_;
+    std::vector<std::shared_ptr<ExecutionLifecycle>> preparation_reads_;
     bool active_ = false, closed_ = false;
     SchedulingHooks closing_hooks_;
     std::filesystem::path diagnostics_directory_;

@@ -58,6 +58,13 @@ using Selected = SelectedTaskOutput;
 }
 
 SqlExecutionDomain::SqlExecutionDomain() : query_(query_token()) {}
+void SqlExecutionDomain::drain_preparation_reads() noexcept {
+    auto reads = std::move(preparation_reads_);
+    for (const auto &read : reads) {
+        try { read->local_drained(); }
+        catch (...) { note_log_capture_failure(); }
+    }
+}
 SqlExecutionDomain::~SqlExecutionDomain() {
     if(closed_ || !scheduler_)return;
     // Last native owner is a SQL-scope abort, never successful publication.
@@ -70,6 +77,7 @@ SqlExecutionDomain::~SqlExecutionDomain() {
         });
         if(outputs_) {outputs_->release();outputs_->retire_diagnostics(diagnostics_directory_);}
         closed_=true;
+        drain_preparation_reads();
     } catch(...) {note_log_capture_failure();}
 }
 
@@ -1298,7 +1306,8 @@ struct NetworkCoordinator::Impl {
                 // above; later Jobs use the same Attempt allocator and tracker.
                 {std::lock_guard<SchedulingMutex<std::mutex>> lock(terminal_mutex);final_executor.reset();}
                 local_execution_drained=true;
-                if(lifecycle)lifecycle->local_drained();
+                // A read lifecycle can request Worker CloseQuery after local
+                // drain. The next Job still uses this same Worker query ID.
                 return;
             }
             if(domain && !outputs)outputs=domain->outputs_;
@@ -1351,10 +1360,11 @@ struct NetworkCoordinator::Impl {
                 final_executor.reset();
             }
             local_execution_drained = true;
-            if(lifecycle)lifecycle->local_drained();
+            if(lifecycle && !(domain && preparation_job))lifecycle->local_drained();
             if (outputs) outputs->release();
             if(domain) {
                 domain->closed_=true;
+                domain->drain_preparation_reads();
                 if(outputs)outputs->retire_diagnostics(domain->diagnostics_directory_);
             }
             for (const auto &name : {"mirror", "recovered", "final-input", "partition-keys", "spill", "result.tmp.parquet"}) {
@@ -1658,6 +1668,8 @@ void NetworkCoordinator::attach_observed_materialization(ObservedMaterialization
 void NetworkCoordinator::attach_lifecycle(std::shared_ptr<ExecutionLifecycle> lifecycle) {
     if(!lifecycle)return;
     lifecycle->bind(impl_->query);
+    if (impl_->domain && impl_->preparation_job)
+        impl_->domain->preparation_reads_.push_back(lifecycle);
     impl_->lifecycle=std::move(lifecycle);
 }
 NetworkCoordinator::~NetworkCoordinator() = default;

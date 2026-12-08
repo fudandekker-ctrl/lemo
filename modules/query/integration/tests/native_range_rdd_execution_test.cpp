@@ -563,6 +563,15 @@ std::vector<std::vector<std::string>> values(d::Connection &connection,const std
 }
 // Actual serial preparation actions share the SQL output owner with sampling
 // and Result. Expected rows are independently computed by DuckDB below.
+class PreparationReadDrain final : public ExecutionLifecycle {
+public:
+    void bind(const std::string &) override {}
+    void before_dispatch(const SchedulingWorker &) override {}
+    void execution_started() override {}
+    void local_drained() override { ++drains; }
+    void finish(bool) override {}
+    unsigned drains = 0;
+};
 class PreparedJobs final : public PlanningJobExecutor {
 public:
     PreparedJobs(fs::path root,const std::vector<Endpoint> &workers,bool state_replay=true)
@@ -631,11 +640,16 @@ public:
             check(query.subquery_preparation->matches(query.validation,query.result_stage),
                 "prepared scalar lost its validated native action");
             auto &coordinator = create(true);
+            auto read = std::make_shared<PreparationReadDrain>();
+            coordinator.attach_lifecycle(read);
             auto definition = std::move(query).bind_execution(coordinator.query_id());
             auto factory = std::move(definition.result_action_factory);
             check(bool(factory), "prepared scalar requires its native Result action");
             auto action = factory->create();
-            return action->execute(coordinator, std::move(definition), QueryResultDelivery::LocalFile);
+            auto result = action->execute(coordinator, std::move(definition), QueryResultDelivery::LocalFile);
+            check(read->drains == 0, "preparation read drained before its shared SQL domain");
+            preparation_reads.push_back(std::move(read));
+            return result;
         }
         const auto stage=std::find_if(query.stages.begin(),query.stages.end(),[&](const auto &value){return value.id==query.result_stage;});
         check(stage!=query.stages.end() && stage->native_fragment && is_native_range_sample(*stage->native_fragment),
@@ -680,7 +694,12 @@ public:
             }
             return coordinator.execute_result(std::move(definition),QueryResultDelivery::LocalFile);
         };
-        if (!cancel_task) return execute();
+        if (!cancel_task) {
+            auto result = execute();
+            for (const auto &read : preparation_reads)
+                check(read->drains == 1, "shared SQL close did not drain preparation read exactly once");
+            return result;
+        }
         check(bool(definition.result_action_factory), "cancellation requires the actual prepared Result action");
         const auto gate = std::make_shared<test::native_job_cancel::BatchGate>(
             TaskIdentity{coordinator.query_id(),result_stage,*cancel_task,0});
@@ -746,6 +765,7 @@ private:
     std::shared_ptr<SqlExecutionDomain> domain_;
     std::vector<std::unique_ptr<test::MetadataCoordinator>> jobs_;
     bool state_replay_;
+    std::vector<std::shared_ptr<PreparationReadDrain>> preparation_reads;
 };
 void reused_output_nullability() {
     e::PlanningHeapHost host;

@@ -133,7 +133,7 @@ Iceberg v2 路径为：固定 snapshot → 读取 manifest list → 裁剪并读
 
 普通 Table 描述用于发现和绑定；`SourceSnapshot` 固定本次执行的来源版本；TM 内部的 pin 防止对应文件被回收。pin 的身份、持有记录和释放条件完全归 TM，调用方只使用 transaction ID 及事务接口。复制版本描述不会转移事务生命周期责任。Query 消费租约、Worker 结果保留和输入缓存分别管理自身资源。
 
-`read_context` 返回可复制的绑定描述。独立元信息来源使用不开始事务、不扫描文件的 `DescribeTable`。类型推导通过 `DescribeTableVersion` 读取已绑定版本的 Schema。执行来源适配按指定 revision 调用 `begin_read_transaction`，取得事务内固定的表快照与 Schema。文件集合由元信息服务规划，或由 Master 按事务返回的固定元信息读取 manifest 生成。两条路径沿用同一事务和 pin 生命周期，协议见[元信息服务参考](../reference/metadata-service.md#单表只读事务协议)。计算计划仅接收来源描述，不携带 transaction ID 或内部 pin 身份。
+`read_context` 返回可复制的绑定描述。独立元信息来源使用不开始事务、不扫描文件的 `DescribeTable`。类型推导通过 `DescribeTableVersion` 读取已绑定版本的 Schema。执行来源适配按指定 revision 调用 `begin_read_transaction`，取得事务内固定的表快照与 Schema。文件集合由元信息服务规划，或由 Master 按事务返回的固定元信息读取 manifest 生成。两条路径沿用同一事务和 pin 生命周期，协议见[元信息服务参考](../reference/metadata-service.md#单表只读事务协议)。计算计划仅接收来源描述，不携带 transaction ID 或内部 pin 身份。 共享 Worker 查询身份的准备 Job 可先结算自己的读事务结果，排空回执必须等同一 SQL 执行域关闭。Job 完成时继续保留读保护，避免读事务清理提前发送作用于整个域的 Worker `CloseQuery`。
 
 #### 当前来源的保护与退出方式
 
