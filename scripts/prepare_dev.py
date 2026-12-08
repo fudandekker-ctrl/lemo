@@ -47,7 +47,7 @@ def main(argv=None):
     parser.add_argument('--phase', choices=['all', 'environment', 'build'], default='all')
     parser.add_argument('--jobs', type=positive, default=jobs)
     parser.add_argument('--report-dir', type=Path, help='Exact report directory for the requested phase/composition')
-    parser.add_argument('--prepare-timeout', type=positive, default=900)
+    parser.add_argument('--prepare-timeout', type=positive, default=7200)
     for name in ('duckdb-root', 'pg-deps', 'grpc-prefix', 'pg-source-archive'):
         parser.add_argument('--' + name, type=Path)
     parser.add_argument('--cache-from', type=Path, action='append')

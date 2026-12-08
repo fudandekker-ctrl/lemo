@@ -148,7 +148,7 @@ python3 scripts/run_tests.py --suite tooling --tests documentation
 | `--build-dir PATH` | 默认为本 checkout 的 build/test-runner；拒绝外部路径和已有未受管构建 |
 | `--prepare-target TARGET` | 仅 `--prepare-only`（或 `--list`）可用，追加运行制品（lemo、lemo_pg、cluster_membership_server_fixture、cluster_service_fixture 或 output_benchmark）并将摘要记入构建回执；保留原测试选择，不追加其 Python 测试依赖 |
 | `--build-type TYPE` | Debug（默认）、Release 或 RelWithDebInfo |
-| `--prepare-timeout SECONDS` | 单条准备/构建命令的等待上限，默认 900 秒；不修改 CTest 既有超时 |
+| `--prepare-timeout SECONDS` | 单条准备/构建命令的等待上限，默认 7200 秒（2 小时）；不修改 CTest 既有超时 |
 | `--report-dir PATH` | 本 checkout 内的新目录；不覆盖旧报告 |
 | `--cache-from DEPS` | 可重复指定并按顺序读取多个来源。普通下载归档仅在目标缺失时复制；metadata 缓存内容不同时按既有规则改名保留旧文件，再复制当前来源。仍由 bootstrap 检查固定摘要，不修改来源，不复制库、构建或查询数据 |
 | `--pg-deps / --duckdb-root / --extensions-dir / --test-python` | 显式只读复用安装。版本/摘要不匹配则拒绝，绝不向该路径执行安装或修复 |

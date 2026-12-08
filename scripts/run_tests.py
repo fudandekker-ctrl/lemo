@@ -348,7 +348,7 @@ def parser():
     result.add_argument('--grpc-prefix', type=Path, help='Read-only gRPC install with matching build identity and artifact checksums')
     result.add_argument('--build-type', choices=['Debug', 'Release', 'RelWithDebInfo'], default='Debug', action=ExplicitBuildJobs)
     result.add_argument('--optimization', choices=['O0', 'O1', 'O2', 'O3', 'Og', 'Os'], help='Main-project optimization; dependencies retain their pinned build recipes')
-    result.add_argument('--prepare-timeout', type=positive, default=900, action=ExplicitBuildJobs, help='Per preparation command deadline in seconds; never changes CTest timeouts')
+    result.add_argument('--prepare-timeout', type=positive, default=7200, action=ExplicitBuildJobs, help='Per preparation command deadline in seconds; never changes CTest timeouts')
     result.add_argument('--report-dir', type=Path, help='New report directory inside this checkout')
     result.add_argument('--rerun-failed', type=Path, help='Rerun failed/not-run names from a prior report.json')
     result.add_argument('--cache-from', type=Path, action='append', help='Read-only archive cache (.deps from another checkout)')
