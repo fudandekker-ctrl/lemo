@@ -98,6 +98,7 @@ public:
     bool has_pending_shuffle_admission(uint32_t producer_stage) const;
     ActionProgress resolve_shuffle_admission(bool installed) const;
     execution::SparkPlan::Ptr provisional_result_plan() const;
+    NativeAdaptivePlanServices::Ptr preparation_services() const;
     execution::SparkPlan::Ptr conservative_result_plan() const;
     ActionProgress resolve_result_admission(bool installed, execution::SparkPlan::Ptr conservative = {}) const;
     execution::SparkPlan::Ptr optimize_query_stage(execution::SparkPlan::Ptr, bool is_final_stage) const override;

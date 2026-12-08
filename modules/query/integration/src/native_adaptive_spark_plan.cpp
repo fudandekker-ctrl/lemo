@@ -138,6 +138,10 @@ NativeSourceShuffleStageRegistry::Ptr NativeAdaptiveSparkPlanExec::registry() co
 NativeAdaptivePlanServices::Ptr NativeAdaptiveSparkPlanExec::services() const {
     return e::CurrentAccess::get().local(native_fields_.get<1>());
 }
+NativeAdaptivePlanServices::Ptr NativeAdaptiveSparkPlanExec::preparation_services() const {
+    const auto owner = services();
+    return owner->owns_preparation_jobs() ? owner : NativeAdaptivePlanServices::Ptr{};
+}
 void NativeAdaptiveSparkPlanExec::Trace(cppgc::Visitor *v) const {
     AdaptiveSparkPlanExec::Trace(v); native_fields_.Trace(v); pending_result_.Trace(v);
     for (const auto &pending : pending_shuffles_) pending.Trace(v);

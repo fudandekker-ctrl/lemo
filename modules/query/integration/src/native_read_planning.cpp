@@ -83,12 +83,14 @@ template<> struct PlanningOwnerResultTraits<NativeReadCompilationResult> : std::
 // boolean. The actual RDD/CollectLimit and validated EP remain the authorities.
 class NativeSubqueryPreparationBuilder final {
 public:
-    static std::shared_ptr<const NativeSubqueryPreparation> capture(const CompiledQuery &query,
+    static std::shared_ptr<const NativeSubqueryPreparation> capture(const NativeRDDExecution &lowered,
             execution::PlanningBorrow<const execution::CollectedSubqueryExec> subquery,
             NativeBatchPlanningRDD::Ptr root) {
         auto access=execution::CurrentAccess::get();
+        const auto &query = lowered.query;
         if(!query.validation || !query.native_job || !subquery || !root ||
-                !access.cast<const execution::SubqueryExec>(subquery))
+                !access.cast<const execution::SubqueryExec>(subquery) ||
+                !lowered.result_plan.matches(access, root->region(), query))
             throw std::invalid_argument("subquery preparation requires its actual validated native action");
         if(const auto maximum=subquery->max_num_rows()) {
             const auto limit=access.cast<const execution::CollectLimitExec>(root->region());
@@ -97,8 +99,11 @@ public:
             if(!limit || limit->limit()!=*maximum || limit->offset()!=0 ||
                     (!empty && (!collected || collected->phase_binding()->scope()!=NativeCollectLimitScope::Final)))
                 throw std::invalid_argument("bounded subquery preparation lost its original final CollectLimit");
-        } else if(!root->region()->fast_equals(*subquery->child()))
+        } else if (const auto controller = access.cast<const NativeAdaptiveSparkPlanExec>(subquery->child())) {
+            controller->validate_result_candidate(root->region());
+        } else if (!root->region()->fast_equals(*subquery->child())) {
             throw std::invalid_argument("subquery preparation changed its actual complete child");
+        }
         const auto expected=subquery->output(),actual=root->region()->output();
         if(expected.size()!=actual.size())throw std::invalid_argument("subquery preparation output width changed");
         for(size_t i=0;i<actual.size();++i)
@@ -546,17 +551,48 @@ public:
             if(const auto subquery=access.cast<const e::CollectedSubqueryExec>(node);subquery && !backend()->subquery_ready(subquery)) {
                 backend()->prepare_subquery(subquery);
                 e::SparkPlan::Ptr child=subquery->child();
-                if(const auto maximum=subquery->max_num_rows())
-                    child=c::NodeFactory<e::CollectLimitExec>::make(access,*maximum,child,0);
+                const auto adaptive = access.cast<const NativeAdaptiveSparkPlanExec>(child);
+                NativeReadPreparedServices::Ptr services;
+                if (adaptive) {
+                    services = access.cast<const NativeReadPreparedServices>(adaptive->preparation_services());
+                    require_range(services && stage_ids && adaptive_context_ &&
+                        adaptive->context() == access.local(adaptive_context_) && !subquery->max_num_rows(),
+                        "adaptive subquery requires its parent Context and an unbounded prepared Result");
+                    if (!subquery_controller_) {
+                        subquery_controller_ = access.member(adaptive);
+                        adaptive->enable_result_admission();
+                        adaptive->begin_final_plan_update(services->result_handler());
+                    } else {
+                        require_range(access.local(subquery_controller_) == adaptive,
+                            "adaptive subquery preparation changed its pending controller");
+                        if (!adaptive->provisional_result_plan() && !adaptive->provisional_shuffle_plan())
+                            adaptive->advance_final_plan_update();
+                    }
+                    require_range(!adaptive->provisional_shuffle_plan(),
+                        "adaptive pruning subquery does not support Range Exchange admission");
+                    exchanges = services->take_jobs(access);
+                    caches = services->take_cache_jobs(access);
+                    if (!exchanges.empty() || !caches.empty()) return true;
+                    child = adaptive->provisional_result_plan();
+                    require_range(bool(child), "adaptive subquery did not select a Result plan");
+                } else if (const auto maximum = subquery->max_num_rows()) {
+                    child = c::NodeFactory<e::CollectLimitExec>::make(access,*maximum,child,0);
+                }
                 child->bind_rdd_backend(backend());
                 const auto rdd=access.cast<const NativeBatchPlanningRDD>(child->execute());
                 require_range(bool(rdd),"subquery preparation requires its actual native child RDD");
                 auto sql_rdd=c::NodeFactory<e::SQLPlanningRDD>::make(access,rdd,conf);
                 auto lowered=lower_native_rdd_execution(sql_rdd,
                     identity,session,{},access.dispatcher(),nullptr,{},stage_ids.get());
-                lowered.query.subquery_preparation=NativeSubqueryPreparationBuilder::capture(lowered.query,subquery,rdd);
-                lowered.query.result_action_factory=make_native_result_action_factory(
-                    access,lowered,sql_rdd,this->session(),request);
+                lowered.query.subquery_preparation=NativeSubqueryPreparationBuilder::capture(lowered,subquery,rdd);
+                if (adaptive) {
+                    auto native = std::make_shared<NativeJobCompilation>(*lowered.query.native_job);
+                    native->source_plan_selected = true;
+                    lowered.query.native_job = std::move(native);
+                }
+                lowered.query.result_action_factory = adaptive ?
+                    make_native_prepared_result_action(access,adaptive,services,this->session(),rdd->region(),lowered,request) :
+                    make_native_result_action_factory(access,lowered,sql_rdd,this->session(),request);
                 const auto layout=native_rdd_output_layout(rdd);
                 duckdb::vector<duckdb::LogicalType> types;
                 for(const auto &attribute:subquery->output())types.push_back(attribute->data_type());
@@ -619,7 +655,10 @@ public:
     void complete_subquery(e::PlanningOwnerAccess &access,std::shared_ptr<const NativeLocalRelationData> rows) const {
         auto subquery=access.local(std::get<8>(fields_.get<0>()));
         require_range(bool(subquery) && bool(std::get<9>(fields_.get<0>())),"subquery completion has no actual pending action");
+        if (const auto adaptive = access.local(subquery_controller_))
+            require_range(adaptive->is_final_plan(), "adaptive subquery Result action has not finished");
         backend()->install_subquery_result(subquery,collected_native_subquery_result(std::move(rows)));
+        subquery_controller_ = nullptr;
         std::get<8>(fields_.get<0>())=nullptr;std::get<9>(fields_.get<0>())=nullptr;
     }
     void complete(e::PlanningOwnerAccess &access,NativeRangeShuffleFacts facts) const {
@@ -634,15 +673,31 @@ public:
     }
     NativeAdaptiveSparkPlanExec::NativePtr controller() const { return e::CurrentAccess::get().local(controller_); }
     NativeReadPreparedServices::Ptr prepared_services() const { return e::CurrentAccess::get().local(prepared_services_); }
+    NativeReadPreparedServices::Ptr active_preparation_services() const {
+        auto access = e::CurrentAccess::get();
+        if (const auto adaptive = access.local(subquery_controller_))
+            return access.cast<const NativeReadPreparedServices>(adaptive->preparation_services());
+        return prepared_services();
+    }
+    void close_preparation(e::PlanningOwnerAccess &access, std::exception_ptr error) const {
+        const auto parent = prepared_services();
+        if (const auto active = active_preparation_services(); active && active != parent) {
+            try { active->close(access,error); }
+            catch (...) { /* Preserve the original failure and still close the parent. */ }
+        }
+        if (parent) parent->close(access,error);
+    }
     void Trace(cppgc::Visitor *visitor) const override {
         PlanningHeapObject::Trace(visitor);fields_.Trace(visitor); visitor->Trace(controller_); visitor->Trace(prepared_services_);
         visitor->Trace(adaptive_context_);
+        visitor->Trace(subquery_controller_);
     }
 private:
     mutable c::PlanningFields<Stored> fields_;
     bool preparation_aqe_;
     mutable cppgc::Member<const e::adaptive::AdaptiveExecutionContext> adaptive_context_;
     mutable cppgc::Member<const NativeAdaptiveSparkPlanExec> controller_;
+    mutable cppgc::Member<const NativeAdaptiveSparkPlanExec> subquery_controller_;
     mutable cppgc::Member<const NativeReadPreparedServices> prepared_services_;
 };
 template<class Action> decltype(auto) native_read_errors(Action &&action) {
@@ -907,7 +962,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
             std::vector<NativePreparedCacheJob> caches;
             std::optional<PendingCacheInput> plain_cache;
             const auto settle_preparation_failure = [&](e::PlanningOwnerAccess &access, std::exception_ptr error) {
-                const auto services = access.borrow(construction)->prepared_services();
+                const auto services = access.borrow(construction)->active_preparation_services();
                 if (!services) return;
                 c::PlanningFailureHandle failure;
                 try { failure = c::PlanningFailure::export_handle(access,capture_native_materialization_failure(access,error)); }
@@ -923,7 +978,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                 for (auto &cache : caches) if (!cache.settled) {
                     try { services->failed_cache(access,cache,failure); } catch (...) {}
                 }
-                services->close(access,error);
+                access.borrow(construction)->close_preparation(access,error);
             };
             planning_heap->invoke([&](e::PlanningOwnerAccess &access) {
                 native_read_errors([&] {
@@ -995,7 +1050,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                         check_execution();
                         planning_heap->invoke([&](e::PlanningOwnerAccess &access) {
                             auto captured=request.activate_captured();
-                            access.borrow(construction)->prepared_services()->completed(access,exchange,receipt);
+                            access.borrow(construction)->active_preparation_services()->completed(access,exchange,receipt);
                         });
                     }
                     for (auto &cache : caches) {
@@ -1005,7 +1060,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                         check_execution();
                         const bool accepted = cache.published && planning_heap->invoke([&](e::PlanningOwnerAccess &access) {
                             auto captured=request.activate_captured();
-                            return access.borrow(construction)->prepared_services()->completed_cache(access,cache);
+                            return access.borrow(construction)->active_preparation_services()->completed_cache(access,cache);
                         });
                         if (!accepted) {
                             cache_declined = true;
@@ -1057,8 +1112,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                     try {
                         planning_heap->invoke([&](e::PlanningOwnerAccess &access) {
                             auto scope=request.activate_captured();
-                            if (const auto services=access.borrow(construction)->prepared_services())
-                                services->close(access,error);
+                            access.borrow(construction)->close_preparation(access,error);
                         });
                     } catch (...) { /* Preserve the original scalar preparation failure. */ }
                     try { std::rethrow_exception(error); }
