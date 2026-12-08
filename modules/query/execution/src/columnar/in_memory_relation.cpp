@@ -65,11 +65,22 @@ void CachedRDDBuilder::clear_cache(bool blocking) const {
 bool CachedRDDBuilder::is_cached_column_buffers_loaded() const {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (!buffers_) return false;
+    if (uses_disk_fill()) return bool(disk_cache_statistics());
     if (buffers_are_loaded_) return true;
     auto buffers=actual_rdd(c::CurrentAccess::get().local(buffers_));
     const bool loaded=buffers->core()->get_num_partitions()==statistics_counters().materialized_partitions();
     if (loaded) buffers_are_loaded_=true;
     return loaded;
+}
+bool CachedRDDBuilder::uses_disk_fill() const {
+    const auto disk_only = storage::StorageLevel::disk_only();
+    return fields_.get<1>() == disk_only->to_int() && fields_.get<2>() == disk_only->replication() &&
+        runtime()->supports_disk_fill();
+}
+std::optional<CacheRuntime::DiskStatistics> CachedRDDBuilder::disk_cache_statistics() const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!buffers_ || !uses_disk_fill()) return {};
+    return runtime()->disk_cache_statistics(c::CurrentAccess::get().local(buffers_));
 }
 CachedRDDBuilder::Ptr CachedRDDBuilder::with_cached_plan(SparkPlan::Ptr plan) const {
     auto access=c::CurrentAccess::get();
@@ -152,11 +163,16 @@ void InMemoryRelation::update_stats(int64_t rows,c::AttributeMap<c::ColumnStat> 
     auto access=c::CurrentAccess::get();stats_.emplace(c::FieldCodec<c::Statistics>::store(access,std::move(stats)));
 }
 c::Statistics InMemoryRelation::compute_stats(const c::StatisticsOptions &) const {
-    const bool loaded = cache_builder()->is_cached_column_buffers_loaded();
+    const auto builder = cache_builder();
     auto stats=stats_of_plan_to_cache();
-    if (loaded) {
-        stats.size_in_bytes=cache_builder()->statistics_counters().size_in_bytes();
-        stats.row_count=c::BigInt(cache_builder()->statistics_counters().row_count());
+    if (builder->uses_disk_fill()) {
+        if (const auto cached = builder->disk_cache_statistics()) {
+            stats.size_in_bytes = cached->bytes;
+            stats.row_count = c::BigInt(cached->rows);
+        }
+    } else if (builder->is_cached_column_buffers_loaded()) {
+        stats.size_in_bytes=builder->statistics_counters().size_in_bytes();
+        stats.row_count=c::BigInt(builder->statistics_counters().row_count());
     }
     return stats;
 }

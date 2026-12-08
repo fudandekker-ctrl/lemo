@@ -18,6 +18,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/native_preparations.hpp"
+#include "lemo/execution/columnar/in_memory_table_scan_exec.hpp"
 #include "lemo/execution/reused_subquery_exec.hpp"
 #include "lemo/catalyst/expressions/aggregate/native_aggregate.hpp"
 #include "lemo/execution/scalar_subquery.hpp"
@@ -486,6 +487,12 @@ void validate_native_batch_preparation_input(const SparkPlan::Ptr &plan,
             for (const auto &attribute : node->output())
                 if (!attribute) throw std::invalid_argument("native preparation input has a null output attribute");
             for (const auto &expression : node->expressions()) visit(expression);
+            if (const auto scan = access.cast<const columnar::InMemoryTableScanExec>(node);
+                    scan && scan->relation()->cache_builder()->disk_cache_statistics()) {
+                // A sealed cache scan reads the published RDD. Its inner
+                // display tree is the historical producer, not a Task input.
+                return;
+            }
         }
         if (const auto logical = access.cast<const c::LogicalPlan>(tree))
             for (const auto &expression : logical->expressions()) visit(expression);

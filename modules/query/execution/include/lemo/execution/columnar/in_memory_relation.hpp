@@ -32,6 +32,8 @@ public:
     PlanningRDD::Ptr cached_column_buffers() const;
     void clear_cache(bool blocking=false) const;
     bool is_cached_column_buffers_loaded() const;
+    bool uses_disk_fill() const;
+    std::optional<CacheRuntime::DiskStatistics> disk_cache_statistics() const;
     Ptr with_cached_plan(SparkPlan::Ptr) const;
     void Trace(cppgc::Visitor *v) const override {PlanningHeapObject::Trace(v);fields_.Trace(v);v->Trace(buffers_);}
 private:

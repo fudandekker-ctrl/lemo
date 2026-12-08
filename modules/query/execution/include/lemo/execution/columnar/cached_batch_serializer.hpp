@@ -132,6 +132,10 @@ public:
     // Publish readiness and statistics together only while this is still
     // the runtime's current generation. Return false after retirement.
     virtual bool disk_fill_completed(PlanningRDD::Ptr, const DiskCacheGeneration &) const { return false; }
+    struct DiskStatistics { uint64_t bytes; uint64_t rows; };
+    // An owner-local observation of the exact RDD's current sealed generation.
+    // Return no observation for incomplete, retired or replaced generations.
+    virtual std::optional<DiskStatistics> disk_cache_statistics(PlanningRDD::Ptr) const { return {}; }
     virtual PlanningRDD::Ptr with_scan_metrics(PlanningRDD::Ptr,const CacheScanCounters &,
         bool row_path) const = 0;
 protected:

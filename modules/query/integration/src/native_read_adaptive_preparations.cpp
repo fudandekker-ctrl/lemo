@@ -771,7 +771,9 @@ bool supports_native_read_preparation_aqe(e::SparkPlan::Ptr plan, e::columnar::C
     if (!prepared_scalar_subqueries(plan,subqueries)) reject("execution-subquery");
     plan->foreach([&](const auto &node) {
         if (const auto scan = access.cast<const e::columnar::InMemoryTableScanExec>(node)) {
-            if (!cache_runtime || !cache_runtime->supports_disk_fill()) reject("cache runtime unavailable");
+            const auto builder = scan->relation()->cache_builder();
+            if (!cache_runtime || builder->runtime()!=cache_runtime || !builder->uses_disk_fill())
+                reject("cache runtime unavailable");
             adaptive_cache |= bool(access.cast<const a::AdaptiveSparkPlanExec>(scan->relation()->cached_plan()));
         }
         if (access.cast<const e::CollectedSubqueryExec>(node) || access.cast<const e::window::WindowExecBase>(node) ||
