@@ -3861,10 +3861,11 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
             };
             return value;
         },{p::PlanId(710+int(scenario)),0},p::SessionId(720+int(scenario)),[] {},block.output_schema);
+        const bool lose_block=scenario==Scenario::LostBlock || dynamic_right || skew_outer || skew_merge;
         std::optional<TaskIdentity> removed;
         SchedulingHooks hooks;
         hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &consumer) {
-            if ((scenario!=Scenario::LostBlock && !dynamic_right && !skew_outer && !skew_merge) || removed || consumer.stage_id!=facts->result_stage) return true;
+            if (!lose_block || removed || consumer.stage_id!=facts->result_stage) return true;
             check(bool(facts->admitted),"missing installed Skew Join");
             const auto &plan=facts->admitted->plan();
             const auto stage=std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &value) {
@@ -3911,6 +3912,23 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
         check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+
             ") (SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
             "source Skew Join changed the result bag");
+        if (lose_block) {
+            check(removed && std::find(facts->invalidated.begin(),facts->invalidated.end(),*removed)!=facts->invalidated.end(),
+                "the installed Join must invalidate the deleted selected Shuffle output");
+            size_t repairs=0;
+            bool fetch_failed=false;
+            for (const auto &attempt : coordinator.attempts()) {
+                const auto &id=attempt.identity;
+                if (id.stage_id==facts->result_stage) {
+                    fetch_failed |= attempt.state=="fetch_failed";
+                } else if (id.attempt_id) {
+                    check(id.stage_id==removed->stage_id && id.task_id==removed->task_id &&
+                        attempt.state=="selected","Join must repair only the invalidated mapper");
+                    ++repairs;
+                }
+            }
+            check(fetch_failed && repairs==1,"Join did not select exactly one replacement mapper");
+        }
         if (dynamic) {
             check(facts->result_has_shuffled_hash==dynamic_hash &&
                     facts->graph_installations.size()==size_t(dynamic_hash) && facts->submitted==1,
@@ -3925,22 +3943,8 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
                     oversized |= largest>4096;
                 }
                 check(qualifying && oversized,"dynamic RightOuter requires one small and one oversized Shuffle input");
-                check(facts->result_has_right_outer_build_right && removed &&
-                    std::find(facts->invalidated.begin(),facts->invalidated.end(),*removed)!=facts->invalidated.end(),
-                    "dynamic RightOuter must install BuildRight and repair the selected Shuffle block");
-                size_t repairs=0;
-                bool fetch_failed=false;
-                for (const auto &attempt : coordinator.attempts()) {
-                    const auto &id=attempt.identity;
-                    if (id.stage_id==facts->result_stage) {
-                        fetch_failed |= attempt.state=="fetch_failed";
-                    } else if (id.attempt_id) {
-                        check(id.stage_id==removed->stage_id && id.task_id==removed->task_id &&
-                            attempt.state=="selected","dynamic RightOuter must repair only the invalidated mapper");
-                        ++repairs;
-                    }
-                }
-                check(fetch_failed && repairs==1,"dynamic RightOuter did not select one repaired mapper");
+                check(facts->result_has_right_outer_build_right,
+                    "dynamic RightOuter must install BuildRight");
             }
             continue;
         }
@@ -3996,9 +4000,6 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
                 return task.inputs.size()==2 && split(task.inputs[0]) && split(task.inputs[1]);
             })==9,"both sides of the hot reducer must split");
         }
-        if (scenario==Scenario::LostBlock || skew_outer || skew_merge) check(removed &&
-            std::find(facts->invalidated.begin(),facts->invalidated.end(),*removed)!=facts->invalidated.end(),
-            "the same installed skew Result must recover a consumed block");
     }
 }
 

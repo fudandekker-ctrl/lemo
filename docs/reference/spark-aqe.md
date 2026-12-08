@@ -1901,7 +1901,7 @@ Lemo 网络夹具增加两种外连接的场景，检查非保留侧完整读取
 
 终端 Inner SMJ 同样按 reducer 和左右 mapper 范围生成配对。Source 保留两侧原局部 Sort，Worker 用现有 ordered Join 契约核对真实 Inner、输入排序键和输出排序，Task116 的 fragment 105 只允许终端配对。固定 Spark 4.0.1 在原两侧 Sort 下替换 Shuffle reader，验证 requirements 后采用候选。[OptimizeSkewedJoin.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/OptimizeSkewedJoin.scala#L178) · [AdaptiveQueryExecSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala#L766)
 
-网络夹具增加实际 SMJ 起步的双侧热点、选中块丢失和独立结果袋对照，并检查提交的物理计划仍持有两侧 Sort。未编译或运行。
+网络夹具增加实际 SMJ 起步的双侧热点、选中块丢失和独立结果袋对照，并检查提交的物理计划仍持有两侧 Sort。Inner SHJ、两种 Outer SHJ 和 Inner SMJ 的单块故障场景共用恢复断言，核对 Result 发生 FetchFailed、恰好补算并选中被失效的 mapper、原 Result 只提交一次。该断言对应 Spark 的确定性普通 Shuffle 单 map 失效与重提交流程。未编译或运行。 [Spark DAGScheduler](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala#L2042) · [Spark DAGSchedulerSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/test/scala/org/apache/spark/scheduler/DAGSchedulerSuite.scala#L2686)
 
 ### Shuffle 读取位置偏好
 
