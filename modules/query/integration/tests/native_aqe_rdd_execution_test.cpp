@@ -1905,6 +1905,7 @@ struct CoalescedDriverFacts {
     bool reject_second_graph=false;
     bool reject_live_broadcast_graph=false;
     bool result_has_broadcast=false;
+    bool result_has_left_broadcast=false;
     bool result_has_shuffled_hash=false;
     bool result_has_sort_aggregate=false;
     size_t broadcast_rejections=0;
@@ -1940,6 +1941,10 @@ public:
         const bool supported=next_->result_submitted(access,controller,record);
         facts_->result_has_broadcast=record->stage()->plan()->exists([&](const auto &node) {
             return bool(access.cast<const e::joins::BroadcastHashJoinExec>(node));
+        });
+        facts_->result_has_left_broadcast=record->stage()->plan()->exists([&](const auto &node) {
+            const auto join = access.cast<const e::joins::BroadcastHashJoinExec>(node);
+            return join && join->build_side() == c::BuildLeft;
         });
         facts_->result_has_shuffled_hash=record->stage()->plan()->exists([&](const auto &node) {
             return bool(access.cast<const e::joins::ShuffledHashJoinExec>(node));
@@ -3196,17 +3201,20 @@ void source_empty_graph_application(const Directory &directory,const TableDefini
 }
 
 class BroadcastReplanProbe final : public c::Rule<e::SparkPlan> {
-    struct GCArgs { std::string name; bool rewrite_final; };
+    struct GCArgs { std::string name; bool rewrite_final; bool build_left; };
     friend struct c::NodeFactory<BroadcastReplanProbe>;
-    static GCArgs prepare(e::PlanningOwnerAccess &,bool rewrite_final=false) { return {"test.BroadcastReplanProbe",rewrite_final}; }
+    static GCArgs prepare(e::PlanningOwnerAccess &,bool rewrite_final=false,bool build_left=false) {
+        return {"test.BroadcastReplanProbe",rewrite_final,build_left};
+    }
 public:
     BroadcastReplanProbe(e::PlanningOwnerAccess &access,GCArgs &&args) noexcept
-        : Rule(access,std::move(args.name)),rewrite_final_(args.rewrite_final) {}
+        : Rule(access,std::move(args.name)),rewrite_final_(args.rewrite_final),build_left_(args.build_left) {}
     Ptr apply(const Ptr &plan) const override {
         auto access=e::CurrentAccess::get();
         plan->foreach([&](const Ptr &node) {
             if(const auto join=access.cast<const e::joins::BroadcastHashJoinExec>(node)) {
-                check(join->build_side()==c::BuildRight,"adaptive candidate chose the wrong build side");
+                check(join->build_side()==(build_left_ ? c::BuildLeft : c::BuildRight),
+                    "adaptive candidate chose the wrong build side");
                 ++broadcast_candidates_;
             }
         });
@@ -3230,6 +3238,7 @@ public:
     size_t downstream_candidates() const { return downstream_candidates_; }
 private:
     bool rewrite_final_;
+    bool build_left_;
     mutable size_t broadcast_candidates_=0;
     mutable size_t downstream_candidates_=0;
 };
@@ -3246,11 +3255,13 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         sql_string(miss_file.string())+" (FORMAT PARQUET)");
     const auto miss=discover_parquet_table({miss_file});
     const auto local_probe=discover_parquet_table({probe_file,probe_file});
-    for(int mode : {0,1,2,3,4,5,6,7,8,9,10,11}) {
-        const bool demote=mode>=10, prefer_hash=mode==11;
+    for(int mode : {0,1,2,3,4,5,6,7,8,9,10,11,12}) {
+        const bool demote=mode==10 || mode==11, prefer_hash=mode==11;
         const bool second=mode>=4 && mode<=7,adaptive=mode!=0,installed=!demote && (mode==1 || mode>=3);
         const bool live_broadcast=second && mode>=6;
-        const bool local=mode==8 || mode==9;
+        const bool build_left = mode==12;
+        const bool local=mode==8 || mode==9 || build_left;
+        const bool lose_probe = mode==9 || build_left;
         const auto &input=local?local_probe:second && !live_broadcast?miss:probe;
         auto facts=std::make_shared<CoalescedDriverFacts>();
         facts->reject_broadcast=mode==2;
@@ -3282,7 +3293,7 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         auto &block=query.native_blocks.front();
         block.inputs.push_back({2,0,"build",fixed.schema});
         block.joins.push_back({2,0,0,NativeJoinKind::Inner,{}});
-        block.joins.push_back({0,1,2,NativeJoinKind::Inner,comparison_expression("=",
+        block.joins.push_back({0,build_left ? 2u : 1u,build_left ? 1u : 2u,NativeJoinKind::Inner,comparison_expression("=",
             test::query_column(query,1,"key"),test::query_column(query,2,"key"))});
         block.join_root=3;
         const auto probe_value=test::query_column(query,1,"value");
@@ -3306,7 +3317,7 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
                     return std::make_unique<RecordedCoalescedRevision>(local,controller,std::move(base),facts,next);
                 };
             };
-            auto probe_rule=make<BroadcastReplanProbe>(live_broadcast);
+            auto probe_rule=make<BroadcastReplanProbe>(live_broadcast,build_left);
             owner=access.dispatcher();
             observed=access.export_root(probe_rule);
             value.session.adaptive_rules=make<e::adaptive::AdaptiveRulesHolder>(
@@ -3325,9 +3336,9 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         std::optional<TaskIdentity> removed;
         SchedulingHooks hooks;
         hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &consumer) {
-            if((mode!=3 && mode!=9) || removed || consumer.stage_id!=execution.query.result_stage) return true;
+            if((mode!=3 && !lose_probe) || removed || consumer.stage_id!=execution.query.result_stage) return true;
             check(bool(facts->admitted),"Broadcast loss fixture requires the installed candidate");
-            if (mode==9) {
+            if (lose_probe) {
                 const auto &plan=facts->admitted->plan();
                 const auto result=std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &stage) {
                     return stage.id==consumer.stage_id;
@@ -3496,6 +3507,8 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         if (mode==2) check(facts->broadcast_rejections>0 && facts->rejected>0,
             "rejected Broadcast admission must keep the original graph");
         if (local) {
+            check(facts->result_has_left_broadcast == build_left,
+                "probe local-read fixture must install the intended physical broadcast build side");
             check(facts->admitted && !facts->graph_installations.empty() &&
                 facts->admitted != facts->graph_installations.back(),
                 "Broadcast must install a later probe read-only revision");
@@ -3517,7 +3530,7 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
                     return same.id==build.id && plan_comparison_detail::Comparison::same(same,build);
                 }),"probe layout revised the selected Broadcast build");
         }
-        if(mode==3 || mode==9) {
+        if(mode==3 || lose_probe) {
             check(bool(removed),"Broadcast Join loss fixture did not remove a selected output");
             size_t repairs=0;
             bool fetched=false;

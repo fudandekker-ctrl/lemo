@@ -323,9 +323,12 @@ public:
             const bool broadcast_probe=node!=read;
             if (broadcast_probe) {
                 const auto join=access.cast<const e::joins::BroadcastHashJoinExec>(node);
-                if (!read->is_local_read() || !join || !(join->build_side()==catalyst::BuildRight) ||
-                        !access.cast<const catalyst::Inner>(join->join_type()) || join->left()!=read ||
-                        !access.cast<const a::BroadcastQueryStageExec>(join->right())) return reject();
+                if (!read->is_local_read() || !join || !access.cast<const catalyst::Inner>(join->join_type()))
+                    return reject();
+                const bool build_left = join->build_side() == catalyst::BuildLeft;
+                const auto probe = build_left ? join->right() : join->left();
+                const auto build = build_left ? join->left() : join->right();
+                if (probe != read || !access.cast<const a::BroadcastQueryStageExec>(build)) return reject();
             } else if (!read->output_ordering().empty()) return reject();
             const auto lineage = access.cast<const NativeShuffledPlanningRDD>(source_stage->read_source());
             require(bool(lineage),"rectangular read lacks its actual original reader");
