@@ -125,7 +125,7 @@ bool run_cluster_cli(int argc,char **argv) {
     const std::string command=argv[1];
     if (command=="master") {
         (void)lemo::query_result_storage_root();
-        require(argc>=6 && (argc-4)%2==0,"master HOST:PORT ROOT --master-shared-table NAME=FILE | --master-object-table NAME=URI | --master-catalog-table NAME=TABLE | --master-internal-table NAME=TABLE --master-legacy-catalog-endpoint ENDPOINT --master-internal-warehouse-directory ROOT [--master-frontend-role ROLE] [--master-managed-namespace PG_SCHEMA=CATALOG.NAMESPACE] [--query-join-strategy auto|shuffle|broadcast-right] [--query-exchange-reuse-enabled on|off] [--query-hash-partition-reuse-enabled on|off] [--query-auto-broadcast-enabled on|off] [--query-broadcast-threshold-bytes N] [--query-non-equi-broadcast-max-rows N] [--query-aqe-enabled on|off] [--query-aqe-rule NAME=on|off] [--query-aqe-non-equi-target-pairs N] [--query-result-retain-concurrency 1..4] [--task-result-metadata-enabled on|off] [--task-definition-reuse-enabled on|off] [--task-broadcast-metadata-reuse-enabled on|off] [--master-auto-rewrite-enabled on|off] [--master-auto-rewrite-target SOURCE,PRINCIPAL] [--master-auto-rewrite-resource-percent N] [--master-auto-rewrite-target-bytes N] [--master-auto-rewrite-bytes-per-second N] [--master-auto-rewrite-min-files N] [--master-auto-rewrite-interval-ms MS]");
+        require(argc>=6 && (argc-4)%2==0,"master HOST:PORT ROOT --master-shared-table NAME=FILE | --master-object-table NAME=URI | --master-catalog-table NAME=TABLE | --master-internal-table NAME=TABLE --master-legacy-catalog-endpoint ENDPOINT --master-internal-warehouse-directory ROOT [--master-frontend-role ROLE] [--master-managed-namespace PG_SCHEMA=CATALOG.NAMESPACE] [--query-join-strategy auto|shuffle|broadcast-right] [--query-exchange-reuse-enabled on|off] [--query-hash-partition-reuse-enabled on|off] [--query-auto-broadcast-enabled on|off] [--query-broadcast-threshold-bytes N] [--query-non-equi-broadcast-max-rows N] [--query-aqe-enabled on|off] [--query-aqe-rule NAME=on|off] [--query-aqe-non-equi-target-pairs N] [--query-dpp-reuse-broadcast-only on|off] [--query-result-retain-concurrency 1..4] [--task-result-metadata-enabled on|off] [--task-definition-reuse-enabled on|off] [--task-broadcast-metadata-reuse-enabled on|off] [--master-auto-rewrite-enabled on|off] [--master-auto-rewrite-target SOURCE,PRINCIPAL] [--master-auto-rewrite-resource-percent N] [--master-auto-rewrite-target-bytes N] [--master-auto-rewrite-bytes-per-second N] [--master-auto-rewrite-min-files N] [--master-auto-rewrite-interval-ms MS]");
         const auto bind=bind_endpoint(argv[2]);std::string advertise=bind.host;
         lemo::NetworkOptions execution_options;int member_lease_ms=60000;
         lemo::NativeOptimizerOptions native_optimizer;
@@ -137,6 +137,7 @@ bool run_cluster_cli(int argc,char **argv) {
         std::map<std::string,std::vector<std::string>> object_tables;
         std::optional<lemo::Endpoint> catalog_endpoint;bool iceberg_metadata=false, master_iceberg_scan=false;
         bool iceberg_partition_pruning=true, iceberg_join_partition_pruning=true;
+        bool dpp_reuse_broadcast_only=true;
         std::set<std::string> internal_tables;fs::path internal_warehouse;
         fs::path extensions=".deps/duckdb_extensions";lemo::QueryConsumptionOptions consumption;std::set<std::string> roles;
         lemo::MetadataMaintenanceOptions auto_rewrite;
@@ -258,6 +259,10 @@ bool run_cluster_cli(int argc,char **argv) {
             else if(option=="--iceberg-join-partition-pruning") {
                 require(value=="on" || value=="off","--iceberg-join-partition-pruning requires on|off");
                 iceberg_join_partition_pruning=value=="on";
+            }
+            else if(option=="--dpp-reuse-broadcast-only") {
+                require(value=="on" || value=="off","--query-dpp-reuse-broadcast-only requires on|off");
+                dpp_reuse_broadcast_only=value=="on";
             }
             else if(option=="--internal-warehouse")internal_warehouse=fs::absolute(value).lexically_normal();
             else if(option=="--extensions")extensions=fs::absolute(value);
@@ -414,7 +419,7 @@ bool run_cluster_cli(int argc,char **argv) {
             planning_runtime, spark_read_application, fixed_sources,
             {strategy, native_optimizer, auto_broadcast, auto_broadcast_threshold_bytes, non_equi_broadcast_max_rows,
              adaptive_coalesce, source_aqe_enabled, source_coalesce_enabled, source_exchange_reuse,
-             reuse_hash_partitioning, exchange_reuse, state_aggregates});
+             reuse_hash_partitioning, exchange_reuse, state_aggregates, dpp_reuse_broadcast_only});
         const auto lower = [lower_with_scope,master_iceberg_scan](const auto &query, uint32_t partitions, const std::string &principal,
             const lemo::PlanningCheck &check_cancelled) {
             return lower_with_scope(query, partitions, principal, check_cancelled, std::nullopt, {},master_iceberg_scan);

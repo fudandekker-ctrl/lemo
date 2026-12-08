@@ -87,6 +87,7 @@ inline constexpr CliParameterName cli_parameter_names[] = {
     {"master", "--aqe-non-equi-target-pairs", "--query-aqe-non-equi-target-pairs"},
     {"master", "--iceberg-partition-pruning", "--query-iceberg-partition-pruning-enabled"},
     {"master", "--iceberg-join-partition-pruning", "--query-iceberg-join-partition-pruning-enabled"},
+    {"master", "--dpp-reuse-broadcast-only", "--query-dpp-reuse-broadcast-only"},
     {"master", "--task-timeout-ms", "--task-execution-timeout-ms"},
     {"master", "--admission-timeout-ms", "--task-admission-timeout-ms"},
     {"master", "--member-lease-ms", "--master-worker-lease-ms"},

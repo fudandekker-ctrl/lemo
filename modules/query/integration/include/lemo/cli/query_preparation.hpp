@@ -50,6 +50,7 @@ struct ScopedQueryCompilerOptions {
     uint64_t non_equi_broadcast_max_rows;
     bool adaptive_coalesce, source_aqe_enabled, source_coalesce_enabled, source_exchange_reuse;
     bool reuse_hash_partitioning, exchange_reuse, state_aggregates;
+    bool dpp_reuse_broadcast_only = true;
 };
 class ScopedQueryCompiler final {
 public:

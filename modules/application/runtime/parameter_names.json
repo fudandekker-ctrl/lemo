@@ -26,6 +26,7 @@
       "--aqe-non-equi-target-pairs": "--query-aqe-non-equi-target-pairs",
       "--iceberg-partition-pruning": "--query-iceberg-partition-pruning-enabled",
       "--iceberg-join-partition-pruning": "--query-iceberg-join-partition-pruning-enabled",
+      "--dpp-reuse-broadcast-only": "--query-dpp-reuse-broadcast-only",
       "--task-timeout-ms": "--task-execution-timeout-ms",
       "--admission-timeout-ms": "--task-admission-timeout-ms",
       "--member-lease-ms": "--master-worker-lease-ms",

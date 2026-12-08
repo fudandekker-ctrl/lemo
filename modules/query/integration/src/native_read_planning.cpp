@@ -752,7 +752,7 @@ NativeReadPlanningApplication::Configure native_read_partition_configuration(
 
 NativeReadQueryPreparation prepare_native_read_query(
     const NativeQuery &query, uint32_t partitions, const NativePlanningOptions &options,
-    bool aqe_enabled, bool coalesce_enabled, bool exchange_reuse_enabled) {
+    bool aqe_enabled, bool coalesce_enabled, bool exchange_reuse_enabled, bool dpp_reuse_broadcast_only) {
     if (options.source_layout)
         throw ClusterQueryError("0A000", "Spark read planning does not accept a source layout callback");
     validate_native_query(query);
@@ -771,6 +771,8 @@ NativeReadQueryPreparation prepare_native_read_query(
     conf->set_conf_string("spark.sql.adaptive.enabled", aqe_enabled ? "true" : "false");
     conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled", coalesce_enabled ? "true" : "false");
     conf->set_conf_string("spark.sql.exchange.reuse", exchange_reuse_enabled ? "true" : "false");
+    conf->set_conf_string("spark.sql.optimizer.dynamicPartitionPruning.reuseBroadcastOnly",
+        dpp_reuse_broadcast_only ? "true" : "false");
     return {std::move(conf), native_read_partition_configuration(partitions, options, exchange_reuse_enabled),
         physical::PlanIdentity{physical::PlanId(native_physical::compilation_identity()), 0},
         physical::SessionId{native_physical::compilation_identity()}};

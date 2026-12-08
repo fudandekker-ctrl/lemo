@@ -139,7 +139,8 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
             source_coalesce_enabled = options.source_coalesce_enabled,
             source_exchange_reuse = options.source_exchange_reuse,
             reuse_hash_partitioning = options.reuse_hash_partitioning, exchange_reuse = options.exchange_reuse,
-            state_aggregates = options.state_aggregates]
+            state_aggregates = options.state_aggregates,
+            dpp_reuse_broadcast_only = options.dpp_reuse_broadcast_only]
         (const lemo::NativeQuery &plan, uint32_t partitions, const std::string &principal,
          const lemo::PlanningCheck &check_cancelled, std::optional<lemo::MetadataIntegerEquality> delete_equality,
          const std::vector<std::string> &rewrite_files, bool master_scan,
@@ -171,7 +172,7 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                         throw lemo::ClusterQueryError("0A000", "restricted write inputs require a table-write action");
                     auto preparation = lemo::prepare_native_read_query(
                         plan, partitions, native_options, !table_write && source_aqe_enabled,
-                        !table_write && source_coalesce_enabled, source_exchange_reuse);
+                        !table_write && source_coalesce_enabled, source_exchange_reuse, dpp_reuse_broadcast_only);
                     auto fixed_jobs = lemo::bind_metadata_read_jobs(jobs, read_manager.get(), fixed,
                         [&](const std::string &name) {
                             const auto dynamic = managed_target(name);
@@ -197,12 +198,12 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                         lowered.query.cache_read_fallback = std::make_shared<FixedCacheReadFallback>(
                             std::move(snapshots),
                             [plan, fixed = std::move(*fallback_sources), native_options, partitions,
-                             source_aqe_enabled, source_coalesce_enabled, source_exchange_reuse,
+                             source_aqe_enabled, source_coalesce_enabled, source_exchange_reuse, dpp_reuse_broadcast_only,
                              read_manager, spark_read_application, selectors, versions = std::move(versions)]
                             (const PlanningCheck &check, PlanningJobExecutor &jobs) {
                                 MetadataReadPlanningJobs retry_jobs(jobs, read_manager.get(), versions, check);
                                 auto retry = prepare_native_read_query(plan, partitions, native_options,
-                                    source_aqe_enabled, source_coalesce_enabled, source_exchange_reuse);
+                                    source_aqe_enabled, source_coalesce_enabled, source_exchange_reuse, dpp_reuse_broadcast_only);
                                 const bool dynamic_pruning = retry.conf->dynamic_partition_pruning_enabled();
                                 bind_independent_partition_pruning(retry, fixed, selectors);
                                 auto original = spark_read_application->compile(plan, fixed, std::move(retry.conf),

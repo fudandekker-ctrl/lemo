@@ -416,8 +416,12 @@ void initial_broadcast_configuration() {
     auto context = NativeSparkContext::create_native_safe(native_read_stack_call_site_capture());
     auto services = NativePlanningServicesAttachment::create_runtime(runtime, context);
     e::PlanningHeapHost host;
-    for (const bool reuse : {false, true}) {
-        const auto prepared = prepare_native_read_query(query, 4, NativePlanningOptions{}, true, true, reuse);
+    check(defaults.conf->dynamic_partition_pruning_reuse_broadcast_only(),
+        "independent DPP must be opt-in");
+    for (const bool reuse : {false, true}) for (const bool broadcast_only : {false, true}) {
+        const auto prepared = prepare_native_read_query(query, 4, NativePlanningOptions{}, true, true, reuse, broadcast_only);
+        check(prepared.conf->dynamic_partition_pruning_reuse_broadcast_only() == broadcast_only,
+            "DPP must use the configured broadcast reuse policy");
         host.invoke([&](e::PlanningOwnerAccess &access) {
             const auto configuration = prepared.configure(access);
             check(configuration.session.preparations.exchange_reuse == reuse &&
