@@ -3255,13 +3255,14 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         sql_string(miss_file.string())+" (FORMAT PARQUET)");
     const auto miss=discover_parquet_table({miss_file});
     const auto local_probe=discover_parquet_table({probe_file,probe_file});
-    for(int mode : {0,1,2,3,4,5,6,7,8,9,10,11,12}) {
+    for(int mode : {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14}) {
         const bool demote=mode==10 || mode==11, prefer_hash=mode==11;
         const bool second=mode>=4 && mode<=7,adaptive=mode!=0,installed=!demote && (mode==1 || mode>=3);
         const bool live_broadcast=second && mode>=6;
-        const bool build_left = mode==12;
-        const bool local=mode==8 || mode==9 || build_left;
-        const bool lose_probe = mode==9 || build_left;
+        const bool outer = mode==13 || mode==14;
+        const bool build_left = mode==12 || mode==14;
+        const bool local=mode==8 || mode==9 || build_left || outer;
+        const bool lose_probe = mode==9 || build_left || outer;
         const auto &input=local?local_probe:second && !live_broadcast?miss:probe;
         auto facts=std::make_shared<CoalescedDriverFacts>();
         facts->reject_broadcast=mode==2;
@@ -3293,7 +3294,8 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         auto &block=query.native_blocks.front();
         block.inputs.push_back({2,0,"build",fixed.schema});
         block.joins.push_back({2,0,0,NativeJoinKind::Inner,{}});
-        block.joins.push_back({0,build_left ? 2u : 1u,build_left ? 1u : 2u,NativeJoinKind::Inner,comparison_expression("=",
+        const auto join_type = outer ? (build_left ? NativeJoinKind::Right : NativeJoinKind::Left) : NativeJoinKind::Inner;
+        block.joins.push_back({0,build_left ? 2u : 1u,build_left ? 1u : 2u,join_type,comparison_expression("=",
             test::query_column(query,1,"key"),test::query_column(query,2,"key"))});
         block.join_root=3;
         const auto probe_value=test::query_column(query,1,"value");
@@ -3304,7 +3306,13 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
             test::query_outputs(query,{{"probe_value",probe_value},
                 {"rows",test::aggregate_reference({TypeKind::BigInt},1,false)}});
         } else {
-            test::query_outputs(query,{{"probe_value",probe_value},{"build_value",test::query_column(query,2,"value")}});
+            auto build_value = test::query_column(query,2,"value");
+            if (outer) {
+                auto nullable = *build_value;
+                nullable.nullable = true;
+                build_value = std::make_shared<const BoundExpression>(std::move(nullable));
+            }
+            test::query_outputs(query,{{"probe_value",probe_value},{"build_value",build_value}});
         }
         e::PlanningDispatcher owner;
         e::PlanningRoot<const BroadcastReplanProbe> observed;
@@ -3464,7 +3472,12 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         const auto actual="SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")";
         const auto file=sql_string(probe_file.string());
         const auto scan=local?"read_parquet(["+file+","+file+"])":"read_parquet("+file+")";
-        const auto expected="SELECT l.value,r.value FROM "+scan+" l JOIN "+source+" r ON l.key=r.key";
+        const auto expected="SELECT l.value,r.value FROM "+scan+" l "+
+            (outer ? "LEFT JOIN " : "JOIN ")+source+" r ON l.key=r.key";
+        if (outer)
+            check(oracle.query("SELECT l.value FROM "+scan+" l WHERE NOT EXISTS "
+                "(SELECT 1 FROM "+source+" r WHERE l.key=r.key)").rows > 0,
+                "outer local probe fixture requires genuine unmatched rows");
         check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+
             ") (SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
             "Join result differs from DuckDB after adaptive Broadcast admission");

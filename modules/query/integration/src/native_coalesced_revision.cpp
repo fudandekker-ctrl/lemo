@@ -323,9 +323,13 @@ public:
             const bool broadcast_probe=node!=read;
             if (broadcast_probe) {
                 const auto join=access.cast<const e::joins::BroadcastHashJoinExec>(node);
-                if (!read->is_local_read() || !join || !access.cast<const catalyst::Inner>(join->join_type()))
-                    return reject();
+                if (!read->is_local_read() || !join) return reject();
                 const bool build_left = join->build_side() == catalyst::BuildLeft;
+                const auto type = join->join_type();
+                // Outer joins can only read locally on their preserved probe.
+                if (!access.cast<const catalyst::Inner>(type) &&
+                    !(build_left ? bool(access.cast<const catalyst::RightOuter>(type))
+                                 : bool(access.cast<const catalyst::LeftOuter>(type)))) return reject();
                 const auto probe = build_left ? join->right() : join->left();
                 const auto build = build_left ? join->left() : join->right();
                 if (probe != read || !access.cast<const a::BroadcastQueryStageExec>(build)) return reject();
