@@ -3,6 +3,7 @@
 #include "lemo/native_planning/fixed_input.hpp"
 #include "lemo/native_planning/query.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_local_relation.hpp"
 #include "lemo/native_planning/catalyst_optimizer_read.hpp"
 #include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
 #include "lemo/execution/in_subquery_exec.hpp"
@@ -21,6 +22,8 @@
 #include "lemo/catalyst/expressions/named_expression.hpp"
 #include "lemo/table/parquet.hpp"
 #include "lemo/executor/executor.hpp"
+#include "lemo/duckdb/local_relation_data.hpp"
+#include "lemo/duckdb/planning_connection.hpp"
 #include "lemo/catalyst/connector/read/supports_report_statistics.hpp"
 #include "lemo/catalyst/connector/read/supports_runtime_v2_filtering.hpp"
 #include "lemo/catalyst/connector/write/row_level_operation_table.hpp"
@@ -500,19 +503,26 @@ void fixed_pruned_read_domain() {
     rejects([&] { make<NativeFixedInput>(fixed, "orders", std::set<std::string>{"/fixed/foreign.parquet"}); },
         "location outside the pinned source");
 }
-class EmptyPruningMembership final : public execution::InSubqueryRuntime {
+class FixedPruningMembership final : public execution::InSubqueryRuntime {
     struct GCArgs {};
-    friend struct c::NodeFactory<EmptyPruningMembership>;
+    friend struct c::NodeFactory<FixedPruningMembership>;
     static GCArgs prepare(c::PlanningOwnerAccess &) { return {}; }
 public:
-    EmptyPruningMembership(c::PlanningOwnerAccess &access, GCArgs &&) noexcept : InSubqueryRuntime(access) {}
+    FixedPruningMembership(c::PlanningOwnerAccess &access, GCArgs &&) noexcept : InSubqueryRuntime(access) {}
     execution::CollectedSubqueryResult::Ptr select_values(execution::CollectedSubqueryResult::Ptr rows,
             const duckdb::LogicalType &, bool) const override { return rows; }
     execution::SubqueryResultBroadcast::Ptr broadcast(execution::CollectedSubqueryResult::Ptr) const override { return {}; }
     c::PlanningBorrow<const c::InSet> make_in_set(c::Expression::Ptr key,
             execution::CollectedSubqueryResult::Ptr rows) const override {
-        check(rows && rows->row_count() == 0, "fixed pruning fixture requires a completed empty key set");
-        return make<c::InSet>(key, c::LiteralValueSet{});
+        check(rows && rows->types().size() == 1 && rows->types()[0] == key->data_type(),
+            "fixed pruning fixture requires completed keys of the scan column type");
+        std::vector<duckdb::Value> keys;
+        if (rows->row_count()) {
+            native_local_relation_data(*rows->data())->for_each_chunk([&](const duckdb::DataChunk &batch) {
+                for (duckdb::idx_t i = 0; i < batch.size(); ++i) keys.push_back(batch.GetValue(0, i));
+            });
+        }
+        return make<c::InSet>(key, c::LiteralValueSet(std::move(keys)));
     }
 };
 void fixed_runtime_pruning(TypeKind key_kind) {
@@ -583,9 +593,29 @@ void fixed_runtime_pruning(TypeKind key_kind) {
     rejects([&] { validate(make<c::Filter>(renamed_pruning, renamed_scan)); }, "name does not match its connector field");
     const auto base = physical_scan(table);
     const auto attr = base->output().front();
+    const auto owner = NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+    duckdb::vector<duckdb::LogicalType> key_types{supported.type()};
+    duckdb::DataChunk chunk;
+    chunk.Initialize(duckdb::Allocator::DefaultAllocator(), key_types);
+    chunk.SetCardinality(1);
+    chunk.SetValue(0, 0, supported);
+    const auto completed_data = catalyst_local_relation_data(std::make_shared<NativeLocalRelationData>(
+        owner, key_types, std::vector<std::reference_wrapper<duckdb::DataChunk>>{chunk}));
+    const auto completed = make<execution::CollectedPlanResult>(completed_data);
+    const auto completed_subquery = make<execution::SubqueryExec>("one-pruning-key", base);
+    const auto completed_membership = make<execution::InSubqueryExec>(attr, completed_subquery, c::ExprId(84),
+        make<FixedPruningMembership>(), true, execution::SubqueryResultBroadcast::Ptr{}, completed);
+    const auto completed_scan = make<v::BatchScanExec>(base->output(), base->scan(),
+        execution::SparkPlan::Expressions{make<c::DynamicPruningExpression>(completed_membership)}, std::nullopt, table);
+    const auto completed_parts = completed_scan->input_partitions();
+    check(completed_parts.size() == 2 &&
+        fixed_partition(completed_parts[0])->input()->ranges().at(0).location == "/fixed/two.parquet" &&
+        fixed_partition(completed_parts[1])->input()->ranges().at(1).location == "/fixed/unknown.parquet",
+        "a completed integer pruning key must flow through IN translation into the physical scan");
+
     auto subquery = make<execution::SubqueryExec>("empty-pruning", base);
     const auto membership = make<execution::InSubqueryExec>(attr, subquery, c::ExprId(83),
-        make<EmptyPruningMembership>(), true, execution::SubqueryResultBroadcast::Ptr{},
+        make<FixedPruningMembership>(), true, execution::SubqueryResultBroadcast::Ptr{},
         execution::CollectedPlanResult::empty(base->output()));
     const auto pruning = make<c::DynamicPruningExpression>(membership);
     auto filtered = make<v::BatchScanExec>(base->output(), base->scan(),
