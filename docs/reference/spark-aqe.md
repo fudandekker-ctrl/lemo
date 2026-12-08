@@ -1874,6 +1874,8 @@ NativeSourceReplanPrefix.registry_bindings 只在原规划 owner 借用这些见
 
 源码已接入终端 Inner BroadcastHashJoin 的 BuildRight 和 BuildLeft，安装按实际 build 方向认证另一侧的 mapper 规格。运行验收待完成。复用固定 Spark 4.0.1 的 [OptimizeShuffleWithLocalRead](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/OptimizeShuffleWithLocalRead.scala#L89)。默认阶段规则选择 probe 规格，已有按成本决定的广播转换仍负责 Join 选型。经真实广播 Stage 与物化 probe 认证后，现有 Result 准入用 MapRange 重放规格。完整广播端口、原计算、Stage 依赖和输出选择继续使用原定义。若 probe 经原生 Region 的逐行叶子进入，则校验该叶子唯一地馈入实际广播 probe 端口。未扩大 Worker 协议或恢复所有权。
 
+Lemo 的源计划可以在 probe 的 Shuffle Stage 外保留一层列投影。规则允许穿过一层仅含输入列或输入列别名的 Project，保留原投影及 Join 键，仅替换其下的 Shuffle 读取。原生准入沿同一条件核对实际 probe；计算投影及多层投影保持原读取。规则场景由 `spark_local_shuffle_read` 执行；安装、DuckDB 结果对照和同一 Result 的选中块补算由 `native_aqe_projected_broadcast_probe` 执行。
+
 [源 AQE 集成夹具](../../modules/query/integration/tests/native_aqe_rdd_execution_test.cpp)保留关闭规则和仅转换广播的对照，补上 probe 读布局采用、广播 build 保持、独立结果多重集及一个真实 probe 块丢失后的对应 mapper 补算断言。未编译或执行这些场景。BuildLeft 夹具另核对同一右侧 probe 的块丢失、单 mapper 补算与结果袋。Worker 位置偏好见对应章节。终端 LeftOuter 的左侧和 RightOuter 的右侧按相同证明安装 mapper 读取。新增夹具比较未匹配行与完整结果袋，并删除一个实际选中的 probe 块核对单 mapper 补算。固定 Spark 4.0.1 的 OptimizeShuffleWithLocalRead 根据 build 方向选择 probe，AdaptiveQueryExecSuite 的 SPARK-37753 覆盖外连接的动态广播改写。未编译或运行。多级 probe、复合源和后续 Shuffle 尚待接入。
 
 带等值键的 Catalyst Cross 与 Inner 共享现有 DuckDB 广播 Hash Join，按实际 build 方向安装左或右侧 probe 的 mapper 读取。双 Worker 夹具覆盖两个方向、完整结果袋与选中块丢失后的单 mapper 补算。未编译或运行。

@@ -16,7 +16,9 @@
  */
 
 #include "lemo/execution/adaptive/optimize_shuffle_with_local_read.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/joins/broadcast_hash_join_exec.hpp"
+#include <algorithm>
 namespace lemo::execution::adaptive {
 namespace c = catalyst;
 std::vector<exchange::ShuffleOrigin> OptimizeShuffleWithLocalRead::supported_shuffle_origins() const {
@@ -88,14 +90,31 @@ OptimizeShuffleWithLocalRead::Ptr OptimizeShuffleWithLocalRead::create_probe_sid
         auto access = c::CurrentAccess::get();
         const auto join = access.cast<const joins::BroadcastHashJoinExec>(node);
         if (!join) return {};
-        // Source extractors inspect the left eligibility before matching
-        // BuildRight, then inspect the right before matching BuildLeft.
-        if (can_use_local_shuffle_read(join->left()) && join->build_side() == c::BuildRight)
-            return join->with_new_children({create_local_read(join->left()), join->right()});
-        if (can_use_local_shuffle_read(join->right()) && join->build_side() == c::BuildLeft)
-            return join->with_new_children({join->left(), create_local_read(join->right())});
+        const auto rewrite = [&](const Ptr &probe, const Ptr &input) -> Ptr {
+            const auto read = create_local_read(input);
+            return input == probe ? Ptr(read) : probe->with_new_children({read});
+        };
+        // Preserve Spark's left eligibility check before matching BuildRight.
+        const auto left = probe_shuffle_input(join->left());
+        if (can_use_local_shuffle_read(left) && join->build_side() == c::BuildRight)
+            return join->with_new_children({rewrite(join->left(), left), join->right()});
+        const auto right = probe_shuffle_input(join->right());
+        if (can_use_local_shuffle_read(right) && join->build_side() == c::BuildLeft)
+            return join->with_new_children({join->left(), rewrite(join->right(), right)});
         return {};
     });
+}
+OptimizeShuffleWithLocalRead::Ptr OptimizeShuffleWithLocalRead::probe_shuffle_input(const Ptr &probe) {
+    auto access = c::CurrentAccess::get();
+    const auto project = access.cast<const ProjectExec>(probe);
+    if (!project) return probe;
+    const auto expressions = project->project_list();
+    const bool forwards_columns = std::all_of(expressions.begin(), expressions.end(), [&](const auto &expression) {
+        if (access.cast<const c::AttributeReference>(expression)) return true;
+        const auto alias = access.cast<const c::Alias>(expression);
+        return alias && access.cast<const c::AttributeReference>(alias->child());
+    });
+    return forwards_columns ? project->child() : probe;
 }
 OptimizeShuffleWithLocalRead::Ptr OptimizeShuffleWithLocalRead::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("OptimizeShuffleWithLocalRead requires a physical plan");

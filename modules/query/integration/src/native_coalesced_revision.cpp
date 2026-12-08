@@ -4,6 +4,7 @@
 #include "lemo/cli/native_aqe_shuffle_read.hpp"
 #include "lemo/execution/adaptive/aqe_shuffle_read_exec.hpp"
 #include "lemo/execution/adaptive/broadcast_query_stage_exec.hpp"
+#include "lemo/execution/adaptive/optimize_shuffle_with_local_read.hpp"
 #include "lemo/catalyst/expressions/aggregate/native_aggregate.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
@@ -334,7 +335,8 @@ public:
                                    bool(catalyst::LeftSemiOrAnti::unapply(type)))) return reject();
                 const auto probe = build_left ? join->right() : join->left();
                 const auto build = build_left ? join->left() : join->right();
-                if (probe != read || !access.cast<const a::BroadcastQueryStageExec>(build)) return reject();
+                if (a::OptimizeShuffleWithLocalRead::probe_shuffle_input(probe) != read ||
+                        !access.cast<const a::BroadcastQueryStageExec>(build)) return reject();
             } else if (!read->output_ordering().empty()) return reject();
             const auto lineage = access.cast<const NativeShuffledPlanningRDD>(source_stage->read_source());
             require(bool(lineage),"rectangular read lacks its actual original reader");

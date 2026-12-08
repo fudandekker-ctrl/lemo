@@ -1908,6 +1908,7 @@ struct CoalescedDriverFacts {
     bool result_has_left_broadcast=false;
     bool result_has_cross_broadcast=false;
     bool result_has_semi_broadcast=false;
+    bool result_has_projected_local_probe=false;
     bool result_has_anti_broadcast=false;
     bool result_has_shuffled_hash=false;
     bool result_has_left_outer_build_left=false;
@@ -1948,6 +1949,14 @@ public:
         const bool supported=next_->result_submitted(access,controller,record);
         facts_->result_has_broadcast=record->stage()->plan()->exists([&](const auto &node) {
             return bool(access.cast<const e::joins::BroadcastHashJoinExec>(node));
+        });
+        facts_->result_has_projected_local_probe=record->stage()->plan()->exists([&](const auto &node) {
+            const auto join=access.cast<const e::joins::BroadcastHashJoinExec>(node);
+            if (!join) return false;
+            const auto probe=join->build_side()==c::BuildLeft ? join->right() : join->left();
+            const auto project=access.cast<const e::ProjectExec>(probe);
+            const auto read=project ? access.cast<const e::adaptive::AQEShuffleReadExec>(project->child()) : nullptr;
+            return read && read->is_local_read();
         });
         facts_->result_has_left_broadcast=record->stage()->plan()->exists([&](const auto &node) {
             const auto join = access.cast<const e::joins::BroadcastHashJoinExec>(node);
@@ -2001,13 +2010,14 @@ public:
     e::SparkPlan::Ptr result_fallback(e::PlanningOwnerAccess &access) const override { return next_->result_fallback(access); }
     std::unique_ptr<SourceAdaptiveRevision> prepare(e::PlanningOwnerAccess &access,NativeAdaptiveSparkPlanExec::NativePtr controller,
             std::shared_ptr<const ExecutionPlanSnapshot> base,uint32_t stage,uint32_t parallelism) override {
-        if (stage==base->plan().result_stage) {
+        if (stage==base->plan().result_stage && !facts_->submitted) {
             check((controller->provisional_result_plan() || controller->provisional_replan_plan()) &&
                 !access.cast<const e::adaptive::ResultQueryStageExec>(controller->executed_plan()),
                 "Result handler was submitted before native admission");
         }
         if(facts_->admitted)check(base==facts_->admitted,"source prepare must follow the latest exact installed snapshot");
         auto result=next_->prepare(access,controller,base,stage,parallelism);
+        check(!facts_->submitted || !result,"source recovery must keep the submitted Result plan");
         if(result) {
             ++facts_->proposals;
             if(result->decision.rule==AdaptiveRule::SourceReplan) {
@@ -3344,7 +3354,7 @@ std::unique_ptr<NativeReadPlanningApplication> join_fixture_application(
 }
 
 void source_broadcast_join_replan(const Directory &directory,const TableDefinition &fixed,
-        const std::string &source,const std::vector<Endpoint> &workers) {
+        const std::string &source,const std::vector<Endpoint> &workers,bool projected_probe_only=false) {
     DuckDBExecutor oracle((directory.path/"broadcast-join-oracle").string());
     const auto probe_file=directory.path/"broadcast-join-probe.parquet";
     oracle.query("COPY (SELECT range%127 AS key,range AS value FROM range(4096)) TO "+
@@ -3355,7 +3365,9 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         sql_string(miss_file.string())+" (FORMAT PARQUET)");
     const auto miss=discover_parquet_table({miss_file});
     const auto local_probe=discover_parquet_table({probe_file,probe_file});
-    for(int mode : {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18}) {
+    const auto modes=projected_probe_only ? std::vector<int>{8,9} :
+        std::vector<int>{0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18};
+    for(int mode : modes) {
         const bool demote=mode==10 || mode==11, prefer_hash=mode==11;
         const bool second=mode>=4 && mode<=7,adaptive=mode!=0,installed=!demote && (mode==1 || mode>=3);
         const bool live_broadcast=second && mode>=6;
@@ -3632,6 +3644,8 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         if (cross) check(facts->result_has_cross_broadcast,
             "local probe fixture must submit an explicit equi Cross broadcast hash Join");
         if (local) {
+            if (mode==8 || mode==9)
+                check(facts->result_has_projected_local_probe,"Broadcast probe must retain its Project above the local read");
             check(facts->result_has_left_broadcast == build_left,
                 "probe local-read fixture must install the intended physical broadcast build side");
             check(facts->admitted && !facts->graph_installations.empty() &&
@@ -4011,7 +4025,8 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
     }
 }
 
-void run(const Directory &directory,bool source_graph_only=false,bool graph_loss=false,bool shared_graph_loss=false) {
+void run(const Directory &directory,bool source_graph_only=false,bool graph_loss=false,bool shared_graph_loss=false,
+        bool projected_probe_only=false) {
     auto planning_heap = std::make_unique<e::PlanningHeapHost>();
     auto planning_owner = planning_heap->dispatcher();
     rejects([&] { make_native_shuffle_query_stage_observer({}, planning_owner); });
@@ -4027,6 +4042,10 @@ void run(const Directory &directory,bool source_graph_only=false,bool graph_loss
         WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"graph-worker-a");first.start();
         WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"graph-worker-b");second.start();
         const std::vector<Endpoint> workers{first.endpoint(),second.endpoint()};
+        if (projected_probe_only) {
+            source_broadcast_join_replan(directory,fixed,source,workers,true);
+            return;
+        }
         if(shared_graph_loss) {
             e::PlanningHeapHost heap;
             const std::vector<std::pair<fs::path,std::string>> files{
@@ -4700,6 +4719,10 @@ int main(int argc,char **argv) {
             }
         }
         Directory directory;
+        if(argc==2 && std::string(argv[1])=="--projected-broadcast-probe") {
+            run(directory,true,false,false,true);
+            directory.success=true;return 0;
+        }
         if(argc==2 && std::string(argv[1])=="--source-shared-graph-loss") {
             run(directory,true,true,true);directory.success=true;return 0;
         }

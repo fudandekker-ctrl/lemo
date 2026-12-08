@@ -2437,6 +2437,22 @@ void optimize_shuffle_with_local_read() {
     auto left_result = cast<e::joins::BroadcastHashJoinExec>(rule->apply(build_left));
     check(left_result->left() == broadcast_source.stage && bool(cast<aq::AQEShuffleReadExec>(left_result->right())),
         "BuildLeft changes only right probe child");
+    auto alias = make<c::Alias>(k, "probe_key");
+    auto projection = make<e::ProjectExec>(e::ProjectExec::NamedList{alias}, source.first);
+    auto projected_join = join(projection, broadcast_source.stage, c::BuildRight);
+    auto projected_result = cast<e::joins::BroadcastHashJoinExec>(rule->apply(projected_join));
+    auto projected_probe = cast<e::ProjectExec>(projected_result->left());
+    check(projected_probe && projected_probe->project_list() == projection->project_list() &&
+        projected_result->left_keys() == projected_join->left_keys() && projected_result->right() == broadcast_source.stage,
+        "local probe rewrite preserves its projection, Join keys and broadcast child");
+    auto projected_read = cast<aq::AQEShuffleReadExec>(projected_probe->child());
+    check(projected_read && projected_read->is_local_read() && projected_read->child() == source.first,
+        "local probe rewrite reads the original Shuffle beneath one column projection");
+    auto computed = make<e::ProjectExec>(
+        e::ProjectExec::NamedList{make<c::Alias>(make<c::Literal>(duckdb::Value::INTEGER(1)), "computed_key")},
+        source.first);
+    auto computed_join = join(computed, broadcast_source.stage, c::BuildRight);
+    check(rule->apply(computed_join) == computed_join, "computed probe projection keeps the original read");
     auto wrong_side = join(source.first, input, c::BuildLeft);
     check(rule->apply(wrong_side) == wrong_side, "an eligible build child is not rewritten as a probe");
     rejects([&] { rule->apply(join(pending.first, source.first, c::BuildLeft)); });
@@ -3276,6 +3292,11 @@ int main(int argc, char **argv) {
         }
         if (argc == 2 && std::string(argv[1]) == "--shuffle-stage") {
             host.invoke([](lemo::execution::PlanningOwnerAccess &) { stage_fixture::concrete_shuffle_stage(); stage_fixture::ordinary_shuffle_reader(); });
+            host.collect(); host.close();
+            return 0;
+        }
+        if (argc == 2 && std::string(argv[1]) == "--local-shuffle-read") {
+            host.invoke([](lemo::execution::PlanningOwnerAccess &) { stage_fixture::optimize_shuffle_with_local_read(); });
             host.collect(); host.close();
             return 0;
         }

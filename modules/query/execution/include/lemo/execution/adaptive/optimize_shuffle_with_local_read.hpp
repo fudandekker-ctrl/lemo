@@ -32,6 +32,7 @@ public:
         : AQEShuffleReadRule(access, std::move(args.name)) {}
     Ptr apply(const Ptr &) const override;
     bool can_use_local_shuffle_read(const Ptr &) const;
+    static Ptr probe_shuffle_input(const Ptr &);
 protected:
     std::vector<exchange::ShuffleOrigin> supported_shuffle_origins() const override;
     bool is_supported(PlanningBorrow<const exchange::ShuffleExchangeLike>) const override;
