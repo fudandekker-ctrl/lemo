@@ -184,8 +184,8 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
                         join && join->is_skew_join()) {
                     const auto merge=access.cast<const e::joins::SortMergeJoinExec>(join);
                     const auto hash=access.cast<const e::joins::ShuffledHashJoinExec>(join);
-                    const auto left=access.cast<const a::AQEShuffleReadExec>(terminal_skew_join_read(access,join->left(),bool(merge)));
-                    const auto right=access.cast<const a::AQEShuffleReadExec>(terminal_skew_join_read(access,join->right(),bool(merge)));
+                    const auto left=access.cast<const a::AQEShuffleReadExec>(terminal_skew_join_read(access,join,join->left()));
+                    const auto right=access.cast<const a::AQEShuffleReadExec>(terminal_skew_join_read(access,join,join->right()));
                     const auto supported_read=[&](e::PlanningBorrow<const a::AQEShuffleReadExec> read) {
                         if (!read || read->partition_specs().size()>4096) return false;
                         const auto stage=access.cast<const a::ShuffleQueryStageExec>(read->child());

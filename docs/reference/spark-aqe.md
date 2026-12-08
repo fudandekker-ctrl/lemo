@@ -1105,7 +1105,7 @@ process_materialization_events 一次 drain 按到达顺序发布所有成功/�
 
 固定来源为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的完整 OptimizeSkewedJoin.scala、EnsureRequirements.scala、Utils.scala::median、SQLConf 的三个 skewJoin 声明及既有 ShufflePartitionsUtil。测试依据实际核读 AdaptiveQueryExecSuite 的 SPARK-30524 额外 Shuffle 回退、SPARK-29544 SMJ/SHJ 与不同 JoinType、SPARK-33832 force/required distribution；未执行上游测试。查找单独 OptimizeSkewedJoinSuite.scala 的官方固定路径返回 404，因此使用上述实际存在的 suite，不宣称上游没有其它测试。
 
-[规则](../../modules/query/execution/src/adaptive/optimize_skewed_join.cpp)保留 transformUp 的两个源形状：未标 skew 的 SMJ 两侧 Sort→ShuffleStage，及未标 skew 的 SHJ 两侧直接 ShuffleStage。Stage 必须已发布物化、mapStats 定义且实际 Origin 为 ENSURE_REQUIREMENTS；不穿过 Project 或用 ready Future 代替 publication。JoinType 按源决定允许切分的左右侧；两侧 reducer 数必须相同，未知 mapper 大小沿原 utility 返回不可切分，provider 缺失/损坏仍传播真实错误。
+[规则](../../modules/query/execution/src/adaptive/optimize_skewed_join.cpp)保留 transformUp 的两个源形状：未标 skew 的 SMJ 两侧 Sort→ShuffleStage，及未标 skew 的 SHJ 两侧直接 ShuffleStage。Stage 必须已发布物化、mapStats 定义且实际 Origin 为 ENSURE_REQUIREMENTS。Lemo 的终端单键 Inner SHJ 可在每侧 Shuffle 上保留一层仅含输入列或列别名的 Project，同样核对原 Stage 的物化与 Origin。JoinType 按源决定允许切分的左右侧；两侧 reducer 数必须相同，未知 mapper 大小沿原 utility 返回不可切分，provider 缺失/损坏仍传播真实错误。
 
 阈值为 max(字节门槛, median×factor 的 JVM Double.toLong)，median 按源对排序后的 signed Long 求中位数、偶数项加法保留 wrapping，再至少夹到 1。切分目标是 max(query advisory, 非 skew reducer 的 wrapping sum/count)，不改用 per-Exchange advisory。复用实际 Stage runtime 的只读 map_sizes_for_reduce_id 和现有 create_skew_partition_specs；以 mapper 边界拆分，不能拆开的 reducer 保留原规格。一侧拆分时复制另一侧 reducer；两侧拆分按左外层/右内层生成全部配对；保留 native PartitionSpec 的数据大小，不创建 Job、Attempt 或第二份选中输出。
 
@@ -1895,6 +1895,8 @@ prepared Result 按 [ShuffledRowRDD.compute](https://github.com/apache/spark/blo
 固定 Spark 4.0.1 的 [OptimizeSkewedJoin](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/OptimizeSkewedJoin.scala#L58) 按侧判断热点，配对同一 reducer 的左右规格。Lemo 由现有 source 规则选择规格，安装时证明整个 mapper 对的覆盖，保留原规格顺序和原 Hash producer 身份。准入终端单等值键 Inner/Cross、LEFT OUTER 和 RIGHT OUTER SHJ，以及能编入同一 HashJoin fragment 的确定性 Project／Filter。单键 Inner SMJ 也可安装配对读域。其他 Join 类型和 Join 下游的 Shuffle 消费继续留在原路径。
 
 [Source replay](../../modules/query/integration/src/native_source_replan_reads.cpp) 对 Inner/Cross 使用现有 format27／Task37 和 PartitionPairs。安装仍走 source graph 的选中输出栅栏，拒绝时执行原计划。Result 提交时逐对核对 source 规格和已安装读取，读取丢失继续由现有 DAG 补算。网络夹具加入规则关闭、实际安装、拒绝安装和选中块丢失四个场景，用独立 DuckDB 比对结果袋和检查双侧拆分数量。未编译或运行。
+
+终端单键 Inner SHJ 的 Result 若是一层列投影，原生回放可用真实 Result RDD 将两节点 Region 编译为一个 Hash Join 片段。在输入端口、输入与输出 schema 和原 Hash 契约一致后，仍用现有 format27／Task37 安装配对域。规则边界由 `spark_skew_join` 验证，关闭、安装、拒绝与块丢失恢复由 `native_aqe_projected_skew_join` 单独验证。
 
 显式 Catalyst Cross 带一个等值键时沿用 Inner 的两侧拆分、format27 与 DuckDB Inner Hash Join。无等值键的笛卡尔积继续由原笛卡尔积路径处理。双 Worker 夹具通过现有 Session 扩展保留实际 Cross SHJ，检查安装后的热点配对数和独立结果袋。未编译或运行。
 

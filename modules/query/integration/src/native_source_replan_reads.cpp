@@ -4,11 +4,14 @@
 #include "lemo/plan/comparison.hpp"
 #include "lemo/execution/adaptive/query_stage_exec.hpp"
 #include "lemo/execution/adaptive/aqe_shuffle_read_exec.hpp"
+#include "lemo/execution/adaptive/optimize_shuffle_with_local_read.hpp"
+#include "lemo/execution/sql_execution_rdd.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/catalyst/plans/physical/partitioning.hpp"
 #include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
 #include "lemo/plan/shared_shuffle.hpp"
 #include "lemo/rdd/map_output_statistics.hpp"
+#include "lemo/spark_task/native_rdd_planning.hpp"
 #include <algorithm>
 #include <numeric>
 #include <set>
@@ -83,10 +86,42 @@ void NativeSourceReplanCompilation::replay_skew_join_reads(NativeSourceReplanPre
     });
     if (inputs_.size()!=2 || stage==base.stages.end() || stage->tasks.empty() || stage->table_output ||
             !stage->exchanges.empty() || !stage->native_fragment || !stage->native_variants.empty() ||
-            stage->native_fragment->format_version!=(format==ordered_inner_skew_join_format ? 65u : 2u) ||
-            stage->native_fragment->partitioning.scope!=NativePartitionScope::HashJoin ||
-            !stage->native_fragment->output_lineage.empty() ||
             std::find(prefix.revised_.begin(),prefix.revised_.end(),stage->id)==prefix.revised_.end())
+        unsupported("Skew Join requires an isolated native Result");
+    auto fragment=*stage->native_fragment;
+    if (is_native_region(fragment) && format==27) {
+        auto access=execution::CurrentAccess::get();
+        const auto sql=access.cast<const execution::SQLPlanningRDD>(rdd(access));
+        const auto root=sql ? access.cast<const NativeNarrowPlanningRDD>(sql->sql_rdd()) : nullptr;
+        const auto join=root ? access.cast<const NativeJoinPlanningRDD>(root->parent()) : nullptr;
+        const auto hash=join ? access.cast<const execution::joins::ShuffledHashJoinExec>(join->region()) : nullptr;
+        if (!hash || !access.cast<const catalyst::Inner>(hash->join_type()) || hash->left_keys().size()!=1 ||
+                hash->right_keys().size()!=1 ||
+                execution::adaptive::OptimizeShuffleWithLocalRead::probe_shuffle_input(root->region())==root->region())
+            unsupported("Skew Join can fold only the terminal column Project over a single-key Inner SHJ");
+        const auto region=decode_native_region(fragment);
+        if (region.nodes.size()!=2 || region.outputs.size()!=1 || region.outputs[0].port!=0 || region.outputs[0].node!=2 ||
+                region.nodes[0].fragment.format_version!=2 || region.nodes[1].fragment.partitioning.scope!=NativePartitionScope::RowLocal ||
+                region.nodes[1].inputs.size()!=1 || region.nodes[1].inputs[0].node!=1)
+            unsupported("Skew Join Result contains extra native computations");
+        const auto fused=compile_native_rdd_region(*root,fragment.output_schema);
+        const auto &compiled=fused.computation->fragment();
+        if (compiled.output_schema!=fragment.output_schema || compiled.sources.size()!=2 || fragment.sources.size()!=2 ||
+                !(compiled.partitioning==region.nodes[0].fragment.partitioning))
+            unsupported("folded Skew Join changed its output or Hash contract");
+        for (size_t side=0;side<inputs_.size();++side) {
+            if (inputs_[side].native_reads.empty()) unsupported("folded Skew Join lost its input witness");
+            const auto port=inputs_[side].native_reads.front().port;
+            const auto original=std::find_if(fragment.sources.begin(),fragment.sources.end(),
+                [&](const auto &source) { return source.port==port; });
+            if (original==fragment.sources.end() || compiled.sources[side].port!=port ||
+                    compiled.sources[side].schema!=original->schema)
+                unsupported("folded Skew Join changed its authenticated input ports");
+        }
+        fragment=compiled;
+    }
+    if (fragment.format_version!=(format==ordered_inner_skew_join_format ? 65u : 2u) ||
+            fragment.partitioning.scope!=NativePartitionScope::HashJoin || !fragment.output_lineage.empty())
         unsupported("Skew Join requires an isolated native Result");
     const auto &left=inputs_[0];
     const auto &right=inputs_[1];
@@ -123,10 +158,10 @@ void NativeSourceReplanCompilation::replay_skew_join_reads(NativeSourceReplanPre
 
     auto revised=base;
     auto &result=revised.stages.at(size_t(stage-base.stages.begin()));
-    auto &fragment=*result.native_fragment;
     fragment.format_version=format;
     fragment.partition_pairs=true;
     result.checked_computations={make_task_computation_base(fragment)};
+    result.native_fragment=std::move(fragment);
     result.shuffle_reads.clear();
     result.tasks.clear();
     for (size_t i=0;i<left.read_ranges.size();++i) {

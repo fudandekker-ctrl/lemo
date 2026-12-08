@@ -2101,6 +2101,8 @@ void optimize_skewed_join() {
         }
     }
     auto left = source(true, {10,200,10,200}), right = source(false, {10,10,200,200});
+    const auto left_submissions = left.second->submissions, right_submissions = right.second->submissions;
+    const auto left_jobs = left.second->jobs, right_jobs = right.second->jobs;
     auto original = join(left.first, right.first, make<c::Inner>(), true);
     for (bool fixed : {false, true}) {
         auto distribution = make<c::ClusteredDistribution>(Expressions{lkey}, false,
@@ -2152,8 +2154,16 @@ void optimize_skewed_join() {
     auto project = make<e::ProjectExec>(e::ProjectExec::NamedList{lkey}, left.first);
     auto indirect = join(project, right.first, make<c::Inner>(), false);
     auto indirect_reads = left.second->block_reads + right.second->block_reads;
-    check(rule->apply(indirect) == indirect && left.second->block_reads + right.second->block_reads == indirect_reads,
-        "source ShuffleStage extractor does not look through an intervening Project");
+    const auto projected_join = cast<e::joins::ShuffledHashJoinExec>(rule->apply(indirect));
+    const auto projected_input = cast<e::ProjectExec>(projected_join->left());
+    check(projected_join->is_skew_join() && projected_input && projected_input->project_list()==project->project_list() &&
+        cast<aq::AQEShuffleReadExec>(projected_input->child()) &&
+        left.second->block_reads + right.second->block_reads > indirect_reads,
+        "terminal Inner SHJ retains its column Project above the paired reader");
+    auto nested = make<Input>(indirect->output(), e::SparkPlan::Children{indirect});
+    auto nested_reads = left.second->block_reads + right.second->block_reads;
+    check(rule->apply(nested)==nested && left.second->block_reads + right.second->block_reads==nested_reads,
+        "projected SHJ under a nonterminal operator stays unchanged");
     conf->set_conf_string("spark.sql.adaptive.skewJoin.skewedPartitionFactor", "0");
     conf->set_conf_string("spark.sql.adaptive.skewJoin.skewedPartitionThresholdInBytes", "200");
     auto equal = join(left.first, right.first, make<c::Inner>(), false);
@@ -2190,7 +2200,9 @@ void optimize_skewed_join() {
     check(cast<aq::SkewJoinChildWrapper>(wrapper->clone())->plan() == original,
         "wrapper clone preserves its non-child protected plan");
     check(linput->rows == 0 && rinput->rows == 0 && linput->columns == 0 && rinput->columns == 0 &&
-        left.second->jobs == 0 && right.second->jobs == 0, "skew planning does not execute rows, submit jobs or choose outputs");
+        left.second->submissions == left_submissions && right.second->submissions == right_submissions &&
+        left.second->jobs == left_jobs && right.second->jobs == right_jobs,
+        "skew planning does not execute rows or submit work beyond the fixture publications");
 }
 void skew_join_wrapper_lifetime() {
     lemo::test::initialize_planner_conf();
@@ -3292,6 +3304,11 @@ int main(int argc, char **argv) {
         }
         if (argc == 2 && std::string(argv[1]) == "--shuffle-stage") {
             host.invoke([](lemo::execution::PlanningOwnerAccess &) { stage_fixture::concrete_shuffle_stage(); stage_fixture::ordinary_shuffle_reader(); });
+            host.collect(); host.close();
+            return 0;
+        }
+        if (argc == 2 && std::string(argv[1]) == "--skew-join") {
+            host.invoke([](lemo::execution::PlanningOwnerAccess &) { stage_fixture::optimize_skewed_join(); });
             host.collect(); host.close();
             return 0;
         }

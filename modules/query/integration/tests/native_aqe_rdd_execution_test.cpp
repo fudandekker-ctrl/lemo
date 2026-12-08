@@ -1914,9 +1914,11 @@ struct CoalescedDriverFacts {
     bool result_has_left_outer_build_left=false;
     bool result_has_right_outer_build_right=false;
     bool result_has_skew_cross=false;
+    bool result_has_projected_skew_join=false;
     bool result_has_sorted_skew_merge=false;
     bool result_has_sort_aggregate=false;
     size_t broadcast_rejections=0;
+    size_t skew_rejections=0;
     std::exception_ptr error;
     e::PlanningObjectIdentity result_identity;
     std::vector<std::shared_ptr<const Materialization>> generations;
@@ -1985,6 +1987,16 @@ public:
             const auto join=access.cast<const e::joins::ShuffledHashJoinExec>(node);
             return join && join->build_side()==c::BuildRight && access.cast<const c::RightOuter>(join->join_type());
         });
+        if (const auto output=access.cast<const e::ProjectExec>(record->stage()->plan())) {
+            const auto join=access.cast<const e::joins::ShuffledHashJoinExec>(output->child());
+            if (join && join->is_skew_join()) {
+                const auto projected_read=[&](e::SparkPlan::Ptr child) {
+                    const auto project=access.cast<const e::ProjectExec>(child);
+                    return project && access.cast<const e::adaptive::AQEShuffleReadExec>(project->child());
+                };
+                facts_->result_has_projected_skew_join=projected_read(join->left()) && projected_read(join->right());
+            }
+        }
         facts_->result_has_skew_cross=record->stage()->plan()->exists([&](const auto &node) {
             const auto join=access.cast<const e::joins::ShuffledHashJoinExec>(node);
             return join && join->is_skew_join() && access.cast<const c::Cross>(join->join_type());
@@ -2054,8 +2066,10 @@ public:
     bool validate_prepared(e::PlanningOwnerAccess &access,NativeAdaptiveSparkPlanExec::NativePtr controller,
             std::shared_ptr<const ExecutionPlanSnapshot> base,std::shared_ptr<const ExecutionPlanSnapshot> proposed) override {
         if (facts_->reject_skew_join && std::any_of(proposed->plan().stages.begin(),proposed->plan().stages.end(),
-                [](const auto &stage) { return stage.native_fragment && stage.native_fragment->format_version==27; }))
+                [](const auto &stage) { return stage.native_fragment && stage.native_fragment->format_version==27; })) {
+            ++facts_->skew_rejections;
             return false;
+        }
         if (facts_->reject_live_broadcast_graph && controller->provisional_replan_plan() &&
             std::any_of(base->plan().stages.begin(),base->plan().stages.end(),[](const auto &stage) {
                 return std::any_of(stage.exchanges.begin(),stage.exchanges.end(),[](const auto &exchange) {
@@ -3785,7 +3799,8 @@ void source_result_driver(const Directory &directory,const TableDefinition &fixe
     factory={};execution.reset();heap.collect();check(runtime_probe.expired(),"source Result factory/driver roots must release their Session Runtime");
 }
 
-void source_shuffle_join_replan(const Directory &directory,const std::vector<Endpoint> &workers) {
+void source_shuffle_join_replan(const Directory &directory,const std::vector<Endpoint> &workers,
+        bool projected_only=false) {
     DuckDBExecutor oracle((directory.path/"skew-join-oracle").string());
     const auto lhs=directory.path/"skew-join-left.parquet",rhs=directory.path/"skew-join-right.parquet";
     oracle.query("COPY (SELECT * FROM (VALUES (1::BIGINT,10::BIGINT),(1,NULL),(1,30)) t(key,value)) TO "+
@@ -3806,9 +3821,12 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
     const auto outer_left=discover_parquet_table({outer_lhs});
     const auto outer_right=discover_parquet_table({outer_rhs});
     enum class Scenario { Disabled, Installed, Rejected, LostBlock, DynamicOff, DynamicHash, DynamicRight, Cross, SkewLeftOuter, SkewRightOuter, SkewMerge, DynamicLeft };
-    for (const auto scenario : {Scenario::Disabled,Scenario::Installed,Scenario::Rejected,Scenario::LostBlock,
+    const auto scenarios = projected_only ?
+        std::vector<Scenario>{Scenario::Disabled,Scenario::Installed,Scenario::Rejected,Scenario::LostBlock} :
+        std::vector<Scenario>{Scenario::Disabled,Scenario::Installed,Scenario::Rejected,Scenario::LostBlock,
             Scenario::DynamicOff,Scenario::DynamicHash,Scenario::DynamicRight,Scenario::Cross,
-            Scenario::SkewLeftOuter,Scenario::SkewRightOuter,Scenario::SkewMerge,Scenario::DynamicLeft}) {
+            Scenario::SkewLeftOuter,Scenario::SkewRightOuter,Scenario::SkewMerge,Scenario::DynamicLeft};
+    for (const auto scenario : scenarios) {
         const bool cross=scenario==Scenario::Cross;
         const bool skew_left_outer=scenario==Scenario::SkewLeftOuter;
         const bool skew_right_outer=scenario==Scenario::SkewRightOuter;
@@ -3984,18 +4002,39 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
             }
             continue;
         }
-        check(facts->graph_installations.size()==size_t(installed) && facts->submitted==1,
+        const auto format=skew_left_outer?left_outer_skew_join_format:skew_right_outer?right_outer_skew_join_format:skew_merge?ordered_inner_skew_join_format:27u;
+        const auto skew_installations=std::count_if(facts->graph_installations.begin(),facts->graph_installations.end(),
+            [&](const auto &revision) {
+                return std::any_of(revision->plan().stages.begin(),revision->plan().stages.end(),[&](const auto &stage) {
+                    return stage.id==revision->plan().result_stage && stage.native_fragment &&
+                        stage.native_fragment->format_version==format && stage.native_fragment->partition_pairs;
+                });
+            });
+        if (scenario==Scenario::Installed || scenario==Scenario::LostBlock)
+            check(facts->result_has_projected_skew_join,"installed skew SHJ must preserve Result and both input Projects");
+        check(skew_installations==int(installed) && facts->submitted==1,
             "source Skew Join must honor its rule and installation receipt");
-        if (scenario==Scenario::Rejected) check(facts->proposals==1 && facts->installed==0,
-            "source Skew Join rejection must keep the original graph");
+        if (scenario==Scenario::Rejected) check(facts->skew_rejections==1,
+            "source Skew Join rejection must reject the actual paired-read proposal");
         if (cross) check(facts->result_has_skew_cross,
             "CROSS fixture must submit the explicit Cross SHJ with skew reads");
-        if (!installed) continue;
+        if (!installed) {
+            for (const auto &revision : facts->graph_installations) {
+                const auto &stages=revision->plan().stages;
+                check(stages.size()==execution.query.stages.size(),"ordinary Result rebind changed the Stage domain");
+                for (const auto &stage : execution.query.stages) {
+                    if (stage.id==execution.query.result_stage) continue;
+                    check(std::any_of(stages.begin(),stages.end(),[&](const auto &retained) {
+                        return retained.id==stage.id && plan_comparison_detail::Comparison::same(retained,stage);
+                    }),"disabled or rejected skew Join changed an existing Shuffle producer");
+                }
+            }
+            continue;
+        }
         const auto &plan=facts->admitted->plan();
         const auto terminal=std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &value) {
             return value.id==plan.result_stage;
         });
-        const auto format=skew_left_outer?left_outer_skew_join_format:skew_right_outer?right_outer_skew_join_format:skew_merge?ordered_inner_skew_join_format:27u;
         check(terminal!=plan.stages.end() && terminal->native_fragment && terminal->native_fragment->format_version==format &&
             terminal->tasks.size()==(skew_outer?6U:12U),"Skew Join installed the wrong format or pair count");
         if (skew_merge) {
@@ -4040,7 +4079,7 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
 }
 
 void run(const Directory &directory,bool source_graph_only=false,bool graph_loss=false,bool shared_graph_loss=false,
-        BroadcastReplanSelection broadcast_selection=BroadcastReplanSelection::All) {
+        BroadcastReplanSelection broadcast_selection=BroadcastReplanSelection::All,bool projected_skew_only=false) {
     auto planning_heap = std::make_unique<e::PlanningHeapHost>();
     auto planning_owner = planning_heap->dispatcher();
     rejects([&] { make_native_shuffle_query_stage_observer({}, planning_owner); });
@@ -4056,6 +4095,10 @@ void run(const Directory &directory,bool source_graph_only=false,bool graph_loss
         WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"graph-worker-a");first.start();
         WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"graph-worker-b");second.start();
         const std::vector<Endpoint> workers{first.endpoint(),second.endpoint()};
+        if (projected_skew_only) {
+            source_shuffle_join_replan(directory, workers, true);
+            return;
+        }
         if (broadcast_selection!=BroadcastReplanSelection::All) {
             source_broadcast_join_replan(directory,fixed,source,workers,broadcast_selection);
             return;
@@ -4733,6 +4776,10 @@ int main(int argc,char **argv) {
             }
         }
         Directory directory;
+        if(argc==2 && std::string(argv[1])=="--projected-skew-join") {
+            run(directory,true,false,false,BroadcastReplanSelection::All,true);
+            directory.success=true;return 0;
+        }
         if(argc==2 && std::string(argv[1])=="--projected-broadcast-probe") {
             run(directory,true,false,false,BroadcastReplanSelection::ProjectedProbe);
             directory.success=true;return 0;

@@ -2,11 +2,13 @@
 #include "lemo/execution/adaptive/query_stage_exec.hpp"
 #include "lemo/execution/adaptive/broadcast_query_stage_exec.hpp"
 #include "lemo/execution/adaptive/aqe_shuffle_read_exec.hpp"
+#include "lemo/execution/adaptive/optimize_shuffle_with_local_read.hpp"
 #include "lemo/execution/exchange/exchange.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/execution/query_execution_errors.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
+#include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
 #include "lemo/execution/sort_exec.hpp"
 #include "lemo/catalyst/expressions/named_expression.hpp"
 #include "lemo/protocol/native_fragment.hpp"
@@ -38,8 +40,13 @@ e::PlanningBorrow<const e::joins::ShuffledJoin> terminal_source_skew_join(
     return join && join->is_skew_join() ? join : e::PlanningBorrow<const e::joins::ShuffledJoin>{};
 }
 
-e::SparkPlan::Ptr terminal_skew_join_read(e::PlanningOwnerAccess &access,e::SparkPlan::Ptr child,bool ordered) {
-    if (!ordered) return child;
+e::SparkPlan::Ptr terminal_skew_join_read(e::PlanningOwnerAccess &access,
+        e::PlanningBorrow<const e::joins::ShuffledJoin> join,e::SparkPlan::Ptr child) {
+    if (!access.cast<const e::joins::SortMergeJoinExec>(join)) {
+        const bool projected=access.cast<const e::joins::ShuffledHashJoinExec>(join) &&
+            access.cast<const catalyst::Inner>(join->join_type()) && join->left_keys().size()==1 && join->right_keys().size()==1;
+        return projected ? aq::OptimizeShuffleWithLocalRead::probe_shuffle_input(child) : child;
+    }
     const auto sort=access.cast<const e::SortExec>(child);
     return sort && !sort->global() ? sort->child() : e::SparkPlan::Ptr{};
 }

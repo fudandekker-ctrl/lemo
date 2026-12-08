@@ -18,6 +18,8 @@
 // commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/adaptive/optimize_skewed_join.hpp"
 #include "lemo/execution/adaptive/shuffle_partitions_util.hpp"
+#include "lemo/execution/adaptive/optimize_shuffle_with_local_read.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/exchange/validate_requirements.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
@@ -123,8 +125,10 @@ std::optional<std::pair<SparkPlan::Ptr, SparkPlan::Ptr>> OptimizeSkewedJoin::try
 }
 SparkPlan::Ptr OptimizeSkewedJoin::optimize_skew_join(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("OptimizeSkewedJoin requires a physical plan");
+    auto access = c::CurrentAccess::get();
+    const auto output_project = access.cast<const ProjectExec>(plan);
+    const auto terminal = output_project ? OptimizeShuffleWithLocalRead::probe_shuffle_input(plan) : plan;
     return plan->transform_up([&](const Ptr &node) -> std::optional<Ptr> {
-        auto access = c::CurrentAccess::get();
         if (auto join = access.cast<const joins::SortMergeJoinExec>(node); join && !join->is_skew_join()) {
             auto left_sort = access.cast<const SortExec>(join->left()), right_sort = access.cast<const SortExec>(join->right());
             if (!left_sort || !right_sort) return {};
@@ -134,10 +138,21 @@ SparkPlan::Ptr OptimizeSkewedJoin::optimize_skew_join(const Ptr &plan) const {
                 return join->with_skew_join_children(left_sort->with_new_children({children->first}),
                     right_sort->with_new_children({children->second}), true);
         } else if (auto join = access.cast<const joins::ShuffledHashJoinExec>(node); join && !join->is_skew_join()) {
-            auto left = shuffle_stage(join->left()), right = shuffle_stage(join->right());
+            const bool allow_projection = node == terminal && access.cast<const c::Inner>(join->join_type()) &&
+                join->left_keys().size() == 1 && join->right_keys().size() == 1;
+            const auto left_input = allow_projection ? OptimizeShuffleWithLocalRead::probe_shuffle_input(join->left()) : join->left();
+            const auto right_input = allow_projection ? OptimizeShuffleWithLocalRead::probe_shuffle_input(join->right()) : join->right();
+            auto left = shuffle_stage(left_input), right = shuffle_stage(right_input);
             if (!left || !right) return {};
-            if (auto children = try_optimize_join_children(left, right, join->join_type()))
-                return join->with_skew_join_children(children->first, children->second, true);
+            if (auto children = try_optimize_join_children(left, right, join->join_type())) {
+                const auto restore_project = [&](const Ptr &original, const Ptr &input, const Ptr &replacement) -> Ptr {
+                    if (original == input) return replacement;
+                    const auto wrapper = access.cast<const SkewJoinChildWrapper>(replacement);
+                    return c::NodeFactory<SkewJoinChildWrapper>::make(access, original->with_new_children({wrapper->plan()}));
+                };
+                return join->with_skew_join_children(restore_project(join->left(),left_input,children->first),
+                    restore_project(join->right(),right_input,children->second), true);
+            }
         }
         return {};
     });
