@@ -41,6 +41,9 @@ def verify(directory, expected, jobs=1):
         receipt = json.loads((directory / 'package.json').read_text())
         if receipt['identity'] != expected or not isinstance(receipt['files'], dict) or not receipt['files']:
             return False
+        required_json = {'include/nlohmann/json.hpp', 'include/nlohmann/json_fwd.hpp'}
+        if not required_json.issubset(receipt['files']):
+            return False
         actual = {str(p.relative_to(directory)) for p in directory.rglob('*') if p.is_file()}
         if actual != set(receipt['files']) | {'package.json'}:
             return False

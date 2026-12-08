@@ -1102,16 +1102,28 @@ if __name__ == '__main__':
 
 
 class MetadataPackages(unittest.TestCase):
-    def fixture(self, root):
+    def fixture(self, root, *, missing_header=None):
         kit = root / 'kit'
         kit.mkdir()
         (kit / 'lib.a').write_bytes(b'fixed dependency')
+        include = kit / 'include/nlohmann'
+        include.mkdir(parents=True)
+        for name in ('json.hpp', 'json_fwd.hpp'):
+            if name != missing_header:
+                (include / name).write_bytes(b'pinned JSON header')
         external = root / 'runtime.dylib'
         external.write_bytes(b'compiler runtime')
         (kit / 'external-inputs.json').write_text(json.dumps({str(external): build_cache.sha(external)}))
         expected = {'format': 1, 'cxx_standard': 23}
         native_package.seal(kit, expected)
         return kit, external, expected
+
+    def test_metadata_rejects_sealed_package_without_json_header(self):
+        import metadata_package
+        for name in ('json.hpp', 'json_fwd.hpp'):
+            with self.subTest(header=name), tempfile.TemporaryDirectory() as tmp:
+                kit, _, expected = self.fixture(Path(tmp), missing_header=name)
+                self.assertFalse(metadata_package.verify(kit, expected))
 
     def test_metadata_archive_relocates_and_verifies_external_runtime(self):
         import metadata_package

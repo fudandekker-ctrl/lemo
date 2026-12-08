@@ -25,6 +25,7 @@
 #include <fstream>
 #include <iomanip>
 #include <sstream>
+#include <signal.h>
 #include <spawn.h>
 #include <sys/wait.h>
 #include <fcntl.h>

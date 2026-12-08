@@ -6,7 +6,16 @@ include(../MetadataToolchain.cmake)
 find_package(Snappy CONFIG QUIET)
 find_package(zstd CONFIG QUIET)
 set(JSON_Install ON CACHE BOOL "Install the pinned Iceberg JSON dependency" FORCE)
+# Keep the JSON header self-contained in the relocatable package.
+set(JSON_MultipleHeaders OFF CACHE BOOL "Install the amalgamated JSON header" FORCE)
+set(CMAKE_DISABLE_FIND_PACKAGE_nlohmann_json TRUE)
 include(../MetadataDependencies.cmake)
+# Iceberg uses FetchContent EXCLUDE_FROM_ALL starting with CMake 3.28.
+# Include the pinned JSON project's install rules in this package explicitly.
+if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.28)
+  get_target_property(json_build_dir nlohmann_json BINARY_DIR)
+  install(SCRIPT "${json_build_dir}/cmake_install.cmake")
+endif()
 set(gRPC_DOWNLOAD_ARCHIVES OFF CACHE BOOL "Use only checksum-pinned production sources" FORCE)
 set(LEMO_GRPC_INSTALL ON)
 include(../GrpcSource.cmake)
