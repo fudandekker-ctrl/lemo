@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <set>
 #include <algorithm>
+#include <iterator>
 #include <unistd.h>
 #include "../../../../tests/registered_cluster_fixture.hpp"
 #include "../../../../tests/native_query_fixture.hpp"
@@ -1694,12 +1695,26 @@ void native_disk_cache_reads(const Directory &directory) {
     check(read(oracle,"SELECT k FROM read_parquet("+sql_string(result.artifact.string())+") ORDER BY k")==read(oracle,expected),
         "cross-query cache changed the fixed query's row bag");
 
+    const auto cache_files=[&] {
+        std::set<fs::path> files;
+        for (const auto &entry : fs::recursive_directory_iterator(root/"worker"))
+            if (entry.path().filename()=="data.parquet" && entry.is_regular_file())
+                files.insert(entry.path());
+        return files;
+    };
+    const auto original_files=cache_files();
     auto adaptive_cold=compile(changed,true,true);
     auto adaptive_warm=compile(changed,false,true);
     check(jobs.fills==2 && adaptive_cold.cache_generations.size()==1 &&
         adaptive_warm.cache_generations==adaptive_cold.cache_generations &&
         adaptive_cold.cache_generations!=cold.cache_generations,
         "force-applied cache AQE must fill the new snapshot once and reuse its sealed generation");
+    const auto published_files=cache_files();
+    std::vector<fs::path> added_files;
+    std::set_difference(published_files.begin(),published_files.end(),original_files.begin(),original_files.end(),
+        std::back_inserter(added_files));
+    check(added_files.size()==1,"cache loss fixture needs one file from the new sealed generation");
+    const auto lost_generation=adaptive_cold.cache_generations.front();
     const auto verify_adaptive=[&](CompiledQuery query,const char *name) {
         check(query.native_job && query.native_job->source_plan_selected && query.result_action_factory,
             "force-applied cache AQE must lower an actual prepared Result action");
@@ -1713,6 +1728,23 @@ void native_disk_cache_reads(const Directory &directory) {
     };
     verify_adaptive(std::move(adaptive_cold),"aqe-cold");
     verify_adaptive(std::move(adaptive_warm),"aqe-warm");
+
+    auto loss=compile(changed,false,true);
+    check(jobs.fills==2 && loss.cache_generations.size()==1 && loss.cache_generations.front()==lost_generation &&
+        fs::remove(added_files.front()),"cache loss fixture must remove a selected warm cache file");
+    bool classified=false;
+    try { verify_adaptive(std::move(loss),"aqe-cache-loss"); }
+    catch (const CachePartitionUnavailable &error) {
+        classified=error.dispatched && error.generation==lost_generation->identity() && error.partition==0;
+    }
+    check(classified && lost_generation->retired() && !lost_generation->statistics() &&
+        !cold.cache_generations.front()->retired(),
+        "failed cache read must retire only the exact generation");
+    auto repaired=compile(changed,false,true);
+    check(jobs.fills==3 && repaired.cache_generations.size()==1 &&
+        repaired.cache_generations.front()->identity()!=lost_generation->identity(),
+        "the same snapshot must fill a new cache generation after a loss");
+    verify_adaptive(std::move(repaired),"aqe-cache-refilled");
 }
 void copied_limit_execution(const Directory &directory) {
     std::vector<Built> plans;
