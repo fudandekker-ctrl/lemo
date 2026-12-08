@@ -1908,6 +1908,7 @@ struct CoalescedDriverFacts {
     bool result_has_left_broadcast=false;
     bool result_has_shuffled_hash=false;
     bool result_has_right_outer_build_right=false;
+    bool result_has_skew_cross=false;
     bool result_has_sort_aggregate=false;
     size_t broadcast_rejections=0;
     std::exception_ptr error;
@@ -1953,6 +1954,10 @@ public:
         facts_->result_has_right_outer_build_right=record->stage()->plan()->exists([&](const auto &node) {
             const auto join=access.cast<const e::joins::ShuffledHashJoinExec>(node);
             return join && join->build_side()==c::BuildRight && access.cast<const c::RightOuter>(join->join_type());
+        });
+        facts_->result_has_skew_cross=record->stage()->plan()->exists([&](const auto &node) {
+            const auto join=access.cast<const e::joins::ShuffledHashJoinExec>(node);
+            return join && join->is_skew_join() && access.cast<const c::Cross>(join->join_type());
         });
         facts_->result_has_sort_aggregate=record->stage()->plan()->exists([&](const auto &node) {
             return bool(access.cast<const e::aggregate::SortAggregateExec>(node));
@@ -3650,6 +3655,25 @@ void source_result_driver(const Directory &directory,const TableDefinition &fixe
     factory={};execution.reset();heap.collect();check(runtime_probe.expired(),"source Result factory/driver roots must release their Session Runtime");
 }
 
+// The bound SQL fixture represents equi CROSS JOIN as Inner. Inject the
+// explicit Catalyst Cross type through the Session's normal optimizer hook.
+class ExplicitCrossJoinFixture final : public c::Rule<c::LogicalPlan> {
+    friend struct c::NodeFactory<ExplicitCrossJoinFixture>;
+    struct GCArgs { std::string name; };
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {"test.ExplicitCrossJoinFixture"}; }
+public:
+    ExplicitCrossJoinFixture(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access,std::move(args.name),true) {}
+    Ptr apply(const Ptr &plan) const override {
+        return plan->transform_up([](const Ptr &node) -> std::optional<Ptr> {
+            auto access=e::CurrentAccess::get();
+            const auto join=access.cast<const c::Join>(node);
+            if (!join || !join->condition() || !access.cast<const c::Inner>(join->join_type())) return {};
+            return make<c::Join>(join->left(),join->right(),make<c::Cross>(),join->condition(),join->hint());
+        });
+    }
+};
+
 void source_shuffle_join_replan(const Directory &directory,const std::vector<Endpoint> &workers) {
     DuckDBExecutor oracle((directory.path/"skew-join-oracle").string());
     const auto lhs=directory.path/"skew-join-left.parquet",rhs=directory.path/"skew-join-right.parquet";
@@ -3670,10 +3694,11 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
         sql_string(outer_rhs.string())+" (FORMAT PARQUET)");
     const auto outer_left=discover_parquet_table({outer_lhs});
     const auto outer_right=discover_parquet_table({outer_rhs});
-    enum class Scenario { Disabled, Installed, Rejected, LostBlock, DynamicOff, DynamicHash, DynamicRight };
+    enum class Scenario { Disabled, Installed, Rejected, LostBlock, DynamicOff, DynamicHash, DynamicRight, Cross };
     for (const auto scenario : {Scenario::Disabled,Scenario::Installed,Scenario::Rejected,Scenario::LostBlock,
-            Scenario::DynamicOff,Scenario::DynamicHash,Scenario::DynamicRight}) {
-        const bool installed=scenario==Scenario::Installed || scenario==Scenario::LostBlock;
+            Scenario::DynamicOff,Scenario::DynamicHash,Scenario::DynamicRight,Scenario::Cross}) {
+        const bool cross=scenario==Scenario::Cross;
+        const bool installed=scenario==Scenario::Installed || scenario==Scenario::LostBlock || cross;
         const bool dynamic_right=scenario==Scenario::DynamicRight;
         const bool dynamic=scenario==Scenario::DynamicOff || scenario==Scenario::DynamicHash || dynamic_right;
         const bool dynamic_hash=scenario==Scenario::DynamicHash || dynamic_right;
@@ -3689,7 +3714,21 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
         auto runtime=NativePlanningRuntime::create_native_safe();
         auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
             NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
-        NativeReadPlanningApplication application(runtime,context);
+        std::unique_ptr<NativeReadPlanningApplication> application;
+        if (cross) {
+            auto host=std::make_shared<e::PlanningHeapHost>();
+            NativeReadPlanningRoots roots;
+            host->invoke([&](e::PlanningOwnerAccess &access) {
+                auto thread=util::ThreadContext::bind_root();
+                auto experimental=make<sql::ExperimentalMethods>();
+                experimental->set_extra_optimizations({make<ExplicitCrossJoinFixture>()});
+                roots.catalog=access.export_root(make_bound_native_read_catalog(access));
+                roots.hints=access.export_root(access.cast<const c::HintErrorHandler>(make<Hints>()));
+                roots.experimental=access.export_root(experimental);
+                roots.diagnostics=access.export_root(make_native_read_log_diagnostics(access));
+            });
+            application=std::make_unique<NativeReadPlanningApplication>(runtime,context,host,std::move(roots));
+        } else application=std::make_unique<NativeReadPlanningApplication>(runtime,context);
         auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
         conf->set_conf_string("spark.sql.shuffle.partitions","4");
         conf->set_conf_string("spark.sql.autoBroadcastJoinThreshold","-1");
@@ -3721,7 +3760,7 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
         }
         test::query_outputs(query,{{"left_value",left_value},
             {"right_value",test::query_column(query,2,"value")}});
-        auto execution=application.compile(query,{{"skew_left",left_input},{"skew_right",right_input}},conf,[&](e::PlanningOwnerAccess &) {
+        auto execution=application->compile(query,{{"skew_left",left_input},{"skew_right",right_input}},conf,[&](e::PlanningOwnerAccess &) {
             NativeReadPlanningConfiguration value;
             value.source_coalesced_aqe=true;
             auto &join=value.session.planner.join_selection.join_selection;
@@ -3731,12 +3770,16 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
             join.auto_broadcast_join_threshold=-1;join.num_shuffle_partitions=4;
             value.session.preparations.requirements.num_shuffle_partitions=4;
             value.session.preparations.requirements.default_num_shuffle_partitions=4;
-            value.decorate_source_revision=[facts,dynamic](NativeAdaptiveRevisionDriverFactory next) {
-                return [facts,dynamic,next=std::move(next)](e::PlanningOwnerAccess &access,auto controller,auto base) {
+            value.decorate_source_revision=[facts,dynamic,cross](NativeAdaptiveRevisionDriverFactory next) {
+                return [facts,dynamic,cross,next=std::move(next)](e::PlanningOwnerAccess &access,auto controller,auto base) {
                     facts->result_stage=base->plan().result_stage;
                     if (dynamic) check(controller->input_plan()->exists([&](const auto &node) {
                         return bool(access.cast<const e::joins::SortMergeJoinExec>(node));
                     }),"dynamic Join must begin with an actual SortMergeJoin");
+                    if (cross) check(controller->input_plan()->exists([&](const auto &node) {
+                        const auto join=access.cast<const e::joins::ShuffledHashJoinExec>(node);
+                        return join && access.cast<const c::Cross>(join->join_type());
+                    }),"CROSS fixture must begin with an explicit Cross SHJ");
                     return std::make_unique<RecordedCoalescedRevision>(access,controller,std::move(base),facts,next);
                 };
             };
@@ -3829,6 +3872,8 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
             "source Skew Join must honor its rule and installation receipt");
         if (scenario==Scenario::Rejected) check(facts->proposals==1 && facts->installed==0,
             "source Skew Join rejection must keep the original graph");
+        if (cross) check(facts->result_has_skew_cross,
+            "CROSS fixture must submit the explicit Cross SHJ with skew reads");
         if (!installed) continue;
         const auto &plan=facts->admitted->plan();
         const auto terminal=std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &value) {

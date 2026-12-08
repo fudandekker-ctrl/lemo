@@ -193,10 +193,10 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
                             });
                     };
                     if (join!=terminal_source_skew_join(access,candidate) || !supported_read(left) || !supported_read(right) ||
-                            !access.cast<const c::Inner>(join->join_type()) ||
+                            !access.cast<const c::InnerLike>(join->join_type()) ||
                             join->left_keys().size()!=1 || join->right_keys().size()!=1 ||
                             (!left->has_skewed_partition() && !right->has_skewed_partition()))
-                        throw e::UnsupportedQueryExecutionPath("native source skew replay requires a terminal single-key Inner SHJ");
+                        throw e::UnsupportedQueryExecutionPath("native source skew replay requires a terminal single-key Inner/Cross SHJ");
                     // Compile the same local Join against the ordinary cut.
                     // Prefix replay must certify and install the selected pair layout.
                     result=join->with_skew_join_children(children.at(0),children.at(1),false);
