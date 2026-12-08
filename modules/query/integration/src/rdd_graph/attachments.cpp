@@ -35,7 +35,10 @@ std::vector<NativeBroadcastPartitionPruning> broadcast_partition_pruning(
     std::vector<size_t> consumers(inputs.lineage.size(), 0);
     for (const auto &region : inputs.lineage)
         for (auto parent : region.parents) ++consumers.at(parent);
-    for (size_t i = 0; i < inputs.lineage.size() && result.size() < 16; ++i) {
+    // Each source scan can bind only its one manifest identity field, even
+    // when several direct equi keys qualify. Budget scans, not alternatives.
+    size_t eligible_scans = 0;
+    for (size_t i = 0; i < inputs.lineage.size() && eligible_scans < 16; ++i) {
         const auto &region = inputs.lineage[i];
         const auto join = access.cast<const NativeBroadcastJoinPlanningRDD>(region.boundary);
         if (!join || region.root != region.boundary || join->is_nested_loop() || join->has_computed_keys()) continue;
@@ -126,7 +129,7 @@ std::vector<NativeBroadcastPartitionPruning> broadcast_partition_pruning(
                     });
             })) continue;
         std::set<uint32_t> emitted_fields;
-        for (size_t key_index = 0; key_index < probe_keys.size() && result.size() < 16; ++key_index) {
+        for (size_t key_index = 0; key_index < probe_keys.size(); ++key_index) {
             const auto probe_key = probe_output.at(probe_keys[key_index])->expr_id();
             const auto column = std::find_if(source_output.begin(), source_output.end(),
                 [&](const auto &attr) { return attr->expr_id() == probe_key; });
@@ -139,6 +142,7 @@ std::vector<NativeBroadcastPartitionPruning> broadcast_partition_pruning(
             result.push_back({*source->input()->definition().snapshot, key.id, producer->id, build_port,
                 build_column, target->first, target->second, broadcast->exchange});
         }
+        if (!emitted_fields.empty()) ++eligible_scans;
     }
     return result;
 }

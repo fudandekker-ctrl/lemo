@@ -480,6 +480,12 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
         comparison_expression(">",left_column("value"),right_column("value"))});
     if(options_join.composite)condition=boolean_expression(ExpressionKind::And,{condition,comparison_expression(options_join.nested?"<":"=",
         left_column("value"),right_column("value"))});
+    if (options_join.composite && options_join.partition_pruning)
+        for (size_t column = 2; column < left.schema.size(); ++column) {
+            const auto &name = left.schema[column].name;
+            condition = boolean_expression(ExpressionKind::And,
+                {condition, comparison_expression("=", left_column(name), right_column(name))});
+        }
     if(options_join.residual)condition=boolean_expression(ExpressionKind::And,{condition,comparison_expression("<",
         left_column(options_join.composite?"key":"value"),right_column("value"))});
     if(options_join.all_fail)condition=boolean_expression(ExpressionKind::And,{condition,
@@ -1701,6 +1707,18 @@ void run_left_join(const Directory &directory,unsigned existence=0,bool broadcas
         }
         check(composite_candidates[0].field != composite_candidates[1].field,
             "composite DPP must emit distinct source fields");
+        const auto wide_file = directory.path/"wide-prune-keys.parquet";
+        std::string wide_query = "SELECT i::BIGINT AS key,(i+100)::BIGINT AS value";
+        for (unsigned key = 2; key < 17; ++key)
+            wide_query += ",(i+" + std::to_string(key) + ")::BIGINT AS k" + std::to_string(key);
+        oracle.query("COPY ("+wide_query+" FROM range(1,4) t(i)) TO "+
+            sql_string(wide_file.string())+" (FORMAT PARQUET)");
+        const auto wide_build = discover_parquet_table({wide_file});
+        auto wide_probe = wide_build;
+        wide_probe.snapshot = probe.snapshot;
+        const auto wide = compile_join(wide_probe, wide_build, true, options);
+        check(wide.execution.partition_pruning.size() == wide_probe.schema.size(),
+            "a single scan must offer all 17 equi fields to its manifest selector");
         options.composite = false;
         options.existence = 1;
         const auto semi = compile_join(probe, right, true, options);
