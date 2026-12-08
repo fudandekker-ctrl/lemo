@@ -1061,11 +1061,12 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
                         const auto keys = pruning->build_keys();
                         const auto &indices = pruning->broadcast_key_indices();
                         require(pruning->resolved() && !pruning->only_in_broadcast() && key &&
-                            key->data_type() == duckdb::LogicalType::BIGINT && keys.size() == 1 &&
+                            (key->data_type() == duckdb::LogicalType::INTEGER ||
+                                key->data_type() == duckdb::LogicalType::BIGINT) && keys.size() == 1 &&
                             indices.size() == 1 && indices.front() == 0 &&
-                            keys.front()->data_type() == duckdb::LogicalType::BIGINT &&
+                            keys.front()->data_type() == key->data_type() &&
                             keys.front()->deterministic() && !c::SubExprUtils::has_outer_references(*pruning->build_plan()),
-                            "native independent DPP requires a single uncorrelated BIGINT key");
+                            "native independent DPP requires matching single uncorrelated INTEGER or BIGINT keys");
                         check_attribute(*key, visible);
                         const auto actual_key = std::find_if(visible.begin(), visible.end(), [&](const auto &attribute) {
                             return attribute->expr_id() == key->expr_id();

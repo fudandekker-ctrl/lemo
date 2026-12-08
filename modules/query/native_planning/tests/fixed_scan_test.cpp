@@ -515,15 +515,13 @@ public:
         return make<c::InSet>(key, c::LiteralValueSet{});
     }
 };
-void fixed_runtime_pruning() {
+void fixed_runtime_pruning(TypeKind key_kind) {
     auto access = c::CurrentAccess::get();
     auto actual = synthetic_table();
     actual.files = {"/fixed/one.parquet", "/fixed/two.parquet", "/fixed/unknown.parquet"};
-    actual.schema.push_back({72, "business_id", {TypeKind::BigInt}, false});
-    const auto field = std::find_if(actual.schema.begin(), actual.schema.end(), [](const auto &column) {
-        return column.type.kind == TypeKind::BigInt;
-    });
-    check(field != actual.schema.end(), "fixed pruning fixture requires a BIGINT field");
+    actual.schema.front().type = {key_kind};
+    actual.schema.push_back({72, "business_id", {key_kind}, false});
+    const auto *field = &actual.schema.front();
     const auto relation = descriptor(actual);
     NativeFixedPartitionCatalog values{{"orders", {field->id, *actual.snapshot,
         {{"file:///fixed/one.parquet", 1}, {"file:///fixed/two.parquet", 2}}}}};
@@ -535,7 +533,13 @@ void fixed_runtime_pruning() {
     const auto refs = scan->filter_attributes();
     check(refs.size() == 1 && refs[0]->field_names() == std::vector<std::string>{field->name},
         "fixed scan must advertise only its pinned integer partition field");
-    auto key = make<c::connector::LiteralValue>(duckdb::Value::BIGINT(2), c::AnnotatedType(duckdb::LogicalType::BIGINT));
+    const bool integer = key_kind == TypeKind::Integer;
+    const auto supported = integer ? duckdb::Value::INTEGER(2) : duckdb::Value::BIGINT(2);
+    const auto wrong = integer ? duckdb::Value::BIGINT(2) : duckdb::Value::INTEGER(2);
+    auto wrong_key = make<c::connector::LiteralValue>(wrong, c::AnnotatedType(wrong.type()));
+    other->filter({make<c::connector::filter::PredicateValue>("IN",
+        c::connector::Expression::Children{refs[0], wrong_key})});
+    auto key = make<c::connector::LiteralValue>(supported, c::AnnotatedType(supported.type()));
     auto predicate = make<c::connector::filter::PredicateValue>("IN", c::connector::Expression::Children{refs[0], key});
     scan->filter({predicate});
     const auto parts = scan->to_batch()->plan_input_partitions();
@@ -562,8 +566,8 @@ void fixed_runtime_pruning() {
         validate_native_optimizer_read_plan(connection, plan, c::OptimizerReadPhase::After);
     };
     validate(make_pruning(false, logical_scan->output().front()));
-    rejects([&] { validate(make_pruning(true, logical_scan->output().front())); }, "single uncorrelated BIGINT key");
-    rejects([&] { validate(make_pruning(false, logical_scan->output()[1])); }, "single uncorrelated BIGINT key");
+    rejects([&] { validate(make_pruning(true, logical_scan->output().front())); }, "matching single uncorrelated INTEGER or BIGINT keys");
+    rejects([&] { validate(make_pruning(false, logical_scan->output()[1])); }, "matching single uncorrelated INTEGER or BIGINT keys");
     const auto business_id = logical_scan->output().back();
     rejects([&] { validate(make_pruning(false, business_id)); }, "not a declared runtime partition field");
     const auto disguised = make<c::AttributeReference>(field->name, business_id->data_type(), business_id->nullable())
@@ -647,13 +651,13 @@ int main(int argc, char **argv) {
         lemo::test::initialize_planner_conf();
         if (argc == 2 && std::string(argv[1]) == "--runtime-pruning") {
             execution::PlanningHeapHost host;
-            host.invoke([](c::PlanningOwnerAccess &) { fixed_pruned_read_domain(); fixed_runtime_pruning(); });
+            host.invoke([](c::PlanningOwnerAccess &) { fixed_pruned_read_domain(); fixed_runtime_pruning(TypeKind::BigInt); fixed_runtime_pruning(TypeKind::Integer); });
             return 0;
         }
         check(argc == 1, "unknown fixed scan test selection");
         real_catalog_and_lifetimes();execution::PlanningHeapHost host;
         host.invoke([](c::PlanningOwnerAccess &access) {
-            fixed_statistics_and_cbo(); fixed_validation(); fixed_pruned_read_domain(); fixed_runtime_pruning(); empty_and_retry(); fixed_replacement_scan(access);
+            fixed_statistics_and_cbo(); fixed_validation(); fixed_pruned_read_domain(); fixed_runtime_pruning(TypeKind::BigInt); fixed_runtime_pruning(TypeKind::Integer); empty_and_retry(); fixed_replacement_scan(access);
         });
         std::cout << "native fixed scan contracts passed\n"; return 0;
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }

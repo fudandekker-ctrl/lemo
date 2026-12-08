@@ -109,6 +109,7 @@ public:
         if (!field || selected_input_) return;
         const auto base = access.local(fields_.get<0>());
         const auto &values = fields_.get<4>().get().at(base->table_name()).values;
+        const auto key_type = decode_duckdb_type(field->type);
         std::set<std::string> excluded;
         for (auto predicate : predicates) {
             if (predicate->name() != "IN") continue;
@@ -120,11 +121,15 @@ public:
             bool supported = true;
             for (size_t i = 1; i < arguments.size(); ++i) {
                 const auto literal = access.cast<const c::connector::Literal>(arguments[i]);
-                if (!literal || literal->value().type() != duckdb::LogicalType::BIGINT) {
+                if (!literal || literal->value().type() != key_type) {
                     supported = false;
                     break;
                 }
-                if (!literal->value().IsNull()) keys.insert(literal->value().GetValue<int64_t>());
+                if (!literal->value().IsNull()) {
+                    const auto &value = literal->value();
+                    keys.insert(key_type == duckdb::LogicalType::INTEGER ? value.GetValue<int32_t>() :
+                        value.GetValue<int64_t>());
+                }
             }
             if (!supported) continue;
             for (const auto &range : base->ranges()) {
@@ -205,7 +210,8 @@ private:
         if (witness.table_id != snapshot.table_id || witness.catalog_revision != snapshot.catalog_revision ||
             witness.metadata_uri != snapshot.metadata_uri || witness.snapshot_id != snapshot.snapshot_id) return nullptr;
         const auto field = std::find_if(definition.schema.begin(), definition.schema.end(), [&](const auto &entry) {
-            return entry.id == selected->second.field_id && entry.type.kind == TypeKind::BigInt;
+            return entry.id == selected->second.field_id &&
+                (entry.type.kind == TypeKind::Integer || entry.type.kind == TypeKind::BigInt);
         });
         return field == definition.schema.end() ? nullptr : &*field;
     }
