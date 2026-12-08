@@ -1910,6 +1910,7 @@ struct CoalescedDriverFacts {
     bool result_has_semi_broadcast=false;
     bool result_has_anti_broadcast=false;
     bool result_has_shuffled_hash=false;
+    bool result_has_left_outer_build_left=false;
     bool result_has_right_outer_build_right=false;
     bool result_has_skew_cross=false;
     bool result_has_sorted_skew_merge=false;
@@ -1966,6 +1967,10 @@ public:
         });
         facts_->result_has_shuffled_hash=record->stage()->plan()->exists([&](const auto &node) {
             return bool(access.cast<const e::joins::ShuffledHashJoinExec>(node));
+        });
+        facts_->result_has_left_outer_build_left=record->stage()->plan()->exists([&](const auto &node) {
+            const auto join=access.cast<const e::joins::ShuffledHashJoinExec>(node);
+            return join && join->build_side()==c::BuildLeft && access.cast<const c::LeftOuter>(join->join_type());
         });
         facts_->result_has_right_outer_build_right=record->stage()->plan()->exists([&](const auto &node) {
             const auto join=access.cast<const e::joins::ShuffledHashJoinExec>(node);
@@ -3772,10 +3777,10 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
         sql_string(outer_rhs.string())+" (FORMAT PARQUET)");
     const auto outer_left=discover_parquet_table({outer_lhs});
     const auto outer_right=discover_parquet_table({outer_rhs});
-    enum class Scenario { Disabled, Installed, Rejected, LostBlock, DynamicOff, DynamicHash, DynamicRight, Cross, SkewLeftOuter, SkewRightOuter, SkewMerge };
+    enum class Scenario { Disabled, Installed, Rejected, LostBlock, DynamicOff, DynamicHash, DynamicRight, Cross, SkewLeftOuter, SkewRightOuter, SkewMerge, DynamicLeft };
     for (const auto scenario : {Scenario::Disabled,Scenario::Installed,Scenario::Rejected,Scenario::LostBlock,
             Scenario::DynamicOff,Scenario::DynamicHash,Scenario::DynamicRight,Scenario::Cross,
-            Scenario::SkewLeftOuter,Scenario::SkewRightOuter,Scenario::SkewMerge}) {
+            Scenario::SkewLeftOuter,Scenario::SkewRightOuter,Scenario::SkewMerge,Scenario::DynamicLeft}) {
         const bool cross=scenario==Scenario::Cross;
         const bool skew_left_outer=scenario==Scenario::SkewLeftOuter;
         const bool skew_right_outer=scenario==Scenario::SkewRightOuter;
@@ -3783,13 +3788,16 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
         const bool skew_merge=scenario==Scenario::SkewMerge;
         const bool installed=scenario==Scenario::Installed || scenario==Scenario::LostBlock || cross || skew_outer || skew_merge;
         const bool dynamic_right=scenario==Scenario::DynamicRight;
-        const bool dynamic=scenario==Scenario::DynamicOff || scenario==Scenario::DynamicHash || dynamic_right;
-        const bool dynamic_hash=scenario==Scenario::DynamicHash || dynamic_right;
-        const auto &left_input=dynamic_right?outer_left:left;
-        const auto &right_input=dynamic_right?outer_right:right;
-        const auto expected=dynamic_right?
-            "SELECT l.value,r.value FROM read_parquet("+sql_string(outer_lhs.string())+") l RIGHT JOIN read_parquet("+
-                sql_string(outer_rhs.string())+") r ON l.key=r.key":
+        const bool dynamic_left=scenario==Scenario::DynamicLeft;
+        const bool dynamic_outer=dynamic_left || dynamic_right;
+        const bool dynamic=scenario==Scenario::DynamicOff || scenario==Scenario::DynamicHash || dynamic_outer;
+        const bool dynamic_hash=scenario==Scenario::DynamicHash || dynamic_outer;
+        const auto &left_input=dynamic_left?outer_right:dynamic_right?outer_left:left;
+        const auto &right_input=dynamic_left?outer_left:dynamic_right?outer_right:right;
+        const auto expected=dynamic_outer?
+            "SELECT l.value,r.value FROM read_parquet("+sql_string((dynamic_left?outer_rhs:outer_lhs).string())+
+                ") l "+(dynamic_left?"LEFT":"RIGHT")+" JOIN read_parquet("+
+                sql_string((dynamic_left?outer_lhs:outer_rhs).string())+") r ON l.key=r.key":
             "SELECT l.value,r.value FROM "+repeated_scan(lhs)+" l "+
                 (skew_left_outer?"LEFT JOIN ":skew_right_outer?"RIGHT JOIN ":"JOIN ")+repeated_scan(rhs)+
                 " r ON l.key=r.key"+(skew_outer?" AND l.value>r.value":"");
@@ -3811,7 +3819,7 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
         conf->set_conf_string("spark.sql.adaptive.skewJoin.enabled",dynamic || scenario==Scenario::Disabled?"false":"true");
         if (dynamic) {
             conf->set_conf_string("spark.sql.adaptive.nonEmptyPartitionRatioForBroadcastJoin","0");
-            conf->set_conf_string("spark.sql.adaptive.maxShuffledHashJoinLocalMapThreshold",dynamic_right?"4096":dynamic_hash?"64MB":"0");
+            conf->set_conf_string("spark.sql.adaptive.maxShuffledHashJoinLocalMapThreshold",dynamic_outer?"4096":dynamic_hash?"64MB":"0");
         }
         conf->set_conf_string("spark.sql.adaptive.skewJoin.skewedPartitionThresholdInBytes","1");
         conf->set_conf_string("spark.sql.adaptive.advisoryPartitionSizeInBytes","1");
@@ -3824,7 +3832,7 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
         auto condition=comparison_expression("=",test::query_column(query,1,"key"),test::query_column(query,2,"key"));
         if (skew_outer) condition=boolean_expression(ExpressionKind::And,{condition,
             comparison_expression(">",test::query_column(query,1,"value"),test::query_column(query,2,"value"))});
-        block.joins.push_back({0,1,2,skew_left_outer?NativeJoinKind::Left:
+        block.joins.push_back({0,1,2,(skew_left_outer || dynamic_left)?NativeJoinKind::Left:
             (dynamic_right || skew_right_outer)?NativeJoinKind::Right:NativeJoinKind::Inner,condition});
         block.join_root=3;
         const auto value=[&](uint32_t side,bool null_extended) {
@@ -3835,7 +3843,7 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
             return Expression(std::make_shared<const BoundExpression>(std::move(nullable)));
         };
         test::query_outputs(query,{{"left_value",value(1,dynamic_right || skew_right_outer)},
-            {"right_value",value(2,skew_left_outer)}});
+            {"right_value",value(2,skew_left_outer || dynamic_left)}});
         auto execution=application->compile(query,{{"skew_left",left_input},{"skew_right",right_input}},conf,[&](e::PlanningOwnerAccess &) {
             NativeReadPlanningConfiguration value;
             value.source_coalesced_aqe=true;
@@ -3861,7 +3869,7 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
             };
             return value;
         },{p::PlanId(710+int(scenario)),0},p::SessionId(720+int(scenario)),[] {},block.output_schema);
-        const bool lose_block=scenario==Scenario::LostBlock || dynamic_right || skew_outer || skew_merge;
+        const bool lose_block=scenario==Scenario::LostBlock || dynamic_outer || skew_outer || skew_merge;
         std::optional<TaskIdentity> removed;
         SchedulingHooks hooks;
         hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &consumer) {
@@ -3933,7 +3941,7 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
             check(facts->result_has_shuffled_hash==dynamic_hash &&
                     facts->graph_installations.size()==size_t(dynamic_hash) && facts->submitted==1,
                 "published MapStats must drive the selected native Join strategy");
-            if (dynamic_right) {
+            if (dynamic_outer) {
                 bool qualifying=false, oversized=false;
                 for (const auto &generation : facts->generations) {
                     uint64_t largest=0;
@@ -3942,9 +3950,9 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
                     qualifying |= largest>0 && largest<=4096;
                     oversized |= largest>4096;
                 }
-                check(qualifying && oversized,"dynamic RightOuter requires one small and one oversized Shuffle input");
-                check(facts->result_has_right_outer_build_right,
-                    "dynamic RightOuter must install BuildRight");
+                check(qualifying && oversized,"dynamic Outer requires one small and one oversized Shuffle input");
+                check(dynamic_left ? facts->result_has_left_outer_build_left : facts->result_has_right_outer_build_right,
+                    "dynamic Outer must install a SHJ built on its preserved side");
             }
             continue;
         }

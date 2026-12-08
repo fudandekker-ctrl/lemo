@@ -1921,6 +1921,8 @@ MapRange 和分块 Join 通过[现有 Master offer 路径](../design/master.md#s
 
 动态 Join 为普通 RightOuter 选择 BuildRight 时，原生执行接收同一 reducer 的两侧完整输入，由现有 DuckDB RIGHT Join 产生匹配和未匹配行。Spark 的 ShuffledHashJoinExec 对保留侧为 build 的 RightOuter 使用额外未匹配行输出并清空输出排序，Lemo 沿用原右侧分区属性与空排序声明。RDD 与双 Worker 对照夹具已增加源码断言。无 hint 的场景从实际 SMJ 起步，以发布的逐桶大小区分两侧，检查安装 RightOuter BuildRight、删除实际消费的选中块后的失效修复，以及包含未匹配右行的结果袋。未编译或运行。 [Spark ShuffledHashJoinExec](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/ShuffledHashJoinExec.scala#L113)
 
+对称的 LeftOuter 夹具交换两侧输入，使左侧低于动态 SHJ 阈值，并从实际 SMJ 起步。断言安装 LeftOuter BuildLeft，保留无匹配键和 NULL 键的左行，删除已选块后仅补算该 mapper，并对照独立结果袋。Spark 两种保留侧 build 共用未匹配行处理。未编译或运行。 [Spark SHJ 保留侧 build](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/ShuffledHashJoinExec.scala#L110) · [Spark 动态 SHJ 用例](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala#L2153)
+
 ### DPP 与缓存 QueryStage 的生产消费者
 
 DPP 已有逻辑插入、普通与自适应物理改写，以及 DynamicPruningExpression 子表达式的本地编译。V2 物理计划将顶层动态裁剪谓词放入 [BatchScanExec](../../modules/query/execution/src/datasources/v2/batch_scan_exec.cpp)，业务过滤仍由 FilterExec 消费。扫描通过已有准备链读取完成的子查询成员，向声明 SupportsRuntimeV2Filtering 的 connector 下推字段或嵌套字段上的 IN，再调用 toBatch 重新规划输入。未准备的子查询拒绝执行，恒真裁剪沿用原输入，分区规划失败可重试并保留原 Batch 身份。计划比较沿 Spark 的谓词合取规范化处理，消除谓词次序和恒真标记对比较的影响。未接入的存储分区 Join 与报告排序分支仍按原边界拒绝。
