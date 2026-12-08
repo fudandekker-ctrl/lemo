@@ -987,9 +987,21 @@ int main() {
             const auto decoded = decode_plan(wire,"cache-plan");
             require(decoded.stages.front().tasks.front().inputs.front().cache==input.cache &&
                 encode_plan(decoded,"cache-plan")==wire,"cache partition reference lost its wire identity");
+            auto mapped = cached;
+            mapped.stages.front().tasks.front().inputs.front().parquet_read_schema =
+                native_plan.stages.front().native_fragment->sources.front().schema;
+            bool mapping_rejected = false;
+            try { (void)validate_plan(mapped); }
+            catch (const std::invalid_argument &) { mapping_rejected = true; }
+            require(mapping_rejected,"cache source accepted a foreign Parquet field mapping");
             std::shared_ptr<const ExecutionPlanValidation> definition;
             PlanValidationReuse reuse;
             validate_plan_reusing(cached,{},definition,reuse);
+            mapping_rejected = false;
+            std::shared_ptr<const ExecutionPlanValidation> mapped_definition;
+            try { (void)validate_plan_reusing(mapped,definition,mapped_definition,reuse); }
+            catch (const std::invalid_argument &) { mapping_rejected = true; }
+            require(mapping_rejected,"cache source reused a proof with a foreign Parquet field mapping");
             ++input.cache->partition;
             require(!execution_plan_matches_validation(cached,definition),
                 "cached partition changes must invalidate the plan proof");
@@ -998,18 +1010,8 @@ int main() {
             const auto worker_root = root/"cache-loss-worker";
             WorkerServer cache_worker({"127.0.0.1",0},"127.0.0.1",worker_root);
             cache_worker.start();
-            cache_worker.set_cluster_registration("");
-            const auto endpoint = cache_worker.endpoint();
-            ClusterRegistry registry(60000,500,[](const Endpoint &worker,const std::string &incarnation) {
-                auto inventory = NetworkClient(worker,500).inventory(incarnation);
-                inventory.task_status_protocol = 0;
-                return inventory;
-            });
-            const auto registration = registry.register_worker(cache_worker.worker_id(),cache_worker.incarnation(),endpoint);
-            cache_worker.set_cluster_registration(registration,cache_worker.begin_cluster_registration());
-            auto inventory = cache_worker.inventory_value();
-            inventory.task_status_protocol = 0;
-            registry.heartbeat_report(cache_worker.worker_id(),cache_worker.incarnation(),registration,std::move(inventory));
+            ClusterRegistry registry(60000,500,test::polling_worker_inventory);
+            test::install_polling_worker_registration(registry,cache_worker);
             auto scheduler = std::make_shared<TaskSchedulerImpl>();
             ExecutionPlan scan;
             scan.partition_count = 1;
@@ -1023,6 +1025,8 @@ int main() {
             test::MetadataCoordinator fill(root/"cache-loss-fill",{},registry.scheduling(),scheduler);
             require(fill.execute_cache_fill(make_plan_snapshot(scan,fill.query_id()),*cache),
                 "cache-loss fixture could not seal its partition");
+            require(cache->storage_schema()==stage_output_schema(stage),
+                "cache generation did not seal the native output schema");
             auto &input = stage.tasks.front().inputs.front();
             input.uri.clear();
             input.cache = CachedPartitionRef{cache->identity(),0};
@@ -1052,7 +1056,7 @@ int main() {
             catch (const CachePartitionUnavailable &error) {
                 classified = error.dispatched && error.generation==cache->identity() && error.partition==0;
             }
-            require(classified && cache->retired() && !cache->statistics() && !cache->partition(0),
+            require(classified && cache->retired() && !cache->statistics() && !cache->partition(0) && !cache->storage_schema(),
                 "lost cache partition did not retire its exact sealed generation before retry exhaustion");
             require(cache->release(),"retired cache generation retained its Worker registration");
         }

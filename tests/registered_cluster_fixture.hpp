@@ -4,6 +4,7 @@
 #include "lemo/master/task_scheduler.hpp"
 #include "lemo/cluster/registry.hpp"
 #include "lemo/worker/client.hpp"
+#include "lemo/worker/server.hpp"
 #include "lemo/transport/server.hpp"
 #include "lemo/protocol/worker_wire.hpp"
 #include <transport.grpc.pb.h>
@@ -16,20 +17,28 @@
 #include <map>
 
 namespace lemo::test {
+inline WorkerInventory polling_worker_inventory(const Endpoint &endpoint,const std::string &incarnation) {
+    auto inventory = NetworkClient(endpoint,500).inventory(incarnation);
+    inventory.task_status_protocol = 0;
+    return inventory;
+}
+
+inline void install_polling_worker_registration(ClusterRegistry &registry,WorkerServer &worker) {
+    worker.set_cluster_registration("");
+    const auto sequence = worker.begin_cluster_registration();
+    const auto registration = registry.register_worker(worker.worker_id(),worker.incarnation(),worker.endpoint());
+    worker.set_cluster_registration(registration,sequence);
+    registry.heartbeat_report(worker.worker_id(),worker.incarnation(),registration,
+        polling_worker_inventory(worker.endpoint(),worker.incarnation()));
+}
+
 // Test-only membership host for in-process and fault-injected Workers. Production
 // queries receive the resident master's Registry hooks, never an endpoint list.
 class RegisteredWorkers {
 public:
     std::shared_ptr<TaskSchedulerImpl> scheduler() const { return scheduler_; }
     explicit RegisteredWorkers(std::vector<Endpoint> endpoints)
-        : endpoints_(std::move(endpoints)), registry_(1000, 500, [](const Endpoint &endpoint, const std::string &incarnation) {
-            auto inventory = NetworkClient(endpoint, 500).inventory(incarnation);
-            // This membership-only fixture has no WorkerRegistrationLoop status
-            // transport. Exercise the shared scheduler's supported polling path;
-            // resident service fixtures cover acknowledged status notifications.
-            inventory.task_status_protocol = 0;
-            return inventory;
-        }) {
+        : endpoints_(std::move(endpoints)), registry_(1000, 500, polling_worker_inventory) {
         report();
         heartbeat_ = std::thread([this] {
             std::unique_lock<std::mutex> lock(mutex_);

@@ -669,13 +669,23 @@ struct NetworkCoordinator::Impl {
                         check(generation != cache_generations.end(),"cache input has no live generation binding");
                         check(input.cache->partition < generation->second->partition_count(),
                             "cache partition is outside the bound generation");
+                        const auto schema = generation->second->storage_schema();
                         const auto part = generation->second->partition(input.cache->partition);
-                        if (!part) throw CachePartitionUnavailable(input.cache->generation,input.cache->partition);
+                        if (!schema || !part) throw CachePartitionUnavailable(input.cache->generation,input.cache->partition);
                         const auto index = static_cast<uint32_t>(request.files.size());
+                        const auto port = std::find_if(task.input_ports.begin(), task.input_ports.end(),
+                            [&](const auto &binding) {
+                                return std::find(binding.inputs.begin(), binding.inputs.end(), index) != binding.inputs.end();
+                            });
+                        const auto fragment = task_native_fragment(request.spec);
+                        check(port != task.input_ports.end() && fragment, "cache read has no native port binding");
+                        const auto source = std::find_if(fragment->sources.begin(), fragment->sources.end(),
+                            [&](const auto &binding) { return binding.port == port->port; });
+                        check(source != fragment->sources.end() && source->schema == *schema,
+                            "cache read schema differs from its sealed generation");
                         request.input_sha256.emplace(index,part->fingerprint.sha256);
                         request.spec.inputs.push_back({fs::path("/network") /
                             ("input-" + std::to_string(index) + ".parquet"),part->fingerprint.bytes});
-                        request.spec.inputs.back().parquet_read_schema = input.parquet_read_schema;
                         request.files.push_back(part->file);
                         continue;
                     }

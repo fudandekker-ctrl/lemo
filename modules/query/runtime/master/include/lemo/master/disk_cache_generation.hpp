@@ -1,6 +1,7 @@
 #pragma once
 
 #include "lemo/common/fingerprint.hpp"
+#include "lemo/common/schema.hpp"
 #include "lemo/protocol/remote_task.hpp"
 #include <memory>
 #include <optional>
@@ -35,6 +36,8 @@ public:
     uint32_t partition_count() const;
     // Complete selected partition files, measured in stored Parquet bytes.
     std::optional<Statistics> statistics() const;
+    // Exact physical schema of the cached Result, including storage names.
+    std::optional<Schema> storage_schema() const;
     bool retired() const noexcept;
     // Refuse new reads immediately. A false return retains unfinished Worker
     // release obligations so the lifecycle owner can retry.

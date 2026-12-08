@@ -1729,7 +1729,7 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                 require(unsigned(input.producer.has_value()) + unsigned(!input.uri.empty()) +
                     unsigned(input.empty) + unsigned(input.cache.has_value()) == 1, "input needs exactly one source");
                 if (input.cache) require(port.kind == PartitionReadKind::Source && input.cache->generation &&
-                    input.cache->partition < 4096 && !input.shuffle && !input.range,
+                    input.cache->partition < 4096 && !input.shuffle && !input.range && input.parquet_read_schema.empty(),
                     "invalid cache partition source");
                 if (input.shuffle) (void)shared_domains.check(input);
                 if (input.range) require(!input.producer && !input.empty && input.range->begin < input.range->end &&

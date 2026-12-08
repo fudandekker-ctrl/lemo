@@ -2053,8 +2053,13 @@ void run(const Directory &directory,bool hash,bool round_robin=false) {
         std::reverse(final->tasks.begin(),final->tasks.end());
         check(final->tasks.front().partition_id.value_or(final->tasks.front().id)!=0,
             "cache fixture must distinguish the Result position from source partition identity");
+        WorkerServer cache_worker({"127.0.0.1",0},"127.0.0.1",directory.path/"cache-fill-worker");
+        cache_worker.start();
+        ClusterRegistry cache_registry(60000,500,test::polling_worker_inventory);
+        test::install_polling_worker_registration(cache_registry,cache_worker);
+        test::MetadataCoordinator coordinator(directory.path/"cache-fill",{},cache_registry.scheduling(),
+            std::make_shared<TaskSchedulerImpl>());
         DiskCacheGeneration cache(uint32_t(final->tasks.size()));
-        test::RegisteredCoordinator coordinator(directory.path/"cache-fill",workers);
         const auto definition = make_plan_snapshot(query,coordinator.query_id());
         DiskCacheGeneration wrong_domain(0);
         check(!cache.statistics() && !coordinator.execute_cache_fill(definition,wrong_domain) &&
@@ -2090,6 +2095,8 @@ void run(const Directory &directory,bool hash,bool round_robin=false) {
         const auto statistics = cache.statistics();
         check(statistics && statistics->bytes==stored_bytes && statistics->rows==oracle.query(expected).rows,
             "cache statistics differ from the published files or the independent expected row count");
+        check(cache.storage_schema()==stage_output_schema(*final,query.result_port),
+            "cache schema differs from the output of the sealed native Result");
         check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
             "(SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
             "cache fill changed the selected result bag");

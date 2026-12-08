@@ -1922,6 +1922,8 @@ Master 的磁盘缓存填充入口复用普通执行图和 OutputTracker，按�
 
 协调器收到已派发 Task 的绑定缓存读失败后，关闭对应封存世代的 Master 分区引用和统计，使后续消费者无法再次采用该世代。派发前读取不到世代只触发当前查询回退，仍在进行的填充可以继续发布。关闭只修改逻辑可见状态，Worker 释放仍交给缓存世代的持有者处理。源码夹具在同一 Worker 登记期内检查封存后的结果袋，并在删除缓存文件后检查读失败类型和世代退役。尚未编译或运行。
 
+封存世代还发布实际 Native Result 端口的存储 Schema，热读绑定会核对原生输入端口是否读取同一 Schema，再将带指纹的分区交给 Worker。缓存输入使用文件原有列名和类型，计划校验拒绝外部 Parquet 字段 ID 映射。后续投影按 Spark 的缓存扫描语义从完整缓存输出选择列，存储 Schema 与用户请求的投影分别由各自的算子约束。 [Spark InMemoryTableScanExec](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/columnar/InMemoryTableScanExec.scala)
+
 ### Rebalance 拆分供给下游 Hash Exchange
 
 固定 Spark 4.0.1 的 [AdaptiveSparkPlanExec.newQueryStage](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/AdaptiveSparkPlanExec.scala) 等待子阶段物化后才优化 Exchange 的实际 child。Lemo 沿 prepared AQE 的同一阶段创建路径，接收原 Rebalance 的完整矩形域，通过确定性逐行计算交给单个新 Hash writer。每个已选矩形成为新 writer 的一个 mapper，重新按实际键分桶，旧 producer 保留原 Task-ID 顺序和输出身份。执行计划校验继续拒绝漏读或重叠。保留现有 Shuffle Job、Worker Task 合同和输出恢复 owner。网络夹具额外断言两次实际 Exchange 准备、新 mapper 数、缺矩形拒绝，以及 DuckDB 结果袋一致性。未编译或运行。通用 source replay 和其他非终端消费者仍待接入。

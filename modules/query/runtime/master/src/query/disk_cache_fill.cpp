@@ -30,6 +30,7 @@ struct DiskCacheGeneration::State {
     explicit State(uint32_t count) : partitions(count), id(next_cache_id()) {}
     std::vector<std::optional<Partition>> partitions;
     Statistics statistics;
+    Schema storage_schema;
     const uint64_t id;
     std::vector<Target> retained;
     int timeout_ms = 500;
@@ -56,6 +57,11 @@ uint32_t DiskCacheGeneration::partition_count() const { return static_cast<uint3
 std::optional<DiskCacheGeneration::Statistics> DiskCacheGeneration::statistics() const {
     if (state_->phase.load() != State::Phase::Ready) return {};
     return state_->statistics;
+}
+
+std::optional<Schema> DiskCacheGeneration::storage_schema() const {
+    if (state_->phase.load() != State::Phase::Ready) return {};
+    return state_->storage_schema;
 }
 
 bool DiskCacheGeneration::retired() const noexcept {
@@ -129,6 +135,7 @@ bool DiskCacheFill::publish(const std::vector<SelectedStageOutput> &selected,con
     using Phase = DiskCacheGeneration::State::Phase;
     std::unique_lock<std::mutex> operation(state.operation,std::try_to_lock);
     if (!operation || state.phase.load() != Phase::Filling) return false;
+    auto storage_schema = stage_output_schema(stage_,port_);
     state.timeout_ms = timeout_ms_;
     struct File {
         CacheControlRequest request;
@@ -229,6 +236,7 @@ bool DiskCacheFill::publish(const std::vector<SelectedStageOutput> &selected,con
         return false;
     }
     state.statistics = statistics;
+    state.storage_schema = std::move(storage_schema);
     return true;
 }
 
