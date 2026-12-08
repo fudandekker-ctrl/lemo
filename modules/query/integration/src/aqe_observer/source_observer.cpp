@@ -817,9 +817,8 @@ public:
             certified_rectangular_reads.insert(&*read);
         };
         if (const auto skew_join=terminal_source_skew_join(access,result->plan())) {
-            const auto children=skew_join->children();
-            certify_read(children.at(0),0,PartitionReadKind::PartitionPairs);
-            certify_read(children.at(1),1,PartitionReadKind::PartitionPairs);
+            certify_read(skew_join->left(),0,PartitionReadKind::PartitionPairs);
+            certify_read(skew_join->right(),1,PartitionReadKind::PartitionPairs);
         } else if (source_graph_ && access.local(admitted_result_)!=record) {
             const auto input=terminal_row_local_input(access,result->plan());
             const auto read=access.cast<const aq::AQEShuffleReadExec>(input);
