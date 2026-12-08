@@ -138,7 +138,10 @@ SparkPlan::Ptr OptimizeSkewedJoin::optimize_skew_join(const Ptr &plan) const {
                 return join->with_skew_join_children(left_sort->with_new_children({children->first}),
                     right_sort->with_new_children({children->second}), true);
         } else if (auto join = access.cast<const joins::ShuffledHashJoinExec>(node); join && !join->is_skew_join()) {
-            const bool allow_projection = node == terminal && access.cast<const c::InnerLike>(join->join_type()) &&
+            const auto type = join->join_type();
+            const bool allow_projection = node == terminal &&
+                (access.cast<const c::InnerLike>(type) || access.cast<const c::LeftOuter>(type) ||
+                    access.cast<const c::RightOuter>(type)) &&
                 join->left_keys().size() == 1 && join->right_keys().size() == 1;
             const auto left_input = allow_projection ? OptimizeShuffleWithLocalRead::probe_shuffle_input(join->left()) : join->left();
             const auto right_input = allow_projection ? OptimizeShuffleWithLocalRead::probe_shuffle_input(join->right()) : join->right();

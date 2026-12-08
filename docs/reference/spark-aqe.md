@@ -1905,7 +1905,7 @@ prepared Result 按 [ShuffledRowRDD.compute](https://github.com/apache/spark/blo
 
 LEFT OUTER 只拆左侧，RIGHT OUTER 只拆右侧。每个 Task 读取同一 reducer 的完整非保留侧，Master 在安装时核对这一约束和两侧 mapper 配对的完整覆盖。两种 Join 分别用 fragment 103／104 标明保留侧，均要求 Worker 支持 Task115。Worker 恢复原生 fragment 时核对实际 DuckDB Join 类型。Result 提交仍核对已安装读域，选中块丢失沿原 DAG 恢复。固定 Spark 4.0.1 的实现和测试分别覆盖拆分资格及配对、两种外连接的拆分数量及结果袋。[OptimizeSkewedJoin.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/OptimizeSkewedJoin.scala#L77) · [AdaptiveQueryExecSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala#L766)
 
-Lemo 网络夹具增加两种外连接的场景，检查非保留侧完整读取、反向声明拒绝、残余条件下的未匹配行和选中块恢复。结果袋使用独立 DuckDB SQL 对照。未编译或运行。
+终端单等值键外连接 SHJ 沿用列投影折叠，经原输入端口、schema 和 Hash 契约校验后安装 format103／104。两种外连接可用 `native_aqe_skew_outer_join` 独立运行，检查非保留侧完整读取、反向声明拒绝、残余条件下的未匹配行和选中块恢复。结果袋使用独立 DuckDB SQL 对照。
 
 终端 Inner SMJ 同样按 reducer 和左右 mapper 范围生成配对。Source 保留两侧原局部 Sort，Worker 用现有 ordered Join 契约核对真实 Inner、输入排序键和输出排序，Task116 的 fragment 105 只允许终端配对。固定 Spark 4.0.1 在原两侧 Sort 下替换 Shuffle reader，验证 requirements 后采用候选。[OptimizeSkewedJoin.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/OptimizeSkewedJoin.scala#L178) · [AdaptiveQueryExecSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala#L766)
 
