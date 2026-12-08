@@ -25,8 +25,14 @@ constexpr bool is_terminal_skew_join_format(uint32_t format) {
 constexpr bool is_hash_partition_pair_format(uint32_t format) {
     return format == 27 || is_terminal_skew_join_format(format);
 }
+inline constexpr uint32_t ordered_left_join_lineage_format = 106;
+inline constexpr uint32_t ordered_right_join_lineage_format = 107;
+constexpr bool has_ordered_join_lineage(uint32_t format) {
+    return format == ordered_inner_join_lineage_format ||
+        format == ordered_left_join_lineage_format || format == ordered_right_join_lineage_format;
+}
 constexpr bool is_ordered_join_format(uint32_t format) {
-    return format == ordered_inner_join_lineage_format || format == ordered_mark_join_format ||
+    return has_ordered_join_lineage(format) || format == ordered_mark_join_format ||
         format == ordered_inner_skew_join_format || format == 65 || format == 72 || format == 76 || format == 77 || format == 92 || format == 93;
 }
 // Range actions retain a bounded child computation recipe and optional bounds.

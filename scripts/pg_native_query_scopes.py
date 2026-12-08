@@ -21,6 +21,30 @@ def run_ordered_exists(*, distributed_explain, native_expected, numeric_bag, que
     print('PASS ordered EXISTS with duplicate, NULL and empty inputs', flush=True)
 
 def run_scopes(*, assert_composition, client, distributed_explain, failed, literal, native_expected, native_ordered_expected, numeric_bag, query):
+    correlated_count = (
+        'SELECT a.user_id, (SELECT count(*) FROM business.native_values b '
+        'WHERE (b.user_id=a.user_id AND b.amount=10) OR (b.user_id=a.user_id AND b.amount=11)) '
+        'FROM business.native_values a WHERE a.user_id=1 OR a.user_id=2'
+    )
+    counts = Counter({('1', '2'): 2, ('2', '0'): 1})
+    assert native_expected(correlated_count) == counts
+    assert Counter(map(tuple, query(correlated_count))) == counts
+    print('PASS correlated COUNT with matched and unmatched inputs', flush=True)
+
+    mark_prefix = 'SELECT a.user_id, a.user_id IN (SELECT b.user_id FROM business.'
+    for build, where, expected in (
+        ('native_values', ' WHERE b.user_id=1 OR b.user_id IS NULL',
+         Counter({('1', 't'): 2, (None, None): 1, ('2', None): 1})),
+        ('native_values', ' WHERE b.user_id=1',
+         Counter({('1', 't'): 2, (None, None): 1, ('2', 'f'): 1})),
+        ('native_empty', '',
+         Counter({('1', 'f'): 2, (None, 'f'): 1, ('2', 'f'): 1})),
+    ):
+        mark = (mark_prefix + build + ' b' + where + ') FROM business.native_values a '
+                'WHERE a.user_id IN (1,2) OR a.user_id IS NULL')
+        assert native_expected(mark) == expected
+        assert Counter(map(tuple, query(mark))) == expected
+    print('PASS nullable IN subquery markers with matches, misses, NULLs and empty builds', flush=True)
     # A later scope can hit the same source through a different PG mapping.
     # Reuse must retain occurrence-specific Schema checks, even for an unused
     # mapped column, and an error must not retain preparation-local state.

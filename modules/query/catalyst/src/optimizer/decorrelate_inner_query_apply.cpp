@@ -187,8 +187,29 @@ Result Recursion::run(const Plan &plan,const AttributeSet &parent,bool aggregate
     }
     if(const auto project=CurrentAccess::get().cast<const Project>(plan)){
         auto result=run(project->child(),parent.united(collect_outer(Exprs(project->project_list().begin(),project->project_list().end()))),aggregated,under_set);
-        auto output=replace_named(project->project_list().to_vector(),result.mapping);const auto extra=missing(output,result.conditions).to_seq();output.insert(output.end(),extra.begin(),extra.end());
-        result.plan=[&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, output,result.plan); }();return result;
+        auto output = replace_named(project->project_list().to_vector(), result.mapping);
+        const auto extra = missing(output, result.conditions).to_seq();
+        output.insert(output.end(), extra.begin(), extra.end());
+
+        // COUNT correction and outer domains can widen an input attribute
+        // without changing its ExprId. Propagate that fact before any parent
+        // sees the rebuilt projection.
+        Exprs nullable_attributes;
+        for (const auto &attribute : result.plan->output())
+            if (attribute->nullable()) nullable_attributes.push_back(attribute);
+        const auto nullable_inputs = AttributeSet::from_expressions(nullable_attributes);
+        for (auto &expression : output) {
+            expression = CurrentAccess::get().cast<const NamedExpression>(expression->transform_down(
+                [&](const Expr &part) -> std::optional<Expr> {
+                    const auto attribute = CurrentAccess::get().cast<const AttributeReference>(part);
+                    if (attribute && !attribute->nullable() && nullable_inputs.contains(*attribute))
+                        return attribute->with_nullability(true);
+                    return {};
+                }));
+        }
+        auto access = CurrentAccess::get();
+        result.plan = NodeFactory<Project>::make(access, output, result.plan);
+        return result;
     }
     if(const auto offset=CurrentAccess::get().cast<const Offset>(plan)){
         Plan child=offset->child();SortOrder::Ordering order;if(const auto sort=CurrentAccess::get().cast<const Sort>(child)){child=sort->child();order=sort->order();}

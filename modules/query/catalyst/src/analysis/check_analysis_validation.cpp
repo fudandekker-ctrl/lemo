@@ -349,9 +349,11 @@ void CheckAnalysis::check_analysis0(const Plan &plan) const {
         else if ((dynamic_cast<const Union *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const SetOperation *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) && p->children().size() > 1) {
             auto access = CurrentAccess::get();
             const auto intersect = access.cast<const Intersect>(p);
+            const auto except = access.cast<const Except>(p);
             auto operation = SetOperationTypeCheck::Other;
             if (access.cast<const Union>(p)) operation = SetOperationTypeCheck::Union;
             else if (intersect && !intersect->is_all()) operation = SetOperationTypeCheck::IntersectDistinct;
+            else if (except && !except->is_all()) operation = SetOperationTypeCheck::ExceptDistinct;
             const auto output = p->children().front()->output();
             for (size_t i = 1; i < p->children().size(); ++i) {
                 const auto other = p->children()[i]->output();

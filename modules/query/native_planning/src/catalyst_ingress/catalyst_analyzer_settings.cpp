@@ -183,7 +183,7 @@ c::AnalyzerSettings make_native_read_analyzer_settings(
         const auto connection = std::get<0>(stored).get().get();
         // The bound set branches already use their common DuckDB type.
         if (operation == c::SetOperationTypeCheck::Other)
-            throw c::UnsupportedAnalysisPath("native read set-operation compatibility requires UNION or INTERSECT DISTINCT");
+            throw c::UnsupportedAnalysisPath("native read set-operation compatibility requires UNION, INTERSECT DISTINCT or EXCEPT DISTINCT");
         if (!left.IsComplete() || !right.IsComplete() || !left.EqualsIncludingCollation(right)) return false;
         const auto common = find_native_set_operation_type(*connection, {left, right}, true);
         return common.EqualsIncludingCollation(left);

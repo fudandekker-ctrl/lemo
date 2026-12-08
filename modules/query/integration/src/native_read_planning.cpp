@@ -515,22 +515,8 @@ public:
             }
         }
         plan->bind_rdd_backend(backend());
-        std::function<bool(e::SparkPlan::Ptr,e::PlanningBorrow<const e::SortExec>)> visit;
-        visit=[&](e::SparkPlan::Ptr node,e::PlanningBorrow<const e::SortExec> enclosing) {
-            if (const auto reused=access.cast<const e::ReusedSubqueryExec>(node)) {
-                reused->child()->bind_rdd_backend(backend());
-                return visit(reused->child(),{});
-            }
-            const auto sort=access.cast<const e::SortExec>(node);
-            for(const auto &child:node->children())if(visit(child,sort))return true;
-            for(const auto &expression:node->expressions()) {
-                const auto subqueries=expression->collect<e::PlanningBorrow<const e::ExecSubqueryExpression>>(
-                    [&](const c::Expression::Ptr &value)->std::optional<e::PlanningBorrow<const e::ExecSubqueryExpression>> {
-                        if(auto sub=access.cast<const e::ExecSubqueryExpression>(value))return sub;
-                        return {};
-                    });
-                for(const auto &sub:subqueries)if(visit(sub->plan(),{}))return true;
-            }
+        using Sort = e::PlanningBorrow<const e::SortExec>;
+        const auto prepare_node = [&](const e::SparkPlan::Ptr &node, const Sort &enclosing) {
             if (const auto scan = access.cast<const e::columnar::InMemoryTableScanExec>(node);
                     scan && !scan->is_materialized() && scan->relation()->cache_builder()->uses_disk_fill()) {
                 plain_cache.emplace();
@@ -650,7 +636,47 @@ public:
             pending.emplace(PendingRangeInput{std::move(lowered.query),parent->native_core(),std::move(keys),range->num_partitions(),std::move(inputs),std::move(captures),general});
             return true;
         };
-        (void)visit(plan,{});
+        enum class VisitPhase { Children, Subqueries, Prepare };
+        struct VisitStep {
+            e::SparkPlan::Ptr node;
+            Sort enclosing;
+            VisitPhase phase;
+        };
+        std::vector<VisitStep> pending_steps{{plan,{},VisitPhase::Children}};
+        while (!pending_steps.empty()) {
+            auto step = std::move(pending_steps.back());
+            pending_steps.pop_back();
+            if (step.phase == VisitPhase::Children) {
+                if (const auto reused = access.cast<const e::ReusedSubqueryExec>(step.node)) {
+                    const auto child = reused->child();
+                    child->bind_rdd_backend(backend());
+                    pending_steps.push_back({child,{},VisitPhase::Children});
+                    continue;
+                }
+                pending_steps.push_back({step.node,step.enclosing,VisitPhase::Subqueries});
+                const auto sort = access.cast<const e::SortExec>(step.node);
+                const auto children = step.node->children();
+                for (size_t i = children.size(); i > 0; --i)
+                    pending_steps.push_back({children[i - 1],sort,VisitPhase::Children});
+            } else if (step.phase == VisitPhase::Subqueries) {
+                pending_steps.push_back({step.node,step.enclosing,VisitPhase::Prepare});
+                std::vector<e::SparkPlan::Ptr> subqueries;
+                for (const auto &expression : step.node->expressions()) {
+                    using Subquery = e::PlanningBorrow<const e::ExecSubqueryExpression>;
+                    for (const auto &subquery : expression->collect<Subquery>(
+                            [&](const c::Expression::Ptr &value) -> std::optional<Subquery> {
+                                if (auto sub = access.cast<const e::ExecSubqueryExpression>(value)) return sub;
+                                return {};
+                            })) {
+                        subqueries.push_back(subquery->plan());
+                    }
+                }
+                for (auto it = subqueries.rbegin(); it != subqueries.rend(); ++it)
+                    pending_steps.push_back({*it,{},VisitPhase::Children});
+            } else if (prepare_node(step.node,step.enclosing)) {
+                return;
+            }
+        }
     }
     void complete_subquery(e::PlanningOwnerAccess &access,std::shared_ptr<const NativeLocalRelationData> rows) const {
         auto subquery=access.local(std::get<8>(fields_.get<0>()));

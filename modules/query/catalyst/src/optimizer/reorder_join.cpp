@@ -42,26 +42,40 @@ LogicalPlan::Ptr ReorderJoin::create_ordered_join(std::vector<Input> input, Expr
             return [&] { auto access = CurrentAccess::get(); return NodeFactory<Filter>::make(access, *and_conditions(others), joined); }();
         }
         const auto left = input.front().first;
+        const auto left_output = left->output_set();
+        std::vector<AttributeSet> references;
+        references.reserve(conditions.size());
+        for (const auto &condition : conditions) references.push_back(condition->references());
+        std::vector<bool> left_only;
+        left_only.reserve(references.size());
+        for (const auto &refs : references) left_only.push_back(!refs.empty() && refs.subset_of(left_output));
+
         size_t chosen = 1;
         for (size_t i = 1; i < input.size(); ++i) {
-            const auto &right = input[i].first;
-            const auto refs = left->output_set().united(right->output_set());
-            Expression::Children not_left, not_right;
-            for (const auto &condition : conditions)
-                if (!( !condition->references().empty() && can_evaluate(condition, *left))) not_left.push_back(condition);
-            for (const auto &condition : not_left)
-                if (!( !condition->references().empty() && can_evaluate(condition, *right))) not_right.push_back(condition);
+            const auto right_output = input[i].first->output_set();
+            const auto joined_output = left_output.united(right_output);
             bool found = false;
-            for (const auto &condition : not_right) {
-                if (condition->references().subset_of(refs)) { found = true; break; }
+            for (size_t j = 0; j < references.size(); ++j) {
+                const auto &refs = references[j];
+                if (left_only[j] || (!refs.empty() && refs.subset_of(right_output))) continue;
+                if (refs.subset_of(joined_output)) {
+                    found = true;
+                    break;
+                }
             }
-            if (found) { chosen = i; break; }
+            if (found) {
+                chosen = i;
+                break;
+            }
         }
         const auto right = input[chosen].first;
-        const auto refs = left->output_set().united(right->output_set());
+        const auto joined_output = left_output.united(right->output_set());
         Expression::Children join_conditions, others;
-        for (const auto &condition : conditions)
-            (condition->references().subset_of(refs) && can_evaluate_within_join(condition) ? join_conditions : others).push_back(condition);
+        for (size_t i = 0; i < conditions.size(); ++i) {
+            const auto &condition = conditions[i];
+            (references[i].subset_of(joined_output) && can_evaluate_within_join(condition) ? join_conditions : others)
+                .push_back(condition);
+        }
         auto joined = [&] { auto access = CurrentAccess::get(); return NodeFactory<Join>::make(access, left, right, input[chosen].second, and_conditions(join_conditions), JoinHint::NONE); }();
         std::vector<Input> next{{joined, [&] { auto access = CurrentAccess::get(); return NodeFactory<Inner>::make(access); }()}};
         for (size_t i = 1; i < input.size(); ++i) if ([&] { const auto planning_checked_borrow = input[i].first; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }() != [&] { const auto planning_checked_borrow = right; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) next.push_back(input[i]);

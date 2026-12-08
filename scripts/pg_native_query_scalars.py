@@ -35,6 +35,11 @@ def run_scalars(*, client, literal, native_expected, query):
     scalar_time="CASE WHEN amount IS NULL THEN NULL::TIME ELSE TIME '00:00:00.125' END"
     scalar_decimal="CAST(amount AS NUMERIC(18,2)) / 4::NUMERIC(18,2)"
     scalar_from=' FROM business.native_values'
+    # Comparisons use the binding type of the computed VARCHAR and must
+    # preserve ordinary three-valued results for a NULL input.
+    for call, reference in (("upper", "' ABCXY '::TEXT"), ("lower", "' abcxy '::TEXT")):
+        body = f"SELECT user_id, {scalar_text} <> {call}({scalar_text}), {call}({scalar_text}) = {reference}" + scalar_from
+        assert Counter(map(tuple, query(body))) == native_expected(body), body
     native_scalar_cases=[
         ('SELECT user_id,amount*3::BIGINT AS product,(amount-10::BIGINT) / 3::BIGINT AS quotient,amount%3::BIGINT AS remainder'+scalar_from,'integer'),
         ('SELECT user_id,CAST(CAST(amount AS DOUBLE PRECISION)/4::DOUBLE PRECISION AS NUMERIC(18,4)) AS quotient'+scalar_from,'numeric'),
@@ -56,6 +61,13 @@ def run_scalars(*, client, literal, native_expected, query):
         ('SELECT user_id,('+scalar_text+" LIKE '%bC%') AS matched,("+scalar_text+" NOT LIKE '%z%') AS unmatched"+scalar_from,'text')]
     def native_scalar_numeric_bag(rows):
         return Counter(tuple(None if value is None else Decimal(value) for value in row) for row in rows)
+    positive_half = "CAST(amount - amount + 5::BIGINT AS DOUBLE PRECISION) / 2::BIGINT"
+    negative_half = "CAST(amount - amount - 5::BIGINT AS DOUBLE PRECISION) / 2::BIGINT"
+    round_sql = f"SELECT user_id, round({positive_half}), round({negative_half})" + scalar_from
+    round_oracle = f"SELECT user_id, round_even({positive_half}, 0), round_even({negative_half}, 0)" + scalar_from
+    assert native_scalar_numeric_bag(query(round_sql)) == native_scalar_numeric_bag(
+        native_expected(round_oracle).elements()
+    ), round_sql
     for native_scalar_sql,native_scalar_mode in native_scalar_cases:
         native_scalar_oracle=native_scalar_sql
         native_scalar_oracle=native_scalar_oracle.replace('octet_length(', 'strlen(').replace('btrim(', 'trim(')

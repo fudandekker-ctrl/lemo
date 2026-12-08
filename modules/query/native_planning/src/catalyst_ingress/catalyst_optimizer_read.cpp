@@ -706,9 +706,20 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
     const bool recursive_subquery = bool(c::CurrentAccess::get().cast<const c::Subquery>(plan));
     SubqueryReadScope subqueries{phase,{},{}};
     native_read_detail::CTEReadScope ctes;
+    struct ValidationStep {
+        LP node;
+        std::function<void()> after_children;
+    };
+    using Pending = std::vector<ValidationStep>;
+    const auto enqueue_children = [](Pending &pending, const LP &node,
+                                     std::function<void()> after_children = {}) {
+        if (after_children) pending.push_back({node,std::move(after_children)});
+        const auto children = node->children();
+        for (size_t i = children.size(); i > 0; --i) pending.push_back({children[i - 1],{}});
+    };
+
     std::function<void(const LP &)> visit;
-    visit = [&](const LP &node) {
-    return lemo::diagnose_compilation("lp.optimizer.validate",__FILE__,__LINE__,[&] { return lemo::compilation_node_summary(node) +" phase="+(phase==c::OptimizerReadPhase::Before?"before":"after"); },[&]() -> void {
+    const auto validate_node = [&](const LP &node, Pending &pending) {
         require(bool(node), "null native read optimizer node");
         if (ctes.visit(node, phase == c::OptimizerReadPhase::Before, visit, [](bool valid, const char *message) { require(valid, message); })) return;
         check_composition_consumer(node);
@@ -744,7 +755,7 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
             // this root boundary, then consumes its child. It is not a
             // physical operator and grants no new outer-reference scope.
             require(node==plan,"native read Subquery boundary must be the optimizer root");
-            visit(boundary->child());
+            enqueue_children(pending,node);
             return;
         }
         if (const auto domain=c::CurrentAccess::get().cast<const c::DomainJoin>(node)) {
@@ -753,33 +764,34 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
             // needed to turn its synthetic domain into an ordinary Join.
             if (!recursive_subquery)
                 unsupported("native read DomainJoin requires a recursive Subquery optimizer boundary");
-            visit(domain->child());
-            const auto attributes=domain->domain_attrs();
-            auto visible=domain->child()->output();
-            for (const auto &attribute:attributes) {
-                require(attribute && exact<c::AttributeReference>(*attribute) && attribute->resolved(),
-                    "native read DomainJoin requires resolved domain attributes");
-                for (const auto &existing:visible)
-                    require(existing->expr_id()!=attribute->expr_id(),
-                        "native read DomainJoin domain identity overlaps its input or another domain");
-                visible.push_back(attribute);
-            }
-            CatalystExpressionCompiler compiler(connection,c::AttributeSeq(visible));
-            for (const auto &attribute:attributes)
-                check_expression(attribute,visible,compiler,connection);
-            const bool inner=bool(c::CurrentAccess::get().cast<const c::Inner>(domain->join_type()));
-            require(inner || bool(c::CurrentAccess::get().cast<const c::LeftOuter>(domain->join_type())),
-                "native read DomainJoin has an unsupported join type");
-            if (inner) {
-                require(!domain->condition(),"native read Inner DomainJoin cannot carry a condition");
-                require(!domain->child()->exists([](const LP &child) {
-                    return bool(c::CurrentAccess::get().cast<const c::DomainJoin>(child));
-                }),"native read Inner DomainJoin cannot contain another DomainJoin");
-            } else {
-                require(domain->condition() && (*domain->condition())->data_type()==duckdb::LogicalType::BOOLEAN,
-                    "native read LeftOuter DomainJoin requires a BOOLEAN condition");
-                check_expression(*domain->condition(),visible,compiler,connection);
-            }
+            enqueue_children(pending,node,[&,domain] {
+                const auto attributes=domain->domain_attrs();
+                auto visible=domain->child()->output();
+                for (const auto &attribute:attributes) {
+                    require(attribute && exact<c::AttributeReference>(*attribute) && attribute->resolved(),
+                        "native read DomainJoin requires resolved domain attributes");
+                    for (const auto &existing:visible)
+                        require(existing->expr_id()!=attribute->expr_id(),
+                            "native read DomainJoin domain identity overlaps its input or another domain");
+                    visible.push_back(attribute);
+                }
+                CatalystExpressionCompiler compiler(connection,c::AttributeSeq(visible));
+                for (const auto &attribute:attributes)
+                    check_expression(attribute,visible,compiler,connection);
+                const bool inner=bool(c::CurrentAccess::get().cast<const c::Inner>(domain->join_type()));
+                require(inner || bool(c::CurrentAccess::get().cast<const c::LeftOuter>(domain->join_type())),
+                    "native read DomainJoin has an unsupported join type");
+                if (inner) {
+                    require(!domain->condition(),"native read Inner DomainJoin cannot carry a condition");
+                    require(!domain->child()->exists([](const LP &child) {
+                        return bool(c::CurrentAccess::get().cast<const c::DomainJoin>(child));
+                    }),"native read Inner DomainJoin cannot contain another DomainJoin");
+                } else {
+                    require(domain->condition() && (*domain->condition())->data_type()==duckdb::LogicalType::BOOLEAN,
+                        "native read LeftOuter DomainJoin requires a BOOLEAN condition");
+                    check_expression(*domain->condition(),visible,compiler,connection);
+                }
+            });
             return; // Domain attributes are produced here, not child references.
         }
         if (const auto expand = c::CurrentAccess::get().cast<const c::Expand>(node)) {
@@ -788,24 +800,25 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
             // The real child is independently admitted. Expand consumes its
             // complete per-partition output; source family and whole-query
             // ancestry are not evidence of that input domain.
-            visit(expand->child());
-            const auto visible = expand->child()->output();
-            const auto output = expand->output();
-            CatalystExpressionCompiler compiler(connection, c::AttributeSeq(visible));
-            for (const auto &projection : expand->projections()) {
-                require(projection.size() == output.size(), "Expand projection/output width differs");
-                for (size_t i = 0; i < projection.size(); ++i) {
-                    const auto &expression = projection[i];
-                    require(expression && expression->deterministic() &&
-                        expression->data_type().EqualsIncludingCollation(output[i]->data_type()) &&
-                        c::same_type_annotations(expression->type_annotations(), output[i]->type_annotations()) &&
-                        (output[i]->nullable() || !expression->nullable()), "Expand projection type/nullability differs");
-                    check_expression(expression, visible, compiler, connection);
-                    const auto native = compiler.compile(expression);
-                    require(!native->CanThrow() && !native->IsVolatile() && native->IsConsistent(),
-                        "Expand projection requires a nonthrowing deterministic native definition");
+            enqueue_children(pending,node,[&,expand] {
+                const auto visible = expand->child()->output();
+                const auto output = expand->output();
+                CatalystExpressionCompiler compiler(connection, c::AttributeSeq(visible));
+                for (const auto &projection : expand->projections()) {
+                    require(projection.size() == output.size(), "Expand projection/output width differs");
+                    for (size_t i = 0; i < projection.size(); ++i) {
+                        const auto &expression = projection[i];
+                        require(expression && expression->deterministic() &&
+                            expression->data_type().EqualsIncludingCollation(output[i]->data_type()) &&
+                            c::same_type_annotations(expression->type_annotations(), output[i]->type_annotations()) &&
+                            (output[i]->nullable() || !expression->nullable()), "Expand projection type/nullability differs");
+                        check_expression(expression, visible, compiler, connection);
+                        const auto native = compiler.compile(expression);
+                        require(!native->CanThrow() && !native->IsVolatile() && native->IsConsistent(),
+                            "Expand projection requires a nonthrowing deterministic native definition");
+                    }
                 }
-            }
+            });
             return; // Declared output attributes are not references to seed columns.
         }
         if (const auto generate=c::CurrentAccess::get().cast<const c::Generate>(node);
@@ -813,48 +826,51 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
             require(phase==c::OptimizerReadPhase::Before,
                 "native read optimizer left an unlowered integer series Generate");
             catalyst_ingress_detail::qualify_integer_series_generate(connection,*generate);
-            visit(generate->child());
-            const auto visible=generate->child()->output();
-            CatalystExpressionCompiler compiler(connection,c::AttributeSeq(visible));
-            for(const auto &argument:generate->generator()->children()) {
-                check_expression(argument,visible,compiler,connection,false,false,false,&subqueries);
-                if(!contains_planning_subquery(argument))(void)compiler.compile(argument);
-            }
+            enqueue_children(pending,node,[&,generate] {
+                const auto visible=generate->child()->output();
+                CatalystExpressionCompiler compiler(connection,c::AttributeSeq(visible));
+                for(const auto &argument:generate->generator()->children()) {
+                    check_expression(argument,visible,compiler,connection,false,false,false,&subqueries);
+                    if(!contains_planning_subquery(argument))(void)compiler.compile(argument);
+                }
+            });
             return;
         }
         if (const auto generate = c::CurrentAccess::get().cast<const c::Generate>(node)) {
             const auto replicate = c::CurrentAccess::get().cast<const c::ReplicateRows>(generate->generator());
             require(phase == c::OptimizerReadPhase::After && replicate && !generate->outer() && !generate->qualifier() &&
                 !generate->generator_output().empty(), "native read qualifies only set ReplicateRows Generate");
-            visit(generate->child());
-            const auto visible = generate->child()->output();
-            CatalystExpressionCompiler compiler(connection, c::AttributeSeq(visible));
-            for (const auto &argument : replicate->children()) {
-                require(bool(c::CurrentAccess::get().cast<const c::AttributeReference>(argument)),
-                    "set ReplicateRows requires captured bound columns");
-                check_expression(argument, visible, compiler, connection);
-            }
-            const auto type = replicate->children()[0]->data_type();
-            require(type == duckdb::LogicalType::BIGINT || type == duckdb::LogicalType::HUGEINT,
-                "set ReplicateRows requires a BIGINT count or native SUM");
-            require(generate->resolved(), "set ReplicateRows must retain its resolved payload layout");
+            enqueue_children(pending,node,[&,generate,replicate] {
+                const auto visible = generate->child()->output();
+                CatalystExpressionCompiler compiler(connection, c::AttributeSeq(visible));
+                for (const auto &argument : replicate->children()) {
+                    require(bool(c::CurrentAccess::get().cast<const c::AttributeReference>(argument)),
+                        "set ReplicateRows requires captured bound columns");
+                    check_expression(argument, visible, compiler, connection);
+                }
+                const auto type = replicate->children()[0]->data_type();
+                require(type == duckdb::LogicalType::BIGINT || type == duckdb::LogicalType::HUGEINT,
+                    "set ReplicateRows requires a BIGINT count or native SUM");
+                require(generate->resolved(), "set ReplicateRows must retain its resolved payload layout");
+            });
             return;
         }
         if (const auto candidate=c::CurrentAccess::get().cast<const c::WindowGroupLimit>(node)) {
             check_window_group_limit(*candidate,connection);
-            visit(candidate->child());return;
+            enqueue_children(pending,node);return;
         }
         if (const auto window=c::CurrentAccess::get().cast<const c::Window>(node)) {
             check_window(*window,plan,connection,phase);
-            visit(window->child());
+            enqueue_children(pending,node);
             return; // Window owns its native window verifier, never scalar/aggregate buffers.
         }
         if (const auto distinct=c::CurrentAccess::get().cast<const c::Distinct>(node)) {
             if (phase!=c::OptimizerReadPhase::Before)
                 unsupported("native read DISTINCT must be lowered by the original Replace Operators batch");
-            visit(distinct->child());
-            if (!native_direct_grouping_key_attributes(connection, distinct->child()->output()))
-                unsupported("native read DISTINCT requires its qualified direct scalar grouping tuple");
+            enqueue_children(pending,node,[&,distinct] {
+                if (!native_direct_grouping_key_attributes(connection, distinct->child()->output()))
+                    unsupported("native read DISTINCT requires its qualified direct scalar grouping tuple");
+            });
             return; // Structural analysis only; the source optimizer owns lowering.
         }
         const auto intersect=c::CurrentAccess::get().cast<const c::Intersect>(node);
@@ -862,20 +878,21 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
         if (intersect || except) {
             if (phase == c::OptimizerReadPhase::After)
                 unsupported("native read set operation must be lowered by the original Replace Operators batch");
-            for (const auto &child:node->children()) visit(child);
-            require(node->resolved() && !node->is_streaming(),
-                "native read set operation requires aligned, separate bound input occurrences");
-            for (const auto &child : node->children()) {
-                const auto keys = child->output();
-                if (!native_direct_grouping_key_attributes(connection, keys))
-                    unsupported("native read set operation requires qualified actual result keys");
-            }
+            enqueue_children(pending,node,[&,node] {
+                require(node->resolved() && !node->is_streaming(),
+                    "native read set operation requires aligned, separate bound input occurrences");
+                for (const auto &child : node->children()) {
+                    const auto keys = child->output();
+                    if (!native_direct_grouping_key_attributes(connection, keys))
+                        unsupported("native read set operation requires qualified actual result keys");
+                }
+            });
             return;
         }
         if (exact<c::Union>(*node)) {
             const auto union_node=c::CurrentAccess::get().cast<const c::Union>(node);
             check_union(*union_node);
-            for(const auto &child:node->children())visit(child);
+            enqueue_children(pending,node);
             return; // Union declares positional outputs, not merged input references.
         }
         if (exact<c::DataSourceV2Relation>(*node)) {
@@ -963,7 +980,7 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
                 unsupported("native read optimizer left a View after EliminateView lowering");
             if (view->is_temp_view() || view->desc().table_type != c::CatalogTableType::VIEW || !view->resolved())
                 unsupported("native read requires a resolved persistent View");
-            visit(view->child());
+            enqueue_children(pending,node);
             return;
         }
         if (exact<c::Sample>(*node))
@@ -1002,122 +1019,137 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
                 unsupported("native read optimizer currently qualifies Inner/Cross/LeftOuter/RightOuter/FullOuter/LeftSemi/LeftAnti/ExistenceJoin/NullableMarkJoin/LeftSingle only; Natural/Using must be lowered by analysis");
             require(join->duplicate_resolved(), "native read Join children have overlapping output identities");
         }
-        for (const auto &child : node->children()) visit(child);
-        if (const auto repartition = c::CurrentAccess::get().cast<const c::RepartitionOperation>(node)) {
-            const auto output = repartition->output(), input = repartition->child()->output();
-            require(output.size() == input.size(), "native read Repartition changed its child output width");
-            for (size_t i = 0; i < output.size(); ++i)
-                require(output[i] && input[i] && output[i]->fast_equals(*input[i]),
-                    "native read Repartition changed its child output attributes");
-        }
-        Attributes visible;
-        for (const auto &child : node->children()) {
-            const auto fields = child->output();
-            visible.insert(visible.end(), fields.begin(), fields.end());
-        }
-        CatalystExpressionCompiler compiler(connection, c::AttributeSeq(visible));
-        const auto aggregate=c::CurrentAccess::get().cast<const c::Aggregate>(node);
+        enqueue_children(pending,node,[&,node] {
+            if (const auto repartition = c::CurrentAccess::get().cast<const c::RepartitionOperation>(node)) {
+                const auto output = repartition->output(), input = repartition->child()->output();
+                require(output.size() == input.size(), "native read Repartition changed its child output width");
+                for (size_t i = 0; i < output.size(); ++i)
+                    require(output[i] && input[i] && output[i]->fast_equals(*input[i]),
+                        "native read Repartition changed its child output attributes");
+            }
+            Attributes visible;
+            for (const auto &child : node->children()) {
+                const auto fields = child->output();
+                visible.insert(visible.end(), fields.begin(), fields.end());
+            }
+            CatalystExpressionCompiler compiler(connection, c::AttributeSeq(visible));
+            const auto aggregate=c::CurrentAccess::get().cast<const c::Aggregate>(node);
 
-        if (aggregate) {
-            require(!aggregate->hint(), "native AggregateHint requires a qualified physical consumer");
-            for (const auto &key : aggregate->grouping_expressions()) {
-                require(key && key->deterministic(), "native Aggregate requires deterministic grouping expressions");
-                check_expression(key,visible,compiler,connection);
-                (void)compiler.compile(key);
+            if (aggregate) {
+                require(!aggregate->hint(), "native AggregateHint requires a qualified physical consumer");
+                for (const auto &key : aggregate->grouping_expressions()) {
+                    require(key && key->deterministic(), "native Aggregate requires deterministic grouping expressions");
+                    check_expression(key,visible,compiler,connection);
+                    (void)compiler.compile(key);
+                }
+                // A grouping-only inner Aggregate is the deduplication stage of
+                // RewriteDistinctAggregates. Native key and distribution proofs
+                // are issued against its real physical producer, not a COUNT shape.
+                bool functions = false, independent = true;
+                for (const auto &result : aggregate->aggregate_expressions()) {
+                    functions |= c::AggregateExpression::contains_aggregate(*result);
+                    independent &= result->references().empty();
+                }
+                require(!aggregate->grouping_expressions().empty() || functions || independent,
+                    "native global Aggregate result escapes its aggregate scope");
             }
-            // A grouping-only inner Aggregate is the deduplication stage of
-            // RewriteDistinctAggregates. Native key and distribution proofs
-            // are issued against its real physical producer, not a COUNT shape.
-            bool functions = false, independent = true;
-            for (const auto &result : aggregate->aggregate_expressions()) {
-                functions |= c::AggregateExpression::contains_aggregate(*result);
-                independent &= result->references().empty();
-            }
-            require(!aggregate->grouping_expressions().empty() || functions || independent,
-                "native global Aggregate result escapes its aggregate scope");
-        }
-        const auto source_expressions = node->expressions();
-        c::Expression::Children expressions(source_expressions.begin(), source_expressions.end());
-        auto access = c::CurrentAccess::get();
-        if (const auto filter = access.cast<const c::Filter>(node)) {
-            require(filter->condition()->data_type() == duckdb::LogicalType::BOOLEAN,
-                "native read Filter requires a BOOLEAN condition");
-            const auto scan = access.cast<const c::DataSourceV2ScanRelation>(filter->child());
-            const auto runtime_scan = scan ? access.cast<const c::SupportsRuntimeV2Filtering>(scan->scan()) :
-                execution::PlanningBorrow<const c::SupportsRuntimeV2Filtering>{};
-            if (phase == c::OptimizerReadPhase::After && runtime_scan) {
-                const auto conjuncts = c::PredicateHelper::split_conjunctive_predicates(filter->condition());
-                if (std::any_of(conjuncts.begin(), conjuncts.end(), [&](const auto &predicate) {
-                        return bool(access.cast<const c::DynamicPruningSubquery>(predicate));
-                    })) {
-                    expressions.clear();
-                    for (const auto &predicate : conjuncts) {
-                        const auto pruning = access.cast<const c::DynamicPruningSubquery>(predicate);
-                        if (!pruning) {
-                            expressions.push_back(predicate);
-                            continue;
+            const auto source_expressions = node->expressions();
+            c::Expression::Children expressions(source_expressions.begin(), source_expressions.end());
+            auto access = c::CurrentAccess::get();
+            if (const auto filter = access.cast<const c::Filter>(node)) {
+                require(filter->condition()->data_type() == duckdb::LogicalType::BOOLEAN,
+                    "native read Filter requires a BOOLEAN condition");
+                const auto scan = access.cast<const c::DataSourceV2ScanRelation>(filter->child());
+                const auto runtime_scan = scan ? access.cast<const c::SupportsRuntimeV2Filtering>(scan->scan()) :
+                    execution::PlanningBorrow<const c::SupportsRuntimeV2Filtering>{};
+                if (phase == c::OptimizerReadPhase::After && runtime_scan) {
+                    const auto conjuncts = c::PredicateHelper::split_conjunctive_predicates(filter->condition());
+                    if (std::any_of(conjuncts.begin(), conjuncts.end(), [&](const auto &predicate) {
+                            return bool(access.cast<const c::DynamicPruningSubquery>(predicate));
+                        })) {
+                        expressions.clear();
+                        for (const auto &predicate : conjuncts) {
+                            const auto pruning = access.cast<const c::DynamicPruningSubquery>(predicate);
+                            if (!pruning) {
+                                expressions.push_back(predicate);
+                                continue;
+                            }
+                            const auto key = access.cast<const c::AttributeReference>(pruning->pruning_key());
+                            const auto keys = pruning->build_keys();
+                            const auto &indices = pruning->broadcast_key_indices();
+                            require(pruning->resolved() && !pruning->only_in_broadcast() && key &&
+                                (key->data_type() == duckdb::LogicalType::INTEGER ||
+                                    key->data_type() == duckdb::LogicalType::BIGINT) && keys.size() == 1 &&
+                                indices.size() == 1 && indices.front() == 0 &&
+                                keys.front()->data_type() == key->data_type() &&
+                                keys.front()->deterministic() && !c::SubExprUtils::has_outer_references(*pruning->build_plan()),
+                                "native independent DPP requires matching single uncorrelated INTEGER or BIGINT keys");
+                            check_attribute(*key, visible);
+                            const auto actual_key = std::find_if(visible.begin(), visible.end(), [&](const auto &attribute) {
+                                return attribute->expr_id() == key->expr_id();
+                            });
+                            require(actual_key != visible.end() && (*actual_key)->name() == key->name(),
+                                "native DPP key name does not match its scan output identity");
+                            const auto schema = scan->scan()->read_schema();
+                            const auto slot = static_cast<size_t>(actual_key - visible.begin());
+                            require(slot < schema.fields.size() && schema.fields[slot].name == key->name(),
+                                "native DPP key name does not match its connector field");
+                            const auto fields = runtime_scan->filter_attributes();
+                            require(std::any_of(fields.begin(), fields.end(), [&](const auto &field) {
+                                const auto &names = field->field_names();
+                                return names.size() == 1 && names.front() == key->name();
+                            }), "native DPP key is not a declared runtime partition field");
+                            const auto build_output = pruning->build_plan()->output();
+                            CatalystExpressionCompiler build_compiler(connection, c::AttributeSeq(build_output));
+                            check_expression(keys.front(), build_output, build_compiler, connection);
+                            subqueries.visit(pruning->build_plan());
                         }
-                        const auto key = access.cast<const c::AttributeReference>(pruning->pruning_key());
-                        const auto keys = pruning->build_keys();
-                        const auto &indices = pruning->broadcast_key_indices();
-                        require(pruning->resolved() && !pruning->only_in_broadcast() && key &&
-                            (key->data_type() == duckdb::LogicalType::INTEGER ||
-                                key->data_type() == duckdb::LogicalType::BIGINT) && keys.size() == 1 &&
-                            indices.size() == 1 && indices.front() == 0 &&
-                            keys.front()->data_type() == key->data_type() &&
-                            keys.front()->deterministic() && !c::SubExprUtils::has_outer_references(*pruning->build_plan()),
-                            "native independent DPP requires matching single uncorrelated INTEGER or BIGINT keys");
-                        check_attribute(*key, visible);
-                        const auto actual_key = std::find_if(visible.begin(), visible.end(), [&](const auto &attribute) {
-                            return attribute->expr_id() == key->expr_id();
-                        });
-                        require(actual_key != visible.end() && (*actual_key)->name() == key->name(),
-                            "native DPP key name does not match its scan output identity");
-                        const auto schema = scan->scan()->read_schema();
-                        const auto slot = static_cast<size_t>(actual_key - visible.begin());
-                        require(slot < schema.fields.size() && schema.fields[slot].name == key->name(),
-                            "native DPP key name does not match its connector field");
-                        const auto fields = runtime_scan->filter_attributes();
-                        require(std::any_of(fields.begin(), fields.end(), [&](const auto &field) {
-                            const auto &names = field->field_names();
-                            return names.size() == 1 && names.front() == key->name();
-                        }), "native DPP key is not a declared runtime partition field");
-                        const auto build_output = pruning->build_plan()->output();
-                        CatalystExpressionCompiler build_compiler(connection, c::AttributeSeq(build_output));
-                        check_expression(keys.front(), build_output, build_compiler, connection);
-                        subqueries.visit(pruning->build_plan());
                     }
                 }
             }
-        }
-        for (const auto &expression : expressions) {
-            const bool slice=exact<c::LocalLimit>(*node) || exact<c::GlobalLimit>(*node) || exact<c::Offset>(*node);
-            if(slice && expression->data_type()==duckdb::LogicalType::BIGINT) {
-                require(!expression->type_annotations() && expression->references().empty() && !expression->exists([](const Expr &part) {
-                    auto access=c::CurrentAccess::get();
-                    if(access.cast<const c::OuterReference>(part) || access.cast<const c::AggregateExpression>(part) || access.cast<const c::WindowExpression>(part))return true;
-                    const auto subquery=access.cast<const c::SubqueryExpression<c::LogicalPlan>>(part);
-                    return subquery && !subquery->outer_attrs().empty();
-                }),"native slice count cannot capture an input or outer field");
-                if(phase==c::OptimizerReadPhase::After && !exact<c::Literal>(*expression))
-                    unsupported("native read optimizer left an unprepared slice expression");
-                if(phase==c::OptimizerReadPhase::After && c::CurrentAccess::get().cast<const c::Literal>(expression)->value().IsNull())
-                    unsupported("native read optimizer left an unprepared NULL slice count");
+            for (const auto &expression : expressions) {
+                const bool slice=exact<c::LocalLimit>(*node) || exact<c::GlobalLimit>(*node) || exact<c::Offset>(*node);
+                if(slice && expression->data_type()==duckdb::LogicalType::BIGINT) {
+                    require(!expression->type_annotations() && expression->references().empty() && !expression->exists([](const Expr &part) {
+                        auto access=c::CurrentAccess::get();
+                        if(access.cast<const c::OuterReference>(part) || access.cast<const c::AggregateExpression>(part) || access.cast<const c::WindowExpression>(part))return true;
+                        const auto subquery=access.cast<const c::SubqueryExpression<c::LogicalPlan>>(part);
+                        return subquery && !subquery->outer_attrs().empty();
+                    }),"native slice count cannot capture an input or outer field");
+                    if(phase==c::OptimizerReadPhase::After && !exact<c::Literal>(*expression))
+                        unsupported("native read optimizer left an unprepared slice expression");
+                    if(phase==c::OptimizerReadPhase::After && c::CurrentAccess::get().cast<const c::Literal>(expression)->value().IsNull())
+                        unsupported("native read optimizer left an unprepared NULL slice count");
+                }
+                const auto alias=c::CurrentAccess::get().cast<const c::Alias>(expression);
+                const bool projected_offset=exact<c::Project>(*node) && alias && c::is_bound_bigint_column_offset(*alias->child());
+                check_expression(expression, visible, compiler,connection,bool(aggregate),
+                    exact<c::LocalLimit>(*node) || exact<c::GlobalLimit>(*node) || exact<c::Offset>(*node),
+                    projected_offset || exact<c::Filter>(*node),&subqueries);
+                if (contains_planning_subquery(expression)) continue; // Separately qualified above; unevaluable until lowering/preparation.
+                if (aggregate && c::AggregateExpression::contains_aggregate(*expression)) continue;
+                if (const auto order=c::CurrentAccess::get().cast<const c::SortOrder>(expression))
+                    (void)compiler.compile_order(*order);
+                else (void)compiler.compile(expression);
             }
-            const auto alias=c::CurrentAccess::get().cast<const c::Alias>(expression);
-            const bool projected_offset=exact<c::Project>(*node) && alias && c::is_bound_bigint_column_offset(*alias->child());
-            check_expression(expression, visible, compiler,connection,bool(aggregate),
-                exact<c::LocalLimit>(*node) || exact<c::GlobalLimit>(*node) || exact<c::Offset>(*node),
-                projected_offset || exact<c::Filter>(*node),&subqueries);
-            if (contains_planning_subquery(expression)) continue; // Separately qualified above; unevaluable until lowering/preparation.
-            if (aggregate && c::AggregateExpression::contains_aggregate(*expression)) continue;
-            if (const auto order=c::CurrentAccess::get().cast<const c::SortOrder>(expression))
-                (void)compiler.compile_order(*order);
-            else (void)compiler.compile(expression);
+        });
+    };
+    visit = [&](const LP &root) {
+        // CTE and correlated subquery callbacks enter their own traversal
+        // synchronously so their lexical scope stays active until completion.
+        Pending pending{{root,{}}};
+        while (!pending.empty()) {
+            auto step = std::move(pending.back());
+            pending.pop_back();
+            lemo::diagnose_compilation("lp.optimizer.validate",__FILE__,__LINE__,[&] {
+                return lemo::compilation_node_summary(step.node) + " phase=" +
+                    (phase == c::OptimizerReadPhase::Before ? "before" : "after");
+            },[&] {
+                if (step.after_children) step.after_children();
+                else validate_node(step.node,pending);
+            });
         }
-
-    });
-};
+    };
     subqueries.visit=visit;
     visit(plan);
 }

@@ -165,6 +165,26 @@ struct Fixture {
 LP project(c::Expression::Ptr expression, const LP &input) {
     return node<c::Project>(c::Project::ProjectList{node<c::Alias>(std::move(expression), "result")}, input);
 }
+void deep_optimizer_validation(Fixture &f) {
+    const auto leaf = node<c::OneRowRelation>();
+    const auto predicate = node<c::Literal>(d::Value::BOOLEAN(true));
+    const auto wrap = [&](LP plan) {
+        for (size_t depth = 0; depth < 96; ++depth) plan = node<c::Filter>(predicate,plan);
+        return plan;
+    };
+    const auto valid = wrap(leaf);
+    const auto invalid = wrap(node<c::Filter>(node<c::Literal>(d::Value::INTEGER(1)),leaf));
+    for (const auto phase : {c::OptimizerReadPhase::Before,c::OptimizerReadPhase::After}) {
+        validate_native_optimizer_read_plan(*f.connection,valid,phase);
+        try {
+            validate_native_optimizer_read_plan(*f.connection,invalid,phase);
+            throw std::runtime_error("deep invalid Filter was accepted");
+        } catch (const std::invalid_argument &error) {
+            check(std::string(error.what()) == "native read Filter requires a BOOLEAN condition",
+                "deep optimizer validation reports the innermost Filter condition");
+        }
+    }
+}
 void materialized_cte_boundary(Fixture &f) {
     const auto input=f.scan();
     const auto definition=node<c::CTERelationDef>(input,c::CTERelationDef::new_id(),std::nullopt,false,true);
@@ -1987,8 +2007,9 @@ int main(int argc, char **argv) {
             if (semi_anti_only) { semi_anti_settings_contract(fixture); return; }
             if (scan_only) { fixed_scan_identity(fixture); return; }
             if (cte_only) { materialized_cte_boundary(fixture); return; }
-            if (diagnostics_only) { optimizer_diagnostic_contract(fixture); return; }
+            if (diagnostics_only) { optimizer_diagnostic_contract(fixture); deep_optimizer_validation(fixture); return; }
             if (subquery_only) { subquery_optimizer_boundary(fixture); recursive_domain_join_boundary(fixture); return; }
+            deep_optimizer_validation(fixture);
             materialized_cte_boundary(fixture); original_default_chain(fixture); optimize_in_default_profile(fixture); simplify_casts_default_profile(fixture); unwrap_integer_comparison_default_profile(fixture); case_conversion_default_profile(fixture); combine_concats_default_profile(fixture); like_simplification_default_profile(fixture); decimal_sum_profile(fixture); json_pruning_profile(fixture); window_profile(fixture); union_profile(fixture); coalesce_profile(fixture); expand_profile(fixture); limit_profile(fixture); mixed_aggregate_filter_profile(fixture); count_one_shuffle_profile(fixture); inner_join_profile(fixture); sort_profile(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
             real_local_relation(fixture); local_materialization_profile(fixture); json_round_trip_profile(fixture); cbo_configuration_profile(fixture); factory_contract(fixture); semi_anti_settings_contract(fixture);
             });

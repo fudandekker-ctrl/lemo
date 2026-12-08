@@ -104,7 +104,7 @@ void check_spec(const TaskSpec &spec, const NativeTaskFragment *validated = null
             std::all_of(spec.inputs.begin(),spec.inputs.end(),[](const auto &input) { return input.parquet_read_schema.empty(); }),
             "terminal Skew Join requires an isolated Result Task");
     if (protocol == 109) require(!spec.table_output, "Sample Task table writes are not qualified");
-    if (protocol == ordered_mark_join_protocol || protocol == ordered_inner_join_lineage_protocol || protocol == 86 || protocol == 88 || protocol == 90 || protocol == 93 || protocol == 104 || protocol == 105 || protocol == 106)
+    if (protocol == ordered_mark_join_protocol || protocol == ordered_outer_join_lineage_protocol || protocol == ordered_inner_join_lineage_protocol || protocol == 86 || protocol == 88 || protocol == 90 || protocol == 93 || protocol == 104 || protocol == 105 || protocol == 106)
         require(!spec.table_output && std::all_of(spec.inputs.begin(),spec.inputs.end(),
             [](const auto &input) { return input.parquet_read_schema.empty(); }),
             "ordered Join/Expand does not support table or mapped-read wrappers");
@@ -188,7 +188,7 @@ template<class Writer> void native_fragment(Writer &out, const NativeTaskFragmen
         out << "native_map " << fragment.partitioning.probe_port << ' ' << fragment.partitioning.build_ports.size() << '\n';
         for (auto port : fragment.partitioning.build_ports) out << "native_build " << port << '\n';
     }
-    if(fragment.format_version==ordered_inner_join_lineage_format || fragment.format_version==97 || fragment.format_version==66 || fragment.format_version==63 || fragment.format_version==62 || fragment.format_version==61 || fragment.format_version==60 || fragment.format_version==21 || fragment.format_version==28 || fragment.format_version==50 || (fragment.format_version==54 || fragment.format_version==56)) {
+    if(has_ordered_join_lineage(fragment.format_version) || fragment.format_version==97 || fragment.format_version==66 || fragment.format_version==63 || fragment.format_version==62 || fragment.format_version==61 || fragment.format_version==60 || fragment.format_version==21 || fragment.format_version==28 || fragment.format_version==50 || (fragment.format_version==54 || fragment.format_version==56)) {
         out<<"native_lineage "<<fragment.output_lineage.size()<<'\n';
         for(const auto &lineage:fragment.output_lineage)
             out<<"native_retained "<<lineage.output<<' '<<lineage.source.port<<' '<<lineage.source.field<<'\n';
@@ -290,7 +290,7 @@ NativeTaskFragment native_fragment(std::istream &in) {
         const auto count = number(in, 127);
         for (uint64_t i = 0; i < count; ++i) { field(in, "native_build"); result.partitioning.build_ports.push_back(number(in, UINT32_MAX)); }
     }
-    if(result.format_version==ordered_inner_join_lineage_format || result.format_version==97 || result.format_version==66 || result.format_version==63 || result.format_version==62 || result.format_version==61 || result.format_version==60 || result.format_version==21 || result.format_version==28 || result.format_version==50 || (result.format_version==54 || result.format_version==56)) {
+    if(has_ordered_join_lineage(result.format_version) || result.format_version==97 || result.format_version==66 || result.format_version==63 || result.format_version==62 || result.format_version==61 || result.format_version==60 || result.format_version==21 || result.format_version==28 || result.format_version==50 || (result.format_version==54 || result.format_version==56)) {
         field(in,"native_lineage");const auto count=number(in,10000);
         for(uint64_t i=0;i<count;++i) {
             field(in,"native_retained");const auto output=number(in,UINT32_MAX),port=number(in,128),source=number(in,UINT32_MAX);
@@ -451,7 +451,7 @@ static void validate_native_fragment_impl(const NativeTaskFragment &fragment, bo
         !fragment.window_values && !fragment.window_ranges && !fragment.any_join && !fragment.set_operations &&
         !fragment.values && fragment.subqueries==(fragment.format_version==ordered_mark_join_format) && !fragment.generators && !fragment.topn && !fragment.range &&
         (fragment.partition_pairs==(fragment.format_version==ordered_inner_skew_join_format)) && !fragment.partitioning.broadcast &&
-        (fragment.format_version==ordered_inner_join_lineage_format)==!fragment.output_lineage.empty() &&
+        has_ordered_join_lineage(fragment.format_version)==!fragment.output_lineage.empty() &&
         !fragment.offset && !fragment.rank,"ordered Join mixed capabilities");
     if(fragment.format_version==95 || fragment.format_version==96) {
         require(fragment.sources.size()==1 && !fragment.output_schema.empty() &&
@@ -611,14 +611,14 @@ static void validate_native_fragment_impl(const NativeTaskFragment &fragment, bo
     if(composite_join) require(fragment.sources.size()==2 && ((is_ordered_join_format(fragment.format_version))?fragment.partitioning.keys.size()>=2:fragment.partitioning.keys.size()>2) && fragment.partitioning.keys.size()<=max_entries &&
         fragment.partitioning.keys.size()%2==0 &&
         (fragment.partitioning.scope==NativePartitionScope::HashJoin || fragment.partitioning.scope==NativePartitionScope::BroadcastJoin) &&
-        fragment.join_keys && (inherited_join || fragment.format_version==ordered_inner_join_lineage_format || fragment.output_lineage.empty()) && !fragment.composition && !fragment.window &&
+        fragment.join_keys && (inherited_join || has_ordered_join_lineage(fragment.format_version) || fragment.output_lineage.empty()) && !fragment.composition && !fragment.window &&
         !fragment.any_join && !fragment.set_operations && !fragment.values && fragment.subqueries==(fragment.format_version==ordered_mark_join_format) && !fragment.generators &&
         !fragment.topn && !fragment.range && !fragment.window_frames && !fragment.window_values && !fragment.window_ranges,
         "composite Join mixed capability/key tuple shape");
     require(fragment.output_lineage.size()<=10000 && (inherited_join ||
-        (fragment.format_version==ordered_inner_join_lineage_format || fragment.format_version==97 || fragment.format_version==66 || fragment.format_version==63 || fragment.format_version==62 || fragment.format_version==61 || fragment.format_version==21 || fragment.format_version==28 || fragment.format_version==50 || fragment.format_version==54 || fragment.format_version==56)==!fragment.output_lineage.empty()),
+        (has_ordered_join_lineage(fragment.format_version) || fragment.format_version==97 || fragment.format_version==66 || fragment.format_version==63 || fragment.format_version==62 || fragment.format_version==61 || fragment.format_version==21 || fragment.format_version==28 || fragment.format_version==50 || fragment.format_version==54 || fragment.format_version==56)==!fragment.output_lineage.empty()),
         "native lineage requires an explicit proof capability");
-    if(fragment.format_version==ordered_inner_join_lineage_format || fragment.format_version==97 || fragment.format_version==66 || fragment.format_version==63 || fragment.format_version==62 || fragment.format_version==61 || fragment.format_version==60 || fragment.format_version==21 || fragment.format_version==28 || fragment.format_version==50 || (fragment.format_version==54 || fragment.format_version==56)) {
+    if(has_ordered_join_lineage(fragment.format_version) || fragment.format_version==97 || fragment.format_version==66 || fragment.format_version==63 || fragment.format_version==62 || fragment.format_version==61 || fragment.format_version==60 || fragment.format_version==21 || fragment.format_version==28 || fragment.format_version==50 || (fragment.format_version==54 || fragment.format_version==56)) {
         require((fragment.format_version==97 && fragment.partitioning.scope==NativePartitionScope::PartialWindow) || (fragment.format_version==63 && (fragment.partitioning.scope==NativePartitionScope::HashDistinct || fragment.partitioning.scope==NativePartitionScope::HashSet)) || (fragment.format_version==61 && fragment.partitioning.scope==NativePartitionScope::HashWindow) || fragment.partitioning.scope==NativePartitionScope::RowLocal || fragment.partitioning.scope==NativePartitionScope::HashJoin ||
             fragment.partitioning.scope==NativePartitionScope::BroadcastJoin ||
             ((fragment.format_version==54 || fragment.format_version==56 || fragment.format_version==62) && (fragment.partitioning.scope==NativePartitionScope::HashAggregate ||
@@ -630,15 +630,20 @@ static void validate_native_fragment_impl(const NativeTaskFragment &fragment, bo
             std::all_of(fragment.output_lineage.begin(),fragment.output_lineage.end(),[&](const auto &lineage) {
                 return fragment.partitioning.scope!=NativePartitionScope::HashAggregate || lineage.source==fragment.partitioning.keys.front();
             }),"aggregate lineage requires one ordinary grouping key");
-        require(fragment.format_version==ordered_inner_join_lineage_format || fragment.format_version==97 || fragment.format_version==66 || fragment.format_version==63 || fragment.format_version==62 || fragment.format_version==61 || inherited_join || fragment.format_version==50 || (fragment.format_version==54 || fragment.format_version==56) || fragment.state_codec==(fragment.format_version==28),"codec lineage requires format28; format21 remains codec-free");
+        require(has_ordered_join_lineage(fragment.format_version) || fragment.format_version==97 || fragment.format_version==66 || fragment.format_version==63 || fragment.format_version==62 || fragment.format_version==61 || inherited_join || fragment.format_version==50 || (fragment.format_version==54 || fragment.format_version==56) || fragment.state_codec==(fragment.format_version==28),"codec lineage requires format28; format21 remains codec-free");
         require((fragment.format_version==63 || !fragment.composition) && (!fragment.window || fragment.format_version==61 || fragment.format_version==97) && !fragment.any_join && (fragment.format_version==63 || !fragment.set_operations) &&
             !fragment.values && !fragment.subqueries && !fragment.generators && !fragment.topn && !fragment.range &&
             (fragment.format_version==61 || fragment.format_version==97 || (!fragment.window_frames && !fragment.window_values && !fragment.window_ranges)),"native lineage mixed graph");
         std::set<uint32_t> outputs;
         for(const auto &lineage:fragment.output_lineage) {
-            if (fragment.format_version==ordered_inner_join_lineage_format)
-                require(std::find(fragment.partitioning.keys.begin(),fragment.partitioning.keys.end(),
-                    lineage.source)!=fragment.partitioning.keys.end(),"ordered Inner Join lineage must retain a routing key");
+            if (has_ordered_join_lineage(fragment.format_version)) {
+                const auto &keys = fragment.partitioning.keys;
+                const auto middle = keys.begin() + keys.size() / 2;
+                const auto first = fragment.format_version == ordered_right_join_lineage_format ? middle : keys.begin();
+                const auto last = fragment.format_version == ordered_left_join_lineage_format ? middle : keys.end();
+                require(std::find(first, last, lineage.source) != last,
+                    "ordered Join lineage must retain a routing key from a preserved side");
+            }
             if (fragment.partitioning.scope==NativePartitionScope::BroadcastJoin)
                 require(fragment.partitioning.broadcast &&
                     lineage.source.port==fragment.partitioning.broadcast->probe_port,
@@ -1054,7 +1059,7 @@ NativeTaskRegion decode_native_region(const NativeTaskFragment &fragment) {
             node.computation_identity = number(in,UINT32_MAX);
         }
         const auto encoded=quoted(in);
-        std::istringstream header(encoded);field(header,"native_fragment");const auto format=number(header,ordered_mark_join_format);
+        std::istringstream header(encoded);field(header,"native_fragment");const auto format=number(header,ordered_right_join_lineage_format);
         validate_region_child_format(version, format);
         node.fragment=decode_native_task_fragment(encoded);
         field(in,"inputs");const auto inputs=number(in,128);
@@ -1091,6 +1096,7 @@ static uint32_t native_protocol_impl(const NativeTaskFragment &fragment, const N
     if(is_outer_skew_join_format(fragment.format_version))return outer_skew_join_task_protocol;
     if(fragment.format_version==ordered_mark_join_format)return ordered_mark_join_protocol;
     if(fragment.format_version==ordered_inner_join_lineage_format)return ordered_inner_join_lineage_protocol;
+    if(has_ordered_join_lineage(fragment.format_version))return ordered_outer_join_lineage_protocol;
     if(is_native_sample(fragment))return 109;
     if(fragment.format_version==97)return 107;
     if(fragment.format_version==95 || fragment.format_version==96)return 106;
@@ -1480,7 +1486,7 @@ static uint32_t base_task_protocol(const TaskSpec &spec) {
     const auto *fragment=task_native_fragment(spec);
     const auto protocol=spec.computation_base ? spec.computation_base->required_protocol() :
         (fragment?native_task_protocol(*fragment):0);
-    if (is_terminal_skew_join_task_protocol(protocol) || protocol == 103) return protocol;
+    if (is_terminal_skew_join_task_protocol(protocol) || protocol == ordered_outer_join_lineage_protocol || protocol == 103) return protocol;
     if(protocol==86 || protocol==88 || protocol==90 || protocol==93 || (protocol==104 || protocol==105 || protocol==106 || protocol==107 || protocol==109 || protocol==ordered_inner_join_lineage_protocol || protocol==111 || protocol==112 || protocol==ordered_mark_join_protocol))return protocol;
     if (spec.table_output && !spec.table_output->upload_registry.empty())
         return spec.table_output->identity_partition_source ? 79 : 81;
@@ -1519,7 +1525,9 @@ uint32_t task_protocol_without_round_robin(const TaskSpec &spec) {
 }
 }
 uint32_t required_task_protocol(const TaskSpec &spec) {
-    return round_robin_task(spec) ? round_robin_task_protocol : task_protocol_without_round_robin(spec);
+    const auto base = task_protocol_without_round_robin(spec);
+    if (!round_robin_task(spec)) return base;
+    return base == ordered_outer_join_lineage_protocol ? ordered_outer_join_round_robin_protocol : round_robin_task_protocol;
 }
 bool task_protocol_compatible(const TaskSpec &spec, uint32_t advertised_protocol) {
     const auto *fragment = task_native_fragment(spec);
@@ -1733,17 +1741,21 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
         const std::string ordinary{std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>()};
         // A result wrapper contains exactly one ordinary task, never another wrapper.
         std::istringstream header(ordinary);field(header,"LEMO_TASK");const auto nested=number(header,current_task_protocol);
-        require(nested!=75 && (nested<=76 || nested==82 || nested==83 || nested==84 || nested==85 || nested==86 || nested==87 || nested==88 || nested==89 || nested==90 || nested==91 || nested==92 || nested==93 || nested==94 || nested==95 || nested==96 || nested==97 || nested==98 || nested==99 || nested==100 || nested==101 || nested==102 || nested==104 || nested==105 || nested==106 || nested==107 || nested==109 || nested==ordered_inner_join_lineage_protocol || nested==111 || nested==112 || nested==ordered_mark_join_protocol || is_terminal_skew_join_task_protocol(nested)),"nested or unsupported result wrapper");
+        require(nested!=75 && (nested<=76 || nested==82 || nested==83 || nested==84 || nested==85 || nested==86 || nested==87 || nested==88 || nested==89 || nested==90 || nested==91 || nested==92 || nested==93 || nested==94 || nested==95 || nested==96 || nested==97 || nested==98 || nested==99 || nested==100 || nested==101 || nested==102 || nested==104 || nested==105 || nested==106 || nested==107 || nested==109 || nested==ordered_inner_join_lineage_protocol || nested==111 || nested==112 || nested==ordered_mark_join_protocol || is_terminal_skew_join_task_protocol(nested) || nested==ordered_outer_join_lineage_protocol || nested==ordered_outer_join_round_robin_protocol),"nested or unsupported result wrapper");
         auto result=decode_task_spec_impl(ordinary,std::move(base));
         result.result_port=port;check_spec(result);return result;
     }
-    if (transport_version == round_robin_task_protocol) {
+    const bool round_robin = transport_version == round_robin_task_protocol ||
+        transport_version == ordered_outer_join_round_robin_protocol;
+    if (round_robin) {
         field(in, "round_robin_task_protocol");
-        wire_version = number(in, round_robin_task_protocol - 1);
+        wire_version = number(in, transport_version - 1);
+        require(transport_version != ordered_outer_join_round_robin_protocol ||
+            wire_version == ordered_outer_join_lineage_protocol, "ordered outer Join RoundRobin capability mismatch");
     }
     const auto storage_version = wire_version;
     bool versioned_storage = false;
-    if (storage_version == 109 || storage_version == ordered_inner_join_lineage_protocol || storage_version == 111 || storage_version == 112 || storage_version == ordered_mark_join_protocol || is_terminal_skew_join_task_protocol(storage_version)) {
+    if (storage_version == 109 || storage_version == ordered_inner_join_lineage_protocol || storage_version == 111 || storage_version == 112 || storage_version == ordered_mark_join_protocol || is_terminal_skew_join_task_protocol(storage_version) || storage_version==ordered_outer_join_lineage_protocol) {
         const auto position = in.tellg(); std::string tag;
         require(bool(in >> tag), "missing versioned Task header");
         versioned_storage = tag == "storage_task_protocol";
@@ -1770,7 +1782,7 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
         if(wire_version>=57) {
             field(in,"sparse_shuffle");spec.sparse_shuffle=number(in,1);
             field(in,"computation_task_protocol");version=number(in,current_task_protocol);
-            require(version>=6 && version!=27 && version!=75 && (version<=76 || version==82 || version==83 || version==84 || version==85 || version==86 || version==87 || version==88 || version==89 || version==90 || version==91 || version==92 || version==93 || version==94 || version==95 || version==96 || version==97 || version==98 || version==99 || version==100 || version==101 || version==102 || version==104 || version==105 || version==106 || version==107 || version==109 || version==ordered_inner_join_lineage_protocol || version==111 || version==112 || version==ordered_mark_join_protocol || is_terminal_skew_join_task_protocol(version)),"invalid wrapped Task protocol");
+            require(version>=6 && version!=27 && version!=75 && (version<=76 || version==82 || version==83 || version==84 || version==85 || version==86 || version==87 || version==88 || version==89 || version==90 || version==91 || version==92 || version==93 || version==94 || version==95 || version==96 || version==97 || version==98 || version==99 || version==100 || version==101 || version==102 || version==104 || version==105 || version==106 || version==107 || version==109 || version==ordered_inner_join_lineage_protocol || version==111 || version==112 || version==ordered_mark_join_protocol || is_terminal_skew_join_task_protocol(version) || version==ordered_outer_join_lineage_protocol),"invalid wrapped Task protocol");
         }
         if(wire_version==87 || wire_version==89 || wire_version==91 || wire_version==92) {
             std::string partition;require(bool(in>>partition) &&
@@ -1800,6 +1812,9 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
         require((version==ordered_mark_join_protocol)==(computation_protocol==ordered_mark_join_protocol) &&
             (computation_protocol!=ordered_mark_join_protocol || wire_version==ordered_mark_join_protocol),
             "ordered MARK Join requires its Task capability");
+        require((version==ordered_outer_join_lineage_protocol)==(computation_protocol==ordered_outer_join_lineage_protocol) &&
+            (computation_protocol!=ordered_outer_join_lineage_protocol || wire_version==ordered_outer_join_lineage_protocol),
+            "ordered outer Join lineage requires its Task capability");
         require((version==109)==(computation_protocol==109) && (computation_protocol!=109 || wire_version==109),
             "Sample requires Task109");
         require((version==107)==(computation_protocol==107) && (computation_protocol!=107 || wire_version==107),
@@ -1923,7 +1938,7 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
         require(fragment->format_version!=27 || version==37 || version==41 || version==38,"Partition pairs require Task37");
         require(fragment->format_version!=25 || version==35 || version==36 || version==37 || version==41 || version==38,"Partial Window requires Task35");
         const bool skip_legacy_version_mapping = version == 17 || version == 23 || version == 25 ||
-            (version >= 34 && version <= 77) || version == 76 || version == 82 || version == 83 || version == 84 || version == 85 || version == 86 || version == 87 || version == 88 || version == 89 || version == 90 || version == 91 || version == 92 || version == 93 || version == 94 || version == 95 || version == 96 || version == 97 || version == 98 || version == 99 || version == 100 || version == 101 || version == 102 || version == 104 || version == 105 || version == 106 || version == 107 || version == 109 || version == ordered_inner_join_lineage_protocol || version == 111 || version == 112 || version == ordered_mark_join_protocol || is_terminal_skew_join_task_protocol(version);
+            (version >= 34 && version <= 77) || version == 76 || version == 82 || version == 83 || version == 84 || version == 85 || version == 86 || version == 87 || version == 88 || version == 89 || version == 90 || version == 91 || version == 92 || version == 93 || version == 94 || version == 95 || version == 96 || version == 97 || version == 98 || version == 99 || version == 100 || version == 101 || version == 102 || version == 104 || version == 105 || version == 106 || version == 107 || version == 109 || version == ordered_inner_join_lineage_protocol || version == 111 || version == 112 || version == ordered_mark_join_protocol || is_terminal_skew_join_task_protocol(version) || version==ordered_outer_join_lineage_protocol;
         require(skip_legacy_version_mapping || fragment->format_version == (version==33?24u:version==32?23u:version==31?22u:version==30?21u:version==29?20u:version==28?19u:version==26?17u:version==24?16u:version==22?15u:version==21?14u:version==20?13u:version==19?12u:version==18?11u:version==16?10u:version==15?9u:version==14?8u:version==13?7u:version==12?6u:version==11?5u:version==10?4u:version==9?3u:version >= 7 ? 2u : 1u), "native Task version mismatch");
         require(skip_legacy_version_mapping || version==computation_protocol, "native aggregate Task version mismatch");
 
@@ -1938,7 +1953,7 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
         field(in, "output_ports"); count = number(in, max_entries);
         for (uint64_t i = 0; i < count; ++i) {
             field(in, "port"); TaskOutputPort port; port.port = number(in, UINT32_MAX);
-            port.layout = static_cast<OutputLayout>(number(in, transport_version == round_robin_task_protocol ? 3 : 2)); port.buckets = number(in, max_entries);
+            port.layout = static_cast<OutputLayout>(number(in, round_robin ? 3 : 2)); port.buckets = number(in, max_entries);
             port.partition = number(in, UINT32_MAX);
             const auto keys = number(in, max_entries);
             for (uint64_t k = 0; k < keys; ++k) port.key_fields.push_back(number(in, UINT32_MAX));

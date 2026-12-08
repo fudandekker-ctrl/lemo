@@ -143,6 +143,12 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
         const bool join_body=join && region.root==join;
         const auto broadcast=e::CurrentAccess::get().cast<const NativeBroadcastJoinPlanningRDD>(region.boundary);
         const bool broadcast_body=broadcast && region.root==broadcast;
+        const auto broadcast_join = broadcast_body ?
+            e::CurrentAccess::get().cast<const e::joins::BaseJoinExec>(broadcast->region()) :
+            e::PlanningBorrow<const e::joins::BaseJoinExec>{};
+        const auto nullable_mark = broadcast_join ?
+            e::CurrentAccess::get().cast<const c::NullableMarkJoin>(broadcast_join->join_type()) :
+            e::PlanningBorrow<const c::NullableMarkJoin>{};
         const auto sort=e::CurrentAccess::get().cast<const e::SortExec>(region.boundary->region());
         const bool sort_body=sort && region.root==region.boundary;
         const auto topk=e::CurrentAccess::get().cast<const NativeTakeOrderedPlanningRDD>(region.boundary);
@@ -375,6 +381,17 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 value_references = pass_through(left, visible);
                 value_references.emplace_back();
             } else value_references=pass_through(layout->business_attributes(),visible);
+        } else if (nullable_mark) {
+            const auto left = broadcast->logical_input(false)->region()->output();
+            const auto marker = nullable_mark->exists();
+            auto expected = left;
+            expected.push_back(marker);
+            require(broadcast->is_nested_loop() && broadcast->sides().stream_index == 0 &&
+                marker->data_type() == duckdb::LogicalType::BOOLEAN && marker->nullable() &&
+                !input_columns.count(marker->expr_id()) && same_attributes(expected, layout->business_attributes()),
+                "native nullable MARK must append its own nullable Boolean to the streamed left input");
+            value_references = pass_through(left, input_columns);
+            value_references.emplace_back();
         } else if (full_stage) {
             if(full_stage->phase()==e::joins::FullOuterStage::NumberBuild) {
                 const auto &parent=outputs.at(region.parents.at(0));
@@ -1000,7 +1017,17 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 request.selected_node=std::make_shared<p::PartitionedNestedLoopJoinNode>(description,
                     p::PartitionedNestedLoopJoinSpec{p::JoinType::Inner,predicate,0,1,true});
             } else if(broadcast_body) {
-                if(broadcast->is_nested_loop() || broadcast->has_computed_keys()) {
+                if (nullable_mark) {
+                    const p::RegionRef computation{session, p::RegionId(next_region++)};
+                    description.regions.push_back(computation);
+                    p::ClosedSubquerySpec spec;
+                    spec.mode = p::SubqueryMode::Mark;
+                    spec.computation = computation;
+                    spec.null_aware = true;
+                    spec.stream_port = broadcast->sides().stream_index;
+                    request.kind = p::PhysicalNodeKind::ClosedSubquery;
+                    request.selected_node = std::make_shared<p::ClosedSubqueryNode>(description, spec);
+                } else if(broadcast->is_nested_loop() || broadcast->has_computed_keys()) {
                     const p::RegionRef predicate{session,p::RegionId(next_region++)};description.regions.push_back(predicate);
                     request.kind=p::PhysicalNodeKind::PartitionedNestedLoopJoin;
                     const auto roles=broadcast->sides();

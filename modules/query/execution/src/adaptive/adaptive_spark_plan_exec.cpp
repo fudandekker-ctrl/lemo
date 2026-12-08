@@ -223,7 +223,7 @@ SparkPlan::Ptr AdaptiveSparkPlanExec::prepare_initial_plan() const {
     };
     auto initial = apply(input_plan(), query_post_planner_strategy_rules(), "AQE Query Post Planner Strategy Rules");
     initial = prepare_native_expression_keys(initial);
-    initial = apply(initial, query_stage_preparation_rules(), "AQE Preparations");
+    initial = prepare_native_shuffle_join_keys(apply(initial, query_stage_preparation_rules(), "AQE Preparations"));
     action_fields_.get<1>() = access.member(initial);
     return initial;
 }
@@ -713,7 +713,7 @@ std::optional<AdaptiveSparkPlanExec::ReoptimizedPlan> AdaptiveSparkPlanExec::re_
         physical = prepare_native_expression_keys(physical);
         auto rules = preprocessing_rules(); auto preparations = query_stage_preparation_rules();
         rules.insert(rules.end(),preparations.begin(),preparations.end());
-        physical = apply(physical,rules,"AQE Replanning");
+        physical = prepare_native_shuffle_join_keys(apply(physical,rules,"AQE Replanning"));
         auto access = c::CurrentAccess::get();
         if (auto broadcast = access.cast<const exchange::BroadcastExchangeLike>(input_plan()); broadcast &&
                 !access.cast<const exchange::BroadcastExchangeLike>(physical))

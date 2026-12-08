@@ -1148,7 +1148,11 @@ bool is_computed_join_input(NativeBatchPlanningRDD::Ptr input, bool sort_merge) 
     if (access.cast<const NativeAggregatePlanningRDD>(input)) return true;
     if (const auto join = access.cast<const NativeJoinPlanningRDD>(input)) {
         const auto merge = access.cast<const e::joins::SortMergeJoinExec>(join->region());
-        return merge && access.cast<const c::InnerLike>(merge->join_type());
+        if (!merge) return false;
+        const auto type = merge->join_type();
+        return access.cast<const c::InnerLike>(type) ||
+            access.cast<const c::LeftOuter>(type) ||
+            access.cast<const c::RightOuter>(type);
     }
     return false;
 }

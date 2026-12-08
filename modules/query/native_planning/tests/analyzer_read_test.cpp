@@ -630,8 +630,14 @@ void intersect_distinct_compatibility(NativePlanningConnection owner) {
         rejects<c::UnsupportedAnalysisPath>([&] {
             analyzer->execute_and_check(planning_node<c::Intersect>(left, right, true), *tracker);
         });
+        const auto except = analyzer->execute_and_check(planning_node<c::Except>(left, right, false), *tracker);
+        check(except->analyzed() && planning_cast<const c::Except>(except),
+            "real Analyzer must retain aligned EXCEPT DISTINCT for the optimizer");
+        check(!settings.check_analysis.set_operation_types_compatible(
+            d::LogicalType::BIGINT, d::LogicalType::INTEGER, c::SetOperationTypeCheck::ExceptDistinct),
+            "EXCEPT DISTINCT must reject unaligned native types");
         rejects<c::UnsupportedAnalysisPath>([&] {
-            analyzer->execute_and_check(planning_node<c::Except>(left, right, false), *tracker);
+            analyzer->execute_and_check(planning_node<c::Except>(left, right, true), *tracker);
         });
     });
 }

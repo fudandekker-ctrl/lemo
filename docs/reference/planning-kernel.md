@@ -445,6 +445,8 @@ FROM 派生输入只读取 child 的实际 output，按 input.schema 的位置�
 
 DataWritingCommand 的 query/outputColumns/metrics helpers 不提供执行资格；普通 native Analyzer/Optimizer Before/After 沿既有 Catalyst Command 基类明确拒绝缺 qualified command physical consumer，包括其 Hive directory/table 实例及 clone。ingress 不导入 execution-owned trait，不新增反向依赖或准入协议，见 [命令 owner](spark-plan.md#data-writing-command-source-contract)。 V1WriteCommand 六个元数据接口不改变此边界；实际 V1 子类与 clone 继续同三阶段拒绝，见 [V1 合同](spark-plan.md#v1-write-command-source-contract)。 WriteFiles 是 execution-owned UnaryNode，普通 native 三阶段沿既有未知 family 门禁明确拒绝原节点/clone，不反向导入 execution 或把它误归 Command，见 [LP 合同](spark-plan.md#write-files-lp-source-contract)。 LogicalRelation 的 metadata/统计/factory 也不提供 V1 读资格；真实节点/clone 同三阶段明确拒绝，见 [关系合同](spark-plan.md#logical-relation-source-contract)。 InsertIntoHadoopFsRelationCommand 的十二字段和排序/覆盖 helper 也不改变该准入边界，原节点/clone 沿现有 Command 三阶段门禁拒绝，见 [写命令合同](spark-plan.md#insert-hadoop-lp-source-contract)。
 
+普通 native Optimizer Before/After 校验使用显式工作栈访问计划孩子。节点进入时执行家族准入，依次校验孩子后再检查依赖孩子输出的表达式。CTE 定义和关联子查询在各自词法作用域内同步完成检查，单节点错误仍附带实际节点和优化阶段。此边界让深层 Join 或 Filter 计划的逐节点校验不再占用同等深度的线程栈。物理准备的发现过程也使用显式工作栈，仍依次访问物理孩子、表达式子查询，再检查当前节点是否需要准备，找到第一个动作即返回。
+
 LogicalQueryStage 是 AQE 拥有的 LP/PP 包装叶；普通 native Analyzer/Optimizer Before/After 明确拒绝缺 qualified AQE replanning/physical-plan lifecycle scope，不接受任意 retained PP。现有专用 AQEOptimizer/Stage strategy 路径不由此入口开放或替代，见 [AQE 合同](spark-aqe.md#logical-query-stage-source-contract)。
 
 未降低的 DeleteFromTable（UnaryCommand/SupportsSubquery，非 V2WriteCommand）在 native Analyzer/Optimizer Before/After 均明确拒绝缺 qualified delete-command lowering 与实际物理消费者。本次只补两字段元描述及准确准入断言，不新增 DELETE rewrite/PP 或扩展原 PG DML 路径；源码合同与未编译/未运行边界见 [LP owner](catalyst-logical-plan.md#delete-from-table-source-contract)。DeleteFromTableWithFilters 则是隐藏 table/connector Predicate 的 LeafCommand，自身 resolved 不代表执行资格；同三阶段明确拒绝缺 metadata-delete physical consumer，见 [对应 LP 合同](catalyst-logical-plan.md#delete-filters-source-contract)。UpdateTable 的对齐检查仅为元数据谓词，native 同三阶段仍明确拒绝缺 assignment resolution/row-level rewrite/physical consumer；没有扩展 PG UPDATE 路由，见 [LP 合同](catalyst-logical-plan.md#update-table-source-contract)。MergeIntoTable 同样明确拒绝缺 action resolution/row-level rewrite/physical consumer；其三组 actions/元数据 helpers 不新增 PG MERGE 路由或执行资格，见 [LP 合同](catalyst-logical-plan.md#merge-into-table-source-contract)。
@@ -3183,6 +3185,11 @@ UTF-8 码点映射和 NULL/空串依据 `test_caseconvert.test`，不复刻 Spar
 C character-classification/collation 准入条件保留，非默认 collation 和完整
 PG locale 兼容未纳入。跨 Unicode 的嵌套转换由既有 optimizer 按 native
 资格决定，入口不自行消去调用。
+
+比较与条件类型归并在探测 `Upper` / `Lower` 的绑定类型时复用同一 native provider，
+通过 DuckDB 已验证的表达式模板区分计算所得 VARCHAR 与字符串字面量。探测不求值实参，
+NULL 传播由原表达式负责。PG 标量回归覆盖非空、NULL 与字面量比较；本地 SF 0.01
+的原版 Q24 在 AQE 开启和关闭时均与 DuckDB 参考结果一致。
 
 `catalyst_query_test.cpp` 补 codec→实际 LP→双读边界、Unicode/空/NULL 的
 独立 DuckDB SQL 对照、Filter/Sort/重复 Project 身份、双层调用、scalar

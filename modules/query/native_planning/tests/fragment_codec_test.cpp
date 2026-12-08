@@ -571,10 +571,30 @@ void ordered_join_contracts() {
             (void)restore_native_task_plan(owner,restored);
             auto forged = restored;
             forged.output_lineage.front().source = wire.partitioning.keys[wire.partitioning.keys.size()/2];
-            fails([&]{(void)restore_native_task_plan(owner,forged);},"ordered Inner Join output lineage");
+            fails([&]{(void)restore_native_task_plan(owner,forged);},"ordered Join output lineage");
             forged = restored;
             forged.format_version = 65;
             fails([&]{validate_native_task_fragment(forged);},"ordered Join mixed capabilities");
+        }
+        if (left_outer || outer == 1) {
+            const auto fragment = serialize_native_ordered_join_fragment(owner, graph, left_outer, 0, outer, true);
+            const auto wire = native_task_fragment(fragment, {left, right}, schema);
+            require(wire.format_version == (left_outer ? ordered_left_join_lineage_format : ordered_right_join_lineage_format) &&
+                native_task_protocol(wire) == ordered_outer_join_lineage_protocol,
+                "ordered outer Join lineage must require its dedicated capability");
+            const auto restored = decode_native_task_fragment(encode_native_task_fragment(wire));
+            require(!restored.output_lineage.empty() && restored.output_lineage == wire.output_lineage,
+                "ordered outer Join lost preserved-side lineage");
+            (void)restore_native_task_plan(owner, restored);
+            auto forged = restored;
+            const auto &keys = wire.partitioning.keys;
+            forged.output_lineage.front().source = keys[left_outer ? keys.size() / 2 : 0];
+            fails([&]{validate_native_task_fragment(forged);}, "preserved side");
+            forged = restored;
+            require(forged.output_lineage.size() < forged.output_schema.size(), "fixture needs a non-route output");
+            forged.output_lineage.front().output = forged.output_schema.back().id;
+            validate_native_task_fragment(forged);
+            fails([&]{(void)restore_native_task_plan(owner,forged);}, "ordered Join output lineage");
         }
         auto changed=task;changed.partitioning.keys.front().field=2;
         fails([&]{restore_native_task_plan(owner,changed);},"partition contract mismatch");

@@ -72,8 +72,8 @@ NativeFragment native_fragment(d::Connection &connection,const NativeTaskFragmen
     result.ordered_window_candidates=fragment.format_version==89 || fragment.format_version==97;
     result.general_window_candidates=fragment.format_version==97;
     result.ordered_existence_join=fragment.format_version==76?1:fragment.format_version==77?2:fragment.format_version==ordered_mark_join_format?3:0;
-    result.ordered_left_join=fragment.format_version==72;
-    result.ordered_outer_join=fragment.format_version==92?1:fragment.format_version==93?2:0;
+    result.ordered_left_join=fragment.format_version==72 || fragment.format_version==ordered_left_join_lineage_format;
+    result.ordered_outer_join=(fragment.format_version==92 || fragment.format_version==ordered_right_join_lineage_format)?1:fragment.format_version==93?2:0;
     result.composite_join_keys=fragment.format_version==51 || fragment.format_version==60;
     result.composite_join_reuse=fragment.format_version==60;
     result.composite_window_keys=fragment.format_version==55 || (fragment.format_version==61 && fragment.partitioning.keys.size()>1);
@@ -278,7 +278,21 @@ static NativeTaskFragment assemble_native_task_fragment(const NativeFragment &fr
         throw std::invalid_argument("ordered existence requires one exact type qualification");
     if(fragment.ordered_outer_join && (!fragment.ordered_join || fragment.ordered_left_join || fragment.ordered_existence_join || fragment.ordered_outer_join>2))
         throw std::invalid_argument("ordered outer requires one exact SMJ type qualification");
-    if(fragment.ordered_join) {result.format_version=fragment.partition_pairs?ordered_inner_skew_join_format:!fragment.output_lineage.empty()?ordered_inner_join_lineage_format:fragment.ordered_outer_join?91+fragment.ordered_outer_join:fragment.ordered_existence_join==3?ordered_mark_join_format:fragment.ordered_existence_join?75+fragment.ordered_existence_join:fragment.ordered_left_join?72:65;result.join_keys=true;}
+    if (fragment.ordered_join) {
+        if (fragment.partition_pairs) {
+            result.format_version = ordered_inner_skew_join_format;
+        } else if (!fragment.output_lineage.empty()) {
+            if (fragment.ordered_existence_join || fragment.ordered_outer_join == 2)
+                throw std::invalid_argument("ordered Join lineage requires a qualified preserved side");
+            result.format_version = fragment.ordered_left_join ? ordered_left_join_lineage_format :
+                fragment.ordered_outer_join ? ordered_right_join_lineage_format : ordered_inner_join_lineage_format;
+        } else {
+            result.format_version = fragment.ordered_outer_join ? 91 + fragment.ordered_outer_join :
+                fragment.ordered_existence_join == 3 ? ordered_mark_join_format :
+                fragment.ordered_existence_join ? 75 + fragment.ordered_existence_join : fragment.ordered_left_join ? 72 : 65;
+        }
+        result.join_keys = true;
+    }
     if(fragment.local_sort_lineage) {result.format_version=66;result.state_codec=fragment.state_codec;}
     if(fragment.expand) {result.format_version=82;}
     if(fragment.merge_rows) {result.format_version=100;}

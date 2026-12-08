@@ -98,6 +98,21 @@ void properties(){
         dynamic_cast<const c::UnknownPartitioning *>(full->output_partitioning().operator->()),"full SMJ drops ordering and nullable-extends both sides");
     auto left_outer=make_node<j::SortMergeJoinExec>(Exprs{a},Exprs{b},make_node<c::LeftOuter>(),std::nullopt,left,right);
     check(left_outer->output_ordering()[0]->child()==a && !c::ExpressionSet(left_outer->output_ordering()[0]->same_order_expressions()).contains(b),"outer SMJ cannot retain null-extended side ordering");
+    const auto right_outer = make_node<j::SortMergeJoinExec>(Exprs{a}, Exprs{b},
+        make_node<c::RightOuter>(), std::nullopt, left, right);
+    const auto check_outer_route = [&](const auto &join, const auto &preserved_key) {
+        for (const auto &key : join->output()) {
+            const auto distribution = make_node<c::ClusteredDistribution>(Exprs{key});
+            const auto prepared = make_node<x::EnsureRequirements>(true, distribution)->apply(join);
+            const auto exchange = access.cast<const x::ShuffleExchangeExec>(prepared);
+            check(bool(exchange) == !key->semantic_equals(*preserved_key),
+                "outer SMJ must shuffle unless the requested key is its preserved route");
+            check(prepared->output_partitioning()->satisfies(*distribution),
+                "outer SMJ must satisfy the downstream route after preparation");
+        }
+    };
+    check_outer_route(left_outer, a);
+    check_outer_route(right_outer, b);
     auto single=make_node<j::SortMergeJoinExec>(Exprs{a},Exprs{b},make_node<c::LeftSingle>(),std::nullopt,left,right);
     rejects([&]{single->output_ordering();});
     auto hash_outer=make_node<j::ShuffledHashJoinExec>(Exprs{a},Exprs{b},make_node<c::LeftOuter>(),c::BuildLeft,std::nullopt,left,right);

@@ -30,6 +30,7 @@
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/execution/planning_heap.hpp"
 #include "lemo/native_planning/planning_connection.hpp"
+#include "planner_conf_fixture.hpp"
 #include <iostream>
 #include <type_traits>
 namespace {
@@ -79,6 +80,12 @@ void aggregate_and_count(duckdb::Connection&connection,const DecorrelateInnerQue
  check(dynamic_cast<const LeftOuter*>(&*left_domain->join_type()) && projected->output()[0]->expr_id()==count->expr_id(),"COUNT bug inserts left domain and preserves public output identity");
  auto correction=as<If>(as<Alias>(projected->project_list()[0])->child());
  check(as<Literal>(correction->true_value())->value()==duckdb::Value::BIGINT(0),"default supplied by real native Count binding");
+ const auto parent = make<Project>(Names{count->to_attribute()}, aggregate);
+ const auto rebuilt = as<Project>(DecorrelateInnerQuery::apply(parent, out, s, true).first);
+ check(!count->nullable() && rebuilt->project_list()[0]->nullable() &&
+       rebuilt->project_list()[0]->expr_id() == count->expr_id() &&
+       rebuilt->child()->output()[0]->nullable(),
+       "parent Project must keep the COUNT identity and use its corrected nullable input");
  auto lowered=DecorrelateInnerQuery::rewrite_domain_joins(out,corrected.first,corrected.second,s.domain);
  check(domains(lowered)==0,"generated COUNT domain lowered through original domain rewrite");
  auto missing=s;missing.eval_aggregate_on_zero_tuples={};rejects([&]{DecorrelateInnerQuery::apply(aggregate,out,missing,true);},"missing empty aggregate service rejects instead of wrong result");
@@ -171,7 +178,7 @@ void zero_tuple_values(duckdb::Connection&connection,const DecorrelateInnerQuery
  auto invalid=closure<ConstantEvaluator>(std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const Expr&){return ConstantEvaluation::evaluated(duckdb::Value("wrong"));});rejects([&]{RewriteCorrelatedScalarSubquery::eval_aggregate_on_zero_tuples(*aggregate,invalid);},"wrong native return type rejected");
 }
 }
-int main(){try{duckdb::DuckDB db(nullptr);auto lease=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(db));
+int main(){try{lemo::test::initialize_planner_conf();duckdb::DuckDB db(nullptr);auto lease=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(db));
  lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){
  auto backend=make<lemo::NativeSetOperationBackend>(lease);DecorrelateInnerQueryServices s;
  s.domain.bind_comparison=closure<CorrelationComparisonBinder>(std::tuple{backend},[](PlanningOwnerAccess &,const auto &captures,PlanningBorrow<const BinaryComparison> e){return std::get<0>(captures)->comparison(e);});

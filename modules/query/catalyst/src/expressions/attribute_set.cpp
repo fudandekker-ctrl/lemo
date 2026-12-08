@@ -46,14 +46,21 @@ AttributeSet::AttributeSet() : AttributeSet(from_items({})) {}
 AttributeSet::AttributeSet(AttributePtr attribute) : AttributeSet(from_items({std::move(attribute)})) {}
 std::vector<AttributePtr> AttributeSet::iterator() const {
     auto access = execution::CurrentAccess::get(); const auto &stored = state(access);
-    stored.pin_into(access);
     return FieldRead<std::vector<cppgc::Member<const Attribute>>>::read(access, stored.fields_.get<0>());
 }
 size_t AttributeSet::size() const { auto access = execution::CurrentAccess::get(); return state(access).fields_.get<0>().size(); }
 AttributeSet AttributeSet::from_expressions(const std::vector<Expression::Ptr> &expressions) {
     std::vector<AttributePtr> items;
+    auto access = execution::CurrentAccess::get();
     for (const auto &expression : expressions) {
-        auto refs = expression->references().iterator(); items.insert(items.end(), refs.begin(), refs.end());
+        // AttributeReference::references is a singleton containing itself.
+        // Build the combined set directly instead of materializing each singleton.
+        if (auto attribute = access.cast<const AttributeReference>(expression)) {
+            items.push_back(std::move(attribute));
+        } else {
+            auto refs = expression->references().iterator();
+            items.insert(items.end(), refs.begin(), refs.end());
+        }
     }
     return from_items(items);
 }
@@ -63,7 +70,10 @@ AttributeSet AttributeSet::from_attribute_sets(const std::vector<AttributeSet> &
     return from_items(items);
 }
 bool AttributeSet::contains(const NamedExpression &expression) const {
-    auto access = execution::CurrentAccess::get(); const auto &stored = state(access); stored.pin_into(access);
+    auto access = execution::CurrentAccess::get();
+    // FrameLocal::load pins every member until this checked frame exits.
+    // Looking up an attribute only needs to visit its hash bucket.
+    const auto &stored = state(access);
     return stored.fields_.get<1>().count(access.member(expression.to_attribute()));
 }
 std::vector<AttributePtr> AttributeSet::to_seq() const {

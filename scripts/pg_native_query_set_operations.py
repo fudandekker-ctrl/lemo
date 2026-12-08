@@ -1,4 +1,5 @@
 """Native PG set operations scenarios, independent of other scenario sessions."""
+from collections import Counter
 from decimal import Decimal
 
 def run_set_operations(*, assert_composition, distributed_explain, literal, native_expected, native_ordered_expected, numeric_bag, query):
@@ -12,6 +13,16 @@ def run_set_operations(*, assert_composition, distributed_explain, literal, nati
     assert expected == numeric_bag([['1'], [None]]), expected
     assert observed == expected, observed
     print('PASS native INTERSECT DISTINCT with duplicate and NULL inputs', flush=True)
+
+    except_chain = (
+        'SELECT CAST(user_id AS TEXT) FROM business.native_values '
+        'EXCEPT SELECT CAST(user_id AS TEXT) FROM business.native_values WHERE user_id IS NULL OR user_id<0 '
+        'EXCEPT SELECT CAST(user_id AS TEXT) FROM business.native_values WHERE user_id>2'
+    )
+    expected_chain = Counter({('1',): 1, ('2',): 1})
+    assert native_expected(except_chain) == expected_chain
+    assert Counter(map(tuple, query(except_chain))) == expected_chain
+    print('PASS chained EXCEPT DISTINCT with duplicate and NULL inputs', flush=True)
 
     # Non-UNION set operators own complete tuple/bag domains. The
     # native engine retains NULL-safe equality and ALL multiplicities.

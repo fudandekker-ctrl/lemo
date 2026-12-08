@@ -304,11 +304,11 @@ SparkPlan::Ptr materialize_sort_keys(const SparkPlan::Ptr &plan) {
         return result;
     });
 }
-SparkPlan::Ptr materialize_join_keys(const SparkPlan::Ptr &plan) {
+SparkPlan::Ptr materialize_join_keys(const SparkPlan::Ptr &plan, bool at_shuffle = false) {
     auto access = c::CurrentAccess::get();
     return plan->transform_up([&](const SparkPlan::Ptr &node) -> std::optional<SparkPlan::Ptr> {
         if (const auto loop = access.cast<const joins::BroadcastNestedLoopJoinExec>(node);
-                loop && loop->build_side()==c::BuildLeft && c::LeftSemiOrAnti::unapply(loop->join_type())) {
+                !at_shuffle && loop && loop->build_side()==c::BuildLeft && c::LeftSemiOrAnti::unapply(loop->join_type())) {
             // Spark may choose the smaller left side as the final equi-join
             // fallback. The native semi/anti kernel preserves streamed left
             // rows and requires a complete right build. Select that existing
@@ -322,10 +322,13 @@ SparkPlan::Ptr materialize_join_keys(const SparkPlan::Ptr &plan) {
         const auto shuffled = access.cast<const joins::ShuffledHashJoinExec>(node);
         const auto broadcast = access.cast<const joins::BroadcastHashJoinExec>(node);
         const auto merge = access.cast<const joins::SortMergeJoinExec>(node);
-        if (!shuffled && !broadcast && !merge) return {};
+        if ((!shuffled && !broadcast && !merge) || (at_shuffle && broadcast)) return {};
+        if (at_shuffle && ((merge && merge->is_skew_join()) || (shuffled && shuffled->is_skew_join()))) return {};
         auto left_keys = shuffled ? shuffled->left_keys() : broadcast ? broadcast->left_keys() : merge->left_keys();
         auto right_keys = shuffled ? shuffled->right_keys() : broadcast ? broadcast->right_keys() : merge->right_keys();
         const auto requires_slot = [&](const c::Expression::Ptr &key) {
+            if (at_shuffle)
+                return !access.cast<const c::AttributeReference>(key) && key->resolved() && key->deterministic();
             const auto args = key->children();
             const auto coalesce = access.cast<const c::Coalesce>(key);
             const auto is_null = access.cast<const c::IsNull>(key);
@@ -347,26 +350,76 @@ SparkPlan::Ptr materialize_join_keys(const SparkPlan::Ptr &plan) {
             throw UnsupportedNativePreparation("native computed Join keys require ordinary non-skew/non-NAAJ input");
         const auto materialize = [&](SparkPlan::Ptr child, SparkPlan::Expressions &keys) -> SparkPlan::Ptr {
             if (!needs_slots(keys)) return child;
+            const auto original = keys;
+            PlanningBorrow<const SortExec> sort;
+            PlanningBorrow<const exchange::ShuffleExchangeExec> shuffle;
+            auto input = child;
+            if (at_shuffle) {
+                sort = access.cast<const SortExec>(child);
+                if (sort && sort->global()) return child;
+                shuffle = access.cast<const exchange::ShuffleExchangeExec>(sort ? sort->child() : child);
+                if (!shuffle) return child;
+                const auto hash = access.cast<const c::HashPartitioning>(shuffle->output_partitioning());
+                if (!hash) return child;
+                const auto route = hash->expressions();
+                if (route.size() != original.size() ||
+                    !std::equal(route.begin(), route.end(), original.begin(),
+                        [](const auto &actual, const auto &key) { return actual->semantic_equals(*key); }))
+                    return child;
+                // This Exchange already evaluates the complete key on every
+                // routed row. Keep evaluation immediately at that boundary.
+                input = shuffle->child();
+            }
             ProjectExec::NamedList projects;
-            for (const auto &attribute : child->output()) projects.push_back(attribute);
-            for (auto &key : keys) {
-                // Key evaluation stays in the existing native Project. Only
-                // non-throwing new families can move before the Join's own
-                // NULL/empty-input short circuits; existing profiles stay intact.
+            for (const auto &attribute : input->output()) projects.push_back(attribute);
+            for (size_t index = 0; index < keys.size(); ++index) {
+                auto &key = keys[index];
                 if (!requires_slot(key)) continue;
+                if (at_shuffle) {
+                    const auto previous = std::find_if(original.begin(), original.begin() + index,
+                        [&](const auto &other) { return other->semantic_equals(*key); });
+                    if (previous != original.begin() + index) {
+                        key = keys[previous - original.begin()];
+                        continue;
+                    }
+                }
                 if (!key->resolved() || !key->deterministic())
                     throw UnsupportedNativePreparation("native computed Join key requires a resolved deterministic expression");
                 auto slot = c::NodeFactory<c::Alias>::make(access, key, "__native_join_key");
                 projects.push_back(slot);
                 key = slot->to_attribute();
             }
-            auto result = c::NodeFactory<ProjectExec>::make(access, projects, child);
-            if (const auto logical = child->logical_link())
-                result->set_logical_link(logical);
-            return result;
+            auto projected = c::NodeFactory<ProjectExec>::make(access, projects, input);
+            if (const auto logical = input->logical_link())
+                projected->set_logical_link(logical);
+            if (!shuffle) return projected;
+            auto partitioning = c::NodeFactory<c::HashPartitioning>::make(access, keys,
+                shuffle->output_partitioning()->num_partitions());
+            auto routed = c::NodeFactory<exchange::ShuffleExchangeExec>::make(access, partitioning,
+                projected, shuffle->shuffle_origin(), shuffle->advisory_partition_size());
+            routed->copy_tags_from(*shuffle);
+            if (!sort) return routed;
+            const auto slot_for = [&](const c::Expression::Ptr &expression) {
+                const auto match = std::find_if(original.begin(), original.end(),
+                    [&](const auto &key) { return expression->semantic_equals(*key); });
+                return match == original.end() ? expression : keys[match - original.begin()];
+            };
+            auto orders = sort->sort_order();
+            for (auto &order : orders) {
+                const auto primary = slot_for(order->child());
+                auto equivalents = order->same_order_expressions();
+                std::transform(equivalents.begin(), equivalents.end(), equivalents.begin(), slot_for);
+                if (primary == order->child() && equivalents == order->same_order_expressions()) continue;
+                order = c::NodeFactory<c::SortOrder>::make(access, primary, order->direction(),
+                    order->null_ordering(), equivalents, order->native_binding());
+            }
+            auto sorted = c::NodeFactory<SortExec>::make(access, orders, false, routed, sort->test_spill_frequency());
+            sorted->copy_tags_from(*sort);
+            return sorted;
         };
         auto left = materialize(node->children()[0], left_keys);
         auto right = materialize(node->children()[1], right_keys);
+        if (left == node->children()[0] && right == node->children()[1]) return {};
         SparkPlan::Ptr joined;
         if (shuffled)
             joined = c::NodeFactory<joins::ShuffledHashJoinExec>::make(access, left_keys, right_keys,
@@ -825,7 +878,7 @@ SparkPlan::Ptr prepare_native_batch_plan(const SparkPlan::Ptr &plan,
     }
     result = prepare_native_window_frames(result);
     result = prepare_native_window_consumers(result);
-    result = prepare_native_merge_join_inputs(result);
+    result = prepare_native_shuffle_join_keys(prepare_native_merge_join_inputs(result));
     {
         auto access = catalyst::CurrentAccess::get();
         auto rule = catalyst::NodeFactory<reuse::ReuseExchangeAndSubquery>::make(access, options.exchange_reuse, false, true);
@@ -837,8 +890,13 @@ SparkPlan::Ptr prepare_native_batch_plan(const SparkPlan::Ptr &plan,
     validate_native_batch_preparation_output(result, options);
     return result;
 }
+SparkPlan::Ptr prepare_native_shuffle_join_keys(const SparkPlan::Ptr &plan) {
+    return materialize_join_keys(plan, true);
+}
 SparkPlan::Ptr prepare_native_expression_keys(const SparkPlan::Ptr &plan) {
     if (!plan) throw std::invalid_argument("null native expression-key input");
-    return materialize_join_keys(materialize_sort_keys(materialize_hash_keys(materialize_window_partition_keys(plan))));
+    // Preserve the shared slot when a child already has its final Hash route.
+    auto routed = prepare_native_shuffle_join_keys(plan);
+    return materialize_join_keys(materialize_sort_keys(materialize_hash_keys(materialize_window_partition_keys(routed))));
 }
 } // namespace lemo::execution

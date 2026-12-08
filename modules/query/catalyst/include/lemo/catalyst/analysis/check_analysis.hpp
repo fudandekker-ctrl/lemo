@@ -70,7 +70,7 @@ template<> struct NativeQualification<UnsupportedAnalysisPath> {
     static void validate(const UnsupportedAnalysisPath &) {}
 };
 
-enum class SetOperationTypeCheck { Union, IntersectDistinct, Other };
+enum class SetOperationTypeCheck { Union, IntersectDistinct, Other, ExceptDistinct };
 
 struct CheckAnalysisSettings {
     // Query-scoped native capabilities. An absent dependency rejects its path;

@@ -1848,7 +1848,7 @@ NativeAggregatePhaseBinding 沿原 LocalKeys→完整 Hash Shuffle 或实际 Sin
 <a id="native-null-safe-set-keys"></a>
 ### DISTINCT 集合降低与 NULL-safe Join 键槽
 
-生产 Analyzer 对 `INTERSECT DISTINCT` 按位置验证已经对齐的 DuckDB 类型及排序规则。绑定块先按实际分支选择共同类型，CheckAnalysis 保留列数、类型及现有分组键资格校验，Optimizer 的 Replace Operators 批次再按集合语义改写。当前原生类型校验准入还包括 UNION。EXCEPT 和 INTERSECT ALL 保留原有拒绝。阶段划分参考 Spark 4.0.1 的 [WidenSetOperationTypes](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/TypeCoercionBase.scala#L130-L158) 和 [CheckAnalysis](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/CheckAnalysis.scala#L887-L896)。
+生产 Analyzer 对 `INTERSECT DISTINCT` 和 `EXCEPT DISTINCT` 按位置验证已经对齐的 DuckDB 类型及排序规则。绑定块先按实际分支选择共同类型，CheckAnalysis 保留列数、类型及现有分组键资格校验，Optimizer 的 Replace Operators 批次再按集合语义改写。当前原生类型校验准入还包括 UNION。EXCEPT ALL 和 INTERSECT ALL 保留原有拒绝。阶段划分参考 Spark 4.0.1 的 [WidenSetOperationTypes](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/TypeCoercionBase.scala#L130-L158) 和 [CheckAnalysis](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/CheckAnalysis.scala#L887-L896)。
 
 PG 已绑定的位置集合输入仍由 [LP 适配器](planning-kernel.md#bound-query-block-ingress)提供。两个 native read check 对非 ALL Intersect/Except 先递归核验分支，再核相同宽度/原生类型、独立字段身份及现有非空原生标量键元组资格；Optimizer After 拒绝残留集合节点。实际降低仍是原不可排除 Replace Operators 批次的 ReplaceIntersectWithSemiJoin / ReplaceExceptWithFilter / ReplaceExceptWithAntiJoin，最终 DISTINCT 复用[无函数分组链](#native-key-only-distinct)，没有新增集合计算内核。ALL 的 SUM/计数/复制行执行域不在本包，继续明确拒绝。
 
@@ -1966,6 +1966,8 @@ Complete 融合的关闭路径另有必要适配：固定源保留的相邻 Part
 ### 普通 Inner/Left/Right/Full/Semi/Anti SortMergeJoin：Hash 分区域片段
 
 普通 Inner/LeftOuter SMJ 和对应公共协议的接入入口为 `SortMergeJoinExec::do_execute → SparkPlanRDDBackend::sort_merge_join → NativeJoinPlanningRDD → native_rdd_execution → Worker/DuckDB`。当前接入非skew的普通Inner/LeftOuter/RightOuter/FullOuter/LeftSemi/LeftAnti及直接属性组成的完整同序Hash键；Right/Full 属于原协议扩展的实现范围。Range、局部 Limit、TopN 与 Set 未由本节的普通 SMJ 输入资格开放。已计算的 Window 与 Aggregate 输入按下述分区契约接入。
+
+Spark 的 Shuffle 写入按输入行求值分区表达式。原生准备只在连接输入已经有完整同序 Hash Exchange 时，把需计算的确定性键放入该 Exchange 紧邻的 DuckDB Project。Shuffle、局部 Sort 和 Join 共用内部列，输出投影回收内部列并保留公开字段身份。无需 Shuffle 的输入沿用既有求值边界，原有可失败键限制继续适用。
 
 沿用 Spark 4.0.1（commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`）实际读取的 `sql/core/src/main/scala/org/apache/spark/sql/execution/joins/SortMergeJoinExec.scala`（requiredChildOrdering、outputOrdering、doExecute）、`SortMergeJoinEvaluatorFactory.scala`（两输入数量、完整 residual condition、Inner 扫描与重复匹配输出）及 `sql/core/src/test/scala/org/apache/spark/sql/execution/joins/InnerJoinSuite.scala`（EnsureRequirements、codegen/evaluator 开关、单匹配、重复匹配、无匹配与 NULL fixture）。本次翻译双侧 Clustered/ascending 排序要求、按相同 reducer 分区配对、输出排序属性和完整 ON 语义。Spark 的 JVM evaluator、逐行 merge、重复键缓冲与其 spill 实现不搬入 C++；本次未逐项核查上游 spill/recovery 内部实现，不声称移植这些机制。
 

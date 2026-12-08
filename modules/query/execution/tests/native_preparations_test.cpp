@@ -32,6 +32,7 @@
 #include "lemo/execution/scalar_subquery.hpp"
 #include "lemo/execution/subquery_exec.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/objects/assert_not_null.hpp"
 #include <iostream>
 #include "managed_physical_fixture.hpp"
 
@@ -241,6 +242,53 @@ void join_and_limit_requirements() {
     check(gathered && bool(cast<c::SinglePartition>(gathered->output_partitioning())),
         "global limit retains its necessary Single input contract");
 }
+void computed_join_key_at_shuffle() {
+    const auto left_key = make<c::AttributeReference>("left_key", d::LogicalType::INTEGER, true);
+    const auto right_key = key("right_key"), other_right_key = key("other_right_key");
+    const auto computed = make<c::AssertNotNull>(left_key);
+    check(computed->resolved() && computed->deterministic() && computed->throwable(),
+        "fixture requires a deterministic key which may fail");
+    const auto left = input({left_key});
+    const auto right = input({right_key, other_right_key});
+    const auto join = make<e::joins::SortMergeJoinExec>(e::SparkPlan::Expressions{computed, computed},
+        e::SparkPlan::Expressions{right_key, other_right_key}, make<c::Inner>(), std::nullopt, left, right);
+    check(e::prepare_native_expression_keys(join) == join &&
+        e::prepare_native_shuffle_join_keys(join) == join,
+        "potentially failing key must not move ahead of a Join without a Shuffle");
+    const auto existing_hash = make<c::HashPartitioning>(e::SparkPlan::Expressions{computed, computed}, 2);
+    const auto existing_exchange = make<e::exchange::ShuffleExchangeExec>(existing_hash, left);
+    const auto existing_join = join->with_new_children({existing_exchange, right});
+    const auto existing_output = cast<e::ProjectExec>(e::prepare_native_expression_keys(existing_join));
+    check(bool(existing_output), "existing common route must be prepared with its Join");
+    const auto existing_prepared = cast<e::joins::SortMergeJoinExec>(existing_output->child());
+    check(existing_prepared && bool(cast<e::exchange::ShuffleExchangeExec>(existing_prepared->left())),
+        "existing Shuffle must stay visible to Join requirements");
+    const auto prepared = prepare(join);
+    const auto output = cast<e::ProjectExec>(prepared);
+    check(output && output->output() == join->output(), "hidden routing key leaked into the Join output");
+    const auto routed_join = cast<e::joins::SortMergeJoinExec>(output->child());
+    check(bool(routed_join), "prepared plan lost SortMergeJoin");
+    const auto sorted = cast<e::SortExec>(routed_join->left());
+    check(bool(sorted), "computed key lost the required local Sort");
+    const auto shuffled = cast<e::exchange::ShuffleExchangeExec>(sorted->child());
+    check(shuffled && shuffled->shuffle_origin() == e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS,
+        "computed key did not retain the required Shuffle");
+    const auto projected = cast<e::ProjectExec>(shuffled->child());
+    check(projected && projected->child() == left, "computed key must be evaluated at the Shuffle input");
+    const auto alias = cast<c::Alias>(projected->project_list().back());
+    const auto route = cast<c::HashPartitioning>(shuffled->output_partitioning());
+    check(alias && alias->child()->fast_equals(*computed) && route &&
+        projected->output().size() == left->output().size() + 1 &&
+        route->expressions().size() == 2 && sorted->sort_order().size() == 2 &&
+        route->expressions()[0]->semantic_equals(*routed_join->left_keys()[0]) &&
+        route->expressions()[1]->semantic_equals(*routed_join->left_keys()[1]) &&
+        sorted->sort_order()[0]->child()->semantic_equals(*routed_join->left_keys()[0]) &&
+        sorted->sort_order()[1]->child()->semantic_equals(*routed_join->left_keys()[1]),
+        "Shuffle, Sort and Join must consume the same computed slot");
+    check(e::exchange::ValidateRequirements::validate(*prepared) &&
+        e::prepare_native_shuffle_join_keys(prepared) == prepared,
+        "computed key preparation must preserve requirements and be idempotent");
+}
 void nested_existence_join_requirements() {
     const auto left_key = key("left_key"), alternate_key = key("alternate_key");
     const auto inner_key = key("inner_key"), outer_key = key("outer_key");
@@ -341,6 +389,7 @@ int main() {
             lemo::test::initialize_planner_conf();
             source_order_and_required_preparation();
             join_and_limit_requirements();
+            computed_join_key_at_shuffle();
             nested_existence_join_requirements();
             capability_failures();
         });

@@ -16,6 +16,12 @@
 
 无分组空输入返回一行，普通分组空输入零行。HAVING 的 FALSE/UNKNOWN 都过滤组；GroupingSets 的空集合、重复集合和 GROUPING 位另按[语义参考](sql-semantics.md#aggregation)处理。
 
+### DECIMAL AVG 的绑定与求值
+
+PG 查询进入 Catalyst 时，对稳定、普通的 DECIMAL `AVG`，无分组聚合或同一分组聚合已有相同参数的普通 `SUM` / `COUNT` 时，先绑定这两个原生聚合，再用 DuckDB 的 DOUBLE 转换和除法求值。除法使用最终聚合结果。空输入和全 NULL 输入的 SUM 为 NULL，整个表达式仍返回 NULL。DISTINCT、FILTER、窗口和显式分组集沿原生 AVG 路径，禁用 `aggregate_function_rewriter` 时也保留原路径。
+
+依据固定 DuckDB v2.0.0 的 `aggregate_function_rewriter.cpp::AvgRewriteRule`、聚合匹配器及 `avg_rewrite_profitability.test`。本边界覆盖 DECIMAL 输入及同参数的分组状态复用；DuckDB 还可以借助关系统计证明不同非空参数的 COUNT 可复用。
+
 ### COUNT 状态最终化的非空证明
 
 统计驱动的固定 DuckDB 部分聚合下推可能把 Join 后的 `count_star` 改写为 `EXPORT_STATE → combine_aggr → finalize`，其中双侧下推的 `combine_aggr` 另接对侧计数作为重数。LP→PP 对普通与闭合区域使用同一证明：完整原生状态类型必须与固定内核生成的内置 `count_star` 状态身份一致；真实导出/合并回调建立有效状态，内置最终化函数身份及输入非空证明共同确定 BIGINT NOT NULL。最终化函数匹配当前 DuckDB 系统目录中的定义和执行回调类型；可提取函数指针时还比较指针。Apple Silicon 的 DuckDB 动态库隐藏 RTTI 时，使用目录定义和库内回调类型；固定内核的 `BindAggregateState` 保留该定义的执行回调。证明跨直接别名传递，不能穿过未证明的多输入节点或外连接的 NULL 扩展；NULL 状态最终化仍为 NULL。其他状态签名和可空聚合结果不借用该证明，公开 Schema 的 NOT NULL 声明不能自行成为依据。状态聚合关闭时仍保留合法完整聚合路径。

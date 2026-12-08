@@ -6,6 +6,7 @@
 #include <duckdb/common/error_data.hpp>
 #include "lemo/native_planning/catalyst_callable.hpp"
 #include "lemo/native_planning/catalyst_string_unary.hpp"
+#include "lemo/native_planning/catalyst_case_conversion.hpp"
 #include "lemo/native_planning/catalyst_math.hpp"
 #include "lemo/native_planning/catalyst_arithmetic.hpp"
 #include "lemo/catalyst/expressions/apply_function_expression.hpp"
@@ -270,6 +271,8 @@ d::unique_ptr<d::Expression> coercion_binding_probe(d::Connection &connection, c
     if (dynamic_cast<const c::Cast *>(&*expression)) return d::make_uniq<d::BoundReferenceExpression>(type, 0);
     d::unique_ptr<d::Expression> native;
     if (const auto *function = dynamic_cast<const c::ApplyFunctionExpression *>(&*expression)) native = restore_native_scalar_function(connection, *function->function());
+    else if (const auto *conversion = dynamic_cast<const c::CaseConversionExpression *>(&*expression))
+        native = restore_native_case_conversion(connection, *conversion);
     else if (const auto *substring = dynamic_cast<const c::Substring *>(&*expression)) {
         if(!substring->binding_matches_input() || !is_native_substring_function(*substring->function()))
             throw c::UnsupportedAnalysisPath("native conditional Substring requires qualified provider");

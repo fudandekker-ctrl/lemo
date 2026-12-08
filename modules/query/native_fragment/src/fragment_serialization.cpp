@@ -467,8 +467,8 @@ NativeFragment serialize_native_ordered_join_fragment(d::Connection &connection,
         !result.window_frames && !result.window_values && !result.window_ranges,"ordered Join requires ordinary graph");
     result.partitioning=ordered_join_contract(*plan.root,left_outer,existence,outer);
     if (retain_lineage) {
-        require(!left_outer && !existence && !outer, "ordered output lineage requires an Inner Join");
-        result.output_lineage = ordered_inner_join_lineage(*plan.root, *result.partitioning);
+        require(!existence && outer != 2, "ordered output lineage requires Inner, LeftOuter or RightOuter");
+        result.output_lineage = ordered_join_lineage(*plan.root, *result.partitioning, left_outer, outer == 1);
     }
     result.ordered_existence_join=existence;
     result.ordered_outer_join=outer;

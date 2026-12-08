@@ -17,10 +17,12 @@ inline constexpr uint32_t ordered_mark_join_protocol = 113;
 inline constexpr uint32_t round_robin_task_protocol = 114;
 inline constexpr uint32_t outer_skew_join_task_protocol = 115;
 inline constexpr uint32_t ordered_inner_skew_join_task_protocol = 116;
-inline constexpr uint32_t current_task_protocol = ordered_inner_skew_join_task_protocol;
 constexpr bool is_terminal_skew_join_task_protocol(uint32_t protocol) {
     return protocol == outer_skew_join_task_protocol || protocol == ordered_inner_skew_join_task_protocol;
 }
+inline constexpr uint32_t ordered_outer_join_lineage_protocol = 117;
+inline constexpr uint32_t ordered_outer_join_round_robin_protocol = 118;
+inline constexpr uint32_t current_task_protocol = ordered_outer_join_round_robin_protocol;
 
 struct TaskIdentity {
     std::string query_id;

@@ -163,16 +163,19 @@ std::optional<NativeHashKey> ordered_join_source_key(d::LogicalOperator &op,d::C
     return ordered_join_source_key(*op.children[0],binding);
 }
 
-std::vector<NativeOutputLineage> ordered_inner_join_lineage(d::LogicalOperator &root,
-        const NativePartitionContract &contract) {
+std::vector<NativeOutputLineage> ordered_join_lineage(d::LogicalOperator &root,
+        const NativePartitionContract &contract, bool left_outer, bool right_outer) {
     std::vector<NativeOutputLineage> result;
+    const auto middle = contract.keys.begin() + contract.keys.size() / 2;
+    const auto first = right_outer ? middle : contract.keys.begin();
+    const auto last = left_outer ? middle : contract.keys.end();
     const auto bindings = root.GetColumnBindings();
     for (size_t ordinal = 0; ordinal < bindings.size(); ++ordinal) {
         const auto source = ordered_join_source_key(root, bindings[ordinal]);
-        if (source && std::find(contract.keys.begin(), contract.keys.end(), *source) != contract.keys.end())
+        if (source && std::find(first, last, *source) != last)
             result.push_back({static_cast<uint32_t>(ordinal), *source});
     }
-    require(!result.empty(), "ordered Inner Join has no visible routing key");
+    require(!result.empty(), "ordered Join has no visible preserved routing key");
     return result;
 }
 

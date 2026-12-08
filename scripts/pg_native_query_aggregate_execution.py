@@ -15,6 +15,32 @@ def run_aggregate_execution(*, assert_composition, client, db, distributed_expla
 
     print('PASS single DISTINCT with ordinary SUM: duplicate keys, NULL keys and empty input', flush=True)
 
+    # Five non-null values sum to 0.13, so these inputs distinguish native
+    # DECIMAL AVG from division after casting the DECIMAL SUM to DOUBLE.
+    decimal_input = 'CAST(CASE WHEN amount=10 THEN 0.13 WHEN amount IS NOT NULL THEN 0 END AS NUMERIC(12,2))'
+    decimal_source = ' FROM business.native_values'
+    decimal_avg = f'CAST(avg({decimal_input}) AS DOUBLE PRECISION)'
+    group_key = 'amount IS NULL'
+    def decoded(row):
+        return tuple(None if value is None else Decimal(value) for value in row)
+
+    for selection, suffix in (
+        (decimal_avg, ''),
+        (decimal_avg, ' WHERE user_id < -1000000'),
+        (decimal_avg, ' WHERE amount IS NULL'),
+        (decimal_avg, f' GROUP BY {group_key}'),
+        (f'{decimal_avg},count({decimal_input})', f' GROUP BY {group_key}'),
+        (f'{decimal_avg},sum({decimal_input})', f' GROUP BY {group_key}'),
+        (f'CAST(avg(DISTINCT {decimal_input}) AS DOUBLE PRECISION)', ''),
+        (f'CAST(avg({decimal_input}) FILTER (WHERE amount > 0) AS DOUBLE PRECISION)', ''),
+    ):
+        sql = 'SELECT ' + selection + decimal_source + suffix
+        # FLOAT8 text can omit a trailing .0. Compare decoded values exactly.
+        actual = Counter(map(decoded, query(sql)))
+        expected = Counter({decoded(row): count for row, count in native_expected(sql).items()})
+        assert actual == expected, (sql, actual - expected, expected - actual)
+    print('PASS decimal AVG matches DuckDB with and without aggregate reuse', flush=True)
+
     single_overflow='SELECT CAST(sum(o.amount) AS SMALLINT) FROM business.orders o'
     single_before=native_stats()
     _,errors,_,_=client.query(single_overflow)

@@ -264,6 +264,7 @@ c::OptimizerSettings make_native_read_optimizer_settings(c::PlanningOwnerAccess 
     native.join_condition_equality = native.collapse_project.null_safe_equality;
     native.scalar_subqueries.evaluator = native.constant_evaluator;
     native.eliminate_outer_join.evaluate = native.constant_evaluator;
+    native.eliminate_outer_join.constraints = native.infer_filters.constraints;
     native.local_relations = c::NodeFactory<NativeLocalRelationEvaluator>::make(access, connection_lease);
     // Native LocalTable now retains zero-field row multiplicity through its
     // private witness scan and the existing collection input pipeline.

@@ -174,6 +174,7 @@ static duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_join_impl(
         conditions.emplace_back(std::move(d::BoundComparisonExpression::LeftMutable(comparison)),
             std::move(d::BoundComparisonExpression::RightMutable(comparison)), d::ExpressionType::COMPARE_EQUAL);
     }
+    bool direct_membership_mark = false;
     if (join.condition()) {
         const auto condition = *join.condition();
         require(condition->resolved() && condition->data_type() == d::LogicalType::BOOLEAN, "Native join ON condition must be resolved BOOLEAN");
@@ -184,18 +185,45 @@ static duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_join_impl(
         // The native optimizer can later extract ON again. Its existing
         // expression barrier preserves observable evaluation domains without
         // disabling Task-local optimization or materializing intermediate data.
-        if (d::ExpressionBarrier::Required(*predicate)) predicate = d::ExpressionBarrier::Wrap(std::move(predicate));
-        conditions.emplace_back(std::move(predicate));
+        // DuckDB's uncorrelated single-column ANY uses a direct comparison
+        // MARK. The bound columns prove which input supplies each operand.
+        const auto column_on = [](const d::Expression &expression, const auto &input_bindings) {
+            if (expression.GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF) return false;
+            const auto &reference = expression.Cast<d::BoundColumnRefExpression>();
+            return reference.Depth() == 0 &&
+                std::find(input_bindings.begin(), input_bindings.end(), reference.Binding()) != input_bindings.end();
+        };
+        direct_membership_mark = conditions.empty() &&
+            c::CurrentAccess::get().cast<const c::NullableMarkJoin>(join.join_type()) &&
+            c::CurrentAccess::get().cast<const c::EqualTo>(condition) &&
+            d::BoundComparisonExpression::IsComparison(*predicate) &&
+            !d::ExpressionBarrier::Required(*predicate);
+        if (direct_membership_mark) {
+            auto &comparison = predicate->Cast<d::BoundFunctionExpression>();
+            auto &lhs = d::BoundComparisonExpression::LeftMutable(comparison);
+            auto &rhs = d::BoundComparisonExpression::RightMutable(comparison);
+            const auto left_bindings = left->GetColumnBindings();
+            if (column_on(*rhs, left_bindings) && column_on(*lhs, right_bindings))
+                std::swap(lhs, rhs);
+            direct_membership_mark = column_on(*lhs, left_bindings) && column_on(*rhs, right_bindings);
+            if (direct_membership_mark)
+                conditions.emplace_back(std::move(lhs), std::move(rhs), d::ExpressionType::COMPARE_EQUAL);
+        }
+        if (!direct_membership_mark) {
+            if (d::ExpressionBarrier::Required(*predicate)) predicate = d::ExpressionBarrier::Wrap(std::move(predicate));
+            conditions.emplace_back(std::move(predicate));
+        }
     }
     d::unique_ptr<d::LogicalOperator> result;
     const bool ordered_mark = type == d::JoinType::MARK && dynamic_cast<const j::SortMergeJoinExec *>(&join);
-    const bool dependent=(type==d::JoinType::MARK && !null_aware_anti && !ordered_mark) || type==d::JoinType::SINGLE;
+    const bool dependent=(type==d::JoinType::MARK && !null_aware_anti && !ordered_mark && !direct_membership_mark) ||
+        type==d::JoinType::SINGLE;
     if(dependent) {
         d::unique_ptr<d::Expression> predicate;
         if(conditions.empty())predicate=d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(true));
         else predicate=d::JoinCondition::CreateExpression(std::move(conditions));
         result=native_dependent_join(type,std::move(left),std::move(right),std::move(predicate),indexes);
-    } else if (ordered_mark) {
+    } else if (ordered_mark || direct_membership_mark) {
         auto mark = d::make_uniq<d::LogicalComparisonJoin>(type);
         mark->conditions = std::move(conditions);
         mark->children.push_back(std::move(left));

@@ -1033,6 +1033,13 @@ c::Expression::Ptr Builder::scalar_value(const Expression &value,const c::Logica
         auto function=bind_native_trunc_function(connection_,std::move(types),frozen);
         return c::NodeFactory<c::ApplyFunctionExpression>::make(access,function,std::move(children));
     }
+    if (value->kind == ExpressionKind::Scalar && value->name == "round_even") {
+        // The PG adapter uses this unary alias for round(double precision).
+        require(value->children.size() == 1, "Catalyst ingress ROUND_EVEN arity");
+        auto child = scalar(value->children[0], visible);
+        auto scale = c::NodeFactory<c::Literal>::make(access, d::Value::INTEGER(0));
+        return bind_native_round(connection_, c::NodeFactory<c::BRound>::make(access, child, scale, true));
+    }
     if(value->kind==ExpressionKind::Scalar && value->name=="round") {
         require(value->children.size()==1 || value->children.size()==2,"Catalyst ingress ROUND arity");
         auto child=scalar(value->children[0],visible);

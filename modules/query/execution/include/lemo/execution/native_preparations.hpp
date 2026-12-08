@@ -72,6 +72,7 @@ NativeBatchPreparationRules build_native_batch_preparations(const NativeBatchPre
 // Native Join orientation/key-slot adaptation, shared by ordinary and adaptive preparation.
 // Idempotent; it retains public output identities and runs before requirements.
 SparkPlan::Ptr prepare_native_expression_keys(const SparkPlan::Ptr &);
+SparkPlan::Ptr prepare_native_shuffle_join_keys(const SparkPlan::Ptr &);
 // After physical requirements/cleanup, split mixed frames into existing
 // WindowExec operators over one argument projection at the prepared input.
 // The final projection preserves the original public output and identities.

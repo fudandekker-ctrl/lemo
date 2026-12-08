@@ -376,9 +376,10 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             require(fragment.output_lineage == local_sort_lineage(*root),
                 "native local Sort lineage differs from actual bound slots");
         } else if(fragment.ordered_join && !fragment.output_lineage.empty()) {
-            require(!fragment.ordered_left_join && !fragment.ordered_existence_join && !fragment.ordered_outer_join &&
-                fragment.output_lineage==ordered_inner_join_lineage(*root,actual_partition),
-                "ordered Inner Join output lineage differs from actual routing keys");
+            require(!fragment.ordered_existence_join && fragment.ordered_outer_join != 2 &&
+                fragment.output_lineage == ordered_join_lineage(*root, actual_partition,
+                    fragment.ordered_left_join, fragment.ordered_outer_join == 1),
+                "ordered Join output lineage differs from actual preserved routing keys");
         } else if(!fragment.output_lineage.empty()) {
             std::optional<uint32_t> retained_port;
             if (fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::BroadcastJoin)

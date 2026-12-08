@@ -12,6 +12,16 @@ def run_joins(*, assert_composition, distributed_explain, failed, literal, nativ
         body=('SELECT l.user_id,l.amount FROM business.native_values l WHERE '+predicate+
               ' (SELECT 1 FROM business.orders r WHERE l.user_id<r.user_id)')
         assert numeric_bag(query(body))==numeric_bag(native_expected(body).elements()),body
+    # A grouped projection supplies an alias constraint to EliminateOuterJoin.
+    aliased_left = (
+        'SELECT l.user_id,r.max_amount FROM business.native_values l LEFT JOIN '
+        '(SELECT user_id,max(amount) AS max_amount FROM business.orders GROUP BY user_id) r '
+        'ON l.user_id=r.user_id WHERE '
+    )
+    for predicate in ('r.max_amount>10', 'r.max_amount IS NULL'):
+        body = aliased_left + predicate
+        assert numeric_bag(query(body)) == numeric_bag(native_expected(body).elements()), body
+    print("PASS outer join filters over a grouped alias match DuckDB", flush=True)
     left_from=' FROM business.native_values l LEFT JOIN business.orders r ON l.user_id=r.user_id'
     left_cases=[
         'SELECT l.user_id,l.amount,r.user_id,r.amount'+left_from,

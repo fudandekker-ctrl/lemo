@@ -1054,7 +1054,7 @@ RuleExecutor 组合夹具验证 OptimizeIn→ConstantFolding 的后续效果，�
 
 [接口](../../modules/query/catalyst/include/lemo/catalyst/optimizer/reorder_join.hpp)/[实现](../../modules/query/catalyst/src/optimizer/reorder_join.cpp)移植固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `optimizer/joins.scala:45–122`。它是基于连接条件的位置重排，不能冒称 CostBasedJoinReorder/JoinReorderDP。仍用相同 Rule、TreePattern/RuleId、ExtractFiltersAndInnerJoins、长期 Join/Filter/Project 和字段身份；不会生成执行 Task、Exchange 或 Gather。
 
-create_ordered_join 保留源 tail recursion 的迭代写法：大于两项时，先从左到右找第一个可连接的 right，保留两次 eager filterNot 后 exists 的阶段次序，候选判断不要求条件能进入 Join，空引用条件也参与。以选中 right 的 Inner/Cross 标签构造新 Join；递归项的标签重置 Inner；从 rest 删除所有引用同一 right 对象的项，结构相等但不同实例的计划不随之删除。二项终结分支仅以 canEvaluateWithinJoin 分流条件，不加新的引用范围校验；两边都为具体 Inner 才保留 Inner，否则 Cross；其余谓词按原顺序放在 Filter。输入计划是否合法仍由 Analyzer/CheckAnalysis 负责，helper 不替代其作用域校验。
+create_ordered_join 保留源 tail recursion 的迭代写法：大于两项时，先从左到右找第一个可连接的 right，按源先排除引用完全落在左侧或右侧的非空谓词，再检查剩余引用是否在两侧输出的并集中。C++ 在同一步内复用谓词引用集合及左侧输出集合，避免为每个候选重新构造。候选判断仍包含空引用条件，谓词能否进入 Join 在选定候选后判定。以选中 right 的 Inner/Cross 标签构造新 Join；递归项的标签重置 Inner；从 rest 删除所有引用同一 right 对象的项，结构相等但不同实例的计划不随之删除。二项终结分支仅以 canEvaluateWithinJoin 分流条件，不加新的引用范围校验；两边都为具体 Inner 才保留 Inner，否则 Cross；其余谓词按原顺序放在 Filter。输入计划是否合法仍由 Analyzer/CheckAnalysis 负责，helper 不替代其作用域校验。
 
 apply 依固定 TreeNode 委托执行 down/pruning，使用已登记的 ReorderJoin ruleId；只有多于两个输入且条件非空才重排。star 开启且 CBO 关闭时调用 StarSchemaDetection，成功后将原输入剩余项按源 tuple 结构相等规则追加，失败回到普通位置重排；CBO 开启不读 star 统计。最终按 sameOutput 检查顺序，必要时补 Project 恢复原始输出。配置是显式查询快照，不在本规则里造默认 Optimizer 或全局可变配置。
 
@@ -3092,7 +3092,7 @@ Join 的原配置 decorrelateJoinPredicate 默认 true；非 Inner 清空等价�
 
 Limit/Offset 保留按域 ROW_NUMBER 的 Window/Filter/Project 机制和原 partition 来源。Limit 剥离 Sort/Offset 后递归；独立 Offset 按源递归原 input，保留其 Sort。没有 partition 时沿普通 Limit/Offset，并为 Limit 保留已剥离的非零 Offset；有 partition 时缺少原生 row_number 描述或 offset+limit 原生 Add 即明确拒绝，绝不改成全局 Limit 或 Gather。query-owned row_number factory 必须保持请求的 partition、ordering 以及 ROWS UNBOUNDED PRECEDING TO CURRENT ROW，返回整数非空窗口函数描述；这不是已实现的原生 ROW_NUMBER 提供者。
 
-COUNT 空输入修复按原 marker/LeftOuter DomainJoin/If 默认值机制执行，不硬编码 COUNT 返回值。[RewriteCorrelatedScalarSubquery 的共享 helper](../../modules/query/catalyst/include/lemo/catalyst/optimizer/rewrite_correlated_scalar_subquery.hpp)按 subquery.scala:715–777 移植 evalAggregateOnZeroTups：原生 AggregateFunction.defaultResult 或 typed NULL 替换 AggregateExpression，AttributeReference/其直接 Alias 替 typed NULL，Literal Alias 保留原值（SPARK-43156）；其余表达式只在 trimAliases 后 foldable 时交给 DuckDB ConstantEvaluator。支持 count+常量 等真实原生求值；不可折叠表达式保留，缺失服务、类型不匹配和原生错误明确传播，NULL 保留嵌套类型附件。该类现已与[完整 Scalar Rule](#rewrite-correlated-scalar-subquery)共用实现，保持单一空输入语义权威。
+COUNT 空输入修复按原 marker/LeftOuter DomainJoin/If 默认值机制执行，不硬编码 COUNT 返回值。[RewriteCorrelatedScalarSubquery 的共享 helper](../../modules/query/catalyst/include/lemo/catalyst/optimizer/rewrite_correlated_scalar_subquery.hpp)按 subquery.scala:715–777 移植 evalAggregateOnZeroTups：原生 AggregateFunction.defaultResult 或 typed NULL 替换 AggregateExpression，AttributeReference/其直接 Alias 替 typed NULL，Literal Alias 保留原值（SPARK-43156）；其余表达式只在 trimAliases 后 foldable 时交给 DuckDB ConstantEvaluator。支持 count+常量 等真实原生求值；不可折叠表达式保留，缺失服务、类型不匹配和原生错误明确传播，NULL 保留嵌套类型附件。该类现已与[完整 Scalar Rule](#rewrite-correlated-scalar-subquery)共用实现，保持单一空输入语义权威。 去关联重建上层 Project 时，按子计划的实际 ExprId 传播变宽的可空性，保留引用类型和字段身份，再进入递归 OptimizeSubqueries 的原生检查。
 
 DecorrelateInnerQueryServices 只承载源配置和原生语义服务，结果 LP 不保存连接/执行状态。新增两实现与既有 helper 同属 analysis 库，避免 CheckAnalysis 与 optimizer 链接环；类型/函数计算、ROW_NUMBER、算术及聚合默认值仍由 DuckDB 负责，没有 C++ 数据求值或临时表物化。
 
@@ -3161,7 +3161,7 @@ Filter 先拆有/无子查询的合取条件。顶层 EXISTS/NOT EXISTS 使用 L
 
 Join ON 分支保留两个默认 true 配置（predicate decorrelation、uncorrelated IN optimization），按 predicate references 选择左/右输入重写；同时引用两侧明确拒绝，不擅自分派到一侧。原 Join type/condition/hint 保留，外 Project 裁掉 marker。PhysicalAggregation 分支把 IN 左值中的 AggregateExpression 先提取至新 Aggregate，按 resultId 重建 _aggregateexpression Alias，再独立 Project 改写，禁止将 aggregate 放进 Join ON。普通 Unary 按源逐表达式线程化 child；Aggregate 外部引用 introduced exists 属性时，默认 wrapExistsInAggregateFunction=true，用真实原生 First 包裹，保持分组合法性。缺少 First 服务明确拒绝，不实现 C++ 聚合。
 
-原生语义资格区别于机制迁移：现有 ExistenceJoin 的 exists 为非空 BOOLEAN，实际 Task `spark_task/join.cpp:124–129` 用 DuckDB MARK 后 coalesce(false) 实现 EXISTS。因此它不能无证明地替代任意可能 UNKNOWN 的 IN 值。本批完整保留源改写结构，但 generic/value-context IN/NOT IN 仅在 lhs、rhs value 都非空且原生比较证明 non-null-input→non-null-output 时开放；其余明确拒绝并进入下面原生资格待办。顶层 Filter 的 IN/semi 与 NOT IN/NULL-aware anti 可接受 NULL，并由对应过滤语义处理。这里不根据 legacy nullability 标志假设原生 UNKNOWN 已消失，也不把能力缺口变成单 Task。
+存在性和成员值使用各自的布尔输出合同。ExistenceJoin 返回非空 Boolean，Task 对原生 MARK 结果补 FALSE。值位置的 `IN` 使用 NullableMarkJoin，保留 DuckDB 原生 MARK 的 UNKNOWN；本轮验证范围为使用两侧直接列的单列等值比较。顶层 Filter 的 IN/semi 与 NOT IN/NULL-aware anti 保留原有过滤语义。
 
 固定源 nested NOT IN 在415行先 dedupSubquery，416行却仍用原 sub.output 构造条件；top-level NOT IN 和 nested IN 则用 newSub.output。已核读 DeduplicateRelations 对分析后子查询去重的防线，但未证明所有后续优化都无法再引入冲突，不据此宣称 Spark 存在合法 SQL bug。本项目保留其普通无冲突分支；若该 nested NOT IN 分支实际需要重命名冲突属性，先明确拒绝，避免制造 tautology。补齐应以固定源合同、分析前提和原生执行证据为依据，不能按显示名重绑。
 
@@ -3171,7 +3171,7 @@ Join ON 分支保留两个默认 true 配置（predicate decorrelation、uncorre
 
 | 所属模块 / 待办 | 影响及完成条件 |
 |---|---|
-| native/execution / nullable IN 值语义 | generic/value-context nullable IN/NOT IN 目前明确拒绝。需证明完整原生三值 MARK/ANY 结果在当前 LP/PP/Task 中表达并兑现，覆盖 NULL lhs/rhs、空 RHS、复杂布尔上下文、NOT/OR/CASE 和相关过滤；不得改变 EXISTS 的 coalesce(false) 正确语义，也不能用 C++ 值计算或 Gather 绕过 |
+| native/execution / nullable IN 值语义 | 单列等值、操作数为两侧已绑定直接列时，广播子查询复用 DuckDB 原生比较 MARK，左侧逐分区执行，右侧完整广播。执行计划为可空 Boolean 标记分配新值身份并保留左侧字段来源。其余形状沿既有原生资格规则；多列、相关过滤及复杂布尔消费者需各自验证，EXISTS 继续使用两值标记 |
 | optimizer/analysis / nested NOT IN 冲突输入 | 无冲突源路径已有，真触发 dedup 时拒绝；完成条件为分析/优化属性身份前提及固定源行为核对、合法 SQL 触发与结果证明。当前不声称已修复上游 bug |
 | optimizer / 默认原批次和前置规则 | Predicate/Scalar/Pullup/Lateral 已有真实部件，仍需 OptimizeSubqueries、分析去重/类型对齐、完整默认规则批次及 QueryExecution 正式接线；不以局部链替代整个 Optimizer |
 | execution/frontend / 全链路验收 | Task 真实 NULL/空/重复/多行错误、Join 分布与原生聚合、取消/恢复、PG 错误映射和数据读写未由本批证明，沿原 owner 后续集中验证；ROW_NUMBER 能力仍保持原待办 |

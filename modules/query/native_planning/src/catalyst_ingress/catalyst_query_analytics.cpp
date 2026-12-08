@@ -2,6 +2,7 @@
 #include "lemo/native_planning/catalyst_value_window.hpp"
 #include "lemo/native_planning/catalyst_bound_value_window.hpp"
 #include <duckdb/main/connection.hpp>
+#include <duckdb/optimizer/optimizer.hpp>
 #include <unordered_set>
 #include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
 #include <algorithm>
@@ -578,25 +579,54 @@ c::LogicalPlan::Ptr Builder::aggregate(const NativeQueryBlock &block,const c::Lo
                 return output->expr_id()==named->expr_id();
             })) outputs.push_back(named);
     }
-    // PG owns OID/namespace admission. This adapter accepts its canonical
-    // aggregate instructions and keeps the full bound argument tuple and
-    // FILTER until the Spark rewrite/strategy lowers them.
+    // Bind the entire aggregate list first so grouped AVG can reuse a
+    // compatible SUM or COUNT regardless of the output order.
+    const auto bind_aggregate = [&](const std::string &name, c::Expression::Children arguments,
+                                    bool distinct, std::optional<c::Expression::Ptr> filter = {}) {
+        auto function = bind_native_catalyst_aggregate(connection_,name,std::move(arguments));
+        return c::NodeFactory<c::AggregateExpression>::make(access,function,c::AggregateMode::Complete,
+            distinct,std::move(filter));
+    };
+    std::vector<c::PlanningBorrow<const c::AggregateExpression>> calls;
     for (const auto &call : block.aggregates) {
         require(is_native_aggregate(call.function), "Catalyst ingress requires a canonical native aggregate instruction");
         c::Expression::Children arguments;
         for (const auto &argument : call.arguments) arguments.push_back(scalar(argument,input));
-        const auto function = bind_native_catalyst_aggregate(connection_,call.function,std::move(arguments));
-        // PG supplies the admitted call and its arguments. DuckDB owns
-        // the bound result type used by our Aggregate and every slot
-        // consumer; the provisional PG return descriptor is not a cast.
         std::optional<c::Expression::Ptr> filter;
         if (call.filter) {
             filter = scalar(call.filter,input);
             require((*filter)->data_type() == d::LogicalType::BOOLEAN,
                 "Catalyst ingress aggregate FILTER must be BOOLEAN");
         }
-        auto expression = c::NodeFactory<c::AggregateExpression>::make(access,function,c::AggregateMode::Complete,
-            call.distinct,std::move(filter));
+        calls.push_back(bind_aggregate(call.function,std::move(arguments),call.distinct,std::move(filter)));
+    }
+    CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(input));
+    const bool rewrite_avg = !d::Optimizer::OptimizerDisabled(*connection_.context,
+        d::OptimizerType::AGGREGATE_FUNCTION_REWRITER);
+    const bool reuse_aggregates = !d::Optimizer::OptimizerDisabled(*connection_.context,
+        d::OptimizerType::COMMON_AGGREGATE);
+    for (size_t i=0; i<calls.size(); ++i) {
+        c::Expression::Ptr expression = calls[i];
+        const auto arguments = calls[i]->aggregate_function()->children();
+        // DuckDB 2.0.0 AvgRewriteRule binds decimal SUM and COUNT before
+        // dividing. Preserve the final projection across Partial/Final.
+        if (rewrite_avg && block.aggregates[i].function == "avg" && !calls[i]->is_distinct() && !calls[i]->filter() &&
+            arguments.size() == 1 && arguments[0]->deterministic() &&
+            arguments[0]->data_type().id() == d::LogicalTypeId::DECIMAL &&
+            calls[i]->data_type() == d::LogicalType::DOUBLE && block.grouping_sets.empty()) {
+            const auto sum = bind_aggregate("sum",{arguments[0]},false);
+            const auto count = bind_aggregate("count",{arguments[0]},false);
+            const bool reuse = reuse_aggregates && std::any_of(calls.begin(),calls.end(),[&](const auto &other) {
+                return sum->semantic_equals(*other) || count->semantic_equals(*other);
+            });
+            if (groups.empty() || reuse) {
+                const auto to_double = [&](const c::Expression::Ptr &value) {
+                    return compiler.bind_cast(c::NodeFactory<c::Cast>::make(access,value,d::LogicalType::DOUBLE));
+                };
+                expression = bind_native_binary_arithmetic(connection_,
+                    c::NodeFactory<c::Divide>::make(access,to_double(sum),to_double(count)));
+            }
+        }
         auto alias = c::NodeFactory<c::Alias>::make(access,expression,
             "__native_aggregate_"+std::to_string(aggregate_slots_.size()+1));
         aggregate_slots_.push_back(alias->to_attribute());
