@@ -58,10 +58,13 @@ bool keyed_rebalance(e::SparkPlan::Ptr plan) {
     return exchange && exchange->shuffle_origin() == e::exchange::ShuffleOrigin::REBALANCE_PARTITIONS_BY_COL &&
         bool(access.cast<const c::HashPartitioning>(exchange->output_partitioning()));
 }
-e::SparkPlan::Ptr fresh_hash_input(e::PlanningOwnerAccess &access,e::SparkPlan::Ptr plan) {
+bool hash_exchange(e::PlanningOwnerAccess &access,e::SparkPlan::Ptr plan) {
     const auto exchange=access.cast<const e::exchange::ShuffleExchangeExec>(plan);
-    if (!exchange || !access.cast<const c::HashPartitioning>(exchange->output_partitioning())) return {};
-    return terminal_row_local_input(access,exchange->child());
+    return exchange && access.cast<const c::HashPartitioning>(exchange->output_partitioning());
+}
+e::SparkPlan::Ptr fresh_hash_input(e::PlanningOwnerAccess &access,e::SparkPlan::Ptr plan) {
+    if (!hash_exchange(access,plan)) return {};
+    return terminal_row_local_input(access,plan->children().front());
 }
 bool prepared_scalar_subqueries(e::SparkPlan::Ptr plan, a::PlanAdaptiveSubqueries::SubqueryMap &subqueries) {
     auto access=e::CurrentAccess::get();
@@ -69,9 +72,9 @@ bool prepared_scalar_subqueries(e::SparkPlan::Ptr plan, a::PlanAdaptiveSubquerie
     auto source=terminal;
     if (const auto read=access.cast<const a::AQEShuffleReadExec>(source)) source=read->child();
     if (const auto stage=access.cast<const a::ShuffleQueryStageExec>(source)) source=stage->shuffle();
-    const bool rebalance=ordinary_round_robin(source) || keyed_rebalance(source);
+    const bool terminal_shuffle=ordinary_round_robin(source) || hash_exchange(access,source);
     std::set<const e::SparkPlan *> local;
-    if (rebalance) for (auto node=plan;node!=terminal;node=node->children().front()) local.insert(&*node);
+    if (terminal_shuffle) for (auto node=plan;node!=terminal;node=node->children().front()) local.insert(&*node);
     bool supported=true;
     plan->foreach([&](const auto &node) {
         for (const auto &expr : node->expressions()) expr->foreach([&](const auto &value) {
@@ -811,6 +814,7 @@ bool supports_native_read_preparation_aqe(e::SparkPlan::Ptr plan, e::columnar::C
     if (!plan) return false;
     a::PlanAdaptiveSubqueries::SubqueryMap subqueries;
     if (!prepared_scalar_subqueries(plan,subqueries)) reject("execution-subquery");
+    const bool terminal_hash_scalars = !subqueries.empty() && hash_exchange(access,terminal_input);
     plan->foreach([&](const auto &node) {
         if (const auto scan = access.cast<const e::columnar::InMemoryTableScanExec>(node)) {
             const auto builder = scan->relation()->cache_builder();
@@ -839,7 +843,7 @@ bool supports_native_read_preparation_aqe(e::SparkPlan::Ptr plan, e::columnar::C
         record.field("has_range",has_range).field("supported",supported).field("rejected",reasons);
         emit_log(std::clog,std::move(record));
     });
-    return supported && (root_rebalance ? exchanges == 1 : feeds_hash_writer ? exchanges == 2 :
+    return supported && ((root_rebalance || terminal_hash_scalars) ? exchanges == 1 : feeds_hash_writer ? exchanges == 2 :
         has_range || (adaptive_cache && exchanges == 0));
 }
 namespace {

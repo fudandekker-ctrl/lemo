@@ -835,19 +835,22 @@ void prepared_round_robin_local_read(const Directory &directory) {
     const auto written = oracle.Query("COPY (SELECT * FROM (VALUES (NULL::BIGINT),(1),(1),(2)) t(value)) TO " +
         sql_string(file.string()) + " (FORMAT PARQUET)");
     check(!written->HasError(), "Local Shuffle Read fixture source creation failed");
-    enum class Scenario { Ordinary, Local, Loss, Cancel, Rebalance, KeyedRebalance, FilteredRebalance, ScalarReuse, ScalarNoReuse, HashWriter };
+    enum class Scenario { Ordinary, Local, Loss, Cancel, Rebalance, KeyedRebalance, FilteredRebalance, ScalarReuse, ScalarNoReuse, HashScalarReuse, HashScalarNoReuse, HashWriter };
     for (const auto &[maps,scenario] : std::vector<std::pair<int,Scenario>>{
             {3,Scenario::Ordinary},{5,Scenario::Ordinary},
             {3,Scenario::Local},{5,Scenario::Local},
             {3,Scenario::Loss},{5,Scenario::Loss},{5,Scenario::Cancel},
             {3,Scenario::Rebalance},{3,Scenario::KeyedRebalance},{3,Scenario::FilteredRebalance},
-            {3,Scenario::ScalarReuse},{3,Scenario::ScalarNoReuse},{3,Scenario::HashWriter}}) {
+            {3,Scenario::ScalarReuse},{3,Scenario::ScalarNoReuse},{3,Scenario::HashScalarReuse},
+            {3,Scenario::HashScalarNoReuse},{3,Scenario::HashWriter}}) {
         const bool keyed = scenario == Scenario::KeyedRebalance;
         const bool filtered = scenario == Scenario::FilteredRebalance;
-        const bool scalar = scenario == Scenario::ScalarReuse || scenario == Scenario::ScalarNoReuse;
+        const bool hash_scalar = scenario == Scenario::HashScalarReuse || scenario == Scenario::HashScalarNoReuse;
+        const bool reuse_scalar = scenario == Scenario::ScalarReuse || scenario == Scenario::HashScalarReuse;
+        const bool scalar = hash_scalar || reuse_scalar || scenario == Scenario::ScalarNoReuse;
         const bool writer = scenario == Scenario::HashWriter;
-        const bool split = keyed || filtered || scalar || writer || scenario == Scenario::Rebalance;
-        const bool local = !split && scenario != Scenario::Ordinary;
+        const bool split = keyed || filtered || (scalar && !hash_scalar) || writer || scenario == Scenario::Rebalance;
+        const bool local = !split && !hash_scalar && scenario != Scenario::Ordinary;
         const auto fixed = discover_parquet_table(std::vector<fs::path>(size_t(maps),file));
         auto runtime = NativePlanningRuntime::create_native_safe();
         auto context = NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
@@ -867,7 +870,8 @@ void prepared_round_robin_local_read(const Directory &directory) {
                 c::LogicalPlan::Ptr(make<c::RebalancePartitions>(
                     keyed ? c::LogicalPlan::Expressions{input->output()[0]} : c::LogicalPlan::Expressions{}, input,
                     std::optional<int32_t>{},std::optional<int64_t>{1},c::PartitionExpressionOptions{4})) :
-                c::LogicalPlan::Ptr(make<c::RepartitionByExpression>(c::LogicalPlan::Expressions{}, input,
+                c::LogicalPlan::Ptr(make<c::RepartitionByExpression>(
+                    hash_scalar ? c::LogicalPlan::Expressions{input->output()[0]} : c::LogicalPlan::Expressions{}, input,
                     std::optional<int32_t>{},std::optional<int64_t>{},c::PartitionExpressionOptions{4}));
             if (filtered) repartition=make<c::Filter>(make<c::IsNotNull>(input->output()[0]),repartition);
             if (writer) {
@@ -897,7 +901,7 @@ void prepared_round_robin_local_read(const Directory &directory) {
         conf->set_conf_string("spark.sql.adaptive.applyFinalStageShuffleOptimizations","true");
         conf->set_conf_string("spark.sql.adaptive.localShuffleReader.enabled",local?"true":"false");
         conf->set_conf_string("spark.sql.adaptive.optimizeSkewsInRebalancePartitions.enabled",split?"true":"false");
-        if (scalar) conf->set_conf_string("spark.sql.execution.reuseSubquery",scenario==Scenario::ScalarReuse?"true":"false");
+        if (scalar) conf->set_conf_string("spark.sql.execution.reuseSubquery",reuse_scalar?"true":"false");
         // Each map emits one row per reducer. All nonempty Parquet blocks
         // exceed one byte, so the source rule keeps each mapper separate.
         conf->set_conf_string("spark.sql.adaptive.advisoryPartitionSizeInBytes",keyed || filtered?"64MB":"1");
@@ -910,7 +914,7 @@ void prepared_round_robin_local_read(const Directory &directory) {
         PreparedJobs jobs(directory.path/("local-read-"+std::to_string(maps)+"-"+std::to_string(int(scenario))),workers,false);
         const auto compiled = app.compile(test::resource_query_fixture(),{},conf,configuration,
             {p::PlanId(native_physical::compilation_identity()),0},p::SessionId(native_physical::compilation_identity()),[]{},{},&jobs);
-        if (scalar) check(jobs.subquery_calls==(scenario==Scenario::ScalarReuse?1U:2U),
+        if (scalar) check(jobs.subquery_calls==(reuse_scalar?1U:2U),
             "source AQE scalar reuse must publish one shared result only when enabled");
         if (writer) {
             const auto &plan=compiled.query;
@@ -952,7 +956,7 @@ void prepared_round_robin_local_read(const Directory &directory) {
             [&](const auto &stage) { return stage.id != plan.result_stage; });
         check(result != plan.stages.end() && producer != plan.stages.end() && producer->tasks.size() == size_t(maps) &&
             producer->exchanges.size() == 1 &&
-            producer->exchanges.front().kind == (keyed ? ExchangeKind::Hash : ExchangeKind::RoundRobin),
+            producer->exchanges.front().kind == (keyed || hash_scalar ? ExchangeKind::Hash : ExchangeKind::RoundRobin),
             "Rebalance changed its original producer");
         const size_t expected_tasks = split ? 4 * size_t(maps) : local && maps < 4 ? size_t(maps) : 4U;
         check(keyed ? result->tasks.size() > 4 : result->tasks.size() == expected_tasks,
