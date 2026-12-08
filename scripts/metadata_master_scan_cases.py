@@ -176,7 +176,18 @@ def typed_partition_cases(log, query):
         ('part_key < 0', 2, 2, False),
         ('part_key IS NULL', 1, 1, True),
     ]
-    for table, cases in [('events', date_cases), ('integers', integer_cases), ('strings', text_cases),
+    day_cases = [
+        ("part_key < TIMESTAMP '1970-01-01 00:00:00'", 2, 1, True),
+        ("part_key = TIMESTAMP '1969-12-31 23:59:59.999999'", 1, 1, True),
+        ("part_key >= TIMESTAMP '1970-01-01 00:00:00'", 1, 1, True),
+        ("part_key IS NULL", 1, 1, True),
+    ]
+    day_instants = [
+        ("part_key >= TIMESTAMPTZ '1970-01-01 00:00:00+00'", 1, 1, True),
+        ("part_key = TIMESTAMPTZ '1969-12-31 23:59:59.999999+00'", 1, 1, True),
+    ]
+    for table, cases in [('day_timestamps', day_cases), ('day_instants', day_instants),
+                         ('events', date_cases), ('integers', integer_cases), ('strings', text_cases),
                          ('booleans', boolean_cases), ('decimals38', decimal_cases),
                          ('timestamps', timestamps), ('instants', instants), ('blobs', blobs),
                          ('times', times), ('uuids', uuids), ('shortints', shorts), *numeric]:

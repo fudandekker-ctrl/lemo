@@ -526,7 +526,7 @@ def main():
                  '--schema', 'business', '--relation', name, '--source', bound_source])
         client = new_ddl_client()
         if sql_only:
-            from metadata_partition_sql_cases import (exercise_boolean_decimal, exercise_date, exercise_integer,
+            from metadata_partition_sql_cases import (exercise_boolean_decimal, exercise_date, exercise_day, exercise_integer,
                                                       exercise_interleaved_append, exercise_temporal_binary_float,
                                                       exercise_text, exercise_time_uuid_smallint)
             exercise_date(query, location)
@@ -581,10 +581,11 @@ def main():
                     q55(root, benchmark_source, benchmark_dataset, client, query, reads_drained, location, faults)
             else:
                 exercise(root, endpoint, new_ddl_client, query, reads_drained, location, object_path, faults)
-                from metadata_partition_sql_cases import (exercise_boolean_decimal, exercise_date, exercise_integer,
+                from metadata_partition_sql_cases import (exercise_boolean_decimal, exercise_date, exercise_day, exercise_integer,
                                                       exercise_temporal_binary_float, exercise_text, exercise_time_uuid_smallint)
                 from metadata_master_scan_cases import typed_partition_cases
                 exercise_date(query, location)
+                exercise_day(query, location)
                 exercise_integer(query, location)
                 exercise_text(query, location)
                 exercise_boolean_decimal(query, location)

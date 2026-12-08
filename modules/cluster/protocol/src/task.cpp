@@ -1525,6 +1525,7 @@ uint32_t task_protocol_without_round_robin(const TaskSpec &spec) {
 }
 }
 uint32_t required_task_protocol(const TaskSpec &spec) {
+    if (spec.table_output && spec.table_output->partition_spec) return fixed_partition_spec_task_protocol;
     const auto base = task_protocol_without_round_robin(spec);
     if (!round_robin_task(spec)) return base;
     return base == ordered_outer_join_lineage_protocol ? ordered_outer_join_round_robin_protocol : round_robin_task_protocol;
@@ -1540,6 +1541,18 @@ void result_task_prefix(std::ostream &out,uint32_t port) {
 std::string encode_task_spec_impl(const TaskSpec &spec, bool include_computation,
     const std::function<void(std::ostringstream &,const std::string &)> &computation = {}) {
     check_spec(spec);
+    if (spec.table_output && spec.table_output->partition_spec) {
+        const auto &partition = *spec.table_output->partition_spec;
+        auto ordinary = spec;
+        ordinary.table_output->identity_partition_source = partition.source_id;
+        ordinary.table_output->partition_spec.reset();
+        std::ostringstream out;
+        out << "LEMO_TASK " << fixed_partition_spec_task_protocol << "\npartition_spec "
+            << partition.spec_id << ' ' << partition.source_id << ' ' << partition.field_id
+            << ' ' << std::quoted(partition.name) << ' ' << std::quoted(partition.transform)
+            << "\nordinary_task\n" << encode_task_spec_impl(ordinary, include_computation, computation);
+        return out.str();
+    }
     if (const auto fragment = task_native_fragment(spec); fragment && task_has_metrics(spec)) {
         auto ordinary = spec; ordinary.computation_base.reset(); ordinary.native_fragment = strip_task_metrics(*fragment);
         std::ostringstream wrapped; wrapped << "LEMO_TASK 103\nmetrics_definition " << std::quoted(encode_native_task_fragment(*fragment))
@@ -1656,6 +1669,30 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
     std::istringstream in(text);
     field(in, "LEMO_TASK"); const auto transport_version = number(in, current_task_protocol);
     auto wire_version = transport_version;
+    if (wire_version == fixed_partition_spec_task_protocol) {
+        field(in, "partition_spec");
+        IcebergWritePartitionSpec partition;
+        partition.spec_id = number(in, std::numeric_limits<int32_t>::max());
+        partition.source_id = number(in, std::numeric_limits<int32_t>::max());
+        partition.field_id = number(in, std::numeric_limits<int32_t>::max());
+        partition.name = quoted(in);
+        partition.transform = quoted(in);
+        field(in, "ordinary_task");
+        in >> std::ws;
+        const std::string ordinary{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+        std::istringstream header(ordinary);
+        field(header, "LEMO_TASK");
+        require(number(header, current_task_protocol) < fixed_partition_spec_task_protocol,
+                "nested fixed partition specification");
+        auto result = decode_task_spec_impl(ordinary, std::move(base));
+        require(result.table_output && partition.source_id &&
+                result.table_output->identity_partition_source == partition.source_id,
+                "fixed partition specification changed the identity source");
+        result.table_output->identity_partition_source = 0;
+        result.table_output->partition_spec = std::move(partition);
+        check_spec(result);
+        return result;
+    }
     if (wire_version == 103) {
         field(in, "metrics_definition"); const auto fragment = decode_native_task_fragment(quoted(in));
         require(!task_metrics_bindings(fragment).empty(), "Task103 requires native metric bindings");
@@ -1986,6 +2023,11 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
 
 } // namespace
 TaskTextParts task_text_parts(const TaskSpec &spec) {
+    if (spec.table_output && spec.table_output->partition_spec) {
+        static const std::string empty;
+        return {encode_task_spec(spec), {}, &empty};
+    }
+
     // Metadata-bearing Tasks retain the complete canonical codec; the ordinary
     // computation-only replay sharing remains available for all other Tasks.
     if (const auto fragment=task_native_fragment(spec); fragment && task_has_metrics(spec)) {
@@ -2202,7 +2244,7 @@ std::string table_candidate_uri(const TableOutput &table, const TaskIdentity &id
     require(!table.destination.empty() && table.destination.back()!='/',"invalid table destination");
     // The immutable operation directory is bound to exactly one Query by the TM.
     return table.destination + "/" + task_name(id) +
-        (table.identity_partition_source ? "-file-" + std::to_string(file_index) : "") + ".parquet";
+        (table.partition_source() ? "-file-" + std::to_string(file_index) : "") + ".parquet";
 }
 std::string output_suffix(uint32_t port, uint32_t partition) {
     return "-port-" + std::to_string(port) +
@@ -2247,7 +2289,7 @@ void validate_result_receipt(const TaskSpec &spec, const ResultManifest &result)
         const auto count = partitioned_output(port.layout) ? port.buckets : 1;
         for (uint32_t i = 0; i < count; ++i) expected.insert({port.port, partitioned_output(port.layout) ? i : port.partition});
     }
-    if (spec.table_output && spec.table_output->identity_partition_source) {
+    if (spec.table_output && spec.table_output->partition_source()) {
         require(!result.outputs.empty() && result.outputs.size() <= 10000,"invalid partitioned table output count");
         std::set<fs::path> paths;
         for (size_t index=0;index<result.outputs.size();++index) {

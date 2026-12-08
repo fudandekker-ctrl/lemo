@@ -46,6 +46,9 @@
 
 ### 受管 Iceberg 分区裁剪
 
+单列 day 规格按源时间戳字段绑定静态值域，将闭区间端点向下换算为 Iceberg DATE 分区日数，保留 NULL 匹配语义。manifest 摘要和文件条目使用投影后的日期值域。原时间戳谓词继续执行，分区内时段及会话相关转换由执行引擎判断。证据不足时保留候选。
+
+
 `--managed-iceberg-scan master` 默认启用分区裁剪，可用 `--iceberg-partition-pruning off` 在同一规划路径关闭。独立 SELECT 块的单表及内连接可以用 WHERE 或 JOIN ON 约束唯一来源的 BIGINT 列。支持整数常量等值、范围比较、常量 `IN`、`IS NULL` 与 `IS NOT NULL`。对同一来源和字段，AND 将可提取的值域求交，OR 仅在所有分支都能为该字段提取约束时求并集。原谓词仍在执行中求值。当前静态提取对外连接、同名来源多次出现、子查询及无法证明的谓词保守放行。
 
 同一 SELECT 块中，查询仅包含内连接时，WHERE 和 JOIN ON 的必需合取项中，普通 BIGINT 列等值可以在唯一来源之间传播已有静态约束，包括逗号连接。多跳等值链取已有值域的交集并排除 NULL。OR 分支的等值、表达式或类型转换上的等值和 NULL 安全等值不建立传播关系。超过推导值域预算时保留原有约束。可用 `--iceberg-join-partition-pruning off` 单独关闭传播，直接分区裁剪仍由 `--iceberg-partition-pruning` 控制。此规则参考 Spark 4.0.1 的 [`PushPredicateThroughJoin`](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/Optimizer.scala#L1885)、[`InferFiltersFromConstraints`](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/Optimizer.scala#L1393) 和[单跳、多跳、外连接与关闭传播测试](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/test/scala/org/apache/spark/sql/catalyst/optimizer/InferFiltersFromConstraintsSuite.scala#L60)。lemo 在固定来源选文件前求值域，不向业务执行图插入推导出的 Filter。

@@ -25,6 +25,8 @@ SQL 的 SMALLINT 声明按 Iceberg int 规范化，建表或新增列后 PG 映�
 
 受管 SQL 建表可用 `WITH (lemo_partition_by = '列名')` 按上述任意一个列的原值分区。这些类型都支持追加，分区规格固定在创建时。Master 规划模式支持这些类型的静态裁剪，具体谓词见[扫描规划](../../reference/scan-planning.md#受管-iceberg-分区裁剪)。分区表的文件交接、裁剪及限制见[单列 identity 分区设计](../../design/managed-tables.md#内表单列-identity-分区)。
 
+按时间戳的日期分区时，使用 `WITH (lemo_partition_by = 'event_ts', lemo_partition_transform = 'day')`。此选项适用于 TIMESTAMP 和 TIMESTAMPTZ，支持追加和查询。TIMESTAMPTZ 的日界线为 UTC 午夜。详见[单列 day 分区设计](../../design/managed-tables.md#受管表单列-day-分区)。
+
 ## 构建与固定依赖
 
 ```sh

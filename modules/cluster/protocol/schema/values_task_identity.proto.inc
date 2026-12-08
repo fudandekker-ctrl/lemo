@@ -28,6 +28,13 @@ message TaskOutputPort {
   reserved 5;
   repeated uint32 key_fields = 6;
 }
+message IcebergWritePartitionSpec {
+  uint32 spec_id = 1;
+  uint32 source_id = 2;
+  uint32 field_id = 3;
+  string name = 4;
+  string transform = 5;
+}
 message TableOutput {
   uint32 port = 1;
   repeated ColumnField schema = 2;
@@ -35,6 +42,7 @@ message TableOutput {
   uint32 identity_partition_source = 4;
   string upload_registry = 5;
   bool count_matched_rows = 6;
+  IcebergWritePartitionSpec partition_spec = 7;
 }
 enum NativePartitionScopeValue {
   NATIVE_PARTITION_SINGLE = 0;

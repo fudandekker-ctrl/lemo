@@ -1022,3 +1022,10 @@ RoundRobin 输出布局(3)要求一个普通 Shuffle 输出端口、至少两个
 发布携带缓存分区代次、已选中 Attempt、输出端口、输出分区及完整 Parquet 文件的指纹。Worker 核对成功回执，固定文件并在状态锁外复制，随后核对回执和注册再公开不可变文件键。文件下载沿用现有传输。重复请求必须匹配原代次和输出回执。撤销先封住同一代次后续发布，再阻止新下载并等待读者排空。后续代次独立发布。释放封住整个缓存实例，在文件、读者及在途写入都排空后返回 closed。注册更换同步撤销旧文件的新传输资格，再由维护线程确认排空，普通查询关闭后已发布缓存仍可读取。
 
 依据固定 Spark 4.0.1 的 [DAGScheduler.handleTaskCompletion](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala#L1813) 和 [BlockManager.getOrElseUpdateRDDBlock](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/storage/BlockManager.scala#L1279)，采用成功后公开、缓存缺失后按原计算恢复的边界。Worker RPC 只核对调用者交付的选中身份，OutputTracker 仍负责选择。生产缓存调用方和 QueryStage 完成回执尚待接入。本包源码夹具覆盖实际文件发布、关闭普通查询后读取、重复发布与撤销围栏，未编译或运行。
+
+
+## Task119：受管表固定分区规格
+
+Master 从固定表版本取得 Iceberg 分区规格。对单列 identity 或 day 写入，Task 携带规格 ID、源字段 ID、分区字段 ID、名称和变换，Worker 按该规格绑定写入列。Task119 文本封套校验内嵌任务的旧 identity 源字段与规格一致。Protobuf 使用结构化规格字段，派发要求 Worker 支持 Task119。旧 Task78/79 沿用原源字段解释。
+
+保存执行计划有固定规格时使用 v28，有固定规格和缓存输入时使用 v29。v26/v27 仍可读取。计划恢复和自适应复用比较完整规格。day 只接受 TIMESTAMP/TIMESTAMPTZ 源列及追加，普通及 HDFS 上传任务沿用原有候选文件和完整 Attempt 文件组合同。新增往返和能力门槛断言，未编译或运行。

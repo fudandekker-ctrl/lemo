@@ -73,9 +73,9 @@ static const char *mapping_id(Oid relid) {
     foreach(cell,table->options){DefElem *option=lfirst(cell);if(!strcmp(option->defname,"mapping_id"))return defGetString(option);}
     lemo_pg_unsupported("mapping requires an identity upgrade before SQL DDL");return NULL;
 }
-static void *ddl_request(const char *source,const char *action,const char *client,const char *mapping,const char *operation,const char *table_id,const char *column,uint32 type,uint32 precision,uint32 scale,bool drop,Oid ns,const LemoPgField *fields,uint32 count,uint32 partition_source) {
+static void *ddl_request(const char *source,const char *action,const char *client,const char *mapping,const char *operation,const char *table_id,const char *column,uint32 type,uint32 precision,uint32 scale,bool drop,Oid ns,const LemoPgField *fields,uint32 count,uint32 partition_source,bool partition_day) {
     void *volatile rpc=NULL,*volatile reply=NULL;LemoPgError error;
-    rpc=lemo_pg_ddl_start(lemo_master_endpoint,GetUserNameFromId(GetUserId(),false),source,action,client,mapping,operation,table_id,column,type,precision,scale,drop,ns,count?GetUserId():InvalidOid,fields,count,partition_source,&error);
+    rpc=lemo_pg_ddl_start(lemo_master_endpoint,GetUserNameFromId(GetUserId(),false),source,action,client,mapping,operation,table_id,column,type,precision,scale,drop,ns,count?GetUserId():InvalidOid,fields,count,partition_source,partition_day,&error);
     if(!rpc)lemo_pg_abi_error(&error);
     PG_TRY();{
         int state;while(!(state=lemo_pg_rpc_poll(rpc,NULL,&error)))lemo_pg_wait_fd(lemo_pg_rpc_wait_fd(rpc));
@@ -83,12 +83,12 @@ static void *ddl_request(const char *source,const char *action,const char *clien
     }PG_FINALLY();{lemo_pg_rpc_free(rpc);}PG_END_TRY();return reply;
 }
 static void *request(const char *source,const char *action,const char *client,const char *mapping,const char *operation,const char *table_id,const char *column,uint32 type,uint32 precision,uint32 scale,bool drop) {
-    return ddl_request(source,action,client,mapping,operation,table_id,column,type,precision,scale,drop,InvalidOid,NULL,0,0);
+    return ddl_request(source,action,client,mapping,operation,table_id,column,type,precision,scale,drop,InvalidOid,NULL,0,0,false);
 }
 
 static void *create_request(const char *source,const char *action,const char *client,const char *mapping,
-                            const char *operation,const char *table,Oid ns,const LemoPgField *fields,uint32 count,uint32 partition_source) {
-    return ddl_request(source,action,client,mapping,operation,table,"",0,0,0,false,ns,fields,count,partition_source);
+                            const char *operation,const char *table,Oid ns,const LemoPgField *fields,uint32 count,uint32 partition_source,bool partition_day) {
+    return ddl_request(source,action,client,mapping,operation,table,"",0,0,0,false,ns,fields,count,partition_source,partition_day);
 }
 static void standalone_mapping(Oid relid) {
     control_sql(psprintf("SELECT 1 FROM pg_catalog.pg_inherits WHERE inhparent=%u OR inhrelid=%u LIMIT 1",relid,relid),true);
@@ -194,7 +194,7 @@ static bool recover_create(const char *client,const char *source,const char *map
     const char *name=sep+1;
     if(!create_name_lock(ns,name,background))return false;
     PG_TRY();{
-        reply=create_request(source,"recover",client,mapping,operation,table,ns,NULL,0,0);
+        reply=create_request(source,"recover",client,mapping,operation,table,ns,NULL,0,0,false);
         check_ddl_reply(reply,operation,mapping,source,table);
         if(lemo_pg_ddl_create_namespace(reply,0)!=ns)lemo_pg_unsupported("CREATE namespace identity changed");
         const char *state=lemo_pg_ddl_text(reply,0,3);
@@ -327,7 +327,7 @@ static bool recover_item(const char *client,void *list,uint32 i,bool background,
         /* Only the background worker can acknowledge. A manual invocation
          * may observe its own uncommitted receipt in an explicit transaction. */
         if(background && can_ack) {
-            void *reply=ns?create_request(source,"ack",client,mapping,operation,table,ns,NULL,0,0):
+            void *reply=ns?create_request(source,"ack",client,mapping,operation,table,ns,NULL,0,0,false):
                 request(source,"ack",client,mapping,operation,table,"",0,0,0,*table!=0);
             lemo_pg_ddl_free(reply);
             return true;
@@ -574,17 +574,28 @@ static bool create_utility(PlannedStmt *stmt,ProcessUtilityContext context,Query
         ++i;
     }
     uint32 partition_source=0;
-    if(create->options) {
-        DefElem *option=linitial_node(DefElem,create->options);
-        if(list_length(create->options)!=1 || option->defnamespace ||
-           strcmp(option->defname,"lemo_partition_by"))
+    bool partition_day=false;
+    const char *partition_column=NULL;
+    ListCell *option_cell;
+    foreach(option_cell,create->options) {
+        DefElem *option=lfirst_node(DefElem,option_cell);
+        if(!option->defnamespace && !strcmp(option->defname,"lemo_partition_by") && !partition_column)
+            partition_column=defGetString(option);
+        else if(!option->defnamespace && !strcmp(option->defname,"lemo_partition_transform") &&
+                !partition_day && !strcmp(defGetString(option),"day"))
+            partition_day=true;
+        else
             lemo_pg_unsupported("unsupported managed CREATE option");
-        const char *key=defGetString(option);
-        for(uint32 j=0;j<count;++j)if(!strcmp(fields[j].name,key))
-            partition_source=fields[j].id;
+    }
+    if(partition_column) {
+        for(uint32 j=0;j<count;++j)
+            if(!strcmp(fields[j].name,partition_column))
+                partition_source=fields[j].id;
         if(!partition_source)
             lemo_pg_unsupported("lemo_partition_by must name a declared column");
     }
+    if(partition_day && !partition_source)
+        lemo_pg_unsupported("lemo_partition_transform requires lemo_partition_by");
     LemoPgError error;
     char operation[96],mapping[96];
     if(!lemo_pg_new_identity(operation,sizeof(operation),&error) ||
@@ -597,7 +608,7 @@ static bool create_utility(PlannedStmt *stmt,ProcessUtilityContext context,Query
         PG_TRY();{
             ddl_event_guard();
             const char *client=origin();
-            reply=create_request(source,"prepare",client,mapping,operation,"",ns,fields,count,partition_source);
+            reply=create_request(source,partition_day?"prepare-day":"prepare",client,mapping,operation,"",ns,fields,count,partition_source,partition_day);
             const char *table=pstrdup(lemo_pg_ddl_text(reply,0,4));
             check_ddl_reply(reply,operation,mapping,source,table);
             if(!*table || lemo_pg_ddl_create_namespace(reply,0)!=ns ||
@@ -610,7 +621,7 @@ static bool create_utility(PlannedStmt *stmt,ProcessUtilityContext context,Query
                 lemo_pg_unsupported("local CREATE mapping identity changed");
             lemo_pg_ddl_free(reply);reply=NULL;
             committing=true;
-            reply=create_request(source,"commit",client,mapping,operation,table,ns,NULL,0,0);
+            reply=create_request(source,"commit",client,mapping,operation,table,ns,NULL,0,0,false);
             check_ddl_reply(reply,operation,mapping,source,table);
             if(strcmp(lemo_pg_ddl_text(reply,0,3),"committed"))
                 lemo_pg_unsupported("SQL CREATE commit is unconfirmed");

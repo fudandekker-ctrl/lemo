@@ -269,6 +269,28 @@ void remote_snapshots(const TaskSpec &seed, const fs::path &root) {
                                 encode_task_spec(decode_task_spec(registered))==registered &&
                                 encode_task_spec(protobuf::from_wire(protobuf::to_wire(intent)))==registered,
                                 "upload registry lost in Task codec");
+                        auto fixed_spec = intent;
+                        fixed_spec.table_output->identity_partition_source = 0;
+                        fixed_spec.table_output->partition_spec = IcebergWritePartitionSpec{7, field->id, 1000,
+                            field->name, "identity"};
+                        const auto fixed_text = encode_task_spec(fixed_spec);
+                        const auto fixed_parts = task_text_parts(fixed_spec);
+                        require(required_task_protocol(fixed_spec) == fixed_partition_spec_task_protocol &&
+                                !task_protocol_compatible(fixed_spec, fixed_partition_spec_task_protocol - 1),
+                                "fixed partition specification admitted an older Worker");
+                        require(fixed_parts.prefix + *fixed_parts.computation + fixed_parts.suffix == fixed_text &&
+                                encode_task_spec(decode_task_spec(fixed_text)) == fixed_text &&
+                                encode_task_spec(protobuf::from_wire(protobuf::to_wire(fixed_spec))) == fixed_text,
+                                "fixed partition specification lost in Task codec");
+                        auto mismatched_source = fixed_text;
+                        const auto spec_prefix = "\npartition_spec 7 " + std::to_string(field->id) + " ";
+                        const auto spec_offset = mismatched_source.find(spec_prefix);
+                        require(spec_offset != std::string::npos, "fixed partition specification prefix missing");
+                        mismatched_source.replace(spec_offset, spec_prefix.size(),
+                            "\npartition_spec 7 " + std::to_string(field->id == 1 ? 2 : 1) + " ");
+                        rejects([&]{ (void)decode_task_spec(mismatched_source); });
+                        fixed_spec.table_output->partition_spec->transform = "day";
+                        rejects([&]{ encode_task_spec(fixed_spec); });
                         auto single_upload = intent;
                         single_upload.table_output->identity_partition_source = 0;
                         const auto single_wire = encode_task_spec(single_upload);

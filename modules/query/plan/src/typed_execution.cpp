@@ -541,6 +541,7 @@ static ExpandedRegionPlan expand_regions(const ExecutionPlan &plan,
                     stage.table_output->schema==previous->original.table_output->schema &&
                     stage.table_output->destination==previous->original.table_output->destination &&
                     stage.table_output->identity_partition_source==previous->original.table_output->identity_partition_source &&
+                    stage.table_output->partition_spec==previous->original.table_output->partition_spec &&
                     stage.table_output->upload_registry==previous->original.table_output->upload_registry &&
                     stage.table_output->count_matched_rows==previous->original.table_output->count_matched_rows));
             if (same_action && variant <= previous->original.native_variants.size() &&

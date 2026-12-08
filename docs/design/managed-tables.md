@@ -20,7 +20,7 @@ Worker 直接向表存储写数据；Master 选择完整有效 Attempt 并交接
 | 外部事务表：Iceberg、Hudi 等 | 外部表的 Catalog、快照/timeline 与原生事务系统 | 适配固定读取和原生读写；遵守原生冲突、重试、副作用和恢复机制 |
 | 外部非事务表 | 来源声明的文件及发布规则 | 固定本次输入、执行读写、说明稳定性和发布条件，不提供表事务保证 |
 
-内部表当前开放本地或 HDFS warehouse、Iceberg v2 和 Parquet，可创建无分区表或[分区合同](#内表单列-identity-分区)列明类型的单列 identity 分区表。无分区表新增顶层可空列通过元信息 API 和受限 SQL 入口开放，其他 Schema 演进、分区演进及 delete files 仍不开放；快照过期通过上述显式维护入口接入。Schema/规格/快照以标准元信息文件为权威，Catalog 不保存可独立修改的第二份定义。目录 revision、metadata location、schema ID 与 snapshot ID 分开表达。旧自有格式仍按[兼容合同](compatibility/internal-tables.md)工作，不将其 revision 等同规则带入 Iceberg。
+内部表当前开放本地或 HDFS warehouse、Iceberg v2 和 Parquet，可创建无分区表、[单列 identity](#内表单列-identity-分区) 或[单列 day](#受管表单列-day-分区)分区表。无分区表新增顶层可空列通过元信息 API 和受限 SQL 入口开放，其他 Schema 演进、分区演进及 delete files 仍不开放；快照过期通过上述显式维护入口接入。Schema/规格/快照以标准元信息文件为权威，Catalog 不保存可独立修改的第二份定义。目录 revision、metadata location、schema ID 与 snapshot ID 分开表达。旧自有格式仍按[兼容合同](compatibility/internal-tables.md)工作，不将其 revision 等同规则带入 Iceberg。
 
 ### 与前端、计算的交接
 
@@ -121,6 +121,12 @@ TIME 使用日内有符号微秒值，Parquet 需要 INT64、TIME(MICROS) 且 UT
 固定 C++ 上游的 manifest adapter 原先把存在的零字节上下界写成 NULL，空 TEXT/BLOB 分区因此可能被原生等值过滤错误排除。依赖适配保留 optional 的存在性，按标准 bytes 编码写出空边界；对旧 manifest 已缺失的字符串/二进制边界，原生等值和 IN 评估保守保留候选，再由条目分区值确认归属。依据同一固定版本的 ManifestAdapter、ManifestEvaluator 和 Conversions 的单值编码；Metadata 契约与 PG 类型化覆盖用例覆盖空边界和旧摘要兼容。
 
 持久校验清单按固定规格读写。分区裁剪范围见[扫描规划](../reference/scan-planning.md#受管-iceberg-分区裁剪)。分区演进仍未开放。自动 manifest 合并处理无分区表。
+
+### 受管表单列 day 分区
+
+新表可以在创建时选择 TIMESTAMP 或 TIMESTAMPTZ 源列的 Iceberg `day` 变换。TIMESTAMP 按无时区日历分组，TIMESTAMPTZ 按 UTC 日界线分组。分区值是距 Unix 纪元的日数，纪元前一微秒归入 -1，NULL 单独成组。SQL 建表 `prepare-day` 持久保存源字段和变换，提交与恢复使用原建表意图。旧服务拒绝该 action。
+
+追加沿用终端 Task 的局部排序。原时间戳顺序使同一天的值连续，Worker 用固定规格计算分区键，Parquet 保留原时间戳列。TM 核对所有行组的 NULL 计数及有限时间戳上下界。非空文件的最小与最大值必须属于同一天，manifest 记录标准 DATE 分区值。当前支持建表、追加和固定快照读取。分区覆盖、行级改写和文件重写仍限已有布局。静态裁剪见[扫描规划](../reference/scan-planning.md#受管-iceberg-分区裁剪)。
 
 <a id="显式单分区覆盖"></a>
 ### 显式分区覆盖
@@ -250,4 +256,4 @@ PG 在解析原 schema OID 后，用数据库作用域的事务级名称锁协�
 
 - **HDFS 中断上传留下的不完整文件。** 受管分区表由 Worker 的 `LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND=native` 选择原生写入。未分区表由 Master 的同一配置选择 Task 81。两条路径共用上传登记与回收，未分区路径的登记和关闭清单均为单文件。原生 CREATE 返回 inode，Worker 在发送文件数据前由 TM 持久绑定。TM 仅处理已裁决落选或已放弃的上传，确认原路径仍指向该 inode 且该 inode 已关闭后，按 inode 路径执行非递归删除。重试以该 inode 是否仍存在判定删除是否完成。原路径已替换而旧 inode 仍存在时保留记录。未绑定 inode 的上传继续沿用完整文件核验。TM 默认等待 HDFS 关闭文件。配置 `LEMO_METADATA_HDFS_LEASE_CLIENT_PATH` 为 Hadoop `hdfs` 可执行文件的绝对路径，并设置同一 warehouse 的 `LEMO_STORAGE_HDFS_RPC_ENDPOINT` 后，后台可对已裁决落选或放弃且仍未关闭的绑定 inode 发起一次 `recoverLease`。TM 全局至少间隔 5 秒启动一次恢复尝试，同一 inode 至少间隔 60 秒。每次先用 warehouse 配置的后端创建临时探针，并要求 Hadoop 客户端通过 RPC 看到同一探针，才允许调用恢复。每次客户端调用最多等待 10 秒，使用该 Hadoop 客户端配置的身份和权限。调用结果不授权删除，后台继续核对 HDFS 关闭状态和原路径身份。原路径已替换时仍可恢复旧 inode，但保留旧 inode 和待回收记录。[真实 HDFS 专项](../testing/environments/hdfs.md#标准-iceberg-内表的真实-hdfs-验收)使用原生 writer 和 Metadata API 验证了未关闭 inode 跨重启保留、删除回复丢失后的重启确认，以及同路径替换保护。
 - **长期运行验证（待补）。** 在多 Worker 持续追加、并发读取和后台维护同时运行时，量化回收积压、manifest 数量、扫描规划耗时和重启恢复时间。固定负载、采样窗口及故障边界后再作生产容量判断。
-- **后续能力（待设计）。** 分区演进、多列和其他分区变换、扩展行级变更及分区表 manifest 合并按各自边界推进。先以标准 Iceberg 格式、历史快照兼容与并发恢复作为验收条件。
+- **后续能力（待设计）。** 分区演进、多列、day 以外的分区变换、扩展行级变更及分区表 manifest 合并按各自边界推进。先以标准 Iceberg 格式、历史快照兼容与并发恢复作为验收条件。

@@ -15,6 +15,8 @@ constexpr size_t max_bytes = 64 * 1024 * 1024;
 constexpr uint64_t max_entries = 10000;
 constexpr uint64_t max_total_entries = 4000000;
 constexpr uint32_t execution_plan_version_without_cache = 26;
+constexpr uint32_t execution_plan_version_with_partition_spec = 28;
+constexpr uint32_t execution_plan_version_with_partition_spec_and_cache = 29;
 const std::vector<std::pair<PartitionRule, std::string>> rules{
     {PartitionRule::DuckDBHash, "duckdb_hash_2_0_0"}};
 const std::vector<std::pair<TypeKind, std::string>> types{
@@ -99,7 +101,12 @@ template<class Writer> static void write_plan(Writer &out, const ExecutionPlan &
             return std::any_of(task.inputs.begin(),task.inputs.end(),[](const auto &input) { return bool(input.cache); });
         });
     });
-    const auto version = has_cache ? execution_plan_wire_version : execution_plan_version_without_cache;
+    const bool has_partition_spec = std::any_of(plan.stages.begin(), plan.stages.end(), [](const auto &stage) {
+        return stage.table_output && stage.table_output->partition_spec.has_value();
+    });
+    const auto version = has_partition_spec
+        ? (has_cache ? execution_plan_version_with_partition_spec_and_cache : execution_plan_version_with_partition_spec)
+        : (has_cache ? execution_plan_wire_version : execution_plan_version_without_cache);
     out << "LEMO_EXECUTION_PLAN " << version << "\nquery " << wire_quoted(query_id)
         << "\npartitions " << plan.partition_count << ' ' << name(plan.partition_rule, rules)
         << "\nresult " << plan.result_stage
@@ -130,6 +137,15 @@ template<class Writer> static void write_plan(Writer &out, const ExecutionPlan &
             schema(out, s.table_output->schema);
             out << "table_destination " << wire_quoted(s.table_output->destination) << '\n';
             out << "partition_source " << s.table_output->identity_partition_source << '\n';
+            if (has_partition_spec) {
+                const auto &partition = s.table_output->partition_spec;
+                out << "partition_spec " << bool(partition);
+                if (partition) {
+                    out << ' ' << partition->spec_id << ' ' << partition->source_id << ' ' << partition->field_id
+                        << ' ' << wire_quoted(partition->name) << ' ' << wire_quoted(partition->transform);
+                }
+                out << '\n';
+            }
             out << "upload_registry " << wire_quoted(s.table_output->upload_registry) << '\n';
             out << "count_matched_rows " << s.table_output->count_matched_rows << '\n';
         }
@@ -300,7 +316,10 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
     if(text.size()>max_bytes)throw PlanCapacityExceeded("saved plan: byte capacity exceeded");
     require(!text.empty() && text.find('\0') == std::string::npos, "invalid payload size or NUL");
     Reader r(text); r.field("LEMO_EXECUTION_PLAN"); const auto version = r.number();
-    require(version == execution_plan_version_without_cache || version == execution_plan_wire_version,
+    const bool has_partition_spec = version == execution_plan_version_with_partition_spec ||
+        version == execution_plan_version_with_partition_spec_and_cache;
+    require(version == execution_plan_version_without_cache || version == execution_plan_wire_version ||
+        has_partition_spec,
         "unsupported version; recompile saved plan");
     r.field("query"); require(!expected_query_id.empty() && r.quoted() == expected_query_id, "query identity mismatch");
     ExecutionPlan plan;
@@ -341,6 +360,18 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
             r.field("table_port"); TableOutput table; table.port = r.number(); table.schema = r.schema();
             r.field("table_destination"); table.destination = r.quoted();
             r.field("partition_source"); table.identity_partition_source = r.number();
+            if (has_partition_spec) {
+                r.field("partition_spec");
+                if (r.number(1)) {
+                    IcebergWritePartitionSpec partition;
+                    partition.spec_id = r.number();
+                    partition.source_id = r.number();
+                    partition.field_id = r.number();
+                    partition.name = r.quoted();
+                    partition.transform = r.quoted();
+                    table.partition_spec = std::move(partition);
+                }
+            }
             r.field("upload_registry"); table.upload_registry = r.quoted();
             r.field("count_matched_rows"); table.count_matched_rows = r.number(1);
             s.table_output = std::move(table);
@@ -378,7 +409,7 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
                 PlanInput input; const auto kind = r.token();
                 if (kind == "empty") input.empty = true;
                 else if (kind == "uri") input.uri = r.quoted();
-                else if (kind == "cache" && version == execution_plan_wire_version)
+                else if (kind == "cache" && (version == execution_plan_wire_version || version == execution_plan_version_with_partition_spec_and_cache))
                     input.cache = CachedPartitionRef{r.number(UINT64_MAX),static_cast<uint32_t>(r.number(4095))};
                 else if (kind == "file") throw std::invalid_argument("master-local input files are retired; use Worker-readable storage URI");
                 else if (kind == "producer") {
@@ -431,6 +462,11 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
         plan.stages.push_back(std::move(s));
     }
     r.in >> std::ws; require(r.in.eof(), "trailing data");
+    if (has_partition_spec) {
+        require(std::any_of(plan.stages.begin(), plan.stages.end(), [](const auto &stage) {
+            return stage.table_output && stage.table_output->partition_spec.has_value();
+        }), "saved plan version requires a fixed partition specification");
+    }
     validate_plan(plan);
     return plan;
 }

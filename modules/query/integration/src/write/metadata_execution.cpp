@@ -162,10 +162,16 @@ ManagedIcebergWriteTarget prepare_managed_iceberg_target(
     const auto &partition_spec = description.layout.specs.front();
     const auto &partition_fields = partition_spec.fields;
     if(!partition_fields.empty()) {
-        require(partition_fields.size()==1 && partition_fields.front().transform=="identity" &&
-                partition_fields.front().source_id>0,"unsupported Iceberg INSERT partition layout");
+        require(partition_fields.size()==1 &&
+                (partition_fields.front().transform=="identity" || partition_fields.front().transform=="day") &&
+                partition_spec.spec_id >= 0 && partition_fields.front().source_id > 0 &&
+                partition_fields.front().field_id > 0,"unsupported Iceberg INSERT partition layout");
         partition_source=static_cast<uint32_t>(partition_fields.front().source_id);
     }
+    if (!partition_fields.empty() && partition_fields.front().transform == "day" &&
+        (!statement.overwrite_partitions.empty() || statement.overwrite_scope || statement.cow_delete ||
+         statement.cow_update || !statement.rewrite_files.empty() || statement.rewrite_partition))
+        throw ClusterQueryError("0A000", "day partition writes require append");
     if (!statement.overwrite_partitions.empty() &&
         (!partition_source || std::none_of(base.schema.begin(), base.schema.end(), [&](const auto &field) {
             return field.id == partition_source && field.type.kind == TypeKind::BigInt;
@@ -267,7 +273,7 @@ PreparedClusterWrite make_cluster_metadata_write(
             try {
                 const auto registered=identity(worker);
                 MetadataClient client(catalog_endpoint);
-                if(task.table_output->identity_partition_source) {
+                if(task.table_output->partition_source()) {
                     std::vector<MetadataFile> files;
                     if(result)for(const auto &output:result->outputs)
                         files.push_back({id.query_id,id.stage_id,id.task_id,id.attempt_id,

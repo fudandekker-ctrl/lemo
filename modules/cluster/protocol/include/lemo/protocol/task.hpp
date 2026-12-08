@@ -22,7 +22,8 @@ constexpr bool is_terminal_skew_join_task_protocol(uint32_t protocol) {
 }
 inline constexpr uint32_t ordered_outer_join_lineage_protocol = 117;
 inline constexpr uint32_t ordered_outer_join_round_robin_protocol = 118;
-inline constexpr uint32_t current_task_protocol = ordered_outer_join_round_robin_protocol;
+inline constexpr uint32_t fixed_partition_spec_task_protocol = 119;
+inline constexpr uint32_t current_task_protocol = fixed_partition_spec_task_protocol;
 
 struct TaskIdentity {
     std::string query_id;
@@ -78,6 +79,18 @@ struct TaskOutputPort {
 
 // Output intent is independent of computation. Absence means ordinary data,
 // used by an Exchange or by the plan's explicitly selected query result port.
+struct IcebergWritePartitionSpec {
+    uint32_t spec_id = 0;
+    uint32_t source_id = 0;
+    uint32_t field_id = 0;
+    std::string name;
+    std::string transform;
+
+    bool operator==(const IcebergWritePartitionSpec &other) const {
+        return spec_id == other.spec_id && source_id == other.source_id &&
+            field_id == other.field_id && name == other.name && transform == other.transform;
+    }
+};
 struct TableOutput {
     uint32_t port = 0;
     Schema schema;
@@ -85,6 +98,11 @@ struct TableOutput {
     uint32_t identity_partition_source = 0;
     std::string upload_registry;
     bool count_matched_rows = false;
+    std::optional<IcebergWritePartitionSpec> partition_spec;
+
+    uint32_t partition_source() const {
+        return partition_spec ? partition_spec->source_id : identity_partition_source;
+    }
 };
 // Immutable Stage computation version. Only the checked factory can create a
 // base; Task-local inputs, output layout and Attempt identity remain separate.

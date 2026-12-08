@@ -99,13 +99,16 @@ QueryWritePreparer::QueryWritePreparer(ScopedQueryCompiler lower_with_scope,
                     output.destination=target_write.location + "/data/" + operation;
                     const auto &partition_fields = target_write.partition_spec.fields;
                     if (!partition_fields.empty()) {
-                        // Target preparation has validated the single identity field.
-                        output.identity_partition_source = static_cast<uint32_t>(partition_fields.front().source_id);
+                        const auto &field = partition_fields.front();
+                        output.partition_spec = IcebergWritePartitionSpec{
+                            static_cast<uint32_t>(target_write.partition_spec.spec_id),
+                            static_cast<uint32_t>(field.source_id), static_cast<uint32_t>(field.field_id),
+                            field.name, field.transform};
                     }
                     const auto *table_write_backend = lemo::get_environment("LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND");
                     const bool native_table_write = table_write_backend &&
                         std::string_view(table_write_backend) == "native";
-                    if ((output.identity_partition_source || native_table_write) && target_write.location.rfind("hdfs://", 0) == 0)
+                    if ((output.partition_source() || native_table_write) && target_write.location.rfind("hdfs://", 0) == 0)
                         output.upload_registry = catalog_endpoint->str();
                     bind_table_write_output(plan,std::move(output));
                     check_cancelled();

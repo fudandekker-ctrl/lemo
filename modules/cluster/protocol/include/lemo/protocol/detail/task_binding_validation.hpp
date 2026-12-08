@@ -84,17 +84,28 @@ template<class Binding, class Require> void validate(const NativeTaskFragment &c
             require(table.destination.rfind("hdfs://",0)==0 &&
                     table.upload_registry.size()<=1024 && table.upload_registry.find('\0')==std::string::npos,
                     "invalid managed upload registry");
-        if(table.identity_partition_source)
+        if (table.partition_spec) {
+            const auto &partition = *table.partition_spec;
+            require(!table.identity_partition_source && !table.count_matched_rows &&
+                    partition.spec_id <= INT32_MAX && partition.source_id && partition.source_id <= INT32_MAX &&
+                    partition.field_id && partition.field_id <= INT32_MAX && !partition.name.empty() &&
+                    partition.name.size() <= 1024 && partition.name.find('\0') == std::string::npos &&
+                    (partition.transform == "identity" || partition.transform == "day"),
+                    "invalid fixed table partition specification");
+        }
+        if(table.partition_source())
             require(!table.destination.empty() && std::any_of(table.schema.begin(),table.schema.end(),[&](const auto &field) {
-                return field.id == table.identity_partition_source &&
-                    (field.type.kind == TypeKind::BigInt || field.type.kind == TypeKind::Integer ||
+                if (field.id != table.partition_source()) return false;
+                if (table.partition_spec && table.partition_spec->transform == "day")
+                    return field.type.kind == TypeKind::Timestamp || field.type.kind == TypeKind::TimestampTz;
+                return (field.type.kind == TypeKind::BigInt || field.type.kind == TypeKind::Integer ||
                      field.type.kind == TypeKind::Date || field.type.kind == TypeKind::Varchar ||
                      field.type.kind == TypeKind::Boolean || field.type.kind == TypeKind::Decimal ||
                      field.type.kind == TypeKind::Float || field.type.kind == TypeKind::Double ||
                      field.type.kind == TypeKind::Blob || field.type.kind == TypeKind::Timestamp ||
                      field.type.kind == TypeKind::TimestampTz || field.type.kind == TypeKind::Time ||
                      field.type.kind == TypeKind::Uuid);
-            }),"invalid identity partition source");
+            }),"invalid table partition source");
         if(!table.destination.empty()) {
             require(table.destination.size()<=16384 && table.destination.find('\0')==std::string::npos &&
                 table.destination.back()!='/',"invalid table destination");
@@ -106,7 +117,7 @@ template<class Binding, class Require> void validate(const NativeTaskFragment &c
             }
         }
         if (table.count_matched_rows)
-            require(!table.identity_partition_source &&
+            require(!table.partition_source() &&
                 fragment->output_schema.size() == table.schema.size()+1 &&
                 fragment->output_schema.back().type.kind == TypeKind::Boolean,
                 "invalid UPDATE output marker");

@@ -181,7 +181,7 @@ void lemo_pg_rpc_free(void *rpc);
 int lemo_pg_new_identity(char *out,uint32_t capacity,LemoPgError *error);
 void *lemo_pg_ddl_start(const char *endpoint,const char *principal,const char *source,const char *action,
     const char *origin,const char *mapping,const char *operation,const char *table_id,
-    const char *column,uint32_t type,uint32_t precision,uint32_t scale,int drop_table,uint32_t namespace_identity,uint32_t owner_identity,const LemoPgField *columns,uint32_t count,uint32_t partition_source,LemoPgError *error);
+    const char *column,uint32_t type,uint32_t precision,uint32_t scale,int drop_table,uint32_t namespace_identity,uint32_t owner_identity,const LemoPgField *columns,uint32_t count,uint32_t partition_source,int partition_day,LemoPgError *error);
 void *lemo_pg_ddl_reply(void *rpc,LemoPgError *error);
 uint32_t lemo_pg_ddl_count(const void *reply);
 const char *lemo_pg_ddl_text(const void *reply,uint32_t index,uint32_t field);

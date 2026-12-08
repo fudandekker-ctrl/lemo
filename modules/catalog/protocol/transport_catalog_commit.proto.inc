@@ -264,6 +264,7 @@ message SqlCreateMapping {
   repeated ColumnField columns = 2;
   uint32 owner_identity = 3;
   uint32 identity_partition_source = 4;
+  uint32 day_partition_source = 5;
 }
 // Bounded control-plane DDL. Origin/mapping are opaque client identities.
 message SchemaControlRequest {

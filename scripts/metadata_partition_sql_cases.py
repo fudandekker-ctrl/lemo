@@ -51,6 +51,37 @@ def exercise_date(query, location):
     })
 
 
+def exercise_day(query, location):
+    for table, sql_type, before, previous, midnight in [
+        ('day_timestamps', 'TIMESTAMP', '1969-12-31 23:59:59.999999',
+         '1969-12-31 12:00:00', '1970-01-01 00:00:00'),
+        ('day_instants', 'TIMESTAMPTZ', '1970-01-01 07:59:59.999999+08',
+         '1969-12-31 20:00:00+08', '1970-01-01 08:00:00+08'),
+    ]:
+        query(f"CREATE TABLE dates.{table} (part_key {sql_type}, v BIGINT) "
+              "WITH (lemo_partition_by = 'part_key', lemo_partition_transform = 'day')")
+        query('SET lemo.query_partitions=1')
+        try:
+            query(f"INSERT INTO dates.{table} SELECT CASE WHEN user_id = 1 THEN {sql_type} '{before}' "
+                  f"WHEN user_id = 2 THEN {sql_type} '{previous}' END, user_id FROM business.input")
+            query(f"INSERT INTO dates.{table} SELECT {sql_type} '{midnight}', user_id "
+                  "FROM business.input WHERE user_id = 1")
+        finally:
+            query('RESET lemo.query_partitions')
+        native = StaticTable.from_metadata(location(table, 'dates'))
+        spec, = native.spec().fields
+        assert str(spec.transform) == 'day' and spec.source_id == native.schema().find_field('part_key').field_id
+        observed = Counter()
+        for task in native.scan().plan_files():
+            file = task.file
+            observed[file.partition[0]] += file.record_count
+            with native.io.new_input(file.file_path).open() as stream:
+                timestamps = pq.ParquetFile(stream).read(columns=['part_key'])['part_key'].to_pylist()
+            assert {None if value is None else (value.date() - date(1970, 1, 1)).days
+                    for value in timestamps} == {file.partition[0]}
+        assert observed == Counter({-1: 2, 0: 1, None: 1}), observed
+
+
 def exercise_interleaved_append(query, location):
     query("CREATE TABLE dates.interleaved (part_key BIGINT, v BIGINT) WITH (lemo_partition_by = 'part_key')")
     query('SET lemo.query_partitions=1')

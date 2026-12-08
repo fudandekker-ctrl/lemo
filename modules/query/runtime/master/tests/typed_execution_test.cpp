@@ -1182,6 +1182,46 @@ int main() {
                 [&](const auto &stage) { return stage.id == writing.result_stage; });
             require(result != writing.stages.end(), "table fixture result missing");
             plan_table_output(writing, stage_output_schema(*result, writing.result_port));
+            auto partitioned = writing;
+            auto &partitioned_stage = *std::find_if(partitioned.stages.begin(), partitioned.stages.end(),
+                [&](const auto &stage) { return stage.id == partitioned.result_stage; });
+            auto &output = *partitioned_stage.table_output;
+            const auto field = std::find_if(output.schema.begin(), output.schema.end(),
+                [](const auto &column) { return column.type.kind == TypeKind::BigInt; });
+            require(field != output.schema.end(), "partitioned table fixture requires a BIGINT column");
+            output.destination = "/warehouse/table/data/partition-plan";
+            output.partition_spec = IcebergWritePartitionSpec{7, field->id, 1000, field->name, "identity"};
+            const auto encoded = encode_plan(partitioned, "partition-plan");
+            const auto restored = make_plan_snapshot(decode_plan(encoded, "partition-plan"), "partition-plan");
+            const auto restored_stage = std::find_if(restored->plan().stages.begin(), restored->plan().stages.end(),
+                [&](const auto &stage) { return stage.id == partitioned_stage.id; });
+            require(restored_stage != restored->plan().stages.end() && !restored_stage->tasks.empty(),
+                    "saved plan lost the partitioned stage");
+            const auto &task = restored_stage->tasks.front();
+            const auto bound = restored->task_base(restored_stage->id, task.native_variant)->bind(
+                task, {"partition-plan", restored_stage->id, task.id, 0}, "/partition-plan");
+            require(bound.table_output && bound.table_output->partition_spec == output.partition_spec &&
+                    required_task_protocol(bound) == fixed_partition_spec_task_protocol,
+                    "saved plan lost the fixed partition specification before task binding");
+            auto missing_spec = encoded;
+            const auto spec_line = missing_spec.find("\npartition_spec 1 ");
+            require(spec_line != std::string::npos, "saved plan did not encode its fixed specification");
+            missing_spec.replace(spec_line, missing_spec.find('\n', spec_line + 1) - spec_line,
+                                 "\npartition_spec 0");
+            bool rejected_missing_spec = false;
+            try { (void)decode_plan(missing_spec, "partition-plan"); }
+            catch (const std::exception &error) {
+                rejected_missing_spec = std::string_view(error.what()).find(
+                    "saved plan version requires a fixed partition specification") != std::string_view::npos;
+            }
+            require(rejected_missing_spec, "specification-bearing plan accepted a missing specification");
+
+            output.partition_spec.reset();
+            output.identity_partition_source = field->id;
+            const auto legacy = encode_plan(partitioned, "partition-plan");
+            require(legacy.find("\npartition_spec ") == std::string::npos &&
+                    encode_plan(decode_plan(legacy, "partition-plan"), "partition-plan") == legacy,
+                    "legacy identity partition plan changed during restore");
             const auto job = root / "table-memory-handoff";
             lemo::test::RegisteredCoordinator coordinator(job, {server.endpoint()});
             const auto selected = coordinator.execute_table(make_plan_snapshot(std::move(writing),coordinator.query_id()));

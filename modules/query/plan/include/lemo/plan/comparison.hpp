@@ -46,7 +46,8 @@ struct Comparison {
     }
     static bool same(const TableOutput &a, const TableOutput &b) {
         return a.port == b.port && a.schema == b.schema && a.destination == b.destination &&
-            a.identity_partition_source == b.identity_partition_source && a.upload_registry == b.upload_registry &&
+            a.identity_partition_source == b.identity_partition_source && a.partition_spec == b.partition_spec &&
+            a.upload_registry == b.upload_registry &&
             a.count_matched_rows == b.count_matched_rows;
     }
     static bool same(const NativeTaskFragment &a, const NativeTaskFragment &b) {

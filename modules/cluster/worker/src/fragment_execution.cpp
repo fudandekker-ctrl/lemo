@@ -1,3 +1,4 @@
+#include "lemo/common/iceberg_day.hpp"
 #include "lemo/native_planning/metrics.hpp"
 #include "lemo/common/environment.hpp"
 #include "lemo/common/floating_point.hpp"
@@ -61,7 +62,7 @@ public:
                         fs::path temporary, fs::path committed)
         : executor_(executor),table_(table),temporary_(std::move(temporary)),committed_(std::move(committed)) {
         const auto field=std::find_if(table_.schema.begin(),table_.schema.end(),[&](const auto &column) {
-            return column.id==table_.identity_partition_source;
+            return column.id==table_.partition_source();
         });
         if(field==table_.schema.end())throw std::invalid_argument("identity partition source missing");
         column_=static_cast<size_t>(field-table_.schema.begin());
@@ -162,7 +163,8 @@ public:
                         : duckdb::UnifiedVectorFormat::GetData<duckdb::timestamp_tz_t>(vector)[index].value;
                     if (!duckdb::timestamp_t(micros).IsFinite())
                         throw std::invalid_argument("Iceberg timestamp partition requires a finite timestamp");
-                    key = micros;
+                    key = table_.partition_spec && table_.partition_spec->transform == "day"
+                        ? int64_t(iceberg_day(micros)) : micros;
                 } else if (partition_type_ == TypeKind::Varchar || partition_type_ == TypeKind::Blob) {
                     const auto &text = duckdb::UnifiedVectorFormat::GetData<duckdb::string_t>(vector)[index];
                     key = std::string_view(text.GetData(), text.GetSize());
@@ -522,7 +524,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
     const auto region=computation?computation->region():nullptr;
     const bool single_result = !region || region->outputs.size() == 1;
     std::unique_ptr<IdentityTableWriter> partition_writer;
-    if(table_output && table_output->identity_partition_source)
+    if(table_output && table_output->partition_source())
         partition_writer=std::make_unique<IdentityTableWriter>(executor,*table_output,temporary,committed);
     const auto native_setting=lemo::get_environment("LEMO_WORKER_SHUFFLE_NATIVE_COPY_ENABLED");
     const bool native_storage = native_storage_enabled() && single_result && spec.output_ports.size() == 1 &&

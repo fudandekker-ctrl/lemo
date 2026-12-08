@@ -1,3 +1,4 @@
+#include "lemo/common/iceberg_day.hpp"
 #include "lemo/storage/file_io_engine.hpp"
 #include "lemo/catalog/catalog_client.hpp"
 #include "lemo/table/scan.hpp"
@@ -79,7 +80,7 @@ __int128 decimal_partition_value(const void *data, idx_t row, duckdb_type physic
     const auto value = static_cast<const duckdb_hugeint *>(data)[row];
     return static_cast<__int128>(value.upper) * (__int128{1} << 64) + value.lower;
 }
-struct IdentityPartition {
+struct ScanPartition {
     int64_t spec_id;
     DataType type;
     const IcebergPartitionDomain *domain;
@@ -187,17 +188,20 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
             return true;
         });
     require(schema == snapshot.schema, "Iceberg schema differs from Catalog schema");
-    std::optional<IdentityPartition> partition;
+    std::optional<ScanPartition> partition;
+    IcebergPartitionDomain day_domain;
     if (pinned_snapshot && (retain_partition_values || !domains.empty())) {
         executor.query("SELECT json_extract_string(s.value,'$.\"spec-id\"'), "
-                       "json_extract_string(s.value,'$.fields[0].\"source-id\"') "
+                       "json_extract_string(s.value,'$.fields[0].\"source-id\"'), "
+                       "json_extract_string(s.value,'$.fields[0].transform') "
                        "FROM metadata, json_each(doc,'$.\"partition-specs\"') s "
                        "WHERE json_array_length(doc,'$.\"partition-specs\"')=1 "
                        "AND json_array_length(s.value,'$.fields')=1 "
-                       "AND json_extract_string(s.value,'$.fields[0].transform')='identity'",
+                       "AND json_extract_string(s.value,'$.fields[0].transform') IN ('identity','day')",
             [&](duckdb_data_chunk chunk) {
                 if (!duckdb_data_chunk_get_size(chunk)) return true;
                 const auto id = integer(text(chunk, 1, 0));
+                const bool by_day = text(chunk, 2, 0) == "day";
                 const auto field = std::find_if(schema.begin(), schema.end(), [&](const auto &column) {
                     return column.id == id &&
                         (column.type.kind == TypeKind::BigInt || column.type.kind == TypeKind::Integer ||
@@ -208,11 +212,30 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
                          column.type.kind == TypeKind::Double || column.type.kind == TypeKind::Time ||
                          column.type.kind == TypeKind::Uuid);
                 });
-                if (field != schema.end()) {
+                if (field == schema.end()) return true;
+                const auto values = domains.find(field->id);
+                if (by_day) {
+                    if (field->type.kind != TypeKind::Timestamp && field->type.kind != TypeKind::TimestampTz)
+                        return true;
+                    if (values == domains.end() || values->second.text_values) return true;
+                    day_domain.includes_null = values->second.includes_null;
+                    for (const auto &[lower, upper] : values->second.intervals) {
+                        const auto first = std::max<__int128>(lower, INT64_MIN);
+                        const auto last = std::min<__int128>(upper, INT64_MAX);
+                        if (first > last) continue;
+                        const auto begin = iceberg_day(static_cast<int64_t>(first));
+                        const auto end = iceberg_day(static_cast<int64_t>(last));
+                        if (!day_domain.intervals.empty() && begin <= day_domain.intervals.back().second)
+                            day_domain.intervals.back().second = std::max<__int128>(
+                                day_domain.intervals.back().second, end);
+                        else
+                            day_domain.intervals.emplace_back(begin, end);
+                    }
+                    partition.emplace(ScanPartition{integer(text(chunk, 0, 0)), {TypeKind::Date}, &day_domain});
+                } else {
                     if (field->type.kind == TypeKind::BigInt || field->type.kind == TypeKind::Integer)
                         result.integer_identity_partition = field->id;
-                    const auto values = domains.find(field->id);
-                    partition.emplace(IdentityPartition{integer(text(chunk, 0, 0)), field->type,
+                    partition.emplace(ScanPartition{integer(text(chunk, 0, 0)), field->type,
                         values == domains.end() ? nullptr : &values->second});
                 }
                 return true;
