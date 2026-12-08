@@ -16,6 +16,23 @@ void require(bool ok, const std::string &message) {
     if (!ok) throw std::invalid_argument(message);
 }
 
+void bind_broadcast_partition_pruning(NativeReadCompilationResult &lowered,
+        const PartitionFileSelectors &selectors, bool enabled) {
+    std::vector<runtime_filter::Binding> bindings;
+    if (enabled) {
+        for (const auto &candidate : lowered.partition_pruning) {
+            const auto selector = selectors.find({candidate.snapshot.table_id, candidate.snapshot.metadata_uri});
+            if (selector == selectors.end() || selector->second.field_id != candidate.field ||
+                !selector->second.snapshot ||
+                selector->second.snapshot->catalog_revision != candidate.snapshot.catalog_revision ||
+                selector->second.snapshot->snapshot_id != candidate.snapshot.snapshot_id) continue;
+            bindings.push_back({candidate.build_stage, candidate.build_port, candidate.build_column,
+                candidate.scan_stage, candidate.scan_port, 0, selector->second, candidate.exchange});
+        }
+    }
+    lowered.query.preparation = runtime_filter::make_preparation(std::move(bindings));
+}
+
 class FixedCacheReadFallback final : public CacheReadFallback {
 public:
     using Compiler = std::function<CompiledQuery(const PlanningCheck &, PlanningJobExecutor &)>;
@@ -155,30 +172,20 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                             std::move(snapshots),
                             [plan, fixed = std::move(*fallback_sources), native_options, partitions,
                              source_aqe_enabled, source_coalesce_enabled, source_exchange_reuse,
-                             read_manager, spark_read_application, versions = std::move(versions)]
+                             read_manager, spark_read_application, selectors, versions = std::move(versions)]
                             (const PlanningCheck &check, PlanningJobExecutor &jobs) {
                                 MetadataReadPlanningJobs retry_jobs(jobs, read_manager.get(), versions, check);
                                 auto retry = prepare_native_read_query(plan, partitions, native_options,
                                     source_aqe_enabled, source_coalesce_enabled, source_exchange_reuse);
+                                const bool dynamic_pruning = retry.conf->dynamic_partition_pruning_enabled();
                                 auto original = spark_read_application->compile(plan, fixed, std::move(retry.conf),
                                     std::move(retry.configure), retry.identity, retry.session, check,
                                     plan.native_blocks.at(plan.native_root - 1).output_schema, &retry_jobs, false, true);
+                                bind_broadcast_partition_pruning(original, selectors, dynamic_pruning);
                                 return retry_jobs.bind_fixed_read(std::move(original.query));
                             });
                     }
-                    std::vector<runtime_filter::Binding> bindings;
-                    if (dynamic_pruning && !selectors.empty()) {
-                        for (const auto &candidate : lowered.partition_pruning) {
-                            const auto selector = selectors.find({candidate.snapshot.table_id, candidate.snapshot.metadata_uri});
-                            if (selector == selectors.end() || selector->second.field_id != candidate.field ||
-                                !selector->second.snapshot ||
-                                selector->second.snapshot->catalog_revision != candidate.snapshot.catalog_revision ||
-                                selector->second.snapshot->snapshot_id != candidate.snapshot.snapshot_id) continue;
-                            bindings.push_back({candidate.build_stage, candidate.build_port, candidate.build_column,
-                                candidate.scan_stage, candidate.scan_port, 0, selector->second, candidate.exchange});
-                        }
-                    }
-                    lowered.query.preparation = runtime_filter::make_preparation(std::move(bindings));
+                    bind_broadcast_partition_pruning(lowered, selectors, dynamic_pruning);
                     return std::move(lowered.query);
                 }();
                 compiled.lifecycle=scope;return compiled;
