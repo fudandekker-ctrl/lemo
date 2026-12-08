@@ -108,7 +108,7 @@ TM 在 SQLite 进入 Ready 前，将精确选中集合写入服务根目录的 `
 
 受管 Iceberg v2 内表可在 SQL 创建时使用 `WITH (lemo_partition_by = '列名')` 指定一个 BIGINT、INTEGER、DATE、TEXT、BOOLEAN、DECIMAL、TIMESTAMP、TIMESTAMPTZ、BYTEA、REAL、DOUBLE PRECISION、TIME 或 UUID 源字段。PG 建表意图保存字段 ID，TM 使用原生 PartitionSpec 持久化标准分区规格。固定版本决定写入规格，发布前校验当前规格与原基准一致。这些类型都接受追加。显式分区覆盖支持当前受管 identity 类型及 NULL；数据文件合并支持同一 identity 分区的固定文件集合。
 
-终端 Task 从已有 Schema 按源字段 ID 取类型，按类型化原列值或 NULL 分组，使用有界活跃 Parquet writer 和独立文件序号。Worker 直写不可变 HDFS 候选，Master 在派发前登记 Attempt 命名空间。TM 原子接收完整关闭清单，Seal 要求选中同一 Attempt 的完整文件组。已确认关闭的落选文件逐一回收，未知关闭的对象继续保留。
+终端 Task 从已有 Schema 按源字段 ID 取类型，在现有 DuckDB 执行树的输出端按原列值局部排序，由 DuckDB 管理排序和 spill。TEXT 使用字节顺序，浮点使用符号区分正负零，NULL 单独成组。Worker 顺序消费列批次，分区切换时关闭当前 Parquet writer，再以独立文件序号写下一组。每个 Task 保留 10000 个输出文件的上限。此处沿用 Spark 4.0.1 `FileFormatWriter` 按存储分区排序再顺序写入的机制，排序限定在原 Task 内。Worker 直写不可变 HDFS 候选，Master 在派发前登记 Attempt 命名空间。TM 原子接收完整关闭清单，Seal 要求选中同一 Attempt 的完整文件组。已确认关闭的落选文件逐一回收，未知关闭的对象继续保留。
 
 HDFS 分区 Task 在首个 CREATE 前，通过 TM 持久登记本地已封存文件的精确 URI、字节数和 SHA-256。登记核对派发时绑定的 Worker 身份。正常关闭清单完整确认后，文件移交既有回执和落选回收流程。关闭响应未知时，只有已裁决落选或已放弃的上传进入后台核验。核验按精确 URI 使用 Hadoop 3.4.2 `GET_BLOCK_LOCATIONS` 的 `isUnderConstruction` 和 `GETFILESTATUS` 的 fileId、长度，校验完整 SHA-256 后持久保存已关闭文件身份，再执行非递归删除。删除响应丢失时，已验证身份的精确 URI 不存在可确认完成。仍在写入、字节不符或未经验证就查无文件的对象保留证据继续等待。恢复核验只用于回收，胜者仍需完整关闭清单。
 

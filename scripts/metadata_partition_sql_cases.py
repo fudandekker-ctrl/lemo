@@ -51,6 +51,22 @@ def exercise_date(query, location):
     })
 
 
+def exercise_interleaved_append(query, location):
+    query("CREATE TABLE dates.interleaved (part_key BIGINT, v BIGINT) WITH (lemo_partition_by = 'part_key')")
+    query('SET lemo.query_partitions=1')
+    try:
+        # Seventeen keys, including NULL, recur across multiple native batches.
+        query("INSERT INTO dates.interleaved SELECT NULLIF(i % 17, 0), i "
+              "FROM generate_series(1::bigint, 5100::bigint) AS input(i)")
+    finally:
+        query('RESET lemo.query_partitions')
+    observed = check_identity_files(location, 'interleaved', 'part_key', 'long', int)
+    assert observed == Counter({key or None: 300 for key in range(17)}), observed
+    native = StaticTable.from_metadata(location('interleaved', 'dates'))
+    assert len(list(native.scan().plan_files())) == 17
+    assert query('SELECT COUNT(*), SUM(v) FROM dates.interleaved') == [['5100', '13007550']]
+
+
 def exercise_integer(query, location):
     query("CREATE TABLE dates.integers (part_key INTEGER, v BIGINT) WITH (lemo_partition_by = 'part_key')")
     query("INSERT INTO dates.integers SELECT '-2147483648'::integer, user_id FROM business.input WHERE user_id = 1")

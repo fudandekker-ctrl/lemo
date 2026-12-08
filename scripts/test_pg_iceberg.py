@@ -516,10 +516,13 @@ def main():
         client.socket.settimeout(30)
         if sql_only:
             from metadata_partition_sql_cases import (exercise_boolean_decimal, exercise_date, exercise_integer,
-                                                      exercise_temporal_binary_float, exercise_text, exercise_time_uuid_smallint)
+                                                      exercise_interleaved_append, exercise_temporal_binary_float,
+                                                      exercise_text, exercise_time_uuid_smallint)
             exercise_date(query, location)
             assert query("SELECT v FROM dates.events WHERE biz_date = DATE '1970-01-02'") == [['2']]
             print('PASS DATE identity partition append and read', flush=True)
+            exercise_interleaved_append(query, location)
+            print('PASS interleaved identity append produces one file per key', flush=True)
             exercise_integer(query, location)
             assert query('SELECT v FROM dates.integers WHERE part_key = 2147483647') == [['2']]
             print('PASS INTEGER identity partition append and read', flush=True)

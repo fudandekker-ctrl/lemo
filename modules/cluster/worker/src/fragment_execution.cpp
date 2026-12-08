@@ -1,6 +1,7 @@
 #include "lemo/native_planning/metrics.hpp"
 #include "lemo/common/environment.hpp"
 #include "lemo/common/floating_point.hpp"
+#include "lemo/duckdb/semantic.hpp"
 #include <duckdb/common/types/timestamp.hpp>
 #include "task_computation.hpp"
 #include "lemo/common/query_trace.h"
@@ -70,11 +71,55 @@ public:
         std::lock_guard guard(mutex_);
         metadata_=std::move(metadata);
     }
+    void order_input(duckdb::Connection &connection, duckdb::unique_ptr<duckdb::LogicalOperator> &root) const {
+        namespace d = duckdb;
+        const auto columns = root->GetColumnBindings();
+        if (columns.size() != table_.schema.size() || root->types.size() != columns.size())
+            throw std::invalid_argument("identity partition writer input width mismatch");
+        const auto column = [&] {
+            return d::make_uniq<d::BoundColumnRefExpression>(root->types[column_], columns[column_]);
+        };
+        const auto bind_key = [&](const char *name) {
+            d::vector<d::unique_ptr<d::Expression>> arguments;
+            arguments.push_back(column());
+            return bind_native_scalar(connection, "main", name, std::move(arguments), false);
+        };
+        d::vector<d::BoundOrderByNode> orders;
+        if (partition_type_ == TypeKind::Varchar) {
+            orders.emplace_back(d::OrderType::ASCENDING, d::OrderByNullType::NULLS_FIRST, bind_key("encode"));
+        } else {
+            orders.emplace_back(d::OrderType::ASCENDING, d::OrderByNullType::NULLS_FIRST, column());
+        }
+        // DuckDB compares both zeros as equal, but Iceberg stores separate partitions.
+        if (partition_type_ == TypeKind::Float || partition_type_ == TypeKind::Double)
+            orders.emplace_back(d::OrderType::ASCENDING, d::OrderByNullType::NULLS_FIRST, bind_key("signbit"));
+        auto sorted = d::make_uniq<d::LogicalOrder>(std::move(orders));
+        sorted->children.push_back(std::move(root));
+        sorted->ResolveOperatorTypes();
+        root = std::move(sorted);
+    }
     void append(duckdb::DataChunk &chunk) {
         std::lock_guard guard(mutex_);
         duckdb::UnifiedVectorFormat vector;
         chunk.data[column_].ToUnifiedFormat(chunk.size(),vector);
-        std::map<BatchKey,std::vector<duckdb::sel_t>> groups;
+        BatchKey previous;
+        std::vector<duckdb::sel_t> rows;
+        rows.reserve(chunk.size());
+        const auto flush = [&] {
+            executor_.check_stopped();
+            auto &writer = for_key(std::visit([](const auto &value) -> Key {
+                if constexpr (std::is_same_v<std::decay_t<decltype(value)>, std::string_view>)
+                    return std::string(value);
+                else
+                    return value;
+            }, previous));
+            duckdb::SelectionVector selection(rows.data(), rows.size());
+            duckdb::DataChunk selected;
+            selected.InitializeEmpty(chunk.GetTypes());
+            selected.Slice(chunk, selection, rows.size());
+            writer.append(reinterpret_cast<duckdb_data_chunk>(&selected));
+            rows.clear();
+        };
         for(duckdb::idx_t row=0;row<chunk.size();++row) {
             const auto index=vector.sel->get_index(row);
             BatchKey key;
@@ -125,40 +170,23 @@ public:
                     key = duckdb::UnifiedVectorFormat::GetData<int64_t>(vector)[index];
                 }
             }
-            groups[key].push_back(static_cast<duckdb::sel_t>(row));
+            if (!rows.empty() && key != previous) flush();
+            previous = key;
+            rows.push_back(static_cast<duckdb::sel_t>(row));
         }
-        for(auto &[key,rows]:groups) {
-            executor_.check_stopped();
-            // The batch retains its string bytes until its groups have been written.
-            // Only the active writer map keeps an owned key across batches.
-            auto &writer=for_key(std::visit([](const auto &value) -> Key {
-                if constexpr (std::is_same_v<std::decay_t<decltype(value)>, std::string_view>)
-                    return std::string(value);
-                else
-                    return value;
-            }, key));
-            duckdb::SelectionVector selection(rows.data(),rows.size());
-            duckdb::DataChunk selected;
-            selected.InitializeEmpty(chunk.GetTypes());
-            selected.Slice(chunk,selection,rows.size());
-            writer.append(reinterpret_cast<duckdb_data_chunk>(&selected));
-        }
+        if (!rows.empty()) flush();
     }
     std::vector<OutputFile> finish(std::vector<std::string> *hashes) {
         if(!next_) (void)for_key(Key{});
-        while(!active_.empty()) close(active_.begin());
-        std::sort(outputs_.begin(),outputs_.end(),[](const auto &left,const auto &right) {
-            return left.partition<right.partition;
-        });
+        if (active_) close();
         if(hashes)for(const auto &file:outputs_)hashes->push_back(file.sha256);
         return std::move(outputs_);
     }
 private:
     ParquetOutputWriter &for_key(const Key &key) {
-        const auto found=active_.find(key);
-        if(found!=active_.end())return *found->second.writer;
-        if(next_==10000)throw std::invalid_argument("partitioned table Task exceeds its file limit");
-        if(active_.size()==16)close(active_.begin());
+        if (active_ && key == active_key_) return *active_->writer;
+        if (next_ == 10000) throw std::invalid_argument("partitioned table Task exceeds its file limit");
+        if (active_) close();
         const auto index=next_++;
         const bool exact_statistics = partition_type_ == TypeKind::Varchar || partition_type_ == TypeKind::Blob ||
             partition_type_ == TypeKind::Float || partition_type_ == TypeKind::Double;
@@ -167,14 +195,16 @@ private:
             std::vector<fs::path>{temporary_/output_file_name(table_.port,index)},std::nullopt,true,false,
             PartitionWriteMode::Immediate,std::vector<size_t>{},std::nullopt,false,nullptr,false,exact_column);
         if(!metadata_.empty())writer->set_file_metadata(metadata_);
-        return *active_.emplace(key,Active{index,std::move(writer)}).first->second.writer;
+        active_key_ = key;
+        active_.emplace(Active{index, std::move(writer)});
+        return *active_->writer;
     }
-    void close(std::map<Key,Active>::iterator entry) {
-        const auto index=entry->second.index;
-        auto files=entry->second.writer->finish();
+    void close() {
+        const auto index = active_->index;
+        auto files = active_->writer->finish();
         const auto &file=files.at(0);
         outputs_.push_back({index,committed_/file.file.filename(),file.rows,file.bytes,table_.port,{},file.sha256});
-        active_.erase(entry);
+        active_.reset();
     }
     DuckDBExecutor &executor_;
     const TableOutput &table_;
@@ -183,7 +213,8 @@ private:
     TypeKind partition_type_ = TypeKind::BigInt;
     uint32_t next_=0;
     std::mutex mutex_;
-    std::map<Key,Active> active_;
+    Key active_key_;
+    std::optional<Active> active_;
     std::map<std::string,std::string> metadata_;
     std::vector<OutputFile> outputs_;
 };
@@ -511,8 +542,10 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
     const bool round_robin = port.layout == OutputLayout::RoundRobin;
     if (round_robin && (!single_result || spec.output_ports.size() != 1 || table_output || port.buckets < 2))
         throw std::invalid_argument("RoundRobin requires one ordinary Shuffle output");
-    // The sorted stream must reach the router in order, including across chunks.
-    const bool sinks = region && !native_copy && !native_storage && !round_robin;
+    if (partition_writer && (!single_result || spec.output_ports.size() != 1))
+        throw std::invalid_argument("identity partition writer requires one terminal output");
+    // Ordered output is consumed from the result stream, including across chunks.
+    const bool sinks = region && !native_copy && !native_storage && !round_robin && !partition_writer;
     const uint64_t mapper = spec.identity.task_id;
     uint32_t next_bucket = round_robin ? uint32_t(((mapper * 2654435761ULL) ^ (mapper >> 16)) % port.buckets) : 0;
     const auto copy_directory=temporary/"native-copy";
@@ -666,7 +699,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
     if(is_native_range_sample(*task_native_fragment(spec)))sample_spec=computation && computation->range_sample() ?
         *computation->range_sample():decode_native_range_sample(*task_native_fragment(spec)).sample;
     std::unique_ptr<NativeRangeSampleState> range_sample;
-    DuckDBPlan plan{[fragment = *task_native_fragment(spec), inputs = std::move(inputs),writers,runtime_inputs,&executor,&append,&set_native_metadata,&spec,sinks,computation,&now,&ns,&bind_ns,trace,native_copy,native_storage,&copy_directory,&port,&leaves,&range_sample,&sample_spec,round_robin](duckdb::Connection &connection) {
+    DuckDBPlan plan{[fragment = *task_native_fragment(spec), inputs = std::move(inputs),writers,runtime_inputs,&executor,&append,&set_native_metadata,&spec,sinks,computation,&now,&ns,&bind_ns,trace,native_copy,native_storage,&copy_directory,&port,&leaves,&range_sample,&sample_spec,round_robin,&partition_writer](duckdb::Connection &connection) {
         const auto bind_begin = now();
         if(runtime_inputs)executor.initialize_shared("shuffle-input-files-v1",[&] {
             auto &fs=duckdb::FileSystem::GetFileSystem(*connection.context);
@@ -685,6 +718,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
         if(runtime_inputs && !runtime_inputs->scan_keys.empty())prepare_native_scan_filters(connection);
         if(fragment.offset || fragment.rank)bind_native_task_partition(*root,spec.identity.task_id);
         root->ResolveOperatorTypes();
+        if (partition_writer) partition_writer->order_input(connection, root);
         if (round_robin) {
             const auto &schema = leaves.at(port.port).output_schema;
             const auto columns = root->GetColumnBindings();
@@ -713,7 +747,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
         return root;
 
     }};
-    plan.preserve_input_order = round_robin || native_fragment_requires_input_order(*task_native_fragment(spec));
+    plan.preserve_input_order = bool(partition_writer) || round_robin || native_fragment_requires_input_order(*task_native_fragment(spec));
     if (native_storage) plan.statement = [&](d::Connection &connection, d::unique_ptr<d::LogicalOperator> root) {
         const auto &schema = leaves.at(port.port).output_schema;
         const auto expected = decode_duckdb_schema(schema);
