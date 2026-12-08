@@ -9,6 +9,7 @@
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/catalyst/plans/physical/partitioning.hpp"
 #include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
+#include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/plan/shared_shuffle.hpp"
 #include "lemo/rdd/map_output_statistics.hpp"
 #include "lemo/spark_task/native_rdd_planning.hpp"
@@ -90,7 +91,9 @@ void NativeSourceReplanCompilation::replay_skew_join_reads(NativeSourceReplanPre
         unsupported("Skew Join requires an isolated native Result");
     auto fragment=*stage->native_fragment;
     const bool outer = format==left_outer_skew_join_format || format==right_outer_skew_join_format;
-    if (is_native_region(fragment) && (outer || format==27)) {
+    const bool ordered = format==ordered_inner_skew_join_format;
+    const auto ordinary_format = ordered ? 65u : 2u;
+    if (is_native_region(fragment) && (outer || ordered || format==27)) {
         auto access=execution::CurrentAccess::get();
         const auto sql=access.cast<const execution::SQLPlanningRDD>(rdd(access));
         const auto root=sql ? access.cast<const NativeNarrowPlanningRDD>(sql->sql_rdd()) : nullptr;
@@ -98,13 +101,15 @@ void NativeSourceReplanCompilation::replay_skew_join_reads(NativeSourceReplanPre
         const auto hash=join ? access.cast<const execution::joins::ShuffledHashJoinExec>(join->region()) : nullptr;
         const bool supported_kind = hash && (outer ? terminal_skew_join_format(access,hash)==format :
             bool(access.cast<const catalyst::InnerLike>(hash->join_type())));
-        if (!supported_kind || hash->left_keys().size()!=1 ||
-                hash->right_keys().size()!=1 ||
+        const auto merge=join ? access.cast<const execution::joins::SortMergeJoinExec>(join->region()) : nullptr;
+        const auto shuffled=join ? access.cast<const execution::joins::ShuffledJoin>(join->region()) : nullptr;
+        const bool eligible = ordered ? merge && access.cast<const catalyst::Inner>(merge->join_type()) : supported_kind;
+        if (!eligible || shuffled->left_keys().size()!=1 || shuffled->right_keys().size()!=1 ||
                 execution::adaptive::OptimizeShuffleWithLocalRead::probe_shuffle_input(root->region())==root->region())
-            unsupported("Skew Join can fold only the terminal column Project over a single-key SHJ");
+            unsupported("Skew Join can fold only the terminal column Project over an eligible single-key shuffled Join");
         const auto region=decode_native_region(fragment);
         if (region.nodes.size()!=2 || region.outputs.size()!=1 || region.outputs[0].port!=0 || region.outputs[0].node!=2 ||
-                region.nodes[0].fragment.format_version!=2 || region.nodes[1].fragment.partitioning.scope!=NativePartitionScope::RowLocal ||
+                region.nodes[0].fragment.format_version!=ordinary_format || region.nodes[1].fragment.partitioning.scope!=NativePartitionScope::RowLocal ||
                 region.nodes[1].inputs.size()!=1 || region.nodes[1].inputs[0].node!=1)
             unsupported("Skew Join Result contains extra native computations");
         const auto fused=compile_native_rdd_region(*root,fragment.output_schema);
@@ -123,7 +128,7 @@ void NativeSourceReplanCompilation::replay_skew_join_reads(NativeSourceReplanPre
         }
         fragment=compiled;
     }
-    if (fragment.format_version!=(format==ordered_inner_skew_join_format ? 65u : 2u) ||
+    if (fragment.format_version!=ordinary_format ||
             fragment.partitioning.scope!=NativePartitionScope::HashJoin || !fragment.output_lineage.empty())
         unsupported("Skew Join requires an isolated native Result");
     const auto &left=inputs_[0];

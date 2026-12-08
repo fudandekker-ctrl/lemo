@@ -51,7 +51,10 @@ e::SparkPlan::Ptr terminal_skew_join_read(e::PlanningOwnerAccess &access,
         return projected ? aq::OptimizeShuffleWithLocalRead::probe_shuffle_input(child) : child;
     }
     const auto sort=access.cast<const e::SortExec>(child);
-    return sort && !sort->global() ? sort->child() : e::SparkPlan::Ptr{};
+    if (!sort || sort->global()) return {};
+    const bool projected = access.cast<const catalyst::Inner>(join->join_type()) &&
+        join->left_keys().size()==1 && join->right_keys().size()==1;
+    return projected ? aq::OptimizeShuffleWithLocalRead::probe_shuffle_input(sort->child()) : sort->child();
 }
 
 uint32_t terminal_skew_join_format(e::PlanningOwnerAccess &access,e::PlanningBorrow<const e::joins::ShuffledJoin> join) {

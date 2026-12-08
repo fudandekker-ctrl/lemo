@@ -2010,7 +2010,10 @@ public:
             if (!join || !join->is_skew_join() || !access.cast<const c::Inner>(join->join_type())) return false;
             const auto reads_below_sort=[&](auto child) {
                 const auto sort=access.cast<const e::SortExec>(child);
-                return sort && !sort->global() && access.cast<const e::adaptive::AQEShuffleReadExec>(sort->child());
+                if (!sort || sort->global()) return false;
+                auto input=sort->child();
+                if (const auto projection=access.cast<const e::ProjectExec>(input)) input=projection->child();
+                return bool(access.cast<const e::adaptive::AQEShuffleReadExec>(input));
             };
             return reads_below_sort(join->left()) && reads_below_sort(join->right());
         });
@@ -3803,7 +3806,7 @@ void source_result_driver(const Directory &directory,const TableDefinition &fixe
     factory={};execution.reset();heap.collect();check(runtime_probe.expired(),"source Result factory/driver roots must release their Session Runtime");
 }
 
-enum class ShuffleReplanSelection { All, ProjectedSkew, DynamicInner, DynamicRight, SkewOuter };
+enum class ShuffleReplanSelection { All, ProjectedSkew, DynamicInner, DynamicRight, SkewOuter, SkewMerge };
 
 void source_shuffle_join_replan(const Directory &directory,const std::vector<Endpoint> &workers,
         ShuffleReplanSelection selection=ShuffleReplanSelection::All) {
@@ -3832,6 +3835,7 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
         selection==ShuffleReplanSelection::DynamicInner ? std::vector<Scenario>{Scenario::DynamicOff,Scenario::DynamicHash} :
         selection==ShuffleReplanSelection::DynamicRight ? std::vector<Scenario>{Scenario::DynamicRight} :
         selection==ShuffleReplanSelection::SkewOuter ? std::vector<Scenario>{Scenario::SkewLeftOuter,Scenario::SkewRightOuter} :
+        selection==ShuffleReplanSelection::SkewMerge ? std::vector<Scenario>{Scenario::SkewMerge} :
         std::vector<Scenario>{Scenario::Disabled,Scenario::Installed,Scenario::Rejected,Scenario::LostBlock,
             Scenario::DynamicOff,Scenario::DynamicHash,Scenario::DynamicRight,Scenario::Cross,
             Scenario::SkewLeftOuter,Scenario::SkewRightOuter,Scenario::SkewMerge,Scenario::DynamicLeft};
@@ -4796,6 +4800,10 @@ int main(int argc,char **argv) {
             }
         }
         Directory directory;
+        if(argc==2 && std::string(argv[1])=="--skew-merge-join") {
+            run(directory,true,false,false,BroadcastReplanSelection::All,ShuffleReplanSelection::SkewMerge);
+            directory.success=true;return 0;
+        }
         if(argc==2 && std::string(argv[1])=="--skew-outer-join") {
             run(directory,true,false,false,BroadcastReplanSelection::All,ShuffleReplanSelection::SkewOuter);
             directory.success=true;return 0;
