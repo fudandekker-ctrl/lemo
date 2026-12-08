@@ -67,7 +67,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
     auto &job_broadcasts = descriptions.job_broadcasts;
     auto &graph = descriptions.graph; graph.identity = identity; graph.session = session;
     graph.execution.partition_count = uint32_t(root->get_num_partitions());
-    graph.execution.strategy_reason = "Spark SQLExecutionRDD native Source/Narrow/Union/Coalesce/Shuffle/Inner-LeftOuter-RightOuter-BuildLeft-FullOuter-Semi-Anti-SHJ/Sort/Window/Partial-Final DAG / selected closed Task regions";
+    graph.execution.strategy_reason = "Spark SQLExecutionRDD native Source/Narrow/Union/Coalesce/Shuffle/Inner-LeftOuter-RightOuter-FullOuter-Semi-Anti-SHJ/Sort/Window/Partial-Final DAG / selected closed Task regions";
     uint64_t next_node = 1, next_dataset = 1, next_value = 1, next_region = 1, next_source = 1;
     uint32_t next_computation = 1, next_exchange = 1;
     collect_column_facts(root,lineage,descriptions.column_facts);

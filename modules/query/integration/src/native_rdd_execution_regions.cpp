@@ -253,7 +253,7 @@ void validate_join(const e::PlanningBorrow<const NativeJoinPlanningRDD> &join) {
             e::CurrentAccess::get().cast<const c::ExistenceJoin>(merge->join_type()))) ||
          (hash && (e::CurrentAccess::get().cast<const c::InnerLike>(hash->join_type()) ||
             e::CurrentAccess::get().cast<const c::LeftOuter>(hash->join_type()) ||
-            (e::CurrentAccess::get().cast<const c::RightOuter>(hash->join_type()) && hash->build_side()==c::BuildLeft) ||
+            e::CurrentAccess::get().cast<const c::RightOuter>(hash->join_type()) ||
             e::CurrentAccess::get().cast<const c::FullOuter>(hash->join_type()) ||
             (c::LeftSemiOrAnti::unapply(hash->join_type()) && hash->build_side()==c::BuildRight)))) &&
         physical->left()->fast_equals(*join->left_input()->region()) &&

@@ -33,7 +33,7 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
     auto captured_conf = sql->captured_execution_conf_scope();
     unmaterialized(sql);
     const auto root = access.cast<const NativeBatchPlanningRDD>(sql_view->sql_rdd());
-    require(bool(root), "SQLExecutionRDD has no known native Source/Narrow/Union/Coalesce/Shuffle/Inner-LeftOuter-RightOuter-BuildLeft-FullOuter-Semi-Anti-SHJ/Sort/Partial-Final parent");
+    require(bool(root), "SQLExecutionRDD has no known native Source/Narrow/Union/Coalesce/Shuffle/Inner-LeftOuter-RightOuter-FullOuter-Semi-Anti-SHJ/Sort/Partial-Final parent");
     one_to_one(sql, root->native_core());
     require(!root->region()->output().empty(), "native RDD EP does not expose a zero-column public result");
     auto inputs = [&] {

@@ -123,9 +123,9 @@ std::vector<e::SparkPlan::Ptr> find_input_boundaries(const e::SparkPlan::Ptr &ro
         const bool supported = bool(aggregate) || bool(sort_aggregate) || bool(execution::CurrentAccess::get().cast<const e::window::WindowExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CoalesceExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::TakeOrderedAndProjectExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CollectLimitExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CollectTailExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::BaseLimitExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::datasources::v2::MergeRowsExec>(node)) ||
             bool(execution::CurrentAccess::get().cast<const e::ExpandExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::ReplicateRowsExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::GenerateExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(node)) || bool(::lemo::is_native_projection(node)) || bool(execution::CurrentAccess::get().cast<const e::FilterExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::SortExec>(node)) ||
             (join && (execution::CurrentAccess::get().cast<const c::InnerLike>(join->join_type()) ||
-                execution::CurrentAccess::get().cast<const c::LeftOuter>(join->join_type()) || (execution::CurrentAccess::get().cast<const c::RightOuter>(join->join_type()) && join->build_side()==c::BuildLeft) || execution::CurrentAccess::get().cast<const c::FullOuter>(join->join_type()) || ((execution::CurrentAccess::get().cast<const c::LeftSemi>(join->join_type()) || execution::CurrentAccess::get().cast<const c::LeftAnti>(join->join_type())) && join->build_side()==c::BuildRight)) && !join->is_skew_join());
+                execution::CurrentAccess::get().cast<const c::LeftOuter>(join->join_type()) || execution::CurrentAccess::get().cast<const c::RightOuter>(join->join_type()) || execution::CurrentAccess::get().cast<const c::FullOuter>(join->join_type()) || ((execution::CurrentAccess::get().cast<const c::LeftSemi>(join->join_type()) || execution::CurrentAccess::get().cast<const c::LeftAnti>(join->join_type())) && join->build_side()==c::BuildRight)) && !join->is_skew_join());
         if (!supported) throw std::invalid_argument(
-            "native RDD supports only prepared Scan/Project/Filter/Sort/Window/HashAggregate/Inner/Cross/LeftOuter/RightOuter-BuildLeft/FullOuter/LeftSemi/LeftAnti ShuffledHashJoin regions: " + node->simple_string(8) + " (root " + root->node_name() + ")");
+            "native RDD supports only prepared Scan/Project/Filter/Sort/Window/HashAggregate/Inner/Cross/LeftOuter/RightOuter/FullOuter/LeftSemi/LeftAnti ShuffledHashJoin regions: " + node->simple_string(8) + " (root " + root->node_name() + ")");
         require(node->children().size() == (join ? 2U : 1U), "native physical region arity differs");
         for (const auto &child : node->children()) self(self,child);
     };
@@ -1191,7 +1191,7 @@ void qualify_join_inputs(e::SparkPlan::Ptr node,NativeBatchPlanningRDD::Ptr left
     require(physical && (hash || merge) && !physical->is_skew_join(),"native Join requires ordinary SHJ or SMJ");
     const bool kind=access.cast<const c::InnerLike>(physical->join_type()) || access.cast<const c::LeftOuter>(physical->join_type()) ||
         access.cast<const c::FullOuter>(physical->join_type()) ||
-        (access.cast<const c::RightOuter>(physical->join_type()) && (!hash || hash->build_side()==c::BuildLeft)) ||
+        access.cast<const c::RightOuter>(physical->join_type()) ||
         (merge && access.cast<const c::ExistenceJoin>(physical->join_type())) ||
         (c::LeftSemiOrAnti::unapply(physical->join_type()) && (!hash || hash->build_side()==c::BuildRight));
     require(kind,"native Join type/build side is outside its original qualified domain");

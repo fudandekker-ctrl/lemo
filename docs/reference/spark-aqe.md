@@ -1905,6 +1905,8 @@ MapRange 和分块 Join 通过[现有 Master offer 路径](../design/master.md#s
 
 实际 Shuffle 发布进入 LogicalQueryStage 后，[DynamicJoinSelection](../../modules/query/execution/src/adaptive/dynamic_join_selection.cpp) 从该 Stage 的 MapStats 推导提示。JoinSelectionHelper 消费 NO_BROADCAST_HASH、PREFER_SHUFFLE_HASH 和 SHUFFLE_HASH，生成的候选由现有 source graph 安装链处理。核对固定 Spark 4.0.1 的 [DynamicJoinSelection](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/DynamicJoinSelection.scala)：advisory 与逐桶上限同时满足时才偏好 SHJ，已有明确 hint 优先。现有规则级断言覆盖小桶和稀疏区。网络夹具新增从实际 SMJ 起步的阈值开关对照，检查是否安装 SHJ、保持一次 Result 提交并比对结果袋。同一网络夹具还补入稀疏 build 的广播抑制对照，核对已发布字节确实低于广播上限，并分别检查保留 SMJ 与组合提示转 SHJ。断言同时检查候选阶段没有提出 Broadcast。未编译或运行。
 
+动态 Join 为普通 RightOuter 选择 BuildRight 时，原生执行接收同一 reducer 的两侧完整输入，由现有 DuckDB RIGHT Join 产生匹配和未匹配行。Spark 的 ShuffledHashJoinExec 对保留侧为 build 的 RightOuter 使用额外未匹配行输出并清空输出排序，Lemo 沿用原右侧分区属性与空排序声明。RDD 与双 Worker 对照夹具已增加相应源码断言，未编译或运行。 [Spark ShuffledHashJoinExec](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/ShuffledHashJoinExec.scala#L113)
+
 ### DPP 与缓存 QueryStage 的生产消费者
 
 DPP 已有逻辑插入、普通与自适应物理改写，以及 DynamicPruningExpression 子表达式的本地编译。V2 物理计划将顶层动态裁剪谓词放入 [BatchScanExec](../../modules/query/execution/src/datasources/v2/batch_scan_exec.cpp)，业务过滤仍由 FilterExec 消费。扫描通过已有准备链读取完成的子查询成员，向声明 SupportsRuntimeV2Filtering 的 connector 下推字段或嵌套字段上的 IN，再调用 toBatch 重新规划输入。未准备的子查询拒绝执行，恒真裁剪沿用原输入，分区规划失败可重试并保留原 Batch 身份。计划比较沿 Spark 的谓词合取规范化处理，消除谓词次序和恒真标记对比较的影响。未接入的存储分区 Join 与报告排序分支仍按原边界拒绝。

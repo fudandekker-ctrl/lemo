@@ -651,8 +651,11 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
         qe->executed_plan()->foreach([&](const e::SparkPlan::Ptr &node) {
             if(const auto join=cast<e::joins::ShuffledHashJoinExec>(node)) {
                 ++count;
-                check(bool(cast<c::RightOuter>(join->join_type())) && join->build_side()==c::BuildLeft,
-                    "RightOuter lost selected type/BuildLeft");
+                check(bool(cast<c::RightOuter>(join->join_type())) &&
+                    join->build_side()==(options_join.build_left?c::BuildLeft:c::BuildRight),
+                    "RightOuter lost selected type/build side");
+                if (!options_join.build_left) check(join->output_ordering().empty(),
+                    "RightOuter BuildRight cannot advertise streamed ordering");
                 check(*join->output_partitioning()==*join->right()->output_partitioning(),
                     "RightOuter lost preserved right partitioning");
                 const auto output=join->output(),lhs=join->left()->output(),rhs=join->right()->output();
@@ -1598,6 +1601,14 @@ void run_left_join(const Directory &directory,unsigned existence=0,bool broadcas
         for(auto &scenario:scenarios) {
             scenario.join.outer=false;scenario.join.right_outer=true;scenario.join.build_left=true;
             if(scenario.nonnull_right) {scenario.nonnull_right=false;scenario.nonnull_left=true;}
+        }
+        if (!broadcast) {
+            const auto build_left_cases=scenarios;
+            for (auto scenario : build_left_cases) {
+                if (!scenario.join.residual && !(scenario.empty_left && !scenario.empty_right)) continue;
+                scenario.join.build_left=false;
+                scenarios.push_back(std::move(scenario));
+            }
         }
     }
     if(nested)for(unsigned variant:{2u,3u,4u,5u}) {

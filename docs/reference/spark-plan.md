@@ -1780,13 +1780,14 @@ DuckDB 固定 v2.0.0 源归档实读 `modules/query/execution/src/operator/join/
 验证计划及断言依据：独立 SQL `LEFT JOIN ... ON ...` 行袋为结果依据，覆盖 NULL 键/值、重复文件与匹配、复合键、残余 ON 全失败、上方 IS NULL、左右/双侧 typed-empty 来源、非空右输入的 NULL 扩展、两种 build side 和 EP 重放。RDD UT 核双实际依赖/分区域；FullOuter 后续接入见下节；Optimizer UT 核输出身份/nullable。新增 `native_left_outer_join_rdd_execution` 复用原双 Worker 夹具，保原资源预算/180秒超时。原 Inner-only native-ready 门禁已与 LeftOuter 后端资格对齐。复现入口为 `native_left_outer_join_rdd_execution`、原 Inner SHJ 网络回归和 `spark_query_execution`；远端提交 `894c4f585` 记录的限定中间层验证为 11 场景、12 次执行、101 个 selected Attempt，含 EP 重放及逐次独立 SQL 行袋对照，网络键和值为 BIGINT，不外推到全部准入类型。这是该提交的局部验证基线，本文没有重新运行这些场景。**完整 C++/PG 产品构建、无 hint PG Join、其它 Join 族及取消/恢复专项不在该结论内。**
 
 <a id="native-semi-anti-shuffled-join"></a>
-### RightOuter ShuffledHashJoin：BuildLeft
+<a id="rightouter-shuffledhashjoinbuildleft"></a>
+### RightOuter ShuffledHashJoin：BuildLeft / BuildRight
 
-普通 RightOuter 的源码接缝现限定 BuildLeft、非 skew、两侧真实 Hash Shuffle、完整同序直接属性键及既有 Project/Filter 域。Optimizer 前后资格、QueryExecution native-ready、RDD 双父证明及 EP 校验同步接通；EP 从实际 RightOuter 生成既有 `JoinSpec::Right`，DuckDB 原生 RIGHT comparison Join 消费完整 ON 条件。保右侧原属性/partitioning，左侧保 ExprId 并 nullable 扩展；残余 ON 全失败、UNKNOWN、NULL 键或空左输入均由原生外连接语义补左 NULL。匹配重复和右侧重复按行袋保留。RightOuter BuildRight、RightOuter SMJ、NULL-safe 与 skew 继续不准入；FullOuter 接入见下节，RightOuter Broadcast 接入见前述广播合同；不承诺默认无 hint PG 选型。
+普通 RightOuter 的源码接缝支持两种 build side，限定非 skew、两侧真实 Hash Shuffle、完整同序直接属性键及既有 Project/Filter 域。Optimizer 前后资格、QueryExecution native-ready、RDD 双父证明及 EP 校验同步接通；EP 从实际 RightOuter 生成既有 `JoinSpec::Right`，DuckDB 原生 RIGHT comparison Join 消费完整 ON 条件。保右侧原属性/partitioning，左侧保 ExprId 并 nullable 扩展；残余 ON 全失败、UNKNOWN、NULL 键或空左输入均由原生外连接语义补左 NULL。匹配重复和右侧重复按行袋保留。BuildRight 的输出排序为空。NULL-safe 与 skew 仍在此能力范围之外。FullOuter 接入见下节，RightOuter Broadcast 接入见前述广播合同；不承诺默认无 hint PG 选型。
 
 实读固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [ShuffledHashJoinExec.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/ShuffledHashJoinExec.scala) `outputOrdering/buildHashedRelation/doExecute`、[HashJoin.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/HashJoin.scala) 的右侧输出/分区/排序、`outerJoin`，以及 [OuterJoinSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/joins/OuterJoinSuite.scala) 的 BuildLeft RightOuter、重复、残余 ON 和空输入断言。采用两侧 clustered Shuffle、同 reducer 配对、完整 ON 匹配与保留侧语义；本地算法、哈希表、内存和 spill 仍由 DuckDB 决定，不迁移 JVM 行循环或 HashedRelation 资源管理。原 Task/Shuffle 的失败、取消、选中输出与回收权威不变；无新增 Stage、公共协议或行 codec，PG 源码和 DuckDB 内核不改。
 
-配套断言：`native_join_rdd` 核双依赖、输出身份/nullable 及 BuildRight 拒绝；`native_optimizer_read` 核优化前后输出；新增 `native_right_outer_join_rdd_execution`（`--right-join`）复用双 Worker/4 reducer 夹具和原资源预算/180 秒超时，以独立 `RIGHT JOIN` SQL 双向 EXCEPT ALL 对照 NULL、重复、复合键、残余 ON、上方左值 IS NULL、左右/双侧 typed-empty、非空左输入 NULL 扩展及 EP 重放。**本增量未编译、未运行测试，以上为源码实现和待执行断言。**
+配套断言：`native_join_rdd` 核双依赖、输出身份/nullable 及 BuildRight 的完整 Hash 输入与输出属性；`native_optimizer_read` 核优化前后输出；新增 `native_right_outer_join_rdd_execution`（`--right-join`）复用双 Worker/4 reducer 夹具和原资源预算/180 秒超时，以独立 `RIGHT JOIN` SQL 双向 EXCEPT ALL 对照 NULL、重复、复合键、残余 ON、上方左值 IS NULL、左右/双侧 typed-empty、非空左输入 NULL 扩展及 EP 重放。BuildRight 源码场景另覆盖残余 ON 与空左输入。**本增量未编译、未运行测试，以上为源码实现和待执行断言。**
 
 <a id="fullouter-shuffledhashjoinbuildright"></a>
 ### FullOuter ShuffledHashJoin：BuildRight / BuildLeft

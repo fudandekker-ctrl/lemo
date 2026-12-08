@@ -580,7 +580,7 @@ RDD 保存左右实际父对象和两个真正的 `OneToOneDependency<DataChunk>
 
 **CBO 与显式 SHJ 策略的组合见证：** [原网络测试](../../modules/query/integration/tests/native_gather_rdd_execution_test.cpp)新增真实三 fixed Scan 的已知 footer 行数→[默认 CBO 配置/DP 批次](catalyst-rules.md#cost-based-join-reorder)→Planner/RDD/EP/双 Worker 对照，保留原两表场景。测试只在原 `ExperimentalMethods.extra_optimizations` 的 User Provided Optimizers 批次为已完成 DP 的 Join 附加现有 SHUFFLE_HASH hint；对应固定 Spark `SparkOptimizer.scala:98` 的公开扩展位置，不前置 hint 令 DP 跳过，也不替换默认规则或手造优化后物理计划。不同键链 `A.key=B.key`、`B.value=C.key` 使上层 Hash 为真实分布要求；该 SHJ 见证仍使用两端实际 Shuffle RDD；当前 SMJ 已另有 Aggregate/Inner SMJ computed 输入接线，见下方分区沿用复核，不能把本见证限制扩大为全部 Join backend。默认 CBO 仍 off；仅设 preferSortMergeJoin=false 不能把 fixed Scan 的未知 size 证明成可建本地 Hash 表，固定 `joins.scala:314–336,530–543` 另要求 local-size 与 muchSmaller，测试不以 stored bytes 伪造该资格。新增 off/on/unknown 三制品及 on 制品重放独立计为四执行，代码按真实三来源 3+2+1 map 与两个 4-reducer Join 检查每执行 14 selected Tasks、完整读取域及 schema/NULL/重复袋；上述四执行/56 selected已由CBO网络组合记录通过，原两表场景保持；隔离独立静态审查无可操作问题。不声明默认 Join 策略、任意三表 Join、星型/列统计或恢复已闭合。
 
-普通 RightOuter SHJ 的源码增量限定 BuildLeft，复用同一双 Hash 父、真实双 OneToOne 依赖和 reducer zip 域；左输出 nullable 扩展、右输出及 partitioning 保持。RightOuter BuildRight 继续拒绝，无新 Stage/协议/输出权威。资格、上游证据和未执行验证见 [RightOuter SHJ](spark-plan.md#rightouter-shuffledhashjoinbuildleft)。
+普通 RightOuter SHJ 支持 BuildLeft 和 BuildRight，复用同一双 Hash 父、真实双 OneToOne 依赖和 reducer zip 域；左输出 nullable 扩展、右输出及 partitioning 保持。BuildRight 输出排序为空。资格、上游证据和未执行验证见 [RightOuter SHJ](spark-plan.md#rightouter-shuffledhashjoinbuildleft)。
 
 普通 FullOuter SHJ 源码增量支持 BuildRight / BuildLeft，复用双 Hash 父/双依赖与 reducer zip 域；两侧输出 nullable，输出分区为原 reducer 数量的 UnknownPartitioning、排序为空。FullOuter Broadcast/SMJ 继续拒绝，无新 Stage/协议/状态权威。上游依据及未运行断言见 [FullOuter SHJ](spark-plan.md#fullouter-shuffledhashjoinbuildright)。
 

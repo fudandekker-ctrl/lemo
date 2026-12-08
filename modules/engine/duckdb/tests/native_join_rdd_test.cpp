@@ -212,9 +212,18 @@ void exercise(const TableDefinition &fixed) {
             check(right_output[i]->fast_equals(*left_plan->output()[i]->with_nullability(true)),"RightOuter lost left NULL extension");
         for(size_t i=0;i<right_plan->output().size();++i)
             check(right_output[left_plan->output().size()+i]->fast_equals(*right_plan->output()[i]),"RightOuter changed right identity");
-        auto unsupported_right=test::native_rdd::make<e::joins::ShuffledHashJoinExec>(plan->left_keys(),plan->right_keys(),
+        auto right_build=test::native_rdd::make<e::joins::ShuffledHashJoinExec>(plan->left_keys(),plan->right_keys(),
             test::native_rdd::make<c::RightOuter>(),c::BuildRight,std::nullopt,left_plan,right_plan);
-        rejects([&]{backend->shuffled_hash_join(unsupported_right,left,right);},"ordinary supported Join");
+        const auto right_build_rdd=test::native_rdd::cast<NativeJoinPlanningRDD>(
+            backend->shuffled_hash_join(right_build,left,right));
+        check(right_build_rdd && right_build_rdd->dependencies()->size()==2 &&
+            right_build_rdd->get_num_partitions()==2 && right_build->output_ordering().empty() &&
+            *right_build->output_partitioning()==*right_plan->output_partitioning(),
+            "RightOuter BuildRight must zip the original inputs and preserve distribution without ordering");
+        const auto right_build_fragment=compile_native_rdd_region(*right_build_rdd);
+        check(right_build_fragment.computation->fragment().partitioning==
+            right_fragment.computation->fragment().partitioning,
+            "RightOuter BuildRight must keep the same two-input Hash computation contract");
         for(const auto type:{c::JoinType::Ptr(test::native_rdd::make<c::LeftSemi>()),c::JoinType::Ptr(test::native_rdd::make<c::LeftAnti>())}) {
             auto existence=test::native_rdd::make<e::joins::ShuffledHashJoinExec>(plan->left_keys(),plan->right_keys(),
                 type,c::BuildRight,std::nullopt,left_plan,right_plan);
