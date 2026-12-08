@@ -1806,19 +1806,20 @@ NativeSourceReplanPrefix.registry_bindings 只在原规划 owner 借用这些见
 
 
 <a id="aqe-strategy-consumer-matrix"></a>
-### 第五包策略→规格→消费者矩阵（2026-12-07）
+### AQE 策略与执行入口
 
-本次读 AQEOptimizer.default batches、ASPE.query_stage_optimizer_rules/query_stage_preparation_rules、NativeReadSession.adaptive_optimizer_inputs、prepared services、source revision driver、source replan和实际Join/RDD资格，另读query_stage_test与native_aqe_rdd_execution_test相关断言。未运行/核验报告，未重审完整固定上游算法。规则默认装配、表达式/规格可构造、native执行准入和运行验证各自记录。
+以下范围以当前源码和各章节列出的夹具为依据。已接入的路径仍需在相应制品上运行验收。
 
-| 策略 | 默认规则/服务 | native规格及消费者 | 当前工作边界 |
-|---|---|---|---|
-| coalesce | ASPE默认阶段优化组含CoalesceShufflePartitions，真实scheduler parallelism与SQLConf供给已有 | prepared services接受完整普通reducer序列或一个完整输入组；source driver消费连续完整CoalescedPartitionSpec区间。已有单Hash、链式Hash/共享图、空结果、关闭及PG Portal断言 | 限定接线已有，不能外推任意多组prepared read；读取布局的实际发布域/完整覆盖继续逐域核对。 |
-| 动态Join | AQEOptimizer含DynamicJoinSelection，Session供同一native sentinel和统计；候选沿Planner/原后缀lowering | 广播build及Result替换、拒绝、输出丢失修复、第二次改写/live Broadcast保留已有网络断言 | 复用八mode见证，不重复实现controller或broadcast；全部Join类型/算法与性能效果未由此认证。 |
-| skew Join / Rebalance | OptimizeSkewedJoin在准备组，OptimizeSkewInRebalancePartitions在阶段优化组 | 规则已装配。终端单键 Inner SHJ 走 source graph 配对安装，prepared Result 接入单输入 Rebalance 热点拆分 | 终端路径已接线，运行验收待完成。通用消费者仍需单独证明。 |
-| local read | OptimizeShuffleWithLocalRead已装入阶段优化组，已有规则级规格/计数断言 | source compiler可把各spec转成map×reducer范围；prepared read及普通Join消费者仍限定Coalesced/完整桶路径 | 范围转换不是Task发布与恢复证明。需要逐入口核合法本地/mapper读域与Task输入，保原保守候选拒绝。 |
-| Stage/Exchange reuse | source registry/cache实际身份、pending reuse选择及安装回执已有；普通Exchange reuse另按其开关 | 缓存命中要认证实际producer/输出映射和当前registry；连续修订保已物化Broadcast已有场景 | 复用限定生产链与原测试；未知来源/失效代际不按canonical名直接取得执行资格。 |
-| adaptive subquery reuse | ASPE阶段优化组已有ReuseAdaptiveSubquery，context cache及原规则消费者已有 | [终端标量复用](#aqe-prepared-scalar-reuse) 接入 prepared Rebalance 的同一 context 缓存与 native 收集 | 待运行验收，跨子查询 Exchange 及 DPP 仍需独立接线。 |
-| DPP | PlanAdaptiveDynamicPruningFilters在默认阶段优化组，原规划模块已有 | native标量子查询、广播及scan准入各有独立合同；本轮未追完整DPP广播子查询到实际connector scan的消费 | 标为待核实，不能把基本scalar/广播支持算作DPP已闭合，也不凭缺本轮证据认定无实现。 |
+| 策略 | 已接入的执行入口 | 剩余边界 |
+|---|---|---|
+| Coalesce | Source graph 安装普通连续 reducer 区间。Prepared AQE 接受完整普通 reducer 序列或一个完整输入组。 | 多组 prepared read 仍需证明分区覆盖与消费端对齐。 |
+| 动态 Join | [逻辑提示及生产消费](#动态-join-的生产消费与验收)使用实际 Shuffle 统计，候选经现有 source graph 安装。 | 已有阈值、稀疏 build、广播改写和恢复断言。其他 Join 类型与算法组合仍需分别验收。 |
+| Skew Join 与 Rebalance | [终端单键 Inner SHJ](#终端单键-inner-shuffledhashjoin-热点拆分)安装配对读域。[终端 Rebalance](#终端-rebalance-热点拆分)安装单输入拆分，并可在既有条件下[供给新 Hash writer](#source-graph-矩形读取供给新-hash-writer)。 | 多输入及其他下游消费者仍须确保完整读域和合法输出属性。 |
+| Local Shuffle Read | [终端广播 Join probe](#aqe-broadcast-probe-local-read)与已支持的矩形读入口使用实际选择的 mapper 范围。[Worker offer](#shuffle-读取位置偏好)按选中 mapper 的进程身份给出位置偏好。 | 保留远程读取和原恢复路径。广播 build 方向、Join 类型及任意多层后缀尚未覆盖。 |
+| Stage / Exchange 复用 | 已选生产者的身份、输出位置和当前 registry 均参与准入。已物化 Broadcast 可以保留到后续修订。 | 复用受实际发布和安装回执围栏约束。 |
+| 自适应子查询复用 | [终端标量复用](#aqe-prepared-scalar-reuse)沿同一 AQE context 收集并共用自适应子查询。 | 跨子查询 Exchange 复用仍待接入。 |
+| DPP | [V2 connector](#dpp-与缓存-querystage-的生产消费者)消费已完成的 IN 谓词。受管 Iceberg 支持固定快照上的单 BIGINT identity 分区和普通单键 Inner BHJ。 | 其他分区类型、Join 和 connector 需要分别认证。 |
+| 缓存 QueryStage | [冷填充及回执](#dpp-与缓存-querystage-的生产消费者)沿原 RDD 和准备作业交接，封存世代可供热阶段完成及统计接纳。 | 生产 CacheRuntime 与跨查询缓存分区热读尚待接通。 |
 
 定位入口为 [ASPE默认组](../../modules/query/execution/src/adaptive/adaptive_spark_plan_exec.cpp)、[AQEOptimizer](../../modules/query/execution/src/adaptive/aqe_optimizer.cpp)、[Session供给](../../modules/query/integration/src/native_read_session.cpp)、[prepared读域](../../modules/query/integration/src/native_read_adaptive_preparations.cpp)、[source driver](../../modules/query/integration/src/native_coalesced_revision.cpp)、[规格范围捕获](../../modules/query/integration/src/native_source_replan.cpp)和[普通Join资格](../../modules/query/spark_task/src/native_rdd_planning.cpp)。本页旧节“规则默认未安装”的标题若指通用ASPE装配已不完整；其native消费者/输入域未接部分仍保留，具体判断以本矩阵限定范围和原owner源码依据为准。
 
