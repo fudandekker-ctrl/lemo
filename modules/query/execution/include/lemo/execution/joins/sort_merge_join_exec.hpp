@@ -44,6 +44,7 @@ public:
     }
     bool is_skew_join() const override { return std::get<4>(fields_.get<0>()); }
     PlanningBorrow<const SortMergeJoinExec> with_skew_join_children(Ptr, Ptr, bool) const;
+    catalyst::PartitioningPtr output_partitioning() const override;
     catalyst::SortOrder::Ordering output_ordering() const override;
     std::vector<catalyst::SortOrder::Ordering> required_child_ordering() const override;
     std::string arg_string(int32_t max_fields = 25) const override;

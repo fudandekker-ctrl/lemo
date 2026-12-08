@@ -133,6 +133,39 @@ c::SortOrder::Ordering SortMergeJoinExec::get_key_ordering(const Expressions &ke
     }
     return result;
 }
+c::PartitioningPtr SortMergeJoinExec::output_partitioning() const {
+    auto access = c::CurrentAccess::get();
+    if (is_skew_join() || !access.cast<const c::InnerLike>(join_type()))
+        return ShuffledJoin::output_partitioning();
+
+    const auto left_partitioning = left()->output_partitioning();
+    const auto right_partitioning = right()->output_partitioning();
+    if (access.cast<const c::SinglePartition>(left_partitioning) &&
+        access.cast<const c::SinglePartition>(right_partitioning))
+        return left_partitioning;
+
+    // The ordered native fragment only certifies output columns that are
+    // direct route keys of this Join. Earlier Join keys may remain visible,
+    // but cannot advertise a route through this fragment.
+    std::vector<c::PartitioningPtr> candidates;
+    const auto collect = [&](const auto &self, c::PartitioningPtr partitioning, const Expressions &keys) -> void {
+        if (const auto collection = access.cast<const c::PartitioningCollection>(partitioning)) {
+            for (const auto &candidate : collection->partitionings()) self(self, candidate, keys);
+        } else if (const auto hash = access.cast<const c::HashPartitioningLike>(partitioning)) {
+            const auto route = hash->expressions();
+            if (route.size() == keys.size() && std::equal(route.begin(), route.end(), keys.begin(),
+                    [](const auto &actual, const auto &key) { return actual->semantic_equals(*key); }))
+                candidates.push_back(partitioning);
+        }
+    };
+    collect(collect, left_partitioning, left_keys());
+    collect(collect, right_partitioning, right_keys());
+    if (candidates.empty())
+        return c::NodeFactory<c::UnknownPartitioning>::make(access, left_partitioning->num_partitions());
+    if (candidates.size() == 1) return candidates.front();
+    return c::NodeFactory<c::PartitioningCollection>::make(access, std::move(candidates));
+}
+
 c::SortOrder::Ordering SortMergeJoinExec::output_ordering() const {
     auto access = c::CurrentAccess::get();
     if (c::CurrentAccess::get().cast<const c::InnerLike>(join_type())) {

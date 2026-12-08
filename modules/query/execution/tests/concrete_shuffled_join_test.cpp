@@ -78,6 +78,18 @@ void properties(){
     auto equivalent=c::ExpressionSet(ordering[0]->same_order_expressions());
     check(equivalent.contains(la) && equivalent.contains(rb) && equivalent.contains(b),"inner SMJ preserves full equivalent ordering from both sides");
     check(c::SortOrder::ordering_satisfies(ordering,asc({b})) && x::ValidateRequirements::validate(*smj),"SMJ output satisfies right keys and child requirements");
+    const auto candidates = make_node<c::PartitioningCollection>(std::vector<c::PartitioningPtr>{hash({la}), hash({a})});
+    const auto chained = make_node<j::SortMergeJoinExec>(Exprs{a}, Exprs{b}, inner, std::nullopt,
+        leaf({a,la}, candidates, {lorder}), right);
+    auto access = c::CurrentAccess::get();
+    for (const auto &key : Exprs{a,b,la}) {
+        const auto distribution = make_node<c::ClusteredDistribution>(Exprs{key});
+        const auto prepared = make_node<x::EnsureRequirements>(true, distribution)->apply(chained);
+        const auto exchange = access.cast<const x::ShuffleExchangeExec>(prepared);
+        check(bool(exchange)==(key==la), "SMJ must reuse only its currently certified route keys");
+        if (exchange) check(exchange->output_partitioning()->satisfies(*distribution),
+            "SMJ fallback must establish the requested route");
+    }
     auto unsorted=make_node<j::SortMergeJoinExec>(Exprs{a},Exprs{b},inner,std::nullopt,leaf({a},hash({a})),leaf({b},hash({b})));
     auto fallback=unsorted->output_ordering()[0];
     check(fallback->child()==a && c::ExpressionSet(fallback->same_order_expressions()).contains(b),"SMJ required ordering fallback still carries right equivalence");

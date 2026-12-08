@@ -859,7 +859,7 @@ Task84 文本在 `computation_task_protocol` 后编码 `collection_partition`；
 Region V3/V4 的写出与读取共用子计算格式检查，允许既有有序 Join format65/72/76/77。Region 取子计算和封套的最高能力；普通、计算定义、结果端口和 sparse 封套保留86，Worker85 在派发前拒绝。使用原 WorkerInventory.task_protocol 上限，不新增 Protobuf 字段、数据传输或执行阶段。本批拒绝表写和 mapped-read 封套组合，能力计算不能被较旧封套遮蔽。PG SQL 聚焦场景验证了含 format65 的 Region 按 Task86 派发、两台 Worker 执行及与 DuckDB 一致的完整结果行袋。
 
 
-Task 110 接纳有序 Inner Join 的 fragment format99。片段保留有序 Join 的输入键及排序契约，另用 `native_lineage` 记录可见输出的直接 Hash 路由键来源。协调器沿真实生产者和桶身份验证下游窄读取，Worker 从恢复的原生计划重新推导来源并核对。format65 / Task86 保留原有契约。
+Task 110 接纳有序 Inner Join 的 fragment format99。片段保留有序 Join 的输入键及排序契约，另用 `native_lineage` 记录可见输出的直接 Hash 路由键来源。协调器沿真实生产者和桶身份验证下游窄读取，Worker 从恢复的原生计划重新推导来源并核对。format65 / Task86 保留原有契约。普通 Sort Merge Inner Join 在物理准备中只向下游声明与本次左右 Join 键按序匹配的 Hash 候选。较早 Join 留下的其他等值列仍可作为输出，现有片段没有该列的路由证明时由 EnsureRequirements 为其消费者建立所需分布。两侧均为完整 Single 时仍可复用。
 
 <a id="ordered-existence-join"></a>
 ### 有序 Semi/Anti Join：format76/77 / Task90
