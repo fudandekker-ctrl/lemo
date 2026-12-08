@@ -1140,11 +1140,17 @@ bool is_computed_join_input(NativeBatchPlanningRDD::Ptr input, bool sort_merge) 
                 (sort && (!sort->global() || input->get_num_partitions()==1))))return false;
         input=narrow->parent();
     }
+    if (!sort_merge) {
+        const auto join = access.cast<const NativeJoinPlanningRDD>(input);
+        const auto hash = join ? access.cast<const e::joins::ShuffledHashJoinExec>(join->region()) :
+            e::PlanningBorrow<const e::joins::ShuffledHashJoinExec>{};
+        return hash && !hash->is_skew_join() && access.cast<const c::Inner>(hash->join_type()) &&
+            hash->left_keys().size() == 1 && hash->right_keys().size() == 1;
+    }
     // The physical plan may preserve the grouping distribution through an
     // aggregate. Read the resulting partition, including the aggregation,
     // through the existing computed-input contract.
     if (access.cast<const NativeWindowPlanningRDD>(input)) return true;
-    if (!sort_merge) return false;
     if (access.cast<const NativeAggregatePlanningRDD>(input)) return true;
     if (const auto join = access.cast<const NativeJoinPlanningRDD>(input)) {
         const auto merge = access.cast<const e::joins::SortMergeJoinExec>(join->region());
@@ -1215,26 +1221,31 @@ void qualify_join_inputs(e::SparkPlan::Ptr node,NativeBatchPlanningRDD::Ptr left
         same_attributes(node->children()[0]->output(),left->region()->output()) && same_attributes(node->children()[1]->output(),right->region()->output()) &&
         left->context()==right->context() && left->services()==right->services() &&
         e::exchange::ValidateRequirements::validate_node(*node),"native Join lost its actual prepared same-query inputs");
-    if (hash) {
-        const auto l=join_shuffle(left),r=join_shuffle(right);
-        require(is_shuffled_hash_input(left,l) && is_shuffled_hash_input(right,r),
-            "native SHJ requires its actual Shuffle readers or one column projection over each reader");
-        qualify_join(*hash,l,r,left,right);
-        return;
-    }
     const bool computed_left=is_computed_join_input(left, bool(merge)),
         computed_right=is_computed_join_input(right, bool(merge));
     if(!computed_left && !computed_right) {
         const auto l=join_shuffle(left),r=join_shuffle(right);
-        qualify_join(*merge,l,r,left,right);
+        if (hash) {
+            require(is_shuffled_hash_input(left,l) && is_shuffled_hash_input(right,r),
+                "native SHJ requires its actual Shuffle readers or one column projection over each reader");
+            qualify_join(*hash,l,r,left,right);
+        } else qualify_join(*merge,l,r,left,right);
         return;
     }
+    if (hash)
+        require(access.cast<const c::Inner>(hash->join_type()) &&
+            hash->left_keys().size()==1 && hash->right_keys().size()==1,
+            "native SHJ with a computed input requires an ordinary single-key Inner Join");
     qualify_broadcast_parent(left);qualify_broadcast_parent(right);
     require(left->get_num_partitions()>0 && left->get_num_partitions()==right->get_num_partitions(),
         "native computed Join requires paired actual partition domains");
     (void)join_key_ordinals(left,physical->left_keys());(void)join_key_ordinals(right,physical->right_keys());
     if(left->get_num_partitions()==1)return; // Complete input, not a synthetic Hash.
-    for(auto input:{left,right})if(!is_computed_join_input(input, bool(merge))) (void)join_shuffle(input);
+    for (auto input : {left,right}) if (!is_computed_join_input(input,bool(merge))) {
+        const auto reader=join_shuffle(input);
+        if (hash) require(is_shuffled_hash_input(input,reader),
+            "native SHJ requires its actual Shuffle reader on the other input");
+    }
     const auto l=join_input_hash(left,physical->left_keys()),r=join_input_hash(right,physical->right_keys());
     require(l->hash().equals(r->hash()),"native computed Join inputs have different native Hash families");
 }
