@@ -21,9 +21,9 @@ Stages stage_index(const ExecutionPlan &plan) {
         require(!stage.table_output && result.emplace(stage.id,&stage).second,
             "source prefix merge requires unique, pure-read Stages");
         for (const auto &exchange : stage.exchanges)
-            require(exchange.kind == ExchangeKind::Hash ||
+            require(exchange.kind == ExchangeKind::Hash || exchange.kind == ExchangeKind::RoundRobin ||
                 (exchange.kind == ExchangeKind::Broadcast && exchange.buckets == 1),
-                "source prefix merge requires ordinary Hash or single-bucket Broadcast cuts");
+                "source prefix merge requires a Hash, RoundRobin or single-bucket Broadcast cut");
     }
     return result;
 }
@@ -51,7 +51,7 @@ JobStages job_index(const NativeJobCompilation &job, const Stages &stages, uint3
                 "source prefix Job lost its actual Exchange identity");
             const auto &exchange = cut(*stages.at(source.execution_stage),*source.exchange,source.output_port);
             require(source.broadcast ? exchange.kind == ExchangeKind::Broadcast :
-                exchange.kind == ExchangeKind::Hash && shuffles.insert(*source.shuffle_id).second,
+                (exchange.kind == ExchangeKind::Hash || exchange.kind == ExchangeKind::RoundRobin) && shuffles.insert(*source.shuffle_id).second,
                 "source prefix Job has an inconsistent Broadcast or Shuffle witness");
         }
     }
@@ -165,9 +165,9 @@ std::unique_ptr<NativeSourceReplanPrefix> NativeSourceReplanCompilation::merge_p
         const auto &old_cut = cut(old,input.exchange_id,input.output_port);
         const auto &fresh_cut = cut(fresh,input.lowered_exchange_id,input.lowered_output_port);
         require(fresh.id != definition_->plan().result_stage && old_cut.buckets == input.buckets &&
-            fresh_cut.buckets == old_cut.buckets && fresh_cut.key_fields == old_cut.key_fields &&
+            fresh_cut.kind == old_cut.kind && fresh_cut.buckets == old_cut.buckets && fresh_cut.key_fields == old_cut.key_fields &&
             stage_output_schema(old,input.output_port) == stage_output_schema(fresh,input.lowered_output_port),
-            "source prefix merge changed an authenticated cut's schema or Hash domain");
+            "source prefix merge changed an authenticated cut's schema or Shuffle domain");
         const auto inserted = imported.emplace(Output{fresh.id,input.lowered_output_port},&input);
         if (!inserted.second) {
             const auto &previous = *inserted.first->second;
@@ -425,8 +425,8 @@ void NativeSourceReplanCompilation::bind_registry(execution::PlanningOwnerAccess
     }
     size_t cuts = 0;
     for (const auto &stage : prefix.definition_->plan().stages) for (const auto &exchange : stage.exchanges)
-        if (exchange.kind==ExchangeKind::Hash) {
-            require(bound.count(exchange.id),"compiled source version omitted an actual final Hash cut");
+        if (exchange.kind==ExchangeKind::Hash || exchange.kind==ExchangeKind::RoundRobin) {
+            require(bound.count(exchange.id),"compiled source version omitted an actual final Shuffle cut");
             ++cuts;
         }
     require(cuts==prefix.bindings_.size(),"compiled source version has extra native cut witnesses");

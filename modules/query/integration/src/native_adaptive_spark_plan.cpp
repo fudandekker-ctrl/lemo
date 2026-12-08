@@ -82,8 +82,8 @@ e::SparkPlan::Ptr bind_source_lineage(e::PlanningOwnerAccess &access, e::Plannin
         auto region = native->region();
         if (auto reader = access.cast<const NativeShuffledPlanningRDD>(native)) {
             auto exchange = access.cast<const e::exchange::ShuffleExchangeLike>(region);
-            if (!exchange || !reader->hash_binding())
-                throw std::invalid_argument("source coalescing lineage requires its original Hash Exchange");
+            if (!exchange || (!reader->hash_binding() && !is_source_round_robin_rebalance(access,exchange)))
+                throw std::invalid_argument("source coalescing lineage requires its original qualified Shuffle Exchange");
             if (!exchange->child()->fast_equals(*reader->parent()->region()))
                 throw std::invalid_argument("source Hash child differs from its actual lowered parent");
             auto child = visit(reader->parent());
@@ -453,8 +453,9 @@ void NativeAdaptiveSparkPlanExec::validate_reoptimized_plan(e::SparkPlan::Ptr ca
             if (auto exchange=access.cast<const e::exchange::Exchange>(node)) {
                 if (access.cast<const e::exchange::BroadcastExchangeExec>(exchange)) return;
                 const auto shuffle=access.cast<const e::exchange::ShuffleExchangeLike>(exchange);
-                if (!shuffle || !access.cast<const c::HashPartitioning>(shuffle->output_partitioning()))
-                    throw a::InvalidAQEPlanException("native source graph replan requires ordinary Hash Exchanges",candidate);
+                if (!shuffle || (!access.cast<const c::HashPartitioning>(shuffle->output_partitioning()) &&
+                        !is_source_round_robin_rebalance(access,shuffle)))
+                    throw a::InvalidAQEPlanException("native source graph replan requires qualified Shuffle Exchanges",candidate);
             }
         });
         return; // Lowering and installation precede adoption and Stage creation.

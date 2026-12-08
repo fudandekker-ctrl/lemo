@@ -3,6 +3,7 @@
 #include "lemo/execution/adaptive/broadcast_query_stage_exec.hpp"
 #include "lemo/execution/adaptive/aqe_shuffle_read_exec.hpp"
 #include "lemo/execution/exchange/exchange.hpp"
+#include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/execution/query_execution_errors.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
@@ -12,6 +13,12 @@
 namespace lemo {
 namespace e = execution;
 namespace aq = execution::adaptive;
+bool is_source_round_robin_rebalance(e::PlanningOwnerAccess &access, e::SparkPlan::Ptr plan) {
+    const auto exchange=access.cast<const e::exchange::ShuffleExchangeExec>(plan);
+    return exchange && exchange->shuffle_origin()==e::exchange::ShuffleOrigin::REBALANCE_PARTITIONS_BY_NONE &&
+        access.cast<const catalyst::RoundRobinPartitioning>(exchange->output_partitioning());
+}
+
 e::SparkPlan::Ptr terminal_row_local_input(e::PlanningOwnerAccess &access,e::SparkPlan::Ptr plan) {
     while (access.cast<const e::ProjectExec>(plan) || access.cast<const e::FilterExec>(plan)) {
         const auto expressions=plan->expressions();

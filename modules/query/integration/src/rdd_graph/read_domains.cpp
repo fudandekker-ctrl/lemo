@@ -75,7 +75,8 @@ uint32_t ReadDomainBinder::attach_exchange(const e::PlanningBorrow<const NativeS
                 "native AQE Exchange qualification changed during lowering");
             coalescible_exchanges.insert(id);
         }
-        if (hash) actual_shuffle_bindings.emplace(id,NativeShuffleQueryStageBinding{
+        if (hash || (round_robin && actual->shuffle_origin()==e::exchange::ShuffleOrigin::REBALANCE_PARTITIONS_BY_NONE))
+            actual_shuffle_bindings.emplace(id,NativeShuffleQueryStageBinding{
             actual,shuffle->handle()->shuffle_id(),id,0,0,buckets,shuffle});
     }
     exchanges.emplace((shuffle ? &*shuffle : nullptr),id);return id;

@@ -2853,12 +2853,12 @@ private:
     c::PlanningFields<cppgc::Member<const c::LogicalPlan>> fields_;
 };
 class SourceRebalanceInput final : public c::Rule<c::LogicalPlan> {
-    struct GCArgs { bool nested; };
+    struct GCArgs { bool nested, round_robin; };
     friend struct c::NodeFactory<SourceRebalanceInput>;
-    static GCArgs prepare(e::PlanningOwnerAccess &,bool nested) { return {nested}; }
+    static GCArgs prepare(e::PlanningOwnerAccess &,bool nested,bool round_robin) { return {nested,round_robin}; }
 public:
     SourceRebalanceInput(e::PlanningOwnerAccess &access,GCArgs &&args) noexcept
-        : Rule(access,"test.SourceRebalanceInput",true),nested_(args.nested) {}
+        : Rule(access,"test.SourceRebalanceInput",true),nested_(args.nested),round_robin_(args.round_robin) {}
     Ptr apply(const Ptr &plan) const override {
         auto access=e::CurrentAccess::get();
         if (plan->exists([&](const Ptr &node) {
@@ -2866,24 +2866,26 @@ public:
                     bool(access.cast<const c::RebalancePartitions>(node));
             })) return plan;
         const c::LogicalPlan::Expressions keys{plan->output().at(0)};
-        auto input=make<c::RebalancePartitions>(keys,plan,
+        auto input=make<c::RebalancePartitions>(round_robin_?c::LogicalPlan::Expressions{}:keys,plan,
             std::optional<int32_t>{4});
         if (nested_) return make<c::RepartitionByExpression>(keys,input,std::optional<int32_t>{4});
         return input;
     }
 private:
     bool nested_;
+    bool round_robin_;
 };
 
 void source_rebalance_rectangle_replay(const Directory &directory,const std::vector<Endpoint> &workers,
-        bool graph_replay,bool split,bool nested=false,bool lose_map=false) {
-    const auto scenario=lose_map?"writer-loss":nested?"writer":graph_replay?"graph":split?"default":"disabled";
+        bool graph_replay,bool split,bool nested=false,bool lose_map=false,bool round_robin=false) {
+    const auto scenario=round_robin?"round-robin-writer-loss":lose_map?"writer-loss":nested?"writer":graph_replay?"graph":split?"default":"disabled";
     const auto root=directory.path/("source-rectangle-"+std::string(scenario));
     fs::create_directories(root);
     DuckDBExecutor oracle((root/"oracle").string());
     const auto path=root/"source.parquet";
     const auto file=sql_string(path.string());
-    oracle.query("COPY (SELECT * FROM (VALUES (1::BIGINT),(1),(1)) t(key)) TO "+file+" (FORMAT PARQUET)");
+    const auto rows=round_robin?"(1::BIGINT),(2),(3),(4)":"(1::BIGINT),(1),(1)";
+    oracle.query(std::string("COPY (SELECT * FROM (VALUES ")+rows+") t(key)) TO "+file+" (FORMAT PARQUET)");
     const auto fixed=discover_parquet_table({path,path,path});
     auto runtime=NativePlanningRuntime::create_native_safe();
     auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
@@ -2893,7 +2895,7 @@ void source_rebalance_rectangle_replay(const Directory &directory,const std::vec
     host->invoke([&](e::PlanningOwnerAccess &access) {
         auto thread=util::ThreadContext::bind_root();
         auto experimental=make<sql::ExperimentalMethods>();
-        experimental->set_extra_optimizations({make<SourceRebalanceInput>(nested)});
+        experimental->set_extra_optimizations({make<SourceRebalanceInput>(nested,round_robin)});
         roots.catalog=access.export_root(make_bound_native_read_catalog(access));
         roots.hints=access.export_root(access.cast<const c::HintErrorHandler>(make<Hints>()));
         roots.experimental=access.export_root(experimental);
@@ -2975,7 +2977,16 @@ void source_rebalance_rectangle_replay(const Directory &directory,const std::vec
         return stage.exchanges.size()==1 && !stage.tasks.empty() && stage.tasks.front().input_ports.size()==1 &&
             stage.tasks.front().input_ports.front().kind==PartitionReadKind::MapRange;
     }):terminal;
-    check(consumer!=installed.stages.end() && consumer->tasks.size()==(split?6U:4U) &&
+    if (round_robin) {
+        const auto reads=consumer!=installed.stages.end() && !consumer->tasks.empty() ?
+            consumer->tasks.front().input_ports.front().exchange : 0;
+        check(std::any_of(installed.stages.begin(),installed.stages.end(),[&](const auto &stage) {
+            return std::any_of(stage.exchanges.begin(),stage.exchanges.end(),[&](const auto &edge) {
+                return edge.id==reads && edge.kind==ExchangeKind::RoundRobin;
+            });
+        }),"new Hash writer must consume the original RoundRobin Exchange");
+    }
+    check(consumer!=installed.stages.end() && consumer->tasks.size()==(round_robin?12U:split?6U:4U) &&
             std::all_of(consumer->tasks.begin(),consumer->tasks.end(),[&](const auto &task) {
                 return task.input_ports.size()==1 &&
                     task.input_ports.front().kind==(split?PartitionReadKind::MapRange:PartitionReadKind::Shuffle);
@@ -3969,6 +3980,7 @@ void run(const Directory &directory,bool source_graph_only=false,bool graph_loss
             source_rebalance_rectangle_replay(directory,workers,false,false);
             source_rebalance_rectangle_replay(directory,workers,true,true,true);
             source_rebalance_rectangle_replay(directory,workers,true,true,true,true);
+            source_rebalance_rectangle_replay(directory,workers,true,true,true,true,true);
         }
         source_chained_application_entry(directory,fixed,source,oracle,workers,true,graph_loss);
         return;

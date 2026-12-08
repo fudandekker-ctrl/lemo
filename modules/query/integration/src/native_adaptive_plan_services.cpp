@@ -62,9 +62,10 @@ size_t source_hash_graph(e::PlanningOwnerAccess &access,e::PlanningRDD::Ptr sour
         size_t cuts=0;
         if(auto reader=access.cast<const NativeShuffledPlanningRDD>(native)) {
             const auto exchange=access.cast<const e::exchange::ShuffleExchangeExec>(reader->region());
-            require(reader->hash_binding() && exchange && !exchange->advisory_partition_size() &&
+            require(exchange && ((reader->hash_binding() && !exchange->advisory_partition_size()) ||
+                    is_source_round_robin_rebalance(access,exchange)) &&
                 exchange->child()->fast_equals(*reader->parent()->region()),
-                "source Hash DAG requires its original ordinary Hash child");
+                "source Shuffle DAG requires its original qualified Shuffle child");
             const auto binding=lowered.result_plan.source_shuffle(access,reader,lowered.query);
             if (exchange_reuse) {
                 const auto canonical=exchange->canonicalized();
@@ -102,7 +103,8 @@ void qualify_source_hash_graph(e::PlanningOwnerAccess &access,e::PlanningRDD::Pt
         if (stage.id==lowered.query.result_stage)
             require(stage.exchanges.empty(),"source Hash DAG Result cannot produce another Exchange");
         else require(producers.count(stage.id) && stage.exchanges.size()==1 &&
-            exchanges.count(stage.exchanges[0].id) && stage.exchanges[0].kind==ExchangeKind::Hash,
+            exchanges.count(stage.exchanges[0].id) && (stage.exchanges[0].kind==ExchangeKind::Hash ||
+                stage.exchanges[0].kind==ExchangeKind::RoundRobin),
             "source Hash DAG has an unbound or non-Hash producer Stage");
     }
 }

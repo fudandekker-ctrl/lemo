@@ -162,7 +162,9 @@ struct NativeSourceShuffleStageRegistry::State final : e::PlanningHeapObject {
             nd::require(stage != stages.end() && stage->tasks.size() <= size_t(INT32_MAX) && binding.buckets <= uint32_t(INT32_MAX),
                 "source Shuffle layout exceeds original Stage/Int domain");
             auto exchange = std::find_if(stage->exchanges.begin(), stage->exchanges.end(), [&](const auto &x) { return x.id == binding.exchange_id; });
-            nd::require(exchange != stage->exchanges.end() && exchange->kind == ExchangeKind::Hash &&
+            nd::require(exchange != stage->exchanges.end() &&
+                exchange->kind == (is_source_round_robin_rebalance(access,binding.exchange)
+                    ? ExchangeKind::RoundRobin : ExchangeKind::Hash) &&
                 exchange->port == binding.output_port && exchange->buckets == binding.buckets, "source Shuffle binding differs from actual EP");
             std::vector<uint32_t> tasks;
             for (const auto &task : stage->tasks) tasks.push_back(task.id);

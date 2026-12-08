@@ -177,10 +177,11 @@ void NativeSourceReplanCompilation::replay_rectangles(NativeSourceReplanPrefix &
         unsupported("rectangles need a fresh row-local Result or Hash writer");
     const PlanShuffleDomains domains(base);
     const auto &domain=domains.domain({input.producer_stage,0,0,input.output_port});
-    if (domain.exchange!=input.exchange_id || domain.kind!=ExchangeKind::Hash ||
+    if (domain.exchange!=input.exchange_id ||
+            (domain.kind!=ExchangeKind::Hash && domain.kind!=ExchangeKind::RoundRobin) ||
             domain.buckets!=input.buckets || domain.maps->size()!=input.mappers || !input.mappers ||
             !complete_shuffle_read_layout(input.mappers,input.buckets,input.read_ranges))
-        unsupported("terminal rectangles differ from the complete installed Hash read domain");
+        unsupported("terminal rectangles differ from the complete installed Shuffle read domain");
 
     const auto &prototype=stage->tasks.front();
     std::map<uint32_t,const NativeResultPlanBinding::ReadInput *> witnesses;

@@ -331,8 +331,9 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
         auto b = entry.second; size_t owners = 0;
         for (const auto &producer : query.stages) for (const auto &edge : producer.exchanges)
             if (edge.id == b.exchange_id) {
-                require(edge.kind == ExchangeKind::Hash && edge.buckets == b.buckets,
-                    "source Hash binding differs from its actual lowered EP");
+                const auto kind=b.reader->hash_binding() ? ExchangeKind::Hash : ExchangeKind::RoundRobin;
+                require(edge.kind == kind && edge.buckets == b.buckets,
+                    "source Shuffle binding differs from its actual lowered EP");
                 b.producer_stage = producer.id; b.output_port = edge.port; ++owners;
             }
         require(owners == 1,"source Hash binding has ambiguous native ownership");

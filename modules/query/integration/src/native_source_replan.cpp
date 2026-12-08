@@ -144,8 +144,9 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
             if (auto exchange=access.cast<const e::exchange::Exchange>(node)) {
                 const auto broadcast=access.cast<const e::exchange::BroadcastExchangeExec>(exchange);
                 auto hash=access.cast<const e::exchange::ShuffleExchangeExec>(exchange);
-                if (!broadcast && (!hash || !access.cast<const c::HashPartitioning>(hash->output_partitioning()) || hash->advisory_partition_size()))
-                    throw e::UnsupportedQueryExecutionPath("source native replan requires ordinary Hash cuts");
+                if (!broadcast && !is_source_round_robin_rebalance(access,hash) &&
+                    (!hash || !access.cast<const c::HashPartitioning>(hash->output_partitioning()) || hash->advisory_partition_size()))
+                    throw e::UnsupportedQueryExecutionPath("source native replan requires qualified Shuffle cuts");
                 if (reuse_enabled && hash) {
                     if (!source_context)
                         throw e::UnsupportedQueryExecutionPath("source replan Exchange reuse requires its actual AdaptiveExecutionContext");
@@ -158,7 +159,7 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
                         e::PlanningRoot<const e::SparkPlan>{}});
                     if (cached) {
                         const auto stage=access.cast<const a::ShuffleQueryStageExec>(cached);
-                        if (!stage) throw e::UnsupportedQueryExecutionPath("source replan cache hit has no ordinary native Hash Stage");
+                        if (!stage) throw e::UnsupportedQueryExecutionPath("source replan cache hit has no native Shuffle Stage");
                         const auto binding=registry->replan_input(stage,source_context);
                         result=boundary(node,stage,binding.reader->partition_specs(),true);
                     }
