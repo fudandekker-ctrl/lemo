@@ -159,7 +159,8 @@ ManagedIcebergWriteTarget prepare_managed_iceberg_target(
             description.layout.specs.front().spec_id == description.layout.default_spec_id,
             "Iceberg INSERT requires a managed table with one partition specification");
     uint32_t partition_source=0;
-    const auto &partition_fields=description.layout.specs.front().fields;
+    const auto &partition_spec = description.layout.specs.front();
+    const auto &partition_fields = partition_spec.fields;
     if(!partition_fields.empty()) {
         require(partition_fields.size()==1 && partition_fields.front().transform=="identity" &&
                 partition_fields.front().source_id>0,"unsupported Iceberg INSERT partition layout");
@@ -206,7 +207,7 @@ ManagedIcebergWriteTarget prepare_managed_iceberg_target(
         if (!keys.empty()) write.overwrite_partitions = keys;
         return write;
     };
-    return {base.schema, base.location, partition_source, delete_equality, make_write};
+    return {base.schema, base.location, partition_spec, delete_equality, make_write};
 }
 
 PreparedClusterWrite make_cluster_metadata_write(

@@ -17,7 +17,7 @@ MetadataWrite read_metadata_write(const std::filesystem::path &job);
 struct ManagedIcebergWriteTarget {
     Schema schema;
     std::string location;
-    uint32_t partition_source;
+    MetadataPartitionSpec partition_spec;
     std::optional<MetadataIntegerEquality> delete_equality;
     std::function<MetadataWrite(const std::string &)> make_write;
 };

@@ -97,11 +97,15 @@ QueryWritePreparer::QueryWritePreparer(ScopedQueryCompiler lower_with_scope,
                     TableOutput output{plan.result_port,target_write.schema};
                     output.count_matched_rows=statement.cow_update;
                     output.destination=target_write.location + "/data/" + operation;
-                    output.identity_partition_source=target_write.partition_source;
+                    const auto &partition_fields = target_write.partition_spec.fields;
+                    if (!partition_fields.empty()) {
+                        // Target preparation has validated the single identity field.
+                        output.identity_partition_source = static_cast<uint32_t>(partition_fields.front().source_id);
+                    }
                     const auto *table_write_backend = lemo::get_environment("LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND");
                     const bool native_table_write = table_write_backend &&
                         std::string_view(table_write_backend) == "native";
-                    if ((target_write.partition_source || native_table_write) && target_write.location.rfind("hdfs://", 0) == 0)
+                    if ((output.identity_partition_source || native_table_write) && target_write.location.rfind("hdfs://", 0) == 0)
                         output.upload_registry = catalog_endpoint->str();
                     bind_table_write_output(plan,std::move(output));
                     check_cancelled();
