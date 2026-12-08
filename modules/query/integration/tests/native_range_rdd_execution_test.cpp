@@ -1663,13 +1663,15 @@ void native_disk_cache_reads(const Directory &directory) {
         roots.diagnostics = access.export_root(make_native_read_log_diagnostics(access));
     });
     NativeReadPlanningApplication app(runtime,context,host,std::move(roots));
-    const auto compile = [&](const TableDefinition &source, bool register_cache) {
+    const auto compile = [&](const TableDefinition &source, bool register_cache, bool force_aqe=false) {
         auto conf = sql::internal::SQLConf::create_native_safe();
         configure(conf);
-        conf->set_conf_string("spark.sql.adaptive.enabled","false");
+        conf->set_conf_string("spark.sql.adaptive.enabled","true");
+        conf->set_conf_string("spark.sql.adaptive.forceApply",force_aqe?"true":"false");
         const auto query = test::scan_query_fixture("cached_table",source);
         return app.compile(query,{{"cached_table",source}},conf,[register_cache](e::PlanningOwnerAccess &) {
             NativeReadPlanningConfiguration options;
+            options.source_preparation_aqe=true;
             if (register_cache) options.register_disk_cache = "cached_table";
             return options;
         }, {p::PlanId(native_physical::compilation_identity()),0},
@@ -1679,6 +1681,9 @@ void native_disk_cache_reads(const Directory &directory) {
     auto warm = compile(fixed,false);
     check(jobs.fills==1 && cold.cache_generations.size()==1 && warm.cache_generations==cold.cache_generations,
         "recompiled fixed query did not reuse its exact sealed cache generation");
+    check(cold.native_job && warm.native_job && !cold.native_job->source_plan_selected &&
+        !warm.native_job->source_plan_selected,
+        "ordinary cache-only scans must not enter AQE when forceApply is disabled");
     auto changed = fixed;
     changed.snapshot = SourceSnapshot{"native-cache-fixture",2,"fixture-version-2",101};
     check(compile(changed,false).cache_generations.empty() && jobs.fills==1,
@@ -1688,6 +1693,26 @@ void native_disk_cache_reads(const Directory &directory) {
         QueryResultDelivery::LocalFile);
     check(read(oracle,"SELECT k FROM read_parquet("+sql_string(result.artifact.string())+") ORDER BY k")==read(oracle,expected),
         "cross-query cache changed the fixed query's row bag");
+
+    auto adaptive_cold=compile(changed,true,true);
+    auto adaptive_warm=compile(changed,false,true);
+    check(jobs.fills==2 && adaptive_cold.cache_generations.size()==1 &&
+        adaptive_warm.cache_generations==adaptive_cold.cache_generations &&
+        adaptive_cold.cache_generations!=cold.cache_generations,
+        "force-applied cache AQE must fill the new snapshot once and reuse its sealed generation");
+    const auto verify_adaptive=[&](CompiledQuery query,const char *name) {
+        check(query.native_job && query.native_job->source_plan_selected && query.result_action_factory,
+            "force-applied cache AQE must lower an actual prepared Result action");
+        test::MetadataCoordinator coordinator(root/name,{},registry.scheduling(),jobs.scheduler);
+        auto definition=std::move(query).bind_execution(coordinator.query_id());
+        auto factory=std::move(definition.result_action_factory);
+        definition.result_action_factory.reset();
+        const auto delivered=factory->create()->execute(coordinator,std::move(definition),QueryResultDelivery::LocalFile);
+        check(read(oracle,"SELECT k FROM read_parquet("+sql_string(delivered.artifact.string())+") ORDER BY k")==read(oracle,expected),
+            "force-applied cache AQE changed the result bag");
+    };
+    verify_adaptive(std::move(adaptive_cold),"aqe-cold");
+    verify_adaptive(std::move(adaptive_warm),"aqe-warm");
 }
 void copied_limit_execution(const Directory &directory) {
     std::vector<Built> plans;

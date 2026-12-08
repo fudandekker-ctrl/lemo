@@ -509,7 +509,8 @@ NativeReadPreparedServices::GCArgs NativeReadPreparedServices::prepare(e::Planni
         NativeReadSession::Ptr session, e::QueryExecution::Ptr query,
         e::PlanningBorrow<const NativeSparkPlanRDDBackend> backend, std::shared_ptr<NativeJobStageIds> ids) {
     require_prepared(session && query &&
-        supports_native_read_preparation_aqe(query->executed_plan(),session->cache_runtime()),
+        supports_native_read_preparation_aqe(query->executed_plan(),session->cache_runtime(),
+            session->sql_conf()->adaptive_force_apply()),
         "query is outside the prepared AQE domain");
     return {access.member(c::NodeFactory<State>::make(access, session, query, backend, std::move(ids)))};
 }
@@ -797,7 +798,8 @@ void NativeReadPreparedServices::Trace(cppgc::Visitor *visitor) const {
 } // namespace lemo
 
 namespace lemo {
-bool supports_native_read_preparation_aqe(e::SparkPlan::Ptr plan, e::columnar::CacheRuntime::Ptr cache_runtime) {
+bool supports_native_read_preparation_aqe(e::SparkPlan::Ptr plan, e::columnar::CacheRuntime::Ptr cache_runtime,
+        bool force_apply) {
     auto access = e::CurrentAccess::get();
     bool has_range = false, supported = bool(plan);
     const auto terminal_input=terminal_row_local_input(access,plan);
@@ -805,7 +807,7 @@ bool supports_native_read_preparation_aqe(e::SparkPlan::Ptr plan, e::columnar::C
     const auto writer_input=fresh_hash_input(access,terminal_input);
     const bool feeds_hash_writer=ordinary_round_robin(writer_input) || keyed_rebalance(writer_input);
     size_t exchanges = 0;
-    bool adaptive_cache = false;
+    bool adaptive_cache = false, has_cache = false;
     std::vector<std::string> rejected;
     const auto reject = [&](std::string reason) {
         supported = false;
@@ -817,8 +819,10 @@ bool supports_native_read_preparation_aqe(e::SparkPlan::Ptr plan, e::columnar::C
     const bool terminal_hash_scalars = !subqueries.empty() && hash_exchange(access,terminal_input);
     plan->foreach([&](const auto &node) {
         if (const auto scan = access.cast<const e::columnar::InMemoryTableScanExec>(node)) {
+            has_cache = true;
             const auto builder = scan->relation()->cache_builder();
-            if (!cache_runtime || builder->runtime()!=cache_runtime || !builder->uses_disk_fill())
+            if (!cache_runtime || !cache_runtime->supports_disk_fill() ||
+                    builder->runtime()!=cache_runtime || !builder->uses_disk_fill())
                 reject("cache runtime unavailable");
             adaptive_cache |= bool(access.cast<const a::AdaptiveSparkPlanExec>(scan->relation()->cached_plan()));
         }
@@ -844,7 +848,7 @@ bool supports_native_read_preparation_aqe(e::SparkPlan::Ptr plan, e::columnar::C
         emit_log(std::clog,std::move(record));
     });
     return supported && ((root_rebalance || terminal_hash_scalars) ? exchanges == 1 : feeds_hash_writer ? exchanges == 2 :
-        has_range || (adaptive_cache && exchanges == 0));
+        has_range || (exchanges == 0 && (adaptive_cache || (force_apply && has_cache))));
 }
 namespace {
 struct PreparedResultInputs {

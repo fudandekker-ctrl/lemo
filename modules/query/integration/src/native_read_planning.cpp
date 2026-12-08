@@ -467,7 +467,8 @@ public:
             return query()->executed_plan();
         }();
         const bool preparation_eligible = !controller_ && preparation_aqe_ && stage_ids &&
-            conf.adaptive_execution_enabled() && supports_native_read_preparation_aqe(plan,this->session()->cache_runtime());
+            conf.adaptive_execution_enabled() &&
+            supports_native_read_preparation_aqe(plan,this->session()->cache_runtime(),conf.adaptive_force_apply());
         if (!controller_) capture_log([&] {
             LogRecord record("master", "native_read", "INFO", "source_preparation_aqe_admission");
             record.field("configured", preparation_aqe_).field("has_job_executor", bool(stage_ids))
