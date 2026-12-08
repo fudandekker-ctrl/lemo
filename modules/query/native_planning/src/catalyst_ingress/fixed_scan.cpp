@@ -1,8 +1,11 @@
 #include "lemo/native_planning/fixed_scan.hpp"
+#include "lemo/plan/source_inputs.hpp"
 #include "lemo/catalyst/connector/read/supports_report_statistics.hpp"
+#include "lemo/catalyst/connector/read/supports_runtime_v2_filtering.hpp"
 #include "../shared/fixed_source.hpp"
 #include "lemo/duckdb/types.hpp"
 #include <duckdb/common/types/date.hpp>
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <map>
@@ -14,10 +17,26 @@ namespace p = physical;
 using Access = c::PlanningOwnerAccess;
 using Input = execution::PlanningBorrow<const NativeFixedInput>;
 using SplitStored = c::FieldCodec<NativeFixedSplitProvider>::Stored;
-NativeFixedInput::GCArgs NativeFixedInput::prepare(Access &, NativeFixedCatalogValue fixed, std::string table_name) {
+NativeFixedInput::GCArgs NativeFixedInput::prepare(Access &, NativeFixedCatalogValue fixed,
+        std::string table_name, const std::set<std::string> &excluded_locations) {
     const auto &definition = fixed.get().at(table_name);
     auto ranges = native_query_detail::fixed_source_ranges(definition, definition.schema);
-    return {Fields({c::qualify_native(std::move(fixed)), std::move(table_name), c::qualify_native(std::move(ranges))})};
+    bool empty = definition.empty_source;
+    if (!excluded_locations.empty()) {
+        if (!definition.snapshot || empty)
+            throw std::invalid_argument("fixed-source pruning requires a pinned nonempty snapshot");
+        std::set<std::string> unmatched = excluded_locations;
+        ranges.erase(std::remove_if(ranges.begin(), ranges.end(), [&](const auto &range) {
+            if (!excluded_locations.count(range.location)) return false;
+            unmatched.erase(range.location);
+            return true;
+        }), ranges.end());
+        if (!unmatched.empty())
+            throw std::invalid_argument("fixed-source pruning excluded a location outside the pinned source");
+        empty = ranges.empty();
+    }
+    return {Fields({c::qualify_native(std::move(fixed)), std::move(table_name),
+        c::qualify_native(std::move(ranges)), empty})};
 }
 NativeFixedInputPartition::GCArgs NativeFixedInputPartition::prepare(Access &access, Input input,
         p::PhysicalSourcePartition partition) {
@@ -35,7 +54,7 @@ public:
     Partitions plan_input_partitions() const override {
         auto access = execution::CurrentAccess::get();
         auto input = access.local(fields_.get<0>());
-        const p::SourcePartitionDomain domain(input->ranges(), input->definition().empty_source);
+        const auto domain = input->read_domain();
         auto split = c::FieldRead<SplitStored>::read(access, fields_.get<1>());
         auto splits = split(domain);
         p::validate_source_domain_partitions(domain, splits);
@@ -50,20 +69,77 @@ private:
     Fields fields_;
 };
 namespace {
-class NativeFixedScan final : public c::Scan, public c::SupportsReportStatistics {
-    using Fields = c::PlanningFields<cppgc::Member<const NativeFixedInput>, c::QualifiedNative<c::PlanSchema>, cppgc::Member<const c::Batch>>;
+class NativeFixedScan final : public c::SupportsRuntimeV2Filtering, public c::SupportsReportStatistics {
+    using Fields = c::PlanningFields<cppgc::Member<const NativeFixedInput>, c::QualifiedNative<c::PlanSchema>, cppgc::Member<const c::Batch>, SplitStored,
+        c::QualifiedNative<NativeFixedPartitionCatalog>>;
     struct GCArgs { Fields fields; };
     friend struct c::NodeFactory<NativeFixedScan>;
-    static GCArgs prepare(Access &access, Input input, c::PlanSchema schema, NativeFixedSplitProvider split) {
-        auto batch = c::NodeFactory<NativeFixedBatch>::make(access, input, std::move(split));
-        return {Fields({access.member(input), c::qualify_native(std::move(schema)), access.member(c::Batch::Ptr(batch))})};
+    static GCArgs prepare(Access &access, Input input, c::PlanSchema schema, NativeFixedSplitProvider split,
+            NativeFixedPartitionCatalog partition_values) {
+        auto batch = c::NodeFactory<NativeFixedBatch>::make(access, input, split);
+        return {Fields({access.member(input), c::qualify_native(std::move(schema)), access.member(c::Batch::Ptr(batch)), c::FieldCodec<NativeFixedSplitProvider>::store(access, split),
+            c::qualify_native(std::move(partition_values))})};
     }
 public:
-    NativeFixedScan(Access &access, GCArgs &&args) noexcept : Scan(access), fields_(std::move(args.fields)) {}
-    Input input() const { auto access = execution::CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    NativeFixedScan(Access &access, GCArgs &&args) noexcept : SupportsRuntimeV2Filtering(access), fields_(std::move(args.fields)) {}
+    Input input() const {
+        auto access = execution::CurrentAccess::get();
+        return access.local(selected_input_ ? selected_input_ : fields_.get<0>());
+    }
     c::PlanSchema read_schema() const override { return fields_.get<1>().get(); }
     std::string description() const override { return "NativeFixedScan"; }
-    c::Batch::Ptr to_batch() const override { auto access = execution::CurrentAccess::get(); return access.local(fields_.get<2>()); }
+    c::Batch::Ptr to_batch() const override {
+        auto access = execution::CurrentAccess::get();
+        return access.local(selected_batch_ ? selected_batch_ : fields_.get<2>());
+    }
+    References filter_attributes() const override {
+        auto access = execution::CurrentAccess::get();
+        const auto *field = pruning_field();
+        if (!field) return {};
+        return {c::NodeFactory<c::connector::FieldReference>::make(access, std::vector<std::string>{field->name})};
+    }
+    c::PlanningBorrow<const c::SupportsRuntimeV2Filtering> copy_for_runtime_filtering() const override {
+        auto access = execution::CurrentAccess::get();
+        return c::NodeFactory<NativeFixedScan>::make(access, access.local(fields_.get<0>()),
+            read_schema(), c::FieldRead<SplitStored>::read(access, fields_.get<3>()), fields_.get<4>().get());
+    }
+    void filter(const Predicates &predicates) const override {
+        auto access = execution::CurrentAccess::get();
+        const auto *field = pruning_field();
+        if (!field || selected_input_) return;
+        const auto base = access.local(fields_.get<0>());
+        const auto &values = fields_.get<4>().get().at(base->table_name()).values;
+        std::set<std::string> excluded;
+        for (auto predicate : predicates) {
+            if (predicate->name() != "IN") continue;
+            const auto arguments = predicate->children();
+            if (arguments.empty()) continue;
+            const auto reference = access.cast<const c::connector::NamedReference>(arguments.front());
+            if (!reference || reference->field_names() != std::vector<std::string>{field->name}) continue;
+            std::set<int64_t> keys;
+            bool supported = true;
+            for (size_t i = 1; i < arguments.size(); ++i) {
+                const auto literal = access.cast<const c::connector::Literal>(arguments[i]);
+                if (!literal || literal->value().type() != duckdb::LogicalType::BIGINT) {
+                    supported = false;
+                    break;
+                }
+                if (!literal->value().IsNull()) keys.insert(literal->value().GetValue<int64_t>());
+            }
+            if (!supported) continue;
+            for (const auto &range : base->ranges()) {
+                const auto value = values.find(p::fixed_source_uri(range.location));
+                if (value != values.end() && (!value->second || !keys.count(*value->second)))
+                    excluded.insert(range.location);
+            }
+        }
+        if (excluded.empty()) return;
+        auto selected = c::NodeFactory<NativeFixedInput>::make(access, base->catalog_value(), base->table_name(), excluded);
+        auto split = c::FieldRead<SplitStored>::read(access, fields_.get<3>());
+        auto batch = c::NodeFactory<NativeFixedBatch>::make(access, selected, split);
+        selected_input_ = access.member(selected);
+        selected_batch_ = access.member(c::Batch::Ptr(batch));
+    }
     c::ScanStatistics estimate_statistics() const override {
         c::ScanStatistics result;
         const auto &statistics = input()->definition().statistics;
@@ -112,17 +188,38 @@ public:
         }
         return result;
     }
-    void Trace(cppgc::Visitor *visitor) const override { fields_.Trace(visitor); }
+    void Trace(cppgc::Visitor *visitor) const override {
+        fields_.Trace(visitor);
+        visitor->Trace(selected_input_);
+        visitor->Trace(selected_batch_);
+    }
 private:
+    const ColumnField *pruning_field() const {
+        const auto base = execution::CurrentAccess::get().local(fields_.get<0>());
+        const auto &definition = base->definition();
+        const auto &catalog = fields_.get<4>().get();
+        const auto selected = catalog.find(base->table_name());
+        if (selected == catalog.end() || !definition.snapshot || selected->second.values.empty()) return nullptr;
+        const auto &snapshot = *definition.snapshot;
+        const auto &witness = selected->second.snapshot;
+        if (witness.table_id != snapshot.table_id || witness.catalog_revision != snapshot.catalog_revision ||
+            witness.metadata_uri != snapshot.metadata_uri || witness.snapshot_id != snapshot.snapshot_id) return nullptr;
+        const auto field = std::find_if(definition.schema.begin(), definition.schema.end(), [&](const auto &entry) {
+            return entry.id == selected->second.field_id && entry.type.kind == TypeKind::BigInt;
+        });
+        return field == definition.schema.end() ? nullptr : &*field;
+    }
     Fields fields_;
+    mutable cppgc::Member<const NativeFixedInput> selected_input_;
+    mutable cppgc::Member<const c::Batch> selected_batch_;
 };
 class NativeFixedScanBuilder final : public c::ScanBuilder {
-    using Fields = c::PlanningFields<cppgc::Member<const NativeFixedInput>, c::QualifiedNative<c::PlanSchema>, SplitStored, bool>;
+    using Fields = c::PlanningFields<cppgc::Member<const NativeFixedInput>, c::QualifiedNative<c::PlanSchema>, SplitStored, bool, c::QualifiedNative<NativeFixedPartitionCatalog>>;
     struct GCArgs { Fields fields; };
     friend struct c::NodeFactory<NativeFixedScanBuilder>;
-    static GCArgs prepare(Access &access, Input input, c::PlanSchema schema, NativeFixedSplitProvider split, bool shared) {
+    static GCArgs prepare(Access &access, Input input, c::PlanSchema schema, NativeFixedSplitProvider split, bool shared, NativeFixedPartitionCatalog partition_values) {
         return {Fields({access.member(input), c::qualify_native(std::move(schema)),
-            c::FieldCodec<NativeFixedSplitProvider>::store(access, std::move(split)), shared})};
+            c::FieldCodec<NativeFixedSplitProvider>::store(access, std::move(split)), shared, c::qualify_native(std::move(partition_values))})};
     }
 public:
     NativeFixedScanBuilder(Access &access, GCArgs &&args) noexcept : ScanBuilder(access), fields_(std::move(args.fields)) {}
@@ -131,7 +228,7 @@ public:
         auto access = execution::CurrentAccess::get();
         if (scan_) return access.local(scan_);
         c::Scan::Ptr scan = c::NodeFactory<NativeFixedScan>::make(access, access.local(fields_.get<0>()),
-            fields_.get<1>().get(), c::FieldRead<SplitStored>::read(access, fields_.get<2>()));
+            fields_.get<1>().get(), c::FieldRead<SplitStored>::read(access, fields_.get<2>()), fields_.get<4>().get());
         if (fields_.get<3>()) scan_ = access.member(scan);
         return scan;
     }
@@ -274,13 +371,15 @@ Input validate_native_fixed_scan(const c::Scan &scan, const BoundRelation &relat
     return input;
 }
 NativeQueryTable::ReadBuilder make_native_fixed_read_builder(Access &access, TableCatalog fixed,
-        NativeFixedSplitProvider split, bool share_fixed_scans) {
+        NativeFixedSplitProvider split, bool share_fixed_scans, NativeFixedPartitionCatalog partition_values) {
     if (!split) throw std::invalid_argument("native fixed source requires a split provider");
     using Cache = execution::PlanningBorrow<const FixedScanBuilders>;
-    using Captures = std::tuple<c::QualifiedNative<NativeFixedCatalogValue>, NativeFixedSplitProvider, Cache>;
+    using Captures = std::tuple<c::QualifiedNative<NativeFixedCatalogValue>, NativeFixedSplitProvider, Cache, c::QualifiedNative<NativeFixedPartitionCatalog>>;
+    const auto cache = share_fixed_scans && partition_values.empty() ?
+        Cache(c::NodeFactory<FixedScanBuilders>::make(access)) : Cache{};
     return NativeQueryTable::ReadBuilder::make(access,
-        Captures(c::qualify_native(NativeFixedCatalogValue(std::move(fixed))), std::move(split),
-            share_fixed_scans ? Cache(c::NodeFactory<FixedScanBuilders>::make(access)) : Cache{}),
+        Captures(c::qualify_native(NativeFixedCatalogValue(std::move(fixed))), std::move(split), cache,
+            c::qualify_native(std::move(partition_values))),
         +[](Access &access, const Captures &captures, const BoundRelation &relation,
                 const c::CaseInsensitiveStringMap &) -> execution::PlanningBorrow<const c::ScanBuilder> {
             const auto &catalog = std::get<0>(captures).get();
@@ -293,7 +392,7 @@ NativeQueryTable::ReadBuilder make_native_fixed_read_builder(Access &access, Tab
             auto input = c::NodeFactory<NativeFixedInput>::make(access, catalog, relation.table);
             auto table = c::NodeFactory<NativeQueryTable>::make(access, relation);
             execution::PlanningBorrow<const c::ScanBuilder> builder =
-                c::NodeFactory<NativeFixedScanBuilder>::make(access, input, table->schema(), std::get<1>(captures), bool(cache));
+                c::NodeFactory<NativeFixedScanBuilder>::make(access, input, table->schema(), std::get<1>(captures), bool(cache), std::get<3>(captures).get());
             if (cache) cache->builders.emplace(relation.table, access.member(builder));
             return builder;
         });

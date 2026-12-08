@@ -459,15 +459,20 @@ public:
             std::optional<PendingSubqueryInput> &subquery_pending,std::vector<NativePreparedExchangeJob> &exchanges,
             std::vector<NativePreparedCacheJob> &caches, std::optional<PendingCacheInput> &plain_cache,
             const std::shared_ptr<NativeJobStageIds> &stage_ids,
-            physical::PlanIdentity identity,physical::SessionId session) const {
+            physical::PlanIdentity identity,physical::SessionId session,
+            const PlanningRequestContext &request) const {
         auto active=this->session()->activate_query();
         StartupTrace timing("master", "spark_read.prepare_next");
+        const bool preparation_available = preparation_aqe_ && stage_ids && conf.adaptive_execution_enabled();
+        if (preparation_available && !adaptive_context_) {
+            adaptive_context_ = access.member(c::NodeFactory<e::adaptive::AdaptiveExecutionContext>::make(
+                access, this->session(), query()));
+        }
         auto plan=[&] {
             StartupTrace timing("master", "spark_read.executed_plan");
             return query()->executed_plan();
         }();
-        const bool preparation_eligible = !controller_ && preparation_aqe_ && stage_ids &&
-            conf.adaptive_execution_enabled() &&
+        const bool preparation_eligible = !controller_ && preparation_available &&
             supports_native_read_preparation_aqe(plan,this->session()->cache_runtime(),conf.adaptive_force_apply());
         if (!controller_) capture_log([&] {
             LogRecord record("master", "native_read", "INFO", "source_preparation_aqe_admission");
@@ -479,9 +484,9 @@ public:
         });
         if (controller_ || preparation_eligible) {
             if (!controller_) {
-                const auto services = c::NodeFactory<NativeReadPreparedServices>::make(access,this->session(),query(),backend(),stage_ids);
+                const auto services = c::NodeFactory<NativeReadPreparedServices>::make(access,this->session(),query(),plan,backend(),stage_ids);
                 prepared_services_ = access.member(services);
-                const auto context = c::NodeFactory<e::adaptive::AdaptiveExecutionContext>::make(access,this->session(),query());
+                const auto context = access.local(adaptive_context_);
                 const auto ids = c::NodeFactory<e::adaptive::QueryStageIdGenerator>::make(access);
                 const auto controller = NativeAdaptiveSparkPlanExec::create(access,plan,context,ids,{},services);
                 controller_ = access.member(controller);
@@ -550,6 +555,8 @@ public:
                 auto lowered=lower_native_rdd_execution(sql_rdd,
                     identity,session,{},access.dispatcher(),nullptr,{},stage_ids.get());
                 lowered.query.subquery_preparation=NativeSubqueryPreparationBuilder::capture(lowered.query,subquery,rdd);
+                lowered.query.result_action_factory=make_native_result_action_factory(
+                    access,lowered,sql_rdd,this->session(),request);
                 const auto layout=native_rdd_output_layout(rdd);
                 duckdb::vector<duckdb::LogicalType> types;
                 for(const auto &attribute:subquery->output())types.push_back(attribute->data_type());
@@ -629,10 +636,12 @@ public:
     NativeReadPreparedServices::Ptr prepared_services() const { return e::CurrentAccess::get().local(prepared_services_); }
     void Trace(cppgc::Visitor *visitor) const override {
         PlanningHeapObject::Trace(visitor);fields_.Trace(visitor); visitor->Trace(controller_); visitor->Trace(prepared_services_);
+        visitor->Trace(adaptive_context_);
     }
 private:
     mutable c::PlanningFields<Stored> fields_;
     bool preparation_aqe_;
+    mutable cppgc::Member<const e::adaptive::AdaptiveExecutionContext> adaptive_context_;
     mutable cppgc::Member<const NativeAdaptiveSparkPlanExec> controller_;
     mutable cppgc::Member<const NativeReadPreparedServices> prepared_services_;
 };
@@ -828,9 +837,15 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                 auto configuration=configure(access);
                 decorate_source_revision = std::move(configuration.decorate_source_revision);
                 auto connection=native_cancellation.create_connection(std::make_unique<duckdb::Connection>(runtime_->database()));
-                auto builder=configuration.split ? make_native_fixed_read_builder(access,std::move(fixed),configuration.split,
-                    configuration.session.preparations.exchange_reuse) :
-                    make_native_fixed_read_builder(access,std::move(fixed));
+                auto split = configuration.split;
+                if (!split)
+                    split = NativeFixedSplitProvider::make(access, std::tuple<>{},
+                        +[](e::PlanningOwnerAccess &, const std::tuple<> &, physical::SourcePartitionDomain domain) {
+                            return physical::fixed_source_domain_partitions(domain);
+                        });
+                auto builder = make_native_fixed_read_builder(access, std::move(fixed), split,
+                    configuration.split && configuration.session.preparations.exchange_reuse,
+                    std::move(configuration.fixed_partition_values));
                 const auto logical=build_catalyst_query(connection,query,std::move(builder));
                 check_cancelled();
                 auto backend=c::NodeFactory<NativeSparkPlanRDDBackend>::make(access,planning_services_.with_environment(*connection.get()));
@@ -914,7 +929,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                     return lemo::diagnose_compilation("query.compile.owner",__FILE__,__LINE__,[] { return "planning owner segment"; },[&] {
                         try {
                             access.borrow(construction)->next(access,*query_conf,pending,subquery_pending,exchanges,caches,plain_cache,
-                                jobs?stage_ids:nullptr,identity,session);
+                                jobs?stage_ids:nullptr,identity,session,request);
                         } catch (...) {
                             try { settle_preparation_failure(access,std::current_exception()); } catch (...) {}
                             throw;

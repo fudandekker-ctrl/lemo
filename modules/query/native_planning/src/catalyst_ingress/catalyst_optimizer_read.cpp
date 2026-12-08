@@ -53,6 +53,8 @@
 #include "lemo/catalyst/expressions/scalar_subquery.hpp"
 #include "lemo/catalyst/expressions/exists.hpp"
 #include "lemo/catalyst/expressions/in_subquery.hpp"
+#include "lemo/catalyst/expressions/dynamic_pruning_subquery.hpp"
+#include "lemo/catalyst/connector/read/supports_runtime_v2_filtering.hpp"
 #include "lemo/catalyst/expressions/sub_expr_utils.hpp"
 #include "lemo/native_planning/catalyst_arithmetic.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
@@ -1034,10 +1036,60 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
             require(!aggregate->grouping_expressions().empty() || functions || independent,
                 "native global Aggregate result escapes its aggregate scope");
         }
-        if (const auto filter=c::CurrentAccess::get().cast<const c::Filter>(node))
-            require(filter->condition()->data_type()==duckdb::LogicalType::BOOLEAN,
+        const auto source_expressions = node->expressions();
+        c::Expression::Children expressions(source_expressions.begin(), source_expressions.end());
+        auto access = c::CurrentAccess::get();
+        if (const auto filter = access.cast<const c::Filter>(node)) {
+            require(filter->condition()->data_type() == duckdb::LogicalType::BOOLEAN,
                 "native read Filter requires a BOOLEAN condition");
-        for (const auto &expression : node->expressions()) {
+            const auto scan = access.cast<const c::DataSourceV2ScanRelation>(filter->child());
+            const auto runtime_scan = scan ? access.cast<const c::SupportsRuntimeV2Filtering>(scan->scan()) :
+                execution::PlanningBorrow<const c::SupportsRuntimeV2Filtering>{};
+            if (phase == c::OptimizerReadPhase::After && runtime_scan) {
+                const auto conjuncts = c::PredicateHelper::split_conjunctive_predicates(filter->condition());
+                if (std::any_of(conjuncts.begin(), conjuncts.end(), [&](const auto &predicate) {
+                        return bool(access.cast<const c::DynamicPruningSubquery>(predicate));
+                    })) {
+                    expressions.clear();
+                    for (const auto &predicate : conjuncts) {
+                        const auto pruning = access.cast<const c::DynamicPruningSubquery>(predicate);
+                        if (!pruning) {
+                            expressions.push_back(predicate);
+                            continue;
+                        }
+                        const auto key = access.cast<const c::AttributeReference>(pruning->pruning_key());
+                        const auto keys = pruning->build_keys();
+                        const auto &indices = pruning->broadcast_key_indices();
+                        require(pruning->resolved() && !pruning->only_in_broadcast() && key &&
+                            key->data_type() == duckdb::LogicalType::BIGINT && keys.size() == 1 &&
+                            indices.size() == 1 && indices.front() == 0 &&
+                            keys.front()->data_type() == duckdb::LogicalType::BIGINT &&
+                            keys.front()->deterministic() && !c::SubExprUtils::has_outer_references(*pruning->build_plan()),
+                            "native independent DPP requires a single uncorrelated BIGINT key");
+                        check_attribute(*key, visible);
+                        const auto actual_key = std::find_if(visible.begin(), visible.end(), [&](const auto &attribute) {
+                            return attribute->expr_id() == key->expr_id();
+                        });
+                        require(actual_key != visible.end() && (*actual_key)->name() == key->name(),
+                            "native DPP key name does not match its scan output identity");
+                        const auto schema = scan->scan()->read_schema();
+                        const auto slot = static_cast<size_t>(actual_key - visible.begin());
+                        require(slot < schema.fields.size() && schema.fields[slot].name == key->name(),
+                            "native DPP key name does not match its connector field");
+                        const auto fields = runtime_scan->filter_attributes();
+                        require(std::any_of(fields.begin(), fields.end(), [&](const auto &field) {
+                            const auto &names = field->field_names();
+                            return names.size() == 1 && names.front() == key->name();
+                        }), "native DPP key is not a declared runtime partition field");
+                        const auto build_output = pruning->build_plan()->output();
+                        CatalystExpressionCompiler build_compiler(connection, c::AttributeSeq(build_output));
+                        check_expression(keys.front(), build_output, build_compiler, connection);
+                        subqueries.visit(pruning->build_plan());
+                    }
+                }
+            }
+        }
+        for (const auto &expression : expressions) {
             const bool slice=exact<c::LocalLimit>(*node) || exact<c::GlobalLimit>(*node) || exact<c::Offset>(*node);
             if(slice && expression->data_type()==duckdb::LogicalType::BIGINT) {
                 require(!expression->type_annotations() && expression->references().empty() && !expression->exists([](const Expr &part) {

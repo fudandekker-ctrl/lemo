@@ -569,8 +569,11 @@ NativeDataSourcePlanningRDD::GCArgs NativeDataSourcePlanningRDD::prepare(executi
     require(bool(scan), "native RDD backend requires its physical Scan");
     auto table = native_scan_source(scan->table());
     require(bool(table), "native source RDD requires its actual fixed-source Table");
-    const auto input = validate_native_fixed_scan(*scan->scan(), table->relation());
+    // Validate the pinned source before requesting the potentially filtered
+    // partitions, then obtain the selected domain they actually refer to.
+    validate_native_fixed_scan(*scan->scan(), table->relation());
     const auto inputs = scan->input_partitions();
+    const auto input = validate_native_fixed_scan(*scan->selected_scan(), table->relation());
     require(!inputs.empty() && inputs.size() <= size_t(std::numeric_limits<int32_t>::max()),
         "native fixed source RDD requires its actual fixed input partitions");
     StoredPartitions stored;

@@ -77,7 +77,10 @@ PlanAdaptiveDynamicPruningFilters::Ptr PlanAdaptiveDynamicPruningFilters::apply(
             auto aggregate = c::NodeFactory<c::Aggregate>::make(access, groups, aliases, subquery->build_plan());
             auto prepared = QueryExecution::prepare_executed_plan(adaptive->context()->session(), aggregate, adaptive->context());
             auto next = access.cast<const AdaptiveSparkPlanExec>(prepared);
-            if (!next || !next->is_subquery() || next->context() != adaptive->context()) throw std::logic_error("DPP fallback must retain the shared adaptive context");
+            // Spark's DPP preparation uses the normal insertion rule with the
+            // parent's context. The resulting controller need not be flagged as a subquery.
+            if (!next || next->context() != adaptive->context())
+                throw std::logic_error("DPP fallback must retain the shared adaptive context");
             values = c::NodeFactory<SubqueryExec>::make(access, subquery->name(), next);
         }
         return c::NodeFactory<c::DynamicPruningExpression>::make(access, in->with_new_pruning_plan(values));

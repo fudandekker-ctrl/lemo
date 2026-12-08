@@ -3,6 +3,13 @@
 #include "lemo/native_planning/fixed_split_provider.hpp"
 
 namespace lemo {
+struct NativeFixedPartitionValues {
+    uint32_t field_id;
+    SourceSnapshot snapshot;
+    std::map<std::string, std::optional<int64_t>> values;
+};
+using NativeFixedPartitionCatalog = std::map<std::string, NativeFixedPartitionValues>;
+
 // The only constructor takes the pure value catalog. Its internal control block
 // is minted here; no caller shared owner/deleter can become a hidden graph edge.
 class NativeFixedCatalogValue final {
@@ -15,6 +22,10 @@ private:
 };
 }
 namespace lemo::catalyst {
+template<> struct NativeQualification<::lemo::NativeFixedPartitionCatalog> {
+    static ::lemo::NativeFixedPartitionCatalog prepare(::lemo::NativeFixedPartitionCatalog value) { return value; }
+    static void validate(const ::lemo::NativeFixedPartitionCatalog &) {}
+};
 template<> struct NativeQualification<::lemo::NativeFixedCatalogValue> {
     static ::lemo::NativeFixedCatalogValue prepare(::lemo::NativeFixedCatalogValue value) { return value; }
     static void validate(const ::lemo::NativeFixedCatalogValue &) {}
@@ -26,17 +37,20 @@ namespace lemo {
 // the later lowerer. Only the same actual input is referenced by scan/partitions.
 class NativeFixedInput final : public execution::PlanningHeapObject {
     using Fields = catalyst::PlanningFields<catalyst::QualifiedNative<NativeFixedCatalogValue>, std::string,
-        catalyst::QualifiedNative<std::vector<physical::SourceRange>>>;
+        catalyst::QualifiedNative<std::vector<physical::SourceRange>>, bool>;
     struct GCArgs { Fields fields; };
     friend struct catalyst::NodeFactory<NativeFixedInput>;
-    static GCArgs prepare(catalyst::PlanningOwnerAccess &, NativeFixedCatalogValue, std::string);
+    static GCArgs prepare(catalyst::PlanningOwnerAccess &, NativeFixedCatalogValue, std::string,
+        const std::set<std::string> &excluded_locations = {});
 public:
     NativeFixedInput(catalyst::PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : PlanningHeapObject(access), fields_(std::move(args.fields)) {}
     const std::string &table_name() const { return fields_.get<1>(); }
-    const TableCatalog &catalog() const { return fields_.get<0>().get().get(); }
+    const NativeFixedCatalogValue &catalog_value() const { return fields_.get<0>().get(); }
+    const TableCatalog &catalog() const { return catalog_value().get(); }
     const TableDefinition &definition() const { return catalog().at(table_name()); }
     const std::vector<physical::SourceRange> &ranges() const { return fields_.get<2>().get(); }
+    physical::SourcePartitionDomain read_domain() const { return {ranges(), fields_.get<3>()}; }
     void Trace(cppgc::Visitor *visitor) const override { fields_.Trace(visitor); }
 private:
     Fields fields_;
@@ -66,7 +80,7 @@ execution::PlanningBorrow<const NativeFixedInput> native_fixed_read_input(
 // Complete domain validation precedes publication of any partition; successful
 // lazy partition caching remains owned by BatchScanExec.
 NativeQueryTable::ReadBuilder make_native_fixed_read_builder(catalyst::PlanningOwnerAccess &, TableCatalog,
-    NativeFixedSplitProvider, bool share_fixed_scans = false);
+    NativeFixedSplitProvider, bool share_fixed_scans = false, NativeFixedPartitionCatalog = {});
 NativeQueryTable::ReadBuilder make_native_fixed_read_builder(catalyst::PlanningOwnerAccess &, TableCatalog);
 
 // Bind a group write to the actual native scan constructed for its operation.

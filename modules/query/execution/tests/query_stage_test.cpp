@@ -1066,7 +1066,21 @@ public:
     DppStrategy(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : SparkStrategy(access) {}
     Candidates apply(const LP &plan) const override {
         if (auto answer = cast<c::ReturnAnswer>(plan)) return {plan_later(answer->child())};
-        if (cast<c::Aggregate>(plan)) { auto result = make<Input>(plan->output()); result->set_logical_link(plan); return {result}; }
+        if (auto aggregate = cast<c::Aggregate>(plan)) {
+            using SortAggregate = e::aggregate::SortAggregateExec;
+            SortAggregate::NamedList groups;
+            Expressions distribution;
+            for (auto group : aggregate->grouping_expressions()) {
+                auto alias = cast<c::Alias>(group);
+                check(bool(alias), "DPP fallback groups by named pruning keys");
+                groups.push_back(alias);
+                distribution.push_back(alias->child());
+            }
+            auto child = make<Input>(aggregate->child()->output());
+            child->set_logical_link(aggregate->child());
+            return {make<SortAggregate>(distribution, false, std::nullopt, std::move(groups),
+                SortAggregate::AggregateList{}, Attributes{}, 0, aggregate->aggregate_expressions(), child)};
+        }
         return {};
     }
 };
@@ -1233,8 +1247,10 @@ void adaptive_dpp_planning() {
     auto ordinary = cast<e::SubqueryExec>(fallback_in->plan());
     auto standalone = ordinary ? cast<AssemblyPlan>(ordinary->child()) : nullptr;
     auto aggregate = standalone ? cast<c::Aggregate>(standalone->input_plan()->logical_link()) : nullptr;
-    check(standalone && standalone->context() == context && aggregate && aggregate->grouping_expressions().size() == 1 &&
-        aggregate->aggregate_expressions().size() == 1, "independent branch plans Alias grouping aggregate through shared context");
+    check(standalone && standalone->context() == context && !standalone->is_subquery() && aggregate &&
+        aggregate->grouping_expressions().size() == 1 && aggregate->aggregate_expressions().size() == 1 &&
+        cast<e::aggregate::SortAggregateExec>(standalone->input_plan()),
+        "independent DPP uses normal AQE insertion for a real grouped aggregate with the shared context");
     rejects([&] { broadcast->execute_collect(); });
     rejects([&] { ordinary->execute_collect(); });
     check(build->rows == 0 && build->columns == 0 && probe->rows == 0, "DPP planning does not execute or collect data");
@@ -3250,6 +3266,11 @@ int main(int argc, char **argv) {
         }
         if (argc == 2 && std::string(argv[1]) == "--broadcast-hash-key-admission") {
             host.invoke([](lemo::execution::PlanningOwnerAccess &) { stage_fixture::logical_stage_strategy(); });
+            host.collect(); host.close();
+            return 0;
+        }
+        if (argc == 2 && std::string(argv[1]) == "--adaptive-dpp-planning") {
+            host.invoke([](lemo::execution::PlanningOwnerAccess &) { stage_fixture::adaptive_dpp_planning(); });
             host.collect(); host.close();
             return 0;
         }

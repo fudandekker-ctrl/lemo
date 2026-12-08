@@ -1135,7 +1135,9 @@ typed SQLConf 增加 skewJoin.enabled（3.0.0、默认 true）、skewedPartition
 
 
 <a id="adaptive-stage-optimizer-dpp"></a>
-### 阶段优化组与 PlanAdaptiveDynamicPruningFilters（规划已接，未编译/运行）
+### 阶段优化组与 PlanAdaptiveDynamicPruningFilters
+
+独立 DPP 回退按 Spark 4.0.1 的三参数 `prepareExecutedPlan` 契约保留现有查询上下文。该入口通过普通 `InsertAdaptiveSparkPlan.apply` 使用物理属性判定 AQE 资格，回退验收要求控制器类型和上下文身份，控制器可以沿用普通插入的标志。测试使用要求按键聚集的物理聚合，覆盖广播复用关闭且允许独立计算的分支。生产 `NativeReadSession` 尚未提供这一专用子查询准备入口，独立子查询的生产物化和结果验收仍待接入。
 
 固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：实际读取 PlanAdaptiveDynamicPruningFilters.scala 全文、AdaptiveSparkPlanHelper.find/allChildren、AdaptiveSparkPlanExec.queryStageOptimizerRules、QueryExecution.prepareExecutedPlan 三参数版本、SubqueryBroadcastExec.scala 全文、basicPhysicalOperators.scala 的 SubqueryExec、subquery.scala 的 InSubqueryExec 默认参数、HashJoin.rewriteKeyExpr/extractKeyExprAt 和 SQLConf 的 DPP 声明。测试依据读取 DynamicPartitionPruningSuite 的可复用广播、only-broadcast/probe/build、SPARK-35568；未执行上游测试。
 
@@ -1143,7 +1145,7 @@ typed SQLConf 增加 skewJoin.enabled（3.0.0、默认 true）、skewedPartition
 
 1. 将 build keys 绑定到实际 executedPlan.output，建立候选 BroadcastExchange；仅在 exchange reuse 打开且 keys 非空、root 当前树中 BHJ 的实际 build child 与候选 sameResult 时复用。查找沿原 helper 穿过 Adaptive.executedPlan 和 QueryStage.plan，不搜索表达式子查询，也不把 BNLJ 当 BHJ。候选保留真实 logicalLink，经原具体 controller copy 接线建立新 wrapper，再创建 SubqueryBroadcastExec。
 2. 无法复用且 onlyInBroadcast 时返回仍包在 DynamicPruningExpression 内的 true。
-3. 否则按 indices 创建 Alias，并将同一 Alias 列表同时用于逻辑 Aggregate 的 grouping/output；通过实际 Session planner 与共享 context 准备独立自适应子查询，再创建普通 SubqueryExec。prepareExecutedPlan 直接 clone→createSparkPlan→完整子查询 preparations→fold，不额外调用 Analyzer/Optimizer。结果必须是同 context 的 subquery Adaptive wrapper。新 InSubquery 保留 value/exprId/native runtime，重置为 dynamic=true 且无旧结果/广播。
+3. 否则按 indices 创建 Alias，并将同一 Alias 列表同时用于逻辑 Aggregate 的 grouping/output；通过实际 Session planner 与共享 context 准备独立自适应子查询，再创建普通 SubqueryExec。prepareExecutedPlan 直接 clone→createSparkPlan→完整子查询 preparations→fold，不额外调用 Analyzer/Optimizer。结果必须是使用同一 context 的 Adaptive 控制器。新 InSubquery 保留 value/exprId/native runtime，重置为 dynamic=true 且无旧结果/广播。
 
 键布局采用现有 native BHJ 相同的 typed slots；不导入 JVM LongHashedRelation 的积分键打包/解包，也不创建 C++ hash table。两种 [Subquery 节点](../../modules/query/execution/include/lemo/execution/subquery_exec.hpp)提供源字段、copy/canonical 和输出属性。Broadcast 节点按 indices 报告原键类型/NULL 和 NamedExpression/Cast 名称，规范名 dpp；普通节点规范名 Subquery，支持可选最大行数。实际收集通过既有 SparkPlanRDDBackend 的提交和 completed-result 方法适配：prepare 只提交，execute_collect 只取得已完成 native collection，校验列数/类型/最大行数并用 Member 保留结果；缺 backend、未完成、失败不能当作空结果，canonicalized 收集明确拒绝。外部 backend 仍须实际执行普通 collect/take、广播键投影及必要 DISTINCT，拥有真实异步工作和失败结果；当前没有生产实现或数据执行证明。JVM 线程池、UnsafeRow、指标/UI 不迁入，不新增结果/Attempt 选择权威或数据 codec。
 
@@ -1151,7 +1153,7 @@ typed SQLConf 增加 skewJoin.enabled（3.0.0、默认 true）、skewedPartition
 
 具体 controller 的 copy_with_input_plan、Session 的 adaptive_subquery_preparations(context)、defaultParallelism 和 collection backend 为必要内部适配依赖，默认缺失 throws；没有用空/缩减准备组代替尚缺的 InsertAdaptiveSparkPlan。copy 包装核对新身份、输入/初始 executedPlan、共享 context、isSubquery、columnar 和无活动/最终 action 状态。具体 controller copy 现见后文 native factory；Aggregate 规划和子查询包装仍仅夹具提供，不能据此宣称生产 controller 或完整 AQE 已安装。后续仍须补完整入口/预处理/post-stage/native provider 以及真实完成回调与 EP revision 交接。
 
-spark_query_stage 夹具补三分支、开关、同 context、新 predicate 状态、缺执行 backend 拒绝、五规则与扩展顺序/实例保留及跨 frame GC；reuse_exchange_and_subquery 夹具补具体节点提交一次/完成结果保留、row limit、广播输出/结果形状、canonical 名称及 native backing 的最后根释放。它们只提供明确 fixture provider，不冒称真实广播提取或子查询计算。所有新增断言未编译、未执行，未运行 --list、文档/模块检查器或回归，无本次运行报告；无性能结论。
+spark_query_stage 夹具补三分支、开关、同 context、新 predicate 状态、缺执行 backend 拒绝、五规则与扩展顺序/实例保留及跨 frame GC；reuse_exchange_and_subquery 夹具补具体节点提交一次/完成结果保留、row limit、广播输出/结果形状、canonical 名称及 native backing 的最后根释放。它们只提供明确 fixture provider，不冒称真实广播提取或子查询计算。定向 `spark_adaptive_dpp_planning` 已验证三分支、共享 context 和无执行 backend 的拒绝，`spark_data_source_v2_scan` 已验证扫描计划与运行时过滤夹具。全量 `spark_query_stage` 尚有其他失败，生产独立子查询与性能仍待验证。
 
 
 <a id="adaptive-production-integration-scope"></a>
@@ -1927,7 +1929,9 @@ MapRange 和分块 Join 通过[现有 Master offer 路径](../design/master.md#s
 
 DPP 已有逻辑插入、普通与自适应物理改写，以及 DynamicPruningExpression 子表达式的本地编译。V2 物理计划将顶层动态裁剪谓词放入 [BatchScanExec](../../modules/query/execution/src/datasources/v2/batch_scan_exec.cpp)，业务过滤仍由 FilterExec 消费。扫描通过已有准备链读取完成的子查询成员，向声明 SupportsRuntimeV2Filtering 的 connector 下推字段或嵌套字段上的 IN，再调用 toBatch 重新规划输入。未准备的子查询拒绝执行，恒真裁剪沿用原输入，分区规划失败可重试并保留原 Batch 身份。计划比较沿 Spark 的谓词合取规范化处理，消除谓词次序和恒真标记对比较的影响。未接入的存储分区 Join 与报告排序分支仍按原边界拒绝。
 
-核对固定 Spark 4.0.1 的 [DataSourceV2Strategy](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/DataSourceV2Strategy.scala#L131)、[BatchScanExec](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/BatchScanExec.scala#L60) 和 [DynamicPartitionPruningSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/DynamicPartitionPruningSuite.scala#L1201) 的空结果及 V2 connector 分支。Lemo 扫描夹具覆盖恒真、未完成、空成员和重规划失败重试。未编译或运行。固定文件 NativeFixedScan 尚无 connector 分区裁剪能力，仍需实际数据源配合验证开启与关闭时结果一致及扫描分区数变化。
+固定文件扫描在显式提供匹配快照的 BIGINT identity 分区值时，可消费 V2 的运行时 IN 谓词。过滤只缩小同一快照的有效文件范围，原目录、快照、Schema 和保留的文件出现次数不变。扫描以有效范围切分，RDD 与 Task 对该范围核对完整覆盖，全部排除时保留一个有类型的空输入。缺失分区值的文件继续读取。定向夹具覆盖文件子集、全空和不同扫描实例的隔离。元信息固定读取与现有广播派发裁剪共享该快照的 manifest 分区值。编译入口在启用 DPP、允许独立回退且关闭 Exchange 复用时传递经快照校验的分区值。原生读优化校验只接受直接位于该扫描上的顶层独立 DPP 合取，核对 BIGINT 键与扫描输出身份和声明的分区字段，并单独校验无外层引用的 build 计划。当前生产默认只允许广播复用，独立 AQE 子查询的 Result action 和结果交接尚未接入。
+
+核对固定 Spark 4.0.1 的 [DataSourceV2Strategy](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/DataSourceV2Strategy.scala#L131)、[BatchScanExec](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/BatchScanExec.scala#L60) 和 [DynamicPartitionPruningSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/DynamicPartitionPruningSuite.scala#L1201) 的空结果及 V2 connector 分支。Lemo 的 `spark_data_source_v2_scan` 与 `native_fixed_scan_runtime_pruning` 已验证恒真、未完成、空成员、重规划失败重试及固定扫描有效范围。仍需实际生产数据源验证开启与关闭时结果一致及扫描分区数变化。
 
 受管 Iceberg 的 master 扫描可将单 INTEGER 或 BIGINT identity 分区连接到同一 Task 内普通 Inner 或 LeftSemi BroadcastHashJoin 的同类型直接等值键。原生 RDD 降低器在执行区域融合后证明扫描端口来自固定文件、探测输入没有其他消费者且只经过确定、不会抛错的 Project／Filter、各 Task 完整读取该 Join 的同一份广播。文件选择使用相同固定快照的 manifest 分区值；Master 从选中广播提取键并把被排除的文件槽替换为带类型的空输入。禁用 AQE 或分区裁剪、身份不符、广播取键超限或不可用时执行原文件读取。选中广播丢失沿用版本化扫描的后继阶段失效处理。范围覆盖原路径的资源上限。新增源码夹具覆盖普通 Inner 与保留侧 Outer 的准入对照，以及空广播替换旧 generation。未编译或运行。Spark 4.0.1 的 [PlanAdaptiveDynamicPruningFilters](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/PlanAdaptiveDynamicPruningFilters.scala#L46) 和 [SubqueryBroadcastExec](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/SubqueryBroadcastExec.scala#L80) 复用同样的广播决定裁剪键。
 

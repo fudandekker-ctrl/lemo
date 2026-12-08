@@ -520,7 +520,7 @@ TableDefinition FixedSourceResolver::operator()(const std::string &name,
                     const auto file_count = scan.table.files.size() + scan.table.object_uris.size();
                     selectors->insert_or_assign(std::make_pair(read.table_id,read.metadata),
                         PartitionFileSelector{*scan.integer_identity_partition,
-                        [name,values=std::move(values),file_count](const std::set<int64_t> &keys) {
+                        [name,values,file_count](const std::set<int64_t> &keys) {
                             std::set<std::string> excluded;
                             for (const auto &[file,value] : *values)
                                 if (!value || !keys.count(*value)) excluded.insert(file);
@@ -529,7 +529,7 @@ TableDefinition FixedSourceResolver::operator()(const std::string &name,
                                     .field("manifests_read",uint64_t(0)).field("files_selected",file_count-excluded.size());
                             });
                             return excluded;
-                        }, fixed});
+                        }, fixed, values});
                 }
                 auto result=std::move(scan.table);
                 result.snapshot=fixed;

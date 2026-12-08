@@ -781,7 +781,7 @@ std::vector<p::PhysicalSourcePartition> source_splits(const NativeDataSourcePlan
             "native RDD partition has a foreign fixed input owner");
         splits.push_back(selected->partition());
     }
-    p::validate_source_domain_partitions({source.input()->ranges(), source.input()->definition().empty_source}, splits);
+    p::validate_source_domain_partitions(source.input()->read_domain(), splits);
     return splits;
 }
 

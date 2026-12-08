@@ -3,6 +3,7 @@
 #include "lemo/plan/plan.hpp"
 
 namespace lemo::physical {
+std::string fixed_source_uri(const std::string &location);
 // Append the already selected fixed partition to existing input vectors.
 // The caller owns the domain and has validated the complete split set. This
 // preserves its occurrence order and original slices; it never resolves files,

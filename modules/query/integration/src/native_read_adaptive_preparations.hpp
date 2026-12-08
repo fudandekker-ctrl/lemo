@@ -34,8 +34,8 @@ class NativeReadPreparedServices final : public NativeAdaptivePlanServices {
     struct GCArgs { cppgc::Member<const State> state; };
     friend struct catalyst::NodeFactory<NativeReadPreparedServices>;
     static GCArgs prepare(execution::PlanningOwnerAccess &, NativeReadSession::Ptr,
-        execution::QueryExecution::Ptr, execution::PlanningBorrow<const NativeSparkPlanRDDBackend>,
-        std::shared_ptr<NativeJobStageIds>);
+        execution::QueryExecution::Ptr, execution::SparkPlan::Ptr,
+        execution::PlanningBorrow<const NativeSparkPlanRDDBackend>, std::shared_ptr<NativeJobStageIds>);
 public:
     using Ptr = execution::PlanningBorrow<const NativeReadPreparedServices>;
     NativeReadPreparedServices(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept

@@ -159,6 +159,27 @@ ScopedQueryCompiler::ScopedQueryCompiler(std::shared_ptr<MetadataReadManager> re
                     std::optional<TableCatalog> fallback_sources;
                     if (!table_write && spark_read_application->has_shared_planning_owner())
                         fallback_sources = fixed;
+                    if (dynamic_pruning && !preparation.conf->dynamic_partition_pruning_reuse_broadcast_only() &&
+                            !preparation.conf->exchange_reuse_enabled()) {
+                        NativeFixedPartitionCatalog partition_values;
+                        for (const auto &[name, table] : fixed) {
+                            if (!table.snapshot) continue;
+                            const auto &snapshot = *table.snapshot;
+                            const auto match = selectors.find({snapshot.table_id, snapshot.metadata_uri});
+                            if (match == selectors.end() || !match->second.snapshot || !match->second.file_values) continue;
+                            const auto &pinned = *match->second.snapshot;
+                            if (pinned.catalog_revision != snapshot.catalog_revision || pinned.snapshot_id != snapshot.snapshot_id ||
+                                    pinned.table_id != snapshot.table_id || pinned.metadata_uri != snapshot.metadata_uri) continue;
+                            partition_values.emplace(name,
+                                NativeFixedPartitionValues{match->second.field_id, pinned, *match->second.file_values});
+                        }
+                        preparation.configure = [configure = std::move(preparation.configure),
+                                partition_values = std::move(partition_values)](execution::PlanningOwnerAccess &access) mutable {
+                            auto configuration = configure(access);
+                            configuration.fixed_partition_values = std::move(partition_values);
+                            return configuration;
+                        };
+                    }
                     auto lowered = spark_read_application->compile(plan, std::move(fixed), std::move(preparation.conf),
                         std::move(preparation.configure), preparation.identity, preparation.session, check_cancelled,
                         plan.native_blocks.at(plan.native_root - 1).output_schema,fixed_jobs?&*fixed_jobs:nullptr,table_write);

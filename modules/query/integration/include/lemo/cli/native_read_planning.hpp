@@ -21,7 +21,7 @@
 #include "lemo/execution/planning_heap.hpp"
 #include "lemo/cli/native_read_result.hpp"
 #include "lemo/plan/native_query.hpp"
-#include "lemo/native_planning/fixed_split_provider.hpp"
+#include "lemo/native_planning/fixed_scan.hpp"
 #include "lemo/spark_task/native_rdd_services.hpp"
 #include "lemo/plan/source_partitions.hpp"
 #include "lemo/native_planning/runtime.hpp"
@@ -72,6 +72,7 @@ struct NativeReadPlanningConfiguration {
     // Internal application entry for an explicitly selected, already bound
     // read. The optional value is its cache display name, which may be empty.
     std::optional<std::string> register_disk_cache;
+    NativeFixedPartitionCatalog fixed_partition_values;
 };
 class NativeReadPlanningApplication final {
 public:

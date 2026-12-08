@@ -7,6 +7,7 @@
 #include <functional>
 #include <set>
 #include <map>
+#include <memory>
 #include <optional>
 
 namespace lemo {
@@ -29,9 +30,11 @@ struct TableDefinition {
 };
 // Identifies excluded files from retained partition values of one pinned scan.
 struct PartitionFileSelector {
+    using FileValues = std::map<std::string, std::optional<int64_t>>;
     uint32_t field_id;
     std::function<std::set<std::string>(const std::set<int64_t> &)> exclude;
     std::optional<SourceSnapshot> snapshot;
+    std::shared_ptr<const FileValues> file_values = {};
 };
 using PartitionFileSelectors = std::map<std::pair<std::string,std::string>, PartitionFileSelector>;
 using TableCatalog = std::map<std::string, TableDefinition>;

@@ -57,6 +57,10 @@ c::Batch::Ptr BatchScanExec::batch() const {
     }
     return access.local(std::get<6>(fields_.get<0>()));
 }
+c::Scan::Ptr BatchScanExec::selected_scan() const {
+    if (!filtered_scan_) return scan();
+    return c::CurrentAccess::get().local(filtered_scan_);
+}
 c::Batch::Partitions BatchScanExec::input_partitions() const {
     auto access = c::CurrentAccess::get();
     if (!std::get<9>(fields_.get<0>())) {
@@ -75,12 +79,16 @@ c::Batch::Partitions BatchScanExec::input_partitions() const {
                     predicates.push_back(std::move(predicate));
             }
             if (!predicates.empty()) {
-                access.cast<const c::SupportsRuntimeV2Filtering>(scan())->filter(predicates);
+                auto filterable = access.cast<const c::SupportsRuntimeV2Filtering>(scan());
+                auto isolated = filterable->copy_for_runtime_filtering();
+                if (isolated) filterable = isolated;
+                filterable->filter(predicates);
+                if (isolated) filtered_scan_ = access.member(isolated);
                 std::get<10>(fields_.get<0>()) = true;
             }
         }
         if (std::get<10>(fields_.get<0>())) {
-            planned_batch = scan()->to_batch();
+            planned_batch = selected_scan()->to_batch();
             if (!planned_batch) throw std::invalid_argument("Filtered Scan.to_batch returned null");
         }
         auto result = planned_batch->plan_input_partitions();

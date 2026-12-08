@@ -15,7 +15,7 @@ NativeFixedInputUris native_fixed_uri_input(const NativeFixedInputPartition &par
     const auto &owner = *partition.input();
     std::vector<PlanInput> inputs;
     std::vector<PlanInputPort> ports;
-    physical::append_fixed_source_inputs(inputs, ports, {owner.ranges(), owner.definition().empty_source},
+    physical::append_fixed_source_inputs(inputs, ports, owner.read_domain(),
         partition.partition(), owner.definition().parquet_read_schema, native_port);
     NativeFileInput result; result.port = native_port;
     result.parquet_read_schema = owner.definition().parquet_read_schema;

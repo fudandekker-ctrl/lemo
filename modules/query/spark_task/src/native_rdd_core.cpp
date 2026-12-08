@@ -219,10 +219,9 @@ NativeCartesianRDD::NativeCartesianRDD(std::shared_ptr<NativeBatchRDD> left, std
 }
 NativeShuffledRDDPartition::NativeShuffledRDDPartition(int32_t index, std::shared_ptr<const execution::ShufflePartitionSpec> spec)
     : index_(index), spec_(std::move(spec)) {
-    const auto range = std::dynamic_pointer_cast<const execution::CoalescedPartitionSpec>(spec_);
-    require(index_ >= 0 && index_ < std::numeric_limits<int32_t>::max() && range &&
-        range->start_reducer_index >= 0 && range->end_reducer_index > range->start_reducer_index,
-        "native Shuffle partition requires a positive ordinary reducer interval");
+    // The owning RDD validates the specification against its mapper and reducer domains.
+    require(index_ >= 0 && index_ < std::numeric_limits<int32_t>::max() && spec_,
+        "native Shuffle partition requires a valid index and specification");
 }
 NativeShuffledRDD::NativeShuffledRDD(std::shared_ptr<NativeBatchRDD> parent,
         std::shared_ptr<NativeBatchShuffleDependency> dependency, std::shared_ptr<const NativeRDDPlanningServices> services, Schema schema,

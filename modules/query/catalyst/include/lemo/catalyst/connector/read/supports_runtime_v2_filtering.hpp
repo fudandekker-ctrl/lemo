@@ -13,6 +13,8 @@ public:
     // report partitioning must retain its count/layout, replacing empty slots;
     // to_batch() is called again after filtering. No default no-op is supplied.
     virtual void filter(const Predicates &) const = 0;
+    // Native scan providers can isolate the selection from physical plan copies.
+    virtual PlanningBorrow<const SupportsRuntimeV2Filtering> copy_for_runtime_filtering() const { return {}; }
 protected:
     explicit SupportsRuntimeV2Filtering(PlanningOwnerAccess &access) noexcept : Scan(access) {}
 };

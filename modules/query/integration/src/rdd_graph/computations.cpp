@@ -1155,7 +1155,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
             }
         } else if(source) {
             const auto splits=coalesced?coalesced_source_splits(*coalesced,*source):source_splits(*source);
-            const p::SourcePartitionDomain domain(source->input()->ranges(),source->input()->definition().empty_source);
+            const auto domain = source->input()->read_domain();
             if(source->input()->definition().snapshot) graph.execution.snapshots.push_back(*source->input()->definition().snapshot);
             for(size_t i=0;i<splits.size();++i) {
                 pc::ComputationPartition part;part.id=uint32_t(i);part.partition_id=uint32_t(i);

@@ -628,7 +628,12 @@ public:
             ++subquery_calls;
             check(query.subquery_preparation->matches(query.validation,query.result_stage),
                 "prepared scalar lost its validated native action");
-            return create(true).execute_result(query,QueryResultDelivery::LocalFile);
+            auto &coordinator = create(true);
+            auto definition = std::move(query).bind_execution(coordinator.query_id());
+            auto factory = std::move(definition.result_action_factory);
+            check(bool(factory), "prepared scalar requires its native Result action");
+            auto action = factory->create();
+            return action->execute(coordinator, std::move(definition), QueryResultDelivery::LocalFile);
         }
         const auto stage=std::find_if(query.stages.begin(),query.stages.end(),[&](const auto &value){return value.id==query.result_stage;});
         check(stage!=query.stages.end() && stage->native_fragment && is_native_range_sample(*stage->native_fragment),
@@ -691,6 +696,16 @@ public:
         } release{gate};
         gate->wait();
         check(coordinator.request_cancel(), "running Local Read published before cancellation");
+        {
+            const auto context = gate->retain_context();
+            check(bool(context), "running Local Read lost its Worker TaskContext");
+            const auto interrupted_by = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (!context->is_interrupted()) {
+                check(std::chrono::steady_clock::now() < interrupted_by,
+                    "running Local Read Worker did not receive cancellation");
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+        }
         gate->release();
         check(running.get() && !gate->timed_out(), "running Local Read did not report cancellation");
         const auto workers = cluster_.scheduling().discover();
@@ -819,7 +834,7 @@ private:
     c::PlanningFields<cppgc::Member<const c::LogicalPlan>> fields_;
     mutable bool used_=false;
 };
-void prepared_round_robin_local_read(const Directory &directory) {
+void prepared_round_robin_local_read(const Directory &directory, bool scalar_only = false) {
     const auto first_root = directory.path / "local-read-worker-a";
     const auto second_root = directory.path / "local-read-worker-b";
     test::FileBackedShuffleFixture file_outputs;
@@ -853,6 +868,7 @@ void prepared_round_robin_local_read(const Directory &directory) {
         const bool reuse_scalar = scenario == Scenario::ScalarReuse || scenario == Scenario::HashScalarReuse ||
             scalar_too_many_rows;
         const bool scalar = hash_scalar || reuse_scalar || scenario == Scenario::ScalarNoReuse;
+        if (scalar_only && !scalar) continue;
         const bool writer = scenario == Scenario::HashWriter;
         const bool split = keyed || filtered || (scalar && !hash_scalar) || writer || scenario == Scenario::Rebalance;
         const bool local = !split && !hash_scalar && scenario != Scenario::Ordinary;
@@ -877,7 +893,8 @@ void prepared_round_robin_local_read(const Directory &directory) {
                     std::optional<int32_t>{},std::optional<int64_t>{1},c::PartitionExpressionOptions{4})) :
                 c::LogicalPlan::Ptr(make<c::RepartitionByExpression>(
                     hash_scalar ? c::LogicalPlan::Expressions{input->output()[0]} : c::LogicalPlan::Expressions{}, input,
-                    std::optional<int32_t>{},std::optional<int64_t>{},c::PartitionExpressionOptions{4}));
+                    hash_scalar ? std::optional<int32_t>{4} : std::nullopt,
+                    std::optional<int64_t>{},c::PartitionExpressionOptions{4}));
             if (filtered) repartition=make<c::Filter>(make<c::IsNotNull>(input->output()[0]),repartition);
             if (writer) {
                 repartition=make<c::Filter>(make<c::IsNotNull>(input->output()[0]),repartition);
@@ -956,12 +973,13 @@ void prepared_round_robin_local_read(const Directory &directory) {
             try { (void)validate_plan(invalid); } catch (const std::invalid_argument &) { rejected=true; }
             check(rejected,"fresh Hash writer accepted an incomplete input rectangle");
             const auto delivered=jobs.result(plan);
-            const auto actual="SELECT value FROM read_parquet("+sql_string(delivered.artifact.string())+")";
+            const auto actual="SELECT value FROM read_parquet("+sql_string(delivered.artifact.string())+") AS result(value)";
             const auto expected="SELECT value FROM read_parquet("+sql_string(file.string())+") CROSS JOIN range("+
                 std::to_string(maps)+") WHERE value IS NOT NULL";
             const auto compared=oracle.Query("("+actual+" EXCEPT ALL "+expected+") UNION ALL ("+
                 expected+" EXCEPT ALL "+actual+")");
-            check(!compared->HasError() && compared->RowCount()==0,"fresh Hash writer changed the filtered result bag");
+            if (compared->HasError()) compared->ThrowError();
+            check(compared->RowCount()==0,"fresh Hash writer changed the filtered result bag");
             continue;
         }
         check(jobs.prefix_calls == 1, "RoundRobin did not publish an actual Exchange preparation");
@@ -1061,13 +1079,14 @@ void prepared_round_robin_local_read(const Directory &directory) {
         }
         const auto columns = scalar ? "value, first_value, second_value" : "value";
         const auto expected_columns = scalar ? "value, 7::BIGINT, 7::BIGINT" : "value";
-        const auto actual = std::string("SELECT ")+columns+" FROM read_parquet(" + sql_string(delivered.artifact.string()) + ")";
+        const auto actual = std::string("SELECT ")+columns+" FROM read_parquet(" +
+            sql_string(delivered.artifact.string()) + ") AS result(" + columns + ")";
         const auto expect = std::string("SELECT ")+expected_columns+" FROM read_parquet(" + sql_string(file.string()) + ") CROSS JOIN range(" +
             std::to_string(maps) + ")" + (filtered ? " WHERE value IS NOT NULL" : "");
         const auto compared = oracle.Query("(" + actual + " EXCEPT ALL " + expect + ") UNION ALL (" +
             expect + " EXCEPT ALL " + actual + ")");
-        check(!compared->HasError() && compared->RowCount() == 0,
-            "Local Read changed the result multiset including NULL and duplicate values");
+        if (compared->HasError()) compared->ThrowError();
+        check(compared->RowCount() == 0, "Local Read changed the result multiset including NULL and duplicate values");
     }
 }
 
@@ -1869,6 +1888,8 @@ int main(int argc,char **argv) {
             prepared_round_robin_local_read(directory);
             prepared_single_exchange(directory,{first.endpoint(),second.endpoint()});
             for(unsigned mode:{1U,2U,3U,5U,6U,7U,8U}) prepared_single_exchange(directory,{first.endpoint(),second.endpoint()},mode);
+        } else if(argc==2 && std::string(argv[1])=="--scalar-result-action") {
+            prepared_round_robin_local_read(directory, true);
         } else if(argc==2 && std::string(argv[1])=="--nested-distinct-fallback") {
             WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
             WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();

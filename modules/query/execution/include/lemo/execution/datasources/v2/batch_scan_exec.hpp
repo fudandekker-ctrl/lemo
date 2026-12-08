@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
+#include "lemo/catalyst/connector/read/supports_runtime_v2_filtering.hpp"
 #include "lemo/execution/spark_plan.hpp"
 #include "lemo/catalyst/catalog/table.hpp"
 #include "lemo/catalyst/connector/read/scan.hpp"
@@ -42,6 +43,7 @@ public:
     PlanningBorrow<const catalyst::Table> table() const { return catalyst::CurrentAccess::get().local(std::get<4>(fields_.get<0>())); }
     std::optional<Expressions> key_grouped_partitioning() const { auto access = catalyst::CurrentAccess::get(); return catalyst::FieldRead<std::optional<StoredExpressions>>::read(access, std::get<5>(fields_.get<0>())); }
     catalyst::Batch::Ptr batch() const;
+    catalyst::Scan::Ptr selected_scan() const;
     catalyst::Batch::Partitions input_partitions() const;
     std::vector<catalyst::Batch::Partitions> partitions() const;
     catalyst::SortOrder::Ordering output_ordering() const override { return ordering().value_or(catalyst::SortOrder::Ordering{}); }
@@ -49,7 +51,7 @@ public:
     std::string arg_string(int32_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
-    void Trace(cppgc::Visitor *v) const override { LeafExecNode::Trace(v); fields_.Trace(v); }
+    void Trace(cppgc::Visitor *v) const override { LeafExecNode::Trace(v); fields_.Trace(v); v->Trace(filtered_scan_); }
 protected:
     Expressions expression_arguments() const override;
     Ptr copy_with_children(Children) const override;
@@ -61,5 +63,6 @@ protected:
     PlanningRDD::Ptr do_execute_columnar() const override;
 private:
     mutable catalyst::PlanningFields<Stored> fields_;
+    mutable cppgc::Member<const catalyst::SupportsRuntimeV2Filtering> filtered_scan_;
 };
 } // namespace lemo::execution::datasources::v2

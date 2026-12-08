@@ -373,12 +373,12 @@ struct NativeReadPreparedServices::State final : e::PlanningHeapObject {
     using GCArgs = Fields;
     friend struct c::NodeFactory<State>;
     static GCArgs prepare(e::PlanningOwnerAccess &access, NativeReadSession::Ptr session,
-            e::QueryExecution::Ptr query, e::PlanningBorrow<const NativeSparkPlanRDDBackend> backend,
-            std::shared_ptr<NativeJobStageIds> ids) {
+            e::QueryExecution::Ptr query, e::SparkPlan::Ptr plan,
+            e::PlanningBorrow<const NativeSparkPlanRDDBackend> backend, std::shared_ptr<NativeJobStageIds> ids) {
         require_prepared(session && query && backend && query->session() == session, "prepared services have foreign query owners");
         ids->bind_context(backend->spark_context());
         a::PlanAdaptiveSubqueries::SubqueryMap subqueries;
-        require_prepared(prepared_scalar_subqueries(query->executed_plan(),subqueries),
+        require_prepared(prepared_scalar_subqueries(plan,subqueries),
             "prepared services require actual bounded terminal scalar subqueries");
         auto rule = c::NodeFactory<a::PlanAdaptiveSubqueries>::make(access,std::move(subqueries),session);
         return {access.member(session), access.member(query), access.member(backend), c::qualify_native(std::move(ids)), access.member(rule)};
@@ -506,13 +506,13 @@ public:
 
 namespace lemo {
 NativeReadPreparedServices::GCArgs NativeReadPreparedServices::prepare(e::PlanningOwnerAccess &access,
-        NativeReadSession::Ptr session, e::QueryExecution::Ptr query,
+        NativeReadSession::Ptr session, e::QueryExecution::Ptr query, e::SparkPlan::Ptr plan,
         e::PlanningBorrow<const NativeSparkPlanRDDBackend> backend, std::shared_ptr<NativeJobStageIds> ids) {
-    require_prepared(session && query &&
-        supports_native_read_preparation_aqe(query->executed_plan(),session->cache_runtime(),
+    require_prepared(session && query && plan &&
+        supports_native_read_preparation_aqe(plan,session->cache_runtime(),
             session->sql_conf()->adaptive_force_apply()),
         "query is outside the prepared AQE domain");
-    return {access.member(c::NodeFactory<State>::make(access, session, query, backend, std::move(ids)))};
+    return {access.member(c::NodeFactory<State>::make(access, session, query, plan, backend, std::move(ids)))};
 }
 std::string NativeReadPreparedServices::execution_query() const { return e::CurrentAccess::get().local(state_)->execution_query_; }
 int32_t NativeReadPreparedServices::runtime_default_parallelism() const {

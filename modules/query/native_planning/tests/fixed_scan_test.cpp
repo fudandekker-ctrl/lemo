@@ -1,8 +1,14 @@
 #include <unistd.h>
 #include "lemo/native_planning/fixed_scan.hpp"
+#include "lemo/native_planning/fixed_input.hpp"
 #include "lemo/native_planning/query.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_optimizer_read.hpp"
 #include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
+#include "lemo/execution/in_subquery_exec.hpp"
+#include "lemo/execution/subquery_exec.hpp"
+#include "lemo/catalyst/expressions/dynamic_pruning.hpp"
+#include "lemo/catalyst/expressions/dynamic_pruning_subquery.hpp"
 #include "lemo/execution/datasources/v2/group_based_row_level_operation_scan_planning.hpp"
 #include "lemo/execution/datasources/v2/v2_writes.hpp"
 #include "lemo/catalyst/analysis/rewrite_update_table.hpp"
@@ -16,6 +22,7 @@
 #include "lemo/table/parquet.hpp"
 #include "lemo/executor/executor.hpp"
 #include "lemo/catalyst/connector/read/supports_report_statistics.hpp"
+#include "lemo/catalyst/connector/read/supports_runtime_v2_filtering.hpp"
 #include "lemo/catalyst/connector/write/row_level_operation_table.hpp"
 #include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
 #include "lemo/catalyst/optimizer/cost_based_join_reorder.hpp"
@@ -25,6 +32,7 @@
 #include <limits>
 #include <cstdlib>
 #include <iostream>
+#include "../../catalyst/tests/planner_conf_fixture.hpp"
 
 // Exact test-only weak field: cppgc 12.4.254.21 / 8ab91836885699b9ef686c3a30df4778501ef7d1.
 // visitor.h:85-103 registers
@@ -47,7 +55,8 @@ void check(bool value, const char *message) { if (!value) throw std::runtime_err
 template<class Function> void rejects(Function function, const std::string &message) {
     try { function(); }
     catch (const std::exception &error) {
-        check(std::string(error.what()).find(message) != std::string::npos, "unexpected fixed scan error"); return;
+        if (std::string(error.what()).find(message) == std::string::npos) throw;
+        return;
     }
     throw std::runtime_error("expected fixed scan failure: " + message);
 }
@@ -263,7 +272,7 @@ void fixed_replacement_scan(c::PlanningOwnerAccess &access) {
     const auto planned = cast<const c::ReplaceData>(make<v::V2Writes>()->apply(prepared));
     check(bool(planned), "V2Writes lost the fixed replacement command");
     const auto actual_write = cast<const FixedReplacementWrite>(planned->write());
-    const auto planned_scan = cast<const c::DataSourceV2ScanRelation>(planned->query()->children().at(0));
+    const auto planned_scan = cast<const c::DataSourceV2ScanRelation>(planned->query()->children()[0]);
     check(actual_write && planned_scan && actual_write->scan() == planned_scan->scan(),
         "RewriteUpdateTable and V2Writes disagreed on the configured group scan");
 }
@@ -456,6 +465,138 @@ void fixed_validation() {
     wrong = actual; wrong.empty_source = true;
     source_error([&] { make_native_fixed_read_builder(access,{{"orders", wrong}})(relation, c::CaseInsensitiveStringMap()); }, "unsupported_source");
 }
+void fixed_pruned_read_domain() {
+    auto actual = synthetic_table();
+    actual.files = {"/fixed/kept.parquet", "/fixed/excluded.parquet", "/fixed/kept.parquet"};
+    actual.object_uris.clear();
+    const NativeFixedCatalogValue fixed({{"orders", actual}});
+    const auto same_snapshot = [&](const TableDefinition &definition) {
+        const auto &snapshot = *actual.snapshot;
+        return definition.snapshot && definition.snapshot->table_id == snapshot.table_id &&
+            definition.snapshot->catalog_revision == snapshot.catalog_revision &&
+            definition.snapshot->metadata_uri == snapshot.metadata_uri &&
+            definition.snapshot->snapshot_id == snapshot.snapshot_id;
+    };
+    auto selected = make<NativeFixedInput>(fixed, "orders", std::set<std::string>{"/fixed/excluded.parquet"});
+    const auto domain = selected->read_domain();
+    check(same_snapshot(selected->definition()) && selected->definition().files == actual.files &&
+        !domain.empty && domain.ranges.size() == 2, "pruning must preserve the pinned identity and file multiplicity");
+    const auto splits = p::fixed_source_domain_partitions(domain);
+    p::validate_source_domain_partitions(domain, splits);
+    for (const auto &split : splits) {
+        const auto partition = make<NativeFixedInputPartition>(selected, split);
+        const auto uris = native_fixed_uri_input(*partition, 0).resolve_locations([](const auto &value) { return value; });
+        check(uris.locations == std::vector<std::string>{"file:///fixed/kept.parquet"} && !uris.empty,
+            "native inputs must contain only the selected fixed file");
+    }
+    auto empty = make<NativeFixedInput>(fixed, "orders",
+        std::set<std::string>{"/fixed/kept.parquet", "/fixed/excluded.parquet"});
+    const auto empty_domain = empty->read_domain();
+    const auto empty_splits = p::fixed_source_domain_partitions(empty_domain);
+    p::validate_source_domain_partitions(empty_domain, empty_splits);
+    check(empty_domain.empty && empty_splits.size() == 1 && empty_splits.front().slices.empty() &&
+        !empty->definition().empty_source && same_snapshot(empty->definition()),
+        "pruned empty domain must keep a typed empty slot and the original snapshot");
+    rejects([&] { make<NativeFixedInput>(fixed, "orders", std::set<std::string>{"/fixed/foreign.parquet"}); },
+        "location outside the pinned source");
+}
+class EmptyPruningMembership final : public execution::InSubqueryRuntime {
+    struct GCArgs {};
+    friend struct c::NodeFactory<EmptyPruningMembership>;
+    static GCArgs prepare(c::PlanningOwnerAccess &) { return {}; }
+public:
+    EmptyPruningMembership(c::PlanningOwnerAccess &access, GCArgs &&) noexcept : InSubqueryRuntime(access) {}
+    execution::CollectedSubqueryResult::Ptr select_values(execution::CollectedSubqueryResult::Ptr rows,
+            const duckdb::LogicalType &, bool) const override { return rows; }
+    execution::SubqueryResultBroadcast::Ptr broadcast(execution::CollectedSubqueryResult::Ptr) const override { return {}; }
+    c::PlanningBorrow<const c::InSet> make_in_set(c::Expression::Ptr key,
+            execution::CollectedSubqueryResult::Ptr rows) const override {
+        check(rows && rows->row_count() == 0, "fixed pruning fixture requires a completed empty key set");
+        return make<c::InSet>(key, c::LiteralValueSet{});
+    }
+};
+void fixed_runtime_pruning() {
+    auto access = c::CurrentAccess::get();
+    auto actual = synthetic_table();
+    actual.files = {"/fixed/one.parquet", "/fixed/two.parquet", "/fixed/unknown.parquet"};
+    actual.schema.push_back({72, "business_id", {TypeKind::BigInt}, false});
+    const auto field = std::find_if(actual.schema.begin(), actual.schema.end(), [](const auto &column) {
+        return column.type.kind == TypeKind::BigInt;
+    });
+    check(field != actual.schema.end(), "fixed pruning fixture requires a BIGINT field");
+    const auto relation = descriptor(actual);
+    NativeFixedPartitionCatalog values{{"orders", {field->id, *actual.snapshot,
+        {{"file:///fixed/one.parquet", 1}, {"file:///fixed/two.parquet", 2}}}}};
+    auto split = fixed_split(access, make<Counter>());
+    auto build = make_native_fixed_read_builder(access, {{"orders", actual}}, split, true, values);
+    auto scan = cast<const c::SupportsRuntimeV2Filtering>(build(relation, c::CaseInsensitiveStringMap())->build());
+    auto other = cast<const c::SupportsRuntimeV2Filtering>(build(relation, c::CaseInsensitiveStringMap())->build());
+    check(scan && other, "fixed scans must expose runtime filtering");
+    const auto refs = scan->filter_attributes();
+    check(refs.size() == 1 && refs[0]->field_names() == std::vector<std::string>{field->name},
+        "fixed scan must advertise only its pinned integer partition field");
+    auto key = make<c::connector::LiteralValue>(duckdb::Value::BIGINT(2), c::AnnotatedType(duckdb::LogicalType::BIGINT));
+    auto predicate = make<c::connector::filter::PredicateValue>("IN", c::connector::Expression::Children{refs[0], key});
+    scan->filter({predicate});
+    const auto parts = scan->to_batch()->plan_input_partitions();
+    const auto part = fixed_partition(parts.at(0));
+    check(parts.size() == 2 && part->input() == validate_native_fixed_scan(*scan, relation) &&
+        part->input()->definition().files == actual.files && part->input()->ranges().at(0).location == "/fixed/two.parquet" &&
+        part->input()->ranges().at(1).location == "/fixed/unknown.parquet",
+        "runtime filtering must replan the selected domain while preserving pinned table facts");
+    check(other->to_batch()->plan_input_partitions().size() == 3,
+        "runtime-filtered scan state must not leak into another scan occurrence");
+    auto table = make<NativeQueryTable>(relation, build);
+    auto logical = c::DataSourceV2Relation::create(access, table);
+    auto logical_scan = make<c::DataSourceV2ScanRelation>(
+        logical, table->new_scan_builder(c::CaseInsensitiveStringMap())->build(), logical->output());
+    auto build_scan = statistics_scan(actual);
+    auto make_pruning = [&](bool broadcast_only, c::Expression::Ptr key) {
+        auto predicate = make<c::DynamicPruningSubquery>(key, build_scan,
+            c::Expression::Children{build_scan->output().front()}, std::vector<int32_t>{0}, broadcast_only);
+        return make<c::Filter>(predicate, logical_scan);
+    };
+    duckdb::DuckDB database;
+    duckdb::Connection connection(database);
+    const auto validate = [&](c::LogicalPlan::Ptr plan) {
+        validate_native_optimizer_read_plan(connection, plan, c::OptimizerReadPhase::After);
+    };
+    validate(make_pruning(false, logical_scan->output().front()));
+    rejects([&] { validate(make_pruning(true, logical_scan->output().front())); }, "single uncorrelated BIGINT key");
+    rejects([&] { validate(make_pruning(false, logical_scan->output()[1])); }, "single uncorrelated BIGINT key");
+    const auto business_id = logical_scan->output().back();
+    rejects([&] { validate(make_pruning(false, business_id)); }, "not a declared runtime partition field");
+    const auto disguised = make<c::AttributeReference>(field->name, business_id->data_type(), business_id->nullable())
+        ->with_expr_id(business_id->expr_id());
+    rejects([&] { validate(make_pruning(false, disguised)); }, "name does not match its scan output identity");
+    auto renamed_output = logical_scan->output();
+    renamed_output.front() = make<c::AttributeReference>("renamed_partition", renamed_output.front()->data_type(),
+        renamed_output.front()->nullable())->with_expr_id(renamed_output.front()->expr_id());
+    renamed_output.back() = disguised;
+    auto renamed_scan = make<c::DataSourceV2ScanRelation>(logical, logical_scan->scan(), renamed_output);
+    auto renamed_pruning = make<c::DynamicPruningSubquery>(disguised, build_scan,
+        c::Expression::Children{build_scan->output().front()}, std::vector<int32_t>{0}, false);
+    rejects([&] { validate(make<c::Filter>(renamed_pruning, renamed_scan)); }, "name does not match its connector field");
+    const auto base = physical_scan(table);
+    const auto attr = base->output().front();
+    auto subquery = make<execution::SubqueryExec>("empty-pruning", base);
+    const auto membership = make<execution::InSubqueryExec>(attr, subquery, c::ExprId(83),
+        make<EmptyPruningMembership>(), true, execution::SubqueryResultBroadcast::Ptr{},
+        execution::CollectedPlanResult::empty(base->output()));
+    const auto pruning = make<c::DynamicPruningExpression>(membership);
+    auto filtered = make<v::BatchScanExec>(base->output(), base->scan(),
+        execution::SparkPlan::Expressions{pruning}, std::nullopt, table);
+    auto unfiltered = cast<const v::BatchScanExec>(filtered->map_expressions([&](const auto &expression) -> c::Expression::Ptr {
+        if (expression == pruning) return make<c::DynamicPruningExpression>(c::Literal::true_literal());
+        return expression;
+    }));
+    const auto filtered_parts = filtered->input_partitions();
+    check(filtered_parts.size() == 1 && fixed_partition(filtered_parts.front())->input()->ranges().front().location ==
+        "/fixed/unknown.parquet" && filtered->selected_scan() != filtered->scan(),
+        "physical runtime filtering must select its own domain");
+    check(unfiltered && unfiltered->scan() == filtered->scan() && unfiltered->input_partitions().size() == 3,
+        "a physical copy with pruning disabled must retain all original files after its sibling filters");
+}
 void empty_and_retry() {
     auto access=c::CurrentAccess::get();
     auto actual = synthetic_table(); const auto relation = descriptor(actual);
@@ -501,11 +642,18 @@ void empty_and_retry() {
     }
 }
 }
-int main() {
+int main(int argc, char **argv) {
     try {
+        lemo::test::initialize_planner_conf();
+        if (argc == 2 && std::string(argv[1]) == "--runtime-pruning") {
+            execution::PlanningHeapHost host;
+            host.invoke([](c::PlanningOwnerAccess &) { fixed_pruned_read_domain(); fixed_runtime_pruning(); });
+            return 0;
+        }
+        check(argc == 1, "unknown fixed scan test selection");
         real_catalog_and_lifetimes();execution::PlanningHeapHost host;
         host.invoke([](c::PlanningOwnerAccess &access) {
-            fixed_statistics_and_cbo(); fixed_validation(); empty_and_retry(); fixed_replacement_scan(access);
+            fixed_statistics_and_cbo(); fixed_validation(); fixed_pruned_read_domain(); fixed_runtime_pruning(); empty_and_retry(); fixed_replacement_scan(access);
         });
         std::cout << "native fixed scan contracts passed\n"; return 0;
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }

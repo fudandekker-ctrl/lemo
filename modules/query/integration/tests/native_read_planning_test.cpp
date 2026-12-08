@@ -18,6 +18,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/cli/native_read_planning.hpp"
+#include "lemo/native_planning/query.hpp"
 #include "lemo/cli/native_read_application.hpp"
 #include "lemo/cli/native_job_compilation.hpp"
 #include "lemo/cli/native_read_session.hpp"
@@ -520,9 +521,9 @@ public:
     DeliveredQueryResult run_job(CompiledQuery job) override {
         bool owner=false;try { (void)e::CurrentAccess::get();owner=true; } catch(const std::logic_error &) {}
         check(!owner,"scalar preparation must leave the planning owner before invoking the Job executor");
-        check(job.validation && job.native_job && job.subquery_preparation &&
+        check(job.validation && job.native_job && job.result_action_factory && job.subquery_preparation &&
             job.subquery_preparation->matches(job.validation,job.result_stage),
-            "formal scalar preparation carries an exact validated native Job proof");
+            "formal scalar preparation carries a native Result factory and exact Job proof");
         check(calls<rows_.size(),"scalar preparation submitted an unexpected extra Job");
         for (const auto &stage:job.stages)check(!stage.table_output,"scalar action acquired write responsibilities");
         const auto count=rows_[calls++];

@@ -402,7 +402,8 @@ void validate_options(const NativeBatchPreparationOptions &options) {
         options.optimize_out_repartition, exchange::EnsureRequirements::DistributionPtr{}, options.requirements);
 }
 bool supported_internal_node(const SparkPlan &node) {
-    return dynamic_cast<const SubqueryExec *>(&node) || dynamic_cast<const RDDScanExec *>(&node) || dynamic_cast<const EmptyRelationExec *>(&node) || dynamic_cast<const ProjectExec *>(&node) || dynamic_cast<const FilterExec *>(&node) ||
+    return dynamic_cast<const SubqueryExec *>(&node) || dynamic_cast<const ReusedSubqueryExec *>(&node) ||
+        dynamic_cast<const RDDScanExec *>(&node) || dynamic_cast<const EmptyRelationExec *>(&node) || dynamic_cast<const ProjectExec *>(&node) || dynamic_cast<const FilterExec *>(&node) ||
         dynamic_cast<const SortExec *>(&node) || dynamic_cast<const BaseLimitExec *>(&node) ||
         dynamic_cast<const CollectLimitExec *>(&node) || dynamic_cast<const CollectTailExec *>(&node) ||
         dynamic_cast<const TakeOrderedAndProjectExec *>(&node) || dynamic_cast<const UnionExec *>(&node) ||
@@ -420,12 +421,17 @@ bool supported_internal_node(const SparkPlan &node) {
         dynamic_cast<const exchange::ShuffleExchangeExec *>(&node) ||
         dynamic_cast<const exchange::BroadcastExchangeExec *>(&node);
 }
+bool is_bounded_scalar_subquery(SparkPlan::Ptr plan) {
+    auto access = c::CurrentAccess::get();
+    const auto reused = access.cast<const ReusedSubqueryExec>(plan);
+    const auto scalar = access.cast<const SubqueryExec>(reused ? reused->child() : plan);
+    return scalar && scalar->max_num_rows() == std::optional<int32_t>(2) && scalar->output().size() == 1;
+}
 void validate_expression(const c::Expression &node) {
     if (dynamic_cast<const c::PlanExpressionNode *>(&node) && !dynamic_cast<const ScalarSubquery *>(&node))
         throw UnsupportedNativePreparation("logical/physical subquery preparation requires an installed ordinary scalar descriptor");
     if (const auto *scalar=dynamic_cast<const ScalarSubquery *>(&node)) {
-        const auto subquery=c::CurrentAccess::get().cast<const SubqueryExec>(scalar->plan());
-        if (!subquery || subquery->max_num_rows()!=std::optional<int32_t>(2) || subquery->output().size()!=1)
+        if (!is_bounded_scalar_subquery(scalar->plan()))
             throw UnsupportedNativePreparation("scalar subquery requires its actual bounded ordinary SubqueryExec");
     }
     if (node.tree_pattern_bits().contains_pattern(c::TreePattern::DYNAMIC_PRUNING_EXPRESSION) ||
@@ -463,9 +469,7 @@ void validate_native_batch_preparation_input(const SparkPlan::Ptr &plan,
             if (access.cast<const exchange::ReusedExchangeExec>(node))
                 throw UnsupportedNativePreparation("Exchange reuse is not installed");
             if (access.cast<const BaseSubqueryExec>(node)) {
-                const auto reused=access.cast<const ReusedSubqueryExec>(node);
-                const auto scalar=access.cast<const SubqueryExec>(reused ? reused->child() : node);
-                if (!scalar || scalar->max_num_rows()!=std::optional<int32_t>(2) || scalar->output().size()!=1)
+                if (!is_bounded_scalar_subquery(node))
                     throw UnsupportedNativePreparation("physical subquery execution requires a bounded ordinary scalar SubqueryExec");
             }
             if (const auto *stream = dynamic_cast<const StreamSourceAwareSparkPlan *>(&*node);
