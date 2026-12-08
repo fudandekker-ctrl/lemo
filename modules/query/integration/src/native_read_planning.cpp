@@ -834,12 +834,37 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
             std::optional<PendingSubqueryInput> subquery_pending;
             std::vector<NativePreparedExchangeJob> exchanges;
             std::vector<NativePreparedCacheJob> caches;
+            const auto settle_preparation_failure = [&](e::PlanningOwnerAccess &access, std::exception_ptr error) {
+                const auto services = access.borrow(construction)->prepared_services();
+                if (!services) return;
+                c::PlanningFailureHandle failure;
+                try { failure = c::PlanningFailure::export_handle(access,capture_native_materialization_failure(access,error)); }
+                catch (...) { /* Pending owners can still close their original futures. */ }
+                for (auto &exchange : exchanges) if (!exchange.settled) {
+                    try {
+                        if (failure) exchange.producer.failure(failure);
+                        else exchange.producer.close();
+                        exchange.settled=true;
+                    } catch (...) {}
+                    try { access.borrow(exchange.submission)->deliver_ready(); } catch (...) {}
+                }
+                for (auto &cache : caches) if (!cache.settled) {
+                    try { services->failed_cache(access,cache,failure); } catch (...) {}
+                }
+                services->close(access,error);
+            };
             planning_heap->invoke([&](e::PlanningOwnerAccess &access) {
                 native_read_errors([&] {
                     RpcTraceContext trace_scope(trace_parent);
                     auto scope=request.activate_captured();
                     return lemo::diagnose_compilation("query.compile.owner",__FILE__,__LINE__,[] { return "planning owner segment"; },[&] {
-                    access.borrow(construction)->next(access,*query_conf,pending,subquery_pending,exchanges,caches,jobs?stage_ids:nullptr,identity,session);
+                        try {
+                            access.borrow(construction)->next(access,*query_conf,pending,subquery_pending,exchanges,caches,
+                                jobs?stage_ids:nullptr,identity,session);
+                        } catch (...) {
+                            try { settle_preparation_failure(access,std::current_exception()); } catch (...) {}
+                            throw;
+                        }
 
                     });
                 });
@@ -882,16 +907,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                     }
                     try {
                         planning_heap->invoke([&](e::PlanningOwnerAccess &access) {
-                            const auto failure=c::PlanningFailure::export_handle(access,capture_native_materialization_failure(access,error));
-                            for (auto &exchange:exchanges) if (!exchange.settled) {
-                                try { exchange.producer.failure(failure); exchange.settled=true; } catch (...) {}
-                                try { access.borrow(exchange.submission)->deliver_ready(); } catch (...) {}
-                            }
-                            for (auto &cache : caches) if (!cache.settled) {
-                                try { access.borrow(construction)->prepared_services()->failed_cache(access,cache,failure); }
-                                catch (...) { /* Preserve the actual preparation failure. */ }
-                            }
-                            access.borrow(construction)->prepared_services()->close(access,error);
+                            settle_preparation_failure(access,error);
                         });
                     } catch (...) { /* Preserve the actual preparation/cancellation failure. */ }
                     if (cache_declined && !cache_bypassed) {

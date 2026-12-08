@@ -693,7 +693,8 @@ void NativeReadPreparedServices::failed_cache(e::PlanningOwnerAccess &access, Na
     const auto state = access.local(state_);
     auto active = state->session()->activate_query();
     const auto &entry = state->cache_entry(access,job);
-    job.producer.failure(std::move(failure));
+    if (failure) job.producer.failure(std::move(failure));
+    else job.producer.close();
     job.settled = true;
     entry.deliver(access);
 }
@@ -760,15 +761,30 @@ NativePreparedResultJob NativeReadPreparedServices::take_result(e::PlanningOwner
 }
 void NativeReadPreparedServices::close(e::PlanningOwnerAccess &access, std::exception_ptr error) const {
     const auto state = access.local(state_);
+    auto active = state->session()->activate_query();
+    c::PlanningFailureHandle failure;
+    if (error) {
+        try { failure = c::PlanningFailure::export_handle(access,capture_native_materialization_failure(access,error)); }
+        catch (...) { /* Use the built-in source-closed failure for settlement. */ }
+    }
     const auto settle = [&](a::MaterializationOutcome::Ptr outcome) {
         if (!outcome || outcome->ready()) return;
         auto producer = a::MaterializationProducerGuard::create(access, outcome);
-        if (error) producer.failure(c::PlanningFailure::export_handle(access, capture_native_materialization_failure(access, error)));
+        if (failure) producer.failure(failure);
         else producer.close();
     };
     for (const auto &entry : state->entries_) if (entry.data.get()->query_) settle(access.local(entry.outcome));
-    for (const auto &entry : state->cache_entries_) if (!entry.taken) settle(access.local(entry.outcome));
+    std::exception_ptr delivery_error;
+    for (const auto &entry : state->cache_entries_) {
+        if (!entry.taken) settle(access.local(entry.outcome));
+        if (access.local(entry.outcome)->ready()) {
+            try { entry.deliver(access); } catch (...) {
+                if (!delivery_error) delivery_error = std::current_exception();
+            }
+        }
+    }
     if (!state->result_taken_) settle(access.local(state->result_outcome_));
+    if (delivery_error) std::rethrow_exception(delivery_error);
 }
 void NativeReadPreparedServices::Trace(cppgc::Visitor *visitor) const {
     NativeAdaptivePlanServices::Trace(visitor); visitor->Trace(state_);
