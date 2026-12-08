@@ -349,6 +349,33 @@ def install(root, destination, jobs=4, build_type='Release', offline=False, **un
         return _install_locked(root, destination, jobs, build_type, offline, **unused)
 
 
+def build_gn(source, ident, environment, jobs):
+    generator = source / 'build/gen.py'
+    original = generator.read_bytes()
+    adapted = original
+    if sys.platform == 'darwin':
+        sdk_path = Path(ident['sdk']['path'])
+        settings = json.loads((sdk_path / 'SDKSettings.json').read_text())
+        minimum = settings['SupportedTargets']['macosx']['MinimumDeploymentTarget']
+        version = max((10, 9), tuple(int(part) for part in minimum.split('.')))
+        target = '.'.join(map(str, version))
+        upstream_flag = b"min_mac_version_flag = '-mmacosx-version-min=10.9'"
+        if original.count(upstream_flag) != 1:
+            raise RuntimeError('GN macOS deployment flag differs from the pinned source')
+        adapted = original.replace(
+            upstream_flag, f"min_mac_version_flag = '-mmacosx-version-min={target}'".encode())
+        environment = dict(environment, SDKROOT=str(sdk_path))
+    try:
+        if adapted != original:
+            generator.write_bytes(adapted)
+        run([sys.executable, 'build/gen.py'], cwd=source, env=environment)
+        run([ident['toolchain']['ninja']['path'], '-C', 'out', '-j', jobs, 'gn'],
+            cwd=source, env=environment)
+    finally:
+        if adapted != original:
+            generator.write_bytes(original)
+
+
 def _install_locked(root, destination, jobs=4, build_type='Release', offline=False, **unused):
     if unused:
         raise TypeError('Unknown cppgc preparation options: ' + ', '.join(unused))
@@ -372,8 +399,7 @@ def _install_locked(root, destination, jobs=4, build_type='Release', offline=Fal
     gn = gn_source / 'out/gn'
     environment = dict(os.environ, CXX=ident['toolchain']['cxx']['path'],
                        CC=ident['toolchain']['cc']['path'], AR=ident['toolchain']['ar']['path'])
-    run([sys.executable, 'build/gen.py'], cwd=gn_source, env=environment)
-    run([ident['toolchain']['ninja']['path'], '-C', 'out', '-j', jobs, 'gn'], cwd=gn_source, env=environment)
+    build_gn(gn_source, ident, environment, jobs)
     overlay = pins['overlay']
     overlay_path = source / overlay['path']
     original = subprocess.check_output(['git', '-C', str(source / 'build'), 'show',

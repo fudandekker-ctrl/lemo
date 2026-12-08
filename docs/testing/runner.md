@@ -22,6 +22,8 @@ cppgc 按“已有合格缓存/当前 checkout 安装 → `downloads` 中匹配�
 
 无匹配预编译包时，从材料清单逻辑项 `cppgc-sources.tar.gz` 导入固定 Git 对象；逐仓库校验 commit/fsck，GN 额外核验完整祖先、官方 initial-commit 标签对象和根提交，全部满足后才探测 backend、生成和构建。源码归档与预编译归档都放在 `downloads/cppgc/` 并登记清单；解包/构建输出仍在独立缓存或当前 checkout。正常入口调用原 bootstrap 时强制 `--offline`，不自动 Git fetch。已有私有源码目录也须通过同样检查，不覆盖损坏现场。
 
+macOS 从源码构建 GN 时，使用 GN 原最低部署版本与已选 SDK 声明的最低版本中较高者，并在生成及编译 GN 后恢复固定生成器。此部署目标仅用于 GN 工具本身。SDK 设置摘要和 bootstrap 脚本摘要继续参与 cppgc 制品身份校验。
+
 需要首次取得或更新这份源码材料时，显式运行 `python3 scripts/prepare_dev.py --prepare-materials-only`。这是允许联网的材料操作，使用原固定来源/commit，按正式 runner 的超时和子进程组管理获取，不执行 CMake/GN/编译。它核验并生成内容命名归档，最后原子更新所选材料目录的 `manifest.json`；普通准备不写材料目录。源码获取失败报告为环境失败，不生成虚假的完整归档。归档是 Git LFS 材料，发布该材料时需连同清单保留；本地缓存命中不证明仓库已经备齐冷启动归档。
 
 将已经校验的 cppgc 安装导出为预编译材料，运行 `python3 scripts/prepare_dev.py --export-cppgc-package-only`（可配合 `--build-type`、`--cppgc-root` 或 `--cppgc-dependency-cache`）。该模式只读取已有完整安装，重新验证导出归档后更新材料清单，不缺包构建、不执行主工程准备。归档按身份和内容摘要命名，可并存多个平台/配置；共享缓存内容及权限保持不变。
