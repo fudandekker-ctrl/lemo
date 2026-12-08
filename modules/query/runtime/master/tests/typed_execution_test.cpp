@@ -16,6 +16,8 @@
 #include "../../../../../tests/registered_cluster_fixture.hpp"
 #include "../../../../../tests/native_task_fragment_fixture.hpp"
 #include "lemo/master/coordinator.hpp"
+#include "lemo/master/disk_cache_generation.hpp"
+#include "lemo/query/query_error.hpp"
 #include "lemo/common/cancellation.hpp"
 #include "lemo/adaptive/native_planning.hpp"
 #include "lemo/compilation/table_output.hpp"
@@ -991,6 +993,68 @@ int main() {
             ++input.cache->partition;
             require(!execution_plan_matches_validation(cached,definition),
                 "cached partition changes must invalidate the plan proof");
+        }
+        {
+            const auto worker_root = root/"cache-loss-worker";
+            WorkerServer cache_worker({"127.0.0.1",0},"127.0.0.1",worker_root);
+            cache_worker.start();
+            cache_worker.set_cluster_registration("");
+            const auto endpoint = cache_worker.endpoint();
+            ClusterRegistry registry(60000,500,[](const Endpoint &worker,const std::string &incarnation) {
+                auto inventory = NetworkClient(worker,500).inventory(incarnation);
+                inventory.task_status_protocol = 0;
+                return inventory;
+            });
+            const auto registration = registry.register_worker(cache_worker.worker_id(),cache_worker.incarnation(),endpoint);
+            cache_worker.set_cluster_registration(registration,cache_worker.begin_cluster_registration());
+            auto inventory = cache_worker.inventory_value();
+            inventory.task_status_protocol = 0;
+            registry.heartbeat_report(cache_worker.worker_id(),cache_worker.incarnation(),registration,std::move(inventory));
+            auto scheduler = std::make_shared<TaskSchedulerImpl>();
+            ExecutionPlan scan;
+            scan.partition_count = 1;
+            scan.result_stage = native_plan.stages.front().id;
+            scan.stages.push_back(native_plan.stages.front());
+            auto &stage = scan.stages.front();
+            stage.exchanges.clear();
+            stage.tasks.resize(1);
+            stage.tasks.front().output_ports = {{0,OutputLayout::Single,1,0,0}};
+            auto cache = std::make_shared<DiskCacheGeneration>(1);
+            test::MetadataCoordinator fill(root/"cache-loss-fill",{},registry.scheduling(),scheduler);
+            require(fill.execute_cache_fill(make_plan_snapshot(scan,fill.query_id()),*cache),
+                "cache-loss fixture could not seal its partition");
+            auto &input = stage.tasks.front().inputs.front();
+            input.uri.clear();
+            input.cache = CachedPartitionRef{cache->identity(),0};
+            const auto run = [&](const fs::path &directory) {
+                NetworkOptions options;
+                options.max_consecutive_stage_attempts = 1;
+                test::MetadataCoordinator reader(directory,options,registry.scheduling(),scheduler);
+                CompiledQuery query(scan);
+                query.cache_generations = {cache};
+                return reader.execute_result(std::move(query).bind_execution(reader.query_id()),
+                    QueryResultDelivery::LocalFile).artifact;
+            };
+            const auto result = run(root/"cache-hit");
+            const auto expected = "SELECT * FROM read_parquet(" + sql_string(a.string()) + ")";
+            const auto actual = "SELECT * FROM read_parquet(" + sql_string(result.string()) + ")";
+            require(db.query("WITH e AS (" + expected + "), a AS (" + actual + ") "
+                "(SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows == 0,
+                "cached task input changed the source result bag");
+            std::vector<fs::path> cache_files;
+            for (const auto &entry : fs::recursive_directory_iterator(worker_root))
+                if (entry.path().filename()=="data.parquet" && entry.is_regular_file())
+                    cache_files.push_back(entry.path());
+            require(cache_files.size()==1 && fs::remove(cache_files.front()),
+                "cache-loss fixture could not remove the sole cached data file");
+            bool classified = false;
+            try { (void)run(root/"cache-miss"); }
+            catch (const CachePartitionUnavailable &error) {
+                classified = error.dispatched && error.generation==cache->identity() && error.partition==0;
+            }
+            require(classified && cache->retired() && !cache->statistics() && !cache->partition(0),
+                "lost cache partition did not retire its exact sealed generation before retry exhaustion");
+            require(cache->release(),"retired cache generation retained its Worker registration");
         }
         {
             auto mapped=native_plan;const Schema ids{{7,"k",{TypeKind::BigInt},true},{12,"v",{TypeKind::BigInt},true}};

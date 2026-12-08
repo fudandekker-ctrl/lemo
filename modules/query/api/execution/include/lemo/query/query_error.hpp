@@ -8,8 +8,10 @@ namespace lemo {
 struct CachePartitionUnavailable final : std::runtime_error {
     uint64_t generation;
     uint32_t partition;
-    CachePartitionUnavailable(uint64_t generation, uint32_t partition)
-        : std::runtime_error("cache partition unavailable"), generation(generation), partition(partition) {}
+    bool dispatched;
+    CachePartitionUnavailable(uint64_t generation, uint32_t partition, bool dispatched = false)
+        : std::runtime_error("cache partition unavailable"), generation(generation), partition(partition),
+          dispatched(dispatched) {}
 };
 struct ClusterQueryError : std::runtime_error {
     std::string sqlstate;

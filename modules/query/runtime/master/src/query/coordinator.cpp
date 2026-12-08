@@ -1714,7 +1714,15 @@ DeliveredQueryResult NetworkCoordinator::execute_result(QueryExecutionDefinition
     struct ReleasePreparation {ExecutionPreparationFactory &factory;~ReleasePreparation(){factory={};}} release_preparation{impl_->preparation_factory};
     struct ReleasePlanning { std::shared_ptr<const AdaptivePhysicalPlan> &context; ~ReleasePlanning(){context.reset();} } release{impl_->physical_plan};
     // Keep the argument owner alive while run borrows its plan reference.
-    return execute_result_impl(definition.plan->plan(), delivery, definition.plan);
+    try {
+        return execute_result_impl(definition.plan->plan(), delivery, definition.plan);
+    } catch (const CachePartitionUnavailable &loss) {
+        const auto generation = impl_->cache_read_generations.find(loss.generation);
+        if (loss.dispatched && generation != impl_->cache_read_generations.end() &&
+            loss.partition < generation->second->partition_count())
+            generation->second->retire_failed_read();
+        throw;
+    }
 }
 PreparedExchangeOutputs NetworkCoordinator::execute_exchanges(QueryExecutionDefinition definition) {
     check(definition.plan && definition.native_job &&

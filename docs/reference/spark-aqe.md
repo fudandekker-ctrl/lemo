@@ -1920,6 +1920,8 @@ Master 的磁盘缓存填充入口复用普通执行图和 OutputTracker，按�
 
 热读的执行交接允许 Source Task 用世代与分区坐标声明缓存输入。协调器只能从当前 Session 随计划交付的进程内世代获取已封存文件和指纹。缓存引用纳入计划校验，含缓存引用的计划使用 v27，无缓存引用的计划继续使用 v26。缓存文件按现有文件读取和资源预算进入 Worker。已绑定缓存分区不可用时，查询服务只重编译一次原查询，跳过缓存替换，新读作用域在释放旧作用域前固定原快照。回退不使当前查询的 Shuffle 输出失效。对照 Spark 4.0.1 的 [RDD.getOrCompute](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/rdd/RDD.scala#L381) 及 [BlockManager.getOrElseUpdateRDDBlock](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/storage/BlockManager.scala#L1371)，两者都在缓存数据不可用时沿原计算域回退。Lemo 目前在查询边界重试一次，Spark 在 RDD 分区读取时执行原计算。已补充计划编解码与校验证明的源码夹具。生产 CacheRuntime 和从缓存扫描到 Task 的降级逻辑仍待接通。
 
+协调器收到已派发 Task 的绑定缓存读失败后，关闭对应封存世代的 Master 分区引用和统计，使后续消费者无法再次采用该世代。派发前读取不到世代只触发当前查询回退，仍在进行的填充可以继续发布。关闭只修改逻辑可见状态，Worker 释放仍交给缓存世代的持有者处理。源码夹具在同一 Worker 登记期内检查封存后的结果袋，并在删除缓存文件后检查读失败类型和世代退役。尚未编译或运行。
+
 ### Rebalance 拆分供给下游 Hash Exchange
 
 固定 Spark 4.0.1 的 [AdaptiveSparkPlanExec.newQueryStage](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/AdaptiveSparkPlanExec.scala) 等待子阶段物化后才优化 Exchange 的实际 child。Lemo 沿 prepared AQE 的同一阶段创建路径，接收原 Rebalance 的完整矩形域，通过确定性逐行计算交给单个新 Hash writer。每个已选矩形成为新 writer 的一个 mapper，重新按实际键分桶，旧 producer 保留原 Task-ID 顺序和输出身份。执行计划校验继续拒绝漏读或重叠。保留现有 Shuffle Job、Worker Task 合同和输出恢复 owner。网络夹具额外断言两次实际 Exchange 准备、新 mapper 数、缺矩形拒绝，以及 DuckDB 结果袋一致性。未编译或运行。通用 source replay 和其他非终端消费者仍待接入。

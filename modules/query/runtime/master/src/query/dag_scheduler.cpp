@@ -421,7 +421,7 @@ void DAGScheduler::handle_events(TaskSchedulerQuery &scheduler, const Callbacks 
             "FetchFailed belongs to another stage");
         if (const auto cache = outputs_.cached_input(*event.failed_task, *event.failed_input)) {
             set_state(event.execution.stage_id, State::Failed, event.detail, &event);
-            throw CachePartitionUnavailable(cache->generation, cache->partition);
+            throw CachePartitionUnavailable(cache->generation, cache->partition, true);
         }
     };
     for (const auto &worker : losses) {

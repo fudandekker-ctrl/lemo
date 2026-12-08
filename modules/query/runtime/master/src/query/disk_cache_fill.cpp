@@ -58,6 +58,15 @@ std::optional<DiskCacheGeneration::Statistics> DiskCacheGeneration::statistics()
     return state_->statistics;
 }
 
+bool DiskCacheGeneration::retired() const noexcept {
+    return state_->phase.load() == State::Phase::Retired;
+}
+
+void DiskCacheGeneration::retire_failed_read() const noexcept {
+    auto expected = State::Phase::Ready;
+    state_->phase.compare_exchange_strong(expected,State::Phase::Retired);
+}
+
 bool DiskCacheGeneration::release() {
     state_->phase.exchange(State::Phase::Retired);
     std::unique_lock<std::mutex> operation(state_->operation,std::try_to_lock);

@@ -35,12 +35,15 @@ public:
     uint32_t partition_count() const;
     // Complete selected partition files, measured in stored Parquet bytes.
     std::optional<Statistics> statistics() const;
+    bool retired() const noexcept;
     // Refuse new reads immediately. A false return retains unfinished Worker
     // release obligations so the lifecycle owner can retry.
     bool release();
 private:
     friend class NetworkCoordinator;
     friend class master_detail::DiskCacheFill;
+    // Stop serving this exact generation without issuing Worker RPCs.
+    void retire_failed_read() const noexcept;
     struct State;
     std::unique_ptr<State> state_;
 };
