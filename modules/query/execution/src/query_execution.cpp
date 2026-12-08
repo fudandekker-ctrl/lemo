@@ -160,7 +160,8 @@ int32_t QueryExecutionSession::leaf_node_default_parallelism() const {
 }
 namespace {
 SparkPlan::Ptr prepare_native_session_plan(QueryExecutionSession::Ptr session,const SparkPlan::Ptr &plan,
-        const NativeBatchPreparationOptions &options,catalyst::PlanChangeLogSettings logging) {
+        const NativeBatchPreparationOptions &options,catalyst::PlanChangeLogSettings logging,
+        PlanningBorrow<const adaptive::AdaptiveExecutionContext> pruning_context = {}) {
     auto active=session->activate_query();
     if (!active) throw UnsupportedQueryExecutionPath("native subquery preparation requires its actual Session");
     auto access=catalyst::CurrentAccess::get();
@@ -173,7 +174,7 @@ SparkPlan::Ptr prepare_native_session_plan(QueryExecutionSession::Ptr session,co
     const auto conf=session->sql_conf();
     if (conf->dynamic_partition_pruning_enabled() && !conf->exchange_reuse_enabled() &&
             !conf->dynamic_partition_pruning_reuse_broadcast_only()) {
-        const auto dpp=catalyst::NodeFactory<dynamicpruning::PlanDynamicPruningFilters>::make(access,session,true);
+        const auto dpp=catalyst::NodeFactory<dynamicpruning::PlanDynamicPruningFilters>::make(access,session,true,pruning_context);
         input=dpp->apply(plan);
         logger.log_rule(dpp->rule_name(),plan,input);
     }
@@ -812,14 +813,24 @@ QueryExecution::PhysicalPtr QueryExecution::spark_plan() const {
 
     });
 }
-QueryExecution::PhysicalPtr QueryExecution::executed_plan() const {
+QueryExecution::PhysicalPtr QueryExecution::executed_plan(
+        PlanningBorrow<const adaptive::AdaptiveExecutionContext> pruning_context) const {
+    auto access = CurrentAccess::get();
+    if (pruning_context && (pruning_context->query_execution() != local_self<QueryExecution>() ||
+            (execution_preparation_started_ && pruning_context != access.local(executed_pruning_context_))))
+        throw std::invalid_argument("native DPP preparation received a different query Context");
+    if (!execution_preparation_started_) {
+        executed_pruning_context_ = access.member(pruning_context);
+        execution_preparation_started_ = true;
+    }
+    pruning_context = access.local(executed_pruning_context_);
     return lemo::diagnose_compilation("pp.prepare",__FILE__,__LINE__,[&] { return "QueryExecution"; },[&]() -> PhysicalPtr {
     return executed_.get([&] {
         assert_optimized();
         auto plan = execute_phase(c::QueryPlanningTracker::planning, [&] {
             const auto profile = native_batch_profile();
             const auto options = profile->options();
-            if (options) return prepare_native_session_plan(session(),spark_plan()->clone(),*options,log_settings());
+            if (options) return prepare_native_session_plan(session(),spark_plan()->clone(),*options,log_settings(),pruning_context);
             auto rules = preparations();
             auto candidate = spark_plan()->clone();
             return prepare_for_execution(rules, candidate, log_settings());
@@ -858,6 +869,7 @@ void QueryExecution::Trace(cppgc::Visitor *visitor) const {
     native_batch_profile_.Trace(visitor);
     analyzed_.Trace(visitor); command_executed_.Trace(visitor); normalized_.Trace(visitor);
     cached_.Trace(visitor); optimized_.Trace(visitor); spark_.Trace(visitor); executed_.Trace(visitor); rdd_.Trace(visitor);
+    visitor->Trace(executed_pruning_context_);
     PlanningHeapObject::Trace(visitor);
 }
 bool QueryExecution::is_lazy_analysis() const {

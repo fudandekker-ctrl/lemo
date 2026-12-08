@@ -4,6 +4,15 @@
 #include "lemo/cli/native_read_session.hpp"
 #include "lemo/cli/native_job_compilation.hpp"
 
+namespace lemo::catalyst {
+template<> struct NativeQualification<std::shared_ptr<NativeJobStageIds>> {
+    static std::shared_ptr<NativeJobStageIds> prepare(std::shared_ptr<NativeJobStageIds> value) { validate(value); return value; }
+    static void validate(const std::shared_ptr<NativeJobStageIds> &value) {
+        if (!value) throw std::invalid_argument("missing query-local native Stage namespace");
+    }
+};
+} // namespace lemo::catalyst
+
 namespace lemo {
 class NativeSparkPlanRDDBackend;
 class NativePreparedExchangeData;
@@ -35,7 +44,8 @@ class NativeReadPreparedServices final : public NativeAdaptivePlanServices {
     friend struct catalyst::NodeFactory<NativeReadPreparedServices>;
     static GCArgs prepare(execution::PlanningOwnerAccess &, NativeReadSession::Ptr,
         execution::QueryExecution::Ptr, execution::SparkPlan::Ptr,
-        execution::PlanningBorrow<const NativeSparkPlanRDDBackend>, std::shared_ptr<NativeJobStageIds>);
+        execution::PlanningBorrow<const NativeSparkPlanRDDBackend>, std::shared_ptr<NativeJobStageIds>,
+        bool independent_pruning = false);
 public:
     using Ptr = execution::PlanningBorrow<const NativeReadPreparedServices>;
     NativeReadPreparedServices(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept

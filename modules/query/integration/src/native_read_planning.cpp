@@ -39,6 +39,7 @@
 #include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/rdd/thread_context.hpp"
 #include "lemo/execution/experimental_methods.hpp"
+#include "lemo/execution/native_preparations.hpp"
 #include "lemo/execution/columnar/in_memory_table_scan_exec.hpp"
 #include "lemo/catalyst/catalog/catalog_manager.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
@@ -434,6 +435,39 @@ struct PendingCacheInput {
     std::shared_ptr<DiskCacheGeneration> generation;
     e::PlanningRoot<const e::PlanningRDD> rdd;
 };
+class PrepareIndependentPruningSubquery final : public c::Rule<e::SparkPlan> {
+    using Context = e::adaptive::AdaptiveExecutionContext;
+    using GCArgs = std::tuple<cppgc::Member<const Context>,
+        c::QualifiedNative<std::shared_ptr<NativeJobStageIds>>>;
+    friend struct c::NodeFactory<PrepareIndependentPruningSubquery>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, Context::Ptr context,
+            std::shared_ptr<NativeJobStageIds> ids) {
+        return {access.member(context), c::qualify_native(std::move(ids))};
+    }
+public:
+    PrepareIndependentPruningSubquery(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, "lemo.PrepareIndependentPruningSubquery"), fields_(std::move(args)) {}
+    Ptr apply(const Ptr &plan) const override {
+        auto access = e::CurrentAccess::get();
+        const auto context = access.local(fields_.get<0>());
+        const auto session = access.cast<const NativeReadSession>(context->session());
+        const auto backend = access.cast<const NativeSparkPlanRDDBackend>(session->native_rdd_backend());
+        const auto options = session->native_batch_preparation_options();
+        require_range(backend && options, "independent DPP requires native batch preparation");
+        const auto prepared = e::prepare_native_batch_plan(plan, *options, {});
+        const auto services = c::NodeFactory<NativeReadPreparedServices>::make(
+            access, session, context->query_execution(), prepared, backend, fields_.get<1>().get(), true);
+        const auto ids = c::NodeFactory<e::adaptive::QueryStageIdGenerator>::make(access);
+        return NativeAdaptiveSparkPlanExec::create(access, prepared, context, ids, {}, services, false, true);
+    }
+    void Trace(cppgc::Visitor *visitor) const override {
+        Rule::Trace(visitor);
+        fields_.Trace(visitor);
+    }
+private:
+    c::PlanningFields<cppgc::Member<const Context>,
+        c::QualifiedNative<std::shared_ptr<NativeJobStageIds>>> fields_;
+};
 // Explicit managed continuation. Sampling execution happens only after the
 // owner callback returns; the execution thread retains this one Root while
 // Jobs run, rather than blocking the planning owner or retaining Borrows.
@@ -469,13 +503,21 @@ public:
         auto active=this->session()->activate_query();
         StartupTrace timing("master", "spark_read.prepare_next");
         const bool preparation_available = preparation_aqe_ && stage_ids && conf.adaptive_execution_enabled();
+        const bool independent_pruning = preparation_available && conf.dynamic_partition_pruning_enabled() &&
+            !conf.exchange_reuse_enabled() && !conf.dynamic_partition_pruning_reuse_broadcast_only();
         if (preparation_available && !adaptive_context_) {
-            adaptive_context_ = access.member(c::NodeFactory<e::adaptive::AdaptiveExecutionContext>::make(
-                access, this->session(), query()));
+            const auto context = c::NodeFactory<e::adaptive::AdaptiveExecutionContext>::make(
+                access, this->session(), query());
+            adaptive_context_ = access.member(context);
+            if (independent_pruning) {
+                const auto rule = c::NodeFactory<PrepareIndependentPruningSubquery>::make(access, context, stage_ids);
+                this->session()->bind_adaptive_subquery_preparation(context, rule);
+            }
         }
         auto plan=[&] {
             StartupTrace timing("master", "spark_read.executed_plan");
-            return query()->executed_plan();
+            return query()->executed_plan(independent_pruning ? access.local(adaptive_context_) :
+                e::adaptive::AdaptiveExecutionContext::Ptr{});
         }();
         const bool preparation_eligible = !controller_ && preparation_available &&
             supports_native_read_preparation_aqe(plan,this->session()->cache_runtime(),conf.adaptive_force_apply());
@@ -681,9 +723,16 @@ public:
     void complete_subquery(e::PlanningOwnerAccess &access,std::shared_ptr<const NativeLocalRelationData> rows) const {
         auto subquery=access.local(std::get<8>(fields_.get<0>()));
         require_range(bool(subquery) && bool(std::get<9>(fields_.get<0>())),"subquery completion has no actual pending action");
-        if (const auto adaptive = access.local(subquery_controller_))
+        const auto adaptive = access.local(subquery_controller_);
+        if (adaptive)
             require_range(adaptive->is_final_plan(), "adaptive subquery Result action has not finished");
+        const auto key_count = rows->row_count();
         backend()->install_subquery_result(subquery,collected_native_subquery_result(std::move(rows)));
+        if (adaptive) capture_log([&] {
+            LogRecord record("master", "native_read", "INFO", "independent_dpp_keys_published");
+            record.field("keys", int64_t(key_count));
+            emit_log(std::clog, std::move(record));
+        });
         subquery_controller_ = nullptr;
         std::get<8>(fields_.get<0>())=nullptr;std::get<9>(fields_.get<0>())=nullptr;
     }

@@ -31,6 +31,7 @@
 #include "lemo/native_planning/catalyst_set_operations.hpp"
 #include "lemo/execution/spark_optimizer.hpp"
 #include "lemo/execution/adaptive/adaptive_rules_holder.hpp"
+#include "lemo/execution/adaptive/adaptive_execution_context.hpp"
 #include "lemo/execution/adaptive/aqe_optimizer.hpp"
 #include "lemo/catalyst/catalog/catalog_manager.hpp"
 #include "lemo/catalyst/analysis/analyzer_resolution_services.hpp"
@@ -349,8 +350,26 @@ private:
     std::optional<c::PlanningSQLConfWarningScope> warning_scope_;
 };
 } // namespace
+void NativeReadSession::bind_adaptive_subquery_preparation(
+        e::adaptive::AdaptiveExecutionContext::Ptr context,
+        e::PlanningBorrow<const c::Rule<e::SparkPlan>> rule) const {
+    auto access = e::CurrentAccess::get();
+    if (!context || context->session() != local_self<NativeReadSession>() || !rule)
+        throw e::UnsupportedQueryExecutionPath("native adaptive subquery preparation requires its query Session");
+    subquery_context_ = access.member(context);
+    subquery_preparation_ = access.member(rule);
+}
+e::QueryExecution::PhysicalRules NativeReadSession::adaptive_subquery_preparations(
+        e::adaptive::AdaptiveExecutionContext::Ptr context) const {
+    auto access = e::CurrentAccess::get();
+    if (!context || context != access.local(subquery_context_) || !subquery_preparation_)
+        throw e::UnsupportedQueryExecutionPath("native adaptive subquery preparation has no matching query Context");
+    return {access.local(subquery_preparation_)};
+}
 void NativeReadSession::Trace(cppgc::Visitor *visitor) const {
     fields_.Trace(visitor); QueryExecutionSession::Trace(visitor);
+    visitor->Trace(subquery_context_);
+    visitor->Trace(subquery_preparation_);
 }
 NativeReadSessionOptions::Stored NativeReadSessionOptions::store(e::PlanningOwnerAccess &access) const {
     return {e::SparkPlannerSettings::store(access, planner), e::NativeBatchPreparationOptions::store(access, preparations), c::FieldCodec<e::QueryExecutionSession::LogicalRules>::store(access, normalization_rules),

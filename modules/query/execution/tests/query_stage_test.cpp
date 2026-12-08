@@ -1,4 +1,6 @@
 #include "lemo/execution/adaptive/plan_adaptive_dynamic_pruning_filters.hpp"
+#include "lemo/execution/dynamicpruning/plan_dynamic_pruning_filters.hpp"
+#include "lemo/catalyst/expressions/dynamic_pruning_subquery.hpp"
 #include "lemo/execution/columnar/in_memory_table_scan_exec.hpp"
 #include "lemo/execution/subquery_exec.hpp"
 #include "lemo/execution/sort_exec.hpp"
@@ -1208,7 +1210,8 @@ void adaptive_insertion_and_helpers() {
 
 void adaptive_dpp_planning() {
     lemo::test::initialize_planner_conf();
-    auto k = attribute(), probe_key = attribute();
+    auto k = make<c::AttributeReference>("key", duckdb::LogicalType::BIGINT);
+    auto probe_key = make<c::AttributeReference>("probe_key", duckdb::LogicalType::BIGINT);
     auto logical = make<c::LocalRelation>(Attributes{k});
     auto build = make<Input>(Attributes{k}); build->set_logical_link(logical);
     auto probe = make<Input>(Attributes{probe_key});
@@ -1251,6 +1254,20 @@ void adaptive_dpp_planning() {
         aggregate->grouping_expressions().size() == 1 && aggregate->aggregate_expressions().size() == 1 &&
         cast<e::aggregate::SortAggregateExec>(standalone->input_plan()),
         "independent DPP uses normal AQE insertion for a real grouped aggregate with the shared context");
+    const auto logical_pruning = make<c::DynamicPruningSubquery>(
+        probe_key, logical, Expressions{k}, std::vector<int32_t>{0}, false, c::ExprId(402));
+    const auto native_input = make<e::FilterExec>(logical_pruning, probe);
+    const auto native_rule = make<e::dynamicpruning::PlanDynamicPruningFilters>(session, true, context);
+    const auto native_filter = cast<e::FilterExec>(native_rule->apply(native_input));
+    const auto native_in = cast<e::InSubqueryExec>(
+        cast<c::DynamicPruningExpression>(native_filter->condition())->child());
+    const auto native_subquery = native_in ? cast<e::SubqueryExec>(native_in->plan()) : nullptr;
+    const auto native_controller = native_subquery ? cast<AssemblyPlan>(native_subquery->child()) : nullptr;
+    check(native_controller && native_controller->context() == context && !native_subquery->max_num_rows() &&
+        native_in->is_dynamic_pruning() && native_in->expr_id() == c::ExprId(402) && !native_in->values(),
+        "native DPP preparation preserves the query Context and defers complete key collection");
+    session->configuration()->set_conf_string("spark.sql.optimizer.dynamicPartitionPruning.enabled", "false");
+    check(native_rule->apply(native_input) == native_input, "native DPP preparation honors the SQL switch");
     rejects([&] { broadcast->execute_collect(); });
     rejects([&] { ordinary->execute_collect(); });
     check(build->rows == 0 && build->columns == 0 && probe->rows == 0, "DPP planning does not execute or collect data");

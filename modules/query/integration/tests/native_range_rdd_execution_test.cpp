@@ -627,6 +627,7 @@ public:
     DeliveredQueryResult run_job(CompiledQuery query) override {
         if (query.subquery_preparation) {
             ++subquery_calls;
+            if (query.native_job && query.native_job->source_plan_selected) ++adaptive_subquery_calls;
             check(query.subquery_preparation->matches(query.validation,query.result_stage),
                 "prepared scalar lost its validated native action");
             auto &coordinator = create(true);
@@ -729,6 +730,7 @@ public:
     const auto &result_attempts() const { return jobs_.back()->attempts(); }
     std::shared_ptr<const Materialization> round_robin_output;
     size_t prefix_calls=0,proof_checks=0,gather_calls=0,pair_reads=0,subquery_calls=0;
+    size_t adaptive_subquery_calls = 0;
     std::vector<size_t> hash_map_widths;
     std::vector<size_t> sample_widths;
     std::set<std::pair<uint32_t,uint32_t>> prefix_tasks;
@@ -806,7 +808,8 @@ void prepared_independent_dpp(const Directory &directory, const std::vector<Endp
             auto prepared=prepare_native_read_query(query,4,options,true,true,false,broadcast_only);
             prepared.conf->set_conf_string("spark.sql.adaptive.autoBroadcastJoinThreshold","-1");
             NativeReadPlanningApplication app(NativePlanningRuntime::create_native_safe(),
-                NativeSparkContext::create_native_safe(native_read_stack_call_site_capture()));
+                NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+                    NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{})));
             auto configure=[&](e::PlanningOwnerAccess &access) {
                 auto result=prepared.configure(access);
                 if (!broadcast_only)
@@ -819,6 +822,8 @@ void prepared_independent_dpp(const Directory &directory, const std::vector<Endp
                 prepared.identity,prepared.session,[]{},block.output_schema,&jobs);
             check(jobs.subquery_calls==(broadcast_only?0u:1u),
                 "the independent DPP case must run exactly one real preparation Result");
+            check(jobs.adaptive_subquery_calls == size_t(!broadcast_only && !integer),
+                "the BIGINT DPP case requires its source-selected AQE Result action");
             std::set<std::string> selected;
             for (const auto &stage : compiled.query.stages) for (const auto &task : stage.tasks)
                 for (const auto &input : task.inputs) if (!input.uri.empty()) selected.insert(p::fixed_source_uri(input.uri));

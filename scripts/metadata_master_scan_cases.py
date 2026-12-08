@@ -287,6 +287,37 @@ def join_partition_cases(root, log, query, reads_drained, metadata_uri, enabled)
             assert observed.intersection(paths) == expected_paths, (sql, enabled, observed, expected_paths)
 
 
+def independent_partition_case(root, log, query, reads_drained, metadata_uri, enabled):
+    sql = ('SELECT p.part_key, p.v FROM prune.events p JOIN prune.dpp_keys i '
+           'ON p.part_key = i.k WHERE i.keep = 1')
+    files = {task.file.file_path.removeprefix('file://'): task.file.partition[0]
+             for task in StaticTable.from_metadata(metadata_uri).scan().plan_files()}
+    assert len(files) == 3, files
+    worker_offsets = {path: path.stat().st_size for path in root.glob('worker-*.log')}
+    offset = log.stat().st_size
+    rows = Counter(map(tuple, query(sql)))
+    reads_drained()
+    master_events = trace_events(log, offset)
+    published = [event for event in master_events if event.get('event') == 'independent_dpp_keys_published']
+    assert not any(event.get('event') == 'iceberg_partition_pruning' and
+                   event.get('source') == 'managed:prune:events' and event.get('phase') == 'dispatch'
+                   for event in master_events), (sql, master_events)
+    expected_paths = {path for path, key in files.items() if not enabled or key == 2}
+    deadline = time.monotonic() + 3
+    while True:
+        observed = {event['path'].removeprefix('file://')
+                    for path, offset in worker_offsets.items() for event in trace_events(path, offset)
+                    if event.get('event') == 'managed_parquet_footer'}
+        observed &= files.keys()
+        if expected_paths.issubset(observed) or time.monotonic() >= deadline:
+            break
+        time.sleep(.02)
+    assert rows == Counter({('2', '2'): 1}), (sql, rows)
+    assert observed == expected_paths, (sql, enabled, observed, expected_paths)
+    assert len(published) == int(enabled) and (not enabled or published[0]['keys'] == 1), (sql, published)
+    return rows, observed
+
+
 def q55(root, previous, dataset, client, query, reads_drained, location, faults):
     mode = os.environ['LEMO_ICEBERG_PRUNING_BENCHMARK']
     layout = json.loads((previous / 'store-sales-layout.json').read_text())

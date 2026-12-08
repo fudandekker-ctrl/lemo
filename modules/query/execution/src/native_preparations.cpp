@@ -46,6 +46,9 @@
 #include "lemo/execution/window/window_exec.hpp"
 #include "lemo/execution/window/window_group_limit_exec.hpp"
 #include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
+#include "lemo/execution/adaptive/adaptive_spark_plan_exec.hpp"
+#include "lemo/execution/in_subquery_exec.hpp"
+#include "lemo/catalyst/expressions/dynamic_pruning.hpp"
 #include "lemo/catalyst/optimizer/infer_window_group_limit.hpp"
 #include "lemo/catalyst/expressions/ranking_window_functions.hpp"
 #include "lemo/catalyst/expressions/nth_value.hpp"
@@ -518,6 +521,7 @@ void validate_native_batch_preparation_input(const SparkPlan::Ptr &plan,
         if (const auto logical = access.cast<const c::LogicalPlan>(tree);
                 logical && logical->is_streaming())
             throw UnsupportedNativePreparation("streaming logical input is outside the batch preparation domain");
+        std::unordered_set<const c::AnyTreeNode *> prepared_scan_subqueries;
         if (auto node = access.cast<const SparkPlan>(tree)) {
             if (access.cast<const PlanLater>(node))
                 throw UnsupportedNativePreparation("PlanLater must be resolved by the Planner");
@@ -560,11 +564,20 @@ void validate_native_batch_preparation_input(const SparkPlan::Ptr &plan,
                                     (key->data_type()==duckdb::LogicalType::INTEGER || key->data_type()==duckdb::LogicalType::BIGINT) &&
                                     subquery->output().front()->data_type()==key->data_type() &&
                                     std::any_of(output.begin(),output.end(),[&](const auto &column) {
-                                        return column->fast_equals(*key);
+                                        return column->expr_id() == key->expr_id() &&
+                                            column->name() == key->name() &&
+                                            column->data_type() == key->data_type();
                                     })) {
-                                qualified_pruning_subqueries.insert(&*subquery);
                                 visit(key);
-                                visit(subquery);
+                                if (const auto child = access.cast<const adaptive::AdaptiveSparkPlanExec>(subquery->child())) {
+                                    if (key->data_type() != duckdb::LogicalType::BIGINT ||
+                                            child->context()->session() != QueryExecutionSession::active_session())
+                                        throw UnsupportedNativePreparation("independent DPP has a foreign native key preparation");
+                                    prepared_scan_subqueries.insert(&*subquery);
+                                } else {
+                                    qualified_pruning_subqueries.insert(&*subquery);
+                                    visit(subquery);
+                                }
                                 continue;
                             }
                         }
@@ -583,8 +596,10 @@ void validate_native_batch_preparation_input(const SparkPlan::Ptr &plan,
             for (const auto &expression : logical->expressions()) visit(expression);
         // Ordinary foreach does not visit inner children (including expression
         // subplans). Preflight must not hide unsupported work in those fields.
-        for (const auto &child : tree->inner_children()) visit(child);
-        for (const auto &child : tree->display_children()) visit(child);
+        for (const auto &child : tree->inner_children())
+            if (!prepared_scan_subqueries.count(&*child)) visit(child);
+        for (const auto &child : tree->display_children())
+            if (!prepared_scan_subqueries.count(&*child)) visit(child);
     };
     visit(plan);
 }

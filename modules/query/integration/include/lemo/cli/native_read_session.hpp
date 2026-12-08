@@ -34,6 +34,11 @@ public:
         catalyst::QueryPlanningTracker::Ptr = {}) const;
     execution::QueryExecution::Ptr execute_plan(LogicalPtr, execution::CommandExecutionMode) const override;
     static Ptr active_session();
+    void bind_adaptive_subquery_preparation(
+        execution::PlanningBorrow<const execution::adaptive::AdaptiveExecutionContext>,
+        execution::PlanningBorrow<const catalyst::Rule<execution::SparkPlan>>) const;
+    execution::QueryExecution::PhysicalRules adaptive_subquery_preparations(
+        execution::PlanningBorrow<const execution::adaptive::AdaptiveExecutionContext>) const override;
     Ptr cache_session_with_configs_off(const std::vector<std::string> &) const;
     // Application opt-in authenticates the actual native Hash graph and Result
     // consumer, without requiring a terminal grouped Final aggregate.
@@ -91,6 +96,8 @@ public:
     NativeReadSession(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : QueryExecutionSession(access), fields_(std::move(args)) {}
 private:
+    mutable cppgc::Member<const execution::adaptive::AdaptiveExecutionContext> subquery_context_;
+    mutable cppgc::Member<const catalyst::Rule<execution::SparkPlan>> subquery_preparation_;
     catalyst::PlanningFields<catalyst::QualifiedNative<NativeReadConnectionAttachment>,
         cppgc::Member<const catalyst::CatalogManager>, cppgc::Member<const catalyst::HintErrorHandler>,
         catalyst::QualifiedNative<NativeReadSQLConfAttachment>, cppgc::Member<const sql::ExperimentalMethods>,

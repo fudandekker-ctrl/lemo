@@ -154,7 +154,7 @@ public:
     LogicalPtr with_cached_data() const;
     LogicalPtr optimized_plan() const;
     PhysicalPtr spark_plan() const;
-    PhysicalPtr executed_plan() const;
+    PhysicalPtr executed_plan(PlanningBorrow<const adaptive::AdaptiveExecutionContext> = {}) const;
     PlanningRDD::Ptr to_rdd() const;
     void assert_analyzed() const;
     void assert_supported() const;
@@ -227,6 +227,8 @@ private:
     mutable catalyst::PlanningStageState<NativeBatchProfile> native_batch_profile_;
     mutable catalyst::PlanningStageState<catalyst::LogicalPlan> analyzed_, command_executed_, normalized_, cached_, optimized_;
     mutable catalyst::PlanningStageState<SparkPlan> spark_, executed_;
+    mutable bool execution_preparation_started_ = false;
+    mutable cppgc::Member<const adaptive::AdaptiveExecutionContext> executed_pruning_context_;
     mutable catalyst::PlanningStageState<PlanningRDD> rdd_;
 };
 } // namespace lemo::execution

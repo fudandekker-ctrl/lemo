@@ -30,6 +30,7 @@
 #include "lemo/master/coordinator.hpp"
 #include "lemo/master/disk_cache_generation.hpp"
 #include "lemo/execution/columnar/in_memory_table_scan_exec.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include <algorithm>
 #include <mutex>
 #include "lemo/common/log_record.hpp"
@@ -324,12 +325,6 @@ template<> struct NativeQualification<std::shared_ptr<NativePreparedExchangeData
         if (!NativePreparedExchangeData::is_issued(value)) throw std::invalid_argument("foreign prepared action value");
     }
 };
-template<> struct NativeQualification<std::shared_ptr<NativeJobStageIds>> {
-    static std::shared_ptr<NativeJobStageIds> prepare(std::shared_ptr<NativeJobStageIds> value) { validate(value); return value; }
-    static void validate(const std::shared_ptr<NativeJobStageIds> &value) {
-        if (!value) throw std::invalid_argument("missing query-local native Stage namespace");
-    }
-};
 } // namespace lemo::catalyst
 
 namespace lemo {
@@ -505,13 +500,41 @@ public:
 } // namespace lemo
 
 namespace lemo {
+namespace {
+bool supports_independent_pruning_keys(e::SparkPlan::Ptr plan) {
+    auto access = e::CurrentAccess::get();
+    const auto group = access.cast<const c::Aggregate>(plan->logical_link());
+    if (!group || group->grouping_expressions().size() != 1 || group->aggregate_expressions().size() != 1 ||
+            plan->output().size() != 1 || plan->output().front()->data_type() != duckdb::LogicalType::BIGINT)
+        return false;
+    const auto key = group->grouping_expressions().front();
+    const auto alias = access.cast<const c::Alias>(group->aggregate_expressions().front());
+    const auto grouping_alias = access.cast<const c::Alias>(key);
+    if (!alias || !alias->child()->semantic_equals(*(grouping_alias ? grouping_alias->child() : key)))
+        return false;
+    size_t exchanges = 0;
+    bool unsupported = plan->exists([&](const auto &node) {
+        if (!access.cast<const e::exchange::Exchange>(node)) return false;
+        ++exchanges;
+        const auto shuffle = access.cast<const e::exchange::ShuffleExchangeExec>(node);
+        return !shuffle || (!access.cast<const c::HashPartitioning>(shuffle->output_partitioning()) &&
+            !access.cast<const c::SinglePartition>(shuffle->output_partitioning()));
+    });
+    return !unsupported && exchanges <= 1;
+}
+}
 NativeReadPreparedServices::GCArgs NativeReadPreparedServices::prepare(e::PlanningOwnerAccess &access,
         NativeReadSession::Ptr session, e::QueryExecution::Ptr query, e::SparkPlan::Ptr plan,
-        e::PlanningBorrow<const NativeSparkPlanRDDBackend> backend, std::shared_ptr<NativeJobStageIds> ids) {
-    require_prepared(session && query && plan &&
-        supports_native_read_preparation_aqe(plan,session->cache_runtime(),
-            session->sql_conf()->adaptive_force_apply()),
-        "query is outside the prepared AQE domain");
+        e::PlanningBorrow<const NativeSparkPlanRDDBackend> backend, std::shared_ptr<NativeJobStageIds> ids,
+        bool independent_pruning) {
+    require_prepared(session && query && plan && ids, "prepared AQE requires its query and Stage namespace");
+    if (independent_pruning) {
+        if (!supports_independent_pruning_keys(plan))
+            throw e::UnsupportedQueryExecutionPath("independent pruning requires a single native BIGINT grouping key");
+    } else {
+        require_prepared(supports_native_read_preparation_aqe(plan,session->cache_runtime(),
+            session->sql_conf()->adaptive_force_apply()), "query is outside the prepared AQE domain");
+    }
     return {access.member(c::NodeFactory<State>::make(access, session, query, plan, backend, std::move(ids)))};
 }
 std::string NativeReadPreparedServices::execution_query() const { return e::CurrentAccess::get().local(state_)->execution_query_; }

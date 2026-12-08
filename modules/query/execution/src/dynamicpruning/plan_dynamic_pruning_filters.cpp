@@ -21,6 +21,8 @@
 #include "lemo/execution/exchange/broadcast_exchange_exec.hpp"
 #include "lemo/execution/subquery_exec.hpp"
 #include "lemo/execution/in_subquery_exec.hpp"
+#include "lemo/execution/native_preparations.hpp"
+#include "lemo/execution/adaptive/adaptive_spark_plan_exec.hpp"
 #include "lemo/catalyst/expressions/bound_attribute.hpp"
 #include "lemo/catalyst/expressions/dynamic_pruning_subquery.hpp"
 #include "lemo/catalyst/expressions/in_subquery.hpp"
@@ -45,9 +47,10 @@ PlanDynamicPruningFilters::Ptr PlanDynamicPruningFilters::apply(const Ptr &plan)
         if (!active) throw UnsupportedQueryExecutionPath("DPP Session activation unavailable");
         auto planner = session()->planner();
         if (!planner) throw UnsupportedQueryExecutionPath("DPP planner unavailable");
-        const auto physical = QueryExecution::create_spark_plan(*planner, pruning->build_plan());
         const auto keys = pruning->build_keys();
-        const bool reuse = conf()->exchange_reuse_enabled() && !keys.empty() && plan->exists([&](const Ptr &node) {
+        const auto physical = conf()->exchange_reuse_enabled() && !keys.empty() ?
+            QueryExecution::create_spark_plan(*planner, pruning->build_plan()) : SparkPlan::Ptr{};
+        const bool reuse = physical && plan->exists([&](const Ptr &node) {
             auto join = access.cast<const joins::BroadcastHashJoinExec>(node);
             if (!join) return false;
             const auto build = join->build_side() == c::BuildLeft ? join->left() : join->right();
@@ -66,9 +69,11 @@ PlanDynamicPruningFilters::Ptr PlanDynamicPruningFilters::apply(const Ptr &plan)
                 session()->in_subquery_runtime());
             return c::NodeFactory<c::DynamicPruningExpression>::make(access, in);
         }
-        if (pruning->only_in_broadcast())
+        if (pruning->only_in_broadcast()) {
+            if (context_) return c::Literal::true_literal();
             return c::NodeFactory<c::DynamicPruningExpression>::make(access,
                 c::NodeFactory<c::Literal>::make(access, duckdb::Value::BOOLEAN(true)));
+        }
         c::Expression::Children groups;
         c::Aggregate::AggregateList outputs;
         for (auto index : pruning->broadcast_key_indices()) {
@@ -77,6 +82,26 @@ PlanDynamicPruningFilters::Ptr PlanDynamicPruningFilters::apply(const Ptr &plan)
             groups.push_back(alias); outputs.push_back(alias);
         }
         const auto aggregate = c::NodeFactory<c::Aggregate>::make(access, groups, outputs, pruning->build_plan());
+        if (const auto context = access.local(context_); context &&
+                pruning->pruning_key()->data_type() == duckdb::LogicalType::BIGINT) {
+            SparkPlan::Ptr prepared;
+            try {
+                prepared = QueryExecution::prepare_executed_plan(session(), aggregate, context);
+            } catch (const UnsupportedQueryExecutionPath &) {
+                return c::Literal::true_literal();
+            } catch (const UnsupportedNativePreparation &) {
+                return c::Literal::true_literal();
+            }
+            const auto adaptive = access.cast<const adaptive::AdaptiveSparkPlanExec>(prepared);
+            if (!adaptive || adaptive->context() != context)
+                throw std::logic_error("independent DPP changed its adaptive Context");
+            const auto values = c::NodeFactory<SubqueryExec>::make(access,
+                "dynamicpruning#" + std::to_string(pruning->expr_id().id), adaptive);
+            if (const auto backend = session()->native_rdd_backend()) values->bind_rdd_backend(backend);
+            const auto in = c::NodeFactory<InSubqueryExec>::make(access, pruning->child(), values,
+                pruning->expr_id(), session()->in_subquery_runtime());
+            return c::NodeFactory<c::DynamicPruningExpression>::make(access, in);
+        }
         if (prepare_native_independent_) {
             const auto executed = QueryExecution::prepare_executed_plan(session(), aggregate);
             const auto values = c::NodeFactory<SubqueryExec>::make(access,
