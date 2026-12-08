@@ -25,6 +25,20 @@ bool selective(PartitionPruning::Ptr plan) {
 bool has_pruning_filter(PartitionPruning::Ptr plan) {
     return !plan->is_streaming() && selective(plan);
 }
+c::BigInt pruning_scan_bytes(PartitionPruning::Ptr plan, const c::StatisticsOptions &options, bool native_independent) {
+    const auto &stats = plan->stats(options);
+    if (native_independent && stats.size_in_bytes == c::BigInt(options.default_size_in_bytes)) {
+        auto access = c::CurrentAccess::get();
+        const auto relation = access.cast<const c::DataSourceV2ScanRelation>(plan);
+        const auto scan = relation ? access.cast<const c::SupportsRuntimeV2Filtering>(relation->scan()) :
+            c::PlanningBorrow<const c::SupportsRuntimeV2Filtering>{};
+        if (scan) {
+            if (const auto rows = scan->runtime_filter_cost_row_count())
+                return c::EstimationUtils::get_output_size(relation->output(), c::BigInt(*rows), stats.attribute_stats);
+        }
+    }
+    return stats.size_in_bytes;
+}
 std::optional<c::BigInt> distinct_count(c::AttributePtr attribute,PartitionPruning::Ptr plan,const c::StatisticsOptions &options) {
     const auto column = plan->stats(options).attribute_stats.get(*attribute);
     return column ? column->distinct_count : std::optional<c::BigInt>{};
@@ -116,12 +130,16 @@ bool PartitionPruning::pruning_has_benefit(c::Expression::Ptr partition_expressi
             if (a > b) ratio = 1.0 - b / a;
         }
     }
-    const double bytes = ratio * partition_plan->stats(statistics()).size_in_bytes.convert_to<float>();
+    const bool native_independent = !conf()->exchange_reuse_enabled() &&
+        !conf()->dynamic_partition_pruning_reuse_broadcast_only();
+    const double bytes = ratio * pruning_scan_bytes(partition_plan, statistics(), native_independent).convert_to<float>();
     return bytes > calculate_plan_overhead(other_plan);
 }
 float PartitionPruning::calculate_plan_overhead(Ptr plan) const {
     c::BigInt scan_bytes = 0;
     double cached_bytes = 0;
+    const bool native_independent = !conf()->exchange_reuse_enabled() &&
+        !conf()->dynamic_partition_pruning_reuse_broadcast_only();
     std::function<void(Ptr)> visit = [&](Ptr node) {
         if (!node->children().empty()) {
             for (auto child : node->children()) visit(child);
@@ -138,7 +156,7 @@ float PartitionPruning::calculate_plan_overhead(Ptr plan) const {
                 throw std::logic_error("DPP cache overhead requires source disk or memory storage");
             }
         } else {
-            scan_bytes += node->stats(statistics()).size_in_bytes;
+            scan_bytes += pruning_scan_bytes(node, statistics(), native_independent);
         }
     };
     visit(plan);

@@ -21,20 +21,21 @@
 #include "lemo/execution/query_execution.hpp"
 namespace lemo::execution::dynamicpruning {
 class PlanDynamicPruningFilters final : public catalyst::Rule<SparkPlan> {
-    using GCArgs = std::tuple<cppgc::Member<const QueryExecutionSession>>;
+    using GCArgs = std::tuple<cppgc::Member<const QueryExecutionSession>, bool>;
     friend struct catalyst::NodeFactory<PlanDynamicPruningFilters>;
-    static GCArgs prepare(PlanningOwnerAccess &access, QueryExecutionSession::Ptr session) {
+    static GCArgs prepare(PlanningOwnerAccess &access, QueryExecutionSession::Ptr session, bool prepare_native_independent = false) {
         if (!session) throw std::invalid_argument("DPP requires its actual Session");
-        return {access.member(session)};
+        return {access.member(session), prepare_native_independent};
     }
 public:
     PlanDynamicPruningFilters(PlanningOwnerAccess &access, GCArgs &&args) noexcept
-        : Rule(access, "org.apache.spark.sql.execution.dynamicpruning.PlanDynamicPruningFilters"), session_(std::get<0>(args)) {}
+        : Rule(access, "org.apache.spark.sql.execution.dynamicpruning.PlanDynamicPruningFilters"), session_(std::get<0>(args)), prepare_native_independent_(std::get<1>(args)) {}
     sql::internal::SQLConf::Ptr conf() const override;
     Ptr apply(const Ptr &) const override;
     void Trace(cppgc::Visitor *visitor) const override { Rule::Trace(visitor); visitor->Trace(session_); }
 private:
     QueryExecutionSession::Ptr session() const { return catalyst::CurrentAccess::get().local(session_); }
     cppgc::Member<const QueryExecutionSession> session_;
+    bool prepare_native_independent_;
 };
 } // namespace lemo::execution::dynamicpruning

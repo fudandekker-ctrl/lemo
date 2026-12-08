@@ -34,6 +34,7 @@
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/catalyst_query.hpp"
 #include "lemo/native_planning/fixed_scan.hpp"
+#include "lemo/plan/source_inputs.hpp"
 #include "lemo/native_planning/catalyst_local_relation.hpp"
 #include "lemo/duckdb/local_relation_data.hpp"
 #include "lemo/duckdb/types.hpp"
@@ -764,6 +765,71 @@ void reused_output_nullability() {
         }
     });
     host.collect();host.close();
+}
+void prepared_independent_dpp(const Directory &directory, const std::vector<Endpoint> &workers) {
+    d::DuckDB db;
+    d::Connection oracle(db);
+    for (const bool integer : {false, true}) {
+        const std::string suffix=integer?"integer":"bigint";
+        const auto first=directory.path/("dpp-"+suffix+"-match.parquet");
+        const auto second=directory.path/("dpp-"+suffix+"-miss.parquet");
+        const auto build=directory.path/("dpp-"+suffix+"-build.parquet");
+        const auto write=[&](const fs::path &path,const std::string &source) {
+            check(!oracle.Query("COPY ("+source+") TO "+sql_string(path.string())+" (FORMAT PARQUET)")->HasError(),
+                "cannot create independent DPP input");
+        };
+        write(first,"SELECT 1::"+suffix+" AS key, range AS value FROM range(256)");
+        write(second,"SELECT 2::"+suffix+" AS key, range AS value FROM range(256)");
+        write(build,"SELECT * FROM (VALUES (1::"+suffix+",1::BIGINT),(2,0)) AS data(key,marker)");
+        auto probe=discover_parquet_table({first,second});
+        const auto dimension=discover_parquet_table({build});
+        probe.snapshot=SourceSnapshot{"dpp-"+suffix,1,"file:///test/dpp-"+suffix+".metadata.json",1};
+        probe.statistics=TableStatistics{512};
+        auto fixed_dimension=dimension;
+        fixed_dimension.statistics=TableStatistics{2};
+        auto query=test::scan_query_fixture("probe",probe);
+        query.relational->relations.push_back({2,"dimension","dimension",TableDefinition({},dimension.schema)});
+        auto &block=query.native_blocks.front();
+        block.inputs.push_back({2,0,"dimension",dimension.schema});
+        block.joins.push_back({2,0,0,NativeJoinKind::Inner,{}});
+        block.joins.push_back({0,1,2,NativeJoinKind::Inner,comparison_expression("=",
+            test::query_column(query,1,"key"),test::query_column(query,2,"key"))});
+        block.join_root=3;
+        block.filter=comparison_expression("=",test::query_column(query,2,"marker"),integer_expression(1));
+        test::query_outputs(query,{{"value",test::query_column(query,1,"value")}});
+        const auto expected=values(oracle,"SELECT p.value FROM read_parquet(["+
+            sql_string(first.string())+","+sql_string(second.string())+"]) p JOIN read_parquet("+
+            sql_string(build.string())+") b USING (key) WHERE b.marker=1 ORDER BY p.value");
+        for (const bool broadcast_only : {true,false}) {
+            NativePlanningOptions options;
+            options.auto_broadcast=false;
+            auto prepared=prepare_native_read_query(query,4,options,true,true,false,broadcast_only);
+            prepared.conf->set_conf_string("spark.sql.adaptive.autoBroadcastJoinThreshold","-1");
+            NativeReadPlanningApplication app(NativePlanningRuntime::create_native_safe(),
+                NativeSparkContext::create_native_safe(native_read_stack_call_site_capture()));
+            auto configure=[&](e::PlanningOwnerAccess &access) {
+                auto result=prepared.configure(access);
+                if (!broadcast_only)
+                    result.fixed_partition_values.emplace("probe",NativeFixedPartitionValues{probe.schema.front().id,*probe.snapshot,
+                        {{p::fixed_source_uri(first.string()),1},{p::fixed_source_uri(second.string()),2}}});
+                return result;
+            };
+            PreparedJobs jobs(directory.path/("dpp-"+suffix+(broadcast_only?"-baseline":"-enabled")),workers);
+            auto compiled=app.compile(query,{{"probe",probe},{"dimension",fixed_dimension}},prepared.conf,configure,
+                prepared.identity,prepared.session,[]{},block.output_schema,&jobs);
+            check(jobs.subquery_calls==(broadcast_only?0u:1u),
+                "the independent DPP case must run exactly one real preparation Result");
+            std::set<std::string> selected;
+            for (const auto &stage : compiled.query.stages) for (const auto &task : stage.tasks)
+                for (const auto &input : task.inputs) if (!input.uri.empty()) selected.insert(p::fixed_source_uri(input.uri));
+            check(selected.count(p::fixed_source_uri(first.string())) &&
+                selected.count(p::fixed_source_uri(second.string()))==size_t(broadcast_only),
+                "only independent DPP may exclude the nonmatching fixed-source file");
+            const auto result=jobs.result(std::move(compiled.query));
+            check(values(oracle,"SELECT * FROM read_parquet("+sql_string(result.artifact.string())+") ORDER BY value")==expected,
+                "independent DPP changed the result bag");
+        }
+    }
 }
 void prepared_source_exchange(const Directory &directory,const std::vector<Endpoint> &workers) {
     const auto file=directory.path/"prepared-source.parquet";
@@ -1888,6 +1954,10 @@ int main(int argc,char **argv) {
             prepared_round_robin_local_read(directory);
             prepared_single_exchange(directory,{first.endpoint(),second.endpoint()});
             for(unsigned mode:{1U,2U,3U,5U,6U,7U,8U}) prepared_single_exchange(directory,{first.endpoint(),second.endpoint()},mode);
+        } else if(argc==2 && std::string(argv[1])=="--independent-dpp") {
+            WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
+            WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
+            prepared_independent_dpp(directory,{first.endpoint(),second.endpoint()});
         } else if(argc==2 && std::string(argv[1])=="--scalar-result-action") {
             prepared_round_robin_local_read(directory, true);
         } else if(argc==2 && std::string(argv[1])=="--nested-distinct-fallback") {

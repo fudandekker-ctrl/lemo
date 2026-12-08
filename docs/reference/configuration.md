@@ -135,7 +135,7 @@ HOST:PORT 是监听地址，MASTER 是 Master 地址，ROOT 是实例状态目�
 | `--iceberg-partition-pruning` | `query_iceberg_partition_pruning_enabled` | on/off；默认 on | 固定 Iceberg 分区裁剪 |
 | `--iceberg-join-partition-pruning` | `query_iceberg_join_partition_pruning_enabled` | on/off；默认 on | Join 驱动裁剪 |
 
-Master 直启参数 `--query-dpp-reuse-broadcast-only on|off` 对应 Spark 的 `spark.sql.optimizer.dynamicPartitionPruning.reuseBroadcastOnly`，默认 `on`。使用 `off` 并关闭 Exchange 复用时，启用 AQE 和 Master 管理的 Iceberg 分区裁剪的查询可准备合格的独立 DPP 子查询。
+Master 直启参数 `--query-dpp-reuse-broadcast-only on|off` 对应 Spark 的 `spark.sql.optimizer.dynamicPartitionPruning.reuseBroadcastOnly`，默认 `on`。使用 `off` 并关闭 Exchange 复用时，启用 AQE 和 Master 管理的 Iceberg 分区裁剪的查询可进入独立 DPP 的规划门禁。普通双 Hash Shuffle Join 可走独立准备作业，运行验收待完成。见 [DPP 生产消费者](spark-aqe.md#dpp-与缓存-querystage-的生产消费者)。
 
 `--native-optimizer-rule` 当前接受以下 12 个名称；默认和关闭后的行为由[优化开关手册](../guides/deployment/cluster.md#优化开关使用手册)维护，注册见 [optimizer.cpp](../../modules/query/native_fragment/src/optimizer.cpp)。
 

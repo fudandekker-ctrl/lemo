@@ -77,6 +77,15 @@ PlanDynamicPruningFilters::Ptr PlanDynamicPruningFilters::apply(const Ptr &plan)
             groups.push_back(alias); outputs.push_back(alias);
         }
         const auto aggregate = c::NodeFactory<c::Aggregate>::make(access, groups, outputs, pruning->build_plan());
+        if (prepare_native_independent_) {
+            const auto executed = QueryExecution::prepare_executed_plan(session(), aggregate);
+            const auto values = c::NodeFactory<SubqueryExec>::make(access,
+                "dynamicpruning#" + std::to_string(pruning->expr_id().id), executed);
+            if (const auto backend = session()->native_rdd_backend()) values->bind_rdd_backend(backend);
+            const auto in = c::NodeFactory<InSubqueryExec>::make(access, pruning->child(), values, pruning->expr_id(),
+                session()->in_subquery_runtime(), true);
+            return c::NodeFactory<c::DynamicPruningExpression>::make(access, in);
+        }
         const auto list = c::NodeFactory<c::ListQuery>::make(access, aggregate, c::Expression::Children{}, c::ExprId::new_expr_id(),
             int32_t(aggregate->output().size()));
         const auto in = c::NodeFactory<c::InSubquery>::make(access, c::Expression::Children{pruning->child()}, list);

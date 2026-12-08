@@ -1,3 +1,6 @@
+#include "lemo/catalyst/expressions/dynamic_pruning.hpp"
+#include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
+#include "lemo/execution/in_subquery_exec.hpp"
 #include "lemo/execution/generate_exec.hpp"
 #include "lemo/execution/rdd_scan_exec.hpp"
 /*
@@ -452,6 +455,7 @@ void validate_native_batch_preparation_input(const SparkPlan::Ptr &plan,
     auto access = catalyst::CurrentAccess::get();
     // Preflight-local identity keys; the active frame pins every visited node.
     std::unordered_set<const c::AnyTreeNode *> visited;
+    std::unordered_set<const BaseSubqueryExec *> qualified_pruning_subqueries;
     std::function<void(const c::AnyTreeNode::AnyPtr &)> visit;
     visit = [&](const c::AnyTreeNode::AnyPtr &tree) {
         if (!tree) throw std::invalid_argument("null inner child in native batch preparation");
@@ -468,8 +472,8 @@ void validate_native_batch_preparation_input(const SparkPlan::Ptr &plan,
                 throw UnsupportedNativePreparation("AQE query stages are outside native batch preparation");
             if (access.cast<const exchange::ReusedExchangeExec>(node))
                 throw UnsupportedNativePreparation("Exchange reuse is not installed");
-            if (access.cast<const BaseSubqueryExec>(node)) {
-                if (!is_bounded_scalar_subquery(node))
+            if (const auto subquery = access.cast<const BaseSubqueryExec>(node)) {
+                if (!qualified_pruning_subqueries.count(&*subquery) && !is_bounded_scalar_subquery(node))
                     throw UnsupportedNativePreparation("physical subquery execution requires a bounded ordinary scalar SubqueryExec");
             }
             if (const auto *stream = dynamic_cast<const StreamSourceAwareSparkPlan *>(&*node);
@@ -490,9 +494,33 @@ void validate_native_batch_preparation_input(const SparkPlan::Ptr &plan,
                 throw std::invalid_argument("native preparation input has no output partitioning contract");
             for (const auto &attribute : node->output())
                 if (!attribute) throw std::invalid_argument("native preparation input has a null output attribute");
-            for (const auto &expression : node->expressions()) visit(expression);
-            if (const auto scan = access.cast<const columnar::InMemoryTableScanExec>(node);
-                    scan && scan->relation()->cache_builder()->disk_cache_statistics()) {
+            const auto scan = access.cast<const datasources::v2::BatchScanExec>(node);
+            for (const auto &expression : node->expressions()) {
+                if (scan) {
+                    if (const auto pruning = access.cast<const c::DynamicPruningExpression>(expression)) {
+                        const auto member = access.cast<const InSubqueryExec>(pruning->child());
+                        if (member && member->is_dynamic_pruning()) {
+                            const auto subquery = access.cast<const SubqueryExec>(member->plan());
+                            const auto key = access.cast<const c::AttributeReference>(member->child());
+                            const auto output = scan->output();
+                            if (subquery && key && !subquery->max_num_rows() && subquery->output().size()==1 &&
+                                    (key->data_type()==duckdb::LogicalType::INTEGER || key->data_type()==duckdb::LogicalType::BIGINT) &&
+                                    subquery->output().front()->data_type()==key->data_type() &&
+                                    std::any_of(output.begin(),output.end(),[&](const auto &column) {
+                                        return column->fast_equals(*key);
+                                    })) {
+                                qualified_pruning_subqueries.insert(&*subquery);
+                                visit(key);
+                                visit(subquery);
+                                continue;
+                            }
+                        }
+                    }
+                }
+                visit(expression);
+            }
+            if (const auto cache_scan = access.cast<const columnar::InMemoryTableScanExec>(node);
+                    cache_scan && cache_scan->relation()->cache_builder()->disk_cache_statistics()) {
                 // A sealed cache scan reads the published RDD. Its inner
                 // display tree is the historical producer, not a Task input.
                 return;

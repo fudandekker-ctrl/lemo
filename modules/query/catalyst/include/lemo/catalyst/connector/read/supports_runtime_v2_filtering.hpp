@@ -13,6 +13,9 @@ public:
     // report partitioning must retain its count/layout, replacing empty slots;
     // to_batch() is called again after filtering. No default no-op is supplied.
     virtual void filter(const Predicates &) const = 0;
+    // Optional input to the independent pruning cost when a native scan has
+    // exact rows but no logical size. Ordinary scan statistics stay separate.
+    virtual std::optional<int64_t> runtime_filter_cost_row_count() const { return {}; }
     // Native scan providers can isolate the selection from physical plan copies.
     virtual PlanningBorrow<const SupportsRuntimeV2Filtering> copy_for_runtime_filtering() const { return {}; }
 protected:

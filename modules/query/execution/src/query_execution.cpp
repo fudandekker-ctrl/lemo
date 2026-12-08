@@ -168,9 +168,17 @@ SparkPlan::Ptr prepare_native_session_plan(QueryExecutionSession::Ptr session,co
     // requirements sequence. It recursively prepares optimized child LPs with
     // this same Session; no re-analysis, execution or alternate planner occurs.
     const auto rule=catalyst::NodeFactory<PlanSubqueries>::make(access,session);
-    auto planned=rule->apply(plan);
     catalyst::PlanChangeLogger<SparkPlan> logger(logging);
-    logger.log_rule(rule->rule_name(),plan,planned);
+    auto input=plan;
+    const auto conf=session->sql_conf();
+    if (conf->dynamic_partition_pruning_enabled() && !conf->exchange_reuse_enabled() &&
+            !conf->dynamic_partition_pruning_reuse_broadcast_only()) {
+        const auto dpp=catalyst::NodeFactory<dynamicpruning::PlanDynamicPruningFilters>::make(access,session,true);
+        input=dpp->apply(plan);
+        logger.log_rule(dpp->rule_name(),plan,input);
+    }
+    auto planned=rule->apply(input);
+    logger.log_rule(rule->rule_name(),input,planned);
     return prepare_native_batch_plan(planned,options,std::move(logging));
 }
 }

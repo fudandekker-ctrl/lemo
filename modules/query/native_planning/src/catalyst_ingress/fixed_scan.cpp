@@ -145,11 +145,16 @@ public:
         selected_input_ = access.member(selected);
         selected_batch_ = access.member(c::Batch::Ptr(batch));
     }
+    std::optional<int64_t> runtime_filter_cost_row_count() const override {
+        const auto &stats = input()->definition().statistics;
+        if (stats && stats->rows_known && stats->rows <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max()))
+            return static_cast<int64_t>(stats->rows);
+        return {};
+    }
     c::ScanStatistics estimate_statistics() const override {
         c::ScanStatistics result;
         const auto &statistics = input()->definition().statistics;
-        if (statistics && statistics->rows_known && statistics->rows <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max()))
-            result.num_rows = static_cast<int64_t>(statistics->rows);
+        result.num_rows = runtime_filter_cost_row_count();
         // Stored file bytes are not Spark FileScan size estimates.
         if (!statistics) return result;
         const auto known_fact = [](const StatisticsEvidence &evidence) {
