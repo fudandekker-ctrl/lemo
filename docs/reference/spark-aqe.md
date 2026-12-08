@@ -1904,7 +1904,7 @@ MapRange 和分块 Join 通过[现有 Master offer 路径](../design/master.md#s
 
 终端 Rebalance 或单个普通 Hash Exchange 上的 Project／Filter 可使用实际 SubqueryExec 的单列、两行上限标量子查询。Prepared services 用现有物理子查询和 ExprId 装配 PlanAdaptiveSubqueries，并通过同一 controller 的 [ReuseAdaptiveSubquery](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/ReuseAdaptiveSubquery.scala#L34) 选取共享代表。Exchange 前缀完成后，现有独立收集 Job 只准备代表一次，复用节点由原代表读取发布结果，各标量仍保留自身 ExprId 和输出绑定。关闭复用后分别收集。准备失败沿原异常出口关闭待处理的 prepared action，SQLSTATE 仍由原标量收集处理。Exchange producer 内的标量、IN／DPP、子查询内部的自适应阶段与跨查询复用仍是独立范围。
 
-固定 Spark 的 AdaptiveQueryExecSuite 的 Subquery reuse 及关闭复用分支已核读。Lemo 网络夹具加入重复标量的开关对照，断言收集 Job 数从两次降为一次、Result 保持结果袋。普通 Hash 夹具同时确认实际发布 Hash Exchange，Result 继续使用普通 reducer 读取。未编译或运行。
+固定 Spark 的 AdaptiveQueryExecSuite 的 Subquery reuse 及关闭复用分支已核读。Lemo 网络夹具加入重复标量的开关对照，断言收集 Job 数从两次降为一次、Result 保持结果袋。普通 Hash 夹具同时确认实际发布 Hash Exchange，Result 继续使用普通 reducer 读取。多行标量场景断言复用代表只收集一次，并在构造 Result 前返回 SQLSTATE 21000。未编译或运行。
 
 
 ### 动态 Join 的生产消费与验收

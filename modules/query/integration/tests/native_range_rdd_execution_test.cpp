@@ -9,6 +9,7 @@
 #include <cctype>
 #include "lemo/master/task_scheduler.hpp"
 #include "lemo/query/native_job.hpp"
+#include "lemo/query/query_error.hpp"
 #include <cstdlib>
 #include <set>
 #include <algorithm>
@@ -835,18 +836,21 @@ void prepared_round_robin_local_read(const Directory &directory) {
     const auto written = oracle.Query("COPY (SELECT * FROM (VALUES (NULL::BIGINT),(1),(1),(2)) t(value)) TO " +
         sql_string(file.string()) + " (FORMAT PARQUET)");
     check(!written->HasError(), "Local Shuffle Read fixture source creation failed");
-    enum class Scenario { Ordinary, Local, Loss, Cancel, Rebalance, KeyedRebalance, FilteredRebalance, ScalarReuse, ScalarNoReuse, HashScalarReuse, HashScalarNoReuse, HashWriter };
+    enum class Scenario { Ordinary, Local, Loss, Cancel, Rebalance, KeyedRebalance, FilteredRebalance, ScalarReuse, ScalarNoReuse, HashScalarReuse, HashScalarNoReuse, HashScalarTooManyRows, HashWriter };
     for (const auto &[maps,scenario] : std::vector<std::pair<int,Scenario>>{
             {3,Scenario::Ordinary},{5,Scenario::Ordinary},
             {3,Scenario::Local},{5,Scenario::Local},
             {3,Scenario::Loss},{5,Scenario::Loss},{5,Scenario::Cancel},
             {3,Scenario::Rebalance},{3,Scenario::KeyedRebalance},{3,Scenario::FilteredRebalance},
             {3,Scenario::ScalarReuse},{3,Scenario::ScalarNoReuse},{3,Scenario::HashScalarReuse},
-            {3,Scenario::HashScalarNoReuse},{3,Scenario::HashWriter}}) {
+            {3,Scenario::HashScalarNoReuse},{3,Scenario::HashScalarTooManyRows},{3,Scenario::HashWriter}}) {
         const bool keyed = scenario == Scenario::KeyedRebalance;
         const bool filtered = scenario == Scenario::FilteredRebalance;
-        const bool hash_scalar = scenario == Scenario::HashScalarReuse || scenario == Scenario::HashScalarNoReuse;
-        const bool reuse_scalar = scenario == Scenario::ScalarReuse || scenario == Scenario::HashScalarReuse;
+        const bool scalar_too_many_rows = scenario == Scenario::HashScalarTooManyRows;
+        const bool hash_scalar = scenario == Scenario::HashScalarReuse || scenario == Scenario::HashScalarNoReuse ||
+            scalar_too_many_rows;
+        const bool reuse_scalar = scenario == Scenario::ScalarReuse || scenario == Scenario::HashScalarReuse ||
+            scalar_too_many_rows;
         const bool scalar = hash_scalar || reuse_scalar || scenario == Scenario::ScalarNoReuse;
         const bool writer = scenario == Scenario::HashWriter;
         const bool split = keyed || filtered || (scalar && !hash_scalar) || writer || scenario == Scenario::Rebalance;
@@ -882,7 +886,7 @@ void prepared_round_robin_local_read(const Directory &directory) {
             if (scalar) {
                 c::Project::ProjectList columns{input->output()[0]};
                 for (const auto *name : {"first_value","second_value"})
-                    columns.push_back(make<c::Alias>(make<c::ScalarSubquery>(make<c::Range>(7,8,1,1)),name));
+                    columns.push_back(make<c::Alias>(make<c::ScalarSubquery>(make<c::Range>(7,scalar_too_many_rows?10:8,1,1)),name));
                 repartition=make<c::Project>(std::move(columns),repartition);
             }
             auto experimental = make<sql::ExperimentalMethods>();
@@ -912,8 +916,19 @@ void prepared_round_robin_local_read(const Directory &directory) {
             return value;
         };
         PreparedJobs jobs(directory.path/("local-read-"+std::to_string(maps)+"-"+std::to_string(int(scenario))),workers,false);
-        const auto compiled = app.compile(test::resource_query_fixture(),{},conf,configuration,
-            {p::PlanId(native_physical::compilation_identity()),0},p::SessionId(native_physical::compilation_identity()),[]{},{},&jobs);
+        const auto compile = [&] {
+            return app.compile(test::resource_query_fixture(),{},conf,configuration,
+                {p::PlanId(native_physical::compilation_identity()),0},p::SessionId(native_physical::compilation_identity()),[]{},{},&jobs);
+        };
+        if (scalar_too_many_rows) {
+            bool cardinality_error=false;
+            try { (void)compile(); }
+            catch (const ClusterQueryError &error) { cardinality_error=error.sqlstate=="21000"; }
+            check(cardinality_error && jobs.prefix_calls==1 && jobs.subquery_calls==1,
+                "reused Hash scalar must report SQLSTATE 21000 after a single preparation and before Result");
+            continue;
+        }
+        const auto compiled = compile();
         if (scalar) check(jobs.subquery_calls==(reuse_scalar?1U:2U),
             "source AQE scalar reuse must publish one shared result only when enabled");
         if (writer) {
