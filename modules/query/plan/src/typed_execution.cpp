@@ -1285,6 +1285,9 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                             "aggregate output changed its actual co-located Hash domain");
                         retained=actual;
                     }
+                    // An aggregate needs each complete group to be co-located.
+                    // The proved route may use a subset of its grouping keys.
+                    if (contract.scope==NativePartitionScope::PartialAggregate) continue;
                 }
                 if (contract.scope == NativePartitionScope::PartialGroups || contract.scope==NativePartitionScope::RangePartialBounds || contract.scope == NativePartitionScope::PartialWindow || contract.scope == NativePartitionScope::RowLocal || (contract.scope==NativePartitionScope::PartialAggregate && contract.keys.empty())) continue;
                 const bool complete = complete_partition_reads(stage,task);
@@ -1331,7 +1334,7 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                         }
                         continue;
                     }
-                    if ((contract.scope==NativePartitionScope::HashJoin || (plan_native_fragment(stage,task).format_version==54 || plan_native_fragment(stage,task).format_version==56 || plan_native_fragment(stage,task).format_version==62)) && port->kind==PartitionReadKind::Narrow) {
+                    if (contract.scope==NativePartitionScope::HashJoin && port->kind==PartitionReadKind::Narrow) {
                         const auto actual=native_tuple_layout(task,key.port,expected,0);
                         require(!layout || *layout==actual,"native Join bucket ownership mismatch");layout=actual;
                         continue;

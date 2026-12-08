@@ -781,7 +781,7 @@ region/稀疏包装继承最低Task72，旧Worker拒绝。全图沿输出来源�
 
 格式62仅接纳单来源普通HashAggregate、PartialAggregate或PartialGroups，完整有序输入组键2–10000项、非空output_lineage；每个输出来源必须是所声明的组键。PartialAggregate必须携带既有state_codec，PartialGroups仍按实际纯分组图重证。禁止Join/Window/集合/子查询/生成器/TopN/Range等其他能力；旧格式54/56仍仅单键，不放宽旧局部聚合的Any输入合同。
 
-Worker从实际普通LogicalAggregate重建全部组键与直接组输出映射；GroupingSets、聚合结果冒充组键、漏键、换序或不符的来源拒绝。Partial/PartialGroups的键声明只为选中Hash沿用任务增加可验证的输入前提，全图对整个元组追溯同一真实Shuffle/Narrow来源域并核对逻辑桶身份；缺失映射、混源和桶覆盖不完整拒绝。新叶子及region/稀疏包装最低Task73，旧Worker与降级包装拒绝。叶子1MiB、Task16MiB、Remote10不变，无新字段/阶段/逐行函数或编码层。
+Worker从实际普通LogicalAggregate重建全部组键与直接组输出映射；GroupingSets、聚合结果冒充组键、漏键、换序或不符的来源拒绝。Partial/PartialGroups的键声明只为选中Hash沿用任务增加可验证的输入前提，全图从实际 Shuffle/Narrow 读取证明 Hash 路由键属于完整分组键集合，并核对逻辑桶身份及覆盖。路由所需映射缺失、来源混合或桶不完整均拒绝。额外分组列无需出现在路由中，Join 两侧仍按完整配对键证明桶布局。新叶子及region/稀疏包装最低Task73，旧Worker与降级包装拒绝。叶子1MiB、Task16MiB、Remote10不变，无新字段/阶段/逐行函数或编码层。
 
 ## Task74：普通 DISTINCT/Set 输出分布证明
 
