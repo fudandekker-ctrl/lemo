@@ -616,7 +616,7 @@ void fixed_runtime_pruning(TypeKind key_kind) {
     auto subquery = make<execution::SubqueryExec>("empty-pruning", base);
     const auto membership = make<execution::InSubqueryExec>(attr, subquery, c::ExprId(83),
         make<FixedPruningMembership>(), true, execution::SubqueryResultBroadcast::Ptr{},
-        execution::CollectedPlanResult::empty(base->output()));
+        execution::CollectedPlanResult::empty({attr}));
     const auto pruning = make<c::DynamicPruningExpression>(membership);
     auto filtered = make<v::BatchScanExec>(base->output(), base->scan(),
         execution::SparkPlan::Expressions{pruning}, std::nullopt, table);
