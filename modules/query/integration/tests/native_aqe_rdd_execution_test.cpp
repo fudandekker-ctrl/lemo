@@ -1906,6 +1906,8 @@ struct CoalescedDriverFacts {
     bool reject_live_broadcast_graph=false;
     bool result_has_broadcast=false;
     bool result_has_left_broadcast=false;
+    bool result_has_semi_broadcast=false;
+    bool result_has_anti_broadcast=false;
     bool result_has_shuffled_hash=false;
     bool result_has_right_outer_build_right=false;
     bool result_has_skew_cross=false;
@@ -1947,6 +1949,14 @@ public:
         facts_->result_has_left_broadcast=record->stage()->plan()->exists([&](const auto &node) {
             const auto join = access.cast<const e::joins::BroadcastHashJoinExec>(node);
             return join && join->build_side() == c::BuildLeft;
+        });
+        facts_->result_has_semi_broadcast=record->stage()->plan()->exists([&](const auto &node) {
+            const auto join=access.cast<const e::joins::BroadcastHashJoinExec>(node);
+            return join && access.cast<const c::LeftSemi>(join->join_type());
+        });
+        facts_->result_has_anti_broadcast=record->stage()->plan()->exists([&](const auto &node) {
+            const auto join=access.cast<const e::joins::BroadcastHashJoinExec>(node);
+            return join && !join->is_null_aware_anti_join() && access.cast<const c::LeftAnti>(join->join_type());
         });
         facts_->result_has_shuffled_hash=record->stage()->plan()->exists([&](const auto &node) {
             return bool(access.cast<const e::joins::ShuffledHashJoinExec>(node));
@@ -3253,6 +3263,55 @@ private:
     mutable size_t downstream_candidates_=0;
 };
 
+enum class ExplicitFixtureJoin { Cross, LeftSemi, LeftAnti };
+
+// The bound query uses Inner for these fixtures. Install an explicit
+// Catalyst join type through the Session's normal optimizer hook.
+class ExplicitJoinFixture final : public c::Rule<c::LogicalPlan> {
+    friend struct c::NodeFactory<ExplicitJoinFixture>;
+    struct GCArgs { std::string name; ExplicitFixtureJoin kind; };
+    static GCArgs prepare(e::PlanningOwnerAccess &,ExplicitFixtureJoin kind) {
+        return {"test.ExplicitJoinFixture",kind};
+    }
+public:
+    ExplicitJoinFixture(e::PlanningOwnerAccess &access,GCArgs &&args) noexcept
+        : Rule(access,std::move(args.name),true),kind_(args.kind) {}
+    Ptr apply(const Ptr &plan) const override {
+        return plan->transform_up([&](const Ptr &node) -> std::optional<Ptr> {
+            auto access=e::CurrentAccess::get();
+            const auto join=access.cast<const c::Join>(node);
+            if (!join || !join->condition() || !access.cast<const c::Inner>(join->join_type())) return {};
+            c::JoinType::Ptr type;
+            switch (kind_) {
+                case ExplicitFixtureJoin::Cross: type=make<c::Cross>(); break;
+                case ExplicitFixtureJoin::LeftSemi: type=make<c::LeftSemi>(); break;
+                case ExplicitFixtureJoin::LeftAnti: type=make<c::LeftAnti>(); break;
+            }
+            return make<c::Join>(join->left(),join->right(),type,join->condition(),join->hint());
+        });
+    }
+private:
+    ExplicitFixtureJoin kind_;
+};
+
+std::unique_ptr<NativeReadPlanningApplication> join_fixture_application(
+        const std::shared_ptr<NativePlanningRuntime> &runtime,const std::shared_ptr<NativeSparkContext> &context,
+        std::optional<ExplicitFixtureJoin> kind={}) {
+    if (!kind) return std::make_unique<NativeReadPlanningApplication>(runtime,context);
+    auto host=std::make_shared<e::PlanningHeapHost>();
+    NativeReadPlanningRoots roots;
+    host->invoke([&](e::PlanningOwnerAccess &access) {
+        auto thread=util::ThreadContext::bind_root();
+        auto experimental=make<sql::ExperimentalMethods>();
+        experimental->set_extra_optimizations({make<ExplicitJoinFixture>(*kind)});
+        roots.catalog=access.export_root(make_bound_native_read_catalog(access));
+        roots.hints=access.export_root(access.cast<const c::HintErrorHandler>(make<Hints>()));
+        roots.experimental=access.export_root(experimental);
+        roots.diagnostics=access.export_root(make_native_read_log_diagnostics(access));
+    });
+    return std::make_unique<NativeReadPlanningApplication>(runtime,context,host,std::move(roots));
+}
+
 void source_broadcast_join_replan(const Directory &directory,const TableDefinition &fixed,
         const std::string &source,const std::vector<Endpoint> &workers) {
     DuckDBExecutor oracle((directory.path/"broadcast-join-oracle").string());
@@ -3265,14 +3324,15 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         sql_string(miss_file.string())+" (FORMAT PARQUET)");
     const auto miss=discover_parquet_table({miss_file});
     const auto local_probe=discover_parquet_table({probe_file,probe_file});
-    for(int mode : {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14}) {
+    for(int mode : {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16}) {
         const bool demote=mode==10 || mode==11, prefer_hash=mode==11;
         const bool second=mode>=4 && mode<=7,adaptive=mode!=0,installed=!demote && (mode==1 || mode>=3);
         const bool live_broadcast=second && mode>=6;
         const bool outer = mode==13 || mode==14;
+        const bool semi=mode==15, anti=mode==16;
         const bool build_left = mode==12 || mode==14;
-        const bool local=mode==8 || mode==9 || build_left || outer;
-        const bool lose_probe = mode==9 || build_left || outer;
+        const bool local=mode==8 || mode==9 || build_left || outer || semi || anti;
+        const bool lose_probe = mode==9 || build_left || outer || semi || anti;
         const auto &input=local?local_probe:second && !live_broadcast?miss:probe;
         auto facts=std::make_shared<CoalescedDriverFacts>();
         facts->reject_broadcast=mode==2;
@@ -3281,7 +3341,8 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         auto runtime=NativePlanningRuntime::create_native_safe();
         auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
             NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
-        NativeReadPlanningApplication application(runtime,context);
+        auto application=join_fixture_application(runtime,context,semi?std::optional<ExplicitFixtureJoin>{ExplicitFixtureJoin::LeftSemi}:
+            anti?std::optional<ExplicitFixtureJoin>{ExplicitFixtureJoin::LeftAnti}:std::nullopt);
         auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
         conf->set_conf_string("spark.sql.shuffle.partitions","4");
         conf->set_conf_string("spark.sql.autoBroadcastJoinThreshold","-1");
@@ -3315,6 +3376,8 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
             block.aggregates={{"count_star",{TypeKind::BigInt},{}}};
             test::query_outputs(query,{{"probe_value",probe_value},
                 {"rows",test::aggregate_reference({TypeKind::BigInt},1,false)}});
+        } else if (semi || anti) {
+            test::query_outputs(query,{{"probe_value",probe_value}});
         } else {
             auto build_value = test::query_column(query,2,"value");
             if (outer) {
@@ -3326,7 +3389,7 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         }
         e::PlanningDispatcher owner;
         e::PlanningRoot<const BroadcastReplanProbe> observed;
-        auto execution=application.compile(query,{{"probe",input},{"build",fixed}},conf,[&](e::PlanningOwnerAccess &access) {
+        auto execution=application->compile(query,{{"probe",input},{"build",fixed}},conf,[&](e::PlanningOwnerAccess &access) {
             NativeReadPlanningConfiguration value;
             value.source_coalesced_aqe=true;
             value.decorate_source_revision=[facts](NativeAdaptiveRevisionDriverFactory next) {
@@ -3482,8 +3545,8 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         const auto actual="SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")";
         const auto file=sql_string(probe_file.string());
         const auto scan=local?"read_parquet(["+file+","+file+"])":"read_parquet("+file+")";
-        const auto expected="SELECT l.value,r.value FROM "+scan+" l "+
-            (outer ? "LEFT JOIN " : "JOIN ")+source+" r ON l.key=r.key";
+        const auto expected=std::string(semi || anti?"SELECT l.value FROM ":"SELECT l.value,r.value FROM ")+scan+" l "+
+            (semi?"SEMI JOIN ":anti?"ANTI JOIN ":outer?"LEFT JOIN ":"JOIN ")+source+" r ON l.key=r.key";
         if (outer)
             check(oracle.query("SELECT l.value FROM "+scan+" l WHERE NOT EXISTS "
                 "(SELECT 1 FROM "+source+" r WHERE l.key=r.key)").rows > 0,
@@ -3529,6 +3592,8 @@ void source_broadcast_join_replan(const Directory &directory,const TableDefiniti
         }
         if (mode==2) check(facts->broadcast_rejections>0 && facts->rejected>0,
             "rejected Broadcast admission must keep the original graph");
+        if (semi || anti) check(facts->result_has_semi_broadcast==semi && facts->result_has_anti_broadcast==anti,
+            "local probe fixture must submit the intended ordinary semi or anti broadcast Join");
         if (local) {
             check(facts->result_has_left_broadcast == build_left,
                 "probe local-read fixture must install the intended physical broadcast build side");
@@ -3655,25 +3720,6 @@ void source_result_driver(const Directory &directory,const TableDefinition &fixe
     factory={};execution.reset();heap.collect();check(runtime_probe.expired(),"source Result factory/driver roots must release their Session Runtime");
 }
 
-// The bound SQL fixture represents equi CROSS JOIN as Inner. Inject the
-// explicit Catalyst Cross type through the Session's normal optimizer hook.
-class ExplicitCrossJoinFixture final : public c::Rule<c::LogicalPlan> {
-    friend struct c::NodeFactory<ExplicitCrossJoinFixture>;
-    struct GCArgs { std::string name; };
-    static GCArgs prepare(e::PlanningOwnerAccess &) { return {"test.ExplicitCrossJoinFixture"}; }
-public:
-    ExplicitCrossJoinFixture(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
-        : Rule(access,std::move(args.name),true) {}
-    Ptr apply(const Ptr &plan) const override {
-        return plan->transform_up([](const Ptr &node) -> std::optional<Ptr> {
-            auto access=e::CurrentAccess::get();
-            const auto join=access.cast<const c::Join>(node);
-            if (!join || !join->condition() || !access.cast<const c::Inner>(join->join_type())) return {};
-            return make<c::Join>(join->left(),join->right(),make<c::Cross>(),join->condition(),join->hint());
-        });
-    }
-};
-
 void source_shuffle_join_replan(const Directory &directory,const std::vector<Endpoint> &workers) {
     DuckDBExecutor oracle((directory.path/"skew-join-oracle").string());
     const auto lhs=directory.path/"skew-join-left.parquet",rhs=directory.path/"skew-join-right.parquet";
@@ -3714,21 +3760,8 @@ void source_shuffle_join_replan(const Directory &directory,const std::vector<End
         auto runtime=NativePlanningRuntime::create_native_safe();
         auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
             NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
-        std::unique_ptr<NativeReadPlanningApplication> application;
-        if (cross) {
-            auto host=std::make_shared<e::PlanningHeapHost>();
-            NativeReadPlanningRoots roots;
-            host->invoke([&](e::PlanningOwnerAccess &access) {
-                auto thread=util::ThreadContext::bind_root();
-                auto experimental=make<sql::ExperimentalMethods>();
-                experimental->set_extra_optimizations({make<ExplicitCrossJoinFixture>()});
-                roots.catalog=access.export_root(make_bound_native_read_catalog(access));
-                roots.hints=access.export_root(access.cast<const c::HintErrorHandler>(make<Hints>()));
-                roots.experimental=access.export_root(experimental);
-                roots.diagnostics=access.export_root(make_native_read_log_diagnostics(access));
-            });
-            application=std::make_unique<NativeReadPlanningApplication>(runtime,context,host,std::move(roots));
-        } else application=std::make_unique<NativeReadPlanningApplication>(runtime,context);
+        auto application=join_fixture_application(runtime,context,
+            cross?std::optional<ExplicitFixtureJoin>{ExplicitFixtureJoin::Cross}:std::nullopt);
         auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
         conf->set_conf_string("spark.sql.shuffle.partitions","4");
         conf->set_conf_string("spark.sql.autoBroadcastJoinThreshold","-1");

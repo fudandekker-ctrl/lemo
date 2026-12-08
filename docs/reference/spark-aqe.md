@@ -1815,7 +1815,7 @@ NativeSourceReplanPrefix.registry_bindings 只在原规划 owner 借用这些见
 | Coalesce | Source graph 安装普通连续 reducer 区间。Prepared AQE 接受完整普通 reducer 序列或一个完整输入组。 | 多组 prepared read 仍需证明分区覆盖与消费端对齐。 |
 | 动态 Join | [逻辑提示及生产消费](#动态-join-的生产消费与验收)使用实际 Shuffle 统计，候选经现有 source graph 安装。 | 已有阈值、稀疏 build、广播改写和恢复断言。其他 Join 类型与算法组合仍需分别验收。 |
 | Skew Join 与 Rebalance | [终端单键 Inner/Cross SHJ](#aqe-terminal-skew-join)安装配对读域。[终端 Rebalance](#终端-rebalance-热点拆分)安装单输入拆分，并可在既有条件下[供给新 Hash writer](#source-graph-矩形读取供给新-hash-writer)。 | 多输入及其他下游消费者仍须确保完整读域和合法输出属性。 |
-| Local Shuffle Read | [终端广播 Join probe](#aqe-broadcast-probe-local-read)与已支持的矩形读入口使用实际选择的 mapper 范围。[Worker offer](#shuffle-读取位置偏好)按选中 mapper 的进程身份给出位置偏好。 | 保留远程读取和原恢复路径。终端 Inner 已支持两个广播 build 方向，LeftOuter 与 RightOuter 已接各自的保留侧 probe。其他 Join 类型及多层后缀尚未覆盖。 |
+| Local Shuffle Read | [终端广播 Join probe](#aqe-broadcast-probe-local-read)与已支持的矩形读入口使用实际选择的 mapper 范围。[Worker offer](#shuffle-读取位置偏好)按选中 mapper 的进程身份给出位置偏好。 | 保留远程读取和原恢复路径。终端 Inner 已支持两个广播 build 方向，LeftOuter 与 RightOuter 已接各自的保留侧 probe，普通 LeftSemi 与 LeftAnti 已接左侧 probe。其他 Join 类型及多层后缀尚未覆盖。 |
 | Stage / Exchange 复用 | 已选生产者的身份、输出位置和当前 registry 均参与准入。已物化 Broadcast 可以保留到后续修订。 | 复用受实际发布和安装回执围栏约束。 |
 | 自适应子查询复用 | [终端标量复用](#aqe-prepared-scalar-reuse)沿同一 AQE context 收集并共用自适应子查询。 | 跨子查询 Exchange 复用仍待接入。 |
 | DPP | [V2 connector](#dpp-与缓存-querystage-的生产消费者)消费已完成的 IN 谓词。受管 Iceberg 支持固定快照上的单 INTEGER 或 BIGINT identity 分区与普通 Inner、LeftSemi BHJ 的同类型直接等值键。 | 其他分区类型、Join 和 connector 需要分别认证。 |
@@ -1873,6 +1873,8 @@ NativeSourceReplanPrefix.registry_bindings 只在原规划 owner 借用这些见
 源码已接入终端 Inner BroadcastHashJoin 的 BuildRight 和 BuildLeft，安装按实际 build 方向认证另一侧的 mapper 规格。运行验收待完成。复用固定 Spark 4.0.1 的 [OptimizeShuffleWithLocalRead](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/OptimizeShuffleWithLocalRead.scala#L89)。默认阶段规则选择 probe 规格，已有按成本决定的广播转换仍负责 Join 选型。经真实广播 Stage 与物化 probe 认证后，现有 Result 准入用 MapRange 重放规格。完整广播端口、原计算、Stage 依赖和输出选择继续使用原定义。若 probe 经原生 Region 的逐行叶子进入，则校验该叶子唯一地馈入实际广播 probe 端口。未扩大 Worker 协议或恢复所有权。
 
 [源 AQE 集成夹具](../../modules/query/integration/tests/native_aqe_rdd_execution_test.cpp)保留关闭规则和仅转换广播的对照，补上 probe 读布局采用、广播 build 保持、独立结果多重集及一个真实 probe 块丢失后的对应 mapper 补算断言。未编译或执行这些场景。BuildLeft 夹具另核对同一右侧 probe 的块丢失、单 mapper 补算与结果袋。Worker 位置偏好见对应章节。终端 LeftOuter 的左侧和 RightOuter 的右侧按相同证明安装 mapper 读取。新增夹具比较未匹配行与完整结果袋，并删除一个实际选中的 probe 块核对单 mapper 补算。固定 Spark 4.0.1 的 OptimizeShuffleWithLocalRead 根据 build 方向选择 probe，AdaptiveQueryExecSuite 的 SPARK-37753 覆盖外连接的动态广播改写。未编译或运行。多级 probe、复合源和后续 Shuffle 尚待接入。
+
+普通 LeftSemi 和 LeftAnti 从唯一的左侧 probe 读取完整 mapper 矩形，每个消费 Task 都读取同一份完整右侧广播。匹配与未匹配判定由原 DuckDB Join 完成。null-aware anti 使用其专用执行契约。双 Worker 夹具分别核对 semi 和 anti 的结果袋、原广播保留及选中 probe 块丢失后的单 mapper 补算。未编译或运行。 [Spark 的 probe 侧匹配](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/OptimizeShuffleWithLocalRead.scala#L42)
 
 <a id="aqe-terminal-rebalance-split"></a>
 ### 终端 Rebalance 热点拆分
