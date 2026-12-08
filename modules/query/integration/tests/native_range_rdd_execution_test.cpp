@@ -26,6 +26,7 @@
 #include "lemo/execution/exchange/broadcast_exchange_exec.hpp"
 #include "lemo/cli/native_read_session.hpp"
 #include "lemo/cli/metadata_read_scope.hpp"
+#include "lemo/master/disk_cache_generation.hpp"
 #include <condition_variable>
 #include <mutex>
 #include "lemo/native_planning/catalyst_expression.hpp"
@@ -1544,6 +1545,7 @@ private:
 class ReadLifecycleJobs final : public PlanningJobExecutor {
 public:
     unsigned calls=0;bool fail=false;
+    DiskCacheGeneration *expected_cache = nullptr;
     DeliveredQueryResult run_job(CompiledQuery job) override {
         check(bool(job.lifecycle),"managed preparation Job must own an independent read lifecycle");
         const auto name="read-preparation-"+std::to_string(++calls);
@@ -1551,8 +1553,13 @@ public:
         SchedulingWorker worker;worker.endpoint={"127.0.0.1",1};worker.incarnation="fixed-reader";
         job.lifecycle->before_dispatch(worker);
         job.lifecycle->local_drained();
-        if(fail) {job.lifecycle->finish(false);throw FixtureFailure("injected preparation cancellation");}
+        if(fail) throw FixtureFailure("injected preparation cancellation");
         job.lifecycle->finish(true);return {};
+    }
+    bool run_cache_fill(CompiledQuery job, DiskCacheGeneration &cache) override {
+        check(&cache==expected_cache,"cache preparation did not preserve the caller's generation");
+        (void)run_job(std::move(job));
+        return true;
     }
 };
 void fixed_preparation_read_lifecycle(const Directory &directory) {
@@ -1572,8 +1579,10 @@ void fixed_preparation_read_lifecycle(const Directory &directory) {
     auto primary=manager.create();primary->acquire(table,17,fixed.table_id,{},true);primary->bind("read-main");
     ReadLifecycleJobs runner;MetadataReadPlanningJobs jobs(runner,&manager,{{table,fixed,schema}},{});
     auto job=[&] {CompiledQuery result(ExecutionPlan{});result.snapshots={fixed};return result;};
+    DiskCacheGeneration cache(1);
+    runner.expected_cache = &cache;
     (void)jobs.run_job(job());runner.fail=true;
-    bool cancelled=false;try {(void)jobs.run_job(job());}catch(const FixtureFailure &){cancelled=true;}
+    bool cancelled=false;try {(void)jobs.run_cache_fill(job(),cache);}catch(const FixtureFailure &){cancelled=true;}
     check(cancelled && runner.calls==2 && metadata.begins==3,"preparation scopes must have independent exact-version acquisitions");
     wait([&] {std::lock_guard<std::mutex> guard(mutex);return drains.size()==2;});
     check(metadata.commits==0 && metadata.cancels==0 && !manager.query_drained("read-main") &&

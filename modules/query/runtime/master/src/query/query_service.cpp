@@ -14,6 +14,7 @@
 #include "lemo/transport/detail/grpc.hpp"
 #include "lemo/plan/native_analysis.hpp"
 #include "lemo/master/query_service.hpp"
+#include "lemo/master/disk_cache_generation.hpp"
 #include "lemo/result/cursor.hpp"
 #include "lemo/common/runtime_sessions.hpp"
 #include "lemo/common/durable_metadata.hpp"
@@ -30,6 +31,7 @@
 #include "lemo/worker/client.hpp"
 #include "lemo/protocol/cluster_identity.hpp"
 #include <condition_variable>
+#include <variant>
 #include <mutex>
 #include <deque>
 #include <set>
@@ -1577,6 +1579,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 struct OwnedJob {
                     fs::path directory;
                     std::shared_ptr<NetworkCoordinator> execution;
+                    bool shared_native = false;
                     explicit OwnedJob(fs::path path) : directory(std::move(path)) {}
                     ~OwnedJob() {
                         // A failed constructor rolls back only what it created.
@@ -1607,9 +1610,10 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                     // Includes a compiler exception between two Jobs. Do this
                     // before releasing any local materialization directories.
                     for(auto it=owned_jobs.rbegin();it!=owned_jobs.rend();++it)
-                        if((*it)->execution) {(*it)->execution->finish_shared_execution();break;}
+                        if((*it)->execution && (*it)->shared_native) {(*it)->execution->finish_shared_execution();break;}
                 }
-                std::optional<PreparedExchangeOutputs> prepared_exchanges;
+                enum class Action { Result, Exchanges, Cache };
+                using Receipt = std::variant<DeliveredQueryResult, PreparedExchangeOutputs, bool>;
                 PreparedExchangeOutputs run_exchanges(CompiledQuery compiled, const std::vector<uint32_t> &targets) override {
                     require(compiled.native_job && !targets.empty(), "Exchange preparation requires a native Job and targets");
                     auto native = std::make_shared<NativeJobCompilation>(*compiled.native_job);
@@ -1621,34 +1625,40 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                     compiled.native_job = std::move(native);
                     compiled.result_action_factory.reset();
                     compiled.adaptive.reset(); // The continuation consumes these facts; this prefix is fixed.
-                    prepared_exchanges.reset();
-                    (void)run_preparation(std::move(compiled), true);
-                    require(prepared_exchanges.has_value(), "Exchange preparation returned without a receipt");
-                    auto result = std::move(*prepared_exchanges);
-                    prepared_exchanges.reset();
-                    return result;
+                    return std::get<PreparedExchangeOutputs>(run_preparation(std::move(compiled), Action::Exchanges));
                 }
                 DeliveredQueryResult run_job(CompiledQuery compiled) override {
                     require(!compiled.native_job || compiled.native_job->action != NativeJobCompilation::Action::ExchangePreparation,
                         "Exchange preparation requires its explicit action entry");
-                    return run_preparation(std::move(compiled), false);
+                    return std::get<DeliveredQueryResult>(run_preparation(std::move(compiled), Action::Result));
                 }
-                DeliveredQueryResult run_preparation(CompiledQuery compiled, bool exchanges) {
+                bool run_cache_fill(CompiledQuery compiled, DiskCacheGeneration &cache) override {
+                    return std::get<bool>(run_preparation(std::move(compiled), Action::Cache, &cache));
+                }
+                Receipt run_preparation(CompiledQuery compiled, Action action, DiskCacheGeneration *cache = nullptr) {
                     struct ReadGuard {
                         std::shared_ptr<ExecutionLifecycle> lifecycle;
                         ~ReadGuard() {if(lifecycle)try {lifecycle->finish(false);}catch(...) {}}
                     } read_guard{compiled.lifecycle};
                     check_cancelled();
                     require(bool(compiled.validation),"preparation Job requires a validated definition");
-                    bool preparation_action=exchanges;
+                    const bool exchanges = action == Action::Exchanges;
+                    const bool cache_fill = action == Action::Cache;
+                    if (cache_fill) {
+                        require(cache && compiled.native_job &&
+                            compiled.native_job->action == NativeJobCompilation::Action::Result &&
+                            execution_plan_matches_validation(compiled, compiled.native_job->definition),
+                            "cache preparation requires its validated native Result compilation");
+                    }
+                    bool preparation_action = exchanges;
                     for (const auto &stage : compiled.stages) {
                         require(!stage.table_output,"preparation Job cannot acquire table-write responsibilities");
                         if(stage.id==compiled.result_stage && !exchanges) {
                             const bool range=stage.native_fragment && is_native_range_sample(*stage.native_fragment);
                             const bool subquery=compiled.subquery_preparation &&
                                 compiled.subquery_preparation->matches(compiled.validation,compiled.result_stage);
-                            require(stage.exchanges.empty() && stage.native_fragment && (range || subquery),
-                                "preparation Job requires a checked Range or same-plan native subquery action");
+                            require(stage.exchanges.empty() && stage.native_fragment && (range || subquery || cache_fill),
+                                "preparation Job requires a checked native Result action");
                             preparation_action=true;
                         }
                         // Plan validation proves producer/Exchange membership in
@@ -1666,10 +1676,12 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                     // results remain available until planning has consumed them.
                     owned_jobs.push_back(std::make_unique<OwnedJob>(directory));
                     auto &owned = *owned_jobs.back();
-                    if(compiled.native_job && !domain)domain=std::make_shared<SqlExecutionDomain>();
+                    const bool shared_native = compiled.native_job && !cache_fill;
+                    if (shared_native && !domain) domain = std::make_shared<SqlExecutionDomain>();
+                    owned.shared_native = shared_native;
                     owned.execution = std::make_shared<NetworkCoordinator>(directory, options, std::move(hooks),
                         service.task_scheduler, service.root / ".query-logs", service.query_history,
-                        compiled.native_job ? domain : nullptr, true);
+                        shared_native ? domain : nullptr, true);
                     const auto execution = owned.execution;
                     execution->attach_lifecycle(read_guard.lifecycle);
                     auto definition = std::move(compiled).bind_execution(execution->query_id());
@@ -1693,10 +1705,25 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                         }
                     } uninstall{service, query, execution};
                     if (exchanges) {
-                        prepared_exchanges = execution->execute_exchanges(std::move(definition));
+                        auto receipt = execution->execute_exchanges(std::move(definition));
                         check_cancelled();
                         if(read_guard.lifecycle)read_guard.lifecycle->finish(true);
-                        return {};
+                        return receipt;
+                    }
+                    if (cache_fill) {
+                        const bool ready = execution->execute_cache_fill(std::move(definition.plan), *cache);
+                        try {
+                            check_cancelled();
+                            if (read_guard.lifecycle) read_guard.lifecycle->finish(ready);
+                        } catch (...) {
+                            // The parent may reject a completed Job before
+                            // handing its receipt to the planning owner.
+                            if (ready) {
+                                try { (void)cache->release(); } catch (...) {}
+                            }
+                            throw;
+                        }
+                        return ready;
                     }
                     auto factory = std::move(definition.result_action_factory);
                     auto result = [&] {

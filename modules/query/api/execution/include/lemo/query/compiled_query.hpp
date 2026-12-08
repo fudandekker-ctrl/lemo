@@ -15,6 +15,7 @@ struct AdaptivePhysicalPlan;
 struct SchedulingWorker;
 struct NativeJobCompilation;
 class NetworkCoordinator;
+class DiskCacheGeneration;
 struct DeliveredQueryResult;
 struct Materialization;
 // Read-only observations of the SQL-owned OutputTracker. Holding these values
@@ -99,6 +100,12 @@ public:
     virtual DeliveredQueryResult run_job(CompiledQuery) = 0;
     virtual PreparedExchangeOutputs run_exchanges(CompiledQuery, const std::vector<uint32_t> &) {
         throw std::logic_error("Exchange preparation requires the SQL execution owner");
+    }
+    // Run a validated, fixed native Result computation for the caller's
+    // cache generation. The caller retains unfinished release obligations on
+    // an admission miss or exception.
+    virtual bool run_cache_fill(CompiledQuery, DiskCacheGeneration &) {
+        throw std::logic_error("cache preparation requires the SQL execution owner");
     }
 };
 } // namespace lemo

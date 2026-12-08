@@ -38,6 +38,7 @@ public:
     MetadataReadPlanningJobs(PlanningJobExecutor &, MetadataReadManager *, std::vector<MetadataReadJobVersion>, PlanningCheck);
     DeliveredQueryResult run_job(CompiledQuery) override;
     PreparedExchangeOutputs run_exchanges(CompiledQuery, const std::vector<uint32_t> &) override;
+    bool run_cache_fill(CompiledQuery, DiskCacheGeneration &) override;
 private:
     CompiledQuery prepare_job(CompiledQuery);
     PlanningJobExecutor &jobs_;
