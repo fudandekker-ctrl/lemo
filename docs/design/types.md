@@ -105,6 +105,8 @@ Spark ArrayType/MapType/StructType、Interval 家族、VariantType、CharType/Va
 
 UBIGINT最大值18446744073709551615超出BIGINT，必须完整进入Decimal(20,0)，不能经DOUBLE中转。PG外表只接受numeric(20,0)。该映射保证来源值精确，不保证后续PG表达式具有原始窄/无符号域的溢出行为；表达式、SUM/AVG 和混型提升仍按 PG 映射、原生 Binder 与实际片段分别准入，不能由来源类型推导原始整数域的计算行为。详细范围见[整数记录](../work-items/integer-types.md)。
 
+Parquet 的无符号 64 位列依靠 `UINT_64` 兼容注解绑定为 `UBIGINT`。对于只有现代无符号整数注解的 `INT64`，固定 DuckDB 会将其解释为 `BIGINT`。公共来源登记和 Worker 在接纳 Parquet 的 `BIGINT` Schema 前检查 footer 并拒绝这种缺失兼容注解的输入。无注解的普通有符号 `INT64` 仍按 `BIGINT` 读取。
+
 ### NULL、空与二进制
 
 NULL、空文本、空BLOB、有Schema的零行关系是不同状态；未来空集合、NULL集合及包含NULL的集合也必须分别定义。普通比较使用三值逻辑；NULL安全比较、分组等价与Join匹配规则分别表达。COUNT空输入为0，其他聚合按其合同返回NULL等结果，不能统一用默认零值替代。

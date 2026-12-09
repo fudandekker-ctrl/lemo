@@ -1879,6 +1879,44 @@ void parquet_decimal_input_contracts() {
     }
     std::filesystem::remove_all(directory);
 }
+void parquet_unsigned_input_contracts() {
+    using namespace lemo;
+    d::DuckDB database(nullptr), worker(nullptr);
+    const auto fixtures = std::filesystem::path(__FILE__).parent_path() / "fixtures";
+    const auto signed_file = (fixtures / "int64_signed.parquet").string();
+    const auto unsigned_file = (fixtures / "uint64_compatible.parquet").string();
+    const auto modern_only = (fixtures / "uint64_modern_only.parquet").string();
+    const auto read = [&](TypeKind kind, std::vector<std::string> files, bool mapped, bool ranged = false) {
+        d::Connection owner(database), reader(worker);
+        const Schema schema{{7, "x", {kind}, true}};
+        const NativeTaskSource source{1, "unsigned-fixed", schema};
+        register_native_fragment_source(owner, native_source_definition(source));
+        auto graph = lemo::test::bind_fragment(owner, parse(owner, "SELECT x FROM lemo_fragment_input_1()"));
+        auto native = serialize_native_fragment(owner, graph);
+        auto output = native_intermediate_schema(graph.types);
+        output.front().name = native.names.front();
+        const auto fragment = native_task_fragment(native, {source}, output);
+        NativeFileInput input;
+        input.port = 1;
+        input.locations = std::move(files);
+        if (mapped) input.parquet_read_schema = schema;
+        if (ranged) input.ranges = {ParquetReadRange{0, 1}};
+        auto result = reader.Query(d::make_uniq<d::LogicalPlanStatement>(
+            restore_native_task(reader, fragment, {input})));
+        auto rows = collect(*result);
+        std::sort(rows.begin(), rows.end());
+        return rows;
+    };
+    const std::string diagnostic = "x: unsigned INT64 requires the UINT_64 converted annotation";
+    for (bool mapped : {false, true}) {
+        require(read(TypeKind::BigInt, {signed_file}, mapped) ==
+            Rows{{"-1"}, {"-9223372036854775808"}, {"9223372036854775807"}}, "signed INT64 changed");
+        require(read(TypeKind::UBigInt, {unsigned_file}, mapped) ==
+            Rows{{"18446744073709551615"}, {"9223372036854775807"}, {"9223372036854775808"}}, "UINT64 changed");
+        fails([&] { (void)read(TypeKind::BigInt, {signed_file, modern_only}, mapped); }, diagnostic);
+        fails([&] { (void)read(TypeKind::BigInt, {modern_only}, mapped, true); }, diagnostic);
+    }
+}
 void map_join_execution_contracts() {
     using namespace lemo;
     const auto directory = std::filesystem::temp_directory_path() /
@@ -2106,6 +2144,10 @@ int main(int argc, char **argv) {
         }
         if (argc == 2 && std::string(argv[1]) == "--parquet-decimals") {
             parquet_decimal_input_contracts();
+            return 0;
+        }
+        if (argc == 2 && std::string(argv[1]) == "--parquet-unsigned") {
+            parquet_unsigned_input_contracts();
             return 0;
         }
         require(argc == 1,"expected --ordered-joins, --ordered-windows, or no arguments");

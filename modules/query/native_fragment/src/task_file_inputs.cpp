@@ -177,19 +177,30 @@ void check_collection_files(d::Connection &connection,const NativeFragmentSource
 }
 std::shared_ptr<NativeLogicalPlan> file_plan(d::Connection &connection,const NativeFragmentSource &definition,
         const NativeFileInput &input, d::unique_ptr<d::QueryNode> decoded_parquet) {
-    // A wide decimal can satisfy a DOUBLE binding after DuckDB has interpreted
-    // the footer. Check the declared Parquet precision before accepting it.
-    if (std::any_of(definition.types.begin(), definition.types.end(),
-            [](const auto &type) { return type.id() == d::LogicalTypeId::DOUBLE; })) {
+    // A Parquet footer can declare a different numeric domain than the
+    // DOUBLE or BIGINT exposed by DuckDB's reader.
+    const auto has = [&](d::LogicalTypeId id) {
+        return std::any_of(definition.types.begin(), definition.types.end(),
+            [id](const auto &type) { return type.id() == id; });
+    };
+    const bool check_decimal = has(d::LogicalTypeId::DOUBLE);
+    const bool check_unsigned = has(d::LogicalTypeId::BIGINT);
+    if (check_decimal || check_unsigned) {
+        const std::string decimal = "converted_type = 'DECIMAL' AND precision > 38";
+        // DuckDB prints the Thrift i8 width as a character in parquet_schema.
+        const std::string unsigned_int = "type = 'INT64' AND converted_type IS NULL AND "
+            "logical_type = 'IntType(bitWidth=' || chr(64) || ', isSigned=0)'";
         std::set<std::string> checked;
         for (const auto &path : input.locations) {
             if (input.native_catalogs.count(path) || !checked.insert(path).second) continue;
             if (path.empty() || path.find('\0') != std::string::npos)
                 throw std::invalid_argument("invalid native file location");
             auto result = connection.Query(
-                "SELECT error('Parquet column ' || name || ': DECIMAL(' || precision || ',' || scale || "
-                "') exceeds the supported precision of 38') FROM parquet_schema(" + d::Value(path).ToSQLString() +
-                ") WHERE converted_type = 'DECIMAL' AND precision > 38");
+                "SELECT error('Parquet column ' || name || CASE WHEN converted_type = 'DECIMAL' THEN "
+                "': DECIMAL(' || precision || ',' || scale || ') exceeds the supported precision of 38' "
+                "ELSE ': unsigned INT64 requires the UINT_64 converted annotation' END) FROM parquet_schema(" +
+                d::Value(path).ToSQLString() + ") WHERE (" + (check_decimal ? decimal : "false") +
+                ") OR (" + (check_unsigned ? unsigned_int : "false") + ")");
             if (result->HasError()) result->ThrowError();
         }
     }

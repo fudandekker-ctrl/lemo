@@ -13,12 +13,22 @@
 namespace lemo {
 namespace fs = std::filesystem;
 namespace {
-void check_parquet_decimal_precision(DuckDBExecutor &executor, const std::string &path, const Schema &schema) {
-    if (!std::any_of(schema.begin(), schema.end(), [](const auto &field) { return field.type.kind == TypeKind::Double; }))
-        return;
-    executor.query("SELECT error('Parquet column ' || name || ': DECIMAL(' || precision || ',' || scale || "
-        "') exceeds the supported precision of 38') FROM parquet_schema(" + sql_string(path) +
-        ") WHERE converted_type = 'DECIMAL' AND precision > 38");
+void check_parquet_numeric_annotations(DuckDBExecutor &executor, const std::string &path, const Schema &schema) {
+    const auto has = [&](TypeKind kind) {
+        return std::any_of(schema.begin(), schema.end(), [kind](const auto &field) { return field.type.kind == kind; });
+    };
+    const bool check_decimal = has(TypeKind::Double);
+    const bool check_unsigned = has(TypeKind::BigInt);
+    if (!check_decimal && !check_unsigned) return;
+    const std::string decimal = "converted_type = 'DECIMAL' AND precision > 38";
+    // DuckDB prints the Thrift i8 width as a character in parquet_schema.
+    const std::string unsigned_int = "type = 'INT64' AND converted_type IS NULL AND "
+        "logical_type = 'IntType(bitWidth=' || chr(64) || ', isSigned=0)'";
+    executor.query("SELECT error('Parquet column ' || name || CASE WHEN converted_type = 'DECIMAL' THEN "
+        "': DECIMAL(' || precision || ',' || scale || ') exceeds the supported precision of 38' "
+        "ELSE ': unsigned INT64 requires the UINT_64 converted annotation' END) FROM parquet_schema(" +
+        sql_string(path) + ") WHERE (" + (check_decimal ? decimal : "false") +
+        ") OR (" + (check_unsigned ? unsigned_int : "false") + ")");
 }
 
 std::string text_at(duckdb_vector vector, idx_t row) {
@@ -414,7 +424,7 @@ ParquetSourceMetadata inspect_parquet_files(const std::vector<fs::path> &files,s
             return true;
         });
         validate_schema(schema);
-        check_parquet_decimal_precision(executor, path.string(), schema);
+        check_parquet_numeric_annotations(executor, path.string(), schema);
         if (result.schema.empty()) result.schema = std::move(schema);
         else if (result.schema != schema) throw std::invalid_argument("inconsistent Parquet schema: " + path.string());
     }
@@ -468,7 +478,7 @@ ParquetSourceMetadata inspect_parquet_objects(const std::vector<std::string> &ur
                 return true;
             });
             validate_schema(schema);
-            check_parquet_decimal_precision(executor, location, schema);
+            check_parquet_numeric_annotations(executor, location, schema);
             if (result.schema.empty()) result.schema = std::move(schema);
             else if (result.schema != schema) throw std::invalid_argument("inconsistent remote Parquet schema");
             const auto statistics = parquet_statistics(executor, location);

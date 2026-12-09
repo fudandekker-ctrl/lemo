@@ -117,6 +117,39 @@ void real_parquet_range_contract() {
         "the public decimal precision limit must be inclusive and preserve scale");
     check(discover_parquet_table({approximate}).schema == Schema{{1, "x", {TypeKind::Double}, true}},
         "a declared Parquet DOUBLE must remain supported");
+
+    // Identical PLAIN INT64 payloads, with plain signed, modern UINT64 only,
+    // and modern UINT64 plus its legacy ConvertedType.
+    const auto fixtures = std::filesystem::path(__FILE__).parent_path() / "fixtures";
+    const auto signed_file = fixtures / "int64_signed.parquet";
+    const auto unsigned_file = fixtures / "uint64_compatible.parquet";
+    const auto modern_only = fixtures / "uint64_modern_only.parquet";
+    const auto verify_values = [&](const std::filesystem::path &path, const char *type, const char *values) {
+        executor.query(std::string("SELECT CASE WHEN min(typeof(x)) = '") + type +
+            "' AND list(x::VARCHAR ORDER BY x) = " + values +
+            " THEN 1 ELSE error('unexpected Parquet INT64 interpretation') END FROM read_parquet(" +
+            sql_string(path.string()) + ")");
+    };
+    const char *signed_values = "['-9223372036854775808','-1','9223372036854775807']";
+    verify_values(signed_file, "BIGINT", signed_values);
+    verify_values(unsigned_file, "UBIGINT", "['9223372036854775807','9223372036854775808','18446744073709551615']");
+    verify_values(modern_only, "BIGINT", signed_values);
+    executor.query("SELECT CASE WHEN logical_type = 'IntType(bitWidth=' || chr(64) || ', isSigned=0)' AND "
+        "converted_type IS NULL THEN 1 ELSE error('unexpected Parquet logical annotation: ' || "
+        "coalesce(logical_type,'NULL')) END FROM parquet_schema(" + sql_string(modern_only.string()) +
+        ") WHERE name = 'x'");
+    check(discover_parquet_table({signed_file}).schema == Schema{{1, "x", {TypeKind::BigInt}, true}},
+        "unannotated signed Parquet INT64 must remain supported");
+    check(discover_parquet_table({unsigned_file}).schema == Schema{{1, "x", {TypeKind::UBigInt}, true}},
+        "compatible unsigned Parquet INT64 must remain supported");
+    bool unsigned_rejected = false;
+    try { (void)discover_parquet_table({modern_only}); }
+    catch (const std::exception &error) {
+        check(std::string(error.what()).find("x: unsigned INT64 requires the UINT_64 converted annotation") !=
+            std::string::npos, "modern-only UINT64 did not reach the Parquet annotation check");
+        unsigned_rejected = true;
+    }
+    check(unsigned_rejected, "Parquet discovery reclassified a modern-only UINT64 as BIGINT");
     temporary.success = true;
 }
 void fixed_binding_contracts() {
