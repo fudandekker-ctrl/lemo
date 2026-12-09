@@ -2565,7 +2565,12 @@ struct Service::Impl : wire::Metadata::CallbackService {
         }
         for(const auto &object:take(s->drop_objects(job))) {
             if(maintenance_stopping)return;
-            remove_committed_object(object, "drop object identity changed");
+            try {
+                remove_committed_object(object, "drop object identity changed");
+            } catch (const std::exception &error) {
+                take(s->retry_drop_object(job,object.path,object.path+": "+error.what()));
+                continue;
+            }
             take(s->finish_drop_object(job,object.path));
         }
         take(s->complete_drop(job));

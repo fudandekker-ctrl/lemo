@@ -194,6 +194,7 @@ Status SqliteStore::InitializeSchema() {
         ICEBERG_RETURN_UNEXPECTED(exec("CREATE TABLE IF NOT EXISTS ice_drops(operation TEXT PRIMARY KEY,catalog TEXT NOT NULL,ns TEXT NOT NULL,name TEXT NOT NULL,table_id TEXT NOT NULL,metadata TEXT NOT NULL,payload TEXT NOT NULL,mode TEXT NOT NULL,state TEXT NOT NULL,error TEXT NOT NULL DEFAULT '',UNIQUE(catalog,table_id))"));
         ICEBERG_RETURN_UNEXPECTED(exec("CREATE TABLE IF NOT EXISTS ice_drop_plans(operation TEXT PRIMARY KEY)"));
         ICEBERG_RETURN_UNEXPECTED(exec("CREATE TABLE IF NOT EXISTS ice_drop_items(operation TEXT,path TEXT,done INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(operation,path))"));
+        ICEBERG_RETURN_UNEXPECTED(exec("CREATE TABLE IF NOT EXISTS ice_drop_progress(operation TEXT PRIMARY KEY,path TEXT NOT NULL)"));
         ICEBERG_RETURN_UNEXPECTED(exec("CREATE INDEX IF NOT EXISTS ice_reads_metadata ON ice_reads(catalog,metadata)"));
         ICEBERG_RETURN_UNEXPECTED(exec("CREATE TABLE IF NOT EXISTS ice_management(operation TEXT PRIMARY KEY,payload TEXT NOT NULL)"));
         ICEBERG_RETURN_UNEXPECTED(exec("CREATE TABLE IF NOT EXISTS ice_schema_updates(catalog TEXT NOT NULL,operation TEXT NOT NULL,base TEXT NOT NULL,PRIMARY KEY(catalog,operation))"));
@@ -1833,14 +1834,33 @@ Status SqliteStore::seal_drop_plan(const Drop &d,const std::vector<std::string> 
 Result<std::vector<SqliteStore::Object>> SqliteStore::drop_objects(const Drop &d) {
     std::lock_guard lock(mutex_);
     try {
-        Statement q(db_,"SELECT i.path,o.bytes,o.sha256,coalesce(o.gc_identity,'') FROM ice_drop_items i JOIN ice_drop_plans p ON p.operation=i.operation JOIN ice_drops d ON d.operation=i.operation JOIN ice_objects o ON o.catalog=d.catalog AND o.path=i.path JOIN ice_operations w ON w.catalog=o.catalog AND w.operation=o.operation WHERE i.operation=? AND i.done=0 AND d.state='deleting' AND w.table_id=d.table_id AND w.state='committed' ORDER BY i.path LIMIT 32");
-        q.bind(1,d.operation);std::vector<Object> result;while(q.next())result.push_back({q.text(0),q.integer(1),q.text(2),q.text(3)});return result;
+        const auto read_after = [&](std::string_view cursor) {
+            Statement q(db_,"SELECT i.path,o.bytes,o.sha256,coalesce(o.gc_identity,'') FROM ice_drop_items i JOIN ice_drop_plans p ON p.operation=i.operation JOIN ice_drops d ON d.operation=i.operation JOIN ice_objects o ON o.catalog=d.catalog AND o.path=i.path JOIN ice_operations w ON w.catalog=o.catalog AND w.operation=o.operation WHERE i.operation=? AND i.path>? AND i.done=0 AND d.state='deleting' AND w.table_id=d.table_id AND w.state='committed' ORDER BY i.path LIMIT 32");
+            q.bind(1,d.operation);q.bind(2,cursor);
+            std::vector<Object> result;
+            while(q.next())result.push_back({q.text(0),q.integer(1),q.text(2),q.text(3)});
+            return result;
+        };
+        Statement progress(db_,"SELECT path FROM ice_drop_progress WHERE operation=?");
+        progress.bind(1,d.operation);
+        if (progress.next()) {
+            auto batch=read_after(progress.text(0));
+            if (!batch.empty()) return batch;
+        }
+        return read_after("");
     }catch(const SqlError &e){return error(e);}
+}
+Status SqliteStore::advance_drop_progress(const Drop &d,std::string_view path) {
+    try {
+        Statement cursor(db_,"INSERT INTO ice_drop_progress VALUES(?,?) ON CONFLICT(operation) DO UPDATE SET path=excluded.path");
+        cursor.bind(1,d.operation);cursor.bind(2,path);cursor.next();
+        return {};
+    } catch (const SqlError &e) { return error(e); }
 }
 Status SqliteStore::finish_drop_object(const Drop &d,std::string_view path) {
     return RunInTransaction([&]() -> Status {
         try {
-            Statement q(db_,"UPDATE ice_drop_items SET done=1 WHERE operation=? AND path=? AND EXISTS(SELECT 1 FROM ice_drop_plans WHERE operation=?)");q.bind(1,d.operation);q.bind(2,path);q.bind(3,d.operation);q.next();return {};
+            Statement q(db_,"UPDATE ice_drop_items SET done=1 WHERE operation=? AND path=? AND EXISTS(SELECT 1 FROM ice_drop_plans WHERE operation=?)");q.bind(1,d.operation);q.bind(2,path);q.bind(3,d.operation);q.next();return advance_drop_progress(d,path);
         }catch(const SqlError &e){return error(e);}
     });
 }
@@ -1848,11 +1868,24 @@ Status SqliteStore::drop_error(const Drop &d,std::string_view message) {
     std::lock_guard lock(mutex_);
     try {Statement q(db_,"UPDATE ice_drops SET error=? WHERE operation=? AND state!='done'");q.bind(1,message);q.bind(2,d.operation);q.next();return {};}catch(const SqlError &e){return error(e);}
 }
+Status SqliteStore::retry_drop_object(const Drop &d,std::string_view path,std::string_view message) {
+    return RunInTransaction([&]() -> Status {
+        ICEBERG_RETURN_UNEXPECTED(advance_drop_progress(d,path));
+        return drop_error(d,message);
+    });
+}
 Status SqliteStore::complete_drop(const Drop &d) {
-    std::lock_guard lock(mutex_);
-    try {
-        Statement q(db_,"UPDATE ice_drops SET state='done',error='' WHERE operation=? AND state='deleting' AND NOT EXISTS(SELECT 1 FROM ice_drop_items WHERE operation=? AND done=0)");q.bind(1,d.operation);q.bind(2,d.operation);q.next();return {};
-    }catch(const SqlError &e){return error(e);}
+    return RunInTransaction([&]() -> Status {
+        try {
+            Statement q(db_,"UPDATE ice_drops SET state='done',error='' WHERE operation=? AND state='deleting' AND NOT EXISTS(SELECT 1 FROM ice_drop_items WHERE operation=? AND done=0)");
+            q.bind(1,d.operation);q.bind(2,d.operation);q.next();
+            if (sqlite3_changes(db_)) {
+                Statement cursor(db_,"DELETE FROM ice_drop_progress WHERE operation=?");
+                cursor.bind(1,d.operation);cursor.next();
+            }
+            return {};
+        }catch(const SqlError &e){return error(e);}
+    });
 }
 } // namespace lemo::metadata
 

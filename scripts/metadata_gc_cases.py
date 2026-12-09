@@ -59,7 +59,7 @@ def exercise(binary, metadata, endpoint, store, root, source, schema, fixture, e
         status, _, _ = http('PUT', redirect, source.read_bytes())
         assert status == 201, status
         return uri
-    def write(op, overwrite=False, seal_only=False):
+    def write(op, overwrite=False, seal_only=False, file_count=1):
         description = shlex.split(run([binary, 'metadata-describe', endpoint, 'local.default.gc_orders']))
         metadata_json = json.loads(object_path(description[6]).read_text())
         request = table + ' ' + ' '.join(json.dumps(v) for v in (op, op + '-query', description[3], description[6]))
@@ -78,8 +78,23 @@ def exercise(binary, metadata, endpoint, store, root, source, schema, fixture, e
         candidate = metadata_json['location'] + f'/data/{op}/stage-0-task-0-attempt-0.parquet'
         path = upload(candidate)
         digest = hashlib.sha256(source.read_bytes()).hexdigest()
-        descriptor = f'1 "{op}-query" 0 0 0 {json.dumps(path)} 3 {source.stat().st_size} "{digest}"'
+        if file_count == 1:
+            paths = [path]
+        else:
+            assert not fixture
+            contents = source.read_bytes()
+            paths = []
+            for index in range(file_count):
+                extra_source = root / f'{op}-input-{index}.parquet'
+                extra_source.write_bytes(contents)
+                paths.append(str(extra_source))
+        descriptors = [f'"{op}-query" 0 {index} 0 {json.dumps(path)} 3 {source.stat().st_size} "{digest}"'
+                       for index, path in enumerate(paths)]
+        descriptor = f'{len(paths)} ' + ' '.join(descriptors)
         rpc('seal ' + request + ' ' + descriptor)
+        if file_count != 1:
+            for path in paths:
+                Path(path).unlink()
         if seal_only:
             return request, candidate if fixture else metadata_json["location"] + f"/data/{op}/0.parquet"
         result = rpc('commit ' + request)
@@ -263,6 +278,10 @@ def exercise(binary, metadata, endpoint, store, root, source, schema, fixture, e
     old_uuid = StaticTable.from_metadata(old_head).metadata.table_uuid
     if before_drop:
         before_drop()
+    if not fixture:
+        _, _, old_head, first_file = write('gc-bulk-drop', file_count=32)
+        blocked_paths = sorted(Path(first_file).parent.glob('*.parquet'))
+        assert len(blocked_paths) == 32 and str(blocked_paths[-1]) < c_data
     held_drop = rpc('begin-read ' + table + ' "drop-held" 0 ' + json.dumps(old_id))
     args = [binary, 'metadata-drop', endpoint, 'local.default.gc_orders', 'drop-orders', old_id, old_head, 'purge']
     stop(service)
@@ -302,6 +321,11 @@ def exercise(binary, metadata, endpoint, store, root, source, schema, fixture, e
         fixture.fail_delete_path = purge_alias
     elif fixture:
         fixture.fail_after_delete = True
+    else:
+        for path in blocked_paths:
+            contents = path.read_bytes()
+            path.rename(path.with_suffix('.purge-test-backup'))
+            path.write_bytes(contents[:-1] + bytes([contents[-1] ^ 1]))
     rpc('commit-read ' + table + ' "drop-held"')
     if real_delete_gate:
         try:
@@ -324,6 +348,33 @@ def exercise(binary, metadata, endpoint, store, root, source, schema, fixture, e
         service.kill()
         service.wait(timeout=10)
         service, _ = start([metadata, endpoint, store], 'metadata', env)
+    else:
+        def drop_progress():
+            with sqlite3.connect(store / 'catalog.db') as db:
+                state, error = db.execute("SELECT state,error FROM ice_drops WHERE operation='drop-orders'").fetchone()
+                items = dict(db.execute("SELECT path,done FROM ice_drop_items WHERE operation='drop-orders'"))
+                cursor = db.execute("SELECT path FROM ice_drop_progress WHERE operation='drop-orders'").fetchone()
+                return state, error, items, cursor
+
+        deadline = time.monotonic() + 10
+        while True:
+            state, error, items, cursor = drop_progress()
+            assert state != 'done' and all(path.is_file() for path in blocked_paths)
+            if items.get(c_data, 0):
+                break
+            assert time.monotonic() < deadline, ('PURGE starved later candidates', state, error)
+            time.sleep(.05)
+        assert not exists(c_data) and exists(new_head)
+        stop(service)
+        state, error, items, cursor = drop_progress()
+        assert state == 'deleting' and 'drop object identity changed' in error
+        assert items[c_data] == 1 and cursor
+        assert all(items[str(path)] == 0 for path in blocked_paths)
+        service, _ = start([metadata, endpoint, store], 'metadata', env)
+        assert drop_progress()[0] == 'deleting' and exists(new_head)
+        assert all(path.is_file() for path in blocked_paths) and not exists(c_data)
+        for path in blocked_paths:
+            path.with_suffix('.purge-test-backup').replace(path)
     deadline = time.monotonic() + 10
     while True:
         value = shlex.split(run([binary, 'metadata-drop-status', endpoint, 'drop-orders']))
@@ -332,6 +383,9 @@ def exercise(binary, metadata, endpoint, store, root, source, schema, fixture, e
         assert time.monotonic() < deadline, ('drop did not converge', value)
         time.sleep(.05)
     assert not exists(old_head) and not exists(c_data), 'dropped committed files retained'
+    if not fixture:
+        assert not any(path.exists() for path in blocked_paths), 'repaired PURGE objects were not retried'
+        assert drop_progress()[3] is None, 'completed PURGE still has a cursor'
     assert exists(new_head) and rpc('commit ' + c_request) == c_receipt
     if real_delete_gate:
         assert any(event['method'] == 'DELETE' and event['path'] == purge_alias
@@ -344,6 +398,6 @@ def exercise(binary, metadata, endpoint, store, root, source, schema, fixture, e
     (root / 'drop-result.json').write_text(json.dumps({'status': 'passed', 'held_reader_survives_drop': True,
         'same_name_identity_and_location_isolated': True, 'crash_after_drop_commit_recovered': True,
         'crash_during_cleanup_recovered': bool(fixture), 'purge_delete_target': purge_alias if real_delete_gate else None,
-        'old_commit_receipt_after_json_deletion': True,
+        'old_commit_receipt_after_json_deletion': True, 'purge_rotates_past_failed_batch': not fixture,
         'retain_preserves_files': True, 'pg_binding_identity_fenced': bool(after_recreate)}, indent=2) + '\n')
     return service

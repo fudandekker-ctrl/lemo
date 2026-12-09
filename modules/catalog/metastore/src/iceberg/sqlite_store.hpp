@@ -139,6 +139,7 @@ class SqliteStore final : public iceberg::sql::CatalogStore {
     iceberg::Status stage_drop_paths(const Drop &, const std::vector<std::string> &paths);
     iceberg::Status seal_drop_plan(const Drop &, const std::vector<std::string> &paths);
     iceberg::Result<std::vector<Object>> drop_objects(const Drop &);
+    iceberg::Status retry_drop_object(const Drop &, std::string_view path, std::string_view message);
     iceberg::Status finish_drop_object(const Drop &, std::string_view path);
     iceberg::Status drop_error(const Drop &, std::string_view error);
     iceberg::Status complete_drop(const Drop &);
@@ -185,6 +186,7 @@ class SqliteStore final : public iceberg::sql::CatalogStore {
     iceberg::Result<std::optional<CommitReceipt>> receipt(const CommitContext &);
 
   private:
+    iceberg::Status advance_drop_progress(const Drop &, std::string_view path);
     iceberg::Status begin_write_locked(const CommitContext &,std::string_view);
     sqlite3 *db_ = nullptr;
     std::string catalog_;
