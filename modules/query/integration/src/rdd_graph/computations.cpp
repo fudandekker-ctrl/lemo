@@ -149,6 +149,8 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
         const auto nullable_mark = broadcast_join ?
             e::CurrentAccess::get().cast<const c::NullableMarkJoin>(broadcast_join->join_type()) :
             e::PlanningBorrow<const c::NullableMarkJoin>{};
+        const bool left_single = broadcast_join &&
+            e::CurrentAccess::get().cast<const c::LeftSingle>(broadcast_join->join_type());
         const auto sort=e::CurrentAccess::get().cast<const e::SortExec>(region.boundary->region());
         const bool sort_body=sort && region.root==region.boundary;
         const auto topk=e::CurrentAccess::get().cast<const NativeTakeOrderedPlanningRDD>(region.boundary);
@@ -1017,13 +1019,14 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 request.selected_node=std::make_shared<p::PartitionedNestedLoopJoinNode>(description,
                     p::PartitionedNestedLoopJoinSpec{p::JoinType::Inner,predicate,0,1,true});
             } else if(broadcast_body) {
-                if (nullable_mark) {
+                if (nullable_mark || left_single) {
                     const p::RegionRef computation{session, p::RegionId(next_region++)};
                     description.regions.push_back(computation);
                     p::ClosedSubquerySpec spec;
-                    spec.mode = p::SubqueryMode::Mark;
+                    spec.mode = left_single ? p::SubqueryMode::Single : p::SubqueryMode::Mark;
                     spec.computation = computation;
-                    spec.null_aware = true;
+                    spec.null_aware = bool(nullable_mark);
+                    spec.reject_multiple_rows = left_single;
                     spec.stream_port = broadcast->sides().stream_index;
                     request.kind = p::PhysicalNodeKind::ClosedSubquery;
                     request.selected_node = std::make_shared<p::ClosedSubqueryNode>(description, spec);
@@ -1399,7 +1402,9 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
             graph.computations.push_back(std::move(output));
         }
         const bool sort_aggregate = aggregate_body && aggregate->phase_binding()->is_sort_aggregate();
-        const bool ordered_nested_loop = broadcast_body && request.kind == p::PhysicalNodeKind::PartitionedNestedLoopJoin &&
+        const bool ordered_nested_loop = broadcast_body &&
+            (request.kind == p::PhysicalNodeKind::PartitionedNestedLoopJoin ||
+                (left_single && (broadcast->is_nested_loop() || broadcast->has_computed_keys()))) &&
             !broadcast->region()->output_ordering().empty();
         if (sort_aggregate || ordered_nested_loop) {
             encodings.at(node_id).ordered_body = sort_aggregate ? OrderedBodyEncoding::AggregateCore :
