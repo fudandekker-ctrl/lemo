@@ -186,6 +186,8 @@ O26/O27 是计算共享而非 Catalog 中间表；SharedRead 的生产引用构�
 
 下游分组（含 DISTINCT 改写）沿用窗口输出的 Hash 路由时，物理编译按该路由在实际输入布局中定位键，并为匹配的字段补齐 DuckDB 比较域。窗口投影可产生新的属性 ID，仍需按实际输入键验证。已绑定的 RANGE 帧沿现有窗口能力编码，保留同排序键行的 peer 语义。
 
+PG 已绑定的普通聚合窗口支持将 BOOLEAN FILTER 传给 DuckDB 的窗口聚合。谓词只控制帧内参与聚合的行，排序、分组和帧边界仍使用完整输入。该入口遵循固定 DuckDB v2.0.0 的 `bind_window_expression.cpp` 与 `test_window_filter.test`，沿用已有 Task 能力标记。Spark 4.0.1 的通用分析规则仍保留原窗口 FILTER 拒绝语义。
+
 固定 Spark **v4.0.1** 的 [WindowExecBase.requiredChildDistribution](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowExecBase.scala) 对有分区键窗口要求 ClusteredDistribution，无键要求 AllTuples，同时由 `requiredChildOrdering` 声明窗口输入排序。Lemo 的 Hash Window 将局部排序留在原生窗口片段中，物理输入和输出只声明有证明的分布；[WindowExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowExec.scala) 在完整组内处理帧。[BroadcastNestedLoopJoinExec.requiredChildDistribution/outputPartitioning](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/BroadcastNestedLoopJoinExec.scala) 要求一侧完整广播，仅在对应 Join/保留侧语义下沿流侧分区；[AggUtils](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/AggUtils.scala) 区分 Partial/Final 及阶段中的 FILTER。本项目采用这些完整域与阶段职责，局部实现继续归固定 DuckDB；既有全局窗口分解是显式扩展，不代表普通 Window 的完整域要求已经取消。上述为源码核查，未执行上游测试；Doris 未完成固定提交与测试核查，不作为本节机制依据。
 
 所有新增分解先说明原生算子或既有分布机制为何不足，复用现有字段身份、选中输出及依赖失效恢复。边界复制、范围摘要或位置查找只能作为经过证明的物理策略；必须说明输入放大、求值与错误语义以及适用范围，不能仅为消除 Gather 引入。当前仍集中执行的具体形态见[完整域与缺口](#剩余完整输入域及能力缺口)，实现与验证状态归能力矩阵。

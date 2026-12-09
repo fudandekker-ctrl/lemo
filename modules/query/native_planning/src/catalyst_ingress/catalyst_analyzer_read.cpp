@@ -621,6 +621,7 @@ void check_window(const c::Window &node, const LP &, duckdb::Connection &connect
         if(const auto aggregate=c::CurrentAccess::get().cast<const c::AggregateExpression>(expression->window_function())) {
             const auto native=qualify_native_basic_window_aggregate(*aggregate);
             for(const auto &argument:native->children())check_expression(argument,input,compiler,connection);
+            if (const auto filter = aggregate->filter()) check_expression(*filter, input, compiler, connection);
             // Authenticate the real private aggregate owner/environment without
             // evaluating arguments or inventing a frame in this read callback.
             const auto restored=restore_native_aggregate_function(connection,*native);

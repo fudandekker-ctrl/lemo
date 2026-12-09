@@ -457,7 +457,8 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
                       (nth && nth->binding_matches_input() && !window_node->order_spec().empty()) ||
                       (navigation && navigation->binding_matches_input() && !window_node->order_spec().empty() && navigation->accepts_frame(*frame)) ||
                       (native && native->binding_matches_input() && aggregate->mode()==c::AggregateMode::Complete &&
-                        !aggregate->is_distinct() && !aggregate->filter())))
+                        !aggregate->is_distinct() && (!aggregate->filter() ||
+                            (*aggregate->filter())->data_type() == duckdb::LogicalType::BOOLEAN))))
                     throw UnsupportedQueryExecutionPath("native Window requires a complete bound ranking/value/basic aggregate and its actual frame");
                 if(common_frame && !common_frame->fast_equals(*frame))
                     throw UnsupportedQueryExecutionPath("native Window requires one common actual frame");

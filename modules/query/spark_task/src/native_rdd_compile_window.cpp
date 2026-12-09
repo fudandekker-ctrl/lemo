@@ -122,7 +122,7 @@ void metadata(const e::window::WindowExec &node) {
              (nth && nth->binding_matches_input() && !node.order_spec().empty()) ||
              (navigation && navigation->binding_matches_input() && !node.order_spec().empty() && navigation->accepts_frame(*frame)) ||
              (aggregate && native && native->binding_matches_input() && aggregate->mode()==c::AggregateMode::Complete &&
-                !aggregate->is_distinct() && !aggregate->filter())),
+                !aggregate->is_distinct())),
             "native Window requires a bound function and its complete actual frame");
         require(std::find(ids.begin(),ids.end(),alias->expr_id())==ids.end(),
             "native Window result identity shadows an actual input/result");

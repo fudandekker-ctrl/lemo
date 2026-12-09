@@ -170,9 +170,14 @@ c::PlanningBorrow<const c::NativeAggregateFunction> qualify_native_basic_window_
         const c::AggregateExpression &aggregate) {
     auto access=c::CurrentAccess::get();
     const auto function=access.cast<const c::NativeAggregateFunction>(aggregate.aggregate_function());
-    if(aggregate.mode()!=c::AggregateMode::Complete || aggregate.is_distinct() || aggregate.filter() ||
+    if(aggregate.mode()!=c::AggregateMode::Complete || aggregate.is_distinct() ||
         !function || !function->binding_matches_input())throw std::invalid_argument("native Window requires a complete bound ordinary aggregate");
     const auto name=function->definition()->name();
+    if (const auto filter = aggregate.filter()) {
+        if (!(*filter)->data_type().EqualsIncludingCollation(d::LogicalType::BOOLEAN) ||
+            name == "last" || native_tuple_count(*function))
+            throw std::invalid_argument("native Window FILTER requires a BOOLEAN predicate on a qualified ordinary aggregate");
+    }
     // Admit the same aggregate names/arity that the real Task consumer can
     // restore, including paired statistics. Private binding authentication and
     // native argument/result typing remain mandatory below; a name alone does
@@ -236,6 +241,8 @@ d::unique_ptr<d::BoundWindowExpression> compile_native_basic_window_expression(d
             nullptr,std::move(call.BindInfoMutable()));
     result->GetChildrenMutable()=std::move(call.GetChildrenMutable());
     if(tuple_count)result->FilterMutable()=std::move(call.GetFilterMutable());
+    if (const auto filter = aggregate->filter())
+        result->FilterMutable() = compiler.compile(*filter);
     for(auto partition:spec->partition_spec()) {
         auto key=prepare_native_grouping_key(connection,compiler.compile(partition));result->PartitionsMutable().push_back(std::move(key.key));
     }
