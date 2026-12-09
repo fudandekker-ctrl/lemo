@@ -3,6 +3,7 @@
 #include "lemo/execution/sample_exec.hpp"
 #include "lemo/execution/joins/full_outer_stage_exec.hpp"
 #include "native_rdd_execution_internal.hpp"
+#include "range_compilation_reuse.hpp"
 #include "lemo/execution/expand_exec.hpp"
 #include "lemo/execution/replicate_rows_exec.hpp"
 #include "lemo/execution/generate_exec.hpp"
@@ -41,7 +42,7 @@ bool same_bindings(const std::vector<p::SlotBinding> &a,const std::vector<p::Slo
 }
 
 p::EncodedPhysicalFragment encode_selected_region(const p::FragmentRequest &selected, const Encoding &encoding,
-        p::PlanIdentity identity, p::SessionId session) {
+        p::PlanIdentity identity, p::SessionId session, RangeCompilationReuse *range_reuse) {
     require(selected.identity==identity && selected.session==session && selected.kind==encoding.kind &&
         selected.selected_node==encoding.selected_node,"native encoder changed selected compilation");
     const auto united=e::CurrentAccess::get().cast<const NativeUnionPlanningRDD>(encoding.root);
@@ -134,8 +135,15 @@ p::EncodedPhysicalFragment encode_selected_region(const p::FragmentRequest &sele
             compiled=encoding.keyed==KeyedEncoding::LocalSort?
                 compile_native_local_sort_lineage(*encoding.selection,encoding.schema):
                 compile_native_keyed_chain_lineage(*encoding.selection,encoding.schema);
-        } else compiled=encoding.selection?compile_native_rdd_region(*encoding.selection,encoding.schema):
-            compile_native_rdd_region(*encoding.root,encoding.schema);
+        } else {
+            const auto compile = [&] {
+                return encoding.selection ? compile_native_rdd_region(*encoding.selection, encoding.schema) :
+                    compile_native_rdd_region(*encoding.root, encoding.schema);
+            };
+            // Both paths authenticate the output layout below, including on reuse.
+            compiled = range_reuse ? range_reuse->compile(encoding.root, encoding.selection, encoding.schema, compile) :
+                compile();
+        }
     }
     // The expected layout above is only a storage declaration. The
     // compiler must independently authenticate native row-domain lifting.

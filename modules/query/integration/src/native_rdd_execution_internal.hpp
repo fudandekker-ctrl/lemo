@@ -9,5 +9,5 @@ bool same_column(const p::PhysicalColumn &a,const p::PhysicalColumn &b);
 bool same_columns(const p::Columns &a,const p::Columns &b);
 bool same_bindings(const std::vector<p::SlotBinding> &a,const std::vector<p::SlotBinding> &b);
 p::EncodedPhysicalFragment encode_selected_region(const p::FragmentRequest &, const Encoding &,
-    p::PlanIdentity, p::SessionId);
+    p::PlanIdentity, p::SessionId, RangeCompilationReuse *);
 } // namespace lemo::native_rdd_execution_detail

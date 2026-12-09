@@ -79,6 +79,13 @@ void optimizer_source_branches() {
     auto a=make<c::AttributeReference>("a",d::LogicalType::INTEGER);
     auto event=make<c::AttributeReference>("time",d::LogicalType::TIMESTAMP);
     auto source=make<Source>(Attrs{a,event});
+    auto unused=make<c::AttributeReference>("unused",d::LogicalType::INTEGER);
+    auto wide_source=make<Source>(Attrs{a,event,unused});
+    auto leaf_filter=make<c::Filter>(make<c::IsNotNull>(event),wide_source);
+    auto filtered_project=make<c::Project>(c::Project::ProjectList{a},leaf_filter);
+    auto pruned_filter=make<c::ColumnPruning>()->apply(filtered_project);
+    check(c::CurrentAccess::get().same_identity(pruned_filter,filtered_project),
+        "ColumnPruning preserves an attribute-only filter over a leaf without rebuilding a temporary Project");
     auto watermark=make<c::EventTimeWatermark>(c::EventTimeWatermark::NodeId{},event,d::interval_t{0,0,1000},source);
     auto marked=watermark->output()[1];
     auto dedup=make<c::DeduplicateWithinWatermark>(Attrs{a},watermark);

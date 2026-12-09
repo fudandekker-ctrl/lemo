@@ -641,6 +641,17 @@ void empty_and_retry() {
     check(parts.size() == 1 && fixed_partition(parts[0])->partition().slices.empty() &&
         fixed_partition(parts[0])->input()->ranges().empty() && empty_scan->output().size() == 2 &&
         !empty_scan->output()[0]->nullable(), "typed empty source changed its one-partition/output contract");
+    auto mapped = actual;
+    mapped.parquet_read_schema = actual.schema;
+    auto mapped_table = make<NativeQueryTable>(descriptor(mapped),
+        make_native_fixed_read_builder(access, {{"orders", mapped}}));
+    auto mapped_scan = physical_scan(mapped_table);
+    check(mapped_scan->output()[0]->nullable(),
+        "field-ID mapping alone cannot prove non-null scan output");
+    auto mapped_partition = fixed_partition(mapped_scan->input_partitions().front());
+    check(mapped_partition->input()->definition().parquet_read_schema == actual.schema &&
+        !mapped_partition->input()->definition().parquet_read_schema[0].nullable,
+        "conservative scan nullability changed the required Parquet field contract");
     auto count=make<Counter>();
     auto split=NativeFixedSplitProvider::make(access,CountCaptures(count),
         [](c::PlanningOwnerAccess &,const CountCaptures &captures,p::SourcePartitionDomain domain){

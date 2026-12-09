@@ -40,9 +40,10 @@ public:
 };
 NativeRDDExecution lower_native_rdd_execution(execution::PlanningRDD::Ptr root,
     physical::PlanIdentity identity, physical::SessionId session, const std::optional<Schema> &storage_output_schema,
-    execution::PlanningDispatcher owner, NativeJobCaptures *captures, const std::vector<NativeRDDPath> &source_read_paths, NativeJobStageIds *stage_ids) {
+    execution::PlanningDispatcher owner, NativeJobCaptures *captures, const std::vector<NativeRDDPath> &source_read_paths, NativeJobStageIds *stage_ids,
+    native_rdd_execution_detail::RangeCompilationReuse *range_reuse) {
     return NativeRDDGraphCompiler::lower(root, identity, session, storage_output_schema, std::move(owner),
-        captures, source_read_paths, make_native_shuffle_query_stage_observer, stage_ids);
+        captures, source_read_paths, make_native_shuffle_query_stage_observer, stage_ids, range_reuse);
 }
 CompiledQuery lower_native_cache_fill(execution::PlanningBorrow<const execution::columnar::InMemoryTableScanLike> scan,
         execution::PlanningRDD::Ptr rdd, const std::vector<int32_t> &ids, const sql::internal::SQLConf &conf,

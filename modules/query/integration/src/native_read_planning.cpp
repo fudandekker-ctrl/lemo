@@ -1,4 +1,5 @@
 #include "native_read_adaptive_preparations.hpp"
+#include "range_compilation_reuse.hpp"
 #include "lemo/execution/adaptive/query_stage_id_generator.hpp"
 #include "native_preparation_result_read.hpp"
 #include "lemo/common/compilation_diagnostic.hpp"
@@ -499,7 +500,7 @@ public:
             std::vector<NativePreparedCacheJob> &caches, std::optional<PendingCacheInput> &plain_cache,
             const std::shared_ptr<NativeJobStageIds> &stage_ids,
             physical::PlanIdentity identity,physical::SessionId session,
-            const PlanningRequestContext &request) const {
+            const PlanningRequestContext &request, native_rdd_execution_detail::RangeCompilationReuse *range_reuse) const {
         auto active=this->session()->activate_query();
         StartupTrace timing("master", "spark_read.prepare_next");
         const bool preparation_available = preparation_aqe_ && stage_ids && conf.adaptive_execution_enabled();
@@ -673,7 +674,7 @@ public:
                 (fixed_source && !fixed_source->cache_generation()));
             auto sql_rdd=c::NodeFactory<e::SQLPlanningRDD>::make(access,parent,conf);
             NativeJobCaptures captures;
-            auto lowered=lower_native_rdd_execution(sql_rdd,identity,session,{},access.dispatcher(),&captures,{},stage_ids.get());
+            auto lowered=lower_native_rdd_execution(sql_rdd,identity,session,{},access.dispatcher(),&captures,{},stage_ids.get(),range_reuse);
             const bool general=!legacy || lowered.query.stages.size()!=1 || !lowered.query.stages.front().native_variants.empty();
             auto compile=parent->services()->open_compile_session();require_range(bool(compile),"Range sample key compile session unavailable");
             auto binding=c::NodeFactory<NativeSortBinding>::make(access,compile->connection(),enclosing,native_rdd_task_output_schema(*parent));
@@ -980,6 +981,8 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
             });
         }
         auto stage_ids = std::make_shared<NativeJobStageIds>();
+        native_rdd_execution_detail::RangeCompilationReuse range_reuse;
+        auto *reuse = !table_write && jobs && !query_conf->adaptive_execution_enabled() ? &range_reuse : nullptr;
         NativeAdaptiveRevisionDriverDecorator decorate_source_revision;
         auto construction = planning_heap->export_root([&, fixed=std::move(fixed), configure=std::move(configure)](e::PlanningOwnerAccess &access) mutable {
             return native_read_errors([&] {
@@ -997,10 +1000,20 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                         +[](e::PlanningOwnerAccess &, const std::tuple<> &, physical::SourcePartitionDomain domain) {
                             return physical::fixed_source_domain_partitions(domain);
                         });
+                // The frontend descriptor carries the table schema and snapshot.
+                // The selected source owns the physical Parquet mapping.
+                auto planning_query = query;
+                if (planning_query.relational) {
+                    for (auto &relation : planning_query.relational->relations) {
+                        const auto source = fixed.find(relation.table);
+                        if (source != fixed.end())
+                            relation.definition.parquet_read_schema = source->second.parquet_read_schema;
+                    }
+                }
                 auto builder = make_native_fixed_read_builder(access, std::move(fixed), split,
                     configuration.split && configuration.session.preparations.exchange_reuse,
                     std::move(configuration.fixed_partition_values));
-                const auto logical=build_catalyst_query(connection,query,std::move(builder));
+                const auto logical=build_catalyst_query(connection,planning_query,std::move(builder));
                 check_cancelled();
                 auto backend=c::NodeFactory<NativeSparkPlanRDDBackend>::make(access,planning_services_.with_environment(*connection.get()));
                 if (configuration.register_disk_cache && (!planning_heap_ || table_write || bypass_cache))
@@ -1041,6 +1054,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                 });
         };
         const auto restart_without_cache = [&] {
+            range_reuse.clear();
             check_execution();
             construction = planning_heap->export_root([&](e::PlanningOwnerAccess &access) {
                 auto captured = request.activate_captured();
@@ -1083,7 +1097,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                     return lemo::diagnose_compilation("query.compile.owner",__FILE__,__LINE__,[] { return "planning owner segment"; },[&] {
                         try {
                             access.borrow(construction)->next(access,*query_conf,pending,subquery_pending,exchanges,caches,plain_cache,
-                                jobs?stage_ids:nullptr,identity,session,request);
+                                jobs?stage_ids:nullptr,identity,session,request,reuse);
                         } catch (...) {
                             try { settle_preparation_failure(access,std::current_exception()); } catch (...) {}
                             throw;
@@ -1287,7 +1301,9 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                 check_cancelled();
                 auto result=[&] {
                     StartupTrace timing("master", "spark_read.lower_execution");
-                    return lower_native_rdd_execution(rdd,identity,session,storage_output_schema,access.dispatcher(),nullptr,{},jobs?stage_ids.get():nullptr);
+                    range_reuse.finish_preparation();
+                    return lower_native_rdd_execution(rdd,identity,session,storage_output_schema,access.dispatcher(),
+                        nullptr,{},jobs?stage_ids.get():nullptr,range_reuse.empty()?nullptr:reuse);
                 }();
                 if (state->controller()) {
                     auto native=std::make_shared<NativeJobCompilation>(*result.query.native_job);
