@@ -121,6 +121,8 @@ TIMESTAMP与TIMESTAMPTZ使用不同逻辑合同：前者无时区，后者保存
 
 Parquet 毫秒时间读入时由 DuckDB 精确扩为微秒。公共来源登记与 Worker 文件绑定将旧 INT96 绑定为日期和纳秒日内时间，由现有公共 Schema 或实际文件类型校验拒绝，避免默认微秒解码截掉尾数。标准纳秒时间也超出当前公共类型范围。Iceberg 提交新文件仍校验原始微秒单位和 UTC 标志。
 
+Parquet Reader 会把带旧式 DECIMAL 注解且精度超过 38 的列解释为 `DOUBLE`。公共来源登记和 Worker 在接受 Parquet 的 `DOUBLE` Schema 前核对 footer 的原始 decimal 精度，发现超过 38 则拒绝。文件声明的原生 `DOUBLE` 走现有浮点路径。
+
 DATE也有独立准入边界：当前PG DATE字面量/参数只接受公元1—9999年的有限ISO日期；不能把这个限制套用为所有Parquet来源日期的统一值域，也不能据DATE类型存在宣称日期无穷、BC、提取及跨时间类型转换都已完整兼容。各操作仍按已声明能力及范围检查执行。
 
 ### 分布式键、向量与函数

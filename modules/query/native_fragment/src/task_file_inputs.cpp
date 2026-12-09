@@ -177,6 +177,22 @@ void check_collection_files(d::Connection &connection,const NativeFragmentSource
 }
 std::shared_ptr<NativeLogicalPlan> file_plan(d::Connection &connection,const NativeFragmentSource &definition,
         const NativeFileInput &input, d::unique_ptr<d::QueryNode> decoded_parquet) {
+    // A wide decimal can satisfy a DOUBLE binding after DuckDB has interpreted
+    // the footer. Check the declared Parquet precision before accepting it.
+    if (std::any_of(definition.types.begin(), definition.types.end(),
+            [](const auto &type) { return type.id() == d::LogicalTypeId::DOUBLE; })) {
+        std::set<std::string> checked;
+        for (const auto &path : input.locations) {
+            if (input.native_catalogs.count(path) || !checked.insert(path).second) continue;
+            if (path.empty() || path.find('\0') != std::string::npos)
+                throw std::invalid_argument("invalid native file location");
+            auto result = connection.Query(
+                "SELECT error('Parquet column ' || name || ': DECIMAL(' || precision || ',' || scale || "
+                "') exceeds the supported precision of 38') FROM parquet_schema(" + d::Value(path).ToSQLString() +
+                ") WHERE converted_type = 'DECIMAL' AND precision > 38");
+            if (result->HasError()) result->ThrowError();
+        }
+    }
     auto result=std::make_shared<NativeLogicalPlan>();
     connection.context->RunFunctionInTransaction([&] {
         auto binder=d::Binder::CreateBinder(*connection.context);
