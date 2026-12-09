@@ -126,6 +126,21 @@ std::optional<LogicalPlan::Ptr> ColumnPruning::apply_locally(const Ptr &plan) co
     if (project && !dynamic_cast<const Project *>([&] { const auto planning_checked_borrow = project->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
         const auto &child = project->child(); const auto required = child->references().united(project->references());
         if (!child->input_set().subset_of(required)) {
+            auto access = CurrentAccess::get();
+            if (const auto filter = access.cast<const Filter>(child)) {
+                const auto input = filter->child();
+                if (!project->projection_options().empty_to_null_ordering_compatible &&
+                    !filter->projection_options().empty_to_null_ordering_compatible &&
+                    access.cast<const LeafNode>(input) &&
+                    !filter->condition()->tree_pattern_bits().contains_pattern(TreePattern::PLAN_EXPRESSION)) {
+                    const auto output = input->output();
+                    // A Project over a leaf cannot expose further column pruning.
+                    // The bottom-up cleanup removes this attribute-only projection.
+                    if (std::all_of(output.begin(), output.end(), [&](const auto &attribute) {
+                            return bool(access.cast<const AttributeReference>(attribute));
+                        })) return plan;
+                }
+            }
             LogicalPlan::Children children; for (const auto &grandchild : child->children()) children.push_back(pruned_child(grandchild, required));
             return project->with_new_children({child->with_new_children(std::move(children))});
         }
