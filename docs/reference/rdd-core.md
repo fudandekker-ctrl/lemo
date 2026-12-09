@@ -1409,6 +1409,8 @@ CLI 在每个 Expand 的 actual child 切断真实 computation：先编 seed 的
 本轮只写断言，未编译、未运行测试或文档runner，不宣称两条消费者已通过执行验收。初轮独立静态审阅发现换键预期恒空，已修夹具并完成增量复核，未发现剩余可操作问题。审阅使用共享checkout只读源码，无独立源码副本或运行环境隔离；不能用静态复核替代运行证据。生产实现与资格未修改；实际Stage/schema/layout/空域是否通过仍待后续授权验证。下一步从本包源码静态复核发现的问题收敛，之后按路线图继续第三包剩余物理准备范围。
 
 
+SMJ 集成验收以实际 prepared PP 的输出 ExprId 核对 lowering 交接，并以分析后的公共 Schema 核对列名、类型、可空性与顺序。同名冗余别名可在逻辑优化中合法重绑，依据为固定 Spark 4.0.1 的 [RemoveRedundantAliases](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/Optimizer.scala#L566)。编译次数以 lowering 为边界，独立于 RDD 构造时的 Sort 绑定会话。两表专项检查两侧来源、Join 和实际保留的上层 Project／Filter 各编译一次，并保留两个 Shuffle Map Stage 和一个结果 Stage 的断言。嵌套输入仍按上文规则核对换键时的额外 Exchange，结果继续以独立 DuckDB 双向行袋核对。
+
 <a id="rdd-ep-identity-boundary-audit"></a>
 ### 第四包 RDD→EP 身份、融合与边界对账（2026-12-07）
 

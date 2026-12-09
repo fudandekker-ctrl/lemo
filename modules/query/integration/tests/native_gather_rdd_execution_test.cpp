@@ -893,10 +893,27 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
     }
     check(compiled.query.validation && validate_plan(compiled.query).size()==3 && compiled.query.stages.size()==3,
         "Join readers/local projection acquired extra materialization stages");
-    const auto expected_compilations=((projected || options_join.filter_unmatched)?4:3)+
-        (options_join.merge && options_join.broadcast_threshold ? 2 : 0);
-    check(services->compilations==expected_compilations,
-        ("Join/local selected computations were recompiled or duplicated: "+std::to_string(services->compilations)).c_str());
+    auto expected_compilations=(projected || options_join.filter_unmatched)?4:3;
+    auto compiled_sessions=services->compilations;
+    if (options_join.merge) {
+        // The two source computations and the ordered Join are selected
+        // once. Each actual upper Project or Filter adds its own computation
+        // without adding a Stage. Optimization can remove either operator.
+        expected_compilations=3;
+        auto input=managed;
+        while (const auto narrow=cast<NativeNarrowPlanningRDD>(input)) {
+            check(bool(cast<e::ProjectExec>(narrow->region())) || bool(cast<e::FilterExec>(narrow->region())),
+                "SMJ fixture has an unexpected upper computation");
+            ++expected_compilations;
+            input=narrow->parent();
+        }
+        check(bool(cast<NativeJoinPlanningRDD>(input)), "SMJ fixture lost the prepared Join RDD");
+        // to_rdd() opens the Sort binding sessions before lowering begins.
+        compiled_sessions-=before_export;
+    }
+    check(compiled_sessions==expected_compilations,
+        ("Join lowering recompiled or duplicated selected computations: expected "+
+            std::to_string(expected_compilations)+", got "+std::to_string(compiled_sessions)).c_str());
     const PlanStage *join_stage=nullptr;std::map<uint32_t,const PlanStage *> maps;
     for(const auto &stage:compiled.query.stages) {
         if(stage.id==compiled.query.result_stage)join_stage=&stage;
@@ -1287,16 +1304,21 @@ Built compile_computed_merge(const TableDefinition &left, const TableDefinition 
     auto compiled = lower_native_rdd_execution(view, {p::PlanId(192), 0}, p::SessionId(193));
     check(compiled.query.validation && !compiled.query.stages.empty(),
         "computed SMJ must produce a validated actual Stage/Task graph");
-    check(compiled.output_expr_ids.size() == public_output.size(), "computed SMJ changed output width");
+    // Alias cleanup may remap an ExprId before physical planning. Lowering
+    // must carry the prepared output identities, and retain the SQL schema.
+    const auto prepared_output = prepared->output();
+    check(prepared_output.size() == public_output.size() && compiled.output_expr_ids.size() == public_output.size(),
+        "computed SMJ changed output width");
     for (size_t index = 0; index < public_output.size(); ++index)
-        check(compiled.output_expr_ids[index] == public_output[index]->expr_id(),
-            "computed SMJ changed public output identity or order");
+        check(compiled.output_expr_ids[index] == prepared_output[index]->expr_id(),
+            "computed SMJ lowering changed prepared output identity or order");
     check(compiled.public_schema.fields.size() == public_output.size(),
         "computed SMJ public schema width differs from its output");
     for (size_t index = 0; index < public_output.size(); ++index)
-        check(compiled.public_schema.fields[index].data_type.EqualsIncludingCollation(public_output[index]->data_type()) &&
+        check(compiled.public_schema.fields[index].name == public_output[index]->name() &&
+            compiled.public_schema.fields[index].data_type.EqualsIncludingCollation(public_output[index]->data_type()) &&
             compiled.public_schema.fields[index].nullable == public_output[index]->nullable(),
-            "computed SMJ changed public output type or nullability");
+            "computed SMJ changed public output name, type or nullability");
     return {std::move(compiled), false, runtime};
 }
 
