@@ -2311,9 +2311,33 @@ def main():
             for identity in recovered_ids:
                 assert db.execute('SELECT state FROM ice_read_transactions WHERE transaction_id=?', (identity,)).fetchone() == ('committed',), 'recovery changed desired read outcome'
         from metadata_gc_cases import exercise
-        def before_drop():
+        read_gc_restart = real_hdfs and webhdfs_read and not master_scan
+        def bind_gc_orders():
             run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'bind', frontend,
                  '--schema', 'business', '--relation', 'gc_orders', '--source', 'gc_orders'])
+        def read_recovery(**scenario):
+            from metadata_read_gc_case import exercise as exercise_read_recovery
+
+            def crash_and_restart_master():
+                nonlocal master
+                master.kill()
+                master.wait(timeout=10)
+                coordinator_args[2] = master_ep
+                master, restarted = start(coordinator_args, 'coordinator', coordinator_env)
+                assert restarted == master_ep
+
+            bind_gc_orders()
+            reads_drained()
+            reader = new_ddl_client()
+            try:
+                return exercise_read_recovery(root=root, store=store, fixture=fixture, workers=workers,
+                    reader=reader, master_endpoint=master_ep, restart_master=crash_and_restart_master, **scenario)
+            finally:
+                reader.socket.close()
+
+        def before_drop():
+            if not read_gc_restart:
+                bind_gc_orders()
             assert query('SELECT COUNT(*) FROM business.gc_orders') == [['3']]
             query('PREPARE drop_prepared AS SELECT COUNT(*) FROM business.gc_orders')
             reads_drained()
@@ -2327,7 +2351,8 @@ def main():
             assert query('SELECT COUNT(*) FROM business.gc_orders') == [['0']]
             reads_drained(('drop-held', 'drop-new-reader'))
         service = exercise(binary, metadata, endpoint, store, root, source, schema, fixture, child_env,
-                           service, start, run, object_path, bag, before_drop, after_recreate)
+                           service, start, run, object_path, bag, before_drop, after_recreate,
+                           read_recovery=read_recovery if read_gc_restart else None)
         schema_case(False)
         rewrite = None
         if real_hdfs:

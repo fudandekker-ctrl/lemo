@@ -90,6 +90,8 @@ native 表 action 在完整选中集合交接后发出 NativeTablePartitionRecei
 
 验证分层：`iceberg_store` / `metadata_runtime` 覆盖取消围栏、迟到 Begin、终态重放及保护隔离；`cluster_registry` 覆盖 draining、身份不匹配和无成员记录时不确认；resident 专项覆盖正常查询收尾、获取/结束响应丢失，以及保留真实 query/Worker 身份、模拟关闭确认尚未落盘的 Master 重启恢复。该重启场景不等于所有指令级崩溃窗口均已实测；运行证据以 runner 报告为准。
 
+真实 HDFS 的 `pg_hdfs_iceberg_real` 另加入重启与 GC 的组合场景。PG 发起读取，夹具在旧数据文件实际 OPEN 时暂停 Worker，重启 Master 后通过真实 TM 覆盖数据并发布旧快照过期。处理过回收清单且 Worker 未确认退出时，原读取事务仍活跃，旧数据仍在。恢复原 Worker 后，场景要求原事务转为 aborted 并解除持有，同一次过期任务删除旧文件并保留新文件。故障限制在夹具中，未改写读取日志。该场景使用原 Worker 的关闭证明，主机重启及跨启动序列的证明仍属独立边界。实际运行证据见 runner 报告。
+
 职责依据为 PostgreSQL 17.4 的 [snapmgr.c](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/utils/time/snapmgr.c) 中 GetTransactionSnapshot、ResOwnerReleaseSnapshot 和 AtEOXact_Snapshot：事务内部登记快照引用，在合法退出边界解除引用，终态清理失败不撤销业务结果；同时检查其 [transactions.sql](https://github.com/postgres/postgres/blob/REL_17_4/src/test/regress/sql/transactions.sql) 的事务终结边界。这里只采用职责与退出顺序，分布式参与者日志和关闭确认是 Lemo 的适配，没有移植 PG 的进程模型、MVCC 或跨表隔离。标准文件与提交继续使用固定 iceberg-cpp 实现；未运行上游测试。
 
 ### 写入封存与回执

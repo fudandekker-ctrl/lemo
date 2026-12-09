@@ -15,7 +15,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 
-def exercise(binary, metadata, endpoint, store, root, source, schema, fixture, env, service, start, run, object_path, expected, before_drop=None, after_recreate=None):
+def exercise(binary, metadata, endpoint, store, root, source, schema, fixture, env, service, start, run, object_path,
+             expected, before_drop=None, after_recreate=None, read_recovery=None):
     table = '"local" "default" "gc_orders"'
     original_source = source
     source = root / 'gc-input.parquet'
@@ -286,6 +287,10 @@ def exercise(binary, metadata, endpoint, store, root, source, schema, fixture, e
         'restart_idempotent': True, 'old_receipt_without_json': True,
         'single_file_failure_isolated': not fixture, 'gc_rotates_past_protected_page': not fixture,
         'lost_delete_reply': bool(fixture)}, indent=2) + '\n')
+    if read_recovery:
+        c_request, c_receipt, c_metadata, c_data = read_recovery(
+            rpc=rpc, table=table, old_metadata=head(), old_data=c_data, exists=exists,
+            publish_replacement=lambda: write('gc-read-replacement', True))
     # Drop the actual data-bearing table after its earlier expiration has finished.
     description = shlex.split(run([binary, 'metadata-describe', endpoint, 'local.default.gc_orders']))
     old_id, old_head = description[3], description[6]
