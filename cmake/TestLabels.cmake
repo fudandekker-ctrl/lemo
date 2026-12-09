@@ -474,6 +474,7 @@ lemo_label_tests(e2e
   pg_hdfs_iceberg_partition_overwrite_real
   pg_hdfs_iceberg_partition_overwrite_types_real
   pg_iceberg_partition_overwrite_types
+  pg_iceberg_day_partition_overwrite
   pg_iceberg_rewrite_partition_types
   pg_hdfs_iceberg_rewrite_files_real
   pg_hdfs_iceberg_rewrite_partition_files_real
@@ -489,6 +490,9 @@ lemo_label_tests(e2e
   pg_iceberg_sql_ddl
   pg_iceberg_tpcds_partition
   pg_iceberg_master_scan
+  pg_iceberg_partition_key_operations
+  pg_iceberg_uuid_partition_hash_join
+  pg_iceberg_timestamptz_partition_hash_join
   pg_hdfs_iceberg_master_scan_real
   pg_hdfs_iceberg_real
   pg_hdfs_iceberg
@@ -564,6 +568,7 @@ lemo_label_tests(frontend
   pg_hdfs_iceberg_partition_overwrite_real
   pg_hdfs_iceberg_partition_overwrite_types_real
   pg_iceberg_partition_overwrite_types
+  pg_iceberg_day_partition_overwrite
   pg_iceberg_rewrite_partition_types
   pg_hdfs_iceberg_rewrite_files_real
   pg_hdfs_iceberg_rewrite_partition_files_real
@@ -601,12 +606,16 @@ lemo_label_tests(table
   metadata_read_scope
   catalog_contracts internal_metadata_contracts catalog_client_api
   pg_iceberg_master_scan
+  pg_iceberg_partition_key_operations
+  pg_iceberg_uuid_partition_hash_join
+  pg_iceberg_timestamptz_partition_hash_join
   pg_hdfs_iceberg_master_scan_real
   pg_iceberg_tpcds_nightly_partition
   pg_iceberg_tpcds_partition
   pg_hdfs_iceberg_partition_overwrite_real
   pg_hdfs_iceberg_partition_overwrite_types_real
   pg_iceberg_partition_overwrite_types
+  pg_iceberg_day_partition_overwrite
   pg_iceberg_rewrite_partition_types
   pg_hdfs_iceberg_rewrite_files_real
   pg_hdfs_iceberg_rewrite_partition_files_real

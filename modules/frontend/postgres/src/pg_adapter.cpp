@@ -305,7 +305,8 @@ void *lemo_pg_delete_plan(const char *query,const char *target,const char *field
 void *lemo_pg_insert_plan(const char *query,const char *target,const char *partitions,LemoPgError *error){return lemo::guard(error,[&]()->void *{
     lemo::StatementPlan statement{lemo::decode_native_query(lemo::Adapter::text_wire(query)),
                                   lemo::decode_source_binding(lemo::Adapter::text_wire(target))};
-    if (partitions && std::strncmp(partitions, "LEMO_NATIVE_QUERY", 19) == 0) {
+    constexpr char overwrite_query_prefix[] = "LEMO_NATIVE_QUERY ";
+    if (partitions && std::strncmp(partitions, overwrite_query_prefix, sizeof(overwrite_query_prefix) - 1) == 0) {
         statement.overwrite_scope = lemo::decode_native_query(partitions);
     } else if (partitions) {
         std::istringstream keys(partitions);

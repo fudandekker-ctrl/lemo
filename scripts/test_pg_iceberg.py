@@ -41,6 +41,15 @@ def main():
         i = sys.argv.index('--master-scan')
         master_scan = Path(sys.argv[i + 1]).resolve()
         del sys.argv[i:i + 2]
+    uuid_hash_join_only = '--uuid-partition-hash-join-only' in sys.argv
+    if uuid_hash_join_only:
+        sys.argv.remove('--uuid-partition-hash-join-only')
+    timestamptz_hash_join_only = '--timestamptz-partition-hash-join-only' in sys.argv
+    if timestamptz_hash_join_only:
+        sys.argv.remove('--timestamptz-partition-hash-join-only')
+    partition_key_operations = '--partition-key-operations' in sys.argv
+    if partition_key_operations:
+        sys.argv.remove('--partition-key-operations')
     sql_only = '--sql-ddl-only' in sys.argv
     tpcds_nightly = '--tpcds-nightly-partition' in sys.argv
     tpcds_partition = '--tpcds-partition' in sys.argv or tpcds_nightly
@@ -49,6 +58,10 @@ def main():
         os.environ['LEMO_FRONTEND_PG_RPC_TIMEOUT_MS'] = '300000' if tpcds_nightly else '180000'
     typed_rewrite_case = '--local-partition-rewrite-types' in sys.argv
     local_typed_overwrite = '--local-partition-overwrite-types' in sys.argv
+    day_overwrite_case = '--local-day-partition-overwrite' in sys.argv
+    if day_overwrite_case:
+        sys.argv.remove('--local-day-partition-overwrite')
+    local_typed_overwrite = local_typed_overwrite or day_overwrite_case
     typed_overwrite_case = '--pg-partition-overwrite-types' in sys.argv or local_typed_overwrite
     overwrite_case = '--pg-partition-overwrite' in sys.argv
     native_unpartitioned_crash = '--native-unpartitioned-upload-crash' in sys.argv
@@ -546,6 +559,25 @@ def main():
             print('PASS timestamp, binary and floating-point identity partition append and read', flush=True)
             exercise_time_uuid_smallint(query, location, client)
             print('PASS TIME, UUID and SMALLINT mapped to Iceberg int', flush=True)
+        if uuid_hash_join_only:
+            from metadata_master_scan_cases import exercise_uuid_partition_hash_join
+            from metadata_partition_sql_cases import exercise_time_uuid_smallint
+            query('CREATE SCHEMA dates')
+            exercise_time_uuid_smallint(query, location, client)
+            query('SET lemo.query_partitions=3')
+            evidence = exercise_uuid_partition_hash_join(root, query)
+            (root / 'uuid-partition-hash-join.json').write_text(json.dumps(evidence, indent=2) + '\n')
+            return
+        if timestamptz_hash_join_only:
+            from metadata_master_scan_cases import exercise_timestamptz_partition_hash_join
+            query('CREATE SCHEMA dates')
+            evidence = exercise_timestamptz_partition_hash_join(root, query, location)
+            (root / 'timestamptz-partition-hash-join.json').write_text(json.dumps(evidence, indent=2) + '\n')
+            return
+        if partition_key_operations:
+            from metadata_master_scan_cases import exercise_partition_key_operations
+            exercise_partition_key_operations(root, query, location, client)
+            return
         if master_scan and not tpcds_nightly:
             from metadata_master_scan_cases import (exercise, independent_partition_case, join_partition_cases,
                                                      load_daily, q55, q55_daily, run_daily)
@@ -1275,7 +1307,7 @@ def main():
             (root / 'result.json').write_text(json.dumps(dict(status='passed',typed_rewrite=evidence),indent=2) + '\n')
             return
         if typed_overwrite_case:
-            from metadata_partition_overwrite_cases import exercise_types
+            from metadata_partition_overwrite_cases import exercise_day_overwrite, exercise_types
             def restart_typed_metadata():
                 nonlocal service
                 service.kill()
@@ -1301,7 +1333,8 @@ def main():
                     assert [error['C'] for error in errors] == ([expected_error] if expected_error else []), errors
                 finally:
                     other.close()
-            evidence = exercise_types(query, failed, location, typed_concurrent, restart_typed_metadata)
+            exercise = exercise_day_overwrite if day_overwrite_case else exercise_types
+            evidence = exercise(query, failed, location, typed_concurrent, restart_typed_metadata)
             (root / 'result.json').write_text(json.dumps(dict(status='passed', typed_overwrite=evidence), indent=2) + '\n')
             return
         if overwrite_case:

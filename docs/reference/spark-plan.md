@@ -1781,6 +1781,8 @@ DuckDB 固定 v2.0.0 源归档实读 `modules/query/execution/src/operator/join/
 
 <a id="native-semi-anti-shuffled-join"></a>
 <a id="rightouter-shuffledhashjoinbuildleft"></a>
+直接 UUID、TIMESTAMPTZ 列的普通等值连接支持按键 ShuffledHashJoin。沿固定 Spark 4.0.1 的 [ShuffledJoin 分布要求](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/ShuffledJoin.scala#L33) 对齐两侧输入域，任务复用 DuckDB 原生比较和 Hash。TIMESTAMPTZ 使用原始时刻作为连接键，覆盖原值分区与按天分区互连。受管 Iceberg 专项在三桶配置核对双侧 Hash Exchange、重复键行袋、完整 UUID 和普通等值的 NULL 行为。计算型键及 NULL 安全等值的资格单独处理。
+
 ### RightOuter ShuffledHashJoin：BuildLeft / BuildRight
 
 普通 RightOuter 的源码接缝支持两种 build side，限定非 skew、两侧真实 Hash Shuffle、完整同序直接属性键及既有 Project/Filter 域。Optimizer 前后资格、QueryExecution native-ready、RDD 双父证明及 EP 校验同步接通；EP 从实际 RightOuter 生成既有 `JoinSpec::Right`，DuckDB 原生 RIGHT comparison Join 消费完整 ON 条件。保右侧原属性/partitioning，左侧保 ExprId 并 nullable 扩展；残余 ON 全失败、UNKNOWN、NULL 键或空左输入均由原生外连接语义补左 NULL。匹配重复和右侧重复按行袋保留。BuildRight 的输出排序为空。NULL-safe 与 skew 仍在此能力范围之外。FullOuter 接入见下节，RightOuter Broadcast 接入见前述广播合同；不承诺默认无 hint PG 选型。
@@ -1827,6 +1829,8 @@ DAG region在实际Sort RDD停下，选择真实SortNode/OrderSpec，输入为�
 `lower_native_rdd_execution`按已选实际Partial/Exchange/Final生成原PartialAggregateNode/FinalAggregateNode及AggregateStateSignature；State列保AggregateState角色、actual buffer occurrence、owner完整function identity/native参数/codec及carrier。Partial与实际Source/Local融合原map Stage；Final直接读真实ShuffledRDD的Partial map父region，覆盖完整map域及同一bucket，grouped为CoPartitioned、global为Complete，不先物化reader Stage。上方Project/Filter按实际Aggregate输出cutoff融合。没有调用旧physical_aggregate的拆分策略重选phase。显式Source输出角色归RDD owner，保物理来源与计算输出两套不同schema。
 
 首EP域为global/单group普通Partial/Final；后续[Expand 普通 COUNT 接缝](#native-expand-count)已有复合键 Partial/Hash/Final 与旧 codec 资格接线，未运行验证，非 Expand 普通 COUNT 复合键的新增源码见[绑定后聚合作用域](catalyst-catalog.md#bound-count-input-output-scope)，无函数分组的新接线见[本节后继](#native-key-only-distinct)，均不复用上述运行证据；公开HUGEINT等需要private carrier恢复的结果在最终输出资格处拒绝，不能把UUID交用户或偷偷cast SUM。最终聚合两项通过：global/单group、空/非空及projection/bare共8种组合另加同EP重放，COUNT(v)/COUNTSTAR独立DuckDB行袋相符；global固定2Stage/3map+1reducer，grouped固定2Stage/3map+4reducers（含空桶），共48 selected Tasks，编译session/runtime已释放；HUGEINT SUM必须命中实际public-result资格拒绝，不用泛化Unsupported吞掉其它失败。原container format26的flag不是输出state能力，验证须按native_output_fragment的权威output port取真实输出；legacy format3隐含state能力，后继codec用explicit flag。复用首轮十项中的八项及QueryExecution补验；Source输出角色的三项通过，最终聚合两项覆盖后续Partial编码修订，未把所有历史通过项称最终全量重跑。旧source-free错误文字及container/format3 flag夹具按原协议修正；flag诊断、真实Source输出schema交接及Hash lineage错误保留报告。普通本地Partial并未继承桶布局，已移除误用的aggregate_lineage/format56承诺，保持原PartialAggregate capability；真实后续Hash writer按所选键重新分桶，不放松typed validation。b7babb54固定快照独立静态审查未发现可操作问题（未自行运行测试）。PG Aggregate、复合Final、其它phase、SortAggregate、source-free与取消/恢复未验，不升级整个Aggregate/Session模块。
+
+PG 主规划路径的普通 UUID、TIMESTAMPTZ 列分组聚合沿用 Spark `AggUtils` 的 Partial/Final 分布要求。查询规划与 RDD 分别核对直接输入列身份，Exchange 携带完整 UUID 或原始时间戳时刻，并使用 DuckDB 原生向量 Hash 路由。`pg_iceberg_partition_key_operations` 在受管 Iceberg 表验证跨文件重复 UUID、不同高低位、NULL 分组、实际输出 UUID 和三桶 Exchange。TIMESTAMPTZ 在原值和按天分区上都使用原列时刻分组，并验证不同偏移表示的同一时刻跨文件合并。两类键的 `DISTINCT` 仍由各自的资格校验决定。
 
 <a id="native-key-only-distinct"></a>
 ### DISTINCT 的无状态分组降低与原生交接（源码已接，未运行）

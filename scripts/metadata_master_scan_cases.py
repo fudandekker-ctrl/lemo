@@ -91,6 +91,191 @@ def trace_events(path, offset=0):
         return [json.loads(line) for line in log if line.startswith('{') and line.endswith('\n')]
 
 
+def exercise_uuid_partition_hash_join(root, query):
+    from metadata_partition_sql_cases import UUID_KEYS
+
+    sql = 'SELECT a.part_key, b.part_key FROM dates.uuids a JOIN dates.uuids b ON a.part_key = b.part_key'
+    expected = Counter({(key, key): 4 if index == 0 else 1
+                        for index, key in enumerate(UUID_KEYS)})
+    return verify_partition_hash_join(root, query, sql, expected)
+
+
+def exercise_timestamptz_partition_hash_join(root, query, location):
+    from metadata_partition_sql_cases import TIMESTAMPTZ_KEYS, exercise_day
+
+    exercise_day(query, location)
+    query("CREATE TABLE dates.instants (part_key TIMESTAMPTZ, v BIGINT) WITH (lemo_partition_by = 'part_key')")
+    first, second = TIMESTAMPTZ_KEYS
+    previous = "TIMESTAMPTZ '1969-12-31 23:59:59.999999+00'"
+    query(f'INSERT INTO dates.instants SELECT {first}, user_id FROM business.input WHERE user_id = 1')
+    query(f'INSERT INTO dates.instants SELECT CASE WHEN user_id = 1 THEN {previous} '
+          f'WHEN user_id = 2 THEN {second} END, user_id FROM business.input')
+    query(f'INSERT INTO dates.day_instants SELECT {previous}, user_id '
+          'FROM business.input WHERE user_id = 1')
+    query("SET TimeZone='UTC'")
+    query('SET lemo.query_partitions=3')
+    sql = ('SELECT a.part_key, b.part_key FROM dates.instants a JOIN dates.day_instants b '
+           'ON a.part_key = b.part_key')
+    instant = '1969-12-31 23:59:59.999999+00'
+    return verify_partition_hash_join(root, query, sql, Counter({(instant, instant): 4}))
+
+
+def verify_partition_hash_join(root, query, sql, expected):
+    coordinator, = root.glob('coordinator-*.log')
+    coordinator_offset = coordinator.stat().st_size
+    worker_offsets = {log: log.stat().st_size for log in root.glob('worker-*.log')}
+    rows = query(sql)
+    assert Counter(map(tuple, rows)) == expected, (rows, expected)
+    worker_events = [event for log, offset in worker_offsets.items() for event in trace_events(log, offset)]
+    inputs = [event for event in worker_events if event.get('event') == 'shuffle_input_link']
+    query_id, = {event['query_id'] for event in inputs}
+    join_stage, = {event['stage_id'] for event in inputs}
+    assert {event['input_port'] for event in inputs} == {1, 2}, inputs
+    blocks = [event for event in worker_events if event.get('event') == 'shuffle_block_link'
+              and event['query_id'] == query_id and event['stage_id'] == join_stage]
+    producers = {event['producer_stage'] for event in blocks}
+    assert len(producers) == 2 and all(event['bucket'] == event['task_id'] for event in blocks), blocks
+    for producer in producers:
+        assert any(event.get('event') == 'shuffle_writer_timing' and event['buckets'] == 3
+                   and event['hash_ns'] > 0 and f'-stage-{producer}-task-' in event['output_path']
+                   for event in worker_events), producer
+    completed = [event for event in trace_events(coordinator, coordinator_offset)
+                 if event.get('event') == 'stage_state' and event.get('query_id') == query_id
+                 and event['stage_id'] == join_stage and event['state'] == 'completed']
+    assert completed and completed[-1]['round_selected_tasks'] == 3, completed
+    return {'rows': rows, 'inputs': inputs, 'blocks': blocks, 'join_stage': completed[-1]}
+
+
+def exercise_partition_key_operations(root, query, location, client):
+    from metadata_partition_sql_cases import (
+        BINARY_KEYS, DECIMAL_KEYS, TEXT_KEYS, TIMESTAMP_KEYS, TIMESTAMPTZ_KEYS, UUID_KEYS,
+        binary_sql, exercise_boolean_decimal, exercise_date, exercise_day, exercise_integer,
+        exercise_temporal_binary_float, exercise_text, exercise_time_uuid_smallint,
+    )
+
+    exercise_date(query, location)
+    exercise_day(query, location)
+    exercise_integer(query, location)
+    exercise_text(query, location)
+    exercise_boolean_decimal(query, location)
+    exercise_temporal_binary_float(query, location)
+    exercise_time_uuid_smallint(query, location, client)
+    query("CREATE TABLE dates.bigints (part_key BIGINT, v BIGINT) WITH (lemo_partition_by = 'part_key')")
+    query('INSERT INTO dates.bigints SELECT part_key::bigint, v FROM dates.integers')
+    query("INSERT INTO dates.day_instants SELECT TIMESTAMPTZ '1969-12-31 23:59:59.999999+00', "
+          "user_id FROM business.input WHERE user_id = 1")
+    query("SET TimeZone='UTC'")
+
+
+    # Group cardinalities exclude NULL so we can check ordinary equality joins
+    # and NULL grouping independently. Floating-point zero has two encodings.
+    duplicate = (2, 1)
+    groups = {
+        'bigints': duplicate, 'integers': duplicate, 'shortints': duplicate,
+        'events': duplicate, 'booleans': duplicate,
+        'decimals9': duplicate, 'decimals18': duplicate, 'decimals38': duplicate,
+        'timestamps': duplicate, 'instants': duplicate,
+        'strings': (2, 1, 1), 'blobs': (2, 1, 1), 'times': (2, 1, 1),
+        'uuids': (2, 1, 1, 1),
+        'reals': (2, 1, 1, 1, 1), 'doubles': (2, 1, 1, 1, 1),
+        'day_timestamps': (1, 1, 1), 'day_instants': (2, 1, 1),
+    }
+    targets = {
+        'bigints': "'-2147483648'::bigint", 'integers': "'-2147483648'::integer",
+        'shortints': "'-32768'::integer", 'events': "DATE '1969-12-31'",
+        'booleans': 'false', 'decimals9': "'-99999.9999'::numeric(9,4)",
+        'decimals18': "'-99999999999999.9999'::numeric(18,4)",
+        'decimals38': f"'{DECIMAL_KEYS[0]}'::numeric(38,6)",
+        'timestamps': TIMESTAMP_KEYS[0], 'instants': TIMESTAMPTZ_KEYS[0],
+        'strings': f"'{TEXT_KEYS[0]}'::text", 'blobs': binary_sql(BINARY_KEYS[0]),
+        'times': "TIME '00:00:00'", 'uuids': f"'{UUID_KEYS[0]}'::uuid",
+        'reals': "'0'::real", 'doubles': "'0'::double precision",
+        'day_timestamps': TIMESTAMP_KEYS[0], 'day_instants': TIMESTAMPTZ_KEYS[0],
+    }
+    query('SET lemo.query_partitions=3')
+    coordinator_log, = root.glob('coordinator-*.log')
+    evidence = {}
+    failures = []
+    for table, sizes in groups.items():
+        key = 'biz_date' if table == 'events' else 'part_key'
+        source = f'dates.{table}'
+        join = f'SELECT count(*) FROM {source} a JOIN {source} b ON a.{key}=b.{key}'
+        expression = f'CASE WHEN {key} = {targets[table]} THEN 7 ELSE 0 END'
+        operations = [
+            ('join', join, [[str(sum(size * size for size in sizes))]]),
+            ('group', f'SELECT count(*) FROM {source} GROUP BY {key}',
+             [[str(size)] for size in (*sizes, 1)]),
+            ('expression', f'SELECT {expression} FROM {source} WHERE ({expression}) = 7',
+             [['7']] * sizes[0]),
+        ]
+        evidence[table] = {}
+        for operation, sql, expected in operations:
+            offset = coordinator_log.stat().st_size
+            try:
+                rows = query(sql)
+                assert Counter(map(tuple, rows)) == Counter(map(tuple, expected)), (rows, expected)
+                evidence[table][operation] = {'rows': rows}
+                if operation == 'expression':
+                    events = [event for event in trace_events(coordinator_log, offset)
+                              if event.get('event') == 'iceberg_partition_pruning'
+                              and event['source'] == f'managed:dates:{table}']
+                    assert events, sql
+                    evidence[table][operation]['scan'] = [
+                        {key: event[key] for key in ('applied', 'files_selected', 'manifests_read')}
+                        for event in events
+                    ]
+            except AssertionError as error:
+                evidence[table][operation] = {'error': str(error)}
+                failures.append((table, operation, str(error)))
+        try:
+            plan = [line for line, in query('EXPLAIN ' + join)]
+            evidence[table]['join_plan'] = plan
+            hash_outputs = [line for line in plan if line.startswith('output_summary ')
+                            and ' layout 1 buckets 3 ' in line]
+            hash_inputs = [line for line in plan if line.startswith('input_summary ')
+                           and ' kind 2 exchange ' in line]
+            assert len(hash_outputs) == len(hash_inputs) == 2, (hash_outputs, hash_inputs)
+            evidence[table]['hash_exchanges'] = len(hash_outputs)
+        except AssertionError as error:
+            failures.append((table, 'join_plan', str(error)))
+        print(f'PARTITION KEY OPERATIONS {table}: ' + json.dumps({
+            key: value for key, value in evidence[table].items() if key != 'join_plan'
+        }), flush=True)
+    group_keys = {
+        'uuids': [(UUID_KEYS[0], '2'), (UUID_KEYS[1], '1'), (UUID_KEYS[2], '1'),
+                  (UUID_KEYS[3], '1'), (None, '1')],
+        'instants': [('1969-12-31 23:59:59.999999+00', '2'),
+                     ('1970-01-01 00:00:00.000001+00', '1'), (None, '1')],
+        'day_instants': [('1969-12-31 23:59:59.999999+00', '2'),
+                         ('1969-12-31 12:00:00+00', '1'),
+                         ('1970-01-01 00:00:00+00', '1'), (None, '1')],
+    }
+    for table, expected in group_keys.items():
+        group_sql = f'SELECT part_key, count(*) FROM dates.{table} GROUP BY part_key'
+        try:
+            rows = query(group_sql)
+            assert Counter(map(tuple, rows)) == Counter(expected), (rows, expected)
+            plan = [line for line, in query('EXPLAIN ' + group_sql)]
+            assert any(line.startswith('output_summary ') and ' layout 1 buckets 3 ' in line
+                       for line in plan), plan
+            assert any(line.startswith('input_summary ') and ' kind 2 exchange ' in line
+                       for line in plan), plan
+            evidence[table]['group_keys_and_plan'] = {'rows': rows, 'plan': plan}
+        except AssertionError as error:
+            failures.append((table, 'group_keys_and_plan', str(error)))
+    try:
+        rows = query('SELECT a.part_key, b.part_key FROM dates.uuids a JOIN dates.uuids b '
+                     'ON a.part_key = b.part_key')
+        expected = Counter({(key, key): 4 if index == 0 else 1
+                            for index, key in enumerate(UUID_KEYS)})
+        assert Counter(map(tuple, rows)) == expected, (rows, expected)
+        evidence['uuids']['join_keys'] = rows
+    except AssertionError as error:
+        failures.append(('uuids', 'join_keys', str(error)))
+    (root / 'partition-key-operations.json').write_text(json.dumps(evidence, indent=2) + '\n')
+    assert not failures, failures
+
+
 def typed_partition_cases(log, query):
     date_cases = [
         ("biz_date = DATE '1969-12-31'", 2, 2, False),

@@ -1,4 +1,4 @@
-"""Typed identity overwrite through PG, Worker Parquet and the native Iceberg TM."""
+"""Typed partition overwrite through PG, Worker Parquet and the native Iceberg TM."""
 import json
 import struct
 from collections import Counter
@@ -85,6 +85,65 @@ def exercise_types(query, failed, location, concurrent, restart):
         evidence[name] = dict(metadata=location(name, 'dates'), null_scope=True,
                               single_and_set_overwrite=True, empty_clear=True, empty_noop=True,
                               outside_scope_rejected=True)
+    restart()
+    for operation, receipt in receipts.items():
+        assert json.loads(query(f"SELECT pg_catalog.lemo_write_receipt('{operation}')")[0][0]) == receipt
+    for name, item in evidence.items():
+        assert location(name, 'dates') == item['metadata']
+        item['receipt_survived_restart'] = True
+    return evidence
+
+
+def exercise_day_overwrite(query, failed, location, concurrent, restart):
+    query('CREATE SCHEMA dates')
+    evidence, receipts = {}, {}
+    first_day, second_day = "DATE '1969-12-31'", "DATE '1970-01-01'"
+    layouts = [
+        ('overwrite_days', 'timestamp', "TIMESTAMP '1969-12-31 23:59:59.999999'",
+         "TIMESTAMP '1970-01-01 00:00:00'", "TIMESTAMP '1969-12-31 00:00:00'"),
+        ('overwrite_utc_days', 'timestamptz', "TIMESTAMPTZ '1970-01-01 07:59:59.999999+08'",
+         "TIMESTAMPTZ '1970-01-01 08:00:00+08'", "TIMESTAMPTZ '1969-12-30 16:00:00-08'"),
+    ]
+    for index, (name, kind, last, next_day, midnight) in enumerate(layouts):
+        target = f'dates.{name}'
+        query(f"CREATE TABLE {target} (part_key {kind}, v BIGINT) "
+              "WITH (lemo_partition_by = 'part_key', lemo_partition_transform = 'day')")
+        query(f'INSERT INTO {target} SELECT CASE WHEN user_id=1 THEN {last} '
+              f'WHEN user_id=2 THEN {next_day} END, COALESCE(user_id,3::bigint) FROM business.input')
+        old = StaticTable.from_metadata(location(name, 'dates'))
+
+        def append(value, payload):
+            return f'INSERT INTO {target} SELECT {value}, {payload}::bigint FROM business.input WHERE user_id=1'
+
+        def overwrite(values, value=midnight, predicate='user_id=1'):
+            return (f'WITH lemo_overwrite_partitions AS (VALUES {values}) INSERT INTO {target} '
+                    f'SELECT {value}, 11::bigint FROM business.input WHERE {predicate}')
+
+        before = location(name, 'dates')
+        failed(overwrite(f'({first_day})', next_day), '22023')
+        failed(overwrite(f'({last})'), '0A000')
+        assert location(name, 'dates') == before
+        concurrent(overwrite(f'({first_day})'), append(last, 1), '40001')
+        assert query(f'SELECT v FROM {target} ORDER BY v') == [['1'], ['1'], ['2'], ['3']]
+        concurrent(overwrite(f'({first_day})'), append(next_day, 2), None)
+        assert query(f'SELECT v FROM {target} ORDER BY v') == [['2'], ['2'], ['3'], ['11']]
+        assert sorted(old.scan().to_arrow()['v'].to_pylist()) == [1, 2, 3]
+
+        operation = f'000000000000000000000000da00000{index}'
+        query(f"SET lemo.query_write_operation_id = '{operation}'")
+        query(overwrite(f'({first_day}),(NULL)', predicate='user_id=999'))
+        query('RESET lemo.query_write_operation_id')
+        assert query(f'SELECT v FROM {target} ORDER BY v') == [['2'], ['2']]
+        cleared = location(name, 'dates')
+        query(overwrite(f'({first_day})', predicate='user_id=999'))
+        assert location(name, 'dates') == cleared
+        receipts[operation] = json.loads(query(f"SELECT pg_catalog.lemo_write_receipt('{operation}')")[0][0])
+        assert receipts[operation]['state'] == 'committed' and receipts[operation]['receipt']['rows'] == '0'
+        query(overwrite(f'({second_day})', predicate='user_id=999'))
+        assert query(f'SELECT count(*) FROM {target}') == [['0']]
+        evidence[name] = dict(metadata=location(name, 'dates'), same_day_conflict=True,
+                              adjacent_day_append_preserved=True, old_snapshot_readable=True,
+                              outside_scope_rejected=True, empty_clear=True, empty_noop=True)
     restart()
     for operation, receipt in receipts.items():
         assert json.loads(query(f"SELECT pg_catalog.lemo_write_receipt('{operation}')")[0][0]) == receipt

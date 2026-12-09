@@ -244,9 +244,9 @@ CLI 输出为带引号的内部字段表示：Catalog 为 `id name type warehous
 
 `BeginWrite` 固定 operation/query、稳定 table_id、基准 metadata、Schema 和操作语义。请求采用规范化完整内容匹配；同 operation 不同内容拒绝。`SealSelectedFiles` 固定精确文件集合和 Attempt 身份，Worker 已关闭文件且 TM 验收其精确描述后才进入 ready。master/CLI 保存原始请求和选中集合为同步的不可变恢复记录。
 
-元信息事务 API 可为当前支持的受管 identity 类型指定明确的覆盖值及 NULL。类型化范围设置 `overwrite_values.source_id` 和 Iceberg 单值编码的 `values`，RPC 为 `partition_values_overwrite`，缺失 value 表示 NULL，存在的空 bytes 表示空字符串或空 BLOB。调用方设置 `overwrite=true`，旧 BIGINT 接口使用 `overwrite_partition` 指定单值，或使用 `overwrite_partitions` 指定互异值集合，仍通过 Begin、完整 Attempt Seal、Commit 和原身份重放执行。类型化 RPC 的字段分别为 `partition_overwrite.value` 和 `partition_set_overwrite.values`。实际 Schema ID 放在所选载荷内，外层 `schema_id` 设为 `-1`。目标分区没有输出时清空其已有数据。全部目标已无文件且输出零行时返回已验证版本的持久回执，snapshot 和 revision 保持原值。支持范围与冲突条件见[显式分区覆盖设计](../../design/managed-tables.md#显式分区覆盖)。
+元信息事务 API 可为当前支持的受管 identity 或 day 规格指定明确的覆盖值及 NULL。day 使用 DATE 编码。类型化范围设置 `overwrite_values.source_id` 和 Iceberg 单值编码的 `values`，RPC 为 `partition_values_overwrite`，缺失 value 表示 NULL，存在的空 bytes 表示空字符串或空 BLOB。调用方设置 `overwrite=true`，旧 BIGINT 接口使用 `overwrite_partition` 指定单值，或使用 `overwrite_partitions` 指定互异值集合，仍通过 Begin、完整 Attempt Seal、Commit 和原身份重放执行。类型化 RPC 的字段分别为 `partition_overwrite.value` 和 `partition_set_overwrite.values`。实际 Schema ID 放在所选载荷内，外层 `schema_id` 设为 `-1`。目标分区没有输出时清空其已有数据。全部目标已无文件且输出零行时返回已验证版本的持久回执，snapshot 和 revision 保持原值。支持范围与冲突条件见[显式分区覆盖设计](../../design/managed-tables.md#显式分区覆盖)。
 
-PG 显式分区覆盖使用一条可写 READ COMMITTED 自动提交语句，目标为单个受管 identity 分区表。保留名称 `lemo_overwrite_partitions` 的 CTE 声明目标集合，SELECT 沿用普通 INSERT 的列映射与权限检查，覆盖另要求目标表的 DELETE 权限。
+PG 显式分区覆盖使用一条可写 READ COMMITTED 自动提交语句，目标为单个受管单列 identity 或 day 分区表。保留名称 `lemo_overwrite_partitions` 的 CTE 声明目标集合，SELECT 沿用普通 INSERT 的列映射与权限检查，覆盖另要求目标表的 DELETE 权限。
 
 ```sql
 WITH lemo_overwrite_partitions AS (VALUES (1), (-2))
@@ -256,7 +256,7 @@ SELECT user_id, amount FROM business.input WHERE user_id = 1;
 
 集合接受 1 到 10000 个互异的字面量及 NULL，支持普通列已开放的 identity 类型。日期、时间、UUID、BLOB 等使用对应的显式类型声明；必要的数值转换必须精确。不同类型遵守同一覆盖流程，浮点值按 Iceberg identity 区分正负零，NaN 指定其独立分区。此例替换分区 1，并清空没有输出的分区 -2。输出落在集合外会拒绝提交。全部目标已空且输出零行时返回原表版本的持久回执，命令标签为 `INSERT 0 0`。同分区冲突返回 `40001`，回执未知时沿原 operation 恢复。
 
-例如日期范围可写成 `WITH lemo_overwrite_partitions AS (VALUES (DATE '2026-11-19'), (NULL))`，配合同一 INSERT SELECT 一起替换当天及 NULL 分区。
+对 day 分区表，可用 `WITH lemo_overwrite_partitions AS (VALUES (DATE '2026-11-19'), (NULL))` 配合同一 INSERT SELECT，替换指定日期和 NULL 分区。日期使用显式 DATE，TIMESTAMPTZ 的日期以 UTC 为准。
 
 状态为 preparing → ready → committing → committed；preparing/ready 可转 aborted。SqlCatalog 调用自定义 CatalogStore 时，在一个 SQLite `BEGIN IMMEDIATE` 事务内核对身份、预期 head 和写入围栏，CAS 表头，写入不可变结果并转 committed。失败一起回滚；旧提交的回执不依赖当前 head，后续提交不掩盖较早结果。
 

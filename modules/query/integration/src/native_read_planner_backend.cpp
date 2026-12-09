@@ -74,9 +74,11 @@ public:
             if (!value_key && !null_key && expression->throwable()) return false;
             (void)CatalystExpressionCompiler(*connection, c::AttributeSeq(expression->references().to_seq())).compile(expression);
         }
-        return hash_value_supported(expression);
+        return hash_value_supported(expression, false,
+            attribute && (expression->data_type().id() == duckdb::LogicalTypeId::UUID ||
+                          expression->data_type().id() == duckdb::LogicalTypeId::TIMESTAMP_TZ));
     }
-    bool hash_value_supported(const c::Expression::Ptr &expression, bool prepared_key = false) const {
+    bool hash_value_supported(const c::Expression::Ptr &expression, bool prepared_key = false, bool allow_extended_type = false) const {
         auto access = e::CurrentAccess::get();
         const auto connection = fields_.get<0>().get().get();
         if (!expression || !expression->resolved() || !expression->deterministic()) return false;
@@ -85,7 +87,8 @@ public:
         // The existing native type eligibility intersected with the currently
         // installed scalar Shuffle domain; no new type policy is introduced.
         if (!native_join_hash_type(type, true) || type.HasAlias() ||
-            type.id() == duckdb::LogicalTypeId::UUID || type.id() == duckdb::LogicalTypeId::TIMESTAMP_TZ ||
+            ((type.id() == duckdb::LogicalTypeId::UUID || type.id() == duckdb::LogicalTypeId::TIMESTAMP_TZ) &&
+             !allow_extended_type) ||
             (annotations && (!annotations->fields().empty() || !annotations->children().empty() || annotations->contains_null())))
             return false;
         CatalystExpressionCompiler compiler(*connection, c::AttributeSeq({}));
@@ -115,6 +118,15 @@ public:
         if (!hash_value_supported(key,native_prepared_group_key(*connection,key,{})))
             throw e::UnsupportedQueryExecutionPath("native aggregate grouping requires a qualified direct scalar key");
         return key;
+    }
+    c::Expression::Ptr normalize_grouping_key(const c::Expression::Ptr &key) const override {
+        if (key && key->resolved() &&
+            (key->data_type().id() == duckdb::LogicalTypeId::UUID ||
+             key->data_type().id() == duckdb::LogicalTypeId::TIMESTAMP_TZ) &&
+            e::CurrentAccess::get().cast<const c::AttributeReference>(key) &&
+            hash_value_supported(key, false, true))
+            return key;
+        return normalize_key(key);
     }
     e::SparkPlan::Ptr make_aggregate(e::aggregate::AggregateExecRequest request) const override {
         auto access = e::CurrentAccess::get();

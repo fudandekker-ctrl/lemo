@@ -541,7 +541,7 @@ void validate_overwrite_file(const MetadataWrite &write, const ice::DataFile &fi
     if (!file.record_count || !write.is_partition_overwrite()) return;
     if (write.overwrite_values) {
         const auto values = file.partition.values();
-        require(values.size() == 1, "overwrite file has no identity partition");
+        require(values.size() == 1, "overwrite file has no single partition value");
         std::optional<std::string> key;
         if (!values.front().IsNull()) {
             const auto bytes = take(values.front().Serialize());
@@ -584,19 +584,28 @@ bool bigint_partition(uint32_t source, const Schema &schema) {
         return field.id == source && field.type.kind == TypeKind::BigInt;
     });
 }
-std::vector<ice::Literal> typed_overwrite_literals(const MetadataWrite &write) {
+std::pair<int64_t, int64_t> overwrite_day_bounds(int32_t day) {
+    constexpr int64_t micros_per_day = 86400000000;
+    const auto start = static_cast<__int128>(day) * micros_per_day;
+    const auto end = start + micros_per_day;
+    require(start > std::numeric_limits<int64_t>::min() && end < std::numeric_limits<int64_t>::max(),
+        "overwrite DATE is outside the finite timestamp day range");
+    return {static_cast<int64_t>(start), static_cast<int64_t>(end)};
+}
+std::vector<ice::Literal> typed_overwrite_literals(const MetadataWrite &write, bool by_day) {
     auto scope = *write.overwrite_values;
     normalize_overwrite_values(scope);
     const auto field = std::find_if(write.schema.begin(), write.schema.end(),
         [&](const auto &column) { return column.id == scope.source_id; });
     require(field != write.schema.end() && identity_partition_type(field->type.kind),
-        "typed overwrite source is not a supported identity field");
-    auto type = ice_type(field->type);
+        "typed overwrite source is not a supported partition field");
+    auto type = ice_type(by_day ? DataType{TypeKind::Date} : field->type);
     std::vector<ice::Literal> result;
     for (const auto &bytes : scope.values) {
         if (!bytes) { result.push_back(ice::Literal::Null(type)); continue; }
         auto value = take(ice::Literal::Deserialize(
             std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(bytes->data()), bytes->size()), type));
+        if (by_day) (void)overwrite_day_bounds(std::get<int32_t>(value.value()));
         if (field->type.kind == TypeKind::Time) {
             const auto micros = std::get<int64_t>(value.value());
             require(micros >= 0 && micros < 86400000000LL, "overwrite TIME outside a day");
@@ -617,6 +626,32 @@ std::vector<ice::Literal> typed_overwrite_literals(const MetadataWrite &write) {
         result.push_back(std::move(value));
     }
     return result;
+}
+std::shared_ptr<ice::Expression> day_overwrite_filter(
+    const ColumnField &field, const std::vector<ice::Literal> &days) {
+    std::vector<std::shared_ptr<ice::Expression>> filters;
+    for (const auto &day : days) {
+        if (day.IsNull()) {
+            filters.push_back(ice::Expressions::IsNull(field.name));
+            continue;
+        }
+        const auto [start, end] = overwrite_day_bounds(std::get<int32_t>(day.value()));
+        const auto timestamp = [&](int64_t micros) {
+            return field.type.kind == TypeKind::TimestampTz ? ice::Literal::TimestampTz(micros)
+                                                           : ice::Literal::Timestamp(micros);
+        };
+        filters.push_back(ice::Expressions::And(
+            ice::Expressions::GreaterThanOrEqual(field.name, timestamp(start)),
+            ice::Expressions::LessThan(field.name, timestamp(end))));
+    }
+    while (filters.size() > 1) {
+        size_t next = 0;
+        for (size_t i = 0; i < filters.size(); i += 2)
+            filters[next++] = i + 1 < filters.size() ? ice::Expressions::Or(filters[i], filters[i + 1])
+                                                   : filters[i];
+        filters.resize(next);
+    }
+    return filters.empty() ? ice::Expressions::AlwaysFalse() : filters.front();
 }
 std::pair<ice::int128_t, ice::int128_t> decimal_bounds(const ::parquet::Statistics &stats,
                                                     const ::parquet::ColumnDescriptor &column) {
@@ -1463,9 +1498,9 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 "target partition specification changed");
         const auto source = partition_source(*spec,w.schema);
         if (day_partition(*spec))
-            require(!w.overwrite && !w.is_partition_overwrite() && !w.cow_delete && !w.cow_update &&
-                    !w.row_delta && w.rewrite_files.empty() && !w.rewrite_partition,
-                    "day partition writes require append");
+            require((!w.overwrite || w.overwrite_values) && !w.overwrite_partition && !w.overwrite_partitions &&
+                    !w.cow_delete && !w.cow_update && !w.row_delta && w.rewrite_files.empty() && !w.rewrite_partition,
+                    "day partition writes require append or typed date overwrite");
         const bool bigint_identity = source && bigint_partition(source, w.schema);
         if (!w.rewrite_files.empty())
             require((!w.rewrite_partition || bigint_identity) && base->metadata()->current_snapshot_id > 0,
@@ -1499,8 +1534,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
         }
         if (w.overwrite_values) {
             require(w.overwrite && source && source == w.overwrite_values->source_id,
-                "typed overwrite source differs from the identity partition");
-            (void)typed_overwrite_literals(w);
+                "typed overwrite source differs from the partition source");
+            (void)typed_overwrite_literals(w, day_partition(*spec));
         } else if (w.is_partition_overwrite()) require(w.overwrite && bigint_identity, "partition overwrite requires BIGINT identity and overwrite intent");
         else require(!source || !w.overwrite,"partitioned writes require append");
         return {base->metadata()->location,std::move(spec),std::move(base),std::move(current),row_write_isolation};
@@ -1713,10 +1748,12 @@ struct Service::Impl : wire::Metadata::CallbackService {
             const auto source = partition_source(*spec, w.schema);
             const auto field = std::find_if(w.schema.begin(), w.schema.end(),
                 [source](const auto &column) { return column.id == source; });
-            if (w.overwrite_values) {
+            if (w.overwrite_values && day_partition(*spec)) {
+                filter = day_overwrite_filter(*field, typed_overwrite_literals(w, true));
+            } else if (w.overwrite_values) {
                 std::vector<ice::Literal> keys;
                 bool has_null = false, has_nan = false;
-                for (auto &value : typed_overwrite_literals(w)) {
+                for (auto &value : typed_overwrite_literals(w, false)) {
                     if (value.IsNull()) has_null = true;
                     else if (value.IsNaN()) has_nan = true;
                     else keys.push_back(std::move(value));

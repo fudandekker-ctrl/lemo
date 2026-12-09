@@ -21,7 +21,7 @@ void require(bool ok, const char *message) {
     if (!ok) throw std::invalid_argument(message);
 }
 }
-std::vector<std::optional<std::string>> bind_identity_partition_values(
+std::vector<std::optional<std::string>> bind_partition_values(
     const NativeQuery &scope, const DataType &type, NativePlanningRuntime &runtime) {
     const auto literals = overwrite_scope_literals(scope);
     const auto target = decode_duckdb_type(type);
@@ -42,10 +42,10 @@ std::vector<std::optional<std::string>> bind_identity_partition_values(
             auto original = d::ExpressionExecutor::EvaluateScalar(*connection.context, *bound);
             if (original.IsNull()) { result.push_back(std::nullopt); continue; }
             require(original.type() == target || (original.type().IsNumeric() && target.IsNumeric()),
-                "partition literal type differs from the identity column; use an explicit cast");
+                "partition literal type differs from the partition value type; use an explicit cast");
             const auto value = original.DefaultCastAs(target);
             require(d::Value::NotDistinctFrom(value.DefaultCastAs(original.type()), original),
-                "partition literal cannot be converted exactly to the identity column");
+                "partition literal cannot be converted exactly to the partition value type");
             std::string bytes;
             const auto little = [&](uint64_t bits, size_t width) {
                 for (size_t i = 0; i < width; ++i) bytes += static_cast<char>(bits >> (8 * i));
@@ -98,7 +98,7 @@ std::vector<std::optional<std::string>> bind_identity_partition_values(
                     bytes.erase(bytes.begin());
                 break;
             }
-            default: throw std::invalid_argument("unsupported identity partition literal type");
+            default: throw std::invalid_argument("unsupported partition literal type");
             }
             result.emplace_back(std::move(bytes));
         }

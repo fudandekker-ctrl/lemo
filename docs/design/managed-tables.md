@@ -126,16 +126,16 @@ TIME 使用日内有符号微秒值，Parquet 需要 INT64、TIME(MICROS) 且 UT
 
 新表可以在创建时选择 TIMESTAMP 或 TIMESTAMPTZ 源列的 Iceberg `day` 变换。TIMESTAMP 按无时区日历分组，TIMESTAMPTZ 按 UTC 日界线分组。分区值是距 Unix 纪元的日数，纪元前一微秒归入 -1，NULL 单独成组。SQL 建表 `prepare-day` 持久保存源字段和变换，提交与恢复使用原建表意图。旧服务拒绝该 action。
 
-追加沿用终端 Task 的局部排序。原时间戳顺序使同一天的值连续，Worker 用固定规格计算分区键，Parquet 保留原时间戳列。TM 核对所有行组的 NULL 计数及有限时间戳上下界。非空文件的最小与最大值必须属于同一天，manifest 记录标准 DATE 分区值。当前支持建表、追加和固定快照读取。分区覆盖、行级改写和文件重写仍限已有布局。静态裁剪见[扫描规划](../reference/scan-planning.md#受管-iceberg-分区裁剪)。
+追加沿用终端 Task 的局部排序。原时间戳顺序使同一天的值连续，Worker 用固定规格计算分区键，Parquet 保留原时间戳列。TM 核对所有行组的 NULL 计数及有限时间戳上下界。非空文件的最小与最大值必须属于同一天，manifest 记录标准 DATE 分区值。当前支持建表、追加、固定快照读取和显式日期集合覆盖。行级改写和文件重写仍限其他已开放布局。静态裁剪见[扫描规划](../reference/scan-planning.md#受管-iceberg-分区裁剪)。
 
 <a id="显式单分区覆盖"></a>
 ### 显式分区覆盖
 
-`MetadataWrite` 设置 `overwrite=true`，类型化范围使用 `overwrite_values`，由源字段 ID 和 1 到 10000 个互异的值组成，支持当前受管 identity 类型及 NULL。非 NULL 值采用 Iceberg binary single-value serialization，逻辑类型由固定 Schema 和源字段 ID 绑定；NULL 以独立缺失标记表达，空字符串和空 BLOB 仍为存在的零字节值。原有 `overwrite_partition` / `overwrite_partitions` 保留非 NULL BIGINT 合同，与新载荷互斥。类型化值按规范编码排序后持久保存，总有效字节最多 512 KiB，日志使用十六进制以保留二进制和内嵌 NUL。覆盖范围与表身份、原基准和选中文件集合一起绑定到 operation。集合顺序改变可重放，成员变更和切换载荷类型会被拒绝。Seal 仍要求完整关闭的 Attempt。TM 通过 footer 验证每个非空文件只属于指定分区；零行候选提供关闭证据，终态时进入现有回收队列。
+`MetadataWrite` 设置 `overwrite=true`，类型化范围使用 `overwrite_values`，由源字段 ID 和 1 到 10000 个互异的值组成，支持当前受管 identity 类型、day 的 DATE 及 NULL。非 NULL 值采用 Iceberg binary single-value serialization，固定 Schema 和规格决定类型。identity 使用源字段类型，day 使用 DATE。NULL 以独立缺失标记表达，空字符串和空 BLOB 仍为存在的零字节值。原有 `overwrite_partition` / `overwrite_partitions` 保留非 NULL BIGINT 合同，与新载荷互斥。类型化值按规范编码排序后持久保存，总有效字节最多 512 KiB，日志使用十六进制以保留二进制和内嵌 NUL。覆盖范围与表身份、原基准和选中文件集合一起绑定到 operation。集合顺序改变可重放，成员变更和切换载荷类型会被拒绝。Seal 仍要求完整关闭的 Attempt。TM 通过 footer 验证每个非空文件只属于指定分区；零行候选提供关闭证据，终态时进入现有回收队列。
 
-TM 用同一个分区谓词限定 Iceberg `OverwriteFiles` 的删除和冲突范围，历史从原基准快照开始。任一目标分区在此后发生新增或删除，或历史不足以校验时，拒绝整个覆盖。其他分区追加保留。新数据和旧文件移除随同一快照发布，已固定的读者继续读取原快照。
+TM 用同一个分区谓词限定 Iceberg `OverwriteFiles` 的删除和冲突范围，历史从原基准快照开始。 day 覆盖将每个日期转换为源时间戳的整日半开区间，TIMESTAMPTZ 按 UTC 计算。NULL 对应源列的 IS NULL。TM 同时核对输出文件的标准 DATE 分区值，范围外的非空文件在封存时被拒绝。任一目标分区在此后发生新增或删除，或历史不足以校验时，拒绝整个覆盖。其他分区追加保留。新数据和旧文件移除随同一快照发布，已固定的读者继续读取原快照。
 
-即使某个目标分区没有输出，已有数据也随这次覆盖移除。所有目标分区已无文件、输出零行且冲突校验通过时，TM 在同一个 SQLite 事务中核对已验证的表头并持久保存 `committed` 回执、原返回值和回收意图。该操作不更新表头，不增加 snapshot 或 Catalog revision。成功重放返回原回执指向的版本，即使表头已前进。PG 的显式集合覆盖沿用这套提交语义，语法见[Iceberg 指南](../guides/tables/internal.md)。
+即使某个目标分区没有输出，已有数据也随这次覆盖移除。所有目标分区已无文件、输出零行且冲突校验通过时，TM 在同一个 SQLite 事务中核对已验证的表头并持久保存 `committed` 回执、原返回值和回收意图。该操作不更新表头，不增加 snapshot 或 Catalog revision。成功重放返回原回执指向的版本，即使表头已前进。PG 的显式集合覆盖沿用这套提交语义，语法见[Iceberg 指南](../guides/tables/internal.md)。 零行覆盖要求写入计划仍能执行并封存 Attempt。规划为无源空计算的语句（例如常量 `WHERE false`）受 [Task83 的表写入组合限制](../reference/protocols/task.md#task-v83无源空计算)拒绝。
 
 依据固定 iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 `OverwriteFiles::Validate`、`MergingSnapshotUpdate` 的历史检查及 `overwrite_files_test` 的分区内外冲突和零新增文件用例。普通值使用原生相等或 `Expressions::In`，NULL 和 NaN 分别使用 `IsNull` 和 `IsNaN`，以 OR 合并为同一个范围，由 `Projections` 对 identity 分区做严格和包容投影。浮点 identity 保留正负零的不同编码并规范化 NaN。PG 声明只接收字面量及内置转换，Master 在共享 DuckDB 规划实例中绑定和精确转换，随后仅交接分区元数据值，不新增 Stage，也不传递表数据。编码依据同一固定上游的 `Literal::Serialize/Deserialize`、`Conversions::ToBytes/FromBytes`；`StructLikeAccessor::GetLiteral` 按绑定逻辑类型还原 manifest 的物理值。原生 SnapshotUpdate 会为已配置的更新创建快照，因此 TM 单独确认无文件变更的请求，沿用原生历史检查及同一 SQLite 表头条件。分区覆盖的 RPC 使用独立载荷并保留原 Schema ID。外层 Schema ID 为拒绝值，旧服务无法将其当作合法的旧写入请求。
 

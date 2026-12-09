@@ -182,8 +182,8 @@ Aggregation::Candidates Aggregation::apply(const catalyst::LogicalPlan::Ptr &pla
     }
     if (distinct_sets.size() > 1)
         throw std::logic_error("Aggregation found multiple DISTINCT argument sets; RewriteDistinctAggregates must run first");
-    const auto normalize = [&](const c::Expression::Ptr &key) {
-        auto normalized = provider->normalize_key(key);
+    const auto normalize = [&](const c::Expression::Ptr &key, bool ordinary_grouping = false) {
+        auto normalized = ordinary_grouping ? provider->normalize_grouping_key(key) : provider->normalize_key(key);
         if (!normalized || !normalized->resolved() ||
             !normalized->data_type().EqualsIncludingCollation(key->data_type()) ||
             !c::same_type_annotations(normalized->type_annotations(), key->type_annotations()))
@@ -192,7 +192,7 @@ Aggregation::Candidates Aggregation::apply(const catalyst::LogicalPlan::Ptr &pla
     };
     aggregate::AggUtils::NamedList grouping;
     for (const auto &key : extracted->grouping_expressions) {
-        const auto normalized = normalize(key);
+        const auto normalized = normalize(key, distinct.empty() && !expanded && !ordinary.empty());
         auto named = catalyst::CurrentAccess::get().cast<const c::NamedExpression>(normalized);
         if (!named) named = catalyst::NodeFactory<c::Alias>::make(access, normalized, key->name(), key->expr_id());
         grouping.push_back(std::move(named));

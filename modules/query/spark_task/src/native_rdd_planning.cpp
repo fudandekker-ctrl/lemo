@@ -1171,8 +1171,7 @@ std::vector<uint32_t> join_key_ordinals(NativeBatchPlanningRDD::Ptr input,const 
         require(attribute && ordinal>=0 && native_rdd_compile_detail::same_key_reference(*attribute,*attrs[size_t(ordinal)]),
             "native computed Join key is not its actual direct input occurrence");
         const auto type=attribute->data_type();const auto annotations=attribute->type_annotations();
-        require(native_join_hash_type(type,true) && !type.HasAlias() && type.id()!=d::LogicalTypeId::UUID &&
-            type.id()!=d::LogicalTypeId::TIMESTAMP_TZ &&
+        require(native_join_hash_type(type,true) && !type.HasAlias() &&
             (!annotations || (annotations->fields().empty() && annotations->children().empty() && !annotations->contains_null())),
             "native computed Join key is outside the existing scalar domain");
         result.push_back(uint32_t(ordinal));types.push_back(type);

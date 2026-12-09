@@ -168,10 +168,10 @@ ManagedIcebergWriteTarget prepare_managed_iceberg_target(
                 partition_fields.front().field_id > 0,"unsupported Iceberg INSERT partition layout");
         partition_source=static_cast<uint32_t>(partition_fields.front().source_id);
     }
-    if (!partition_fields.empty() && partition_fields.front().transform == "day" &&
-        (!statement.overwrite_partitions.empty() || statement.overwrite_scope || statement.cow_delete ||
+    const bool by_day = !partition_fields.empty() && partition_fields.front().transform == "day";
+    if (by_day && (!statement.overwrite_partitions.empty() || statement.cow_delete ||
          statement.cow_update || !statement.rewrite_files.empty() || statement.rewrite_partition))
-        throw ClusterQueryError("0A000", "day partition writes require append");
+        throw ClusterQueryError("0A000", "day partition writes require append or typed date overwrite");
     if (!statement.overwrite_partitions.empty() &&
         (!partition_source || std::none_of(base.schema.begin(), base.schema.end(), [&](const auto &field) {
             return field.id == partition_source && field.type.kind == TypeKind::BigInt;
@@ -182,9 +182,10 @@ ManagedIcebergWriteTarget prepare_managed_iceberg_target(
         const auto field = std::find_if(base.schema.begin(), base.schema.end(),
             [&](const auto &column) { return column.id == partition_source; });
         if (!partition_source || field == base.schema.end())
-            throw ClusterQueryError("0A000", "partition overwrite requires an identity partition");
+            throw ClusterQueryError("0A000", "partition overwrite requires a supported partition specification");
         overwrite_values = MetadataPartitionValues{partition_source,
-            bind_identity_partition_values(*statement.overwrite_scope, field->type, planning_runtime)};
+            bind_partition_values(*statement.overwrite_scope,
+                by_day ? DataType{TypeKind::Date} : field->type, planning_runtime)};
         normalize_overwrite_values(*overwrite_values);
     }
     std::optional<MetadataIntegerEquality> delete_equality;

@@ -66,7 +66,8 @@ std::vector<uint32_t> hash_ordinals(const c::HashPartitioning &partitioning,
         case d::LogicalTypeId::USMALLINT: case d::LogicalTypeId::UINTEGER: case d::LogicalTypeId::UBIGINT:
         case d::LogicalTypeId::FLOAT: case d::LogicalTypeId::DOUBLE: case d::LogicalTypeId::DECIMAL:
         case d::LogicalTypeId::DATE: case d::LogicalTypeId::TIME: case d::LogicalTypeId::TIMESTAMP:
-        case d::LogicalTypeId::VARCHAR: case d::LogicalTypeId::BLOB: break;
+        case d::LogicalTypeId::VARCHAR: case d::LogicalTypeId::BLOB:
+        case d::LogicalTypeId::UUID: case d::LogicalTypeId::TIMESTAMP_TZ: break;
         default: throw std::invalid_argument("native Hash key type is not qualified for binary scalar routing");
         }
         const auto annotations=attribute->type_annotations();
@@ -998,8 +999,9 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
         require(ordinal>=0 && same_key_reference(*key,*input[size_t(ordinal)]),
             "native aggregate grouping differs from actual input occurrence");
         const auto type=key->data_type();const auto annotations=key->type_annotations();
-        require(native_join_hash_type(type,true) && !type.HasAlias() && type.id()!=d::LogicalTypeId::UUID &&
-            type.id()!=d::LogicalTypeId::TIMESTAMP_TZ &&
+        require(native_join_hash_type(type,true) && !type.HasAlias() &&
+            ((type.id()!=d::LogicalTypeId::UUID && type.id()!=d::LogicalTypeId::TIMESTAMP_TZ) ||
+             !request.aggregate_expressions.empty()) &&
             (!annotations || (annotations->fields().empty() && annotations->children().empty() && !annotations->contains_null())),
             "native aggregate grouping is outside the qualified scalar domain");
         auto prepared=prepare_native_grouping_key(connection,d::make_uniq<d::BoundReferenceExpression>(type,0));

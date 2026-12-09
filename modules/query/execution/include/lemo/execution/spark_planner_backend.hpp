@@ -33,6 +33,9 @@ public:
     virtual PlanningBorrow<const catalyst::LogicalPlan> prepare_aggregate(const PlanningBorrow<const catalyst::LogicalPlan> &plan) const { return plan; }
     virtual SparkPlan::Ptr make_aggregate(aggregate::AggregateExecRequest) const = 0;
     virtual catalyst::Expression::Ptr normalize_key(const catalyst::Expression::Ptr &) const = 0;
+    virtual catalyst::Expression::Ptr normalize_grouping_key(const catalyst::Expression::Ptr &key) const {
+        return normalize_key(key);
+    }
     virtual PlanningBorrow<const catalyst::Literal> default_literal(const catalyst::Expression::Ptr &) const = 0;
     virtual bool hash_key_supported(const catalyst::Expression::Ptr &) const = 0;
     // Broadcast keeps key evaluation inside the task-local Join. Unlike a

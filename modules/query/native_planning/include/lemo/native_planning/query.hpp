@@ -10,7 +10,7 @@ namespace lemo {
 class NativePlanningRuntime;
 // Bind explicit partition literals with the same kernel as table writes, then
 // encode metadata values using Iceberg binary single-value serialization.
-std::vector<std::optional<std::string>> bind_identity_partition_values(
+std::vector<std::optional<std::string>> bind_partition_values(
     const NativeQuery &, const DataType &, NativePlanningRuntime &);
 // Planning diagnostics only. These codes do not authorize fallback or retries.
 // Unknown DuckDB/system failures retain their original exception type.

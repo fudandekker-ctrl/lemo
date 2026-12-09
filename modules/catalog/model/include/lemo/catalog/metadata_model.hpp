@@ -136,7 +136,8 @@ struct MetadataFile {
     std::optional<MetadataPositionDeleteFile> position_delete = {};
 };
 // Iceberg binary single-value encoding; absence denotes the NULL partition.
-// The fixed write Schema and source_id provide the logical type.
+// The fixed write Schema and partition specification determine the value type.
+// Identity uses the source field type; day uses DATE.
 struct MetadataPartitionValues {
     uint32_t source_id = 0;
     std::vector<std::optional<std::string>> values;
