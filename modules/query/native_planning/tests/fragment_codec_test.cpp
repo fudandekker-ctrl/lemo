@@ -267,6 +267,16 @@ void partitioned_subquery_stability_contracts() {
             "closed region confused per-context stability with cross-task repeatability");
     }
 }
+void partial_first_classification() {
+    d::DuckDB database(nullptr);
+    d::Connection sender(database);
+    lemo::register_native_fragment_source(sender, source_a());
+    auto plan = lemo::test::bind_fragment(sender, parse(sender,
+        "SELECT k, first(v IS NULL) EXPORT_STATE FROM lemo_fragment_input_1() GROUP BY k"));
+    const auto partial = lemo::serialize_native_fragment(sender, plan);
+    require(partial.state_codec && !partial.subqueries,
+        "Partial FIRST must keep its aggregate state without acquiring scalar subquery capability");
+}
 void partitioned_scalar_guard_roundtrip() {
     const auto fragment = [] {
         d::DuckDB database(nullptr);
@@ -279,6 +289,7 @@ void partitioned_scalar_guard_roundtrip() {
             "FROM lemo_fragment_input_1() x"));
         return lemo::serialize_native_partitioned_subquery_fragment(sender, plan, 1, {2});
     }();
+    require(fragment.subqueries, "scalar cardinality guard must retain subquery capability");
 
     d::DuckDB database(nullptr);
     d::Connection receiver(database);
@@ -2136,6 +2147,11 @@ void optimizer_contract(){
 }
 int main(int argc, char **argv) {
     try {
+        if (argc == 2 && std::string(argv[1]) == "--subquery-classification") {
+            partial_first_classification();
+            partitioned_scalar_guard_roundtrip();
+            return 0;
+        }
         if (argc == 2 && std::string(argv[1]) == "--ordered-joins") {
             ordered_join_contracts();
             return 0;
@@ -2159,6 +2175,7 @@ int main(int argc, char **argv) {
         require(argc == 1,"expected --ordered-joins, --ordered-windows, or no arguments");
         lemo::test::verify_fragment_port_contracts();
         partitioned_subquery_stability_contracts();
+        partial_first_classification();
         partitioned_scalar_guard_roundtrip();
         values_runtime_contracts();
         roundtrip_contracts();

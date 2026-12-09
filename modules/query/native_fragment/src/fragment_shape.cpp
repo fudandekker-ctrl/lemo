@@ -74,7 +74,11 @@ bool subqueries_graph(d::LogicalOperator &root) {
                 require(value.Cast<d::BoundColumnRefExpression>().Depth()==0,"unlowered correlated column cannot enter native Task");
             if(value.GetExpressionClass()==d::ExpressionClass::BOUND_AGGREGATE) {
                 const auto &call=value.Cast<d::BoundAggregateExpression>();
-                if(call.Function().GetName().GetIdentifierName()=="first") {
+                // Partial FIRST exports a typed aggregate state. Its state
+                // and input domain are checked by the aggregate contract.
+                if(call.Function().GetName().GetIdentifierName()=="first" &&
+                    !(call.StateExportMode()==d::AggregateStateExportMode::STATE_EXPORT &&
+                        call.GetReturnType().IsAggregateState())) {
                     require(call.GetChildren().size()==1 && call.GetReturnType()==call.GetChildren()[0]->GetReturnType() &&
                         !call.IsDistinct() && !call.GetFilter() && !call.GetOrderBys(),"native scalar FIRST signature");found=true;
                 }
