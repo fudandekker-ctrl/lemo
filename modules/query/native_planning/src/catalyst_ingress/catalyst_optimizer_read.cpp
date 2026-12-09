@@ -659,8 +659,9 @@ void check_window(const c::Window &node, const LP &, duckdb::Connection &connect
             // Read proves the original argument plans above. Validate the same
             // private function/frame with typed slots until PlanSubqueries and
             // SparkPlan::wait_for_subqueries supply their completed values.
-            const c::Expression::Ptr value_function=nth?c::Expression::Ptr(nth):navigation?c::Expression::Ptr(navigation):c::Expression::Ptr(native);
-            require(bool(value_function),"native Window subquery operand requires its bound value/aggregate owner");
+            c::Expression::Ptr value_function=nth?c::Expression::Ptr(nth):navigation?c::Expression::Ptr(navigation):c::Expression::Ptr(native);
+            if (function && function->definition()->uses_runtime_buckets()) value_function = function;
+            require(bool(value_function),"native Window subquery operand requires its bound function owner");
             const auto original=value_function->children();
             c::Expression::Children arguments(original.begin(),original.end());
             const auto count=nth?size_t(1):arguments.size();

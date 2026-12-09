@@ -209,9 +209,11 @@ def main():
     try:
         file=root/'source.parquet';db=duckdb.connect();db.execute("COPY (SELECT i::BIGINT user_id, CASE WHEN i%7=0 THEN NULL ELSE i END::BIGINT amount FROM range(1000) t(i)) TO "+literal(file)+" (FORMAT PARQUET)")
         native_files={}
-        if args.case in NATIVE_QUERY_CASES:
-            native_files={name:root/(name+'.parquet') for name in ['native_values','native_empty','native_hot','native_range_values']}
+        if args.case in NATIVE_QUERY_CASES or args.case=='distributed-set-ops':
+            native_files['native_values']=root/'native_values.parquet'
             db.execute("COPY (SELECT * FROM (VALUES (1::BIGINT,10::BIGINT),(1,11),(NULL,30),(2,NULL),(-1,70),(99999,80)) t(user_id,amount)) TO "+literal(native_files['native_values'])+" (FORMAT PARQUET)")
+        if args.case in NATIVE_QUERY_CASES:
+            native_files.update({name:root/(name+'.parquet') for name in ['native_empty','native_hot','native_range_values']})
             db.execute("COPY (SELECT * FROM read_parquet("+literal(file)+") WHERE false) TO "+literal(native_files['native_empty'])+" (FORMAT PARQUET)")
             db.execute("COPY (SELECT 1::BIGINT user_id,i::BIGINT amount FROM range(10000) t(i)) TO "+literal(native_files['native_hot'])+" (FORMAT PARQUET)")
             db.execute("COPY (SELECT id::BIGINT AS id,g::BIGINT AS g,n::DECIMAL(12,3) AS n,n::FLOAT AS r,d::DATE AS d,t::TIME AS t,ts::TIMESTAMP AS ts,tz::TIMESTAMPTZ AS tz FROM (VALUES (1,1,'0.125','2024-01-31','23:30:00','2024-01-31 23:30:00','2024-01-31 23:30:00+00'),(2,1,'1.500','2024-02-29','00:30:00','2024-02-29 00:30:00','2024-02-29 00:30:00+00'),(3,1,'1.500','2024-02-29','00:30:00','2024-02-29 00:30:00','2024-02-29 00:30:00+00'),(4,2,'3.125','2024-03-01','12:00:00','2024-03-01 12:00:00','2024-03-01 12:00:00+00'),(5,2,NULL,NULL,NULL,NULL,NULL),(6,NULL,'4.000','2024-03-31','23:59:59','2024-03-31 23:59:59','2024-03-31 23:59:59+00')) v(id,g,n,d,t,ts,tz)) TO "+literal(native_files['native_range_values'])+" (FORMAT PARQUET)")
@@ -1571,10 +1573,24 @@ print(json.dumps(result))
                  '('+grouped+' GROUP BY label,active) INTERSECT ALL '
                  '('+grouped+' WHERE id<>22 GROUP BY label,active)',True),
             ]
+            ntile_input = (
+                '(SELECT id,0 AS branch FROM business.items '
+                'UNION ALL SELECT id,1 AS branch FROM business.items) q'
+            )
+            scenarios.append(('runtime_ntile_union',
+                'SELECT branch,id,NTILE(CASE WHEN id%7=0 THEN NULL::integer '
+                'ELSE 2+branch+id%2 END) OVER (ORDER BY branch,id) AS n FROM '+ntile_input,False))
+            scenarios.append(('runtime_ntile_original',
+                'SELECT branch,user_id,amount,ntile(CAST(COALESCE(abs(user_id),1) AS INTEGER)) '
+                'OVER (ORDER BY branch,user_id NULLS LAST,amount NULLS LAST) AS n FROM '
+                '(SELECT user_id,amount,0 AS branch FROM business.native_values UNION ALL '
+                'SELECT user_id,amount,1 AS branch FROM business.native_values) s',False))
             records=[];executions=set();executed_workers=set()
             for name,sql,distributed in input_scenarios+scenarios:
-                record=native_oracle(sql,ordered=False)
-                oracle=sql.replace('business.items','read_parquet('+literal(typed)+')')
+                oracle=sql.replace('business.items','read_parquet('+literal(typed)+')').replace(
+                    'business.native_values','read_parquet('+literal(native_files['native_values'])+')')
+                ntile_columns={'runtime_ntile_union':(2,), 'runtime_ntile_original':(3,)}
+                record=native_oracle(sql,reference=oracle,ordered=False,integer_slots=ntile_columns.get(name,()))
                 saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
                 options=['--native-query',saved,'--partitions','3','--aqe','off']
                 described=explain_native(options);(root/(name+'-plan.txt')).write_text(described)
@@ -1603,6 +1619,31 @@ print(json.dumps(result))
                     executions.add((handle,result_stage))
                 record.update(name=name,distributed=distributed);records.append(record)
                 print('PASS distributed-set-ops '+name,flush=True)
+            native_baseline(
+                'SELECT NTILE(CASE WHEN id=0 THEN 0 ELSE 2 END) OVER (ORDER BY branch,id) FROM '+ntile_input,
+                ordered=False,integer_slots=(0,))
+            original_ntile = next(sql for name,sql,_ in scenarios if name=='runtime_ntile_original')
+            _, errors, _, _ = client.query('EXPLAIN (FORMAT JSON) '+original_ntile+' LIMIT 1')
+            assert any('finite consumption would gather input rows for runtime NTILE' in error['M']
+                       for error in errors),errors
+            assert query(original_ntile+' LIMIT 0')==[]
+            one_source_ntile=original_ntile.replace(
+                'SELECT user_id,amount,1 AS branch FROM business.native_values',
+                'SELECT 42::BIGINT,0::BIGINT,1')
+            one_source_result=query(one_source_ntile+' LIMIT 1')
+            one_source_oracle=one_source_ntile.replace(
+                'business.native_values','read_parquet('+literal(native_files['native_values'])+')')
+            expected_rows=[[None if value is None else str(value) for value in row]
+                           for row in db.execute(one_source_oracle).fetchall()]
+            assert len(one_source_result)==1 and one_source_result[0] in expected_rows,one_source_result
+            blocking_ntile='SELECT max(n) AS n FROM ('+original_ntile+') s LIMIT 1'
+            native_oracle(blocking_ntile,reference=blocking_ntile.replace(
+                'business.native_values','read_parquet('+literal(native_files['native_values'])+')'),integer_slots=(0,))
+            skippable_ntile=('SELECT id AS n FROM business.items WHERE id=0 UNION ALL '
+                             'SELECT max(n) FROM ('+original_ntile+') s LIMIT 1')
+            _, errors, _, _ = client.query('EXPLAIN (FORMAT JSON) '+skippable_ntile)
+            assert any('finite consumption would gather input rows for runtime NTILE' in error['M']
+                       for error in errors),errors
             saved=root/'except_all.bound';oracle=scenarios[6][1].replace('business.items','read_parquet('+literal(typed)+')')
             for reuse in ['on','off']:
                 options=['--native-query',saved,'--partitions','3','--aqe','on','--reuse-hash-partitioning',reuse,
@@ -1753,6 +1794,10 @@ print(json.dumps(result))
                     assert not any(row[row.index('kind')+1]=='2' for row in exchanges),(name,described)
                     stages=list(explain_task_counts(described).values())
                     assert any(count==3 for count in stages),(name,described)
+                elif name=='empty_ordered':
+                    assert 'range_boundaries pending execution-time sampling' in described,described
+                    assert all(operator in described for operator in ('Sort','Exchange','Window')),described
+                    assert not exchanges,described
                 elif name=='global_window':
                     assert not any(row[row.index('kind')+1]=='0' for row in exchanges),(name,described)
                     assert any(row[row.index('kind')+1]=='2' for row in exchanges),(name,described)

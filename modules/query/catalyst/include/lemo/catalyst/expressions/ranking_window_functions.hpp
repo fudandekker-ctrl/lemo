@@ -36,6 +36,7 @@ public:
     virtual bool equals(const NativeRankingWindowDefinition &) const = 0;
     virtual size_t hash_code() const = 0;
     virtual std::optional<int32_t> bucket_count() const { return {}; }
+    virtual bool uses_runtime_buckets() const { return false; }
 };
 class RankingWindowFunction : public AggregateFunction {
 public:
@@ -232,6 +233,7 @@ public:
         UnaryLike<RowNumberLike>::Trace(v); SizeBasedWindowFunction::Trace(v);
     }
     Ptr buckets() const { return child(); }
+    bool nullable() const override { return definition() && definition()->uses_runtime_buckets() && buckets()->nullable(); }
     RankingWindowKind kind() const override { return RankingWindowKind::NTile; }
     std::string node_name() const override { return "NTile"; }
     TypeCheckResult check_input_data_types() const override;

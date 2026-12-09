@@ -30,6 +30,8 @@ bool RankingWindowFunction::binding_matches_input() const {
     if(!definition() || definition()->kind()!=kind())return false;
     if(kind()!=RankingWindowKind::NTile)return true;
     if(!children_resolved() || children().size()!=1)return false;
+    if (definition()->uses_runtime_buckets())
+        return children()[0]->data_type() == duckdb::LogicalType::INTEGER;
     const auto count=IntegerLiteral::unapply(*children()[0]);
     return count && *count>0 && definition()->bucket_count()==count;
 }
@@ -122,9 +124,11 @@ Expression::Ptr PercentRank::copy_with_children(Children order) const {
     auto access = execution::CurrentAccess::get(); return NodeFactory<PercentRank>::make(access, std::move(order), definition(), n());
 }
 TypeCheckResult NTile::check_input_data_types() const {
-    if(!buckets()->foldable())return {TypeCheckResult::Kind::DataTypeMismatch,"NON_FOLDABLE_INPUT",{{"inputName","buckets"},{"inputExpr",buckets()->sql()}}};
+    const bool runtime = definition() && definition()->uses_runtime_buckets();
+    if(!runtime && !buckets()->foldable())return {TypeCheckResult::Kind::DataTypeMismatch,"NON_FOLDABLE_INPUT",{{"inputName","buckets"},{"inputExpr",buckets()->sql()}}};
     if(buckets()->data_type()!=duckdb::LogicalType::INTEGER)
         return {TypeCheckResult::Kind::DataTypeMismatch,"UNEXPECTED_INPUT_TYPE",{{"paramIndex","first"},{"requiredType","INTEGER"},{"inputType",buckets()->data_type().ToString()}}};
+    if (runtime) return {};
     if(const auto literal=execution::CurrentAccess::get().cast<const Literal>(buckets())) {
         const auto count=IntegerLiteral::unapply(*literal);
         if(!count || *count<=0)return {TypeCheckResult::Kind::DataTypeMismatch,"VALUE_OUT_OF_RANGE",{{"exprName","buckets"},{"valueRange","(0, 2147483647]"},{"currentValue",literal->sql()}}};

@@ -372,8 +372,8 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
             // during PG adaptation. Invalid/NULL controls remain runtime facts.
             const bool fixed=count && ((tile || call.function=="nth_value")?*count>0:
                 (call.function!="lag" || *count!=INT32_MIN));
-            if(fixed && tile) {
-                function=bind_native_ranking_window(connection_,c::NodeFactory<c::NTile>::make(access,control));
+            if(tile) {
+                function=bind_native_ranking_window(connection_,c::NodeFactory<c::NTile>::make(access,control),!fixed);
                 cast_ntile=true;
             } else if(fixed && navigation) {
                 const c::Expression::Ptr value=arguments.size()>2?arguments[2]:c::Expression::Ptr{};

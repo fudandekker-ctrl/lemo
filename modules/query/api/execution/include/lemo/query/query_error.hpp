@@ -18,4 +18,11 @@ struct ClusterQueryError : std::runtime_error {
     ClusterQueryError(std::string state, const std::string &message)
         : std::runtime_error(message), sqlstate(std::move(state)) {}
 };
+// The metadata RPC can describe this plan without running a sampling job.
+struct RangeSamplingRequired final : ClusterQueryError {
+    std::string physical_plan;
+    explicit RangeSamplingRequired(std::string plan)
+        : ClusterQueryError("0A000", "Range Exchange requires the query's preparation Job executor"),
+          physical_plan(std::move(plan)) {}
+};
 } // namespace lemo

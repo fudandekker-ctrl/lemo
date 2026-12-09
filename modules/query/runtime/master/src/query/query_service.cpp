@@ -1,4 +1,5 @@
 #include "lemo/query/native_job.hpp"
+#include "lemo/query/query_error.hpp"
 #include "lemo/common/compilation_diagnostic.hpp"
 #include "lemo/common/environment.hpp"
 #include "lemo/common/fingerprint.hpp"
@@ -1240,11 +1241,17 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             require(request->plan().size()<=512*1024,"plan explanation request too large");
             const auto plan=decode_native_query(request->plan());
             {std::lock_guard<std::mutex> guard(mutex);if(stopping)throw Cancelled();}
-            auto compiled=plan_resolver(plan,request->partitions(),request->principal(),check);
-            if(compiled.lifecycle)compiled.lifecycle->finish(false);
-            const auto inspected=make_plan_snapshot_from_validation(std::move(static_cast<ExecutionPlan &>(compiled)),"explain",compiled.validation);
-            const auto description=std::string("planning_path native")+
-                "\nfallback disabled (explicit path selection)\nworker_capabilities not_checked (validated before dispatch)\n"+describe_plan(*inspected);
+            std::string description = "planning_path native\nfallback disabled (explicit path selection)\n"
+                "worker_capabilities not_checked (validated before dispatch)\n";
+            try {
+                auto compiled=plan_resolver(plan,request->partitions(),request->principal(),check);
+                if(compiled.lifecycle)compiled.lifecycle->finish(false);
+                const auto inspected=make_plan_snapshot_from_validation(std::move(static_cast<ExecutionPlan &>(compiled)),"explain",compiled.validation);
+                description += describe_plan(*inspected);
+            } catch (const RangeSamplingRequired &pending) {
+                description += "range_boundaries pending execution-time sampling\n";
+                description += pending.physical_plan;
+            }
             require(description.size()<=512*1024 && description.find('\0')==std::string::npos,"plan explanation size/NUL");
             response->set_description(description);
         });

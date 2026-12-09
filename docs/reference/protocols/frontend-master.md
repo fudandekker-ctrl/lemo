@@ -399,10 +399,12 @@ LEMO_PLAN 1
 ...
 ```
 
-查询解释只使用原生路径；后续为 `describe_plan()` 的真实规划描述，
+查询解释只使用原生路径。完整降低后的计划由 `describe_plan()` 描述，
 包含 Stage、Exchange、任务输入、策略原因及原生 Stage 的 `required_task_protocol`；
 所需版本由片段合同推导，不表示已核查库存。它不是执行记录、容量保证或 Worker 兼容性证明。
 原生 PG 普通 EXPLAIN 通过现有异步 RPC poll/wait/free 取得文本，再用 PG Explain 属性呈现。
+Range Exchange 需要运行采样才能确定分桶边界。对此类计划，ExplainPlan 返回实际物理算子树和 `range_boundaries pending execution-time sampling`，不派发 Worker。已经完整降低的计划仍返回原 Stage/Task 描述。
+
 PG 的 C ABI 接受现有 SELECT/INSERT Statement 值，完成现有 Statement 校验后，仅将内含 NativeQuery 交给同一个 ExplainPlan RPC。INSERT 标注 `Planning Scope: INSERT source query`；该解释不包含目标写入、发布或提交，也不调用 SubmitWritePlan。源权限照常由 master resolver 核对，目标权限及绑定仍由 PG 的 INSERT 准备路径处理。
 CLI `explain --native-query` 同样按原生载荷标记选择编译器，不重新解析 SQL。
 

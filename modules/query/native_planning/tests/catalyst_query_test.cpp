@@ -56,6 +56,7 @@
 #include <cmath>
 #include <duckdb/planner/expression/expression_barrier.hpp>
 #include "lemo/duckdb/expression_definition.hpp"
+#include "lemo/sql/internal/sql_conf.hpp"
 #include <algorithm>
 #include <atomic>
 #include <unordered_set>
@@ -73,6 +74,11 @@ namespace d=duckdb;
 using Access=execution::PlanningOwnerAccess;
 using test::planning_node;
 using test::planning_cast;
+class ConfigurationRuntime final : public sql::internal::SQLConfRuntime {
+public:
+    bool is_scheduler_event_loop_thread() const override { return false; }
+    bool is_testing() const override { return true; }
+};
 void check(bool value,const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F f,const std::string &fragment) {
     try { f(); } catch (const std::exception &error) { if(std::string(error.what()).find(fragment)!=std::string::npos)return;throw std::runtime_error("expected refusal containing "+fragment+": "+error.what()); }
@@ -454,7 +460,7 @@ void ordinal_series_lp_ingress(const NativePlanningConnection &owner) {
         const auto alias=project?planning_cast<const c::SubqueryAlias>(project->child()):execution::PlanningBorrow<const c::SubqueryAlias>{};
         check(alias && plan->output().size()==2 && plan->output()[1]->data_type()==d::LogicalType::BIGINT &&
             !plan->output()[1]->nullable(),"series ordinal is an independent non-NULL BIGINT field");
-        const auto type=item.type==TypeKind::Integer?d::LogicalType::INTEGER:d::LogicalType::BIGINT;
+        const d::LogicalType type=item.type==TypeKind::Integer?d::LogicalType::INTEGER:d::LogicalType::BIGINT;
         const auto sql_number=[](int64_t value) {return "CAST('"+std::to_string(value)+"' AS BIGINT)";};
         auto reference=connection.Query("SELECT CAST(v AS "+type.ToString()+"),o FROM generate_series("+
             sql_number(item.start)+","+sql_number(item.end)+","+sql_number(item.step)+
@@ -1991,7 +1997,10 @@ void controlled_value_window_lp_ingress(d::Connection &connection) {
         if(navigation && profile==7)call.arguments={value};
         else if(navigation)call.arguments.push_back(arithmetic_expression(ExpressionKind::Add,value,integer_expression(INT64_MAX)));
         if(profile%2==0)call.order={{value,false,false}};
-        if(navigation || tile){call.frame_unit=NativeWindowFrameUnit::Groups;call.exclusion=NativeWindowExclusion::Ties;}
+        if(navigation || tile){
+            call.frame_unit=call.order.empty()?NativeWindowFrameUnit::Rows:NativeWindowFrameUnit::Groups;
+            call.exclusion=NativeWindowExclusion::Ties;
+        }
         query.native_blocks[0].windows={call};auto marker=std::make_shared<BoundExpression>(*window_slot(1));marker->type=call.type;
         test::query_outputs(query,{{"result",marker},{"again",marker}});
         const auto plan=build_catalyst_query(connection,query);
@@ -2003,7 +2012,7 @@ void controlled_value_window_lp_ingress(d::Connection &connection) {
         const auto function=expression->window_function();
         const bool fixed=profile==0 || profile==7 || (navigation && (profile==3 || profile==5 || (profile==6 && call.function=="lead")));
         const auto pg=planning_cast<const c::BoundValueWindow>(function);
-        check(bool(pg)==!fixed,"only controls outside the standard frozen domain use the PG descriptor");
+        check(bool(pg)==(!fixed && !tile),"only controls outside the standard frozen domain use the PG descriptor");
         if(pg) {
             check(pg->function_name()==name && pg->children().size()==call.arguments.size() && pg->nullable() && !pg->foldable(),
                 "PG control/null/error facts remain inside one typed value call");
@@ -2011,8 +2020,10 @@ void controlled_value_window_lp_ingress(d::Connection &connection) {
             check(clone && clone->fast_equals(*pg),"PG value description clones every argument and semantic policy");
             check(pg->references().subset_of(window->child()->output_set()),"PG value call retains its actual input scope");
         } else if(tile) {
-            check(planning_cast<const c::NTile>(function) && window->window_expressions()[0]->data_type()==d::LogicalType::BIGINT,
-                "frozen NTILE uses standard native BIGINT ranking before INTEGER output conversion");
+            const auto ntile=planning_cast<const c::NTile>(function);
+            check(ntile && ntile->binding_matches_input() && ntile->definition()->uses_runtime_buckets()==!fixed &&
+                window->window_expressions()[0]->data_type()==d::LogicalType::BIGINT,
+                "NTILE retains its bucket evaluation mode and uses the native BIGINT result before INTEGER conversion");
         } else if(navigation) {
             const auto offset=planning_cast<const c::LeadLag>(function);
             const auto frame=planning_cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification());
@@ -2046,8 +2057,11 @@ void controlled_value_window_lp_ingress(d::Connection &connection) {
     check(result->resolved() && result->output().size()==4 && result->output()[0]->data_type()==d::LogicalType::INTEGER &&
         result->output()[1]->data_type()==d::LogicalType::INTEGER && result->output()[2]->data_type()==d::LogicalType::BIGINT,
         "mixed standard Window groups restore positional types after NTILE output conversion");
-    rejects([&]{c::NodeFactory<c::BoundValueWindow>::make(execution::CurrentAccess::get(),"first_value",c::Expression::Children{
-        c::NodeFactory<c::Literal>::make(execution::CurrentAccess::get(),d::Value::BIGINT(1))});},"name/arity");
+    rejects([&]{
+        auto access=execution::CurrentAccess::get();
+        c::NodeFactory<c::BoundValueWindow>::make(access,"first_value",c::Expression::Children{
+            c::NodeFactory<c::Literal>::make(access,d::Value::BIGINT(1))});
+    },"name/arity");
 
 }
 void first_last_value_lp_ingress(d::Connection &connection) {
@@ -3212,7 +3226,8 @@ void ordered_quantified_lp_ingress(d::Connection &connection) {
             }
         });
         check(slots.size()==3 && with->output().size()==1,"three summary slots remain private to the quantified expression");
-        check(c::NodeFactory<c::InlineCTE>::make(execution::CurrentAccess::get(),true)->apply(plan)->fast_equals(*plan),
+        auto access=execution::CurrentAccess::get();
+        check(c::NodeFactory<c::InlineCTE>::make(access,true)->apply(plan)->fast_equals(*plan),
             "mandatory fence prevents duplicating the RHS through scalar readers");
         // Evaluate the constructed CASE after substituting independently
         // computed aggregate results. This does not execute its LP/PP/CTE.
@@ -4172,14 +4187,14 @@ void round_lp_ingress(d::Connection &connection) {
     subquery.native_blocks={child,root};const auto subquery_plan=admitted_scalar_query(connection,decode_native_query(encode_native_query(subquery)));
     check(value_of(subquery_plan)->exists([](const c::Expression::Ptr &node){const auto round=planning_cast<const c::Round>(node);return round && round->child()->data_type()==d::LogicalType::HUGEINT && round->data_type()==d::LogicalType::HUGEINT;}),"ROUND and common-type probe preserve actual SUM/HUGEINT without compiling the subquery or narrowing to public NUMERIC");
     auto native_skipped=connection.Query("SELECT round(NULL::DOUBLE,CAST('bad' AS INTEGER))");check(!native_skipped->HasError(),"native NULL value can prune a failing precision expression");
-    const auto skipped=value_of(admitted_scalar_query(connection,query_for(call({null_expression({TypeKind::Double}),cast_expression(text("bad"),{TypeKind::Integer})},{TypeKind::Double})));
+    const auto skipped=value_of(admitted_scalar_query(connection,query_for(call({null_expression({TypeKind::Double}),cast_expression(text("bad"),{TypeKind::Integer})},{TypeKind::Double}))));
     check(bool(planning_cast<const c::ApplyFunctionExpression>(skipped)) && CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(skipped).IsNull(),"primitive ROUND preserves native constant-NULL pruning before a failing computed precision");
     BoundExpression computed{ExpressionKind::Add,{TypeKind::Integer},false};computed.children={precision(1),precision(1)};
-    const auto calculated=value_of(admitted_scalar_query(connection,query_for(call({integer_expression(7),std::make_shared<const BoundExpression>(computed)},{TypeKind::BigInt})));
+    const auto calculated=value_of(admitted_scalar_query(connection,query_for(call({integer_expression(7),std::make_shared<const BoundExpression>(computed)},{TypeKind::BigInt}))));
     check(bool(planning_cast<const c::ApplyFunctionExpression>(calculated)) && CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(calculated).GetValue<int64_t>()==7,"primitive ROUND accepts computed precision through its qualified builtin");
     auto dynamic=query;test::query_outputs(dynamic,{{"v",call({test::query_column(query,1,"n"),test::query_column(query,1,"n")},{TypeKind::Integer})}});
     check(bool(planning_cast<const c::ApplyFunctionExpression>(value_of(admitted_scalar_query(connection,dynamic)))),"primitive ROUND keeps dynamic INTEGER precision as a real argument");
-    const auto bad_cast=value_of(admitted_scalar_query(connection,query_for(call({integer_expression(7),cast_expression(integer_expression(INT64_MAX),{TypeKind::Integer})},{TypeKind::BigInt})));
+    const auto bad_cast=value_of(admitted_scalar_query(connection,query_for(call({integer_expression(7),cast_expression(integer_expression(INT64_MAX),{TypeKind::Integer})},{TypeKind::BigInt}))));
     rejects([&]{(void)CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(bad_cast);},"out of range");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({},{TypeKind::BigInt})));},"arity");
     rejects([&]{(void)admitted_scalar_query(connection,query_for(call({text("7")},{TypeKind::Double})));},"UNEXPECTED_INPUT_TYPE");
@@ -4385,7 +4400,9 @@ void power_lp_ingress(d::Connection &connection) {
                 check(!reference->HasError() && reference->Fetch()->GetValue(0,0).IsNull(),"native binder prunes either constant-NULL POWER/POW argument");
                 CatalystExpressionCompiler compiler(environment,c::AttributeSeq({}));
                 check(compiler.compile(node)->GetExpressionClass()==d::ExpressionClass::BOUND_CONSTANT && compiler.evaluate_constant(node).IsNull(),"POWER/POW binds actual arguments before execution and retains native NULL pruning");
-                auto changed=planning_cast<const c::Pow>(node->with_new_children({number("2"),number("64")}));
+                auto changed=planning_cast<const c::Pow>(node->with_new_children({
+                    value_of(admitted_scalar_query(environment,query_for(number("2")))),
+                    value_of(admitted_scalar_query(environment,query_for(number("64"))))}));
                 check(changed && changed->binding_matches_input() && compiler.evaluate_constant(changed).GetValue<double>()==18446744073709551616.0,"same-type POWER/POW child replacement rebinds values rather than caching a NULL root");
             }
             const auto frozen=value_of(admitted_scalar_query(environment,query_for(call({integer_expression(2),integer_expression(64)}))));
@@ -4465,7 +4482,9 @@ void logarithm_lp_ingress(d::Connection &connection) {
             check(!reference->HasError() && reference->Fetch()->GetValue(0,0).IsNull(),"native binder prunes either constant-NULL LOG argument");
             CatalystExpressionCompiler compiler(environment,c::AttributeSeq({}));
             check(compiler.compile(node)->GetExpressionClass()==d::ExpressionClass::BOUND_CONSTANT && compiler.evaluate_constant(node).IsNull(),"LOG binds actual arguments before execution and retains native NULL pruning");
-            auto changed=planning_cast<const c::Logarithm>(node->with_new_children({number("2"),number("64")}));
+            auto changed=planning_cast<const c::Logarithm>(node->with_new_children({
+                    value_of(admitted_scalar_query(environment,query_for(number("2")))),
+                    value_of(admitted_scalar_query(environment,query_for(number("64"))))}));
             check(changed && changed->binding_matches_input() && compiler.evaluate_constant(changed).GetValue<double>()==6,"same-type LOG child replacement rebinds values rather than caching a NULL root");
         }
         const auto frozen=value_of(admitted_scalar_query(environment,query_for(call({integer_expression(2),integer_expression(64)}))));
@@ -7698,9 +7717,9 @@ void duckdb_set_common_types(d::Connection &connection) {
     };
     for(const auto &operation:operations)for(const auto &pair:operands) {
         auto reference=connection.Query("SELECT "+pair.first.sql+" "+operation.second+" SELECT "+pair.second.sql);
-        check(!reference->HasError() && reference->types.size()==1,
+        check(!reference->HasError() && reference->GetTypes().size()==1,
             "independent DuckDB set-operation reference must bind");
-        const auto expected=reference->types[0];
+        const auto expected=reference->GetTypes()[0];
         const auto query=query_for(pair.first.expression,pair.second.expression,operation.first,
             encode_duckdb_type(expected));
         const auto plan=build_catalyst_query(connection,query);
@@ -8113,7 +8132,9 @@ void parallel_project_set_lp_ingress(d::Connection &connection) {
     }
     // Independent DuckDB result contract only; this does not execute the LP.
     const auto oracle=connection.Query("SELECT unnest(generate_series(1,2)),unnest(generate_series(10,12)),unnest(generate_series(100,103))");
-    check(!oracle->HasError() && oracle->RowCount()==4 && oracle->GetValue(0,2).IsNull() && oracle->GetValue(1,3).IsNull() && oracle->GetValue(2,3).GetValue<int64_t>()==103,"native parallel iteration pads exhausted branches through the longest side");
+    check(!oracle->HasError(),"native parallel iteration oracle must execute");
+    const auto chunk=oracle->Fetch();
+    check(chunk && chunk->size()==4 && chunk->GetValue(0,2).IsNull() && chunk->GetValue(1,3).IsNull() && chunk->GetValue(2,3).GetValue<int64_t>()==103,"native parallel iteration pads exhausted branches through the longest side");
     auto empty=test::parallel_project_set_query_fixture();empty.native_blocks[0].filter=comparison_expression("=",integer_expression(0),integer_expression(1));empty.native_blocks[0].project_set->additional_generators[0].step=integer_expression(0);
     check(build_readable_query(connection,empty)->resolved(),"parallel LP does not evaluate controls before input demand");
 }
@@ -8450,7 +8471,8 @@ void range_expression_lp_construction(d::Connection &connection) {
     rejects([&]{(void)build_catalyst_range(connection,{literal(0),literal(10),literal(1),literal(INT64_MAX)});},"UNEXPECTED_INPUT_TYPE");
     const auto bad=compiler.bind_cast(planning_node<c::Cast>(planning_node<c::Literal>(d::Value("bad")),d::LogicalType::BIGINT));
     rejects([&]{(void)build_catalyst_range(connection,{field,bad});},"NON_FOLDABLE_ARGUMENT: start");
-    rejects([&]{(void)build_catalyst_range(connection,{literal(0),literal(10),literal(0),bad});},"Could not convert");
+    const auto bad_slices=compiler.bind_cast(planning_node<c::Cast>(planning_node<c::Literal>(d::Value("bad")),d::LogicalType::INTEGER));
+    rejects([&]{(void)build_catalyst_range(connection,{literal(0),literal(10),literal(0),bad_slices});},"Could not convert");
     rejects([&]{(void)build_catalyst_range(connection,{bad});},"Could not convert");
     const auto overflow=bind_native_binary_arithmetic(connection,planning_node<c::Add>(literal(INT64_MAX),literal(1)));
     rejects([&]{(void)build_catalyst_range(connection,{overflow});},"Overflow");
@@ -8465,9 +8487,16 @@ void source_free(d::Connection &connection) {
 int main(int argc,char **argv) {
     try { const bool types_only=argc==2 && std::string(argv[1])=="--type-coercion";
         const bool grouping_only=argc==2 && std::string(argv[1])=="--grouping";
-        if(argc!=1 && !types_only && !grouping_only)throw std::invalid_argument("expected --type-coercion, --grouping or no arguments");
+        const bool windows_only=argc==2 && std::string(argv[1])=="--window-controls";
+        if(argc!=1 && !types_only && !grouping_only && !windows_only)
+            throw std::invalid_argument("expected --type-coercion, --grouping, --window-controls or no arguments");
+        sql::internal::SQLConf::set_runtime(std::make_shared<ConfigurationRuntime>());
         d::DuckDB database(nullptr);d::Connection connection(database); lemo::initialize_builtin_identities(connection); execution::PlanningHeapHost host; host.invoke([&](Access &) {
             if(grouping_only) { grouping_lp_ingress(connection); return; }
+            if(windows_only) {
+                controlled_value_window_lp_ingress(connection);
+                return;
+            }
             range_expression_lp_construction(connection);duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);duckdb_set_common_types(connection);duckdb_subquery_comparison_coercion(connection);quantified_predicate_lp_ingress(connection);ordered_quantified_lp_ingress(connection);total_leaf_quantified_lp_ingress(connection);conditional_result_types(connection);in_list_lp_ingress(connection);repeat_lp_ingress(connection);instr_lp_ingress(connection);replace_lp_ingress(connection);trim_lp_ingress(connection);ltrim_lp_ingress(connection);rtrim_lp_ingress(connection);lpad_lp_ingress(connection);rpad_lp_ingress(connection);left_lp_ingress(connection);right_lp_ingress(connection);reverse_lp_ingress(connection);concat_ws_lp_ingress(connection);date_extract_lp_ingress(connection);interval_extract_lp_binding(connection);trunc_lp_ingress(connection);remainder_lp_ingress(connection);case_conversion_lp_ingress(connection);text_length_lp_ingress(connection);concat_lp_ingress(connection);like_lp_ingress(connection);substring_lp_ingress(connection);nullif_lp_ingress(connection);least_lp_ingress(connection);greatest_lp_ingress(connection);ascii_lp_ingress(connection);chr_lp_ingress(connection);floor_lp_ingress(connection);ceil_lp_ingress(connection);sign_lp_ingress(connection);sqrt_lp_ingress(connection);cbrt_lp_ingress(connection);exp_lp_ingress(connection);round_lp_ingress(connection);round_control_lp_ingress(connection);ln_lp_ingress(connection);log10_lp_ingress(connection);logarithm_lp_ingress(connection);power_lp_ingress(connection);
             if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
@@ -8485,6 +8514,6 @@ int main(int argc,char **argv) {
             for(const auto &test:cases)try { test.second(connection); }
             catch(const std::exception &error) { failures+=std::string(test.first)+": "+error.what()+"\n"; }
             if(!failures.empty())throw std::runtime_error(failures);
-        }); if(!types_only && !grouping_only)read_provider(host,connection); host.close();std::cout<<"Permanent Catalyst query ingress passed\n";return 0; }
+        }); if(!types_only && !grouping_only && !windows_only)read_provider(host,connection); host.close();std::cout<<"Permanent Catalyst query ingress passed\n";return 0; }
     catch(const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
 }

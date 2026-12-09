@@ -55,6 +55,9 @@
 #include "lemo/execution/scalar_subquery.hpp"
 #include "lemo/execution/reused_subquery_exec.hpp"
 #include "lemo/execution/limit.hpp"
+#include "lemo/execution/window/window_exec.hpp"
+#include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
+#include "lemo/catalyst/expressions/ranking_window_functions.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/native_planning/compilation_identity.hpp"
 #include "lemo/configuration/config_helpers.hpp"
@@ -580,7 +583,52 @@ public:
         }
         plan->bind_rdd_backend(backend());
         using Sort = e::PlanningBorrow<const e::SortExec>;
-        const auto prepare_node = [&](const e::SparkPlan::Ptr &node, const Sort &enclosing) {
+        const auto prepare_node = [&](const e::SparkPlan::Ptr &node, const Sort &enclosing, bool finite) {
+            if (const auto window = access.cast<const e::window::WindowExec>(node);
+                    finite && window && window->partition_spec().empty()) {
+                bool runtime_ntile = false;
+                for (const auto &named : window->window_expressions()) {
+                    const auto alias = access.cast<const c::Alias>(named);
+                    const auto call = alias ? access.cast<const c::WindowExpression>(alias->child()) : nullptr;
+                    const auto tile = call ? access.cast<const c::NTile>(call->window_function()) : nullptr;
+                    runtime_ntile |= tile && tile->definition() && tile->definition()->uses_runtime_buckets();
+                }
+                if (runtime_ntile) {
+                    auto input = access.cast<const NativeBatchPlanningRDD>(window->child()->execute());
+                    while (input) {
+                        if (const auto narrow = access.cast<const NativeNarrowPlanningRDD>(input))
+                            input = narrow->parent();
+                        else if (const auto earlier = access.cast<const NativeWindowPlanningRDD>(input))
+                            input = earlier->parent();
+                        else break;
+                    }
+                    const auto shuffle = access.cast<const NativeShuffledPlanningRDD>(input);
+                    if (shuffle && access.cast<const c::SinglePartition>(shuffle->routing_partitioning())) {
+                        int raw_partitions = 0;
+                        std::vector<NativeBatchPlanningRDD::Ptr> producers{shuffle->parent()};
+                        while (!producers.empty() && raw_partitions < 2) {
+                            auto producer = producers.back();
+                            producers.pop_back();
+                            if (const auto united = access.cast<const NativeUnionPlanningRDD>(producer)) {
+                                const auto parents = united->parents();
+                                producers.insert(producers.end(), parents.begin(), parents.end());
+                            } else if (const auto narrow = access.cast<const NativeNarrowPlanningRDD>(producer)) {
+                                const auto region = narrow->region();
+                                if (::lemo::is_native_projection(region) || access.cast<const e::FilterExec>(region) ||
+                                        access.cast<const e::SortExec>(region))
+                                    producers.push_back(narrow->parent());
+                            } else if (access.cast<const NativeDataSourcePlanningRDD>(producer) ||
+                                    access.cast<const NativeJoinPlanningRDD>(producer) ||
+                                    access.cast<const NativeBroadcastJoinPlanningRDD>(producer) ||
+                                    access.cast<const NativeCartesianPlanningRDD>(producer)) {
+                                raw_partitions += std::min(2, producer->get_num_partitions());
+                            }
+                        }
+                        if (raw_partitions > 1)
+                            throw ClusterQueryError("0A000", "finite consumption would gather input rows for runtime NTILE");
+                    }
+                }
+            }
             if (const auto scan = access.cast<const e::columnar::InMemoryTableScanExec>(node);
                     scan && !scan->is_materialized() && scan->relation()->cache_builder()->uses_disk_fill()) {
                 plain_cache.emplace();
@@ -697,6 +745,7 @@ public:
                 for(const auto &part:fixed->source_partitions())
                     inputs.push_back(native_fixed_uri_input(*part,fragment.sources.front().port));
             }
+            if (!stage_ids) throw RangeSamplingRequired(plan->tree_string());
             pending.emplace(PendingRangeInput{std::move(lowered.query),parent->native_core(),std::move(keys),range->num_partitions(),std::move(inputs),std::move(captures),general});
             return true;
         };
@@ -705,6 +754,8 @@ public:
             e::SparkPlan::Ptr node;
             Sort enclosing;
             VisitPhase phase;
+            bool finite = false;
+            bool may_skip = false;
         };
         std::vector<VisitStep> pending_steps{{plan,{},VisitPhase::Children}};
         while (!pending_steps.empty()) {
@@ -714,16 +765,26 @@ public:
                 if (const auto reused = access.cast<const e::ReusedSubqueryExec>(step.node)) {
                     const auto child = reused->child();
                     child->bind_rdd_backend(backend());
-                    pending_steps.push_back({child,{},VisitPhase::Children});
+                    pending_steps.push_back({child,{},VisitPhase::Children,step.finite,step.may_skip});
                     continue;
                 }
-                pending_steps.push_back({step.node,step.enclosing,VisitPhase::Subqueries});
+                pending_steps.push_back({step.node,step.enclosing,VisitPhase::Subqueries,step.finite,step.may_skip});
                 const auto sort = access.cast<const e::SortExec>(step.node);
+                const auto limit = access.cast<const e::LimitExec>(step.node);
+                const auto subquery = access.cast<const e::CollectedSubqueryExec>(step.node);
+                const auto top = access.cast<const e::TakeOrderedAndProjectExec>(step.node);
+                // A sort, heap Top-N or hash aggregate reads its input to
+                // completion before returning a row to a finite consumer.
+                const bool blocking = sort || (top && top->limit() > 0) ||
+                    bool(access.cast<const e::aggregate::HashAggregateExec>(step.node));
+                const bool finite = (limit && limit->limit() >= 0) || (subquery && subquery->max_num_rows()) ||
+                    (step.finite && (!blocking || step.may_skip));
                 const auto children = step.node->children();
+                const bool may_skip = finite && (step.may_skip || children.size() > 1);
                 for (size_t i = children.size(); i > 0; --i)
-                    pending_steps.push_back({children[i - 1],sort,VisitPhase::Children});
+                    pending_steps.push_back({children[i - 1],sort,VisitPhase::Children,finite,may_skip});
             } else if (step.phase == VisitPhase::Subqueries) {
-                pending_steps.push_back({step.node,step.enclosing,VisitPhase::Prepare});
+                pending_steps.push_back({step.node,step.enclosing,VisitPhase::Prepare,step.finite,step.may_skip});
                 std::vector<e::SparkPlan::Ptr> subqueries;
                 for (const auto &expression : step.node->expressions()) {
                     using Subquery = e::PlanningBorrow<const e::ExecSubqueryExpression>;
@@ -737,7 +798,7 @@ public:
                 }
                 for (auto it = subqueries.rbegin(); it != subqueries.rend(); ++it)
                     pending_steps.push_back({*it,{},VisitPhase::Children});
-            } else if (prepare_node(step.node,step.enclosing)) {
+            } else if (prepare_node(step.node,step.enclosing,step.finite)) {
                 return;
             }
         }
@@ -1237,7 +1298,6 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                 continue;
             }
             if(!pending)break;
-            if(!jobs) lemo::diagnose_compilation("preparation.admission",__FILE__,__LINE__,[] {return "Range Job executor missing";},[] {throw ClusterQueryError("0A000","Range Exchange requires the query's preparation Job executor");});
             bool on_owner=false;
             try { (void)e::CurrentAccess::get();on_owner=true; } catch(const std::logic_error &) {}
             require_range(!on_owner,"Range sampling must execute outside the planning owner");

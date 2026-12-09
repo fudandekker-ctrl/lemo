@@ -671,7 +671,7 @@ void check_window(const c::Window &node, const LP &, duckdb::Connection &connect
         // ResolveWindowFrame/Order and CheckAnalysis retain authority over the
         // actual default frame/internal order. Optimizer/PP require the complete
         // actual analyzed expression and use the native full-spec compiler.
-        require(rebound->data_type().EqualsIncludingCollation(named->data_type()) && !named->nullable(),
+        require(rebound->data_type().EqualsIncludingCollation(named->data_type()) && named->nullable()==rebound->nullable(),
             "native Window output differs from its actual native definition");
     }
     require(matching_candidate,"native WindowGroupLimit has no matching ranking result in its Window");

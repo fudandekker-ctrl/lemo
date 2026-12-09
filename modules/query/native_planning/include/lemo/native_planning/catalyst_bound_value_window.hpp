@@ -4,10 +4,10 @@
 
 namespace lemo::catalyst {
 // PG 17.4 windowfuncs.c metadata, consumed by standard Window. Unlike
-// Spark's foldable-control NthValue/LeadLag/NTile, PG retains row-dependent
+// Spark's foldable-control NthValue/LeadLag, PG retains row-dependent
 // controls and evaluates a navigation default only outside the partition.
-// Only the non-frozen PG control domain uses this descriptor. The adapter
-// uses standard NthValue/Lead/Lag/NTile when literal control facts suffice.
+// The adapter uses standard NthValue/Lead/Lag when literal controls suffice.
+// Runtime NTILE is bound independently by the native ranking provider.
 // Arguments stay inside the call; this descriptor contains no evaluator.
 class BoundValueWindow final : public AggregateFunction, public AggregateWindowFunction {
     using Fields=PlanningFields<std::string,std::vector<cppgc::Member<const Expression>>>;

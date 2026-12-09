@@ -31,6 +31,7 @@ lemo_label_tests(resource_1
   catalyst_logical_descriptions
   catalyst_grouping_ingress
   catalyst_query_type_coercion
+  catalyst_window_controls
   native_fixed_source_contract
   native_fixed_scan_contract
   native_fixed_scan_runtime_pruning

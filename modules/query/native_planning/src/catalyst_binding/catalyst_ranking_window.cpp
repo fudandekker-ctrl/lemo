@@ -9,6 +9,8 @@
 #include <duckdb/function/window/rows_functions.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
+#include <duckdb/planner/expression/bound_cast_expression.hpp>
+#include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <tuple>
 namespace lemo {
 namespace c = catalyst;
@@ -56,7 +58,7 @@ void validate(const d::BoundWindowExpression &window, c::RankingWindowKind kind)
     if(kind==c::RankingWindowKind::NTile && window.GetChildren()[0]->GetReturnType()!=d::LogicalType::BIGINT)
         throw std::invalid_argument("native NTile requires its builtin BIGINT bucket argument");
 }
-d::unique_ptr<d::BoundWindowExpression> bind_template(d::Connection &connection, c::RankingWindowKind kind, int32_t buckets=0) {
+d::unique_ptr<d::BoundWindowExpression> bind_template(d::Connection &connection, c::RankingWindowKind kind, int32_t buckets=0, bool runtime=false) {
     d::unique_ptr<d::BoundWindowExpression> result;
     connection.context->RunFunctionInTransaction([&] {
         auto &entry = d::Catalog::GetEntry<d::WindowFunctionCatalogEntry>(*connection.context,
@@ -66,8 +68,12 @@ d::unique_ptr<d::BoundWindowExpression> bind_template(d::Connection &connection,
         d::vector<d::LogicalType> orders, argument_orders;
         d::vector<std::pair<d::Identifier,d::unique_ptr<d::Expression>>> arguments;
         if(kind==c::RankingWindowKind::NTile) {
-            if(buckets<=0)throw std::invalid_argument("native NTile requires a positive source INTEGER bucket count");
-            arguments.emplace_back(d::Identifier(),d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(buckets)));
+            if (runtime) {
+                arguments.emplace_back(d::Identifier(), d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::INTEGER, 0));
+            } else {
+                if(buckets<=0)throw std::invalid_argument("native NTile requires a positive source INTEGER bucket count");
+                arguments.emplace_back(d::Identifier(),d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(buckets)));
+            }
         } else if(buckets)throw std::invalid_argument("non-NTile ranking cannot carry buckets");
         result = binder.BindWindowFunction(entry,std::move(arguments),error,orders,argument_orders);
         if (!result) error.Throw();
@@ -99,7 +105,11 @@ public:
     void Trace(cppgc::Visitor *v) const override { c::NativeRankingWindowDefinition::Trace(v); fields_.Trace(v); }
     c::RankingWindowKind kind() const override { return stored_kind(); }
     std::optional<int32_t> bucket_count() const override {
-        return stored_kind()==c::RankingWindowKind::NTile?std::optional<int32_t>(fields_.get<2>()):std::nullopt;
+        return stored_kind()==c::RankingWindowKind::NTile && !uses_runtime_buckets() ?
+            std::optional<int32_t>(fields_.get<2>()) : std::nullopt;
+    }
+    bool uses_runtime_buckets() const override {
+        return stored_kind()==c::RankingWindowKind::NTile && fields_.get<2>()==0;
     }
     const d::LogicalType &result_type() const override { return stored_snapshot().properties.type; }
     bool deterministic() const override { return stored_snapshot().properties.consistent && !stored_snapshot().properties.volatile_expression; }
@@ -111,7 +121,7 @@ public:
     }
     size_t hash_code() const override { return std::hash<std::string>{}(stored_snapshot().payload)^static_cast<size_t>(stored_kind()); }
     d::unique_ptr<d::BoundWindowExpression> restore(d::Connection &connection) const {
-        auto current = bind_template(connection,stored_kind(),fields_.get<2>());
+        auto current = bind_template(connection,stored_kind(),fields_.get<2>(),uses_runtime_buckets());
         if (!same_snapshot(stored_snapshot(),snapshot_native_expression(connection,*current)))
             throw std::invalid_argument("native ranking binding environment changed; rebind the function");
         auto restored = restore_native_expression(connection,stored_snapshot());
@@ -129,32 +139,39 @@ private:
 };
 }
 execution::PlanningBorrow<const c::RankingWindowFunction> bind_native_ranking_window(d::Connection &connection,
-    const execution::PlanningBorrow<const c::RankingWindowFunction> &function) {
+    const execution::PlanningBorrow<const c::RankingWindowFunction> &function, bool allow_runtime_buckets) {
     auto access = execution::CurrentAccess::get();
     if (!function || !function->children_resolved()) throw std::invalid_argument("native ranking requires resolved internal order children");
     c::Expression::Ptr bucket;
     int32_t buckets=0;
+    bool runtime=false;
     if(function->kind()==c::RankingWindowKind::NTile) {
         const auto tile=access.cast<const c::NTile>(function);
         if(!tile)throw std::invalid_argument("native NTile requires its concrete source descriptor");
-        const auto check=tile->check_input_data_types();
-        if(!check.is_success())throw std::invalid_argument("native NTile: "+check.message);
         bucket=tile->buckets();
-        auto count=c::IntegerLiteral::unapply(*bucket);
-        if(!count) {
-            auto value=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(bucket);
-            if(value.type()!=d::LogicalType::INTEGER || value.IsNull() || value.GetValue<int32_t>()<=0)
-                throw std::invalid_argument("native NTile buckets must evaluate to a non-NULL positive INTEGER");
-            count=value.GetValue<int32_t>();
-            const auto original=bucket;
-            bucket=c::CurrentOrigin::with_origin(original->origin(),[&] {
-                return c::NodeFactory<c::Literal>::make(access,std::move(value),original->type_annotations());
-            });
-            bucket->copy_tags_from(*original);
+        runtime=allow_runtime_buckets || (tile->definition() && tile->definition()->uses_runtime_buckets());
+        if (runtime) {
+            if (bucket->data_type()!=d::LogicalType::INTEGER)
+                throw std::invalid_argument("native runtime NTile requires an INTEGER bucket argument");
+        } else {
+            const auto check=tile->check_input_data_types();
+            if(!check.is_success())throw std::invalid_argument("native NTile: "+check.message);
+            auto count=c::IntegerLiteral::unapply(*bucket);
+            if(!count) {
+                auto value=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(bucket);
+                if(value.type()!=d::LogicalType::INTEGER || value.IsNull() || value.GetValue<int32_t>()<=0)
+                    throw std::invalid_argument("native NTile buckets must evaluate to a non-NULL positive INTEGER");
+                count=value.GetValue<int32_t>();
+                const auto original=bucket;
+                bucket=c::CurrentOrigin::with_origin(original->origin(),[&] {
+                    return c::NodeFactory<c::Literal>::make(access,std::move(value),original->type_annotations());
+                });
+                bucket->copy_tags_from(*original);
+            }
+            buckets=*count;
         }
-        buckets=*count;
     }
-    auto native = bind_template(connection,function->kind(),buckets);
+    auto native = bind_template(connection,function->kind(),buckets,runtime);
     auto definition = c::NodeFactory<Definition>::make(access, function->kind(),snapshot_native_expression(connection,*native),buckets);
     auto result = c::CurrentOrigin::with_origin(function->origin(),[&]() -> execution::PlanningBorrow<const c::RankingWindowFunction> {
         if (dynamic_cast<const c::RowNumber *>(function.operator->())) return c::NodeFactory<c::RowNumber>::make(access, definition);
@@ -190,6 +207,13 @@ d::unique_ptr<d::BoundWindowExpression> compile_native_ranking_window_expression
     }
     auto result = definition->restore(connection);
     CatalystExpressionCompiler compiler(connection,input);
+    if (definition->uses_runtime_buckets()) {
+        auto buckets=compiler.compile(function->children()[0]);
+        connection.context->RunFunctionInTransaction([&] {
+            result->GetChildrenMutable()[0]=d::BoundCastExpression::AddCastToType(
+                *connection.context,std::move(buckets),d::LogicalType::BIGINT);
+        });
+    }
     for (const auto &partition : spec->partition_spec()) {
         // Fixed SelectBinder prepares partition collation just as it prepares
         // ORDER keys. Window retains the original child column as output, so

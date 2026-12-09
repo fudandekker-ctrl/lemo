@@ -79,6 +79,8 @@ RANGE 目标定位复用有序最近匹配的语义：同源数据输出排序�
 
 普通无分区键窗口仍声明完整输入域。有限消费者下，能证明合法的 Range、前缀或状态分解继续由原有构造器选择。原生规划会话用已有的求值需求识别保留的普通 Window，并从单输入或多输入 ClosedEvaluation 的原生体识别 LIMIT 下的全局窗口。分区确定后，仅在已识别的完整执行路径会把多个物理生产分区的原始行送入同一个 Task 时拒绝。来源证明沿 Scan、行局部 Projection/Filter 和 UNION ALL，连续窗口保留输入行域。混合 UNION ALL 按 RDD 的拼接或对齐方式核对源分区下界，常量分支和已局部归约的输入不增加原始行分区证据。
 
+当前 Spark 规划路径允许完整消费的无分区键动态 NTILE 由现有 Single Window Task 读取 Gather 的输入。在有限消费下，实际窗口输入经局部计算或连续 Window 追溯到汇集多个生产分区的 Gather 时，规划拒绝该路径。已消去窗口的 `LIMIT 0` 不触发该检查。
+
 对于闭合区域内的 `MATERIALIZED CTE`，从有限消费者沿绑定的 `LogicalCTERef` 进入其可见的生产者。窗口子树中实际使用的输入代理映射到 Prepared PP 的对应端口。原始行证明可穿过只转发原分区的 `SharedRead` 和 `SharedBoundary`，同一物化生产者被多次读取时只计算一次分区来源，遇到聚合等归约算子停止。DuckDB v2.0.0 的 `bind_cte_node.cpp` 和 `test_materialized_cte.test` 提供绑定身份、作用域和有限消费对照。
 
 闭合窗口沿实际读取的输入端口识别 Hash Join、Broadcast Join 和 `PartitionedNestedLoopJoin` 的逐行输出。校验读取 RDD 推导的实际输出分区，Broadcast Join 取 Probe 侧分区。真实单分区仍可执行完整窗口，聚合状态及已归约输入沿用各自的处理合同。Stage 编译继续接收已选并校验的物理计划，Worker 的 DuckDB 原生窗口、求值和内存职责沿用既有接口。

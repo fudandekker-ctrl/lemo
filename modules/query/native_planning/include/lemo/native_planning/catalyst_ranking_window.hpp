@@ -4,7 +4,8 @@
 #include <duckdb/planner/expression/bound_window_expression.hpp>
 namespace lemo {
 execution::PlanningBorrow<const catalyst::RankingWindowFunction> bind_native_ranking_window(
-    duckdb::Connection &, const execution::PlanningBorrow<const catalyst::RankingWindowFunction> &);
+    duckdb::Connection &, const execution::PlanningBorrow<const catalyst::RankingWindowFunction> &,
+    bool allow_runtime_buckets = false);
 // Complete native window specification with slot-based references. The local
 // plan caller rebases slots to its child's column bindings, as for other
 // Catalyst expression adapters. This is not a scalar expression evaluator.
