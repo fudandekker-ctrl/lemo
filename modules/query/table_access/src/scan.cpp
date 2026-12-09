@@ -468,7 +468,7 @@ PlannedScan IcebergTableFormat::plan_impl(const CatalogSnapshot &snapshot, const
         }
         add_statistics(*result.table.statistics, statistics);
         size_t column = 0;
-        executor.query("DESCRIBE SELECT * FROM read_parquet(" + sql_string(file) + ")", [&](duckdb_data_chunk chunk) {
+        executor.query("DESCRIBE SELECT * FROM read_parquet(" + sql_string(file) + ", int96_as='struct')", [&](duckdb_data_chunk chunk) {
             for (idx_t row = 0; row < duckdb_data_chunk_get_size(chunk); ++row) {
                 check_cancelled();
                 require(column < schema.size() && text(chunk, 0, row) == schema[column].name &&

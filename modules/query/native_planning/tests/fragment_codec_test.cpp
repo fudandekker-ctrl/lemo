@@ -1788,6 +1788,55 @@ void iceberg_field_id_contracts() {
     rejects([&]{run({old},{});});
     std::filesystem::remove_all(directory);
 }
+void parquet_timestamp_input_contracts() {
+    using namespace lemo;
+    auto directory = (std::filesystem::temp_directory_path() / "lemo-parquet-time-XXXXXX").string();
+    require(mkdtemp(directory.data()) != nullptr, "cannot create Parquet time fixture directory");
+    d::DuckDB database(nullptr), worker(nullptr);
+    d::Connection owner(database), receiver(worker);
+    const Schema schema{{7, "ts", {TypeKind::Timestamp}, true}};
+    const NativeTaskSource source{1, "timestamp-fixed", schema};
+    register_native_fragment_source(owner, native_source_definition(source));
+    auto graph = lemo::test::bind_fragment(owner, parse(owner, "SELECT ts FROM lemo_fragment_input_1()"));
+    auto native = serialize_native_fragment(owner, graph);
+    auto output = native_intermediate_schema(graph.types);
+    output.front().name = native.names.front();
+    const auto fragment = native_task_fragment(native, {source}, output);
+    const auto standard = (std::filesystem::path(directory) / "micros.parquet").string();
+    const auto millis = (std::filesystem::path(directory) / "millis.parquet").string();
+    const auto nanos = (std::filesystem::path(directory) / "nanos.parquet").string();
+    const auto legacy = (std::filesystem::path(directory) / "int96.parquet").string();
+    const std::string copy = "COPY (SELECT TIMESTAMP '2020-01-01 12:00:00.123456' AS ts) TO ";
+    execute(receiver, copy + sql_string(standard) + " (FORMAT PARQUET, FIELD_IDS {ts:7})");
+    execute(receiver, "COPY (SELECT TIMESTAMP_MS '2020-01-01 12:00:00.123' AS ts) TO " +
+        sql_string(millis) + " (FORMAT PARQUET, FIELD_IDS {ts:7})");
+    execute(receiver, "COPY (SELECT TIMESTAMP_NS '2020-01-01 12:00:00.123456789' AS ts) TO " +
+        sql_string(nanos) + " (FORMAT PARQUET, FIELD_IDS {ts:7})");
+    execute(receiver, copy + sql_string(legacy) +
+        " (FORMAT PARQUET, FIELD_IDS {ts:7}, WRITE_TIMESTAMP_AS_INT96 true)");
+    for (bool mapped : {false, true}) {
+        NativeFileInput input;
+        input.port = 1;
+        input.locations = {standard};
+        if (mapped) input.parquet_read_schema = schema;
+        auto read = [&](const NativeFileInput &files) {
+            auto result = receiver.Query(d::make_uniq<d::LogicalPlanStatement>(
+                restore_native_task(receiver, fragment, {files})));
+            return collect(*result);
+        };
+        require(read(input) == Rows{{"2020-01-01 12:00:00.123456"}}, "microsecond Parquet timestamp changed");
+        input.locations = {millis};
+        require(read(input) == Rows{{"2020-01-01 12:00:00.123"}}, "millisecond Parquet timestamp changed");
+        input.locations = {standard, nanos};
+        fails([&] { (void)read(input); }, mapped ? "Parquet field ID type mismatch" : "native file physical schema mismatch");
+        input.locations = {standard, legacy};
+        fails([&] { (void)read(input); }, mapped ? "Parquet field ID type mismatch" : "native file physical schema mismatch");
+        input.locations = {legacy};
+        input.ranges = {ParquetReadRange{0, 1}};
+        fails([&] { (void)read(input); }, mapped ? "Parquet field ID type mismatch" : "native file physical schema mismatch");
+    }
+    std::filesystem::remove_all(directory);
+}
 void map_join_execution_contracts() {
     using namespace lemo;
     const auto directory = std::filesystem::temp_directory_path() /
@@ -2007,6 +2056,10 @@ int main(int argc, char **argv) {
         }
         if (argc == 2 && std::string(argv[1]) == "--ordered-windows") {
             ordered_hash_window_contracts();
+            return 0;
+        }
+        if (argc == 2 && std::string(argv[1]) == "--parquet-timestamps") {
+            parquet_timestamp_input_contracts();
             return 0;
         }
         require(argc == 1,"expected --ordered-joins, --ordered-windows, or no arguments");
