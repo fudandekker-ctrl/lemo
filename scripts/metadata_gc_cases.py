@@ -193,6 +193,15 @@ def exercise(binary, metadata, endpoint, store, root, source, schema, fixture, e
             fixture.pause_gc_operation = 'GETFILESTATUS'
         else:
             fixture.pause_gc_path = urllib.parse.urlsplit(a_data).path
+    else:
+        # Both files are still protected by the pending write. Corrupt the
+        # earlier GC candidate in this disposable local warehouse.
+        first_candidate = Path(a_data)
+        original = first_candidate.with_suffix('.gc-test-backup')
+        contents = first_candidate.read_bytes()
+        first_candidate.rename(original)
+        first_candidate.write_bytes(contents[:-1] + bytes([contents[-1] ^ 1]))
+        assert a_data < b_data, 'GC must encounter the mismatched file first'
     rpc('abort ' + pending)
     if fixture:
         try:
@@ -206,6 +215,33 @@ def exercise(binary, metadata, endpoint, store, root, source, schema, fixture, e
             assert all(reply.returncode == 0 for reply in replies), [reply.stderr for reply in replies]
         finally:
             fixture.gc_read_release.set()
+    else:
+        def gc_progress(db):
+            return dict(db.execute("SELECT path, done FROM ice_gc_items WHERE operation='gc-expire' "
+                                   "AND metadata=? AND path IN (?, ?)", (expired_head, a_data, b_data)))
+
+        deadline = time.monotonic() + 10
+        expected_progress = {a_data: 0, b_data: 1}
+        with sqlite3.connect(store / 'catalog.db') as db:
+            while True:
+                state, _, error = status('gc-expire')
+                assert state == 'published' and first_candidate.is_file(), (state, error)
+                progress = gc_progress(db)
+                if progress == expected_progress and a_data in error and 'GC object identity changed' in error:
+                    break
+                assert time.monotonic() < deadline, ('GC stalled at a mismatched file', error, progress)
+                time.sleep(.05)
+        assert not exists(b_data), 'GC marked an object done without deleting its file'
+        stop(service)
+        with sqlite3.connect(store / 'catalog.db') as db:
+            saved = db.execute("SELECT state, error FROM ice_maintenance WHERE operation='gc-expire'").fetchone()
+            assert saved == ('published', error), ('GC error was not durable', saved)
+            assert gc_progress(db) == expected_progress, 'per-file GC progress was not durable'
+        service, _ = start([metadata, endpoint, store], 'metadata', env)
+        state, _, error = status('gc-expire')
+        assert state == 'published' and a_data in error and 'GC object identity changed' in error
+        assert first_candidate.is_file() and not exists(b_data), 'restart lost per-file GC progress'
+        original.replace(first_candidate)
     wait_state('gc-expire', {'done'})
     assert not exists(a_data) and not exists(b_data), 'unreachable committed data retained'
     assert not exists(a_metadata), 'retired unlogged metadata JSON retained'
@@ -219,6 +255,7 @@ def exercise(binary, metadata, endpoint, store, root, source, schema, fixture, e
     (root / 'gc-result.json').write_text(json.dumps({'status': 'passed', 'native_expiration': True,
         'active_read_and_write_protection': True, 'crash_after_publication_recovered': True,
         'restart_idempotent': True, 'old_receipt_without_json': True,
+        'single_file_failure_isolated': not fixture,
         'lost_delete_reply': bool(fixture)}, indent=2) + '\n')
     # Drop the actual data-bearing table after its earlier expiration has finished.
     description = shlex.split(run([binary, 'metadata-describe', endpoint, 'local.default.gc_orders']))

@@ -2497,6 +2497,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         const auto head=take(s->GetTableMetadataLocation(t.ns,t.name));require(head.has_value(),"GC table disappeared");
         add_protected_files(t,*head,s,protected_paths,true);
         size_t reclaimed=0;
+        bool recorded_failure=false;
         for(const auto &object:take(s->gc_objects(job.operation))) {
             if(maintenance_stopping)return;
             if(protected_paths.count(object.path))continue;
@@ -2505,7 +2506,17 @@ struct Service::Impl : wire::Metadata::CallbackService {
             if(description_held(catalog_id, table_id, object.path))continue;
             require(object.bytes>=0 && object.sha256.size()==64,"GC ownership confirmation missing");
             take(s->fence_gc(job.operation,object.path));
-            remove_committed_object(object, "GC object identity changed");
+            try {
+                remove_committed_object(object, "GC object identity changed");
+            } catch (const std::exception &error) {
+                // Retain the fenced item for retry and keep moving through this
+                // generation. Catalog failures still stop the entire pass.
+                if (!recorded_failure) {
+                    take(s->maintenance_error(job.operation,object.path+": "+error.what()));
+                    recorded_failure=true;
+                }
+                continue;
+            }
             take(s->finish_gc_object(job.operation,object.path));
             if(++reclaimed==32)break;
         }

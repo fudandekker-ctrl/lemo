@@ -161,6 +161,8 @@ TM 用同一个分区谓词限定 Iceberg `OverwriteFiles` 的删除和冲突范
 
 每个删除对象必须来自已发布且封存的代次，并有已提交写入的大小/SHA 所有权证据。后台排除保护引用，每轮最多完成 32 个对象，持久围栏 URI 后按对象的删除身份执行非递归删除。所有权、终态与 URI 围栏保留，禁止重新登记待删/已删路径。远端失败和身份不符保留进度/error，重启继续；长时间扫描、摘要读取和 HDFS 删除不持有服务全局请求锁；维护线程使用独立 HDFS 会话和 maintenance-cache，本地临时缓存不与前台下载共用，避免连接锁等待；同一缓存的 URI 下载/发布使用共享的有界锁组串行，维护缓存使用独立锁组，防止并发描述/预览争用 .download 临时文件。候选清单封存前不删除恢复规划所需元信息。
 
+快照过期 GC 在完成引用、所有权和 URI 围栏检查后，隔离单个候选的存储删除失败。失败对象保持未完成，本轮首次失败的路径和原因持久写入操作状态，其他合格候选继续处理。保护引用读取失败、所有权或目录事务无法验证时仍停止本轮。有未完成对象的操作保持 `published`，后台按原清单重试。该顺序借鉴 [Iceberg 1.10.0 Spark action 的逐文件失败处理](https://github.com/apache/iceberg/blob/apache-iceberg-1.10.0/spark/v4.0/spark/src/main/java/org/apache/iceberg/spark/actions/BaseSparkAction.java#L1458)，Lemo 保留自己的持久状态和删除身份核验。`pg_iceberg` 的本地维护场景检查一个对象身份变化后后续对象仍可删除、重启后保留错误和删除进度、恢复原身份后完成。实际运行证据见 runner 报告。
+
 受管 HDFS 数据文件在 Seal 校验取得 `fileId` 时，将仓库命名空间标记、大小、mtime 和 inode 与原 operation、URI 绑定，Commit 会核对该绑定，包含校验缓存缺失后的恢复。快照过期和 DROP PURGE 将这份已提交绑定用于删除。原 URI 换成另一 inode 且旧 inode 仍存在时暂停该项；匹配时仅向 NameNode 的 inode 别名发送非递归 DELETE。NameNode 在确定删除时解析别名，因此校验后的同路径替换不影响新 inode。受管前缀须遵守文件关闭后不可变及原对象不迁移的部署合同；校验与删除之间若绕过服务移动旧 inode，已发出的删除仍可能作用于旧 inode。删除结果未知时，只有同一命名空间 NameNode 的 `FileNotFoundException` 能确认旧 inode 已不存在。标记缺失、探测失败或身份不匹配保留待办。无绑定的存量文件、本地文件和格式元数据沿用大小/SHA 校验，存量内容相同的替换无法据此区分。仓库标记、`ice_objects` 及维护记录须随 Catalog 恢复。
 
 本范围不包括外部 Iceberg/Hudi 清理、目录扫描式 orphan GC、分支/tag 管理入口或周期策略调度。原生 refs 保护仍遵守；发现不能安全解析的布局或保护证据保守拒绝。存量无交接记录读取继续保留。实现与源码依据不能代替验收，实际验证见 runner 报告。
