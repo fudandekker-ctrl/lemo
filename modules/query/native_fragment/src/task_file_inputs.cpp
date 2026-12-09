@@ -61,6 +61,9 @@ namespace lemo::native_task_detail {
 // constructor; the caller below owns the single explicit native bind.
 d::named_parameter_map_t parquet_options(const NativeFragmentSource &definition,const Schema &mapping,bool ranged) {
     d::named_parameter_map_t options;
+    // Expose the full legacy value to the existing type check instead of
+    // letting the reader turn INT96 into a microsecond TIMESTAMP at bind time.
+    options["int96_as"] = d::Value("struct");
     if(ranged)options["file_row_number"]=d::Value::BOOLEAN(true);
     if(mapping.empty())return options;
     d::vector<d::Value> keys,values;
@@ -123,6 +126,10 @@ void check_collection_files(d::Connection &connection,const NativeFragmentSource
     if(op->type!=d::LogicalOperatorType::LOGICAL_GET)throw std::invalid_argument("native Parquet source binding shape");
     auto &bind=op->Cast<d::LogicalGet>().bind_data->Cast<d::MultiFileBindData>();
     auto options=bind.interface->InitializeOptions(*connection.context,nullptr);
+    auto file_options = bind.file_options;
+    if (!bind.interface->ParseOption(*connection.context, d::Identifier("int96_as"), d::Value("struct"),
+                                     file_options, *options))
+        throw std::logic_error("Parquet reader lacks lossless INT96 binding");
     for(size_t file=0;file<input.locations.size();++file) {
         connection.context->InterruptCheck();
         auto *cached=prepared_file(input,file);
@@ -132,7 +139,7 @@ void check_collection_files(d::Connection &connection,const NativeFragmentSource
             facts.names.clear();facts.types.clear();facts.field_ids.clear();
             const auto &path=input.locations[file];
             auto reader=bind.initial_reader && bind.initial_reader->GetFileName()==path?bind.initial_reader:
-                bind.multi_file_reader->CreateReader(*connection.context,d::OpenFileInfo(path),*options,bind.file_options,*bind.interface);
+                bind.multi_file_reader->CreateReader(*connection.context,d::OpenFileInfo(path),*options,file_options,*bind.interface);
             if (!input.parquet_read_schema.empty() && lemo_query_trace_enabled()) capture_log([&] {
                 LogRecord record("worker", "parquet", "DEBUG", "managed_parquet_footer");
                 record.field("path", path);

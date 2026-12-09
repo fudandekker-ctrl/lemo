@@ -337,7 +337,7 @@ void collect_parquet_metadata_statistics(ParquetMetadataView source,uint64_t max
             if(fixed==source.file_statistics.end()) throw std::invalid_argument("footer statistics require fixed file metadata");
             const auto actual=parquet_statistics(executor,file.string());
             if((fixed->second.rows_known && actual.rows!=fixed->second.rows) || (fixed->second.data_bytes_known && actual.data_bytes!=fixed->second.data_bytes)) throw std::runtime_error("footer statistics differ from fixed source");
-            size_t field=0;executor.query("DESCRIBE SELECT * FROM read_parquet("+sql_string(file.string())+")",[&](duckdb_data_chunk chunk){
+            size_t field=0;executor.query("DESCRIBE SELECT * FROM read_parquet("+sql_string(file.string())+", int96_as='struct')",[&](duckdb_data_chunk chunk){
                 for(idx_t row=0;row<duckdb_data_chunk_get_size(chunk);++row) {
                     if(field>=source.schema.size() || text_at(duckdb_data_chunk_get_vector(chunk,0),row)!=source.schema[field].name ||
                         parse_type(text_at(duckdb_data_chunk_get_vector(chunk,1),row))!=source.schema[field].type) throw std::runtime_error("footer statistics differ from fixed Schema");
@@ -396,7 +396,8 @@ ParquetSourceMetadata inspect_parquet_files(const std::vector<fs::path> &files,s
         add_statistics(*result.statistics, statistics.at(path));
         if (!inspected.insert(path).second) continue; // Preserve bag input multiplicity, inspect once.
         Schema schema;
-        executor.query("DESCRIBE SELECT * FROM read_parquet(" + sql_string(path.string()) + ")", [&](duckdb_data_chunk chunk) {
+        // Bind legacy INT96 without converting it to a public TIMESTAMP.
+        executor.query("DESCRIBE SELECT * FROM read_parquet(" + sql_string(path.string()) + ", int96_as='struct')", [&](duckdb_data_chunk chunk) {
             for (idx_t row = 0; row < duckdb_data_chunk_get_size(chunk); ++row) {
                 schema.push_back({static_cast<uint32_t>(schema.size() + 1),
                     text_at(duckdb_data_chunk_get_vector(chunk, 0), row),
@@ -450,7 +451,7 @@ ParquetSourceMetadata inspect_parquet_objects(const std::vector<std::string> &ur
         if (!result.file_statistics.count(identity)) {
             const auto location = io.scan_location(identity);
             Schema schema;
-            executor.query("DESCRIBE SELECT * FROM read_parquet(" + sql_string(location) + ")", [&](duckdb_data_chunk chunk) {
+            executor.query("DESCRIBE SELECT * FROM read_parquet(" + sql_string(location) + ", int96_as='struct')", [&](duckdb_data_chunk chunk) {
                 for (idx_t row = 0; row < duckdb_data_chunk_get_size(chunk); ++row)
                     schema.push_back({static_cast<uint32_t>(schema.size() + 1),
                         text_at(duckdb_data_chunk_get_vector(chunk, 0), row),

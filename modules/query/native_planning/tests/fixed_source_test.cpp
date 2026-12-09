@@ -1,5 +1,5 @@
 #include <unistd.h>
-#include "../src/fixed_source.hpp"
+#include "../src/shared/fixed_source.hpp"
 #include "lemo/table/parquet.hpp"
 #include "lemo/plan/rdd.hpp"
 #include <cstdlib>
@@ -73,6 +73,26 @@ void real_parquet_range_contract() {
             old[i].slices[0].rows->begin == partitions[i].slices[0].rows->begin &&
             old[i].slices[0].rows->end == partitions[i].slices[0].rows->end,
             "real-footer old/new occurrence or SourceSlice coverage differs");
+    const auto millis = temporary.path / "millis.parquet";
+    const auto micros = temporary.path / "micros.parquet";
+    const auto legacy_timestamp = temporary.path / "int96.parquet";
+    executor.query("COPY (SELECT TIMESTAMP_MS '2020-01-01 12:00:00.123' AS ts) TO " +
+        sql_string(millis.string()) + " (FORMAT PARQUET)");
+    executor.query("COPY (SELECT TIMESTAMP '2020-01-01 12:00:00.123456' AS ts) TO " +
+        sql_string(micros.string()) + " (FORMAT PARQUET)");
+    executor.query("COPY (SELECT TIMESTAMP '2020-01-01 12:00:00.123456' AS ts) TO " +
+        sql_string(legacy_timestamp.string()) + " (FORMAT PARQUET, WRITE_TIMESTAMP_AS_INT96 true)");
+    const auto times = discover_parquet_table({millis, micros});
+    check(times.schema == Schema{{1, "ts", {TypeKind::Timestamp}, true}},
+        "millisecond and microsecond Parquet timestamps must share the public microsecond type");
+    bool rejected = false;
+    try { (void)discover_parquet_table({legacy_timestamp}); }
+    catch (const std::invalid_argument &error) {
+        check(std::string(error.what()).find("unsupported Parquet type: STRUCT") != std::string::npos,
+            "legacy Parquet failed outside the public type check");
+        rejected = true;
+    }
+    check(rejected, "legacy INT96 was admitted as a public microsecond timestamp");
     temporary.success = true;
 }
 void fixed_binding_contracts() {
