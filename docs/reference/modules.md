@@ -680,7 +680,7 @@ CMake 检查传递依赖：engine-free 公共/查询协议库不依赖角色或 
 | `lemo_internal_metadata` | catalog_model、storage_base | 无 |
 | `lemo_iceberg_references` | storage_base | executor、file_io_binding |
 | `lemo_query_preparation` | integration/query_execution_contracts、plan、metadata_model | query_read_adapter、query_compilation、读应用 |
-| `lemo_query_write_preparation` | integration/query_execution_contracts、plan、metadata_model、endpoint | 读准备、读取适配、写入交接适配、Catalog/metadata 客户端、事务、表访问、静态物理编译、transport |
+| `lemo_query_write_preparation` | integration/query_execution_contracts、plan、metadata_model、endpoint | 读准备、读取适配、写入交接适配、Catalog/metadata 客户端、事务、表访问、静态物理编译、native_fragment、transport |
 | `lemo_worker` | worker_client、executor | result、storage、native_fragment、cluster_client、rdd |
 
 公共头确实暴露的原生 DuckDB 类型和 gRPC 模板仍保留相应依赖；不以隐藏依赖为由改变接口。各模块的公共头保留 `lemo/...` 路径，由所属 CMake target 导出 include 目录。只需准备契约或声明的调用方可以依赖相应的头文件接口目标，例如 `lemo_master_headers`。独立 Catalog 构建也通过目标声明模块头目录。源码 include 规则继续检查归属。CMake 分别检查实际链接闭包和公开编译依赖闭包，公开检查跳过静态库的 `$<LINK_ONLY:...>`，实际链接检查仍遍历私有依赖，不能靠改成 `PRIVATE` 绕过角色隔离。
