@@ -1,6 +1,8 @@
 #pragma once
 #include "lemo/catalyst/trees/planning_callable.hpp"
 #include "lemo/plan/source_partitions.hpp"
+#include "lemo/common/source_snapshot.hpp"
+#include <map>
 
 namespace lemo::catalyst {
 // These exact descriptors contain only native strings, integers, optionals and
@@ -15,5 +17,12 @@ template<> struct NativeQualification<physical::PhysicalSourcePartition> {
 };
 }
 namespace lemo {
+struct NativeFixedPartitionValues {
+    uint32_t field_id;
+    SourceSnapshot snapshot;
+    std::map<std::string, std::optional<int64_t>> values;
+};
+using NativeFixedPartitionCatalog = std::map<std::string, NativeFixedPartitionValues>;
+
 using NativeFixedSplitProvider = catalyst::PlanningClosure<std::vector<physical::PhysicalSourcePartition>(physical::SourcePartitionDomain)>;
 } // namespace lemo

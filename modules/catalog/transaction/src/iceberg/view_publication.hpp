@@ -1,7 +1,7 @@
 #pragma once
 
-#include "sqlite_store.hpp"
-#include "view_metadata.hpp"
+#include "../../../metastore/src/iceberg/sqlite_store.hpp"
+#include "../../../metastore/src/iceberg/view_metadata.hpp"
 #include "warehouse.hpp"
 
 namespace lemo::metadata {

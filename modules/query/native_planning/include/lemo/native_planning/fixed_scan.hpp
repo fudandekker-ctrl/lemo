@@ -3,13 +3,6 @@
 #include "lemo/native_planning/fixed_split_provider.hpp"
 
 namespace lemo {
-struct NativeFixedPartitionValues {
-    uint32_t field_id;
-    SourceSnapshot snapshot;
-    std::map<std::string, std::optional<int64_t>> values;
-};
-using NativeFixedPartitionCatalog = std::map<std::string, NativeFixedPartitionValues>;
-
 // The only constructor takes the pure value catalog. Its internal control block
 // is minted here; no caller shared owner/deleter can become a hidden graph edge.
 class NativeFixedCatalogValue final {

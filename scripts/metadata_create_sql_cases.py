@@ -6,6 +6,9 @@ import struct
 import time
 
 from pyiceberg.table import StaticTable
+import grpc
+from grpc_transport import call, channel, message_class, method_descriptor
+from rpc_fixture import Tokens, schema as parse_schema
 
 
 def exercise(binary, endpoint, store, root, schema, run, query, client, new_client, faults,
@@ -85,10 +88,19 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
     assert len(table('competing')) == 1
     wait_done('competing', 'committed')
 
-    def cli_wins():
-        run([binary, 'metadata-create', endpoint, 'local.sql_created.external_race', 'sql-create-cli-wins', schema])
-    faults['ddl_before_forward'] = cli_wins
-    failed('CREATE TABLE created.external_race (x bigint)', '40001')
+    create = method_descriptor('Metadata', 'CreateTable')
+    request = message_class(create.input_type)(operation='sql-create-cli-wins')
+    request.table.catalog = 'local'
+    request.table.ns = 'sql_created'
+    request.table.name = 'external_race'
+    fields = Tokens(schema.read_text())
+    request.schema.extend(parse_schema(fields))
+    fields.end()
+    # Only the competing publication belongs inside the PG commit RPC.
+    with channel(endpoint) as peer:
+        grpc.channel_ready_future(peer).result(timeout=5)
+        faults['ddl_before_forward'] = lambda: call(peer, 'Metadata', 'CreateTable', request)
+        failed('CREATE TABLE created.external_race (x bigint)', '40001')
     assert faults['ddl_before_forward'] is None
     failed('SELECT * FROM created.external_race', '42P01')
     assert table('external_race')[0][0].endswith('-sql-create-cli-wins')

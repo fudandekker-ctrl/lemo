@@ -5004,14 +5004,26 @@ print(json.dumps(result))
             for offset in ['0','1','9223372036854775807']:
                 wanted=db.execute('SELECT id,COUNT(*) OVER(ORDER BY active GROUPS BETWEEN '+offset+' PRECEDING AND CURRENT ROW EXCLUDE TIES) FROM read_parquet('+literal(typed)+') ORDER BY id').fetchall()
                 assert [[int(v) for v in row] for row in query('EXECUTE group_offset('+offset+')')]==[list(row) for row in wanted]
-            for offset in ['NULL','-1']:
-                evidence.append(native_baseline('EXECUTE group_offset('+offset+')',reference='SELECT id,COUNT(*) OVER(ORDER BY active GROUPS BETWEEN CAST('+offset+' AS BIGINT) PRECEDING AND CURRENT ROW EXCLUDE TIES) FROM read_parquet('+literal(typed)+') ORDER BY id'))
+            reference='SELECT id,COUNT(*) OVER(ORDER BY active GROUPS BETWEEN CAST(NULL AS BIGINT) PRECEDING AND CURRENT ROW EXCLUDE TIES) FROM read_parquet('+literal(typed)+') ORDER BY id'
+            evidence.append(native_baseline('EXECUTE group_offset(NULL)',reference=reference))
+            try:
+                db.execute(reference.replace('CAST(NULL AS BIGINT)','CAST(-1 AS BIGINT)')).fetchall()
+            except duckdb.OutOfRangeException as failure:
+                assert 'Invalid GROUPS PRECEDING value' in str(failure),failure
+            else:
+                raise AssertionError('native GROUPS oracle accepted a negative offset')
+            rows,errors,_,_=client.query('EXECUTE group_offset(-1)')
+            assert not rows and errors and errors[0]['C']=='0A000' and 'offset must be nonnegative' in errors[0]['M'],(rows,errors)
+            evidence.append('EXECUTE group_offset(-1)')
             query('DEALLOCATE group_offset')
             for condition in ['false','id=0']:
                 request='SELECT id,SUM(amount) OVER(ORDER BY id GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW EXCLUDE GROUP) FROM business.items WHERE '+condition+' ORDER BY id'
                 wanted=db.execute(request.replace('business.items','read_parquet('+literal(typed)+')')).fetchall()
                 assert [[int(row[0]),None if row[1] is None else Decimal(row[1])] for row in query(request)]==[list(row) for row in wanted];evidence.append(request)
-            saved=query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0];assert saved.startswith('LEMO_NATIVE_QUERY ') and shlex.split(saved)[2].startswith('LEMO_NATIVE_COMPOSITION '),saved
+            saved=query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0]
+            envelope=shlex.split(saved)
+            assert len(envelope)==2 and envelope[0]=='LEMO_NATIVE_QUERY',saved[:100]
+            assert envelope[1].splitlines()[0]=='LEMO_NATIVE_COMPOSITION',saved[:100]
             (root/'window-frames.bound').write_text(saved)
             (root/'window-frames-acceptance.json').write_text(json.dumps({'queries':evidence,'independent_group_formulas':64,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
             print('PASS GROUPS/EXCLUDE '+str(len(evidence))+' SQL cases, independent peers, parameters, errors, mixed windows',flush=True)

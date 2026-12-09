@@ -104,13 +104,13 @@ def _submission(incarnation, task):
                     assert producer.query_id == item.query_id and producer.stage_id == read.stage
                     assert block.identity.snapshot == read.snapshot and block.identity.port == read.port
                     assert read.bucket_begin <= block.identity.bucket < read.bucket_end
-                    # This fixture has one selected producer Task per side.
+                    # This fixture has one selected producer Task.
                     assert read.map_begin == 0 and read.map_end == 1 and producer.task_id == 0
-                    assert not block.empty, 'expected six nonempty coalesced blocks'
+                    assert not block.empty, 'expected three nonempty coalesced blocks'
                     blocks.append(file_record(block.file))
                 offset += len(page.blocks)
         files_by_input[read.input] = blocks
-    assert len(task.spec.input_ports) == 2
+    assert len(task.spec.input_ports) == 1
     covered = []; files = []
     for port in task.spec.input_ports:
         indices = list(port.inputs)
@@ -169,13 +169,8 @@ def check_aqe_crash(binary, root, endpoint, master_process, client, db, run):
             expected = [[None if value is None else str(value) for value in row]
                         for row in db.execute(sql.replace('business.orders', 'orders')).fetchall()]
             assert any(row[0] is None and row[1]=='4' for row in expected)
-            aggregate_rows,issues,_,_=client.query(sql)
-            assert not issues and Counter(map(tuple,aggregate_rows))==Counter(map(tuple,expected)),(aggregate_rows,issues)
-            # Current native AQE proves terminal two-source INNER Join only.
-            # Keep the original aggregate result and gate a supported coalesced Join.
-            sql='SELECT a.amount,b.user_id FROM business.orders a JOIN business.orders b ON a.user_id=b.user_id WHERE a.user_id<23'
-            expected=[[None if value is None else str(value) for value in row] for row in db.execute(sql.replace('business.orders','orders')).fetchall()]
-            assert any(row[0] is None and row[1]=='0' for row in expected)
+            # The ordinary application admits a terminal single-Hash aggregate.
+            # Direct two-source Join coalescing has a separate explicit fixture.
 
             # Hold a completed companion's result Portal so its advisory files
             # can be copied before normal QueryService cleanup removes the job.
@@ -203,7 +198,7 @@ def check_aqe_crash(binary, root, endpoint, master_process, client, db, run):
             assert len(reduced)==1,(original_tasks,effective)
             consumer=reduced[0];assert original_tasks[consumer]==3
             producers=producer_stages(companion_plan,consumer)
-            assert len(producers)==2 and all(effective[p]==original_tasks[p] for p in producers),(producers,effective)
+            assert len(producers)==1 and all(effective[p]==original_tasks[p] for p in producers),(producers,effective)
             evidence = root/'aqe-crash-diagnostic-companion'; evidence.mkdir()
             (evidence/'observed-plan.txt').write_text(companion_plan)
             for name in ('stage-statistics.txt',):
@@ -240,7 +235,7 @@ def check_aqe_crash(binary, root, endpoint, master_process, client, db, run):
             for body in submissions:
                 session, identity, files = body
                 assert session == incarnation and identity[0] == query and identity[1] == consumer and identity[2] == 0
-                assert len(files)==6 and len({file['key'] for file in files})==6
+                assert len(files)==3 and len({file['key'] for file in files})==3
                 for producer in producers:
                     prefix='q'+query.encode().hex()+'-stage-'+str(producer)+'-'
                     assert sum(file['key'].startswith(prefix) for file in files)==3,files

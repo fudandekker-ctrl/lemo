@@ -1821,7 +1821,8 @@ lemo_label_tests(tooling ok bad)
         fixture.write_text("""import json,pathlib,sys,time
 root=pathlib.Path(sys.argv[1]); name=sys.argv[2]
 active=root/'jvm-active'; ready=root/'background-ready'
-started=time.monotonic(); deadline=started+5
+# Python 3.9 on macOS uses a process-local monotonic epoch.
+started=time.time(); deadline=time.monotonic()+5
 if name=='background':
     while not active.exists():
         assert time.monotonic()<deadline, 'JVM fixture never started'
@@ -1839,7 +1840,7 @@ else:
         time.sleep(.05)
     finally:
         active.rmdir()
-(root/(name+'.json')).write_text(json.dumps([started,time.monotonic()]))
+(root/(name+'.json')).write_text(json.dumps([started,time.time()]))
 """)
         shutil.copyfile(runner.ROOT / 'cmake/TestResources.cmake', self.root / 'cmake/TestResources.cmake')
         (self.root / 'CMakeLists.txt').write_text(
@@ -1981,7 +1982,8 @@ else:
         script = root / 'overlap.py'; events = root / 'events.jsonl'
         script.write_text('''import json,os,sys,time
 def emit(phase):
-    data=(json.dumps([sys.argv[2],phase,time.monotonic()])+"\\n").encode()
+    # Use the same clock epoch across fixture processes.
+    data=(json.dumps([sys.argv[2],phase,time.time()])+"\\n").encode()
     fd=os.open(sys.argv[1],os.O_WRONLY|os.O_APPEND|os.O_CREAT,0o600)
     os.write(fd,data);os.close(fd)
 emit('start');time.sleep(.3);emit('end')

@@ -21,7 +21,7 @@
 #include "lemo/execution/planning_heap.hpp"
 #include "lemo/cli/native_read_result.hpp"
 #include "lemo/plan/native_query.hpp"
-#include "lemo/native_planning/fixed_scan.hpp"
+#include "lemo/native_planning/fixed_split_provider.hpp"
 #include "lemo/spark_task/native_rdd_services.hpp"
 #include "lemo/plan/source_partitions.hpp"
 #include "lemo/native_planning/runtime.hpp"
