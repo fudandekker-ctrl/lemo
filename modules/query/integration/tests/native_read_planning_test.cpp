@@ -1644,6 +1644,32 @@ void materialized_cte_execution_contract() {
     check(split_count()==before && !util::ThreadContext::is_bound(),
         "cancelled CTE request preserves cancellation identity and allocates no source/shuffle producer");
 }
+void mapped_required_read_contract() {
+    auto runtime = NativePlanningRuntime::create_native_safe();
+    auto context = NativeSparkContext::create_native_safe(native_read_stack_call_site_capture());
+    NativeReadPlanningApplication application(runtime, context);
+    auto conf = sql::internal::SQLConf::create_native_safe();
+    const Schema schema{{7, "key", {TypeKind::BigInt}, false}};
+    TableDefinition mapped({"mapped-source-must-not-open.parquet"}, schema);
+    mapped.snapshot = SourceSnapshot{"mapped-source", 2, "hdfs://metadata-2.json", 13};
+    auto mapped_query = test::scan_query_fixture("orders", mapped);
+    mapped.parquet_read_schema = schema;
+    const auto configuration = [](e::PlanningOwnerAccess &) { return NativeReadPlanningConfiguration{}; };
+    check(mapped_query.relational->relations.front().definition.parquet_read_schema.empty(),
+        "frontend descriptor should not carry the physical Parquet mapping");
+    const auto required_key = test::query_column(mapped_query, 1, "key");
+    mapped_query.native_blocks.front().filter = std::make_shared<BoundExpression>(BoundExpression{
+        ExpressionKind::IsNull, {TypeKind::Boolean}, false, 0, 0, {}, {}, 0, {required_key}});
+    const auto mapped_plan = application.compile(mapped_query, {{"orders", mapped}}, conf, configuration,
+        identity(), session_identity(), [] {});
+    bool has_mapped_input = false;
+    for (const auto &stage : mapped_plan.query.stages)
+        for (const auto &task : stage.tasks)
+            for (const auto &input : task.inputs)
+                has_mapped_input |= input.parquet_read_schema == schema;
+    check(mapped_plan.public_schema.fields.front().nullable && has_mapped_input,
+        "planning must preserve the IS NULL scan and its required field mapping");
+}
 void contracts() {
     auto conf = sql::internal::SQLConf::create_native_safe();
     auto runtime = NativePlanningRuntime::create_native_safe();
@@ -1949,6 +1975,10 @@ int main(int argc,char **argv) {
         if(argc==2 && std::string(argv[1])=="--materialized-cte") {
             materialized_cte_execution_contract();
             std::cout<<"Materialized CTE formal application contracts passed\n";return 0;
+        }
+        if (argc == 2 && std::string(argv[1]) == "--mapped-required-read") {
+            mapped_required_read_contract();
+            return 0;
         }
         if(argc!=1)throw std::invalid_argument("unknown native read test selection");
         std::cerr << "NATIVE_READ phase=provenance\n"; actual_native_owner_provenance();

@@ -97,6 +97,7 @@ Spark ArrayType/MapType/StructType、Interval 家族、VariantType、CharType/Va
 ### 从来源到客户端
 
 1. Catalog固定Schema、字段身份和来源引用；Reader检查实际文件Schema，不以第一个文件的类型掩盖后续不一致。原生来源类型与PG可见类型分别表达。
+   Iceberg 的 Parquet 字段 ID 映射保留表 Schema 的必需字段约束，缺少必需字段时拒绝读取。字段存在且类型匹配仍不能证明扫描值非空，因此 Catalyst 对这类扫描输出保守标记为可空，保留依赖实际 NULL 值的表达式。
 2. PG绑定到准确的OID/typmod；外表声明与来源映射不符时拒绝，重新准备不能绕过检查。分析期Describe与执行期Portal必须给出一致结果类型，不通过Describe提交计算任务。
 3. 对没有直接PG等价物的5种整数，在原生Input之后生成显式无损拓宽Project；infer与实际构图共用映射。来源Schema不变，字段身份和NULL保持，后续PG业务表达式使用拓宽后的计算域。原生计算结果为 TINYINT（如 SIGN）时同样保留显式 SMALLINT CAST；不能只修改 PG 结果 OID 而省略实际计划转换。
 4. 公共表达式固定类型、CAST和结果Schema，master保持这些合同并决定分布；Worker核对原生绑定/输入/输出Schema。不能让Worker按同名SQL函数重新猜测语义。

@@ -152,8 +152,13 @@ execution::PlanningBorrow<const c::ScanBuilder> NativeQueryTable::new_scan_build
 std::vector<c::Column::Ptr> NativeQueryTable::columns() const {
     auto access = execution::CurrentAccess::get();
     std::vector<c::Column::Ptr> columns;
-    for (const auto &column : relation().definition.schema)
-        columns.push_back(c::Column::create(access, column.name, c::AnnotatedType(decode_duckdb_type(column.type)), column.nullable));
+    const auto &definition = relation().definition;
+    // Field-ID binding checks presence and type, but does not establish
+    // non-nullness of the values in the selected files.
+    const bool mapped_parquet = !definition.parquet_read_schema.empty();
+    for (const auto &column : definition.schema)
+        columns.push_back(c::Column::create(access, column.name,
+            c::AnnotatedType(decode_duckdb_type(column.type)), column.nullable || mapped_parquet));
     return columns;
 }
 c::PlanSchema NativeQueryTable::schema() const { return c::CatalogV2Util::v2_columns_to_struct_type(columns()); }

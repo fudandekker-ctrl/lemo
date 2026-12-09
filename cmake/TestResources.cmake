@@ -85,7 +85,7 @@ lemo_label_tests(resource_1
   spark_optimizer
   spark_planner
   spark_query_execution
-  native_read_planning
+  native_read_planning native_mapped_required_read
   native_cte_planning native_preparation_planning
   spark_query_execution_native
   native_read_session

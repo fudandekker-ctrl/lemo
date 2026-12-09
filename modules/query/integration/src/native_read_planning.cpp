@@ -1000,10 +1000,20 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                         +[](e::PlanningOwnerAccess &, const std::tuple<> &, physical::SourcePartitionDomain domain) {
                             return physical::fixed_source_domain_partitions(domain);
                         });
+                // The frontend descriptor carries the table schema and snapshot.
+                // The selected source owns the physical Parquet mapping.
+                auto planning_query = query;
+                if (planning_query.relational) {
+                    for (auto &relation : planning_query.relational->relations) {
+                        const auto source = fixed.find(relation.table);
+                        if (source != fixed.end())
+                            relation.definition.parquet_read_schema = source->second.parquet_read_schema;
+                    }
+                }
                 auto builder = make_native_fixed_read_builder(access, std::move(fixed), split,
                     configuration.split && configuration.session.preparations.exchange_reuse,
                     std::move(configuration.fixed_partition_values));
-                const auto logical=build_catalyst_query(connection,query,std::move(builder));
+                const auto logical=build_catalyst_query(connection,planning_query,std::move(builder));
                 check_cancelled();
                 auto backend=c::NodeFactory<NativeSparkPlanRDDBackend>::make(access,planning_services_.with_environment(*connection.get()));
                 if (configuration.register_disk_cache && (!planning_heap_ || table_write || bypass_cache))
