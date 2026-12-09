@@ -1554,6 +1554,9 @@ print(json.dumps(result))
                 ('nested','(('+left+') EXCEPT ALL ('+right+')) INTERSECT ALL ('+base+')',True),
                 ('window_consumer','SELECT k,s,b,COUNT(*) OVER (PARTITION BY b) AS n FROM (('+left+') EXCEPT ALL ('+right+')) q',True),
             ])
+            # Repeated active values (including NULL) create peers within each label.
+            scenarios.append(('wide_window_distinct_peers',
+                'SELECT DISTINCT label,SUM(amount) OVER (PARTITION BY label ORDER BY active) AS n FROM business.items',True))
             input_scenarios=[
                 ('join_input_except_all','('+joined+') EXCEPT ALL ('+joined+' AND r.id<5)',True),
                 ('grouped_inputs_intersect_all',

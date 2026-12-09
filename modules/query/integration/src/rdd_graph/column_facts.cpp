@@ -17,6 +17,12 @@ void collect_column_facts(const e::PlanningBorrow<const NativeBatchPlanningRDD> 
     // domain: comparison(HUGEINT) carries decoded_type, whose physical owner
     // is a private NativeValue role rather than this adapter's Business column.
     auto &hash_columns = facts.hash_columns;
+    const auto record_hash_column = [&](const c::AttributePtr &attribute) {
+        const auto contract = native_physical::NativeHashContract({attribute->data_type()}).physical_contract();
+        const auto fact = hash_columns.emplace(attribute->expr_id(), contract);
+        require(fact.second || p::same_hash_contract(fact.first->second, contract),
+            "native Hash key ExprId has conflicting native comparison facts");
+    };
     const auto record_hash_binding = [&](NativeHashShuffleBinding::Ptr certificate) {
         if (!certificate) return;
         const auto &binding = *certificate;
@@ -45,16 +51,27 @@ void collect_column_facts(const e::PlanningBorrow<const NativeBatchPlanningRDD> 
             const auto &phase=*aggregate->phase_binding();
             const auto reader=phase.phase()==c::AggregateMode::Final?aggregate_shuffle_reader(aggregate):e::PlanningBorrow<const NativeShuffledPlanningRDD>{};
             if(reader)record_hash(reader);
-            if(phase.phase()==c::AggregateMode::Complete || phase.local_partial_producer() ||
-                    (reader && !reader->hash_binding())) {
-                for(const auto &group:phase.request().grouping_expressions) {
-                    const auto attribute=group->to_attribute();
-                    const auto contract=native_physical::NativeHashContract({attribute->data_type()}).physical_contract();
-                    const auto fact=hash_columns.emplace(attribute->expr_id(),contract);
-                    require(fact.second || p::same_hash_contract(fact.first->second,contract),
-                        "native Complete grouping has conflicting comparison facts");
+            // A grouped aggregate can inherit a route from its actual parent,
+            // including through a Window projection with new output ExprIds.
+            // Collect facts for that route even without a new aggregate Shuffle.
+            if (phase.phase() == c::AggregateMode::Complete || phase.phase() == c::AggregateMode::Final ||
+                phase.inherits_group_hash()) {
+                if (const auto route = phase.group_hash_partitioning()) {
+                    const auto attributes = phase.input_layout()->business_attributes();
+                    const c::AttributeSeq scope(attributes);
+                    for (const auto &expression : route->expressions()) {
+                        const auto key = e::CurrentAccess::get().cast<const c::AttributeReference>(expression);
+                        const auto ordinal = key ? scope.index_of(key->expr_id()) : -1;
+                        require(key && ordinal >= 0 && matching_reference(*key, *attributes.at(size_t(ordinal))),
+                            "aggregate actual route differs from its frozen input occurrence");
+                        record_hash_column(attributes.at(size_t(ordinal)));
+                    }
                 }
             }
+            if (phase.phase() == c::AggregateMode::Complete || phase.local_partial_producer() ||
+                (reader && !reader->hash_binding()))
+                for (const auto &group : phase.request().grouping_expressions)
+                    record_hash_column(group->to_attribute());
         }
         if(const auto join=e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(region.boundary))
             if(!join->single_input_domain())for(bool side:{false,true})record_hash_binding(join->input_hash_binding(side));

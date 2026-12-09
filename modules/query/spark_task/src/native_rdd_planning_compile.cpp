@@ -683,7 +683,9 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
         attach_native_aggregate_lineage(fragment,plan,aggregate->phase_binding()->group_input_ordinals().size() > 1);
     }
     if(window) {
-        require(fragment.window && !fragment.window_frames && !fragment.composition && fragment.partitioning,
+        // Frame capabilities are sealed by the Window binding and by the
+        // existing fragment format, including lineage for partitioned RANGE.
+        require(fragment.window && !fragment.composition && fragment.partitioning,
             "native Window fragment differs from its qualified complete capability");
         const auto &binding=*window->window_binding();
         const auto groups=binding.actual()->partition_spec();
