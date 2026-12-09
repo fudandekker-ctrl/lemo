@@ -1837,6 +1837,48 @@ void parquet_timestamp_input_contracts() {
     }
     std::filesystem::remove_all(directory);
 }
+void parquet_decimal_input_contracts() {
+    using namespace lemo;
+    auto directory = (std::filesystem::temp_directory_path() / "lemo-parquet-decimal-XXXXXX").string();
+    require(mkdtemp(directory.data()) != nullptr, "cannot create Parquet decimal fixture directory");
+    d::DuckDB database(nullptr), worker(nullptr);
+    d::Connection receiver(worker);
+    const auto approximate = (std::filesystem::path(directory) / "double.parquet").string();
+    const auto exact = (std::filesystem::path(directory) / "decimal38.parquet").string();
+    // DECIMAL(39,2) values one cent apart, stored under field ID 7.
+    const auto wide_decimal = (std::filesystem::path(__FILE__).parent_path() / "fixtures/decimal39.parquet").string();
+    const std::string exact_value = "123456789012345678901234567890123456.78";
+    execute(receiver, "COPY (SELECT 1.5::DOUBLE AS x) TO " + sql_string(approximate) + " (FORMAT PARQUET, FIELD_IDS {x:7})");
+    execute(receiver, "COPY (SELECT " + sql_string(exact_value) + "::DECIMAL(38,2) AS x) TO " +
+        sql_string(exact) + " (FORMAT PARQUET, FIELD_IDS {x:7})");
+    const auto read = [&](DataType type, std::vector<std::string> files, bool mapped, bool ranged = false) {
+        d::Connection owner(database), reader(worker);
+        const Schema schema{{7, "x", type, true}};
+        const NativeTaskSource source{1, "decimal-fixed", schema};
+        register_native_fragment_source(owner, native_source_definition(source));
+        auto graph = lemo::test::bind_fragment(owner, parse(owner, "SELECT x FROM lemo_fragment_input_1()"));
+        auto native = serialize_native_fragment(owner, graph);
+        auto output = native_intermediate_schema(graph.types);
+        output.front().name = native.names.front();
+        const auto fragment = native_task_fragment(native, {source}, output);
+        NativeFileInput input;
+        input.port = 1;
+        input.locations = std::move(files);
+        if (mapped) input.parquet_read_schema = schema;
+        if (ranged) input.ranges = {ParquetReadRange{0, 1}};
+        auto result = reader.Query(d::make_uniq<d::LogicalPlanStatement>(
+            restore_native_task(reader, fragment, {input})));
+        return collect(*result);
+    };
+    const std::string diagnostic = "x: DECIMAL(39,2) exceeds the supported precision of 38";
+    for (bool mapped : {false, true}) {
+        require(read({TypeKind::Double}, {approximate}, mapped) == Rows{{"1.5"}}, "declared DOUBLE changed");
+        require(read({TypeKind::Decimal, 38, 2}, {exact}, mapped) == Rows{{exact_value}}, "DECIMAL(38,2) changed");
+        fails([&] { (void)read({TypeKind::Double}, {approximate, wide_decimal}, mapped); }, diagnostic);
+        fails([&] { (void)read({TypeKind::Double}, {wide_decimal}, mapped, true); }, diagnostic);
+    }
+    std::filesystem::remove_all(directory);
+}
 void map_join_execution_contracts() {
     using namespace lemo;
     const auto directory = std::filesystem::temp_directory_path() /
@@ -2060,6 +2102,10 @@ int main(int argc, char **argv) {
         }
         if (argc == 2 && std::string(argv[1]) == "--parquet-timestamps") {
             parquet_timestamp_input_contracts();
+            return 0;
+        }
+        if (argc == 2 && std::string(argv[1]) == "--parquet-decimals") {
+            parquet_decimal_input_contracts();
             return 0;
         }
         require(argc == 1,"expected --ordered-joins, --ordered-windows, or no arguments");

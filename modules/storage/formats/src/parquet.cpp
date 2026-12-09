@@ -13,6 +13,14 @@
 namespace lemo {
 namespace fs = std::filesystem;
 namespace {
+void check_parquet_decimal_precision(DuckDBExecutor &executor, const std::string &path, const Schema &schema) {
+    if (!std::any_of(schema.begin(), schema.end(), [](const auto &field) { return field.type.kind == TypeKind::Double; }))
+        return;
+    executor.query("SELECT error('Parquet column ' || name || ': DECIMAL(' || precision || ',' || scale || "
+        "') exceeds the supported precision of 38') FROM parquet_schema(" + sql_string(path) +
+        ") WHERE converted_type = 'DECIMAL' AND precision > 38");
+}
+
 std::string text_at(duckdb_vector vector, idx_t row) {
     auto validity = duckdb_vector_get_validity(vector);
     if (validity && !duckdb_validity_row_is_valid(validity, row)) throw std::runtime_error("NULL in Parquet schema");
@@ -406,6 +414,7 @@ ParquetSourceMetadata inspect_parquet_files(const std::vector<fs::path> &files,s
             return true;
         });
         validate_schema(schema);
+        check_parquet_decimal_precision(executor, path.string(), schema);
         if (result.schema.empty()) result.schema = std::move(schema);
         else if (result.schema != schema) throw std::invalid_argument("inconsistent Parquet schema: " + path.string());
     }
@@ -459,6 +468,7 @@ ParquetSourceMetadata inspect_parquet_objects(const std::vector<std::string> &ur
                 return true;
             });
             validate_schema(schema);
+            check_parquet_decimal_precision(executor, location, schema);
             if (result.schema.empty()) result.schema = std::move(schema);
             else if (result.schema != schema) throw std::invalid_argument("inconsistent remote Parquet schema");
             const auto statistics = parquet_statistics(executor, location);

@@ -93,6 +93,30 @@ void real_parquet_range_contract() {
         rejected = true;
     }
     check(rejected, "legacy INT96 was admitted as a public microsecond timestamp");
+
+    // DECIMAL(39,2) values with unscaled integers 10^38 + 1 and 10^38 + 2.
+    const auto wide_decimal = std::filesystem::path(__FILE__).parent_path() / "fixtures/decimal39.parquet";
+    executor.query("SELECT CASE WHEN min(typeof(x)) = 'DOUBLE' AND count(*) = 2 AND count(DISTINCT x) = 1 "
+        "THEN 1 ELSE error('expected distinct Parquet decimals to collapse in the DuckDB DOUBLE fallback') END "
+        "FROM read_parquet(" + sql_string(wide_decimal.string()) + ")");
+    bool decimal_rejected = false;
+    try { (void)discover_parquet_table({wide_decimal}); }
+    catch (const std::exception &error) {
+        check(std::string(error.what()).find("x: DECIMAL(39,2) exceeds the supported precision of 38") !=
+            std::string::npos, "wide decimal did not reach the Parquet precision check");
+        decimal_rejected = true;
+    }
+    check(decimal_rejected, "Parquet discovery reclassified an exact decimal as DOUBLE");
+
+    const auto exact = temporary.path / "decimal38.parquet";
+    const auto approximate = temporary.path / "double.parquet";
+    executor.query("COPY (SELECT '123456789012345678901234567890123456.78'::DECIMAL(38,2) AS x) TO " +
+        sql_string(exact.string()) + " (FORMAT PARQUET)");
+    executor.query("COPY (SELECT 1.5::DOUBLE AS x) TO " + sql_string(approximate.string()) + " (FORMAT PARQUET)");
+    check(discover_parquet_table({exact}).schema == Schema{{1, "x", {TypeKind::Decimal, 38, 2}, true}},
+        "the public decimal precision limit must be inclusive and preserve scale");
+    check(discover_parquet_table({approximate}).schema == Schema{{1, "x", {TypeKind::Double}, true}},
+        "a declared Parquet DOUBLE must remain supported");
     temporary.success = true;
 }
 void fixed_binding_contracts() {
