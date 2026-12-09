@@ -559,6 +559,26 @@ void ordered_join_contracts() {
         require(!existence || task.output_schema.size()==left.schema.size()+(existence==3),"ordered existence leaked right output");
         const auto decoded=decode_native_task_fragment(encode_native_task_fragment(task));
         (void)restore_native_task_plan(owner,decoded);
+        if (left_outer) {
+            auto wide = lemo::test::bind_fragment(owner, parse(owner,
+                "SELECT a.k,a.v,CAST(b.v AS HUGEINT) AS rv FROM " + lhs + " a " + join + rhs +
+                " b ON " + predicate + output_sort));
+            auto storage_types = wide.types;
+            for (auto &type : storage_types) type = native_boundary_storage_type(type);
+            auto wide_schema = native_intermediate_schema(storage_types);
+            for (size_t i = 0; i < wide_schema.size(); ++i) wide_schema[i].name = wide.names[i].GetIdentifierName();
+            for (bool retain_lineage : {false, true}) {
+                const auto wide_fragment = serialize_native_ordered_join_fragment(owner, wide, true, 0, 0, retain_lineage);
+                auto wide_task = decode_native_task_fragment(encode_native_task_fragment(
+                    native_task_fragment(wide_fragment, {left, right}, wide_schema)));
+                require(wide_task.state_codec && wide_task.partitioning == task.partitioning &&
+                    wide_task.format_version == (retain_lineage ? ordered_left_join_lineage_format : 72u),
+                    "ordered LEFT Join lost the codec flag or changed its partitioning");
+                (void)restore_native_task_plan(owner, wide_task);
+                wide_task.state_codec = false;
+                fails([&] { (void)restore_native_task_plan(owner, wide_task); }, "native aggregate state format mismatch");
+            }
+        }
         if (existence == 3) {
             auto altered = restore_native_task_plan(owner, decoded);
             auto *projection = altered.root.get();

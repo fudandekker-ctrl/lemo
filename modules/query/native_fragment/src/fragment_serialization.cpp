@@ -462,7 +462,7 @@ NativeFragment serialize_native_complete_aggregate_fragment(d::Connection &conne
 
 NativeFragment serialize_native_ordered_join_fragment(d::Connection &connection,NativeLogicalPlan &plan,bool left_outer,uint32_t existence,uint32_t outer,bool retain_lineage) {
     auto result=serialize_native_fragment(connection,plan);
-    require(!result.composition && !result.window && !result.state_codec && !result.any_join && !result.set_operations &&
+    require(!result.composition && !result.window && (!result.state_codec || left_outer) && !result.any_join && !result.set_operations &&
         !result.values && result.subqueries==(existence==3) && !result.generators && !result.topn && !result.range &&
         !result.window_frames && !result.window_values && !result.window_ranges,"ordered Join requires ordinary graph");
     result.partitioning=ordered_join_contract(*plan.root,left_outer,existence,outer);

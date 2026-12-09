@@ -447,7 +447,9 @@ static void validate_native_fragment_impl(const NativeTaskFragment &fragment, bo
         fragment.output_lineage.empty() && !fragment.offset && !fragment.rank, "parallel collection mixed capabilities");
     if(is_ordered_join_format(fragment.format_version)) require(fragment.partitioning.scope==NativePartitionScope::HashJoin &&
         fragment.sources.size()==2 && fragment.partitioning.keys.size()>=2 && fragment.partitioning.keys.size()%2==0 &&
-        fragment.join_keys && !fragment.state_codec && !fragment.composition && !fragment.window && !fragment.window_frames &&
+        fragment.join_keys && (!fragment.state_codec || fragment.format_version == 72 ||
+            fragment.format_version == ordered_left_join_lineage_format) &&
+        !fragment.composition && !fragment.window && !fragment.window_frames &&
         !fragment.window_values && !fragment.window_ranges && !fragment.any_join && !fragment.set_operations &&
         !fragment.values && fragment.subqueries==(fragment.format_version==ordered_mark_join_format) && !fragment.generators && !fragment.topn && !fragment.range &&
         (fragment.partition_pairs==(fragment.format_version==ordered_inner_skew_join_format)) && !fragment.partitioning.broadcast &&

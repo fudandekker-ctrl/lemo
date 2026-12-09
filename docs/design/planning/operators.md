@@ -359,6 +359,8 @@ DOUBLE 乘法回调身份检查沿用 COUNT finalizer 的隐藏 RTTI 兼容路�
 
 验证入口 `pg_distributed_subqueries` 同时核对完整结果、三个结果任务及双 Worker 的实际发布记录；具体运行结果以交付报告为准，不构成性能或物理多机结论。
 
+相关 SUM 去相关后，普通有序 LEFT JOIN 可以在分区键之外携带需要无损编码的结果列。格式 72 和有序 LEFT JOIN 路由证明格式 106 使用已有的 Task codec 标志，Worker 恢复后从实际逻辑树复核类型、连接键、排序及路由证明。旧 Worker 会拒绝带该标志的有序 LEFT JOIN 任务，Master 与 Worker 需配套升级。
+
 ### Join 计算等值键
 
 必需键物化也处理普通 comparison Join：从现有原生条件中选择一个普通等值或 `IS NOT DISTINCT FROM` 等值键，要求两侧类型（含 collation）相同、具有现有 Hash 合同，且各表达式只引用对应输入、非易变、不含子查询。通常仍要求固定内核证明 `CanThrow()==false`；普通 Inner comparison Join 的原右侧 build 键在额外通过 `IsConsistent()` 后例外：固定 DuckDB HashJoin 在 probe 前完整计算右侧键，故允许保留可抛错表达式在其原右侧输入域物化。左侧 probe 键仍必须不可抛错，避免空 build 原本跳过的键被提前计算；其他 Join 族暂不扩大这项资格。计算表达式进入对应子输入的投影，Join 与 Exchange 消费同一类型化中间列；原完整条件、残余比较和 Join 类型保留，输出投影隐藏内部键。此步骤独立于可选优化开关，不新增 Task 格式、不放宽片段字段或分区校验。
