@@ -346,6 +346,14 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 
 专项覆盖的组合由测试源码与实际断言确定，不把名称相似当成覆盖，也不从历史通过数推导当前能力。未实现的扩展与明确拒绝边界仍需有零交付/无副作用反例。
 
+### 基础 SQL 功能覆盖
+
+以[当前能力矩阵](../development/capabilities.md)及其指向的 SQL 合同确定范围。对每种已支持的语句形态、运算符、公开类型、函数签名及前端行为，登记一个通过正式 SQL 入口、带有可观察断言的最小用例。已有专项中的断言可以承接该功能项。类型和函数签名按实际前端准入登记，内部类型及未获准的重载不计入分母。复杂组合另由对应专项覆盖。
+
+现有 `pg_resident_values` 中的[基础查询用例](../../scripts/pg_resident_values.py)使用共享输入逐项检查常量、VALUES、投影、过滤与空结果、四则运算、比较、布尔及 NULL 判断、CAST、CASE、COALESCE 和列表成员判断。该组完成后输出 `basic-select-acceptance.json`，逐条保留用例、SQL 和断言结果。覆盖统计分别记录已定位断言、当前制品已通过和待核实项。
+
+盘点已有断言时，公开类型从[类型用例](../../scripts/pg_native_query_types.py)查起，关系运算从[关系用例](../../scripts/pg_resident_relations.py)查起，窗口函数与帧从[窗口用例](../../scripts/pg_resident_windows.py)查起。受管表和目录行为沿[表操作专项](../../scripts/test_pg_internal.py)和[目录专项](../../scripts/test_pg_resident_catalog.py)核对。登记到具体 SQL 和断言，入口名称只用于定位。
+
 <a id="7-其他私有-pg-重复准备"></a>
 ## 7. 夹具职责与重复计算
 

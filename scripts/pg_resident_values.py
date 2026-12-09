@@ -8,7 +8,51 @@ import math
 from pg_resident_comparison import equal_cell
 ROOT = Path(__file__).resolve().parents[1]
 
+def check_basic_select(query, root):
+    cases = [
+        ("constant", "SELECT 1 AS n", [["1"]]),
+        ("typed_null", "SELECT CAST(NULL AS INTEGER) AS n", [[None]]),
+        ("values", "VALUES (1)", [["1"]]),
+        ("projection", "SELECT user_id AS id FROM orders WHERE user_id=1", [["1"]]),
+        ("empty_result", "SELECT user_id FROM orders WHERE user_id<0", []),
+        ("addition", "SELECT user_id+2 FROM orders WHERE user_id=1", [["3"]]),
+        ("subtraction", "SELECT user_id-2 FROM orders WHERE user_id=1", [["-1"]]),
+        ("multiplication", "SELECT user_id*2 FROM orders WHERE user_id=1", [["2"]]),
+        ("division", "SELECT user_id/2 FROM orders WHERE user_id=1", [["0.5"]]),
+        ("equal", "SELECT user_id=1 FROM orders WHERE user_id=1", [["t"]]),
+        ("not_equal", "SELECT user_id<>2 FROM orders WHERE user_id=1", [["t"]]),
+        ("less_than", "SELECT user_id<2 FROM orders WHERE user_id=1", [["t"]]),
+        ("less_than_or_equal", "SELECT user_id<=1 FROM orders WHERE user_id=1", [["t"]]),
+        ("greater_than", "SELECT user_id>0 FROM orders WHERE user_id=1", [["t"]]),
+        ("greater_than_or_equal", "SELECT user_id>=1 FROM orders WHERE user_id=1", [["t"]]),
+        ("and", "SELECT user_id=1 AND user_id<2 FROM orders WHERE user_id=1", [["t"]]),
+        ("or", "SELECT user_id=0 OR user_id=1 FROM orders WHERE user_id=1", [["t"]]),
+        ("not", "SELECT NOT (user_id=0) FROM orders WHERE user_id=1", [["t"]]),
+        ("is_null", "SELECT amount IS NULL FROM orders WHERE user_id=0", [["t"]]),
+        ("is_not_null", "SELECT user_id IS NOT NULL FROM orders WHERE user_id=1", [["t"]]),
+        ("is_true", "SELECT (user_id=1) IS TRUE FROM orders WHERE user_id=1", [["t"]]),
+        ("is_false", "SELECT (user_id=0) IS FALSE FROM orders WHERE user_id=1", [["t"]]),
+        ("is_unknown", "SELECT (amount=0) IS UNKNOWN FROM orders WHERE user_id=0", [["t"]]),
+        ("is_not_unknown", "SELECT (amount=0) IS NOT UNKNOWN FROM orders WHERE user_id=0", [["f"]]),
+        ("is_not_true", "SELECT (amount=0) IS NOT TRUE FROM orders WHERE user_id=0", [["t"]]),
+        ("is_not_false", "SELECT (amount=0) IS NOT FALSE FROM orders WHERE user_id=0", [["t"]]),
+        ("is_distinct", "SELECT user_id IS DISTINCT FROM NULL FROM orders WHERE user_id=1", [["t"]]),
+        ("is_not_distinct", "SELECT user_id IS NOT DISTINCT FROM 1 FROM orders WHERE user_id=1", [["t"]]),
+        ("cast", "SELECT CAST(user_id AS INTEGER) FROM orders WHERE user_id=1", [["1"]]),
+        ("case", "SELECT CASE WHEN user_id=1 THEN 7 ELSE 9 END FROM orders WHERE user_id=1", [["7"]]),
+        ("coalesce", "SELECT COALESCE(NULL,user_id) FROM orders WHERE user_id=1", [["1"]]),
+        ("in", "SELECT user_id IN (1,2) FROM orders WHERE user_id=1", [["t"]]),
+        ("not_in", "SELECT user_id NOT IN (2,3) FROM orders WHERE user_id=1", [["t"]]),
+    ]
+    for name, sql, expected in cases:
+        actual = query(sql)
+        assert actual == expected, (name, sql, actual, expected)
+    evidence = [{"case": name, "sql": sql, "rows": expected} for name, sql, expected in cases]
+    (root / "basic-select-acceptance.json").write_text(json.dumps(evidence, indent=2) + "\n")
+
+
 def run_values(*, client, db, failed, literal, native_baseline, native_oracle, pin, query, root, typed):
+    check_basic_select(query, root)
     for sql in [
         "SELECT id,LOWER(CONCAT('AbCÉ',label)) AS x FROM business.items WHERE id<3 ORDER BY id",
         "SELECT id,LOWER('AbCÉ') AS constant,LOWER(CONCAT('AbCÉ',SUBSTRING(label,1,0))) AS value FROM business.items WHERE id=1",
