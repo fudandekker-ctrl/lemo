@@ -1,5 +1,7 @@
 # Q23 标量 Cross Join 的广播与裁列
 
+本文记录 Q23 的一次历史诊断及当时的策略修正。当前广播资格、阈值和源码入口见[优化器框架](../reference/optimizer-framework.md#初始自动广播的选择合同)。
+
 ## 问题和范围
 
 main `4675a83` 加显式 filesystem 头文件的 Linux 制品，在原三节点 SF10、默认 MapJoin on 下，

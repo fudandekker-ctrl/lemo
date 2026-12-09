@@ -1,5 +1,7 @@
 # OFFSET-only 为什么需要分区计数前缀
 
+本篇记录计数前缀的来源与适配。OFFSET-only 的现行执行约束见[算子设计](../design/planning/operators.md#offset-only-的分区计数前缀)，大偏移的候选成本另见[编译设计](../design/planning/compilation.md#topn-offset-amplification)。
+
 ## 实际读取的固定源码
 
 Spark **v4.0.1**：

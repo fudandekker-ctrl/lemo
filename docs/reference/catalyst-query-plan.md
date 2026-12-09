@@ -1,6 +1,6 @@
 # Catalyst QueryPlan
 
-本页维护逻辑/物理计划共用 QueryPlan 的实际移植合同。[框架设计](../design/planning/spark-framework.md)维护主链路目标，[固定清单](spark-porting.md#query-plan)维护来源与模块依赖。QueryPlan 已作为永久 LP/PP 基类由[显式 Spark 读入口](../../modules/query/integration/src/native_read_planning.cpp)的限定查询域消费。下文测试中的 Relation/Project/Filter/Join 仍是合同夹具，其通过范围不能替代[真实算子交接](spark-plan.md)和完整生产组合的证据。
+本页维护逻辑/物理计划共用 QueryPlan 的实际移植合同。[框架设计](../design/planning/spark-framework.md)维护主链路目标，[固定清单](spark-porting.md#query-plan)维护来源与模块依赖。QueryPlan 是当前 C++ Spark 规划链的 LP/PP 共用基类。查询准备经 [ScopedQueryCompiler](../../modules/query/integration/src/query_preparation.cpp#L173) 进入原生查询规划。下文测试中的 Relation/Project/Filter/Join 仍是合同夹具，其通过范围不能替代[真实算子交接](spark-plan.md)和完整生产组合的证据。
 
 ## 固定来源和永久接口
 
@@ -18,7 +18,7 @@
 | `sql/catalyst/.../expressions/package.scala`：AttributeSeq.indexOf / toStructType | normalizeExpressions 和 PlanSchema | 同一 ExprId 多次出现时取首个 ordinal；schema 保留名称、DuckDB 类型、NULL 性及编译注释；allAttributes 不做长期缓存 |
 | `core/.../util/BestEffortLazyVal.scala`、`TransientBestEffortLazyVal.scala` | [best_effort_lazy_val.hpp](../../modules/query/catalyst/include/lemo/catalyst/util/best_effort_lazy_val.hpp) | 计算期间不持初始化锁；可并发计算但只发布一份对象；失败不缓存、空值拒绝；普通变体成功后释放计算闭包，transient 变体保留计算定义 |
 
-`...` 压缩包路径显示，精确路径与摘要由固定清单定位。新增核读两个 lazy helper 的 suite：`core/src/test/scala/org/apache/spark/util/BestEffortLazyValSuite.scala` 和 `TransientBestEffortLazyValSuite.scala`，它们的来源在固定归档内，不冒称属于初始 3346 个文件的覆盖范围。
+`...` 压缩包路径显示，精确路径与摘要由固定清单定位。新增核读两个 lazy helper 的 suite：`core/src/test/scala/org/apache/spark/util/BestEffortLazyValSuite.scala` 和 `TransientBestEffortLazyValSuite.scala`，它们的来源在固定归档内，不冒称属于初版索引的覆盖范围。
 
 ## C++ 字段与后端适配
 

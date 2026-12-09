@@ -1,12 +1,14 @@
 # RangeSort 的 Shuffle 边界批次路由
 
+本篇记录 Range 路由的原生批次交接及早期制品验证。当前 Range 的计算输出、存储布局和版本门禁见[Task 协议](../reference/protocols/task.md#原生-range-的计算输出与-shuffle-存储)。
+
 ## 范围与职责
 
 `range_sort` 仅在既有资格证明成立的终端单键排序使用 Range 分区；默认值和开关由[部署手册](../guides/deployment/cluster.md)维护。不能证明的形状保留完整 Gather 与原生排序，有限 TopN 沿独立合同。MIN/MAX 与后续路由消费同一已经求值的完整数据袋，不重新计算 volatile/fallible 键。边界统计、本地排序继续由固定 DuckDB 执行。
 
 Range 路由位于 `DuckDBShuffleWriter::append_range`：DuckDB 原生图仅投影数据列和 Broadcast 的低/高边界列。Writer 借用数据向量，调用 `range.cpp::route_native_range_batch` 生成一个 BIGINT 分区批次，消费后不再持有借用指针。Shuffle 存储为数据加桶列；边界两列不落盘。桶字段由 Shuffle 路由合同拥有，不在计算图伪造桶表达式或绑定。不存在私有范围桶标量函数或注册入口。
 
-编译与 Worker 恢复严格核对上述原生输出、存储输出、边界来源、键类型与列序；既有 Stage 校验继续证明 Bounds/Route 同 bag、完整唯一 Broadcast、桶数/方向/NULL 一致以及下游每桶完整覆盖。终端结果按桶序及已选文件交付，不以 RPC 完成顺序代替行序。固定构建 `lemo-native-13` 拒绝旧片段/文件混用，图格式19及 Task 字段不变。协议的宽度适配见 [Task Range](../reference/protocols/task.md#原生-range-的计算输出与-shuffle-存储)。
+编译与 Worker 恢复严格核对上述原生输出、存储输出、边界来源、键类型与列序；既有 Stage 校验继续证明 Bounds/Route 同 bag、完整唯一 Broadcast、桶数/方向/NULL 一致以及下游每桶完整覆盖。终端结果按桶序及已选文件交付，不以 RPC 完成顺序代替行序。该历史切片以 `lemo-native-13` 围栏旧片段和文件，未改变当时的图格式 19 或 Task 字段。协议的宽度适配见 [Task Range](../reference/protocols/task.md#原生-range-的计算输出与-shuffle-存储)。
 
 全局统计先在原始数据分区内用原生 MIN/MAX 生成两列，再 Gather 摘要并用 MIN(low)/MAX(high) 合并。Spark v4.0.1 `Partitioner.scala::RangePartitioner.sketch` 同样先在 mapPartitionsWithIndex 内形成统计再 collect；本实现保留既有精确极值策略，不迁移 reservoir sample 或采样分位点。DuckDB v2.0.0 `minmax.cpp` 的状态组合保留类型比较、NULL 和极值语义。未查到先尝试的 RangePartitionerSuite/PartitionerSuite 路径，不将其算作已读测试；既有 PartitioningSuite 对照范围保持。共享数据只求值一次；全局摘要返回前的同一数据回放属于 Range Shuffle，仍有缓冲/存储成本。
 

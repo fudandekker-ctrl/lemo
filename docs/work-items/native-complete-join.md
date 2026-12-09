@@ -1,6 +1,6 @@
 # 原生 Join 的完整计算域
 
-M2 首批，基线 `8180d84`。整体迁移与合并门槛见[整体跟踪](native-planning-completion.md)。
+历史 M2 首批，基线 `8180d84`。当前计算域与分布资格见[Join 算子设计](../design/planning/operators.md#join-与闭合子查询)。当时的整体迁移与合并门槛见[整体跟踪](native-planning-completion.md)。
 
 ## 现状与采用机制
 

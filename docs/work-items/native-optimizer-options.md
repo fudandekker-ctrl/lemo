@@ -1,7 +1,9 @@
 # 原生优化器配置的真实贯通
 
-旧CLI把用户显式optimizer参数传入legacy编译器，在native分支却不消费。现在单独记录显式设置，避免把旧默认值误当用户请求。
-原生入口提供 `--native-optimizer-rule NAME=on|off`：filter-pushdown、unused-columns、join-order、build-side-probe-side、top-n。
+现行规范参数为 `--query-optimizer-rule NAME=on|off`，兼容别名、规则清单和默认值见[配置参考](../reference/configuration.md)。
+
+旧CLI把用户显式optimizer参数传入legacy编译器，在native分支却不消费。该历史切片开始单独记录显式设置，避免把旧默认值误当用户请求。
+当时的入口为 `--native-optimizer-rule NAME=on|off`，该切片核对的规则为filter-pushdown、unused-columns、join-order、build-side-probe-side、top-n。
 配置只控制master编译阶段，Worker仍按原合同做Task内局部优化；不新增wire设置。
 纯值NativeOptimizerOptions只保存显式项，空表保留固定DuckDB默认；owned/raw共同应用同一个helper，并输出实际生效及强制关闭项。
 

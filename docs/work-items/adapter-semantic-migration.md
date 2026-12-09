@@ -24,6 +24,6 @@ PG 固定 **17.4**，本地源码
 
 ## 对照的用途与限制
 
-该阅读用于辨明词法外引用、域传播、NULL/空集、多行错误和消费阶段的职责。最终查询构造、绑定及去关联走固定 DuckDB Binder/Planner/Optimizer，PG adapter 保留身份、作用域、权限与必要的元数据装配；不保留早期另造关系算法的过渡方案。实际求值域与错误边界见[物理计划设计](../design/physical-plan.md)和[SQL 基础合同](../reference/sql-foundations.md)。
+该阅读用于辨明词法外引用、域传播、NULL/空集、多行错误和消费阶段的职责。该次迁移的适配采用 DuckDB Binder/Planner/Optimizer，PG adapter 保留身份、作用域、权限与必要的元数据装配。当前生产链由 C++ Spark 规划负责关系规划与分布式选择，DuckDB 负责计算语义绑定和任务内执行。实际求值域与错误边界见[物理计划设计](../design/physical-plan.md)和[SQL 基础合同](../reference/sql-foundations.md)。
 
 上面的源码文件与测试片段只证明当时阅读范围，不证明全部相关查询、窗口/CTE 或恢复路径均已验收。原始分支路径和下载故障流水不作为长期复现入口，旧版本可由 Git 追溯。

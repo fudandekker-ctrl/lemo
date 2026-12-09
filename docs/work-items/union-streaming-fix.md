@@ -2,6 +2,8 @@
 
 日期：2026-10-24。基线 main `108f851` 加输出契约、固定 DAG 切片；前轮最终主回归 68/68、独立服务 2/2。本轮实现与验收完成，保留其改动；均已本地提交，未推送。
 
+以下复现与修复对应 DuckDB 1.4.3 和当时的交付制品。当前集合语义见 [SQL 语义参考](../reference/sql-semantics.md#set-operations-slice)，依赖升级证据见 [DuckDB 2.0.0 审计](duckdb-2-upgrade-audit.md)。
+
 ## 最小复现与根因
 
 固定官方 DuckDB v1.4.3 动态库和匹配头文件，不依赖 lemo 的独立 C++ 复现：两份 4/3 行 Parquet 组成 `(A UNION ALL B) UNION ALL (A UNION ALL B)`，应为 14 行。默认插入顺序保留 + 流式读取稳定仅 11 行，无错误；同形 SQL SendQuery 也只返回 11 行。左结合 SQL 为 14 行；关闭插入顺序保留或完整物化均为 14 行。重复五次结果一致。复现源码、编译产物及日志在本地 `runs/union-stream-debug/repro.cpp` / `repro.log`，不是生产运行入口。

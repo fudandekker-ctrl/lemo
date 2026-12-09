@@ -1,8 +1,8 @@
 # 查询执行态统一驻留内存（2026-10-28）
 
-## 范围与当前目标
+## 当时的范围
 
-用户明确：当前不做高可用，暂不考虑进程故障后的查询恢复；不要求旧恢复接口兼容。本项将 Task/Attempt、Stage 轮次、AQE 活跃计划改为查询生命周期内的 master 内存状态，取消正常执行的 reservation/remote/selected 恢复记录及查询恢复上下文。master 退出后未完成查询失败，重新提交；正常查询和旧显式恢复路径不设置双模式开关。表数据提交的原生持久化契约不属于本项删除范围。
+用户明确：当前不做高可用，暂不考虑进程故障后的查询恢复；不要求旧恢复接口兼容。本项将 Task/Attempt、Stage 轮次、AQE 活跃计划改为查询生命周期内的 master 内存状态，取消正常执行的 reservation/remote/selected 恢复记录及查询恢复上下文。master 退出后未完成查询的执行态随进程退出。当前如何处理未完成 SELECT、已归档结果或写入结果未知，见[查询恢复指南](../guides/recovery.md#按失败阶段处理)。正常查询和旧显式恢复路径不设置双模式开关。表数据提交的原生持久化契约不属于本项删除范围。
 
 保留请求/结果身份、端口/布局/摘要校验、Worker 注册代次与取消围栏、唯一结果选择、运行中的失败处理和资源清理。保留执行计划与显式诊断输出，不能从诊断文件恢复查询状态。撤下 CLI 的 resume-query、resume-table-handoff、resume-remote-handoff、recover-publication、commit-recovered-insert；旧查询恢复测试不再作为当前注册能力。未修改 CASE/NULL 转换和逐值校验，便于隔离本项性能影响。
 
@@ -31,6 +31,6 @@ SF10 原始 Q2，首次 + 三次预热：C++ 10.112 / 12.738 / 10.078 / 11.992 �
 
 8 项范围测试最终通过。初轮 master_control 仍读取已删除的持久任务目录，已改为检查不生成目录；清理旧重放分支时遗漏 DAG 要求的初始化回调，出现 incomplete DAG callbacks，保留空初始化回调后 pg_gateway、consumption、plan_service、typed_execution、network_cluster 五项受影响测试复验全通过。master_control、dataset、result_cursor 的通过证据复用；未运行全仓回归或旧查询恢复验收。本地主程序编译、模块边界、Markdown 本地链接及 diff 检查通过。
 
-运行证据及 HTML：`runs/q2-memory-state-20261028/`；包含源文件摘要、制品摘要、测试首次失败和修正日志、四轮结果、协调器与 Worker trace、Spark event log、逐轮分析。采集脚本处理 Worker 首次引导与重启后的多个 session，避免误选没有执行 trace 的旧 session。报告在 http://127.0.0.1:18770/report.html 预览，资源和数据规模置顶。
+运行证据及 HTML：`runs/q2-memory-state-20261028/`；包含源文件摘要、制品摘要、测试首次失败和修正日志、四轮结果、协调器与 Worker trace、Spark event log、逐轮分析。采集脚本处理 Worker 首次引导与重启后的多个 session，避免误选没有执行 trace 的旧 session。当时的 HTML 报告包含资源与数据规模。该路径用于追溯历史产物。
 
 仅本轮自建构建/协调器/Worker/Spark 容器已停止，OOM=false；数据、副本和证据保留。未修改 CASE/NULL 逐值校验引入的临时 Parquet 路径，该项仍是后续执行热点。

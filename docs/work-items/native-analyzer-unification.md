@@ -1,6 +1,8 @@
 # 原生业务查询统一公共 Analyzer
 
-## 实现
+以下为公共 Analyzer 的早期接入记录，原生开关仅描述当时的入口；生产规划与语义绑定职责见[规划总览](../design/planning.md)。
+
+## 当时的实现
 
 原生入口此前按SUM、AVG、VALUES、子查询等feature选择是否调用公共Analyzer，并保留简单查询的linear导出。
 这会让普通查询仍依赖PG初始结果类型，例如整数除法或AVG，不能作为统一语义内核的终态。
@@ -44,7 +46,7 @@ derived UNION/INTERSECT、相关scalar/EXISTS、外围不同宽度结果及gener
 `20261029T232831Z-e101805e`的pg_native_analyzer通过，包含经PG DSN的CLI SQL原生编译与固定来源核对。联合验证曾覆盖既有native VALUES、关系、子查询、生成器、TIES、UDF、INSERT和生命周期；set词法专项的独立通过证据见上一节；`20261029T233758Z-65391251`的pg_native_lifecycle、pg_native_insert、pg_native_subqueries、pg_native_sql_udf、pg_native_values、pg_native_with_ties及documentation通过。`20261029T234126Z-afb1a391`的旧pg_native_query已完成结果、Describe、缓存、ACL与Portal至取消场景；其取消fixture仍等待旧Hash桶任务，而Auto实际派发Broadcast task0，整项未通过。fixture已按实际Broadcast消费者证明更新，待下一批稳定制品补验；不将部分通过记为整项通过。
 默认GUC、新CLI业务入口及旧PG Plan转换退出已实现；历史本地执行通过显式入口隔离。整体交付仍取决于集成验证和最终验收，见[完成清单](native-planning-completion.md)。
 
-## 默认新业务入口
+## 当时的新业务默认切换
 
 原生准备现在为新业务默认。`off` 仅使新的业务准备明确拒绝，不再产生旧 PG 物理计划；
 非业务 PG planner 保留。有效的既有 generic native 缓存可继续执行，缓存失效/custom 重新规划仍受门禁。

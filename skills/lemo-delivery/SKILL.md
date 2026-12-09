@@ -17,7 +17,7 @@ description: Use when preparing lemo handoff, integrating completed changes, ass
 
 ## 对照最终制品核对证据
 
-对照最终源码或制品与已验收基线，说明相关源码、依赖和构建配置、测试实现和命令、模块交接有哪些变化。按[合并与证据复用规则](../../docs/testing/README.md#合并与证据复用)判断哪些证据仍适用、哪些边界需要补验。已获授权的补验按需使用 [lemo-testing](../lemo-testing/SKILL.md)，环境准备使用 [lemo-environment](../lemo-environment/SKILL.md)。
+以实际运行报告定位受测源码和制品，再与最终交付对象比较。候选含未提交内容时，核对受测快照或构建回执，仅凭 HEAD 无法识别这些改动。说明相关源码、依赖和构建配置、测试实现和命令、模块交接有哪些变化。按[合并与证据复用规则](../../docs/testing/README.md#合并与证据复用)判断哪些证据仍适用、哪些边界需要补验。已获授权的补验按需使用 [lemo-testing](../lemo-testing/SKILL.md)，环境准备使用 [lemo-environment](../lemo-environment/SKILL.md)。
 
 最终用户摘要和 PR 描述突出最终状态、相关限制及必要报告链接；原始失败、中断与复测证据分别保留以便追溯，不必把中间排查流水账塞进正文。简洁展示不等于覆盖原始记录，也不省略影响最终结论的失败或未验证项。
 

@@ -63,9 +63,10 @@ Project 保持点估计并按输出列重新计算大小；Inner Join 之后的 
 
 源码对照：Spark v4.0.1 的 [size-only visitor](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/statsEstimation/SizeInBytesOnlyStatsPlanVisitor.scala)、[EstimationUtils](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/statsEstimation/EstimationUtils.scala) 及 `BasicStatsEstimationSuite` 的统计模型；该对照不表示实现了完整列分布估计器；实际广播转换由选择合同维护。Inner Join 交接另核对 Spark v4.0.1 `JoinEstimation`、`EstimationUtils.getOutputSize` 及 `BasicStatsEstimationSuite` 的统计与基数分离、输出列宽模型；基数计算复用固定 DuckDB 2.0.0 的 `join_order/query_graph_manager.cpp::GenerateJoins`、`relation_manager.cpp` 及 `LogicalOperator` 的已优化标记，不迁移 Spark NDV/直方图公式，不把估计当作结果或分布证明。
 
-## 广播判断的字节口径
+<a id="广播判断的字节口径"></a>
+## PhysicalEstimate 的字节口径
 
-当前 `PhysicalEstimate::bytes` 是初始策略的 size-only 估计，不是统一的解码字节、传输字节或 Hash 表内存。沿实际调用链有两条来源，前者优先：
+本节说明物理计划 `PhysicalEstimate::bytes` 的 size-only 估计。默认 C++ Spark JoinSelection 使用逻辑计划的 `sizeInBytes`，其固定来源统计交接见[永久 V2 扫描统计](#catalyst-v2-source-statistics)。物理估计有两种来源，优先使用已有字节数：
 
 | 阶段 | bytes 的当前公式/来源 | 能说明什么 |
 |---|---|---|
@@ -73,11 +74,11 @@ Project 保持点估计并按输出列重新计算大小；Inner Join 之后的 
 | 来源缺 bytes、但 rows 已知 | `max(1, rows × 输出模型行宽)` | 基于类型和平均长度的行模型，含通用 8 字节行开销；不是 DuckDB 实测布局 |
 | Filter/Project | 已有 bytes × 输出模型行宽 / 输入模型行宽；Filter 清除精确 rows，但不乘选择率 | 可能省列，不根据谓词缩减估计行数 |
 | Semi/Anti | 沿保留侧按上述公式折算，保留行数上界 | 不把保留侧上界升级为实际输出规模 |
-| 普通 Join/聚合/Union | 当前没有一般输出估计交接 | 后续消费者可能仅另一侧有可用 bytes，或两侧均未知 |
+| Inner Join | 原生节点满足上节资格时，按点估计行数乘输出模型行宽 | 其他普通 Join、聚合和 Union 仍缺少通用输出估计交接 |
 
-`stored_bytes` 始终保留完整固定来源袋的存储大小；裁列和 Filter 不把它改成中间输出大小。已有 bytes 优先意味着相同数据只改变统计可用性，就可能改变估计的基底：一百万行、两列 BIGINT 的行模型为 24000000 字节；若该来源实际压缩文件小于默认 10MiB，完整页脚统计和仅行数统计可能分别选择 Broadcast 和 Hash。这是当前策略的可复现口径差异，不自动证明广播更慢或会超内存。
+`stored_bytes` 始终保留完整固定来源袋的存储大小；裁列和 Filter 不把它改成中间输出大小。已有 bytes 优先意味着相同数据只改变统计可用性，就可能改变估计的基底：一百万行、两列 BIGINT 的行模型为 24000000 字节；若该来源实际压缩文件小于默认 10MiB，两种物理估计可能分别落在 10 MiB 两侧。这个例子只说明估计口径差异。
 
-广播选择只消费 Join 输入的 optional bytes，不读取 rows、stored_bytes 或已有分区；复制次数、Hash 表大小、运行内存预留均未进入选择。Worker 的 `logical exchange read bytes` 包含缓存命中，是消费量而非真实网络流量，亦不能反向当作解码大小。来源对象大小、估计值、实际中间文件大小与逻辑读取量必须分别报告。
+以物理估计为输入的广播比较使用 Join 输入的可选 bytes，不直接读取 rows 或 stored_bytes。Worker 的 `logical exchange read bytes` 包含缓存命中，是消费量而非真实网络流量，亦不能反向当作解码大小。来源对象大小、估计值、实际中间文件大小与逻辑读取量必须分别报告。
 
 受控入口、同一查询 Auto/强制 Shuffle 的隔离条件与保留证据见[选择对照方法](../testing/benchmarking.md#已有分区下的初始-join-选择对照)。不为补统计主动扫描来源，不在对照中改变优化算法。
 

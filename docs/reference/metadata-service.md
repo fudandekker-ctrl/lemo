@@ -4,17 +4,17 @@
 
 ## 单表只读事务协议
 
-`BeginReadTransaction(MetadataBeginReadTransactionRequest)` 接收表、transaction_id 和 revision，返回固定版本的 MetadataRead；响应的 transaction_id 是调用方事务身份。`CommitReadTransaction` / `AbortReadTransaction` 接收表和 transaction_id，结束只读事务。`CancelReadAcquisition` 使用同一 MetadataReadTransactionRequest，未知获取也原子登记 aborted 围栏，拒绝迟到 Begin；已有 active 获取可取消，同 aborted 重放幂等，表不匹配或 committed 冲突拒绝。原 Abort 对未知身份仍返回 NotFound。调用方须先确认所有读取退出。内部 pin ID 不在公共 C++ 值、RPC 消息或 CLI 参数中出现。
+`BeginReadTransaction(MetadataBeginReadTransactionRequest)` 接收表、transaction_id、revision 和必需的 expected_table_id，并可携带整数等值约束或 snapshot_only，返回固定版本的 MetadataRead；响应的 transaction_id 是调用方事务身份。`CommitReadTransaction` / `AbortReadTransaction` 接收表和 transaction_id，结束只读事务。`CancelReadAcquisition` 使用同一 MetadataReadTransactionRequest，未知获取也原子登记 aborted 围栏，拒绝迟到 Begin；已有 active 获取可取消，同 aborted 重放幂等，表不匹配或 committed 冲突拒绝。原 Abort 对未知身份仍返回 NotFound。调用方须先确认所有读取退出。内部 pin ID 不在公共 C++ 值、RPC 消息或 CLI 参数中出现。
 
 事务状态为 active/committed/aborted。开始重放只确认原活跃快照；同终态结束重放幂等，冲突终态和终态身份复用拒绝。TM 持久事务与 pin 映射，结束事务时原子解除自己的保护；未增加自动过期。执行适配以持久作用域对接通用执行生命周期，确认本地和精确 Worker 参与者退出后自动结束；来源适配和管理入口调用事务 API，计算角色只接收固定来源描述。完整生命周期由[元信息设计](../design/metadata.md#描述版本与读取持有)维护。
 
-Master 可通过 `--managed-iceberg-scan master --extensions <扩展目录>` 为受管表的普通只读扫描请求 `snapshot_only`。Metastore 固定快照并返回事务身份、目录表身份、元信息 URI、revision、快照 ID、Schema 和 `pinned_iceberg_uuid`。Master 读取该版本的 manifest list 和 manifest，把其中的文件路径及字节数交给现有 Split 打包。HDFS 模式要求 Master 能通过配置的 HDFS FileIO 读取这些元信息文件。扩展目录须包含 Avro 扩展。
+Master 可通过 `--query-iceberg-scan-planner master --master-extension-directory <扩展目录>` 为受管表的普通只读扫描请求 `snapshot_only`。Metastore 固定快照并返回事务身份、目录表身份、元信息 URI、revision、快照 ID、Schema 和 `pinned_iceberg_uuid`。Master 读取该版本的 manifest list 和 manifest，把其中的文件路径及字节数交给现有 Split 打包。HDFS 模式要求 Master 能通过配置的 HDFS FileIO 读取这些元信息文件。扩展目录须包含 Avro 扩展。
 
-默认 `--managed-iceberg-scan metadata` 由 Metastore 返回文件列表。Master 规划模式支持[静态谓词及广播分区裁剪](scan-planning.md#受管-iceberg-分区裁剪)。写入和文件重写由 Metastore 选文件。旧服务返回的文件列表仍可使用，空表的 snapshot-only 回执也包含 `pinned_iceberg_uuid`。读事务持有期间覆盖 Master 规划及 Worker 执行。 Master 枚举达到元信息、manifest 或文件预算时，重放同一个读事务获取 Metastore 文件列表，校验返回的快照和 Schema，沿保守路径执行。
+默认 `--query-iceberg-scan-planner metadata` 由 Metastore 返回文件列表。Master 规划模式支持[静态谓词及广播分区裁剪](scan-planning.md#受管-iceberg-分区裁剪)。写入和文件重写由 Metastore 选文件。旧服务返回的文件列表仍可使用，空表的 snapshot-only 回执也包含 `pinned_iceberg_uuid`。读事务持有期间覆盖 Master 规划及 Worker 执行。 Master 枚举达到元信息、manifest 或文件预算时，重放同一个读事务获取 Metastore 文件列表，校验返回的快照和 Schema，沿保守路径执行。
 
 ## 类型化服务接口
 
-内部网络使用 `Metadata` gRPC 服务。目录管理、描述、固定读取和事务均有独立方法与结构化消息，不再区分 LEMO_METADATA 1/2 或保留通用文本入口。`DescribeCatalog` / `DescribeTable` 返回完整描述；C++ 的基础描述 helper 只提取相应基础信息，扩展描述 helper 保留布局和能力。`DescribeTableVersion` 按明确元信息 URI 返回已登记表版本的完整描述，拒绝空 URI 和其他表的版本；不追随当前表头，不建立 pin 或扫描 manifest。`DescribeLayout` 按明确元信息 URI 读取布局。CLI 的 metadata-rpc 只解析本地命令，再调用这些类型化方法。文件式 metadata-resume/metadata-abort/metadata-reclaim 已退役，不读取或删除历史作业记录；服务端事务和持久化编码不随之退出，恢复边界见[Iceberg 指南](../guides/tables/internal.md#持久化原子提交与恢复)。
+内部网络使用 `Metadata` gRPC 服务。目录管理、描述、固定读取和事务均有独立方法与结构化消息，不再区分 LEMO_METADATA 1/2 或保留通用文本入口。`DescribeCatalog` / `DescribeTable` 返回完整描述；C++ 的基础描述 helper 只提取相应基础信息，扩展描述 helper 保留布局和能力。`DescribeTableVersion` 按明确元信息 URI 返回已登记表版本的完整描述，拒绝空 URI 和其他表的版本；不追随当前表头，不建立 pin 或扫描 manifest。`DescribeLayout` 按明确元信息 URI 读取布局。CLI 的 metadata-rpc 只解析本地命令，再调用这些类型化方法。旧 `metadata-resume`、`metadata-abort`、`metadata-reclaim` 已退役，收到这些命令时在读文件和发 RPC 前拒绝。受管 SQL 写入的作业恢复仍使用 Master 已持久化的原操作记录，对应入口为 `metadata-resume-job`、`metadata-abort-job` 和 `metadata-reclaim-job`。操作前提和原身份校验见[Iceberg 指南](../guides/tables/internal.md#pg-写入的持久交接与恢复)。
 
 按版本类型推导要求客户端与元信息服务配套更新；描述接口不开始只读事务。
 
@@ -42,13 +42,13 @@ Catalog 描述在旧信息之外增加 `kind` 和操作能力名称。内部提�
 
 表描述包含旧表描述、来源身份（原生 Iceberg table UUID，与目录 table ID 分开）、不可变定义版本（元信息 URI）、默认规格 ID、全部历史 PartitionSpec，以及每个字段的 source_id、field_id、name 和 canonical transform（如 `bucket[32]`）。Schema 和布局从同一元信息文件读取，不在目录数据库重复保存。表能力仅声明 table.describe / layout.describe；不据元信息描述推断可执行扫描或写入。当前 Catalog 能力列举既有目录操作，empty、unpartitioned-v2 等后缀表达约束；现有管理的其他拒绝条件仍生效。
 
-未知变换字符串可以保真描述，不由协议解释或转成计算哈希。公开描述支持 BIGINT、INTEGER、BOOLEAN、VARCHAR、DATE、DECIMAL（精度不超过 38）、TIMESTAMP、TIMESTAMPTZ、BLOB、FLOAT、DOUBLE、TIME、UUID，其他类型明确返回 Unsupported。受管固定读取接受无分区或这些类型的单列 identity 规格的 v2 Parquet 文件，拒绝 delete files。标准内表 PG 写入及持久恢复入口见[Iceberg 指南](../guides/tables/internal.md#pg-写入的持久交接与恢复)，不改变外部 provider 的只读边界。
+未知变换字符串可以保真描述，不由协议解释或转成计算哈希。公开描述支持 BIGINT、INTEGER、BOOLEAN、VARCHAR、DATE、DECIMAL（精度不超过 38）、TIMESTAMP、TIMESTAMPTZ、BLOB、FLOAT、DOUBLE、TIME、UUID，其他类型明确返回 Unsupported。受管固定读取要求 Iceberg v2 及唯一分区规格，可使用无分区、受支持的单列 identity，或基于 TIMESTAMP/TIMESTAMPTZ 的单列 day。数据文件使用 Parquet，delete files 拒绝。标准内表 PG 写入及持久恢复入口见[Iceberg 指南](../guides/tables/internal.md#pg-写入的持久交接与恢复)，不改变外部 provider 的只读边界。
 
 CLI：
 
 ```sh
-./build/lemo metadata-catalog HOST:PORT describe-v2 local
-./build/lemo metadata-describe-v2 HOST:PORT local.default.orders
+./build/test-runner/lemo metadata-catalog HOST:PORT describe-v2 local
+./build/test-runner/lemo metadata-describe-v2 HOST:PORT local.default.orders
 ```
 
 输出为对应 v2 类型的编码；旧 describe 命令输出不变。
@@ -71,7 +71,7 @@ CLI：
 
 ## 验证边界
 
-扩展既有 metadata_runtime 检查：v1 编码、v2 描述、无 pin/操作副作用、多 Catalog 重启与重放、历史布局及 bucket 参数、未知变换保真、畸形规格拒绝、分区执行仍拒绝。布局测试使用独立的元信息 fixture，不引入生产分区建表/写入能力。既有 iceberg_store 覆盖原子提交接缝；最终验证结果记录在开发进展，源码实现不代替运行证据。
+扩展既有 metadata_runtime 检查：v1 编码、v2 描述、无 pin/操作副作用、多 Catalog 重启与重放、历史布局及 bucket 参数、未知变换保真、畸形规格拒绝及描述与执行资格分离。布局测试使用独立元信息 fixture；受管分区读写验证见[内表指南](../guides/tables/internal.md#验证入口与范围)。既有 iceberg_store 覆盖原子提交接缝；最终验证结果记录在开发进展，源码实现不代替运行证据。
 
 
 COW DELETE 的 `MetadataWrite.cow_delete` 携带固定 Schema 中的 BIGINT 字段 ID 和等值常量。外层 Schema ID 为拒绝值，实际 ID 使用独立字段。选中文件必须是固定候选集合的保留行输出。TM 按基准快照重新确定被替换文件，校验并发历史后，通过原生文件覆盖提交。实际删除数与表头发布或零匹配回执同一 SQLite 事务持久化。

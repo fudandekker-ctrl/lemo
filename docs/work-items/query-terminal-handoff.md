@@ -1,6 +1,6 @@
 # QueryService / Coordinator 终态交接
 
-当前读结果交付已收敛到 `NetworkCoordinator::execute_result`：有序选中输出遍历、最终输出失效后的 DAG 修复和取消/发布裁决共用一条控制流程，文件下载与远端租约保留仍是两种适配动作。QueryService 直接使用返回的产物路径/远端引用；原本地文件和远端分区 API 是薄包装。表写交接、消费租约/暂存额度、发布后不自动重算及失败释放规则保持原合同。对照固定 Spark 4.0.1 `RDD.collect`、`RDD.toLocalIterator` 和 `RDDSuite` basic operations 的分区收集/顺序职责；lemo 使用已选不可变 Worker 文件和租约，不采用迭代时重提 Spark Job 的机制。本批只编译和静态核对，未运行项目或上游功能/失败场景。
+后续统一的读结果交付入口为 `NetworkCoordinator::execute_result`：有序选中输出遍历、最终输出失效后的 DAG 修复和取消/发布裁决共用一条控制流程，文件下载与远端租约保留仍是两种适配动作。QueryService 直接使用返回的产物路径/远端引用；当前终态和取消裁决见[Master 执行交接](../design/master.md#queryservice-与-coordinator-的执行终态交接)。表写交接、消费租约/暂存额度、发布后不自动重算及失败释放规则保持原合同。对照固定 Spark 4.0.1 `RDD.collect`、`RDD.toLocalIterator` 和 `RDDSuite` basic operations 的分区收集/顺序职责；lemo 使用已选不可变 Worker 文件和租约，不采用迭代时重提 Spark Job 的机制。本批只编译和静态核对，未运行项目或上游功能/失败场景。
 
 
 日期：2026-10-23。基线：`90fafca`；分支：`codex/master-dag-boundaries`；沿用 `/Users/dekker/.codex/worktrees/73cc/lemo`。本切片已本地提交，未合入 main、未推送。

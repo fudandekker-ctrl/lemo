@@ -1,6 +1,6 @@
 # 已有单键 Hash 分布满足
 
-基线 `79a8c43`，分支 `codex/exchange-semantic-reuse`。本轮授权是沿用已有查询内 Hash 分布，省去满足要求的 Join 输入 Shuffle；按用户要求只做基本功能和 Q14/Q64，不运行复杂恢复矩阵或完整99条回归。
+基线 `79a8c43`，分支 `codex/exchange-semantic-reuse`。该次交付复用满足要求的单键 Hash 分布，验证限于基本功能及 Q14/Q64。当前分布属性及多输入兼容证明见 [Catalyst 物理属性](../reference/catalyst-physical-properties.md)和[算子合同](../design/planning/operators.md)。
 
 ## 固定源码与职责
 
@@ -9,7 +9,7 @@
 - [EnsureRequirements.ensureDistributionAndOrdering](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/EnsureRequirements.scala)：先检查子输出是否满足要求，随后检查多输入 ShuffleSpec 的共同分区兼容性。
 - [partitioning.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/physical/partitioning.scala)：区分 Distribution 要求与 Partitioning 保证，检查分区数和键语义。
 
-本轮迁移该满足机制，不迁移 Spark 的 Hash 算法。lemo 仍使用 pinned DuckDB 1.4.3 VectorOperations::Hash 后对桶数取模，NULL 路由和类型语义不变。实际 Spark 对照安装为3.5.2，与设计参照版本分开。
+本轮迁移该满足机制，不迁移 Spark 的 Hash 算法。该次制品使用固定 DuckDB 1.4.3 VectorOperations::Hash 后对桶数取模，NULL 路由和类型语义不变。实际 Spark 对照安装为3.5.2，与设计参照版本分开。
 
 DatasetInput 已表达 Hash 等分布要求；RelationalProperties 已有有限抽象属性，本轮不再新增一套 Dataset/RDD 结构或 wire。具体保证在 master 的 RDD 降低中从已选输入依赖推导；来源文件数、标签或早期关系层的属性声明都不能当成已有 Hash 的证明。
 

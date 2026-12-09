@@ -19,7 +19,7 @@ DuckDB **v2.0.0**，本地固定源包 SHA256 `7e89053255046bfb26afbd7f524a2fb84
 - `src/function/aggregate/sorted_aggregate_function.cpp::FunctionBinder::BindSortedAggregate` 与 `window_segment_tree.cpp::WindowSegmentTreePart`：原生有序聚合与 order-sensitive 左右段状态合并。owner 摘要由已完整合并的坐标状态按原坐标排序生成，不能任意合并来自不同文件的 order-sensitive owner 部分状态。
 - `src/function/scalar/system/aggregate_export.cpp`：原生状态导出、合并与最终化；BoundWindow 序列化没有可直接借用的 EXPORT_STATE 模式恢复，因而不向窗口内核强塞该模式。
 - `src/function/window/window_value_function.cpp::LeadLagIndex`：固定正/负偏移与溢出饱和处理；`src/function/scalar/create_sort_key.cpp::CreateSortKeyBind`：完整多列排序修饰和原生有序键；`test/sql/window/test_window_rows.test` 的有限 ROWS 边界。
-- `modules/foundation/common/src/types.cpp::LogicalType::WithExtensionInfo` 与 `src/include/duckdb/common/extension_type_info.hpp`：扩展属性是无序映射。类型身份对这些属性执行确定顺序重建后仍使用原生序列化，完整保留 modifiers/属性，并验证原生类型等价，避免 Copy/Deserialize 的属性排列变化误报类型不同；不跳过比较或存储校验。
+- `src/common/types.cpp::LogicalType::WithExtensionInfo`（DuckDB 源码包内） 与 `src/include/duckdb/common/extension_type_info.hpp`：扩展属性是无序映射。类型身份对这些属性执行确定顺序重建后仍使用原生序列化，完整保留 modifiers/属性，并验证原生类型等价，避免 Copy/Deserialize 的属性排列变化误报类型不同；不跳过比较或存储校验。
 - 补充核对 `window_value_function.cpp::WindowNthValueExecutor::GetData` 的 NULL/非正/越界位置和 first/last 的完整帧取值；Spark v4.0.1 `DataFrameWindowFunctionsSuite` 的 nth_value 默认 NULL 保留、offset frame 和越界场景。复用现有分布式位置查找，不迁入 IGNORE NULLS 或节点内索引树。
 - `src/planner/expression/bound_window_expression.cpp`：完整 Window 规格与 Copy/Equals。
 - `test/sql/window/test_rank.test`、`test_dense_rank.test`、`test_rank_orderby.test`、`test_ntile.test`、`test_empty_frames.test`、`test_window_constant_aggregate.test`。

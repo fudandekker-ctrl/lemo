@@ -1,10 +1,10 @@
 # Spark AQE：阶段与运行统计交接
 
-本页维护固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 AQE 移植合同与当前证据。[固定目录](spark-porting.md#adaptive)维护来源全集，[框架设计](../design/planning/spark-framework.md)维护长期职责；当前生产仍使用既有 master 运行设施，不以这些独立组件声明完整 AQE 或生产切换完成。
+本页维护固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 AQE 移植合同与当前证据。[固定目录](spark-porting.md#adaptive)维护来源全集，[框架设计](../design/planning/spark-framework.md)维护长期职责；现有生产 master 负责候选激活、输出选择和失败恢复。现行候选生成、读取映射及激活合同见[物化输入上的物理计划修订](../design/planning/adaptive.md)。本页的组件证据按各次运行范围解读。
 
 完整交付目标及任务取舍见[AQE迁移原则](../design/planning/spark-framework.md#aqe-migration-goal)；[看板](../development/spark-tracker/index.html)中的 `EPIC-AQE` 同时跟踪控制链和具体自适应能力。规则、抽象Stage和真实控制链证据分别核实，沿既有运行时与owner/GC边界推进，不按局部通过数判断整体完成。
 
-除以下 Exchange 准备增量外，后续历史合同按迁移快照 `9dcc3a67` 说明接口及生产拥有边。`native_read_planning` 与 `native_aqe_rdd_execution` 是限定读入口和 AQE 网络交接的复现入口；历史局部构建/运行不能认证当前整图、全部 Catalyst/Spark 夹具、heap/失败合同、正式 PG 或完整 AQE。本轮所选具名验证见下一节，未重跑这两个完整入口；LogicalQueryStage 回链保护保留。
+除以下 Exchange 准备增量外，后续历史合同按迁移快照 `9dcc3a67` 说明接口及生产拥有边。`native_read_planning` 与 `native_aqe_rdd_execution` 是限定读入口和 AQE 网络交接的复现入口；历史局部构建/运行不能认证当前整图、全部 Catalyst/Spark 夹具、heap/失败合同、正式 PG 或完整 AQE。Exchange 准备增量的实际运行见下一节，当次未重跑这两个完整入口；LogicalQueryStage 回链保护保留。
 
 ## Exchange 准备 action 与混合图接入
 
@@ -17,7 +17,7 @@
 | Broadcast 计算键 | checked 算术保留在 DuckDB Join 内，不能提前投影成为路由键；NULL、重复、空输入及错误语义保持 | 使用既有完整谓词和复制输入合同描述此计算域；双侧构建、NULL/重复/空输入及 checked 溢出已通过双 Worker 聚焦验证 |
 | 混合图自适应推进 | 上游物化、运行统计、读取合并、连接转换、Range 采样及最终 Result 在现有 owner 间连续交接 | 沿原 ASPE 规则、成本与 Stage 创建顺序接入普通全局 Range Sort 的混合 Single/Hash/Broadcast 图；聚合后 Range 已通过 AQE 开启、AQE 关闭、仅关闭合并三种模式的完整结果与顺序校验；Window、有限 Limit 与执行子查询暂不接入此准备路径 |
 
-`PlanningJobExecutor::run_exchanges` 和 `NativeJobCompilation::Action::ExchangePreparation` 是内部执行合同，不新增 Worker wire 协议。准备回执仅观察原物化与版本，不成为第二份选中输出或有效性权威；继续执行及 FetchFailed 修复仍由 SQL 执行域、DAG 和 OutputTracker 负责。元信息读取包装沿用已经固定的来源版本。
+`PlanningJobExecutor::run_exchanges` 和 `NativeJobCompilation::Action::ExchangePreparation` 是内部执行合同，不新增 Worker wire 协议。调用链见[准备 action 接口](../../modules/query/api/execution/include/lemo/query/compiled_query.hpp#L129)、[计划端调用](../../modules/query/integration/src/native_read_planning.cpp#L1149)和[DAG 执行](../../modules/query/runtime/master/src/query/dag_scheduler.cpp#L525)。准备回执仅观察原物化与版本，不成为第二份选中输出或有效性权威；继续执行及 FetchFailed 修复仍由 SQL 执行域、DAG 和 OutputTracker 负责。元信息读取包装沿用已经固定的来源版本。
 
 准备编译使用常量 INTEGER 投影作为不执行的 Result 后缀，实际只提交 Exchange 生产域；聚合状态继续使用原 Shuffle 内部传输合同，公开 Result 的状态载体拒绝校验不豁免。普通 Result、编码往返及 snapshot 重放均不得将内部状态暴露为结果。Range 准备恢复使用原 ASPE 的 `with_new_children` 行为保留未变化 Exchange 的身份，避免丢失待接纳见证。
 
@@ -141,7 +141,7 @@ reuse共享同一个Outcome和Publication，并保实际ReusedExchange输出映�
 
 保留上节已有首匹配/全局聚合修正/回退/缓存/物化/直接 Stage 元数据机制，不重写 AQE 算法或发布权威。maxRows 补源 BigInt.min(Long.MaxValue).toLong 的低 64 位转换；运行 Stage 已将负数裁零，但没有该限制的原 LP 回退值低于 Long.MinValue 时也不能用 boost 饱和窄化代替源转换。普通 clone/make_copy 重建当前节点、共享两个隐藏原对象，两者保 origin/tags；只有 AnalysisHelper.clone 另保 analyzed，make_copy 重建的 analyzed 为 false。不克隆保留 Stage 的 transient Publication，也不把 analyzed 标记递归到隐藏 LP。补原短诊断遗漏：TreeNode.argString 对没有普通/inner children 的该叶依 Product 顺序分别显示 LP 和 PP 的 simpleString，即使 maxFields=0 也不按两字段本身截断；原完整 code/JSON 已保两字段，继续沿 native 子节点诊断格式，不承诺 JVM 字节互通。
 
-本轮新增断言源码覆盖抽象角色、双字段短/完整诊断、普通叶遍历/表达式域、clone 身份/相等/hash/tag/analyzed、已分析 make_copy 重置标记且保隐藏对象/tag、非法 null/child、无 Stage 的物化 false、输出和排序快照及不触发执行；metadata-only LP 夹具另覆盖普通负数、Long.MinValue、下溢及负模数的低 64 位转换。既有 logical_stats 断言覆盖 first pending Stage 不读后续统计、全局 Sort/Hash 聚合空输入、grouped 不修正、任一 Stage 物化、未知/超上限 rowCount、Repartition pattern 及回链门禁。实读 TreeNodeSuite collectFirst/leaf clone 原始断言、AdaptiveQueryExecSuite SPARK-35888 非负运行统计场景；在固定的 1278 个上游测试文件中未找到直接引用 LogicalQueryStage 的独立单测，不能将这些一般/端到端断言称为节点完整认证。
+已登记的断言覆盖抽象角色、双字段短/完整诊断、普通叶遍历/表达式域、clone 身份/相等/hash/tag/analyzed、已分析 make_copy 重置标记且保隐藏对象/tag、非法 null/child、无 Stage 的物化 false、输出和排序快照及不触发执行；metadata-only LP 夹具另覆盖普通负数、Long.MinValue、下溢及负模数的低 64 位转换。既有 logical_stats 断言覆盖 first pending Stage 不读后续统计、全局 Sort/Hash 聚合空输入、grouped 不修正、任一 Stage 物化、未知/超上限 rowCount、Repartition pattern 及回链门禁。实读 TreeNodeSuite collectFirst/leaf clone 原始断言、AdaptiveQueryExecSuite SPARK-35888 非负运行统计场景；在固定的 1278 个上游测试文件中未找到直接引用 LogicalQueryStage 的独立单测，不能将这些一般/端到端断言称为节点完整认证。
 
 普通 native Analyzer/Optimizer Before/After 现在按 Catalyst LogicalQueryStage 实际角色明确抛缺 qualified AQE replanning/physical-plan lifecycle scope；原节点与 clone 同拒绝。该入口此前只报未知 family，本项精确化边界，不开放任意 retained PP。现有 LogicalQueryStageStrategy、ASPE.reOptimize 的专用 AQEOptimizer 和精确对象回链 scope 保留；本项不增加 PP、controller、Stage/Task、公开协议、运行依赖或恢复职责。
 
@@ -617,7 +617,7 @@ owner方法内需要当前Access时用受限CurrentAccess提供的受检按值ac
 | execution/exchange / Shuffle、Broadcast QueryStage具体类 | 具体ShuffleQueryStage及execution-local runtime/typed completion、actual reuse映射和原生完成observer已接入并通过限定验证，见[合同](#native-shuffle-query-stage-observer)。BroadcastQueryStage同模型节点/合格runtime/typed completion及完整策略分支已获下文限定集中验证；独立map-stage取消、完整失败/恢复、Broadcast生产source/runtime接线仍待完成，不能由节点夹具代替 |
 | adaptive / AdaptiveExecutionContext | 已按固定源真实定义与stageCache消费实现owner内受管类型，session/qe、canonical subquery/stage两类缓存和shuffleIds均由同一图持有；单owner替代TrieMap并发访问，缓存first-writer保持原对象，不发布Completion或Attempt事实。首包及缓存命中/first-writer/查询隔离/Context↔Stage环寿命已获下述集中验证；QE原保留阶段夹具通过context Root保活，真实跨子查询控制器共享及第二类QE/context环、控制器实际消费者仍待后继，生产回链保护不变 |
 | adaptive / AdaptiveSparkPlanExec与插入规则 | [阶段创建递归](#adaptive-stage-creation-translation)已在抽象源控制主体实现现有 Shuffle/Broadcast 分支，未默认安装；事件队列、成功/失败发布、Broadcast优先启动、逻辑stage替换、重规划/安装、失败取消仍未迁入；固定InsertAdaptiveSparkPlan源码已核读入口及资格，但未以抽象stage验收这些机制。按原模块完成后才能放行默认preparations/AQE |
-| adaptive / TableCache、ResultQueryStage | 本批未实现这两类；保留其独立lazy缓存与结果线程上下文/完成异常解包职责，不借Exchange基类模拟。先核对runtime/RDD及结果所有者再接入与验证 |
+| adaptive / TableCache、ResultQueryStage | 这两类 Stage 尚未实现；保留其独立lazy缓存与结果线程上下文/完成异常解包职责，不借Exchange基类模拟。先核对runtime/RDD及结果所有者再接入与验证 |
 | execution/query ownership / PP→LP回链 | JVM GC允许PP→LogicalQueryStage→PP环；隔离迁移已采用Member，但完整源关系和长期根验收尚未闭合。SparkPlan.set_logical_link对普通树、表达式子查询以及EmptyRelation.logical保留字段中含typed LogicalQueryStage的输入在改动任何tag前明确拒绝；因此尚不能执行AQE重规划回链。先按[规划图生命周期约束](#planning-graph-lifetime)确定外部根与内部引用交接，覆盖第二种QE/context环和长期缓存，再启用该路径；不以全局弱化普通logical link换取表面无环 |
 | planner / LogicalQueryStageStrategy | 固定源为独立策略，普通stage返回retained physicalPlan，Broadcast stage还参与三类Join选择且须先于普通Join策略。完整四分支策略已实现并配原Stage夹具、限定集中验证通过，尚未安装进生产AQE重规划器；复用现有DefaultLiteralFactory及同一JoinSelectionConfig快照，不把普通stage分支塞进BasicOperators或用hint替代广播Stage身份 |
 | optimizer / LogicalQueryStage消费者 | 类型及统计桥已存在，但AQEOptimizer、运行阶段空/非空证明及PropagateEmptyRelation中的特定stage分支仍未接线。原规则按typed节点补齐、验证materialized/empty资格后关闭，不用node_name识别 |
@@ -930,7 +930,7 @@ getPartitionSpecs 保留 numMappers→正值断言→实际 numPartitions→advi
 
 native Submission 不保存 manifest、文件、租约、外来 shared owner 或图根；沿既有失效、换代、关闭事件仅撤销派生数值，撤销后读到全 -1，不修改输出选择、generation、恢复或调度状态。现 observer 仍只适配既有受限 Hash 绑定；不能据此宣称生产 REBALANCE/RDD 已接通。DuckDB 保留 Task 内计算职责，DAG、Attempt 与 OutputTracker 保留唯一执行权威。
 
-**验收条件与证据缺口。** 已补原数值夹具、spark_query_stage 的开关/Origin/SinglePartition、缺统计/pending/缺 provider/缺 map、advisory 与 small factor、非根节点、最终分布拒绝和显式 Skew→Coalesce→LocalRead 组合断言；[native 数值夹具](../../modules/query/integration/tests/native_shuffle_map_sizes_test.cpp)已注册正式 CMake/CTest，覆盖原布局顺序、缺 map、foreign/missing block 及解除 manifest owner 后数值稳定。compact-empty、实际 observer 换代撤销/关闭和生产 RDD 切分读取尚无运行证据。测试代码存在不表示通过；本轮按用户要求未编译、不跑测试，亦未运行 --list、文档/模块检查器。只做源码对照、diff 检查和固定完整 Git tree 独立静态审查；运行验收仍须后续获准使用 prepare_dev.py / run_tests.py。
+**验收条件与证据缺口。** 已补原数值夹具、spark_query_stage 的开关/Origin/SinglePartition、缺统计/pending/缺 provider/缺 map、advisory 与 small factor、非根节点、最终分布拒绝和显式 Skew→Coalesce→LocalRead 组合断言；[native 数值夹具](../../modules/query/integration/tests/native_shuffle_map_sizes_test.cpp)已注册正式 CMake/CTest，覆盖原布局顺序、缺 map、foreign/missing block 及解除 manifest owner 后数值稳定。compact-empty、实际 observer 换代撤销/关闭和生产 RDD 切分读取尚无运行证据。测试代码存在不表示通过；该阶段只保留源码核对，没有编译、测试或静态检查运行证据。只做源码对照、diff 检查和固定完整 Git tree 独立静态审查；运行验收仍须后续获准使用 prepare_dev.py / run_tests.py。
 
 **剩余范围。** 本规则尚未加入生产默认 queryStageOptimizerRules，实际 getShuffleRDD 和切分后的原生读取仍未接。完整默认规则组、requiredDistribution 与 native defaultParallelism、TableCache、完成/失败事件及 Broadcast 优先提交、逻辑 Stage 替换与统计失效、重规划/成本比较/安装和失败取消终态仍沿原 owner 推进。本切片不改变 Result 默认入口的既有安装缺口，不计完整 AQE 完成。
 
@@ -1394,7 +1394,7 @@ registry 按 consumer Stage → input Exchange 记录已安装域，保持最新
 
 SparkOptimizer 的 PartitionPruning batch 按源固定顺序注册两条真实规则，受管 Member/Trace 保 owning optimizer 和 predicate rewrite 服务寿命。这里不调用 scan.filter、不执行物化、不发布 ready 或改动调度/AQE 状态权威；实际 subquery collection、native runtime scan 与行级写提交仍是后续集成依赖，源码 batch 可组装不表示完整默认优化器或 DML 生产链已闭合。固定测试源码核读 GroupBasedDeleteFromTableSuite 的 IN、subquery 及 DPP/AQE 开关场景；本包仅写代码，未编译、测试、新增测试或独立 review。
 
-两级末端 coalescing 本批另补静态断言：元数据夹具覆盖 installed/rejected 回执、待准入 outer 失效后旧候选拒绝与重新准入、未安装候选交接拒绝；网络夹具分别保留保守矩阵并新增末端合并矩阵，核对两个 producer 的完整执行契约未变，按已安装 EP 的实际 consumer 输入删除精确选中块，覆盖直接/级联丢失、预算耗尽、取消及提交前历史上游恢复。沿用 Spark 4.0.1 CoalesceShufflePartitions.apply 与 ShufflePartitionsUtilSuite 的完整连续区间依据；未接上游 Stage 内 coalescing、partial-map 或联合修订。本批未编译、未运行任何测试或检查器，仅做静态差异检查与独立源码审查，无运行报告。
+两级末端 coalescing 本批另补静态断言：元数据夹具覆盖 installed/rejected 回执、待准入 outer 失效后旧候选拒绝与重新准入、未安装候选交接拒绝；网络夹具分别保留保守矩阵并新增末端合并矩阵，核对两个 producer 的完整执行契约未变，按已安装 EP 的实际 consumer 输入删除精确选中块，覆盖直接/级联丢失、预算耗尽、取消及提交前历史上游恢复。沿用 Spark 4.0.1 CoalesceShufflePartitions.apply 与 ShufflePartitionsUtilSuite 的完整连续区间依据；未接上游 Stage 内 coalescing、partial-map 或联合修订。证据限于静态差异检查与独立源码审查，尚无编译、测试或检查器的运行报告。
 
 <a id="native-hash-dag-stage-handoff"></a>
 ## 原 Stage 主体与 native Hash DAG 交接（源码已写入，待验收）
@@ -1592,7 +1592,7 @@ source_graph 版本的 required_source 随后读取上述认证闭包，供旧/�
 
 固定依据实读 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` CollectMetricsExec.scala 的 lazy accumulator、withNewChildInternal=copy、copyAndReset/TaskCompletionListener/setState/merge 与 collect 最终 PP 观测；AggregatingAccumulatorSuite.scala:133–156 的真实 Job 注册/更新和既有 copy/reset/merge 断言。项目实读 AggregatingAccumulatorLease、native actual_input_regions、clone_native_region、metrics Job capture 与 MetricsCompletion 的原 handle/动态登记查找，以及原 native_rdd_execution_test 的原 accumulator/Task 配方断言。采用源观测/完成语义；显式视图是 C++ native 输入对齐适配，不冒称上游通用 copy 会共享 accumulator。
 
-源码已以 `8b917d374` 发布，合并 main `28704e68e` 保留共享 Hash Shuffle 恢复；未新增或修改测试、未编译、未执行测试或独立 review，无本批运行报告。独立 NativeSourceReplanCompilation 的 CollectMetrics 门禁保留：该路径仍需成批使用上述视图并将指标配方/版本交接接通；本批只修正已有生产重连，不宣称两条 lowering 完成合流。后续集中验证须覆盖 AQE wrapper 对齐、collector 位于 Project/Join 下、换图接受/拒绝、普通 copy 独立性、空输入、失败/关闭和 GC 保活。
+源码已以 `8b917d374` 发布，合并 main `28704e68e` 保留共享 Hash Shuffle 恢复；未新增或修改测试、未编译、未执行测试或独立 review，无本批运行报告。独立 NativeSourceReplanCompilation 的 CollectMetrics 门禁保留：该路径仍需成批使用上述视图并将指标配方/版本交接接通；此处覆盖已有生产重连。两条 lowering 的统一仍待验证。后续集中验证须覆盖 AQE wrapper 对齐、collector 位于 Project/Join 下、换图接受/拒绝、普通 copy 独立性、空输入、失败/关闭和 GC 保活。
 
 ### 候选编译器的指标视图、配方与安装后保活
 
@@ -1604,7 +1604,7 @@ merge_prefix 还在 typed validation 前按最终 EP 的真实 Task inputs 重�
 
 实读固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` CollectMetricsExec.scala 的原 observation、TaskCompletionListener/setState/merge/最终 collect，以及 AggregatingAccumulatorSuite.scala:56–88 的 copyAndReset、setState 和重复 merge 断言；本项目原 registered accumulator capture、MetricsCompletion 的原账本与动态 ID/definition 查找、NativeJob prepare/install 和 prefix typed 定义/历史域合同。采用源贡献及观测身份；native factory 保活是 C++ 资源生命周期适配，没有改变源重复成功 attempt 的 append 语义。未核读全部上游指标取消 suite。
 
-源码已以 `8368f79f2` 及合并 `5bda1f454` 发布远端 main；未编译、未执行测试或独立 review，无本批报告。现有 source_result_recovery_boundaries 仍有针对旧“CollectMetrics identity handoff”拒绝消息的断言，本批未改测试源码，该断言须在集中测试维护时改为验证共享 observation/recipe ID 与原 Stage ID 不变，不能把旧断言或旧通过报告当作新合同证据。还需验证 compiler 释放/GC 后目标保活、接受/拒绝/安装异常、连续版本及排队的旧 Task 指标回执；当前仅说明实现，T15/T29 仍开放。
+源码已以 `8368f79f2` 及合并 `5bda1f454` 发布远端 main；未编译、未执行测试或独立 review，无本批报告。现有 source_result_recovery_boundaries 仍有针对旧“CollectMetrics identity handoff”拒绝消息的断言，现有断言尚待更新，目标是验证共享 observation/recipe ID 与原 Stage ID 不变，不能把旧断言或旧通过报告当作新合同证据。还需验证 compiler 释放/GC 后目标保活、接受/拒绝/安装异常、连续版本及排队的旧 Task 指标回执；当前仅说明实现，T15/T29 仍开放。
 
 ### 生产 SourceReplan 使用共用 compiler / prefix
 
@@ -1697,7 +1697,7 @@ source read 的每个真实使用位置记录从候选根开始的 children 索�
 
 NativeResultPlanBinding::source_read 按本次实际路径/输入 RDD 签发读取证明，并要求 exact validation 对象及完整执行定义仍匹配。候选编译器已是其消费者：每个输入保存全部真实使用路径和签发的最终 native_reads，含原 computation/port、原 reducer partition 及最终端口。mint 时复核实际 Task 存在、普通 Shuffle read kind、Exchange 与 read_group；调用时再核真实 RDD 身份，外来路径/reader/变更后定义不能复用。此证明供 source PartitionSpecs 逐 occurrence 重放；它本身不选择规格。下述 replay_reads 已是其 Task 域消费者。
 
-固定来源实读 ShuffledRowRDD.scala:150–165 的规格到真实 partition 索引、UnionRDD.scala:27–43/77–105 的 parent RDD/partition 身份，以及已记录 AQEShuffleReadExec 的 lazy RDD/specs 和 AdaptiveQueryExecSuite 的重规划后 Exchange 复用断言；本项目 source compiler、NativeJoinPlanningRDD::prepare、validate_aggregate、原 Region 选择/融合/multi-output 及 native Union 的分支/重复值/replay 断言。上游机制保真实输入位置与 partition specs，本批只做必要的 C++ 编译坐标交接，不新增 source 状态 authority 或任务执行算法。尚未核读完整上游 suite；按用户要求未新增或执行测试、未编译或独立 review，无本批运行报告。普通 reducer 规格重放已有后继编译模块；mapper/split 域与 registry/source 安装回执继续推进，原 gate 未开放。
+固定来源实读 ShuffledRowRDD.scala:150–165 的规格到真实 partition 索引、UnionRDD.scala:27–43/77–105 的 parent RDD/partition 身份，以及已记录 AQEShuffleReadExec 的 lazy RDD/specs 和 AdaptiveQueryExecSuite 的重规划后 Exchange 复用断言；本项目 source compiler、NativeJoinPlanningRDD::prepare、validate_aggregate、原 Region 选择/融合/multi-output 及 native Union 的分支/重复值/replay 断言。上游机制保真实输入位置与 partition specs，这里实现 C++ 编译坐标交接，不新增 source 状态 authority 或任务执行算法。尚未核读完整上游 suite；按用户要求未新增或执行测试、未编译或独立 review，无本批运行报告。普通 reducer 规格重放已有后继编译模块；mapper/split 域与 registry/source 安装回执继续推进，原 gate 未开放。
 
 **按 source 普通 reducer 规格重放（2026-11-26 `1fcb4c4d4`，合并 `9a57251d6` 已发布 main，未验收）。** merge_prefix 返回前调用 native_source_replan_reads.cpp::replay_reads，消费签发的 native_reads 和原 source PartitionSpecs。每个真实输入位置按本次 Stage/Task/port/exchange/read_group 与原 reducer 坐标匹配既有 certified read group；独立 Union 分支分别重放，共享 producer 的多个位置不按 Exchange 合并。联合输入须选择相同有效 reducer 布局并完整提供位置证据，不能只改 Join 的一侧。原始 singleton 规格是严格 no-op；mapper/split spec 当前明确拒绝，仍需原 native 输入域资格，未借数字 DTO 已支持四类规格推断完整 Task lowering。
 

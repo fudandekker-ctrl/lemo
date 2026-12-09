@@ -1,9 +1,8 @@
 # 原生 Join 分布复用与完整聚合融合
 
 日期：2026-10-29。实现基线为 `013b339` 的原生 partial/final 聚合；下文验证仅适用于该历史切片制品，不能作为当前 HEAD 的验收。
-当前入口与限制见[frontend](../design/frontend.md#原生-query-入口)，协议见
-[Task v10](../reference/protocols/task.md#task-v10-join-分布复用的完整聚合)和
-[ExecutionPlan](../reference/protocols/execution-plan.md)。
+当前分组聚合与分布要求见[算子合同](../design/planning/operators.md)，现行运行交接见[执行计划协议](../reference/protocols/execution-plan.md)。本次历史切片的协议见
+[Task v10](../reference/protocols/task.md#task-v10-join-分布复用的完整聚合)。
 
 ## 目标与最小实现
 

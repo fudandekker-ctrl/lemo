@@ -4,7 +4,7 @@
 
 首次检出后执行 `git lfs pull`，再按[统一准备入口](../docs/testing/runner.md#repository-downloads)操作。准备脚本只读使用这些材料；安装、解包和编译输出仍在 `.deps/`、`build/`，不写回此目录。材料缺失、LFS 指针未展开或摘要不符时停止，不自动下载外网文件。
 
-本地默认使用此目录，也可通过 `prepare_dev.py --downloads-dir /absolute/materials` 或 runner 同名参数选择另一份完整材料。远端 nightly 读取宿主固定目录，源码快照不携带归档；路径和首次放置要求见上述统一入口。
+本地默认使用此目录，也可通过 `prepare_dev.py --downloads-dir /absolute/materials` 或 runner 同名参数选择另一份完整材料。显式指定目录后，缺项会报错，准备入口只读取该目录。远端 nightly 的 `--downloads-dir` 指向远端宿主目录，源码快照不携带归档；路径和首次放置要求见上述统一入口。
 
 日常 native 的 Boost 头文件直接使用清单中的 Boost 1.84.0 源归档，并逐对象校验，不另行在线下载。
 

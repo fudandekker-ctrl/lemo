@@ -24,7 +24,7 @@
 
 只选择 `local_plan`、`native_plan`、`worker_local_plan`，覆盖表达式分类消费者、原生输出 Schema/NULL、融合执行及任务错误发布。没有更改 master 优化规则、线协议和文件布局，不运行全仓或网络/恢复测试。注册预览、命令及日志在本 worktree `runs/worker-native-validation-20261028/`。
 
-配置首次使用默认 PG 路径缺失，随后原目录 pg-portal provenance 与本分支补丁不匹配；改为已存在且匹配的 `/Users/dekker/code/ai/lemo/.deps/pg-test-20261028-91a68f1e`，未修改任何现有安装。Release 构建复用 `/Users/dekker/code/ai/lemo/.deps/duckdb` 固定 2.0.0。
+历史构建先因 PG 安装缺失、随后因 Portal 补丁来源不匹配而受阻，后使用当时匹配的 PG 安装及固定 DuckDB 2.0.0。当前依赖校验与复用入口见[Runner 指南](../testing/runner.md#编译缓存与固定依赖复用)。
 
 新增融合用例覆盖算术→收窄 DECIMAL CAST→非根 SUM→投影，以普通文件作为临时路径，证明不需要 checked Parquet。原“false filter 也必须触发隐藏聚合溢出”断言改为允许原生消除；另保留被消费 SUM 的原生溢出及不发布半成品。新增输出非空、selection 排除底层 NULL 和类型不匹配用例。
 

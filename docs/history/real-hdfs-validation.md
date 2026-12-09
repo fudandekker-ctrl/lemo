@@ -8,4 +8,4 @@
 
 首次观测错误地要求默认关闭的审计日志；改用实际访问日志后驱动通过，引擎未修改。这解释了当前指南为何要求按服务配置选择日志，不以缺少审计日志推断业务失败。
 
-历史报告曾位于忽略的 `runs/hdfs-real-validation/`；本次整理未核验运行目录仍存在。没有 HDFS 写入、Kerberos/TLS、HA、多副本恢复、物理多机或容量证据；也没有据此重新验证当前 NativeQuery/gRPC 制品。当前服务准备与缺失自动化入口见[真实 HDFS 方法](../testing/environments/hdfs.md)。
+历史报告曾位于忽略的 `runs/hdfs-real-validation/`；本次整理未核验运行目录仍存在。没有 HDFS 写入、Kerberos/TLS、HA、多副本恢复、物理多机或容量证据；也没有据此重新验证当前 NativeQuery/gRPC 制品。当前服务准备、可用专项与覆盖限制见[真实 HDFS 方法](../testing/environments/hdfs.md)。

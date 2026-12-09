@@ -5,7 +5,7 @@ description: Use when analyzing lemo performance evidence, identifying measured 
 
 # lemo 性能分析与优化验证
 
-读取当前 checkout 的 [AGENTS.md](../../AGENTS.md)、[测试规则](../../docs/testing/README.md)、[统一入口](../../docs/testing/runner.md)及受影响模块 owner。性能边界遵守[总体设计](../../docs/design/README.md#single-engine-execution-boundary)；静态适配成本与实际收益的区别可参考[原生 I/O 核对](../../docs/reference/aggregation.md#native-io-performance-audit)。本 skill 提供测量和归因方法，不维护第二套 benchmark、固定指标阈值或当前性能基线。
+读取当前 checkout 的 [AGENTS.md](../../AGENTS.md)、[测试规则](../../docs/testing/README.md)、[统一入口](../../docs/testing/runner.md)、[性能计量指南](../../docs/testing/benchmarking.md)及受影响模块 owner。性能边界遵守[总体设计](../../docs/design/README.md#single-engine-execution-boundary)；静态适配成本与实际收益的区别可参考[原生 I/O 核对](../../docs/reference/aggregation.md#native-io-performance-audit)。本 skill 提供测量和归因方法，不维护第二套 benchmark、固定指标阈值或当前性能基线。
 
 ## 确定目标、授权和计时边界
 
@@ -48,7 +48,7 @@ description: Use when analyzing lemo performance evidence, identifying measured 
 
 交付 SQL 性能分析报告时，默认产出可展开的 HTML，按以下顺序组织内容。首屏用一句话给出已测结论及证据边界。
 
-1. **环境与资源。** 记录制品 commit、构建类型、引擎版本、节点与 Worker 拓扑、CPU/内存、线程与 Task 槽位、共享或独占模式，以及相关执行配置和 trace 开关。对照实验明确列出有意改变的条件。
+1. **环境与资源。** 记录参与测量的实际制品身份（可用包回执、构建摘要或 Git 修订定位）、构建类型、引擎版本、节点与 Worker 拓扑、CPU/内存、线程与 Task 槽位、共享或独占模式，以及相关执行配置和 trace 开关。对照实验明确列出有意改变的条件。
 2. **数据与 SQL。** 记录数据集、规模、来源及存储布局，SQL ID 或原文链接、参数和执行轮次、预热口径、结果行数及正确性核对。注明 SQL 墙钟的起止点。
 3. **性能分析与 trace。** 从 SQL 墙钟逐层展开展示 Stage 与 Task，再给出资源证据、主要等待、拖尾影响及尚缺的观测。链接本次原始 trace、资源采样和执行报告。
 

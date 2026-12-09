@@ -12,7 +12,7 @@
 
 adapter 从 analyze/rewrite 后的 Query 导出 NativeQuery，SourceBinding 独立描述来源与写入目标。PG 的 PlannedStmt 是权限、Describe、缓存和 Portal 的外壳，不是后端业务计算计划；PG 与 frontend 不链接 DuckDB。公共传输描述只包含 owned 值，不包含 PG 指针、OID 内存结构、DuckDB 对象或运行句柄。
 
-master 的 builder 将描述构造成 DuckDB QueryNode，交同一 Binder/Planner/Optimizer；随后按[物理计划设计](physical-plan.md)形成分布式方案。前端不按 SQL 形状指定 Stage 数量、Join 算法、聚合分解或 Exchange 复用，物理策略由后端在完整输入域和类型证明下选择。
+master 将受检描述交给生产 C++ Spark 规划链，按[物理计划设计](physical-plan.md)形成分布式方案。DuckDB 负责 Task 内原生计算。前端不按 SQL 形状指定 Stage 数量、Join 算法、聚合分解或 Exchange 复用，物理策略由后端在完整输入域和类型证明下选择。
 
 #### 作用域、字段与关系边界
 
@@ -77,7 +77,7 @@ SELECT 的 Portal 准备直接读取本次 adapter 已生成 owned handle 的固
 
 绑定描述与本次执行版本分开：`get_bindings` 在无缓存种子时通过 `read_context` 取得来源，缓存种子路径复核 PG 映射；首次实际执行由网关刷新来源及写入目标，保持原 Schema 与稳定表身份，master 再校验固定身份。具有固定来源身份的 PG 映射保存 table_id；同名重建须显式刷新映射并重新准备，不能仅凭 Schema 相同自动接管新表。Describe/PortalStart 不提交计算，但不能据此声称所有元信息访问都无 pin 副作用。
 
-PG 的 `Context`/owned plan 和 Portal 运行 Session 只拥有本地对象或远端 Query/游标身份。`lemo_pg_context_free` 不结束 TM 事务；Session 清理的 cancel/close_result/release 也不携带来源事务身份。Query 消费租约只兜底查询与结果清理，不能用来证明来源 pin 已退出。来源保护、当前 resident 保守保留及未来释放职责统一见[读取生命周期](metadata.md#描述版本与读取持有)。
+PG 的 `Context`/owned plan 和 Portal 运行 Session 只拥有本地对象或远端 Query/游标身份。`lemo_pg_context_free` 不结束 TM 事务；Session 清理的 cancel/close_result/release 也不携带来源事务身份。Query 消费租约只兜底查询与结果清理，不能用来证明来源 pin 已退出。来源保护、resident 的持久作用域及退出确认统一见[读取生命周期](metadata.md#描述版本与读取持有)。
 
 绑定失败、断线或 backend 被杀不能作为来源持有已释放的证据；提交结果未知仍按原 Query 身份核对，不通过换请求刷新版本来继续同一次执行。PG 本地事务结束不承担内部/外部来源的文件回收职责。
 
@@ -168,11 +168,11 @@ Session关闭先设置停止围栏，再取消所属的观察/Fetch RPC并唤醒
 
 ### 5.1 内部表 SELECT 与单语句 INSERT
 
-内部表使用已有 Foreign Table 映射及固定读取上下文。入口按注册选择标准 Iceberg 内表的独立服务，或旧自有格式 InternalTableFormat；PG 不理解具体快照编码。INSERT 首期只接受完整有序目标列、精确类型的受支持 SELECT；目标必须注册为内部表，Iceberg 路径还复核内部 Catalog 和受管归属。PG 解析绑定原始 INSERT，检查目标 INSERT 和输入 SELECT 权限；adapter 规划输入 SELECT，保存只含逻辑名称、Schema 和固定版本的目标 binding，目标权限追加到 PlannedStmt 并在实际 Execute 复核。目标 trigger/rule/check constraint、默认/生成列展开、RETURNING、ON CONFLICT、VALUES 和行级修改明确拒绝，不落回 PG Executor/FDW writer。
+内部表使用已有 Foreign Table 映射及固定读取上下文。入口按注册选择标准 Iceberg 内表的独立服务，或旧自有格式 InternalTableFormat；PG 不理解具体快照编码。INSERT 首期只接受完整有序目标列、精确类型的受支持 SELECT；目标必须注册为内部表，Iceberg 路径还复核内部 Catalog 和受管归属。PG 解析绑定原始 INSERT，检查目标 INSERT 和输入 SELECT 权限；adapter 规划输入 SELECT，保存只含逻辑名称、Schema 和固定版本的目标 binding，目标权限追加到 PlannedStmt 并在实际 Execute 复核。目标 trigger/rule/check constraint、默认/生成列展开、RETURNING、ON CONFLICT 和 VALUES 在该 INSERT 路径明确拒绝，不落回 PG Executor/FDW writer。
 
-原生输入 SELECT 已接入相同写入链：输入保留实际计算签名，目标 Schema 独立映射，Worker以Task23表输出组合写出；当前实现及验证范围见[原生 INSERT SELECT](../work-items/native-insert-select.md)。CLI普通SQL公共API已实现，入口切换仍待配置贯通。
+原生输入 SELECT 保留计算签名，目标 Schema 独立映射，Worker 按 [Task 表输出合同](../reference/protocols/task.md#task76受管表候选写入)写出。标准受管内表另有受限 COW DELETE 和 UPDATE，adapter 在其各自入口核对语句形状及权限；操作范围见[内部表指南](../guides/tables/internal.md)。
 
-公共 StatementPlan 包含 NativeQuery 和可选单一 INSERT target。PortalStart/Bind/Describe 只适配并固定输出描述，INSERT 返回 NoData。首次实际 Execute 按当前执行上下文刷新输入及目标版本、检查 Schema，然后提交一次。PG 预先生成独立写入 operation ID，提交后使用 master 返回的查询 ID 观察和取消；首次提交回复丢失不自动重发，仍保留 operation 供事务核对。master 使用入口注入的写入解析/发布回调，执行已有 WriteTable sink、选择有效 Attempt，再交内部 transaction；不在 master 内解释原生事务或链接事务实现。持久回执确认后才返回 INSERT 0 N。append 的并发重试由内部 transaction 承接；PG 校验同一 operation/table ID 及提交版本大于固定目标版本，允许多轮追加后得到更大的 revision。查询输入仍保持固定快照。同一 Portal 重复 Execute 不重复提交，未显式设置操作 ID 时，新的 PREPARE Execute 使用新操作身份。
+公共 StatementPlan 包含 NativeQuery、可选单一目标和对应写入模式的约束。PortalStart/Bind/Describe 只适配并固定输出描述，INSERT 返回 NoData。首次实际 Execute 按当前执行上下文刷新输入及目标版本、检查 Schema，然后提交一次。PG 预先生成独立写入 operation ID，提交后使用 master 返回的查询 ID 观察和取消；首次提交回复丢失不自动重发，仍保留 operation 供事务核对。master 使用入口注入的写入解析/发布回调，执行已有 WriteTable sink、选择有效 Attempt，再交内部 transaction；不在 master 内解释原生事务或链接事务实现。持久回执确认后才返回 INSERT 0 N。append 的并发重试由内部 transaction 承接；PG 校验同一 operation/table ID 及提交版本大于固定目标版本，允许多轮追加后得到更大的 revision。查询输入仍保持固定快照。同一 Portal 重复 Execute 不重复提交，未显式设置操作 ID 时，新的 PREPARE Execute 使用新操作身份。
 
 内部 INSERT 只允许 writable autocommit、READ COMMITTED；显式事务及多语句 Simple Query 批次拒绝，不把 PG COMMIT/ROLLBACK 绑定为内部表事务。普通 EXPLAIN 无副作用；EXPLAIN ANALYZE INSERT 拒绝。业务 Executor 和 CustomScan 计数继续为零。
 

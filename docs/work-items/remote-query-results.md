@@ -1,12 +1,12 @@
 # 查询结果存储的上游适配依据
 
-当前职责与恢复合同见[Master](../design/master.md#result-storage-modes)，调用链和适配边界见[结果存储参考](../reference/result-storage.md)，支持与验证限制见[能力矩阵](../development/capabilities.md)。本页只保留现行适配的固定源码依据和差异。
+当前职责与恢复合同见[Master](../design/master.md#result-storage-modes)，调用链和适配边界见[结果存储参考](../reference/result-storage.md)，支持与验证限制见[能力矩阵](../development/capabilities.md)。本页记录远端查询结果适配的固定源码依据和差异。业务表写入由[受管内表设计](../design/managed-tables.md)维护。
 
 ## 固定源码与采用方式
 
 已核对 Spark v4.0.1 `SparkPlan.executeToIterator`、`executeCollect` 和 `SparkPlanSuite`：分区结果消费与 SQL 计算分离。Spark 默认 SELECT 收集并不等于远端结果存储；本项远端保留是明确的项目需求，不宣称照搬 Spark 的结果落盘机制。
 
-已核对 Hadoop rel/release-3.4.2 `WebHdfsFileSystem.create/rename/delete` 及 `TestWebHdfsFileSystemContract.testDatanodeCreateMissingParameter/testRootDir`：CREATE 的 overwrite 标志、NameNode/DataNode 交接和完成输出流，与路径删除是不同操作；DELETE 的布尔 false 不等于成功删除。实现保留不覆盖、完整写入后发布及明确失败，false 后另核对不存在。没有运行上游测试，不宣称已迁移 HDFS 业务表写入、认证或 HA。
+已核对 Hadoop rel/release-3.4.2 `WebHdfsFileSystem.create/rename/delete` 及 `TestWebHdfsFileSystemContract.testDatanodeCreateMissingParameter/testRootDir`：CREATE 的 overwrite 标志、NameNode/DataNode 交接和完成输出流，与路径删除是不同操作；DELETE 的布尔 false 不等于成功删除。实现保留不覆盖、完整写入后发布及明确失败，false 后另核对不存在。本项核对范围为结果对象的 WebHDFS 发布与删除。业务表写入、认证及 HA 不在这组证据范围内。上游测试未运行。
 
 开源依据为 Spark v4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `TaskResultGetter.scala`、`TaskResultGetterSuite.scala`（有界结果处理、结果丢失/大小失败）及 `ShuffleBlockFetcherIterator.scala`（总在途与单地址限制）。采用有界准入、完成推进和原失败归属；Worker 独立结果上传、租约与未知写入回收是本项目已有合同，不迁移 JVM 线程布局，也不宣称 Spark 使用本项目的保留协议。已阅读上游源码/测试，未执行上游测试。
 

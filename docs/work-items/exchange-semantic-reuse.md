@@ -1,6 +1,6 @@
 # 已有 Exchange 的语义去重
 
-基线 `55517b0`，分支 `codex/exchange-semantic-reuse`。采用已有独立执行与结果发布边界上的生产者输出复用，当前只覆盖已经由物理规划选出的 Exchange；不为任意相同子图新增 shared_materialization 或中性物化 Stage，不做成本选择或不同分布要求合并。
+基线 `55517b0`，分支 `codex/exchange-semantic-reuse`。本文保存早期语义去重切片，现行规则见 [SparkPlan 复用合同](../reference/spark-plan.md#reuse-exchange-and-subquery)。该切片采用已有独立执行与结果发布边界上的生产者输出复用，只覆盖已经由物理规划选出的 Exchange；不为任意相同子图新增 shared_materialization 或中性物化 Stage，不做成本选择或不同分布要求合并。
 
 ## 固定 Spark 调用链与落点
 
@@ -12,7 +12,7 @@
 4. [SparkPlan](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkPlan.scala) 的执行值延迟保存；[ShuffleExchangeExec](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/ShuffleExchangeExec.scala) 复用已有 shuffleDependency/输出读取，[BroadcastExchangeExec](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/BroadcastExchangeExec.scala) 走广播输出。
 5. AQE 的 [AdaptiveSparkPlanExec.createNonResultQueryStages](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/AdaptiveSparkPlanExec.scala) 在 Exchange 分支按 canonicalized 计划查询 stageCache；[QueryStageExec](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/QueryStageExec.scala) 负责对应阶段物化。不是任意子图缓存。
 
-## C++ 对应实现
+## 当时的 C++ 对应实现
 
 - `rdd.cpp` 保留既有同一RDD/相同布局的Exchange身份去重。
 - `relational.cpp` 在来源Schema/快照通过原有校验后，为Dataset附编译期来源身份（表名及固定SourceSnapshot）；`rdd.cpp` 传给RDD。该值不进入Task、执行计划或恢复wire；没有身份的旧入口不做新的跨RDD语义去重。

@@ -1,6 +1,6 @@
 # PG、lemo 与 DuckDB 的类型和数值语义差异
 
-日期：2026-10-26。本文集中记录已观察到的差异、采用方向和待讨论事项；不宣称条目已修复。总体服务职责仍以 [标准设计](../design/README.md) 为准，本文不建立另一套执行架构。
+初次差异审计日期为 2026-10-26。本文记录历史差异、现行适配和仍待决定的迁移事项。总体服务职责仍以 [标准设计](../design/README.md) 为准，本文不建立另一套执行架构。
 
 目标基准已确认：固定DuckDB 2.0.0执行器及已采用的类型和局部计算语义，公共契约稳定表达这些语义，PG准确接入，C++ master保留Spark方向的分布式规划和执行控制。权威职责见[标准设计](../design/README.md#type-computation-contract)，本页维护现有差异、迁移评估与未决问题，不另定义总体架构。下列历史实现不因目标确认自动改变；原始SQL、来源类型和既有比较标准保持，兼容变更逐项评审。
 
@@ -21,11 +21,11 @@
 | `/`、AVG、SUM | 新SQL整数/Decimal除法及AVG结果DOUBLE；整数SUM使用Decimal(38,0)；旧算术助手保留历史推导 | `/`与AVG采用原生结果；整数SUM按下述公开 checked CAST 保留有界兼容例外；旧助手及旧保存计划保持可识别的既有含义 |
 | Decimal/NUMERIC | 上限38；无约束NUMERIC参数有限制；比较可封顶共同宽度并检查CAST，UNION要求精确共同表示 | 与固定原生推导逐入口核对，不将PG无约束NUMERIC冒充有界Decimal；哪些限制解除需真实参数/精度/Describe证据 |
 | PG折叠/CAST | 常量可能先按PG规则折叠或报错；数值CAST和ROUND存在签名相关行为 | 对常量/列/参数建立差分矩阵，选择折叠前规范化或受限准入；ROUND的PG兼容行为迁移须决定，不能只替换Worker函数 |
-| 文本 | text映射Varchar，C collation；LOWER/UPPER采用ASCII，LIKE默认转义、SUBSTRING边界和分配上限有显式补偿 | 逐项与固定DuckDB调用的默认/显式选项核对，决定保留的兼容例外；Unicode、collation、长度和错误变化单列，不把全部补偿一次删除 |
+| 文本 | text映射Varchar，C collation；LOWER/UPPER 采用 DuckDB Unicode 大小写转换，PG 前端要求 C 字符分类，LIKE默认转义、SUBSTRING边界和分配上限有显式补偿 | 逐项与固定DuckDB调用的默认/显式选项核对，决定保留的兼容例外；Unicode、collation、长度和错误变化单列，不把全部补偿一次删除 |
 | NULL/空 | 类型化NULL、独立有效位；空串与NULL分开；有Schema的零行Empty；函数/聚合各有NULL策略 | 明确NULL/空串/空关系/未来空集合矩阵，覆盖三值逻辑、空输入与全NULL、外连接、集合及受保护分支 |
 | 分布式键 | Shuffle使用DuckDB VectorOperations::Hash；注册核对版本/Hash标识；当前已有组合键分发；字段属性传播仍受证明范围限制 | 审计比较/分组/去重/排序与Hash等价域，含NaN、Infinity、正负零、Decimal和NULL；多键/表达式及新类型逐项证明，不把同版本当完整证明 |
 | 聚合与浮点 | 部分SUM/COUNT可合并；统计函数多采用完整组；不同AVG路径及合并次序存在边界 | 逐函数固定状态/合并/空输入和误差条件；是否要求浮点逐位可重复待决定，原精确验收不自动改为容差 |
-| 方言/UDF | PG入口/函数白名单；安全用户SQL函数仍在inline前被拒绝；无通用原生注册或UDAF状态协议 | 内置→安全SQL UDF→静态原生标量→UDAF，按[路线图](../development/roadmap.md#type-semantics-stages)推进；定义权威、替换/撤权、实现摘要和重放先闭环 |
+| 方言/UDF | PG 入口按函数白名单准入，已开放[受控 SQL 表达式函数内联](sql-foundations.md#sql-expression-udf)；通用原生注册及 UDAF 状态协议尚未开放 | 内置→安全SQL UDF→静态原生标量→UDAF，按[路线图](../development/roadmap.md#type-semantics-stages)推进；定义权威、替换/撤权、实现摘要和重放先闭环 |
 
 每个未来切片需给出固定DuckDB源码入口或oracle、当前lemo复现、采用规则/保留例外、影响入口、适配位置、版本迁移及验收用例。支持范围统一见[能力矩阵](../development/capabilities.md)。兼容迁移不能静默改变旧保存计划或既有验收标准。
 

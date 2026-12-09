@@ -2,7 +2,7 @@
 
 ## 范围与状态
 
-初始传输替换基线为 `c15b1ce`；类型化业务接口的实现基线为 `e72d387`。内部网络统一使用 gRPC，包括业务方法、结构化计划/Task/结果/元信息，以及 artifact 文件流；不保留 command/body 或 status/body 信封。PG 客户端、S3/HDFS、表格式本机适配，以及 Task/Attempt、成员、输出选择、事务和恢复权威保持。保存计划、检查点、事务日志和本地 C ABI 的独立格式不是网络消息。
+本文保留迁移时的源码依据及验证范围。初始传输替换基线为 `c15b1ce`；类型化业务接口的实现基线为 `e72d387`。内部网络统一使用 gRPC，包括业务方法、结构化计划/Task/结果/元信息，以及 artifact 文件流；不保留 command/body 或 status/body 信封。PG 客户端、S3/HDFS、表格式本机适配，以及 Task/Attempt、成员、输出选择、事务和恢复权威保持。保存计划、检查点、事务日志和本地 C ABI 的独立格式不是网络消息。
 
 契约唯一维护于[transport](../reference/protocols/transport.md)。旧内部端点不兼容，需要协调升级；不长期保留第二套 transport。
 

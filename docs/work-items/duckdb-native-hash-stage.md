@@ -1,5 +1,7 @@
 # 原生 Hash Exchange 接入现有 Stage
 
+本篇记录早期 Hash Stage 的覆盖证明和测试。当前生产入口及分布式编译见[规划总览](../design/planning.md)和[编译合同](../design/planning/compilation.md)。
+
 2026-10-29。本树基线 `9bdde71`，前置未提交切片见
 [网络片段](duckdb-native-network.md)和[分布需求](duckdb-native-distribution.md)。
 本次授权范围是接入现有 Stage、证明分区覆盖并验证跨分区 Join。

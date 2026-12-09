@@ -23,7 +23,7 @@ PG 已承担的名称/星号展开、未绑定关系和函数查找、View 名�
 
 主干依赖顺序为：绑定表示→LP 身份/作用域适配→完整性与必要语义准备→Optimizer（含统计/CBO）→Planner/SparkPlan→物理属性/执行准备→RDD/Stage/Task→DuckDB；QueryExecution 从第一批起贯穿各阶段及对象/失败生命周期。AQE 闭环依赖真实物化交接，再复用同一 LP 优化、规划和准备入口安装修订，不以 observer 或独立 controller 存在代替。类型/函数/UDF 的非阻塞策略差异留原 owner，不要求先完成全域对齐。当前具体包和状态仍归[路线图](../../development/roadmap.md#spark-framework-migration)，此处不另建完成率清单。
 
-AQE 的不可变约束作用于每个已发布的计划版本和实际执行事实，不要求整个查询始终使用初始 Stage 集或父域。source 重优化产生的新计算和新 Exchange 应沿同一 native lowering 形成下一执行版本，替换尚未启动的后缀；已物化输出身份、已派发 Task 契约及原有 Attempt/输出/恢复权威保持。当前读区间安装要求固定 Stage/父域属于该实现阶段的限制，不是目标架构限制。完整交接与尚未实现边界见[AQE 后继包](../../reference/spark-aqe.md#native-source-replan-graph)。
+AQE 的不可变约束作用于每个已发布的计划版本和实际执行事实，不要求整个查询始终使用初始 Stage 集或父域。source 重优化产生的新计算和新 Exchange 应沿同一 native lowering 形成下一执行版本，替换尚未启动的后缀；已物化输出身份、已派发 Task 契约及原有 Attempt/输出/恢复权威保持。旧读区间修订要求固定 Stage 和父域。普通 Hash 的 Source 候选已接入后缀重编译及安装，合并后的生产接线仍待运行验收。完整交接与剩余输入域见[AQE 后继包](../../reference/spark-aqe.md#native-source-replan-graph)。
 
 ### 首批永久接口与调整顺序
 
@@ -328,7 +328,7 @@ AQE拥有后续计划的策略修订；既有运行时继续拥有Task/Attempt�
 
 | 现有归属 | 目标变化 |
 |---|---|
-| frontend/pg/plan_adapter.c、NativeQuery | 保留权限/作用域出口，映射 owned LP；协议版本化，Describe/执行共用语义绑定 |
+| [PG 适配器](../../../modules/frontend/postgres/src/pg/plan_adapter.c)、NativeQuery | 保留权限/作用域出口，映射 owned LP；协议版本化，Describe/执行共用语义绑定 |
 | plan/、physical_*、typed_execution | 在现有归属增加 LP/表达式；复用 PP 属性、prepare 和校验 |
 | native_planning/query/analysis/physical | 全局 QueryNode→Optimizer→LP 选择退役；收敛为语义绑定和原生 lowering |
 | optimizer/ | owned LP 规则、统计/CBO与策略；迁移已有 Join/Hash/Exchange/runtime-filter 机制 |

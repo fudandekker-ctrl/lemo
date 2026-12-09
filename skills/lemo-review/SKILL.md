@@ -9,7 +9,7 @@ description: Use when reviewing lemo changes, commits, branch diffs, pull reques
 
 ## 锁定审查对象
 
-先区分改动审查与现状审计。改动审查确定用户指定的 PR/revision、commit、base 或未提交范围；分支审查核对 merge base，未提交审查包含 staged、unstaged 与 untracked，并读取相关新文件。不要仅凭文件名或 Last turn 推断完整范围。用户只指定个别文件时遵守边界，并说明必要但未审阅的消费者。
+先区分改动审查与现状审计。改动审查确定用户指定的 PR/revision、commit、base 或未提交范围；分支审查核对 merge base，未提交审查核对范围内的暂存区、工作区和未跟踪文件，并读取相关新增内容。用户指定的范围和当前 Git 状态共同决定审查对象。用户只指定个别文件时遵守边界，并说明必要但未审阅的消费者。
 
 用户明确要求审查现有模块或整个项目时，以当前代码快照、模块/目录及相关消费者界定覆盖范围；范围足够明确就继续，不强求提供 diff。可以报告该范围内的已有缺陷，标明实际审阅和未审区域，不把局部审计外推为整仓没有问题。
 

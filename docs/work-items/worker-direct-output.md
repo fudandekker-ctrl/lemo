@@ -2,7 +2,9 @@
 
 日期：2026-10-23。基线 `265e17d`，分支 `codex/worker-direct-output`。用户授权在独立 worktree 实现 Worker 输入、计算、输出的交接，移除 LocalPlan 的整表中转。标准架构见 [Worker 与 DuckDB](../design/worker.md#5-compute-worker-与-duckdb)。
 
-## 范围与实现
+以下 LocalPlan、空桶文件和写出证据属于该历史切片。现行中间 Shuffle 空桶采用[显式空块合同](../reference/protocols/task.md#task57空-shuffle-块)，文件输出边界按任务类型核对。
+
+## 当时的范围与实现
 
 - 输入：保留 WorkerServer 的固定文件下载/URI、端口映射及 LocalInputBinding；adapter 用固定 Schema 绑定 read_parquet。不重新引入逐行输入预检，不新增网络流式 Reader。
 - 计算：保留 LocalPlan → DuckDB 原生 LogicalPlanStatement → PendingQuery → DataChunk；每 Worker 共享实例，任务独立连接；多输出仍分别执行计划根。
@@ -29,7 +31,7 @@
 
 记录见 [机器可读验证](worker-direct-output-validation.json)，原始日志位于本 worktree 的 `runs/final-ctest.log` / `final-ctest.xml`、`preflight-focused.log`、`worker-node-recheck.log`，制品摘要位于 `runs/final-input-sha256.json`。未修改独立元信息服务制品，不另跑其无关独立回归。代码已本地提交，未合并、未推送；spill 监测测试修复单独保存为 `43a0880`，直接输出功能作为独立提交保存。
 
-## 同口径局部实验
+## 历史局部实验
 
 手动目标 `output_benchmark` 不属于 CTest，不增加正常回归耗时：
 

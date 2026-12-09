@@ -16,7 +16,7 @@ RPC 追踪源码核对：2026-11-03。本文说明当前查询、Worker 和 AQE 
 
 ## DuckDB 初始化的独立计量
 
-`LEMO_INIT_DUCKDB_ROOT=/已校验的固定依赖目录 python3 scripts/run_tests.py --tests duckdb_initialization` 只编译并运行独立 C++ 小程序，不构建 lemo、不启动集群；先用同一选择执行 `--list`。依赖只读且核对既有来源摘要。普通 `DuckDB(nullptr, &config)` 与 `DuckDB::CreateEmpty(&config)` 使用同一库和配置，分别测默认配置及关闭外部访问/扩展自动加载与安装的规划限制配置；保留其他默认选项。每种配置各测十对、逐对交换顺序，不另做预热，保留首样本与全部原始值。计时拆为配置、实例及 Connection 创建，查询可用性检查和销毁不计入；不按耗时设通过阈值。报告仅证明当前平台的局部初始化开销，不等同完整规划、异常路径或生产性能验收。该入口须按名称显式选择，不随默认回归执行。
+`LEMO_INIT_DUCKDB_ROOT=/已校验的固定依赖目录 python3 scripts/run_tests.py --tests duckdb_initialization` 只编译并运行独立 C++ 小程序，不构建 lemo、不启动集群。可用同一选择加 `--list` 预览。依赖只读且核对既有来源摘要。普通 `DuckDB(nullptr, &config)` 与 `DuckDB::CreateEmpty(&config)` 使用同一库和配置，分别测默认配置及关闭外部访问/扩展自动加载与安装的规划限制配置；保留其他默认选项。每种配置各测十对、逐对交换顺序，不另做预热，保留首样本与全部原始值。计时拆为配置、实例及 Connection 创建，查询可用性检查和销毁不计入；不按耗时设通过阈值。报告仅证明当前平台的局部初始化开销，不等同完整规划、异常路径或生产性能验收。该入口须按名称显式选择，不随默认回归执行。
 
 ## 跨机调度计量
 
@@ -50,11 +50,11 @@ PG session 使用 `SET trace = on` 为后续查询开启追踪，`SET trace = of
 
 统一 gRPC 拦截器为每次调用记录 CLIENT / SERVER span，包括方法、trace ID、span ID、parent span ID、进程实例身份、墙钟/单调时钟开始时间、单调时钟持续时间及 gRPC 终态。上下文使用 W3C `traceparent` 的 `00`、采集标志 `01` 子集，通过 metadata 传递；客户端仅在当前上下文决定采集时新建或派生 trace；服务端只接受合法且带 `01` 采集位的父上下文，无 metadata 或非法值按关闭处理。它不读取 SQL 或业务正文，也不改变业务消息、deadline、重试或错误分类。
 
-同步调用和 callback 调用在最终状态接收时结束客户端 span；流式 Download 记录整条流，不逐 chunk 记录。服务端从接收 metadata 到调用生命周期释放，包含已有派发队列等待；发送状态与客户端观测可能不同，服务端结束不证明客户端收到响应。调用销毁但没有观察到最终状态时记录 UNKNOWN 和 `status_observed=0`，不猜测成功或取消；同步流异常退出未调用 Finish 也会关闭本地 span。进程内规划、AQE、Task 执行、输入准备和 publication 均视作黑盒。
+同步调用和 callback 调用在最终状态接收时结束客户端 span；流式 Download 记录整条流，不逐 chunk 记录。服务端从接收 metadata 到调用生命周期释放，包含已有派发队列等待；发送状态与客户端观测可能不同，服务端结束不证明客户端收到响应。调用销毁但没有观察到最终状态时记录 UNKNOWN 和 `status_observed=0`，不猜测成功或取消；同步流异常退出未调用 Finish 也会关闭本地 span。RPC span 只量到调用边界。要区分进程内规划、AQE、输入准备、Task 执行与发布，使用下文各阶段的附加事件。
 
 异步 Task 在接纳时保存提交 RPC 的服务端上下文，完成/失败/取消状态沿现有 `TaskStatusUpdates` 通知。每项更新可附带 `trace_parent`，与 Task/Attempt 身份一起形成 `rpc_task_link`；一批通知可以关联多个查询。通知有自己的 span，不能复用提交 span ID。混合开/关查询的一批通知从已采样项选择父上下文，只为有合法提交 trace 的项建立关联；未采样项不因同批其他查询被采集。上下文缺失、非法或记录丢失不影响状态验收、去重、确认和恢复。同一 master 进程可用 `begin_steady_ns` 计算提交到通知的间隔；该本地时间差包含排队、执行及通知传输，不等同 Worker 纯执行时间。
 
-`rpc_span` 和 `rpc_task_link` 复用现有有界异步运行日志出口，无专用 trace 目录、明细文件、额外计时 RPC 或文件汇总脚本。队列拒收/写入失败通过既有 logging status 计数观察；强杀或日志丢失可能使 trace 不完整。日志接入方按 ID 关联；不承诺自动全局汇总或跨主机时钟同步。持续时间由各进程单调时钟测量，不能跨主机时间戳相减推导精确网络耗时。
+`rpc_span` 和 `rpc_task_link` 复用现有有界异步运行日志出口。常驻服务在运行日志中输出事件，选定 SQL trace 的 runner 按[专项约定](runner.md#选定-sql-的-rpc-trace-诊断)另行采集并生成报告。队列拒收/写入失败通过既有 logging status 计数观察；强杀或日志丢失可能使 trace 不完整。日志接入方按 ID 关联；不承诺自动全局汇总或跨主机时钟同步。持续时间由各进程单调时钟测量，不能跨主机时间戳相减推导精确网络耗时。
 
 实现对照固定 gRPC 1.76.0（`f5ffb68d8a2fd603dff16287e90a4ac571e1fec6`）的 `support/interceptor.h`、`support/client_interceptor.h`、`support/server_interceptor.h`、`src/cpp/client/client_interceptor.cc`、`support/sync_stream.h`、`examples/cpp/interceptors/server.cc` 及客户端 interceptor end-to-end 测试；采用 metadata/状态生命周期观察及原请求继续执行，未采用缓存/hijack。OpenTelemetry C++ v1.23.0 的 [gRPC 客户端](https://github.com/open-telemetry/opentelemetry-cpp/blob/v1.23.0/examples/grpc/client.cc)和[服务端](https://github.com/open-telemetry/opentelemetry-cpp/blob/v1.23.0/examples/grpc/server.cc)用于核对 CLIENT/SERVER、父子上下文和 metadata 传递。保留 C++17 和现有日志设施，不引入 OpenTelemetry SDK、Collector、采样系统或内部阶段埋点；未运行上游回归。
 
@@ -118,7 +118,7 @@ python3 scripts/run_tests.py --tests shuffle_materialization --jobs 1 --build-jo
 
 `scheduler_scale`使用真实TaskSchedulerImpl、FIFO、ClusterRegistry和NetworkSchedulerBackend，轻量NetworkServer测试端只解码请求并返回合成结果。默认在本机执行64/512任务、1/8查询；不运行DuckDB、传输结果文件或验证SQL数据面。它验证选中数和清理后的预留均正确，并记录任务吞吐、从各Query提交到选中的p50/p95、进程CPU、进程累计峰值RSS及控制步骤数。延迟包含积压等待，吞吐不包含最终关闭清理；CPU同样截止全部选中，RSS峰值可能来自前一组，不可当作单组增量内存。
 
-统一入口先执行`python3 scripts/run_tests.py --list --tests scheduler_scale`，再按runner指南选择准备和运行参数。默认运行是自包含检查，不能当作跨机器成绩。跨机模式通过`LEMO_SCHEDULER_SCALE_ENDPOINT`指定**本次独占测试端**，`LEMO_SCHEDULER_SCALE_REPORT`指定新的JSONL结果路径；固定执行1024/10000任务、1/8查询、各3轮。不能指向生产Worker：测试端使用专有合成输出，没有真实SQL结果。
+通过统一 runner 选择准备和运行参数，可用 `python3 scripts/run_tests.py --list --tests scheduler_scale` 预览。默认运行是自包含检查，不能当作跨机器成绩。跨机模式通过`LEMO_SCHEDULER_SCALE_ENDPOINT`指定**本次独占测试端**，`LEMO_SCHEDULER_SCALE_REPORT`指定新的JSONL结果路径；固定执行1024/10000任务、1/8查询、各3轮。不能指向生产Worker：测试端使用专有合成输出，没有真实SQL结果。
 
 专用端由已通过runner构建的`scheduler_scale_test --fixture-worker HOST:PORT NEW_DIRECTORY`启动，按隔离部署规则设置容器CPU/内存/PID限制，只读挂载匹配制品及依赖，使用独立目录和端口。停止只针对本次拥有的进程或容器，保留结果和环境记录。使用远端模式运行测试仍经`python3 scripts/run_tests.py --tests scheduler_scale`，不直接执行benchmark分支绕过runner。
 
@@ -140,7 +140,7 @@ python3 scripts/run_tests.py --tests shuffle_materialization --jobs 1 --build-jo
 
 ### 选配 Parquet 内部计时制品
 
-`--duckdb-parquet-diagnostics` 可用于 `prepare_dev.py`、runner 的本地准备/检查及内置 nightly 独立准备、选定 SQL trace。远端准备使用 `--nightly --prepare-only --duckdb-parquet-diagnostics`，随后以同一选项进行 `--tpcds-trace 72 --check-only` 和执行。该制品从固定 DuckDB 2.0.0 源归档应用[普通制品的基础补丁](runner.md#固定-duckdb--httpfs-取消适配)，再叠加 Parquet 观测和 Shuffle 写入选项补丁，独立保存原始归档、补丁/配方及实际库摘要；不改共享依赖，不与普通制品混用。内部日志仅在 `LEMO_QUERY_TRACE_ENABLED=1` 开启，不改变压缩参数、行组阈值、回调或执行顺序。
+`--duckdb-parquet-diagnostics` 可用于本地准备及远端选定 SQL trace。远端构建、安装和执行参数见 [runner 的三阶段说明](runner.md#跨-stage-多跳过滤对照)。该制品从固定 DuckDB 2.0.0 源归档应用[普通制品的基础补丁](runner.md#固定-duckdb--httpfs-取消适配)，再叠加 Parquet 观测和 Shuffle 写入选项补丁，独立保存已打补丁头文件、配方及实际库摘要。内部计时在 `LEMO_QUERY_TRACE_ENABLED=1` 时开启，观测本身沿用原压缩参数、行组阈值、回调和执行顺序。
 
 每个完整 Parquet 文件的 `parquet_internal_timing` 以 `output_path` 关联 Task/Attempt/端口/桶：`buffer_ns` 为原生 ColumnDataCollection 追加（包含其分配/复制及可能的内部等待，不是纯 memcpy）；`prepare_ns` 为 PrepareRowGroup 的扫描、类型转换、统计、编码及压缩，`prepare_cpu_ns` 为同线程 CPU；`compress_ns` 为其内部 CompressPage（含压缩输出分配），已嵌套，不能重复相加。`flush_ns` 为 FlushRowGroup 的写出交接，`flush_lock_ns` 只计其显式锁获取，不代表所有队列/调度等待。CPU 与墙钟差额不直接等同锁等待。固定源码读取了 ParquetWriteSink/Combine/Finalize、PrepareRowGroup/FlushRowGroup/Flush、CompressPage；未运行 DuckDB 上游测试，不声称迁移新机制。
 

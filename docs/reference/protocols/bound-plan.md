@@ -6,9 +6,9 @@
 
 | 值 | 内容 | 不包含 |
 |---|---|---|
-| NativeQuery | owned 查询作用域、关系/字段身份、表达式、参数及结果 Schema；交固定 DuckDB Binder/Planner/Optimizer | 历史算子图、旧线性 Scan/Project 树、Worker 运行状态 |
+| NativeQuery | owned 查询作用域、关系/字段身份、表达式、参数及结果 Schema；由生产编译入口转换为 Catalyst LP，沿用 DuckDB 的原生计算语义绑定 | 历史算子图、旧线性 Scan/Project 树、Worker 运行状态 |
 | SourceBinding | 来源名称、Schema、可选固定 SourceSnapshot | 可执行查询、物理文件清单、优化或调度决策 |
-| StatementPlan | 一个 NativeQuery 及单个可选 SourceBinding INSERT 目标 | 嵌套 INSERT、PG 本地执行授权 |
+| StatementPlan | 一个 NativeQuery、单个可选目标 SourceBinding，以及相应写入模式的约束 | 嵌套写入、PG 本地执行授权、事务提交权威 |
 
 实现入口为 [NativeQuery](../../../modules/query/plan/include/lemo/plan/native_query.hpp)、[来源绑定](../../../modules/query/plan/include/lemo/plan/source_binding.hpp)和 [Statement](../../../modules/query/plan/include/lemo/plan/statement.hpp)。权限和来源刷新由 [frontend–master](frontend-master.md)合同维护。
 
@@ -193,17 +193,27 @@ PG 权限检查、RLS/security barrier 拒绝保持原合同。双方仍要求�
 
 ## 来源元数据编码
 
-SourceBinding 的文本 magic 为 `LEMO_SOURCE_BINDING 1`，顺序携带引用来源名、Schema 字段数、各字段 ID/名称/类型/precision/scale/NULL 性，以及可选 table_id、catalog_revision、metadata_uri、snapshot_id。名称、Schema 和快照使用来源描述校验；解码最多 10000 字段，文本预算 512 KiB，拒绝 NUL、截断和尾随内容。
+SourceBinding 的文本 magic 为 `LEMO_SOURCE_BINDING 1`，顺序携带引用来源名、Schema 字段数、各字段 ID/名称/类型/precision/scale/NULL 性，以及快照存在标记 `0|1`。标记为 `1` 时紧跟 `table_id`、`catalog_revision`、`metadata_uri` 和 `snapshot_id`。名称、Schema 和快照使用来源描述校验；解码最多 10000 字段，文本预算 512 KiB，拒绝 NUL、截断和尾随内容。
 
-网络使用独立 `SourceBinding` 消息。来源固定身份不等于物理文件绑定；master 按固定 Schema/快照解析实际输入，重试不追随 latest。来源与 INSERT 目标的元数据读者不制造查询树。
+网络使用独立 `SourceBinding` 消息。来源固定身份不等于物理文件绑定；master 按固定 Schema/快照解析实际输入，重试不追随 latest。读取来源或 INSERT 目标的元数据与编译查询分别交接。
 
 ## Statement 编码
 
-SELECT 直接使用 NativeQuery 编码。INSERT 使用 `LEMO_STATEMENT 2 INSERT "NATIVE_QUERY" "SOURCE_BINDING"`，整体不超过 512 KiB。输入结果宽度/类型必须匹配目标 Schema，目标须有有效固定快照。旧 Statement v1 不再受支持。
+SELECT 直接使用 NativeQuery 编码。带目标的语句使用 `LEMO_STATEMENT VERSION COMMAND "NATIVE_QUERY" "SOURCE_BINDING"`，整体不超过 512 KiB，随后按版本编码附加字段。
+
+| 版本与命令 | 附加字段 |
+|---|---|
+| 2 INSERT | 无，用于追加 |
+| 3 INSERT | 非空整数分区值列表 |
+| 4 DELETE / 5 UPDATE | 等值谓词的字段 ID 和整数值 |
+| 6 REWRITE / 7 REWRITE | 固定文件列表；v7 在文件数之前携带分区值 |
+| 8 INSERT | 表示类型化覆盖范围的 NativeQuery |
+
+目标须有有效固定快照。编解码均应用模式专用的目标、输入 Schema 和字段校验。完整准入以 [Statement 编解码器](../../../modules/query/plan/src/statement.cpp)为准；其文本版本与 [SubmitWritePlan 请求版本](frontend-master.md#计划提交与固定来源)分别校验。
 
 ## 测试隔离
 
-旧 BoundPlan、测试兼容库和历史 NativeQuery 布局 均已删除。有价值的单表、Join、聚合、排序、来源身份及错误边界测试直接构造当前查询块或 PG 查询块 ABI，调用生产校验、编解码与 master 编译器；不存在测试专用旧查询执行路径。
+旧 BoundPlan、测试兼容库和历史 NativeQuery 布局均已删除。有价值的单表、Join、聚合、排序、来源身份及错误边界测试直接构造当前查询块或 PG 查询块 ABI，调用生产校验、编解码与 master 编译器；不存在测试专用旧查询执行路径。
 
 ### 零列关系输出
 

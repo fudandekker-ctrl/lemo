@@ -2,6 +2,8 @@
 
 日期：2026-10-26。基线`d91bb87`；DuckDB1.4.3、PG17.4。标准见[类型契约](../design/README.md#type-computation-contract)。公共类型从14种增加到19种。
 
+本文保留接入当时的类型数量、LocalPlan 版本和验证。现行公共类型与格式边界见[类型设计](../design/types.md)，当前任务能力门禁见[Task 协议](../reference/protocols/task.md)。
+
 ## 实现
 
 LocalPlan v44追加TinyInt（14）、UTinyInt（15）、USmallInt（16）、UInteger（17）、UBigInt（18）；precision/scale为0，NULL独立。输入/输出/嵌套表达式最低v44，旧编码不变；Catalog、来源Parquet发现、原生Worker/Writer、ResultStream、保存计划名称及master片段版本传递均接通。Iceberg写桥与Hudi dispatch明确拒绝新增类型，不宣称外部格式业务链路完成。

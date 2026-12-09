@@ -5,7 +5,7 @@ description: Use when investigating lemo errors, incorrect results, hangs, timeo
 
 # lemo 故障定位
 
-读取当前 checkout 的 [AGENTS.md](../../AGENTS.md)、[模块归属](../../docs/reference/modules.md)及故障相关 owner。部署与查询状态查[集群指南](../../docs/guides/deployment/cluster.md)，查询失败与诊断资料查[恢复指南](../../docs/guides/recovery.md)。历史记录只提供假设、取证入口与反例，不证明当前根因、能力或操作授权；不把其他项目的 JVM/线程模型套入 lemo。
+读取当前 checkout 的 [AGENTS.md](../../AGENTS.md)、[模块归属](../../docs/reference/modules.md)及故障相关 owner。部署与查询状态查[集群指南](../../docs/guides/deployment/cluster.md)，查询失败与诊断资料查[恢复指南](../../docs/guides/recovery.md)和[运行观测参考](../../docs/reference/runtime-observability.md)。历史记录只提供假设、取证入口与反例，不证明当前根因、能力或操作授权；不把其他项目的 JVM/线程模型套入 lemo。
 
 ## 先固定现场与范围
 
@@ -17,7 +17,7 @@ description: Use when investigating lemo errors, incorrect results, hangs, timeo
 
 ## 定位阶段，再验证原因
 
-先确定实际到达的边界：准备/来源校验、配置/编译/链接、绑定/规划/必要准备、调度/资源接纳、Worker 局部执行、Shuffle、输出发布、结果消费或表提交、清理及夹具观测。阶段和原因分开：发生在编译阶段也可能是产品源码错误，runner 的 environment-failure 标签本身不能把编译错误判成机器问题。测试未启动不能称产品测试失败，但应继续辨别环境输入、工具实现与编译源码责任。
+先确定实际到达的边界：准备/来源校验、配置/编译/链接、绑定/规划/必要准备、调度/资源接纳、Worker 局部执行、Shuffle、输出发布、结果消费或表提交、清理及夹具观测。阶段和原因分开：发生在编译阶段也可能是产品源码错误，runner 报告为 `environment-failure` 时，结合对应阶段、命令日志和首个具体错误定位，区分依赖或工具链问题与产品源码编译错误。测试未启动不能称产品测试失败，但应继续辨别环境输入、工具实现与编译源码责任。
 
 沿当前生产调用链及测试宿主追踪错误产生、传播和包装位置，找最早有因果解释力的证据，不把最后一条日志或时间最早的消息直接认定根因。原始异常、传播症状、清理/诊断失败可以并存；次生错误不应覆盖原始错误，也不能因此忽略真实清理缺陷。
 

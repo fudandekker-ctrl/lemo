@@ -1,6 +1,6 @@
 # 统一元信息描述与内部 Iceberg 提供者
 
-日期：2026-10-23。代码基线：`265e17d`；worktree：metadata-discussion。
+2026-10-23，基线 `265e17d`。本文记录对象描述的第一段接入。当前管理、固定读取和写入事务使用[元信息服务协议](../reference/metadata-service.md)。
 
 ## 范围与兼容决定
 

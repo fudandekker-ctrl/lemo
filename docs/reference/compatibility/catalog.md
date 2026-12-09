@@ -23,11 +23,11 @@ SQLite 写事务使用 `BEGIN IMMEDIATE`，在同一事务内检查当前版本�
 
 ## 验证与后续
 
-构建依赖系统 SQLite 开发库（CMake `find_package(SQLite3)`），当前环境为 3.39.5。运行 `ctest --test-dir build -R '^catalog$' --output-on-failure`。
+构建通过 CMake 的 `find_package(SQLite3)` 查找 SQLite 开发库。测试选择和运行入口见[测试运行器](../../testing/runner.md)。
 
-测试覆盖创建、稳定身份、Schema 历史、固定版本读取、提交幂等、旧请求重试、错误请求 ID 复用、两个线程独立连接竞争、冲突无记录、全新子进程重新打开并提交。它不等同于故障注入或电源故障测试。
+`catalog` 测试覆盖创建、稳定身份、Schema 历史、固定版本读取、提交幂等、旧请求重试、错误请求 ID 复用、两个线程独立连接竞争、冲突无记录，以及全新子进程重新打开并提交。该测试未覆盖故障注入或断电。
 
-FileIO/TableFormat/ScanPlanner 已提供本地 Iceberg 读取适配和计划快照记录；已接入 S3 Worker 直读；空快照和读取中 Worker 失败恢复已纳入阶段验证。查询可通过 Catalog 固定真实 Iceberg 快照和文件列表，仍由 Coordinator 转发本地数据；S3 对象已支持 Worker 直接读取，见 s3.md。多表一致快照、Schema 演进、删除/重命名、快照回收与多实例服务均未实现。
+旧 Catalog 读取适配及固定版本的扫描规划见[扫描计划](../scan-planning.md)。标准 Iceberg 内表的能力由[受管内表设计](../../design/managed-tables.md)维护。
 
 ## 独立服务与客户端
 

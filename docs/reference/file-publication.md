@@ -27,13 +27,14 @@
 
 `fingerprint_local_file` 使用有界缓冲计算 SHA-256，拒绝符号链接和非普通文件，并检查读前/读后的大小、inode 与修改时间等状态。摘要不能防御核验后的外部改写，也不能单独证明对象归属；调用方仍须持有可信、稳定的目录或不可变对象身份。现行接口由 storage 拥有，不随旧恢复链退役。
 
-## 本地引用遍历与封存
+<a id="本地引用遍历与封存"></a>
+## Iceberg 引用遍历与封存
 
 `collect_iceberg_references(metadata_uri, table_id, extensions, io)`从目标元信息开始，遍历所有snapshot的manifest list、每个manifest的全部data_file.file_path，以及statistics/partition-statistics对象，并递归读取metadata-log中的旧元信息。返回规范化、去重、排序的规范URI集合。包括所有历史快照和manifest条目，保守保留已删除条目的文件引用；不会仅收集当前可见数据。统计/数据文件作为引用叶子登记，不要求其仍存在，也不据此证明数据完整性。
 
-元信息或Avro不可读取、非v2、UUID不符、重复JSON键、引用数组错误、缺失路径或refs指向不存在的snapshot时失败。限制1万唯一对象、1 MiB URI字节、10万条遍历边及64 MiB累计metadata JSON；重复历史对象只展开一次。当前只处理本地v2已知格式引用，不承诺识别非标准扩展字段里的外部对象或远程对象存储。
+元信息或 Avro 不可读取、非 v2、UUID 不符、重复 JSON 键、引用数组错误、缺失路径或 refs 指向不存在的 snapshot 时失败。限制 1 万唯一对象、1 MiB URI 字节、10 万条遍历边及 64 MiB 累计 metadata JSON；重复历史对象只展开一次。遍历限于 Iceberg v2 已知引用字段，每个引用均由所选 FileIO 校验和规范化。
 
-旧 Catalog 历史版本仍可通过 `catalog-backfill-references` 按原合同回填；完整闭包校验、seal、提交和回收围栏继续由 Catalog 维护。旧恢复入口退出不改变已提交快照或对象的引用保护。
+旧 Catalog 历史版本可通过 `catalog-backfill-references CATALOG TABLE REVISION EXTENSIONS` 回填。`CATALOG` 为旧 Catalog 服务地址，`REVISION` 必须为正整数。命令按该修订的 metadata URI 选择 LocalFileIO、S3FileIO 或 HdfsFileIO，完整遍历完成后才提交引用集合。完整闭包校验、seal、提交和回收围栏由 Catalog 维护。
 
 ## 选中 Attempt 的文件交接
 

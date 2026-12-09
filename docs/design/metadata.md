@@ -157,7 +157,7 @@ Hudi、远程 Catalog 和只读外部目录的保护与 cleaner 约束按其原�
 <a id="已实现的首期目录管理契约与目标差距"></a>
 ### 目录管理契约
 
-统一描述与内部提供者的本段实现、v1/v2 兼容及旧数据处理见[元信息服务](../reference/metadata-service.md)。目录管理遵守以下契约，具体实现范围不由对象模型推断；当前已接入本地外部 Iceberg/Hudi 的只读目录发现与描述，见[外部目录实现](../guides/tables/external-catalog.md)；HMS/REST/远端来源、外部固定读取执行、分区执行及完整 DDL 仍未实现。Catalog 与 TM 同进程，权威状态仍分别归属。受管表的格式、分区和 Schema 准入归[受管内表设计](managed-tables.md)；Catalog 提供目录、命名空间的创建/列举/描述，命名空间属性整体替换及空命名空间删除，表创建/发现/描述/存在性查询。Catalog 改名与卸载维持受限管理。配置描述返回固定类型、管理标志、配置版本和 warehouse；不开放任意连接器配置。
+类型化接口及旧数据处理见[元信息服务](../reference/metadata-service.md)。本地外部 Iceberg/Hudi 连接器当前提供只读目录发现与描述，具体范围见[外部目录实现](../guides/tables/external-catalog.md)。Catalog 与 TM 同进程，权威状态仍分别归属。受管表的格式、分区和 Schema 准入归[受管内表设计](managed-tables.md)；Catalog 提供目录、命名空间的创建/列举/描述，命名空间属性整体替换及空命名空间删除，表创建/发现/描述/存在性查询。Catalog 改名与卸载维持受限管理。配置描述返回固定类型、管理标志、配置版本和 warehouse；不开放任意连接器配置。
 
 名称由 Catalog、单层 Namespace、Table 三段组成，服务端使用结构化名称；大小写敏感，不做隐式折叠。客户端允许一至三段名称，一段使用显式默认 Catalog/Namespace，两段使用默认 Catalog，默认值为 local/default。各段采用现有 ASCII 字母、数字、下划线、连字符规则，长度 1—128；不支持带点或 SQL 引号标识符。PG 的标识符解析仍归 PG。创建表是否自动创建 Namespace 由管理接口明确规定。
 
@@ -167,7 +167,7 @@ Hudi、远程 Catalog 和只读外部目录的保护与 cleaner 约束按其原�
 
 索引构建方式对照 Doris `96abadcc8fd3887847b45ee3858e5e8e62907af8` 的 [CatalogMgr.gsonPostProcess](https://github.com/apache/doris/blob/96abadcc8fd3887847b45ee3858e5e8e62907af8/fe/fe-core/src/main/java/org/apache/doris/datasource/CatalogMgr.java) 及同版本 `CatalogMgrTest.testCatalogMgrPersist`：先构建两张临时索引，再替换 ID/名称映射；本项目使用 SQLite 与既有 operation 回执，并为提交后的重载失败增加缓存有效性检查，不移植 FE/Gson 或其恢复体系。`metadata_runtime` 的测试数据库以受控 SQLite 查询错误覆盖首行前/部分读取失败、无效缓存拒绝、原回执重放、身份保持及重启，并通过真实 Metadata RPC 核对 Unknown/IO/Conflict 与恢复行为；上游测试未执行。
 
-表描述返回稳定 table ID、完整名称、格式、所有权、Schema/字段 ID、Schema ID、Catalog revision、snapshot ID、元信息位置和表位置；不扫描 manifest/数据文件，不建立读取 pin。它是观察接口，不能替代 TM 只读事务的固定读取契约。首期仅返回已支持的自有 Iceberg 表，所有权不从任意数据源类型推导。外部表注册、表改名、除新增可空列以外的 Schema 演进、跨 PG 实例映射同步、其他 SQL DDL 和 HA 留待后续；内部表快照过期与 GC 见上述持久维护合同。
+表描述返回稳定 table ID、完整名称、格式、所有权、Schema/字段 ID、Schema ID、Catalog revision、snapshot ID、元信息位置和表位置；不扫描 manifest/数据文件，不建立读取 pin。它是观察接口，不能替代 TM 只读事务的固定读取契约。表描述可来自受管表或已挂接的外部连接器，管理归属由来源及其能力声明确定。当前受管表的 DDL、Schema 演进与维护入口见[内表指南](../guides/tables/internal.md)。
 
 #### 持久视图元数据发布
 
@@ -218,6 +218,6 @@ Hudi描述将同一RPC取消检查传入既有20ms进程等待循环；启动前
 
 ### 外部事务表与既有实现
 
-第三方 Iceberg 来源保留其 Catalog、快照及提交权威；外部 provider 当前只开放本地 Hadoop 表发现与描述，不能通过受管内表注册取得远端写入权。独立服务自己的受管 Iceberg 表属于内表，与第三方来源分开。既有其他 Iceberg 读写适配按原入口保留，不能据此声明任意远程 Catalog 已支持；外部目录范围见[连接器指南](../guides/tables/external-catalog.md)。
+第三方 Iceberg 来源保留其 Catalog、快照及提交权威；外部 Iceberg provider 当前只开放本地 Hadoop 表发现与描述，不能通过受管内表注册取得远端写入权。独立服务自己的受管 Iceberg 表属于内表，与第三方来源分开。既有其他 Iceberg 读写适配按原入口保留，不能据此声明任意远程 Catalog 已支持；外部目录范围见[连接器指南](../guides/tables/external-catalog.md)。
 
-Hudi 适配使用原生 Writer、索引、timeline、marker/finalize 与恢复；当前 COW CLI 同机共享目录的 Worker 写入和统一提交原型保留。普通文件来源走无事务路径。它们的具体限制见[外部表原型](../guides/tables/open-tables.md)，不能从设计推导 MOR、多机或任意外部并发写入已实现。
+Hudi 适配保留原生 Writer、timeline 和操作恢复 API。当前可用的管理命令、读取记录及历史分布式原型边界见[Hudi 指南](../guides/tables/open-tables.md)。普通文件来源走无事务路径。它们的具体限制见[外部表原型](../guides/tables/open-tables.md)，不能从设计推导 MOR、多机或任意外部并发写入已实现。

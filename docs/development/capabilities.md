@@ -16,7 +16,7 @@
 
 ### HDFS SELECT 结果生命周期
 
-PG/RemotePartitions 成功结果已接入默认 8 小时保留、Master/Worker 稳定根重启后重开及到期清理；消费关闭不提前删除，读者租约、失败候选、删除重试和额度分别维护。元信息恢复不重跑 SQL。范围不包含 S3/local、显式 LocalFile 调试交付、HA、根盘丢失或旧 PG 游标恢复；配置与容量见[部署指南](../guides/deployment/cluster.md#local--cluster-存储模式)，发布、取消与恢复细节见[结果存储参考](../reference/result-storage.md)。
+启用 HDFS cluster 结果存储时，已完成持久归档的 PG/RemotePartitions SELECT 结果默认保留 8 小时。重启时须保留原 Master 和 Worker 的服务根、Worker 身份及同一 HDFS 前缀。Worker 重新注册后，可在保留期内按原 Query ID 从头打开结果。到期清理、读者租约、失败候选及删除重试各有独立的生命周期。范围不包含 S3/local、显式 LocalFile 调试交付、HA、根盘丢失或旧 PG 游标恢复；配置与容量见[部署指南](../guides/deployment/cluster.md#local--cluster-存储模式)，发布、取消与恢复细节见[结果存储参考](../reference/result-storage.md)。
 
 ### 物理实现与组合
 

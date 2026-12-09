@@ -34,7 +34,7 @@
 
 元信息 JSON 先读为固定字节，再在临时目录解析；只使用其中的 current-snapshot-id，不枚举目录或读取 latest/version-hint。无 current-snapshot-id 且历史列表为空时按新建空表处理；有历史却缺失当前指针仍拒绝。校验表 UUID、Schema 字段 ID、名字、类型和 required 与 Catalog 一致。扫描结果持有 Catalog 修订号、Iceberg snapshot ID、元信息 URI 和选定文件列表。绑定复制该定义，物理计划保存 source_snapshot，执行及重用计划不再加载最新目录。
 
-常驻入口使用 `--catalog HOST:PORT --catalog-table orders=TABLE --extensions DIR`，可与 `--shared-table name=file` 共存，但同名注册拒绝。元信息和数据可使用绝对本地路径、file:///、S3 或 HDFS URI；原文件须遵守不可变对象约定。读取固定元信息不替代快照保留租约；外部删除/改写可能使运行失败或破坏快照语义。快照过期与未提交孤儿回收分别处理。本地文件、S3 和 HDFS 数据由 Worker 直接读取，配置与验证见[S3 指南](../guides/storage/s3.md)。
+旧 Catalog 适配通过 `lemo master` 的 `--master-legacy-catalog-endpoint HOST:PORT --master-catalog-table orders=TABLE --master-extension-directory DIR` 配置，可与 `--master-shared-table name=file` 共存，但同名注册拒绝。元信息和数据可使用绝对本地路径、file:///、S3 或 HDFS URI；原文件须遵守不可变对象约定。读取固定元信息不替代快照保留租约；外部删除/改写可能使运行失败或破坏快照语义。快照过期与未提交孤儿回收分别处理。本地文件、S3 和 HDFS 数据由 Worker 直接读取，配置与验证见[S3 指南](../guides/storage/s3.md)。
 
 ## Iceberg 选择与边界
 
@@ -67,10 +67,9 @@ DATE 和 INTEGER 静态裁剪支持同类型常量等值、范围、常量 `IN`�
 
 ## 环境与测试
 
-通过[统一 runner](../testing/runner.md#选择范围与模式)选择 Iceberg 扫描集成测试，先核对选择，再执行：
+通过[统一 runner](../testing/runner.md#选择范围与模式)执行 Iceberg 扫描集成测试，可按需加 `--list` 预览选择：
 
 ```sh
-python3 scripts/run_tests.py --tests iceberg_scan --list
 python3 scripts/run_tests.py --tests iceberg_scan
 ```
 
@@ -112,7 +111,7 @@ TableDefinition.empty_source 明确区分已知为空与缺失表注册。逻辑
 
 ## 显式共享本地文件
 
-`coordinator-serve --shared-table NAME=FILE` 声明所有可调度 Worker 在相同绝对路径拥有相同、查询期间不可变的 Parquet 文件。部署方须在启用前核验各副本内容；同路径本身不是副本一致性证明，不做自动发现或跨节点复制。该参数仅支持类型化前端；旧 `--table` 入口已删除，传入时明确拒绝。
+`lemo master HOST:PORT ROOT --master-shared-table NAME=FILE` 声明所有可调度 Worker 在相同绝对路径拥有相同、查询期间不可变的 Parquet 文件。部署方须在启用前核验各副本内容；同路径本身不是副本一致性证明，不做自动发现或跨节点复制。该参数仅支持类型化前端；旧 `--table` 入口已删除，传入时明确拒绝。
 
 master 仍读取本地页脚固定 Schema、统计和行组，把文件及元信息键转换为精确 `file:///absolute/path` 输入；Worker 直接读取本机路径，不从 master 下载。保留重复文件的袋重数、原行组范围和任务恢复身份。该输入沿现有 URI Task/Remote 编码，无版本变更；仅接受无 host、百分号转义、query 或 glob 的绝对路径。Worker 缺失文件或读取失败明确失败，不跳过文件、不回退到另一份来源；清理只移除任务输出，不删除共享源。既有不可变来源约定适用，当前没有新增逐任务 SHA 校验或运行时副本注册权威。
 
@@ -128,8 +127,8 @@ master 仍读取本地页脚固定 Schema、统计和行组，把文件及元信
 |---|---|
 | PG 绑定 | [plan_adapter.c](../../modules/frontend/postgres/src/pg/plan_adapter.c) 的 `get_bindings` 对无缓存来源去重后调用 `lemo_pg_read_sources`，随后验证映射；有缓存种子则复核描述。[resident.c](../../modules/frontend/postgres/src/pg/resident.c) 的来源读取和映射 DDL 也使用 read_context，本地 Context 最后释放 |
 | 执行刷新 | [pg_gateway.cpp](../../modules/frontend/postgres/src/pg_gateway.cpp) 的 `Session::refresh` 逐来源匹配 Schema、替换 snapshot；`execute` 随后提交。[cluster.cpp](../../modules/application/src/cluster.cpp) 的 read_context 回调逐名称调用 resolve，lower 又按固定 revision 解析；没有跨来源原子获取 |
-| 规划匹配 | [query_preparation.cpp](../../modules/query/integration/src/query_preparation.cpp) 的 `ScopedQueryCompiler` 固定来源交接 核对版本身份；[SourceSnapshot](../../modules/foundation/common/include/lemo/common/source_snapshot.hpp) 只有 table_id/catalog_revision/metadata_uri/snapshot_id，不含事务身份或释放能力 |
-| 普通/内部来源 | [scan.cpp](../../modules/query/table_access/src/scan.cpp) 的 `ScanPlanner::plan` 仅 load+plan；[internal.cpp](../../modules/catalog/metastore/src/internal_metadata.cpp) 从固定 CatalogSnapshot 校验并展开文件。内部历史引用保护与外部不可变约定不能混称读租约 |
+| 规划匹配 | [query_preparation.cpp](../../modules/query/integration/src/query_preparation.cpp) 在 `ScopedQueryCompiler` 交接固定来源时核对表身份、目录修订号、元信息 URI 和快照 ID；[SourceSnapshot](../../modules/foundation/common/include/lemo/common/source_snapshot.hpp) 只有 table_id/catalog_revision/metadata_uri/snapshot_id，不含事务身份或释放能力 |
+| 普通/内部来源 | [scan.cpp](../../modules/query/table_access/src/scan.cpp) 的 `ScanPlanner::plan` 仅 load+plan；[internal_metadata.cpp](../../modules/catalog/metastore/src/internal_metadata.cpp) 从固定 CatalogSnapshot 校验并展开文件。内部历史引用保护与外部不可变约定不能混称读租约 |
 | 独立 Iceberg pin | [service.cpp](../../modules/catalog/transaction/src/iceberg/service.cpp) 先 begin_read_transaction，再取得固定描述。默认调用 PlanFiles，Master 规划按[只读事务协议](metadata-service.md#单表只读事务协议)自行枚举固定 manifest。[sqlite_store.cpp](../../modules/catalog/metastore/src/iceberg/sqlite_store.cpp) 以 Catalog/transaction ID 持久记录事务与私有 pin 映射，提交/回滚原子更新终态与保护，is_pinned 只认可未释放记录，没有到期字段或自动回收 |
 | 管理入口 | [metadata_rpc_client.cpp](../../modules/catalog/metastore/src/metadata_rpc_client.cpp) 提供 begin-read/commit-read/abort-read 事务管理调用；另提供 cancel-read 获取取消围栏；自动收尾由入口读取作用域承担 |
 | resident 退出 | [metadata_read_scope.cpp](../../modules/query/integration/src/read/metadata_read_scope.cpp) 在获取前持久登记事务身份，以通用生命周期附件跟随编译与执行；本地退出且 Registry 确认所有精确 Worker 关闭后才结束 TM 事务。恢复不以 Registry 空或成员丢失作为退出证据；详细合同与验证边界统一见[可恢复读取作用域](../design/managed-tables.md#可恢复读取作用域) |
@@ -147,11 +146,11 @@ master 仍读取本地页脚固定 Schema、统计和行组，把文件及元信
 
 ## 精确远端 Parquet 文件注册
 
-常驻 master 支持逐文件重复 `--object-table orders=s3://bucket/path/part.parquet`，或 `--object-table orders=hdfs://warehouse/path/part.parquet`。同一表须使用同一存储协议；不能与同名共享本地文件或 Catalog 注册混用。这里只注册不可变的精确文件列表，不做目录列举、glob、分区列推断或外部 Catalog 挂接。
+常驻 master 支持逐文件重复 `--master-object-table orders=s3://bucket/path/part.parquet`，或 `--master-object-table orders=hdfs://warehouse/path/part.parquet`。同一表须使用同一存储协议；不能与同名共享本地文件或 Catalog 注册混用。这里只注册不可变的精确文件列表，不做目录列举、glob、分区列推断或外部 Catalog 挂接。
 
 启动时通过对应 FileIO 检查每个不同文件的 Schema、行数、文件大小和有限行组元信息；结构不一致、对象缺失和非法 URI 明确失败，不跳过文件。重复 URI 保留输入 occurrence，元信息只检查一次。文件列表及元信息在该 master 实例内固定，更新需要重新部署注册；外部覆盖/删除仍可能导致查询失败，普通文件列表不提供事务快照或内容版本锁定。
 
-计划只保存原始逻辑 URI；HDFS 的进程内 HTTP bridge 地址不进入计划。Worker 直接从存储读取，无需本地源数据挂载，也不通过 master 下载数据。master 与每个 Worker 分别配置对应存储环境及固定 httpfs 扩展，见 [S3](../guides/storage/s3.md) 与 [HDFS](../guides/storage/hdfs.md)。远端入口通过同一个 FileIO 元数据会话采集与本地相同的有预算列级页脚事实；不把读位置写入计划，也不以此宣称两种存储的计划或性能必然相同。
+计划保存原始逻辑 URI，Worker 直接从存储读取。S3 使用固定 httpfs，HDFS 仅包含 HDFS 输入的扫描通过原生文件系统会话读取，默认后端为 libhdfspp。master 和 Worker 各自配置实际使用的存储后端，见 [S3](../guides/storage/s3.md) 与 [HDFS](../guides/storage/hdfs.md#libhdfspp-默认读取后端)。远端入口通过同一个 FileIO 元数据会话采集与本地相同的有预算列级页脚事实；不把读位置写入计划，也不以此宣称两种存储的计划或性能必然相同。
 
 
 <a id="remote-parquet-column-statistics"></a>

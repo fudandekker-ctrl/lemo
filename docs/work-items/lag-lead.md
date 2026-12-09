@@ -1,10 +1,10 @@
 # LAG / LEAD 基础能力与分支原始 LocalPlan v40
 
-main集成采用LocalPlan v45，保留main v40–v44类型编码；本文下述v40及测试结果属于来源分支原制品。旧分支v40窗口计划不能与main同版本类型计划混用，当前支持边界见[SQL 能力矩阵](../development/capabilities.md)，不能把来源制品结果当作后续重编号制品的重新验收。
+main集成采用LocalPlan v45，保留main v40–v44类型编码；本文下述v40及测试结果属于来源分支原制品。旧分支v40窗口计划不能与main同版本类型计划混用，当前支持边界见[SQL 能力矩阵](../development/capabilities.md)，全局位置查找及回退条件见[窗口设计](../design/planning/windows.md)，不能把来源制品结果当作后续重编号制品的重新验收。
 
 基线 `564030e`，分支 `codex/operator-extension`。沿 PG → adapter → C++ master → Worker/DuckDB 的原链路补齐基线九类公共类型上的 LAG/LEAD，不包含 FIRST_VALUE 等其他函数、性能优化或新公共类型。
 
-## 当前语义与范围
+## 来源分支的语义与范围
 
 - 一至三个参数：值；可选 INTEGER 偏移（默认 1）；可选同共同类型默认值（默认有类型 NULL）。偏移可为正、零、负、NULL、外部参数或安全逐行表达式；负偏移沿相反方向，NULL 偏移返回 NULL。
 - 目标行不存在时取当前行的默认值；目标存在但值为 NULL 时返回 NULL，不用默认值替换。所有窗口保持 RESPECT NULLS。

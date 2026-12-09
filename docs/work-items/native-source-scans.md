@@ -6,6 +6,8 @@
 
 ## 职责与复用
 
+以下符号、路径与拒绝行为对应当时的 M5A 制品。当前 Task 输入协议见[任务协议](../reference/protocols/task.md)，现行扫描配置与范围交接由扫描规划参考维护。
+
 master的`plan_source_partitions(TableDefinition,ScanPlanningOptions)`从原`rdd.cpp::split_source`提取纯扫描计算，
 旧RDD调用同一helper；保留max_partition_bytes、open_cost_bytes、minimum_partitions、固定row-group、
 未知大小保守fallback、重复文件、typed empty与file_row_number冲突行为，不复制算法。

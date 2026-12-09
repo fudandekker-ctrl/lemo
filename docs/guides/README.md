@@ -18,13 +18,14 @@
 | 任务 | 操作章节 |
 |---|---|
 | 查参数、默认值、作用域和命名迁移 | [配置与参数参考](../reference/configuration.md) |
-| 部署、成员、排空与服务管理 | [常驻集群](deployment/cluster.md) |
+| 部署、成员、排空与服务管理 | [常驻集群](deployment/cluster.md)、[独立集群部署脚本](deployment/script.md) |
 | PG 认证、权限、参数和升级 | [frontend](deployment/frontend.md) |
 | Worker 线程、内存、槽位和 spill | [Worker 资源](deployment/worker.md) |
 | 执行 SQL、查看计划和结果 | [SQL 使用](sql.md) |
 | 定位慢查询、调整并行度和优化规则 | [性能诊断与调优](performance.md) |
-| 创建内部表、写入和确认提交 | [内部表](tables/internal.md) |
-| 接入外部目录及表格式 | [外部目录](tables/external-catalog.md)、[普通文件与 Hudi](tables/open-tables.md) |
+| 创建内部表、写入和确认提交 | [标准 Iceberg 内表](tables/internal.md)、[旧格式兼容操作](tables/compatibility/internal-tables.md) |
+| 挂接和浏览外部目录 | [外部目录](tables/external-catalog.md) |
+| 导出旧 Catalog 来源或操作表格式原型 | [Catalog 来源导出](tables/catalog-query.md)、[普通文件与 Hudi](tables/open-tables.md) |
 | 配置远端存储 | [S3](storage/s3.md)、[HDFS](storage/hdfs.md) |
 | 查询失败、重新提交与提交未知 | [查询失败指南](recovery.md) |
 | 使用管理界面 | [控制台](deployment/console.md) |

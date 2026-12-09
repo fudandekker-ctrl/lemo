@@ -23,11 +23,11 @@
 - lemo 单轮：SF10、全部 99 SQL 各一次、无独立预热；执行同文件 DuckDB oracle，Spark 仅使用已有完整原始基线，不启动 Spark 工作负载。
 - 选定 SQL trace：只执行用户指定的 SQL；trace、oracle、诊断预算及比较边界由 [runner 专项](../../../docs/testing/runner.md#选定-sql-的-rpc-trace-诊断)维护，不冒充完整 nightly。
 
-基础包的编译等级、优化、并发和缓存属于第一阶段参数；规划路径、Worker 数量、模式及基线属于安装参数，第三阶段使用同一模式消费部署。改变部署参数时生成新部署，不在测试入口隐式换实例。
+基础包的编译等级、优化、并发和缓存属于第一阶段参数；Worker 数量、模式及基线属于安装参数，第三阶段使用同一模式消费部署。Lemo 使用制品内的 C++ Spark 规划路径。改变部署参数时生成新部署，执行阶段消费指定实例。
 
 ```sh
 python3 scripts/build_package.py --build-type Release --build-jobs 16
-python3 scripts/install_deploy.py --tpcds-lemo-once --nightly-prepared /absolute/PACKAGE --planning-engine spark --worker-count 2 --spark-baseline /absolute/previous-nightly-directory
+python3 scripts/install_deploy.py --tpcds-lemo-once --nightly-prepared /absolute/PACKAGE --worker-count 2 --spark-baseline /absolute/previous-nightly-directory
 python3 scripts/run_tests.py --tpcds-lemo-once --nightly-deployment /absolute/DEPLOYMENT
 ```
 

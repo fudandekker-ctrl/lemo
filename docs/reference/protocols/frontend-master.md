@@ -2,7 +2,7 @@
 
 旧 SubmitSql RPC 与 SQL 字符串编译回调已删除；未升级的客户端调用该旧方法会被拒绝，不回退到查询编译。当前提交接口只接收带 principal 的 NativeQuery/Statement。
 
-内部接口由 构建组装的 `transport.proto` 的 `Cluster` 服务和 构建组装的 `values.proto` 定义。`ClusterClient` 直接发送/接收生成消息；PG 本地 C ABI、保存计划和检查点的文本格式不作为 RPC 正文。部署见[frontend 指南](../../guides/deployment/frontend.md)，通用生命周期见[transport](transport.md)。
+内部接口由构建时组装的 `transport.proto` 中的 `Cluster` 服务及 `values.proto` 定义。`ClusterClient` 直接发送/接收生成消息；PG 本地 C ABI、保存计划和检查点的文本格式不作为 RPC 正文。部署见[frontend 指南](../../guides/deployment/frontend.md)，通用生命周期见[transport](transport.md)。
 
 ## 计划提交与固定来源
 
@@ -39,9 +39,9 @@ PG 的 PlanHandle 直接读取查询中的 `native_analysis_only`，不保存第
 
 PG C ABI 只通过块内输入传递有作用域语义的 alias，已删除无人读取的顶层 aliases 数组。frontend 与 master 须使用匹配构建；结果签名统一从根查询块读取，不再维护顶层 Schema 镜像。
 
-生产查询只接受查询块结构的 NativeQuery v9–v24，旧 v1–v8 和 `LEMO_NATIVE_VALUES` 已退役并明确拒绝。PG C ABI 也必须提供查询块；单表、Join、聚合、排序和切片均使用块内字段，不再维护顶层平面查询构造或编译回退。
+生产查询采用单一的无版本号查询块描述 `LEMO_NATIVE_QUERY "PAYLOAD"`。保存及解析入口见 [native_query.cpp](../../../modules/query/plan/src/native_query.cpp)，完整字段合同见[查询编码](bound-plan.md#查询编码)。PG C ABI 同样提供查询块。下文编号信封和按功能选版本的规则记录各能力引入时的历史布局；当前布局统一随匹配构建交付。
 
-frontend 每次 Bind 刷新固定读取上下文并导出当前 Portal 参数。master 授权并复核来源 Schema/快照，将查询块构造为 DuckDB QueryNode，再交 Binder/Optimizer 和自动 Stage 切分。来源权限、结果 Schema、取消、游标及 Attempt 权威不变。排序表达式已由 PG 解析，整数常量不重新解释为输出列序号。
+frontend 保留当前 Portal 的绑定参数，并在执行交接时刷新固定读取上下文。master 授权并复核来源 Schema/快照，随后进入生产规划和 Stage 生成；各层职责见[规划总览](../../design/planning.md)。来源权限、结果 Schema、取消、游标及 Attempt 权威不变。排序表达式已由 PG 解析，整数常量不重新解释为输出列序号。
 
 缓存签名核对块拓扑、Join kind、[v24 LATERAL 输入标记](bound-plan.md#v24-lateral-inputs)、分组、排序方向/NULL 顺序、切片形状和结果 Schema；不比较当前参数数值，允许 NULL 参数模板重绑定。参数类型与规范值仍沿现有 PG 映射，见[类型与参数参考](../frontend.md#类型字面值与-portal-参数)。
 
@@ -49,7 +49,7 @@ frontend 每次 Bind 刷新固定读取上下文并导出当前 Portal 参数。
 
 ### 原生带作用域查询组合信封
 
-`LEMO_NATIVE_QUERY 9 "LEMO_NATIVE_COMPOSITION 1 ..."` 是现行查询块编码的首个版本。
+`LEMO_NATIVE_QUERY 9 "LEMO_NATIVE_COMPOSITION 1 ..."` 是历史上首个编号的查询块信封。
 顶层保存 1..128 个全局固定来源（不含文件位置）与 1..128 个后序查询块，根为末块。
 每个 SELECT 块保存局部输入、Join 树、投影、WHERE、GROUP/HAVING、普通 DISTINCT 和排序/切片；
 局部输入恰好引用一个全局来源或更早的查询块，并保存该输入的列顺序/类型/别名。
@@ -63,7 +63,7 @@ PG 内部缓存 `_4` 按 marker、wire、全部来源 binding、原 Query 保存
 核对块拓扑/类型/结果签名，并递归复查派生表和 CTE 的权限。旧 `_2`/`_3` 缓存与 NativeQuery v1–v8 不再支持。
 来源经过优化消去仍保留原绑定/权限核验，值参数不进入共享缓存模板。
 
-该信封不开放递归 CTE、lateral/相关子查询、DISTINCT ON、INTERSECT/EXCEPT、窗口或新聚合形式。
+初版信封覆盖基础查询块，窗口和集合运算等后来加入。当前 SQL 准入以[能力矩阵](../../development/capabilities.md)为准。
 Worker 的组合图执行能力另由 Task v12 核验，见[任务协议](task.md#task-v12-完整域查询组合)及
 [查询组合语义](../sql-semantics.md#查询组合的身份与求值边界)。
 
@@ -82,7 +82,7 @@ v11 / `LEMO_NATIVE_COMPOSITION 3` 仅在新特性存在时使用，每条 window
 新增 percent_rank/cume_dist，公开返回 DOUBLE；有序默认/无偏移 RANGE 保留 peer 语义，
 GROUPS 边界偏移沿既有整数参数绑定，EXCLUDE 沿原生窗口帧执行。
 无排序默认整分区仍可规范到旧完整域，不为相同语义强制升级。
-有偏移 RANGE、窗口 FILTER/DISTINCT、IGNORE NULLS 或参数内排序仍不开放。
+v11 布局尚未表达有偏移 RANGE 或窗口 FILTER。当前窗口功能和组合限制见[能力矩阵](../../development/capabilities.md)。
 旧 v10/custom2 不得夹带新字段、新函数或新帧，缓存签名保留帧种类与排除模式。
 Worker 新能力另按真实图的格式9/Task15 核验，见[任务协议](task.md#task-v15-原生窗口帧与分数排名)。
 
@@ -351,8 +351,7 @@ PG native prepare 已在含 VALUES、Query19 关系特征或 Query20 SubLinks �
 
 ### 原生 VALUES 与 PG 类型交接
 
-VALUES 最初由 Native Query18 / Composition10 接入；当前新 PG 原生 VALUES 统一选择 Query21 / Composition13，
-旧保存载荷保留原意义，分析 wire 不另增版本。
+VALUES 最初由 Native Query18 / Composition10 接入，单元格定型在历史 Query21 / Composition13 引入。当前 PG 使用[统一查询编码](bound-plan.md#查询编码)。
 `input_kind 1` 保留每行表达式和列顺序；共同列类型先由独立 `describe_native` 决定，
 执行载荷中的 `infer_numeric_columns` 必须为空；Query18..20 逐列按已固定 Schema 交给原生 VALUES Binder，
 Query21 的 cell-native 定型边界见后文。
@@ -446,10 +445,10 @@ SubmitCursorPlan 保留选中的 Worker 分区输出，QueryArtifact 的 key 是
 | 方法 | 请求 | 响应 |
 |---|---|---|
 | OpenResult | request_id、cursor_id、ResultLimits(rows,bytes) | token、完整类型化 Schema、协商限制 |
-| FetchBatch | request_id、cursor_id、sequence | 相同序号及 batch / pending / error 三者之一 |
+| FetchBatch | request_id、cursor_id、sequence | 当前服务延迟回复同一序号的 batch 或 error；pending 保留为兼容消息 |
 | CloseResult | request_id、cursor_id | closed |
 
-每个查询一个消费游标；相同 ID/限制 Open 重放同一 descriptor，不同 ID/限制或关闭后重开拒绝。Fetch 从 0 起，只接受下一序号或最近一次序号；最近批次重放不再次读文件，跳号、旧序号和 EOF 后新取数拒绝。下一序号隐式确认上一批。
+每个查询同时只有一个消费游标。游标仍打开时，相同 ID 和限制的 Open 重放同一 descriptor；不同 ID 或限制的 Open 被拒绝。普通结果关闭后不能重开。已提交归档的 HDFS 结果在旧游标关闭、在途取批排空且归档仍有效时，可打开新游标，从序号 0 读取。Fetch 从 0 起，只接受下一序号或最近一次序号；最近批次重放不再次读文件，跳号、旧序号和 EOF 后新取数拒绝。下一序号隐式确认上一批。
 
 QueryStatus、ResultPending、ResultDescriptor 和 ResultBatch 仅保留现有类型化消息，旧独立文本编解码接口已删除。C++ 测试适配器直接序列化生成消息，Python 调试响应使用 Protobuf JSON 表示；这些是测试内部适配，不是新增生产协议。PG 网关仍保留本地有界 ResultError 解码。
 
@@ -459,9 +458,9 @@ master 使用 4 工作线程、最多 64 排队作业的独立取数池。正常
 
 消费错误独立携带五位 SQLSTATE 和最多 4096 字节诊断，不改变已经成功的 Query 执行事实：远端租约/传输为 08006、取消为 57014、分配失败为 53200、非法参数为 0A000、其他为 XX000。不从字符串猜码。失败序号保持同一错误，上一成功批仍可按原序号重放。
 
-结果 payload 保留在原 Worker。Master 按有序分区调用 Worker `ReadResult`，Worker 核对原 incarnation、租约、游标身份、Schema 和限制，在本地校验摘要并用共享 DuckDB 实例读取 Parquet，返回有界批次；Master 不下载完整分区、不创建 `result-fetch` 副本。分区 EOF 关闭 Worker 游标并推进下一分区，空分区不提前结束整个结果。单个 Worker 最多同时保留64个结果读者；每个读者保留一个 chunk、待发行和最近批次，Master 保留最近一次外部响应以支持重放。Close 先停止并等待读取退出，再允许删除结果；消费错误保持原成功执行事实。
+结果 payload 保留在原 Worker。Master 按有序分区调用 Worker `ReadResult`，Worker 核对原 incarnation、租约、游标身份、Schema 和限制，校验保留结果摘要并用共享 DuckDB 实例从保留文件或远端对象读取 Parquet，返回有界批次；Master 不下载完整分区、不创建 `result-fetch` 副本。分区 EOF 关闭 Worker 游标并推进下一分区，空分区不提前结束整个结果。单个 Worker 最多同时保留64个结果读者；每个读者保留一个 chunk、待发行和最近批次，Master 保留最近一次外部响应以支持重放。Close 先停止并等待读取退出，再允许删除结果；消费错误保持原成功执行事实。
 
-结果能力要求 `result_lease_protocol=2`，包含独立保留和类型化读批；不支持的 Worker 在游标执行准备阶段明确拒绝。Worker 保留默认各节点 8 GiB/4096 条、初始 TTL 一小时；活跃服务每约十分钟按 Worker/Query 续租，失败约一分钟后重试。每次取批核对租约有效性；后台保留续租不延长用户消费期限。普通整文件保留使用硬链接；容器段在 Worker 以有界缓冲提取为独立 Parquet，仍由保留额度计账，不向 Master 复制文件。
+结果能力要求 `result_lease_protocol=2`，包含独立保留和类型化读批；不支持的 Worker 在游标执行准备阶段明确拒绝。Worker 保留默认各节点 8 GiB/4096 条、初始 TTL 一小时；活跃服务每约十分钟按 Worker/Query 续租，失败约一分钟后重试。每次取批核对租约有效性；后台保留续租不延长用户消费期限。普通整文件保留使用硬链接；容器段在 Worker 以有界缓冲提取为独立 Parquet，仍由保留额度计账，不向 Master 复制文件。HDFS 持久归档的保留期限与上述准备期租约分别管理。
 
 ## 消费租约、终态与写入
 
@@ -479,7 +478,7 @@ WaitQuery 在登记锁下原子检查终态并接纳等待者，成功接纳时�
 
 `LookupWriteReceipt` 是只读的原operation查询，与 DescribeNative/ExplainPlan/ReadContext 共用两线程、64排队项的元信息执行池。登记锁繁忙或池满为 RESOURCE_EXHAUSTED，停止接纳为 UNAVAILABLE；已接纳请求的协作式取消为 ResultError SQLSTATE57014，不改写业务写入状态，客户端取消/期限的传输结果仍由gRPC决定。取消和停服传至内部Metadata回执查询等待，原5000ms期限不变；未知或取消后继续按原operation查询，不能据此改用新身份重放写入。排队取消跳过resolver，迟到回执在取消检查后丢弃；停服排空已接纳查询再销毁回调。SchemaControl及写入提交/恢复行为不由此扩展。
 
-Release/消费过期先停止本地读取，再锁外按 Worker 批量释放保留和删除本地目录；远端确认未知继续由 Worker 计账至 TTL，master 本地 released 不代表远端已经删除。停服关闭游标并排空取数池；不支持 master 重启后的查询恢复、Worker 重启后保留重建或持久游标偏移恢复。
+Release/消费过期先停止本地读取，再锁外按 Worker 批量释放保留和删除本地目录；远端确认未知继续由 Worker 计账至 TTL，master 本地 released 不代表远端已经删除。停服关闭游标并排空取数池。普通结果随原服务和租约退出。符合[HDFS 结果归档合同](../result-storage.md#期限与恢复交接)的结果继续按归档期限保留，满足重开条件时以新游标从序号 0 读取。原执行状态、PG Portal 和游标偏移均不随归档保存。
 
 ReleaseQuery 使用[Master 有界清理池](../../design/master.md#queryservice-与-coordinator-的执行终态交接)延迟回复，不占生命周期 RPC 执行线程。登记锁繁忙或队满时返回 RESOURCE_EXHAUSTED，可沿原查询 ID 重试；服务停止接纳时返回 UNAVAILABLE。成功回复仍表示原释放流程已完成，不能把队列接纳当作 released。排队期间已取消的 RPC 不执行释放；执行开始后的客户端超时不回滚清理，结果未知仍按原查询 ID 核对，已移除的 ID 按既有合同拒绝。该接纳不新增消费续租或查询恢复能力。
 

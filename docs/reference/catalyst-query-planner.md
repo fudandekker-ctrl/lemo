@@ -1,6 +1,6 @@
 # Catalyst 通用候选规划器
 
-本页维护固定 GenericStrategy/QueryPlanner 的机制、接口和验证边界。长期规划权威归[框架设计](../design/planning/spark-framework.md)，固定模块/文件/当前结构对应归[移植清单](spark-porting.md#planner)，实施顺序归[路线图](../development/roadmap.md#spark-framework-migration)。默认生产链尚未消费该规划器。
+本页维护固定 GenericStrategy/QueryPlanner 的机制、接口和验证边界。长期规划权威归[框架设计](../design/planning/spark-framework.md)，固定模块/文件/当前结构对应归[移植清单](spark-porting.md#planner)，实施顺序归[路线图](../development/roadmap.md#spark-framework-migration)。当前生产查询由 NativeReadSession 构造 SparkPlanner，后者复用此候选规划框架。
 
 ## 固定来源与公开接口
 
@@ -8,7 +8,7 @@
 
 [query_planner.hpp](../../modules/query/catalyst/include/lemo/catalyst/planning/query_planner.hpp)为永久模板，归 lemo_catalyst_plans。GenericStrategy 的 PhysicalPlan 仍约束为 TreeNode<PhysicalPlan> 家族，公开 apply(LogicalPlan) → 严格候选序列，保留 protected plan_later 抽象；不适用时返回空序列。QueryPlanner 公开 strategies/plan，保留 collect_placeholders/prune_plans 两个抽象覆盖点，接收正式 LogicalPlan，不调用 DuckDB 全局 Planner 或旧物理图策略。
 
-[SparkPlan/PlanLater 与 SparkPlanner 公共路径](spark-plan.md#sparkstrategyplanlater-与-sparkplanner-公共路径)已消费这些模板，完成真实占位收集/替换及逻辑链接；[Aggregation 批处理策略](spark-plan.md#aggregation-strategy)已有提取/编排交接，[JoinSelection](spark-plan.md#join-selection)已接入源选型消费者；SparkPlanner已实现七项已迁策略的固定相对顺序、原扩展优先级及pruneFilterProject，已通过本批装配及相邻合同的集中检查（具名报告归上述策略owner）；V2普通批Scan策略已在原位置接入；生产会话、AQE/其它来源策略和完整默认链仍未接入。泛型参数与测试策略不替代这些生产策略；不得把候选框架接通当成完整物理规划器完成。
+[SparkPlan/PlanLater 与 SparkPlanner 公共路径](spark-plan.md#sparkstrategyplanlater-与-sparkplanner-公共路径)已消费这些模板，完成真实占位收集/替换及逻辑链接；[Aggregation 批处理策略](spark-plan.md#aggregation-strategy)已有提取/编排交接，[JoinSelection](spark-plan.md#join-selection)已接入源选型消费者；SparkPlanner已实现七项已迁策略的固定相对顺序、原扩展优先级及pruneFilterProject，已通过本批装配及相邻合同的集中检查（具名报告归上述策略owner）；V2普通批Scan策略已在原位置接入；生产会话装配见 [NativeReadSession](../../modules/query/integration/src/native_read_session.cpp#L605)。AQE 接入及验证范围由 [Spark AQE 参考](spark-aqe.md)维护。泛型参数与测试策略不替代这些生产策略；不得把候选框架接通当成完整物理规划器完成。
 
 ## 候选和占位消费
 

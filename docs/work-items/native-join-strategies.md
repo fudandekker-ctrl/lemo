@@ -1,6 +1,6 @@
 # 原生 Join 策略、Broadcast 与宽键
 
-M5B：已实现并完成本批所选验收。范围是现有JoinStrategy入口迁移、显式right-build Broadcast与普通直接同型宽键Hash，不引入AQE状态权威。
+本篇记录历史 M5B 的策略接入及所选验收。现行初始策略见[自动广播选择合同](../reference/optimizer-framework.md#初始自动广播的选择合同)。范围是现有JoinStrategy入口迁移、显式right-build Broadcast与普通直接同型宽键Hash，不引入AQE状态权威。
 
 ## 分层与合同
 

@@ -2,6 +2,17 @@
 
 本文维护日志编码、输出接口、身份作用域、事件目录及诊断丢失边界。执行状态与裁决归[Master](../design/master.md)、[Worker](../design/worker.md)及对应机制 owner；日志不负责恢复，不改变计算或有效输出。操作入口见[集群诊断](../guides/deployment/cluster.md)，计量口径见[性能计量](../testing/benchmarking.md)。
 
+## 排查入口
+
+| 要确认的事实 | 查阅位置 | 关联字段 |
+|---|---|---|
+| 查询终态及释放记录 | 原 Master 仍在线时先查 `cluster-status`；历史记录见 `logs/query-history.log` 及 `.1`，失败摘要见 `logs/failures/` | `master_session`、`request_id` |
+| 已排队的任务是否取得预留 | Master 的 `logs/scheduling.log`；仍在运行时可结合 `cluster-diagnostics` | `request_id`、实际 Stage/Task/Attempt |
+| Worker 是否执行、发布或清理失败 | 对应 Worker 的 `logs/worker.log`；由该 Worker 的本地事件确认 | `query_id`、`task_id`、`attempt_id`、`incarnation` |
+| 结果是否读取到尾批 | Master 历史日志中的 `result_eof`；实际收包由客户端确认 | `request_id`、`cursor_id` |
+
+异步日志可能因队列拒收、写入失败或进程退出而缺失。历史日志没有记录时，将该事实标为未确认；表写入结果以原操作的持久回执核对。字段关系见[身份作用域](#身份作用域与显式传递)。排查失败和写入结果未知时，按[恢复指南](../guides/recovery.md#按失败阶段处理)选择操作入口。
+
 ## 运行事件日志格式
 
 运行事件使用 UTF-8 JSON Lines，每个事件占一个物理行。公共字段为 `log_version`（当前 1）、`timestamp_ms`（Unix 毫秒）、`level`（大写）、`role`、`component`、`event`、`message`；事件属性使用 snake_case，整数不编码成字符串。字符串中的换行、制表符、NUL、引号和反斜杠必须转义，不能打断记录。未知时间不填，不能用零值冒充实测。跨主机时间依赖时钟同步，耗时仍由原单调时钟采集。
@@ -58,7 +69,7 @@ TaskStatus 的结构化失败对象保留在 RemoteAttempt 历史和 TaskSet 失
 
 QueryService 把已有 session 交给 FIFO 诊断，并通过 SchedulingHooks 向 Coordinator 和 TaskSet 传递请求作用域。TaskSet 从当前 StageExecutionIdentity 取得 round，历史 Attempt 同时固定派发时的 Worker incarnation/registration/worker_id；迟到、取消和旧轮输出失效事件不再读取“当前 Worker”的身份。Coordinator 的运行、物化和清理日志保留请求/执行关联；物化完成使用完成事件的 round，失效输出没有可靠轮次时不填，不能把 generation 当成 round。
 
-RemoteTask 的可选诊断旁路 `log_context` 经 protobuf 传递 master_session、request_id 和 stage_round；不进入 TaskSpec、Remote8 规范文本、Worker 重放指纹、能力判断、资源预留或结果选择。缺失或非法的诊断文本不拒绝原本合法的计算。Worker 首次接纳的 AttemptReceipt 按实际 TaskIdentity、当前自身稳定身份和已核验的请求 registration 构造不可变上下文；未托管到集群的 Worker 不把任意传入的 registration 文本宣称为有效注册代；同 Attempt 的重复请求不能改写它。WorkerNode、输出发布、输入/输出清理显式接收该值；RunningAttempt 释放后，AttemptReceipt 和独立 RetainedResult 仍保留所需纯值上下文，AttemptArtifacts 不保留执行对象。共享广播缓存只保留 Query/Worker 作用域，清除不唯一的消费 Stage/Task/Attempt 字段。
+RemoteTask 的可选诊断旁路 `log_context` 经 protobuf 传递 master_session、request_id 和 stage_round；不进入 TaskSpec、RemoteTask 规范文本、Worker 重放指纹、能力判断、资源预留或结果选择。缺失或非法的诊断文本不拒绝原本合法的计算。Worker 首次接纳的 AttemptReceipt 按实际 TaskIdentity、当前自身稳定身份和已核验的请求 registration 构造不可变上下文；未托管到集群的 Worker 不把任意传入的 registration 文本宣称为有效注册代；同 Attempt 的重复请求不能改写它。WorkerNode、输出发布、输入/输出清理显式接收该值；RunningAttempt 释放后，AttemptReceipt 和独立 RetainedResult 仍保留所需纯值上下文，AttemptArtifacts 不保留执行对象。共享广播缓存只保留 Query/Worker 作用域，清除不唯一的消费 Stage/Task/Attempt 字段。
 
 artifact 发布者可附加共享的不可变纯值上下文，已有运行日志可使用，不解析 key 或据此授权访问。通用文件和不存在/已撤销的对象没有可靠发布者上下文时只记文件服务身份；server_incarnation 单独表示文件服务实例。结果保留、续租和释放仍使用原租约和输出权威，上下文不保留查询运行对象、不续租。
 
@@ -132,7 +143,7 @@ Execution 只消费该叶接口；`compilation_diagnostic.hpp` 在外层将其�
 | QueryService / master 进程日志 | `query_state`：queued、running 的 planning/execution/publication 阶段及 succeeded/failed/cancelled 终态；`query_cancel_requested`、`query_expired`、`query_released` | 同一 Query 相同 state/phase 不重发；每次提交由服务端分配新句柄，取消/释放重放不重复；规划前取消和规划失败没有 query_id；Query 终态不因消费失败改写 |
 | DAGScheduler / master 进程日志 | `stage_state`：running、completed/failed/cancelled、补算前 waiting；stage_id 与实际 stage_round | 在已接受的状态转换后记录，重复/迟到完成不重发；每个新 round 单独记录；从未提交的 Stage 也可因 Query 失败/取消直接终止，此时没有 round |
 | Coordinator / Query `events.log` | `attempt_state`：pending、waiting_capacity、running、selected、failed/fetch_failed/lost/cancelled/abandoned、invalidated 及验收错误 | 相同 Attempt/round 连续相同 state/message 不重发；去掉原进程 stdout 镜像，Console 仍经观察接口读取；新 Attempt、补算和不同错误仍保留 |
-| FIFO / 根目录 `logs/scheduling.log` | `dispatch`：一次实际派发选择及其等待时间 | 与 Attempt pending 不同：前者是调度决定与容量等待证据；不新增轮询事件 |
+| FIFO / 根目录 `logs/scheduling.log` | `dispatch`：一次成功预留及其等待时间 | 与 Attempt pending 不同：事件证明预留成功，Worker 接纳需另查 Attempt 状态；不新增轮询事件 |
 | StageOutputTracker / `materializations.log` | 打开/关闭、每个实际新 generation 的 ready、实际选中输出失效 | 幂等 complete 不重发 ready；重复 invalidate 返回 false 不输出；补算 generation 不合并 |
 | Registry / master 进程日志 | `member_registered/lost/drained/resumed/state`，包含 endpoint、worker_id、incarnation、registration | 相同注册重放、相同 drain/resume 和稳定心跳不重发；slots/就绪状态变化记录 member_state；新注册代独立记录 |
 | QueryService / master 进程日志 | `result_cursor_opened/closed`、`result_fetch_failed`、`result_lease_renewal_failed/recovered`、`remote_result_release_unconfirmed` | 游标重开/重复 close 不重复；连续相同 sequence/sqlstate/message 的消费错误不重发，错误变化保留；续租每个 owner 只记错误变化及恢复；结果释放替代隐式游标销毁的结束边界 |

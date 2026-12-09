@@ -2,6 +2,8 @@
 
 日期：2026-10-28。工作区 `f26c/lemo`，分支 `codex/main-work-20261027`，基线 `a6fc998`。范围为定位此前优化器验收中的传输超时、修复并验收，再对照 Spark 4.0.1 整理策略和迁移依赖；不新增优化策略。本地提交，不推送。
 
+下面的端口耗尽复现和连接复用修复对应 2026-10-28 的旧 TCP 传输。现行连接池、生命周期与超时合同见 [gRPC 内部通信](../reference/protocols/transport.md)，当前优化器策略入口见[优化器框架](../reference/optimizer-framework.md)。
+
 ## 根因证据与处理
 
 旧 transport 每次 RPC 新建 TCP 连接，服务端响应后主动关闭。独立生产 NetworkServer/RpcClient 健康请求探针在约第 16137 次请求出现 connect errno 60；并行采样服务仍监听、RPC 线程空闲、打开描述符很少，但约 16172 条 TIME_WAIT。进一步捕获到同一个四元组的客户端 SYN_SENT 和服务端反向 TIME_WAIT 同时存在，排除“优化器计算一直未完成”这一解释。

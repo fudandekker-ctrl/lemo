@@ -6,16 +6,30 @@
 
 ## 一次部署、常驻运行
 
-先按 README 执行 `python3 scripts/prepare_dev.py`，`build/test-runner/lemo_pg.so` 是 PG 扩展，不链接 DuckDB。需要 checksum-pinned PG 17.4 加仓库中的 Portal core 补丁，默认从独立依赖包消费；PG 路径从 runner 构建回执读取。以下各个常驻角色在各自终端启动；输入须是实际存在的受支持 Parquet 文件：
+先按 README 执行 `python3 scripts/prepare_dev.py`，`build/test-runner/lemo_pg.so` 是 PG 扩展，不链接 DuckDB。需要 checksum-pinned PG 17.4 加仓库中的 Portal core 补丁，默认从独立依赖包消费；PG 路径从 runner 构建回执读取。输入须是实际存在的受支持 Parquet 文件。首次部署所需的演示数据和密码文件可按[首次部署教程](../getting-started.md)准备。以下命令从仓库根目录执行。
+
+在第一个终端启动 master。
 
 ```sh
-./build/test-runner/lemo master 127.0.0.1:19090 runs/master --master-shared-table orders=/absolute/orders.parquet --master-frontend-role "$USER"
+./build/test-runner/lemo master 127.0.0.1:19090 runs/master --master-shared-table orders=/absolute/orders.parquet --master-frontend-role "$(id -un)"
+```
+
+在第二个终端启动 Worker。
+
+```sh
 ./build/test-runner/lemo worker 127.0.0.1:19090 127.0.0.1:19091 runs/worker
+```
+
+待 Worker 注册后，在第三个终端部署 frontend、绑定表并查询。示例显式使用与 master 白名单相同的 PG 用户。
+
+```sh
 PG_DEPS=$(python3 -c 'import json; print(json.load(open("build/test-runner/test-runner.json"))["dependencies"]["pg"])')
-./build/test-runner/lemo frontend pg init runs/frontend --frontend-pg-dependency-directory "$PG_DEPS" --frontend-pg-module-path "$PWD/build/test-runner/lemo_pg.so" --frontend-pg-master-endpoint 127.0.0.1:19090 --frontend-pg-password-file /secure/pg-password --frontend-pg-socket-directory /tmp/lemo-frontend --frontend-pg-port 55432
+./build/test-runner/lemo frontend pg init runs/frontend --frontend-pg-dependency-directory "$PG_DEPS" --frontend-pg-module-path "$PWD/build/test-runner/lemo_pg.so" --frontend-pg-master-endpoint 127.0.0.1:19090 --frontend-pg-password-file /secure/pg-password --frontend-pg-socket-directory /tmp/lemo-frontend --frontend-pg-port 55432 --frontend-pg-user "$(id -un)"
 ./build/test-runner/lemo frontend pg start runs/frontend --frontend-pg-password-file /secure/pg-password
 ./build/test-runner/lemo frontend pg bind runs/frontend --frontend-pg-binding-schema business --frontend-pg-binding-relation orders --frontend-pg-binding-source orders --frontend-pg-password-file /secure/pg-password
-psql 'host=/tmp/lemo-frontend port=55432 dbname=postgres' -c 'SELECT SUM(amount) FROM business.orders'
+"$PG_DEPS/install/bin/psql" -X -W -v ON_ERROR_STOP=1 \
+  -h /tmp/lemo-frontend -p 55432 -U "$(id -un)" -d postgres \
+  -c 'SELECT SUM(amount) FROM business.orders'
 ```
 
 密码文件由部署者准备，只含一行密码；工具不保存密码。init 缺省本地及主机认证均用 PG SCRAM，监听 127.0.0.1；后续可使用 PG 原生 `.pgpass`/`PGPASSFILE`，省略命令的密码文件参数。PG 用户缺省为当前系统用户，可在 init 指定 `--frontend-pg-user`，并在 master 配置相同的 `--master-frontend-role`。多角色可重复该选项；它仅是可信 frontend 角色白名单，不能替代 PG 认证、表权限或 RPC 认证。
@@ -26,13 +40,13 @@ Catalog 来源在 master 使用 `--master-legacy-catalog-endpoint ENDPOINT --mas
 
 ## 构建前端及模块边界
 
-日常构建统一使用 `python3 scripts/prepare_dev.py`，模块位于 `build/test-runner/lemo_pg.so`。测试准备、注册检查与执行使用[统一测试入口](../../testing/runner.md)，例如 `python3 scripts/run_tests.py --tests pg_adapter --list` 后选择对应阶段；不直接配置 CMake 或运行 CTest。
+日常构建统一使用 `python3 scripts/prepare_dev.py`，模块位于 `build/test-runner/lemo_pg.so`。测试准备、注册检查与执行使用[统一测试入口](../../testing/runner.md)，例如按需用 `python3 scripts/run_tests.py --tests pg_adapter --list` 预览选择，再按所需阶段运行；不直接配置 CMake 或运行 CTest。
 
 源码仍保留 `modules/frontend/postgres/service` 的独立 CMake 组合入口，但 runner 尚未提供独立 frontend-only 构建模式；它不作为另一套用户准备流程。生产模块不链接 DuckDB 或 libpq；CLI 的 compile-only libpq 客户端属于完整构建。模块分层见[前端设计](../../design/frontend.md)。
 
 ## 查询路径与权限
 
-PG 解析、绑定、改写和原生初始规划后，frontend 保留真实 PG 初始计划，在 PortalStart 分派至独立引擎，经 adapter 转公共计划；业务不生成 CustomScan，不调用 PG Executor。权限在编译及实际执行时显式复核。首次取行重新取得固定读取上下文、核对 Schema、提交自有计划；master 按固定版本解析来源并沿用共享 Query/FIFO/Stage/Worker。结果在 master 转成有界类型化批次，由 PG 类型输入函数和原生协议返回；PG 不执行本地业务扫描。接口见[frontend–master 协议](../../reference/protocols/frontend-master.md)。
+PG 解析、绑定、改写和原生初始规划后，frontend 保留真实 PG 初始计划，在 PortalStart 分派至独立引擎，经 adapter 转公共计划；业务不生成 CustomScan，不调用 PG Executor。权限在编译及实际执行时显式复核。首次取行重新取得固定读取上下文、核对 Schema、提交自有计划；master 按固定版本解析来源并沿用共享 Query/FIFO/Stage/Worker。常规远端结果在 Worker 解码成有界类型化批次，Master 转发批次并维护游标。PG 通过类型输入函数和原生协议返回结果。接口见[frontend–master 协议](../../reference/protocols/frontend-master.md)。
 
 每个 Portal 提交一次；分次 Execute 继续拉取同一结果。后台只维持消费续租、不预取下一批；活 backend 挂起时保活，断线主动清理，进程死亡由默认 30 秒 master 消费租约兜底。`--query-result-consumer-lease-ms` 可配置不少于 2000 ms 的期限。停止 PG 用 fast shutdown 关闭事务和远端会话。
 
@@ -49,7 +63,7 @@ SQL 支持范围统一见[能力矩阵](../../development/capabilities.md)，类
 
 Portal 接管、权限、取消和租约的有效合同见[前端设计](../../design/frontend.md)，不由服务部署成功外推当前组合制品、性能或其他平台已验收。
 
-frontend 每个 backend 最多 32 个活动业务 Portal。每个 Portal 同时只消费一个批次，已消费的解码批次在请求下一批前释放；单个 wire 批次最多 1 MiB，解码容器开销另计。master 游标保留最近编码批次、一个待发行和一个 DuckDB chunk，构造下一批时短暂共存新旧编码；结果实例配置共享 64 MB 内存预算。DuckDB 预算不是进程 RSS 硬上限，chunk 的原生分配不等于 wire 上限；未做堆峰值/容量或性能基线测量。
+frontend 每个 backend 最多 32 个活动业务 Portal。每个 Portal 同时只消费一个批次，已消费的解码批次在请求下一批前释放；单个 wire 批次最多 1 MiB，解码容器开销另计。Master 保留最近一次批次用于重放。显式本地文件交付的读取实例、暂存及预算另见[结果读取设计](../../design/master.md#结果读取与重启目录)。wire 批次上限与 DuckDB 工作内存、进程 RSS 分别计量。
 
 可用 `SELECT pg_catalog.lemo_execution_stats()` 查看当前 backend 的 Portal 启动/运行及业务 Executor 进入计数。该计数用于验证执行归属，不是查询性能指标。旧部署目录不能直接换入新模块；应使用新 PG 安装和新 frontend 目录初始化。
 

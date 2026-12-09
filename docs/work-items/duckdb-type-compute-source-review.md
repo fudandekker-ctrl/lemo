@@ -2,9 +2,11 @@
 
 日期：2026-10-26。lemo核对基线`ec9b781`（运行源码仍为`2b6053b`）。本次只读源码并整理文档，未构建DuckDB、运行oracle或引擎测试，未修改实现。本文保存固定版本源码事实及接入分析，不定义第二套总体设计；目标契约见[标准设计](../design/README.md#type-computation-contract)，现有差异见[迁移清单](../reference/type-semantics-differences.md#semantic-baseline-migration)。
 
+当前依赖及适配差异见 [DuckDB 2.0.0 升级审计](duckdb-2-upgrade-audit.md)，公共类型范围由[类型设计](../design/types.md)维护。
+
 ## 1. 材料与结论边界
 
-核对仓库`bootstrap_duckdb.py`固定的v1.4.3源码归档，实际SHA256为`b6a2afd09d9cf07e50d5cd07077df7f7697b61cca2eb00754f5adf89a1ae6c64`，与脚本一致。只将选定源码解包到临时阅读目录，未改变现有`.deps/`、库文件或构建环境。下列源码链接均固定到v1.4.3，行号由已校验归档核对；不是依据最新文档推断旧版本接口。
+核对当时仓库 `bootstrap_duckdb.py` 固定的 v1.4.3 源码归档，实际SHA256为`b6a2afd09d9cf07e50d5cd07077df7f7697b61cca2eb00754f5adf89a1ae6c64`，与脚本一致。只将选定源码解包到临时阅读目录，未改变现有`.deps/`、库文件或构建环境。下列源码链接均固定到v1.4.3，行号由已校验归档核对；不是依据最新文档推断旧版本接口。
 
 主要结论：DuckDB将逻辑类型、向量表示、绑定、逻辑算子、物理算子和pipeline分开；类型与局部计算行为通过这些机制共同实现。它有函数、类型登记、CAST、table function、优化器和逻辑扩展算子等接口，但这些接口的适用范围与稳定性不同。lemo应先识别能力属于哪一层，再决定复用与适配，不能把所有扩展归为UDF或一律判定必须改内核。
 

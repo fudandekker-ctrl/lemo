@@ -15,10 +15,10 @@
 
 对私有探测对象发送 `If-Match: "wrong-etag"` 的 DELETE，服务返回 **204**，对象随后 GET 为 404。两轮结果一致。因此该版本忽略了 lemo 回收依赖的前置条件，不能阻止 GET 核验后对象被替换再误删的竞争。
 
-脚本记录 `conditional_delete=false`、`status=not_qualified_for_reclamation`，并跳过原生回收调用。**不要对该后端运行 `reclaim-s3`、`reclaim-s3-request` 或依赖条件删除的回收流程。** 回收要求后端按 [AWS DeleteObject 条件请求语义](https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObject.html) 原子拒绝不匹配的 ETag；不能用额外一次 HEAD/GET 消除竞争。
+脚本记录 `conditional_delete=false`、`status=not_qualified_for_reclamation`，并跳过原生回收调用。该制品未通过现行 `reclaim-s3-request` 所需的条件删除资格。 回收要求后端按 [AWS DeleteObject 条件请求语义](https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObject.html) 原子拒绝不匹配的 ETag；不能用额外一次 HEAD/GET 消除竞争。
 
 ## 当前约束与证据边界
 
-自定义端点默认禁止原生删除；只有部署方取得匹配后端版本的条件删除证据后才可设置 `LEMO_S3_CONDITIONAL_DELETE=true`，见[S3 指南](../guides/storage/s3.md)。不能为消除测试失败而打开能力声明，也不能把普通读写通过写成后端完全合格。
+自定义端点默认禁止原生删除；只有部署方取得匹配后端版本的条件删除证据后才可设置 `LEMO_STORAGE_S3_CONDITIONAL_DELETE_SUPPORTED=true`，见[S3 指南](../guides/storage/s3.md)。不能为消除测试失败而打开能力声明，也不能把普通读写通过写成后端完全合格。
 
 旧报告曾位于忽略的 `runs/minio-validation/` 和 `runs/conditional-delete-guard/`；本次整理没有核验其可访问性。旧 CLI 自动化脚本已退役，当前可用入口及缺口见[真实 S3 方法](../testing/environments/s3.md)。历史证据不覆盖当前引擎制品、其他 MinIO 版本、AWS、TLS/IAM、凭据刷新、物理多机、性能或容量。

@@ -17,12 +17,10 @@ Hudi 原型使用原生 `HoodieJavaWriteClient`，没有启动 Spark 来执行�
 
 ## 准备
 
-主工程使用 `python3 scripts/prepare_dev.py`。Hudi bridge 与互操作 oracle 由 runner 在所选环境阶段准备，不由查询或 CMake 下载。需要 JDK 17，路径按实际安装填写：
+日常主工程构建使用 `python3 scripts/prepare_dev.py`。需要 Hudi bridge 和互操作 oracle 时，使用 runner 为外部目录测试准备同一套制品。填写已安装的 JDK 17 路径，可按需加 `--list` 预览选择。
 
 ```sh
-python3 scripts/run_tests.py --tests external_catalog hudi_oracle_session --list
-python3 scripts/run_tests.py --tests external_catalog hudi_oracle_session --environment-only --prepare-timeout 2400 --java-home /path/to/jdk17
-python3 scripts/run_tests.py --tests external_catalog hudi_oracle_session --build-only --java-home /path/to/jdk17
+python3 scripts/run_tests.py --tests external_catalog hudi_oracle_session --prepare-only --prepare-timeout 2400 --java-home /path/to/jdk17
 ```
 
 Maven 地址在 `modules/catalog/adapters/hudi/settings.xml`，版本在两个 `pom.xml`，核心 Hudi JAR 摘要由 `artifacts.json` 校验；传递依赖尚未完整锁定。runner 使用按源码摘要命名的 checkout 内独立安装，路径由构建回执记录；不再假定 `.deps/hudi/`。运行时启动已编译 Java 类，两套 classpath 独立，不运行 Maven 或 provisioning Python。已有部署可用 `LEMO_STORAGE_HUDI_BRIDGE_PATH=/absolute/launcher` 指定匹配版本的适配入口。
@@ -46,9 +44,11 @@ Hudi 建表使用 Avro 用户 Schema，例如：
 ]}
 ```
 
-建表和读取记录使用保留的管理入口：
+建表和读取记录使用保留的管理入口。对非空表生成固定读取记录时，使用不含空格的本地表路径，具体限制见[验证入口](#验证入口)。从仓库根目录执行，先从同一次准备的构建回执取得 launcher：
 
 ```sh
+HUDI_DIR=$(python3 -c 'import json; print(json.load(open("build/test-runner/test-runner.json"))["dependencies"]["hudi"])')
+export LEMO_STORAGE_HUDI_BRIDGE_PATH="$HUDI_DIR/run"
 ./build/test-runner/lemo hudi-create /absolute/orders /absolute/schema.avsc user_id
 ./build/test-runner/lemo hudi-read /absolute/orders /absolute/read-receipt
 ```
@@ -95,7 +95,7 @@ Hudi 建表使用 Avro 用户 Schema，例如：
 
 | 事项 | 当前状态 | 后续完成条件 |
 |---|---|---|
-| 常驻 Catalog/PG 入口 | 旧独立 SQL 原型已退出；Hudi 与文件表未自动接 resident Catalog；PG 业务 INSERT 仍拒绝 | 固定来源与 Schema 在正式入口绑定，写入身份贯穿 PG→master→适配，取消/重试/恢复闭环验收 |
+| 常驻 Catalog/PG 入口 | 普通 Parquet 可显式注册后通过 PG 查询；Hudi 尚无常驻 Catalog 自动绑定或 PG 直接读写入口 | 固定来源与 Schema 在正式入口绑定，写入身份贯穿 PG→master→适配，取消/重试/恢复闭环验收 |
 | 物理多机及远端存储 | Hudi 仅同机共享绝对路径；本地文件锁不能外推成跨机器围栏 | 选定存储与原生锁/协调机制，处理旧 Worker 活写、网络分区及提交未知，原生引擎复验 |
 | 正式写入交接 | 旧分布式 SQL 编排及其镜像、固定写分片描述仅属于历史原型，不能作为当前执行路径 | 正式接入时沿既有 Stage/Attempt 和原生提交权威明确输出交接、任务粒度及恢复；成本另行测量 |
 | Hudi 格式扩展 | MOR、分区、upsert/delete/overwrite、Schema 演进、DECIMAL/嵌套类型未接入；metadata table 索引目标拒绝分布式写入 | 每项单独确定原生 API、索引/日志/维护副作用、Schema 与算子支持，使用原生引擎双向验证 |
@@ -106,12 +106,13 @@ Hudi 建表使用 Avro 用户 Schema，例如：
 | HA、平台与资源 | 无协调端 HA；新路径验证仅 macOS ARM64 loopback；Java 内存不在 DuckDB 预算内 | 固定制品在 Linux/物理环境验收，明确进程所有权与资源管理；分别记录正确性和性能 |
 | 依赖与分发 | Hudi 核心制品有摘要检查，传递依赖未完整锁定 | 完整依赖锁定、可重放离线部署与第三方许可/分发核验 |
 
-原生引擎验证分层推进：当前以 Spark/Hudi 比较完整行多重集合，并检查固定旧视图、原生提交/回滚/归档证据和真实进程退出。扩展场景需要补充相应双向读写、冲突和维护检查；静态设计、构建成功及 loopback 测试均不能代替这些验证。
+原生引擎验证分层推进：历史原型以 Spark/Hudi 比较完整行多重集合，并检查固定旧视图、原生提交/回滚/归档证据和真实进程退出。扩展场景需要补充相应双向读写、冲突和维护检查；静态设计、构建成功及 loopback 测试均不能代替这些验证。
 
 ## 验证入口
 
+完成[准备](#准备)后执行。若尚未准备，可省略 `--execute-only`，由 runner 按该选择增量准备并执行。
+
 ```sh
-python3 scripts/run_tests.py --tests external_catalog hudi_oracle_session --check-only --java-home /path/to/jdk17
 python3 scripts/run_tests.py --tests external_catalog hudi_oracle_session --execute-only --java-home /path/to/jdk17
 ```
 

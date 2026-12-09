@@ -1,5 +1,7 @@
 # Q2 NULL 转换验收误触发（2026-10-28）
 
+本文保留旧 LocalPlan 的 NULL CAST 误判与复验。后续逐值检查和强制物化的变更见[原生校验记录](worker-native-validation-20261028.md)，现行失败求值与类型边界见[语义参考](../reference/sql-semantics.md)。
+
 ## 问题和修复边界
 
 内存态版本 Q2 的源 Stage5 仍约 7.35 秒。保存的 LocalPlan 中 Project11 含七个 CASE，ELSE 为 CAST(NULL DECIMAL(38,0) AS DECIMAL(7,2))。expression_requires_acceptance 将它认作可能失败的收窄，execute_local_output 因此物化完整聚合前投影为 checked Parquet，经 validate_chunk 逐值检查后再读入执行根 Aggregate12。此前独立 GDB 栈在 validate_chunk / ParquetOutputWriter::append / Value::ToString，属于抽样位置，不是 CPU 占比。

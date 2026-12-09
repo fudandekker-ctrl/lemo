@@ -1,5 +1,7 @@
 # 原生固定对象来源
 
+本页保留特定 HDFS/S3 场景的调查及固定制品证据。当前来源覆盖、分片和元信息合同见[扫描规划](../reference/scan-planning.md)；真实服务配置按[HDFS](../testing/environments/hdfs.md)或[S3](../testing/environments/s3.md)的验证指南复核。
+
 ## SF10 Q22 的原生 HDFS 读取失败
 
 L2 专项分析，已复现。2026-11-18 HDFS nightly 的 Q22 在 R0–R3 均于 Stage 1 的 Worker fetch 返回原生 HDFS 错误，失败 Attempt 约 30.7–30.9 秒，涉及两个 Worker。故障证据见 `runs/nightly/20261118t083747z-7ec1e2b3/`。

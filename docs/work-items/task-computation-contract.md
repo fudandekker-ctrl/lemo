@@ -1,6 +1,6 @@
 # Stage/Task/Worker 执行契约收敛
 
-日期：2026-10-24。基线 main `f477481`。状态：实现完成，完整回归通过；随本提交交付，未推送。
+本文记录 2026-10-24 基于 `f477481` 的执行契约收敛及当时的验证结果。下文的 LocalPlan 和 LegacyTaskComputation 对应该次交付。现行格式与校验见[执行计划协议](../reference/protocols/execution-plan.md)及[任务协议](../reference/protocols/task.md)。
 
 ## 范围
 

@@ -25,7 +25,7 @@ PG 负责解析、前端绑定、权限和 Portal；adapter 输出 owned 作用�
 
 ## 函数内联与尚未实现的扩展
 
-受控 SQL 表达式函数依赖 PG 对 IMMUTABLE、无表单 SELECT 的安全内联，完成原函数和依赖 ACL 后，只接收现有白名单表达式。默认/命名参数按 PG 绑定，替换、撤权、search_path 与缓存依赖仍需核对。复杂实参的求值次数及所有组合不因基本内联可用而获得保证。
+受控 SQL 表达式函数依赖 PG 对 IMMUTABLE、无表的单条 SELECT 的安全内联，完成原函数和依赖 ACL 后，只接收现有白名单表达式。默认/命名参数按 PG 绑定，替换、撤权、search_path 与缓存依赖仍需核对。复杂实参的求值次数及所有组合不因基本内联可用而获得保证。
 
 残留的非内联函数、易变/副作用函数、表访问、递归、原生/Python UDF 与一般 UDAF 不开放。原生注册的候选合同须包含稳定身份/实现摘要、精确类型、NULL、确定性/状态性、取消与失败、Worker 分发及状态合并；这些是未来设计前提，不是已实现 API，不预冻结动态插件 ABI。
 
@@ -38,4 +38,4 @@ PG在Portal准备时检查原始函数身份。固定 PostgreSQL **17.4** 的 [`
 
 lemo的Portal engine沿同一准备边界进入 `runtime.c::start` 和 `plan_adapter.c::lemo_pg_adapt_owned_plan`，核对所保留的原始函数ACL；实际业务提交仍在Execute。已成功Bind的只读Portal，在另一连接提交函数撤权后，首次Execute可以继续，符合所对照的PG执行边界；新的事务中重新Bind须按当前ACL拒绝。关系权限在执行前的现有 `ExecCheckPermissions` 保持，不从函数时机推导关系权限、角色切换或所有函数族的通用兼容性。
 
-`pg_native_query_core.py::check_bind_function_revocation` 用独立读者/管理连接，在Bind及Describe确认之后、首次Execute之前提交REVOKE；对照PG本地系统表查询和真实business查询。两路均使用参数，并检查 `pg_prepared_statements` 的generic/custom计数，分别核验两个强制缓存模式。测试断言Bind不提交业务、原Portal返回完整预期结果、新事务中Bind以42501拒绝，以及拒绝不产生新的master查询ID；finally释放Portal并恢复fixture的函数ACL。此证据闭合原Bind/首次Execute窗口的疑点，不增加执行期函数鉴权机制，也不声称已覆盖全部PG权限、函数/聚合/转换组合或角色切换。
+[check_bind_function_revocation](../../scripts/pg_native_query_core.py#L7) 使用独立读者/管理连接，在Bind及Describe确认之后、首次Execute之前提交REVOKE；对照PG本地系统表查询和真实business查询。两路均使用参数，并检查 `pg_prepared_statements` 的generic/custom计数，分别核验两个强制缓存模式。测试断言Bind不提交业务、原Portal返回完整预期结果、新事务中Bind以42501拒绝，以及拒绝不产生新的master查询ID；finally释放Portal并恢复fixture的函数ACL。此证据闭合原Bind/首次Execute窗口的疑点，不增加执行期函数鉴权机制，也不声称已覆盖全部PG权限、函数/聚合/转换组合或角色切换。

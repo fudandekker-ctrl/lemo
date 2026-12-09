@@ -8,11 +8,11 @@ psql / libpq → 常驻 PG 17.4
   → modules/frontend/postgres/src/pg/plan_adapter.c（PG Query 的作用域、身份、参数与方言导出）
   → modules/frontend/postgres/src/pg_adapter.cpp（窄 C ABI、原生 Query 值及 Analyzer 交接）
   → modules/frontend/postgres/src/pg_gateway.cpp（异步传输、固定上下文刷新、Portal 消费）
-  → master 固定 DuckDB Binder/Planner/Optimizer → Stage / Worker
+  → master ScopedQueryCompiler / C++ Spark 规划 → Stage / Worker DuckDB 执行
   → master 有界结果批次 → pg/runtime.c → PG Datum / 原生协议
 ```
 
-业务查询使用 `lemo_pg_adapt_native_query`，类型分析使用 `lemo_pg_adapt_native_analysis`；`LemoPgQuery` 是这些入口共用的 owned 描述。`pg_adapter.cpp` 管理 NativeQuery 句柄、独立 SourceBinding 元数据和 INSERT 包装；Statement 将 native 输入和元数据目标分开编码，格式与准入规则见[frontend–master 协议](protocols/frontend-master.md)。
+业务查询使用 `lemo_pg_adapt_native_query`，类型分析使用 `lemo_pg_adapt_native_analysis`；`LemoPgQuery` 是这些入口共用的 owned 描述。`pg_adapter.cpp` 管理 NativeQuery 句柄、SourceBinding 与写入语句包装。INSERT 和受限 COW DELETE/UPDATE 的适配入口分别构造 `StatementPlan`，保留独立目标和写入约束。保存格式见[Statement 编码](protocols/bound-plan.md#statement-编码)，提交准入见[frontend–master 协议](protocols/frontend-master.md)。
 
 PG 侧内部职责由现有入口分工。`resident.c` 初始化时注册准入钩子，查询准备阶段执行现有权限和读取事务检查，缓存执行阶段复核权限。`plan_adapter.c` 的 `native_prepare_scope` 编排类型准备，`native_analyze_scope` 消费后端分析结果，`native_apply_scope_types` 回写 PG 声明。`PlanContext` 内的 `NativeBlockContext` 保存当前查询块的字段映射、窗口、聚合和生成器状态，在查询块边界整体保存及恢复；`NativeAnalysisContext` 保存跨块共享的分析观察和 probe 状态。参数、来源绑定和转换预算仍归请求级上下文。`native_cache_query` / `native_cached_query` 集中构造与读取 SELECT 缓存描述，`native_adapt_write` 解包写入目标及操作信息，并复用同一 SELECT 适配入口。SQL 函数展开中的即时权限检查和写入专用准入仍由原调用点负责。
 

@@ -4,7 +4,7 @@
 
 观察器有界且尽力导出，不参与输出选择、调度或恢复。安装异常使查询失败并清理，没有跨对象回滚或 master 重启续接保证。历史持久修订链与旧三规则验证记录不能代表当前能力。
 
-对应行为覆盖见 `modules/query/runtime/master/tests/dataset_test.cpp` 的观察器合同与 `modules/query/native_planning/tests/pipeline_optimization_contracts.hpp` 的实际 coalesce 开关及诊断断言。测试代码存在不表示当前制品已经运行通过。
+历史夹具包括 dataset 观察器合同和当时的 pipeline coalesce 开关断言。当前验证按[Master 安装与诊断边界](../design/master.md#aqe-候选核验和激活诊断)定位。测试源码只用于核对断言范围，实际执行须看相应报告。
 
 ## AQE 内存候选快照（2026-11-02）
 

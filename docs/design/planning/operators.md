@@ -32,7 +32,7 @@ Scan 是 Source 对固定读取的描述，不另造重复 Scan 节点。原生�
 | 编号 / 节点 | 参数与输入输出 | 要求及保证 | lowering 与拒绝边界 |
 |---|---|---|---|
 | O07 HashPartitionedJoin | JoinSpec、完整条件与 residual、等值比较模式；2 输入、1 输出 | CoPartitioned；两侧 Hash 合同及桶组相容；普通 Inner 可保留对应键，Semi/Anti/Outer 只传播经证明的保留侧 | 对每个桶组执行完整本地 Join；Outer 未匹配行仅归属所属桶；无等值键/比较域不合法拒绝，不用 Hash 相等替代完整匹配 |
-| O08 BroadcastJoin | JoinSpec + 明确 build/probe 侧；2 输入、1 输出 | probe PerPartition、build 完整 ReplicatedBuild；通常保留 probe 分布，无顺序保证 | build 全量发布后每个 probe Task 读取一次；Inner 可任选合法侧，Left/左 Semi/左 Anti 只能 build 右侧，Right/右 Semi/右 Anti 反之；Full 不支持此实现，除非另行设计全局未匹配归属 |
+| O08 BroadcastJoin | JoinSpec + 明确 build/probe 侧；2 输入、1 输出 | probe PerPartition、build 完整 ReplicatedBuild；通常保留 probe 分布，无顺序保证 | build 全量发布后每个 probe Task 读取一次；Inner 可任选合法侧，Left/左 Semi/左 Anti 只能 build 右侧，Right/右 Semi/右 Anti 反之；该局部实现不独立交付 Full；全外连接的未匹配归属须由[全域分解](#非等值与任意条件-joindistinct-on)证明 |
 | O09 SingleJoin | Join 类型、完整谓词/输出模板；2 输入、1 输出 | 两侧 Complete+Single；输出 Single，无顺序 | 既有完整域 Join 合同。普通 SQL Join 规划不再生成该节点；历史图的校验与解码继续使用原合同 |
 | O29 PartitionedNestedLoopJoin | Inner/Cross、Left/Right、LeftSemi/LeftAnti、完整谓词、streamed/replicated 端口；2 输入、1 输出 | 复制模式为保留侧 Any、另一侧完整 Broadcast；Cartesian 为两侧 Any、输出 Unknown，不新增顺序保证 | Right 流右侧，其他流左侧；INNER/CROSS 可按 P×Q 配对；原生片段重证实际类型、来源与角色。Full 不直接进入该局部节点 |
 | O10 ClosedSubquery | Scalar/Mark/Single/Delim 模式、外层/相关域键、NULL/多行处理、原生封闭区域；按区域声明 1..N 输入、1 输出 | 有 stream_port 时外层 PerPartition、其余完整 Broadcast，输出沿外层分区域；否则 Complete+Single/独立 seed | 原生区域保留三值、基数错误与相关域；不宣称输出 Hash/全局顺序，不将未封闭外引用变成跨 Task Apply |
@@ -287,7 +287,7 @@ Spark 翻译的初始物理准备中，普通分组 Final 若经 Partial 继承�
 
 普通确定性比较谓词、Any 与 Cross 可在保留侧逐分区执行，另一侧完整广播；Right 保留右侧域，Semi/Anti 只输出保留侧。无可用 Hash 键也不需要先把两侧原始数据 Gather 到一个执行 Task。全外连接不能逐分区重复输出广播侧未匹配行。
 
-旧原生规划入口对无可用 Hash 键且条件无副作用、非易变、一致且不会抛错的 FULL comparison/Any Join，固定右侧为 build：先用原生全局 `row_number() OVER ()` 为已求值右输入的每个行实例编号，再执行保留左分区域的原生 LEFT JOIN。业务与标记分支各执行一次原生 LEFT JOIN；标记分支只投影编号，过滤 NULL 编号、全局 DISTINCT，右输入按编号对匹配集合执行原生等值 ANTI JOIN，补左侧 NULL 后 UNION ALL。编号不是业务键或行 Hash，相同值及重复文件中的行实例分别保留；空左输入时匹配集合为空，右行各输出一次。FULL 输出不继承分区/排序保证。可用 Hash 键的 FULL 仍沿原 Hash 路径；无法安全选择分布式路径的 FULL Join 在规划阶段报错。保留已准入的 Hash 路径和安全的 LEFT/ANTI 分解。
+历史原生规划固定右侧为 build。对无可用 Hash 键且条件无副作用、非易变、一致且不会抛错的 FULL comparison/Any Join，其分解如下：先用原生全局 `row_number() OVER ()` 为已求值右输入的每个行实例编号，再执行保留左分区域的原生 LEFT JOIN。业务与标记分支各执行一次原生 LEFT JOIN；标记分支只投影编号，过滤 NULL 编号、全局 DISTINCT，右输入按编号对匹配集合执行原生等值 ANTI JOIN，补左侧 NULL 后 UNION ALL。编号不是业务键或行 Hash，相同值及重复文件中的行实例分别保留；空左输入时匹配集合为空，右行各输出一次。FULL 输出不继承分区/排序保证。可用 Hash 键的 FULL 仍沿原 Hash 路径；无法安全选择分布式路径的 FULL Join 在规划阶段报错。保留已准入的 Hash 路径和安全的 LEFT/ANTI 分解。
 
 Spark BNLJ 路径复用上述全域匹配机制，保留 JoinSelection 实际选择的 BuildLeft/BuildRight，局部 Join 分别镜像为 RIGHT/LEFT。专用 NumberBuild 与 MatchedBuildIds 描述沿现有 Single Shuffle、Window/Distinct、Broadcast、ANTI 和 Union 交接；编号行只在一个完整 producer 中求值和物化，各分支引用同一次 Attempt 产物，身份不能在消费者内重新编号。匹配集合不受业务结果的上层过滤影响，空 stream 仍完整生成 build 尾部。全域编号/匹配集合增加必要物化和 Gather 成本，不新增执行阶段类型或 C++ 行/bitmap 计算；编号 producer 的实际多消费者沿现有失效后代退休合同处理重试。源码资格和运行证据分列于[基本 SQL 消费者 owner](../../reference/catalyst-rules.md#optimizer-basic-sql-closure)。
 
@@ -297,7 +297,7 @@ LP→Draft PP 的谓词证明决定非等值 FULL 能否进入分解，分解后
 
 FULL 改写重绑输入时，原计划与新代理属于两个列编号域，允许编号交叠或互换。连接条件中的每个原始列引用只查表替换一次，不沿目标编号继续追踪；只修改当前 Join 自有的表达式，已绑定子计划、列类型及输出槽不随之改写。固定 DuckDB 2.0.0 的 `ColumnBindingReplacer::VisitReplace` 及 `test/optimizer/column_binding_rewrite.cpp` 保留传递替换语义，不能直接充当两个编号域之间的同时重命名；桥接层复用其原生表达式 visitor，按一次映射保留输入来源。
 
-所有计算由 DuckDB 原生算子完成；共享计算、GlobalRank 编号、Shuffle/Gather、Task/Attempt 及校验复用现有合同，不新增片段格式或单机匹配状态接口。两个分支读取同一份已编号右输入，谓词分别计算；不为复用谓词结果而保留整个业务连接 bag。编号生产者重新求值时，旧编号对应的匹配集合及传递下游结果必须一起失效，见 [DAG 恢复](../master.md#生命周期与不变量)。单输出跨 Stage 扇出的共享生产者与多输出生产者适用同一代际围栏；未丢失的生产任务仍复用其选中输出。
+当前 C++ Spark BNLJ 的编号和匹配集合使用[专用原生片段](../../reference/protocols/task.md#full-bnlj-完整输入阶段format9596--task106)。两个分支读取同一份已编号的 build 输入，谓词分别由 DuckDB 执行；不为复用谓词结果而保留整个业务连接 bag。编号生产者重新求值时，旧编号对应的匹配集合及传递下游结果必须一起失效，见 [DAG 恢复](../master.md#生命周期与不变量)。单输出跨 Stage 扇出的共享生产者与多输出生产者适用同一代际围栏；未丢失的生产任务仍复用其选中输出。
 
 上游依据为 Spark **v4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`** `BroadcastNestedLoopJoinExec.defaultJoin/getMatchedBroadcastRowsBitSetRDD`：固定广播行身份、分区匹配标记的全局并集及一次未匹配补行；实际读取 `OuterJoinSuite` 中重复/NULL 数据及左右 build 的 BNLJ 外连接检查。DuckDB **v2.0.0** 读取 `plan_any_join.cpp`、`physical_blockwise_nl_join.cpp` 的原生条件与局部 outer marker、`test/sql/join/full_outer/test_full_outer_join.test` 的匹配、混合比较和空 RHS 预期。未运行上游测试或审计完整内核 spill。项目采用原生关系编号集合而非 Spark 位图，固定右侧而非新增小侧选择器；需要保留空侧求值域的反例为 `l.k + 9223372036854775807 < r.k`：不能以子查询 `WHERE false` 代替真实空文件的 oracle 对照。全局去重后的编号集合最多为 build 行数；缺少局部去重时，中间编号传输仍可能随匹配对数增长。不承诺 Spark 的位图空间成本或总体性能改善。已编号输入共享、全局匹配汇总与恢复是项目既有机制的组合适配，不迁入 JVM、逐行 serde 或第二套 Join 内核。
 

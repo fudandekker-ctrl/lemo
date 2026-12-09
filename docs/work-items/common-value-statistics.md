@@ -4,9 +4,10 @@
 
 日期：2026-10-28。基线 `305b9a0`，分支 `codex/architecture-boundaries`。这是成本估计议题的第一片，用户授权沿开源机制实现；不同时推进多列统计、直方图、HA、自动重跑或固定slot。
 
-## 正常路径与职责
+<a id="正常路径与职责"></a>
+## 已退役的主动采集路径与职责
 
-CLI sql/explain、coordinator-serve 的既有显式 analyze-statistics → table.cpp::discover_parquet_table / collect_parquet_column_statistics → 固定来源 TableStatistics / ColumnStatistics → master::source_statistics → selectivity → 原有成本选择。
+当时由 CLI sql/explain、coordinator-serve 的显式 analyze-statistics 触发 → table.cpp::discover_parquet_table / collect_parquet_column_statistics → 固定来源 TableStatistics / ColumnStatistics → master::source_statistics → selectivity → 原有成本选择。
 
 原统计保持 rows/NULL/NDV/范围/宽度；NDV准确仍无法分辨热点和冷门值。新增可选常见值列表仅位于本地统计结构和编译期估计，公共BoundPlan来源仍禁止包含物理统计，Task/ExecutionPlan协议不变。frontend不采集或选择策略，Worker不决定全局关系成本。
 

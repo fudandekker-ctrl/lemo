@@ -1,8 +1,8 @@
 # 集群成员、资源与生命周期接口
 
-内部网络使用 `Cluster` / `Worker` 类型化 gRPC 方法；结构定义见 构建组装的 `transport.proto`、构建组装的 `values.proto`。不使用 LEMO_CLUSTER、命令号或嵌套引号信封。通用资源和超时见[transport](transport.md)。
+内部网络使用 `Cluster` / `Worker` 类型化 gRPC 方法；结构定义见构建时组装的 `transport.proto` 和 `values.proto`。不使用 LEMO_CLUSTER、命令号或嵌套引号信封。通用资源和超时见[transport](transport.md)。
 
-开发阶段所有组件统一构建并重启，不维护跨版本混部路径。Worker 宣告当前最高消息协议 Task76；Region 按实际内部计算协议校验，V1/V2 拒绝。见[Region 协议](task.md#原生多输出区域)。
+开发阶段所有组件统一构建并重启，不维护跨版本混部路径。Worker 声明该构建支持的 Task 和 Remote 能力。版本总览及 Region 的内部计算校验见[Task 协议](task.md#协议对象和版本)。
 
 ## 成员与通知
 
@@ -22,11 +22,11 @@
 
 ### 能力准入的检查层次
 
-核对日期：2026-11-02；按 Registry、Backend 和客户端源码核对能力准入，RPC 使用类型化值。静态合同与运行验收分开，整合证据见[迁移记录](../../work-items/grpc-transport.md)。
+成员固定兼容性以当前 Registry 源码为准。Backend 和客户端的整合范围及运行证据见[迁移记录](../../work-items/grpc-transport.md)。
 
 | 检查 | 当前源码与合同 |
 |---|---|
-| 成员固定兼容性 | [registry.cpp](../../../modules/cluster/membership/src/registry.cpp) 的 compatible 要求 worker_id 匹配，DuckDB v2.0.0、Remote 9及duckdb_hash_2_0_0精确匹配，Task范围5..40；实际派发另检查片段最低Task能力 |
+| 成员固定兼容性 | [registry.cpp](../../../modules/cluster/membership/src/registry.cpp) 的 compatible 要求 worker_id 匹配，DuckDB v2.0.0、Hash 语义为 `duckdb_hash_2_0_0`，Remote 接受 10、12、13、14，Task 接受 5 至 `current_task_protocol`；实际派发另检查请求所需最低能力 |
 | 同 incarnation 能力稳定 | resource_update 拒绝 Task/Remote 和 result_lease_protocol/task_status_protocol 在同一进程代变化；资源配置允许按其独立 revision 和确认合同更新，不能据此改变功能能力 |
 | inventory 值与缺省 | [worker_wire.cpp](../../../modules/cluster/protocol_wire/src/worker_wire.cpp) 转换类型化 WorkerInventory；未声明的 result_lease_protocol/task_status_protocol 为 0。Task/Remote 号不推导这两项能力 |
 | 游标结果能力 | [coordinator.cpp](../../../modules/query/runtime/master/src/query/coordinator.cpp) 的 validate_worker 只在 remote_result 模式要求结果保留协议精确为 2，直接消费 Registry 已核验、随 SchedulingWorker/SchedulingNode 交付的同 incarnation/registration 能力；0 或其他值明确拒绝，不从 Task/Remote 号推导支持。派发不再同步查询 Inventory，也不维护 Query 私有能力缓存 |
@@ -83,7 +83,7 @@ TaskRuntime 在原 Worker 状态锁内裁决失败与先行取消，完整对象
 <a id="inventory-observation-order"></a>
 Worker 在生成 inventory、读取 TaskStatus 和产生状态通知的同一锁内分配 incarnation 内共享的单调观察序号；分别通过 `snapshot_sequence`、`observation_sequence` 和通知 `sequence` 携带；它与资源配置版本独立，protobuf 字段缺省 0 表示旧能力，旧文本格式 v1–v5 的读取仅保留给显式协议 fixture；Worker inventory 生成、RPC 和心跳使用 typed 值，不再提供文本生成接口。Registry 先核对身份、注册关系及 incarnation 内不变的能力，再忽略已安装序号及更早的活动/预算快照；合法的旧快照只续租，不因携带旧资源版本而报错，也不修改容量、就绪状态、活动身份或预留。只有较新观察才检查资源版本单调性并应用资源变化；较新观察中的配置回退或未升级版本的容量变化仍拒绝。主动 HeartbeatReport 与反向 Heartbeat 遵守同一顺序。已确认终止的身份暂时屏蔽在途快照中的旧活动记录；只有观察序号严格大于终止确认、且已不含它的快照才能删除屏蔽记录；任务启动前为空的迟到快照不能删除保护，之后乱序旧快照也不能将其复活。记录随成员失联/替换清除，不永久保留完成历史。inventory 或终止确认序号为 0 的旧能力保留原心跳核对占用的保守行为。
 
-WorkerInventory 包含 worker_id、DuckDB/Task/Remote/hash 语义能力、slots/threads/memory、活动 Attempt、resource_revision/resource_ready/resource_config、结果租约和状态通知能力。正常匹配构建使用 Task 40 / Remote 9 和 DuckDB 2.0.0 hash 语义；Remote 9 在完整 Exchange 摘要上增加广播对象身份/版本交接。消息版本不是调度或存储权威。
+WorkerInventory 包含 worker_id、DuckDB/Task/Remote/hash 语义能力、slots/threads/memory、活动 Attempt、resource_revision/resource_ready/resource_config、结果租约和状态通知能力。匹配构建采用 DuckDB 2.0.0 的 Hash 语义；Task 和 Remote 的能力上限见[版本总览](task.md#协议对象和版本)。消息版本不是调度或存储权威。
 
 Members 的 occupied 是最近已接纳 inventory 中的活动 Attempt 与 master 预留的去重并集，扣除已确认终止身份的旧活动记录。查询关闭确认可以先移除预留，未确认终止的活动快照随后由心跳更新；查询注册表为空不保证同一时刻的 occupied 已为零。单独的终态通知不替代完整验收或授权清空其他活动身份。状态通知的批量、序号、状态值和 Query 身份由共享值校验检查；RPC 不通过生成旧文本信封来校验。
 
@@ -121,7 +121,7 @@ Shuffle 的数据与失败行为见[功能契约](../../design/execution/shuffle
 
 ## 扫描分区边界
 
-`coordinator-serve` 的生产扫描使用固定范围 provider；行组切分、小文件打包的当前能力、编译选项默认值、适用元信息及容量回退统一见[扫描规划](../scan-planning.md#数据流与接口)。扫描分区数与 Shuffle 的 `--partitions` 分开，不从实时 Worker 数动态重规划。
+`lemo master` 的生产扫描使用固定范围 provider；行组切分、小文件打包的当前能力、编译选项默认值、适用元信息及容量回退统一见[扫描规划](../scan-planning.md#数据流与接口)。扫描分区数与 Shuffle 的 `--partitions` 分开，不从实时 Worker 数动态重规划。
 
 固定范围按文件 occurrence 保留身份；无适用元信息时保留相应整文件读取，关闭两项来源分区优化或符合条件的容量回退仍可使用逐 occurrence 整文件计划。空来源为一个有 Schema 的空分区。范围编码与 Worker 读取边界见 [Task25](task.md#task-v25-原生文件行范围)。
 
@@ -133,15 +133,15 @@ Worker 在内存保存 Query 关闭和未知 Attempt 提前取消的短期标记
 
 Worker 的类型化 gRPC 方法提供 incarnation 范围的结果保留：`RetainResult` 接收结果 Manifest、输出下标、SHA256 和 lease_ms，返回确定性 artifact key；`RenewResult` 按 key 续租，`ReleaseResult` 按 key 释放并返回 released/draining；`RenewResults` / `ReleaseResults` 提供查询级批量操作。TTL 为 100..3600000 ms；默认每 Worker 独立保留上限 8 GiB/4096 条，普通文件按完整文件字节计费，硬链接不额外复制内容；合并 Shuffle 输出在 Worker 提取为独立 Parquet，按被保留块字节计费。首次 hold 检验成功任务的完整 manifest 和文件 SHA，在锁外摘要后重新核对条目，建立 session/results 下独立保留文件；重复 hold 绑定原 manifest 摘要与 payload，不更换身份。close_query 的 closed 只确认普通任务清理，不代表这些独立结果保留被释放。
 
-cluster 存储策略在上述本地封存后上传到私有 S3/HDFS 结果前缀，确认完整上传才返回 hold 成功；上传中条目不能续租、消费或重复发布。释放只标记 retiring 并中断上传；上传退出后交原 reaper 排空游标并删除。远端删除失败/不确定保留所有者及额度，本地兼容副本最后删除。ReadResult 使用保留的远端 URI，首先核对完整大小/摘要，再由固定 DuckDB 解码；URI 保留在 Worker 所有者内，现有 wire 仍以 owner/incarnation/key 定位结果，不新增第二份选中输出账本。部署限制见[存储模式](../../guides/deployment/cluster.md#local--cluster-存储模式)。
+cluster 模式下，S3 和 WebHDFS 兼容路径上传已本地封存的文件，完整上传后才确认 hold。原生 HDFS 路径直接为已封存的远端候选登记保留。上传中条目不能续租、消费或重复发布。释放只标记 retiring 并中断上传；上传退出后交原 reaper 排空游标并删除。远端删除失败/不确定保留所有者及额度，本地兼容副本最后删除。ReadResult 使用保留的远端 URI，首先核对完整大小/摘要，再由固定 DuckDB 解码；URI 保留在 Worker 所有者内，现有 wire 仍以 owner/incarnation/key 定位结果，不新增第二份选中输出账本。部署限制见[存储模式](../../guides/deployment/cluster.md#local--cluster-存储模式)。
 
 结果保留与读批 RPC 的等待预算按任务期限设置（至少 3 秒），其等待可响应查询/游标取消；控制和生命周期 RPC 仍使用各自短期限。CloseQuery 在既有普通任务围栏内中断仍在发布的结果，已交付结果仍按独立租约存活。取消等待不表示服务端请求一定未执行：master 先登记尝试保留的身份，失败清理继续释放并关闭查询；Worker 对未派发、已确认及已派发未知分别保留回收责任。
 
 Coordinator 使用现有 RetainResult / RenewResult 方法并发准备，不新增 wire 字段：查询窗口默认 4、上限 4，同一 Worker endpoint/incarnation 单在途，窗口 1 可串行准入。取消 token 直接取消客户端 RPC 并排空回调；完成事件唤醒等待。每个已确认 key 按 TTL/3 的准备期限续租，最终逐 key 续租后按原顺序交付；不以 RenewResults 查询级续租替代，以免旧代 retiring 条目干扰新代。失败保留派发前登记的全部尝试身份，包括未知响应。
 
-结果保留不占计算槽，续租不接受已经过期/撤销的条目；后台约 100 ms 检查周期触发到期撤销与排空，删除失败保留额度继续重试，最后一个发送者退出也触发清理。此周期不保证实时回收/取消上限。保留仅在当前 Worker 进程代内有效，不提供跨重启结果恢复，旧 session 文件不被新进程自动重新发布，取得独占根目录锁后回收旧临时 session，失败在维护线程重试。正常 QueryService/PG 已接入该保留及逐分区获取；消费续租与远端保留续租分开，见结果交付契约。
+结果保留不占计算槽，续租不接受已经过期/撤销的条目；后台约 100 ms 检查周期触发到期撤销与排空，删除失败保留额度继续重试，最后一个发送者退出也触发清理。此周期不保证实时回收/取消上限。普通保留仅在当前 Worker 进程代内有效。Worker 取得根目录独占锁后回收符合条件的旧临时 session，清理失败由维护线程重试。HDFS 已归档结果按[持久归档合同](#hdfs-结果归档能力)重开。正常 QueryService/PG 已接入该保留及逐分区获取；消费续租与远端保留续租分开，见结果交付契约。
 
-Master 的 `execute_result(plan, QueryResultDelivery::RemotePartitions)` 保留选中的 Worker 结果后，在原 terminal mutex 内裁决发布完成，通过内存对象交付清单、字节数和摘要；不下载最终 payload，也不创建结果清单控制文件。内存清单最多 10000 条/4 MiB，绑定 query、stage/task/attempt、输出下标、owner/incarnation/key/bytes/SHA。发布前失败按 Worker 的 release_query 批量尝试回收，通信不确定由 TTL 兜底；发布完成后的普通租约归 QueryService 持有。仅显式设置 `LEMO_MASTER_RESULT_DIAGNOSTICS_DIRECTORY` 时尽力导出 `result-remote.txt`，该诊断文件不参与发布裁决、清理或恢复。
+Master 的 `execute_result(plan, QueryResultDelivery::RemotePartitions)` 保留选中的 Worker 结果后，在原 terminal mutex 内裁决发布完成，通过内存对象交付清单、字节数和摘要；不下载最终 payload。普通租约交付使用内存清单，HDFS 持久归档另写交接记录。内存清单最多 10000 条/4 MiB，绑定 query、stage/task/attempt、输出下标、owner/incarnation/key/bytes/SHA。发布前失败按 Worker 的 release_query 批量尝试回收，通信不确定由 TTL 兜底；发布完成后的普通租约归 QueryService 持有。仅显式设置 `LEMO_MASTER_RESULT_DIAGNOSTICS_DIRECTORY` 时尽力导出 `result-remote.txt`，该诊断文件不参与发布裁决、清理或恢复。
 
 发布前的 hold/renew 按协议状态区分：连接失效或状态 2（输出/租约不可用、原文件失效）交给原 DAGScheduler.output_lost，放弃本轮保留并按单调 Attempt/既有重试预算重算，再准备完整清单；状态 1 的畸形请求、manifest/保留身份冲突和容量不足保持终态失败，不据错误文字猜重试。准备与发布分开，Publishing 以后不会进入此循环。并发同身份 hold 在摘要后再次检查已有保留，可幂等续租，不能覆盖其他身份。确认与发布之间仍可能发生 Worker 失效，消费阶段按原失败规则处理。
 
@@ -156,9 +156,7 @@ Worker output_metadata 的摘要读取现在在成功且未关闭的条目上取
 
 ## 显式延长正确性验证期限
 
-`coordinator-serve`接受`--task-timeout-ms`及`--admission-timeout-ms`，均为1..3600000毫秒，分别传入既有NetworkOptions任务/容量等待期限；省略时保留60000毫秒默认值。不修改RPC期限、max_attempts、调度顺序或消费租约；期限用于本次服务的执行配置，不提供 master 重启后的查询恢复。该入口用于用户授权的长查询正确性验证，不能将延长时限结果计作默认时限通过。
-
-原始TPC-DS runner可显式传`--timeout 1800 --coordinator-timeout-ms 1800000`，同时对齐语句期限与两个Coordinator期限，并在报告中分别记录。省略新参数时不改变历史默认环境；SQL、来源类型、oracle和精确比较器不变。范围与历史实测结果见[开发状态](../../development/README.md)。
+在 `lemo master` 上分别配置 `--task-execution-timeout-ms` 和 `--task-admission-timeout-ms`。两项默认都是 60000 毫秒，正值范围为 1..3600000 毫秒，0 关闭对应的固定期限。RPC、重试、调度顺序和消费租约仍按各自合同生效。使用延长期限验证正确性时，在证据中记录实际期限。部署参数见[集群指南](../../guides/deployment/cluster.md#固定-task-期限的显式关闭)。
 
 ### Worker 结果读批
 

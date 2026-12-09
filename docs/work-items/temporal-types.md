@@ -2,6 +2,8 @@
 
 日期：2026-10-26。基线`88478b9`；固定DuckDB1.4.3、PG17.4。标准语义见[类型契约](../design/README.md#type-computation-contract)。公共类型从12种增加到14种。
 
+本文保留接入当时的类型数量、LocalPlan 版本和验证。现行公共类型与格式边界见[类型设计](../design/types.md)，当前任务能力门禁见[Task 协议](../reference/protocols/task.md)。 普通 TIME 保留 24:00:00；[受管 Iceberg TIME](../guides/tables/internal.md#实现范围)另按表格式要求限制到 24 点之前。
+
 ## 实现与边界
 
 - TypeKind末尾追加Time（12）、TimestampTz（13）；固定微秒，precision/scale为0，NULL独立。LocalPlan v43对输入/输出和所有嵌套表达式设最低版本，旧编码含义不变；保存ExecutionPlan增加time/timestamptz名称。Catalog持久化、Parquet发现/Writer、Worker原生映射及master片段版本传递均接通。

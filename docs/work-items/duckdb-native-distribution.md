@@ -1,5 +1,7 @@
 # DuckDB 原生图的分布需求分析
 
+本篇记录早期 DuckDB 原生树上的需求分析。现行全局分布要求及准备步骤见[物理计划](../design/physical-plan.md)。
+
 2026-10-29。基线为 `9bdde71` 加本树尚未提交的
 [网络片段实现](duckdb-native-network.md)。这是 Hash Exchange 接入的前置切片，
 不代表原生 Stage 编译或分区 Join 执行已经完成。

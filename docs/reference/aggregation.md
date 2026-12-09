@@ -56,7 +56,7 @@ UHUGEINT 在 Task I/O 也使用 UUID 固定列载体，但 UINT128 与 UUID 的 
 
 ### 默认选择与后续性能策略
 
-默认按语义和状态能力选择部分聚合。资格不满足时，完整聚合后备须通过[单任务准入检查](../design/planning/compilation.md#stage-生成前的单任务检查)。显式关闭 `--state-aggregates` 后仍保留完整输入域、Hash/Gather 准备及正常图校验。求值域闭合、类型和状态签名等正确性要求不随开关取消，候选构造后的真实绑定或校验错误仍向上传播，不捕获后换算法。
+默认按语义和状态能力选择部分聚合。资格不满足时，完整聚合后备须通过[单任务准入检查](../design/planning/compilation.md#stage-生成前的单任务检查)。显式设置 `--query-state-aggregates-enabled off` 后仍保留完整输入域、Hash/Gather 准备及正常图校验。求值域闭合、类型和状态签名等正确性要求不随开关取消，候选构造后的真实绑定或校验错误仍向上传播，不捕获后换算法。
 
 当前不以分组基数、输入行数、压缩率、状态宽度或成本模型抑制合法部分聚合。高基数分组可能几乎不减少行数，即使 Shuffle 字节减少，状态编码/解码、局部 Hash 和合并仍可能产生更大成本，默认开启不承诺每条 SQL 都加速。后续设计运行时低压缩率退避、内存压力下的策略切换，以及基于基数、状态宽度和传输成本的 CBO；需明确采样、切换时机及已经输出状态的合并合同，当前均未实现，也不修改 DuckDB 既有内存治理或 spill。
 
@@ -83,7 +83,7 @@ UUID 载体只需要保证相同 HUGEINT/UHUGEINT 值（包括 NULL）共同定�
 | `range.cpp::route_native_range_batch` | Shuffle Writer 消费原生数据/边界列，以 UnifiedVectorFormat 按批读取选择向量和有效位；数值和 UUID 读类型缓冲区，文本/BLOB 借用字节，无逐值 Value/字符串转换 | 桶号由 Writer 产生，不注册 DuckDB 标量函数；仍需逐元素选择分区，非全路径零拷贝。范围与上游差异见 [RangeSort](../work-items/native-range-sort.md) |
 | 私有列 Parquet 输入 | 直接委托固定 Parquet global/local/scan，批次类型恢复仍在真实输入边界；无第二个数据查询及串行共享取批次游标 | 保留文件完整身份预检、安全类型过滤与范围谓词；未转发全部统计或复杂过滤回调 |
 | 共享分支与 Range 边界统计 | 同一 Task 原生 CTE 对多个 Shuffle 输出只生产一次；每分区 MIN/MAX 后只 Gather 两列摘要 | Range 全局统计屏障仍需保留原求值数据供路由重放，不承诺无缓冲 |
-| `query.cpp::count_compat_arguments` 的原生比较键 | 多参数 DISTINCT 使用固定 DuckDB `create_sort_key` 联合去重；原有全部参数非 NULL 的 FILTER 保留。原 `struct_pack` 是语义构造，也作为独立 oracle，不是传输 codec | 比较键是计算值，沿既有标量列交接；不扩大私有 STRUCT/浮点协议，不宣称性能收益。本地成本和证据边界见下文 |
+| [`count_compat_arguments`](../../modules/query/native_planning/src/query/query.cpp#L101) 的原生比较键 | 多参数 DISTINCT 使用固定 DuckDB `create_sort_key` 联合去重；原有全部参数非 NULL 的 FILTER 保留。原 `struct_pack` 是语义构造，也作为独立 oracle，不是传输 codec | 比较键是计算值，沿既有标量列交接；不扩大私有 STRUCT/浮点协议，不宣称性能收益。本地成本和证据边界见下文 |
 | `fragment.cpp` 的计划载荷、`exchange_reuse.cpp` 的签名编码 | 编译/交接层序列化计划或表达式身份，不是逐数据行 pack/unpack | 与数据热路径区分；缓存和共享仍须保留绑定、来源和版本围栏 |
 
 多参数 COUNT/REGR_COUNT 的 DISTINCT 先构造原生 `create_sort_key(arg1, ASC NULLS FIRST, …)`，避免把含浮点字段的私有 STRUCT 送到当前明确不支持它的分布边界。固定类型上的键保留联合相等关系；已有非 NULL 参数 FILTER 仍决定 COUNT 是否接纳该元组，交换仍使用既有普通标量列，未添加通用行编码器。原生键有构造和分配成本，不把本次正确性修复称作去除数据转换或性能优化。
@@ -126,7 +126,7 @@ BLOB MIN/MAX 的导出状态保持 BLOB 列类型，现与 VARCHAR 一样经过�
 
 既有 DuckDB 2.0.0 依据为 `function_expression.hpp`、`bind_aggregate_expression.cpp`、`bound_aggregate_expression.cpp` 的参数/BOOLEAN filter/DISTINCT/状态编码，以及 `multi_stage_aggregate_rewriter.cpp::CreateDistinctBranch/CreateFinalAggregate` 的共享输入、完整去重和后继普通聚合改写。相关测试为 `test_covar.test/test_stddev.test/test_corr`、aggregate state export 测试及 `distinct_aggregate_rewrite.test`。PG 17.4 `primnodes.h/parse_agg.c` 保留 Aggref 原 OID、参数与权限依赖；Binder 与 DuckDB 负责本地计算，不复制 PG 聚合内核。统计的 NULL、NaN、有限值容差及分母须分别验证，不由源码或状态函数存在推导运行验收。
 
-多参数 COUNT 的兼容构造须附每个参数 IS NOT NULL 条件，并与原 FILTER 组合；DISTINCT 使用原生具名 STRUCT 元组比较。STRUCT 外层非 NULL 不能证明所有参数非 NULL，FILTER 也不能下推为丢失整组的 WHERE。REGR_COUNT 使用 BIGINT COUNT 兼容映射：PG 17.4 公开 int8，而固定 DuckDB 2.0.0 `regr_count.cpp` 使用 uint64 状态却返回 UINTEGER，超 UINT32 的原生 finalize 会报错，事后 CAST 不能扩大该计数域。依据包括 `count.cpp`、`combine_aggr_count_overflow.test`、`struct_pack.cpp`、`distinct_aggregate_data.cpp` 和 PG `pg_proc.dat/FUNC_MAX_ARGS`。当前参数上限及版本准入归[查询协议](protocols/frontend-master.md#原生-count-参数向量与-bigint-兼容)，不据小数据测试宣称四十亿行容量已验证；内部 STRUCT 的交接继续遵守现行内部类型合同。以上归位既有源码依据，未重新运行上游测试。
+多参数 COUNT 的兼容构造须附每个参数 IS NOT NULL 条件，并与原 FILTER 组合；DISTINCT 使用原生 `create_sort_key` 形成联合去重键，具名 STRUCT 元组比较用于验证联合相等语义。去重键不能替代逐参数的非 NULL 条件，FILTER 也不能下推为丢失整组的 WHERE。REGR_COUNT 使用 BIGINT COUNT 兼容映射：PG 17.4 公开 int8，而固定 DuckDB 2.0.0 `regr_count.cpp` 使用 uint64 状态却返回 UINTEGER，超 UINT32 的原生 finalize 会报错，事后 CAST 不能扩大该计数域。依据包括 `count.cpp`、`combine_aggr_count_overflow.test`、`struct_pack.cpp`、`distinct_aggregate_data.cpp` 和 PG `pg_proc.dat/FUNC_MAX_ARGS`。当前参数上限及版本准入归[查询协议](protocols/frontend-master.md#原生-count-参数向量与-bigint-兼容)，不据小数据测试宣称四十亿行容量已验证；内部 STRUCT 的交接继续遵守现行内部类型合同。以上归位既有源码依据，未重新运行上游测试。
 
 CollectMetrics 的物理翻译、原生状态资格与 Task103 完成回执见[指标包合同](spark-aqe.md#collect-metrics-translation-design)。本包实现/断言已写入，未编译或运行验证；保持原业务输出、Shuffle 和 Attempt 选择合同。
 

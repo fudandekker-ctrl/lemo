@@ -1,5 +1,7 @@
 # 完整原生逻辑图自动切分单 Join Stage
 
+本篇记录早期单 Join 自动切分路径。现行生产规划走 Catalyst LP、SparkPlan 和 RDD，见[规划总览](../design/planning.md)。
+
 2026-10-29。按用户授权先提交前置实现，提交为 `bbb7964`
 （原生网络片段、分布需求、Hash Exchange Stage 与覆盖校验），未推送。
 前置验收见[Hash Stage 记录](duckdb-native-hash-stage.md)。本片新增自动切分，

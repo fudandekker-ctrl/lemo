@@ -1,5 +1,7 @@
 # 原生 FETCH WITH TIES
 
+本篇记录早期 Query23/Composition15 接入。现行语法字段、版本和动态参数准入见[查询协议](../reference/protocols/bound-plan.md)，Range 路径的并列键保留见[算子设计](../design/planning/operators.md#with-ties-range-field-identity)。
+
 ## 范围与表示
 
 旧PG专项已支持常量/外部参数的FETCH WITH TIES，含相关子查询RHS条件；原生入口此前直接拒绝。

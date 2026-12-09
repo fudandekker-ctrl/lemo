@@ -1,5 +1,7 @@
 # 原生前端生命周期与类型边界验收
 
+下文的显式 native 开关属于当时的验收环境。现行 Portal、取消和权限行为见[前端设计](../design/frontend.md#4-portal结果及取消)，公开入口的验证与场景归[测试规则](../testing/README.md)。
+
 新增独立native-lifecycle，只使用固定orders/items来源，不执行TPCDS、旧converter或旧AQE布局断言。
 每个新Client、psql/libpq、断连/SIGKILL后的连接都显式打开native，不提前修改服务端默认值或旧oracle。
 验证参数/Describe/双Portal、NO SCROLL FETCH、取消/超时/savepoint、真实Worker kill/replacement、

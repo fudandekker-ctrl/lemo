@@ -32,17 +32,19 @@ Spark v4.0.1 的 [AdaptiveSparkPlanExec.reOptimize](https://github.com/apache/sp
 
 初始物理准备与 AQE 广播修订共用 `derive_prepared_output_properties` 检查分布和排序要求，再推导节点输出。初始准备可插入 Exchange 或排序；已物化路径先按原生端口绑定核对候选 Task 的真实读取。每个 build 读必须覆盖选定 Exchange 的所有 map 和桶，probe 则由每个 Task 独占一个 map 的全部桶，全部 Task 无重叠地覆盖 probe 域。由此只授予 build 复制属性，probe 保守声明未知分布和无排序保证，AQE 上下文无需持有初始 PreparedPhysicalPlan。候选图及其安装继续沿既有校验。[Spark EnsureRequirements](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/EnsureRequirements.scala#L56-L65) 从子节点属性核验需求，[AQEShuffleReadExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/AQEShuffleReadExec.scala#L50) 从实际读取规格推导分布。Lemo 当前保守处理 probe，未采用 Spark 某些一 map 读取可恢复分布的规则。
 
-运行时先尝试动态广播，再尝试热点拆分，最后保留现有 coalesce；三条规则独立开关，总开关关闭仍使用合法初始计划。动态广播从 HashPartitionedJoin 的冻结规格构造 BroadcastJoin，按既有物理输入要求核验完整复制 build 和无 Hash/顺序保证的 probe，再使用同一原生编码接口替换冻结连续执行区域的 Join 叶节点。probe 按所选输出的生产 map 块读取、build 读取该 Exchange 的完整当前物化；只在减少消费者数且复制预算成立时选择。显式 Shuffle 策略禁止动态广播，初始自动广播关闭不等于关闭运行时规则。现有候选使用 1MiB 存储大小阈值和 256MiB 复制字节上限；这些是保守选择启发式，不能把 Parquet 存储大小当作解码或 Hash 表内存，Worker 原有资源限制仍有效。
+在等值 Hash Join 前沿，运行时先尝试动态广播，再尝试热点拆分；没有合格 Join 修订时仍可采用兼容的读取合并。各规则可独立配置，总开关关闭时使用合法初始计划。动态广播从 HashPartitionedJoin 的冻结规格构造 BroadcastJoin，按既有物理输入要求核验完整复制 build 和无 Hash/顺序保证的 probe，再使用同一原生编码接口替换冻结连续执行区域的 Join 叶节点。probe 按所选输出的生产 map 块读取、build 读取该 Exchange 的完整当前物化；只在减少消费者数且复制预算成立时选择。显式 Shuffle 策略禁止动态广播，初始自动广播关闭不等于关闭运行时规则。现有候选使用 1MiB 存储大小阈值和 256MiB 复制字节上限；这些是保守选择启发式，不能把 Parquet 存储大小当作解码或 Hash 表内存，Worker 原有资源限制仍有效。
 
 热点拆分只准入可重新编码并证明的普通单等值键 Inner Hash Join；按每侧 `max(64MiB, median×5)` 识别热点，拆分目标不小于 64MiB，按完整生产块形成子集。单个巨块不能进一步切开，无法缩减则跳过；双侧子集形成完整 Cartesian 配对，复制字节和任务数量有界。Native HashJoin 计算资格不变，新增分区配对读取资格须在 Worker 从实际 LP 重证普通 Inner，不能用标志把 Outer 或未知计算放行。NULL、重复键及行重数服从原 Join 语义。
 
 当前物理前沿为一个 Hash Join 及可证明的独占逐行窄链；变体、共享同一生产者的双输入、复合/特殊键、私有状态载体或无法证明的融合计算保守跳过。连续执行区域仅允许根 Join 接独占逐行链；其余区域保守跳过，不为 AQE 改变执行边界。实际安装保持原 Stage 依赖与输出 Exchange；Hash writer 继续按原键/桶数写出，宽消费者重绑完整的新生产 Task 集合，独占 RowLocal 窄链同步改写任务域。聚合或其他跨分区消费者不能冒充逐行链。候选超出计划编解码容量时回退原计划，合同损坏仍报错。广播合法侧由当前 Spark 物理策略和原生计算资格共同约束。此范围不移除已完成 Shuffle、不新增 Stage、不重选已启动工作，也不声称任意物理区域重规划。
 
+纯非等值配对使用独立的 `non-equi-split` 规则。[物理候选入口](../../../modules/query/adaptive/native/src/physical_candidates.cpp)识别已声明配对端口的区域后，直接按固定物化的块统计构造候选，不进入等值 Hash Join 的广播或热点选择。缺少有效统计或其他资格时保留原配对。参数见[优化开关手册](../../guides/deployment/cluster.md#优化开关使用手册)。
+
 每个候选安装前由同一物理程序根据当前有效物化重新生成，核对当前图、输入身份、generation、计算和完整读取域；选中物理规格只取自重算结果。DAG 先核对所有修改 Stage 从未尝试并准备任务集合，输出管理仍拒绝曾选中输出的 Stage，只有声明的消费者计算可在独立 codec 快照证明下替换。沿既有串行安装和失败清理契约，不增加跨对象回滚或 master 重启接续保证。旧 scope9、图格式18、Task27及读取种类5..8保持退役，不能用作新规则的兼容入口。
 
 ## 单输入 Shuffle coalesce 的物理读取修订
 
-初始 PreparedPhysicalPlan 的计算、Schema、Hash 算法及输出桶数保持固定。当前新编译在窄链和 Union 组合结束后，统一从实际片段和输入图推导 `PhysicalShuffleReadGroup`；每组记录参与端口/Exchange/read_group、Task 身份、原桶数和连续边界。执行计划 v25 已删除旧 `physical_read` 字段、校验和 AQE 适配；所有原生 coalesce 只消费 `PhysicalShuffleReadGroup`。旧保存图不转换、不执行，需重新编译。完整设计见[可组合合同](#可组合的计算身份与-shuffle-读取修订)。
+初始 PreparedPhysicalPlan 的计算、Schema、Hash 算法及输出桶数保持固定。当前新编译在窄链和 Union 组合结束后，统一从实际片段和输入图推导 `PhysicalShuffleReadGroup`；每组记录参与端口/Exchange/read_group、Task 身份、原桶数和连续边界。[当前执行计划格式](../../reference/protocols/execution-plan.md#编码格式与兼容)统一保存读取组；原生 coalesce 消费 `PhysicalShuffleReadGroup`。旧保存图不转换、不执行，需重新编译。完整设计见[可组合合同](#可组合的计算身份与-shuffle-读取修订)。
 
 兼容组的所有 Shuffle 输入必须有相同桶归属；完整广播 build 不参与桶合并。相同计算变体、独立 Union 分支分别分组，完整覆盖各自原桶域；有后继输出 Exchange 不再作为拒绝理由。当前实际准入 RowLocal、HashAggregate/PartialAggregate、HashDistinct/HashWindow、已证明的 PartialWindow 局部排名候选、无输出 lineage 的普通 HashJoin，以及 BroadcastJoin/MapPipeline；PartialWindow 仅保留候选并由最终 Window/Filter 重算，边界见[窗口候选合同](../../reference/optimizer-framework.md#windowgrouplimit-的候选裁剪合同)；仍需实际端口、完整桶和计算合同成立。Top-N/Range、输出 lineage、非 Shuffle 分区输入、表输出和无法证明的消费域保守跳过。当前兼容组使用至多两个 Shuffle 生产者快照，符合现有可合并一元/二元计算前沿；不等于任意多输入/混合 skew 重规划。
 

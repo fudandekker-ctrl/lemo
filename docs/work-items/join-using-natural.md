@@ -1,7 +1,7 @@
 # JOIN USING / NATURAL 基础能力补齐
 
 基线：`0a0ec5ce7c61950b579f8aa44a008afbf4f2eebe`；分支：`codex/operator-extension`。
-只补基础 SQL 转换与正确执行，不包含性能优化或其他算子扩展。
+本文记录当时的 SQL 转换及执行验证。现行合并列语义见[SQL 语义参考](../reference/sql-semantics.md#joins)，前端交接见 [NativeQuery 与 SourceBinding](../reference/protocols/bound-plan.md)。
 
 ## 实现与边界
 
@@ -13,7 +13,7 @@
 - 派生输入先定型，再重解 Join 等值条件和合并表达式。除法/AVG 改变输入 OID 时，仅在 Join 生成的隐式共同类型转换中移除过时目标，由已有 equality/COALESCE 重新选择共同类型；用户显式 CAST 和普通 ON 保留原目标。
 - 缺失/重复/歧义 USING 列仍由 PG 报错，来源、类型和权限门禁不变；不开放整行复合值、LATERAL、递归 CTE、UDF 或新公共类型。
 
-正常链路仍为 PG Plan → 两段 adapter → BoundPlan → master → Worker 原生计划，复用 Join/Project/Coalesce。没有改变公共协议、调度、发布或恢复格式。
+该次实现沿 PG Plan → 两段 adapter → BoundPlan → master → Worker 原生计划，复用 Join/Project/Coalesce。没有改变公共协议、调度、发布或恢复格式。
 
 固定源码依据：PG 17.4 `src/backend/parser/parse_clause.c` 的 `transformFromClauseItem`、`buildMergedJoinVar`，以及 `src/backend/optimizer/util/var.c` 的 `flatten_join_alias_vars`。本地修改入口是 `modules/frontend/postgres/src/pg/plan_adapter.c` 的 `normalize_numeric`、`validate_from`，C++ 与 Worker 复用原实现。
 

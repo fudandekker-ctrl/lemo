@@ -1,6 +1,6 @@
 # Catalyst 通用树移植
 
-本页维护 `trees` 模块的实际 C++ 合同、源码对应和验证范围。总目标、模块依赖和切换条件分别归[框架设计](../design/planning/spark-framework.md)、[固定模块清单](spark-porting.md)及[路线图](../development/roadmap.md#spark-framework-migration)。永久树已由[显式 Spark 读入口](../../modules/query/integration/src/native_read_planning.cpp)的限定 LP/PP 查询域消费；默认入口、完整 SQL 和运行覆盖仍见各模块 owner，不能据基础设施接入宣称 LP、Optimizer 或 AQE 整体完成。
+本页维护 `trees` 模块的实际 C++ 合同、源码对应和验证范围。总目标、模块依赖和切换条件分别归[框架设计](../design/planning/spark-framework.md)、[固定模块清单](spark-porting.md)及[路线图](../development/roadmap.md#spark-framework-migration)。永久树由当前 C++ Spark 规划链的 LP 和 PP 使用。生产入口见[规划总览](../design/planning.md)，SQL 支持范围及验证证据见[能力矩阵](../development/capabilities.md)。
 
 ## 固定源码与永久接口
 

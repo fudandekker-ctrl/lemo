@@ -65,7 +65,7 @@ Worker 包含节点内执行管理与单机 engine 适配两层：前者负责 T
 
 完整执行计划检查属于计划建立、接收和修订边界。运行中的 Stage 完成基于本阶段有效 Task Attempt 的输出登记、齐备性和统计，不因完成事件重查整份查询计划或重新证明上游计算正确。物化状态持有隔离于调用方可变引用的计划定义；修订必须通过既有声明变更和有效输出契约后才能安装。读取失败、输出失效及 Attempt 选择继续由原有调度与 Shuffle 权威处理。
 
-局部计算结果按批次交给任务输出 Writer，由 Writer 按已确定的输出布局分桶、写候选文件并累计统计，不要求先写整张临时表再逐桶扫描。输入准备与端口绑定、局部计算、候选写出、完整发布分别交接；Writer 不选择有效 Attempt，也不自行提前发布。所有必需端口完成及契约验收后才发布；可下载候选文件通过 transport 批量登记，后续文件校验或 key 冲突不能留下部分可下载输出。失败和取消先关闭写入资源再清理半成品。首版允许不同输出端口独立执行，不承诺共享上游或多根一次执行。
+局部计算结果按批次交给任务输出 Writer，由 Writer 按已确定的输出布局分桶、写候选文件并累计统计，不要求先写整张临时表再逐桶扫描。输入准备与端口绑定、局部计算、候选写出、完整发布分别交接；Writer 不选择有效 Attempt，也不自行提前发布。所有必需端口完成及契约验收后才发布；可下载候选文件通过 transport 批量登记，后续文件校验或 key 冲突不能留下部分可下载输出。失败和取消先关闭写入资源再清理半成品。合法多输出 Region 通过同一个原生执行图向各端口交付批次，共享节点遵循[多输出区域协议](../reference/protocols/task.md#原生多输出区域)的声明与校验。
 
 Worker 管理 DuckDB 外部的分布式资源：Task/Attempt、输入下载、网络操作、不完整输出和发布状态。调用方正确释放连接及结果句柄；任务临时对象使用连接局部对象。任务结束不销毁实例，也不整体删除共享 spill 目录。
 
@@ -170,7 +170,7 @@ flowchart TD
     A --> I[输入缓存 / ShuffleReader / 暂存与读取许可]
     I --> N[WorkerNode：实例选择与独立任务连接]
     N --> T[execute_task：Attempt 私有目录与完整清单]
-    T --> F[execute_fragment：逐输出端口组织执行]
+    T --> F[execute_fragment：恢复执行图并绑定输出端口]
     F --> L[原生片段：按固定输入恢复逻辑树]
     L --> D[DuckDB：局部优化 / 物理执行 / 批次结果]
     D --> W[DuckDBShuffleWriter / ParquetOutputWriter]
@@ -186,7 +186,7 @@ flowchart TD
 | [WorkerServer](../../modules/cluster/worker/src/server.cpp) | 组合接入、执行驱动及各所有者的清理协调；执行线程通过运行时取得工作，RPC handler 不直接运行长查询。按配置槽位创建线程，缩容后多余线程停止取任务 |
 | [WorkerNode](../../modules/cluster/worker/src/worker.cpp) | 拥有长期实例及资源配置，open_task 创建新连接，execute 校验连接属于本 Worker；所有 Task 连接使用同一实例。它不重新选择分布式目标 |
 | [execute_task](../../modules/cluster/worker/src/task_execution.cpp) | 检查输入及 Task，创建本调用独占的 output.tmp，建立端口绑定，组织 HDFS/S3 适配、完整清单和本地 rename。独立调用者可自建执行器，服务路径传入 WorkerNode 的连接 |
-| [execute_fragment](../../modules/cluster/worker/src/fragment_execution.cpp) | 只执行一个指定输出根并创建一个 Writer；不提供多输出执行或逐文件计算回调 |
+| [execute_fragment](../../modules/cluster/worker/src/fragment_execution.cpp) | 为输出端口准备各自的写出路径；合法多输出 Region 通过按端口绑定的 sink 消费同一原生执行图的批次。各端口完成后汇总候选文件 |
 | [原生片段执行](../../modules/cluster/worker/src/fragment_execution.cpp) | 校验端口/范围及计划，恢复固定 DuckDB 原生逻辑图；严格核对文件 Schema，不执行全量数据质量扫描，不重新确定全局 Join/Exchange 策略 |
 | [DuckDBExecutor 原生入口](../../modules/engine/executor/src/native_plan.cpp) | 将原生逻辑树以 LogicalPlanStatement Submit 给固定 DuckDB，经 QueryResultStream Fetch 批次；回调只借用当前 DataChunk，结束后不得继续持有其裸指针 |
 | [DuckDBShuffleWriter](../../modules/cluster/worker/src/duckdb_shuffle_writer.cpp) / [ParquetOutputWriter](../../modules/engine/executor/src/output_writer.cpp) | 前者解释 Task 输出端口，后者使用同实例独立 sink 连接，按 Single、Hash 或 Shuffle 边界批量生成的 Range 桶号写 Parquet。默认直接批次写出，可选受管列集合缓冲；空桶仍生成带 Schema 的文件 |

@@ -81,7 +81,7 @@ evaluate_constant 先执行同一编译，再复用独立语义服务的 foldabl
 <a id="自有-lp-的首条执行链"></a>
 ### 规划入口与原型退役
 
-早期小型 LP 原型及其专用开关、编译分支和三项专属测试已移除。默认 QueryNode/Planner 链路保留；显式 Spark 读入口直接构建永久 Catalyst LP，见[应用入口](catalyst-catalog.md#应用级固定-native-read-规划入口)。删除原型不表示默认入口已切换，也不表示 Spark 已承接原型的全部 SQL 组合。
+早期小型 LP 原型及其专用开关、编译分支和三项专属测试已移除。当前 Master 装配 Spark 读规划应用，受支持的查询经永久 Catalyst LP 进入规划与编译。入口见 [Master 装配](../../modules/application/src/cluster.cpp)和[查询准备](../../modules/query/integration/src/query_preparation.cpp)。原型覆盖过的 SQL 组合仍须按当前入口逐项验收。
 
 退役测试中的 NULL/重复/空输入、混合类型与可失败 Join 键、Partial/Final 与关闭状态优化、HAVING、计算分组键及 Join→Aggregate 场景仍是后续迁移验收的行为依据；各能力的当前支持和验证范围归对应 Spark 参考及[能力矩阵](../development/capabilities.md)。原型历史结果不计入永久框架的验证证据。共享来源绑定、DuckDB 语义服务、原生片段与既有分布式执行基础继续保留。
 
@@ -411,7 +411,7 @@ WHERE、Join ON、HAVING 与投影共用原 scalar 入口及各自 visible 输�
 
 逐例拒绝后恢复由固定脚本控制流与完整PASS共同证明，未保存每次原始0A000响应，不冒称逐响应记录或最终全仓一次全绿。
 
-db5e1c7e全6文件独立固定源码快照审查确认上述fixture P2、未发现新增产品缺陷；000128d3完整3文件修订复审确认P2关闭，后续只读核实际PG报告/acceptance与制品一致，未发现证据矛盾。review未自行构建或运行；源码隔离不等于机器隔离。默认生产仍DuckDB旧链，本批仅显式spark read入口，不宣称取消恢复、FetchFailed或完整迁移完成。
+db5e1c7e全6文件独立固定源码快照审查确认上述fixture P2、未发现新增产品缺陷；000128d3完整3文件修订复审确认P2关闭，后续只读核实际PG报告/acceptance与制品一致，未发现证据矛盾。review未自行构建或运行；源码隔离不等于机器隔离。上述报告只覆盖当时显式启用的 Spark 读入口，未覆盖取消恢复、FetchFailed 或默认路径切换。现行默认路径见[规划设计](../design/planning.md)。
 
 <a id="native-pg-hash-ranking-window"></a>
 ### PG direct PARTITION BY 到同一 Hash Window 主干
@@ -662,7 +662,7 @@ PG已解析排序表达式先经既有scalar映射取得真实当前作用域表
 
 上游核读固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `SortExec.scala:createSorter`（RowOrdering/BindReferences 保留表达式）、`ShuffleExchangeExec.scala:prepareShuffleDependency`（sampling 与主 map 的 UnsafeProjection 均计算实际排序子表达式）、`limit.scala:TakeOrderedAndProjectExec.doExecute`（完整候选、最终 offset 后投影）；对照 `SortSuite.scala`、`TakeOrderedAndProjectSuite.scala`、`PlannerSuite.scala` 的排序/NULL、Sort+Limit 和阈值断言。与 Spark 的保留差异是本地表达式及排序由 DuckDB 2.0.0 执行，跨任务沿既有原生槽运输；不是移植 JVM comparator/codegen。现有 intrinsic kernel 拥有 NULL/溢出与恢复核验，本次不引入新算术实现。
 
-本轮仅完成测试源码：ingress 的实际表达式/身份/拒绝边界（含 int4 常量拓宽及越界描述拒绝）、必要准备的局部/全局 Sort 与 TopK 槽和幂等、双 Worker 完整有序结果与独立 DuckDB SQL 对照、NULL/重复键、空文件/全过滤、LIMIT/OFFSET/相等及零阈值回退、安全边界值、正负溢出及先过滤再算键。关键预期分别来自上述 Spark 调用链、既有检查溢出算术合同和独立 SQL，不以 actual 推 expected。**按用户要求未编译、未运行任何测试；本轮新增能力尚无运行验收，旧证据不覆盖。**
+本轮仅完成测试源码：ingress 的实际表达式/身份/拒绝边界（含 int4 常量拓宽及越界描述拒绝）、必要准备的局部/全局 Sort 与 TopK 槽和幂等、双 Worker 完整有序结果与独立 DuckDB SQL 对照、NULL/重复键、空文件/全过滤、LIMIT/OFFSET/相等及零阈值回退、安全边界值、正负溢出及先过滤再算键。关键预期分别来自上述 Spark 调用链、既有检查溢出算术合同和独立 SQL，不以 actual 推 expected。**按用户要求未编译、未运行任何测试；新增能力仍需匹配制品的运行验收。**
 
 <a id="native-pg-bigint-project"></a>
 #### BIGINT 计算列与排序的交接

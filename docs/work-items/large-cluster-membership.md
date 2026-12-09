@@ -2,7 +2,7 @@
 
 > 本文旧 CSP1 连接和远端测试记录属于历史制品。当前传输采用 [gRPC](../reference/protocols/transport.md)，原有连接计数和万级远端结果不能直接证明新传输的性能或规模；本地 `membership_wire` 仅验证真实 master 与 gRPC 模拟 Worker 的协议交互。
 
-范围：单个现有C++ master管理1万以上已启动Worker的注册、续租、成员回收及启动/重连风暴。没有引入机器申请、进程部署、多层master、HA、master重启查询恢复或新的任务恢复权威。实际参数与wire只由[集群协议](../reference/protocols/cluster.md#大规模成员生命周期)、[部署指南](../guides/deployment/cluster.md)及[transport契约](../reference/protocols/transport.md)维护。
+设计目标覆盖单个 C++ Master 管理万级已启动 Worker 的注册、续租、成员回收及启动和重连突发。没有引入机器申请、进程部署、多层master、HA、master重启查询恢复或新的任务恢复权威。实际参数与wire只由[集群协议](../reference/protocols/cluster.md#大规模成员生命周期)、[部署指南](../guides/deployment/cluster.md)及[transport契约](../reference/protocols/transport.md)维护。
 
 ## 当前设计与历史证据边界
 

@@ -2,11 +2,12 @@
 
 角色、成功发布及保留期限由[Master 结果生命周期](../design/master.md#result-storage-modes)维护；本页描述当前调用链、适配与取消边界。配置见[存储模式指南](../guides/deployment/cluster.md#local--cluster-存储模式)，上游差异见[源码对照](../work-items/remote-query-results.md)。业务表数据提交不属于查询结果存储。
 
+<a id="result-publication-handoff"></a>
 ## 发布、读取与责任交接
 
-`NetworkCoordinator::prepare_result_files/prepare_remote_results` 将选中的末端输出交给 Worker `ResultStore::hold`。ResultStore 从 ArtifactLifecycle 取得源读者，校验完整指纹，保留独立文件并登记租约。QueryService 的 RemoteCursor 调用 Worker 结果批次接口；WorkerNode/ResultCursor/ParquetResultStream 解码，master 转发并维护游标。结果关闭及过期沿 ResultStore/reaper 删除，删除成功后才归还保留额度。
+远端交付经 Coordinator 的 `prepare_result_files` 进入 `prepare_remote_results`，对选中的末端输出调用 Worker 的 `RetainResult`。文件保留路径由 `ResultStore::hold` 借用源产物、核对指纹并登记独立结果租约。原生 HDFS 直写路径直接为已封存的候选建立租约。见 [Coordinator](../../modules/query/runtime/master/src/query/coordinator.cpp) 和 [Worker RPC](../../modules/cluster/worker/src/server.cpp)。QueryService 的 RemoteCursor 调用 Worker 结果批次接口；WorkerNode/ResultCursor/ParquetResultStream 解码，master 转发并维护游标。普通结果在消费关闭或租约到期后进入回收。已归档的 HDFS 结果关闭游标后继续保留至归档期限，读者排空且删除成功后才归还保留额度。
 
-HDFS 结果消费及表 FileIO 与 Task 复用原生 HdfsReadSession，；S3 查询结果上传复用固定 DuckDB/httpfs 文件句柄和上传生命周期，业务表发布保持原实现；HDFS 原生结果模式在最终端口直写候选，WebHDFS 兼容模式继续上传已选文件。接口、后端选择及分段失败边界分别见 [HDFS 指南](../guides/storage/hdfs.md)与 [S3 指南](../guides/storage/s3.md)。
+HDFS 结果消费及表 FileIO 与 Task 复用原生 `HdfsReadSession`。S3 查询结果上传复用固定 DuckDB/httpfs 文件句柄和上传生命周期，业务表发布保持原实现；HDFS 原生结果模式在最终端口直写候选，WebHDFS 兼容模式继续上传已选文件。接口、后端选择及分段失败边界分别见 [HDFS 指南](../guides/storage/hdfs.md)与 [S3 指南](../guides/storage/s3.md)。
 
 远端消费先完整核对摘要，再通过原 ParquetResultStream 读取；这会增加一次完整远端校验读取，不作为性能优化交付。HDFS 另核对结果大小及跨 Range 的固定 FileStatus。Cursor 在等待其互斥锁前中断远端准备，ParquetResultStream 使用固定内核的永久停止标记，避免 I/O 重试清除取消状态。
 
@@ -14,15 +15,15 @@ HDFS 结果消费及表 FileIO 与 Task 复用原生 HdfsReadSession，；S3 查
 
 结果保留可能执行远端完整上传，RPC 使用普通 Control 工作池；CloseQuery、ReleaseResult、CancelTask 继续使用 Lifecycle 池，两个并发停顿上传不能阻塞取消与关闭。
 
-Coordinator 的私有 `ResultRetentionBatch` 使用完成回调、取消通知和实际续租期限唤醒。每查询默认最多 4 个请求，同一 endpoint/incarnation 最多 1 个；`--result-retain-concurrency 1` 保留串行准入的保守路径，上限为 4。按 Worker 轮转，沿用原 RPC 池/额度，不增加线程或全局调度权威。完成顺序不改变选中分区及输出顺序。
+Coordinator 的私有 `ResultRetentionBatch` 使用完成回调、取消通知和实际续租期限唤醒。每查询默认最多 4 个请求，同一 endpoint/incarnation 最多 1 个；`--query-result-retain-concurrency 1` 保留串行准入的保守路径，上限为 4。按 Worker 轮转，沿用原 RPC 池/额度，不增加线程或全局调度权威。完成顺序不改变选中分区及输出顺序。
 
 每次保留派发前先登记确定性结果身份；任一失败停止接纳、取消并排空其余客户端请求，原失败仍归属准确的生产 Task，查询取消优先。客户端退出不证明服务端 PUT/CREATE 已停止，未知上传、独立结果文件、保留字节及删除责任仍归原 Worker ResultStore；失败清理继续 ReleaseResult/CloseQuery，后台 reaper 不变。上传沿用任务期限，续租沿用控制期限；不因并发扩大超时预算。
 
 原生 SDK 的 `rust/src/hdfs/proxy.rs` 对连接重试和 NameNode 切换都会重发调用，而 `connection.rs` 为每次重发分配新 call ID。创建第一次请求可能在远端迟到；即使后续重试拿到成功句柄，也不能据此证明旧 CREATE 已停止。因此适配仅对方法 `create` 禁止这两层自动重发，读取等保留原机制；首发结果不确定继续持有责任。准备入口核对原始固定 Git 源码，只修改私有 Cargo 缓存，明确重编 Release 的 hdfs-native 包，并检查 Cargo 的非 fresh 编译证据后记录收据，不能用旧包冒充修补后的制品。
 
-固定 `hdfs-native` `8f0f6588e54b97a37ff3a2d87a6027bb8f0aec72` 的 `FileWriter::close` 在 `complete=false` 后采用 10/20/40ms 起步、逐次翻倍并截断尾段的等待，累计退避15.5秒，保留、原 RPC 错误传播/超时和确认成功后的关闭/发布条件；不增加执行阶段或 Worker 协议。策略源码由受管准备入口放入固定原生包，强制重编及输出校验不变。
+固定 `hdfs-native` `8f0f6588e54b97a37ff3a2d87a6027bb8f0aec72` 的 `FileWriter::close` 在 `complete=false` 后采用 10/20/40ms 起步、逐次翻倍并截断尾段的等待，累计退避 15.5 秒，保留原 RPC 错误传播/超时和确认成功后的关闭/发布条件；不增加执行阶段或 Worker 协议。策略源码由受管准备入口放入固定原生包，强制重编及输出校验不变。
 
-调用链：QueryService 在已有 SELECT 交付后写 pending 记录，逐 key ArchiveResult，提交记录后发布 succeeded；ResultStore 持久确认文件，读者和期限分别保护生命周期，原 reaper 删除；HdfsResultStore 在 CREATE 前写意图，未知创建保持隔离。重启扫描稳定元信息，不重建执行计划或重跑 SQL。
+对于配置归档的 HDFS SELECT，QueryService 取得已保留的结果描述后先写 pending，再逐 key 调用 `ArchiveResult` 并核对回执，持久化 committed 后发布 succeeded。ResultStore 持久确认文件，分别按读者和期限保护生命周期，由原 reaper 删除。HdfsResultStore 在 CREATE 前写意图，未知创建保持隔离。重启只根据稳定元信息确认可重新打开的结果。
 
 失败边界：最终 committed 写入结果未知时，先保守保留已归档文件，不能按 pending 撤销；重启按持久标志解决结果。WebHDFS 兼容上传在网络写入前持久化 intent、确认后持久化 receipt，归档前重启也保留清理责任。未封存原生候选的精确字节数可能尚未持久化，恢复时保守预留整个候选预算，删除完成前不归还；未知 CREATE 继续占用预留和准入围栏。
 
@@ -36,7 +37,7 @@ Coordinator 的私有 `ResultRetentionBatch` 使用完成回调、取消通知�
 
 ## 期限与恢复交接
 
-成功结果期限、稳定根、所有者身份及恢复范围统一见[Master 生命周期合同](../design/master.md#result-storage-modes)。准备期短租约不替代成功结果的持久保留期限；查询级续租不能让恢复前退役的旧代拒绝有效新结果，并发上传窗口不能保证任意长阻塞下的续租时限。
+成功结果期限、稳定根、所有者身份及恢复范围统一见[Master 生命周期合同](../design/master.md#result-storage-modes)。准备期短租约不替代成功结果的持久保留期限；重开时按稳定 Worker 身份和当前有效注册代核对，并发上传窗口不能保证任意长阻塞下的续租时限。
 
 ## 原生私有载体与公开结果类型
 

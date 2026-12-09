@@ -14,8 +14,8 @@ description: Use when assessing or preparing lemo development dependencies, buil
 | 分析缺项、讨论准备方案 | 只读现有配置、来源和报告；不自行安装、准备、构建或远端预检 |
 | 仅日常 C++/PG 依赖环境 | `python3 scripts/prepare_dev.py --dependencies-only`；等价环境阶段由 owner 维护，不配置或编译项目 |
 | 准备日常 C++/PG 开发制品 | `python3 scripts/prepare_dev.py`；准备所需依赖并增量构建，不自动测试 |
-| 仅构建已有环境 | 按 owner 使用 build 阶段；缺少或过期依赖立即报告，不把 build-only 静默切换为组合准备 |
-| 指定测试的环境或独立 metadata | 先确定实际所需目标，通过 runner 预览并选择环境或构建模式；不为 metadata 单独准备引擎全套 |
+| 仅构建已有环境 | 日常 C++/PG 使用 `python3 scripts/prepare_dev.py --phase build`；缺少或过期依赖立即报告，不把 build-only 静默切换为组合准备 |
+| 指定测试的环境或独立 metadata | 先确定实际所需目标，按 runner 选择环境或构建模式，可用 `--list` 预览；不为 metadata 单独准备引擎全套 |
 | 选择或运行测试、nightly 准备与部署 | 使用 [lemo-testing](../lemo-testing/SKILL.md)；nightly 三阶段授权、安装就绪和现成制品规则由其专项负责，不套用普通本地组合准备 |
 
 沿用明确的任务授权。普通准备中默认组合模式所需的依赖构建按 owner 执行；用户已限定“仅环境”“仅构建”“离线”时遵守限定，缺条件就报告最小下一步，不自行扩大阶段。只准备环境仍可能构建依赖，不等于完全不运行编译器；若用户明确禁止一切编译，不得触发编译；可按 owner 校验或无编译导入已有匹配材料，没有合格材料时报告缺项，不切换到源码构建。

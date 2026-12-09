@@ -78,19 +78,14 @@ UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、�
 <a id="module-decoupling-20261127"></a>
 ### 八模块接口解耦与构建（2026-11-27）
 
-制品来自基线 `ac9a1eae5` 叠加本轮接口解耦及必要编译修复；源码、依赖和实际制品摘要以 runner 报告为准。先完成解耦及独立静态审查，再通过 `prepare_dev.py` 构建主程序和 PG 前端，通过 runner 独立构建 C++23 metadata 服务，三类构建均通过。仅链接 Master 的 `cluster_membership_server_fixture` 也已实际链接通过。未升级固定依赖；Boost 目录身份补入原回执已检查的输入，旧目录保留，metadata 依赖包首次准备后正常命中。
+2026-11-27 的历史制品以 `ac9a1eae5` 为基线，包含接口解耦及编译修复。主程序、PG 前端、独立 C++23 metadata 服务，以及仅链接 Master 的组群测试夹具均有构建通过记录。该制品的限定运行验证有两项失败：
 
-构建报告：`runs/decoupling-native-build-4/report.json`、`runs/decoupling-metadata-build-3/report.json`；最终验证制品准备报告：`runs/decoupling-verification-prepare-2/report.json`。前序环境输入拒绝和源码编译失败分别保留，不将 runner 在准备阶段的 `environment-failure` 标签误报为机器故障或测试失败。
+| 注册入口 | 历史结果 | 后续源码及待核验范围 |
+|---|---|---|
+| `native_full_outer_broadcast_nested_loop_join_rdd_execution` | Stage0 产出后 Stage1 未发布候选，两次 Attempt 到达各自 deadline，整体 180 秒超时。历史现场缺少线程栈。 | `d425a58bb` 将 NumberBuild 的 ROW_NUMBER 绑定移到恢复事务外，避免在同一 DuckDB 连接上重复获取非递归锁。需以当前制品核验完整结果袋和重复恢复。 |
+| `native_expand_rdd_execution` | 在 Worker 启动前，`compile_expand` 的消费者 Region 结构断言失败。原证据未定位到三个子条件之一。 | 同一提交给 NULL 替换列分配新的 ExprId，并保留 Region 节点数、Format82 body 数、末节点分区作用域及结果袋断言。需以当前制品核验这些断言和网络结果。 |
 
-`runs/decoupling-final-verification/report.json` 的八项选择为 **6 过、2 失败**：模块边界、PG adapter、结果批次、结果游标、metadata runtime 和 documentation 通过；documentation 内部 12 项、194 篇 Markdown，0 errors / 0 review hints。两个真实运行失败保持原断言、规模和超时：
-
-- `native_full_outer_broadcast_nested_loop_join_rdd_execution`：180 秒超时。Stage0 已完成两项选中输出，共 8 行、896 字节；Stage1 进入 running 后没有候选输出发布；两个 attempt 分别到达 60 秒 deadline。日志没有线程栈，也没有最终结果袋通过证据。
-- `native_expand_rdd_execution`：在 `compile_expand` 的消费者 Region 结构断言失败，发生在 Worker 启动和网络结果比较之前。原报告未记录三个子条件的实际值，不能据此删减节点数、Format82 body 数或末节点 partition scope 的任一条件。测试编译修复使用公开的接收端计划恢复重证 Expand，恢复未抛异常且不会修改已解码的 const Region，原结构和结果断言均保留。
-
-后续源码修正（未编译、未运行）：`compile_expand` 的 NULL 替换输出改用 fresh ExprId，避免谓词沿错误的子输出身份穿过 Expand；保留三项 Region 条件、袋断言、规模和超时，并加入身份不交叠断言。Full BNLJ NumberBuild 恢复原在外层 `RunFunctionInTransaction` 内调用同样获取连接锁的 ROW_NUMBER binder；固定 DuckDB 2.0.0 的 `ClientContext::LockContext` 使用非递归 mutex。现将 canonical ROW_NUMBER 在外层事务前绑定，事务内仍按完整表达式相等性及原输入/能力条件重证；matched-set 不新增绑定。补同连接及独立连接重复恢复断言源码。此静态缺陷可解释当前阻塞路径，历史超时的实际 PC 未取得；旧失败报告不改为通过，仍需未来获授权后的运行验收。
-
-现有证据不足以将两项失败归因于本轮解耦，也不足以认定是历史问题：原对应测试源码存在编译错误，缺少同代码基线运行对照。历史失败现场及实际路径保留于原报告和诊断记录，当前源码修正仍待运行核验；原制品编译通过不等于运行验收通过。本轮未执行 nightly、全仓或真实多机验收，不把静态审查无 finding 外推为全仓正确。
-
+复验选择这两个注册入口，沿用原规模、断言和 180 秒超时。旧报告路径和构建过程可从本节 Git 历史追溯。缺少同代码基线运行对照及后续同范围通过证据，历史失败归因和当前制品的运行状态仍待核实。
 
 ### 规划职责与旧 EP 读取清理（2026-11-19）
 
@@ -104,11 +99,10 @@ UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、�
 
 ### 较早制品的回归记录（2026-11-04 起）
 
-`native_physical_reuse` 在 2026-11-09 的 macOS Debug / 同一 DuckDB 2.0.0 SDK 下，于 `ExchangeRecoveryWorker` 的 `replay stale failures` 路径达到 200 次推进上限，报 `shared recovery did not converge`。区域封套延迟生成候选、恢复原始 master 区域编译三文件的主线 `7a9d5304`、以及候选复验均在同处失败；尚未定位为夹具或产品根因，不认定为本批新增回归，也不记该恢复入口通过。报告分别为 `runs/test-runner/20261109T100243Z-03fc4b36/report.json`、`runs/test-runner/20261109T100409Z-20042e8e/report.json`、`runs/test-runner/20261109T100452Z-1da20101/report.json`。候选其余 11 项所选检查通过；新旧四种完整编码计划指纹一致，不能替代恢复验证。未增加推进上限、跳过故障或修改调度机制。
+- **`native_physical_reuse`**：2026-11-09 的 macOS Debug / DuckDB 2.0.0 验证中，候选和主线对照 `7a9d5304` 均在共享 Exchange 恢复的 `replay stale failures` 路径达到 200 次推进上限。上节较晚的同强度复核属于另一制品。核验当前制品时选择 `native_physical_reuse`，按原强度覆盖故障重放和恢复收敛；计划指纹一致只覆盖计划形态。
+- **`transport_rpc`**：2026-11-06 的本地 Debug channel 修复制品和 `10fb4b67` 对照均触发 60 秒整体超时，超时阶段不同。上节较晚的通过记录覆盖当时的身份字段往返。核验当前制品时选择完整 `transport_rpc`，保留 60000 次串行请求和 60 秒总时限；单项 channel 或 endpoint 检查只覆盖各自断言。
 
-本节部分历史报告位于未纳入版本管理的 `runs/`，不同 worktree 不一定保留。未经本轮重新核验的路径仅用于定位历史证据；缺失不代表原验证失败，也不作为当前制品已通过的证明。各条目分别说明实际核验的报告与限制。
-
-`transport_rpc` 在 2026-11-06 的本地 Debug 验证中触发既有 60 秒整体超时：channel 修复制品报告（`runs/peer-channel-fix-20261106/report.json`） 的 60000 次串行 RPC 已在约 46.7 秒完成，后续入口仍未在总期限内结束；以原始 `10fb4b67` 源码、相同测试文件/依赖/Debug 配置和原期限独立构建对照，也在串行阶段触发整体超时，见原始代码对照（`runs/peer-channel-fix-20261106/original-rpc-control/report.json`）。超时原因尚未定案，不能据此认定本轮引入回归，也不能称完整 `transport_rpc` 已通过；未修改该期限或请求数。同轮 `transport_channel_cache`、`transport_channel_reuse`、`cluster_registry`、`transport_endpoint_reuse` 和模块边界检查通过，只证明所选引用/复用/回收与交接范围，不替代该大入口或远端容量验收。
+以上两条的原始报告与过程路径可从该节的 Git 历史追溯。当前制品的通过状态和旧失败根因仍待核实。
 
 `shuffle_materialization` 的 `worker_policy_contract` 分别验证显式文件输出和默认受管输出，每种介质覆盖 immediate/partitioned buffering。文件模式保留物理 Parquet 文件及 row-group 断言；受管模式以小负载不落盘、发布对象下载、摘要及下载后的 row-group 验证替代磁盘路径假设。两者均核对 Worker 构造后的进程设置变更不影响既有实例，以及查询关闭后结果租约的读取和释放；夹具退出恢复调用方环境。该覆盖不代表大负载 spill、跨主机容量或受管块的故障注入已验证。
 
@@ -309,7 +303,7 @@ master 退出后未完成查询失败，不支持通过旧目录、持久任务�
 
 PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部署隔离](../guides/deployment/frontend.md#升级与部署隔离)准备新依赖目录。主工程与独立元信息服务按实际修改分别选择；默认完整 all 包含主测试、独立 metadata 和默认辅助检查；显式远程专项及手动 case 不自动加入。不能利用可选依赖漏注册缩小该默认集合。参数、隔离、资源槽位和报告含义由[统一入口说明](runner.md)维护。
 
-最终制品只补齐所选集合缺少的证据；影响无法可靠限定才完整回归。环境准备失败与真实测试失败分开，修复后按变化和未解决问题重验。纯文档修改只做内容、链接和差异检查：先用 `--suite tooling --tests documentation --list` 预览，再运行同一选择；自动提示由人工审阅，最后检查 Git diff，不追加引擎回归。
+最终制品只补齐所选集合缺少的证据；影响无法可靠限定才完整回归。环境准备失败与真实测试失败分开，修复后按变化和未解决问题重验。纯文档修改执行 `python3 scripts/run_tests.py --suite tooling --tests documentation` 并核对内容、本地链接和 Git diff。`--list` 可选，仅用于预览选择。自动提示由人工复核，产品行为以对应源码和运行证据核对。
 
 ## 5. 结果比较与故障场景
 

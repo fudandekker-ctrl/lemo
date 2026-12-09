@@ -11,7 +11,7 @@
 - 节点需要 Python 3.9+、Docker，以及预先安装的运行镜像。镜像提供 Python、`ldd`、glibc 和配置的非 root 用户；镜像使用本机 `sha256:...` ID 固定。不会拉取镜像或修改宿主机包。
 - 控制节点默认一起启动 Web 控制台。该节点的镜像还须预装控制台使用的 Python `grpcio` 和 `protobuf`（仓库测试使用 1.76.0 和 6.33.0）；`runtime` 在目标镜像中验证模块与包中的生成代码能一起加载。
 - 镜像必须与 Linux 制品架构和运行库兼容。PG 安装、模块、lemo、非 glibc 动态库均进入版本包，包括 `libpq`、DuckDB 及其传递依赖。目标镜像中的加载检查负责发现 glibc/加载器不兼容；不承诺任意 Linux 发行版通用。
-- 普通 Parquet 来源使用 `--master-shared-table`，三机必须已有相同绝对路径和 SHA256 的文件。数据只读挂载。表名限定为小写普通标识符。
+- 普通 Parquet 来源使用 `--master-shared-table`，每个配置节点都须已有相同绝对路径和 SHA-256 的文件。数据只读挂载。表名限定为小写普通标识符。
 
 配置模板：[cluster.json](../../../examples/deployment/cluster.json)。复制到自己的操作目录，替换示例 IP、镜像 ID、CPU、UID、端口和目录。模板全零镜像 ID 仅是占位；不对应真实镜像。`uid` 在镜像中必须解析为 `pg_user`。每套部署使用新的 `name` 和独立的 `root`，不要填写已有测试的名称或目录。
 
@@ -92,7 +92,7 @@ python3 modules/application/deployment/deploy_cluster.py deploy \
   --config /ops/cluster.json --bundle /artifacts/lemo-release.tar.gz
 ```
 
-也可以分别执行 `preflight`、`stage`、`runtime`、`initialize`、`start`、`bind`、`verify`。`preflight` 只需 `--config`；其余需要 `--config` 和 `--bundle`。
+独立常驻集群的 `deploy` 可拆为下列步骤单独执行。这组步骤属于本部署脚本；打包测试使用[测试 runner 的三阶段流程](../../testing/runner.md#nightly-测试与显式归档)。`preflight` 只需 `--config`；其余需要 `--config` 和 `--bundle`。
 
 | 步骤 | 实际行为 |
 |---|---|
@@ -102,7 +102,7 @@ python3 modules/application/deployment/deploy_cluster.py deploy \
 | initialize | 写入角色配置，为 PG 创建数据目录及两份原生配置文件。已有状态目录时拒绝覆盖 |
 | start | 从实例目录启动控制台和元信息服务，目录 RPC 就绪后启动 Master、PG 和 Worker。使用当前实例文件及已经初始化的 PG 目录 |
 | bind | 初始化 PG 的 lemo SQL 对象，通过 Unix socket 绑定配置的 Foreign Table |
-| verify | 检查元信息目录 RPC、Worker 注册和 PG 连接，通过 TCP 执行一条 LIMIT 1 分布式查询 |
+| verify | 检查已配置的元信息目录 RPC、全部 Worker 的注册状态及 PG 本地连接；启用 TCP 监听时也通过 TCP 检查连接。若配置了绑定表，另执行一条 `LIMIT 1` 分布式查询 |
 | status | 查询该部署拥有的容器状态；核对所有权标签与版本挂载 |
 
 ### 实例配置与启动入口
@@ -119,7 +119,7 @@ python3 modules/application/deployment/deploy_cluster.py deploy \
 
 四份 lemo `.conf` 使用 JSON。Master 和 Worker 可在文件的 `options` 对象中添加现有进程选项，例如 `"--heartbeat-ms": 5000`。支持重复的选项可以用数组。已有的 `LEMO_*` 进程设置可用 `environment` 对象填写。Worker 若已有在线资源调整的持久记录，槽位、线程和内存的生效值按 [Worker 资源配置](worker.md) 的恢复规则确定。必填字段以 `initialize` 生成的实例文件为准。容器镜像、CPU 集、容器内存等由 `cluster.json` 负责。
 
-容器以自己的实例目录为工作目录，执行 `python3 /release/modules/application/runtime/start_role.py worker` 等角色启动命令。现有容器可由 Docker 重启并重新读取该实例的配置。Master 容器重启后还需启动该容器里的 PG，使用 `python3 /release/modules/frontend/postgres/runtime/pg_frontend.py start /state/frontend --runtime-only`。首次部署由 `deploy` 调用这些入口并处理后续 SQL 初始化和表绑定。
+容器以自己的实例目录为工作目录，执行 `python3 /release/modules/application/runtime/start_role.py worker` 等角色启动命令。现有容器可由 Docker 重启并重新读取该实例的配置。若单独重启 Master 容器，随后要启动同一容器里的 PG，使用 `python3 /release/modules/frontend/postgres/runtime/pg_frontend.py start /state/frontend --runtime-only`。首次部署由 `deploy` 调用这些入口并处理后续 SQL 初始化和表绑定。
 
 查看状态：
 

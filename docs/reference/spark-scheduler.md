@@ -10,7 +10,7 @@
 | Stage.scala:84–85及StageInfo.scala:96–123 | 初始info存在且attempt=0，metrics默认null；不要求先伪造TaskMetrics才能构造源初始观察记录。fromStage必须汇集RDD自身与窄祖先RDDInfo、父Stage ID及可选shuffle ID，[工厂已接通](#stage-core)，消费真实RDDInfo；缺来源/provider的路径仍拒绝 |
 | Stage.scala:100–115 | makeNewStageAttempt必须new真实metrics→register→更新latestInfo→递增attempt；首次skip仅0→1且不创建metrics/info。[真实metrics注册与attempt顺序已接](#stage-core)，注册/工厂失败不发布新info或递增；不代表Task实际采集已接 |
 | ShuffleMapStage.scala全文、MapOutputTracker.scala:956–970 | 实际类没有outputLocs字段，旧注释不是实现。可用数/缺失map来自tracker，未注册时返回全map域；适配必须查询现有唯一OutputTracker事实，不新增选择账本或把pendingPartitions当输出事实 |
-| ResultStage.scala全文、ActiveJob.scala全文、DAGScheduler.scala:1711–1716/1963–1967 | missing返回结果output索引，真正RDD分区为partitions(outputId)，不能在子集任务中混用；Stage.numTasks与RDD.numPartitions不同。[真实ActiveJob与两类Stage已接](#stage-core)，Job完成数组按原目标域初始化，尚无实际Job提交/结果回调 |
+| ResultStage.scala全文、ActiveJob.scala全文、DAGScheduler.scala:1711–1716/1963–1967 | missing返回结果output索引，真正RDD分区为partitions(outputId)，不能在子集任务中混用；Stage.numTasks与RDD.numPartitions不同。[真实ActiveJob与两类Stage已接](#stage-core)，Job完成数组按原目标域初始化，此处的节点证据只覆盖结构，实际 Job 提交和结果回调见[结果交接](#native-result-job-handoff) |
 | DAGScheduler.scala:898–910 | Stage持ActiveJob、ActiveJob持finalStage；退出时源scheduler删除索引/集合并解除回链。正常cleanup确实拆环，但停服/异常不能据此推定同样闭合；须先按[运行图退出核查](#runtime-job-lifetime)确认C++适配，再落运行引用；元数据记录不建立此环 |
 
 已核读DAGSchedulerSuite.scala的SPARK-32920（4064：skipped metrics=null）、复用Shuffle fetch恢复（1825：新attempt metrics非空）、缺失map/result（3556–3563）及独立map stage/共享job主题。没有执行JVM suite；尚未找到直接覆盖非连续结果分区[2,5]的测试，索引职责由实际ResultStage/ActiveJob/ResultTask构造及完成处理核实，不捏造该用例已跑。
@@ -31,6 +31,8 @@ C++构造的默认可选字段位于必需resourceProfileId之前时，调用方
 [stage_metadata](../../modules/query/rdd/tests/stage_metadata_test.cpp)覆盖三类location及解析/非法格式/空字段、RDDInfo完整字段及缓存观察/compare溢出、完整StageInfo字段、初始空metrics、四种状态组合、空失败原因/真实毫秒时间、引用身份和元数据setters。直接采用TaskSetManagerSuite.scala:1248–1253的location oracle、JsonProtocolSuite.scala的构造字段，以及DAGSchedulerSuite.scala skipped/null metrics断言；未移植JSON codec、Job调度或上游suite。
 
 ## 待办、影响与完成条件
+
+以下为 Stage 节点移植阶段记录的待办。后续生产登记与终态清理进展见 [Native Result Job 接缝](#native-result-job-handoff)。
 
 - **主干阻塞：** [RDDInfo.fromRdd](rdd-core.md#rdd-info-factory)已消费真实构造来源、存储/性质getter及当前环境配置；scope JSON和未安装来源/类名/配置角色仍拒绝。[StageInfo.fromStage和真实Stage/Job节点、attempt已接](#stage-core)。下一主干是DAGScheduler真实登记/正常cleanup和已确认的终态围栏/清理；tracker接口已有read角色，生产唯一OutputTracker视图及per-map接纳尚未安装，不能把节点测试当运行宿主完成。
 - **运行图寿命：** Stage↔ActiveJob继续受[本页退出门槛](#runtime-job-lifetime)约束，规划图则仍归[原门槛](spark-aqe.md#planning-graph-lifetime)。不能随意改weak、把停服通知当作拆环或默认引入collector；未确认的方案不启用。
@@ -75,7 +77,8 @@ Stage真实metrics注册的前置[AccumulatorV2](rdd-core.md#accumulator-core)�
 
 
 <a id="native-result-job-handoff"></a>
-### Native Result Job 接缝（B已确认，实现待验证）
+<a id="native-result-job-接缝b已确认实现待验证"></a>
+### Native Result Job 接缝
 
 本提案只针对现唯一生产DAG承接一个native Result Job的源登记/Stage身份、成功交付及正常/终态cleanup义务；不另建只登记的scheduler，不自动扩为Spark application runtime或多Job提交宿主。前节已批准终态围栏后清理方向保持；用户已明确确认B及相应成功/清理边界，当前完整实现已整合且产品构建prepared（57.5s）；此前换账号交接时用户要求停止验证；恢复后已完成独立源码审查及15main加两项补验，具名报告见本节末尾。新增派发前取消排空、LocalFile末端fetch恢复及publication后重入取消已有独立实证；Remote retain故障已有后继独立实证；Worker运行中取消与完整application宿主仍未验，不能称全部运行合同闭合。
 
@@ -372,7 +375,7 @@ start单次，stop-before-start拒绝；首次stop先stopped CAS、count++、**�
 <a id="task-set"></a>
 ## TaskSet提交描述与Task运行前置
 
-**状态：2026-11-22，TaskSet提交描述及事件载荷接缝已迁入并通过本批三项聚焦验证；实际提交/Task运行尚未接。** 固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。实际核读`scheduler/TaskSet.scala`全文、`FakeTask.scala`构造helper、`TaskSetManager.scala:65-105/134-140`实际字段消费者、`TaskSetManagerSuite.scala:76-83`的TaskSetFailed观察。原索引已含TaskSet，本批只加入口锚点，不改变文件统计；未找到专名TaskSetSuite，不据此推断无间接覆盖。
+**状态：2026-11-22，TaskSet提交描述及事件载荷接缝已迁入并通过本批三项聚焦验证；实际提交/Task运行尚未接。** 固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。实际核读`scheduler/TaskSet.scala`全文、`FakeTask.scala`构造helper、`TaskSetManager.scala:65-105/134-140`实际字段消费者、`TaskSetManagerSuite.scala:76-83`的TaskSetFailed观察。原索引已含TaskSet，未找到专名TaskSetSuite，不据此推断无间接覆盖。
 
 [TaskSet](../../modules/query/scheduler/include/lemo/scheduler/task_set.hpp)按原顺序保留tasks/stageId/stageAttemptId/priority/properties/resourceProfileId/shuffleId；id只由stageId.stageAttemptId生成，to_string保持`TaskSet `前缀。tasks以共享数组容器、properties以原LocalProperties引用持有，不拷贝为另一套Task值协议，不从任务数组推导分区域或额外验证参数。None与Some(0)、nullable数组/属性、空数组仍能描述；这不表示TaskSetManager能够接纳空或无效Task数组。源class可派生，native保留虚析构/显示覆写。
 
@@ -513,7 +516,7 @@ metrics_system测试使用实际类、MetricRegistry及直接TaskContextImpl；�
 <a id="metrics-system-lifecycle"></a>
 ## MetricsSystem生命周期与原类构造接缝
 
-**状态：2026-11-22，原start/report/stop内部控制流、StaticSources及普通Source/Sink构造接缝已迁入；默认应用组合仍未闭合。** 固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`，实际核读MetricsSystem.scala:97-120/181-242、Sink.scala、StaticSources.scala全文及MetricsSystemSuite默认来源计数/SPARK-37078三参构造断言。MetricsServlet核构造/handler全文，PrometheusServlet本批只核构造/handler接缝，**未核完整格式化/导出机制，也未移植两种servlet**。新增三个必要源码入口均与固定Git tree/blob/SHA一致，索引不表示功能已迁入。
+**状态：2026-11-22，原start/report/stop内部控制流、StaticSources及普通Source/Sink构造接缝已迁入；默认应用组合仍未闭合。** 固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`，实际核读MetricsSystem.scala:97-120/181-242、Sink.scala、StaticSources.scala全文及MetricsSystemSuite默认来源计数/SPARK-37078三参构造断言。MetricsServlet核构造/handler全文，PrometheusServlet仅核对构造与 handler 接缝，**未核完整格式化/导出机制，也未移植两种servlet**。新增三个必要源码入口均与固定Git tree/blob/SHA一致，索引不表示功能已迁入。
 
 | 原合同 | 已接机制 | 仍缺的真实消费者/边界 |
 |---|---|---|

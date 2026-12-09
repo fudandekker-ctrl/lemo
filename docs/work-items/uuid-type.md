@@ -2,6 +2,8 @@
 
 日期：2026-10-26。起点为main `0a0ec5c`与类型设计文档的合并基线`be8d4ff`。本切片只接通已有DuckDB UUID，不新增物理类型、调度器或SQL执行路径。
 
+本文保留接入当时的类型数量、LocalPlan 版本和验证。现行公共类型与格式边界见[类型设计](../design/types.md)，当前任务能力门禁见[Task 协议](../reference/protocols/task.md)。
+
 ## 契约与实现
 
 - 公共TypeKind在末尾追加Uuid（9），无precision/scale，nullable继续属于字段/表达式。Catalog沿现有Schema编码保存该类型；Parquet发现、Worker原生LogicalType及输出Writer接通UUID，不降为VARCHAR。

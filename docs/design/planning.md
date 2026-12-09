@@ -16,7 +16,7 @@
 
 PG 在 analyze/rewrite 后交付 NativeQuery 和独立 SourceBinding，保留权限、参数、缓存、Describe 与 Portal。DuckDB 提供函数、类型和表达式语义绑定及 Worker 局部计算；全局关系与分布式选择归 C++ Spark 链。通用 transport、调度器和 PG core 不依赖 DuckDB 内部类。
 
-普通查询和写入输入统一使用 C++ Spark 规划。Describe 和写目标准备仍可调用固定 DuckDB 分析／定型服务，不因此取得全局查询规划权威。
+Describe 和写目标准备仍可调用固定 DuckDB 分析／定型服务，不因此取得全局查询规划权威。
 
 <a id="2-总体链路与职责"></a>
 ## 总体链路与职责
@@ -51,13 +51,13 @@ PG Query / 其他前端结构
 |---|---|---|
 | 区分 SQL 排序要求与 PG 算法的物理顺序 | PG→C++ adapter 语义交接 | 保留 SQL ORDER BY、LIMIT/OFFSET、窗口及求值边界，不把 PG 排序聚合等算法附带顺序自动升级为全局 Sort；后端不能无证明删除已声明的语义排序 |
 | Join 顺序、列裁剪、投影组合与关系等价改写 | C++ 逻辑关系优化 | 保留字段、类型/NULL、行袋、作用域及错误求值契约，向物理规划提供可选关系形状 |
-| Hash/Broadcast Join、聚合 partial/merge 与分组集执行方式 | Dataset 物理规划 | 选择实现并给出输入要求、输出保证和成本依据；ROLLUP 等可先按语义展开，分发方式由物理规划决定 |
-| Filter/Project/Join/聚合等的物理属性传播、Shuffle/Gather 满足判断 | Dataset 物理规划 | RDD 检查实际 Split、桶数、类型/Hash 规则与分区映射，落实选定依赖；未知时维持必要交换 |
-| 已有 Exchange 或独立执行子查询输出的等价复用 | Dataset 物理计划准备 | 在独立执行/发布边界已经确定后识别等价，保留消费字段映射、参数和结果生命周期；RDD/Stage 引用同一生产者，不为任意重复子图新建物化边界 |
+| Hash/Broadcast Join、聚合 partial/merge 与分组集执行方式 | SparkPlan 物理规划 | 选择实现并给出输入要求、输出保证和成本依据；ROLLUP 等可先按语义展开，分发方式由物理规划决定 |
+| Filter/Project/Join/聚合等的物理属性传播、Shuffle/Gather 满足判断 | SparkPlan 属性与物理准备 | RDD 检查实际 Split、桶数、类型/Hash 规则与分区映射，落实选定依赖；未知时维持必要交换 |
+| 已有 Exchange 或独立执行子查询输出的等价复用 | SparkPlan 物理准备 | 在独立执行/发布边界已经确定后识别等价，保留消费字段映射、参数和结果生命周期；RDD/Stage 引用同一生产者，不为任意重复子图新建物化边界 |
 | 具体分区映射、依赖展开与 Exchange 输出规格 | RDD 分区规划 | 落实上层方案并检验覆盖和共同分区兼容，不再独立搜索 Join 策略或维护关系级属性规则 |
 | Stage 切分、Task 派发、输出选择和重算 | 既有 Stage/调度/恢复链路 | 使用选定分区图及现有 Attempt/generation 权威，不为减少 Stage 改变全局输入域或输出发布语义 |
 
-执行前的主要顺序为：adapter 交付语义 → C++ 关系改写 → Dataset 选择物理实现并推导属性 → 满足输入分布要求并确定必要 Exchange → 在已有独立边界做等价复用 → RDD 具体化及兼容校验 → Stage/Task。实现可以在现有链路中迭代这些步骤，不要求新建相同职责的并行图；RDD 必须发现并反馈具体化与上层保证不一致的情况。
+执行前的主要顺序为：adapter 交付语义 → C++ 关系改写 → Spark Planner 选择 SparkPlan → 物理准备校验输入要求并确定必要 Exchange → 在已有独立边界做等价复用 → RDD 具体化及兼容校验 → Stage/Task。实现可以在现有链路中迭代这些步骤，不要求新建相同职责的并行图；RDD 必须发现并反馈具体化与上层保证不一致的情况。
 
 运行时统计通过 Master AQE 反馈到剩余物理计划；初始广播、分布满足和复用不能全部推迟到调度时处理。统计估计、可复用输出身份与实际 Attempt 输出选择仍是三种不同事实。
 

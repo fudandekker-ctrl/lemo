@@ -394,7 +394,7 @@ gRPC 保留上游 CMake 导入目标的相对前缀，pkg-config 元数据改为
 | 安装部署：`python3 scripts/install_deploy.py` | `--nightly-prepared <基础包目录>`；`--worker-count`、测试模式与基线参数；需要性能独占时 `--nightly-exclusive` | 校验安装包和固定数据、申请运行资源、安装配置并启动 Master、Workers、PG 及相应 Spark 服务；等待服务就绪，输出 `Deployment:` 目录。测试客户端等待触发，不执行测试 SQL |
 | 执行测试：`python3 scripts/run_tests.py` | `--nightly`、`--tpcds-lemo-once` 或 `--tpcds-trace Q...`，以及 `--nightly-deployment <部署目录>` | 消费该部署，执行已选择的测试、oracle 和比较，生成 `nightly.html` 及原始记录，清理本次实例。失败直接报错，不隐式编译或重新部署 |
 
-`--nightly-site <站点文件>` 在编译和部署时选择环境；也兼容 `LEMO_NIGHTLY_SITE` / `LEMO_NIGHTLY_SITE`。第三阶段消费部署记录，不重新读取另一份站点配置。`--optimization` 只改变主工程编译选项，固定依赖仍用各自配方；切换优化等级会改变构建配置并按正常缓存键重编译，既有缓存不清空。默认远端构建仍为 Release 和站点登记的并发；不传优化参数时使用工具链对应构建类型的默认优化。
+`--nightly-site <站点文件>` 在编译和部署时选择环境；未指定时读取 `LEMO_NIGHTLY_SITE` 或默认站点。第三阶段使用部署记录中的站点配置。`--optimization` 只改变主工程编译选项，固定依赖仍用各自配方；切换优化等级会改变构建配置并按正常缓存键重编译，既有缓存不清空。默认远端构建仍为 Release 和站点登记的并发；不传优化参数时使用工具链对应构建类型的默认优化。
 
 ```sh
 python3 scripts/build_package.py --build-type Release --build-jobs 16 --compiler-cache ccache
@@ -404,7 +404,7 @@ python3 scripts/install_deploy.py --nightly-prepared /absolute/PACKAGE --worker-
 python3 scripts/run_tests.py --nightly --nightly-deployment /absolute/DEPLOYMENT
 ```
 
-测试模式、SQL 选择和基线在安装时固定，以便启动对应服务并申请正确资源；执行时选择相同模式。完整 nightly 固定 SF10、99 SQL、双引擎及 R0 预热/R1–R3 正式轮。单轮和 trace 的边界见下文；不改变数据规模、超时、故障强度或比较规则来换取通过。需要更改部署规模或规划路径时，先释放旧部署，再用第二阶段生成新环境。
+测试模式、SQL 选择和基线在安装时固定，以便启动对应服务并申请正确资源；执行时选择相同模式。完整 nightly 固定 SF10、99 SQL、双引擎及 R0 预热/R1–R3 正式轮。单轮和 trace 的边界见下文；不改变数据规模、超时、故障强度或比较规则来换取通过。需要更改部署规模或测试配置时，先释放旧部署，再用第二阶段生成新环境。
 
 部署结束后，既有资源登记转交给运行中的本次实例，仍占用相应 CPU、内存及端口；执行阶段领取同一登记，拒绝重复消费或参数冲突。未启动测试时可显式取消：
 
@@ -451,7 +451,7 @@ trace 的同文件 DuckDB oracle 为每条 SQL 保留 `oracle/qN-profile.json` �
 
 选定 SQL trace 在执行期间以 0.5 秒间隔只读采集执行主机与 HDFS `dfsadmin -report` 发现的 DataNode 主机 `/proc` CPU、磁盘、网卡及 lemo/DataNode 进程计数，保留 `resources-<host>.jsonl` 和 `resource-sampling.json`。仅使用站点已有 SSH 授权；无权限或采样失败单独记录，不冒充资源证据。主机指标包含其他负载，累计读取时间与物理磁盘吞吐分开解释。采样不启动或管理工作负载。
 
-`python3 scripts/run_tests.py --tpcds-trace 72 67 64 --list` 预览选择，然后用 `install_deploy.py --tpcds-trace 72 67 64 --nightly-prepared /absolute/PACKAGE` 安装，最后用 `run_tests.py --tpcds-trace 72 67 64 --nightly-deployment /absolute/DEPLOYMENT` 执行。查询 ID 须为 1–99 且不重复，按给定顺序各执行一次，无独立预热。需要连续复测时，在安装阶段加 `--trace-rounds 3`，一次部署固定 R0–R2 三轮，沿同一 Master、Worker、frontend 和客户端会话连续执行；每轮单独保存计时、结果和 trace，不将 R0 自动排除为预热。执行阶段省略该参数会继承已安装轮次，显式提供时必须一致。CPU 采样覆盖该会话，controller 等待预算按每轮既有 900 秒累加，各轮按自己的时间窗口分析；`--trace-skip-oracle` 仍对整个观察生效。默认运行选定 SQL 及同文件 DuckDB oracle；执行故障诊断可加 `--trace-skip-oracle`，结果比较标记为未验证，安装阶段核验站点固定依赖。该模式只启动 lemo 查询引擎，不要求 Spark 历史基线，不归档 nightly。此模式不能与完整 nightly、99 条单轮、准备/构建或外部驱动混用；第二阶段通过 `--nightly-prepared` 消费基础包，第三阶段通过 `--nightly-deployment` 消费已就绪部署；缺少产物时运行对应阶段。
+需要预览时可用 `python3 scripts/run_tests.py --tpcds-trace 72 67 64 --list`。基础包就绪后用 `install_deploy.py --tpcds-trace 72 67 64 --nightly-prepared /absolute/PACKAGE` 安装，最后用 `run_tests.py --tpcds-trace 72 67 64 --nightly-deployment /absolute/DEPLOYMENT` 执行。查询 ID 须为 1–99 且不重复，按给定顺序各执行一次，无独立预热。需要连续复测时，在安装阶段加 `--trace-rounds 3`，一次部署固定 R0–R2 三轮，沿同一 Master、Worker、frontend 和客户端会话连续执行；每轮单独保存计时、结果和 trace，不将 R0 自动排除为预热。执行阶段省略该参数会继承已安装轮次，显式提供时必须一致。CPU 采样覆盖该会话，controller 等待预算按每轮既有 900 秒累加，各轮按自己的时间窗口分析；`--trace-skip-oracle` 仍对整个观察生效。默认运行选定 SQL 及同文件 DuckDB oracle；执行故障诊断可加 `--trace-skip-oracle`，结果比较标记为未验证，安装阶段核验站点固定依赖。该模式只启动 lemo 查询引擎，不要求 Spark 历史基线，不归档 nightly。此模式不能与完整 nightly、99 条单轮、准备/构建或外部驱动混用；第二阶段通过 `--nightly-prepared` 消费基础包，第三阶段通过 `--nightly-deployment` 消费已就绪部署；缺少产物时运行对应阶段。
 
 保持 nightly 的固定数据、资源、锁、所有权和清理边界，由 PG 客户端在 session 中执行 `SET trace = on`；Master 和双 Worker 从请求 metadata 接纳采样决定，不要求进程级开关或重启。每条保留实际 Query ID、计时、结果、PG Describe 与另行执行的 EXPLAIN；EXPLAIN 不在 SQL 计时内，表示解释时的计划，不证明执行期间的 AQE 最终选择。`trace-summary.json` 和 `nightly.html` 在容器日志收集清理后生成；trace 模式收集 Docker 既有轮转上限内的完整日志而非普通诊断的末尾 1000 行，逐条展示派发 Attempt 与成功通知的关联覆盖。记录 RPC span、通知关联及同 master 进程时钟下的 Task 提交到完成通知区间。报告不使用标准 nightly 的固定集合汇总；区间包含排队、计算与通知，跨 Task/Stage 可重叠，不能相加当作墙钟或 Worker 纯计算时间。无关联或日志缺失显式保留，不把 trace 存在当作完整覆盖；采样有开销，单次诊断不能证明稳定性能收益。边界解释见[性能计量](benchmarking.md#rpc-边界追踪)。
 
@@ -534,9 +534,9 @@ nightly / 单轮 / trace / 准备均由 `nightly_resources.py` 动态申请远�
 
 ### 跨 Stage 多跳过滤对照
 
-选定 SQL trace 可使用 `--trace-runtime-filter on|off`，仅允许 `--tpcds-trace`。两组固定AQE off、保留生产Parquet和原有资源预算，配置写入本次 `nightly-config.json`，不污染标准nightly默认值。先 `--list`，核验匹配制品并 `--check-only` 后执行；新源码须先通过既有独立 `--nightly --prepare-only` 准备。比较同一制品的输出行数/字节、传播选择与实际扫描准备日志、SQL耗时及同文件oracle；未及时就绪的可选过滤不当作成功。该模式不是完整nightly，不自动归档。语义与等待边界见[多跳过滤](../design/execution/shuffle.md#8-shuffle)。
+选定 SQL trace 可使用 `--trace-runtime-filter on|off`，仅允许 `--tpcds-trace`。两组固定AQE off、保留生产Parquet和原有资源预算，配置写入本次 `nightly-config.json`，不污染标准nightly默认值。沿用[选定 SQL 的 RPC trace 诊断](#选定-sql-的-rpc-trace-诊断)的三阶段流程。用 `build_package.py` 生成基础包，或复用匹配的基础包。用 `install_deploy.py` 从同一基础包分别安装两组部署，在原有 trace 参数上分别加 `--trace-runtime-filter on` 和 `--trace-runtime-filter off`。用 `run_tests.py --tpcds-trace <查询 ID> --nightly-deployment <部署目录>` 分别执行两组。执行时可省略过滤开关，显式传入时必须与安装配置一致。比较同一制品的输出行数/字节、传播选择与实际扫描准备日志、SQL耗时及同文件oracle；未及时就绪的可选过滤不当作成功。该模式不是完整nightly，不自动归档。语义与等待边界见[多跳过滤](../design/execution/shuffle.md#8-shuffle)。
 
-选定 SQL 的 Parquet 内部诊断可使用 `--duckdb-parquet-diagnostics`，制品准备、trace 预检及执行须保持一致；计时定义、固定源码补丁与嵌套关系见[性能计量](benchmarking.md#选配-parquet-内部计时制品)。普通库和诊断库独立保留，不替换共享依赖。两者均包含固定 DuckDB/httpfs 取消适配、异步写入顺序补丁及静态 httpfs。诊断库另叠加 Parquet 观测补丁，使用自己的已打补丁头文件和内容回执。
+选定 SQL 的 Parquet 内部诊断沿用三阶段 trace 流程。用 `build_package.py --duckdb-parquet-diagnostics` 构建诊断包，在 `install_deploy.py` 中为选定 trace 指定该包及 `--duckdb-parquet-diagnostics`，安装阶段会拒绝普通包。执行时由 `run_tests.py --tpcds-trace <查询 ID> --nightly-deployment <部署目录>` 消费安装配置。Shuffle Parquet 对照组通过安装阶段的 `--trace-shuffle-parquet` 固定；执行阶段若显式重复指定组别，必须与安装一致，并同时传入诊断开关。制品差异和计时定义见[性能计量](benchmarking.md#选配-parquet-内部计时制品)。
 
 源码快照排除顶层 `.deps/`、`build/`、`runs/` 和 `.git/`，包括其中已提交的文件；增量同步保留缓存及运行证据目录，继续拒绝这些路径进入源码清单。
 

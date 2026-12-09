@@ -1,6 +1,6 @@
 # 本地 Iceberg/Hudi 外部目录交付
 
-代码基线：715bd87；分支 codex/metadata-object-model。范围及接口见[使用说明](../guides/tables/external-catalog.md)。
+本文记录基于 `715bd87` 的外部目录首期交付和当时验收。当前挂接范围及命令见[使用说明](../guides/tables/external-catalog.md)，生产 RPC 及版本见[元信息服务参考](../reference/metadata-service.md)。
 
 ## 实现
 

@@ -1,7 +1,7 @@
 # SQL 中 Worker 实际执行占比：2026-10-27 历史测量
 
 本记录回答固定历史制品中“SQL总墙钟里有多长时间至少一台Worker在执行”，不代表当前 HEAD 的执行占比或优化收益。
-Q14/Q64的后续同轴互斥分解见[框架墙钟分解](q14-q64-framework-breakdown.md)。
+Q14/Q64 的后续同轴互斥分解见[框架墙钟分解](q14-q64-framework-breakdown.md)。现行性能比较的采样和证据口径见[基准测试说明](../testing/benchmarking.md)。
 测量运行提交e82abdd（基于唤醒优化b6a8948），仅新增可选Worker区间观测。
 2026-10-27，同机SF0.01、Debug、AQE off、两Worker各单槽、telemetry开启，
 SQL180s/Coordinator180000ms/frontend RPC10000ms不变。

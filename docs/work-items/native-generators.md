@@ -1,8 +1,10 @@
 # 原生流式整数生成器与 ProjectSet
 
-M2受限整数生成器迁移：已完成本批所选验收；kernel、PG、分析、两Worker网络与所选旧交互均有下列证据。整体出口见[迁移跟踪](native-planning-completion.md)。
+本文保留 M2 整数生成器迁移的协议、实现和当时的验收，并记录后续分布式展开。当前 SQL 准入与分布范围见[能力矩阵](../development/capabilities.md)，M2 的整体切换见[迁移跟踪](native-planning-completion.md)。
 
 ## 合同与边界
+
+本节的 Query22、Composition14、格式 16 和 Task24 对应该次 M2 实现。
 
 保留旧单SRF范围：INTEGER/BIGINT generate_series的2/3个固定或外部参数，受限安全CASE/COALESCE等参数表达式；
 FROM单生成器可WITH ORDINALITY，目标单SRF由显式seed阶段展开。

@@ -1,6 +1,6 @@
 # S01：Spark 基础调度正常执行链路
 
-日期：2026-10-23。历史基线 `a6f6530`。固定源码对照和验证仅适用于该历史切片；当前职责与实现边界见[master 设计](../design/master.md)及[Shuffle 设计](../design/distributed-execution.md)。
+日期：2026-10-23。历史基线 `a6f6530`。固定源码对照和验证仅适用于该历史切片；当前职责与实现边界见[master 设计](../design/master.md)及[Shuffle 设计](../design/execution/shuffle.md)。 当时的持久检查点、Stage 轮次和选中记录属于旧实现。现行查询执行状态的重启边界见[查询恢复指南](../guides/recovery.md)。
 
 ## 范围与源码归属
 
@@ -10,7 +10,7 @@ master/query 拥有 DAG 的依赖推进和 Coordinator 交接；master/schedulin
 
 ## Spark v4.0.1 对应关系
 
-| 固定参考源码 / 流程 | 当前 C++ 文件 / 适配 |
+| 固定参考源码 / 流程 | 历史 C++ 文件 / 适配 |
 |---|---|
 | [DAGScheduler.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala)：submitStage、submitWaitingChildStages、TaskSet 提交与完成推进 | `master/query/dag_scheduler.cpp`：固定 PlanStage 的 waiting/running/completed；Stage 构造仍由既有 StagePlanner 完成，未移植 RDD 图发现或 ActiveJob 体系 |
 | [TaskSchedulerImpl.scala](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/TaskSchedulerImpl.scala)：submitTasks、活跃 TaskSet 排序及资源交接 | `master/scheduling/task_scheduler.cpp`：submit_tasks / poll 管理同 Query 多 TaskSet；跨 Query 保留原共享 FIFO/账本，未成为 master 全局单 TaskScheduler |
@@ -29,7 +29,7 @@ master/query 拥有 DAG 的依赖推进和 Coordinator 交接；master/schedulin
 - 既有 Stage 额外验收边界、Master 中间数据镜像、最终 DuckDB 结果收尾及每 Query 一个调度实例均保留。
 - 不扩展 AQE、缓存、公平池、推测执行或 Shuffle 数据面，不声明 Linux、物理多主机或性能验证。
 
-## 验收与当前证据
+## 当时的验收条件与证据
 
 - 在现有 master_control 扩展确定性后端：独立分支必须同时派发，快分支下游必须在慢分支结束前启动；检查输出登记先于下游、TaskSet 共享容量、完成事件唯一、恢复全复用时空任务集完成。
 - 后端另模拟 FetchFailed 与仍在运行的兄弟 TaskSet，检查排空后重入、单调 Attempt 及兄弟完成事件不丢失。

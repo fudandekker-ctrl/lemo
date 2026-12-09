@@ -1,6 +1,6 @@
 # S3 停顿读取取消与 Worker 槽位
 
-本轮范围：让已经接纳的 Task 在 S3 后端持续停顿时响应取消，保留现有槽位归还、CloseQuery closed/draining、读者和删除失败的回收语义。实现与运行验证分开；当前行为说明归 [S3 指南](../guides/storage/s3.md)，验证入口归 [S3 环境专项](../testing/environments/s3.md)。不改变调度协议、额度权威、任务执行阶段或 S3 发布的不确定性语义。
+历史修复范围：让已经接纳的 Task 在 S3 后端持续停顿时响应取消，保留现有槽位归还、CloseQuery closed/draining、读者和删除失败的回收语义。实现与运行验证分开；当前行为说明归 [S3 指南](../guides/storage/s3.md)，验证入口归 [S3 环境专项](../testing/environments/s3.md)。不改变调度协议、额度权威、任务执行阶段或 S3 发布的不确定性语义。
 
 ## 调用链与根因
 
@@ -32,7 +32,7 @@ PG 超时/取消进入 Session 清理和 QueryService 的取消入口，Coordina
 
 ## 验证结果
 
-本轮实现与运行验证已完成，待测源码指纹为 `0cfc9fa5c420a3817828871f162810620212d88da3a918a70d5e19a2a431d1ed`。独立 agent 在只读快照 v4 上未发现确认缺陷；证据和文档随交付补核。未提交、未 push。
+以下验证对应 2026-11-06 的固定制品，受测源码指纹为 `0cfc9fa5c420a3817828871f162810620212d88da3a918a70d5e19a2a431d1ed`。独立 agent 在只读快照 v4 上未发现确认缺陷；证据和文档当时随交付补核。下列路径用于识别原运行记录，当前复验使用本文开头的环境专项。
 
 - `runs/test-runner/20261106T062915Z-569f2d12/report.json`：executor / s3_scan 聚焦通过，覆盖 HEAD、GET 响应头、部分 body、池准入、退避、辅助 owner、过期 owner、真实 Executor 在 Suppress/Clear 后仍保持永久 stop，以及静态 httpfs / 签名校验保持。
 - `runs/test-runner/20261106T063212Z-ef49c415/report.json`：10 个主入口全部通过；含 Worker 并发/取消/复用、closed/draining、读者和删除失败边界、HDFS bridge/transport、签名 Avro/Iceberg、原生执行区域与模块边界；另 runner 58 项、documentation 6 项通过。

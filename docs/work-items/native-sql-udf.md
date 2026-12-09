@@ -1,5 +1,7 @@
 # 原生入口复用安全 SQL UDF 展开
 
+本文记录原生入口接入受控函数内联的历史修复。现行准入、函数权限与 Portal 时序见[SQL 基础契约](../reference/sql-foundations.md#sql-expression-udf)。
+
 ## 问题与实现
 
 旧 Query adapter 调用 `expand_sql_functions`，原生 prepare 却直接进入 owned 表达式提取，导致旧已支持的 immutable inline-only SQL scalar UDF 被拒。
@@ -13,7 +15,7 @@ STRICT/NULL、默认及命名参数、嵌套调用、原函数和展开后依赖
 ## 开源证据
 
 实际审阅固定 PostgreSQL17.4 `src/backend/optimizer/util/clauses.c::inline_function`、
-现有 `external_inline_sql_function` immutable-only patch、项目 `expand_sql_functions` 及
+现有 `external_inline_sql_function` immutable-only patch、项目的 [expand_sql_functions](../../modules/frontend/postgres/src/pg/plan_adapter.c#L83) 及
 `src/test/regress/sql/create_function_sql.sql` 默认参数/内联场景。
 采用PG现有安全展开和参数使用约束，保持项目“不预执行函数、不让PG计算业务表”的职责。
 DuckDB仍绑定/优化展开后的公共关系表达式；未声称迁移任意PG函数实现。

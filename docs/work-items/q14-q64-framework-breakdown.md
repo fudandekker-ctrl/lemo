@@ -1,5 +1,7 @@
 # Q14 / Q64 SQL 框架墙钟分解
 
+以下是旧制品的两条 SQL 诊断。当前选定 SQL 的采集及报告流程见[Runner trace 专项](../testing/runner.md#选定-sql-的-rpc-trace-诊断)。
+
 本轮只定位现状，不增加执行优化。运行提交1fa7860，基于上一轮Worker执行区间观测，
 继续导出PG、Gateway、Master原始区间并对齐到同一次SQL请求。只运行Q14/Q64，各3次；
 无并发构建/测试、无监测空窗、无按延迟剔除样本。

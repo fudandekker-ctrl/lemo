@@ -16,7 +16,7 @@
 ./build/test-runner/lemo worker-resources 127.0.0.1:19091
 ```
 
-更新使用完整目标配置、当前生效 revision 和唯一请求 ID；参数依次为 endpoint、revision、request ID、mode、slots、threads、memory bytes、spill bytes（shared 可用 default）、分段调度 0/1。例如从 revision 1 在线调整共享预算，再在 revision 2 切成固定配额：
+更新使用完整目标配置、当前生效 revision 和唯一请求 ID；参数依次为 endpoint、revision、request ID、mode、slots、threads、memory bytes、spill bytes（shared 可用 default）、分段调度 0/1。例如从 revision 1 更新共享实例配置，再在 revision 2 关闭分段调度：
 
 ```sh
 ./build/test-runner/lemo worker-resources 127.0.0.1:19091 1 tune-1 shared 2 4 512000000 1000000000 1
@@ -43,10 +43,15 @@ Worker 通过现有注册入口启动，不能作为 SQL 提交端，也不提�
 ```sh
 LEMO_WORKER_ENGINE_THREADS=4 LEMO_WORKER_ENGINE_MEMORY_BYTES=512000000 \
   ./build/test-runner/lemo worker 127.0.0.1:19090 127.0.0.1:19091 runs/worker-local
+```
+
+Worker 注册后，从另一个终端查询统计。
+
+```sh
 ./build/test-runner/lemo worker-stats 127.0.0.1:19091
 ```
 
-master 必须已启动。Worker 注册后续租并执行 master 派发的 Task；业务 SQL 经 PG frontend 或 master 的集群提交接口进入。S3 发布及原生表输出回调统一在注册式启动入口安装。内部协议、资源和版本限制见[集群入口](cluster.md)及[任务协议](../../reference/protocols/task.md)。
+master 必须已启动。Worker 注册后续租并执行 master 派发的 Task；业务 SQL 通过 PG frontend 提交。master 的集群提交接口接收已编译的 NativeQuery。S3 发布及原生表输出回调统一在注册式启动入口安装。内部协议、资源和版本限制见[集群入口](cluster.md)及[任务协议](../../reference/protocols/task.md)。
 
 ## 模块与调用链
 
@@ -83,7 +88,7 @@ HDFS 读取默认通过 libhdfspp 原生协议，构建须包含固定 SDK，运
 
 `DuckDBQueryError` 保留原始 `what()` 和失败阶段。SQL C API 分支的 prepare/pending 仅保存诊断，execute/fetch 通过 `duckdb_result_error_type` 保存可选类型；原生片段执行分支在 prepare/pending/fetch 保留内核提供的可选类型，普通适配异常仍可无类型。Worker 的 `attempt_diagnostic` 日志、TaskStatus RPC 与 master 共享结构化 TaskFailure。日志记录 `failure_category`，有原生诊断时附带 `engine`、`engine_version`、`engine_phase` 和可选数值 `engine_error_code`；取消原因单独保留，不携带失败对象，不按文本或引擎码推断重试。主动取消抛 `Cancelled`。失败模型及其协议边界见 [Worker 错误类型](../../design/worker.md#native-error-type)。有限 OOM 后复用已有测试场景，不承诺 fatal/internal 错误后的实例自动恢复。
 
-NativeTaskFragment 恢复原生逻辑计划，经 `LogicalPlanStatement → Submit → QueryResultStream` 执行。只执行一个指定输出根，结果批次直接交给同实例的 Writer 辅助连接写 Parquet，不必经整张任务私有临时表。计算和 Writer 连接共享实例预算，取消同时停止计算及已登记的 Writer/桥接 I/O；当前不执行多输出任务。
+NativeTaskFragment 恢复原生逻辑计划，经 `LogicalPlanStatement → Submit → QueryResultStream` 执行。单输出片段可将原生结果批次交给同实例的 Writer；支持的多输出 Region 按端口交给对应的 sink。计算和 Writer 共享实例预算，取消会停止计算及已登记的 Writer/I/O。Region 的合法输出组合见[任务协议](../../reference/protocols/task.md#原生多输出区域)。
 
 SQL 兼容入口内部保留 2.0.0 仍提供的已弃用入口 `duckdb_pending_prepared_streaming`，以保留分批读取结果的行为；原生片段和 Parquet 结果流使用 `Submit` + `QueryResultStream`。Task/Worker 接口不暴露该 API；迁移时需单独验证大结果内存和计算中断，不能直接换成物化结果接口并视为等价。
 
@@ -99,7 +104,7 @@ SQL 兼容入口内部保留 2.0.0 仍提供的已弃用入口 `duckdb_pending_p
 
 计时覆盖实际执行的成功/失败 Attempt。旧 SQL Task 的 `LEMO_PROFILE_TASKS` 文件收集及 Profile RPC 已退役。master 在已确认的成功、执行失败和输入失败路径读取并保留有界诊断，Worker 失联时不伪造实测值。诊断读取失败不改变调度选择或查询结果。接口不保留任务文件、不改变清理状态，原有执行协议和版本号保持不变。
 
-## 输入准备与单输出执行
+## 输入准备与输出发布
 
 Worker 登记固定输入后，文件读取等待对应块完成摘要验证；普通磁盘输入使用有界、可回读的窗口，不要求整个输入集同时落盘。暂存按窗口一次预留，单块必须能放下；失败或取消按统一输入清理路径回收，删除失败保留额度。Task 支持完整原生多输出区域，全部端口完成后原子发布；完整桶覆盖、共享计算单次求值、重复行和 NULL 语义保持。
 
@@ -110,11 +115,13 @@ Worker 登记固定输入后，文件读取等待对应块完成摘要验证；�
 <a id="shuffle-storage-policy"></a>
 ## 物化 Shuffle 存储选择
 
-`LEMO_WORKER_SHUFFLE_STORAGE_MODE=direct|consolidated` 在 Worker 启动时读取并固定，默认 `direct`；空值和未知值使启动失败，不静默回退。它不通过在线资源更新改变，也不改变 Exchange 的分区或 Attempt 选择语义。`direct` 直接发布 Task 已写出的桶文件，不做额外合并复制；`consolidated` 将各桶的逻辑 Parquet 流交错写入每端口容器，由不可变段索引恢复完整桶文件，不再全量缓冲所有桶或完成桶文件后复制合并。后者减少物理文件数，仍有原生行组缓冲、spill、段索引和消费窗口成本，不保证查询更快。格式和生命周期见[Shuffle 设计](../../design/execution/shuffle.md#shuffle-materialization)。
+Worker 默认启用受管 Shuffle 输出。`LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES` 默认为 512 MiB，`LEMO_WORKER_SHUFFLE_OUTPUT_DISK_BYTES` 默认为 8 GiB。将内存子上限设为 0 可使用文件输出路径，再通过下方配置选择文件布局。配置与驻留规则见[输出块驻留协议](../../reference/protocols/cluster.md#worker-输出块驻留)。
+
+`LEMO_WORKER_SHUFFLE_STORAGE_MODE=direct|consolidated` 在 Worker 启动时读取并固定，文件输出路径默认 `direct`；空值和未知值使启动失败，不静默回退。它不通过在线资源更新改变，也不改变 Exchange 的分区或 Attempt 选择语义。`direct` 直接发布 Task 已写出的桶文件，不做额外合并复制；`consolidated` 将各桶的逻辑 Parquet 流交错写入每端口容器，由不可变段索引恢复完整桶文件，不再全量缓冲所有桶或完成桶文件后复制合并。后者减少物理文件数，仍有原生行组缓冲、spill、段索引和消费窗口成本，不保证查询更快。格式和生命周期见[Shuffle 设计](../../design/execution/shuffle.md#shuffle-materialization)。
 
 `LEMO_WORKER_PROCESS_MEMORY_BYTES` 可选，启动时设为正整数字节。Linux 未显式配置时使用可见有限 cgroup 内存上限；显式值不能覆盖更小的可见 OS 限额。RSS达到90%时暂停新Task，回落至80%恢复，并为下一批编码目标保留余量；不会因进程压力终止在跑Task。共享DuckDB预算现在也包含受管Shuffle输出驻留页，`LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES`是输出子上限，不是额外计算内存。没有有限OS上限且未显式配置时不启用进程准入保护；平台观测和剩余预算外开销见[Worker内存保护](../../design/worker.md#worker-process-memory-admission)。这些设置不提高容器限制，也不构成RSS硬隔离。
 
-`LEMO_WORKER_SHUFFLE_BUFFERING_MODE=immediate|partitioned` 在启动时固定，保留默认值 `immediate` 及空值/未知值拒绝规则。多桶 Hash/Range Shuffle 在两种配置下均使用原生受管批次路径：每批追加后释放 pins，由共享 DuckDB 实例按原内存/临时磁盘预算 spill，达到原生行/字节目标即编码最终 Parquet。不能用 `immediate` 恢复每桶长期持有活跃 append pins 的路径。Single、单桶及表输出沿原路径。Direct/Consolidated 仍只决定产物存储布局；不据本次内存修复承诺性能提升，批次准备目标也不等于进程 RSS 硬限制。资源及上游适配限制见[Writer 设计](../../design/execution/shuffle.md#shuffle-writer-evolution)。
+`LEMO_WORKER_SHUFFLE_BUFFERING_MODE=immediate|partitioned` 在启动时固定，保留默认值 `immediate` 及空值/未知值拒绝规则。多桶 Hash/Range Shuffle 在两种配置下均使用原生受管批次路径：每批追加后释放 pins，由共享 DuckDB 实例按原内存/临时磁盘预算 spill，达到原生行/字节目标即编码最终 Parquet。不能用 `immediate` 恢复每桶长期持有活跃 append pins 的路径。Single、单桶及表输出沿原路径。Direct/Consolidated 决定文件输出路径的物理布局；不据本次内存修复承诺性能提升，批次准备目标也不等于进程 RSS 硬限制。资源及上游适配限制见[Writer 设计](../../design/execution/shuffle.md#shuffle-writer-evolution)。
 
 Worker 连续心跳失败达到 `LEMO_WORKER_HEARTBEAT_MAX_FAILURES`（默认60）后主动退役旧执行注册，停止旧任务并自动重连；短暂丢回复不会立即取消。进程根目录需独占，重启自动回收旧临时会话。运行错误日志位于 `logs/worker.log`，与会话目录分开轮转。
 
@@ -128,9 +135,9 @@ Shuffle 输入采用本地借用、远端内存和磁盘三类介质。`LEMO_WOR
 
 在 Worker 进程日志中按 incarnation、query_id、task_id 和 attempt_id 关联 `shuffle_staging_wait` 与 `artifact_cleanup` 事件。字段与去重规则见[运行观测参考](../../reference/runtime-observability.md#暂存等待与清理积压)。
 
-1. 查看等待事件的 requested_bytes、used_bytes 和 limit_bytes，确定窗口请求及当时额度占用；等待开始的时间戳和结束的 wait_ns 用于观察持续时长。Task 已被接纳时，暂存等待计入任务总超时。master 的 `--task-timeout-ms` 默认60000，0关闭；超时或显式取消仍需等待执行及 I/O 退出。
+1. 查看等待事件的 requested_bytes、used_bytes 和 limit_bytes，确定窗口请求及当时额度占用；等待开始的时间戳和结束的 wait_ns 用于观察持续时长。Task 已被接纳时，暂存等待计入任务总超时。master 的 `--task-execution-timeout-ms` 默认 60000 ms，0 关闭固定执行期限；超时或显式取消仍需等待执行及 I/O 退出。
 2. 按 artifact_cleanup 的 path、error_category、error_code 和最近 error 核对文件系统状态。恢复对应挂载、写入权限及目录删除条件后，当前进程的后台清理会继续重试。staging_reserved_bytes 表示该记录保留的暂存窗口额度。
 3. 观察 recovered 事件和后续 acquired 事件，核对清理恢复与等待推进。查询取消、执行槽位释放和文件删除分别完成；原有 attempt_diagnostic 的 cleanup_failed/cleanup_completed 继续可用。
-4. 需要取消查询时，用 master 公开 request_id 调用现有 `lemo cluster-cancel MASTER_ENDPOINT REQUEST_ID`。默认 Task 超时及有限重试会终结持续失败的执行，清理仍由原 Worker 所有者继续处理。
+4. 需要取消查询时，用 master 返回的查询 ID 调用 `lemo cluster-cancel MASTER_ENDPOINT QUERY_ID`。默认 Task 超时及有限重试会终结持续失败的执行，清理仍由原 Worker 所有者继续处理。
 
 Worker 启动时持有服务根独占锁，并尝试删除旧生成 session 目录。启动清理失败由 runtime_session_cleanup_failed 或 runtime_session_cleanup_unavailable 报告；当前进程的 Attempt 清理重试处理自身记录。重启后仍需核对启动清理日志和实际文件，底层持续删除故障会继续保留占用。当前作用域和引用排空条件见[Worker 生命周期](../../design/worker.md#资源退出与活性边界)。

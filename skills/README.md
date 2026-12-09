@@ -11,10 +11,10 @@
 | 准备依赖、构建开发制品或判断准备缺项 | [lemo-environment](lemo-environment/SKILL.md) | 原因尚不明确时用 diagnose；测试选择用 testing |
 | 为需求或机制问题形成方案、分析取舍 | [lemo-design](lemo-design/SKILL.md) | 验证计划用 testing；设计结论归位用 documentation |
 | 选择测试、三阶段执行或判断证据是否充分 | [lemo-testing](lemo-testing/SKILL.md) | 准备缺项用 environment；失败原因不明确时用 diagnose |
-| 完整 nightly，或 lemo 99 SQL 单轮并复用历史 Spark | [lemo-testing 的 nightly 专项](lemo-testing/references/nightly.md) | 经 testing 分流，区分完整观测和单轮快照，遵守专项授权与基线证据合同，不自动叠加普通回归 |
+| 完整 nightly、lemo 99 SQL 单轮并复用历史 Spark，或查看和归档已有结果 | [lemo-testing 的 nightly 专项](lemo-testing/references/nightly.md) | 经 testing 分流，区分完整观测和单轮快照，遵守专项授权与基线证据合同，不自动叠加普通回归 |
 | 采集选定 TPC-DS SQL 的 RPC trace | [lemo-testing 的 trace 入口](lemo-testing/references/nightly.md#判断本次操作) | 运行流程见 [runner 的 trace 专项](../docs/testing/runner.md#选定-sql-的-rpc-trace-诊断)；仅解释已有 trace 时按需使用 performance 或 diagnose，只读现有证据 |
-| 审查文档设计符合性，或复核完成状态、失效结论与过期待办 | [lemo-documentation](lemo-documentation/SKILL.md) | 状态复核与过期清理使用该 skill 的专门模式；改变设计决策用 design，验证范围用 testing |
-| 审查 diff、commit、PR，或明确范围的现有模块/项目快照 | [lemo-review](lemo-review/SKILL.md) | 先区分改动审查与现状审计；修复交付按风险使用独立 agent 和固定源码环境 |
+| 逐篇审阅或维护文档，含设计符合性、完成状态和过期待办复核 | [lemo-documentation](lemo-documentation/SKILL.md) | 状态复核与过期清理使用该 skill 的专门模式；改变设计决策用 design，验证范围用 testing |
+| 审查 diff、commit、PR，或明确范围的现有模块/项目快照 | [lemo-review](lemo-review/SKILL.md) | 先区分改动审查与现状审计；涉及代码或测试行为变化的修复默认独立审查；并发、资源生命周期、公共协议、状态权威或恢复变化须隔离源码快照，详见审查 skill |
 | 从架构/设计/实现/文档/产品视角巡检、复核已有问题或记录设计偏差 | [lemo-audit](lemo-audit/SKILL.md) | 缺陷判定用 review；问题归属用 documentation；不自动修复或创建定时任务 |
 | 修复或分流已有待办，或从待办选择一个独立问题并闭环 | [lemo-fix](lemo-fix/SKILL.md) | 沿唯一 owner 的处理层级修复或转交；一轮不要求产生改动，不自动发布 |
 | 定位错误、错误结果、超时或挂起的原因 | [lemo-diagnose](lemo-diagnose/SKILL.md) | 准备问题用 environment；测量归因用 performance；修复方案用 design |

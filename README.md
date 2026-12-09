@@ -1,6 +1,6 @@
 # Lemo
 
-Lemo 是独立的分布式 OLAP SQL 引擎，采用 C++ 执行与调度、DuckDB 局部计算，以及可扩展的 SQL 协议前端；当前已实现 PostgreSQL 前端。PostgreSQL 兼容范围仅限协议，业务查询采用 DuckDB 计算语义。
+Lemo 是独立的分布式 OLAP SQL 引擎，采用 C++ 执行与调度、DuckDB 局部计算，以及可扩展的 SQL 协议前端；当前已实现 PostgreSQL 前端。PostgreSQL 前端沿用 PG 的协议、会话、解析绑定和权限检查，业务查询以 DuckDB 计算语义为基准。
 
 ## 架构与当前范围
 
@@ -10,7 +10,7 @@ PG 负责协议、会话、解析绑定和初始规划；adapter 转换为自有
 
 ## 测试结果与归档
 
-固定入口：[Nightly 总览与历史趋势（HTML 源文件）](docs/testing/nightly-history/index.html) · [归档记录索引](docs/testing/nightly-history/README.md)。基线是统一归档历史的第一条，后续每次明确保留的测试依次追加；重复归档不新增记录。所有历史保留原始轮次和来源，采样差异只影响趋势比较，不影响归档展示。
+固定入口：[Nightly 总览与历史趋势（HTML 源文件）](docs/testing/nightly-history/index.html) · [归档记录索引](docs/testing/nightly-history/README.md)。基线是统一归档历史的第一条，后续每次明确保留的测试依次追加；重复归档不新增记录。归档保留轮次和来源。趋势图仅连接数据、资源、配置、SQL 清单及采样方式可比的相邻观测；缺失的验证结果保留为未验证。
 
 仓库内的 HTML 链接用于查看或下载源文件，GitLab 文件页不等于报告网页。当前 GitLab 实例未提供 Pages；检出仓库后，用浏览器打开 `docs/testing/nightly-history/index.html` 即可查看报告样式、切换趋势并进入历史详情。保持 `docs/testing/` 目录结构，才能正常访问归档和基线的相对链接。
 
@@ -40,66 +40,23 @@ Catalog/Iceberg/S3 的完整集成验证还需要扩展、测试 Python 环境�
 
 开发准备和编译固定使用上面的入口，制品在 `build/test-runner/`；只需依赖环境时加 `--dependencies-only`。默认从独立用户缓存消费已校验的依赖包，删除旧 worktree 不影响包。首次制包、依赖或工具链变化需要额外时间；源码改变后的项目编译/链接也不属于几秒环境命中的承诺。根 CMake 拒绝绕过受管入口的直接配置。
 
-注册检查和测试统一使用 `python3 scripts/run_tests.py`，与开发入口使用同一依赖包。先用 `--list` 检查选择，再通过 `--suite ut|it|e2e|tooling|all`、`--tests`、`--jobs` 和 `--build-jobs` 控制范围与并发。完整参数、隔离与报告规则见[统一测试入口](docs/testing/runner.md)。
+注册检查和测试统一使用 `python3 scripts/run_tests.py`，与开发入口使用同一依赖包。可用 `--list` 预览选择，通过 `--suite ut|it|e2e|tooling|all`、`--tests`、`--jobs` 和 `--build-jobs` 控制范围与并发。完整参数、隔离与报告规则见[统一测试入口](docs/testing/runner.md)。
 
 依赖下载支持 macOS 和 Linux amd64/arm64；Linux 环境准备见[验证指南](docs/testing/environments/linux.md)，历史 Ubuntu ARM64 证据见[记录](docs/history/linux-validation.md)。平台下载支持不等于当前制品已在全部平台验证，Windows 进程启动尚不支持。
 
 ## 常驻集群示例
 
-需要逐步操作和预期输出时，使用[首次部署教程](docs/guides/getting-started.md)。下面保留简要命令。
+构建后，按[首次部署教程](docs/guides/getting-started.md)生成演示数据、启动 master 和两个 Worker、部署常驻 PG frontend，并用 psql 核对第一条 SQL 的结果。
 
-先生成演示文件：
-
-```sh
-./build/test-runner/lemo demo-data runs/input
-```
-
-分别在三个终端运行，目录须为各进程独立使用：
-
-```sh
-./build/test-runner/lemo master 127.0.0.1:19090 runs/coordinator --shared-table orders=runs/input/a.parquet --shared-table orders=runs/input/b.parquet --frontend-role "$USER"
-./build/test-runner/lemo worker 127.0.0.1:19090 127.0.0.1:19091 runs/worker-a
-./build/test-runner/lemo worker 127.0.0.1:19090 127.0.0.1:19092 runs/worker-b
-```
-
-AQE 默认开启；可在 `master` 启动命令追加 `--aqe off` 关闭新查询的自适应决策，`--aqe on` 显式开启。该选项不是 SQL 会话参数；任务校验和运行期间的失败重试保持生效；不提供 master 重启后的旧查询恢复。
-
-原生编译规则与 AQE 配置见[开关手册](docs/guides/deployment/cluster.md#优化开关使用手册)。`--native-optimizer-rule NAME=on|off` 配置在 `master`，作用于后续新编译的查询。
-
-另一个终端一次部署 PG frontend（密码文件由部署者准备），随后直接使用 psql/libpq：
-
-```sh
-PG_DEPS=$(python3 -c 'import json; print(json.load(open("build/test-runner/test-runner.json"))["dependencies"]["pg"])')
-./build/test-runner/lemo frontend pg init runs/frontend --deps "$PG_DEPS" --module "$PWD/build/test-runner/lemo_pg.so" --master 127.0.0.1:19090 --socket-dir /tmp/lemo-frontend --password-file /secure/pg-password
-./build/test-runner/lemo frontend pg start runs/frontend --password-file /secure/pg-password
-./build/test-runner/lemo frontend pg bind runs/frontend --schema business --relation orders --source orders --password-file /secure/pg-password
-psql 'host=/tmp/lemo-frontend port=55432 dbname=postgres' -c 'SELECT user_id, COUNT(*) AS n, SUM(amount) AS total FROM business.orders GROUP BY user_id'
-```
-
-新增签名的兼容部署应使用新的 `pg_frontend.py init` 目录并保留旧目录；`start` 不迁移已标记 bootstrapped 的数据库。兼容签名由新部署建立，计划与 Worker 能力必须符合[当前协议](docs/reference/protocols/task.md)，不能沿用历史版本号判断兼容性。
-
-PG 使用原生密码文件/认证与表权限，默认 SCRAM；不在每次查询启动 PG。结果经 PG 原生协议返回。Catalog 配置、只读事务和缓存 Schema 策略见[常驻 frontend](docs/guides/deployment/frontend.md)。PG 本地事务与业务表事务独立。旧 SQL 集群入口仅在显式兼容模式使用，见[集群说明](docs/guides/deployment/cluster.md)。回环示例不证明物理多机、HA 或性能。
+集群配置和优化开关见[集群指南](docs/guides/deployment/cluster.md)。认证、表绑定和升级隔离见[常驻 frontend](docs/guides/deployment/frontend.md)。
 
 ## 表与元信息入口
 
-新内部表采用标准 Iceberg v2，由独立 `lemo-metadata` 服务管理；本地/HDFS warehouse 的 Parquet 读写、C++23 构建依赖、PG 接入及恢复见[Iceberg 指南](docs/guides/tables/internal.md)。[内部表指南](docs/guides/tables/internal.md)保留旧自有格式操作，两条路径不自动迁移或双写。外表通过连接器访问第三方 Iceberg/Hudi，保留来源权威。
+新内部表采用标准 Iceberg v2，由独立 `lemo-metadata` 服务管理；本地/HDFS warehouse 的 Parquet 读写、C++23 构建依赖、PG 接入及恢复见[Iceberg 指南](docs/guides/tables/internal.md)。[旧格式兼容指南](docs/guides/tables/compatibility/internal-tables.md)维护旧自有格式操作，两条路径不自动迁移或双写。外表通过连接器访问第三方 Iceberg/Hudi，保留来源权威。
 
 ## 代理工作流程
 
-项目维护 **10 个 skills**，按当前任务选择入口；详细方法与配套关系见 [skills 索引](skills/README.md)，项目合同仍以各责任文档为准。
-
-| Skill | 用途 |
-|---|---|
-| [lemo-environment](skills/lemo-environment/SKILL.md) | 准备依赖、构建制品与检查环境缺项 |
-| [lemo-design](skills/lemo-design/SKILL.md) | 形成设计、核对上游机制与分析取舍 |
-| [lemo-testing](skills/lemo-testing/SKILL.md) | 选择和执行验证，判断证据是否充分 |
-| [lemo-diagnose](skills/lemo-diagnose/SKILL.md) | 定位失败、错误结果、超时或挂起 |
-| [lemo-performance](skills/lemo-performance/SKILL.md) | 分析性能、定位瓶颈与设计公平比较 |
-| [lemo-review](skills/lemo-review/SKILL.md) | 审查改动或明确范围的现有代码 |
-| [lemo-audit](skills/lemo-audit/SKILL.md) | 巡检代码与设计偏差，去重并记录问题 |
-| [lemo-fix](skills/lemo-fix/SKILL.md) | 承接已有待办，完成修复、验证、review 与状态收尾 |
-| [lemo-documentation](skills/lemo-documentation/SKILL.md) | 维护文档归属，复核完成状态与过期内容 |
-| [lemo-delivery](skills/lemo-delivery/SKILL.md) | 核对交付证据，执行已授权的集成与发布 |
+按当前任务从[技能索引](skills/README.md)选择入口。项目合同由各责任文档维护。
 
 常用闭环是 **audit 发现并记录 → fix 修复 → delivery 交付**。完整 nightly 与 lemo 99 SQL 单轮＋历史 Spark 对比均由 [testing 的 nightly 专项](skills/lemo-testing/references/nightly.md)处理。只读、离线及发布授权边界按具体请求保持；加载 skill 不自动授权远端运行、提交或推送。
 

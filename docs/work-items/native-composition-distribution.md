@@ -2,7 +2,7 @@
 
 基线 `ef2afe9`。本批在既有 v9 查询组合之上，扩展 DISTINCT 的 Hash 计算域、
 UNION ALL 窄依赖拼接和可证明总性共享 MATERIALIZED CTE 的独立生产 Stage。
-不新增 Attempt、输出选择、恢复或调度权威；默认开关仍关闭。
+该次交付未增加 Attempt、输出选择、恢复或调度权威，且当时默认关闭。下文格式和能力门禁对应历史制品。现行 DISTINCT 与集合的完整键分布证明见[算子合同](../design/planning/operators.md#distinct-与集合运算的完整元组组分布)。
 
 ## DISTINCT 与 UNION DISTINCT
 

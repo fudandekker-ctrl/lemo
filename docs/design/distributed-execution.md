@@ -18,11 +18,9 @@
 
 ## 可选扫描准备与 Runtime Filter
 
-本节维护可选执行准备的跨角色交接、期限和物化视图合同；具体选择、来源裁剪、开关及成本归[优化器参考](../reference/optimizer-framework.md#runtime-filter-的选择与扫描辅助)。
+本节维护可选执行准备的跨角色交接、期限和物化视图合同。受管表来源裁剪见[扫描规划](../reference/scan-planning.md#受管-iceberg-分区裁剪)，开关见[集群指南](../guides/deployment/cluster.md#优化开关使用手册)。
 
 ### 基础设施职责
-
-选择规则、来源裁剪范围及成本见[Runtime Filter 参考](../reference/optimizer-framework.md#runtime-filter-的选择与扫描辅助)。
 
 - `ExecutionPreparationFactory` 是查询编译附件，不进入固定执行图或持久恢复状态。每次执行创建独立实例，缺省无扩展。`ExecutionPreparation` 只接收有界的已选完整域视图，返回可选准备期限和扫描辅助输入；没有派发 Task、选择 Attempt 或修改输出的接口。
 - DAG 的 `OptionalPreparation` 只管理就绪 Stage 的可选提交延迟。首个期限一旦确定不得延长，底层上限为 1000ms；到期执行原路径。没有回调时不改变原提交顺序。等待不持有 Worker 槽位、下载许可或输入内存；沿现有查询事件驱动与取消检查推进，不新增线程、调度器或业务 Stage。
@@ -48,9 +46,9 @@
 任务候选输出、作业有效输出交接和表事务提交是不同完成边界。表写任务完成后，master 的 Result Job 直接验收并交接输出 tracker 选中的写入回执，该阶段不生成 Shuffle materialization；表适配获得提交确认后，查询服务才报告写入成功。输出发布后的核对与读取不得重新授权计算。此分工参考 Spark v4.0.1 的 [ResultTask](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/ResultTask.scala)、[FileFormatWriter.writeAndCommit](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/FileFormatWriter.scala) 与 [FileCommitProtocol](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/internal/io/FileCommitProtocol.scala)；lemo 的表事务仍由现有来源适配负责，不将 Spark 文件提交等同于通用数据库事务。
 
 <a id="full-outer-broadcast-proposal"></a>
-## FullOuter 广播 Join 接入方案（待确认，未实现）
+## FullOuter 广播 Join 的历史接入方案
 
-本节提出把 Spark FullOuter BNLJ 接到真实 SparkPlan→RDD→EP 主链的最小范围，不表示已经开放准入。两种 build side 一起设计，PG 和 DuckDB 内核不变；FullOuter BHJ 不在范围内。当前 BNLJ 限定资格见[算子参考](../reference/spark-plan.md#broadcast-nested-loop)。
+本节保留 Spark FullOuter BNLJ 接入前的机制对照和设计取舍。后续实现已接入两种 build side 的受限执行路径，现行求值与恢复合同见[物理算子设计](planning/operators.md#非等值与任意条件-joindistinct-on)。两个相关回归入口的历史失败和待复验范围见[测试证据](../testing/README.md#module-decoupling-20261127)。
 
 ### 已有机制与实际缺口
 

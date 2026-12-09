@@ -2,6 +2,8 @@
 
 日期：2026-10-24。工作区基于 main `3582e13`，保留前轮未提交的单机多进程、TPC-DS 和组合算子改动；本轮在其上继续实现，未提交/推送。前轮证据为 6/99 查询与主回归 68/68，本轮证据独立记录。总体架构仍以[标准设计](../design/README.md)为准。
 
+以下路径与证据属于早期转换器切片。现行结果类型和计算差异以[语义参考](../reference/type-semantics-differences.md)为准。
+
 ## 实现
 
 - `plan_adapter.c` 的分析入口导出纯 C 描述，调用 `pg_operator_graph.cpp` 的共享类型推导；用合法 PG coercion 节点将结果映射到 OID/NUMERIC typmod，修正 sort/group 元数据。转换后的算术/聚合/CAST 按实际参数类型重解 PG 函数签名，取消仅改顶层 SUM Aggref OID 的特判。输出签名随现有 externalBindings 缓存（内部 LEMO_ORDER 2），最终公共投影恢复该签名，防止 PG 常量折叠改变声明精度。

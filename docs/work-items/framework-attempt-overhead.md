@@ -3,6 +3,8 @@
 基线 1950ca6；本轮沿 Q14 task_prepare/result_select 继续拆解，只运行
 Q93、Q01、Q14、Q64、Q88 和直接相关测试，没有运行 99 条或全仓库回归。
 
+本页的计时、瓶颈排序与收益对应历史制品。当前比较应使用[基准测试说明](../testing/benchmarking.md)中的请求、编译和结果消费口径。
+
 ## 观测和定位
 
 ControlTimings 增加 Task 准备的四个子区间（reservation、Worker 能力检查、准备回调、
@@ -13,7 +15,7 @@ request 保存）和结果选择的两个子区间（checkpoint、内存输出�
 Q14 基线 task_prepare 0.799782s，其中 task_request_save 0.558699s、
 task_reserve 0.237463s；result_select 0.854857s，其中 result_checkpoint 0.849675s、
 result_publish 0.001626s。Worker 检查仅 0.001373s，准备回调约 0.0001s。
-因此当前大头是恢复记录处理，不是输出登记到内存 Map 的工作。
+在该次 Q14 基线中，结果选择开销主要来自恢复记录处理，内存输出登记约为 1.6 ms。
 
 源码调用链：TaskSetManager → save_attempt_request/save_attempt_selection →
 encode_remote_task/decode_remote_task。旧 encode_remote_task 在 encode_task_spec

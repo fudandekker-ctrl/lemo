@@ -6,7 +6,7 @@
 
 实际检查 Spark v3.5.2 的 [FileScanRDD.scala](https://github.com/apache/spark/blob/v3.5.2/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/FileScanRDD.scala)：`PartitionedFile` 固定文件/range，`compute` 内 `readCurrentFile` 在执行节点调用 reader；默认缺失文件报错，完成/取消沿任务退出关闭 iterator。检查 [FileSourceStrategySuite.scala](https://github.com/apache/spark/blob/v3.5.2/sql/core/src/test/scala/org/apache/spark/sql/execution/datasources/FileSourceStrategySuite.scala) 的完整文件/多文件打包/大文件分片断言。未运行上游测试；未检查 Hadoop LocalFileSystem 内部实现或全部故障重试测试。
 
-沿用“固定文件和范围进入任务、执行节点打开文件”的机制。lemo 保留 DuckDB 范围执行、现有 Stage/Attempt 重试及恢复；不引入 Hadoop/JVM reader。显式 `--shared-table` 声明所有候选 Worker 均有不可变副本，复用现有 URI wire 编码，不增加副本权威；普通 `--table` 与 master 输入分发现已退役，当前统一来源合同见[扫描规划](../reference/scan-planning.md)。部署时摘要校验与只读挂载；不声称运行时发现或逐任务摘要校验。
+沿用“固定文件和范围进入任务、执行节点打开文件”的机制。lemo 保留 DuckDB 范围执行、现有 Stage/Attempt 重试及恢复；不引入 Hadoop/JVM reader。该历史制品的 `--shared-table`（现行规范名 `--master-shared-table`）声明所有候选 Worker 均有不可变副本，复用现有 URI wire 编码，不增加副本权威；普通 `--table` 与 master 输入分发现已退役，当前统一来源合同见[扫描规划](../reference/scan-planning.md)。部署时摘要校验与只读挂载；不声称运行时发现或逐任务摘要校验。
 
 ## 验证选择
 

@@ -64,7 +64,7 @@
 | F3 | 用户操作/文档 | 支持旅程可完成、成功/未知/后续动作、命令/指南一致 |
 | F4 | 构建/测试/证据 | 来源、统一入口、注册、场景覆盖、可比测量、报告/制品对应及保留 |
 
-分布式主链为PG→owned NativeQuery/SourceBinding→固定DuckDB规划→PhysicalPlan→RDD/Stage/Task→Worker DuckDB；不是JVM Spark集成。单机计算、内存和spill归DuckDB，中间传输/物化归Shuffle，最终结果/表写入分开。不得把尚未开放的HA、一般SQL或表格式能力直接登记成缺陷。
+现行主链由 PG 交付 NativeQuery 和 SourceBinding，经 Catalyst LP、C++ Spark 关系与物理规划、RDD/Stage/Task 进入 Worker DuckDB。DuckDB 提供规划期计算语义绑定及任务内计算。阶段与交接以[规划总览](../../../docs/design/planning.md)为准。单机计算、内存和spill归DuckDB，中间传输/物化归Shuffle，最终结果/表写入分开。不得把尚未开放的HA、一般SQL或表格式能力直接登记成缺陷。
 
 ## 逐项检查与覆盖记录
 

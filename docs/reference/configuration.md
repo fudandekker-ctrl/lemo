@@ -4,7 +4,7 @@
 
 **状态：作用域名称已接入 CLI、环境、PG GUC 和实例 JSON。** CLI、环境和实例字段保留表内旧作用域后缀映射；旧产品名称已移除；PG 仅注册规范名称，旧 PG 配置须按下表迁移后再启动。本次名称迁移保留原默认值、权限、生效范围和资源恢复权威。
 
-覆盖 Master 40 个具名选项、Worker 2 个具名选项、PG 11 个扩展 GUC，以及 frontend/Console 管理选项、55 个运行环境变量和实例配置字段。PostgreSQL/libpq 原生设置、部署描述和开发工具各有独立入口；C++ 内部 options 字段不自动算作公开配置。环境变量、CLI 和配置字段表达同一个语义时只算一项配置，不据入口条目数推断独立调优项数量。
+本页涵盖 Master、Worker、frontend 和控制台的管理选项、运行环境变量、扩展 PG GUC 及实例配置字段。PostgreSQL/libpq 原生设置、部署描述和开发工具各有独立入口；C++ 内部 options 字段不自动算作公开配置。环境变量、CLI 和配置字段表达同一个语义时只算一项配置，不据入口条目数推断独立调优项数量。
 
 ## 常用配置索引
 
@@ -215,14 +215,14 @@ lemo worker-resources ENDPOINT REVISION REQUEST_ID MODE SLOTS THREADS MEMORY_BYT
 
 | 旧名称（兼容别名） | 规范语义名（已接入） | 当前默认值／范围 | 含义 |
 |---|---|---|---|
-| `LEMO_SHUFFLE_STORAGE` | `worker_shuffle_storage_mode` | direct / consolidated；默认 direct | 物化发布形式 |
+| `LEMO_SHUFFLE_STORAGE` | `worker_shuffle_storage_mode` | direct / consolidated；默认 direct | 文件输出的物理布局；受管输出默认开启 |
 | `LEMO_SHUFFLE_BUFFERING` | `worker_shuffle_buffering_mode` | immediate / partitioned；默认 immediate | 写入缓冲策略 |
 | `LEMO_SHUFFLE_LOCAL_READ` | `worker_shuffle_local_read_enabled` | 1；0/1 | 同 Worker 本地借用 |
 | `LEMO_SHUFFLE_BATCH_FETCH` | `worker_shuffle_batch_fetch_enabled` | 1；0/1 | 批量拉取 |
 | `LEMO_SHUFFLE_MEMORY_BYTES` | `worker_shuffle_input_memory_bytes` | 268435456；0..INT64_MAX | 远端输入内存层上限；0 关闭内存层 |
 | `LEMO_SHUFFLE_STAGING_BYTES` | `worker_shuffle_input_staging_bytes` | 8589934592；1..INT64_MAX | 输入磁盘暂存预算 |
-| `LEMO_SHUFFLE_OUTPUT_MEMORY_BYTES` | `worker_shuffle_output_memory_bytes` | 536870912；0..INT64_MAX | 受管输出内存子上限；0 不创建受管输出 store |
-| `LEMO_SHUFFLE_OUTPUT_DISK_BYTES` | `worker_shuffle_output_disk_bytes` | 8589934592；0..INT64_MAX | 受管输出磁盘预算；实验路径另有要求 |
+| `LEMO_SHUFFLE_OUTPUT_MEMORY_BYTES` | `worker_shuffle_output_memory_bytes` | 536870912；0..INT64_MAX | 受管输出内存子上限；0 关闭受管输出并使用文件路径 |
+| `LEMO_SHUFFLE_OUTPUT_DISK_BYTES` | `worker_shuffle_output_disk_bytes` | 8589934592；0..INT64_MAX | 启用受管输出时的磁盘预算；实验路径另有要求 |
 | `LEMO_BROADCAST_CACHE_BYTES` | `worker_broadcast_cache_bytes` | 268435456；0..INT64_MAX | 接收端 Broadcast 对象缓存额度 |
 | `LEMO_TASK_DEFINITION_CACHE_BYTES` | `worker_definition_cache_bytes` | 67108864；0..17179869184 | 定义缓存总额；总额/单 Query 任一为 0 关闭 |
 | `LEMO_TASK_DEFINITION_QUERY_BYTES` | `worker_definition_cache_per_query_bytes` | 33554432；0..17179869184 | 单 Query 定义缓存额度 |
@@ -239,8 +239,8 @@ lemo worker-resources ENDPOINT REVISION REQUEST_ID MODE SLOTS THREADS MEMORY_BYT
 |---|---|---|---|
 | `LEMO_MASTER_BROADCAST_DESCRIPTION_BYTES` | `master_broadcast_description_bytes` | 67108864；0..17179869184 | Master 广播输入描述总预算 |
 | `LEMO_MASTER_BROADCAST_DESCRIPTION_QUERY_BYTES` | `master_broadcast_description_per_query_bytes` | 33554432；0..17179869184 | 单 Query 广播描述预算 |
-| `LEMO_RESULT_RETENTION_MS` | `query_result_archive_retention_ms` | 28800000；100..604800000 | 分区 HDFS 结果归档保留期限；不用于普通查询历史或所有结果介质 |
-| `LEMO_RPC_CHANNEL_CACHE_CAPACITY` | `rpc_channel_cache_capacity` | 128；1..131072 | 共享 RPC channel 缓存容量 |
+| `LEMO_RESULT_RETENTION_MS` | `query_result_archive_retention_ms` | 28800000；100..604800000 | HDFS 成功结果归档期限；适用的结果交付方式见[结果存储合同](../design/master.md#result-storage-modes) |
+| `LEMO_RPC_CHANNEL_CACHE_CAPACITY` | `rpc_channel_cache_capacity` | 128；1..131072 | 未被对端持有者固定的临时 channel 缓存容量；持有和在途引用见[通信契约](protocols/transport.md#客户端生命周期与超时) |
 | `LEMO_PG_RPC_TIMEOUT_MS` | `frontend_pg_rpc_timeout_ms` | 500；1..3600000；空值同默认 | PG–Master RPC 期限 |
 | `LEMO_QUERY_TRACE` | `query_trace_enabled` | 未设置关闭；精确值 1 开启 | 查询/RPC 诊断，不改变执行/重试权威 |
 | `LEMO_AQE_TELEMETRY_DIR` | `master_result_diagnostics_directory` | 未设置 | 远端结果诊断输出目录（当前写 result-remote.txt） |
@@ -266,7 +266,7 @@ lemo worker-resources ENDPOINT REVISION REQUEST_ID MODE SLOTS THREADS MEMORY_BYT
 | `LEMO_HDFS_AUTHORITY` | `storage_hdfs_authority` | 未设置；使用 HDFS 时要求匹配 URI | HDFS 命名空间 |
 | `LEMO_HDFS_USER` | `storage_hdfs_user` | 未设置 | HDFS 用户 |
 | `LEMO_HDFS_READ_BACKEND` | `storage_hdfs_read_backend` | libhdfspp / webhdfs；未设置/空值为 libhdfspp | 读取后端 |
-| `LEMO_HDFS_RESULT_WRITE` | `storage_hdfs_result_write_backend` | native / webhdfs；默认原生优先，受构建能力限制 | 结果写出后端 |
+| `LEMO_HDFS_RESULT_WRITE` | `storage_hdfs_result_write_backend` | native / webhdfs；未设置时按 Worker 的构建能力选择 | HDFS 查询结果写出后端；显式 native 要求制品具备原生写入能力 |
 | `LEMO_HDFS_TABLE_WRITE` | `storage_hdfs_table_write_backend` | 未设置按表形状选择；native 可显式选择 | 表写入后端；不扩大已支持的表形状 |
 
 外部标准变量保持原名：`AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`、可选 `AWS_SESSION_TOKEN`、`AWS_REGION`（未设置时 `us-east-1`）、`HADOOP_CONF_DIR`；认证值不写入文档、示例或源码。其生效方式属于各 SDK/连接器，不追加 Lemo 前缀。
@@ -375,7 +375,7 @@ Master/Worker 的可选 `options` 和 `environment` 是入口映射容器，保�
 
 | 当前命令/入口 | 当前选项 | 目标处理 |
 |---|---|---|
-| cluster-submit / cluster-sql | `--native-query FILE`、`--principal ROLE`、`--partitions N`（默认 2，1..10000） | 规范选项分别为 `--query-native-plan-file`、`--query-principal`、`--query-partitions`；左侧保留兼容 |
+| cluster-submit / cluster-sql | `--query-native-plan-file FILE`、`--query-principal ROLE`、`--query-partitions N`（默认 2，1..10000） | 兼容别名为 `--native-query`、`--principal`、`--partitions`；`cluster-sql` 还要求一个新的结果目录 |
 | cluster-rewrite-files | `--preview FILE` 或 `--partition BIGINT` | 操作模式/分区选择，保留原名；不混为调优配置 |
 | deploy_cluster.py prepare | `--source`、`--build`、`--pg-deps`、`--duckdb-root`、`--build-jobs`（默认 4）、`--grpc-prefix`、`--metadata-dependency-cache`、`--metadata-compiler`、`--cache-from` | 构建/打包工具输入，保留原名与原 required 规则 |
 | deploy_cluster.py pack | `--source`、`--build`、`--pg-deps`、`--duckdb-root`、`--output`、`--without-metadata` | 制品操作选项，保留原名 |

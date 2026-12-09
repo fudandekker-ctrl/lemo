@@ -26,7 +26,7 @@ RPC 边界追踪统一通过 gRPC 拦截器和 metadata 接入；字段、开关
 
 `RemoteTask.scan_keys` / protobuf 字段10携带有界规范文本 `SCAN_KEYS 1`，只编码完整辅助输入的 Schema、生产 Task/Attempt/incarnation、端口/分区、不可变文件引用和 SHA-256，以及目标扫描端口/列和键列。不是业务列数据、通用 Task codec 或新的恢复输入。最多16个键域，每域64块与1MiB存储字节，规范文本总计最多1MiB；只支持同类型有符号整数键。完整域选择在 master 的当前已选物化边界核对，Worker 核对查询/目标/类型/摘要，不能以缺失块代替空域。重复坐标、混合 Stage/端口、跨查询与越界均拒绝。
 
-仅携带此扩展的请求编码 Remote11；缺省仍沿既有 Remote1/2/4/5/7/8/9/10 选择与字节布局。Remote11 保留 Remote10 广播对象布局，再增加 `scan_keys` 槽。Worker inventory 当前 remote_protocol=12（旧 Worker 为10），另以 scan_preparation_protocol=1 宣告可选能力；客户端发现能力缺失或未知版本时省略可选扫描准备，不改变 TaskSpec 或原业务输入。不同过滤绑定参与同 Attempt 的规范重放比较。生成与消费职责见[可选扫描准备](../../design/distributed-execution.md#可选扫描准备与-runtime-filter)。
+文本 Remote11 在 Remote10 广播对象布局后增加 `scan_keys`。若请求还有共享读取、分段文件或原生 Shuffle 格式，则由实际字段选择更高版本。Worker 以独立的 `scan_preparation_protocol=1` 声明可选能力；能力缺失或未知时，客户端省略扫描准备，保留原 TaskSpec 和业务输入。不同过滤绑定参与同 Attempt 的规范重放比较。版本总览见 [Task 协议](task.md#协议对象和版本)，生成与消费职责见[可选扫描准备](../../design/distributed-execution.md#可选扫描准备与-runtime-filter)。
 
 ## 客户端生命周期与超时
 
@@ -74,6 +74,8 @@ PG、Catalog、CLI、直接节点探测及 Registry 清理仍保留同步接口�
 
 `ArtifactPublication`也可持有不可变`ManagedBuffer`：文件与buffer二选一，buffer要求空路径、offset=0、无物理段索引、登记长度等于逻辑size。一个批次可以混合文件与buffer，全部校验成功才可见。本地借用返回持有相同内容的共享句柄，远端仍通过Download读取最多64KiB的字节chunk，线协议不增加介质或格式字段。buffer实现负责有界读取及驻留迁移，transport保留在途快照；文件戳与ctime复验只适用于实际文件。该接口不对内存内容承诺持久化，也不选择有效Attempt或负责重算。
 
+普通及批量下载的磁盘读取缓冲由 [ServerOptions.artifact_read_bytes](../../../modules/foundation/transport/include/lemo/transport/server.hpp) 设置，默认 1 MiB，允许 64 KiB 至 1 MiB 的 64 KiB 整数倍。服务端仍拆成至多 64 KiB 的消息。读者持有、取消排空和资源计账见[执行边界开销](../../design/execution/shuffle.md#执行边界开销收敛)。
+
 ### 有界多块下载
 
 `Transport.DownloadBatch` 是现有 Download 的增量接口：最多两个 key、总声明字节不超过 1MiB，响应按请求槽位依次发送数据及唯一结束帧（状态码/有界错误）。每条数据消息仍不超过 64KiB；零字节对象也须有结束帧，物理流中断只影响尚未确认的槽位。逐块成功不依赖后续块成功；收到长度匹配的成功结束后由 Shuffle 校验选中摘要及安装，才可供计算消费。完成回调发生在调用线程，不创建每批工作线程。
@@ -96,8 +98,6 @@ artifact 删除仍分撤销与排空：撤销后拒绝新读，在途流持有 r
 
 Worker `BroadcastLifecycle` 请求携带 incarnation、query_id、id、version 和 destroy 标志。false 表示驱逐本地副本且保留获取资格，true 表示围栏该精确版本后回收；回复 `closed`/`draining`；draining 也可能表示未取得清理 claim，不能当作围栏已安装或删除完成。该 claim 与查询/注册清理串行，避免查询关闭后的退役标记复活。读者/加载排空及删除失败重试归 Worker 缓存；调用方负责停止新版本绑定。RPC 不改变 OutputTracker 或组织重算，当前无跨 Worker 广播副本服务，详见[通用 Broadcast](../../design/execution/shuffle.md#通用-broadcast-对象共享与生命周期)。
 
-服务端允许在固定上限内合并磁盘读取，再拆成原来的至多 64 KiB 消息；这不增加远端字节范围请求或改变 ArtifactChunk 合同。取消排空、reader 持有和消息错误校验沿原协议；资源边界见[执行边界开销](../../design/execution/shuffle.md#执行边界开销收敛)。
-
 ### Download 的本地取消订阅
 
 `RpcClient` 的 Download 使用 `CancellationContext` 保留同步检查及进程内通知 token。创建 ClientContext 后先登记 TryCancel 回调再发起读取；取消已先发生时立即投递，阻塞 Read/Finish 由 gRPC 取消唤醒。订阅先撤销并排空，再销毁 ClientContext；取消后仍 Finish/退出读取，检查取消再翻译网络状态，避免把主动取消变成 FetchFailed 或备用副本重试。其他请求继续复用原 channel，线协议、idle/total timeout 和文件原子发布未变化。TryCancel 是尽力取消，不能替代读取退出/线程 join 或提前释放上层额度。
@@ -110,7 +110,7 @@ Artifact 下载流额度不足返回 RESOURCE_EXHAUSTED，服务停止返回 UNA
 
 ## Remote12 与 ShuffleMetadata
 
-共享读取编码 `LEMO_REMOTE 12`：兼容 Remote11 原布局，在 scan_keys 后增加 `shuffle_reads`。每项为逻辑 input、tracker endpoint、不可变 snapshot token、生产 stage/port/exchange、map_begin/map_end、bucket_begin/bucket_end、broadcast标志。逻辑输入是无文件地址的类型化占位，不携带 map 块清单；broadcast仅选择既有接收缓存，不改变读取域。无共享读取保持旧版本选择。Worker inventory 的 remote_protocol=12 是必要能力；已知旧 Worker 不接收新请求，未知能力先探测，不静默把共享占位当空输入执行。
+共享读取从 `LEMO_REMOTE 12` 起编码，在 scan_keys 后增加 `shuffle_reads`。每项为逻辑 input、tracker endpoint、不可变 snapshot token、生产 stage/port/exchange、map_begin/map_end、bucket_begin/bucket_end、broadcast 标志。逻辑输入是无文件地址的类型化占位，不携带 map 块清单；broadcast 仅选择既有接收缓存。客户端须确认 Worker 的 `remote_protocol >= 12`，未知能力先探测。共享读取是必需输入，能力不足时拒绝提交。
 
 `Cluster.ShuffleMetadata` 请求包含 query、完整 read、offset、count（1..128）；回复包含相同 snapshot/offset、精确 total、连续块页。块包含选中 producer Attempt/incarnation、port/bucket/snapshot、位置/字节、SHA-256、empty证明。Master只服务原 immutable lease；Worker验证游标、数量、查询/Stage/端口/桶身份及哈希格式，非空块走原下载和内容校验。缓存、AQE和生命周期见[共享依赖](../../design/execution/shuffle.md#shared-shuffle-dependencies)。
 

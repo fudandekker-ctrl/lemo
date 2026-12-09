@@ -1,6 +1,6 @@
 # Catalyst LogicalPlan 组成与分析改写
 
-本页维护 LogicalPlan 组成模块的移植状态与接口。[框架设计](../design/planning/spark-framework.md)拥有目标，[固定清单](spark-porting.md#logical-nodes)拥有上游范围，[路线图](../development/roadmap.md#spark-framework-migration)拥有阶段。当前已组合正式 LogicalPlan 主类与叶/单子/双子形状，保留 AnalysisHelper、SubqueryExpression 基础、统计/唯一键/约束组成及 Join 类型与提示描述；OneRowRelation、Project、Filter、Join、GlobalLimit/LocalLimit/Offset/Tail、Sort、Aggregate、Intersect/Except、SubqueryAlias/Distinct 与 Hint 节点及别名排序投影已加入。固定非 streaming LP 清单的字段、树与 helper 合同已完成逐项源码翻译和独立静态审查；完整 Analyzer 及物理消费仍未完成；限定查询域的实际接线见[规划内核两层对账](planning-kernel.md#bound-pg-lp-coverage)。
+本页维护 LogicalPlan 组成模块的移植状态与接口。[框架设计](../design/planning/spark-framework.md)拥有目标，[固定清单](spark-porting.md#logical-nodes)拥有上游范围，[路线图](../development/roadmap.md#spark-framework-migration)拥有阶段。当前已组合正式 LogicalPlan 主类与叶/单子/双子形状，保留 AnalysisHelper、SubqueryExpression 基础、统计/唯一键/约束组成及 Join 类型与提示描述；OneRowRelation、Project、Filter、Join、GlobalLimit/LocalLimit/Offset/Tail、Sort、Aggregate、Intersect/Except、SubqueryAlias/Distinct 与 Hint 节点及别名排序投影已加入。固定非 streaming LP 清单的字段、树与 helper 合同已完成逐项源码翻译和独立静态审查；现行生产路径已消费受支持的 LP。PG 输入覆盖、完整 Analyzer 的剩余范围及各节点的物理策略分别见[规划内核两层对账](planning-kernel.md#bound-pg-lp-coverage)、[规则参考](catalyst-rules.md)和下文 LP 到 PP 清单。
 
 ## 全量 LP 翻译范围与逐项清单
 
@@ -570,7 +570,7 @@ PG adapter 与 LP 的完整两层映射、节点筛选及逐项缺口统一维�
 
 纳入范围的 LP 实例合同以逐项 1:1 翻译固定 Spark 4.0.1 为目标；类型、函数、转换及局部计算语义由 DuckDB 提供，PG 已绑定表示经 adapter 适配。字段/children/expressions/output、resolved、复制/替换、规范化、约束及行数分别核对，保留差异须有依据。实例合同与 companion 帮助方法分开记账；例如 Project 的 `matchSchema` 用于 Dataset schema 协调，不能因未找到此方法就推断 SELECT 投影节点缺失，也不能把 Spark ANSI store assignment 政策直接当作 DuckDB 语义。
 
-Project/Filter 既有静态核对覆盖固定实现、LogicalPlanSuite 中 false Filter 行数上界、ConstraintPropagationSuite 的 Filter/Project 约束及 ColumnPruningSuite 的列裁剪组合。上游实现副本已与固定提交逐字节核对；本地已读实例输出、resolved、复制、约束、canonicalize 和 `Builder::build_block` 的 WHERE/HAVING/Project 构造。完整相关测试及 PG 表达式域尚未核完，不能由这些静态核对声明整项完成。这些静态记录不代表本轮新增描述的编译或运行结果。
+Project/Filter 既有静态核对覆盖固定实现、LogicalPlanSuite 中 false Filter 行数上界、ConstraintPropagationSuite 的 Filter/Project 约束及 ColumnPruningSuite 的列裁剪组合。上游实现副本已与固定提交逐字节核对；本地已读实例输出、resolved、复制、约束、canonicalize 和 `Builder::build_block` 的 WHERE/HAVING/Project 构造。完整相关测试及 PG 表达式域尚未核完，不能由这些静态核对声明整项完成。这些静态记录不代表这些节点描述的编译或运行结果。
 
 ## 固定模块与当前状态
 
@@ -1781,7 +1781,7 @@ DescribeDatabaseCommand 的 output 是必传构造参数，参与表达式遍历
 属性替换，clone 保留 ExprId；不能套用其他 SHOW 节点的构造体内新建输出模式。
 RefreshResource 保持原始 path，不访问文件或刷新缓存。
 
-本轮完成条件是七个节点的字段、LeafRunnableCommand 角色、空 children、
+该组验收条件包括七个节点的字段、LeafRunnableCommand 角色、空 children、
 输出/表达式、复制与真实三阶段准入拒绝合同。run 全部在使用 session 前明确拒绝；
 数据库目录操作、统计收集、默认路径解析与资源缓存刷新后续补消费者，未在本轮实现。
 实例测试检查值所有权、Option 差异、大小写属性、路径原值、显式 output 的属性身份
@@ -1827,7 +1827,7 @@ columnNames Option 保 None/空序列/重复顺序，allColumns 原值保留，�
 内，不能移到 LP 构造器。分区值 Option 保 absent/present empty，表属性保大小写；
 UNSET keys 不去重。Rename 的 old/new 两个标识符不混同，Truncate 保 None/Some(emptyMap)。
 
-本轮完成条件为九项全字段与默认值、输出/表达式、复制/hash、值所有权及真实三阶段
+该组验收条件包括九项全字段与默认值、输出/表达式、复制/hash、值所有权及真实三阶段
 准入拒绝；新增对应实例断言与 gate 场景。统计收集、分区规范化、目录修改、缓存失效、
 表清理与表刷新仍缺消费者，run 在使用 session 前拒绝，不迁移这些执行逻辑。
 当前已通过独立静态审查与聚焦实例/准入验证。
@@ -1848,7 +1848,7 @@ V1Function 是 case class，其相等/hash 根据所持 ExpressionInfo 身份而
 实例夹具禁止 initialize/load/bind，确保描述测试不暗中使用消费者。
 EmptyRelation 的 logical 是隐藏 Product 字段而非 child，clone 保该字段共享，output
 从其转发，构造时保存 ordering/isStreaming，统计与两个行数上界为零；普通 leaf resolved
-不追随隐藏 logical 的未解析状态。公共 streaming 标志原字段保留，本批只验证批处理。
+不追随隐藏 logical 的未解析状态。公共 streaming 标志原字段保留，验证范围限于批处理。
 三项均纳入真实 Analyzer/Optimizer Before/After 的节点族拒绝，已通过独立静态审查与聚焦实例/准入验证。
 
 
@@ -1889,7 +1889,7 @@ partitionSpec=None 保持源默认值；pattern None 与 Some(empty) 分开，pa
 ShowColumns 保留显式 databaseName 与 TableIdentifier 原值，不在构造覆盖标识符。
 DescribeColumn 保多段列名原顺序，ShowViews 的 databaseName 是必传 string。
 
-本轮完成条件为六项全字段与默认值、Product output、复制/hash/类型替换与真实三阶段
+该组验收条件包括六项全字段与默认值、Product output、复制/hash/类型替换与真实三阶段
 LP 准入拒绝；run 在访问 session 前统一拒绝。目录展示、属性脱敏、列解析、分区查找、
 结果格式化与 PP 留待消费者工作。本批已通过独立静态审查与聚焦实例/准入验证。
 
@@ -1914,7 +1914,7 @@ Drop 保 specs 顺序/重复与 ifExists/purge/retainData 三个独立字段。
 Repair 默认 cmd 为 MSCK REPAIR TABLE，保三个统计键常量与两个 bool 原值；
 Location/Load 保原始路径与 Option spec，不做 URI 资格化或文件读取。
 
-本轮完成条件为七项全字段、默认值/构造检查、owned 值、复制/hash 与三阶段真实
+该组验收条件包括七项全字段、默认值/构造检查、owned 值、复制/hash 与三阶段真实
 LP gate 拒绝；实例断言覆盖 None/present empty、大小写/重复、原始路径和 run guard。
 目录服务、分区规范化/创建/删除、数据加载/移动、HDFS 扫描及统计更新不在本次迁移，
 run 在 session 访问前明确拒绝。当前已通过独立静态审查与聚焦实例/准入验证。
@@ -1972,7 +1972,7 @@ output 是构造字段：默认新建 json_metadata VARCHAR NOT NULL，保 comme
 JSON metadata of the table；显式空/自定义输出原样保留，表达式替换/clone 保属性身份。
 partitionSpec 与 isExtended 都保原值。源 run 的 JSON 结果组装、目录访问和 lazy
 时间格式化器后续随消费者实现，本次不创建相应服务。
-本轮完成条件是三项全字段/输出/复制/辅助模式合同及真实三阶段准入拒绝；
+该组验收条件包括三项全字段/输出/复制/辅助模式合同及真实三阶段准入拒绝；
 测试补模式、Option、两种输出身份、metadata、类型替换和 run guard。
 已通过独立静态审查与聚焦实例/准入验证，不声明 SET/RESET 或 DESCRIBE JSON 可以运行。
 
@@ -2050,7 +2050,7 @@ describeSchema、ShowCreateTableCommandBase 的 DDL/location/comment/properties/
 格式化方法属于 run 的结果消费，当前未迁移；后者只保留持有 table 的
 ShowCreateTableCommandBaseRole，不宣称格式化 helper 已完成。四个 run 全部先于
 session/目录访问拒绝，不引入 C++ Row 或另一个结果引擎。
-本轮完成条件为四项构造/输出/监督/CTE/复制/实际参数规则与真实三阶段 gate 拒绝，
+该组验收条件包括四项构造/输出/监督/CTE/复制/实际参数规则与真实三阶段 gate 拒绝，
 新增对应断言；已通过独立静态审查与聚焦运行，不声明 DESCRIBE/SHOW CREATE 可执行。
 
 
@@ -2404,7 +2404,7 @@ schema/output 宽度与延迟 resolved、raw producedAttributes、outer nullable
 spark_strategies.cpp:280–289。Generate 家族已有 integer-series 特化与 optimizer-after 的
 ReplicateRows→ReplicateRowsExec 路径，不能宣称整个家族无 PP。本批实际准入断言覆盖
 合法 set ReplicateRows after 接受、analyzer/before 拒绝，以及合法 LP 的 generic Explode
-在三阶段拒绝；integer-series 专有路由本批仅静态复核，不外推其运行覆盖。
+在三阶段拒绝；integer-series 专有路由仅经静态复核，运行覆盖尚未核实。
 
 另补 [AlterViewSchemaBindingCommand](../../modules/query/execution/include/lemo/execution/command/alter_view_schema_binding_command.hpp)，
 对应固定 views.scala:352–385/ResolveSessionCatalog.scala:420–421：实际 LeafRunnableCommand，
@@ -2675,7 +2675,7 @@ CoGroup companion 保左右 grouping schema 精确相等前置（名称、native
 
 固定 DataType.scala:424–447 的 equalsIgnoreCompatibleNullability 适配为既有 native 类型及 TypeAnnotations 上的方向性 NULL 注释检查，递归 STRUCT/LIST/ARRAY/MAP，不生成第二套类型转换/计算系统；结构名称精确匹配、metadata 忽略、允许更宽 nullable 目标。未知 native NULL 注释沿已有 native_empty 的保守 nullable 事实。错误类型/SQL 文本使用 native 渲染，不宣称 JVM 字节一致。
 
-实读 Procedure/BoundProcedure/ProcedureParameter 接口、InvokeProcedures 的分析期执行入口、ProcedureSuite 的类型/struct 错误以及 DataTypeSuite 的兼容 nullable 案例。本批只实现 LP 参数检查和描述，不新增过程 bind/call、LocalScan 结果、内部行求值或分析期执行；实际三个 LP 门禁仍拒绝且不读取 provider 参数或 catalog 名称。已验证27参数、引用身份、复制/clone/tag、名称 quoting、解释阶段、嵌套 NULL 和实际拒绝；实例合同与真实准入已通过快照124聚焦运行，独立审查无 findings（`runs/test-runner/20261201T200846Z-7aaf258a/report.json`）。
+实读 Procedure/BoundProcedure/ProcedureParameter 接口、InvokeProcedures 的分析期执行入口、ProcedureSuite 的类型/struct 错误以及 DataTypeSuite 的兼容 nullable 案例。LP 实现覆盖参数检查和描述，不新增过程 bind/call、LocalScan 结果、内部行求值或分析期执行；实际三个 LP 门禁仍拒绝且不读取 provider 参数或 catalog 名称。已验证27参数、引用身份、复制/clone/tag、名称 quoting、解释阶段、嵌套 NULL 和实际拒绝；实例合同与真实准入已通过快照124聚焦运行，独立审查无 findings（`runs/test-runner/20261201T200846Z-7aaf258a/report.json`）。
 
 ### ExternalRDD / LogicalRDD 来源描述
 
@@ -2691,7 +2691,7 @@ RDD 字段为不透明受管来源引用，不分配 RDD ID、不复制 partitio
 
 [Save 描述](../../modules/query/execution/include/lemo/execution/datasources/save_into_data_source_command.hpp)按固定 SaveIntoDataSourceCommand.scala:42–102 保 query/provider/options/mode 四字段。query 是 inner child、不是普通 child/expression，CTE 只包隐藏 query；自定义 clone 克隆 query 并保 case-insensitive map 容器种类，按源直接构造、不复制父标签。native options 支持 plain map 与 qualified CaseInsensitiveStringMap 两类不可变值，等价/hash 按可见 canonical entries；不声称复刻任意 Scala Map 子类。
 
-simpleString 沿 SQLConf.scala:6742–6758 和 Utils.scala:2734–2797 对 key/value 依次使用 SQL options 的 `(?i)url` 与全局 `(?i)secret|password|token|access[.]?key` 脱敏，不修改原 options；保 source 空 regex 匹配全部语义，其余自定义 Java regex 明确拒绝。未新增 provider.createRelation、写入、异常包装或 cache recache 执行，run 与三个 LP 门禁先拒绝。实读 SaveIntoDataSourceCommandSuite 的 redaction/39952 recache、ExplainSuite SPARK-34970 及 CaseInsensitiveMap 源码；本批只验证描述、默认脱敏、容器/隐藏 query clone/CTE 和拒绝，不宣称 recache 已实现。
+simpleString 沿 SQLConf.scala:6742–6758 和 Utils.scala:2734–2797 对 key/value 依次使用 SQL options 的 `(?i)url` 与全局 `(?i)secret|password|token|access[.]?key` 脱敏，不修改原 options；保 source 空 regex 匹配全部语义，其余自定义 Java regex 明确拒绝。未新增 provider.createRelation、写入、异常包装或 cache recache 执行，run 与三个 LP 门禁先拒绝。实读 SaveIntoDataSourceCommandSuite 的 redaction/39952 recache、ExplainSuite SPARK-34970 及 CaseInsensitiveMap 源码；验证覆盖描述、默认脱敏、容器和隐藏查询的 clone/CTE 及拒绝。Recache 执行尚未实现。
 
 [Hive 描述](../../modules/query/execution/include/lemo/execution/hive/hive_write_descriptions.hpp)逐项保 CreateHiveTableAsSelectCommand 四字段（resolved query 前置、leaf+inner query）、InsertIntoHiveDirCommand 五字段（普通 query child）、InsertIntoHiveTable 十一字段（普通 query child、partitionColumns 表达式）。SaveAsHiveFile 的 LP 角色按 DataWritingCommand 组合至 V1WriteCommand，protected helper 保 native 元描述签名并拒绝缺失的 Hive FileFormatWriter/commit/staging backend；Source Hadoop/Hive API 不导入生产 JVM。
 

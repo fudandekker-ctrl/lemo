@@ -1,11 +1,11 @@
 # 原生查询接入的固定源码依据
 
-本页保留 2026-10-29 至 2026-11-02 接入工作实际阅读过的上游文件、采用方式和证据边界，删去已结束的实施计划、分批进度和重复集成记录。这里的源码阅读记录不是新的运行验收，也不定义当前能力；当前职责见[规划设计](../design/planning.md)，支持范围见[能力矩阵](../development/capabilities.md)。
+本页保留 2026-10-29 至 2026-11-02 接入工作实际阅读过的上游文件、采用方式和证据边界。这里的源码阅读记录不是新的运行验收，也不定义当前能力；当前职责见[规划设计](../design/planning.md)，支持范围见[能力矩阵](../development/capabilities.md)。
 
 ## 共享原生分析交接
 
 该阶段核对固定 DuckDB 2.0.0 的 `src/planner/planner.cpp::CreatePlan`、
-`modules/query/optimizer/src/optimizer.cpp::OptimizeStatement`、`src/function/function_binder.cpp` 的
+`src/optimizer/optimizer.cpp`（DuckDB 语句优化入口）、`src/function/function_binder.cpp` 的
 NULL handling/bind-expression callback、`src/parser/literal.cpp` 及
 `test/common/test_literal.cpp`，以及 VALUES Binder 的
 `src/planner/binder/tableref/bind_expressionlistref.cpp`。采用公开 Planner API、SPECIAL_HANDLING 与绑定后移除观察器；

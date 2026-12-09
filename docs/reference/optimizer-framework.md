@@ -13,7 +13,6 @@
 <a id="已有单键-hash-分区利用"></a>
 <a id="已有-hash-分区利用"></a>
 <a id="windowgrouplimit-的独立选择接口"></a>
-<a id="初始自动广播的选择合同"></a>
 <a id="优先原则"></a>
 <a id="源码边界审计"></a>
 <a id="rbo已有能力及暂缓项"></a>
@@ -27,9 +26,6 @@
 <a id="多分组域的共同输入"></a>
 <a id="计划派生结果的复用"></a>
 <a id="runtime-filter-的选择与扫描辅助"></a>
-<a id="runtime-filter-subquery-partition-pruning"></a>
-<a id="runtime-filter-shared-aggregate-partition-pruning"></a>
-<a id="runtime-filter-partition-pruning-validation"></a>
 
 <a id="windowgrouplimit-的候选裁剪合同"></a>
 <a id="分布式-grouping-sets-与-in-表达式"></a>
@@ -40,9 +36,6 @@
 <a id="复合聚合输出与消费者"></a>
 <a id="普通-distinct-与-set-输出沿用"></a>
 <a id="独立模块的支持范围"></a>
-<a id="子查询约束的日期广播裁剪"></a>
-<a id="共享周聚合的日期分区裁剪"></a>
-<a id="受管分区裁剪的性能与恢复验证"></a>
 <a id="原生消费及成本"></a>
 <a id="上游依据与验证边界"></a>
 
@@ -50,11 +43,35 @@
 
 关系优化由 Catalyst Optimizer 与 SparkOptimizer 执行，物理策略由 SparkPlanner 选择。必要分布与排序准备在 QueryExecution 的 preparations 阶段完成，随后进入 RDD、Stage 和 Task 编译。类型、函数及任务片段的计算资格由 DuckDB 绑定与原生片段校验负责。
 
-生产初始广播配置由 `prepare_native_read_query` 写入查询独立的 `spark.sql.autoBroadcastJoinThreshold`，`NativeReadSession` 将其捕获到 Planner 的 JoinSelectionOptions。`--query-auto-broadcast-enabled off` 使用负阈值关闭自动候选；开启时采用 `--query-broadcast-threshold-bytes` 的原整数值，零只接纳已知零大小，负值关闭自动候选。必要正确性校验、显式 hint 和其他合法策略仍按 Planner 合同处理。初始配置写入前冻结已有运行时阈值到 `spark.sql.adaptive.autoBroadcastJoinThreshold`，保持初始策略与 AQE 策略独立；AQE 总开关及子规则开关仍由原控制路径处理。
+<a id="初始自动广播的选择合同"></a>
+
+生产初始广播配置由 `prepare_native_read_query` 写入查询独立的 `spark.sql.autoBroadcastJoinThreshold`，`NativeReadSession` 将其捕获到 Planner 的 JoinSelectionOptions。`--query-auto-broadcast-enabled off` 使用负阈值关闭自动候选；开启时采用 `--query-broadcast-threshold-bytes` 的原整数值，零只接纳已知零大小，负值关闭自动候选。计划正确性校验、显式 hint 和其他合法策略仍按 Planner 合同处理。初始配置写入前冻结已有运行时阈值到 `spark.sql.adaptive.autoBroadcastJoinThreshold`，保持初始策略与 AQE 策略独立；AQE 总开关及子规则开关仍由原控制路径处理。源码见[查询配置写入](../../modules/query/integration/src/native_read_planning.cpp#L905)和[会话读取配置](../../modules/query/integration/src/native_read_session.cpp#L554)。
 
 依据固定 Spark 4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）的 [JoinSelectionHelper.canBroadcastBySize](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/joins.scala#L335)、[SQLConf 的 adaptive 阈值](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/internal/SQLConf.scala#L883) 和 [JoinSelectionHelperSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/test/scala/org/apache/spark/sql/catalyst/optimizer/JoinSelectionHelperSuite.scala#L137)：按非负估计大小与初始/运行时阈值比较。Spark 未配置 adaptive 阈值时回落到初始值；Lemo 为保持现有 CLI 的初始/AQE 独立合同，显式保存修改初始值之前的 runtime fallback。`native_read_planning` 增加生产配置入口到真实 NativeReadSession/Planner 快照的默认、开关、负/零/自定义阈值及跨查询隔离断言；本次未编译、未运行这些断言或上游测试，也不据此声明完整 PG/Worker 广播选择已验收。
 
 配置、规则准入和保守路径由[规划内核](planning-kernel.md)、[Spark 规则参考](catalyst-rules.md)及[Spark 物理计划参考](spark-plan.md)维护。运行时物化事实和 AQE 安装归[自适应修订合同](../design/planning/adaptive.md)，结果与失败行为以实际制品的测试报告为准。
+
+## Runtime Filter 待复核项
+
+下列旧证据来自退役规划路径。当前裁剪合同见[扫描规划](scan-planning.md#受管-iceberg-分区裁剪)，三项均需按现行 C++ Spark 查询入口复核。
+
+<a id="runtime-filter-subquery-partition-pruning"></a>
+<a id="子查询约束的日期广播裁剪"></a>
+### 子查询约束的日期广播裁剪
+
+历史 Q58 在标量子查询和 `IN` 约束下曾产生完整日期维表广播。复核时需要确认目标周条件是否限制了与事实表连接的实际 build 键域，再核对结果和裁剪文件集合。
+
+<a id="runtime-filter-shared-aggregate-partition-pruning"></a>
+<a id="共享周聚合的日期分区裁剪"></a>
+### 共享周聚合的日期分区裁剪
+
+历史 Q59 的裁剪追踪在共享聚合处停止。复核当前入口时，检查两个下游月份条件是否能证明共享销售输入的完整日期键域，且保留两侧消费者所需的数据。
+
+<a id="runtime-filter-partition-pruning-validation"></a>
+<a id="受管分区裁剪的性能与恢复验证"></a>
+### 受管分区裁剪的性能与恢复验证
+
+历史 SF10 前后各一轮仅记录行数和耗时。当前仍需固定快照和制品，交替比较开关及独立结果，并验证真实 HDFS 上广播失效后的旧输出撤销、重新筛选和保守扫描。
 
 <a id="metadata-only-query"></a>
 ## 元信息查询优化源码与原生物化
@@ -80,7 +97,7 @@ TIMESTAMP_TZ 目录常量要求实际 TimeZone 与源要求相同，缺失/不�
 | 防重复与预算 | 根 Filter 链按源检查同键 DynamicPruningSubquery；全子树按源 conjunct 检查已有真实 Bloom+单键 hash；左侧成功后不再尝试右侧，只有计划实际改变才增加计数 |
 | 子查询 | 创建侧 hash → native Bloom AggregateExpression → Alias(bloomFilter) → Aggregate → ColumnPruning → ConstantFolding → 无相关 ScalarSubquery；应用侧 hash/membership 形成 Filter，沿原 ScalarSubquery 物化准备链消费 |
 
-统计 rowCount 只在源 BigInt.longValue 的有符号低 64 位大于 0 时作为 estimatedNumItems，未定义/非正则使用源默认构造路径；不做有溢出 UB 的 C++ 截断或把未知行数伪装成 1。源参数策略通过 RuntimeBloomFilterSizing 传给实际原生绑定：expectedNumItems=1,000,000、maxNumItems=4,000,000、numBits=8,388,608、maxNumBits=67,108,864。typed 配置还保 runtimeFilter.number.threshold=10 且 >=0、bloomFilter.enabled=true、creationSideThreshold=10MB、applicationSideScanSizeThreshold=10GB，以及普通 broadcast=10MB/adaptive optional fallback；其版本/internal 性质按固定 SQLConf 登记。新 typed broadcast getter 本批只为该规则判定接线，不据此声称所有 planner 配置消费者已重接。
+统计 rowCount 只在源 BigInt.longValue 的有符号低 64 位大于 0 时作为 estimatedNumItems，未定义/非正则使用源默认构造路径；不做有溢出 UB 的 C++ 截断或把未知行数伪装成 1。源参数策略通过 RuntimeBloomFilterSizing 传给实际原生绑定：expectedNumItems=1,000,000、maxNumItems=4,000,000、numBits=8,388,608、maxNumBits=67,108,864。typed 配置还保 runtimeFilter.number.threshold=10 且 >=0、bloomFilter.enabled=true、creationSideThreshold=10MB、applicationSideScanSizeThreshold=10GB，以及普通 broadcast=10MB/adaptive optional fallback；其版本/internal 性质按固定 SQLConf 登记。新 typed broadcast getter 在此为该规则提供判定所需阈值。
 
 Bloom 的构建、NULL/空输入、merge、最终二进制、成员查询和 hash 必须由同一经资格确认的 DuckDB 内核族承担。RuntimeFilterBackend 只绑定真实表达式/聚合并报告已有谓词的实际 pre-hash key；不能按函数显示名字猜测 XxHash64/might_contain，不能用不兼容的 hash 或序列化造成 false negative。源 unary XxHash64 默认 seed=42；BloomFilterAggregate 忽略 NULL 更新、空集合结果为 NULL，MightContain 的空 filter/空 value 仍为 NULL。源码已读取这些约束，没有复制 JVM BitSet/Bloom bytes、C++ 逐行聚合或另加 Task codec。
 
@@ -88,7 +105,7 @@ SparkOptimizer 的原 InjectRuntimeFilter/FixedPoint(1) 批次现无条件装入
 
 来源实际核读固定 InjectRuntimeFilter 全文、BloomFilterAggregate.scala 的构造/检查/NULL/merge/输出段、BloomFilterMightContain.scala 的输入/NULL/lookup 合同、hash.scala 的 XxHash64/seed，以及 common/sketch/BloomFilter.java 的 sizing 算法。固定源码 bare cache 的 HEAD 已核为上述精确 commit；没有引入 JVM 生产依赖。测试源码实读 sql/core 的 InjectRuntimeFilterSuite 300–331、390–420、421–443、444–520、520–558 的基本/传递 join、预算/DPP/阈值/复杂表达式/LeftSemi/Aggregate/Window 主题；BloomFilterAggregateQuerySuite 64–86/354–378 的参数、空输入/NULL/局部聚合主题。仅源码阅读，未运行上游 suites。
 
-按用户要求本批仅写代码，未编译、测试、新增 tests 或独立 review；不把规则存在、缺 provider 时返回原计划或历史 Native SEMI 结果登记为生产 Bloom 闭合。
+现有证据限于源码，尚无对应的编译、运行或独立审查结果；不把规则存在、缺 provider 时返回原计划或历史 Native SEMI 结果登记为生产 Bloom 闭合。
 
 <a id="scalar-subquery-merging"></a>
 ## MergeScalarSubqueries 与临时引用（仅源码）

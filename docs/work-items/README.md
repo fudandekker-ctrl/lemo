@@ -54,7 +54,6 @@
 ## 分布式执行与生命周期
 
 - [查询结果存储的上游适配依据](remote-query-results.md)
-
 - [S01：Spark 基础调度正常执行链路](S01-spark-scheduling.md)
 - [S02：Spark 式事件恢复与 Stage Attempt 围栏](S02-event-recovery.md)
 - [S03：统一有效输出跟踪](S03-output-tracker.md)
@@ -82,7 +81,7 @@
 ## 表格式与元信息
 
 - [本地 Iceberg/Hudi 外部目录交付](external-catalog.md)
-- [Hudi 分布式原生 Writer 首片](hudi-distributed-writer.md)
+- [已退役的 Hudi 分布式 Writer 原型](hudi-distributed-writer.md)
 - [统一元信息描述与内部 Iceberg 提供者](metadata-object-model.md)
 - [开源表审查、直接读取与恢复补强](open-table-hardening.md)
 - [开源表原型实施与验证](open-table-prototype.md)
@@ -102,6 +101,7 @@
 - [Q23 标量 Cross Join 的广播与裁列](q23-scalar-cross-broadcast.md)
 - [Q75 保留侧 Inner/Left Join 重关联](q75-left-join-reassociation.md)
 - [查询执行态统一驻留内存](query-state-memory-only-20261028.md)
+- [S3 停顿读取取消与 Worker 槽位](s3-read-cancellation.md)
 - [TPC-DS 99 条基线与首项补齐](tpcds-baseline.md)
 - [TPC-DS 本地 SF 0.01 能力核对](tpcds-small-audit-20261028.md)
 - [TPC-DS 99 SQL：AQE 开关与框架耗时诊断](tpcds99-aqe-timing.md)

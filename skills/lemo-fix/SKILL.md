@@ -55,7 +55,7 @@ description: Use when asked to fix or triage an existing lemo issue, or select b
 
 围绕本次修复的完成条件，按 [testing](../lemo-testing/SKILL.md#从行为选择证据)选择、复用和补齐必要验证，准备缺项时按需用 [environment](../lemo-environment/SKILL.md)。按用户授权执行验证，并报告剩余证据缺口。
 
-代码、测试及相关文档就绪后，对最终完整改动及必要消费者使用 [review](../lemo-review/SKILL.md)复核，按其独立 agent 和隔离规则固定审查对象；作者自检不替代必需的独立 review。审查范围包含文档与待办收尾，不能先 review 代码、再附入未审文档。修复本范围内 finding 并补其失效证据；需要新增决策或无法收敛时转交。超出本范围的 finding 归原 owner，不顺手实施；无 finding 不证明全面正确，也不证明内置 `/review` 已运行。
+代码、测试及相关文档就绪后，对最终完整改动及必要消费者使用 [review](../lemo-review/SKILL.md)复核，按变更类型固定审查对象：纯文档修复可自审并报告检查范围，代码或测试行为变化默认独立审查，源码隔离按 review skill 的影响条件执行。审查范围包含文档与待办收尾，不能先 review 代码、再附入未审文档。修复本范围内 finding 并补其失效证据；需要新增决策或无法收敛时转交。超出本范围的 finding 归原 owner，不顺手实施；无 finding 不证明全面正确，也不证明内置 `/review` 已运行。
 
 ## 原问题闭环与交付
 

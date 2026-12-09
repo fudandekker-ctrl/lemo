@@ -1,6 +1,6 @@
 # Shuffle 摘要失败后的备用读取修复
 
-状态：独立修复已实施并聚焦验证；本地提交，不推送。不是三层框架收敛完成声明。
+本文记录 2026-10-29 摘要失败回退修复的源码依据和聚焦验证。现行地址校验、取消优先和 FetchFailed 合同见[Shuffle 设计](../design/execution/shuffle.md#文件读取的完整性与备用副本)。
 
 ## 行为与范围
 
@@ -14,7 +14,7 @@
 
 统一 runner 报告 `runs/test-runner/20261029T032033Z-441ade22/report.json`：worker_local_plan 通过，8.00064秒；包含等长损坏主副本/正确备用、直接/批量/流水线读取、双副本损坏清理及许可释放，以及原取消/回退场景。`runs/test-runner/20261029T033226Z-18a64c10/report.json` 的 typed_execution 通过，44.2878秒，是当时分支组合证据，不能表述为此独立提交已单独跑过全部网络验收。
 
-收尾核对本次提交的三个实现/测试文件 SHA256 与既有记录完全一致，因此不为提交重复回归：
+历史收尾核对受测实现与测试文件的 SHA-256，复用了相同文件内容的报告：
 
 - `modules/cluster/worker/src/shuffle_io.cpp`：`1ea0cc51b0f7e0249ae06be83754741eac2c0858a7e6b8d05c759a19c0ffff9d`
 - `modules/cluster/worker/include/lemo/worker/shuffle_io.hpp`：`c48f37017697d8901524d1b222a1af06ed3524234a2c5c7e279253dde5d4ea70`

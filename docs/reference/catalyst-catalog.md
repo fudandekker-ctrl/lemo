@@ -1,6 +1,6 @@
 # Catalyst 目录身份与命名空间
 
-本文拥有固定Spark4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）目录定位的移植合同与剩余范围。它是规划框架中的目录描述/定位层，不是既有metadata服务实现，不读取业务数据或执行函数。架构与PG/DuckDB分工归[标准设计](../design/planning/spark-framework.md)，库归属见[modules](modules.md)。
+本文拥有固定Spark4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）目录定位的移植合同与剩余范围。本页描述规划框架的目录身份、命名空间解析和插件接口。生产元信息服务的 RPC、目录配置及对象访问见[元信息服务](metadata-service.md)，业务查询如何取得固定表来源见[扫描规划](scan-planning.md)。架构与PG/DuckDB分工归[标准设计](../design/planning/spark-framework.md)，库归属见[modules](modules.md)。
 
 ## 固定源码、长期接口与适配
 
@@ -218,7 +218,7 @@ Table 默认 partitioning/properties 为空；schema 空时默认 columns 为空
 
 隔离全图切换中，create 显式接收 Access，关系通过真实 NodeFactory/private GCArgs 构造；base prepare 保留 Origin、Leaf children、options 准备及 table/output 校验的原次序，nothrow 父链仅消费已准备值。Table、catalog 与输出属性是 Member；Identifier 只接受固定 IdentifierImpl 元数据值并由 prepare 重建内部控制块；options 为内部独占的 native 字符串 map，公开 options() 仍返回 const&。table/catalog 的实际对象身份、输出 ExprId、大小写及逐值 options 相等/hash 不变。ScanRelation 同样保留真实 relation/Scan Member 及可空的描述序列，不把 relation 改成普通 child；原无资格的非空 key-grouped/order 报告仍拒绝。
 
-Table、Column、Scan、Batch、InputPartition 与 ScanBuilder 的实际主 GC 链为唯一非虚主基。SupportsRead/SupportsMetadataColumns 与 TableCatalog/FunctionCatalog/SupportsNamespaces 是官方 cppgc Mixin 能力角色；具体实现显式以 Table 或 CatalogPlugin 为首个主 GC 基并合并 Trace，不能用 virtual GC 主基承接分配。Column::create 也显式接收 Access；ColumnDefaultValue 通过 Member 进入图并追踪 Literal；未定义实现的 IdentityColumnSpec 非空附件仍被拒绝，空附件保留 absence，未新增默认值求值或生成列写入能力；schema 默认值注释编码后继见 [LP-BOUND-82](planning-kernel.md#bound-v2-column-metadata)。本段是隔离源码状态，生产 provider/所有消费者及原夹具仍在同一迁移队列；本批未构建或测试，不引用旧 shared 制品作为 GC 证明。
+Table、Column、Scan、Batch、InputPartition 与 ScanBuilder 的实际主 GC 链为唯一非虚主基。SupportsRead/SupportsMetadataColumns 与 TableCatalog/FunctionCatalog/SupportsNamespaces 是官方 cppgc Mixin 能力角色；具体实现显式以 Table 或 CatalogPlugin 为首个主 GC 基并合并 Trace，不能用 virtual GC 主基承接分配。Column::create 也显式接收 Access；ColumnDefaultValue 通过 Member 进入图并追踪 Literal；未定义实现的 IdentityColumnSpec 非空附件仍被拒绝，空附件保留 absence，未新增默认值求值或生成列写入能力；schema 默认值注释编码后继见 [LP-BOUND-82](planning-kernel.md#bound-v2-column-metadata)。本段是隔离源码状态，生产 provider/所有消费者及原夹具仍在同一迁移队列；GC 适配尚缺匹配制品的构建与运行证据。
 
 create 从 Table.columns 经源 CatalogV2Util.v2ColumnsToStructType 机制产生字段，再构造 fresh AttributeReference。已移植普通字段、nullable、comment metadata 及完整 DuckDB native type/嵌套注解；原生类型适配保留 DuckDB 计算语义，不复制 Spark CharVarchar 的另一套计算类型。普通列 JSON metadata 和已冻结 default literal 注释编码已按 [LP-BOUND-82](planning-kernel.md#bound-v2-column-metadata) 接入，错误 JSON/literal 仍明确拒绝；不求值 current default SQL，不据此开放 DML/default 回填执行。源 `CatalogV2Util.scala:529–559` 的逆转换不读取独立 generation/identity accessor，本实现同样不额外编码它们；不能由该转换推导生成列写入验证已完成。
 

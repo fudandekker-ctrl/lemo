@@ -2,7 +2,7 @@
 
 本文维护当前读取配置、身份和资源约束。标准 Iceberg 内表的 HDFS warehouse 配置、提交和恢复见[内表指南](../tables/internal.md#hdfs-内表-warehouse)。真实单机验证方法见[测试指南](../../testing/environments/hdfs.md)，固定环境结果见[历史证据](../../history/real-hdfs-validation.md)。认证、HA 和物理多机能力不由现有读取或上传接口推导支持。
 
-普通 SELECT 可通过[local/cluster 存储模式](../deployment/cluster.md#local--cluster-存储模式)将临时查询结果写入独占 HDFS 前缀，使用不覆盖的候选写入和非递归 DELETE；这是结果租约能力，不代表 HDFS 业务表 INSERT/CTAS 或事务提交已经支持。
+普通 SELECT 可通过[local/cluster 存储模式](../deployment/cluster.md#local--cluster-存储模式)将临时查询结果写入独占 HDFS 前缀，使用不覆盖的候选写入和非递归 DELETE；临时结果使用查询结果租约。标准受管 Iceberg 内表的 HDFS 写入和提交使用独立的[表事务入口](../tables/internal.md#pg-写入的持久交接与恢复)。
 
 ## SELECT 临时结果直接写出
 
@@ -88,9 +88,9 @@ HdfsReadSession::request_stop() 永久停止本会话的后端请求；析构撤
 每个执行进程配置以下环境变量（不会写入任务协议）：
 
 ```sh
-export LEMO_EXTENSION_DIRECTORY=/absolute/path/to/duckdb_extensions
 export LEMO_STORAGE_HDFS_RPC_ENDPOINT=192.0.2.10:8020
-export LEMO_STORAGE_HDFS_WEB_ENDPOINT=http://namenode:9870 # WebHDFS 兼容读取/结果清理使用
+# 使用 WebHDFS 兼容读取或需要 WebHDFS 结果清理时配置：
+# export LEMO_STORAGE_HDFS_WEB_ENDPOINT=http://namenode:9870
 export LEMO_STORAGE_HDFS_AUTHORITY=warehouse
 export LEMO_STORAGE_HDFS_USER=reader
 ```
@@ -133,15 +133,16 @@ canonical_uri 只接受配置的同一 namespace，且不发出网络请求；re
 
 ## SQL 与 Catalog 入口
 
-精确文件入口：配置前述 HDFS 环境变量后，在常驻 master 使用 `--object-table orders=hdfs://warehouse/path/part.parquet --extensions DIR` 注册精确 Parquet 文件，多文件重复 `--object-table`。Worker 使用 `worker` 启动，并分别配置同一逻辑 authority 及可达端点。该入口直接登记精确文件，不通过 Catalog 表名发现文件。常驻 Catalog 分支没有 `--storage hdfs` 选择，不能据旧独立 CLI 的 Iceberg 验证推断常驻 Catalog 已接通相同 HdfsFileIO 路径。按[集群部署](../deployment/cluster.md)和[frontend 部署](../deployment/frontend.md)完成受控映射，通过 PG 提交查询和计划说明：
+精确文件入口：配置前述 HDFS 环境变量后，在常驻 master 使用 `--master-object-table orders=hdfs://warehouse/path/part.parquet` 注册精确 Parquet 文件，多文件重复该参数。Worker 使用 `worker` 启动，并分别配置同一逻辑 authority 及可达端点。该入口直接登记精确文件，不通过 Catalog 表名发现文件。常驻 Catalog 分支没有 `--storage hdfs` 选择，不能据旧独立 CLI 的 Iceberg 验证推断常驻 Catalog 已接通相同 HdfsFileIO 路径。按[集群部署](../deployment/cluster.md)和[frontend 部署](../deployment/frontend.md)完成受控映射。以下 `LEMO_FRONTEND_DSN` 是示例中的 psql 连接字符串，请替换为实际 socket、端口和用户：
 
 ```sh
+LEMO_FRONTEND_DSN='host=/tmp/lemo-frontend port=55432 dbname=postgres user=ROLE'
 psql "$LEMO_FRONTEND_DSN" -c 'EXPLAIN SELECT COUNT(*) AS n FROM business.orders'
 psql "$LEMO_FRONTEND_DSN" -c 'SELECT COUNT(*) AS n FROM business.orders'
 ```
 
 
-Catalog 与独立工具入口：Catalog 元信息 URI 和引用索引接受规范 hdfs:// URI，保持原始逻辑身份；不将 HTTP endpoint 或凭据写入 Catalog。`catalog-backfill-references` 根据元信息 URI 自动选择 HdfsFileIO，使用当前进程环境访问存储。`--catalog-table` 按 Catalog 表身份注册，与 `--object-table` 的精确文件列表分开；参数存在不证明每种 Catalog/存储组合都能读取。`--shared-table` 只用于 Worker 可直接读取的本地 Parquet 文件。HDFS 业务表写入仍按本文开头的支持边界处理，普通 SELECT 的临时结果保留走独立合同。
+Catalog 与独立工具入口：Catalog 元信息 URI 和引用索引接受规范 hdfs:// URI，保持原始逻辑身份；不将 HTTP endpoint 或凭据写入 Catalog。`catalog-backfill-references` 根据元信息 URI 自动选择 HdfsFileIO，使用当前进程环境访问存储。`--master-catalog-table` 按 Catalog 表身份注册，与 `--master-object-table` 的精确文件列表分开；参数存在不证明每种 Catalog/存储组合都能读取。`--master-shared-table` 用于 Worker 可直接读取的本地 Parquet 文件。HDFS 业务表写入仍按本文开头的支持边界处理，普通 SELECT 的临时结果保留走独立合同。
 
 旧独立 Iceberg CLI 验证脚本已随入口退役，其 Catalog 空/非空表构造、结果比对及 WebHDFS Worker RPC 取消夹具也已退出当前测试程序。过去的验证不作为当前制品覆盖；不得从保留的生产 Catalog/回填 API 推断这条旧 CLI 链路仍在执行。
 

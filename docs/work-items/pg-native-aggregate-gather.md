@@ -3,6 +3,8 @@
 2026-10-29。基线 `1752226` 已提交表达式/参数阶段，无推送。
 本阶段实现单 INNER 等值 Join 之上的完整聚合，保持默认关闭的 native_planning 开关。
 
+下文的准入、开关与测试范围属于上述历史切片。现行完整组与可合并状态的资格见[聚合状态与结果参考](../reference/aggregation.md#原生规划的状态路径)。
+
 ## 入口和执行边界
 
 PG 从 Query 直接导出 GROUP BY 表达式、原 Aggref 调用及 HAVING，不生成业务 PG Plan。

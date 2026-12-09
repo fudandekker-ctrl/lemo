@@ -6,7 +6,7 @@
 
 ## 1. 准备环境和固定依赖
 
-需要 C/C++17 编译器、CMake 3.21 或以上、Ninja、Python 3、make、patch、bison/flex、SQLite 开发库及 libcurl 开发库（7.75 或以上）；Linux 还需要 OpenSSL 开发库，首次制包需要 patchelf。Python 应支持 `Path.is_relative_to`（3.9 或以上）。首次 bootstrap 需要网络下载依赖。
+需要 C 编译器和支持 C++17 的编译器、CMake 3.21 或以上、Ninja、Python 3、make、patch、bison/flex、SQLite 开发库及 libcurl 开发库（7.75 或以上）；Linux 还需要 OpenSSL 开发库，首次制包需要 patchelf。Python 应支持 `Path.is_relative_to`（3.9 或以上）。首次 bootstrap 需要网络下载依赖。
 
 Ubuntu 可先安装系统依赖：
 
@@ -20,10 +20,9 @@ macOS 先准备 Command Line Tools，以及 CMake、Ninja、Python 3 和 bison/f
 
 ```sh
 python3 scripts/prepare_dev.py
-PG_DEPS=$(python3 -c 'import json; print(json.load(open("build/test-runner/test-runner.json"))["dependencies"]["pg"])')
 ```
 
-预期得到 `build/test-runner/lemo`、`build/test-runner/lemo_pg.so`；`PG_DEPS` 指向独立依赖包中的 PG 安装，后面的终端也需设置同一变量。DuckDB 固定为 v2.0.0，PG 固定为 17.4 并应用仓库 Portal 补丁；脚本核对下载摘要和补丁来源，不使用系统 PG 替代。依赖缓存、归档导入和时间边界见[统一入口](../testing/runner.md#编译缓存与固定依赖复用)。
+预期得到 `build/test-runner/lemo`、`build/test-runner/lemo_pg.so`。DuckDB 固定为 v2.0.0，PG 固定为 17.4 并应用仓库 Portal 补丁；脚本核对下载摘要和补丁来源，不使用系统 PG 替代。依赖缓存、归档导入和时间边界见[统一入口](../testing/runner.md#编译缓存与固定依赖复用)。
 
 这里使用默认 Debug，不作为性能测量配置。构建失败先检查系统依赖和 runner 输出的日志，不进入后续启动步骤。已有 PG 安装的补丁不匹配时，按[升级隔离](deployment/frontend.md#升级与部署隔离)保留原安装；新的包身份不会覆盖旧包。
 
@@ -57,11 +56,35 @@ PY
 
 ## 3. 生成演示数据
 
+使用 runner 准备固定的 DuckDB Python 环境。此步需要 CPython 3.12 及对应平台的固定 wheel，来源见[测试 Python 依赖](../testing/runner.md#仓库内固定下载材料)。
+
 ```sh
-./build/test-runner/lemo demo-data runs/first-sql/input
+python3 scripts/run_tests.py --suite tooling --tests repository_downloads_python \
+  --environment-only --report-dir runs/first-sql/demo-python
 ```
 
-预期打印 `demo inputs=...`，生成 `a.parquet` 和 `b.parquet`。两份文件合计 200000 行，均含 BIGINT 字段 `user_id`、`amount`：对整数 `i=0..199999`，分别取 `i % 1000` 和 `i % 97`。后续必须把两份文件都注册到同一来源 `orders`。
+用报告中的 Python 路径生成输入：
+
+```sh
+DEMO_PYTHON=$(python3 -c 'import json; print(json.load(open("runs/first-sql/demo-python/report.json"))["dependencies"]["python"])')
+"$DEMO_PYTHON" - <<'PYTHON'
+from pathlib import Path
+import duckdb
+
+Path("runs/first-sql/input").mkdir()
+with duckdb.connect() as db:
+    db.execute("""
+        COPY (SELECT i % 1000 AS user_id, i % 97 AS amount FROM range(100000) t(i))
+        TO 'runs/first-sql/input/a.parquet' (FORMAT PARQUET)
+    """)
+    db.execute("""
+        COPY (SELECT i % 1000 AS user_id, i % 97 AS amount FROM range(100000, 200000) t(i))
+        TO 'runs/first-sql/input/b.parquet' (FORMAT PARQUET)
+    """)
+PYTHON
+```
+
+两份文件合计 200000 行，均含 BIGINT 字段 `user_id`、`amount`：对整数 `i=0..199999`，分别取 `i % 1000` 和 `i % 97`。后续必须把两份文件都注册到同一来源 `orders`。
 
 ## 4. 启动 master 和两个 Worker
 
@@ -71,9 +94,9 @@ PY
 
 ```sh
 ./build/test-runner/lemo master 127.0.0.1:19090 runs/first-sql/master \
-  --shared-table orders=runs/first-sql/input/a.parquet \
-  --shared-table orders=runs/first-sql/input/b.parquet \
-  --frontend-role "$(id -un)"
+  --master-shared-table orders=runs/first-sql/input/a.parquet \
+  --master-shared-table orders=runs/first-sql/input/b.parquet \
+  --master-frontend-role "$(id -un)"
 ```
 
 终端 B：
@@ -108,22 +131,24 @@ PY
 继续在终端 D 执行。init 只执行一次；start 和 bind 依赖前一步成功。
 
 ```sh
-python3 modules/frontend/postgres/runtime/pg_frontend.py init runs/first-sql/frontend \
-  --deps "$PG_DEPS" --module "$PWD/build/test-runner/lemo_pg.so" \
-  --master 127.0.0.1:19090 --port 55432 \
-  --user "$(id -un)" \
-  --socket-dir "$PWD/runs/first-sql/pg-socket" \
-  --password-file "$HOME/.lemo-first-sql-password"
+PG_DEPS=$(python3 -c 'import json; print(json.load(open("build/test-runner/test-runner.json"))["dependencies"]["pg"])')
+PG_SOCKET="$PWD/runs/first-sql/pg-socket"
+./build/test-runner/lemo frontend pg init runs/first-sql/frontend \
+  --frontend-pg-dependency-directory "$PG_DEPS" --frontend-pg-module-path "$PWD/build/test-runner/lemo_pg.so" \
+  --frontend-pg-master-endpoint 127.0.0.1:19090 --frontend-pg-port 55432 \
+  --frontend-pg-user "$(id -un)" \
+  --frontend-pg-socket-directory "$PG_SOCKET" \
+  --frontend-pg-password-file "$HOME/.lemo-first-sql-password"
 
-python3 modules/frontend/postgres/runtime/pg_frontend.py start runs/first-sql/frontend \
-  --password-file "$HOME/.lemo-first-sql-password"
+./build/test-runner/lemo frontend pg start runs/first-sql/frontend \
+  --frontend-pg-password-file "$HOME/.lemo-first-sql-password"
 
-python3 modules/frontend/postgres/runtime/pg_frontend.py bind runs/first-sql/frontend \
-  --schema business --relation orders --source orders \
-  --password-file "$HOME/.lemo-first-sql-password"
+./build/test-runner/lemo frontend pg bind runs/first-sql/frontend \
+  --frontend-pg-binding-schema business --frontend-pg-binding-relation orders --frontend-pg-binding-source orders \
+  --frontend-pg-password-file "$HOME/.lemo-first-sql-password"
 ```
 
-预期依次看到 `Initialized resident frontend`、`Resident frontend socket`、`Bound business.orders to orders`。socket 路径应保持简短，避免系统 Unix socket 路径长度限制；仓库路径很长时，为 init 选择一个当前用户独占的短目录，并在下方 psql 命令中使用同一路径。
+预期依次看到 `Initialized resident frontend`、`Resident frontend socket`、`Bound business.orders to orders`。socket 路径应保持简短，避免系统 Unix socket 路径长度限制；仓库路径很长时，在 init 前将 `PG_SOCKET` 设为当前用户独占的较短目录。
 
 bind 创建 Foreign Table 映射，不复制演示数据到 PG。PG 用户与 master 白名单均使用 `id -un` 的结果；若自定义用户名，需同步修改两处。认证、权限和绑定细节见[frontend 部署](deployment/frontend.md)。
 
@@ -133,7 +158,7 @@ bind 创建 Foreign Table 映射，不复制演示数据到 PG。PG 用户与 ma
 
 ```sh
 "$PG_DEPS/install/bin/psql" -X -W -v ON_ERROR_STOP=1 \
-  -h "$PWD/runs/first-sql/pg-socket" -p 55432 -U "$(id -un)" -d postgres \
+  -h "$PG_SOCKET" -p 55432 -U "$(id -un)" -d postgres \
   -c 'SELECT COUNT(*) AS n, SUM(amount) AS total FROM business.orders;'
 ```
 
@@ -143,20 +168,20 @@ bind 创建 Foreign Table 映射，不复制演示数据到 PG。PG 用户与 ma
 
 ```sh
 "$PG_DEPS/install/bin/psql" -X -W -v ON_ERROR_STOP=1 \
-  -h "$PWD/runs/first-sql/pg-socket" -p 55432 -U "$(id -un)" -d postgres \
+  -h "$PG_SOCKET" -p 55432 -U "$(id -un)" -d postgres \
   -c 'SELECT user_id, COUNT(*) AS n FROM business.orders GROUP BY user_id ORDER BY user_id LIMIT 5;'
 ```
 
 预期按顺序返回 user_id 为 0、1、2、3、4 的五行，每行 `n = 200`。只有两次结果均符合预期，才能确认这次部署的演示查询闭环。
 
-普通 psql 查询直接走常驻 PG，无需设置 `LEMO_FRONTEND_DSN` 或开启私有 PG debug。CLI compile-only/explain 入口另见[SQL 指南](sql.md)。
+普通 psql 查询直接走常驻 PG，无需设置 `LEMO_FRONTEND_DSN` 或开启私有 PG debug。用 PG `EXPLAIN` 查看规划，已编译的 NativeQuery 可按[SQL 指南](sql.md#cli-与解释计划)显式提交。
 
 ## 7. 常见故障的下一步
 
 | 停在哪一步 | 检查与处理 |
 |---|---|
 | bootstrap 下载、摘要或补丁失败 | 检查网络及脚本诊断；保留依赖目录，不绕过摘要检查。补丁变化使用新依赖安装 |
-| CMake 找不到依赖或原生头文件 | 确认系统开发库、DuckDB `--cpp`、PG bootstrap 都已成功；查看首个配置错误 |
+| CMake 找不到依赖或原生头文件 | 查看 `prepare_dev.py` 报告中的首个错误，核对系统开发库及受管 DuckDB、PG 的准备结果 |
 | master/Worker 无法启动 | 查看各终端首个错误，核对端口、目录占用和制品版本；不删除目录锁代替停止原进程 |
 | members 没有两个有效 Worker | 核对 master endpoint、Worker 注册日志与版本；先修复注册再运行 SQL |
 | PG start 失败 | 查看 `runs/first-sql/frontend/postgres.log`，核对端口、模块及匹配的 PG 安装；用 frontend status 查进程状态 |
@@ -170,10 +195,10 @@ bind 创建 Foreign Table 映射，不复制演示数据到 PG。PG 用户与 ma
 先结束客户端请求并等待结果消费完成，再停止 PG：
 
 ```sh
-python3 modules/frontend/postgres/runtime/pg_frontend.py status runs/first-sql/frontend
-python3 modules/frontend/postgres/runtime/pg_frontend.py stop runs/first-sql/frontend
+./build/test-runner/lemo frontend pg status runs/first-sql/frontend
+./build/test-runner/lemo frontend pg stop runs/first-sql/frontend
 ```
 
 随后在终端 A 停止 master（Ctrl-C），等待其退出；再分别在 B、C 停止 Worker 并等待退出。未完成查询的处理和停止顺序见[部署验收与停止](deployment/cluster.md#部署验收与停止顺序)。保留 `runs/first-sql/` 以及依赖和构建，不通过删除目录停服。
 
-再次启动 PG 使用 start，不重复 init/bind；启动 master 会创建新 session，旧查询不会自动接管。保存本次版本、启动参数和结果；需要恢复旧查询时先读[恢复指南](recovery.md)。下一步可以进入[SQL 使用](sql.md)、[内部表](tables/internal.md)或[性能诊断与调优](performance.md)。
+再次启动 PG 使用 start，不重复 init/bind；启动 master 会创建新 session，旧查询不会自动接管。保存本次版本、启动参数和结果；需要处理未完成的查询时先读[恢复指南](recovery.md)。下一步可以进入[SQL 使用](sql.md)、[内部表](tables/internal.md)或[性能诊断与调优](performance.md)。

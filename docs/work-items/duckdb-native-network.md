@@ -1,5 +1,7 @@
 # DuckDB 原生片段 Task v6 与两 Worker 交接
 
+本篇的 Task v6 握手与两 Worker 测试属于早期验证。现行能力门禁及格式以[任务协议](../reference/protocols/task.md)为准。
+
 2026-10-29。基线为已提交的首片 `9bdde71`，分支
 `codex/duckdb-distributed-planning-20261029`。用户要求先提交首片，再继续推进。
 本片实现原生片段跨两个真实 Worker 进程的任务交接，保持既有 Task/Attempt、

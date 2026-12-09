@@ -27,9 +27,9 @@
 ```text
 PG analyze/rewrite Query → adapter → 自有 Catalyst LogicalPlan
   → 自有 Analyzer/CheckAnalysis/Optimizer + DuckDB 类型/函数语义绑定
-  → 自有 Spark 分层 PhysicalPlan/Strategy/EnsureRequirements
-  → 受检 lowering：端口/布局/输入输出合同
-  → RDD 分区具体化 → Stage/Task + 完整 DuckDB 原生任务计划
+  → C++ Spark Planner / SparkPlan / EnsureRequirements
+  → RDD 分区具体化
+  → 受检 lowering：RDD 依赖、固定端口与布局 → Stage/Task + DuckDB 原生任务计划
   → Worker 固定输入 → DuckDB 本地 PhysicalPlan → 执行及候选输出
 ```
 
@@ -99,7 +99,7 @@ flowchart TD
 <a id="3-physicalplan-与物理算子结构"></a>
 ## PhysicalPlan 与物理算子结构
 
-下列为目标设计名，不是已存在的类或 wire API。PhysicalPlan 是有向无环图而非必须为树，以表达显式共享边界。它是唯一的分布式物理工作定义；不在 DatasetGraph 旁再建立长期双份可变物理图。
+下列名称描述物理工作模型。当前规划使用 `SparkPlan` 表达物理策略和属性，通过 RDD 表达实际分区与显式依赖，再 lowering 为任务图。共享边界在模型中可形成有向无环图；这里的结构名说明应保留的合同，具体类型、字段和编码见[物理树参考](../reference/spark-plan.md)及[执行计划协议](../reference/protocols/execution-plan.md)。
 
 | 结构 | 必需内容 |
 |---|---|

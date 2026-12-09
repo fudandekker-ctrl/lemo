@@ -4,7 +4,7 @@
 
 ## 1. 语义基准与职责
 
-默认采用固定DuckDB 2.0.0的类型和任务内计算语义；PG 17.4负责协议、会话、解析绑定、权限和前端规范化，adapter交接owned查询语义。C++ master保留Spark方向的全局规划、Dataset/RDD/Stage/Task/Shuffle、调度、恢复和AQE；固定DuckDB内核承担master关系规划与Task局部执行。这里没有一套JVM Spark DataType在生产链路中传递，Spark机制也不代替公共类型合同。
+默认采用固定DuckDB 2.0.0的类型和任务内计算语义；PG 17.4负责协议、会话、解析绑定、权限和前端规范化，adapter交接owned查询语义。C++ master保留Spark方向的全局规划、Dataset/RDD/Stage/Task/Shuffle、调度、恢复和AQE；C++ 规划框架负责全局关系改写、物理策略和分布式计划。固定 DuckDB 内核在规划期提供类型与表达式等原生语义，在 Task 内执行局部计算。
 
 PG已经完成的常量折叠、历史数值/文本规则及无符号整数的PG兼容映射是必须显式登记的边界，不能宣称三套引擎完全同义。已登记差异与待明确行为由[差异清单](../reference/type-semantics-differences.md#semantic-baseline-migration)维护；未开放的语法、类型、函数或格式明确拒绝。
 
@@ -16,7 +16,7 @@ PG已经完成的常量折叠、历史数值/文本规则及无符号整数的PG
 
 后端计算计划统一使用固定 DuckDB 的 `LogicalType`：原生 LP、分布式 PhysicalPlan 的列/Hash/Generator/聚合状态签名，以及 Worker 构图后的树 Schema、输出 Writer 和结果流均保存原生类型值。`LogicalType` 的复制不携带 Connection、Binder 或运行状态；字段 ID、nullable、比较域及分布合同继续由 lemo 拥有。
 
-公共`DataType`仅作为 PG 接入描述、协议与持久 Schema 的稳定表示，使用自有kind及必要参数，不序列化DuckDB枚举、对象、指针或内存布局。公共标量使用`kind/precision/scale`，非Decimal参数必须为0；内部 Task 存储另有 `InternalStruct` 的 `child_names/children` 递归描述，不作为公共 SQL 嵌套类型开放；`ColumnField`另存字段ID、名称及nullable，表达式也携带结果类型/nullable。nullable表示是否可能缺失，真实值是否NULL由独立有效位/协议标记表达。嵌套类型未来还需要递归子类型和各层NULL合同，当前公共标量合同不足以表达。
+公共`DataType`仅作为 PG 接入描述、协议与持久 Schema 的稳定表示，使用自有kind及必要参数，不序列化DuckDB枚举、对象、指针或内存布局。公共标量使用`kind/precision/scale`，非Decimal参数必须为0；内部 Task 存储另有 `InternalStruct` 的 `child_names/children` 递归描述，不作为公共 SQL 嵌套类型开放；`ColumnField`另存字段ID、名称及nullable，表达式也携带结果类型/nullable。nullable表示是否可能缺失，真实值是否NULL由独立有效位/协议标记表达。公开 SQL 嵌套类型还需要定义递归子类型及各层 NULL 在参数、结果与持久格式中的交接。
 
 | 公共kind / ID | DuckDB逻辑类型 | DuckDB物理表示 | PG可见类型 / OID |
 |---|---|---|---|
@@ -40,7 +40,7 @@ PG已经完成的常量折叠、历史数值/文本规则及无符号整数的PG
 | UInteger / 17 | UINTEGER | UINT32 | 显式拓宽为bigint / 20 |
 | UBigInt / 18 | UBIGINT | UINT64 | 显式拓宽为numeric(20,0) / 1700 |
 
-`duckdb/types.hpp` 的 `decode_duckdb_type/encode_duckdb_type` 是唯一标量编码边界：接入和 Worker 输入绑定时恢复 `LogicalType`，生成任务、物化文件或公开结果描述时编码。编码要求完整类型及精确往返相等；不接受静默丢失 alias、collation、嵌套结构或宽整数。PhysicalPlan 校验使用原生 `IsComplete()`，不再将所有内存类型先压入19种kind；区域选择仍核对拟暴露边能否物化，实际 Stage/片段编码再次核对。内存能描述某类型不表示当前协议、Parquet、PG或算子已支持它。
+[`duckdb/types.hpp`](../../modules/engine/duckdb/include/lemo/duckdb/types.hpp) 声明 `decode_duckdb_type/encode_duckdb_type`，用于公共标量与原生类型互换：接入和 Worker 输入绑定时恢复 `LogicalType`，生成任务、物化文件或公开结果描述时编码。编码要求完整类型及精确往返相等；不接受静默丢失 alias、collation、嵌套结构或宽整数。PhysicalPlan 校验使用原生 `IsComplete()`，不再将所有内存类型先压入19种kind；区域选择仍核对拟暴露边能否物化，实际 Stage/片段编码再次核对。内存能描述某类型不表示当前协议、Parquet、PG或算子已支持它。
 
 日历窗口偏移值由 `common/calendar_offset.hpp` 的 `CalendarOffset` 描述，原生查询使用；现有线协议名称及编码不变。整数序列的含端点基数准入由 `common/integer_series.hpp` 接收已绑定字面量参数，保留 NULL、零步长和有符号行索引边界。
 

@@ -1,6 +1,6 @@
 # Catalyst 表达式与引用身份
 
-本页维护表达式基础模块的实际接口和移植状态。总目标、模块依赖及切换条件归[框架设计](../design/planning/spark-framework.md)、[固定清单](spark-porting.md)和[路线图](../development/roadmap.md#spark-framework-migration)。永久表达式已由[显式 Spark 读入口](../../modules/query/integration/src/native_read_planning.cpp)的限定 LP/PP 查询域消费；各表达式的原生资格与真实 Task 支持仍按本页和[算子 owner](spark-plan.md)核定，不把合同测试通过外推为完整 Analyzer、Optimizer 或 SQL 能力。
+本页维护表达式基础模块的实际接口和移植状态。总目标、模块依赖及切换条件归[框架设计](../design/planning/spark-framework.md)、[固定清单](spark-porting.md)和[路线图](../development/roadmap.md#spark-framework-migration)。当前 C++ Spark 规划链的 LP 和 PP 使用这些表达式节点；各表达式的原生资格与真实 Task 支持仍按本页和[算子 owner](spark-plan.md)核定，不把合同测试通过外推为完整 Analyzer、Optimizer 或 SQL 能力。
 
 ## 原构造入口的准备与消费
 
@@ -1074,7 +1074,7 @@ With必须经过[RewriteWithExpression](catalyst-rules.md#rewrite-with-expressio
 | native资格/恢复 | [永久adapter](../../modules/query/native_planning/src/catalyst_binding/catalyst_least.cpp)原批次支持精确INTEGER；[LP-BOUND-37](planning-kernel.md#bound-least) 后扩至 plain complete 非嵌套/alias/annotation 的同型原生标量，新增域仅源码未验证。LP只保存NativeLeastBinding的类型/consistent/volatile/can_throw事实，不保存连接、函数指针、kernel、快照或执行状态；事实与arity无关，类型变化失效。native compiler按当前arity重建完整slot布局，先核system.main.least原始overload/signature/callbacks/properties与固定LeastFun，再允许其bind callback；检查实际同型返回/无隐藏cast及原slot顺序。编译时重新核builtin与语义事实，环境变化或未知kernel明确拒绝，不凭名字接受UDF |
 | 实际交接 | [CatalystExpressionCompiler](../../modules/query/native_planning/src/catalyst_binding/catalyst_expression.cpp)将孩子编入完整DuckDB表达式；[EliminateLimits](catalyst-rules.md#eliminate-limits)实际构造Least(inner,outer)，由query-owned binder和evaluator执行。PG LEAST 入口已按 LP-BOUND-37 接线，单参数恒等、多参数标准节点，未运行；当前完整默认Optimizer仍拒绝，不声称全域Task已验 |
 
-[Least直接测试](../../modules/engine/duckdb/tests/least_test.cpp)验证真实n-ary INTEGER/NULL/全NULL、nullable/nonfoldable、原树/操作数身份、同arity保护、额外arity新节点及canonical展平的真实重绑、重复/分组/排列与叶子canonicalization、类型改变失效、0/1参数错误、异型拒绝、native事实失效、所有child错误；隔离DB内替换真实catalog resolver，证明未知callback在调用前被拒绝并恢复原注册；真实DuckDB生成批次上的列slot映射/重复输入/NULL向量求值、producer销毁后在独立引擎重编LP及恢复native snapshot。后者只证表达式，不代表完整Task/Stage恢复。本轮新增DOUBLE绑定/值、非INTEGER canonical保序及singleton计算类型断言源码未运行，不由旧INTEGER制品证据认证。
+[Least直接测试](../../modules/engine/duckdb/tests/least_test.cpp)验证真实n-ary INTEGER/NULL/全NULL、nullable/nonfoldable、原树/操作数身份、同arity保护、额外arity新节点及canonical展平的真实重绑、重复/分组/排列与叶子canonicalization、类型改变失效、0/1参数错误、异型拒绝、native事实失效、所有child错误；隔离DB内替换真实catalog resolver，证明未知callback在调用前被拒绝并恢复原注册；真实DuckDB生成批次上的列slot映射/重复输入/NULL向量求值、producer销毁后在独立引擎重编LP及恢复native snapshot。后者只证表达式，不代表完整Task/Stage恢复。DOUBLE 绑定与值、非 INTEGER 规范化保序及 singleton 计算类型的断言尚未运行，不由旧INTEGER制品证据认证。
 
 未将纯类型/identity测试算作所有类型或SQL执行。
 
@@ -1182,7 +1182,7 @@ NULL 裁剪、两 read/类型探针和旧快照不支持的 DECIMAL fallback 拒
 
 [IntegralDivision owner](catalyst-rules.md#integral-division-type-coercion)统一维护固定源位置、精确三种整数提升、DivModLike/IntegralDivide节点与原生资格/待办、验证报告。永久结构沿BinaryArithmetic保留nullable=true、固定BIGINT结果、mode/overflow和内部 `/`/SQL `div`区别；native provider的固定返回域受节点验证。普通Add/Subtract/Multiply继续走原绑定与证明，IntegralDivide绝不获得交换/重结合资格。
 
-本批仅精确BIGINT、无类型附件、ANSI及原生除零报错配置，实际Task计算及错误顺序由DuckDB提供。Decimal NativeInputType为native类型族描述，抽象类型自动转换仍未核证时拒绝。完整Decimal/interval、Legacy/TRY、Spark右先求值/JVM代码生成、异常上下文及生产PG/Task恢复没有由此闭合。[Divide自身、原类型规则和非双Decimal分析前置](catalyst-rules.md#division-type-coercion)已迁限定域；双Decimal及完整默认接线仍缺，不能用已存在BinaryArithmetic名字推定全域已迁。
+准入要求精确 BIGINT、无类型附件，并启用 ANSI 与原生除零报错配置，实际Task计算及错误顺序由DuckDB提供。Decimal NativeInputType为native类型族描述，抽象类型自动转换仍未核证时拒绝。完整Decimal/interval、Legacy/TRY、Spark右先求值/JVM代码生成、异常上下文及生产PG/Task恢复没有由此闭合。[Divide自身、原类型规则和非双Decimal分析前置](catalyst-rules.md#division-type-coercion)已迁限定域；双Decimal及完整默认接线仍缺，不能用已存在BinaryArithmetic名字推定全域已迁。
 
 [普通PromoteStrings](catalyst-rules.md#string-promotion-type-coercion)已通过原CastSupport/typed NULL Literal和精确TIMESTAMP_TZ matcher接永久BinaryArithmetic/BinaryComparison；普通comparison资格与native目标分开，目标/转换/计算仍由DuckDB提供。string/Decimal的native目标差异、非literal NULL消除未迁、ANSI专用helper及完整环境/父准备边界由该owner统一维护，不能用已有表达式类推断这些已闭合。
 

@@ -58,7 +58,7 @@ description: Use when reviewing or maintaining lemo documentation, checking comp
 
 ## 检查与交付
 
-授权执行文档验证时，走现有 runner：先 `python3 scripts/run_tests.py --suite tooling --tests documentation --list`，再执行同一选择，并审阅 diff。仅文档改动不准备或构建引擎，不跑产品回归。命令或接口改变时静态核对真实入口；若需要新增运行验证或实现修改，先明确新增范围，使用 [lemo-testing](../lemo-testing/SKILL.md) 判断证据缺口。
+授权执行文档验证时，走现有 runner：执行 `python3 scripts/run_tests.py --suite tooling --tests documentation` 并审阅 diff。可在执行前加 `--list` 预览选择。仅文档改动不准备或构建引擎，不跑产品回归。命令或接口改变时静态核对真实入口；若需要新增运行验证或实现修改，先明确新增范围，使用 [lemo-testing](../lemo-testing/SKILL.md) 判断证据缺口。
 
 当前检查器覆盖仓库 README、AGENTS 和 docs 的本地链接/部分提示，不证明语义符合设计、源码一致或外部链接有效；skills 正文等未扫描材料需单独核对本地链接/锚点和内容。工具覆盖以当前实现为准，不把“0错误/0提示”写成全面合规。
 

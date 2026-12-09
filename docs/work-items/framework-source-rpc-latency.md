@@ -3,7 +3,7 @@
 本文保留原制品的定位与测量。当前完成FD等待已去除20ms定时兜底，EXPLAIN也使用完成FD；现行通知、取消和消费语义见[frontend设计](../design/frontend.md#完成通知消费背压与取消)。下文旧fallback描述仅适用于记录中的历史制品。
 
 起点 b2ce9f3，复用前轮已完成的优化；新证据保留在本 worktree 的
-`runs/framework-followup/`。这是继续定位记录，最终 SQL 对照和验收在本记录收口。
+`runs/framework-followup/`。本记录中的最终 SQL 对照只适用于这份制品和所选查询。当前采集口径见[性能计量参考](../testing/benchmarking.md#rpc-边界追踪)。
 只使用 Q93/Q01/Q14/Q64/Q88，初始定位仅运行 Q14；不执行原始 99 条。
 
 ## 口径和观测边界

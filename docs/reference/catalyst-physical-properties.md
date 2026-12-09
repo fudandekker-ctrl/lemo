@@ -1,6 +1,6 @@
 # Catalyst 分布、分区与 ShuffleSpec
 
-本页拥有永久物理属性类的实现合同和验证范围。长期职责归[框架设计](../design/planning/spark-framework.md)，完整固定类/测试/现有结构对照归[移植清单](spark-porting.md#distribution)，阶段归[迁移计划](../development/roadmap.md#spark-framework-migration)。旧端口属性仍在旧生产链服务，尚未切换为这些类。
+本页拥有永久物理属性类的实现合同和验证范围。长期职责归[框架设计](../design/planning/spark-framework.md)，完整固定类/测试/现有结构对照归[移植清单](spark-porting.md#distribution)，阶段归[迁移计划](../development/roadmap.md#spark-framework-migration)。当前 C++ Spark 规划链在物理准备中使用这些类，RDD 降低后的 Stage/Task 端口继续使用各自的执行合同。
 
 ## 来源与实现边界
 
@@ -8,7 +8,7 @@
 
 [partitioning.hpp](../../modules/query/catalyst/include/lemo/catalyst/plans/physical/partitioning.hpp)及[实现](../../modules/query/catalyst/src/plans/physical/partitioning.cpp)归 lemo_catalyst_plans，使用永久 Expression、ExprId、SortOrder 和原生 LogicalType，不依赖旧 planner、executor 或角色。当前实现五种批处理 Distribution，Unknown/RoundRobin/Single、Hash/CoalescedHash/Range/Collection/Broadcast Partitioning，以及 Single/Range/Hash/CoalescedHash/Collection ShuffleSpec。Hash/Range/Collection 是真实 Expression 子类，进入普通复制、遍历、规范化和引用机制。
 
-本范围是属性与证明机制：不创建 Task、Exchange 或实际分区，也不生成行、hash 或广播索引。Hash.partition_id_expression 明确报原生绑定尚未移植，不复制 Spark CollationAwareMurmur3Hash/Pmod 的 C++ 值计算。BroadcastMode 的规划身份/规范化已有 Identity 及[HashedRelation 模式](spark-plan.md#broadcast-hash-join)，后者由真实 BroadcastHashJoinExec.required_child_distribution 消费；原 Array/Iterator[InternalRow] 的 transform 尚未适配，仍需完整 DuckDB Task/backend 承接。KeyGrouped/V2/transform/reducer 与原生分区值适配、流状态分区、原生路由及生产消费者尚未接通，不能将规划mode已有扩大成广播数据执行已接通。普通[EnsureRequirements](spark-plan.md#ensure-requirements)已有真实属性消费者；完整默认执行准备及生产数据路由仍缺，不能将该接线缺口写成整个规则未迁。
+本范围是属性与证明机制：不创建 Task、Exchange 或实际分区，也不生成行、hash 或广播索引。Hash.partition_id_expression 明确报原生绑定尚未移植，不复制 Spark CollationAwareMurmur3Hash/Pmod 的 C++ 值计算。BroadcastMode 的规划身份/规范化已有 Identity 及[HashedRelation 模式](spark-plan.md#broadcast-hash-join)，后者由真实 BroadcastHashJoinExec.required_child_distribution 消费；原 Array/Iterator[InternalRow] 的 transform 尚未适配，仍需完整 DuckDB Task/backend 承接。KeyGrouped/V2/transform/reducer 与原生分区值适配、流状态分区保持在本页实现范围之外。普通 [EnsureRequirements](spark-plan.md#ensure-requirements) 在[物理准备](../../modules/query/execution/src/native_preparations.cpp#L634)中消费这些属性。可执行的分发、广播数据和读取布局见[物理计划参考](spark-plan.md)及[执行计划协议](protocols/execution-plan.md)。
 
 ## 要求与输出保证
 

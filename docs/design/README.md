@@ -2,7 +2,7 @@
 
 产品展示名为 **Lemo**，命令、源码命名空间和构建目标使用 `lemo`，环境变量前缀使用 `LEMO_`。
 对外角色统一为 `frontend`、`master`、`worker`、`metadata`；前端类型按协议区分，
-例如 PostgreSQL Frontend（`frontend pg`）。当前仅实现 PG 前端。Lemo 的 PostgreSQL 兼容范围仅限协议，业务查询采用 DuckDB 计算语义。
+例如 PostgreSQL Frontend（`frontend pg`）。当前实现 PostgreSQL 前端，沿用 PG 的协议、会话、解析绑定及权限检查。业务计算以 DuckDB 语义为基准，PG 的兼容行为按[前端合同](frontend.md)逐项说明。
 正式命名与旧制品不兼容边界见[部署指南](../guides/deployment/cluster.md#名称与兼容入口)。
 
 本文定义系统目标、角色职责和跨模块不变量。详细设计细化这些契约；[源码归属](../reference/modules.md)、[当前能力](../development/capabilities.md)和[源码对照](../work-items/README.md)分别描述实现与机制依据。设计目标不代表已经实现。
@@ -11,7 +11,7 @@
 
 源码按八个能力模块组织：foundation（公共基础）、storage（文件/格式/存储）、catalog（metastore、第三方元信息与表事务）、frontend（协议前端）、engine（DuckDB 单机计算）、query（分布式查询）、cluster（成员、容量、派发与 Worker）和 application（产品组装与生命周期）。当前源码与构建边界见[模块参考](../reference/modules.md#模块构建声明的组织)。
 
-query 拥有查询规划、RDD/Stage/Task、查询级及跨查询 TaskSet 调度、Shuffle 有效输出控制与 AQE；cluster 提供成员和容量权威，并承载固定任务。Worker 整体属于 cluster，是 engine 的执行宿主；它不决定全局计划或选中 Attempt。application 创建并连接服务，不拥有 AQE、查询编译或表事务状态机。catalog 负责表状态与提交确认，业务文件由 Worker 直接通过 storage 读写。
+query 拥有查询规划、RDD/Stage/Task、查询级及跨查询 TaskSet 调度、Shuffle 有效输出控制与 AQE；cluster 提供成员和容量权威，并承载固定任务。Worker 整体属于 cluster，是 engine 的执行宿主；它不决定全局计划或选中 Attempt。application 创建并连接服务，不拥有 AQE、查询编译或表事务状态机。catalog 负责表状态与提交确认。标准受管 Iceberg 内表由 Worker 直接写入表存储；旧自有格式经 Master 接收候选文件，再由事务层发布到 warehouse。详见[受管内表事务](managed-tables.md)及[旧格式兼容合同](compatibility/internal-tables.md#write-storage-handoff)。
 
 模块不一一对应进程：master 进程组合 query 与 cluster 控制服务，worker 进程组合 cluster 执行承载与 engine，metadata 服务承载 catalog。跨模块适配位于消费语义的一侧，例如 Catalyst→DuckDB 绑定归 query；公共 Task/成员合同和 Worker 的查询执行适配保留明确接缝，不为目录调整增加进程或 wire 协议。
 
@@ -52,7 +52,7 @@ Task 切分本身不是序列化或物化边界。本地计算之间交接原生
 | adapter | PG 描述到 owned 类型、字段、作用域及消费语义；PG 专属表示适配 | 默认关系规划归 master 的 C++ Spark 链，计算语义绑定归 DuckDB；adapter 不选择全局 Join 顺序、分布策略或运行时调度 |
 | master 规划 | 关系优化、物理属性、Dataset→RDD→Stage/Task、AQE 决策 | 不重新解析业务 SQL；不将 PG 本地算法固化为全局实现 |
 | master 调度与协调 | 共享资源、依赖推进、Attempt 选择、恢复、Query 与结果生命周期 | 保持每项状态的唯一所有者，详见 master 设计 |
-| Worker / DuckDB | 任务输入、局部优化执行、取消及候选输出发布，业务表数据直接写表存储 | 不修改全局输入域、Exchange、字段身份或输出契约 |
+| Worker / DuckDB | 任务输入、局部优化执行、取消及候选输出发布；标准受管内表候选文件直接写表存储 | 不修改全局输入域、Exchange、字段身份或输出契约 |
 | Catalog | 目录对象身份、受控表入口和元信息发布；Schema 的权威按表类型区分 | PG 目录是受控映射，不能成为业务元信息第二权威 |
 | 内部 transaction | 新内表复用 Iceberg 原生元信息/事务；lemo 管理选中输出、提交确认、恢复与回收 | 独立元信息进程；业务提交不由 PG 本地事务决定，旧自有格式仅兼容保留 |
 | 外部表适配 | 固定原生读取、提交交接及结果确认 | Iceberg/Hudi 等保留各自原生权威 |

@@ -9,7 +9,7 @@
 
 基础构造采用确定性规则，独立优化模块可选择已支持的实现；没有多候选全局成本搜索时仍须产生完整 PhysicalPlan。优化选择不改变后续必要准备和校验关口。
 
-生产编译由 C++ Spark 查询应用组织逻辑规划、物理准备和 RDD/Stage 展开，原生片段由任务计算边界编译。
+生产编译由 C++ Spark 查询应用组织逻辑规划、物理准备和 RDD 展开。`lower_native_rdd_execution` 把已准备的 `PlanningRDD` 交给 `NativeRDDGraphCompiler`；RDD 图交接层再调用 `lower_execution_regions`，依次选择区域、编译原生计算模板并展开任务。入口见 [RDD lowering](../../../modules/query/integration/src/native_rdd_lowering.cpp)、[执行图交接](../../../modules/query/integration/src/rdd_graph/attachments.cpp)及[区域编译](../../../modules/query/lowering/physical/src/physical_regions.cpp)。
 
 阶段编排依据为 Spark v4.0.1 `QueryExecution.lazySparkPlan/createSparkPlan`、`lazyExecutedPlan/prepareForExecution/preparations` 与 `lazyToRdd`：所选物理计划先经过必要准备，再交执行展开；实际读取 `PlannerSuite` 的原始 `sparkPlan`、准备后 `executedPlan` 和关闭广播后的 `PartitioningCollection` 断言。本项目保留显式 owned 产物、同步编译、文件 Shuffle、AQE 附件及既有两类有界回退，不复制 Spark lazy 缓存、SQLExecutionRDD 或 JVM 执行。能力/容量之外的错误继续传播；运行时派发、安装和恢复由原状态所有者负责。上游测试仅阅读，未运行。
 
@@ -19,8 +19,8 @@
 | 1 | 逻辑节点/区域映射为具体物理节点 | 物理层集中选择 Join 分布/build 侧、聚合阶段、完整域/Range 等实现；使用选定的简单策略，不生成 Task |
 | 2 | 自底向上满足输入分布与多输入兼容，插入显式 Exchange，再推导输出 | 未知时使用合法保守交换；键和字段变化使原证据失效 |
 | 3 | 满足语义所需顺序、Limit 和共享发布合同，校验完整 PhysicalPlan | Exchange 后重新处理顺序；完整结果、聚合状态、能力和片段均可实现。未完成计划不能交给 lowering |
-| 4 | RDD 具体化来源 Split、布局与父分区映射 | 只落实计划；若实际域与保证不符，返回物理层修复或报错，不在下层换策略 |
-| 5 | 计算及分区绑定 → 执行 Region 选择 → 原生编译 → Stage/Task 展开 | Region 选择先于编码；Exchange/发布依赖形成边界；记录物理节点与任务映射，不凭 Join/阻塞名称另切 Stage |
+| 4 | 已准备的 SparkPlan 具体化为 RDD，生成来源 Split、布局和父分区映射 | 若实际域与保证不符，须回到物理层修复或报错 |
+| 5 | RDD 依赖和分区绑定 → 执行 Region 选择 → 原生编译 → Stage/Task 展开 | Region 选择先于编码；Exchange 和发布依赖形成边界，物理节点与任务映射随计划交接 |
 | 6 | 最终计划/编码校验，交既有调度和 Worker 执行 | 输出和读取合同保持；Worker/Attempt 的选择归运行层 |
 
 每次输入保证建立后才推导父节点，不能从尚未满足的布局生成假保证。正确性校验始终开启，不随优化选项关闭。布局具体化失败时，物理层仅对受影响位置增加保守 Exchange 或撤销不成立的满足决定，重新校验；相同问题再次出现即报契约错误，不能无限重试。准备应幂等，不重复插入交换或排序。编译期回退不适用于已 Submit 的未知执行结果，也不能回退到历史 SQL 规划路径。

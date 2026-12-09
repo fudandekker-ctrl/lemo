@@ -2,6 +2,8 @@
 
 日期：2026-10-26。基线`0ee8223`。新增DuckDB已有BLOB，不新增底层物理表示；标准语义见[类型契约](../design/README.md#type-computation-contract)。公共类型从10种增加到11种。
 
+本文保留接入当时的类型数量、LocalPlan 版本和验证。现行公共类型与格式边界见[类型设计](../design/types.md)，当前任务能力门禁见[Task 协议](../reference/protocols/task.md)。
+
 ## 实现与边界
 
 - TypeKind末尾追加Blob（10）；无precision/scale，nullable仍为字段/表达式属性。Catalog、Parquet发现、原生Worker及输出Writer保持BLOB，保存ExecutionPlan的名称编码新增blob。

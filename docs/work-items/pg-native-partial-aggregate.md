@@ -4,6 +4,8 @@
 用户授权接入 Partial Aggregate → Exchange → Final Aggregate，复用固定 DuckDB 状态机制，
 不满足条件的查询保留前阶段完整组路径。PG 默认开关继续关闭。
 
+下文的准入、开关与测试范围属于上述历史切片。现行完整组与可合并状态的资格见[聚合状态与结果参考](../reference/aggregation.md#原生规划的状态路径)。
+
 ## 实现范围与数据流
 
 `native_planning/partial.cpp::try_native_partial_aggregate` 在已绑定原生图中查找单 Join

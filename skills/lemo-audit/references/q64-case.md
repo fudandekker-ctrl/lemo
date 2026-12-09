@@ -18,6 +18,8 @@
 
 ## 核对入口
 
+复核当前实现时，来源行数交接见[优化器统计参考](../../../docs/reference/optimizer-statistics.md#原生规划的来源行数)，状态资格和完整分组见[聚合参考](../../../docs/reference/aggregation.md)。下列提交用于回放当时的判断。
+
 - [分区非等值 Join 的历史实现](https://gitlab.transwarp.io/dekker/compute-demo/-/commit/b413f09c2b681b9549d9b28b22c7035f4414c131)：所选 streamed/完整复制语义，不代表整个 Join 家族均已分布式。
 - [统计、状态及 Exchange 交接提交](https://gitlab.transwarp.io/dekker/compute-demo/-/commit/122140e706a6f86ed18bc4dd83ef9e385bea545c)：`query.cpp::register_source`、`fragment.cpp::source_cardinality`、`physical_stages.cpp::exchange_writer`；`source_statistics_contracts.hpp` 区分未知/已知零、冲突和连接隔离，`optimizer_input_audit.hpp` 保留同规则下的输入对照。测试源码存在不等于本次已运行。
 - [后续完整分组与宽值修正](https://gitlab.transwarp.io/dekker/compute-demo/-/commit/7b707ab832c1f005ede9c515019f7bb3a44637a9)：删除按状态导出隐式选择 Partial 的分支，保留普通聚合完整分组要求；对应历史设计记录了固定环境最终 99/99 匹配，不外推任意 SQL 或容量。

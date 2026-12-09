@@ -7,13 +7,10 @@
 
 内部表仍由 lemo 的 Catalog/事务实现管理；不要将内部快照交给 Iceberg Reader。建表和操作状态是管理接口，业务 SQL 必须经 PG frontend 提交到常驻 master。
 
+在独立终端启动 Catalog 服务，并保持运行。
+
 ```sh
 ./build/test-runner/lemo catalog-serve 127.0.0.1:9100 /absolute/catalog.sqlite /absolute/catalog-session
-./build/test-runner/lemo internal-create 127.0.0.1:9100 /absolute/warehouse orders create-orders /absolute/schema.txt
-./build/test-runner/lemo coordinator-serve 127.0.0.1:19090 /absolute/master-session \
-  --catalog 127.0.0.1:9100 --internal-table orders=orders \
-  --internal-warehouse /absolute/warehouse --frontend-role business_user
-./build/test-runner/lemo join-worker 127.0.0.1:19090 127.0.0.1:9200 /absolute/worker-session
 ```
 
 Schema 文件沿用元信息字段编码；例如两个可空 BIGINT：
@@ -24,11 +21,19 @@ Schema 文件沿用元信息字段编码；例如两个可空 BIGINT：
 29 "amount" 0 0 0 1
 ```
 
-按[frontend 部署](../../deployment/frontend.md)绑定来源 orders，再通过 PG 执行 SELECT 或受支持的 INSERT SELECT。输入 NativeQuery 与固定 SourceBinding 目标分开；Catalog/事务仍裁决实际提交，PG 本地事务不取得表头权威。读取在一次执行内固定 Schema/快照，Schema 不匹配需重新准备，不静默改绑 latest。
+保存 Schema 文件后，在另一个终端创建表。Master、Worker 和 PG 的启动步骤见[下文](#常驻-pg-的内部表读写)。
+
+```sh
+./build/test-runner/lemo internal-create 127.0.0.1:9100 /absolute/warehouse orders create-orders /absolute/schema.txt
+```
+
+绑定后通过 PG 执行 SELECT 或受支持的 INSERT SELECT。输入 NativeQuery 与固定 SourceBinding 目标分开；Catalog/事务仍裁决实际提交，PG 本地事务不取得表头权威。读取在一次执行内固定 Schema/快照，Schema 不匹配需重新准备，不静默改绑 latest。
 
 旧 internal-sql 的 --write/--revision/--input 参数不属于当前 SQL 接口；不能由旧 CLI 覆盖写示例推断 PG 已提供相同语法。新表空快照为 revision 1；当前不声明 Schema 演进支持。
 
 ## 确认、恢复与放弃
+
+以下命令连接 Catalog 服务。使用原 warehouse 路径与操作 ID，先查状态，再按该操作的状态选择恢复或放弃；仅在确认放弃后回收。
 
 ```sh
 ./build/test-runner/lemo internal-status 127.0.0.1:9100 /absolute/warehouse append-001
@@ -37,7 +42,7 @@ Schema 文件沿用元信息字段编码；例如两个可空 BIGINT：
 ./build/test-runner/lemo internal-reclaim 127.0.0.1:9100 /absolute/warehouse failed-001
 ```
 
-resume 使用 warehouse 中原操作日志，不重跑 SQL；数据交接完成后可以不保留计算 job。传输错误只表示结果未知，必须原身份确认；不要再次运行原 SQL 创建另一笔写入。日志尚未形成时不属于事务恢复范围。status 按不可变日志核对已有状态，不登记新的 begin，返回 absent/prepared/committed/aborted。absent 仅表示权威端尚未登记该操作，不能用于推断新身份可重复写入；可按原日志 resume 或通过完整请求 abort 建立永久围栏。
+resume 使用 warehouse 中原操作日志，不重跑 SQL；数据交接完成后可以不保留计算 job。传输错误只表示结果未知，必须原身份确认；不要再次运行原 SQL 创建另一笔写入。这些命令都需要读取 warehouse 中的原操作日志。日志尚未形成时，命令会报错，需要先核对原查询状态。`internal-status` 在原日志可读时查询 Catalog，并按已有请求身份复核，返回 `absent`、`prepared`、`committed` 或 `aborted`。`absent` 表示此次查询时 Catalog 中尚无该操作记录。此时仍需按原日志恢复，或用原请求执行 abort 建立永久围栏。
 
 abort 不能撤销已提交操作。reclaim 只删除已放弃操作拥有、已确认且可围栏的文件，日志与未确认对象保留。所有已提交历史快照和数据保留，不做自动 GC。内部存储仅支持本地无分区 Parquet，不包括跨表、多语句事务或远程内部存储。
 
@@ -45,18 +50,31 @@ abort 不能撤销已提交操作。reclaim 只删除已放弃操作拥有、已
 
 ## 常驻 PG 的内部表读写
 
-Catalog 使用 C++17 `catalog-serve`；coordinator 将内部表、外部来源分别解析，master 不链接 transaction 实现。示例中 input 是已存在的普通 Parquet 输入，orders 是用 internal-create 建立的内部表：
+在另一个终端启动 master，注册已创建的内部表和实际存在的 Parquet 输入。将 `YOUR_PG_ROLE` 替换为部署 PG 时使用的用户。
 
 ```sh
-./build/test-runner/lemo coordinator-serve 127.0.0.1:9300 /absolute/master --catalog 127.0.0.1:9100 --internal-warehouse /absolute/warehouse --internal-table orders=orders --shared-table input=/absolute/input.parquet --frontend-role YOUR_PG_ROLE
-./build/test-runner/lemo join-worker 127.0.0.1:9300 127.0.0.1:9200 /absolute/worker
+./build/test-runner/lemo master 127.0.0.1:9300 /absolute/master \
+  --master-legacy-catalog-endpoint 127.0.0.1:9100 \
+  --master-internal-warehouse-directory /absolute/warehouse \
+  --master-internal-table orders=orders --master-shared-table input=/absolute/input.parquet \
+  --master-frontend-role YOUR_PG_ROLE
 ```
 
-在常驻 frontend 初始化并启动后，用既有 provisioning 命令分别映射两个来源（--source 是 coordinator 注册名）：
+在独立终端启动 Worker。
 
 ```sh
-python3 modules/frontend/postgres/runtime/pg_frontend.py bind /absolute/frontend --schema business --relation orders --source orders
-python3 modules/frontend/postgres/runtime/pg_frontend.py bind /absolute/frontend --schema business --relation input --source input
+./build/test-runner/lemo worker 127.0.0.1:9300 127.0.0.1:9200 /absolute/worker
+```
+
+待 Worker 注册后，按[常驻 PG 部署](../../deployment/frontend.md#一次部署常驻运行)初始化并启动 frontend，使用 master 地址 `127.0.0.1:9300`。下列绑定命令使用部署时准备的密码文件，也可按 PG 指南配置 `PGPASSFILE`。
+
+```sh
+./build/test-runner/lemo frontend pg bind /absolute/frontend \
+  --frontend-pg-binding-schema business --frontend-pg-binding-relation orders \
+  --frontend-pg-binding-source orders --frontend-pg-password-file /secure/pg-password
+./build/test-runner/lemo frontend pg bind /absolute/frontend \
+  --frontend-pg-binding-schema business --frontend-pg-binding-relation input \
+  --frontend-pg-binding-source input --frontend-pg-password-file /secure/pg-password
 ```
 
 然后通过正常 PG 连接执行，不设置 LEMO_PRIVATE_PG_DEBUG：
@@ -72,7 +90,7 @@ SHOW lemo.session_last_write_operation;
 
 PG INSERT 目前只支持按目标列顺序提供所有列的 SELECT 输入，类型必须精确匹配；已有单表或双来源单键 inner Join、过滤及支持的聚合可作为输入，也可以读取目标自身的固定快照。非事务文件与受支持的外部来源可以作为输入，但目标必须是注册的内部表。数据格式仍只支持本地无分区 Parquet。
 
-写入必须是 writable autocommit、READ COMMITTED；BEGIN、BEGIN READ ONLY 及同一 Simple Query 多语句批次内的写入明确拒绝。INSERT VALUES、RETURNING、ON CONFLICT、部分列/重排/隐式类型转换、目标 trigger/rule/check constraint、UPDATE/DELETE、SQL overwrite/DDL、跨表/多语句事务未实现。CLI 的内部 overwrite 保留。SQL 前端原有类型及表达式边界仍生效。
+写入必须是 writable autocommit、READ COMMITTED；BEGIN、BEGIN READ ONLY 及同一 Simple Query 多语句批次内的写入明确拒绝。INSERT VALUES、RETURNING、ON CONFLICT、部分列/重排/隐式类型转换、目标 trigger/rule/check constraint、UPDATE/DELETE、SQL overwrite/DDL、跨表/多语句事务未实现。SQL 前端原有类型及表达式边界仍生效。
 
 Parse/Bind/Describe 和普通 EXPLAIN 不提交写入，EXPLAIN ANALYZE INSERT 拒绝。同一 Portal 的重复 Execute 只确认原结果；重新 EXECUTE 一条 PREPARE 则是新的逻辑写入。只有原子提交回执确认后返回 `INSERT 0 N`，N 是实际写入行数，包含零行写入。PG 显式复核目标 INSERT 与输入 SELECT 权限，目标无需额外 SELECT 权限；master 校验可信 frontend 角色和内部目标注册。
 

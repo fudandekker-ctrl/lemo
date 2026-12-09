@@ -1,5 +1,7 @@
 # TPC-DS 本地 SF 0.01 能力核对（2026-10-28）
 
+以下结果限定于该日 Debug 制品与 SF0.01。现行本机 TPC-DS 入口及工作量见[Runner 指南](../testing/runner.md)中的 `tpcds-local` 场景。
+
 ## 范围与制品
 
 - 分支 `codex/tpcds-small-audit`，基线 `f1fa8f4ad580741405479e5e164b1b01d6e2b2ce`；独立 worktree，未修改引擎源码。

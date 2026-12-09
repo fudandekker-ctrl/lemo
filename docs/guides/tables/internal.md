@@ -30,7 +30,6 @@ SQL 的 SMALLINT 声明按 Iceberg int 规范化，建表或新增列后 PG 映�
 ## 构建与固定依赖
 
 ```sh
-python3 scripts/run_tests.py --tests iceberg_store metadata_runtime --list
 python3 scripts/run_tests.py --tests iceberg_store metadata_runtime --environment-only --prepare-timeout 2400 --metadata-compiler /opt/homebrew/opt/llvm/bin/clang++
 python3 scripts/run_tests.py --tests iceberg_store metadata_runtime --build-only --metadata-compiler /opt/homebrew/opt/llvm/bin/clang++
 python3 scripts/prepare_dev.py
@@ -66,18 +65,19 @@ python3 scripts/prepare_dev.py
 
 Catalog 服务仍提供原生元信息和提交 API；业务 SQL 必须通过常驻 master。TM 不执行 SQL。
 
-正常编译使用 `LEMO_FRONTEND_DSN` 连接已部署 PG。常驻 PG 的业务表可通过 master 的新接入选项绑定：
+在另一个终端启动 master。把 `HOST:PORT` 替换为元信息服务打印的地址，`ROLE` 替换为部署 PG 时使用的用户。
 
 ```sh
-./build/test-runner/lemo coordinator-serve 127.0.0.1:0 /absolute/master \
-  --metadata HOST:PORT --internal-table orders=local.default.orders \
-  --frontend-role ROLE
-# 按既有 pg_frontend.py init/start/bind 流程绑定 business.orders。
+./build/test-runner/lemo master 127.0.0.1:19090 /absolute/master \
+  --master-metadata-endpoint HOST:PORT --master-internal-table orders=local.default.orders \
+  --master-frontend-role ROLE
 ```
+
+按[集群部署指南](../deployment/cluster.md#启动与查询)启动并检查 Worker，再按[常驻 PG 指南](../deployment/frontend.md#一次部署常驻运行)初始化并启动 frontend，将来源 `orders` 绑定为 `business.orders`。
 
 frontend 取得固定 Schema/head，提交时 master 按同一 Catalog revision 解析，不能静默改为 latest。PG 映射的 Schema 改变仍需要管理员同步并重新 PREPARE。
 
-`--metadata` 选择独立 Iceberg 服务；`--internal-table` 明确允许作为受管写入目标，服务还会复核内部 Catalog、managed 归属与原生表定义。只读注册继续使用 `--catalog-table`。`--catalog --internal-table --internal-warehouse` 保留旧自有格式，不能把旧快照交给新服务。
+`--master-metadata-endpoint` 选择独立 Iceberg 服务；`--master-internal-table` 明确允许作为受管写入目标，服务还会复核内部 Catalog、managed 归属与原生表定义。只读注册使用 `--master-catalog-table`。旧自有格式的服务与注册命令见[兼容指南](compatibility/internal-tables.md)，其快照由原服务管理。
 
 绑定已有输入后可执行：
 
@@ -90,9 +90,9 @@ SHOW lemo.session_last_write_operation;
 
 ### PG 写入的持久交接与恢复
 
-入口在派发任何任务前，以同一 operation/query 在 TM 开始写入，并在 master ROOT 的 `metadata-writes/OPERATION/metadata-write.txt` 保存不可变请求。首次 Begin 在目标校验通过后才登记写入。Schema 或分区规格校验拒绝时，TM 不会为该请求留下待处理写入。Worker 使用 DuckDB 生成带字段 ID 的 Parquet，关闭本地文件后独占 CREATE 到表的 `data/OPERATION/stage-S-task-T-attempt-A.parquet`；只在成功答复后报告 URI、行数、大小和 SHA-256。Worker 本地暂存不跨角色传输，Query 清理不删除 HDFS 表文件。每次重试使用新的 Attempt 路径，未知 CREATE 不重发、不采用原路径。
+入口在派发任何任务前，以同一 operation/query 在 TM 开始写入，并在 master ROOT 的 `metadata-writes/OPERATION/metadata-write.txt` 保存不可变请求。首次 Begin 在目标校验通过后才登记写入。Schema 或分区规格校验拒绝时，TM 不会为该请求留下待处理写入。Worker 使用 DuckDB 生成带字段 ID 的 Parquet，并写入本次 Attempt 私有的候选路径。HDFS 路径可按后端配置使用原生直写或本地暂存后发布。Worker 只报告已确认关闭的文件及其 URI、行数、大小和 SHA-256。重试使用新的 Attempt 路径，CREATE 结果未知时保留原路径供回收流程核对。详见[受管写入与回收设计](../../design/managed-tables.md)。
 
-Master 在终端写 Task 派发前向 TM 持久登记其规范 URI 和 Worker 注册身份。明确收到 Worker 未接纳的 Busy 后，可以用原注册身份为条件更新派发目标。收到并校验 Worker 的成功结果后，Master 将关闭证据及大小和摘要交给 TM，随后才允许该 Attempt 参与选择。Master 只选择完整 Attempt 集合，在 `metadata-selected.txt` 同步保存描述，再调用 Seal/Commit；交接目录没有 Parquet 副本，也不从 Worker 下载 payload。TM 校验规范目标路径、操作/Query 身份、大小与 Parquet footer 的 Schema/字段 ID/行数/统计，以原生 Iceberg 事务提交 manifest、manifest list 和快照。HDFS footer 按 Arrow 25.0.0 `SerializedFile` 的长度/魔数边界读取，再由原生 `FileMetaData::Make` 解码，不下载整份数据；完整文件摘要来自可信集群 Worker，不宣称服务重新计算了该摘要。本地 warehouse 的 Worker 必须可访问同一文件系统路径；跨主机使用 HDFS。
+Master 在终端写 Task 派发前向 TM 持久登记其规范 URI 和 Worker 注册身份。明确收到 Worker 未接纳的 Busy 后，可以用原注册身份为条件更新派发目标。收到并校验 Worker 的成功结果后，Master 将关闭证据及大小和摘要交给 TM，随后才允许该 Attempt 参与选择。Master 只选择完整 Attempt 集合，在 `metadata-selected.txt` 同步保存描述，再调用 Seal/Commit；交接目录没有 Parquet 副本，也不从 Worker 下载 payload。TM 校验规范目标路径、操作/Query 身份、大小与 Parquet footer 的 Schema/字段 ID/行数/统计，以原生 Iceberg 事务提交 manifest、manifest list 和快照。HDFS 验收读取文件头、尾标记和 footer，完整文件 SHA-256 由 Worker 提供。本地 warehouse 验收会重新计算完整文件 SHA-256，再读取 footer。本地 warehouse 的 Worker 必须可访问同一文件系统路径；跨主机使用 HDFS。
 
 一次 Seal 最多包含 10,000 个文件。选中清单按实际持久化编码计最多 1 MiB，完整 protobuf 请求最多 8 MiB。Master 在发送前检查，TM 在读取 footer 或登记选中对象前拒绝超限。Worker 可能已写完候选文件。超限时可按原 operation 放弃，缩小单次写入范围后重新提交。服务端恢复所需的 `sealed-writes` 随服务根目录和 Catalog 数据库一起保留，详见[写入封存与回执](../../design/managed-tables.md#写入封存与回执)。
 
@@ -336,10 +336,9 @@ expire 仅持久登记并返回状态，不在 RPC 中等待远端删除。状�
 
 ## 验证入口与范围
 
-统一入口按实际影响选择：
+统一入口按实际影响选择，可用 `--list` 预览：
 
 ```sh
-python3 scripts/run_tests.py --list --tests iceberg_store metadata_runtime
 python3 scripts/run_tests.py --tests iceberg_store metadata_runtime
 ```
 

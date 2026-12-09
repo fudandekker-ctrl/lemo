@@ -2,6 +2,8 @@
 
 日期：2026-10-26。基线`e02459f`。新增DuckDB1.4.3已有TIMESTAMP，不新增物理表示；标准语义见[类型契约](../design/README.md#type-computation-contract)。公共类型从11种增加到12种。
 
+本文保留接入当时的类型数量、LocalPlan 版本和验证。现行公共类型与格式边界见[类型设计](../design/types.md)，当前任务能力门禁见[Task 协议](../reference/protocols/task.md)。
+
 ## 实现与边界
 
 - TypeKind末尾追加Timestamp（11），固定微秒、无时区，precision/scale保持0；nullable仍独立。Catalog、Parquet发现、原生Worker及输出Writer保持TIMESTAMP；保存ExecutionPlan名称新增timestamp。

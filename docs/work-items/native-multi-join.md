@@ -4,7 +4,7 @@
 
 基线 `f3de299`。本批将原生 Query 的双表上限扩展为显式多来源二叉 Join 树，支持
 INNER/LEFT/RIGHT/FULL 的受控组合，继续沿 DuckDB 完整原生图、现有 Stage/Task/Hash Exchange
-和 Worker 局部执行路径。原生开关默认关闭；不以旧 converter 作为失败后的重试路径。
+和 Worker 局部执行路径。该切片的原生开关当时默认关闭。现行生产入口和能力边界见[规划总览](../design/planning.md)与[能力矩阵](../development/capabilities.md)。
 
 Native Query v8 / Native Values v7 使用一基后序 `NativeJoinNode`：叶子保存 relation ID，
 内部节点保存左右子树 ID、Join kind 和独立 ON；WHERE、GROUP/HAVING、ORDER/slice 保持查询层语义。

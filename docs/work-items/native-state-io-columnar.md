@@ -4,7 +4,7 @@
 
 此前将 pack/unpack 标量函数移到 Task 输入输出适配器后，仍为不支持的私有布局逐值创建单值 Vector、BinarySerializer/Deserializer 和 BLOB 信封。位置改变没有消除热路径 serde，违反[单机计算边界](../design/README.md#single-engine-execution-boundary)。该回退现已删除。Task 本身不构成序列化或物化理由，计算中间传输与物化归 Shuffle。
 
-当前类型布局、NULL、完整身份与成本由[聚合状态参考](../reference/aggregation.md#native-io-performance-audit)维护，协议由[Task 合同](../reference/protocols/task.md#task-v9-聚合状态片段)维护。原生标量、宽整数与可映射 STRUCT 沿既有列布局交接；不支持的私有布局不再静默进入逐值回退。可选部分聚合能力不足时保留完整组聚合，真实绑定/校验错误不作能力回退。
+当前类型布局、NULL、完整身份与成本由[聚合状态参考](../reference/aggregation.md#native-io-performance-audit)维护，聚合片段与复合状态的版本门禁见[Task 协议](../reference/protocols/task.md)，下文 Task41 一节只讨论当时的跨版本拒绝和往返证据。原生标量、宽整数与可映射 STRUCT 沿既有列布局交接；不支持的私有布局不再静默进入逐值回退。可选部分聚合能力不足时保留完整组聚合，真实绑定/校验错误不作能力回退。
 
 ## 源码依据与保留差异
 

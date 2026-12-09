@@ -55,7 +55,7 @@ NameScope前置的 [LateralColumnAliasRegistry三类](catalyst-rules.md#lateral-
 
 ## 模块总览
 
-下面的完成状态只表示**固定目录及对应入口清单已建立**。所有模块的 C++ 机制移植、合同逐项核对和执行验收仍须分别举证。声明数量和测试文件数量不作为迁移完成比例。
+下表列出固定目录、对应入口及先行合同。各模块的 C++ 机制移植、语义核对和运行验收分别由对应参考页和路线图记录。文件数只描述索引规模。
 
 | 模块 ID | 模块 | 源码 / 测试资源文件数 | 主要先行合同 |
 |---|---|---:|---|
@@ -285,7 +285,7 @@ AnalysisContext的查询状态/scope与RuleExecutor动态入口已按[独立合�
 
 **对应测试入口：** [CoalesceShufflePartitionsSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/CoalesceShufflePartitionsSuite.scala)、[AdaptiveQueryExecSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala)。
 
-**当前结构与必要适配：** [AQE 全类核对](spark-aqe.md#aqe-class-translation-audit)按固定源列全 26 文件/49 条声明，并区分规则/控制链翻译、native 宿主安装与运行验证。现已有优化规则、Stage/事件、TableCache 接口及 DPP 子查询链；本轮补 InsertAdaptiveSparkPlan、AdaptiveSparkPlanHelper、ShuffleRead 驱动指标和源 reset/equals/成本工厂语义。AQEUtils 的 CollectMetricsExec 透传及[指标包](spark-aqe.md#collect-metrics-translation-design)已写入，未编译/测试；通用 controller 安装、UI/结果收集宿主和 Local/Skew/Rebalance 读域仍缺，不能据此宣称完整 AQE。ordinary coalesced Hash DAG 的现有 opt-in 接线及失败恢复边界见原 owner；本轮新增代码和断言未编译、未运行。保留 generation/Attempt/选中输出唯一权威。
+**当前结构与必要适配：** [AQE 全类核对](spark-aqe.md#aqe-class-translation-audit)按固定源列全 26 文件/49 条声明，并区分规则/控制链翻译、native 宿主安装与运行验证。现已有优化规则、Stage/事件、TableCache 接口及 DPP 子查询链；本轮补 InsertAdaptiveSparkPlan、AdaptiveSparkPlanHelper、ShuffleRead 驱动指标和源 reset/equals/成本工厂语义。AQEUtils 的 CollectMetricsExec 透传及[指标包](spark-aqe.md#collect-metrics-translation-design)已写入，未编译/测试；通用 controller 安装、UI/结果收集宿主和 Local/Skew/Rebalance 读域仍缺，不能据此宣称完整 AQE。ordinary coalesced Hash DAG 的现有 opt-in 接线及失败恢复边界见原 owner；对应实现和断言尚无编译或运行证据。保留 generation/Attempt/选中输出唯一权威。
 
 <a id="scan-write-adapters"></a>
 ### 扫描与写入接缝（scan-write-adapters）
@@ -398,11 +398,13 @@ Task元数据的固定源依赖、非空事件字段及语言适配范围见[调
 
 ## 首批永久结构的移植顺序
 
+本节开头保留首批迁移的设计决策和当时的验证边界。当前默认生产路径与支持范围见[规划总览](../design/planning.md)及[能力矩阵](../development/capabilities.md)。
+
 第一组为 trees → expressions-core / query-plan / rules → logical-nodes 与 physical-core。先按固定类合同建立 TreeNode、Expression/NamedExpression/ExprId、QueryPlan、LogicalPlan/PhysicalPlan 和 RuleExecutor；C++ 类/命名空间可适配，职责与机制不换成临时版本。
 
 expressions-semantics 同步定义 DuckDB 事实接口，不迁移 Spark eval、类型提升和聚合计算内核。接着按 analysis/logical-optimizer/statistics-cbo、physical-operators/planner/distribution/exchange、adaptive 的依赖接入。PG/Task 接缝从永久接口阶段定义并持续验证，不最后才集中拼装；runtime-rdd/scheduler/shuffle 逐项核对，保留现有唯一状态权威。
 
-当前小型 LP 不再扩展。已有局部绑定与执行用例保留为适配和回归材料；Node/Scalar、Project 身份、Aggregate 字段、LP→DuckDB 全局关系树→PP 路线按长期结构替换。普通本地算子间不增加强制导出/导入/物化；只有既定数据读取、Exchange、结果与表写入边界采用各自合同。
+首批迁移决定停止扩展原型小型 LP。已有局部绑定与执行用例保留为适配和回归材料；Node/Scalar、Project 身份、Aggregate 字段、LP→DuckDB 全局关系树→PP 路线按长期结构替换。普通本地算子间不增加强制导出/导入/物化；只有既定数据读取、Exchange、结果与表写入边界采用各自合同。
 
 原型 SQL 已通过的证据不能自动转记为永久框架通过。最终迁移状态、功能覆盖和实际制品验证分别登记，完整退出条件由路线图维护。
 

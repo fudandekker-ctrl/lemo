@@ -12,8 +12,8 @@ Spark 框架迁移的模块进度唯一归[路线图总表](development/roadmap.
 
 ### 跑起系统并完成查询
 
-1. [项目 README](../README.md#构建与演示)：准备固定依赖并完成构建，随后按常驻集群示例启动 master/Worker。
-2. [frontend 部署](guides/deployment/frontend.md#一次部署常驻运行)：初始化、启动和绑定 Foreign Table；按文中的 psql 查询确认来源、权限和连接配置。
+1. [首次部署教程](guides/getting-started.md)：准备固定依赖并构建，启动 master 和 Worker，部署 PG、绑定演示表并运行第一条 SQL。
+2. [frontend 部署](guides/deployment/frontend.md)：按实际部署核对连接配置、角色权限和 Foreign Table 绑定。
 3. [SQL 使用](guides/sql.md)：选择 PG 客户端或 CLI，确认结果位置与排序语义；支持形状按[能力矩阵](development/capabilities.md)核对。
 4. [集群排查](guides/deployment/cluster.md#启动后的检查与常见故障)：用成员、查询状态和诊断区分部署、执行与消费问题；查询失败后的重新提交及原生表提交边界见[查询失败指南](guides/recovery.md)。
 
@@ -55,7 +55,7 @@ Spark 框架迁移的模块进度唯一归[路线图总表](development/roadmap.
 2. 用[研发入口](development/README.md)定位活动问题，再按对应设计、接口和源码核对。
 3. 验证当前制品时按[测试规则](testing/README.md)选择实际场景与环境，源码阅读、实验结果和运行验收分别判断。
 
-当前文档不依赖历史试验的报告、通过数、计时或日志目录。少量仍有解释价值的上游对照、决策理由和故障反例可按需查[工作项](work-items/README.md)；它们不形成长期实验台账，也不替代当前合同。
+查阅当前合同、能力与操作入口无需历史试验的报告、通过数、计时或日志目录。少量仍有解释价值的上游对照、决策理由和故障反例可按需查[工作项](work-items/README.md)；它们不形成长期实验台账，也不替代当前合同。
 
 统计信息的清单、采集成本与未知回退统一维护于[统计信息策略](reference/optimizer-statistics.md)。
 
@@ -102,18 +102,18 @@ Spark 框架迁移的模块进度唯一归[路线图总表](development/roadmap.
 - [gRPC内部通信与生命周期](reference/protocols/transport.md)、[frontend–master](reference/protocols/frontend-master.md)、[集群成员/资源/结果保留](reference/protocols/cluster.md)。
 - [SQL 与分布语义](reference/sql-semantics.md)、[SQL 基础转换详细契约](reference/sql-foundations.md)、[聚合状态](reference/aggregation.md)、[语义兼容差异](reference/type-semantics-differences.md)。
 - [S3 发布与回收 API](reference/s3.md)。
-- [元信息服务与固定读取接口](reference/metadata-service.md)、[扫描规划](reference/scan-planning.md)、[文件发布与完整性](reference/file-publication.md)。
+- [元信息服务与固定读取接口](reference/metadata-service.md)、[文件发布与完整性](reference/file-publication.md)。
 
 旧自有格式只在[兼容事务设计](design/compatibility/internal-tables.md)、[兼容 Catalog 接口](reference/compatibility/catalog.md)及[兼容操作指南](guides/tables/compatibility/internal-tables.md)维护，不作为正常建表和写入入口。
 
 ## 部署和操作指南
 
-- 服务：[frontend](guides/deployment/frontend.md)、[集群](guides/deployment/cluster.md)、[Worker](guides/deployment/worker.md)、[控制台](guides/deployment/console.md)。
+- 服务：[frontend](guides/deployment/frontend.md)、[集群](guides/deployment/cluster.md)、[Worker](guides/deployment/worker.md)、[控制台](guides/deployment/console.md)、[独立部署脚本](guides/deployment/script.md)。
 - [优化开关手册](guides/deployment/cluster.md#优化开关使用手册)：编译规则、默认值、配置与回退。
 - 查询与恢复：[SQL](guides/sql.md)、[查询失败与重新提交](guides/recovery.md)。
-- 表：[内部表](guides/tables/internal.md)、[外部目录](guides/tables/external-catalog.md)、[Hudi/普通文件表](guides/tables/open-tables.md)。
+- 表：[标准 Iceberg 内表](guides/tables/internal.md)、[旧格式兼容](guides/tables/compatibility/internal-tables.md)、[外部目录](guides/tables/external-catalog.md)、[Hudi/普通文件表](guides/tables/open-tables.md)。
 - 存储：[S3](guides/storage/s3.md)、[HDFS](guides/storage/hdfs.md)。
-- 显式历史 fixture：[Catalog 固定来源调试工具](guides/tables/catalog-query.md)，不作为正常查询入口。
+- [旧 Catalog 来源导出](guides/tables/catalog-query.md)：检查 Iceberg 来源的 Schema 和固定快照。
 - 验证环境：[Linux](testing/environments/linux.md)、[真实 HDFS](testing/environments/hdfs.md)、[真实 S3](testing/environments/s3.md)。
 
 ## 内容维护规则
@@ -252,8 +252,9 @@ Epic 记录身份、目标、范围、关闭条件及关联事项，不按子项
 仅文档变更按[测试规则](testing/README.md)做内容、链接与差异审阅，不准备数据库或构建引擎：
 
 ```sh
-python3 scripts/run_tests.py --suite tooling --tests documentation --list
 python3 scripts/run_tests.py --suite tooling --tests documentation
 ```
+
+可在执行前加 `--list` 预览测试选择。
 
 检查器对 README、AGENTS 和 docs 中的本地文件/锚点错误返回失败；对改动的现行文档给出不可达页面、过程措辞和长段落重复的审阅提示。提示由内容审阅判断，不自动判错或新增例外清单。检查器不访问外网，也不能证明语义无重复或文档与源码一致。

@@ -30,7 +30,7 @@ PG 注册 `lemo_fdw`，绑定 `lemo_fdw_handler` / `lemo_fdw_validator`，默认
 启动前确定以下内容：
 
 - 每个进程独立的工作目录、监听端口和可达地址；示例路径相对仓库根目录，首次演示使用未占用的新目录，不覆盖已有部署。
-- 实际存在的输入 Parquet、master 注册来源名和 PG Foreign Table 映射；第一次建议使用[README 演示数据](../../../README.md#常驻集群示例)。
+- 实际存在的输入 Parquet、master 注册来源名和 PG Foreign Table 映射；第一次建议使用[首次部署教程的演示数据](../getting-started.md#3-生成演示数据)。
 - PG 用户、认证文件及 master 的 frontend 角色白名单，按[frontend 指南](frontend.md#一次部署常驻运行)配置。
 - Worker 的槽位、线程、内存与 spill，以及输入/输出暂存磁盘空间；资源配置见[Worker 指南](worker.md)。
 
@@ -73,14 +73,14 @@ HDFS 成功结果使用 `LEMO_QUERY_RESULT_ARCHIVE_RETENTION_MS` 配置保留时
 ./build/test-runner/lemo worker 127.0.0.1:19090 127.0.0.1:19092 runs/worker-b
 ```
 
-内部 gRPC channel 缓存默认保留 128 项。需要调整时，在各进程启动环境设置 `LEMO_RPC_CHANNEL_CACHE_CAPACITY`（1..131072）；配置及淘汰语义见[通信契约](../../reference/protocols/transport.md#客户端生命周期与超时)。
+需要调整进程内未被对端持有者固定的临时 gRPC channel 缓存时，按[参数参考](../../reference/configuration.md#masterrpc-与诊断环境设置)设置容量；淘汰及在途引用语义见[通信契约](../../reference/protocols/transport.md#客户端生命周期与超时)。
 
 按 frontend 指南 init/start/bind 后使用 psql。AQE 默认开启；master 启动参数 `--query-aqe-enabled on|off` 只影响新查询策略，活跃查询按其已接纳配置和内存修订执行。
 
 ```sh
 ./build/test-runner/lemo cluster-members 127.0.0.1:19090
-./build/test-runner/lemo cluster-status 127.0.0.1:19090 REQUEST_ID
-./build/test-runner/lemo cluster-cancel 127.0.0.1:19090 REQUEST_ID
+./build/test-runner/lemo cluster-status 127.0.0.1:19090 QUERY_ID
+./build/test-runner/lemo cluster-cancel 127.0.0.1:19090 QUERY_ID
 ```
 
 跨机器使用互相可达的真实地址和 `--master-advertise-host HOST`，并保证查询文件服务可达；回环地址不能跨机器使用。地址接口存在不代表物理多机已验证。
@@ -95,9 +95,9 @@ HDFS 成功结果使用 `LEMO_QUERY_RESULT_ARCHIVE_RETENTION_MS` 配置保留时
 
 计划停服时先停止接入新业务请求，等待在途查询执行并消费完结果；需要中止的查询按[取消与恢复指南](../recovery.md)处理。随后执行 `python3 modules/frontend/postgres/runtime/pg_frontend.py stop runs/frontend`，再向 master、Worker 发送 SIGINT/SIGTERM 并等待退出。PG stop 使用 fast shutdown；master/Worker 收到信号会处理在途执行后退出。不要通过删除工作目录代替停服。
 
-开发阶段从同一份源码统一构建并重启 master、Worker 及相关客户端，不维护滚动升级或混部流程。Region 支持 V3 及受限多父组合的 V4；V4 至少要求 Task99，旧任务不接续，重新提交 SQL 即可；详见[Region 协议](../../reference/protocols/task.md#原生多输出区域)。
+开发阶段从同一份源码统一构建并重启 master、Worker 及相关客户端，不维护滚动升级或混部流程。旧任务不接续。未完成的 SELECT 与结果未知的表写入分别按[查询恢复指南](../recovery.md#按失败阶段处理)处理。Region 的格式与最低任务能力见[Region 协议](../../reference/protocols/task.md#原生多输出区域)。
 
-master 重启使用新 session，不自动接管旧查询；保留旧目录并按恢复指南核对。升级 PG 或扩展按[部署隔离](frontend.md#升级与部署隔离)使用匹配的新安装和部署目录。
+计划重启前先保存排查所需的 Query ID 和诊断证据。Master 启动时会清理符合条件的旧临时 session 目录；失败摘要按[诊断留存规则](../recovery.md#失败诊断留存)保存在服务根目录的日志下。升级 PG 或扩展按[部署隔离](frontend.md#升级与部署隔离)使用匹配的新安装和部署目录。
 
 ## 启动后的检查与常见故障
 
@@ -196,13 +196,13 @@ master 按查询接纳优先级、查询内 Stage ID 排序已就绪 TaskSet，�
 
 Stage 状态与轮次由 master 内存维护，当前不生成 `stages.log` 或 `stage-rounds/` 恢复标记。查询目录 `events.log` 记录 Attempt 事件，并以 `round=N` 关联执行轮次；诊断文件不授权 master 重启后接管查询。有效数据统计只使用验收并选中的完整输出，不累加历史失败或重复 Attempt。
 
-旧 SQL 兼容接口结果完成后仍由客户端持有消费权，不自动删除；新类型化计划接口另有消费租约和结果游标引用。`release` 只接受终态且已清理完成的查询：撤销结果下载入口、释放内存索引并删除该查询目录中的生成文件，不删除注册表来源文件或其他查询数据。需在结果消费完成后调用；保留的诊断资料不提供查询重启恢复。相同 ID 的重复 release 幂等；同一服务启动内保留小型 released 标记，原 ID 不可重新提交。服务重启仍按独立 session 命名空间处理。
+类型化查询通过消费租约和结果游标持有结果。`release` 只接受终态且已清理完成的查询：撤销结果下载入口、释放内存索引并删除该查询目录中的生成文件，不删除注册表来源文件或其他查询数据。需在结果消费完成后调用；保留的诊断资料不提供查询重启恢复。相同 ID 的重复 release 幂等；同一服务启动内保留小型 released 标记，原 ID 不可重新提交。服务重启仍按独立 session 命名空间处理。
 
 ## 成员与资源
 
 Worker 根目录 `worker.id` 是 32 位十六进制稳定身份；每次进程启动的新 incarnation 标识本次执行进程。注册记录另含 registration，租约过期重入及重启均更换，正常注册重发不更换。活跃身份不能被另一地址覆盖；换地址重启需等待旧租约过期。根目录独占锁防止同目录两个 Worker 同时运行，不能把 worker.id 复制给另一个节点。
 
-`worker` 默认每10000ms主动上报心跳，正常间隔随机分散在目标的80%–120%；`--heartbeat-ms MS` 可设50..60000ms，注册后还会按 master 返回的租约将目标间隔限制在租约的1/4以内。`master` 默认60000ms未完成有效心跳即标记lost，`--master-worker-lease-ms MS` 可设500..3600000ms。首次注册反向核验Worker，之后新心跳直接携带本地inventory，不逐次反向读取。inventory 核对稳定 ID、incarnation、DuckDB v2.0.0、Task/Remote 能力、Hash 语义及当前生效资源版本/预算。当前 Worker 宣告 Task75/Remote10；Registry 的 Task 能力接纳范围为5–75，Remote 必须为10，具体任务仍按所需能力校验；协议范围见[集群协议](../../reference/protocols/cluster.md)。Worker 使用 `LEMO_WORKER_ENGINE_THREADS` / `LEMO_WORKER_ENGINE_MEMORY_BYTES` 设置；默认两个槽位共享一个常驻实例，仅支持 shared 模式；资源配置及在线调整详见[单机 Worker](worker.md)；资源预留是槽位准入，不是操作系统内存硬限制。
+`worker` 默认每10000ms主动上报心跳，正常间隔随机分散在目标的80%–120%；`--heartbeat-ms MS` 可设50..60000ms，注册后还会按 master 返回的租约将目标间隔限制在租约的1/4以内。`master` 默认60000ms未完成有效心跳即标记lost，`--master-worker-lease-ms MS` 可设500..3600000ms。首次注册反向核验Worker，之后新心跳直接携带本地inventory，不逐次反向读取。inventory 核对稳定 ID、incarnation、DuckDB v2.0.0、Task/Remote 能力、Hash 语义及当前生效资源版本/预算。成员接纳与具体任务派发分别校验能力；版本范围见[集群协议](../../reference/protocols/cluster.md)，计算和封套的最低能力见[Task 协议](../../reference/protocols/task.md)。Worker 使用 `LEMO_WORKER_ENGINE_THREADS` / `LEMO_WORKER_ENGINE_MEMORY_BYTES` 设置；默认两个槽位共享一个常驻实例，仅支持 shared 模式；资源配置及在线调整详见[单机 Worker](worker.md)；资源预留是槽位准入，不是操作系统内存硬限制。
 
 大规模启动与网络恢复时，Worker 初次注册随机分散在最多2秒的窗口；通信失败按随机指数退避重试，最大退避30秒，成功后复位。单次丢确认不清空注册关系，只有master明确返回重新注册才更换本地关系；租约届满仍按正常旧代次围栏处理。Task状态通知有独立的有界随机退避，不因失败重提Task。成员协议、过期与清理界限见[集群协议](../../reference/protocols/cluster.md#大规模成员生命周期)。
 
@@ -223,7 +223,7 @@ Worker 初次加入或收到master明确的重新注册要求时清空本地 adm
 
 当前常驻 master 使用一个全局 TaskScheduler 控制线程；最多 64 个活跃查询调用上下文、64 个排队项及 1024 个保留查询。调用上下文承担规划、DAG 事件消费和最终交付，活跃名额满时新接请求继续排队，排队或登记满时显式拒绝；不再固定为两个同步查询执行线程。通信池为 8 线程、结果池为 4 线程，各最多 256 个待执行工作；饱和时调度等待，不增加 Worker 槽位。采用上述 TaskSet FIFO；没有公平调度、多租户配额或动态资源分配保证。保留查询可显式 release，避免终态索引永久占满。无 Worker 时已接查询可以等待加入，配置正值 admission timeout 时受该期限约束，0 时不设固定容量等待期限。参数错误和不支持的 SQL 在编译阶段转 failed，不回退其他绑定器。
 
-Coordinator 根目录由进程锁独占，每次启动创建新的 `session-*` 命名空间。成员表、request ID、状态索引只在内存；重启后 Worker 会自动重新注册，但旧查询不会自动接管，旧 request ID 不具备跨进程幂等保证。查询目录可保留计划与诊断，但旧续跑工具已撤下；未完成查询需重新提交，不提供 Coordinator HA。SIGINT/SIGTERM 会取消在执行查询、加入查询线程后退出；编译中的私有 PG 调用须先返回。
+Coordinator 根目录由进程锁独占，每次启动创建新的 `session-*` 命名空间。成员表、request ID、状态索引只在内存；重启后 Worker 会自动重新注册，但旧查询不会自动接管，旧 request ID 不具备跨进程幂等保证。正常执行不自动保存本地计划文件。已归档的 HDFS 结果按本页的保留条件重新打开，原 Query 的执行状态仍随原进程退出。SIGINT/SIGTERM 会取消在执行查询、加入查询线程后退出。
 
 SQL 支持范围见[能力矩阵](../../development/capabilities.md)；受限 AQE 已接入，独立 Shuffle Service、HA 和容量仍需独立工作与验证。
 

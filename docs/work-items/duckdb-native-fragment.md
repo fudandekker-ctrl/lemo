@@ -1,5 +1,7 @@
 # DuckDB 原生规划与跨实例片段首片
 
+本篇记录原生片段的早期跨实例验证。当前片段编码、恢复与准入由[任务协议](../reference/protocols/task.md)维护。
+
 2026-10-29。基线 `47224538306dc4bdac89be23572d465426a0a515`，分支
 `codex/duckdb-distributed-planning-20261029`。用户授权先实现原生规划、输入替换、
 序列化及独立实例重建的闭环。本片没有切换生产查询入口、修改 BoundPlan/wire、

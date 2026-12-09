@@ -8,7 +8,7 @@ Web 是已部署 lemo 服务的客户端，支持查看状态和配置、浏览�
 
 使用[独立集群部署脚本](script.md)时，默认随控制节点启动 Web 控制台，按部署命令打印的 SSH 转发方式访问。管理首页展示服务和 Worker 的运行状态。集群和执行视图可先于 PG 初始化打开，SQL 在 PG 就绪后开放，表浏览在配置 Catalog 时可用。
 
-先按 [常驻 frontend](frontend.md) 和 [Catalog 服务](../tables/catalog-query.md) 部署集群。这里的 catalog 使用 `lemo-metadata` 的类型化 `Metadata` gRPC 接口，与 master 的 `--master-metadata-endpoint` 来源保持一致。旧 SQLite `catalog-serve` 不是此浏览器接口。
+先按 [常驻 frontend](frontend.md) 和 [独立元信息服务](../tables/internal.md#启动和使用) 部署集群。这里的 catalog 使用 `lemo-metadata` 的类型化 `Metadata` gRPC 接口，与 master 的 `--master-metadata-endpoint` 来源保持一致。旧 SQLite `catalog-serve` 不是此浏览器接口。
 
 ```sh
 LEMO_RPC_PYTHON_MODULE_DIRECTORY=build/generated python3 modules/application/console/server.py \
@@ -16,7 +16,7 @@ LEMO_RPC_PYTHON_MODULE_DIRECTORY=build/generated python3 modules/application/con
   --console-metadata-endpoint 127.0.0.1:19092 --console-port 18765
 ```
 
-`--console-frontend-directory` 指向 `modules/frontend/postgres/runtime/pg_frontend.py init` 已生成的部署目录，包含 Portal ABI 2 的 `frontend.json`。Web 通过其中的 PG 地址、用户和安装路径加载原生 libpq，不启动 PG，不调用私有编译工具。认证沿用 libpq 的 `.pgpass` / `PGPASSFILE` 等环境设置，凭据不传给浏览器。Web 默认为本地回环 HTTP 服务，保留 Host/Origin 与静态内容限制，不是多用户权限系统。
+`--console-frontend-directory` 指向 `lemo frontend pg init` 已生成的部署目录，包含 Portal ABI 2 的 `frontend.json`。Web 通过其中的 PG 地址、用户和安装路径加载原生 libpq，不启动 PG，不调用私有编译工具。认证沿用 libpq 的 `.pgpass` / `PGPASSFILE` 等环境设置，凭据不传给浏览器。Web 默认为本地回环 HTTP 服务，保留 Host/Origin 与静态内容限制，不是多用户权限系统。
 
 master 地址默认读取 frontend 部署信息；可显式指定 `--console-master-endpoint`，但必须与 frontend 的配置一致。Worker 从该 master 的成员清单发现，不需要在 Web 再注册一份。Web 不生成演示表、不安装依赖、不开启 `LEMO_PRIVATE_PG_DEBUG`，也不接受旧 `--demo` / `--local-workers` / `--binary` 参数。
 
@@ -25,7 +25,7 @@ master 地址默认读取 frontend 部署信息；可显式指定 `--console-mas
 ## 五个入口
 
 - **集群**：展示 PostgreSQL、Catalog、Master 的探测状态，以及 Worker 成员、槽位、线程和内存预算。实例行显示地址、PID 和状态。PostgreSQL 使用主进程 PID 与实际的 `listen_addresses`、`port`，仅 Unix socket 部署显示「未启用 TCP」。其他角色的 PID 来自监听服务，Worker 探测还会核对 incarnation。未采集的 RSS 和 CPU 显示未知。
-- **表**：通过 catalog 枚举 Catalog → Namespace → Table，读取 Schema、表 ID、revision、snapshot、表根 Location 与 Metadata Location。仅从表 metadata 读取当前/历史 partition spec、源字段与变换（包括 bucket[N]），不再调用 PlanFiles 或遍历 manifest，不获取文件数、行数、大小、实际布局组和文件明细。无规则明确显示“未分区、未分桶”。规则与表头按同一 metadata URI 读取；当前表读写实现仍只接受未分区 Iceberg v2，展示规则不代表扩展执行能力。
+- **表**：通过 catalog 枚举 Catalog → Namespace → Table，读取 Schema、表 ID、revision、snapshot、表根 Location 与 Metadata Location。仅从表 metadata 读取当前/历史 partition spec、源字段与变换（包括 bucket[N]），不再调用 PlanFiles 或遍历 manifest，不获取文件数、行数、大小、实际布局组和文件明细。无规则明确显示“未分区、未分桶”。规则与表头按同一 metadata URI 读取；具体读写准入见[内部表指南](../tables/internal.md#实现范围)，页面展示范围可覆盖更多分区规格。
 - **SQL**：通过常驻 frontend 原生 PG 协议执行已支持的业务 SELECT。先调用同一 frontend 的 compile-only 接口作为单语句/业务能力检查；“查看计划”到此结束，执行则由 PG Portal 完成实际提交。设置只读默认事务、120 秒语句超时和请求分区数。真实 PG SQLSTATE 和错误保留。SQL 使用已部署的 Foreign Table 名称，Web 不创建映射、不修改 Catalog。表与 SQL 名称按 master 显式公布的 source → catalog 地址/表名映射关联，支持不同 SQL 别名；仅名称相似不视为同一表；展示过程不调用 acquire/read_context，不创建读取引用。
 - **执行**：从 master 的只读 `observe` 接口读取近期计算，不局限于本 Web 提交的查询。包含 Stage 显式依赖、Task 数、Attempt、执行轮次、Worker 分配、状态、错误、每次 Attempt 的起止时间/总耗时，以及 Coordinator 分阶段统计。来自其他客户端的 SQL 原文/结果未采集，明确注明；本 Web 查询可按 frontend 实际生成的身份关联回 SQL。
 
@@ -41,14 +41,15 @@ Web “查看表头”读取当前 Catalog 版本，不把它当作某条 SQL �
 
 Web 查询通过只读 `lemo.session_last_query_id` 获取 PG 已确认的 master Query ID，不按 PID 或时间猜测；该值经同步的 Session 读取取得，不读取辅助线程正在修改的字符串。Web 查询在执行观测关联和 PG 连接清理完成后才公布成功或失败终态，避免结果已完成但执行身份尚未关联的短暂状态。观测失败仍不改变 SQL 的实际结果。Web 退出只取消自己的在途 PG 请求、关闭自己的连接和 HTTP 服务，不停止集群进程。SQL 记录和下载文件保存在新建 `runs/console/resident-*`。Web 状态不是调度或事务权威。
 
-master 最近保留最多 16 个已释放查询的内存观测快照，同时最多返回 16 个活跃查询，按 master 当前启动周期管理。计划与事件分别最多 32 KiB，输出统计最多 8 KiB，可能截断。观测失败、历史淘汰或 master 重启后，Web 仍保留自己成功接收的 SQL 结果，但不能承诺旧执行详情始终可查。
+master 最近保留最多 16 个已释放查询的内存观测快照，同时最多返回 16 个活跃查询，按 master 当前启动周期管理。计划与事件分别最多 32 KiB，输出统计最多 8 KiB，可能截断。Master 观测历史淘汰或服务重启后，已接收的 SQL 结果可在原 Web 会话的[保留期](#查询记录与结果生命周期)内继续访问。执行详情取决于 Master 是否仍有对应观测记录。
 
 `observe` 不续消费租约，不打开结果游标，不保留结果 Parquet 或任务输出，也不阻止正常 Release 和故障回收。Attempt 耗时使用 Master 生命周期观测，包含排队、执行和通信；不展示 Worker 内部输入准备、执行或输出发布计时。缺少观测时明确标注未采集。进行中耗时截至 master 最近一次采样，失联截止不代表 Worker 已停止。RPC 追踪独立通过运行日志提供，范围见[性能计量](../../testing/benchmarking.md#rpc-边界追踪)。并发 Task 耗时不能相加解释成查询延迟；DuckDB 内存预算不等于进程 RSS 硬限制。
 
 ## 验证与独立示例集群
 
+可按需加 `--list` 预览选择。
+
 ```sh
-python3 scripts/run_tests.py --tests console_resident module_boundaries --list
 python3 scripts/run_tests.py --tests console_resident module_boundaries
 ```
 
@@ -97,4 +98,4 @@ SQL结束路径只保存原有状态元信息、登记到期时间并唤醒后�
 
 当前阶段采用上述完成后保留1小时、后台异步清理与重启回收的生命周期，不增加历史条数、总CSV字节或单结果字节硬上限；容量预算退出当前活动待办。现有最多8条未完成查询、执行并发2及120秒statement_timeout保持不变。
 
-后续计划让数据依赖远端存储，届时结合实际结果存放位置、保留窗口内用量和本地缓存需求重新评估容量限制；远端存储尚未实现，不能据此认定本地空间问题已消失。当前TTL也不提供磁盘硬隔离：窗口内的大结果、活动下载及删除失败仍可能延后空间释放。若实际出现空间压力，再按测量结果确定必要额度与超限行为，不预设此前讨论的200条/1GiB限制。
+Master 的 HDFS 结果归档与 Web 的 CSV 下载使用独立生命周期。控制台仍把 CSV 写入自己的工作区，活动下载、保留窗口内的大结果及删除失败均可能延后空间释放。保留期限约束记录何时过期，磁盘用量仍需按实际结果大小和并发情况核对。

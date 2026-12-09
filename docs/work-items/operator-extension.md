@@ -2,7 +2,9 @@
 
 日期：2026-10-24。起点 main `3582e13`，工作区已有单机多进程闭环、TPC-DS 基线和 DECIMAL 来源接入改动；本轮沿用并保留，未提交/推送。架构入口仍为[标准设计](../design/README.md)，开发扩展位置见[算子扩展说明](../development/extending-operators.md)。
 
-## 本轮完成
+BoundPlan v4 和 LocalPlan v2 属于当时的执行路径。现行前端交接见 [NativeQuery 与 SourceBinding](../reference/protocols/bound-plan.md)，当前支持范围见[能力矩阵](../development/capabilities.md)。
+
+## 当时完成的范围
 
 - 正常 resident PG 输出 BoundPlan v4：来源契约 + 类型化组合图，取消单表/双来源固定形状限制；旧 v1/v2/v3 保留兼容。
 - 多来源内等值 Join（含重复来源）、多个等值条件与残余过滤，复用二输入 InnerJoin；多字段分组、Join 后聚合与 HAVING。

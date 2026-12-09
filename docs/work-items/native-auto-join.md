@@ -1,6 +1,6 @@
 # 原生 Auto Join 固定统计策略的历史依据
 
-本文保留下述旧制品的源码调查和验收依据，不描述当前策略。生产已采用[物理规划自动广播合同](../reference/optimizer-framework.md#初始自动广播的选择合同)；2026-10-31 删除无生产消费者的 fixed-source selector、NativeJoinSelector 接口和专属测试。旧网络测试中的计算键/NULLsafe/Shuffle/Auto 行袋场景已迁到 `native_physical_pipeline`，其余重复策略场景由该管线及 `native_physical_contract` 覆盖。现行 PP 只对直接列键分布，计算键测试明确验证完整 Single Join；旧隐藏计算键广播优化没有随本次清理恢复。下列 8MiB、行数/传输预算和 tie 规则仅对应历史版本。
+本文保留下述旧制品的源码调查和验收依据，不描述当前策略。生产已采用[物理规划自动广播合同](../reference/optimizer-framework.md#初始自动广播的选择合同)；2026-10-31 删除无生产消费者的 fixed-source selector、NativeJoinSelector 接口和专属测试。旧网络测试中的计算键/NULLsafe/Shuffle/Auto 行袋场景已迁到 `native_physical_pipeline`，其余重复策略场景由该管线及 `native_physical_contract` 覆盖。清理当时的 PP 只按直接列键分布，计算键场景验证完整 Single Join。现行计算键物化及分布资格见[算子设计](../design/planning/operators.md#join-计算等值键)。下列 8MiB、行数/传输预算和 tie 规则仅对应历史版本。
 
 ## 策略与职责
 

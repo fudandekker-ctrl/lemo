@@ -1,7 +1,6 @@
 # 原生 INSERT SELECT
 
-M4 INSERT部分已实现并完成所选端到端验证。CLI普通SQL公共builder迁移不在本批完成范围。
-整体切换出口见[迁移跟踪](native-planning-completion.md)。
+本文记录 M4 INSERT 的实现和当时的端到端验证。当前标准 Iceberg 写入入口、提交与恢复见[内部表指南](../guides/tables/internal.md)。M4 整体切换记录见[迁移跟踪](native-planning-completion.md)。
 
 ## 实现合同
 
@@ -52,7 +51,7 @@ master上下文与PG适配测试同时覆盖保存计划、固定目标和缓存
 首次真实PG测试还暴露无typmod整数SUM的原生缺口；按既有有界SUM合同补齐最终公开结果的
 checked DECIMAL(38,0)边界，内部HUGEINT仍不公开。空/NULL、超BIGINT精确结果、超38位报错及
 派生表、scalar SubLink、窗口/HAVING组合已有所选证据，合同见[语义差异](../reference/type-semantics-differences.md)。
-CLI普通SQL入口、完整迁移矩阵和最终合并前验收仍待后续完成。
+CLI 普通 SQL 入口和完整迁移矩阵超出该次验证范围。
 
 最终本批准备报告`20261029T202855Z-f8f3d1ad`与交互报告
 `20261029T202915Z-7407a357`通过；后者在端点独占修正后覆盖完整transport、旧typed执行、

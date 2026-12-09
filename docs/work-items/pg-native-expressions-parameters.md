@@ -3,7 +3,9 @@
 2026-10-29。前置 PG Query 首片已提交 `1aed21b`，无推送；本阶段保持显式开关、
 两个直接来源的单 INNER 等值 Join、固定本地 Parquet/typed empty 范围。
 
-## 实现与边界
+本篇保留早期 v2 查询表示及测试范围。当前参数类型、入口和使用边界见[前端部署指南](../guides/deployment/frontend.md#外部参数)与[查询协议](../reference/protocols/bound-plan.md)。
+
+## 当时的实现与边界
 
 原生 v2 值信封解除旧 BoundPlan v3 的列投影限制。独立校验字段身份、声明类型、
 结构深度/大小、操作符白名单和结果签名；不复制算术类型推断或优化器。

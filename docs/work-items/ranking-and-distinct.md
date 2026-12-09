@@ -2,6 +2,8 @@
 
 起点：`e58e99f`；分支：`codex/operator-extension`。本批仅补基础 SQL 能力，不扩展性能规则、公共类型、Worker 算子或公共协议。
 
+以下转换与断言按原分支解释。当前排名的完整输入、全局编号与有限消费限制见[窗口设计](../design/planning/windows.md)，DISTINCT ON 的现行执行边界见[算子设计](../design/planning/operators.md#非等值与任意条件-joindistinct-on)。
+
 ## 纯排名窗口帧
 
 RANK、DENSE_RANK、ROW_NUMBER 的结果不依赖窗口帧。固定 PG 17.4 `utils/adt/windowfuncs.c` 中这三个函数的 support 回调明确将帧统一为 ROWS UNBOUNDED PRECEDING → CURRENT ROW；`optimizer/plan/planner.c::optimize_window_clauses` 只在同一 spec 的所有函数都同意时调整。

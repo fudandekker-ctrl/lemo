@@ -1,6 +1,6 @@
 # Task 主动状态同步与 Attempt 围栏专项
 
-> 历史证据说明：本页原实现和实测来自已归档工作区 `5a56`，随 `d5b5365` 恢复。原 `runs/` 未随 Git 迁移，远端 `/mnt/disk1/codex-tpcds99-main-2920fe7-20261028`、`codex-tpcds-multifile-scan-20261029` 与 `codex-tpcds-status-updates-20261029` 保留相应原始报告；下文的旧提交/未提交状态、测试与性能数字均按当时制品解释。当前恢复集成见文末。
+> 历史证据说明：本页原实现和实测来自已归档工作区 `5a56`，随 `d5b5365` 恢复。原 `runs/` 未随 Git 迁移，远端 `/mnt/disk1/codex-tpcds99-main-2920fe7-20261028`、`codex-tpcds-multifile-scan-20261029` 与 `codex-tpcds-status-updates-20261029` 保留相应原始报告；下文的旧提交/未提交状态、测试与性能数字均按当时制品解释。后续源码恢复记录见文末。现行 gRPC 通知、序号和结果获取合同见[集群协议](../reference/protocols/cluster.md)。
 
 日期：2026-10-29。用户明确变更优先级：暂停 Q45/Q85/Q56 及其他问题的修复、补测，保留已有改动与证据，先完成 Task 状态同步。原 TPC-DS 基线及扫描优化见[原工作项](tpcds99-sf10-main-20261029.md)。本项不把状态同步专项验证冒称为上述 SQL 的修复或重验。
 

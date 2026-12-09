@@ -3,6 +3,8 @@
 2026-10-29，基线 `a77ac38`。用户授权将普通分组从全域 Gather 改为按分组键 Hash，
 无 GROUP BY 的查询保留 Gather；不在本阶段拆分 partial/final 或传输聚合状态。
 
+下文的准入、开关与测试范围属于上述历史切片。现行完整组与可合并状态的资格见[聚合状态与结果参考](../reference/aggregation.md#原生规划的状态路径)。
+
 ## 实现与不变量
 
 `lower_native_aggregate` 在优化后的 Aggregate 输入边界保留所有旧绑定，并附加第一个分组

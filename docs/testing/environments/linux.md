@@ -17,16 +17,15 @@ python3 scripts/prepare_dev.py
 
 ## 集成环境与执行
 
-按受影响行为选择测试；下面只示范扫描与模拟对象存储，不代替全部回归：
+按受影响行为选择测试。下面示范扫描与模拟对象存储，可按需加 `--list` 预览。单次执行可由 runner 准备并运行：
 
 ```sh
-python3 scripts/run_tests.py --tests iceberg_scan s3_scan s3_write --list
-python3 scripts/run_tests.py --tests iceberg_scan s3_scan s3_write --prepare-only --build-jobs 2 --jobs 2
-python3 scripts/run_tests.py --tests iceberg_scan s3_scan s3_write --check-only --build-jobs 2 --jobs 2
-python3 scripts/run_tests.py --tests iceberg_scan s3_scan s3_write --execute-only --build-jobs 2 --jobs 2
+python3 scripts/run_tests.py --tests iceberg_scan s3_scan s3_write --build-jobs 2 --jobs 2
 ```
 
-runner 管理固定 Python、扩展、fixture 和构建回执；Python 集成环境需要兼容的 Python ≥3.11，可通过 `--venv-python` 指定。不手工 pip 安装、复制 venv 或直接配置 CMake/运行 CTest。metadata、Hudi 和真实服务另按所选测试准备 C++23 工具链、JDK 或外部服务，不因主工程构建成功假设已就绪。
+需要分开准备和执行时，先用同一测试选择和构建配置运行 `--prepare-only`，再用 `--execute-only` 消费匹配制品。执行阶段会校验准备回执。
+
+Runner 管理固定 Python、扩展、fixture 和构建回执。使用仓库固定 wheel 创建集成测试环境时，须使用 CPython 3.12，可通过 `--venv-python` 指定。仓库内用于该隔离环境的 Linux wheel 当前覆盖 x86_64；Linux ARM64 的系统或 C++ 制品支持须与 Python 集成夹具的可用性分别核对。材料清单及只读 Python 环境复用见[统一入口](../runner.md#仓库内固定下载材料)。metadata、Hudi 和真实服务另按所选测试准备 C++23 工具链、JDK 或外部服务。
 
 ## 环境故障排查
 
@@ -38,4 +37,4 @@ env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY \
   --tests iceberg_scan s3_scan s3_write --execute-only --build-jobs 2 --jobs 2
 ```
 
-该命令要求准备已完成。先区分依赖/fixture 故障与产品失败，不能删除断言或放宽时限获得通过。真实服务见[HDFS](hdfs.md)与[S3](s3.md)；模拟服务结果不证明真实后端互操作。
+该命令要求已有与测试选择匹配的准备回执和制品。若仅需让本地夹具绕过代理，也可按本次实际回环地址设置子进程的 `NO_PROXY` / `no_proxy`，保留下载阶段需要的配置。先区分依赖/fixture 故障与产品失败。真实服务验收见 [HDFS](hdfs.md) 和 [S3](s3.md)。

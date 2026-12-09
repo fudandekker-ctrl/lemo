@@ -4,7 +4,7 @@
 
 ## 范围与实现
 
-先在标准设计 4.3.1 明确状态归属，再迁移现有行为。DAGScheduler 沿用 Spark v4.0.1 的 Stage 决策分工，根据有效输出决定缺失任务、推进父子阶段、处理 FetchFailed 及最终结果丢失，并驱动 StageExecutionState。StageOutputTracker 集中保存已选 Attempt、有效分区、位置、物化 generation 与统计。Coordinator 保留输入固定、恢复核验、任务请求适配、文件验收/镜像、取消/发布围栏、表交接和清理。
+以下职责描述对应该次迁移。现行调度、输出权威与恢复入口见 [Master 设计](../design/master.md)和[模块源码参考](../reference/modules.md#当前保留的实现形态)。DAGScheduler 沿用 Spark v4.0.1 的 Stage 决策分工，根据有效输出决定缺失任务、推进父子阶段、处理 FetchFailed 及最终结果丢失，并驱动 StageExecutionState。StageOutputTracker 集中保存已选 Attempt、有效分区、位置、物化 generation 与统计。Coordinator 保留输入固定、恢复核验、任务请求适配、文件验收/镜像、取消/发布围栏、表交接和清理。
 
 QueryService、TaskScheduler/TaskSetManager 策略、线协议、恢复格式、Attempt 预算及表提交机制保持；未增加 AQE、异步输出处理、全局单调度实例或 Query 终态交接改造。
 

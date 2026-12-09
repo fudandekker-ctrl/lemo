@@ -4,17 +4,16 @@
 
 ## 范围与机制
 
-
-- 整分区、可合并的聚合窗口由 `select_global_aggregate_window` 校验帧、顺序依赖、参数和状态资格，交出已绑定的原生聚合。Draft PP 构造器复用普通 Partial/Final 状态接口。部分聚合和标量配对引用同一个已求值的输入，最终标量沿现有 Cross Join 合同交接给每个原始分区。物理准备满足聚合和连接各自的分布要求，RDD 和 EP 落实读取映射。空输入仍输出零行，COUNT、FILTER、NULL 与结果类型由 DuckDB 保持。Spark v4.0.1 的整帧在完整窗口组上聚合一次并复用结果，Lemo 以现有分布式状态聚合和标量配对实现同一语义。[Spark WindowExecBase](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowExecBase.scala) · [Spark UnboundedWindowFunctionFrame](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowFunctionFrame.scala)
+- 整分区、可合并的聚合窗口按分解资格校验帧、顺序依赖、参数和状态资格，交出已绑定的原生聚合。Draft PP 构造器复用普通 Partial/Final 状态接口。部分聚合和标量配对引用同一个已求值的输入，最终标量沿现有 Cross Join 合同交接给每个原始分区。物理准备满足聚合和连接各自的分布要求，RDD 和 EP 落实读取映射。空输入仍输出零行，COUNT、FILTER、NULL 与结果类型由 DuckDB 保持。Spark v4.0.1 的整帧在完整窗口组上聚合一次并复用结果，Lemo 以现有分布式状态聚合和标量配对实现同一语义。[Spark WindowExecBase](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowExecBase.scala) · [Spark UnboundedWindowFunctionFrame](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowFunctionFrame.scala)
 - ROW_NUMBER、RANK、DENSE_RANK、PERCENT_RANK、CUME_DIST、正整常量 NTILE：显式 Local/Count/Prefix/Apply。排序窗口按完整排序元组建立 Range 分布，完整 peer 元组不会跨桶；首排序键相同、后续键不同的行可以进入不同桶。Local 保留原始数据和局部排名；Count 与 Apply 读取同一份 Local 物化；Prefix 仅汇总每分区的行数与 peer 组数，再广播。
 
-`select_global_rank_window` 在构造 Draft PP 前校验排名函数、正整数 NTILE 常量和排序规格，交出已选窗口和函数描述。构造器据此冻结四个阶段规格。RDD 让 Apply 继承 Local 数据分区，并读取完整 Prefix 元数据，EP 沿该映射生成 Task。Spark v4.0.1 的 RankLike 在完整排序组内识别 peer 并更新排名。Lemo 沿用现有的局部排名与分片摘要组合。[Spark RankLike](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/windowExpressions.scala) · [Spark WindowExecBase](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowExecBase.scala)
+排名分解在构造 Draft PP 前校验排名函数、正整数 NTILE 常量和排序规格，交出已选窗口和函数描述。构造器据此冻结四个阶段规格。RDD 让 Apply 继承 Local 数据分区，并读取完整 Prefix 元数据，EP 沿该映射生成 Task。Spark v4.0.1 的 RankLike 在完整排序组内识别 peer 并更新排名。Lemo 沿用现有的局部排名与分片摘要组合。[Spark RankLike](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/windowExpressions.scala) · [Spark WindowExecBase](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowExecBase.scala)
 
 局部窗口、聚合、前缀与编号修正均是绑定后的 DuckDB 原生计划。固定内部摘要公式不重建业务 SQL，不新增 DuckDB 算子、聚合状态实现、逐行传输适配函数或恢复权威。计算类型和 Shuffle 存储类型沿用既有边界。排名不建立查询结果的交付顺序。
 
 GlobalRank 独立物理规格冻结阶段、数据宽度、函数/NTILE 常量、完整排序键及计算类型。格式47/48 对应 Task58/59，空块外层能力取与计算能力的最大值，不能降级到 Task57；Worker 重建固定阶段模板并核对实际原生树、来源、表达式、回调、帧和类型。执行计划还校验摘要完整覆盖、分区身份、同一物化来源与 Range 顺序。阶段间禁止流水线融合，不准计算变体、表输出或部分文件范围读取。
 
-有界 ROWS/GROUPS、CURRENT ROW 到 CURRENT ROW 的 RANGE 聚合/取值窗口、固定整数偏移 LAG/LEAD 新增逻辑分片重叠输入路径：全局唯一行位置与 NTILE 分片建立一次，按分片汇总最小/最大位置，只把帧所需的邻接行复制到对应逻辑分片。原生 Window 按 owner 完整 Hash 分区执行，完成后才剔除边界副本。复制原生 Window 表达式时，按输入槽一次映射原始列引用，保留连接两侧的列身份。ROWS 支持 NO OTHERS/CURRENT ROW 排除，peer 空间支持 GROUP/TIES；动态或非法偏移、未证明的 RANGE 帧、求值不稳定/可能抛错的参数仍保留原路径。唯一 tie-break 使用原生 create_sort_key，不用于传输编码。
+有界 ROWS/GROUPS、CURRENT ROW 到 CURRENT ROW 的 RANGE 聚合/取值窗口、固定整数偏移 LAG/LEAD 可采用逻辑分片重叠输入路径：全局唯一行位置与 NTILE 分片建立一次，按分片汇总最小/最大位置，只把帧所需的邻接行复制到对应逻辑分片。原生 Window 按 owner 完整 Hash 分区执行，完成后才剔除边界副本。复制原生 Window 表达式时，按输入槽一次映射原始列引用，保留连接两侧的列身份。ROWS 支持 NO OTHERS/CURRENT ROW 排除，peer 空间支持 GROUP/TIES；动态或非法偏移、未证明的 RANGE 帧、求值不稳定/可能抛错的参数仍保留原路径。唯一 tie-break 使用原生 create_sort_key，不用于传输编码。
 
 LAG/LEAD 在无额外参数排序、无 NULL 跳过且参数纯净时，按 DuckDB `LeadLagIndex` 的行号/偏移/目标查找算法拆为分布式等值 Left Join。原始值/偏移/默认值先对同一物化源求值。跨 Binder 复制参数时，每个原始列引用按输入槽映射一次，保留外连接两侧各自的列身份。Hugeint 目标位置运算避免中间整数溢出，仅在真实行域内转为 BIGINT。NULL 偏移直接输出 NULL，缺失目标使用默认值，目标值自身为 NULL 不误用默认值。固定及动态偏移使用同一机制；带未证明帧属性或可失败求值的情况保留原路径/有限帧路径，不新增 DuckDB 算子或函数。
 
@@ -24,11 +23,11 @@ FIRST_VALUE、LAST_VALUE、NTH_VALUE 的 `UNBOUNDED PRECEDING … UNBOUNDED FOLL
 
 未证明边界求值域的 RANGE、状态能力不足的顺序敏感整分区聚合、不可合并整分区聚合、未证明的 NTILE 参数求值、键或其他求值形态保留原路径。DISTINCT 窗口聚合及 IGNORE NULLS 尚非当前 PG 前端支持面，不能归类为已有 SQL 的单机分布式缺口。特别是没有把普通全局 Window 的 Single 要求改成 RowLocal。未声称支持全局任意帧窗口，值域重叠、坐标定位与动态边界的精确范围见下节。
 
-位置查找路径在 LP→Draft PP 由 `select_global_navigation_window` 核对函数、参数、帧和排序键，并把已通过的窗口规格交给构造器。构造器建立编号、位置计算和 LEFT JOIN，物理准备及 RDD 沿这些节点的公共合同落实分布与读取，EP 执行相应原生片段。未通过资格时继续检查已有有界帧等路径。Spark v4.0.1 的 WindowExecBase 对无分区键窗口声明 AllTuples，导航函数由独立 offset frame 求值。Lemo 的分布式位置查找沿用现有 DuckDB 导航语义及 LEFT JOIN 实现。[WindowExecBase](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowExecBase.scala) · [WindowEvaluatorFactoryBase](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowEvaluatorFactoryBase.scala)
+位置查找路径在 LP→Draft PP 核对函数、参数、帧和排序键，并把已通过的窗口规格交给构造器。构造器建立编号、位置计算和 LEFT JOIN，物理准备及 RDD 沿这些节点的公共合同落实分布与读取，EP 执行相应原生片段。未通过资格时继续检查已有有界帧等路径。Spark v4.0.1 的 WindowExecBase 对无分区键窗口声明 AllTuples，导航函数由独立 offset frame 求值。Lemo 的分布式位置查找沿用现有 DuckDB 导航语义及 LEFT JOIN 实现。[WindowExecBase](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowExecBase.scala) · [WindowEvaluatorFactoryBase](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowEvaluatorFactoryBase.scala)
 
 ## 无界聚合帧的排除与有序状态
 
-`select_global_state_frame_window` 在构造 Draft PP 前检查完整消费、状态布局和帧端点。选择结果携带聚合模板、peer 坐标要求及可证明为空的残段。构造器据此生成有序状态扫描、必要的有限残段与位置连接。物理准备满足各节点的分布要求，RDD 和 EP 沿已选依赖交接。Spark v4.0.1 的窗口帧实现提供完整分区内的求值对照，Lemo 的排除及有序状态合并沿用 DuckDB 子帧和现有分布式摘要合同。[Spark WindowFunctionFrame](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowFunctionFrame.scala)
+无界状态帧分解在构造 Draft PP 前检查完整消费、状态布局和帧端点。选择结果携带聚合模板、peer 坐标要求及可证明为空的残段。构造器据此生成有序状态扫描、必要的有限残段与位置连接。物理准备满足各节点的分布要求，RDD 和 EP 沿已选依赖交接。Spark v4.0.1 的窗口帧实现提供完整分区内的求值对照，Lemo 的排除及有序状态合并沿用 DuckDB 子帧和现有分布式摘要合同。[Spark WindowFunctionFrame](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowFunctionFrame.scala)
 
 当前分解支持至少一端无界的聚合窗口 EXCLUDE CURRENT ROW / GROUP / TIES；边界沿既有 ROWS/GROUPS 动态坐标及数值/日历 RANGE 定位，完整 peer 边界与唯一行号分别使用。原生逐行聚合状态按左段、可选当前行、右段的顺序合并，不使用状态相减。无界段复用 owner 状态扫描及坐标等值查找；有限残段只对状态列使用已有有界原生 Window/重叠输入，能够静态证明为空的残段不构造窗口。大偏移可能扩大状态重叠输入，未增加任意阈值，也未证明性能收益。
 
@@ -38,7 +37,7 @@ FIRST_VALUE、LAST_VALUE、NTH_VALUE 的 `UNBOUNDED PRECEDING … UNBOUNDED FOLL
 
 ## 坐标帧、偏移扫描与动态桶数
 
-`select_global_cumulative_window` 在构造 Draft PP 前检查状态聚合资格、端点与消费范围，交出聚合模板、扫描方向和坐标信息。构造器按选中的规格建立局部状态扫描及跨分片摘要，把结果沿原坐标连接回原行。Prepared PP、RDD 和 EP 按各节点的分布及读取合同交接。Spark v4.0.1 在完整窗口组内执行无界前缀或后缀帧。Lemo 在现有分区和全局摘要上组合 DuckDB 原生状态，保留正向与反向扫描各自的合并顺序。[Spark WindowFunctionFrame](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowFunctionFrame.scala) · [Spark 窗口测试](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/DataFrameWindowFunctionsSuite.scala)
+累计状态分解在构造 Draft PP 前检查状态聚合资格、端点与消费范围，交出聚合模板、扫描方向和坐标信息。构造器按选中的规格建立局部状态扫描及跨分片摘要，把结果沿原坐标连接回原行。Prepared PP、RDD 和 EP 按各节点的分布及读取合同交接。Spark v4.0.1 在完整窗口组内执行无界前缀或后缀帧。Lemo 在现有分区和全局摘要上组合 DuckDB 原生状态，保留正向与反向扫描各自的合并顺序。[Spark WindowFunctionFrame](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowFunctionFrame.scala) · [Spark 窗口测试](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/DataFrameWindowFunctionsSuite.scala)
 
 位置帧复用同一物化输入的全局行号、dense peer 编号和现有 HashJoin。常量非负 ROWS/GROUPS 偏移先在 HUGEINT 域计算，再夹到有效坐标域，只有有效坐标转为 BIGINT 查找键；不以逐行序列化或复制整个帧实现。CURRENT ROW 的 RANGE 沿完整 peer 边界处理；带数值/日历偏移的 RANGE 和动态帧偏移按下文的有界重叠或无界坐标定位选择。
 
@@ -48,15 +47,15 @@ FIRST_VALUE、LAST_VALUE、NTH_VALUE 的 `UNBOUNDED PRECEDING … UNBOUNDED FOLL
 
 动态 NTILE 复用全局编号和分区计数；参数先在同一物化生产者上求值；由于 NTILE 自身也可能对后续行报错，所有动态桶数分解都要求既有需求分析证明 Complete、无有限来源且不可跳过，未知或有限消费者保留原生求值位置。保留原生 NTILE 调用，以唯一行号作为 singleton 逻辑分区验证每行参数：NULL 产生 NULL，非正桶数由 DuckDB 原调用报错。随后使用与已有常量 NTILE 相同的商/余数分桶公式在原生 HUGEINT 表达式中计算全局桶号。空输入不执行参数校验；有限求值区域仍由已有 ClosedEvaluation 保护。动态/NULL/非法常量 NTILE 与普通排名按既有拆窗链分组，避免一个不满足常量排名合同的调用阻塞其他排名；恢复原输出列序。没有新增错误标量函数、Task 协议或恢复权威。
 
-`select_global_dynamic_ntile` 在构造 Draft PP 前检查完整消费、参数与公共窗口排序规格。构造器按已选规格接入全局编号、总行数和原生参数校验，然后计算每行桶号。准备、RDD 与 EP 沿各节点的分布和读取合同交接。Spark v4.0.1 的 NTILE 在分析阶段要求桶数可折叠，其 LIMIT 测试覆盖先计算窗口再截取的顺序。Lemo 的动态桶数路径继续遵循 DuckDB 的逐行参数与错误语义。[Spark NTile](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/windowExpressions.scala) · [Spark 窗口测试](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/DataFrameWindowFunctionsSuite.scala)
+动态 NTILE 分解在构造 Draft PP 前检查完整消费、参数与公共窗口排序规格。构造器按已选规格接入全局编号、总行数和原生参数校验，然后计算每行桶号。准备、RDD 与 EP 沿各节点的分布和读取合同交接。Spark v4.0.1 的 NTILE 在分析阶段要求桶数可折叠，其 LIMIT 测试覆盖先计算窗口再截取的顺序。Lemo 的动态桶数路径继续遵循 DuckDB 的逐行参数与错误语义。[Spark NTile](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/windowExpressions.scala) · [Spark 窗口测试](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/DataFrameWindowFunctionsSuite.scala)
 
-`select_global_framed_value_window` 在构造 Draft PP 前校验取值函数、帧端点、消费范围和排序规格，交出所选端点及 peer 坐标要求。构造器沿现有排除规则计算目标位置，再用 LEFT JOIN 查找同一输入的值。物理准备、RDD 和 EP 按各节点的普通分布和读取合同交接。Spark v4.0.1 的 NthValue 和对应窗口测试覆盖输入顺序、NULL 取值与位置边界，Lemo 的位置分解继续遵循 DuckDB 的子帧语义。[Spark NthValue](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/windowExpressions.scala) · [Spark 窗口测试](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/DataFrameWindowFunctionsSuite.scala)
+位置取值分解在构造 Draft PP 前校验取值函数、帧端点、消费范围和排序规格，交出所选端点及 peer 坐标要求。构造器沿现有排除规则计算目标位置，再用 LEFT JOIN 查找同一输入的值。物理准备、RDD 和 EP 按各节点的普通分布和读取合同交接。Spark v4.0.1 的 NthValue 和对应窗口测试覆盖输入顺序、NULL 取值与位置边界，Lemo 的位置分解继续遵循 DuckDB 的子帧语义。[Spark NthValue](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/windowExpressions.scala) · [Spark 窗口测试](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/scala/org/apache/spark/sql/DataFrameWindowFunctionsSuite.scala)
 
 ## 动态有界帧与值域重叠
 
-`select_global_bounded_window` 在构造 Draft PP 前校验帧和消费需求，产出坐标域、常量前后范围和动态偏移表达式。构造器按此结果生成分片摘要、重叠输入、按 owner 分组的原生 Window 及最终归属行过滤。物理准备按 Window 的完整分组要求补齐 Exchange，RDD 和 EP 逐分片交接完整帧输入。Spark v4.0.1 在完整窗口组内滑动帧，Lemo 沿用现有分片扩展，由 DuckDB 对扩展后的组执行原生帧。[Spark WindowEvaluatorFactory](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowEvaluatorFactory.scala) · [Spark SlidingWindowFunctionFrame](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowFunctionFrame.scala)
+有界重叠分解在构造 Draft PP 前校验帧和消费需求，产出坐标域、常量前后范围和动态偏移表达式。构造器按此结果生成分片摘要、重叠输入、按 owner 分组的原生 Window 及最终归属行过滤。物理准备按 Window 的完整分组要求补齐 Exchange，RDD 和 EP 逐分片交接完整帧输入。Spark v4.0.1 在完整窗口组内滑动帧，Lemo 沿用现有分片扩展，由 DuckDB 对扩展后的组执行原生帧。[Spark WindowEvaluatorFactory](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowEvaluatorFactory.scala) · [Spark SlidingWindowFunctionFrame](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowFunctionFrame.scala)
 
-`build_global_bounded_window` 复用原有完整 owner 分区与边界重叠。有限 ROWS/GROUPS 的非恒定 BIGINT 偏移先在同源编号输入中求值，再按 owner 汇总前向/后向所需的最大范围；扩展后的原生 Window 保留原偏移、FILTER、帧和 exclusion，最后仅选 owner 原始坐标。偏移扩大以 HUGEINT 计算，不缩窄极值；负值或 NULL 不通过摘要替代校验，原始行始终进入其 owner，由原生 Window 保留 ROWS 的 NULL/负值错误、GROUPS 的 NULL 当前 peer 与负值错误。现行表达式字段在 ROWS/GROUPS 按当前输入作用域校验列引用，RANGE 仍保持原有无来源偏移限制；没有增加字段或 wire 版本，PG 对帧偏移不得引用当前行的语法限制保持不变。
+有界重叠路径复用原有完整 owner 分区与边界重叠。有限 ROWS/GROUPS 的非恒定 BIGINT 偏移先在同源编号输入中求值，再按 owner 汇总前向/后向所需的最大范围；扩展后的原生 Window 保留原偏移、FILTER、帧和 exclusion，最后仅选 owner 原始坐标。偏移扩大以 HUGEINT 计算，不缩窄极值；负值或 NULL 不通过摘要替代校验，原始行始终进入其 owner，由原生 Window 保留 ROWS 的 NULL/负值错误、GROUPS 的 NULL 当前 peer 与负值错误。现行表达式字段在 ROWS/GROUPS 按当前输入作用域校验列引用，RANGE 仍保持原有无来源偏移限制；没有增加字段或 wire 版本，PG 对帧偏移不得引用当前行的语法限制保持不变。
 
 有限 RANGE 的 Binder 已将数值或日历偏移转换为带类型的 ORDER +/- 表达式，并按 DESC 翻转算术。边界摘要复用这些原生表达式和排序键的最小/最大值包络，按值域补入边界行；NULL 排序键的 owner 同时取得完整 NULL peer。内部 owner 仍按全局 peer 坐标分段，原 ORDER、原边界、SQL RANGE 诊断元数据及 exclusion 交由 DuckDB 执行，不将时间区间换算为行数。包络可多取行，但不得漏掉 owner 任一行的帧成员。
 
@@ -83,3 +82,5 @@ RANGE 目标定位复用有序最近匹配的语义：同源数据输出排序�
 对于闭合区域内的 `MATERIALIZED CTE`，从有限消费者沿绑定的 `LogicalCTERef` 进入其可见的生产者。窗口子树中实际使用的输入代理映射到 Prepared PP 的对应端口。原始行证明可穿过只转发原分区的 `SharedRead` 和 `SharedBoundary`，同一物化生产者被多次读取时只计算一次分区来源，遇到聚合等归约算子停止。DuckDB v2.0.0 的 `bind_cte_node.cpp` 和 `test_materialized_cte.test` 提供绑定身份、作用域和有限消费对照。
 
 闭合窗口沿实际读取的输入端口识别 Hash Join、Broadcast Join 和 `PartitionedNestedLoopJoin` 的逐行输出。校验读取 RDD 推导的实际输出分区，Broadcast Join 取 Probe 侧分区。真实单分区仍可执行完整窗口，聚合状态及已归约输入沿用各自的处理合同。Stage 编译继续接收已选并校验的物理计划，Worker 的 DuckDB 原生窗口、求值和内存职责沿用既有接口。
+
+GlobalRank 的 Apply 输入映射见 [RDD 下沉](../../../modules/query/lowering/physical/src/physical_rdd.cpp)，摘要来源及阶段关联校验见 [物理计划](../../../modules/query/plan/src/physical_plan.cpp)。原生窗口的分布执行与 PG 正式入口分别有 [原生执行场景](../../../modules/query/integration/tests/native_window_rdd_execution_test.cpp)和 [PG 窗口专项](../../testing/README.md)可供核验。

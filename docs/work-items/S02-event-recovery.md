@@ -1,6 +1,6 @@
 # S02：Spark 式事件恢复与 Stage Attempt 围栏
 
-日期：2026-10-23。历史基线 `1f0df14`。固定源码对照和验证仅适用于该历史切片；当前职责与实现边界见[master 设计](../design/master.md)及[Shuffle 设计](../design/distributed-execution.md)。
+日期：2026-10-23。历史基线 `1f0df14`。固定源码对照和验证仅适用于该历史切片；当前职责与实现边界见[master 设计](../design/master.md)及[Shuffle 设计](../design/execution/shuffle.md)。 当时的持久检查点、Stage 轮次和选中记录属于旧实现。现行查询执行状态的重启边界见[查询恢复指南](../guides/recovery.md)。
 
 ## 输入输出与文件归属
 
@@ -41,7 +41,7 @@ StageExecutionState 分配的持久 round 原样传到 TaskSetManager 和事件�
 - network_cluster 新增真实 Worker 场景：测试驱动删除上游文件与镜像，在单 Worker 两槽位上确认上游重新选中、下游已重提时，独立兄弟仍 running；结果对照单机 DuckDB，无关分支只执行一次。独立聚焦入口：`./build/network_test --dag-recovery ./build/lemo`，完整网络套件也覆盖该场景。
 - 保留原 typed_recovery、网络级联重算、镜像回退、真实 Worker 失败、重复提交和取消检查。原级联断言改为一个 FetchFailed 加一个退役 peer，而非两个重复 FetchFailed；原最终结果预算耗尽断言改为已知丢失仍立即记录 invalidated，不保留虚假的 selected 状态。
 
-## 当前验证与限制
+## 当时的验证与限制
 
 初步聚焦 master_control、scheduler_retry、typed_recovery、bound_aggregation_network、bound_plan_network 已通过；新增真实并发恢复场景已通过。完整 network_cluster 聚焦通过（249.67s）；最终版本的 master_control、cluster_service、typed_recovery、scheduler_retry 聚焦也已通过；最终完整回归 50/50 通过（660.11s）。
 

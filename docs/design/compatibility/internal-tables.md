@@ -1,4 +1,4 @@
-# 旧自有格式内部表 transaction
+# 旧自有格式内部表事务
 
 本页规定旧 `LEMO_INTERNAL_TABLE` 格式的兼容读取、提交、恢复与回收，不再作为新内部表的格式发展方向。新内部表采用标准 Iceberg v2，由独立元信息服务管理，职责见[元信息设计](../managed-tables.md#内部事务表与外部表访问)，接口及恢复见[Iceberg 指南](../../guides/tables/internal.md)。旧库、快照和操作记录不自动迁移，两条路径不双写表头。操作入口见[使用说明](../../guides/tables/compatibility/internal-tables.md)，测试选择及验证要求见[测试规则](../../testing/README.md)。
 
@@ -10,7 +10,7 @@
 
 一个 CatalogSnapshot 保存稳定 table ID、名称、revision、Schema 与不可变 metadata 路径。内部 v2 快照保存相同身份、revision、operation ID、parent metadata、稳定字段 ID/类型/可空性和 manifest 描述。内部 snapshot ID 使用本表 Catalog revision。后续数据格式扩展必须增加对应 Reader/Writer 和验证，不得只修改扩展名。
 
-新登记的发布回执必须包含非空、64位小写十六进制 SHA-256。旧数据库缺少摘要列时仍增量补列并保留空值；历史空摘要可读取，且仅允许同一所有者按原 URI、大小和空摘要重放，包括写入终态后的原样确认。重放不能补填摘要或改变大小。所有权与终态检查保持原规则，新回执在 Prepared 状态下才可插入；无摘要的历史记录不构成完整 checksum 发布证明，也不能因此获得 GC 删除资格。GC 仍只围栏完整摘要回执，删除前核对实际文件指纹。
+新登记的发布回执必须包含非空、由 64 个小写十六进制字符组成的 SHA-256 摘要。旧数据库缺少摘要列时仍增量补列并保留空值；历史空摘要可读取，且仅允许同一所有者按原 URI、大小和空摘要重放，包括写入终态后的原样确认。重放不能补填摘要或改变大小。所有权与终态检查保持原规则，新回执在 Prepared 状态下才可插入；无摘要的历史记录不构成完整 checksum 发布证明，也不能因此获得 GC 删除资格。GC 仍只围栏完整摘要回执，删除前核对实际文件指纹。
 
 ## manifest 分层与复用
 
@@ -102,7 +102,7 @@ warehouse 的 `operations/OPERATION/` 保存不可变 operation.txt、snapshot.t
 
 ## 写入交接问题与后续边界
 
-以下由原路线图问题归位，在 `e3b032d8` 静态复核了 [Coordinator](../../../modules/query/runtime/master/src/query/coordinator.cpp) 的 `prepare_result_files/download_result_file/finish_table`、[INSERT 组合](../../../modules/application/src/cluster.cpp) 的 prepare→seal，以及[内部事务](../../../modules/catalog/transaction/src/internal.cpp) 的 `prepare/seal_locked`。未运行崩溃、清理交互或第三方存储实验；不据此宣布故障已发生或新能力已实现。
+以下由原路线图问题归位，在 `e3b032d8` 静态复核了 [Coordinator](../../../modules/query/runtime/master/src/query/coordinator.cpp) 的 `prepare_result_files/download_result_file/finish_table`、[INSERT 接线](../../../modules/application/src/cluster.cpp) 及[写入准备](../../../modules/query/integration/src/query_write_preparation.cpp) 的事务调用，以及[内部事务](../../../modules/catalog/transaction/src/internal.cpp) 的 `prepare/seal_locked`。未运行崩溃、清理交互或第三方存储实验；不据此宣布故障已发生或新能力已实现。
 
 <a id="write-storage-handoff"></a>
 ### 存储直写与元信息交接
@@ -114,7 +114,7 @@ warehouse 的 `operations/OPERATION/` 保存不可变 operation.txt、snapshot.t
 <a id="write-preseal-ownership"></a>
 ### 封存前数据接管与失败收尾
 
-生产 INSERT 在提交前调用 `InternalTransaction::prepare_for_commit`，内部仍依次 prepare、seal，不提前改变数据接管点。prepare 固定 operation 与原请求并登记 Prepared；seal 逐文件发布、核验持久副本，最后封存完整引用。`Coordinator::finish_table` 的 `table-output` 仍在查询目录内，QueryService release 可以删除未完成接管的源，因此 Prepared 本身不保证脱离原源继续恢复。
+旧自有格式路径的 INSERT 在提交前调用 `InternalTransaction::prepare_for_commit`，内部仍依次 prepare、seal，不提前改变数据接管点。prepare 固定 operation 与原请求并登记 Prepared；seal 逐文件发布、核验持久副本，最后封存完整引用。`Coordinator::finish_table` 的 `table-output` 仍在查询目录内，QueryService release 可以删除未完成接管的源，因此 Prepared 本身不保证脱离原源继续恢复。
 
 失败与收尾的边界如下：
 

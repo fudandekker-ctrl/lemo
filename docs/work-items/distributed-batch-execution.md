@@ -1,6 +1,6 @@
 # 分布式执行机制的早期源码对照
 
-本页保留 2026-10-24 阶段采用过的固定源码入口及差异，删除已结束的分批实施和验证流水。它不是当前配置手册，也不定义现行实现状态。职责与生命周期见[master](../design/master.md)、[Worker](../design/worker.md)和[Shuffle 设计](../design/distributed-execution.md)，当前来源切分见[扫描参考](../reference/scan-planning.md)。
+本页保留 2026-10-24 阶段采用过的固定源码入口及差异。职责与生命周期见[master](../design/master.md)、[Worker](../design/worker.md)和[Shuffle 设计](../design/execution/shuffle.md)，当前来源切分见[扫描参考](../reference/scan-planning.md)。
 
 ## Spark 4.0.1 对照
 
@@ -18,4 +18,4 @@
 
 早期只读检查固定归档的 `extension/parquet/parquet_reader.cpp`：`ParseSchema` 在 file_row_number 开启时加入 BIGINT 生成列并拒绝同名冲突；`ParquetColumnSchema::Stats` 提供行组累计行号边界；`PrepareRowGroupBuffer` 可以按过滤统计跳过整组。该依据解释了按固定文件内行号划范围的选择，没有证明精确 I/O 量、均衡或端到端提速。
 
-当前依赖已升级为 DuckDB 2.0.0。该旧源码阅读不能替代当前版本的范围、完整 Schema、重复输入重数和取消/恢复验证；有效约束归扫描参考和 Worker 设计。
+当前依赖已升级为 DuckDB 2.0.0，版本差异及验证范围见[升级审计](duckdb-2-upgrade-audit.md)。该旧源码阅读不能替代当前版本的范围、完整 Schema、重复输入重数和取消/恢复验证；有效约束归扫描参考和 Worker 设计。

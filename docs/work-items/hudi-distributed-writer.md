@@ -1,6 +1,6 @@
 # Hudi 分布式原生 Writer 首片
 
-日期：2026-10-23。用户授权提交前阶段并开始分布式原生写入。基线 `8cf0f1b`，独立 worktree，分支 `codex/table-access-boundary`，不推送。前阶段已本地提交，不重复制造空提交。
+2026-10-23，基线 `8cf0f1b`。下文的 `distributed-bulk-insert` 与独立 Hudi 派发入口已退役；可用管理命令及历史操作的确认边界见[表格式指南](../guides/tables/open-tables.md#已退役的分布式写入入口)。
 
 ## 实现
 

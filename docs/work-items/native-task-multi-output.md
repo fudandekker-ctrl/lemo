@@ -1,5 +1,7 @@
 # 原生共享计算与多输出 Task
 
+多输出区域的现行编码与能力门禁见[任务协议](../reference/protocols/task.md#原生多输出区域)，输出选择与恢复见 [Master 设计](../design/master.md)。本页记录共享计算的实现依据和专项核对。
+
 ## 边界与提交合同
 
 目标是在每个 Attempt 内只生产一次共享计算，并让多个实际 Shuffle sink 消费其原生批次。失败重试重新执行整个 Attempt，不承诺跨 Attempt 的副作用 exactly-once。任务内未消费、有限消费及计算错误由固定 DuckDB 原生 CTE 管理，不强制提前排空纯 producer，不复制生产子树，不注入逐行传输函数。

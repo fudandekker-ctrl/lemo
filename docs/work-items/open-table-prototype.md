@@ -1,6 +1,6 @@
 # 开源表原型实施与验证
 
-日期：2026-10-23。基线 `a6f6530`，分支 `codex/table-access-boundary`，独立 worktree；用户授权 Hudi COW 原型与无事务表读写，不重构公共接口。状态：本次原型完成。
+2026-10-23，基线 `a6f6530`。本文记录 Hudi COW 和无事务文件表的早期原型。后续保留的 API、退役的 SQL 命令及验证入口见[表格式指南](../guides/tables/open-tables.md)。
 
 ## 实现
 

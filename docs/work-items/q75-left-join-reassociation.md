@@ -1,5 +1,7 @@
 # Q75 保留侧 Inner/Left Join 重关联
 
+本文记录 Q75 在历史 BoundPlan 路径上的诊断。当前 PG 计划交接见 [NativeQuery 与 SourceBinding](../reference/protocols/bound-plan.md)，Join 的保留侧及 NULL 语义见[SQL 语义参考](../reference/sql-semantics.md#joins)。
+
 ## 问题和范围
 
 基线 main `88bd403`，自动 MapJoin 默认开启。三节点 SF10 Q75 单次19.6915s，

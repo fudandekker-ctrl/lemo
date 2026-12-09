@@ -1,6 +1,6 @@
 # S03：统一有效输出跟踪
 
-日期：2026-10-23。历史基线 `1485c8a`。固定源码对照和验证仅适用于该历史切片；当前职责与实现边界见[master 设计](../design/master.md)及[Shuffle 设计](../design/distributed-execution.md)。
+日期：2026-10-23。历史基线 `1485c8a`。固定源码对照和验证仅适用于该历史切片；当前职责与实现边界见[master 设计](../design/master.md)及[Shuffle 设计](../design/execution/shuffle.md)。 当时的持久检查点、Stage 轮次和选中记录属于旧实现。现行查询执行状态的重启边界见[查询恢复指南](../guides/recovery.md)。
 
 ## 范围与职责
 

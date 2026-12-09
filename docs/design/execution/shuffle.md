@@ -230,7 +230,7 @@ DuckDB 固定 v2.0.0，核对 [VirtualFileSystem](https://github.com/duckdb/duck
 
 Range Writer 直接借用原生桶号 Vector 与 UnifiedVectorFormat 的选择向量，Splitter 一次检查桶域并建立稳定行索引；不再复制到中间 `range_partitions` 数组。存在 NULL mask 时仍按选中行核对 NOT NULL，未选中的字典元素不参与路由。该变化仅减少边界批次复制/重复检查，不改变路由算法或逐桶物化合同。
 
-Hash 仍由固定 DuckDB 适配计算，再按既有无符号 64 位 Hash 取模；不替换为 Spark JVM 的 `hashCode`、NULL→0 或 signed `nonNegativeMod`。Range 仍消费计划已生成的非 NULL BIGINT 桶号，不在批次工具中重新采样或计算边界。每行恰好进入一个桶、桶内输入相对顺序和重复次数保持，空桶仍由编码器输出有效 Schema 文件。分桶不附加 SQL 排序保证。
+Hash 仍由固定 DuckDB 适配计算，再按既有无符号 64 位 Hash 取模；不替换为 Spark JVM 的 `hashCode`、NULL→0 或 signed `nonNegativeMod`。Range 仍消费计划已生成的非 NULL BIGINT 桶号，不在批次工具中重新采样或计算边界。每行恰好进入一个桶、桶内输入相对顺序和重复次数保持，中间 Shuffle 的空桶按[显式空块合同](../../reference/protocols/task.md#task57空-shuffle-块)发布，保留逻辑桶身份。分桶不附加 SQL 排序保证。
 
 源码对照固定为 Spark **v4.0.1** 的 [Partition](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/Partition.scala)、[Partitioner/HashPartitioner](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/Partitioner.scala)、[PartitioningSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/PartitioningSuite.scala)、[ShuffleInMemorySorter](https://github.com/apache/spark/blob/v4.0.1/core/src/main/java/org/apache/spark/shuffle/sort/ShuffleInMemorySorter.java) 与对应 [Suite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/java/org/apache/spark/shuffle/sort/ShuffleInMemorySorterSuite.java)。采用分区身份/分区映射分离、确定性桶域及只组织记录引用的原则；既有规划模型保持，不新增第二份 Partition/Split，也不宣称完整 RDD/sorter 迁移。Spark 的指针排序与内存页服务跨批次数据，不直接替换此处单个向量批次的 selection。
 
@@ -298,7 +298,7 @@ Hash/Range/Gather 等分布语义与执行模式正交。未来流式输入不�
 <a id="shuffle-materialization"></a>
 ### 物化输出：逻辑块与物理容器
 
-物化存储默认采用 Direct：保留 Task 直接生成的最终桶文件。显式选择 Consolidated 时，多桶 Hash/Range 的 Parquet Writer 将各桶逻辑字节流交错追加到 Attempt 私有 `port-<port>.data`。容器本身不是可直接扫描的 Parquet 文件；一个桶的全部物理段按逻辑偏移连接后是完整 Parquet，仍只有该逻辑文件自己的 Schema/footer。旧文件路径的Single及单桶输出、所有表输出保留普通文件；受管块模式见[块存储](#shuffle-block-storage)，空Shuffle桶沿Task57合同。
+默认启用[受管块存储](#shuffle-block-storage)。将受管输出内存预算设为 0 后，文件路径默认采用 Direct，保留 Task 直接生成的桶文件。文件路径显式选择 Consolidated 时，多桶 Hash/Range 的 Parquet Writer 将各桶逻辑字节流交错追加到 Attempt 私有 `port-<port>.data`。容器本身不是可直接扫描的 Parquet 文件；一个桶的全部物理段按逻辑偏移连接后是完整 Parquet，仍只有该逻辑文件自己的 Schema/footer。旧文件路径的Single及单桶输出、所有表输出保留普通文件；中间 Shuffle 空桶遵循[显式空块合同](../../reference/protocols/task.md#task57空-shuffle-块)。
 
 `MaterializedShuffleBlock` 保存原逻辑长度、SHA256 及共享不可变段索引 `(logical_offset, physical_offset, bytes)`；段索引留在当前 Worker 进程代内，不进入任务或下载协议，不用于重启恢复。每个容器最多一百万段，连续物理写合并索引项；索引持有内存有成本，不把它描述为零开销。
 

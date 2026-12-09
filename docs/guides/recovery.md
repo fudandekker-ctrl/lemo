@@ -1,6 +1,17 @@
 # 查询失败与重新提交
 
-当前阶段不做高可用，也不支持 master 进程重启后的查询恢复。Task/Attempt、Stage 轮次、请求快照和结果选择由 master 在内存维护；进程退出后，未完成查询失败，需要重新提交。
+Task/Attempt、Stage 轮次、请求快照和结果选择由 Master 在内存维护。原 Master 退出后，未完成的 SELECT 可重新提交为新查询，已归档的 SELECT 可按保留条件重新打开结果，写入结果未知时先核对原操作回执。
+
+## 按失败阶段处理
+
+| 情况 | 操作 |
+|---|---|
+| 常驻服务仍在运行，查询超时或客户端断开 | 有查询 ID 时，在原 master 上用 `lemo cluster-status MASTER_ENDPOINT QUERY_ID` 核对状态。需要停止时执行 `lemo cluster-cancel MASTER_ENDPOINT QUERY_ID`，再用同一 ID 核对终态。断开连接本身不能证明任务与清理均已完成。 |
+| Master 重启，原 SELECT 尚未完成 | 核对服务和 Worker 注册后重新提交 SQL。新查询从新的执行上下文开始，原输入快照能否继续使用取决于来源合同。 |
+| 配置了 HDFS 结果归档，原 SELECT 已成功归档 | 在保留期限内，使用原服务根与同一 HDFS 前缀部署，等待 Worker 重新注册，按原 Query ID 从头打开结果。原 PG 连接及游标位置不会恢复。操作条件见[集群指南](deployment/cluster.md#local--cluster-存储模式)。 |
+| 表写入断线，或返回 SQLSTATE 08007 | 保留原操作 ID。标准 Iceberg 内表按[写入回执](tables/internal.md#pg-断连后查询写入回执)确认，旧格式按[兼容恢复入口](tables/compatibility/internal-tables.md#确认恢复与放弃)确认。提交结论未知时，重复执行 SQL 会发起新操作。 |
+
+## 查询执行与历史兼容边界
 
 运行期间仍校验请求/结果身份、Worker 注册代次、输出 Schema/端口/摘要，处理取消和资源清理。正常查询不写逐任务恢复回执、Stage 轮次标记或执行恢复上下文。计划摘要直接在内存计算；正常执行和开启诊断都不自动保存本地计划文件，计划由观测接口或 EXPLAIN 查看。
 
