@@ -4,6 +4,7 @@
 #include "input_analysis.hpp"
 #include "computation_records.hpp"
 #include "../native_rdd_execution_internal.hpp"
+#include "../range_compilation_reuse.hpp"
 #include "lemo/execution/sql_execution_rdd.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/joins/broadcast_hash_join_exec.hpp"
@@ -151,7 +152,7 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
         const std::shared_ptr<e::SQLExecutionRDD> &sql,
         p::PlanIdentity identity, p::SessionId session,
         execution::PlanningDispatcher &planning_owner, NativeJobCaptures *action_captures,
-        ObserverBuilder &build_observer, InputAnalysis &inputs, ComputationDescription &descriptions, NativeJobStageIds *stage_ids) {
+        ObserverBuilder &build_observer, InputAnalysis &inputs, ComputationDescription &descriptions, NativeJobStageIds *stage_ids, RangeCompilationReuse *range_reuse) {
     const auto &root = inputs.root;
     auto &read_policy = inputs.read_policy;
     const auto &requested_reads = inputs.requested_reads;
@@ -190,18 +191,24 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
     for (const auto &computation : graph.computations) computation_ids.emplace(computation.request.node.id,computation.id);
     std::map<std::pair<uint32_t,uint32_t>,uint32_t> native_input_ports;
     const bool capture_ports = !requested_reads.empty() || !graph.execution.snapshots.empty();
+    const auto reuse_hits = range_reuse ? range_reuse->hits() : 0;
     auto lowered=lemo::diagnose_compilation("ep.regions",__FILE__,__LINE__,[]{return "compile and validate execution regions";},[&] {
     StartupTrace timing("master", "spark_read.lower_regions");
     return pc::lower_execution_regions(std::move(graph),{identity,session,{},{}},
         [&](const p::FragmentRequest &selected) {
             const auto found=encodings.find(selected.node.id);
             require(found!=encodings.end(),"native encoder received unknown selected computation");
-            auto encoded=encode_selected_region(selected,found->second,identity,session);
+            auto encoded=encode_selected_region(selected,found->second,identity,session,range_reuse);
             if (capture_ports) for (const auto &port : encoded.ports)
                 native_input_ports.emplace(std::make_pair(computation_ids.at(selected.node.id),port.physical_port),port.native_port);
             return encoded;
         });
     });
+    if (range_reuse && range_reuse->hits() != reuse_hits) {
+        log_planning_decision("native_read", "range_compilation_reuse", [&](LogRecord &record) {
+            record.field("reused_computations", uint64_t(range_reuse->hits() - reuse_hits));
+        });
+    }
     require(lowered.execution.stages.size()==expected_materializations,"native DAG acquired or removed a real Shuffle boundary");
     c::PlanSchema public_schema; std::vector<c::ExprId> expr_ids;
     for (const auto &attribute : root->region()->output()) {

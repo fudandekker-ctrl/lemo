@@ -18,7 +18,7 @@ using namespace native_rdd_execution_detail;
 NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
         p::PlanIdentity identity, p::SessionId session, const std::optional<Schema> &storage_output_schema,
         execution::PlanningDispatcher planning_owner, NativeJobCaptures *action_captures,
-        const std::vector<NativeRDDPath> &source_read_paths, ObserverBuilder &build_observer, NativeJobStageIds *stage_ids) {
+        const std::vector<NativeRDDPath> &source_read_paths, ObserverBuilder &build_observer, NativeJobStageIds *stage_ids, RangeCompilationReuse *range_reuse) {
     return lemo::diagnose_compilation("ep.lower",__FILE__,__LINE__,[&] { return "plan_id="+std::to_string(identity.plan.value)+" revision="+std::to_string(identity.revision)+" session="+std::to_string(session.value); },[&]() -> NativeRDDExecution {
     auto access = e::CurrentAccess::get();
     if (planning_owner) planning_owner.assert_owner_thread();
@@ -61,7 +61,7 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
             "cached RDD source supplied another generation owner");
     }
     auto execution = assemble(wrapped,sql,identity,session,planning_owner,action_captures,build_observer,
-        inputs,descriptions,stage_ids);
+        inputs,descriptions,stage_ids,range_reuse);
     for (auto &entry : caches)
         execution.query.cache_generations.push_back(std::move(entry.second));
     return execution;
