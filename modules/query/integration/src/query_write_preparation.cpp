@@ -11,10 +11,16 @@
 #include "lemo/query/native_job.hpp"
 #include "lemo/plan/statement.hpp"
 #include "lemo/compilation/table_output.hpp"
+#include "lemo/native_planning/runtime.hpp"
+#include "lemo/native_planning/task.hpp"
 #include "lemo/table/internal.hpp"
 #include "lemo/transaction/internal.hpp"
 #include "lemo/storage/immutable_file.hpp"
 #include "lemo/transport/client.hpp"
+#include <duckdb/main/client_context.hpp>
+#include <duckdb/main/connection.hpp>
+#include <duckdb/main/relation.hpp>
+#include <duckdb/planner/binder.hpp>
 #include <transport.pb.h>
 #include <algorithm>
 #include <stdexcept>
@@ -26,8 +32,52 @@ namespace {
 void require(bool ok, const std::string &message) {
     if (!ok) throw std::invalid_argument(message);
 }
-} // namespace
-void bind_table_write_output(CompiledQuery &query, TableOutput output) {
+void bind_empty_overwrite_input(ExecutionPlan &plan, NativePlanningRuntime &runtime) {
+    if (plan.stages.size() != 1 || plan.result_port != 0) return;
+    auto &stage = plan.stages.front();
+    if (stage.id != plan.result_stage || !stage.native_fragment || stage.tasks.size() != 1 ||
+        !stage.exchanges.empty() || !stage.native_variants.empty()) return;
+    auto &task = stage.tasks.front();
+    const auto &fragment = *stage.native_fragment;
+    if (!task.inputs.empty() || !task.input_ports.empty() || is_native_region(fragment) ||
+        !fragment.sources.empty() || native_task_protocol(fragment) != 83) return;
+
+    duckdb::Connection connection(runtime.database());
+    auto original = restore_native_task_plan(connection, fragment);
+    auto *root = original.root.get();
+    using Operator = duckdb::LogicalOperatorType;
+    while ((root->type == Operator::LOGICAL_PROJECTION || root->type == Operator::LOGICAL_FILTER) &&
+           root->children.size() == 1)
+        root = root->children.front().get();
+    require(root->type == Operator::LOGICAL_EMPTY_RESULT && root->children.empty(),
+        "source-free overwrite requires a proven empty result");
+
+    // Bind an ordinary typed input whose Task has an explicit empty read.
+    // The existing table writer still closes and seals a real zero-row Attempt.
+    NativeTaskSource source{1, "__native_empty_overwrite_input", fragment.output_schema};
+    register_native_fragment_source(connection, native_source_definition(source));
+    auto input = connection.TableFunction(native_source_function(source.port))->GetQueryNode();
+    NativeLogicalPlan proxy;
+    connection.context->RunFunctionInTransaction([&] {
+        auto binder = duckdb::Binder::CreateBinder(*connection.context);
+        auto bound = binder->Bind(*input);
+        proxy.root = std::move(bound.plan);
+        proxy.root->ResolveOperatorTypes();
+        proxy.types = proxy.root->types;
+        proxy.names = std::move(bound.names);
+    });
+    auto checked = finalize_native_task_fragment(serialize_native_fragment(connection, proxy),
+        {source}, fragment.output_schema);
+    stage.native_fragment = checked->fragment();
+    stage.checked_computations = {std::move(checked)};
+    PlanInput empty;
+    empty.empty = true;
+    task.inputs.push_back(std::move(empty));
+    task.input_ports.push_back({source.port, {0}, PartitionReadKind::Source, 0});
+}
+
+void bind_table_write_output_impl(CompiledQuery &query, TableOutput output,
+                                 NativePlanningRuntime *empty_overwrite_runtime) {
     require(output.port == query.result_port,"table writer port differs from compiled result");
     if (query.native_job) {
         require(query.native_job->action == NativeJobCompilation::Action::Result &&
@@ -37,6 +87,7 @@ void bind_table_write_output(CompiledQuery &query, TableOutput output) {
             "table write cannot replace an existing query-result action");
     }
     auto candidate = query;
+    if (empty_overwrite_runtime) bind_empty_overwrite_input(candidate, *empty_overwrite_runtime);
     plan_table_output(candidate,output.schema,output.count_matched_rows);
     auto stage = std::find_if(candidate.stages.begin(),candidate.stages.end(),
         [&](const auto &value) { return value.id == candidate.result_stage; });
@@ -56,6 +107,12 @@ void bind_table_write_output(CompiledQuery &query, TableOutput output) {
     candidate.preparation = {};
     query = std::move(candidate);
 }
+} // namespace
+
+void bind_table_write_output(CompiledQuery &query, TableOutput output) {
+    bind_table_write_output_impl(query, std::move(output), nullptr);
+}
+
 QueryWritePreparer::QueryWritePreparer(ScopedQueryCompiler lower_with_scope,
     std::shared_ptr<NativePlanningRuntime> planning_runtime, Authorize authorize,
     std::set<std::string> internal_tables, std::map<std::string, std::string> catalog_tables,
@@ -110,7 +167,9 @@ QueryWritePreparer::QueryWritePreparer(ScopedQueryCompiler lower_with_scope,
                         std::string_view(table_write_backend) == "native";
                     if ((output.partition_source() || native_table_write) && target_write.location.rfind("hdfs://", 0) == 0)
                         output.upload_registry = catalog_endpoint->str();
-                    bind_table_write_output(plan,std::move(output));
+                    const bool explicit_overwrite = statement.overwrite_scope || !statement.overwrite_partitions.empty();
+                    bind_table_write_output_impl(plan, std::move(output),
+                        explicit_overwrite ? planning_runtime.get() : nullptr);
                     check_cancelled();
                     return lemo::make_cluster_metadata_write(
                         std::move(plan), *catalog_endpoint, metadata_writes, operation, target_write.make_write);

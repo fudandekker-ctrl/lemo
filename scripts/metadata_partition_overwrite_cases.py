@@ -131,12 +131,18 @@ def exercise_day_overwrite(query, failed, location, concurrent, restart):
 
         operation = f'000000000000000000000000da00000{index}'
         query(f"SET lemo.query_write_operation_id = '{operation}'")
-        query(overwrite(f'({first_day}),(NULL)', predicate='user_id=999'))
+        query(overwrite(f'({first_day}),(NULL)', predicate='false'))
         query('RESET lemo.query_write_operation_id')
         assert query(f'SELECT v FROM {target} ORDER BY v') == [['2'], ['2']]
         cleared = location(name, 'dates')
-        query(overwrite(f'({first_day})', predicate='user_id=999'))
+        noop = f'000000000000000000000000da00001{index}'
+        query(f"SET lemo.query_write_operation_id = '{noop}'")
+        query(overwrite(f'({first_day})', predicate='false'))
+        query('RESET lemo.query_write_operation_id')
         assert location(name, 'dates') == cleared
+        receipts[noop] = json.loads(query(f"SELECT pg_catalog.lemo_write_receipt('{noop}')")[0][0])
+        assert receipts[noop]['state'] == 'committed'
+        assert receipts[noop]['receipt']['metadata'] == cleared and receipts[noop]['receipt']['rows'] == '0'
         receipts[operation] = json.loads(query(f"SELECT pg_catalog.lemo_write_receipt('{operation}')")[0][0])
         assert receipts[operation]['state'] == 'committed' and receipts[operation]['receipt']['rows'] == '0'
         query(overwrite(f'({second_day})', predicate='user_id=999'))
