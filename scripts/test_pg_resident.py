@@ -24,7 +24,7 @@ from test_pg_custom_scan import Client,packet
 from test_worker_resources import rpc
 from pg_frontend import identifier
 from native_oracle_sql import native_count_sql as oracle_count_sql,native_numeric_sql as oracle_numeric_sql,prepared_definition,prepared_reference
-from plan_description import stage_sections as explain_stage_sections,task_count as explain_task_count,task_counts as explain_task_counts,source_stages
+from plan_description import input_summaries,stage_sections as explain_stage_sections,task_count as explain_task_count,task_counts as explain_task_counts,source_stages
 ROOT=Path(__file__).resolve().parents[1]
 
 def literal(s):return "'"+str(s).replace("'","''")+"'"
@@ -1532,6 +1532,11 @@ print(json.dumps(result))
             right=base+' WHERE id<17'
             empty=base+' WHERE id<0'
             floating="SELECT CASE WHEN id%3=0 THEN '-0'::double precision WHEN id%3=1 THEN '0'::double precision ELSE 'NaN'::double precision END AS k,active AS b FROM business.items"
+            joined=(
+                'SELECT l.id%5 AS k,l.label AS s FROM business.items l '
+                'JOIN business.items r ON l.id%5=r.id%5 WHERE l.id<7 AND r.id<12'
+            )
+            grouped='SELECT label,active,COUNT(*) AS n FROM business.items'
             scenarios=[
                 ('distinct_nullable','SELECT DISTINCT label,active FROM business.items',True),
                 ('distinct_computed',"SELECT DISTINCT id%5 AS k,COALESCE(label,'') AS s FROM business.items",True),
@@ -1549,8 +1554,14 @@ print(json.dumps(result))
                 ('nested','(('+left+') EXCEPT ALL ('+right+')) INTERSECT ALL ('+base+')',True),
                 ('window_consumer','SELECT k,s,b,COUNT(*) OVER (PARTITION BY b) AS n FROM (('+left+') EXCEPT ALL ('+right+')) q',True),
             ])
+            input_scenarios=[
+                ('join_input_except_all','('+joined+') EXCEPT ALL ('+joined+' AND r.id<5)',True),
+                ('grouped_inputs_intersect_all',
+                 '('+grouped+' GROUP BY label,active) INTERSECT ALL '
+                 '('+grouped+' WHERE id<>22 GROUP BY label,active)',True),
+            ]
             records=[];executions=set();executed_workers=set()
-            for name,sql,distributed in scenarios:
+            for name,sql,distributed in input_scenarios+scenarios:
                 record=native_oracle(sql,ordered=False)
                 oracle=sql.replace('business.items','read_parquet('+literal(typed)+')')
                 saved=root/(name+'.bound');saved.write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
@@ -1558,10 +1569,18 @@ print(json.dumps(result))
                 described=explain_native(options);(root/(name+'-plan.txt')).write_text(described)
                 exchanges=[shlex.split(line) for line in described.splitlines() if line.startswith('exchange ')]
                 if distributed:
-                    assert any(row[row.index('kind')+1]=='0' for row in exchanges),(name,described)
-                    assert not any(row[row.index('kind')+1]=='2' for row in exchanges),(name,described)
-                    stages=list(explain_task_counts(described).values())
-                    assert any(count==3 for count in stages),(name,described)
+                    hash_exchanges={row[1] for row in exchanges if row[row.index('kind')+1]=='0'}
+                    assert hash_exchanges,(name,described)
+                    stages=explain_task_counts(described)
+                    if name=='join_input_except_all':
+                        result_stage=int(next(line.split()[1] for line in described.splitlines() if line.startswith('result_stage ')))
+                        result_plan=next(stage for stage in explain_stage_sections(described) if stage.startswith(f'{result_stage} '))
+                        assert stages[result_stage]==3 and any(
+                            row['exchange'] in hash_exchanges for row in input_summaries(result_plan)
+                        ),(name,described)
+                    else:
+                        assert not any(row[row.index('kind')+1]=='2' for row in exchanges),(name,described)
+                        assert any(count==3 for count in stages.values()),(name,described)
                 output=execute_native(root/(name+'-execution'),options)
                 result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
                 actual='SELECT * FROM read_parquet('+literal(result)+')'

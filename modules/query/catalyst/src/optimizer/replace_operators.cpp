@@ -175,7 +175,12 @@ LogicalPlan::Ptr RewriteExceptAll::apply(const Ptr &plan) const {
             Aggregate::AggregateList aggregate_output(output.begin(), output.end()); aggregate_output.push_back(sum);
             auto grouped = [&] { auto access = CurrentAccess::get(); return NodeFactory<Aggregate>::make(access, Expression::Children(output.begin(), output.end()), std::move(aggregate_output), united); }();
             auto filtered = [&] { auto access = CurrentAccess::get(); return NodeFactory<Filter>::make(access, backend()->comparison([&] { auto access = CurrentAccess::get(); return NodeFactory<GreaterThan>::make(access, sum->to_attribute(), bigint(0)); }()), grouped); }();
-            return replicate(sum->to_attribute(), output, filtered);
+            auto access = CurrentAccess::get();
+            // Convert only surviving positive counts before the row-local task boundary.
+            auto count = NodeFactory<Alias>::make(access,
+                backend()->checked_replication_count(sum->to_attribute()), "replication_count");
+            auto projected = NodeFactory<Project>::make(access, prepend({count}, output), filtered);
+            return replicate(count->to_attribute(), output, projected);
         });
     if (result == plan) return result;
     // Union widens nullability. Repair the complete rewritten plan, including

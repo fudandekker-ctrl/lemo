@@ -30,6 +30,8 @@
 #include "lemo/catalyst/expressions/coalesce.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/catalyst/expressions/random_expressions.hpp"
+#include <duckdb/common/error_data.hpp>
+#include <duckdb/execution/expression_executor.hpp>
 #include <iostream>
 namespace {
 using namespace lemo::catalyst;
@@ -250,8 +252,15 @@ void all_rules(const Backend &backend, d::Connection &connection) {
                 check(as<Literal>(ge->right())->value() == d::Value::BIGINT(1), "both counts must be at least one");
             }
         } else {
-            filter = as<Filter>(generate->child()); auto gt = as<GreaterThan>(filter->condition());
-            check(same(rows->children()[0], gt->left()) && gt->left()->data_type() == d::LogicalType::HUGEINT, "native SUM widening flows to multiplier");
+            const auto seed = as<Project>(generate->child());
+            const auto count = as<Alias>(seed->project_list().front());
+            const auto checked_count = as<Cast>(count->child());
+            filter = as<Filter>(seed->child()); auto gt = as<GreaterThan>(filter->condition());
+            check(gt->left()->data_type() == d::LogicalType::HUGEINT &&
+                same(checked_count->child(), gt->left()) &&
+                same(rows->children()[0], count->to_attribute()) &&
+                checked_count->data_type() == d::LogicalType::BIGINT,
+                "EXCEPT filters native wide counts before projecting its checked BIGINT multiplier");
             check(gt->right()->data_type() == d::LogicalType::HUGEINT && bool(cast<const Cast>(gt->right())), "SUM threshold uses bound native cast to HUGEINT");
         }
         auto aggregate = as<Aggregate>(filter->child()); auto united = as<Union>(aggregate->child());
@@ -274,7 +283,7 @@ void all_rules(const Backend &backend, d::Connection &connection) {
     auto distinct_e = make<Except>(l, r, false);
     auto distinct_i = make<Intersect>(l, r, false);
     check(make<RewriteExceptAll>(backend)->apply(distinct_e) == distinct_e && make<RewriteIntersectAll>(backend)->apply(distinct_i) == distinct_i, "ALL rules leave DISTINCT variants alone");
-    for (auto type : {d::LogicalType::VARCHAR, d::LogicalType::DOUBLE, d::LogicalType::BOOLEAN}) {
+    for (auto type : {d::LogicalType::LIST(d::LogicalType::INTEGER), d::LogicalType(d::LogicalType::UUID)}) {
         auto x = relation({attr("x", type)}), y = relation({attr("y", type)});
         rejects([&] { make<RewriteExceptAll>(backend)->apply(make<Except>(x, y, true)); }, "unqualified ALL key domain explicitly rejected");
         rejects([&] { make<RewriteIntersectAll>(backend)->apply(make<Intersect>(x, y, true)); }, "unqualified INTERSECT ALL domain explicitly rejected");
@@ -284,6 +293,27 @@ void all_rules(const Backend &backend, d::Connection &connection) {
     rejects([&] { make<RewriteExceptAll>(backend)->apply(make<Except>(l, relation({c, attr("big", d::LogicalType::BIGINT)}), true)); }, "ALL requires analyzed type alignment");
     auto aliased = d::LogicalType(d::LogicalType::INTEGER).WithAlias("custom_integer");
     rejects([&] { backend->validate_all_keys({attr("alias", aliased)}); }, "aliased integral ALL domain rejected");
+    const auto counts = connection.Query("SELECT 9223372036854775807::HUGEINT, 9223372036854775808::HUGEINT");
+    check(!counts->HasError(), "wide count fixture must bind");
+    const auto values = counts->Fetch();
+    const auto compile_count = [&](const d::Value &value) {
+        const auto count = backend->checked_replication_count(make<Literal>(value));
+        return lemo::CatalystExpressionCompiler(connection, AttributeSeq({})).compile(count);
+    };
+    const auto maximum_count = compile_count(values->GetValue(0, 0));
+    const auto overflowing_count = compile_count(values->GetValue(1, 0));
+    connection.context->RunFunctionInTransaction([&] {
+        check(d::ExpressionExecutor::EvaluateScalar(*connection.context, *maximum_count) == d::Value::BIGINT(INT64_MAX),
+            "maximum positive BIGINT multiplier remains exact");
+        bool overflow = false;
+        try {
+            (void)d::ExpressionExecutor::EvaluateScalar(*connection.context, *overflowing_count);
+        } catch (const d::Exception &error) {
+            const auto type = d::ErrorData(error).Type();
+            overflow = type == d::ExceptionType::CONVERSION || type == d::ExceptionType::OUT_OF_RANGE;
+        }
+        check(overflow, "positive replication count larger than BIGINT must raise a range error");
+    });
 }
 void generator_contract(d::Connection &connection) {
     auto huge = attr("n", d::LogicalType::HUGEINT);

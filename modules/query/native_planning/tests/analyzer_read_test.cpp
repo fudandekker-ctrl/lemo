@@ -627,18 +627,25 @@ void intersect_distinct_compatibility(NativePlanningConnection owner) {
         check(!settings.check_analysis.set_operation_types_compatible(
             d::LogicalType::BIGINT, d::LogicalType::INTEGER, c::SetOperationTypeCheck::IntersectDistinct),
             "INTERSECT DISTINCT must reject unaligned native types");
-        rejects<c::UnsupportedAnalysisPath>([&] {
-            analyzer->execute_and_check(planning_node<c::Intersect>(left, right, true), *tracker);
-        });
+        const auto intersect_all = analyzer->execute_and_check(planning_node<c::Intersect>(left, right, true), *tracker);
+        const auto intersect_all_node = planning_cast<const c::Intersect>(intersect_all);
+        check(intersect_all->analyzed() && intersect_all_node && intersect_all_node->is_all(),
+            "real Analyzer must retain aligned INTERSECT ALL and its multiplicity");
         const auto except = analyzer->execute_and_check(planning_node<c::Except>(left, right, false), *tracker);
         check(except->analyzed() && planning_cast<const c::Except>(except),
             "real Analyzer must retain aligned EXCEPT DISTINCT for the optimizer");
         check(!settings.check_analysis.set_operation_types_compatible(
             d::LogicalType::BIGINT, d::LogicalType::INTEGER, c::SetOperationTypeCheck::ExceptDistinct),
             "EXCEPT DISTINCT must reject unaligned native types");
-        rejects<c::UnsupportedAnalysisPath>([&] {
-            analyzer->execute_and_check(planning_node<c::Except>(left, right, true), *tracker);
-        });
+        const auto except_all = analyzer->execute_and_check(planning_node<c::Except>(left, right, true), *tracker);
+        const auto except_all_node = planning_cast<const c::Except>(except_all);
+        check(except_all->analyzed() && except_all_node && except_all_node->is_all(),
+            "real Analyzer must retain aligned EXCEPT ALL and its multiplicity");
+        for (auto operation : {c::SetOperationTypeCheck::IntersectAll, c::SetOperationTypeCheck::ExceptAll}) {
+            check(!settings.check_analysis.set_operation_types_compatible(
+                    d::LogicalType::BIGINT, d::LogicalType::INTEGER, operation),
+                "ALL set operations must reject unaligned native types");
+        }
     });
 }
 void union_compatibility_lifetime(lemo::execution::PlanningHeapHost &heap,d::DuckDB &database) {

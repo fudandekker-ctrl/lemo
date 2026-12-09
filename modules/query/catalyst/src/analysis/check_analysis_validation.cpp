@@ -352,8 +352,8 @@ void CheckAnalysis::check_analysis0(const Plan &plan) const {
             const auto except = access.cast<const Except>(p);
             auto operation = SetOperationTypeCheck::Other;
             if (access.cast<const Union>(p)) operation = SetOperationTypeCheck::Union;
-            else if (intersect && !intersect->is_all()) operation = SetOperationTypeCheck::IntersectDistinct;
-            else if (except && !except->is_all()) operation = SetOperationTypeCheck::ExceptDistinct;
+            else if (intersect) operation = intersect->is_all() ? SetOperationTypeCheck::IntersectAll : SetOperationTypeCheck::IntersectDistinct;
+            else if (except) operation = except->is_all() ? SetOperationTypeCheck::ExceptAll : SetOperationTypeCheck::ExceptDistinct;
             const auto output = p->children().front()->output();
             for (size_t i = 1; i < p->children().size(); ++i) {
                 const auto other = p->children()[i]->output();

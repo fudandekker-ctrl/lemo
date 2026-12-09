@@ -35,6 +35,7 @@ public:
     execution::PlanningBorrow<const catalyst::AggregateFunction> first(catalyst::Expression::Ptr) const override;
     execution::PlanningBorrow<const catalyst::AggregateFunction> sum(catalyst::Expression::Ptr) const override;
     execution::PlanningBorrow<const catalyst::AggregateFunction> count(catalyst::Expression::Ptr) const override;
+    catalyst::Expression::Ptr checked_replication_count(catalyst::Expression::Ptr) const override;
     execution::PlanningBorrow<const catalyst::BinaryComparison> comparison(execution::PlanningBorrow<const catalyst::BinaryComparison>) const override;
 private:
     const Fields fields_;

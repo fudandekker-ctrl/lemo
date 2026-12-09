@@ -54,6 +54,11 @@ void NativeSetOperationBackend::validate_all_keys(const c::LogicalPlan::Attribut
 execution::PlanningBorrow<const c::AggregateFunction> NativeSetOperationBackend::first(c::Expression::Ptr e) const { return bind_native_first(*owner(), std::move(e), false); }
 execution::PlanningBorrow<const c::AggregateFunction> NativeSetOperationBackend::sum(c::Expression::Ptr e) const { return bind_native_sum(*owner(), std::move(e)); }
 execution::PlanningBorrow<const c::AggregateFunction> NativeSetOperationBackend::count(c::Expression::Ptr e) const { return bind_native_count(*owner(), std::move(e)); }
+c::Expression::Ptr NativeSetOperationBackend::checked_replication_count(c::Expression::Ptr count) const {
+    auto access = c::CurrentAccess::get();
+    return CatalystExpressionCompiler(*owner(), c::AttributeSeq({})).bind_cast(
+        c::NodeFactory<c::Cast>::make(access, std::move(count), duckdb::LogicalType::BIGINT, c::CastMode::Native));
+}
 execution::PlanningBorrow<const c::BinaryComparison> NativeSetOperationBackend::comparison(execution::PlanningBorrow<const c::BinaryComparison> e) const {
     auto access = execution::CurrentAccess::get();
     if (!e) throw std::invalid_argument("missing set-operation comparison");

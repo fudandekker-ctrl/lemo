@@ -148,7 +148,7 @@
 |---|---|---|
 | 普通Join | 原SHJ的Right BuildLeft与Full、限定BHJ/BNLJ完整build路径复用；[SMJ执行](../../modules/query/execution/src/joins/sort_merge_join_exec.cpp)、QE和RDD补Right/Full，沿实际双Hash Shuffle、完整同序键和配对reducer，不改JoinSelection分支 | [ordered_join_contract](../../modules/query/native_fragment/src/fragment_partition.cpp)为RIGHT格式92、FULL格式93重证真实类型与双侧ASC NULLS FIRST局部Sort；Right重证右键输出顺序，Full拒绝声明输出有序。最低Task104，经Region/缓存/结果/sparse/Protobuf传播，旧Worker拒绝。非等值BNLJ Full的消费者接续见下文，仅接已认证谓词域 |
 | DISTINCT集合及Union | Builder已有七种集合节点；UNION ALL、Distinct→Aggregate、INTERSECT/EXCEPT DISTINCT→NULL-safe semi/anti已有路径 | 不重写源集合规则；保持INTEGER/BIGINT结果tuple等现有资格，不据ALL接入扩大类型族 |
-| INTERSECT ALL／EXCEPT ALL | 复用[原Rewrite规则](../../modules/query/catalyst/src/optimizer/replace_operators.cpp)的Union标记、Count/Sum、全tuple分组、正值过滤及min/差值；Before接已认证集合键，After只接非outer的ReplicateRows Generate。[BasicOperators](../../modules/query/execution/src/spark_strategies.cpp)补[ReplicateRowsExec](../../modules/query/execution/include/lemo/execution/replicate_rows_exec.hpp)，连接实际同query父RDD和OneToOne依赖 | [原生Task](../../modules/query/spark_task/src/replicate_rows.cpp)固定0、倍率、1及payload，使用DuckDB原生流式range的projected_input携列，不逐副本重算。BIGINT/原生SUM HUGEINT倍率经checked BIGINT转换；0/负值生成0行。格式94／最低Task105由[独立原生树证明](../../modules/query/native_fragment/src/fragment_replicate_rows.cpp)重证唯一typed来源、精确range函数身份、参数、槽和RowLocal；不开放通用Generate，不增加Stage/Worker数据字段或DuckDB补丁 |
+| INTERSECT ALL／EXCEPT ALL | 复用[原Rewrite规则](../../modules/query/catalyst/src/optimizer/replace_operators.cpp)的Union标记、Count/Sum、全tuple分组、正值过滤及min/差值；Before接已认证集合键，After只接非outer的ReplicateRows Generate。[BasicOperators](../../modules/query/execution/src/spark_strategies.cpp)补[ReplicateRowsExec](../../modules/query/execution/include/lemo/execution/replicate_rows_exec.hpp)，连接实际同query父RDD和OneToOne依赖 | [原生Task](../../modules/query/spark_task/src/replicate_rows.cpp)固定0、倍率、1及payload，使用DuckDB原生流式range的projected_input携列，不逐副本重算。EXCEPT ALL 在原生 SUM 的 HUGEINT 正数过滤后投影受检 BIGINT 乘数；复制任务读取 BIGINT。0/负值生成0行。格式94／最低Task105由[独立原生树证明](../../modules/query/native_fragment/src/fragment_replicate_rows.cpp)重证唯一typed来源、精确range函数身份、参数、槽和RowLocal；不开放通用Generate，不增加Stage/Worker数据字段或DuckDB补丁 |
 
 正式RDD→EP入口另核验Right/Full SMJ及集合复制的完整消费者：实际生成body与上层Project/Filter按OneToOne父域切分，复用现有GeneratorNode并使用专用`spark_replicate_rows`角色；master编码严格对应格式94，零业务列marker仍只属于Expand。集成复审发现并补齐该层旧白名单、body选择与编码校验；正式compile断言涵盖默认/可选清理关闭的Right/Full和ALL，均未运行。
 
@@ -3025,16 +3025,16 @@ LocalRelationEvaluator是plans层的query-owned语义接口，真实[NativeLocal
 
 DISTINCT Intersect/Except 降低为 NULL-safe LeftSemi/LeftAnti Join 外包 Distinct，后续沿既有 ReplaceDistinctWithAggregate 继续降低。输入必须已分析、类型对齐及属性去重；不以单 Task/Gather 绕过类型或身份错误。ALL 按原 Union、计数 Aggregate、正数 Filter、ReplicateRows Generate、最终 Project 组合；Intersect ALL 的中间列保持 original output ++ min_count。这里没有强制物化或 Task 切分。
 
-plans 层 SetOperationBackend 是 query-owned 原生语义接缝，只绑定 First/Sum/Count 和比较，结果 LP 不持有连接。DuckDB SUM(BIGINT) 返回 HUGEINT，生成的阈值通过原生 Cast 对齐，保留原生返回类型；ReplicateRows 乘数描述接受原生整数。ALL 目前仅接受无 alias 的原生整数 key：能够比较不等于聚合代表值能直接还原原值，其他域明确拒绝，未通过归一化或 C++ 值计算放行。
+plans 层 SetOperationBackend 由查询绑定 First/Sum/Count、比较和复制次数转换，结果 LP 不持有连接。DuckDB SUM(BIGINT) 返回 HUGEINT，EXCEPT ALL 用该类型执行正数过滤，再用原生受检 Cast 投影 BIGINT 乘数交给 ReplicateRows。超过 BIGINT 范围的正计数由 DuckDB 报溢出。ALL 键沿现有原生直接分组资格校验，包含类型、排序规则和代表值约束。
 
-[ReplicateRows](../../modules/query/catalyst/include/lemo/catalyst/expressions/replicate_rows.hpp)保留 Generator children/elementSchema/复制结构，输出 colN 默认可空，沿原类型及附件；没有移入 Spark InternalRow 求值。其ALL专用物理/窄RDD/原生流式range Task现已按[消费者接续](#optimizer-basic-sql-closure)补入；通用Generate仍未接，新增链未编译/未运行，不宣称运行贯通。计算、内存及 spill 始终归 DuckDB。
+[ReplicateRows](../../modules/query/catalyst/include/lemo/catalyst/expressions/replicate_rows.hpp)保留 Generator children/elementSchema/复制结构，输出 colN 默认可空，沿原类型及附件。ALL 专用物理准备、窄 RDD 和原生流式 range Task 已按[消费者接续](#optimizer-basic-sql-closure)接入。双 Worker 夹具的 JOIN → EXCEPT ALL、GROUP BY → INTERSECT ALL 已核对完整行袋和分区计划。计算、内存及 spill 归 DuckDB。
 
 [聚焦测试](../../modules/query/catalyst/tests/replace_operators_test.cpp)检查结构、原生绑定、输出身份、父表达式映射、空/NULL/重复、未知域拒绝及未执行边界。原生 SQL 公式与原生 ALL 的对照只证明公式，不是本项目 LP/Task 或分布式运行证据。
 
 | 所属模块 / 待办 | 影响与完成条件 |
 |---|---|
-| execution/native / ReplicateRows | ALL专用原生复制消费者源码已接，剩余为BIGINT/HUGEINT溢出、重复/NULL/空、取消及spill运行验证；禁止编译/测试期间不关闭验收，也不扩通用Generate |
-| native / ALL 额外 key 域 | 整数以外明确拒绝；需证明原生分组相等性、代表值、输出及类型附件一致后逐域开放；不能以比较可绑定代替证明 |
+| execution/native / ReplicateRows | 受检转换单测覆盖 BIGINT 上界与正溢出，双 Worker 组合用例覆盖重复与 NULL。空输入专项、取消和 spill 仍需运行验证。 |
+| native / ALL 额外 key 域 | 现有原生直接分组资格以外的域明确拒绝。扩展需验证原生分组相等性、代表值、输出及类型附件一致。 |
 | optimizer / ReplaceExceptWithFilter | [完整规则及残留Filter资格保护](#replace-except-with-filter-qualification)已接入原七规则批次；一般AntiJoin降低保留。限定测试与完整SQL/Task边界分别记录，不以反例夹具当生产验收 |
 | optimizer/frontend / 默认编排及输入解析 | B01–B04默认源码接缝见[收口owner](#optimizer-basic-sql-closure)，运行验收仍未完成；类型对齐失败明确拒绝，不隐式Gather |
 

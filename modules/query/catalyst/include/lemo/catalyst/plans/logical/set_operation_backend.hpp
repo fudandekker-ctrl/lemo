@@ -30,6 +30,7 @@ public:
     virtual PlanningBorrow<const AggregateFunction> first(Expression::Ptr) const = 0;
     virtual PlanningBorrow<const AggregateFunction> sum(Expression::Ptr) const = 0;
     virtual PlanningBorrow<const AggregateFunction> count(Expression::Ptr) const = 0;
+    virtual Expression::Ptr checked_replication_count(Expression::Ptr) const = 0;
     virtual PlanningBorrow<const BinaryComparison> comparison(PlanningBorrow<const BinaryComparison>) const = 0;
 };
 } // namespace lemo::catalyst

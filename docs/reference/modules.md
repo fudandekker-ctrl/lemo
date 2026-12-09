@@ -579,7 +579,7 @@ PG 首片范围和证据见[接入记录](frontend.md)。
 
 `native_planning/fragment_expand.cpp` 为既有 `fragment.cpp` 私有实现，拥有 [Expand format82](spark-plan.md#native-expand-codec-decision) 的精确原生树/builtin/绑定资格及恢复证明；不依赖 Catalyst 或 master。Expand 的 PP/backend、`native_expand_input` 的实际 P/F 窄依赖与 ordinal/NULL 性资格、原 native Region direct 组合仍归 execution/spark_task，EP 的 Generator/PartitionLocal 组合归 entry，公共 codec/Task93 准入归 protocol；不新增库或角色依赖。
 
-`execution/replicate_rows_exec.*`拥有集合ALL专用物理描述及typed backend调用；`spark_task/replicate_rows.cpp`拥有DuckDB流式range构图，复用原OneToOne RDD和Region计算组合。`native_fragment/src/fragment_replicate_rows.cpp`只拥有格式94的原生树/函数身份/槽位证明，无Catalyst或master依赖；格式92/93的SMJ证明继续归fragment_partition，Task104/105纯结构与Worker资格归protocol；query/integration/src/rdd_graph/computations.cpp保留实际生成body/cutoff，plan校验专用spark_replicate_rows的鲜明值身份及非零business输出，master编码校验它与格式94严格对应。不新增模块依赖或Stage类型，当前仅静态实现，见[消费者owner](catalyst-rules.md#optimizer-basic-sql-closure)。
+`execution/replicate_rows_exec.*`拥有集合ALL专用物理描述及typed backend调用；`spark_task/replicate_rows.cpp`拥有DuckDB流式range构图，复用原OneToOne RDD和Region计算组合。`native_fragment/src/fragment_replicate_rows.cpp`只拥有格式94的原生树/函数身份/槽位证明，无Catalyst或master依赖；格式92/93的SMJ证明继续归fragment_partition，Task104/105纯结构与Worker资格归protocol；query/integration/src/rdd_graph/computations.cpp保留实际生成body/cutoff，plan校验专用spark_replicate_rows的鲜明值身份及非零business输出，master编码校验它与格式94严格对应。沿用现有模块依赖和 Stage 类型，验证范围见[集合运算降低](catalyst-rules.md#set-operation-lowering)。
 
 Sample 的永久 LP/PP 与准入归 Catalyst/execution，实际输入/分区资格归 spark_task，独立采样信封值及 format98/Task109 校验归 cluster/protocol，DuckDB LogicalSample 的恢复归 native_fragment；integration 只组装既有完整父输出切点及独立 LocalSampleSpec。未新增模块依赖或 C++ 随机/行采样内核，范围与未验证项见 [Sample 原生接线](spark-plan.md#sample-native-execution)。
 
@@ -1025,7 +1025,7 @@ CollationKey描述与纯语义构造接口归 `lemo_catalyst_expressions`，Rewr
 
 [LocalRelation优化组](catalyst-rules.md#local-relation-optimizer)：analysis/update_attribute_nullability.hpp/.cpp归lemo_catalyst_analysis；optimizer/convert_to_local_relation.hpp/.cpp归lemo_catalyst_optimizer。LocalRelationEvaluator接口归plans/logical/local_relation.hpp；native_planning/catalyst_local_relation及catalyst_local_relation_eval实现归lemo_catalyst_duckdb，调用既有duckdb/local_relation_data只读批次接口（可选前缀），不增加native→optimizer依赖或新行编码。
 
-集合运算降低的模块交接见[唯一合同](catalyst-rules.md#set-operation-lowering)：plans 定义 SetOperationBackend，optimizer 消费，既有 native 适配实现绑定；ReplicateRows 描述归 expressions，Task 内行生成仍待 execution/native 补齐。
+集合运算降低的模块交接见[唯一合同](catalyst-rules.md#set-operation-lowering)：plans 定义 SetOperationBackend，optimizer 消费，既有 native 适配实现绑定；ReplicateRows 描述归 expressions，物理节点归 execution，Task 内原生行生成归 spark_task。
 
 CTE 定义谓词/裁列规则及 CleanUpTempCTEInfo 归 lemo_catalyst_optimizer，消费现有 plans 的 CTE 节点与 PhysicalOperation；不新增后端依赖或执行状态。源码和待办见[唯一合同](catalyst-rules.md#cte-predicate-column-pushdown)。
 
