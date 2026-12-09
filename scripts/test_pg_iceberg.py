@@ -58,8 +58,15 @@ def main():
         os.environ['LEMO_FRONTEND_PG_RPC_TIMEOUT_MS'] = '300000' if tpcds_nightly else '180000'
     typed_rewrite_case = '--local-partition-rewrite-types' in sys.argv
     local_auto_rewrite = '--local-auto-rewrite' in sys.argv
+    embedded_auto_rewrite = '--embedded-auto-rewrite' in sys.argv
+    if embedded_auto_rewrite:
+        assert local_auto_rewrite
+        sys.argv.remove('--embedded-auto-rewrite')
     if local_auto_rewrite:
         sys.argv.remove('--local-auto-rewrite')
+    local_rewrite_recovery = '--local-auto-rewrite-recovery' in sys.argv
+    if local_rewrite_recovery:
+        sys.argv.remove('--local-auto-rewrite-recovery')
     local_typed_overwrite = '--local-partition-overwrite-types' in sys.argv
     day_overwrite_case = '--local-day-partition-overwrite' in sys.argv
     if day_overwrite_case:
@@ -74,13 +81,14 @@ def main():
     auto_before_handoff = '--auto-rewrite-before-handoff' in sys.argv
     auto_before_begin = '--auto-rewrite-before-begin' in sys.argv
     auto_begin_recovery = auto_before_handoff or auto_before_begin
-    auto_rewrite_case = '--auto-rewrite-case' in sys.argv or auto_rewrite_unsealed or auto_begin_recovery or worker_restart_proof
+    auto_rewrite_case = ('--auto-rewrite-case' in sys.argv or local_rewrite_recovery or
+                         auto_rewrite_unsealed or auto_begin_recovery or worker_restart_proof)
     partition_rewrite = '--rewrite-partition-files' in sys.argv
     rewrite_case = '--rewrite-files' in sys.argv or partition_rewrite
     small_case = native_crash or overwrite_case or (typed_overwrite_case and not local_typed_overwrite) or rewrite_case or auto_rewrite_case
     if small_case:
         os.environ['LEMO_FRONTEND_PG_RPC_TIMEOUT_MS'] = '5000'
-    real_hdfs = '--real-hdfs' in sys.argv or small_case
+    real_hdfs = '--real-hdfs' in sys.argv or (small_case and not local_rewrite_recovery)
     hdfs_mode = '--hdfs' in sys.argv or real_hdfs
     webhdfs_read = '--webhdfs-read' in sys.argv
     if webhdfs_read:
@@ -107,6 +115,7 @@ def main():
     children, logs = [], []
     client, proxy, pg_started = None, None, False
     faults = {'drop': False, 'lost': False, 'fail': None, 'drop_read_begin': False, 'drop_read_end': False, 'block_read_end': False, 'read_end_blocked': False, 'ddl_before': None, 'ddl_after': None, 'ddl_block_ack': False, 'ddl_block_recover': False}
+    rewrite_checks = []
     metadata_calls = []
     acknowledged_commits = set()
     abort_requests = []
@@ -404,6 +413,15 @@ def main():
             if request.service == 'Metadata' and request.method == 'CommitWrite':
                 assert not reply.files, 'write confirmation planned a table scan'
                 acknowledged_commits.add(operation)
+            if local_auto_rewrite and request.service == 'Metadata':
+                if request.method == 'PreviewRewrite':
+                    rewrite_checks.append(('preview', request.message.table.name, reply.base.snapshot))
+                if request.method == 'FinishDataRewriteCheck':
+                    rewrite_checks.append(('finished', request.message.table.name, request.message.metadata))
+                if request.method == 'ListDataRewriteChecks':
+                    rewrite_checks.append(('poll', request.message.ns, None))
+                if request.method == 'ListTables':
+                    rewrite_checks.append(('discover', request.message.ns, None))
             if request.service == 'Metadata' and request.method == 'BeginReadTransaction' and 'scan_counts' in faults:
                 faults['scan_counts'].append((request.message.HasField('integer_equality'), len(reply.files)))
             if request.service == 'Metadata' and request.method == 'BeginReadTransaction' and tpcds_partition:
@@ -479,6 +497,8 @@ def main():
         if local_auto_rewrite:
             coordinator_args += ['--auto-rewrite-interval-ms', '1000', '--auto-rewrite-min-files', '3',
                                  '--auto-rewrite-resource-percent', '100']
+            if embedded_auto_rewrite:
+                coordinator_args += ['--master-auto-rewrite-mode', 'embedded']
         elif typed_rewrite_case:
             coordinator_args += ['--auto-rewrite-enabled', 'off']
         if master_scan_contract:
@@ -1045,7 +1065,10 @@ def main():
             assert current() == appended
             with channel(endpoint) as peer:
                 assert state(peer).state == 'ready'
-                master, restarted_master_ep = start(coordinator_args + ['--auto-rewrite-enabled', 'off'], 'coordinator', coordinator_env)
+                options = ['--auto-rewrite-enabled', 'off']
+                if local_rewrite_recovery:
+                    options += ['--master-auto-rewrite-mode', 'embedded']
+                master, restarted_master_ep = start(coordinator_args + options, 'coordinator', coordinator_env)
                 assert restarted_master_ep != master_ep
                 try:
                     assert resume_published.wait(35), 'restart did not publish the original rewrite'
@@ -1075,7 +1098,8 @@ def main():
                 concurrent_append_preserved=True, rows_preserved=True, repeated_checks_no_publish=True,
                 default_enabled=True, mapped_namespace_discovered=True, missing_namespace_isolated=True,
                 disabled_master_published=True, disabled_master_replayed_receipt=True,
-                resume_receipt_lost=True, null_partition=True, unrelated_partition_preserved=True, old_files=5, new_files=3),indent=2))
+                resume_receipt_lost=True, null_partition=True, unrelated_partition_preserved=True,
+                deployment_mode_switch=local_rewrite_recovery, old_files=5, new_files=3),indent=2))
             return
         if rewrite_case:
             from test_iceberg_partition_overwrite_hdfs import rpc as tm
@@ -1300,8 +1324,31 @@ def main():
             return
         if local_auto_rewrite:
             from metadata_partition_overwrite_cases import exercise_automatic_rewrites
-            evidence = exercise_automatic_rewrites(query, location)
-            (root / 'result.json').write_text(json.dumps(dict(status='passed', automatic_rewrite=evidence), indent=2) + '\n')
+            coordinator_log = next(log for log in logs if Path(log.name).name.startswith('coordinator-'))
+
+            def selector_pids():
+                events = (json.loads(line) for line in Path(coordinator_log.name).read_text().splitlines()
+                          if line.startswith('{') and 'auto_rewrite_process_started' in line)
+                return [int(event['pid']) for event in events if event.get('event') == 'auto_rewrite_process_started']
+
+            def restart_selector():
+                old = selector_pids()
+                assert len(old) == 1, old
+                assert int(run(['ps', '-o', 'ppid=', '-p', old[0]])) == master.pid, old
+                os.kill(old[0], signal.SIGKILL)
+                deadline = time.monotonic() + 15
+                while selector_pids() == old:
+                    assert time.monotonic() < deadline, 'Master did not restart the selector'
+                    time.sleep(.1)
+
+            evidence = exercise_automatic_rewrites(query, location, root / 'master' / 'auto-rewrite-checked',
+                                                   rewrite_checks, None if embedded_auto_rewrite else restart_selector)
+            assert len(selector_pids()) == (0 if embedded_auto_rewrite else 2), 'unexpected compaction process lifecycle'
+            discoveries = rewrite_checks.count(('discover', 'dates', None))
+            assert 1 <= discoveries <= (1 if embedded_auto_rewrite else 2), discoveries
+            mode = 'embedded' if embedded_auto_rewrite else 'independent'
+            (root / 'result.json').write_text(json.dumps(dict(status='passed', automatic_rewrite=evidence,
+                                                             compaction_mode=mode), indent=2) + '\n')
             return
         if typed_rewrite_case:
             from metadata_partition_overwrite_cases import exercise_rewrites

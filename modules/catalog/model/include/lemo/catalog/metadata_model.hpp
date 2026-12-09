@@ -122,6 +122,11 @@ struct MetadataRead {
     std::optional<uint64_t> deleted_rows;
     std::string pinned_iceberg_uuid = {};
 };
+struct MetadataDataRewriteCheck {
+    MetadataTable table;
+    std::string table_id;
+    std::string metadata;
+};
 struct MetadataPositionDeleteFile {
     // The list is verified against the Parquet positions during Seal.
     std::vector<std::string> referenced_data_files;

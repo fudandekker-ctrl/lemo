@@ -36,7 +36,7 @@ class Tokens:
         if next(self.values,None) is not None:raise ValueError('Trailing diagnostic data')
 
 
-def observations(master):
+def observations(master, *, include_monitor=False):
     value=rpc(master,'Cluster','Observe')
     if len(value.queries)>32:raise ValueError('Observation count exceeded')
     result=[]
@@ -44,8 +44,21 @@ def observations(master):
         q={'id':row.id,'status':row.state,'phase':row.phase,'observed_at':value.observed_at_ms/1000,
            'created_at':row.created_ms/1000 or None,'started_at':row.started_ms/1000 or None,'finished_at':row.finished_ms/1000 or None,
            'error':row.detail,'plan':row.execution_plan,'events':row.events,'stage_statistics':row.stage_statistics}
+        if row.HasField('compaction'):
+            c=row.compaction
+            q['compaction']={'automatic':c.automatic,'source':c.source,
+                             'operation_id':c.operation_id,'input_files':c.input_files}
         result.append(q)
-    return sorted(result,key=lambda q:q['created_at'],reverse=True)
+    records=sorted(result,key=lambda q:q['created_at'],reverse=True)
+    if not include_monitor:
+        return records
+    monitor=None
+    if value.HasField('compaction'):
+        c=value.compaction
+        monitor={'mode':c.mode,'enabled':c.enabled,'pid':c.selector_pid if c.HasField('selector_pid') else None,
+                 'queued':c.queued,'running':c.running,'reserved_slots':c.reserved_slots,'slot_limit':c.slot_limit,
+                 'pending_tables':c.pending_tables if c.HasField('pending_tables') else None}
+    return records,monitor
 
 
 def members(master):

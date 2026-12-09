@@ -447,7 +447,7 @@ std::vector<ClusterMember> ClusterRegistry::members() {
     }
     return result;
 }
-bool ClusterRegistry::maintenance_available_locked(uint32_t percent) const {
+std::pair<uint64_t,uint64_t> ClusterRegistry::maintenance_slots_locked(uint32_t percent) const {
     uint64_t slots = 0, reserved = 0;
     for (const auto &entry : records_) {
         const auto &node = entry.second;
@@ -455,7 +455,16 @@ bool ClusterRegistry::maintenance_available_locked(uint32_t percent) const {
         for (const auto &reservation : node.reservations)
             if (reservation.second.maintenance) ++reserved;
     }
-    return reserved < slots * percent / 100;
+    return {reserved,slots * percent / 100};
+}
+bool ClusterRegistry::maintenance_available_locked(uint32_t percent) const {
+    const auto [reserved,limit] = maintenance_slots_locked(percent);
+    return reserved < limit;
+}
+std::pair<uint64_t,uint64_t> ClusterRegistry::maintenance_slots(uint32_t percent) {
+    std::lock_guard<SchedulingMutex<std::mutex>> lock(mutex_);
+    expire_locked();
+    return maintenance_slots_locked(percent);
 }
 bool ClusterRegistry::maintenance_available(uint32_t percent) {
     std::lock_guard<SchedulingMutex<std::mutex>> lock(mutex_);

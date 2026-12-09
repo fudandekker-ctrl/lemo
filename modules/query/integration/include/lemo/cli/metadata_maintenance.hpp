@@ -18,14 +18,28 @@ struct MetadataMaintenanceOptions {
     int interval_ms = 10000;
     size_t min_files = 4;
 };
-// Coordinates the existing maintenance query/catalog handoff. The product owns
-// this service's lifetime; query and catalog retain execution and commit authority.
-class MetadataMaintenanceService {
+class MetadataRewriteSelector {
 public:
     using Targets = std::map<std::string, MetadataTable>;
-    using Discover = std::function<Targets(MetadataClient &)>;
+    // One namespace per discovery step. No value ends the current sweep.
+    using Discover = std::function<std::optional<Targets>(MetadataClient &)>;
+    using NextCheck = std::function<std::optional<std::pair<std::string,MetadataDataRewriteCheck>>(MetadataClient &)>;
+    using Candidate = std::pair<std::string,MetadataRewritePreview>;
+    MetadataRewriteSelector(MetadataMaintenanceOptions, Discover, NextCheck, const Endpoint &,
+        const std::filesystem::path &);
+    ~MetadataRewriteSelector();
+    std::optional<Candidate> select();
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+// Master owns dispatch and recovery in both deployment modes.
+class MetadataMaintenanceService {
+public:
+    using Select = std::function<std::optional<MetadataRewriteSelector::Candidate>()>;
     using Resolve = std::function<MetadataTable(const std::string &)>;
-    MetadataMaintenanceService(MetadataMaintenanceOptions, Discover, Resolve,
+    using Sample = std::function<void(MetadataClient &)>;
+    MetadataMaintenanceService(MetadataMaintenanceOptions, Select, Resolve, Sample,
         const Endpoint &, ClusterQueryService &, const std::filesystem::path &,
         std::shared_ptr<MetadataReadManager>);
     ~MetadataMaintenanceService();

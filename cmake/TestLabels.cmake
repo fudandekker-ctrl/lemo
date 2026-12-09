@@ -478,6 +478,8 @@ lemo_label_tests(e2e
   pg_iceberg_day_partition_overwrite
   pg_iceberg_rewrite_partition_types
   pg_iceberg_auto_rewrite
+  pg_iceberg_auto_rewrite_embedded
+  pg_iceberg_auto_rewrite_mode_recovery
   pg_hdfs_iceberg_rewrite_files_real
   pg_hdfs_iceberg_rewrite_partition_files_real
   pg_hdfs_iceberg_auto_rewrite_real
@@ -573,6 +575,8 @@ lemo_label_tests(frontend
   pg_iceberg_day_partition_overwrite
   pg_iceberg_rewrite_partition_types
   pg_iceberg_auto_rewrite
+  pg_iceberg_auto_rewrite_embedded
+  pg_iceberg_auto_rewrite_mode_recovery
   pg_hdfs_iceberg_rewrite_files_real
   pg_hdfs_iceberg_rewrite_partition_files_real
   pg_hdfs_iceberg_auto_rewrite_real
@@ -621,6 +625,8 @@ lemo_label_tests(table
   pg_iceberg_day_partition_overwrite
   pg_iceberg_rewrite_partition_types
   pg_iceberg_auto_rewrite
+  pg_iceberg_auto_rewrite_embedded
+  pg_iceberg_auto_rewrite_mode_recovery
   pg_hdfs_iceberg_rewrite_files_real
   pg_hdfs_iceberg_rewrite_partition_files_real
   pg_hdfs_iceberg_auto_rewrite_real

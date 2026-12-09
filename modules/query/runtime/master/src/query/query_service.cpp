@@ -124,6 +124,10 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         mutable std::shared_ptr<const ExecutionPlanSnapshot> plan_;
         mutable std::string description_;
     };
+    std::string compaction_mode;
+    bool compaction_enabled = false;
+    std::function<uint64_t()> compaction_pid;
+    std::function<std::optional<uint64_t>()> compaction_pending_tables;
     struct Query {
         std::string id, state="queued", detail, key, sha256;
         std::string trace_parent=current_rpc_trace_parent();
@@ -482,6 +486,13 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         wire::QueryObservation out;out.set_id(q.id);out.set_state(q.state);out.set_phase(q.phase_name());
         out.set_created_ms(q.created_ms);out.set_started_ms(q.started_ms);out.set_finished_ms(q.finished_ms);
         out.set_detail(q.detail);
+        if (!q.rewrite_files.empty() && q.insert_target) {
+            auto *compaction = out.mutable_compaction();
+            compaction->set_automatic(q.maintenance);
+            compaction->set_source(q.insert_target->source_name);
+            compaction->set_operation_id(q.operation);
+            compaction->set_input_files(q.rewrite_files.size());
+        }
         return out;
     }
     void read_observation(wire::QueryObservation &out,
@@ -854,8 +865,26 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             std::vector<std::shared_ptr<const NetworkCoordinator::Diagnostics>> log_snapshots;
             {
                 std::lock_guard<std::mutex> guard(mutex);
+                if (!compaction_mode.empty()) {
+                    auto *monitor = response.observations.mutable_compaction();
+                    monitor->set_mode(compaction_mode);
+                    monitor->set_enabled(compaction_enabled);
+                    if (const auto pid = compaction_pid ? compaction_pid() : 0) monitor->set_selector_pid(pid);
+                    if (compaction_pending_tables) {
+                        if (const auto count = compaction_pending_tables()) monitor->set_pending_tables(*count);
+                    }
+                    for (const auto &entry : queries) {
+                        const auto &query = *entry.second;
+                        if (query.rewrite_files.empty()) continue;
+                        if (query.state == "queued") monitor->set_queued(monitor->queued() + 1);
+                        if (query.state == "running") monitor->set_running(monitor->running() + 1);
+                    }
+                }
                 std::vector<const Query *> live;for(const auto &entry:queries)live.push_back(entry.second.get());
                 std::sort(live.begin(),live.end(),[](auto a,auto b){return a->created_ms>b->created_ms;});
+                std::stable_partition(live.begin(),live.end(),[](const Query *query) {
+                    return !query->rewrite_files.empty() && (query->state=="queued" || query->state=="running");
+                });
                 if(live.size()>16)live.resize(16);
                 response.observations.set_observed_at_ms(now_ms());
                 for(const auto *q:live) {
@@ -867,6 +896,12 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                     *response.observations.add_queries()=it->observation;
                     descriptions.push_back(it->plan);
                 }
+            }
+            if (response.observations.has_compaction()) {
+                const auto [reserved,limit] = registry.maintenance_slots(options.automatic_rewrite_percent);
+                auto *monitor = response.observations.mutable_compaction();
+                monitor->set_reserved_slots(reserved);
+                monitor->set_slot_limit(limit);
             }
             // Advisory files may disappear during release. They never retain a
             // Query or hold up admission/cancellation under the registry lock.
@@ -2011,6 +2046,15 @@ ClusterQueryService::ClusterQueryService(Endpoint bind,std::string advertise,fs:
     : impl_(std::make_unique<Impl>(bind,std::move(advertise),std::move(root),std::move(options),lease_ms,std::move(plan_resolver),consumption,std::move(read_context),std::move(catalog_sources),std::move(write_resolver),std::move(native_describe),std::move(schema_resolver),std::move(write_receipt),std::move(job_plan_resolver))) {}
 ClusterQueryService::~ClusterQueryService()=default;
 Endpoint ClusterQueryService::endpoint() const { return impl_->server->endpoint(); }
+void ClusterQueryService::configure_compaction_monitor(std::string mode, bool enabled,
+                                                       std::function<uint64_t()> selector_pid,
+                                                       std::function<std::optional<uint64_t>()> pending_tables) {
+    std::lock_guard<std::mutex> guard(impl_->mutex);
+    impl_->compaction_mode = std::move(mode);
+    impl_->compaction_enabled = enabled;
+    impl_->compaction_pid = std::move(selector_pid);
+    impl_->compaction_pending_tables = std::move(pending_tables);
+}
 bool ClusterQueryService::maintenance_available() {
     return impl_->registry.maintenance_available(impl_->options.automatic_rewrite_percent);
 }

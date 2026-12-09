@@ -9,6 +9,7 @@
 #include "lemo/worker/client.hpp"
 #include "lemo/worker/registration.hpp"
 #include "cluster.hpp"
+#include "compaction_process.hpp"
 #include "lemo/cli/fixed_sources.hpp"
 #include "lemo/worker/server.hpp"
 #include "lemo/master/query_service.hpp"
@@ -30,6 +31,9 @@
 #include "lemo/storage/immutable_file.hpp"
 #include "lemo/storage/storage.hpp"
 #include <algorithm>
+#include <atomic>
+#include <iterator>
+#include <tuple>
 #include <condition_variable>
 #include <random>
 #include <charconv>
@@ -123,9 +127,10 @@ void download(const lemo::Endpoint &coordinator,const Status &s,const fs::path &
 bool run_cluster_cli(int argc,char **argv) {
     if (argc<2) return false;
     const std::string command=argv[1];
-    if (command=="master") {
+    const bool compaction_child = command == "compaction";
+    if (command=="master" || compaction_child) {
         (void)lemo::query_result_storage_root();
-        require(argc>=6 && (argc-4)%2==0,"master HOST:PORT ROOT --master-shared-table NAME=FILE | --master-object-table NAME=URI | --master-catalog-table NAME=TABLE | --master-internal-table NAME=TABLE --master-legacy-catalog-endpoint ENDPOINT --master-internal-warehouse-directory ROOT [--master-frontend-role ROLE] [--master-managed-namespace PG_SCHEMA=CATALOG.NAMESPACE] [--query-join-strategy auto|shuffle|broadcast-right] [--query-exchange-reuse-enabled on|off] [--query-hash-partition-reuse-enabled on|off] [--query-auto-broadcast-enabled on|off] [--query-broadcast-threshold-bytes N] [--query-non-equi-broadcast-max-rows N] [--query-aqe-enabled on|off] [--query-aqe-rule NAME=on|off] [--query-aqe-non-equi-target-pairs N] [--query-dpp-reuse-broadcast-only on|off] [--query-result-retain-concurrency 1..4] [--task-result-metadata-enabled on|off] [--task-definition-reuse-enabled on|off] [--task-broadcast-metadata-reuse-enabled on|off] [--master-auto-rewrite-enabled on|off] [--master-auto-rewrite-target SOURCE,PRINCIPAL] [--master-auto-rewrite-resource-percent N] [--master-auto-rewrite-target-bytes N] [--master-auto-rewrite-bytes-per-second N] [--master-auto-rewrite-min-files N] [--master-auto-rewrite-interval-ms MS]");
+        require(argc>=6 && (argc-4)%2==0,"master HOST:PORT ROOT --master-shared-table NAME=FILE | --master-object-table NAME=URI | --master-catalog-table NAME=TABLE | --master-internal-table NAME=TABLE --master-legacy-catalog-endpoint ENDPOINT --master-internal-warehouse-directory ROOT [--master-frontend-role ROLE] [--master-managed-namespace PG_SCHEMA=CATALOG.NAMESPACE] [--query-join-strategy auto|shuffle|broadcast-right] [--query-exchange-reuse-enabled on|off] [--query-hash-partition-reuse-enabled on|off] [--query-auto-broadcast-enabled on|off] [--query-broadcast-threshold-bytes N] [--query-non-equi-broadcast-max-rows N] [--query-aqe-enabled on|off] [--query-aqe-rule NAME=on|off] [--query-aqe-non-equi-target-pairs N] [--query-dpp-reuse-broadcast-only on|off] [--query-result-retain-concurrency 1..4] [--task-result-metadata-enabled on|off] [--task-definition-reuse-enabled on|off] [--task-broadcast-metadata-reuse-enabled on|off] [--master-auto-rewrite-mode independent|embedded] [--master-auto-rewrite-enabled on|off] [--master-auto-rewrite-target SOURCE,PRINCIPAL] [--master-auto-rewrite-resource-percent N] [--master-auto-rewrite-target-bytes N] [--master-auto-rewrite-bytes-per-second N] [--master-auto-rewrite-min-files N] [--master-auto-rewrite-interval-ms MS]");
         const auto bind=bind_endpoint(argv[2]);std::string advertise=bind.host;
         lemo::NetworkOptions execution_options;int member_lease_ms=60000;
         lemo::NativeOptimizerOptions native_optimizer;
@@ -141,6 +146,7 @@ bool run_cluster_cli(int argc,char **argv) {
         std::set<std::string> internal_tables;fs::path internal_warehouse;
         fs::path extensions=".deps/duckdb_extensions";lemo::QueryConsumptionOptions consumption;std::set<std::string> roles;
         lemo::MetadataMaintenanceOptions auto_rewrite;
+        bool embedded_rewrite = false;
         ParameterSpellings spellings("master");
         for(int i=4;i<argc;i+=2) {
             const std::string option=spellings.parse(argv[i]);
@@ -154,6 +160,9 @@ bool run_cluster_cli(int argc,char **argv) {
             else if (option == "--auto-rewrite-enabled") {
                 require(value == "on" || value == "off","--auto-rewrite-enabled requires on|off");
                 auto_rewrite.enabled = value == "on";
+            } else if (option == "--auto-rewrite-mode") {
+                require(value == "independent" || value == "embedded", "automatic rewrite mode requires independent|embedded");
+                embedded_rewrite = value == "embedded";
             } else if (option == "--auto-rewrite") {
                 const auto first = value.find(',');
                 const auto last = value.rfind(',');
@@ -327,25 +336,7 @@ bool run_cluster_cli(int argc,char **argv) {
                     "--managed-iceberg-scan master requires the Avro extension");
         }
         require(internal_tables.empty() || iceberg_metadata || !internal_warehouse.empty(),"legacy internal tables require --catalog and --internal-warehouse");
-        std::shared_ptr<lemo::InternalTransactionCleanup> transaction_cleanup;
-        if (!internal_tables.empty() && !iceberg_metadata) transaction_cleanup = std::make_shared<lemo::InternalTransactionCleanup>(*catalog_endpoint, internal_warehouse);
-        const auto metadata_writes = fs::absolute(fs::path(argv[3]) / "metadata-writes").lexically_normal();
-        for(auto &entry:tables)entry.second=lemo::discover_shared_parquet_table(entry.second.files,entry.first);
-        for(const auto &entry:object_tables) {
-            const auto &uris=entry.second;
-            const bool s3=uris.front().rfind("s3://",0)==0;
-            for(const auto &uri:uris)require((uri.rfind("s3://",0)==0)==s3,"mixed storage schemes within object table");
-            std::unique_ptr<lemo::FileIO> io;
-            if(s3)io=std::make_unique<lemo::S3FileIO>();
-            else {
-                const auto env=[](const char *key){const auto value=lemo::get_environment(key);return std::string(value?value:"");};
-                io=std::make_unique<lemo::HdfsFileIO>(env("LEMO_STORAGE_HDFS_WEB_ENDPOINT"),env("LEMO_STORAGE_HDFS_AUTHORITY"),env("LEMO_STORAGE_HDFS_USER"));
-            }
-            tables.emplace(entry.first,lemo::discover_object_parquet_table(uris,*io,10000,entry.first));
-        }
         const auto authorize=[roles](const std::string &principal){require(roles.count(principal),"frontend role not authorized");};
-        std::shared_ptr<lemo::MetadataReadManager> read_manager;
-        if(iceberg_metadata)read_manager=std::make_shared<lemo::MetadataReadManager>(*catalog_endpoint,fs::path(argv[3])/"metadata-reads");
         require(managed_namespaces.empty() || (iceberg_metadata && catalog_endpoint),"managed namespaces require --metadata");
         const auto managed_target=[managed_namespaces](const std::string &source)->std::optional<std::string> {
             if(source.rfind("managed:",0)!=0)return std::nullopt;
@@ -363,7 +354,7 @@ bool run_cluster_cli(int argc,char **argv) {
             if(!internal_tables.count(source))throw lemo::ClusterQueryError("0A000","target is not a registered internal table");
             return lemo::resolve_metadata_table(catalog_tables.at(source));
         };
-        lemo::MetadataMaintenanceService::Targets registered_rewrite_tables;
+        lemo::MetadataRewriteSelector::Targets registered_rewrite_tables;
         if (iceberg_metadata) {
             if (auto_rewrite.source.empty()) {
                 auto_rewrite.principal = *roles.begin();
@@ -377,32 +368,108 @@ bool run_cluster_cli(int argc,char **argv) {
             require(auto_rewrite.source.empty(),"automatic rewrite requires --metadata");
         }
         const bool discover_rewrite_namespaces = auto_rewrite.source.empty();
-        const auto discover_rewrites =
-            [registered_rewrite_tables, managed_namespaces, discover_rewrite_namespaces](lemo::MetadataClient &metadata) {
-            auto targets = registered_rewrite_tables;
-            if (discover_rewrite_namespaces) {
-                for (const auto &mapping : managed_namespaces) {
-                    const auto &name = mapping.second;
-                    const auto separator = name.find('.');
-                    try {
-                        for (auto &table : metadata.list_tables(name.substr(0,separator),name.substr(separator+1),5000)) {
-                            if (table.name.size() < 64 && !table.name.empty() &&
-                                table.name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") == table.name.npos) {
-                                auto source = "managed:"+mapping.first+":"+table.name;
-                                targets.emplace(std::move(source),std::move(table));
-                            }
-                        }
-                    } catch (const lemo::MetadataError &error) {
-                        if (error.code != lemo::MetadataErrorCode::NotFound) lemo::capture_log([&] {
-                            lemo::LogRecord record("master","auto_rewrite","WARN","auto_rewrite_discovery_failed");
-                            record.field("namespace",name).field("message",error.what());
-                            lemo::emit_log(std::clog,std::move(record));
-                        });
+        const lemo::MetadataRewriteSelector::Discover discover_rewrites =
+            [registered_rewrite_tables, managed_namespaces, discover_rewrite_namespaces,
+             index = size_t{0}](lemo::MetadataClient &metadata) mutable
+                -> std::optional<lemo::MetadataRewriteSelector::Targets> {
+            if (index == 0) {
+                ++index;
+                return registered_rewrite_tables;
+            }
+            if (!discover_rewrite_namespaces || index > managed_namespaces.size()) {
+                index = 0;
+                return std::nullopt;
+            }
+            const auto &[alias,name] = *std::next(managed_namespaces.begin(),index++ - 1);
+            const auto separator = name.find('.');
+            lemo::MetadataRewriteSelector::Targets targets;
+            try {
+                for (auto &table : metadata.list_tables(name.substr(0,separator),name.substr(separator+1),5000)) {
+                    if (table.name.size() < 64 && !table.name.empty() &&
+                        table.name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") == std::string::npos) {
+                        auto source = "managed:" + alias + ":" + table.name;
+                        targets.emplace(std::move(source),std::move(table));
                     }
                 }
+            } catch (const lemo::MetadataError &error) {
+                if (error.code != lemo::MetadataErrorCode::NotFound) lemo::capture_log([&] {
+                    lemo::LogRecord record("master","auto_rewrite","WARN","auto_rewrite_discovery_failed");
+                    record.field("namespace",name).field("message",error.what());
+                    lemo::emit_log(std::clog,std::move(record));
+                });
             }
             return targets;
         };
+        std::map<std::pair<std::string,std::string>,std::string> rewrite_scopes;
+        std::map<std::tuple<std::string,std::string,std::string>,std::string> rewrite_sources;
+        for (const auto &[source,table] : registered_rewrite_tables) {
+            rewrite_scopes.try_emplace({table.catalog,table.ns},"");
+            rewrite_sources.try_emplace(std::make_tuple(table.catalog,table.ns,table.name),source);
+        }
+        if (discover_rewrite_namespaces) {
+            for (const auto &[alias,name] : managed_namespaces) {
+                const auto separator = name.find('.');
+                auto &prefix = rewrite_scopes[{name.substr(0,separator),name.substr(separator+1)}];
+                if (prefix.empty()) prefix = "managed:" + alias + ":";
+            }
+        }
+        std::vector<lemo::MetadataTable> compaction_count_scopes;
+        for (const auto &[scope,prefix] : rewrite_scopes)
+            if (!prefix.empty()) compaction_count_scopes.push_back({scope.first,scope.second,""});
+        for (const auto &[table,source] : rewrite_sources) {
+            const auto &[catalog,ns,name] = table;
+            if (rewrite_scopes.at({catalog,ns}).empty() || name.size() >= 64 ||
+                name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") != std::string::npos)
+                compaction_count_scopes.push_back({catalog,ns,name});
+        }
+        const lemo::MetadataRewriteSelector::NextCheck next_rewrite_check =
+            [scopes = std::move(rewrite_scopes), sources = std::move(rewrite_sources),
+             cursors = std::map<std::pair<std::string,std::string>,std::string>{},
+             index = size_t{0}](lemo::MetadataClient &metadata) mutable
+                -> std::optional<std::pair<std::string,lemo::MetadataDataRewriteCheck>> {
+            if (scopes.empty()) return std::nullopt;
+            auto scope = std::next(scopes.begin(),index);
+            index = (index + 1) % scopes.size();
+            auto &after = cursors[scope->first];
+            const auto &[catalog, ns] = scope->first;
+            auto checks = metadata.list_data_rewrite_checks(catalog,ns,after,128);
+            for (auto &check : checks) {
+                after = check.table.name;
+                const auto registered = sources.find({catalog,ns,check.table.name});
+                if (registered != sources.end()) return std::make_pair(registered->second,std::move(check));
+                if (!scope->second.empty() && check.table.name.size() < 64 &&
+                    check.table.name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") == std::string::npos)
+                    return std::make_pair(scope->second + check.table.name,std::move(check));
+            }
+            if (checks.size() < 128) after.clear();
+            return std::nullopt;
+        };
+        if (compaction_child) {
+            require(iceberg_metadata && auto_rewrite.enabled && !embedded_rewrite,
+                    "compaction requires Master independent mode with managed metadata");
+            lemo::MetadataRewriteSelector selector(auto_rewrite,discover_rewrites,next_rewrite_check,
+                *catalog_endpoint,argv[3]);
+            lemo::compaction_process::serve(selector);
+            return true;
+        }
+        std::shared_ptr<lemo::InternalTransactionCleanup> transaction_cleanup;
+        if (!internal_tables.empty() && !iceberg_metadata) transaction_cleanup = std::make_shared<lemo::InternalTransactionCleanup>(*catalog_endpoint, internal_warehouse);
+        const auto metadata_writes = fs::absolute(fs::path(argv[3]) / "metadata-writes").lexically_normal();
+        for(auto &entry:tables)entry.second=lemo::discover_shared_parquet_table(entry.second.files,entry.first);
+        for(const auto &entry:object_tables) {
+            const auto &uris=entry.second;
+            const bool s3=uris.front().rfind("s3://",0)==0;
+            for(const auto &uri:uris)require((uri.rfind("s3://",0)==0)==s3,"mixed storage schemes within object table");
+            std::unique_ptr<lemo::FileIO> io;
+            if(s3)io=std::make_unique<lemo::S3FileIO>();
+            else {
+                const auto env=[](const char *key){const auto value=lemo::get_environment(key);return std::string(value?value:"");};
+                io=std::make_unique<lemo::HdfsFileIO>(env("LEMO_STORAGE_HDFS_WEB_ENDPOINT"),env("LEMO_STORAGE_HDFS_AUTHORITY"),env("LEMO_STORAGE_HDFS_USER"));
+            }
+            tables.emplace(entry.first,lemo::discover_object_parquet_table(uris,*io,10000,entry.first));
+        }
+        std::shared_ptr<lemo::MetadataReadManager> read_manager;
+        if(iceberg_metadata)read_manager=std::make_shared<lemo::MetadataReadManager>(*catalog_endpoint,fs::path(argv[3])/"metadata-reads");
         const lemo::FixedSourceResolver resolve(tables, catalog_tables, catalog_endpoint, extensions,
             iceberg_metadata, internal_tables, managed_target);
         std::vector<lemo::ClusterCatalogSource> source_catalogs;
@@ -450,9 +517,50 @@ bool run_cluster_cli(int argc,char **argv) {
             service.watch_query_drain(worker,query,std::move(closed));
         });
         std::optional<lemo::MetadataMaintenanceService> rewrite_scheduler;
-        if (iceberg_metadata)
-            rewrite_scheduler.emplace(std::move(auto_rewrite),discover_rewrites,internal_target,
-                *catalog_endpoint,service,argv[3],read_manager);
+        if (iceberg_metadata) {
+            const bool observe_rewrite = !registered_rewrite_tables.empty() || !managed_namespaces.empty();
+            const auto pending = std::make_shared<std::atomic<uint64_t>>(UINT64_MAX);
+            const auto pending_tables = [pending]() -> std::optional<uint64_t> {
+                const auto count = pending->load();
+                if (count == UINT64_MAX) return std::nullopt;
+                return count;
+            };
+            lemo::MetadataMaintenanceService::Sample sample;
+            if (observe_rewrite) {
+                sample = [pending,scopes = std::move(compaction_count_scopes), next = std::chrono::steady_clock::time_point{}]
+                    (lemo::MetadataClient &metadata) mutable {
+                    const auto now = std::chrono::steady_clock::now();
+                    if (now < next) return;
+                    next = now + std::chrono::seconds(15);
+                    try {
+                        pending->store(metadata.count_data_rewrite_checks(scopes));
+                    } catch (const lemo::MetadataError &) {
+                        pending->store(UINT64_MAX);
+                    }
+                };
+            }
+            lemo::MetadataMaintenanceService::Select select;
+            if (embedded_rewrite) {
+                if (observe_rewrite) service.configure_compaction_monitor("embedded",auto_rewrite.enabled,{},pending_tables);
+                const auto selector = std::make_shared<lemo::MetadataRewriteSelector>(
+                    auto_rewrite,discover_rewrites,next_rewrite_check,*catalog_endpoint,argv[3]);
+                select = [selector] { return selector->select(); };
+            } else {
+                const auto child = std::make_shared<lemo::compaction_process::Child>(argc,argv);
+                if (observe_rewrite) service.configure_compaction_monitor("independent",auto_rewrite.enabled,
+                    [selector = std::weak_ptr<lemo::compaction_process::Child>(child)] {
+                        const auto process = selector.lock();
+                        return process ? process->observed_pid() : uint64_t{0};
+                    },pending_tables);
+                select = [child] { return child->select(); };
+                sample = [child,count_sample = std::move(sample)](lemo::MetadataClient &metadata) {
+                    child->reap_exited();
+                    if (count_sample) count_sample(metadata);
+                };
+            }
+            rewrite_scheduler.emplace(std::move(auto_rewrite),std::move(select),internal_target,
+                std::move(sample),*catalog_endpoint,service,argv[3],read_manager);
+        }
         lemo::write_log_line(std::cout,"coordinator="+service.endpoint().str(),true);
         wait_for_stop(); return true;
     }

@@ -28,5 +28,21 @@ message CloseResultRequest { string request_id = 1; string cursor_id = 2; }
 message DiagnosticResponse { string text = 1; }
 message SourceMapping { string source = 1; string endpoint = 2; string table = 3; }
 message SourcesResponse { repeated SourceMapping sources = 1; }
-message QueryObservation { string id = 1; string state = 2; string phase = 3; uint64 created_ms = 4; uint64 started_ms = 5; uint64 finished_ms = 6; string detail = 7; string execution_plan = 8; string events = 9; reserved 10; reserved "coordinator_timings"; string stage_statistics = 11; reserved 12; reserved "task_timings"; }
-message ObservationsResponse { uint64 observed_at_ms = 1; repeated QueryObservation queries = 2; }
+message QueryObservation { string id = 1; string state = 2; string phase = 3; uint64 created_ms = 4; uint64 started_ms = 5; uint64 finished_ms = 6; string detail = 7; string execution_plan = 8; string events = 9; reserved 10; reserved "coordinator_timings"; string stage_statistics = 11; reserved 12; reserved "task_timings"; CompactionObservation compaction = 13; }
+message CompactionObservation {
+  bool automatic = 1;
+  string source = 2;
+  string operation_id = 3;
+  uint32 input_files = 4;
+}
+message CompactionMonitor {
+  string mode = 1;
+  bool enabled = 2;
+  optional uint64 selector_pid = 3;
+  uint32 queued = 4;
+  uint32 running = 5;
+  uint64 reserved_slots = 6;
+  uint64 slot_limit = 7;
+  optional uint64 pending_tables = 8;
+}
+message ObservationsResponse { uint64 observed_at_ms = 1; repeated QueryObservation queries = 2; CompactionMonitor compaction = 3; }

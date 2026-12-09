@@ -59,7 +59,7 @@ class Console:
         self.retiring={};self.downloads=0
         self.started=time.time();self.closed=threading.Event();self.lock=threading.RLock()
         self.jobs={};self.query_threads=[];self.cancels={};self.gate=threading.Semaphore(2)
-        self.workers=[];self.services=[];self.catalogs=[];self.mappings=[];self.executions=[];self.source_catalogs=[]
+        self.workers=[];self.services=[];self.catalogs=[];self.mappings=[];self.executions=[];self.source_catalogs=[];self.compaction=None
         self.pg_settings={};self.pg_auth_rules=[];self.catalog_settings=[]
         self.errors={};self.sampler=threading.Thread(target=self._sample_loop,daemon=True)
         self.sampler.start()
@@ -114,7 +114,8 @@ class Console:
             except Exception as error:worker['pid_error']=str(error)[:256]
         if not self.opts.deployment_info:
             with ThreadPoolExecutor(max_workers=8) as pool:list(pool.map(sample_pid,workers))
-        return workers,observations(self.master),source_catalogs(self.master) if self.catalog else []
+        executions,compaction=observations(self.master,include_monitor=True)
+        return workers,executions,source_catalogs(self.master) if self.catalog else [],compaction
 
     def _sample(self):
         services=[];errors={}
@@ -139,13 +140,18 @@ class Console:
                             self.mappings=value['mappings'];self.pg_settings=value['settings'];self.pg_auth_rules=value['auth_rules']
                             endpoint=value['endpoint']
                         elif role=='catalog':self.catalog_settings,self.catalogs=value
-                        else:self.workers,self.executions,self.source_catalogs=value
+                        else:self.workers,self.executions,self.source_catalogs,self.compaction=value
+                    if role=='master' and value[3] and value[3]['mode']=='independent':
+                        monitor=value[3]
+                        services.append({'role':'compaction','endpoint':endpoint,'pid':monitor['pid'],
+                                         'state':'已禁用' if not monitor['enabled'] else ('已启动' if monitor['pid'] else '未启动')})
                     services.append({**service,'endpoint':endpoint,'state':'在线','pid':pid,'detail':'只读服务接口校验','sampled_at':time.time()})
                 except Exception as error:
                     errors[role]=str(error)
                     services.append({**service,'endpoint':endpoint,'state':'不可达 / 探测失败','pid':None,'detail':str(error)[:256],'sampled_at':time.time()})
                     if role=='master':
                         with self.lock:
+                            self.compaction=None
                             self.workers=[{**w,'online':False,'stale':True,'pid':None} for w in self.workers]
         with self.lock:self.services=services;self.errors=errors
 
@@ -215,7 +221,7 @@ class Console:
                     'worker_count':len(self.workers),'started_at':self.started,'services':list(self.services),
                     'processes':[],'queries':[self.summary(j) for j in reversed(list(self.jobs.values()))
                                  if j.get('_deadline',float('inf'))>time.monotonic()],
-                    'executions':executions,'errors':{**self.errors,**({'cleanup':self.cleanup_error} if self.cleanup_error else {})},
+                    'executions':executions,'compaction':self.compaction,'errors':{**self.errors,**({'cleanup':self.cleanup_error} if self.cleanup_error else {})},
                     'resident':True,'history_limit':16,'result_retention_seconds':self.retention_seconds}
 
     def resolve_table(self,request):
@@ -332,7 +338,14 @@ class Console:
         own=next((j for j in self.jobs.values() if j.get('execution_id')==q['id'] and
                   j.get('_deadline',float('inf'))>time.monotonic()),None)
         if own:own['execution_id']=q['id']
-        return {**q,'mode':'execute','sql':own['sql'] if own else '外部 frontend 查询（SQL 文本未采集）',
+        compaction=q.get('compaction')
+        if own:
+            sql=own['sql']
+        elif compaction:
+            sql=f"重写 {compaction['source']} 的 {compaction['input_files']} 个数据文件"
+        else:
+            sql='外部 frontend 查询（SQL 文本未采集）'
+        return {**q,'mode':'execute','sql':sql,
                 'sql_query_id':own['id'] if own else None,'frontend':'pg','partitions':own['partitions'] if own else None,
                 'plan_origin':'execution',**plan_summary(q['plan']),'stages':parse_plan(q['plan']),'attempts':attempts(q['events'],q.get('observed_at')),
                 'logs':q['events'],'result':None,'binding':None,'observation_note':'最近 16 个释放查询；计划与事件各最多 32 KiB，可能截断'}

@@ -39,6 +39,7 @@ public:
     void drain(const std::string &id, bool enabled);
     std::vector<ClusterMember> members();
     bool maintenance_available(uint32_t percent);
+    std::pair<uint64_t,uint64_t> maintenance_slots(uint32_t percent);
     SchedulingHooks scheduling(std::optional<uint32_t> maintenance_percent = std::nullopt);
     std::string describe();
     void watch_query_drain(const SchedulingWorker &, const std::string &, std::function<void()>);
@@ -112,6 +113,7 @@ private:
     Record *find_locked(const SchedulingWorker &worker);
     static uint32_t occupied(const Record &record);
     bool maintenance_available_locked(uint32_t percent) const;
+    std::pair<uint64_t,uint64_t> maintenance_slots_locked(uint32_t percent) const;
     bool reserve(const SchedulingWorker &, const TaskIdentity &, std::optional<uint32_t> maintenance_percent);
     void update_inventory(Record &, WorkerInventory);
     void erase_reservation(Record &, const std::string &);

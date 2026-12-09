@@ -27,12 +27,13 @@ function setView(view) {
   if (view==='workbench' && state?.frontend_ready===false) view='resources';
   if (view==='tables' && state?.catalog_configured===false) view='resources';
   activeView=view;
-  const titles={tables:['表','查看数据结构、固定快照与 Location。'],execution:['执行','从 Stage 到 Task / Attempt，定位计算分配与失败。'],workbench:['SQL 工作台','从一条 SQL 开始，观察计划如何成为真实的分布式执行。'],history:['执行历史','回看本次会话的 SQL、结果与每一次执行。'],resources:['集群资源','观察 Worker 的执行槽位、配置预算和实测资源。'],configuration:['配置','查看各角色的连接参数与 Worker 生效资源。']};
-  ['workbench','tables','execution','resources','configuration'].forEach(v=>$(v+'-view').hidden=v!==view);
+  const titles={tables:['表','查看数据结构、固定快照与 Location。'],execution:['执行','从 Stage 到 Task / Attempt，定位计算分配与失败。'],workbench:['SQL 工作台','从一条 SQL 开始，观察计划如何成为真实的分布式执行。'],history:['执行历史','回看本次会话的 SQL、结果与每一次执行。'],resources:['集群资源','观察 Worker 的执行槽位、配置预算和实测资源。'],monitoring:['监控','查看后台任务的状态与资源。'],configuration:['配置','查看各角色的连接参数与 Worker 生效资源。']};
+  ['workbench','tables','execution','resources','monitoring','configuration'].forEach(v=>$(v+'-view').hidden=v!==view);
   document.querySelectorAll('[data-view]').forEach(b=>b.classList.toggle('active',b.dataset.view===view));
   $('page-title').textContent=titles[view][0];$('breadcrumb-title').textContent=titles[view][0];$('page-subtitle').textContent=titles[view][1];
   if(view==='tables')renderTables();
   if(view==='execution')renderExecutions();
+  if(view==='monitoring')renderMonitoring();
   if(view==='configuration')renderConfiguration();
   $('metrics').hidden=view!=='resources';
 }
@@ -235,7 +236,7 @@ async function poll() {
     updateNavigation(firstSnapshot);
     if(selected&&selected===selectedAtPollStart&&!state.queries.some(q=>q.id===selected)){selected=null;detail=null;lastDetail='';renderDetail();notify('查询记录已过期，结果已停止保留。');}
     if(connectionLost){notify('');connectionLost=false;}
-    renderSchema();renderMetrics();renderWorkers();renderHistory();renderExecutions();renderRoles();
+    renderSchema();renderMetrics();renderWorkers();renderHistory();renderExecutions();renderRoles();renderMonitoring();
     if(activeView==='tables')renderTables();
     if(activeView==='configuration')renderConfiguration();
     if(inspectedExecution){const id=inspectedExecution,version=executionVersion;const q=await api('/api/executions/'+id);if(id===inspectedExecution&&version===executionVersion){executionDetail=q;renderExecution();}}
@@ -290,7 +291,8 @@ function roleGroups() {
     ['协议层',[...protocols]],
     ['元信息',[[null,services.filter(s=>s.role==='catalog')]]],
     ['计算节点',[['Master',services.filter(s=>s.role==='master')],
-      ['Worker',state.workers.map(w=>({...w,role:'worker',state:workerState(w)}))]]],
+      ['Worker',state.workers.map(w=>({...w,role:'worker',state:workerState(w)}))],
+      ...services.some(s=>s.role==='compaction')?[['Compaction Service',services.filter(s=>s.role==='compaction')]]:[]]],
   ];
 }
 function renderRoleGroups(renderInstances) {
@@ -417,10 +419,24 @@ function renderLayout(binding) {
   }).join('');
   return `<h3>分区与分桶规则</h3><div class="binding-heading"><strong>${h(layoutName)}</strong><span>当前 Spec ${layout.default_spec_id}</span></div>${specs}`;
 }
+function compactionLabel(q) {
+  return q.compaction?.automatic ? '自动合并' : '手动合并';
+}
+function renderMonitoring() {
+  if (!state) return;
+  const jobs=(state.executions || []).filter(q=>q.compaction && ['queued','running'].includes(q.status));
+  const monitor=state.compaction;
+  const summary=monitor?`<div class="query-meta"><span>待检查表 ${h(monitor.pending_tables ?? '未采集')}</span><span>等待派发 ${h(monitor.queued)}</span><span>运行中 ${h(monitor.running)}</span><span>后台槽位 ${h(monitor.reserved_slots)} / ${h(monitor.slot_limit)}</span></div>`:'';
+  const omitted=monitor && monitor.queued+monitor.running>jobs.length
+    ? '<p class="coverage-note">部分在途合并超出近期执行记录窗口。</p>' : '';
+  $('compaction-monitor').innerHTML=summary+omitted+(jobs.length
+    ? `<div class="table-wrap"><table><thead><tr><th>目标表</th><th>触发</th><th>状态</th><th>阶段</th><th>耗时</th></tr></thead><tbody>${jobs.map(q=>`<tr><td><button class="text-button" data-execution="${h(q.id)}">${h(q.compaction.source)}</button></td><td>${compactionLabel(q)}</td><td>${badge(q.status)}</td><td>${h(q.phase || '—')}</td><td>${duration(elapsed(q))}</td></tr>`).join('')}</tbody></table></div>`
+    : queryEmpty('近期执行中没有在途合并',''));
+}
 function renderExecutions() {
   if(!state)return;
   const jobs=state.executions || [];
-  $('execution-list').innerHTML=jobs.length?`<div class="table-wrap"><table><thead><tr><th>查询</th><th>SQL</th><th>状态</th><th>master 运行耗时</th></tr></thead><tbody>${jobs.map(q=>`<tr><td><button class="text-button" data-execution="${h(q.id)}">${h(q.id.slice(0,8))}</button></td><td>${h(q.sql)}</td><td>${badge(q.status)}</td><td>${duration(elapsed(q))}</td></tr>`).join('')}</tbody></table></div>`:queryEmpty('暂无计算执行','在 SQL 页面执行查询后查看。EXPLAIN 不产生任务。');
+  $('execution-list').innerHTML=jobs.length?`<div class="table-wrap"><table><thead><tr><th>查询</th><th>SQL</th><th>状态</th><th>master 运行耗时</th></tr></thead><tbody>${jobs.map(q=>`<tr><td><button class="text-button" data-execution="${h(q.id)}">${h(q.id.slice(0,8))}</button></td><td>${q.compaction?`<strong>${compactionLabel(q)}</strong> · `:''}${h(q.sql)}</td><td>${badge(q.status)}</td><td>${duration(elapsed(q))}</td></tr>`).join('')}</tbody></table></div>`:queryEmpty('暂无计算执行','在 SQL 页面执行查询后查看。EXPLAIN 不产生任务。');
   if(!inspectedExecution)$('execution-info').innerHTML=queryEmpty('选择一次执行','查看 Stage、Task 与 Worker 分配。');
 }
 async function inspectExecution(id) {
@@ -429,10 +445,11 @@ async function inspectExecution(id) {
 }
 function renderExecution() {
   const q=executionDetail;if(!q)return;
+  const rewrite=q.compaction?`<div class="query-meta"><strong>${compactionLabel(q)}</strong><span>${h(q.sql)}</span><code>${h(q.compaction.operation_id)}</code></div>`:'';
   const tasks=new Set(q.attempts.map(a=>a.identity.replace(/-attempt-\d+$/,'')));
   const selectedTasks=new Set(q.attempts.filter(a=>a.state==='selected').map(a=>a.identity.replace(/-attempt-\d+$/,'')));
   const planned=q.planned_tasks ?? (q.stages.some(s=>s.tasks==null)?'未知':q.stages.reduce((n,s)=>n+s.tasks,0));
-  $('execution-info').innerHTML=`<div class="query-meta"><code>${h(q.id)}</code>${badge(q.status)}<span>${selectedTasks.size} / ${planned} Task 已选中输出 · ${q.attempts.length} Attempt · ${q.attempts.length-tasks.size} 次额外尝试</span></div>${renderPlan(q)}<h3 class="section-heading">Stage / Task / Attempt</h3>${q.stages.map(s=>`<details class="task-stage" open><summary>Stage ${s.id} · ${h(s.operation)} · ${s.tasks ?? '未知'} Task · 上游 ${s.parents.length?h(s.parents.join(', ')):'无'}</summary><div class="table-wrap"><table><thead><tr><th>Task</th><th>Attempt / 执行轮次</th><th>Worker 地址</th><th>开始</th><th>结束 / 截止</th><th>总耗时 / 来源</th><th>最后状态</th><th>说明</th></tr></thead><tbody>${q.attempts.filter(a=>a.identity.startsWith('stage-'+s.id+'-')).map(a=>`<tr><td>${h(a.identity.match(/task-(\d+)/)?.[1])}</td><td>${h(a.identity.match(/attempt-(\d+)/)?.[1])} / ${h(a.stage_round ?? '未知')}</td><td>${h(a.worker)}</td><td>${a.started_at?taskClock(a.started_at):'—'}</td><td>${a.finished_at?taskClock(a.finished_at):'—'}</td><td>${duration(a.elapsed_seconds)}${a.started_at&&!a.finished_at?' · 进行中':''}<small>${a.clock_source==='master'?'Master 观测':'未采集'}</small></td><td>${h(a.state)}</td><td>${h(a.detail || '—')}</td></tr>`).join('') || '<tr><td colspan="8">尚无 Attempt 记录</td></tr>'}</tbody></table></div></details>`).join('')}<p class="coverage-note">Master 观测含准入后排队、执行与通信，不能等同于 Worker 内部执行时间；失联时的截止不代表远端进程已停止。旧记录缺少计时则显示未采集。</p><p class="coverage-note">${h(q.observation_note || '')}</p><details class="raw-plan"><summary>执行日志</summary>${renderLogs(q)}</details>`;
+  $('execution-info').innerHTML=`${rewrite}<div class="query-meta"><code>${h(q.id)}</code>${badge(q.status)}<span>${selectedTasks.size} / ${planned} Task 已选中输出 · ${q.attempts.length} Attempt · ${q.attempts.length-tasks.size} 次额外尝试</span></div>${renderPlan(q)}<h3 class="section-heading">Stage / Task / Attempt</h3>${q.stages.map(s=>`<details class="task-stage" open><summary>Stage ${s.id} · ${h(s.operation)} · ${s.tasks ?? '未知'} Task · 上游 ${s.parents.length?h(s.parents.join(', ')):'无'}</summary><div class="table-wrap"><table><thead><tr><th>Task</th><th>Attempt / 执行轮次</th><th>Worker 地址</th><th>开始</th><th>结束 / 截止</th><th>总耗时 / 来源</th><th>最后状态</th><th>说明</th></tr></thead><tbody>${q.attempts.filter(a=>a.identity.startsWith('stage-'+s.id+'-')).map(a=>`<tr><td>${h(a.identity.match(/task-(\d+)/)?.[1])}</td><td>${h(a.identity.match(/attempt-(\d+)/)?.[1])} / ${h(a.stage_round ?? '未知')}</td><td>${h(a.worker)}</td><td>${a.started_at?taskClock(a.started_at):'—'}</td><td>${a.finished_at?taskClock(a.finished_at):'—'}</td><td>${duration(a.elapsed_seconds)}${a.started_at&&!a.finished_at?' · 进行中':''}<small>${a.clock_source==='master'?'Master 观测':'未采集'}</small></td><td>${h(a.state)}</td><td>${h(a.detail || '—')}</td></tr>`).join('') || '<tr><td colspan="8">尚无 Attempt 记录</td></tr>'}</tbody></table></div></details>`).join('')}<p class="coverage-note">Master 观测含准入后排队、执行与通信，不能等同于 Worker 内部执行时间；失联时的截止不代表远端进程已停止。旧记录缺少计时则显示未采集。</p><p class="coverage-note">${h(q.observation_note || '')}</p><details class="raw-plan"><summary>执行日志</summary>${renderLogs(q)}</details>`;
 }
 document.addEventListener('click',event=>{
   const table=event.target.closest('[data-inspect-table]');if(table)inspectTable(table.dataset.inspectTable);

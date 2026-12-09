@@ -3309,6 +3309,67 @@ struct Service::Impl : wire::Metadata::CallbackService {
             }
         });},RpcDispatch::Control);
     }
+    grpc::ServerUnaryReactor *CountDataRewriteChecks(grpc::CallbackServerContext *context,
+        const wire::MetadataDataRewriteCountRequest *request, wire::MetadataDataRewriteCount *response) override {
+        return rpc_server->dispatch(context,[this,request,response] {checked([&] {
+            require(request->ByteSizeLong() <= 65536 && request->scopes_size() <= 512,
+                    "invalid data rewrite count scope");
+            std::shared_lock catalog_guard(catalog_changes);
+            std::map<std::string,std::unique_ptr<SqliteStore>> stores;
+            uint64_t total = 0;
+            for (const auto &scope : request->scopes()) {
+                identifier(scope.catalog());
+                identifier(scope.ns());
+                if (!scope.name().empty()) identifier(scope.name());
+                auto &checks = stores[scope.catalog()];
+                if (!checks) {
+                    require(!router->external(scope.catalog()),"data rewrite counts require a managed internal catalog");
+                    const auto catalog = manager->get(scope.catalog());
+                    require(catalog.managed,"data rewrite counts require a managed internal catalog");
+                    checks = std::make_unique<SqliteStore>(database,catalog.id);
+                    take(checks->Initialize());
+                }
+                total += take(checks->count_data_rewrite_checks(scope.ns(),scope.name()));
+            }
+            response->set_tables(total);
+        });},RpcDispatch::Control);
+    }
+    grpc::ServerUnaryReactor *ListDataRewriteChecks(grpc::CallbackServerContext *context,
+        const wire::MetadataDataRewriteChecksRequest *request, wire::MetadataDataRewriteChecks *response) override {
+        return rpc_server->dispatch(context,[this,request,response] {checked([&] {
+            require(request->ByteSizeLong() <= 16384 && request->limit() >= 1 && request->limit() <= 128,
+                    "invalid data rewrite check page");
+            identifier(request->catalog());
+            identifier(request->ns());
+            if (!request->after().empty()) identifier(request->after());
+            std::shared_lock catalog_guard(catalog_changes);
+            require(!router->external(request->catalog()),
+                    "data rewrite checks require a managed internal catalog");
+            const auto catalog = manager->get(request->catalog());
+            require(catalog.managed,"data rewrite checks require a managed internal catalog");
+            SqliteStore checks(database,catalog.id);
+            take(checks.Initialize());
+            for (const auto &check : take(checks.data_rewrite_checks(request->ns(),request->after(),request->limit()))) {
+                auto *item = response->add_checks();
+                *item->mutable_table() = protobuf::to_wire(MetadataTable{request->catalog(),check.ns,check.table});
+                item->set_table_id(check.table_id);
+                item->set_metadata(check.base);
+            }
+        });},RpcDispatch::Control);
+    }
+    grpc::ServerUnaryReactor *FinishDataRewriteCheck(grpc::CallbackServerContext *context,
+        const wire::MetadataDataRewriteCheck *request, wire::Empty *) override {
+        return rpc_server->dispatch(context,[this,request] {checked([&] {
+            require(request->ByteSizeLong() <= 16384 && !request->table_id().empty() && !request->metadata().empty(),
+                    "invalid data rewrite check acknowledgement");
+            const auto table = protobuf::from_wire(request->table());
+            table_identifier(table);
+            std::shared_lock catalog_guard(catalog_changes);
+            require(!router->external(table.catalog) && manager->get(table.catalog).managed,
+                    "data rewrite checks require a managed internal catalog");
+            take(store(table)->finish_data_rewrite_check({request->table_id(),table.ns,table.name,request->metadata()}));
+        });},RpcDispatch::Control);
+    }
     grpc::ServerUnaryReactor *PreviewExpiration(grpc::CallbackServerContext *context,const wire::MetadataExpirationRequest *request,wire::MetadataExpirationPreview *response) override {
         return rpc_server->dispatch(context,[this,request,response] {checked([&] {
             std::shared_lock catalog_guard(catalog_changes);

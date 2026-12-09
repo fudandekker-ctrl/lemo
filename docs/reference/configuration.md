@@ -169,6 +169,7 @@ distributed-grouping-sets  closed-input-pushdown  distributed-topn  window-group
 | 旧名称（兼容别名） | 规范语义名（已接入） | 当前默认值／范围 | 含义 |
 |---|---|---|---|
 | `--auto-rewrite-enabled` | `master_auto_rewrite_enabled` | on/off；默认 on | 自动文件整理开关 |
+| `--auto-rewrite-mode` | `master_auto_rewrite_mode` | independent/embedded；默认 independent | 同机独立进程选表或 Master 内嵌选表 |
 | `--auto-rewrite` | `master_auto_rewrite_target` | 未指定；SOURCE,PRINCIPAL，仅一次 | 显式目标；旧 SOURCE,PARTITION,PRINCIPAL 形式仍解析 |
 | `--auto-rewrite-resource-percent` | `master_auto_rewrite_resource_percent` | 10；0..100 | 维护资源比例，0 不分配维护额度 |
 | `--auto-rewrite-target-bytes` | `master_auto_rewrite_target_bytes` | 67108864；4..67108864 | 目标文件字节数 |

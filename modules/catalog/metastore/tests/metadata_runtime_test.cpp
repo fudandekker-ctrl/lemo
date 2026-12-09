@@ -1574,6 +1574,16 @@ int main(int argc, char **argv) {
             check(c.list_tables("analytics", "sales").size() == 1, "list table");
             auto info = c.describe_table(t);
             table_id = info.table_id; metadata = info.metadata;
+            const auto checks = c.list_data_rewrite_checks("analytics", "sales", "", 1);
+            check(checks.size() == 1 && checks.front().table.name == t.name &&
+                  checks.front().table_id == table_id && checks.front().metadata == metadata,
+                  "pending rewrite check did not match the published head");
+            check(c.count_data_rewrite_checks({{"analytics","sales",""}}) == 1 &&
+                  c.count_data_rewrite_checks({t}) == 1, "scoped compaction pending count mismatch");
+            c.finish_data_rewrite_check(checks.front());
+            check(c.count_data_rewrite_checks({t}) == 0, "acknowledged check still counted");
+            check(c.list_data_rewrite_checks("analytics", "sales", "", 1).empty(),
+                  "acknowledged rewrite check remained queued");
             check(info.schema == schema && info.format == "iceberg" && info.ownership == "managed" &&
                   info.revision == 1 && info.snapshot == 0 && !info.location.empty(), "table description");
             check_contract(c, t, schema);

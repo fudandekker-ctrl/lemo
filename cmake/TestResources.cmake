@@ -462,6 +462,8 @@ lemo_label_tests(resource_2
   pg_iceberg_day_partition_overwrite
   pg_iceberg_rewrite_partition_types
   pg_iceberg_auto_rewrite
+  pg_iceberg_auto_rewrite_embedded
+  pg_iceberg_auto_rewrite_mode_recovery
   pg_hdfs_iceberg_rewrite_files_real
   pg_hdfs_iceberg_rewrite_partition_files_real
   pg_hdfs_iceberg_auto_rewrite_real

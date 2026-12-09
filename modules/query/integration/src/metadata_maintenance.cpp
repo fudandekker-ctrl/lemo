@@ -11,6 +11,7 @@
 #include <iostream>
 #include <random>
 #include <sstream>
+#include <sys/file.h>
 #include <thread>
 
 namespace lemo {
@@ -22,6 +23,20 @@ void require(bool ok, const std::string &message) {
 bool terminal_rewrite(const std::string &state) {
     return state == "committed" || state == "conflict" || state == "aborted";
 }
+class RewriteSelectorLock {
+public:
+    explicit RewriteSelectorLock(const fs::path &path) {
+        fd_ = open(path.c_str(),O_CREAT|O_RDWR|O_CLOEXEC|O_NOFOLLOW,0600);
+        if (fd_ >= 0 && flock(fd_,LOCK_EX|LOCK_NB) == 0) return;
+        if (fd_ >= 0) close(fd_);
+        throw std::runtime_error("cannot acquire compaction selection ownership");
+    }
+    ~RewriteSelectorLock() { close(fd_); }
+    RewriteSelectorLock(const RewriteSelectorLock &) = delete;
+    RewriteSelectorLock &operator=(const RewriteSelectorLock &) = delete;
+private:
+    int fd_;
+};
 } // namespace
 StatementPlan make_metadata_rewrite_statement(const std::string &source, const lemo::MetadataRewritePreview &preview) {
     const auto &base = preview.base;
@@ -32,16 +47,119 @@ StatementPlan make_metadata_rewrite_statement(const std::string &source, const l
     for (const auto &file : preview.files) rewrite.rewrite_files.push_back(file.path);
     return rewrite;
 }
+struct MetadataRewriteSelector::Impl {
+    Impl(MetadataMaintenanceOptions config, Discover discover, NextCheck next_check,
+        const Endpoint &metadata, const fs::path &root)
+        : config_(std::move(config)), discover_(std::move(discover)), next_check_(std::move(next_check)),
+          metadata_(metadata), checked_directory_(fs::absolute(root / "auto-rewrite-checked").lexically_normal()),
+          lock_(checked_directory_.parent_path() / "auto-rewrite-selector.lock") {}
+
+    std::optional<Candidate> select() {
+        const auto now = std::chrono::steady_clock::now();
+        if (fallback_targets_.empty() && now >= next_discovery_ && sweep_turn_) {
+            if (auto discovered = discover_(metadata_)) {
+                fallback_targets_ = std::move(*discovered);
+            } else {
+                next_discovery_ = now + std::chrono::minutes(5);
+            }
+        }
+        decltype(next_check_(metadata_)) queued;
+        if (!sweep_turn_ || fallback_targets_.empty()) {
+            try {
+                queued = next_check_(metadata_);
+            } catch (const MetadataError &error) {
+                if (error.code != MetadataErrorCode::Unsupported) throw;
+                // Older metadata deployments retain the original polling path.
+                next_discovery_ = now;
+            }
+        }
+        std::string source;
+        MetadataTable table;
+        // Give the periodic sweep a turn even under continuous writes.
+        if (!fallback_targets_.empty() && (!queued || sweep_turn_)) {
+            auto candidate = fallback_targets_.begin();
+            source = candidate->first;
+            table = candidate->second;
+            fallback_targets_.erase(candidate);
+            queued.reset();
+        } else if (queued) {
+            source = queued->first;
+            table = queued->second.table;
+        } else {
+            sweep_turn_ = !sweep_turn_;
+            return std::nullopt;
+        }
+        sweep_turn_ = !sweep_turn_;
+        const auto current = metadata_.describe_table_v2(table,{},5000).table;
+        if (already_checked(current)) {
+            if (queued && current.table_id == queued->second.table_id &&
+                current.metadata == queued->second.metadata)
+                metadata_.finish_data_rewrite_check(queued->second);
+            return std::nullopt;
+        }
+        auto preview = config_.partition
+            ? metadata_.preview_rewrite(table,config_.partition,5000)
+            : metadata_.preview_rewrite(table,std::nullopt,5000,config_.min_files,config_.target_bytes);
+        if (preview.files.size() < (config_.partition ? config_.min_files : 2)) {
+            const auto &base = preview.base;
+            lemo::durable_metadata::write(checked_path(base.table, base.table_id),
+                                          checked_snapshot(base.snapshot));
+            if (queued && base.table_id == queued->second.table_id && base.metadata == queued->second.metadata)
+                metadata_.finish_data_rewrite_check(queued->second);
+            return std::nullopt;
+        }
+        return Candidate{std::move(source),std::move(preview)};
+    }
+
+private:
+    fs::path checked_path(const MetadataTable &table, const std::string &table_id) const {
+        std::ostringstream key;
+        key << std::quoted(table.catalog) << ' ' << std::quoted(table_id);
+        return checked_directory_ / lemo::fingerprint_bytes(key.str()).sha256;
+    }
+    std::string checked_snapshot(int64_t snapshot) const {
+        std::ostringstream record;
+        record << "LEMO_AUTO_REWRITE_CHECKED 1\n" << snapshot << ' ' << config_.min_files << ' '
+               << config_.target_bytes << ' ';
+        if (config_.partition) record << *config_.partition;
+        else record << "automatic";
+        record << '\n';
+        return record.str();
+    }
+    bool already_checked(const MetadataTableInfo &table) const {
+        try {
+            return lemo::durable_metadata::read(checked_path(table.table, table.table_id)) ==
+                   checked_snapshot(table.snapshot);
+        } catch (const std::runtime_error &) {
+            // Missing or damaged cache records can always be rebuilt by preview.
+            return false;
+        }
+    }
+
+    MetadataMaintenanceOptions config_;
+    Discover discover_;
+    NextCheck next_check_;
+    MetadataClient metadata_;
+    fs::path checked_directory_;
+    RewriteSelectorLock lock_;
+    std::chrono::steady_clock::time_point next_discovery_{};
+    Targets fallback_targets_;
+    bool sweep_turn_ = false;
+};
+
+MetadataRewriteSelector::MetadataRewriteSelector(MetadataMaintenanceOptions config, Discover discover,
+    NextCheck next_check, const Endpoint &metadata, const fs::path &root)
+    : impl_(std::make_unique<Impl>(std::move(config),std::move(discover),std::move(next_check),metadata,root)) {}
+MetadataRewriteSelector::~MetadataRewriteSelector() = default;
+std::optional<MetadataRewriteSelector::Candidate> MetadataRewriteSelector::select() { return impl_->select(); }
+
 struct MetadataMaintenanceService::Impl {
 public:
-    using Targets = std::map<std::string,lemo::MetadataTable>;
-    using Discover = std::function<Targets(lemo::MetadataClient &)>;
-    using Resolve = std::function<lemo::MetadataTable(const std::string &)>;
-    Impl(MetadataMaintenanceOptions config, Discover discover, Resolve resolve,
+    Impl(MetadataMaintenanceOptions config, Select select, Resolve resolve, Sample sample,
         const lemo::Endpoint &metadata, lemo::ClusterQueryService &coordinator, const fs::path &root,
         std::shared_ptr<lemo::MetadataReadManager> reads)
-        : config_(std::move(config)), discover_(std::move(discover)), resolve_(std::move(resolve)),
-          metadata_(metadata), coordinator_(coordinator),
+        : config_(std::move(config)), select_(std::move(select)), resolve_(std::move(resolve)),
+          sample_(std::move(sample)), metadata_(metadata), coordinator_(coordinator),
           journal_(fs::absolute(root / "auto-rewrite.pending").lexically_normal()), reads_(std::move(reads)),
           worker_([this] { run(); }) {}
     ~Impl() {
@@ -65,16 +183,13 @@ private:
         if (!fs::exists(fs::symlink_status(journal_))) {
             const auto now = std::chrono::steady_clock::now();
             if (!config_.enabled || now < next_rewrite_ || !coordinator_.maintenance_available()) return;
-            const auto targets = discover_(metadata_);
-            if (targets.empty()) return;
-            auto candidate = targets.upper_bound(active_source_);
-            if (candidate == targets.end()) candidate = targets.begin();
-            const auto &[source, table] = *candidate;
+            auto candidate = select_();
+            if (!candidate) return;
+            const auto &[source,preview] = *candidate;
+            const auto table = resolve_(source);
+            require(table.catalog == preview.base.table.catalog && table.ns == preview.base.table.ns &&
+                    table.name == preview.base.table.name,"rewrite preview differs from its configured source");
             active_source_ = source;
-            const auto preview = config_.partition
-                ? metadata_.preview_rewrite(table,config_.partition,5000)
-                : metadata_.preview_rewrite(table,std::nullopt,5000,config_.min_files,config_.target_bytes);
-            if (preview.files.size() < (config_.partition ? config_.min_files : 2)) return;
             uint64_t bytes = 0;
             for (const auto &file : preview.files) bytes += file.bytes;
             next_rewrite_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(
@@ -148,6 +263,7 @@ private:
         while (!wake_.wait_for(lock,std::chrono::milliseconds(config_.interval_ms),[&] { return stopping_; })) {
             lock.unlock();
             try {
+                if (sample_) sample_(metadata_);
                 step();
                 last_error_.clear();
             } catch (const std::exception &error) {
@@ -161,8 +277,9 @@ private:
     }
 
     MetadataMaintenanceOptions config_;
-    Discover discover_;
+    Select select_;
     Resolve resolve_;
+    Sample sample_;
     lemo::MetadataClient metadata_;
     lemo::ClusterQueryService &coordinator_;
     fs::path journal_;
@@ -176,9 +293,9 @@ private:
 };
 
 MetadataMaintenanceService::MetadataMaintenanceService(MetadataMaintenanceOptions config,
-    Discover discover, Resolve resolve, const Endpoint &metadata, ClusterQueryService &coordinator,
+    Select select, Resolve resolve, Sample sample, const Endpoint &metadata, ClusterQueryService &coordinator,
     const std::filesystem::path &root, std::shared_ptr<MetadataReadManager> reads)
-    : impl_(std::make_unique<Impl>(std::move(config), std::move(discover), std::move(resolve),
+    : impl_(std::make_unique<Impl>(std::move(config), std::move(select), std::move(resolve), std::move(sample),
           metadata, coordinator, root, std::move(reads))) {}
 MetadataMaintenanceService::~MetadataMaintenanceService() = default;
 } // namespace lemo

@@ -255,7 +255,7 @@ def exercise_rewrites(query, location, rewrite):
     return evidence
 
 
-def exercise_automatic_rewrites(query, location):
+def exercise_automatic_rewrites(query, location, checked_directory, checks, restart_selector=None):
     query('CREATE SCHEMA dates')
     layouts = [
         ('auto_unpartitioned', '', '1::bigint', None),
@@ -280,8 +280,33 @@ def exercise_automatic_rewrites(query, location):
         append(selected, 1)
         append(selected, 2)
         # Fewer than the configured minimum cannot schedule these tiny files.
-        before = StaticTable.from_metadata(location(name, 'dates'))
+        metadata = location(name, 'dates')
+        before = StaticTable.from_metadata(metadata)
         assert len(list(before.scan().plan_files())) == 2 + len(outside)
+        snapshot = before.current_snapshot().snapshot_id
+        deadline = time.monotonic() + 30
+        while True:
+            records = (path.read_text().splitlines() for path in checked_directory.glob('[0-9a-f]' * 64))
+            if any(lines[-1].split()[0] == str(snapshot) for lines in records):
+                break
+            assert time.monotonic() < deadline, (name, snapshot)
+            time.sleep(.1)
+        preview = ('preview', name, snapshot)
+        acknowledged = ('finished', name, metadata)
+        deadline = time.monotonic() + 30
+        while acknowledged not in checks:
+            assert time.monotonic() < deadline, (name, snapshot, 'check not acknowledged')
+            time.sleep(.1)
+        poll = ('poll', 'dates', None)
+        next_checks = checks.count(poll) + 2
+        deadline = time.monotonic() + 30
+        while checks.count(poll) < next_checks:
+            assert time.monotonic() < deadline, (name, snapshot, checks.count(poll))
+            time.sleep(.1)
+        assert checks.count(preview) == 1, (name, snapshot, checks.count(preview))
+        if restart_selector:
+            restart_selector()
+            restart_selector = None
         append(selected, 3)
         deadline = time.monotonic() + 45
         while True:
@@ -297,7 +322,8 @@ def exercise_automatic_rewrites(query, location):
         expected = [1, 2, 3] + ([99] if adjacent else [])
         assert sorted(after.scan().to_arrow()['v'].to_pylist()) == expected, name
         assert sorted(before.scan().to_arrow()['v'].to_pylist()) == [v for v in expected if v != 3], name
-        evidence[name] = {'snapshot': after.current_snapshot().snapshot_id, 'files': len(live), 'rows': expected}
+        evidence[name] = {'snapshot': after.current_snapshot().snapshot_id, 'files': len(live),
+                          'rows': expected, 'unchanged_snapshot_previews': checks.count(preview)}
     name = 'auto_multi'
     query("CREATE TABLE dates.auto_multi (a BIGINT, b TEXT, c BIGINT, v BIGINT) "
           "WITH (lemo_partition_spec = 'identity(a), identity(b), identity(c)')")

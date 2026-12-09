@@ -320,10 +320,29 @@ message MetadataRewritePreview {
   optional sint64 partition = 2;
   repeated MetadataRewriteCandidate files = 3;
 }
+message MetadataDataRewriteCheck {
+  MetadataTable table = 1;
+  string table_id = 2;
+  string metadata = 3;
+}
+message MetadataDataRewriteChecksRequest {
+  string catalog = 1;
+  string ns = 2;
+  string after = 3;
+  uint32 limit = 4;
+}
+message MetadataDataRewriteChecks {
+  repeated MetadataDataRewriteCheck checks = 1;
+}
+message MetadataDataRewriteCountRequest { repeated MetadataTable scopes = 1; }
+message MetadataDataRewriteCount { uint64 tables = 1; }
 service Metadata {
+  rpc CountDataRewriteChecks(.lemo.wire.MetadataDataRewriteCountRequest) returns (.lemo.wire.MetadataDataRewriteCount);
   rpc GetRewriteOperation(.lemo.wire.MetadataRewriteOperationRequest) returns (.lemo.wire.MetadataRewriteOperation);
   rpc ResumeRewriteOperation(.lemo.wire.MetadataRewriteOperationRequest) returns (.lemo.wire.MetadataRewriteOperation);
   rpc PreviewRewrite(.lemo.wire.MetadataRewritePreviewRequest) returns (.lemo.wire.MetadataRewritePreview);
+  rpc ListDataRewriteChecks(.lemo.wire.MetadataDataRewriteChecksRequest) returns (.lemo.wire.MetadataDataRewriteChecks);
+  rpc FinishDataRewriteCheck(.lemo.wire.MetadataDataRewriteCheck) returns (.lemo.wire.Empty);
   rpc LookupWriteReceipt(.lemo.wire.WriteReceiptRequest) returns (.lemo.wire.WriteReceiptResponse);
   rpc SchemaControl(.lemo.wire.SchemaControlRequest) returns (.lemo.wire.SchemaControlResponse);
   rpc AddNullableColumn(.lemo.wire.MetadataAddColumnRequest) returns (.lemo.wire.MetadataRead);

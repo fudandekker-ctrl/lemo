@@ -61,6 +61,7 @@ class Fixture:
         self.seed_reads=self.read_transactions()
         self.master=self.start([a.binary,'master','127.0.0.1:0',self.root/'master',
                                 '--metadata',self.catalog,'--catalog-table','orders=local.default.orders',
+                                '--managed-namespace','monitor=local.default','--master-auto-rewrite-interval-ms','1000',
                                 '--frontend-role',getpass.getuser()],'coordinator')
         self.workers=[self.start([a.binary,'worker',self.master,'127.0.0.1:0',self.root/('worker-'+str(i))],'worker') for i in range(2)]
         deployment=self.root/'console-deployment.json'
@@ -163,7 +164,15 @@ def main():
             print(json.dumps({'preview':fixture.url,'artifacts':str(fixture.root)}),flush=True)
             signal.signal(signal.SIGTERM,lambda *_:sys.exit(0))
             while True:time.sleep(1)
-        assert {s['role'] for s in state['services']}=={'frontend','catalog','master'}
+        deadline=time.monotonic()+15
+        while state['compaction']['pending_tables'] is None and time.monotonic()<deadline:
+            time.sleep(.1)
+            state=fixture.api('/api/state')
+        assert state['compaction']['pending_tables']==1, state['compaction']
+        assert state['compaction']['slot_limit']==0 and state['compaction']['mode']=='independent'
+        assert {s['role'] for s in state['services']}=={'frontend','catalog','master','compaction'}
+        selector=next(s for s in state['services'] if s['role']=='compaction')
+        assert selector['state']=='未启动' and selector['pid'] is None
         assert next(s for s in state['services'] if s['role']=='frontend')['protocol']=='PostgreSQL'
         configuration=state['configuration']
         pg=configuration['postgresql']
@@ -174,11 +183,11 @@ def main():
         assert pg['settings']['max_connections'] and pg['settings']['lemo.query_result_batch_rows']
         assert configuration['master']['endpoint']==fixture.master and configuration['master']['sources'][0]['source']=='orders'
         assert configuration['catalog']['endpoint']==fixture.catalog and configuration['catalog']['directories'][0]['name']=='local'
-        assert all(s['state']=='在线' for s in state['services']) and not state['processes']
+        assert all(s['state']=='在线' for s in state['services'] if s['role']!='compaction') and not state['processes']
         assert next(s['endpoint'] for s in state['services'] if s['role']=='frontend').startswith('127.0.0.1:')
         assert all(not w['owned'] and w['membership']=='alive' for w in state['workers'])
         expected_services={'catalog':fixture.processes[0].pid,'master':fixture.processes[1].pid,'frontend':int(fixture.postmaster)}
-        assert {s['role']:s['pid'] for s in state['services']}==expected_services
+        assert {s['role']:s['pid'] for s in state['services'] if s['role']!='compaction'}==expected_services
         assert {w['endpoint']:w['pid'] for w in state['workers']}==dict(zip(fixture.workers,[p.pid for p in fixture.processes[2:]]))
         assert all(s['pid']!=fixture.server.pid for s in state['services'])
         passed.append('existing services observed; Workers discovered from master; no Web-owned processes')

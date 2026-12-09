@@ -38,6 +38,8 @@ public:
     ~ClusterQueryService();
     Endpoint endpoint() const;
     bool maintenance_available();
+    void configure_compaction_monitor(std::string mode, bool enabled, std::function<uint64_t()> selector_pid = {},
+                                      std::function<std::optional<uint64_t>()> pending_tables = {});
     bool maintenance_query_running(const std::string &query);
     std::string submit_maintenance_rewrite(const std::string &operation, const std::string &principal,
         const StatementPlan &plan);

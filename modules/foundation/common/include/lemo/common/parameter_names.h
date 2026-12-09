@@ -97,6 +97,7 @@ inline constexpr CliParameterName cli_parameter_names[] = {
     {"master", "--broadcast-metadata-reuse", "--task-broadcast-metadata-reuse-enabled"},
     {"master", "--result-retain-concurrency", "--query-result-retain-concurrency"},
     {"master", "--auto-rewrite-enabled", "--master-auto-rewrite-enabled"},
+    {"master", "--auto-rewrite-mode", "--master-auto-rewrite-mode"},
     {"master", "--auto-rewrite", "--master-auto-rewrite-target"},
     {"master", "--auto-rewrite-resource-percent", "--master-auto-rewrite-resource-percent"},
     {"master", "--auto-rewrite-target-bytes", "--master-auto-rewrite-target-bytes"},

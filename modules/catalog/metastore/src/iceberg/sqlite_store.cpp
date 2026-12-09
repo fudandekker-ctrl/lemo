@@ -168,6 +168,11 @@ Status SqliteStore::InitializeSchema() {
                     "SELECT catalog,table_id,ns,name,metadata FROM ice_tables"));
             }
         } catch (const SqlError &e) { return error(e); }
+        ICEBERG_RETURN_UNEXPECTED(exec("CREATE TABLE IF NOT EXISTS ice_data_rewrite_checks("
+            "catalog TEXT NOT NULL,table_id TEXT NOT NULL,ns TEXT NOT NULL,name TEXT NOT NULL,"
+            "base TEXT NOT NULL,PRIMARY KEY(catalog,table_id))"));
+        ICEBERG_RETURN_UNEXPECTED(exec("CREATE INDEX IF NOT EXISTS ice_data_rewrite_checks_scope "
+            "ON ice_data_rewrite_checks(catalog,ns,name)"));
         ICEBERG_RETURN_UNEXPECTED(exec("CREATE TABLE IF NOT EXISTS ice_gc_plans(catalog TEXT,operation TEXT,metadata TEXT,PRIMARY KEY(catalog,operation,metadata))"));
         ICEBERG_RETURN_UNEXPECTED(exec("CREATE TABLE IF NOT EXISTS ice_gc_items(catalog TEXT,operation TEXT,metadata TEXT,path TEXT,done INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(catalog,operation,metadata,path))"));
         ICEBERG_RETURN_UNEXPECTED(exec("CREATE TABLE IF NOT EXISTS ice_gc_retire(catalog TEXT,operation TEXT,metadata TEXT,path TEXT,PRIMARY KEY(catalog,operation,metadata,path))"));
@@ -495,6 +500,10 @@ Status SqliteStore::record(std::string_view ns, std::string_view table, std::str
             "ON CONFLICT(catalog,table_id) DO UPDATE SET base=excluded.base");
         probe.bind(1,catalog_);probe.bind(2,context_->table_id);probe.bind(3,ns);
         probe.bind(4,table);probe.bind(5,location);probe.next();
+        Statement check(db_, "INSERT INTO ice_data_rewrite_checks(catalog,table_id,ns,name,base) VALUES(?,?,?,?,?) "
+            "ON CONFLICT(catalog,table_id) DO UPDATE SET base=excluded.base");
+        check.bind(1,catalog_);check.bind(2,context_->table_id);check.bind(3,ns);
+        check.bind(4,table);check.bind(5,location);check.next();
 
         if (context_->payload == kManifestRewritePayload) {
             Statement done(db_, "UPDATE ice_maintenance SET after=?,state='done',error='' "
@@ -626,6 +635,8 @@ Result<int64_t> SqliteStore::DeleteTable(std::string_view ns, std::string_view t
             if(sqlite3_changes(db_)!=1)return CommitFailed("drop target changed");
             Statement probe(db_,"DELETE FROM ice_rewrite_probes WHERE catalog=? AND table_id=?");
             probe.bind(1,catalog_);probe.bind(2,d.table_id);probe.next();
+            Statement check(db_,"DELETE FROM ice_data_rewrite_checks WHERE catalog=? AND table_id=?");
+            check.bind(1,catalog_);check.bind(2,d.table_id);check.next();
             Statement save(db_,"INSERT INTO ice_management(operation,payload) VALUES(?,?)");save.bind(1,d.operation);save.bind(2,d.payload);save.next();
             return {};
         } catch(const SqlError &e) {return error(e);}
@@ -1537,6 +1548,44 @@ Result<std::vector<SqliteStore::RewriteProbe>> SqliteStore::rewrite_probes() {
         std::vector<RewriteProbe> result;
         while(query.next())result.push_back({query.text(0),query.text(1),query.text(2),query.text(3)});
         return result;
+    } catch (const SqlError &e) { return error(e); }
+}
+Result<std::vector<SqliteStore::RewriteProbe>> SqliteStore::data_rewrite_checks(
+    std::string_view ns, std::string_view after, int limit) {
+    if (limit < 1 || limit > 128) return ValidationFailed("invalid data rewrite check page size");
+    std::lock_guard lock(mutex_);
+    try {
+        Statement query(db_, "SELECT table_id,ns,name,base FROM ice_data_rewrite_checks "
+            "WHERE catalog=? AND ns=? AND name>? ORDER BY name LIMIT ?");
+        query.bind(1,catalog_);query.bind(2,ns);query.bind(3,after.empty() ? "" : after);
+        query.bind(4,std::to_string(limit));
+        std::vector<RewriteProbe> result;
+        while (query.next()) result.push_back({query.text(0),query.text(1),query.text(2),query.text(3)});
+        return result;
+    } catch (const SqlError &e) { return error(e); }
+}
+Result<uint64_t> SqliteStore::count_data_rewrite_checks(std::string_view ns, std::string_view table) {
+    std::lock_guard lock(mutex_);
+    try {
+        Statement query(db_, table.empty()
+            ? "SELECT count(*) FROM ice_data_rewrite_checks WHERE catalog=? AND ns=? "
+              "AND length(name) BETWEEN 1 AND 63 AND name NOT GLOB '*[^a-z0-9_]*'"
+            : "SELECT count(*) FROM ice_data_rewrite_checks WHERE catalog=? AND ns=? AND name=?");
+        query.bind(1,catalog_);
+        query.bind(2,ns);
+        if (!table.empty()) query.bind(3,table);
+        if (!query.next()) return IOError("data rewrite check count unavailable");
+        return static_cast<uint64_t>(sqlite3_column_int64(query.stmt,0));
+    } catch (const SqlError &e) { return error(e); }
+}
+Status SqliteStore::finish_data_rewrite_check(const RewriteProbe &check) {
+    std::lock_guard lock(mutex_);
+    try {
+        Statement consume(db_, "DELETE FROM ice_data_rewrite_checks "
+            "WHERE catalog=? AND table_id=? AND ns=? AND name=? AND base=?");
+        consume.bind(1,catalog_);consume.bind(2,check.table_id);consume.bind(3,check.ns);
+        consume.bind(4,check.table);consume.bind(5,check.base);consume.next();
+        return {};
     } catch (const SqlError &e) { return error(e); }
 }
 Status SqliteStore::retry_rewrite_probe(const RewriteProbe &probe) {

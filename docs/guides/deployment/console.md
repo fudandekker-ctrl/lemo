@@ -22,7 +22,7 @@ master 地址默认读取 frontend 部署信息；可显式指定 `--console-mas
 
 只观察集群和执行时可单独使用 `--console-master-endpoint HOST:PORT`。随部署运行时通过 Master 的成员清单更新 Worker 状态，省去逐节点 PID 探测，Worker PID 显示未知。
 
-## 五个入口
+## 控制台入口
 
 - **集群**：展示 PostgreSQL、Catalog、Master 的探测状态，以及 Worker 成员、槽位、线程和内存预算。实例行显示地址、PID 和状态。PostgreSQL 使用主进程 PID 与实际的 `listen_addresses`、`port`，仅 Unix socket 部署显示「未启用 TCP」。其他角色的 PID 来自监听服务，Worker 探测还会核对 incarnation。未采集的 RSS 和 CPU 显示未知。
 - **表**：通过 catalog 枚举 Catalog → Namespace → Table，读取 Schema、表 ID、revision、snapshot、表根 Location 与 Metadata Location。仅从表 metadata 读取当前/历史 partition spec、源字段与变换（包括 bucket[N]），不再调用 PlanFiles 或遍历 manifest，不获取文件数、行数、大小、实际布局组和文件明细。无规则明确显示“未分区、未分桶”。规则与表头按同一 metadata URI 读取；具体读写准入见[内部表指南](../tables/internal.md#实现范围)，页面展示范围可覆盖更多分区规格。
@@ -30,6 +30,8 @@ master 地址默认读取 frontend 部署信息；可显式指定 `--console-mas
 - **执行**：从 master 的只读 `observe` 接口读取近期计算，不局限于本 Web 提交的查询。包含 Stage 显式依赖、Task 数、Attempt、执行轮次、Worker 分配、状态、错误、每次 Attempt 的起止时间/总耗时，以及 Coordinator 分阶段统计。来自其他客户端的 SQL 原文/结果未采集，明确注明；本 Web 查询可按 frontend 实际生成的身份关联回 SQL。
 
 Web “查看表头”读取当前 Catalog 版本，不把它当作某条 SQL 的实际固定快照。执行时由 frontend 向 master 刷新和固定读取上下文；相关固定身份保留在实际执行计划的 `source_snapshot` 中。SQL 编译计划与实际 Stage 计划分别标注。
+
+- **监控**：Compaction 区分待检查的表和已派发的执行，显示等待派发、运行中、后台槽位占用及额度。Master 定时从 TM 采样去重后的待检查表数，刷新页面不扫描 manifest。每笔在途重写可以打开执行详情，查看自动或手动来源、目标表、输入文件数及操作 ID。独立选表进程的 PID 和状态在集群页与 Master 同组展示。
 
 - **配置**：顶部展示 PG 端口和已登记 Worker 的槽位、线程、内存预算合计。下方按集群页的角色分组列出实例，点开实例查看自身配置。PG 展示原生服务参数与认证文件路径、认证文件中的规则，以及监听、连接数、缓冲区、超时、结果批次和表绑定，Master 提供启动配置和来源映射，元信息服务提供目录配置。Worker 的槽位、线程和 DuckDB 内存预算取自成员快照，CPU 集、容器内存上限和状态目录取自该实例的部署记录。正式部署还显示角色配置文件路径及 Web 实例配置。同主机角色展示启动读取的主要字段，远端 Worker 的资源预算取自成员快照。在线、失联等运行状态在集群页查看。
 

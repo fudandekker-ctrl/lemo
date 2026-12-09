@@ -641,6 +641,9 @@ int main(int argc, char **argv) {
         const auto next_probes = unwrap(resumed_probes.rewrite_probes());
         check(next_probes.front().table=="rewrite-probe-16",
               "failed manifest probes starved later tables after restart");
+        const auto pending = unwrap(resumed_probes.data_rewrite_checks("default", "rewrite-probe-15", 1));
+        check(pending.size() == 1 && pending.front().table == "rewrite-probe-16" &&
+              pending.front().base == "rewrite-probe-16-head", "data rewrite check was not persisted");
 
         ok(resumed_probes.finish_rewrite_probe(next_probes.front(),false));
         const CommitContext fresh{"fresh-probe","test probe","rewrite-probe-16","default","rewrite-probe-16"};
@@ -651,6 +654,14 @@ int main(int argc, char **argv) {
                   "rewrite-probe-16-head","rewrite-probe-16-head"))==1,"fresh probe publication failed");
         check(unwrap(resumed_probes.rewrite_probes()).front().table=="rewrite-probe-0",
               "fresh work jumped ahead of an older retry");
+        ok(resumed_probes.finish_data_rewrite_check(pending.front()));
+        const auto updated = unwrap(resumed_probes.data_rewrite_checks("default", "rewrite-probe-15", 1));
+        check(updated.size() == 1 && updated.front().base == "fresh-head",
+              "acknowledging an older check removed a concurrent publication");
+        ok(resumed_probes.finish_data_rewrite_check(updated.front()));
+        const auto remaining = unwrap(resumed_probes.data_rewrite_checks("default", "rewrite-probe-15", 1));
+        check(remaining.size() == 1 && remaining.front().table == "rewrite-probe-2",
+              "acknowledging the exact version did not dequeue the table");
 
         fs::remove_all(root);
         std::cout << "SqlCatalog create/load/property update; atomic CAS/receipt, rollback, concurrency and "

@@ -36,6 +36,7 @@
       "--broadcast-metadata-reuse": "--task-broadcast-metadata-reuse-enabled",
       "--result-retain-concurrency": "--query-result-retain-concurrency",
       "--auto-rewrite-enabled": "--master-auto-rewrite-enabled",
+      "--auto-rewrite-mode": "--master-auto-rewrite-mode",
       "--auto-rewrite": "--master-auto-rewrite-target",
       "--auto-rewrite-resource-percent": "--master-auto-rewrite-resource-percent",
       "--auto-rewrite-target-bytes": "--master-auto-rewrite-target-bytes",

@@ -150,6 +150,10 @@ class SqliteStore final : public iceberg::sql::CatalogStore {
     iceberg::Status enqueue_maintenance(const CommitContext &, std::string_view base);
     struct RewriteProbe { std::string table_id, ns, table, base; };
     iceberg::Result<std::vector<RewriteProbe>> rewrite_probes();
+    iceberg::Result<std::vector<RewriteProbe>> data_rewrite_checks(std::string_view ns,
+        std::string_view after, int limit);
+    iceberg::Status finish_data_rewrite_check(const RewriteProbe &);
+    iceberg::Result<uint64_t> count_data_rewrite_checks(std::string_view ns, std::string_view table);
     iceberg::Status retry_rewrite_probe(const RewriteProbe &);
     iceberg::Status finish_rewrite_probe(const RewriteProbe &, bool qualified);
     iceberg::Result<std::optional<Object>> committed_object(std::string_view table_id, std::string_view path);

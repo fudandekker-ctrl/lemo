@@ -144,7 +144,9 @@ lemo metadata-resume-rewrite METADATA CATALOG.NAMESPACE.TABLE OPERATION
 
 受管 Iceberg 自动合并默认开启，轮询 `--internal-table` 注册的表和 `--managed-namespace` 映射中的表。默认选取 Master 授权角色中字典序最前的角色（无显式角色时为 `postgres`）。`--auto-rewrite SOURCE,PRINCIPAL` 可指定只处理一张表并选择授权身份。`--auto-rewrite-enabled off` 停止创建新合并。Master 定期请求 TM 从当前快照按文件大小选择一组候选；分区归属从 manifest 自动推导，包括 NULL 分区。策略适用于现有受管写入路径支持的表布局。未达到 `--auto-rewrite-min-files`（默认 4）时，只有达到目标大小的 75% 才触发。候选文件不得超过目标大小的 75%，组输入不得超过 `--auto-rewrite-target-bytes`（默认及上限 64 MiB），组至少有两个文件。旧配置格式仍可恢复已有部署。
 
-`--auto-rewrite-resource-percent` 默认为 10。Registry 对登记的后台 Attempt 按可调度 Worker 总槽位向下取整，在派发时检查全局额度，前台任务优先派发。容量缩小时已有 Attempt 完成后释放额度。`--auto-rewrite-interval-ms` 默认 10000 毫秒。`--auto-rewrite-bytes-per-second` 默认 8 MiB/s，按每次计划读取的压缩字节数推迟下一轮派发。此值描述计划读取的节奏；实际 HDFS 瞬时速率由任务与存储共同决定。
+`--master-auto-rewrite-mode independent` 是默认模式，由 Master 启动和监督同机选表进程。`--master-auto-rewrite-mode embedded` 在 Master 内执行同一套选表逻辑。切换模式时重启 Master 并保留原 Master 根目录，既有待办会按原 operation ID 恢复。
+
+`--auto-rewrite-resource-percent` 默认为 10。Registry 对登记的后台 Attempt 按可调度 Worker 总槽位向下取整，在派发时检查全局额度，前台任务优先派发。容量缩小时已有 Attempt 完成后释放额度。`--auto-rewrite-interval-ms` 默认 10000 毫秒。`--auto-rewrite-bytes-per-second` 默认 8 MiB/s，按每次计划读取的压缩字节数推迟下一轮派发。此值描述计划读取的节奏，实际 HDFS 瞬时速率由任务与存储共同决定。
 
 一个 Master 工作目录最多跟踪一组。Master 在提交前持久化 `auto-rewrite.pending`，重启后继续按原操作 ID 查询和恢复。已登记但尚未封存的操作等待原 Worker 退出证明。TM 确认放弃后按新快照重新预览。Master 重启后，尚未登记且无交接日志时重新预览。交接日志已落盘时先由 TM 裁决，迟到的 BeginWrite 被拒绝。无法确认退出时保留原待办。关闭新合并后，仍按原表映射和操作 ID 收尾已有待办。
 

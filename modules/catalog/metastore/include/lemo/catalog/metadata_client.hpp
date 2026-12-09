@@ -23,13 +23,18 @@ class MetadataClient {
     std::string abort_unsealed_rewrite(const MetadataWrite &, int timeout_ms);
     MetadataRewritePreview preview_rewrite(const MetadataTable &, std::optional<int64_t> partition, int timeout_ms = 300000,
         uint32_t minimum_files = 0, uint64_t target_bytes = 0);
+    std::vector<MetadataDataRewriteCheck> list_data_rewrite_checks(const std::string &catalog,
+        const std::string &ns, const std::string &after, uint32_t limit, int timeout_ms = 5000);
+    uint64_t count_data_rewrite_checks(const std::vector<MetadataTable> &, int timeout_ms = 5000);
+    void finish_data_rewrite_check(const MetadataDataRewriteCheck &, int timeout_ms = 5000);
     MetadataExpirationPreview preview_expiration(const MetadataTable &, int64_t older_than_ms, int32_t retain_last);
     MetadataMaintenance expire_snapshots(const MetadataTable &, const std::string &operation,
         const std::string &expected_metadata, int64_t older_than_ms, int32_t retain_last, int32_t retain_metadata = 2);
     MetadataMaintenance maintenance_status(const MetadataTable &, const std::string &operation);
     explicit MetadataClient(Endpoint endpoint) : endpoint_(std::move(endpoint)) {}
     MetadataCatalogDescription describe_catalog_v2(const std::string &, const CancellationContext & = {});
-    MetadataTableDescription describe_table_v2(const MetadataTable &, const CancellationContext & = {});
+    MetadataTableDescription describe_table_v2(const MetadataTable &, const CancellationContext & = {},
+        int timeout_ms = 300000);
     MetadataTableDescription describe_table_version(const MetadataTable &, const std::string &metadata_uri,
         const CancellationContext & = {});
     MetadataTableDescription describe_layout(const MetadataTable &,const std::string &metadata_uri);

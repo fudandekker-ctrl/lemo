@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "lemo/common/wire_namespace.hpp"
 #include "lemo/catalog/metadata_client.hpp"
 #include "metadata_wire.hpp"
@@ -293,9 +294,10 @@ MetadataTableDescription MetadataClient::describe_layout(const MetadataTable &ta
     wire::MetadataLayoutRequest request;*request.mutable_table()=protobuf::to_wire(table);request.set_metadata_uri(metadata_uri);
     return protobuf::from_wire(exchange<wire::MetadataTableDescription>(endpoint_,request,&wire::Metadata::Stub::DescribeLayout));
 }
-MetadataTableDescription MetadataClient::describe_table_v2(const MetadataTable &t, const CancellationContext &cancelled) {
+MetadataTableDescription MetadataClient::describe_table_v2(const MetadataTable &t,
+    const CancellationContext &cancelled, int timeout_ms) {
     auto q=protobuf::to_wire(t);
-    auto r=exchange<wire::MetadataTableDescription>(endpoint_,q,&wire::Metadata::Stub::DescribeTable,300000,cancelled);return protobuf::from_wire(r);
+    auto r=exchange<wire::MetadataTableDescription>(endpoint_,q,&wire::Metadata::Stub::DescribeTable,timeout_ms,cancelled);return protobuf::from_wire(r);
 }
 MetadataTableDescription MetadataClient::describe_table_version(const MetadataTable &table,const std::string &metadata_uri,
     const CancellationContext &cancelled) {
@@ -361,6 +363,40 @@ std::vector<MetadataTable> MetadataClient::list_tables(const std::string &catalo
     const auto r=exchange<wire::TablesResponse>(endpoint_,q,&wire::Metadata::Stub::ListTables,timeout_ms);
     if(r.tables_size()>100000)throw MetadataError(MetadataErrorCode::Validation,"metadata list too large");
     std::vector<MetadataTable> result;for(const auto &item:r.tables())result.push_back(protobuf::from_wire(item));return result;
+}
+std::vector<MetadataDataRewriteCheck> MetadataClient::list_data_rewrite_checks(const std::string &catalog,
+    const std::string &ns, const std::string &after, uint32_t limit, int timeout_ms) {
+    wire::MetadataDataRewriteChecksRequest request;
+    request.set_catalog(catalog);
+    request.set_ns(ns);
+    request.set_after(after);
+    request.set_limit(limit);
+    const auto reply = exchange<wire::MetadataDataRewriteChecks>(endpoint_,request,
+        &wire::Metadata::Stub::ListDataRewriteChecks,timeout_ms);
+    if (static_cast<uint32_t>(reply.checks_size()) > limit)
+        throw MetadataError(MetadataErrorCode::Validation,"metadata rewrite check page too large");
+    std::vector<MetadataDataRewriteCheck> checks;
+    for (const auto &check : reply.checks())
+        checks.push_back({protobuf::from_wire(check.table()),check.table_id(),check.metadata()});
+    return checks;
+}
+uint64_t MetadataClient::count_data_rewrite_checks(const std::vector<MetadataTable> &scopes, int timeout_ms) {
+    uint64_t total = 0;
+    for (size_t first = 0; first < scopes.size(); first += 128) {
+        wire::MetadataDataRewriteCountRequest request;
+        for (size_t index = first; index < std::min(first + 128,scopes.size()); ++index)
+            *request.add_scopes() = protobuf::to_wire(scopes[index]);
+        total += exchange<wire::MetadataDataRewriteCount>(endpoint_,request,
+            &wire::Metadata::Stub::CountDataRewriteChecks,timeout_ms).tables();
+    }
+    return total;
+}
+void MetadataClient::finish_data_rewrite_check(const MetadataDataRewriteCheck &check, int timeout_ms) {
+    wire::MetadataDataRewriteCheck request;
+    *request.mutable_table() = protobuf::to_wire(check.table);
+    request.set_table_id(check.table_id);
+    request.set_metadata(check.metadata);
+    (void)exchange<wire::Empty>(endpoint_,request,&wire::Metadata::Stub::FinishDataRewriteCheck,timeout_ms);
 }
 MetadataCatalog MetadataClient::describe_catalog(const std::string &name){return describe_catalog_v2(name).catalog;}
 MetadataTableInfo MetadataClient::describe_table(const MetadataTable &t,const CancellationContext &cancelled){return describe_table_v2(t,cancelled).table;}
