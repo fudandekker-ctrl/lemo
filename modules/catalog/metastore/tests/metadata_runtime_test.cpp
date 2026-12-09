@@ -990,6 +990,22 @@ void sql_create_contract(const fs::path &root) {
               "SQL CREATE response");
         return result.items(0);
     };
+    const MetadataTable partitioned{table.catalog, table.ns, "multi_partition_create"};
+    auto multi = request;
+    *multi.mutable_table() = protobuf::to_wire(partitioned);
+    multi.set_source("managed:business:multi_partition_create");
+    multi.set_operation("create-multi");
+    multi.set_mapping("map-multi");
+    multi.set_action("prepare-partition-spec");
+    *multi.mutable_create()->add_columns() =
+        protobuf::to_wire(ColumnField{2, "event_ts", {TypeKind::TimestampTz}, true});
+    auto *day = multi.mutable_create()->add_partition_fields();
+    day->set_source_id(2);
+    day->set_day(true);
+    *multi.mutable_create()->add_columns() =
+        protobuf::to_wire(ColumnField{3, "region", {TypeKind::Varchar}, true});
+    multi.mutable_create()->add_partition_fields()->set_source_id(1);
+    multi.mutable_create()->add_partition_fields()->set_source_id(3);
     std::string table_id;
     {
         metadata::Service service(root);NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);
@@ -1003,6 +1019,13 @@ void sql_create_contract(const fs::path &root) {
         auto changed=request;
         changed.mutable_create()->mutable_columns(0)->set_name("changed");
         rejects(MetadataErrorCode::Conflict,[&]{control(c,changed);});
+        const auto multi_prepared = control(c, multi);
+        check(multi_prepared.state() == "prepared" && !c.table_exists(partitioned),
+            "multi-field CREATE published before commit");
+        auto reordered = multi;
+        reordered.mutable_create()->mutable_partition_fields()->SwapElements(0, 1);
+        rejects(MetadataErrorCode::Conflict, [&] { control(c, reordered); });
+        multi.set_table_id(multi_prepared.base().table_id());
         server.stop();server.join();
     }
     {
@@ -1026,6 +1049,21 @@ void sql_create_contract(const fs::path &root) {
         check(committed.state()=="committed" && committed.result().table_id()==apply.table_id(),
               "SQL CREATE commit did not publish original identity");
         check(control(c,apply).result().metadata()==committed.result().metadata(),"SQL CREATE replay changed result");
+        multi.set_action("commit");
+        multi.mutable_create()->clear_columns();
+        multi.mutable_create()->clear_partition_fields();
+        const auto multi_committed = control(c, multi);
+        check(multi_committed.state() == "committed" &&
+                c.describe_table(partitioned).table_id == multi.table_id(),
+            "multi-field CREATE could not publish its admitted spec after restart");
+        const auto layout = c.describe_table_v2(partitioned).layout;
+        check(layout.specs.size() == 1 && layout.specs.front().fields.size() == 3,
+            "multi-field CREATE lost partition fields");
+        const auto &fields = layout.specs.front().fields;
+        check(fields[0].source_id == 2 && fields[0].field_id == 1000 && fields[0].transform == "day" &&
+                fields[1].source_id == 1 && fields[1].field_id == 1001 && fields[1].transform == "identity" &&
+                fields[2].source_id == 3 && fields[2].field_id == 1002 && fields[2].transform == "identity",
+            "multi-field CREATE changed the partition field order");
         server.stop();server.join();
     }
 }

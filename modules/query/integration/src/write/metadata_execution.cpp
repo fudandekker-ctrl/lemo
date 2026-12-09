@@ -162,13 +162,17 @@ ManagedIcebergWriteTarget prepare_managed_iceberg_target(
     const auto &partition_spec = description.layout.specs.front();
     const auto &partition_fields = partition_spec.fields;
     if(!partition_fields.empty()) {
-        require(partition_fields.size()==1 &&
-                (partition_fields.front().transform=="identity" || partition_fields.front().transform=="day") &&
-                partition_spec.spec_id >= 0 && partition_fields.front().source_id > 0 &&
-                partition_fields.front().field_id > 0,"unsupported Iceberg INSERT partition layout");
-        partition_source=static_cast<uint32_t>(partition_fields.front().source_id);
+        require(partition_fields.size() <= base.schema.size() && partition_spec.spec_id >= 0 &&
+                std::all_of(partition_fields.begin(), partition_fields.end(), [](const auto &field) {
+                    return (field.transform == "identity" || field.transform == "day") &&
+                        field.source_id > 0 && field.field_id > 0;
+                }), "unsupported Iceberg INSERT partition layout");
+        partition_source = static_cast<uint32_t>(partition_fields.front().source_id);
     }
-    const bool by_day = !partition_fields.empty() && partition_fields.front().transform == "day";
+    if (partition_fields.size() > 1 && (statement.overwrite_scope || !statement.overwrite_partitions.empty() ||
+            statement.cow_delete || statement.cow_update || statement.rewrite_partition))
+        throw ClusterQueryError("0A000", "multi-field partition writes require append or file rewrite");
+    const bool by_day = partition_fields.size() == 1 && partition_fields.front().transform == "day";
     if (by_day && (!statement.overwrite_partitions.empty() || statement.cow_delete ||
          statement.cow_update || statement.rewrite_partition))
         throw ClusterQueryError("0A000", "day partition writes require append, typed date overwrite or file rewrite");

@@ -524,8 +524,8 @@ bool rewrite_partition_matches(const ice::DataFile &file, const ice::PartitionSp
     if (file.partition_spec_id != spec.spec_id()) return false;
     const auto values = file.partition.values();
     if (spec.fields().empty()) return !partition && values.empty();
-    if (partition) return file_partition_value(file) == partition;
-    return values.size() == 1;
+    if (partition) return spec.fields().size() == 1 && file_partition_value(file) == partition;
+    return values.size() == spec.fields().size();
 }
 using RewritePartitionValues = std::vector<std::optional<std::string>>;
 RewritePartitionValues rewrite_partition_values(const ice::PartitionValues &partition) {
@@ -571,19 +571,22 @@ bool day_partition(const ice::PartitionSpec &spec) {
 uint32_t partition_source(const ice::PartitionSpec &spec, const Schema &schema) {
     const auto fields = spec.fields();
     if (fields.empty()) return 0;
-    require(fields.size() == 1 && (day_partition(spec) ||
-                fields.front().transform()->transform_type() == ice::TransformType::kIdentity),
-            "managed partition layout requires a single identity or day field");
-    const auto source_id = fields.front().source_id();
-    const auto source = std::find_if(schema.begin(),schema.end(),[&](const auto &field) {
-        return field.id == static_cast<uint32_t>(source_id);
-    });
-    require(source_id > 0 && source != schema.end() &&
-                (day_partition(spec) ? (source->type.kind == TypeKind::Timestamp ||
-                                        source->type.kind == TypeKind::TimestampTz)
-                                     : identity_partition_type(source->type.kind)),
-            "unsupported managed partition source type");
-    return source->id;
+    require(fields.size() <= schema.size(), "managed partition layout exceeds schema width");
+    std::set<int32_t> sources;
+    for (const auto &partition : fields) {
+        const auto transform = partition.transform()->transform_type();
+        const auto source_id = partition.source_id();
+        require(sources.insert(source_id).second, "partition fields require distinct source columns");
+        const auto source = std::find_if(schema.begin(), schema.end(), [&](const auto &field) {
+            return field.id == static_cast<uint32_t>(source_id);
+        });
+        require(source_id > 0 && source != schema.end() &&
+                    ((transform == ice::TransformType::kDay &&
+                      (source->type.kind == TypeKind::Timestamp || source->type.kind == TypeKind::TimestampTz)) ||
+                     (transform == ice::TransformType::kIdentity && identity_partition_type(source->type.kind))),
+                "unsupported managed partition transform or source type");
+    }
+    return static_cast<uint32_t>(fields.front().source_id());
 }
 bool bigint_partition(uint32_t source, const Schema &schema) {
     return std::any_of(schema.begin(), schema.end(), [&](const auto &field) {
@@ -820,8 +823,9 @@ std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, const Meta
         file->file_size_in_bytes = f.bytes;
         return file;
     }
-    const auto partition_id = partition_source(spec,schema);
-    const bool partition_by_day = day_partition(spec);
+    (void)partition_source(spec, schema);
+    const auto partition_fields = spec.fields();
+    std::vector<std::optional<ice::Literal>> partition_values(partition_fields.size());
     std::shared_ptr<::parquet::FileMetaData> md;
     if(warehouse && warehouse->remote()) {
         const auto identity=warehouse->inspect(f.path);
@@ -863,6 +867,15 @@ std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, const Meta
     file->file_size_in_bytes = f.bytes;
     for (size_t i = 0; i < schema.size(); ++i) {
         const auto &field = schema[i];
+        const auto partition = std::find_if(partition_fields.begin(), partition_fields.end(), [&](const auto &entry) {
+            return static_cast<uint32_t>(entry.source_id()) == field.id;
+        });
+        const auto partition_id = partition == partition_fields.end() ? 0 : field.id;
+        const bool partition_by_day = partition_id &&
+            partition->transform()->transform_type() == ice::TransformType::kDay;
+        const auto add_partition_value = [&](ice::Literal value) {
+            partition_values[partition - partition_fields.begin()] = std::move(value);
+        };
         auto col = ps->Column(i);
         auto node = col->schema_node();
         require(node->field_id() == static_cast<int>(field.id) && node->name() == field.name &&
@@ -1056,7 +1069,7 @@ std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, const Meta
         if (partition_id && field.id == partition_id) {
             require(known, "partition file lacks NULL evidence");
             if (nulls == md->num_rows()) {
-                file->partition.AddValue(partition_by_day
+                add_partition_value(partition_by_day
                     ? ice::Literal::Null(ice_type({TypeKind::Date}))
                     : ice::Literal::Null(ice_type(field.type)));
             } else if (bytes_partition) {
@@ -1064,16 +1077,16 @@ std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, const Meta
                 if (uuid_partition) {
                     const auto bytes = std::span<const uint8_t>(
                         reinterpret_cast<const uint8_t *>(bytes_value->data()), bytes_value->size());
-                    file->partition.AddValue(ice::Literal::UUID(take(ice::Uuid::FromBytes(bytes))));
+                    add_partition_value(ice::Literal::UUID(take(ice::Uuid::FromBytes(bytes))));
                 } else {
-                    file->partition.AddValue(field.type.kind == TypeKind::Blob
+                    add_partition_value(field.type.kind == TypeKind::Blob
                         ? ice::Literal::Binary(std::vector<uint8_t>(bytes_value->begin(), bytes_value->end()))
                         : ice::Literal::String(std::move(*bytes_value)));
                 }
             } else if (float_partition) {
                 require(nulls == 0 && float_value.has_value(), "partition file must contain one floating-point identity value");
                 file->nan_value_counts[field.id] = float_value->IsNaN() ? md->num_rows() : 0;
-                file->partition.AddValue(std::move(*float_value));
+                add_partition_value(std::move(*float_value));
             } else if (partition_by_day) {
                 require(nulls == 0 && complete_bounds && lower && upper &&
                         *lower > -INT64_MAX && *upper < INT64_MAX,
@@ -1081,7 +1094,7 @@ std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, const Meta
                 const auto day = iceberg_day(static_cast<int64_t>(*lower));
                 require(day == iceberg_day(static_cast<int64_t>(*upper)),
                         "day partition file spans multiple days");
-                file->partition.AddValue(ice::Literal::Date(day));
+                add_partition_value(ice::Literal::Date(day));
             } else {
                 require(nulls == 0 && complete_bounds && lower && upper && *lower == *upper,
                         "partition file must contain one identity value");
@@ -1089,7 +1102,7 @@ std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, const Meta
                         "DATE partition requires a finite date");
                 require(!timestamp_partition || (*lower > -INT64_MAX && *upper < INT64_MAX),
                         "Iceberg timestamp partition requires a finite timestamp");
-                file->partition.AddValue(literal(*lower));
+                add_partition_value(literal(*lower));
             }
         }
         file->value_counts[field.id] = values;
@@ -1100,6 +1113,10 @@ std::shared_ptr<ice::DataFile> validate_parquet(const fs::path &path, const Meta
             file->lower_bounds[field.id] = take(literal(*lower).Serialize());
             file->upper_bounds[field.id] = take(literal(*upper).Serialize());
         }
+    }
+    for (auto &value : partition_values) {
+        require(value.has_value(), "partition field lacks footer evidence");
+        file->partition.AddValue(std::move(*value));
     }
     return file;
 }
@@ -1507,7 +1524,11 @@ struct Service::Impl : wire::Metadata::CallbackService {
             require((!w.overwrite || w.overwrite_values) && !w.overwrite_partition && !w.overwrite_partitions &&
                     !w.cow_delete && !w.cow_update && !w.row_delta && !w.rewrite_partition,
                     "day partition writes require append, typed date overwrite or file rewrite");
-        const bool bigint_identity = source && bigint_partition(source, w.schema);
+        if (spec->fields().size() > 1)
+            require(!w.overwrite && !w.is_partition_overwrite() && !w.cow_delete && !w.cow_update &&
+                        !w.row_delta && !w.rewrite_partition,
+                    "multi-field partition writes require append or file rewrite");
+        const bool bigint_identity = spec->fields().size() == 1 && bigint_partition(source, w.schema);
         if (!w.rewrite_files.empty())
             require((!w.rewrite_partition || bigint_identity) && base->metadata()->current_snapshot_id > 0,
                 "file rewrite requires a current snapshot and a partition value matching the table layout");
@@ -2658,33 +2679,53 @@ struct Service::Impl : wire::Metadata::CallbackService {
         metadata_schema(payload,{{1,request.column_name(),protobuf::from_wire(request.column_type()),true}});
         return {request.operation(),payload.str(),request.expected_table_id(),t.ns,t.name,request.expected_metadata()};
     }
-    std::shared_ptr<ice::PartitionSpec> create_partition_spec(const Schema &schema, uint32_t source, bool by_day) {
-        if (!source) return ice::PartitionSpec::Unpartitioned();
-        auto field = std::find_if(schema.begin(),schema.end(),[&](const auto &column) {
-            return column.id == source;
-        });
-        require(field != schema.end() &&
-                    (by_day ? (field->type.kind == TypeKind::Timestamp || field->type.kind == TypeKind::TimestampTz)
-                            : identity_partition_type(field->type.kind)),
-                "unsupported partition source type");
-        return take(ice::PartitionSpec::Make(*ice_schema(schema),ice::PartitionSpec::kInitialSpecId,
-            {ice::PartitionField(static_cast<int32_t>(source),ice::PartitionSpec::kLegacyPartitionDataIdStart,
-                                 by_day ? field->name + "_day" : field->name,
-                                 by_day ? ice::Transform::Day() : ice::Transform::Identity())},false));
+    using CreatePartitionFields = std::vector<std::pair<uint32_t, bool>>;
+    CreatePartitionFields create_partition_fields(const wire::SqlCreateMapping &request) {
+        CreatePartitionFields result;
+        for (const auto &field : request.partition_fields())
+            result.emplace_back(field.source_id(), field.day());
+        return result;
     }
-    CommitContext create_context(const MetadataTable &t,const std::string &op,const Schema &schema,bool sql,uint32_t partition=0,bool by_day=false) {
+    std::shared_ptr<ice::PartitionSpec> create_partition_spec(const Schema &schema, uint32_t source,
+            bool by_day, const CreatePartitionFields &additional = {}) {
+        const auto selected = additional.empty() && source ? CreatePartitionFields{{source, by_day}} : additional;
+        if (selected.empty()) return ice::PartitionSpec::Unpartitioned();
+        require(selected.size() <= schema.size() && (additional.empty() || (!source && !by_day)),
+            "invalid partition field list");
+        std::set<uint32_t> sources;
+        std::vector<ice::PartitionField> fields;
+        for (const auto &[id, day] : selected) {
+            require(sources.insert(id).second, "partition fields require distinct source columns");
+            const auto field = std::find_if(schema.begin(), schema.end(),
+                [id](const auto &column) { return column.id == id; });
+            require(id && id <= INT32_MAX && field != schema.end() &&
+                (day ? (field->type.kind == TypeKind::Timestamp || field->type.kind == TypeKind::TimestampTz)
+                     : identity_partition_type(field->type.kind)), "unsupported partition source type");
+            fields.emplace_back(static_cast<int32_t>(id),
+                ice::PartitionSpec::kLegacyPartitionDataIdStart + static_cast<int32_t>(fields.size()),
+                day ? field->name + "_day" : field->name,
+                day ? ice::Transform::Day() : ice::Transform::Identity());
+        }
+        return take(ice::PartitionSpec::Make(*ice_schema(schema), ice::PartitionSpec::kInitialSpecId,
+            std::move(fields), false));
+    }
+    CommitContext create_context(const MetadataTable &t,const std::string &op,const Schema &schema,bool sql,uint32_t partition=0,bool by_day=false, const CreatePartitionFields &fields = {}) {
         table_identifier(t);identifier(op);validate_schema(schema);
         require(!router->external(t.catalog) && manager->get(t.catalog).managed,"create requires managed catalog");
         std::ostringstream payload;
-        if(sql)payload<<(by_day ? "LEMO_SQL_CREATE 3 " : partition ? "LEMO_SQL_CREATE 2 " : "LEMO_SQL_CREATE 1 ");
+        if(sql)payload<<(!fields.empty() ? (fields.size() == 2 ? "LEMO_SQL_CREATE 4 " : "LEMO_SQL_CREATE 5 ") : by_day ? "LEMO_SQL_CREATE 3 " :
+                         partition ? "LEMO_SQL_CREATE 2 " : "LEMO_SQL_CREATE 1 ");
+        if (!fields.empty() && fields.size() != 2) payload << fields.size() << ' ';
+        if (!fields.empty())
+            for (const auto &[source, day] : fields) payload << source << ' ' << day << ' ';
         if(partition)payload<<partition<<' ';
         metadata_table(payload,t);
         metadata_schema(payload,schema);
         return {op,payload.str(),manager->get(t.catalog).id+"-"+op,t.ns,t.name};
     }
 
-    MetadataRead create_table(const MetadataTable &t,const std::string &op,const Schema &schema,bool sql,uint32_t partition=0,bool by_day=false) {
-        const auto ctx=create_context(t,op,schema,sql,partition,by_day);
+    MetadataRead create_table(const MetadataTable &t,const std::string &op,const Schema &schema,bool sql,uint32_t partition=0,bool by_day=false, const CreatePartitionFields &fields = {}) {
+        const auto ctx=create_context(t,op,schema,sql,partition,by_day,fields);
         auto s=store(t,ctx);
         if(!sql)take(s->begin_write(ctx));
         if(take(s->receipt(ctx)))return committed_result(t,ctx,s);
@@ -2709,7 +2750,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         const auto location=warehouse->location()+"/"+manager->get(t.catalog).id+"/.tables/"+ctx.table_id;
         if(!warehouse->remote())durable_directories(fs::path(location)/"metadata",root);
         static_assert(ice::TableMetadata::kDefaultTableFormatVersion==2,"managed create requires v2");
-        auto table=take(cat->CreateTable(id,ice_schema(schema),create_partition_spec(schema,partition,by_day),
+        auto table=take(cat->CreateTable(id,ice_schema(schema),create_partition_spec(schema,partition,by_day,fields),
                                         ice::SortOrder::Unsorted(),location,
                                         {{"write.metadata.delete-after-commit.enabled","false"}}));
         return committed_result(t,ctx,s,table);
@@ -2726,7 +2767,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
         for(const auto &field:admitted.create().columns())schema.push_back(protobuf::from_wire(field));
         const auto day_source=admitted.create().day_partition_source();
         const auto partition=day_source ? day_source : admitted.create().identity_partition_source();
-        const auto ctx=create_context(t,client.operation,schema,true,partition,day_source != 0);
+        const auto fields = create_partition_fields(admitted.create());
+        const auto ctx=create_context(t,client.operation,schema,true,partition,day_source != 0,fields);
         if(action!="list" && (request.create().namespace_identity()!=admitted.create().namespace_identity() ||
            ((action=="commit" || action=="recover" || action=="ack") && request.table_id()!=ctx.table_id)))
             throw MetadataError(MetadataErrorCode::Conflict,"SQL create projection identity changed");
@@ -2737,7 +2779,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         auto state=take(s->write_state(ctx));
         if(action=="commit") {
             if(state=="aborted")throw MetadataError(MetadataErrorCode::Conflict,"SQL create was aborted");
-            *item->mutable_result()=protobuf::to_wire(create_table(t,client.operation,schema,true,partition,day_source != 0));
+            *item->mutable_result()=protobuf::to_wire(create_table(t,client.operation,schema,true,partition,day_source != 0,fields));
             state="committed";
         } else if(action=="recover") {
             if(saved) {
@@ -2774,13 +2816,19 @@ struct Service::Impl : wire::Metadata::CallbackService {
 
     wire::SchemaControlResponse schema_control(const wire::SchemaControlRequest &request) {
         require(request.ByteSizeLong()<=1024*1024,"Schema control request too large");identifier(request.origin());
-        const auto &action=request.action();require(action=="prepare" || action=="prepare-day" || action=="commit" || action=="recover" || action=="list" || action=="ack","invalid Schema control action");
+        const auto &action=request.action();require(action=="prepare" || action=="prepare-day" || action=="prepare-partition-spec" || action=="commit" || action=="recover" || action=="list" || action=="ack","invalid Schema control action");
         if(action!="list"){identifier(request.operation());identifier(request.mapping());}
         std::shared_lock catalog_guard(catalog_changes);
         struct Saved {MetadataTable table;SqliteStore::SchemaClient client;};std::vector<Saved> saved;
         {
-            if(action=="prepare" || action=="prepare-day") {
+            if(action=="prepare" || action=="prepare-day" || action=="prepare-partition-spec") {
                 const bool by_day = action=="prepare-day";
+                const bool multi = action=="prepare-partition-spec";
+                require(multi ? request.has_create() && request.create().partition_fields_size()>0 &&
+                                  request.create().partition_fields_size() <= request.create().columns_size() &&
+                                  !request.create().identity_partition_source() && !request.create().day_partition_source()
+                              : request.create().partition_fields_size()==0,
+                    "invalid multi-field partition CREATE request");
                 require(by_day == bool(request.create().day_partition_source()) &&
                         (!by_day || (request.has_create() && !request.create().identity_partition_source())),
                         "invalid day partition CREATE request");
@@ -2809,8 +2857,9 @@ struct Service::Impl : wire::Metadata::CallbackService {
                         for(const auto &field:request.create().columns())schema.push_back(protobuf::from_wire(field));
                         const auto partition=by_day ? request.create().day_partition_source()
                                                     : request.create().identity_partition_source();
-                        (void)create_partition_spec(schema,partition,by_day);
-                        const auto ctx=create_context(t,request.operation(),schema,true,partition,by_day);
+                        const auto fields = create_partition_fields(request.create());
+                        (void)create_partition_spec(schema,partition,by_day,fields);
+                        const auto ctx=create_context(t,request.operation(),schema,true,partition,by_day,fields);
                         for(const auto &field:schema)(void)ice_type(field.type);
                         SqliteStore::SchemaClient client{request.operation(),request.origin(),request.mapping(),request.source(),request.SerializeAsString(),"create",""};
                         take(store_->prepare_schema_client(&ctx,client));
@@ -3153,7 +3202,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
             auto base = describe(t,*head,"",s,table);
             const auto spec = take(table->spec());
             const auto source = partition_source(*spec,base.schema);
-            if (request->has_partition() && !bigint_partition(source,base.schema))
+            if (request->has_partition() && (spec->fields().size() != 1 || !bigint_partition(source,base.schema)))
                 throw MetadataError(MetadataErrorCode::Unsupported, "numeric rewrite selector requires BIGINT identity");
             require(!request->has_partition() || source, "explicit rewrite partition requires a partitioned table");
             *response->mutable_base() = protobuf::to_wire(base);
@@ -3244,7 +3293,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 for (const auto &[free, bin] : remaining)
                     consider(bins[bin],limit - free);
             }
-            if (!selected.empty() && source && bigint_partition(source,base.schema)) {
+            if (!selected.empty() && spec->fields().size() == 1 && bigint_partition(source,base.schema)) {
                 // The existing managed writer carries the selected identity value.
                 const auto values = selected.front()->partition.values();
                 const auto *value = values.size() == 1 ? std::get_if<int64_t>(&values.front().value()) : nullptr;

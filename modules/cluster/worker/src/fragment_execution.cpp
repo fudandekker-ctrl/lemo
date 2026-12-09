@@ -33,6 +33,8 @@
 #include <duckdb/planner/operator/logical_copy_to_file.hpp>
 #include <duckdb/planner/operator/logical_order.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
+#include <duckdb/planner/expression/bound_case_expression.hpp>
+#include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/execution/physical_plan_generator.hpp>
 #include <duckdb/common/vector/flat_vector.hpp>
 #include <duckdb/common/vector_operations/vector_operations.hpp>
@@ -50,23 +52,38 @@ namespace fs = std::filesystem;
 namespace {
 // The terminal output port has a variable file set. Its file ordinal is not an
 // Iceberg partition value. Partition values come from the validated Parquet.
-class IdentityTableWriter {
-    using BatchKey = std::variant<std::monostate, int64_t, uint64_t, duckdb::hugeint_t, std::string_view>;
-    using Key = std::variant<std::monostate, int64_t, uint64_t, duckdb::hugeint_t, std::string>;
+class PartitionedTableWriter {
+    using BatchValue = std::variant<std::monostate, int64_t, uint64_t, duckdb::hugeint_t, std::string_view>;
+    using KeyValue = std::variant<std::monostate, int64_t, uint64_t, duckdb::hugeint_t, std::string>;
+    using BatchKey = std::vector<BatchValue>;
+    using Key = std::vector<KeyValue>;
+    struct Field {
+        size_t column;
+        TypeKind type;
+        bool day;
+    };
     struct Active {
         uint32_t index;
         std::unique_ptr<ParquetOutputWriter> writer;
     };
 public:
-    IdentityTableWriter(DuckDBExecutor &executor, const TableOutput &table,
+    PartitionedTableWriter(DuckDBExecutor &executor, const TableOutput &table,
                         fs::path temporary, fs::path committed)
         : executor_(executor),table_(table),temporary_(std::move(temporary)),committed_(std::move(committed)) {
-        const auto field=std::find_if(table_.schema.begin(),table_.schema.end(),[&](const auto &column) {
-            return column.id==table_.partition_source();
-        });
-        if(field==table_.schema.end())throw std::invalid_argument("identity partition source missing");
-        column_=static_cast<size_t>(field-table_.schema.begin());
-        partition_type_ = field->type.kind;
+        const auto add = [&](uint32_t source, bool day) {
+            const auto field = std::find_if(table_.schema.begin(), table_.schema.end(),
+                [source](const auto &column) { return column.id == source; });
+            if (field == table_.schema.end()) throw std::invalid_argument("partition source missing");
+            const auto column = static_cast<size_t>(field - table_.schema.begin());
+            fields_.push_back({column, field->type.kind, day});
+            if (field->type.kind == TypeKind::Varchar || field->type.kind == TypeKind::Blob ||
+                field->type.kind == TypeKind::Float || field->type.kind == TypeKind::Double)
+                exact_columns_.push_back(column);
+        };
+        add(table_.partition_source(), table_.partition_spec && table_.partition_spec->transform == "day");
+        if (table_.partition_spec)
+            for (const auto &field : table_.partition_spec->additional_fields)
+                add(field.source_id, field.transform == "day");
     }
     void set_metadata(std::map<std::string,std::string> metadata) {
         std::lock_guard guard(mutex_);
@@ -76,24 +93,53 @@ public:
         namespace d = duckdb;
         const auto columns = root->GetColumnBindings();
         if (columns.size() != table_.schema.size() || root->types.size() != columns.size())
-            throw std::invalid_argument("identity partition writer input width mismatch");
-        const auto column = [&] {
-            return d::make_uniq<d::BoundColumnRefExpression>(root->types[column_], columns[column_]);
-        };
-        const auto bind_key = [&](const char *name) {
+            throw std::invalid_argument("partition writer input width mismatch");
+        const auto unary = [&](const char *name, d::unique_ptr<d::Expression> input) {
             d::vector<d::unique_ptr<d::Expression>> arguments;
-            arguments.push_back(column());
+            arguments.push_back(std::move(input));
             return bind_native_scalar(connection, "main", name, std::move(arguments), false);
         };
         d::vector<d::BoundOrderByNode> orders;
-        if (partition_type_ == TypeKind::Varchar) {
-            orders.emplace_back(d::OrderType::ASCENDING, d::OrderByNullType::NULLS_FIRST, bind_key("encode"));
-        } else {
-            orders.emplace_back(d::OrderType::ASCENDING, d::OrderByNullType::NULLS_FIRST, column());
+        for (const auto &field : fields_) {
+            const auto column = [&] {
+                return d::make_uniq<d::BoundColumnRefExpression>(root->types[field.column], columns[field.column]);
+            };
+            d::unique_ptr<d::Expression> key = column();
+            if (field.day && fields_.size() > 1) {
+                // Integer floor division preserves UTC microseconds on both sides of the epoch.
+                const auto constant = [](int64_t value) {
+                    return d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(value));
+                };
+                const auto binary = [&](const char *name, d::unique_ptr<d::Expression> left, int64_t right) {
+                    d::vector<d::unique_ptr<d::Expression>> arguments;
+                    arguments.push_back(std::move(left));
+                    arguments.push_back(constant(right));
+                    return bind_native_scalar(connection, "main", name, std::move(arguments), false);
+                };
+                constexpr int64_t micros_per_day = 86400000000LL;
+                auto micros = unary("epoch_us", std::move(key));
+                auto negative = bind_native_comparison(connection, micros->Copy(), constant(0),
+                    d::ExpressionType::COMPARE_LESSTHAN);
+                auto nonnegative_day = binary("//", micros->Copy(), micros_per_day);
+                auto negative_day = binary("-", binary("//", binary("+", std::move(micros), 1), micros_per_day), 1);
+                key = d::make_uniq<d::BoundCaseExpression>(std::move(negative), std::move(negative_day),
+                    std::move(nonnegative_day));
+            } else if (field.type == TypeKind::Varchar) {
+                key = unary("encode", std::move(key));
+            }
+            orders.emplace_back(d::OrderType::ASCENDING, d::OrderByNullType::NULLS_FIRST, std::move(key));
+            // Iceberg distinguishes signed zeros and uses one canonical NaN key.
+            if (field.type == TypeKind::Float || field.type == TypeKind::Double) {
+                auto zero = d::make_uniq<d::BoundConstantExpression>(
+                    field.type == TypeKind::Float ? d::Value::FLOAT(0) : d::Value::DOUBLE(0));
+                auto is_zero = bind_native_comparison(connection, column(), std::move(zero),
+                    d::ExpressionType::COMPARE_EQUAL);
+                auto ordinary = d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(false));
+                auto sign = d::make_uniq<d::BoundCaseExpression>(std::move(is_zero),
+                    unary("signbit", column()), std::move(ordinary));
+                orders.emplace_back(d::OrderType::ASCENDING, d::OrderByNullType::NULLS_FIRST, std::move(sign));
+            }
         }
-        // DuckDB compares both zeros as equal, but Iceberg stores separate partitions.
-        if (partition_type_ == TypeKind::Float || partition_type_ == TypeKind::Double)
-            orders.emplace_back(d::OrderType::ASCENDING, d::OrderByNullType::NULLS_FIRST, bind_key("signbit"));
         auto sorted = d::make_uniq<d::LogicalOrder>(std::move(orders));
         sorted->children.push_back(std::move(root));
         sorted->ResolveOperatorTypes();
@@ -101,19 +147,23 @@ public:
     }
     void append(duckdb::DataChunk &chunk) {
         std::lock_guard guard(mutex_);
-        duckdb::UnifiedVectorFormat vector;
-        chunk.data[column_].ToUnifiedFormat(chunk.size(),vector);
-        BatchKey previous;
+        std::vector<duckdb::UnifiedVectorFormat> vectors(fields_.size());
+        for (size_t i = 0; i < fields_.size(); ++i)
+            chunk.data[fields_[i].column].ToUnifiedFormat(chunk.size(), vectors[i]);
+        BatchKey previous(fields_.size()), key(fields_.size());
         std::vector<duckdb::sel_t> rows;
         rows.reserve(chunk.size());
         const auto flush = [&] {
             executor_.check_stopped();
-            auto &writer = for_key(std::visit([](const auto &value) -> Key {
-                if constexpr (std::is_same_v<std::decay_t<decltype(value)>, std::string_view>)
-                    return std::string(value);
-                else
-                    return value;
-            }, previous));
+            Key owned(fields_.size());
+            for (size_t i = 0; i < fields_.size(); ++i)
+                owned[i] = std::visit([](const auto &value) -> KeyValue {
+                    if constexpr (std::is_same_v<std::decay_t<decltype(value)>, std::string_view>)
+                        return std::string(value);
+                    else
+                        return value;
+                }, previous[i]);
+            auto &writer = for_key(owned);
             duckdb::SelectionVector selection(rows.data(), rows.size());
             duckdb::DataChunk selected;
             selected.InitializeEmpty(chunk.GetTypes());
@@ -121,81 +171,85 @@ public:
             writer.append(reinterpret_cast<duckdb_data_chunk>(&selected));
             rows.clear();
         };
-        for(duckdb::idx_t row=0;row<chunk.size();++row) {
-            const auto index=vector.sel->get_index(row);
-            BatchKey key;
-            if (vector.validity.RowIsValid(index)) {
-                if (partition_type_ == TypeKind::Date) {
-                    const auto date = duckdb::UnifiedVectorFormat::GetData<duckdb::date_t>(vector)[index];
-                    if (!date.IsFinite()) throw std::invalid_argument("DATE partition requires a finite date");
-                    key = int64_t(date.days);
-                } else if (partition_type_ == TypeKind::Integer) {
-                    key = int64_t(duckdb::UnifiedVectorFormat::GetData<int32_t>(vector)[index]);
-                } else if (partition_type_ == TypeKind::Boolean) {
-                    key = int64_t(duckdb::UnifiedVectorFormat::GetData<bool>(vector)[index]);
-                } else if (partition_type_ == TypeKind::Decimal) {
-                    switch (chunk.data[column_].GetType().InternalType()) {
-                    case duckdb::PhysicalType::INT16:
-                        key = int64_t(duckdb::UnifiedVectorFormat::GetData<int16_t>(vector)[index]); break;
-                    case duckdb::PhysicalType::INT32:
-                        key = int64_t(duckdb::UnifiedVectorFormat::GetData<int32_t>(vector)[index]); break;
-                    case duckdb::PhysicalType::INT64:
-                        key = duckdb::UnifiedVectorFormat::GetData<int64_t>(vector)[index]; break;
-                    case duckdb::PhysicalType::INT128:
-                        key = duckdb::UnifiedVectorFormat::GetData<duckdb::hugeint_t>(vector)[index]; break;
-                    default:
-                        throw std::invalid_argument("invalid DECIMAL partition vector");
-                    }
-                } else if (partition_type_ == TypeKind::Time) {
-                    const auto time = duckdb::UnifiedVectorFormat::GetData<duckdb::dtime_t>(vector)[index].value;
-                    if (time < 0 || time >= 86400000000LL)
-                        throw std::invalid_argument("Iceberg TIME requires a value within [00:00,24:00)");
-                    key = time;
-                } else if (partition_type_ == TypeKind::Uuid) {
-                    key = duckdb::UnifiedVectorFormat::GetData<duckdb::hugeint_t>(vector)[index];
-                } else if (partition_type_ == TypeKind::Float) {
-                    key = uint64_t(iceberg_float_bits(duckdb::UnifiedVectorFormat::GetData<float>(vector)[index]));
-                } else if (partition_type_ == TypeKind::Double) {
-                    key = iceberg_float_bits(duckdb::UnifiedVectorFormat::GetData<double>(vector)[index]);
-                } else if (partition_type_ == TypeKind::Timestamp || partition_type_ == TypeKind::TimestampTz) {
-                    const auto micros = partition_type_ == TypeKind::Timestamp
-                        ? duckdb::UnifiedVectorFormat::GetData<duckdb::timestamp_t>(vector)[index].value
-                        : duckdb::UnifiedVectorFormat::GetData<duckdb::timestamp_tz_t>(vector)[index].value;
-                    if (!duckdb::timestamp_t(micros).IsFinite())
-                        throw std::invalid_argument("Iceberg timestamp partition requires a finite timestamp");
-                    key = table_.partition_spec && table_.partition_spec->transform == "day"
-                        ? int64_t(iceberg_day(micros)) : micros;
-                } else if (partition_type_ == TypeKind::Varchar || partition_type_ == TypeKind::Blob) {
-                    const auto &text = duckdb::UnifiedVectorFormat::GetData<duckdb::string_t>(vector)[index];
-                    key = std::string_view(text.GetData(), text.GetSize());
-                } else {
-                    key = duckdb::UnifiedVectorFormat::GetData<int64_t>(vector)[index];
-                }
-            }
+        for (duckdb::idx_t row = 0; row < chunk.size(); ++row) {
+            for (size_t i = 0; i < fields_.size(); ++i)
+                key[i] = partition_value(chunk, fields_[i], vectors[i], row);
             if (!rows.empty() && key != previous) flush();
-            previous = key;
+            previous.swap(key);
             rows.push_back(static_cast<duckdb::sel_t>(row));
         }
         if (!rows.empty()) flush();
     }
     std::vector<OutputFile> finish(std::vector<std::string> *hashes) {
-        if(!next_) (void)for_key(Key{});
+        if(!next_) (void)for_key(Key(fields_.size()));
         if (active_) close();
         if(hashes)for(const auto &file:outputs_)hashes->push_back(file.sha256);
         return std::move(outputs_);
     }
 private:
+    static BatchValue partition_value(duckdb::DataChunk &chunk, const Field &field,
+                                      const duckdb::UnifiedVectorFormat &vector, duckdb::idx_t row) {
+        const auto index = vector.sel->get_index(row);
+        BatchValue key;
+        if (vector.validity.RowIsValid(index)) {
+            if (field.type == TypeKind::Date) {
+                const auto date = duckdb::UnifiedVectorFormat::GetData<duckdb::date_t>(vector)[index];
+                if (!date.IsFinite()) throw std::invalid_argument("DATE partition requires a finite date");
+                key = int64_t(date.days);
+            } else if (field.type == TypeKind::Integer) {
+                key = int64_t(duckdb::UnifiedVectorFormat::GetData<int32_t>(vector)[index]);
+            } else if (field.type == TypeKind::Boolean) {
+                key = int64_t(duckdb::UnifiedVectorFormat::GetData<bool>(vector)[index]);
+            } else if (field.type == TypeKind::Decimal) {
+                switch (chunk.data[field.column].GetType().InternalType()) {
+                case duckdb::PhysicalType::INT16:
+                    key = int64_t(duckdb::UnifiedVectorFormat::GetData<int16_t>(vector)[index]); break;
+                case duckdb::PhysicalType::INT32:
+                    key = int64_t(duckdb::UnifiedVectorFormat::GetData<int32_t>(vector)[index]); break;
+                case duckdb::PhysicalType::INT64:
+                    key = duckdb::UnifiedVectorFormat::GetData<int64_t>(vector)[index]; break;
+                case duckdb::PhysicalType::INT128:
+                    key = duckdb::UnifiedVectorFormat::GetData<duckdb::hugeint_t>(vector)[index]; break;
+                default:
+                    throw std::invalid_argument("invalid DECIMAL partition vector");
+                }
+            } else if (field.type == TypeKind::Time) {
+                const auto time = duckdb::UnifiedVectorFormat::GetData<duckdb::dtime_t>(vector)[index].value;
+                if (time < 0 || time >= 86400000000LL)
+                    throw std::invalid_argument("Iceberg TIME requires a value within [00:00,24:00)");
+                key = time;
+            } else if (field.type == TypeKind::Uuid) {
+                key = duckdb::UnifiedVectorFormat::GetData<duckdb::hugeint_t>(vector)[index];
+            } else if (field.type == TypeKind::Float) {
+                key = uint64_t(iceberg_float_bits(duckdb::UnifiedVectorFormat::GetData<float>(vector)[index]));
+            } else if (field.type == TypeKind::Double) {
+                key = iceberg_float_bits(duckdb::UnifiedVectorFormat::GetData<double>(vector)[index]);
+            } else if (field.type == TypeKind::Timestamp || field.type == TypeKind::TimestampTz) {
+                const auto micros = field.type == TypeKind::Timestamp
+                    ? duckdb::UnifiedVectorFormat::GetData<duckdb::timestamp_t>(vector)[index].value
+                    : duckdb::UnifiedVectorFormat::GetData<duckdb::timestamp_tz_t>(vector)[index].value;
+                if (!duckdb::timestamp_t(micros).IsFinite())
+                    throw std::invalid_argument("Iceberg timestamp partition requires a finite timestamp");
+                key = field.day
+                    ? int64_t(iceberg_day(micros)) : micros;
+            } else if (field.type == TypeKind::Varchar || field.type == TypeKind::Blob) {
+                const auto &text = duckdb::UnifiedVectorFormat::GetData<duckdb::string_t>(vector)[index];
+                key = std::string_view(text.GetData(), text.GetSize());
+            } else {
+                key = duckdb::UnifiedVectorFormat::GetData<int64_t>(vector)[index];
+            }
+        }
+        return key;
+    }
+
     ParquetOutputWriter &for_key(const Key &key) {
         if (active_ && key == active_key_) return *active_->writer;
         if (next_ == 10000) throw std::invalid_argument("partitioned table Task exceeds its file limit");
         if (active_) close();
         const auto index=next_++;
-        const bool exact_statistics = partition_type_ == TypeKind::Varchar || partition_type_ == TypeKind::Blob ||
-            partition_type_ == TypeKind::Float || partition_type_ == TypeKind::Double;
-        const auto exact_column = exact_statistics ? std::optional<size_t>(column_) : std::nullopt;
         auto writer=std::make_unique<ParquetOutputWriter>(executor_,table_.schema,
             std::vector<fs::path>{temporary_/output_file_name(table_.port,index)},std::nullopt,true,false,
-            PartitionWriteMode::Immediate,std::vector<size_t>{},std::nullopt,false,nullptr,false,exact_column);
+            PartitionWriteMode::Immediate,std::vector<size_t>{},std::nullopt,false,nullptr,false,exact_columns_);
         if(!metadata_.empty())writer->set_file_metadata(metadata_);
         active_key_ = key;
         active_.emplace(Active{index, std::move(writer)});
@@ -211,8 +265,8 @@ private:
     DuckDBExecutor &executor_;
     const TableOutput &table_;
     fs::path temporary_,committed_;
-    size_t column_=0;
-    TypeKind partition_type_ = TypeKind::BigInt;
+    std::vector<Field> fields_;
+    std::vector<size_t> exact_columns_;
     uint32_t next_=0;
     std::mutex mutex_;
     Key active_key_;
@@ -523,9 +577,9 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
     const auto *range_map=computation && computation->range_map()?&*computation->range_map():nullptr;
     const auto region=computation?computation->region():nullptr;
     const bool single_result = !region || region->outputs.size() == 1;
-    std::unique_ptr<IdentityTableWriter> partition_writer;
+    std::unique_ptr<PartitionedTableWriter> partition_writer;
     if(table_output && table_output->partition_source())
-        partition_writer=std::make_unique<IdentityTableWriter>(executor,*table_output,temporary,committed);
+        partition_writer=std::make_unique<PartitionedTableWriter>(executor,*table_output,temporary,committed);
     const auto native_setting=lemo::get_environment("LEMO_WORKER_SHUFFLE_NATIVE_COPY_ENABLED");
     const bool native_storage = native_storage_enabled() && single_result && spec.output_ports.size() == 1 &&
         !table_output && spec.sparse_shuffle && !consolidated && port.layout == OutputLayout::Hash && port.buckets > 1;
@@ -545,7 +599,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
     if (round_robin && (!single_result || spec.output_ports.size() != 1 || table_output || port.buckets < 2))
         throw std::invalid_argument("RoundRobin requires one ordinary Shuffle output");
     if (partition_writer && (!single_result || spec.output_ports.size() != 1))
-        throw std::invalid_argument("identity partition writer requires one terminal output");
+        throw std::invalid_argument("partition writer requires one terminal output");
     // Ordered output is consumed from the result stream, including across chunks.
     const bool sinks = region && !native_copy && !native_storage && !round_robin && !partition_writer;
     const uint64_t mapper = spec.identity.task_id;

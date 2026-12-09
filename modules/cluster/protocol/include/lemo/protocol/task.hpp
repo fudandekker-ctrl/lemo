@@ -23,7 +23,9 @@ constexpr bool is_terminal_skew_join_task_protocol(uint32_t protocol) {
 inline constexpr uint32_t ordered_outer_join_lineage_protocol = 117;
 inline constexpr uint32_t ordered_outer_join_round_robin_protocol = 118;
 inline constexpr uint32_t fixed_partition_spec_task_protocol = 119;
-inline constexpr uint32_t current_task_protocol = fixed_partition_spec_task_protocol;
+inline constexpr uint32_t multi_field_partition_task_protocol = 120;
+inline constexpr uint32_t counted_partition_spec_task_protocol = 121;
+inline constexpr uint32_t current_task_protocol = counted_partition_spec_task_protocol;
 
 struct TaskIdentity {
     std::string query_id;
@@ -79,6 +81,17 @@ struct TaskOutputPort {
 
 // Output intent is independent of computation. Absence means ordinary data,
 // used by an Exchange or by the plan's explicitly selected query result port.
+struct IcebergWritePartitionField {
+    uint32_t source_id = 0;
+    uint32_t field_id = 0;
+    std::string name;
+    std::string transform;
+
+    bool operator==(const IcebergWritePartitionField &other) const {
+        return source_id == other.source_id && field_id == other.field_id &&
+            name == other.name && transform == other.transform;
+    }
+};
 struct IcebergWritePartitionSpec {
     uint32_t spec_id = 0;
     uint32_t source_id = 0;
@@ -86,9 +99,12 @@ struct IcebergWritePartitionSpec {
     std::string name;
     std::string transform;
 
+    std::vector<IcebergWritePartitionField> additional_fields{};
+
     bool operator==(const IcebergWritePartitionSpec &other) const {
         return spec_id == other.spec_id && source_id == other.source_id &&
-            field_id == other.field_id && name == other.name && transform == other.transform;
+            field_id == other.field_id && name == other.name && transform == other.transform &&
+            additional_fields == other.additional_fields;
     }
 };
 struct TableOutput {

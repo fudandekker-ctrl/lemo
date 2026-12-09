@@ -259,12 +259,17 @@ message MetadataDropResult {
   string operation = 1; string table_id = 2; string metadata = 3;
   string mode = 4; string state = 5; string error = 6;
 }
+message SqlCreatePartitionField {
+  uint32 source_id = 1;
+  bool day = 2;
+}
 message SqlCreateMapping {
   uint32 namespace_identity = 1;
   repeated ColumnField columns = 2;
   uint32 owner_identity = 3;
   uint32 identity_partition_source = 4;
   uint32 day_partition_source = 5;
+  repeated SqlCreatePartitionField partition_fields = 6;
 }
 // Bounded control-plane DDL. Origin/mapping are opaque client identities.
 message SchemaControlRequest {

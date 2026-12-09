@@ -128,6 +128,14 @@ TIME 使用日内有符号微秒值，Parquet 需要 INT64、TIME(MICROS) 且 UT
 
 追加沿用终端 Task 的局部排序。原时间戳顺序使同一天的值连续，Worker 用固定规格计算分区键，Parquet 保留原时间戳列。TM 核对所有行组的 NULL 计数及有限时间戳上下界。非空文件的最小与最大值必须属于同一天，manifest 记录标准 DATE 分区值。当前支持建表、追加、固定快照读取、显式日期集合覆盖和数据文件重写。行级改写仍限其他已开放布局。静态裁剪见[扫描规划](../reference/scan-planning.md#受管-iceberg-分区裁剪)。
 
+### 固定规格的多字段分区（设计）
+
+一个固定 Iceberg v2 规格包含一个有序分区字段列表，字段数以表的源列数量为界。各字段选择不同源列并应用已支持的 identity 或 day 变换。PG 入口例如 `WITH (lemo_partition_spec = 'day(event_ts), identity(region), identity(channel)')`，原单字段入口继续独立解析。建表意图持久保存有序源字段 ID 与变换，Catalog 用原生规格分配并保存分区字段 ID。Master 从固定规格向 Worker 传完整字段列表，单字段与双字段沿用已有 Task 协议格式。三字段及以上使用带字段计数的 Task 格式，派发前校验 Worker 能力。
+
+Worker 在现有终端写入内按变换后的完整元组聚集数据，每个文件只包含一个分区元组。排序键按规格顺序使用各字段变换后的值，同一个分区元组在每个写入 Task 内连续。DuckDB 负责局部求值与排序，Parquet 保留原表列。Catalog 从固定规格和 footer 重证每个组件及输出归属。DuckDB 的 Parquet 精确统计选项通过 [0028 补丁](../../patches/duckdb/0028-multiple-exact-partition-statistics.patch) 接受规格中全部需要精确统计的 TEXT、BYTEA、REAL 或 DOUBLE PRECISION 列。扫描分别按源字段投影已有约束，保留原 SQL 谓词，无法投影时保留候选文件。动态文件裁剪沿用单整数 identity 字段的入口。手动和自动重写共用规格 ID 与完整分区元组分组，多字段表的手动重写可传同一元组的文件路径或使用自动预览。
+
+Spark 4.0.1 的 [DistributionAndOrderingUtils](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/DistributionAndOrderingUtils.scala) 提供写入前排序准备的依据。Iceberg Java 1.10.0 的 [ClusteredDataWriter](https://github.com/apache/iceberg/blob/apache-iceberg-1.10.0/core/src/main/java/org/apache/iceberg/io/ClusteredDataWriter.java) 用规格和完整分区值接收已聚集的输入，固定 [iceberg-cpp 分区投影](https://github.com/apache/iceberg-cpp/blob/62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9/src/iceberg/expression/projections.cc) 按匹配字段组合推导。验收覆盖同日不同地区、同地区不同日、NULL、纪元前与 UTC 日界线，首字段和后续字段的单独及组合裁剪，以及仅最后一个字段不同的元组在手动和自动合并中的隔离。多规格演进和多字段显式覆盖单独设计。
+
 <a id="显式单分区覆盖"></a>
 ### 显式分区覆盖
 

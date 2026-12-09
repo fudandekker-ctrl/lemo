@@ -161,6 +161,12 @@ QueryWritePreparer::QueryWritePreparer(ScopedQueryCompiler lower_with_scope,
                             static_cast<uint32_t>(target_write.partition_spec.spec_id),
                             static_cast<uint32_t>(field.source_id), static_cast<uint32_t>(field.field_id),
                             field.name, field.transform};
+                        for (size_t i = 1; i < partition_fields.size(); ++i) {
+                            const auto &extra = partition_fields[i];
+                            output.partition_spec->additional_fields.push_back({
+                                static_cast<uint32_t>(extra.source_id), static_cast<uint32_t>(extra.field_id),
+                                extra.name, extra.transform});
+                        }
                     }
                     const auto *table_write_backend = lemo::get_environment("LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND");
                     const bool native_table_write = table_write_backend &&

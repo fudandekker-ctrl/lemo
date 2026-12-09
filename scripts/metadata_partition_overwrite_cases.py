@@ -212,6 +212,32 @@ def exercise_rewrites(query, location, rewrite):
         assert Counter(map(tuple, query(f'SELECT v FROM {target}'))) == expected
         evidence[name] = dict(row_count=6, old_snapshot_readable=True, outside_files_preserved=True,
                               cross_partition_rejected=True, automatic_preview=True)
+    name = 'rewrite_multi'
+    query("CREATE TABLE dates.rewrite_multi (a BIGINT, b TEXT, c BIGINT, v BIGINT) "
+          "WITH (lemo_partition_spec = 'identity(a), identity(b), identity(c)')")
+    for _ in range(2):
+        query("INSERT INTO dates.rewrite_multi "
+              "SELECT CASE WHEN user_id IS NULL THEN 2 ELSE 1 END::bigint, "
+              "'x'::text, COALESCE(user_id, 3::bigint), "
+              "COALESCE(user_id, 3::bigint) FROM business.input")
+    before = StaticTable.from_metadata(location(name, 'dates'))
+    groups = {}
+    for task in before.scan().plan_files():
+        key = tuple(task.file.partition[i] for i in range(3))
+        groups.setdefault(key, []).append(task.file.file_path)
+    assert set(groups) == {(1, 'x', 1), (1, 'x', 2), (2, 'x', 3)}
+    assert all(len(paths) == 2 for paths in groups.values()), groups
+    index = len(identity_cases()) + len(day_cases)
+    rewrite(name, index, [groups[1, 'x', 1][0], groups[1, 'x', 2][0]], 'cross-partition')
+    assert location(name, 'dates') == before.metadata_location
+    rewrite(name, index, groups[1, 'x', 1], None)
+    live = {task.file.file_path for task in StaticTable.from_metadata(location(name, 'dates')).scan().plan_files()}
+    assert len(live) == 5 and set(groups[1, 'x', 2] + groups[2, 'x', 3]) <= live, live
+    rewrite(name, index, [], 'preview')
+    after = StaticTable.from_metadata(location(name, 'dates'))
+    assert len(list(after.scan().plan_files())) == 4
+    assert sorted(after.scan().to_arrow()['v'].to_pylist()) == [1, 1, 2, 2, 3, 3]
+    evidence[name] = dict(row_count=6, cross_partition_rejected=True, automatic_preview=True)
     name = 'rewrite_unpartitioned'
     query(f'CREATE TABLE dates.{name} (v BIGINT)')
     for value in (1, 2):
@@ -219,7 +245,7 @@ def exercise_rewrites(query, location, rewrite):
     before = StaticTable.from_metadata(location(name, 'dates'))
     paths = [task.file.file_path for task in before.scan().plan_files()]
     assert len(paths) == 2
-    rewrite(name, len(identity_cases()) + len(day_cases), paths, None)
+    rewrite(name, index + 1, paths, None)
     after = StaticTable.from_metadata(location(name, 'dates'))
     live = {task.file.file_path for task in after.scan().plan_files()}
     assert len(live) == 1 and not live.intersection(paths), live
@@ -272,4 +298,25 @@ def exercise_automatic_rewrites(query, location):
         assert sorted(after.scan().to_arrow()['v'].to_pylist()) == expected, name
         assert sorted(before.scan().to_arrow()['v'].to_pylist()) == [v for v in expected if v != 3], name
         evidence[name] = {'snapshot': after.current_snapshot().snapshot_id, 'files': len(live), 'rows': expected}
+    name = 'auto_multi'
+    query("CREATE TABLE dates.auto_multi (a BIGINT, b TEXT, c BIGINT, v BIGINT) "
+          "WITH (lemo_partition_spec = 'identity(a), identity(b), identity(c)')")
+    query("INSERT INTO dates.auto_multi SELECT 1::bigint, 'x'::text, user_id + 1::bigint, "
+          "user_id + 97::bigint FROM business.input WHERE user_id IS NOT NULL")
+    outside = {task.file.file_path for task in StaticTable.from_metadata(location(name, 'dates')).scan().plan_files()}
+    for value in (1, 2, 3):
+        query(f"INSERT INTO dates.auto_multi SELECT 1::bigint, 'x'::text, 1::bigint, {value}::bigint "
+              "FROM business.input WHERE user_id = 1")
+    deadline = time.monotonic() + 45
+    while True:
+        after = StaticTable.from_metadata(location(name, 'dates'))
+        if after.current_snapshot().summary.operation.value == 'replace':
+            break
+        assert time.monotonic() < deadline, (name, after.current_snapshot())
+        time.sleep(.1)
+    live = {task.file.file_path for task in after.scan().plan_files()}
+    assert outside <= live and len(live) == 3, (live, outside)
+    expected = [1, 2, 3, 98, 99]
+    assert sorted(after.scan().to_arrow()['v'].to_pylist()) == expected
+    evidence[name] = {'snapshot': after.current_snapshot().snapshot_id, 'files': len(live), 'rows': expected}
     return evidence

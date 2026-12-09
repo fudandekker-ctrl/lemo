@@ -336,7 +336,7 @@ int lemo_pg_new_identity(char *out,uint32_t capacity,LemoPgError *error) {
 }
 void *lemo_pg_ddl_start(const char *endpoint,const char *principal,const char *source,const char *action,
     const char *origin,const char *mapping,const char *operation,const char *table_id,
-    const char *column,uint32_t type,uint32_t precision,uint32_t scale,int drop_table,uint32_t namespace_identity,uint32_t owner_identity,const LemoPgField *columns,uint32_t count,uint32_t partition_source,int partition_day,LemoPgError *error) {
+    const char *column,uint32_t type,uint32_t precision,uint32_t scale,int drop_table,uint32_t namespace_identity,uint32_t owner_identity,const LemoPgField *columns,uint32_t count,uint32_t partition_source,int partition_day,const LemoPgPartitionField *partition_fields,uint32_t partition_count,LemoPgError *error) {
     return lemo::guard(error,[&]()->void *{
         lemo::wire::SchemaControlRequest request;
         lemo::require(endpoint && principal && source && action && origin && mapping && operation && table_id && column,"invalid DDL arguments");
@@ -348,7 +348,14 @@ void *lemo_pg_ddl_start(const char *endpoint,const char *principal,const char *s
             lemo::require(count<=1000 && (!count || columns),"invalid CREATE columns");
             request.mutable_create()->set_namespace_identity(namespace_identity);
             request.mutable_create()->set_owner_identity(owner_identity);
-            if (partition_day)
+            if (partition_count) {
+                lemo::require(partition_fields && partition_count <= count, "invalid CREATE partition fields");
+                for (size_t i = 0; i < partition_count; ++i) {
+                    auto *field = request.mutable_create()->add_partition_fields();
+                    field->set_source_id(partition_fields[i].source_id);
+                    field->set_day(partition_fields[i].day != 0);
+                }
+            } else if (partition_day)
                 request.mutable_create()->set_day_partition_source(partition_source);
             else
                 request.mutable_create()->set_identity_partition_source(partition_source);

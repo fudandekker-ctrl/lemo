@@ -17,6 +17,8 @@ constexpr uint64_t max_total_entries = 4000000;
 constexpr uint32_t execution_plan_version_without_cache = 26;
 constexpr uint32_t execution_plan_version_with_partition_spec = 28;
 constexpr uint32_t execution_plan_version_with_partition_spec_and_cache = 29;
+constexpr uint32_t execution_plan_version_with_multi_partition_spec = 30;
+constexpr uint32_t execution_plan_version_with_multi_partition_spec_and_cache = 31;
 const std::vector<std::pair<PartitionRule, std::string>> rules{
     {PartitionRule::DuckDBHash, "duckdb_hash_2_0_0"}};
 const std::vector<std::pair<TypeKind, std::string>> types{
@@ -104,7 +106,13 @@ template<class Writer> static void write_plan(Writer &out, const ExecutionPlan &
     const bool has_partition_spec = std::any_of(plan.stages.begin(), plan.stages.end(), [](const auto &stage) {
         return stage.table_output && stage.table_output->partition_spec.has_value();
     });
-    const auto version = has_partition_spec
+    const bool has_multi_partition_spec = std::any_of(plan.stages.begin(), plan.stages.end(), [](const auto &stage) {
+        return stage.table_output && stage.table_output->partition_spec &&
+            !stage.table_output->partition_spec->additional_fields.empty();
+    });
+    const auto version = has_multi_partition_spec
+        ? (has_cache ? execution_plan_version_with_multi_partition_spec_and_cache : execution_plan_version_with_multi_partition_spec)
+        : has_partition_spec
         ? (has_cache ? execution_plan_version_with_partition_spec_and_cache : execution_plan_version_with_partition_spec)
         : (has_cache ? execution_plan_wire_version : execution_plan_version_without_cache);
     out << "LEMO_EXECUTION_PLAN " << version << "\nquery " << wire_quoted(query_id)
@@ -143,6 +151,12 @@ template<class Writer> static void write_plan(Writer &out, const ExecutionPlan &
                 if (partition) {
                     out << ' ' << partition->spec_id << ' ' << partition->source_id << ' ' << partition->field_id
                         << ' ' << wire_quoted(partition->name) << ' ' << wire_quoted(partition->transform);
+                    if (has_multi_partition_spec) {
+                        out << ' ' << partition->additional_fields.size();
+                        for (const auto &field : partition->additional_fields)
+                            out << ' ' << field.source_id << ' ' << field.field_id << ' '
+                                << wire_quoted(field.name) << ' ' << wire_quoted(field.transform);
+                    }
                 }
                 out << '\n';
             }
@@ -316,8 +330,13 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
     if(text.size()>max_bytes)throw PlanCapacityExceeded("saved plan: byte capacity exceeded");
     require(!text.empty() && text.find('\0') == std::string::npos, "invalid payload size or NUL");
     Reader r(text); r.field("LEMO_EXECUTION_PLAN"); const auto version = r.number();
-    const bool has_partition_spec = version == execution_plan_version_with_partition_spec ||
+    const bool has_multi_partition_spec = version == execution_plan_version_with_multi_partition_spec ||
+        version == execution_plan_version_with_multi_partition_spec_and_cache;
+    const bool has_partition_spec = has_multi_partition_spec || version == execution_plan_version_with_partition_spec ||
         version == execution_plan_version_with_partition_spec_and_cache;
+    const bool has_cache = version == execution_plan_wire_version ||
+        version == execution_plan_version_with_partition_spec_and_cache ||
+        version == execution_plan_version_with_multi_partition_spec_and_cache;
     require(version == execution_plan_version_without_cache || version == execution_plan_wire_version ||
         has_partition_spec,
         "unsupported version; recompile saved plan");
@@ -369,6 +388,16 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
                     partition.field_id = r.number();
                     partition.name = r.quoted();
                     partition.transform = r.quoted();
+                    const auto additional = has_multi_partition_spec ? r.number(max_entries - 1) : 0;
+                    require(additional < table.schema.size(), "partition specification exceeds table schema");
+                    for (size_t i = 0; i < additional; ++i) {
+                        IcebergWritePartitionField extra;
+                        extra.source_id = r.number();
+                        extra.field_id = r.number();
+                        extra.name = r.quoted();
+                        extra.transform = r.quoted();
+                        partition.additional_fields.push_back(std::move(extra));
+                    }
                     table.partition_spec = std::move(partition);
                 }
             }
@@ -409,7 +438,7 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
                 PlanInput input; const auto kind = r.token();
                 if (kind == "empty") input.empty = true;
                 else if (kind == "uri") input.uri = r.quoted();
-                else if (kind == "cache" && (version == execution_plan_wire_version || version == execution_plan_version_with_partition_spec_and_cache))
+                else if (kind == "cache" && has_cache)
                     input.cache = CachedPartitionRef{r.number(UINT64_MAX),static_cast<uint32_t>(r.number(4095))};
                 else if (kind == "file") throw std::invalid_argument("master-local input files are retired; use Worker-readable storage URI");
                 else if (kind == "producer") {
@@ -463,8 +492,9 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
     }
     r.in >> std::ws; require(r.in.eof(), "trailing data");
     if (has_partition_spec) {
-        require(std::any_of(plan.stages.begin(), plan.stages.end(), [](const auto &stage) {
-            return stage.table_output && stage.table_output->partition_spec.has_value();
+        require(std::any_of(plan.stages.begin(), plan.stages.end(), [&](const auto &stage) {
+            return stage.table_output && stage.table_output->partition_spec &&
+                (!has_multi_partition_spec || !stage.table_output->partition_spec->additional_fields.empty());
         }), "saved plan version requires a fixed partition specification");
     }
     validate_plan(plan);

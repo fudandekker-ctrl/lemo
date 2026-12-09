@@ -717,6 +717,38 @@ void source_graph_installation_inflight() {
         check(remote->closes == 2 && registry.members().front().reserved == 0, "confirmed close failed to release the original reservation");
     }
 }
+void partitioned_saved_plan_contract(bool counted) {
+    auto plan = counted ? test::native_join_tasks({"a", "b"}, {"c"}) :
+        test::native_shuffle_tasks({"a", "b"}, 2);
+    auto &stage = plan.stages.back();
+    stage.table_output = TableOutput{plan.result_port, stage_output_schema(stage, plan.result_port),
+        "/warehouse/table/data/partition-plan"};
+    auto &output = *stage.table_output;
+    const auto &first = output.schema.at(0);
+    const auto &second = output.schema.at(1);
+    output.partition_spec = IcebergWritePartitionSpec{7, first.id, 1000, first.name, "identity"};
+    output.partition_spec->additional_fields.push_back({second.id, 1001, second.name, "identity"});
+
+    if (counted) {
+        const auto &third = output.schema.at(2);
+        output.partition_spec->additional_fields.push_back({third.id, 1002, third.name, "identity"});
+    }
+
+    const auto wire = encode_plan(plan, "partition-plan");
+    const auto restored = make_plan_snapshot(decode_plan(wire, "partition-plan"), "partition-plan");
+    const auto &saved_stage = restored->plan().stages.back();
+    const auto &task = saved_stage.tasks.front();
+    const auto bound = restored->task_base(saved_stage.id, task.native_variant)->bind(
+        task, {"partition-plan", saved_stage.id, task.id, 0}, "/partition-plan");
+    check(bound.table_output && bound.table_output->partition_spec == output.partition_spec &&
+            required_task_protocol(bound) == (counted ? counted_partition_spec_task_protocol : multi_field_partition_task_protocol) &&
+            !task_protocol_compatible(bound, counted ? multi_field_partition_task_protocol : fixed_partition_spec_task_protocol),
+        "saved plan lost the additional partition field before Task binding");
+    const auto task_wire = encode_task_spec(bound);
+    check(encode_task_spec(decode_task_spec(task_wire)) == task_wire,
+        "multi-field saved plan changed during Task transport");
+}
+
 void source_graph_installation() {
     for (const bool empty : {false,true}) {
         Fixture f;
@@ -858,6 +890,8 @@ int main(int argc,char **argv) {
             exchange_preparation_handoff();std::cout<<"native Exchange preparation contracts passed\n";return 0;
         }
         if(argc!=1)throw std::invalid_argument("unknown native Job test selection");
+        partitioned_saved_plan_contract(false);
+        partitioned_saved_plan_contract(true);
         source_graph_installation(); source_graph_installation_inflight(); zero_result_job(); success_and_selection(); exchange_preparation_handoff(); table_action_handoff(); listener_and_terminal_cleanup(); result_action_terminal_handoff(); managed_result_action_handoff(); std::cout << "native source Job handoff contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

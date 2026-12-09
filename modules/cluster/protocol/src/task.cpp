@@ -1525,7 +1525,11 @@ uint32_t task_protocol_without_round_robin(const TaskSpec &spec) {
 }
 }
 uint32_t required_task_protocol(const TaskSpec &spec) {
-    if (spec.table_output && spec.table_output->partition_spec) return fixed_partition_spec_task_protocol;
+    if (spec.table_output && spec.table_output->partition_spec) {
+        const auto count = spec.table_output->partition_spec->additional_fields.size();
+        if (count > 1) return counted_partition_spec_task_protocol;
+        return count ? multi_field_partition_task_protocol : fixed_partition_spec_task_protocol;
+    }
     const auto base = task_protocol_without_round_robin(spec);
     if (!round_robin_task(spec)) return base;
     return base == ordered_outer_join_lineage_protocol ? ordered_outer_join_round_robin_protocol : round_robin_task_protocol;
@@ -1547,10 +1551,15 @@ std::string encode_task_spec_impl(const TaskSpec &spec, bool include_computation
         ordinary.table_output->identity_partition_source = partition.source_id;
         ordinary.table_output->partition_spec.reset();
         std::ostringstream out;
-        out << "LEMO_TASK " << fixed_partition_spec_task_protocol << "\npartition_spec "
+        out << "LEMO_TASK " << required_task_protocol(spec) << "\npartition_spec "
             << partition.spec_id << ' ' << partition.source_id << ' ' << partition.field_id
-            << ' ' << std::quoted(partition.name) << ' ' << std::quoted(partition.transform)
-            << "\nordinary_task\n" << encode_task_spec_impl(ordinary, include_computation, computation);
+            << ' ' << std::quoted(partition.name) << ' ' << std::quoted(partition.transform) << '\n';
+        if (partition.additional_fields.size() > 1)
+            out << "additional_partition_fields " << partition.additional_fields.size() << '\n';
+        for (const auto &extra : partition.additional_fields)
+            out << "partition_field " << extra.source_id << ' ' << extra.field_id << ' '
+                << std::quoted(extra.name) << ' ' << std::quoted(extra.transform) << '\n';
+        out << "ordinary_task\n" << encode_task_spec_impl(ordinary, include_computation, computation);
         return out.str();
     }
     if (const auto fragment = task_native_fragment(spec); fragment && task_has_metrics(spec)) {
@@ -1669,7 +1678,8 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
     std::istringstream in(text);
     field(in, "LEMO_TASK"); const auto transport_version = number(in, current_task_protocol);
     auto wire_version = transport_version;
-    if (wire_version == fixed_partition_spec_task_protocol) {
+    if (wire_version == fixed_partition_spec_task_protocol || wire_version == multi_field_partition_task_protocol ||
+        wire_version == counted_partition_spec_task_protocol) {
         field(in, "partition_spec");
         IcebergWritePartitionSpec partition;
         partition.spec_id = number(in, std::numeric_limits<int32_t>::max());
@@ -1677,6 +1687,21 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
         partition.field_id = number(in, std::numeric_limits<int32_t>::max());
         partition.name = quoted(in);
         partition.transform = quoted(in);
+        size_t additional = wire_version == multi_field_partition_task_protocol ? 1 : 0;
+        if (wire_version == counted_partition_spec_task_protocol) {
+            field(in, "additional_partition_fields");
+            additional = number(in, max_entries - 1);
+            require(additional > 1, "counted partition specification requires at least three fields");
+        }
+        for (size_t i = 0; i < additional; ++i) {
+            field(in, "partition_field");
+            IcebergWritePartitionField extra;
+            extra.source_id = number(in, INT32_MAX);
+            extra.field_id = number(in, INT32_MAX);
+            extra.name = quoted(in);
+            extra.transform = quoted(in);
+            partition.additional_fields.push_back(std::move(extra));
+        }
         field(in, "ordinary_task");
         in >> std::ws;
         const std::string ordinary{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};

@@ -310,6 +310,13 @@ wire::TableOutput to_wire(const TableOutput &value) {
         out->set_field_id(spec.field_id);
         out->set_name(spec.name);
         out->set_transform(spec.transform);
+        for (const auto &field : spec.additional_fields) {
+            auto *extra = out->add_additional_fields();
+            extra->set_source_id(field.source_id);
+            extra->set_field_id(field.field_id);
+            extra->set_name(field.name);
+            extra->set_transform(field.transform);
+        }
     }
     for (const auto &item : value.schema) *result.add_schema() = to_wire(item);
     return result;
@@ -325,6 +332,9 @@ TableOutput from_wire(const wire::TableOutput &value) {
         const auto &spec = value.partition_spec();
         decoded.partition_spec = IcebergWritePartitionSpec{spec.spec_id(), spec.source_id(),
             spec.field_id(), spec.name(), spec.transform()};
+        for (const auto &field : spec.additional_fields())
+            decoded.partition_spec->additional_fields.push_back({field.source_id(), field.field_id(),
+                field.name(), field.transform()});
     }
     for (const auto &item : value.schema()) decoded.schema.push_back(from_wire(item));
     return decoded;

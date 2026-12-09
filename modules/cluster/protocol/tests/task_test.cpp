@@ -282,6 +282,23 @@ void remote_snapshots(const TaskSpec &seed, const fs::path &root) {
                                 encode_task_spec(decode_task_spec(fixed_text)) == fixed_text &&
                                 encode_task_spec(protobuf::from_wire(protobuf::to_wire(fixed_spec))) == fixed_text,
                                 "fixed partition specification lost in Task codec");
+                        const auto second = std::find_if(schema.begin(), schema.end(), [&](const auto &column) {
+                            return column.id != field->id && column.type.kind == TypeKind::BigInt;
+                        });
+                        if (second != schema.end()) {
+                            auto multi = fixed_spec;
+                            multi.table_output->partition_spec->additional_fields.push_back(
+                                {second->id, 1001, second->name, "identity"});
+                            const auto multi_text = encode_task_spec(multi);
+                            require(required_task_protocol(multi) == multi_field_partition_task_protocol &&
+                                    !task_protocol_compatible(multi, fixed_partition_spec_task_protocol),
+                                    "multi-field partition specification admitted an older Worker");
+                            require(encode_task_spec(decode_task_spec(multi_text)) == multi_text &&
+                                    encode_task_spec(protobuf::from_wire(protobuf::to_wire(multi))) == multi_text,
+                                    "multi-field partition specification lost in Task codec");
+                            multi.table_output->partition_spec->additional_fields.front().source_id = field->id;
+                            rejects([&]{ (void)encode_task_spec(multi); });
+                        }
                         auto mismatched_source = fixed_text;
                         const auto spec_prefix = "\npartition_spec 7 " + std::to_string(field->id) + " ";
                         const auto spec_offset = mismatched_source.find(spec_prefix);

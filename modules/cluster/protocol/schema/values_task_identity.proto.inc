@@ -28,12 +28,19 @@ message TaskOutputPort {
   reserved 5;
   repeated uint32 key_fields = 6;
 }
+message IcebergWritePartitionField {
+  uint32 source_id = 1;
+  uint32 field_id = 2;
+  string name = 3;
+  string transform = 4;
+}
 message IcebergWritePartitionSpec {
   uint32 spec_id = 1;
   uint32 source_id = 2;
   uint32 field_id = 3;
   string name = 4;
   string transform = 5;
+  repeated IcebergWritePartitionField additional_fields = 6;
 }
 message TableOutput {
   uint32 port = 1;

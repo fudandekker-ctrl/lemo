@@ -84,27 +84,47 @@ template<class Binding, class Require> void validate(const NativeTaskFragment &c
             require(table.destination.rfind("hdfs://",0)==0 &&
                     table.upload_registry.size()<=1024 && table.upload_registry.find('\0')==std::string::npos,
                     "invalid managed upload registry");
+        const auto identity_partition_type = [](TypeKind kind) {
+            return kind == TypeKind::BigInt || kind == TypeKind::Integer ||
+                     kind == TypeKind::Date || kind == TypeKind::Varchar ||
+                     kind == TypeKind::Boolean || kind == TypeKind::Decimal ||
+                     kind == TypeKind::Float || kind == TypeKind::Double ||
+                     kind == TypeKind::Blob || kind == TypeKind::Timestamp ||
+                     kind == TypeKind::TimestampTz || kind == TypeKind::Time ||
+                     kind == TypeKind::Uuid;
+        };
         if (table.partition_spec) {
             const auto &partition = *table.partition_spec;
             require(!table.identity_partition_source && !table.count_matched_rows &&
                     partition.spec_id <= INT32_MAX && partition.source_id && partition.source_id <= INT32_MAX &&
                     partition.field_id && partition.field_id <= INT32_MAX && !partition.name.empty() &&
                     partition.name.size() <= 1024 && partition.name.find('\0') == std::string::npos &&
-                    (partition.transform == "identity" || partition.transform == "day"),
+                    (partition.transform == "identity" || partition.transform == "day") &&
+                    partition.additional_fields.size() < table.schema.size(),
                     "invalid fixed table partition specification");
+            std::set<uint32_t> sources{partition.source_id};
+            std::set<uint32_t> field_ids{partition.field_id};
+            std::set<std::string_view> names{partition.name};
+            for (const auto &extra : partition.additional_fields) {
+                const auto source = std::find_if(table.schema.begin(), table.schema.end(),
+                    [&](const auto &field) { return field.id == extra.source_id; });
+                require(source != table.schema.end() && extra.source_id <= INT32_MAX &&
+                    sources.insert(extra.source_id).second &&
+                    extra.field_id && extra.field_id <= INT32_MAX && field_ids.insert(extra.field_id).second &&
+                    !extra.name.empty() && extra.name.size() <= 1024 && names.insert(extra.name).second &&
+                    extra.name.find('\0') == std::string::npos &&
+                    ((extra.transform == "identity" && identity_partition_type(source->type.kind)) ||
+                     (extra.transform == "day" && (source->type.kind == TypeKind::Timestamp ||
+                                                  source->type.kind == TypeKind::TimestampTz))),
+                    "invalid additional table partition field");
+            }
         }
         if(table.partition_source())
             require(!table.destination.empty() && std::any_of(table.schema.begin(),table.schema.end(),[&](const auto &field) {
                 if (field.id != table.partition_source()) return false;
                 if (table.partition_spec && table.partition_spec->transform == "day")
                     return field.type.kind == TypeKind::Timestamp || field.type.kind == TypeKind::TimestampTz;
-                return (field.type.kind == TypeKind::BigInt || field.type.kind == TypeKind::Integer ||
-                     field.type.kind == TypeKind::Date || field.type.kind == TypeKind::Varchar ||
-                     field.type.kind == TypeKind::Boolean || field.type.kind == TypeKind::Decimal ||
-                     field.type.kind == TypeKind::Float || field.type.kind == TypeKind::Double ||
-                     field.type.kind == TypeKind::Blob || field.type.kind == TypeKind::Timestamp ||
-                     field.type.kind == TypeKind::TimestampTz || field.type.kind == TypeKind::Time ||
-                     field.type.kind == TypeKind::Uuid);
+                return identity_partition_type(field.type.kind);
             }),"invalid table partition source");
         if(!table.destination.empty()) {
             require(table.destination.size()<=16384 && table.destination.find('\0')==std::string::npos &&

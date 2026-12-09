@@ -632,6 +632,8 @@ def main():
                 exercise_temporal_binary_float(query, location)
                 exercise_time_uuid_smallint(query, location, client)
                 typed_partition_cases(next(root.glob('coordinator-*.log')), query)
+                from metadata_partition_sql_cases import exercise_multi_partition
+                exercise_multi_partition(query, location, next(root.glob('coordinator-*.log')), client)
                 query('CREATE TABLE prune.keys (k BIGINT)')
                 query('INSERT INTO prune.keys SELECT user_id FROM business.input')
                 events_metadata = location('events')
