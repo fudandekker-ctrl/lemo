@@ -1,5 +1,6 @@
 #include "internal.hpp"
 #include "lemo/cli/native_materialization_failure.hpp"
+#include "lemo/rdd/thread_context.hpp"
 
 namespace lemo::native_aqe_detail {
 class ObserverState final : public e::PlanningHeapObject {
@@ -170,11 +171,24 @@ private:
 struct FactoryEnvelope {
     e::PlanningDispatcher owner;
     e::PlanningRoot<const Factory> root;
+    std::optional<util::ThreadContext::Snapshot> thread_context;
 };
 struct ObserverEnvelope {
     e::PlanningDispatcher owner;
     e::PlanningRoot<const ObserverState> root;
     Runtime runtime;
+    std::optional<util::ThreadContext::Snapshot> thread_context;
+    template<class F>
+    void invoke_with_context(F &&callback) {
+        owner.invoke([&](e::PlanningOwnerAccess &access) {
+            if (thread_context) {
+                auto scope = util::ThreadContext::bind_captured(*thread_context);
+                callback(access);
+            } else {
+                callback(access);
+            }
+        });
+    }
     ~ObserverEnvelope() noexcept {
         if (!root) return;
         if (runtime.close_failed) std::terminate();
@@ -190,7 +204,7 @@ class OwnerObserver final : public AdaptiveMaterializationObserver {
 public:
     explicit OwnerObserver(std::shared_ptr<ObserverEnvelope> value) : envelope_(std::move(value)) {}
     void completed(uint32_t stage, std::shared_ptr<const Materialization> source) override {
-        envelope_->owner.invoke([&](e::PlanningOwnerAccess &access) {
+        envelope_->invoke_with_context([&](e::PlanningOwnerAccess &access) {
             access.borrow(envelope_->root)->completed(envelope_->runtime, stage, std::move(source));
         });
     }
@@ -201,7 +215,7 @@ public:
     }
     std::optional<AdaptiveShuffleStatistics> shuffle_statistics(std::shared_ptr<const Materialization> current, uint32_t port) override {
         std::optional<AdaptiveShuffleStatistics> result;
-        envelope_->owner.invoke([&](e::PlanningOwnerAccess &access) {
+        envelope_->invoke_with_context([&](e::PlanningOwnerAccess &access) {
             result = access.borrow(envelope_->root)->shuffle_statistics(envelope_->runtime, std::move(current), port);
         });
         return result;
@@ -227,13 +241,17 @@ NativeMaterializationObserverFactory make_native_shuffle_query_stage_observer(
     auto access = execution::CurrentAccess::get();
     auto envelope = std::make_shared<FactoryEnvelope>();
     envelope->owner = std::move(owner);
+    // Like Spark 4.0.1 SQLExecution.withThreadLocalCaptured, capture at
+    // submission. A later coordinator callback may run outside the request.
+    if (util::ThreadContext::is_bound()) envelope->thread_context.emplace(util::ThreadContext::capture());
     envelope->root = access.export_root(catalyst::NodeFactory<Factory>::make(access, bindings));
     return [envelope](std::shared_ptr<const ExecutionPlanSnapshot> definition,
             std::shared_ptr<const AdaptiveControllerContext> controller) {
         auto observer = std::make_shared<ObserverEnvelope>();
         observer->owner = envelope->owner;
+        if (envelope->thread_context) observer->thread_context.emplace(*envelope->thread_context);
         observer->runtime.definition = std::move(definition);
-        observer->owner.invoke([&](execution::PlanningOwnerAccess &local) {
+        observer->invoke_with_context([&](execution::PlanningOwnerAccess &local) {
             execution::adaptive::QueryStageIdGenerator::Ptr ids;
             if (controller) {
                 const auto native = std::dynamic_pointer_cast<const NativeAQEControllerContext>(controller);
