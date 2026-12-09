@@ -89,6 +89,8 @@
 
 原生依据实际核读当前依赖DuckDB 2.0.0的 `planner/binder/query_node/plan_subquery.cpp`、`LogicalDependentJoin`、`FlattenDependentJoins`、`PhysicalHashJoin`、MARK计数/UNKNOWN路径及 `first_last_any.cpp`，同时核对旧[query描述适配](../../modules/query/native_planning/src/query/query.cpp)的布尔量化wrapper与完整子查询域。直接多列相关MARK的限制由单列BOOLEAN payload等价降低避开，不等于DuckDB没有对应SQL语义。[固定Spark First](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/aggregate/First.scala)的首次值/已设标志、保NULL和合并约束由原生First状态承接，不搬JVM缓冲布局。
 
+[Task 去关联](../../modules/query/spark_task/src/region.cpp)在调用 DuckDB `DecorrelateIndependent` 时局部保留 Delim Join 形状，避免 DuckDB 继续将其改写为内部物化 CTE。调用退出时恢复连接设置。既有 probe/build 分区证明与 Worker 恢复复核继续适用。相关量化比较中可能抛错的左操作数仍受求值位置校验。
+
 当前默认接入只表示上述入口/services/消费者源码已连接。volatile/no-dedup及LIST等复杂相关类型的分支即便可构造，也可能被原片段repeatability、私有row-number probe及类型资格拒绝；尚未证明这些域正式可执行。JSON/CSV、Rand既有门禁和其他专项能力边界不变。普通聚合、表达式与来源本身仍受B02/B03既有资格；不以B01改动宣称这些父域全量完成。
 
 新增及修订断言覆盖入口作用域/Before-After分离、nullable与复合比较MARK、空RHS、keyless存在性及多行SINGLE、普通SubqueryExec结果登记/未就绪/typed空结果/重复发布与原生First资格；既有标量与COUNT/HAVING规则断言复用。所有断言均未编译、未执行，正式入口运行、错误传播及完整组合仍待授权验证；静态review不替代运行证据。 固定完整源码快照独立静态复审已完成；发现的派生/集合祖先作用域和准备后同backend接续问题已修正并复核，无剩余可操作finding，未扩称全Worker/Shuffle/类型域审计。

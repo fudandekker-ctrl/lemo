@@ -8,6 +8,8 @@
 #include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
 #include "lemo/spark_task/region.hpp"
 #include <duckdb/planner/subquery/flatten_dependent_join.hpp>
+#include <duckdb/main/client_config.hpp>
+#include <duckdb/main/settings.hpp>
 #include "lemo/spark_task/metrics.hpp"
 #include "lemo/native_planning/metrics.hpp"
 #include "lemo/execution/window/window_group_limit_exec.hpp"
@@ -264,6 +266,19 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_task_region(d::Connec
     };
     if(has_dependent(has_dependent,*result)) {
         require(options.binder,"native dependent Join requires the same Task index-owning binder");
+        // Task source proofs and restore recognize the native Delim Join.
+        // Keep it during Task lowering instead of rewriting it to a CTE.
+        using DelimSetting = d::DelimJoinAsCteSetting;
+        auto &context = *connection.context;
+        auto &config = d::ClientConfig::GetConfig(context);
+        const bool was_set = config.user_settings.IsSet(DelimSetting::SettingIndex);
+        const bool previous = d::Settings::Get<DelimSetting>(context);
+        const d::ScopedConfigSetting keep_delim(config, [](d::ClientConfig &local) {
+            local.user_settings.SetUserSetting(DelimSetting::SettingIndex, d::Value::BOOLEAN(false));
+        }, [was_set, previous](d::ClientConfig &local) {
+            if (was_set) local.user_settings.SetUserSetting(DelimSetting::SettingIndex, d::Value::BOOLEAN(previous));
+            else local.user_settings.ClearSetting(DelimSetting::SettingIndex);
+        });
         result=d::FlattenDependentJoins::DecorrelateIndependent(*options.binder,std::move(result));
         require(!has_dependent(has_dependent,*result),"native dependent Join survived its mandatory lowering");
     }

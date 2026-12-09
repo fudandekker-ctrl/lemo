@@ -1411,7 +1411,15 @@ print(json.dumps(result))
             (root/'distributed-aggregate-acceptance.json').write_text(json.dumps({'scenarios':records,'partitions':3,'map_workers':sorted(map_workers),'state_switch':['on','off']},indent=2)+'\n')
             return
         if args.case=='distributed-subqueries':
+            # The five correlation keys produce mixed, NULL-only, non-NULL,
+            # non-NULL, and empty input domains respectively.
+            any_probe='CASE WHEN o.active IS NULL THEN NULL::bigint ELSE o.amount END'
+            quantified_input=(
+                'SELECT CASE WHEN i.id<2 THEN NULL::bigint ELSE i.amount END '
+                'FROM business.items i WHERE i.id%5=o.id%5 AND (i.id<4 OR i.id=5)'
+            )
             scenarios=[
+                ('correlated_any_domains',f'SELECT o.id,{any_probe} = ANY ({quantified_input}) AS m FROM business.items o'),
                 ('mark_null',"SELECT o.id,o.active IN (SELECT i.active FROM business.items i WHERE i.id<9) AS m FROM business.items o"),
                 ('mark_empty',"SELECT o.id,o.active IN (SELECT i.active FROM business.items i WHERE i.id<0) AS m FROM business.items o"),
                 ('correlated_mark',"SELECT o.id,o.active IN (SELECT i.active FROM business.items i WHERE i.id%4=o.id%4) AS m FROM business.items o"),
