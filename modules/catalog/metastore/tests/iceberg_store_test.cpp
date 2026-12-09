@@ -498,8 +498,13 @@ int main(int argc, char **argv) {
               "later head hid committed outcome");
         CommitContext owner{"gc-owner","owner-payload","stable-table","db","t"};
         SqliteStore owner_store(database,"local",owner);ok(owner_store.Initialize());
-        ok(owner_store.begin_write(owner));ok(owner_store.reserve_object(owner,"owned-data"));
-        ok(owner_store.acknowledge_object(owner,"owned-data",3,std::string(64,'a')));
+        std::vector<std::string> candidates{"owned-data"};
+        for (int i = 0; i < 32; ++i) candidates.push_back("owned-data-" + std::to_string(100 + i));
+        ok(owner_store.begin_write(owner));
+        for (const auto &path : candidates) {
+            ok(owner_store.reserve_object(owner,path));
+            ok(owner_store.acknowledge_object(owner,path,3,std::string(64,'a')));
+        }
         ok(owner_store.seal_write(owner,"selected"));ok(owner_store.mark_committing(owner));
         check(unwrap(owner_store.UpdateTableMetadataLocation("db","t","owner-head","later-head","later-head"))==1,"owner publication");
         ok(owner_store.save_commit_result(owner,"original-result"));
@@ -511,7 +516,7 @@ int main(int argc, char **argv) {
         ok(gc.mark_committing(maintenance));
         check(!gc.UpdateTableMetadataLocation("db","t","maint-head","owner-head","owner-head"),"unsealed GC publication accepted");
         check(*unwrap(gc.GetTableMetadataLocation("db","t"))=="owner-head","failed publication changed head");
-        ok(gc.seal_gc_generation(maintenance,"maint-head",{"owned-data"},{"owner-head"}));
+        ok(gc.seal_gc_generation(maintenance,"maint-head",candidates,{"owner-head"}));
         check(unwrap(gc.UpdateTableMetadataLocation("db","t","maint-head","owner-head","owner-head"))==1,"maintenance publication");
         check(unwrap(gc.begin_read_transaction("old-read","db","t"))=="owner-head","active reader lost retired version");
         const auto old_revision=unwrap(gc.revision_of("db","t","owner-head"));
@@ -519,14 +524,24 @@ int main(int argc, char **argv) {
         CommitContext newcomer{"newcomer","new-payload","stable-table","db","t"};
         check(!gc.begin_write(newcomer,"owner-head"),"new write acquired expired base");
         ok(gc.finish_read_transaction("old-read","db","t",true));
-        check(unwrap(gc.gc_objects("expire")).size()==1,"published plan lost candidates");
+        const auto first_page=unwrap(gc.gc_objects("expire"));
+        check(first_page.size()==32 && first_page.front().path==candidates.front() &&
+              first_page.back().path==candidates[31],"GC first page was not bounded and ordered");
+        ok(gc.checkpoint_gc("expire",first_page.back().path));
+        SqliteStore resumed_gc(database,"local");ok(resumed_gc.Initialize());
+        const auto last_page=unwrap(resumed_gc.gc_objects("expire"));
+        check(last_page.size()==1 && last_page.front().path==candidates.back(),"GC cursor was lost across reopen");
+        ok(resumed_gc.checkpoint_gc("expire",last_page.back().path));
+        const auto wrapped=unwrap(gc.gc_objects("expire"));
+        check(wrapped.size()==32 && wrapped.front().path==candidates.front(),"GC did not revisit skipped candidates");
         ok(gc.maintenance_error("expire","ownership validation pending",true));
         check(unwrap(gc.maintenance_jobs(false)).back().state=="published" &&
             unwrap(gc.maintenance_jobs(false)).back().error=="ownership validation pending","published cleanup lost diagnostic/state");
         check(unwrap(gc.write_state(maintenance))=="committed","cleanup error aborted a published operation");
         ok(gc.fence_gc("expire","owned-data"));ok(gc.begin_write(newcomer));
         check(!gc.reserve_object(newcomer,"owned-data"),"fenced URI resurrected");
-        ok(gc.finish_gc_object("expire","owned-data"));ok(gc.complete_gc("expire"));
+        for (const auto &path : candidates) ok(gc.finish_gc_object("expire",path));
+        ok(gc.checkpoint_gc("expire",candidates.back()));
         check(unwrap(gc.maintenance_jobs(false)).back().state=="done","maintenance completion missing");
         check(*unwrap(gc.commit_result(owner))=="original-result","GC lost immutable response");
         CommitContext attempt{"attempt-write","attempt-payload","stable-table","db","t"};

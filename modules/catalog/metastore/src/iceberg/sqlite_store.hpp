@@ -166,7 +166,7 @@ class SqliteStore final : public iceberg::sql::CatalogStore {
     iceberg::Result<std::vector<Object>> gc_objects(std::string_view operation);
     iceberg::Status fence_gc(std::string_view operation, std::string_view path);
     iceberg::Status finish_gc_object(std::string_view operation, std::string_view path);
-    iceberg::Status complete_gc(std::string_view operation);
+    iceberg::Status checkpoint_gc(std::string_view operation, std::string_view last_path);
     iceberg::Result<std::vector<std::string>> read_roots(std::string_view ns, std::string_view table);
     iceberg::Result<std::vector<std::string>> pending_write_payloads(std::string_view ns, std::string_view table);
     struct SchemaClient {std::string operation,origin,mapping,source,request,base,payload;};

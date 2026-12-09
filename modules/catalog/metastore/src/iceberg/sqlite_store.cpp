@@ -175,6 +175,8 @@ Status SqliteStore::InitializeSchema() {
             "ON ice_data_rewrite_checks(catalog,ns,name)"));
         ICEBERG_RETURN_UNEXPECTED(exec("CREATE TABLE IF NOT EXISTS ice_gc_plans(catalog TEXT,operation TEXT,metadata TEXT,PRIMARY KEY(catalog,operation,metadata))"));
         ICEBERG_RETURN_UNEXPECTED(exec("CREATE TABLE IF NOT EXISTS ice_gc_items(catalog TEXT,operation TEXT,metadata TEXT,path TEXT,done INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(catalog,operation,metadata,path))"));
+        ICEBERG_RETURN_UNEXPECTED(exec("CREATE TABLE IF NOT EXISTS ice_gc_progress(catalog TEXT,operation TEXT,metadata TEXT NOT NULL,path TEXT NOT NULL,PRIMARY KEY(catalog,operation))"));
+        ICEBERG_RETURN_UNEXPECTED(exec("CREATE INDEX IF NOT EXISTS ice_gc_items_pending ON ice_gc_items(catalog,operation,metadata,path) WHERE done=0"));
         ICEBERG_RETURN_UNEXPECTED(exec("CREATE TABLE IF NOT EXISTS ice_gc_retire(catalog TEXT,operation TEXT,metadata TEXT,path TEXT,PRIMARY KEY(catalog,operation,metadata,path))"));
         ICEBERG_RETURN_UNEXPECTED(exec("CREATE TABLE IF NOT EXISTS ice_retired_versions(catalog TEXT,metadata TEXT,PRIMARY KEY(catalog,metadata))"));
         ICEBERG_RETURN_UNEXPECTED(exec("CREATE TABLE IF NOT EXISTS ice_gc_fences(catalog TEXT,path TEXT,PRIMARY KEY(catalog,path))"));
@@ -1685,9 +1687,25 @@ Status SqliteStore::seal_gc_generation(const CommitContext &ctx,std::string_view
 Result<std::vector<SqliteStore::Object>> SqliteStore::gc_objects(std::string_view op) {
     std::lock_guard lock(mutex_);
     try {
-        Statement q(db_,"SELECT g.path,coalesce(o.bytes,-1),coalesce(o.sha256,''),coalesce(o.gc_identity,'') FROM ice_gc_items g JOIN ice_maintenance m ON m.catalog=g.catalog AND m.operation=g.operation AND m.after=g.metadata LEFT JOIN ice_objects o ON o.catalog=g.catalog AND o.path=g.path WHERE g.catalog=? AND g.operation=? AND g.done=0 AND m.state='published' ORDER BY g.path");
-        q.bind(1,catalog_);q.bind(2,op);std::vector<Object> result;
-        while(q.next())result.push_back({q.text(0),q.integer(1),q.text(2),q.text(3)});return result;
+        const auto read_after = [&](std::string_view cursor) {
+            Statement q(db_,"SELECT g.path,coalesce(o.bytes,-1),coalesce(o.sha256,''),coalesce(o.gc_identity,'') "
+                "FROM ice_gc_items g JOIN ice_maintenance m ON m.catalog=g.catalog AND m.operation=g.operation AND m.after=g.metadata "
+                "LEFT JOIN ice_objects o ON o.catalog=g.catalog AND o.path=g.path "
+                "WHERE g.catalog=? AND g.operation=? AND g.path>? AND g.done=0 AND m.state='published' ORDER BY g.path LIMIT 32");
+            q.bind(1,catalog_);q.bind(2,op);q.bind(3,cursor);
+            std::vector<Object> result;
+            while(q.next())result.push_back({q.text(0),q.integer(1),q.text(2),q.text(3)});
+            return result;
+        };
+        Statement progress(db_,"SELECT p.path FROM ice_gc_progress p JOIN ice_maintenance m "
+            "ON m.catalog=p.catalog AND m.operation=p.operation AND m.after=p.metadata "
+            "WHERE p.catalog=? AND p.operation=? AND m.state='published'");
+        progress.bind(1,catalog_);progress.bind(2,op);
+        if (progress.next()) {
+            auto batch=read_after(progress.text(0));
+            if (!batch.empty()) return batch;
+        }
+        return read_after("");
     }catch(const SqlError &e){return error(e);}
 }
 Status SqliteStore::fence_gc(std::string_view op,std::string_view path) {
@@ -1703,9 +1721,25 @@ Status SqliteStore::finish_gc_object(std::string_view op,std::string_view path) 
     std::lock_guard lock(mutex_);
     try {Statement q(db_,"UPDATE ice_gc_items SET done=1 WHERE catalog=? AND operation=? AND path=?");q.bind(1,catalog_);q.bind(2,op);q.bind(3,path);q.next();return {};}catch(const SqlError &e){return error(e);}
 }
-Status SqliteStore::complete_gc(std::string_view op) {
-    std::lock_guard lock(mutex_);
-    try {Statement q(db_,"UPDATE ice_maintenance SET state='done',error='' WHERE catalog=? AND operation=? AND state='published' AND NOT EXISTS(SELECT 1 FROM ice_gc_items g WHERE g.catalog=ice_maintenance.catalog AND g.operation=ice_maintenance.operation AND g.metadata=ice_maintenance.after AND g.done=0)");q.bind(1,catalog_);q.bind(2,op);q.next();return {};}catch(const SqlError &e){return error(e);}
+Status SqliteStore::checkpoint_gc(std::string_view op,std::string_view last_path) {
+    return RunInTransaction([&]() -> Status {
+        try {
+            Statement done(db_,"UPDATE ice_maintenance SET state='done',error='' WHERE catalog=? AND operation=? "
+                "AND state='published' AND NOT EXISTS(SELECT 1 FROM ice_gc_items g WHERE g.catalog=ice_maintenance.catalog "
+                "AND g.operation=ice_maintenance.operation AND g.metadata=ice_maintenance.after AND g.done=0)");
+            done.bind(1,catalog_);done.bind(2,op);done.next();
+            if (sqlite3_changes(db_)) {
+                Statement clear(db_,"DELETE FROM ice_gc_progress WHERE catalog=? AND operation=?");
+                clear.bind(1,catalog_);clear.bind(2,op);clear.next();
+            } else if (!last_path.empty()) {
+                Statement cursor(db_,"INSERT INTO ice_gc_progress(catalog,operation,metadata,path) "
+                    "SELECT catalog,operation,after,? FROM ice_maintenance WHERE catalog=? AND operation=? AND state='published' "
+                    "ON CONFLICT(catalog,operation) DO UPDATE SET metadata=excluded.metadata,path=excluded.path");
+                cursor.bind(1,last_path);cursor.bind(2,catalog_);cursor.bind(3,op);cursor.next();
+            }
+            return {};
+        }catch(const SqlError &e){return error(e);}
+    });
 }
 Result<std::vector<std::string>> SqliteStore::read_roots(std::string_view ns,std::string_view table) {
     std::lock_guard lock(mutex_);

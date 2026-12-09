@@ -2496,9 +2496,9 @@ struct Service::Impl : wire::Metadata::CallbackService {
         for(const auto &location:take(s->schema_roots(t.ns,t.name)))add_protected_files(t,location,s,protected_paths,true);
         const auto head=take(s->GetTableMetadataLocation(t.ns,t.name));require(head.has_value(),"GC table disappeared");
         add_protected_files(t,*head,s,protected_paths,true);
-        size_t reclaimed=0;
         bool recorded_failure=false;
-        for(const auto &object:take(s->gc_objects(job.operation))) {
+        const auto candidates=take(s->gc_objects(job.operation));
+        for(const auto &object:candidates) {
             if(maintenance_stopping)return;
             if(protected_paths.count(object.path))continue;
             // Retired versions cannot acquire new description holds. A hold
@@ -2518,9 +2518,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 continue;
             }
             take(s->finish_gc_object(job.operation,object.path));
-            if(++reclaimed==32)break;
         }
-        take(s->complete_gc(job.operation));
+        take(s->checkpoint_gc(job.operation,candidates.empty()?std::string_view{}:std::string_view(candidates.back().path)));
     }
     void collect_drop(const MetadataTable &t,const std::shared_ptr<SqliteStore> &s,const SqliteStore::Drop &job) {
         std::shared_lock catalog_guard(catalog_changes);
