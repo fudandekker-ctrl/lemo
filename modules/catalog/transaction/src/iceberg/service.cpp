@@ -527,15 +527,21 @@ bool rewrite_partition_matches(const ice::DataFile &file, const ice::PartitionSp
     if (partition) return file_partition_value(file) == partition;
     return values.size() == 1;
 }
-bool same_rewrite_partition(const ice::PartitionValues &left, const ice::PartitionValues &right) {
-    const auto lhs = left.values(), rhs = right.values();
-    if (lhs.size() != rhs.size()) return false;
-    for (size_t i = 0; i < lhs.size(); ++i) {
-        if (lhs[i].IsNull() || rhs[i].IsNull()) {
-            if (lhs[i].IsNull() != rhs[i].IsNull()) return false;
-        } else if (take(lhs[i].Serialize()) != take(rhs[i].Serialize())) return false;
+using RewritePartitionValues = std::vector<std::optional<std::string>>;
+RewritePartitionValues rewrite_partition_values(const ice::PartitionValues &partition) {
+    RewritePartitionValues key;
+    for (const auto &value : partition.values()) {
+        if (value.IsNull()) {
+            key.emplace_back(std::nullopt);
+        } else {
+            const auto encoded = take(value.Serialize());
+            key.emplace_back(std::in_place, encoded.begin(), encoded.end());
+        }
     }
-    return true;
+    return key;
+}
+bool same_rewrite_partition(const ice::PartitionValues &left, const ice::PartitionValues &right) {
+    return rewrite_partition_values(left) == rewrite_partition_values(right);
 }
 void validate_overwrite_file(const MetadataWrite &write, const ice::DataFile &file) {
     if (!file.record_count || !write.is_partition_overwrite()) return;
@@ -1499,8 +1505,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
         const auto source = partition_source(*spec,w.schema);
         if (day_partition(*spec))
             require((!w.overwrite || w.overwrite_values) && !w.overwrite_partition && !w.overwrite_partitions &&
-                    !w.cow_delete && !w.cow_update && !w.row_delta && w.rewrite_files.empty() && !w.rewrite_partition,
-                    "day partition writes require append or typed date overwrite");
+                    !w.cow_delete && !w.cow_update && !w.row_delta && !w.rewrite_partition,
+                    "day partition writes require append, typed date overwrite or file rewrite");
         const bool bigint_identity = source && bigint_partition(source, w.schema);
         if (!w.rewrite_files.empty())
             require((!w.rewrite_partition || bigint_identity) && base->metadata()->current_snapshot_id > 0,
@@ -1568,7 +1574,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
             require(rewrite_partition_matches(*file,*spec,w.rewrite_partition),
                 "rewrite input is outside the selected partition");
             require(inputs.empty() || same_rewrite_partition(inputs.front()->partition,file->partition),
-                "rewrite inputs cross identity partitions");
+                "rewrite inputs cross partitions");
             require(file->file_size_in_bytes > 0 && file->file_size_in_bytes <= max_bytes - total_bytes,
                 "rewrite input exceeds 64 MiB");
             total_bytes += file->file_size_in_bytes;
@@ -3146,7 +3152,6 @@ struct Service::Impl : wire::Metadata::CallbackService {
             auto table = fixed(t,*head,s);
             auto base = describe(t,*head,"",s,table);
             const auto spec = take(table->spec());
-            require(!day_partition(*spec), "file rewrite requires an identity or unpartitioned layout");
             const auto source = partition_source(*spec,base.schema);
             if (request->has_partition() && !bigint_partition(source,base.schema))
                 throw MetadataError(MetadataErrorCode::Unsupported, "numeric rewrite selector requires BIGINT identity");
@@ -3170,16 +3175,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
             }
             using Candidates = std::vector<const ice::DataFile *>;
             const auto tasks = take(take(builder->Build())->PlanFiles());
-            // Iceberg's expression equality treats NULL as unordered.
-            // Partition identity groups NULL values of the same type together.
-            const auto same_partition = [](const ice::PartitionValues &a,const ice::PartitionValues &b) {
-                return std::ranges::equal(a.values(), b.values(), [](const auto &left,const auto &right) {
-                    if (left.IsNull() && right.IsNull()) return left.type()->type_id() == right.type()->type_id();
-                    return left == right;
-                });
-            };
-            std::unordered_map<ice::PartitionValues,Candidates,ice::PartitionValuesHash,decltype(same_partition)>
-                groups(0,ice::PartitionValuesHash{},same_partition);
+            using PartitionKey = std::pair<int32_t, RewritePartitionValues>;
+            std::map<PartitionKey, Candidates> groups;
             const auto limit = target ? target : metadata_rewrite_byte_limit;
             const auto small_file_limit = target ? target * 3 / 4 : limit / 2;
             for (const auto &task : tasks) {
@@ -3190,22 +3187,20 @@ struct Service::Impl : wire::Metadata::CallbackService {
                     file.file_path.size() > 4096)
                     continue;
                 if (request->has_partition() && file_partition_value(file) != request->partition()) continue;
-                groups[file.partition].push_back(&file);
+                groups[{spec->spec_id(), rewrite_partition_values(file.partition)}].push_back(&file);
             }
             Candidates selected;
-            const ice::PartitionValues *partition = nullptr;
             uint64_t selected_bytes = 0;
-            auto consider = [&](const ice::PartitionValues &key,
-                Candidates &group, uint64_t bytes) {
+            auto consider = [&](Candidates &group, uint64_t bytes) {
                 if (group.size() < 2 || (target && group.size() < minimum && bytes < small_file_limit)) return;
                 if (group.size() < selected.size()) return;
                 if (group.size() == selected.size() &&
                     (bytes < selected_bytes || (bytes == selected_bytes && group.front()->file_path >= selected.front()->file_path))) return;
-                partition = &key;
                 selected = std::move(group);
                 selected_bytes = bytes;
             };
-            for (auto &[key, files] : groups) {
+            for (auto &entry : groups) {
+                auto &files = entry.second;
                 std::sort(files.begin(),files.end(),[](const auto *left, const auto *right) {
                     return std::tie(left->file_size_in_bytes,left->file_path) <
                            std::tie(right->file_size_in_bytes,right->file_path);
@@ -3219,7 +3214,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
                         bytes += size;
                         group.push_back(file);
                     }
-                    consider(key,group,bytes);
+                    consider(group,bytes);
                     continue;
                 }
                 // Pack larger candidates first. Index open groups by remaining
@@ -3242,16 +3237,16 @@ struct Service::Impl : wire::Metadata::CallbackService {
                     auto &group = bins[bin];
                     group.push_back(file);
                     if (group.size() == metadata_rewrite_file_limit || free == size)
-                        consider(key,group,limit - (free - size));
+                        consider(group,limit - (free - size));
                     else
                         remaining.emplace(free - size,bin);
                 }
                 for (const auto &[free, bin] : remaining)
-                    consider(key,bins[bin],limit - free);
+                    consider(bins[bin],limit - free);
             }
-            if (partition && source && bigint_partition(source,base.schema)) {
+            if (!selected.empty() && source && bigint_partition(source,base.schema)) {
                 // The existing managed writer carries the selected identity value.
-                const auto values = partition->values();
+                const auto values = selected.front()->partition.values();
                 const auto *value = values.size() == 1 ? std::get_if<int64_t>(&values.front().value()) : nullptr;
                 require(value || (values.size() == 1 && values.front().IsNull()),
                     "rewrite group cannot be represented by the managed writer");

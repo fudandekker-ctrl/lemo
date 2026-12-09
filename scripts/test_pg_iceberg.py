@@ -57,6 +57,9 @@ def main():
     if tpcds_partition:
         os.environ['LEMO_FRONTEND_PG_RPC_TIMEOUT_MS'] = '300000' if tpcds_nightly else '180000'
     typed_rewrite_case = '--local-partition-rewrite-types' in sys.argv
+    local_auto_rewrite = '--local-auto-rewrite' in sys.argv
+    if local_auto_rewrite:
+        sys.argv.remove('--local-auto-rewrite')
     local_typed_overwrite = '--local-partition-overwrite-types' in sys.argv
     day_overwrite_case = '--local-day-partition-overwrite' in sys.argv
     if day_overwrite_case:
@@ -470,9 +473,14 @@ def main():
         if pruning_suite:
             coordinator_args += ['--iceberg-partition-pruning', experiment['mode']]
         master_scan_contract = master_scan and not tpcds_nightly and not benchmark_source
-        if sql_only or master_scan_contract or typed_overwrite_case or typed_rewrite_case:
+        if sql_only or master_scan_contract or typed_overwrite_case or typed_rewrite_case or local_auto_rewrite:
             run([binary, 'metadata-namespace', endpoint, 'create', 'local', 'dates', 'date-partition-namespace'])
             coordinator_args += ['--managed-namespace', 'dates=local.dates']
+        if local_auto_rewrite:
+            coordinator_args += ['--auto-rewrite-interval-ms', '1000', '--auto-rewrite-min-files', '3',
+                                 '--auto-rewrite-resource-percent', '100']
+        elif typed_rewrite_case:
+            coordinator_args += ['--auto-rewrite-enabled', 'off']
         if master_scan_contract:
             # Isolate static pruning from broadcast file pruning in the on/off comparison.
             coordinator_args += ['--join-strategy', 'shuffle']
@@ -1155,7 +1163,7 @@ def main():
                 assert rejected.returncode != 0 and 'rewrite input is outside the selected partition' in rejected.stderr, rejected
                 implicit_mixed = subprocess.run(list(map(str, rewrite_args('compact-cross-partition-no-selector', mixed, []))),
                                                 capture_output=True, text=True, timeout=45)
-                assert implicit_mixed.returncode != 0 and 'cross identity partitions' in implicit_mixed.stderr, implicit_mixed
+                assert implicit_mixed.returncode != 0 and 'cross partitions' in implicit_mixed.stderr, implicit_mixed
                 assert head() == original
 
                 def preview(destination):
@@ -1288,6 +1296,11 @@ def main():
                               sealed_rewrite_resumed_by_id=True)
             (root / 'result.json').write_text(json.dumps(result, indent=2))
             return
+        if local_auto_rewrite:
+            from metadata_partition_overwrite_cases import exercise_automatic_rewrites
+            evidence = exercise_automatic_rewrites(query, location)
+            (root / 'result.json').write_text(json.dumps(dict(status='passed', automatic_rewrite=evidence), indent=2) + '\n')
+            return
         if typed_rewrite_case:
             from metadata_partition_overwrite_cases import exercise_rewrites
             def compact_type(name, index, paths, mode):
@@ -1300,7 +1313,7 @@ def main():
                     return run(args + ['--preview', preview])
                 if mode == 'cross-partition':
                     result = subprocess.run(list(map(str,args + paths)),capture_output=True,text=True,timeout=45)
-                    assert result.returncode and 'cross identity partitions' in result.stderr, result
+                    assert result.returncode and 'cross partitions' in result.stderr, result
                     return
                 return run(args + paths)
             evidence = exercise_rewrites(query,location,compact_type)

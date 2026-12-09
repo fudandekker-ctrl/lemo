@@ -170,8 +170,8 @@ ManagedIcebergWriteTarget prepare_managed_iceberg_target(
     }
     const bool by_day = !partition_fields.empty() && partition_fields.front().transform == "day";
     if (by_day && (!statement.overwrite_partitions.empty() || statement.cow_delete ||
-         statement.cow_update || !statement.rewrite_files.empty() || statement.rewrite_partition))
-        throw ClusterQueryError("0A000", "day partition writes require append or typed date overwrite");
+         statement.cow_update || statement.rewrite_partition))
+        throw ClusterQueryError("0A000", "day partition writes require append, typed date overwrite or file rewrite");
     if (!statement.overwrite_partitions.empty() &&
         (!partition_source || std::none_of(base.schema.begin(), base.schema.end(), [&](const auto &field) {
             return field.id == partition_source && field.type.kind == TypeKind::BigInt;

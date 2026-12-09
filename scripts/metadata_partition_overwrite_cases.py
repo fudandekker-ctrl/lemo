@@ -1,6 +1,7 @@
 """Typed partition overwrite through PG, Worker Parquet and the native Iceberg TM."""
 import json
 import struct
+import time
 from collections import Counter
 
 from pyiceberg.table import StaticTable
@@ -162,10 +163,18 @@ def exercise_day_overwrite(query, failed, location, concurrent, restart):
 def exercise_rewrites(query, location, rewrite):
     query('CREATE SCHEMA dates')
     evidence = {}
-    for index, (name, kind, first, second) in enumerate(identity_cases()):
+    day_cases = [
+        ('day_timestamps', 'timestamp', "TIMESTAMP '1969-12-31 23:59:59.999999'",
+         "TIMESTAMP '1970-01-01 00:00:00'"),
+        ('day_instants', 'timestamptz', "TIMESTAMPTZ '1970-01-01 07:59:59.999999+08'",
+         "TIMESTAMPTZ '1970-01-01 08:00:00+08'"),
+    ]
+    for index, (name, kind, first, second) in enumerate(identity_cases() + day_cases):
         table_name = 'rewrite_' + name
         target = 'dates.' + table_name
-        query(f"CREATE TABLE {target} (part_key {kind}, v BIGINT) WITH (lemo_partition_by = 'part_key')")
+        transform = ", lemo_partition_transform = 'day'" if name.startswith('day_') else ''
+        query(f"CREATE TABLE {target} (part_key {kind}, v BIGINT) "
+              f"WITH (lemo_partition_by = 'part_key'{transform})")
         insert = (f'INSERT INTO {target} SELECT (CASE WHEN user_id=1 THEN {first} '
                   f'WHEN user_id=2 THEN {second} END)::{kind}, COALESCE(user_id,3::bigint) FROM business.input')
         query(insert)
@@ -203,4 +212,64 @@ def exercise_rewrites(query, location, rewrite):
         assert Counter(map(tuple, query(f'SELECT v FROM {target}'))) == expected
         evidence[name] = dict(row_count=6, old_snapshot_readable=True, outside_files_preserved=True,
                               cross_partition_rejected=True, automatic_preview=True)
+    name = 'rewrite_unpartitioned'
+    query(f'CREATE TABLE dates.{name} (v BIGINT)')
+    for value in (1, 2):
+        query(f'INSERT INTO dates.{name} SELECT {value}::bigint FROM business.input WHERE user_id=1')
+    before = StaticTable.from_metadata(location(name, 'dates'))
+    paths = [task.file.file_path for task in before.scan().plan_files()]
+    assert len(paths) == 2
+    rewrite(name, len(identity_cases()) + len(day_cases), paths, None)
+    after = StaticTable.from_metadata(location(name, 'dates'))
+    live = {task.file.file_path for task in after.scan().plan_files()}
+    assert len(live) == 1 and not live.intersection(paths), live
+    assert query(f'SELECT v FROM dates.{name} ORDER BY v') == [['1'], ['2']]
+    assert sorted(before.scan().to_arrow()['v'].to_pylist()) == [1, 2]
+    evidence[name] = dict(row_count=2, old_snapshot_readable=True)
+    return evidence
+
+
+def exercise_automatic_rewrites(query, location):
+    query('CREATE SCHEMA dates')
+    layouts = [
+        ('auto_unpartitioned', '', '1::bigint', None),
+        ('auto_identity', "WITH (lemo_partition_by = 'part_key')", '1::bigint', '2::bigint'),
+        ('auto_day', "WITH (lemo_partition_by = 'part_key', lemo_partition_transform = 'day')",
+         "TIMESTAMPTZ '1970-01-01 07:59:59.999999+08'", "TIMESTAMPTZ '1970-01-01 08:00:00+08'"),
+    ]
+    evidence = {}
+    for name, options, selected, adjacent in layouts:
+        target = 'dates.' + name
+        kind = 'timestamptz' if name == 'auto_day' else 'bigint'
+        query(f'CREATE TABLE {target} (part_key {kind}, v BIGINT) {options}')
+
+        def append(key, value):
+            query(f'INSERT INTO {target} SELECT {key}, {value}::bigint FROM business.input WHERE user_id=1')
+
+        outside = set()
+        if adjacent:
+            append(adjacent, 99)
+            old = StaticTable.from_metadata(location(name, 'dates'))
+            outside = {task.file.file_path for task in old.scan().plan_files()}
+        append(selected, 1)
+        append(selected, 2)
+        # Fewer than the configured minimum cannot schedule these tiny files.
+        before = StaticTable.from_metadata(location(name, 'dates'))
+        assert len(list(before.scan().plan_files())) == 2 + len(outside)
+        append(selected, 3)
+        deadline = time.monotonic() + 45
+        while True:
+            after = StaticTable.from_metadata(location(name, 'dates'))
+            if after.current_snapshot().summary.operation.value == 'replace':
+                break
+            assert time.monotonic() < deadline, (name, after.current_snapshot())
+            time.sleep(.1)
+        live = {task.file.file_path for task in after.scan().plan_files()}
+        assert outside <= live and len(live) == 1 + len(outside), (name, live, outside)
+        old_files = {task.file.file_path for task in before.scan().plan_files()}
+        assert not (old_files - outside) & live, (name, old_files, live)
+        expected = [1, 2, 3] + ([99] if adjacent else [])
+        assert sorted(after.scan().to_arrow()['v'].to_pylist()) == expected, name
+        assert sorted(before.scan().to_arrow()['v'].to_pylist()) == [v for v in expected if v != 3], name
+        evidence[name] = {'snapshot': after.current_snapshot().snapshot_id, 'files': len(live), 'rows': expected}
     return evidence
