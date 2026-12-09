@@ -4791,6 +4791,7 @@ int main(int argc,char **argv) {
             const std::string mode = argv[1];
             if (mode == "--pg-shared-graph-recovery" || mode == "--pg-shared-graph-rejection" ||
                     mode == "--pg-shared-graph-install-abort" || mode == "--pg-shared-graph-install-cancel" ||
+                    mode == "--pg-shared-graph-source-adoption-failure" ||
                     mode == "--pg-shared-graph-post-install-cancel" || mode == "--pg-shared-graph-result-retention" ||
                     mode == "--pg-shared-graph-result-read-loss" || mode == "--pg-shared-graph-sibling-order" ||
                     mode == "--pg-direct-join-aqe") {
@@ -4798,6 +4799,7 @@ int main(int argc,char **argv) {
                     mode == "--pg-shared-graph-rejection" ? lemo::test::PgAqeScenario::AdmissionRejection :
                     mode == "--pg-shared-graph-install-abort" ? lemo::test::PgAqeScenario::InstallAbort :
                     mode == "--pg-shared-graph-install-cancel" ? lemo::test::PgAqeScenario::InstallCancel :
+                    mode == "--pg-shared-graph-source-adoption-failure" ? lemo::test::PgAqeScenario::SourceAdoptionFailure :
                     mode == "--pg-shared-graph-post-install-cancel" ? lemo::test::PgAqeScenario::PostInstallCancel :
                     mode == "--pg-shared-graph-result-retention" ? lemo::test::PgAqeScenario::ResultRetentionLoss :
                     mode == "--pg-shared-graph-result-read-loss" ? lemo::test::PgAqeScenario::ResultReadLoss :

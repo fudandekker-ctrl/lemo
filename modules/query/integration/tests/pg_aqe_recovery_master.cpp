@@ -260,6 +260,13 @@ public:
     void finish(e::PlanningOwnerAccess &access, NativeAdaptiveSparkPlanExec::NativePtr controller,
             std::shared_ptr<const ExecutionPlanSnapshot> base,
             std::shared_ptr<const ExecutionPlanSnapshot> proposed, bool installed) override {
+        if (recovery_->scenario == PgAqeScenario::SourceAdoptionFailure && installed) {
+            recovery_->report_installed_branches(*base, *proposed);
+            require(fs::exists(recovery_->root / "aqe-post-install-ready"),
+                "source adoption failure requires two new readers of a selected Shuffle");
+            recovery_->installed_result = proposed;
+            throw physical::InvalidPhysicalPlan("fixture injected source adoption failure");
+        }
         next_->finish(access, controller, base, proposed, installed);
         if (recovery_->scenario == PgAqeScenario::DirectJoin) {
             if (installed) recovery_->installed_result = proposed;
@@ -352,6 +359,20 @@ public:
         DeliveredQueryResult result;
         try {
             result = next_->execute(coordinator, std::move(definition), delivery);
+        } catch (const physical::InvalidPhysicalPlan &) {
+            if (recovery_->scenario == PgAqeScenario::SourceAdoptionFailure && recovery_->installed_result) {
+                size_t attempts = 0;
+                for (const auto &attempt : coordinator.attempts()) {
+                    const auto &id = attempt.identity;
+                    if (id.query_id != coordinator.query_id()) continue;
+                    ++attempts;
+                    require(recovery_->selected.count(id.stage_id) && id.attempt_id == 0 &&
+                        attempt.state == "selected", "source adoption failure dispatched or retried a task");
+                }
+                require(attempts > 0, "source adoption failure fixture did not materialize a Shuffle");
+                std::cout << "PG_SHARED_GRAPH_SOURCE_ADOPTION_FAILED query=" << coordinator.query_id() << std::endl;
+            }
+            throw;
         } catch (const Cancelled &) {
             if (recovery_->scenario == PgAqeScenario::InstallCancel) {
                 require(recovery_->rejected && recovery_->rejection_receipts == 0,
@@ -371,6 +392,8 @@ public:
         }
         require(recovery_->scenario != PgAqeScenario::InstallCancel && recovery_->scenario != PgAqeScenario::PostInstallCancel,
             "cancelled PG graph published a result");
+        require(recovery_->scenario != PgAqeScenario::SourceAdoptionFailure,
+            "failed source adoption published a result");
         if (recovery_->scenario == PgAqeScenario::DirectJoin) {
             require(recovery_->direct_join_prepared && recovery_->direct_join_receipt && recovery_->installed_result,
                 "direct Join did not finish its post-materialization decision and install the source graph");

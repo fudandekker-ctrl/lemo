@@ -616,6 +616,8 @@ DAG 的 `prepare` 回调覆盖候选准备与安装。回调抛出失败或取�
 
 `native_job` 的 `source_graph_installation_inflight` 另按上述顺序组合真实 OutputTracker、DAG、NativeJob、AdaptivePlanState、后台 TaskScheduler 与 Registry：先由实际空 TaskSet 完成事件推进保留生产者，再在就绪消费者准备回调中采用新输出域，并分别在 NativeJob 安装前、安装后抛出普通失败或取消。测试 Backend 屏障分别持有已获发送许可的请求或结果读取回调，断言原异常保留、AQE 回执未推进、部分安装仅供诊断、选中前缀不变、禁止后续派发和选择、detach 等待使用者退出，以及未确认关闭保留原预留、确认后归还。故障和阻塞均在测试夹具内，没有新增生产故障开关。这是所有者组合合同断言，未通过完整 Coordinator、真实 Worker 或生产 SQL 触发安装；也未覆盖 Coordinator 每个内部安装步骤，前述端到端与逐步失败证据缺口继续保留。本组新增断言未编译、未运行。
 
+生产交接的定向用例 `pg_resident_shared_aqe_source_adoption_failure` 在 Coordinator 已采用候选图、开始通知 source 侧接纳时，由测试 master 抛出故障。用例检查 PG 收到原错误且无结果、替换分支未派发、原任务未重试，以及两台 Worker 的占用、预留和该查询的任务目录最终归还。该场景验证接纳回调入口失败，回调内部逐步写入失败仍待验证。已有在途工作的退出证据见上述组件夹具及 PG 安装后取消用例。
+
 异常后的诊断允许观察已完成安装步骤，但不授权再执行。更强的事务安装、逐步失败注入覆盖及状态不可再访问的证明仍需独立设计/验证；跨进程接续或持久链重放属于待明确目标，须另行规定状态持久化、接管与围栏机制。
 
 这里采用 Spark 的查询级串行计划采用与物化前缀复用原则，不把 AQE、DAG、Shuffle 和 Job 建成一个跨对象回滚事务。首个收敛范围仅是 Shuffle 布局增量采用；Coordinator、NativeJob、DAG 与有效计划版本的既有交接继续保留，不能由该增量宣称完整安装原子性或全部失败步骤已验收。源码与测试断言已接入，最终组合尚未编译、未运行验证。

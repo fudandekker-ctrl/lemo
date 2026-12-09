@@ -69,24 +69,24 @@ class LateCompletionGate:
         assert forward(self.proxy.connection, self.request).state == 'accepted'
 
 
+def _query_events(path, query_id):
+    if not path.is_file():
+        return []
+    complete, _, _ = path.read_text().rpartition('\n')
+    records = (json.loads(line) for line in complete.splitlines() if line.startswith('{'))
+    return [record for record in records if record.get('query_id') == query_id]
+
+def _wait_for(read, label):
+    deadline = time.monotonic() + 20
+    while True:
+        value = read()
+        if value:
+            return value
+        assert time.monotonic() < deadline, label
+        time.sleep(.02)
+
 def _cancel_after_install(client, endpoint, root, gate):
     from grpc_transport import call, channel
-
-    def events(path, query_id):
-        if not path.is_file():
-            return []
-        complete, _, _ = path.read_text().rpartition('\n')
-        records = (json.loads(line) for line in complete.splitlines() if line.startswith('{'))
-        return [record for record in records if record.get('query_id') == query_id]
-
-    def wait_for(read, label):
-        deadline = time.monotonic() + 20
-        while True:
-            value = read()
-            if value:
-                return value
-            assert time.monotonic() < deadline, label
-            time.sleep(.02)
 
     assert gate.held.wait(20), 'no successful Worker notification for an installed branch'
     query, producer, *branches = gate.ready.read_text().split()
@@ -103,21 +103,21 @@ def _cancel_after_install(client, endpoint, root, gate):
     task = tuple(getattr(identity, field) for field in identity_fields)
 
     def dispatches():
-        return [event for event in events(schedule_log, query) if event['event'] == 'dispatch']
+        return [event for event in _query_events(schedule_log, query) if event['event'] == 'dispatch']
 
     def matches_task(event):
         return tuple(event.get(field) for field in identity_fields) == task
 
-    wait_for(lambda: any(matches_task(event) and event['worker_id'] == notice.worker_id
+    _wait_for(lambda: any(matches_task(event) and event['worker_id'] == notice.worker_id
                          and event['registration'] == notice.registration for event in dispatches()),
              'new branch task was not dispatched to the Worker that reported success')
     client.cancel()
-    cancelled = wait_for(lambda: next((event for event in events(log, query)
+    cancelled = _wait_for(lambda: next((event for event in _query_events(log, query)
                                        if event['event'] == 'query_cancel_requested'), None),
                          'Master did not accept cancellation for the installed graph')
     # Dispatch timestamps are recorded at the scheduler, before the records
     # reach the log file. Keep the replay in a later clock tick than acceptance.
-    wait_for(lambda: time.time_ns() // 1_000_000 > cancelled['timestamp_ms'],
+    _wait_for(lambda: time.time_ns() // 1_000_000 > cancelled['timestamp_ms'],
              'clock did not advance past cancellation acceptance')
     gate.release()
     rows, errors, _, kind = client.read_until(b's')
@@ -131,16 +131,16 @@ def _cancel_after_install(client, endpoint, root, gate):
             return len(members) == 2 and all(member.state == 'alive' and not member.occupied and
                                              not member.reserved for member in members)
 
-        wait_for(workers_drained, 'Worker occupancy or reservations did not drain')
+        _wait_for(workers_drained, 'Worker occupancy or reservations did not drain')
     attempt_pattern = 'session-*/tasks/q' + query.encode().hex() + '-*'
-    wait_for(lambda: not any(path for worker in ('worker', 'native-worker')
+    _wait_for(lambda: not any(path for worker in ('worker', 'native-worker')
                              for path in (root / worker).glob(attempt_pattern)),
              'cancelled query left Worker attempt artifacts')
-    history = wait_for(lambda: [event for event in events(attempts_log, query)
+    history = _wait_for(lambda: [event for event in _query_events(attempts_log, query)
                                 if event['event'] == 'query_state' and event['state'] == 'cancelled'],
                        'Master did not record terminal cancellation')
     assert history[-1]['sqlstate'] == '57014', history
-    records = events(attempts_log, query)
+    records = _query_events(attempts_log, query)
     assert not any(event.get('state') == 'selected' and matches_task(event) for event in records), records
     assert not any(event['event'] == 'result_cursor_opened' or
                    (event['event'] == 'query_state' and event['state'] == 'succeeded')
@@ -152,7 +152,7 @@ def _cancel_after_install(client, endpoint, root, gate):
     # Count actual producer outputs by Task identity across both Workers.
     map_tasks = {event['task_id'] for event in final_dispatches if event['stage_id'] == int(producer)}
     map_outputs = [event for worker_log in ('worker.log', 'worker-native.log')
-                   for event in events(root / worker_log, query)
+                   for event in _query_events(root / worker_log, query)
                    if event['event'] == 'candidate_output_published' and event['stage_id'] == int(producer)]
     assert map_tasks and Counter(event['task_id'] for event in map_outputs) == Counter(map_tasks), map_outputs
     rows, errors, _, _ = client.query('SELECT 1')
@@ -165,6 +165,41 @@ def _cancel_after_install(client, endpoint, root, gate):
         'late_success_selected': False, 'workers_drained': True,
     }, indent=2) + '\n')
     print('PASS PG post-install cancellation: 57014, no result, Workers drained, late success ignored, zero dispatches or Shuffle recomputations after cancellation', flush=True)
+
+
+def _check_source_adoption_failure(client, endpoint, root):
+    from grpc_transport import call, channel
+
+    rows, errors, _, kind = client.read_until(b's')
+    assert not rows and kind == b'E' and [error['C'] for error in errors] == ['XX000'], (rows, kind, errors)
+    assert 'fixture injected source adoption failure' in errors[0]['M'], errors
+    client.socket.sendall(packet(b'S'))
+    assert not client.read_until(b'Z')[1]
+
+    query, producer, *branches = (root / 'aqe-post-install-ready').read_text().split()
+    assert len(branches) == 2
+    log = root / 'coordinator.log'
+    _wait_for(lambda: f'PG_SHARED_GRAPH_SOURCE_ADOPTION_FAILED query={query}' in log.read_text(),
+              'Coordinator did not settle the failed source adoption')
+    with channel(endpoint) as connection:
+        def workers_drained():
+            members = call(connection, 'Cluster', 'Members').members
+            return len(members) == 2 and all(member.state == 'alive' and not member.occupied and
+                                             not member.reserved for member in members)
+
+        _wait_for(workers_drained, 'Worker occupancy or reservations did not drain')
+    attempt_pattern = 'session-*/tasks/q' + query.encode().hex() + '-*'
+    _wait_for(lambda: not any(path for worker in ('worker', 'native-worker')
+                              for path in (root / worker).glob(attempt_pattern)),
+              'failed source adoption left Worker attempt artifacts')
+
+    schedule_log = root / 'master' / 'logs' / 'scheduling.log'
+    dispatches = [event for event in _query_events(schedule_log, query) if event['event'] == 'dispatch']
+    assert any(str(event['stage_id']) == producer for event in dispatches), dispatches
+    assert all(str(event['stage_id']) not in branches and event['attempt_id'] == 0 for event in dispatches), dispatches
+    rows, errors, _, _ = client.query('SELECT 1')
+    assert rows == [['1']] and not errors
+    print('PASS PG source adoption failure: original error, no replacement dispatch or retry, Workers drained', flush=True)
 
 
 def _release_sibling(root, gate):
@@ -389,7 +424,7 @@ def _assert_branch_switches(observation, reuse_enabled):
         assert producers[0].isdisjoint(producers[1]), readers
 
 
-def check_ordered_region(client, db, scan, endpoint, root, shared, grouped=False, branches=False, recovery=False, cancel=False, completion_gate=None, result_retention=False, result_read_loss=False, reuse_switch=None):
+def check_ordered_region(client, db, scan, endpoint, root, shared, grouped=False, branches=False, recovery=False, cancel=False, completion_gate=None, result_retention=False, result_read_loss=False, reuse_switch=None, source_adoption_failure=False):
     aggregates = 'count(*),count(r.amount)' if shared else 'count(*)'
     sql = (f'SELECT l.amount,{aggregates} FROM business.orders l JOIN business.orders r '
            'ON l.user_id=r.user_id ' + ('' if shared else 'WHERE r.amount IS NOT NULL ') +
@@ -415,6 +450,8 @@ def check_ordered_region(client, db, scan, endpoint, root, shared, grouped=False
 
     client.socket.sendall(packet(b'P', parse) + packet(b'B', bind) +
                           execute(1 if result_read_loss else 0) + packet(b'H'))
+    if source_adoption_failure:
+        return _check_source_adoption_failure(client, endpoint, root)
     if result_read_loss:
         return _check_result_read_loss(client, db, root, endpoint, previous, execute, reference)
     sibling_proof = None
@@ -607,6 +644,9 @@ def run_spark_aqe(*, client, query, db, source_files, root, literal, endpoint, c
     if case == 'spark-shared-branches-post-install-cancel':
         assert completion_gate is not None
         return check_ordered_region(client, db, scan, endpoint, root, True, branches=True, completion_gate=completion_gate)
+    if case == 'spark-shared-branches-source-adoption-failure':
+        return check_ordered_region(client, db, scan, endpoint, root, True, branches=True,
+                                    source_adoption_failure=True)
     if case == 'spark-shared-branches-install-cancel':
         return check_ordered_region(client, db, scan, endpoint, root, True, branches=True, cancel=True)
     if case == 'spark-shared-branches-install-abort':
