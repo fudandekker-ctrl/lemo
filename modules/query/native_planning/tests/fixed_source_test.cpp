@@ -95,18 +95,17 @@ void real_parquet_range_contract() {
     check(rejected, "legacy INT96 was admitted as a public microsecond timestamp");
 
     // DECIMAL(39,2) values with unscaled integers 10^38 + 1 and 10^38 + 2.
-    const auto wide_decimal = std::filesystem::path(__FILE__).parent_path() / "fixtures/decimal39.parquet";
-    executor.query("SELECT CASE WHEN min(typeof(x)) = 'DOUBLE' AND count(*) = 2 AND count(DISTINCT x) = 1 "
-        "THEN 1 ELSE error('expected distinct Parquet decimals to collapse in the DuckDB DOUBLE fallback') END "
-        "FROM read_parquet(" + sql_string(wide_decimal.string()) + ")");
-    bool decimal_rejected = false;
-    try { (void)discover_parquet_table({wide_decimal}); }
-    catch (const std::exception &error) {
-        check(std::string(error.what()).find("x: DECIMAL(39,2) exceeds the supported precision of 38") !=
-            std::string::npos, "wide decimal did not reach the Parquet precision check");
-        decimal_rejected = true;
+    const auto fixtures = std::filesystem::path(__FILE__).parent_path() / "fixtures";
+    for (const auto *file : {"decimal39.parquet", "decimal39_modern_only.parquet"}) {
+        bool decimal_rejected = false;
+        try { (void)discover_parquet_table({fixtures / file}); }
+        catch (const std::exception &error) {
+            check(std::string(error.what()).find("x: DECIMAL(39,2) exceeds the supported precision of 38") !=
+                std::string::npos, "wide decimal did not reach the Parquet precision check");
+            decimal_rejected = true;
+        }
+        check(decimal_rejected, "Parquet discovery reclassified an exact decimal as DOUBLE");
     }
-    check(decimal_rejected, "Parquet discovery reclassified an exact decimal as DOUBLE");
 
     const auto exact = temporary.path / "decimal38.parquet";
     const auto approximate = temporary.path / "double.parquet";
@@ -120,7 +119,6 @@ void real_parquet_range_contract() {
 
     // Identical PLAIN INT64 payloads, with plain signed, modern UINT64 only,
     // and modern UINT64 plus its legacy ConvertedType.
-    const auto fixtures = std::filesystem::path(__FILE__).parent_path() / "fixtures";
     const auto signed_file = fixtures / "int64_signed.parquet";
     const auto unsigned_file = fixtures / "uint64_compatible.parquet";
     const auto modern_only = fixtures / "uint64_modern_only.parquet";
@@ -132,8 +130,9 @@ void real_parquet_range_contract() {
     };
     const char *signed_values = "['-9223372036854775808','-1','9223372036854775807']";
     verify_values(signed_file, "BIGINT", signed_values);
-    verify_values(unsigned_file, "UBIGINT", "['9223372036854775807','9223372036854775808','18446744073709551615']");
-    verify_values(modern_only, "BIGINT", signed_values);
+    const char *unsigned_values = "['9223372036854775807','9223372036854775808','18446744073709551615']";
+    verify_values(unsigned_file, "UBIGINT", unsigned_values);
+    verify_values(modern_only, "UBIGINT", unsigned_values);
     executor.query("SELECT CASE WHEN logical_type = 'IntType(bitWidth=' || chr(64) || ', isSigned=0)' AND "
         "converted_type IS NULL THEN 1 ELSE error('unexpected Parquet logical annotation: ' || "
         "coalesce(logical_type,'NULL')) END FROM parquet_schema(" + sql_string(modern_only.string()) +
@@ -142,14 +141,21 @@ void real_parquet_range_contract() {
         "unannotated signed Parquet INT64 must remain supported");
     check(discover_parquet_table({unsigned_file}).schema == Schema{{1, "x", {TypeKind::UBigInt}, true}},
         "compatible unsigned Parquet INT64 must remain supported");
-    bool unsigned_rejected = false;
-    try { (void)discover_parquet_table({modern_only}); }
+    check(discover_parquet_table({unsigned_file, modern_only}).schema ==
+        Schema{{1, "x", {TypeKind::UBigInt}, true}},
+        "modern-only and compatible UINT64 must share the exact unsigned schema");
+    const auto legacy_bounds = fixtures / "uint64_modern_legacy_stats.parquet";
+    executor.query("SELECT CASE WHEN list(x::VARCHAR ORDER BY x) = ['9223372036854775807'] "
+        "THEN 1 ELSE error('signed bounds pruned a UINT64 value') END FROM read_parquet(" +
+        sql_string(legacy_bounds.string()) + ") WHERE x = 9223372036854775807::UBIGINT");
+    bool conflict_rejected = false;
+    try { (void)discover_parquet_table({fixtures / "uint64_conflicting_width.parquet"}); }
     catch (const std::exception &error) {
-        check(std::string(error.what()).find("x: unsigned INT64 requires the UINT_64 converted annotation") !=
-            std::string::npos, "modern-only UINT64 did not reach the Parquet annotation check");
-        unsigned_rejected = true;
+        check(std::string(error.what()).find("Invalid Parquet 64-bit INTEGER annotation for column x") !=
+            std::string::npos, "conflicting integer annotations did not reach the Parquet type check");
+        conflict_rejected = true;
     }
-    check(unsigned_rejected, "Parquet discovery reclassified a modern-only UINT64 as BIGINT");
+    check(conflict_rejected, "a 32-bit modern annotation must not be read as UINT64");
     temporary.success = true;
 }
 void fixed_binding_contracts() {

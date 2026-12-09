@@ -1907,12 +1907,18 @@ void parquet_unsigned_input_contracts() {
         std::sort(rows.begin(), rows.end());
         return rows;
     };
-    const std::string diagnostic = "x: unsigned INT64 requires the UINT_64 converted annotation";
+    const Rows unsigned_rows{{"18446744073709551615"}, {"9223372036854775807"}, {"9223372036854775808"}};
+    Rows combined = unsigned_rows;
+    combined.insert(combined.end(), unsigned_rows.begin(), unsigned_rows.end());
+    std::sort(combined.begin(), combined.end());
     for (bool mapped : {false, true}) {
         require(read(TypeKind::BigInt, {signed_file}, mapped) ==
             Rows{{"-1"}, {"-9223372036854775808"}, {"9223372036854775807"}}, "signed INT64 changed");
-        require(read(TypeKind::UBigInt, {unsigned_file}, mapped) ==
-            Rows{{"18446744073709551615"}, {"9223372036854775807"}, {"9223372036854775808"}}, "UINT64 changed");
+        require(read(TypeKind::UBigInt, {unsigned_file, modern_only}, mapped) == combined,
+            "mixed UINT64 annotations changed the unsigned values");
+        require(read(TypeKind::UBigInt, {modern_only}, mapped, true) == Rows{{"9223372036854775807"}},
+            "ranged UINT64 input changed the unsigned values");
+        const std::string diagnostic = mapped ? "Parquet field ID type mismatch" : "native file physical schema mismatch";
         fails([&] { (void)read(TypeKind::BigInt, {signed_file, modern_only}, mapped); }, diagnostic);
         fails([&] { (void)read(TypeKind::BigInt, {modern_only}, mapped, true); }, diagnostic);
     }

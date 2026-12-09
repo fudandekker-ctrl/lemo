@@ -105,7 +105,7 @@ Spark ArrayType/MapType/StructType、Interval 家族、VariantType、CharType/Va
 
 UBIGINT最大值18446744073709551615超出BIGINT，必须完整进入Decimal(20,0)，不能经DOUBLE中转。PG外表只接受numeric(20,0)。该映射保证来源值精确，不保证后续PG表达式具有原始窄/无符号域的溢出行为；表达式、SUM/AVG 和混型提升仍按 PG 映射、原生 Binder 与实际片段分别准入，不能由来源类型推导原始整数域的计算行为。详细范围见[整数记录](../work-items/integer-types.md)。
 
-Parquet 的无符号 64 位列依靠 `UINT_64` 兼容注解绑定为 `UBIGINT`。对于只有现代无符号整数注解的 `INT64`，固定 DuckDB 会将其解释为 `BIGINT`。公共来源登记和 Worker 在接纳 Parquet 的 `BIGINT` Schema 前检查 footer 并拒绝这种缺失兼容注解的输入。无注解的普通有符号 `INT64` 仍按 `BIGINT` 读取。
+Parquet Reader 从文件 schema 解释无符号 64 位整数。带现代 `INTEGER(64, false)` 标注的 `INT64` 和带兼容 `UINT_64` 标注的 `INT64` 均绑定为 `UBIGINT`；两种标注同时存在时必须一致。无注解的普通 `INT64` 仍绑定为 `BIGINT`。公共来源登记和 Worker 使用正常 Parquet 绑定得到的类型，固定表 Schema 仍须与实际文件兼容。 无符号 64 位列只使用按声明类型排序的 min_value/max_value，忽略按有符号顺序记录的旧 min/max。
 
 ### NULL、空与二进制
 
@@ -123,7 +123,7 @@ TIMESTAMP与TIMESTAMPTZ使用不同逻辑合同：前者无时区，后者保存
 
 Parquet 毫秒时间读入时由 DuckDB 精确扩为微秒。公共来源登记与 Worker 文件绑定将旧 INT96 绑定为日期和纳秒日内时间，由现有公共 Schema 或实际文件类型校验拒绝，避免默认微秒解码截掉尾数。标准纳秒时间也超出当前公共类型范围。Iceberg 提交新文件仍校验原始微秒单位和 UTC 标志。
 
-Parquet Reader 会把带旧式 DECIMAL 注解且精度超过 38 的列解释为 `DOUBLE`。公共来源登记和 Worker 在接受 Parquet 的 `DOUBLE` Schema 前核对 footer 的原始 decimal 精度，发现超过 38 则拒绝。文件声明的原生 `DOUBLE` 走现有浮点路径。
+Parquet Reader 在解析 footer 的列类型时检查现代或旧式 DECIMAL 标注，拒绝精度超过 DuckDB 精确上限 38 的文件。两种标注同时存在时必须一致。文件声明的原生 `DOUBLE` 走现有浮点路径。类型检查复用正常读取所需的 footer，来源登记和 Worker 无需为此另查 `parquet_schema()`。
 
 DATE也有独立准入边界：当前PG DATE字面量/参数只接受公元1—9999年的有限ISO日期；不能把这个限制套用为所有Parquet来源日期的统一值域，也不能据DATE类型存在宣称日期无穷、BC、提取及跨时间类型转换都已完整兼容。各操作仍按已声明能力及范围检查执行。
 

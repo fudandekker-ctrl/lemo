@@ -67,12 +67,12 @@ FOCUSED_WITHOUT_TPCDS = frozenset({
     'lazy-offset', 'window-values', 'window-frames', 'quantified-subquery',
     'fractional-ranking', 'lag-lead', 'window-initialization', 'calendar-expression',
     'window-prefix', 'sql-udf-contract', 'uuid', 'blob', 'timestamp', 'temporal',
-    'integer-types', 'resident-lifecycle',
+    'integer-types', 'uint64-boundary', 'resident-lifecycle',
 })
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['spark-read','spark-aqe','spark-aqe-off','spark-aqe-coalesce-off', 'spark-ordered-region', 'spark-direct-join-aqe', 'spark-shared-shuffle', 'spark-shared-grouping', 'spark-shared-branches-recovery', 'spark-shared-branches-rejection', 'spark-shared-branches-install-abort', 'spark-shared-branches-install-cancel', 'spark-shared-branches-post-install-cancel', 'spark-shared-branches-result-retention', 'spark-shared-branches-aqe-off', 'spark-shared-branches-reuse-off', 'spark-shared-branches-result-read-loss', 'spark-shared-branches-sibling-forward', 'spark-shared-branches-sibling-reverse', 'spark-shared-branches','distributed-global-windows','distributed-generators','distributed-order','distributed-limit','distributed-topn', 'distributed-aggregates', 'distributed-subqueries', 'distributed-set-ops', 'partitioned-window', 'native-query-ordering', 'native-query-protocol', 'native-query-window-values', 'native-query-join-keys', 'native-query-join-trees', 'native-query-inner-join-lineage', 'native-query-set-operations', 'native-query-range', 'native-query-parameters', 'native-query-types', 'native-query-scalars', 'native-query-joins', 'native-query-scopes', 'native-query-ordered-exists', 'native-query-windows', 'native-query-aggregates', 'native-query-grouping-sets', 'native-query-counts', 'native-query-aggregate-execution', 'resident-windows', 'resident-relations', 'resident-values', 'resident-aqe', 'resident-lifecycle', 'tpcds-local', 'tpcds-cardinality-audit', 'physical-boundary-contracts', 'physical-computation-contracts', 'physical-closed-inputs', 'physical-cte-inputs', 'physical-chain-audit', 'physical-evaluation-demand', 'physical-shared-prefix-rows', 'physical-row-domains', 'physical-expression-keys', 'physical-input-reads', 'physical-order-demand', 'physical-result-contract', 'physical-multi-window', 'physical-hidden-order', 'physical-runtime-boundaries', 'physical-combinations', 'physical-operators-first-batch', 'physical-pipeline', 'native-default', 'native-set-scope', 'native-analyzer', 'native-lifecycle', 'native-with-ties', 'native-sql-udf', 'native-generators', 'native-query', 'native-values', 'native-relations', 'native-subqueries', 'conditional-decimal-avg', 'network-frontend-boundaries', 'domain-adoption', 'optimizer-audit', 'statistics-contract', 'optimizer-next', 'optimizer', 'physical-properties', 'nested-distinct-hash', 'nested-slice-distinct', 'derived-slice-demand', 'cte-slice-demand', 'slice-combination-audit', 'parameter-acl', 'parameter-prefix', 'parameter-slice', 'constant-slice', 'parameter-slice-audit', 'global-aggregate-slice', 'correlated-slice', 'correlated-top-one', 'postgroup-quantified', 'grouped-distinct', 'mixed-distinct', 'distinct-quantified', 'distinct-scalar', 'distinct-scalar-audit', 'mixed-numeric-quantified', 'grouped-quantified', 'aggregate-quantified', 'aggregate-operand-quantified', 'simple-case-nested', 'conditional-nested-cardinality', 'grouped-nested-cardinality', 'implicit-partition-prefix', 'partition-window-prefix', 'filtered-window-aggregate', 'filtered-window-prefix', 'window-consumer-audit', 'typed-scalar', 'nested-scalar', 'correlated-quantified', 'closeout-audit', 'window-prefix', 'grouping-series', 'expression-exists', 'boolean-exists', 'compound-exists', 'comparison-exists', 'window-initialization', 'calendar-expression', 'aggregate-demand', 'extension-assessment', 'lazy-offset', 'window-values', 'window-frames', 'quantified-subquery', 'fractional-ranking', 'lag-lead', 'distinct-on', 'rank-frames', 'join-using', 'integer-types', 'temporal', 'timestamp', 'blob', 'uuid', 'shuffle', 'regression-means', 'regr-count', 'text-repeat', 'cte-inline', 'correlation', 'covariance', 'local-distinct', 'multi-group-partial', 'count-partial', 'window-multi-count', 'multi-count', 'duplicate-labels','trace-contract', 'count-arity-contract', 'computed-join', 'concat-ws', 'extrema', 'null-if', 'text-padding', 'boolean-tests', 'null-safe-equality', 'builtin-permissions', 'builtin-permission-probe', 'date-extract', 'top-k', 'statistical-aggregates', 'sql-udf-contract', 'boolean-aggregate', 'float32', 'smallint', 'numeric-functions', 'rows-frame', 'mixed-window', 'aggregate-filter', 'aggregate-distinct', 'text-functions', 'decimal-comparison', 'mark-subquery', 'scalar-subquery', 'grouping-sets', 'outer-joins', 'set-operations', 'window-aggregate', 'rank-window', 'cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['spark-read','spark-aqe','spark-aqe-off','spark-aqe-coalesce-off', 'spark-ordered-region', 'spark-direct-join-aqe', 'spark-shared-shuffle', 'spark-shared-grouping', 'spark-shared-branches-recovery', 'spark-shared-branches-rejection', 'spark-shared-branches-install-abort', 'spark-shared-branches-install-cancel', 'spark-shared-branches-post-install-cancel', 'spark-shared-branches-result-retention', 'spark-shared-branches-aqe-off', 'spark-shared-branches-reuse-off', 'spark-shared-branches-result-read-loss', 'spark-shared-branches-sibling-forward', 'spark-shared-branches-sibling-reverse', 'spark-shared-branches','distributed-global-windows','distributed-generators','distributed-order','distributed-limit','distributed-topn', 'distributed-aggregates', 'distributed-subqueries', 'distributed-set-ops', 'partitioned-window', 'native-query-ordering', 'native-query-protocol', 'native-query-window-values', 'native-query-join-keys', 'native-query-join-trees', 'native-query-inner-join-lineage', 'native-query-set-operations', 'native-query-range', 'native-query-parameters', 'native-query-types', 'native-query-scalars', 'native-query-joins', 'native-query-scopes', 'native-query-ordered-exists', 'native-query-windows', 'native-query-aggregates', 'native-query-grouping-sets', 'native-query-counts', 'native-query-aggregate-execution', 'resident-windows', 'resident-relations', 'resident-values', 'resident-aqe', 'resident-lifecycle', 'tpcds-local', 'tpcds-cardinality-audit', 'physical-boundary-contracts', 'physical-computation-contracts', 'physical-closed-inputs', 'physical-cte-inputs', 'physical-chain-audit', 'physical-evaluation-demand', 'physical-shared-prefix-rows', 'physical-row-domains', 'physical-expression-keys', 'physical-input-reads', 'physical-order-demand', 'physical-result-contract', 'physical-multi-window', 'physical-hidden-order', 'physical-runtime-boundaries', 'physical-combinations', 'physical-operators-first-batch', 'physical-pipeline', 'native-default', 'native-set-scope', 'native-analyzer', 'native-lifecycle', 'native-with-ties', 'native-sql-udf', 'native-generators', 'native-query', 'native-values', 'native-relations', 'native-subqueries', 'conditional-decimal-avg', 'network-frontend-boundaries', 'domain-adoption', 'optimizer-audit', 'statistics-contract', 'optimizer-next', 'optimizer', 'physical-properties', 'nested-distinct-hash', 'nested-slice-distinct', 'derived-slice-demand', 'cte-slice-demand', 'slice-combination-audit', 'parameter-acl', 'parameter-prefix', 'parameter-slice', 'constant-slice', 'parameter-slice-audit', 'global-aggregate-slice', 'correlated-slice', 'correlated-top-one', 'postgroup-quantified', 'grouped-distinct', 'mixed-distinct', 'distinct-quantified', 'distinct-scalar', 'distinct-scalar-audit', 'mixed-numeric-quantified', 'grouped-quantified', 'aggregate-quantified', 'aggregate-operand-quantified', 'simple-case-nested', 'conditional-nested-cardinality', 'grouped-nested-cardinality', 'implicit-partition-prefix', 'partition-window-prefix', 'filtered-window-aggregate', 'filtered-window-prefix', 'window-consumer-audit', 'typed-scalar', 'nested-scalar', 'correlated-quantified', 'closeout-audit', 'window-prefix', 'grouping-series', 'expression-exists', 'boolean-exists', 'compound-exists', 'comparison-exists', 'window-initialization', 'calendar-expression', 'aggregate-demand', 'extension-assessment', 'lazy-offset', 'window-values', 'window-frames', 'quantified-subquery', 'fractional-ranking', 'lag-lead', 'distinct-on', 'rank-frames', 'join-using', 'integer-types', 'uint64-boundary', 'temporal', 'timestamp', 'blob', 'uuid', 'shuffle', 'regression-means', 'regr-count', 'text-repeat', 'cte-inline', 'correlation', 'covariance', 'local-distinct', 'multi-group-partial', 'count-partial', 'window-multi-count', 'multi-count', 'duplicate-labels','trace-contract', 'count-arity-contract', 'computed-join', 'concat-ws', 'extrema', 'null-if', 'text-padding', 'boolean-tests', 'null-safe-equality', 'builtin-permissions', 'builtin-permission-probe', 'date-extract', 'top-k', 'statistical-aggregates', 'sql-udf-contract', 'boolean-aggregate', 'float32', 'smallint', 'numeric-functions', 'rows-frame', 'mixed-window', 'aggregate-filter', 'aggregate-distinct', 'text-functions', 'decimal-comparison', 'mark-subquery', 'scalar-subquery', 'grouping-sets', 'outer-joins', 'set-operations', 'window-aggregate', 'rank-window', 'cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     parser.add_argument('--aqe-fixture', type=Path, help='Test master for the shared Shuffle recovery case')
     parser.add_argument('--timing',action='store_true',default=os.environ.get('LEMO_RESIDENT_TIMING')=='1',help='write non-overlapping fixture/startup/scenario/cleanup timings')
     args=parser.parse_args();assert os.environ.get('LEMO_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
@@ -94,7 +94,7 @@ def main():
     if args.case in SPARK_READ_CASES:
         os.environ.setdefault('LEMO_PG_RPC_TIMEOUT_MS', '5000')
     # These scenarios assert advisory records; request them explicitly.
-    if args.case in (None, 'resident-aqe', 'optimizer-next') or args.case in SPARK_READ_CASES:
+    if args.case in (None, 'resident-aqe', 'optimizer-next', 'uint64-boundary') or args.case in SPARK_READ_CASES:
         os.environ['LEMO_QUERY_TRACE_ENABLED']='1'
     if args.case == 'trace-contract':
         os.environ.pop('LEMO_QUERY_TRACE_ENABLED',None)
@@ -309,6 +309,14 @@ def main():
         db.execute("COPY (SELECT id::INTEGER id,d::DATE AS day FROM (VALUES (0,'2024-01-01'),(1,'infinity'),(2,'-infinity'),(3,NULL),(4,'0001-01-01 (BC)'),(5,'-0001-12-31')) t(id,d)) TO "+literal(date_inf_file)+" (FORMAT PARQUET)")
         money_overflow=root/'money-overflow.parquet'
         db.execute('COPY (SELECT * FROM money WHERE id=1 UNION ALL SELECT * FROM money WHERE id=1) TO '+literal(money_overflow)+' (FORMAT PARQUET)')
+        if args.case=='uint64-boundary':
+            integer_fixtures = ROOT/'modules/query/native_planning/tests/fixtures'
+            uint64_parts = [root/f'uint64-boundary-{part}.parquet' for part in range(3)]
+            for index, part in enumerate(uint64_parts):
+                fixture = 'uint64_compatible.parquet' if index == 0 else 'uint64_modern_only.parquet'
+                shutil.copyfile(integer_fixtures/fixture, part)
+            unsigned_rejection_path = root/'uint64-rejection.parquet'
+            shutil.copyfile(integer_fixtures/'int64_signed.parquet', unsigned_rejection_path)
         if args.case=='integer-types':
             integer_files={}
             integer_types={'tinyint':('smallint',21,-128,127),'utinyint':('smallint',21,0,255),'usmallint':('integer',23,0,65535),'uinteger':('bigint',20,0,4294967295),'ubigint':('numeric(20,0)',1700,0,18446744073709551615)}
@@ -443,6 +451,11 @@ def main():
         for name,path in optimizer_tables:master_args.extend(['--shared-table',name+'='+str(path)])
         if args.case=='integer-types':
             for name,path in integer_files.items():master_args.extend(['--shared-table',name+'='+str(path)])
+        if args.case=='uint64-boundary':
+            for path in uint64_parts:
+                master_args.extend(['--shared-table', 'uint64_boundary='+str(path)])
+            master_args.extend(['--shared-table', 'uint64_rejection='+str(unsigned_rejection_path),
+                                '--query-aqe-enabled', 'off', '--join-strategy', 'shuffle'])
         if args.case=='temporal':
             for name,path in temporal_files.items():master_args.extend(['--shared-table',name+'='+str(path)])
         if args.case=='timestamp':master_args.extend(['--shared-table','timestamp_values='+str(timestamp_file)])
@@ -609,6 +622,9 @@ def main():
         if args.case=='uuid':bind_test_source(sockets/'.s.PGSQL.55439', 'uuid_values', 'uuid_values')
         if args.case=='integer-types':
             for name in integer_files:bind_test_source(sockets/'.s.PGSQL.55439', name, name)
+        if args.case=='uint64-boundary':
+            for name in ('uint64_boundary', 'uint64_rejection'):
+                bind_test_source(sockets/'.s.PGSQL.55439', name, name)
         if args.case=='temporal':
             for name in temporal_files:bind_test_source(sockets/'.s.PGSQL.55439', name, name)
         if args.case=='timestamp':bind_test_source(sockets/'.s.PGSQL.55439', 'timestamp_values', 'timestamp_values')
@@ -3001,6 +3017,43 @@ print(json.dumps(result))
             (root/'q19.bound').write_text(query('SELECT pg_catalog.lemo_compile('+literal(q19)+')')[0][0])
             (root/'q19-acceptance.json').write_text(json.dumps({'sql_sha256':pin['query_sha256']['q19.sql'],'expected':expected_q19,'original_source_types':True,'partitions':3,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
         db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
+        if args.case=='uint64-boundary':
+            def shuffle_input_count():
+                return sum('"event":"shuffle_input_link"' in line or '"event":"shuffle_block_link"' in line
+                           for log in (root/'worker.log', root/'worker-peer.log')
+                           for line in log.read_text().splitlines())
+
+            boundary = [str(2**63-1), str(2**63), str(2**64-1)]
+            before = shuffle_input_count()
+            boundary_rows, boundary_errors, boundary_desc, _ = client.query(
+                'SELECT x, count(*) FROM business.uint64_boundary GROUP BY x ORDER BY x'
+            )
+            assert not boundary_errors and boundary_rows == [[value, '3'] for value in boundary], (
+                boundary_rows, boundary_errors)
+            assert boundary_desc is not None
+            at = boundary_desc.index(b'\0', 2) + 1
+            assert struct.unpack_from('!I', boundary_desc, at + 6)[0] == 1700
+            assert struct.unpack_from('!i', boundary_desc, at + 12)[0] == (20 << 16) + 4
+            shuffle_links = shuffle_input_count() - before
+            assert shuffle_links > 0, 'no executed Worker Shuffle input observed'
+            assert query('SELECT x FROM business.uint64_boundary ORDER BY x DESC') == [
+                [value] for value in reversed(boundary) for _ in uint64_parts]
+
+            # Inject a changed file behind an already bound BIGINT source to
+            # exercise Worker rejection through PG, rather than startup discovery.
+            replacement = root/'uint64-replacement.parquet'
+            shutil.copyfile(integer_fixtures/'uint64_modern_only.parquet', replacement)
+            replacement.replace(unsigned_rejection_path)
+            rejected_rows, rejected_errors, _, _ = client.query('SELECT x FROM business.uint64_rejection')
+            assert not rejected_rows and rejected_errors and 'native file physical schema mismatch' in (
+                rejected_errors[0]['M']), (rejected_rows, rejected_errors)
+            (root/'uint64-boundary-acceptance.json').write_text(json.dumps({
+                'grouped_rows': boundary_rows, 'pg_oid': 1700, 'pg_typmod': (20 << 16) + 4,
+                'shuffle_input_events': shuffle_links, 'descending_order_checked': True,
+                'worker_rejection': rejected_errors[0]['M'],
+            }, indent=2)+'\n')
+            print('PASS UINT64 signed boundary, executed Shuffle, PG numeric and signed schema mismatch rejection', flush=True)
+            return
         if args.case=='integer-types':
             rows, errors, desc, _ = client.query(
                 'SELECT value FROM business.ubigint_values WHERE value=18446744073709551615'

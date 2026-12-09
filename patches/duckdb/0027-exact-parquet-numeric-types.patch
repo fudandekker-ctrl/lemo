@@ -1,0 +1,125 @@
+--- a/extension/parquet/parquet_reader.cpp
++++ b/extension/parquet/parquet_reader.cpp
+@@ -425,6 +425,58 @@
+ 		schema.type_length = NumericCast<uint32_t>(s_ele.type_length);
+ 	}
+ 	schema.parquet_type = s_ele.type;
++	const bool modern_decimal = s_ele.__isset.logicalType && s_ele.logicalType.__isset.DECIMAL;
++	const bool legacy_decimal = s_ele.__isset.converted_type && s_ele.converted_type == ConvertedType::DECIMAL;
++	if (modern_decimal || legacy_decimal) {
++		if (legacy_decimal && (!s_ele.__isset.precision || !s_ele.__isset.scale)) {
++			throw IOException("DECIMAL requires a length and scale specifier!");
++		}
++		const auto precision = modern_decimal ? s_ele.logicalType.DECIMAL.precision : s_ele.precision;
++		const auto scale = modern_decimal ? s_ele.logicalType.DECIMAL.scale : s_ele.scale;
++		if ((legacy_decimal && s_ele.__isset.logicalType && !modern_decimal) ||
++		    (modern_decimal && s_ele.__isset.converted_type &&
++		     (!legacy_decimal || precision != s_ele.precision || scale != s_ele.scale))) {
++			throw IOException("Conflicting Parquet DECIMAL annotations for column %s", s_ele.name);
++		}
++		if (precision < 1 || scale < 0 || scale > precision) {
++			throw IOException("Invalid DECIMAL precision %d and scale %d", precision, scale);
++		}
++		if (precision > DecimalType::MaxWidth()) {
++			throw IOException("Parquet column %s: DECIMAL(%d,%d) exceeds the supported precision of %d",
++			                  s_ele.name, precision, scale, DecimalType::MaxWidth());
++		}
++		schema.type_scale = NumericCast<uint32_t>(scale);
++		switch (s_ele.type) {
++		case Type::BYTE_ARRAY:
++		case Type::FIXED_LEN_BYTE_ARRAY:
++			schema.type_info = ParquetExtraTypeInfo::DECIMAL_BYTE_ARRAY;
++			break;
++		case Type::INT32:
++			schema.type_info = ParquetExtraTypeInfo::DECIMAL_INT32;
++			break;
++		case Type::INT64:
++			schema.type_info = ParquetExtraTypeInfo::DECIMAL_INT64;
++			break;
++		default:
++			throw IOException(
++			    "DECIMAL converted type can only be set for value of Type::(FIXED_LEN_)BYTE_ARRAY/INT32/INT64");
++		}
++		return LogicalType::DECIMAL(precision, scale);
++	}
++	const bool modern_int64 = s_ele.__isset.logicalType && s_ele.logicalType.__isset.INTEGER &&
++	                          s_ele.logicalType.INTEGER.bitWidth == 64;
++	const bool legacy_int64 = s_ele.__isset.converted_type &&
++	                          (s_ele.converted_type == ConvertedType::INT_64 ||
++	                           s_ele.converted_type == ConvertedType::UINT_64);
++	if (modern_int64 || (legacy_int64 && s_ele.__isset.logicalType)) {
++		const bool is_signed = s_ele.logicalType.INTEGER.isSigned;
++		const auto legacy = is_signed ? ConvertedType::INT_64 : ConvertedType::UINT_64;
++		if (!modern_int64 || s_ele.type != Type::INT64 ||
++		    (s_ele.__isset.converted_type && s_ele.converted_type != legacy)) {
++			throw IOException("Invalid Parquet 64-bit INTEGER annotation for column %s", s_ele.name);
++		}
++		return is_signed ? LogicalType::BIGINT : LogicalType::UBIGINT;
++	}
+ 	if (s_ele.__isset.logicalType) {
+ 		if (s_ele.logicalType.__isset.UNKNOWN) {
+ 			return LogicalType::SQLNULL;
+@@ -541,34 +593,6 @@
+ 			} else {
+ 				throw IOException("TIMESTAMP converted type can only be set for value of Type::INT64");
+ 			}
+-		case ConvertedType::DECIMAL:
+-			if (!s_ele.__isset.precision || !s_ele.__isset.scale) {
+-				throw IOException("DECIMAL requires a length and scale specifier!");
+-			}
+-			if (s_ele.precision < 1 || s_ele.scale < 0 || s_ele.scale > s_ele.precision) {
+-				throw IOException("Invalid DECIMAL precision %d and scale %d", s_ele.precision, s_ele.scale);
+-			}
+-			schema.type_scale = NumericCast<uint32_t>(s_ele.scale);
+-			if (s_ele.precision > DecimalType::MaxWidth()) {
+-				schema.type_info = ParquetExtraTypeInfo::DECIMAL_BYTE_ARRAY;
+-				return LogicalType::DOUBLE;
+-			}
+-			switch (s_ele.type) {
+-			case Type::BYTE_ARRAY:
+-			case Type::FIXED_LEN_BYTE_ARRAY:
+-				schema.type_info = ParquetExtraTypeInfo::DECIMAL_BYTE_ARRAY;
+-				break;
+-			case Type::INT32:
+-				schema.type_info = ParquetExtraTypeInfo::DECIMAL_INT32;
+-				break;
+-			case Type::INT64:
+-				schema.type_info = ParquetExtraTypeInfo::DECIMAL_INT64;
+-				break;
+-			default:
+-				throw IOException(
+-				    "DECIMAL converted type can only be set for value of Type::(FIXED_LEN_)BYTE_ARRAY/INT32/INT64");
+-			}
+-			return LogicalType::DECIMAL(s_ele.precision, s_ele.scale);
+ 		case ConvertedType::UTF8:
+ 		case ConvertedType::ENUM:
+ 			switch (s_ele.type) {
+--- a/extension/parquet/parquet_statistics.cpp
++++ b/extension/parquet/parquet_statistics.cpp
+@@ -64,6 +64,9 @@
+                                                                       const ParquetColumnSchema &schema_ele,
+                                                                       const duckdb_parquet::Statistics &parquet_stats) {
+ 	auto stats = NumericStats::CreateUnknown(type);
++	// Deprecated endpoints use signed order, which cannot bound a UINT64 column
++	// if the row group crosses the signed boundary.
++	const bool allow_legacy_bounds = type.id() != LogicalTypeId::UBIGINT;
+ 
+ 	// for reasons unknown to science, Parquet defines *both* `min` and `min_value` as well as `max` and
+ 	// `max_value`. All are optional. such elegance.
+@@ -71,14 +74,14 @@
+ 	Value max;
+ 	if (parquet_stats.__isset.min_value) {
+ 		min = ParquetStatisticsUtils::ConvertValue(type, schema_ele, parquet_stats.min_value);
+-	} else if (parquet_stats.__isset.min) {
++	} else if (allow_legacy_bounds && parquet_stats.__isset.min) {
+ 		min = ParquetStatisticsUtils::ConvertValue(type, schema_ele, parquet_stats.min);
+ 	} else {
+ 		min = Value(type);
+ 	}
+ 	if (parquet_stats.__isset.max_value) {
+ 		max = ParquetStatisticsUtils::ConvertValue(type, schema_ele, parquet_stats.max_value);
+-	} else if (parquet_stats.__isset.max) {
++	} else if (allow_legacy_bounds && parquet_stats.__isset.max) {
+ 		max = ParquetStatisticsUtils::ConvertValue(type, schema_ele, parquet_stats.max);
+ 	} else {
+ 		max = Value(type);
