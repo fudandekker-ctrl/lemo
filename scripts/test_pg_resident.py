@@ -1724,6 +1724,7 @@ print(json.dumps(result))
                 ('rows_frame','SELECT id,SUM(amount::double precision) OVER (PARTITION BY active ORDER BY id ROWS BETWEEN 2 PRECEDING AND 1 FOLLOWING) AS n FROM business.items',True),
                 ('range_peers','SELECT id,COUNT(*) OVER (PARTITION BY label ORDER BY amount%30 RANGE BETWEEN CURRENT ROW AND CURRENT ROW EXCLUDE CURRENT ROW) AS n FROM business.items',True),
                 ('groups_frame','SELECT id,COUNT(*) OVER (PARTITION BY active ORDER BY amount%30 GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW EXCLUDE TIES) AS n FROM business.items',True),
+                ('groups_extreme_offset','SELECT id,COUNT(*) OVER (PARTITION BY active ORDER BY amount%30 GROUPS BETWEEN CURRENT ROW AND 9223372036854775807 FOLLOWING EXCLUDE TIES) AS n FROM business.items',True),
                 ('float_partition',"SELECT id,COUNT(*) OVER (PARTITION BY CASE WHEN id%3=0 THEN '-0'::double precision WHEN id%3=1 THEN '0'::double precision ELSE 'NaN'::double precision END) AS n FROM business.items",True),
                 ('different_windows','SELECT id,ROW_NUMBER() OVER (PARTITION BY label ORDER BY id) AS n,ROW_NUMBER() OVER (PARTITION BY id%3 ORDER BY id DESC) AS m FROM business.items',True),
                 ('join_consumer','SELECT a.id,b.id AS other,ROW_NUMBER() OVER (PARTITION BY a.label ORDER BY a.id,b.id) AS n FROM business.items a JOIN business.items b ON a.active=b.active',True),

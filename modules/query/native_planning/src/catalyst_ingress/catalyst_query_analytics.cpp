@@ -436,6 +436,9 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
         }
         const bool prepare_groups=!ignores_frame && static_groups;
         if(prepare_groups) {
+            // Rank and offset each fit BIGINT, but their sum may not. The
+            // exact decimal also has direct storage across native Window tasks.
+            const auto peer_coordinate_type=d::LogicalType::DECIMAL(38,0);
             require(!call.order.empty(),"Catalyst ingress GROUPS requires ORDER BY");
             require(unsigned(call.start)<=3 && unsigned(call.end)>=1 && unsigned(call.start)<=unsigned(call.end),
                 "Catalyst ingress invalid GROUPS boundary order");
@@ -460,7 +463,7 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
                 const auto rank=c::NodeFactory<c::Alias>::make(access,c::NodeFactory<c::WindowExpression>::make(access,rank_function,rank_spec),
                     "__native_peer_rank_"+std::to_string(peer_groups.size()+1));
                 const auto wide_cast=CatalystExpressionCompiler(connection_,c::AttributeSeq({rank->to_attribute()})).bind_cast(
-                    c::NodeFactory<c::Cast>::make(access,rank->to_attribute(),d::LogicalType::HUGEINT));
+                    c::NodeFactory<c::Cast>::make(access,rank->to_attribute(),peer_coordinate_type));
                 const auto wide=c::NodeFactory<c::Alias>::make(access,wide_cast,"__native_peer_order_"+std::to_string(peer_groups.size()+1));
                 consume_entries(4);peer_groups.push_back({partitions,peer_order,rank,wide});peer=std::prev(peer_groups.end());
             }
@@ -470,7 +473,7 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
             const auto group_boundary=[&](NativeWindowBoundary boundary,uint64_t count) -> c::Expression::Ptr {
                 const auto value=row_window_boundary(boundary,count);
                 if(const auto literal=access.cast<const c::Literal>(value))
-                    return c::NodeFactory<c::Literal>::make(access,literal->value().DefaultCastAs(d::LogicalType::HUGEINT));
+                    return c::NodeFactory<c::Literal>::make(access,literal->value().DefaultCastAs(peer_coordinate_type));
                 return value;
             };
             frame=c::NodeFactory<c::SpecifiedWindowFrame>::make(access,c::RangeFrame,

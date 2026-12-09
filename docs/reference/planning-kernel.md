@@ -871,7 +871,7 @@ test_window_rows.test/test_empty_frames.test 的 ROWS/空帧例已核读。
 执行。固定 GROUPS 的后继组合见 [LP-BOUND-55](#bound-groups-window)；EXCLUDE 后继见 [LP-BOUND-106](#bound-window-exclusion)；一般控制、日历与完整组合继续归 LP-BOUND-09/10。
 
 <a id="bound-groups-window"></a>
-### 固定 GROUPS 帧的标准组合（LP-BOUND-55，部分接线，运行未验）
+### 固定 GROUPS 帧的标准组合（LP-BOUND-55，分区聚合场景已验证）
 
 Spark 4.0.1 windowExpressions.scala 仅有 ROWS/RANGE；本项不新增 GROUPS LP
 或 frame 类。沿固定 DenseRank 的连续 peer 序号与标准 Window/Project/Cast，
@@ -880,8 +880,8 @@ Spark 4.0.1 windowExpressions.scala 仅有 ROWS/RANGE；本项不新增 GROUPS L
 原窗口函数、FILTER 和参数不提到辅助排序前求值。原分区键/字段身份保留，
 出口 Project 恢复原输入/窗口槽顺序并隐藏辅助字段。
 
-组号及两侧数值偏移使用 HUGEINT，避免 BIGINT rank + INT64_MAX 溢出；
-组数和偏移都在 signed BIGINT 域，两端和差在 HUGEINT 内可表示。CURRENT ROW
+组号及两侧数值偏移使用可跨 Task 直接存储的 DECIMAL(38,0)。
+组数和偏移都在 signed BIGINT 域，DECIMAL 精确容纳两者之和或差。CURRENT ROW
 自然覆盖同组全部 peer，无界、零偏移、超出分区的裁剪及数值逆序空帧由原 RANGE
 保留；不能用物理行距离的 ROWS 冒充组距。初始范围只含已有无 EXCLUDE、无 calendar、
 有真实 ORDER BY 的非负固定整数/范围安全 Cast；复用 LP-BOUND-54 的载体校验，
@@ -894,14 +894,15 @@ FindPrevStart/FindNextStart 与 window_rank_function.cpp 的 DenseRank peer-mask
 计数；PG REL_17_4 transformFrameOffset/window.sql 的 GROUPS 模式和 ORDER
 要求；Spark 固定 DenseRank/SpecifiedWindowFrame/Window 合同。组合采用这些
 机制的 peer 域，不迁移执行状态或另写分组内核。不新增 wire、LP 类、PP/Task
-机制；现有 read/PP 不具资格（含内部 HUGEINT RANGE）时仍由原门禁拒绝。
+机制；现有 read/PP 仍按原资格校验。
 
 新增 ABI/缓存 frame-unit 区分、codec、两层 Window 和隐藏身份、规格共享/分离、
 多键 DESC/NULL、固定整数两载体、INT64_MAX、五类函数和拒绝断言源码；另写原生
-GROUPS 与 DenseRank+HUGEINT RANGE 的 SQL 公式对照，保重复和 NULL peer 行。
-对照并非执行所构造的 Catalyst LP，不承诺无完整 ORDER 的 peer 内选值或浮点逐
-bit 一致。依用户要求未编译、运行任何测试或实际 PG/PP；一般初始化/非恒定 NULL 控制、
-EXCLUDE 后继见 [LP-BOUND-106](#bound-window-exclusion)；一般日历及完整组合仍归 LP-BOUND-09/10，未把 GROUPS 全域或父目标关闭。
+GROUPS 与 DenseRank+DECIMAL(38,0) RANGE 的 SQL 公式对照，保重复和 NULL peer 行。
+公式对照已补断言，规划层测试制品仍受已有编译错误阻塞。PG 双 Worker 夹具已验证分区 COUNT 窗口的
+`GROUPS ... EXCLUDE TIES`，覆盖普通偏移和最大 BIGINT 偏移，并核对 Hash Shuffle、
+三个结果 Task 及与原生 DuckDB 相同的完整行袋。一般初始化、非恒定 NULL 控制、
+日历及完整组合仍归 LP-BOUND-09/10；其他排除模式见 [LP-BOUND-106](#bound-window-exclusion)。
 
 <a id="bound-groups-null"></a>
 ### 固定 NULL GROUPS 控制（LP-BOUND-56，已接线，运行未验）
@@ -916,7 +917,7 @@ ROWS 的对应四分支则抛 cannot be NULL。test_boundary_expr.test 保 ROWS 
 foldable/deterministic 与实际结果为 NULL，变为非 NULL 的 Cast 拒绝；
 [LP-BOUND-89](#bound-total-constant-frame) 后继允许经原生 total 证明的纯常量 NULL
 树。其余函数/子查询/字段不能因将来可能返回 NULL 被提前执行。NULL 控制的单端组距变为零，
-其余端保原值，然后复用 [LP-BOUND-55](#bound-groups-window) 的 HUGEINT RANGE。
+其余端保原值，然后复用 [LP-BOUND-55](#bound-groups-window) 的 DECIMAL(38,0) RANGE。
 四种方向对应当前完整 peer，原结构边界检查仍在归零之前，不用归零放行原本非法
 的帧次序。没有新 LP/provider/wire/PP 或初始化协议，ROWS NULL 继续明确拒绝。
 
@@ -1085,7 +1086,7 @@ INTEGER/BIGINT 常量树：先核 Catalyst foldable/deterministic，再编译真
 
 结果须非负且可按 BIGINT 精确保留；ROWS 的 NULL 继续拒绝，GROUPS 的纯常量
 NULL 沿已有零距离 peer 合同处理。特殊边界、每侧符号、反向空帧、native ROWS
-profile 与 DenseRank/Project/HUGEINT RANGE 的 GROUPS 组合不变；不增加协议字段、
+profile 与 DenseRank/Project/DECIMAL(38,0) RANGE 的 GROUPS 组合不变；不增加协议字段、
 LP 类、初始化阶段或 PP。动态列、可抛错/volatile/不一致/非 foldable 控制、导航帧
 初始化与 RANGE/EXCLUDE 的剩余域继续拒绝或留原边界。
 
@@ -4192,7 +4193,7 @@ PG 原祖先拒绝例改为描述准入，另加局部/祖先混合与多函数�
 运行测试或 SQL。任意 SRF/类型、其它参数域及执行仍归 LP-BOUND-02/03/07/10。
 
 <a id="bound-window-exclusion"></a>
-#### Window EXCLUDE 的帧合同（LP-BOUND-106，源码已接，运行未验）
+#### Window EXCLUDE 的帧合同（LP-BOUND-106）
 
 PG 已有 `NativeQueryWindow.exclusion` / ABI / 当前单布局 wire，原 adapter 已保留
 CURRENT ROW、GROUP、TIES；本单元不新增描述字段、版本或 PP。
@@ -4202,7 +4203,7 @@ RANGE 类型转换；不把排除实现成聚合后减值，避免 NULL、空帧
 语义丢失。既有原生 window Binder 将属性交给 DuckDB 的 WindowExcludeMode。
 
 现已准入的固定 ROWS、GROUPS 和冻结 RANGE（含既有合格日历叶子）保留排除模式。
-GROUPS 继续用 DenseRank→HUGEINT RANGE；同序 rank 相等当且仅当原 ORDER 是 peer，
+GROUPS 继续用 DenseRank→DECIMAL(38,0) RANGE；同序 rank 相等当且仅当原 ORDER 是 peer，
 所以 GROUP/TIES 使用同一 peer 域，辅助 DenseRank 自身不带排除。
 排名/NTILE 沿 PG prosupport 归一化，通用 Analyzer 必需帧比较也包含排除属性；Lead/Lag 沿原 offset-only fake frame，不把用户
 排除属性附到这些不消费帧的函数上；手工伪造的排除排名/offset 帧明确拒绝。
@@ -4218,9 +4219,9 @@ InferWindowGroupLimit、LimitPushDownThroughWindow、OptimizeWindowFunctions 及
 不移植执行循环或另写状态内核。未核读其全部窗口执行器，不宣称全部迁移。
 
 帧身份/复制/比较绑定、规则守卫、三单位×四模式×五函数的 codec→LP→原生绑定及
-PG 描述断言源码已补；原拒绝断言改为对应属性接线断言。依用户要求未编译、运行
-测试或 SQL。既有 fragment_shape 将 EXCLUDE 标记为 window_frames，native RDD consumer 当前仍明确拒绝该类；本项不放开该 PP/执行门禁。动态初始化、复杂日历/类型/组合及实际
-执行验收继续归 LP-BOUND-09/10；父问题未关闭。
+PG 描述断言源码已补，完整矩阵尚未验证。分区 COUNT 的 GROUPS EXCLUDE TIES 已按
+[LP-BOUND-55](#bound-groups-window) 验证。其他动态初始化、复杂日历、类型和组合的
+执行验收归 LP-BOUND-09/10。
 
 <a id="bound-dynamic-ties-decision"></a>
 #### 动态 WITH TIES：独立适配后续项（LP-BOUND-04）
@@ -4259,7 +4260,7 @@ rescan 重新初始化。已核读同版 limit.sql 的 NULL 表达式与 WITH TI
 | LP-BOUND-109 | 源码已接；固定 additive 日历 RANGE，运行未验 | 逐层按固定原生分量内核证明不溢出，复用标准算术/真实 INTERVAL Literal，保最终方向和 NULL，无新 wire/PP | 加减取负/嵌套/各分量边界/空域/DATE与TIMESTAMP/双端/DESC/PG 描述断言源码已补，未运行；其它树与执行仍留父问题 |
 | LP-BOUND-108 | 源码已接；Lead/Lag 的安全常量 ROWS/GROUPS 帧控制，运行未验 | 复用非负非 NULL/原生 total 常量证明，保 offset-only required frame，无新协议/阶段/PP | 双函数/单位/空域/载体/极值/错误资格和 PG 描述断言源码已补，未运行；一般初始化与执行仍归 LP-BOUND-09/10 |
 | LP-BOUND-107 | 源码已接；ordinal LATERAL 祖先捕获，运行未验 | 复用现有 parent/OuterReference/完整词法图校验，标准 Generate/LateralJoin 保局部与祖先真实身份，无新 wire/PP | 单/多函数/双整数/LEFT/同名字段/codec/分析/LP/PG 描述和拒绝断言源码已补，未运行；一般函数及执行仍留父目标 |
-| LP-BOUND-106 | 源码已接；Window EXCLUDE，运行未验 | 默认标准帧追加排除属性，既有 ROWS/GROUPS/冻结 RANGE 保 peer/空帧，原生绑定及复制/规则/read 守卫同步，无新 wire/PP | 三单位/四模式/五函数、帧身份/复制/规则与 PG 描述断言源码已补，未运行；一般初始化及执行仍归 LP-BOUND-09/10 |
+| LP-BOUND-106 | 源码已接；已验证分区 COUNT 的 GROUPS EXCLUDE TIES（见 LP-BOUND-55） | 默认标准帧追加排除属性，既有 ROWS/GROUPS/冻结 RANGE 保 peer/空帧，原生绑定及复制/规则/read 守卫同步，无新 wire/PP | 三单位/四模式/五函数、帧身份/复制/规则与 PG 描述断言源码已补，未运行；一般初始化及执行仍归 LP-BOUND-09/10 |
 | LP-BOUND-105 | 源码已接；Generate 复用普通标量参数，运行未验 | PG 只守额外纯度/作用域，owned/实际绑定复用既有标量/类型/Cast 合同；固定/行/更早层与前缀守卫保留，无新协议/PP/内核 | codec/ABI/分析/LP/PG 描述、八类参数及拒绝断言源码已补，未运行；普通标量自身未准入域与执行仍保留 |
 | LP-BOUND-104 | 源码已接；Generate 参数整数加减乘，运行未验 | PG/owned 共用整数二元准入，复用标准 Add/Subtract/Multiply 与实际类型后置转换；固定/行/前层 SRF、ordinal/并行入口沿原作用域，不扩 PP | codec/ABI/cache/分析/LP/PG 描述断言源码已补，未编译或运行；除法/一般函数/完整类型域与执行仍未接 |
 | LP-BOUND-103 | 源码已接；嵌套与跨阶段整数 target SRF，运行未验 | 当前单布局有序层/ABI/cache，PG 按可用表达式与深度导出，逐层标准 Generate 与同层 zip，真实跨 GROUP 字段，AfterOrder 键只物化一次；不扩 PP | codec/ABI/分析/LP/PG 描述及缓存断言源码已补，未编译或运行；通用函数、完整参数域与执行仍未接 |
@@ -4307,7 +4308,7 @@ rescan 重新初始化。已核读同版 limit.sql 的 NULL 表达式与 WITH TI
 | LP-BOUND-58 | 已接线；无自引用 WITH RECURSIVE，运行未验 | PG 关键字与实际自引用区分，保已绑定前向依赖和现有 CTE 路径；真实递归后续见 LP-BOUND-95 | 五类描述等价断言保留，旧三类拒绝断言由后续更新；完整递归/PP 仍归 LP-BOUND-06 |
 | LP-BOUND-57 | 部分接线；NULL 数值 RANGE 的 LP 字段，下游拒绝，运行未验 | 保 NULL 端点类型与算术资格，不归零/偷换 peer 域；无 PP 扩展 | ABI/codec/两端/类型/错误 ORDER/原生反例与下游拒绝断言源码已补；执行资格及一般初始化仍归 LP-BOUND-09/10 |
 | LP-BOUND-56 | 已接线；固定 NULL GROUPS 控制，运行未验 | 仅 NULL Literal/Cast 归零到当前 peer；实际 Cast 结果认证，ROWS 拒绝不变 | ABI/codec/参数签名/双端/混合端及原生公式与 ROWS 拒绝断言源码已补；EXCLUDE 见 LP-BOUND-106；一般初始化、日历与执行仍归 LP-BOUND-09/10 |
-| LP-BOUND-55 | 部分接线；固定 GROUPS，运行未验 | 标准 DenseRank/Project/HUGEINT RANGE 保完整 peer 距离、极值与隐藏身份，不扩 PP | ABI/codec/共享分离/多键NULL/极值/五函数/公式与拒绝断言源码已补；固定 NULL 见 LP-BOUND-56；EXCLUDE 见 LP-BOUND-106；一般初始化、日历及执行仍归 LP-BOUND-09/10 |
+| LP-BOUND-55 | 固定 GROUPS；已验证分区 COUNT 的 EXCLUDE TIES | 标准 DenseRank/Project/DECIMAL(38,0) RANGE 保完整 peer 距离、极值与隐藏身份，不扩 PP | ABI/codec/共享分离/多键NULL/极值/五函数/公式与拒绝断言源码已补；固定 NULL 见 LP-BOUND-56；EXCLUDE 见 LP-BOUND-106；一般初始化、日历及执行仍归 LP-BOUND-09/10 |
 | LP-BOUND-54 | 已接线；固定 ROWS 的表达式载体，运行未验 | signed Literal/范围安全整数 Cast 链复用标准 BIGINT 帧；无 wire/PP 扩展 | ABI/codec/参数签名/极值/五函数/逆序及拒绝断言源码已补；固定 GROUPS 见 LP-BOUND-55；EXCLUDE 见 LP-BOUND-106；一般控制仍归 LP-BOUND-09/10 |
 | LP-BOUND-53 | 已接线；POWER/POW 标准 Pow，运行未验 | 原生 DOUBLE/IEEE 与真实 base,exponent；实际参数 NULL 裁剪，不扩 PP | 双别名 ABI/analysis/codec/特殊值/换子/动态列/宽 SUM/拒绝断言源码已补；完整类型与运行仍归 LP-BOUND-07/10 |
 | LP-BOUND-52 | 已接线；双参 LOG 标准 Logarithm，运行未验 | base,value 原序、原生 DOUBLE/IEEE 与实际参数 NULL 裁剪；不扩 PP | ABI/codec/analysis/特殊值/NULL重绑/动态列/宽 SUM/拒绝断言源码已补；完整类型与运行仍归 LP-BOUND-07/10 |

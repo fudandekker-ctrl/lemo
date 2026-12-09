@@ -2387,7 +2387,7 @@ void total_constant_frame_lp_ingress(d::Connection &connection) {
                 check(plan->resolved() && plan->missing_input().empty() && frame && frame->resolved(),
                     "total constant ROWS/GROUPS expressions construct a resolved standard Window");
                 const bool groups=unit==NativeWindowFrameUnit::Groups;
-                const auto type=groups?d::LogicalType::HUGEINT:d::LogicalType::BIGINT;
+                const auto type=groups?d::LogicalType::DECIMAL(38,0):d::LogicalType::BIGINT;
                 const auto lower=planning_cast<const c::Literal>(frame->lower()),upper=planning_cast<const c::Literal>(frame->upper());
                 check(lower && upper && lower->data_type()==type && upper->data_type()==type &&
                     lower->value()==d::Value::BIGINT(null_lower?0:-2).DefaultCastAs(type) &&
@@ -2472,9 +2472,9 @@ void groups_window_lp_ingress(d::Connection &connection) {
         const auto expression=planning_cast<const c::WindowExpression>(planning_cast<const c::Alias>(consumer->window_expressions()[0])->child());
         const auto spec=expression->window_spec();const auto frame=planning_cast<const c::SpecifiedWindowFrame>(spec->frame_specification());
         check(frame && frame->native_range_semantics() && !frame->native_rows_allow_empty() && spec->resolved() &&
-            spec->order_spec().size()==1 && spec->order_spec()[0]->data_type()==d::LogicalType::HUGEINT &&
-            spec->order_spec()[0]->direction().is_ascending(),"GROUPS counts peers with an ascending HUGEINT ordinal RANGE");
-        for(const auto &offset:frame->value_boundary())check(offset->data_type()==d::LogicalType::HUGEINT,"GROUPS extreme boundary arithmetic cannot overflow signed BIGINT");
+            spec->order_spec().size()==1 && spec->order_spec()[0]->data_type()==d::LogicalType::DECIMAL(38,0) &&
+            spec->order_spec()[0]->direction().is_ascending(),"GROUPS counts peers with an ascending DECIMAL(38,0) ordinal RANGE");
+        for(const auto &offset:frame->value_boundary())check(offset->data_type()==d::LogicalType::DECIMAL(38,0),"GROUPS extreme boundary arithmetic cannot overflow signed BIGINT");
         check(plan->output().size()==1 && plan->output()[0]->name()=="n" && plan->output()[0]->data_type()==d::LogicalType::BIGINT,"helper rank and ordinal stay outside public output");
     }
     // Independent native SQL checks the peer-distance equivalence. This is
@@ -2484,12 +2484,12 @@ void groups_window_lp_ingress(d::Connection &connection) {
             if(value==B::UnboundedPreceding)return std::string("UNBOUNDED PRECEDING");
             if(value==B::UnboundedFollowing)return std::string("UNBOUNDED FOLLOWING");
             if(value==B::CurrentRow)return std::string("CURRENT ROW");
-            return std::to_string(count)+(wide?"::HUGEINT":"::BIGINT")+(value==B::Preceding?" PRECEDING":" FOLLOWING");
+            return std::to_string(count)+(wide?"::DECIMAL(38,0)":"::BIGINT")+(value==B::Preceding?" PRECEDING":" FOLLOWING");
         };
         const std::string seed="WITH input(id,p,k,s) AS (VALUES (1,1,3,1),(2,1,3,1),(3,1,2,1),(4,1,NULL,0),(5,1,NULL,0),(6,2,5,NULL),(7,2,5,NULL),(8,2,4,1)) ";
         const std::string keys="PARTITION BY p ORDER BY k DESC NULLS FIRST,s ASC NULLS LAST";
         auto native=connection.Query(seed+"SELECT id,count(*) OVER ("+keys+" GROUPS BETWEEN "+boundary(bounds.start,bounds.lower,false)+" AND "+boundary(bounds.end,bounds.upper,false)+") FROM input ORDER BY id");
-        auto ordinal=connection.Query(seed+",ranked AS (SELECT *,dense_rank() OVER ("+keys+")::HUGEINT peer FROM input) SELECT id,count(*) OVER (PARTITION BY p ORDER BY peer RANGE BETWEEN "+boundary(bounds.start,bounds.lower,true)+" AND "+boundary(bounds.end,bounds.upper,true)+") FROM ranked ORDER BY id");
+        auto ordinal=connection.Query(seed+",ranked AS (SELECT *,dense_rank() OVER ("+keys+")::DECIMAL(38,0) peer FROM input) SELECT id,count(*) OVER (PARTITION BY p ORDER BY peer RANGE BETWEEN "+boundary(bounds.start,bounds.lower,true)+" AND "+boundary(bounds.end,bounds.upper,true)+") FROM ranked ORDER BY id");
         check(!native->HasError() && !ordinal->HasError(),"native GROUPS and ordinal RANGE oracle queries bind and execute");
         auto left=native->Fetch(),right=ordinal->Fetch();
         check(left && right && left->size()==8 && right->size()==8,"GROUPS oracle retains every duplicate and NULL-key row");
@@ -2547,14 +2547,14 @@ void groups_null_offsets(d::Connection &connection) {
         }});
         check(frame && frame->native_range_semantics() && frame->resolved() && plan->missing_input().empty(),"fixed NULL GROUPS retains a qualified standard ordinal RANGE");
         const auto lower=planning_cast<const c::Literal>(frame->lower()),upper=planning_cast<const c::Literal>(frame->upper());
-        check(lower && upper && lower->value()==d::Value::BIGINT(sides&1?0:-1).DefaultCastAs(d::LogicalType::HUGEINT) &&
-            upper->value()==d::Value::BIGINT(sides&2?0:1).DefaultCastAs(d::LogicalType::HUGEINT),"GROUPS NULL maps only its own endpoint to the current peer distance");
+        check(lower && upper && lower->value()==d::Value::BIGINT(sides&1?0:-1).DefaultCastAs(d::LogicalType::DECIMAL(38,0)) &&
+            upper->value()==d::Value::BIGINT(sides&2?0:1).DefaultCastAs(d::LogicalType::DECIMAL(38,0)),"GROUPS NULL maps only its own endpoint to the current peer distance");
         auto rows=query;rows.native_blocks[0].windows[0].frame_unit=NativeWindowFrameUnit::Rows;
         rejects([&]{build_catalyst_query(connection,rows);},"frozen integral literal");
     }
     const std::string seed="WITH input(id,k) AS (VALUES (1,1),(2,1),(3,2),(4,NULL),(5,NULL)) ";
     auto native=connection.Query(seed+"SELECT id,count(*) OVER (ORDER BY k NULLS FIRST GROUPS BETWEEN NULL::BIGINT PRECEDING AND NULL::BIGINT FOLLOWING) FROM input ORDER BY id");
-    auto ordinal=connection.Query(seed+",ranked AS (SELECT *,dense_rank() OVER (ORDER BY k NULLS FIRST)::HUGEINT peer FROM input) SELECT id,count(*) OVER (ORDER BY peer RANGE BETWEEN 0::HUGEINT PRECEDING AND 0::HUGEINT FOLLOWING) FROM ranked ORDER BY id");
+    auto ordinal=connection.Query(seed+",ranked AS (SELECT *,dense_rank() OVER (ORDER BY k NULLS FIRST)::DECIMAL(38,0) peer FROM input) SELECT id,count(*) OVER (ORDER BY peer RANGE BETWEEN 0::DECIMAL(38,0) PRECEDING AND 0::DECIMAL(38,0) FOLLOWING) FROM ranked ORDER BY id");
     check(!native->HasError() && !ordinal->HasError(),"native NULL GROUPS and zero-distance ordinal formula bind and execute");
     auto left=native->Fetch(),right=ordinal->Fetch();check(left && right && left->size()==5 && right->size()==5,"NULL GROUPS formula retains every peer row");
     for(size_t row=0;row<5;++row)check(left->GetValue(0,row)==right->GetValue(0,row) && left->GetValue(1,row)==right->GetValue(1,row),"native NULL GROUPS selects the complete current peer group");
