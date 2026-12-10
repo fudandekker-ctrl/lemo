@@ -1092,6 +1092,13 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         assert not rows and description is None and not tags, (sql, rows, description, tags)
         assert engine_stats()['portal_starts'] == before['portal_starts'], sql
     empty_registry()
+    for options in ("TIMING OFF", "SUMMARY OFF", "TIMING OFF, SUMMARY OFF"):
+        sql = f"EXPLAIN (ANALYZE TRUE, {options}, FORMAT JSON) {body}"
+        before = engine_stats()
+        observed = json.loads(query(sql)[0][0])[0]
+        assert observed['Planning Path'] == 'native' and observed['Actual Rows'] == 2, (sql, observed)
+        assert engine_stats()['portal_starts'] == before['portal_starts'] + 1, (sql, observed)
+        empty_registry()
     for bound, expected_rows in ((2, 2), (0, 0)):
         before = engine_stats()
         sql = ('EXPLAIN (ANALYZE, FORMAT JSON) SELECT user_id FROM business.orders '
