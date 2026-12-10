@@ -349,6 +349,13 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
         assert not result and description is None and client.tags == [], (sql, result, description, client.tags)
         assert query("SELECT to_regclass('created.table_modifier_case') IS NULL") == [['t']], sql
         assert not table('table_modifier_case'), sql
+    for declaration in ('NUMERIC', 'NUMERIC(39,0)', 'NUMERIC(2,3)', 'NUMERIC(4,-1)'):
+        sql = f'CREATE TABLE created.invalid_decimal (amount {declaration})'
+        result, errors, description, _ = client.query(sql)
+        assert [error['C'] for error in errors] == ['0A000'], (sql, errors)
+        assert not result and description is None and client.tags == [], (sql, result, description, client.tags)
+        assert query("SELECT to_regclass('created.invalid_decimal') IS NULL") == [['t']], sql
+        assert not table('invalid_decimal'), sql
     failed('CREATE TABLE created.conflicting (x bigint NOT NULL NULL)', '42601')
     failed('CREATE TABLE created.conflicting (x bigint NULL NOT NULL)', '42601')
     assert not table('conflicting')
