@@ -1163,6 +1163,13 @@ def check_basic_select(query, root):
             )
             for right, expected in ((1, equal), (2, different))
         ),
+        ("constant_scalar_subquery", "SELECT (SELECT 7)", [["7"]]),
+        ("constant_scalar_subquery_null", "SELECT (SELECT NULL::INTEGER)", [[None]]),
+        ("constant_scalar_subquery_empty", "SELECT (SELECT 7 WHERE FALSE)", [[None]]),
+        ("constant_exists", "SELECT EXISTS (SELECT NULL::INTEGER)", [["t"]]),
+        ("constant_exists_empty", "SELECT EXISTS (SELECT 1 WHERE FALSE)", [["f"]]),
+        ("constant_not_exists", "SELECT NOT EXISTS (SELECT 1)", [["f"]]),
+        ("constant_not_exists_empty", "SELECT NOT EXISTS (SELECT 1 WHERE FALSE)", [["t"]]),
         ("values", "VALUES (1)", [["1"]]),
         ("projection", "SELECT user_id AS id FROM orders WHERE user_id=1", [["1"]]),
         ("empty_result", "SELECT user_id FROM orders WHERE user_id<0", []),
