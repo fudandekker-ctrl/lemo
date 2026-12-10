@@ -591,10 +591,11 @@ def run_types(*, client, db, file, literal, query):
                 assert not errors and rows == [[expected]] and description, (sql, rows, errors)
                 field = description.index(b"\0", 2) + 1
                 assert struct.unpack_from("!I", description, field + 6)[0] == oid, (sql, description)
-            for invalid in ("invalid_integer", str(maximum + 1)):
+            for invalid in ("invalid_integer", "", "   ", str(minimum - 1), str(maximum + 1)):
                 sql = f"EXECUTE parsed_integer('{invalid}')"
-                rows, errors, _, _ = client.query(sql)
-                assert not rows and errors, (target, sql, rows, errors)
+                tags = []
+                rows, errors, _, _ = client.query(sql, command_tags=tags)
+                assert not rows and errors and not tags, (target, sql, rows, errors, tags)
             assert query(f"EXECUTE parsed_integer('{maximum}')") == [[str(maximum)]], target
         finally:
             query("DEALLOCATE parsed_integer")
