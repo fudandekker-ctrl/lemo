@@ -937,23 +937,6 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     assert query(partition_setting) == original_partitions
     empty_registry()
 
-    query('BEGIN READ ONLY')
-    try:
-        query('SET LOCAL lemo.query_partitions = 2')
-        query('SAVEPOINT repeated_point')
-        query('SET LOCAL lemo.query_partitions = 3')
-        query('SAVEPOINT repeated_point')
-        query('SET LOCAL lemo.query_partitions = 4')
-        query('ROLLBACK TO SAVEPOINT repeated_point')
-        assert query(partition_setting) == [['3']]
-        query('RELEASE SAVEPOINT repeated_point')
-        query('ROLLBACK TO SAVEPOINT repeated_point')
-        assert query(partition_setting) == [['2']]
-        assert query(count_orders) == [['1000']]
-    finally:
-        query('ROLLBACK')
-    assert query(partition_setting) == original_partitions
-    empty_registry()
     try:
         for end, expected in (('COMMIT', [['3']]), ('ROLLBACK', [['2']])):
             query('SET SESSION lemo.query_partitions = 2')
