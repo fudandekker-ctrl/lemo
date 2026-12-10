@@ -479,7 +479,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | TEXT 参数转 DATE | [公开类型专项](../../scripts/pg_native_query_types.py) | 同一预备语句绑定合法闰日、NULL 和非法闰日；检查 DATE OID、拒绝时无结果行及报错后有效参数仍可执行 |
 | TEXT 参数转 SMALLINT、INTEGER、BIGINT | [公开类型专项](../../scripts/pg_native_query_types.py) | 每种目标类型独立检查最小值、最大值、NULL 和结果 OID；非法文本及超出最大值时报错且无结果行，随后可重新绑定 |
 | TEXT 转整数的上下界 | [公开类型专项](../../scripts/pg_native_query_types.py) | 三种整数目标分别检查最小值、最大值、两端各越界一个单位，以及返回 OID 和同一会话的 NULL 输入 |
-| 受管 CREATE TABLE、INSERT SELECT、ALTER TABLE ADD COLUMN、DROP TABLE RESTRICT | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 建表后为空，写入后独立读取；六种可空列类型逐个添加并检查旧行，删除后查询得到 42P01 |
+| 受管 CREATE TABLE、INSERT SELECT、ALTER TABLE ADD COLUMN、DROP TABLE RESTRICT | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 建表后为空，写入后独立读取；逐个添加可空列并检查旧行，删除后查询得到 42P01 |
 | 默认 DROP TABLE、显式 RESTRICT 与缺表 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 默认和显式 RESTRICT 返回 DROP TABLE；默认删除后核对 PG 和 Iceberg 都移除表，重复删除返回 42P01，缺表时 IF EXISTS 成功 |
 | 受管 CREATE TABLE 与 DROP TABLE 的完成状态 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 建表、删表和缺表时的 DROP IF EXISTS 成功并返回对应标签；拒绝 CREATE IF NOT EXISTS 或直接删除不存在的表时没有完成标签 |
 | DDL 的 IF EXISTS 与 IF NOT EXISTS | [建表](../../scripts/metadata_create_sql_cases.py)、[加列](../../scripts/metadata_schema_cases.py)与[删表](../../scripts/metadata_drop_sql_cases.py) | ALTER TABLE IF EXISTS 对现有表加列，缺表时成功且不建表；CREATE TABLE IF NOT EXISTS、ADD COLUMN IF NOT EXISTS 和现有受管表的 DROP TABLE IF EXISTS 返回 0A000 |
@@ -493,7 +493,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | ALTER TABLE ADD COLUMN 的带引号小写列名 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 用双引号添加和查询 note，核对 Iceberg 字段名、PG 列名与 OID、旧行中的 NULL；同一列也可用未加引号的名字读取 |
 | 受管 ALTER TABLE ADD COLUMN 的完成状态 | [表结构专项](../../scripts/metadata_schema_cases.py) | 实际加列和缺表时的 ALTER TABLE IF EXISTS 均返回 ALTER TABLE；重复列和不支持的列声明返回 SQLSTATE，无结果行、列描述或完成标签 |
 | 受管加列的约束与生成规则 | [表结构专项](../../scripts/metadata_schema_cases.py) | NOT NULL、DEFAULT、存储生成列、标识列、UNIQUE 和 CHECK 分别返回 0A000，无结果、列描述或完成标签；Iceberg 元数据未变，PG 目录无新增列 |
-| ALTER TABLE ADD COLUMN 的显式 NULL 与重复列名 | [表结构专项](../../scripts/metadata_schema_cases.py) | 显式 NULL 加列后旧行均为空；重复列返回 42701，不支持的列声明返回 0A000；核对每次失败后的 Iceberg 元数据和 PG 列定义 |
+| ALTER TABLE ADD COLUMN 的显式 NULL 与重复列名 | [表结构专项](../../scripts/metadata_schema_cases.py) | 显式 NULL 加列后旧行均为空；重复列返回 42701；主键、外键、VARCHAR(10)、TIMESTAMP(3)、无精度 NUMERIC 和超出精度上限的 NUMERIC(39,2) 等不支持的声明返回 0A000；核对每次失败后的 Iceberg 元数据和 PG 列定义 |
 | INSERT SELECT 的目标表别名 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | INSERT INTO 表名 AS target 返回 INSERT 0 1，通过后续 SQL 和独立 Iceberg 读者核对写入行 |
 | 受管 INSERT 的 RETURNING 与 ON CONFLICT | [内表写入专项](../../scripts/test_pg_internal.py) | RETURNING 星号、RETURNING 单列和 ON CONFLICT DO NOTHING 分别返回 0A000，无结果、列描述或完成标签，表版本和独立读取的数据保持原值 |
 | 受管 INSERT 的 OVERRIDING 子句 | [内表写入专项](../../scripts/test_pg_internal.py) | OVERRIDING SYSTEM VALUE 和 OVERRIDING USER VALUE 分别返回 0A000，表版本和独立读取的数据均保持原值 |
