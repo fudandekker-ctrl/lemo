@@ -246,6 +246,16 @@ def check_basic_relations(query):
         ),
         ("distinct_on", "SELECT DISTINCT ON (label) label,id FROM business.items WHERE id<3 ORDER BY label NULLS FIRST,id DESC", [[None, "0"], ["你好", "2"]]),
         (
+            "distinct_on_ascending_tiebreaker",
+            "SELECT DISTINCT ON (label) label,id FROM business.items WHERE id<3 ORDER BY label NULLS FIRST,id ASC",
+            [[None, "0"], ["你好", "1"]],
+        ),
+        (
+            "distinct_on_nulls_last",
+            "SELECT DISTINCT ON (label) label,id FROM business.items WHERE id<3 ORDER BY label NULLS LAST,id DESC",
+            [["你好", "2"], [None, "0"]],
+        ),
+        (
             "distinct_on_two_keys",
             "SELECT DISTINCT ON (a,b) a,b,payload "
             "FROM (VALUES (1,10,1),(1,10,2),(1,20,3),(2,10,4),"
