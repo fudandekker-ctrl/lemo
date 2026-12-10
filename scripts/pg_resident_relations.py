@@ -370,6 +370,18 @@ def check_basic_relations(query):
             [],
         ),
         ("select_star", "SELECT * FROM (VALUES (1,2)) v(a,b)", [["1", "2"]]),
+        *(
+            (
+                f"relation_inheritance_syntax_{name}",
+                f"SELECT id FROM {source} WHERE id<2 ORDER BY id",
+                [["0"], ["1"]],
+            )
+            for name, source in (
+                ("only", "ONLY business.items"),
+                ("only_parenthesized", "ONLY (business.items)"),
+                ("explicit_descendants", "business.items *"),
+            )
+        ),
         ("union", "SELECT 1 AS x UNION SELECT 1 ORDER BY x", [["1"]]),
         ("union_all", "SELECT 1 AS x UNION ALL SELECT 1 ORDER BY x", [["1"], ["1"]]),
         ("intersect", "SELECT x FROM (VALUES (1),(1),(2)) v(x) INTERSECT SELECT 1 ORDER BY x", [["1"]]),
