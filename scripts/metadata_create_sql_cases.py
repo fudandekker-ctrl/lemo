@@ -128,6 +128,16 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
     assert query('SELECT id FROM created.basic_column_types ORDER BY id') == [['1'], ['2']]
     after = StaticTable.from_metadata(before_rejected_write[0][1]).scan().to_arrow().to_pylist()
     assert sorted(after, key=lambda row: row['id']) == sorted(written, key=lambda row: row['id']), after
+    existing_oid_sql = "SELECT 'created.basic_column_types'::regclass::oid"
+    existing_oid = query(existing_oid_sql)
+    for modifier, state in (('', '42P07'), ('IF NOT EXISTS ', '0A000')):
+        sql = f'CREATE TABLE {modifier}created.basic_column_types (replacement bigint)'
+        result, errors, description, _ = client.query(sql)
+        assert [error['C'] for error in errors] == [state], (sql, errors)
+        assert not result and description is None and client.tags == [], (sql, result, description, client.tags)
+        assert query(existing_oid_sql) == existing_oid, sql
+        assert table('basic_column_types') == before_rejected_write, sql
+        assert query('SELECT id FROM created.basic_column_types ORDER BY id') == [['1'], ['2']], sql
     assert query('DROP TABLE created.basic_column_types') == []
     assert client.tags == ['DROP TABLE'], client.tags
     assert query("SELECT to_regclass('created.basic_column_types') IS NULL") == [['t']]
