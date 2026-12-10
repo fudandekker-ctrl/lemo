@@ -1079,16 +1079,19 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     preview = json.loads(query('EXPLAIN (ANALYZE FALSE, COSTS FALSE, FORMAT JSON) ' + body)[0][0])[0]
     assert preview['Planning Path'] == 'native' and 'Actual Rows' not in preview, preview
     assert engine_stats()['portal_starts'] == before['portal_starts'], preview
-    for options in (
-        "ANALYZE FALSE, TIMING TRUE",
-        "ANALYZE FALSE, WAL TRUE",
-        "ANALYZE FALSE, SERIALIZE TEXT",
-        "ANALYZE TRUE, GENERIC_PLAN TRUE",
+    for options, sqlstate in (
+        ("ANALYZE FALSE, TIMING TRUE", "22023"),
+        ("ANALYZE FALSE, WAL TRUE", "22023"),
+        ("ANALYZE FALSE, SERIALIZE TEXT", "22023"),
+        ("ANALYZE TRUE, GENERIC_PLAN TRUE", "22023"),
+        ("FORMAT 'csv'", "22023"),
+        ("ANALYZE TRUE, SERIALIZE 'invalid'", "22023"),
+        ("unrecognized_option TRUE", "42601"),
     ):
         sql = f"EXPLAIN ({options}) {body}"
         tags = []
         rows, errors, description, _ = client.query(sql, command_tags=tags)
-        assert [error["C"] for error in errors] == ["22023"], (sql, errors)
+        assert [error["C"] for error in errors] == [sqlstate], (sql, errors)
         assert not rows and description is None and not tags, (sql, rows, description, tags)
         assert engine_stats()['portal_starts'] == before['portal_starts'], sql
     empty_registry()
