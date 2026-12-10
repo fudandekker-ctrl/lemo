@@ -3079,17 +3079,24 @@ print(json.dumps(result))
             assert query('/* PG comment */ SELECT o."user_id" AS "Key",o.amount AS "a""b" FROM business.orders o WHERE ((o.amount>=10)) ORDER BY o.user_id LIMIT 3')==[['10','10'],['11','11'],['12','12']]
             assert query('SELECT o.user_id,COUNT(*) AS n FROM business.orders o -- line comment\n GROUP BY o.user_id ORDER BY o.user_id LIMIT 2')==[['0','1'],['1','1']]
             original_search_path = query('SHOW search_path')[0][0]
+            namespace_sql = 'SELECT CURRENT_SCHEMA, CURRENT_CATALOG'
+            original_namespace = query(namespace_sql)
+            assert original_namespace[0][1] == query('SELECT current_database()')[0][0]
+            database_name = original_namespace[0][1]
             qualified = 'SELECT user_id FROM business.orders WHERE user_id=1'
             unqualified = 'SELECT user_id FROM orders WHERE user_id=1'
             try:
                 query('SET search_path TO pg_catalog')
+                assert query(namespace_sql) == [['pg_catalog', database_name]]
                 failed(unqualified, '42P01')
                 assert query(qualified) == [['1']]
                 query("SET SCHEMA 'business'")
+                assert query(namespace_sql) == [['business', database_name]]
                 assert query(unqualified) == query(qualified) == [['1']]
             finally:
                 query("SELECT pg_catalog.set_config('search_path'," + literal(original_search_path) + ",false)")
             assert query('SHOW search_path') == [[original_search_path]]
+            assert query(namespace_sql) == original_namespace
             query('CREATE SCHEMA sql_path_fixture')
             for arguments in ("NULL,'orders','items'", "'sql_path_fixture',NULL,'items'",
                               "'sql_path_fixture','orders',NULL"):

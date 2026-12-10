@@ -586,6 +586,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | COPY 的 SQL 入口边界 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 表导出、查询结果导出、STDIN 导入分别返回 0A000，均不启动业务 Portal，随后仍可读取原数据 |
 | UPDATE、DELETE 的 EXPLAIN 与 ANALYZE 拒绝 | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | 普通 JSON 返回原生计划；ANALYZE 返回 0A000，前后核对快照位置与独立读取的行袋 |
 | SQL 解析和绑定错误 | [`network-frontend-boundaries`](../../scripts/test_pg_resident.py) | 逐条断言 SQLSTATE 和无结果行；每次报错后从同一会话重新查询业务表 |
+| CURRENT_SCHEMA 与 CURRENT_CATALOG | [前端边界专项](../../scripts/test_pg_resident.py) | 搜索路径切到 pg_catalog 和 business 时当前 schema 分别改变，恢复路径后返回初始值；当前数据库始终与 current_database() 一致 |
 | search_path、SET SCHEMA 与限定表名 | [`network-frontend-boundaries`](../../scripts/test_pg_resident.py) | 移除业务 schema 后只有限定名可读，设置业务 schema 后两种引用均读到同一数据 |
 | search_path 中的同名表 | [`network-frontend-boundaries`](../../scripts/test_pg_resident.py) | 两个 schema 的同名映射指向不同数据源，交换路径顺序后未限定名切换来源，两个限定名各自保留原结果 |
 | search_path 变更后的 PREPARE / EXECUTE | [`network-frontend-boundaries`](../../scripts/test_pg_resident.py) | 已执行过的未限定名预备语句随路径顺序切换来源，再切回时恢复；限定名预备语句始终读取原表 |
