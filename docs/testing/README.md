@@ -388,6 +388,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | CONCAT 与 CONCAT_WS 的 1–100 参数文本形态 | [`check_basic_concat_arities`](../../scripts/pg_resident_values.py) | 每个参数个数都有独立结果列，检查跳过 NULL、保留空串、插入分隔符及全 NULL 内容 |
 | CONCAT 与 CONCAT_WS 的非文本标量参数 | [`check_basic_concat_scalar_types`](../../scripts/pg_resident_values.py) | 两个函数分别对照固定 DuckDB，覆盖六种数值类型、真和假、日期、时间、时间戳、带时区时间戳、UUID 及 NULL 跳过 |
 | LIKE / NOT LIKE 的 ESCAPE、文本和 BYTEA 的拼接运算符 | [文本用例](../../scripts/pg_resident_values.py)与 [`blob` 专项](../../scripts/test_pg_resident.py) | 默认反斜线、自定义与禁用转义、空值传播、NULL 跳过规则、字节拼接结果及 BYTEA OID |
+| LIKE / NOT LIKE 的列值 ESCAPE | [基础关系用例](../../scripts/pg_resident_relations.py) | 输入、模式和转义符均来自列，逐行核对字面下划线的命中、未命中、空转义符关闭转义及 NULL 传播 |
 | LIKE 通配符、空模式与运算符别名 | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 下划线按字符匹配并覆盖补充平面字符；百分号覆盖前缀、后缀和包含匹配，另查大小写、转义百分号、空模式、~~、!~~ 和 NULL 模式 |
 | BYTEA 拼接的方向与空值 | [`blob` 专项](../../scripts/test_pg_resident.py) | 分别核对前置和后置字节顺序、左侧与右侧的空字节串和 NULL，并逐条检查 BYTEA OID |
 | BYTEA 文本输出的 hex 与 escape | [`blob` 专项](../../scripts/test_pg_resident.py) | 同一连接切换 bytea_output 并查询相同数据，分别核对空字节串、任意字节、NULL 和可打印字节，切回 hex 后恢复原输出 |

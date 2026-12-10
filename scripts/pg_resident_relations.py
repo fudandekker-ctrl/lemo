@@ -126,6 +126,13 @@ def check_basic_relations(query):
             "SELECT user_id FROM orders WHERE user_id OPERATOR(pg_catalog.=) 1",
             [["1"]],
         ),
+        (
+            "like_with_escape_column",
+            "SELECT s LIKE p ESCAPE e,s NOT LIKE p ESCAPE e "
+            "FROM (VALUES (1,'a_b','a!_b','!'),(2,'axb','a!_b','!'),"
+            "(3,'a!xb','a!_b',''),(4,'a_b','a!_b',NULL)) v(k,s,p,e) ORDER BY k",
+            [["t", "f"], ["f", "t"], ["t", "f"], [None, None]],
+        ),
         ("sort_by_ordinal", "SELECT user_id,amount FROM orders WHERE user_id<3 ORDER BY 2 DESC NULLS LAST", [["2", "2"], ["1", "1"], ["0", None]]),
         ("sort_by_hidden_key", "SELECT amount FROM orders WHERE user_id<3 ORDER BY user_id DESC", [["2"], ["1"], [None]]),
         ("sort_by_output_name", "SELECT 2-user_id AS user_id,amount FROM orders WHERE user_id<3 ORDER BY user_id", [["0", "2"], ["1", "1"], ["2", None]]),
