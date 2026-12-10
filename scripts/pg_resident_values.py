@@ -1225,6 +1225,11 @@ def check_basic_unary_numeric_types(query):
         ("CBRT(-amount*8)", -2),
         ("EXP(amount-amount)", 1),
         ("LOG10(amount::NUMERIC*0.01)", -2),
+        ("LN(amount::DOUBLE PRECISION*2)", math.log(2)),
+        ("LN(amount::DOUBLE PRECISION*0.5)", -math.log(2)),
+        ("LOG(amount::DOUBLE PRECISION*100)", 2),
+        ("LOG(amount::DOUBLE PRECISION*0.01)", -2),
+        ("LOG10(amount::DOUBLE PRECISION*100)", 2),
         ("LOG((amount*4)::NUMERIC,amount::NUMERIC*0.25)", -1),
     ):
         sql = f"SELECT {expression} FROM orders WHERE user_id<2 ORDER BY user_id"
