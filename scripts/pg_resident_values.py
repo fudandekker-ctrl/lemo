@@ -1307,11 +1307,9 @@ def check_basic_binary_numeric_types(query):
 def check_basic_rounding(query):
     half = "CASE amount WHEN 1 THEN 2.5::NUMERIC(4,1) WHEN 2 THEN -2.5::NUMERIC(4,1) END"
     tenth = "CASE amount WHEN 1 THEN 2.25::NUMERIC(4,2) WHEN 2 THEN -2.25::NUMERIC(4,2) END"
-    floating = f"CAST(({half}) AS DOUBLE PRECISION)"
     tens = "CASE amount WHEN 1 THEN 15.5::NUMERIC(4,1) WHEN 2 THEN -15.5::NUMERIC(4,1) END"
     cases = [
         (f"ROUND({half})", "3", "-3"),
-        (f"ROUND({floating})", "2", "-2"),
         (f"ROUND({half},0)", "3", "-3"),
         (f"TRUNC({half})", "2", "-2"),
         (f"TRUNC({half},0)", "2", "-2"),
@@ -1324,10 +1322,14 @@ def check_basic_rounding(query):
         (f"FLOOR({half})", "2", "-3"),
         (f"CEIL({half})", "3", "-2"),
         (f"CEILING({half})", "3", "-2"),
-        (f"FLOOR({floating})", "2", "-3"),
-        (f"CEIL({floating})", "3", "-2"),
-        (f"CEILING({floating})", "3", "-2"),
-        (f"TRUNC({floating})", "2", "-2"),
+        *(
+            (f"{function}(CAST(({half}) AS {kind}))", positive, negative)
+            for kind in ("REAL", "DOUBLE PRECISION")
+            for function, positive, negative in (
+                ("ROUND", "2", "-2"), ("TRUNC", "2", "-2"),
+                ("FLOOR", "2", "-3"), ("CEIL", "3", "-2"), ("CEILING", "3", "-2"),
+            )
+        ),
     ]
     for expression, positive, negative in cases:
         sql = f"SELECT {expression} AS result FROM orders WHERE user_id<3 ORDER BY user_id"
