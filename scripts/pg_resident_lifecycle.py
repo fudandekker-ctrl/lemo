@@ -435,11 +435,20 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         query('ALTER SCHEMA schema_lifecycle_fixture RENAME TO renamed_schema_fixture')
         assert query(catalog_sql + "'schema_lifecycle_fixture'") == []
         assert query(catalog_sql + "'renamed_schema_fixture'") == original_schema
-        query('DROP SCHEMA renamed_schema_fixture')
+        query('CREATE VIEW renamed_schema_fixture.schema_fixture_view AS '
+              'SELECT user_id FROM business.orders WHERE user_id=1')
+        failed('DROP SCHEMA renamed_schema_fixture RESTRICT', '2BP01')
+        view_sql = 'SELECT user_id FROM renamed_schema_fixture.schema_fixture_view'
+        assert query(view_sql) == [['1']]
+        assert query(catalog_sql + "'renamed_schema_fixture'") == original_schema
+        query('DROP SCHEMA renamed_schema_fixture CASCADE')
+        failed(view_sql, '42P01')
+        assert query('SELECT user_id FROM business.orders WHERE user_id=1') == [['1']]
         assert query(catalog_sql + "'renamed_schema_fixture'") == []
         failed('DROP SCHEMA renamed_schema_fixture', '3F000')
         query('DROP SCHEMA IF EXISTS renamed_schema_fixture')
     finally:
+        query('DROP VIEW IF EXISTS renamed_schema_fixture.schema_fixture_view')
         query('DROP SCHEMA IF EXISTS schema_lifecycle_fixture, renamed_schema_fixture')
     empty_registry()
     query('BEGIN');failed('SELECT user_id FROM business.orders','25006');query('ROLLBACK')

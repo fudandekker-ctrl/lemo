@@ -733,6 +733,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | DROP VIEW RESTRICT、DROP VIEW CASCADE | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 存在依赖视图时 RESTRICT 返回 2BP01，依赖视图仍能读取业务行；CASCADE 后两个视图均返回 42P01 |
 | 带引号的视图名、列名与表别名 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 精确大小写的限定名读取业务行；分别省略列名、视图名、表别名的引号，断言 42703、42P01、42P01 |
 | CREATE SCHEMA、ALTER SCHEMA RENAME TO 与 DROP SCHEMA | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 重复创建返回 42P06，IF NOT EXISTS 保留原 OID；改名保留 OID 并移除旧名称；删除后目录为空，重复删除返回 3F000，IF EXISTS 成功 |
+| DROP SCHEMA RESTRICT 与 CASCADE | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 非空 schema 的 RESTRICT 返回 2BP01 并保留 schema 和视图；CASCADE 删除两者，视图引用返回 42P01，视图所引用的业务表仍可读取 |
 | ALTER VIEW SET SCHEMA | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 迁移后旧限定名返回 42P01，新限定名读取同一业务行，视图 OID 保持原值 |
 | ALTER VIEW RENAME COLUMN、ALTER VIEW RENAME TO | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 改列名后旧列返回 42703，改视图名后旧名称返回 42P01；每次通过新名称读取同一业务行 |
 | COMMENT ON VIEW、COMMENT ON COLUMN | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 分别读取业务视图与视图列的注释；初始均为 NULL，写入后返回各自文本，清除视图注释后保留列注释 |
