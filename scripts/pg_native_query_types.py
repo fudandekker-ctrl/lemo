@@ -145,20 +145,27 @@ def check_basic_set_result_types(client):
 def run_types(*, client, db, file, literal, query):
     check_basic_bound_types(client, query)
     check_basic_set_result_types(client)
-    for left_type, right_type, left_oid, right_oid in (
-        ("INTEGER", "BIGINT", 23, 20),
-        ("BIGINT", "INTEGER", 20, 23),
+    for left_type, right_type, left_oid, right_oid, merged_oid in (
+        ("SMALLINT", "SMALLINT", 21, 21, 21),
+        ("SMALLINT", "INTEGER", 21, 23, 23),
+        ("SMALLINT", "BIGINT", 21, 20, 20),
+        ("INTEGER", "SMALLINT", 23, 21, 23),
+        ("INTEGER", "INTEGER", 23, 23, 23),
+        ("INTEGER", "BIGINT", 23, 20, 20),
+        ("BIGINT", "SMALLINT", 20, 21, 20),
+        ("BIGINT", "INTEGER", 20, 23, 20),
+        ("BIGINT", "BIGINT", 20, 20, 20),
     ):
         sql = (
             "SELECT k,a.k AS left_key,b.k AS right_key "
-            f"FROM (VALUES (1::{left_type}),(2)) AS a(k) "
-            f"FULL JOIN (VALUES (2::{right_type}),(3)) AS b(k) USING (k) ORDER BY k"
+            f"FROM (VALUES (1::{left_type}),(2::{left_type})) AS a(k) "
+            f"FULL JOIN (VALUES (2::{right_type}),(3::{right_type})) AS b(k) USING (k) ORDER BY k"
         )
         rows, errors, description, _ = client.query(sql)
         assert not errors and rows == [["1", "1", None], ["2", "2", "2"], ["3", None, "3"]], (sql, rows, errors)
         assert struct.unpack_from("!H", description)[0] == 3, (sql, description)
         offset = 2
-        for name, oid in ((b"k", 20), (b"left_key", left_oid), (b"right_key", right_oid)):
+        for name, oid in ((b"k", merged_oid), (b"left_key", left_oid), (b"right_key", right_oid)):
             end = description.index(b"\0", offset)
             assert description[offset:end] == name, (sql, description)
             assert struct.unpack_from("!I", description, end + 7)[0] == oid, (sql, description)
