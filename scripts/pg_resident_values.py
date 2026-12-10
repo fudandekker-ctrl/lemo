@@ -263,6 +263,14 @@ def check_typed_null_expressions(query):
             set_sql = f"SELECT a FROM {source} {operation} SELECT a FROM {source} WHERE user_id IN (1,2)"
             set_rows = query(set_sql)
             assert Counter(map(tuple, set_rows)) == expected, (set_sql, set_rows, expected)
+        for predicate, expected in (
+            ("", [["4", "2", "1"]]),
+            (" WHERE a IS NULL", [["2", "0", "0"]]),
+            (" WHERE FALSE", [["0", "0", "0"]]),
+        ):
+            count_sql = f"SELECT COUNT(*),COUNT(a),COUNT(DISTINCT a) FROM {source}{predicate}"
+            counted_rows = query(count_sql)
+            assert counted_rows == expected, (count_sql, counted_rows, expected)
         grouped_sql = f"SELECT a,COUNT(*),COUNT(a) FROM {source} GROUP BY a"
         grouped_rows = query(grouped_sql)
         assert Counter(map(tuple, grouped_rows)) == Counter([
