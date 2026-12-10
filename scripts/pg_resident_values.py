@@ -1270,6 +1270,18 @@ def check_basic_select(query, root):
                 ("empty", "SELECT 7 AS n WHERE FALSE", []),
             )
         ),
+        *(
+            (f"constant_null_left_{name}_{case}", f"SELECT NULL::INTEGER {operator} ({subquery})", [[expected]])
+            for name, operator, empty in (
+                ("in", "IN", "f"), ("not_in", "NOT IN", "t"),
+                ("any", "= ANY", "f"), ("some", "= SOME", "f"), ("all", "= ALL", "t"),
+            )
+            for case, subquery, expected in (
+                ("one", "SELECT 1", None),
+                ("null", "SELECT NULL::INTEGER", None),
+                ("empty", "SELECT 1 WHERE FALSE", empty),
+            )
+        ),
         ("values", "VALUES (1)", [["1"]]),
         ("projection", "SELECT user_id AS id FROM orders WHERE user_id=1", [["1"]]),
         ("empty_result", "SELECT user_id FROM orders WHERE user_id<0", []),
