@@ -501,6 +501,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | DATE 的 EXTRACT EPOCH | [基础日期用例](../../scripts/pg_resident_values.py) | 纪元前一天、纪元当天和纪元后一天分别断言 −86400、0 和 86400 秒 |
 | DATE、TIME、TIMESTAMP 的 EXTRACT EPOCH 空值传播 | [基础日期用例](../../scripts/pg_resident_values.py) | 三种输入分别由业务行生成类型化 NULL，并断言各自返回一行 NULL |
 | EXTRACT 的星期编号、闰年与午夜 | [`check_basic_temporal_extract`](../../scripts/pg_resident_values.py) | DATE 和 TIMESTAMP 逐日核对一周的 DOW 和 ISODOW，星期日分别为 0 和 7；对照 1900 年和 2000 年 3 月 1 日的 DOY，检查午夜 TIME 的 EPOCH 为 0 |
+| EXTRACT(DOY FROM …) 的年末与年初 | [基础日期时间用例](../../scripts/pg_resident_values.py) | DATE 和 TIMESTAMP 均核对平年末为 365、闰年末为 366，次年首日归一 |
 | ROW_NUMBER、RANK、DENSE_RANK、PERCENT_RANK、CUME_DIST、NTILE | [`check_basic_window_ranking`](../../scripts/pg_resident_windows.py)及[原生窗口专项](../../scripts/pg_native_query_windows.py) | 四行数据独立检查并列名次、累计分布、分区重编号和不均匀分桶；核对返回类型 BIGINT、DOUBLE PRECISION 或 INTEGER 及 SELECT 4 完成标签 |
 | 排名窗口的 NULL 并列行 | [基础窗口用例](../../scripts/pg_resident_windows.py) | NULLS FIRST 时两个 NULL 同属首组，逐行核对 RANK、DENSE_RANK、PERCENT_RANK 和 CUME_DIST，包括随后的单行组和并列组 |
 | 窗口的 NULL 分区键 | [基础窗口用例](../../scripts/pg_resident_windows.py) | 两个不相邻的 NULL 键归入同一分区，分别逐行核对 ROW_NUMBER、RANK 的分区内重置和 COUNT 的分区大小 |

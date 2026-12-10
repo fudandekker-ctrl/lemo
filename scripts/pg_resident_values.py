@@ -1978,6 +1978,16 @@ def check_basic_temporal_extract(query, failed):
             check("DOW", expression, dow, "FROM orders WHERE user_id=1")
             check("ISODOW", expression, iso_dow, "FROM orders WHERE user_id=1")
 
+    for kind, suffix in (("DATE", ""), ("TIMESTAMP", " 23:59:59.999999")):
+        for day, day_of_year in (
+            ("2023-12-31", "365"),
+            ("2024-01-01", "1"),
+            ("2024-12-31", "366"),
+            ("2025-01-01", "1"),
+        ):
+            expression = f"CASE WHEN amount IS NOT NULL THEN {kind} '{day}{suffix}' END"
+            check("DOY", expression, day_of_year, "FROM orders WHERE user_id=1")
+
     for field, literal, expected in (
         ("DOW", "DATE '2024-03-03'", "0"),
         ("ISODOW", "DATE '2024-03-03'", "7"),
