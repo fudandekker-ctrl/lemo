@@ -699,6 +699,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | JOIN USING 的合并键与两侧限定键 | [基础关系用例](../../scripts/pg_resident_relations.py) | INNER、LEFT、RIGHT、FULL 各自同时投影 USING 别名的合并键及两侧限定键；外连接的缺失侧为 NULL，合并键保留对应行的键值 |
 | FULL JOIN USING 合并键的整数扩宽 | [公开类型专项](../../scripts/pg_native_query_types.py) | SMALLINT、INTEGER 和 BIGINT 在左右两侧的九种组合逐项断言合并键采用公共类型、限定键保留原类型，缺失侧补 NULL |
 | USING 与 NATURAL JOIN 的不兼容键类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | INTEGER 与 BOOLEAN 分别置于左右两侧，两种连接写法均因缺少等值运算符返回 42883，且无结果行、列描述或完成标签 |
+| CROSS JOIN 与 NATURAL JOIN 的额外连接条件 | [公开类型专项](../../scripts/pg_native_query_types.py) | 两种连接分别附加 ON 与 USING，四条查询均返回 42601；随后合法 CROSS JOIN 仍可返回两侧列 |
 | 多列 USING 与同名列合并 | [基础关系用例](../../scripts/pg_resident_relations.py)与 [`join-using`](../../scripts/test_pg_resident.py) | 两键都相等才匹配，星号按 USING 列表顺序展开；专项覆盖四种连接及 RowDescription，并检查缺失、重复和歧义键名的 SQLSTATE |
 | INNER、LEFT、RIGHT、FULL JOIN 的 NULL 键 | [`check_null_join_keys`](../../scripts/pg_resident_relations.py) | 普通等号只匹配非空键，外连接按保留侧补 NULL；IS NOT DISTINCT FROM 还匹配两个 NULL 键，核对完整行袋 |
 | 非等值 INNER / LEFT / RIGHT / FULL JOIN、相关 EXISTS / NOT EXISTS | [`check_basic_non_equi_joins`](../../scripts/pg_resident_relations.py) | 单个小于谓词，断言唯一匹配及各保留侧的补 NULL 结果 |
