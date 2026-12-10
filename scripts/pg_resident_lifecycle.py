@@ -159,13 +159,22 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     try:
         assert query("SELECT set_config('lemo.query_partitions', '3', false)") == [['3']]
         assert query(setting) == [['3']]
-        query('BEGIN READ ONLY')
-        try:
-            assert query("SELECT set_config('lemo.query_partitions', '4', true)") == [['4']]
-            assert query(current_partitions) == [['4']]
-        finally:
-            query('ROLLBACK')
-        assert query(current_partitions) == [['3']]
+        for local, finish, expected in (
+            ('true', 'ROLLBACK', '3'),
+            ('true', 'COMMIT', '3'),
+            ('false', 'ROLLBACK', '3'),
+            ('false', 'COMMIT', '4'),
+        ):
+            query('BEGIN READ ONLY')
+            try:
+                assert query(f"SELECT set_config('lemo.query_partitions', '4', {local})") == [['4']]
+                assert query(current_partitions) == [['4']], (local, finish)
+            except BaseException:
+                query('ROLLBACK')
+                raise
+            query(finish)
+            assert query(current_partitions) == [[expected]], (local, finish)
+            assert query(setting) == [[expected]], (local, finish)
     finally:
         query('RESET lemo.query_partitions')
     assert query(current_partitions) == initial_partitions

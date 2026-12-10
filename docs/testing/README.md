@@ -510,7 +510,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | DISCARD TEMP、TEMPORARY 与 SEQUENCES | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 三种写法均成功且无结果行，原预备语句仍可执行，原会话分区数仍可读取 |
 | 显式事务内的 DISCARD ALL | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 事务内返回 25001，无结果或完成标签；回滚后原预备语句和会话设置仍可用，随后再核对事务外 DISCARD ALL 的清理效果 |
 | DISCARD PLANS 与 DISCARD ALL | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | DISCARD PLANS 后原预备语句仍可执行且保留会话分区数；DISCARD ALL 清除预备语句并恢复分区数，连接仍可直接查询业务表 |
-| current_setting 与 set_config | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 检查未知设置返回 NULL 或 42704，比较 set_config 与 SHOW 的会话值，核对事务局部设置在回滚后恢复会话值 |
+| current_setting 与 set_config | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 未知设置返回 NULL 或 42704；逐项核对事务中和结束后的当前值，局部设置在提交或回滚后恢复，会话设置随提交保留、随回滚撤销 |
 | SHOW ALL 的公开设置 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 分区数和结果批次行数各出现一次，并返回名称、当前值和描述；RESET ALL 后重新核对初始值与描述 |
 | RESET ALL | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 同时恢复分区数和结果批次行数，原预备语句仍可执行并返回预期结果 |
 | SMALLINT、INTEGER、BIGINT、BOOLEAN、TEXT、NUMERIC、REAL、DOUBLE PRECISION、BYTEA、UUID、DATE、TIME、TIMESTAMP、TIMESTAMPTZ 参数 | [`check_basic_bound_types`](../../scripts/pg_native_query_types.py) | 每种类型独立使用 SQL PREPARE / EXECUTE，检查普通值、NULL、结果 OID；定点投影另查 typmod，带时区的结果比较同一瞬间 |
