@@ -544,6 +544,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 六种数值类型、BOOLEAN、文本、DATE、TIME、TIMESTAMP、TIMESTAMPTZ、UUID、BYTEA 的比较 | [`check_basic_typed_comparisons`](../../scripts/pg_resident_values.py) | 36 种有序数值类型对检查小于、等于、大于与 NULL；其他类型包含不同时区偏移表示同一瞬间、微秒及二进制前缀排序 |
 | REAL 与 DOUBLE PRECISION 的特殊值比较 | [`check_float_special_values`](../../scripts/pg_resident_values.py) | 按固定顺序核对正负无穷、正负零、NaN 与 NULL，并逐行检查 NaN 自等、NaN 大于正无穷和正负零相等 |
 | BIGINT 与 NUMERIC(38,6) 的精确比较 | [`check_exact_numeric_comparisons`](../../scripts/pg_resident_values.py) | 相邻大整数及仅小数末位不同的两个定点值分别检查小于、等号、NULL 安全不等和 DISTINCT 排序 |
+| !=、ISNULL 与 NOTNULL | [基础查询用例](../../scripts/pg_resident_values.py) | != 对相等、不等和 NULL 分别断言假、真和 NULL；ISNULL 与 NOTNULL 对可空表列检查互补的布尔结果。语义依据 [PostgreSQL 17 比较运算符](https://www.postgresql.org/docs/17/functions-comparison.html) |
 | 14 种公开标量的双空和单空比较 | [`check_typed_null_expressions`](../../scripts/pg_resident_values.py) | 同一类型逐行检查双空、左空、右空和两个相等非空值；核对等号、IS DISTINCT FROM 和 IS NOT DISTINCT FROM 的结果 |
 | 14 种公开标量的 COALESCE 和 NULLIF | [`check_typed_null_expressions`](../../scripts/pg_resident_values.py) | 复用四组输入，分别核对首个非空值、相等时返回 NULL 以及空值处理；非空结果与直接投影比较 |
 | COALESCE 的公共类型与 NULLIF 的结果类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | 核对整数与浮点扩宽、大于 2⁵³ 的精确回退值、全 NULL 的 DATE 列及 NULLIF 相等和不相等结果的 SMALLINT OID |
