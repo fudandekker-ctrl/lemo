@@ -504,15 +504,22 @@ def check_typed_membership(query):
         (r"'\x00'::BYTEA", r"'\xff'::BYTEA", r"'\x00'::BYTEA"),
     ):
         value = f"CASE amount WHEN 1 THEN {low} WHEN 2 THEN {high} END"
-        for operator, match, miss in (("IN", "t", "f"), ("NOT IN", "f", "t")):
-            for list_tail, expected_miss in (("NULL", None), (candidate, miss)):
-                for right in (
-                    f"({candidate},{list_tail})",
-                    f"(SELECT x FROM (VALUES ({candidate}),({list_tail})) AS candidates(x))",
-                ):
-                    sql = f"SELECT ({value}) {operator} {right} FROM orders WHERE user_id<3 ORDER BY user_id"
-                    actual = query(sql)
-                    assert actual == [[None], [match], [expected_miss]], (sql, actual)
+        for list_tail, with_null in (("NULL", True), (candidate, False)):
+            literal_list = f"({candidate},{list_tail})"
+            subquery = f"(SELECT x FROM (VALUES ({candidate}),({list_tail})) AS candidates(x))"
+            for operator, right, match, miss in (
+                ("IN", literal_list, "t", "f"),
+                ("NOT IN", literal_list, "f", "t"),
+                ("IN", subquery, "t", "f"),
+                ("NOT IN", subquery, "f", "t"),
+                ("= ANY", subquery, "t", "f"),
+                ("= SOME", subquery, "t", "f"),
+                ("<> ALL", subquery, "f", "t"),
+            ):
+                sql = f"SELECT ({value}) {operator} {right} FROM orders WHERE user_id<3 ORDER BY user_id"
+                actual = query(sql)
+                expected = [[None], [match], [None if with_null else miss]]
+                assert actual == expected, (sql, actual, expected)
 
 
 def check_typed_extrema(query, client):
