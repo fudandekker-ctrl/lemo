@@ -1114,6 +1114,25 @@ def check_basic_select(query, root):
                 ("empty", "TRUE", " WHERE FALSE", None),
             )
         ),
+        *(
+            (f"no_from_{expression.split('(')[0].lower()}_{label}",
+             f"SELECT {expression}{suffix}", [[expected]])
+            for expression, one_row, zero_rows in (
+                ("STDDEV_SAMP(2::DOUBLE PRECISION)", None, None),
+                ("STDDEV_POP(2::DOUBLE PRECISION)", "0", None),
+                ("VAR_SAMP(2::DOUBLE PRECISION)", None, None),
+                ("VAR_POP(2::DOUBLE PRECISION)", "0", None),
+                ("STDDEV(2::DOUBLE PRECISION)", None, None),
+                ("VARIANCE(2::DOUBLE PRECISION)", None, None),
+                ("COVAR_SAMP(2::DOUBLE PRECISION,5::DOUBLE PRECISION)", None, None),
+                ("COVAR_POP(2::DOUBLE PRECISION,5::DOUBLE PRECISION)", "0", None),
+                ("CORR(2::DOUBLE PRECISION,5::DOUBLE PRECISION)", "NaN", None),
+                ("REGR_AVGX(2::DOUBLE PRECISION,5::DOUBLE PRECISION)", "5", None),
+                ("REGR_AVGY(2::DOUBLE PRECISION,5::DOUBLE PRECISION)", "2", None),
+                ("REGR_COUNT(2::DOUBLE PRECISION,5::DOUBLE PRECISION)", "1", "0"),
+            )
+            for label, suffix, expected in (("single", "", one_row), ("empty", " WHERE FALSE", zero_rows))
+        ),
         ("no_from_having_true", "SELECT COUNT(*) HAVING COUNT(*)=1", [["1"]]),
         ("no_from_having_false", "SELECT COUNT(*) HAVING COUNT(*)=0", []),
         ("no_from_having_null", "SELECT SUM(7) WHERE FALSE HAVING SUM(7)>0", []),

@@ -368,6 +368,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | TIME 和 TIMESTAMP 的 MIN / MAX；BYTEA 和 UUID 的 COUNT / COUNT DISTINCT | [`temporal`、`timestamp`、`blob`、`uuid` 专项](../../scripts/test_pg_resident.py) | 现有公开类型的聚合结果对照固定 DuckDB |
 | STDDEV_SAMP、STDDEV_POP、VAR_SAMP、VAR_POP | [`check_basic_aggregates`](../../scripts/pg_resident_values.py) | 每个函数单独对照固定 DuckDB |
 | COVAR_SAMP、COVAR_POP、CORR、REGR_AVGX、REGR_AVGY、REGR_COUNT | [`check_basic_aggregates`](../../scripts/pg_resident_values.py) | 双参数结果与公开类型，输入含 NULL |
+| 无 FROM 的单参数和双参数统计聚合 | [基础查询用例](../../scripts/pg_resident_values.py) | 十二种签名各检查隐含单样本与零样本，区分样本统计的 NULL、总体统计的零、单样本 CORR 的 NaN，以及回归输出与计数 |
 | 统计聚合的有效样本数 | [`check_basic_statistical_sample_sizes`](../../scripts/pg_resident_values.py) | 双参数统计分别检查零、一和两对有效样本，排除任意一列为 NULL 的值对；单样本区分样本聚合的 NULL、总体聚合的零与 CORR 的 NaN |
 | BOOL_AND、BOOL_OR、EVERY | [`check_basic_non_numeric_aggregates`](../../scripts/pg_resident_values.py) | 每个签名单独检查真值加 NULL、假值加 NULL、真假混合、全 NULL 和零行输入 |
 | 无 FROM 的 BOOL_AND、BOOL_OR、EVERY | [基础查询用例](../../scripts/pg_resident_values.py) | 三个签名分别核对隐含单行的 TRUE、FALSE、NULL，以及 WHERE FALSE 产生零行后聚合返回 NULL |
