@@ -478,6 +478,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | SQRT、LN、LOG、LOG10 的默认 IEEE 边界 | [`check_ieee_math_domains`](../../scripts/pg_resident_values.py) | 依据[数学函数绑定合同](../reference/planning-kernel.md#bound-sqrt)，核对负数平方根和对数的 NaN、零对数的负无穷与 NULL 传播 |
 | 根、指数和对数函数的浮点特殊值 | [基础数值用例](../../scripts/pg_resident_values.py) | SQRT、CBRT、EXP、LN、LOG、LOG10 分别核对正无穷、负无穷、NaN 与 NULL 的逐行结果 |
 | MOD、POWER / POW、双参数 LOG、带精度的 ROUND / TRUNC | [`check_basic_binary_numeric_types`](../../scripts/pg_resident_values.py) | 对照 [PG 17.4 函数表](https://github.com/postgres/postgres/blob/REL_17_4/src/include/catalog/pg_proc.dat)，检查整数和定点取模、定点和浮点幂、定点对数及负精度和 NULL 精度 |
+| 双参数 LOG 的小数底数与真数 | [基础数值用例](../../scripts/pg_resident_values.py) | NUMERIC 签名分别检查小数底数对小于或等于 1 的真数，以及大于 1 的底数对小数真数，结果覆盖正整数、零、正负分数和 NULL 传播 |
 | 双参数 LOG 的 NULL 传播 | [基础数值用例](../../scripts/pg_resident_values.py) | NUMERIC 底数单独为 NULL、真数单独为 NULL、两者均为 NULL 时分别返回 NULL |
 | POWER 与 POW 的零底数及单位指数 | [基础数值用例](../../scripts/pg_resident_values.py) | NUMERIC 和 DOUBLE PRECISION 各自断言零的零次幂为 1、正整数和正分数次幂为 0，以及非空底数的一次幂保留原值；NULL 底数仍返回 NULL |
 | MOD 与 % 的负数运算 | [`check_basic_binary_numeric_types`](../../scripts/pg_resident_values.py) | 三种整数类型与 NUMERIC 逐项检查负被除数、负除数、两者皆负及 NULL 传播，余数符号跟随被除数 |
