@@ -201,10 +201,18 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
     metadata = StaticTable.from_metadata(old_head).metadata
     assert metadata.format_version == 2 and not metadata.partition_specs[0].fields
     assert query('SELECT COUNT(*) FROM created.lifecycle') == [['0']]
-    failed('INSERT INTO created.lifecycle (user_id) SELECT user_id FROM business.input', '0A000')
-    failed('INSERT INTO created.lifecycle (amount,user_id) SELECT amount,user_id FROM business.input', '0A000')
-    assert table('lifecycle') == [(old_id, old_head)]
-    assert query('SELECT COUNT(*) FROM created.lifecycle') == [['0']]
+    for columns, values, state in (
+        ('user_id', 'user_id', '0A000'),
+        ('amount,user_id', 'amount,user_id', '0A000'),
+        ('user_id,user_id', 'user_id,user_id', '42701'),
+        ('user_id,missing_amount', 'user_id,amount', '42703'),
+    ):
+        sql = f'INSERT INTO created.lifecycle ({columns}) SELECT {values} FROM business.input'
+        result, errors, description, _ = client.query(sql)
+        assert [error['C'] for error in errors] == [state], (sql, errors)
+        assert not result and description is None and client.tags == [], (sql, result, description, client.tags)
+        assert table('lifecycle') == [(old_id, old_head)], sql
+        assert query('SELECT COUNT(*) FROM created.lifecycle') == [['0']], sql
     for sql in (
         'INSERT INTO created.lifecycle DEFAULT VALUES',
         'INSERT INTO created.lifecycle VALUES (1,2),(3,4)',
