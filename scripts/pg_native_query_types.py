@@ -566,6 +566,19 @@ def run_types(*, client, db, file, literal, query):
         field = description.index(b"\0", 2) + 1
         assert struct.unpack_from("!I", description, field + 6)[0] == oid, (sql, description, oid)
 
+    bigint_values = (
+        "(VALUES (1,'-9223372036854775808'::BIGINT),(2,-1::BIGINT),"
+        "(3,0::BIGINT),(4,9223372036854775807::BIGINT),(5,NULL)) AS v(id,x)"
+    )
+    for expression in ("CAST(x AS TEXT)", "x::TEXT"):
+        sql = f"SELECT {expression} FROM {bigint_values} ORDER BY id"
+        rows, errors, description, _ = client.query(sql)
+        assert not errors and rows == [
+            ["-9223372036854775808"], ["-1"], ["0"], ["9223372036854775807"], [None],
+        ], (sql, rows, errors)
+        end = description.index(b"\0", 2)
+        assert struct.unpack_from("!I", description, end + 7)[0] == 25, (sql, description)
+
     integer_bounds = (("SMALLINT", 21, 16), ("INTEGER", 23, 32), ("BIGINT", 20, 64))
     for target, oid, bits in integer_bounds:
         minimum, maximum = -(1 << (bits - 1)), (1 << (bits - 1)) - 1

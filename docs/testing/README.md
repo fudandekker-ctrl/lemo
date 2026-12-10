@@ -559,6 +559,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | TEXT 与数值类型的转换边界 | [公开类型专项](../../scripts/pg_native_query_types.py) | TEXT 转 NUMERIC、REAL、DOUBLE PRECISION，以及 SMALLINT、INTEGER、NUMERIC、REAL、DOUBLE PRECISION 转 TEXT 分别返回 0A000 |
 | TEXT 参数转整数时的符号、前导零和空白 | [公开类型专项](../../scripts/pg_native_query_types.py) | SMALLINT、INTEGER、BIGINT 分别使用预备语句绑定带空白的有符号文本，核对 +00012、-00012、-0 的整数结果及各自类型 OID |
 | TEXT 参数转整数的拒绝边界 | [公开类型专项](../../scripts/pg_native_query_types.py) | SMALLINT、INTEGER、BIGINT 对非数字、空串、纯空白、最小值减一和最大值加一均返回错误，且无数据行和完成标签；之后同一预备语句仍可绑定有效值 |
+| BIGINT 转 TEXT 的符号与极值 | [公开类型专项](../../scripts/pg_native_query_types.py) | CAST AS 与 :: 分别检查 BIGINT 最小值、最大值、-1、0 和 NULL 的精确文本及 TEXT OID |
 | TEXT 转 DATE 的闰年与非法日历日期 | [公开类型专项](../../scripts/pg_native_query_types.py) | 核对 2000 年闰日和纪元前日期，拒绝 1900 年的 2 月 29 日、4 月 31 日和第 13 月；每次拒绝后仍可读取 NULL |
 | TEXT 参数转 DATE | [公开类型专项](../../scripts/pg_native_query_types.py) | 同一预备语句绑定合法闰日、NULL 和非法闰日；检查 DATE OID、拒绝时无结果行及报错后有效参数仍可执行 |
 | TEXT 参数转 SMALLINT、INTEGER、BIGINT | [公开类型专项](../../scripts/pg_native_query_types.py) | 每种目标类型独立检查最小值、最大值、NULL 和结果 OID；非法文本及超出最大值时报错且无结果行，随后可重新绑定 |
