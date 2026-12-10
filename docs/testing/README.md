@@ -481,6 +481,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | TEXT 转整数的上下界 | [公开类型专项](../../scripts/pg_native_query_types.py) | 三种整数目标分别检查最小值、最大值、两端各越界一个单位，以及返回 OID 和同一会话的 NULL 输入 |
 | 受管 CREATE TABLE、INSERT SELECT、ALTER TABLE ADD COLUMN、DROP TABLE RESTRICT | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 建表后为空，写入后独立读取；逐个添加可空列并检查旧行，删除后查询得到 42P01 |
 | 默认 DROP TABLE、显式 RESTRICT 与缺表 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 默认和显式 RESTRICT 返回 DROP TABLE；默认删除后核对 PG 和 Iceberg 都移除表，重复删除返回 42P01，缺表时 IF EXISTS 成功 |
+| 受管 DROP TABLE 的 CASCADE、IF EXISTS 与多目标声明 | [删表专项](../../scripts/metadata_drop_sql_cases.py) | 现有受管表上三种声明返回 0A000，多目标声明交换受管表与本地表的顺序分别检查；每次失败均无完成标签，两个表继续可读，Iceberg 表标识与元数据指针保持原值 |
 | 受管 CREATE TABLE 与 DROP TABLE 的完成状态 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 建表、删表和缺表时的 DROP IF EXISTS 成功并返回对应标签；拒绝 CREATE IF NOT EXISTS 或直接删除不存在的表时没有完成标签 |
 | DDL 的 IF EXISTS 与 IF NOT EXISTS | [建表](../../scripts/metadata_create_sql_cases.py)、[加列](../../scripts/metadata_schema_cases.py)与[删表](../../scripts/metadata_drop_sql_cases.py) | ALTER TABLE IF EXISTS 对现有表加列，缺表时成功且不建表；CREATE TABLE IF NOT EXISTS、ADD COLUMN IF NOT EXISTS 和现有受管表的 DROP TABLE IF EXISTS 返回 0A000 |
 | CREATE TABLE 的六种公开列类型、显式 NULL 与 NOT NULL | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 独立读取 Iceberg Schema 并核对字段类型和 required，PG 空表查询另核对列名、OID 与 NUMERIC typmod |

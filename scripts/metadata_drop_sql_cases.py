@@ -107,10 +107,21 @@ def exercise(binary, endpoint, store, root, schema, run, object_path, query, cli
     query('BEGIN')
     failed(drop, '25001')
     query('ROLLBACK')
-    for sql in ('DROP TABLE ' + relation + ' CASCADE',
-                'DROP TABLE IF EXISTS ' + relation,
-                'DROP TABLE ' + relation + ', business.orders'):
-        failed(sql, '0A000')
+    query('CREATE TABLE public.drop_local_control (id integer)')
+    try:
+        for sql in ('DROP TABLE ' + relation + ' CASCADE',
+                    'DROP TABLE IF EXISTS ' + relation,
+                    'DROP TABLE ' + relation + ', public.drop_local_control',
+                    'DROP TABLE public.drop_local_control, ' + relation):
+            failed(sql, '0A000')
+            assert client.tags == [], (sql, client.tags)
+            assert query('EXECUTE drop_plan') == [['3']], sql
+            assert query('SELECT COUNT(*) FROM public.drop_local_control') == [['0']], sql
+            assert rows("SELECT table_id,metadata FROM ice_tables WHERE name='gc_orders'") == [
+                (first_id, first_head)
+            ], sql
+    finally:
+        query('DROP TABLE IF EXISTS public.drop_local_control')
 
     client.socket.sendall(packet(b'P', ('drop_stmt\0SELECT user_id FROM ' + relation + '\0').encode() + struct.pack('!H', 0)) +
                           packet(b'B', b'drop_portal\0drop_stmt\0' + struct.pack('!HHH', 0, 0, 0)) +
