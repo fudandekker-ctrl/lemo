@@ -1295,6 +1295,22 @@ def check_basic_select(query, root):
             )
             for left, expected in ((1, match), (2, miss))
         ),
+        *(
+            (
+                f"constant_quantified_{name}_{quantifier.lower()}_{right}",
+                f"SELECT 1 {operator} {quantifier} (SELECT {right})",
+                [[expected]],
+            )
+            for name, operator, equal, unequal in (
+                ("not_equal", "<>", "f", "t"),
+                ("less", "<", "f", "t"),
+                ("less_or_equal", "<=", "t", "t"),
+                ("greater", ">", "f", "f"),
+                ("greater_or_equal", ">=", "t", "f"),
+            )
+            for quantifier in ("ANY", "SOME", "ALL")
+            for right, expected in ((1, equal), (2, unequal))
+        ),
         ("values", "VALUES (1)", [["1"]]),
         ("projection", "SELECT user_id AS id FROM orders WHERE user_id=1", [["1"]]),
         ("empty_result", "SELECT user_id FROM orders WHERE user_id<0", []),

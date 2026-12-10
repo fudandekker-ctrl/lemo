@@ -596,6 +596,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 派生表、CTE 默认与显式物化形态、标量子查询、EXISTS、NOT EXISTS、IN、NOT IN、ANY、ALL、SOME | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 固定结果，包括标量空输入、相关键引用、量化空集及含 NULL 的结果 |
 | 量化子查询右侧混合普通值与 NULL | [基础查询用例](../../scripts/pg_resident_values.py) | 同一两行输入分别检查命中和未命中；IN、ANY、SOME 命中返回真，NOT IN 命中返回假，ALL 遇到明确的不等返回假，其余情况返回 NULL |
 | 量化子查询的 NULL 左值 | [基础查询用例](../../scripts/pg_resident_values.py) | 右侧有普通单行或 NULL 单行时，IN、NOT IN、ANY、SOME、ALL 均返回 NULL；空集时 IN、ANY、SOME 为假，NOT IN、ALL 为真 |
+| 无表来源的非等号量化比较 | [基础查询用例](../../scripts/pg_resident_values.py) | <>、<、<=、>、>= 分别搭配 ANY、SOME、ALL，对照相等和较大的右侧单行，核对各运算符的方向及是否包含等号 |
 | 无表来源的 IN、NOT IN、ANY、SOME 与 ALL | [基础查询用例](../../scripts/pg_resident_values.py) | 五种写法分别核对命中、未命中、单个 NULL 以及空子查询；空集上的 ANY 为假，ALL 为真 |
 | 无表来源的标量子查询、EXISTS 与 NOT EXISTS | [基础查询用例](../../scripts/pg_resident_values.py) | 标量子查询分别核对非空单行、NULL 单行和零行；EXISTS 按是否产出行判断，NULL 行仍算存在，NOT EXISTS 对单行和零行分别取反 |
 | 常量派生表的三种别名写法 | [基础查询用例](../../scripts/pg_resident_values.py) | 省略别名、只声明表别名、同时声明表和列别名三种写法分别检查普通单行、NULL 单行和零行 |
