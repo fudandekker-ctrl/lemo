@@ -530,6 +530,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | TIME、TIMESTAMP、TIMESTAMPTZ 的 RANGE 时间间隔 | [`check_basic_bound_window_frames`](../../scripts/pg_resident_windows.py) | 一小时回看范围包含恰好一小时之前的行；覆盖跨日及两个时区偏移表示同一时刻的并列键 |
 | 窗口 SUM、AVG、MIN、MAX 的六种数值输入 | [值语义专项](../../scripts/pg_resident_values.py) | 对 SMALLINT、INTEGER、BIGINT、NUMERIC、REAL、DOUBLE PRECISION 分别累计纳入 NULL、1、2，逐行核对四种聚合的值，并检查 SUM、AVG 的结果类型及 MIN、MAX 保留输入类型的 PostgreSQL OID |
 | 数值窗口 COUNT(*) 与 COUNT(列) | [值语义专项](../../scripts/pg_resident_values.py) | 六种数值类型分别累计纳入 NULL、1、2，逐行核对两个计数的差异和 BIGINT 返回 OID |
+| 六种数值输入的窗口聚合 FILTER | [值语义专项](../../scripts/pg_resident_values.py) | COUNT(*)、COUNT、SUM、AVG、MIN、MAX 在累计帧中依次遇到 NULL、被过滤的 1 与有效值 2，逐行核对结果及列 OID |
 | COUNT、SUM、AVG、MIN、MAX、BOOL_AND、BOOL_OR、EVERY 的聚合窗口及 FILTER | [`check_basic_window_aggregates`](../../scripts/pg_resident_windows.py) | 单函数、无分区键窗口，逐行断言含 NULL 输入上的结果 |
 | 无 FROM 的普通、布尔和统计聚合窗口 | [基础窗口用例](../../scripts/pg_resident_windows.py) | 隐含单行逐项核对数值、布尔、样本统计和 FILTER；WHERE FALSE 去除隐含行后，全部聚合窗口均返回零行 |
 | 聚合窗口的空帧 | [`check_basic_window_aggregates`](../../scripts/pg_resident_windows.py) | 排除单行帧的当前行后仍输出每个原始行，计数类返回零，其余数值、布尔和统计聚合返回 NULL |
