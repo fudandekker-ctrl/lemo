@@ -1079,6 +1079,19 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     preview = json.loads(query('EXPLAIN (ANALYZE FALSE, COSTS FALSE, FORMAT JSON) ' + body)[0][0])[0]
     assert preview['Planning Path'] == 'native' and 'Actual Rows' not in preview, preview
     assert engine_stats()['portal_starts'] == before['portal_starts'], preview
+    for options in (
+        "ANALYZE FALSE, TIMING TRUE",
+        "ANALYZE FALSE, WAL TRUE",
+        "ANALYZE FALSE, SERIALIZE TEXT",
+        "ANALYZE TRUE, GENERIC_PLAN TRUE",
+    ):
+        sql = f"EXPLAIN ({options}) {body}"
+        tags = []
+        rows, errors, description, _ = client.query(sql, command_tags=tags)
+        assert [error["C"] for error in errors] == ["22023"], (sql, errors)
+        assert not rows and description is None and not tags, (sql, rows, description, tags)
+        assert engine_stats()['portal_starts'] == before['portal_starts'], sql
+    empty_registry()
     for bound, expected_rows in ((2, 2), (0, 0)):
         before = engine_stats()
         sql = ('EXPLAIN (ANALYZE, FORMAT JSON) SELECT user_id FROM business.orders '

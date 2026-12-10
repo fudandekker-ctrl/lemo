@@ -725,6 +725,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 文本 EXPLAIN ANALYZE 的实际行数 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 分别核对聚合的一行、明细的两行和空结果的零行，每条语句启动一次 Portal |
 | EXPLAIN EXECUTE 与 EXPLAIN ANALYZE EXECUTE | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 含参数的同一预备查询分别预览与实际执行，核对原生计划、Portal 启动次数、实际行数及随后重绑结果 |
 | SELECT 的 EXPLAIN ANALYZE | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | JSON 的 ANALYZE FALSE 不启动 Portal；启用 ANALYZE 时 JSON、YAML、XML 均启动一次并报告实际行数，JSON 另查零行结果 |
+| EXPLAIN 的 ANALYZE 选项约束 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 关闭 ANALYZE 时启用 TIMING、WAL 或 SERIALIZE，以及同时启用 ANALYZE 和 GENERIC_PLAN，均返回 22023，且不启动 Portal |
 | COPY 的 SQL 入口边界 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 表导出、查询结果导出、STDIN 导入分别返回 0A000，均不启动业务 Portal，随后仍可读取原数据 |
 | UPDATE、DELETE 的 EXPLAIN 与 ANALYZE 拒绝 | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | 普通 JSON 返回原生计划；ANALYZE 返回 0A000，前后核对快照位置与独立读取的行袋 |
 | SQL 解析和绑定错误 | [`network-frontend-boundaries`](../../scripts/test_pg_resident.py) | 逐条断言 SQLSTATE 和无结果行；每次报错后从同一会话重新查询业务表 |
