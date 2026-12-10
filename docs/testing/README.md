@@ -442,6 +442,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | DDL 操作 ID、状态查询与管理权限 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | CREATE 后用 SHOW 读取会话操作 ID，核对状态记录的表 ID 和 applied 结果；普通角色调用状态、恢复或初始化函数返回 42501 |
 | CREATE TABLE 的 SMALLINT、REAL、DOUBLE PRECISION、BYTEA、TIME、TIMESTAMP、TIMESTAMPTZ、UUID | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 对照 PG DDL 和 Iceberg 类型映射，核对新表字段和 PG 返回 OID；SMALLINT 映射为 Iceberg integer 和 PG INTEGER |
 | ALTER TABLE ADD COLUMN 的 14 种类型声明 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 每次添加一列后核对 Iceberg 字段类型与可空性、旧行的 NULL 值和 PG 类型 OID；NUMERIC 另查 typmod |
+| 受管 ALTER TABLE ADD COLUMN 的完成状态 | [表结构专项](../../scripts/metadata_schema_cases.py) | 实际加列和缺表时的 ALTER TABLE IF EXISTS 均返回 ALTER TABLE；重复列和不支持的列声明返回 SQLSTATE，无结果行、列描述或完成标签 |
 | ALTER TABLE ADD COLUMN 的显式 NULL 与重复列名 | [表结构专项](../../scripts/metadata_schema_cases.py) | 显式 NULL 加列后旧行均为空；重复列返回 42701，不支持的列声明返回 0A000；核对每次失败后的 Iceberg 元数据和 PG 列定义 |
 | INSERT SELECT 显式目标列列表 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py)与[内表写入专项](../../scripts/test_pg_internal.py) | 完整且按表顺序的显式列表成功；省略与重排返回 0A000，表内容与元数据位置保持原值；隐式列表由内表专项检查 |
 | INSERT SELECT 的来源类型与目标列匹配 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | INTEGER 来源直接写 BIGINT 目标返回 0A000，目标仍为空；在 SELECT 中显式转换为 BIGINT 后写入成功，逐行对照来源结果 |

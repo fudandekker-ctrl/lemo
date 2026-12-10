@@ -170,7 +170,8 @@ def exercise(binary, metadata, endpoint, store, root, schema, env, service, star
     query('PREPARE schema_sql_explicit AS SELECT user_id FROM business.schema_orders')
     query('PREPARE schema_sql_star AS SELECT * FROM business.schema_orders')
     sql_before = head()
-    query('ALTER TABLE IF EXISTS business.schema_orders ADD COLUMN extra bigint NULL')
+    assert query('ALTER TABLE IF EXISTS business.schema_orders ADD COLUMN extra bigint NULL') == []
+    assert client.tags == ['ALTER TABLE'], client.tags
     assert head() != sql_before
     assert query('SELECT COUNT(*),COUNT(extra) FROM business.schema_orders') == [['6', '0']]
     assert len(query('EXECUTE schema_sql_explicit')) == 6
@@ -185,13 +186,15 @@ def exercise(binary, metadata, endpoint, store, root, schema, env, service, star
         ('ADD COLUMN IF NOT EXISTS forbidden bigint', '0A000'),
         ('ADD COLUMN forbidden text, ADD COLUMN another text', '0A000'),
     ):
-        _, errors, _, _ = client.query('ALTER TABLE business.schema_orders ' + ddl)
+        rows, errors, description, _ = client.query('ALTER TABLE business.schema_orders ' + ddl)
         assert errors and errors[0]['C'] == state, (ddl, errors)
+        assert not rows and description is None and client.tags == [], (ddl, rows, description, client.tags)
         assert head() == sql_after, ddl
     assert query("SELECT column_name,is_nullable,data_type FROM information_schema.columns "
                  "WHERE table_schema='business' AND table_name='schema_orders' "
                  "AND column_name IN ('extra','forbidden','another')") == [['extra', 'YES', 'bigint']]
-    query('ALTER TABLE IF EXISTS business.missing_schema_orders ADD COLUMN extra bigint')
+    assert query('ALTER TABLE IF EXISTS business.missing_schema_orders ADD COLUMN extra bigint') == []
+    assert client.tags == ['ALTER TABLE'], client.tags
     assert query("SELECT to_regclass('business.missing_schema_orders') IS NULL") == [['t']]
     assert head() == sql_after
     query('BEGIN')
