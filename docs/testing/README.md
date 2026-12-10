@@ -535,6 +535,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | INNER、LEFT、RIGHT、FULL JOIN 的 NULL 键 | [`check_null_join_keys`](../../scripts/pg_resident_relations.py) | 普通等号只匹配非空键，外连接按保留侧补 NULL；IS NOT DISTINCT FROM 还匹配两个 NULL 键，核对完整行袋 |
 | 非等值 INNER / LEFT / RIGHT / FULL JOIN、相关 EXISTS / NOT EXISTS | [`check_basic_non_equi_joins`](../../scripts/pg_resident_relations.py) | 单个小于谓词，断言唯一匹配及各保留侧的补 NULL 结果 |
 | INNER、CROSS、LEFT、RIGHT、FULL JOIN 的空输入 | [`check_empty_joins`](../../scripts/pg_resident_relations.py) | 分别检查左空、右空和双空；外连接在保留侧有行时返回一行，并在另一侧补 NULL |
+| DISTINCT 和 DISTINCT ON 的排序绑定错误 | [前端边界专项](../../scripts/test_pg_resident.py) | DISTINCT 的排序列或表达式不在结果中，以及 DISTINCT ON 的首个排序键不匹配去重键，均返回 42P10 |
 | SELECT *、DISTINCT ON、FETCH WITH TIES | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 展开列顺序、按排序选取去重代表行、NULL 并列组全部返回及 OFFSET 消耗的行数 |
 | 多列 DISTINCT ON | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 两个键共同确定分组，覆盖仅一列键相同及含 NULL 的重复键，按降序选取每组代表行 |
 | 无 FROM 的 SELECT ALL、DISTINCT 与 DISTINCT ON | [基础查询用例](../../scripts/pg_resident_values.py) | 分别检查隐含单行与 WHERE FALSE 的零行结果；两种去重写法另查单个 NULL 不会被丢弃 |
