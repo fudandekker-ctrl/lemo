@@ -466,6 +466,15 @@ def check_basic_relations(query):
         ),
         *(
             (
+                f"recursive_cte_descending_{name}",
+                "WITH RECURSIVE r(n) AS (SELECT 2::BIGINT "
+                f"{union} SELECT n-1 FROM r WHERE n>-2) SELECT n FROM r ORDER BY n",
+                [["-2"], ["-1"], ["0"], ["1"], ["2"]],
+            )
+            for name, union in (("distinct", "UNION"), ("explicit_distinct", "UNION DISTINCT"), ("all", "UNION ALL"))
+        ),
+        *(
+            (
                 f"recursive_with_forward_reference_{name}",
                 f"WITH RECURSIVE a(k) AS (SELECT k FROM b), b(k) AS {modifier}(VALUES (2),(1),(NULL::INTEGER)) "
                 "SELECT k FROM a ORDER BY k NULLS LAST",

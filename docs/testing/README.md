@@ -889,6 +889,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | WITH RECURSIVE 中无自引用的 VALUES | [基础关系用例](../../scripts/pg_resident_relations.py) | 对同一 VALUES 定义分别检查默认、MATERIALIZED 和 NOT MATERIALIZED，逐行断言列别名、排序和 NULL |
 | WITH RECURSIVE 的非自递归前向引用 | [基础关系用例](../../scripts/pg_resident_relations.py) | 前一 CTE 读取后一 CTE 的 VALUES，默认、MATERIALIZED 与 NOT MATERIALIZED 三种声明分别核对列绑定、顺序和 NULL |
 | 递归 CTE 的空锚点与首轮终止 | [基础关系用例](../../scripts/pg_resident_relations.py) | UNION 和 UNION ALL 各检查空锚点返回零行，以及递归项首轮不产出时只保留锚点行 |
+| 递归 CTE 的递减与跨零 | [基础关系用例](../../scripts/pg_resident_relations.py) | UNION、UNION DISTINCT、UNION ALL 分别从 BIGINT 2 递减穿过零，到 −2 停止，核对完整五行及排序 |
 | 递归 CTE 的重复锚点与 NULL | [基础关系用例](../../scripts/pg_resident_relations.py) | UNION 合并重复的锚点和 NULL，UNION ALL 保留重复锚点及其下一轮生成的重复行；逐行断言顺序和次数 |
 | 递归 CTE 的显式 UNION DISTINCT | [基础关系用例](../../scripts/pg_resident_relations.py) | 显式写法分别核对重复及 NULL 锚点去重、空锚点返回零行，以及递归项首轮无输出时保留锚点行 |
 | 递归 CTE 的输出列描述 | [公开类型专项](../../scripts/pg_native_query_types.py) | UNION DISTINCT 和 UNION ALL 各检查零行及三行结果，均保留显式列别名 step_number 和 BIGINT OID |
