@@ -485,7 +485,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 双参数 LOG 的底数与真数 | [基础数值用例](../../scripts/pg_resident_values.py) | NUMERIC 签名逐项核对底数在 0 和 1 之间时的负结果、分数结果、真数为 1 时的零和两侧 NULL 传播 |
 | POWER / POW 的底数与指数边界 | [`check_basic_binary_numeric_types`](../../scripts/pg_resident_values.py) | NUMERIC 和 DOUBLE PRECISION 两种签名分别检查零、负数及小数指数，负底数的奇偶次幂和两侧 NULL 传播 |
 | ROUND、TRUNC、FLOOR、CEIL / CEILING 的定点与浮点签名 | [`check_basic_rounding`](../../scripts/pg_resident_values.py) | 正负半值区分 NUMERIC 定点舍入、REAL 与 DOUBLE PRECISION 的 ties-to-even、向零截断、向下及向上取整；检查单参数形式、别名，以及零、负数、NULL 和超过输入小数位的精度参数 |
-| EXTRACT 固定字段、DATE 的 date_part 别名 | [`check_basic_temporal_extract`](../../scripts/pg_resident_values.py)与[日期提取专项](../../scripts/test_pg_resident.py) | DATE 与 TIMESTAMP 日历字段、TIME 与 TIMESTAMP 时钟字段逐项比较，三种输入均检查 NULL；DATE 别名另有结果类型与动态字段拒绝断言 |
+| EXTRACT 固定字段、DATE 的 date_part 别名 | [`check_basic_temporal_extract`](../../scripts/pg_resident_values.py)与[日期提取专项](../../scripts/test_pg_resident.py) | DATE 与 TIMESTAMP 日历字段、TIME 与 TIMESTAMP 时钟字段逐项比较，三种输入均检查 NULL；DATE 别名的每个固定字段均核对结果列名、DOUBLE PRECISION OID 与 SELECT 行数，动态字段另有拒绝断言 |
 | DATE_PART 的 TIME 与 TIMESTAMP 输入边界 | [基础日期时间用例](../../scripts/pg_resident_values.py) | 两种输入的 pg_catalog.date_part 调用分别返回 0A000，随后使用 EXTRACT 从相同输入提取小时均返回 12 |
 | EXTRACT 的整数年份与小数 epoch 返回类型 | [基础日期时间用例](../../scripts/pg_resident_values.py) | DATE 年份断言 INTEGER OID，TIME 和 TIMESTAMP 的 0.125 秒 epoch 均断言 DOUBLE PRECISION OID；三种签名同时核对 NULL 输入的结果和 SELECT 2 完成标签 |
 | pg_catalog.extract 显式函数调用 | [基础时间提取用例](../../scripts/pg_resident_values.py) | 对 DATE、TIME 和 TIMESTAMP 分别显式调用函数，断言年份和含小数的秒数；三个签名均检查字段参数为 NULL 时返回 NULL，字段来自行表达式时返回 0A000 |
