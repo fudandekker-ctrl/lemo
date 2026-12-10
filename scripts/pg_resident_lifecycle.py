@@ -1273,15 +1273,22 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         query('RELEASE SAVEPOINT closed_cursor')
     query('COMMIT')
     empty_registry()
-    query('BEGIN READ ONLY')
+    cursor_peer = Client(sockets/'.s.PGSQL.55439')
     try:
+        query('BEGIN READ ONLY')
         query('DECLARE "QuotedCursor" CURSOR FOR SELECT user_id FROM business.orders WHERE user_id=1')
         query('DECLARE QuotedCursor CURSOR FOR SELECT user_id FROM business.orders WHERE user_id=2')
+        names_sql = "SELECT name FROM pg_catalog.pg_cursors WHERE name IN ('QuotedCursor','quotedcursor')"
+        assert sorted(query(names_sql)) == [['QuotedCursor'], ['quotedcursor']]
+        rows, errors, _, _ = cursor_peer.query(names_sql)
+        assert not errors and rows == [], (rows, errors)
         assert query('FETCH NEXT FROM "QuotedCursor"') == [['1']]
         query('CLOSE "QuotedCursor"')
+        assert query(names_sql) == [['quotedcursor']]
         assert query('FETCH NEXT FROM QuotedCursor') == [['2']]
         failed('FETCH NEXT FROM "QuotedCursor"', '34000')
     finally:
+        cursor_peer.close()
         query('ROLLBACK')
     empty_registry()
     query('BEGIN READ ONLY')
