@@ -1304,6 +1304,16 @@ def check_basic_binary_numeric_types(query):
                 assert rows[1][0] is not None and Decimal(rows[1][0]) == expected, (sql, rows, expected)
 
 
+        left = f"CAST(amount AS {kind})"
+        for right, expected in ((f"CAST(2 AS {kind})", Decimal(0)), (f"CAST(NULL AS {kind})", None)):
+            for expression in (f"MOD({left},{right})", f"{left}%{right}"):
+                sql = f"SELECT {expression} FROM orders WHERE user_id=2"
+                actual = query(sql)
+                assert len(actual) == 1 and len(actual[0]) == 1, (sql, actual)
+                value = actual[0][0]
+                assert (None if value is None else Decimal(value)) == expected, (sql, actual, expected)
+
+
 def check_basic_rounding(query):
     half = "CASE amount WHEN 1 THEN 2.5::NUMERIC(4,1) WHEN 2 THEN -2.5::NUMERIC(4,1) END"
     tenth = "CASE amount WHEN 1 THEN 2.25::NUMERIC(4,2) WHEN 2 THEN -2.25::NUMERIC(4,2) END"
