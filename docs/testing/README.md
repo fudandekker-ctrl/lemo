@@ -546,6 +546,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 六种 PG 数值类型之间的显式 CAST、DATE 与 TIMESTAMP 双向 CAST | [公开类型专项](../../scripts/pg_native_query_types.py) | 30 个非同类型数值转换逐一核对非空值、NULL 传播及 OID；另查两个日期转换和定点 typmod |
 | 整数 CAST 的扩宽边界 | [公开类型专项](../../scripts/pg_native_query_types.py) | SMALLINT 转 INTEGER 或 BIGINT、INTEGER 转 BIGINT 各检查源类型最小值、最大值、NULL 和目标类型 OID |
 | 整数 CAST 的缩窄边界 | [公开类型专项](../../scripts/pg_native_query_types.py) | INTEGER 转 SMALLINT、BIGINT 转 SMALLINT 或 INTEGER 各核对上下越界拒绝，再重绑最小值、最大值和 NULL，检查结果及目标类型 OID |
+| 小数 CAST 转整数的舍入 | [公开类型专项](../../scripts/pg_native_query_types.py) | NUMERIC、REAL、DOUBLE PRECISION 分别转 SMALLINT、INTEGER、BIGINT，逐一核对正负半整数两侧的舍入、NULL 和目标列 OID |
 | NUMERIC 参数转换到指定精度和小数位 | [公开类型专项](../../scripts/pg_native_query_types.py) | 正负两侧的舍入进位溢出均报错且无结果行；同一语句随后检查合法边界、正负半值、零、NULL 及 NUMERIC OID 和 typmod |
 | PREPARE 的非法 FLOAT 精度 | [公开类型专项](../../scripts/pg_native_query_types.py) | 精度 0 和 54 均返回 22023，且无结果行、列描述或完成标签；同一连接随后仍可用原名称定义并执行合法预备语句 |
 | PREPARE 的 FLOAT 和 FLOAT(p) | [公开类型专项](../../scripts/pg_native_query_types.py) | 无精度声明与精度 25、53 返回 DOUBLE PRECISION OID，精度 1、24 返回 REAL OID；各自绑定普通值和 NULL。依据 [PostgreSQL 17 浮点类型](https://www.postgresql.org/docs/17/datatype-numeric.html#DATATYPE-FLOAT) |

@@ -654,6 +654,21 @@ def run_types(*, client, db, file, literal, query):
         finally:
             query("DEALLOCATE narrowed_integer")
 
+    for source in ("NUMERIC(4,2)", "REAL", "DOUBLE PRECISION"):
+        for target, oid in (("SMALLINT", 21), ("INTEGER", 23), ("BIGINT", 20)):
+            value = (
+                "CASE user_id WHEN 1 THEN 1.49 WHEN 2 THEN 1.51 "
+                "WHEN 3 THEN -1.49 WHEN 4 THEN -1.51 END"
+            )
+            sql = (
+                f"SELECT CAST(CAST({value} AS {source}) AS {target}) "
+                "FROM business.orders WHERE user_id<5 ORDER BY user_id"
+            )
+            rows, errors, description, _ = client.query(sql)
+            assert not errors and rows == [[None], ["1"], ["2"], ["-1"], ["-2"]], (sql, rows, errors)
+            field = description.index(b"\0", 2) + 1
+            assert struct.unpack_from("!I", description, field + 6)[0] == oid, (sql, description)
+
     numeric_types = {
         "SMALLINT": 21,
         "INTEGER": 23,
