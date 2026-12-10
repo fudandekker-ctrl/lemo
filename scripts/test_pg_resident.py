@@ -2513,15 +2513,17 @@ print(json.dumps(result))
                 ('2::BIGINT,1::BIGINT', 20, []),
                 ('1,NULL::BIGINT', 20, []),
             ):
-                sql = f'SELECT * FROM pg_catalog.generate_series({controls}) WITH ORDINALITY'
-                desc = generator_check(sql, expected=expected)
-                assert desc and struct.unpack_from('!H', desc)[0] == 2, (sql, desc)
-                offset = 2
-                for expected_name, oid in ((b'generate_series', value_oid), (b'ordinality', 20)):
-                    end = desc.index(b'\0', offset)
-                    assert desc[offset:end] == expected_name, (sql, desc)
-                    assert struct.unpack_from('!I', desc, end + 7)[0] == oid, (sql, desc)
-                    offset = end + 19
+                function = f"pg_catalog.generate_series({controls})"
+                for source in (function, f"ROWS FROM({function})"):
+                    sql = f"SELECT * FROM {source} WITH ORDINALITY"
+                    desc = generator_check(sql, expected=expected)
+                    assert desc and struct.unpack_from('!H', desc)[0] == 2, (sql, desc)
+                    offset = 2
+                    for expected_name, oid in ((b'generate_series', value_oid), (b'ordinality', 20)):
+                        end = desc.index(b'\0', offset)
+                        assert desc[offset:end] == expected_name, (sql, desc)
+                        assert struct.unpack_from('!I', desc, end + 7)[0] == oid, (sql, desc)
+                        offset = end + 19
             for controls, expected in (
                 ('1::INTEGER,3::BIGINT', [(1, 1), (2, 2), (3, 3)]),
                 ('3::BIGINT,1::INTEGER,-2::INTEGER', [(3, 1), (1, 2)]),
