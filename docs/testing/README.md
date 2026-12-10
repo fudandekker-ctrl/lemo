@@ -643,6 +643,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | GROUP BY ALL 与 GROUP BY DISTINCT | [`check_basic_grouping_sets`](../../scripts/pg_resident_relations.py) | 对同一输入分别断言显式 ALL 保留重复分组集，DISTINCT 合并重复分组集；GROUPING 位图仍区分原始 NULL 和总计行 |
 | GROUP BY 和 HAVING 的聚合绑定错误 | [前端边界专项](../../scripts/test_pg_resident.py) | 直接嵌套聚合、用聚合作分组键、HAVING 引用未分组列均返回 42803；GROUP BY 列序号越界返回 42P10；同一连接随后可查询业务表 |
 | GROUP BY 的输出别名、列序号、表达式与同名来源列 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 对照分组和计数；同名时 GROUP BY 绑定来源列，ORDER BY 绑定输出表达式 |
+| 只分组与只用 HAVING 过滤全局聚合 | [基础关系用例](../../scripts/pg_resident_relations.py) | 无聚合表达式时重复值和重复 NULL 各保留一组；业务表未写 GROUP BY 时，HAVING 分别保留或过滤唯一的全局计数组 |
 | 多列 GROUP BY | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 核对两个键共同确定分组，覆盖普通重复键、单列为 NULL 和两列均为 NULL，逐组断言行数 |
 | HAVING 的三值条件 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 比较聚合结果时分别构造真、假与 NULL；对条件及其 NOT 形式断言保留的分组，NULL 组均被过滤 |
 | 无 FROM 的 COUNT(expr) 与 COUNT(DISTINCT expr) | [基础值用例](../../scripts/pg_resident_values.py) | 两种形式分别验证普通常量计为 1，显式类型的 NULL 计为 0 |

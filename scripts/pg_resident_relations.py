@@ -468,6 +468,21 @@ def check_basic_relations(query):
             [["1", "10", "2"], ["1", "20", "1"], ["1", None, "2"],
              ["2", "10", "1"], [None, "10", "1"], [None, None, "1"]],
         ),
+        (
+            "group_by_without_aggregate",
+            "SELECT x FROM (VALUES (1),(1),(NULL::INTEGER),(NULL)) v(x) GROUP BY x ORDER BY x",
+            [["1"], [None]],
+        ),
+        (
+            "having_without_group_by_keeps_group",
+            "SELECT COUNT(*) FROM orders WHERE user_id<3 HAVING COUNT(*)=3",
+            [["3"]],
+        ),
+        (
+            "having_without_group_by_filters_group",
+            "SELECT COUNT(*) FROM orders WHERE user_id<3 HAVING COUNT(*)>3",
+            [],
+        ),
         ("group_by_alias", "SELECT x%2 AS k,COUNT(*) FROM (VALUES (1),(1),(3),(2)) v(x) GROUP BY k ORDER BY k", [["0", "1"], ["1", "3"]]),
         ("group_by_ordinal", "SELECT x%2 AS k,COUNT(*) FROM (VALUES (1),(1),(3),(2)) v(x) GROUP BY 1 ORDER BY 1", [["0", "1"], ["1", "3"]]),
         ("group_by_expression", "SELECT x%2 AS k,COUNT(*) FROM (VALUES (1),(1),(3),(2)) v(x) GROUP BY x%2 ORDER BY k", [["0", "1"], ["1", "3"]]),
