@@ -614,6 +614,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | BIGINT 与 NUMERIC(38,6) 的精确比较 | [`check_exact_numeric_comparisons`](../../scripts/pg_resident_values.py) | 相邻大整数及仅小数末位不同的两个定点值分别检查小于、等号、NULL 安全不等和 DISTINCT 排序 |
 | !=、ISNULL 与 NOTNULL | [基础查询用例](../../scripts/pg_resident_values.py) | != 对相等、不等和 NULL 分别断言假、真和 NULL；ISNULL 与 NOTNULL 对可空表列检查互补的布尔结果。语义依据 [PostgreSQL 17 比较运算符](https://www.postgresql.org/docs/17/functions-comparison.html) |
 | 14 种公开标量的双空和单空比较 | [`check_typed_null_expressions`](../../scripts/pg_resident_values.py) | 同一类型逐行检查双空、左空、右空和两个相等非空值；核对等号、IS DISTINCT FROM 和 IS NOT DISTINCT FROM 的结果 |
+| COALESCE 的 14 种公开标量参数顺序 | [值语义专项](../../scripts/pg_resident_values.py) | 两个不同非空值分别交换参数顺序，断言返回第一个值；单侧 NULL 时返回非空值，两侧 NULL 时返回 NULL |
 | 14 种公开标量的 COALESCE 和 NULLIF | [`check_typed_null_expressions`](../../scripts/pg_resident_values.py) | 复用四组输入，分别核对首个非空值、相等时返回 NULL 以及空值处理；非空结果与直接投影比较 |
 | COALESCE 的公共类型与 NULLIF 的结果类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | 核对整数与浮点扩宽、大于 2⁵³ 的精确回退值、全 NULL 的 DATE 列及 NULLIF 相等和不相等结果的 SMALLINT OID |
 | 六种数值类型的同型及混合四则运算、DATE 加减整数天数 | [`check_basic_typed_arithmetic`](../../scripts/pg_resident_values.py) | 36 种有序操作数类型对分别检查四个结果列与 NULL 传播，包括整数除法的小数结果；日期检查前后一天 |
