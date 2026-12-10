@@ -407,6 +407,25 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         query('ROLLBACK')
     assert query(partition_setting) == original_partitions
     empty_registry()
+    try:
+        for end, expected in (('COMMIT', [['3']]), ('ROLLBACK', [['2']])):
+            query('SET SESSION lemo.query_partitions = 2')
+            query('BEGIN READ ONLY')
+            try:
+                query('SET SESSION lemo.query_partitions = 3')
+                assert query(partition_setting) == [['3']], end
+                query('SET LOCAL lemo.query_partitions = 4')
+                assert query(partition_setting) == [['4']], end
+                query(end)
+            except BaseException:
+                query('ROLLBACK')
+                raise
+            assert query(partition_setting) == expected, end
+    finally:
+        query('RESET lemo.query_partitions')
+    assert query(partition_setting) == original_partitions
+    assert query(count_orders) == [['1000']]
+    empty_registry()
     query('BEGIN READ ONLY')
     try:
         failed("PREPARE TRANSACTION 'lemo_basic_twophase'", '0A000')
