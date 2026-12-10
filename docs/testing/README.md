@@ -688,6 +688,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 多列集合运算的公共类型与输出名 | [公开类型专项](../../scripts/pg_native_query_types.py) | 九种写法逐列核对整数和浮点扩宽、首分支列名及列顺序，并核对结果行和完成计数，包含空差集 |
 | 集合运算的整数与定点公共类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | UNION、INTERSECT、EXCEPT 的默认、DISTINCT 和 ALL 写法均双向混合 BIGINT 和 NUMERIC(20,2)，核对大于 2⁵³ 的整数及相差 0.5 的小数在并集、空交集、差集中的结果和 NUMERIC OID |
 | 集合运算按结果列序号排序 | [基础关系用例](../../scripts/pg_resident_relations.py) | UNION、INTERSECT、EXCEPT 的默认、显式 DISTINCT 和 ALL 形式均检查 ORDER BY 1 DESC NULLS LAST，核对重复值和 NULL 的完整顺序 |
+| 集合运算按两个结果列序号排序 | [基础关系用例](../../scripts/pg_resident_relations.py) | 九种写法用 ORDER BY 1 DESC,2 DESC NULLS FIRST 逐项断言完整行序，覆盖首列并列、第二列含 NULL、重复行与空结果 |
 | 九种集合运算写法的 ORDER BY 绑定边界 | [公开类型专项](../../scripts/pg_native_query_types.py) | 末尾排序引用第二分支别名、越界序号或新表达式，分别返回 42703、42P10、0A000，且无结果行、列描述或完成标签 |
 | 九种集合运算写法的命令完成计数 | [公开类型专项](../../scripts/pg_native_query_types.py) | 核对 PostgreSQL 返回的 SELECT 行数与结果一致，包含零行；列数或类型绑定出错时不发送命令完成标签 |
 | 集合运算的列数和类型绑定错误 | [`check_basic_set_result_types`](../../scripts/pg_native_query_types.py) | 九种写法分别检查分支列数不一致返回 42601、BIGINT 与 BOOLEAN 不兼容返回 42804；核对无行、无列描述及同一连接恢复读取 |

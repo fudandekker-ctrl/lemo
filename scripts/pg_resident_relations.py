@@ -1147,6 +1147,10 @@ def check_basic_set_nulls(query):
         actual = query(sql)
         assert actual == expected, (sql, actual, expected)
 
+        ordinal_sql = f"{left_pairs} {operation} {right_pairs} ORDER BY 1 DESC,2 DESC NULLS FIRST"
+        ordinal_rows = query(ordinal_sql)
+        assert ordinal_rows == expected[::-1], (ordinal_sql, ordinal_rows, expected)
+
     empty = "SELECT x FROM (VALUES (0)) AS v(x) WHERE x<0"
     distinct = [None, "1", "2"]
     duplicates = [None, None, "1", "1", "2"]
