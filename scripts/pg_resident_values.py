@@ -2126,6 +2126,8 @@ def run_values(*, client, db, failed, literal, native_baseline, native_oracle, p
         "SUBSTRING(label,'你')",
         "SUBSTRING(label FROM '你')",
         "SUBSTRING(label SIMILAR '你%' ESCAPE '#')",
+        r"SUBSTRING((CASE WHEN id=1 THEN BYTEA '\x00ff' END) FROM 1)",
+        r"SUBSTRING((CASE WHEN id=1 THEN BYTEA '\x00ff' END) FROM 1 FOR 1)",
     ):
         sql = f"SELECT {expression} FROM business.items WHERE id=1"
         tags = []
