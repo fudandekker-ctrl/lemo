@@ -478,6 +478,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | ALTER TABLE ADD COLUMN 的 14 种类型声明 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 每次添加一列后核对 Iceberg 字段类型与可空性、旧行的 NULL 值和 PG 类型 OID；NUMERIC 另查 typmod |
 | ALTER TABLE ADD COLUMN 的带引号小写列名 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 用双引号添加和查询 note，核对 Iceberg 字段名、PG 列名与 OID、旧行中的 NULL；同一列也可用未加引号的名字读取 |
 | 受管 ALTER TABLE ADD COLUMN 的完成状态 | [表结构专项](../../scripts/metadata_schema_cases.py) | 实际加列和缺表时的 ALTER TABLE IF EXISTS 均返回 ALTER TABLE；重复列和不支持的列声明返回 SQLSTATE，无结果行、列描述或完成标签 |
+| 受管加列的约束与生成规则 | [表结构专项](../../scripts/metadata_schema_cases.py) | NOT NULL、DEFAULT、存储生成列、标识列、UNIQUE 和 CHECK 分别返回 0A000，无结果、列描述或完成标签；Iceberg 元数据未变，PG 目录无新增列 |
 | ALTER TABLE ADD COLUMN 的显式 NULL 与重复列名 | [表结构专项](../../scripts/metadata_schema_cases.py) | 显式 NULL 加列后旧行均为空；重复列返回 42701，不支持的列声明返回 0A000；核对每次失败后的 Iceberg 元数据和 PG 列定义 |
 | INSERT SELECT 的目标表别名 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | INSERT INTO 表名 AS target 返回 INSERT 0 1，通过后续 SQL 和独立 Iceberg 读者核对写入行 |
 | 受管 INSERT 的 RETURNING 与 ON CONFLICT | [内表写入专项](../../scripts/test_pg_internal.py) | RETURNING 星号、RETURNING 单列和 ON CONFLICT DO NOTHING 分别返回 0A000，无结果、列描述或完成标签，表版本和独立读取的数据保持原值 |
