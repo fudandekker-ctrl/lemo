@@ -190,8 +190,25 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         assert not errors and rows == [['2']], (rows, errors)
         rows, errors, _, _ = peer.query(setting)
         assert not errors and rows == [['7']], (rows, errors)
-        rows, errors, _, _ = peer.query('DISCARD ALL')
-        assert not rows and not errors, (rows, errors)
+        batch_bytes_setting = 'SHOW lemo.query_result_batch_bytes'
+        initial_batch_bytes, errors, _, _ = peer.query(batch_bytes_setting)
+        assert not errors, errors
+        batch_bytes = '256' if initial_batch_bytes != [['256']] else '512'
+        for statement, show, expected in (
+            (f'SET lemo.query_result_batch_rows={batch_rows}', batch_setting, [[batch_rows]]),
+            (f'SET lemo.query_result_batch_bytes={batch_bytes}', batch_bytes_setting, [[batch_bytes]]),
+        ):
+            rows, errors, _, _ = peer.query(statement)
+            assert not rows and not errors, (statement, errors)
+            rows, errors, _, _ = peer.query(show)
+            assert not errors and rows == expected, (show, rows, errors)
+        tags = []
+        rows, errors, description, _ = peer.query('DISCARD ALL', command_tags=tags)
+        assert not rows and not errors and description is None, (rows, errors, description)
+        assert tags == ['DISCARD ALL'], tags
+        for show, expected in ((batch_setting, initial_batch_rows), (batch_bytes_setting, initial_batch_bytes)):
+            rows, errors, _, _ = peer.query(show)
+            assert not errors and rows == expected, (show, rows, errors)
         rows, errors, _, _ = peer.query('EXECUTE session_lookup')
         assert not rows and [error['C'] for error in errors] == ['26000'], (rows, errors)
         rows, errors, _, _ = peer.query(setting)
