@@ -478,6 +478,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | LIMIT 与 OFFSET 参数重绑 | [值语义专项](../../scripts/pg_resident_values.py) | 同一预备语句重绑正常值、零、NULL 与到达末尾的偏移；负 OFFSET 返回 2201X，随后可继续使用原语句 |
 | LIMIT、OFFSET、FETCH FIRST / NEXT ONLY | [基础关系用例](../../scripts/pg_resident_relations.py) | 检查 LIMIT 的零、NULL、ALL 和超出行数，OFFSET 的零、NULL、等于与超过行数，以及 FETCH 的默认一行、零行和显式多行 |
 | 重名 PREPARE、DEALLOCATE ALL | [`check_basic_prepared_statement`](../../scripts/pg_resident_values.py) | 重名定义返回 42P05，原语句仍可执行；批量释放后两个语句均返回 26000，空会话重复释放成功 |
+| PREPARE、EXECUTE 与 DEALLOCATE 的命令完成状态 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | PREPARE 与 DEALLOCATE 返回各自命令标签，EXECUTE 对有结果和空结果分别返回 SELECT 1 与 SELECT 0 |
 | SQL 预备语句的连接隔离 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 两连接可各自定义同名语句并返回不同结果，一侧 DEALLOCATE 后只在该侧返回 26000 |
 | DISCARD PLANS 与 DISCARD ALL | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | DISCARD PLANS 后原预备语句仍可执行且保留会话分区数；DISCARD ALL 清除预备语句并恢复分区数，连接仍可直接查询业务表 |
 | RESET ALL | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 同时恢复分区数和结果批次行数，原预备语句仍可执行并返回预期结果 |
