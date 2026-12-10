@@ -731,6 +731,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 部分读取后的 CLOSE、COMMIT、ROLLBACK | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 十行结果只取首行，分别关闭游标、提交或回滚，确认无活动查询、游标返回 34000 且同一会话可继续读表 |
 | CREATE / REPLACE / DROP FUNCTION、可内联 SQL 标量函数 | [`native-sql-udf`](../../scripts/test_pg_resident.py) | 普通位置、默认和命名参数，STRICT 与 NULL 输入；替换定义后重用预备语句，删除后得到 42883 |
 | DROP VIEW RESTRICT、DROP VIEW CASCADE | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 存在依赖视图时 RESTRICT 返回 2BP01，依赖视图仍能读取业务行；CASCADE 后两个视图均返回 42P01 |
+| 带引号的视图名、列名与表别名 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 精确大小写的限定名读取业务行；分别省略列名、视图名、表别名的引号，断言 42703、42P01、42P01 |
 | ALTER VIEW SET SCHEMA | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 迁移后旧限定名返回 42P01，新限定名读取同一业务行，视图 OID 保持原值 |
 | ALTER VIEW RENAME COLUMN、ALTER VIEW RENAME TO | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 改列名后旧列返回 42703，改视图名后旧名称返回 42P01；每次通过新名称读取同一业务行 |
 | COMMENT ON VIEW、COMMENT ON COLUMN | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 分别读取业务视图与视图列的注释；初始均为 NULL，写入后返回各自文本，清除视图注释后保留列注释 |

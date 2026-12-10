@@ -415,6 +415,15 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             query('DROP SCHEMA view_move_fixture')
     finally:
         query('DROP VIEW IF EXISTS public.basic_orders_view, public.renamed_orders_view')
+    query('CREATE VIEW public."OrdersCaseFixture" ("OrderKey") AS '
+          'SELECT user_id FROM business.orders WHERE user_id=1')
+    try:
+        assert query('SELECT "V"."OrderKey" FROM public."OrdersCaseFixture" AS "V"') == [['1']]
+        failed('SELECT orderkey FROM public."OrdersCaseFixture"', '42703')
+        failed('SELECT "OrderKey" FROM public.OrdersCaseFixture', '42P01')
+        failed('SELECT v."OrderKey" FROM public."OrdersCaseFixture" AS "V"', '42P01')
+    finally:
+        query('DROP VIEW public."OrdersCaseFixture"')
     empty_registry()
     query('BEGIN');failed('SELECT user_id FROM business.orders','25006');query('ROLLBACK')
     query('BEGIN READ ONLY');assert query('SELECT COUNT(*) FROM business.orders')==[['1000']];query('COMMIT')
