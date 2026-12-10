@@ -565,7 +565,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 业务列显式 COLLATE 的准入边界 | [前端边界专项](../../scripts/test_pg_resident.py) | 投影表达式和 ORDER BY 键上的显式 COLLATE "C" 分别返回 0A000，随后同一连接可按默认 C 排序规则查询原列 |
 | C 排序规则下的文本顺序 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 默认 C locale 夹具中检查 ASCII 大小写和 Unicode 文本的排序 |
 | 客户端结果列名 | [原生查询专项](../../scripts/pg_native_query_core.py) | 逐列解析 PG RowDescription；核对大小写、内嵌引号、Unicode 和重复列名的位置及各自的值 |
-| 无表来源的六种集合运算 | [基础查询用例](../../scripts/pg_resident_values.py) | UNION、INTERSECT、EXCEPT 及各自 ALL 形式分别对照两侧常量相等和不等时的有序结果，检查去重、保留重复和零行 |
+| 无表来源的九种集合运算写法 | [基础查询用例](../../scripts/pg_resident_values.py) | UNION、INTERSECT、EXCEPT 的默认、显式 DISTINCT 和 ALL 形式分别对照两侧常量相等和不等时的有序结果，检查去重、保留重复和零行 |
 | 集合运算的 14 种公开标量输入 | [值语义专项](../../scripts/pg_resident_values.py) | 左侧的同值和 NULL 各两行，右侧各一行；逐类型核对 UNION、INTERSECT、EXCEPT 及各自 ALL 形式的行袋 |
 | 集合运算的 NULL 与重复行 | [`check_basic_set_nulls`](../../scripts/pg_resident_relations.py) | UNION、INTERSECT、EXCEPT 分别检查省略修饰词、显式 DISTINCT 和 ALL，共用固定输入核对 NULL 匹配及输出重复次数；NULL 匹配场景参考 [Spark 4.0.1 except.sql](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/resources/sql-tests/inputs/except.sql) |
 | 集合运算的空分支 | [`check_basic_set_nulls`](../../scripts/pg_resident_relations.py) | UNION、INTERSECT、EXCEPT 及各自显式的 DISTINCT 和 ALL 形态独立检查左空、右空、两侧都空；断言 NULL 和重复次数 |

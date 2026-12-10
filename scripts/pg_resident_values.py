@@ -1460,10 +1460,13 @@ def check_basic_select(query, root):
              f"SELECT 1 AS n {operation} SELECT {right} ORDER BY n", [[value] for value in expected])
             for operation, equal, different in (
                 ("UNION", ("1",), ("1", "2")),
+                ("UNION DISTINCT", ("1",), ("1", "2")),
                 ("UNION ALL", ("1", "1"), ("1", "2")),
                 ("INTERSECT", ("1",), ()),
+                ("INTERSECT DISTINCT", ("1",), ()),
                 ("INTERSECT ALL", ("1",), ()),
                 ("EXCEPT", (), ("1",)),
+                ("EXCEPT DISTINCT", (), ("1",)),
                 ("EXCEPT ALL", (), ("1",)),
             )
             for right, expected in ((1, equal), (2, different))
