@@ -1240,6 +1240,14 @@ def check_basic_non_numeric_aggregates(query, client):
         field_end = description.index(b"\0", 2)
         assert struct.unpack_from("!I", description, field_end + 7)[0] == 20, (sql, description)
 
+    for expression, expected in (
+        ("COUNT(ALL x)", "3"), ("SUM(ALL x)", "9"),
+        ("MIN(ALL x)", "2"), ("MAX(ALL x)", "5"),
+        ("BOOL_AND(ALL x>2)", "f"), ("BOOL_OR(ALL x>2)", "t"), ("EVERY(ALL x>2)", "f"),
+    ):
+        sql = f"SELECT {expression} OVER () FROM (VALUES (2),(2),(5),(NULL::INTEGER)) AS v(x)"
+        assert query(sql) == [[expected]] * 4, (sql, expected)
+
     for projection in ("COUNT(DISTINCT x)", "SUM(DISTINCT x)", "BOOL_AND(DISTINCT x>0)"):
         sql = f"SELECT {projection} OVER () FROM (VALUES (1),(1),(NULL::INTEGER)) AS v(x)"
         tags = []
