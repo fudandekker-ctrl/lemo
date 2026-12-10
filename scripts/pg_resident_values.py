@@ -2134,6 +2134,13 @@ def run_values(*, client, db, failed, literal, native_baseline, native_oracle, p
     check_typed_membership(query)
     check_typed_extrema(query)
     check_basic_text_functions(query, failed)
+    for codepoint in (-1, 0xD800, 0xDFFF, 0x110000):
+        sql = f"SELECT CHR((id+({codepoint - 1}))::INTEGER) FROM business.items WHERE id=1"
+        tags = []
+        rows, errors, _, _ = client.query(sql, command_tags=tags)
+        assert not rows and errors and not tags, (sql, rows, errors, tags)
+        assert "invalid utf8 codepoint" in errors[0]["M"].casefold(), (sql, errors)
+    assert query("SELECT CHR((id+64)::INTEGER) FROM business.items WHERE id=1") == [["A"]]
     for expression in (
         "SUBSTRING(label,'你')",
         "SUBSTRING(label FROM '你')",
