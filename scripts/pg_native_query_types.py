@@ -145,6 +145,14 @@ def check_basic_set_result_types(client):
 def run_types(*, client, db, file, literal, query):
     check_basic_bound_types(client, query)
     check_basic_set_result_types(client)
+    for expression in ("CAST(active AS TEXT)", "active::TEXT", "CAST(label AS BOOLEAN)", "label::BOOLEAN"):
+        sql = f"SELECT {expression} FROM business.items WHERE id=1"
+        tags = []
+        rows, errors, description, _ = client.query(sql, command_tags=tags)
+        assert [error["C"] for error in errors] == ["0A000"], (sql, errors)
+        assert not rows and description is None and not tags, (sql, rows, description, tags)
+    assert query("SELECT label='你好' FROM business.items WHERE id=1") == [["t"]]
+
     for expression, sqlstate in (
         ("CASE WHEN x=1 THEN x ELSE y END", "42804"),
         ("CASE x WHEN y THEN 1 ELSE 0 END", "42883"),
