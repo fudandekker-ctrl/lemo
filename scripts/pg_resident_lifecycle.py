@@ -847,8 +847,17 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     session_root=next((root/'master').glob('session-*'));before_dispatch=(root/'master'/'logs'/'scheduling.log').read_bytes()
     explain=query('EXPLAIN SELECT SUM(amount) AS total FROM business.orders');assert any('Lemo Portal' in row[0] for row in explain)
     empty_registry();assert (root/'master'/'logs'/'scheduling.log').read_bytes()==before_dispatch
-    analyzed=query('EXPLAIN ANALYZE SELECT COUNT(*) FROM business.orders')
-    assert any('Lemo Portal' in row[0] for row in analyzed) and any('Actual Rows' in row[0] for row in analyzed)
+    for select_sql, row_count in (
+        ('SELECT COUNT(*) FROM business.orders', 1),
+        ('SELECT user_id FROM business.orders WHERE user_id<2', 2),
+        ('SELECT user_id FROM business.orders WHERE user_id<0', 0),
+    ):
+        starts = engine_stats()['portal_starts']
+        analyzed = query('EXPLAIN ANALYZE ' + select_sql)
+        lines = [row[0].strip() for row in analyzed]
+        assert any('Lemo Portal' in line for line in lines), (select_sql, analyzed)
+        assert f'Actual Rows: {row_count}' in lines, (select_sql, analyzed)
+        assert engine_stats()['portal_starts'] == starts + 1, select_sql
     body = 'SELECT user_id FROM business.orders WHERE user_id<2'
     before = engine_stats()
     plan = json.loads(query('EXPLAIN (FORMAT JSON) ' + body)[0][0])[0]
