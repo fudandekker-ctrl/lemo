@@ -1317,22 +1317,29 @@ def check_basic_non_numeric_aggregates(query, client):
         sql = f"SELECT {expression} OVER () FROM (VALUES (2),(2),(5),(NULL::INTEGER)) AS v(x)"
         assert query(sql) == [[expected]] * 4, (sql, expected)
 
-    for function, expected in (
+    for function, unfiltered in (
         ("AVG", "3"), ("VAR_SAMP", "3"), ("VARIANCE", "3"), ("VAR_POP", "2"),
         ("STDDEV_SAMP", "1.732050807568877"), ("STDDEV", "1.732050807568877"),
         ("STDDEV_POP", "1.414213562373095"),
     ):
-        sql = (
-            f"SELECT {function}(ALL x) OVER () "
-            "FROM (VALUES (2::DOUBLE PRECISION),(2),(5),(NULL)) AS v(x)"
-        )
-        rows = query(sql)
-        assert len(rows) == 4, (sql, rows)
-        assert all(
-            len(row) == 1 and row[0] is not None
-            and abs(Decimal(row[0]) - Decimal(expected)) < Decimal("1e-12")
-            for row in rows
-        ), (sql, rows, expected)
+        for modifier, expected in (
+            ("", unfiltered),
+            (" FILTER (WHERE x<5)", "2" if function == "AVG" else "0"),
+        ):
+            sql = (
+                f"SELECT {function}(ALL x){modifier} OVER () "
+                "FROM (VALUES (2::DOUBLE PRECISION),(2),(5),(NULL)) AS v(x)"
+            )
+            rows, errors, description, _ = client.query(sql)
+            assert not errors and len(rows) == 4, (sql, rows, errors)
+            assert all(
+                len(row) == 1 and row[0] is not None
+                and abs(Decimal(row[0]) - Decimal(expected)) < Decimal("1e-12")
+                for row in rows
+            ), (sql, rows, expected)
+            assert struct.unpack_from("!H", description)[0] == 1, (sql, description)
+            end = description.index(b"\0", 2)
+            assert struct.unpack_from("!I", description, end + 7)[0] == 701, (sql, description)
 
     paired_source = (
         "(VALUES (2::DOUBLE PRECISION,5::DOUBLE PRECISION),(2,5),(5,8),(NULL,7),(3,NULL)) AS v(y,x)"
