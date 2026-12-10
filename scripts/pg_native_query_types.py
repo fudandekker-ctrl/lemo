@@ -669,6 +669,35 @@ def run_types(*, client, db, file, literal, query):
             field = description.index(b"\0", 2) + 1
             assert struct.unpack_from("!I", description, field + 6)[0] == oid, (sql, description)
 
+    for kind, literal, expected, oid in (
+        ("BOOLEAN", "FALSE", "f", 16),
+        ("TEXT", "'你好'", "你好", 25),
+        ("BYTEA", "'\\x00ff'", "\\x00ff", 17),
+        ("UUID", "'00112233-4455-6677-8899-aabbccddeeff'", "00112233-4455-6677-8899-aabbccddeeff", 2950),
+        ("DATE", "'2024-02-29'", "2024-02-29", 1082),
+        ("TIME", "'23:59:59.123456'", "23:59:59.123456", 1083),
+        ("TIMESTAMP", "'2024-02-29 12:34:56.123456'", "2024-02-29 12:34:56.123456", 1114),
+        ("TIMESTAMPTZ", "'2024-02-29 18:04:56.123456+05:30'", "2024-02-29 12:34:56.123456+00:00", 1184),
+    ):
+        query(
+            f"PREPARE identity_cast({kind}) AS SELECT CAST($1 AS {kind}) "
+            "FROM business.orders WHERE user_id=1"
+        )
+        try:
+            for argument, value in ((literal, expected), ("NULL", None)):
+                sql = f"EXECUTE identity_cast({argument})"
+                rows, errors, description, _ = client.query(sql)
+                assert not errors and len(rows) == 1 and len(rows[0]) == 1, (kind, sql, rows, errors)
+                actual = rows[0][0]
+                if oid == 1184 and value is not None:
+                    assert datetime.fromisoformat(actual) == datetime.fromisoformat(value), (kind, actual)
+                else:
+                    assert actual == value, (kind, sql, actual, value)
+                field = description.index(b"\0", 2) + 1
+                assert struct.unpack_from("!I", description, field + 6)[0] == oid, (kind, sql, description)
+        finally:
+            query("DEALLOCATE identity_cast")
+
     numeric_types = {
         "SMALLINT": 21,
         "INTEGER": 23,
