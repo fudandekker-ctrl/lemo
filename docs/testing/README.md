@@ -430,6 +430,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | BIGINT、REAL、NUMERIC 的 RANGE 偏移 | [`check_basic_window_frames`](../../scripts/pg_resident_windows.py) | 核对 NULL 并列组、恰好命中偏移边界及超出偏移的逐行计数，REAL 和 NUMERIC 使用小数偏移 |
 | TIME、TIMESTAMP、TIMESTAMPTZ 的 RANGE 时间间隔 | [`check_basic_bound_window_frames`](../../scripts/pg_resident_windows.py) | 一小时回看范围包含恰好一小时之前的行；覆盖跨日及两个时区偏移表示同一时刻的并列键 |
 | COUNT、SUM、AVG、MIN、MAX、BOOL_AND、BOOL_OR、EVERY 的聚合窗口及 FILTER | [`check_basic_window_aggregates`](../../scripts/pg_resident_windows.py) | 单函数、无分区键窗口，逐行断言含 NULL 输入上的结果 |
+| 无 FROM 的普通、布尔和统计聚合窗口 | [基础窗口用例](../../scripts/pg_resident_windows.py) | 隐含单行逐项核对数值、布尔、样本统计和 FILTER；WHERE FALSE 去除隐含行后，全部聚合窗口均返回零行 |
 | 聚合窗口的空帧 | [`check_basic_window_aggregates`](../../scripts/pg_resident_windows.py) | 排除单行帧的当前行后仍输出每个原始行，计数类返回零，其余数值、布尔和统计聚合返回 NULL |
 | 聚合窗口 FILTER 的三值谓词 | [`check_basic_window_aggregates`](../../scripts/pg_resident_windows.py) | 累计帧依次加入谓词为 NULL、假、真的行，逐行核对两个 COUNT、SUM、AVG、MIN、MAX 与三个布尔聚合 |
 | 统计聚合窗口、STDDEV / VARIANCE / EVERY 别名 | [窗口聚合](../../scripts/pg_resident_windows.py)与[普通聚合](../../scripts/pg_resident_values.py) | 标准差、方差、协方差、相关和回归的基础窗口结果；普通聚合别名对照原生函数并校验空输入 |

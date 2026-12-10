@@ -142,6 +142,28 @@ def check_basic_window_values(query, failed):
 
 
 def check_basic_window_aggregates(query):
+    for aggregate, expected in (
+        ("COUNT(*)", "1"), ("COUNT(NULL::INTEGER)", "0"),
+        ("SUM(7)", "7"), ("AVG(7)", "7"), ("MIN(7)", "7"), ("MAX(7)", "7"),
+        ("BOOL_AND(TRUE)", "t"), ("BOOL_OR(FALSE)", "f"), ("EVERY(TRUE)", "t"),
+        ("STDDEV_SAMP(2::DOUBLE PRECISION)", None), ("STDDEV_POP(2::DOUBLE PRECISION)", "0"),
+        ("VAR_SAMP(2::DOUBLE PRECISION)", None), ("VAR_POP(2::DOUBLE PRECISION)", "0"),
+        ("STDDEV(2::DOUBLE PRECISION)", None), ("VARIANCE(2::DOUBLE PRECISION)", None),
+        ("COVAR_SAMP(2::DOUBLE PRECISION,5::DOUBLE PRECISION)", None),
+        ("COVAR_POP(2::DOUBLE PRECISION,5::DOUBLE PRECISION)", "0"),
+        ("CORR(2::DOUBLE PRECISION,5::DOUBLE PRECISION)", "NaN"),
+        ("REGR_AVGX(2::DOUBLE PRECISION,5::DOUBLE PRECISION)", "5"),
+        ("REGR_AVGY(2::DOUBLE PRECISION,5::DOUBLE PRECISION)", "2"),
+        ("REGR_COUNT(2::DOUBLE PRECISION,5::DOUBLE PRECISION)", "1"),
+        ("COUNT(*) FILTER (WHERE TRUE)", "1"), ("COUNT(*) FILTER (WHERE FALSE)", "0"),
+        ("COUNT(*) FILTER (WHERE NULL::BOOLEAN)", "0"),
+    ):
+        sql = f"SELECT {aggregate} OVER ()"
+        actual = query(sql)
+        assert actual == [[expected]], (sql, actual, expected)
+        empty_sql = sql + " WHERE FALSE"
+        assert query(empty_sql) == [], empty_sql
+
     cases = [
         ("COUNT(*)", 3),
         ("COUNT(amount)", 2),
