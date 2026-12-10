@@ -375,6 +375,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 无 FROM 的 AVG、MIN、MAX 与 COUNT FILTER | [基础查询用例](../../scripts/pg_resident_values.py) | AVG、MIN、MAX 分别检查隐含单行与 WHERE FALSE 后返回 NULL；COUNT FILTER 对真、假与 NULL 分别断言 1、0、0 |
 | 全局聚合的空输入与全 NULL 参数 | [`check_basic_aggregates`](../../scripts/pg_resident_values.py) | 对每个已登记的聚合断言单行输出，区分 COUNT(*)、按值计数和返回 NULL 的聚合 |
 | 文本大小写、长度、字符编码、修剪、填充、查找、替换、拼接、截取、LIKE | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 用 Unicode 输入明确区分字符数和字节数，每个调用比较完整结果 |
+| 文本长度函数的空串与组合字符 | [基础文本用例](../../scripts/pg_resident_values.py) | 四种长度函数均检查空串为零，含组合重音及四字节字符的文本分别断言 5 个码点、13 字节和 104 位 |
 | ASCII、CHR 与四字节 Unicode 字符 | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 用汉字和补充平面字符核对码点与字符，另查空串、NULL 及字符数、字节数和位数 |
 | 文本函数的 NULL 输入、SUBSTRING 拼写及 STRPOS 边界 | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 对严格文本函数逐条检查 NULL，分别校验逗号和 FROM/FOR 截取语法，以及未找到和空搜索串的位置 |
 | STRPOS 与 REPLACE 的 Unicode 查找和替换 | [基础文本用例](../../scripts/pg_resident_values.py) | STRPOS 按字符返回首次匹配位置，检查跨四字节字符的搜索；REPLACE 检查多次匹配全部替换、删除四字节字符、空搜索串和参数 NULL 传播 |

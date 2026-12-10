@@ -359,6 +359,16 @@ def check_basic_text_functions(query):
         ("CHAR_LENGTH(label)", "2"),
         ("OCTET_LENGTH(label)", "6"),
         ("BIT_LENGTH(label)", "48"),
+        *(
+            (f"{function}(SUBSTRING(label,1,0))", "0")
+            for function in ("LENGTH", "CHAR_LENGTH", "OCTET_LENGTH", "BIT_LENGTH")
+        ),
+        *(
+            (f"{function}(label||'e'||CHR(769)||'😀')", expected)
+            for function, expected in (
+                ("LENGTH", "5"), ("CHAR_LENGTH", "5"), ("OCTET_LENGTH", "13"), ("BIT_LENGTH", "104"),
+            )
+        ),
         ("ASCII(label)", "20320"),
         ("ASCII('😀'||label)", "128512"),
         ("ASCII(SUBSTRING(label,1,0))", "0"),
