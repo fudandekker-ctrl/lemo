@@ -3566,6 +3566,11 @@ print(json.dumps(result))
                     'SELECT id,CASE WHEN id<3 THEN value ELSE NULL::'+typ+' END FROM '+relation+' ORDER BY id',
                     'SELECT id,value FROM '+relation+' WHERE id<3 ORDER BY value,id',
                 ]
+                if typ == 'time':
+                    queries.append(
+                        'SELECT EXTRACT(SECOND FROM value) FROM business.time_values '
+                        'WHERE id IN (1,2,4,5) ORDER BY id'
+                    )
                 for index,sql in enumerate(queries):
                     oracle=sql.replace(relation,name);width=len(db.execute(oracle).description)
                     rows=db.execute('SELECT '+','.join('CAST(c'+str(i)+' AS VARCHAR)' for i in range(width))+' FROM ('+oracle+') q('+','.join('c'+str(i) for i in range(width))+')').fetchall()
@@ -3643,6 +3648,8 @@ print(json.dumps(result))
                 'SELECT id,value,ROW_NUMBER() OVER (ORDER BY value NULLS FIRST,id) FROM business.timestamp_values ORDER BY id',
                 "SELECT id,COALESCE(value,'1970-01-01'::timestamp),CASE WHEN id<3 THEN value ELSE NULL::timestamp END FROM business.timestamp_values ORDER BY id",
                 "SELECT id FROM business.timestamp_values WHERE value='2000-02-29 12:34:56.123456'::timestamp ORDER BY id",
+                'SELECT EXTRACT(SECOND FROM value) FROM business.timestamp_values '
+                'WHERE id IN (0,1,2,4) ORDER BY id',
             ]
             evidence=[]
             for sql in queries:
