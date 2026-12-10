@@ -1,4 +1,7 @@
 """Nullable-column evolution through native metadata transactions and real PG/Workers."""
+from collections import Counter
+from datetime import date
+from decimal import Decimal
 import json
 import hashlib
 from http.client import HTTPConnection
@@ -381,10 +384,17 @@ def exercise(binary, metadata, endpoint, store, root, schema, env, service, star
         elif field.name == 'int_value': value = '7::integer'
         else: value = 'NULL::bigint'
         expressions.append(value)
-    query('INSERT INTO business.schema_orders SELECT ' + ','.join(expressions) + ' FROM business.input')
+    assert query('INSERT INTO business.schema_orders SELECT ' + ','.join(expressions) + ' FROM business.input') == []
+    assert client.tags == ['INSERT 0 3'], client.tags
     assert query('SELECT COUNT(*),COUNT(flag),COUNT(exact_value) FROM business.schema_orders') == [['9', '3', '3']]
     oracle_rows = StaticTable.from_metadata(head()).scan().to_arrow().to_pylist()
-    assert len(oracle_rows) == 9 and sum(row['flag'] is True for row in oracle_rows) == 3
+    added_columns = ('flag', 'day_value', 'exact_value', 'int_value', 'text_value')
+    actual = Counter(tuple(row[name] for name in added_columns) for row in oracle_rows)
+    expected = Counter({
+        (None, None, None, None, None): 6,
+        (True, date(2026, 11, 11), Decimal('12345678901234567890123456789012.123456'), 7, 'sql-written'): 3,
+    })
+    assert actual == expected, actual
     reads_drained()
     (root / 'schema-result.json').write_text(json.dumps({
         'status': 'passed', 'field_ids': True, 'historical_schema': True,
