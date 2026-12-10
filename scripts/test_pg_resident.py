@@ -3109,6 +3109,8 @@ print(json.dumps(result))
                 ('SELECT DISTINCT user_id FROM business.orders ORDER BY amount','42P10'),
                 ('SELECT DISTINCT user_id FROM business.orders ORDER BY user_id+1','42P10'),
                 ('SELECT DISTINCT ON (user_id) user_id,amount FROM business.orders ORDER BY amount,user_id','42P10'),
+                ('SELECT user_id FROM business.orders FETCH FIRST ROW WITH TIES','42601'),
+                ('SELECT user_id FROM business.orders OFFSET 1 ROW FETCH NEXT 1 ROW WITH TIES','42601'),
                 ('SELECT user_id FROM business.orders ORDER BY 2','42P10'),
                 ('SELECT user_id FROM business.orders GROUP BY 2','42P10'),
                 ('SELECT user_id AS result_key FROM business.orders WHERE result_key=1','42703'),
