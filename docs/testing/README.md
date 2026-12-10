@@ -892,6 +892,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 递归 CTE 的递减与跨零 | [基础关系用例](../../scripts/pg_resident_relations.py) | UNION、UNION DISTINCT、UNION ALL 分别从 BIGINT 2 递减穿过零，到 −2 停止，核对完整五行及排序 |
 | 递归 CTE 的双列输出 | [基础关系用例](../../scripts/pg_resident_relations.py) | UNION、UNION DISTINCT、UNION ALL 逐行核对步数与变化的可空载荷，并检查外层投影交换两列后的顺序 |
 | 递归 CTE 的重复锚点与 NULL | [基础关系用例](../../scripts/pg_resident_relations.py) | UNION 合并重复的锚点和 NULL，UNION ALL 保留重复锚点及其下一轮生成的重复行；逐行断言顺序和次数 |
+| 递归 CTE 的跨轮去重 | [基础关系用例](../../scripts/pg_resident_relations.py) | 从两个不同锚点递减，递归项重新生成已见值；UNION 和 UNION DISTINCT 各值只输出一次，UNION ALL 保留来自不同轮次的重复值 |
 | 递归 CTE 的显式 UNION DISTINCT | [基础关系用例](../../scripts/pg_resident_relations.py) | 显式写法分别核对重复及 NULL 锚点去重、空锚点返回零行，以及递归项首轮无输出时保留锚点行 |
 | 递归 CTE 的输出列描述 | [公开类型专项](../../scripts/pg_native_query_types.py) | UNION DISTINCT 和 UNION ALL 各检查零行及三行结果，均保留显式列别名 step_number 和 BIGINT OID |
 | CTE 的名称与列名绑定错误 | [`network-frontend-boundaries`](../../scripts/test_pg_resident.py) | 重名定义返回 42712，非递归前向引用返回 42P01，列别名超出列数返回 42P10，引用已被替换的旧列名返回 42703 |

@@ -466,6 +466,19 @@ def check_basic_relations(query):
         ),
         *(
             (
+                f"recursive_cte_cross_iteration_duplicates_{name}",
+                "WITH RECURSIVE r(n) AS (VALUES (1::BIGINT),(2::BIGINT) "
+                f"{union} SELECT n-1 FROM r WHERE n>0) SELECT n FROM r ORDER BY n",
+                expected,
+            )
+            for name, union, expected in (
+                ("distinct", "UNION", [["0"], ["1"], ["2"]]),
+                ("explicit_distinct", "UNION DISTINCT", [["0"], ["1"], ["2"]]),
+                ("all", "UNION ALL", [["0"], ["0"], ["1"], ["1"], ["2"]]),
+            )
+        ),
+        *(
+            (
                 f"recursive_cte_two_columns_{name}",
                 "WITH RECURSIVE r(step,payload) AS (VALUES (1::BIGINT,10::BIGINT) "
                 f"{union} SELECT step+1,CASE WHEN step=1 THEN payload+1 END FROM r WHERE step<3) "
