@@ -543,7 +543,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 数值字面量的进制、数字分隔与指数 | [公开类型专项](../../scripts/pg_native_query_types.py) | 在业务表单行查询中核对二、八、十六进制，十进制分隔符与超出 INTEGER 的整数，以及指数和省略前导零的小数，逐项检查文本和 OID。语法参考 [PostgreSQL REL_17_4 numerology.sql](https://github.com/postgres/postgres/blob/REL_17_4/src/test/regress/sql/numerology.sql) |
 | 14 种公开标量类型的类型化字面量 | [公开类型专项](../../scripts/pg_native_query_types.py) | 单行查询逐项断言字面量的 SQL 文本结果和协议 OID，包含微秒、跨日时区偏移、非 ASCII 文本与二进制零字节 |
 | CAST 和 :: 的 pg_catalog 限定类型名 | [公开类型专项](../../scripts/pg_native_query_types.py) | int2、int4、float4、float8 和 text 分别用两种转换写法核对普通值、NULL 传播及 PostgreSQL OID |
-| 六种 PG 数值类型之间的显式 CAST、DATE 与 TIMESTAMP 双向 CAST | [公开类型专项](../../scripts/pg_native_query_types.py) | 30 个非同类型数值转换逐一核对非空值、NULL 传播及 OID；另查两个日期转换和定点 typmod |
+| 六种 PG 数值类型之间的显式 CAST、DATE 与 TIMESTAMP 双向 CAST | [公开类型专项](../../scripts/pg_native_query_types.py) | 六种数值类型两两配对，36 个转换逐一核对非空值、NULL 传播及 OID，包含六个同类型 CAST；另查两个日期转换和定点 typmod |
 | 整数 CAST 的扩宽边界 | [公开类型专项](../../scripts/pg_native_query_types.py) | SMALLINT 转 INTEGER 或 BIGINT、INTEGER 转 BIGINT 各检查源类型最小值、最大值、NULL 和目标类型 OID |
 | 整数 CAST 的缩窄边界 | [公开类型专项](../../scripts/pg_native_query_types.py) | INTEGER 转 SMALLINT、BIGINT 转 SMALLINT 或 INTEGER 各核对上下越界拒绝，再重绑最小值、最大值和 NULL，检查结果及目标类型 OID |
 | 小数 CAST 转整数的舍入 | [公开类型专项](../../scripts/pg_native_query_types.py) | NUMERIC、REAL、DOUBLE PRECISION 分别转 SMALLINT、INTEGER、BIGINT，逐一核对正负半整数两侧的舍入、NULL 和目标列 OID |

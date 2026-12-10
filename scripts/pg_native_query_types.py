@@ -679,8 +679,6 @@ def run_types(*, client, db, file, literal, query):
     }
     for source_type in numeric_types:
         for target_type, oid in numeric_types.items():
-            if source_type == target_type:
-                continue
             sql = (f"SELECT CAST(CAST(amount AS {source_type}) AS {target_type}) "
                    "FROM business.orders WHERE user_id IN (0,2) ORDER BY user_id")
             rows, errors, description, _ = client.query(sql)
