@@ -657,6 +657,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | INTEGER/BIGINT generate_series、WITH ORDINALITY、SELECT 列表生成器 | [`native-generators`](../../scripts/test_pg_resident.py) | 分别校验步长、端点、NULL 输入、空结果和返回 OID；序号从 1 开始 |
 | INTEGER 与 BIGINT 的两参数及三参数 generate_series | [`native-generators`](../../scripts/test_pg_resident.py) | 每个签名检查固定结果与返回 OID；覆盖默认步长、正负步长及每个参数位置独立为 NULL 的空结果 |
 | 限定名 generate_series、默认序号列、生成器准入边界 | [`native-generators`](../../scripts/test_pg_resident.py) | 检查 `pg_catalog.generate_series` 的单行值及两个默认列名与 OID；NUMERIC 签名及 UNNEST 返回 0A000 |
+| WITH ORDINALITY 的零行结果描述 | [生成器专项](../../scripts/test_pg_resident.py) | INTEGER、BIGINT 反向空区间和 BIGINT NULL 参数均返回零行，仍保留默认值列和 ordinality 两列及各自 OID |
 | generate_series 的混合整数参数与部分列别名 | [`native-generators`](../../scripts/test_pg_resident.py) | 两参数和三参数调用分别混用 INTEGER 与 BIGINT，核对数值和序号都返回 BIGINT，仅重命名数值列时序号仍名为 ordinality |
 | generate_series 的预备语句重绑 | [`native-generators`](../../scripts/test_pg_resident.py) | INTEGER 与 BIGINT 的两参数和三参数签名均覆盖通用与自定义计划，核对数值与序号 OID、各参数位置的 NULL、等端点及反向空集；三参数另查负步长和零步长报错后的重绑，BIGINT 用超过 2⁵³ 的输入验证精度 |
 | SHOW、SET SESSION、SET LOCAL、RESET、SAVEPOINT、ROLLBACK TO、ROLLBACK、COMMIT | [resident PG 公共夹具](../../scripts/test_pg_resident.py) | 保存点和回滚恢复旧值；提交后恢复会话值，RESET 恢复初始值 |
