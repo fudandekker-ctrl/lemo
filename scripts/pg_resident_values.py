@@ -273,12 +273,20 @@ def check_typed_null_expressions(query, client):
         ("TIMESTAMPTZ", "2024-03-01 00:30:00+01", "2024-03-01 00:00:00+00"),
         ("UUID", "00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002"),
     ):
-        sql = (
-            f"SELECT COUNT(*),COUNT(x) FROM (VALUES ('{high}'::{kind}),"
-            f"('{low}'::{kind}),('{low}'::{kind}),(NULL),(NULL)) AS v(x) GROUP BY x ORDER BY x NULLS LAST"
-        )
+        lower = f"'{low}'::{kind}"
+        upper = f"'{high}'::{kind}"
+        source = f"(VALUES ({upper}),({lower}),({lower}),(NULL),(NULL)) AS v(x)"
+        sql = f"SELECT COUNT(*),COUNT(x) FROM {source} GROUP BY x ORDER BY x NULLS LAST"
         actual = query(sql)
         assert actual == [["2", "2"], ["1", "1"], ["2", "0"]], (sql, actual)
+
+        baseline = query(f"SELECT {lower},{upper}")
+        assert len(baseline) == 1 and len(baseline[0]) == 2, (kind, baseline)
+        low_value, high_value = baseline[0]
+        assert low_value is not None and high_value is not None and low_value != high_value, (kind, baseline)
+        distinct_sql = f"SELECT DISTINCT x FROM {source} ORDER BY x NULLS LAST"
+        distinct_rows = query(distinct_sql)
+        assert distinct_rows == [[low_value], [high_value], [None]], (distinct_sql, distinct_rows)
 
     for value in values:
         left = f"CASE WHEN user_id IN (1,3) THEN {value} END"
