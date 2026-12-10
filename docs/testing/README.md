@@ -628,6 +628,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | CASE 的分支顺序与 NULL | [`check_basic_conditionals`](../../scripts/pg_resident_values.py) | 简单和搜索式 CASE 分别检查首次命中、NULL 比较或条件、命中后返回 NULL 及省略 ELSE |
 | BIGINT 转 VARCHAR 与 CHARACTER VARYING 的准入边界 | [公开类型专项](../../scripts/pg_native_query_types.py) | 两种声明均返回 0A000，且无结果行、列描述或完成标签；同一连接随后能把原列转换为 TEXT |
 | CAST AS 与 :: 的表列转换 | [公开类型专项](../../scripts/pg_native_query_types.py) | 同一 BIGINT 列分别转换为 SMALLINT、INTEGER、REAL、DOUBLE PRECISION 与 TEXT，两种写法均核对普通值、NULL 和返回 OID |
+| CASE 返回 14 种公开标量类型 | [值语义专项](../../scripts/pg_resident_values.py) | 简单和搜索式 CASE 分别检查命中时返回各类型的值，以及省略 ELSE 或显式 ELSE NULL 时未命中返回 NULL |
 | CASE 的公共结果类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | 未选中的分支仍参与整数、浮点和定点数定型；缺省 ELSE 返回 NULL 时保留 DATE OID |
 | BETWEEN SYMMETRIC 的单侧 NULL 边界 | [值语义专项](../../scripts/pg_resident_values.py) | 分别将第一或第二个边界设为 NULL，检查 SYMMETRIC 及其 NOT 形式在相等、不同和 NULL 输入上均返回 NULL |
 | BETWEEN 的 ASYMMETRIC、SYMMETRIC 与 NULL 边界 | [`check_basic_conditionals`](../../scripts/pg_resident_values.py) | 检查相等边界、反向边界、任一边界为空及双空边界，包含 NOT BETWEEN 的三值结果 |

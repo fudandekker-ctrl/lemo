@@ -235,6 +235,13 @@ def check_typed_null_expressions(query):
         baseline = query(f"SELECT {value} FROM orders WHERE user_id=1")
         assert len(baseline) == 1 and baseline[0][0] is not None, (value, baseline)
         non_null = baseline[0][0]
+        for expression in (
+            f"CASE user_id WHEN 1 THEN {value} END",
+            f"CASE WHEN user_id=1 THEN {value} ELSE NULL END",
+        ):
+            sql = f"SELECT {expression} FROM orders WHERE user_id<3 ORDER BY user_id"
+            actual = query(sql)
+            assert actual == [[None], [non_null], [None]], (sql, actual)
         for expression, expected in (
             ("COALESCE(a,b)", [None, non_null, non_null, non_null]),
             ("NULLIF(a,b)", [None, non_null, None, None]),
