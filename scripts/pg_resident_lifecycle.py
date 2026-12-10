@@ -1247,12 +1247,15 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         finally:
             query('ROLLBACK')
         empty_registry()
+    partial_cursor_catalog = "SELECT name FROM pg_catalog.pg_cursors WHERE name='partial_cursor'"
     for finish in ('CLOSE partial_cursor', 'COMMIT', 'ROLLBACK'):
         query('BEGIN READ ONLY')
         query('DECLARE partial_cursor NO SCROLL CURSOR FOR '
               'SELECT user_id FROM business.orders WHERE user_id<10 ORDER BY user_id')
         assert query('FETCH NEXT FROM partial_cursor') == [['0']], finish
+        assert query(partial_cursor_catalog) == [['partial_cursor']], finish
         query(finish)
+        assert query(partial_cursor_catalog) == [], finish
         if finish.startswith('CLOSE '):
             query('COMMIT')
         empty_registry()
