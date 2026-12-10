@@ -44,6 +44,21 @@ def check_basic_window_ranking(query):
     assert query(sql) == [[None], [None], [None], [None]], sql
 
 
+    nullable_source = "(VALUES (1,NULL::INTEGER),(2,10),(3,NULL),(4,20),(5,20)) AS v(id,k)"
+    for function, expected in (
+        ("RANK", [1, 3, 1, 4, 4]),
+        ("DENSE_RANK", [1, 2, 1, 3, 3]),
+        ("PERCENT_RANK", [0, Decimal("0.5"), 0, Decimal("0.75"), Decimal("0.75")]),
+        ("CUME_DIST", [Decimal("0.4"), Decimal("0.6"), Decimal("0.4"), 1, 1]),
+    ):
+        sql = f"SELECT {function}() OVER (ORDER BY k NULLS FIRST) FROM {nullable_source} ORDER BY id"
+        actual = query(sql)
+        assert len(actual) == len(expected) and all(len(row) == 1 and row[0] is not None for row in actual), (
+            sql, actual,
+        )
+        assert [Decimal(value) for (value,) in actual] == expected, (sql, actual, expected)
+
+
 def check_basic_window_values(query, failed):
     frame = "ORDER BY user_id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING"
     moving = "ORDER BY user_id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING"
