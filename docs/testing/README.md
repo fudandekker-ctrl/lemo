@@ -536,6 +536,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | INSERT SELECT 写入受管表的 SMALLINT 映射列、浮点、二进制、时间与 UUID | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 普通值和类型化 NULL 各写入一行；通过 SQL 和独立 Iceberg 读者核对字节、微秒、时区瞬间与 UUID |
 | INSERT SELECT 的零行输入与 NOT NULL 约束 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 空表和已有数据的表分别检查零行输入返回 INSERT 0 0，表内容与元数据位置保持原值；另查后续正常写入的行数，以及向非空键写 NULL 时的拒绝 |
 | 受管 UPDATE、DELETE | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | 更新或删除指定键并断言命令影响行数，通过独立读者核对数据；零匹配时快照位置保持原值 |
+| 受管 DELETE 面向命中行的三种整数类型 | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | BIGINT、SMALLINT 和 INTEGER 字面量分别命中实际行，检查 DELETE 完成计数并用独立读者核对只删除目标键 |
 | 受管 UPDATE 的相同值与显式 NULL 赋值 | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | BIGINT 谓词字面量命中相同值时仍计入影响行数；SMALLINT 谓词字面量命中后写入 NULL，由 SQL 和独立读者核对 |
 | 受管 UPDATE 与 DELETE 被拒绝时的客户端返回 | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | 不支持的 SQL 形态返回 0A000，无结果行、列描述或完成标签；事务中拒绝写入时返回 25006，亦无完成标签，数据与快照均保持原值 |
 | 受管 UPDATE 的拒绝条件 | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | 省略 WHERE、带 RETURNING、修改谓词列、使用依赖行的表达式或同时赋值两列均返回 0A000；逐条检查快照位置和数据 |

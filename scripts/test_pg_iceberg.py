@@ -2438,6 +2438,15 @@ def main():
             assert client.tags == ['DELETE ' + str(deleted)], client.tags
             expected = Counter({row: count for row, count in expected.items() if row[0] != 2})
             assert oracle() == expected
+            for key, key_type in ((9001, 'SMALLINT'), (9002, 'INTEGER')):
+                assert all(existing_key != key for existing_key, _ in expected), key
+                query(f'INSERT INTO business.orders SELECT {key}::BIGINT,amount '
+                      'FROM business.orders WHERE user_id=1')
+                assert client.tags == [f'INSERT 0 {updated}'], client.tags
+                assert oracle() == expected + Counter({(key, None): updated}), (key, key_type)
+                query(f'DELETE FROM business.orders WHERE user_id={key}::{key_type}')
+                assert client.tags == [f'DELETE {updated}'], client.tags
+                assert oracle() == expected, (key, key_type)
             unchanged = location()
             query('DELETE FROM business.orders WHERE user_id=2::SMALLINT')
             assert client.tags == ['DELETE 0'] and location() == unchanged and oracle() == expected
