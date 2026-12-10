@@ -570,6 +570,13 @@ def check_basic_text_functions(query, failed):
         ("RIGHT(label,-1)", "好"),
         ("LEFT(label,0)", ""),
         ("RIGHT(label,20)", "你好"),
+        ("RIGHT(label,0)", ""),
+        ("LEFT(label,20)", "你好"),
+        *(
+            (f"{function}({value},{count})", "")
+            for function in ("LEFT", "RIGHT")
+            for value, count in (("label", -2), ("label", -3), ("SUBSTRING(label,1,0)", 1))
+        ),
         ("LPAD(label,3)", " 你好"),
         ("LPAD(label,3,'x')", "x你好"),
         ("RPAD(label,3)", "你好 "),
