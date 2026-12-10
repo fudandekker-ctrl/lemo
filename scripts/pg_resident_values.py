@@ -860,9 +860,14 @@ def check_statistical_aggregate_modifiers(native_oracle):
         ("VAR_SAMP", "x"), ("VAR_POP", "x"),
         ("COVAR_SAMP", "x,y"), ("COVAR_POP", "x,y"), ("CORR", "x,y"),
         ("REGR_AVGX", "x,y"), ("REGR_AVGY", "x,y"), ("REGR_COUNT", "x,y"),
-        ("BOOL_AND", "x>1"), ("BOOL_OR", "x>1"),
     ]
     for name, arguments in functions:
+        native_oracle(
+            f"SELECT {name}(ALL {arguments}) AS result{source}",
+            reference=f"SELECT {name}({arguments}) AS result{source}",
+            floating_tolerance=1e-12,
+        )
+    for name, arguments in (*functions, ("BOOL_AND", "x>1"), ("BOOL_OR", "x>1")):
         for expression in (f"{name}(DISTINCT {arguments})", f"{name}({arguments}) FILTER (WHERE y<5)"):
             native_oracle(f"SELECT {expression} AS result{source}", floating_tolerance=1e-12)
     for alias, canonical in (("STDDEV", "STDDEV_SAMP"), ("VARIANCE", "VAR_SAMP")):
