@@ -112,9 +112,14 @@ def check_basic_typed_arithmetic(query, client):
         positive, negative, zero = map(Decimal, rows[1])
         assert positive == Decimal("Infinity") and negative == Decimal("-Infinity") and zero.is_nan(), (sql, rows)
 
-    for operator, expected in (("+", "2026-10-24"), ("-", "2026-10-22")):
+    for expression, expected in (
+        ("day + {count}", "2026-10-24"),
+        ("{count} + day", "2026-10-24"),
+        ("day - {count}", "2026-10-22"),
+    ):
         for count in ("id", "CAST(id AS SMALLINT)"):
-            sql = f"SELECT day {operator} {count} FROM business.items WHERE id=1"
+            projection = expression.format(count=count)
+            sql = f"SELECT {projection} FROM business.items WHERE id=1"
             actual, errors, description, _ = client.query(sql)
             assert not errors and actual == [[expected]] and description, (sql, actual, errors)
             field = description.index(b'\0', 2) + 1
