@@ -1020,6 +1020,17 @@ def check_basic_relations(query):
         sql = f'{tied_source} {clause}'
         actual = query(sql)
         assert actual == [[value] for value in expected], (sql, actual, expected)
+    descending_source = "SELECT x FROM (VALUES (1),(2),(2),(3),(NULL::INTEGER),(NULL)) AS v(x)"
+    for ordering, page, expected in (
+        ("DESC NULLS FIRST", "FETCH FIRST ROW WITH TIES", [None, None]),
+        ("DESC NULLS LAST", "FETCH FIRST 2 ROWS WITH TIES", ["3", "2", "2"]),
+        ("DESC NULLS LAST", "OFFSET 4 ROWS FETCH NEXT ROW WITH TIES", [None, None]),
+        ("DESC NULLS LAST", "OFFSET 5 ROWS FETCH NEXT ROW WITH TIES", [None]),
+    ):
+        sql = f"{descending_source} ORDER BY x {ordering} {page}"
+        actual = query(sql)
+        assert actual == [[value] for value in expected], (sql, actual, expected)
+
     rhs = '(SELECT amount FROM orders WHERE user_id<2)'
     for operator, expected in (
         ('= ANY', [None, 't', None]),
