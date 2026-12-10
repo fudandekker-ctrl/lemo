@@ -1953,13 +1953,17 @@ def check_basic_temporal_extract(query, failed):
             expression = f"CASE WHEN amount IS NOT NULL THEN {kind} '{day}{suffix}' END"
             check("QUARTER", expression, quarter, "FROM orders WHERE user_id=1")
 
-    for literal, calendar_year, iso_year, week in (
-        ("DATE '2018-12-31'", "2018", "2019", "1"),
-        ("TIMESTAMP '2021-01-01 00:00:00'", "2021", "2020", "53"),
-    ):
-        expression = f"CASE WHEN amount IS NOT NULL THEN {literal} END"
-        for field, expected in (("YEAR", calendar_year), ("ISOYEAR", iso_year), ("WEEK", week)):
-            check(field, expression, expected, "FROM orders WHERE user_id=1")
+    for kind, suffix in (("DATE", ""), ("TIMESTAMP", " 00:00:00")):
+        for day, calendar_year, iso_year, week in (
+            ("2018-12-30", "2018", "2018", "52"),
+            ("2018-12-31", "2018", "2019", "1"),
+            ("2021-01-01", "2021", "2020", "53"),
+            ("2021-01-03", "2021", "2020", "53"),
+            ("2021-01-04", "2021", "2021", "1"),
+        ):
+            expression = f"CASE WHEN amount IS NOT NULL THEN {kind} '{day}{suffix}' END"
+            for field, expected in (("YEAR", calendar_year), ("ISOYEAR", iso_year), ("WEEK", week)):
+                check(field, expression, expected, "FROM orders WHERE user_id=1")
     for field, literal, expected in (
         ("DOW", "DATE '2024-03-03'", "0"),
         ("ISODOW", "DATE '2024-03-03'", "7"),
