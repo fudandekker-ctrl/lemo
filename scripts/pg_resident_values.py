@@ -1248,6 +1248,23 @@ def check_basic_non_numeric_aggregates(query, client):
         sql = f"SELECT {expression} OVER () FROM (VALUES (2),(2),(5),(NULL::INTEGER)) AS v(x)"
         assert query(sql) == [[expected]] * 4, (sql, expected)
 
+    for function, expected in (
+        ("AVG", "3"), ("VAR_SAMP", "3"), ("VARIANCE", "3"), ("VAR_POP", "2"),
+        ("STDDEV_SAMP", "1.732050807568877"), ("STDDEV", "1.732050807568877"),
+        ("STDDEV_POP", "1.414213562373095"),
+    ):
+        sql = (
+            f"SELECT {function}(ALL x) OVER () "
+            "FROM (VALUES (2::DOUBLE PRECISION),(2),(5),(NULL)) AS v(x)"
+        )
+        rows = query(sql)
+        assert len(rows) == 4, (sql, rows)
+        assert all(
+            len(row) == 1 and row[0] is not None
+            and abs(Decimal(row[0]) - Decimal(expected)) < Decimal("1e-12")
+            for row in rows
+        ), (sql, rows, expected)
+
     for projection in ("COUNT(DISTINCT x)", "SUM(DISTINCT x)", "BOOL_AND(DISTINCT x>0)"):
         sql = f"SELECT {projection} OVER () FROM (VALUES (1),(1),(NULL::INTEGER)) AS v(x)"
         tags = []
