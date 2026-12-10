@@ -692,6 +692,8 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         assert query(count_orders) == [['1000']], statement
         empty_registry()
     for statement in (
+        'COMMIT AND CHAIN',
+        'ROLLBACK AND CHAIN',
         'SAVEPOINT outside_transaction',
         'RELEASE SAVEPOINT outside_transaction',
         'ROLLBACK TO SAVEPOINT outside_transaction',
