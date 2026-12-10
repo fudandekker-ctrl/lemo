@@ -484,6 +484,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | EXTRACT 的 TIMESTAMPTZ 输入边界 | [时间类型专项](../../scripts/test_pg_resident.py) | 对带时区时间戳列提取 EPOCH 返回 0A000，同一会话随后仍可读取原时间戳 |
 | EXTRACT 的 DECADE、CENTURY、MILLENNIUM | [基础时间提取用例](../../scripts/pg_resident_values.py) | DATE 和 TIMESTAMP 分别检查 1999 年末、2000 年初与 2001 年初，断言十年、世纪和千年各自在对应年份切换 |
 | EXTRACT 的 ISO 跨年与小数秒边界 | [`check_basic_temporal_extract`](../../scripts/pg_resident_values.py) | 核对公历年与 ISO 周年不同的两端、纪元前一微秒的 EPOCH、TIME 与 TIMESTAMP 在午夜前的 SECOND、毫秒与微秒字段，以及午夜的秒字段归零 |
+| EXTRACT(JULIAN FROM …) | [基础日期时间用例](../../scripts/pg_resident_values.py) | DATE 核对两个整数儒略日，TIMESTAMP 核对跨日和日内时间的 0.75、0.5 小数部分 |
 | DATE 的 EXTRACT EPOCH | [基础日期用例](../../scripts/pg_resident_values.py) | 纪元前一天、纪元当天和纪元后一天分别断言 −86400、0 和 86400 秒 |
 | DATE、TIME、TIMESTAMP 的 EXTRACT EPOCH 空值传播 | [基础日期用例](../../scripts/pg_resident_values.py) | 三种输入分别由业务行生成类型化 NULL，并断言各自返回一行 NULL |
 | EXTRACT 的星期编号、闰年与午夜 | [`check_basic_temporal_extract`](../../scripts/pg_resident_values.py) | 星期日的 DOW 和 ISODOW 分别为 0 和 7；对照 1900 年和 2000 年 3 月 1 日的 DOY，检查午夜 TIME 的 EPOCH 为 0 |
