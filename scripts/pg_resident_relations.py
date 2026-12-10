@@ -598,6 +598,10 @@ def check_basic_set_nulls(query):
         actual = query(sql)
         assert actual == [[value] for value in expected], (sql, actual, expected)
 
+        ordinal_sql = f"{left} {operation} {right} ORDER BY 1 DESC NULLS LAST"
+        ordinal_rows = query(ordinal_sql)
+        assert ordinal_rows == [[value] for value in reversed(expected)], (ordinal_sql, ordinal_rows, expected)
+
     left_pairs = "SELECT * FROM (VALUES (1,10),(1,10),(1,10),(1,20),(2,NULL::INTEGER)) l(a,b)"
     right_pairs = "SELECT * FROM (VALUES (1,10),(1,10),(1,30),(2,NULL::INTEGER)) r(a,b)"
     for operation, expected in (
