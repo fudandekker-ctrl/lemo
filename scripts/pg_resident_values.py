@@ -246,6 +246,11 @@ def check_typed_null_expressions(query):
         baseline = query(f"SELECT {value} FROM orders WHERE user_id=1")
         assert len(baseline) == 1 and baseline[0][0] is not None, (value, baseline)
         non_null = baseline[0][0]
+        distinct_sql = f"SELECT DISTINCT a FROM {source}"
+        distinct_rows = query(distinct_sql)
+        assert Counter(map(tuple, distinct_rows)) == Counter([(None,), (non_null,)]), (
+            distinct_sql, distinct_rows,
+        )
         for expression in (
             f"CASE user_id WHEN 1 THEN {value} END",
             f"CASE WHEN user_id=1 THEN {value} ELSE NULL END",
