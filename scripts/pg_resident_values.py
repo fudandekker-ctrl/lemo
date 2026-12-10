@@ -1745,6 +1745,11 @@ def check_basic_temporal_extract(query, failed):
     ):
         check(field, "day", expected, "FROM business.items WHERE id=1")
 
+    for value in ("TIME '12:00:00'", "TIMESTAMP '2024-02-29 12:00:00'"):
+        expression = f"CASE WHEN amount IS NOT NULL THEN {value} END"
+        failed(f"SELECT pg_catalog.date_part('hour', {expression}) FROM orders WHERE user_id=1", "0A000")
+        check("HOUR", expression, "12", "FROM orders WHERE user_id=1")
+
     for value in ("INTERVAL '1 hour'", "TIME WITH TIME ZONE '12:00:00+02'"):
         expression = f"CASE WHEN amount IS NOT NULL THEN {value} END"
         failed(f"SELECT EXTRACT(HOUR FROM {expression}) FROM orders WHERE user_id=1", "0A000")
