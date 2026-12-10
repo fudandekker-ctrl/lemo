@@ -963,7 +963,7 @@ def check_basic_rounding(query):
         assert query(sql) == [[None], [None]], sql
 
 
-def check_basic_temporal_extract(query):
+def check_basic_temporal_extract(query, failed):
     def check(field, expression, expected, source):
         sql = f"SELECT EXTRACT({field} FROM {expression}) AS result {source}"
         actual = query(sql)
@@ -1007,6 +1007,12 @@ def check_basic_temporal_extract(query):
         null_field_sql = f"SELECT pg_catalog.extract(NULL::TEXT, {expression}) FROM orders WHERE user_id=1"
         actual = query(null_field_sql)
         assert actual == [[None]], (null_field_sql, actual)
+
+        dynamic_field_sql = (
+            f"SELECT pg_catalog.extract(CASE WHEN amount IS NOT NULL THEN '{field}' ELSE NULL END, "
+            f"{literal}) FROM orders WHERE user_id=1"
+        )
+        failed(dynamic_field_sql, "0A000")
 
     for value in ("DATE '2024-02-29'", "TIME '12:00:00'", "TIMESTAMP '2024-02-29 12:00:00'"):
         field = "YEAR" if value.startswith("DATE") else "SECOND"
@@ -1165,7 +1171,7 @@ def run_values(*, client, db, failed, literal, native_baseline, native_oracle, p
     check_basic_statistical_sample_sizes(query)
     check_basic_typed_aggregates(client)
     check_basic_non_numeric_aggregates(query)
-    check_basic_temporal_extract(query)
+    check_basic_temporal_extract(query, failed)
     check_basic_prepared_statement(query, failed)
     for sql in [
         "SELECT id,LOWER(CONCAT('AbCÉ',label)) AS x FROM business.items WHERE id<3 ORDER BY id",
