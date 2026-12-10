@@ -533,6 +533,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | JOIN ON TRUE、FALSE、NULL | [`check_basic_non_equi_joins`](../../scripts/pg_resident_relations.py) | 四种连接分别断言 TRUE 返回完整笛卡尔积；FALSE 和 NULL 均无匹配，外连接按保留侧补 NULL |
 | FROM 逗号连接与 CROSS JOIN | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 两种写法分别核对完整笛卡尔积，逗号连接另查 WHERE 等值筛选后的匹配行 |
 | 等值连接的重复匹配 | [`check_null_join_keys`](../../scripts/pg_resident_relations.py) | INNER、LEFT、RIGHT、FULL 分别断言同一键在两侧各出现两次时产生四条匹配，并核对各侧未匹配行 |
+| JOIN USING 的合并键与两侧限定键 | [基础关系用例](../../scripts/pg_resident_relations.py) | INNER、LEFT、RIGHT、FULL 各自同时投影 USING 别名的合并键及两侧限定键；外连接的缺失侧为 NULL，合并键保留对应行的键值 |
 | 多列 USING 与同名列合并 | [基础关系用例](../../scripts/pg_resident_relations.py)与 [`join-using`](../../scripts/test_pg_resident.py) | 两键都相等才匹配，星号按 USING 列表顺序展开；专项覆盖四种连接及 RowDescription，并检查缺失、重复和歧义键名的 SQLSTATE |
 | INNER、LEFT、RIGHT、FULL JOIN 的 NULL 键 | [`check_null_join_keys`](../../scripts/pg_resident_relations.py) | 普通等号只匹配非空键，外连接按保留侧补 NULL；IS NOT DISTINCT FROM 还匹配两个 NULL 键，核对完整行袋 |
 | 非等值 INNER / LEFT / RIGHT / FULL JOIN、相关 EXISTS / NOT EXISTS | [`check_basic_non_equi_joins`](../../scripts/pg_resident_relations.py) | 单个小于谓词，断言唯一匹配及各保留侧的补 NULL 结果 |

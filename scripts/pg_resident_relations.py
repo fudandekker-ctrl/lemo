@@ -380,6 +380,21 @@ def check_basic_relations(query):
             [["1", "10", None], ["2", "20", "200"], ["3", None, "300"]],
         ),
         ("full_join_using", "SELECT * FROM (VALUES (1,10),(2,20)) a(x,left_value) FULL JOIN (VALUES (2,200),(3,300)) b(x,right_value) USING (x) ORDER BY x", [["1", "10", None], ["2", "20", "200"], ["3", None, "300"]]),
+        *(
+            (
+                f"qualified_using_{kind.lower()}",
+                "SELECT merged.x AS merged_key,a.x AS left_key,b.x AS right_key "
+                f"FROM (VALUES (1),(2)) a(x) {kind} JOIN (VALUES (2),(3)) b(x) "
+                "USING (x) AS merged ORDER BY merged_key",
+                expected,
+            )
+            for kind, expected in (
+                ("INNER", [["2", "2", "2"]]),
+                ("LEFT", [["1", "1", None], ["2", "2", "2"]]),
+                ("RIGHT", [["2", "2", "2"], ["3", None, "3"]]),
+                ("FULL", [["1", "1", None], ["2", "2", "2"], ["3", None, "3"]]),
+            )
+        ),
         ("join_using_alias", "SELECT merged.x FROM (VALUES (1),(2)) a(x) JOIN (VALUES (2),(3)) b(x) USING (x) AS merged", [["2"]]),
         ("join_empty_right", "SELECT a.user_id,b.amount FROM orders a LEFT JOIN orders b ON a.user_id=b.user_id AND b.user_id<0 WHERE a.user_id=1", [["1", None]]),
         ("join_null_safe_key", "SELECT a.user_id,b.user_id AS other_id FROM orders a JOIN orders b ON a.amount IS NOT DISTINCT FROM b.amount WHERE a.user_id=0 AND b.user_id=7", [["0", "7"]]),
