@@ -521,6 +521,14 @@ def check_typed_membership(query):
                 expected = [[None], [match], [None if with_null else miss]]
                 assert actual == expected, (sql, actual, expected)
 
+        empty = f"(SELECT x FROM (VALUES ({candidate})) AS candidates(x) WHERE FALSE)"
+        for operator, expected in (
+            ("IN", "f"), ("NOT IN", "t"), ("= ANY", "f"), ("= SOME", "f"), ("<> ALL", "t"),
+        ):
+            sql = f"SELECT ({value}) {operator} {empty} FROM orders WHERE user_id<3 ORDER BY user_id"
+            actual = query(sql)
+            assert actual == [[expected]] * 3, (sql, actual, expected)
+
 
 def check_typed_extrema(query, client):
     for low, high in (
