@@ -720,6 +720,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 子查询投影列数 | [前端边界专项](../../scripts/test_pg_resident.py)与[基础查询用例](../../scripts/pg_resident_values.py) | 标量子查询及标量 IN、ANY、ALL 拒绝两列出参并返回 42601；两列 EXISTS 可执行，并按结果有行或零行分别返回真或假 |
 | 标量子查询的零行、一行与两行 | [基础关系用例](../../scripts/pg_resident_relations.py)与 [`physical-runtime-boundaries`](../../scripts/test_pg_resident.py) | 零行和一行 NULL 均产生一个 NULL；一行普通值原样返回；两行即使均为 NULL 也报基数错误，返回 XX000、零结果行，随后同一连接恢复读取 |
 | WHERE 比较标量子查询 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 普通等号匹配单行值，子查询无结果时过滤所有行；IS NOT DISTINCT FROM 匹配子查询返回的单行 NULL |
+| WHERE 中标量子查询的 IS NULL 与 IS NOT NULL | [基础关系用例](../../scripts/pg_resident_relations.py) | 零行、单行 NULL 和单行普通值分别检查两种空值谓词，固定断言外层业务行是否保留 |
 | 相关标量子查询的未匹配外层行 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 同一查询核对匹配普通值、匹配 NULL 与无匹配三种结果，断言三条外层行均保留 |
 | 相关标量子查询中的 SUM | [基础关系用例](../../scripts/pg_resident_relations.py) | 逐行核对普通值、全 NULL 和无匹配输入，无匹配时保留外层行并返回 NULL |
 | 相关标量子查询中的 AVG | [基础关系用例](../../scripts/pg_resident_relations.py) | DOUBLE PRECISION 输入分别检查单个普通值、全 NULL 和无匹配时的平均值，同时核对外层行 |

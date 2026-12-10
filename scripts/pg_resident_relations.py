@@ -397,6 +397,20 @@ def check_basic_relations(query):
         ("scalar_subquery", "SELECT (SELECT amount FROM orders WHERE user_id=1) AS x", [["1"]]),
         ("scalar_subquery_empty", "SELECT (SELECT amount FROM orders WHERE user_id<0) AS x", [[None]]),
         ("scalar_subquery_one_null", "SELECT (SELECT amount FROM orders WHERE user_id=0) AS x", [[None]]),
+        *(
+            (
+                f"where_scalar_subquery_{label}_{null_test.lower().replace(' ', '_')}",
+                "SELECT user_id FROM orders WHERE user_id=1 AND "
+                f"(SELECT amount FROM orders WHERE {predicate}) IS {null_test}",
+                [["1"]] if retained else [],
+            )
+            for label, predicate, is_null in (
+                ("zero_rows", "user_id<0", True),
+                ("one_null", "user_id=0", True),
+                ("one_value", "user_id=1", False),
+            )
+            for null_test, retained in (("NULL", is_null), ("NOT NULL", not is_null))
+        ),
         (
             "where_scalar_subquery_value",
             "SELECT user_id FROM orders WHERE user_id<3 "
