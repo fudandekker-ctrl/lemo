@@ -382,6 +382,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | COVAR_SAMP、COVAR_POP、CORR、REGR_AVGX、REGR_AVGY、REGR_COUNT | [`check_basic_aggregates`](../../scripts/pg_resident_values.py) | 双参数结果与公开类型，输入含 NULL |
 | 双参数统计聚合的参数顺序 | [值语义专项](../../scripts/pg_resident_values.py) | 在含单侧 NULL 的输入上分别交换六个聚合的两个参数；回归横纵分量均值随之交换，协方差、相关系数和配对计数保持一致 |
 | 负相关输入的协方差与相关系数 | [值语义专项](../../scripts/pg_resident_values.py) | 对两组反向变化的数值逐项断言样本协方差为 -4、总体协方差为 -2、相关系数为 -1 |
+| 零相关输入的协方差与相关系数 | [值语义专项](../../scripts/pg_resident_values.py) | 两个输入列都有方差，逐项断言样本协方差、总体协方差和相关系数均为零 |
 | PostgreSQL 入口未开放的回归聚合 | [值语义专项](../../scripts/pg_resident_values.py) | REGR_SLOPE、REGR_INTERCEPT、REGR_R2、REGR_SXX、REGR_SYY、REGR_SXY 分别返回 0A000，无行、列描述和完成标签；同一连接仍可查询 |
 | 无 FROM 的单参数和双参数统计聚合 | [基础查询用例](../../scripts/pg_resident_values.py) | 十二种签名各检查隐含单样本与零样本，区分样本统计的 NULL、总体统计的零、单样本 CORR 的 NaN，以及回归输出与计数 |
 | 统计聚合的有效样本数 | [`check_basic_statistical_sample_sizes`](../../scripts/pg_resident_values.py) | 双参数统计分别检查零、一和两对有效样本，排除任意一列为 NULL 的值对；单样本区分样本聚合的 NULL、总体聚合的零与 CORR 的 NaN |
