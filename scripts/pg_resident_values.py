@@ -1247,6 +1247,16 @@ def check_basic_non_numeric_aggregates(query, client):
         sql = f"SELECT {expression} FROM {byte_values}"
         assert query(sql) == [[expected]], (sql, expected)
 
+    uuid_values = (
+        "(VALUES (UUID 'abcdef00-0000-0000-0000-000000000001'),"
+        "(UUID '{ABCDEF00-0000-0000-0000-000000000001}'),"
+        "(UUID 'abcdef00000000000000000000000001'),"
+        "(UUID 'abcdef00-0000-0000-0000-000000000002'),(NULL)) AS v(x)"
+    )
+    for expression, expected in (("COUNT(x)", "4"), ("COUNT(DISTINCT x)", "2")):
+        sql = f"SELECT {expression} FROM {uuid_values}"
+        assert query(sql) == [[expected]], (sql, expected)
+
     for source, conjunction, disjunction in (
         ("(VALUES (TRUE),(NULL)) AS v(x)", "t", "t"),
         ("(VALUES (FALSE),(NULL)) AS v(x)", "f", "f"),
