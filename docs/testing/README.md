@@ -984,7 +984,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | DROP SCHEMA 的默认行为、RESTRICT 和 CASCADE | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 非空 schema 的 RESTRICT 返回 2BP01 并保留 schema 和视图；CASCADE 删除两者，视图引用返回 42P01，视图所引用的业务表仍可读取 |
 | 多目标 DROP SCHEMA | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 一条语句删除两个空模式；先指定现有模式再指定缺失模式，不带 IF EXISTS 时返回 3F000 且前者保留原 OID；IF EXISTS 同时指定缺失和存在的模式也成功，逐个核对目录记录均为空 |
 | ALTER VIEW SET SCHEMA | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 迁移后旧限定名返回 42P01，新限定名读取同一业务行，视图 OID 保持原值 |
-| ALTER VIEW RENAME COLUMN、ALTER VIEW RENAME TO | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 改列名后旧列返回 42703，改视图名后旧名称返回 42P01；每次通过新名称读取同一业务行 |
+| ALTER VIEW RENAME COLUMN、ALTER VIEW RENAME TO | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 改列名后旧列返回 42703，改视图名后旧名称返回 42P01；每次通过新名称读取同一业务行并核对视图 OID，改列名后列注释仍可读取 |
 | COMMENT ON VIEW、COMMENT ON COLUMN | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 分别读取业务视图与视图列的注释；初始均为 NULL，写入后返回各自文本，清除视图注释后保留列注释 |
 | CREATE VIEW、CREATE OR REPLACE VIEW 与 DROP VIEW | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 业务表视图通过显式视图列名查询；替换定义后返回新的匹配行，删除视图后查询返回 42P01 |
 | CREATE OR REPLACE VIEW 的对象标识与列名约束 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 兼容替换更新结果并保留视图 OID 和列注释；替换时尝试改列名返回 42P16，原结果和 OID 保留 |
