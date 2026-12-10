@@ -417,13 +417,14 @@ def run_types(*, client, db, file, literal, query):
             assert struct.unpack_from("!i", description, field + 12)[0] == (38 << 16) + 10, (sql, description)
 
     value = "CASE user_id WHEN 1 THEN 2.5::NUMERIC(4,1) WHEN 2 THEN -2.5::NUMERIC(4,1) END"
-    for expression in (f"CAST({value} AS NUMERIC(12))", f"({value})::NUMERIC(12)"):
-        sql = f"SELECT {expression} FROM business.orders WHERE user_id<3 ORDER BY user_id"
-        rows, errors, description, _ = client.query(sql)
-        assert not errors and rows == [[None], ["3"], ["-3"]], (sql, rows, errors)
-        field = description.index(b'\0', 2) + 1
-        assert struct.unpack_from("!I", description, field + 6)[0] == 1700, (sql, description)
-        assert struct.unpack_from("!i", description, field + 12)[0] == (12 << 16) + 4, (sql, description)
+    for declaration in ("NUMERIC(12)", "DECIMAL(12,0)", "DEC(12,0)"):
+        for expression in (f"CAST({value} AS {declaration})", f"({value})::{declaration}"):
+            sql = f"SELECT {expression} FROM business.orders WHERE user_id<3 ORDER BY user_id"
+            rows, errors, description, _ = client.query(sql)
+            assert not errors and rows == [[None], ["3"], ["-3"]], (sql, rows, errors)
+            field = description.index(b'\0', 2) + 1
+            assert struct.unpack_from("!I", description, field + 6)[0] == 1700, (sql, description)
+            assert struct.unpack_from("!i", description, field + 12)[0] == (12 << 16) + 4, (sql, description)
 
     narrow_decimal = (
         "SELECT CAST(CASE user_id WHEN 1 THEN 2.255::NUMERIC(5,3) "
