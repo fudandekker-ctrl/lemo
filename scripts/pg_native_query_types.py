@@ -211,6 +211,18 @@ def check_basic_set_result_types(client):
 def run_types(*, client, db, file, literal, query):
     check_basic_bound_types(client, query)
     check_basic_set_result_types(client)
+    for limit in (2, 0):
+        suffix = f" ORDER BY id LIMIT {limit}"
+        select_sql = "SELECT * FROM business.items" + suffix
+        expected, errors, expected_description, _ = client.query(select_sql)
+        assert not errors and len(expected) == limit and expected_description, (select_sql, expected, errors)
+
+        sql = "TABLE business.items" + suffix
+        tags = []
+        rows, errors, description, _ = client.query(sql, command_tags=tags)
+        assert not errors and rows == expected, (sql, rows, errors, expected)
+        assert description == expected_description, (sql, description, expected_description)
+        assert tags == [f"SELECT {limit}"], (sql, tags)
     for literal, target in (
         ("'1.25'::TEXT", "NUMERIC(10,2)"),
         ("'1.25'::TEXT", "REAL"),
