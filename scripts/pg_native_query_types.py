@@ -145,6 +145,20 @@ def check_basic_set_result_types(client):
 def run_types(*, client, db, file, literal, query):
     check_basic_bound_types(client, query)
     check_basic_set_result_types(client)
+    for expression, sqlstate in (
+        ("CASE WHEN x=1 THEN x ELSE y END", "42804"),
+        ("CASE x WHEN y THEN 1 ELSE 0 END", "42883"),
+        ("COALESCE(x,y)", "42804"),
+        ("GREATEST(x,y)", "42804"),
+        ("LEAST(x,y)", "42804"),
+        ("NULLIF(x,y)", "42883"),
+    ):
+        sql = f"SELECT {expression} FROM (VALUES (1,TRUE)) AS v(x,y)"
+        tags = []
+        rows, errors, description, _ = client.query(sql, command_tags=tags)
+        assert [error["C"] for error in errors] == [sqlstate], (sql, errors)
+        assert not rows and description is None and not tags, (sql, rows, description, tags)
+
     for narrow, wide, narrow_oid, wide_oid in (
         ("SMALLINT", "INTEGER", 21, 23), ("SMALLINT", "BIGINT", 21, 20), ("INTEGER", "BIGINT", 23, 20),
     ):
