@@ -1275,6 +1275,10 @@ def check_basic_binary_numeric_types(query):
         for function, kind in product(("POWER", "POW"), ("NUMERIC", "DOUBLE PRECISION"))
         for base, exponent, expected in (
             ("amount", "0", 1),
+            ("amount", "1", 2),
+            ("amount-amount", "0", 1),
+            ("amount-amount", "2", 0),
+            ("amount-amount", "0.5", 0),
             ("amount", "-2", Decimal("0.25")),
             ("-amount", "3", -8),
             ("-amount", "2", 4),
