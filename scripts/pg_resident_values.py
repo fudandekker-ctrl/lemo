@@ -925,22 +925,28 @@ def check_basic_typed_aggregates(client):
                 offset = end + 19
 
 
-def check_basic_non_numeric_aggregates(query):
-    for kind, low, high in (
-        ("TEXT", "a", "b"),
-        ("DATE", "2024-02-29", "2024-03-01"),
-        ("TIME", "12:00:00.000001", "12:00:00.000002"),
-        ("TIMESTAMP", "2024-02-29 00:00:00.000001", "2024-03-01 00:00:00.000002"),
-        ("TIMESTAMPTZ", "2024-02-29 00:00:00.000001+00:00", "2024-03-01 00:00:00.000002+00:00"),
+def check_basic_non_numeric_aggregates(query, client):
+    for kind, oid, low, high in (
+        ("TEXT", 25, "a", "b"),
+        ("DATE", 1082, "2024-02-29", "2024-03-01"),
+        ("TIME", 1083, "12:00:00.000001", "12:00:00.000002"),
+        ("TIMESTAMP", 1114, "2024-02-29 00:00:00.000001", "2024-03-01 00:00:00.000002"),
+        ("TIMESTAMPTZ", 1184, "2024-02-29 00:00:00.000001+00:00", "2024-03-01 00:00:00.000002+00:00"),
     ):
-        for function, expected in (("MIN", low), ("MAX", high)):
-            sql = f"SELECT {function}(x) FROM (VALUES ('{high}'::{kind}),('{low}'::{kind}),(NULL)) AS v(x)"
-            actual = query(sql)
-            if kind == "TIMESTAMPTZ":
-                assert len(actual) == 1 and len(actual[0]) == 1, (sql, actual)
-                assert datetime.fromisoformat(actual[0][0]) == datetime.fromisoformat(expected), (sql, actual)
-            else:
-                assert actual == [[expected]], (sql, actual, expected)
+        source = f"(VALUES ('{high}'::{kind}),('{low}'::{kind}),(NULL)) AS v(x)"
+        for function, non_null in (("MIN", low), ("MAX", high)):
+            for predicate, expected in (("", non_null), (" WHERE x IS NULL", None), (" WHERE FALSE", None)):
+                sql = f"SELECT {function}(x) FROM {source}{predicate}"
+                actual, errors, description, _ = client.query(sql)
+                assert not errors and description, (sql, errors)
+                assert struct.unpack_from("!H", description)[0] == 1, (sql, description)
+                end = description.index(b"\0", 2)
+                assert struct.unpack_from("!I", description, end + 7)[0] == oid, (sql, description)
+                if kind == "TIMESTAMPTZ" and expected is not None:
+                    assert len(actual) == 1 and len(actual[0]) == 1, (sql, actual)
+                    assert datetime.fromisoformat(actual[0][0]) == datetime.fromisoformat(expected), (sql, actual)
+                else:
+                    assert actual == [[expected]], (sql, actual, expected)
     for first, second in (
         ("TRUE", "FALSE"),
         ("'\\x00'::BYTEA", "'\\x01'::BYTEA"),
@@ -1574,7 +1580,7 @@ def run_values(*, client, db, failed, literal, native_baseline, native_oracle, p
     check_statistical_aggregate_modifiers(native_oracle)
     check_basic_statistical_sample_sizes(query)
     check_basic_typed_aggregates(client)
-    check_basic_non_numeric_aggregates(query)
+    check_basic_non_numeric_aggregates(query, client)
     check_basic_temporal_extract(query, failed)
     check_basic_prepared_statement(query, failed)
     for sql in [
