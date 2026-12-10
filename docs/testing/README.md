@@ -764,7 +764,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | WHERE 的六种普通比较 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 各自核对小于、等于、大于比较值的行；所有普通比较均过滤 NULL 左值 |
 | WHERE 的列表 IN 与 NOT IN | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 分别检查普通列表、含重复值和 NULL 的列表及只有 NULL 的列表，核对每种谓词保留的行 |
 | WHERE 的 LIKE 与 NOT LIKE | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 对多字节文本分别检查单字符通配、ESCAPE 后的字面百分号及 NULL 行过滤 |
-| WHERE 的常量数组 = ANY 与 <> ALL | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 分别断言普通数组、含 NULL 数组及空数组的筛选结果；空数组的 <> ALL 保留 NULL 左值 |
+| WHERE 的常量数组 = ANY、= SOME 与 <> ALL | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 分别断言普通数组、含 NULL 数组及空数组的筛选结果；空数组的 <> ALL 保留 NULL 左值 |
 | WHERE / HAVING 的别名作用域与分组排序绑定错误 | [`network-frontend-boundaries`](../../scripts/test_pg_resident.py) | 同名时 WHERE 和 HAVING 使用来源列；仅输出别名返回 42703，排序别名歧义返回 42702，越界分组序号返回 42P10 |
 | GROUP BY () 与空输入上的 HAVING | [`check_basic_grouping_sets`](../../scripts/pg_resident_relations.py) | 检查普通输入的总计、空输入的零计数和 NULL 求和、普通键分组的零行，以及 HAVING 保留或过滤空输入总计 |
 | 未带序号的多函数 ROWS FROM 与多目标生成器 | [生成器专项](../../scripts/test_pg_resident.py) | 两种多函数形式分别返回 0A000，均无结果、列描述或完成标签；同一连接随后仍可执行单函数 ROWS FROM |

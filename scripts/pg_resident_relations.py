@@ -67,6 +67,9 @@ def check_basic_relations(query):
         ("x = ANY (ARRAY[1,NULL]::INTEGER[])", [["2"]]),
         ("x <> ALL (ARRAY[1,NULL]::INTEGER[])", []),
         ("x = ANY (ARRAY[]::INTEGER[])", []),
+        ("x = SOME (ARRAY[1,3]::INTEGER[])", [["2"], ["4"]]),
+        ("x = SOME (ARRAY[1,NULL]::INTEGER[])", [["2"]]),
+        ("x = SOME (ARRAY[]::INTEGER[])", []),
         ("x <> ALL (ARRAY[]::INTEGER[])", [["1"], ["2"], ["3"], ["4"], ["5"], ["6"]]),
     ):
         sql = f"{range_rows} WHERE {predicate} ORDER BY id"
