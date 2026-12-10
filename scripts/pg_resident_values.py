@@ -991,7 +991,9 @@ def check_basic_typed_aggregates(client):
 
 
         frame = "OVER (ORDER BY user_id ROWS UNBOUNDED PRECEDING)"
-        window_projection = ", ".join(f"{name}(v) {frame}" for name in ("SUM", "AVG", "MIN", "MAX"))
+        window_projection = ", ".join(
+            f"{expression} {frame}" for expression in ("COUNT(*)", "COUNT(v)", "SUM(v)", "AVG(v)", "MIN(v)", "MAX(v)")
+        )
         sql = (
             f"SELECT {window_projection} FROM "
             f"(SELECT user_id,CAST(amount AS {kind}) AS v FROM orders WHERE user_id<3) AS typed_input "
@@ -1000,8 +1002,12 @@ def check_basic_typed_aggregates(client):
         rows, errors, description, _ = client.query(sql)
         assert not errors and description, (sql, errors)
         values = [[None if value is None else Decimal(value) for value in row] for row in rows]
-        assert values == [[None] * 4, [1, 1, 1, 1], [3, Decimal("1.5"), 1, 2]], (sql, rows)
-        window_oids = (sum_oid, 701, input_oid, input_oid)
+        assert values == [
+            [1, 0, None, None, None, None],
+            [2, 1, 1, 1, 1, 1],
+            [3, 2, 3, Decimal("1.5"), 1, 2],
+        ], (sql, rows)
+        window_oids = (20, 20, sum_oid, 701, input_oid, input_oid)
         assert struct.unpack_from("!H", description)[0] == len(window_oids), (sql, description)
         offset = 2
         for oid in window_oids:
