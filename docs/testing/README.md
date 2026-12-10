@@ -370,6 +370,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | COVAR_SAMP、COVAR_POP、CORR、REGR_AVGX、REGR_AVGY、REGR_COUNT | [`check_basic_aggregates`](../../scripts/pg_resident_values.py) | 双参数结果与公开类型，输入含 NULL |
 | 统计聚合的有效样本数 | [`check_basic_statistical_sample_sizes`](../../scripts/pg_resident_values.py) | 双参数统计分别检查零、一和两对有效样本，排除任意一列为 NULL 的值对；单样本区分样本聚合的 NULL、总体聚合的零与 CORR 的 NaN |
 | BOOL_AND、BOOL_OR、EVERY | [`check_basic_non_numeric_aggregates`](../../scripts/pg_resident_values.py) | 每个签名单独检查真值加 NULL、假值加 NULL、真假混合、全 NULL 和零行输入 |
+| 无 FROM 的 BOOL_AND、BOOL_OR、EVERY | [基础查询用例](../../scripts/pg_resident_values.py) | 三个签名分别核对隐含单行的 TRUE、FALSE、NULL，以及 WHERE FALSE 产生零行后聚合返回 NULL |
 | 无 FROM 的 AVG、MIN、MAX 与 COUNT FILTER | [基础查询用例](../../scripts/pg_resident_values.py) | AVG、MIN、MAX 分别检查隐含单行与 WHERE FALSE 后返回 NULL；COUNT FILTER 对真、假与 NULL 分别断言 1、0、0 |
 | 全局聚合的空输入与全 NULL 参数 | [`check_basic_aggregates`](../../scripts/pg_resident_values.py) | 对每个已登记的聚合断言单行输出，区分 COUNT(*)、按值计数和返回 NULL 的聚合 |
 | 文本大小写、长度、字符编码、修剪、填充、查找、替换、拼接、截取、LIKE | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 用 Unicode 输入明确区分字符数和字节数，每个调用比较完整结果 |

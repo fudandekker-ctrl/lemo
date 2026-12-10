@@ -1104,6 +1104,16 @@ def check_basic_select(query, root):
         ("no_from_count_filter_true", "SELECT COUNT(*) FILTER (WHERE TRUE)", [["1"]]),
         ("no_from_count_filter_false", "SELECT COUNT(*) FILTER (WHERE FALSE)", [["0"]]),
         ("no_from_count_filter_null", "SELECT COUNT(*) FILTER (WHERE NULL::BOOLEAN)", [["0"]]),
+        *(
+            (f"no_from_{function.lower()}_{label}", f"SELECT {function}({expression}){suffix}", [[expected]])
+            for function in ("BOOL_AND", "BOOL_OR", "EVERY")
+            for label, expression, suffix, expected in (
+                ("true", "TRUE", "", "t"),
+                ("false", "FALSE", "", "f"),
+                ("null", "NULL::BOOLEAN", "", None),
+                ("empty", "TRUE", " WHERE FALSE", None),
+            )
+        ),
         ("no_from_having_true", "SELECT COUNT(*) HAVING COUNT(*)=1", [["1"]]),
         ("no_from_having_false", "SELECT COUNT(*) HAVING COUNT(*)=0", []),
         ("no_from_having_null", "SELECT SUM(7) WHERE FALSE HAVING SUM(7)>0", []),
