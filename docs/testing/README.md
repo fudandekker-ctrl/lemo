@@ -440,7 +440,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | TIME、TIMESTAMP 列的 EXTRACT SECOND | [时间类型专项](../../scripts/test_pg_resident.py) | 直接读取映射表的时间列，与固定 DuckDB 逐行比较微秒精度和 NULL 传播 |
 | EXTRACT 的 TIMESTAMPTZ 输入边界 | [时间类型专项](../../scripts/test_pg_resident.py) | 对带时区时间戳列提取 EPOCH 返回 0A000，同一会话随后仍可读取原时间戳 |
 | EXTRACT 的 DECADE、CENTURY、MILLENNIUM | [基础时间提取用例](../../scripts/pg_resident_values.py) | DATE 和 TIMESTAMP 分别检查 1999 年末、2000 年初与 2001 年初，断言十年、世纪和千年各自在对应年份切换 |
-| EXTRACT 的 ISO 跨年与小数秒边界 | [`check_basic_temporal_extract`](../../scripts/pg_resident_values.py) | 核对公历年与 ISO 周年不同的两端、纪元前一微秒的 EPOCH，以及午夜前的毫秒与微秒字段 |
+| EXTRACT 的 ISO 跨年与小数秒边界 | [`check_basic_temporal_extract`](../../scripts/pg_resident_values.py) | 核对公历年与 ISO 周年不同的两端、纪元前一微秒的 EPOCH、TIME 与 TIMESTAMP 在午夜前的 SECOND、毫秒与微秒字段，以及午夜的秒字段归零 |
 | EXTRACT 的星期编号、闰年与午夜 | [`check_basic_temporal_extract`](../../scripts/pg_resident_values.py) | 星期日的 DOW 和 ISODOW 分别为 0 和 7；对照 1900 年和 2000 年 3 月 1 日的 DOY，检查午夜 TIME 的 EPOCH 为 0 |
 | ROW_NUMBER、RANK、DENSE_RANK、PERCENT_RANK、CUME_DIST、NTILE | [`check_basic_window_ranking`](../../scripts/pg_resident_windows.py)及[原生窗口专项](../../scripts/pg_native_query_windows.py) | 四行数据独立检查并列名次、累计分布、分区重编号和不均匀分桶 |
 | 排名窗口的 NULL 并列行 | [基础窗口用例](../../scripts/pg_resident_windows.py) | NULLS FIRST 时两个 NULL 同属首组，逐行核对 RANK、DENSE_RANK、PERCENT_RANK 和 CUME_DIST，包括随后的单行组和并列组 |

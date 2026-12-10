@@ -1456,6 +1456,11 @@ def check_basic_temporal_extract(query, failed):
         ("EPOCH", "TIMESTAMP '1969-12-31 23:59:59.999999'", "-0.000001"),
         ("MICROSECONDS", "TIME '23:59:59.999999'", "59999999"),
         ("MILLISECONDS", "TIME '23:59:59.999000'", "59999"),
+        ("SECOND", "TIME '23:59:59.999999'", "59.999999"),
+        ("SECOND", "TIMESTAMP '1969-12-31 23:59:59.999999'", "59.999999"),
+        ("MICROSECONDS", "TIMESTAMP '1969-12-31 23:59:59.999999'", "59999999"),
+        ("MILLISECONDS", "TIMESTAMP '1969-12-31 23:59:59.999000'", "59999"),
+        ("SECOND", "TIMESTAMP '1970-01-01 00:00:00'", "0"),
     ):
         check(field, f"CASE WHEN amount IS NOT NULL THEN {literal} END", expected,
               "FROM orders WHERE user_id=1")
