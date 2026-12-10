@@ -385,8 +385,18 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         query('ALTER VIEW public.basic_orders_view RENAME TO renamed_orders_view')
         failed('SELECT renamed_key FROM public.basic_orders_view', '42P01')
         assert query('SELECT renamed_key FROM public.renamed_orders_view') == [['2']]
-        query('DROP VIEW public.renamed_orders_view')
-        failed('SELECT renamed_key FROM public.renamed_orders_view', '42P01')
+        original_oid = query("SELECT 'public.renamed_orders_view'::regclass::oid")
+        query('CREATE SCHEMA view_move_fixture')
+        try:
+            query('ALTER VIEW public.renamed_orders_view SET SCHEMA view_move_fixture')
+            failed('SELECT renamed_key FROM public.renamed_orders_view', '42P01')
+            assert query('SELECT renamed_key FROM view_move_fixture.renamed_orders_view') == [['2']]
+            assert query("SELECT 'view_move_fixture.renamed_orders_view'::regclass::oid") == original_oid
+            query('DROP VIEW view_move_fixture.renamed_orders_view')
+            failed('SELECT renamed_key FROM view_move_fixture.renamed_orders_view', '42P01')
+        finally:
+            query('DROP VIEW IF EXISTS view_move_fixture.renamed_orders_view')
+            query('DROP SCHEMA view_move_fixture')
     finally:
         query('DROP VIEW IF EXISTS public.basic_orders_view, public.renamed_orders_view')
     empty_registry()
