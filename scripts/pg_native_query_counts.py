@@ -26,6 +26,17 @@ def check_count_arities(client, query):
             actual = query(sql)
             assert actual == [[expected_count]], (sql, actual, expected_count)
 
+    triples = (
+        "(VALUES (1,10,TRUE),(1,10,TRUE),(1,10,FALSE),"
+        "(NULL,10,TRUE),(1,NULL,TRUE),(1,10,NULL)) AS v(a,b,c)"
+    )
+    for modifier, expected_count in (("", "3"), ("ALL ", "3"), ("DISTINCT ", "2")):
+        sql = f"SELECT COUNT({modifier}a,b,c) FROM {triples}"
+        actual = query(sql)
+        assert actual == [[expected_count]], (sql, actual, expected_count)
+        empty_sql = sql + " WHERE FALSE"
+        assert query(empty_sql) == [["0"]], empty_sql
+
     widest = ",".join(["a"] * 99 + ["d"])
     expected_widest = [["0", "1"], ["1", "0"], ["2", "1"], ["3", "1"], ["4", "0"]]
     for count, clause in (

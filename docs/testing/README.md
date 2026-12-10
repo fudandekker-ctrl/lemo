@@ -368,6 +368,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 100 参数 COUNT 的首尾 NULL | [多参数 COUNT 专项](../../scripts/pg_native_query_counts.py) | 普通聚合、DISTINCT 聚合与窗口分别核对首个或最后一个参数为 NULL 时不计数，完整元组计为 1 |
 | 多参数 COUNT 的各个 NULL 位置 | [`check_count_arities`](../../scripts/pg_native_query_counts.py) | 四参数的普通聚合、DISTINCT 聚合和窗口分别核对完整元组计为 1，每个位置单独为 NULL 时计为 0 |
 | 双参数 COUNT 的完整元组去重 | [多参数 COUNT 专项](../../scripts/pg_native_query_counts.py) | 两列各自有重复值且存在完全重复的元组，两种参数顺序下默认和 ALL 均计四行，DISTINCT 均计三个元组，单侧 NULL 均排除 |
+| 三参数 COUNT 的第三列与空输入 | [多参数 COUNT 专项](../../scripts/pg_native_query_counts.py) | 前两列相同而第三列不同时保留两个不同元组；默认和 ALL 计三行，DISTINCT 计两行，任一列为 NULL 的行排除，三种写法在零行输入时均计零 |
 | SUM、AVG、MIN、MAX | [`check_basic_aggregates`](../../scripts/pg_resident_values.py) | 每个函数单独对照固定 DuckDB |
 | 窗口 COUNT(expr) 的 14 种公开标量输入 | [值语义专项](../../scripts/pg_resident_values.py) | 累计帧交替加入 NULL 与非空值，逐行核对 COUNT(*) 为 1、2、3、4，COUNT(expr) 为 0、1、1、2 |
 | COUNT(expr) 与 COUNT(DISTINCT expr) 的 14 种公开标量输入 | [值语义专项](../../scripts/pg_resident_values.py) | 逐类型比较 COUNT(*)、COUNT(expr) 和 COUNT(DISTINCT expr)，覆盖重复非空值与 NULL 混合、全 NULL 和零行 |
