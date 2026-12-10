@@ -1017,7 +1017,7 @@ def check_statistical_aggregate_modifiers(native_oracle):
             )
 
 
-def check_basic_statistical_sample_sizes(query):
+def check_basic_statistical_sample_sizes(query, client):
     one_value = "(VALUES (2::DOUBLE PRECISION),(NULL)) AS v(x)"
     one_pair = "(VALUES (2::DOUBLE PRECISION,5::DOUBLE PRECISION),(NULL,7),(3,NULL)) AS v(y,x)"
     no_pairs = "(VALUES (NULL::DOUBLE PRECISION,7::DOUBLE PRECISION),(3,NULL),(NULL,NULL)) AS v(y,x)"
@@ -1032,9 +1032,15 @@ def check_basic_statistical_sample_sizes(query):
         ("COVAR_SAMP(y,x)", None), ("COVAR_POP(y,x)", None), ("CORR(y,x)", None),
         ("REGR_AVGX(y,x)", None), ("REGR_AVGY(y,x)", None), ("REGR_COUNT(y,x)", "0"),
     ):
-        sql = f"SELECT COUNT(*), {expression} FROM {two_pairs} WHERE FALSE"
-        actual = query(sql)
-        assert actual == [["0", expected]], (sql, actual, expected)
+        sql = f"SELECT COUNT(*) AS n, {expression} AS result FROM {two_pairs} WHERE FALSE"
+        rows, errors, description, _ = client.query(sql)
+        assert not errors and rows == [["0", expected]], (sql, rows, errors, expected)
+        assert struct.unpack_from("!H", description)[0] == 2, (sql, description)
+        first_end = description.index(b'\0', 2)
+        second_end = description.index(b'\0', first_end + 19)
+        assert struct.unpack_from("!I", description, first_end + 7)[0] == 20, (sql, description)
+        expected_oid = 20 if expression.startswith("REGR_COUNT(") else 701
+        assert struct.unpack_from("!I", description, second_end + 7)[0] == expected_oid, (sql, description)
 
     all_null = "(VALUES (NULL::DOUBLE PRECISION),(NULL)) AS v(x)"
     for function in ("STDDEV_SAMP", "STDDEV_POP", "STDDEV", "VAR_SAMP", "VAR_POP", "VARIANCE"):
@@ -1884,7 +1890,7 @@ def run_values(*, client, db, failed, literal, native_baseline, native_oracle, p
     assert query("SELECT COUNT(*) FROM orders WHERE user_id<3") == [["3"]]
     check_basic_aggregate_modifiers(query)
     check_statistical_aggregate_modifiers(native_oracle)
-    check_basic_statistical_sample_sizes(query)
+    check_basic_statistical_sample_sizes(query, client)
     check_basic_typed_aggregates(client)
     check_basic_non_numeric_aggregates(query, client)
     check_basic_temporal_extract(query, failed)
