@@ -1132,18 +1132,20 @@ def check_basic_statistical_sample_sizes(query, client):
 
 def check_basic_typed_aggregates(client):
     aggregates = (
-        "COUNT(*) AS row_count",
-        "COUNT(v) AS n",
-        "COUNT(DISTINCT v) AS distinct_n",
-        "SUM(v) AS total",
-        "AVG(v) AS mean",
-        "MIN(v) AS minimum",
-        "MAX(v) AS maximum",
+        ("COUNT(*)", "row_count"),
+        ("COUNT(v)", "n"),
+        ("COUNT(DISTINCT v)", "distinct_n"),
+        ("SUM(v)", "total"),
+        ("AVG(v)", "mean"),
+        ("MIN(v)", "minimum"),
+        ("MAX(v)", "maximum"),
     )
     inputs = (
-        ("user_id<3", ("3", "2", "2", "3", "1.5", "1", "2")),
-        ("user_id IN (0,7)", ("2", "0", "0", None, None, None, None)),
-        ("user_id<0", ("0", "0", "0", None, None, None, None)),
+        ("", "user_id<3", ("3", "2", "2", "3", "1.5", "1", "2")),
+        ("", "user_id IN (0,7)", ("2", "0", "0", None, None, None, None)),
+        ("", "user_id<0", ("0", "0", "0", None, None, None, None)),
+        (" FILTER (WHERE user_id<>1)", "user_id<3", ("2", "1", "1", "2", "2", "2", "2")),
+        (" FILTER (WHERE FALSE)", "user_id<3", ("0", "0", "0", None, None, None, None)),
     )
     for kind, input_oid, sum_oid in (
         ("SMALLINT", 21, 1700),
@@ -1154,9 +1156,12 @@ def check_basic_typed_aggregates(client):
         ("DOUBLE PRECISION", 701, 701),
     ):
         expected_oids = (20, 20, 20, sum_oid, 701, input_oid, input_oid)
-        for predicate, expected in inputs:
-            sql = ("SELECT " + ", ".join(aggregates) +
-                   f" FROM (SELECT CAST(amount AS {kind}) AS v FROM orders WHERE {predicate}) AS typed_input")
+        for modifier, predicate, expected in inputs:
+            projections = ", ".join(f"{expression}{modifier} AS {alias}" for expression, alias in aggregates)
+            sql = (
+                f"SELECT {projections} FROM "
+                f"(SELECT user_id,CAST(amount AS {kind}) AS v FROM orders WHERE {predicate}) AS typed_input"
+            )
             actual, errors, description, _ = client.query(sql)
             assert not errors and description, (sql, errors)
             assert len(actual) == 1 and len(actual[0]) == len(expected), (sql, actual)

@@ -374,6 +374,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | COUNT(expr) 与 COUNT(DISTINCT expr) 的 14 种公开标量输入 | [值语义专项](../../scripts/pg_resident_values.py) | 逐类型比较 COUNT(*)、COUNT(expr) 和 COUNT(DISTINCT expr)，覆盖重复非空值与 NULL 混合、全 NULL 和零行；两个不同非空值与重复值、NULL 混合时分别断言总行数 5、非空行数 3、去重计数 2 |
 | COUNT、COUNT DISTINCT、SUM、AVG、MIN、MAX 的六种基础数值输入 | [`check_basic_typed_aggregates`](../../scripts/pg_resident_values.py) | 每种类型共用两行非 NULL 和一行 NULL，按位置核对六个聚合的精确值及 PG 返回 OID |
 | 六种数值签名的全 NULL 与零行聚合 | [`check_basic_typed_aggregates`](../../scripts/pg_resident_values.py) | 两种输入均产出一行，COUNT(*) 区分行数，按值计数为零，其余聚合为 NULL；返回 OID 保持各自签名 |
+| 六种数值签名的聚合 FILTER | [值语义专项](../../scripts/pg_resident_values.py) | 每种类型分别核对带 FILTER 的 COUNT(*)、COUNT、COUNT DISTINCT、SUM、AVG、MIN、MAX，检查保留一个普通值和一个 NULL 或过滤全部行时的结果及列 OID |
 | 窗口 MIN / MAX 的五种非数值输入 | [值语义专项](../../scripts/pg_resident_values.py) | TEXT、DATE、TIME、TIMESTAMP 和 TIMESTAMPTZ 逐行检查空帧、全 NULL 帧、单个非空值及两个不同值的最小值与最大值 |
 | 五种非数值 MIN / MAX 签名的空值与结果类型 | [值语义专项](../../scripts/pg_resident_values.py) | TEXT、DATE、TIME、TIMESTAMP、TIMESTAMPTZ 分别检查混合输入、全 NULL 和零行；FILTER 单独保留另一端点或滤除全部行，逐项核对结果值、PostgreSQL OID 和 SELECT 1 完成标签 |
 | TEXT、DATE、TIME、TIMESTAMP、TIMESTAMPTZ 的 MIN / MAX；BOOLEAN、BYTEA、UUID 的 COUNT / COUNT DISTINCT | [`check_basic_non_numeric_aggregates`](../../scripts/pg_resident_values.py) | 单函数固定输入，检查 NULL 排除、微秒精度、时区瞬间及重复值去重 |
