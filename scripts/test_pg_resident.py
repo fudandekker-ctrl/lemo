@@ -2661,8 +2661,16 @@ print(json.dumps(result))
             rows,errors,_,_=client.query('SELECT generate_series(1,3,0) FROM (SELECT CAST(user_id+2147483647 AS integer) AS x FROM business.orders WHERE user_id=1) s WHERE x>0')
             assert not rows and errors and 'out of range' in errors[0]['M'].lower() and 'interval cannot be 0' not in errors[0]['M'],(rows,errors)
             generator_check('SELECT 7',expected=[(7,)])
-            for sql in ['SELECT generate_series(1,2),generate_series(1,3)','SELECT generate_series(1,user_id) FROM business.orders','SELECT * FROM ROWS FROM(generate_series(1,2),generate_series(1,3)) t(a,b)']:
-                failed(sql,'0A000')
+            for sql in (
+                'SELECT generate_series(1,2),generate_series(1,3)',
+                'SELECT generate_series(1,user_id) FROM business.orders',
+                'SELECT * FROM ROWS FROM(generate_series(1,2),generate_series(1,3)) t(a,b)',
+            ):
+                tags = []
+                rows, errors, description, _ = client.query(sql, command_tags=tags)
+                assert [error['C'] for error in errors] == ['0A000'], (sql, errors)
+                assert not rows and description is None and not tags, (sql, rows, description, tags)
+            generator_check('SELECT * FROM ROWS FROM(generate_series(1,1)) AS s(v)', expected=[(1,)])
             (root/'native-generators-acceptance.json').write_text(json.dumps({'queries':evidence,'semantics':'native streaming integer series; retained single-SRF frontend scope'},indent=2)+'\n')
             print('PASS native streaming integer series and ProjectSet phases',flush=True);return
         if args.case=='native-subqueries':
