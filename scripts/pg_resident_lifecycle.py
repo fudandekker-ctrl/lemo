@@ -1274,6 +1274,17 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     query('COMMIT')
     empty_registry()
     query('BEGIN READ ONLY')
+    try:
+        query('DECLARE "QuotedCursor" CURSOR FOR SELECT user_id FROM business.orders WHERE user_id=1')
+        query('DECLARE QuotedCursor CURSOR FOR SELECT user_id FROM business.orders WHERE user_id=2')
+        assert query('FETCH NEXT FROM "QuotedCursor"') == [['1']]
+        query('CLOSE "QuotedCursor"')
+        assert query('FETCH NEXT FROM QuotedCursor') == [['2']]
+        failed('FETCH NEXT FROM "QuotedCursor"', '34000')
+    finally:
+        query('ROLLBACK')
+    empty_registry()
+    query('BEGIN READ ONLY')
     query(
         'DECLARE fetch_syntax_cursor NO SCROLL CURSOR WITHOUT HOLD '
         'FOR SELECT user_id FROM business.orders WHERE user_id<3 ORDER BY user_id'

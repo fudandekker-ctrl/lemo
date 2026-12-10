@@ -967,6 +967,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 显式事务外的 DECLARE CURSOR | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 无保持游标在事务外声明返回 25P01，无完成标签；随后的 FETCH 返回 34000，在只读事务内用同名重新声明后可读取 |
 | 同一事务内重复声明游标 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 重名声明返回 42P03 且无完成标签；回滚到保存点后，原游标仍可按原查询从首行读取 |
 | 单个游标的 CLOSE 与名称复用 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 关闭后再次 CLOSE 返回 34000；回滚到保存点后以同名声明新查询，FETCH 只返回新查询的行 |
+| 带引号的游标名称 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 带引号的混合大小写名称与不带引号的同形名称可在同一事务内共存；关闭前者后，后者仍返回自己的行，前者返回 34000 |
 | FETCH FORWARD 超过剩余行数 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 对三行游标请求十行，返回实际三行和 FETCH 3；再次请求返回零行和 FETCH 0 |
 | FETCH 的省略行数、IN 与 FROM | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 显式声明 WITHOUT HOLD 的游标，分别用默认行数、FORWARD 省略行数和显式一行读取，断言依次返回三行，读完后返回空结果 |
 | FETCH 与 MOVE 的命令完成计数 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | FETCH 核对取到一行和读尽后的计数，MOVE 核对移动零行、一行和全部三行的计数及无数据返回 |
