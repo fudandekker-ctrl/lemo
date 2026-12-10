@@ -318,6 +318,16 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
         failed(f'CREATE TABLE created.constraint_case ({definition})', state)
         assert query("SELECT to_regclass('created.constraint_case') IS NULL") == [['t']], definition
         assert not table('constraint_case'), definition
+    for sql in (
+        'CREATE UNLOGGED TABLE created.table_modifier_case (x bigint)',
+        'CREATE TABLE created.table_modifier_case (x bigint) USING heap',
+        'CREATE TABLE created.table_modifier_case (x bigint) INHERITS (created.lifecycle)',
+    ):
+        result, errors, description, _ = client.query(sql)
+        assert [error['C'] for error in errors] == ['0A000'], (sql, errors)
+        assert not result and description is None and client.tags == [], (sql, result, description, client.tags)
+        assert query("SELECT to_regclass('created.table_modifier_case') IS NULL") == [['t']], sql
+        assert not table('table_modifier_case'), sql
     failed('CREATE TABLE created.conflicting (x bigint NOT NULL NULL)', '42601')
     failed('CREATE TABLE created.conflicting (x bigint NULL NOT NULL)', '42601')
     assert not table('conflicting')
