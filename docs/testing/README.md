@@ -630,6 +630,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | INNER、CROSS、LEFT、RIGHT、FULL JOIN 的空输入 | [`check_empty_joins`](../../scripts/pg_resident_relations.py) | 分别检查左空、右空和双空；外连接在保留侧有行时返回一行，并在另一侧补 NULL |
 | DISTINCT 和 DISTINCT ON 的排序绑定错误 | [前端边界专项](../../scripts/test_pg_resident.py) | DISTINCT 的排序列或表达式不在结果中，以及 DISTINCT ON 的首个排序键不匹配去重键，均返回 42P10 |
 | SELECT *、DISTINCT ON、FETCH WITH TIES | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 展开列顺序、按排序选取去重代表行、NULL 并列组全部返回及 OFFSET 消耗的行数 |
+| FETCH WITH TIES 的双列排序键 | [基础关系用例](../../scripts/pg_resident_relations.py) | 只有两个排序键都相等才扩展并列结果；OFFSET 分别跳过零行、一条并列行和整个并列组，逐项断言保留行 |
 | 多列 DISTINCT ON | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 两个键共同确定分组，覆盖仅一列键相同及含 NULL 的重复键，按降序选取每组代表行 |
 | DISTINCT ON 的代表行排序与 NULL 位置 | [基础关系用例](../../scripts/pg_resident_relations.py) | 同一去重键下改变次级排序方向会选择不同代表行，改变 NULLS FIRST / LAST 会改变空键组位置 |
 | 无 FROM 的 SELECT ALL、DISTINCT 与 DISTINCT ON | [基础查询用例](../../scripts/pg_resident_values.py) | 分别检查隐含单行与 WHERE FALSE 的零行结果；两种去重写法另查单个 NULL 不会被丢弃 |

@@ -233,6 +233,19 @@ def check_basic_relations(query):
         ),
         ("fetch_with_ties", "SELECT amount FROM orders WHERE user_id<16 ORDER BY amount NULLS FIRST FETCH FIRST ROW WITH TIES", [[None], [None], [None]]),
         ("fetch_with_ties_after_offset", "SELECT amount FROM orders WHERE user_id<16 ORDER BY amount NULLS FIRST OFFSET 1 ROW FETCH NEXT 1 ROW WITH TIES", [[None], [None]]),
+        *(
+            (
+                f"fetch_with_ties_two_keys_{offset}",
+                "SELECT a,b FROM (VALUES (1,1),(1,1),(1,2),(2,1)) v(a,b) "
+                f"ORDER BY a,b OFFSET {offset} ROWS FETCH NEXT 1 ROW WITH TIES",
+                expected,
+            )
+            for offset, expected in (
+                (0, [["1", "1"], ["1", "1"]]),
+                (1, [["1", "1"]]),
+                (2, [["1", "2"]]),
+            )
+        ),
         ("distinct", "SELECT DISTINCT x FROM (VALUES (1),(1),(2)) v(x) ORDER BY x", [["1"], ["2"]]),
         (
             "distinct_null",
