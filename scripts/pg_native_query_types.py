@@ -145,6 +145,15 @@ def check_basic_set_result_types(client):
 def run_types(*, client, db, file, literal, query):
     check_basic_bound_types(client, query)
     check_basic_set_result_types(client)
+    for join in ("INNER JOIN", "LEFT JOIN", "RIGHT JOIN", "FULL JOIN"):
+        source = f"(VALUES (1)) AS a(k) {join} (VALUES (1)) AS b(k)"
+        sql = f"SELECT a.k,b.k FROM {source} ON a.k"
+        tags = []
+        rows, errors, description, _ = client.query(sql, command_tags=tags)
+        assert [error["C"] for error in errors] == ["42804"], (sql, errors)
+        assert not rows and description is None and not tags, (sql, rows, description, tags)
+        assert query(f"SELECT a.k,b.k FROM {source} ON a.k=b.k") == [["1", "1"]]
+
     for join in ("CROSS JOIN", "NATURAL JOIN"):
         for clause in (" ON TRUE", " USING (k)"):
             sql = f"SELECT * FROM (VALUES (1)) AS a(k) {join} (VALUES (1)) AS b(k){clause}"

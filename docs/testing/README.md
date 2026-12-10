@@ -691,6 +691,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | CROSS JOIN 与逗号连接的空输入 | [基础关系用例](../../scripts/pg_resident_relations.py) | 两侧非空时返回完整笛卡尔积；分别清空左侧、右侧或两侧时均返回零行 |
 | 等值与 NULL 安全 JOIN 的 14 种公开标量键 | [值语义专项](../../scripts/pg_resident_values.py) | 两侧各有两个不同非空键与一个 NULL；等号匹配两个非空值，IS NOT DISTINCT FROM 另匹配两个 NULL 键 |
 | JOIN ON TRUE、FALSE、NULL | [`check_basic_non_equi_joins`](../../scripts/pg_resident_relations.py) | 四种连接分别断言 TRUE 返回完整笛卡尔积；FALSE 和 NULL 均无匹配，外连接按保留侧补 NULL |
+| JOIN ON 的布尔类型要求 | [公开类型专项](../../scripts/pg_native_query_types.py) | INNER、LEFT、RIGHT、FULL 连接分别使用整数列作 ON 条件，均返回 42804；改用布尔等值条件后均返回匹配行 |
 | FROM 逗号连接与 CROSS JOIN | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 两种写法分别核对完整笛卡尔积，逗号连接另查 WHERE 等值筛选后的匹配行 |
 | 等值连接的重复匹配 | [`check_null_join_keys`](../../scripts/pg_resident_relations.py) | INNER、LEFT、RIGHT、FULL 分别断言同一键在两侧各出现两次时产生四条匹配，并核对各侧未匹配行 |
 | JOIN USING 别名的星号与作用域 | [基础关系用例](../../scripts/pg_resident_relations.py)与[前端边界专项](../../scripts/test_pg_resident.py) | 别名星号按 USING 列表顺序展开合并键，仍可通过两侧表别名读取非键列；经 USING 别名读取非键列返回 42703 |
