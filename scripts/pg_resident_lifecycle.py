@@ -388,6 +388,25 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     finally:
         query('ROLLBACK')
     empty_registry()
+    partition_setting = 'SHOW lemo.query_partitions'
+    original_partitions = query(partition_setting)
+    query('BEGIN READ ONLY')
+    try:
+        query('SET LOCAL lemo.query_partitions = 2')
+        query('SAVEPOINT repeated_point')
+        query('SET LOCAL lemo.query_partitions = 3')
+        query('SAVEPOINT repeated_point')
+        query('SET LOCAL lemo.query_partitions = 4')
+        query('ROLLBACK TO SAVEPOINT repeated_point')
+        assert query(partition_setting) == [['3']]
+        query('RELEASE SAVEPOINT repeated_point')
+        query('ROLLBACK TO SAVEPOINT repeated_point')
+        assert query(partition_setting) == [['2']]
+        assert query(count_orders) == [['1000']]
+    finally:
+        query('ROLLBACK')
+    assert query(partition_setting) == original_partitions
+    empty_registry()
     query('BEGIN READ ONLY')
     try:
         failed("PREPARE TRANSACTION 'lemo_basic_twophase'", '0A000')
