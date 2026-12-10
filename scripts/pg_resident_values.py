@@ -1150,6 +1150,19 @@ def check_basic_select(query, root):
         ("constant_distinct_on_null", "SELECT DISTINCT ON (n) NULL::INTEGER AS n ORDER BY n", [[None]]),
         ("constant_distinct_on_empty", "SELECT DISTINCT ON (n) 1 AS n WHERE FALSE ORDER BY n", []),
         ("typed_null", "SELECT CAST(NULL AS INTEGER) AS n", [[None]]),
+        *(
+            (f"constant_{operation.lower().replace(' ', '_')}_{right}",
+             f"SELECT 1 AS n {operation} SELECT {right} ORDER BY n", [[value] for value in expected])
+            for operation, equal, different in (
+                ("UNION", ("1",), ("1", "2")),
+                ("UNION ALL", ("1", "1"), ("1", "2")),
+                ("INTERSECT", ("1",), ()),
+                ("INTERSECT ALL", ("1",), ()),
+                ("EXCEPT", (), ("1",)),
+                ("EXCEPT ALL", (), ("1",)),
+            )
+            for right, expected in ((1, equal), (2, different))
+        ),
         ("values", "VALUES (1)", [["1"]]),
         ("projection", "SELECT user_id AS id FROM orders WHERE user_id=1", [["1"]]),
         ("empty_result", "SELECT user_id FROM orders WHERE user_id<0", []),
