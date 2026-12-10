@@ -276,6 +276,12 @@ def check_typed_null_expressions(query):
         assert Counter(map(tuple, grouped_rows)) == Counter([
             (None, "2", "0"), (non_null, "2", "2"),
         ]), (grouped_sql, grouped_rows)
+        frame = "OVER (ORDER BY user_id ROWS UNBOUNDED PRECEDING)"
+        window_count_sql = f"SELECT COUNT(*) {frame},COUNT(a) {frame} FROM {source} ORDER BY user_id"
+        window_counts = query(window_count_sql)
+        assert window_counts == [["1", "0"], ["2", "1"], ["3", "1"], ["4", "2"]], (
+            window_count_sql, window_counts,
+        )
         partition_sql = (
             f"SELECT user_id,ROW_NUMBER() OVER (PARTITION BY a ORDER BY user_id) "
             f"FROM {source} ORDER BY user_id"
