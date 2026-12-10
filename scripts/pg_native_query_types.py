@@ -145,6 +145,25 @@ def check_basic_set_result_types(client):
 def run_types(*, client, db, file, literal, query):
     check_basic_bound_types(client, query)
     check_basic_set_result_types(client)
+    for literal, target in (
+        ("'12:00:00'::TEXT", "TIME"),
+        ("'2024-02-29 12:00:00'::TEXT", "TIMESTAMP"),
+        ("'2024-02-29 12:00:00+00'::TEXT", "TIMESTAMPTZ"),
+        ("'00000000-0000-0000-0000-000000000001'::TEXT", "UUID"),
+        (r"'\x00ff'::TEXT", "BYTEA"),
+        ("DATE '2024-02-29'", "TEXT"),
+        ("TIME '12:00:00'", "TEXT"),
+        ("TIMESTAMP '2024-02-29 12:00:00'", "TEXT"),
+        ("TIMESTAMPTZ '2024-02-29 12:00:00+00'", "TEXT"),
+        ("UUID '00000000-0000-0000-0000-000000000001'", "TEXT"),
+        (r"BYTEA '\x00ff'", "TEXT"),
+    ):
+        sql = f"SELECT CAST(CASE WHEN label IS NOT NULL THEN {literal} END AS {target}) FROM business.items WHERE id=1"
+        tags = []
+        rows, errors, description, _ = client.query(sql, command_tags=tags)
+        assert [error["C"] for error in errors] == ["0A000"], (sql, errors)
+        assert not rows and description is None and not tags, (sql, rows, description, tags)
+
     date = "DATE '2024-02-29'"
     timestamp = "TIMESTAMP '2024-02-29 23:59:59.999999'"
     zoned_timestamp = "TIMESTAMPTZ '2024-03-01 00:00:00+01'"
