@@ -145,6 +145,23 @@ def check_basic_set_result_types(client):
 def run_types(*, client, db, file, literal, query):
     check_basic_bound_types(client, query)
     check_basic_set_result_types(client)
+    for narrow, wide, narrow_oid, wide_oid in (
+        ("SMALLINT", "INTEGER", 21, 23), ("SMALLINT", "BIGINT", 21, 20), ("INTEGER", "BIGINT", 23, 20),
+    ):
+        source = (
+            f"(VALUES (1,1::{narrow},1::{wide}),(2,1::{narrow},2::{wide}),"
+            f"(3,1::{narrow},NULL),(4,NULL,2::{wide})) AS v(id,a,b)"
+        )
+        for arguments, expected, oid in (
+            ("a,b", [[None], ["1"], ["1"], [None]], narrow_oid),
+            ("b,a", [[None], ["2"], [None], ["2"]], wide_oid),
+        ):
+            sql = f"SELECT NULLIF({arguments}) FROM {source} ORDER BY id"
+            rows, errors, description, _ = client.query(sql)
+            assert not errors and rows == expected, (sql, rows, errors)
+            end = description.index(b"\0", 2)
+            assert struct.unpack_from("!I", description, end + 7)[0] == oid, (sql, description)
+
     for narrow, wide, oid, low, high in (
         ("SMALLINT", "INTEGER", 23, "1", "2"),
         ("SMALLINT", "BIGINT", 20, "1", "2"),
