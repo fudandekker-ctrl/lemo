@@ -385,6 +385,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 八种非数值类型的 COUNT 窗口 | [值语义专项](../../scripts/pg_resident_values.py) | BOOLEAN、BYTEA、UUID、TEXT、DATE、TIME、TIMESTAMP、TIMESTAMPTZ 分别检查空帧、全 NULL 帧及一条或两条有效输入，结果类型均为 BIGINT |
 | 窗口聚合的 DISTINCT 绑定边界 | [值语义专项](../../scripts/pg_resident_values.py) | COUNT、SUM 和 BOOL_AND 的单参数 DISTINCT 窗口分别返回 0A000，无行、列描述和完成标签；随后普通 COUNT 窗口仍可查询 |
 | 窗口聚合的参数内 ORDER BY | [值语义专项](../../scripts/pg_resident_values.py) | COUNT、SUM 和 MIN 的参数内排序返回 0A000，无行、列描述或完成标签；OVER 内排序的 SUM 正常返回累计结果 |
+| 非聚合窗口函数的 FILTER 绑定边界 | [值语义专项](../../scripts/pg_resident_values.py) | ROW_NUMBER、LAG、FIRST_VALUE 分别返回 0A000，无行、列描述或完成标签；聚合窗口 COUNT 使用 FILTER 可得到预期累计计数 |
 | 普通聚合的参数内 ORDER BY | [值语义专项](../../scripts/pg_resident_values.py) | COUNT、SUM 和 MIN 在业务表上的参数内排序分别返回 0A000，无行、列描述或完成标签；随后同一连接可正常读取普通 SUM |
 | 窗口聚合的显式 ALL | [值语义专项](../../scripts/pg_resident_values.py) | COUNT、SUM、MIN、MAX、BOOL_AND、BOOL_OR 和 EVERY 逐条核对重复输入与 NULL，四行分别返回固定窗口结果 |
 | AVG、标准差和方差窗口的显式 ALL | [值语义专项](../../scripts/pg_resident_values.py) | AVG、样本及总体统计函数、STDDEV 和 VARIANCE 别名分别核对重复值按行参与计算、NULL 排除和四行固定结果 |

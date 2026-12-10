@@ -1291,6 +1291,21 @@ def check_basic_non_numeric_aggregates(query, client):
         ["2"], ["2"], ["2"],
     ]
 
+    for expression in ("ROW_NUMBER()", "LAG(x)", "FIRST_VALUE(x)"):
+        sql = (
+            f"SELECT {expression} FILTER (WHERE x>1) OVER (ORDER BY x) "
+            "FROM (VALUES (1),(2),(3)) AS v(x)"
+        )
+        tags = []
+        rows, errors, description, _ = client.query(sql, command_tags=tags)
+        assert [error["C"] for error in errors] == ["0A000"], (sql, errors)
+        assert not rows and description is None and not tags, (sql, rows, description, tags)
+    filtered_window = (
+        "SELECT COUNT(x) FILTER (WHERE x>1) OVER (ORDER BY x) "
+        "FROM (VALUES (1),(2),(3)) AS v(x) ORDER BY x"
+    )
+    assert query(filtered_window) == [["0"], ["1"], ["2"]]
+
     for expression in ("COUNT(x ORDER BY x)", "SUM(x ORDER BY x)", "MIN(x ORDER BY x)"):
         sql = f"SELECT {expression} OVER () FROM (VALUES (1),(2),(3)) AS v(x)"
         tags = []
