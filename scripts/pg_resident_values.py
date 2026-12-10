@@ -1872,6 +1872,15 @@ def check_basic_prepared_statement(query, failed):
     failed("DEALLOCATE PREPARE basic_lookup", "26000")
     assert query(prepared_catalog) == []
 
+    query("PREPARE basic_lookup(text) AS SELECT $1 FROM orders WHERE user_id=1")
+    try:
+        assert query(prepared_catalog) == [["basic_lookup", "{text}", "t"]]
+        assert query("EXECUTE basic_lookup('rebound')") == [["rebound"]]
+        assert query("EXECUTE basic_lookup(NULL)") == [[None]]
+    finally:
+        query("DEALLOCATE basic_lookup")
+    assert query(prepared_catalog) == []
+
     query("PREPARE basic_inferred_lookup AS SELECT amount FROM orders WHERE user_id=$1")
     try:
         assert query("SELECT parameter_types::TEXT FROM pg_catalog.pg_prepared_statements "
