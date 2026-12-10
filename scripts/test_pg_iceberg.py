@@ -2476,6 +2476,11 @@ def main():
                 'UPDATE business.orders SET user_id=3 WHERE user_id=1',
                 'UPDATE business.orders SET amount=amount+1 WHERE user_id=1',
                 'UPDATE business.orders SET amount=0.00,user_id=3 WHERE user_id=1',
+                'UPDATE business.orders AS target SET amount=0.00 '
+                'FROM (VALUES (1)) AS source(id) WHERE target.user_id=1',
+                'DELETE FROM business.orders AS target USING (VALUES (1)) AS source(id) WHERE target.user_id=1',
+                'WITH source AS (SELECT 1) UPDATE business.orders SET amount=0.00 WHERE user_id=1',
+                'WITH source AS (SELECT 1) DELETE FROM business.orders WHERE user_id=1',
             ):
                 rows, errors, description, _ = client.query(statement)
                 assert [error['C'] for error in errors] == ['0A000'], (statement, errors)

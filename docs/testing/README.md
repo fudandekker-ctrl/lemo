@@ -631,6 +631,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 受管 UPDATE 的相同值与显式 NULL 赋值 | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | 显式 INTEGER 谓词命中后写入非空值，BIGINT 谓词字面量命中相同值时仍计入影响行数；SMALLINT 谓词字面量命中后写入 NULL，由 SQL 和独立读者核对 |
 | 受管 UPDATE 与 DELETE 被拒绝时的客户端返回 | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | 不支持的 SQL 形态返回 0A000，无结果行、列描述或完成标签；事务中拒绝写入时返回 25006，亦无完成标签，数据与快照均保持原值 |
 | 受管 UPDATE 的拒绝条件 | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | 省略 WHERE、带 RETURNING、修改谓词列、使用依赖行的表达式或同时赋值两列均返回 0A000；逐条检查快照位置和数据 |
+| 受管 UPDATE FROM、DELETE USING 与写入前的 WITH | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | 附加来源的两种写法与带简单 WITH 的 UPDATE、DELETE 各自返回 0A000，无行、列描述或完成标签，逐项核对快照和数据保持原值 |
 | 受管 UPDATE 与 DELETE 的缺失列 | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | UPDATE 的缺失赋值列、UPDATE 和 DELETE 的缺失谓词列均返回 42703，无行、列描述或完成标签，且快照与独立读取的数据保持原值 |
 | 受管 UPDATE 与 DELETE 的目标表别名 | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | 两条写入分别用 AS target 限定等值谓词，核对 UPDATE / DELETE 完成标签和独立 Iceberg 读者返回的数据；指定目标别名后继续用原表名限定谓词，均返回 42P01，无完成标签且快照与数据保持原值 |
 | 受管表 TRUNCATE 的准入边界 | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | 默认及显式 TABLE ONLY 写法均返回 0A000，没有结果、列描述或完成标签；快照位置与独立读取的行袋均保持原值 |
