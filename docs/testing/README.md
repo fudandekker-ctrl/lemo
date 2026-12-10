@@ -687,6 +687,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 列 SELECT 权限 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 单列授权后可查询该列，未授权列无论用于投影还是 WHERE 都返回 42501，撤销后原查询也拒绝 |
 | BEGIN READ ONLY、DECLARE、FETCH、CLOSE、COMMIT | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 游标分段与剩余结果计数，拒绝负向读取，提交后确认无活动查询 |
 | SET TRANSACTION 与业务读取的隔离级别 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | READ COMMITTED、READ ONLY 可读取业务表，SHOW 核对实际配置；READ UNCOMMITTED、REPEATABLE READ、SERIALIZABLE 返回 0A000 |
+| SET TRANSACTION DEFERRABLE、NOT DEFERRABLE | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | READ COMMITTED 只读事务分别检查 SHOW 返回 on、off，业务表仍可读取，回滚恢复原属性 |
 | START TRANSACTION、END WORK 与 ABORT WORK | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | READ ONLY 事务能读业务表，END 和 ABORT 均恢复会话配置；READ WRITE 事务读取返回 25006，退出后可继续读取 |
 | SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 普通 BEGIN 继承只读默认值并允许业务读取；显式 READ WRITE 覆盖单次事务且读取报 25006，下一次 BEGIN 仍为只读，RESET 恢复初始默认值 |
 | COMMIT AND CHAIN、ROLLBACK AND CHAIN | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 两种链式结束均保留新事务的只读属性和隔离级别，继续读取业务表，最终回滚后无活动查询 |

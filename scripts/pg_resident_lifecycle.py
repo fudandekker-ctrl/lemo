@@ -377,6 +377,17 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     assert query('SHOW transaction_read_only') == [['on']]
     assert query(count_orders) == [['1000']]
     query('COMMIT')
+    initial_deferrable = query('SHOW transaction_deferrable')
+    for mode, value in (('DEFERRABLE', 'on'), ('NOT DEFERRABLE', 'off')):
+        query('BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY')
+        try:
+            query(f'SET TRANSACTION {mode}')
+            assert query('SHOW transaction_deferrable') == [[value]], mode
+            assert query(count_orders) == [['1000']], mode
+        finally:
+            query('ROLLBACK')
+        assert query('SHOW transaction_deferrable') == initial_deferrable, mode
+    empty_registry()
     initial_read_only = query('SHOW transaction_read_only')
     for finish in ('END WORK', 'ABORT WORK'):
         query('START TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY')
