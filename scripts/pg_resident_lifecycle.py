@@ -225,6 +225,19 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         peer.close()
         query('RESET lemo.query_partitions')
     empty_registry()
+    query('CREATE TEMP SEQUENCE discard_sequence_fixture START WITH 5')
+    try:
+        next_value = "SELECT nextval('pg_temp.discard_sequence_fixture')"
+        current_value = "SELECT currval('pg_temp.discard_sequence_fixture')"
+        assert query(next_value) == [['5']]
+        assert query(current_value) == [['5']]
+        query('DISCARD SEQUENCES')
+        failed(current_value, '55000')
+        assert query(next_value) == [['6']]
+        assert query(current_value) == [['6']]
+    finally:
+        query('DROP SEQUENCE pg_temp.discard_sequence_fixture')
+
     current_partitions = "SELECT current_setting('lemo.query_partitions')"
     assert query(current_partitions) == initial_partitions
     assert query("SELECT current_setting('lemo_fixture_unknown_setting', true)") == [[None]]
