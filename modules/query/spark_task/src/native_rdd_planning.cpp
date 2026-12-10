@@ -1075,6 +1075,19 @@ void NativeBroadcastJoinPlanningRDD::validate() const {
         same_attributes(join->children()[roles.stream_index]->output(),stream()->region()->output()) &&
         same_attributes(exchange->output(),build()->region()->output()) &&
         e::exchange::ValidateRequirements::validate_node(*join),"native broadcast differs from its supported Join/mode/children");
+    const auto build_view = join->children()[roles.build_index];
+    const auto actual = exchange->output(), visible = build_view->output();
+    if (!same_attributes(visible, actual)) {
+        const auto stage = access.cast<const e::adaptive::BroadcastQueryStageExec>(build_view);
+        const auto reused = access.cast<const e::exchange::ReusedExchangeExec>(stage ? stage->plan() : build_view);
+        require(reused && reused->child() == exchange && same_attributes(reused->output(),visible) &&
+            actual.size() == visible.size() &&
+            std::equal(actual.begin(),actual.end(),visible.begin(),[](const auto &producer,const auto &consumer) {
+                return producer->data_type().EqualsIncludingCollation(consumer->data_type()) &&
+                    producer->nullable() == consumer->nullable() &&
+                    c::same_type_annotations(producer->type_annotations(),consumer->type_annotations());
+            }),"native Broadcast reuse requires the installed producer's complete positional output");
+    }
     qualify_broadcast_parent(stream());qualify_broadcast_parent(build(),true);
     const auto core=std::dynamic_pointer_cast<NativeBroadcastJoinRDD>(native_core());
     require(core && core->stream()==stream()->native_core() && core->build().parent()==declaration().parent() &&

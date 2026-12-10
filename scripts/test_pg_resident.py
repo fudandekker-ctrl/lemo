@@ -427,7 +427,7 @@ def main():
             spark_source_files=[first,second,first]  # Three fixed occurrences, including a repeated real file.
             master_args[master_args.index('orders='+str(file))]='orders='+str(first)
             for part in spark_source_files[1:]:master_args.extend(['--shared-table','orders='+str(part)])
-            if args.case in ('spark-shared-shuffle', 'spark-shared-grouping', 'spark-shared-branches', 'spark-shared-branches-aqe-off'):
+            if args.case == 'spark-shared-grouping':
                 master_args.extend(['--query-exchange-reuse-enabled','on'])
             if args.case == 'spark-shared-branches-reuse-off':
                 master_args.extend(['--query-exchange-reuse-enabled','off', '--query-aqe-enabled','on'])

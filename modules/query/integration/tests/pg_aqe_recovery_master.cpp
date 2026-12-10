@@ -579,16 +579,15 @@ void run_pg_aqe_recovery_master(const fs::path &root, std::vector<fs::path> file
     auto lower = [&](const NativeQuery &query, uint32_t partitions, const std::string &, const PlanningCheck &check) {
         const bool direct_join = scenario == PgAqeScenario::DirectJoin;
         auto preparation = prepare_native_read_query(query, partitions, native_entry_options(), true, direct_join, !direct_join);
+        // NativeReadSession reads these thresholds from the query SQLConf.
+        // Keep the shared Shuffle readers eligible for the fixture's rewrite.
+        preparation.conf->set_conf_string("spark.sql.autoBroadcastJoinThreshold", "-1");
+        preparation.conf->set_conf_string("spark.sql.adaptive.autoBroadcastJoinThreshold", "-1");
         auto recovery = std::make_shared<Recovery>();
         recovery->root = root;
         recovery->scenario = scenario;
         auto configure = [production = std::move(preparation.configure), recovery](e::PlanningOwnerAccess &access) {
             auto options = production(access);
-            // The native planner reads these settings when runtime statistics arrive.
-            // Keep both Join readers on the shared Hash domain in this fixture.
-            auto &join = options.session.planner.join_selection.join_selection;
-            join.auto_broadcast_join_threshold = -1;
-            join.adaptive_auto_broadcast_join_threshold = -1;
             if (recovery->scenario == PgAqeScenario::DirectJoin) {
                 options.source_coalesced_aqe = true;
             } else {

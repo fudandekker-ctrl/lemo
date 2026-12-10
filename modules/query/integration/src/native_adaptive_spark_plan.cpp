@@ -63,6 +63,23 @@ template<> struct NativeQualification<std::shared_ptr<InstalledBroadcastRuntime>
 }
 namespace lemo {
 namespace {
+// An installed Broadcast owns its submitted read layout. Accept only reader
+// views over the exact original Shuffle stages under unchanged operators.
+bool only_adds_shuffle_reads(e::PlanningOwnerAccess &access, const e::SparkPlan::Ptr &original,
+        const e::SparkPlan::Ptr &proposed) {
+    if (original == proposed) return true;
+    if (const auto read = access.cast<const a::AQEShuffleReadExec>(proposed))
+        return access.cast<const a::ShuffleQueryStageExec>(original) && read->child() == original;
+    const auto original_children = original->children();
+    const auto proposed_children = proposed->children();
+    if (original->node_name() != proposed->node_name() || original_children.empty() ||
+            original_children.size() != proposed_children.size()) return false;
+    for (size_t i = 0; i < original_children.size(); ++i)
+        if (!only_adds_shuffle_reads(access,original_children[i],proposed_children[i])) return false;
+    return proposed->with_new_children(e::SparkPlan::Children(original_children.begin(),original_children.end()))
+        ->fast_equals(*original);
+}
+
 // Bind by actual lowering lineage and child position. A deep-cloned Exchange
 // inside an ancestor region is never resolved by canonical name or hash.
 e::SparkPlan::Ptr bind_source_lineage(e::PlanningOwnerAccess &access, e::PlanningRDD::Ptr source,
@@ -239,6 +256,13 @@ NativeAdaptiveSparkPlanExec::StageReuseSelection NativeAdaptiveSparkPlanExec::se
             return StageReuseSelection::Create;
     }
     if (!registry()) return StageReuseSelection::Reuse;
+    if (const auto broadcast = access.cast<const e::exchange::BroadcastExchangeLike>(exchange)) {
+        const auto stage = access.cast<const a::BroadcastQueryStageExec>(existing);
+        if (!stage || stage->broadcast() != broadcast) return StageReuseSelection::Create;
+        // The first occurrence owns submission for this installed build.
+        // A second occurrence waits for that outcome before creating its view.
+        return stage->is_materialized() ? StageReuseSelection::Reuse : StageReuseSelection::Defer;
+    }
     const auto shuffle = access.cast<const e::exchange::ShuffleExchangeLike>(exchange);
     if (!shuffle || !cached)
         throw e::UnsupportedQueryExecutionPath("native source reuse requires ordinary Hash Stage ownership");
@@ -319,6 +343,10 @@ NativeAdaptiveSparkPlanExec::StageReuseSelection NativeAdaptiveSparkPlanExec::se
     pending_reuse_={before.exchange_id,access.member(key),access.member(cached)};
     // The discarded traversal has submitted no Stages. Its pending source
     // read decisions are regenerated from the installed graph after receipt.
+    // Discard cached Broadcasts from this traversal that have no submission
+    // yet, so the next traversal can actually start their shared build.
+    for (const auto &binding : broadcast_bindings_)
+        if (!binding.submission) context()->evict_stage(access.local(binding.outcome));
     pending_shuffles_.clear();
     return StageReuseSelection::Defer;
 }
@@ -419,11 +447,10 @@ e::SparkPlan::Ptr NativeAdaptiveSparkPlanExec::exchange_with_child(
     auto access=e::CurrentAccess::get();
     if (const auto broadcast=access.cast<const e::exchange::BroadcastExchangeLike>(plan)) {
         if (plan->child()==child) return plan;
-        const auto read=access.cast<const a::AQEShuffleReadExec>(child);
-        if (read && read->child()==plan->child() &&
-            std::any_of(broadcast_bindings_.begin(),broadcast_bindings_.end(),[&](const auto &binding) {
-                return access.local(binding.exchange)==broadcast;
-            })) return plan; // The installed build owns its original read layout.
+        const bool installed = std::any_of(broadcast_bindings_.begin(),broadcast_bindings_.end(),[&](const auto &binding) {
+            return access.local(binding.exchange)==broadcast;
+        });
+        if (installed && only_adds_shuffle_reads(access,plan->child(),child)) return plan;
     }
     if (!shuffle) throw e::UnsupportedQueryExecutionPath("native source child substitution requires an installed Exchange input");
     return registry()->with_source_child(shuffle,child);

@@ -1366,6 +1366,8 @@ SortAggregateExec新增typed `with_aggregate_expressions_and_child`对应源case
 | 两个开关组合 | 关闭subquery复用时仍进入子查询找Exchange；关闭Exchange复用时仍可复用子查询。Exchange命中且该开关启用时走源Exchange分支，不额外改写其自身表达式；其它节点按PLAN_EXPRESSION剪枝改写 |
 | ReusedSubqueryExec为叶、child是保留字段 | 使用LeafLike<BaseSubqueryExec>维持同一SparkPlan树族，输出/分区/排序/name引用底层，producedAttributes遵循叶合同；canonical化指向原child，prepare/普通execute委托同一child缓存。普通clone保留该child，不克隆或物化其计算 |
 
+原生批处理启用 Exchange 复用时，非 skew 的 `LeftSemi SortMergeJoin` 可复用不同消费者右侧已有的 requirements Hash Shuffle。复用要求规范化结构等价、确定性及物理输出与绑定布局兼容。首个 Exchange 保留为 producer，后续通过保留各自字段身份的投影读取，且各自保留局部排序。复用后的计划继续通过分布和排序要求校验。
+
 已核读固定`ReuseExchangeAndSubquerySuite.scala`全部两个SPARK-32041案例，以及`SubquerySuite.scala:2038–2076`的whole-plan嵌套复用案例。它们要求被复用的对象仍有真实代表，不能让主计划与子查询分别改写导致悬空代表。本地[spark_reuse_exchange_and_subquery](../../modules/query/execution/tests/reuse_exchange_and_subquery_test.cpp)使用实际PP/Exchange/PlanExpression接口及明确标记夹具，覆盖四开关、嵌套全图共享/代表可达、哈希冲突、apply表隔离、重复应用、正式Shuffle输出重映射与包装prepare/execute成功/失败缓存；不运行上游JVM suite，不以树形断言宣称已执行对应SQL。
 
 | 所属模块 / 待办 | 影响与完成条件 |

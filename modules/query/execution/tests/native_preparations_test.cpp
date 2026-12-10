@@ -319,6 +319,42 @@ void nested_existence_join_requirements() {
         }
     }
 }
+void semi_join_exchange_reuse() {
+    const auto left_key = key("left_key"), right_key = key("right_key");
+    const auto shared_input = input({right_key});
+    const auto semi_join = [&](const PP &right) {
+        return make<e::joins::SortMergeJoinExec>(e::SparkPlan::Expressions{left_key},
+            e::SparkPlan::Expressions{right_key}, make<c::LeftSemi>(), std::nullopt,
+            input({left_key}), right);
+    };
+    const auto plan = make<e::UnionExec>(e::SparkPlan::Children{
+        semi_join(shared_input), semi_join(shared_input), semi_join(input({right_key, key("extra")}))});
+    const auto right_sort = [](const PP &root, size_t branch) {
+        return cast<e::SortExec>(cast<e::joins::SortMergeJoinExec>(root->children()[branch])->right());
+    };
+
+    e::NativeBatchPreparationOptions options;
+    options.exchange_reuse = false;
+    const auto separate = prepare(plan, options);
+    const auto first = right_sort(separate, 0)->child();
+    const auto second = right_sort(separate, 1)->child();
+    check(first != second && first->canonicalized()->fast_equals(*second->canonicalized()),
+        "reuse disabled retains two independently planned equivalent shuffles");
+
+    options.exchange_reuse = true;
+    const auto shared = prepare(plan, options);
+    const auto producer = right_sort(shared, 0)->child();
+    const auto consumer = right_sort(shared, 1);
+    const auto occurrence = cast<e::ProjectExec>(consumer->child());
+    check(bool(occurrence), "equivalent semi join gets its own shuffle reader projection");
+    check(occurrence->child() == producer, "semi join reader uses the first shuffle producer");
+    check(occurrence->output().size() == 1 &&
+        occurrence->output()[0]->fast_equals(*second->output()[0]),
+        "semi join reader preserves the original consumer attribute");
+    check(bool(cast<e::exchange::ShuffleExchangeExec>(right_sort(shared, 2)->child())) &&
+        e::exchange::ValidateRequirements::validate(*shared),
+        "distinct right input keeps its own shuffle and all sorts remain valid");
+}
 void capability_failures() {
     auto k = key("k"); auto scan = input({k});
     auto range = make<c::Range>(0, 10, 1, 2);
@@ -391,6 +427,7 @@ int main() {
             join_and_limit_requirements();
             computed_join_key_at_shuffle();
             nested_existence_join_requirements();
+            semi_join_exchange_reuse();
             capability_failures();
         });
         std::cout << "native batch preparations passed\n";

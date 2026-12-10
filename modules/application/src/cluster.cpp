@@ -135,7 +135,6 @@ bool run_cluster_cli(int argc,char **argv) {
         lemo::NetworkOptions execution_options;int member_lease_ms=60000;
         lemo::NativeOptimizerOptions native_optimizer;
         lemo::JoinStrategy strategy=lemo::JoinStrategy::Auto;bool strategy_set=false;bool auto_broadcast=true;bool reuse_hash_partitioning=true;bool exchange_reuse=true;bool state_aggregates=true;
-        bool source_exchange_reuse=false;
         int64_t auto_broadcast_threshold_bytes=10*1024*1024;
         uint64_t non_equi_broadcast_max_rows=lemo::NativePlanningOptions{}.non_equi_broadcast_max_rows;
         lemo::TableCatalog tables;std::map<std::string,std::string> catalog_tables,managed_namespaces;
@@ -205,7 +204,6 @@ bool run_cluster_cli(int argc,char **argv) {
             else if(option=="--exchange-reuse") {
                 require(value=="on" || value=="off","--exchange-reuse requires on|off");
                 exchange_reuse=value=="on";
-                source_exchange_reuse=exchange_reuse;
             }
             else if(option=="--reuse-hash-partitioning") {
                 require(value=="on" || value=="off","--reuse-hash-partitioning requires on|off");
@@ -485,7 +483,7 @@ bool run_cluster_cli(int argc,char **argv) {
         const lemo::ScopedQueryCompiler lower_with_scope(read_manager, catalog_tables, managed_target,
             planning_runtime, spark_read_application, fixed_sources,
             {strategy, native_optimizer, auto_broadcast, auto_broadcast_threshold_bytes, non_equi_broadcast_max_rows,
-             adaptive_coalesce, source_aqe_enabled, source_coalesce_enabled, source_exchange_reuse,
+             adaptive_coalesce, source_aqe_enabled, source_coalesce_enabled, exchange_reuse,
              reuse_hash_partitioning, exchange_reuse, state_aggregates, dpp_reuse_broadcast_only});
         const auto lower = [lower_with_scope,master_iceberg_scan](const auto &query, uint32_t partitions, const std::string &principal,
             const lemo::PlanningCheck &check_cancelled) {

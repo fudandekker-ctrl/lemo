@@ -1,3 +1,4 @@
+#include "lemo/execution/adaptive/broadcast_query_stage_exec.hpp"
 #include "lemo/spark_task/unary.hpp"
 #include "lemo/execution/datasources/v2/merge_rows_exec.hpp"
 #include "lemo/execution/sample_exec.hpp"
@@ -350,12 +351,14 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
     uint64_t next_evaluation_scope=1;
     std::unordered_map<const NativeBatchPlanningRDD *,uint64_t> numbered_scopes;
     std::unordered_map<const NativeBatchShuffleDependency *,uint64_t> shuffle_producer_scopes;
+    std::unordered_map<const e::exchange::BroadcastExchangeExec *,uint64_t> broadcast_producer_scopes;
     using RDD = e::PlanningBorrow<const NativeBatchPlanningRDD>;
     using Shuffle = e::PlanningBorrow<const NativeShuffledPlanningRDD>;
     struct Parent {
         RDD rdd;
         bool fresh_scope = false;
         Shuffle shuffle;
+        const e::exchange::BroadcastExchangeExec *broadcast = nullptr;
     };
     struct Frame {
         EvaluationKey key;
@@ -673,8 +676,15 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
             if(current!=join) {
                 gray.erase({scope,(join ? &*join : nullptr)});path.pop_back();frame.parents={same_scope(join)};
             } else {
-                const auto stream=same_scope(join->stream()),build=new_scope(join->build());
-                frame.parents={stream,build};
+                auto build=new_scope(join->build());
+                const auto view=join->region()->children()[join->sides().build_index];
+                if (const auto stage=e::CurrentAccess::get().cast<const e::adaptive::BroadcastQueryStageExec>(view);
+                        stage && stage->is_materialized()) {
+                    const auto exchange=native_broadcast_exchange(view);
+                    require(bool(exchange),"native Broadcast stage has no actual producer");
+                    build.broadcast=&*exchange;
+                }
+                frame.parents={same_scope(join->stream()),build};
                 frame.swap_parent_results=join->build_left();
             }
         } else if (const auto join=e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(boundary)) {
@@ -734,6 +744,10 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 // Separate consumers still use the same materialized map computation.
                 const auto entry = shuffle_producer_scopes.emplace(parent.shuffle->dependency().get(), scope);
                 rdd = parent.shuffle->parent();
+                scope = entry.first->second;
+            } else if (parent.broadcast) {
+                const auto entry = broadcast_producer_scopes.emplace(parent.broadcast,next_evaluation_scope);
+                if (entry.second) ++next_evaluation_scope;
                 scope = entry.first->second;
             } else if (parent.fresh_scope) {
                 scope = next_evaluation_scope++;

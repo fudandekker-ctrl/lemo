@@ -1,3 +1,4 @@
+#include "lemo/execution/adaptive/broadcast_query_stage_exec.hpp"
 #include "lemo/spark_task/unary.hpp"
 #include "lemo/execution/datasources/v2/merge_rows_exec.hpp"
 #include "lemo/execution/sample_exec.hpp"
@@ -226,8 +227,14 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
             require(inserted.second || same_column(inserted.first->second,column),
                 "native input ExprId is ambiguous across actual producer outputs");
         };
-        if(!grouped && !united_body && !union_after_cutoff && !expand_after_cutoff && !generated_body && !full_stage)for(const auto parent_index:region.parents) {
-            const auto &parent=outputs.at(parent_index);const auto &attributes=parent.layout->business_attributes();
+        if(!grouped && !united_body && !union_after_cutoff && !expand_after_cutoff && !generated_body && !full_stage)for(size_t input=0;input<region.parents.size();++input) {
+            const auto &parent=outputs.at(region.parents[input]);
+            const auto actual=parent.layout->business_attributes();
+            // Reused Broadcasts retain the writer's slots. Their Join input
+            // names those slots with occurrence-local ExprIds, verified by
+            // NativeBroadcastJoinPlanningRDD::validate during region discovery.
+            const auto attributes=broadcast_body?broadcast_join->children()[input]->output():actual;
+            require(attributes.size()==actual.size(),"native input occurrence changed its producer width");
             for(size_t i=0;i<attributes.size();++i) {
                 // AttributeSeq binds the first occurrence. The complete input
                 // port still retains every generated ordinal and fresh ValueId.
@@ -1236,8 +1243,11 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                     if(bucket==0) {
                         const auto numbered=e::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(
                             lineage.at(region.parents[build_port]).root->region());
-                        require(numbered && numbered->phase()==e::joins::FullOuterStage::NumberBuild,
-                            "only an actual Full BNLJ numbered producer may share a broadcast declaration");
+                        const auto view=broadcast->region()->children()[build_port];
+                        const auto stage=e::CurrentAccess::get().cast<const e::adaptive::BroadcastQueryStageExec>(view);
+                        require((numbered && numbered->phase()==e::joins::FullOuterStage::NumberBuild) ||
+                            (stage && stage->is_materialized()),
+                            "shared broadcast declaration requires its materialized Stage or Full BNLJ producer");
                     }
                     require(build.exchanges.size()==1 && build.exchanges[0].kind==ExchangeKind::Broadcast,
                         "native broadcast build lost its declared Exchange");
