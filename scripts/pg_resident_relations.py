@@ -411,6 +411,18 @@ def check_basic_relations(query):
             )
             for null_test, retained in (("NULL", is_null), ("NOT NULL", not is_null))
         ),
+        *(
+            (
+                f"where_{operator.lower().replace(' ', '_')}_{label}",
+                f"SELECT user_id FROM orders WHERE user_id=1 AND {operator} "
+                f"(SELECT amount FROM orders WHERE {predicate})",
+                [["1"]] if retained else [],
+            )
+            for label, predicate, exists in (
+                ("zero_rows", "user_id<0", False), ("one_null", "user_id=0", True),
+            )
+            for operator, retained in (("EXISTS", exists), ("NOT EXISTS", not exists))
+        ),
         (
             "where_scalar_subquery_value",
             "SELECT user_id FROM orders WHERE user_id<3 "
