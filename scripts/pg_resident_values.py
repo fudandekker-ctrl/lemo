@@ -1345,6 +1345,17 @@ def check_basic_non_numeric_aggregates(query, client):
     )
     assert query(framed_window) == [["1"], ["3"], ["6"]]
 
+    inherited_order = (
+        "SELECT ROW_NUMBER() OVER ordered FROM (VALUES (1,0),(2,1),(3,0)) AS v(x,g) "
+        "WINDOW base AS (PARTITION BY g), ordered AS (base ORDER BY x) ORDER BY x"
+    )
+    assert query(inherited_order) == [["1"], ["1"], ["2"]]
+    inherited_frame = (
+        f"SELECT SUM(x) OVER (base ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM {window_source} "
+        "WINDOW base AS (ORDER BY x) ORDER BY x"
+    )
+    assert query(inherited_frame) == [["1"], ["3"], ["5"]]
+
     for expression in ("ROW_NUMBER()", "LAG(x)", "FIRST_VALUE(x)"):
         sql = (
             f"SELECT {expression} FILTER (WHERE x>1) OVER (ORDER BY x) "
