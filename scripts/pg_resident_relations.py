@@ -262,6 +262,12 @@ def check_basic_relations(query):
             [["0", "0"], ["1", "1"], ["2", "0"]],
         ),
         (
+            "correlated_scalar_sum",
+            "SELECT o.user_id,(SELECT SUM(i.amount) FROM orders i WHERE i.user_id=o.user_id AND i.user_id<2) "
+            "FROM orders o WHERE o.user_id<3 ORDER BY o.user_id",
+            [["0", None], ["1", "1"], ["2", None]],
+        ),
+        (
             "correlated_scalar_no_match",
             "SELECT o.user_id,(SELECT i.amount FROM orders i WHERE i.user_id=o.user_id AND i.user_id<2) "
             "FROM orders o WHERE o.user_id<3 ORDER BY o.user_id",

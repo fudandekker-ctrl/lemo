@@ -553,6 +553,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 标量子查询的零行、一行与两行 | [基础关系用例](../../scripts/pg_resident_relations.py)与 [`physical-runtime-boundaries`](../../scripts/test_pg_resident.py) | 零行和一行 NULL 均产生一个 NULL；一行普通值原样返回；两行即使均为 NULL 也报基数错误，返回 XX000、零结果行，随后同一连接恢复读取 |
 | WHERE 比较标量子查询 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 普通等号匹配单行值，子查询无结果时过滤所有行；IS NOT DISTINCT FROM 匹配子查询返回的单行 NULL |
 | 相关标量子查询的未匹配外层行 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 同一查询核对匹配普通值、匹配 NULL 与无匹配三种结果，断言三条外层行均保留 |
+| 相关标量子查询中的 SUM | [基础关系用例](../../scripts/pg_resident_relations.py) | 逐行核对普通值、全 NULL 和无匹配输入，无匹配时保留外层行并返回 NULL |
 | 相关标量子查询中的 COUNT | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | COUNT(*) 与 COUNT(expr) 分别检查普通值、NULL 和无匹配输入；无匹配时均返回零并保留外层行 |
 | 标量子查询的结果类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | 14 种公开 PG 标量类型分别核对单行值、单行 NULL 和零行产生的 NULL，逐条检查返回 OID；TIMESTAMPTZ 固定按 UTC 检查微秒与跨日转换 |
 | 标量子查询结果显式转换为 NUMERIC(p,s) | [公开类型专项](../../scripts/pg_native_query_types.py) | 普通值和零行结果分别核对定点文本或 NULL，并检查 NUMERIC OID 与声明精度、小数位 |
