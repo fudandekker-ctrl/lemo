@@ -299,6 +299,16 @@ def check_basic_relations(query):
             [["0"], ["1"], ["2"]],
         ),
         (
+            "limit_all",
+            "SELECT user_id FROM orders WHERE user_id<3 ORDER BY user_id LIMIT ALL",
+            [["0"], ["1"], ["2"]],
+        ),
+        (
+            "offset_null",
+            "SELECT user_id FROM orders WHERE user_id<3 ORDER BY user_id OFFSET NULL::bigint",
+            [["0"], ["1"], ["2"]],
+        ),
+        (
             "offset_expression",
             "SELECT user_id FROM orders WHERE user_id<3 ORDER BY user_id OFFSET (1+1) ROWS",
             [["2"]],

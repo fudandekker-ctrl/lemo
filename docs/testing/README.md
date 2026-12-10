@@ -657,6 +657,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | FETCH WITH TIES 的分页边界 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 对固定的四行输入检查零行、无并列、边界命中并列组、取数超过总行数及偏移到末尾 |
 | FETCH WITH TIES 的参数重绑 | [`native-with-ties`](../../scripts/test_pg_resident.py) | 通用与自定义计划均检查单侧或双侧 NULL、OFFSET 跳过部分或整个并列组、末尾 NULL 键、越过末尾及负参数报错后重绑 |
 | 无 ORDER BY 的 DISTINCT ON、LIMIT、OFFSET | [`check_unordered_relations`](../../scripts/pg_resident_relations.py) | 断言每组只返回一个合法代表，分页断言行数与合法行袋，允许任意合法输入行被选中；DISTINCT ON 另检查重复 NULL 键为一组，以及零行输入返回零行 |
+| LIMIT ALL 与 OFFSET NULL | [基础关系用例](../../scripts/pg_resident_relations.py) | 分别断言不限制行数、从第零行开始，两种写法均按顺序返回全部输入行 |
 | 多行 VALUES 的公共列类型 | [`native-values`](../../scripts/test_pg_resident.py) | 逐项检查整数扩宽、整数与定点数、REAL 与 DOUBLE，以及布尔和文本的 NULL 行、实际结果与 PG OID |
 | VALUES 首行未声明类型的 NULL | [`native-values`](../../scripts/test_pg_resident.py) | 后续行确定整数扩宽、定点数、REAL / DOUBLE、BOOLEAN、TEXT、DATE、TIME、TIMESTAMP、TIMESTAMPTZ、UUID、BYTEA 的结果类型；全列未声明类型时，顶层和派生表均返回 TEXT OID |
 | 14 种显式类型的全 NULL VALUES | [`native-values`](../../scripts/test_pg_resident.py) | 每种类型独立返回两行 NULL，核对 PostgreSQL 返回 OID，确保无需非空值就能保留列类型 |
