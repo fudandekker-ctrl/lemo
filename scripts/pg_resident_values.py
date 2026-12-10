@@ -1064,6 +1064,10 @@ def check_basic_prepared_statement(query, failed):
 def check_basic_select(query, root):
     cases = [
         ("constant", "SELECT 1 AS n", [["1"]]),
+        ("constant_limit_zero", "SELECT 1 AS n LIMIT 0", []),
+        ("constant_offset_zero", "SELECT 1 AS n OFFSET 0", [["1"]]),
+        ("constant_offset_one", "SELECT 1 AS n OFFSET 1", []),
+        ("constant_fetch_first", "SELECT 1 AS n FETCH FIRST ROW ONLY", [["1"]]),
         ("constant_where_true", "SELECT 1 AS n WHERE TRUE", [["1"]]),
         ("constant_where_false", "SELECT 1 AS n WHERE FALSE", []),
         ("constant_where_null", "SELECT 1 AS n WHERE NULL::BOOLEAN", []),

@@ -577,6 +577,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | GROUP BY 的输出别名、列序号、表达式与同名来源列 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 对照分组和计数；同名时 GROUP BY 绑定来源列，ORDER BY 绑定输出表达式 |
 | 多列 GROUP BY | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 核对两个键共同确定分组，覆盖普通重复键、单列为 NULL 和两列均为 NULL，逐组断言行数 |
 | HAVING 的三值条件 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 比较聚合结果时分别构造真、假与 NULL；对条件及其 NOT 形式断言保留的分组，NULL 组均被过滤 |
+| 无 FROM 的 SELECT 分页 | [基础值用例](../../scripts/pg_resident_values.py) | LIMIT 0、OFFSET 0、OFFSET 1 和 FETCH FIRST ROW ONLY 分别检查常量投影的一行或零行结果 |
 | 无 FROM 的 SELECT WHERE | [基础值用例](../../scripts/pg_resident_values.py) | 同一个常量投影分别使用 TRUE、FALSE、NULL 筛选，断言一行或零行，并写入基础查询记录 |
 | WHERE 的布尔列、真值测试与空值测试 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 在 TRUE、FALSE、NULL 三行输入上，逐项核对 IS [NOT] TRUE、FALSE、UNKNOWN、NULL 及直接使用布尔列或 NOT 时保留的行 |
 | WHERE 的 IS DISTINCT FROM 与 IS NOT DISTINCT FROM | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 分别覆盖普通值相等与不等、左或右单侧 NULL、双侧 NULL，核对两个谓词保留的完整行集 |
