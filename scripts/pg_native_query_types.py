@@ -145,13 +145,23 @@ def check_basic_set_result_types(client):
 def run_types(*, client, db, file, literal, query):
     check_basic_bound_types(client, query)
     check_basic_set_result_types(client)
-    for narrow, wide, oid in (("SMALLINT", "INTEGER", 23), ("SMALLINT", "BIGINT", 20), ("INTEGER", "BIGINT", 20)):
-        source = f"(VALUES (1,1::{narrow},2::{wide}),(2,NULL::{narrow},NULL::{wide})) AS v(id,a,b)"
-        for function, expected in (("GREATEST", "2"), ("LEAST", "1")):
+    for narrow, wide, oid, low, high in (
+        ("SMALLINT", "INTEGER", 23, "1", "2"),
+        ("SMALLINT", "BIGINT", 20, "1", "2"),
+        ("INTEGER", "BIGINT", 20, "1", "2"),
+        ("BIGINT", "NUMERIC(20,1)", 1700, "9007199254740993", "9007199254740993.5"),
+        ("NUMERIC(6,2)", "REAL", 700, "0.5", "2.25"),
+        ("NUMERIC(6,2)", "DOUBLE PRECISION", 701, "0.5", "2.25"),
+        ("REAL", "DOUBLE PRECISION", 701, "0.5", "2.25"),
+    ):
+        source = f"(VALUES (1,{low}::{narrow},{high}::{wide}),(2,NULL::{narrow},NULL::{wide})) AS v(id,a,b)"
+        for function, expected in (("GREATEST", high), ("LEAST", low)):
             for arguments in ("a,b", "b,a"):
                 sql = f"SELECT {function}({arguments}) FROM {source} ORDER BY id"
                 rows, errors, description, _ = client.query(sql)
-                assert not errors and rows == [[expected], [None]], (sql, rows, errors)
+                assert not errors and len(rows) == 2 and rows[1] == [None], (sql, rows, errors)
+                assert len(rows[0]) == 1 and rows[0][0] is not None, (sql, rows)
+                assert Decimal(rows[0][0]) == Decimal(expected), (sql, rows, expected)
                 end = description.index(b"\0", 2)
                 assert struct.unpack_from("!I", description, end + 7)[0] == oid, (sql, description)
 

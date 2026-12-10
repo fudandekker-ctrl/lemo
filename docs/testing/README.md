@@ -791,6 +791,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 单参数 GREATEST 与 LEAST | [值语义专项](../../scripts/pg_resident_values.py) | 对 14 种可直接声明的公开标量类型比较结果与原列，逐行断言非空值和 NULL 均保持原值；包括微秒时间、带时区时间戳、UUID 和含零字节的 BYTEA |
 | 多参数 GREATEST 与 LEAST 的 14 种公开标量类型 | [`check_typed_extrema`](../../scripts/pg_resident_values.py) | 每种类型检查两个不同值、仅一个非空值和全部为空；在参数中间插入 NULL 验证跳过行为；分别核对单参数、多参数结果的 PostgreSQL OID 与输入列一致 |
 | GREATEST 与 LEAST 的整数公共类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | SMALLINT、INTEGER、BIGINT 两两配对，各用两种参数顺序核对极值与全 NULL 结果，均采用较宽整数的 PostgreSQL OID |
+| GREATEST 与 LEAST 的定点和浮点公共类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | BIGINT 与 NUMERIC、NUMERIC 与两种浮点类型、REAL 与 DOUBLE PRECISION 各检查两种参数顺序、全 NULL 及返回 OID，定点组合另核对大于 2⁵³ 的精确值 |
 | 单值和重复值 IN 列表、常量数组的 = ANY / <> ALL、参数化 IN | [值语义专项](../../scripts/pg_resident_values.py) | 单独检查空数组、NULL 元素与 NULL 左值；预备语句含参数列表另校验重绑 |
 | 一维数组字面量与 = SOME | [值语义专项](../../scripts/pg_resident_values.py) | 分别检查 SOME 别名、字面量中的 NULL 和重复元素、非默认下标起点与空数组，逐行核对普通值及 NULL 左值 |
 | 全 NULL 数组元素及数组谓词准入边界 | [值语义专项](../../scripts/pg_resident_values.py) | 全 NULL 的一维数组返回未知结果；NULL 数组、多维数组、> ANY 与 = ALL 返回 0A000，报错后合法一维查询可执行 |
