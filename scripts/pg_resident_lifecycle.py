@@ -553,11 +553,25 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
                'SELECT user_id FROM business.orders WHERE user_id=1', '42P16')
         assert query(view_columns_sql) == [['2', '2']]
         assert query(view_oid_sql) == view_oid
+        failed('ALTER VIEW public.basic_orders_view RENAME COLUMN order_key TO order_amount', '42701')
+        assert query('SELECT order_key,order_amount FROM public.basic_orders_view') == [['2', '2']]
+        assert query(view_oid_sql) == view_oid
         query('ALTER VIEW public.basic_orders_view RENAME COLUMN order_key TO renamed_key')
         failed('SELECT order_key FROM public.basic_orders_view', '42703')
         assert query('SELECT renamed_key FROM public.basic_orders_view') == [['2']]
         assert query(view_oid_sql) == view_oid
         assert query("SELECT col_description('public.basic_orders_view'::regclass,1)") == [['Order identifier']]
+        query('CREATE VIEW public.renamed_orders_view AS '
+              'SELECT user_id AS renamed_key FROM business.orders WHERE user_id=1')
+        rename_target_sql = "SELECT 'public.renamed_orders_view'::regclass::oid"
+        rename_target_oid = query(rename_target_sql)
+        assert len(rename_target_oid) == 1 and rename_target_oid != view_oid, rename_target_oid
+        failed('ALTER VIEW public.basic_orders_view RENAME TO renamed_orders_view', '42P07')
+        assert query(view_oid_sql) == view_oid
+        assert query(rename_target_sql) == rename_target_oid
+        assert query('SELECT renamed_key FROM public.basic_orders_view') == [['2']]
+        assert query('SELECT renamed_key FROM public.renamed_orders_view') == [['1']]
+        query('DROP VIEW public.renamed_orders_view')
         query('ALTER VIEW public.basic_orders_view RENAME TO renamed_orders_view')
         failed('SELECT renamed_key FROM public.basic_orders_view', '42P01')
         assert query('SELECT renamed_key FROM public.renamed_orders_view') == [['2']]
