@@ -206,6 +206,24 @@ def check_basic_relations(query):
             for kind, values, ascending in (
                 ("boolean", "(1,TRUE),(2,NULL::BOOLEAN),(3,FALSE)", ("3", "1", "2")),
                 ("bytea", r"(1,'\x00ff'::BYTEA),(2,NULL),(3,'\x'),(4,'\x00')", ("3", "4", "1", "2")),
+                ("date", "(1,DATE '2024-03-01'),(2,NULL),(3,DATE '2024-02-29')", ("3", "1", "2")),
+                ("time", "(1,TIME '00:00:00.000002'),(2,NULL),(3,TIME '00:00:00.000001')", ("3", "1", "2")),
+                (
+                    "timestamp",
+                    "(1,TIMESTAMP '1970-01-01 00:00:00'),(2,NULL),(3,TIMESTAMP '1969-12-31 23:59:59.999999')",
+                    ("3", "1", "2"),
+                ),
+                (
+                    "timestamptz",
+                    "(1,TIMESTAMPTZ '2024-03-01 00:00:00+00'),(2,NULL),(3,TIMESTAMPTZ '2024-03-01 00:30:00+01')",
+                    ("3", "1", "2"),
+                ),
+                (
+                    "uuid",
+                    "(1,UUID '00000000-0000-0000-0000-000000000002'),(2,NULL),"
+                    "(3,UUID '00000000-0000-0000-0000-000000000001')",
+                    ("3", "1", "2"),
+                ),
             )
             for direction, expected in (("ASC", ascending), ("DESC", tuple(reversed(ascending))))
         ),
