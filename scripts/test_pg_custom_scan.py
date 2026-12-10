@@ -29,12 +29,14 @@ class Client:
             if not part:raise RuntimeError('PG connection closed')
             result+=part
         return result
-    def read_until(self,terminal):
+    def read_until(self,terminal,*,command_tags=None):
         rows=[];errors=[];description=None
         while True:
             kind=self.receive(1);data=self.receive(struct.unpack('!I',self.receive(4))[0]-4)
             if kind==b'K':self.key=struct.unpack('!II',data)
             if kind==b'E':errors.append(dict((f[:1].decode(),f[1:].decode()) for f in data.split(b'\0') if f))
+            if kind==b'C' and command_tags is not None:
+                command_tags.append(data.rstrip(b'\0').decode())
             if kind==b'T':description=data
             if kind==b'D':
                 count=struct.unpack('!H',data[:2])[0];offset=2;row=[]
@@ -44,8 +46,9 @@ class Client:
                 rows.append(row)
             if kind==terminal or (terminal==b's' and kind in (b'C',b'E')):
                 return rows,errors,description,kind
-    def query(self,sql):
-        self.socket.sendall(packet(b'Q',sql.encode()+b'\0'));return self.read_until(b'Z')
+    def query(self,sql,*,command_tags=None):
+        self.socket.sendall(packet(b'Q',sql.encode()+b'\0'))
+        return self.read_until(b'Z',command_tags=command_tags)
     def cancel(self):
         with socket.socket(socket.AF_UNIX) as channel:
             channel.connect(str(self.path));channel.sendall(struct.pack('!IIII',16,80877102,*self.key))

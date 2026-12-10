@@ -606,17 +606,25 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         ('FETCH 1 IN fetch_syntax_cursor', [['2']]),
         ('FETCH FROM fetch_syntax_cursor', []),
     ):
-        actual = query(statement)
-        assert actual == expected, (statement, actual, expected)
+        tags = []
+        actual, errors, _, _ = client.query(statement, command_tags=tags)
+        assert not errors and actual == expected, (statement, actual, errors)
+        assert tags == [f'FETCH {len(expected)}'], (statement, tags)
     query('CLOSE fetch_syntax_cursor')
+    def check_move(statement, count):
+        tags = []
+        rows, errors, description, _ = client.query(statement, command_tags=tags)
+        assert not rows and not errors and description is None, (statement, rows, errors, description)
+        assert tags == [f'MOVE {count}'], (statement, tags)
+
     query(f'DECLARE moving_cursor NO SCROLL {cursor_body}')
-    assert query('MOVE FORWARD 0 FROM moving_cursor') == []
+    check_move('MOVE FORWARD 0 FROM moving_cursor', 0)
     assert query('FETCH NEXT FROM moving_cursor') == [['0']]
-    assert query('MOVE FORWARD 1 FROM moving_cursor') == []
+    check_move('MOVE FORWARD 1 FROM moving_cursor', 1)
     assert query('FETCH NEXT FROM moving_cursor') == [['2']]
     assert query('FETCH NEXT FROM moving_cursor') == []
     query(f'DECLARE move_all_cursor NO SCROLL {cursor_body}')
-    assert query('MOVE FORWARD ALL FROM move_all_cursor') == []
+    check_move('MOVE FORWARD ALL FROM move_all_cursor', 3)
     assert query('FETCH NEXT FROM move_all_cursor') == []
     query('DECLARE empty_cursor NO SCROLL CURSOR FOR SELECT user_id FROM business.orders WHERE false')
     assert query('FETCH ALL FROM empty_cursor') == []
