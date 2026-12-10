@@ -1265,6 +1265,22 @@ def check_basic_non_numeric_aggregates(query, client):
             for row in rows
         ), (sql, rows, expected)
 
+    paired_source = (
+        "(VALUES (2::DOUBLE PRECISION,5::DOUBLE PRECISION),(2,5),(5,8),(NULL,7),(3,NULL)) AS v(y,x)"
+    )
+    for function, expected in (
+        ("COVAR_SAMP", "3"), ("COVAR_POP", "2"), ("CORR", "1"),
+        ("REGR_AVGX", "6"), ("REGR_AVGY", "3"), ("REGR_COUNT", "3"),
+    ):
+        sql = f"SELECT {function}(ALL y,x) OVER () FROM {paired_source}"
+        rows = query(sql)
+        assert len(rows) == 5, (sql, rows)
+        assert all(
+            len(row) == 1 and row[0] is not None
+            and abs(Decimal(row[0]) - Decimal(expected)) < Decimal("1e-12")
+            for row in rows
+        ), (sql, rows, expected)
+
     for projection in ("COUNT(DISTINCT x)", "SUM(DISTINCT x)", "BOOL_AND(DISTINCT x>0)"):
         sql = f"SELECT {projection} OVER () FROM (VALUES (1),(1),(NULL::INTEGER)) AS v(x)"
         tags = []
