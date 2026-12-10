@@ -577,6 +577,18 @@ def check_basic_relations(query):
          "later_cte(k) AS (SELECT user_id FROM orders WHERE user_id=1) SELECT k FROM first_cte",
          [["1"]]),
         ("nested_cte_shadowing", "WITH v AS (SELECT 1 AS x) SELECT x FROM v UNION ALL SELECT x FROM (WITH v AS (SELECT 2 AS x) SELECT x FROM v) s ORDER BY x", [["1"], ["2"]]),
+        *(
+            (
+                f"cte_shadows_base_table_{name}",
+                f"WITH orders(user_id) AS {modifier}(VALUES (9::BIGINT)) "
+                "SELECT user_id FROM orders UNION ALL "
+                "SELECT user_id FROM business.orders WHERE user_id=1 ORDER BY user_id",
+                [["1"], ["9"]],
+            )
+            for name, modifier in (
+                ("default", ""), ("materialized", "MATERIALIZED "), ("inline", "NOT MATERIALIZED "),
+            )
+        ),
         ("subquery_alias_shadowing", "SELECT o.user_id FROM orders o WHERE o.user_id=1 AND EXISTS (SELECT 1 FROM orders o WHERE o.user_id=2)", [["1"]]),
         ("scalar_subquery", "SELECT (SELECT amount FROM orders WHERE user_id=1) AS x", [["1"]]),
         ("scalar_subquery_empty", "SELECT (SELECT amount FROM orders WHERE user_id<0) AS x", [[None]]),

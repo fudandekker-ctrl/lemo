@@ -882,6 +882,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 相关 IN 与 NOT IN | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 分别检查关联分组内匹配、未匹配且含 NULL、未匹配且无 NULL，以及 NULL 左值面对空分组时保留的行 |
 | 空集上的量化与成员子查询 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 六种比较分别检查 ANY、SOME 返回 false，ALL 返回 true；IN 返回 false，NOT IN 返回 true；左值分别为 NULL 和普通值 |
 | 查询块的名称作用域 | [`check_basic_relations`](../../scripts/pg_resident_relations.py)与[作用域专项](../../scripts/pg_native_query_scopes.py) | 嵌套同名 CTE 与同名表别名分别绑定最近的定义；显式外层投影按每个外层行取值 |
+| CTE 与基表同名 | [基础关系用例](../../scripts/pg_resident_relations.py) | 默认、MATERIALIZED 和 NOT MATERIALIZED 均核对不带模式名的 orders 绑定 CTE，而 business.orders 仍读取基表 |
 | 派生表别名与来源表别名 | [基础关系用例](../../scripts/pg_resident_relations.py)与 [`network-frontend-boundaries`](../../scripts/test_pg_resident.py) | 检查无表别名、全部或部分列改名后的投影；继续使用旧列名或被别名遮蔽的原表名分别返回 42703、42P01 |
 | 未引用的非空 CTE | [基础关系用例](../../scripts/pg_resident_relations.py) | 默认、MATERIALIZED、NOT MATERIALIZED 三种声明均使用本可返回三行的定义，逐项断言主查询仍只返回自己的单行 |
 | CTE 的显式列名和定义引用 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 核对全部或部分列改名、后续定义引用前一项，以及未引用的空 CTE 对主查询的结果 |
