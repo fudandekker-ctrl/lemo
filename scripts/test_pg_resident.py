@@ -3102,6 +3102,9 @@ print(json.dumps(result))
         if args.case=='network-frontend-boundaries':
             assert query('/* PG comment */ SELECT o."user_id" AS "Key",o.amount AS "a""b" FROM business.orders o WHERE ((o.amount>=10)) ORDER BY o.user_id LIMIT 3')==[['10','10'],['11','11'],['12','12']]
             assert query('SELECT o.user_id,COUNT(*) AS n FROM business.orders o -- line comment\n GROUP BY o.user_id ORDER BY o.user_id LIMIT 2')==[['0','1'],['1','1']]
+            assert query("SELECT DATE '2024-03-01' - DATE '2024-02-29'") == [['1']]
+            failed("SELECT day - DATE '2026-10-22' FROM business.items WHERE id=1", '0A000')
+            assert query('SELECT day - 1 FROM business.items WHERE id=1') == [['2026-10-22']]
             for sql in (
                 'SELECT label COLLATE "C" FROM business.items WHERE id=1',
                 'SELECT label FROM business.items WHERE id=1 ORDER BY label COLLATE "C"',
