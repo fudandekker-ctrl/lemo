@@ -140,7 +140,7 @@ def main():
 
         root = Path(tempfile.mkdtemp(prefix='tpcds-local-', dir=ROOT/'runs'))
         print('artifacts='+str(root), flush=True)
-        tpcds_aqe = os.environ.get('LEMO_TPCDS_AQE', 'off')
+        tpcds_aqe = os.environ.get('LEMO_TPCDS_AQE', 'on')
         assert tpcds_aqe in ('on', 'off'), 'LEMO_TPCDS_AQE must be on or off'
         command = [sys.executable, str(ROOT/'scripts/tpcds_baseline.py'),
                         '--binary', str(binary), '--module', str(module), '--deps', str(args.deps.resolve()),
