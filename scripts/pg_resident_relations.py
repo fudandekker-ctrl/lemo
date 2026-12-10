@@ -577,6 +577,17 @@ def check_basic_non_equi_joins(query):
         assert actual == expected, (sql, actual, expected)
 
 def check_null_join_keys(query):
+    for kind, retained in (
+        ("LEFT", [["1", None], ["2", "2"]]),
+        ("RIGHT", [["2", "2"], [None, "3"]]),
+        ("FULL", [["1", None], ["2", "2"], [None, "3"]]),
+    ):
+        joined = f"FROM (VALUES (1),(2)) a(k) {kind} JOIN (VALUES (2),(3)) b(k) ON a.k=b.k"
+        for predicate, expected in (("AND b.k<3", retained), ("WHERE b.k<3", [["2", "2"]])):
+            sql = f"SELECT a.k AS left_key,b.k AS right_key {joined} {predicate} ORDER BY left_key NULLS LAST"
+            actual = query(sql)
+            assert actual == expected, (sql, actual, expected)
+
     left = '(VALUES (NULL::INTEGER,10),(1,11)) AS a(k,v)'
     right = '(VALUES (NULL::INTEGER,20),(1,21)) AS b(k,v)'
     matched = [['11', '21']]
