@@ -287,7 +287,14 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
     for function in ('lemo_ddl_status', 'lemo_recover_ddl', 'lemo_ddl_initialize'):
         failed(f'SELECT pg_catalog.{function}()', '42501')
     query('RESET ROLE')
-    failed('CREATE TABLE business.unmapped (x bigint)', '0A000')
+    for relation, state in (('business.unmapped', '0A000'), ('absent_create_schema.unmapped', '3F000')):
+        sql = f'CREATE TABLE {relation} (x bigint)'
+        result, errors, description, _ = client.query(sql)
+        assert [error['C'] for error in errors] == [state], (sql, errors)
+        assert not result and description is None and client.tags == [], (sql, result, description, client.tags)
+        assert not rows("SELECT table_id FROM ice_tables WHERE name='unmapped'"), sql
+    assert query("SELECT to_regclass('business.unmapped') IS NULL") == [['t']]
+    assert query("SELECT to_regnamespace('absent_create_schema') IS NULL") == [['t']]
     for definition, state in (
         ('x bigint DEFAULT 1', '0A000'),
         ('"MixedCase" bigint', '0A000'),
