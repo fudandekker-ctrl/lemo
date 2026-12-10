@@ -47,10 +47,14 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
 
     query('CREATE SCHEMA created')
     failed('CREATE TABLE IF NOT EXISTS created.conditional_create (id bigint)', '0A000')
+    assert client.tags == [], client.tags
     assert query("SELECT to_regclass('created.conditional_create') IS NULL") == [['t']]
     assert not table('conditional_create')
-    query('CREATE TABLE created.basic_column_types (id BIGINT NOT NULL, small INTEGER NULL, flag BOOLEAN, '
-          'label TEXT, day DATE, amount NUMERIC(12,2))')
+    assert query(
+        'CREATE TABLE created.basic_column_types (id BIGINT NOT NULL, small INTEGER NULL, flag BOOLEAN, '
+        'label TEXT, day DATE, amount NUMERIC(12,2))'
+    ) == []
+    assert client.tags == ['CREATE TABLE'], client.tags
     type_id, type_head = table('basic_column_types')[0]
     operation = query('SHOW lemo.session_last_ddl_operation')[0][0]
     assert operation and operation == latest('basic_column_types')[0], operation
@@ -119,6 +123,7 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
     assert query("SELECT to_regclass('created.basic_column_types') IS NULL") == [['t']]
     assert not table('basic_column_types')
     failed('DROP TABLE created.basic_column_types', '42P01')
+    assert client.tags == [], client.tags
     assert query('DROP TABLE IF EXISTS created.basic_column_types') == []
     assert client.tags == ['DROP TABLE'], client.tags
     assert not table('basic_column_types')
