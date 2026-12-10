@@ -390,8 +390,13 @@ def main():
                 sql = insert.replace(' SELECT ', f' {clause} SELECT ', 1)
                 failed(sql, '0A000')
                 assert head() == revision and oracle() == expected, sql
-            for sql in [insert + ' RETURNING *', insert + ' ON CONFLICT DO NOTHING',
-                        'INSERT INTO business.orders VALUES (1,2)',
+            for clause in ('RETURNING *', 'RETURNING user_id', 'ON CONFLICT DO NOTHING'):
+                sql = f'{insert} {clause}'
+                rows, errors, description, _ = client.query(sql)
+                assert [error['C'] for error in errors] == ['0A000'], (sql, errors)
+                assert not rows and description is None and client.tags == [], (sql, rows, client.tags)
+                assert head() == revision and oracle() == expected, sql
+            for sql in ['INSERT INTO business.orders VALUES (1,2)',
                         'UPDATE business.orders SET amount=1', 'DELETE FROM business.orders',
                         'INSERT INTO business.input SELECT user_id,amount FROM business.orders']:
                 failed(sql, '0A000')
