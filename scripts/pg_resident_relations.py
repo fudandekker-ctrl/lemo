@@ -212,6 +212,17 @@ def check_basic_relations(query):
          "WITH v(k) AS (SELECT user_id FROM orders WHERE user_id=1) "
          "VALUES ((SELECT k FROM v)), (2) ORDER BY 1",
          [["1"], ["2"]]),
+        *(
+            (
+                f"cte_repeated_{mode}",
+                f"WITH v(k) AS {modifier}(SELECT user_id FROM orders WHERE user_id<2) "
+                "SELECT k FROM v UNION ALL SELECT k FROM v ORDER BY k",
+                [["0"], ["0"], ["1"], ["1"]],
+            )
+            for mode, modifier in (
+                ("default", ""), ("materialized", "MATERIALIZED "), ("inline", "NOT MATERIALIZED "),
+            )
+        ),
         ("cte_previous_definition",
          "WITH a(k) AS (SELECT user_id FROM orders WHERE user_id<2), b AS (SELECT k FROM a WHERE k=1) SELECT k FROM b",
          [["1"]]),
