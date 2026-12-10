@@ -145,6 +145,19 @@ def check_basic_set_result_types(client):
 def run_types(*, client, db, file, literal, query):
     check_basic_bound_types(client, query)
     check_basic_set_result_types(client)
+    for operator in ("UNION DISTINCT", "UNION ALL"):
+        for anchor_filter, expected in (("WHERE FALSE", []), ("", [["1"], ["2"], ["3"]])):
+            sql = (
+                f"WITH RECURSIVE r(step_number) AS (SELECT 1::BIGINT {anchor_filter} "
+                f"{operator} SELECT step_number+1 FROM r WHERE step_number<3) "
+                "SELECT step_number FROM r ORDER BY step_number"
+            )
+            rows, errors, description, _ = client.query(sql)
+            assert not errors and rows == expected and description, (sql, rows, errors)
+            assert struct.unpack_from("!H", description)[0] == 1, (sql, description)
+            end = description.index(b"\0", 2)
+            assert description[2:end] == b"step_number", (sql, description)
+            assert struct.unpack_from("!I", description, end + 7)[0] == 20, (sql, description)
     for sql in (
         "SELECT v.k FROM (SELECT id FROM business.items WHERE id<0) AS v(k)",
         *(
