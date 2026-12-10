@@ -885,6 +885,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 事务内 SET SESSION 与 SET LOCAL | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 局部设置在事务内遮盖会话设置；COMMIT 保留事务内的会话值，ROLLBACK 恢复事务前的会话值；重置后仍能查询业务表 |
 | SET LOCAL TO DEFAULT 与 SET SESSION TO DEFAULT | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 事务内临时恢复分区数默认值并读取业务表，提交和回滚均重新显现会话值；会话级 TO DEFAULT 恢复连接初始值 |
 | 事务内的 RESET | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 事务中 RESET 后立即看到默认值；提交保留默认值，回滚恢复事务前设置，两种结束方式后均可继续读取业务表 |
+| 事务内的 RESET ALL | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 同时恢复分区数与结果批次行数；提交保留默认值，回滚恢复事务前的两个设置，预备语句均可继续执行 |
 | SET NAMES 与 SET NAMES DEFAULT | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 从 UTF8 切换到 LATIN1 后核对会话编码并读取数字业务列，恢复默认后再读取 UTF8 文本 |
 | SET NAMES 的无效编码名 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 当前编码为 UTF8 或 LATIN1 时均返回 22023，并核对连接仍使用原编码 |
 | 事务内 SET LOCAL NAMES | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 切到 LATIN1 后仍能读取数字业务列，COMMIT 和 ROLLBACK 分别恢复 UTF8 并再次核对中文文本 |

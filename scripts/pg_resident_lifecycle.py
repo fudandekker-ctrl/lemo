@@ -176,6 +176,25 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             assert not errors and rows == initial, (show, rows, errors)
         rows, errors, _, _ = peer.query('EXECUTE session_lookup')
         assert not errors and rows == [['2']], (rows, errors)
+        for finish in ('COMMIT', 'ROLLBACK'):
+            for statement in ('SET lemo.query_partitions=7', f'SET lemo.query_result_batch_rows={batch_rows}',
+                              'BEGIN READ ONLY', 'RESET ALL'):
+                rows, errors, _, _ = peer.query(statement)
+                assert not rows and not errors, (statement, rows, errors)
+            for show, initial in ((setting, initial_partitions), (batch_setting, initial_batch_rows)):
+                rows, errors, _, _ = peer.query(show)
+                assert not errors and rows == initial, (show, rows, errors)
+            rows, errors, _, _ = peer.query(finish)
+            assert not rows and not errors, (finish, rows, errors)
+            expected = (initial_partitions, initial_batch_rows) if finish == 'COMMIT' else ([['7']], [[batch_rows]])
+            for show, wanted in zip((setting, batch_setting), expected, strict=True):
+                rows, errors, _, _ = peer.query(show)
+                assert not errors and rows == wanted, (finish, show, rows, errors)
+            rows, errors, _, _ = peer.query('EXECUTE session_lookup')
+            assert not errors and rows == [['2']], (finish, rows, errors)
+        rows, errors, _, _ = peer.query('RESET ALL')
+        assert not rows and not errors, (rows, errors)
+
         _, errors, _, _ = peer.query('SET lemo.query_partitions=7')
         assert not errors, errors
         for statement, expected_tag in (
