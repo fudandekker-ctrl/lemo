@@ -1149,6 +1149,12 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         'DECLARE fetch_syntax_cursor NO SCROLL CURSOR WITHOUT HOLD '
         'FOR SELECT user_id FROM business.orders WHERE user_id<3 ORDER BY user_id'
     )
+    cursor_catalog = (
+        "SELECT name,is_holdable,is_binary,is_scrollable FROM pg_catalog.pg_cursors "
+        "WHERE name='fetch_syntax_cursor'"
+    )
+    cursor_entry = [['fetch_syntax_cursor', 'f', 'f', 'f']]
+    assert query(cursor_catalog) == cursor_entry
     for statement, expected in (
         ('FETCH FROM fetch_syntax_cursor', [['0']]),
         ('FETCH FORWARD IN fetch_syntax_cursor', [['1']]),
@@ -1159,7 +1165,9 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         actual, errors, _, _ = client.query(statement, command_tags=tags)
         assert not errors and actual == expected, (statement, actual, errors)
         assert tags == [f'FETCH {len(expected)}'], (statement, tags)
+    assert query(cursor_catalog) == cursor_entry
     query('CLOSE fetch_syntax_cursor')
+    assert query(cursor_catalog) == []
     query('SAVEPOINT closed_single_cursor')
     failed('CLOSE fetch_syntax_cursor', '34000')
     query('ROLLBACK TO SAVEPOINT closed_single_cursor')
