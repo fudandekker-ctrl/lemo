@@ -819,6 +819,18 @@ def check_basic_relations(query):
             [["2", "1", "10", "20"]],
         ),
         ("join_using_alias", "SELECT merged.x FROM (VALUES (1),(2)) a(x) JOIN (VALUES (2),(3)) b(x) USING (x) AS merged", [["2"]]),
+        (
+            "join_result_full_alias",
+            "SELECT j.* FROM ((VALUES (1,10),(2,20)) a(x,l) "
+            "FULL JOIN (VALUES (2,200),(3,300)) b(x,r) USING (x)) AS j(k,lv,rv) ORDER BY j.k",
+            [["1", "10", None], ["2", "20", "200"], ["3", None, "300"]],
+        ),
+        (
+            "join_result_partial_alias",
+            "SELECT j.k,j.l,j.r FROM ((VALUES (1,10),(2,20)) a(x,l) "
+            "FULL JOIN (VALUES (2,200),(3,300)) b(x,r) USING (x)) AS j(k) ORDER BY j.k",
+            [["1", "10", None], ["2", "20", "200"], ["3", None, "300"]],
+        ),
         ("join_empty_right", "SELECT a.user_id,b.amount FROM orders a LEFT JOIN orders b ON a.user_id=b.user_id AND b.user_id<0 WHERE a.user_id=1", [["1", None]]),
         ("join_null_safe_key", "SELECT a.user_id,b.user_id AS other_id FROM orders a JOIN orders b ON a.amount IS NOT DISTINCT FROM b.amount WHERE a.user_id=0 AND b.user_id=7", [["0", "7"]]),
         ("count_rows", "SELECT COUNT(*) FROM orders WHERE user_id<3", [["3"]]),
