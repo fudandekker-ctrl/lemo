@@ -879,6 +879,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | VALUES 型 CTE 的默认列名与部分列别名 | [基础关系用例](../../scripts/pg_resident_relations.py) | 分别用限定名读取两个默认列，以及仅首列改名后的新列名与保留的 column2；断言行顺序和 NULL |
 | 子查询投影列数 | [前端边界专项](../../scripts/test_pg_resident.py)与[基础查询用例](../../scripts/pg_resident_values.py) | 标量子查询及标量 IN、NOT IN、ANY、SOME、ALL 拒绝两列出参并返回 42601；两列 EXISTS 可执行，并按结果有行或零行分别返回真或假 |
 | 双列行值 IN 与 NOT IN 子查询 | [基础关系用例](../../scripts/pg_resident_relations.py) | 逐行断言完整两列命中、同首列但右侧次列为 NULL、首列不匹配及左侧首列为 NULL 时的三值结果；空子查询上，普通行、单列 NULL 和双列 NULL 的 IN 均为假，NOT IN 均为真 |
+| 双列行值与单行子查询的有序比较边界 | [前端边界专项](../../scripts/test_pg_resident.py) | ROW 值用 < 或 >= 直接比较双列子查询时，分别以单行和空结果核对 0A000，随后业务表仍可查询 |
 | 标量子查询的零行、一行与两行 | [基础关系用例](../../scripts/pg_resident_relations.py)与 [`physical-runtime-boundaries`](../../scripts/test_pg_resident.py) | 零行和一行 NULL 均产生一个 NULL；一行普通值原样返回；两行即使均为 NULL 也报基数错误，返回 XX000、零结果行，随后同一连接恢复读取 |
 | WHERE 比较标量子查询 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 普通等号匹配单行值，子查询无结果时过滤所有行；IS NOT DISTINCT FROM 匹配子查询返回的单行 NULL |
 | WHERE 中标量子查询的 IS NULL 与 IS NOT NULL | [基础关系用例](../../scripts/pg_resident_relations.py) | 零行、单行 NULL 和单行普通值分别检查两种空值谓词，固定断言外层业务行是否保留 |
