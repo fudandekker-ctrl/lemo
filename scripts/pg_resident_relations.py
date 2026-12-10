@@ -281,11 +281,12 @@ def check_basic_relations(query):
         ("full_join", "SELECT a.x,b.y FROM (VALUES (1),(2)) a(x) FULL JOIN (VALUES (2),(3)) b(y) ON a.x=b.y ORDER BY a.x NULLS LAST", [["1", None], ["2", "2"], [None, "3"]]),
         *(
             (
-                f"cross_join_{label}",
-                f"SELECT a.x,b.y FROM (SELECT 1 AS x WHERE {left}) a "
-                f"CROSS JOIN (SELECT 2 AS y WHERE {right}) b",
+                f"{syntax}_join_{label}",
+                f"SELECT a.x,b.y FROM (SELECT 1 AS x WHERE {left}) a"
+                f"{separator}(SELECT 2 AS y WHERE {right}) b",
                 [],
             )
+            for syntax, separator in (("cross", " CROSS JOIN "), ("comma", ", "))
             for label, left, right in (
                 ("empty_left", "FALSE", "TRUE"),
                 ("empty_right", "TRUE", "FALSE"),
