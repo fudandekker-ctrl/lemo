@@ -2463,6 +2463,12 @@ def main():
                 'DELETE FROM business.orders WHERE user_id>1',
                 'DELETE FROM business.orders WHERE user_id=1 AND amount IS NULL',
                 'DELETE FROM business.orders WHERE user_id=1 OR user_id=2',
+                'MERGE INTO business.orders AS target USING (VALUES (1::BIGINT)) AS source(id) '
+                'ON target.user_id=source.id WHEN MATCHED THEN UPDATE SET amount=0.00',
+                'MERGE INTO business.orders AS target USING (VALUES (1::BIGINT)) AS source(id) '
+                'ON target.user_id=source.id WHEN MATCHED THEN DELETE',
+                'MERGE INTO business.orders AS target USING (VALUES (999::BIGINT)) AS source(id) '
+                'ON target.user_id=source.id WHEN NOT MATCHED THEN INSERT (user_id,amount) VALUES (source.id,0.00)',
                 'TRUNCATE business.orders',
                 'TRUNCATE TABLE business.orders CONTINUE IDENTITY',
                 'TRUNCATE TABLE business.orders RESTART IDENTITY',
