@@ -185,6 +185,18 @@ def check_basic_relations(query):
             "ORDER BY a DESC,b ASC NULLS FIRST",
             [["2", "1"], ["2", "3"], ["1", None], ["1", "1"], ["1", "2"]],
         ),
+        *(
+            (
+                f"sort_null_primary_key_{placement.lower()}",
+                "SELECT a,b FROM (VALUES (NULL::INTEGER,1),(1,2),(NULL,3),(1,4)) v(a,b) "
+                f"ORDER BY a NULLS {placement},b DESC",
+                expected,
+            )
+            for placement, expected in (
+                ("FIRST", [[None, "3"], [None, "1"], ["1", "4"], ["1", "2"]]),
+                ("LAST", [["1", "4"], ["1", "2"], [None, "3"], [None, "1"]]),
+            )
+        ),
         ("sort_text_c", "SELECT x FROM (VALUES ('a'::TEXT),('Z'),('你好')) AS v(x) ORDER BY x", [["Z"], ["a"], ["你好"]]),
         ("limit", "SELECT user_id FROM orders ORDER BY user_id LIMIT 2", [["0"], ["1"]]),
         ("limit_zero", "SELECT user_id FROM orders ORDER BY user_id LIMIT 0", []),
