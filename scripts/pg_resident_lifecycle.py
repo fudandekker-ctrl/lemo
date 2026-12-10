@@ -761,16 +761,19 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             pq.PQclear(result)
         original_role = query('SELECT current_user')
         original_session_user = query('SELECT session_user')
+        identity_sql = 'SELECT USER, CURRENT_ROLE, CURRENT_USER, SESSION_USER'
+        session_user = original_session_user[0][0]
+        initial_identity = [[original_role[0][0]] * 3 + [session_user]]
+        switched_identity = [['lemo_reader'] * 3 + [session_user]]
+        assert query(identity_sql) == initial_identity
         for restore_role in ('SET ROLE NONE', 'RESET ROLE'):
             query('SET ROLE lemo_reader')
             try:
-                assert query('SELECT current_user') == [['lemo_reader']], restore_role
-                assert query('SELECT session_user') == original_session_user, restore_role
+                assert query(identity_sql) == switched_identity, restore_role
                 assert query(count_orders) == [['1000']], restore_role
             finally:
                 query(restore_role)
-            assert query('SELECT current_user') == original_role, restore_role
-            assert query('SELECT session_user') == original_session_user, restore_role
+            assert query(identity_sql) == initial_identity, restore_role
         query('BEGIN READ ONLY; SET LOCAL ROLE lemo_reader')
         assert query('SELECT current_user') == [['lemo_reader']]
         assert query(count_orders) == [['1000']]
