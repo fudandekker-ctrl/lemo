@@ -716,6 +716,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 派生表省略别名或 AS | [基础关系用例](../../scripts/pg_resident_relations.py) | 不指定别名时可读取内层输出名；省略 AS 并只重命名第一列时，核对带引号的新列名和保留的第二列名 |
 | CTE 的两处引用 | [基础关系用例](../../scripts/pg_resident_relations.py) | 默认、MATERIALIZED 和 NOT MATERIALIZED 分别检查两处引用的完整结果和重复次数 |
 | CTE 中的 VALUES 与顶层 WITH … VALUES | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 核对 VALUES 型 CTE 的列别名、显式物化和显式内联；顶层 VALUES 通过标量引用读取 CTE |
+| VALUES 型 CTE 的默认列名与部分列别名 | [基础关系用例](../../scripts/pg_resident_relations.py) | 分别用限定名读取两个默认列，以及仅首列改名后的新列名与保留的 column2；断言行顺序和 NULL |
 | 子查询投影列数 | [前端边界专项](../../scripts/test_pg_resident.py)与[基础查询用例](../../scripts/pg_resident_values.py) | 标量子查询及标量 IN、ANY、ALL 拒绝两列出参并返回 42601；两列 EXISTS 可执行，并按结果有行或零行分别返回真或假 |
 | 标量子查询的零行、一行与两行 | [基础关系用例](../../scripts/pg_resident_relations.py)与 [`physical-runtime-boundaries`](../../scripts/test_pg_resident.py) | 零行和一行 NULL 均产生一个 NULL；一行普通值原样返回；两行即使均为 NULL 也报基数错误，返回 XX000、零结果行，随后同一连接恢复读取 |
 | WHERE 比较标量子查询 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 普通等号匹配单行值，子查询无结果时过滤所有行；IS NOT DISTINCT FROM 匹配子查询返回的单行 NULL |
