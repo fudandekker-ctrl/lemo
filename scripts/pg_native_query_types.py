@@ -362,9 +362,13 @@ def run_types(*, client, db, file, literal, query):
     finally:
         query("DEALLOCATE narrow_numeric")
 
-    unsupported = "SELECT CAST(user_id AS VARCHAR) FROM business.orders WHERE user_id=1"
-    rows, errors, _, _ = client.query(unsupported)
-    assert not rows and errors and errors[0]['C'] == '0A000', (unsupported, rows, errors)
+    for target in ("VARCHAR", "CHARACTER VARYING"):
+        sql = f"SELECT CAST(user_id AS {target}) FROM business.orders WHERE user_id=1"
+        tags = []
+        rows, errors, description, _ = client.query(sql, command_tags=tags)
+        assert [error["C"] for error in errors] == ["0A000"], (sql, errors)
+        assert not rows and description is None and tags == [], (sql, rows, description, tags)
+    assert query("SELECT CAST(user_id AS TEXT) FROM business.orders WHERE user_id=1") == [["1"]]
 
     for expression, diagnostics in (
         ("CAST(label AS INTEGER)", ("could not convert", "could not cast", "conversion error")),
