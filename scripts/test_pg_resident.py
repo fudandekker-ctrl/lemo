@@ -4545,6 +4545,10 @@ print(json.dumps(result))
                     rows,errors,_,_=client.query(sql);expected,pg_errors,_,_=oracle_client.query(sql.replace('business.items','items'))
                     assert errors and errors[0]['C']=='XX000' and pg_errors and pg_errors[0]['C']==state,(sql,rows,errors,expected,pg_errors)
                     failures.append({'sql':sql,'cpp':errors[0]['C'],'pg':pg_errors[0]['C']})
+                    if state == '22014':
+                        recovery_sql = sql.replace('THEN 0 ELSE 2', 'THEN 1 ELSE 2')
+                        assert recovery_sql != sql
+                        check(recovery_sql)
                 sql='SELECT active,id,LAG(id,CAST(0.0/(22-id) AS INTEGER),-1) OVER(PARTITION BY active ORDER BY id) FROM business.items ORDER BY active NULLS FIRST,id LIMIT 1'
                 rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors)
                 (root/(args.case+'-acceptance.json')).write_text(json.dumps({'queries':evidence,'errors':failures,'different_partition_order_gate':sql},indent=2)+'\n')
