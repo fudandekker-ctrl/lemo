@@ -1686,6 +1686,15 @@ def check_basic_unary_numeric_types(query):
         ("EXP(amount-amount)", 1),
         ("SQRT((amount*4)::REAL)", 2),
         ("CBRT((-amount*8)::REAL)", -2),
+        *(
+            (f"{function}(CAST({argument} AS {kind}))", expected)
+            for kind in ("REAL", "DOUBLE PRECISION")
+            for function, argument, expected in (
+                ("SQRT", "amount*0.25", 0.5),
+                ("CBRT", "amount*0.125", 0.5),
+                ("CBRT", "-amount*0.125", -0.5),
+            )
+        ),
         ("EXP(amount::REAL)", math.e),
         ("LN((amount*2)::REAL)", math.log(2)),
         ("LOG((amount*100)::REAL)", 2),
