@@ -133,6 +133,21 @@ def check_basic_relations(query):
         ("fetch_first", "SELECT user_id FROM orders ORDER BY user_id FETCH FIRST ROW ONLY", [["0"]]),
         ("fetch_next_default_count", "SELECT user_id FROM orders WHERE user_id<3 ORDER BY user_id FETCH NEXT ROW ONLY", [["0"]]),
         ("fetch_first_multiple", "SELECT user_id FROM orders WHERE user_id<3 ORDER BY user_id FETCH FIRST 2 ROWS ONLY", [["0"], ["1"]]),
+        (
+            "fetch_count_expression",
+            "SELECT user_id FROM orders WHERE user_id<3 ORDER BY user_id FETCH FIRST (1+1) ROWS ONLY",
+            [["0"], ["1"]],
+        ),
+        (
+            "fetch_null_count",
+            "SELECT user_id FROM orders WHERE user_id<3 ORDER BY user_id FETCH FIRST (NULL::bigint) ROWS ONLY",
+            [["0"], ["1"], ["2"]],
+        ),
+        (
+            "offset_expression",
+            "SELECT user_id FROM orders WHERE user_id<3 ORDER BY user_id OFFSET (1+1) ROWS",
+            [["2"]],
+        ),
         ("fetch_with_ties", "SELECT amount FROM orders WHERE user_id<16 ORDER BY amount NULLS FIRST FETCH FIRST ROW WITH TIES", [[None], [None], [None]]),
         ("fetch_with_ties_after_offset", "SELECT amount FROM orders WHERE user_id<16 ORDER BY amount NULLS FIRST OFFSET 1 ROW FETCH NEXT 1 ROW WITH TIES", [[None], [None]]),
         ("distinct", "SELECT DISTINCT x FROM (VALUES (1),(1),(2)) v(x) ORDER BY x", [["1"], ["2"]]),
