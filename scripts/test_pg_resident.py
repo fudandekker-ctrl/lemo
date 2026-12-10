@@ -3053,6 +3053,11 @@ print(json.dumps(result))
                 decimals + " ORDER BY 1 NULLS LAST",
                 f"SELECT a,b FROM ({decimals}) AS v(a,b) ORDER BY a NULLS LAST",
                 f"SELECT a,b FROM ({decimals}) AS v(a,b) WHERE FALSE",
+                *(
+                    f"WITH v(a,b) AS {modifier}({decimals}) SELECT a,b FROM v{suffix}"
+                    for modifier in ("", "MATERIALIZED ", "NOT MATERIALIZED ")
+                    for suffix in (" ORDER BY a NULLS LAST", " WHERE FALSE")
+                ),
             ):
                 _, types = native_values_check(sql)
                 assert types == decimal_types, (sql, types)
