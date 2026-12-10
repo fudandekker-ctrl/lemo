@@ -614,7 +614,11 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         assert query(catalog_sql + "'renamed_schema_fixture'") == []
 
         query('CREATE SCHEMA renamed_schema_fixture')
-        assert len(query(catalog_sql + "'renamed_schema_fixture'")) == 1
+        survivor = query(catalog_sql + "'renamed_schema_fixture'")
+        assert len(survivor) == 1, survivor
+        failed('DROP SCHEMA renamed_schema_fixture, schema_lifecycle_fixture', '3F000')
+        assert query(catalog_sql + "'renamed_schema_fixture'") == survivor
+        assert query(catalog_sql + "'schema_lifecycle_fixture'") == []
         query('DROP SCHEMA IF EXISTS schema_lifecycle_fixture, renamed_schema_fixture')
         assert query(catalog_sql + "'schema_lifecycle_fixture'") == []
         assert query(catalog_sql + "'renamed_schema_fixture'") == []

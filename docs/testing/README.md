@@ -981,7 +981,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | CREATE SCHEMA、ALTER SCHEMA RENAME TO 与 DROP SCHEMA | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 重复创建返回 42P06，IF NOT EXISTS 保留原 OID；改名保留 OID 并移除旧名称；删除后目录为空，重复删除返回 3F000，IF EXISTS 成功且目录仍为空；CREATE IF NOT EXISTS 可从缺失状态创建，重复执行保留新 OID |
 | ALTER SCHEMA RENAME TO 的名称冲突 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 同名目标使改名返回 42P06，源与目标 OID 均保留；删除冲突目标后同一改名成功，保留源 OID；再次从旧名称改名返回 3F000，旧名称仍缺失且新名称保留 OID |
 | DROP SCHEMA 的默认行为、RESTRICT 和 CASCADE | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 非空 schema 的 RESTRICT 返回 2BP01 并保留 schema 和视图；CASCADE 删除两者，视图引用返回 42P01，视图所引用的业务表仍可读取 |
-| 多目标 DROP SCHEMA | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 一条语句删除两个空模式；IF EXISTS 同时指定缺失和存在的模式也成功，逐个核对目录记录均为空 |
+| 多目标 DROP SCHEMA | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 一条语句删除两个空模式；先指定现有模式再指定缺失模式，不带 IF EXISTS 时返回 3F000 且前者保留原 OID；IF EXISTS 同时指定缺失和存在的模式也成功，逐个核对目录记录均为空 |
 | ALTER VIEW SET SCHEMA | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 迁移后旧限定名返回 42P01，新限定名读取同一业务行，视图 OID 保持原值 |
 | ALTER VIEW RENAME COLUMN、ALTER VIEW RENAME TO | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 改列名后旧列返回 42703，改视图名后旧名称返回 42P01；每次通过新名称读取同一业务行 |
 | COMMENT ON VIEW、COMMENT ON COLUMN | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 分别读取业务视图与视图列的注释；初始均为 NULL，写入后返回各自文本，清除视图注释后保留列注释 |
