@@ -92,9 +92,24 @@ def run_core(*, assert_composition, client, db, distributed_explain, expected, e
         native_rows=query(extra)
         expected_rows=db.execute(extra.replace('business.orders',"read_parquet("+literal(file)+")").replace('business.'+relation,"read_parquet("+literal(native_files[relation])+")")).fetchall()
         assert Counter(map(tuple,native_rows))==Counter(tuple(None if value is None else str(value) for value in row) for row in expected_rows),(extra,native_rows)
-    duplicate='SELECT l.user_id AS same,r.user_id AS same FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id WHERE l.user_id=1'
-    duplicate_rows,errors,description,_=client.query(duplicate)
-    assert not errors and duplicate_rows==[['1','1']] and description.count(b'same\0')==2,(errors,description)
+    for projection, expected_names, expected_row in (
+        ('l.user_id AS same,r.user_id AS same', ['same', 'same'], ['1', '1']),
+        ('l.user_id AS "Key",r.amount AS "a""b"', ['Key', 'a"b'], ['1', '1']),
+        ('l.user_id AS "编号",r.amount AS "值"', ['编号', '值'], ['1', '1']),
+        ('l.user_id AS same,r.amount+1 AS same', ['same', 'same'], ['1', '2']),
+    ):
+        label_sql = (f'SELECT {projection} FROM business.orders l JOIN business.orders r '
+                     'ON l.user_id=r.user_id WHERE l.user_id=1')
+        label_rows, errors, description, _ = client.query(label_sql)
+        assert not errors and label_rows == [expected_row] and description, (label_sql, label_rows, errors)
+        label_count = struct.unpack_from('!H', description)[0]
+        names = []
+        offset = 2
+        for _ in range(label_count):
+            end = description.index(b'\0', offset)
+            names.append(description[offset:end].decode())
+            offset = end + 19
+        assert names == expected_names, (label_sql, names, expected_names)
     query('PREPARE native_cached AS '+sql)
     assert Counter(map(tuple,query('EXECUTE native_cached')))==Counter(map(tuple,expected))
     assert Counter(map(tuple,query('EXECUTE native_cached')))==Counter(map(tuple,expected))

@@ -3,9 +3,327 @@ from collections import Counter
 from decimal import Decimal
 from pathlib import Path
 import hashlib
+from math import isclose
+import struct
 ROOT = Path(__file__).resolve().parents[1]
 
+def check_basic_window_ranking(query):
+    source = "(VALUES (1,10),(2,10),(3,10),(4,20)) AS v(id,k)"
+    for expression, expected in (
+        ("ROW_NUMBER() OVER (ORDER BY id)", [1, 2, 3, 4]),
+        ("ROW_NUMBER() OVER (PARTITION BY k ORDER BY id)", [1, 2, 3, 1]),
+        ("RANK() OVER (ORDER BY k)", [1, 1, 1, 4]),
+        ("DENSE_RANK() OVER (ORDER BY k)", [1, 1, 1, 2]),
+        ("PERCENT_RANK() OVER (ORDER BY k)", [0, 0, 0, 1]),
+        ("PERCENT_RANK() OVER (PARTITION BY k ORDER BY id)", [0, Decimal("0.5"), 1, 0]),
+        ("CUME_DIST() OVER (ORDER BY k)", [Decimal("0.75"), Decimal("0.75"), Decimal("0.75"), 1]),
+        ("CUME_DIST() OVER (PARTITION BY k ORDER BY k)", [1, 1, 1, 1]),
+        ("RANK() OVER ()", [1, 1, 1, 1]),
+        ("DENSE_RANK() OVER ()", [1, 1, 1, 1]),
+        ("NTILE(1) OVER (ORDER BY id)", [1, 1, 1, 1]),
+        ("NTILE(3) OVER (ORDER BY id)", [1, 1, 2, 3]),
+        ("NTILE(8) OVER (ORDER BY id)", [1, 2, 3, 4]),
+        ("NTILE(2) OVER (PARTITION BY k ORDER BY id)", [1, 1, 2, 1]),
+    ):
+        sql = f"SELECT {expression} AS result FROM {source} ORDER BY id"
+        actual = query(sql)
+        assert len(actual) == 4 and all(len(row) == 1 and row[0] is not None for row in actual), (sql, actual)
+        assert [Decimal(row[0]) for row in actual] == expected, (sql, actual, expected)
+    sql = f"SELECT NTILE(NULL::INTEGER) OVER (ORDER BY id) FROM {source} ORDER BY id"
+    assert query(sql) == [[None], [None], [None], [None]], sql
+
+
+def check_basic_window_values(query):
+    frame = "ORDER BY user_id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING"
+    moving = "ORDER BY user_id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING"
+    next_row = "ORDER BY user_id ROWS BETWEEN 1 FOLLOWING AND 1 FOLLOWING"
+    cases = [
+        ("LAG(user_id) OVER (ORDER BY user_id)", [None, "0", "1"]),
+        ("LAG(user_id,2) OVER (ORDER BY user_id)", [None, None, "0"]),
+        ("LAG(user_id,2,99) OVER (ORDER BY user_id)", ["99", "99", "0"]),
+        ("LEAD(user_id) OVER (ORDER BY user_id)", ["1", "2", None]),
+        ("LEAD(user_id,2) OVER (ORDER BY user_id)", ["2", None, None]),
+        ("LEAD(user_id,2,99) OVER (ORDER BY user_id)", ["2", "99", "99"]),
+        ("LAG(amount,0,99) OVER (ORDER BY user_id)", [None, "1", "2"]),
+        ("LEAD(amount,0,99) OVER (ORDER BY user_id)", [None, "1", "2"]),
+        ("LAG(amount,-1,99) OVER (ORDER BY user_id)", ["1", "2", "99"]),
+        ("LEAD(amount,-1,99) OVER (ORDER BY user_id)", ["99", None, "1"]),
+        ("LAG(amount,NULL::INTEGER,99) OVER (ORDER BY user_id)", [None, None, None]),
+        ("LEAD(amount,NULL::INTEGER,99) OVER (ORDER BY user_id)", [None, None, None]),
+        ("LAG(amount,1,99) OVER (ORDER BY user_id)", ["99", None, "1"]),
+        ("LEAD(amount,1,99) OVER (ORDER BY user_id DESC)", ["99", None, "1"]),
+        (f"FIRST_VALUE(user_id) OVER ({frame})", ["0", "0", "0"]),
+        (f"LAST_VALUE(user_id) OVER ({frame})", ["2", "2", "2"]),
+        (f"NTH_VALUE(user_id,2) OVER ({frame})", ["1", "1", "1"]),
+        (f"NTH_VALUE(user_id,4) OVER ({frame})", [None, None, None]),
+        (f"NTH_VALUE(user_id,NULL::INTEGER) OVER ({frame})", [None, None, None]),
+        (f"FIRST_VALUE(amount) OVER ({frame})", [None, None, None]),
+        ("LAST_VALUE(amount) OVER (ORDER BY user_id)", [None, "1", "2"]),
+        (f"FIRST_VALUE(amount) OVER ({moving})", [None, None, "1"]),
+        (f"LAST_VALUE(amount) OVER ({moving})", ["1", "2", "2"]),
+        (f"NTH_VALUE(amount,2) OVER ({moving})", ["1", "1", "2"]),
+        (f"FIRST_VALUE(amount) OVER ({next_row})", ["1", "2", None]),
+        (f"LAST_VALUE(amount) OVER ({next_row})", ["1", "2", None]),
+        (f"NTH_VALUE(amount,1) OVER ({next_row})", ["1", "2", None]),
+    ]
+    for expression, expected in cases:
+        sql = f"SELECT {expression} AS result FROM orders WHERE user_id<3 ORDER BY user_id"
+        actual = query(sql)
+        assert actual == [[value] for value in expected], (sql, actual, expected)
+
+    for window in (
+        "w AS (ORDER BY user_id)",
+        "base AS (ORDER BY user_id), w AS (base ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)",
+    ):
+        sql = ("SELECT ROW_NUMBER() OVER w AS n FROM orders WHERE user_id<3 "
+               f"WINDOW {window} ORDER BY user_id")
+        actual = query(sql)
+        assert actual == [["1"], ["2"], ["3"]], (sql, actual)
+
+    for expression, window, expected in (
+        (
+            "ROW_NUMBER() OVER w",
+            "base AS (PARTITION BY k), w AS (base ORDER BY id)",
+            [["1"], ["2"], ["1"]],
+        ),
+        (
+            "ROW_NUMBER() OVER (base ORDER BY id)",
+            "base AS (PARTITION BY k)",
+            [["1"], ["2"], ["1"]],
+        ),
+        (
+            "COUNT(*) OVER w",
+            "w AS (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
+            [["1"], ["2"], ["2"]],
+        ),
+    ):
+        sql = (f"SELECT {expression} FROM (VALUES (1,10),(2,10),(3,20)) AS v(id,k) "
+               f"WINDOW {window} ORDER BY id")
+        actual = query(sql)
+        assert actual == expected, (sql, actual, expected)
+
+
+def check_basic_window_aggregates(query):
+    cases = [
+        ("COUNT(*)", 3),
+        ("COUNT(amount)", 2),
+        ("COUNT(*) FILTER (WHERE amount>1)", 1),
+        ("SUM(amount)", 3),
+        ("AVG(amount)", Decimal("1.5")),
+        ("MIN(amount)", 1),
+        ("MAX(amount)", 2),
+        ("BOOL_AND(amount>1)", "f"),
+        ("BOOL_OR(amount>1)", "t"),
+        ("EVERY(amount>1)", "f"),
+        ("STDDEV_SAMP(amount)", 0.5 ** 0.5),
+        ("STDDEV(amount)", 0.5 ** 0.5),
+        ("STDDEV_POP(amount)", 0.5),
+        ("VAR_SAMP(amount)", Decimal("0.5")),
+        ("VARIANCE(amount)", Decimal("0.5")),
+        ("VAR_POP(amount)", Decimal("0.25")),
+        ("COVAR_SAMP(amount,user_id)", Decimal("0.5")),
+        ("COVAR_POP(amount,user_id)", Decimal("0.25")),
+        ("CORR(amount,user_id)", 1.0),
+        ("REGR_AVGX(amount,user_id)", Decimal("1.5")),
+        ("REGR_AVGY(amount,user_id)", Decimal("1.5")),
+        ("REGR_COUNT(amount,user_id)", 2),
+    ]
+    for expression, expected in cases:
+        sql = f"SELECT {expression} OVER () AS result FROM orders WHERE user_id<3 ORDER BY user_id"
+        actual = query(sql)
+        assert len(actual) == 3 and all(len(row) == 1 and row[0] is not None for row in actual), (sql, actual)
+        values = [row[0] if isinstance(expected, str) else Decimal(row[0]) for row in actual]
+        if isinstance(expected, float):
+            assert all(isclose(float(value), expected, rel_tol=1e-12) for value in values), (sql, actual, expected)
+        else:
+            assert values == [expected] * 3, (sql, actual, expected)
+        frame = "ORDER BY user_id ROWS BETWEEN CURRENT ROW AND CURRENT ROW EXCLUDE CURRENT ROW"
+        empty_sql = f"SELECT {expression} OVER ({frame}) AS result FROM orders WHERE user_id<3 ORDER BY user_id"
+        empty_result = query(empty_sql)
+        empty_value = "0" if expression.startswith(("COUNT(", "REGR_COUNT(")) else None
+        assert empty_result == [[empty_value]] * 3, (empty_sql, empty_result, empty_value)
+
+    prefix = "ORDER BY user_id ROWS UNBOUNDED PRECEDING"
+    for expression, expected in (
+        ("COUNT(*)", [0, 0, 1]),
+        ("COUNT(amount)", [0, 0, 1]),
+        ("SUM(amount)", [None, None, 2]),
+        ("AVG(amount)", [None, None, 2]),
+        ("MIN(amount)", [None, None, 2]),
+        ("MAX(amount)", [None, None, 2]),
+        ("BOOL_AND(amount>2)", [None, None, "f"]),
+        ("BOOL_OR(amount>1)", [None, None, "t"]),
+        ("EVERY(amount>2)", [None, None, "f"]),
+    ):
+        sql = (f"SELECT {expression} FILTER (WHERE amount>1) OVER ({prefix}) "
+               "FROM orders WHERE user_id<3 ORDER BY user_id")
+        actual = query(sql)
+        assert len(actual) == len(expected) and all(len(row) == 1 for row in actual), (sql, actual)
+        values = [Decimal(row[0]) if row[0] is not None and isinstance(expected[-1], int)
+                  else row[0] for row in actual]
+        assert values == expected, (sql, actual, expected)
+
+
+def check_basic_window_frames(query):
+    source = "(VALUES (1,10),(2,10),(3,12),(4,15)) AS v(id,k)"
+    whole = "ORDER BY k ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING"
+    cases = [
+        ("", [4, 4, 4, 4]),
+        ("ORDER BY k", [2, 2, 3, 4]),
+        ("ORDER BY k DESC", [4, 4, 2, 1]),
+        ("ORDER BY k RANGE UNBOUNDED PRECEDING", [2, 2, 3, 4]),
+        ("ORDER BY id ROWS UNBOUNDED PRECEDING", [1, 2, 3, 4]),
+        ("ORDER BY k ROWS CURRENT ROW", [1, 1, 1, 1]),
+        ("ORDER BY k RANGE CURRENT ROW", [2, 2, 1, 1]),
+        ("ORDER BY k GROUPS CURRENT ROW", [2, 2, 1, 1]),
+        ("ORDER BY k ROWS BETWEEN 0 PRECEDING AND 0 FOLLOWING", [1, 1, 1, 1]),
+        ("ORDER BY k RANGE BETWEEN 0 PRECEDING AND 0 FOLLOWING", [2, 2, 1, 1]),
+        ("ORDER BY k GROUPS BETWEEN 0 PRECEDING AND 0 FOLLOWING", [2, 2, 1, 1]),
+        ("ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW", [1, 2, 2, 2]),
+        ("ORDER BY k RANGE BETWEEN 2 PRECEDING AND CURRENT ROW", [2, 2, 3, 1]),
+        ("ORDER BY k GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW", [2, 2, 3, 2]),
+        ("ORDER BY id ROWS BETWEEN CURRENT ROW AND 1 FOLLOWING", [2, 2, 2, 1]),
+        ("ORDER BY id ROWS BETWEEN 1 FOLLOWING AND 1 FOLLOWING", [1, 1, 1, 0]),
+        ("ORDER BY id ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING", [4, 3, 2, 1]),
+        ("ORDER BY k RANGE BETWEEN CURRENT ROW AND 2 FOLLOWING", [3, 3, 1, 1]),
+        ("ORDER BY k DESC RANGE BETWEEN CURRENT ROW AND 2 FOLLOWING", [2, 2, 3, 1]),
+        ("ORDER BY k RANGE BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING", [4, 4, 2, 1]),
+        ("ORDER BY k GROUPS BETWEEN CURRENT ROW AND 1 FOLLOWING", [3, 3, 2, 1]),
+        ("ORDER BY k GROUPS BETWEEN 1 FOLLOWING AND 1 FOLLOWING", [1, 1, 1, 0]),
+        ("ORDER BY k GROUPS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING", [4, 4, 2, 1]),
+        (f"{whole} EXCLUDE NO OTHERS", [4, 4, 4, 4]),
+        (f"{whole} EXCLUDE CURRENT ROW", [3, 3, 3, 3]),
+        (f"{whole} EXCLUDE GROUP", [2, 2, 3, 3]),
+        (f"{whole} EXCLUDE TIES", [3, 3, 4, 4]),
+    ]
+    for frame, expected in cases:
+        sql = f"SELECT COUNT(*) OVER ({frame}) AS n FROM {source} ORDER BY id"
+        actual = query(sql)
+        assert actual == [[str(value)] for value in expected], (sql, actual, expected)
+
+    for kind, first, second, third, distance in (
+        ("BIGINT", "10", "12", "15", "2"),
+        ("REAL", "1", "1.5", "2.25", "0.5"),
+        ("NUMERIC(12,2)", "1", "1.5", "2.25", "0.5"),
+    ):
+        offset_type = "NUMERIC" if kind.startswith("NUMERIC") else kind
+        values = ", ".join(
+            f"({index},{value}::{kind})"
+            for index, value in enumerate(("NULL", "NULL", first, second, third), 1)
+        )
+        sql = (f"SELECT COUNT(*) OVER (ORDER BY k NULLS FIRST RANGE BETWEEN "
+               f"{distance}::{offset_type} PRECEDING AND CURRENT ROW) "
+               f"FROM (VALUES {values}) AS v(id,k) ORDER BY id")
+        assert query(sql) == [["2"], ["2"], ["1"], ["2"], ["1"]], sql
+
+
+def check_basic_window_result_types(client, query):
+    types = [
+        ("SMALLINT", 21, "1", "2"), ("INTEGER", 23, "1", "2"),
+        ("BIGINT", 20, "1", "2"), ("NUMERIC(12,2)", 1700, "1.25", "2.50"),
+        ("REAL", 700, "1.25", "2.50"), ("DOUBLE PRECISION", 701, "1.25", "2.50"),
+        ("BOOLEAN", 16, "true", "false"), ("TEXT", 25, "你好", "second"),
+        ("DATE", 1082, "2024-02-29", "2024-03-01"),
+        ("TIME", 1083, "01:00:00", "02:00:00"),
+        ("TIMESTAMP", 1114, "2024-02-29 01:00:00", "2024-02-29 02:00:00"),
+        ("TIMESTAMPTZ", 1184, "2024-02-29 01:00:00+00", "2024-02-29 02:00:00+00"),
+        ("UUID", 2950, "00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002"),
+        ("BYTEA", 17, r"\x00", r"\xff"),
+    ]
+    frame = "ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING"
+    for kind, oid, first_literal, last_literal in types:
+        source = (f"(VALUES (1,CAST('{first_literal}' AS {kind})),(2,CAST(NULL AS {kind})),"
+                  f"(3,CAST('{last_literal}' AS {kind}))) AS input_rows(id,v)")
+        baseline = query(f"SELECT v FROM {source} ORDER BY id")
+        assert len(baseline) == 3 and baseline[1] == [None], (kind, baseline)
+        first, last = baseline[0][0], baseline[2][0]
+        assert first is not None and last is not None and first != last, (kind, baseline)
+        sql = (
+            "SELECT LAG(v) OVER (ORDER BY id) AS lag_one, LEAD(v) OVER (ORDER BY id) AS lead_one,"
+            " LAG(v,2) OVER (ORDER BY id) AS lag_two, LEAD(v,2) OVER (ORDER BY id) AS lead_two,"
+            f" LAG(v,2,CAST('{last_literal}' AS {kind})) OVER (ORDER BY id) AS lag_default,"
+            f" LEAD(v,2,CAST('{first_literal}' AS {kind})) OVER (ORDER BY id) AS lead_default,"
+            f" FIRST_VALUE(v) OVER ({frame}), LAST_VALUE(v) OVER ({frame}),"
+            f" NTH_VALUE(v,2) OVER ({frame}) FROM {source} ORDER BY id"
+        )
+        actual, errors, description, _ = client.query(sql)
+        expected = [[None, None, None, last, last, last, first, last, None],
+                    [first, last, None, None, last, first, first, last, None],
+                    [None, None, first, None, first, first, first, last, None]]
+        assert not errors and actual == expected, (kind, sql, actual, errors, expected)
+        offset = 2
+        result_oids = []
+        for _ in range(struct.unpack_from("!H", description)[0]):
+            end = description.index(b"\0", offset)
+            result_oids.append(struct.unpack_from("!I", description, end + 7)[0])
+            offset = end + 19
+        assert result_oids == [oid] * 9, (kind, result_oids)
+
+
+def check_basic_bound_window_frames(query):
+    cases = [
+        (
+            "bigint", ("0", "1"),
+            "SELECT COUNT(*) OVER (ORDER BY user_id ROWS BETWEEN $1 PRECEDING AND CURRENT ROW) "
+            "FROM orders WHERE user_id<3 ORDER BY user_id",
+            [["1"], ["1"], ["1"]], [["1"], ["2"], ["2"]],
+        ),
+        (
+            "bigint", ("0", "1"),
+            "SELECT COUNT(*) OVER (ORDER BY k GROUPS BETWEEN $1 PRECEDING AND CURRENT ROW) "
+            "FROM (VALUES (1,10),(2,10),(3,20)) AS v(id,k) ORDER BY id",
+            [["2"], ["2"], ["1"]], [["2"], ["2"], ["3"]],
+        ),
+        (
+            "numeric", ("0", "0.5"),
+            "SELECT COUNT(*) OVER (ORDER BY k RANGE BETWEEN $1 PRECEDING AND CURRENT ROW) "
+            "FROM (VALUES (1,1::NUMERIC(12,2)),(2,1.5),(3,2.25)) AS v(id,k) ORDER BY id",
+            [["1"], ["1"], ["1"]], [["1"], ["2"], ["1"]],
+        ),
+        (
+            "interval", ("'0 hours'", "'1 hour'"),
+            "SELECT COUNT(*) OVER (ORDER BY k RANGE BETWEEN $1 PRECEDING AND CURRENT ROW) "
+            "FROM (VALUES (TIMESTAMP '2024-02-29 23:00'),(TIMESTAMP '2024-03-01 00:00'),"
+            "(TIMESTAMP '2024-03-01 02:00')) AS v(k) ORDER BY k",
+            [["1"], ["1"], ["1"]], [["1"], ["2"], ["1"]],
+        ),
+    ]
+    for param_type, offsets, sql, zero, positive in cases:
+        query(f"PREPARE basic_frame({param_type}) AS {sql}")
+        try:
+            for offset, expected in zip(offsets, (zero, positive)):
+                actual = query(f"EXECUTE basic_frame({offset})")
+                assert actual == expected, (sql, offset, actual, expected)
+        finally:
+            query("DEALLOCATE basic_frame")
+
+    sql = ("SELECT COUNT(*) OVER (ORDER BY day RANGE BETWEEN INTERVAL '1 day' PRECEDING AND CURRENT ROW) "
+           "FROM (VALUES (DATE '2024-02-28'),(DATE '2024-02-29'),(DATE '2024-03-02')) AS v(day) ORDER BY day")
+    actual = query(sql)
+    assert actual == [["1"], ["2"], ["1"]], (sql, actual)
+
+    for kind, keys in (
+        ("TIME", ("00:00", "00:00", "01:00", "03:00")),
+        ("TIMESTAMP", ("2024-02-29 23:00", "2024-02-29 23:00", "2024-03-01 00:00", "2024-03-01 02:00")),
+        ("TIMESTAMPTZ", ("2024-02-29 23:00+00", "2024-03-01 07:00+08",
+                         "2024-03-01 00:00+00", "2024-03-01 02:00+00")),
+    ):
+        values = ", ".join(f"({index},{kind} '{key}')" for index, key in enumerate(keys, 1))
+        sql = ("SELECT COUNT(*) OVER (ORDER BY k RANGE BETWEEN INTERVAL '1 hour' PRECEDING AND CURRENT ROW) "
+               f"FROM (VALUES {values}) AS v(id,k) ORDER BY id")
+        actual = query(sql)
+        assert actual == [["2"], ["2"], ["3"], ["1"]], (sql, actual)
+
+
 def run_windows(*, case, client, db, failed, literal, pin, query, root, typed):
+    if case == "resident-windows":
+        check_basic_window_ranking(query)
+        check_basic_window_values(query)
+        check_basic_window_aggregates(query)
+        check_basic_window_frames(query)
+        check_basic_bound_window_frames(query)
+        check_basic_window_result_types(client, query)
+
     rank_queries=[
         'SELECT id,label,rank() OVER (ORDER BY label NULLS FIRST) AS r FROM business.items ORDER BY id',
         'SELECT id,rank() OVER (PARTITION BY active ORDER BY label DESC NULLS LAST,id DESC) AS r FROM business.items ORDER BY id',

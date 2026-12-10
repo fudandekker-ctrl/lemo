@@ -1,12 +1,1108 @@
 """Resident PG values scenarios, using the production fixture and pinned oracle."""
 from collections import Counter
+from datetime import datetime
 from decimal import Decimal
+from itertools import product
 from pathlib import Path
 import hashlib
 import json
 import math
+import struct
 from pg_resident_comparison import equal_cell
 ROOT = Path(__file__).resolve().parents[1]
+NUMERIC_INPUT_TYPES = ("SMALLINT", "INTEGER", "BIGINT", "NUMERIC(12,2)", "REAL", "DOUBLE PRECISION")
+
+def check_basic_select(query, root):
+    cases = [
+        ("constant", "SELECT 1 AS n", [["1"]]),
+        ("typed_null", "SELECT CAST(NULL AS INTEGER) AS n", [[None]]),
+        ("values", "VALUES (1)", [["1"]]),
+        ("projection", "SELECT user_id AS id FROM orders WHERE user_id=1", [["1"]]),
+        ("empty_result", "SELECT user_id FROM orders WHERE user_id<0", []),
+        ("addition", "SELECT user_id+2 FROM orders WHERE user_id=1", [["3"]]),
+        ("subtraction", "SELECT user_id-2 FROM orders WHERE user_id=1", [["-1"]]),
+        ("multiplication", "SELECT user_id*2 FROM orders WHERE user_id=1", [["2"]]),
+        ("division", "SELECT user_id/2 FROM orders WHERE user_id=1", [["0.5"]]),
+        ("equal", "SELECT user_id=1 FROM orders WHERE user_id=1", [["t"]]),
+        ("not_equal", "SELECT user_id<>2 FROM orders WHERE user_id=1", [["t"]]),
+        ("less_than", "SELECT user_id<2 FROM orders WHERE user_id=1", [["t"]]),
+        ("less_than_or_equal", "SELECT user_id<=1 FROM orders WHERE user_id=1", [["t"]]),
+        ("greater_than", "SELECT user_id>0 FROM orders WHERE user_id=1", [["t"]]),
+        ("greater_than_or_equal", "SELECT user_id>=1 FROM orders WHERE user_id=1", [["t"]]),
+        ("and", "SELECT user_id=1 AND user_id<2 FROM orders WHERE user_id=1", [["t"]]),
+        ("or", "SELECT user_id=0 OR user_id=1 FROM orders WHERE user_id=1", [["t"]]),
+        ("not", "SELECT NOT (user_id=0) FROM orders WHERE user_id=1", [["t"]]),
+        ("is_null", "SELECT amount IS NULL FROM orders WHERE user_id=0", [["t"]]),
+        ("is_not_null", "SELECT user_id IS NOT NULL FROM orders WHERE user_id=1", [["t"]]),
+        ("is_true", "SELECT (user_id=1) IS TRUE FROM orders WHERE user_id=1", [["t"]]),
+        ("is_false", "SELECT (user_id=0) IS FALSE FROM orders WHERE user_id=1", [["t"]]),
+        ("is_unknown", "SELECT (amount=0) IS UNKNOWN FROM orders WHERE user_id=0", [["t"]]),
+        ("is_not_unknown", "SELECT (amount=0) IS NOT UNKNOWN FROM orders WHERE user_id=0", [["f"]]),
+        ("is_not_true", "SELECT (amount=0) IS NOT TRUE FROM orders WHERE user_id=0", [["t"]]),
+        ("is_not_false", "SELECT (amount=0) IS NOT FALSE FROM orders WHERE user_id=0", [["t"]]),
+        ("is_distinct", "SELECT user_id IS DISTINCT FROM NULL FROM orders WHERE user_id=1", [["t"]]),
+        ("is_not_distinct", "SELECT user_id IS NOT DISTINCT FROM 1 FROM orders WHERE user_id=1", [["t"]]),
+        ("cast", "SELECT CAST(user_id AS INTEGER) FROM orders WHERE user_id=1", [["1"]]),
+        ("case", "SELECT CASE WHEN user_id=1 THEN 7 ELSE 9 END FROM orders WHERE user_id=1", [["7"]]),
+        ("coalesce", "SELECT COALESCE(NULL,user_id) FROM orders WHERE user_id=1", [["1"]]),
+        ("in", "SELECT user_id IN (1,2) FROM orders WHERE user_id=1", [["t"]]),
+        ("not_in", "SELECT user_id NOT IN (2,3) FROM orders WHERE user_id=1", [["t"]]),
+    ]
+    for name, sql, expected in cases:
+        actual = query(sql)
+        assert actual == expected, (name, sql, actual, expected)
+    evidence = [{"case": name, "sql": sql, "rows": expected} for name, sql, expected in cases]
+    (root / "basic-select-acceptance.json").write_text(json.dumps(evidence, indent=2) + "\n")
+
+
+def check_basic_boolean_logic(query):
+    pairs = (
+        "(VALUES (1,TRUE,TRUE),(2,TRUE,FALSE),(3,TRUE,NULL),"
+        "(4,FALSE,TRUE),(5,FALSE,FALSE),(6,FALSE,NULL),"
+        "(7,NULL,TRUE),(8,NULL,FALSE),(9,NULL,NULL)) AS v(id,a,b)"
+    )
+    cases = [
+        ("a AND b", ["t", "f", None, "f", "f", "f", None, "f", None]),
+        ("a OR b", ["t", "t", "t", "t", "f", None, "t", None, None]),
+        ("a = b", ["t", "f", None, "f", "t", None, None, None, None]),
+        ("a IS NOT DISTINCT FROM b", ["t", "f", "f", "f", "t", "f", "f", "f", "t"]),
+    ]
+    for expression, expected in cases:
+        sql = f"SELECT {expression} AS result FROM {pairs} ORDER BY id"
+        actual = query(sql)
+        assert actual == [[value] for value in expected], (sql, actual, expected)
+    sql = "SELECT NOT active FROM business.items WHERE id<3 ORDER BY id"
+    actual = query(sql)
+    assert actual == [[None], ["t"], ["f"]], (sql, actual)
+    for predicate, expected in (
+        ("IS TRUE", ["t", "f", "f"]),
+        ("IS NOT TRUE", ["f", "t", "t"]),
+        ("IS FALSE", ["f", "t", "f"]),
+        ("IS NOT FALSE", ["t", "f", "t"]),
+        ("IS UNKNOWN", ["f", "f", "t"]),
+        ("IS NOT UNKNOWN", ["t", "t", "f"]),
+    ):
+        sql = f"SELECT flag {predicate} FROM (VALUES (1,TRUE),(2,FALSE),(3,NULL)) AS v(id,flag) ORDER BY id"
+        actual = query(sql)
+        assert actual == [[value] for value in expected], (sql, actual, expected)
+    triples = "(VALUES (1,TRUE,FALSE,NULL),(2,FALSE,TRUE,FALSE),(3,NULL,FALSE,TRUE)) AS v(id,a,b,c)"
+    for expression, expected in (
+        ("a OR b AND c", ["t", "f", None]),
+        ("(a OR b) AND c", [None, "f", None]),
+        ("NOT a AND b", ["f", "t", "f"]),
+        ("NOT (a AND b)", ["t", "t", "t"]),
+    ):
+        sql = f"SELECT {expression} FROM {triples} ORDER BY id"
+        actual = query(sql)
+        assert actual == [[value] for value in expected], (sql, actual, expected)
+
+
+def check_basic_typed_arithmetic(query, client):
+    for expression, expected in (
+        ("amount+3*4", "14"),
+        ("(amount+3)*4", "20"),
+        ("amount-3-4", "-5"),
+        ("amount-(3-4)", "3"),
+        ("amount/2*4", "4"),
+        ("amount/(2*4)", "0.25"),
+    ):
+        sql = f"SELECT {expression} FROM orders WHERE user_id IN (0,2) ORDER BY user_id"
+        rows = query(sql)
+        assert len(rows) == 2 and rows[0] == [None] and len(rows[1]) == 1, (sql, rows)
+        assert rows[1][0] is not None and Decimal(rows[1][0]) == Decimal(expected), (sql, rows, expected)
+
+    for left_kind, right_kind in product(NUMERIC_INPUT_TYPES, repeat=2):
+        left = f"CAST(amount AS {left_kind})"
+        right = f"CAST(2 AS {right_kind})"
+        columns = ", ".join(f"{left} {operator} {right} AS c{index}"
+                            for index, operator in enumerate(("+", "-", "*", "/")))
+        sql = f"SELECT {columns} FROM orders WHERE user_id<3 ORDER BY user_id"
+        actual = query(sql)
+        assert all(len(row) == 4 for row in actual), (sql, actual)
+        values = [[Decimal(value) if value is not None else None for value in row] for row in actual]
+        assert values == [[None] * 4, [3, -1, 2, Decimal("0.5")], [4, 0, 4, 1]], (sql, actual)
+
+    for kind in NUMERIC_INPUT_TYPES:
+        numerator = f"CAST(amount AS {kind})"
+        signed_sql = (f"SELECT +{numerator}, -{numerator} "
+                      "FROM orders WHERE user_id IN (0,2) ORDER BY user_id")
+        signed_rows = query(signed_sql)
+        assert len(signed_rows) == 2 and signed_rows[0] == [None, None], (signed_sql, signed_rows)
+        assert [Decimal(value) for value in signed_rows[1]] == [2, -2], (signed_sql, signed_rows)
+        denominator = f"CAST(4 AS {kind})"
+        sql = (f"SELECT (-{numerator})/{denominator}, {numerator}/(-{denominator}), "
+               f"(-{numerator})/(-{denominator}) FROM orders WHERE user_id IN (0,2) ORDER BY user_id")
+        rows = query(sql)
+        assert len(rows) == 2 and rows[0] == [None] * 3 and len(rows[1]) == 3, (sql, rows)
+        assert [Decimal(value) for value in rows[1]] == [
+            Decimal("-0.5"), Decimal("-0.5"), Decimal("0.5"),
+        ], (sql, rows)
+
+    for kind in ("BIGINT", "NUMERIC(12,2)", "DOUBLE PRECISION"):
+        divisor = f"CAST(user_id-user_id AS {kind})"
+        sql = (f"SELECT CAST(amount AS {kind})/{divisor}, CAST(-amount AS {kind})/{divisor}, "
+               f"CAST(amount-amount AS {kind})/{divisor} "
+               "FROM orders WHERE user_id IN (0,2) ORDER BY user_id")
+        rows = query(sql)
+        assert len(rows) == 2 and rows[0] == [None] * 3 and len(rows[1]) == 3, (sql, rows)
+        positive, negative, zero = map(Decimal, rows[1])
+        assert positive == Decimal("Infinity") and negative == Decimal("-Infinity") and zero.is_nan(), (sql, rows)
+
+    for operator, expected in (("+", "2026-10-24"), ("-", "2026-10-22")):
+        sql = f"SELECT day {operator} id FROM business.items WHERE id=1"
+        actual, errors, description, _ = client.query(sql)
+        assert not errors and actual == [[expected]] and description, (sql, actual, errors)
+        field = description.index(b'\0', 2) + 1
+        assert struct.unpack_from('!I', description, field + 6)[0] == 1082, (sql, description)
+    for operator, day, days, expected in (
+        ("+", "2024-02-28", "1", "2024-02-29"),
+        ("+", "2024-02-29", "1", "2024-03-01"),
+        ("-", "2024-03-01", "1", "2024-02-29"),
+        ("+", "2024-12-31", "1", "2025-01-01"),
+        ("-", "2025-01-01", "1", "2024-12-31"),
+        ("+", "1900-02-28", "1", "1900-03-01"),
+        ("+", "2000-02-28", "1", "2000-02-29"),
+        ("+", "2024-03-01", "-1", "2024-02-29"),
+        ("-", "2024-02-29", "-1", "2024-03-01"),
+        ("+", "2024-02-29", "0", "2024-02-29"),
+        ("-", "2024-02-29", "0", "2024-02-29"),
+        ("+", "2024-02-29", "NULL", None),
+        ("-", "2024-02-29", "NULL", None),
+    ):
+        sql = (f"SELECT (CASE WHEN amount IS NOT NULL THEN DATE '{day}' END) "
+               f"{operator} CAST({days} AS INTEGER) FROM orders WHERE user_id<2 ORDER BY user_id")
+        actual = query(sql)
+        assert actual == [[None], [expected]], (sql, actual, expected)
+
+
+def check_basic_arithmetic_errors(client, query):
+    cases = (
+        ("amount+'9223372036854775807'::BIGINT", ("overflow", "out of range")),
+        ("'-9223372036854775808'::BIGINT-amount", ("overflow", "out of range")),
+        ("amount*'9223372036854775807'::BIGINT", ("overflow", "out of range")),
+        ("MOD(amount,user_id-user_id)", ("division by zero",)),
+    )
+    for expression, fragments in cases:
+        sql = f"SELECT {expression} FROM orders WHERE user_id=2"
+        rows, errors, _, _ = client.query(sql)
+        assert not rows and errors, (sql, rows, errors)
+        message = errors[0]["M"].lower()
+        assert any(fragment in message for fragment in fragments), (sql, errors)
+        assert query(f"SELECT {expression} FROM orders WHERE user_id=0") == [[None]], sql
+
+
+def check_basic_typed_comparisons(query):
+    cases = [
+        (f"CAST(amount AS {left})", f"CAST(2 AS {right})",
+         "orders WHERE user_id<4 ORDER BY user_id", [None, -1, 0, 1])
+        for left, right in product(NUMERIC_INPUT_TYPES, repeat=2)
+    ]
+    cases.extend((
+        ("active", "TRUE", "business.items WHERE id<3 ORDER BY id", [None, -1, 0]),
+        ("label", "'你好!'", "business.items WHERE id<3 ORDER BY id", [None, -1, -1]),
+        ("day", "DATE '2026-10-23'", "business.items WHERE id=1", [0]),
+    ))
+    for lower, upper in (
+        ("TIME '00:00:00.000001'", "TIME '00:00:00.000002'"),
+        ("TIMESTAMP '2024-02-29 00:00:00'", "TIMESTAMP '2024-03-01 00:00:00'"),
+        ("TIMESTAMPTZ '2024-02-29 01:00:00+01'", "TIMESTAMPTZ '2024-02-29 00:00:01+00'"),
+        ("UUID '00000000-0000-0000-0000-000000000001'", "UUID '00000000-0000-0000-0000-000000000002'"),
+        (r"'\x00'::BYTEA", r"'\x00ff'::BYTEA"),
+    ):
+        left = f"CASE WHEN amount=1 THEN {lower} WHEN amount=2 THEN {upper} END"
+        right = ("TIMESTAMPTZ '2024-02-29 00:00:00+00'"
+                 if lower.startswith("TIMESTAMPTZ") else lower)
+        cases.append((left, right, "orders WHERE user_id<3 ORDER BY user_id", [None, 0, 1]))
+    operators = ("=", "<>", "<", "<=", ">", ">=", "IS DISTINCT FROM", "IS NOT DISTINCT FROM")
+    expected_by_ordering = {
+        None: [None, None, None, None, None, None, "t", "f"],
+        -1: ["f", "t", "t", "t", "f", "f", "t", "f"],
+        0: ["t", "f", "f", "t", "f", "t", "f", "t"],
+        1: ["f", "t", "f", "f", "t", "t", "t", "f"],
+    }
+    for left, right, source, ordering in cases:
+        columns = ", ".join(f"{left} {operator} {right} AS c{index}"
+                            for index, operator in enumerate(operators))
+        sql = f"SELECT {columns} FROM {source}"
+        actual = query(sql)
+        expected = [expected_by_ordering[value] for value in ordering]
+        assert actual == expected, (sql, actual, expected)
+
+
+def check_exact_numeric_comparisons(query):
+    for kind, lower, upper in (
+        ("BIGINT", "9007199254740992", "9007199254740993"),
+        ("NUMERIC(38,6)", "90000000000000000000000000000000.000001",
+         "90000000000000000000000000000000.000002"),
+    ):
+        source = f"(VALUES (1,'{lower}'::{kind}),(2,'{upper}'::{kind}),(3,NULL)) AS v(id,x)"
+        boundary = f"'{upper}'::{kind}"
+        sql = (f"SELECT x<{boundary},x={boundary},x IS DISTINCT FROM {boundary} "
+               f"FROM {source} ORDER BY id")
+        actual = query(sql)
+        assert actual == [["t", "f", "t"], ["f", "t", "f"], [None, None, "t"]], (sql, actual)
+        sql = f"SELECT DISTINCT x FROM {source} ORDER BY x NULLS LAST"
+        assert query(sql) == [[lower], [upper], [None]], sql
+
+
+def check_float_special_values(query):
+    for kind in ("REAL", "DOUBLE PRECISION"):
+        source = (f"(VALUES (1,'NaN'::{kind}),(2,'Infinity'::{kind}),(3,'-Infinity'::{kind}),"
+                  f"(4,'-0'::{kind}),(5,'0'::{kind}),(6,NULL::{kind})) AS v(id,x)")
+        sql = f"SELECT id FROM {source} ORDER BY x NULLS LAST,id"
+        assert query(sql) == [["3"], ["4"], ["5"], ["2"], ["1"], ["6"]], sql
+        sql = (f"SELECT x = 'NaN'::{kind}, x > 'Infinity'::{kind}, x = '0'::{kind} "
+               f"FROM {source} ORDER BY id")
+        actual = query(sql)
+        assert actual == [
+            ["t", "t", "f"], ["f", "f", "f"], ["f", "f", "f"],
+            ["f", "f", "t"], ["f", "f", "t"], [None, None, None],
+        ], (sql, actual)
+
+
+def check_typed_null_expressions(query):
+    values = (
+        "TRUE", "'你好'::TEXT", "DATE '2024-02-29'", "TIME '12:00:00.000001'",
+        "TIMESTAMP '2024-02-29 12:00:00'", "TIMESTAMPTZ '2024-02-29 12:00:00+00'",
+        "UUID '00000000-0000-0000-0000-000000000001'", r"'\x00ff'::BYTEA",
+        *(f"2::{kind}" for kind in NUMERIC_INPUT_TYPES),
+    )
+    for value in values:
+        left = f"CASE WHEN user_id IN (1,3) THEN {value} END"
+        right = f"CASE WHEN user_id IN (2,3) THEN {value} END"
+        sql = (f"SELECT {left} = {right}, {left} IS DISTINCT FROM {right}, "
+               f"{left} IS NOT DISTINCT FROM {right} FROM orders WHERE user_id<4 ORDER BY user_id")
+        actual = query(sql)
+        assert actual == [[None, "f", "t"], [None, "t", "f"], [None, "t", "f"], ["t", "f", "t"]], (sql, actual)
+        source = f"(SELECT {left} AS a,{right} AS b,user_id FROM orders WHERE user_id<4) AS v"
+        baseline = query(f"SELECT {value} FROM orders WHERE user_id=1")
+        assert len(baseline) == 1 and baseline[0][0] is not None, (value, baseline)
+        non_null = baseline[0][0]
+        for expression, expected in (
+            ("COALESCE(a,b)", [None, non_null, non_null, non_null]),
+            ("NULLIF(a,b)", [None, non_null, None, None]),
+        ):
+            sql = f"SELECT {expression} FROM {source} ORDER BY user_id"
+            actual = query(sql)
+            assert actual == [[item] for item in expected], (sql, actual, expected)
+
+
+def check_basic_conditionals(query):
+    cases = [
+        ("CASE amount WHEN 1 THEN 'one' ELSE 'other' END", ["other", "one", "other"]),
+        ("CASE amount WHEN 1 THEN 'first' WHEN 1 THEN 'second' ELSE 'other' END",
+         ["other", "first", "other"]),
+        ("CASE amount WHEN NULL THEN 'null match' WHEN 1 THEN 'one' ELSE 'other' END",
+         ["other", "one", "other"]),
+        ("CASE amount WHEN 2 THEN 'two' END", [None, None, "two"]),
+        ("CASE WHEN amount>=1 THEN 'first' WHEN amount=2 THEN 'second' ELSE 'other' END",
+         ["other", "first", "first"]),
+        ("CASE WHEN amount=1 THEN NULL::TEXT WHEN amount>=1 THEN 'later' ELSE 'other' END",
+         ["other", None, "later"]),
+        ("CASE WHEN NULL::BOOLEAN THEN 'first' WHEN amount=1 THEN 'one' ELSE 'other' END",
+         ["other", "one", "other"]),
+        ("CASE WHEN amount=1 THEN 'one' END", [None, "one", None]),
+        ("CASE WHEN amount IS NULL THEN 'missing' ELSE 'present' END", ["missing", "present", "present"]),
+        ("CASE amount WHEN 1 THEN 'one' WHEN 2 THEN 'two' END", [None, "one", "two"]),
+        ("COALESCE(amount)", [None, "1", "2"]),
+        ("COALESCE(amount,9)", ["9", "1", "2"]),
+        ("COALESCE(amount,NULL::BIGINT)", [None, "1", "2"]),
+        ("COALESCE(NULL::BIGINT,amount,9)", ["9", "1", "2"]),
+        ("COALESCE(NULL::BIGINT,NULL::BIGINT,NULL::BIGINT)", [None, None, None]),
+        ("NULLIF(amount,1)", [None, None, "2"]),
+        ("NULLIF(1,amount)", ["1", None, "1"]),
+        ("NULLIF(amount,NULL::BIGINT)", [None, "1", "2"]),
+        ("amount BETWEEN 1 AND 2", [None, "t", "t"]),
+        ("amount BETWEEN ASYMMETRIC 2 AND 1", [None, "f", "f"]),
+        ("amount NOT BETWEEN ASYMMETRIC 2 AND 1", [None, "t", "t"]),
+        ("amount BETWEEN 1 AND 1", [None, "t", "f"]),
+        ("amount BETWEEN SYMMETRIC 2 AND 1", [None, "t", "t"]),
+        ("amount NOT BETWEEN SYMMETRIC 2 AND 1", [None, "f", "f"]),
+        ("amount BETWEEN NULL::BIGINT AND 1", [None, None, "f"]),
+        ("amount BETWEEN 2 AND NULL::BIGINT", [None, "f", None]),
+        ("amount NOT BETWEEN NULL::BIGINT AND 1", [None, None, "t"]),
+        ("amount BETWEEN NULL::BIGINT AND NULL::BIGINT", [None, None, None]),
+        ("amount NOT BETWEEN 1 AND 1", [None, "f", "t"]),
+        ("amount IN (1,NULL)", [None, "t", None]),
+        ("amount NOT IN (1,NULL)", [None, "f", None]),
+        ("amount IN (1)", [None, "t", "f"]),
+        ("amount NOT IN (1)", [None, "f", "t"]),
+        ("amount IN (1,1,2)", [None, "t", "t"]),
+        ("amount NOT IN (1,1,2)", [None, "f", "f"]),
+        ("amount = ANY (ARRAY[1,NULL]::BIGINT[])", [None, "t", None]),
+        ("amount <> ALL (ARRAY[1,NULL]::BIGINT[])", [None, "f", None]),
+        ("amount = ANY (ARRAY[]::BIGINT[])", ["f", "f", "f"]),
+        ("amount <> ALL (ARRAY[]::BIGINT[])", ["t", "t", "t"]),
+        ("amount = ANY (ARRAY[NULL,NULL]::BIGINT[])", [None, None, None]),
+        ("amount <> ALL (ARRAY[NULL,NULL]::BIGINT[])", [None, None, None]),
+        ("GREATEST(amount,1)", ["1", "1", "2"]),
+        ("LEAST(amount,1)", ["1", "1", "1"]),
+    ]
+    for expression, expected in cases:
+        sql = f"SELECT {expression} AS result FROM orders WHERE user_id<3 ORDER BY user_id"
+        actual = query(sql)
+        assert actual == [[value] for value in expected], (sql, actual, expected)
+
+
+def check_array_membership_rejections(client, query):
+    for expression in (
+        "amount = ANY (NULL::BIGINT[])",
+        "amount <> ALL (ARRAY[[1,2],[3,4]]::BIGINT[])",
+        "amount > ANY (ARRAY[1,2]::BIGINT[])",
+        "amount = ALL (ARRAY[1,2]::BIGINT[])",
+    ):
+        sql = f"SELECT {expression} FROM orders WHERE user_id=1"
+        rows, errors, description, _ = client.query(sql)
+        assert not rows and not description and [error["C"] for error in errors] == ["0A000"], (sql, rows, errors)
+        assert query("SELECT amount = ANY (ARRAY[1,2]::BIGINT[]) FROM orders WHERE user_id=1") == [["t"]]
+
+
+def check_typed_membership(query):
+    for low, high, candidate in (
+        ("1::SMALLINT", "2::SMALLINT", "1::BIGINT"),
+        ("1::INTEGER", "2::INTEGER", "1.00::NUMERIC(12,2)"),
+        ("TRUE", "FALSE", "TRUE"),
+        ("'你好'::TEXT", "'世界'::TEXT", "'你好'::TEXT"),
+        ("DATE '2024-02-29'", "DATE '2024-03-01'", "DATE '2024-02-29'"),
+        ("UUID '00000000-0000-0000-0000-000000000001'",
+         "UUID '00000000-0000-0000-0000-000000000002'", "UUID '00000000-0000-0000-0000-000000000001'"),
+        (r"'\x00'::BYTEA", r"'\xff'::BYTEA", r"'\x00'::BYTEA"),
+    ):
+        value = f"CASE amount WHEN 1 THEN {low} WHEN 2 THEN {high} END"
+        for operator, match in (("IN", "t"), ("NOT IN", "f")):
+            sql = (f"SELECT ({value}) {operator} ({candidate},NULL) "
+                   "FROM orders WHERE user_id<3 ORDER BY user_id")
+            actual = query(sql)
+            assert actual == [[None], [match], [None]], (sql, actual)
+
+
+def check_typed_extrema(query):
+    for low, high in (
+        *((f"1::{kind}", f"2::{kind}") for kind in NUMERIC_INPUT_TYPES),
+        ("FALSE", "TRUE"),
+        ("'a'::TEXT", "'b'::TEXT"),
+        ("DATE '2024-02-29'", "DATE '2024-03-01'"),
+    ):
+        source = (f"(VALUES (1,{low},{high}),(2,NULL,{low}),(3,{high},NULL),"
+                  "(4,NULL,NULL)) AS v(id,a,b)")
+        for function, expected in (("GREATEST", high), ("LEAST", low)):
+            sql = (f"SELECT {function}(a,NULL,b) IS NOT DISTINCT FROM "
+                   f"CASE id WHEN 1 THEN {expected} WHEN 2 THEN {low} WHEN 3 THEN {high} END "
+                   f"FROM {source} ORDER BY id")
+            actual = query(sql)
+            assert actual == [["t"]] * 4, (sql, actual)
+
+
+def check_basic_text_functions(query):
+    source = " FROM business.items WHERE id=1"
+    cases = [
+        ("LOWER(label||'A')", "你好a"),
+        ("UPPER(label||'a')", "你好A"),
+        ("LENGTH(label)", "2"),
+        ("CHAR_LENGTH(label)", "2"),
+        ("OCTET_LENGTH(label)", "6"),
+        ("BIT_LENGTH(label)", "48"),
+        ("ASCII(label)", "20320"),
+        ("ASCII('😀'||label)", "128512"),
+        ("ASCII(SUBSTRING(label,1,0))", "0"),
+        ("CHR(id+64)", "A"),
+        ("CHR(id+20319)", "你"),
+        ("CHR(id+128511)", "😀"),
+        ("CHR(NULL::INTEGER)", None),
+        ("CHAR_LENGTH(label||'😀')", "3"),
+        ("OCTET_LENGTH(label||'😀')", "10"),
+        ("BIT_LENGTH(label||'😀')", "80"),
+        ("BTRIM(' '||label||' ')", "你好"),
+        ("BTRIM('x'||label||'x','x')", "你好"),
+        ("LTRIM(' '||label)", "你好"),
+        ("LTRIM('x'||label,'x')", "你好"),
+        ("RTRIM(label||' ')", "你好"),
+        ("RTRIM(label||'x','x')", "你好"),
+        ("TRIM(' '||label||' ')", "你好"),
+        ("TRIM(BOTH 'x' FROM 'x'||label||'x')", "你好"),
+        ("TRIM(LEADING 'x' FROM 'x'||label||'x')", "你好x"),
+        ("TRIM(TRAILING 'x' FROM 'x'||label||'x')", "x你好"),
+        ("REPLACE(label,'好','!')", "你!"),
+        ("REPLACE(label,'好','')", "你"),
+        ("REPLACE(label,'x','!')", "你好"),
+        ("STRPOS(label,'好')", "2"),
+        ("REVERSE(label)", "好你"),
+        ("LEFT(label,1)", "你"),
+        ("RIGHT(label,1)", "好"),
+        ("LEFT(label,-1)", "你"),
+        ("RIGHT(label,-1)", "好"),
+        ("LEFT(label,0)", ""),
+        ("RIGHT(label,20)", "你好"),
+        ("LPAD(label,3)", " 你好"),
+        ("LPAD(label,3,'x')", "x你好"),
+        ("RPAD(label,3)", "你好 "),
+        ("RPAD(label,3,'x')", "你好x"),
+        ("LPAD(label,1,'😀')", "你"),
+        ("RPAD(label,1,'😀')", "你"),
+        ("LPAD(label,5,'é😀')", "é😀é你好"),
+        ("RPAD(label,5,'é😀')", "你好é😀é"),
+        ("LPAD(label,0,'x')", ""),
+        ("RPAD(label,-1,'x')", ""),
+        ("REPEAT(label,2)", "你好你好"),
+        ("REPEAT(label,0)", ""),
+        ("REPEAT(label,-1)", ""),
+        ("CONCAT(label,NULL,'!')", "你好!"),
+        ("CONCAT_WS('-',label,NULL,'x')", "你好-x"),
+        ("SUBSTRING(label,2)", "好"),
+        ("SUBSTRING(label FROM 1 FOR 1)", "你"),
+        ("SUBSTRING(label FROM 2)", "好"),
+        ("SUBSTRING(label,1,1)", "你"),
+        ("SUBSTRING(label,0,2)", "你"),
+        ("SUBSTRING(label,4)", ""),
+        ("STRPOS(label,'不存在')", "0"),
+        ("STRPOS(label,'')", "1"),
+        ("label LIKE '你_'", "t"),
+        ("label LIKE '_'", "f"),
+        ("label LIKE '__'", "t"),
+        ("label LIKE '你好%'", "t"),
+        ("label LIKE '%好'", "t"),
+        ("label LIKE '%你'", "f"),
+        ("label LIKE '%你好%'", "t"),
+        ("(label||'A') LIKE '%a'", "f"),
+        ("(label||'😀') LIKE '___'", "t"),
+        ("label LIKE ''", "f"),
+        ("SUBSTRING(label,1,0) LIKE ''", "t"),
+        ("SUBSTRING(label,1,0) LIKE '%'", "t"),
+        ("SUBSTRING(label,1,0) LIKE '_'", "f"),
+        ("label ~~ '你_'", "t"),
+        ("label !~~ '你_'", "f"),
+        ("label LIKE NULL::TEXT", None),
+        ("label NOT LIKE NULL::TEXT", None),
+        ("label NOT LIKE '好%'", "t"),
+        ("label NOT LIKE '你_'", "f"),
+        ("(label||'_') LIKE '你!_' ESCAPE '!'", "f"),
+        ("(label||'_') LIKE '%!_' ESCAPE '!'", "t"),
+        ("(label||'%') NOT LIKE '%!_' ESCAPE '!'", "t"),
+        ("(label||'!') LIKE '%!!' ESCAPE '!'", "t"),
+        ("(label||'%') LIKE '%!%' ESCAPE '!'", "t"),
+        (r"(label||'_') LIKE '%\_'", "t"),
+        (r"(label||'x') LIKE '%\_'", "f"),
+        (r"(label||'\x') LIKE '%\_' ESCAPE ''", "t"),
+        ("label||'!'", "你好!"),
+        ("CONCAT(label)", "你好"),
+        ("CONCAT_WS('-',label)", "你好"),
+        ("CONCAT_WS(label)", ""),
+    ]
+    for expression, expected in cases:
+        sql = f"SELECT {expression} AS result{source}"
+        actual = query(sql)
+        assert actual == [[expected]], (sql, actual, expected)
+
+    for expression, expected in (
+        ("label||'!'", None),
+        ("CONCAT(label,'!')", "!"),
+        ("CONCAT_WS('-',label,'!')", "!"),
+        ("CONCAT_WS(label,'x','y')", None),
+        ("CONCAT_WS(label)", None),
+        ("LENGTH(label)", None),
+        ("LOWER(label)", None),
+        ("UPPER(label)", None),
+        ("CHAR_LENGTH(label)", None),
+        ("OCTET_LENGTH(label)", None),
+        ("BIT_LENGTH(label)", None),
+        ("ASCII(label)", None),
+        ("BTRIM(label)", None),
+        ("LTRIM(label,'x')", None),
+        ("RTRIM(label,'x')", None),
+        ("REPLACE(label,'x','y')", None),
+        ("STRPOS(label,'x')", None),
+        ("REVERSE(label)", None),
+        ("LEFT(label,1)", None),
+        ("RIGHT(label,1)", None),
+        ("LPAD(label,3,'x')", None),
+        ("RPAD(label,3,'x')", None),
+        ("REPEAT(label,2)", None),
+        ("SUBSTRING(label,1,1)", None),
+        ("label LIKE '%'", None),
+    ):
+        sql = f"SELECT {expression} AS result FROM business.items WHERE id=0"
+        actual = query(sql)
+        assert actual == [[expected]], (sql, actual, expected)
+
+
+def check_basic_concat_arities(query):
+    # Include an empty but non-NULL value between surviving arguments.
+    inputs = ("label", "NULL::TEXT", "''::TEXT")
+    fixture_values = ("你好", None, "")
+    source = " FROM business.items WHERE id=1"
+    for start in range(1, 101, 8):
+        projection = []
+        expected = []
+        for arity in range(start, min(start + 8, 101)):
+            concat_args = [inputs[index % 3] for index in range(arity)]
+            concat_values = [fixture_values[index % 3] for index in range(arity)]
+            ws_args = ["'-'"] + concat_args[:-1]
+            projection.extend((
+                f"CONCAT({','.join(concat_args)}) AS c{arity}",
+                f"CONCAT_WS({','.join(ws_args)}) AS w{arity}",
+            ))
+            expected.extend((
+                "".join(value for value in concat_values if value is not None),
+                "-".join(value for value in concat_values[:-1] if value is not None),
+            ))
+        sql = "SELECT " + ", ".join(projection) + source
+        actual = query(sql)
+        assert actual == [expected], (sql, actual, expected)
+
+    sql = "SELECT CONCAT(label,label),CONCAT_WS('-',label,label) FROM business.items WHERE id=0"
+    actual = query(sql)
+    assert actual == [["", ""]], (sql, actual)
+
+
+def check_basic_concat_scalar_types(native_oracle):
+    values = [
+        *(f"CAST(amount AS {kind})" for kind in NUMERIC_INPUT_TYPES),
+        "CASE WHEN amount IS NOT NULL THEN TRUE END",
+        "CASE WHEN amount IS NOT NULL THEN FALSE END",
+        "CASE WHEN amount IS NOT NULL THEN DATE '2024-02-29' END",
+        "CASE WHEN amount IS NOT NULL THEN TIME '01:02:03.125' END",
+        "CASE WHEN amount IS NOT NULL THEN TIMESTAMP '2024-02-29 01:02:03.125' END",
+        "CASE WHEN amount IS NOT NULL THEN TIMESTAMPTZ '2024-02-29 01:02:03+00' END",
+        "CASE WHEN amount IS NOT NULL THEN UUID '00000000-0000-0000-0000-000000000001' END",
+    ]
+    for value in values:
+        for prefix in ("CONCAT('left',", "CONCAT_WS('|','left',"):
+            sql = f"SELECT {prefix}{value},'right') AS result FROM orders WHERE user_id<2 ORDER BY user_id"
+            native_oracle(sql)
+
+
+def check_basic_aggregates(native_oracle, query):
+    for expression in (
+        "COUNT(*)",
+        "COUNT(amount)",
+        "COUNT(DISTINCT amount)",
+        "COUNT(*) FILTER (WHERE amount IS NOT NULL)",
+        "SUM(amount)",
+        "AVG(amount)",
+        "MIN(amount)",
+        "MAX(amount)",
+        "STDDEV_SAMP(amount)",
+        "STDDEV_POP(amount)",
+        "VAR_SAMP(amount)",
+        "VAR_POP(amount)",
+        "COVAR_SAMP(amount,user_id)",
+        "COVAR_POP(amount,user_id)",
+        "CORR(amount,user_id)",
+        "REGR_AVGX(amount,user_id)",
+        "REGR_AVGY(amount,user_id)",
+        "REGR_COUNT(amount,user_id)",
+        "BOOL_AND(amount>1)",
+        "BOOL_OR(amount>1)",
+        "EVERY(amount>1)",
+        "STDDEV(amount)",
+        "VARIANCE(amount)",
+    ):
+        projection = f"SELECT {expression} AS result FROM orders"
+        reference = projection.replace("EVERY(", "BOOL_AND(").replace("STDDEV(", "STDDEV_SAMP(").replace("VARIANCE(", "VAR_SAMP(")
+        native_oracle(f"{projection} WHERE user_id<4", reference=f"{reference} WHERE user_id<4",
+                      floating_tolerance=1e-12)
+
+        is_count = expression.startswith(("COUNT(", "REGR_COUNT("))
+        empty_result = "0" if is_count else None
+        null_input_result = "1" if expression == "COUNT(*)" else empty_result
+        for predicate, expected in (("user_id<0", empty_result), ("user_id=0", null_input_result)):
+            sql = f"{projection} WHERE {predicate}"
+            actual = query(sql)
+            assert actual == [[expected]], (sql, actual, expected)
+
+
+def check_basic_aggregate_modifiers(query):
+    source = " FROM (VALUES (1),(1),(3),(NULL::INTEGER)) AS v(x)"
+    cases = [
+        ("COUNT(DISTINCT x)", 2),
+        ("SUM(DISTINCT x)", 4),
+        ("AVG(DISTINCT x)", 2),
+        ("MIN(DISTINCT x)", 1),
+        ("MAX(DISTINCT x)", 3),
+        ("COUNT(*) FILTER (WHERE x=1)", 2),
+        ("SUM(x) FILTER (WHERE x=1)", 2),
+        ("AVG(x) FILTER (WHERE x=3)", 3),
+        ("MIN(x) FILTER (WHERE x>1)", 3),
+        ("MAX(x) FILTER (WHERE x<3)", 1),
+        ("SUM(x) FILTER (WHERE x IS NULL)", None),
+        ("COUNT(DISTINCT x) FILTER (WHERE x<3)", 1),
+        ("SUM(DISTINCT x) FILTER (WHERE x<3)", 1),
+        ("AVG(DISTINCT x) FILTER (WHERE x IS NOT NULL)", 2),
+        ("MIN(DISTINCT x) FILTER (WHERE x>1)", 3),
+        ("MAX(DISTINCT x) FILTER (WHERE x<3)", 1),
+        ("COUNT(ALL x)", 3),
+        ("SUM(ALL x)", 5),
+        ("AVG(ALL x) FILTER (WHERE x<3)", 1),
+        ("MIN(ALL x)", 1),
+        ("MAX(ALL x)", 3),
+    ]
+    for expression, expected in cases:
+        sql = f"SELECT {expression} AS result{source}"
+        actual = query(sql)
+        wanted = [[None if expected is None else Decimal(expected)]]
+        values = [[None if value is None else Decimal(value) for value in row] for row in actual]
+        assert values == wanted, (sql, actual, wanted)
+    flags = " FROM (VALUES (2,TRUE),(7,FALSE),(11,NULL::BOOLEAN),(NULL,TRUE)) AS v(x,keep)"
+    for expression, expected in (
+        ("COUNT(*) FILTER (WHERE keep)", "2"),
+        ("COUNT(x) FILTER (WHERE keep)", "1"),
+        ("SUM(x) FILTER (WHERE keep)", "2"),
+        ("SUM(x) FILTER (WHERE NOT keep)", "7"),
+        ("SUM(x) FILTER (WHERE keep IS NULL)", "11"),
+        ("COUNT(*) FILTER (WHERE NULL::BOOLEAN)", "0"),
+        ("SUM(x) FILTER (WHERE NULL::BOOLEAN)", None),
+    ):
+        sql = "SELECT " + expression + flags
+        actual = query(sql)
+        assert actual == [[expected]], (sql, actual, expected)
+
+
+def check_statistical_aggregate_modifiers(native_oracle):
+    source = " FROM (VALUES (1,2),(1,2),(3,4),(4,NULL),(NULL,5)) AS v(x,y)"
+    functions = [
+        ("STDDEV_SAMP", "x"), ("STDDEV_POP", "x"),
+        ("VAR_SAMP", "x"), ("VAR_POP", "x"),
+        ("COVAR_SAMP", "x,y"), ("COVAR_POP", "x,y"), ("CORR", "x,y"),
+        ("REGR_AVGX", "x,y"), ("REGR_AVGY", "x,y"), ("REGR_COUNT", "x,y"),
+        ("BOOL_AND", "x>1"), ("BOOL_OR", "x>1"),
+    ]
+    for name, arguments in functions:
+        for expression in (f"{name}(DISTINCT {arguments})", f"{name}({arguments}) FILTER (WHERE y<5)"):
+            native_oracle(f"SELECT {expression} AS result{source}", floating_tolerance=1e-12)
+    for alias, canonical in (("STDDEV", "STDDEV_SAMP"), ("VARIANCE", "VAR_SAMP")):
+        for arguments in (
+            "(ALL x)",
+            "(DISTINCT x)",
+            "(x) FILTER (WHERE y<5)",
+            "(DISTINCT x) FILTER (WHERE y<5)",
+        ):
+            native_oracle(
+                f"SELECT {alias}{arguments} AS result{source}",
+                reference=f"SELECT {canonical}{arguments} AS result{source}",
+                floating_tolerance=1e-12,
+            )
+
+
+def check_basic_statistical_sample_sizes(query):
+    one_value = "(VALUES (2::DOUBLE PRECISION),(NULL)) AS v(x)"
+    one_pair = "(VALUES (2::DOUBLE PRECISION,5::DOUBLE PRECISION),(NULL,7),(3,NULL)) AS v(y,x)"
+    no_pairs = "(VALUES (NULL::DOUBLE PRECISION,7::DOUBLE PRECISION),(3,NULL),(NULL,NULL)) AS v(y,x)"
+    two_pairs = "(VALUES (2::DOUBLE PRECISION,5::DOUBLE PRECISION),(4,9),(NULL,7),(3,NULL)) AS v(y,x)"
+    for source, cases in (
+        (one_value, (
+            ("STDDEV_SAMP(x)", None), ("STDDEV_POP(x)", "0"),
+            ("VAR_SAMP(x)", None), ("VAR_POP(x)", "0"),
+            ("STDDEV(x)", None), ("VARIANCE(x)", None),
+        )),
+        (one_pair, (
+            ("COVAR_SAMP(y,x)", None), ("COVAR_POP(y,x)", "0"), ("CORR(y,x)", "NaN"),
+            ("REGR_AVGX(y,x)", "5"), ("REGR_AVGY(y,x)", "2"), ("REGR_COUNT(y,x)", "1"),
+        )),
+        (no_pairs, (
+            ("COVAR_SAMP(y,x)", None), ("COVAR_POP(y,x)", None), ("CORR(y,x)", None),
+            ("REGR_AVGX(y,x)", None), ("REGR_AVGY(y,x)", None), ("REGR_COUNT(y,x)", "0"),
+        )),
+        (two_pairs, (
+            ("COVAR_SAMP(y,x)", "4"), ("COVAR_POP(y,x)", "2"), ("CORR(y,x)", "1"),
+            ("REGR_AVGX(y,x)", "7"), ("REGR_AVGY(y,x)", "3"), ("REGR_COUNT(y,x)", "2"),
+        )),
+    ):
+        for expression, expected in cases:
+            sql = f"SELECT {expression} FROM {source}"
+            actual = query(sql)
+            assert len(actual) == 1 and len(actual[0]) == 1, (sql, actual)
+            value = actual[0][0]
+            if expected == "NaN":
+                assert value is not None and Decimal(value).is_nan(), (sql, actual)
+                continue
+            assert (None if value is None else Decimal(value)) == (
+                None if expected is None else Decimal(expected)
+            ), (sql, actual, expected)
+
+
+def check_basic_typed_aggregates(client):
+    aggregates = (
+        "COUNT(*) AS row_count",
+        "COUNT(v) AS n",
+        "COUNT(DISTINCT v) AS distinct_n",
+        "SUM(v) AS total",
+        "AVG(v) AS mean",
+        "MIN(v) AS minimum",
+        "MAX(v) AS maximum",
+    )
+    inputs = (
+        ("user_id<3", ("3", "2", "2", "3", "1.5", "1", "2")),
+        ("user_id IN (0,7)", ("2", "0", "0", None, None, None, None)),
+        ("user_id<0", ("0", "0", "0", None, None, None, None)),
+    )
+    for kind, input_oid, sum_oid in (
+        ("SMALLINT", 21, 1700),
+        ("INTEGER", 23, 1700),
+        ("BIGINT", 20, 1700),
+        ("NUMERIC(12,2)", 1700, 1700),
+        ("REAL", 700, 701),
+        ("DOUBLE PRECISION", 701, 701),
+    ):
+        expected_oids = (20, 20, 20, sum_oid, 701, input_oid, input_oid)
+        for predicate, expected in inputs:
+            sql = ("SELECT " + ", ".join(aggregates) +
+                   f" FROM (SELECT CAST(amount AS {kind}) AS v FROM orders WHERE {predicate}) AS typed_input")
+            actual, errors, description, _ = client.query(sql)
+            assert not errors and description, (sql, errors)
+            assert len(actual) == 1 and len(actual[0]) == len(expected), (sql, actual)
+            values = [None if value is None else Decimal(value) for value in actual[0]]
+            wanted = [None if value is None else Decimal(value) for value in expected]
+            assert values == wanted, (sql, actual, expected)
+            assert struct.unpack_from('!H', description)[0] == len(expected_oids), (sql, description)
+            offset = 2
+            for oid in expected_oids:
+                end = description.index(b'\0', offset)
+                assert struct.unpack_from('!I', description, end + 7)[0] == oid, (sql, oid, description)
+                offset = end + 19
+
+
+def check_basic_non_numeric_aggregates(query):
+    for kind, low, high in (
+        ("TEXT", "a", "b"),
+        ("DATE", "2024-02-29", "2024-03-01"),
+        ("TIME", "12:00:00.000001", "12:00:00.000002"),
+        ("TIMESTAMP", "2024-02-29 00:00:00.000001", "2024-03-01 00:00:00.000002"),
+        ("TIMESTAMPTZ", "2024-02-29 00:00:00.000001+00:00", "2024-03-01 00:00:00.000002+00:00"),
+    ):
+        for function, expected in (("MIN", low), ("MAX", high)):
+            sql = f"SELECT {function}(x) FROM (VALUES ('{high}'::{kind}),('{low}'::{kind}),(NULL)) AS v(x)"
+            actual = query(sql)
+            if kind == "TIMESTAMPTZ":
+                assert len(actual) == 1 and len(actual[0]) == 1, (sql, actual)
+                assert datetime.fromisoformat(actual[0][0]) == datetime.fromisoformat(expected), (sql, actual)
+            else:
+                assert actual == [[expected]], (sql, actual, expected)
+    for first, second in (
+        ("TRUE", "FALSE"),
+        ("'\\x00'::BYTEA", "'\\x01'::BYTEA"),
+        ("'00000000-0000-0000-0000-000000000001'::UUID", "'00000000-0000-0000-0000-000000000002'::UUID"),
+    ):
+        for expression, expected in (("COUNT(x)", "3"), ("COUNT(DISTINCT x)", "2")):
+            sql = f"SELECT {expression} FROM (VALUES ({first}),({second}),({first}),(NULL)) AS v(x)"
+            assert query(sql) == [[expected]], (sql, expected)
+    for source, conjunction, disjunction in (
+        ("(VALUES (TRUE),(NULL)) AS v(x)", "t", "t"),
+        ("(VALUES (FALSE),(NULL)) AS v(x)", "f", "f"),
+        ("(VALUES (TRUE),(FALSE),(NULL)) AS v(x)", "f", "t"),
+        ("(VALUES (NULL::BOOLEAN),(NULL)) AS v(x)", None, None),
+        ("(SELECT x FROM (VALUES (TRUE)) AS b(x) WHERE NOT x) AS v", None, None),
+    ):
+        for function, expected in (
+            ("BOOL_AND", conjunction), ("BOOL_OR", disjunction), ("EVERY", conjunction),
+        ):
+            sql = f"SELECT {function}(x) FROM {source}"
+            actual = query(sql)
+            assert actual == [[expected]], (sql, actual, expected)
+
+    source = "(VALUES (TRUE,TRUE),(TRUE,TRUE),(FALSE,FALSE),(NULL::BOOLEAN,TRUE)) AS v(x,keep)"
+    for function, mixed in (("BOOL_AND", "f"), ("BOOL_OR", "t"), ("EVERY", "f")):
+        for arguments, expected in (
+            ("(ALL x)", mixed),
+            ("(DISTINCT x)", mixed),
+            ("(x) FILTER (WHERE keep)", "t"),
+            ("(DISTINCT x) FILTER (WHERE keep)", "t"),
+            ("(x) FILTER (WHERE FALSE)", None),
+        ):
+            sql = f"SELECT {function}{arguments} FROM {source}"
+            actual = query(sql)
+            assert actual == [[expected]], (sql, actual, expected)
+
+
+def check_basic_numeric_functions(native_oracle):
+    source = " FROM orders WHERE user_id=2"
+    for expression in (
+        "ABS(0-user_id)",
+        "ROUND(CAST(user_id AS DECIMAL(6,2)))",
+        "ROUND(CAST(user_id AS DECIMAL(6,2)),1)",
+        "FLOOR(user_id/3)",
+        "CEIL(user_id/3)",
+        "CEILING(user_id/3)",
+        "TRUNC(user_id/3)",
+        "MOD(user_id,3)",
+        "GREATEST(user_id,3)",
+        "LEAST(user_id,3)",
+        "NULLIF(user_id,2)",
+        "SQRT(CAST(user_id AS DOUBLE PRECISION))",
+        "CBRT(CAST(user_id AS DOUBLE PRECISION))",
+        "EXP(CAST(user_id AS DOUBLE PRECISION))",
+        "LN(CAST(user_id AS DOUBLE PRECISION))",
+        "LOG(CAST(user_id AS DOUBLE PRECISION))",
+        "LOG10(CAST(user_id AS DOUBLE PRECISION))",
+        "POW(CAST(user_id AS DOUBLE PRECISION),2)",
+        "POWER(CAST(user_id AS DOUBLE PRECISION),2)",
+    ):
+        native_oracle(f"SELECT {expression} AS result{source}", floating_tolerance=1e-12)
+
+
+def check_basic_numeric_overloads(query):
+    cases = [
+        ("ABS(CAST(0-user_id AS SMALLINT))", "2"),
+        ("ABS(CAST(0-user_id AS INTEGER))", "2"),
+        ("ABS(CAST(0-user_id AS DECIMAL(6,2)))", "2.00"),
+        ("ABS(CAST(0-user_id AS REAL))", "2"),
+        ("ABS(CAST(0-user_id AS DOUBLE PRECISION))", "2"),
+        ("SIGN(0-user_id)", "-1"),
+        ("SIGN(CAST(0-user_id AS DECIMAL(6,2)))", "-1"),
+        ("SIGN(CAST(0-user_id AS DOUBLE PRECISION))", "-1"),
+        ("FLOOR(user_id+0.75)", "2"),
+        ("CEIL(user_id+0.75)", "3"),
+        ("TRUNC(user_id+0.75)", "2"),
+        ("TRUNC(user_id+0.75,1)", "2.7"),
+        ("MOD(user_id+0.75,1.5)", "1.25"),
+        ("user_id % 3", "2"),
+        ("LOG(CAST(user_id AS NUMERIC),8::NUMERIC)", "3"),
+    ]
+    for expression, expected in cases:
+        sql = f"SELECT {expression} AS result FROM orders WHERE user_id=2"
+        actual = query(sql)
+        assert len(actual) == 1 and len(actual[0]) == 1 and actual[0][0] is not None, (sql, actual)
+        assert Decimal(actual[0][0]) == Decimal(expected), (sql, actual, expected)
+
+
+def check_basic_unary_numeric_types(query):
+    functions = [
+        ("ABS", 1), ("SIGN", 1), ("FLOOR", 1), ("CEIL", 1), ("CEILING", 1),
+        ("TRUNC", 1), ("SQRT", 1), ("CBRT", 1), ("EXP", math.e),
+        ("LN", 0), ("LOG", 0), ("LOG10", 0),
+    ]
+    for kind in NUMERIC_INPUT_TYPES:
+        columns = ", ".join(f"{name}(CAST(amount AS {kind})) AS c{index}"
+                            for index, (name, _) in enumerate(functions))
+        sql = f"SELECT {columns} FROM orders WHERE user_id<2 ORDER BY user_id"
+        actual = query(sql)
+        assert len(actual) == 2 and actual[0] == [None] * len(functions), (sql, actual)
+        assert len(actual[1]) == len(functions), (sql, actual)
+        for (name, expected), value in zip(functions, actual[1]):
+            assert value is not None, (sql, name, actual)
+            if name == "EXP":
+                assert math.isclose(float(value), expected, rel_tol=1e-7), (sql, name, actual)
+            else:
+                assert Decimal(value) == expected, (sql, name, actual)
+
+    for expression, expected in (
+        ("ABS(-amount)", 1),
+        ("SIGN(-amount)", -1),
+        ("SIGN(amount-amount)", 0),
+        ("SQRT(amount-amount)", 0),
+        ("SQRT(amount*4)", 2),
+        ("CBRT(amount-amount)", 0),
+        ("CBRT(-amount*8)", -2),
+        ("EXP(amount-amount)", 1),
+        ("LOG10(amount::NUMERIC*0.01)", -2),
+        ("LOG((amount*4)::NUMERIC,amount::NUMERIC*0.25)", -1),
+    ):
+        sql = f"SELECT {expression} FROM orders WHERE user_id<2 ORDER BY user_id"
+        actual = query(sql)
+        assert len(actual) == 2 and actual[0] == [None] and len(actual[1]) == 1, (sql, actual)
+        assert actual[1][0] is not None and math.isclose(
+            float(actual[1][0]), expected, rel_tol=1e-12, abs_tol=1e-12,
+        ), (sql, actual, expected)
+
+
+def check_ieee_math_domains(query):
+    cases = [("SQRT(-amount)", "NaN")]
+    for name in ("LN", "LOG", "LOG10"):
+        cases.extend(((f"{name}(-amount)", "NaN"), (f"{name}(amount-amount)", "-Infinity")))
+    for expression, expected in cases:
+        sql = f"SELECT {expression} FROM orders WHERE user_id<2 ORDER BY user_id"
+        rows = query(sql)
+        assert len(rows) == 2 and rows[0] == [None] and len(rows[1]) == 1 and rows[1][0] is not None, (sql, rows)
+        value = Decimal(rows[1][0])
+        if expected == "NaN":
+            assert value.is_nan(), (sql, rows)
+        else:
+            assert value == Decimal(expected), (sql, rows, expected)
+
+
+def check_basic_binary_numeric_types(query):
+    cases = [
+        ("MOD(CAST(amount AS SMALLINT),3::SMALLINT)", 2),
+        ("MOD(CAST(amount AS INTEGER),3::INTEGER)", 2),
+        ("MOD(amount,3::BIGINT)", 2),
+        ("MOD(CAST(amount AS NUMERIC)+0.75,1.5::NUMERIC)", Decimal("1.25")),
+        ("POWER(CAST(amount AS DOUBLE PRECISION),3::DOUBLE PRECISION)", 8),
+        ("POW(CAST(amount AS DOUBLE PRECISION),3::DOUBLE PRECISION)", 8),
+        ("POWER(CAST(amount AS NUMERIC),3::NUMERIC)", 8),
+        ("POW(CAST(amount AS NUMERIC),3::NUMERIC)", 8),
+        ("LOG(CAST(amount AS NUMERIC),8::NUMERIC)", 3),
+        ("ROUND(CAST(amount AS NUMERIC)+13.5,-1)", 20),
+        ("TRUNC(CAST(amount AS NUMERIC)+13.5,-1)", 10),
+        ("ROUND(CAST(amount AS NUMERIC),NULL::INTEGER)", None),
+        ("TRUNC(CAST(amount AS NUMERIC),NULL::INTEGER)", None),
+    ]
+    cases.extend(
+        (f"{function}(CAST({base} AS {kind}),CAST({exponent} AS {kind}))", expected)
+        for function, kind in product(("POWER", "POW"), ("NUMERIC", "DOUBLE PRECISION"))
+        for base, exponent, expected in (
+            ("amount", "0", 1),
+            ("amount", "-2", Decimal("0.25")),
+            ("-amount", "3", -8),
+            ("-amount", "2", 4),
+            ("amount*2", "0.5", 2),
+            ("amount", "NULL", None),
+        )
+    )
+    for expression, expected in cases:
+        sql = f"SELECT {expression} AS result FROM orders WHERE user_id IN (0,2) ORDER BY user_id"
+        actual = query(sql)
+        assert len(actual) == 2 and all(len(row) == 1 for row in actual), (sql, actual)
+        assert actual[0] == [None], (sql, actual)
+        observed = None if actual[1][0] is None else Decimal(actual[1][0])
+        assert observed == expected, (sql, actual, expected)
+    for kind, increment, remainder in (
+        ("SMALLINT", "3", "2"), ("INTEGER", "3", "2"), ("BIGINT", "3", "2"),
+        ("NUMERIC(12,2)", "3.75", "2.75"),
+    ):
+        for dividend_sign, divisor_sign in (("-", ""), ("", "-"), ("-", "-")):
+            left = f"CAST({dividend_sign}(amount+{increment}) AS {kind})"
+            right = f"CAST({divisor_sign}3 AS {kind})"
+            expected = Decimal(dividend_sign + remainder)
+            for expression in (f"MOD({left},{right})", f"{left}%{right}"):
+                sql = f"SELECT {expression} FROM orders WHERE user_id IN (0,2) ORDER BY user_id"
+                rows = query(sql)
+                assert len(rows) == 2 and rows[0] == [None] and len(rows[1]) == 1, (sql, rows)
+                assert rows[1][0] is not None and Decimal(rows[1][0]) == expected, (sql, rows, expected)
+
+
+def check_basic_rounding(query):
+    half = "CASE amount WHEN 1 THEN 2.5::NUMERIC(4,1) WHEN 2 THEN -2.5::NUMERIC(4,1) END"
+    tenth = "CASE amount WHEN 1 THEN 2.25::NUMERIC(4,2) WHEN 2 THEN -2.25::NUMERIC(4,2) END"
+    floating = f"CAST(({half}) AS DOUBLE PRECISION)"
+    tens = "CASE amount WHEN 1 THEN 15.5::NUMERIC(4,1) WHEN 2 THEN -15.5::NUMERIC(4,1) END"
+    cases = [
+        (f"ROUND({half})", "3", "-3"),
+        (f"ROUND({floating})", "2", "-2"),
+        (f"ROUND({half},0)", "3", "-3"),
+        (f"TRUNC({half})", "2", "-2"),
+        (f"TRUNC({half},0)", "2", "-2"),
+        (f"ROUND({tens},-1)", "20", "-20"),
+        (f"TRUNC({tens},-1)", "10", "-10"),
+        (f"ROUND({tenth},1)", "2.3", "-2.3"),
+        (f"TRUNC({tenth},1)", "2.2", "-2.2"),
+        (f"ROUND({tenth},3)", "2.25", "-2.25"),
+        (f"TRUNC({tenth},3)", "2.25", "-2.25"),
+        (f"FLOOR({half})", "2", "-3"),
+        (f"CEIL({half})", "3", "-2"),
+        (f"CEILING({half})", "3", "-2"),
+        (f"FLOOR({floating})", "2", "-3"),
+        (f"CEIL({floating})", "3", "-2"),
+        (f"CEILING({floating})", "3", "-2"),
+        (f"TRUNC({floating})", "2", "-2"),
+    ]
+    for expression, positive, negative in cases:
+        sql = f"SELECT {expression} AS result FROM orders WHERE user_id<3 ORDER BY user_id"
+        actual = query(sql)
+        assert len(actual) == 3 and all(len(row) == 1 for row in actual), (sql, actual)
+        values = [None if row[0] is None else Decimal(row[0]) for row in actual]
+        assert values == [None, Decimal(positive), Decimal(negative)], (sql, actual)
+
+    for function in ("ROUND", "TRUNC"):
+        sql = f"SELECT {function}({tenth},NULL::INTEGER) FROM orders WHERE user_id IN (1,2) ORDER BY user_id"
+        assert query(sql) == [[None], [None]], sql
+
+
+def check_basic_temporal_extract(query):
+    def check(field, expression, expected, source):
+        sql = f"SELECT EXTRACT({field} FROM {expression}) AS result {source}"
+        actual = query(sql)
+        assert len(actual) == 1 and len(actual[0]) == 1 and actual[0][0] is not None, (sql, actual)
+        assert Decimal(actual[0][0]) == Decimal(expected), (sql, actual, expected)
+
+    for field, expected in (
+        ("YEAR", "2026"), ("MONTH", "10"), ("DAY", "23"),
+        ("QUARTER", "4"), ("DOY", "296"), ("DOW", "5"),
+        ("ISODOW", "5"), ("WEEK", "43"), ("ISOYEAR", "2026"),
+    ):
+        check(field, "day", expected, "FROM business.items WHERE id=1")
+
+    for literal in ("TIME '01:02:03.125'", "TIMESTAMP '1970-01-01 01:02:03.125'"):
+        expression = f"CASE WHEN amount IS NOT NULL THEN {literal} END"
+        for field, expected in (
+            ("HOUR", "1"), ("MINUTE", "2"), ("SECOND", "3.125"),
+            ("MILLISECONDS", "3125"), ("MICROSECONDS", "3125000"), ("EPOCH", "3723.125"),
+        ):
+            check(field, expression, expected, "FROM orders WHERE user_id=1")
+
+    timestamp = "CASE WHEN amount IS NOT NULL THEN TIMESTAMP '2024-02-29 12:00:00' END"
+    for field, expected in (
+        ("YEAR", "2024"), ("MONTH", "2"), ("DAY", "29"),
+        ("QUARTER", "1"), ("DOY", "60"), ("DOW", "4"),
+        ("ISODOW", "4"), ("WEEK", "9"), ("ISOYEAR", "2024"),
+    ):
+        check(field, timestamp, expected, "FROM orders WHERE user_id=1")
+
+    for value in ("DATE '2024-02-29'", "TIME '12:00:00'", "TIMESTAMP '2024-02-29 12:00:00'"):
+        field = "YEAR" if value.startswith("DATE") else "SECOND"
+        sql = (f"SELECT EXTRACT({field} FROM CASE WHEN amount IS NOT NULL THEN {value} END) AS result "
+               "FROM orders WHERE user_id=0")
+        actual = query(sql)
+        assert actual == [[None]], (sql, actual)
+
+    for literal, calendar_year, iso_year, week in (
+        ("DATE '2018-12-31'", "2018", "2019", "1"),
+        ("TIMESTAMP '2021-01-01 00:00:00'", "2021", "2020", "53"),
+    ):
+        expression = f"CASE WHEN amount IS NOT NULL THEN {literal} END"
+        for field, expected in (("YEAR", calendar_year), ("ISOYEAR", iso_year), ("WEEK", week)):
+            check(field, expression, expected, "FROM orders WHERE user_id=1")
+    for field, literal, expected in (
+        ("DOW", "DATE '2024-03-03'", "0"),
+        ("ISODOW", "DATE '2024-03-03'", "7"),
+        ("DOY", "DATE '2000-03-01'", "61"),
+        ("DOY", "DATE '1900-03-01'", "60"),
+        ("EPOCH", "TIME '00:00:00'", "0"),
+        ("EPOCH", "TIMESTAMP '1969-12-31 23:59:59.999999'", "-0.000001"),
+        ("MICROSECONDS", "TIME '23:59:59.999999'", "59999999"),
+        ("MILLISECONDS", "TIME '23:59:59.999000'", "59999"),
+    ):
+        check(field, f"CASE WHEN amount IS NOT NULL THEN {literal} END", expected,
+              "FROM orders WHERE user_id=1")
+
+
+def check_basic_prepared_statement(query, failed):
+    query("PREPARE basic_lookup(bigint) AS SELECT amount FROM orders WHERE user_id=$1")
+    try:
+        failed("PREPARE basic_lookup(bigint) AS SELECT user_id FROM orders WHERE user_id=$1", "42P05")
+        for argument, expected in (
+            ("1", [["1"]]),
+            ("2", [["2"]]),
+            ("0", [[None]]),
+            ("NULL", []),
+        ):
+            sql = f"EXECUTE basic_lookup({argument})"
+            actual = query(sql)
+            assert actual == expected, (sql, actual, expected)
+    finally:
+        query("DEALLOCATE PREPARE basic_lookup")
+    failed("EXECUTE basic_lookup(1)", "26000")
+    failed("DEALLOCATE PREPARE basic_lookup", "26000")
+    assert query("SELECT name FROM pg_catalog.pg_prepared_statements WHERE name='basic_lookup'") == []
+
+    query("PREPARE basic_inferred_lookup AS SELECT amount FROM orders WHERE user_id=$1")
+    try:
+        assert query("SELECT parameter_types::TEXT FROM pg_catalog.pg_prepared_statements "
+                     "WHERE name='basic_inferred_lookup'") == [["{bigint}"]]
+        failed("EXECUTE basic_inferred_lookup", "42601")
+        failed("EXECUTE basic_inferred_lookup(1,2)", "42601")
+        failed("EXECUTE basic_inferred_lookup('invalid_bigint')", "22P02")
+        assert query("EXECUTE basic_inferred_lookup(1)") == [["1"]]
+        assert query("EXECUTE basic_inferred_lookup(NULL)") == []
+    finally:
+        query("DEALLOCATE basic_inferred_lookup")
+
+    for name, key in (("basic_release_first", 1), ("basic_release_second", 2)):
+        query(f"PREPARE {name} AS SELECT amount FROM orders WHERE user_id={key}")
+        assert query(f"EXECUTE {name}") == [[str(key)]], name
+    query("DEALLOCATE ALL")
+    failed("EXECUTE basic_release_first", "26000")
+    failed("EXECUTE basic_release_second", "26000")
+    query("DEALLOCATE ALL")
+
 
 def check_basic_select(query, root):
     cases = [
@@ -53,6 +1149,34 @@ def check_basic_select(query, root):
 
 def run_values(*, client, db, failed, literal, native_baseline, native_oracle, pin, query, root, typed):
     check_basic_select(query, root)
+    check_basic_boolean_logic(query)
+    check_basic_typed_arithmetic(query, client)
+    check_basic_arithmetic_errors(client, query)
+    check_basic_typed_comparisons(query)
+    check_exact_numeric_comparisons(query)
+    check_float_special_values(query)
+    check_typed_null_expressions(query)
+    check_basic_conditionals(query)
+    check_array_membership_rejections(client, query)
+    check_typed_membership(query)
+    check_typed_extrema(query)
+    check_basic_text_functions(query)
+    check_basic_concat_arities(query)
+    check_basic_concat_scalar_types(native_oracle)
+    check_basic_numeric_functions(native_oracle)
+    check_basic_numeric_overloads(query)
+    check_basic_unary_numeric_types(query)
+    check_ieee_math_domains(query)
+    check_basic_binary_numeric_types(query)
+    check_basic_rounding(query)
+    check_basic_aggregates(native_oracle, query)
+    check_basic_aggregate_modifiers(query)
+    check_statistical_aggregate_modifiers(native_oracle)
+    check_basic_statistical_sample_sizes(query)
+    check_basic_typed_aggregates(client)
+    check_basic_non_numeric_aggregates(query)
+    check_basic_temporal_extract(query)
+    check_basic_prepared_statement(query, failed)
     for sql in [
         "SELECT id,LOWER(CONCAT('AbCÉ',label)) AS x FROM business.items WHERE id<3 ORDER BY id",
         "SELECT id,LOWER('AbCÉ') AS constant,LOWER(CONCAT('AbCÉ',SUBSTRING(label,1,0))) AS value FROM business.items WHERE id=1",
@@ -185,6 +1309,25 @@ def run_values(*, client, db, failed, literal, native_baseline, native_oracle, p
     assert query('EXECUTE operator_limit(NULL)')==[['998'],['997'],['996']]
     failed('EXECUTE operator_limit(-1)','2201W')
     query('DEALLOCATE operator_limit')
+    query("PREPARE basic_page(bigint,bigint) AS "
+          "SELECT user_id FROM orders WHERE user_id<3 ORDER BY user_id LIMIT $1 OFFSET $2")
+    try:
+        for arguments, expected in (
+            ("2,1", [["1"], ["2"]]),
+            ("2,NULL", [["0"], ["1"]]),
+            ("NULL,1", [["1"], ["2"]]),
+            ("NULL,NULL", [["0"], ["1"], ["2"]]),
+            ("1,0", [["0"]]),
+            ("1,3", []),
+            ("0,1", []),
+        ):
+            sql = f"EXECUTE basic_page({arguments})"
+            actual = query(sql)
+            assert actual == expected, (sql, actual, expected)
+        failed("EXECUTE basic_page(1,-1)", "2201X")
+        assert query("EXECUTE basic_page(1,0)") == [["0"]]
+    finally:
+        query("DEALLOCATE basic_page")
     query('PREPARE derived_limit(bigint,bigint) AS WITH s AS (SELECT user_id,amount/3 AS x FROM orders WHERE user_id<$1 ORDER BY user_id DESC LIMIT $2 OFFSET 1) SELECT user_id,x FROM s ORDER BY user_id')
     assert query('EXECUTE derived_limit(4,2)')==[['1',str(1/3)],['2',str(2/3)]]
     assert query('EXECUTE derived_limit(4,0)')==[]

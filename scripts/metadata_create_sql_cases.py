@@ -1,14 +1,21 @@
 """CREATE and discovery through the regular PG, Master and Iceberg endpoints."""
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, time as clock_time, timezone
+from decimal import Decimal
 import json
 import sqlite3
 import struct
 import time
+from uuid import UUID
 
 from pyiceberg.table import StaticTable
 import grpc
 from grpc_transport import call, channel, message_class, method_descriptor
 from rpc_fixture import Tokens, schema as parse_schema
+from pyiceberg.types import (
+    BinaryType, BooleanType, DateType, DecimalType, DoubleType, FloatType, IntegerType, LongType,
+    StringType, TimeType, TimestampType, TimestamptzType, UUIDType,
+)
 
 
 def exercise(binary, endpoint, store, root, schema, run, query, client, new_client, faults,
@@ -39,6 +46,139 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
         return rows("SELECT table_id,metadata FROM ice_tables WHERE ns='sql_created' AND name=?", (name,))
 
     query('CREATE SCHEMA created')
+    failed('CREATE TABLE IF NOT EXISTS created.conditional_create (id bigint)', '0A000')
+    assert query("SELECT to_regclass('created.conditional_create') IS NULL") == [['t']]
+    assert not table('conditional_create')
+    query('CREATE TABLE created.basic_column_types (id BIGINT NOT NULL, small INTEGER NULL, flag BOOLEAN, '
+          'label TEXT, day DATE, amount NUMERIC(12,2))')
+    type_id, type_head = table('basic_column_types')[0]
+    operation = query('SHOW lemo.session_last_ddl_operation')[0][0]
+    assert operation and operation == latest('basic_column_types')[0], operation
+    diagnostics = json.loads(query('SELECT pg_catalog.lemo_ddl_status()')[0][0])
+    matching = [item for item in diagnostics if item['operation'] == operation]
+    assert len(matching) == 1, matching
+    assert matching[0]['table_id'] == type_id and matching[0]['outcome'] == 'applied', matching
+    fields = StaticTable.from_metadata(type_head).metadata.schema().fields
+    assert [(field.name, field.field_type, field.required) for field in fields] == [
+        ('id', LongType(), True),
+        ('small', IntegerType(), False),
+        ('flag', BooleanType(), False),
+        ('label', StringType(), False),
+        ('day', DateType(), False),
+        ('amount', DecimalType(12, 2), False),
+    ], fields
+    data, errors, description, _ = client.query('SELECT * FROM created.basic_column_types')
+    assert not errors and data == [] and description, (data, errors, description)
+    assert struct.unpack_from('!H', description)[0] == 6, description
+    offset = 2
+    for name, oid in (('id', 20), ('small', 23), ('flag', 16), ('label', 25), ('day', 1082), ('amount', 1700)):
+        end = description.index(b'\0', offset)
+        assert description[offset:end].decode() == name, (name, description)
+        offset = end + 1
+        assert struct.unpack_from('!I', description, offset + 6)[0] == oid, (name, description)
+        if oid == 1700:
+            assert struct.unpack_from('!i', description, offset + 12)[0] == (12 << 16) + 6, description
+        offset += 18
+    query("INSERT INTO created.basic_column_types "
+          "SELECT user_id, -42::INTEGER, TRUE, '你好'::TEXT, DATE '2024-02-29', "
+          "-12.34::NUMERIC(12,2) FROM business.input WHERE user_id=1")
+    query("INSERT INTO created.basic_column_types "
+          "SELECT user_id, NULL::INTEGER, NULL::BOOLEAN, NULL::TEXT, NULL::DATE, "
+          "NULL::NUMERIC(12,2) FROM business.input WHERE user_id=2")
+    assert query('SELECT * FROM created.basic_column_types ORDER BY id') == [
+        ['1', '-42', 't', '你好', '2024-02-29', '-12.34'],
+        ['2', None, None, None, None, None],
+    ]
+    _, written_head = table('basic_column_types')[0]
+    assert written_head != type_head
+    written = StaticTable.from_metadata(written_head).scan().to_arrow().to_pylist()
+    assert sorted(written, key=lambda row: row['id']) == [
+        {'id': 1, 'small': -42, 'flag': True, 'label': '你好', 'day': date(2024, 2, 29),
+         'amount': Decimal('-12.34')},
+        {'id': 2, 'small': None, 'flag': None, 'label': None, 'day': None, 'amount': None},
+    ], written
+    insert_nullable_projection = (
+        'INSERT INTO created.basic_column_types '
+        'SELECT user_id, NULL::INTEGER, NULL::BOOLEAN, NULL::TEXT, NULL::DATE, '
+        'NULL::NUMERIC(12,2) FROM business.input '
+    )
+    before_rejected_write = table('basic_column_types')
+    assert query(insert_nullable_projection + 'WHERE user_id>100') == []
+    assert client.tags == ['INSERT 0 0'], client.tags
+    assert table('basic_column_types') == before_rejected_write
+    assert query('SELECT id FROM created.basic_column_types ORDER BY id') == [['1'], ['2']]
+    assert query('SELECT user_id FROM business.input WHERE user_id IS NULL') == [[None]]
+    result, errors, _, _ = client.query(insert_nullable_projection + 'WHERE user_id IS NULL')
+    assert not result and errors, (result, errors)
+    assert table('basic_column_types') == before_rejected_write
+    assert query('SELECT id FROM created.basic_column_types ORDER BY id') == [['1'], ['2']]
+    after = StaticTable.from_metadata(before_rejected_write[0][1]).scan().to_arrow().to_pylist()
+    assert sorted(after, key=lambda row: row['id']) == sorted(written, key=lambda row: row['id']), after
+    assert query('DROP TABLE created.basic_column_types') == []
+    assert client.tags == ['DROP TABLE'], client.tags
+    assert query("SELECT to_regclass('created.basic_column_types') IS NULL") == [['t']]
+    assert not table('basic_column_types')
+    failed('DROP TABLE created.basic_column_types', '42P01')
+    assert query('DROP TABLE IF EXISTS created.basic_column_types') == []
+    assert client.tags == ['DROP TABLE'], client.tags
+    assert not table('basic_column_types')
+
+    additional_types = (
+        ('small_alias', 'smallint', IntegerType(), 23),
+        ('real_value', 'real', FloatType(), 700),
+        ('double_value', 'double precision', DoubleType(), 701),
+        ('binary_value', 'bytea', BinaryType(), 17),
+        ('time_value', 'time', TimeType(), 1083),
+        ('timestamp_value', 'timestamp', TimestampType(), 1114),
+        ('zoned_value', 'timestamptz', TimestamptzType(), 1184),
+        ('uuid_value', 'uuid', UUIDType(), 2950),
+    )
+    declarations = ', '.join(f'{name} {sql_type}' for name, sql_type, _, _ in additional_types)
+    query(f'CREATE TABLE created.additional_column_types ({declarations})')
+    _, head = table('additional_column_types')[0]
+    fields = StaticTable.from_metadata(head).metadata.schema().fields
+    assert [(field.name, field.field_type, field.required) for field in fields] == [
+        (name, field_type, False) for name, _, field_type, _ in additional_types
+    ], fields
+    for name, _, _, oid in additional_types:
+        sql = f'SELECT {name} FROM created.additional_column_types'
+        result, errors, description, _ = client.query(sql)
+        assert not errors and result == [] and description, (sql, result, errors)
+        end = description.index(b'\0', 2)
+        assert description[2:end].decode() == name, (sql, description)
+        assert struct.unpack_from('!I', description, end + 7)[0] == oid, (sql, description)
+    uuid = UUID('00112233-4455-6677-8899-aabbccddeeff')
+    insert = 'INSERT INTO created.additional_column_types SELECT '
+    query(insert + "32767::SMALLINT::INTEGER, 1.25::REAL, -2.5::DOUBLE PRECISION, '\\x00ff'::BYTEA, "
+          "TIME '12:34:56.000001', TIMESTAMP '2024-02-29 12:34:56.123456', "
+          f"TIMESTAMPTZ '2024-02-29 18:04:56.123456+05:30', '{uuid}'::UUID "
+          'FROM business.input WHERE user_id=1')
+    assert client.tags == ['INSERT 0 1'], client.tags
+    nulls = ', '.join(f'NULL::{sql_type}' for _, sql_type, _, _ in additional_types[1:])
+    query(insert + f'NULL::INTEGER, {nulls} FROM business.input WHERE user_id=2')
+    assert client.tags == ['INSERT 0 1'], client.tags
+    actual, null_row = query('SELECT * FROM created.additional_column_types ORDER BY small_alias NULLS LAST')
+    instant = datetime(2024, 2, 29, 12, 34, 56, 123456, tzinfo=timezone.utc)
+    assert actual[:6] == [
+        '32767', '1.25', '-2.5', '\\x00ff', '12:34:56.000001', '2024-02-29 12:34:56.123456',
+    ], actual
+    assert datetime.fromisoformat(actual[6]) == instant and actual[7] == str(uuid), actual
+    assert null_row == [None] * len(additional_types), null_row
+    _, written_head = table('additional_column_types')[0]
+    assert written_head != head
+    physical = StaticTable.from_metadata(written_head).scan().to_arrow().to_pylist()
+    assert len(physical) == 2, physical
+    value_row, empty_row = sorted(physical, key=lambda row: row['small_alias'] is None)
+    assert list(empty_row.values()) == null_row, empty_row
+    if isinstance(value_row['uuid_value'], bytes):
+        value_row['uuid_value'] = UUID(bytes=value_row['uuid_value'])
+    assert value_row == {
+        'small_alias': 32767, 'real_value': 1.25, 'double_value': -2.5, 'binary_value': b'\x00\xff',
+        'time_value': clock_time(12, 34, 56, 1), 'timestamp_value': instant.replace(tzinfo=None),
+        'zoned_value': instant, 'uuid_value': uuid,
+    }, value_row
+    query('DROP TABLE created.additional_column_types')
+
     query('SET search_path=created,pg_catalog')
     query('CREATE TABLE lifecycle (user_id bigint, amount numeric(38,6))')
     query('RESET search_path')
@@ -46,12 +186,55 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
     metadata = StaticTable.from_metadata(old_head).metadata
     assert metadata.format_version == 2 and not metadata.partition_specs[0].fields
     assert query('SELECT COUNT(*) FROM created.lifecycle') == [['0']]
-    query('INSERT INTO created.lifecycle SELECT user_id,amount FROM business.input')
+    failed('INSERT INTO created.lifecycle (user_id) SELECT user_id FROM business.input', '0A000')
+    failed('INSERT INTO created.lifecycle (amount,user_id) SELECT amount,user_id FROM business.input', '0A000')
+    assert table('lifecycle') == [(old_id, old_head)]
+    assert query('SELECT COUNT(*) FROM created.lifecycle') == [['0']]
+    for sql in (
+        'INSERT INTO created.lifecycle DEFAULT VALUES',
+        'INSERT INTO created.lifecycle VALUES (1,2),(3,4)',
+        'INSERT INTO created.lifecycle SELECT 1::BIGINT,2::NUMERIC(38,6)',
+        'INSERT INTO created.lifecycle SELECT user_id::INTEGER,amount FROM business.input',
+    ):
+        failed(sql, '0A000')
+        assert table('lifecycle') == [(old_id, old_head)], sql
+        assert query('SELECT COUNT(*) FROM created.lifecycle') == [['0']], sql
+    insert_lifecycle = ('INSERT INTO created.lifecycle (user_id,amount) '
+                        'SELECT CAST(user_id::INTEGER AS BIGINT),amount FROM business.input')
+    assert query(insert_lifecycle + ' WHERE FALSE') == []
+    assert client.tags == ['INSERT 0 0'], client.tags
+    assert table('lifecycle') == [(old_id, old_head)]
+    assert query('SELECT COUNT(*) FROM created.lifecycle') == [['0']]
+    query(insert_lifecycle)
+    assert client.tags == ['INSERT 0 3'], client.tags
     assert query('SELECT COUNT(*) FROM created.lifecycle') == [['3']]
+    assert query('SELECT user_id,amount FROM created.lifecycle ORDER BY user_id NULLS LAST,amount NULLS LAST') == (
+        query('SELECT user_id,amount FROM business.input ORDER BY user_id NULLS LAST,amount NULLS LAST')
+    )
     assert len(StaticTable.from_metadata(table('lifecycle')[0][1]).scan().to_arrow()) == 3
-    query('ALTER TABLE created.lifecycle ADD COLUMN note text')
+    for column, sql_type, field_type, oid in (
+        ('note', 'text', StringType(), 25),
+        ('extra_bigint', 'bigint', LongType(), 20),
+        ('extra_integer', 'integer', IntegerType(), 23),
+        ('extra_boolean', 'boolean', BooleanType(), 16),
+        ('extra_date', 'date', DateType(), 1082),
+        ('extra_decimal', 'numeric(12,2)', DecimalType(12, 2), 1700),
+        *additional_types,
+    ):
+        query(f'ALTER TABLE created.lifecycle ADD COLUMN {column} {sql_type}')
+        _, head = table('lifecycle')[0]
+        field = StaticTable.from_metadata(head).metadata.schema().find_field(column)
+        assert field.field_type == field_type and not field.required, field
+        sql = f'SELECT {column} FROM created.lifecycle'
+        result, errors, description, _ = client.query(sql)
+        assert not errors and result == [[None], [None], [None]], (sql, result, errors)
+        name_end = description.index(b'\0', 2)
+        assert struct.unpack_from('!I', description, name_end + 7)[0] == oid, (sql, description)
+        if oid == 1700:
+            assert struct.unpack_from('!i', description, name_end + 13)[0] == (12 << 16) + 6, description
     assert query('SELECT COUNT(*),COUNT(note) FROM created.lifecycle') == [['3', '0']]
     query('DROP TABLE created.lifecycle RESTRICT')
+    assert client.tags == ['DROP TABLE'], client.tags
     failed('SELECT COUNT(*) FROM created.lifecycle', '42P01')
     query('CREATE TABLE created.lifecycle (user_id bigint NOT NULL, amount numeric(38,6))')
     new_id, new_head = table('lifecycle')[0]
@@ -65,12 +248,36 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
 
     query('SET ROLE ddl_owner')
     failed('CREATE TABLE created.unauthorized (x bigint)', '42501')
+    for function in ('lemo_ddl_status', 'lemo_recover_ddl', 'lemo_ddl_initialize'):
+        failed(f'SELECT pg_catalog.{function}()', '42501')
     query('RESET ROLE')
     failed('CREATE TABLE business.unmapped (x bigint)', '0A000')
     failed('CREATE TABLE created.unsupported (x bigint DEFAULT 1)', '0A000')
+    for definition, state in (
+        ('x bigint CONSTRAINT required_x NOT NULL', '0A000'),
+        ('x bigint PRIMARY KEY', '0A000'),
+        ('x bigint UNIQUE', '0A000'),
+        ('x bigint CHECK (x > 0)', '0A000'),
+        ('x bigint, CHECK (x > 0)', '0A000'),
+        ('x bigint, x integer', '42701'),
+    ):
+        failed(f'CREATE TABLE created.constraint_case ({definition})', state)
+        assert query("SELECT to_regclass('created.constraint_case') IS NULL") == [['t']], definition
+        assert not table('constraint_case'), definition
     failed('CREATE TABLE created.conflicting (x bigint NOT NULL NULL)', '42601')
     failed('CREATE TABLE created.conflicting (x bigint NULL NOT NULL)', '42601')
     assert not table('conflicting')
+    for options in (
+        "lemo_partition_by = 'missing'",
+        "lemo_partition_transform = 'day'",
+        "lemo_partition_by = 'event_date', lemo_partition_transform = 'month'",
+        "lemo_partition_by = 'event_date', lemo_partition_by = 'id'",
+        "lemo_partition_by = 'event_date', lemo_partition_spec = 'identity(id)'",
+    ):
+        failed('CREATE TABLE created.invalid_partition (id bigint, event_date date) '
+               f'WITH ({options})', '0A000')
+        assert query("SELECT to_regclass('created.invalid_partition') IS NULL") == [['t']], options
+        assert not table('invalid_partition'), options
     query('BEGIN')
     failed('CREATE TABLE created.transactional (x bigint)', '25001')
     query('ROLLBACK')

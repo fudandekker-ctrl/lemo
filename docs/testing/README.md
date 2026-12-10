@@ -348,11 +348,286 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 
 ### 基础 SQL 功能覆盖
 
+本表记录当前源码中的断言入口。新增断言的运行状态为待验证，除非有覆盖对应源码和制品的报告。
+
+| 功能项 | 最小用例位置 | 断言 |
+|---|---|---|
+| COUNT(*)、COUNT(expr)、COUNT(DISTINCT expr)、FILTER | [`check_basic_aggregates`](../../scripts/pg_resident_values.py) | 单个聚合的结果与公开类型 |
+| 核心聚合的 ALL、DISTINCT 与 FILTER | [`check_basic_aggregate_modifiers`](../../scripts/pg_resident_values.py) | COUNT、SUM、AVG、MIN、MAX 分别检查显式 ALL、DISTINCT、FILTER 和 DISTINCT 与 FILTER 同用，断言重复值、NULL 与过滤后的结果 |
+| 聚合 FILTER 的三值谓词 | [`check_basic_aggregate_modifiers`](../../scripts/pg_resident_values.py) | 真、假和 NULL 行分别带不同数值，检查 FILTER 只接受真条件、COUNT(*) 与 COUNT(expr) 的差别，以及恒 NULL 谓词的结果 |
+| 统计聚合与布尔聚合的 DISTINCT / FILTER | [`check_statistical_aggregate_modifiers`](../../scripts/pg_resident_values.py) | 每个修饰符单独对照固定 DuckDB；输入含重复元组及两侧分别为 NULL 的参数 |
+| STDDEV、VARIANCE 别名的聚合修饰词 | [`check_statistical_aggregate_modifiers`](../../scripts/pg_resident_values.py) | 两个别名分别检查 ALL、DISTINCT、FILTER 和 DISTINCT 与 FILTER 同用，结果对照固定 DuckDB 的 STDDEV_SAMP 与 VAR_SAMP |
+| BOOL_AND、BOOL_OR、EVERY 的 ALL、DISTINCT 与 FILTER | [值语义专项](../../scripts/pg_resident_values.py) | 三种写法独立检查混合真假值、重复值和 NULL；FILTER 排除假值后均返回 true，过滤全部行时返回 NULL |
+| COUNT 与 COUNT DISTINCT 的 2–100 参数签名 | [多参数 COUNT 专项](../../scripts/pg_native_query_counts.py) | 现有 2、3、100 参数断言与 4–99 参数逐个计数；中间 DISTINCT 签名同时检验重复元组去重和 NULL 排除，101 参数校验拒绝 |
+| COUNT 窗口的 2–100 参数签名 | [`check_count_arities`](../../scripts/pg_native_query_counts.py) | 每个参数个数各有结果列，逐行检查非 NULL 参数计数；101 参数校验拒绝 |
+| 多参数 COUNT 的各个 NULL 位置 | [`check_count_arities`](../../scripts/pg_native_query_counts.py) | 四参数的普通聚合、DISTINCT 聚合和窗口分别核对完整元组计为 1，每个位置单独为 NULL 时计为 0 |
+| SUM、AVG、MIN、MAX | [`check_basic_aggregates`](../../scripts/pg_resident_values.py) | 每个函数单独对照固定 DuckDB |
+| COUNT、COUNT DISTINCT、SUM、AVG、MIN、MAX 的六种基础数值输入 | [`check_basic_typed_aggregates`](../../scripts/pg_resident_values.py) | 每种类型共用两行非 NULL 和一行 NULL，按位置核对六个聚合的精确值及 PG 返回 OID |
+| 六种数值签名的全 NULL 与零行聚合 | [`check_basic_typed_aggregates`](../../scripts/pg_resident_values.py) | 两种输入均产出一行，COUNT(*) 区分行数，按值计数为零，其余聚合为 NULL；返回 OID 保持各自签名 |
+| TEXT、DATE、TIME、TIMESTAMP、TIMESTAMPTZ 的 MIN / MAX；BOOLEAN、BYTEA、UUID 的 COUNT / COUNT DISTINCT | [`check_basic_non_numeric_aggregates`](../../scripts/pg_resident_values.py) | 单函数固定输入，检查 NULL 排除、微秒精度、时区瞬间及重复值去重 |
+| TIME 和 TIMESTAMP 的 MIN / MAX；BYTEA 和 UUID 的 COUNT / COUNT DISTINCT | [`temporal`、`timestamp`、`blob`、`uuid` 专项](../../scripts/test_pg_resident.py) | 现有公开类型的聚合结果对照固定 DuckDB |
+| STDDEV_SAMP、STDDEV_POP、VAR_SAMP、VAR_POP | [`check_basic_aggregates`](../../scripts/pg_resident_values.py) | 每个函数单独对照固定 DuckDB |
+| COVAR_SAMP、COVAR_POP、CORR、REGR_AVGX、REGR_AVGY、REGR_COUNT | [`check_basic_aggregates`](../../scripts/pg_resident_values.py) | 双参数结果与公开类型，输入含 NULL |
+| 统计聚合的有效样本数 | [`check_basic_statistical_sample_sizes`](../../scripts/pg_resident_values.py) | 双参数统计分别检查零、一和两对有效样本，排除任意一列为 NULL 的值对；单样本区分样本聚合的 NULL、总体聚合的零与 CORR 的 NaN |
+| BOOL_AND、BOOL_OR、EVERY | [`check_basic_non_numeric_aggregates`](../../scripts/pg_resident_values.py) | 每个签名单独检查真值加 NULL、假值加 NULL、真假混合、全 NULL 和零行输入 |
+| 全局聚合的空输入与全 NULL 参数 | [`check_basic_aggregates`](../../scripts/pg_resident_values.py) | 对每个已登记的聚合断言单行输出，区分 COUNT(*)、按值计数和返回 NULL 的聚合 |
+| 文本大小写、长度、字符编码、修剪、填充、查找、替换、拼接、截取、LIKE | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 用 Unicode 输入明确区分字符数和字节数，每个调用比较完整结果 |
+| ASCII、CHR 与四字节 Unicode 字符 | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 用汉字和补充平面字符核对码点与字符，另查空串、NULL 及字符数、字节数和位数 |
+| 文本函数的 NULL 输入、SUBSTRING 拼写及 STRPOS 边界 | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 对严格文本函数逐条检查 NULL，分别校验逗号和 FROM/FOR 截取语法，以及未找到和空搜索串的位置 |
+| TRIM 的四种写法与 REPLACE 的删除和无匹配结果 | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 默认 TRIM 去空格，BOTH、LEADING、TRAILING 分别核对两侧、左侧和右侧；REPLACE 检查空替换串与找不到目标时的结果 |
+| 文本填充、截断和重复的长度边界 | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 用多字节字符核对负数、零、短于或超过原串的长度，检查多字符填充串循环和 SUBSTRING 起点边界 |
+| CONCAT 与 CONCAT_WS 的 1–100 参数文本形态 | [`check_basic_concat_arities`](../../scripts/pg_resident_values.py) | 每个参数个数都有独立结果列，检查跳过 NULL、保留空串、插入分隔符及全 NULL 内容 |
+| CONCAT 与 CONCAT_WS 的非文本标量参数 | [`check_basic_concat_scalar_types`](../../scripts/pg_resident_values.py) | 两个函数分别对照固定 DuckDB，覆盖六种数值类型、真和假、日期、时间、时间戳、带时区时间戳、UUID 及 NULL 跳过 |
+| LIKE / NOT LIKE 的 ESCAPE、文本和 BYTEA 的拼接运算符 | [文本用例](../../scripts/pg_resident_values.py)与 [`blob` 专项](../../scripts/test_pg_resident.py) | 默认反斜线、自定义与禁用转义、空值传播、NULL 跳过规则、字节拼接结果及 BYTEA OID |
+| LIKE 通配符、空模式与运算符别名 | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 下划线按字符匹配并覆盖补充平面字符；百分号覆盖前缀、后缀和包含匹配，另查大小写、转义百分号、空模式、~~、!~~ 和 NULL 模式 |
+| BYTEA 拼接的方向与空值 | [`blob` 专项](../../scripts/test_pg_resident.py) | 分别核对前置和后置字节顺序、左侧与右侧的空字节串和 NULL，并逐条检查 BYTEA OID |
+| BYTEA 文本输出的 hex 与 escape | [`blob` 专项](../../scripts/test_pg_resident.py) | 同一连接切换 bytea_output 并查询相同数据，分别核对空字节串、任意字节、NULL 和可打印字节，切回 hex 后恢复原输出 |
+| 数值绝对值、舍入、取整、符号、余数、极值、NULLIF、根、指数、对数、幂 | [`check_basic_numeric_functions`](../../scripts/pg_resident_values.py) | 每个调用单独比较固定 DuckDB 的结果与公开类型 |
+| ABS 和 SIGN 的基础输入重载、定点取整及截断、MOD 与百分号、双参数 LOG | [`check_basic_numeric_overloads`](../../scripts/pg_resident_values.py) | 单个表达式对照固定数值，接受等值的小数文本表示 |
+| 12 种一元数值函数的六种输入类型 | [`check_basic_unary_numeric_types`](../../scripts/pg_resident_values.py) | 每个函数分别检查输入 1 和 NULL；覆盖 PG 定型时的必要隐式拓宽 |
+| 根、指数、对数及符号函数的固定结果 | [`check_basic_unary_numeric_types`](../../scripts/pg_resident_values.py) | 检查零值、负数的立方根、绝对值和符号，以及小于 1 的对数真数；同时检查 NULL 传播 |
+| SQRT、LN、LOG、LOG10 的默认 IEEE 边界 | [`check_ieee_math_domains`](../../scripts/pg_resident_values.py) | 依据[数学函数绑定合同](../reference/planning-kernel.md#bound-sqrt)，核对负数平方根和对数的 NaN、零对数的负无穷与 NULL 传播 |
+| MOD、POWER / POW、双参数 LOG、带精度的 ROUND / TRUNC | [`check_basic_binary_numeric_types`](../../scripts/pg_resident_values.py) | 对照 [PG 17.4 函数表](https://github.com/postgres/postgres/blob/REL_17_4/src/include/catalog/pg_proc.dat)，检查整数和定点取模、定点和浮点幂、定点对数及负精度和 NULL 精度 |
+| MOD 与 % 的负数运算 | [`check_basic_binary_numeric_types`](../../scripts/pg_resident_values.py) | 三种整数类型与 NUMERIC 逐项检查负被除数、负除数、两者皆负及 NULL 传播，余数符号跟随被除数 |
+| POWER / POW 的底数与指数边界 | [`check_basic_binary_numeric_types`](../../scripts/pg_resident_values.py) | NUMERIC 和 DOUBLE PRECISION 两种签名分别检查零、负数及小数指数，负底数的奇偶次幂和两侧 NULL 传播 |
+| ROUND、TRUNC、FLOOR、CEIL / CEILING 的定点与浮点签名 | [`check_basic_rounding`](../../scripts/pg_resident_values.py) | 正负半值区分定点舍入、浮点 ties-to-even、向零截断、向下及向上取整；检查单参数形式、别名，以及零、负数、NULL 和超过输入小数位的精度参数 |
+| EXTRACT 固定字段、DATE 的 date_part 别名 | [`check_basic_temporal_extract`](../../scripts/pg_resident_values.py)与[日期提取专项](../../scripts/test_pg_resident.py) | DATE 与 TIMESTAMP 日历字段、TIME 与 TIMESTAMP 时钟字段逐项比较，三种输入均检查 NULL；DATE 别名另有结果类型与动态字段拒绝断言 |
+| EXTRACT 的 ISO 跨年与小数秒边界 | [`check_basic_temporal_extract`](../../scripts/pg_resident_values.py) | 核对公历年与 ISO 周年不同的两端、纪元前一微秒的 EPOCH，以及午夜前的毫秒与微秒字段 |
+| EXTRACT 的星期编号、闰年与午夜 | [`check_basic_temporal_extract`](../../scripts/pg_resident_values.py) | 星期日的 DOW 和 ISODOW 分别为 0 和 7；对照 1900 年和 2000 年 3 月 1 日的 DOY，检查午夜 TIME 的 EPOCH 为 0 |
+| ROW_NUMBER、RANK、DENSE_RANK、PERCENT_RANK、CUME_DIST、NTILE | [`check_basic_window_ranking`](../../scripts/pg_resident_windows.py)及[原生窗口专项](../../scripts/pg_native_query_windows.py) | 四行数据独立检查并列名次、累计分布、分区重编号和不均匀分桶 |
+| 无排序的排名、单行分区与 NTILE 桶数边界 | [`check_basic_window_ranking`](../../scripts/pg_resident_windows.py) | 无排序时两种排名均为 1；单行分区的 PERCENT_RANK 与 CUME_DIST 分别为 0 和 1；桶数为 1 或超过行数时核对实际桶号 |
+| NTILE 的分区与 NULL 参数、NTH_VALUE 的 NULL 位置 | [基础窗口用例](../../scripts/pg_resident_windows.py) | 检查每组从第 1 桶开始，桶数或位置为 NULL 时每行返回 NULL；另检查降序 LEAD 区分行内 NULL 和越界默认值 |
+| LAG、LEAD、FIRST_VALUE、LAST_VALUE、NTH_VALUE | [`check_basic_window_values`](../../scripts/pg_resident_windows.py) | 三行定序输入，包含默认偏移、显式偏移、缺失值默认值、帧内 NULL 与越界位置 |
+| LAG / LEAD 的零、负数及 NULL 偏移 | [`check_basic_window_values`](../../scripts/pg_resident_windows.py) | 检查当前行、反向取值及 NULL 偏移；目标行存在但值为 NULL 时保留 NULL，越界才使用默认值 |
+| FIRST_VALUE、LAST_VALUE、NTH_VALUE 的移动帧 | [`check_basic_window_values`](../../scripts/pg_resident_windows.py) | 检查逐行变化的首值、尾值和第 N 个值，区分帧内 NULL 和尾部空帧；LAST_VALUE 另核对有序默认帧 |
+| 五种窗口取值函数的 14 种 PG 可直接声明的输入类型 | [`check_basic_window_result_types`](../../scripts/pg_resident_windows.py) | 用直接投影确定显示值，逐行比较取值位置、NULL 和返回 OID；LAG / LEAD 各检查一至三参数 |
+| 窄整数和无符号整数来源的窗口取值 | [`integer-types`](../../scripts/test_pg_resident.py) | 五种来源的 LAG / LEAD 一至三参数、FIRST / LAST / NTH_VALUE，检查边界值、NULL 及 PG OID |
+| WINDOW 命名窗口与继承窗口 | [`check_basic_window_values`](../../scripts/pg_resident_windows.py) | 检查命名窗口的排序和滑动帧，从基础窗口继承排序或分区；WINDOW 定义和 OVER 子句分别覆盖继承后添加排序 |
+| ROWS、RANGE、GROUPS、四种 EXCLUDE 选项 | [`check_basic_window_frames`](../../scripts/pg_resident_windows.py) | 对固定的并列键逐行检查帧内计数，覆盖前置、后置和空帧 |
+| 默认窗口帧、单边界 ROWS / RANGE / GROUPS | [`check_basic_window_frames`](../../scripts/pg_resident_windows.py) | 检查无排序时的全分区、升降序的并列键累计及三种单边界写法的逐行计数 |
+| 窗口帧的 CURRENT ROW 与零偏移 | [`check_basic_window_frames`](../../scripts/pg_resident_windows.py) | 三种帧单位分别检查单边界 CURRENT ROW 和前后零偏移；有并列键时 ROWS 只计当前行，RANGE 和 GROUPS 计整个同键组 |
+| ROWS、RANGE、GROUPS 的后置窗口帧 | [`check_basic_window_frames`](../../scripts/pg_resident_windows.py) | 用非等距且有并列的键核对有界和无界 FOLLOWING、升降序 RANGE 以及最后一组之后的空帧 |
+| ROWS / GROUPS 帧参数、日历 RANGE | [`check_basic_bound_window_frames`](../../scripts/pg_resident_windows.py)与[范围窗口专项](../../scripts/pg_native_query_range.py) | 同一预备语句重绑 0、1，区分按行与按同键组的范围；日期 RANGE 检查闰日和日期间隔 |
+| RANGE 的 NUMERIC 与 INTERVAL 参数重绑 | [`check_basic_bound_window_frames`](../../scripts/pg_resident_windows.py) | 每种参数在同一预备语句中从零偏移重绑为正偏移，逐行核对并入数值边界或跨午夜的结果 |
+| BIGINT、REAL、NUMERIC 的 RANGE 偏移 | [`check_basic_window_frames`](../../scripts/pg_resident_windows.py) | 核对 NULL 并列组、恰好命中偏移边界及超出偏移的逐行计数，REAL 和 NUMERIC 使用小数偏移 |
+| TIME、TIMESTAMP、TIMESTAMPTZ 的 RANGE 时间间隔 | [`check_basic_bound_window_frames`](../../scripts/pg_resident_windows.py) | 一小时回看范围包含恰好一小时之前的行；覆盖跨日及两个时区偏移表示同一时刻的并列键 |
+| COUNT、SUM、AVG、MIN、MAX、BOOL_AND、BOOL_OR、EVERY 的聚合窗口及 FILTER | [`check_basic_window_aggregates`](../../scripts/pg_resident_windows.py) | 单函数、无分区键窗口，逐行断言含 NULL 输入上的结果 |
+| 聚合窗口的空帧 | [`check_basic_window_aggregates`](../../scripts/pg_resident_windows.py) | 排除单行帧的当前行后仍输出每个原始行，计数类返回零，其余数值、布尔和统计聚合返回 NULL |
+| 聚合窗口 FILTER 的三值谓词 | [`check_basic_window_aggregates`](../../scripts/pg_resident_windows.py) | 累计帧依次加入谓词为 NULL、假、真的行，逐行核对两个 COUNT、SUM、AVG、MIN、MAX 与三个布尔聚合 |
+| 统计聚合窗口、STDDEV / VARIANCE / EVERY 别名 | [窗口聚合](../../scripts/pg_resident_windows.py)与[普通聚合](../../scripts/pg_resident_values.py) | 标准差、方差、协方差、相关和回归的基础窗口结果；普通聚合别名对照原生函数并校验空输入 |
+| BIGINT、INTEGER、SMALLINT、BOOLEAN、VARCHAR 来源 | [公开类型专项](../../scripts/pg_native_query_types.py) | 单列结果值、列数和 PG 类型 OID；VARCHAR 来源走 PG TEXT 表示，检查实际文本和 NULL |
+| TINYINT、UTINYINT、USMALLINT、UINTEGER、UBIGINT 来源 | [`integer-types`](../../scripts/test_pg_resident.py) | 固定边界值与 PG 映射；对最大值检查六种普通比较和两种 NULL 安全比较，UBIGINT 最大值另校验 NUMERIC(20,0) |
+| DECIMAL、REAL、DOUBLE、BLOB、UUID、DATE、TIME、TIMESTAMP、TIMESTAMPTZ | [公开类型专项](../../scripts/pg_native_query_types.py) | 文本和二进制参数、结果值、Describe OID；时区时间按同一瞬间比较 |
+| TIMESTAMPTZ 的 TimeZone、DateStyle 与 SET LOCAL TIME ZONE | [`temporal` 专项](../../scripts/test_pg_resident.py) | 同一瞬间在 UTC、纽约和上海按会话格式输出；事务内局部切换后，提交恢复 UTC 配置和原结果文本 |
+| DATE、TIMESTAMP 的 SET LOCAL DateStyle | [`timestamp` 专项](../../scripts/test_pg_resident.py) | 同一日期和带微秒的时间戳分别断言 ISO/YMD 与 SQL/DMY 文本，回滚恢复配置与两种类型的原输出 |
+| 六种 PG 数值类型之间的显式 CAST、DATE 与 TIMESTAMP 双向 CAST | [公开类型专项](../../scripts/pg_native_query_types.py) | 30 个非同类型数值转换逐一核对非空值、NULL 传播及 OID；另查两个日期转换和定点 typmod |
+| NUMERIC 参数转换到指定精度和小数位 | [公开类型专项](../../scripts/pg_native_query_types.py) | 正负两侧的舍入进位溢出均报错且无结果行；同一语句随后检查合法边界、正负半值、零、NULL 及 NUMERIC OID 和 typmod |
+| DATE 与 TIMESTAMP 转换的午夜边界 | [公开类型专项](../../scripts/pg_native_query_types.py) | 双向检查 Unix 纪元和闰月末午夜，也覆盖显式 TIMESTAMP WITHOUT TIME ZONE 拼写；逐项核对微秒截取、NULL 传播与输出 OID |
+| BIGINT、NUMERIC 与 TEXT 的精确 CAST | [公开类型专项](../../scripts/pg_native_query_types.py) | 核对大于 2⁵³ 的整数和 BIGINT 边界、保留六位定点小数、NULL 传播及返回 OID 与 typmod |
+| NUMERIC 缩减精度和小数位 | [公开类型专项](../../scripts/pg_native_query_types.py) | 检查正负半值舍入、最大可表示值、舍入进位导致的溢出、NULL 传播与返回 typmod |
+| TEXT 转 DATE、SMALLINT、INTEGER、BIGINT，BIGINT 转 TEXT | [公开类型专项](../../scripts/pg_native_query_types.py) | 逐项检查解析结果、NULL 传播及 PG 返回 OID；错误文本与越界值须拒绝，随后同一会话可读取 NULL 输入 |
+| TEXT 转 DATE 的闰年与非法日历日期 | [公开类型专项](../../scripts/pg_native_query_types.py) | 核对 2000 年闰日和纪元前日期，拒绝 1900 年的 2 月 29 日、4 月 31 日和第 13 月；每次拒绝后仍可读取 NULL |
+| TEXT 参数转 DATE | [公开类型专项](../../scripts/pg_native_query_types.py) | 同一预备语句绑定合法闰日、NULL 和非法闰日；检查 DATE OID、拒绝时无结果行及报错后有效参数仍可执行 |
+| TEXT 参数转 SMALLINT、INTEGER、BIGINT | [公开类型专项](../../scripts/pg_native_query_types.py) | 每种目标类型独立检查最小值、最大值、NULL 和结果 OID；非法文本及超出最大值时报错且无结果行，随后可重新绑定 |
+| TEXT 转整数的上下界 | [公开类型专项](../../scripts/pg_native_query_types.py) | 三种整数目标分别检查最小值、最大值、两端各越界一个单位，以及返回 OID 和同一会话的 NULL 输入 |
+| 受管 CREATE TABLE、INSERT SELECT、ALTER TABLE ADD COLUMN、DROP TABLE RESTRICT | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 建表后为空，写入后独立读取；六种可空列类型逐个添加并检查旧行，删除后查询得到 42P01 |
+| 默认 DROP TABLE、显式 RESTRICT 与缺表 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 默认和显式 RESTRICT 返回 DROP TABLE；默认删除后核对 PG 和 Iceberg 都移除表，重复删除返回 42P01，缺表时 IF EXISTS 成功 |
+| DDL 的 IF EXISTS 与 IF NOT EXISTS | [建表](../../scripts/metadata_create_sql_cases.py)、[加列](../../scripts/metadata_schema_cases.py)与[删表](../../scripts/metadata_drop_sql_cases.py) | ALTER TABLE IF EXISTS 对现有表加列，缺表时成功且不建表；CREATE TABLE IF NOT EXISTS、ADD COLUMN IF NOT EXISTS 和现有受管表的 DROP TABLE IF EXISTS 返回 0A000 |
+| CREATE TABLE 的六种公开列类型、显式 NULL 与 NOT NULL | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 独立读取 Iceberg Schema 并核对字段类型和 required，PG 空表查询另核对列名、OID 与 NUMERIC typmod |
+| CREATE TABLE 的约束与重复列名 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 命名 NOT NULL、PRIMARY KEY、UNIQUE、列级和表级 CHECK 返回 0A000；重名列返回 42701；逐项检查 PG 与 Iceberg 均无建表记录 |
+| DDL 操作 ID、状态查询与管理权限 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | CREATE 后用 SHOW 读取会话操作 ID，核对状态记录的表 ID 和 applied 结果；普通角色调用状态、恢复或初始化函数返回 42501 |
+| CREATE TABLE 的 SMALLINT、REAL、DOUBLE PRECISION、BYTEA、TIME、TIMESTAMP、TIMESTAMPTZ、UUID | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 对照 PG DDL 和 Iceberg 类型映射，核对新表字段和 PG 返回 OID；SMALLINT 映射为 Iceberg integer 和 PG INTEGER |
+| ALTER TABLE ADD COLUMN 的 14 种类型声明 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 每次添加一列后核对 Iceberg 字段类型与可空性、旧行的 NULL 值和 PG 类型 OID；NUMERIC 另查 typmod |
+| ALTER TABLE ADD COLUMN 的显式 NULL 与重复列名 | [表结构专项](../../scripts/metadata_schema_cases.py) | 显式 NULL 加列后旧行均为空；重复列返回 42701，不支持的列声明返回 0A000；核对每次失败后的 Iceberg 元数据和 PG 列定义 |
+| INSERT SELECT 显式目标列列表 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py)与[内表写入专项](../../scripts/test_pg_internal.py) | 完整且按表顺序的显式列表成功；省略与重排返回 0A000，表内容与元数据位置保持原值；隐式列表由内表专项检查 |
+| INSERT SELECT 的来源类型与目标列匹配 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | INTEGER 来源直接写 BIGINT 目标返回 0A000，目标仍为空；在 SELECT 中显式转换为 BIGINT 后写入成功，逐行对照来源结果 |
+| INSERT 的本地输入边界 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py)与[内表写入专项](../../scripts/test_pg_internal.py) | 单行或多行 VALUES、DEFAULT VALUES 和无业务来源的常量 SELECT 返回 0A000；逐项核对目标表内容及元数据 |
+| INSERT SELECT 写入受管表的六种公开列类型 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 写入普通值与可空列的类型化 NULL；通过 SQL 和独立 Iceberg 读者核对两行及已发布的元数据 |
+| INSERT SELECT 写入受管表的 SMALLINT 映射列、浮点、二进制、时间与 UUID | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 普通值和类型化 NULL 各写入一行；通过 SQL 和独立 Iceberg 读者核对字节、微秒、时区瞬间与 UUID |
+| INSERT SELECT 的零行输入与 NOT NULL 约束 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 空表和已有数据的表分别检查零行输入返回 INSERT 0 0，表内容与元数据位置保持原值；另查后续正常写入的行数，以及向非空键写 NULL 时的拒绝 |
+| 受管 UPDATE、DELETE | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | 更新或删除指定键并断言命令影响行数，通过独立读者核对数据；零匹配时快照位置保持原值 |
+| 受管 UPDATE 的相同值与显式 NULL 赋值 | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | BIGINT 谓词字面量命中相同值时仍计入影响行数；SMALLINT 谓词字面量命中后写入 NULL，由 SQL 和独立读者核对 |
+| 受管 UPDATE 的拒绝条件 | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | 省略 WHERE、带 RETURNING、修改谓词列、使用依赖行的表达式或同时赋值两列均返回 0A000；逐条检查快照位置和数据 |
+| 受管 DELETE 的显式整数谓词与拒绝条件 | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | BIGINT 字面量删除命中行；用 SMALLINT 字面量重删同一键返回 DELETE 0；省略 WHERE 或带 RETURNING 返回 0A000，快照与数据保持原值 |
+| 受管 UPDATE 与 DELETE 的零匹配及谓词写法 | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | 合法等值谓词没有命中时返回 UPDATE 0 或 DELETE 0；IS NULL 与字面量在左的等值谓词返回 0A000；逐项核对快照和数据 |
+| 受管 UPDATE 和 DELETE 的权限 | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | 分别切换更新列、读取谓词列和 DELETE 权限，检验 42501 与获授权的零匹配写入 |
+| 显式事务中的受管 UPDATE 与 DELETE | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | 普通与只读事务中对同一个已存在的键执行两种写入，均返回 25006；回滚后核对快照、数据与会话读取 |
+| INSERT SELECT 的目标列与来源读取权限 | [内表写入专项](../../scripts/test_pg_internal.py) | 只授予一个目标列时拒绝，授予两个目标列后允许零行写入，撤销来源 SELECT 后再次返回 42501；核对数据和表版本 |
+| 单列 identity 分区建表与追加 | [分区 SQL 专项](../../scripts/metadata_partition_sql_cases.py) | 按键类型定位 `exercise_interleaved_append`、`exercise_date`、`exercise_integer`、`exercise_text`、`exercise_boolean_decimal`、`exercise_temporal_binary_float`、`exercise_time_uuid_smallint`；核对 Iceberg 分区字段、文件中的键和行数，INTEGER 另查单项 `lemo_partition_spec` |
+| 单列分区建表的非法选项 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 未知分区列、缺少分区列的 day、未支持的 month、重复选项及单列选项与分区规格混用均返回 0A000，PG 与 Iceberg 均无建表记录 |
+| TIMESTAMP 与 TIMESTAMPTZ 的 day 分区 | [`exercise_day`](../../scripts/metadata_partition_sql_cases.py) | 检查转换规则和源字段 ID，按纪元前后及 NULL 核对文件分区键和行数 |
+| 两列及三列 `lemo_partition_spec` | [`exercise_multi_partition`](../../scripts/metadata_partition_sql_cases.py) | 核对定义顺序、转换规则和每个分区的行数；空声明、重复字段、未知字段和尾随逗号返回 0A000 |
+| 显式分区覆盖 | [`exercise_types` 与 `exercise_day_overwrite`](../../scripts/metadata_partition_overwrite_cases.py) | 覆盖指定分区后核对保留行、新行及提交回执；另查空输入清除、重复清除和超出范围的拒绝 |
+| 分区覆盖的 CTE 声明边界 | [`exercise_types`](../../scripts/metadata_partition_overwrite_cases.py) | 错误名称、列别名、显式物化或内联、多列 VALUES 与 SELECT 声明分别返回 0A000；逐项核对分区数据和元数据位置 |
+| 仅指定 NULL 分区的覆盖 | [`exercise_types` 的 BIGINT 用例](../../scripts/metadata_partition_overwrite_cases.py) | 替换 NULL 分区后核对非空分区保留；零行输入清空 NULL 分区，重复清空保持元数据位置 |
+| SMALLINT 声明的分区覆盖 | [`exercise_types` 的 SMALLINT 用例](../../scripts/metadata_partition_overwrite_cases.py) | 在映射为 INTEGER 的分区列上使用 SMALLINT 字面量指定范围，只替换负边界分区，保留正边界和 NULL 分区 |
+| Catalog 表绑定后的 SQL 读取、ALTER FOREIGN TABLE RENAME COLUMN | [目录专项](../../scripts/test_pg_resident_catalog.py) | 检查 Unicode 投影、NULL 行、空匹配、排序及结果列名与 BIGINT、INTEGER、TEXT 的 OID；本地映射改名后按新列名查询 |
+| Catalog 表投影的带引号列别名 | [目录专项](../../scripts/test_pg_resident_catalog.py) | 核对 Unicode 和大小写保留的别名、重排后的列顺序、TEXT 与 INTEGER OID 及完整有序结果 |
+| ALTER FOREIGN TABLE RENAME TO 与 SET SCHEMA | [目录专项](../../scripts/test_pg_resident_catalog.py) | 改表名或迁移 schema 后旧名称消失，关系 OID 保持原值，新名称仍读取同一 Iceberg 来源；恢复后再次核对结果 |
+| DROP FOREIGN TABLE 与重新绑定 | [目录专项](../../scripts/test_pg_resident_catalog.py) | RESTRICT 删除映射后查询返回 42P01，缺表时 IF EXISTS 成功；重新绑定后仍可读取原 Iceberg 数据 |
+| CREATE FOREIGN TABLE 的同名映射与 IF NOT EXISTS | [目录专项](../../scripts/test_pg_resident_catalog.py) | 重复创建返回 42P07；加 IF NOT EXISTS 后成功，现有映射 OID 和查询数据保持原值 |
+| 外部表 CREATE 与 ALTER 的映射选项校验 | [目录专项](../../scripts/test_pg_resident_catalog.py) | 空或超过 256 字节的 source、未知选项及过长 mapping_id 返回 0A000；建表失败后无 PG 关系，修改失败后仍可读取；删除 source 后读取报错，重新添加后恢复 |
+| lemo_source_ddl(text,text,text) | [resident PG 集成用例](../../scripts/test_pg_resident.py) | 三个参数分别检查 NULL 传播与空串返回 0A000，普通角色返回 42501；执行生成的带引号表名 DDL 后读取原来源 |
+| Catalog 表的星号展开、重排投影与已删除列 | [目录专项](../../scripts/test_pg_resident_catalog.py) | 对比星号展开与显式列顺序的行袋；限定星号核对表别名声明的列名、OID 与有序结果；查询已删除的 Iceberg 字段返回 42703 |
+| Catalog 表的行计数与非空值计数 | [目录专项](../../scripts/test_pg_resident_catalog.py) | 分别查询 COUNT(*) 与 COUNT(key)，断言三行中有两个非空键 |
+| PREPARE、EXECUTE、DEALLOCATE 与 DEALLOCATE PREPARE | [`check_basic_prepared_statement`](../../scripts/pg_resident_values.py) | 同一语句重绑参数，区分结果为 NULL 和零行；释放后目录中无对应条目，再执行或释放返回 26000 |
+| PREPARE 的参数推导与 EXECUTE 参数校验 | [`check_basic_prepared_statement`](../../scripts/pg_resident_values.py) | 从 BIGINT 谓词推导参数；参数不足及过多返回 42601，非法 BIGINT 文本返回 22P02，同一预备语句随后仍可执行 |
+| LIMIT 与 OFFSET 参数重绑 | [值语义专项](../../scripts/pg_resident_values.py) | 同一预备语句重绑正常值、零、NULL 与到达末尾的偏移；负 OFFSET 返回 2201X，随后可继续使用原语句 |
+| LIMIT、OFFSET、FETCH FIRST / NEXT ONLY | [基础关系用例](../../scripts/pg_resident_relations.py) | 检查 LIMIT 的零、NULL、ALL 和超出行数，OFFSET 的零、NULL、等于与超过行数，以及 FETCH 的默认一行、零行和显式多行 |
+| 重名 PREPARE、DEALLOCATE ALL | [`check_basic_prepared_statement`](../../scripts/pg_resident_values.py) | 重名定义返回 42P05，原语句仍可执行；批量释放后两个语句均返回 26000，空会话重复释放成功 |
+| SQL 预备语句的连接隔离 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 两连接可各自定义同名语句并返回不同结果，一侧 DEALLOCATE 后只在该侧返回 26000 |
+| DISCARD PLANS 与 DISCARD ALL | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | DISCARD PLANS 后原预备语句仍可执行且保留会话分区数；DISCARD ALL 清除预备语句并恢复分区数，连接仍可直接查询业务表 |
+| RESET ALL | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 同时恢复分区数和结果批次行数，原预备语句仍可执行并返回预期结果 |
+| SMALLINT、INTEGER、BIGINT、BOOLEAN、TEXT、NUMERIC、REAL、DOUBLE PRECISION、BYTEA、UUID、DATE、TIME、TIMESTAMP、TIMESTAMPTZ 参数 | [`check_basic_bound_types`](../../scripts/pg_native_query_types.py) | 每种类型独立使用 SQL PREPARE / EXECUTE，检查普通值、NULL、结果 OID；定点投影另查 typmod，带时区的结果比较同一瞬间 |
+| 排序、分页、集合运算、五种基础 JOIN 与 USING | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 每种形态逐条断言顺序、重复次数、匹配行或未匹配行；分页包含零、NULL、ALL 和越过末尾 |
+| ORDER BY 的输出别名、列序号、隐藏键及表达式 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 比较完整有序结果；输出名与来源列同名时验证排序绑定到输出表达式 |
+| 多列 ORDER BY 的混合方向与次键 NULL 位置 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 主键相同的行按次键重排，分别核对 ASC/DESC 和 DESC/ASC 以及次键 NULLS LAST/FIRST 的完整行序 |
+| ORDER BY 的默认及显式 NULL 位置 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 两个非空值加一个 NULL，分别核对升降序默认位置与 ASC/DESC 搭配 NULLS FIRST/LAST 的完整行序 |
+| C 排序规则下的文本顺序 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 默认 C locale 夹具中检查 ASCII 大小写和 Unicode 文本的排序 |
+| 客户端结果列名 | [原生查询专项](../../scripts/pg_native_query_core.py) | 逐列解析 PG RowDescription；核对大小写、内嵌引号、Unicode 和重复列名的位置及各自的值 |
+| 集合运算的 NULL 与重复行 | [`check_basic_set_nulls`](../../scripts/pg_resident_relations.py) | UNION、INTERSECT、EXCEPT 分别检查省略修饰词、显式 DISTINCT 和 ALL，共用固定输入核对 NULL 匹配及输出重复次数；NULL 匹配场景参考 [Spark 4.0.1 except.sql](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/resources/sql-tests/inputs/except.sql) |
+| 集合运算的空分支 | [`check_basic_set_nulls`](../../scripts/pg_resident_relations.py) | UNION、INTERSECT、EXCEPT 及各自的 ALL 形态独立检查左空、右空、两侧都空；断言 NULL 和重复次数 |
+| 多列集合运算 | [`check_basic_set_nulls`](../../scripts/pg_resident_relations.py) | UNION、INTERSECT、EXCEPT 及各自的 ALL 形式检查整行匹配、含 NULL 的行及重复次数；同一行在左右侧分别出现三次和两次 |
+| 集合运算优先级和显式括号 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | INTERSECT 优先于 UNION，UNION 和 EXCEPT 同级从左结合；加括号后核对不同的有序结果 |
+| 六种集合运算的公共类型和输出名 | [`check_basic_set_result_types`](../../scripts/pg_native_query_types.py) | 检查混合分支的整数扩宽、首分支列名及结果 OID，包含空结果；UNION ALL 另查浮点、空分支和 NULL 行 |
+| 集合运算的列数和类型绑定错误 | [`check_basic_set_result_types`](../../scripts/pg_native_query_types.py) | 六种形式分别检查分支列数不一致返回 42601、BIGINT 与 BOOLEAN 不兼容返回 42804；核对无行、无列描述及同一连接恢复读取 |
+| NATURAL JOIN、FULL JOIN USING、USING 别名、NULL 安全连接键 | [`check_basic_relations`](../../scripts/pg_resident_relations.py)与[连接专项](../../scripts/test_pg_resident.py) | 检查合并列顺序、保留侧键、空匹配补 NULL 及 NULL 键匹配 |
+| NATURAL LEFT、RIGHT、FULL OUTER JOIN | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 三种外连接独立检查各自保留的行、未匹配侧的 NULL 和星号展开后的合并键位置 |
+| 没有同名列的 NATURAL JOIN | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 两侧各两行，断言星号展开后保留两个输入列，并返回完整笛卡尔积 |
+| 有两列同名键的 NATURAL INNER JOIN | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 右输入交换键的列顺序，断言按列名匹配两键，排除单键相等及含 NULL 的键，并核对星号展开顺序 |
+| JOIN ON TRUE、FALSE、NULL | [`check_basic_non_equi_joins`](../../scripts/pg_resident_relations.py) | 四种连接分别断言 TRUE 返回完整笛卡尔积；FALSE 和 NULL 均无匹配，外连接按保留侧补 NULL |
+| FROM 逗号连接与 CROSS JOIN | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 两种写法分别核对完整笛卡尔积，逗号连接另查 WHERE 等值筛选后的匹配行 |
+| 等值连接的重复匹配 | [`check_null_join_keys`](../../scripts/pg_resident_relations.py) | INNER、LEFT、RIGHT、FULL 分别断言同一键在两侧各出现两次时产生四条匹配，并核对各侧未匹配行 |
+| 多列 USING 与同名列合并 | [基础关系用例](../../scripts/pg_resident_relations.py)与 [`join-using`](../../scripts/test_pg_resident.py) | 两键都相等才匹配，星号按 USING 列表顺序展开；专项覆盖四种连接及 RowDescription，并检查缺失、重复和歧义键名的 SQLSTATE |
+| INNER、LEFT、RIGHT、FULL JOIN 的 NULL 键 | [`check_null_join_keys`](../../scripts/pg_resident_relations.py) | 普通等号只匹配非空键，外连接按保留侧补 NULL；IS NOT DISTINCT FROM 还匹配两个 NULL 键，核对完整行袋 |
+| 非等值 INNER / LEFT / RIGHT / FULL JOIN、相关 EXISTS / NOT EXISTS | [`check_basic_non_equi_joins`](../../scripts/pg_resident_relations.py) | 单个小于谓词，断言唯一匹配及各保留侧的补 NULL 结果 |
+| INNER、CROSS、LEFT、RIGHT、FULL JOIN 的空输入 | [`check_empty_joins`](../../scripts/pg_resident_relations.py) | 分别检查左空、右空和双空；外连接在保留侧有行时返回一行，并在另一侧补 NULL |
+| SELECT *、DISTINCT ON、FETCH WITH TIES | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 展开列顺序、按排序选取去重代表行、NULL 并列组全部返回及 OFFSET 消耗的行数 |
+| 多列 DISTINCT ON | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 两个键共同确定分组，覆盖仅一列键相同及含 NULL 的重复键，按降序选取每组代表行 |
+| SELECT ALL 与 SELECT DISTINCT | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 同一输入包含重复整数和重复 NULL，逐项核对保留和去重后的有序结果 |
+| FETCH WITH TIES 的分页边界 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 对固定的四行输入检查零行、无并列、边界命中并列组、取数超过总行数及偏移到末尾 |
+| FETCH WITH TIES 的参数重绑 | [`native-with-ties`](../../scripts/test_pg_resident.py) | 通用与自定义计划均检查单侧或双侧 NULL、OFFSET 跳过部分或整个并列组、末尾 NULL 键、越过末尾及负参数报错后重绑 |
+| 无 ORDER BY 的 DISTINCT ON、LIMIT、OFFSET | [`check_unordered_relations`](../../scripts/pg_resident_relations.py) | 断言每组只返回一个合法代表，分页断言行数与合法行袋，允许任意合法输入行被选中 |
+| 多行 VALUES 的公共列类型 | [`native-values`](../../scripts/test_pg_resident.py) | 逐项检查整数扩宽、整数与定点数、REAL 与 DOUBLE，以及布尔和文本的 NULL 行、实际结果与 PG OID |
+| VALUES 首行未声明类型的 NULL | [`native-values`](../../scripts/test_pg_resident.py) | 后续行确定整数扩宽、定点数、REAL / DOUBLE、BOOLEAN、TEXT、DATE、TIME、TIMESTAMP、TIMESTAMPTZ、UUID、BYTEA 的结果类型；全列未声明类型时，顶层和派生表均返回 TEXT OID |
+| 14 种显式类型的全 NULL VALUES | [`native-values`](../../scripts/test_pg_resident.py) | 每种类型独立返回两行 NULL，核对 PostgreSQL 返回 OID，确保无需非空值就能保留列类型 |
+| 多列 VALUES 独立定型 | [`native-values`](../../scripts/test_pg_resident.py) | 顶层 VALUES 和带列别名的派生表分别检查混合类型，核对逐列 OID、空值位置和大整数的精确结果 |
+| VALUES 的行列数错误与不兼容列类型 | [`native-values`](../../scripts/test_pg_resident.py) | 顶层和派生表形式均核对 42601 或 42804、零结果及无 RowDescription；每次报错后同一连接可执行合法 VALUES |
+| 查询 EXPLAIN 文本及 JSON、写入 EXPLAIN | [原生查询专项](../../scripts/pg_native_query_core.py)与[内表写入专项](../../scripts/test_pg_internal.py) | 检查原生分布式计划，写入预览另断言未发布写入及 ANALYZE 拒绝 |
+| 查询 EXPLAIN 的 YAML 与 XML 格式 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 解析结构，检查原生规划字段与分布式计划，确认未启动 Portal |
+| SELECT 的 EXPLAIN ANALYZE | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | JSON 的 ANALYZE FALSE 不启动 Portal；启用 ANALYZE 时 JSON、YAML、XML 均启动一次并报告实际行数，JSON 另查零行结果 |
+| COPY 的 SQL 入口边界 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 表导出、查询结果导出、STDIN 导入分别返回 0A000，均不启动业务 Portal，随后仍可读取原数据 |
+| UPDATE、DELETE 的 EXPLAIN 与 ANALYZE 拒绝 | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | 普通 JSON 返回原生计划；ANALYZE 返回 0A000，前后核对快照位置与独立读取的行袋 |
+| SQL 解析和绑定错误 | [`network-frontend-boundaries`](../../scripts/test_pg_resident.py) | 逐条断言 SQLSTATE 和无结果行；每次报错后从同一会话重新查询业务表 |
+| search_path、SET SCHEMA 与限定表名 | [`network-frontend-boundaries`](../../scripts/test_pg_resident.py) | 移除业务 schema 后只有限定名可读，设置业务 schema 后两种引用均读到同一数据 |
+| search_path 中的同名表 | [`network-frontend-boundaries`](../../scripts/test_pg_resident.py) | 两个 schema 的同名映射指向不同数据源，交换路径顺序后未限定名切换来源，两个限定名各自保留原结果 |
+| search_path 变更后的 PREPARE / EXECUTE | [`network-frontend-boundaries`](../../scripts/test_pg_resident.py) | 已执行过的未限定名预备语句随路径顺序切换来源，再切回时恢复；限定名预备语句始终读取原表 |
+| SET LOCAL search_path | [`network-frontend-boundaries`](../../scripts/test_pg_resident.py) | 事务内切换路径后，普通查询和未限定名预备语句读取新来源，限定名不受影响；提交与回滚后均恢复路径及原绑定结果 |
+| AND、OR、NOT、布尔等号、布尔 NULL 安全等号 | [`check_basic_boolean_logic`](../../scripts/pg_resident_values.py) | 参考 [PostgreSQL 17.4 boolean.sql](https://github.com/postgres/postgres/blob/REL_17_4/src/test/regress/sql/boolean.sql) 的三值逻辑场景，逐项检查真、假、NULL 的所有输入组合 |
+| NOT、AND、OR 的优先级与括号 | [`check_basic_boolean_logic`](../../scripts/pg_resident_values.py) | 逐行检查 NOT 优先于 AND、AND 优先于 OR，以及括号变化对真、假和 NULL 结果的影响 |
+| IS [NOT] TRUE、IS [NOT] FALSE、IS [NOT] UNKNOWN | [`check_basic_boolean_logic`](../../scripts/pg_resident_values.py)与 [`boolean-tests` 专项](../../scripts/test_pg_resident.py) | 六种谓词各自在 TRUE、FALSE、NULL 输入上的结果均为确定的布尔值；专项另查类型与绑定参数 |
+| 六种数值类型、BOOLEAN、文本、DATE、TIME、TIMESTAMP、TIMESTAMPTZ、UUID、BYTEA 的比较 | [`check_basic_typed_comparisons`](../../scripts/pg_resident_values.py) | 36 种有序数值类型对检查小于、等于、大于与 NULL；其他类型包含不同时区偏移表示同一瞬间、微秒及二进制前缀排序 |
+| REAL 与 DOUBLE PRECISION 的特殊值比较 | [`check_float_special_values`](../../scripts/pg_resident_values.py) | 按固定顺序核对正负无穷、正负零、NaN 与 NULL，并逐行检查 NaN 自等、NaN 大于正无穷和正负零相等 |
+| BIGINT 与 NUMERIC(38,6) 的精确比较 | [`check_exact_numeric_comparisons`](../../scripts/pg_resident_values.py) | 相邻大整数及仅小数末位不同的两个定点值分别检查小于、等号、NULL 安全不等和 DISTINCT 排序 |
+| 14 种公开标量的双空和单空比较 | [`check_typed_null_expressions`](../../scripts/pg_resident_values.py) | 同一类型逐行检查双空、左空、右空和两个相等非空值；核对等号、IS DISTINCT FROM 和 IS NOT DISTINCT FROM 的结果 |
+| 14 种公开标量的 COALESCE 和 NULLIF | [`check_typed_null_expressions`](../../scripts/pg_resident_values.py) | 复用四组输入，分别核对首个非空值、相等时返回 NULL 以及空值处理；非空结果与直接投影比较 |
+| COALESCE 的公共类型与 NULLIF 的结果类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | 核对整数与浮点扩宽、大于 2⁵³ 的精确回退值、全 NULL 的 DATE 列及 NULLIF 相等和不相等结果的 SMALLINT OID |
+| 六种数值类型的同型及混合四则运算、DATE 加减整数天数 | [`check_basic_typed_arithmetic`](../../scripts/pg_resident_values.py) | 36 种有序操作数类型对分别检查四个结果列与 NULL 传播，包括整数除法的小数结果；日期检查前后一天 |
+| 六种数值类型的一元 + 和 - | [`check_basic_typed_arithmetic`](../../scripts/pg_resident_values.py) | 直接投影一元正号及负号的结果，并逐项检查 NULL 传播 |
+| 算术优先级、左结合及括号 | [`check_basic_typed_arithmetic`](../../scripts/pg_resident_values.py) | 核对乘法优先于加法、连续减法和先除后乘的左结合，以及加括号后的不同结果与 NULL 传播 |
+| 六种数值签名的负数除法 | [`check_basic_typed_arithmetic`](../../scripts/pg_resident_values.py) | 分别核对负被除数、负除数和两者皆负时的小数符号，并检查各形式的 NULL 传播 |
+| 非常量除零的 BIGINT、NUMERIC 与 DOUBLE PRECISION | [`check_basic_typed_arithmetic`](../../scripts/pg_resident_values.py) | 核对正数、负数和零除以运行时零时的 Infinity、-Infinity 和 NaN，以及 NULL 传播 |
+| DATE 加减整数的日历边界 | [`check_basic_typed_arithmetic`](../../scripts/pg_resident_values.py) | 核对两个方向的跨年、世纪闰年规则、跨月、负数、零偏移及 NULL 传播；加法和减法均断言 DATE 结果 OID |
+| BIGINT 加减乘溢出及 MOD 零除数 | [`check_basic_arithmetic_errors`](../../scripts/pg_resident_values.py) | 逐条检查原生错误及零交付，同一会话随后执行对应的 NULL 输入 |
+| CASE 两种形态、COALESCE、NULLIF、BETWEEN、列表 IN/NOT IN、GREATEST/LEAST | [`check_basic_conditionals`](../../scripts/pg_resident_values.py) | 单个表达式逐条检查命中、边界及 NULL 的结果 |
+| COALESCE 的单参数和多参数、NULLIF 的参数顺序 | [`check_basic_conditionals`](../../scripts/pg_resident_values.py) | 单参数保留原值；多参数检查跳过 NULL、最后一个参数回退及全 NULL；NULLIF 在两个参数不等或右值为 NULL 时返回左值 |
+| CASE 的分支顺序与 NULL | [`check_basic_conditionals`](../../scripts/pg_resident_values.py) | 简单和搜索式 CASE 分别检查首次命中、NULL 比较或条件、命中后返回 NULL 及省略 ELSE |
+| CASE 的公共结果类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | 未选中的分支仍参与整数、浮点和定点数定型；缺省 ELSE 返回 NULL 时保留 DATE OID |
+| BETWEEN 的 ASYMMETRIC、SYMMETRIC 与 NULL 边界 | [`check_basic_conditionals`](../../scripts/pg_resident_values.py) | 检查相等边界、反向边界、任一边界为空及双空边界，包含 NOT BETWEEN 的三值结果 |
+| GREATEST 与 LEAST 的数值、BOOLEAN、TEXT、DATE 输入 | [`check_typed_extrema`](../../scripts/pg_resident_values.py) | 每种类型检查两个不同值、仅一个非空值和全部为空；在参数中间插入 NULL 验证跳过行为 |
+| 单值和重复值 IN 列表、常量数组的 = ANY / <> ALL、参数化 IN | [值语义专项](../../scripts/pg_resident_values.py) | 单独检查空数组、NULL 元素与 NULL 左值；预备语句含参数列表另校验重绑 |
+| 全 NULL 数组元素及数组谓词准入边界 | [值语义专项](../../scripts/pg_resident_values.py) | 全 NULL 的一维数组返回未知结果；NULL 数组、多维数组、> ANY 与 = ALL 返回 0A000，报错后合法一维查询可执行 |
+| 混合数值和非数值的 IN / NOT IN 列表 | [`check_typed_membership`](../../scripts/pg_resident_values.py) | 检查整数拓宽、整数与定点数匹配，以及 BOOLEAN、TEXT、DATE、UUID、BYTEA 的命中、未命中和 NULL 左值 |
+| 派生表、CTE 默认与显式物化形态、标量子查询、EXISTS、NOT EXISTS、IN、NOT IN、ANY、ALL、SOME | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 固定结果，包括标量空输入、相关键引用、量化空集及含 NULL 的结果 |
+| CTE 中的 VALUES 与顶层 WITH … VALUES | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 核对 VALUES 型 CTE 的列别名、显式物化和显式内联；顶层 VALUES 通过标量引用读取 CTE |
+| 标量子查询的零行、一行与两行 | [基础关系用例](../../scripts/pg_resident_relations.py)与 [`physical-runtime-boundaries`](../../scripts/test_pg_resident.py) | 零行和一行 NULL 均产生一个 NULL；一行普通值原样返回；两行即使均为 NULL 也报基数错误，返回 XX000、零结果行，随后同一连接恢复读取 |
+| WHERE 比较标量子查询 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 普通等号匹配单行值，子查询无结果时过滤所有行；IS NOT DISTINCT FROM 匹配子查询返回的单行 NULL |
+| 相关标量子查询的未匹配外层行 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 同一查询核对匹配普通值、匹配 NULL 与无匹配三种结果，断言三条外层行均保留 |
+| 相关标量子查询中的 COUNT | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | COUNT(*) 与 COUNT(expr) 分别检查普通值、NULL 和无匹配输入；无匹配时均返回零并保留外层行 |
+| 标量子查询的结果类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | 14 种公开 PG 标量类型分别核对单行值、单行 NULL 和零行产生的 NULL，逐条检查返回 OID；TIMESTAMPTZ 固定按 UTC 检查微秒与跨日转换 |
+| 标量子查询结果显式转换为 NUMERIC(p,s) | [公开类型专项](../../scripts/pg_native_query_types.py) | 普通值和零行结果分别核对定点文本或 NULL，并检查 NUMERIC OID 与声明精度、小数位 |
+| 含普通值和 NULL 的量化与成员子查询 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | ANY、SOME、ALL 各自逐项检查六种比较运算符的三值结果，另查 IN、NOT IN 和单行 NULL 上的 EXISTS |
+| EXISTS 与 NOT EXISTS 的行存在性 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 两种谓词分别检查零行、一行普通值和一行 NULL，按子查询是否返回行断言布尔值 |
+| 相关 EXISTS 与 NOT EXISTS 的重复行 | [`check_basic_non_equi_joins`](../../scripts/pg_resident_relations.py) | 等值相关子查询检查外侧重复行保留、内侧重复匹配不增加输出行数，以及普通等号下 NULL 键无匹配 |
+| 相关 IN 与 NOT IN | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 分别检查关联分组内匹配、未匹配且含 NULL、未匹配且无 NULL，以及 NULL 左值面对空分组时保留的行 |
+| 空集上的量化与成员子查询 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 六种比较分别检查 ANY、SOME 返回 false，ALL 返回 true；IN 返回 false，NOT IN 返回 true；左值分别为 NULL 和普通值 |
+| 查询块的名称作用域 | [`check_basic_relations`](../../scripts/pg_resident_relations.py)与[作用域专项](../../scripts/pg_native_query_scopes.py) | 嵌套同名 CTE 与同名表别名分别绑定最近的定义；显式外层投影按每个外层行取值 |
+| 派生表别名与来源表别名 | [基础关系用例](../../scripts/pg_resident_relations.py)与 [`network-frontend-boundaries`](../../scripts/test_pg_resident.py) | 检查无表别名、全部或部分列改名后的投影；继续使用旧列名或被别名遮蔽的原表名分别返回 42703、42P01 |
+| CTE 的显式列名和定义引用 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 核对全部或部分列改名、后续定义引用前一项，以及未引用的空 CTE 对主查询的结果 |
+| WITH RECURSIVE 的无环定义 | [基础关系用例](../../scripts/pg_resident_relations.py)与[作用域专项](../../scripts/pg_native_query_scopes.py) | 检查无自引用的普通与前向引用查询结果，专项另核对导出描述；存在自引用的描述及执行限制参见[能力矩阵](../development/capabilities.md) |
+| CTE 的名称与列名绑定错误 | [`network-frontend-boundaries`](../../scripts/test_pg_resident.py) | 重名定义返回 42712，非递归前向引用返回 42P01，列别名超出列数返回 42P10，引用已被替换的旧列名返回 42703 |
+| GROUP BY、HAVING、GROUPING SETS、ROLLUP、CUBE、GROUPING | [基础关系用例](../../scripts/pg_resident_relations.py)与[分组扩展专项](../../scripts/pg_native_query_grouping_sets.py) | 分组结果、HAVING 过滤、重复分组集、空输入总计、分组位图及合成 NULL |
+| GROUP BY ALL 与 GROUP BY DISTINCT | [`check_basic_grouping_sets`](../../scripts/pg_resident_relations.py) | 对同一输入分别断言显式 ALL 保留重复分组集，DISTINCT 合并重复分组集；GROUPING 位图仍区分原始 NULL 和总计行 |
+| GROUP BY 的输出别名、列序号、表达式与同名来源列 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 对照分组和计数；同名时 GROUP BY 绑定来源列，ORDER BY 绑定输出表达式 |
+| 多列 GROUP BY | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 核对两个键共同确定分组，覆盖普通重复键、单列为 NULL 和两列均为 NULL，逐组断言行数 |
+| HAVING 的三值条件 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 比较聚合结果时分别构造真、假与 NULL；对条件及其 NOT 形式断言保留的分组，NULL 组均被过滤 |
+| WHERE 的布尔列、真值测试与空值测试 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 在 TRUE、FALSE、NULL 三行输入上，逐项核对 IS [NOT] TRUE、FALSE、UNKNOWN、NULL 及直接使用布尔列或 NOT 时保留的行 |
+| WHERE 的 IS DISTINCT FROM 与 IS NOT DISTINCT FROM | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 分别覆盖普通值相等与不等、左或右单侧 NULL、双侧 NULL，核对两个谓词保留的完整行集 |
+| WHERE 的 AND、OR 及其否定 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 两个布尔输入覆盖 TRUE、FALSE、NULL 的九种有序取值组合；分别核对条件及其否定保留的行，使 FALSE 与 UNKNOWN 可区分 |
+| WHERE 的 BETWEEN 与 NOT BETWEEN | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 核对两端点均包含、范围外结果、反向 ASYMMETRIC 与 SYMMETRIC，以及 NULL 输入被过滤 |
+| WHERE 的六种普通比较 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 各自核对小于、等于、大于比较值的行；所有普通比较均过滤 NULL 左值 |
+| WHERE 的列表 IN 与 NOT IN | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 分别检查普通列表、含重复值和 NULL 的列表及只有 NULL 的列表，核对每种谓词保留的行 |
+| WHERE 的 LIKE 与 NOT LIKE | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 对多字节文本分别检查单字符通配、ESCAPE 后的字面百分号及 NULL 行过滤 |
+| WHERE 的常量数组 = ANY 与 <> ALL | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 分别断言普通数组、含 NULL 数组及空数组的筛选结果；空数组的 <> ALL 保留 NULL 左值 |
+| WHERE / HAVING 的别名作用域与分组排序绑定错误 | [`network-frontend-boundaries`](../../scripts/test_pg_resident.py) | 同名时 WHERE 和 HAVING 使用来源列；仅输出别名返回 42703，排序别名歧义返回 42702，越界分组序号返回 42P10 |
+| GROUP BY () 与空输入上的 HAVING | [`check_basic_grouping_sets`](../../scripts/pg_resident_relations.py) | 检查普通输入的总计、空输入的零计数和 NULL 求和、普通键分组的零行，以及 HAVING 保留或过滤空输入总计 |
+| INTEGER/BIGINT generate_series、WITH ORDINALITY、SELECT 列表生成器 | [`native-generators`](../../scripts/test_pg_resident.py) | 分别校验步长、端点、NULL 输入、空结果和返回 OID；序号从 1 开始 |
+| INTEGER 与 BIGINT 的两参数及三参数 generate_series | [`native-generators`](../../scripts/test_pg_resident.py) | 每个签名检查固定结果与返回 OID；覆盖默认步长、正负步长及每个参数位置独立为 NULL 的空结果 |
+| 限定名 generate_series、默认序号列、生成器准入边界 | [`native-generators`](../../scripts/test_pg_resident.py) | 检查 `pg_catalog.generate_series` 的单行值及两个默认列名与 OID；NUMERIC 签名及 UNNEST 返回 0A000 |
+| generate_series 的混合整数参数与部分列别名 | [`native-generators`](../../scripts/test_pg_resident.py) | 两参数和三参数调用分别混用 INTEGER 与 BIGINT，核对数值和序号都返回 BIGINT，仅重命名数值列时序号仍名为 ordinality |
+| generate_series 的预备语句重绑 | [`native-generators`](../../scripts/test_pg_resident.py) | INTEGER 与 BIGINT 的两参数和三参数签名均覆盖通用与自定义计划，核对数值与序号 OID、各参数位置的 NULL、等端点及反向空集；三参数另查负步长和零步长报错后的重绑，BIGINT 用超过 2⁵³ 的输入验证精度 |
+| SHOW、SET SESSION、SET LOCAL、RESET、SAVEPOINT、ROLLBACK TO、ROLLBACK、COMMIT | [resident PG 公共夹具](../../scripts/test_pg_resident.py) | 保存点和回滚恢复旧值；提交后恢复会话值，RESET 恢复初始值 |
+| SET TO DEFAULT、RELEASE SAVEPOINT | [resident PG 公共夹具](../../scripts/test_pg_resident.py) | SET TO DEFAULT 恢复初始配置；释放保存点后事务内仍保留局部值，回滚事务后恢复初始值 |
+| 已释放的保存点与 ROLLBACK TO 简写 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | RELEASE 简写释放内层保存点后，再次释放或回滚到该点均返回 3B001；回滚到外层保存点后可继续读取业务表 |
+| SET SESSION 与 RESET 的连接隔离 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 两个连接使用不同的 lemo.query_partitions 值，检查一侧 SET 或 RESET 后另一侧仍保留自己的设置 |
+| trace 与会话最近查询 ID | [`trace-contract`](../../scripts/test_pg_resident.py) | 检查 trace 默认关闭、SET 的连接隔离、SET LOCAL 随事务结束恢复及 RESET；最近查询 ID 在新连接为空，业务查询后各连接取得自己的 ID，本地 SELECT 保留原值 |
+| 分区数、结果批次行数和字节数的 SET 边界 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 逐项检查允许的最小值和最大值，越界返回 22023 且保留原设置，RESET 恢复初始值 |
+| 写入操作 ID 的 SET 与 RESET | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 接受 32 位小写十六进制值；空串、长度错误、大写和非十六进制字符返回 22023 并保留旧值，RESET 恢复初始状态 |
+| SHOW lemo.session_last_write_operation | [内部表 PG 集成用例](../../scripts/test_pg_internal.py) | 初始为空，EXPLAIN 与只绑定和描述写入 Portal 后仍为空；写入后记录操作 ID，读取保留该值，下一次写入产生新 ID |
+| 写入回执查询 | [Iceberg PG 集成用例](../../scripts/test_pg_iceberg.py) | NULL 返回 NULL，格式错误返回 22023，未登记 ID 返回 unknown；已有断言检查 ready、committed 和不同角色的查询结果 |
+| `lemo_compile(text)` 与 `lemo_execution_stats()` | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 单条业务 SELECT 返回原生计划，NULL 返回 NULL；空输入、非业务 SELECT、多语句和非 SELECT 返回 0A000，语法错误及未知列保留各自的 SQLSTATE；统计函数返回当前连接的 backend_pid |
+| 表 SELECT 权限、GRANT、REVOKE | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 同一低权限连接在授予前和撤销后得到 42501，获授权时查询并检查结果 |
+| SET LOCAL ROLE | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 授权时局部角色可读业务表，撤权后返回 42501；提交与回滚分别检查当前角色恢复，原角色仍可读表 |
+| 列 SELECT 权限 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 单列授权后可查询该列，未授权列无论用于投影还是 WHERE 都返回 42501，撤销后原查询也拒绝 |
+| BEGIN READ ONLY、DECLARE、FETCH、CLOSE、COMMIT | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 游标分段与剩余结果计数，拒绝负向读取，提交后确认无活动查询 |
+| SET TRANSACTION 与业务读取的隔离级别 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | READ COMMITTED、READ ONLY 可读取业务表，SHOW 核对实际配置；READ UNCOMMITTED、REPEATABLE READ、SERIALIZABLE 返回 0A000 |
+| START TRANSACTION、END WORK 与 ABORT WORK | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | READ ONLY 事务能读业务表，END 和 ABORT 均恢复会话配置；READ WRITE 事务读取返回 25006，退出后可继续读取 |
+| SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 普通 BEGIN 继承只读默认值并允许业务读取；显式 READ WRITE 覆盖单次事务且读取报 25006，下一次 BEGIN 仍为只读，RESET 恢复初始默认值 |
+| COMMIT AND CHAIN、ROLLBACK AND CHAIN | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 两种链式结束均保留新事务的只读属性和隔离级别，继续读取业务表，最终回滚后无活动查询 |
+| COMMIT AND NO CHAIN、ROLLBACK AND NO CHAIN | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 两种写法均恢复会话配置；SAVEPOINT 返回 25P01，随后同一连接仍可读取业务表且无活动查询 |
+| PREPARE TRANSACTION、COMMIT PREPARED、ROLLBACK PREPARED | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 三种两阶段事务语句均返回 0A000，随后同一连接可读取业务表 |
+| FETCH FORWARD 0、FETCH NEXT、FETCH ALL、CLOSE ALL | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 读取零行后仍从首行开始，读完剩余行后返回空结果，空输入游标也返回零行；批量关闭后两个游标均返回 34000 |
+| MOVE FORWARD 与 MOVE FORWARD ALL | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 移动零行后仍能读取首行，移动一行后下一次读取返回第三行，移动全部行后再读返回空结果；MOVE 均不返回数据行 |
+| 游标提交关闭、SCROLL、WITH HOLD、FETCH BACKWARD | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 普通游标提交后返回 34000；显式滚动、跨提交保留和向后读取均返回 0A000，回滚后确认无活动查询 |
+| 部分读取后的 CLOSE、COMMIT、ROLLBACK | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 十行结果只取首行，分别关闭游标、提交或回滚，确认无活动查询、游标返回 34000 且同一会话可继续读表 |
+| CREATE / REPLACE / DROP FUNCTION、可内联 SQL 标量函数 | [`native-sql-udf`](../../scripts/test_pg_resident.py) | 普通位置、默认和命名参数，STRICT 与 NULL 输入；替换定义后重用预备语句，删除后得到 42883 |
+| CREATE VIEW、CREATE OR REPLACE VIEW 与 DROP VIEW | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 业务表视图通过显式视图列名查询；替换定义后返回新的匹配行，删除视图后查询返回 42P01 |
+| SQL 标量函数的重载与命名参数写法 | [`native-sql-udf`](../../scripts/test_pg_resident.py) | INTEGER 与 BIGINT 实参分别绑定同名函数的对应签名，删除 BIGINT 重载后 INTEGER 仍可调用；命名参数覆盖 => 与 := |
+| SQL 标量函数的显式 NULL 策略与 DROP FUNCTION IF EXISTS | [`native-sql-udf`](../../scripts/test_pg_resident.py) | 分别检查 CALLED ON NULL INPUT 与 RETURNS NULL ON NULL INPUT 的 NULL 和普通参数；重复删除返回 42883，带 IF EXISTS 成功 |
+
 以[当前能力矩阵](../development/capabilities.md)及其指向的 SQL 合同确定范围。对每种已支持的语句形态、运算符、公开类型、函数签名及前端行为，登记一个通过正式 SQL 入口、带有可观察断言的最小用例。已有专项中的断言可以承接该功能项。类型和函数签名按实际前端准入登记，内部类型及未获准的重载不计入分母。复杂组合另由对应专项覆盖。
 
 现有 `pg_resident_values` 中的[基础查询用例](../../scripts/pg_resident_values.py)使用共享输入逐项检查常量、VALUES、投影、过滤与空结果、四则运算、比较、布尔及 NULL 判断、CAST、CASE、COALESCE 和列表成员判断。该组完成后输出 `basic-select-acceptance.json`，逐条保留用例、SQL 和断言结果。覆盖统计分别记录已定位断言、当前制品已通过和待核实项。
 
 盘点已有断言时，公开类型从[类型用例](../../scripts/pg_native_query_types.py)查起，关系运算从[关系用例](../../scripts/pg_resident_relations.py)查起，窗口函数与帧从[窗口用例](../../scripts/pg_resident_windows.py)查起。受管表和目录行为沿[表操作专项](../../scripts/test_pg_internal.py)和[目录专项](../../scripts/test_pg_resident_catalog.py)核对。登记到具体 SQL 和断言，入口名称只用于定位。
+
+`TABLESAMPLE BERNOULLI` 的[扩展评估](../../scripts/test_pg_resident.py)检查映射关系的描述导出与拒绝路径。[采样接线合同](../reference/planning-kernel.md#samplev27-bernoulli-来源接线lp-bound-96运行未验)所述范围不能当作 SQL 采样结果覆盖。
+
+#### 尚待逐项核对
+
+| 范围 | 已明确的源码证据 | 待核对 |
+|---|---|---|
+| 新增用例运行状态 | 当前覆盖登记指向 SQL 与预期断言 | 对应源码和制品的运行证据待补；旧基线报告只用于其已经执行的用例 |
 
 <a id="7-其他私有-pg-重复准备"></a>
 ## 7. 夹具职责与重复计算

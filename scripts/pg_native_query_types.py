@@ -1,9 +1,349 @@
 """Native PG types scenarios, independent of other scenario sessions."""
+from datetime import datetime
 from decimal import Decimal
 import struct
 from test_pg_custom_scan import packet
 
+def check_basic_bound_types(client, query):
+    for kind, literal, value, oid in (
+        ("SMALLINT", "-32768", "-32768", 21),
+        ("INTEGER", "2147483647", "2147483647", 23),
+        ("BIGINT", "9007199254740993", "9007199254740993", 20),
+        ("BOOLEAN", "FALSE", "f", 16),
+        ("TEXT", "'你好'", "你好", 25),
+        ("NUMERIC", "-12.3400", "-12.3400", 1700),
+        ("REAL", "1.25", "1.25", 700),
+        ("DOUBLE PRECISION", "-2.5", "-2.5", 701),
+        ("BYTEA", "'\\x00ff'", "\\x00ff", 17),
+        ("UUID", "'00112233-4455-6677-8899-aabbccddeeff'", "00112233-4455-6677-8899-aabbccddeeff", 2950),
+        ("DATE", "'2024-02-29'", "2024-02-29", 1082),
+        ("TIME", "'23:59:59.123456'", "23:59:59.123456", 1083),
+        ("TIMESTAMP", "'2024-02-29 12:34:56.123456'", "2024-02-29 12:34:56.123456", 1114),
+        ("TIMESTAMPTZ", "'2024-02-29 18:04:56.123456+05:30'", "2024-02-29 12:34:56.123456+00:00", 1184),
+    ):
+        projection = "CAST($1 AS NUMERIC(12,4))" if kind == "NUMERIC" else "$1"
+        query(f"PREPARE basic_bound_type({kind}) AS SELECT {projection} AS v FROM business.orders WHERE user_id=1")
+        try:
+            for argument, expected in ((literal, value), ("NULL", None)):
+                sql = f"EXECUTE basic_bound_type({argument})"
+                rows, errors, description, _ = client.query(sql)
+                assert not errors and len(rows) == 1 and len(rows[0]) == 1, (kind, sql, rows, errors)
+                actual = rows[0][0]
+                if kind == "TIMESTAMPTZ" and actual is not None and expected is not None:
+                    assert datetime.fromisoformat(actual) == datetime.fromisoformat(expected), (sql, actual)
+                elif kind == "NUMERIC" and actual is not None and expected is not None:
+                    assert Decimal(actual) == Decimal(expected), (sql, actual)
+                else:
+                    assert actual == expected, (sql, actual, expected)
+                assert struct.unpack_from("!H", description)[0] == 1, description
+                field = description.index(b"\0", 2) + 1
+                actual_oid = struct.unpack_from("!I", description, field + 6)[0]
+                assert actual_oid == oid, (kind, sql, actual_oid, oid)
+                if kind == "NUMERIC":
+                    typmod = struct.unpack_from("!i", description, field + 12)[0]
+                    assert typmod == (12 << 16) + 8, (sql, typmod)
+        finally:
+            query("DEALLOCATE basic_bound_type")
+
+
+def check_basic_set_result_types(client):
+    union_all_cases = (
+        ("SMALLINT", "INTEGER", "user_id=2", ["1", "2"], 23),
+        ("INTEGER", "BIGINT", "user_id=2", ["1", "2"], 20),
+        ("REAL", "DOUBLE PRECISION", "user_id=2", ["1", "2"], 701),
+        ("SMALLINT", "BIGINT", "user_id<0", ["1"], 20),
+        ("INTEGER", "BIGINT", "user_id=0", ["1", None], 20),
+    )
+    cases = [("UNION ALL", *case) for case in union_all_cases]
+    cases.extend(
+        (operation, "SMALLINT", "BIGINT", "user_id<2", expected, 20)
+        for operation, expected in (
+            ("UNION", ["1", None]),
+            ("INTERSECT", ["1"]),
+            ("INTERSECT ALL", ["1"]),
+            ("EXCEPT", []),
+            ("EXCEPT ALL", []),
+        )
+    )
+    for operation, left_type, right_type, right_predicate, expected, oid in cases:
+        sql = (
+            f"SELECT CAST(amount AS {left_type}) AS result FROM business.orders WHERE user_id=1 "
+            f"{operation} SELECT CAST(amount AS {right_type}) AS other FROM business.orders "
+            f"WHERE {right_predicate} ORDER BY result NULLS LAST"
+        )
+        rows, errors, description, _ = client.query(sql)
+        assert not errors and rows == [[value] for value in expected], (sql, rows, errors)
+        assert struct.unpack_from("!H", description)[0] == 1, description
+        end = description.index(b"\0", 2)
+        assert description[2:end] == b"result", (sql, description)
+        assert struct.unpack_from("!I", description, end + 7)[0] == oid, (sql, description, oid)
+
+    left = "SELECT user_id FROM business.orders WHERE user_id=1"
+    for operation in ("UNION", "UNION ALL", "INTERSECT", "INTERSECT ALL", "EXCEPT", "EXCEPT ALL"):
+        for right, state in (
+            ("SELECT user_id,amount FROM business.orders WHERE user_id=1", "42601"),
+            ("SELECT TRUE FROM business.orders WHERE user_id=1", "42804"),
+        ):
+            sql = f"{left} {operation} {right}"
+            rows, errors, description, _ = client.query(sql)
+            assert not rows and not description and [error["C"] for error in errors] == [state], (
+                sql, rows, errors, description,
+            )
+        rows, errors, description, _ = client.query(left)
+        assert not errors and rows == [["1"]] and description, (left, rows, errors)
+
+
 def run_types(*, client, db, file, literal, query):
+    check_basic_bound_types(client, query)
+    check_basic_set_result_types(client)
+    initial_zone = query("SHOW TimeZone")[0][0]
+    query("SET TIME ZONE 'UTC'")
+    projections = [
+        ("SELECT user_id FROM business.orders WHERE user_id=1", "1", 20),
+        ("SELECT CAST(user_id AS INTEGER) FROM business.orders WHERE user_id=1", "1", 23),
+        ("SELECT CAST(user_id AS SMALLINT) FROM business.orders WHERE user_id=1", "1", 21),
+        ("SELECT user_id=1 FROM business.orders WHERE user_id=1", "t", 16),
+        ("SELECT label FROM business.items WHERE id=1", "你好", 25),
+        ("SELECT label FROM business.items WHERE id=0", None, 25),
+        *((f"SELECT (SELECT {projection} FROM business.items WHERE id={key})", value, oid)
+          for expression, expected, oid in (
+              ("id", "1", 23), ("amount", "10", 20), ("label", "你好", 25),
+              ("active", "f", 16), ("day", "2026-10-23", 1082),
+              ("id::SMALLINT", "1", 21), ("id::REAL", "1", 700),
+              ("id::DOUBLE PRECISION", "1", 701),
+              ("(id+0.25)::NUMERIC(8,2)", "1.25", 1700),
+              ("TIME '12:34:56.123456'", "12:34:56.123456", 1083),
+              ("TIMESTAMP '2024-02-29 12:34:56.123456'", "2024-02-29 12:34:56.123456", 1114),
+              ("TIMESTAMPTZ '2024-03-01 00:00:00.123456+01'", "2024-02-29 23:00:00.123456+00", 1184),
+              ("'00000000-0000-0000-0000-000000000001'::UUID", "00000000-0000-0000-0000-000000000001", 2950),
+              (r"'\x00ff'::BYTEA", r"\x00ff", 17),
+          )
+          for projection, key, value in (
+              (expression, 1, expected), (expression, -1, None),
+              (f"CASE WHEN id=1 THEN {expression} END", 0, None),
+          )),
+        ("SELECT CAST(day AS TIMESTAMP) FROM business.items WHERE id=1", "2026-10-23 00:00:00", 1114),
+        ("SELECT CAST(CASE WHEN amount IS NOT NULL THEN TIMESTAMP '2024-02-29 12:34:56' END AS DATE) "
+         "FROM business.orders WHERE user_id=1", "2024-02-29", 1082),
+        ("SELECT CAST(amount AS TEXT) FROM business.orders WHERE user_id=2", "2", 25),
+        ("SELECT CAST(amount AS TEXT) FROM business.orders WHERE user_id=0", None, 25),
+        ("SELECT CASE user_id WHEN 1 THEN 1::SMALLINT ELSE 2::BIGINT END "
+         "FROM business.orders WHERE user_id=1", "1", 20),
+        ("SELECT CASE WHEN user_id=1 THEN 1::REAL ELSE 2::DOUBLE PRECISION END "
+         "FROM business.orders WHERE user_id=1", "1", 701),
+        ("SELECT CASE WHEN user_id=1 THEN 1.25::NUMERIC(12,2) ELSE 2::INTEGER END "
+         "FROM business.orders WHERE user_id=1", "1.25", 1700),
+        ("SELECT CASE user_id WHEN 2 THEN DATE '2024-02-29' END "
+         "FROM business.orders WHERE user_id=1", None, 1082),
+        ("SELECT COALESCE(amount::SMALLINT,9007199254740993::BIGINT) "
+         "FROM business.orders WHERE user_id=0", "9007199254740993", 20),
+        ("SELECT COALESCE(amount::SMALLINT,9007199254740993::BIGINT) "
+         "FROM business.orders WHERE user_id=1", "1", 20),
+        ("SELECT COALESCE(amount::REAL,2.5::DOUBLE PRECISION) "
+         "FROM business.orders WHERE user_id=0", "2.5", 701),
+        ("SELECT COALESCE(CASE WHEN amount IS NOT NULL THEN DATE '2024-02-29' END,NULL::DATE) "
+         "FROM business.orders WHERE user_id=0", None, 1082),
+        ("SELECT NULLIF(amount::SMALLINT,1::SMALLINT) FROM business.orders WHERE user_id=1", None, 21),
+        ("SELECT NULLIF(amount::SMALLINT,1::SMALLINT) FROM business.orders WHERE user_id=2", "2", 21),
+    ]
+    for sql, expected, oid in projections:
+        rows, errors, description, _ = client.query(sql)
+        assert not errors and rows == [[expected]], (sql, rows, errors)
+        assert struct.unpack_from("!H", description)[0] == 1, (sql, description)
+        field = description.index(b"\0", 2) + 1
+        assert struct.unpack_from("!I", description, field + 6)[0] == oid, (sql, description, oid)
+    query("SET TIME ZONE " + literal(initial_zone))
+
+    for predicate, expected in (("id=1", "1.2500"), ("id<0", None)):
+        sql = (f"SELECT CAST((SELECT (id+0.25)::NUMERIC(8,2) FROM business.items WHERE {predicate}) "
+               "AS NUMERIC(12,4))")
+        rows, errors, description, _ = client.query(sql)
+        assert not errors and rows == [[expected]] and description, (
+            sql, rows, errors,
+        )
+        field = description.index(b"\0", 2) + 1
+        assert struct.unpack_from("!I", description, field + 6)[0] == 1700, (sql, description)
+        assert struct.unpack_from("!i", description, field + 12)[0] == (12 << 16) + 8, (sql, description)
+
+    for expression, expected, oid in (
+        (
+            "(CASE user_id WHEN 1 THEN DATE '1969-12-31' WHEN 2 THEN DATE '1970-01-01' END)::TIMESTAMP",
+            [[None], ["1969-12-31 00:00:00"], ["1970-01-01 00:00:00"]], 1114,
+        ),
+        (
+            "(CASE user_id WHEN 1 THEN TIMESTAMP '1969-12-31 23:59:59.999999' "
+            "WHEN 2 THEN TIMESTAMP '1970-01-01 00:00:00' END)::DATE",
+            [[None], ["1969-12-31"], ["1970-01-01"]], 1082,
+        ),
+        (
+            "CAST(CASE user_id WHEN 1 THEN DATE '2000-02-29' WHEN 2 THEN DATE '2000-03-01' END "
+            "AS TIMESTAMP WITHOUT TIME ZONE)",
+            [[None], ["2000-02-29 00:00:00"], ["2000-03-01 00:00:00"]], 1114,
+        ),
+        (
+            "CAST(CASE user_id WHEN 1 THEN TIMESTAMP '2000-02-29 23:59:59.999999' "
+            "WHEN 2 THEN TIMESTAMP '2000-03-01 00:00:00' END AS DATE)",
+            [[None], ["2000-02-29"], ["2000-03-01"]], 1082,
+        ),
+    ):
+        sql = f"SELECT {expression} FROM business.orders WHERE user_id<3 ORDER BY user_id"
+        rows, errors, description, _ = client.query(sql)
+        assert not errors and rows == expected, (sql, rows, errors, expected)
+        field = description.index(b"\0", 2) + 1
+        assert struct.unpack_from("!I", description, field + 6)[0] == oid, (sql, description)
+
+    for source, target, expected_rows, oid in (
+        ("'2024-02-29'", "DATE", [[None], ["2024-02-29"]], 1082),
+        ("'2000-02-29'", "DATE", [[None], ["2000-02-29"]], 1082),
+        ("'1969-12-31'", "DATE", [[None], ["1969-12-31"]], 1082),
+        ("'-12'", "SMALLINT", [[None], ["-12"]], 21),
+        ("'-12'", "INTEGER", [[None], ["-12"]], 23),
+        ("'-12'", "BIGINT", [[None], ["-12"]], 20),
+    ):
+        sql = (f"SELECT CAST(CASE WHEN label IS NOT NULL THEN {source}::TEXT END AS {target}) "
+               "FROM business.items WHERE id<2 ORDER BY id")
+        rows, errors, description, _ = client.query(sql)
+        assert not errors and rows == expected_rows, (sql, rows, errors, expected_rows)
+        field = description.index(b"\0", 2) + 1
+        assert struct.unpack_from("!I", description, field + 6)[0] == oid, (sql, description, oid)
+
+    integer_bounds = (("SMALLINT", 21, 16), ("INTEGER", 23, 32), ("BIGINT", 20, 64))
+    for target, oid, bits in integer_bounds:
+        minimum, maximum = -(1 << (bits - 1)), (1 << (bits - 1)) - 1
+        sql = (f"SELECT CAST(CASE user_id WHEN 1 THEN '{minimum}'::TEXT "
+               f"WHEN 2 THEN '{maximum}'::TEXT END AS {target}) "
+               "FROM business.orders WHERE user_id<3 ORDER BY user_id")
+        rows, errors, description, _ = client.query(sql)
+        assert not errors and rows == [[None], [str(minimum)], [str(maximum)]], (sql, rows, errors)
+        field = description.index(b"\0", 2) + 1
+        assert struct.unpack_from("!I", description, field + 6)[0] == oid, (sql, description)
+
+        query(f"PREPARE parsed_integer(text) AS SELECT $1::{target} FROM business.orders WHERE user_id=1")
+        try:
+            for argument, expected in ((f"'{minimum}'", str(minimum)), ("NULL", None)):
+                sql = f"EXECUTE parsed_integer({argument})"
+                rows, errors, description, _ = client.query(sql)
+                assert not errors and rows == [[expected]] and description, (sql, rows, errors)
+                field = description.index(b"\0", 2) + 1
+                assert struct.unpack_from("!I", description, field + 6)[0] == oid, (sql, description)
+            for invalid in ("invalid_integer", str(maximum + 1)):
+                sql = f"EXECUTE parsed_integer('{invalid}')"
+                rows, errors, _, _ = client.query(sql)
+                assert not rows and errors, (target, sql, rows, errors)
+            assert query(f"EXECUTE parsed_integer('{maximum}')") == [[str(maximum)]], target
+        finally:
+            query("DEALLOCATE parsed_integer")
+
+    numeric_types = {
+        "SMALLINT": 21,
+        "INTEGER": 23,
+        "BIGINT": 20,
+        "NUMERIC(12,2)": 1700,
+        "REAL": 700,
+        "DOUBLE PRECISION": 701,
+    }
+    for source_type in numeric_types:
+        for target_type, oid in numeric_types.items():
+            if source_type == target_type:
+                continue
+            sql = (f"SELECT CAST(CAST(amount AS {source_type}) AS {target_type}) "
+                   "FROM business.orders WHERE user_id IN (0,2) ORDER BY user_id")
+            rows, errors, description, _ = client.query(sql)
+            assert not errors and len(rows) == 2 and rows[0] == [None], (sql, rows, errors)
+            assert len(rows[1]) == 1 and rows[1][0] is not None and Decimal(rows[1][0]) == 2, (sql, rows)
+            assert struct.unpack_from("!H", description)[0] == 1, (sql, description)
+            field = description.index(b"\0", 2) + 1
+            assert struct.unpack_from("!I", description, field + 6)[0] == oid, (sql, description, oid)
+            if target_type == "NUMERIC(12,2)":
+                assert struct.unpack_from("!i", description, field + 12)[0] == (12 << 16) + 6, (sql, description)
+
+    for value, source_type, target_type, oid in (
+        ("9007199254740993", "BIGINT", "NUMERIC(38,6)", 1700),
+        ("-9223372036854775808", "BIGINT", "NUMERIC(38,6)", 1700),
+        ("9007199254740993", "NUMERIC(38,6)", "BIGINT", 20),
+        ("9223372036854775807", "NUMERIC(38,6)", "BIGINT", 20),
+        ("9007199254740993", "BIGINT", "TEXT", 25),
+    ):
+        sql = (f"SELECT CAST(CASE WHEN amount IS NOT NULL THEN '{value}'::{source_type} END AS {target_type}) "
+               "FROM business.orders WHERE user_id<2 ORDER BY user_id")
+        rows, errors, description, _ = client.query(sql)
+        assert not errors and len(rows) == 2 and rows[0] == [None], (sql, rows, errors)
+        expected = value + ".000000" if oid == 1700 else value
+        assert rows[1] == [expected], (sql, rows, expected)
+        field = description.index(b'\0', 2) + 1
+        assert struct.unpack_from("!I", description, field + 6)[0] == oid, (sql, description)
+        if oid == 1700:
+            assert struct.unpack_from("!i", description, field + 12)[0] == (38 << 16) + 10, (sql, description)
+
+    narrow_decimal = (
+        "SELECT CAST(CASE user_id WHEN 1 THEN 2.255::NUMERIC(5,3) "
+        "WHEN 2 THEN -2.255::NUMERIC(5,3) WHEN 3 THEN 9.994::NUMERIC(5,3) "
+        "END AS NUMERIC(3,2)) FROM business.orders WHERE user_id<4 ORDER BY user_id"
+    )
+    rows, errors, description, _ = client.query(narrow_decimal)
+    assert not errors and rows == [[None], ["2.26"], ["-2.26"], ["9.99"]], (narrow_decimal, rows, errors)
+    field = description.index(b'\0', 2) + 1
+    assert struct.unpack_from("!I", description, field + 6)[0] == 1700, description
+    assert struct.unpack_from("!i", description, field + 12)[0] == (3 << 16) + 6, description
+
+    query("PREPARE narrow_numeric(numeric) AS "
+          "SELECT CAST($1 AS NUMERIC(3,2)) FROM business.orders WHERE user_id=1")
+    try:
+        for argument in ("9.995", "-9.995"):
+            sql = f"EXECUTE narrow_numeric({argument})"
+            rows, errors, _, _ = client.query(sql)
+            assert not rows and errors, (sql, rows, errors)
+        for argument, expected in (
+            ("NULL", None), ("0", "0.00"), ("0.005", "0.01"), ("-0.005", "-0.01"),
+            ("9.994", "9.99"), ("-9.994", "-9.99"),
+        ):
+            sql = f"EXECUTE narrow_numeric({argument})"
+            rows, errors, description, _ = client.query(sql)
+            assert not errors and rows == [[expected]] and description, (sql, rows, errors)
+            field = description.index(b"\0", 2) + 1
+            assert struct.unpack_from("!I", description, field + 6)[0] == 1700, (sql, description)
+            assert struct.unpack_from("!i", description, field + 12)[0] == (3 << 16) + 6, (sql, description)
+    finally:
+        query("DEALLOCATE narrow_numeric")
+
+    unsupported = "SELECT CAST(user_id AS VARCHAR) FROM business.orders WHERE user_id=1"
+    rows, errors, _, _ = client.query(unsupported)
+    assert not rows and errors and errors[0]['C'] == '0A000', (unsupported, rows, errors)
+
+    for expression, diagnostics in (
+        ("CAST(label AS INTEGER)", ("could not convert", "could not cast", "conversion error")),
+        ("CAST(label AS DATE)", ("invalid date", "could not convert", "conversion error")),
+        *((f"CAST(CASE WHEN label IS NOT NULL THEN '{value}'::TEXT END AS DATE)",
+           ("invalid date", "date field value out of range", "could not convert", "conversion error"))
+          for value in ("1900-02-29", "2024-04-31", "2024-13-01")),
+        *((f"CAST(CASE WHEN label IS NOT NULL THEN '{value}'::TEXT END AS {target})",
+           ("out of range", "could not convert", "could not cast", "conversion error"))
+          for target, _, bits in integer_bounds
+          for value in (-(1 << (bits - 1)) - 1, 1 << (bits - 1))),
+        ("CAST(CASE WHEN label IS NOT NULL THEN 9.995::NUMERIC(5,3) END AS NUMERIC(3,2))",
+         ("out of range", "could not cast", "overflow", "conversion error")),
+    ):
+        sql = f"SELECT {expression} FROM business.items WHERE id=1"
+        rows, errors, _, _ = client.query(sql)
+        assert not rows and errors, (sql, rows, errors)
+        message = errors[0]["M"].lower()
+        assert any(diagnostic in message for diagnostic in diagnostics), (sql, errors)
+        assert query(f"SELECT {expression} FROM business.items WHERE id=0") == [[None]], sql
+
+    query("PREPARE parsed_date(text) AS SELECT $1::DATE FROM business.items WHERE id=1")
+    try:
+        for argument, expected in (("'2000-02-29'", "2000-02-29"), ("NULL", None)):
+            sql = f"EXECUTE parsed_date({argument})"
+            rows, errors, description, _ = client.query(sql)
+            assert not errors and rows == [[expected]] and description, (sql, rows, errors)
+            field = description.index(b'\0', 2) + 1
+            assert struct.unpack_from("!I", description, field + 6)[0] == 1082, description
+        rows, errors, _, _ = client.query("EXECUTE parsed_date('2100-02-29')")
+        assert not rows and errors, (rows, errors)
+        assert query("EXECUTE parsed_date('2100-03-01')") == [["2100-03-01"]]
+    finally:
+        query("DEALLOCATE parsed_date")
+
     derived_sum = (
         "SELECT s.total FROM (SELECT sum(amount) AS total FROM business.orders) s "
         "ORDER BY s.total"

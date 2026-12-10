@@ -108,6 +108,11 @@ def exercise_integer(query, location):
     assert Counter(map(tuple, query('SELECT part_key, v FROM dates.integers'))) == Counter({
         ('-2147483648', '1'): 2, ('2147483647', '2'): 1, (None, None): 1,
     })
+    query("CREATE TABLE dates.single_spec (part_key INTEGER, v BIGINT) "
+          "WITH (lemo_partition_spec = 'identity(part_key)')")
+    query('INSERT INTO dates.single_spec SELECT 7::INTEGER, user_id FROM business.input WHERE user_id=1')
+    assert check_identity_files(location, 'single_spec', 'part_key', 'int', int) == Counter({7: 1})
+    assert query('SELECT part_key,v FROM dates.single_spec') == [['7', '1']]
 
 TEXT_PREFIX = '共同前缀' * 100
 TEXT_KEYS = (TEXT_PREFIX + 'a', TEXT_PREFIX + 'b')

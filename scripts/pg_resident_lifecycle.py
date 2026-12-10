@@ -14,6 +14,8 @@ import signal
 import struct
 import sys
 import time
+import xml.etree.ElementTree as ET
+import yaml
 from test_pg_custom_scan import Client, packet
 from test_worker_resources import rpc
 
@@ -39,6 +41,101 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     def engine_stats():
         return {key:int(value) for key,value in (item.split('=') for item in query('SELECT pg_catalog.lemo_execution_stats()')[0][0].split())}
     assert engine_stats()['backend_pid']==client.key[0]
+    setting = 'SHOW lemo.query_partitions'
+    initial_partitions = query(setting)
+    peer = Client(sockets/'.s.PGSQL.55439')
+    try:
+        query('SET SESSION lemo.query_partitions=6')
+        rows, errors, _, _ = peer.query(setting)
+        assert not errors and rows == initial_partitions, (rows, errors)
+        _, errors, _, _ = peer.query('SET SESSION lemo.query_partitions=7')
+        assert not errors, errors
+        rows, errors, _, _ = peer.query(setting)
+        assert not errors and rows == [['7']], (rows, errors)
+        query('PREPARE session_lookup AS SELECT user_id FROM business.orders WHERE user_id=1')
+        rows, errors, _, _ = peer.query('EXECUTE session_lookup')
+        assert not rows and [error['C'] for error in errors] == ['26000'], (rows, errors)
+        _, errors, _, _ = peer.query(
+            'PREPARE session_lookup AS SELECT user_id FROM business.orders WHERE user_id=2'
+        )
+        assert not errors, errors
+        assert query('EXECUTE session_lookup') == [['1']]
+        rows, errors, _, _ = peer.query('EXECUTE session_lookup')
+        assert not errors and rows == [['2']], (rows, errors)
+        query('DEALLOCATE session_lookup')
+        failed('EXECUTE session_lookup', '26000')
+        rows, errors, _, _ = peer.query('EXECUTE session_lookup')
+        assert not errors and rows == [['2']], (rows, errors)
+        assert query(setting) == [['6']]
+        query('RESET lemo.query_partitions')
+        assert query(setting) == initial_partitions
+        rows, errors, _, _ = peer.query(setting)
+        assert not errors and rows == [['7']], (rows, errors)
+        rows, errors, _, _ = peer.query('DISCARD PLANS')
+        assert not rows and not errors, (rows, errors)
+        rows, errors, _, _ = peer.query('EXECUTE session_lookup')
+        assert not errors and rows == [['2']], (rows, errors)
+        rows, errors, _, _ = peer.query(setting)
+        assert not errors and rows == [['7']], (rows, errors)
+        batch_setting = 'SHOW lemo.query_result_batch_rows'
+        initial_batch_rows, errors, _, _ = peer.query(batch_setting)
+        assert not errors, errors
+        batch_rows = '1' if initial_batch_rows != [['1']] else '2'
+        _, errors, _, _ = peer.query(f'SET lemo.query_result_batch_rows={batch_rows}')
+        assert not errors, errors
+        rows, errors, _, _ = peer.query(batch_setting)
+        assert not errors and rows == [[batch_rows]], (rows, errors)
+        rows, errors, _, _ = peer.query('RESET ALL')
+        assert not rows and not errors, (rows, errors)
+        for show, initial in ((setting, initial_partitions), (batch_setting, initial_batch_rows)):
+            rows, errors, _, _ = peer.query(show)
+            assert not errors and rows == initial, (show, rows, errors)
+        rows, errors, _, _ = peer.query('EXECUTE session_lookup')
+        assert not errors and rows == [['2']], (rows, errors)
+        _, errors, _, _ = peer.query('SET lemo.query_partitions=7')
+        assert not errors, errors
+        rows, errors, _, _ = peer.query('DISCARD ALL')
+        assert not rows and not errors, (rows, errors)
+        rows, errors, _, _ = peer.query('EXECUTE session_lookup')
+        assert not rows and [error['C'] for error in errors] == ['26000'], (rows, errors)
+        rows, errors, _, _ = peer.query(setting)
+        assert not errors and rows == initial_partitions, (rows, errors)
+        rows, errors, _, _ = peer.query('SELECT user_id FROM business.orders WHERE user_id=2')
+        assert not errors and rows == [['2']], (rows, errors)
+    finally:
+        peer.close()
+        query('RESET lemo.query_partitions')
+    empty_registry()
+    for parameter, minimum, maximum in (
+        ('lemo.query_partitions', 1, 10000),
+        ('lemo.query_result_batch_rows', 1, 1024),
+        ('lemo.query_result_batch_bytes', 256, 1048576),
+    ):
+        show = f'SHOW {parameter}'
+        initial = query(show)
+        try:
+            for value in (minimum, maximum):
+                query(f'SET {parameter}={value}')
+                assert query(show) == [[str(value)]], (parameter, value)
+            for value in (minimum - 1, maximum + 1):
+                failed(f'SET {parameter}={value}', '22023')
+                assert query(show) == [[str(maximum)]], (parameter, value)
+        finally:
+            query(f'RESET {parameter}')
+        assert query(show) == initial, parameter
+    write_operation_setting = 'lemo.query_write_operation_id'
+    show_write_operation = f'SHOW {write_operation_setting}'
+    initial_operation = query(show_write_operation)
+    operation = '0123456789abcdef0123456789abcdef'
+    query(f'SET {write_operation_setting}={literal(operation)}')
+    try:
+        assert query(show_write_operation) == [[operation]]
+        for invalid in ('', operation[:-1], operation + '0', operation.upper(), operation[:-1] + 'g'):
+            failed(f'SET {write_operation_setting}={literal(invalid)}', '22023')
+            assert query(show_write_operation) == [[operation]], invalid
+    finally:
+        query(f'RESET {write_operation_setting}')
+    assert query(show_write_operation) == initial_operation
     # Statement and Portal descriptions must expose the same converted
     # OID and decimal typmod, before either path schedules a Task.
     def description_fields(data):
@@ -115,13 +212,34 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         assert query('SELECT 1')==[['1']]
     query('DROP FUNCTION pg_catalog.lemo_parameter_probe(integer)')
     query('DROP FUNCTION pg_catalog.lemo_portal_probe(text,boolean)')
+    starts_before_copy = engine_stats()['portal_starts']
+    for statement in (
+        'COPY business.orders TO STDOUT',
+        'COPY (SELECT user_id FROM business.orders) TO STDOUT',
+        'COPY business.orders FROM STDIN',
+    ):
+        failed(statement, '0A000')
+        assert engine_stats()['portal_starts'] == starts_before_copy, statement
+    assert query('SELECT COUNT(*) FROM business.orders') == [['1000']]
     assert query('SELECT SUM(amount) AS total FROM business.orders')==[[str(db.execute('SELECT SUM(amount) FROM read_parquet('+literal(file)+')').fetchone()[0])]]
     assert query('BEGIN READ ONLY; SELECT COUNT(*) FROM business.orders; SELECT COUNT(*) FROM business.orders; COMMIT')==[['1000'],['1000']]
     assert len(query('SELECT user_id,amount FROM business.orders'))==1000
     assert query('SELECT COUNT(*) AS n FROM business.orders')==[['1000']]
     assert query('SELECT user_id, SUM(amount) AS total FROM business.orders GROUP BY user_id HAVING COUNT(*)>0')
     assert len(query('SELECT l.user_id AS a,r.user_id AS b FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id'))==1000
-    assert query("SELECT pg_catalog.lemo_compile('SELECT SUM(amount) AS total FROM business.orders')")[0][0].startswith('LEMO_NATIVE_QUERY ')
+    compile_sql = 'SELECT pg_catalog.lemo_compile'
+    assert query(f'{compile_sql}(NULL::text) IS NULL') == [['t']]
+    for sql, state in (
+        ('', '0A000'),
+        ('SELECT 1', '0A000'),
+        ('SELECT user_id FROM business.orders; SELECT user_id FROM business.orders', '0A000'),
+        ('SHOW lemo.query_partitions', '0A000'),
+        ('SELECT (', '42601'),
+        ('SELECT missing_column FROM business.orders', '42703'),
+    ):
+        failed(f'{compile_sql}({literal(sql)})', state)
+    plan = query(f'{compile_sql}({literal("SELECT user_id FROM business.orders")})')
+    assert len(plan) == 1 and plan[0][0].startswith('LEMO_NATIVE_QUERY '), plan
     assert query('EXPLAIN SELECT SUM(amount) AS total FROM business.orders')
     assert run([install/'bin/psql','-XAt','-h',sockets,'-p','55439','-d','postgres','-c','SELECT COUNT(*) FROM business.orders']).strip()=='1000'
     libraries=list((install/'lib').glob('libpq.dylib'))+list((install/'lib').glob('libpq.so'))
@@ -178,10 +296,106 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     failed('SELECT public.local_function()','0A000');query('DROP FUNCTION public.local_function()')
     query('CREATE VIEW public.local_view AS SELECT 1 AS n')
     failed('SELECT n FROM (SELECT n FROM public.local_view) nested','0A000');query('DROP VIEW public.local_view')
+    query('CREATE VIEW public.basic_orders_view (order_key) AS '
+          'SELECT user_id FROM business.orders WHERE user_id=1')
+    try:
+        assert query('SELECT order_key FROM public.basic_orders_view') == [['1']]
+        query('CREATE OR REPLACE VIEW public.basic_orders_view (order_key) AS '
+              'SELECT user_id FROM business.orders WHERE user_id=2')
+        assert query('SELECT order_key FROM public.basic_orders_view') == [['2']]
+    finally:
+        query('DROP VIEW public.basic_orders_view')
+    failed('SELECT order_key FROM public.basic_orders_view', '42P01')
     empty_registry()
     query('BEGIN');failed('SELECT user_id FROM business.orders','25006');query('ROLLBACK')
     query('BEGIN READ ONLY');assert query('SELECT COUNT(*) FROM business.orders')==[['1000']];query('COMMIT')
     query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');failed('SELECT COUNT(*) FROM business.orders','0A000');query('ROLLBACK')
+    count_orders = 'SELECT COUNT(*) FROM business.orders'
+    query('BEGIN')
+    query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY')
+    assert query('SHOW transaction_isolation') == [['read committed']]
+    assert query('SHOW transaction_read_only') == [['on']]
+    assert query(count_orders) == [['1000']]
+    query('COMMIT')
+    initial_read_only = query('SHOW transaction_read_only')
+    for finish in ('END WORK', 'ABORT WORK'):
+        query('START TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY')
+        assert query('SHOW transaction_read_only') == [['on']], finish
+        assert query(count_orders) == [['1000']], finish
+        query(finish)
+        assert query('SHOW transaction_read_only') == initial_read_only, finish
+        empty_registry()
+    query('START TRANSACTION READ WRITE')
+    try:
+        assert query('SHOW transaction_read_only') == [['off']]
+        failed(count_orders, '25006')
+    finally:
+        query('ABORT')
+    assert query(count_orders) == [['1000']]
+    initial_default = query('SHOW default_transaction_read_only')
+    query('SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY')
+    try:
+        assert query('SHOW default_transaction_read_only') == [['on']]
+        for begin, read_only in (('BEGIN', 'on'), ('BEGIN READ WRITE', 'off'), ('BEGIN', 'on')):
+            query(begin)
+            try:
+                assert query('SHOW transaction_read_only') == [[read_only]], begin
+                if read_only == 'on':
+                    assert query(count_orders) == [['1000']], begin
+                else:
+                    failed(count_orders, '25006')
+            finally:
+                query('ROLLBACK')
+    finally:
+        query('RESET default_transaction_read_only')
+    assert query('SHOW default_transaction_read_only') == initial_default
+    assert query(count_orders) == [['1000']]
+    for level in ('READ UNCOMMITTED', 'SERIALIZABLE'):
+        query(f'BEGIN ISOLATION LEVEL {level} READ ONLY')
+        try:
+            assert query('SHOW transaction_isolation') == [[level.lower()]]
+            failed(count_orders, '0A000')
+        finally:
+            query('ROLLBACK')
+        assert query(count_orders) == [['1000']]
+    query('BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY')
+    for statement in ('COMMIT AND CHAIN', 'ROLLBACK AND CHAIN'):
+        assert query(count_orders) == [['1000']]
+        query(statement)
+        assert query('SHOW transaction_read_only') == [['on']]
+        assert query('SHOW transaction_isolation') == [['read committed']]
+    assert query(count_orders) == [['1000']]
+    query('ROLLBACK')
+    empty_registry()
+    for statement in ('COMMIT AND NO CHAIN', 'ROLLBACK AND NO CHAIN'):
+        query('BEGIN READ ONLY')
+        assert query(count_orders) == [['1000']], statement
+        query(statement)
+        assert query('SHOW transaction_read_only') == initial_read_only, statement
+        failed('SAVEPOINT ended_transaction', '25P01')
+        assert query(count_orders) == [['1000']], statement
+        empty_registry()
+    query('BEGIN READ ONLY')
+    try:
+        query('SAVEPOINT outer_point')
+        query('SAVEPOINT released_point')
+        query('RELEASE released_point')
+        for statement in ('RELEASE SAVEPOINT released_point', 'ROLLBACK TO released_point'):
+            failed(statement, '3B001')
+            query('ROLLBACK TO outer_point')
+            assert query(count_orders) == [['1000']], statement
+        query('RELEASE SAVEPOINT outer_point')
+    finally:
+        query('ROLLBACK')
+    empty_registry()
+    query('BEGIN READ ONLY')
+    try:
+        failed("PREPARE TRANSACTION 'lemo_basic_twophase'", '0A000')
+    finally:
+        query('ROLLBACK')
+    for statement in ('COMMIT PREPARED', 'ROLLBACK PREPARED'):
+        failed(f"{statement} 'lemo_basic_twophase'", '0A000')
+        assert query(count_orders) == [['1000']]
     from test_pg_parameters import check_parameters
     parameter_path=check_parameters(client,query,failed,engine_stats,empty_registry,native=True)
     (root/'parameter-path.json').write_text(json.dumps(parameter_path,indent=2)+'\n')
@@ -236,6 +450,50 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         result=pq.PQexec(reader,b'SELECT COUNT(*) FROM business.orders')
         try:assert pq.PQresultStatus(result)==2 and pq.PQgetvalue(result,0,0)==b'1000'
         finally:pq.PQclear(result)
+        original_role = query('SELECT current_user')
+        query('BEGIN READ ONLY; SET LOCAL ROLE lemo_reader')
+        assert query('SELECT current_user') == [['lemo_reader']]
+        assert query(count_orders) == [['1000']]
+        query('COMMIT')
+        assert query('SELECT current_user') == original_role
+        query('REVOKE SELECT ON business.orders FROM lemo_reader')
+        query('BEGIN READ ONLY; SET LOCAL ROLE lemo_reader')
+        try:
+            assert query('SELECT current_user') == [['lemo_reader']]
+            failed(count_orders, '42501')
+        finally:
+            query('ROLLBACK')
+        assert query('SELECT current_user') == original_role
+        assert query(count_orders) == [['1000']]
+        result = pq.PQexec(reader, b'SELECT COUNT(*) FROM business.orders')
+        try:
+            assert pq.PQresultStatus(result) == 7
+            assert pq.PQresultErrorField(result, ord('C')) == b'42501'
+        finally:
+            pq.PQclear(result)
+        query('GRANT SELECT (user_id) ON business.orders TO lemo_reader')
+        allowed_sql = b'SELECT user_id FROM business.orders WHERE user_id=1'
+        result = pq.PQexec(reader, allowed_sql)
+        try:
+            assert pq.PQresultStatus(result) == 2 and pq.PQgetvalue(result, 0, 0) == b'1'
+        finally:
+            pq.PQclear(result)
+        for denied_sql in (
+            b'SELECT amount FROM business.orders WHERE user_id=1',
+            b'SELECT user_id FROM business.orders WHERE amount=1',
+        ):
+            result = pq.PQexec(reader, denied_sql)
+            try:
+                assert pq.PQresultStatus(result) == 7, denied_sql
+                assert pq.PQresultErrorField(result, ord('C')) == b'42501', denied_sql
+            finally:
+                pq.PQclear(result)
+        query('REVOKE SELECT (user_id) ON business.orders FROM lemo_reader')
+        result = pq.PQexec(reader, allowed_sql)
+        try:
+            assert pq.PQresultStatus(result) == 7 and pq.PQresultErrorField(result, ord('C')) == b'42501'
+        finally:
+            pq.PQclear(result)
     finally:pq.PQfinish(reader)
     empty_registry()
     session_root=next((root/'master').glob('session-*'));before_dispatch=(root/'master'/'logs'/'scheduling.log').read_bytes()
@@ -243,11 +501,106 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     empty_registry();assert (root/'master'/'logs'/'scheduling.log').read_bytes()==before_dispatch
     analyzed=query('EXPLAIN ANALYZE SELECT COUNT(*) FROM business.orders')
     assert any('Lemo Portal' in row[0] for row in analyzed) and any('Actual Rows' in row[0] for row in analyzed)
+    body = 'SELECT user_id FROM business.orders WHERE user_id<2'
+    before = engine_stats()
+    plan = json.loads(query('EXPLAIN (FORMAT JSON) ' + body)[0][0])[0]
+    assert plan['Planning Path'] == 'native' and 'Distributed Plan' in plan, plan
+    yaml_plan = yaml.safe_load(query('EXPLAIN (FORMAT YAML) ' + body)[0][0])[0]
+    assert yaml_plan['Planning Path'] == 'native', yaml_plan
+    assert 'planning_path native' in yaml_plan['Distributed Plan'], yaml_plan
+    xml_plan = ET.fromstring(query('EXPLAIN (FORMAT XML) ' + body)[0][0])
+    fields = {element.tag.rsplit('}', 1)[-1]: element.text for element in xml_plan.iter()}
+    assert fields['Planning-Path'] == 'native', fields
+    assert 'planning_path native' in fields['Distributed-Plan'], fields
+    assert 'Actual Rows' not in yaml_plan and 'Actual-Rows' not in fields, (yaml_plan, fields)
+    assert 'Actual Rows' not in plan and engine_stats()['portal_starts'] == before['portal_starts'], plan
+    preview = json.loads(query('EXPLAIN (ANALYZE FALSE, COSTS FALSE, FORMAT JSON) ' + body)[0][0])[0]
+    assert preview['Planning Path'] == 'native' and 'Actual Rows' not in preview, preview
+    assert engine_stats()['portal_starts'] == before['portal_starts'], preview
+    for bound, expected_rows in ((2, 2), (0, 0)):
+        before = engine_stats()
+        sql = ('EXPLAIN (ANALYZE, FORMAT JSON) SELECT user_id FROM business.orders '
+               f'WHERE user_id<{bound}')
+        plan = json.loads(query(sql)[0][0])[0]
+        assert plan['Planning Path'] == 'native' and plan['Actual Rows'] == expected_rows, (sql, plan)
+        assert engine_stats()['portal_starts'] == before['portal_starts'] + 1, (sql, plan)
+        empty_registry()
+    before = engine_stats()
+    analyzed_yaml = yaml.safe_load(query('EXPLAIN (ANALYZE TRUE, FORMAT YAML) ' + body)[0][0])[0]
+    assert analyzed_yaml['Planning Path'] == 'native' and analyzed_yaml['Actual Rows'] == 2, analyzed_yaml
+    assert engine_stats()['portal_starts'] == before['portal_starts'] + 1
+    empty_registry()
+    before = engine_stats()
+    analyzed_xml = ET.fromstring(query('EXPLAIN (ANALYZE TRUE, FORMAT XML) ' + body)[0][0])
+    fields = {element.tag.rsplit('}', 1)[-1]: element.text for element in analyzed_xml.iter()}
+    assert fields['Planning-Path'] == 'native' and fields['Actual-Rows'] == '2', fields
+    assert engine_stats()['portal_starts'] == before['portal_starts'] + 1
+    empty_registry()
     query('BEGIN READ ONLY; DECLARE forward_cursor NO SCROLL CURSOR FOR SELECT id FROM business.items')
     assert len(query('FETCH FORWARD 2 FROM forward_cursor'))==2
     assert len(query('FETCH FORWARD ALL FROM forward_cursor'))==21
     query('SAVEPOINT negative_fetch');failed('FETCH FORWARD -1 FROM forward_cursor','0A000');query('ROLLBACK TO SAVEPOINT negative_fetch')
     query('CLOSE forward_cursor; COMMIT');empty_registry()
+    query('BEGIN READ ONLY')
+    cursor_body = 'CURSOR FOR SELECT user_id FROM business.orders WHERE user_id<3 ORDER BY user_id'
+    query(f'DECLARE basic_cursor {cursor_body}')
+    query(f'DECLARE unopened_cursor {cursor_body}')
+    assert query('FETCH FORWARD 0 FROM basic_cursor') == []
+    assert query('FETCH NEXT FROM basic_cursor') == [['0']]
+    assert query('FETCH ALL FROM basic_cursor') == [['1'], ['2']]
+    assert query('FETCH NEXT FROM basic_cursor') == []
+    query('CLOSE ALL')
+    for cursor in ('basic_cursor', 'unopened_cursor'):
+        query('SAVEPOINT closed_cursor')
+        failed(f'FETCH NEXT FROM {cursor}', '34000')
+        query('ROLLBACK TO SAVEPOINT closed_cursor')
+        query('RELEASE SAVEPOINT closed_cursor')
+    query('COMMIT')
+    empty_registry()
+    query('BEGIN READ ONLY')
+    query(f'DECLARE moving_cursor NO SCROLL {cursor_body}')
+    assert query('MOVE FORWARD 0 FROM moving_cursor') == []
+    assert query('FETCH NEXT FROM moving_cursor') == [['0']]
+    assert query('MOVE FORWARD 1 FROM moving_cursor') == []
+    assert query('FETCH NEXT FROM moving_cursor') == [['2']]
+    assert query('FETCH NEXT FROM moving_cursor') == []
+    query(f'DECLARE move_all_cursor NO SCROLL {cursor_body}')
+    assert query('MOVE FORWARD ALL FROM move_all_cursor') == []
+    assert query('FETCH NEXT FROM move_all_cursor') == []
+    query('DECLARE empty_cursor NO SCROLL CURSOR FOR SELECT user_id FROM business.orders WHERE false')
+    assert query('FETCH ALL FROM empty_cursor') == []
+    assert query('FETCH NEXT FROM empty_cursor') == []
+    query('COMMIT')
+    failed('FETCH NEXT FROM moving_cursor', '34000')
+    cursor_select = 'SELECT user_id FROM business.orders WHERE user_id<3 ORDER BY user_id'
+    for declaration in (
+        f'DECLARE rejected_cursor SCROLL CURSOR FOR {cursor_select}',
+        f'DECLARE rejected_cursor CURSOR WITH HOLD FOR {cursor_select}',
+    ):
+        query('BEGIN READ ONLY')
+        try:
+            failed(declaration, '0A000')
+        finally:
+            query('ROLLBACK')
+        failed('FETCH NEXT FROM rejected_cursor', '34000')
+    query('BEGIN READ ONLY')
+    query(f'DECLARE backward_cursor NO SCROLL {cursor_body}')
+    try:
+        failed('FETCH BACKWARD 1 FROM backward_cursor', '0A000')
+    finally:
+        query('ROLLBACK')
+    empty_registry()
+    for finish in ('CLOSE partial_cursor', 'COMMIT', 'ROLLBACK'):
+        query('BEGIN READ ONLY')
+        query('DECLARE partial_cursor NO SCROLL CURSOR FOR '
+              'SELECT user_id FROM business.orders WHERE user_id<10 ORDER BY user_id')
+        assert query('FETCH NEXT FROM partial_cursor') == [['0']], finish
+        query(finish)
+        if finish.startswith('CLOSE '):
+            query('COMMIT')
+        empty_registry()
+        failed('FETCH NEXT FROM partial_cursor', '34000')
+        assert query('SELECT user_id FROM business.orders WHERE user_id=1') == [['1']]
     path=engine_stats();assert path['portal_starts']>0 and path['portal_runs']>0
     assert path['executor_entries']==0 and path['custom_scan_plans']==0,path
     (root/'execution-path.json').write_text(json.dumps(path,indent=2)+'\n')

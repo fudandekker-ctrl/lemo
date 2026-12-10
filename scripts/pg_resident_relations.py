@@ -5,7 +5,651 @@ from pathlib import Path
 import json
 from pg_resident_comparison import equal_cell
 
+def check_basic_relations(query):
+    boolean_rows = "SELECT id FROM (VALUES (1,TRUE),(2,FALSE),(3,NULL)) v(id,keep)"
+    for predicate, expected in (
+        ("keep", [["1"]]),
+        ("NOT keep", [["2"]]),
+        ("keep IS TRUE", [["1"]]),
+        ("keep IS FALSE", [["2"]]),
+        ("keep IS UNKNOWN", [["3"]]),
+        ("keep IS NOT TRUE", [["2"], ["3"]]),
+        ("keep IS NOT FALSE", [["1"], ["3"]]),
+        ("keep IS NOT UNKNOWN", [["1"], ["2"]]),
+        ("keep IS NULL", [["3"]]),
+        ("keep IS NOT NULL", [["1"], ["2"]]),
+    ):
+        sql = f"{boolean_rows} WHERE {predicate} ORDER BY id"
+        actual = query(sql)
+        assert actual == expected, (sql, actual, expected)
+
+    pairs = (
+        "SELECT id FROM (VALUES (1,TRUE,TRUE),(2,TRUE,FALSE),(3,TRUE,NULL),"
+        "(4,FALSE,TRUE),(5,FALSE,FALSE),(6,FALSE,NULL),"
+        "(7,NULL,TRUE),(8,NULL,FALSE),(9,NULL,NULL)) v(id,a,b)"
+    )
+    for predicate, retained in (
+        ("a AND b", [1]),
+        ("NOT (a AND b)", [2, 4, 5, 6, 8]),
+        ("a OR b", [1, 2, 3, 4, 7]),
+        ("NOT (a OR b)", [5]),
+    ):
+        sql = f"{pairs} WHERE {predicate} ORDER BY id"
+        actual = query(sql)
+        assert actual == [[str(key)] for key in retained], (sql, actual, retained)
+
+    range_rows = "SELECT id FROM (VALUES (1,0),(2,1),(3,2),(4,3),(5,4),(6,NULL)) v(id,x)"
+    for predicate, expected in (
+        ("x = 2", [["3"]]),
+        ("x <> 2", [["1"], ["2"], ["4"], ["5"]]),
+        ("x < 2", [["1"], ["2"]]),
+        ("x <= 2", [["1"], ["2"], ["3"]]),
+        ("x > 2", [["4"], ["5"]]),
+        ("x >= 2", [["3"], ["4"], ["5"]]),
+        ("x BETWEEN 1 AND 3", [["2"], ["3"], ["4"]]),
+        ("x NOT BETWEEN 1 AND 3", [["1"], ["5"]]),
+        ("x BETWEEN ASYMMETRIC 3 AND 1", []),
+        ("x BETWEEN SYMMETRIC 3 AND 1", [["2"], ["3"], ["4"]]),
+        ("x NOT BETWEEN SYMMETRIC 3 AND 1", [["1"], ["5"]]),
+        ("x IN (1,3)", [["2"], ["4"]]),
+        ("x NOT IN (1,3)", [["1"], ["3"], ["5"]]),
+        ("x IN (1,1,NULL)", [["2"]]),
+        ("x NOT IN (1,1,NULL)", []),
+        ("x IN (NULL::INTEGER)", []),
+        ("x NOT IN (NULL::INTEGER)", []),
+        ("x = ANY (ARRAY[1,3]::INTEGER[])", [["2"], ["4"]]),
+        ("x <> ALL (ARRAY[1,3]::INTEGER[])", [["1"], ["3"], ["5"]]),
+        ("x = ANY (ARRAY[1,NULL]::INTEGER[])", [["2"]]),
+        ("x <> ALL (ARRAY[1,NULL]::INTEGER[])", []),
+        ("x = ANY (ARRAY[]::INTEGER[])", []),
+        ("x <> ALL (ARRAY[]::INTEGER[])", [["1"], ["2"], ["3"], ["4"], ["5"], ["6"]]),
+    ):
+        sql = f"{range_rows} WHERE {predicate} ORDER BY id"
+        actual = query(sql)
+        assert actual == expected, (sql, actual, expected)
+
+    text_rows = "SELECT id FROM (VALUES (1,'你a'),(2,'你好'),(3,'你%'),(4,'你'),(5,NULL)) v(id,label)"
+    for predicate, expected in (
+        ("label LIKE '你_'", [["1"], ["2"], ["3"]]),
+        ("label NOT LIKE '你_'", [["4"]]),
+        ("label LIKE '你!%' ESCAPE '!'", [["3"]]),
+        ("label NOT LIKE '你!%' ESCAPE '!'", [["1"], ["2"], ["4"]]),
+    ):
+        sql = f"{text_rows} WHERE {predicate} ORDER BY id"
+        actual = query(sql)
+        assert actual == expected, (sql, actual, expected)
+
+    cases = [
+        (
+            "where_distinct_from",
+            "SELECT id FROM (VALUES (1,1,1),(2,1,2),(3,NULL,1),(4,1,NULL),(5,NULL,NULL)) v(id,a,b) "
+            "WHERE a IS DISTINCT FROM b ORDER BY id",
+            [["2"], ["3"], ["4"]],
+        ),
+        (
+            "where_not_distinct_from",
+            "SELECT id FROM (VALUES (1,1,1),(2,1,2),(3,NULL,1),(4,1,NULL),(5,NULL,NULL)) v(id,a,b) "
+            "WHERE a IS NOT DISTINCT FROM b ORDER BY id",
+            [["1"], ["5"]],
+        ),
+        ("sort_ascending", "SELECT user_id FROM orders WHERE user_id<3 ORDER BY user_id ASC", [["0"], ["1"], ["2"]]),
+        ("sort_descending", "SELECT user_id FROM orders WHERE user_id<3 ORDER BY user_id DESC", [["2"], ["1"], ["0"]]),
+        ("nulls_default_ascending", "SELECT amount FROM orders WHERE user_id<3 ORDER BY amount", [["1"], ["2"], [None]]),
+        ("nulls_default_descending", "SELECT amount FROM orders WHERE user_id<3 ORDER BY amount DESC", [[None], ["2"], ["1"]]),
+        ("nulls_first_ascending", "SELECT amount FROM orders WHERE user_id<3 ORDER BY amount ASC NULLS FIRST", [[None], ["1"], ["2"]]),
+        ("nulls_last_ascending", "SELECT amount FROM orders WHERE user_id<3 ORDER BY amount ASC NULLS LAST", [["1"], ["2"], [None]]),
+        ("nulls_first_descending", "SELECT amount FROM orders WHERE user_id<3 ORDER BY amount DESC NULLS FIRST", [[None], ["2"], ["1"]]),
+        ("nulls_last_descending", "SELECT amount FROM orders WHERE user_id<3 ORDER BY amount DESC NULLS LAST", [["2"], ["1"], [None]]),
+        ("sort_by_alias", "SELECT user_id AS \"Key\" FROM orders WHERE user_id<3 ORDER BY \"Key\" DESC", [["2"], ["1"], ["0"]]),
+        ("sort_by_ordinal", "SELECT user_id,amount FROM orders WHERE user_id<3 ORDER BY 2 DESC NULLS LAST", [["2", "2"], ["1", "1"], ["0", None]]),
+        ("sort_by_hidden_key", "SELECT amount FROM orders WHERE user_id<3 ORDER BY user_id DESC", [["2"], ["1"], [None]]),
+        ("sort_by_output_name", "SELECT 2-user_id AS user_id,amount FROM orders WHERE user_id<3 ORDER BY user_id", [["0", "2"], ["1", "1"], ["2", None]]),
+        ("sort_by_expression", "SELECT user_id FROM orders WHERE user_id<3 ORDER BY 2-user_id", [["2"], ["1"], ["0"]]),
+        (
+            "sort_mixed_directions",
+            "SELECT a,b FROM (VALUES (1,2),(2,1),(1,NULL::INTEGER),(2,3),(1,1)) v(a,b) "
+            "ORDER BY a ASC,b DESC NULLS LAST",
+            [["1", "2"], ["1", "1"], ["1", None], ["2", "3"], ["2", "1"]],
+        ),
+        (
+            "sort_secondary_nulls_first",
+            "SELECT a,b FROM (VALUES (1,2),(2,1),(1,NULL::INTEGER),(2,3),(1,1)) v(a,b) "
+            "ORDER BY a DESC,b ASC NULLS FIRST",
+            [["2", "1"], ["2", "3"], ["1", None], ["1", "1"], ["1", "2"]],
+        ),
+        ("sort_text_c", "SELECT x FROM (VALUES ('a'::TEXT),('Z'),('你好')) AS v(x) ORDER BY x", [["Z"], ["a"], ["你好"]]),
+        ("limit", "SELECT user_id FROM orders ORDER BY user_id LIMIT 2", [["0"], ["1"]]),
+        ("limit_zero", "SELECT user_id FROM orders ORDER BY user_id LIMIT 0", []),
+        ("limit_above_cardinality", "SELECT user_id FROM orders WHERE user_id<3 ORDER BY user_id LIMIT 4", [["0"], ["1"], ["2"]]),
+        ("limit_all", "SELECT user_id FROM orders WHERE user_id<3 ORDER BY user_id LIMIT ALL", [["0"], ["1"], ["2"]]),
+        ("limit_null", "SELECT user_id FROM orders WHERE user_id<3 ORDER BY user_id LIMIT NULL", [["0"], ["1"], ["2"]]),
+        ("offset", "SELECT user_id FROM orders WHERE user_id<3 ORDER BY user_id OFFSET 1", [["1"], ["2"]]),
+        ("offset_zero", "SELECT user_id FROM orders WHERE user_id<3 ORDER BY user_id OFFSET 0", [["0"], ["1"], ["2"]]),
+        ("offset_null", "SELECT user_id FROM orders WHERE user_id<3 ORDER BY user_id OFFSET NULL", [["0"], ["1"], ["2"]]),
+        ("offset_at_end", "SELECT user_id FROM orders WHERE user_id<3 ORDER BY user_id OFFSET 3 ROWS", []),
+        ("offset_past_end", "SELECT user_id FROM orders WHERE user_id<3 ORDER BY user_id OFFSET 4 ROWS", []),
+        ("offset_fetch_next", "SELECT user_id FROM orders WHERE user_id<3 ORDER BY user_id OFFSET 1 ROWS FETCH NEXT 1 ROW ONLY", [["1"]]),
+        ("fetch_zero", "SELECT user_id FROM orders WHERE user_id<3 ORDER BY user_id FETCH FIRST 0 ROWS ONLY", []),
+        ("fetch_first", "SELECT user_id FROM orders ORDER BY user_id FETCH FIRST ROW ONLY", [["0"]]),
+        ("fetch_next_default_count", "SELECT user_id FROM orders WHERE user_id<3 ORDER BY user_id FETCH NEXT ROW ONLY", [["0"]]),
+        ("fetch_first_multiple", "SELECT user_id FROM orders WHERE user_id<3 ORDER BY user_id FETCH FIRST 2 ROWS ONLY", [["0"], ["1"]]),
+        ("fetch_with_ties", "SELECT amount FROM orders WHERE user_id<16 ORDER BY amount NULLS FIRST FETCH FIRST ROW WITH TIES", [[None], [None], [None]]),
+        ("fetch_with_ties_after_offset", "SELECT amount FROM orders WHERE user_id<16 ORDER BY amount NULLS FIRST OFFSET 1 ROW FETCH NEXT 1 ROW WITH TIES", [[None], [None]]),
+        ("distinct", "SELECT DISTINCT x FROM (VALUES (1),(1),(2)) v(x) ORDER BY x", [["1"], ["2"]]),
+        (
+            "distinct_null",
+            "SELECT DISTINCT x FROM (VALUES (1),(1),(NULL::INTEGER),(NULL)) v(x) ORDER BY x NULLS LAST",
+            [["1"], [None]],
+        ),
+        (
+            "select_all",
+            "SELECT ALL x FROM (VALUES (1),(1),(NULL::INTEGER),(NULL)) v(x) ORDER BY x NULLS LAST",
+            [["1"], ["1"], [None], [None]],
+        ),
+        ("distinct_on", "SELECT DISTINCT ON (label) label,id FROM business.items WHERE id<3 ORDER BY label NULLS FIRST,id DESC", [[None, "0"], ["你好", "2"]]),
+        (
+            "distinct_on_two_keys",
+            "SELECT DISTINCT ON (a,b) a,b,payload "
+            "FROM (VALUES (1,10,1),(1,10,2),(1,20,3),(2,10,4),"
+            "(1,NULL::INTEGER,5),(1,NULL,6)) v(a,b,payload) "
+            "ORDER BY a,b NULLS LAST,payload DESC",
+            [["1", "10", "2"], ["1", "20", "3"], ["1", None, "6"], ["2", "10", "4"]],
+        ),
+        ("select_star", "SELECT * FROM (VALUES (1,2)) v(a,b)", [["1", "2"]]),
+        ("union", "SELECT 1 AS x UNION SELECT 1 ORDER BY x", [["1"]]),
+        ("union_all", "SELECT 1 AS x UNION ALL SELECT 1 ORDER BY x", [["1"], ["1"]]),
+        ("intersect", "SELECT x FROM (VALUES (1),(1),(2)) v(x) INTERSECT SELECT 1 ORDER BY x", [["1"]]),
+        ("intersect_all", "SELECT x FROM (VALUES (1),(1),(1)) a(x) INTERSECT ALL SELECT x FROM (VALUES (1),(1)) b(x) ORDER BY x", [["1"], ["1"]]),
+        ("except", "SELECT x FROM (VALUES (1),(1),(2)) v(x) EXCEPT SELECT 2 ORDER BY x", [["1"]]),
+        ("except_all", "SELECT x FROM (VALUES (1),(1),(2)) v(x) EXCEPT ALL SELECT 1 ORDER BY x", [["1"], ["2"]]),
+        ("set_intersect_precedence", "SELECT 1 AS x UNION SELECT 2 INTERSECT SELECT 2 ORDER BY x", [["1"], ["2"]]),
+        ("set_intersect_parenthesized", "(SELECT 1 AS x UNION SELECT 2) INTERSECT SELECT 2 ORDER BY x", [["2"]]),
+        ("set_except_left_associative", "SELECT 1 AS x UNION SELECT 2 EXCEPT SELECT 1 ORDER BY x", [["2"]]),
+        ("set_except_parenthesized", "SELECT 1 AS x UNION (SELECT 2 EXCEPT SELECT 1) ORDER BY x", [["1"], ["2"]]),
+        ("inner_join", "SELECT a.x,b.y FROM (VALUES (1),(2)) a(x) JOIN (VALUES (2),(3)) b(y) ON a.x=b.y", [["2", "2"]]),
+        ("left_join", "SELECT a.x,b.y FROM (VALUES (1),(2)) a(x) LEFT JOIN (VALUES (2)) b(y) ON a.x=b.y ORDER BY a.x", [["1", None], ["2", "2"]]),
+        ("right_join", "SELECT a.x,b.y FROM (VALUES (1)) a(x) RIGHT JOIN (VALUES (1),(2)) b(y) ON a.x=b.y ORDER BY b.y", [["1", "1"], [None, "2"]]),
+        ("full_join", "SELECT a.x,b.y FROM (VALUES (1),(2)) a(x) FULL JOIN (VALUES (2),(3)) b(y) ON a.x=b.y ORDER BY a.x NULLS LAST", [["1", None], ["2", "2"], [None, "3"]]),
+        ("cross_join", "SELECT a.x,b.y FROM (VALUES (1),(2)) a(x) CROSS JOIN (VALUES (3),(4)) b(y) ORDER BY a.x,b.y", [["1", "3"], ["1", "4"], ["2", "3"], ["2", "4"]]),
+        (
+            "comma_join",
+            "SELECT a.x,b.y FROM (VALUES (1),(2)) a(x), (VALUES (3),(4)) b(y) ORDER BY a.x,b.y",
+            [["1", "3"], ["1", "4"], ["2", "3"], ["2", "4"]],
+        ),
+        (
+            "comma_join_with_filter",
+            "SELECT a.x,b.y FROM (VALUES (1),(2)) a(x), (VALUES (2),(3)) b(y) WHERE a.x=b.y",
+            [["2", "2"]],
+        ),
+        ("derived_table", "SELECT x FROM (SELECT user_id AS x FROM orders WHERE user_id=1) v", [["1"]]),
+        ("derived_without_alias",
+         "SELECT x FROM (SELECT user_id AS x FROM orders WHERE user_id=1)", [["1"]]),
+        ("derived_full_column_aliases",
+         "SELECT v.k,v.n FROM (SELECT user_id,amount FROM orders WHERE user_id<2) AS v(k,n) ORDER BY k",
+         [["0", None], ["1", "1"]]),
+        ("derived_partial_column_aliases",
+         "SELECT v.k,v.amount FROM (SELECT user_id,amount FROM orders WHERE user_id=1) AS v(k)",
+         [["1", "1"]]),
+        ("cte", "WITH v AS (SELECT user_id FROM orders WHERE user_id=1) SELECT user_id FROM v", [["1"]]),
+        ("materialized_cte", "WITH v AS MATERIALIZED (SELECT user_id FROM orders WHERE user_id=1) SELECT user_id FROM v", [["1"]]),
+        ("inline_cte", "WITH v AS NOT MATERIALIZED (SELECT user_id FROM orders WHERE user_id=1) SELECT user_id FROM v", [["1"]]),
+        ("cte_column_aliases",
+         "WITH v(k,n) AS (SELECT user_id,amount FROM orders WHERE user_id<2) SELECT k,n FROM v ORDER BY k",
+         [["0", None], ["1", "1"]]),
+        ("cte_partial_column_aliases",
+         "WITH v(k) AS (SELECT user_id,amount FROM orders WHERE user_id=1) SELECT k,amount FROM v",
+         [["1", "1"]]),
+        ("cte_values_column_aliases",
+         "WITH v(k,n) AS (VALUES (1,10),(2,NULL)) SELECT n,k FROM v ORDER BY k",
+         [["10", "1"], [None, "2"]]),
+        ("cte_values_materialized",
+         "WITH v(k) AS MATERIALIZED (VALUES (1),(2)) SELECT k FROM v ORDER BY k",
+         [["1"], ["2"]]),
+        ("cte_values_not_materialized",
+         "WITH v(k) AS NOT MATERIALIZED (VALUES (1),(2)) SELECT k FROM v ORDER BY k",
+         [["1"], ["2"]]),
+        ("cte_top_level_values",
+         "WITH v(k) AS (SELECT user_id FROM orders WHERE user_id=1) "
+         "VALUES ((SELECT k FROM v)), (2) ORDER BY 1",
+         [["1"], ["2"]]),
+        ("cte_previous_definition",
+         "WITH a(k) AS (SELECT user_id FROM orders WHERE user_id<2), b AS (SELECT k FROM a WHERE k=1) SELECT k FROM b",
+         [["1"]]),
+        ("cte_unused",
+         "WITH unused AS (SELECT user_id FROM orders WHERE user_id<0) SELECT user_id FROM orders WHERE user_id=1",
+         [["1"]]),
+        ("recursive_keyword_without_self_reference",
+         "WITH RECURSIVE v(k) AS (SELECT user_id FROM orders WHERE user_id<2) SELECT k FROM v ORDER BY k",
+         [["0"], ["1"]]),
+        ("recursive_keyword_forward_reference",
+         "WITH RECURSIVE first_cte AS (SELECT k FROM later_cte), "
+         "later_cte(k) AS (SELECT user_id FROM orders WHERE user_id=1) SELECT k FROM first_cte",
+         [["1"]]),
+        ("nested_cte_shadowing", "WITH v AS (SELECT 1 AS x) SELECT x FROM v UNION ALL SELECT x FROM (WITH v AS (SELECT 2 AS x) SELECT x FROM v) s ORDER BY x", [["1"], ["2"]]),
+        ("subquery_alias_shadowing", "SELECT o.user_id FROM orders o WHERE o.user_id=1 AND EXISTS (SELECT 1 FROM orders o WHERE o.user_id=2)", [["1"]]),
+        ("scalar_subquery", "SELECT (SELECT amount FROM orders WHERE user_id=1) AS x", [["1"]]),
+        ("scalar_subquery_empty", "SELECT (SELECT amount FROM orders WHERE user_id<0) AS x", [[None]]),
+        ("scalar_subquery_one_null", "SELECT (SELECT amount FROM orders WHERE user_id=0) AS x", [[None]]),
+        (
+            "where_scalar_subquery_value",
+            "SELECT user_id FROM orders WHERE user_id<3 "
+            "AND amount=(SELECT amount FROM orders WHERE user_id=1)",
+            [["1"]],
+        ),
+        (
+            "where_scalar_subquery_empty",
+            "SELECT user_id FROM orders WHERE user_id<3 "
+            "AND amount=(SELECT amount FROM orders WHERE user_id<0)",
+            [],
+        ),
+        (
+            "where_scalar_subquery_null_safe",
+            "SELECT user_id FROM orders WHERE user_id<3 "
+            "AND amount IS NOT DISTINCT FROM (SELECT amount FROM orders WHERE user_id=0)",
+            [["0"]],
+        ),
+        ("correlated_scalar", "SELECT (SELECT i.amount FROM orders i WHERE i.user_id=o.user_id) AS x FROM orders o WHERE o.user_id<3 ORDER BY o.user_id", [[None], ["1"], ["2"]]),
+        (
+            "correlated_scalar_count_rows",
+            "SELECT o.user_id,(SELECT COUNT(*) FROM orders i WHERE i.user_id=o.user_id AND i.user_id<2) "
+            "FROM orders o WHERE o.user_id<3 ORDER BY o.user_id",
+            [["0", "1"], ["1", "1"], ["2", "0"]],
+        ),
+        (
+            "correlated_scalar_count_values",
+            "SELECT o.user_id,(SELECT COUNT(i.amount) FROM orders i WHERE i.user_id=o.user_id AND i.user_id<2) "
+            "FROM orders o WHERE o.user_id<3 ORDER BY o.user_id",
+            [["0", "0"], ["1", "1"], ["2", "0"]],
+        ),
+        (
+            "correlated_scalar_no_match",
+            "SELECT o.user_id,(SELECT i.amount FROM orders i WHERE i.user_id=o.user_id AND i.user_id<2) "
+            "FROM orders o WHERE o.user_id<3 ORDER BY o.user_id",
+            [["0", None], ["1", "1"], ["2", None]],
+        ),
+        ("correlated_outer_value", "SELECT (SELECT o.user_id FROM orders i WHERE i.user_id=2) AS x FROM orders o WHERE o.user_id<3 ORDER BY o.user_id", [["0"], ["1"], ["2"]]),
+        ("correlated_exists", "SELECT o.user_id FROM orders o WHERE o.user_id<3 AND EXISTS (SELECT 1 FROM orders i WHERE i.user_id=o.user_id AND i.amount IS NOT NULL) ORDER BY o.user_id", [["1"], ["2"]]),
+        (
+            "correlated_in",
+            "SELECT a.id FROM (VALUES (1,1,1),(2,1,2),(3,2,2),(4,3,NULL)) a(id,g,x) "
+            "WHERE a.x IN (SELECT b.x FROM (VALUES (1,1),(1,NULL),(2,1)) b(g,x) WHERE b.g=a.g) "
+            "ORDER BY a.id",
+            [["1"]],
+        ),
+        (
+            "correlated_not_in",
+            "SELECT a.id FROM (VALUES (1,1,1),(2,1,2),(3,2,2),(4,3,NULL)) a(id,g,x) "
+            "WHERE a.x NOT IN (SELECT b.x FROM (VALUES (1,1),(1,NULL),(2,1)) b(g,x) WHERE b.g=a.g) "
+            "ORDER BY a.id",
+            [["3"], ["4"]],
+        ),
+        ("exists", "SELECT EXISTS(SELECT amount FROM orders WHERE user_id=1) AS x", [["t"]]),
+        ("exists_empty", "SELECT EXISTS(SELECT amount FROM orders WHERE user_id<0) AS x", [["f"]]),
+        ("not_exists", "SELECT NOT EXISTS(SELECT amount FROM orders WHERE user_id<0) AS x", [["t"]]),
+        ("not_exists_value", "SELECT NOT EXISTS(SELECT amount FROM orders WHERE user_id=1) AS x", [["f"]]),
+        ("not_exists_null", "SELECT NOT EXISTS(SELECT amount FROM orders WHERE user_id=0) AS x", [["f"]]),
+        ("subquery_in", "SELECT user_id FROM orders WHERE user_id IN (SELECT user_id FROM orders WHERE user_id=2)", [["2"]]),
+        ("subquery_not_in_null", "SELECT user_id FROM orders WHERE user_id<3 AND user_id NOT IN (SELECT amount FROM orders WHERE user_id=0)", []),
+        ("subquery_any", "SELECT user_id FROM orders WHERE user_id<4 AND user_id>ANY (SELECT user_id FROM orders WHERE user_id IN (1,2)) ORDER BY user_id", [["2"], ["3"]]),
+        ("subquery_all", "SELECT user_id FROM orders WHERE user_id<4 AND user_id>ALL (SELECT user_id FROM orders WHERE user_id IN (1,2))", [["3"]]),
+        ("subquery_some", "SELECT user_id FROM orders WHERE user_id<4 AND user_id=SOME (SELECT user_id FROM orders WHERE user_id=2)", [["2"]]),
+        ("subquery_any_null", "SELECT user_id=ANY (SELECT amount FROM orders WHERE user_id=0) FROM orders WHERE user_id=1", [[None]]),
+        ("subquery_all_null", "SELECT user_id=ALL (SELECT amount FROM orders WHERE user_id=0) FROM orders WHERE user_id=1", [[None]]),
+        ("join_using", "SELECT x FROM (VALUES (1),(2)) a(x) JOIN (VALUES (2),(3)) b(x) USING (x)", [["2"]]),
+        (
+            "full_join_using_two_keys",
+            "SELECT * FROM (VALUES (1,10,100),(2,20,200)) a(k,tag,l) "
+            "FULL JOIN (VALUES (1,10,101),(2,30,300)) b(k,tag,r) USING (tag,k) ORDER BY tag,k",
+            [["10", "1", "100", "101"], ["20", "2", "200", None], ["30", "2", None, "300"]],
+        ),
+        ("natural_join", "SELECT * FROM (VALUES (1,10),(2,20)) a(x,left_value) NATURAL JOIN (VALUES (2,200),(3,300)) b(x,right_value)", [["2", "20", "200"]]),
+        (
+            "natural_join_two_common_columns",
+            "SELECT * FROM (VALUES (1,10,100),(1,20,200),(2,NULL::INTEGER,300)) a(k,tag,l) "
+            "NATURAL INNER JOIN (VALUES (10,1,101),(30,1,301),(NULL::INTEGER,2,302)) b(tag,k,r)",
+            [["1", "10", "100", "101"]],
+        ),
+        (
+            "natural_join_without_common_columns",
+            "SELECT * FROM (VALUES (1),(2)) a(x) NATURAL JOIN (VALUES (3),(4)) b(y) ORDER BY x,y",
+            [["1", "3"], ["1", "4"], ["2", "3"], ["2", "4"]],
+        ),
+        (
+            "natural_left_join",
+            "SELECT * FROM (VALUES (1,10),(2,20)) a(x,left_value) "
+            "NATURAL LEFT OUTER JOIN (VALUES (2,200),(3,300)) b(x,right_value) ORDER BY x",
+            [["1", "10", None], ["2", "20", "200"]],
+        ),
+        (
+            "natural_right_join",
+            "SELECT * FROM (VALUES (1,10),(2,20)) a(x,left_value) "
+            "NATURAL RIGHT OUTER JOIN (VALUES (2,200),(3,300)) b(x,right_value) ORDER BY x",
+            [["2", "20", "200"], ["3", None, "300"]],
+        ),
+        (
+            "natural_full_join",
+            "SELECT * FROM (VALUES (1,10),(2,20)) a(x,left_value) "
+            "NATURAL FULL OUTER JOIN (VALUES (2,200),(3,300)) b(x,right_value) ORDER BY x",
+            [["1", "10", None], ["2", "20", "200"], ["3", None, "300"]],
+        ),
+        ("full_join_using", "SELECT * FROM (VALUES (1,10),(2,20)) a(x,left_value) FULL JOIN (VALUES (2,200),(3,300)) b(x,right_value) USING (x) ORDER BY x", [["1", "10", None], ["2", "20", "200"], ["3", None, "300"]]),
+        ("join_using_alias", "SELECT merged.x FROM (VALUES (1),(2)) a(x) JOIN (VALUES (2),(3)) b(x) USING (x) AS merged", [["2"]]),
+        ("join_empty_right", "SELECT a.user_id,b.amount FROM orders a LEFT JOIN orders b ON a.user_id=b.user_id AND b.user_id<0 WHERE a.user_id=1", [["1", None]]),
+        ("join_null_safe_key", "SELECT a.user_id,b.user_id AS other_id FROM orders a JOIN orders b ON a.amount IS NOT DISTINCT FROM b.amount WHERE a.user_id=0 AND b.user_id=7", [["0", "7"]]),
+        ("count_rows", "SELECT COUNT(*) FROM orders WHERE user_id<3", [["3"]]),
+        ("count_values", "SELECT COUNT(amount) FROM orders WHERE user_id<3", [["2"]]),
+        ("group_by", "SELECT x,COUNT(*) FROM (VALUES (1),(1),(2)) v(x) GROUP BY x ORDER BY x", [["1", "2"], ["2", "1"]]),
+        (
+            "group_by_two_keys",
+            "SELECT a,b,COUNT(*) FROM (VALUES (1,10),(1,10),(1,20),(2,10),"
+            "(1,NULL::INTEGER),(1,NULL),(NULL,10),(NULL,NULL)) v(a,b) "
+            "GROUP BY a,b ORDER BY a NULLS LAST,b NULLS LAST",
+            [["1", "10", "2"], ["1", "20", "1"], ["1", None, "2"],
+             ["2", "10", "1"], [None, "10", "1"], [None, None, "1"]],
+        ),
+        ("group_by_alias", "SELECT x%2 AS k,COUNT(*) FROM (VALUES (1),(1),(3),(2)) v(x) GROUP BY k ORDER BY k", [["0", "1"], ["1", "3"]]),
+        ("group_by_ordinal", "SELECT x%2 AS k,COUNT(*) FROM (VALUES (1),(1),(3),(2)) v(x) GROUP BY 1 ORDER BY 1", [["0", "1"], ["1", "3"]]),
+        ("group_by_expression", "SELECT x%2 AS k,COUNT(*) FROM (VALUES (1),(1),(3),(2)) v(x) GROUP BY x%2 ORDER BY k", [["0", "1"], ["1", "3"]]),
+        ("group_by_source_name", "SELECT x%2 AS x,COUNT(*) AS n FROM (VALUES (1),(1),(3),(2)) v(x) GROUP BY x ORDER BY x,n", [["0", "1"], ["1", "1"], ["1", "2"]]),
+        ("having", "SELECT x FROM (VALUES (1),(1),(2)) v(x) GROUP BY x HAVING COUNT(*)>1", [["1"]]),
+        (
+            "having_nullable_aggregate",
+            "SELECT k,MAX(v) FROM (VALUES (1,3),(2,-1),(3,NULL::INTEGER)) t(k,v) "
+            "GROUP BY k HAVING MAX(v)>0 ORDER BY k",
+            [["1", "3"]],
+        ),
+        (
+            "having_nullable_aggregate_negated",
+            "SELECT k,MAX(v) FROM (VALUES (1,3),(2,-1),(3,NULL::INTEGER)) t(k,v) "
+            "GROUP BY k HAVING NOT (MAX(v)>0) ORDER BY k",
+            [["2", "-1"]],
+        ),
+    ]
+    for name, sql, expected in cases:
+        actual = query(sql)
+        assert actual == expected, (name, sql, actual, expected)
+    tied_source = 'SELECT x FROM (VALUES (1),(2),(2),(3)) AS v(x) ORDER BY x'
+    for clause, expected in (
+        ('FETCH FIRST 0 ROWS WITH TIES', []),
+        ('FETCH FIRST 1 ROW WITH TIES', ['1']),
+        ('FETCH FIRST 2 ROWS WITH TIES', ['1', '2', '2']),
+        ('FETCH FIRST 8 ROWS WITH TIES', ['1', '2', '2', '3']),
+        ('OFFSET 4 ROWS FETCH NEXT 1 ROW WITH TIES', []),
+    ):
+        sql = f'{tied_source} {clause}'
+        actual = query(sql)
+        assert actual == [[value] for value in expected], (sql, actual, expected)
+    rhs = '(SELECT amount FROM orders WHERE user_id<2)'
+    for operator, expected in (
+        ('= ANY', [None, 't', None]),
+        ('= SOME', [None, 't', None]),
+        ('= ALL', [None, None, 'f']),
+        ('<> ANY', [None, None, 't']),
+        ('<> SOME', [None, None, 't']),
+        ('<> ALL', [None, 'f', None]),
+        ('> ANY', [None, None, 't']),
+        ('> SOME', [None, None, 't']),
+        ('> ALL', [None, 'f', None]),
+        ('>= ANY', [None, 't', 't']),
+        ('>= SOME', [None, 't', 't']),
+        ('>= ALL', [None, None, None]),
+        ('< ANY', [None, None, None]),
+        ('< SOME', [None, None, None]),
+        ('< ALL', [None, 'f', 'f']),
+        ('<= ANY', [None, 't', None]),
+        ('<= SOME', [None, 't', None]),
+        ('<= ALL', [None, None, 'f']),
+        ('IN', [None, 't', None]),
+        ('NOT IN', [None, 'f', None]),
+    ):
+        sql = f'SELECT amount {operator} {rhs} FROM orders WHERE user_id<3 ORDER BY user_id'
+        actual = query(sql)
+        assert actual == [[value] for value in expected], (sql, actual, expected)
+    assert query('SELECT EXISTS(SELECT amount FROM orders WHERE user_id=0)') == [['t']]
+
+    empty_rhs = '(SELECT amount FROM orders WHERE user_id<0)'
+    for quantifier, expected in (('ANY', 'f'), ('SOME', 'f'), ('ALL', 't')):
+        for comparator in ('=', '<>', '<', '<=', '>', '>='):
+            sql = (f'SELECT amount {comparator} {quantifier} {empty_rhs} '
+                   'FROM orders WHERE user_id<2 ORDER BY user_id')
+            actual = query(sql)
+            assert actual == [[expected], [expected]], (sql, actual, expected)
+    for operator, expected in (('IN', 'f'), ('NOT IN', 't')):
+        sql = f'SELECT amount {operator} {empty_rhs} FROM orders WHERE user_id<2 ORDER BY user_id'
+        actual = query(sql)
+        assert actual == [[expected], [expected]], (sql, actual, expected)
+
+
+def check_unordered_relations(query):
+    # Without ORDER BY, assert valid rows and cardinality, not the selected row.
+    source = " FROM (VALUES (1,10),(1,11),(2,20)) AS v(k,payload)"
+    distinct = "SELECT DISTINCT ON (k) k,payload" + source
+    actual = query(distinct)
+    bag = Counter(map(tuple, actual))
+    assert bag in (Counter({("1", "10"): 1, ("2", "20"): 1}),
+                   Counter({("1", "11"): 1, ("2", "20"): 1})), (distinct, actual)
+
+    source_rows = Counter({("1", "10"): 1, ("1", "11"): 1, ("2", "20"): 1})
+    for clause, count in (("LIMIT 1", 1), ("OFFSET 1", 2), ("LIMIT 1 OFFSET 1", 1)):
+        sql = "SELECT k,payload" + source + " " + clause
+        actual = query(sql)
+        assert len(actual) == count and not (Counter(map(tuple, actual)) - source_rows), (sql, actual)
+
+
+def check_basic_non_equi_joins(query):
+    left = "(VALUES (1),(3)) AS a(x)"
+    right = "(VALUES (0),(2)) AS b(y)"
+    for join, expected in (
+        ("INNER", [["1", "2"]]),
+        ("LEFT", [["1", "2"], ["3", None]]),
+        ("RIGHT", [["1", "2"], [None, "0"]]),
+        ("FULL", [["1", "2"], ["3", None], [None, "0"]]),
+    ):
+        sql = f"SELECT x,y FROM {left} {join} JOIN {right} ON x<y ORDER BY x NULLS LAST,y NULLS LAST"
+        actual = query(sql)
+        assert actual == expected, (sql, actual, expected)
+
+    cartesian = [["1", "0"], ["1", "2"], ["3", "0"], ["3", "2"]]
+    left_only = [["1", None], ["3", None]]
+    right_only = [[None, "0"], [None, "2"]]
+    for join, unmatched in (
+        ("INNER", []),
+        ("LEFT", left_only),
+        ("RIGHT", right_only),
+        ("FULL", left_only + right_only),
+    ):
+        for condition, expected in (("TRUE", cartesian), ("FALSE", unmatched), ("NULL", unmatched)):
+            sql = (f"SELECT x,y FROM {left} {join} JOIN {right} ON {condition} "
+                   "ORDER BY x NULLS LAST,y NULLS LAST")
+            actual = query(sql)
+            assert actual == expected, (sql, actual, expected)
+
+    for quantifier, expected in (("EXISTS", [["1"]]), ("NOT EXISTS", [["3"]])):
+        sql = f"SELECT x FROM {left} WHERE {quantifier} (SELECT 1 FROM {right} WHERE x<y)"
+        actual = query(sql)
+        assert actual == expected, (sql, actual, expected)
+
+    outer_rows = "(VALUES (1),(1),(2),(2),(NULL::INTEGER)) AS a(k)"
+    inner_rows = "(VALUES (1),(1),(NULL::INTEGER)) AS b(k)"
+    for quantifier, expected in (
+        ("EXISTS", [["1"], ["1"]]),
+        ("NOT EXISTS", [["2"], ["2"], [None]]),
+    ):
+        sql = (f"SELECT a.k FROM {outer_rows} WHERE {quantifier} "
+               f"(SELECT 1 FROM {inner_rows} WHERE a.k=b.k) ORDER BY a.k NULLS LAST")
+        actual = query(sql)
+        assert actual == expected, (sql, actual, expected)
+
+def check_null_join_keys(query):
+    left = '(VALUES (NULL::INTEGER,10),(1,11)) AS a(k,v)'
+    right = '(VALUES (NULL::INTEGER,20),(1,21)) AS b(k,v)'
+    matched = [['11', '21']]
+    for join, unmatched in (
+        ('INNER', []),
+        ('LEFT', [['10', None]]),
+        ('RIGHT', [[None, '20']]),
+        ('FULL', [['10', None], [None, '20']]),
+    ):
+        for operator, expected in (
+            ('=', matched + unmatched),
+            ('IS NOT DISTINCT FROM', [['10', '20']] + matched),
+        ):
+            sql = f'SELECT a.v,b.v FROM {left} {join} JOIN {right} ON a.k {operator} b.k'
+            actual = query(sql)
+            assert Counter(map(tuple, actual)) == Counter(map(tuple, expected)), (sql, actual, expected)
+
+    left = '(VALUES (1,10),(1,10),(2,11)) AS a(k,v)'
+    right = '(VALUES (1,20),(1,20),(3,21)) AS b(k,v)'
+    matched = [('10', '20')] * 4
+    for join, unmatched in (
+        ('INNER', []),
+        ('LEFT', [('11', None)]),
+        ('RIGHT', [(None, '21')]),
+        ('FULL', [('11', None), (None, '21')]),
+    ):
+        sql = f'SELECT a.v,b.v FROM {left} {join} JOIN {right} ON a.k=b.k'
+        actual = Counter(map(tuple, query(sql)))
+        expected = Counter(matched + unmatched)
+        assert actual == expected, (sql, actual, expected)
+
+
+def check_empty_joins(query):
+    one_row = 'SELECT user_id FROM orders WHERE user_id=1'
+    no_rows = 'SELECT user_id FROM orders WHERE user_id<0'
+    for join, left_empty, right_empty in (
+        ('INNER JOIN', [], []),
+        ('CROSS JOIN', [], []),
+        ('LEFT JOIN', [], [['1', None]]),
+        ('RIGHT JOIN', [[None, '1']], []),
+        ('FULL JOIN', [[None, '1']], [['1', None]]),
+    ):
+        condition = '' if join == 'CROSS JOIN' else ' ON a.user_id=b.user_id'
+        for left, right, expected in (
+            (no_rows, one_row, left_empty),
+            (one_row, no_rows, right_empty),
+            (no_rows, no_rows, []),
+        ):
+            sql = f'SELECT a.user_id,b.user_id FROM ({left}) a {join} ({right}) b{condition}'
+            assert query(sql) == expected, (sql, expected)
+
+
+def check_basic_set_nulls(query):
+    left = "SELECT x FROM (VALUES (NULL::INTEGER),(NULL),(1),(1),(2)) AS a(x)"
+    right = "SELECT x FROM (VALUES (NULL::INTEGER),(1),(1),(3)) AS b(x)"
+    for operation, expected in (
+        ("UNION", [None, "1", "2", "3"]),
+        ("UNION DISTINCT", [None, "1", "2", "3"]),
+        ("UNION ALL", [None, None, None, "1", "1", "1", "1", "2", "3"]),
+        ("INTERSECT", [None, "1"]),
+        ("INTERSECT DISTINCT", [None, "1"]),
+        ("INTERSECT ALL", [None, "1", "1"]),
+        ("EXCEPT", ["2"]),
+        ("EXCEPT DISTINCT", ["2"]),
+        ("EXCEPT ALL", [None, "2"]),
+    ):
+        sql = f"{left} {operation} {right} ORDER BY x NULLS FIRST"
+        actual = query(sql)
+        assert actual == [[value] for value in expected], (sql, actual, expected)
+
+    left_pairs = "SELECT * FROM (VALUES (1,10),(1,10),(1,10),(1,20),(2,NULL::INTEGER)) l(a,b)"
+    right_pairs = "SELECT * FROM (VALUES (1,10),(1,10),(1,30),(2,NULL::INTEGER)) r(a,b)"
+    for operation, expected in (
+        ("UNION", [["1", "10"], ["1", "20"], ["1", "30"], ["2", None]]),
+        ("UNION ALL", [["1", "10"]] * 5 + [["1", "20"], ["1", "30"], ["2", None], ["2", None]]),
+        ("INTERSECT", [["1", "10"], ["2", None]]),
+        ("INTERSECT ALL", [["1", "10"], ["1", "10"], ["2", None]]),
+        ("EXCEPT", [["1", "20"]]),
+        ("EXCEPT ALL", [["1", "10"], ["1", "20"]]),
+    ):
+        sql = f"{left_pairs} {operation} {right_pairs} ORDER BY a,b NULLS LAST"
+        actual = query(sql)
+        assert actual == expected, (sql, actual, expected)
+
+    empty = "SELECT x FROM (VALUES (0)) AS v(x) WHERE x<0"
+    distinct = [None, "1", "2"]
+    duplicates = [None, None, "1", "1", "2"]
+    for operation, left_empty, right_empty in (
+        ("UNION", distinct, distinct),
+        ("UNION ALL", duplicates, duplicates),
+        ("INTERSECT", [], []),
+        ("INTERSECT ALL", [], []),
+        ("EXCEPT", [], distinct),
+        ("EXCEPT ALL", [], duplicates),
+    ):
+        for first, second, expected in (
+            (empty, left, left_empty),
+            (left, empty, right_empty),
+            (empty, empty, []),
+        ):
+            sql = f"{first} {operation} {second} ORDER BY x NULLS FIRST"
+            actual = query(sql)
+            assert actual == [[value] for value in expected], (sql, actual, expected)
+
+
+def check_basic_grouping_sets(query):
+    cases = [
+        (
+            "SELECT amount,GROUPING(amount) AS g,COUNT(*) FROM orders "
+            "WHERE user_id<2 GROUP BY ROLLUP(amount) ORDER BY g,amount NULLS LAST",
+            [["1", "0", "1"], [None, "0", "1"], [None, "1", "2"]],
+        ),
+        (
+            "SELECT amount,GROUPING(amount) AS g,COUNT(*) FROM orders "
+            "WHERE user_id=0 GROUP BY GROUPING SETS ((amount),(amount),()) ORDER BY g",
+            [[None, "0", "1"], [None, "0", "1"], [None, "1", "1"]],
+        ),
+        (
+            "SELECT amount,GROUPING(amount) AS g,COUNT(*) FROM orders "
+            "WHERE user_id=0 GROUP BY ALL GROUPING SETS ((amount),(amount),()) ORDER BY g",
+            [[None, "0", "1"], [None, "0", "1"], [None, "1", "1"]],
+        ),
+        (
+            "SELECT amount,GROUPING(amount) AS g,COUNT(*) FROM orders "
+            "WHERE user_id=0 GROUP BY DISTINCT GROUPING SETS ((amount),(amount),()) ORDER BY g",
+            [[None, "0", "1"], [None, "1", "1"]],
+        ),
+        (
+            "SELECT user_id,amount,GROUPING(user_id,amount) AS g,COUNT(*) FROM orders "
+            "WHERE user_id=0 GROUP BY CUBE(user_id,amount) ORDER BY g",
+            [["0", None, "0", "1"], ["0", None, "1", "1"],
+             [None, None, "2", "1"], [None, None, "3", "1"]],
+        ),
+        (
+            "SELECT COUNT(*),COUNT(amount),SUM(amount) FROM orders WHERE user_id<0 GROUP BY ()",
+            [["0", "0", None]],
+        ),
+        (
+            "SELECT COUNT(*),COUNT(amount),SUM(amount) FROM orders WHERE user_id<3 GROUP BY ()",
+            [["3", "2", "3"]],
+        ),
+        (
+            "SELECT amount,COUNT(*) FROM orders WHERE user_id<0 GROUP BY amount",
+            [],
+        ),
+        (
+            "SELECT COUNT(*) FROM orders WHERE user_id<0 GROUP BY () HAVING COUNT(*)=0",
+            [["0"]],
+        ),
+        (
+            "SELECT COUNT(*) FROM orders WHERE user_id<0 GROUP BY () HAVING COUNT(*)>0",
+            [],
+        ),
+    ]
+    for sql, expected in cases:
+        actual = query(sql)
+        assert actual == expected, (sql, actual, expected)
+
+
 def run_relations(*, case, db, literal, query, root, typed):
+    if case == "resident-relations":
+        check_basic_relations(query)
+        check_unordered_relations(query)
+        check_basic_non_equi_joins(query)
+        check_null_join_keys(query)
+        check_empty_joins(query)
+        check_basic_set_nulls(query)
+        check_basic_grouping_sets(query)
+
     set_queries=[]
     for operation in ['INTERSECT','INTERSECT ALL','EXCEPT','EXCEPT ALL']:
         for left,right in [

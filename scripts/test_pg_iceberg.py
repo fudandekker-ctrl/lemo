@@ -1479,6 +1479,9 @@ def main():
             failed("SET lemo.query_write_operation_id = 'invalid'", '22023')
             operation = 'f61207ecdff040c8a243d570152d91ee'
             lookup = f"SELECT pg_catalog.lemo_write_receipt('{operation}')"
+            assert query("SELECT pg_catalog.lemo_write_receipt(NULL::text) IS NULL") == [['t']]
+            for invalid in ('', operation[:-1], operation + '0', operation.upper(), operation[:-1] + 'g'):
+                failed(f"SELECT pg_catalog.lemo_write_receipt('{invalid}')", '22023')
             assert json.loads(query(lookup)[0][0]) == {'state': 'unknown'}
             query(f"SET lemo.query_write_operation_id = '{operation}'")
             disconnected = Event()
@@ -2399,6 +2402,18 @@ def main():
             # COW uses restricted fixed inputs and UPDATE's private matched-row
             # column; both must survive the same default Spark compilation.
             before_cow = oracle()
+            before_plan = location()
+            for statement, scope in (
+                ('UPDATE business.orders SET amount=0.00 WHERE user_id=1', None),
+                ('DELETE FROM business.orders WHERE user_id=2', 'DELETE retained-row query'),
+            ):
+                plan = json.loads(query('EXPLAIN (FORMAT JSON) ' + statement)[0][0])[0]
+                assert plan['Planning Path'] == 'native' and 'Distributed Plan' in plan, (statement, plan)
+                if scope is not None:
+                    assert plan['Planning Scope'] == scope, (statement, plan)
+                assert 'Actual Rows' not in plan and location() == before_plan, (statement, plan)
+                failed('EXPLAIN ANALYZE ' + statement, '0A000')
+                assert location() == before_plan and oracle() == before_cow, statement
             updated = sum(count for (key, _), count in before_cow.items() if key == 1)
             query('UPDATE business.orders SET amount=0.00 WHERE user_id=1')
             assert client.tags == ['UPDATE ' + str(updated)], client.tags
@@ -2406,17 +2421,88 @@ def main():
             for (key, amount), count in before_cow.items():
                 expected[(key, Decimal('0') if key == 1 else amount)] += count
             assert oracle() == expected
+            assert updated > 0
+            query('UPDATE business.orders SET amount=0.00 WHERE user_id=1::BIGINT')
+            assert client.tags == ['UPDATE ' + str(updated)] and oracle() == expected
+            query('UPDATE business.orders SET amount=NULL::NUMERIC WHERE user_id=1::SMALLINT')
+            assert client.tags == ['UPDATE ' + str(updated)], client.tags
+            del expected[(1, Decimal('0'))]
+            expected[(1, None)] = updated
+            assert oracle() == expected
+            assert query('SELECT COUNT(*) FROM business.orders WHERE user_id=1 AND amount IS NULL') == [
+                [str(updated)],
+            ]
             deleted = sum(count for (key, _), count in expected.items() if key == 2)
-            query('DELETE FROM business.orders WHERE user_id=2')
+            assert deleted > 0
+            query('DELETE FROM business.orders WHERE user_id=2::BIGINT')
             assert client.tags == ['DELETE ' + str(deleted)], client.tags
             expected = Counter({row: count for row, count in expected.items() if row[0] != 2})
             assert oracle() == expected
             unchanged = location()
-            query('UPDATE business.orders SET amount=0.00 WHERE user_id=999')
-            assert client.tags == ['UPDATE 0'] and location() == unchanged
-            query('DELETE FROM business.orders WHERE user_id=999')
-            assert client.tags == ['DELETE 0'] and location() == unchanged
+            query('DELETE FROM business.orders WHERE user_id=2::SMALLINT')
+            assert client.tags == ['DELETE 0'] and location() == unchanged and oracle() == expected
+            for statement in (
+                'DELETE FROM business.orders',
+                'DELETE FROM business.orders WHERE user_id=1 RETURNING user_id',
+                'DELETE FROM business.orders WHERE user_id IS NULL',
+                'DELETE FROM business.orders WHERE 1::BIGINT=user_id',
+                'UPDATE business.orders SET amount=0.00',
+                'UPDATE business.orders SET amount=0.00 WHERE user_id=1 RETURNING user_id',
+                'UPDATE business.orders SET amount=0.00 WHERE user_id IS NULL',
+                'UPDATE business.orders SET amount=0.00 WHERE 1::BIGINT=user_id',
+                'UPDATE business.orders SET user_id=3 WHERE user_id=1',
+                'UPDATE business.orders SET amount=amount+1 WHERE user_id=1',
+                'UPDATE business.orders SET amount=0.00,user_id=3 WHERE user_id=1',
+            ):
+                failed(statement, '0A000')
+                assert location() == unchanged and oracle() == expected, statement
+            for statement, tag in (
+                ('UPDATE business.orders SET amount=0.00 WHERE user_id=999', 'UPDATE 0'),
+                ('DELETE FROM business.orders WHERE user_id=999', 'DELETE 0'),
+            ):
+                assert query(statement) == []
+                assert client.tags == [tag] and location() == unchanged and oracle() == expected, statement
+            for begin in ('BEGIN', 'BEGIN READ ONLY'):
+                for statement in (
+                    'UPDATE business.orders SET amount=1.00 WHERE user_id=1',
+                    'DELETE FROM business.orders WHERE user_id=1',
+                ):
+                    query(begin)
+                    try:
+                        failed(statement, '25006')
+                    finally:
+                        query('ROLLBACK')
+                    assert location() == unchanged and oracle() == expected, (begin, statement)
+            assert query('SELECT COUNT(*) FROM business.orders') == [[str(sum(expected.values()))]]
             reads_drained()
+            query('CREATE ROLE basic_cow_writer; GRANT USAGE ON SCHEMA business TO basic_cow_writer')
+            no_match_update = 'UPDATE business.orders SET amount=0.00 WHERE user_id=999'
+            no_match_delete = 'DELETE FROM business.orders WHERE user_id=999'
+            query('GRANT UPDATE (amount) ON business.orders TO basic_cow_writer')
+            query('SET ROLE basic_cow_writer')
+            try:
+                failed(no_match_update, '42501')
+            finally:
+                query('RESET ROLE')
+            query('GRANT SELECT (user_id) ON business.orders TO basic_cow_writer')
+            query('SET ROLE basic_cow_writer')
+            try:
+                query(no_match_update)
+                assert client.tags == ['UPDATE 0'], client.tags
+                failed(no_match_delete, '42501')
+            finally:
+                query('RESET ROLE')
+            query('GRANT DELETE ON business.orders TO basic_cow_writer')
+            query('REVOKE UPDATE (amount) ON business.orders FROM basic_cow_writer')
+            query('SET ROLE basic_cow_writer')
+            try:
+                failed(no_match_update, '42501')
+                query(no_match_delete)
+                assert client.tags == ['DELETE 0'], client.tags
+            finally:
+                query('RESET ROLE')
+            assert location() == unchanged and oracle() == expected
+            query('DROP OWNED BY basic_cow_writer; DROP ROLE basic_cow_writer')
         (root / 'result.json').write_text(json.dumps({'status': 'passed', 'independent_reader': 'PyIceberg',
             'decimal': '38,6', 'snapshot_not_revision': True, 'lost_commit_response': True,
             'historical_read': True, 'portal_replay': True, 'real_hadoop': real_hdfs,

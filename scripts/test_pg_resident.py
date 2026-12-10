@@ -538,8 +538,25 @@ def main():
         assert query('SHOW lemo.query_partitions')==[['7']]
         query('ROLLBACK')
         assert query('SHOW lemo.query_partitions')==initial
-        query('SET lemo.query_partitions=6; RESET lemo.query_partitions')
+        query('SET SESSION lemo.query_partitions=6')
+        assert query('SHOW lemo.query_partitions')==[['6']]
+        query('BEGIN; SET LOCAL lemo.query_partitions=8')
+        assert query('SHOW lemo.query_partitions')==[['8']]
+        query('COMMIT')
+        assert query('SHOW lemo.query_partitions')==[['6']]
+        query('RESET lemo.query_partitions')
         assert query('SHOW lemo.query_partitions')==initial
+        query('SET lemo.query_partitions TO 6')
+        assert query('SHOW lemo.query_partitions') == [['6']]
+        query('SET lemo.query_partitions TO DEFAULT')
+        assert query('SHOW lemo.query_partitions') == initial
+        query('BEGIN')
+        query('SAVEPOINT released_parameters')
+        query('SET LOCAL lemo.query_partitions TO 9')
+        query('RELEASE SAVEPOINT released_parameters')
+        assert query('SHOW lemo.query_partitions') == [['9']]
+        query('ROLLBACK')
+        assert query('SHOW lemo.query_partitions') == initial
         _,obsolete,_,_=client.query('SET lemo.partitions=4')
         assert obsolete and obsolete[0]['C']=='42602',obsolete
         _,obsolete,_,_=client.query('SET lemo.partitions=4')
@@ -2054,6 +2071,9 @@ print(json.dumps(result))
             for name,sql,message in [
                 ('worker_overflow','SELECT l.user_id,l.amount+9223372036854775807::bigint AS broken FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id','overflow'),
                 ('worker_scalar_cardinality','SELECT (SELECT amount FROM business.orders WHERE user_id<2) AS scalar_value','more than one row'),
+                ('worker_scalar_duplicate_nulls',
+                 'SELECT (SELECT amount FROM business.orders WHERE user_id IN (0,7)) AS scalar_value',
+                 'more than one row'),
             ]:
                 explanation=json.loads(query('EXPLAIN (FORMAT JSON) '+sql)[0][0])[0]
                 assert explanation['Planning Path']=='native' and explanation['Fallback'].startswith('disabled'),explanation
@@ -2399,10 +2419,22 @@ print(json.dumps(result))
             for mode in ['force_generic_plan','force_custom_plan']:
                 query('SET plan_cache_mode='+mode)
                 query('PREPARE native_ties(bigint,bigint) AS SELECT k FROM '+peers+' ORDER BY k OFFSET $1 ROWS FETCH FIRST $2 ROWS WITH TIES')
-                for call_arguments,wanted in [('0,1',[['1'],['1'],['1']]),('1,1',[['1'],['1']]),('NULL,NULL',[['1'],['1'],['1'],['2'],['2'],[None]]),('0,0',[])]:
+                for call_arguments, wanted in (
+                    ('0,1', [['1'], ['1'], ['1']]),
+                    ('1,1', [['1'], ['1']]),
+                    ('2,2', [['1'], ['2'], ['2']]),
+                    ('3,1', [['2'], ['2']]),
+                    ('5,1', [[None]]),
+                    ('6,1', []),
+                    ('NULL,1', [['1'], ['1'], ['1']]),
+                    ('3,NULL', [['2'], ['2'], [None]]),
+                    ('NULL,NULL', [['1'], ['1'], ['1'], ['2'], ['2'], [None]]),
+                    ('0,0', []),
+                ):
                     ties_check('EXECUTE native_ties('+call_arguments+')',wanted)
                 for call_arguments,state in [('-1,-1','2201X'),('0,-1','2201W')]:
                     rows,errors,_,_=client.query('EXECUTE native_ties('+call_arguments+')');assert not rows and errors and errors[0]['C']==state,(mode,call_arguments,rows,errors)
+                ties_check('EXECUTE native_ties(3,1)', [['2'], ['2']])
                 query('DEALLOCATE native_ties')
             query('SET plan_cache_mode=auto')
             statement=b'native_ties_describe'
@@ -2424,6 +2456,49 @@ print(json.dumps(result))
                 assert rows==wanted,(sql,rows,wanted)
                 evidence.append({'sql':sql,'rows':len(rows)})
                 return desc
+            for sql_type, oid in (('INTEGER', 23), ('BIGINT', 20)):
+                for arguments, expected in (
+                    ((1, 3), [(1,), (2,), (3,)]),
+                    ((1, 4, 2), [(1,), (3,)]),
+                    ((4, 1, -2), [(4,), (2,)]),
+                    ((None, 3), []),
+                    ((1, None), []),
+                    ((None, 3, 1), []),
+                    ((1, None, 1), []),
+                    ((1, 3, None), []),
+                ):
+                    controls = ','.join(f"CAST({'NULL' if value is None else value} AS {sql_type})"
+                                        for value in arguments)
+                    sql = f'SELECT v FROM generate_series({controls}) WITH ORDINALITY AS s(v,n) ORDER BY n'
+                    desc = generator_check(sql, expected=expected)
+                    assert struct.unpack_from('!H', desc)[0] == 1, (sql, desc)
+                    name_end = desc.index(b'\0', 2)
+                    assert struct.unpack_from('!I', desc, name_end + 7)[0] == oid, (sql, desc)
+            desc = generator_check(
+                'SELECT * FROM pg_catalog.generate_series(2,2) WITH ORDINALITY',
+                expected=[(2, 1)],
+            )
+            offset = 2
+            for expected_name, oid in ((b'generate_series', 23), (b'ordinality', 20)):
+                end = desc.index(b'\0', offset)
+                assert desc[offset:end] == expected_name, desc
+                assert struct.unpack_from('!I', desc, end + 7)[0] == oid, desc
+                offset = end + 19
+            for controls, expected in (
+                ('1::INTEGER,3::BIGINT', [(1, 1), (2, 2), (3, 3)]),
+                ('3::BIGINT,1::INTEGER,-2::INTEGER', [(3, 1), (1, 2)]),
+            ):
+                sql = (f'SELECT s.value,s.ordinality FROM generate_series({controls}) '
+                       'WITH ORDINALITY AS s(value) ORDER BY s.ordinality')
+                desc = generator_check(sql, expected=expected)
+                offset = 2
+                for expected_name in (b'value', b'ordinality'):
+                    end = desc.index(b'\0', offset)
+                    assert desc[offset:end] == expected_name, (sql, desc)
+                    assert struct.unpack_from('!I', desc, end + 7)[0] == 20, (sql, desc)
+                    offset = end + 19
+            failed('SELECT * FROM pg_catalog.unnest(ARRAY[1,NULL,2])', '0A000')
+            failed('SELECT * FROM pg_catalog.generate_series(1.0::NUMERIC,2.0::NUMERIC)', '0A000')
             for sql in [
                 'SELECT * FROM generate_series(1,3)',
                 'SELECT * FROM generate_series(3,1,-1)',
@@ -2447,6 +2522,18 @@ print(json.dumps(result))
                 'SELECT generate_series(1,3,0) FROM business.orders WHERE user_id<0',
                 'SELECT generate_series(1,3,0) FROM business.orders LIMIT 0',
             ]:generator_check(sql,expected=[])
+            generator_check(
+                'SELECT v FROM generate_series(1,4,2) AS t(v) ORDER BY v',
+                expected=[(1,), (3,)])
+            generator_check(
+                'SELECT v FROM generate_series(4::bigint,1::bigint,-2::bigint) AS t(v) ORDER BY v DESC',
+                expected=[(4,), (2,)])
+            generator_check(
+                'SELECT v,n FROM generate_series(7,7,2) WITH ORDINALITY AS t(v,n)',
+                expected=[(7, 1)])
+            generator_check(
+                'SELECT generate_series(NULL::integer,3) FROM business.orders WHERE user_id=1',
+                expected=[])
             generator_check('SELECT generate_series(1,3)',expected=[(1,),(2,),(3,)])
             generator_check('SELECT generate_series(1,3)+1 AS v ORDER BY v',expected=[(2,),(3,),(4,)])
             generator_check('SELECT CAST(generate_series(1,3) AS bigint) AS v ORDER BY v',expected=[(1,),(2,),(3,)])
@@ -2463,15 +2550,43 @@ print(json.dumps(result))
             generator_check('SELECT DISTINCT ON(user_id) user_id,generate_series(1,2) AS v FROM business.orders WHERE user_id<2 ORDER BY user_id',expected=[(0,1),(0,2),(1,1),(1,2)])
             generator_check('SELECT user_id,generate_series(1,1000000000) AS v FROM business.orders WHERE user_id<2 ORDER BY user_id DESC LIMIT 1',expected=[(1,1)])
             generator_check('SELECT generate_series(1,1000000000) FROM business.orders WHERE user_id=0 LIMIT 1',expected=[(1,)])
-            for mode in ['force_custom_plan','force_generic_plan']:
-                query('SET plan_cache_mode='+mode)
-                query('PREPARE native_series(integer,integer,integer) AS SELECT * FROM generate_series($1,$2,$3) WITH ORDINALITY t(v,n) ORDER BY n')
-                for arguments,expected in [('1,5,2',[(1,1),(3,2),(5,3)]),('5,1,-2',[(5,1),(3,2),(1,3)]),('NULL,3,0',[]),('3,1,1',[])]:
-                    generator_check('EXECUTE native_series('+arguments+')',expected=expected)
-                rows,errors,_,_=client.query('EXECUTE native_series(1,3,0)')
-                assert not rows and errors and 'interval cannot be 0' in errors[0]['M'],(rows,errors)
-                generator_check('EXECUTE native_series(1,1,1)',expected=[(1,1)])
-                query('DEALLOCATE native_series')
+            for mode in ('force_custom_plan', 'force_generic_plan'):
+                query('SET plan_cache_mode=' + mode)
+                for kind, oid, first in (('integer', 23, 1), ('bigint', 20, 9007199254740992)):
+                    last = first + 2
+                    for arity in (2, 3):
+                        types = ','.join([kind] * arity)
+                        parameters = '$1,$2' if arity == 2 else '$1,$2,$3'
+                        query(f'PREPARE native_series({types}) AS SELECT v,n '
+                              f'FROM generate_series({parameters}) WITH ORDINALITY AS t(v,n) ORDER BY n')
+                        if arity == 2:
+                            calls = (
+                                (f'{first},{last}', [(first, 1), (first + 1, 2), (last, 3)]),
+                                (f'{last},{first}', []), ('NULL,3', []), ('1,NULL', []),
+                            )
+                            final_arguments = '2,2'
+                        else:
+                            calls = (
+                                (f'{first},{last},2', [(first, 1), (last, 2)]),
+                                (f'{last},{first},-2', [(last, 1), (first, 2)]),
+                                ('NULL,3,0', []), ('1,NULL,2', []), ('1,3,NULL', []), ('3,1,1', []),
+                            )
+                            final_arguments = '2,2,1'
+                        try:
+                            for arguments, expected in calls:
+                                sql = f'EXECUTE native_series({arguments})'
+                                desc = generator_check(sql, expected=expected)
+                                offset = 2
+                                for expected_oid in (oid, 20):
+                                    end = desc.index(b'\0', offset)
+                                    assert struct.unpack_from('!I', desc, end + 7)[0] == expected_oid, (sql, desc)
+                                    offset = end + 19
+                            if arity == 3:
+                                rows, errors, _, _ = client.query('EXECUTE native_series(1,3,0)')
+                                assert not rows and errors and 'interval cannot be 0' in errors[0]['M'], (rows, errors)
+                            generator_check(f'EXECUTE native_series({final_arguments})', expected=[(2, 1)])
+                        finally:
+                            query('DEALLOCATE native_series')
             for arguments,oids in [('1,3',[23,20]),('1::bigint,3::bigint',[20,20])]:
                 desc=generator_check('SELECT * FROM generate_series('+arguments+') WITH ORDINALITY t(v,n) ORDER BY n')
                 offset=2;actual_oids=[]
@@ -2708,6 +2823,7 @@ print(json.dumps(result))
                     assert len(actual)==len(wanted),(sql,actual,wanted)
                     for a,b in zip(actual,wanted):
                         if a is None or b is None:assert a is None and b is None,(sql,actual,wanted)
+                        elif isinstance(b,bool):assert a==('t' if b else 'f'),(sql,actual,wanted)
                         elif isinstance(b,(int,float,Decimal)):assert Decimal(a)==Decimal(str(b)),(sql,actual,wanted)
                         else:assert a==str(b),(sql,actual,wanted)
                 offset=2;types=[]
@@ -2728,6 +2844,83 @@ print(json.dumps(result))
                 'SELECT v.n,o.amount FROM (VALUES (1::bigint),(2),(NULL::bigint)) v(n) LEFT JOIN business.orders o ON v.n=o.user_id ORDER BY v.n NULLS LAST',
                 'SELECT n FROM (VALUES (1.250),(2.500)) v(n) UNION ALL SELECT n FROM (VALUES (3.125)) w(n) ORDER BY 1',
             ]:native_values_check(sql)
+            for sql, oid in (
+                ('VALUES (1::SMALLINT),(2::INTEGER),(NULL::INTEGER) ORDER BY 1 NULLS LAST', 23),
+                ('VALUES (1::INTEGER),(2::BIGINT),(NULL::BIGINT) ORDER BY 1 NULLS LAST', 20),
+                ('VALUES (1::INTEGER),(2.25::NUMERIC(8,2)),(NULL::NUMERIC) ORDER BY 1 NULLS LAST', 1700),
+                ('VALUES (1.25::REAL),(2.5::DOUBLE PRECISION),(NULL::DOUBLE PRECISION) ORDER BY 1 NULLS LAST', 701),
+                ('VALUES (TRUE),(FALSE),(NULL::BOOLEAN) ORDER BY 1 NULLS LAST', 16),
+                ("VALUES ('a'::TEXT),('你好'),(NULL::TEXT) ORDER BY 1 NULLS LAST", 25),
+                ('VALUES (NULL),(1::SMALLINT),(2::INTEGER) ORDER BY 1 NULLS FIRST', 23),
+                ('VALUES (NULL),(1::INTEGER),(2::BIGINT) ORDER BY 1 NULLS FIRST', 20),
+                ('VALUES (NULL),(1.25::REAL),(2.5::DOUBLE PRECISION) ORDER BY 1 NULLS FIRST', 701),
+                ('VALUES (NULL),(TRUE),(FALSE) ORDER BY 1 NULLS FIRST', 16),
+                ("VALUES (NULL),('a'::TEXT),('你好') ORDER BY 1 NULLS FIRST", 25),
+                ("VALUES (NULL),(DATE '2024-02-29'),(DATE '2024-03-01') ORDER BY 1 NULLS FIRST", 1082),
+                ("VALUES (NULL),(TIME '01:02:03.123456'),(TIME '02:03:04.123456') ORDER BY 1 NULLS FIRST", 1083),
+                ("VALUES (NULL),(TIMESTAMP '2024-02-29 01:02:03.123456'),"
+                 "(TIMESTAMP '2024-03-01 00:00:00') ORDER BY 1 NULLS FIRST", 1114),
+                ("VALUES (NULL),('00000000-0000-0000-0000-000000000001'::UUID),"
+                 "('00000000-0000-0000-0000-000000000002'::UUID) ORDER BY 1 NULLS FIRST", 2950),
+                ("VALUES (NULL),(1::INTEGER),(2.25::NUMERIC(8,2)) ORDER BY 1 NULLS FIRST", 1700),
+            ):
+                _, types = native_values_check(sql)
+                assert len(types) == 1 and types[0][0] == oid, (sql, types, oid)
+            bytea_sql = r"VALUES (NULL),('\x00ff'::BYTEA) ORDER BY 1 NULLS FIRST"
+            rows, errors, description, _ = client.query(bytea_sql)
+            assert not errors and rows == [[None], [r'\x00ff']] and description, (bytea_sql, rows, errors)
+            field = description.index(b'\0', 2) + 1
+            assert struct.unpack_from('!I', description, field + 6)[0] == 17, (bytea_sql, description)
+            for sql in ("VALUES (NULL),(NULL)", "SELECT x FROM (VALUES (NULL),(NULL)) AS v(x)"):
+                rows, types = native_values_check(sql)
+                assert rows == [[None], [None]] and [field[0] for field in types] == [25], (sql, rows, types)
+
+            initial_zone = query("SHOW TimeZone")[0][0]
+            query("SET TIME ZONE 'UTC'")
+            try:
+                sql = ("VALUES (NULL),(TIMESTAMP WITH TIME ZONE '2024-03-01 00:00:00.123456+01') "
+                       "ORDER BY 1 NULLS FIRST")
+                rows, errors, description, _ = client.query(sql)
+                assert not errors and rows == [[None], ['2024-02-29 23:00:00.123456+00']], (sql, rows, errors)
+                field = description.index(b'\0', 2) + 1
+                assert struct.unpack_from('!I', description, field + 6)[0] == 1184, (sql, description)
+            finally:
+                query("SET TIME ZONE " + literal(initial_zone))
+            for kind, oid in (
+                ("SMALLINT", 21), ("INTEGER", 23), ("BIGINT", 20),
+                ("NUMERIC(12,2)", 1700), ("REAL", 700), ("DOUBLE PRECISION", 701),
+                ("BOOLEAN", 16), ("TEXT", 25), ("BYTEA", 17), ("UUID", 2950),
+                ("DATE", 1082), ("TIME", 1083), ("TIMESTAMP", 1114), ("TIMESTAMPTZ", 1184),
+            ):
+                sql = f"VALUES (NULL::{kind}),(NULL::{kind})"
+                rows, types = native_values_check(sql, reference="VALUES (NULL),(NULL)")
+                assert rows == [[None], [None]] and [field[0] for field in types] == [oid], (sql, rows, types)
+            for sql, oids in (
+                (
+                    "VALUES (1,NULL,1.25::REAL,'你好'::TEXT), "
+                    "(2,9007199254740993::BIGINT,2.5::DOUBLE PRECISION,NULL) ORDER BY 1",
+                    [23, 20, 701, 25],
+                ),
+                (
+                    "SELECT flag,k,day FROM (VALUES (1,TRUE,1::SMALLINT,NULL), "
+                    "(2,NULL,2::INTEGER,DATE '2024-02-29')) AS v(id,flag,k,day) ORDER BY id",
+                    [16, 23, 1082],
+                ),
+            ):
+                _, types = native_values_check(sql)
+                assert [oid for oid, _ in types] == oids, (sql, types, oids)
+            for sql, state in (
+                ("VALUES (1),(2,3)", "42601"),
+                ("SELECT * FROM (VALUES (1,2),(3)) AS v(a,b)", "42601"),
+                ("VALUES (1),(TRUE)", "42804"),
+                ("SELECT * FROM (VALUES (1,DATE '2024-02-29'),(2,FALSE)) AS v(k,x)", "42804"),
+            ):
+                rows, errors, description, _ = client.query(sql)
+                assert not rows and not description and [error['C'] for error in errors] == [state], (
+                    sql, rows, errors, description,
+                )
+                assert query('VALUES (1)') == [['1']]
+                evidence.append({'sql': sql, 'rows': 0, 'sqlstate': state})
             _,types=native_values_check('SELECT n/2 AS quotient FROM (VALUES (1),(2)) v(n) ORDER BY 1')
             assert types[0][0]==701,types
             query('PREPARE native_values_cached(numeric) AS SELECT n+0.125 FROM (VALUES ($1::numeric(8,3)),(NULL::numeric(8,3))) v(n) ORDER BY 1 NULLS LAST')
@@ -2826,17 +3019,109 @@ print(json.dumps(result))
         if args.case=='network-frontend-boundaries':
             assert query('/* PG comment */ SELECT o."user_id" AS "Key",o.amount AS "a""b" FROM business.orders o WHERE ((o.amount>=10)) ORDER BY o.user_id LIMIT 3')==[['10','10'],['11','11'],['12','12']]
             assert query('SELECT o.user_id,COUNT(*) AS n FROM business.orders o -- line comment\n GROUP BY o.user_id ORDER BY o.user_id LIMIT 2')==[['0','1'],['1','1']]
+            original_search_path = query('SHOW search_path')[0][0]
+            qualified = 'SELECT user_id FROM business.orders WHERE user_id=1'
+            unqualified = 'SELECT user_id FROM orders WHERE user_id=1'
+            try:
+                query('SET search_path TO pg_catalog')
+                failed(unqualified, '42P01')
+                assert query(qualified) == [['1']]
+                query("SET SCHEMA 'business'")
+                assert query(unqualified) == query(qualified) == [['1']]
+            finally:
+                query("SELECT pg_catalog.set_config('search_path'," + literal(original_search_path) + ",false)")
+            assert query('SHOW search_path') == [[original_search_path]]
+            query('CREATE SCHEMA sql_path_fixture')
+            for arguments in ("NULL,'orders','items'", "'sql_path_fixture',NULL,'items'",
+                              "'sql_path_fixture','orders',NULL"):
+                assert query(f'SELECT pg_catalog.lemo_source_ddl({arguments})') == [[None]], arguments
+            for arguments in ("'','orders','items'", "'sql_path_fixture','','items'",
+                              "'sql_path_fixture','orders',''"):
+                failed(f'SELECT pg_catalog.lemo_source_ddl({arguments})', '0A000')
+            query('CREATE ROLE sql_source_ddl_reader')
+            query('SET ROLE sql_source_ddl_reader')
+            try:
+                failed("SELECT pg_catalog.lemo_source_ddl('sql_path_fixture','orders','items')", '42501')
+            finally:
+                query('RESET ROLE')
+                query('DROP ROLE sql_source_ddl_reader')
+            quoted_ddl = query("SELECT pg_catalog.lemo_source_ddl('sql_path_fixture','Order Items','items')")[0][0]
+            assert 'sql_path_fixture."Order Items"' in quoted_ddl, quoted_ddl
+            query(quoted_ddl)
+            assert query('SELECT COUNT(*) FROM sql_path_fixture."Order Items"') == [['23']]
+            query('DROP FOREIGN TABLE sql_path_fixture."Order Items"')
+            alias_ddl = query("SELECT pg_catalog.lemo_source_ddl('sql_path_fixture','orders','items')")[0][0]
+            query(alias_ddl)
+            query('SET search_path TO business,sql_path_fixture')
+            query('PREPARE path_count AS SELECT COUNT(*) FROM orders')
+            query('PREPARE path_qualified_count AS SELECT COUNT(*) FROM business.orders')
+            try:
+                source_count = query('SELECT COUNT(*) FROM business.orders')
+                shadow_count = query('SELECT COUNT(*) FROM sql_path_fixture.orders')
+                assert source_count != shadow_count, (source_count, shadow_count)
+                assert query('EXECUTE path_count') == source_count
+                for path, expected in (
+                    ('sql_path_fixture,business', shadow_count),
+                    ('business,sql_path_fixture', source_count),
+                ):
+                    query(f'SET search_path TO {path}')
+                    assert query('SELECT COUNT(*) FROM orders') == expected, path
+                    assert query('SELECT COUNT(*) FROM business.orders') == source_count, path
+                    assert query('SELECT COUNT(*) FROM sql_path_fixture.orders') == shadow_count, path
+                    assert query('EXECUTE path_count') == expected, path
+                    assert query('EXECUTE path_qualified_count') == source_count, path
+                session_path = query('SHOW search_path')
+                for finish in ('COMMIT', 'ROLLBACK'):
+                    query('BEGIN READ ONLY')
+                    query('SET LOCAL search_path TO sql_path_fixture,business')
+                    assert query('SELECT COUNT(*) FROM orders') == shadow_count, finish
+                    assert query('EXECUTE path_count') == shadow_count, finish
+                    assert query('EXECUTE path_qualified_count') == source_count, finish
+                    query(finish)
+                    assert query('SHOW search_path') == session_path, finish
+                    assert query('EXECUTE path_count') == source_count, finish
+            finally:
+                query('DEALLOCATE path_count')
+                query('DEALLOCATE path_qualified_count')
+                query("SELECT pg_catalog.set_config('search_path'," + literal(original_search_path) + ",false)")
+                query('DROP FOREIGN TABLE sql_path_fixture.orders')
+                query('DROP SCHEMA sql_path_fixture')
+            assert query('SHOW search_path') == [[original_search_path]]
+            assert query('SELECT 2-user_id AS user_id FROM business.orders '
+                         'WHERE user_id=0 ORDER BY user_id') == [['2']]
+            assert query('SELECT 2-user_id AS user_id,COUNT(*) FROM business.orders '
+                         'WHERE user_id<2 GROUP BY user_id HAVING user_id=0 ORDER BY user_id') == [['2', '1']]
             # Parser/binder guards belong to the real frontend, not the network executor fixture.
             for sql,state in [
                 ('SELECT missing FROM business.orders','42703'),
                 ('SELECT * FROM business.unregistered_relation','42P01'),
+                ('SELECT pg_catalog.lemo_missing_function(user_id) FROM business.orders','42883'),
+                ('SELECT user_id FROM business.orders WHERE amount','42804'),
                 ('SELECT amount,SUM(amount) FROM business.orders','42803'),
                 ('SELECT amount FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id','42702'),
                 ('SELECT user_id FROM business.orders GROUP BY amount','42803'),
                 ('SELECT l.user_id FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id HAVING COUNT(*)>0','42803'),
+                ('SELECT user_id FROM business.orders ORDER BY 2','42P10'),
+                ('SELECT user_id FROM business.orders GROUP BY 2','42P10'),
+                ('SELECT user_id AS result_key FROM business.orders WHERE result_key=1','42703'),
+                ('SELECT v.user_id FROM (SELECT user_id FROM business.orders) AS v(k)','42703'),
+                ('SELECT orders.user_id FROM business.orders AS o','42P01'),
+                ('SELECT user_id,COUNT(*) AS result_count FROM business.orders GROUP BY user_id '
+                 'HAVING result_count>0','42703'),
+                ('SELECT user_id AS result_key,amount AS result_key FROM business.orders '
+                 'ORDER BY result_key','42702'),
+                ('SELECT user_id FROM business.orders UNION SELECT user_id,amount FROM business.orders','42601'),
+                ('WITH x AS (SELECT 1), x AS (SELECT 2) SELECT * FROM x','42712'),
+                ('WITH earlier AS (SELECT key FROM later), '
+                 'later(key) AS (SELECT user_id FROM business.orders) SELECT key FROM earlier','42P01'),
+                ('WITH renamed(key,extra) AS (SELECT user_id FROM business.orders) '
+                 'SELECT key FROM renamed','42P10'),
+                ('WITH renamed(key) AS (SELECT user_id FROM business.orders) '
+                 'SELECT user_id FROM renamed','42703'),
                 ('SELECT user_id INTO public.forbidden_network FROM business.orders','0A000'),
                 ('SELECT (','42601')]:
-                failed(sql,state)
+                rows, errors, _, _ = client.query(sql)
+                assert not rows and errors and errors[0]['C'] == state, (sql, rows, errors)
                 assert query('SELECT COUNT(*) FROM business.orders')==[['1000']]
             print('PASS resident parser/binder guards and error recovery',flush=True)
             return
@@ -3155,6 +3440,41 @@ print(json.dumps(result))
                 return sum(struct.unpack_from('!h',raw,8+2*i)[0]*10000**(weight-i) for i in range(count))
             for typ,(pg_type,oid,low,high) in integer_types.items():
                 name=typ+'_values';relation='business.'+name
+                compare = (
+                    f'SELECT value={high} AS eq,value<>{high} AS ne,'
+                    f'value<{high} AS lt,value<={high} AS le,value>{high} AS gt,value>={high} AS ge,'
+                    f'value IS DISTINCT FROM {high} AS distinct_high,'
+                    f'value IS NOT DISTINCT FROM {high} AS same_high FROM {relation} ORDER BY id'
+                )
+                below = ['f', 't', 't', 't', 'f', 'f', 't', 'f']
+                equal = ['t', 'f', 'f', 't', 'f', 't', 'f', 't']
+                null = [None, None, None, None, None, None, 't', 'f']
+                actual = query(compare)
+                assert actual == [below, equal, below, below, below, below, null, below], (compare, actual)
+                evidence.append({'sql': compare, 'rows': len(actual)})
+                frame = 'ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING'
+                windows = (
+                    'SELECT LAG(value) OVER (ORDER BY id) AS lag_one, LEAD(value) OVER (ORDER BY id) AS lead_one,'
+                    ' LAG(value,2) OVER (ORDER BY id) AS lag_two, LEAD(value,2) OVER (ORDER BY id) AS lead_two,'
+                    f" LAG(value,2,CAST('{high}' AS {pg_type})) OVER (ORDER BY id) AS lag_default,"
+                    f" LEAD(value,2,CAST('{low}' AS {pg_type})) OVER (ORDER BY id) AS lead_default,"
+                    f' FIRST_VALUE(value) OVER ({frame}), LAST_VALUE(value) OVER ({frame}),'
+                    f' NTH_VALUE(value,2) OVER ({frame}) FROM {relation} WHERE id IN (0,1,6) ORDER BY id'
+                )
+                actual, errors, description, _ = client.query(windows)
+                lo, hi = str(low), str(high)
+                expected = [[None, hi, None, None, hi, None, lo, None, hi],
+                            [lo, None, None, None, hi, lo, lo, None, hi],
+                            [hi, None, lo, None, lo, lo, lo, None, hi]]
+                assert not errors and actual == expected, (windows, actual, errors)
+                offset = 2
+                window_oids = []
+                for _ in range(struct.unpack_from('!H', description)[0]):
+                    end = description.index(b'\0', offset)
+                    window_oids.append(struct.unpack_from('!I', description, end + 7)[0])
+                    offset = end + 19
+                assert window_oids == [oid] * 9, (typ, window_oids, oid)
+                evidence.append({'sql': windows, 'rows': len(actual), 'oids': window_oids})
                 queries=[
                     'SELECT id,value FROM '+relation+' ORDER BY value NULLS FIRST,id',
                     'SELECT id,value FROM '+relation+' ORDER BY value DESC NULLS LAST,id',
@@ -3290,6 +3610,14 @@ print(json.dumps(result))
             query("SET TimeZone='Asia/Shanghai'; SET DateStyle='SQL, DMY'")
             assert query('SELECT value FROM business.timestamptz_values WHERE id=0')==[['01/01/2000 08:00:00.000001 CST']]
             query("SET TimeZone='UTC'; SET DateStyle='ISO, YMD'")
+            instant_sql = 'SELECT value FROM business.timestamptz_values WHERE id=0'
+            utc_rows = [['2000-01-01 00:00:00.000001+00']]
+            assert query(instant_sql) == utc_rows
+            query("BEGIN READ ONLY; SET LOCAL TIME ZONE 'America/New_York'")
+            assert query(instant_sql) == [['1999-12-31 19:00:00.000001-05']]
+            query('COMMIT')
+            assert query('SHOW TimeZone') == [['UTC']]
+            assert query(instant_sql) == utc_rows
             failed("SELECT '01:00:00+00'::timetz FROM business.time_values",'0A000')
             failed("SELECT INTERVAL '1 microsecond' FROM business.time_values",'0A000')
             (root/'temporal-acceptance.json').write_text(json.dumps({'queries':evidence,'parameter_cases':parameter_count,'oids':[1083,1184],'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
@@ -3328,9 +3656,18 @@ print(json.dumps(result))
                     assert 'native_fragment' in physical and ' local_plan' not in physical,physical
                 evidence.append({'sql':sql,'rows':len(actual)})
             # Fixed canonical constants must survive other session output styles.
-            query("SET DateStyle='SQL, DMY'")
-            assert query("SELECT '2000-02-29 12:34:56.123456'::timestamp FROM business.timestamp_values WHERE id=0")==[['29/02/2000 12:34:56.123456']]
-            query("SET DateStyle='ISO, YMD'")
+            date_sql = 'SELECT day FROM business.items WHERE id=0'
+            timestamp_sql = ("SELECT '2000-02-29 12:34:56.123456'::timestamp "
+                             "FROM business.timestamp_values WHERE id=0")
+            assert query(date_sql) == [['2026-10-23']]
+            assert query(timestamp_sql) == [['2000-02-29 12:34:56.123456']]
+            query("BEGIN READ ONLY; SET LOCAL DateStyle='SQL, DMY'")
+            assert query(date_sql) == [['23/10/2026']]
+            assert query(timestamp_sql) == [['29/02/2000 12:34:56.123456']]
+            query('ROLLBACK')
+            assert query('SHOW DateStyle') == [['ISO, YMD']]
+            assert query(date_sql) == [['2026-10-23']]
+            assert query(timestamp_sql) == [['2000-02-29 12:34:56.123456']]
             assert query("SELECT '0001-01-01 01:02:03.000004 BC'::timestamp FROM business.timestamp_values WHERE id=0")==[['0001-01-01 01:02:03.000004 BC']]
             # PG binary timestamps use signed microseconds since 2000, including infinity sentinels.
             statement=b'timestamp_echo';sql=b'SELECT $1::timestamp AS value FROM business.timestamp_values WHERE id=0'
@@ -3369,6 +3706,23 @@ print(json.dumps(result))
             print('timestamp acceptance passed',flush=True);return
         if args.case=='blob':
             query('SET bytea_output=hex')
+            output_sql = 'SELECT value FROM business.blob_values WHERE id IN (0,2,5,7) ORDER BY id'
+            hex_rows = [[r'\x'], [r'\x00015c80ff'], [None], [r'\x616263']]
+            assert query(output_sql) == hex_rows
+            for expression, expected in (
+                (r"value||'\x00ff'::BYTEA", [r'\x00ff', r'\x00015c80ff00ff', None]),
+                (r"'\x00ff'::BYTEA||value", [r'\x00ff', r'\x00ff00015c80ff', None]),
+                (r"value||'\x'::BYTEA", [r'\x', r'\x00015c80ff', None]),
+                (r"'\x'::BYTEA||value", [r'\x', r'\x00015c80ff', None]),
+                ("value||NULL::BYTEA", [None, None, None]),
+                ("NULL::BYTEA||value", [None, None, None]),
+            ):
+                concat_sql = (f"SELECT {expression} AS joined FROM business.blob_values "
+                              "WHERE id IN (0,2,5) ORDER BY id")
+                rows, errors, description, _ = client.query(concat_sql)
+                assert not errors and rows == [[value] for value in expected], (concat_sql, rows, errors)
+                field = description.index(b'\0', 2) + 1
+                assert struct.unpack_from('!I', description, field + 6)[0] == 17, (concat_sql, description)
             queries=[
                 'SELECT id,value FROM business.blob_values ORDER BY value NULLS FIRST,id',
                 'SELECT id,value FROM business.blob_values ORDER BY value NULLS LAST,id',
@@ -3403,6 +3757,7 @@ print(json.dumps(result))
                     assert 'native_fragment' in physical and ' local_plan' not in physical,physical
                 evidence.append(record)
             query('SET bytea_output=escape')
+            assert query(output_sql) == [[''], [r'\000\001\\\200\377'], [None], ['abc']]
             statement=b'blob_echo'
             sql=b'SELECT $1::bytea AS value FROM business.blob_values WHERE id=0'
             client.socket.sendall(packet(b'P',statement+b'\0'+sql+b'\0'+struct.pack('!HI',1,17))+packet(b'D',b'S'+statement+b'\0')+packet(b'S'))
@@ -3429,7 +3784,9 @@ print(json.dumps(result))
                     observed,errors,desc=echo(value,index,binary_input);assert not errors and observed==[value],(value,observed,errors)
                     at=desc.index(b'\0',2)+1;assert struct.unpack_from('!I',desc,at+6)[0]==17 and struct.unpack_from('!H',desc,at+16)[0]==1,desc
             observed,errors,_=echo(b'x'*4097,99,True);assert not observed and errors and b'4096' in errors[0],(observed,errors)
-            query('SET bytea_output=hex');assert query('SELECT COUNT(*) FROM business.blob_values WHERE value IS NULL')==[['1']]
+            query('SET bytea_output=hex')
+            assert query(output_sql) == hex_rows
+            assert query('SELECT COUNT(*) FROM business.blob_values WHERE value IS NULL') == [['1']]
             failed('SELECT SUM(value) FROM business.blob_values','42883')
             query('ALTER FOREIGN TABLE business.blob_values ALTER COLUMN value TYPE TEXT');failed('SELECT value FROM business.blob_values','0A000')
             query('ALTER FOREIGN TABLE business.blob_values ALTER COLUMN value TYPE BYTEA');assert len(query('SELECT value FROM business.blob_values'))==len(blob_values)
@@ -6730,13 +7087,22 @@ print(json.dumps(result))
                 def traced_sample(session,label):
                     assert session_query(session,'SELECT id FROM business.items ORDER BY id LIMIT 1')==[['0']]
                     identity=session_query(session,"SHOW lemo.session_last_query_id")[0][0]
+                    assert identity.startswith('q-'), identity
                     trace_session_queries[label].append(identity)
                 assert session_query(second,'SHOW trace')==[['off']]
+                show_query_id = 'SHOW lemo.session_last_query_id'
+                assert session_query(second, show_query_id) == [['']]
                 query('SET trace=on')
+                assert session_query(second, show_query_id) == [['']]
+                assert session_query(second, 'SHOW trace') == [['off']]
                 import concurrent.futures
                 with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
                     jobs=[pool.submit(traced_sample,client,'on'),pool.submit(traced_sample,second,'off')]
                     for job in jobs:job.result()
+                second_query_id = trace_session_queries['off'][-1]
+                assert second_query_id != trace_session_queries['on'][-1]
+                assert session_query(second, 'SELECT 1') == [['1']]
+                assert session_query(second, show_query_id) == [[second_query_id]]
                 query('SET trace=off')
                 traced_sample(client,'off')
                 query('BEGIN READ ONLY');query('SET LOCAL trace=on')
@@ -6807,6 +7173,10 @@ print(json.dumps(result))
             definitions=[
                 "CREATE FUNCTION public.udf_strict(integer) RETURNS integer LANGUAGE SQL IMMUTABLE STRICT AS 'SELECT $1+1'",
                 "CREATE FUNCTION public.udf_null(integer) RETURNS integer LANGUAGE SQL IMMUTABLE AS 'SELECT COALESCE($1,7)'",
+                "CREATE FUNCTION public.udf_explicit_nullable(integer) RETURNS integer LANGUAGE SQL IMMUTABLE "
+                "CALLED ON NULL INPUT AS 'SELECT COALESCE($1,7)'",
+                "CREATE FUNCTION public.udf_explicit_strict(integer) RETURNS integer LANGUAGE SQL IMMUTABLE "
+                "RETURNS NULL ON NULL INPUT AS 'SELECT $1+1'",
                 "CREATE FUNCTION public.udf_volatile(bigint) RETURNS bigint LANGUAGE SQL VOLATILE AS $$SELECT nextval('public.udf_calls')+$1$$",
             ]
             for sql in definitions:query(sql)
@@ -6816,19 +7186,39 @@ print(json.dumps(result))
                 ('SELECT public.udf_strict(NULL::INTEGER) FROM business.items',[[None]]*23),
                 ('SELECT public.udf_null(id) FROM business.items ORDER BY id',[[str(row[0])] for row in db.execute('SELECT id FROM read_parquet('+literal(typed)+') ORDER BY id').fetchall()]),
                 ('SELECT public.udf_null(NULL::INTEGER) FROM business.items',[['7']]*23),
+                ('SELECT public.udf_explicit_nullable(NULL::INTEGER) FROM business.items WHERE id=0',[['7']]),
+                ('SELECT public.udf_explicit_strict(NULL::INTEGER) FROM business.items WHERE id=0',[[None]]),
+                ('SELECT public.udf_explicit_nullable(id),public.udf_explicit_strict(id) '
+                 'FROM business.items WHERE id=1',[['1','2']]),
                 ('SELECT public.udf_strict(1)',[['2']]),
             ]:
                 actual=query(sql);assert actual==expected,(sql,actual,expected);supported.append({'sql':sql,'rows':len(actual)})
+            query('DROP FUNCTION public.udf_null(integer)')
+            removed_sql = 'SELECT public.udf_null(id) FROM business.items WHERE id=0'
+            rows, errors, _, _ = client.query(removed_sql)
+            assert not rows and errors and errors[0]['C'] == '42883', (removed_sql, rows, errors)
+            failed('DROP FUNCTION public.udf_null(integer)', '42883')
+            query('DROP FUNCTION IF EXISTS public.udf_null(integer)')
             query("CREATE FUNCTION public.udf_args(a integer,b integer DEFAULT 2) RETURNS integer LANGUAGE SQL IMMUTABLE AS 'SELECT a+b'")
             query("CREATE FUNCTION public.udf_default_call(a integer,b integer DEFAULT public.udf_strict(1)) RETURNS integer LANGUAGE SQL IMMUTABLE AS 'SELECT a+b'")
             argument_results=[]
             for sql,wanted in [
                 ('SELECT public.udf_args(id) FROM business.items WHERE id=0',[['2']]),
+                ('SELECT public.udf_args(id,4) FROM business.items WHERE id=1',[['5']]),
                 ('SELECT public.udf_args(b=>5,a=>id) FROM business.items WHERE id=0',[['5']]),
+                ('SELECT public.udf_args(b:=5,a:=id) FROM business.items WHERE id=0',[['5']]),
                 ('SELECT public.udf_args(id,b=>3) FROM business.items WHERE id=0',[['3']]),
                 ('SELECT public.udf_default_call(id) FROM business.items WHERE id=0',[['2']]),
             ]:
                 actual=query(sql);assert actual==wanted,(sql,actual,wanted);argument_results.append({'sql':sql,'rows':actual})
+            query("CREATE FUNCTION public.udf_strict(bigint) RETURNS bigint "
+                  "LANGUAGE SQL IMMUTABLE STRICT AS 'SELECT $1+100::bigint'")
+            try:
+                assert query('SELECT public.udf_strict(id),public.udf_strict(id::bigint) '
+                             'FROM business.items WHERE id=1') == [['2', '101']]
+            finally:
+                query('DROP FUNCTION public.udf_strict(bigint)')
+            assert query('SELECT public.udf_strict(id) FROM business.items WHERE id=1') == [['2']]
             query("CREATE FUNCTION public.udf_nested(integer) RETURNS integer LANGUAGE SQL IMMUTABLE AS 'SELECT public.udf_strict($1)+2'")
             assert query('SELECT public.udf_nested(id) FROM business.items WHERE id=0')==[['3']]
             query('PREPARE udf_cached AS SELECT public.udf_nested(id) FROM business.items WHERE id=0')

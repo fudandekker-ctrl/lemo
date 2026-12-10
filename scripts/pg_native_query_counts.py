@@ -2,7 +2,55 @@
 import struct
 from test_pg_custom_scan import packet
 
+def check_count_arities(client, query):
+    def arguments(arity, second="amount"):
+        return ",".join(("user_id", second)[index % 2] for index in range(arity))
+
+    tuples = (
+        " FROM (VALUES (0,1,2,3,4),(1,NULL,2,3,4),(2,1,NULL,3,4),"
+        "(3,1,2,NULL,4),(4,1,2,3,NULL)) AS v(id,a,b,c,d)"
+    )
+    expected = [["0", "1"], ["1", "0"], ["2", "0"], ["3", "0"], ["4", "0"]]
+    for modifier in ("", "DISTINCT "):
+        sql = f"SELECT id, COUNT({modifier}a,b,c,d){tuples} GROUP BY id ORDER BY id"
+        actual = query(sql)
+        assert actual == expected, (sql, actual, expected)
+    sql = f"SELECT id, COUNT(a,b,c,d) OVER (PARTITION BY id){tuples} ORDER BY id"
+    actual = query(sql)
+    assert actual == expected, (sql, actual, expected)
+
+    source = " FROM business.native_values"
+    # Four of the six fixture rows have both input columns non-NULL.
+    # Batch projections to reuse each scan while keeping one result column per arity.
+    for first, stop, window, row_count in ((4, 100, "", 1), (2, 101, " OVER ()", 6)):
+        for start in range(first, stop, 8):
+            arities = range(start, min(start + 8, stop))
+            projection = ", ".join(f"COUNT({arguments(n)}){window} AS n{n}" for n in arities)
+            sql = "SELECT " + projection + source
+            actual = query(sql)
+            expected = [["4"] * len(arities) for _ in range(row_count)]
+            assert actual == expected, (sql, actual, expected)
+
+    sql = f"SELECT COUNT({arguments(101)}) OVER () AS n{source}"
+    rows, errors, _, _ = client.query(sql)
+    assert not rows and errors and errors[0]["C"] == "54023", (sql, rows, errors)
+
+    # Make the two user_id=1 rows equal as complete tuples. The other
+    # complete tuples stay distinct and both rows containing NULL are excluded.
+    duplicate_source = (
+        " FROM (SELECT user_id, CASE WHEN amount=11 THEN 10::BIGINT ELSE amount END AS key_amount"
+        " FROM business.native_values) AS input_rows"
+    )
+    for start in range(4, 100, 4):
+        arities = range(start, min(start + 4, 100))
+        projection = ", ".join(f"COUNT(DISTINCT {arguments(n, 'key_amount')}) AS d{n}" for n in arities)
+        sql = "SELECT " + projection + duplicate_source
+        actual = query(sql)
+        assert actual == [["3"] * len(arities)], (sql, actual)
+
+
 def run_counts(*, assert_composition, client, literal, native_advanced_check, query):
+    check_count_arities(client, query)
     query('CREATE ROLE native_window_reader; GRANT USAGE ON SCHEMA business TO native_window_reader')
     # Multi-COUNT is a PG compatibility signature. Its DuckDB oracle
     # uses explicit NULL exclusion plus an internal tuple for DISTINCT.

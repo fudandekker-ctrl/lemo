@@ -170,16 +170,30 @@ def exercise(binary, metadata, endpoint, store, root, schema, env, service, star
     query('PREPARE schema_sql_explicit AS SELECT user_id FROM business.schema_orders')
     query('PREPARE schema_sql_star AS SELECT * FROM business.schema_orders')
     sql_before = head()
-    query('ALTER TABLE business.schema_orders ADD COLUMN extra bigint')
+    query('ALTER TABLE IF EXISTS business.schema_orders ADD COLUMN extra bigint NULL')
     assert head() != sql_before
     assert query('SELECT COUNT(*),COUNT(extra) FROM business.schema_orders') == [['6', '0']]
     assert len(query('EXECUTE schema_sql_explicit')) == 6
     _, errors, _, _ = client.query('EXECUTE schema_sql_star')
     assert errors and 'cached plan must not change result type' in errors[0]['M'], errors
-    for ddl in ('ADD COLUMN forbidden bigint NOT NULL', 'ADD COLUMN forbidden bigint DEFAULT 0',
-                'ADD COLUMN forbidden text, ADD COLUMN another text'):
+    sql_after = head()
+    for ddl, state in (
+        ('ADD COLUMN extra text', '42701'),
+        ('ADD COLUMN forbidden bigint NOT NULL', '0A000'),
+        ('ADD COLUMN forbidden bigint DEFAULT 0', '0A000'),
+        ('ADD COLUMN IF NOT EXISTS extra bigint', '0A000'),
+        ('ADD COLUMN IF NOT EXISTS forbidden bigint', '0A000'),
+        ('ADD COLUMN forbidden text, ADD COLUMN another text', '0A000'),
+    ):
         _, errors, _, _ = client.query('ALTER TABLE business.schema_orders ' + ddl)
-        assert errors and errors[0]['C'] == '0A000', errors
+        assert errors and errors[0]['C'] == state, (ddl, errors)
+        assert head() == sql_after, ddl
+    assert query("SELECT column_name,is_nullable,data_type FROM information_schema.columns "
+                 "WHERE table_schema='business' AND table_name='schema_orders' "
+                 "AND column_name IN ('extra','forbidden','another')") == [['extra', 'YES', 'bigint']]
+    query('ALTER TABLE IF EXISTS business.missing_schema_orders ADD COLUMN extra bigint')
+    assert query("SELECT to_regclass('business.missing_schema_orders') IS NULL") == [['t']]
+    assert head() == sql_after
     query('BEGIN')
     _, errors, _, _ = client.query('ALTER TABLE business.schema_orders ADD COLUMN transactional bigint')
     assert errors and errors[0]['C'] == '25001', errors
