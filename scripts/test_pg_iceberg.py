@@ -2454,7 +2454,11 @@ def main():
                 'UPDATE business.orders SET amount=amount+1 WHERE user_id=1',
                 'UPDATE business.orders SET amount=0.00,user_id=3 WHERE user_id=1',
             ):
-                failed(statement, '0A000')
+                rows, errors, description, _ = client.query(statement)
+                assert [error['C'] for error in errors] == ['0A000'], (statement, errors)
+                assert not rows and description is None and client.tags == [], (
+                    statement, rows, description, client.tags,
+                )
                 assert location() == unchanged and oracle() == expected, statement
             for statement, tag in (
                 ('UPDATE business.orders SET amount=0.00 WHERE user_id=999', 'UPDATE 0'),
@@ -2470,6 +2474,7 @@ def main():
                     query(begin)
                     try:
                         failed(statement, '25006')
+                        assert client.tags == [], (begin, statement, client.tags)
                     finally:
                         query('ROLLBACK')
                     assert location() == unchanged and oracle() == expected, (begin, statement)
