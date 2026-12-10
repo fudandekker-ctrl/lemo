@@ -127,6 +127,24 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         peer.close()
         query('RESET lemo.query_partitions')
     empty_registry()
+    current_partitions = "SELECT current_setting('lemo.query_partitions')"
+    assert query(current_partitions) == initial_partitions
+    assert query("SELECT current_setting('lemo_fixture_unknown_setting', true)") == [[None]]
+    failed("SELECT current_setting('lemo_fixture_unknown_setting', false)", '42704')
+    try:
+        assert query("SELECT set_config('lemo.query_partitions', '3', false)") == [['3']]
+        assert query(setting) == [['3']]
+        query('BEGIN READ ONLY')
+        try:
+            assert query("SELECT set_config('lemo.query_partitions', '4', true)") == [['4']]
+            assert query(current_partitions) == [['4']]
+        finally:
+            query('ROLLBACK')
+        assert query(current_partitions) == [['3']]
+    finally:
+        query('RESET lemo.query_partitions')
+    assert query(current_partitions) == initial_partitions
+
     for parameter, minimum, maximum in (
         ('lemo.query_partitions', 1, 10000),
         ('lemo.query_result_batch_rows', 1, 1024),
