@@ -52,6 +52,17 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     assert query('SHOW client_encoding') == initial_encoding
     assert query('SELECT label FROM business.items WHERE id=1') == [['你好']]
 
+    for finish in ('COMMIT', 'ROLLBACK'):
+        query('BEGIN READ ONLY')
+        try:
+            query("SET LOCAL NAMES 'LATIN1'")
+            assert query('SHOW client_encoding') == [['LATIN1']], finish
+            assert query('SELECT user_id FROM business.orders WHERE user_id=1') == [['1']], finish
+        finally:
+            query(finish)
+        assert query('SHOW client_encoding') == initial_encoding, finish
+        assert query('SELECT label FROM business.items WHERE id=1') == [['你好']], finish
+
     setting = 'SHOW lemo.query_partitions'
     initial_partitions = query(setting)
     session_partitions = '6' if initial_partitions != [['6']] else '7'
