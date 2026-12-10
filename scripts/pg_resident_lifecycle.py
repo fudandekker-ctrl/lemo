@@ -789,21 +789,33 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     before_chain = query(show_partitions)
     local_partitions = '3' if before_chain != [['3']] else '4'
     query('BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY')
-    for statement in ('COMMIT AND CHAIN', 'ROLLBACK AND CHAIN'):
+    for statement, expected_tag in (
+        ('COMMIT AND CHAIN', 'COMMIT'),
+        ('ROLLBACK AND CHAIN', 'ROLLBACK'),
+    ):
         query(f'SET LOCAL lemo.query_partitions={local_partitions}')
         assert query(show_partitions) == [[local_partitions]], statement
         assert query(count_orders) == [['1000']], statement
-        query(statement)
+        tags = []
+        rows, errors, description, _ = client.query(statement, command_tags=tags)
+        assert not errors and rows == [] and description is None, (statement, rows, errors, description)
+        assert tags == [expected_tag], (statement, tags)
         assert query('SHOW transaction_read_only') == [['on']], statement
         assert query('SHOW transaction_isolation') == [['read committed']], statement
         assert query(show_partitions) == before_chain, statement
     assert query(count_orders) == [['1000']]
     query('ROLLBACK')
     empty_registry()
-    for statement in ('COMMIT AND NO CHAIN', 'ROLLBACK AND NO CHAIN'):
+    for statement, expected_tag in (
+        ('COMMIT AND NO CHAIN', 'COMMIT'),
+        ('ROLLBACK AND NO CHAIN', 'ROLLBACK'),
+    ):
         query('BEGIN READ ONLY')
         assert query(count_orders) == [['1000']], statement
-        query(statement)
+        tags = []
+        rows, errors, description, _ = client.query(statement, command_tags=tags)
+        assert not errors and rows == [] and description is None, (statement, rows, errors, description)
+        assert tags == [expected_tag], (statement, tags)
         assert query('SHOW transaction_read_only') == initial_read_only, statement
         failed('SAVEPOINT ended_transaction', '25P01')
         assert query(count_orders) == [['1000']], statement
