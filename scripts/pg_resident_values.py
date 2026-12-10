@@ -187,17 +187,18 @@ def check_basic_typed_comparisons(query):
             [None, -1, 0, 1],
         ),
     ))
-    for lower, upper in (
-        ("TIME '00:00:00.000001'", "TIME '00:00:00.000002'"),
-        ("TIMESTAMP '2024-02-29 00:00:00'", "TIMESTAMP '2024-03-01 00:00:00'"),
-        ("TIMESTAMPTZ '2024-02-29 01:00:00+01'", "TIMESTAMPTZ '2024-02-29 00:00:01+00'"),
-        ("UUID '00000000-0000-0000-0000-000000000001'", "UUID '00000000-0000-0000-0000-000000000002'"),
-        (r"'\x00'::BYTEA", r"'\x00ff'::BYTEA"),
+    for lower, equal, upper, right in (
+        ("TIME '00:00:00'", "TIME '00:00:00.000001'", "TIME '00:00:00.000002'", None),
+        ("TIMESTAMP '2024-02-28 23:59:59.999999'", "TIMESTAMP '2024-02-29 00:00:00'",
+         "TIMESTAMP '2024-03-01 00:00:00'", None),
+        ("TIMESTAMPTZ '2024-02-28 23:59:59+00'", "TIMESTAMPTZ '2024-02-29 01:00:00+01'",
+         "TIMESTAMPTZ '2024-02-29 00:00:01+00'", "TIMESTAMPTZ '2024-02-29 00:00:00+00'"),
+        ("UUID '00000000-0000-0000-0000-000000000000'", "UUID '00000000-0000-0000-0000-000000000001'",
+         "UUID '00000000-0000-0000-0000-000000000002'", None),
+        (r"'\x'::BYTEA", r"'\x00'::BYTEA", r"'\x00ff'::BYTEA", None),
     ):
-        left = f"CASE WHEN amount=1 THEN {lower} WHEN amount=2 THEN {upper} END"
-        right = ("TIMESTAMPTZ '2024-02-29 00:00:00+00'"
-                 if lower.startswith("TIMESTAMPTZ") else lower)
-        cases.append((left, right, "orders WHERE user_id<3 ORDER BY user_id", [None, 0, 1]))
+        left = f"CASE amount WHEN 1 THEN {lower} WHEN 2 THEN {equal} WHEN 3 THEN {upper} END"
+        cases.append((left, right or equal, "orders WHERE user_id<4 ORDER BY user_id", [None, -1, 0, 1]))
     operators = ("=", "<>", "<", "<=", ">", ">=", "IS DISTINCT FROM", "IS NOT DISTINCT FROM")
     expected_by_ordering = {
         None: [None, None, None, None, None, None, "t", "f"],
