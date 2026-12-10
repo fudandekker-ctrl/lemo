@@ -551,6 +551,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | PREPARE 的 BOOL 别名 | [公开类型专项](../../scripts/pg_native_query_types.py) | 分别绑定 TRUE 和 NULL，核对布尔结果及 BOOLEAN OID |
 | PREPARE 的显式时间类型声明 | [公开类型专项](../../scripts/pg_native_query_types.py) | TIME WITHOUT TIME ZONE、TIMESTAMP WITHOUT TIME ZONE 与 TIMESTAMP WITH TIME ZONE 分别绑定带微秒的值和 NULL，核对返回 OID 与带时区值的实际时刻 |
 | DATE 与 TIMESTAMP 转换的午夜边界 | [公开类型专项](../../scripts/pg_native_query_types.py) | 双向检查 Unix 纪元和闰月末午夜，也覆盖显式 TIMESTAMP WITHOUT TIME ZONE 拼写；逐项核对微秒截取、NULL 传播与输出 OID |
+| 时间类型 CAST 的未开放签名 | [公开类型专项](../../scripts/pg_native_query_types.py) | DATE 转 TIMESTAMPTZ、TIMESTAMP 转 TIME 或 TIMESTAMPTZ，以及 TIMESTAMPTZ 转 DATE、TIME 或 TIMESTAMP，六个调用分别返回 0A000 |
 | BIGINT、NUMERIC 与 TEXT 的精确 CAST | [公开类型专项](../../scripts/pg_native_query_types.py) | 核对大于 2⁵³ 的整数和 BIGINT 边界、保留六位定点小数、NULL 传播及返回 OID 与 typmod |
 | NUMERIC 缩减精度和小数位 | [公开类型专项](../../scripts/pg_native_query_types.py) | 检查正负半值舍入、最大可表示值、舍入进位导致的溢出、NULL 传播与返回 typmod |
 | TEXT 转 DATE、SMALLINT、INTEGER、BIGINT，BIGINT 转 TEXT | [公开类型专项](../../scripts/pg_native_query_types.py) | 逐项检查解析结果、NULL 传播及 PG 返回 OID；错误文本与越界值须拒绝，随后同一会话可读取 NULL 输入 |
