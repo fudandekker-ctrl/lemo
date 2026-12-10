@@ -692,6 +692,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | generate_series 的预备语句重绑 | [`native-generators`](../../scripts/test_pg_resident.py) | INTEGER 与 BIGINT 的两参数和三参数签名均覆盖通用与自定义计划，核对数值与序号 OID、各参数位置的 NULL、等端点及反向空集；三参数另查负步长和零步长报错后的重绑，BIGINT 用超过 2⁵³ 的输入验证精度 |
 | SHOW、SET SESSION、SET LOCAL、RESET、SAVEPOINT、ROLLBACK TO、ROLLBACK、COMMIT | [resident PG 公共夹具](../../scripts/test_pg_resident.py) | 保存点和回滚恢复旧值；提交后恢复会话值，RESET 恢复初始值 |
 | SET TO DEFAULT、RELEASE SAVEPOINT | [resident PG 公共夹具](../../scripts/test_pg_resident.py) | SET TO DEFAULT 恢复初始配置；释放保存点后事务内仍保留局部值，回滚事务后恢复初始值 |
+| 同名 SAVEPOINT 的回滚与释放 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 首次回滚恢复最近同名保存点的局部配置，释放它后同名回滚恢复较早保存点的配置；业务表仍可读取，事务结束后恢复会话值 |
 | 已释放的保存点与 ROLLBACK TO 简写 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | RELEASE 简写释放内层保存点后，再次释放或回滚到该点均返回 3B001；事务失败期间查询返回 25P02 且无结果或完成标签；回滚到外层保存点后可继续读取业务表 |
 | RELEASE SAVEPOINT 外层保存点 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 释放外层后保留事务内设置和读取能力，外层及其内层均不可回滚，返回 3B001；更早的保存点仍可用于恢复 |
 | ROLLBACK TO 外层保存点 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | WORK 和 TRANSACTION 写法均可回滚到外层，恢复分区数并保留目标保存点；之后创建的内层保存点返回 3B001 |
