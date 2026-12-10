@@ -674,6 +674,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | DATE - DATE 的业务查询边界 | [前端边界专项](../../scripts/test_pg_resident.py) | PostgreSQL 本地日期相减返回天数；带业务数据的 DATE - DATE 返回 0A000，同一连接仍可执行 DATE - INTEGER |
 | DATE 加减 INTEGER 与 SMALLINT 列 | [值语义专项](../../scripts/pg_resident_values.py) | 对同一日期分别加减 INTEGER 列和转为 SMALLINT 的列值，加法检查两种操作数顺序；六条查询均核对日期结果及 DATE OID |
 | DATE 加减整数的日历边界 | [`check_basic_typed_arithmetic`](../../scripts/pg_resident_values.py) | 核对两个方向的跨年、世纪闰年规则、跨月、跨 1970 年纪元、负数、零偏移及 NULL 传播；加法的两种操作数顺序使用同一组断言 |
+| DATE 与 DATE 相减 | [原生标量入口](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_scalar.cpp)、[日期算术解析](../../modules/query/catalyst/src/analysis/binary_arithmetic_with_datetime_resolver.cpp) | 源码中的 DATE 减法要求右操作数为整数天数，日期解析也明确拒绝两个 DATE 相减；该签名未纳入受支持功能覆盖，SQLSTATE 未执行验证 |
 | BIGINT 加减乘溢出及 MOD 零除数 | [`check_basic_arithmetic_errors`](../../scripts/pg_resident_values.py) | 逐条检查原生错误及零交付，同一会话随后执行对应的 NULL 输入 |
 | CASE 两种形态、COALESCE、NULLIF、BETWEEN、列表 IN/NOT IN、GREATEST/LEAST | [`check_basic_conditionals`](../../scripts/pg_resident_values.py) | 单个表达式逐条检查命中、边界及 NULL 的结果 |
 | COALESCE 的单参数和多参数、NULLIF 的参数顺序 | [`check_basic_conditionals`](../../scripts/pg_resident_values.py) | 单参数保留原值；多参数检查跳过 NULL、最后一个参数回退及全 NULL；NULLIF 在两个参数不等或右值为 NULL 时返回左值 |
