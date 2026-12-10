@@ -120,6 +120,17 @@ def check_basic_set_result_types(client):
             assert not rows and not description and [error["C"] for error in errors] == [state], (
                 sql, rows, errors, description,
             )
+        body = (
+            f"SELECT user_id AS first_key FROM business.orders WHERE user_id=1 {operation} "
+            "SELECT user_id AS second_key FROM business.orders WHERE user_id=1"
+        )
+        for order_key, state in (("second_key", "42703"), ("2", "42P10"), ("first_key+1", "0A000")):
+            sql = f"{body} ORDER BY {order_key}"
+            tags = []
+            rows, errors, description, _ = client.query(sql, command_tags=tags)
+            assert [error["C"] for error in errors] == [state], (sql, errors)
+            assert not rows and description is None and tags == [], (sql, rows, description, tags)
+
         rows, errors, description, _ = client.query(left)
         assert not errors and rows == [["1"]] and description, (left, rows, errors)
 
