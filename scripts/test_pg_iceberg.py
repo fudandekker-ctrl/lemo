@@ -2424,7 +2424,7 @@ def main():
             assert updated > 0
             query('UPDATE business.orders SET amount=0.00 WHERE user_id=1::BIGINT')
             assert client.tags == ['UPDATE ' + str(updated)] and oracle() == expected
-            query('UPDATE business.orders SET amount=NULL::NUMERIC WHERE user_id=1::SMALLINT')
+            query('UPDATE business.orders AS target SET amount=NULL::NUMERIC WHERE target.user_id=1::SMALLINT')
             assert client.tags == ['UPDATE ' + str(updated)], client.tags
             del expected[(1, Decimal('0'))]
             expected[(1, None)] = updated
@@ -2434,7 +2434,7 @@ def main():
             ]
             deleted = sum(count for (key, _), count in expected.items() if key == 2)
             assert deleted > 0
-            query('DELETE FROM business.orders WHERE user_id=2::BIGINT')
+            query('DELETE FROM business.orders AS target WHERE target.user_id=2::BIGINT')
             assert client.tags == ['DELETE ' + str(deleted)], client.tags
             expected = Counter({row: count for row, count in expected.items() if row[0] != 2})
             assert oracle() == expected
