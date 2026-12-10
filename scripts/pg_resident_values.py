@@ -1700,6 +1700,11 @@ def check_basic_unary_numeric_types(query):
             for kind in ("REAL", "DOUBLE PRECISION")
             for argument, expected in (("-amount", 1 / math.e), ("amount-amount", 1), ("amount", math.e))
         ),
+        *(
+            (f"{function}(CAST(amount AS {kind}))", 0)
+            for kind in ("NUMERIC(4,2)", "REAL", "DOUBLE PRECISION")
+            for function in ("LN", "LOG", "LOG10")
+        ),
         ("LN((amount*2)::REAL)", math.log(2)),
         ("LOG((amount*100)::REAL)", 2),
         ("LOG10((amount*100)::REAL)", 2),
