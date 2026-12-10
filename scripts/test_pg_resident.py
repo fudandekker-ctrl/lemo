@@ -3621,6 +3621,8 @@ print(json.dumps(result))
             assert query('SHOW TimeZone') == [['UTC']]
             assert query(instant_sql) == utc_rows
             failed("SELECT '01:00:00+00'::timetz FROM business.time_values",'0A000')
+            failed('SELECT EXTRACT(EPOCH FROM value) FROM business.timestamptz_values WHERE id=0', '0A000')
+            assert query(instant_sql) == utc_rows
             failed("SELECT INTERVAL '1 microsecond' FROM business.time_values",'0A000')
             (root/'temporal-acceptance.json').write_text(json.dumps({'queries':evidence,'parameter_cases':parameter_count,'oids':[1083,1184],'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
             print('temporal acceptance passed',flush=True);return
