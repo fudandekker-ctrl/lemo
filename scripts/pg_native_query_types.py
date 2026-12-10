@@ -235,6 +235,14 @@ def run_types(*, client, db, file, literal, query):
               ("LENGTH", "2"), ("CHAR_LENGTH", "2"), ("OCTET_LENGTH", "6"), ("BIT_LENGTH", "48"),
           )
           for key, expected in ((1, length), (0, None))),
+        *((
+            f"SELECT {function}(CASE WHEN id=1 THEN {value} END) FROM business.items WHERE id={key}",
+            expected, 23,
+        )
+          for function in ("LENGTH", "OCTET_LENGTH")
+          for value, key, expected in (
+              (r"'\x00ff'::BYTEA", 1, "2"), (r"'\x'::BYTEA", 1, "0"), (r"'\x00ff'::BYTEA", 0, None),
+          )),
         ("SELECT label FROM business.items WHERE id=0", None, 25),
         *((f"SELECT (SELECT {projection} FROM business.items WHERE id={key})", value, oid)
           for expression, expected, oid in (
