@@ -80,12 +80,16 @@ def check_basic_relations(query):
         actual = query(sql)
         assert actual == expected, (sql, actual, expected)
 
-    text_rows = "SELECT id FROM (VALUES (1,'你a'),(2,'你好'),(3,'你%'),(4,'你'),(5,NULL)) v(id,label)"
+    text_rows = "SELECT id FROM (VALUES (1,'你a'),(2,'你好'),(3,'你%'),(4,'你'),(5,NULL),(6,'')) v(id,label)"
     for predicate, expected in (
         ("label LIKE '你_'", [["1"], ["2"], ["3"]]),
-        ("label NOT LIKE '你_'", [["4"]]),
+        ("label NOT LIKE '你_'", [["4"], ["6"]]),
         ("label LIKE '你!%' ESCAPE '!'", [["3"]]),
-        ("label NOT LIKE '你!%' ESCAPE '!'", [["1"], ["2"], ["4"]]),
+        ("label NOT LIKE '你!%' ESCAPE '!'", [["1"], ["2"], ["4"], ["6"]]),
+        ("label LIKE ''", [["6"]]),
+        ("label NOT LIKE ''", [["1"], ["2"], ["3"], ["4"]]),
+        ("label LIKE '%'", [["1"], ["2"], ["3"], ["4"], ["6"]]),
+        ("label NOT LIKE '%'", []),
     ):
         sql = f"{text_rows} WHERE {predicate} ORDER BY id"
         actual = query(sql)
