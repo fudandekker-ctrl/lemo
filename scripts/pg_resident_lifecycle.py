@@ -1247,6 +1247,27 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         finally:
             query('ROLLBACK')
         empty_registry()
+    savepoint_cursors = (
+        "SELECT name FROM pg_catalog.pg_cursors "
+        "WHERE name IN ('cursor_before_point','cursor_after_point') ORDER BY name"
+    )
+    query('BEGIN READ ONLY')
+    try:
+        query(f'DECLARE cursor_before_point NO SCROLL {cursor_body}')
+        assert query('FETCH NEXT FROM cursor_before_point') == [['0']]
+        query('SAVEPOINT cursor_point')
+        query(f'DECLARE cursor_after_point NO SCROLL {cursor_body}')
+        assert query('FETCH NEXT FROM cursor_after_point') == [['0']]
+        assert query(savepoint_cursors) == [['cursor_after_point'], ['cursor_before_point']]
+        query('ROLLBACK TO SAVEPOINT cursor_point')
+        assert query(savepoint_cursors) == [['cursor_before_point']]
+        assert query('FETCH NEXT FROM cursor_before_point') == [['1']]
+        query('RELEASE SAVEPOINT cursor_point')
+    finally:
+        query('ROLLBACK')
+    assert query(savepoint_cursors) == []
+    empty_registry()
+
     partial_cursor_catalog = "SELECT name FROM pg_catalog.pg_cursors WHERE name='partial_cursor'"
     for finish in ('CLOSE partial_cursor', 'COMMIT', 'ROLLBACK'):
         query('BEGIN READ ONLY')
