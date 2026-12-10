@@ -1306,6 +1306,15 @@ def check_basic_non_numeric_aggregates(query, client):
         ["1"], ["2"], ["3"],
     ]
 
+    for expression in ("ROW_NUMBER()", "SUM(x)"):
+        sql = f"SELECT x FROM {window_source} ORDER BY {expression} OVER (ORDER BY x) DESC"
+        rows, errors, description, _ = client.query(sql)
+        assert not errors and rows == [["3"], ["2"], ["1"]], (sql, rows, errors)
+        assert struct.unpack_from("!H", description)[0] == 1, (sql, description)
+        field_end = description.index(b"\0", 2)
+        assert description[2:field_end] == b"x", (sql, description)
+        assert struct.unpack_from("!I", description, field_end + 7)[0] == 23, (sql, description)
+
     for expression in ("ROW_NUMBER()", "LAG(x)", "FIRST_VALUE(x)"):
         sql = (
             f"SELECT {expression} FILTER (WHERE x>1) OVER (ORDER BY x) "
