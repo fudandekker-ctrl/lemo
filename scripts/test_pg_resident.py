@@ -3086,6 +3086,11 @@ print(json.dumps(result))
             qualified = 'SELECT user_id FROM business.orders WHERE user_id=1'
             unqualified = 'SELECT user_id FROM orders WHERE user_id=1'
             try:
+                query("SET search_path TO ''")
+                assert query(namespace_sql) == [[None, database_name]]
+                assert query('SELECT current_database()') == [[database_name]]
+                failed(unqualified, '42P01')
+                assert query(qualified) == [['1']]
                 query('SET search_path TO pg_catalog')
                 assert query(namespace_sql) == [['pg_catalog', database_name]]
                 failed(unqualified, '42P01')
