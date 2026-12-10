@@ -984,6 +984,14 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         assert not rows and not errors and description is None, (statement, rows, errors, description)
         assert tags == [f'MOVE {count}'], (statement, tags)
 
+    for statement in ('MOVE FROM move_syntax_cursor',
+                      'MOVE NEXT IN move_syntax_cursor',
+                      'MOVE 1 IN move_syntax_cursor'):
+        query(f'DECLARE move_syntax_cursor NO SCROLL {cursor_body}')
+        check_move(statement, 1)
+        assert query('FETCH ALL FROM move_syntax_cursor') == [['1'], ['2']], statement
+        query('CLOSE move_syntax_cursor')
+
     query(f'DECLARE moving_cursor NO SCROLL {cursor_body}')
     check_move('MOVE FORWARD 0 FROM moving_cursor', 0)
     assert query('FETCH NEXT FROM moving_cursor') == [['0']]

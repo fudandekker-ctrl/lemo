@@ -782,6 +782,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | FETCH 与 MOVE 的命令完成计数 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | FETCH 核对取到一行和读尽后的计数，MOVE 核对移动零行、一行和全部三行的计数及无数据返回 |
 | MOVE FORWARD 超过剩余行数 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 先读取首行，再请求移动十行，完成标签按剩余行数返回 MOVE 2；再次移动返回 MOVE 0，后续 FETCH 返回零行 |
 | MOVE FORWARD 与 MOVE FORWARD ALL | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 移动零行后仍能读取首行，移动一行后下一次读取返回第三行，移动全部行后再读返回空结果；MOVE 均不返回数据行 |
+| MOVE 的默认方向、NEXT 与数字简写 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 三种写法各从新游标跳过首行，返回 MOVE 1 且无结果描述或数据行；再 FETCH ALL 只返回后续两行 |
 | 游标提交关闭、SCROLL、WITH HOLD、FETCH BACKWARD | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 普通游标提交后返回 34000；显式滚动、跨提交保留和向后读取均返回 0A000，回滚后确认无活动查询 |
 | 部分读取后的 CLOSE、COMMIT、ROLLBACK | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 十行结果只取首行，分别关闭游标、提交或回滚，确认无活动查询、游标返回 34000 且同一会话可继续读表 |
 | CREATE / REPLACE / DROP FUNCTION、可内联 SQL 标量函数 | [`native-sql-udf`](../../scripts/test_pg_resident.py) | 普通位置、默认和命名参数，STRICT 与 NULL 输入；替换定义后重用预备语句，删除后得到 42883 |
