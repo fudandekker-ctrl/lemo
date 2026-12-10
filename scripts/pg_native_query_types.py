@@ -579,7 +579,13 @@ def run_types(*, client, db, file, literal, query):
 
         query(f"PREPARE parsed_integer(text) AS SELECT $1::{target} FROM business.orders WHERE user_id=1")
         try:
-            for argument, expected in ((f"'{minimum}'", str(minimum)), ("NULL", None)):
+            for argument, expected in (
+                (f"'{minimum}'", str(minimum)),
+                ("' +00012 '", "12"),
+                ("' -00012 '", "-12"),
+                ("' -0 '", "0"),
+                ("NULL", None),
+            ):
                 sql = f"EXECUTE parsed_integer({argument})"
                 rows, errors, description, _ = client.query(sql)
                 assert not errors and rows == [[expected]] and description, (sql, rows, errors)
