@@ -429,6 +429,19 @@ def check_basic_relations(query):
         ("inline_cte", "WITH v AS NOT MATERIALIZED (SELECT user_id FROM orders WHERE user_id=1) SELECT user_id FROM v", [["1"]]),
         *(
             (
+                f"recursive_cte_duplicate_{name}",
+                "WITH RECURSIVE r(n) AS ("
+                "VALUES (1::BIGINT),(1::BIGINT),(NULL::BIGINT),(NULL::BIGINT) "
+                f"{union} SELECT n+1 FROM r WHERE n<2) SELECT n FROM r ORDER BY n NULLS LAST",
+                expected,
+            )
+            for name, union, expected in (
+                ("distinct", "UNION", [["1"], ["2"], [None]]),
+                ("all", "UNION ALL", [["1"], ["1"], ["2"], ["2"], [None], [None]]),
+            )
+        ),
+        *(
+            (
                 f"recursive_cte_{name}_{anchor_name}",
                 f"WITH RECURSIVE r(n) AS (SELECT 1::BIGINT {anchor_filter} "
                 f"{union} SELECT n+1 FROM r WHERE n<1) SELECT n FROM r",
