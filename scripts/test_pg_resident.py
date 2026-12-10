@@ -2478,6 +2478,15 @@ print(json.dumps(result))
                     assert struct.unpack_from('!H', desc)[0] == 1, (sql, desc)
                     name_end = desc.index(b'\0', 2)
                     assert struct.unpack_from('!I', desc, name_end + 7)[0] == oid, (sql, desc)
+            for sql, expected in (
+                ('SELECT v FROM ROWS FROM(generate_series(1,3)) AS s(v) ORDER BY v',
+                 [(1,), (2,), (3,)]),
+                ('SELECT v,n FROM ROWS FROM(generate_series(3,1,-1)) WITH ORDINALITY AS s(v,n) ORDER BY n',
+                 [(3, 1), (2, 2), (1, 3)]),
+                ('SELECT v,n FROM ROWS FROM(generate_series(3,1)) WITH ORDINALITY AS s(v,n)',
+                 []),
+            ):
+                generator_check(sql, expected=expected)
             for controls, value_oid, expected in (
                 ('2,2', 23, [(2, 1)]),
                 ('2,1', 23, []),
