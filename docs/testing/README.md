@@ -887,6 +887,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 相关标量子查询中的 COUNT DISTINCT | [基础关系用例](../../scripts/pg_resident_relations.py) | 每个关联键独立统计非 NULL 去重值，全 NULL 与无匹配均返回零 |
 | 相关标量子查询中的 COUNT | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | COUNT(*) 与 COUNT(expr) 分别检查普通值、NULL 和无匹配输入；无匹配时均返回零并保留外层行 |
 | 标量子查询的结果类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | 14 种公开 PG 标量类型分别核对单行值、单行 NULL 和零行产生的 NULL，逐条检查返回 OID；TIMESTAMPTZ 固定按 UTC 检查微秒与跨日转换 |
+| 标量子查询的重复值与重复 NULL | [公开类型专项](../../scripts/pg_native_query_types.py) | BIGINT 和 TEXT 返回两个相同非空值或两个 NULL 时都报告多行错误 XX000，无完成标签；改为单行后返回对应值 |
 | 标量子查询结果显式转换为 NUMERIC(p,s) | [公开类型专项](../../scripts/pg_native_query_types.py) | 普通值和零行结果分别核对定点文本或 NULL，并检查 NUMERIC OID 与声明精度、小数位 |
 | 含普通值和 NULL 的量化与成员子查询 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | ANY、SOME、ALL 各自逐项检查六种比较运算符的三值结果，另查 IN、NOT IN 和单行 NULL 上的 EXISTS |
 | EXISTS 与 NOT EXISTS 的行存在性 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 两种谓词分别检查零行、一行普通值和一行 NULL，按子查询是否返回行断言布尔值 |
