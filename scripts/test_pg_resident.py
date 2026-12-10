@@ -3105,7 +3105,7 @@ print(json.dumps(result))
                 ('SELECT user_id FROM business.orders GROUP BY 2','42P10'),
                 ('SELECT user_id AS result_key FROM business.orders WHERE result_key=1','42703'),
                 ('SELECT v.k FROM (SELECT user_id,amount FROM business.orders) AS v(k,k)','42702'),
-                ('SELECT orders.user_id FROM business.orders AS o','42P01'),
+                ('SELECT 1 FROM business.orders AS o, business.orders AS o','42712'),
                 ('SELECT v.user_id FROM (SELECT user_id FROM business.orders) AS v(k)','42703'),
                 ('SELECT orders.user_id FROM business.orders AS o','42P01'),
                 ('SELECT user_id,COUNT(*) AS result_count FROM business.orders GROUP BY user_id '
