@@ -946,10 +946,17 @@ def check_basic_typed_aggregates(client):
             f"(SELECT user_id,CAST(amount AS {kind}) AS v FROM orders WHERE user_id<3) AS typed_input "
             "ORDER BY user_id"
         )
-        rows, errors, _, _ = client.query(sql)
-        assert not errors, (sql, errors)
+        rows, errors, description, _ = client.query(sql)
+        assert not errors and description, (sql, errors)
         values = [[None if value is None else Decimal(value) for value in row] for row in rows]
         assert values == [[None] * 4, [1, 1, 1, 1], [3, Decimal("1.5"), 1, 2]], (sql, rows)
+        window_oids = (sum_oid, 701, input_oid, input_oid)
+        assert struct.unpack_from("!H", description)[0] == len(window_oids), (sql, description)
+        offset = 2
+        for oid in window_oids:
+            end = description.index(b"\0", offset)
+            assert struct.unpack_from("!I", description, end + 7)[0] == oid, (sql, oid, description)
+            offset = end + 19
 
 
 def check_basic_non_numeric_aggregates(query, client):
