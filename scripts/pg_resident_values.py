@@ -782,9 +782,13 @@ def check_basic_text_functions(query, failed):
         ("OCTET_LENGTH(label)", None),
         ("BIT_LENGTH(label)", None),
         ("ASCII(label)", None),
-        ("BTRIM(label)", None),
-        ("LTRIM(label,'x')", None),
-        ("RTRIM(label,'x')", None),
+        *(
+            (f"{function}({arguments})", None)
+            for function in ("BTRIM", "LTRIM", "RTRIM")
+            for arguments in ("label", "label,'x'")
+        ),
+        ("LPAD(label,3)", None),
+        ("RPAD(label,3)", None),
         ("REPLACE(label,'x','y')", None),
         ("STRPOS(label,'x')", None),
         ("REVERSE(label)", None),
