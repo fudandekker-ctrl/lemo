@@ -3351,6 +3351,20 @@ print(json.dumps(result))
                 rows, errors, _, _ = client.query(sql)
                 assert not rows and errors and errors[0]['C'] == state, (sql, rows, errors)
                 assert query('SELECT COUNT(*) FROM business.orders')==[['1000']]
+            for locking in (
+                "FOR UPDATE",
+                "FOR NO KEY UPDATE",
+                "FOR SHARE",
+                "FOR KEY SHARE",
+                "FOR UPDATE OF o NOWAIT",
+                "FOR UPDATE OF o SKIP LOCKED",
+            ):
+                sql = f"SELECT o.user_id FROM business.orders AS o WHERE o.user_id=1 {locking}"
+                tags = []
+                rows, errors, description, _ = client.query(sql, command_tags=tags)
+                assert [error["C"] for error in errors] == ["0A000"], (sql, errors)
+                assert not rows and description is None and tags == [], (sql, rows, description, tags)
+            assert query("SELECT user_id FROM business.orders WHERE user_id=1") == [["1"]]
             print('PASS resident parser/binder guards and error recovery',flush=True)
             return
         if args.case=='optimizer-audit':
