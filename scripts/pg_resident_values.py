@@ -421,13 +421,16 @@ def check_typed_extrema(query):
             [high_value, high_value, high_value, None, high_value, None],
             [None, None, None, None, None, None],
         ], (ordered_sql, actual)
-        for direction, expected in (
-            ("ASC", [[low_value], [high_value], [None], [None]]),
-            ("DESC", [[None], [None], [high_value], [low_value]]),
+        for direction, expected, ranks in (
+            ("ASC", [[low_value], [high_value], [None], [None]], [["1"], ["3"], ["2"], ["3"]]),
+            ("DESC", [[None], [None], [high_value], [low_value]], [["4"], ["1"], ["3"], ["1"]]),
         ):
             sort_sql = f"SELECT a FROM {source} ORDER BY a {direction}"
             sorted_rows = query(sort_sql)
             assert sorted_rows == expected, (sort_sql, sorted_rows, expected)
+            rank_sql = f"SELECT RANK() OVER (ORDER BY a {direction}) FROM {source} ORDER BY id"
+            ranked_rows = query(rank_sql)
+            assert ranked_rows == ranks, (rank_sql, ranked_rows, ranks)
         for operator, expected in (
             ("=", [["1", "11"], ["2", "10"]]),
             ("IS NOT DISTINCT FROM", [["1", "11"], ["2", "10"], ["3", "12"]]),

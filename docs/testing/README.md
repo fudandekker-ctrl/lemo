@@ -698,6 +698,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | GROUP BY 和 HAVING 的聚合绑定错误 | [前端边界专项](../../scripts/test_pg_resident.py) | 直接嵌套聚合、用聚合作分组键、HAVING 引用未分组列均返回 42803；GROUP BY 列序号越界返回 42P10；同一连接随后可查询业务表 |
 | GROUP BY 的输出别名、列序号、表达式与同名来源列 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 对照分组和计数；同名时 GROUP BY 绑定来源列，ORDER BY 绑定输出表达式 |
 | 只分组与只用 HAVING 过滤全局聚合 | [基础关系用例](../../scripts/pg_resident_relations.py) | 无聚合表达式时重复值和重复 NULL 各保留一组；业务表未写 GROUP BY 时，HAVING 分别保留或过滤唯一的全局计数组 |
+| 窗口 RANK 的 14 种公开标量排序键 | [值语义专项](../../scripts/pg_resident_values.py) | 两个不同非空键与两个 NULL 分别升降序排名，逐行核对 NULL 的默认排序位置、并列名次及其后的跳号 |
 | 窗口 PARTITION BY 的 14 种公开标量键 | [值语义专项](../../scripts/pg_resident_values.py) | 每种类型交替输入两个 NULL 和两个同值非空键，按行断言 ROW_NUMBER 在两个分区分别从 1 编到 2 |
 | GROUP BY 的 14 种公开标量键 | [值语义专项](../../scripts/pg_resident_values.py) | 重复非空键和两个 NULL 分别组成一组；逐组检查 COUNT(*) 均为 2，COUNT(key) 对非空组为 2、NULL 组为 0 |
 | 多列 GROUP BY | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 核对两个键共同确定分组，覆盖普通重复键、单列为 NULL 和两列均为 NULL，逐组断言行数 |
