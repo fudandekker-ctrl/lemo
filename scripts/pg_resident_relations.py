@@ -871,6 +871,17 @@ def check_basic_relations(query):
             [],
         ),
         ("group_by_alias", "SELECT x%2 AS k,COUNT(*) FROM (VALUES (1),(1),(3),(2)) v(x) GROUP BY k ORDER BY k", [["0", "1"], ["1", "3"]]),
+        (
+            "group_by_quoted_output_alias",
+            'SELECT x%2 AS "Group Key",COUNT(*) FROM (VALUES (1),(3),(2),(NULL::INTEGER)) v(x) '
+            'GROUP BY "Group Key" ORDER BY "Group Key" NULLS LAST',
+            [["0", "1"], ["1", "2"], [None, "1"]],
+        ),
+        (
+            "group_by_qualified_source_name",
+            "SELECT x%2 AS x,COUNT(*) AS n FROM (VALUES (1),(1),(3),(2)) v(x) GROUP BY v.x ORDER BY x,n",
+            [["0", "1"], ["1", "1"], ["1", "2"]],
+        ),
         ("group_by_ordinal", "SELECT x%2 AS k,COUNT(*) FROM (VALUES (1),(1),(3),(2)) v(x) GROUP BY 1 ORDER BY 1", [["0", "1"], ["1", "3"]]),
         (
             "group_by_two_ordinals",
