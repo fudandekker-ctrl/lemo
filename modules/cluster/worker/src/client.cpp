@@ -1,5 +1,9 @@
 #include "lemo/common/wire_namespace.hpp"
 #include "lemo/common/rpc_trace.hpp"
+#include "lemo/common/query_trace.h"
+#include "lemo/common/log_record.hpp"
+#include "lemo/protocol/log_context.hpp"
+#include <iostream>
 #include <algorithm>
 #include "lemo/worker/client.hpp"
 #include "lemo/common/cancellation.hpp"
@@ -16,25 +20,71 @@ using namespace transport_detail;
 // Per-query Backend-owned advisory indexes. Closures retain this owner only
 // until admitted calls drain; it never owns Registry/Task state or worker slots.
 struct TaskDefinitionState {
-    struct Descriptor {std::shared_ptr<const TaskComputationBase> base;wire::NativeTaskFragment wire;std::string id;};
+    static constexpr size_t descriptor_limit = 256;
+    static constexpr uint64_t descriptor_bytes_limit = 32ULL << 20;
+    struct Descriptor {
+        std::shared_ptr<const TaskComputationBase> base;
+        wire::NativeTaskFragment wire;
+        std::string id;
+        uint64_t charge = 0;
+        uint64_t last_use = 0;
+    };
     struct Waiter {std::string identity;std::chrono::steady_clock::time_point expires;std::function<void(int)> callback;};
     struct Entry {enum Phase {Loading,Ready,Bypass};Phase phase=Loading;uint32_t stage=0;std::vector<Waiter> waiters;};
     std::mutex mutex;std::string owner;
     std::map<const TaskComputationBase *,std::shared_ptr<Descriptor>> descriptors;
     std::map<std::string,Entry> entries;uint64_t bytes=0;
+    uint64_t descriptor_access = 0;
     std::multimap<std::string,std::pair<std::string,std::chrono::steady_clock::time_point>> pending;
     void remove_pending(const std::string &key,const Waiter &waiter) {
         const auto range=pending.equal_range(waiter.identity);
         for(auto it=range.first;it!=range.second;++it)if(it->second.first==key && it->second.second==waiter.expires){pending.erase(it);return;}
     }
-    std::shared_ptr<Descriptor> describe(std::shared_ptr<const TaskComputationBase> base) {
-        {std::lock_guard<std::mutex> lock(mutex);auto it=descriptors.find(base.get());if(it!=descriptors.end())return it->second;}
-        auto value=std::make_shared<Descriptor>();value->base=std::move(base);value->wire=protobuf::definition_to_wire(*value->base);
-        value->id=protobuf::definition_id(value->wire);
-        const auto charge=value->wire.ByteSizeLong()*128+65536;
-        std::lock_guard<std::mutex> lock(mutex);auto it=descriptors.find(value->base.get());if(it!=descriptors.end())return it->second;
-        if(descriptors.size()>=256 || charge>(32ULL<<20) || bytes>(32ULL<<20)-charge)return {};
-        descriptors.emplace(value->base.get(),value);bytes+=charge;return value;
+    std::shared_ptr<Descriptor> describe(std::shared_ptr<const TaskComputationBase> base, const char *&bypass_reason) {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            const auto found = descriptors.find(base.get());
+            if (found != descriptors.end()) {
+                found->second->last_use = ++descriptor_access;
+                return found->second;
+            }
+        }
+        auto value = std::make_shared<Descriptor>();
+        value->base = std::move(base);
+        value->wire = protobuf::definition_to_wire(*value->base);
+        value->id = protobuf::definition_id(value->wire);
+        value->charge = value->wire.ByteSizeLong() * 128 + 65536;
+        if (value->charge > descriptor_bytes_limit) {
+            bypass_reason = "descriptor_too_large";
+            return {};
+        }
+
+        std::lock_guard<std::mutex> lock(mutex);
+        const auto found = descriptors.find(value->base.get());
+        if (found != descriptors.end()) {
+            found->second->last_use = ++descriptor_access;
+            return found->second;
+        }
+        while (descriptors.size() >= descriptor_limit || bytes > descriptor_bytes_limit - value->charge) {
+            auto oldest = descriptors.end();
+            for (auto candidate = descriptors.begin(); candidate != descriptors.end(); ++candidate) {
+                // Pending and in-flight SubmitCalls keep their descriptor charged.
+                if (candidate->second.use_count() == 1 &&
+                    (oldest == descriptors.end() || candidate->second->last_use < oldest->second->last_use))
+                    oldest = candidate;
+            }
+            if (oldest == descriptors.end()) {
+                bypass_reason = descriptors.size() >= descriptor_limit ?
+                    "descriptor_count_limit" : "descriptor_bytes_limit";
+                return {};
+            }
+            bytes -= oldest->second->charge;
+            descriptors.erase(oldest);
+        }
+        value->last_use = ++descriptor_access;
+        descriptors.emplace(value->base.get(), value);
+        bytes += value->charge;
+        return value;
     }
     void complete(const std::string &key,bool resident) {
         std::vector<Waiter> callbacks;
@@ -445,17 +495,33 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
         if(definition_leader){definition_leader=false;definitions->complete(definition_key,resident);}
     }
     void finish(int value,std::exception_ptr error={}) {announce(false);reply.finish(value,error);}
-    void ordinary_request() {
+    void ordinary_request(const char *reason = nullptr) {
         request=session_request<wire::SubmitTaskRequest>(incarnation);
         *request.mutable_task()=protobuf::to_wire(*original);
         if(!scan_preparation)request.mutable_task()->clear_scan_keys();
         use_definition=false;
+        if (reason && lemo_query_trace_enabled()) capture_log([&] {
+            LogRecord event("master", "task_submission", "DEBUG", "task_definition_bypass");
+            event.context(task_log_context(original->spec.identity, original->log_context))
+                .field("reason", reason)
+                .field("request_bytes", request.ByteSizeLong());
+            emit_log(std::clog, std::move(event));
+        });
     }
     void begin_definition() {
         try {
-            if(!definitions || !original->spec.computation_base){ordinary_request();start();return;}
-            definition=definitions->describe(original->spec.computation_base);
-            if(!definition){ordinary_request();start();return;}
+            if (!definitions || !original->spec.computation_base) {
+                ordinary_request(definitions ? "no_computation_base" : "definition_protocol_unavailable");
+                start();
+                return;
+            }
+            const char *bypass_reason = nullptr;
+            definition = definitions->describe(original->spec.computation_base, bypass_reason);
+            if (!definition) {
+                ordinary_request(bypass_reason);
+                start();
+                return;
+            }
             if(metadata_enabled && original->broadcast_metadata_eligible) {
                 if(original->broadcast_description) {
                     metadata_binding=protobuf::shared_broadcast_binding_to_wire(*original);
@@ -487,7 +553,7 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
                 } else {ready=it->second.phase==TaskDefinitionState::Entry::Ready;bypass=!ready;}
             }
             if(wait)return;
-            if(bypass){ordinary_request();start();}else resume_definition(ready);
+            if(bypass){ordinary_request("cache_bypass");start();}else resume_definition(ready);
         }catch(...){finish(0,std::current_exception());}
     }
     void rebuild_definition_request() {
@@ -503,13 +569,13 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
     }
     void resume_definition(bool resident) {
         try {
-            if(!resident && !definition_leader){ordinary_request();start();return;}
+            if(!resident && !definition_leader){ordinary_request("definition_not_resident");start();return;}
             use_definition=true;reference=resident;
             rebuild_definition_request();
             if(definition_request.ByteSizeLong()>metadata_limit) {
                 // The extra owner/reference envelope must not narrow the old
                 // complete request's legal message domain.
-                announce(false);ordinary_request();
+                announce(false);ordinary_request("definition_request_too_large");
             }
             start();
         }catch(...){finish(0,std::current_exception());}
@@ -593,7 +659,7 @@ struct SubmitCall : std::enable_shared_from_this<SubmitCall> {
                             if(response.missing()) {
                                 require(self->reference && !response.resident() && !response.metadata_resident(),"invalid definition miss");
                                 self->definitions->complete(self->definition_key,false);
-                                self->ordinary_request();self->send();return;
+                                self->ordinary_request("definition_reference_missing");self->send();return;
                             }
                             self->announce(response.resident() && (!(self->metadata || self->shared_metadata) || response.metadata_resident()));self->finish(0);
                         }catch(...){self->finish(0,std::current_exception());}
