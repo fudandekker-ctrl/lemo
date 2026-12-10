@@ -442,6 +442,10 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         query('RELEASE released_point')
         for statement in ('RELEASE SAVEPOINT released_point', 'ROLLBACK TO released_point'):
             failed(statement, '3B001')
+            tags = []
+            rows, errors, description, _ = client.query(count_orders, command_tags=tags)
+            assert [error['C'] for error in errors] == ['25P02'], (statement, errors)
+            assert not rows and description is None and tags == [], (statement, rows, description, tags)
             query('ROLLBACK TO outer_point')
             assert query(count_orders) == [['1000']], statement
         query('RELEASE SAVEPOINT outer_point')
