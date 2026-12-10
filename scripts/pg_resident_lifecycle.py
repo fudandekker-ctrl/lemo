@@ -981,6 +981,27 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
                      "WHERE name='transaction_lookup'") == [], finish
         failed('EXECUTE transaction_lookup(1)', '26000')
     empty_registry()
+    savepoint_catalog = "SELECT name FROM pg_catalog.pg_prepared_statements WHERE name='savepoint_lookup'"
+    query('BEGIN READ ONLY')
+    try:
+        query('SAVEPOINT before_prepare')
+        query('PREPARE savepoint_lookup AS SELECT user_id FROM business.orders WHERE user_id=1')
+        query('ROLLBACK TO SAVEPOINT before_prepare')
+        query('RELEASE SAVEPOINT before_prepare')
+        assert query(savepoint_catalog) == [['savepoint_lookup']]
+        assert query('EXECUTE savepoint_lookup') == [['1']]
+
+        query('SAVEPOINT before_deallocate')
+        query('DEALLOCATE savepoint_lookup')
+        query('ROLLBACK TO SAVEPOINT before_deallocate')
+        query('RELEASE SAVEPOINT before_deallocate')
+        assert query(savepoint_catalog) == []
+        failed('EXECUTE savepoint_lookup', '26000')
+    finally:
+        query('ROLLBACK')
+        if query(savepoint_catalog):
+            query('DEALLOCATE savepoint_lookup')
+    empty_registry()
     query('PREPARE cached AS SELECT SUM(amount) AS total FROM business.orders');first=query('EXECUTE cached');assert query('EXECUTE cached')==first
     query('BEGIN');failed('EXECUTE cached','25006');query('ROLLBACK');assert query('EXECUTE cached')==first;query('DEALLOCATE cached')
     # Simple rows preserve all admitted scalar types through PG conversion.

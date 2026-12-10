@@ -650,6 +650,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 带引号的预备语句名 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 不带引号的同形名称执行与释放均返回 26000；按原大小写引用仍可执行，带引号释放后不再可执行 |
 | 事务内 PREPARE 与事务结束后的 EXECUTE | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 提交和回滚各自检查事务内创建的预备语句仍能重绑参数读取业务表，释放后返回 26000 |
 | 事务内 DEALLOCATE | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 事务内释放已执行的预备语句，分别在提交和回滚后检查目录中仍无该语句，EXECUTE 返回 26000 |
+| 保存点回滚后的 PREPARE 与 DEALLOCATE | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 回滚到定义前的保存点，语句仍能由目录找到并执行；回滚到释放前的保存点，语句仍已释放且 EXECUTE 返回 26000 |
 | SQL 预备语句的连接隔离 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 两连接可各自定义同名语句并返回不同结果，pg_prepared_statements 仅显示本连接的记录，一侧 DEALLOCATE 后仅该侧记录移除且 EXECUTE 返回 26000 |
 | DISCARD TEMP、TEMPORARY 与 SEQUENCES | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | TEMP 与 TEMPORARY 均返回 DISCARD TEMP，SEQUENCES 返回 DISCARD SEQUENCES；均无结果行和列描述，原预备语句仍可执行，原会话分区数仍可读取 |
 | DISCARD SEQUENCES 的当前序列值 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 临时序列先取得 5，清理后 CURRVAL 返回 55000；NEXTVAL 继续返回 6，并重新建立当前值 |
