@@ -614,6 +614,22 @@ def run_types(*, client, db, file, literal, query):
             query("DEALLOCATE parsed_integer")
 
     for source, target, bits, oid in (
+        ("SMALLINT", "INTEGER", 16, 23),
+        ("SMALLINT", "BIGINT", 16, 20),
+        ("INTEGER", "BIGINT", 32, 20),
+    ):
+        minimum, maximum = -(1 << (bits - 1)), (1 << (bits - 1)) - 1
+        sql = (
+            f"SELECT CAST(CAST(CASE user_id WHEN 1 THEN {minimum} "
+            f"WHEN 2 THEN {maximum} END AS {source}) AS {target}) "
+            "FROM business.orders WHERE user_id<3 ORDER BY user_id"
+        )
+        rows, errors, description, _ = client.query(sql)
+        assert not errors and rows == [[None], [str(minimum)], [str(maximum)]], (sql, rows, errors)
+        field = description.index(b"\0", 2) + 1
+        assert struct.unpack_from("!I", description, field + 6)[0] == oid, (sql, description)
+
+    for source, target, bits, oid in (
         ("INTEGER", "SMALLINT", 16, 21),
         ("BIGINT", "SMALLINT", 16, 21),
         ("BIGINT", "INTEGER", 32, 23),
