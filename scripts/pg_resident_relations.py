@@ -615,11 +615,11 @@ def check_basic_relations(query):
                 f"NATURAL {kind} JOIN (SELECT 2 AS y WHERE {right}) b",
                 expected,
             )
-            for kind in ("LEFT", "RIGHT", "FULL")
+            for kind in ("INNER", "LEFT", "RIGHT", "FULL")
             for label, left, right, expected in (
                 ("both_present", "TRUE", "TRUE", [["1", "2"]]),
-                ("left_empty", "FALSE", "TRUE", [] if kind == "LEFT" else [[None, "2"]]),
-                ("right_empty", "TRUE", "FALSE", [] if kind == "RIGHT" else [["1", None]]),
+                ("left_empty", "FALSE", "TRUE", [[None, "2"]] if kind in ("RIGHT", "FULL") else []),
+                ("right_empty", "TRUE", "FALSE", [["1", None]] if kind in ("LEFT", "FULL") else []),
                 ("both_empty", "FALSE", "FALSE", []),
             )
         ),
