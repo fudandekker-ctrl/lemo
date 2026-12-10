@@ -945,6 +945,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | SHOW、SET SESSION、SET LOCAL、RESET、SAVEPOINT、ROLLBACK TO、ROLLBACK、COMMIT | [resident PG 公共夹具](../../scripts/test_pg_resident.py) | 保存点和回滚恢复旧值；提交后恢复会话值，RESET 恢复初始值 |
 | SET TO DEFAULT、RELEASE SAVEPOINT | [resident PG 公共夹具](../../scripts/test_pg_resident.py) | SET TO DEFAULT 恢复初始配置；释放保存点后事务内仍保留局部值，回滚事务后恢复初始值 |
 | 同名 SAVEPOINT 的回滚与释放 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 首次回滚恢复最近同名保存点的局部配置，释放它后同名回滚恢复较早保存点的配置；业务表仍可读取，事务结束后恢复会话值 |
+| 带引号的保存点名称 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 混合大小写的带引号名称和不带引号的同形名称各自恢复不同配置；释放前者后回滚该名称返回 3B001，仍可回滚到后者并继续读取业务表 |
 | 已释放的保存点与 ROLLBACK TO 简写 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | RELEASE 简写释放内层保存点后，再次释放或回滚到该点均返回 3B001；事务失败期间查询返回 25P02 且无结果或完成标签；回滚到外层保存点后可继续读取业务表 |
 | SAVEPOINT、RELEASE 与 ROLLBACK TO 的完成标签 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 建立保存点、用简写释放及回滚分别返回 SAVEPOINT、RELEASE、ROLLBACK，均无结果行或列描述 |
 | 显式事务外的保存点操作 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | SAVEPOINT、RELEASE SAVEPOINT、ROLLBACK TO SAVEPOINT 均返回 25P01，无结果行、列描述或完成标签；每次失败后同一连接仍可读取业务表 |
