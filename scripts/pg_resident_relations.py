@@ -373,6 +373,21 @@ def check_basic_relations(query):
             "SELECT * FROM (VALUES (1),(2)) a(x) NATURAL JOIN (VALUES (3),(4)) b(y) ORDER BY x,y",
             [["1", "3"], ["1", "4"], ["2", "3"], ["2", "4"]],
         ),
+        *(
+            (
+                f"natural_{kind.lower()}_without_common_columns_{label}",
+                f"SELECT * FROM (SELECT 1 AS x WHERE {left}) a "
+                f"NATURAL {kind} JOIN (SELECT 2 AS y WHERE {right}) b",
+                expected,
+            )
+            for kind in ("LEFT", "RIGHT", "FULL")
+            for label, left, right, expected in (
+                ("both_present", "TRUE", "TRUE", [["1", "2"]]),
+                ("left_empty", "FALSE", "TRUE", [] if kind == "LEFT" else [[None, "2"]]),
+                ("right_empty", "TRUE", "FALSE", [] if kind == "RIGHT" else [["1", None]]),
+                ("both_empty", "FALSE", "FALSE", []),
+            )
+        ),
         (
             "natural_left_join",
             "SELECT * FROM (VALUES (1,10),(2,20)) a(x,left_value) "
