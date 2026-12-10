@@ -2415,7 +2415,7 @@ def main():
                 failed('EXPLAIN ANALYZE ' + statement, '0A000')
                 assert location() == before_plan and oracle() == before_cow, statement
             updated = sum(count for (key, _), count in before_cow.items() if key == 1)
-            query('UPDATE business.orders SET amount=0.00 WHERE user_id=1')
+            assert query('UPDATE business.orders SET amount=0.00 WHERE user_id=1::INTEGER') == []
             assert client.tags == ['UPDATE ' + str(updated)], client.tags
             expected = Counter()
             for (key, amount), count in before_cow.items():
