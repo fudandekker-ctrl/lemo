@@ -458,6 +458,9 @@ def check_basic_window_result_types(client, query):
             for _ in range(struct.unpack_from("!H", description)[0]):
                 end = description.index(b"\0", offset)
                 result_oids.append(struct.unpack_from("!I", description, end + 7)[0])
+                if kind == "NUMERIC(12,2)":
+                    typmod = struct.unpack_from("!i", description, end + 13)[0]
+                    assert typmod == (12 << 16) + 6, (kind, statement, typmod)
                 offset = end + 19
             assert result_oids == [oid] * 9, (kind, statement, result_oids)
 
