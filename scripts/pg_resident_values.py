@@ -113,11 +113,12 @@ def check_basic_typed_arithmetic(query, client):
         assert positive == Decimal("Infinity") and negative == Decimal("-Infinity") and zero.is_nan(), (sql, rows)
 
     for operator, expected in (("+", "2026-10-24"), ("-", "2026-10-22")):
-        sql = f"SELECT day {operator} id FROM business.items WHERE id=1"
-        actual, errors, description, _ = client.query(sql)
-        assert not errors and actual == [[expected]] and description, (sql, actual, errors)
-        field = description.index(b'\0', 2) + 1
-        assert struct.unpack_from('!I', description, field + 6)[0] == 1082, (sql, description)
+        for count in ("id", "CAST(id AS SMALLINT)"):
+            sql = f"SELECT day {operator} {count} FROM business.items WHERE id=1"
+            actual, errors, description, _ = client.query(sql)
+            assert not errors and actual == [[expected]] and description, (sql, actual, errors)
+            field = description.index(b'\0', 2) + 1
+            assert struct.unpack_from('!I', description, field + 6)[0] == 1082, (sql, description)
     for operator, day, days, expected in (
         ("+", "2024-02-28", "1", "2024-02-29"),
         ("+", "2024-02-29", "1", "2024-03-01"),
