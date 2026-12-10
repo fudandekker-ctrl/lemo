@@ -366,16 +366,19 @@ def check_typed_extrema(query):
     ):
         source = (f"(VALUES (1,{low},{high}),(2,NULL,{low}),(3,{high},NULL),"
                   "(4,NULL,NULL)) AS v(id,a,b)")
-        ordered_sql = f"SELECT COALESCE(a,b),COALESCE(b,a),a,b FROM {source} ORDER BY id"
+        ordered_sql = (
+            f"SELECT COALESCE(a,b),COALESCE(b,a),NULLIF(a,b),NULLIF(b,a),a,b "
+            f"FROM {source} ORDER BY id"
+        )
         actual = query(ordered_sql)
         assert len(actual) == 4, (ordered_sql, actual)
-        low_value, high_value = actual[0][2:]
+        low_value, high_value = actual[0][4:]
         assert low_value is not None and high_value is not None and low_value != high_value, actual
         assert actual == [
-            [low_value, high_value, low_value, high_value],
-            [low_value, low_value, None, low_value],
-            [high_value, high_value, high_value, None],
-            [None, None, None, None],
+            [low_value, high_value, low_value, high_value, low_value, high_value],
+            [low_value, low_value, None, low_value, None, low_value],
+            [high_value, high_value, high_value, None, high_value, None],
+            [None, None, None, None, None, None],
         ], (ordered_sql, actual)
         for function, expected in (("GREATEST", high), ("LEAST", low)):
             identity_sql = f"SELECT {function}(a),a FROM {source} ORDER BY id"
