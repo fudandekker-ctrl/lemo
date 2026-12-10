@@ -747,6 +747,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | ROLLBACK TO 外层保存点 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | WORK 和 TRANSACTION 写法均可回滚到外层，恢复分区数并保留目标保存点；之后创建的内层保存点返回 3B001 |
 | 同名 SAVEPOINT 的回滚和释放 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 两次回滚分别恢复内层和外层保存点的分区数，事务结束恢复会话初值。行为依据 [PostgreSQL 17 SAVEPOINT](https://www.postgresql.org/docs/17/sql-savepoint.html) |
 | 事务内 SET SESSION 与 SET LOCAL | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 局部设置在事务内遮盖会话设置；COMMIT 保留事务内的会话值，ROLLBACK 恢复事务前的会话值；重置后仍能查询业务表 |
+| SET LOCAL TO DEFAULT 与 SET SESSION TO DEFAULT | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 事务内临时恢复分区数默认值并读取业务表，提交和回滚均重新显现会话值；会话级 TO DEFAULT 恢复连接初始值 |
 | SET SESSION 与 RESET 的连接隔离 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 两个连接使用不同的 lemo.query_partitions 值，检查一侧 SET 或 RESET 后另一侧仍保留自己的设置 |
 | trace 与会话最近查询 ID | [`trace-contract`](../../scripts/test_pg_resident.py) | 检查 trace 默认关闭、SET 的连接隔离、SET LOCAL 随事务结束恢复及 RESET；最近查询 ID 在新连接为空，业务查询后各连接取得自己的 ID，本地 SELECT 保留原值 |
 | 分区数、结果批次行数和字节数的 SET 边界 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 逐项检查允许的最小值和最大值，越界返回 22023 且保留原设置，RESET 恢复初始值 |

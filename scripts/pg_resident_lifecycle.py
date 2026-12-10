@@ -43,6 +43,21 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     assert engine_stats()['backend_pid']==client.key[0]
     setting = 'SHOW lemo.query_partitions'
     initial_partitions = query(setting)
+    session_partitions = '6' if initial_partitions != [['6']] else '7'
+    query(f'SET SESSION lemo.query_partitions TO {session_partitions}')
+    assert query(setting) == [[session_partitions]]
+    for finish in ('COMMIT', 'ROLLBACK'):
+        query('BEGIN READ ONLY')
+        try:
+            query('SET LOCAL lemo.query_partitions TO DEFAULT')
+            assert query(setting) == initial_partitions, finish
+            assert query('SELECT COUNT(*) FROM business.orders') == [['1000']], finish
+        finally:
+            query(finish)
+        assert query(setting) == [[session_partitions]], finish
+    query('SET SESSION lemo.query_partitions TO DEFAULT')
+    assert query(setting) == initial_partitions
+
     peer = Client(sockets/'.s.PGSQL.55439')
     try:
         query('SET SESSION lemo.query_partitions=6')
