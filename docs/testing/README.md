@@ -583,6 +583,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 查询 EXPLAIN 文本及 JSON、写入 EXPLAIN | [原生查询专项](../../scripts/pg_native_query_core.py)与[内表写入专项](../../scripts/test_pg_internal.py) | 检查原生分布式计划，写入预览另断言未发布写入及 ANALYZE 拒绝 |
 | 查询 EXPLAIN 的 YAML 与 XML 格式 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 解析结构，检查原生规划字段与分布式计划，确认未启动 Portal |
 | 文本 EXPLAIN ANALYZE 的实际行数 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 分别核对聚合的一行、明细的两行和空结果的零行，每条语句启动一次 Portal |
+| EXPLAIN EXECUTE 与 EXPLAIN ANALYZE EXECUTE | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 含参数的同一预备查询分别预览与实际执行，核对原生计划、Portal 启动次数、实际行数及随后重绑结果 |
 | SELECT 的 EXPLAIN ANALYZE | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | JSON 的 ANALYZE FALSE 不启动 Portal；启用 ANALYZE 时 JSON、YAML、XML 均启动一次并报告实际行数，JSON 另查零行结果 |
 | COPY 的 SQL 入口边界 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 表导出、查询结果导出、STDIN 导入分别返回 0A000，均不启动业务 Portal，随后仍可读取原数据 |
 | UPDATE、DELETE 的 EXPLAIN 与 ANALYZE 拒绝 | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | 普通 JSON 返回原生计划；ANALYZE 返回 0A000，前后核对快照位置与独立读取的行袋 |

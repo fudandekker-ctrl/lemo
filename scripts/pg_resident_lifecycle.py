@@ -858,6 +858,20 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         assert any('Lemo Portal' in line for line in lines), (select_sql, analyzed)
         assert f'Actual Rows: {row_count}' in lines, (select_sql, analyzed)
         assert engine_stats()['portal_starts'] == starts + 1, select_sql
+    query('PREPARE explain_lookup(bigint) AS '
+          'SELECT user_id FROM business.orders WHERE user_id<$1')
+    try:
+        starts = engine_stats()['portal_starts']
+        preview = json.loads(query('EXPLAIN (FORMAT JSON) EXECUTE explain_lookup(2)')[0][0])[0]
+        assert preview['Planning Path'] == 'native' and 'Actual Rows' not in preview, preview
+        assert engine_stats()['portal_starts'] == starts
+        analyzed = json.loads(query('EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE explain_lookup(2)')[0][0])[0]
+        assert analyzed['Planning Path'] == 'native' and analyzed['Actual Rows'] == 2, analyzed
+        assert engine_stats()['portal_starts'] == starts + 1
+        assert query('EXECUTE explain_lookup(1)') == [['0']]
+    finally:
+        query('DEALLOCATE explain_lookup')
+
     body = 'SELECT user_id FROM business.orders WHERE user_id<2'
     before = engine_stats()
     plan = json.loads(query('EXPLAIN (FORMAT JSON) ' + body)[0][0])[0]
