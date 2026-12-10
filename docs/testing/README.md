@@ -672,7 +672,8 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 六种数值签名的负数除法 | [`check_basic_typed_arithmetic`](../../scripts/pg_resident_values.py) | 分别核对负被除数、负除数和两者皆负时的小数符号，并检查各形式的 NULL 传播 |
 | 非常量除零的 BIGINT、NUMERIC 与 DOUBLE PRECISION | [`check_basic_typed_arithmetic`](../../scripts/pg_resident_values.py) | 核对正数、负数和零除以运行时零时的 Infinity、-Infinity 和 NaN，以及 NULL 传播 |
 | DATE - DATE 的业务查询边界 | [前端边界专项](../../scripts/test_pg_resident.py) | PostgreSQL 本地日期相减返回天数；带业务数据的 DATE - DATE 返回 0A000，同一连接仍可执行 DATE - INTEGER |
-| DATE 加减 INTEGER 与 SMALLINT 列 | [值语义专项](../../scripts/pg_resident_values.py) | 对同一日期分别加减 INTEGER 列和转为 SMALLINT 的列值，核对前后一天及四条查询的 DATE OID |\n| DATE 加减整数的日历边界 | [`check_basic_typed_arithmetic`](../../scripts/pg_resident_values.py) | 核对两个方向的跨年、世纪闰年规则、跨月、负数、零偏移及 NULL 传播；加法和减法均断言 DATE 结果 OID |
+| DATE 加减 INTEGER 与 SMALLINT 列 | [值语义专项](../../scripts/pg_resident_values.py) | 对同一日期分别加减 INTEGER 列和转为 SMALLINT 的列值，核对前后一天及四条查询的 DATE OID |
+| DATE 加减整数的日历边界 | [`check_basic_typed_arithmetic`](../../scripts/pg_resident_values.py) | 核对两个方向的跨年、世纪闰年规则、跨月、跨 1970 年纪元、负数、零偏移及 NULL 传播 |
 | BIGINT 加减乘溢出及 MOD 零除数 | [`check_basic_arithmetic_errors`](../../scripts/pg_resident_values.py) | 逐条检查原生错误及零交付，同一会话随后执行对应的 NULL 输入 |
 | CASE 两种形态、COALESCE、NULLIF、BETWEEN、列表 IN/NOT IN、GREATEST/LEAST | [`check_basic_conditionals`](../../scripts/pg_resident_values.py) | 单个表达式逐条检查命中、边界及 NULL 的结果 |
 | COALESCE 的单参数和多参数、NULLIF 的参数顺序 | [`check_basic_conditionals`](../../scripts/pg_resident_values.py) | 单参数保留原值；多参数检查跳过 NULL、最后一个参数回退及全 NULL；NULLIF 在两个参数不等或右值为 NULL 时返回左值 |
