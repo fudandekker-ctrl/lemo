@@ -494,6 +494,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 多列集合运算 | [`check_basic_set_nulls`](../../scripts/pg_resident_relations.py) | UNION、INTERSECT、EXCEPT 及各自的 ALL 形式检查整行匹配、含 NULL 的行及重复次数；同一行在左右侧分别出现三次和两次 |
 | 集合运算优先级和显式括号 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | INTERSECT 优先于 UNION，UNION 和 EXCEPT 同级从左结合；加括号后核对不同的有序结果 |
 | 六种集合运算的公共类型和输出名 | [`check_basic_set_result_types`](../../scripts/pg_native_query_types.py) | 检查混合分支的整数扩宽、首分支列名及结果 OID，包含空结果；UNION ALL 另查浮点、空分支和 NULL 行 |
+| 六种集合运算的命令完成计数 | [公开类型专项](../../scripts/pg_native_query_types.py) | 核对 PostgreSQL 返回的 SELECT 行数与结果一致，包含零行；列数或类型绑定出错时不发送命令完成标签 |
 | 集合运算的列数和类型绑定错误 | [`check_basic_set_result_types`](../../scripts/pg_native_query_types.py) | 六种形式分别检查分支列数不一致返回 42601、BIGINT 与 BOOLEAN 不兼容返回 42804；核对无行、无列描述及同一连接恢复读取 |
 | NATURAL JOIN、FULL JOIN USING、USING 别名、NULL 安全连接键 | [`check_basic_relations`](../../scripts/pg_resident_relations.py)与[连接专项](../../scripts/test_pg_resident.py) | 检查合并列顺序、保留侧键、空匹配补 NULL 及 NULL 键匹配 |
 | NATURAL LEFT、RIGHT、FULL OUTER JOIN | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 三种外连接独立检查各自保留的行、未匹配侧的 NULL 和星号展开后的合并键位置 |

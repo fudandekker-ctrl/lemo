@@ -71,8 +71,10 @@ def check_basic_set_result_types(client):
             f"{operation} SELECT CAST(amount AS {right_type}) AS other FROM business.orders "
             f"WHERE {right_predicate} ORDER BY result NULLS LAST"
         )
-        rows, errors, description, _ = client.query(sql)
+        tags = []
+        rows, errors, description, _ = client.query(sql, command_tags=tags)
         assert not errors and rows == [[value] for value in expected], (sql, rows, errors)
+        assert tags == [f"SELECT {len(expected)}"], (sql, tags)
         assert struct.unpack_from("!H", description)[0] == 1, description
         end = description.index(b"\0", 2)
         assert description[2:end] == b"result", (sql, description)
@@ -85,7 +87,9 @@ def check_basic_set_result_types(client):
             ("SELECT TRUE FROM business.orders WHERE user_id=1", "42804"),
         ):
             sql = f"{left} {operation} {right}"
-            rows, errors, description, _ = client.query(sql)
+            tags = []
+            rows, errors, description, _ = client.query(sql, command_tags=tags)
+            assert tags == [], (sql, tags)
             assert not rows and not description and [error["C"] for error in errors] == [state], (
                 sql, rows, errors, description,
             )
