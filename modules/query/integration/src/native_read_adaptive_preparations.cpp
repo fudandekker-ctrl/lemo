@@ -1,4 +1,6 @@
+#include "lemo/common/startup_trace.hpp"
 #include "native_read_adaptive_preparations.hpp"
+#include "range_compilation_reuse.hpp"
 #include "lemo/cli/detail/native_rdd_lowering.hpp"
 #include "lemo/cli/planning_request_context.hpp"
 #include "lemo/cli/native_materialization_failure.hpp"
@@ -422,8 +424,12 @@ public:
         const auto project=c::NodeFactory<e::ProjectExec>::make(access,e::ProjectExec::NamedList{value},reader->region());
         const auto schema_only=backend()->project(project,reader);
         auto sql = c::NodeFactory<e::SQLPlanningRDD>::make(access, schema_only, *session()->sql_conf());
-        auto lowered = lower_native_rdd_execution(sql, {physical::PlanId(native_physical::compilation_identity()), 0},
-            physical::SessionId(native_physical::compilation_identity()), {}, access.dispatcher(), nullptr, {}, ids().get());
+        auto lowered = [&] {
+            StartupTrace timing("master", "spark_read.lower_prepared_shuffle");
+            return lower_native_rdd_execution(sql, {physical::PlanId(native_physical::compilation_identity()), 0},
+                physical::SessionId(native_physical::compilation_identity()), {}, access.dispatcher(), nullptr, {}, ids().get(),
+                &exchange_compilation_);
+        }();
         uint32_t target = 0, port = 0;
         size_t matches = 0;
         const auto cut = ids()->exchange(reader->handle()->shuffle_id());
@@ -451,8 +457,12 @@ public:
         const auto parent = access.cast<const NativeBatchPlanningRDD>(actual->child()->execute());
         require_prepared(bool(parent), "prepared broadcast lost its actual child RDD");
         auto sql = c::NodeFactory<e::SQLPlanningRDD>::make(access, parent, *session()->sql_conf());
-        auto lowered = lower_native_rdd_execution(sql, {physical::PlanId(native_physical::compilation_identity()), 0},
-            physical::SessionId(native_physical::compilation_identity()), {}, access.dispatcher(), nullptr, {}, ids().get());
+        auto lowered = [&] {
+            StartupTrace timing("master", "spark_read.lower_prepared_broadcast");
+            return lower_native_rdd_execution(sql, {physical::PlanId(native_physical::compilation_identity()), 0},
+                physical::SessionId(native_physical::compilation_identity()), {}, access.dispatcher(), nullptr, {}, ids().get(),
+                &exchange_compilation_);
+        }();
         CompiledQuery action(static_cast<const ExecutionPlan &>(lowered.query));
         action.cache_generations = std::move(lowered.query.cache_generations);
         auto target = std::find_if(action.stages.begin(), action.stages.end(), [&](const auto &stage) { return stage.id == action.result_stage; });
@@ -482,6 +492,7 @@ public:
     }
     void Trace(cppgc::Visitor *visitor) const override {
         PlanningHeapObject::Trace(visitor); fields_.Trace(visitor);
+        exchange_compilation_.Trace(visitor);
         for (const auto &entry : entries_) entry.Trace(visitor);
         for (const auto &entry : cache_entries_) entry.Trace(visitor);
         visitor->Trace(result_outcome_); visitor->Trace(result_submission_);
@@ -489,6 +500,8 @@ public:
     mutable catalyst::PlanningFields<cppgc::Member<const NativeReadSession>, cppgc::Member<const e::QueryExecution>,
         cppgc::Member<const NativeSparkPlanRDDBackend>, c::QualifiedNative<std::shared_ptr<NativeJobStageIds>>,
         cppgc::Member<const a::PlanAdaptiveSubqueries>> fields_;
+    mutable native_rdd_execution_detail::RangeCompilationReuse exchange_compilation_{
+        native_rdd_execution_detail::RangeCompilationReuse::Scope::PreparedExchange};
     mutable std::vector<Entry> entries_;
     mutable std::vector<CacheEntry> cache_entries_;
     mutable cppgc::Member<const a::MaterializationOutcome> result_outcome_;

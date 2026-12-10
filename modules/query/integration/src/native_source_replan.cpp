@@ -1,3 +1,4 @@
+#include "lemo/common/startup_trace.hpp"
 #include "lemo/cli/native_aqe_task_plan.hpp"
 #include "lemo/cli/native_source_replan.hpp"
 #include "lemo/cli/native_adaptive_spark_plan.hpp"
@@ -249,7 +250,10 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
     task_plan->bind_rdd_backend(backend);
     execution_plan->bind_rdd_backend(backend);
     auto rdd=c::NodeFactory<e::SQLPlanningRDD>::make(access,execution_plan->execute(),*conf);
-    auto lowered=lower_native_rdd_execution(rdd,identity,session_id,storage_schema,access.dispatcher(),nullptr,read_paths);
+    auto lowered = [&] {
+        StartupTrace timing("master", "spark_read.lower_source_replan");
+        return lower_native_rdd_execution(rdd,identity,session_id,storage_schema,access.dispatcher(),nullptr,read_paths);
+    }();
     require(bool(lowered.query.native_job),"source candidate lost its actual Job compilation");
     const auto output=candidate->output();
     require(output.size()==lowered.output_expr_ids.size(),"source candidate output width differs after lowering");

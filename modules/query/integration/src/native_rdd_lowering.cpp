@@ -1,3 +1,4 @@
+#include "lemo/common/startup_trace.hpp"
 #include "lemo/cli/detail/native_rdd_lowering.hpp"
 #include "native_rdd_graph_compiler.hpp"
 #include "lemo/execution/columnar/in_memory_table_scan_exec.hpp"
@@ -21,7 +22,10 @@ public:
                 throw std::invalid_argument("cache preparation changed the baseCacheRDD partition order");
         auto access = execution::CurrentAccess::get();
         const auto sql = catalyst::NodeFactory<execution::SQLPlanningRDD>::make(access,rdd,conf);
-        auto lowered = lower_native_rdd_execution(sql,identity,session,{},access.dispatcher(),nullptr,{},stage_ids);
+        auto lowered = [&] {
+            StartupTrace timing("master", "spark_read.lower_cache_fill");
+            return lower_native_rdd_execution(sql,identity,session,{},access.dispatcher(),nullptr,{},stage_ids);
+        }();
         auto &query = lowered.query;
         const auto result = std::find_if(query.stages.begin(),query.stages.end(),
             [&](const auto &stage) { return stage.id == query.result_stage; });

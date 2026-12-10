@@ -205,7 +205,8 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
         });
     });
     if (range_reuse && range_reuse->hits() != reuse_hits) {
-        log_planning_decision("native_read", "range_compilation_reuse", [&](LogRecord &record) {
+        log_planning_decision("native_read", range_reuse->prepares_exchange() ?
+            "prepared_exchange_compilation_reuse" : "range_compilation_reuse", [&](LogRecord &record) {
             record.field("reused_computations", uint64_t(range_reuse->hits() - reuse_hits));
         });
     }

@@ -680,8 +680,10 @@ public:
                 const auto rdd=access.cast<const NativeBatchPlanningRDD>(child->execute());
                 require_range(bool(rdd),"subquery preparation requires its actual native child RDD");
                 auto sql_rdd=c::NodeFactory<e::SQLPlanningRDD>::make(access,rdd,conf);
-                auto lowered=lower_native_rdd_execution(sql_rdd,
-                    identity,session,{},access.dispatcher(),nullptr,{},stage_ids.get());
+                auto lowered = [&] {
+                    StartupTrace timing("master", "spark_read.lower_subquery");
+                    return lower_native_rdd_execution(sql_rdd,identity,session,{},access.dispatcher(),nullptr,{},stage_ids.get());
+                }();
                 lowered.query.subquery_preparation=NativeSubqueryPreparationBuilder::capture(lowered,subquery,rdd);
                 if (adaptive) {
                     auto native = std::make_shared<NativeJobCompilation>(*lowered.query.native_job);
@@ -722,7 +724,10 @@ public:
                 (fixed_source && !fixed_source->cache_generation()));
             auto sql_rdd=c::NodeFactory<e::SQLPlanningRDD>::make(access,parent,conf);
             NativeJobCaptures captures;
-            auto lowered=lower_native_rdd_execution(sql_rdd,identity,session,{},access.dispatcher(),&captures,{},stage_ids.get(),range_reuse);
+            auto lowered = [&] {
+                StartupTrace timing("master", "spark_read.lower_range_preparation");
+                return lower_native_rdd_execution(sql_rdd,identity,session,{},access.dispatcher(),&captures,{},stage_ids.get(),range_reuse);
+            }();
             const bool general=!legacy || lowered.query.stages.size()!=1 || !lowered.query.stages.front().native_variants.empty();
             auto compile=parent->services()->open_compile_session();require_range(bool(compile),"Range sample key compile session unavailable");
             auto binding=c::NodeFactory<NativeSortBinding>::make(access,compile->connection(),enclosing,native_rdd_task_output_schema(*parent));

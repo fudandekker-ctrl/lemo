@@ -5,17 +5,19 @@
 
 namespace lemo::native_rdd_execution_detail {
 
-// Owned by one read compilation. Only the range preparation and final result
-// lowerers share it. Every Job still builds and validates its own execution DAG.
+// Reuse only compiled regions. Every Job builds and validates its own execution DAG.
 class RangeCompilationReuse final {
 public:
+    enum class Scope { Range, PreparedExchange };
+    explicit RangeCompilationReuse(Scope scope = Scope::Range) : scope_(scope) {}
+
     template<class Compile>
     NativeRDDCompiledRegion compile(const NativeBatchPlanningRDD::Ptr &root,
         const std::optional<NativeRDDRegionSelection> &selection, const Schema &schema, Compile &&build) {
         auto access = execution::CurrentAccess::get();
         if (selection && !access.same_identity(selection->root, root)) return build();
         const auto key = access.identity_hash(root);
-        if (!recording_) {
+        if (!recording_ || scope_ == Scope::PreparedExchange) {
             const auto candidates = entries_.equal_range(key);
             for (auto it = candidates.first; it != candidates.second; ++it) {
                 const auto &entry = it->second;
@@ -23,9 +25,10 @@ public:
                     entry.selected != bool(selection) || (selection && !matches(access, entry.inputs, selection->inputs)))
                     continue;
                 ++hits_;
-                return {entry.computation, entry.source_port, entry.ports, access.borrow(entry.layout)};
+                return {entry.computation, entry.source_port, entry.ports,
+                    scope_ == Scope::Range ? access.borrow(entry.layout_root) : access.local(entry.layout_member)};
             }
-            return build();
+            if (!recording_) return build();
         }
 
         auto result = build();
@@ -37,13 +40,20 @@ public:
                         input.storage_schema, input.role});
                 }
             }
-            entries_.emplace(key, Entry{access.identity_key(root), bool(selection), schema,
-                std::move(inputs), result.computation, result.source_port, result.ports,
-                access.export_root(result.output_layout)});
+            Entry entry{access.identity_key(root), bool(selection), schema, std::move(inputs),
+                result.computation, result.source_port, result.ports, {}, {}};
+            if (scope_ == Scope::Range) entry.layout_root = access.export_root(result.output_layout);
+            else entry.layout_member = access.member(result.output_layout);
+            entries_.emplace(key, std::move(entry));
         }
         return result;
     }
 
+    void Trace(cppgc::Visitor *visitor) const {
+        for (const auto &entry : entries_) visitor->Trace(entry.second.layout_member);
+    }
+
+    bool prepares_exchange() const { return scope_ == Scope::PreparedExchange; }
     size_t hits() const { return hits_; }
     bool empty() const { return entries_.empty(); }
     void finish_preparation() { recording_ = false; }
@@ -63,7 +73,8 @@ private:
         std::shared_ptr<const TaskComputationBase> computation;
         uint32_t source_port;
         std::vector<NativeRDDTaskPortBinding> ports;
-        execution::PlanningRoot<const NativeRDDOutputLayout> layout;
+        execution::PlanningRoot<const NativeRDDOutputLayout> layout_root;
+        cppgc::Member<const NativeRDDOutputLayout> layout_member;
     };
 
     static bool matches(execution::PlanningOwnerAccess &access, const std::vector<Input> &saved,
@@ -79,6 +90,7 @@ private:
     }
 
     std::multimap<size_t, Entry> entries_;
+    Scope scope_;
     size_t hits_ = 0;
     bool recording_ = true;
 };
