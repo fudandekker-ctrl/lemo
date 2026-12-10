@@ -695,6 +695,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 等值连接的重复匹配 | [`check_null_join_keys`](../../scripts/pg_resident_relations.py) | INNER、LEFT、RIGHT、FULL 分别断言同一键在两侧各出现两次时产生四条匹配，并核对各侧未匹配行 |
 | JOIN USING 别名的星号与作用域 | [基础关系用例](../../scripts/pg_resident_relations.py)与[前端边界专项](../../scripts/test_pg_resident.py) | 别名星号按 USING 列表顺序展开合并键，仍可通过两侧表别名读取非键列；经 USING 别名读取非键列返回 42703 |
 | 整个 JOIN 结果的完全和部分列别名 | [基础关系用例](../../scripts/pg_resident_relations.py) | FULL JOIN USING 后为整个连接指定别名，完整列别名检查星号展开，部分列别名检查保留其余列名；两种写法均检查缺失侧补 NULL |
+| JOIN 结果别名的绑定与列描述 | [公开类型专项](../../scripts/pg_native_query_types.py) | 查询隐藏的两侧表名返回 42P01，旧列名返回 42703，过多列别名返回 42P10；有效别名的星号展开核对列名、顺序及 INTEGER OID |
 | JOIN USING 的合并键与两侧限定键 | [基础关系用例](../../scripts/pg_resident_relations.py) | INNER、LEFT、RIGHT、FULL 各自同时投影 USING 别名的合并键及两侧限定键；外连接的缺失侧为 NULL，合并键保留对应行的键值 |
 | 多列 USING 与同名列合并 | [基础关系用例](../../scripts/pg_resident_relations.py)与 [`join-using`](../../scripts/test_pg_resident.py) | 两键都相等才匹配，星号按 USING 列表顺序展开；专项覆盖四种连接及 RowDescription，并检查缺失、重复和歧义键名的 SQLSTATE |
 | INNER、LEFT、RIGHT、FULL JOIN 的 NULL 键 | [`check_null_join_keys`](../../scripts/pg_resident_relations.py) | 普通等号只匹配非空键，外连接按保留侧补 NULL；IS NOT DISTINCT FROM 还匹配两个 NULL 键，核对完整行袋 |

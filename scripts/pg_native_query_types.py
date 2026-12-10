@@ -145,6 +145,32 @@ def check_basic_set_result_types(client):
 def run_types(*, client, db, file, literal, query):
     check_basic_bound_types(client, query)
     check_basic_set_result_types(client)
+    joined = (
+        "((VALUES (1,10),(2,20)) a(x,l) FULL JOIN "
+        "(VALUES (2,200),(3,300)) b(x,r) USING (x))"
+    )
+    for projection, alias, sqlstate in (
+        ("a.x", "j(k)", "42P01"),
+        ("b.x", "j(k)", "42P01"),
+        ("j.x", "j(k)", "42703"),
+        ("j.*", "j(k,lv,rv,extra)", "42P10"),
+    ):
+        sql = f"SELECT {projection} FROM {joined} AS {alias}"
+        tags = []
+        rows, errors, description, _ = client.query(sql, command_tags=tags)
+        assert [error["C"] for error in errors] == [sqlstate], (sql, errors)
+        assert not rows and description is None and not tags, (sql, rows, description, tags)
+    sql = f"SELECT j.* FROM {joined} AS j(k,lv,rv) ORDER BY j.k"
+    rows, errors, description, _ = client.query(sql)
+    assert not errors and rows == [["1", "10", None], ["2", "20", "200"], ["3", None, "300"]], (sql, rows, errors)
+    assert struct.unpack_from("!H", description)[0] == 3, (sql, description)
+    offset = 2
+    for name in (b"k", b"lv", b"rv"):
+        end = description.index(b"\0", offset)
+        assert description[offset:end] == name, (sql, description)
+        assert struct.unpack_from("!I", description, end + 7)[0] == 23, (sql, description)
+        offset = end + 19
+
     for operator in ("UNION DISTINCT", "UNION ALL"):
         for anchor_filter, expected in (("WHERE FALSE", []), ("", [["1"], ["2"], ["3"]])):
             sql = (
