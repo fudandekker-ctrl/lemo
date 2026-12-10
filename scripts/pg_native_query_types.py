@@ -164,6 +164,19 @@ def run_types(*, client, db, file, literal, query):
                 assert Decimal(rows[0][0]) == Decimal(expected), (sql, rows, expected)
                 end = description.index(b"\0", 2)
                 assert struct.unpack_from("!I", description, end + 7)[0] == oid, (sql, description)
+        coalesce_source = (
+            f"(VALUES (1,{low}::{narrow},{high}::{wide}),(2,NULL,{high}::{wide}),"
+            f"(3,{low}::{narrow},NULL),(4,NULL,NULL)) AS v(id,a,b)"
+        )
+        for arguments, first in (("a,b", low), ("b,a", high)):
+            sql = f"SELECT COALESCE({arguments}) FROM {coalesce_source} ORDER BY id"
+            rows, errors, description, _ = client.query(sql)
+            assert not errors and len(rows) == 4, (sql, rows, errors)
+            actual = [None if value is None else Decimal(value) for (value,) in rows]
+            assert actual == [Decimal(first), Decimal(high), Decimal(low), None], (sql, rows)
+            end = description.index(b"\0", 2)
+            assert struct.unpack_from("!I", description, end + 7)[0] == oid, (sql, description)
+
 
     for expression in (
         "SELECT k FROM (VALUES (1)) AS v(k) WHERE k",

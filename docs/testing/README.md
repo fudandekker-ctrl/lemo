@@ -763,6 +763,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | SELECT ALL 的 14 种公开标量输入 | [值语义专项](../../scripts/pg_resident_values.py) | 对同一输入逐类型断言显式 ALL 保留两个相同非空值、另一个非空值和两个 NULL 的完整有序结果 |
 | 14 种公开标量的 COALESCE 和 NULLIF | [`check_typed_null_expressions`](../../scripts/pg_resident_values.py) | 复用四组输入，分别核对首个非空值、相等时返回 NULL 以及空值处理；非空结果与直接投影比较；结果为 NULL 的行也保留对应标量的 PostgreSQL OID |
 | COALESCE 的公共类型与 NULLIF 的结果类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | 核对整数与浮点扩宽、大于 2⁵³ 的精确回退值、全 NULL 的 DATE 列及 NULLIF 相等和不相等结果的 SMALLINT OID |
+| COALESCE 的混合数值公共类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | 七种整数、定点和浮点配对各交换参数顺序，核对首个非空值、单侧和全 NULL 输入，并检查返回 OID 使用公共类型 |
 | 六种数值类型的同型及混合四则运算、DATE 加减整数天数 | [`check_basic_typed_arithmetic`](../../scripts/pg_resident_values.py) | 36 种有序操作数类型对分别检查四个结果列与 NULL 传播，包括整数除法的小数结果；日期检查前后一天 |
 | 六种数值类型的一元 + 和 - | [`check_basic_typed_arithmetic`](../../scripts/pg_resident_values.py) | 直接投影一元正号及负号的结果，逐项检查 NULL 传播及两个结果列各自保留输入类型 OID |
 | 算术优先级、左结合及括号 | [`check_basic_typed_arithmetic`](../../scripts/pg_resident_values.py) | 核对乘法优先于加法、连续减法和先除后乘的左结合，以及加括号后的不同结果与 NULL 传播 |
