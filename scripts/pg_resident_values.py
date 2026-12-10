@@ -1207,11 +1207,19 @@ def check_basic_non_numeric_aggregates(query, client):
     )
     for kind, oid, low, high in ordered_types:
         source = f"(VALUES ('{high}'::{kind}),('{low}'::{kind}),(NULL)) AS v(x)"
-        for function, non_null in (("MIN", low), ("MAX", high)):
-            for predicate, expected in (("", non_null), (" WHERE x IS NULL", None), (" WHERE FALSE", None)):
-                sql = f"SELECT {function}(x) FROM {source}{predicate}"
-                actual, errors, description, _ = client.query(sql)
+        for function, non_null, filtered_value in (("MIN", low, high), ("MAX", high, low)):
+            for projection, predicate, expected in (
+                (f"{function}(x)", "", non_null),
+                (f"{function}(x)", " WHERE x IS NULL", None),
+                (f"{function}(x)", " WHERE FALSE", None),
+                (f"{function}(x) FILTER (WHERE x='{filtered_value}'::{kind})", "", filtered_value),
+                (f"{function}(x) FILTER (WHERE FALSE)", "", None),
+            ):
+                sql = f"SELECT {projection} FROM {source}{predicate}"
+                tags = []
+                actual, errors, description, _ = client.query(sql, command_tags=tags)
                 assert not errors and description, (sql, errors)
+                assert tags == ["SELECT 1"], (sql, tags)
                 assert struct.unpack_from("!H", description)[0] == 1, (sql, description)
                 end = description.index(b"\0", 2)
                 assert struct.unpack_from("!I", description, end + 7)[0] == oid, (sql, description)
