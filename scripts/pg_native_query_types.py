@@ -9,6 +9,13 @@ def check_basic_bound_types(client, query):
         ("SMALLINT", "-32768", "-32768", 21),
         ("INTEGER", "2147483647", "2147483647", 23),
         ("BIGINT", "9007199254740993", "9007199254740993", 20),
+        ("INT2", "-32768", "-32768", 21),
+        ("INT4", "2147483647", "2147483647", 23),
+        ("INT", "2147483647", "2147483647", 23),
+        ("INT8", "9007199254740993", "9007199254740993", 20),
+        ("FLOAT4", "1.25", "1.25", 700),
+        ("FLOAT8", "-2.5", "-2.5", 701),
+        ("DECIMAL", "-12.3400", "-12.3400", 1700),
         ("BOOLEAN", "FALSE", "f", 16),
         ("TEXT", "'你好'", "你好", 25),
         ("NUMERIC", "-12.3400", "-12.3400", 1700),
@@ -24,7 +31,7 @@ def check_basic_bound_types(client, query):
         ("TIMESTAMP WITHOUT TIME ZONE", "'2024-02-29 12:34:56.123456'", "2024-02-29 12:34:56.123456", 1114),
         ("TIMESTAMP WITH TIME ZONE", "'2024-02-29 18:04:56.123456+05:30'", "2024-02-29 12:34:56.123456+00:00", 1184),
     ):
-        projection = "CAST($1 AS NUMERIC(12,4))" if kind == "NUMERIC" else "$1"
+        projection = "CAST($1 AS NUMERIC(12,4))" if oid == 1700 else "$1"
         query(f"PREPARE basic_bound_type({kind}) AS SELECT {projection} AS v FROM business.orders WHERE user_id=1")
         try:
             for argument, expected in ((literal, value), ("NULL", None)):
@@ -34,7 +41,7 @@ def check_basic_bound_types(client, query):
                 actual = rows[0][0]
                 if oid == 1184 and actual is not None and expected is not None:
                     assert datetime.fromisoformat(actual) == datetime.fromisoformat(expected), (sql, actual)
-                elif kind == "NUMERIC" and actual is not None and expected is not None:
+                elif oid == 1700 and actual is not None and expected is not None:
                     assert Decimal(actual) == Decimal(expected), (sql, actual)
                 else:
                     assert actual == expected, (sql, actual, expected)
@@ -42,7 +49,7 @@ def check_basic_bound_types(client, query):
                 field = description.index(b"\0", 2) + 1
                 actual_oid = struct.unpack_from("!I", description, field + 6)[0]
                 assert actual_oid == oid, (kind, sql, actual_oid, oid)
-                if kind == "NUMERIC":
+                if oid == 1700:
                     typmod = struct.unpack_from("!i", description, field + 12)[0]
                     assert typmod == (12 << 16) + 8, (sql, typmod)
         finally:
