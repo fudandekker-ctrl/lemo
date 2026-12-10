@@ -554,6 +554,10 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             query(f'{drop_moved_view} CASCADE')
             failed('SELECT renamed_key FROM view_move_fixture.renamed_orders_view', '42P01')
             failed('SELECT renamed_key FROM view_move_fixture.dependent_view', '42P01')
+            failed(drop_moved_view, '42P01')
+            query('DROP VIEW IF EXISTS view_move_fixture.renamed_orders_view')
+            failed('SELECT renamed_key FROM view_move_fixture.renamed_orders_view', '42P01')
+            assert query('SELECT user_id FROM business.orders WHERE user_id=2') == [['2']]
         finally:
             query('DROP VIEW IF EXISTS view_move_fixture.dependent_view')
             query('DROP VIEW IF EXISTS view_move_fixture.renamed_orders_view')
