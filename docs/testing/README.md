@@ -541,6 +541,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | LIMIT 与 OFFSET 参数重绑 | [值语义专项](../../scripts/pg_resident_values.py) | 同一预备语句重绑正常值、零、NULL 与到达末尾的偏移；负 OFFSET 返回 2201X，随后可继续使用原语句 |
 | FETCH 的表达式和 NULL 行数、OFFSET 表达式 | [基础关系用例](../../scripts/pg_resident_relations.py) | 用固定的三行有序结果逐项检查计算出的 FETCH 行数、NULL 行数保留全部行、计算出的 OFFSET 跳过前两行 |
 | LIMIT、OFFSET、FETCH FIRST / NEXT ONLY | [基础关系用例](../../scripts/pg_resident_relations.py) | 检查 LIMIT 的零、NULL、ALL 和超出行数，OFFSET 的零、NULL、等于与超过行数，以及 FETCH 的默认一行、零行和显式多行 |
+| OFFSET 的单数 ROW 与 FETCH NEXT 的子句顺序 | [基础关系用例](../../scripts/pg_resident_relations.py) | 单独 OFFSET 1 ROW 跳过首行；FETCH 写在 OFFSET 前仍先跳过再截取；FETCH 行数超过可用行数时返回全部可用行 |
 | 重名 PREPARE、DEALLOCATE ALL | [`check_basic_prepared_statement`](../../scripts/pg_resident_values.py) | 重名定义返回 42P05，原语句仍可执行；批量释放后两个语句均返回 26000，空会话重复释放成功 |
 | PREPARE、EXECUTE 与 DEALLOCATE 的命令完成状态 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | PREPARE 与 DEALLOCATE 返回各自命令标签，EXECUTE 对有结果和空结果分别返回 SELECT 1 与 SELECT 0 |
 | 事务内 PREPARE 与事务结束后的 EXECUTE | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 提交和回滚各自检查事务内创建的预备语句仍能重绑参数读取业务表，释放后返回 26000 |

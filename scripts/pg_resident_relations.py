@@ -171,6 +171,21 @@ def check_basic_relations(query):
         ("offset_at_end", "SELECT user_id FROM orders WHERE user_id<3 ORDER BY user_id OFFSET 3 ROWS", []),
         ("offset_past_end", "SELECT user_id FROM orders WHERE user_id<3 ORDER BY user_id OFFSET 4 ROWS", []),
         ("offset_fetch_next", "SELECT user_id FROM orders WHERE user_id<3 ORDER BY user_id OFFSET 1 ROWS FETCH NEXT 1 ROW ONLY", [["1"]]),
+        (
+            "offset_singular_row",
+            "SELECT user_id FROM orders WHERE user_id<3 ORDER BY user_id OFFSET 1 ROW",
+            [["1"], ["2"]],
+        ),
+        (
+            "fetch_then_offset",
+            "SELECT user_id FROM orders WHERE user_id<3 ORDER BY user_id FETCH NEXT 1 ROW ONLY OFFSET 1 ROW",
+            [["1"]],
+        ),
+        (
+            "fetch_above_cardinality",
+            "SELECT user_id FROM orders WHERE user_id<3 ORDER BY user_id FETCH NEXT 4 ROWS ONLY",
+            [["0"], ["1"], ["2"]],
+        ),
         ("fetch_zero", "SELECT user_id FROM orders WHERE user_id<3 ORDER BY user_id FETCH FIRST 0 ROWS ONLY", []),
         ("fetch_first", "SELECT user_id FROM orders ORDER BY user_id FETCH FIRST ROW ONLY", [["0"]]),
         ("fetch_next_default_count", "SELECT user_id FROM orders WHERE user_id<3 ORDER BY user_id FETCH NEXT ROW ONLY", [["0"]]),
