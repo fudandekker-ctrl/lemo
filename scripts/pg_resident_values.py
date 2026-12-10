@@ -1235,6 +1235,16 @@ def check_basic_unary_numeric_types(query):
         ), (sql, actual, expected)
 
 
+    for kind in ("REAL", "DOUBLE PRECISION"):
+        source = f"(VALUES (1,'-0'::{kind}),(2,'0'::{kind}),(3,NULL)) AS v(id,x)"
+        for function in ("ABS", "SIGN"):
+            sql = f"SELECT {function}(x) FROM {source} ORDER BY id"
+            actual = query(sql)
+            assert len(actual) == 3 and all(len(row) == 1 for row in actual), (sql, actual)
+            values = [None if value is None else Decimal(value) for (value,) in actual]
+            assert values == [0, 0, None], (sql, actual)
+
+
 def check_ieee_math_domains(query):
     cases = [("SQRT(-amount)", "NaN")]
     for name in ("LN", "LOG", "LOG10"):
