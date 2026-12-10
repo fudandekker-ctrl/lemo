@@ -649,6 +649,16 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         failed('SAVEPOINT ended_transaction', '25P01')
         assert query(count_orders) == [['1000']], statement
         empty_registry()
+    for statement in (
+        'SAVEPOINT outside_transaction',
+        'RELEASE SAVEPOINT outside_transaction',
+        'ROLLBACK TO SAVEPOINT outside_transaction',
+    ):
+        tags = []
+        rows, errors, description, _ = client.query(statement, command_tags=tags)
+        assert [error['C'] for error in errors] == ['25P01'], (statement, errors)
+        assert not rows and description is None and tags == [], (statement, rows, description, tags)
+        assert query(count_orders) == [['1000']], statement
     query('BEGIN READ ONLY')
     try:
         for statement, expected_tag in (
