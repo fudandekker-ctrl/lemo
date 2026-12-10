@@ -238,6 +238,17 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     finally:
         query('DROP SEQUENCE pg_temp.discard_sequence_fixture')
 
+    temp_exists = "SELECT to_regclass('pg_temp.discard_temp_fixture') IS NOT NULL"
+    for statement in ('DISCARD TEMP', 'DISCARD TEMPORARY'):
+        query('CREATE TEMP SEQUENCE discard_temp_fixture')
+        try:
+            assert query(temp_exists) == [['t']], statement
+            assert query(statement) == [], statement
+            assert query(temp_exists) == [['f']], statement
+            assert query('SELECT user_id FROM business.orders WHERE user_id=1') == [['1']], statement
+        finally:
+            query('DROP SEQUENCE IF EXISTS pg_temp.discard_temp_fixture')
+
     current_partitions = "SELECT current_setting('lemo.query_partitions')"
     assert query(current_partitions) == initial_partitions
     assert query("SELECT current_setting('lemo_fixture_unknown_setting', true)") == [[None]]
