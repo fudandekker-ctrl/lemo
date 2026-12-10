@@ -430,7 +430,8 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | NUMERIC 参数转换到指定精度和小数位 | [公开类型专项](../../scripts/pg_native_query_types.py) | 正负两侧的舍入进位溢出均报错且无结果行；同一语句随后检查合法边界、正负半值、零、NULL 及 NUMERIC OID 和 typmod |
 | PREPARE 的非法 FLOAT 精度 | [公开类型专项](../../scripts/pg_native_query_types.py) | 精度 0 和 54 均返回 22023，且无结果行、列描述或完成标签；同一连接随后仍可用原名称定义并执行合法预备语句 |
 | PREPARE 的 FLOAT 和 FLOAT(p) | [公开类型专项](../../scripts/pg_native_query_types.py) | 无精度声明与精度 25、53 返回 DOUBLE PRECISION OID，精度 1、24 返回 REAL OID；各自绑定普通值和 NULL。依据 [PostgreSQL 17 浮点类型](https://www.postgresql.org/docs/17/datatype-numeric.html#DATATYPE-FLOAT) |
-| PREPARE 的整数、浮点和定点类型别名 | [公开类型专项](../../scripts/pg_native_query_types.py) | INT2、INT4、INT、INT8、FLOAT4、FLOAT8 与 DECIMAL 分别绑定普通值和 NULL，核对结果 OID、精确的大整数和 DECIMAL 投影的精度、标度 |
+| PREPARE 的整数、浮点和定点类型别名 | [公开类型专项](../../scripts/pg_native_query_types.py) | INT2、INT4、INT、INT8、FLOAT4、FLOAT8、DECIMAL 与 DEC 分别绑定普通值和 NULL，核对结果 OID、精确的大整数和 DECIMAL 投影的精度、标度 |
+| PREPARE 的 BOOL 别名 | [公开类型专项](../../scripts/pg_native_query_types.py) | 分别绑定 TRUE 和 NULL，核对布尔结果及 BOOLEAN OID |
 | PREPARE 的显式时间类型声明 | [公开类型专项](../../scripts/pg_native_query_types.py) | TIME WITHOUT TIME ZONE、TIMESTAMP WITHOUT TIME ZONE 与 TIMESTAMP WITH TIME ZONE 分别绑定带微秒的值和 NULL，核对返回 OID 与带时区值的实际时刻 |
 | DATE 与 TIMESTAMP 转换的午夜边界 | [公开类型专项](../../scripts/pg_native_query_types.py) | 双向检查 Unix 纪元和闰月末午夜，也覆盖显式 TIMESTAMP WITHOUT TIME ZONE 拼写；逐项核对微秒截取、NULL 传播与输出 OID |
 | BIGINT、NUMERIC 与 TEXT 的精确 CAST | [公开类型专项](../../scripts/pg_native_query_types.py) | 核对大于 2⁵³ 的整数和 BIGINT 边界、保留六位定点小数、NULL 传播及返回 OID 与 typmod |
