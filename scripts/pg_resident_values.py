@@ -1291,6 +1291,15 @@ def check_basic_non_numeric_aggregates(query, client):
         ["2"], ["2"], ["2"],
     ]
 
+    for expression in ("COUNT(x ORDER BY x)", "SUM(x ORDER BY x)", "MIN(x ORDER BY x)"):
+        sql = f"SELECT {expression} OVER () FROM (VALUES (1),(2),(3)) AS v(x)"
+        tags = []
+        rows, errors, description, _ = client.query(sql, command_tags=tags)
+        assert [error["C"] for error in errors] == ["0A000"], (sql, errors)
+        assert not rows and description is None and not tags, (sql, rows, description, tags)
+    ordered_window = "SELECT SUM(x) OVER (ORDER BY x) FROM (VALUES (1),(2),(3)) AS v(x) ORDER BY x"
+    assert query(ordered_window) == [["1"], ["3"], ["6"]]
+
     equivalent_instants = (
         "(VALUES (TIMESTAMPTZ '2024-02-29 23:00:00+00'),"
         "(TIMESTAMPTZ '2024-03-01 00:00:00+01'),"
