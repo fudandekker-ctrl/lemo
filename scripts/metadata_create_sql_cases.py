@@ -256,7 +256,8 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
         *additional_types,
     ):
         column_sql = f'"{column}"' if column == 'note' else column
-        query(f'ALTER TABLE created.lifecycle ADD COLUMN {column_sql} {sql_type}')
+        declared_name = 'EXTRA_INTEGER' if column == 'extra_integer' else column_sql
+        query(f'ALTER TABLE created.lifecycle ADD COLUMN {declared_name} {sql_type}')
         _, head = table('lifecycle')[0]
         field = StaticTable.from_metadata(head).metadata.schema().find_field(column)
         assert field.field_type == field_type and not field.required, field
