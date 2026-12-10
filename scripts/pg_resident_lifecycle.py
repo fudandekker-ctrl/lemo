@@ -590,6 +590,12 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         assert query(catalog_sql + "'renamed_schema_fixture'") == []
         failed('DROP SCHEMA renamed_schema_fixture', '3F000')
         query('DROP SCHEMA IF EXISTS renamed_schema_fixture')
+        assert query(catalog_sql + "'renamed_schema_fixture'") == []
+        query('CREATE SCHEMA IF NOT EXISTS renamed_schema_fixture')
+        recreated = query(catalog_sql + "'renamed_schema_fixture'")
+        assert len(recreated) == 1, recreated
+        query('CREATE SCHEMA IF NOT EXISTS renamed_schema_fixture')
+        assert query(catalog_sql + "'renamed_schema_fixture'") == recreated
     finally:
         query('DROP VIEW IF EXISTS renamed_schema_fixture.schema_fixture_view')
         query('DROP SCHEMA IF EXISTS schema_lifecycle_fixture, renamed_schema_fixture')
