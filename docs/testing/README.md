@@ -377,6 +377,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 文本大小写、长度、字符编码、修剪、填充、查找、替换、拼接、截取、LIKE | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 用 Unicode 输入明确区分字符数和字节数，每个调用比较完整结果 |
 | ASCII、CHR 与四字节 Unicode 字符 | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 用汉字和补充平面字符核对码点与字符，另查空串、NULL 及字符数、字节数和位数 |
 | 文本函数的 NULL 输入、SUBSTRING 拼写及 STRPOS 边界 | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 对严格文本函数逐条检查 NULL，分别校验逗号和 FROM/FOR 截取语法，以及未找到和空搜索串的位置 |
+| BTRIM、LTRIM、RTRIM 的 Unicode 字符集合 | [基础文本用例](../../scripts/pg_resident_values.py) | 三个双参数签名分别检查多字节字符按集合修剪、空集合保持原值、全匹配返回空串 |
 | TRIM 的四种写法与 REPLACE 的删除和无匹配结果 | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 默认 TRIM 去空格，BOTH、LEADING、TRAILING 分别核对两侧、左侧和右侧；REPLACE 检查空替换串与找不到目标时的结果 |
 | 文本填充、截断和重复的长度边界 | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 用多字节字符核对负数、零、短于或超过原串的长度，检查多字符填充串循环和 SUBSTRING 起点边界 |
 | CONCAT 与 CONCAT_WS 的 1–100 参数文本形态 | [`check_basic_concat_arities`](../../scripts/pg_resident_values.py) | 每个参数个数都有独立结果列，检查跳过 NULL、保留空串、插入分隔符及全 NULL 内容 |
