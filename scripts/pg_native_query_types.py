@@ -75,6 +75,8 @@ def check_basic_bound_types(client, query):
 
 def check_basic_set_result_types(client):
     union_all_cases = (
+        ("SMALLINT", "BIGINT", "user_id<2", ["1", "1", None], 20),
+        ("BIGINT", "SMALLINT", "user_id<2", ["1", "1", None], 20),
         ("SMALLINT", "INTEGER", "user_id=2", ["1", "2"], 23),
         ("INTEGER", "BIGINT", "user_id=2", ["1", "2"], 20),
         ("REAL", "DOUBLE PRECISION", "user_id=2", ["1", "2"], 701),
@@ -83,7 +85,8 @@ def check_basic_set_result_types(client):
     )
     cases = [("UNION ALL", *case) for case in union_all_cases]
     cases.extend(
-        (operation, "SMALLINT", "BIGINT", "user_id<2", expected, 20)
+        (operation, left_type, right_type, "user_id<2", expected, 20)
+        for left_type, right_type in (("SMALLINT", "BIGINT"), ("BIGINT", "SMALLINT"))
         for operation, expected in (
             ("UNION", ["1", None]),
             ("UNION DISTINCT", ["1", None]),
