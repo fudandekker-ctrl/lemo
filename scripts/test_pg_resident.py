@@ -3061,6 +3061,16 @@ print(json.dumps(result))
             ):
                 _, types = native_values_check(sql)
                 assert types == decimal_types, (sql, types)
+            narrow = "9007199254740993.25::NUMERIC(18,2)"
+            wide = "9007199254740993.251::NUMERIC(19,3)"
+            for first, second in ((narrow, wide), (wide, narrow)):
+                sql = f"VALUES ({first}),({second}),(NULL) ORDER BY 1 NULLS LAST"
+                result, fields = native_values_check(sql)
+                assert len(fields) == 1 and fields[0][0] == 1700, (sql, fields)
+                assert result[2] == [None], (sql, result)
+                assert [Decimal(row[0]) for row in result[:2]] == [
+                    Decimal("9007199254740993.25"), Decimal("9007199254740993.251"),
+                ], (sql, result)
             for sql, oids in (
                 (
                     "VALUES (1,NULL,1.25::REAL,'你好'::TEXT), "
