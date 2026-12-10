@@ -706,6 +706,9 @@ def check_basic_text_functions(query, failed):
             for function in ("LPAD", "RPAD")
             for arguments, expected in (
                 ("label,2,'😀'", "你好"),
+                ("label,2", "你好"),
+                ("'😀'||label,2", "😀你"),
+                ("'😀'||label,2,'é'", "😀你"),
                 ("SUBSTRING(label,1,0),3,'😀é'", "😀é😀"),
                 ("SUBSTRING(label,1,0),2", "  "),
             )
