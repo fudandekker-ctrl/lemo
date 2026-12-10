@@ -856,7 +856,7 @@ def check_basic_relations(query):
     for clause, expected in (
         ('FETCH FIRST 0 ROWS WITH TIES', []),
         ('FETCH FIRST (NULL::bigint) ROWS WITH TIES', ['1', '2', '2', '3']),
-        ('OFFSET NULL::bigint ROWS FETCH NEXT 2 ROWS WITH TIES', ['1', '2', '2']),
+        ('OFFSET (NULL::bigint) ROWS FETCH NEXT 2 ROWS WITH TIES', ['1', '2', '2']),
         ('FETCH FIRST 1 ROW WITH TIES', ['1']),
         ('FETCH FIRST 2 ROWS WITH TIES', ['1', '2', '2']),
         ('FETCH FIRST 8 ROWS WITH TIES', ['1', '2', '2', '3']),
