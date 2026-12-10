@@ -1793,6 +1793,9 @@ def check_basic_binary_numeric_types(query):
             ("-amount", "3", -8),
             ("-amount", "2", 4),
             ("amount*2", "0.5", 2),
+            ("amount*2", "-0.5", Decimal("0.5")),
+            ("amount*0.125", "0.5", Decimal("0.5")),
+            ("amount*0.125", "-0.5", 2),
             ("amount", "NULL", None),
         )
     )

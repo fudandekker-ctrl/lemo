@@ -485,6 +485,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | MOD 与 % 的零被除数及较大除数 | [基础数值用例](../../scripts/pg_resident_values.py) | SMALLINT、INTEGER、BIGINT、NUMERIC 的两种写法均断言零对非零值取余为零，除数绝对值大于被除数时余数保留原被除数及符号 |
 | 双参数 LOG 的底数与真数 | [基础数值用例](../../scripts/pg_resident_values.py) | NUMERIC 签名逐项核对底数在 0 和 1 之间时的负结果、分数结果、真数为 1 时的零和两侧 NULL 传播 |
 | POWER / POW 的底数与指数边界 | [`check_basic_binary_numeric_types`](../../scripts/pg_resident_values.py) | NUMERIC 和 DOUBLE PRECISION 两种签名分别检查零、负数及小数指数，负底数的奇偶次幂和两侧 NULL 传播 |
+| POWER 与 POW 的正负分数指数 | [基础数值用例](../../scripts/pg_resident_values.py) | NUMERIC 和 DOUBLE PRECISION 对 4 与 0.25 分别取 0.5 和 −0.5 次幂，核对平方根及其倒数，并检查 NULL 传播 |
 | ROUND、TRUNC、FLOOR、CEIL / CEILING 的定点与浮点签名 | [`check_basic_rounding`](../../scripts/pg_resident_values.py) | 正负半值区分 NUMERIC 定点舍入、REAL 与 DOUBLE PRECISION 的 ties-to-even（±2.5 舍入到 ±2，±3.5 舍入到 ±4）、向零截断、向下及向上取整；检查单参数形式、别名，以及零、负数、NULL 和超过输入小数位的精度参数；ROUND 另核对正负 1.49 与 1.51 在三个类型上的舍入方向 |
 | TRUNC、FLOOR、CEIL、CEILING 在零两侧的结果 | [基础数值用例](../../scripts/pg_resident_values.py) | NUMERIC、REAL、DOUBLE PRECISION 均用 ±0.25 区分向零、向下和向上取整，并检查 NULL 传播 |
 | EXTRACT 固定字段、DATE 的 date_part 别名 | [`check_basic_temporal_extract`](../../scripts/pg_resident_values.py)与[日期提取专项](../../scripts/test_pg_resident.py) | DATE 与 TIMESTAMP 日历字段、TIME 与 TIMESTAMP 时钟字段逐项比较，三种输入均检查 NULL；DATE 别名的每个固定字段均核对结果列名、DOUBLE PRECISION OID 与 SELECT 行数，动态字段另有拒绝断言 |
