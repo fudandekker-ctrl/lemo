@@ -684,6 +684,20 @@ def check_basic_aggregate_modifiers(query):
         assert actual == [[expected]], (sql, actual, expected)
 
 
+    grouped = (
+        " FROM (VALUES (1,2,TRUE),(1,7,FALSE),(2,11,FALSE),"
+        "(2,13,NULL::BOOLEAN),(3,NULL::INTEGER,TRUE)) AS v(k,x,keep) GROUP BY k ORDER BY k"
+    )
+    for expression, expected in (
+        ("COUNT(*)", [["1", "1"], ["2", "0"], ["3", "1"]]),
+        ("COUNT(x)", [["1", "1"], ["2", "0"], ["3", "0"]]),
+        ("SUM(x)", [["1", "2"], ["2", None], ["3", None]]),
+    ):
+        sql = f"SELECT k,{expression} FILTER (WHERE keep){grouped}"
+        actual = query(sql)
+        assert actual == expected, (sql, actual, expected)
+
+
 def check_statistical_aggregate_modifiers(native_oracle):
     source = " FROM (VALUES (1,2),(1,2),(3,4),(4,NULL),(NULL,5)) AS v(x,y)"
     functions = [

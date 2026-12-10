@@ -354,6 +354,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 |---|---|---|
 | COUNT(*)、COUNT(expr)、COUNT(DISTINCT expr)、FILTER | [`check_basic_aggregates`](../../scripts/pg_resident_values.py) | 单个聚合的结果与公开类型 |
 | 核心聚合的 ALL、DISTINCT 与 FILTER | [`check_basic_aggregate_modifiers`](../../scripts/pg_resident_values.py) | COUNT、SUM、AVG、MIN、MAX 分别检查显式 ALL、DISTINCT、FILTER 和 DISTINCT 与 FILTER 同用，断言重复值、NULL 与过滤后的结果 |
+| 聚合 FILTER 保留无匹配行的分组 | [值语义专项](../../scripts/pg_resident_values.py) | 逐组区分存在普通匹配值、没有匹配行、只有匹配的 NULL 值，核对 COUNT(*)、COUNT(expr) 和 SUM 的结果 |
 | 聚合 FILTER 的三值谓词 | [`check_basic_aggregate_modifiers`](../../scripts/pg_resident_values.py) | 真、假和 NULL 行分别带不同数值，检查 FILTER 只接受真条件、COUNT(*) 与 COUNT(expr) 的差别，以及恒 NULL 谓词的结果 |
 | 统计聚合与布尔聚合的 DISTINCT / FILTER | [`check_statistical_aggregate_modifiers`](../../scripts/pg_resident_values.py) | 每个修饰符单独对照固定 DuckDB；输入含重复元组及两侧分别为 NULL 的参数 |
 | STDDEV、VARIANCE 别名的聚合修饰词 | [`check_statistical_aggregate_modifiers`](../../scripts/pg_resident_values.py) | 两个别名分别检查 ALL、DISTINCT、FILTER 和 DISTINCT 与 FILTER 同用，结果对照固定 DuckDB 的 STDDEV_SAMP 与 VAR_SAMP |
