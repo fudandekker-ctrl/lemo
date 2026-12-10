@@ -1057,10 +1057,16 @@ def check_basic_statistical_sample_sizes(query):
             ("COVAR_POP(y,x)", "-2"),
             ("CORR(y,x)", "-1"),
         )),
-        ("(VALUES (1::DOUBLE PRECISION,1::DOUBLE PRECISION),(2,2),(1,3)) AS v(y,x)", (
+        ("(VALUES (1::DOUBLE PRECISION,1::DOUBLE PRECISION),(4,2),(1,3)) AS v(y,x)", (
             ("COVAR_SAMP(y,x)", "0"),
             ("COVAR_POP(y,x)", "0"),
             ("CORR(y,x)", "0"),
+        )),
+        ("(VALUES (2::DOUBLE PRECISION,5::DOUBLE PRECISION),(2,9)) AS v(y,x)", (
+            ("COVAR_SAMP(y,x)", "0"),
+            ("COVAR_POP(y,x)", "0"),
+            ("CORR(y,x)", "NaN"),
+            ("CORR(x,y)", "NaN"),
         )),
         (duplicate_pairs, (
             ("REGR_COUNT(ALL y,x)", "4"), ("REGR_COUNT(DISTINCT y,x)", "3"),
