@@ -426,6 +426,18 @@ def run_types(*, client, db, file, literal, query):
             assert struct.unpack_from("!I", description, field + 6)[0] == 1700, (sql, description)
             assert struct.unpack_from("!i", description, field + 12)[0] == (12 << 16) + 4, (sql, description)
 
+    high_scale = (
+        "SELECT CAST(CASE user_id WHEN 1 THEN 0.125::NUMERIC(4,3) "
+        "WHEN 2 THEN -0.125::NUMERIC(4,3) END AS NUMERIC(38,38)) "
+        "FROM business.orders WHERE user_id<3 ORDER BY user_id"
+    )
+    exact_value = "0.125" + "0" * 35
+    rows, errors, description, _ = client.query(high_scale)
+    assert not errors and rows == [[None], [exact_value], ["-" + exact_value]], (high_scale, rows, errors)
+    field = description.index(b'\0', 2) + 1
+    assert struct.unpack_from("!I", description, field + 6)[0] == 1700, description
+    assert struct.unpack_from("!i", description, field + 12)[0] == (38 << 16) + 42, description
+
     narrow_decimal = (
         "SELECT CAST(CASE user_id WHEN 1 THEN 2.255::NUMERIC(5,3) "
         "WHEN 2 THEN -2.255::NUMERIC(5,3) WHEN 3 THEN 9.994::NUMERIC(5,3) "
