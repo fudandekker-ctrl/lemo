@@ -364,6 +364,18 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
           'SELECT user_id FROM business.orders WHERE user_id=1')
     try:
         assert query('SELECT order_key FROM public.basic_orders_view') == [['1']]
+        view_oid = "'public.basic_orders_view'::regclass"
+        view_comment = f"SELECT pg_catalog.obj_description({view_oid}, 'pg_class')"
+        column_comment = f"SELECT pg_catalog.col_description({view_oid}, 1)"
+        assert query(view_comment) == [[None]]
+        assert query(column_comment) == [[None]]
+        query("COMMENT ON VIEW public.basic_orders_view IS 'Order lookup'")
+        query("COMMENT ON COLUMN public.basic_orders_view.order_key IS 'Order identifier'")
+        assert query(view_comment) == [['Order lookup']]
+        assert query(column_comment) == [['Order identifier']]
+        query('COMMENT ON VIEW public.basic_orders_view IS NULL')
+        assert query(view_comment) == [[None]]
+        assert query(column_comment) == [['Order identifier']]
         query('CREATE OR REPLACE VIEW public.basic_orders_view (order_key) AS '
               'SELECT user_id FROM business.orders WHERE user_id=2')
         assert query('SELECT order_key FROM public.basic_orders_view') == [['2']]
