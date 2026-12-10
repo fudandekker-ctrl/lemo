@@ -654,7 +654,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 无 FROM 的 SELECT ALL、DISTINCT 与 DISTINCT ON | [基础查询用例](../../scripts/pg_resident_values.py) | 分别检查隐含单行与 WHERE FALSE 的零行结果；两种去重写法另查单个 NULL 不会被丢弃 |
 | SELECT ALL 与 SELECT DISTINCT | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 同一输入包含重复整数和重复 NULL，逐项核对保留和去重后的有序结果 |
 | FETCH WITH TIES 要求 ORDER BY | [前端边界专项](../../scripts/test_pg_resident.py) | 没有排序时，直接 FETCH FIRST WITH TIES 和搭配 OFFSET 的 FETCH NEXT WITH TIES 均返回 42601 |
-| FETCH WITH TIES 的分页边界 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 对固定的四行输入检查零行、无并列、边界命中并列组、取数超过总行数及偏移到末尾 |
+| FETCH WITH TIES 的分页边界 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 对固定的四行输入检查零行、无并列、边界命中并列组、取数超过总行数、偏移到末尾、NULL 行数不限行，以及 NULL 偏移仍按第零行取数并扩展并列组 |
 | FETCH WITH TIES 的参数重绑 | [`native-with-ties`](../../scripts/test_pg_resident.py) | 通用与自定义计划均检查单侧或双侧 NULL、OFFSET 跳过部分或整个并列组、末尾 NULL 键、越过末尾及负参数报错后重绑 |
 | 无 ORDER BY 的 DISTINCT ON、LIMIT、OFFSET | [`check_unordered_relations`](../../scripts/pg_resident_relations.py) | 断言每组只返回一个合法代表，分页断言行数与合法行袋，允许任意合法输入行被选中；DISTINCT ON 另检查重复 NULL 键为一组，以及零行输入返回零行 |
 | LIMIT ALL 与 OFFSET NULL | [基础关系用例](../../scripts/pg_resident_relations.py) | 分别断言不限制行数、从第零行开始，两种写法均按顺序返回全部输入行 |
