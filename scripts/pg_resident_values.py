@@ -1026,6 +1026,16 @@ def check_basic_statistical_sample_sizes(query):
         "(VALUES (3::DOUBLE PRECISION,3::DOUBLE PRECISION),(3,3),"
         "(3,9),(9,3),(NULL,12),(12,NULL)) AS v(y,x)"
     )
+    for expression, expected in (
+        ("STDDEV_SAMP(x)", None), ("STDDEV_POP(x)", None), ("STDDEV(x)", None),
+        ("VAR_SAMP(x)", None), ("VAR_POP(x)", None), ("VARIANCE(x)", None),
+        ("COVAR_SAMP(y,x)", None), ("COVAR_POP(y,x)", None), ("CORR(y,x)", None),
+        ("REGR_AVGX(y,x)", None), ("REGR_AVGY(y,x)", None), ("REGR_COUNT(y,x)", "0"),
+    ):
+        sql = f"SELECT COUNT(*), {expression} FROM {two_pairs} WHERE FALSE"
+        actual = query(sql)
+        assert actual == [["0", expected]], (sql, actual, expected)
+
     all_null = "(VALUES (NULL::DOUBLE PRECISION),(NULL)) AS v(x)"
     for function in ("STDDEV_SAMP", "STDDEV_POP", "STDDEV", "VAR_SAMP", "VAR_POP", "VARIANCE"):
         sql = f"SELECT COUNT(*), {function}(x) FROM {all_null}"
