@@ -691,6 +691,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | BETWEEN 的 14 种公开标量输入 | [值语义专项](../../scripts/pg_resident_values.py) | 逐类型检查两个端点均包含，颠倒边界时 ASYMMETRIC 为假、SYMMETRIC 仍匹配，输入 NULL 返回 NULL |
 | BETWEEN SYMMETRIC 的单侧 NULL 边界 | [值语义专项](../../scripts/pg_resident_values.py) | 分别将第一或第二个边界设为 NULL，检查 SYMMETRIC 及其 NOT 形式在相等、不同和 NULL 输入上均返回 NULL |
 | BETWEEN 的 ASYMMETRIC、SYMMETRIC 与 NULL 边界 | [`check_basic_conditionals`](../../scripts/pg_resident_values.py) | 检查相等边界、反向边界、任一边界为空及双空边界，包含 NOT BETWEEN 的三值结果 |
+| WHERE 中 BETWEEN 的显式 ASYMMETRIC 与 SYMMETRIC | [基础关系用例](../../scripts/pg_resident_relations.py) | 两种修饰词及各自的 NOT 形式均检查正向和反向边界，核对保留的行及 NULL 行的排除 |
 | 单参数 GREATEST 与 LEAST | [值语义专项](../../scripts/pg_resident_values.py) | 对 14 种可直接声明的公开标量类型比较结果与原列，逐行断言非空值和 NULL 均保持原值；包括微秒时间、带时区时间戳、UUID 和含零字节的 BYTEA |
 | 多参数 GREATEST 与 LEAST 的 14 种公开标量类型 | [`check_typed_extrema`](../../scripts/pg_resident_values.py) | 每种类型检查两个不同值、仅一个非空值和全部为空；在参数中间插入 NULL 验证跳过行为 |
 | 单值和重复值 IN 列表、常量数组的 = ANY / <> ALL、参数化 IN | [值语义专项](../../scripts/pg_resident_values.py) | 单独检查空数组、NULL 元素与 NULL 左值；预备语句含参数列表另校验重绑 |
