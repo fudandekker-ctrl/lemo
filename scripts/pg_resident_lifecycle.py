@@ -122,6 +122,20 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             assert not errors and rows == [['2']], (statement, rows, errors)
             rows, errors, _, _ = peer.query(setting)
             assert not errors and rows == [['7']], (statement, rows, errors)
+        rows, errors, _, _ = peer.query('BEGIN READ ONLY')
+        assert not rows and not errors, (rows, errors)
+        try:
+            tags = []
+            rows, errors, description, _ = peer.query('DISCARD ALL', command_tags=tags)
+            assert [error['C'] for error in errors] == ['25001'], errors
+            assert not rows and description is None and tags == [], (rows, description, tags)
+        finally:
+            rows, errors, _, _ = peer.query('ROLLBACK')
+            assert not rows and not errors, (rows, errors)
+        rows, errors, _, _ = peer.query('EXECUTE session_lookup')
+        assert not errors and rows == [['2']], (rows, errors)
+        rows, errors, _, _ = peer.query(setting)
+        assert not errors and rows == [['7']], (rows, errors)
         rows, errors, _, _ = peer.query('DISCARD ALL')
         assert not rows and not errors, (rows, errors)
         rows, errors, _, _ = peer.query('EXECUTE session_lookup')
