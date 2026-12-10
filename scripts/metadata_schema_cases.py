@@ -389,6 +389,16 @@ def exercise(binary, metadata, endpoint, store, root, schema, env, service, star
     assert query('SELECT COUNT(*),COUNT(flag),COUNT(exact_value) FROM business.schema_orders') == [['9', '3', '3']]
     oracle_rows = StaticTable.from_metadata(head()).scan().to_arrow().to_pylist()
     added_columns = ('flag', 'day_value', 'exact_value', 'int_value', 'text_value')
+    projection = ','.join(added_columns)
+    sql_rows = query(f'SELECT {projection} FROM business.schema_orders')
+    sql_values = Counter(
+        (flag, day_value, None if exact_value is None else Decimal(exact_value), int_value, text_value)
+        for flag, day_value, exact_value, int_value, text_value in sql_rows
+    )
+    assert sql_values == Counter({
+        (None, None, None, None, None): 6,
+        ('t', '2026-11-11', Decimal('12345678901234567890123456789012.123456'), '7', 'sql-written'): 3,
+    }), sql_rows
     actual = Counter(tuple(row[name] for name in added_columns) for row in oracle_rows)
     expected = Counter({
         (None, None, None, None, None): 6,
