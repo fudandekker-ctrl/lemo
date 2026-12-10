@@ -631,7 +631,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | CASE 的公共结果类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | 未选中的分支仍参与整数、浮点和定点数定型；缺省 ELSE 返回 NULL 时保留 DATE OID |
 | BETWEEN 的 ASYMMETRIC、SYMMETRIC 与 NULL 边界 | [`check_basic_conditionals`](../../scripts/pg_resident_values.py) | 检查相等边界、反向边界、任一边界为空及双空边界，包含 NOT BETWEEN 的三值结果 |
 | 单参数 GREATEST 与 LEAST | [值语义专项](../../scripts/pg_resident_values.py) | 对 14 种可直接声明的公开标量类型比较结果与原列，逐行断言非空值和 NULL 均保持原值；包括微秒时间、带时区时间戳、UUID 和含零字节的 BYTEA |
-| GREATEST 与 LEAST 的数值、BOOLEAN、TEXT、DATE 输入 | [`check_typed_extrema`](../../scripts/pg_resident_values.py) | 每种类型检查两个不同值、仅一个非空值和全部为空；在参数中间插入 NULL 验证跳过行为 |
+| 多参数 GREATEST 与 LEAST 的 14 种公开标量类型 | [`check_typed_extrema`](../../scripts/pg_resident_values.py) | 每种类型检查两个不同值、仅一个非空值和全部为空；在参数中间插入 NULL 验证跳过行为 |
 | 单值和重复值 IN 列表、常量数组的 = ANY / <> ALL、参数化 IN | [值语义专项](../../scripts/pg_resident_values.py) | 单独检查空数组、NULL 元素与 NULL 左值；预备语句含参数列表另校验重绑 |
 | 一维数组字面量与 = SOME | [值语义专项](../../scripts/pg_resident_values.py) | 分别检查 SOME 别名、字面量中的 NULL 和重复元素、非默认下标起点与空数组，逐行核对普通值及 NULL 左值 |
 | 全 NULL 数组元素及数组谓词准入边界 | [值语义专项](../../scripts/pg_resident_values.py) | 全 NULL 的一维数组返回未知结果；NULL 数组、多维数组、> ANY 与 = ALL 返回 0A000，报错后合法一维查询可执行 |
