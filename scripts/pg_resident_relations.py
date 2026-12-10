@@ -278,6 +278,13 @@ def check_basic_relations(query):
             for function in ("MIN", "MAX")
         ),
         (
+            "correlated_scalar_avg",
+            "SELECT o.user_id,(SELECT AVG(i.amount::DOUBLE PRECISION) FROM orders i "
+            "WHERE i.user_id=o.user_id AND i.user_id<2) "
+            "FROM orders o WHERE o.user_id<3 ORDER BY o.user_id",
+            [["0", None], ["1", "1"], ["2", None]],
+        ),
+        (
             "correlated_scalar_no_match",
             "SELECT o.user_id,(SELECT i.amount FROM orders i WHERE i.user_id=o.user_id AND i.user_id<2) "
             "FROM orders o WHERE o.user_id<3 ORDER BY o.user_id",
