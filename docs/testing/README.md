@@ -708,7 +708,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 无表来源的 IN、NOT IN、ANY、SOME 与 ALL | [基础查询用例](../../scripts/pg_resident_values.py) | 五种写法分别核对命中、未命中、单个 NULL 以及空子查询；空集上的 ANY 为假，ALL 为真 |
 | 无表来源的标量子查询、EXISTS 与 NOT EXISTS | [基础查询用例](../../scripts/pg_resident_values.py) | 标量子查询分别核对非空单行、NULL 单行和零行；EXISTS 按是否产出行判断，NULL 行仍算存在，NOT EXISTS 对单行和零行分别取反 |
 | WHERE 中 EXISTS 与 NOT EXISTS 的 NULL 行 | [基础关系用例](../../scripts/pg_resident_relations.py) | 子查询有一行 NULL 或零行时分别断言两种谓词是否保留外层业务行 |
-| WHERE 中 ANY、SOME、ALL 的空集和 NULL 行 | [基础关系用例](../../scripts/pg_resident_relations.py) | 等值比较时空集只让 ALL 保留外层行，子查询返回一行 NULL 时三个谓词均排除该行 |
+| WHERE 中 ANY、SOME、ALL 的空集和 NULL 行 | [基础关系用例](../../scripts/pg_resident_relations.py) | 外层值分别为 NULL 和非空；空集只让 ALL 保留外层行，子查询返回单行 NULL 时三个谓词均不保留行，返回单行非空值时仅保留相等的外层行 |
 | 常量派生表的三种别名写法 | [基础查询用例](../../scripts/pg_resident_values.py) | 省略别名、只声明表别名、同时声明表和列别名三种写法分别检查普通单行、NULL 单行和零行 |
 | 派生表部分列别名与星号列描述 | [公开类型专项](../../scripts/pg_native_query_types.py) | SELECT * 与 v.* 分别检查零行和单行结果，核对第一列改名、第二列原名、列顺序及 INTEGER 和 TEXT OID |
 | 空派生表的输出列描述 | [公开类型专项](../../scripts/pg_native_query_types.py) | 零行结果仍返回显式列别名和 INTEGER OID |

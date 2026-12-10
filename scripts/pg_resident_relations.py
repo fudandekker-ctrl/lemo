@@ -517,14 +517,17 @@ def check_basic_relations(query):
         ("subquery_all", "SELECT user_id FROM orders WHERE user_id<4 AND user_id>ALL (SELECT user_id FROM orders WHERE user_id IN (1,2))", [["3"]]),
         *(
             (
-                f"where_quantified_{quantifier.lower()}_{label}",
-                f"SELECT user_id FROM orders WHERE user_id=1 AND amount = {quantifier} "
+                f"where_quantified_{quantifier.lower()}_{outer_key}_{label}",
+                f"SELECT user_id FROM orders WHERE user_id={outer_key} AND amount = {quantifier} "
                 f"(SELECT amount FROM orders WHERE {predicate})",
-                expected,
+                [[str(outer_key)]] if retained else [],
             )
-            for quantifier, empty_rows in (("ANY", []), ("SOME", []), ("ALL", [["1"]]))
-            for label, predicate, expected in (
-                ("empty", "user_id<0", empty_rows), ("null_row", "user_id=0", []),
+            for outer_key in (0, 1)
+            for quantifier in ("ANY", "SOME", "ALL")
+            for label, predicate, retained in (
+                ("empty", "user_id<0", quantifier == "ALL"),
+                ("null_row", "user_id=0", False),
+                ("value_row", "user_id=1", outer_key == 1),
             )
         ),
         ("subquery_some", "SELECT user_id FROM orders WHERE user_id<4 AND user_id=SOME (SELECT user_id FROM orders WHERE user_id=2)", [["2"]]),
