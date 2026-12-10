@@ -934,6 +934,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 左连接空的非相关 generate_series | [生成器专项](../../scripts/test_pg_resident.py) | 普通 LEFT JOIN 与显式 LEFT JOIN LATERAL 分别连接反向空序列，两条业务行都保留，生成值与 WITH ORDINALITY 序号均补 NULL |
 | 单函数 ROWS FROM | [生成器专项](../../scripts/test_pg_resident.py) | INTEGER 和 BIGINT 均对照升降序、反向范围与 NULL 起点的空结果，分别核对带及不带 WITH ORDINALITY 时的结果、列名与 OID；省略别名的单行和空结果仍核对 generate_series、ordinality 两列 |
 | INTEGER/BIGINT generate_series、WITH ORDINALITY、SELECT 列表生成器 | [`native-generators`](../../scripts/test_pg_resident.py) | 分别校验步长、端点、NULL 输入、空结果和返回 OID；序号从 1 开始 |
+| SELECT 列表中的 generate_series 单行与零行结果 | [生成器专项](../../scripts/test_pg_resident.py) | INTEGER 和 BIGINT 分别检查等端点、反向范围和 NULL 起点，核对单行或零行结果、列名、OID 与 SELECT 完成计数 |
 | INTEGER 与 BIGINT 的两参数及三参数 generate_series | [`native-generators`](../../scripts/test_pg_resident.py) | 每个签名检查固定结果与返回 OID；覆盖默认步长、正负步长及每个参数位置独立为 NULL 的空结果 |
 | 限定名 generate_series、默认序号列、生成器准入边界 | [`native-generators`](../../scripts/test_pg_resident.py) | 检查 `pg_catalog.generate_series` 的单行值及两个默认列名与 OID；NUMERIC 签名及 UNNEST 返回 0A000 |
 | generate_series 的非整数签名 | [生成器专项](../../scripts/test_pg_resident.py) | 两种 NUMERIC 签名、TIMESTAMP 加 INTERVAL 签名和两种 TIMESTAMPTZ 签名分别返回 0A000，且无行、列描述或完成标签 |

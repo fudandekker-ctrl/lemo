@@ -2638,6 +2638,17 @@ print(json.dumps(result))
                 'SELECT generate_series(NULL::integer,3) FROM business.orders WHERE user_id=1',
                 expected=[])
             generator_check('SELECT generate_series(1,3)',expected=[(1,),(2,),(3,)])
+            for kind, oid in (("INTEGER", 23), ("BIGINT", 20)):
+                for start, stop, expected in (("2", "2", [["2"]]), ("2", "1", []), ("NULL", "1", [])):
+                    sql = f"SELECT generate_series({start}::{kind},{stop}::{kind}) AS v"
+                    tags = []
+                    rows, errors, description, _ = client.query(sql, command_tags=tags)
+                    assert not errors and rows == expected, (sql, rows, errors)
+                    assert tags == [f"SELECT {len(expected)}"], (sql, tags)
+                    assert struct.unpack_from("!H", description)[0] == 1, (sql, description)
+                    end = description.index(b"\0", 2)
+                    assert description[2:end] == b"v", (sql, description)
+                    assert struct.unpack_from("!I", description, end + 7)[0] == oid, (sql, description)
             generator_check('SELECT generate_series(1,3)+1 AS v ORDER BY v',expected=[(2,),(3,),(4,)])
             generator_check('SELECT CAST(generate_series(1,3) AS bigint) AS v ORDER BY v',expected=[(1,),(2,),(3,)])
             generator_check('SELECT generate_series(1,3) AS a,generate_series(1,3) AS b ORDER BY a',expected=[(1,1),(2,2),(3,3)])
