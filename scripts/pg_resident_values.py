@@ -1171,13 +1171,14 @@ def check_basic_typed_aggregates(client):
 
 
 def check_basic_non_numeric_aggregates(query, client):
-    for kind, oid, low, high in (
+    ordered_types = (
         ("TEXT", 25, "a", "b"),
         ("DATE", 1082, "2024-02-29", "2024-03-01"),
         ("TIME", 1083, "12:00:00.000001", "12:00:00.000002"),
         ("TIMESTAMP", 1114, "2024-02-29 00:00:00.000001", "2024-03-01 00:00:00.000002"),
         ("TIMESTAMPTZ", 1184, "2024-02-29 00:00:00.000001+00:00", "2024-03-01 00:00:00.000002+00:00"),
-    ):
+    )
+    for kind, oid, low, high in ordered_types:
         source = f"(VALUES ('{high}'::{kind}),('{low}'::{kind}),(NULL)) AS v(x)"
         for function, non_null in (("MIN", low), ("MAX", high)):
             for predicate, expected in (("", non_null), (" WHERE x IS NULL", None), (" WHERE FALSE", None)):
@@ -1205,17 +1206,22 @@ def check_basic_non_numeric_aggregates(query, client):
             [None, None, None], [high_value, None, None],
             [low_value, high_value, high_value], [None, low_value, high_value],
         ], (sql, actual)
-    for first, second in (
+    count_only_types = (
         ("TRUE", "FALSE"),
         ("'\\x00'::BYTEA", "'\\x01'::BYTEA"),
         ("'00000000-0000-0000-0000-000000000001'::UUID", "'00000000-0000-0000-0000-000000000002'::UUID"),
-    ):
+    )
+    for first, second in count_only_types:
         for function in ("MIN", "MAX"):
             sql = f"SELECT {function}(x) FROM (VALUES ({first}),({second})) AS v(x)"
             tags = []
             rows, errors, description, _ = client.query(sql, command_tags=tags)
             assert [error["C"] for error in errors] == ["42883"], (sql, errors)
             assert not rows and description is None and not tags, (sql, rows, description, tags)
+    for first, second in (
+        *count_only_types,
+        *((f"'{low}'::{kind}", f"'{high}'::{kind}") for kind, _, low, high in ordered_types),
+    ):
         source = f"(VALUES ({first}),({second}),({first}),(NULL)) AS v(x)"
         for expression, non_null in (("COUNT(x)", "3"), ("COUNT(DISTINCT x)", "2")):
             for predicate, expected in (("", non_null), (" WHERE x IS NULL", "0"), (" WHERE FALSE", "0")):
