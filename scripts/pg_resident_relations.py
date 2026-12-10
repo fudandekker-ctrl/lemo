@@ -570,6 +570,18 @@ def check_basic_relations(query):
         ("group_by_expression", "SELECT x%2 AS k,COUNT(*) FROM (VALUES (1),(1),(3),(2)) v(x) GROUP BY x%2 ORDER BY k", [["0", "1"], ["1", "3"]]),
         ("group_by_source_name", "SELECT x%2 AS x,COUNT(*) AS n FROM (VALUES (1),(1),(3),(2)) v(x) GROUP BY x ORDER BY x,n", [["0", "1"], ["1", "1"], ["1", "2"]]),
         ("having", "SELECT x FROM (VALUES (1),(1),(2)) v(x) GROUP BY x HAVING COUNT(*)>1", [["1"]]),
+        *(
+            (
+                f"having_boolean_aggregate_{test.lower().replace(' ', '_')}",
+                "SELECT k FROM (VALUES (1,TRUE),(2,FALSE),(3,NULL)) t(k,v) "
+                f"GROUP BY k HAVING BOOL_OR(v) IS {test} ORDER BY k",
+                [[key] for key in keys],
+            )
+            for test, keys in (
+                ("TRUE", ("1",)), ("FALSE", ("2",)), ("UNKNOWN", ("3",)),
+                ("NOT TRUE", ("2", "3")), ("NOT FALSE", ("1", "3")), ("NOT UNKNOWN", ("1", "2")),
+            )
+        ),
         (
             "having_nullable_aggregate",
             "SELECT k,MAX(v) FROM (VALUES (1,3),(2,-1),(3,NULL::INTEGER)) t(k,v) "
