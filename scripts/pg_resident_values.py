@@ -1323,6 +1323,8 @@ def check_basic_prepared_statement(query, failed):
         for argument, expected in (
             ("1", [["1"]]),
             ("2", [["2"]]),
+            ("1 + 1", [["2"]]),
+            ("CAST(1 AS SMALLINT)", [["1"]]),
             ("0", [[None]]),
             ("NULL", []),
         ):
@@ -1369,6 +1371,8 @@ def check_basic_prepared_statement(query, failed):
     for name, key in (("basic_release_first", 1), ("basic_release_second", 2)):
         query(f"PREPARE {name} AS SELECT amount FROM orders WHERE user_id={key}")
         assert query(f"EXECUTE {name}") == [[str(key)]], name
+    failed("EXECUTE basic_release_first(1)", "42601")
+    assert query("EXECUTE basic_release_first") == [["1"]]
     query("DEALLOCATE ALL")
     failed("EXECUTE basic_release_first", "26000")
     failed("EXECUTE basic_release_second", "26000")
