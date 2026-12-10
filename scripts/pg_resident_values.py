@@ -1357,6 +1357,22 @@ def check_basic_non_numeric_aggregates(query, client):
             for row in rows
         ), (sql, rows, expected)
 
+    for function, one_pair, no_pairs, oid in (
+        ("COVAR_SAMP", None, None, 701),
+        ("COVAR_POP", "0", None, 701),
+        ("CORR", "NaN", None, 701),
+        ("REGR_AVGX", "8", None, 701),
+        ("REGR_AVGY", "5", None, 701),
+        ("REGR_COUNT", "1", "0", 20),
+    ):
+        for predicate, expected in (("y>2", one_pair), ("FALSE", no_pairs)):
+            sql = f"SELECT {function}(y,x) FILTER (WHERE {predicate}) OVER () FROM {paired_source}"
+            rows, errors, description, _ = client.query(sql)
+            assert not errors and rows == [[expected]] * 5, (sql, rows, errors)
+            assert struct.unpack_from("!H", description)[0] == 1, (sql, description)
+            end = description.index(b"\0", 2)
+            assert struct.unpack_from("!I", description, end + 7)[0] == oid, (sql, description)
+
     boolean_source = "(VALUES (1,NULL::BOOLEAN),(2,FALSE),(3,TRUE),(4,FALSE)) AS v(id,x)"
     for function, last in (("BOOL_AND", "f"), ("BOOL_OR", "t"), ("EVERY", "f")):
         sql = (
