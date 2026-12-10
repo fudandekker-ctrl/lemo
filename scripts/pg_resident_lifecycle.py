@@ -97,17 +97,21 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         assert not errors and rows == [[batch_rows]], (rows, errors)
         rows, errors, _, _ = peer.query('SHOW ALL')
         assert not errors, errors
-        listed = {name: value for name, value, _ in rows}
-        assert listed['lemo.query_partitions'] == '7'
-        assert listed['lemo.query_result_batch_rows'] == batch_rows
+        for name, value, description in (
+            ('lemo.query_partitions', '7', 'Business query partitions'),
+            ('lemo.query_result_batch_rows', batch_rows, 'Result batch row limit'),
+        ):
+            assert [row for row in rows if row[0] == name] == [[name, value, description]]
 
         rows, errors, _, _ = peer.query('RESET ALL')
         assert not rows and not errors, (rows, errors)
         rows, errors, _, _ = peer.query('SHOW ALL')
         assert not errors, errors
-        listed = {name: value for name, value, _ in rows}
-        assert listed['lemo.query_partitions'] == initial_partitions[0][0]
-        assert listed['lemo.query_result_batch_rows'] == initial_batch_rows[0][0]
+        for name, value, description in (
+            ('lemo.query_partitions', initial_partitions[0][0], 'Business query partitions'),
+            ('lemo.query_result_batch_rows', initial_batch_rows[0][0], 'Result batch row limit'),
+        ):
+            assert [row for row in rows if row[0] == name] == [[name, value, description]]
         for show, initial in ((setting, initial_partitions), (batch_setting, initial_batch_rows)):
             rows, errors, _, _ = peer.query(show)
             assert not errors and rows == initial, (show, rows, errors)
