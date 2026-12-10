@@ -143,10 +143,15 @@ def check_basic_typed_arithmetic(query, client):
         ("+", "2024-02-29", "NULL", None),
         ("-", "2024-02-29", "NULL", None),
     ):
-        sql = (f"SELECT (CASE WHEN amount IS NOT NULL THEN DATE '{day}' END) "
-               f"{operator} CAST({days} AS INTEGER) FROM orders WHERE user_id<2 ORDER BY user_id")
-        actual = query(sql)
-        assert actual == [[None], [expected]], (sql, actual, expected)
+        date_value = f"(CASE WHEN amount IS NOT NULL THEN DATE '{day}' END)"
+        day_count = f"CAST({days} AS INTEGER)"
+        expressions = [f"{date_value} {operator} {day_count}"]
+        if operator == "+":
+            expressions.append(f"{day_count} + {date_value}")
+        for expression in expressions:
+            sql = f"SELECT {expression} FROM orders WHERE user_id<2 ORDER BY user_id"
+            actual = query(sql)
+            assert actual == [[None], [expected]], (sql, actual, expected)
 
 
 def check_basic_arithmetic_errors(client, query):
