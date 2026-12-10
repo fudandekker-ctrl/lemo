@@ -44,6 +44,7 @@
 #include "lemo/native_planning/catalyst_local_relation.hpp"
 #include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
 #include "lemo/catalyst/plans/logical/subquery.hpp"
+#include "lemo/catalyst/optimizer/recursive_cte_scope.hpp"
 #include "lemo/catalyst/plans/logical/domain_join.hpp"
 #include "lemo/catalyst/expressions/conditional_expressions.hpp"
 #include "lemo/native_planning/catalyst_query.hpp"
@@ -707,6 +708,9 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
     const bool recursive_subquery = bool(c::CurrentAccess::get().cast<const c::Subquery>(plan));
     SubqueryReadScope subqueries{phase,{},{}};
     native_read_detail::CTEReadScope ctes;
+    if (recursive_subquery) {
+        if (const auto visible = plan->get_tag_value(c::recursive_cte_scope)) ctes.inherit(*visible);
+    }
     struct ValidationStep {
         LP node;
         std::function<void()> after_children;

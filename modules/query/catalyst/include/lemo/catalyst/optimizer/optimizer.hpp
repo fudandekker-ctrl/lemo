@@ -137,7 +137,7 @@ public:
         Ptr apply(const Ptr &) const override;
     private:
         static Ptr remove_top_level_sort(const Ptr &);
-        Ptr optimize_subquery(const SubqueryExpression<LogicalPlan> &) const;
+        Ptr optimize_subquery(const SubqueryExpression<LogicalPlan> &, const LogicalPlan::Children &) const;
         PlanningBorrow<const Optimizer> owner() const;
         PlanningFields<cppgc::Member<const Optimizer>> fields_;
     };

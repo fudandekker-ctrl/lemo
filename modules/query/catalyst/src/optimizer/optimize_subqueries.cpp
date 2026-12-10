@@ -16,12 +16,50 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/optimizer/optimizer.hpp"
+#include "lemo/catalyst/optimizer/recursive_cte_scope.hpp"
+#include "lemo/catalyst/plans/logical/cte_operators.hpp"
 #include "lemo/catalyst/plans/logical/subquery.hpp"
 #include "lemo/catalyst/planning/operation_patterns.hpp"
 #include "lemo/catalyst/expressions/scalar_subquery.hpp"
 #include "lemo/catalyst/expressions/dynamic_pruning_subquery.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
+
+#include <algorithm>
+#include <map>
+
 namespace lemo::catalyst {
+namespace {
+using SubqueryScopes = std::map<const Expression *, LogicalPlan::Children>;
+
+void collect_subquery_scopes(const LogicalPlan::Ptr &plan, LogicalPlan::Children &visible, SubqueryScopes &scopes) {
+    if (!plan->tree_pattern_bits().contains_pattern(TreePattern::CTE)) return;
+    if (const auto with = CurrentAccess::get().cast<const WithCTE>(plan)) {
+        const auto outer_size = visible.size();
+        for (const auto &definition : with->cte_defs()) {
+            collect_subquery_scopes(definition->child(), visible, scopes);
+            visible.push_back(definition);
+        }
+        collect_subquery_scopes(with->plan(), visible, scopes);
+        visible.erase(visible.begin() + outer_size, visible.end());
+        return;
+    }
+    for (const auto &child : plan->children()) collect_subquery_scopes(child, visible, scopes);
+    for (const auto &expression : plan->expressions()) {
+        expression->foreach([&](const Expression::Ptr &node) {
+            const auto subquery = CurrentAccess::get().cast<const SubqueryExpression<LogicalPlan>>(node);
+            if (!subquery || !subquery->plan()->tree_pattern_bits().contains_pattern(TreePattern::CTE)) return;
+            const auto [entry, inserted] = scopes.try_emplace(&*node, visible);
+            if (!inserted) {
+                auto &common = entry->second;
+                common.erase(std::remove_if(common.begin(), common.end(), [&](const auto &definition) {
+                    return std::find(visible.begin(), visible.end(), definition) == visible.end();
+                }), common.end());
+            }
+        });
+    }
+}
+} // namespace
+
 Optimizer::OptimizeSubqueries::GCArgs Optimizer::OptimizeSubqueries::prepare(PlanningOwnerAccess &access, const Optimizer &owner) {
     return {"org.apache.spark.sql.catalyst.optimizer.Optimizer$OptimizeSubqueries", {access.member(owner.local_self<Optimizer>())}};
 }
@@ -38,19 +76,28 @@ LogicalPlan::Ptr Optimizer::OptimizeSubqueries::remove_top_level_sort(const Ptr 
     }
     return plan;
 }
-LogicalPlan::Ptr Optimizer::OptimizeSubqueries::optimize_subquery(const SubqueryExpression<LogicalPlan> &subquery) const {
-    const auto optimized = owner()->execute(Subquery::from_expression(subquery));
+LogicalPlan::Ptr Optimizer::OptimizeSubqueries::optimize_subquery(
+    const SubqueryExpression<LogicalPlan> &subquery, const LogicalPlan::Children &visible_ctes) const {
+    const auto input = Subquery::from_expression(subquery);
+    if (!visible_ctes.empty()) input->set_tag_value(recursive_cte_scope, visible_ctes);
+    const auto optimized = owner()->execute(input);
     const auto boundary = CurrentAccess::get().cast<const Subquery>(optimized);
     if (!boundary) throw CatalystInternalError("Optimizer did not retain the Subquery boundary", subquery.origin());
     return boundary->child();
 }
 LogicalPlan::Ptr Optimizer::OptimizeSubqueries::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null OptimizeSubqueries plan");
+    SubqueryScopes scopes;
+    auto visible = plan->get_tag_value(recursive_cte_scope).value_or(LogicalPlan::Children{});
+    collect_subquery_scopes(plan, visible, scopes);
+    const LogicalPlan::Children empty_scope;
     return plan->transform_all_expressions_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::PLAN_EXPRESSION);
     }, rule_id(), [&](const Expression::Ptr &e) -> std::optional<Expression::Ptr> {
         const auto sub = CurrentAccess::get().cast<const SubqueryExpression<LogicalPlan>>(e);
         if (!sub) return {};
+        const auto scope = scopes.find(&*e);
+        const auto &visible_ctes = scope == scopes.end() ? empty_scope : scope->second;
         // DPP is copied from an already optimized build plan. Optimizing it
         // again can break broadcast/subquery reuse (Optimizer.scala:362-364).
         if (CurrentAccess::get().cast<const DynamicPruningSubquery>(e)) return e;
@@ -64,7 +111,7 @@ LogicalPlan::Ptr Optimizer::OptimizeSubqueries::apply(const Ptr &plan) const {
                 const auto attributes = refs.to_seq();
                 const auto projected = [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, Project::ProjectList(attributes.begin(), attributes.end()), aggregate->child()); }();
                 const auto replaced = CurrentAccess::get().cast<const SubqueryExpression<LogicalPlan>>(scalar->with_new_plan(projected));
-                const auto optimized_input = optimize_subquery(*replaced);
+                const auto optimized_input = optimize_subquery(*replaced, visible_ctes);
                 const auto expected = projected->output(), actual = optimized_input->output();
                 if (actual.size() != expected.size()) throw CatalystInternalError("Subquery optimization changed aggregate input arity", scalar->origin());
                 bool needs_project = false;
@@ -91,7 +138,7 @@ LogicalPlan::Ptr Optimizer::OptimizeSubqueries::apply(const Ptr &plan) const {
                 return scalar->with_new_plan(needs_top ? LogicalPlan::Ptr(top) : top->child());
             }
         }
-        return sub->with_new_plan(remove_top_level_sort(optimize_subquery(*sub)));
+        return sub->with_new_plan(remove_top_level_sort(optimize_subquery(*sub, visible_ctes)));
     });
 }
 } // namespace lemo::catalyst

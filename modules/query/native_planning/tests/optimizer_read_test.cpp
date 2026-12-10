@@ -32,6 +32,7 @@
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/plans/logical/range.hpp"
 #include "lemo/catalyst/plans/logical/subquery.hpp"
+#include "lemo/catalyst/optimizer/recursive_cte_scope.hpp"
 #include "lemo/catalyst/plans/logical/domain_join.hpp"
 #include "lemo/catalyst/optimizer/decorrelate_inner_query.hpp"
 #include "lemo/catalyst/plans/logical/return_answer.hpp"
@@ -199,6 +200,20 @@ void materialized_cte_boundary(Fixture &f) {
     validate_native_optimizer_read_plan(*f.connection,optimized,c::OptimizerReadPhase::After);
     rejects<std::invalid_argument>([&]{validate_native_optimizer_read_plan(*f.connection,plan,c::OptimizerReadPhase::After);});
     rejects<std::invalid_argument>([&]{validate_native_optimizer_read_plan(*f.connection,reference,c::OptimizerReadPhase::Before);});
+    const auto nested=node<c::Subquery>(reference,false);
+    rejects<std::invalid_argument>([&]{validate_native_optimizer_read_plan(*f.connection,nested,c::OptimizerReadPhase::Before);});
+    nested->set_tag_value(c::recursive_cte_scope,c::LogicalPlan::Children{definition});
+    const auto nested_result=optimizer->execute(nested);
+    check(nested_result->tree_pattern_bits().contains_pattern(c::TreePattern::CTE),
+        "recursive optimization leaves inherited references for lexical-owner lowering");
+    validate_native_optimizer_read_plan(*f.connection,nested_result,c::OptimizerReadPhase::After);
+    const auto scalar=node<c::ScalarSubquery>(project(reference->output().front(),reference));
+    const auto consumer=project(scalar,node<c::OneRowRelation>());
+    const auto rule=node<c::Optimizer::OptimizeSubqueries>(*optimizer);
+    rejects<std::invalid_argument>([&]{rule->apply(consumer);});
+    const auto scoped=node<c::WithCTE>(consumer,c::WithCTE::Definitions{definition});
+    check(rule->apply(scoped)->tree_pattern_bits().contains_pattern(c::TreePattern::CTE),
+        "OptimizeSubqueries can use the enclosing definition without expanding the reference");
     auto wrong=node<c::CTERelationRef>(definition->id(),true,c::LogicalPlan::Attributes{},false);
     rejects<std::invalid_argument>([&]{validate_native_optimizer_read_plan(*f.connection,node<c::WithCTE>(wrong,c::WithCTE::Definitions{definition}),c::OptimizerReadPhase::Before);});
     check(f.splits->value()==0,"CTE qualification/lowering performs no data scans or partition planning");
