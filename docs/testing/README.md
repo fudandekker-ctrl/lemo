@@ -567,6 +567,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 无表来源的 IN、NOT IN、ANY、SOME 与 ALL | [基础查询用例](../../scripts/pg_resident_values.py) | 五种写法分别核对命中、未命中、单个 NULL 以及空子查询；空集上的 ANY 为假，ALL 为真 |
 | 无表来源的标量子查询、EXISTS 与 NOT EXISTS | [基础查询用例](../../scripts/pg_resident_values.py) | 标量子查询分别核对非空单行、NULL 单行和零行；EXISTS 按是否产出行判断，NULL 行仍算存在，NOT EXISTS 对单行和零行分别取反 |
 | 空派生表的输出列描述 | [公开类型专项](../../scripts/pg_native_query_types.py) | 零行结果仍返回显式列别名和 INTEGER OID |
+| 常量 CTE 的默认、MATERIALIZED 与 NOT MATERIALIZED | [基础查询用例](../../scripts/pg_resident_values.py) | 三种写法通过显式 CTE 列别名读取，分别核对常量单行、类型化 NULL 单行和过滤后的零行 |
 | 空 CTE 的输出列描述 | [公开类型专项](../../scripts/pg_native_query_types.py) | 默认、MATERIALIZED 和 NOT MATERIALIZED 均返回零行，并保留列别名和 INTEGER OID |
 | 表和派生表别名的绑定错误 | [前端边界专项](../../scripts/test_pg_resident.py) | 旧派生列名返回 42703，重复列别名导致引用歧义并返回 42702，使用被表别名隐藏的原表名返回 42P01，同一 FROM 作用域的重名表别名返回 42712 |
 | 派生表省略别名或 AS | [基础关系用例](../../scripts/pg_resident_relations.py) | 不指定别名时可读取内层输出名；省略 AS 并只重命名第一列时，核对带引号的新列名和保留的第二列名 |

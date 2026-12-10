@@ -1186,6 +1186,17 @@ def check_basic_select(query, root):
                 ("empty", "SELECT 1 WHERE FALSE", empty),
             )
         ),
+        *(
+            (f"constant_cte_{name}_{case}", f"WITH c(n) AS {modifier}({body}) SELECT n FROM c", expected)
+            for name, modifier in (
+                ("default", ""), ("materialized", "MATERIALIZED "), ("not_materialized", "NOT MATERIALIZED "),
+            )
+            for case, body, expected in (
+                ("one", "SELECT 7", [["7"]]),
+                ("null", "SELECT NULL::INTEGER", [[None]]),
+                ("empty", "SELECT 7 WHERE FALSE", []),
+            )
+        ),
         ("values", "VALUES (1)", [["1"]]),
         ("projection", "SELECT user_id AS id FROM orders WHERE user_id=1", [["1"]]),
         ("empty_result", "SELECT user_id FROM orders WHERE user_id<0", []),
