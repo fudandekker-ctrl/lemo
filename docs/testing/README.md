@@ -457,6 +457,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 字符串字面量的转义与定界 | [公开类型专项](../../scripts/pg_native_query_types.py) | 逐项断言单引号加倍、E 转义换行、带标签的美元定界保留反斜杠、Unicode 默认及自定义转义符，均返回 TEXT OID |
 | 数值字面量的进制、数字分隔与指数 | [公开类型专项](../../scripts/pg_native_query_types.py) | 在业务表单行查询中核对二、八、十六进制，十进制分隔符与超出 INTEGER 的整数，以及指数和省略前导零的小数，逐项检查文本和 OID。语法参考 [PostgreSQL REL_17_4 numerology.sql](https://github.com/postgres/postgres/blob/REL_17_4/src/test/regress/sql/numerology.sql) |
 | 14 种公开标量类型的类型化字面量 | [公开类型专项](../../scripts/pg_native_query_types.py) | 单行查询逐项断言字面量的 SQL 文本结果和协议 OID，包含微秒、跨日时区偏移、非 ASCII 文本与二进制零字节 |
+| CAST 和 :: 的 pg_catalog 限定类型名 | [公开类型专项](../../scripts/pg_native_query_types.py) | int2、int4、float4、float8 和 text 分别用两种转换写法核对普通值、NULL 传播及 PostgreSQL OID |
 | 六种 PG 数值类型之间的显式 CAST、DATE 与 TIMESTAMP 双向 CAST | [公开类型专项](../../scripts/pg_native_query_types.py) | 30 个非同类型数值转换逐一核对非空值、NULL 传播及 OID；另查两个日期转换和定点 typmod |
 | NUMERIC 参数转换到指定精度和小数位 | [公开类型专项](../../scripts/pg_native_query_types.py) | 正负两侧的舍入进位溢出均报错且无结果行；同一语句随后检查合法边界、正负半值、零、NULL 及 NUMERIC OID 和 typmod |
 | PREPARE 的非法 FLOAT 精度 | [公开类型专项](../../scripts/pg_native_query_types.py) | 精度 0 和 54 均返回 22023，且无结果行、列描述或完成标签；同一连接随后仍可用原名称定义并执行合法预备语句 |

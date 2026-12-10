@@ -172,6 +172,8 @@ def run_types(*, client, db, file, literal, query):
     query("SET TIME ZONE 'UTC'")
     for target, oid in (
         ("SMALLINT", 21), ("INTEGER", 23), ("REAL", 700), ("DOUBLE PRECISION", 701), ("TEXT", 25),
+        ("pg_catalog.int2", 21), ("pg_catalog.int4", 23), ("pg_catalog.float4", 700),
+        ("pg_catalog.float8", 701), ("pg_catalog.text", 25),
     ):
         for expression in (f"CAST(amount AS {target})", f"amount::{target}"):
             for key, expected in ((1, "1"), (0, None)):
