@@ -2522,6 +2522,18 @@ print(json.dumps(result))
                     "WITH ORDINALITY AS s(v,n) ORDER BY n",
                     expected=[(start, 1), (stop, 2)],
                 )
+            for start, stop, step in (
+                (2147483646, 2147483647, 1),
+                (2147483647, 2147483646, -1),
+                (-2147483648, -2147483647, 1),
+                (-2147483647, -2147483648, -1),
+            ):
+                sql = (f"SELECT v FROM generate_series('{start}'::INTEGER,'{stop}'::INTEGER,{step}) "
+                       f"WITH ORDINALITY AS s(v,n) ORDER BY n")
+                desc = generator_check(sql, expected=[(start,), (stop,)])
+                assert desc and struct.unpack_from('!H', desc)[0] == 1, (sql, desc)
+                name_end = desc.index(b'\0', 2)
+                assert struct.unpack_from('!I', desc, name_end + 7)[0] == 23, (sql, desc)
             failed('SELECT * FROM pg_catalog.unnest(ARRAY[1,NULL,2])', '0A000')
             failed('SELECT * FROM pg_catalog.generate_series(1.0::NUMERIC,2.0::NUMERIC)', '0A000')
             for sql in [
