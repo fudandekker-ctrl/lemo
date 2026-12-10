@@ -56,7 +56,16 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
     ) == []
     assert client.tags == ['CREATE TABLE'], client.tags
     type_id, type_head = table('basic_column_types')[0]
-    operation = query('SHOW lemo.session_last_ddl_operation')[0][0]
+    show_operation = 'SHOW lemo.session_last_ddl_operation'
+    operation = query(show_operation)[0][0]
+    state_peer = new_client()
+    try:
+        values, errors, _, _ = state_peer.query(show_operation)
+        assert not errors and values == [['']], (values, errors)
+    finally:
+        state_peer.close()
+    assert query('SELECT COUNT(*) FROM created.basic_column_types') == [['0']]
+    assert query(show_operation) == [[operation]]
     assert operation and operation == latest('basic_column_types')[0], operation
     diagnostics = json.loads(query('SELECT pg_catalog.lemo_ddl_status()')[0][0])
     matching = [item for item in diagnostics if item['operation'] == operation]
