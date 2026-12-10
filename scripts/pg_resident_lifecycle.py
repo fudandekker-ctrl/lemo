@@ -379,9 +379,16 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         query('CREATE OR REPLACE VIEW public.basic_orders_view (order_key) AS '
               'SELECT user_id FROM business.orders WHERE user_id=2')
         assert query('SELECT order_key FROM public.basic_orders_view') == [['2']]
+        query('ALTER VIEW public.basic_orders_view RENAME COLUMN order_key TO renamed_key')
+        failed('SELECT order_key FROM public.basic_orders_view', '42703')
+        assert query('SELECT renamed_key FROM public.basic_orders_view') == [['2']]
+        query('ALTER VIEW public.basic_orders_view RENAME TO renamed_orders_view')
+        failed('SELECT renamed_key FROM public.basic_orders_view', '42P01')
+        assert query('SELECT renamed_key FROM public.renamed_orders_view') == [['2']]
+        query('DROP VIEW public.renamed_orders_view')
+        failed('SELECT renamed_key FROM public.renamed_orders_view', '42P01')
     finally:
-        query('DROP VIEW public.basic_orders_view')
-    failed('SELECT order_key FROM public.basic_orders_view', '42P01')
+        query('DROP VIEW IF EXISTS public.basic_orders_view, public.renamed_orders_view')
     empty_registry()
     query('BEGIN');failed('SELECT user_id FROM business.orders','25006');query('ROLLBACK')
     query('BEGIN READ ONLY');assert query('SELECT COUNT(*) FROM business.orders')==[['1000']];query('COMMIT')

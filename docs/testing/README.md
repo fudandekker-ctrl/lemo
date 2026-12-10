@@ -701,6 +701,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 游标提交关闭、SCROLL、WITH HOLD、FETCH BACKWARD | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 普通游标提交后返回 34000；显式滚动、跨提交保留和向后读取均返回 0A000，回滚后确认无活动查询 |
 | 部分读取后的 CLOSE、COMMIT、ROLLBACK | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 十行结果只取首行，分别关闭游标、提交或回滚，确认无活动查询、游标返回 34000 且同一会话可继续读表 |
 | CREATE / REPLACE / DROP FUNCTION、可内联 SQL 标量函数 | [`native-sql-udf`](../../scripts/test_pg_resident.py) | 普通位置、默认和命名参数，STRICT 与 NULL 输入；替换定义后重用预备语句，删除后得到 42883 |
+| ALTER VIEW RENAME COLUMN、ALTER VIEW RENAME TO | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 改列名后旧列返回 42703，改视图名后旧名称返回 42P01；每次通过新名称读取同一业务行 |
 | COMMENT ON VIEW、COMMENT ON COLUMN | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 分别读取业务视图与视图列的注释；初始均为 NULL，写入后返回各自文本，清除视图注释后保留列注释 |
 | CREATE VIEW、CREATE OR REPLACE VIEW 与 DROP VIEW | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 业务表视图通过显式视图列名查询；替换定义后返回新的匹配行，删除视图后查询返回 42P01 |
 | SQL 标量函数的重载与命名参数写法 | [`native-sql-udf`](../../scripts/test_pg_resident.py) | INTEGER 与 BIGINT 实参分别绑定同名函数的对应签名，删除 BIGINT 重载后 INTEGER 仍可调用；命名参数覆盖 => 与 := |
