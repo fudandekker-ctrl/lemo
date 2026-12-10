@@ -243,6 +243,8 @@ def check_typed_null_expressions(query):
             actual = query(sql)
             assert actual == [[None], [non_null], [None]], (sql, actual)
         for expression, expected in (
+            ("CASE a WHEN NULL THEN 'null arm' WHEN b THEN 'match' ELSE 'miss' END",
+             ["miss", "miss", "miss", "match"]),
             ("COALESCE(a,b)", [None, non_null, non_null, non_null]),
             ("NULLIF(a,b)", [None, non_null, None, None]),
         ):
