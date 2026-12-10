@@ -3872,6 +3872,15 @@ print(json.dumps(result))
                 'SELECT value,COUNT(*) FROM business.blob_values GROUP BY ROLLUP(value) ORDER BY value NULLS FIRST,COUNT(*)',
             ]
             evidence=[]
+            for function, factor in (('LENGTH', 1), ('OCTET_LENGTH', 1), ('BIT_LENGTH', 8)):
+                sql = f'SELECT {function}(value) FROM business.blob_values ORDER BY id'
+                expected = [[None if value is None else str(len(value) * factor)] for value in blob_values]
+                rows, errors, description, _ = client.query(sql)
+                assert not errors and rows == expected and description, (sql, rows, errors)
+                assert struct.unpack_from('!H', description)[0] == 1, (sql, description)
+                name_end = description.index(b'\0', 2)
+                assert struct.unpack_from('!I', description, name_end + 7)[0] == 23, (sql, description)
+                evidence.append({'sql': sql, 'rows': len(rows)})
             for sql in queries:
                 oracle=sql.replace('business.blob_values','blob_values').replace("'\\x00015c80ff'::bytea","from_hex('00015c80ff')").replace("'\\x'::bytea","from_hex('')")
                 expected=[[None if v is None else '\\x'+v.hex() if isinstance(v,bytes) else str(v) for v in row] for row in db.execute(oracle).fetchall()]
