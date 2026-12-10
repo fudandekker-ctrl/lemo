@@ -414,6 +414,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | FIRST_VALUE、LAST_VALUE、NTH_VALUE 的移动帧 | [`check_basic_window_values`](../../scripts/pg_resident_windows.py) | 检查逐行变化的首值、尾值和第 N 个值，区分帧内 NULL 和尾部空帧；LAST_VALUE 另核对有序默认帧 |
 | 五种窗口取值函数的 14 种 PG 可直接声明的输入类型 | [`check_basic_window_result_types`](../../scripts/pg_resident_windows.py) | 用直接投影确定显示值，逐行比较取值位置、NULL 和返回 OID；LAG / LEAD 各检查一至三参数 |
 | 窄整数和无符号整数来源的窗口取值 | [`integer-types`](../../scripts/test_pg_resident.py) | 五种来源的 LAG / LEAD 一至三参数、FIRST / LAST / NTH_VALUE，检查边界值、NULL 及 PG OID |
+| 命名窗口的引用与复制边界 | [基础窗口用例](../../scripts/pg_resident_windows.py) | 带帧的命名窗口可直接引用；括号内复制、继承时重写分区或排序返回 42P20，未知名称返回 42704。依据 [PostgreSQL 17.4 窗口子句解析](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/parser/parse_clause.c#L2619-L2726) |
 | WINDOW 命名窗口与继承窗口 | [`check_basic_window_values`](../../scripts/pg_resident_windows.py) | 检查命名窗口的排序和滑动帧，从基础窗口继承排序或分区；WINDOW 定义和 OVER 子句分别覆盖继承后添加排序 |
 | ROWS、RANGE、GROUPS、四种 EXCLUDE 选项 | [`check_basic_window_frames`](../../scripts/pg_resident_windows.py) | 对固定的并列键逐行检查帧内计数，覆盖前置、后置和空帧 |
 | 默认窗口帧、单边界 ROWS / RANGE / GROUPS | [`check_basic_window_frames`](../../scripts/pg_resident_windows.py) | 检查无排序时的全分区、升降序的并列键累计及三种单边界写法的逐行计数 |

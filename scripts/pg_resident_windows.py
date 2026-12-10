@@ -33,7 +33,7 @@ def check_basic_window_ranking(query):
     assert query(sql) == [[None], [None], [None], [None]], sql
 
 
-def check_basic_window_values(query):
+def check_basic_window_values(query, failed):
     frame = "ORDER BY user_id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING"
     moving = "ORDER BY user_id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING"
     next_row = "ORDER BY user_id ROWS BETWEEN 1 FOLLOWING AND 1 FOLLOWING"
@@ -101,6 +101,19 @@ def check_basic_window_values(query):
                f"WINDOW {window} ORDER BY id")
         actual = query(sql)
         assert actual == expected, (sql, actual, expected)
+
+    source = "FROM (VALUES (1,10),(2,10),(3,20)) AS v(id,k)"
+    framed = "w AS (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)"
+    for expression, definition, state in (
+        ("COUNT(*) OVER (w)", framed, "42P20"),
+        ("COUNT(*) OVER copied", framed + ", copied AS (w)", "42P20"),
+        ("COUNT(*) OVER (w ORDER BY k)", "w AS (ORDER BY id)", "42P20"),
+        ("COUNT(*) OVER (w PARTITION BY k)", "w AS (ORDER BY id)", "42P20"),
+        ("COUNT(*) OVER missing", "w AS (ORDER BY id)", "42704"),
+    ):
+        failed(f"SELECT {expression} {source} WINDOW {definition}", state)
+    sql = f"SELECT COUNT(*) OVER w {source} WINDOW {framed} ORDER BY id"
+    assert query(sql) == [["1"], ["2"], ["2"]], sql
 
 
 def check_basic_window_aggregates(query):
@@ -332,7 +345,7 @@ def check_basic_bound_window_frames(query):
 def run_windows(*, case, client, db, failed, literal, pin, query, root, typed):
     if case == "resident-windows":
         check_basic_window_ranking(query)
-        check_basic_window_values(query)
+        check_basic_window_values(query, failed)
         check_basic_window_aggregates(query)
         check_basic_window_frames(query)
         check_basic_bound_window_frames(query)
