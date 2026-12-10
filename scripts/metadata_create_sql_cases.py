@@ -239,6 +239,8 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
         ('amount,user_id', 'amount,user_id', '0A000'),
         ('user_id,user_id', 'user_id,user_id', '42701'),
         ('user_id,missing_amount', 'user_id,amount', '42703'),
+        ('user_id,amount', 'user_id', '42601'),
+        ('user_id,amount', 'user_id,amount,user_id', '42601'),
     ):
         sql = f'INSERT INTO created.lifecycle ({columns}) SELECT {values} FROM business.input'
         result, errors, description, _ = client.query(sql)
