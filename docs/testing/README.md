@@ -482,6 +482,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | pg_catalog.extract 显式函数调用 | [基础时间提取用例](../../scripts/pg_resident_values.py) | 对 DATE、TIME 和 TIMESTAMP 分别显式调用函数，断言年份和含小数的秒数；三个签名均检查字段参数为 NULL 时返回 NULL，字段来自行表达式时返回 0A000 |
 | TIME、TIMESTAMP 列的 EXTRACT SECOND | [时间类型专项](../../scripts/test_pg_resident.py) | 直接读取映射表的时间列，与固定 DuckDB 逐行比较微秒精度和 NULL 传播 |
 | EXTRACT 的 TIMESTAMPTZ 输入边界 | [时间类型专项](../../scripts/test_pg_resident.py) | 对带时区时间戳列提取 EPOCH 返回 0A000，同一会话随后仍可读取原时间戳 |
+| EXTRACT 的 INTERVAL 与 TIME WITH TIME ZONE 输入边界 | [基础日期时间用例](../../scripts/pg_resident_values.py) | 两种输入分别通过 SQL EXTRACT 和 pg_catalog.extract 提取小时，四种调用均返回 0A000；同一会话仍可从 TIME 与 TIMESTAMP 提取字段 |
 | EXTRACT 的 DECADE、CENTURY、MILLENNIUM | [基础时间提取用例](../../scripts/pg_resident_values.py) | DATE 和 TIMESTAMP 分别检查 1999 年末、2000 年初与 2001 年初，断言十年、世纪和千年各自在对应年份切换 |
 | EXTRACT 的 ISO 跨年与小数秒边界 | [`check_basic_temporal_extract`](../../scripts/pg_resident_values.py) | 核对公历年与 ISO 周年不同的两端、纪元前一微秒的 EPOCH、TIME 与 TIMESTAMP 在午夜前的 SECOND、毫秒与微秒字段，以及午夜的秒字段归零 |
 | EXTRACT(JULIAN FROM …) | [基础日期时间用例](../../scripts/pg_resident_values.py) | DATE 核对两个整数儒略日，TIMESTAMP 核对跨日和日内时间的 0.75、0.5 小数部分 |
