@@ -20,6 +20,9 @@ def check_basic_bound_types(client, query):
         ("TIME", "'23:59:59.123456'", "23:59:59.123456", 1083),
         ("TIMESTAMP", "'2024-02-29 12:34:56.123456'", "2024-02-29 12:34:56.123456", 1114),
         ("TIMESTAMPTZ", "'2024-02-29 18:04:56.123456+05:30'", "2024-02-29 12:34:56.123456+00:00", 1184),
+        ("TIME WITHOUT TIME ZONE", "'23:59:59.123456'", "23:59:59.123456", 1083),
+        ("TIMESTAMP WITHOUT TIME ZONE", "'2024-02-29 12:34:56.123456'", "2024-02-29 12:34:56.123456", 1114),
+        ("TIMESTAMP WITH TIME ZONE", "'2024-02-29 18:04:56.123456+05:30'", "2024-02-29 12:34:56.123456+00:00", 1184),
     ):
         projection = "CAST($1 AS NUMERIC(12,4))" if kind == "NUMERIC" else "$1"
         query(f"PREPARE basic_bound_type({kind}) AS SELECT {projection} AS v FROM business.orders WHERE user_id=1")
@@ -29,7 +32,7 @@ def check_basic_bound_types(client, query):
                 rows, errors, description, _ = client.query(sql)
                 assert not errors and len(rows) == 1 and len(rows[0]) == 1, (kind, sql, rows, errors)
                 actual = rows[0][0]
-                if kind == "TIMESTAMPTZ" and actual is not None and expected is not None:
+                if oid == 1184 and actual is not None and expected is not None:
                     assert datetime.fromisoformat(actual) == datetime.fromisoformat(expected), (sql, actual)
                 elif kind == "NUMERIC" and actual is not None and expected is not None:
                     assert Decimal(actual) == Decimal(expected), (sql, actual)
