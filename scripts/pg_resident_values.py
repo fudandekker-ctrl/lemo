@@ -79,11 +79,18 @@ def check_basic_typed_arithmetic(query, client):
         values = [[Decimal(value) if value is not None else None for value in row] for row in actual]
         assert values == [[None] * 4, [3, -1, 2, Decimal("0.5")], [4, 0, 4, 1]], (sql, actual)
 
-    for kind in NUMERIC_INPUT_TYPES:
+    for kind, oid in zip(NUMERIC_INPUT_TYPES, (21, 23, 20, 1700, 700, 701)):
         numerator = f"CAST(amount AS {kind})"
         signed_sql = (f"SELECT +{numerator}, -{numerator} "
                       "FROM orders WHERE user_id IN (0,2) ORDER BY user_id")
-        signed_rows = query(signed_sql)
+        signed_rows, errors, description, _ = client.query(signed_sql)
+        assert not errors and description, (signed_sql, errors)
+        assert struct.unpack_from("!H", description)[0] == 2, (signed_sql, description)
+        offset = 2
+        for _ in range(2):
+            end = description.index(b"\0", offset)
+            assert struct.unpack_from("!I", description, end + 7)[0] == oid, (signed_sql, description)
+            offset = end + 19
         assert len(signed_rows) == 2 and signed_rows[0] == [None, None], (signed_sql, signed_rows)
         assert [Decimal(value) for value in signed_rows[1]] == [2, -2], (signed_sql, signed_rows)
         denominator = f"CAST(4 AS {kind})"
