@@ -558,6 +558,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | CASE 两种形态、COALESCE、NULLIF、BETWEEN、列表 IN/NOT IN、GREATEST/LEAST | [`check_basic_conditionals`](../../scripts/pg_resident_values.py) | 单个表达式逐条检查命中、边界及 NULL 的结果 |
 | COALESCE 的单参数和多参数、NULLIF 的参数顺序 | [`check_basic_conditionals`](../../scripts/pg_resident_values.py) | 单参数保留原值；多参数检查跳过 NULL、最后一个参数回退及全 NULL；NULLIF 在两个参数不等或右值为 NULL 时返回左值 |
 | CASE 的分支顺序与 NULL | [`check_basic_conditionals`](../../scripts/pg_resident_values.py) | 简单和搜索式 CASE 分别检查首次命中、NULL 比较或条件、命中后返回 NULL 及省略 ELSE |
+| CAST AS 与 :: 的表列转换 | [公开类型专项](../../scripts/pg_native_query_types.py) | 同一 BIGINT 列分别转换为 SMALLINT、INTEGER、REAL、DOUBLE PRECISION 与 TEXT，两种写法均核对普通值、NULL 和返回 OID |
 | CASE 的公共结果类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | 未选中的分支仍参与整数、浮点和定点数定型；缺省 ELSE 返回 NULL 时保留 DATE OID |
 | BETWEEN 的 ASYMMETRIC、SYMMETRIC 与 NULL 边界 | [`check_basic_conditionals`](../../scripts/pg_resident_values.py) | 检查相等边界、反向边界、任一边界为空及双空边界，包含 NOT BETWEEN 的三值结果 |
 | GREATEST 与 LEAST 的数值、BOOLEAN、TEXT、DATE 输入 | [`check_typed_extrema`](../../scripts/pg_resident_values.py) | 每种类型检查两个不同值、仅一个非空值和全部为空；在参数中间插入 NULL 验证跳过行为 |

@@ -116,6 +116,17 @@ def run_types(*, client, db, file, literal, query):
 
     initial_zone = query("SHOW TimeZone")[0][0]
     query("SET TIME ZONE 'UTC'")
+    for target, oid in (
+        ("SMALLINT", 21), ("INTEGER", 23), ("REAL", 700), ("DOUBLE PRECISION", 701), ("TEXT", 25),
+    ):
+        for expression in (f"CAST(amount AS {target})", f"amount::{target}"):
+            for key, expected in ((1, "1"), (0, None)):
+                sql = f"SELECT {expression} AS value FROM business.orders WHERE user_id={key}"
+                rows, errors, description, _ = client.query(sql)
+                assert not errors and rows == [[expected]] and description, (sql, rows, errors)
+                assert struct.unpack_from("!H", description)[0] == 1, (sql, description)
+                end = description.index(b"\0", 2)
+                assert struct.unpack_from("!I", description, end + 7)[0] == oid, (sql, description, oid)
     projections = [
         ("SELECT user_id FROM business.orders WHERE user_id=1", "1", 20),
         ("SELECT CAST(user_id AS INTEGER) FROM business.orders WHERE user_id=1", "1", 23),
