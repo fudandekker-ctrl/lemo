@@ -611,6 +611,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | NATURAL JOIN、FULL JOIN USING、USING 别名、NULL 安全连接键 | [`check_basic_relations`](../../scripts/pg_resident_relations.py)与[连接专项](../../scripts/test_pg_resident.py) | 检查合并列顺序、保留侧键、空匹配补 NULL 及 NULL 键匹配 |
 | JOIN USING 两侧键均为 NULL | [基础关系用例](../../scripts/pg_resident_relations.py) | 四种连接逐行核对合并键与负载列；NULL 键不匹配，左、右和全外连接按保留侧独立补 NULL |
 | JOIN USING 两侧重复键 | [基础关系用例](../../scripts/pg_resident_relations.py) | 四种连接均断言同一个键在两侧各出现两次时返回四种匹配组合；外连接另核对不匹配行与合并键 |
+| JOIN USING 的空输入 | [基础关系用例](../../scripts/pg_resident_relations.py) | INNER、LEFT、RIGHT 和 FULL 各查左侧为空、右侧为空和两侧都空；有保留行时核对合并键来自非空侧及缺失列补 NULL |
 | NATURAL LEFT、RIGHT、FULL OUTER JOIN | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 三种外连接独立检查各自保留的行、未匹配侧的 NULL 和星号展开后的合并键位置 |
 | 没有同名列的 NATURAL LEFT、RIGHT、FULL JOIN | [基础关系用例](../../scripts/pg_resident_relations.py) | 两侧有行时检查笛卡尔结果，单侧为空时检查保留侧与补 NULL，两侧为空时均返回零行 |
 | 没有同名列的 NATURAL JOIN | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 两侧各两行，断言星号展开后保留两个输入列，并返回完整笛卡尔积；显式 INNER 另检查左侧为空、右侧为空和两侧都为空时均返回零行 |

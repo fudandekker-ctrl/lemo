@@ -578,6 +578,20 @@ def check_basic_relations(query):
                 ("FULL", [["2", "12", None], ["3", None, "22"]]),
             )
         ),
+        *(
+            (
+                f"join_using_{kind.lower()}_{label}",
+                f"SELECT x,l,r FROM (SELECT 1 AS x,10 AS l WHERE {left}) a "
+                f"{kind} JOIN (SELECT 2 AS x,20 AS r WHERE {right}) b USING (x)",
+                expected,
+            )
+            for kind in ("INNER", "LEFT", "RIGHT", "FULL")
+            for label, left, right, expected in (
+                ("empty_left", "FALSE", "TRUE", [["2", None, "20"]] if kind in ("RIGHT", "FULL") else []),
+                ("empty_right", "TRUE", "FALSE", [["1", "10", None]] if kind in ("LEFT", "FULL") else []),
+                ("empty_both", "FALSE", "FALSE", []),
+            )
+        ),
         (
             "full_join_using_two_keys",
             "SELECT * FROM (VALUES (1,10,100),(2,20,200)) a(k,tag,l) "
