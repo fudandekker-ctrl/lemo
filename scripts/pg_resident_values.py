@@ -961,6 +961,19 @@ def check_basic_non_numeric_aggregates(query, client):
                     assert datetime.fromisoformat(actual[0][0]) == datetime.fromisoformat(expected), (sql, actual)
                 else:
                     assert actual == [[expected]], (sql, actual, expected)
+        window_source = (
+            f"(VALUES (1,NULL::{kind}),(2,'{high}'::{kind}),(3,'{low}'::{kind}),(4,NULL)) AS v(id,x)"
+        )
+        frame = "OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING)"
+        sql = f"SELECT x,MIN(x) {frame},MAX(x) {frame} FROM {window_source} ORDER BY id"
+        actual = query(sql)
+        assert len(actual) == 4, (sql, actual)
+        high_value, low_value = actual[1][0], actual[2][0]
+        assert high_value is not None and low_value is not None and high_value != low_value, (sql, actual)
+        assert actual == [
+            [None, None, None], [high_value, None, None],
+            [low_value, high_value, high_value], [None, low_value, high_value],
+        ], (sql, actual)
     for first, second in (
         ("TRUE", "FALSE"),
         ("'\\x00'::BYTEA", "'\\x01'::BYTEA"),
