@@ -3852,6 +3852,14 @@ print(json.dumps(result))
             output_sql = 'SELECT value FROM business.blob_values WHERE id IN (0,2,5,7) ORDER BY id'
             hex_rows = [[r'\x'], [r'\x00015c80ff'], [None], [r'\x616263']]
             assert query(output_sql) == hex_rows
+            for function in ('LENGTH', 'OCTET_LENGTH'):
+                sql = (f'SELECT {function}(value) FROM business.blob_values '
+                       'WHERE id IN (0,2,5,7) ORDER BY id')
+                rows, errors, description, _ = client.query(sql)
+                assert not errors and rows == [['0'], ['5'], [None], ['3']], (sql, rows, errors)
+                assert struct.unpack_from('!H', description)[0] == 1, (sql, description)
+                field = description.index(b'\0', 2) + 1
+                assert struct.unpack_from('!I', description, field + 6)[0] == 23, (sql, description)
             for expression, expected in (
                 (r"value||'\x00ff'::BYTEA", [r'\x00ff', r'\x00015c80ff00ff', None]),
                 (r"'\x00ff'::BYTEA||value", [r'\x00ff', r'\x00ff00015c80ff', None]),
