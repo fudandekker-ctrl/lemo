@@ -1301,15 +1301,15 @@ def check_basic_select(query, root):
                 f"SELECT 1 {operator} {quantifier} (SELECT {right})",
                 [[expected]],
             )
-            for name, operator, equal, unequal in (
-                ("not_equal", "<>", "f", "t"),
-                ("less", "<", "f", "t"),
-                ("less_or_equal", "<=", "t", "t"),
-                ("greater", ">", "f", "f"),
-                ("greater_or_equal", ">=", "t", "f"),
+            for name, operator, smaller, equal, larger in (
+                ("not_equal", "<>", "t", "f", "t"),
+                ("less", "<", "f", "f", "t"),
+                ("less_or_equal", "<=", "f", "t", "t"),
+                ("greater", ">", "t", "f", "f"),
+                ("greater_or_equal", ">=", "t", "t", "f"),
             )
             for quantifier in ("ANY", "SOME", "ALL")
-            for right, expected in ((1, equal), (2, unequal))
+            for right, expected in ((0, smaller), (1, equal), (2, larger))
         ),
         ("values", "VALUES (1)", [["1"]]),
         ("projection", "SELECT user_id AS id FROM orders WHERE user_id=1", [["1"]]),
