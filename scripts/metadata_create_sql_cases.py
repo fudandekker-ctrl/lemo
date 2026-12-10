@@ -92,9 +92,10 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
         if oid == 1700:
             assert struct.unpack_from('!i', description, offset + 12)[0] == (12 << 16) + 6, description
         offset += 18
-    query("INSERT INTO created.basic_column_types "
-          "SELECT user_id, -42::INTEGER, TRUE, '你好'::TEXT, DATE '2024-02-29', "
-          "-12.34::NUMERIC(12,2) FROM business.input WHERE user_id=1")
+    assert query("INSERT INTO created.basic_column_types AS target "
+                 "SELECT user_id, -42::INTEGER, TRUE, '你好'::TEXT, DATE '2024-02-29', "
+                 "-12.34::NUMERIC(12,2) FROM business.input WHERE user_id=1") == []
+    assert client.tags == ['INSERT 0 1'], client.tags
     query("INSERT INTO created.basic_column_types "
           "SELECT user_id, NULL::INTEGER, NULL::BOOLEAN, NULL::TEXT, NULL::DATE, "
           "NULL::NUMERIC(12,2) FROM business.input WHERE user_id=2")
