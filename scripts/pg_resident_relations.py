@@ -635,10 +635,17 @@ def check_basic_set_nulls(query):
 
 def check_basic_grouping_sets(query):
     cases = [
-        (
-            "SELECT amount,GROUPING(amount) AS g,COUNT(*) FROM orders "
-            "WHERE user_id<2 GROUP BY ROLLUP(amount) ORDER BY g,amount NULLS LAST",
-            [["1", "0", "1"], [None, "0", "1"], [None, "1", "2"]],
+        *(
+            (
+                "SELECT amount,GROUPING(amount) AS g,COUNT(*) FROM orders "
+                f"WHERE {predicate} GROUP BY {grouping} ORDER BY g,amount NULLS LAST",
+                expected,
+            )
+            for grouping in ("ROLLUP(amount)", "CUBE(amount)", "GROUPING SETS ((amount),())")
+            for predicate, expected in (
+                ("user_id<2", [["1", "0", "1"], [None, "0", "1"], [None, "1", "2"]]),
+                ("user_id<0", [[None, "1", "0"]]),
+            )
         ),
         (
             "SELECT amount,GROUPING(amount) AS g,COUNT(*) FROM orders "
