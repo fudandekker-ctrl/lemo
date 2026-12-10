@@ -1967,6 +1967,18 @@ def check_basic_temporal_extract(query, failed):
         ("MICROSECONDS", "TIME '23:59:59.999999'", "59999999"),
         ("MILLISECONDS", "TIME '23:59:59.999000'", "59999"),
         ("SECOND", "TIME '23:59:59.999999'", "59.999999"),
+        *(
+            (field, f"{prefix}{clock}'", expected)
+            for prefix in ("TIME '", "TIMESTAMP '2024-02-29 ")
+            for field, clock, expected in (
+                ("HOUR", "12:59:59.999999", "12"),
+                ("MINUTE", "12:59:59.999999", "59"),
+                ("SECOND", "12:59:59.999999", "59.999999"),
+                ("HOUR", "13:00:00", "13"),
+                ("MINUTE", "13:00:00", "0"),
+                ("SECOND", "13:00:00", "0"),
+            )
+        ),
         ("SECOND", "TIMESTAMP '1969-12-31 23:59:59.999999'", "59.999999"),
         ("MICROSECONDS", "TIMESTAMP '1969-12-31 23:59:59.999999'", "59999999"),
         ("MILLISECONDS", "TIMESTAMP '1969-12-31 23:59:59.999000'", "59999"),
