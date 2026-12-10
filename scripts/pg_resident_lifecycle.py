@@ -1157,8 +1157,15 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     query('ROLLBACK TO SAVEPOINT closed_single_cursor')
     query('RELEASE SAVEPOINT closed_single_cursor')
     query('DECLARE fetch_syntax_cursor NO SCROLL CURSOR FOR '
-          'SELECT user_id FROM business.orders WHERE user_id=2')
-    assert query('FETCH ALL FROM fetch_syntax_cursor') == [['2']]
+          'SELECT user_id FROM business.orders WHERE user_id BETWEEN 1 AND 2 ORDER BY user_id')
+    for statement, expected, tag in (
+        ('FETCH NEXT IN fetch_syntax_cursor', [['1']], 'FETCH 1'),
+        ('FETCH FORWARD ALL IN fetch_syntax_cursor', [['2']], 'FETCH 1'),
+        ('FETCH ALL FROM fetch_syntax_cursor', [], 'FETCH 0'),
+    ):
+        tags = []
+        rows, errors, _, _ = client.query(statement, command_tags=tags)
+        assert not errors and rows == expected and tags == [tag], (statement, rows, errors, tags)
     query('CLOSE fetch_syntax_cursor')
     query(
         'DECLARE bounded_fetch_cursor NO SCROLL CURSOR '
