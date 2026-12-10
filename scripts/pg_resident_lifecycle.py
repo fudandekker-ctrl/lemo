@@ -590,10 +590,11 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         assert query(catalog_sql + "'renamed_schema_fixture'") == original_schema
         query('CREATE VIEW renamed_schema_fixture.schema_fixture_view AS '
               'SELECT user_id FROM business.orders WHERE user_id=1')
-        failed('DROP SCHEMA renamed_schema_fixture RESTRICT', '2BP01')
         view_sql = 'SELECT user_id FROM renamed_schema_fixture.schema_fixture_view'
-        assert query(view_sql) == [['1']]
-        assert query(catalog_sql + "'renamed_schema_fixture'") == original_schema
+        for modifier in ('', ' RESTRICT'):
+            failed(f'DROP SCHEMA renamed_schema_fixture{modifier}', '2BP01')
+            assert query(view_sql) == [['1']]
+            assert query(catalog_sql + "'renamed_schema_fixture'") == original_schema
         query('DROP SCHEMA renamed_schema_fixture CASCADE')
         failed(view_sql, '42P01')
         assert query('SELECT user_id FROM business.orders WHERE user_id=1') == [['1']]
