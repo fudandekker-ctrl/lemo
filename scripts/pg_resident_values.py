@@ -376,15 +376,18 @@ def check_typed_null_expressions(query, client):
             name_end = description.index(b"\0", 2)
             assert description[2:name_end] == b"result", (sql, description)
             assert struct.unpack_from("!I", description, name_end + 7)[0] == expected_oid, (sql, description)
-        for expression, expected in (
+        for expression, expected, oid in (
             ("CASE a WHEN NULL THEN 'null arm' WHEN b THEN 'match' ELSE 'miss' END",
-             ["miss", "miss", "miss", "match"]),
-            ("COALESCE(a,b)", [None, non_null, non_null, non_null]),
-            ("NULLIF(a,b)", [None, non_null, None, None]),
+             ["miss", "miss", "miss", "match"], 25),
+            ("COALESCE(a,b)", [None, non_null, non_null, non_null], expected_oid),
+            ("NULLIF(a,b)", [None, non_null, None, None], expected_oid),
         ):
             sql = f"SELECT {expression} FROM {source} ORDER BY user_id"
-            actual = query(sql)
-            assert actual == [[item] for item in expected], (sql, actual, expected)
+            actual, errors, description, _ = client.query(sql)
+            assert not errors and actual == [[item] for item in expected], (sql, actual, errors, expected)
+            assert struct.unpack_from("!H", description)[0] == 1, (sql, description)
+            name_end = description.index(b"\0", 2)
+            assert struct.unpack_from("!I", description, name_end + 7)[0] == oid, (sql, description)
 
 
 def check_basic_conditionals(query):
