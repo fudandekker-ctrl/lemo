@@ -262,6 +262,20 @@ def check_typed_null_expressions(query, client):
         "UUID '00000000-0000-0000-0000-000000000001'", r"'\x00ff'::BYTEA",
         *(f"2::{kind}" for kind in NUMERIC_INPUT_TYPES),
     )
+    for kind, low, high in (
+        ("DATE", "2024-02-28", "2024-02-29"),
+        ("TIME", "00:00:00.000001", "00:00:00.000002"),
+        ("TIMESTAMP", "1969-12-31 23:59:59.999999", "1970-01-01 00:00:00"),
+        ("TIMESTAMPTZ", "2024-03-01 00:30:00+01", "2024-03-01 00:00:00+00"),
+        ("UUID", "00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002"),
+    ):
+        sql = (
+            f"SELECT COUNT(*),COUNT(x) FROM (VALUES ('{high}'::{kind}),"
+            f"('{low}'::{kind}),('{low}'::{kind}),(NULL),(NULL)) AS v(x) GROUP BY x ORDER BY x NULLS LAST"
+        )
+        actual = query(sql)
+        assert actual == [["2", "2"], ["1", "1"], ["2", "0"]], (sql, actual)
+
     for value in values:
         left = f"CASE WHEN user_id IN (1,3) THEN {value} END"
         right = f"CASE WHEN user_id IN (2,3) THEN {value} END"
