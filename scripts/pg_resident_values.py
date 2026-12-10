@@ -1257,12 +1257,20 @@ def check_basic_non_numeric_aggregates(query, client):
         *count_only_types,
         *((f"'{low}'::{kind}", f"'{high}'::{kind}") for kind, _, low, high in ordered_types),
     ):
-        source = f"(VALUES ({first}),({second}),({first}),(NULL)) AS v(x)"
-        for expression, non_null in (("COUNT(x)", "3"), ("COUNT(DISTINCT x)", "2")):
-            for predicate, expected in (("", non_null), (" WHERE x IS NULL", "0"), (" WHERE FALSE", "0")):
-                sql = f"SELECT {expression} FROM {source}{predicate}"
-                rows, errors, description, _ = client.query(sql)
+        source = f"(VALUES ({first},TRUE),({second},FALSE),({first},TRUE),(NULL,TRUE)) AS v(x,keep)"
+        for expression, non_null, filtered in (("COUNT(x)", "3", "2"), ("COUNT(DISTINCT x)", "2", "1")):
+            for modifier, predicate, expected in (
+                ("", "", non_null),
+                ("", " WHERE x IS NULL", "0"),
+                ("", " WHERE FALSE", "0"),
+                (" FILTER (WHERE keep)", "", filtered),
+                (" FILTER (WHERE FALSE)", "", "0"),
+            ):
+                sql = f"SELECT {expression}{modifier} FROM {source}{predicate}"
+                tags = []
+                rows, errors, description, _ = client.query(sql, command_tags=tags)
                 assert not errors and rows == [[expected]], (sql, rows, errors)
+                assert tags == ["SELECT 1"], (sql, tags)
                 field_end = description.index(b"\0", 2)
                 assert struct.unpack_from("!I", description, field_end + 7)[0] == 20, (sql, description)
         frame_source = f"(VALUES (1,NULL),(2,{first}),(3,{second}),(4,NULL)) AS v(id,x)"

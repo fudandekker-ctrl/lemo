@@ -383,6 +383,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | UUID 的等值计数与去重 | [值语义专项](../../scripts/pg_resident_values.py) | 标准写法、大写带花括号和无连字符写法合并为同一 UUID，末位不同的值单独计数，NULL 不参与计数 |
 | TEXT、DATE、TIME、TIMESTAMP、TIMESTAMPTZ 的 COUNT 输入边界 | [值语义专项](../../scripts/pg_resident_values.py) | COUNT 与 COUNT DISTINCT 分别检查混合输入、仅 NULL 和零行；后两种均计零，所有结果的 PostgreSQL 类型均为 BIGINT |
 | 八种非数值类型的 COUNT 窗口 | [值语义专项](../../scripts/pg_resident_values.py) | BOOLEAN、BYTEA、UUID、TEXT、DATE、TIME、TIMESTAMP、TIMESTAMPTZ 分别检查空帧、全 NULL 帧及一条或两条有效输入，结果类型均为 BIGINT |
+| 八种非数值类型的 COUNT 与 COUNT DISTINCT 过滤 | [值语义专项](../../scripts/pg_resident_values.py) | BOOLEAN、BYTEA、UUID、TEXT、DATE、TIME、TIMESTAMP、TIMESTAMPTZ 均检查 FILTER 保留重复值与 NULL 时计数分别为 2 和 1，滤除全部行时计零，核对 BIGINT OID 及 SELECT 1 |
 | 窗口聚合的 DISTINCT 绑定边界 | [值语义专项](../../scripts/pg_resident_values.py) | COUNT、SUM 和 BOOL_AND 的单参数 DISTINCT 窗口分别返回 0A000，无行、列描述和完成标签；随后普通 COUNT 窗口仍可查询 |
 | 窗口聚合的参数内 ORDER BY | [值语义专项](../../scripts/pg_resident_values.py) | COUNT、SUM 和 MIN 的参数内排序返回 0A000，无行、列描述或完成标签；OVER 内排序的 SUM 正常返回累计结果 |
 | 非聚合窗口函数的 FILTER 绑定边界 | [值语义专项](../../scripts/pg_resident_values.py) | ROW_NUMBER、LAG、FIRST_VALUE 分别返回 0A000，无行、列描述或完成标签；聚合窗口 COUNT 使用 FILTER 可得到预期累计计数 |
