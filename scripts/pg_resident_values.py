@@ -1225,6 +1225,8 @@ def check_basic_select(query, root):
         ("constant_scalar_subquery_null", "SELECT (SELECT NULL::INTEGER)", [[None]]),
         ("constant_scalar_subquery_empty", "SELECT (SELECT 7 WHERE FALSE)", [[None]]),
         ("constant_exists", "SELECT EXISTS (SELECT NULL::INTEGER)", [["t"]]),
+        ("constant_exists_multiple_columns", "SELECT EXISTS (SELECT 1, NULL::TEXT)", [["t"]]),
+        ("constant_exists_multiple_columns_empty", "SELECT EXISTS (SELECT 1, NULL::TEXT WHERE FALSE)", [["f"]]),
         ("constant_exists_empty", "SELECT EXISTS (SELECT 1 WHERE FALSE)", [["f"]]),
         ("constant_not_exists", "SELECT NOT EXISTS (SELECT 1)", [["f"]]),
         ("constant_not_exists_empty", "SELECT NOT EXISTS (SELECT 1 WHERE FALSE)", [["t"]]),
