@@ -48,6 +48,8 @@ class Client:
                 return rows,errors,description,kind
     def query(self,sql,*,command_tags=None):
         self.socket.sendall(packet(b'Q',sql.encode()+b'\0'))
+        if command_tags is None:
+            return self.read_until(b'Z')
         return self.read_until(b'Z',command_tags=command_tags)
     def cancel(self):
         with socket.socket(socket.AF_UNIX) as channel:
