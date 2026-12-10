@@ -463,6 +463,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 单参数 LN、LOG、LOG10 的底数 | [基础数值用例](../../scripts/pg_resident_values.py) | NUMERIC 和 DOUBLE PRECISION 分别覆盖三种函数；LN 对 2 和 0.5 返回互为相反数的自然对数；LOG 与 LOG10 对 100 和 0.01 核对十进对数，同时检查业务列为 NULL 时的结果 |
 | REAL 输入的根、指数和对数 | [基础数值用例](../../scripts/pg_resident_values.py) | SQRT、CBRT、EXP、LN、LOG、LOG10 各用一条查询核对固定结果与 NULL 传播 |
 | SQRT、LN、LOG、LOG10 的默认 IEEE 边界 | [`check_ieee_math_domains`](../../scripts/pg_resident_values.py) | 依据[数学函数绑定合同](../reference/planning-kernel.md#bound-sqrt)，核对负数平方根和对数的 NaN、零对数的负无穷与 NULL 传播 |
+| 根、指数和对数函数的浮点特殊值 | [基础数值用例](../../scripts/pg_resident_values.py) | SQRT、CBRT、EXP、LN、LOG、LOG10 分别核对正无穷、负无穷、NaN 与 NULL 的逐行结果 |
 | MOD、POWER / POW、双参数 LOG、带精度的 ROUND / TRUNC | [`check_basic_binary_numeric_types`](../../scripts/pg_resident_values.py) | 对照 [PG 17.4 函数表](https://github.com/postgres/postgres/blob/REL_17_4/src/include/catalog/pg_proc.dat)，检查整数和定点取模、定点和浮点幂、定点对数及负精度和 NULL 精度 |
 | 双参数 LOG 的 NULL 传播 | [基础数值用例](../../scripts/pg_resident_values.py) | NUMERIC 底数单独为 NULL、真数单独为 NULL、两者均为 NULL 时分别返回 NULL |
 | POWER 与 POW 的零底数及单位指数 | [基础数值用例](../../scripts/pg_resident_values.py) | NUMERIC 和 DOUBLE PRECISION 各自断言零的零次幂为 1、正整数和正分数次幂为 0，以及非空底数的一次幂保留原值；NULL 底数仍返回 NULL |

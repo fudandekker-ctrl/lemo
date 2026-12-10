@@ -1589,6 +1589,27 @@ def check_ieee_math_domains(query):
             assert value == Decimal(expected), (sql, rows, expected)
 
 
+    special_values = (
+        "(VALUES (1,'Infinity'::DOUBLE PRECISION),(2,'-Infinity'::DOUBLE PRECISION),"
+        "(3,'NaN'::DOUBLE PRECISION),(4,NULL)) AS v(id,x)"
+    )
+    for function, negative_infinity in (
+        ("SQRT", "NaN"), ("CBRT", "-Infinity"), ("EXP", "0"),
+        ("LN", "NaN"), ("LOG", "NaN"), ("LOG10", "NaN"),
+    ):
+        sql = f"SELECT {function}(x) FROM {special_values} ORDER BY id"
+        rows = query(sql)
+        expected = ("Infinity", negative_infinity, "NaN", None)
+        assert len(rows) == len(expected), (sql, rows)
+        for (actual,), want in zip(rows, expected, strict=True):
+            if want == "NaN":
+                assert actual is not None and Decimal(actual).is_nan(), (sql, rows, expected)
+            else:
+                assert (None if actual is None else Decimal(actual)) == (
+                    None if want is None else Decimal(want)
+                ), (sql, rows, expected)
+
+
 def check_basic_binary_numeric_types(query):
     cases = [
         ("MOD(CAST(amount AS SMALLINT),3::SMALLINT)", 2),
