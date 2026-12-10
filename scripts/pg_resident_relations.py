@@ -674,10 +674,11 @@ def check_basic_grouping_sets(query):
             for grouping in ("ROLLUP(user_id,amount)", "GROUPING SETS ((user_id,amount),(user_id),())")
         ),
         (
-            "SELECT user_id,amount,GROUPING(user_id,amount) AS g,COUNT(*) FROM orders "
+            "SELECT user_id,amount,GROUPING(user_id,amount) AS g,"
+            "GROUPING(amount,user_id) AS reversed_g,COUNT(*) FROM orders "
             "WHERE user_id=0 GROUP BY CUBE(user_id,amount) ORDER BY g",
-            [["0", None, "0", "1"], ["0", None, "1", "1"],
-             [None, None, "2", "1"], [None, None, "3", "1"]],
+            [["0", None, "0", "0", "1"], ["0", None, "1", "2", "1"],
+             [None, None, "2", "1", "1"], [None, None, "3", "3", "1"]],
         ),
         (
             "SELECT COUNT(*),COUNT(amount),SUM(amount) FROM orders WHERE user_id<0 GROUP BY ()",
