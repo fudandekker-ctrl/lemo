@@ -535,6 +535,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 无 FROM 的普通、布尔和统计聚合窗口 | [基础窗口用例](../../scripts/pg_resident_windows.py) | 隐含单行逐项核对数值、布尔、样本统计和 FILTER；WHERE FALSE 去除隐含行后，全部聚合窗口均返回零行 |
 | 聚合窗口的空帧 | [`check_basic_window_aggregates`](../../scripts/pg_resident_windows.py) | 排除单行帧的当前行后仍输出每个原始行，计数类返回零，其余数值、布尔和统计聚合返回 NULL |
 | 聚合窗口 FILTER 的三值谓词 | [`check_basic_window_aggregates`](../../scripts/pg_resident_windows.py) | 累计帧依次加入谓词为 NULL、假、真的行，逐行核对两个 COUNT、SUM、AVG、MIN、MAX 与三个布尔聚合 |
+| BOOL_AND、BOOL_OR、EVERY 的窗口 FILTER 结果类型 | [值语义专项](../../scripts/pg_resident_values.py) | 累计帧先读 NULL，再排除第一个 FALSE，随后纳入 TRUE 和另一个 FALSE，逐行核对结果、BOOLEAN OID 及 SELECT 4 |
 | 统计聚合窗口、STDDEV / VARIANCE / EVERY 别名 | [窗口聚合](../../scripts/pg_resident_windows.py)与[普通聚合](../../scripts/pg_resident_values.py) | 标准差、方差、协方差、相关和回归的基础窗口结果；普通聚合别名对照原生函数并校验空输入 |
 | 累计统计窗口的 NULL 输入 | [基础窗口用例](../../scripts/pg_resident_windows.py) | 总体与样本方差、标准差逐行核对零个、一个和两个有效值；协方差、回归计数和两个回归均值逐行检查任一参数为 NULL 时排除整对输入 |
 | BIGINT、INTEGER、SMALLINT、BOOLEAN、VARCHAR 来源 | [公开类型专项](../../scripts/pg_native_query_types.py) | 单列结果值、列数和 PG 类型 OID；VARCHAR 来源走 PG TEXT 表示，检查实际文本和 NULL |

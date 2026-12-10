@@ -1350,6 +1350,20 @@ def check_basic_non_numeric_aggregates(query, client):
             for row in rows
         ), (sql, rows, expected)
 
+    boolean_source = "(VALUES (1,NULL::BOOLEAN),(2,FALSE),(3,TRUE),(4,FALSE)) AS v(id,x)"
+    for function, last in (("BOOL_AND", "f"), ("BOOL_OR", "t"), ("EVERY", "f")):
+        sql = (
+            f"SELECT {function}(x) FILTER (WHERE id<>2) "
+            f"OVER (ORDER BY id ROWS UNBOUNDED PRECEDING) FROM {boolean_source} ORDER BY id"
+        )
+        tags = []
+        rows, errors, description, _ = client.query(sql, command_tags=tags)
+        assert not errors and rows == [[None], [None], ["t"], [last]], (sql, rows, errors)
+        assert tags == ["SELECT 4"], (sql, tags)
+        assert struct.unpack_from("!H", description)[0] == 1, (sql, description)
+        end = description.index(b"\0", 2)
+        assert struct.unpack_from("!I", description, end + 7)[0] == 16, (sql, description)
+
     for projection in ("COUNT(DISTINCT x)", "SUM(DISTINCT x)", "BOOL_AND(DISTINCT x>0)"):
         sql = f"SELECT {projection} OVER () FROM (VALUES (1),(1),(NULL::INTEGER)) AS v(x)"
         tags = []
