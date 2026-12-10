@@ -397,6 +397,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | LIKE / NOT LIKE 的 ESCAPE、文本和 BYTEA 的拼接运算符 | [文本用例](../../scripts/pg_resident_values.py)与 [`blob` 专项](../../scripts/test_pg_resident.py) | 默认反斜线、自定义与禁用转义、空值传播、NULL 跳过规则、字节拼接结果及 BYTEA OID |
 | LIKE / NOT LIKE 的列值 ESCAPE | [基础关系用例](../../scripts/pg_resident_relations.py) | 输入、模式和转义符均来自列，逐行核对字面下划线的命中、未命中、空转义符关闭转义及 NULL 传播 |
 | LIKE 通配符、空模式与运算符别名 | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 下划线按字符匹配并覆盖补充平面字符；百分号覆盖前缀、后缀和包含匹配，另查大小写、转义百分号、空模式、~~、!~~ 和 NULL 模式 |
+| LENGTH(bytea, name) 的编码参数边界 | [BYTEA 专项](../../scripts/test_pg_resident.py) | 对有效 UTF8 字节调用 PostgreSQL 的双参数签名，断言返回 0A000 且无结果、列描述和完成标签；随后单参数版本仍可读取原列 |
 | BYTEA 的 LENGTH、OCTET_LENGTH 与 BIT_LENGTH | [BYTEA 专项](../../scripts/test_pg_resident.py) | 逐行核对空字节串、包含零字节的值、256 字节输入及 NULL；前两者返回字节数，BIT_LENGTH 返回位数，三种结果均检查 INTEGER OID |
 | BYTEA 拼接的方向与空值 | [`blob` 专项](../../scripts/test_pg_resident.py) | 分别核对前置和后置字节顺序、左侧与右侧的空字节串和 NULL，并逐条检查 BYTEA OID |
 | BYTEA 文本输出的 hex 与 escape | [`blob` 专项](../../scripts/test_pg_resident.py) | 同一连接切换 bytea_output 并查询相同数据，分别核对空字节串、任意字节、NULL 和可打印字节，切回 hex 后恢复原输出 |

@@ -3872,6 +3872,11 @@ print(json.dumps(result))
                 'SELECT value,COUNT(*) FROM business.blob_values GROUP BY ROLLUP(value) ORDER BY value NULLS FIRST,COUNT(*)',
             ]
             evidence=[]
+            encoded_length = "SELECT LENGTH(value,'UTF8') FROM business.blob_values WHERE id=7"
+            tags = []
+            rows, errors, description, _ = client.query(encoded_length, command_tags=tags)
+            assert [error['C'] for error in errors] == ['0A000'], (encoded_length, errors)
+            assert not rows and description is None and not tags, (encoded_length, rows, description, tags)
             for function, factor in (('LENGTH', 1), ('OCTET_LENGTH', 1), ('BIT_LENGTH', 8)):
                 sql = f'SELECT {function}(value) FROM business.blob_values ORDER BY id'
                 expected = [[None if value is None else str(len(value) * factor)] for value in blob_values]
