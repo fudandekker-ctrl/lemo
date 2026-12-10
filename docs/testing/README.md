@@ -361,6 +361,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | BOOL_AND、BOOL_OR、EVERY 的 ALL、DISTINCT 与 FILTER | [值语义专项](../../scripts/pg_resident_values.py) | 三种写法独立检查混合真假值、重复值和 NULL；FILTER 排除假值后均返回 true，过滤全部行时返回 NULL |
 | COUNT 与 COUNT DISTINCT 的 2–100 参数签名 | [多参数 COUNT 专项](../../scripts/pg_native_query_counts.py) | 现有 2、3、100 参数断言与 4–99 参数逐个计数；中间 DISTINCT 签名同时检验重复元组去重和 NULL 排除，101 参数校验拒绝 |
 | COUNT 窗口的 2–100 参数签名 | [`check_count_arities`](../../scripts/pg_native_query_counts.py) | 每个参数个数各有结果列，逐行检查非 NULL 参数计数；101 参数校验拒绝 |
+| 100 参数 COUNT 的首尾 NULL | [多参数 COUNT 专项](../../scripts/pg_native_query_counts.py) | 普通聚合、DISTINCT 聚合与窗口分别核对首个或最后一个参数为 NULL 时不计数，完整元组计为 1 |
 | 多参数 COUNT 的各个 NULL 位置 | [`check_count_arities`](../../scripts/pg_native_query_counts.py) | 四参数的普通聚合、DISTINCT 聚合和窗口分别核对完整元组计为 1，每个位置单独为 NULL 时计为 0 |
 | SUM、AVG、MIN、MAX | [`check_basic_aggregates`](../../scripts/pg_resident_values.py) | 每个函数单独对照固定 DuckDB |
 | COUNT、COUNT DISTINCT、SUM、AVG、MIN、MAX 的六种基础数值输入 | [`check_basic_typed_aggregates`](../../scripts/pg_resident_values.py) | 每种类型共用两行非 NULL 和一行 NULL，按位置核对六个聚合的精确值及 PG 返回 OID |

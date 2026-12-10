@@ -19,6 +19,17 @@ def check_count_arities(client, query):
     actual = query(sql)
     assert actual == expected, (sql, actual, expected)
 
+    widest = ",".join(["a"] * 99 + ["d"])
+    expected_widest = [["0", "1"], ["1", "0"], ["2", "1"], ["3", "1"], ["4", "0"]]
+    for count, clause in (
+        (f"COUNT({widest})", " GROUP BY id"),
+        (f"COUNT(DISTINCT {widest})", " GROUP BY id"),
+        (f"COUNT({widest}) OVER (PARTITION BY id)", ""),
+    ):
+        sql = f"SELECT id,{count}{tuples}{clause} ORDER BY id"
+        actual = query(sql)
+        assert actual == expected_widest, (sql, actual, expected_widest)
+
     source = " FROM business.native_values"
     # Four of the six fixture rows have both input columns non-NULL.
     # Batch projections to reuse each scan while keeping one result column per arity.
