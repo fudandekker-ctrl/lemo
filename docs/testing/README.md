@@ -976,7 +976,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 游标的负数前向行数 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | FETCH FORWARD -1 与 MOVE FORWARD -1 均返回 0A000，无行、列描述或完成标签；回滚到保存点后仍可读取原先剩余的全部行 |
 | 部分读取后的 CLOSE、COMMIT、ROLLBACK | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 十行结果只取首行，分别关闭游标、提交或回滚，确认无活动查询、游标返回 34000 且同一会话可继续读表 |
 | CREATE / REPLACE / DROP FUNCTION、可内联 SQL 标量函数 | [`native-sql-udf`](../../scripts/test_pg_resident.py) | 普通位置、默认和命名参数，STRICT 与 NULL 输入；替换定义后重用预备语句，删除后得到 42883 |
-| DROP VIEW RESTRICT、DROP VIEW CASCADE | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 存在依赖视图时 RESTRICT 返回 2BP01，依赖视图仍能读取业务行；CASCADE 后两个视图均返回 42P01 |
+| DROP VIEW 的默认行为、RESTRICT 和 CASCADE | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 存在依赖视图时默认写法与显式 RESTRICT 均返回 2BP01，源视图与依赖视图仍能读取业务行；CASCADE 后两个视图均返回 42P01 |
 | 带引号的视图名、列名与表别名 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 精确大小写的限定名读取业务行；分别省略列名、视图名、表别名的引号，断言 42703、42P01、42P01 |
 | CREATE SCHEMA、ALTER SCHEMA RENAME TO 与 DROP SCHEMA | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 重复创建返回 42P06，IF NOT EXISTS 保留原 OID；改名保留 OID 并移除旧名称；删除后目录为空，重复删除返回 3F000，IF EXISTS 成功且目录仍为空；CREATE IF NOT EXISTS 可从缺失状态创建，重复执行保留新 OID |
 | ALTER SCHEMA RENAME TO 的名称冲突 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 同名目标使改名返回 42P06，源与目标 OID 均保留；删除冲突目标后同一改名成功，保留源 OID；再次从旧名称改名返回 3F000，旧名称仍缺失且新名称保留 OID |
