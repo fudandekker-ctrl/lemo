@@ -466,6 +466,16 @@ def check_basic_relations(query):
         ),
         *(
             (
+                f"recursive_cte_two_columns_{name}",
+                "WITH RECURSIVE r(step,payload) AS (VALUES (1::BIGINT,10::BIGINT) "
+                f"{union} SELECT step+1,CASE WHEN step=1 THEN payload+1 END FROM r WHERE step<3) "
+                "SELECT payload,step FROM r ORDER BY step",
+                [["10", "1"], ["11", "2"], [None, "3"]],
+            )
+            for name, union in (("distinct", "UNION"), ("explicit_distinct", "UNION DISTINCT"), ("all", "UNION ALL"))
+        ),
+        *(
+            (
                 f"recursive_cte_descending_{name}",
                 "WITH RECURSIVE r(n) AS (SELECT 2::BIGINT "
                 f"{union} SELECT n-1 FROM r WHERE n>-2) SELECT n FROM r ORDER BY n",
