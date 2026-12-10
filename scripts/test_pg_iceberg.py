@@ -2483,6 +2483,17 @@ def main():
                     statement, rows, description, client.tags,
                 )
                 assert location() == unchanged and oracle() == expected, statement
+            for statement in (
+                'UPDATE business.orders SET missing_amount=0.00 WHERE user_id=1',
+                'UPDATE business.orders SET amount=0.00 WHERE missing_key=1',
+                'DELETE FROM business.orders WHERE missing_key=1',
+            ):
+                rows, errors, description, _ = client.query(statement)
+                assert [error['C'] for error in errors] == ['42703'], (statement, errors)
+                assert not rows and description is None and client.tags == [], (
+                    statement, rows, description, client.tags,
+                )
+                assert location() == unchanged and oracle() == expected, statement
             for prefix, tag in (
                 ('UPDATE business.orders SET amount=0.00', 'UPDATE 0'),
                 ('DELETE FROM business.orders', 'DELETE 0'),
