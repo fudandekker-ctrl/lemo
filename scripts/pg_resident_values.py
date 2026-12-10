@@ -401,6 +401,13 @@ def check_typed_extrema(query):
             [high_value, high_value, high_value, None, high_value, None],
             [None, None, None, None, None, None],
         ], (ordered_sql, actual)
+        for direction, expected in (
+            ("ASC", [[low_value], [high_value], [None], [None]]),
+            ("DESC", [[None], [None], [high_value], [low_value]]),
+        ):
+            sort_sql = f"SELECT a FROM {source} ORDER BY a {direction}"
+            sorted_rows = query(sort_sql)
+            assert sorted_rows == expected, (sort_sql, sorted_rows, expected)
         between_sql = (
             f"SELECT a BETWEEN {low} AND {high}, b BETWEEN {low} AND {high}, "
             f"a BETWEEN ASYMMETRIC {high} AND {low}, "
