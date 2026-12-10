@@ -267,6 +267,16 @@ def check_basic_relations(query):
             "FROM orders o WHERE o.user_id<3 ORDER BY o.user_id",
             [["0", None], ["1", "1"], ["2", None]],
         ),
+        *(
+            (
+                f"correlated_scalar_{function.lower()}",
+                f"SELECT o.user_id,(SELECT {function}(i.amount) FROM orders i "
+                "WHERE i.user_id=o.user_id AND i.user_id<2) "
+                "FROM orders o WHERE o.user_id<3 ORDER BY o.user_id",
+                [["0", None], ["1", "1"], ["2", None]],
+            )
+            for function in ("MIN", "MAX")
+        ),
         (
             "correlated_scalar_no_match",
             "SELECT o.user_id,(SELECT i.amount FROM orders i WHERE i.user_id=o.user_id AND i.user_id<2) "
