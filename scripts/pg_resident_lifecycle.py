@@ -540,6 +540,19 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
                'SELECT user_id FROM business.orders WHERE user_id=1', '42P16')
         assert query('SELECT order_key FROM public.basic_orders_view') == [['2']]
         assert query(view_oid_sql) == view_oid
+        failed('CREATE OR REPLACE VIEW public.basic_orders_view (order_key) AS '
+               'SELECT user_id::BIGINT FROM business.orders WHERE user_id=1', '42P16')
+        assert query('SELECT order_key FROM public.basic_orders_view') == [['2']]
+        assert query(view_oid_sql) == view_oid
+        query('CREATE OR REPLACE VIEW public.basic_orders_view (order_key, order_amount) AS '
+              'SELECT user_id,amount FROM business.orders WHERE user_id=2')
+        view_columns_sql = 'SELECT * FROM public.basic_orders_view'
+        assert query(view_columns_sql) == [['2', '2']]
+        assert query(view_oid_sql) == view_oid
+        failed('CREATE OR REPLACE VIEW public.basic_orders_view (order_key) AS '
+               'SELECT user_id FROM business.orders WHERE user_id=1', '42P16')
+        assert query(view_columns_sql) == [['2', '2']]
+        assert query(view_oid_sql) == view_oid
         query('ALTER VIEW public.basic_orders_view RENAME COLUMN order_key TO renamed_key')
         failed('SELECT order_key FROM public.basic_orders_view', '42703')
         assert query('SELECT renamed_key FROM public.basic_orders_view') == [['2']]
