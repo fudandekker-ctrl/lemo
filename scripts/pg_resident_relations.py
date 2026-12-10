@@ -101,6 +101,16 @@ def check_basic_relations(query):
         ("nulls_first_descending", "SELECT amount FROM orders WHERE user_id<3 ORDER BY amount DESC NULLS FIRST", [[None], ["2"], ["1"]]),
         ("nulls_last_descending", "SELECT amount FROM orders WHERE user_id<3 ORDER BY amount DESC NULLS LAST", [["2"], ["1"], [None]]),
         ("sort_by_alias", "SELECT user_id AS \"Key\" FROM orders WHERE user_id<3 ORDER BY \"Key\" DESC", [["2"], ["1"], ["0"]]),
+        (
+            "sort_using_less_than",
+            "SELECT amount FROM orders WHERE user_id<3 ORDER BY amount USING < NULLS FIRST",
+            [[None], ["1"], ["2"]],
+        ),
+        (
+            "sort_using_greater_than",
+            "SELECT amount FROM orders WHERE user_id<3 ORDER BY amount USING > NULLS LAST",
+            [["2"], ["1"], [None]],
+        ),
         ("sort_by_ordinal", "SELECT user_id,amount FROM orders WHERE user_id<3 ORDER BY 2 DESC NULLS LAST", [["2", "2"], ["1", "1"], ["0", None]]),
         ("sort_by_hidden_key", "SELECT amount FROM orders WHERE user_id<3 ORDER BY user_id DESC", [["2"], ["1"], [None]]),
         ("sort_by_output_name", "SELECT 2-user_id AS user_id,amount FROM orders WHERE user_id<3 ORDER BY user_id", [["0", "2"], ["1", "1"], ["2", None]]),
