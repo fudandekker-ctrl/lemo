@@ -563,6 +563,20 @@ def check_basic_relations(query):
                 ("FULL", [[None, "11", None], [None, None, "21"]]),
             )
         ),
+        *(
+            (
+                f"join_using_duplicate_key_{kind.lower()}",
+                "SELECT x,l,r FROM (VALUES (1,10),(1,11),(2,12)) a(x,l) "
+                f"{kind} JOIN (VALUES (1,20),(1,21),(3,22)) b(x,r) USING (x) ORDER BY x,l,r",
+                [["1", "10", "20"], ["1", "10", "21"], ["1", "11", "20"], ["1", "11", "21"], *unmatched],
+            )
+            for kind, unmatched in (
+                ("INNER", []),
+                ("LEFT", [["2", "12", None]]),
+                ("RIGHT", [["3", None, "22"]]),
+                ("FULL", [["2", "12", None], ["3", None, "22"]]),
+            )
+        ),
         (
             "full_join_using_two_keys",
             "SELECT * FROM (VALUES (1,10,100),(2,20,200)) a(k,tag,l) "
