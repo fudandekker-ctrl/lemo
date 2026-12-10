@@ -424,6 +424,23 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         failed('SELECT v."OrderKey" FROM public."OrdersCaseFixture" AS "V"', '42P01')
     finally:
         query('DROP VIEW public."OrdersCaseFixture"')
+    query('CREATE SCHEMA schema_lifecycle_fixture')
+    try:
+        catalog_sql = "SELECT oid FROM pg_catalog.pg_namespace WHERE nspname="
+        original_schema = query(catalog_sql + "'schema_lifecycle_fixture'")
+        assert len(original_schema) == 1
+        failed('CREATE SCHEMA schema_lifecycle_fixture', '42P06')
+        query('CREATE SCHEMA IF NOT EXISTS schema_lifecycle_fixture')
+        assert query(catalog_sql + "'schema_lifecycle_fixture'") == original_schema
+        query('ALTER SCHEMA schema_lifecycle_fixture RENAME TO renamed_schema_fixture')
+        assert query(catalog_sql + "'schema_lifecycle_fixture'") == []
+        assert query(catalog_sql + "'renamed_schema_fixture'") == original_schema
+        query('DROP SCHEMA renamed_schema_fixture')
+        assert query(catalog_sql + "'renamed_schema_fixture'") == []
+        failed('DROP SCHEMA renamed_schema_fixture', '3F000')
+        query('DROP SCHEMA IF EXISTS renamed_schema_fixture')
+    finally:
+        query('DROP SCHEMA IF EXISTS schema_lifecycle_fixture, renamed_schema_fixture')
     empty_registry()
     query('BEGIN');failed('SELECT user_id FROM business.orders','25006');query('ROLLBACK')
     query('BEGIN READ ONLY');assert query('SELECT COUNT(*) FROM business.orders')==[['1000']];query('COMMIT')
