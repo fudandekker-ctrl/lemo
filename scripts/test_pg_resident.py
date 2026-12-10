@@ -2478,15 +2478,35 @@ print(json.dumps(result))
                     assert struct.unpack_from('!H', desc)[0] == 1, (sql, desc)
                     name_end = desc.index(b'\0', 2)
                     assert struct.unpack_from('!I', desc, name_end + 7)[0] == oid, (sql, desc)
-            for sql, expected in (
-                ('SELECT v FROM ROWS FROM(generate_series(1,3)) AS s(v) ORDER BY v',
-                 [(1,), (2,), (3,)]),
-                ('SELECT v,n FROM ROWS FROM(generate_series(3,1,-1)) WITH ORDINALITY AS s(v,n) ORDER BY n',
-                 [(3, 1), (2, 2), (1, 3)]),
-                ('SELECT v,n FROM ROWS FROM(generate_series(3,1)) WITH ORDINALITY AS s(v,n)',
-                 []),
+            for controls, value_oid, expected in (
+                ("1,3", 23, [(1, 1), (2, 2), (3, 3)]),
+                ("3,1,-1", 23, [(3, 1), (2, 2), (1, 3)]),
+                ("3,1", 23, []),
+                ("NULL::INTEGER,1", 23, []),
+                ("1::BIGINT,3::BIGINT", 20, [(1, 1), (2, 2), (3, 3)]),
+                ("3::BIGINT,1::BIGINT,-1::BIGINT", 20, [(3, 1), (2, 2), (1, 3)]),
+                ("3::BIGINT,1::BIGINT", 20, []),
+                ("NULL::BIGINT,1::BIGINT", 20, []),
             ):
-                generator_check(sql, expected=expected)
+                for ordinality, projection, alias in (
+                    ("", "v", "s(v)"),
+                    (" WITH ORDINALITY", "v,n", "s(v,n)"),
+                ):
+                    ordering = "n" if ordinality else ("v DESC" if ",-1" in controls else "v")
+                    sql = (
+                        f"SELECT {projection} FROM ROWS FROM(generate_series({controls}))"
+                        f"{ordinality} AS {alias} ORDER BY {ordering}"
+                    )
+                    columns = ((b"v", value_oid), (b"n", 20)) if ordinality else ((b"v", value_oid),)
+                    wanted = expected if ordinality else [(value,) for value, _ in expected]
+                    desc = generator_check(sql, expected=wanted)
+                    assert struct.unpack_from("!H", desc)[0] == len(columns), (sql, desc)
+                    offset = 2
+                    for name, oid in columns:
+                        end = desc.index(b"\0", offset)
+                        assert desc[offset:end] == name, (sql, desc)
+                        assert struct.unpack_from("!I", desc, end + 7)[0] == oid, (sql, desc)
+                        offset = end + 19
             for controls, value_oid, expected in (
                 ('2,2', 23, [(2, 1)]),
                 ('2,1', 23, []),
