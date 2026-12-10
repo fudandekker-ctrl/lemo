@@ -584,7 +584,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 事务内 PREPARE 与事务结束后的 EXECUTE | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 提交和回滚各自检查事务内创建的预备语句仍能重绑参数读取业务表，释放后返回 26000 |
 | 事务内 DEALLOCATE | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 事务内释放已执行的预备语句，分别在提交和回滚后检查目录中仍无该语句，EXECUTE 返回 26000 |
 | SQL 预备语句的连接隔离 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 两连接可各自定义同名语句并返回不同结果，一侧 DEALLOCATE 后只在该侧返回 26000 |
-| DISCARD TEMP、TEMPORARY 与 SEQUENCES | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 三种写法均成功且无结果行，原预备语句仍可执行，原会话分区数仍可读取 |
+| DISCARD TEMP、TEMPORARY 与 SEQUENCES | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | TEMP 与 TEMPORARY 均返回 DISCARD TEMP，SEQUENCES 返回 DISCARD SEQUENCES；均无结果行和列描述，原预备语句仍可执行，原会话分区数仍可读取 |
 | 显式事务内的 DISCARD ALL | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 事务内返回 25001，无结果或完成标签；回滚后原预备语句和会话设置仍可用，随后再核对事务外 DISCARD ALL 的清理效果 |
 | 显式事务内的 DISCARD PLANS | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 在只读事务内返回 DISCARD PLANS 完成标签，无结果列或结果行；预备语句仍可执行，会话分区数保持原值 |
 | DISCARD PLANS 与 DISCARD ALL | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | DISCARD PLANS 后原预备语句仍可执行且保留会话分区数；DISCARD ALL 核对完成标签，清除预备语句并恢复分区数、批次行数和字节数，连接仍可直接查询业务表 |

@@ -161,9 +161,15 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         assert not errors and rows == [['2']], (rows, errors)
         _, errors, _, _ = peer.query('SET lemo.query_partitions=7')
         assert not errors, errors
-        for statement in ('DISCARD TEMP', 'DISCARD TEMPORARY', 'DISCARD SEQUENCES'):
-            rows, errors, _, _ = peer.query(statement)
-            assert not rows and not errors, (statement, rows, errors)
+        for statement, expected_tag in (
+            ('DISCARD TEMP', 'DISCARD TEMP'),
+            ('DISCARD TEMPORARY', 'DISCARD TEMP'),
+            ('DISCARD SEQUENCES', 'DISCARD SEQUENCES'),
+        ):
+            tags = []
+            rows, errors, description, _ = peer.query(statement, command_tags=tags)
+            assert not rows and not errors and description is None, (statement, rows, errors, description)
+            assert tags == [expected_tag], (statement, tags)
             rows, errors, _, _ = peer.query('EXECUTE session_lookup')
             assert not errors and rows == [['2']], (statement, rows, errors)
             rows, errors, _, _ = peer.query(setting)
