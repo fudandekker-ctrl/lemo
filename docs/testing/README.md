@@ -1033,7 +1033,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 
 盘点已有断言时，公开类型从[类型用例](../../scripts/pg_native_query_types.py)查起，关系运算从[关系用例](../../scripts/pg_resident_relations.py)查起，窗口函数与帧从[窗口用例](../../scripts/pg_resident_windows.py)查起。受管表和目录行为沿[表操作专项](../../scripts/test_pg_internal.py)和[目录专项](../../scripts/test_pg_resident_catalog.py)核对。登记到具体 SQL 和断言，入口名称只用于定位。
 
-`TABLESAMPLE BERNOULLI` 的[扩展评估](../../scripts/test_pg_resident.py)检查映射关系的描述导出与拒绝路径。[采样接线合同](../reference/planning-kernel.md#samplev27-bernoulli-来源接线lp-bound-96运行未验)所述范围不能当作 SQL 采样结果覆盖。
+`TABLESAMPLE BERNOULLI` 的[扩展评估](../../scripts/test_pg_resident.py)检查映射关系的描述导出与拒绝路径，实际 SQL 包含零比例 SYSTEM 与限定名的满比例 BERNOULLI；采样拒绝均核对 0A000、无结果行、列描述和完成标签。[采样接线合同](../reference/planning-kernel.md#samplev27-bernoulli-来源接线lp-bound-96运行未验)所述范围不能当作 SQL 采样结果覆盖。
 
 显式和隐式 `LATERAL generate_series` 的[扩展评估](../../scripts/test_pg_resident.py)在 `lateral_series_forms` 对照表函数与等价派生表导出的描述，覆盖 `CROSS JOIN`、`LEFT JOIN … ON` 及部分外层引用。同一专项的 `lateral_series` 直接执行 `CROSS JOIN LATERAL generate_series(1,a.id)`，断言返回 `0A000` 和零行；相关参数包含除法的描述请求也检查 `0A000`。逐行生成与左连接补 NULL 仍缺少成功执行用例。
 

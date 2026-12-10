@@ -7454,6 +7454,9 @@ print(json.dumps(result))
                     # SYSTEM still fails before its TSM handler is invoked.
                     ('sample_custom_handler',"SELECT id FROM business.items TABLESAMPLE public.sample_fake (50)"),
                     ('sample_bernoulli_zero',"SELECT id FROM business.items TABLESAMPLE BERNOULLI (0)"),
+                    ('sample_qualified_bernoulli_full',
+                     "SELECT id FROM business.items TABLESAMPLE pg_catalog.bernoulli (100) REPEATABLE (0)"),
+                    ('sample_system_zero', "SELECT id FROM business.items TABLESAMPLE SYSTEM (0)"),
                     ('sample_system_full_seed',"SELECT id FROM business.items TABLESAMPLE SYSTEM (100) REPEATABLE (1+2)"),
                     ('sample_derived',"SELECT id FROM (SELECT id FROM business.items TABLESAMPLE BERNOULLI (50) REPEATABLE (0)) s"),
                     ('sample_materialized_cte',"WITH s AS MATERIALIZED (SELECT id FROM business.items TABLESAMPLE SYSTEM (50)) SELECT id FROM s"),
@@ -7783,9 +7786,12 @@ print(json.dumps(result))
                     query('DROP OWNED BY lemo_lateral_reader; DROP ROLE lemo_lateral_reader')
                 extension_evidence=[]
                 for name,sql in probes:
-                    rows,errors,_,_=client.query(sql)
+                    tags = []
+                    rows, errors, description, _ = client.query(sql, command_tags=tags)
                     assert not rows and errors and errors[0]['C']=='0A000',(name,sql,rows,errors)
-                    if name in ('sample_system_full_seed','sample_materialized_cte','sample_custom_handler'):
+                    if name.startswith('sample_'):
+                        assert description is None and tags == [], (name, description, tags)
+                    if name in ('sample_system_zero','sample_system_full_seed','sample_materialized_cte','sample_custom_handler'):
                         assert 'TABLESAMPLE method is not supported on this external relation' in errors[0]['M'],(name,errors)
                     elif name.startswith('sample_'):
                         assert 'Sample' in errors[0]['M'],(name,errors)
