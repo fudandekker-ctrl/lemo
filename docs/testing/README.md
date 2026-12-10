@@ -391,7 +391,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | LOWER、UPPER、REVERSE 的空串输入 | [基础文本用例](../../scripts/pg_resident_values.py) | 对业务列截取得到的空串逐项断言，三个函数均返回空串 |
 | 文本长度函数的 INTEGER OID | [公开类型专项](../../scripts/pg_native_query_types.py) | LENGTH、CHAR_LENGTH、OCTET_LENGTH 和 BIT_LENGTH 分别核对两个汉字及 NULL 输入，逐条检查结果 OID 为 INTEGER |
 | LENGTH、CHAR_LENGTH、OCTET_LENGTH、BIT_LENGTH | [基础文本用例](../../scripts/pg_resident_values.py) | 四种长度函数均检查空串为零，含组合重音及四字节字符的文本分别断言 5 个码点、13 字节和 104 位 |
-| LENGTH 与 OCTET_LENGTH 的 BYTEA 签名 | [公开类型专项](../../scripts/pg_native_query_types.py) | 两个函数分别检查含零字节的数据、空字节串和 NULL，并逐项核对 INTEGER 返回 OID |
+| LENGTH、OCTET_LENGTH 与 BIT_LENGTH 的 BYTEA 签名 | [公开类型专项](../../scripts/pg_native_query_types.py) | 三个函数分别检查含零字节的数据、空字节串和 NULL，区分字节数和位数，并逐项核对 INTEGER 返回 OID |
 | 存储列上的 BYTEA 长度 | [BYTEA 专项](../../scripts/test_pg_resident.py) | LENGTH 与 OCTET_LENGTH 读取映射表中的空字节串、五字节二进制值、NULL 和三字节文本载荷，检查结果及 INTEGER OID |
 | ASCII、CHR 与四字节 Unicode 字符 | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 用汉字和补充平面字符核对码点与字符，另查空串、NULL 及字符数、字节数和位数 |
 | 文本函数的 NULL 输入、SUBSTRING 拼写及 STRPOS 边界 | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 对严格文本函数逐条检查 NULL，分别校验逗号和 FROM/FOR 截取语法，以及未找到和空搜索串的位置 |

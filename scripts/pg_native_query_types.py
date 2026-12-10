@@ -239,9 +239,11 @@ def run_types(*, client, db, file, literal, query):
             f"SELECT {function}(CASE WHEN id=1 THEN {value} END) FROM business.items WHERE id={key}",
             expected, 23,
         )
-          for function in ("LENGTH", "OCTET_LENGTH")
+          for function, nonempty_length in (("LENGTH", "2"), ("OCTET_LENGTH", "2"), ("BIT_LENGTH", "16"))
           for value, key, expected in (
-              (r"'\x00ff'::BYTEA", 1, "2"), (r"'\x'::BYTEA", 1, "0"), (r"'\x00ff'::BYTEA", 0, None),
+              (r"'\x00ff'::BYTEA", 1, nonempty_length),
+              (r"'\x'::BYTEA", 1, "0"),
+              (r"'\x00ff'::BYTEA", 0, None),
           )),
         ("SELECT label FROM business.items WHERE id=0", None, 25),
         *((f"SELECT (SELECT {projection} FROM business.items WHERE id={key})", value, oid)
