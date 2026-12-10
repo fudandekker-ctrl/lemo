@@ -1183,6 +1183,14 @@ def check_basic_select(query, root):
             )
             for label, suffix, expected in (("single", "", one_row), ("empty", " WHERE FALSE", zero_rows))
         ),
+        ("no_from_empty_group_set", "SELECT COUNT(*),SUM(7) GROUP BY ()", [["1", "7"]]),
+        ("no_from_empty_group_set_filtered", "SELECT COUNT(*),SUM(7) WHERE FALSE GROUP BY ()", [["0", None]]),
+        ("no_from_grouping_sets_all", "SELECT COUNT(*) GROUP BY ALL GROUPING SETS ((),())", [["1"], ["1"]]),
+        ("no_from_grouping_sets_distinct", "SELECT COUNT(*) GROUP BY DISTINCT GROUPING SETS ((),())", [["1"]]),
+        ("no_from_grouping_sets_all_filtered",
+         "SELECT COUNT(*) WHERE FALSE GROUP BY ALL GROUPING SETS ((),())", [["0"], ["0"]]),
+        ("no_from_grouping_sets_distinct_filtered",
+         "SELECT COUNT(*) WHERE FALSE GROUP BY DISTINCT GROUPING SETS ((),())", [["0"]]),
         ("no_from_having_true", "SELECT COUNT(*) HAVING COUNT(*)=1", [["1"]]),
         ("no_from_having_false", "SELECT COUNT(*) HAVING COUNT(*)=0", []),
         ("no_from_having_null", "SELECT SUM(7) WHERE FALSE HAVING SUM(7)>0", []),
