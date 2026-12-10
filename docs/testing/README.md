@@ -808,6 +808,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | BIGINT 与 NUMERIC(38,6) 的精确比较 | [`check_exact_numeric_comparisons`](../../scripts/pg_resident_values.py) | 相邻大整数及仅小数末位不同的两个定点值分别检查小于、等号、NULL 安全不等和 DISTINCT 排序 |
 | !=、ISNULL 与 NOTNULL | [基础查询用例](../../scripts/pg_resident_values.py) | != 对相等、不等和 NULL 分别断言假、真和 NULL；ISNULL 与 NOTNULL 对可空表列检查互补的布尔结果。语义依据 [PostgreSQL 17 比较运算符](https://www.postgresql.org/docs/17/functions-comparison.html) |
 | 14 种公开标量的双空和单空比较 | [`check_typed_null_expressions`](../../scripts/pg_resident_values.py) | 同一类型逐行检查双空、左空、右空和两个相等非空值；核对等号、IS DISTINCT FROM 和 IS NOT DISTINCT FROM 的结果 |
+| 14 种公开标量的不等值比较 | [值语义专项](../../scripts/pg_resident_values.py) | 每种类型交换两个不相等的非空操作数，逐行核对等号为假、IS DISTINCT FROM 为真、IS NOT DISTINCT FROM 为假，并检查三列为 BOOLEAN |
 | COALESCE 与 NULLIF 的 14 种公开标量参数顺序 | [值语义专项](../../scripts/pg_resident_values.py) | 两个不同非空值交换顺序时，两者均返回第一个值；单侧 NULL 时 COALESCE 返回非空值，NULLIF 保留左值；两侧 NULL 均返回 NULL |
 | SELECT DISTINCT 的 14 种公开标量输入 | [值语义专项](../../scripts/pg_resident_values.py) | 每种类型输入两个相同的非空值和两个 NULL，以行袋核对去重结果各保留一行；包含第二个不同非空值时，断言按升序保留两个非空值和一个 NULL |
 | SELECT ALL 的 14 种公开标量输入 | [值语义专项](../../scripts/pg_resident_values.py) | 对同一输入逐类型断言显式 ALL 保留两个相同非空值、另一个非空值和两个 NULL 的完整有序结果 |

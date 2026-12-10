@@ -295,6 +295,19 @@ def check_typed_null_expressions(query, client):
         all_rows = query(all_sql)
         assert all_rows == [[low_value], [low_value], [high_value], [None], [None]], (all_sql, all_rows)
 
+        distinct_sql = (
+            "SELECT a=b,a IS DISTINCT FROM b,a IS NOT DISTINCT FROM b "
+            f"FROM (VALUES (1,{lower},{upper}),(2,{upper},{lower})) AS pairs(id,a,b) ORDER BY id"
+        )
+        rows, errors, description, _ = client.query(distinct_sql)
+        assert not errors and rows == [["f", "t", "f"], ["f", "t", "f"]], (distinct_sql, rows, errors)
+        assert struct.unpack_from("!H", description)[0] == 3, (distinct_sql, description)
+        offset = 2
+        for _ in range(3):
+            end = description.index(b"\0", offset)
+            assert struct.unpack_from("!I", description, end + 7)[0] == 16, (distinct_sql, description)
+            offset = end + 19
+
         count_sql = f"SELECT COUNT(*),COUNT(x),COUNT(DISTINCT x) FROM {source}"
         counts = query(count_sql)
         assert counts == [["5", "3", "2"]], (count_sql, counts)
