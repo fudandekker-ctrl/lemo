@@ -395,6 +395,13 @@ def check_basic_relations(query):
                 ("FULL", [["1", "1", None], ["2", "2", "2"], ["3", None, "3"]]),
             )
         ),
+        (
+            "join_using_alias_star",
+            "SELECT merged.*,a.payload AS left_value,b.payload AS right_value "
+            "FROM (VALUES (1,2,10)) a(x,y,payload) "
+            "JOIN (VALUES (2,1,20)) b(y,x,payload) USING (y,x) AS merged",
+            [["2", "1", "10", "20"]],
+        ),
         ("join_using_alias", "SELECT merged.x FROM (VALUES (1),(2)) a(x) JOIN (VALUES (2),(3)) b(x) USING (x) AS merged", [["2"]]),
         ("join_empty_right", "SELECT a.user_id,b.amount FROM orders a LEFT JOIN orders b ON a.user_id=b.user_id AND b.user_id<0 WHERE a.user_id=1", [["1", None]]),
         ("join_null_safe_key", "SELECT a.user_id,b.user_id AS other_id FROM orders a JOIN orders b ON a.amount IS NOT DISTINCT FROM b.amount WHERE a.user_id=0 AND b.user_id=7", [["0", "7"]]),

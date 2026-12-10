@@ -3117,6 +3117,8 @@ print(json.dumps(result))
                 ('SELECT v.k FROM (SELECT user_id,amount FROM business.orders) AS v(k,k)','42702'),
                 ('SELECT 1 FROM business.orders AS o, business.orders AS o','42712'),
                 ('SELECT v.user_id FROM (SELECT user_id FROM business.orders) AS v(k)','42703'),
+                ('SELECT merged.amount FROM business.orders a '
+                 'JOIN business.orders b USING (user_id) AS merged','42703'),
                 ('SELECT orders.user_id FROM business.orders AS o','42P01'),
                 ('SELECT user_id,COUNT(*) AS result_count FROM business.orders GROUP BY user_id '
                  'HAVING result_count>0','42703'),
