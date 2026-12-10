@@ -1170,6 +1170,22 @@ def check_basic_select(query, root):
         ("constant_exists_empty", "SELECT EXISTS (SELECT 1 WHERE FALSE)", [["f"]]),
         ("constant_not_exists", "SELECT NOT EXISTS (SELECT 1)", [["f"]]),
         ("constant_not_exists_empty", "SELECT NOT EXISTS (SELECT 1 WHERE FALSE)", [["t"]]),
+        *(
+            (f"constant_subquery_{name}_{case}", f"SELECT 1 {operator} ({subquery})", [[expected]])
+            for name, operator, matches, misses, empty in (
+                ("in", "IN", "t", "f", "f"),
+                ("not_in", "NOT IN", "f", "t", "t"),
+                ("any", "= ANY", "t", "f", "f"),
+                ("some", "= SOME", "t", "f", "f"),
+                ("all", "= ALL", "t", "f", "t"),
+            )
+            for case, subquery, expected in (
+                ("match", "SELECT 1", matches),
+                ("miss", "SELECT 2", misses),
+                ("null", "SELECT NULL::INTEGER", None),
+                ("empty", "SELECT 1 WHERE FALSE", empty),
+            )
+        ),
         ("values", "VALUES (1)", [["1"]]),
         ("projection", "SELECT user_id AS id FROM orders WHERE user_id=1", [["1"]]),
         ("empty_result", "SELECT user_id FROM orders WHERE user_id<0", []),
