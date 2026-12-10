@@ -2024,6 +2024,17 @@ def run_values(*, client, db, failed, literal, native_baseline, native_oracle, p
         assert not rows and description is None and not tags, (sql, rows, description, tags)
     assert query("SELECT COUNT(*) FROM orders WHERE user_id<3") == [["3"]]
     check_basic_aggregate_modifiers(query)
+    for expression in (
+        "COUNT(user_id ORDER BY user_id)",
+        "SUM(user_id ORDER BY user_id)",
+        "MIN(user_id ORDER BY user_id)",
+    ):
+        sql = f"SELECT {expression} FROM orders WHERE user_id<3"
+        tags = []
+        rows, errors, description, _ = client.query(sql, command_tags=tags)
+        assert [error["C"] for error in errors] == ["0A000"], (sql, errors)
+        assert not rows and description is None and not tags, (sql, rows, description, tags)
+    assert query("SELECT SUM(user_id) FROM orders WHERE user_id<3") == [["3"]]
     check_statistical_aggregate_modifiers(native_oracle)
     for function, expected in (
         ("STDDEV_SAMP", "1"), ("STDDEV", "1"), ("VAR_SAMP", "1"), ("VARIANCE", "1"),
