@@ -407,6 +407,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | EXTRACT 的 ISO 跨年与小数秒边界 | [`check_basic_temporal_extract`](../../scripts/pg_resident_values.py) | 核对公历年与 ISO 周年不同的两端、纪元前一微秒的 EPOCH，以及午夜前的毫秒与微秒字段 |
 | EXTRACT 的星期编号、闰年与午夜 | [`check_basic_temporal_extract`](../../scripts/pg_resident_values.py) | 星期日的 DOW 和 ISODOW 分别为 0 和 7；对照 1900 年和 2000 年 3 月 1 日的 DOY，检查午夜 TIME 的 EPOCH 为 0 |
 | ROW_NUMBER、RANK、DENSE_RANK、PERCENT_RANK、CUME_DIST、NTILE | [`check_basic_window_ranking`](../../scripts/pg_resident_windows.py)及[原生窗口专项](../../scripts/pg_native_query_windows.py) | 四行数据独立检查并列名次、累计分布、分区重编号和不均匀分桶 |
+| 无 FROM 的六种排名窗口 | [基础窗口用例](../../scripts/pg_resident_windows.py) | 六种函数分别断言隐含单行的排名、分布或桶号；WHERE FALSE 去除隐含行后不产出窗口结果 |
 | 无排序的排名、单行分区与 NTILE 桶数边界 | [`check_basic_window_ranking`](../../scripts/pg_resident_windows.py) | 无排序时两种排名均为 1；单行分区的 PERCENT_RANK 与 CUME_DIST 分别为 0 和 1；桶数为 1 或超过行数时核对实际桶号 |
 | NTILE 的分区与 NULL 参数、NTH_VALUE 的 NULL 位置 | [基础窗口用例](../../scripts/pg_resident_windows.py) | 检查每组从第 1 桶开始，桶数或位置为 NULL 时每行返回 NULL；另检查降序 LEAD 区分行内 NULL 和越界默认值 |
 | LAG、LEAD、FIRST_VALUE、LAST_VALUE、NTH_VALUE | [`check_basic_window_values`](../../scripts/pg_resident_windows.py) | 三行定序输入，包含默认偏移、显式偏移、缺失值默认值、帧内 NULL 与越界位置 |

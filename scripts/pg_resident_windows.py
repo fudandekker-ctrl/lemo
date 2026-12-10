@@ -29,6 +29,17 @@ def check_basic_window_ranking(query):
         actual = query(sql)
         assert len(actual) == 4 and all(len(row) == 1 and row[0] is not None for row in actual), (sql, actual)
         assert [Decimal(row[0]) for row in actual] == expected, (sql, actual, expected)
+    for expression, expected in (
+        ("ROW_NUMBER()", 1), ("RANK()", 1), ("DENSE_RANK()", 1),
+        ("PERCENT_RANK()", 0), ("CUME_DIST()", 1), ("NTILE(2)", 1),
+    ):
+        sql = f"SELECT {expression} OVER ()"
+        actual = query(sql)
+        assert len(actual) == 1 and len(actual[0]) == 1 and actual[0][0] is not None, (sql, actual)
+        assert Decimal(actual[0][0]) == expected, (sql, actual, expected)
+        empty_sql = sql + " WHERE FALSE"
+        assert query(empty_sql) == [], empty_sql
+
     sql = f"SELECT NTILE(NULL::INTEGER) OVER (ORDER BY id) FROM {source} ORDER BY id"
     assert query(sql) == [[None], [None], [None], [None]], sql
 
