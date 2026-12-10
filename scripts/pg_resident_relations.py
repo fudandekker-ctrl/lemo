@@ -548,6 +548,21 @@ def check_basic_relations(query):
         ("subquery_any_null", "SELECT user_id=ANY (SELECT amount FROM orders WHERE user_id=0) FROM orders WHERE user_id=1", [[None]]),
         ("subquery_all_null", "SELECT user_id=ALL (SELECT amount FROM orders WHERE user_id=0) FROM orders WHERE user_id=1", [[None]]),
         ("join_using", "SELECT x FROM (VALUES (1),(2)) a(x) JOIN (VALUES (2),(3)) b(x) USING (x)", [["2"]]),
+        *(
+            (
+                f"join_using_nullable_key_{kind.lower()}",
+                "SELECT x,l,r FROM (VALUES (1,10),(NULL::INTEGER,11)) a(x,l) "
+                f"{kind} JOIN (VALUES (1,20),(NULL::INTEGER,21)) b(x,r) USING (x) "
+                "ORDER BY x NULLS LAST,l NULLS LAST,r",
+                [["1", "10", "20"], *unmatched],
+            )
+            for kind, unmatched in (
+                ("INNER", []),
+                ("LEFT", [[None, "11", None]]),
+                ("RIGHT", [[None, None, "21"]]),
+                ("FULL", [[None, "11", None], [None, None, "21"]]),
+            )
+        ),
         (
             "full_join_using_two_keys",
             "SELECT * FROM (VALUES (1,10,100),(2,20,200)) a(k,tag,l) "
