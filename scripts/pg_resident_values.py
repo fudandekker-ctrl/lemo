@@ -178,6 +178,9 @@ def check_basic_typed_comparisons(query):
     ]
     cases.extend((
         ("active", "TRUE", "business.items WHERE id<3 ORDER BY id", [None, -1, 0]),
+        ("active", "FALSE", "business.items WHERE id<3 ORDER BY id", [None, 0, 1]),
+        ("TRUE", "active", "business.items WHERE id<3 ORDER BY id", [None, 1, 0]),
+        ("FALSE", "active", "business.items WHERE id<3 ORDER BY id", [None, 0, -1]),
         ("label", "'你好!'", "business.items WHERE id<3 ORDER BY id", [None, -1, -1]),
         (
             "CASE amount WHEN 1 THEN ''::TEXT WHEN 2 THEN '你好' WHEN 3 THEN '你好!' END",
