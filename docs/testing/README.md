@@ -383,6 +383,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | TRIM 省略方向或修剪字符 | [基础文本用例](../../scripts/pg_resident_values.py) | 分别核对 FROM、BOTH FROM、LEADING FROM、TRAILING FROM 默认修剪空格，以及只指定修剪字符时从两侧移除 |
 | TRIM 的四种写法与 REPLACE 的删除和无匹配结果 | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 默认 TRIM 去空格，BOTH、LEADING、TRAILING 分别核对两侧、左侧和右侧；REPLACE 检查空替换串与找不到目标时的结果 |
 | LEFT、RIGHT 与 REVERSE 的四字节字符 | [基础文本用例](../../scripts/pg_resident_values.py) | 核对完整字符反转、正负截取长度及 NULL 长度传播 |
+| SUBSTRING(text FOR count) | [基础文本用例](../../scripts/pg_resident_values.py) | 省略 FROM 时从首字符开始，分别核对一个字符、零长度、超出文本长度和 NULL 长度。语法参考 [PostgreSQL REL_17_4 gram.y](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/parser/gram.y#L15724) |
 | SUBSTRING 的 Unicode 起点与长度 | [基础文本用例](../../scripts/pg_resident_values.py) | 对包含四字节字符的文本核对正负起点、零长度和超出剩余字符的长度，逗号与 FROM/FOR 写法均有结果断言 |
 | 修剪、填充和重复函数的可空控制参数 | [基础文本用例](../../scripts/pg_resident_values.py) | 非空文本分别搭配 NULL 修剪字符、NULL 长度、NULL 填充串与 NULL 重复次数，断言相应签名返回 NULL |
 | 文本填充、截断和重复的长度边界 | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 用多字节字符核对负数、零、短于或超过原串的长度，检查多字符填充串循环和 SUBSTRING 起点边界 |
