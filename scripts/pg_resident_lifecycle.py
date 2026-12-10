@@ -1050,8 +1050,15 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     assert len(query('FETCH FORWARD ALL FROM forward_cursor'))==21
     query('SAVEPOINT negative_fetch');failed('FETCH FORWARD -1 FROM forward_cursor','0A000');query('ROLLBACK TO SAVEPOINT negative_fetch')
     query('CLOSE forward_cursor; COMMIT');empty_registry()
-    query('BEGIN READ ONLY')
     cursor_body = 'CURSOR FOR SELECT user_id FROM business.orders WHERE user_id<3 ORDER BY user_id'
+    tags = []
+    rows, errors, description, _ = client.query(
+        f'DECLARE basic_cursor NO SCROLL {cursor_body}', command_tags=tags,
+    )
+    assert [error['C'] for error in errors] == ['25P01'], errors
+    assert not rows and description is None and tags == [], (rows, description, tags)
+    failed('FETCH NEXT FROM basic_cursor', '34000')
+    query('BEGIN READ ONLY')
     query(f'DECLARE basic_cursor {cursor_body}')
     query(f'DECLARE unopened_cursor {cursor_body}')
     assert query('FETCH FORWARD 0 FROM basic_cursor') == []
