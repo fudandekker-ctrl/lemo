@@ -195,6 +195,8 @@ def exercise(binary, metadata, endpoint, store, root, schema, env, service, star
         ('ADD COLUMN forbidden timestamp(3)', '0A000'),
         ('ADD COLUMN forbidden numeric', '0A000'),
         ('ADD COLUMN forbidden numeric(39,2)', '0A000'),
+        ('ADD COLUMN forbidden numeric(2,3)', '0A000'),
+        ('ADD COLUMN forbidden numeric(4,-1)', '0A000'),
         ('ADD COLUMN IF NOT EXISTS extra bigint', '0A000'),
         ('ADD COLUMN IF NOT EXISTS forbidden bigint', '0A000'),
         ('ADD COLUMN forbidden text, ADD COLUMN another text', '0A000'),
