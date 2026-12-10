@@ -587,6 +587,17 @@ def check_basic_text_functions(query, failed):
         ("RPAD(label,5,'é😀')", "你好é😀é"),
         ("LPAD(label,0,'x')", ""),
         ("RPAD(label,-1,'x')", ""),
+        ("LPAD(label,-1,'x')", ""),
+        ("RPAD(label,0,'x')", ""),
+        *(
+            (f"{function}({arguments})", expected)
+            for function in ("LPAD", "RPAD")
+            for arguments, expected in (
+                ("label,2,'😀'", "你好"),
+                ("SUBSTRING(label,1,0),3,'😀é'", "😀é😀"),
+                ("SUBSTRING(label,1,0),2", "  "),
+            )
+        ),
         ("BTRIM(label,NULL::TEXT)", None),
         ("LTRIM(label,NULL::TEXT)", None),
         ("RTRIM(label,NULL::TEXT)", None),
