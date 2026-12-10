@@ -594,6 +594,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | ORDER BY 主键为 NULL 时的次级排序 | [基础关系用例](../../scripts/pg_resident_relations.py) | 分别检查 NULLS FIRST 和 NULLS LAST，断言主键同为 NULL 的两行仍按第二列降序排列 |
 | BOOLEAN 与 BYTEA 的基础排序 | [基础关系用例](../../scripts/pg_resident_relations.py) | 升降序分别核对 FALSE、TRUE 和 NULL 的顺序，以及空字节串、二进制前缀与较长值的顺序 |
 | DATE、TIME、TIMESTAMP、TIMESTAMPTZ 与 UUID 的基础排序 | [基础关系用例](../../scripts/pg_resident_relations.py) | 升降序分别核对默认 NULL 位置及非空顺序，包含闰日、微秒差异、跨纪元时间戳和按实际瞬间排序的不同偏移量 |
+| 六种公开数值类型的基础排序 | [基础关系用例](../../scripts/pg_resident_relations.py) | 各类型检查升降序与默认 NULL 位置，涵盖整数边界值、超过双精度整数精确范围的相邻 BIGINT，以及正负小数 |
 | ORDER BY 的 14 种公开标量键 | [值语义专项](../../scripts/pg_resident_values.py) | 每种类型用两个不同非空值和两个 NULL，逐行核对 ASC 与 DESC 方向及默认 NULL 位置 |
 | ORDER BY 的默认及显式 NULL 位置 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 两个非空值加一个 NULL，分别核对升降序默认位置与 ASC/DESC 搭配 NULLS FIRST/LAST 的完整行序 |
 | 业务列显式 COLLATE 的准入边界 | [前端边界专项](../../scripts/test_pg_resident.py) | 投影表达式和 ORDER BY 键上的显式 COLLATE "C" 分别返回 0A000，随后同一连接可按默认 C 排序规则查询原列 |

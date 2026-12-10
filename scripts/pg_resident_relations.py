@@ -204,6 +204,19 @@ def check_basic_relations(query):
                 [[key] for key in expected],
             )
             for kind, values, ascending in (
+                *(
+                    (kind.lower().replace(" ", "_"),
+                     f"(1,CAST({high} AS {kind})),(2,NULL),(3,CAST({low} AS {kind}))",
+                     ("3", "1", "2"))
+                    for kind, low, high in (
+                        ("SMALLINT", "-32768", "32767"),
+                        ("INTEGER", "-2147483648", "2147483647"),
+                        ("BIGINT", "9007199254740992", "9007199254740993"),
+                        ("NUMERIC(12,2)", "-0.02", "-0.01"),
+                        ("REAL", "-0.5", "0.25"),
+                        ("DOUBLE PRECISION", "-0.5", "-0.25"),
+                    )
+                ),
                 ("boolean", "(1,TRUE),(2,NULL::BOOLEAN),(3,FALSE)", ("3", "1", "2")),
                 ("bytea", r"(1,'\x00ff'::BYTEA),(2,NULL),(3,'\x'),(4,'\x00')", ("3", "4", "1", "2")),
                 ("date", "(1,DATE '2024-03-01'),(2,NULL),(3,DATE '2024-02-29')", ("3", "1", "2")),
