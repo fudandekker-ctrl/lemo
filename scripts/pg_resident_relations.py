@@ -170,6 +170,18 @@ def check_basic_relations(query):
             [["t", "f"], ["f", "t"], ["t", "f"], [None, None]],
         ),
         ("sort_by_ordinal", "SELECT user_id,amount FROM orders WHERE user_id<3 ORDER BY 2 DESC NULLS LAST", [["2", "2"], ["1", "1"], ["0", None]]),
+        (
+            "sort_by_two_ordinals",
+            "SELECT payload AS p,k AS key FROM (VALUES (1,10),(2,10),(3,20),(4,NULL::INTEGER)) v(payload,k) "
+            "ORDER BY 2 ASC NULLS LAST,1 DESC",
+            [["2", "10"], ["1", "10"], ["3", "20"], ["4", None]],
+        ),
+        (
+            "sort_by_two_ordinals_nulls_first",
+            "SELECT payload AS p,k AS key FROM (VALUES (1,10),(2,10),(3,20),(4,NULL::INTEGER)) v(payload,k) "
+            "ORDER BY 2 DESC NULLS FIRST,1 ASC",
+            [["4", None], ["3", "20"], ["1", "10"], ["2", "10"]],
+        ),
         ("sort_by_hidden_key", "SELECT amount FROM orders WHERE user_id<3 ORDER BY user_id DESC", [["2"], ["1"], [None]]),
         ("sort_by_output_name", "SELECT 2-user_id AS user_id,amount FROM orders WHERE user_id<3 ORDER BY user_id", [["0", "2"], ["1", "1"], ["2", None]]),
         ("sort_by_expression", "SELECT user_id FROM orders WHERE user_id<3 ORDER BY 2-user_id", [["2"], ["1"], ["0"]]),
