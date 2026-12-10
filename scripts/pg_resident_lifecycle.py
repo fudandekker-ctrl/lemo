@@ -1099,6 +1099,14 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         assert not errors and actual == expected, (statement, actual, errors)
         assert tags == [f'FETCH {len(expected)}'], (statement, tags)
     query('CLOSE fetch_syntax_cursor')
+    query('SAVEPOINT closed_single_cursor')
+    failed('CLOSE fetch_syntax_cursor', '34000')
+    query('ROLLBACK TO SAVEPOINT closed_single_cursor')
+    query('RELEASE SAVEPOINT closed_single_cursor')
+    query('DECLARE fetch_syntax_cursor NO SCROLL CURSOR FOR '
+          'SELECT user_id FROM business.orders WHERE user_id=2')
+    assert query('FETCH ALL FROM fetch_syntax_cursor') == [['2']]
+    query('CLOSE fetch_syntax_cursor')
     query(
         'DECLARE bounded_fetch_cursor NO SCROLL CURSOR '
         'FOR SELECT user_id FROM business.orders WHERE user_id<3 ORDER BY user_id'
