@@ -392,6 +392,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | POWER / POW 的底数与指数边界 | [`check_basic_binary_numeric_types`](../../scripts/pg_resident_values.py) | NUMERIC 和 DOUBLE PRECISION 两种签名分别检查零、负数及小数指数，负底数的奇偶次幂和两侧 NULL 传播 |
 | ROUND、TRUNC、FLOOR、CEIL / CEILING 的定点与浮点签名 | [`check_basic_rounding`](../../scripts/pg_resident_values.py) | 正负半值区分定点舍入、浮点 ties-to-even、向零截断、向下及向上取整；检查单参数形式、别名，以及零、负数、NULL 和超过输入小数位的精度参数 |
 | EXTRACT 固定字段、DATE 的 date_part 别名 | [`check_basic_temporal_extract`](../../scripts/pg_resident_values.py)与[日期提取专项](../../scripts/test_pg_resident.py) | DATE 与 TIMESTAMP 日历字段、TIME 与 TIMESTAMP 时钟字段逐项比较，三种输入均检查 NULL；DATE 别名另有结果类型与动态字段拒绝断言 |
+| pg_catalog.extract 显式函数调用 | [基础时间提取用例](../../scripts/pg_resident_values.py) | 对 DATE、TIME 和 TIMESTAMP 分别显式调用函数，断言年份和含小数的秒数 |
 | EXTRACT 的 TIMESTAMPTZ 输入边界 | [时间类型专项](../../scripts/test_pg_resident.py) | 对带时区时间戳列提取 EPOCH 返回 0A000，同一会话随后仍可读取原时间戳 |
 | EXTRACT 的 ISO 跨年与小数秒边界 | [`check_basic_temporal_extract`](../../scripts/pg_resident_values.py) | 核对公历年与 ISO 周年不同的两端、纪元前一微秒的 EPOCH，以及午夜前的毫秒与微秒字段 |
 | EXTRACT 的星期编号、闰年与午夜 | [`check_basic_temporal_extract`](../../scripts/pg_resident_values.py) | 星期日的 DOW 和 ISODOW 分别为 0 和 7；对照 1900 年和 2000 年 3 月 1 日的 DOY，检查午夜 TIME 的 EPOCH 为 0 |

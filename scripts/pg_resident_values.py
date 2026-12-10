@@ -993,6 +993,17 @@ def check_basic_temporal_extract(query):
     ):
         check(field, timestamp, expected, "FROM orders WHERE user_id=1")
 
+    for field, literal, expected in (
+        ("year", "DATE '2024-02-29'", "2024"),
+        ("second", "TIME '01:02:03.125'", "3.125"),
+        ("second", "TIMESTAMP '2024-02-29 01:02:03.125'", "3.125"),
+    ):
+        expression = f"CASE WHEN amount IS NOT NULL THEN {literal} END"
+        sql = f"SELECT pg_catalog.extract('{field}', {expression}) FROM orders WHERE user_id=1"
+        actual = query(sql)
+        assert len(actual) == 1 and len(actual[0]) == 1 and actual[0][0] is not None, (sql, actual)
+        assert Decimal(actual[0][0]) == Decimal(expected), (sql, actual, expected)
+
     for value in ("DATE '2024-02-29'", "TIME '12:00:00'", "TIMESTAMP '2024-02-29 12:00:00'"):
         field = "YEAR" if value.startswith("DATE") else "SECOND"
         sql = (f"SELECT EXTRACT({field} FROM CASE WHEN amount IS NOT NULL THEN {value} END) AS result "
