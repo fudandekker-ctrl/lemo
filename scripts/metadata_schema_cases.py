@@ -390,7 +390,17 @@ def exercise(binary, metadata, endpoint, store, root, schema, env, service, star
     oracle_rows = StaticTable.from_metadata(head()).scan().to_arrow().to_pylist()
     added_columns = ('flag', 'day_value', 'exact_value', 'int_value', 'text_value')
     projection = ','.join(added_columns)
-    sql_rows = query(f'SELECT {projection} FROM business.schema_orders')
+    sql_rows, errors, description, _ = client.query(f'SELECT {projection} FROM business.schema_orders')
+    assert not errors and description, errors
+    assert struct.unpack_from('!H', description)[0] == len(added_columns), description
+    offset = 2
+    for name, oid in zip(added_columns, (16, 1082, 1700, 23, 25)):
+        end = description.index(b'\0', offset)
+        assert description[offset:end].decode() == name, (name, description)
+        assert struct.unpack_from('!I', description, end + 7)[0] == oid, (name, description)
+        if oid == 1700:
+            assert struct.unpack_from('!i', description, end + 13)[0] == (38 << 16) + 6 + 4, description
+        offset = end + 19
     sql_values = Counter(
         (flag, day_value, None if exact_value is None else Decimal(exact_value), int_value, text_value)
         for flag, day_value, exact_value, int_value, text_value in sql_rows
