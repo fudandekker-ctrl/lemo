@@ -517,6 +517,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | INNER、CROSS、LEFT、RIGHT、FULL JOIN 的空输入 | [`check_empty_joins`](../../scripts/pg_resident_relations.py) | 分别检查左空、右空和双空；外连接在保留侧有行时返回一行，并在另一侧补 NULL |
 | SELECT *、DISTINCT ON、FETCH WITH TIES | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 展开列顺序、按排序选取去重代表行、NULL 并列组全部返回及 OFFSET 消耗的行数 |
 | 多列 DISTINCT ON | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 两个键共同确定分组，覆盖仅一列键相同及含 NULL 的重复键，按降序选取每组代表行 |
+| 无 FROM 的 SELECT ALL、DISTINCT 与 DISTINCT ON | [基础查询用例](../../scripts/pg_resident_values.py) | 分别检查隐含单行与 WHERE FALSE 的零行结果；两种去重写法另查单个 NULL 不会被丢弃 |
 | SELECT ALL 与 SELECT DISTINCT | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 同一输入包含重复整数和重复 NULL，逐项核对保留和去重后的有序结果 |
 | FETCH WITH TIES 的分页边界 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 对固定的四行输入检查零行、无并列、边界命中并列组、取数超过总行数及偏移到末尾 |
 | FETCH WITH TIES 的参数重绑 | [`native-with-ties`](../../scripts/test_pg_resident.py) | 通用与自定义计划均检查单侧或双侧 NULL、OFFSET 跳过部分或整个并列组、末尾 NULL 键、越过末尾及负参数报错后重绑 |
