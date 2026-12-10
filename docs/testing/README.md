@@ -800,6 +800,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | NOT、AND、OR 的优先级与括号 | [`check_basic_boolean_logic`](../../scripts/pg_resident_values.py) | 逐行检查 NOT 优先于 AND、AND 优先于 OR，以及括号变化对真、假和 NULL 结果的影响 |
 | IS [NOT] TRUE、IS [NOT] FALSE、IS [NOT] UNKNOWN | [`check_basic_boolean_logic`](../../scripts/pg_resident_values.py)与 [`boolean-tests` 专项](../../scripts/test_pg_resident.py) | 六种谓词各自在 TRUE、FALSE、NULL 输入上的结果均为确定的布尔值；专项另查类型与绑定参数 |
 | 六种数值类型、BOOLEAN、文本、DATE、TIME、TIMESTAMP、TIMESTAMPTZ、UUID、BYTEA 的比较 | [`check_basic_typed_comparisons`](../../scripts/pg_resident_values.py) | 36 种有序数值类型对检查小于、等于、大于与 NULL；其他类型包含不同时区偏移表示同一瞬间、微秒及二进制前缀排序 |
+| 不等号 <> 与 != | [值语义专项](../../scripts/pg_resident_values.py) | 在公开标量和混合数值类型对的对照中同时核对两种写法；相等时为假、不等时为真，普通比较传播 NULL |
 | DATE 在闰日前后的八种比较 | [基础值用例](../../scripts/pg_resident_values.py) | 对 2 月 29 日分别比较 NULL、前一天、当天和后一天，断言六种普通比较与两种 NULL 安全比较的结果 |
 | TEXT 的空串与前缀比较 | [基础值用例](../../scripts/pg_resident_values.py) | 八种比较逐行核对 NULL、空串、相同 Unicode 文本和带后缀的文本 |
 | BOOLEAN 的双向比较 | [基础值用例](../../scripts/pg_resident_values.py) | TRUE 和 FALSE 分别置于业务列左右，八种比较逐行检查真假排序、真值相等及 NULL 传播 |

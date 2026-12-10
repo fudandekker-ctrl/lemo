@@ -212,12 +212,12 @@ def check_basic_typed_comparisons(query):
     ):
         left = f"CASE amount WHEN 1 THEN {lower} WHEN 2 THEN {equal} WHEN 3 THEN {upper} END"
         cases.append((left, right or equal, "orders WHERE user_id<4 ORDER BY user_id", [None, -1, 0, 1]))
-    operators = ("=", "<>", "<", "<=", ">", ">=", "IS DISTINCT FROM", "IS NOT DISTINCT FROM")
+    operators = ("=", "<>", "!=", "<", "<=", ">", ">=", "IS DISTINCT FROM", "IS NOT DISTINCT FROM")
     expected_by_ordering = {
-        None: [None, None, None, None, None, None, "t", "f"],
-        -1: ["f", "t", "t", "t", "f", "f", "t", "f"],
-        0: ["t", "f", "f", "t", "f", "t", "f", "t"],
-        1: ["f", "t", "f", "f", "t", "t", "t", "f"],
+        None: [None, None, None, None, None, None, None, "t", "f"],
+        -1: ["f", "t", "t", "t", "t", "f", "f", "t", "f"],
+        0: ["t", "f", "f", "f", "t", "f", "t", "f", "t"],
+        1: ["f", "t", "t", "f", "f", "t", "t", "t", "f"],
     }
     for left, right, source, ordering in cases:
         columns = ", ".join(f"{left} {operator} {right} AS c{index}"
