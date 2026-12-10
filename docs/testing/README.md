@@ -708,6 +708,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | SHOW lemo.session_last_write_operation | [内部表 PG 集成用例](../../scripts/test_pg_internal.py) | 初始为空，EXPLAIN 与只绑定和描述写入 Portal 后仍为空；写入后记录操作 ID，读取保留该值，下一次写入产生新 ID |
 | 写入回执查询 | [Iceberg PG 集成用例](../../scripts/test_pg_iceberg.py) | NULL 返回 NULL，格式错误返回 22023，未登记 ID 返回 unknown；已有断言检查 ready、committed 和不同角色的查询结果 |
 | `lemo_compile(text)` 与 `lemo_execution_stats()` | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 单条业务 SELECT 返回原生计划，NULL 返回 NULL；空输入、非业务 SELECT、多语句和非 SELECT 返回 0A000，语法错误及未知列保留各自的 SQLSTATE；统计函数返回当前连接的 backend_pid |
+| 显式 ON TABLE 的重新授予与撤销 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 同一低权限连接在 GRANT SELECT ON TABLE 后恢复业务读取，执行 REVOKE SELECT ON TABLE 后再次返回 42501 |
 | 表 SELECT 权限、GRANT、REVOKE | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 同一低权限连接在授予前和撤销后得到 42501，获授权时查询并检查结果 |
 | GRANT 与 REVOKE USAGE ON SCHEMA | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 保留表 SELECT 授权时撤销 schema USAGE，同一低权限连接的限定名查询返回 42501；重新授予 USAGE 后恢复读取 |
 | SET LOCAL ROLE | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 授权时局部角色可读业务表，撤权后返回 42501；提交与回滚分别检查当前角色恢复，原角色仍可读表 |

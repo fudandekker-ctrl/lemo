@@ -767,6 +767,21 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             assert pq.PQcmdStatus(result) == b''
         finally:
             pq.PQclear(result)
+        query('GRANT SELECT ON TABLE business.orders TO lemo_reader')
+        try:
+            result = pq.PQexec(reader, count_orders.encode())
+            try:
+                assert pq.PQresultStatus(result) == 2 and pq.PQgetvalue(result, 0, 0) == b'1000'
+            finally:
+                pq.PQclear(result)
+        finally:
+            query('REVOKE SELECT ON TABLE business.orders FROM lemo_reader')
+        result = pq.PQexec(reader, count_orders.encode())
+        try:
+            assert pq.PQresultStatus(result) == 7
+            assert pq.PQresultErrorField(result, ord('C')) == b'42501'
+        finally:
+            pq.PQclear(result)
         query('GRANT SELECT (user_id) ON business.orders TO lemo_reader')
         allowed_sql = b'SELECT user_id FROM business.orders WHERE user_id=1'
         result = pq.PQexec(reader, allowed_sql)
