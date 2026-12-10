@@ -933,6 +933,15 @@ def check_basic_relations(query):
             [],
         ),
         ("group_by_alias", "SELECT x%2 AS k,COUNT(*) FROM (VALUES (1),(1),(3),(2)) v(x) GROUP BY k ORDER BY k", [["0", "1"], ["1", "3"]]),
+        *(
+            (
+                f"group_by_ordinary_{name}",
+                "SELECT k,COUNT(*) FROM (VALUES (1),(1),(2),(NULL::INTEGER),(NULL)) AS v(k) "
+                f"GROUP BY {modifier}k ORDER BY k NULLS LAST",
+                [["1", "2"], ["2", "1"], [None, "2"]],
+            )
+            for name, modifier in (("default", ""), ("all", "ALL "), ("distinct", "DISTINCT "))
+        ),
         (
             "group_by_quoted_output_alias",
             'SELECT x%2 AS "Group Key",COUNT(*) FROM (VALUES (1),(3),(2),(NULL::INTEGER)) v(x) '

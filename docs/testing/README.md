@@ -912,6 +912,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 无 FROM 的空分组集 | [基础查询用例](../../scripts/pg_resident_values.py) | GROUP BY () 检查隐含单行与零行输入的 COUNT 和 SUM；重复空分组集分别检查 ALL 保留两行、DISTINCT 只保留一行 |
 | GROUP BY、HAVING、GROUPING SETS、ROLLUP、CUBE、GROUPING | [基础关系用例](../../scripts/pg_resident_relations.py)与[分组扩展专项](../../scripts/pg_native_query_grouping_sets.py) | 分组结果、HAVING 过滤、重复分组集、空输入总计、分组位图及合成 NULL |
 | GROUP BY ALL 与 GROUP BY DISTINCT | [`check_basic_grouping_sets`](../../scripts/pg_resident_relations.py) | 对同一输入分别断言显式 ALL 保留重复分组集，DISTINCT 合并重复分组集；GROUPING 位图仍区分原始 NULL 和总计行；零行输入时，重复空分组集按默认、ALL 和 DISTINCT 分别返回两条、两条和一条总计，COUNT 为零且 SUM 为 NULL |
+| 普通单键 GROUP BY ALL 与 GROUP BY DISTINCT | [基础关系用例](../../scripts/pg_resident_relations.py) | 默认、ALL 与 DISTINCT 三种写法都保留组内重复行，重复的普通键和 NULL 键分别计为两行 |
 | GROUP BY 和 HAVING 的聚合绑定错误 | [前端边界专项](../../scripts/test_pg_resident.py) | 直接嵌套聚合、用聚合作分组键、HAVING 引用未分组列均返回 42803；GROUP BY 列序号越界返回 42P10；同一连接随后可查询业务表 |
 | GROUP BY 的输出别名、列序号、表达式与同名来源列 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 对照分组和计数；同名时 GROUP BY 绑定来源列，ORDER BY 绑定输出表达式 |
 | GROUP BY 的带引号输出别名与限定来源列 | [基础关系用例](../../scripts/pg_resident_relations.py) | 含空格的输出别名用于分组并保留 NULL 组；表别名限定的同名来源列独立分组，核对每组计数 |
