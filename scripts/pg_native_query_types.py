@@ -152,6 +152,22 @@ def run_types(*, client, db, file, literal, query):
         assert description[2:end] == b"k", (sql, description)
         assert struct.unpack_from("!I", description, end + 7)[0] == 23, (sql, description)
 
+    for projection in ("*", "v.*"):
+        for predicate, expected in (("id<0", []), ("id=1", [["1", "你好"]])):
+            sql = (
+                f"SELECT {projection} FROM (SELECT id,label FROM business.items "
+                f"WHERE {predicate}) AS v(item_key)"
+            )
+            rows, errors, description, _ = client.query(sql)
+            assert not errors and rows == expected and description, (sql, rows, errors)
+            assert struct.unpack_from("!H", description)[0] == 2, (sql, description)
+            offset = 2
+            for name, oid in ((b"item_key", 23), (b"label", 25)):
+                end = description.index(b"\0", offset)
+                assert description[offset:end] == name, (sql, description)
+                assert struct.unpack_from("!I", description, end + 7)[0] == oid, (sql, description)
+                offset = end + 19
+
     initial_zone = query("SHOW TimeZone")[0][0]
     query("SET TIME ZONE 'UTC'")
     for target, oid in (
