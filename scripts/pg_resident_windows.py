@@ -7,27 +7,33 @@ from math import isclose
 import struct
 ROOT = Path(__file__).resolve().parents[1]
 
-def check_basic_window_ranking(query):
+def check_basic_window_ranking(query, client):
     source = "(VALUES (1,10),(2,10),(3,10),(4,20)) AS v(id,k)"
-    for expression, expected in (
-        ("ROW_NUMBER() OVER (ORDER BY id)", [1, 2, 3, 4]),
-        ("ROW_NUMBER() OVER (PARTITION BY k ORDER BY id)", [1, 2, 3, 1]),
-        ("RANK() OVER (ORDER BY k)", [1, 1, 1, 4]),
-        ("DENSE_RANK() OVER (ORDER BY k)", [1, 1, 1, 2]),
-        ("PERCENT_RANK() OVER (ORDER BY k)", [0, 0, 0, 1]),
-        ("PERCENT_RANK() OVER (PARTITION BY k ORDER BY id)", [0, Decimal("0.5"), 1, 0]),
-        ("CUME_DIST() OVER (ORDER BY k)", [Decimal("0.75"), Decimal("0.75"), Decimal("0.75"), 1]),
-        ("CUME_DIST() OVER (PARTITION BY k ORDER BY k)", [1, 1, 1, 1]),
-        ("RANK() OVER ()", [1, 1, 1, 1]),
-        ("DENSE_RANK() OVER ()", [1, 1, 1, 1]),
-        ("NTILE(1) OVER (ORDER BY id)", [1, 1, 1, 1]),
-        ("NTILE(3) OVER (ORDER BY id)", [1, 1, 2, 3]),
-        ("NTILE(8) OVER (ORDER BY id)", [1, 2, 3, 4]),
-        ("NTILE(2) OVER (PARTITION BY k ORDER BY id)", [1, 1, 2, 1]),
+    for expression, expected, oid in (
+        ("ROW_NUMBER() OVER (ORDER BY id)", [1, 2, 3, 4], 20),
+        ("ROW_NUMBER() OVER (PARTITION BY k ORDER BY id)", [1, 2, 3, 1], 20),
+        ("RANK() OVER (ORDER BY k)", [1, 1, 1, 4], 20),
+        ("DENSE_RANK() OVER (ORDER BY k)", [1, 1, 1, 2], 20),
+        ("PERCENT_RANK() OVER (ORDER BY k)", [0, 0, 0, 1], 701),
+        ("PERCENT_RANK() OVER (PARTITION BY k ORDER BY id)", [0, Decimal("0.5"), 1, 0], 701),
+        ("CUME_DIST() OVER (ORDER BY k)", [Decimal("0.75"), Decimal("0.75"), Decimal("0.75"), 1], 701),
+        ("CUME_DIST() OVER (PARTITION BY k ORDER BY k)", [1, 1, 1, 1], 701),
+        ("RANK() OVER ()", [1, 1, 1, 1], 20),
+        ("DENSE_RANK() OVER ()", [1, 1, 1, 1], 20),
+        ("NTILE(1) OVER (ORDER BY id)", [1, 1, 1, 1], 23),
+        ("NTILE(3) OVER (ORDER BY id)", [1, 1, 2, 3], 23),
+        ("NTILE(8) OVER (ORDER BY id)", [1, 2, 3, 4], 23),
+        ("NTILE(2) OVER (PARTITION BY k ORDER BY id)", [1, 1, 2, 1], 23),
     ):
         sql = f"SELECT {expression} AS result FROM {source} ORDER BY id"
-        actual = query(sql)
-        assert len(actual) == 4 and all(len(row) == 1 and row[0] is not None for row in actual), (sql, actual)
+        tags = []
+        actual, errors, description, _ = client.query(sql, command_tags=tags)
+        assert not errors and len(actual) == 4, (sql, actual, errors)
+        assert all(len(row) == 1 and row[0] is not None for row in actual), (sql, actual)
+        assert tags == ["SELECT 4"], (sql, tags)
+        assert struct.unpack_from("!H", description)[0] == 1, (sql, description)
+        end = description.index(b"\0", 2)
+        assert struct.unpack_from("!I", description, end + 7)[0] == oid, (sql, description)
         assert [Decimal(row[0]) for row in actual] == expected, (sql, actual, expected)
     for expression, expected in (
         ("ROW_NUMBER()", 1), ("RANK()", 1), ("DENSE_RANK()", 1),
@@ -504,7 +510,7 @@ def check_basic_bound_window_frames(query):
 
 def run_windows(*, case, client, db, failed, literal, pin, query, root, typed):
     if case == "resident-windows":
-        check_basic_window_ranking(query)
+        check_basic_window_ranking(query, client)
         check_basic_window_values(query, failed)
         check_basic_window_aggregates(query)
         check_basic_window_frames(query, failed)
