@@ -801,6 +801,15 @@ def check_unordered_relations(query):
     assert bag in (Counter({("1", "10"): 1, ("2", "20"): 1}),
                    Counter({("1", "11"): 1, ("2", "20"): 1})), (distinct, actual)
 
+    nullable_source = " FROM (VALUES (1,10),(1,11),(NULL::INTEGER,20),(NULL,21)) AS v(k,payload)"
+    sql = "SELECT DISTINCT ON (k) k,payload" + nullable_source
+    actual = query(sql)
+    assert Counter(row[0] for row in actual) == Counter({"1": 1, None: 1}), (sql, actual)
+    allowed = {("1", "10"), ("1", "11"), (None, "20"), (None, "21")}
+    assert set(map(tuple, actual)) <= allowed, (sql, actual)
+    empty_sql = sql + " WHERE FALSE"
+    assert query(empty_sql) == [], empty_sql
+
     source_rows = Counter({("1", "10"): 1, ("1", "11"): 1, ("2", "20"): 1})
     for clause, count in (("LIMIT 1", 1), ("OFFSET 1", 2), ("LIMIT 1 OFFSET 1", 1)):
         sql = "SELECT k,payload" + source + " " + clause
