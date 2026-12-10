@@ -578,6 +578,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 多列 GROUP BY | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 核对两个键共同确定分组，覆盖普通重复键、单列为 NULL 和两列均为 NULL，逐组断言行数 |
 | HAVING 的三值条件 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 比较聚合结果时分别构造真、假与 NULL；对条件及其 NOT 形式断言保留的分组，NULL 组均被过滤 |
 | 无 FROM 的 COUNT(expr) 与 COUNT(DISTINCT expr) | [基础值用例](../../scripts/pg_resident_values.py) | 两种形式分别验证普通常量计为 1，显式类型的 NULL 计为 0 |
+| 无 FROM 的 HAVING | [基础值用例](../../scripts/pg_resident_values.py) | 隐含分组上的条件为真时返回一行，为假或 NULL 时返回零行 |
 | 无 FROM 的 SELECT 聚合 | [基础值用例](../../scripts/pg_resident_values.py) | COUNT(*) 和 SUM 分别核对隐含的单行输入与 WHERE FALSE 产生的零行输入，空输入分别返回 0 和 NULL |
 | 无 FROM 的 SELECT 分页 | [基础值用例](../../scripts/pg_resident_values.py) | LIMIT 0、OFFSET 0、OFFSET 1 和 FETCH FIRST ROW ONLY 分别检查常量投影的一行或零行结果 |
 | 无 FROM 的 SELECT WHERE | [基础值用例](../../scripts/pg_resident_values.py) | 同一个常量投影分别使用 TRUE、FALSE、NULL 筛选，断言一行或零行，并写入基础查询记录 |
