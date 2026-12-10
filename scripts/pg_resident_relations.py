@@ -285,6 +285,13 @@ def check_basic_relations(query):
             [["0", None], ["1", "1"], ["2", None]],
         ),
         (
+            "correlated_scalar_count_distinct",
+            "SELECT a.k,(SELECT COUNT(DISTINCT b.v) "
+            "FROM (VALUES (1,10),(1,10),(1,20),(1,NULL),(2,NULL)) b(k,v) WHERE b.k=a.k) "
+            "FROM (VALUES (1),(2),(3)) a(k) ORDER BY a.k",
+            [["1", "2"], ["2", "0"], ["3", "0"]],
+        ),
+        (
             "correlated_scalar_no_match",
             "SELECT o.user_id,(SELECT i.amount FROM orders i WHERE i.user_id=o.user_id AND i.user_id<2) "
             "FROM orders o WHERE o.user_id<3 ORDER BY o.user_id",

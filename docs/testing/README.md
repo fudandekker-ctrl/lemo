@@ -556,6 +556,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 相关标量子查询中的 SUM | [基础关系用例](../../scripts/pg_resident_relations.py) | 逐行核对普通值、全 NULL 和无匹配输入，无匹配时保留外层行并返回 NULL |
 | 相关标量子查询中的 AVG | [基础关系用例](../../scripts/pg_resident_relations.py) | DOUBLE PRECISION 输入分别检查单个普通值、全 NULL 和无匹配时的平均值，同时核对外层行 |
 | 相关标量子查询中的 MIN 与 MAX | [基础关系用例](../../scripts/pg_resident_relations.py) | 两种函数分别检查普通值、全 NULL 与无匹配输入，断言各外层行依然保留 |
+| 相关标量子查询中的 COUNT DISTINCT | [基础关系用例](../../scripts/pg_resident_relations.py) | 每个关联键独立统计非 NULL 去重值，全 NULL 与无匹配均返回零 |
 | 相关标量子查询中的 COUNT | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | COUNT(*) 与 COUNT(expr) 分别检查普通值、NULL 和无匹配输入；无匹配时均返回零并保留外层行 |
 | 标量子查询的结果类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | 14 种公开 PG 标量类型分别核对单行值、单行 NULL 和零行产生的 NULL，逐条检查返回 OID；TIMESTAMPTZ 固定按 UTC 检查微秒与跨日转换 |
 | 标量子查询结果显式转换为 NUMERIC(p,s) | [公开类型专项](../../scripts/pg_native_query_types.py) | 普通值和零行结果分别核对定点文本或 NULL，并检查 NUMERIC OID 与声明精度、小数位 |
