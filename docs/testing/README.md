@@ -647,6 +647,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 空集上的量化与成员子查询 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 六种比较分别检查 ANY、SOME 返回 false，ALL 返回 true；IN 返回 false，NOT IN 返回 true；左值分别为 NULL 和普通值 |
 | 查询块的名称作用域 | [`check_basic_relations`](../../scripts/pg_resident_relations.py)与[作用域专项](../../scripts/pg_native_query_scopes.py) | 嵌套同名 CTE 与同名表别名分别绑定最近的定义；显式外层投影按每个外层行取值 |
 | 派生表别名与来源表别名 | [基础关系用例](../../scripts/pg_resident_relations.py)与 [`network-frontend-boundaries`](../../scripts/test_pg_resident.py) | 检查无表别名、全部或部分列改名后的投影；继续使用旧列名或被别名遮蔽的原表名分别返回 42703、42P01 |
+| 未引用的非空 CTE | [基础关系用例](../../scripts/pg_resident_relations.py) | 默认、MATERIALIZED、NOT MATERIALIZED 三种声明均使用本可返回三行的定义，逐项断言主查询仍只返回自己的单行 |
 | CTE 的显式列名和定义引用 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 核对全部或部分列改名、后续定义引用前一项，以及未引用的空 CTE 对主查询的结果 |
 | WITH RECURSIVE 的无环定义 | [基础关系用例](../../scripts/pg_resident_relations.py)与[作用域专项](../../scripts/pg_native_query_scopes.py) | 检查无自引用的普通与前向引用查询结果，专项另核对导出描述；存在自引用的描述及执行限制参见[能力矩阵](../development/capabilities.md) |
 | CTE 的名称与列名绑定错误 | [`network-frontend-boundaries`](../../scripts/test_pg_resident.py) | 重名定义返回 42712，非递归前向引用返回 42P01，列别名超出列数返回 42P10，引用已被替换的旧列名返回 42703 |

@@ -306,6 +306,17 @@ def check_basic_relations(query):
         ("cte_unused",
          "WITH unused AS (SELECT user_id FROM orders WHERE user_id<0) SELECT user_id FROM orders WHERE user_id=1",
          [["1"]]),
+        *(
+            (
+                f"cte_unused_{label}",
+                f"WITH unused(k) AS {modifier}(SELECT user_id FROM orders WHERE user_id<3) "
+                "SELECT user_id FROM orders WHERE user_id=1",
+                [["1"]],
+            )
+            for label, modifier in (
+                ("default", ""), ("materialized", "MATERIALIZED "), ("inline", "NOT MATERIALIZED "),
+            )
+        ),
         ("recursive_keyword_without_self_reference",
          "WITH RECURSIVE v(k) AS (SELECT user_id FROM orders WHERE user_id<2) SELECT k FROM v ORDER BY k",
          [["0"], ["1"]]),
