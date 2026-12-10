@@ -838,6 +838,21 @@ def check_basic_aggregate_modifiers(query):
         assert actual == expected, (sql, actual, expected)
 
 
+    boolean_groups = (
+        "(VALUES (1,TRUE),(1,TRUE),(1,FALSE),(1,NULL),"
+        "(2,TRUE),(2,NULL),(3,FALSE),(3,NULL),(4,NULL)) AS v(k,x)"
+    )
+    for function, expected in (
+        ("BOOL_AND", ["f", "t", "f", None]),
+        ("BOOL_OR", ["t", "t", "f", None]),
+        ("EVERY", ["f", "t", "f", None]),
+    ):
+        for modifier in ("ALL", "DISTINCT"):
+            sql = f"SELECT {function}({modifier} x) FROM {boolean_groups} GROUP BY k ORDER BY k"
+            actual = query(sql)
+            assert actual == [[value] for value in expected], (sql, actual, expected)
+
+
 def check_statistical_aggregate_modifiers(native_oracle):
     source = " FROM (VALUES (1,2),(1,2),(3,4),(4,NULL),(NULL,5)) AS v(x,y)"
     functions = [
