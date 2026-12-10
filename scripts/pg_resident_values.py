@@ -1466,8 +1466,13 @@ def check_basic_non_numeric_aggregates(query, client):
             ("BOOL_AND", conjunction), ("BOOL_OR", disjunction), ("EVERY", conjunction),
         ):
             sql = f"SELECT {function}(x) FROM {source}"
-            actual = query(sql)
-            assert actual == [[expected]], (sql, actual, expected)
+            tags = []
+            rows, errors, description, _ = client.query(sql, command_tags=tags)
+            assert not errors and rows == [[expected]], (sql, rows, errors, expected)
+            assert tags == ["SELECT 1"], (sql, tags)
+            assert struct.unpack_from("!H", description)[0] == 1, (sql, description)
+            field = description.index(b"\0", 2) + 1
+            assert struct.unpack_from("!I", description, field + 6)[0] == 16, (sql, description)
 
     source = "(VALUES (TRUE,TRUE),(TRUE,TRUE),(FALSE,FALSE),(NULL::BOOLEAN,TRUE)) AS v(x,keep)"
     for function, mixed in (("BOOL_AND", "f"), ("BOOL_OR", "t"), ("EVERY", "f")):
