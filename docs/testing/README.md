@@ -377,6 +377,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 无 FROM 的 AVG、MIN、MAX 与 COUNT FILTER | [基础查询用例](../../scripts/pg_resident_values.py) | AVG、MIN、MAX 分别检查隐含单行与 WHERE FALSE 后返回 NULL；COUNT FILTER 对真、假与 NULL 分别断言 1、0、0 |
 | 全局聚合的空输入与全 NULL 参数 | [`check_basic_aggregates`](../../scripts/pg_resident_values.py) | 对每个已登记的聚合断言单行输出，区分 COUNT(*)、按值计数和返回 NULL 的聚合 |
 | LOWER 与 UPPER 的大小写转换 | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 对包含汉字与 ASCII 字母的文本逐项核对转换结果；输入为 NULL 时两个函数均返回 NULL |
+| 文本长度函数的 INTEGER OID | [公开类型专项](../../scripts/pg_native_query_types.py) | LENGTH、CHAR_LENGTH、OCTET_LENGTH 和 BIT_LENGTH 分别核对两个汉字及 NULL 输入，逐条检查结果 OID 为 INTEGER |
 | LENGTH、CHAR_LENGTH、OCTET_LENGTH、BIT_LENGTH | [基础文本用例](../../scripts/pg_resident_values.py) | 四种长度函数均检查空串为零，含组合重音及四字节字符的文本分别断言 5 个码点、13 字节和 104 位 |
 | ASCII、CHR 与四字节 Unicode 字符 | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 用汉字和补充平面字符核对码点与字符，另查空串、NULL 及字符数、字节数和位数 |
 | 文本函数的 NULL 输入、SUBSTRING 拼写及 STRPOS 边界 | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 对严格文本函数逐条检查 NULL，分别校验逗号和 FROM/FOR 截取语法，以及未找到和空搜索串的位置 |

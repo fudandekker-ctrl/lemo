@@ -218,6 +218,11 @@ def run_types(*, client, db, file, literal, query):
         ("SELECT CAST(user_id AS SMALLINT) FROM business.orders WHERE user_id=1", "1", 21),
         ("SELECT user_id=1 FROM business.orders WHERE user_id=1", "t", 16),
         ("SELECT label FROM business.items WHERE id=1", "你好", 25),
+        *((f"SELECT {function}(label) FROM business.items WHERE id={key}", expected, 23)
+          for function, length in (
+              ("LENGTH", "2"), ("CHAR_LENGTH", "2"), ("OCTET_LENGTH", "6"), ("BIT_LENGTH", "48"),
+          )
+          for key, expected in ((1, length), (0, None))),
         ("SELECT label FROM business.items WHERE id=0", None, 25),
         *((f"SELECT (SELECT {projection} FROM business.items WHERE id={key})", value, oid)
           for expression, expected, oid in (
