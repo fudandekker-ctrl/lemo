@@ -2446,6 +2446,8 @@ def main():
                 'DELETE FROM business.orders WHERE user_id=1 RETURNING user_id',
                 'DELETE FROM business.orders WHERE user_id IS NULL',
                 'DELETE FROM business.orders WHERE 1::BIGINT=user_id',
+                'TRUNCATE business.orders',
+                'TRUNCATE TABLE ONLY business.orders RESTART IDENTITY RESTRICT',
                 'UPDATE business.orders SET amount=0.00',
                 'UPDATE business.orders SET amount=0.00 WHERE user_id=1 RETURNING user_id',
                 'UPDATE business.orders SET amount=0.00 WHERE user_id IS NULL',
