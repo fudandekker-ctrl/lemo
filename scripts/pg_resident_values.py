@@ -360,6 +360,20 @@ def check_typed_extrema(query):
             assert actual == [["t"]] * 4, (sql, actual)
 
 
+    for kind, value in (
+        ("TIME", "TIME '12:34:56.123456'"),
+        ("TIMESTAMP", "TIMESTAMP '2024-02-29 12:34:56.123456'"),
+        ("TIMESTAMPTZ", "TIMESTAMPTZ '2024-03-01 00:00:00.123456+01'"),
+        ("UUID", "UUID '00000000-0000-0000-0000-000000000001'"),
+        ("BYTEA", r"BYTEA '\x00ff'"),
+    ):
+        sql = (f"SELECT GREATEST(v),LEAST(v),v FROM "
+               f"(VALUES (1,{value}),(2,NULL::{kind})) AS inputs(k,v) ORDER BY k")
+        actual = query(sql)
+        assert len(actual) == 2 and actual[0][2] is not None, (sql, actual)
+        assert actual[0] == [actual[0][2]] * 3 and actual[1] == [None] * 3, (sql, actual)
+
+
 def check_basic_text_functions(query, failed):
     source = " FROM business.items WHERE id=1"
     cases = [
