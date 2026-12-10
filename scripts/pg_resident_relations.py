@@ -872,6 +872,14 @@ def check_basic_grouping_sets(query):
             [["0", None, "0", "0", "1"], ["0", None, "1", "2", "1"],
              [None, None, "2", "1", "1"], [None, None, "3", "3", "1"]],
         ),
+        *(
+            (
+                "SELECT GROUPING(amount),COUNT(*),SUM(amount) FROM orders "
+                f"WHERE user_id<0 GROUP BY {modifier}GROUPING SETS ((amount),(),())",
+                [["1", "0", None]] * copies,
+            )
+            for modifier, copies in (("", 2), ("ALL ", 2), ("DISTINCT ", 1))
+        ),
         (
             "SELECT COUNT(*),COUNT(amount),SUM(amount) FROM orders WHERE user_id<0 GROUP BY ()",
             [["0", "0", None]],
