@@ -1598,6 +1598,8 @@ def check_basic_binary_numeric_types(query):
         ("LOG(amount::NUMERIC*2,2::NUMERIC)", Decimal("0.5")),
         ("LOG(amount::NUMERIC,1::NUMERIC)", 0),
         ("LOG(amount::NUMERIC,NULL::NUMERIC)", None),
+        ("LOG(NULL::NUMERIC,amount::NUMERIC)", None),
+        ("LOG(NULL::NUMERIC,NULL::NUMERIC)", None),
         ("ROUND(CAST(amount AS NUMERIC)+13.5,-1)", 20),
         ("TRUNC(CAST(amount AS NUMERIC)+13.5,-1)", 10),
         ("ROUND(CAST(amount AS NUMERIC),NULL::INTEGER)", None),
