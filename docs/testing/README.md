@@ -402,6 +402,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | SUBSTRING 的空源串与 NULL 起点 | [基础文本用例](../../scripts/pg_resident_values.py) | 双参数的逗号与 FROM 写法均检查 NULL 起点；空源串的双参数和三参数调用返回空串，但起点为 NULL 时返回 NULL |
 | STRPOS 的空源串 | [基础文本用例](../../scripts/pg_resident_values.py) | 对业务列截取得到的空串，分别断言查找非空串返回 0、查找空串返回 1、查找 NULL 返回 NULL |
 | BTRIM、LTRIM、RTRIM 的 Unicode 字符集合 | [基础文本用例](../../scripts/pg_resident_values.py) | 三个双参数签名分别检查多字节字符按集合修剪、空集合保持原值、全匹配返回空串 |
+| BTRIM、LTRIM、RTRIM 的默认修剪字符 | [基础文本用例](../../scripts/pg_resident_values.py) | 三个单参数签名均断言空串和全空格返回空串，单个制表符原样返回 |
 | SQL 特殊语法 TRIM 的准入边界 | [基础文本用例](../../scripts/pg_resident_values.py) | 业务列上的默认、定向和显式字符共九种 TRIM 写法返回 0A000；随后 BTRIM、LTRIM、RTRIM 函数调用仍核对文本结果 |
 | REPLACE 的删除和无匹配结果 | [基础文本用例](../../scripts/pg_resident_values.py) | 检查空替换串与找不到目标时的结果 |
 | LEFT、RIGHT 与 REVERSE 的四字节字符 | [基础文本用例](../../scripts/pg_resident_values.py) | 核对完整字符反转、正负截取长度及 NULL 长度传播 |

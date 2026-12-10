@@ -539,6 +539,15 @@ def check_basic_text_functions(query, failed):
         ("BTRIM(label,'好你')", ""),
         ("LTRIM(label,'好你')", ""),
         ("RTRIM(label,'好你')", ""),
+        *(
+            (f"{function}({expression})", expected)
+            for function in ("BTRIM", "LTRIM", "RTRIM")
+            for expression, expected in (
+                ("SUBSTRING(label,1,0)", ""),
+                ("SUBSTRING(label,1,0)||'   '", ""),
+                ("SUBSTRING(label,1,0)||CHR(9)", "\t"),
+            )
+        ),
         ("REPLACE(label,'好','!')", "你!"),
         ("REPLACE(label,'好','')", "你"),
         ("REPLACE(label,'x','!')", "你好"),
