@@ -348,6 +348,11 @@ def check_typed_extrema(query):
         source = (f"(VALUES (1,{low},{high}),(2,NULL,{low}),(3,{high},NULL),"
                   "(4,NULL,NULL)) AS v(id,a,b)")
         for function, expected in (("GREATEST", high), ("LEAST", low)):
+            identity_sql = f"SELECT {function}(a),a FROM {source} ORDER BY id"
+            actual = query(identity_sql)
+            assert len(actual) == 4 and all(value == original for value, original in actual), (
+                identity_sql, actual,
+            )
             sql = (f"SELECT {function}(a,NULL,b) IS NOT DISTINCT FROM "
                    f"CASE id WHEN 1 THEN {expected} WHEN 2 THEN {low} WHEN 3 THEN {high} END "
                    f"FROM {source} ORDER BY id")
