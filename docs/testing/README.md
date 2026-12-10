@@ -804,7 +804,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | BOOLEAN 与 TEXT 的显式转换边界 | [公开类型专项](../../scripts/pg_native_query_types.py) | 两个转换方向各用 CAST AS 和 ::，四条查询均返回 0A000，连接仍可执行文本比较 |
 | 六种数值类型的同型及混合四则运算、DATE 加减整数天数 | [`check_basic_typed_arithmetic`](../../scripts/pg_resident_values.py) | 36 种有序操作数类型对分别检查四个结果列与 NULL 传播，包括整数除法的小数结果；日期检查前后一天 |
 | 六种数值类型的一元 + 和 - | [`check_basic_typed_arithmetic`](../../scripts/pg_resident_values.py) | 直接投影一元正号及负号的结果，逐项检查 NULL 传播及两个结果列各自保留输入类型 OID |
-| 算术优先级、左结合及括号 | [`check_basic_typed_arithmetic`](../../scripts/pg_resident_values.py) | 核对乘法优先于加法、连续减法和先除后乘的左结合，以及加括号后的不同结果与 NULL 传播 |
+| 算术优先级、左结合及括号 | [`check_basic_typed_arithmetic`](../../scripts/pg_resident_values.py) | 核对乘法优先于加法、连续减法和先除后乘的左结合；另核对取余优先于加法、与乘法同级左结合，以及加括号后的不同结果与 NULL 传播 |
 | 六种数值签名的负数除法 | [`check_basic_typed_arithmetic`](../../scripts/pg_resident_values.py) | 分别核对负被除数、负除数和两者皆负时的小数符号，并检查各形式的 NULL 传播 |
 | 非常量除零的 BIGINT、NUMERIC 与 DOUBLE PRECISION | [`check_basic_typed_arithmetic`](../../scripts/pg_resident_values.py) | 核对正数、负数和零除以运行时零时的 Infinity、-Infinity 和 NaN，以及 NULL 传播 |
 | DATE - DATE 的业务查询边界 | [前端边界专项](../../scripts/test_pg_resident.py) | PostgreSQL 本地日期相减返回天数；带业务数据的 DATE - DATE 返回 0A000，同一连接仍可执行 DATE - INTEGER |

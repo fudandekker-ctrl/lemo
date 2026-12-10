@@ -62,6 +62,10 @@ def check_basic_typed_arithmetic(query, client):
         ("amount-(3-4)", "3"),
         ("amount/2*4", "4"),
         ("amount/(2*4)", "0.25"),
+        ("amount+5%3", "4"),
+        ("(amount+5)%3", "1"),
+        ("amount*5%3", "1"),
+        ("amount*(5%3)", "4"),
     ):
         sql = f"SELECT {expression} FROM orders WHERE user_id IN (0,2) ORDER BY user_id"
         rows = query(sql)
