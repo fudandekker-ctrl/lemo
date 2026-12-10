@@ -551,6 +551,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | OPERATOR(pg_catalog.…) | [基础关系用例](../../scripts/pg_resident_relations.py) | 在业务表上分别核对二元加法、一元负号与等值筛选 |
 | ORDER BY USING < 与 USING > | [基础关系用例](../../scripts/pg_resident_relations.py) | 用含 NULL 的三行分别核对内置排序运算符的方向与显式 NULL 位置 |
 | ORDER BY 的默认及显式 NULL 位置 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 两个非空值加一个 NULL，分别核对升降序默认位置与 ASC/DESC 搭配 NULLS FIRST/LAST 的完整行序 |
+| 业务列显式 COLLATE 的准入边界 | [前端边界专项](../../scripts/test_pg_resident.py) | 投影表达式和 ORDER BY 键上的显式 COLLATE "C" 分别返回 0A000，随后同一连接可按默认 C 排序规则查询原列 |
 | C 排序规则下的文本顺序 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 默认 C locale 夹具中检查 ASCII 大小写和 Unicode 文本的排序 |
 | 客户端结果列名 | [原生查询专项](../../scripts/pg_native_query_core.py) | 逐列解析 PG RowDescription；核对大小写、内嵌引号、Unicode 和重复列名的位置及各自的值 |
 | 无表来源的六种集合运算 | [基础查询用例](../../scripts/pg_resident_values.py) | UNION、INTERSECT、EXCEPT 及各自 ALL 形式分别对照两侧常量相等和不等时的有序结果，检查去重、保留重复和零行 |
