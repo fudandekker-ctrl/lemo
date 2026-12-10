@@ -195,6 +195,16 @@ def check_basic_window_frames(query):
         ("ORDER BY k RANGE BETWEEN 2 PRECEDING AND 2 PRECEDING", [0, 0, 2, 0]),
         ("ORDER BY k RANGE BETWEEN 2 FOLLOWING AND 2 FOLLOWING", [1, 1, 0, 0]),
         ("ORDER BY k GROUPS BETWEEN 1 PRECEDING AND 1 PRECEDING", [0, 0, 2, 1]),
+        *(
+            (f"ORDER BY k {mode} BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE {exclusion}", expected)
+            for mode in ("RANGE", "GROUPS")
+            for exclusion, expected in (
+                ("NO OTHERS", [2, 2, 3, 4]),
+                ("CURRENT ROW", [1, 1, 2, 3]),
+                ("GROUP", [0, 0, 2, 3]),
+                ("TIES", [1, 1, 3, 4]),
+            )
+        ),
         (f"{whole} EXCLUDE NO OTHERS", [4, 4, 4, 4]),
         (f"{whole} EXCLUDE CURRENT ROW", [3, 3, 3, 3]),
         (f"{whole} EXCLUDE GROUP", [2, 2, 3, 3]),
