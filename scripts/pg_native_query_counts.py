@@ -19,6 +19,13 @@ def check_count_arities(client, query):
     actual = query(sql)
     assert actual == expected, (sql, actual, expected)
 
+    pairs = "(VALUES (1,10),(1,10),(1,20),(2,10),(NULL,20),(2,NULL)) AS v(a,b)"
+    for arguments_sql in ("a,b", "b,a"):
+        for modifier, expected_count in (("", "4"), ("ALL ", "4"), ("DISTINCT ", "3")):
+            sql = f"SELECT COUNT({modifier}{arguments_sql}) FROM {pairs}"
+            actual = query(sql)
+            assert actual == [[expected_count]], (sql, actual, expected_count)
+
     widest = ",".join(["a"] * 99 + ["d"])
     expected_widest = [["0", "1"], ["1", "0"], ["2", "1"], ["3", "1"], ["4", "0"]]
     for count, clause in (
