@@ -48,6 +48,9 @@ def check_basic_window_values(query, failed):
     frame = "ORDER BY user_id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING"
     moving = "ORDER BY user_id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING"
     next_row = "ORDER BY user_id ROWS BETWEEN 1 FOLLOWING AND 1 FOLLOWING"
+    excluded_current = (
+        "ORDER BY user_id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE CURRENT ROW"
+    )
 
     for expression, expected in (
         ("LAG(7)", None), ("LAG(7,0)", "7"), ("LAG(7,1,99)", "99"),
@@ -98,6 +101,9 @@ def check_basic_window_values(query, failed):
         (f"FIRST_VALUE(amount) OVER ({next_row})", ["1", "2", None]),
         (f"LAST_VALUE(amount) OVER ({next_row})", ["1", "2", None]),
         (f"NTH_VALUE(amount,1) OVER ({next_row})", ["1", "2", None]),
+        (f"FIRST_VALUE(user_id) OVER ({excluded_current})", [None, "0", "0"]),
+        (f"LAST_VALUE(amount) OVER ({excluded_current})", [None, None, "1"]),
+        (f"NTH_VALUE(user_id,2) OVER ({excluded_current})", [None, None, "1"]),
     ]
     for expression, expected in cases:
         sql = f"SELECT {expression} AS result FROM orders WHERE user_id<3 ORDER BY user_id"
