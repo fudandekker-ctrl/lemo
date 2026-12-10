@@ -96,9 +96,13 @@ def check_basic_set_result_types(client):
 def run_types(*, client, db, file, literal, query):
     check_basic_bound_types(client, query)
     check_basic_set_result_types(client)
-    for modifier in ("", "MATERIALIZED ", "NOT MATERIALIZED "):
-        sql = (f"WITH empty_cte(k) AS {modifier}(SELECT id FROM business.items WHERE id<0) "
-               "SELECT k FROM empty_cte")
+    for sql in (
+        "SELECT v.k FROM (SELECT id FROM business.items WHERE id<0) AS v(k)",
+        *(
+            f"WITH empty_cte(k) AS {modifier}(SELECT id FROM business.items WHERE id<0) SELECT k FROM empty_cte"
+            for modifier in ("", "MATERIALIZED ", "NOT MATERIALIZED ")
+        ),
+    ):
         rows, errors, description, _ = client.query(sql)
         assert not errors and rows == [] and description, (sql, rows, errors)
         assert struct.unpack_from("!H", description)[0] == 1, (sql, description)

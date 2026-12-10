@@ -549,6 +549,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 全 NULL 数组元素及数组谓词准入边界 | [值语义专项](../../scripts/pg_resident_values.py) | 全 NULL 的一维数组返回未知结果；NULL 数组、多维数组、> ANY 与 = ALL 返回 0A000，报错后合法一维查询可执行 |
 | 混合数值和非数值的 IN / NOT IN 列表 | [`check_typed_membership`](../../scripts/pg_resident_values.py) | 检查整数拓宽、整数与定点数匹配，以及 BOOLEAN、TEXT、DATE、UUID、BYTEA 的命中、未命中和 NULL 左值 |
 | 派生表、CTE 默认与显式物化形态、标量子查询、EXISTS、NOT EXISTS、IN、NOT IN、ANY、ALL、SOME | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 固定结果，包括标量空输入、相关键引用、量化空集及含 NULL 的结果 |
+| 空派生表的输出列描述 | [公开类型专项](../../scripts/pg_native_query_types.py) | 零行结果仍返回显式列别名和 INTEGER OID |
 | 空 CTE 的输出列描述 | [公开类型专项](../../scripts/pg_native_query_types.py) | 默认、MATERIALIZED 和 NOT MATERIALIZED 均返回零行，并保留列别名和 INTEGER OID |
 | 派生表省略别名或 AS | [基础关系用例](../../scripts/pg_resident_relations.py) | 不指定别名时可读取内层输出名；省略 AS 并只重命名第一列时，核对带引号的新列名和保留的第二列名 |
 | CTE 的两处引用 | [基础关系用例](../../scripts/pg_resident_relations.py) | 默认、MATERIALIZED 和 NOT MATERIALIZED 分别检查两处引用的完整结果和重复次数 |
