@@ -766,6 +766,14 @@ def check_basic_relations(query):
             "FROM (VALUES (1,1,10),(2,2,10),(3,3,10),(4,NULL::INTEGER,10)) AS lhs(id,a,b) ORDER BY id",
             [["t", "f"], [None, None], ["f", "t"], [None, None]],
         ),
+        (
+            "row_in_empty_subquery",
+            "SELECT (a,b) IN (SELECT x,y FROM (VALUES (1,10)) AS rhs(x,y) WHERE FALSE), "
+            "(a,b) NOT IN (SELECT x,y FROM (VALUES (1,10)) AS rhs(x,y) WHERE FALSE) "
+            "FROM (VALUES (1,1,10),(2,NULL::INTEGER,10),(3,1,NULL::INTEGER),(4,NULL,NULL)) "
+            "AS lhs(id,a,b) ORDER BY id",
+            [["f", "t"], ["f", "t"], ["f", "t"], ["f", "t"]],
+        ),
         ("subquery_any_null", "SELECT user_id=ANY (SELECT amount FROM orders WHERE user_id=0) FROM orders WHERE user_id=1", [[None]]),
         ("subquery_all_null", "SELECT user_id=ALL (SELECT amount FROM orders WHERE user_id=0) FROM orders WHERE user_id=1", [[None]]),
         ("join_using", "SELECT x FROM (VALUES (1),(2)) a(x) JOIN (VALUES (2),(3)) b(x) USING (x)", [["2"]]),
