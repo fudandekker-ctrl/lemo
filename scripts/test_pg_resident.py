@@ -2869,6 +2869,24 @@ print(json.dumps(result))
                     _,_,oid,_,typmod,_=struct.unpack('!IhIhiH',description[offset:offset+18]);offset+=18;types.append((oid,typmod))
                 evidence.append({'sql':sql,'rows':len(rows),'fields':types})
                 return rows,types
+            for limit, expected in ((1, [["2", "b"]]), (0, [])):
+                sql = (
+                    "VALUES (1,'a'::TEXT),(3,'c'),(2,'b') "
+                    f"ORDER BY column1 DESC LIMIT {limit} OFFSET 1"
+                )
+                rows, errors, description, _ = client.query(sql)
+                assert not errors and rows == expected and description, (sql, rows, errors)
+                assert struct.unpack_from("!H", description)[0] == 2, (sql, description)
+                offset = 2
+                types = []
+                for name, oid in ((b"column1", 23), (b"column2", 25)):
+                    end = description.index(b"\0", offset)
+                    assert description[offset:end] == name, (sql, description)
+                    _, _, actual_oid, _, typmod, _ = struct.unpack_from("!IhIhiH", description, end + 1)
+                    assert actual_oid == oid, (sql, description)
+                    types.append((actual_oid, typmod))
+                    offset = end + 19
+                evidence.append({"sql": sql, "rows": len(rows), "fields": types})
             for sql in [
                 'VALUES (NULL::numeric),(1.25),(-3000.125) ORDER BY 1 NULLS LAST',
                 'SELECT n+0.125 AS computed FROM (VALUES (1.25),(2.500),(NULL::numeric)) v(n) ORDER BY 1 NULLS LAST',
