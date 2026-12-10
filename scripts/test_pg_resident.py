@@ -3315,6 +3315,8 @@ print(json.dumps(result))
                 ('SELECT 1 IN (SELECT user_id,amount FROM business.orders WHERE user_id=1)','42601'),
                 ('SELECT 1 = ANY (SELECT user_id,amount FROM business.orders WHERE user_id=1)','42601'),
                 ('SELECT 1 = ALL (SELECT user_id,amount FROM business.orders WHERE user_id=1)','42601'),
+                ('SELECT 1 NOT IN (SELECT user_id,amount FROM business.orders WHERE user_id=1)', '42601'),
+                ('SELECT 1 = SOME (SELECT user_id,amount FROM business.orders WHERE user_id=1)', '42601'),
                 ('SELECT amount,SUM(amount) FROM business.orders','42803'),
                 ('SELECT amount FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id','42702'),
                 ('SELECT user_id FROM business.orders GROUP BY amount','42803'),
