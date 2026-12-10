@@ -1980,6 +1980,18 @@ def run_values(*, client, db, failed, literal, native_baseline, native_oracle, p
     assert query("EXECUTE scalar_membership(2,'x')")==[['0',None,'x'],['1','t','x'],['2','t','x']]
     assert query("EXECUTE scalar_membership(NULL,NULL)")==[['0',None,''],['1','t',''],['2',None,'']]
     query('DEALLOCATE scalar_membership')
+    slice_sql = "SELECT user_id FROM orders WHERE user_id<3 ORDER BY user_id"
+    for clause, sqlstate in (
+        ("LIMIT -1", "2201W"),
+        ("FETCH FIRST (-1) ROWS ONLY", "2201W"),
+        ("OFFSET -1", "2201X"),
+    ):
+        sql = f"{slice_sql} {clause}"
+        rows, errors, description, _ = client.query(sql)
+        assert [error["C"] for error in errors] == [sqlstate], (sql, errors)
+        assert not rows and description is None and not client.tags, (sql, rows, description, client.tags)
+    assert query(slice_sql) == [["0"], ["1"], ["2"]]
+
     query('PREPARE operator_limit(bigint) AS SELECT user_id FROM orders WHERE user_id>995 ORDER BY user_id DESC LIMIT $1 OFFSET 1')
     assert query('EXECUTE operator_limit(2)')==[['998'],['997']]
     assert query('EXECUTE operator_limit(0)')==[]
