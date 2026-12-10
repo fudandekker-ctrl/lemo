@@ -1239,6 +1239,14 @@ def check_basic_non_numeric_aggregates(query, client):
         sql = f"SELECT {expression} FROM {equivalent_instants}"
         assert query(sql) == [[expected]], (sql, expected)
 
+    byte_values = (
+        r"(VALUES (BYTEA '\x'),(BYTEA '\x00'),(BYTEA '\x0000'),"
+        r"(BYTEA '\x00ff'),(BYTEA '\x00'),(NULL)) AS v(x)"
+    )
+    for expression, expected in (("COUNT(x)", "5"), ("COUNT(DISTINCT x)", "4")):
+        sql = f"SELECT {expression} FROM {byte_values}"
+        assert query(sql) == [[expected]], (sql, expected)
+
     for source, conjunction, disjunction in (
         ("(VALUES (TRUE),(NULL)) AS v(x)", "t", "t"),
         ("(VALUES (FALSE),(NULL)) AS v(x)", "f", "f"),

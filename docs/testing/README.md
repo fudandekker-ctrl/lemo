@@ -379,6 +379,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | TEXT、DATE、TIME、TIMESTAMP、TIMESTAMPTZ 的 MIN / MAX；BOOLEAN、BYTEA、UUID 的 COUNT / COUNT DISTINCT | [`check_basic_non_numeric_aggregates`](../../scripts/pg_resident_values.py) | 单函数固定输入，检查 NULL 排除、微秒精度、时区瞬间及重复值去重 |
 | BOOLEAN、BYTEA、UUID 的 MIN / MAX 绑定边界 | [值语义专项](../../scripts/pg_resident_values.py) | 六个调用分别断言 PostgreSQL 17.4 无对应聚合签名并返回 42883，随后同一连接仍可对相同类型执行 COUNT |
 | BOOLEAN、BYTEA、UUID 的 COUNT 输入边界 | [值语义专项](../../scripts/pg_resident_values.py) | COUNT 与 COUNT DISTINCT 分别检查混合输入、仅 NULL 和零行；后两种均计零，所有结果的 PostgreSQL 类型均为 BIGINT |
+| BYTEA 的等值计数与去重 | [值语义专项](../../scripts/pg_resident_values.py) | 空字节串、单个零字节、两个零字节和共享前缀的其他值分别计数；重复值合并，NULL 不参与计数 |
 | TEXT、DATE、TIME、TIMESTAMP、TIMESTAMPTZ 的 COUNT 输入边界 | [值语义专项](../../scripts/pg_resident_values.py) | COUNT 与 COUNT DISTINCT 分别检查混合输入、仅 NULL 和零行；后两种均计零，所有结果的 PostgreSQL 类型均为 BIGINT |
 | TIMESTAMPTZ 的等值计数与去重 | [值语义专项](../../scripts/pg_resident_values.py) | 表示同一瞬间的不同时区偏移只计为一个不同值，相差一微秒仍为不同值，NULL 不参与计数 |
 | TIME 和 TIMESTAMP 的 MIN / MAX；BYTEA 和 UUID 的 COUNT / COUNT DISTINCT | [`temporal`、`timestamp`、`blob`、`uuid` 专项](../../scripts/test_pg_resident.py) | 现有公开类型的聚合结果对照固定 DuckDB |
