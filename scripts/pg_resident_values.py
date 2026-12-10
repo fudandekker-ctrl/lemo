@@ -1987,9 +1987,10 @@ def run_values(*, client, db, failed, literal, native_baseline, native_oracle, p
         ("OFFSET -1", "2201X"),
     ):
         sql = f"{slice_sql} {clause}"
-        rows, errors, description, _ = client.query(sql)
+        tags = []
+        rows, errors, description, _ = client.query(sql, command_tags=tags)
         assert [error["C"] for error in errors] == [sqlstate], (sql, errors)
-        assert not rows and description is None and not client.tags, (sql, rows, description, client.tags)
+        assert not rows and description is None and not tags, (sql, rows, description, tags)
     assert query(slice_sql) == [["0"], ["1"], ["2"]]
 
     query('PREPARE operator_limit(bigint) AS SELECT user_id FROM orders WHERE user_id>995 ORDER BY user_id DESC LIMIT $1 OFFSET 1')
