@@ -275,6 +275,8 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
         ('extra_boolean', 'boolean', BooleanType(), 16),
         ('extra_date', 'date', DateType(), 1082),
         ('extra_decimal', 'numeric(12,2)', DecimalType(12, 2), 1700),
+        ('extra_decimal_alias', 'decimal(12,2)', DecimalType(12, 2), 1700),
+        ('extra_dec_alias', 'dec(12,2)', DecimalType(12, 2), 1700),
         ('extra_decimal_min', 'numeric(1,0)', DecimalType(1, 0), 1700),
         ('extra_decimal_max', 'numeric(38,38)', DecimalType(38, 38), 1700),
         *additional_types,
