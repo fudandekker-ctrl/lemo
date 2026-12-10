@@ -2502,6 +2502,17 @@ print(json.dumps(result))
                     assert desc[offset:end] == expected_name, (sql, desc)
                     assert struct.unpack_from('!I', desc, end + 7)[0] == 20, (sql, desc)
                     offset = end + 19
+            for sql_type in ('INTEGER', 'BIGINT'):
+                controls = f'4::{sql_type},-4::{sql_type},-2::{sql_type}'
+                source = f'FROM generate_series({controls}) WITH ORDINALITY AS s(v,n)'
+                generator_check(
+                    f'SELECT v,n {source} ORDER BY n',
+                    expected=[(4, 1), (2, 2), (0, 3), (-2, 4), (-4, 5)],
+                )
+                generator_check(
+                    f'SELECT v,n {source} WHERE v<>0 ORDER BY v',
+                    expected=[(-4, 5), (-2, 4), (2, 2), (4, 1)],
+                )
             failed('SELECT * FROM pg_catalog.unnest(ARRAY[1,NULL,2])', '0A000')
             failed('SELECT * FROM pg_catalog.generate_series(1.0::NUMERIC,2.0::NUMERIC)', '0A000')
             for sql in [
