@@ -428,6 +428,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | LENGTH、OCTET_LENGTH 与 BIT_LENGTH 的 BYTEA 签名 | [公开类型专项](../../scripts/pg_native_query_types.py) | 三个函数分别检查含零字节的数据、空字节串和 NULL，区分字节数和位数，并逐项核对 INTEGER 返回 OID |
 | 存储列上的 BYTEA 长度 | [BYTEA 专项](../../scripts/test_pg_resident.py) | LENGTH 与 OCTET_LENGTH 读取映射表中的空字节串、五字节二进制值、NULL 和三字节文本载荷，检查结果及 INTEGER OID |
 | ASCII、CHR 与四字节 Unicode 字符 | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 用汉字和补充平面字符核对码点与字符，另查空串、NULL 及字符数、字节数和位数 |
+| ASCII 与 CHR 的 UTF-8 长度边界 | [基础文本用例](../../scripts/pg_resident_values.py) | 分别核对一到四字节编码的交界和 U+10FFFF 的字符值，并检查 ASCII 读回原码点 |
 | 文本函数的 NULL 输入、SUBSTRING 拼写及 STRPOS 边界 | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 对严格文本函数逐条检查 NULL，分别校验逗号和 FROM/FOR 截取语法，以及未找到和空搜索串的位置 |
 | POSITION 特殊语法与限定名 STRPOS | [基础文本用例](../../scripts/pg_resident_values.py) | 对同一个文本列，POSITION(needle IN text) 返回 0A000，普通与 pg_catalog 限定的 STRPOS 调用均返回第二个字符的位置。语法来源为 [PostgreSQL REL_17_4 gram.y](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/parser/gram.y#L14844) |
 | STRPOS 与 REPLACE 的 Unicode 查找和替换 | [基础文本用例](../../scripts/pg_resident_values.py) | STRPOS 按字符返回首次匹配位置，检查跨四字节字符的搜索；REPLACE 检查多次匹配全部替换、删除四字节字符、空搜索串和参数 NULL 传播 |

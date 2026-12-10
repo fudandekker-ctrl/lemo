@@ -583,6 +583,14 @@ def check_basic_text_functions(query, failed):
         ("CHR(id+64)", "A"),
         ("CHR(id+20319)", "你"),
         ("CHR(id+128511)", "😀"),
+        *(
+            (f"CHR(id+{codepoint - 1})", chr(codepoint))
+            for codepoint in (127, 128, 2047, 2048, 65535, 65536, 1114111)
+        ),
+        *(
+            (f"ASCII(CHR(id+{codepoint - 1}))", str(codepoint))
+            for codepoint in (127, 128, 2047, 2048, 65535, 65536, 1114111)
+        ),
         ("CHR(NULL::INTEGER)", None),
         ("CHAR_LENGTH(label||'😀')", "3"),
         ("OCTET_LENGTH(label||'😀')", "10"),
