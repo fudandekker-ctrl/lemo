@@ -1282,6 +1282,19 @@ def check_basic_select(query, root):
                 ("empty", "SELECT 1 WHERE FALSE", empty),
             )
         ),
+        *(
+            (
+                f"subquery_mixed_null_{name}_{left}",
+                f"SELECT {left} {operator} (SELECT v FROM (VALUES (1),(NULL::INTEGER)) AS rhs(v))",
+                [[expected]],
+            )
+            for name, operator, match, miss in (
+                ("in", "IN", "t", None), ("not_in", "NOT IN", "f", None),
+                ("any", "= ANY", "t", None), ("some", "= SOME", "t", None),
+                ("all", "= ALL", None, "f"),
+            )
+            for left, expected in ((1, match), (2, miss))
+        ),
         ("values", "VALUES (1)", [["1"]]),
         ("projection", "SELECT user_id AS id FROM orders WHERE user_id=1", [["1"]]),
         ("empty_result", "SELECT user_id FROM orders WHERE user_id<0", []),
