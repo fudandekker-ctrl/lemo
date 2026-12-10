@@ -96,6 +96,16 @@ def check_basic_set_result_types(client):
 def run_types(*, client, db, file, literal, query):
     check_basic_bound_types(client, query)
     check_basic_set_result_types(client)
+    for modifier in ("", "MATERIALIZED ", "NOT MATERIALIZED "):
+        sql = (f"WITH empty_cte(k) AS {modifier}(SELECT id FROM business.items WHERE id<0) "
+               "SELECT k FROM empty_cte")
+        rows, errors, description, _ = client.query(sql)
+        assert not errors and rows == [] and description, (sql, rows, errors)
+        assert struct.unpack_from("!H", description)[0] == 1, (sql, description)
+        end = description.index(b"\0", 2)
+        assert description[2:end] == b"k", (sql, description)
+        assert struct.unpack_from("!I", description, end + 7)[0] == 23, (sql, description)
+
     initial_zone = query("SHOW TimeZone")[0][0]
     query("SET TIME ZONE 'UTC'")
     projections = [
