@@ -386,6 +386,10 @@ def main():
             revision = head()
             failed(insert + '; SELECT 1', '25006')
             assert head() == revision
+            for clause in ('OVERRIDING SYSTEM VALUE', 'OVERRIDING USER VALUE'):
+                sql = insert.replace(' SELECT ', f' {clause} SELECT ', 1)
+                failed(sql, '0A000')
+                assert head() == revision and oracle() == expected, sql
             for sql in [insert + ' RETURNING *', insert + ' ON CONFLICT DO NOTHING',
                         'INSERT INTO business.orders VALUES (1,2)',
                         'UPDATE business.orders SET amount=1', 'DELETE FROM business.orders',
