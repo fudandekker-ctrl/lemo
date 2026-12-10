@@ -396,6 +396,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | AVG、标准差和方差窗口的显式 ALL | [值语义专项](../../scripts/pg_resident_values.py) | AVG、样本及总体统计函数、STDDEV 和 VARIANCE 别名分别核对重复值按行参与计算、NULL 排除和四行固定结果 |
 | 双参数统计窗口的显式 ALL | [值语义专项](../../scripts/pg_resident_values.py) | 样本和总体协方差、相关系数、两个回归均值和配对计数分别检查保留重复配对、排除任一参数为 NULL 的配对，以及五行固定结果 |
 | TEXT 空串与空格的计数和去重 | [值语义专项](../../scripts/pg_resident_values.py) | 空串、单个空格、多字节文本和带尾随空格的同一文本分别计数，重复文本合并，NULL 不计数 |
+| SUBSTRING 的模式签名边界 | [基础文本用例](../../scripts/pg_resident_values.py) | 普通调用与 FROM 的正则形式、SIMILAR … ESCAPE 形式分别返回 0A000；同一连接仍可使用整数起点和长度截取文本 |
 | NUMERIC 的精确计数与去重 | [值语义专项](../../scripts/pg_resident_values.py) | 2⁵³ 与 2⁵³+1 保持为两个不同值；同值不同标度合并，NULL 不计数 |
 | REAL 与 DOUBLE PRECISION 的特殊值计数 | [值语义专项](../../scripts/pg_resident_values.py) | 两个浮点类型分别核对正负零去重、重复 NaN 去重、正负无穷分别计数以及 NULL 排除 |
 | TIMESTAMPTZ 的等值计数与去重 | [值语义专项](../../scripts/pg_resident_values.py) | 表示同一瞬间的不同时区偏移只计为一个不同值，相差一微秒仍为不同值，NULL 不参与计数 |

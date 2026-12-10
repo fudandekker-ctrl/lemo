@@ -2122,6 +2122,17 @@ def run_values(*, client, db, failed, literal, native_baseline, native_oracle, p
     check_typed_membership(query)
     check_typed_extrema(query)
     check_basic_text_functions(query, failed)
+    for expression in (
+        "SUBSTRING(label,'你')",
+        "SUBSTRING(label FROM '你')",
+        "SUBSTRING(label SIMILAR '你%' ESCAPE '#')",
+    ):
+        sql = f"SELECT {expression} FROM business.items WHERE id=1"
+        tags = []
+        rows, errors, description, _ = client.query(sql, command_tags=tags)
+        assert [error["C"] for error in errors] == ["0A000"], (sql, errors)
+        assert not rows and description is None and not tags, (sql, rows, description, tags)
+    assert query("SELECT SUBSTRING(label FROM 1 FOR 1) FROM business.items WHERE id=1") == [["你"]]
     check_basic_concat_arities(query, failed)
     check_basic_concat_scalar_types(native_oracle)
     check_basic_numeric_functions(native_oracle)
