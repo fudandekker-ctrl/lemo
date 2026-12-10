@@ -3346,11 +3346,24 @@ print(json.dumps(result))
                  'SELECT key FROM renamed','42P10'),
                 ('WITH renamed(key) AS (SELECT user_id FROM business.orders) '
                  'SELECT user_id FROM renamed','42703'),
-                ('SELECT user_id INTO public.forbidden_network FROM business.orders','0A000'),
                 ('SELECT (','42601')]:
                 rows, errors, _, _ = client.query(sql)
                 assert not rows and errors and errors[0]['C'] == state, (sql, rows, errors)
                 assert query('SELECT COUNT(*) FROM business.orders')==[['1000']]
+            catalog_sql = "SELECT COUNT(*) FROM pg_catalog.pg_class WHERE relname='forbidden_network'"
+            assert query(catalog_sql) == [["0"]]
+            for sql in (
+                "SELECT user_id INTO public.forbidden_network FROM business.orders",
+                "SELECT user_id INTO TEMP TABLE forbidden_network FROM business.orders",
+                "CREATE TABLE public.forbidden_network AS SELECT user_id FROM business.orders",
+                "CREATE TABLE public.forbidden_network AS SELECT user_id FROM business.orders WITH NO DATA",
+                "CREATE TEMP TABLE forbidden_network AS SELECT user_id FROM business.orders",
+            ):
+                tags = []
+                rows, errors, description, _ = client.query(sql, command_tags=tags)
+                assert [error["C"] for error in errors] == ["0A000"], (sql, errors)
+                assert not rows and description is None and tags == [], (sql, rows, description, tags)
+                assert query(catalog_sql) == [["0"]], sql
             for locking in (
                 "FOR UPDATE",
                 "FOR NO KEY UPDATE",
