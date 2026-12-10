@@ -319,6 +319,13 @@ def check_basic_window_frames(query, failed):
     ):
         failed(f"SELECT COUNT(*) OVER ({invalid_frame}) FROM {source}", "42P20")
 
+    for frame, expected in (
+        ("ORDER BY k,id RANGE CURRENT ROW", [["1"], ["1"], ["1"], ["1"]]),
+        ("ORDER BY k,id GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW", [["1"], ["2"], ["2"], ["2"]]),
+    ):
+        sql = f"SELECT COUNT(*) OVER ({frame}) FROM {source} ORDER BY id"
+        assert query(sql) == expected, (sql, expected)
+
     whole = "ORDER BY k ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING"
     cases = [
         ("", [4, 4, 4, 4]),
