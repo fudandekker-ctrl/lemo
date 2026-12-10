@@ -527,6 +527,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 双排序键的 RANGE CURRENT ROW 与 GROUPS | [基础窗口用例](../../scripts/pg_resident_windows.py) | 第二排序键区分第一键相同的行，RANGE CURRENT ROW 每行计 1，GROUPS 向前一组的计数为 1、2、2、2 |
 | ROWS、RANGE、GROUPS 的同向等偏移帧 | [基础窗口用例](../../scripts/pg_resident_windows.py) | 上下界相等且位于当前行之前时，分别检查单个位置、精确键值和前一个并列组；RANGE 另查精确的后续键值与缺失键产生的空帧 |
 | 窗口帧的 CURRENT ROW 与零偏移 | [`check_basic_window_frames`](../../scripts/pg_resident_windows.py) | 三种帧单位分别检查单边界 CURRENT ROW、前后同时为零，以及仅一侧用零偏移而另一侧用 CURRENT ROW；有并列键时 ROWS 只计当前行，RANGE 和 GROUPS 计整个同键组 |
+| 同方向窗口边界产生的空帧 | [基础窗口用例](../../scripts/pg_resident_windows.py) | ROWS、RANGE、GROUPS 分别检查 1 PRECEDING 到 2 PRECEDING 和 2 FOLLOWING 到 1 FOLLOWING，语句合法，逐行 COUNT(*) 为零 |
 | ROWS、RANGE、GROUPS 的后置窗口帧 | [`check_basic_window_frames`](../../scripts/pg_resident_windows.py) | 用非等距且有并列的键核对有界和无界 FOLLOWING、升降序 RANGE 以及最后一组之后的空帧 |
 | ROWS / GROUPS 帧参数、日历 RANGE | [`check_basic_bound_window_frames`](../../scripts/pg_resident_windows.py)与[范围窗口专项](../../scripts/pg_native_query_range.py) | 同一预备语句重绑 0、1，区分按行与按同键组的范围；日期 RANGE 检查闰日和日期间隔 |
 | RANGE 的 NUMERIC 与 INTERVAL 参数重绑 | [`check_basic_bound_window_frames`](../../scripts/pg_resident_windows.py) | 每种参数在同一预备语句中从零偏移重绑为正偏移，逐行核对并入数值边界或跨午夜的结果 |

@@ -384,6 +384,11 @@ def check_basic_window_frames(query, failed):
         ("ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 PRECEDING", [0, 1, 1, 1]),
         ("ORDER BY k RANGE BETWEEN 2 PRECEDING AND 2 PRECEDING", [0, 0, 2, 0]),
         ("ORDER BY k RANGE BETWEEN 2 FOLLOWING AND 2 FOLLOWING", [1, 1, 0, 0]),
+        *(
+            (f"{prefix} BETWEEN {bounds}", [0, 0, 0, 0])
+            for prefix in ("ORDER BY id ROWS", "ORDER BY k RANGE", "ORDER BY k GROUPS")
+            for bounds in ("1 PRECEDING AND 2 PRECEDING", "2 FOLLOWING AND 1 FOLLOWING")
+        ),
         ("ORDER BY k GROUPS BETWEEN 1 PRECEDING AND 1 PRECEDING", [0, 0, 2, 1]),
         *(
             (f"ORDER BY k {mode} BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE {exclusion}", expected)
