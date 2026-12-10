@@ -48,6 +48,20 @@ def check_basic_window_values(query, failed):
     frame = "ORDER BY user_id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING"
     moving = "ORDER BY user_id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING"
     next_row = "ORDER BY user_id ROWS BETWEEN 1 FOLLOWING AND 1 FOLLOWING"
+
+    for expression, expected in (
+        ("LAG(7)", None), ("LAG(7,0)", "7"), ("LAG(7,1,99)", "99"),
+        ("LEAD(7)", None), ("LEAD(7,0)", "7"), ("LEAD(7,1,99)", "99"),
+        ("FIRST_VALUE(7)", "7"), ("LAST_VALUE(7)", "7"),
+        ("NTH_VALUE(7,1)", "7"), ("NTH_VALUE(7,2)", None),
+        ("FIRST_VALUE(NULL::INTEGER)", None), ("LAST_VALUE(NULL::INTEGER)", None),
+        ("NTH_VALUE(NULL::INTEGER,1)", None),
+    ):
+        sql = f"SELECT {expression} OVER ()"
+        assert query(sql) == [[expected]], (sql, expected)
+        empty_sql = sql + " WHERE FALSE"
+        assert query(empty_sql) == [], empty_sql
+
     cases = [
         ("LAG(user_id) OVER (ORDER BY user_id)", [None, "0", "1"]),
         ("LAG(user_id,2) OVER (ORDER BY user_id)", [None, None, "0"]),
