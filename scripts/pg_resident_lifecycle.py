@@ -651,16 +651,25 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         empty_registry()
     query('BEGIN READ ONLY')
     try:
-        query('SAVEPOINT outer_point')
-        query('SAVEPOINT released_point')
-        query('RELEASE released_point')
+        for statement, expected_tag in (
+            ('SAVEPOINT outer_point', 'SAVEPOINT'),
+            ('SAVEPOINT released_point', 'SAVEPOINT'),
+            ('RELEASE released_point', 'RELEASE'),
+        ):
+            tags = []
+            rows, errors, description, _ = client.query(statement, command_tags=tags)
+            assert not rows and not errors and description is None, (statement, rows, errors, description)
+            assert tags == [expected_tag], (statement, tags)
         for statement in ('RELEASE SAVEPOINT released_point', 'ROLLBACK TO released_point'):
             failed(statement, '3B001')
             tags = []
             rows, errors, description, _ = client.query(count_orders, command_tags=tags)
             assert [error['C'] for error in errors] == ['25P02'], (statement, errors)
             assert not rows and description is None and tags == [], (statement, rows, description, tags)
-            query('ROLLBACK TO outer_point')
+            tags = []
+            rows, errors, description, _ = client.query('ROLLBACK TO outer_point', command_tags=tags)
+            assert not rows and not errors and description is None, (statement, rows, errors, description)
+            assert tags == ['ROLLBACK'], (statement, tags)
             assert query(count_orders) == [['1000']], statement
         query('RELEASE SAVEPOINT outer_point')
     finally:
