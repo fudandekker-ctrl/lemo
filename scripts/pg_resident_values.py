@@ -1255,6 +1255,14 @@ def check_basic_non_numeric_aggregates(query, client):
             [None, None, None], [high_value, None, None],
             [low_value, high_value, high_value], [None, low_value, high_value],
         ], (sql, actual)
+        filtered_sql = (
+            f"SELECT MIN(x) FILTER (WHERE id<>2) {frame},MAX(x) FILTER (WHERE id<>2) {frame} "
+            f"FROM {window_source} ORDER BY id"
+        )
+        filtered = query(filtered_sql)
+        assert filtered == [
+            [None, None], [None, None], [None, None], [low_value, low_value],
+        ], (filtered_sql, filtered)
     count_only_types = (
         ("TRUE", "FALSE"),
         ("'\\x00'::BYTEA", "'\\x01'::BYTEA"),
