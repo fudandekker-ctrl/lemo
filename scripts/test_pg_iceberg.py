@@ -2453,6 +2453,8 @@ def main():
             for statement in (
                 'DELETE FROM business.orders',
                 'DELETE FROM business.orders WHERE user_id=1 RETURNING user_id',
+                'DELETE FROM business.orders WHERE user_id=1 RETURNING *',
+                'DELETE FROM business.orders WHERE user_id=(SELECT 1::BIGINT)',
                 'DELETE FROM business.orders WHERE user_id IS NULL',
                 'DELETE FROM business.orders WHERE FALSE',
                 'DELETE FROM business.orders WHERE NULL::BOOLEAN',
@@ -2465,6 +2467,8 @@ def main():
                 'TRUNCATE TABLE ONLY business.orders RESTART IDENTITY RESTRICT',
                 'UPDATE business.orders SET amount=0.00',
                 'UPDATE business.orders SET amount=0.00 WHERE user_id=1 RETURNING user_id',
+                'UPDATE business.orders SET amount=0.00 WHERE user_id=1 RETURNING *',
+                'UPDATE business.orders SET amount=0.00 WHERE user_id=(SELECT 1::BIGINT)',
                 'UPDATE business.orders SET amount=0.00 WHERE user_id IS NULL',
                 'UPDATE business.orders SET amount=0.00 WHERE FALSE',
                 'UPDATE business.orders SET amount=0.00 WHERE NULL::BOOLEAN',
