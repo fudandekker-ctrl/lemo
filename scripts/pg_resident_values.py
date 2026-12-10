@@ -232,6 +232,9 @@ def check_typed_null_expressions(query):
         actual = query(sql)
         assert actual == [[None, "f", "t"], [None, "t", "f"], [None, "t", "f"], ["t", "f", "t"]], (sql, actual)
         source = f"(SELECT {left} AS a,{right} AS b,user_id FROM orders WHERE user_id<4) AS v"
+        null_sql = f"SELECT a IS NULL,a IS NOT NULL FROM {source} ORDER BY user_id"
+        actual = query(null_sql)
+        assert actual == [["t", "f"], ["f", "t"], ["t", "f"], ["f", "t"]], (null_sql, actual)
         baseline = query(f"SELECT {value} FROM orders WHERE user_id=1")
         assert len(baseline) == 1 and baseline[0][0] is not None, (value, baseline)
         non_null = baseline[0][0]
