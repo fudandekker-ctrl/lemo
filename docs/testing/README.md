@@ -682,6 +682,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 14 种公开标量的双空和单空比较 | [`check_typed_null_expressions`](../../scripts/pg_resident_values.py) | 同一类型逐行检查双空、左空、右空和两个相等非空值；核对等号、IS DISTINCT FROM 和 IS NOT DISTINCT FROM 的结果 |
 | COALESCE 与 NULLIF 的 14 种公开标量参数顺序 | [值语义专项](../../scripts/pg_resident_values.py) | 两个不同非空值交换顺序时，两者均返回第一个值；单侧 NULL 时 COALESCE 返回非空值，NULLIF 保留左值；两侧 NULL 均返回 NULL |
 | SELECT DISTINCT 的 14 种公开标量输入 | [值语义专项](../../scripts/pg_resident_values.py) | 每种类型输入两个相同的非空值和两个 NULL，以行袋核对去重结果各保留一行；包含第二个不同非空值时，断言按升序保留两个非空值和一个 NULL |
+| SELECT ALL 的 14 种公开标量输入 | [值语义专项](../../scripts/pg_resident_values.py) | 对同一输入逐类型断言显式 ALL 保留两个相同非空值、另一个非空值和两个 NULL 的完整有序结果 |
 | 14 种公开标量的 COALESCE 和 NULLIF | [`check_typed_null_expressions`](../../scripts/pg_resident_values.py) | 复用四组输入，分别核对首个非空值、相等时返回 NULL 以及空值处理；非空结果与直接投影比较 |
 | COALESCE 的公共类型与 NULLIF 的结果类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | 核对整数与浮点扩宽、大于 2⁵³ 的精确回退值、全 NULL 的 DATE 列及 NULLIF 相等和不相等结果的 SMALLINT OID |
 | 六种数值类型的同型及混合四则运算、DATE 加减整数天数 | [`check_basic_typed_arithmetic`](../../scripts/pg_resident_values.py) | 36 种有序操作数类型对分别检查四个结果列与 NULL 传播，包括整数除法的小数结果；日期检查前后一天 |

@@ -287,6 +287,9 @@ def check_typed_null_expressions(query, client):
         distinct_sql = f"SELECT DISTINCT x FROM {source} ORDER BY x NULLS LAST"
         distinct_rows = query(distinct_sql)
         assert distinct_rows == [[low_value], [high_value], [None]], (distinct_sql, distinct_rows)
+        all_sql = f"SELECT ALL x FROM {source} ORDER BY x NULLS LAST"
+        all_rows = query(all_sql)
+        assert all_rows == [[low_value], [low_value], [high_value], [None], [None]], (all_sql, all_rows)
 
         count_sql = f"SELECT COUNT(*),COUNT(x),COUNT(DISTINCT x) FROM {source}"
         counts = query(count_sql)
