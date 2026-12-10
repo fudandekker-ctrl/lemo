@@ -821,6 +821,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 事务内 SET SESSION 与 SET LOCAL | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 局部设置在事务内遮盖会话设置；COMMIT 保留事务内的会话值，ROLLBACK 恢复事务前的会话值；重置后仍能查询业务表 |
 | SET LOCAL TO DEFAULT 与 SET SESSION TO DEFAULT | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 事务内临时恢复分区数默认值并读取业务表，提交和回滚均重新显现会话值；会话级 TO DEFAULT 恢复连接初始值 |
 | SET NAMES 与 SET NAMES DEFAULT | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 从 UTF8 切换到 LATIN1 后核对会话编码并读取数字业务列，恢复默认后再读取 UTF8 文本 |
+| SET NAMES 的无效编码名 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 当前编码为 UTF8 或 LATIN1 时均返回 22023，并核对连接仍使用原编码 |
 | 事务内 SET LOCAL NAMES | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 切到 LATIN1 后仍能读取数字业务列，COMMIT 和 ROLLBACK 分别恢复 UTF8 并再次核对中文文本 |
 | SET SESSION 与 RESET 的连接隔离 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 两个连接使用不同的 lemo.query_partitions 值，检查一侧 SET 或 RESET 后另一侧仍保留自己的设置 |
 | trace 与会话最近查询 ID | [`trace-contract`](../../scripts/test_pg_resident.py) | 检查 trace 默认关闭、SET 的连接隔离、SET LOCAL 随事务结束恢复及 RESET；最近查询 ID 在新连接为空，业务查询后各连接取得自己的 ID，本地 SELECT 保留原值 |

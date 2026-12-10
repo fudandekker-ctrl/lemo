@@ -43,8 +43,13 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     assert engine_stats()['backend_pid']==client.key[0]
     initial_encoding = query('SHOW client_encoding')
     assert initial_encoding == [['UTF8']], initial_encoding
+    invalid_encoding = "SET NAMES 'lemo_invalid_encoding'"
+    failed(invalid_encoding, '22023')
+    assert query('SHOW client_encoding') == initial_encoding
+
     query("SET NAMES 'LATIN1'")
     try:
+        failed(invalid_encoding, '22023')
         assert query('SHOW client_encoding') == [['LATIN1']]
         assert query('SELECT user_id FROM business.orders WHERE user_id=1') == [['1']]
     finally:
