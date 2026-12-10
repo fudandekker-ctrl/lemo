@@ -86,9 +86,12 @@ def check_basic_set_result_types(client):
         (operation, "SMALLINT", "BIGINT", "user_id<2", expected, 20)
         for operation, expected in (
             ("UNION", ["1", None]),
+            ("UNION DISTINCT", ["1", None]),
             ("INTERSECT", ["1"]),
+            ("INTERSECT DISTINCT", ["1"]),
             ("INTERSECT ALL", ["1"]),
             ("EXCEPT", []),
+            ("EXCEPT DISTINCT", []),
             ("EXCEPT ALL", []),
         )
     )
@@ -108,7 +111,11 @@ def check_basic_set_result_types(client):
         assert struct.unpack_from("!I", description, end + 7)[0] == oid, (sql, description, oid)
 
     left = "SELECT user_id FROM business.orders WHERE user_id=1"
-    for operation in ("UNION", "UNION ALL", "INTERSECT", "INTERSECT ALL", "EXCEPT", "EXCEPT ALL"):
+    for operation in (
+        "UNION", "UNION DISTINCT", "UNION ALL",
+        "INTERSECT", "INTERSECT DISTINCT", "INTERSECT ALL",
+        "EXCEPT", "EXCEPT DISTINCT", "EXCEPT ALL",
+    ):
         for right, state in (
             ("SELECT user_id,amount FROM business.orders WHERE user_id=1", "42601"),
             ("SELECT TRUE FROM business.orders WHERE user_id=1", "42804"),
