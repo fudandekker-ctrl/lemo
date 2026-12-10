@@ -721,6 +721,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | FETCH WITH TIES 的双列排序键 | [基础关系用例](../../scripts/pg_resident_relations.py) | 只有两个排序键都相等才扩展并列结果；OFFSET 分别跳过零行、一条并列行和整个并列组，逐项断言保留行 |
 | 多列 DISTINCT ON | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 两个键共同确定分组，覆盖仅一列键相同及含 NULL 的重复键，按降序选取每组代表行 |
 | DISTINCT ON 的代表行排序与 NULL 位置 | [基础关系用例](../../scripts/pg_resident_relations.py) | 同一去重键下改变次级排序方向会选择不同代表行，改变 NULLS FIRST / LAST 会改变空键组位置 |
+| DISTINCT ON 的输出序号与有序空输入 | [基础关系用例](../../scripts/pg_resident_relations.py) | DISTINCT ON (1) 和 ORDER BY 1 引用同一输出项并按次键选择代表行；有排序的空输入返回零行 |
 | 无 FROM 的 SELECT ALL、DISTINCT 与 DISTINCT ON | [基础查询用例](../../scripts/pg_resident_values.py) | 分别检查隐含单行与 WHERE FALSE 的零行结果；两种去重写法另查单个 NULL 不会被丢弃 |
 | SELECT ALL 与 SELECT DISTINCT | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 同一输入包含重复整数和重复 NULL，逐项核对保留和去重后的有序结果 |
 | FETCH WITH TIES 要求 ORDER BY | [前端边界专项](../../scripts/test_pg_resident.py) | 没有排序时，直接 FETCH FIRST WITH TIES 和搭配 OFFSET 的 FETCH NEXT WITH TIES 均返回 42601 |

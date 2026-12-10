@@ -358,6 +358,17 @@ def check_basic_relations(query):
             "ORDER BY a,b NULLS LAST,payload DESC",
             [["1", "10", "2"], ["1", "20", "3"], ["1", None, "6"], ["2", "10", "4"]],
         ),
+        (
+            "distinct_on_output_position",
+            "SELECT DISTINCT ON (1) x AS key,payload FROM (VALUES (1,10),(1,20),(2,30)) v(x,payload) "
+            "ORDER BY 1,payload DESC",
+            [["1", "20"], ["2", "30"]],
+        ),
+        (
+            "distinct_on_ordered_empty",
+            "SELECT DISTINCT ON (label) label,id FROM business.items WHERE id<0 ORDER BY label,id DESC",
+            [],
+        ),
         ("select_star", "SELECT * FROM (VALUES (1,2)) v(a,b)", [["1", "2"]]),
         ("union", "SELECT 1 AS x UNION SELECT 1 ORDER BY x", [["1"]]),
         ("union_all", "SELECT 1 AS x UNION ALL SELECT 1 ORDER BY x", [["1"], ["1"]]),
