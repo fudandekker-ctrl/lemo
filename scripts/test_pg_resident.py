@@ -2580,6 +2580,13 @@ print(json.dumps(result))
                 "SELECT * FROM generate_series('9223372036854775806'::bigint,'9223372036854775807'::bigint)",
                 "SELECT * FROM generate_series('-9223372036854775808'::bigint,'-9223372036854775807'::bigint)",
             ]:generator_check(sql)
+            for lateral in ("", "LATERAL "):
+                generator_check(
+                    "SELECT o.user_id,s.v,s.n FROM business.orders o "
+                    f"LEFT JOIN {lateral}generate_series(2,1) WITH ORDINALITY AS s(v,n) ON TRUE "
+                    "WHERE o.user_id<2 ORDER BY o.user_id",
+                    expected=[(0, None, None), (1, None, None)],
+                )
             for lateral_source in ('generate_series(1,3) AS s(v)',
                                    '(SELECT generate_series(1,3) AS v) AS s'):
                 generator_check(
