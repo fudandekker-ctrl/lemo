@@ -380,6 +380,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | STRPOS 与 REPLACE 的 Unicode 查找和替换 | [基础文本用例](../../scripts/pg_resident_values.py) | STRPOS 按字符返回首次匹配位置，检查跨四字节字符的搜索；REPLACE 检查多次匹配全部替换、删除四字节字符、空搜索串和参数 NULL 传播 |
 | BTRIM、LTRIM、RTRIM 的 Unicode 字符集合 | [基础文本用例](../../scripts/pg_resident_values.py) | 三个双参数签名分别检查多字节字符按集合修剪、空集合保持原值、全匹配返回空串 |
 | TRIM 的四种写法与 REPLACE 的删除和无匹配结果 | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 默认 TRIM 去空格，BOTH、LEADING、TRAILING 分别核对两侧、左侧和右侧；REPLACE 检查空替换串与找不到目标时的结果 |
+| LEFT、RIGHT 与 REVERSE 的四字节字符 | [基础文本用例](../../scripts/pg_resident_values.py) | 核对完整字符反转、正负截取长度及 NULL 长度传播 |
 | SUBSTRING 的 Unicode 起点与长度 | [基础文本用例](../../scripts/pg_resident_values.py) | 对包含四字节字符的文本核对正负起点、零长度和超出剩余字符的长度，逗号与 FROM/FOR 写法均有结果断言 |
 | 文本填充、截断和重复的长度边界 | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 用多字节字符核对负数、零、短于或超过原串的长度，检查多字符填充串循环和 SUBSTRING 起点边界 |
 | CONCAT 与 CONCAT_WS 的 1–100 参数文本形态 | [`check_basic_concat_arities`](../../scripts/pg_resident_values.py) | 每个参数个数都有独立结果列，检查跳过 NULL、保留空串、插入分隔符及全 NULL 内容 |
