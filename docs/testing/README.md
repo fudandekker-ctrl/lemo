@@ -720,6 +720,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | CASE 的分支顺序与 NULL | [`check_basic_conditionals`](../../scripts/pg_resident_values.py) | 简单和搜索式 CASE 分别检查首次命中、NULL 比较或条件、命中后返回 NULL 及省略 ELSE |
 | BIGINT 转 VARCHAR 与 CHARACTER VARYING 的准入边界 | [公开类型专项](../../scripts/pg_native_query_types.py) | 两种声明均返回 0A000，且无结果行、列描述或完成标签；同一连接随后能把原列转换为 TEXT |
 | CAST AS 与 :: 的表列转换 | [公开类型专项](../../scripts/pg_native_query_types.py) | 同一 BIGINT 列分别转换为 SMALLINT、INTEGER、REAL、DOUBLE PRECISION 与 TEXT，两种写法均核对普通值、NULL 和返回 OID |
+| CAST AS 与 :: 的 NUMERIC 默认标度 | [公开类型专项](../../scripts/pg_native_query_types.py) | 两种写法转换到 NUMERIC(12)，核对正负半值舍入、NULL 传播、NUMERIC OID 及精度 12、标度 0 |
 | 简单 CASE 的 14 种公开标量比较输入 | [值语义专项](../../scripts/pg_resident_values.py) | CASE a WHEN b 仅匹配两个相等非空值；两侧均为 NULL 或任一侧为 NULL 时进入 ELSE，显式 WHEN NULL 也不匹配 |
 | CASE 返回 14 种公开标量类型 | [值语义专项](../../scripts/pg_resident_values.py) | 简单和搜索式 CASE 分别检查命中时返回各类型的值，以及省略 ELSE 或显式 ELSE NULL 时未命中返回 NULL |
 | CASE 的公共结果类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | 未选中的分支仍参与整数、浮点和定点数定型；缺省 ELSE 返回 NULL 时保留 DATE OID |
