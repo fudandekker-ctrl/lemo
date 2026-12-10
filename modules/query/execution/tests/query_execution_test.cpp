@@ -248,6 +248,7 @@ public:
     c::NativeSQLConfLease conf_lease() const { return fields_.get<0>().get(); }
     mutable int conf_calls = 0, active = 0, cache_calls = 0, check_calls = 0, analysis_errors = 0, normalize_calls = 0;
     mutable bool fail_normalization = false, enable_check = true;
+    mutable bool enable_normalization = true, rewrite_normalized = false, empty_cache = false;
     void set_conf_failure(c::PlanningFailure::Ptr failure) const { conf_failure_ = e::CurrentAccess::get().member(failure); }
     std::shared_ptr<const lemo::sql::internal::SQLConf> sql_conf() const override {
         ++conf_calls; auto access = e::CurrentAccess::get();
@@ -263,7 +264,10 @@ public:
     Borrow<c::Analyzer> analyzer() const override { check(active > 0, "analysis requires active session"); return analysis(); }
     Borrow<c::Optimizer> optimizer() const override { check(active > 0, "optimization requires active session"); return optimization(); }
     Borrow<e::SparkPlanner> planner() const override { check(active > 0, "planning requires active session"); return planning(); }
-    LogicalRules plan_normalization_rules() const override { return {make<NormalizeRule>(local_self<Session>())}; }
+    LogicalRules plan_normalization_rules() const override {
+        if (!enable_normalization) return {};
+        return {make<NormalizeRule>(local_self<Session>())};
+    }
     LP use_cached_data(LP plan) const override {
         check(active > 0, "cache substitution requires active session"); ++cache_calls;
         cache_input_ = e::CurrentAccess::get().member(plan); return plan;
@@ -276,6 +280,7 @@ public:
     }
     void Trace(cppgc::Visitor *v) const override { QueryExecutionSession::Trace(v); fields_.Trace(v); v->Trace(cache_input_); v->Trace(conf_failure_); }
 private:
+    bool cache_lookup_is_noop() const override { return empty_cache; }
     c::PlanningFields<c::QualifiedNative<c::NativeSQLConfLease>, cppgc::Member<const Analyzer>, cppgc::Member<const Optimizer>, cppgc::Member<const Planner>> fields_;
     mutable cppgc::Member<const c::LogicalPlan> cache_input_;
     mutable cppgc::Member<const c::PlanningFailure> conf_failure_;
@@ -283,7 +288,10 @@ private:
 NormalizeRule::GCArgs NormalizeRule::prepare(Access &access, Borrow<Session> session) { return {"test.QueryExecutionNormalization", access.member(session)}; }
 NormalizeRule::Ptr NormalizeRule::apply(const Ptr &plan) const {
     auto session = e::CurrentAccess::get().local(session_); ++session->normalize_calls;
-    if (session->fail_normalization) throw std::runtime_error("normalization fixture failed"); return plan;
+    if (session->fail_normalization) throw std::runtime_error("normalization fixture failed");
+    if (session->rewrite_normalized)
+        return make<c::GlobalLimit>(make<c::Literal>(duckdb::Value::INTEGER(1)), plan);
+    return plan;
 }
 void NormalizeRule::Trace(cppgc::Visitor *v) const { Rule::Trace(v); v->Trace(session_); }
 class Events final : public c::QueryPlanningTrackerCallback {
@@ -540,6 +548,29 @@ void normalization_and_lazy_detection() {
     session->enable_check = false; first->with_cached_data(); check(session->check_calls == 0, "source support check flag respected");
     rejects<std::invalid_argument>([&] { e::QueryExecution::prepare_for_execution({Borrow<c::Rule<e::SparkPlan>>{}}, make<Physical>("x")); });
 }
+void empty_cache_validation_boundary() {
+    const auto session = make<Session>();
+    session->empty_cache = true;
+    session->enable_normalization = false;
+    const auto unchanged = make<Query>(session, logical());
+    const auto cached = unchanged->with_cached_data();
+    check(cached != unchanged->analyzed() && cached->fast_equals(*unchanged->analyzed()) &&
+          session->check_calls == 1 && session->cache_calls == 0,
+          "empty cache skips lookup only after checking the unchanged analyzed input");
+
+    session->enable_normalization = true;
+    session->rewrite_normalized = true;
+    const auto rewritten = make<Query>(session, logical());
+    check(bool(cast<c::GlobalLimit>(rewritten->with_cached_data())) &&
+          session->check_calls == 2 && session->cache_calls == 1,
+          "rewritten normalized plans still pass through the cache admission boundary");
+
+    session->enable_normalization = false;
+    session->empty_cache = false;
+    make<Query>(session, logical())->with_cached_data();
+    check(session->check_calls == 3 && session->cache_calls == 2,
+          "a cache with entries still runs normal cache admission");
+}
 // Metadata-only implementations exercise real cache object identity and traced
 // edges. They never submit work or fabricate a materialization result.
 namespace aq = e::adaptive;
@@ -726,7 +757,7 @@ int main() {
             qe_fixture::deep_native_rdd_admission();
             qe_fixture::ordinary_preparation_entry_points();
             qe_fixture::phases_and_clones(); qe_fixture::rdd_handoff(); qe_fixture::cached_failures();
-            qe_fixture::command_modes(); qe_fixture::normalization_and_lazy_detection();
+            qe_fixture::command_modes(); qe_fixture::normalization_and_lazy_detection(); qe_fixture::empty_cache_validation_boundary();
         });
         qe_fixture::retained_phases_after_collection();
         qe_fixture::adaptive_context_cache_lifetime();

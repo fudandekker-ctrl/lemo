@@ -78,6 +78,7 @@ public:
     void analysis_error(execution::QueryExecution::Ptr, catalyst::PlanningFailure::Ptr) const override;
     void Trace(cppgc::Visitor *) const override;
 private:
+    bool cache_lookup_is_noop() const override;
     friend struct catalyst::NodeFactory<NativeReadSession>;
     using GCArgs = std::tuple<catalyst::QualifiedNative<NativeReadConnectionAttachment>,
         cppgc::Member<const catalyst::CatalogManager>, cppgc::Member<const catalyst::HintErrorHandler>,

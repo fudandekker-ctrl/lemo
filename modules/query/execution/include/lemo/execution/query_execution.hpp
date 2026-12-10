@@ -126,6 +126,8 @@ public:
 protected:
     explicit QueryExecutionSession(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 private:
+    friend class QueryExecution;
+    virtual bool cache_lookup_is_noop() const { return false; }
     mutable cppgc::Member<const adaptive::AdaptiveRulesHolder> adaptive_rules_;
 };
 // Same phase ordering as Spark QueryExecution, with owner-local stage state.

@@ -18,6 +18,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/cli/native_read_session.hpp"
+#include "lemo/execution/cache_manager.hpp"
 #include "lemo/cli/native_command_string_result.hpp"
 #include "native_read_planner_backend.hpp"
 #include "lemo/cli/native_scalar_subquery_runtime.hpp"
@@ -732,6 +733,10 @@ NativeReadSession::LogicalPtr NativeReadSession::use_cached_data(LogicalPtr norm
     (void)require_policy(fields_.get<6>());
     check_for_batch(normalized);
     return QueryExecutionSession::use_cached_data(normalized);
+}
+bool NativeReadSession::cache_lookup_is_noop() const {
+    (void)require_policy(fields_.get<6>());
+    return cache_manager()->is_empty();
 }
 void NativeReadSession::analysis_error(e::QueryExecution::Ptr query, c::PlanningFailure::Ptr error) const {
     if (!query || !error) throw std::invalid_argument("native read diagnostics requires actual query and failure");

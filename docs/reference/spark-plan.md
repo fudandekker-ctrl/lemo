@@ -1040,7 +1040,7 @@ hint 诊断复用既有 HintErrorHandler：hint-only 无可用 build side 时报
 |---|---|
 | 96–121 / analyzed | 使用原logical身份进入Analyzer.execute_and_check，不在分析前clone；在analysis phase成功后通知analyzed。普通失败通知analysis_failed并保留原异常；bad_alloc和原生Cancelled透传，不作为普通analysis_failed |
 | 123–170 / commandExecuted | 保留SKIP/NON_ROOT/ALL模式。SKIP直接保留analyzed；NON_ROOT只处理普通树children，保留根Command；ALL处理根及嵌套Command。eager先ready、再由Session.execute_plan构造内部QE，经真实SQLExecution scope收集完成结果并构造CommandResult；全Command Union选SKIP、单Command选NON_ROOT。实现与未接生产范围见[命令执行与结果](#sql-command-execution) |
-| 173–190 / normalized与withCachedData | normalization按原扩展规则顺序fold并记tracker调用及PlanChangeLogger；cache前assert_analyzed/assert_supported，在active session scope中将normalized.clone交给应用planning heap共享的CacheManager；登记/替换与剩余runtime边界见[缓存生命周期](#sql-cache-lifecycle)，QE不另建缓存 |
+| 173–190 / normalized与withCachedData | normalization按原扩展规则顺序fold并记tracker调用及PlanChangeLogger；cache前执行assert_analyzed/assert_supported。原生会话的缓存登记表为空、没有归一化规则且normalized与已校验的analyzed是同一节点时，保留阶段clone并省略空查找；优化器仍校验自己的输入。其余情况在active session scope中将normalized.clone交给应用planning heap共享的CacheManager。登记/替换与剩余边界见[缓存生命周期](#sql-cache-lifecycle) |
 | 194–212 / optimizedPlan | commandExecuted在optimization计时之前完成；phase内调用optimizer.execute_and_track(with_cached_data.clone, tracker)，对结果set_analyzed，避免后续重复分析 |
 | 216–229 / sparkPlan | 先完成optimizedPlan再计planning；对优化LP副本构造ReturnAnswer，调用真实SparkPlanner并取首个候选，不另写策略选择器；保留源protected planner动态覆盖点 |
 | 231–250 / executedPlan | 先assert_optimized，planning内依源参数顺序求preparations，再clone候选并顺序应用物理规则。成功后才ready；失败保留原异常，不发布ready。普通sparkPlan完成本身不代表可执行 |

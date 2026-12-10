@@ -780,11 +780,21 @@ QueryExecution::LogicalPtr QueryExecution::normalized() const {
 QueryExecution::LogicalPtr QueryExecution::with_cached_data() const {
     return lemo::diagnose_compilation("lp.cache",__FILE__,__LINE__,[&] { return "QueryExecution"; },[&]() -> LogicalPtr {
     return cached_.get([&] {
-        auto active = session()->activate_query();
+        auto current_session = session();
+        auto active = current_session->activate_query();
         if (!active) throw UnsupportedQueryExecutionPath("session activation scope unavailable");
         assert_analyzed(); assert_supported();
         if (fields_.get<7>() == CacheSubstitution::Bypassed) return require_logical(normalized()->clone());
-        return require_logical(session()->use_cached_data(normalized()->clone()));
+        const auto input = normalized();
+        // With no normalization and no cache entries, the checked analyzed
+        // plan has no cache consumer. Keep the stage clone and let the
+        // optimizer independently check its own input as usual.
+        auto access = CurrentAccess::get();
+        if (current_session->unsupported_operation_check_enabled() &&
+            access.same_identity(input, analyzed()) && current_session->cache_lookup_is_noop() &&
+            current_session->plan_normalization_rules().empty())
+            return require_logical(input->clone());
+        return require_logical(current_session->use_cached_data(input->clone()));
     });
 
     });
