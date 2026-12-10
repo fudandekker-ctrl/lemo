@@ -488,7 +488,7 @@ def check_typed_membership(query):
             assert actual == [[None], [match], [None]], (sql, actual)
 
 
-def check_typed_extrema(query):
+def check_typed_extrema(query, client):
     for low, high in (
         *((f"1::{kind}", f"2::{kind}") for kind in NUMERIC_INPUT_TYPES),
         ("FALSE", "TRUE"),
@@ -550,17 +550,23 @@ def check_typed_extrema(query):
             ["t", None, "f", "t"],
             [None, None, None, None],
         ], (between_sql, actual)
-        for function, expected in (("GREATEST", high), ("LEAST", low)):
-            identity_sql = f"SELECT {function}(a),a FROM {source} ORDER BY id"
-            actual = query(identity_sql)
-            assert len(actual) == 4 and all(value == original for value, original in actual), (
-                identity_sql, actual,
-            )
-            sql = (f"SELECT {function}(a,NULL,b) IS NOT DISTINCT FROM "
-                   f"CASE id WHEN 1 THEN {expected} WHEN 2 THEN {low} WHEN 3 THEN {high} END "
-                   f"FROM {source} ORDER BY id")
-            actual = query(sql)
-            assert actual == [["t"]] * 4, (sql, actual)
+        for function, expected in (("GREATEST", high_value), ("LEAST", low_value)):
+            sql = f"SELECT {function}(a),{function}(a,NULL,b),a FROM {source} ORDER BY id"
+            rows, errors, description, _ = client.query(sql)
+            assert not errors and rows == [
+                [low_value, expected, low_value],
+                [None, low_value, None],
+                [high_value, high_value, high_value],
+                [None, None, None],
+            ], (sql, rows, errors)
+            assert struct.unpack_from("!H", description)[0] == 3, (sql, description)
+            offset = 2
+            oids = []
+            for _ in range(3):
+                name_end = description.index(b"\0", offset)
+                oids.append(struct.unpack_from("!I", description, name_end + 7)[0])
+                offset = name_end + 19
+            assert oids[:2] == [oids[2]] * 2, (sql, description)
 
 
 def check_basic_text_functions(query, failed):
@@ -2172,7 +2178,7 @@ def run_values(*, client, db, failed, literal, native_baseline, native_oracle, p
     check_basic_conditionals(query)
     check_array_membership_rejections(client, query)
     check_typed_membership(query)
-    check_typed_extrema(query)
+    check_typed_extrema(query, client)
     check_basic_text_functions(query, failed)
     for codepoint in (-1, 0xD800, 0xDFFF, 0x110000):
         sql = f"SELECT CHR((id+({codepoint - 1}))::INTEGER) FROM business.items WHERE id=1"
