@@ -251,6 +251,18 @@ def check_typed_null_expressions(query):
         assert Counter(map(tuple, distinct_rows)) == Counter([(None,), (non_null,)]), (
             distinct_sql, distinct_rows,
         )
+        distinct_pair = Counter({(None,): 1, (non_null,): 1})
+        for operation, expected in (
+            ("UNION", distinct_pair),
+            ("UNION ALL", Counter({(None,): 3, (non_null,): 3})),
+            ("INTERSECT", distinct_pair),
+            ("INTERSECT ALL", distinct_pair),
+            ("EXCEPT", Counter()),
+            ("EXCEPT ALL", distinct_pair),
+        ):
+            set_sql = f"SELECT a FROM {source} {operation} SELECT a FROM {source} WHERE user_id IN (1,2)"
+            set_rows = query(set_sql)
+            assert Counter(map(tuple, set_rows)) == expected, (set_sql, set_rows, expected)
         grouped_sql = f"SELECT a,COUNT(*),COUNT(a) FROM {source} GROUP BY a"
         grouped_rows = query(grouped_sql)
         assert Counter(map(tuple, grouped_rows)) == Counter([
