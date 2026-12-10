@@ -132,16 +132,27 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         finally:
             query('DEALLOCATE "QuotedSessionLookup"')
         failed('EXECUTE "QuotedSessionLookup"', '26000')
+        prepared_sql = "SELECT name FROM pg_catalog.pg_prepared_statements WHERE name='session_lookup'"
+        prepared_entry = [['session_lookup']]
+        assert query(prepared_sql) == prepared_entry
+        rows, errors, _, _ = peer.query(prepared_sql)
+        assert not errors and rows == [], (rows, errors)
         rows, errors, _, _ = peer.query('EXECUTE session_lookup')
         assert not rows and [error['C'] for error in errors] == ['26000'], (rows, errors)
         _, errors, _, _ = peer.query(
             'PREPARE session_lookup AS SELECT user_id FROM business.orders WHERE user_id=2'
         )
         assert not errors, errors
+        assert query(prepared_sql) == prepared_entry
+        rows, errors, _, _ = peer.query(prepared_sql)
+        assert not errors and rows == prepared_entry, (rows, errors)
         assert query('EXECUTE session_lookup') == [['1']]
         rows, errors, _, _ = peer.query('EXECUTE session_lookup')
         assert not errors and rows == [['2']], (rows, errors)
         query('DEALLOCATE session_lookup')
+        assert query(prepared_sql) == []
+        rows, errors, _, _ = peer.query(prepared_sql)
+        assert not errors and rows == prepared_entry, (rows, errors)
         failed('EXECUTE session_lookup', '26000')
         rows, errors, _, _ = peer.query('EXECUTE session_lookup')
         assert not errors and rows == [['2']], (rows, errors)
