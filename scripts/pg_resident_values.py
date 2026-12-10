@@ -592,6 +592,12 @@ def check_basic_text_functions(query, failed):
                 ("LENGTH", "5"), ("CHAR_LENGTH", "5"), ("OCTET_LENGTH", "13"), ("BIT_LENGTH", "104"),
             )
         ),
+        *(
+            (f"{function}(' '||label||'  ')", expected)
+            for function, expected in (
+                ("LENGTH", "5"), ("CHAR_LENGTH", "5"), ("OCTET_LENGTH", "9"), ("BIT_LENGTH", "72"),
+            )
+        ),
         ("ASCII(label)", "20320"),
         ("ASCII('😀'||label)", "128512"),
         ("ASCII(SUBSTRING(label,1,0))", "0"),
