@@ -283,6 +283,10 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
         ('x bigint UNIQUE', '0A000'),
         ('x bigint CHECK (x > 0)', '0A000'),
         ('x bigint, CHECK (x > 0)', '0A000'),
+        ('x bigint REFERENCES created.constraint_case (x)', '0A000'),
+        ('x bigint, PRIMARY KEY (x)', '0A000'),
+        ('x bigint, UNIQUE (x)', '0A000'),
+        ('x bigint, FOREIGN KEY (x) REFERENCES created.constraint_case (x)', '0A000'),
         ('x bigint, x integer', '42701'),
     ):
         failed(f'CREATE TABLE created.constraint_case ({definition})', state)
