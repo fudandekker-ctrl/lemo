@@ -1091,6 +1091,16 @@ def check_basic_temporal_extract(query, failed):
         actual = query(sql)
         assert actual == [[None]], (sql, actual)
 
+    for kind, time_suffix in (("DATE", ""), ("TIMESTAMP", " 00:00:00")):
+        for day, decade, century, millennium in (
+            ("1999-12-31", "199", "20", "2"),
+            ("2000-01-01", "200", "20", "2"),
+            ("2001-01-01", "200", "21", "3"),
+        ):
+            expression = f"CASE WHEN amount IS NOT NULL THEN {kind} '{day}{time_suffix}' END"
+            for field, expected in (("DECADE", decade), ("CENTURY", century), ("MILLENNIUM", millennium)):
+                check(field, expression, expected, "FROM orders WHERE user_id=1")
+
     for literal, calendar_year, iso_year, week in (
         ("DATE '2018-12-31'", "2018", "2019", "1"),
         ("TIMESTAMP '2021-01-01 00:00:00'", "2021", "2020", "53"),
