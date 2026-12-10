@@ -45,13 +45,16 @@ def check_basic_window_ranking(query):
 
 
     nullable_source = "(VALUES (1,NULL::INTEGER),(2,10),(3,NULL),(4,20),(5,20)) AS v(id,k)"
-    for function, expected in (
-        ("RANK", [1, 3, 1, 4, 4]),
-        ("DENSE_RANK", [1, 2, 1, 3, 3]),
-        ("PERCENT_RANK", [0, Decimal("0.5"), 0, Decimal("0.75"), Decimal("0.75")]),
-        ("CUME_DIST", [Decimal("0.4"), Decimal("0.6"), Decimal("0.4"), 1, 1]),
+    for expression, window, expected in (
+        ("RANK()", "ORDER BY k NULLS FIRST", [1, 3, 1, 4, 4]),
+        ("DENSE_RANK()", "ORDER BY k NULLS FIRST", [1, 2, 1, 3, 3]),
+        ("PERCENT_RANK()", "ORDER BY k NULLS FIRST", [0, Decimal("0.5"), 0, Decimal("0.75"), Decimal("0.75")]),
+        ("CUME_DIST()", "ORDER BY k NULLS FIRST", [Decimal("0.4"), Decimal("0.6"), Decimal("0.4"), 1, 1]),
+        ("ROW_NUMBER()", "PARTITION BY k ORDER BY id", [1, 1, 2, 1, 2]),
+        ("RANK()", "PARTITION BY k ORDER BY id", [1, 1, 2, 1, 2]),
+        ("COUNT(*)", "PARTITION BY k", [2, 1, 2, 2, 2]),
     ):
-        sql = f"SELECT {function}() OVER (ORDER BY k NULLS FIRST) FROM {nullable_source} ORDER BY id"
+        sql = f"SELECT {expression} OVER ({window}) FROM {nullable_source} ORDER BY id"
         actual = query(sql)
         assert len(actual) == len(expected) and all(len(row) == 1 and row[0] is not None for row in actual), (
             sql, actual,
