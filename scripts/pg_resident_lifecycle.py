@@ -473,12 +473,21 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         assert query('SHOW transaction_deferrable') == initial_deferrable, mode
     empty_registry()
     initial_read_only = query('SHOW transaction_read_only')
-    for finish in ('END WORK', 'ABORT WORK'):
-        query('START TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY')
-        assert query('SHOW transaction_read_only') == [['on']], finish
-        assert query(count_orders) == [['1000']], finish
+    for begin, finish in (
+        ('START TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY', 'END WORK'),
+        ('START TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY', 'ABORT WORK'),
+        ('BEGIN WORK READ ONLY', 'COMMIT WORK'),
+        ('BEGIN WORK READ ONLY', 'ROLLBACK WORK'),
+        ('BEGIN TRANSACTION READ ONLY', 'COMMIT TRANSACTION'),
+        ('BEGIN TRANSACTION READ ONLY', 'ROLLBACK TRANSACTION'),
+    ):
+        query(begin)
+        assert query('SHOW transaction_read_only') == [['on']], begin
+        assert query(count_orders) == [['1000']], (begin, finish)
         query(finish)
         assert query('SHOW transaction_read_only') == initial_read_only, finish
+        failed('SAVEPOINT ended_transaction', '25P01')
+        assert query(count_orders) == [['1000']], finish
         empty_registry()
     query('START TRANSACTION READ WRITE')
     try:
