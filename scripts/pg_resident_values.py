@@ -1271,6 +1271,13 @@ def check_basic_non_numeric_aggregates(query, client):
         sql = f"SELECT {expression} FROM {numeric_values}"
         assert query(sql) == [[expected]], (sql, expected)
 
+    for input_type in ("REAL", "DOUBLE PRECISION"):
+        literals = ("-0", "0", "NaN", "NaN", "Infinity", "-Infinity")
+        values = ",".join(f"('{literal}'::{input_type})" for literal in literals)
+        for expression, expected in (("COUNT(x)", "6"), ("COUNT(DISTINCT x)", "4")):
+            sql = f"SELECT {expression} FROM (VALUES {values},(NULL)) AS v(x)"
+            assert query(sql) == [[expected]], (sql, expected)
+
     for source, conjunction, disjunction in (
         ("(VALUES (TRUE),(NULL)) AS v(x)", "t", "t"),
         ("(VALUES (FALSE),(NULL)) AS v(x)", "f", "f"),
