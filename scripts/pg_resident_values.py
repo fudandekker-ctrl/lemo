@@ -1845,8 +1845,14 @@ def check_basic_temporal_extract(query, failed):
 
 
 def check_basic_prepared_statement(query, failed):
+    prepared_catalog = (
+        "SELECT name,parameter_types::TEXT,from_sql FROM pg_catalog.pg_prepared_statements "
+        "WHERE name='basic_lookup'"
+    )
+    assert query(prepared_catalog) == []
     query("PREPARE basic_lookup(bigint) AS SELECT amount FROM orders WHERE user_id=$1")
     try:
+        assert query(prepared_catalog) == [["basic_lookup", "{bigint}", "t"]]
         failed("PREPARE basic_lookup(bigint) AS SELECT user_id FROM orders WHERE user_id=$1", "42P05")
         for argument, expected in (
             ("1", [["1"]]),
@@ -1859,11 +1865,12 @@ def check_basic_prepared_statement(query, failed):
             sql = f"EXECUTE basic_lookup({argument})"
             actual = query(sql)
             assert actual == expected, (sql, actual, expected)
+        assert query(prepared_catalog) == [["basic_lookup", "{bigint}", "t"]]
     finally:
         query("DEALLOCATE PREPARE basic_lookup")
     failed("EXECUTE basic_lookup(1)", "26000")
     failed("DEALLOCATE PREPARE basic_lookup", "26000")
-    assert query("SELECT name FROM pg_catalog.pg_prepared_statements WHERE name='basic_lookup'") == []
+    assert query(prepared_catalog) == []
 
     query("PREPARE basic_inferred_lookup AS SELECT amount FROM orders WHERE user_id=$1")
     try:
