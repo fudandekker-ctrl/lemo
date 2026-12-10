@@ -539,6 +539,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 集合运算的 NULL 与重复行 | [`check_basic_set_nulls`](../../scripts/pg_resident_relations.py) | UNION、INTERSECT、EXCEPT 分别检查省略修饰词、显式 DISTINCT 和 ALL，共用固定输入核对 NULL 匹配及输出重复次数；NULL 匹配场景参考 [Spark 4.0.1 except.sql](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/resources/sql-tests/inputs/except.sql) |
 | 集合运算的空分支 | [`check_basic_set_nulls`](../../scripts/pg_resident_relations.py) | UNION、INTERSECT、EXCEPT 及各自的 ALL 形态独立检查左空、右空、两侧都空；断言 NULL 和重复次数 |
 | 多列集合运算 | [`check_basic_set_nulls`](../../scripts/pg_resident_relations.py) | UNION、INTERSECT、EXCEPT 及各自的 ALL 形式检查整行匹配、含 NULL 的行及重复次数；同一行在左右侧分别出现三次和两次 |
+| UNION ALL 的分支 LIMIT 与结果 LIMIT | [基础关系用例](../../scripts/pg_resident_relations.py) | 括号内排序和 LIMIT 只裁剪左分支，右分支仍输出；末尾 ORDER BY 和 LIMIT 则作用于合并后的结果 |
 | 集合运算优先级和显式括号 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | INTERSECT 优先于 UNION，UNION 和 EXCEPT 同级从左结合；加括号后核对不同的有序结果 |
 | 六种集合运算的公共类型和输出名 | [`check_basic_set_result_types`](../../scripts/pg_native_query_types.py) | 检查混合分支的整数扩宽、首分支列名及结果 OID，包含空结果；UNION ALL 另查浮点、空分支和 NULL 行 |
 | 集合运算按结果列序号排序 | [基础关系用例](../../scripts/pg_resident_relations.py) | UNION、INTERSECT、EXCEPT 的默认、显式 DISTINCT 和 ALL 形式均检查 ORDER BY 1 DESC NULLS LAST，核对重复值和 NULL 的完整顺序 |

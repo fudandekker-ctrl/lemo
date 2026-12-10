@@ -209,6 +209,17 @@ def check_basic_relations(query):
         ("intersect_all", "SELECT x FROM (VALUES (1),(1),(1)) a(x) INTERSECT ALL SELECT x FROM (VALUES (1),(1)) b(x) ORDER BY x", [["1"], ["1"]]),
         ("except", "SELECT x FROM (VALUES (1),(1),(2)) v(x) EXCEPT SELECT 2 ORDER BY x", [["1"]]),
         ("except_all", "SELECT x FROM (VALUES (1),(1),(2)) v(x) EXCEPT ALL SELECT 1 ORDER BY x", [["1"], ["2"]]),
+        (
+            "union_all_branch_limit",
+            "(SELECT x FROM (VALUES (1),(4)) v(x) ORDER BY x DESC LIMIT 1) "
+            "UNION ALL SELECT 2 ORDER BY x",
+            [["2"], ["4"]],
+        ),
+        (
+            "union_all_result_limit",
+            "SELECT x FROM (VALUES (1),(4)) v(x) UNION ALL SELECT 2 ORDER BY x LIMIT 1",
+            [["1"]],
+        ),
         ("set_intersect_precedence", "SELECT 1 AS x UNION SELECT 2 INTERSECT SELECT 2 ORDER BY x", [["1"], ["2"]]),
         ("set_intersect_parenthesized", "(SELECT 1 AS x UNION SELECT 2) INTERSECT SELECT 2 ORDER BY x", [["2"]]),
         ("set_except_left_associative", "SELECT 1 AS x UNION SELECT 2 EXCEPT SELECT 1 ORDER BY x", [["2"]]),
