@@ -386,6 +386,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 单侧零方差的协方差与相关系数 | [值语义专项](../../scripts/pg_resident_values.py) | 两组有效配对中仅一列为常量，样本和总体协方差均为零，CORR 两种参数顺序均返回 NaN |
 | 零行输入的统计聚合 | [值语义专项](../../scripts/pg_resident_values.py) | 十二种统计聚合逐条检查，COUNT(*) 确认为零行，REGR_COUNT 返回 0，其余返回 NULL，同时逐条核对两个计数列为 BIGINT、其他统计结果列为 DOUBLE PRECISION |
 | REAL 输入的标准差和方差 | [值语义专项](../../scripts/pg_resident_values.py) | 样本与总体版本及 STDDEV、VARIANCE 别名分别检查 1、2、3 和 NULL 的聚合结果与 DOUBLE PRECISION OID |
+| REAL 与 INTEGER 输入的双参数统计聚合 | [值语义专项](../../scripts/pg_resident_values.py) | 六种聚合分别核对隐式类型转换、单侧 NULL 排除、结果值及 PostgreSQL 返回类型；REGR_COUNT 为 BIGINT，其余为 DOUBLE PRECISION |
 | PostgreSQL 入口未开放的回归聚合 | [值语义专项](../../scripts/pg_resident_values.py) | REGR_SLOPE、REGR_INTERCEPT、REGR_R2、REGR_SXX、REGR_SYY、REGR_SXY 分别返回 0A000，无行、列描述和完成标签；同一连接仍可查询 |
 | 无 FROM 的单参数和双参数统计聚合 | [基础查询用例](../../scripts/pg_resident_values.py) | 十二种签名各检查隐含单样本与零样本，区分样本统计的 NULL、总体统计的零、单样本 CORR 的 NaN，以及回归输出与计数 |
 | 统计聚合的有效样本数 | [`check_basic_statistical_sample_sizes`](../../scripts/pg_resident_values.py) | 双参数统计分别检查零、一和两对有效样本，排除任意一列为 NULL 的值对；单样本区分样本聚合的 NULL、总体聚合的零与 CORR 的 NaN |
