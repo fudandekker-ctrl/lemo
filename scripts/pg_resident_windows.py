@@ -128,6 +128,15 @@ def check_basic_window_values(query, failed):
         actual = query(sql)
         assert actual == [[value] for value in expected], (sql, actual, expected)
 
+    source = "(VALUES (1,1,10),(2,2,20),(3,1,NULL::INTEGER),(4,2,40),(5,3,50)) AS v(id,k,x)"
+    for function, expected in (
+        ("LAG", ["99", "99", "10", "20", "99"]),
+        ("LEAD", [None, "40", "99", "99", "99"]),
+    ):
+        sql = f"SELECT {function}(x,1,99) OVER (PARTITION BY k ORDER BY id) FROM {source} ORDER BY id"
+        actual = query(sql)
+        assert actual == [[value] for value in expected], (sql, actual, expected)
+
     for window in (
         "w AS (ORDER BY user_id)",
         "base AS (ORDER BY user_id), w AS (base ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)",
