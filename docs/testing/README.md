@@ -487,7 +487,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | ROUND、TRUNC、FLOOR、CEIL / CEILING 的定点与浮点签名 | [`check_basic_rounding`](../../scripts/pg_resident_values.py) | 正负半值区分 NUMERIC 定点舍入、REAL 与 DOUBLE PRECISION 的 ties-to-even、向零截断、向下及向上取整；检查单参数形式、别名，以及零、负数、NULL 和超过输入小数位的精度参数 |
 | EXTRACT 固定字段、DATE 的 date_part 别名 | [`check_basic_temporal_extract`](../../scripts/pg_resident_values.py)与[日期提取专项](../../scripts/test_pg_resident.py) | DATE 与 TIMESTAMP 日历字段、TIME 与 TIMESTAMP 时钟字段逐项比较，三种输入均检查 NULL；DATE 别名另有结果类型与动态字段拒绝断言 |
 | DATE_PART 的 TIME 与 TIMESTAMP 输入边界 | [基础日期时间用例](../../scripts/pg_resident_values.py) | 两种输入的 pg_catalog.date_part 调用分别返回 0A000，随后使用 EXTRACT 从相同输入提取小时均返回 12 |
-| EXTRACT 的整数年份与小数 epoch 返回类型 | [基础日期时间用例](../../scripts/pg_resident_values.py) | DATE 年份断言 INTEGER OID，TIME 和 TIMESTAMP 的 0.125 秒 epoch 均断言 DOUBLE PRECISION OID |
+| EXTRACT 的整数年份与小数 epoch 返回类型 | [基础日期时间用例](../../scripts/pg_resident_values.py) | DATE 年份断言 INTEGER OID，TIME 和 TIMESTAMP 的 0.125 秒 epoch 均断言 DOUBLE PRECISION OID；三种签名同时核对 NULL 输入的结果和 SELECT 2 完成标签 |
 | pg_catalog.extract 显式函数调用 | [基础时间提取用例](../../scripts/pg_resident_values.py) | 对 DATE、TIME 和 TIMESTAMP 分别显式调用函数，断言年份和含小数的秒数；三个签名均检查字段参数为 NULL 时返回 NULL，字段来自行表达式时返回 0A000 |
 | TIME、TIMESTAMP 列的 EXTRACT SECOND | [时间类型专项](../../scripts/test_pg_resident.py) | 直接读取映射表的时间列，与固定 DuckDB 逐行比较微秒精度和 NULL 传播 |
 | EXTRACT 的 TIMESTAMPTZ 输入边界 | [时间类型专项](../../scripts/test_pg_resident.py) | 对带时区时间戳列提取 EPOCH 返回 0A000，同一会话随后仍可读取原时间戳 |
