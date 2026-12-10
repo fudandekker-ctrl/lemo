@@ -412,6 +412,7 @@ def main():
             query('GRANT INSERT ON business.orders TO native_writer')
             query('SET ROLE native_reader')
             failed(insert, '42501')
+            assert client.tags == [], (insert, client.tags)
             assert query('SELECT COUNT(*) FROM business.orders') == [[str(sum(expected.values()))]]
             query('RESET ROLE; SET ROLE native_writer')
             query(insert)
@@ -420,6 +421,7 @@ def main():
             query('PREPARE revoked AS ' + insert)
             query('RESET ROLE; REVOKE INSERT ON business.orders FROM native_writer; SET ROLE native_writer')
             failed('EXECUTE revoked', '42501')
+            assert client.tags == [], ('EXECUTE revoked', client.tags)
             query('RESET ROLE')
             assert oracle() == expected
             acl_head = head()
@@ -428,6 +430,7 @@ def main():
             query('GRANT INSERT (user_id) ON business.orders TO native_writer')
             query('SET ROLE native_writer')
             failed(acl_insert, '42501')
+            assert client.tags == [], (acl_insert, client.tags)
             assert head() == acl_head
             query('RESET ROLE; GRANT INSERT (amount) ON business.orders TO native_writer')
             query('SET ROLE native_writer')
@@ -437,6 +440,7 @@ def main():
             query('RESET ROLE; REVOKE SELECT ON business.input FROM native_writer')
             query('SET ROLE native_writer')
             failed(acl_insert, '42501')
+            assert client.tags == [], (acl_insert, client.tags)
             query('RESET ROLE')
             assert head() == acl_head and oracle() == expected
             # These source queries need real planning Jobs before the table

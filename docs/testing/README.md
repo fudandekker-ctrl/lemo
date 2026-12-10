@@ -459,6 +459,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 受管 UPDATE 与 DELETE 的零匹配及谓词写法 | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | 合法等值谓词没有命中时返回 UPDATE 0 或 DELETE 0；IS NULL 与字面量在左的等值谓词返回 0A000；逐项核对快照和数据 |
 | 受管 UPDATE 和 DELETE 的权限 | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | 分别切换更新列、读取谓词列和 DELETE 权限，检验 42501 与获授权的零匹配写入 |
 | 显式事务中的受管 UPDATE 与 DELETE | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | 普通与只读事务中对同一个已存在的键执行两种写入，均返回 25006；回滚后核对快照、数据与会话读取 |
+| INSERT 权限拒绝的完成状态 | [内表写入专项](../../scripts/test_pg_internal.py) | 缺少目标表或目标列 INSERT 权限、撤销来源 SELECT 权限、预备写入后撤销权限，均返回 42501 且无命令完成标签 |
 | INSERT SELECT 的目标列与来源读取权限 | [内表写入专项](../../scripts/test_pg_internal.py) | 只授予一个目标列时拒绝，授予两个目标列后允许零行写入，撤销来源 SELECT 后再次返回 42501；核对数据和表版本 |
 | 单列 identity 分区建表与追加 | [分区 SQL 专项](../../scripts/metadata_partition_sql_cases.py) | 按键类型定位 `exercise_interleaved_append`、`exercise_date`、`exercise_integer`、`exercise_text`、`exercise_boolean_decimal`、`exercise_temporal_binary_float`、`exercise_time_uuid_smallint`；核对 Iceberg 分区字段、文件中的键和行数，INTEGER 另查单项 `lemo_partition_spec` |
 | 单列分区建表的非法选项 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 未知分区列、缺少分区列的 day、未支持的 month、重复选项及单列选项与分区规格混用均返回 0A000，PG 与 Iceberg 均无建表记录 |
