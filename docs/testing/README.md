@@ -922,6 +922,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | FETCH NEXT IN 与 FETCH FORWARD ALL IN | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 关闭并复用同名游标后，分别读取首行和剩余行，断言两次 FETCH 1，读尽后返回 FETCH 0 |
 | pg_cursors 中的游标生命周期 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 声明后核对名称及 holdable、binary、scrollable 属性；读取耗尽后记录仍可见，CLOSE 后移除；尚未读完的普通游标在 CLOSE、COMMIT 或 ROLLBACK 后也从目录移除 |
 | 保存点回滚前后的游标可见性 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 回滚到保存点关闭之后声明并已读取的游标，保留之前声明的游标及读取位置；整个事务回滚后两者均从 pg_cursors 移除 |
+| 释放保存点后的游标可见性 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 保存点内声明并读取首行的游标在 RELEASE 后保留目录记录和读取位置，父事务提交后关闭 |
 | 显式事务外的 DECLARE CURSOR | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 无保持游标在事务外声明返回 25P01，无完成标签；随后的 FETCH 返回 34000，在只读事务内用同名重新声明后可读取 |
 | 同一事务内重复声明游标 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 重名声明返回 42P03 且无完成标签；回滚到保存点后，原游标仍可按原查询从首行读取 |
 | 单个游标的 CLOSE 与名称复用 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 关闭后再次 CLOSE 返回 34000；回滚到保存点后以同名声明新查询，FETCH 只返回新查询的行 |

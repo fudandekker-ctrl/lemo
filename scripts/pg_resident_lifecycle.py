@@ -1268,6 +1268,21 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     assert query(savepoint_cursors) == []
     empty_registry()
 
+    query('BEGIN READ ONLY')
+    try:
+        query('SAVEPOINT cursor_point')
+        query(f'DECLARE cursor_after_point NO SCROLL {cursor_body}')
+        assert query('FETCH NEXT FROM cursor_after_point') == [['0']]
+        query('RELEASE SAVEPOINT cursor_point')
+        assert query(savepoint_cursors) == [['cursor_after_point']]
+        assert query('FETCH NEXT FROM cursor_after_point') == [['1']]
+        query('COMMIT')
+    except BaseException:
+        query('ROLLBACK')
+        raise
+    assert query(savepoint_cursors) == []
+    empty_registry()
+
     partial_cursor_catalog = "SELECT name FROM pg_catalog.pg_cursors WHERE name='partial_cursor'"
     for finish in ('CLOSE partial_cursor', 'COMMIT', 'ROLLBACK'):
         query('BEGIN READ ONLY')
