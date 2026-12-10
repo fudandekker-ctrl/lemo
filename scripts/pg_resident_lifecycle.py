@@ -41,6 +41,17 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     def engine_stats():
         return {key:int(value) for key,value in (item.split('=') for item in query('SELECT pg_catalog.lemo_execution_stats()')[0][0].split())}
     assert engine_stats()['backend_pid']==client.key[0]
+    initial_encoding = query('SHOW client_encoding')
+    assert initial_encoding == [['UTF8']], initial_encoding
+    query("SET NAMES 'LATIN1'")
+    try:
+        assert query('SHOW client_encoding') == [['LATIN1']]
+        assert query('SELECT user_id FROM business.orders WHERE user_id=1') == [['1']]
+    finally:
+        query('SET NAMES DEFAULT')
+    assert query('SHOW client_encoding') == initial_encoding
+    assert query('SELECT label FROM business.items WHERE id=1') == [['你好']]
+
     setting = 'SHOW lemo.query_partitions'
     initial_partitions = query(setting)
     session_partitions = '6' if initial_partitions != [['6']] else '7'
