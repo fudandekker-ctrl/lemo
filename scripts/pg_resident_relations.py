@@ -350,11 +350,23 @@ def check_basic_relations(query):
             [["10", "1", "100", "101"], ["20", "2", "200", None], ["30", "2", None, "300"]],
         ),
         ("natural_join", "SELECT * FROM (VALUES (1,10),(2,20)) a(x,left_value) NATURAL JOIN (VALUES (2,200),(3,300)) b(x,right_value)", [["2", "20", "200"]]),
-        (
-            "natural_join_two_common_columns",
-            "SELECT * FROM (VALUES (1,10,100),(1,20,200),(2,NULL::INTEGER,300)) a(k,tag,l) "
-            "NATURAL INNER JOIN (VALUES (10,1,101),(30,1,301),(NULL::INTEGER,2,302)) b(tag,k,r)",
-            [["1", "10", "100", "101"]],
+        *(
+            (
+                f"natural_{kind.lower()}_two_common_columns",
+                "SELECT * FROM (VALUES (1,10,100),(1,20,200),(2,NULL::INTEGER,300)) a(k,tag,l) "
+                f"NATURAL {kind} JOIN (VALUES (10,1,101),(30,1,301),(NULL::INTEGER,2,302)) b(tag,k,r) "
+                "ORDER BY k,tag NULLS LAST,l NULLS LAST",
+                [["1", "10", "100", "101"], *unmatched],
+            )
+            for kind, unmatched in (
+                ("INNER", []),
+                ("LEFT", [["1", "20", "200", None], ["2", None, "300", None]]),
+                ("RIGHT", [["1", "30", None, "301"], ["2", None, None, "302"]]),
+                ("FULL", [
+                    ["1", "20", "200", None], ["1", "30", None, "301"],
+                    ["2", None, "300", None], ["2", None, None, "302"],
+                ]),
+            )
         ),
         (
             "natural_join_without_common_columns",
