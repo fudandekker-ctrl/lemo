@@ -525,6 +525,11 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         query("COMMENT ON COLUMN public.basic_orders_view.order_key IS 'Order identifier'")
         assert query(view_comment) == [['Order lookup']]
         assert query(column_comment) == [['Order identifier']]
+        query('COMMENT ON COLUMN public.basic_orders_view.order_key IS NULL')
+        assert query(column_comment) == [[None]]
+        assert query(view_comment) == [['Order lookup']]
+        query("COMMENT ON COLUMN public.basic_orders_view.order_key IS 'Order identifier'")
+        assert query(column_comment) == [['Order identifier']]
         query('COMMENT ON VIEW public.basic_orders_view IS NULL')
         assert query(view_comment) == [[None]]
         assert query(column_comment) == [['Order identifier']]
