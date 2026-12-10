@@ -146,6 +146,14 @@ def run_types(*, client, db, file, literal, query):
     check_basic_bound_types(client, query)
     check_basic_set_result_types(client)
     for literal, target in (
+        ("'1.25'::TEXT", "NUMERIC(10,2)"),
+        ("'1.25'::TEXT", "REAL"),
+        ("'1.25'::TEXT", "DOUBLE PRECISION"),
+        ("1::SMALLINT", "TEXT"),
+        ("1::INTEGER", "TEXT"),
+        ("1.25::NUMERIC(10,2)", "TEXT"),
+        ("1.25::REAL", "TEXT"),
+        ("1.25::DOUBLE PRECISION", "TEXT"),
         ("'12:00:00'::TEXT", "TIME"),
         ("'2024-02-29 12:00:00'::TEXT", "TIMESTAMP"),
         ("'2024-02-29 12:00:00+00'::TEXT", "TIMESTAMPTZ"),
