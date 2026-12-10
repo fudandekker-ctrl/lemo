@@ -1230,6 +1230,15 @@ def check_basic_non_numeric_aggregates(query, client):
                 assert not errors and rows == [[expected]], (sql, rows, errors)
                 field_end = description.index(b"\0", 2)
                 assert struct.unpack_from("!I", description, field_end + 7)[0] == 20, (sql, description)
+    equivalent_instants = (
+        "(VALUES (TIMESTAMPTZ '2024-02-29 23:00:00+00'),"
+        "(TIMESTAMPTZ '2024-03-01 00:00:00+01'),"
+        "(TIMESTAMPTZ '2024-03-01 00:00:00.000001+01'),(NULL)) AS v(x)"
+    )
+    for expression, expected in (("COUNT(x)", "3"), ("COUNT(DISTINCT x)", "2")):
+        sql = f"SELECT {expression} FROM {equivalent_instants}"
+        assert query(sql) == [[expected]], (sql, expected)
+
     for source, conjunction, disjunction in (
         ("(VALUES (TRUE),(NULL)) AS v(x)", "t", "t"),
         ("(VALUES (FALSE),(NULL)) AS v(x)", "f", "f"),
