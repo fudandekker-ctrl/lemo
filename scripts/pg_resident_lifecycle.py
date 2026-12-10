@@ -124,6 +124,14 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             assert tags == [expected_tag], (statement, tags)
         failed('EXECUTE empty_session_lookup', '26000')
         failed('DEALLOCATE PREPARE empty_session_lookup', '26000')
+        query('PREPARE "QuotedSessionLookup" AS SELECT user_id FROM business.orders WHERE user_id=1')
+        try:
+            failed('EXECUTE QuotedSessionLookup', '26000')
+            failed('DEALLOCATE QuotedSessionLookup', '26000')
+            assert query('EXECUTE "QuotedSessionLookup"') == [['1']]
+        finally:
+            query('DEALLOCATE "QuotedSessionLookup"')
+        failed('EXECUTE "QuotedSessionLookup"', '26000')
         rows, errors, _, _ = peer.query('EXECUTE session_lookup')
         assert not rows and [error['C'] for error in errors] == ['26000'], (rows, errors)
         _, errors, _, _ = peer.query(
