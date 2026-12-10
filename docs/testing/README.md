@@ -713,6 +713,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | GRANT 与 REVOKE USAGE ON SCHEMA | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 保留表 SELECT 授权时撤销 schema USAGE，同一低权限连接的限定名查询返回 42501；重新授予 USAGE 后恢复读取 |
 | 未获授权的 SET ROLE | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 低权限连接尝试切换到夹具管理角色时返回 42501，且无完成标签；同一连接随后仍能查询，当前角色和会话角色均保持原值 |
 | USER、CURRENT_ROLE、CURRENT_USER、SESSION_USER | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 逐列核对身份表达式，前三项随 SET ROLE 切换并随恢复语句还原，SESSION_USER 始终保持连接身份 |
+| SET 与 RESET SESSION AUTHORIZATION | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 设置后 USER、CURRENT_ROLE、CURRENT_USER 和 SESSION_USER 均为目标角色，目标角色可读业务表；RESET 恢复四项初始身份 |
 | SET ROLE NONE 与 RESET ROLE | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | SET ROLE 改变 current_user 且授权角色可读业务表；两种恢复语句分别核对 current_user 恢复，session_user 始终保持原值 |
 | SET LOCAL ROLE | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 授权时局部角色可读业务表，撤权后返回 42501；提交与回滚分别检查当前角色恢复，原角色仍可读表 |
 | 表级与列级 SELECT 权限的完成状态 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | libpq 检查获准的查询返回 SELECT 1，撤销表级权限或读取未获准的列时返回 42501 且完成标签为空 |

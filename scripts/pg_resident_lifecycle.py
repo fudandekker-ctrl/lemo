@@ -774,6 +774,13 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             finally:
                 query(restore_role)
             assert query(identity_sql) == initial_identity, restore_role
+        query('SET SESSION AUTHORIZATION lemo_reader')
+        try:
+            assert query(identity_sql) == [['lemo_reader'] * 4]
+            assert query(count_orders) == [['1000']]
+        finally:
+            query('RESET SESSION AUTHORIZATION')
+        assert query(identity_sql) == initial_identity
         query('BEGIN READ ONLY; SET LOCAL ROLE lemo_reader')
         assert query('SELECT current_user') == [['lemo_reader']]
         assert query(count_orders) == [['1000']]
