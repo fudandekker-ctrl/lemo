@@ -354,6 +354,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 |---|---|---|
 | COUNT(*)、COUNT(expr)、COUNT(DISTINCT expr)、FILTER | [`check_basic_aggregates`](../../scripts/pg_resident_values.py) | 单个聚合的结果与公开类型 |
 | 核心聚合的 ALL、DISTINCT 与 FILTER | [`check_basic_aggregate_modifiers`](../../scripts/pg_resident_values.py) | COUNT、SUM、AVG、MIN、MAX 分别检查显式 ALL、DISTINCT、FILTER 和 DISTINCT 与 FILTER 同用，断言重复值、NULL 与过滤后的结果 |
+| COUNT 的星号、常量与类型化 NULL | [基础聚合用例](../../scripts/pg_resident_values.py) | 四行输入检查星号及常量在默认、ALL 和 DISTINCT 写法下的计数；类型化 NULL 的三种写法始终计零，所有写法在零行输入时也计零 |
 | BOOL_AND、BOOL_OR、EVERY 的显式 ALL 与 DISTINCT | [基础聚合用例](../../scripts/pg_resident_values.py) | 每个函数分别检查两种修饰词，在真值混合、只有真、只有假和全 NULL 四组上逐行断言结果，输入含重复真值 |
 | 聚合 FILTER 保留无匹配行的分组 | [值语义专项](../../scripts/pg_resident_values.py) | 逐组区分存在普通匹配值、没有匹配行、只有匹配的 NULL 值，核对 COUNT(*)、COUNT(expr) 和 SUM 的结果 |
 | 聚合 FILTER 的三值谓词 | [`check_basic_aggregate_modifiers`](../../scripts/pg_resident_values.py) | 真、假和 NULL 行分别带不同数值，检查 FILTER 只接受真条件、COUNT(*) 与 COUNT(expr) 的差别，以及恒 NULL 谓词的结果 |

@@ -809,6 +809,19 @@ def check_basic_aggregate_modifiers(query):
         wanted = [[None if expected is None else Decimal(expected)]]
         values = [[None if value is None else Decimal(value) for value in row] for row in actual]
         assert values == wanted, (sql, actual, wanted)
+
+    for expression, expected in (
+        ("COUNT(*)", "4"),
+        ("COUNT(1)", "4"), ("COUNT(ALL 1)", "4"), ("COUNT(DISTINCT 1)", "1"),
+        ("COUNT(NULL::INTEGER)", "0"), ("COUNT(ALL NULL::INTEGER)", "0"),
+        ("COUNT(DISTINCT NULL::INTEGER)", "0"),
+    ):
+        sql = f"SELECT {expression}{source}"
+        actual = query(sql)
+        assert actual == [[expected]], (sql, actual, expected)
+        empty_sql = sql + " WHERE FALSE"
+        assert query(empty_sql) == [["0"]], empty_sql
+
     flags = " FROM (VALUES (2,TRUE),(7,FALSE),(11,NULL::BOOLEAN),(NULL,TRUE)) AS v(x,keep)"
     for expression, expected in (
         ("COUNT(*) FILTER (WHERE keep)", "2"),
