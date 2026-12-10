@@ -442,20 +442,24 @@ def check_basic_window_result_types(client, query):
             f" LAG(v,2,CAST('{last_literal}' AS {kind})) OVER (ORDER BY id) AS lag_default,"
             f" LEAD(v,2,CAST('{first_literal}' AS {kind})) OVER (ORDER BY id) AS lead_default,"
             f" FIRST_VALUE(v) OVER ({frame}), LAST_VALUE(v) OVER ({frame}),"
-            f" NTH_VALUE(v,2) OVER ({frame}) FROM {source} ORDER BY id"
+            f" NTH_VALUE(v,2) OVER ({frame}) FROM {source}"
         )
-        actual, errors, description, _ = client.query(sql)
         expected = [[None, None, None, last, last, last, first, last, None],
                     [first, last, None, None, last, first, first, last, None],
                     [None, None, first, None, first, first, first, last, None]]
-        assert not errors and actual == expected, (kind, sql, actual, errors, expected)
-        offset = 2
-        result_oids = []
-        for _ in range(struct.unpack_from("!H", description)[0]):
-            end = description.index(b"\0", offset)
-            result_oids.append(struct.unpack_from("!I", description, end + 7)[0])
-            offset = end + 19
-        assert result_oids == [oid] * 9, (kind, result_oids)
+        for predicate, wanted in (("", expected), (" WHERE FALSE", [])):
+            statement = f"{sql}{predicate} ORDER BY id"
+            tags = []
+            actual, errors, description, _ = client.query(statement, command_tags=tags)
+            assert not errors and actual == wanted, (kind, statement, actual, errors, wanted)
+            assert tags == [f"SELECT {len(wanted)}"], (kind, statement, tags)
+            offset = 2
+            result_oids = []
+            for _ in range(struct.unpack_from("!H", description)[0]):
+                end = description.index(b"\0", offset)
+                result_oids.append(struct.unpack_from("!I", description, end + 7)[0])
+                offset = end + 19
+            assert result_oids == [oid] * 9, (kind, statement, result_oids)
 
 
 def check_basic_bound_window_frames(query):
