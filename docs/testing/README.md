@@ -420,6 +420,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | NTILE 的分区与 NULL 参数、NTH_VALUE 的 NULL 位置 | [基础窗口用例](../../scripts/pg_resident_windows.py) | 检查每组从第 1 桶开始，桶数或位置为 NULL 时每行返回 NULL；另检查降序 LEAD 区分行内 NULL 和越界默认值 |
 | 无 FROM 的窗口取值 | [基础窗口用例](../../scripts/pg_resident_windows.py) | LAG 和 LEAD 分别检查一至三参数写法、零偏移和越界默认值；FIRST、LAST、NTH 检查单行、NULL 和越界位置；过滤掉隐含行后五类函数均无输出 |
 | LAG、LEAD、FIRST_VALUE、LAST_VALUE、NTH_VALUE | [`check_basic_window_values`](../../scripts/pg_resident_windows.py) | 三行定序输入，包含默认偏移、显式偏移、缺失值默认值、帧内 NULL 与越界位置 |
+| LAG / LEAD 与只含当前行的帧 | [基础窗口用例](../../scripts/pg_resident_windows.py) | 两个方向均能读取帧外、分区内的相邻行；已存在相邻行的 NULL 保持原值，只有越过分区边界才返回默认值 |
 | LAG / LEAD 的零、负数及 NULL 偏移 | [`check_basic_window_values`](../../scripts/pg_resident_windows.py) | 检查当前行、反向取值及 NULL 偏移；目标行存在但值为 NULL 时保留 NULL，越界才使用默认值 |
 | FIRST_VALUE、LAST_VALUE、NTH_VALUE 的移动帧 | [`check_basic_window_values`](../../scripts/pg_resident_windows.py) | 检查逐行变化的首值、尾值和第 N 个值，区分帧内 NULL 和尾部空帧；LAST_VALUE 另核对有序默认帧 |
 | 五种窗口取值函数的 14 种 PG 可直接声明的输入类型 | [`check_basic_window_result_types`](../../scripts/pg_resident_windows.py) | 用直接投影确定显示值，逐行比较取值位置、NULL 和返回 OID；LAG / LEAD 各检查一至三参数 |

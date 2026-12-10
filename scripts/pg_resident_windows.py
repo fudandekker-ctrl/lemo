@@ -76,6 +76,14 @@ def check_basic_window_values(query, failed):
         ("LAG(amount,NULL::INTEGER,99) OVER (ORDER BY user_id)", [None, None, None]),
         ("LEAD(amount,NULL::INTEGER,99) OVER (ORDER BY user_id)", [None, None, None]),
         ("LAG(amount,1,99) OVER (ORDER BY user_id)", ["99", None, "1"]),
+        (
+            "LAG(amount,1,99) OVER (ORDER BY user_id ROWS BETWEEN CURRENT ROW AND CURRENT ROW)",
+            ["99", None, "1"],
+        ),
+        (
+            "LEAD(amount,1,99) OVER (ORDER BY user_id ROWS BETWEEN CURRENT ROW AND CURRENT ROW)",
+            ["1", "2", "99"],
+        ),
         ("LEAD(amount,1,99) OVER (ORDER BY user_id DESC)", ["99", None, "1"]),
         (f"FIRST_VALUE(user_id) OVER ({frame})", ["0", "0", "0"]),
         (f"LAST_VALUE(user_id) OVER ({frame})", ["2", "2", "2"]),
