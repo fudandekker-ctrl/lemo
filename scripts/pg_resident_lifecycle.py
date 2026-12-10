@@ -624,6 +624,18 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     from test_pg_parameters import check_parameters
     parameter_path=check_parameters(client,query,failed,engine_stats,empty_registry,native=True)
     (root/'parameter-path.json').write_text(json.dumps(parameter_path,indent=2)+'\n')
+    for finish in ('COMMIT', 'ROLLBACK'):
+        query('BEGIN READ ONLY')
+        query('PREPARE transaction_lookup(bigint) AS '
+              'SELECT user_id FROM business.orders WHERE user_id=$1')
+        assert query('EXECUTE transaction_lookup(1)') == [['1']], finish
+        query(finish)
+        try:
+            assert query('EXECUTE transaction_lookup(2)') == [['2']], finish
+        finally:
+            query('DEALLOCATE transaction_lookup')
+        failed('EXECUTE transaction_lookup(1)', '26000')
+    empty_registry()
     query('PREPARE cached AS SELECT SUM(amount) AS total FROM business.orders');first=query('EXECUTE cached');assert query('EXECUTE cached')==first
     query('BEGIN');failed('EXECUTE cached','25006');query('ROLLBACK');assert query('EXECUTE cached')==first;query('DEALLOCATE cached')
     # Simple rows preserve all admitted scalar types through PG conversion.
