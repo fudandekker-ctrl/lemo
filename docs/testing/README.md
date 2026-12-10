@@ -698,6 +698,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | WHERE / HAVING 的别名作用域与分组排序绑定错误 | [`network-frontend-boundaries`](../../scripts/test_pg_resident.py) | 同名时 WHERE 和 HAVING 使用来源列；仅输出别名返回 42703，排序别名歧义返回 42702，越界分组序号返回 42P10 |
 | GROUP BY () 与空输入上的 HAVING | [`check_basic_grouping_sets`](../../scripts/pg_resident_relations.py) | 检查普通输入的总计、空输入的零计数和 NULL 求和、普通键分组的零行，以及 HAVING 保留或过滤空输入总计 |
 | 未带序号的多函数 ROWS FROM 与多目标生成器 | [生成器专项](../../scripts/test_pg_resident.py) | 两种多函数形式分别返回 0A000，均无结果、列描述或完成标签；同一连接随后仍可执行单函数 ROWS FROM |
+| 无外层引用的 LATERAL generate_series | [生成器专项](../../scripts/test_pg_resident.py) | 分别用表函数和派生表写法，将两条业务行与固定三值序列连接，逐行核对完整六行结果 |
 | 单函数 ROWS FROM | [生成器专项](../../scripts/test_pg_resident.py) | 单个整数 generate_series 分别检查升序结果、降序生成顺序与从 1 开始的序号，以及反向范围返回零行 |
 | INTEGER/BIGINT generate_series、WITH ORDINALITY、SELECT 列表生成器 | [`native-generators`](../../scripts/test_pg_resident.py) | 分别校验步长、端点、NULL 输入、空结果和返回 OID；序号从 1 开始 |
 | INTEGER 与 BIGINT 的两参数及三参数 generate_series | [`native-generators`](../../scripts/test_pg_resident.py) | 每个签名检查固定结果与返回 OID；覆盖默认步长、正负步长及每个参数位置独立为 NULL 的空结果 |

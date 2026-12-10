@@ -2563,6 +2563,13 @@ print(json.dumps(result))
                 "SELECT * FROM generate_series('9223372036854775806'::bigint,'9223372036854775807'::bigint)",
                 "SELECT * FROM generate_series('-9223372036854775808'::bigint,'-9223372036854775807'::bigint)",
             ]:generator_check(sql)
+            for lateral_source in ('generate_series(1,3) AS s(v)',
+                                   '(SELECT generate_series(1,3) AS v) AS s'):
+                generator_check(
+                    'SELECT o.user_id,s.v FROM business.orders o CROSS JOIN LATERAL '
+                    f'{lateral_source} WHERE o.user_id<2 ORDER BY 1,2',
+                    expected=[(0, 1), (0, 2), (0, 3), (1, 1), (1, 2), (1, 3)],
+                )
             for sql in [
                 'SELECT * FROM generate_series(NULL::integer,3,0)',
                 'SELECT * FROM generate_series(1,NULL::bigint,0)',
