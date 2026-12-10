@@ -217,6 +217,19 @@ def check_basic_relations(query):
         ("left_join", "SELECT a.x,b.y FROM (VALUES (1),(2)) a(x) LEFT JOIN (VALUES (2)) b(y) ON a.x=b.y ORDER BY a.x", [["1", None], ["2", "2"]]),
         ("right_join", "SELECT a.x,b.y FROM (VALUES (1)) a(x) RIGHT JOIN (VALUES (1),(2)) b(y) ON a.x=b.y ORDER BY b.y", [["1", "1"], [None, "2"]]),
         ("full_join", "SELECT a.x,b.y FROM (VALUES (1),(2)) a(x) FULL JOIN (VALUES (2),(3)) b(y) ON a.x=b.y ORDER BY a.x NULLS LAST", [["1", None], ["2", "2"], [None, "3"]]),
+        *(
+            (
+                f"cross_join_{label}",
+                f"SELECT a.x,b.y FROM (SELECT 1 AS x WHERE {left}) a "
+                f"CROSS JOIN (SELECT 2 AS y WHERE {right}) b",
+                [],
+            )
+            for label, left, right in (
+                ("empty_left", "FALSE", "TRUE"),
+                ("empty_right", "TRUE", "FALSE"),
+                ("empty_both", "FALSE", "FALSE"),
+            )
+        ),
         ("cross_join", "SELECT a.x,b.y FROM (VALUES (1),(2)) a(x) CROSS JOIN (VALUES (3),(4)) b(y) ORDER BY a.x,b.y", [["1", "3"], ["1", "4"], ["2", "3"], ["2", "4"]]),
         (
             "comma_join",
