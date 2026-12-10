@@ -2135,6 +2135,16 @@ def run_values(*, client, db, failed, literal, native_baseline, native_oracle, p
         assert [error["C"] for error in errors] == ["0A000"], (sql, errors)
         assert not rows and description is None and not tags, (sql, rows, description, tags)
     assert query("SELECT SUBSTRING(label FROM 1 FOR 1) FROM business.items WHERE id=1") == [["你"]]
+    for expression in (
+        "POSITION('好' IN label)",
+        r"POSITION(BYTEA '\xff' IN (CASE WHEN id=1 THEN BYTEA '\x00ff' END))",
+    ):
+        sql = f"SELECT {expression} FROM business.items WHERE id=1"
+        tags = []
+        rows, errors, description, _ = client.query(sql, command_tags=tags)
+        assert [error["C"] for error in errors] == ["0A000"], (sql, errors)
+        assert not rows and description is None and not tags, (sql, rows, description, tags)
+    assert query("SELECT STRPOS(label,'好') FROM business.items WHERE id=1") == [["2"]]
     check_basic_concat_arities(query, failed)
     check_basic_concat_scalar_types(native_oracle)
     check_basic_numeric_functions(native_oracle)
