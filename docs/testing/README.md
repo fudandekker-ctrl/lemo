@@ -385,7 +385,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 零相关输入的协方差与相关系数 | [值语义专项](../../scripts/pg_resident_values.py) | 两个输入列都有方差，逐项断言样本协方差、总体协方差和相关系数均为零 |
 | 单侧零方差的协方差与相关系数 | [值语义专项](../../scripts/pg_resident_values.py) | 两组有效配对中仅一列为常量，样本和总体协方差均为零，CORR 两种参数顺序均返回 NaN |
 | 零行输入的统计聚合 | [值语义专项](../../scripts/pg_resident_values.py) | 十二种统计聚合逐条检查，COUNT(*) 确认为零行，REGR_COUNT 返回 0，其余返回 NULL，同时逐条核对两个计数列为 BIGINT、其他统计结果列为 DOUBLE PRECISION |
-| REAL 输入的标准差和方差 | [值语义专项](../../scripts/pg_resident_values.py) | 样本与总体版本及 STDDEV、VARIANCE 别名分别检查 1、2、3 和 NULL 的聚合结果与 DOUBLE PRECISION OID |
+| 六种数值输入的标准差和方差 | [值语义专项](../../scripts/pg_resident_values.py) | 样本与总体版本及 STDDEV、VARIANCE 别名对 SMALLINT、INTEGER、BIGINT、NUMERIC、REAL、DOUBLE PRECISION 分别检查 1、2、3 和 NULL 的聚合结果与 DOUBLE PRECISION OID |
 | REAL 与 INTEGER 输入的双参数统计聚合 | [值语义专项](../../scripts/pg_resident_values.py) | 六种聚合分别核对隐式类型转换、单侧 NULL 排除、结果值及 PostgreSQL 返回类型；REGR_COUNT 为 BIGINT，其余为 DOUBLE PRECISION |
 | NUMERIC 与 BIGINT 输入的双参数统计聚合 | [值语义专项](../../scripts/pg_resident_values.py) | 六种聚合分别核对含小数输入的隐式类型转换、单侧 NULL 排除、结果值及 PostgreSQL 返回类型；REGR_COUNT 为 BIGINT，其余为 DOUBLE PRECISION |
 | PostgreSQL 入口未开放的回归聚合 | [值语义专项](../../scripts/pg_resident_values.py) | REGR_SLOPE、REGR_INTERCEPT、REGR_R2、REGR_SXX、REGR_SYY、REGR_SXY 分别返回 0A000，无行、列描述和完成标签；同一连接仍可查询 |

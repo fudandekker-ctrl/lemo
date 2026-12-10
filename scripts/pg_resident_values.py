@@ -1894,12 +1894,14 @@ def run_values(*, client, db, failed, literal, native_baseline, native_oracle, p
         ("STDDEV_SAMP", "1"), ("STDDEV", "1"), ("VAR_SAMP", "1"), ("VARIANCE", "1"),
         ("STDDEV_POP", "0.816496580927726"), ("VAR_POP", "0.666666666666667"),
     ):
-        sql = f"SELECT {function}(x) FROM (VALUES (1::REAL),(2::REAL),(3::REAL),(NULL::REAL)) AS v(x)"
-        rows, errors, description, _ = client.query(sql)
-        assert not errors and len(rows) == 1 and len(rows[0]) == 1 and rows[0][0] is not None, (sql, rows, errors)
-        assert abs(Decimal(rows[0][0]) - Decimal(expected)) < Decimal("1e-12"), (sql, rows, expected)
-        field_end = description.index(b'\0', 2)
-        assert struct.unpack_from("!I", description, field_end + 7)[0] == 701, (sql, description)
+        for input_type in ("SMALLINT", "INTEGER", "BIGINT", "NUMERIC(6,2)", "REAL", "DOUBLE PRECISION"):
+            source = f"(VALUES (1::{input_type}),(2::{input_type}),(3::{input_type}),(NULL::{input_type})) AS v(x)"
+            sql = f"SELECT {function}(x) FROM {source}"
+            rows, errors, description, _ = client.query(sql)
+            assert not errors and len(rows) == 1 and len(rows[0]) == 1 and rows[0][0] is not None, (sql, rows, errors)
+            assert abs(Decimal(rows[0][0]) - Decimal(expected)) < Decimal("1e-12"), (sql, rows, expected)
+            field_end = description.index(b'\0', 2)
+            assert struct.unpack_from("!I", description, field_end + 7)[0] == 701, (sql, description)
     check_basic_statistical_sample_sizes(query, client)
     pair_functions = (
         ("COVAR_SAMP", 701), ("COVAR_POP", 701), ("CORR", 701),
