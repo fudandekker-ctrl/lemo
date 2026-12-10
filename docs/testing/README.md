@@ -770,7 +770,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 窗口 RANK 的 14 种公开标量排序键 | [值语义专项](../../scripts/pg_resident_values.py) | 两个不同非空键与两个 NULL 分别升降序排名，逐行核对 NULL 的默认排序位置、并列名次及其后的跳号 |
 | 窗口 PARTITION BY 的 14 种公开标量键 | [值语义专项](../../scripts/pg_resident_values.py) | 每种类型交替输入两个 NULL 和两个同值非空键，按行断言 ROW_NUMBER 在两个分区分别从 1 编到 2 |
 | GROUP BY 的 14 种公开标量键 | [值语义专项](../../scripts/pg_resident_values.py) | 重复非空键和两个 NULL 分别组成一组；逐组检查 COUNT(*) 均为 2，COUNT(key) 对非空组为 2、NULL 组为 0 |
-| DATE、TIME、TIMESTAMP、TIMESTAMPTZ 和 UUID 的不同非空分组键 | [值语义专项](../../scripts/pg_resident_values.py) | 分别检查重复非空值、另一个非空值和 NULL 形成三组，并按组断言 COUNT(*) 与 COUNT(列) |
+| 14 种公开标量的不同非空分组键 | [值语义专项](../../scripts/pg_resident_values.py) | 分别检查重复非空值、另一个非空值和 NULL 形成三组，并按组断言 COUNT(*) 与 COUNT(列) |
 | 多列 GROUP BY | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 核对两个键共同确定分组，覆盖普通重复键、单列为 NULL 和两列均为 NULL，逐组断言行数 |
 | HAVING 的三值条件 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 比较聚合结果时分别构造真、假与 NULL；对条件及其 NOT 形式断言保留的分组，NULL 组均被过滤 |
 | 无 FROM 的 COUNT(expr) 与 COUNT(DISTINCT expr) | [基础值用例](../../scripts/pg_resident_values.py) | 两种形式分别验证普通常量计为 1，显式类型的 NULL 计为 0 |

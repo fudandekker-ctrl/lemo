@@ -263,6 +263,10 @@ def check_typed_null_expressions(query, client):
         *(f"2::{kind}" for kind in NUMERIC_INPUT_TYPES),
     )
     for kind, low, high in (
+        *((kind, "-2", "1") for kind in NUMERIC_INPUT_TYPES),
+        ("BOOLEAN", "false", "true"),
+        ("TEXT", "你好", "你好!"),
+        ("BYTEA", r"\x00", r"\x00ff"),
         ("DATE", "2024-02-28", "2024-02-29"),
         ("TIME", "00:00:00.000001", "00:00:00.000002"),
         ("TIMESTAMP", "1969-12-31 23:59:59.999999", "1970-01-01 00:00:00"),
