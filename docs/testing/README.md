@@ -632,6 +632,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 简单 CASE 的 14 种公开标量比较输入 | [值语义专项](../../scripts/pg_resident_values.py) | CASE a WHEN b 仅匹配两个相等非空值；两侧均为 NULL 或任一侧为 NULL 时进入 ELSE，显式 WHEN NULL 也不匹配 |
 | CASE 返回 14 种公开标量类型 | [值语义专项](../../scripts/pg_resident_values.py) | 简单和搜索式 CASE 分别检查命中时返回各类型的值，以及省略 ELSE 或显式 ELSE NULL 时未命中返回 NULL |
 | CASE 的公共结果类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | 未选中的分支仍参与整数、浮点和定点数定型；缺省 ELSE 返回 NULL 时保留 DATE OID |
+| BETWEEN 的 14 种公开标量输入 | [值语义专项](../../scripts/pg_resident_values.py) | 逐类型检查两个端点均包含，颠倒边界时 ASYMMETRIC 为假、SYMMETRIC 仍匹配，输入 NULL 返回 NULL |
 | BETWEEN SYMMETRIC 的单侧 NULL 边界 | [值语义专项](../../scripts/pg_resident_values.py) | 分别将第一或第二个边界设为 NULL，检查 SYMMETRIC 及其 NOT 形式在相等、不同和 NULL 输入上均返回 NULL |
 | BETWEEN 的 ASYMMETRIC、SYMMETRIC 与 NULL 边界 | [`check_basic_conditionals`](../../scripts/pg_resident_values.py) | 检查相等边界、反向边界、任一边界为空及双空边界，包含 NOT BETWEEN 的三值结果 |
 | 单参数 GREATEST 与 LEAST | [值语义专项](../../scripts/pg_resident_values.py) | 对 14 种可直接声明的公开标量类型比较结果与原列，逐行断言非空值和 NULL 均保持原值；包括微秒时间、带时区时间戳、UUID 和含零字节的 BYTEA |
