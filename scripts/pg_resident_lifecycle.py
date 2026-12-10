@@ -729,6 +729,22 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             assert pq.PQcmdStatus(result) == b'SELECT 1'
         finally:
             pq.PQclear(result)
+        query('REVOKE USAGE ON SCHEMA business FROM lemo_reader')
+        try:
+            assert query("SELECT has_table_privilege('lemo_reader','business.orders','SELECT')") == [['t']]
+            result = pq.PQexec(reader, count_orders.encode())
+            try:
+                assert pq.PQresultStatus(result) == 7
+                assert pq.PQresultErrorField(result, ord('C')) == b'42501'
+            finally:
+                pq.PQclear(result)
+        finally:
+            query('GRANT USAGE ON SCHEMA business TO lemo_reader')
+        result = pq.PQexec(reader, count_orders.encode())
+        try:
+            assert pq.PQresultStatus(result) == 2 and pq.PQgetvalue(result, 0, 0) == b'1000'
+        finally:
+            pq.PQclear(result)
         original_role = query('SELECT current_user')
         query('BEGIN READ ONLY; SET LOCAL ROLE lemo_reader')
         assert query('SELECT current_user') == [['lemo_reader']]
