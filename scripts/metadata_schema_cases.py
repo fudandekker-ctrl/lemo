@@ -203,6 +203,11 @@ def exercise(binary, metadata, endpoint, store, root, schema, env, service, star
     assert query("SELECT column_name,is_nullable,data_type FROM information_schema.columns "
                  "WHERE table_schema='business' AND table_name='schema_orders' "
                  "AND column_name IN ('extra','forbidden','another')") == [['extra', 'YES', 'bigint']]
+    missing = 'ALTER TABLE business.missing_schema_orders ADD COLUMN extra bigint'
+    rows, errors, description, _ = client.query(missing)
+    assert [error['C'] for error in errors] == ['42P01'], (missing, errors)
+    assert not rows and description is None and client.tags == [], (missing, rows, description, client.tags)
+    assert head() == sql_after
     assert query('ALTER TABLE IF EXISTS business.missing_schema_orders ADD COLUMN extra bigint') == []
     assert client.tags == ['ALTER TABLE'], client.tags
     assert query("SELECT to_regclass('business.missing_schema_orders') IS NULL") == [['t']]

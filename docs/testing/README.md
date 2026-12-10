@@ -523,7 +523,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | CREATE TABLE 的 SMALLINT、REAL、DOUBLE PRECISION、BYTEA、TIME、TIMESTAMP、TIMESTAMPTZ、UUID | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 对照 PG DDL 和 Iceberg 类型映射，核对新表字段和 PG 返回 OID；SMALLINT 映射为 Iceberg integer 和 PG INTEGER |
 | ALTER TABLE ADD COLUMN 的 14 种类型声明 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 每次添加一列后核对 Iceberg 字段类型与可空性、旧行的 NULL 值和 PG 类型 OID；NUMERIC 另查 typmod |
 | ALTER TABLE ADD COLUMN 的带引号小写列名 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 用双引号添加和查询 note，核对 Iceberg 字段名、PG 列名与 OID、旧行中的 NULL；同一列也可用未加引号的名字读取 |
-| 受管 ALTER TABLE ADD COLUMN 的完成状态 | [表结构专项](../../scripts/metadata_schema_cases.py) | 实际加列和缺表时的 ALTER TABLE IF EXISTS 均返回 ALTER TABLE；重复列和不支持的列声明返回 SQLSTATE，无结果行、列描述或完成标签 |
+| 受管 ALTER TABLE ADD COLUMN 的完成状态 | [表结构专项](../../scripts/metadata_schema_cases.py) | 实际加列和缺表时的 ALTER TABLE IF EXISTS 均返回 ALTER TABLE；缺表时省略 IF EXISTS 返回 42P01，重复列和不支持的列声明也返回各自 SQLSTATE；拒绝时无结果行、列描述或完成标签 |
 | 受管加列的约束与生成规则 | [表结构专项](../../scripts/metadata_schema_cases.py) | NOT NULL、DEFAULT、存储生成列、标识列、UNIQUE 和 CHECK 分别返回 0A000，无结果、列描述或完成标签；Iceberg 元数据未变，PG 目录无新增列 |
 | ALTER TABLE ADD COLUMN 的显式 NULL 与重复列名 | [表结构专项](../../scripts/metadata_schema_cases.py) | 显式 NULL 加列后旧行均为空；重复列返回 42701；主键、外键、VARCHAR(10)、TIMESTAMP(3)、无精度 NUMERIC 和超出精度上限的 NUMERIC(39,2) 等不支持的声明返回 0A000；核对每次失败后的 Iceberg 元数据和 PG 列定义 |
 | INSERT SELECT 的目标表别名 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | INSERT INTO 表名 AS target 返回 INSERT 0 1，通过后续 SQL 和独立 Iceberg 读者核对写入行 |
