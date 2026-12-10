@@ -788,6 +788,16 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         assert not errors and actual == expected, (statement, actual, errors)
         assert tags == [f'FETCH {len(expected)}'], (statement, tags)
     query('CLOSE fetch_syntax_cursor')
+    query(
+        'DECLARE bounded_fetch_cursor NO SCROLL CURSOR '
+        'FOR SELECT user_id FROM business.orders WHERE user_id<3 ORDER BY user_id'
+    )
+    for expected in ([['0'], ['1'], ['2']], []):
+        tags = []
+        rows, errors, _, _ = client.query('FETCH FORWARD 10 FROM bounded_fetch_cursor', command_tags=tags)
+        assert not errors and rows == expected, (rows, errors)
+        assert tags == [f'FETCH {len(expected)}'], tags
+    query('CLOSE bounded_fetch_cursor')
     def check_move(statement, count):
         tags = []
         rows, errors, description, _ = client.query(statement, command_tags=tags)
