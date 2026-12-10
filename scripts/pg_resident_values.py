@@ -1831,6 +1831,13 @@ def check_basic_rounding(query):
     cases = [
         (f"ROUND({half})", "3", "-3"),
         (f"ROUND({half},0)", "3", "-3"),
+        *(
+            (
+                f"ROUND(CAST(CASE amount WHEN 1 THEN 3.5 WHEN 2 THEN -3.5 END AS {kind}))",
+                "4", "-4",
+            )
+            for kind in ("REAL", "DOUBLE PRECISION")
+        ),
         (f"TRUNC({half})", "2", "-2"),
         (f"TRUNC({half},0)", "2", "-2"),
         (f"ROUND({tens},-1)", "20", "-20"),
