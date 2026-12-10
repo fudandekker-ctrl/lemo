@@ -85,6 +85,23 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     query('SET SESSION lemo.query_partitions TO DEFAULT')
     assert query(setting) == initial_partitions
 
+    try:
+        for finish, expected in (('COMMIT', initial_partitions), ('ROLLBACK', [[session_partitions]])):
+            query(f'SET SESSION lemo.query_partitions TO {session_partitions}')
+            query('BEGIN READ ONLY')
+            try:
+                query('RESET lemo.query_partitions')
+                assert query(setting) == initial_partitions, finish
+            except BaseException:
+                query('ROLLBACK')
+                raise
+            query(finish)
+            assert query(setting) == expected, (finish, expected)
+            assert query('SELECT user_id FROM business.orders WHERE user_id=1') == [['1']]
+    finally:
+        query('RESET lemo.query_partitions')
+    assert query(setting) == initial_partitions
+
     peer = Client(sockets/'.s.PGSQL.55439')
     try:
         query('SET SESSION lemo.query_partitions=6')
