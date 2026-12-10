@@ -1052,6 +1052,11 @@ def check_basic_statistical_sample_sizes(query):
             ("COVAR_SAMP(x,y)", "4"), ("COVAR_POP(x,y)", "2"), ("CORR(x,y)", "1"),
             ("REGR_AVGX(x,y)", "3"), ("REGR_AVGY(x,y)", "7"), ("REGR_COUNT(x,y)", "2"),
         )),
+        ("(VALUES (4::DOUBLE PRECISION,5::DOUBLE PRECISION),(2,9)) AS v(y,x)", (
+            ("COVAR_SAMP(y,x)", "-4"),
+            ("COVAR_POP(y,x)", "-2"),
+            ("CORR(y,x)", "-1"),
+        )),
         (duplicate_pairs, (
             ("REGR_COUNT(ALL y,x)", "4"), ("REGR_COUNT(DISTINCT y,x)", "3"),
             ("REGR_AVGX(ALL y,x)", "4.5"), ("REGR_AVGX(DISTINCT y,x)", "5"),
