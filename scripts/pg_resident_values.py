@@ -1814,8 +1814,15 @@ def check_basic_binary_numeric_types(query):
                 assert rows[1][0] is not None and Decimal(rows[1][0]) == expected, (sql, rows, expected)
 
 
-        left = f"CAST(amount AS {kind})"
-        for right, expected in ((f"CAST(2 AS {kind})", Decimal(0)), (f"CAST(NULL AS {kind})", None)):
+        for dividend, divisor, expected in (
+            ("amount", "2", Decimal(0)),
+            ("amount", "NULL", None),
+            ("amount", "3", Decimal(2)),
+            ("-amount", "-3", Decimal(-2)),
+            ("amount-amount", "3", Decimal(0)),
+        ):
+            left = f"CAST({dividend} AS {kind})"
+            right = f"CAST({divisor} AS {kind})"
             for expression in (f"MOD({left},{right})", f"{left}%{right}"):
                 sql = f"SELECT {expression} FROM orders WHERE user_id=2"
                 actual = query(sql)
