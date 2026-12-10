@@ -511,6 +511,20 @@ def check_basic_relations(query):
         ("not_exists", "SELECT NOT EXISTS(SELECT amount FROM orders WHERE user_id<0) AS x", [["t"]]),
         ("not_exists_value", "SELECT NOT EXISTS(SELECT amount FROM orders WHERE user_id=1) AS x", [["f"]]),
         ("not_exists_null", "SELECT NOT EXISTS(SELECT amount FROM orders WHERE user_id=0) AS x", [["f"]]),
+        *(
+            (
+                f"where_subquery_{operator.lower().replace(' ', '_')}_{label}",
+                "SELECT user_id FROM orders WHERE user_id<3 "
+                f"AND amount {operator} (SELECT amount FROM orders WHERE {predicate}) ORDER BY user_id",
+                [[key] for key in keys],
+            )
+            for label, predicate, in_keys, not_in_keys in (
+                ("empty", "user_id<0", (), ("0", "1", "2")),
+                ("null_row", "user_id=0", (), ()),
+                ("value_row", "user_id=1", ("1",), ("2",)),
+            )
+            for operator, keys in (("IN", in_keys), ("NOT IN", not_in_keys))
+        ),
         ("subquery_in", "SELECT user_id FROM orders WHERE user_id IN (SELECT user_id FROM orders WHERE user_id=2)", [["2"]]),
         ("subquery_not_in_null", "SELECT user_id FROM orders WHERE user_id<3 AND user_id NOT IN (SELECT amount FROM orders WHERE user_id=0)", []),
         ("subquery_any", "SELECT user_id FROM orders WHERE user_id<4 AND user_id>ANY (SELECT user_id FROM orders WHERE user_id IN (1,2)) ORDER BY user_id", [["2"], ["3"]]),
