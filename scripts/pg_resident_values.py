@@ -288,6 +288,10 @@ def check_typed_null_expressions(query, client):
         distinct_rows = query(distinct_sql)
         assert distinct_rows == [[low_value], [high_value], [None]], (distinct_sql, distinct_rows)
 
+        count_sql = f"SELECT COUNT(*),COUNT(x),COUNT(DISTINCT x) FROM {source}"
+        counts = query(count_sql)
+        assert counts == [["5", "3", "2"]], (count_sql, counts)
+
     for value in values:
         left = f"CASE WHEN user_id IN (1,3) THEN {value} END"
         right = f"CASE WHEN user_id IN (2,3) THEN {value} END"

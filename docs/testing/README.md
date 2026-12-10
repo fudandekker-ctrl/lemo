@@ -371,7 +371,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 三参数 COUNT 的第三列与空输入 | [多参数 COUNT 专项](../../scripts/pg_native_query_counts.py) | 前两列相同而第三列不同时保留两个不同元组；默认和 ALL 计三行，DISTINCT 计两行，任一列为 NULL 的行排除，三种写法在零行输入时均计零 |
 | SUM、AVG、MIN、MAX | [`check_basic_aggregates`](../../scripts/pg_resident_values.py) | 每个函数单独对照固定 DuckDB |
 | 窗口 COUNT(expr) 的 14 种公开标量输入 | [值语义专项](../../scripts/pg_resident_values.py) | 累计帧交替加入 NULL 与非空值，逐行核对 COUNT(*) 为 1、2、3、4，COUNT(expr) 为 0、1、1、2，并断言两列均返回 PostgreSQL BIGINT OID |
-| COUNT(expr) 与 COUNT(DISTINCT expr) 的 14 种公开标量输入 | [值语义专项](../../scripts/pg_resident_values.py) | 逐类型比较 COUNT(*)、COUNT(expr) 和 COUNT(DISTINCT expr)，覆盖重复非空值与 NULL 混合、全 NULL 和零行 |
+| COUNT(expr) 与 COUNT(DISTINCT expr) 的 14 种公开标量输入 | [值语义专项](../../scripts/pg_resident_values.py) | 逐类型比较 COUNT(*)、COUNT(expr) 和 COUNT(DISTINCT expr)，覆盖重复非空值与 NULL 混合、全 NULL 和零行；两个不同非空值与重复值、NULL 混合时分别断言总行数 5、非空行数 3、去重计数 2 |
 | COUNT、COUNT DISTINCT、SUM、AVG、MIN、MAX 的六种基础数值输入 | [`check_basic_typed_aggregates`](../../scripts/pg_resident_values.py) | 每种类型共用两行非 NULL 和一行 NULL，按位置核对六个聚合的精确值及 PG 返回 OID |
 | 六种数值签名的全 NULL 与零行聚合 | [`check_basic_typed_aggregates`](../../scripts/pg_resident_values.py) | 两种输入均产出一行，COUNT(*) 区分行数，按值计数为零，其余聚合为 NULL；返回 OID 保持各自签名 |
 | 窗口 MIN / MAX 的五种非数值输入 | [值语义专项](../../scripts/pg_resident_values.py) | TEXT、DATE、TIME、TIMESTAMP 和 TIMESTAMPTZ 逐行检查空帧、全 NULL 帧、单个非空值及两个不同值的最小值与最大值 |
