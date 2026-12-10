@@ -1901,17 +1901,22 @@ def run_values(*, client, db, failed, literal, native_baseline, native_oracle, p
         field_end = description.index(b'\0', 2)
         assert struct.unpack_from("!I", description, field_end + 7)[0] == 701, (sql, description)
     check_basic_statistical_sample_sizes(query, client)
-    pair_source = "(VALUES (2::REAL,5::INTEGER),(4,9),(NULL,7),(3,NULL)) AS v(y,x)"
-    for function, expected, oid in (
-        ("COVAR_SAMP", "4", 701), ("COVAR_POP", "2", 701), ("CORR", "1", 701),
-        ("REGR_AVGX", "7", 701), ("REGR_AVGY", "3", 701), ("REGR_COUNT", "2", 20),
+    pair_functions = (
+        ("COVAR_SAMP", 701), ("COVAR_POP", 701), ("CORR", 701),
+        ("REGR_AVGX", 701), ("REGR_AVGY", 701), ("REGR_COUNT", 20),
+    )
+    for pair_source, expected_values in (
+        ("(VALUES (2::REAL,5::INTEGER),(4,9),(NULL,7),(3,NULL)) AS v(y,x)", ("4", "2", "1", "7", "3", "2")),
+        ("(VALUES (0.5::NUMERIC(4,1),5::BIGINT),(1.5,9),(NULL,7),(3.5,NULL)) AS v(y,x)",
+         ("2", "1", "1", "7", "1", "2")),
     ):
-        sql = f"SELECT {function}(y,x) FROM {pair_source}"
-        rows, errors, description, _ = client.query(sql)
-        assert not errors and len(rows) == 1 and len(rows[0]) == 1 and rows[0][0] is not None, (sql, rows, errors)
-        assert Decimal(rows[0][0]) == Decimal(expected), (sql, rows, expected)
-        field_end = description.index(b'\0', 2)
-        assert struct.unpack_from("!I", description, field_end + 7)[0] == oid, (sql, description)
+        for (function, oid), expected in zip(pair_functions, expected_values, strict=True):
+            sql = f"SELECT {function}(y,x) FROM {pair_source}"
+            rows, errors, description, _ = client.query(sql)
+            assert not errors and len(rows) == 1 and len(rows[0]) == 1 and rows[0][0] is not None, (sql, rows, errors)
+            assert Decimal(rows[0][0]) == Decimal(expected), (sql, rows, expected)
+            field_end = description.index(b'\0', 2)
+            assert struct.unpack_from("!I", description, field_end + 7)[0] == oid, (sql, description)
     check_basic_typed_aggregates(client)
     check_basic_non_numeric_aggregates(query, client)
     check_basic_temporal_extract(query, failed)
