@@ -671,6 +671,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 空 search_path | [前端边界专项](../../scripts/test_pg_resident.py) | CURRENT_SCHEMA 返回 NULL，未限定业务表名返回 42P01，限定名仍可读取；隐式 pg_catalog 仍可解析 current_database() |
 | CURRENT_SCHEMA 与 CURRENT_CATALOG | [前端边界专项](../../scripts/test_pg_resident.py) | 搜索路径切到 pg_catalog 和 business 时当前 schema 分别改变，恢复路径后返回初始值；当前数据库始终与 current_database() 一致 |
 | search_path、SET SCHEMA 与限定表名 | [`network-frontend-boundaries`](../../scripts/test_pg_resident.py) | 移除业务 schema 后只有限定名可读，设置业务 schema 后两种引用均读到同一数据 |
+| SET SCHEMA 指向不存在的 schema | [前端边界专项](../../scripts/test_pg_resident.py) | 设置成功且 SHOW 保留指定名称，有效搜索路径仅含隐式 pg_catalog；未限定表名返回 42P01，限定名仍可读取 |
 | search_path 中的同名表 | [`network-frontend-boundaries`](../../scripts/test_pg_resident.py) | 两个 schema 的同名映射指向不同数据源，交换路径顺序后未限定名切换来源，两个限定名各自保留原结果 |
 | search_path 变更后的 PREPARE / EXECUTE | [`network-frontend-boundaries`](../../scripts/test_pg_resident.py) | 已执行过的未限定名预备语句随路径顺序切换来源，再切回时恢复；限定名预备语句始终读取原表 |
 | SET LOCAL search_path | [`network-frontend-boundaries`](../../scripts/test_pg_resident.py) | 事务内切换路径后，普通查询和未限定名预备语句读取新来源，限定名不受影响；提交与回滚后均恢复路径及原绑定结果 |

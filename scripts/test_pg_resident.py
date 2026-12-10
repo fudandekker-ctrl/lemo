@@ -3132,6 +3132,12 @@ print(json.dumps(result))
                 assert query(schemas_sql) == [['{pg_catalog}', '{pg_catalog}']]
                 failed(unqualified, '42P01')
                 assert query(qualified) == [['1']]
+                query("SET SCHEMA 'absent_search_path_fixture'")
+                assert query('SHOW search_path') == [['absent_search_path_fixture']]
+                assert query(namespace_sql) == [[None, database_name]]
+                assert query(schemas_sql) == [['{}', '{pg_catalog}']]
+                failed(unqualified, '42P01')
+                assert query(qualified) == [['1']]
                 query("SET SCHEMA 'business'")
                 assert query(namespace_sql) == [['business', database_name]]
                 assert query(schemas_sql) == [['{business}', '{pg_catalog,business}']]
