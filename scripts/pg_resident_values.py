@@ -1964,6 +1964,20 @@ def check_basic_temporal_extract(query, failed):
             expression = f"CASE WHEN amount IS NOT NULL THEN {kind} '{day}{suffix}' END"
             for field, expected in (("YEAR", calendar_year), ("ISOYEAR", iso_year), ("WEEK", week)):
                 check(field, expression, expected, "FROM orders WHERE user_id=1")
+    for kind, suffix in (("DATE", ""), ("TIMESTAMP", " 12:00:00")):
+        for day, dow, iso_dow in (
+            ("2024-03-03", "0", "7"),
+            ("2024-03-04", "1", "1"),
+            ("2024-03-05", "2", "2"),
+            ("2024-03-06", "3", "3"),
+            ("2024-03-07", "4", "4"),
+            ("2024-03-08", "5", "5"),
+            ("2024-03-09", "6", "6"),
+        ):
+            expression = f"CASE WHEN amount IS NOT NULL THEN {kind} '{day}{suffix}' END"
+            check("DOW", expression, dow, "FROM orders WHERE user_id=1")
+            check("ISODOW", expression, iso_dow, "FROM orders WHERE user_id=1")
+
     for field, literal, expected in (
         ("DOW", "DATE '2024-03-03'", "0"),
         ("ISODOW", "DATE '2024-03-03'", "7"),
