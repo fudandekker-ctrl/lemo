@@ -204,6 +204,11 @@ def check_basic_relations(query):
                 [[key] for key in expected],
             )
             for kind, values, ascending in (
+                (
+                    "text",
+                    "(1,'你好!'::TEXT),(2,NULL),(3,''),(4,'你好'),(5,'a'),(6,'Z')",
+                    ("3", "6", "5", "4", "1", "2"),
+                ),
                 *(
                     (kind.lower().replace(" ", "_"),
                      f"(1,CAST({high} AS {kind})),(2,NULL),(3,CAST({low} AS {kind}))",
