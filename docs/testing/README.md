@@ -685,7 +685,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | UNION ALL 的分支 LIMIT 与结果 LIMIT | [基础关系用例](../../scripts/pg_resident_relations.py) | 括号内排序和 LIMIT 只裁剪左分支，右分支仍输出；末尾 ORDER BY 和 LIMIT 则作用于合并后的结果 |
 | 集合运算优先级和显式括号 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | INTERSECT 优先于 UNION，UNION 和 EXCEPT 同级从左结合；加括号后核对不同的有序结果 |
 | 九种集合运算写法的公共类型和输出名 | [`check_basic_set_result_types`](../../scripts/pg_native_query_types.py) | 九种写法分别用 SMALLINT 与 BIGINT、REAL 与 DOUBLE PRECISION 检查两种分支顺序的结果行、首分支列名、目标 OID 和 SELECT 完成计数，包含空结果；UNION ALL 另查空分支和 NULL 行 |
-| UNION 的整数与定点公共类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | UNION、UNION DISTINCT、UNION ALL 双向混合 BIGINT 和 NUMERIC(20,2)，核对大于 2⁵³ 的整数、相邻小数及 NUMERIC OID |
+| 集合运算的整数与定点公共类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | UNION、INTERSECT、EXCEPT 的默认、DISTINCT 和 ALL 写法均双向混合 BIGINT 和 NUMERIC(20,2)，核对大于 2⁵³ 的整数及相差 0.5 的小数在并集、空交集、差集中的结果和 NUMERIC OID |
 | 集合运算按结果列序号排序 | [基础关系用例](../../scripts/pg_resident_relations.py) | UNION、INTERSECT、EXCEPT 的默认、显式 DISTINCT 和 ALL 形式均检查 ORDER BY 1 DESC NULLS LAST，核对重复值和 NULL 的完整顺序 |
 | 九种集合运算写法的 ORDER BY 绑定边界 | [公开类型专项](../../scripts/pg_native_query_types.py) | 末尾排序引用第二分支别名、越界序号或新表达式，分别返回 42703、42P10、0A000，且无结果行、列描述或完成标签 |
 | 九种集合运算写法的命令完成计数 | [公开类型专项](../../scripts/pg_native_query_types.py) | 核对 PostgreSQL 返回的 SELECT 行数与结果一致，包含零行；列数或类型绑定出错时不发送命令完成标签 |

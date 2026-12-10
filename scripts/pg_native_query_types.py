@@ -119,12 +119,26 @@ def check_basic_set_result_types(client):
 
     integer = "SELECT 9007199254740993::BIGINT AS n FROM business.orders WHERE user_id=1"
     decimal = "SELECT 9007199254740992.50::NUMERIC(20,2) AS n FROM business.orders WHERE user_id=1"
-    expected = [[Decimal("9007199254740992.50")], [Decimal("9007199254740993")]]
-    for first, second in ((integer, decimal), (decimal, integer)):
-        for operation in ("UNION", "UNION DISTINCT", "UNION ALL"):
+    integer_value = [Decimal("9007199254740993")]
+    decimal_value = [Decimal("9007199254740992.50")]
+    for first, second, first_value in (
+        (integer, decimal, integer_value),
+        (decimal, integer, decimal_value),
+    ):
+        for operation, expected in (
+            ("UNION", [decimal_value, integer_value]),
+            ("UNION DISTINCT", [decimal_value, integer_value]),
+            ("UNION ALL", [decimal_value, integer_value]),
+            ("INTERSECT", []),
+            ("INTERSECT DISTINCT", []),
+            ("INTERSECT ALL", []),
+            ("EXCEPT", [first_value]),
+            ("EXCEPT DISTINCT", [first_value]),
+            ("EXCEPT ALL", [first_value]),
+        ):
             sql = f"{first} {operation} {second} ORDER BY n"
             rows, errors, description, _ = client.query(sql)
-            assert not errors and len(rows) == 2, (sql, rows, errors)
+            assert not errors and len(rows) == len(expected), (sql, rows, errors)
             assert [[Decimal(value)] for (value,) in rows] == expected, (sql, rows)
             field = description.index(b"\0", 2) + 1
             assert struct.unpack_from("!I", description, field + 6)[0] == 1700, (sql, description)
