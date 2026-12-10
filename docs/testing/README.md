@@ -454,6 +454,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 聚合窗口的空帧 | [`check_basic_window_aggregates`](../../scripts/pg_resident_windows.py) | 排除单行帧的当前行后仍输出每个原始行，计数类返回零，其余数值、布尔和统计聚合返回 NULL |
 | 聚合窗口 FILTER 的三值谓词 | [`check_basic_window_aggregates`](../../scripts/pg_resident_windows.py) | 累计帧依次加入谓词为 NULL、假、真的行，逐行核对两个 COUNT、SUM、AVG、MIN、MAX 与三个布尔聚合 |
 | 统计聚合窗口、STDDEV / VARIANCE / EVERY 别名 | [窗口聚合](../../scripts/pg_resident_windows.py)与[普通聚合](../../scripts/pg_resident_values.py) | 标准差、方差、协方差、相关和回归的基础窗口结果；普通聚合别名对照原生函数并校验空输入 |
+| 累计统计窗口的 NULL 输入 | [基础窗口用例](../../scripts/pg_resident_windows.py) | 总体与样本方差、标准差逐行核对零个、一个和两个有效值；协方差、回归计数和两个回归均值逐行检查任一参数为 NULL 时排除整对输入 |
 | BIGINT、INTEGER、SMALLINT、BOOLEAN、VARCHAR 来源 | [公开类型专项](../../scripts/pg_native_query_types.py) | 单列结果值、列数和 PG 类型 OID；VARCHAR 来源走 PG TEXT 表示，检查实际文本和 NULL |
 | TINYINT、UTINYINT、USMALLINT、UINTEGER、UBIGINT 来源 | [`integer-types`](../../scripts/test_pg_resident.py) | 固定边界值与 PG 映射；对最大值检查六种普通比较和两种 NULL 安全比较，UBIGINT 最大值另校验 NUMERIC(20,0) |
 | DECIMAL、REAL、DOUBLE、BLOB、UUID、DATE、TIME、TIMESTAMP、TIMESTAMPTZ | [公开类型专项](../../scripts/pg_native_query_types.py) | 文本和二进制参数、结果值、Describe OID；时区时间按同一瞬间比较 |

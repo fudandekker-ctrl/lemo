@@ -256,6 +256,22 @@ def check_basic_window_aggregates(query):
                 assert value is not None and isclose(float(value), wanted, rel_tol=1e-12), (sql, actual, expected)
 
 
+    paired_source = ("(VALUES (1,NULL::DOUBLE PRECISION,9::DOUBLE PRECISION),"
+                     "(2,1,2),(3,8,NULL),(4,3,6)) AS v(id,x,y)")
+    for expression, expected in (
+        ("COVAR_POP(y,x)", [None, 0, 0, 2]),
+        ("COVAR_SAMP(y,x)", [None, None, None, 4]),
+        ("REGR_COUNT(y,x)", [0, 1, 1, 2]),
+        ("REGR_AVGX(y,x)", [None, 1, 1, 2]),
+        ("REGR_AVGY(y,x)", [None, 2, 2, 4]),
+    ):
+        sql = f"SELECT {expression} OVER ({frame}) FROM {paired_source} ORDER BY id"
+        actual = query(sql)
+        assert len(actual) == len(expected) and all(len(row) == 1 for row in actual), (sql, actual)
+        values = [None if value is None else Decimal(value) for (value,) in actual]
+        assert values == expected, (sql, actual, expected)
+
+
 def check_basic_window_frames(query, failed):
     source = "(VALUES (1,10),(2,10),(3,12),(4,15)) AS v(id,k)"
     for invalid_frame in (
