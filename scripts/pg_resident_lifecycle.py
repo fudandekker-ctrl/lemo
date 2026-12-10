@@ -392,9 +392,16 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             failed('SELECT renamed_key FROM public.renamed_orders_view', '42P01')
             assert query('SELECT renamed_key FROM view_move_fixture.renamed_orders_view') == [['2']]
             assert query("SELECT 'view_move_fixture.renamed_orders_view'::regclass::oid") == original_oid
-            query('DROP VIEW view_move_fixture.renamed_orders_view')
+            query('CREATE VIEW view_move_fixture.dependent_view AS '
+                  'SELECT renamed_key FROM view_move_fixture.renamed_orders_view')
+            drop_moved_view = 'DROP VIEW view_move_fixture.renamed_orders_view'
+            failed(f'{drop_moved_view} RESTRICT', '2BP01')
+            assert query('SELECT renamed_key FROM view_move_fixture.dependent_view') == [['2']]
+            query(f'{drop_moved_view} CASCADE')
             failed('SELECT renamed_key FROM view_move_fixture.renamed_orders_view', '42P01')
+            failed('SELECT renamed_key FROM view_move_fixture.dependent_view', '42P01')
         finally:
+            query('DROP VIEW IF EXISTS view_move_fixture.dependent_view')
             query('DROP VIEW IF EXISTS view_move_fixture.renamed_orders_view')
             query('DROP SCHEMA view_move_fixture')
     finally:
