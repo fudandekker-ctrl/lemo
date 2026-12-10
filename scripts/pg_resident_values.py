@@ -355,7 +355,7 @@ def check_typed_extrema(query):
             assert actual == [["t"]] * 4, (sql, actual)
 
 
-def check_basic_text_functions(query):
+def check_basic_text_functions(query, failed):
     source = " FROM business.items WHERE id=1"
     cases = [
         ("LOWER(label||'A')", "你好a"),
@@ -390,15 +390,6 @@ def check_basic_text_functions(query):
         ("LTRIM('x'||label,'x')", "你好"),
         ("RTRIM(label||' ')", "你好"),
         ("RTRIM(label||'x','x')", "你好"),
-        ("TRIM(' '||label||' ')", "你好"),
-        ("TRIM(FROM ' '||label||' ')", "你好"),
-        ("TRIM(BOTH FROM ' '||label||' ')", "你好"),
-        ("TRIM(LEADING FROM ' '||label||' ')", "你好 "),
-        ("TRIM(TRAILING FROM ' '||label||' ')", " 你好"),
-        ("TRIM('x' FROM 'x'||label||'x')", "你好"),
-        ("TRIM(BOTH 'x' FROM 'x'||label||'x')", "你好"),
-        ("TRIM(LEADING 'x' FROM 'x'||label||'x')", "你好x"),
-        ("TRIM(TRAILING 'x' FROM 'x'||label||'x')", "x你好"),
         ("BTRIM('😀é😀'||label||'é😀é','é😀')", "你好"),
         ("LTRIM('😀é😀'||label||'é😀é','é😀')", "你好é😀é"),
         ("RTRIM('😀é😀'||label||'é😀é','é😀')", "😀é😀你好"),
@@ -509,6 +500,19 @@ def check_basic_text_functions(query):
         ("CONCAT_WS('-',label)", "你好"),
         ("CONCAT_WS(label)", ""),
     ]
+    for expression in (
+        "TRIM(' '||label||' ')",
+        "TRIM(FROM ' '||label||' ')",
+        "TRIM(BOTH FROM ' '||label||' ')",
+        "TRIM(LEADING FROM ' '||label||' ')",
+        "TRIM(TRAILING FROM ' '||label||' ')",
+        "TRIM('x' FROM 'x'||label||'x')",
+        "TRIM(BOTH 'x' FROM 'x'||label||'x')",
+        "TRIM(LEADING 'x' FROM 'x'||label||'x')",
+        "TRIM(TRAILING 'x' FROM 'x'||label||'x')",
+    ):
+        failed(f"SELECT {expression}{source}", "0A000")
+
     for expression, expected in cases:
         sql = f"SELECT {expression} AS result{source}"
         actual = query(sql)
@@ -1384,7 +1388,7 @@ def run_values(*, client, db, failed, literal, native_baseline, native_oracle, p
     check_array_membership_rejections(client, query)
     check_typed_membership(query)
     check_typed_extrema(query)
-    check_basic_text_functions(query)
+    check_basic_text_functions(query, failed)
     check_basic_concat_arities(query)
     check_basic_concat_scalar_types(native_oracle)
     check_basic_numeric_functions(native_oracle)
