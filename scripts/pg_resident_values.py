@@ -1296,14 +1296,18 @@ def check_basic_non_numeric_aggregates(query, client):
                 field_end = description.index(b"\0", 2)
                 assert struct.unpack_from("!I", description, field_end + 7)[0] == 20, (sql, description)
         frame_source = f"(VALUES (1,NULL),(2,{first}),(3,{second}),(4,NULL)) AS v(id,x)"
-        sql = (
-            "SELECT COUNT(x) OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING) "
-            f"FROM {frame_source} ORDER BY id"
-        )
-        rows, errors, description, _ = client.query(sql)
-        assert not errors and rows == [["0"], ["0"], ["1"], ["2"]], (sql, rows, errors)
-        field_end = description.index(b"\0", 2)
-        assert struct.unpack_from("!I", description, field_end + 7)[0] == 20, (sql, description)
+        for modifier, expected in (
+            ("", [["0"], ["0"], ["1"], ["2"]]),
+            (" FILTER (WHERE id<>2)", [["0"], ["0"], ["0"], ["1"]]),
+        ):
+            sql = (
+                f"SELECT COUNT(x){modifier} OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING) "
+                f"FROM {frame_source} ORDER BY id"
+            )
+            rows, errors, description, _ = client.query(sql)
+            assert not errors and rows == expected, (sql, rows, errors)
+            field_end = description.index(b"\0", 2)
+            assert struct.unpack_from("!I", description, field_end + 7)[0] == 20, (sql, description)
 
     for expression, expected in (
         ("COUNT(ALL x)", "3"), ("SUM(ALL x)", "9"),
