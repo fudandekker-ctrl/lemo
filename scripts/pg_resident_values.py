@@ -1216,9 +1216,14 @@ def check_basic_non_numeric_aggregates(query, client):
             rows, errors, description, _ = client.query(sql, command_tags=tags)
             assert [error["C"] for error in errors] == ["42883"], (sql, errors)
             assert not rows and description is None and not tags, (sql, rows, description, tags)
-        for expression, expected in (("COUNT(x)", "3"), ("COUNT(DISTINCT x)", "2")):
-            sql = f"SELECT {expression} FROM (VALUES ({first}),({second}),({first}),(NULL)) AS v(x)"
-            assert query(sql) == [[expected]], (sql, expected)
+        source = f"(VALUES ({first}),({second}),({first}),(NULL)) AS v(x)"
+        for expression, non_null in (("COUNT(x)", "3"), ("COUNT(DISTINCT x)", "2")):
+            for predicate, expected in (("", non_null), (" WHERE x IS NULL", "0"), (" WHERE FALSE", "0")):
+                sql = f"SELECT {expression} FROM {source}{predicate}"
+                rows, errors, description, _ = client.query(sql)
+                assert not errors and rows == [[expected]], (sql, rows, errors)
+                field_end = description.index(b"\0", 2)
+                assert struct.unpack_from("!I", description, field_end + 7)[0] == 20, (sql, description)
     for source, conjunction, disjunction in (
         ("(VALUES (TRUE),(NULL)) AS v(x)", "t", "t"),
         ("(VALUES (FALSE),(NULL)) AS v(x)", "f", "f"),
