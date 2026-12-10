@@ -3303,6 +3303,7 @@ print(json.dumps(result))
                  'ORDER BY result_key','42702'),
                 ('SELECT user_id FROM business.orders UNION SELECT user_id,amount FROM business.orders','42601'),
                 ('WITH x AS (SELECT 1), x AS (SELECT 2) SELECT * FROM x','42712'),
+                ('WITH OrdersKey AS (SELECT 1), orderskey AS (SELECT 2) SELECT * FROM OrdersKey', '42712'),
                 ('WITH earlier AS (SELECT key FROM later), '
                  'later(key) AS (SELECT user_id FROM business.orders) SELECT key FROM earlier','42P01'),
                 ('WITH renamed(key,extra) AS (SELECT user_id FROM business.orders) '

@@ -577,6 +577,12 @@ def check_basic_relations(query):
          "later_cte(k) AS (SELECT user_id FROM orders WHERE user_id=1) SELECT k FROM first_cte",
          [["1"]]),
         ("nested_cte_shadowing", "WITH v AS (SELECT 1 AS x) SELECT x FROM v UNION ALL SELECT x FROM (WITH v AS (SELECT 2 AS x) SELECT x FROM v) s ORDER BY x", [["1"], ["2"]]),
+        (
+            "cte_quoted_case",
+            'WITH "OrdersKey"(n) AS (VALUES (1)), OrdersKey(n) AS (VALUES (2)) '
+            'SELECT n FROM "OrdersKey" UNION ALL SELECT n FROM OrdersKey ORDER BY n',
+            [["1"], ["2"]],
+        ),
         *(
             (
                 f"cte_shadows_base_table_{name}",
