@@ -2304,11 +2304,12 @@ def run_values(*, client, db, failed, literal, native_baseline, native_oracle, p
     check_basic_rounding(query)
     check_basic_aggregates(native_oracle, query)
     for function in ("REGR_SLOPE", "REGR_INTERCEPT", "REGR_R2", "REGR_SXX", "REGR_SYY", "REGR_SXY"):
-        sql = f"SELECT {function}(amount::double precision,user_id::double precision) FROM orders"
-        tags = []
-        rows, errors, description, _ = client.query(sql, command_tags=tags)
-        assert [error["C"] for error in errors] == ["0A000"], (sql, errors)
-        assert not rows and description is None and not tags, (sql, rows, description, tags)
+        for window in ("", " OVER ()"):
+            sql = f"SELECT {function}(amount::double precision,user_id::double precision){window} FROM orders"
+            tags = []
+            rows, errors, description, _ = client.query(sql, command_tags=tags)
+            assert [error["C"] for error in errors] == ["0A000"], (sql, errors)
+            assert not rows and description is None and not tags, (sql, rows, description, tags)
     assert query("SELECT COUNT(*) FROM orders WHERE user_id<3") == [["3"]]
     check_basic_aggregate_modifiers(query)
     for expression in (
