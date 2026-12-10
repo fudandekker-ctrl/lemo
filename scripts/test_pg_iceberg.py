@@ -2468,12 +2468,14 @@ def main():
                     statement, rows, description, client.tags,
                 )
                 assert location() == unchanged and oracle() == expected, statement
-            for statement, tag in (
-                ('UPDATE business.orders SET amount=0.00 WHERE user_id=999', 'UPDATE 0'),
-                ('DELETE FROM business.orders WHERE user_id=999', 'DELETE 0'),
+            for prefix, tag in (
+                ('UPDATE business.orders SET amount=0.00', 'UPDATE 0'),
+                ('DELETE FROM business.orders', 'DELETE 0'),
             ):
-                assert query(statement) == []
-                assert client.tags == [tag] and location() == unchanged and oracle() == expected, statement
+                for key in ('999::SMALLINT', '999::INTEGER', '999::BIGINT'):
+                    statement = f'{prefix} WHERE user_id={key}'
+                    assert query(statement) == [], statement
+                    assert client.tags == [tag] and location() == unchanged and oracle() == expected, statement
             for begin in ('BEGIN', 'BEGIN READ ONLY'):
                 for statement in (
                     'UPDATE business.orders SET amount=1.00 WHERE user_id=1',
