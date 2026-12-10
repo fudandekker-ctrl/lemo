@@ -437,6 +437,7 @@ def check_basic_relations(query):
             )
             for name, union, expected in (
                 ("distinct", "UNION", [["1"], ["2"], [None]]),
+                ("explicit_distinct", "UNION DISTINCT", [["1"], ["2"], [None]]),
                 ("all", "UNION ALL", [["1"], ["1"], ["2"], ["2"], [None], [None]]),
             )
         ),
@@ -447,7 +448,9 @@ def check_basic_relations(query):
                 f"{union} SELECT n+1 FROM r WHERE n<1) SELECT n FROM r",
                 expected,
             )
-            for name, union in (("distinct", "UNION"), ("all", "UNION ALL"))
+            for name, union in (
+                ("distinct", "UNION"), ("explicit_distinct", "UNION DISTINCT"), ("all", "UNION ALL"),
+            )
             for anchor_name, anchor_filter, expected in (("empty", "WHERE FALSE", []), ("one", "", [["1"]]))
         ),
         *(

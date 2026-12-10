@@ -832,6 +832,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | WITH RECURSIVE 的非自递归前向引用 | [基础关系用例](../../scripts/pg_resident_relations.py) | 前一 CTE 读取后一 CTE 的 VALUES，默认、MATERIALIZED 与 NOT MATERIALIZED 三种声明分别核对列绑定、顺序和 NULL |
 | 递归 CTE 的空锚点与首轮终止 | [基础关系用例](../../scripts/pg_resident_relations.py) | UNION 和 UNION ALL 各检查空锚点返回零行，以及递归项首轮不产出时只保留锚点行 |
 | 递归 CTE 的重复锚点与 NULL | [基础关系用例](../../scripts/pg_resident_relations.py) | UNION 合并重复的锚点和 NULL，UNION ALL 保留重复锚点及其下一轮生成的重复行；逐行断言顺序和次数 |
+| 递归 CTE 的显式 UNION DISTINCT | [基础关系用例](../../scripts/pg_resident_relations.py) | 显式写法分别核对重复及 NULL 锚点去重、空锚点返回零行，以及递归项首轮无输出时保留锚点行 |
 | CTE 的名称与列名绑定错误 | [`network-frontend-boundaries`](../../scripts/test_pg_resident.py) | 重名定义返回 42712，非递归前向引用返回 42P01，列别名超出列数返回 42P10，引用已被替换的旧列名返回 42703 |
 | GROUPING 参数必须匹配分组表达式 | [前端边界专项](../../scripts/test_pg_resident.py) | 参数引用未分组列，或对分组列使用与分组键不同的表达式，均返回 42803；同一连接随后仍可读取业务表 |
 | GROUPING 的参数顺序与位权 | [基础关系用例](../../scripts/pg_resident_relations.py) | 对双键 CUBE 同时查询正序和反序位图；明细与总计分别为 0 和 3，两条单键小计交换 1 与 2 |
