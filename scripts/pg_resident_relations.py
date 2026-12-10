@@ -377,6 +377,17 @@ def check_basic_relations(query):
         ("recursive_keyword_without_self_reference",
          "WITH RECURSIVE v(k) AS (SELECT user_id FROM orders WHERE user_id<2) SELECT k FROM v ORDER BY k",
          [["0"], ["1"]]),
+        *(
+            (
+                f"recursive_keyword_values_{label}",
+                f"WITH RECURSIVE v(k,n) AS {modifier}(VALUES (2,10),(1,NULL::INTEGER)) "
+                "SELECT k,n FROM v ORDER BY k",
+                [["1", None], ["2", "10"]],
+            )
+            for label, modifier in (
+                ("default", ""), ("materialized", "MATERIALIZED "), ("inline", "NOT MATERIALIZED "),
+            )
+        ),
         ("recursive_keyword_forward_reference",
          "WITH RECURSIVE first_cte AS (SELECT k FROM later_cte), "
          "later_cte(k) AS (SELECT user_id FROM orders WHERE user_id=1) SELECT k FROM first_cte",

@@ -738,6 +738,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 未引用的非空 CTE | [基础关系用例](../../scripts/pg_resident_relations.py) | 默认、MATERIALIZED、NOT MATERIALIZED 三种声明均使用本可返回三行的定义，逐项断言主查询仍只返回自己的单行 |
 | CTE 的显式列名和定义引用 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 核对全部或部分列改名、后续定义引用前一项，以及未引用的空 CTE 对主查询的结果 |
 | WITH RECURSIVE 的无环定义 | [基础关系用例](../../scripts/pg_resident_relations.py)与[作用域专项](../../scripts/pg_native_query_scopes.py) | 检查无自引用的普通与前向引用查询结果，专项另核对导出描述；存在自引用的描述及执行限制参见[能力矩阵](../development/capabilities.md) |
+| WITH RECURSIVE 中无自引用的 VALUES | [基础关系用例](../../scripts/pg_resident_relations.py) | 对同一 VALUES 定义分别检查默认、MATERIALIZED 和 NOT MATERIALIZED，逐行断言列别名、排序和 NULL |
 | CTE 的名称与列名绑定错误 | [`network-frontend-boundaries`](../../scripts/test_pg_resident.py) | 重名定义返回 42712，非递归前向引用返回 42P01，列别名超出列数返回 42P10，引用已被替换的旧列名返回 42703 |
 | GROUPING 参数必须匹配分组表达式 | [前端边界专项](../../scripts/test_pg_resident.py) | 参数引用未分组列，或对分组列使用与分组键不同的表达式，均返回 42803；同一连接随后仍可读取业务表 |
 | GROUPING 的参数顺序与位权 | [基础关系用例](../../scripts/pg_resident_relations.py) | 对双键 CUBE 同时查询正序和反序位图；明细与总计分别为 0 和 3，两条单键小计交换 1 与 2 |
