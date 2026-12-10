@@ -456,6 +456,23 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     original_partitions = query(partition_setting)
     query('BEGIN READ ONLY')
     try:
+        query('SAVEPOINT release_recovery')
+        query('SAVEPOINT release_parent')
+        query('SAVEPOINT release_child')
+        query('SET LOCAL lemo.query_partitions = 3')
+        query('RELEASE SAVEPOINT release_parent')
+        assert query(partition_setting) == [['3']]
+        assert query(count_orders) == [['1000']]
+        for name in ('release_parent', 'release_child'):
+            failed(f'ROLLBACK TO SAVEPOINT {name}', '3B001')
+            query('ROLLBACK TO SAVEPOINT release_recovery')
+            assert query(partition_setting) == original_partitions
+    finally:
+        query('ROLLBACK')
+    empty_registry()
+
+    query('BEGIN READ ONLY')
+    try:
         query('SET LOCAL lemo.query_partitions = 2')
         query('SAVEPOINT parent_point')
         query('SET LOCAL lemo.query_partitions = 3')
