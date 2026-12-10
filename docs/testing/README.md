@@ -440,6 +440,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | DECIMAL、REAL、DOUBLE、BLOB、UUID、DATE、TIME、TIMESTAMP、TIMESTAMPTZ | [公开类型专项](../../scripts/pg_native_query_types.py) | 文本和二进制参数、结果值、Describe OID；时区时间按同一瞬间比较 |
 | TIMESTAMPTZ 的 TimeZone、DateStyle 与 SET LOCAL TIME ZONE | [`temporal` 专项](../../scripts/test_pg_resident.py) | 同一瞬间在 UTC、纽约和上海按会话格式输出；事务内局部切换后，提交恢复 UTC 配置和原结果文本 |
 | DATE、TIMESTAMP 的 SET LOCAL DateStyle | [`timestamp` 专项](../../scripts/test_pg_resident.py) | 同一日期和带微秒的时间戳分别断言 ISO/YMD 与 SQL/DMY 文本，回滚恢复配置与两种类型的原输出 |
+| 14 种公开标量类型的类型化字面量 | [公开类型专项](../../scripts/pg_native_query_types.py) | 单行查询逐项断言字面量的 SQL 文本结果和协议 OID，包含微秒、跨日时区偏移、非 ASCII 文本与二进制零字节 |
 | 六种 PG 数值类型之间的显式 CAST、DATE 与 TIMESTAMP 双向 CAST | [公开类型专项](../../scripts/pg_native_query_types.py) | 30 个非同类型数值转换逐一核对非空值、NULL 传播及 OID；另查两个日期转换和定点 typmod |
 | NUMERIC 参数转换到指定精度和小数位 | [公开类型专项](../../scripts/pg_native_query_types.py) | 正负两侧的舍入进位溢出均报错且无结果行；同一语句随后检查合法边界、正负半值、零、NULL 及 NUMERIC OID 和 typmod |
 | PREPARE 的非法 FLOAT 精度 | [公开类型专项](../../scripts/pg_native_query_types.py) | 精度 0 和 54 均返回 22023，且无结果行、列描述或完成标签；同一连接随后仍可用原名称定义并执行合法预备语句 |

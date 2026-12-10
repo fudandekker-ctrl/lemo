@@ -166,6 +166,25 @@ def run_types(*, client, db, file, literal, query):
                 end = description.index(b"\0", 2)
                 assert struct.unpack_from("!I", description, end + 7)[0] == oid, (sql, description, oid)
     projections = [
+        *((f"SELECT {expression} FROM business.orders WHERE user_id=1", expected, oid)
+          for expression, expected, oid in (
+              ("BOOLEAN 'true'", "t", 16),
+              ("SMALLINT '1'", "1", 21),
+              ("INTEGER '2'", "2", 23),
+              ("BIGINT '9007199254740993'", "9007199254740993", 20),
+              ("REAL '1.5'", "1.5", 700),
+              ("DOUBLE PRECISION '2.5'", "2.5", 701),
+              ("NUMERIC '1.25'", "1.25", 1700),
+              ("TEXT '你好'", "你好", 25),
+              ("DATE '2024-02-29'", "2024-02-29", 1082),
+              ("TIME '12:34:56.123456'", "12:34:56.123456", 1083),
+              ("TIMESTAMP '2024-02-29 12:34:56.123456'", "2024-02-29 12:34:56.123456", 1114),
+              ("TIMESTAMP WITH TIME ZONE '2024-03-01 00:00:00.123456+01'",
+               "2024-02-29 23:00:00.123456+00", 1184),
+              ("UUID '00000000-0000-0000-0000-000000000001'",
+               "00000000-0000-0000-0000-000000000001", 2950),
+              (r"BYTEA '\x00ff'", r"\x00ff", 17),
+          )),
         ("SELECT user_id FROM business.orders WHERE user_id=1", "1", 20),
         ("SELECT CAST(user_id AS INTEGER) FROM business.orders WHERE user_id=1", "1", 23),
         ("SELECT CAST(user_id AS SMALLINT) FROM business.orders WHERE user_id=1", "1", 21),
