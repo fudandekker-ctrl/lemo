@@ -204,9 +204,14 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
     }, value_row
     query('DROP TABLE created.additional_column_types')
 
-    for precision, scale in ((1, 0), (38, 38)):
+    for spelling, precision, scale in (
+        ('NUMERIC', 1, 0),
+        ('NUMERIC', 38, 38),
+        ('DECIMAL', 12, 2),
+        ('DEC', 12, 2),
+    ):
         qualified = 'created.decimal_column'
-        ddl = f'CREATE TABLE {qualified} (amount NUMERIC({precision},{scale}))'
+        ddl = f'CREATE TABLE {qualified} (amount {spelling}({precision},{scale}))'
         assert query(ddl) == [] and client.tags == ['CREATE TABLE'], (ddl, client.tags)
         _, decimal_head = table('decimal_column')[0]
         field = StaticTable.from_metadata(decimal_head).metadata.schema().find_field('amount')
