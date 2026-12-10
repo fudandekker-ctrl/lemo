@@ -232,7 +232,7 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             for value in (minimum, maximum):
                 query(f'SET {parameter}={value}')
                 assert query(show) == [[str(value)]], (parameter, value)
-            for value in (minimum - 1, maximum + 1):
+            for value in (minimum - 1, maximum + 1, "'not_an_integer'", "'1.5'"):
                 failed(f'SET {parameter}={value}', '22023')
                 assert query(show) == [[str(maximum)]], (parameter, value)
         finally:
