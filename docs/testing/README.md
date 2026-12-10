@@ -711,6 +711,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 显式 ON TABLE 的重新授予与撤销 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 同一低权限连接在 GRANT SELECT ON TABLE 后恢复业务读取，执行 REVOKE SELECT ON TABLE 后再次返回 42501 |
 | 表 SELECT 权限、GRANT、REVOKE | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 同一低权限连接在授予前和撤销后得到 42501，获授权时查询并检查结果 |
 | GRANT 与 REVOKE USAGE ON SCHEMA | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 保留表 SELECT 授权时撤销 schema USAGE，同一低权限连接的限定名查询返回 42501；重新授予 USAGE 后恢复读取 |
+| SET ROLE NONE 与 RESET ROLE | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | SET ROLE 改变 current_user 且授权角色可读业务表；两种恢复语句分别核对 current_user 恢复，session_user 始终保持原值 |
 | SET LOCAL ROLE | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 授权时局部角色可读业务表，撤权后返回 42501；提交与回滚分别检查当前角色恢复，原角色仍可读表 |
 | 表级与列级 SELECT 权限的完成状态 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | libpq 检查获准的查询返回 SELECT 1，撤销表级权限或读取未获准的列时返回 42501 且完成标签为空 |
 | 列 SELECT 权限 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 单列授权后可查询该列，未授权列无论用于投影还是 WHERE 都返回 42501，撤销后原查询也拒绝 |
