@@ -145,6 +145,14 @@ def check_basic_set_result_types(client):
 def run_types(*, client, db, file, literal, query):
     check_basic_bound_types(client, query)
     check_basic_set_result_types(client)
+    for left, right in (("1", "TRUE"), ("TRUE", "1")):
+        for join, qualification in (("JOIN", " USING (k)"), ("NATURAL JOIN", "")):
+            sql = f"SELECT k FROM (VALUES ({left})) AS a(k) {join} (VALUES ({right})) AS b(k){qualification}"
+            tags = []
+            rows, errors, description, _ = client.query(sql, command_tags=tags)
+            assert [error["C"] for error in errors] == ["42883"], (sql, errors)
+            assert not rows and description is None and not tags, (sql, rows, description, tags)
+
     for left_type, right_type, left_oid, right_oid, merged_oid in (
         ("SMALLINT", "SMALLINT", 21, 21, 21),
         ("SMALLINT", "INTEGER", 21, 23, 23),
