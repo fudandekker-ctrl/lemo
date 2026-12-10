@@ -506,12 +506,13 @@ def check_typed_membership(query):
         value = f"CASE amount WHEN 1 THEN {low} WHEN 2 THEN {high} END"
         for operator, match, miss in (("IN", "t", "f"), ("NOT IN", "f", "t")):
             for list_tail, expected_miss in (("NULL", None), (candidate, miss)):
-                sql = (
-                    f"SELECT ({value}) {operator} ({candidate},{list_tail}) "
-                    "FROM orders WHERE user_id<3 ORDER BY user_id"
-                )
-                actual = query(sql)
-                assert actual == [[None], [match], [expected_miss]], (sql, actual)
+                for right in (
+                    f"({candidate},{list_tail})",
+                    f"(SELECT x FROM (VALUES ({candidate}),({list_tail})) AS candidates(x))",
+                ):
+                    sql = f"SELECT ({value}) {operator} {right} FROM orders WHERE user_id<3 ORDER BY user_id"
+                    actual = query(sql)
+                    assert actual == [[None], [match], [expected_miss]], (sql, actual)
 
 
 def check_typed_extrema(query, client):
