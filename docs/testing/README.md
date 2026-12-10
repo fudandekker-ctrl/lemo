@@ -917,7 +917,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 失败事务中的 COMMIT | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 保存点错误后执行 COMMIT，完成标签为 ROLLBACK，事务内的会话设置撤销，同一连接随后可读取业务表 |
 | COMMIT AND NO CHAIN、ROLLBACK AND NO CHAIN | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 两种写法均恢复会话配置；SAVEPOINT 返回 25P01，随后同一连接仍可读取业务表且无活动查询 |
 | 事务外的 COMMIT AND CHAIN 与 ROLLBACK AND CHAIN | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 无活动事务时两条命令分别返回 25P01，无行、列描述或完成标签；同一连接仍能查询业务表 |
-| PREPARE TRANSACTION、COMMIT PREPARED、ROLLBACK PREPARED | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 三种两阶段事务语句均返回 0A000，随后同一连接可读取业务表 |
+| PREPARE TRANSACTION、COMMIT PREPARED、ROLLBACK PREPARED | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 三种两阶段事务语句均返回 0A000，无完成标签或预备事务记录，随后同一连接可读取业务表 |
 | FETCH FORWARD 0、FETCH NEXT、FETCH ALL、CLOSE ALL | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 读取零行后仍从首行开始，读完剩余行后返回空结果，空输入游标也返回零行；批量关闭后两个游标均返回 34000 |
 | 显式事务外的 DECLARE CURSOR | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 无保持游标在事务外声明返回 25P01，无完成标签；随后的 FETCH 返回 34000，在只读事务内用同名重新声明后可读取 |
 | 同一事务内重复声明游标 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 重名声明返回 42P03 且无完成标签；回滚到保存点后，原游标仍可按原查询从首行读取 |
