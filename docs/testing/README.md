@@ -764,6 +764,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | GROUP BY ALL 与 GROUP BY DISTINCT | [`check_basic_grouping_sets`](../../scripts/pg_resident_relations.py) | 对同一输入分别断言显式 ALL 保留重复分组集，DISTINCT 合并重复分组集；GROUPING 位图仍区分原始 NULL 和总计行；零行输入时，重复空分组集按默认、ALL 和 DISTINCT 分别返回两条、两条和一条总计，COUNT 为零且 SUM 为 NULL |
 | GROUP BY 和 HAVING 的聚合绑定错误 | [前端边界专项](../../scripts/test_pg_resident.py) | 直接嵌套聚合、用聚合作分组键、HAVING 引用未分组列均返回 42803；GROUP BY 列序号越界返回 42P10；同一连接随后可查询业务表 |
 | GROUP BY 的输出别名、列序号、表达式与同名来源列 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 对照分组和计数；同名时 GROUP BY 绑定来源列，ORDER BY 绑定输出表达式 |
+| GROUP BY 的双列输出序号 | [基础关系用例](../../scripts/pg_resident_relations.py) | 首个输出列是计数，按第 3、2 列分组并核对重复键、只在一列相同的键和 NULL 键 |
 | HAVING 中布尔聚合的六种真值测试 | [基础关系用例](../../scripts/pg_resident_relations.py) | 用 BOOL_OR 生成真、假和 NULL 三组，逐项断言 IS TRUE、IS FALSE、IS UNKNOWN 及各自的否定形式保留哪些分组 |
 | 只分组与只用 HAVING 过滤全局聚合 | [基础关系用例](../../scripts/pg_resident_relations.py) | 无聚合表达式时重复值和重复 NULL 各保留一组；业务表未写 GROUP BY 时，HAVING 分别保留或过滤唯一的全局计数组 |
 | 窗口 RANK 的 14 种公开标量排序键 | [值语义专项](../../scripts/pg_resident_values.py) | 两个不同非空键与两个 NULL 分别升降序排名，逐行核对 NULL 的默认排序位置、并列名次及其后的跳号 |

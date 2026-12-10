@@ -804,6 +804,13 @@ def check_basic_relations(query):
         ),
         ("group_by_alias", "SELECT x%2 AS k,COUNT(*) FROM (VALUES (1),(1),(3),(2)) v(x) GROUP BY k ORDER BY k", [["0", "1"], ["1", "3"]]),
         ("group_by_ordinal", "SELECT x%2 AS k,COUNT(*) FROM (VALUES (1),(1),(3),(2)) v(x) GROUP BY 1 ORDER BY 1", [["0", "1"], ["1", "3"]]),
+        (
+            "group_by_two_ordinals",
+            "SELECT COUNT(*) AS n,b AS second_key,a AS first_key "
+            "FROM (VALUES (1,10),(1,10),(1,NULL::INTEGER),(2,10)) v(a,b) "
+            "GROUP BY 3,2 ORDER BY first_key,second_key NULLS LAST",
+            [["2", "10", "1"], ["1", None, "1"], ["1", "10", "2"]],
+        ),
         ("group_by_expression", "SELECT x%2 AS k,COUNT(*) FROM (VALUES (1),(1),(3),(2)) v(x) GROUP BY x%2 ORDER BY k", [["0", "1"], ["1", "3"]]),
         ("group_by_source_name", "SELECT x%2 AS x,COUNT(*) AS n FROM (VALUES (1),(1),(3),(2)) v(x) GROUP BY x ORDER BY x,n", [["0", "1"], ["1", "1"], ["1", "2"]]),
         ("having", "SELECT x FROM (VALUES (1),(1),(2)) v(x) GROUP BY x HAVING COUNT(*)>1", [["1"]]),
