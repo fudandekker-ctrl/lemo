@@ -703,6 +703,8 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 
 `TABLESAMPLE BERNOULLI` 的[扩展评估](../../scripts/test_pg_resident.py)检查映射关系的描述导出与拒绝路径。[采样接线合同](../reference/planning-kernel.md#samplev27-bernoulli-来源接线lp-bound-96运行未验)所述范围不能当作 SQL 采样结果覆盖。
 
+`ROWS FROM` 的[扩展评估](../../scripts/test_pg_resident.py)在 `rows_from_ordinal_forms` 检查不同长度的序列、`WITH ORDINALITY` 和部分关联形态能导出描述，逐项断言附加生成器数。PG 预备语句和 Portal 描述另检查通用与自定义计划在绑定普通值和 NULL 后的列描述一致。实际执行的逐行配对、较短序列补 NULL 及序号仍待核实，准入范围以[当前能力矩阵](../development/capabilities.md)为准。
+
 #### 尚待逐项核对
 
 | 范围 | 已明确的源码证据 | 待核对 |
