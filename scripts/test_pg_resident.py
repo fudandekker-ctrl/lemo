@@ -3035,6 +3035,15 @@ print(json.dumps(result))
                 sql = f"VALUES (NULL::{kind}),(NULL::{kind})"
                 rows, types = native_values_check(sql, reference="VALUES (NULL),(NULL)")
                 assert rows == [[None], [None]] and [field[0] for field in types] == [oid], (sql, rows, types)
+                empty = f"SELECT value FROM ({sql}) AS v(value) WHERE FALSE"
+                tags = []
+                rows, errors, description, _ = client.query(empty, command_tags=tags)
+                assert not errors and rows == [], (empty, rows, errors)
+                assert tags == ["SELECT 0"], (empty, tags)
+                assert struct.unpack_from("!H", description)[0] == 1, (empty, description)
+                end = description.index(b"\0", 2)
+                assert description[2:end] == b"value", (empty, description)
+                assert struct.unpack_from("!I", description, end + 7)[0] == oid, (empty, description)
             for sql, oids in (
                 (
                     "VALUES (1,NULL,1.25::REAL,'你好'::TEXT), "

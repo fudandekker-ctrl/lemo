@@ -766,7 +766,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | LIMIT、FETCH 与 OFFSET 的负数字面量 | [resident PG 值专项](../../scripts/pg_resident_values.py) | LIMIT 和 FETCH 返回 2201W，OFFSET 返回 2201X；均无行、列描述和完成标签，随后同连接可继续查询 |
 | 多行 VALUES 的公共列类型 | [`native-values`](../../scripts/test_pg_resident.py) | 逐项检查整数扩宽、整数与定点数、REAL 与 DOUBLE，以及布尔和文本的 NULL 行、实际结果与 PG OID |
 | VALUES 首行未声明类型的 NULL | [`native-values`](../../scripts/test_pg_resident.py) | 后续行确定整数扩宽、定点数、REAL / DOUBLE、BOOLEAN、TEXT、DATE、TIME、TIMESTAMP、TIMESTAMPTZ、UUID、BYTEA 的结果类型；全列未声明类型时，顶层和派生表均返回 TEXT OID |
-| 14 种显式类型的全 NULL VALUES | [`native-values`](../../scripts/test_pg_resident.py) | 每种类型独立返回两行 NULL，核对 PostgreSQL 返回 OID，确保无需非空值就能保留列类型 |
+| 14 种显式类型的全 NULL VALUES | [`native-values`](../../scripts/test_pg_resident.py) | 每种类型独立返回两行 NULL，核对 PostgreSQL 返回 OID，对应派生表返回零行时也核对列名、OID 和 SELECT 0 |
 | 顶层 VALUES 的默认列名与分页 | [原生 VALUES 专项](../../scripts/test_pg_resident.py) | 按 column1 排序后分页，分别核对一行和零行结果，检查 column1、column2 的名称、顺序及 INTEGER 和 TEXT OID |
 | 多列 VALUES 独立定型 | [`native-values`](../../scripts/test_pg_resident.py) | 顶层 VALUES 和带列别名的派生表分别检查混合类型，核对逐列 OID、空值位置和大整数的精确结果 |
 | FROM 中 VALUES 的默认列名与部分列别名 | [基础关系用例](../../scripts/pg_resident_relations.py) | 无列别名时通过限定名读取 column1 和 column2；只重命名首列时通过新名和默认第二列名读取，逐行核对排序与 NULL |
