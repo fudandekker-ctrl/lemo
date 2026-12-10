@@ -268,6 +268,14 @@ def check_typed_null_expressions(query):
         assert Counter(map(tuple, grouped_rows)) == Counter([
             (None, "2", "0"), (non_null, "2", "2"),
         ]), (grouped_sql, grouped_rows)
+        partition_sql = (
+            f"SELECT user_id,ROW_NUMBER() OVER (PARTITION BY a ORDER BY user_id) "
+            f"FROM {source} ORDER BY user_id"
+        )
+        partition_rows = query(partition_sql)
+        assert partition_rows == [["0", "1"], ["1", "1"], ["2", "2"], ["3", "2"]], (
+            partition_sql, partition_rows,
+        )
         for expression in (
             f"CASE user_id WHEN 1 THEN {value} END",
             f"CASE WHEN user_id=1 THEN {value} ELSE NULL END",
