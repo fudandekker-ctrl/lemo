@@ -1064,6 +1064,9 @@ def check_basic_prepared_statement(query, failed):
 def check_basic_select(query, root):
     cases = [
         ("constant", "SELECT 1 AS n", [["1"]]),
+        ("constant_where_true", "SELECT 1 AS n WHERE TRUE", [["1"]]),
+        ("constant_where_false", "SELECT 1 AS n WHERE FALSE", []),
+        ("constant_where_null", "SELECT 1 AS n WHERE NULL::BOOLEAN", []),
         ("typed_null", "SELECT CAST(NULL AS INTEGER) AS n", [[None]]),
         ("values", "VALUES (1)", [["1"]]),
         ("projection", "SELECT user_id AS id FROM orders WHERE user_id=1", [["1"]]),
