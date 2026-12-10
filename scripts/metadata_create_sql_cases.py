@@ -253,6 +253,8 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
         ('extra_boolean', 'boolean', BooleanType(), 16),
         ('extra_date', 'date', DateType(), 1082),
         ('extra_decimal', 'numeric(12,2)', DecimalType(12, 2), 1700),
+        ('extra_decimal_min', 'numeric(1,0)', DecimalType(1, 0), 1700),
+        ('extra_decimal_max', 'numeric(38,38)', DecimalType(38, 38), 1700),
         *additional_types,
     ):
         column_sql = f'"{column}"' if column == 'note' else column
@@ -268,7 +270,8 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
         assert description[2:name_end].decode() == column, (sql, description)
         assert struct.unpack_from('!I', description, name_end + 7)[0] == oid, (sql, description)
         if oid == 1700:
-            assert struct.unpack_from('!i', description, name_end + 13)[0] == (12 << 16) + 6, description
+            expected_typmod = ((field_type.precision << 16) | field_type.scale) + 4
+            assert struct.unpack_from('!i', description, name_end + 13)[0] == expected_typmod, description
     assert query('SELECT COUNT(*),COUNT(note) FROM created.lifecycle') == [['3', '0']]
     query('DROP TABLE created.lifecycle RESTRICT')
     assert client.tags == ['DROP TABLE'], client.tags

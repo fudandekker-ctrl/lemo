@@ -526,7 +526,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 受管 CREATE TABLE 的表级修饰词 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | UNLOGGED、显式 USING heap 和 INHERITS 分别返回 0A000，无完成标签，PostgreSQL 与 Iceberg 均无新表 |
 | DDL 操作 ID、状态查询与管理权限 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | CREATE 后用 SHOW 读取会话操作 ID，核对状态记录的表 ID 和 applied 结果；独立新连接的 ID 为空，业务读取保留原连接的 ID；普通角色调用状态、恢复或初始化函数返回 42501 |
 | CREATE TABLE 的 SMALLINT、REAL、DOUBLE PRECISION、BYTEA、TIME、TIMESTAMP、TIMESTAMPTZ、UUID | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 对照 PG DDL 和 Iceberg 类型映射，核对新表字段和 PG 返回 OID；SMALLINT 映射为 Iceberg integer 和 PG INTEGER |
-| ALTER TABLE ADD COLUMN 的 14 种类型声明 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 每次添加一列后核对 Iceberg 字段类型与可空性、旧行的 NULL 值和 PG 类型 OID；NUMERIC 另查 typmod |
+| ALTER TABLE ADD COLUMN 的 14 种类型及 NUMERIC 精度边界 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 每次添加一列后核对 Iceberg 字段类型与可空性、旧行的 NULL 值和 PG 类型 OID；NUMERIC(1,0)、NUMERIC(12,2) 和 NUMERIC(38,38) 分别核对精度与标度 |
 | ALTER TABLE ADD COLUMN 后写入五种非空值 | [表结构专项](../../scripts/metadata_schema_cases.py) | 新增 BOOLEAN、DATE、NUMERIC、INTEGER、TEXT 后写入三行，核对完成计数，由 PostgreSQL 查询和独立 Iceberg 读者分别逐列断言新值及六条旧行的 NULL；PG 返回描述另查列名、类型 OID 和 NUMERIC(38,6) 的精度与小数位 |
 | ALTER TABLE ADD COLUMN 的带引号小写列名 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 用双引号添加和查询 note，核对 Iceberg 字段名、PG 列名与 OID、旧行中的 NULL；同一列也可用未加引号的名字读取 |
 | ALTER TABLE ADD COLUMN 的未加引号大写列名 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 以 EXTRA_INTEGER 加列后用小写名读取，核对 Iceberg 字段名和 PG 列描述均为 extra_integer，旧行均为 NULL |
