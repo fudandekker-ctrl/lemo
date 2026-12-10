@@ -2513,6 +2513,15 @@ print(json.dumps(result))
                     f'SELECT v,n {source} WHERE v<>0 ORDER BY v',
                     expected=[(-4, 5), (-2, 4), (2, 2), (4, 1)],
                 )
+            for start, stop in (
+                (9223372036854775807, 9223372036854775805),
+                (-9223372036854775806, -9223372036854775808),
+            ):
+                generator_check(
+                    f"SELECT v,n FROM generate_series('{start}'::BIGINT,'{stop}'::BIGINT,-2::BIGINT) "
+                    "WITH ORDINALITY AS s(v,n) ORDER BY n",
+                    expected=[(start, 1), (stop, 2)],
+                )
             failed('SELECT * FROM pg_catalog.unnest(ARRAY[1,NULL,2])', '0A000')
             failed('SELECT * FROM pg_catalog.generate_series(1.0::NUMERIC,2.0::NUMERIC)', '0A000')
             for sql in [

@@ -657,6 +657,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | INTEGER/BIGINT generate_series、WITH ORDINALITY、SELECT 列表生成器 | [`native-generators`](../../scripts/test_pg_resident.py) | 分别校验步长、端点、NULL 输入、空结果和返回 OID；序号从 1 开始 |
 | INTEGER 与 BIGINT 的两参数及三参数 generate_series | [`native-generators`](../../scripts/test_pg_resident.py) | 每个签名检查固定结果与返回 OID；覆盖默认步长、正负步长及每个参数位置独立为 NULL 的空结果 |
 | 限定名 generate_series、默认序号列、生成器准入边界 | [`native-generators`](../../scripts/test_pg_resident.py) | 检查 `pg_catalog.generate_series` 的单行值及两个默认列名与 OID；NUMERIC 签名及 UNNEST 返回 0A000 |
+| BIGINT 降序序列的上下界与行号 | [生成器专项](../../scripts/test_pg_resident.py) | 负步长分别从 BIGINT 最大值开始、到 BIGINT 最小值结束，断言两条精确值及序号 1、2 |
 | 降序 generate_series 的行号与输出顺序 | [生成器专项](../../scripts/test_pg_resident.py) | INTEGER 与 BIGINT 负步长跨零时按生成顺序从 1 编号；过滤零并按值升序输出后，剩余行仍保留原编号 |
 | WITH ORDINALITY 的零行结果描述 | [生成器专项](../../scripts/test_pg_resident.py) | INTEGER、BIGINT 反向空区间和 BIGINT NULL 参数均返回零行，仍保留默认值列和 ordinality 两列及各自 OID |
 | generate_series 的混合整数参数与部分列别名 | [`native-generators`](../../scripts/test_pg_resident.py) | 两参数和三参数调用分别混用 INTEGER 与 BIGINT，核对数值和序号都返回 BIGINT，仅重命名数值列时序号仍名为 ordinality |
