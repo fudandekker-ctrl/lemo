@@ -935,6 +935,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | INTEGER/BIGINT generate_series、WITH ORDINALITY、SELECT 列表生成器 | [`native-generators`](../../scripts/test_pg_resident.py) | 分别校验步长、端点、NULL 输入、空结果和返回 OID；序号从 1 开始 |
 | INTEGER 与 BIGINT 的两参数及三参数 generate_series | [`native-generators`](../../scripts/test_pg_resident.py) | 每个签名检查固定结果与返回 OID；覆盖默认步长、正负步长及每个参数位置独立为 NULL 的空结果 |
 | 限定名 generate_series、默认序号列、生成器准入边界 | [`native-generators`](../../scripts/test_pg_resident.py) | 检查 `pg_catalog.generate_series` 的单行值及两个默认列名与 OID；NUMERIC 签名及 UNNEST 返回 0A000 |
+| generate_series 的非整数签名 | [生成器专项](../../scripts/test_pg_resident.py) | 两种 NUMERIC 签名、TIMESTAMP 加 INTERVAL 签名和两种 TIMESTAMPTZ 签名分别返回 0A000，且无行、列描述或完成标签 |
 | 三参数 generate_series 的等端点与反向步长 | [生成器专项](../../scripts/test_pg_resident.py) | INTEGER 和 BIGINT 分别断言正负步长在起止相等时返回一行，步长方向无法到达终点时返回零行；同时核对返回 OID |
 | INTEGER 与 BIGINT generate_series 的上下界 | [生成器专项](../../scripts/test_pg_resident.py) | 正负步长分别触及 INTEGER 最大值与最小值，核对两行精确值、从 1 开始的序号，以及数值列与序号列各自的 OID |
 | BIGINT 降序序列的上下界与行号 | [生成器专项](../../scripts/test_pg_resident.py) | 负步长分别从 BIGINT 最大值开始、到 BIGINT 最小值结束，断言两条精确值及序号 1、2 |

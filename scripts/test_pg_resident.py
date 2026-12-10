@@ -2554,7 +2554,18 @@ print(json.dumps(result))
                     second_end = desc.index(b"\0", first_end + 19)
                     assert struct.unpack_from("!I", desc, second_end + 7)[0] == 20, (sql, desc)
             failed('SELECT * FROM pg_catalog.unnest(ARRAY[1,NULL,2])', '0A000')
-            failed('SELECT * FROM pg_catalog.generate_series(1.0::NUMERIC,2.0::NUMERIC)', '0A000')
+            for arguments in (
+                "1.0::NUMERIC,2.0::NUMERIC",
+                "1.0::NUMERIC,2.0::NUMERIC,0.5::NUMERIC",
+                "TIMESTAMP '2024-01-01',TIMESTAMP '2024-01-02',INTERVAL '1 day'",
+                "TIMESTAMPTZ '2024-01-01 00:00:00+00',TIMESTAMPTZ '2024-01-02 00:00:00+00',INTERVAL '1 day'",
+                "TIMESTAMPTZ '2024-01-01 00:00:00+00',TIMESTAMPTZ '2024-01-02 00:00:00+00',INTERVAL '1 day','UTC'",
+            ):
+                sql = f"SELECT * FROM pg_catalog.generate_series({arguments})"
+                tags = []
+                rows, errors, description, _ = client.query(sql, command_tags=tags)
+                assert [error["C"] for error in errors] == ["0A000"], (sql, errors)
+                assert not rows and description is None and tags == [], (sql, rows, description, tags)
             for sql in [
                 'SELECT * FROM generate_series(1,3)',
                 'SELECT * FROM generate_series(3,1,-1)',
