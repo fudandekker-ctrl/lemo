@@ -1171,6 +1171,25 @@ def check_basic_prepared_statement(query, failed):
     finally:
         query("DEALLOCATE basic_inferred_lookup")
 
+    query(
+        "PREPARE basic_inferred_pair AS "
+        "SELECT id FROM business.items WHERE id=$2 AND label=$1"
+    )
+    try:
+        assert query("SELECT parameter_types::TEXT FROM pg_catalog.pg_prepared_statements "
+                     "WHERE name='basic_inferred_pair'") == [["{text,integer}"]]
+        for arguments, expected in (
+            ("'你好',1", [["1"]]),
+            ("'不存在',1", []),
+            ("NULL,1", []),
+            ("'你好',NULL", []),
+            ("'你好',1", [["1"]]),
+        ):
+            actual = query(f"EXECUTE basic_inferred_pair({arguments})")
+            assert actual == expected, (arguments, actual, expected)
+    finally:
+        query("DEALLOCATE basic_inferred_pair")
+
     for name, key in (("basic_release_first", 1), ("basic_release_second", 2)):
         query(f"PREPARE {name} AS SELECT amount FROM orders WHERE user_id={key}")
         assert query(f"EXECUTE {name}") == [[str(key)]], name
