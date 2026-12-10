@@ -630,10 +630,12 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
               'SELECT user_id FROM business.orders WHERE user_id=$1')
         assert query('EXECUTE transaction_lookup(1)') == [['1']], finish
         query(finish)
-        try:
-            assert query('EXECUTE transaction_lookup(2)') == [['2']], finish
-        finally:
-            query('DEALLOCATE transaction_lookup')
+        assert query('EXECUTE transaction_lookup(2)') == [['2']], finish
+        query('BEGIN READ ONLY')
+        query('DEALLOCATE transaction_lookup')
+        query(finish)
+        assert query("SELECT name FROM pg_catalog.pg_prepared_statements "
+                     "WHERE name='transaction_lookup'") == [], finish
         failed('EXECUTE transaction_lookup(1)', '26000')
     empty_registry()
     query('PREPARE cached AS SELECT SUM(amount) AS total FROM business.orders');first=query('EXECUTE cached');assert query('EXECUTE cached')==first
