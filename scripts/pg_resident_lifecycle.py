@@ -596,6 +596,16 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     query('COMMIT')
     empty_registry()
     query('BEGIN READ ONLY')
+    query(f'DECLARE fetch_syntax_cursor NO SCROLL {cursor_body} WITHOUT HOLD')
+    for statement, expected in (
+        ('FETCH FROM fetch_syntax_cursor', [['0']]),
+        ('FETCH FORWARD IN fetch_syntax_cursor', [['1']]),
+        ('FETCH 1 IN fetch_syntax_cursor', [['2']]),
+        ('FETCH FROM fetch_syntax_cursor', []),
+    ):
+        actual = query(statement)
+        assert actual == expected, (statement, actual, expected)
+    query('CLOSE fetch_syntax_cursor')
     query(f'DECLARE moving_cursor NO SCROLL {cursor_body}')
     assert query('MOVE FORWARD 0 FROM moving_cursor') == []
     assert query('FETCH NEXT FROM moving_cursor') == [['0']]
