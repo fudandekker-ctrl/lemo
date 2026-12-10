@@ -1315,6 +1315,20 @@ def check_basic_non_numeric_aggregates(query, client):
         assert description[2:field_end] == b"x", (sql, description)
         assert struct.unpack_from("!I", description, field_end + 7)[0] == 23, (sql, description)
 
+    named_window_sql = f"SELECT ROW_NUMBER() OVER w FROM {window_source}"
+    for clause, sqlstate in (
+        ("", "42704"),
+        (" WINDOW w AS (ORDER BY x), w AS (ORDER BY x DESC)", "42P20"),
+    ):
+        sql = named_window_sql + clause
+        tags = []
+        rows, errors, description, _ = client.query(sql, command_tags=tags)
+        assert [error["C"] for error in errors] == [sqlstate], (sql, errors)
+        assert not rows and description is None and not tags, (sql, rows, description, tags)
+    assert query(named_window_sql + " WINDOW w AS (ORDER BY x) ORDER BY x") == [
+        ["1"], ["2"], ["3"],
+    ]
+
     for expression in ("ROW_NUMBER()", "LAG(x)", "FIRST_VALUE(x)"):
         sql = (
             f"SELECT {expression} FILTER (WHERE x>1) OVER (ORDER BY x) "
