@@ -117,6 +117,18 @@ def check_basic_set_result_types(client):
         assert description[2:end] == b"result", (sql, description)
         assert struct.unpack_from("!I", description, end + 7)[0] == oid, (sql, description, oid)
 
+    integer = "SELECT 9007199254740993::BIGINT AS n FROM business.orders WHERE user_id=1"
+    decimal = "SELECT 9007199254740992.50::NUMERIC(20,2) AS n FROM business.orders WHERE user_id=1"
+    expected = [[Decimal("9007199254740992.50")], [Decimal("9007199254740993")]]
+    for first, second in ((integer, decimal), (decimal, integer)):
+        for operation in ("UNION", "UNION DISTINCT", "UNION ALL"):
+            sql = f"{first} {operation} {second} ORDER BY n"
+            rows, errors, description, _ = client.query(sql)
+            assert not errors and len(rows) == 2, (sql, rows, errors)
+            assert [[Decimal(value)] for (value,) in rows] == expected, (sql, rows)
+            field = description.index(b"\0", 2) + 1
+            assert struct.unpack_from("!I", description, field + 6)[0] == 1700, (sql, description)
+
     left = "SELECT user_id FROM business.orders WHERE user_id=1"
     for operation in (
         "UNION", "UNION DISTINCT", "UNION ALL",
