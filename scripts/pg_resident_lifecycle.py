@@ -525,6 +525,10 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         query("COMMENT ON COLUMN public.basic_orders_view.order_key IS 'Order identifier'")
         assert query(view_comment) == [['Order lookup']]
         assert query(column_comment) == [['Order identifier']]
+        failed("COMMENT ON VIEW public.renamed_orders_view IS 'missing view'", '42P01')
+        failed("COMMENT ON COLUMN public.basic_orders_view.renamed_key IS 'missing column'", '42703')
+        assert query(view_comment) == [['Order lookup']]
+        assert query(column_comment) == [['Order identifier']]
         query('COMMENT ON COLUMN public.basic_orders_view.order_key IS NULL')
         assert query(column_comment) == [[None]]
         assert query(view_comment) == [['Order lookup']]
