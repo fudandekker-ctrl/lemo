@@ -306,8 +306,10 @@ def check_typed_null_expressions(query, client):
         null_sql = f"SELECT a IS NULL,a IS NOT NULL FROM {source} ORDER BY user_id"
         actual = query(null_sql)
         assert actual == [["t", "f"], ["f", "t"], ["t", "f"], ["f", "t"]], (null_sql, actual)
-        baseline = query(f"SELECT {value} FROM orders WHERE user_id=1")
-        assert len(baseline) == 1 and baseline[0][0] is not None, (value, baseline)
+        baseline, errors, baseline_description, _ = client.query(f"SELECT {value} FROM orders WHERE user_id=1")
+        assert not errors and len(baseline) == 1 and baseline[0][0] is not None, (value, baseline, errors)
+        baseline_end = baseline_description.index(b"\0", 2)
+        expected_oid = struct.unpack_from("!I", baseline_description, baseline_end + 7)[0]
         non_null = baseline[0][0]
         distinct_sql = f"SELECT DISTINCT a FROM {source}"
         distinct_rows = query(distinct_sql)
@@ -367,9 +369,13 @@ def check_typed_null_expressions(query, client):
             f"CASE user_id WHEN 1 THEN {value} END",
             f"CASE WHEN user_id=1 THEN {value} ELSE NULL END",
         ):
-            sql = f"SELECT {expression} FROM orders WHERE user_id<3 ORDER BY user_id"
-            actual = query(sql)
-            assert actual == [[None], [non_null], [None]], (sql, actual)
+            sql = f"SELECT {expression} AS result FROM orders WHERE user_id<3 ORDER BY user_id"
+            actual, errors, description, _ = client.query(sql)
+            assert not errors and actual == [[None], [non_null], [None]], (sql, actual, errors)
+            assert struct.unpack_from("!H", description)[0] == 1, (sql, description)
+            name_end = description.index(b"\0", 2)
+            assert description[2:name_end] == b"result", (sql, description)
+            assert struct.unpack_from("!I", description, name_end + 7)[0] == expected_oid, (sql, description)
         for expression, expected in (
             ("CASE a WHEN NULL THEN 'null arm' WHEN b THEN 'match' ELSE 'miss' END",
              ["miss", "miss", "miss", "match"]),
