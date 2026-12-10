@@ -613,6 +613,31 @@ def run_types(*, client, db, file, literal, query):
         finally:
             query("DEALLOCATE parsed_integer")
 
+    for source, target, bits, oid in (
+        ("INTEGER", "SMALLINT", 16, 21),
+        ("BIGINT", "SMALLINT", 16, 21),
+        ("BIGINT", "INTEGER", 32, 23),
+    ):
+        minimum, maximum = -(1 << (bits - 1)), (1 << (bits - 1)) - 1
+        query(
+            f"PREPARE narrowed_integer({source}) AS "
+            f"SELECT CAST($1 AS {target}) FROM business.orders WHERE user_id=1"
+        )
+        try:
+            for value in (minimum - 1, maximum + 1):
+                sql = f"EXECUTE narrowed_integer({value})"
+                tags = []
+                rows, errors, _, _ = client.query(sql, command_tags=tags)
+                assert not rows and errors and not tags, (source, target, sql, rows, errors, tags)
+            for argument, expected in ((minimum, str(minimum)), (maximum, str(maximum)), ("NULL", None)):
+                sql = f"EXECUTE narrowed_integer({argument})"
+                rows, errors, description, _ = client.query(sql)
+                assert not errors and rows == [[expected]], (source, target, sql, rows, errors)
+                end = description.index(b"\0", 2)
+                assert struct.unpack_from("!I", description, end + 7)[0] == oid, (sql, description)
+        finally:
+            query("DEALLOCATE narrowed_integer")
+
     numeric_types = {
         "SMALLINT": 21,
         "INTEGER": 23,
