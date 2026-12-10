@@ -437,6 +437,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 文本函数的 NULL 输入、SUBSTRING 拼写及 STRPOS 边界 | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 对严格文本函数逐条检查 NULL，分别校验逗号和 FROM/FOR 截取语法，以及未找到和空搜索串的位置 |
 | POSITION 特殊语法与限定名 STRPOS | [基础文本用例](../../scripts/pg_resident_values.py) | 对同一个文本列，POSITION(needle IN text) 返回 0A000，普通与 pg_catalog 限定的 STRPOS 调用均返回第二个字符的位置。语法来源为 [PostgreSQL REL_17_4 gram.y](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/parser/gram.y#L14844) |
 | STRPOS 与 REPLACE 的 Unicode 查找和替换 | [基础文本用例](../../scripts/pg_resident_values.py) | STRPOS 按字符返回首次匹配位置，检查跨四字节字符的搜索；REPLACE 检查多次匹配全部替换、删除四字节字符、空搜索串和参数 NULL 传播 |
+| STRPOS 与 REPLACE 区分预组字符与组合序列 | [基础文本用例](../../scripts/pg_resident_values.py) | 同一输入含预组 é 与 e 加组合重音，分别断言查找位置和替换结果，另一种形式仍保留 |
 | REPLACE 的空源串和重叠匹配 | [基础文本用例](../../scripts/pg_resident_values.py) | 空源串在空和非空搜索串下都返回空串；重叠匹配从左至右只替换非重叠部分，替换产生的文本不再参与匹配 |
 | LEFT 与 RIGHT 的长度边界 | [基础文本用例](../../scripts/pg_resident_values.py) | 两个方向均检查零长度与空源串返回空串，正长度超限返回完整文本，负长度的绝对值达到或超过字符数时返回空串 |
 | LPAD 与 RPAD 的空源串和等长输入 | [基础文本用例](../../scripts/pg_resident_values.py) | 两个方向均检查空源串用默认空格或多字节填充串生成目标长度，等长时保留源串，零和负长度返回空串 |
