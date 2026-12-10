@@ -518,6 +518,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 排序、分页、集合运算、五种基础 JOIN 与 USING | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 每种形态逐条断言顺序、重复次数、匹配行或未匹配行；分页包含零、NULL、ALL 和越过末尾 |
 | ORDER BY 的输出别名、列序号、隐藏键及表达式 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 比较完整有序结果；输出名与来源列同名时验证排序绑定到输出表达式 |
 | 多列 ORDER BY 的混合方向与次键 NULL 位置 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 主键相同的行按次键重排，分别核对 ASC/DESC 和 DESC/ASC 以及次键 NULLS LAST/FIRST 的完整行序 |
+| OPERATOR(pg_catalog.…) | [基础关系用例](../../scripts/pg_resident_relations.py) | 在业务表上分别核对二元加法、一元负号与等值筛选 |
 | ORDER BY USING < 与 USING > | [基础关系用例](../../scripts/pg_resident_relations.py) | 用含 NULL 的三行分别核对内置排序运算符的方向与显式 NULL 位置 |
 | ORDER BY 的默认及显式 NULL 位置 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 两个非空值加一个 NULL，分别核对升降序默认位置与 ASC/DESC 搭配 NULLS FIRST/LAST 的完整行序 |
 | C 排序规则下的文本顺序 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 默认 C locale 夹具中检查 ASCII 大小写和 Unicode 文本的排序 |

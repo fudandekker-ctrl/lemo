@@ -111,6 +111,21 @@ def check_basic_relations(query):
             "SELECT amount FROM orders WHERE user_id<3 ORDER BY amount USING > NULLS LAST",
             [["2"], ["1"], [None]],
         ),
+        (
+            "qualified_binary_operator",
+            "SELECT user_id OPERATOR(pg_catalog.+) 2 FROM orders WHERE user_id=1",
+            [["3"]],
+        ),
+        (
+            "qualified_prefix_operator",
+            "SELECT OPERATOR(pg_catalog.-) user_id FROM orders WHERE user_id=1",
+            [["-1"]],
+        ),
+        (
+            "qualified_comparison_operator",
+            "SELECT user_id FROM orders WHERE user_id OPERATOR(pg_catalog.=) 1",
+            [["1"]],
+        ),
         ("sort_by_ordinal", "SELECT user_id,amount FROM orders WHERE user_id<3 ORDER BY 2 DESC NULLS LAST", [["2", "2"], ["1", "1"], ["0", None]]),
         ("sort_by_hidden_key", "SELECT amount FROM orders WHERE user_id<3 ORDER BY user_id DESC", [["2"], ["1"], [None]]),
         ("sort_by_output_name", "SELECT 2-user_id AS user_id,amount FROM orders WHERE user_id<3 ORDER BY user_id", [["0", "2"], ["1", "1"], ["2", None]]),
