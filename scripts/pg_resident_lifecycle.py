@@ -580,18 +580,21 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         assert query('SHOW transaction_deferrable') == initial_deferrable, mode
     empty_registry()
     initial_read_only = query('SHOW transaction_read_only')
-    for begin, finish in (
-        ('START TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY', 'END WORK'),
-        ('START TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY', 'ABORT WORK'),
-        ('BEGIN WORK READ ONLY', 'COMMIT WORK'),
-        ('BEGIN WORK READ ONLY', 'ROLLBACK WORK'),
-        ('BEGIN TRANSACTION READ ONLY', 'COMMIT TRANSACTION'),
-        ('BEGIN TRANSACTION READ ONLY', 'ROLLBACK TRANSACTION'),
+    for begin, finish, expected_tag in (
+        ('START TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY', 'END WORK', 'COMMIT'),
+        ('START TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY', 'ABORT WORK', 'ROLLBACK'),
+        ('BEGIN WORK READ ONLY', 'COMMIT WORK', 'COMMIT'),
+        ('BEGIN WORK READ ONLY', 'ROLLBACK WORK', 'ROLLBACK'),
+        ('BEGIN TRANSACTION READ ONLY', 'COMMIT TRANSACTION', 'COMMIT'),
+        ('BEGIN TRANSACTION READ ONLY', 'ROLLBACK TRANSACTION', 'ROLLBACK'),
     ):
         query(begin)
         assert query('SHOW transaction_read_only') == [['on']], begin
         assert query(count_orders) == [['1000']], (begin, finish)
-        query(finish)
+        tags = []
+        rows, errors, description, _ = client.query(finish, command_tags=tags)
+        assert not rows and not errors and description is None, (finish, rows, errors, description)
+        assert tags == [expected_tag], (finish, tags)
         assert query('SHOW transaction_read_only') == initial_read_only, finish
         failed('SAVEPOINT ended_transaction', '25P01')
         assert query(count_orders) == [['1000']], finish
