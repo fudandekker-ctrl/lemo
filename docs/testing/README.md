@@ -558,6 +558,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 多列 ORDER BY 的混合方向与次键 NULL 位置 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 主键相同的行按次键重排，分别核对 ASC/DESC 和 DESC/ASC 以及次键 NULLS LAST/FIRST 的完整行序 |
 | OPERATOR(pg_catalog.…) | [基础关系用例](../../scripts/pg_resident_relations.py) | 在业务表上分别核对二元加法、一元负号与等值筛选 |
 | ORDER BY USING < 与 USING > | [基础关系用例](../../scripts/pg_resident_relations.py) | 用含 NULL 的三行分别核对内置排序运算符的方向与显式 NULL 位置 |
+| ORDER BY USING 的限定运算符与默认 NULL 位置 | [基础关系用例](../../scripts/pg_resident_relations.py) | 通过 OPERATOR(pg_catalog.<) 和 OPERATOR(pg_catalog.>) 分别断言升序、降序及各自默认的 NULL 位置 |
 | ORDER BY 的 14 种公开标量键 | [值语义专项](../../scripts/pg_resident_values.py) | 每种类型用两个不同非空值和两个 NULL，逐行核对 ASC 与 DESC 方向及默认 NULL 位置 |
 | ORDER BY 的默认及显式 NULL 位置 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 两个非空值加一个 NULL，分别核对升降序默认位置与 ASC/DESC 搭配 NULLS FIRST/LAST 的完整行序 |
 | 业务列显式 COLLATE 的准入边界 | [前端边界专项](../../scripts/test_pg_resident.py) | 投影表达式和 ORDER BY 键上的显式 COLLATE "C" 分别返回 0A000，随后同一连接可按默认 C 排序规则查询原列 |

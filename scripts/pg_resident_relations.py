@@ -112,6 +112,16 @@ def check_basic_relations(query):
             [["2"], ["1"], [None]],
         ),
         (
+            "sort_using_qualified_less_than",
+            "SELECT amount FROM orders WHERE user_id<3 ORDER BY amount USING OPERATOR(pg_catalog.<)",
+            [["1"], ["2"], [None]],
+        ),
+        (
+            "sort_using_qualified_greater_than",
+            "SELECT amount FROM orders WHERE user_id<3 ORDER BY amount USING OPERATOR(pg_catalog.>)",
+            [[None], ["2"], ["1"]],
+        ),
+        (
             "qualified_binary_operator",
             "SELECT user_id OPERATOR(pg_catalog.+) 2 FROM orders WHERE user_id=1",
             [["3"]],
