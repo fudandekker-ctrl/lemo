@@ -566,7 +566,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | C 排序规则下的文本顺序 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 默认 C locale 夹具中检查 ASCII 大小写和 Unicode 文本的排序 |
 | 客户端结果列名 | [原生查询专项](../../scripts/pg_native_query_core.py) | 逐列解析 PG RowDescription；核对大小写、内嵌引号、Unicode 和重复列名的位置及各自的值 |
 | 无表来源的九种集合运算写法 | [基础查询用例](../../scripts/pg_resident_values.py) | UNION、INTERSECT、EXCEPT 的默认、显式 DISTINCT 和 ALL 形式分别对照两侧常量相等和不等时的有序结果，检查去重、保留重复和零行 |
-| 集合运算的 14 种公开标量输入 | [值语义专项](../../scripts/pg_resident_values.py) | 左侧的同值和 NULL 各两行，右侧各一行；逐类型核对 UNION、INTERSECT、EXCEPT 及各自 ALL 形式的行袋 |
+| 集合运算的 14 种公开标量输入 | [值语义专项](../../scripts/pg_resident_values.py) | 左侧的同值和 NULL 各两行，右侧各一行；逐类型核对 UNION、INTERSECT、EXCEPT 的默认、显式 DISTINCT 和 ALL 形式的行袋 |
 | 集合运算的 NULL 与重复行 | [`check_basic_set_nulls`](../../scripts/pg_resident_relations.py) | UNION、INTERSECT、EXCEPT 分别检查省略修饰词、显式 DISTINCT 和 ALL，共用固定输入核对 NULL 匹配及输出重复次数；NULL 匹配场景参考 [Spark 4.0.1 except.sql](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/test/resources/sql-tests/inputs/except.sql) |
 | 集合运算的空分支 | [`check_basic_set_nulls`](../../scripts/pg_resident_relations.py) | UNION、INTERSECT、EXCEPT 及各自显式的 DISTINCT 和 ALL 形态独立检查左空、右空、两侧都空；断言 NULL 和重复次数 |
 | 多列集合运算 | [`check_basic_set_nulls`](../../scripts/pg_resident_relations.py) | UNION、INTERSECT、EXCEPT 及各自显式的 DISTINCT 和 ALL 形式检查整行匹配、含 NULL 的行及重复次数；同一行在左右侧分别出现三次和两次 |
@@ -576,7 +576,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 集合运算按结果列序号排序 | [基础关系用例](../../scripts/pg_resident_relations.py) | UNION、INTERSECT、EXCEPT 的默认、显式 DISTINCT 和 ALL 形式均检查 ORDER BY 1 DESC NULLS LAST，核对重复值和 NULL 的完整顺序 |
 | 九种集合运算写法的 ORDER BY 绑定边界 | [公开类型专项](../../scripts/pg_native_query_types.py) | 末尾排序引用第二分支别名、越界序号或新表达式，分别返回 42703、42P10、0A000，且无结果行、列描述或完成标签 |
 | 九种集合运算写法的命令完成计数 | [公开类型专项](../../scripts/pg_native_query_types.py) | 核对 PostgreSQL 返回的 SELECT 行数与结果一致，包含零行；列数或类型绑定出错时不发送命令完成标签 |
-| 集合运算的列数和类型绑定错误 | [`check_basic_set_result_types`](../../scripts/pg_native_query_types.py) | 六种形式分别检查分支列数不一致返回 42601、BIGINT 与 BOOLEAN 不兼容返回 42804；核对无行、无列描述及同一连接恢复读取 |
+| 集合运算的列数和类型绑定错误 | [`check_basic_set_result_types`](../../scripts/pg_native_query_types.py) | 九种写法分别检查分支列数不一致返回 42601、BIGINT 与 BOOLEAN 不兼容返回 42804；核对无行、无列描述及同一连接恢复读取 |
 | NATURAL JOIN、FULL JOIN USING、USING 别名、NULL 安全连接键 | [`check_basic_relations`](../../scripts/pg_resident_relations.py)与[连接专项](../../scripts/test_pg_resident.py) | 检查合并列顺序、保留侧键、空匹配补 NULL 及 NULL 键匹配 |
 | NATURAL LEFT、RIGHT、FULL OUTER JOIN | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 三种外连接独立检查各自保留的行、未匹配侧的 NULL 和星号展开后的合并键位置 |
 | 没有同名列的 NATURAL LEFT、RIGHT、FULL JOIN | [基础关系用例](../../scripts/pg_resident_relations.py) | 两侧有行时检查笛卡尔结果，单侧为空时检查保留侧与补 NULL，两侧为空时均返回零行 |

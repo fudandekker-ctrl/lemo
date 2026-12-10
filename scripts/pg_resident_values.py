@@ -254,10 +254,13 @@ def check_typed_null_expressions(query):
         distinct_pair = Counter({(None,): 1, (non_null,): 1})
         for operation, expected in (
             ("UNION", distinct_pair),
+            ("UNION DISTINCT", distinct_pair),
             ("UNION ALL", Counter({(None,): 3, (non_null,): 3})),
             ("INTERSECT", distinct_pair),
+            ("INTERSECT DISTINCT", distinct_pair),
             ("INTERSECT ALL", distinct_pair),
             ("EXCEPT", Counter()),
+            ("EXCEPT DISTINCT", Counter()),
             ("EXCEPT ALL", distinct_pair),
         ):
             set_sql = f"SELECT a FROM {source} {operation} SELECT a FROM {source} WHERE user_id IN (1,2)"
