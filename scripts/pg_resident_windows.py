@@ -238,6 +238,24 @@ def check_basic_window_aggregates(query):
         assert values == expected, (sql, actual, expected)
 
 
+    source = "(VALUES (1,NULL::DOUBLE PRECISION),(2,1),(3,3),(4,NULL)) AS v(id,x)"
+    frame = "ORDER BY id ROWS UNBOUNDED PRECEDING"
+    for expression, expected in (
+        ("VAR_POP(x)", [None, 0, 1, 1]),
+        ("VAR_SAMP(x)", [None, None, 2, 2]),
+        ("STDDEV_POP(x)", [None, 0, 1, 1]),
+        ("STDDEV_SAMP(x)", [None, None, 2 ** 0.5, 2 ** 0.5]),
+    ):
+        sql = f"SELECT {expression} OVER ({frame}) FROM {source} ORDER BY id"
+        actual = query(sql)
+        assert len(actual) == len(expected) and all(len(row) == 1 for row in actual), (sql, actual)
+        for (value,), wanted in zip(actual, expected):
+            if wanted is None:
+                assert value is None, (sql, actual, expected)
+            else:
+                assert value is not None and isclose(float(value), wanted, rel_tol=1e-12), (sql, actual, expected)
+
+
 def check_basic_window_frames(query, failed):
     source = "(VALUES (1,10),(2,10),(3,12),(4,15)) AS v(id,k)"
     for invalid_frame in (
