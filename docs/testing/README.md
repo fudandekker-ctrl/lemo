@@ -359,6 +359,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 聚合 FILTER 的三值谓词 | [`check_basic_aggregate_modifiers`](../../scripts/pg_resident_values.py) | 真、假和 NULL 行分别带不同数值，检查 FILTER 只接受真条件、COUNT(*) 与 COUNT(expr) 的差别，以及恒 NULL 谓词的结果 |
 | 统计聚合与布尔聚合的 DISTINCT / FILTER | [`check_statistical_aggregate_modifiers`](../../scripts/pg_resident_values.py) | 每个修饰符单独对照固定 DuckDB；输入含重复元组及两侧分别为 NULL 的参数 |
 | 十种统计聚合签名的显式 ALL | [基础聚合用例](../../scripts/pg_resident_values.py) | 标准差、方差、协方差、相关和回归逐项对照固定 DuckDB 中的默认写法，输入含重复值及单侧为 NULL 的参数对 |
+| 双参数回归聚合按整对去重 | [基础聚合用例](../../scripts/pg_resident_values.py) | 两个坐标分别重复且有一对完全重复，COUNT 和两个均值分别断言 ALL 与 DISTINCT 的固定结果；任意一侧为 NULL 的输入不参与计算 |
 | STDDEV、VARIANCE 别名的聚合修饰词 | [`check_statistical_aggregate_modifiers`](../../scripts/pg_resident_values.py) | 两个别名分别检查 ALL、DISTINCT、FILTER 和 DISTINCT 与 FILTER 同用，结果对照固定 DuckDB 的 STDDEV_SAMP 与 VAR_SAMP |
 | BOOL_AND、BOOL_OR、EVERY 的 ALL、DISTINCT 与 FILTER | [值语义专项](../../scripts/pg_resident_values.py) | 三种写法独立检查混合真假值、重复值和 NULL；FILTER 排除假值后均返回 true，过滤全部行时返回 NULL |
 | COUNT 与 COUNT DISTINCT 的 2–100 参数签名 | [多参数 COUNT 专项](../../scripts/pg_native_query_counts.py) | 现有 2、3、100 参数断言与 4–99 参数逐个计数；中间 DISTINCT 签名同时检验重复元组去重和 NULL 排除，101 参数校验拒绝 |

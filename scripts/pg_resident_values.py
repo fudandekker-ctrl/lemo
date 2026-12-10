@@ -889,6 +889,10 @@ def check_basic_statistical_sample_sizes(query):
     one_pair = "(VALUES (2::DOUBLE PRECISION,5::DOUBLE PRECISION),(NULL,7),(3,NULL)) AS v(y,x)"
     no_pairs = "(VALUES (NULL::DOUBLE PRECISION,7::DOUBLE PRECISION),(3,NULL),(NULL,NULL)) AS v(y,x)"
     two_pairs = "(VALUES (2::DOUBLE PRECISION,5::DOUBLE PRECISION),(4,9),(NULL,7),(3,NULL)) AS v(y,x)"
+    duplicate_pairs = (
+        "(VALUES (3::DOUBLE PRECISION,3::DOUBLE PRECISION),(3,3),"
+        "(3,9),(9,3),(NULL,12),(12,NULL)) AS v(y,x)"
+    )
     for source, cases in (
         (one_value, (
             ("STDDEV_SAMP(x)", None), ("STDDEV_POP(x)", "0"),
@@ -906,6 +910,11 @@ def check_basic_statistical_sample_sizes(query):
         (two_pairs, (
             ("COVAR_SAMP(y,x)", "4"), ("COVAR_POP(y,x)", "2"), ("CORR(y,x)", "1"),
             ("REGR_AVGX(y,x)", "7"), ("REGR_AVGY(y,x)", "3"), ("REGR_COUNT(y,x)", "2"),
+        )),
+        (duplicate_pairs, (
+            ("REGR_COUNT(ALL y,x)", "4"), ("REGR_COUNT(DISTINCT y,x)", "3"),
+            ("REGR_AVGX(ALL y,x)", "4.5"), ("REGR_AVGX(DISTINCT y,x)", "5"),
+            ("REGR_AVGY(ALL y,x)", "4.5"), ("REGR_AVGY(DISTINCT y,x)", "5"),
         )),
     ):
         for expression, expected in cases:
