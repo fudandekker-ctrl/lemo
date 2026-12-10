@@ -488,21 +488,30 @@ def check_array_membership_rejections(client, query):
 
 def check_typed_membership(query):
     for low, high, candidate in (
+        *((f"1::{kind}", f"2::{kind}", f"1::{kind}") for kind in NUMERIC_INPUT_TYPES),
         ("1::SMALLINT", "2::SMALLINT", "1::BIGINT"),
         ("1::INTEGER", "2::INTEGER", "1.00::NUMERIC(12,2)"),
         ("TRUE", "FALSE", "TRUE"),
         ("'你好'::TEXT", "'世界'::TEXT", "'你好'::TEXT"),
         ("DATE '2024-02-29'", "DATE '2024-03-01'", "DATE '2024-02-29'"),
+        ("TIME '12:00:00.000001'", "TIME '12:00:00.000002'", "TIME '12:00:00.000001'"),
+        ("TIMESTAMP '2024-02-29 12:00:00'", "TIMESTAMP '2024-03-01 12:00:00'",
+         "TIMESTAMP '2024-02-29 12:00:00'"),
+        ("TIMESTAMPTZ '2024-02-29 12:00:00+00'", "TIMESTAMPTZ '2024-02-29 12:00:01+00'",
+         "TIMESTAMPTZ '2024-02-29 13:00:00+01'"),
         ("UUID '00000000-0000-0000-0000-000000000001'",
          "UUID '00000000-0000-0000-0000-000000000002'", "UUID '00000000-0000-0000-0000-000000000001'"),
         (r"'\x00'::BYTEA", r"'\xff'::BYTEA", r"'\x00'::BYTEA"),
     ):
         value = f"CASE amount WHEN 1 THEN {low} WHEN 2 THEN {high} END"
-        for operator, match in (("IN", "t"), ("NOT IN", "f")):
-            sql = (f"SELECT ({value}) {operator} ({candidate},NULL) "
-                   "FROM orders WHERE user_id<3 ORDER BY user_id")
-            actual = query(sql)
-            assert actual == [[None], [match], [None]], (sql, actual)
+        for operator, match, miss in (("IN", "t", "f"), ("NOT IN", "f", "t")):
+            for list_tail, expected_miss in (("NULL", None), (candidate, miss)):
+                sql = (
+                    f"SELECT ({value}) {operator} ({candidate},{list_tail}) "
+                    "FROM orders WHERE user_id<3 ORDER BY user_id"
+                )
+                actual = query(sql)
+                assert actual == [[None], [match], [expected_miss]], (sql, actual)
 
 
 def check_typed_extrema(query, client):

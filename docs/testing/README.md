@@ -851,7 +851,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 单值和重复值 IN 列表、常量数组的 = ANY / <> ALL、参数化 IN | [值语义专项](../../scripts/pg_resident_values.py) | 单独检查空数组、NULL 元素与 NULL 左值；预备语句含参数列表另校验重绑 |
 | 一维数组字面量与 = SOME | [值语义专项](../../scripts/pg_resident_values.py) | 分别检查 SOME 别名、字面量中的 NULL 和重复元素、非默认下标起点与空数组，逐行核对普通值及 NULL 左值 |
 | 全 NULL 数组元素及数组谓词准入边界 | [值语义专项](../../scripts/pg_resident_values.py) | 全 NULL 的一维数组返回未知结果；NULL 数组、多维数组、> ANY 与 = ALL 返回 0A000，报错后合法一维查询可执行 |
-| 混合数值和非数值的 IN / NOT IN 列表 | [`check_typed_membership`](../../scripts/pg_resident_values.py) | 检查整数拓宽、整数与定点数匹配，以及 BOOLEAN、TEXT、DATE、UUID、BYTEA 的命中、未命中和 NULL 左值 |
+| 14 种公开标量及混合数值的 IN / NOT IN 列表 | [值语义专项](../../scripts/pg_resident_values.py) | 每种类型分别核对命中、未命中与 NULL 左值，比较列表含 NULL 或重复非空值的三值结果；另查整数拓宽、整数与定点匹配和不同时区偏移表示同一瞬间 |
 | 派生表、CTE 默认与显式物化形态、标量子查询、EXISTS、NOT EXISTS、IN、NOT IN、ANY、ALL、SOME | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 固定结果，包括标量空输入、相关键引用、量化空集及含 NULL 的结果 |
 | 量化子查询右侧混合普通值与 NULL | [基础查询用例](../../scripts/pg_resident_values.py) | 同一两行输入分别检查命中和未命中；IN、ANY、SOME 命中返回真，NOT IN 命中返回假，ALL 遇到明确的不等返回假，其余情况返回 NULL |
 | 量化子查询的 NULL 左值 | [基础查询用例](../../scripts/pg_resident_values.py) | 右侧有普通单行或 NULL 单行时，IN、NOT IN、ANY、SOME、ALL 均返回 NULL；空集时 IN、ANY、SOME 为假，NOT IN、ALL 为真 |
