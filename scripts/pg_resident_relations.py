@@ -197,6 +197,18 @@ def check_basic_relations(query):
                 ("LAST", [["1", "4"], ["1", "2"], [None, "3"], [None, "1"]]),
             )
         ),
+        *(
+            (
+                f"sort_{kind}_{direction.lower()}",
+                f"SELECT id FROM (VALUES {values}) v(id,x) ORDER BY x {direction}",
+                [[key] for key in expected],
+            )
+            for kind, values, ascending in (
+                ("boolean", "(1,TRUE),(2,NULL::BOOLEAN),(3,FALSE)", ("3", "1", "2")),
+                ("bytea", r"(1,'\x00ff'::BYTEA),(2,NULL),(3,'\x'),(4,'\x00')", ("3", "4", "1", "2")),
+            )
+            for direction, expected in (("ASC", ascending), ("DESC", tuple(reversed(ascending))))
+        ),
         ("sort_text_c", "SELECT x FROM (VALUES ('a'::TEXT),('Z'),('你好')) AS v(x) ORDER BY x", [["Z"], ["a"], ["你好"]]),
         ("limit", "SELECT user_id FROM orders ORDER BY user_id LIMIT 2", [["0"], ["1"]]),
         ("limit_zero", "SELECT user_id FROM orders ORDER BY user_id LIMIT 0", []),
