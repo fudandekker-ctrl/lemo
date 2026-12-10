@@ -1210,6 +1210,12 @@ def check_basic_non_numeric_aggregates(query, client):
         ("'\\x00'::BYTEA", "'\\x01'::BYTEA"),
         ("'00000000-0000-0000-0000-000000000001'::UUID", "'00000000-0000-0000-0000-000000000002'::UUID"),
     ):
+        for function in ("MIN", "MAX"):
+            sql = f"SELECT {function}(x) FROM (VALUES ({first}),({second})) AS v(x)"
+            tags = []
+            rows, errors, description, _ = client.query(sql, command_tags=tags)
+            assert [error["C"] for error in errors] == ["42883"], (sql, errors)
+            assert not rows and description is None and not tags, (sql, rows, description, tags)
         for expression, expected in (("COUNT(x)", "3"), ("COUNT(DISTINCT x)", "2")):
             sql = f"SELECT {expression} FROM (VALUES ({first}),({second}),({first}),(NULL)) AS v(x)"
             assert query(sql) == [[expected]], (sql, expected)
