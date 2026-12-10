@@ -204,14 +204,15 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
     }, value_row
     query('DROP TABLE created.additional_column_types')
 
-    for spelling, precision, scale in (
-        ('NUMERIC', 1, 0),
-        ('NUMERIC', 38, 38),
-        ('DECIMAL', 12, 2),
-        ('DEC', 12, 2),
+    for declaration, precision, scale in (
+        ('NUMERIC(1,0)', 1, 0),
+        ('NUMERIC(38,38)', 38, 38),
+        ('DECIMAL(12,2)', 12, 2),
+        ('DEC(12,2)', 12, 2),
+        ('NUMERIC(12)', 12, 0),
     ):
         qualified = 'created.decimal_column'
-        ddl = f'CREATE TABLE {qualified} (amount {spelling}({precision},{scale}))'
+        ddl = f'CREATE TABLE {qualified} (amount {declaration})'
         assert query(ddl) == [] and client.tags == ['CREATE TABLE'], (ddl, client.tags)
         _, decimal_head = table('decimal_column')[0]
         field = StaticTable.from_metadata(decimal_head).metadata.schema().find_field('amount')
@@ -275,6 +276,7 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
         ('extra_boolean', 'boolean', BooleanType(), 16),
         ('extra_date', 'date', DateType(), 1082),
         ('extra_decimal', 'numeric(12,2)', DecimalType(12, 2), 1700),
+        ('extra_decimal_default_scale', 'numeric(12)', DecimalType(12, 0), 1700),
         ('extra_decimal_alias', 'decimal(12,2)', DecimalType(12, 2), 1700),
         ('extra_dec_alias', 'dec(12,2)', DecimalType(12, 2), 1700),
         ('extra_decimal_min', 'numeric(1,0)', DecimalType(1, 0), 1700),

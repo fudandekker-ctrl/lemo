@@ -531,6 +531,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | CREATE TABLE 拒绝的 NUMERIC 声明 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 未指定精度、精度超过 38、标度超过精度及负标度分别返回 0A000；无结果或完成标签，PG 与 Iceberg 均无建表记录 |
 | ALTER TABLE ADD COLUMN 的 14 种类型及 NUMERIC 精度边界 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 每次添加一列后核对 Iceberg 字段类型与可空性、旧行的 NULL 值和 PG 类型 OID；NUMERIC(1,0)、NUMERIC(12,2) 和 NUMERIC(38,38) 分别核对精度与标度 |
 | ALTER TABLE ADD COLUMN 的 DECIMAL 与 DEC 类型别名 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 两种写法分别声明精度 12、标度 2，核对 Iceberg 可空字段、旧行的 NULL，以及 PG 查询返回的 NUMERIC OID 和 typmod |
+| 受管 DDL 的 NUMERIC 默认标度 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | CREATE TABLE 和 ALTER TABLE ADD COLUMN 分别声明 NUMERIC(12)，核对 Iceberg 字段与 PG 类型修饰符都保留精度 12、标度 0 |
 | ALTER TABLE ADD COLUMN 后写入五种非空值 | [表结构专项](../../scripts/metadata_schema_cases.py) | 新增 BOOLEAN、DATE、NUMERIC、INTEGER、TEXT 后写入三行，核对完成计数，由 PostgreSQL 查询和独立 Iceberg 读者分别逐列断言新值及六条旧行的 NULL；PG 返回描述另查列名、类型 OID 和 NUMERIC(38,6) 的精度与小数位 |
 | ALTER TABLE ADD COLUMN 的带引号小写列名 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 用双引号添加和查询 note，核对 Iceberg 字段名、PG 列名与 OID、旧行中的 NULL；同一列也可用未加引号的名字读取 |
 | ALTER TABLE ADD COLUMN 的未加引号大写列名 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 以 EXTRA_INTEGER 加列后用小写名读取，核对 Iceberg 字段名和 PG 列描述均为 extra_integer，旧行均为 NULL |
