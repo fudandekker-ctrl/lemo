@@ -558,14 +558,17 @@ def check_typed_extrema(query, client):
         between_sql = (
             f"SELECT a BETWEEN {low} AND {high}, b BETWEEN {low} AND {high}, "
             f"a BETWEEN ASYMMETRIC {high} AND {low}, "
-            f"a BETWEEN SYMMETRIC {high} AND {low} FROM {source} ORDER BY id"
+            f"a BETWEEN SYMMETRIC {high} AND {low}, "
+            f"a NOT BETWEEN {low} AND {high}, b NOT BETWEEN {low} AND {high}, "
+            f"a NOT BETWEEN ASYMMETRIC {high} AND {low}, "
+            f"a NOT BETWEEN SYMMETRIC {high} AND {low} FROM {source} ORDER BY id"
         )
         actual = query(between_sql)
         assert actual == [
-            ["t", "t", "f", "t"],
-            [None, "t", None, None],
-            ["t", None, "f", "t"],
-            [None, None, None, None],
+            ["t", "t", "f", "t", "f", "f", "t", "f"],
+            [None, "t", None, None, None, "f", None, None],
+            ["t", None, "f", "t", "f", None, "t", "f"],
+            [None, None, None, None, None, None, None, None],
         ], (between_sql, actual)
         for function, expected in (("GREATEST", high_value), ("LEAST", low_value)):
             sql = f"SELECT {function}(a),{function}(a,NULL,b),a FROM {source} ORDER BY id"
