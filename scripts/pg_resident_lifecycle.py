@@ -729,6 +729,20 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             assert pq.PQcmdStatus(result) == b'SELECT 1'
         finally:
             pq.PQclear(result)
+        owner_role = query('SELECT pg_catalog.quote_ident(current_user)')[0][0]
+        result = pq.PQexec(reader, f'SET ROLE {owner_role}'.encode())
+        try:
+            assert pq.PQresultStatus(result) == 7
+            assert pq.PQresultErrorField(result, ord('C')) == b'42501'
+            assert pq.PQcmdStatus(result) == b''
+        finally:
+            pq.PQclear(result)
+        result = pq.PQexec(reader, b'SELECT current_user, session_user')
+        try:
+            assert pq.PQresultStatus(result) == 2
+            assert pq.PQgetvalue(result, 0, 0) == pq.PQgetvalue(result, 0, 1) == b'lemo_reader'
+        finally:
+            pq.PQclear(result)
         query('REVOKE USAGE ON SCHEMA business FROM lemo_reader')
         try:
             assert query("SELECT has_table_privilege('lemo_reader','business.orders','SELECT')") == [['t']]
