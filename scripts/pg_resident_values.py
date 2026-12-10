@@ -1329,6 +1329,22 @@ def check_basic_non_numeric_aggregates(query, client):
         ["1"], ["2"], ["3"],
     ]
 
+    for inherited, base in (
+        ("w PARTITION BY x", "PARTITION BY x"),
+        ("w ORDER BY x DESC", "ORDER BY x"),
+        ("w", "ORDER BY x ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW"),
+    ):
+        sql = f"SELECT SUM(x) OVER ({inherited}) FROM {window_source} WINDOW w AS ({base})"
+        tags = []
+        rows, errors, description, _ = client.query(sql, command_tags=tags)
+        assert [error["C"] for error in errors] == ["42P20"], (sql, errors)
+        assert not rows and description is None and not tags, (sql, rows, description, tags)
+    framed_window = (
+        f"SELECT SUM(x) OVER w FROM {window_source} "
+        "WINDOW w AS (ORDER BY x ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) ORDER BY x"
+    )
+    assert query(framed_window) == [["1"], ["3"], ["6"]]
+
     for expression in ("ROW_NUMBER()", "LAG(x)", "FIRST_VALUE(x)"):
         sql = (
             f"SELECT {expression} FILTER (WHERE x>1) OVER (ORDER BY x) "

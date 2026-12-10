@@ -389,6 +389,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 窗口函数在 WHERE、GROUP BY、HAVING 与 JOIN ON 中的绑定边界 | [值语义专项](../../scripts/pg_resident_values.py) | 四个子句内各自调用 ROW_NUMBER 并断言 42P20，随后 SELECT 投影中调用同一函数得到顺序编号 |
 | 仅用于 ORDER BY 的窗口函数 | [值语义专项](../../scripts/pg_resident_values.py) | ROW_NUMBER 和累计 SUM 各自用于降序排序，核对结果顺序，且结果描述只包含 SELECT 指定的 INTEGER 列 |
 | 命名窗口的未定义引用与重复声明 | [值语义专项](../../scripts/pg_resident_values.py) | 引用未定义名称返回 42704，同名重复声明返回 42P20，随后正确定义 WINDOW 后得到顺序编号 |
+| 命名窗口的继承限制 | [值语义专项](../../scripts/pg_resident_values.py) | 重复指定 PARTITION BY、覆盖 ORDER BY 或复制已有帧的窗口均返回 42P20；用 OVER w 直接引用有帧窗口可返回累计结果 |
 | 普通聚合的参数内 ORDER BY | [值语义专项](../../scripts/pg_resident_values.py) | COUNT、SUM 和 MIN 在业务表上的参数内排序分别返回 0A000，无行、列描述或完成标签；随后同一连接可正常读取普通 SUM |
 | 窗口聚合的显式 ALL | [值语义专项](../../scripts/pg_resident_values.py) | COUNT、SUM、MIN、MAX、BOOL_AND、BOOL_OR 和 EVERY 逐条核对重复输入与 NULL，四行分别返回固定窗口结果 |
 | AVG、标准差和方差窗口的显式 ALL | [值语义专项](../../scripts/pg_resident_values.py) | AVG、样本及总体统计函数、STDDEV 和 VARIANCE 别名分别核对重复值按行参与计算、NULL 排除和四行固定结果 |
