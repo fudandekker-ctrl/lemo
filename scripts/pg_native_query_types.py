@@ -211,15 +211,18 @@ def check_basic_set_result_types(client):
 def run_types(*, client, db, file, literal, query):
     check_basic_bound_types(client, query)
     check_basic_set_result_types(client)
-    for expression in ("7::BIGINT", "'你好'::TEXT", "NULL::BIGINT", "NULL::TEXT"):
+    for expression, expected in (
+        ("7::BIGINT", "7"), ("'你好'::TEXT", "你好"), ("NULL::BIGINT", None), ("NULL::TEXT", None),
+    ):
         body = f"SELECT {expression} FROM business.items"
         sql = f"SELECT ({body} WHERE id<2)"
         tags = []
         rows, errors, _, _ = client.query(sql, command_tags=tags)
         assert not rows and [error["C"] for error in errors] == ["XX000"], (sql, rows, errors)
         assert "more than one row" in errors[0]["M"] and tags == [], (sql, errors, tags)
-        expected = None if expression.startswith("NULL") else "7" if expression == "7::BIGINT" else "你好"
         assert query(f"SELECT ({body} WHERE id=1)") == [[expected]]
+        distinct_sql = f"SELECT (SELECT DISTINCT {expression} FROM business.items WHERE id<2)"
+        assert query(distinct_sql) == [[expected]], distinct_sql
 
     for prefix, relation, order_key in (
         ("", "business.items", "id"),
