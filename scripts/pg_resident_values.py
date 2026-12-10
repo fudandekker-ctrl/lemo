@@ -1197,6 +1197,19 @@ def check_basic_select(query, root):
                 ("empty", "SELECT 7 WHERE FALSE", []),
             )
         ),
+        *(
+            (f"constant_derived_{name}_{case}", f"SELECT {projection} FROM ({body}){alias}", expected)
+            for name, projection, alias in (
+                ("anonymous", "n", ""),
+                ("table_alias", "v.n", " AS v"),
+                ("column_alias", "v.value", " AS v(value)"),
+            )
+            for case, body, expected in (
+                ("one", "SELECT 7 AS n", [["7"]]),
+                ("null", "SELECT NULL::INTEGER AS n", [[None]]),
+                ("empty", "SELECT 7 AS n WHERE FALSE", []),
+            )
+        ),
         ("values", "VALUES (1)", [["1"]]),
         ("projection", "SELECT user_id AS id FROM orders WHERE user_id=1", [["1"]]),
         ("empty_result", "SELECT user_id FROM orders WHERE user_id<0", []),
