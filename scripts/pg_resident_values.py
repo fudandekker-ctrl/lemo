@@ -1230,6 +1230,16 @@ def check_basic_non_numeric_aggregates(query, client):
                 assert not errors and rows == [[expected]], (sql, rows, errors)
                 field_end = description.index(b"\0", 2)
                 assert struct.unpack_from("!I", description, field_end + 7)[0] == 20, (sql, description)
+        frame_source = f"(VALUES (1,NULL),(2,{first}),(3,{second}),(4,NULL)) AS v(id,x)"
+        sql = (
+            "SELECT COUNT(x) OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING) "
+            f"FROM {frame_source} ORDER BY id"
+        )
+        rows, errors, description, _ = client.query(sql)
+        assert not errors and rows == [["0"], ["0"], ["1"], ["2"]], (sql, rows, errors)
+        field_end = description.index(b"\0", 2)
+        assert struct.unpack_from("!I", description, field_end + 7)[0] == 20, (sql, description)
+
     equivalent_instants = (
         "(VALUES (TIMESTAMPTZ '2024-02-29 23:00:00+00'),"
         "(TIMESTAMPTZ '2024-03-01 00:00:00+01'),"

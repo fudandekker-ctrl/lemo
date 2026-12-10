@@ -382,6 +382,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | BYTEA 的等值计数与去重 | [值语义专项](../../scripts/pg_resident_values.py) | 空字节串、单个零字节、两个零字节和共享前缀的其他值分别计数；重复值合并，NULL 不参与计数 |
 | UUID 的等值计数与去重 | [值语义专项](../../scripts/pg_resident_values.py) | 标准写法、大写带花括号和无连字符写法合并为同一 UUID，末位不同的值单独计数，NULL 不参与计数 |
 | TEXT、DATE、TIME、TIMESTAMP、TIMESTAMPTZ 的 COUNT 输入边界 | [值语义专项](../../scripts/pg_resident_values.py) | COUNT 与 COUNT DISTINCT 分别检查混合输入、仅 NULL 和零行；后两种均计零，所有结果的 PostgreSQL 类型均为 BIGINT |
+| 八种非数值类型的 COUNT 窗口 | [值语义专项](../../scripts/pg_resident_values.py) | BOOLEAN、BYTEA、UUID、TEXT、DATE、TIME、TIMESTAMP、TIMESTAMPTZ 分别检查空帧、全 NULL 帧及一条或两条有效输入，结果类型均为 BIGINT |
 | TEXT 空串与空格的计数和去重 | [值语义专项](../../scripts/pg_resident_values.py) | 空串、单个空格、多字节文本和带尾随空格的同一文本分别计数，重复文本合并，NULL 不计数 |
 | NUMERIC 的精确计数与去重 | [值语义专项](../../scripts/pg_resident_values.py) | 2⁵³ 与 2⁵³+1 保持为两个不同值；同值不同标度合并，NULL 不计数 |
 | REAL 与 DOUBLE PRECISION 的特殊值计数 | [值语义专项](../../scripts/pg_resident_values.py) | 两个浮点类型分别核对正负零去重、重复 NaN 去重、正负无穷分别计数以及 NULL 排除 |
