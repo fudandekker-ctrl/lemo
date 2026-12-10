@@ -238,6 +238,16 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         finally:
             query(f'RESET {parameter}')
         assert query(show) == initial, parameter
+    for setting_name in (
+        'lemo.session_last_query_id',
+        'lemo.session_last_write_operation',
+        'lemo.session_last_ddl_operation',
+    ):
+        show = f'SHOW {setting_name}'
+        observed = query(show)
+        failed(f"SET {setting_name}='manual_value'", '55P02')
+        assert query(show) == observed, setting_name
+
     write_operation_setting = 'lemo.query_write_operation_id'
     show_write_operation = f'SHOW {write_operation_setting}'
     initial_operation = query(show_write_operation)

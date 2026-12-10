@@ -829,6 +829,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 分区数、结果批次行数和字节数的 SET 边界 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 逐项检查允许的最小值和最大值，越界返回 22023 且保留原设置，RESET 恢复初始值 |
 | 写入操作 ID 的 SET 与 RESET | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 接受 32 位小写十六进制值；空串、长度错误、大写和非十六进制字符返回 22023 并保留旧值，RESET 恢复初始状态 |
 | SHOW lemo.session_last_write_operation | [内部表 PG 集成用例](../../scripts/test_pg_internal.py) | 初始为空，EXPLAIN 与只绑定和描述写入 Portal 后仍为空；写入后记录操作 ID，读取保留该值，下一次写入产生新 ID |
+| 会话最近操作 ID 的只读属性 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 最近查询、写入和 DDL 的操作 ID 均可 SHOW，直接 SET 返回 55P02 并保留原值 |
 | 写入回执查询 | [Iceberg PG 集成用例](../../scripts/test_pg_iceberg.py) | NULL 返回 NULL，格式错误返回 22023，未登记 ID 返回 unknown；已有断言检查 ready、committed 和不同角色的查询结果 |
 | `lemo_compile(text)` 与 `lemo_execution_stats()` | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 单条业务 SELECT 返回原生计划，NULL 返回 NULL；空输入、非业务 SELECT、多语句和非 SELECT 返回 0A000，语法错误及未知列保留各自的 SQLSTATE；统计函数返回当前连接的 backend_pid |
 | 显式 ON TABLE 的重新授予与撤销 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 同一低权限连接在 GRANT SELECT ON TABLE 后恢复业务读取，执行 REVOKE SELECT ON TABLE 后再次返回 42501 |
