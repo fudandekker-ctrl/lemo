@@ -204,6 +204,23 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
     }, value_row
     query('DROP TABLE created.additional_column_types')
 
+    for precision, scale in ((1, 0), (38, 38)):
+        qualified = 'created.decimal_column'
+        ddl = f'CREATE TABLE {qualified} (amount NUMERIC({precision},{scale}))'
+        assert query(ddl) == [] and client.tags == ['CREATE TABLE'], (ddl, client.tags)
+        _, decimal_head = table('decimal_column')[0]
+        field = StaticTable.from_metadata(decimal_head).metadata.schema().find_field('amount')
+        assert field.field_type == DecimalType(precision, scale) and not field.required, field
+        rows, errors, description, _ = client.query(f'SELECT amount FROM {qualified}')
+        assert not rows and not errors and description, (ddl, rows, errors, description)
+        name_end = description.index(b'\0', 2)
+        assert struct.unpack_from('!H', description)[0] == 1, description
+        assert description[2:name_end] == b'amount', description
+        assert struct.unpack_from('!I', description, name_end + 7)[0] == 1700, description
+        expected_typmod = ((precision << 16) | scale) + 4
+        assert struct.unpack_from('!i', description, name_end + 13)[0] == expected_typmod, description
+        query(f'DROP TABLE {qualified}')
+
     query('SET search_path=created,pg_catalog')
     query('CREATE TABLE lifecycle (user_id bigint, amount numeric(38,6))')
     query('RESET search_path')
