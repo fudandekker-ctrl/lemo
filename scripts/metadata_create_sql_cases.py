@@ -236,14 +236,16 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
         ('extra_decimal', 'numeric(12,2)', DecimalType(12, 2), 1700),
         *additional_types,
     ):
-        query(f'ALTER TABLE created.lifecycle ADD COLUMN {column} {sql_type}')
+        column_sql = f'"{column}"' if column == 'note' else column
+        query(f'ALTER TABLE created.lifecycle ADD COLUMN {column_sql} {sql_type}')
         _, head = table('lifecycle')[0]
         field = StaticTable.from_metadata(head).metadata.schema().find_field(column)
         assert field.field_type == field_type and not field.required, field
-        sql = f'SELECT {column} FROM created.lifecycle'
+        sql = f'SELECT {column_sql} FROM created.lifecycle'
         result, errors, description, _ = client.query(sql)
         assert not errors and result == [[None], [None], [None]], (sql, result, errors)
         name_end = description.index(b'\0', 2)
+        assert description[2:name_end].decode() == column, (sql, description)
         assert struct.unpack_from('!I', description, name_end + 7)[0] == oid, (sql, description)
         if oid == 1700:
             assert struct.unpack_from('!i', description, name_end + 13)[0] == (12 << 16) + 6, description
