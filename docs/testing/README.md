@@ -646,6 +646,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | OFFSET 的单数 ROW 与 FETCH NEXT 的子句顺序 | [基础关系用例](../../scripts/pg_resident_relations.py) | 单独 OFFSET 1 ROW 跳过首行；FETCH 写在 OFFSET 前仍先跳过再截取；FETCH 行数超过可用行数时返回全部可用行 |
 | 重名 PREPARE、DEALLOCATE ALL | [`check_basic_prepared_statement`](../../scripts/pg_resident_values.py) | 重名定义返回 42P05，原语句仍可执行；批量释放后两个语句均返回 26000，空会话重复释放成功 |
 | PREPARE、EXECUTE 与 DEALLOCATE 的命令完成状态 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | PREPARE 与 DEALLOCATE 返回各自命令标签，EXECUTE 对有结果和空结果分别返回 SELECT 1 与 SELECT 0 |
+| DEALLOCATE PREPARE 的可选关键字 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 带 PREPARE 的释放写法返回 DEALLOCATE，随后 EXECUTE 与重复释放均返回 26000 |
 | 事务内 PREPARE 与事务结束后的 EXECUTE | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 提交和回滚各自检查事务内创建的预备语句仍能重绑参数读取业务表，释放后返回 26000 |
 | 事务内 DEALLOCATE | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 事务内释放已执行的预备语句，分别在提交和回滚后检查目录中仍无该语句，EXECUTE 返回 26000 |
 | SQL 预备语句的连接隔离 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 两连接可各自定义同名语句并返回不同结果，一侧 DEALLOCATE 后只在该侧返回 26000 |
