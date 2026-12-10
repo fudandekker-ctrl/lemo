@@ -145,6 +145,17 @@ def check_basic_set_result_types(client):
 def run_types(*, client, db, file, literal, query):
     check_basic_bound_types(client, query)
     check_basic_set_result_types(client)
+    for expression in (
+        "SELECT k FROM (VALUES (1)) AS v(k) WHERE k",
+        "SELECT k FROM (VALUES (1)) AS v(k) GROUP BY k HAVING k",
+        "SELECT COUNT(*) FILTER (WHERE k) FROM (VALUES (1)) AS v(k)",
+        "SELECT CASE WHEN k THEN 1 ELSE 0 END FROM (VALUES (1)) AS v(k)",
+    ):
+        tags = []
+        rows, errors, description, _ = client.query(expression, command_tags=tags)
+        assert [error["C"] for error in errors] == ["42804"], (expression, errors)
+        assert not rows and description is None and not tags, (expression, rows, description, tags)
+
     for join in ("INNER JOIN", "LEFT JOIN", "RIGHT JOIN", "FULL JOIN"):
         source = f"(VALUES (1)) AS a(k) {join} (VALUES (1)) AS b(k)"
         sql = f"SELECT a.k,b.k FROM {source} ON a.k"
