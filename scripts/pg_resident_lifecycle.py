@@ -575,6 +575,13 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         failed('CREATE SCHEMA schema_lifecycle_fixture', '42P06')
         query('CREATE SCHEMA IF NOT EXISTS schema_lifecycle_fixture')
         assert query(catalog_sql + "'schema_lifecycle_fixture'") == original_schema
+        query('CREATE SCHEMA renamed_schema_fixture')
+        target_schema = query(catalog_sql + "'renamed_schema_fixture'")
+        assert len(target_schema) == 1 and target_schema != original_schema, target_schema
+        failed('ALTER SCHEMA schema_lifecycle_fixture RENAME TO renamed_schema_fixture', '42P06')
+        assert query(catalog_sql + "'schema_lifecycle_fixture'") == original_schema
+        assert query(catalog_sql + "'renamed_schema_fixture'") == target_schema
+        query('DROP SCHEMA renamed_schema_fixture')
         query('ALTER SCHEMA schema_lifecycle_fixture RENAME TO renamed_schema_fixture')
         assert query(catalog_sql + "'schema_lifecycle_fixture'") == []
         assert query(catalog_sql + "'renamed_schema_fixture'") == original_schema
