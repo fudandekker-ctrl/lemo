@@ -551,6 +551,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 派生表、CTE 默认与显式物化形态、标量子查询、EXISTS、NOT EXISTS、IN、NOT IN、ANY、ALL、SOME | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 固定结果，包括标量空输入、相关键引用、量化空集及含 NULL 的结果 |
 | 空派生表的输出列描述 | [公开类型专项](../../scripts/pg_native_query_types.py) | 零行结果仍返回显式列别名和 INTEGER OID |
 | 空 CTE 的输出列描述 | [公开类型专项](../../scripts/pg_native_query_types.py) | 默认、MATERIALIZED 和 NOT MATERIALIZED 均返回零行，并保留列别名和 INTEGER OID |
+| 表和派生表别名的绑定错误 | [前端边界专项](../../scripts/test_pg_resident.py) | 旧派生列名返回 42703，重复列别名导致引用歧义并返回 42702，使用被表别名隐藏的原表名返回 42P01 |
 | 派生表省略别名或 AS | [基础关系用例](../../scripts/pg_resident_relations.py) | 不指定别名时可读取内层输出名；省略 AS 并只重命名第一列时，核对带引号的新列名和保留的第二列名 |
 | CTE 的两处引用 | [基础关系用例](../../scripts/pg_resident_relations.py) | 默认、MATERIALIZED 和 NOT MATERIALIZED 分别检查两处引用的完整结果和重复次数 |
 | CTE 中的 VALUES 与顶层 WITH … VALUES | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 核对 VALUES 型 CTE 的列别名、显式物化和显式内联；顶层 VALUES 通过标量引用读取 CTE |
