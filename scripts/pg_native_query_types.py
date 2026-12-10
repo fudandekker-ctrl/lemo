@@ -145,6 +145,16 @@ def check_basic_set_result_types(client):
 def run_types(*, client, db, file, literal, query):
     check_basic_bound_types(client, query)
     check_basic_set_result_types(client)
+    for narrow, wide, oid in (("SMALLINT", "INTEGER", 23), ("SMALLINT", "BIGINT", 20), ("INTEGER", "BIGINT", 20)):
+        source = f"(VALUES (1,1::{narrow},2::{wide}),(2,NULL::{narrow},NULL::{wide})) AS v(id,a,b)"
+        for function, expected in (("GREATEST", "2"), ("LEAST", "1")):
+            for arguments in ("a,b", "b,a"):
+                sql = f"SELECT {function}({arguments}) FROM {source} ORDER BY id"
+                rows, errors, description, _ = client.query(sql)
+                assert not errors and rows == [[expected], [None]], (sql, rows, errors)
+                end = description.index(b"\0", 2)
+                assert struct.unpack_from("!I", description, end + 7)[0] == oid, (sql, description)
+
     for expression in (
         "SELECT k FROM (VALUES (1)) AS v(k) WHERE k",
         "SELECT k FROM (VALUES (1)) AS v(k) GROUP BY k HAVING k",
