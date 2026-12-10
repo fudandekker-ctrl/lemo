@@ -552,7 +552,7 @@ def check_basic_text_functions(query, failed):
         assert actual == [[expected]], (sql, actual, expected)
 
 
-def check_basic_concat_arities(query):
+def check_basic_concat_arities(query, failed):
     # Include an empty but non-NULL value between surviving arguments.
     inputs = ("label", "NULL::TEXT", "''::TEXT")
     fixture_values = ("你好", None, "")
@@ -575,6 +575,17 @@ def check_basic_concat_arities(query):
         sql = "SELECT " + ", ".join(projection) + source
         actual = query(sql)
         assert actual == [expected], (sql, actual, expected)
+
+    for function, args in (
+        ("CONCAT", ["label"] * 101),
+        ("CONCAT_WS", ["'-'"] + ["label"] * 100),
+    ):
+        failed(f"SELECT {function}({','.join(args)}){source}", "54023")
+    for expression in (
+        "CONCAT(VARIADIC ARRAY[label,'x'])",
+        "CONCAT_WS('-',VARIADIC ARRAY[label,'x'])",
+    ):
+        failed(f"SELECT {expression}{source}", "0A000")
 
     sql = "SELECT CONCAT(label,label),CONCAT_WS('-',label,label) FROM business.items WHERE id=0"
     actual = query(sql)
@@ -1438,7 +1449,7 @@ def run_values(*, client, db, failed, literal, native_baseline, native_oracle, p
     check_typed_membership(query)
     check_typed_extrema(query)
     check_basic_text_functions(query, failed)
-    check_basic_concat_arities(query)
+    check_basic_concat_arities(query, failed)
     check_basic_concat_scalar_types(native_oracle)
     check_basic_numeric_functions(native_oracle)
     check_basic_numeric_overloads(query)
