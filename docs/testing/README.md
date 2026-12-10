@@ -508,6 +508,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | PREPARE、EXECUTE 与 DEALLOCATE 的命令完成状态 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | PREPARE 与 DEALLOCATE 返回各自命令标签，EXECUTE 对有结果和空结果分别返回 SELECT 1 与 SELECT 0 |
 | SQL 预备语句的连接隔离 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 两连接可各自定义同名语句并返回不同结果，一侧 DEALLOCATE 后只在该侧返回 26000 |
 | DISCARD PLANS 与 DISCARD ALL | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | DISCARD PLANS 后原预备语句仍可执行且保留会话分区数；DISCARD ALL 清除预备语句并恢复分区数，连接仍可直接查询业务表 |
+| SHOW ALL 的公开设置 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 从三列结果按名称读取分区数和结果批次行数，核对会话设置以及 RESET ALL 恢复的初始值 |
 | RESET ALL | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 同时恢复分区数和结果批次行数，原预备语句仍可执行并返回预期结果 |
 | SMALLINT、INTEGER、BIGINT、BOOLEAN、TEXT、NUMERIC、REAL、DOUBLE PRECISION、BYTEA、UUID、DATE、TIME、TIMESTAMP、TIMESTAMPTZ 参数 | [`check_basic_bound_types`](../../scripts/pg_native_query_types.py) | 每种类型独立使用 SQL PREPARE / EXECUTE，检查普通值、NULL、结果 OID；定点投影另查 typmod，带时区的结果比较同一瞬间 |
 | 排序、分页、集合运算、五种基础 JOIN 与 USING | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 每种形态逐条断言顺序、重复次数、匹配行或未匹配行；分页包含零、NULL、ALL 和越过末尾 |
