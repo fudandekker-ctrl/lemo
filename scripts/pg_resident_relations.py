@@ -97,6 +97,16 @@ def check_basic_relations(query):
 
     cases = [
         (
+            "values_default_columns",
+            "SELECT v.column1,v.column2 FROM (VALUES (2,'b'),(1,NULL::TEXT)) AS v ORDER BY v.column1",
+            [["1", None], ["2", "b"]],
+        ),
+        (
+            "values_partial_column_alias",
+            "SELECT v.k,v.column2 FROM (VALUES (2,'b'),(1,NULL::TEXT)) AS v(k) ORDER BY v.k",
+            [["1", None], ["2", "b"]],
+        ),
+        (
             "where_distinct_from",
             "SELECT id FROM (VALUES (1,1,1),(2,1,2),(3,NULL,1),(4,1,NULL),(5,NULL,NULL)) v(id,a,b) "
             "WHERE a IS DISTINCT FROM b ORDER BY id",
