@@ -180,6 +180,12 @@ def check_basic_typed_comparisons(query):
         ("active", "TRUE", "business.items WHERE id<3 ORDER BY id", [None, -1, 0]),
         ("label", "'你好!'", "business.items WHERE id<3 ORDER BY id", [None, -1, -1]),
         (
+            "CASE amount WHEN 1 THEN ''::TEXT WHEN 2 THEN '你好' WHEN 3 THEN '你好!' END",
+            "'你好'",
+            "orders WHERE user_id<4 ORDER BY user_id",
+            [None, -1, 0, 1],
+        ),
+        (
             "CASE amount WHEN 1 THEN DATE '2024-02-28' WHEN 2 THEN DATE '2024-02-29' "
             "WHEN 3 THEN DATE '2024-03-01' END",
             "DATE '2024-02-29'",

@@ -659,6 +659,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | IS [NOT] TRUE、IS [NOT] FALSE、IS [NOT] UNKNOWN | [`check_basic_boolean_logic`](../../scripts/pg_resident_values.py)与 [`boolean-tests` 专项](../../scripts/test_pg_resident.py) | 六种谓词各自在 TRUE、FALSE、NULL 输入上的结果均为确定的布尔值；专项另查类型与绑定参数 |
 | 六种数值类型、BOOLEAN、文本、DATE、TIME、TIMESTAMP、TIMESTAMPTZ、UUID、BYTEA 的比较 | [`check_basic_typed_comparisons`](../../scripts/pg_resident_values.py) | 36 种有序数值类型对检查小于、等于、大于与 NULL；其他类型包含不同时区偏移表示同一瞬间、微秒及二进制前缀排序 |
 | DATE 在闰日前后的八种比较 | [基础值用例](../../scripts/pg_resident_values.py) | 对 2 月 29 日分别比较 NULL、前一天、当天和后一天，断言六种普通比较与两种 NULL 安全比较的结果 |
+| TEXT 的空串与前缀比较 | [基础值用例](../../scripts/pg_resident_values.py) | 八种比较逐行核对 NULL、空串、相同 Unicode 文本和带后缀的文本 |
 | TIME、TIMESTAMP、TIMESTAMPTZ、UUID、BYTEA 的八种比较 | [基础值用例](../../scripts/pg_resident_values.py) | 每种类型逐行检查 NULL、小于、等于和大于；包括不同时区偏移表示同一瞬间、微秒差异及空字节串 |
 | REAL 与 DOUBLE PRECISION 的特殊值比较 | [`check_float_special_values`](../../scripts/pg_resident_values.py) | 按固定顺序核对正负无穷、正负零、NaN 与 NULL，并逐行检查 NaN 自等、NaN 大于正无穷和正负零相等 |
 | BIGINT 与 NUMERIC(38,6) 的精确比较 | [`check_exact_numeric_comparisons`](../../scripts/pg_resident_values.py) | 相邻大整数及仅小数末位不同的两个定点值分别检查小于、等号、NULL 安全不等和 DISTINCT 排序 |
