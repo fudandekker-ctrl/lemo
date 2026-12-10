@@ -137,6 +137,16 @@ def check_basic_window_values(query, failed):
         actual = query(sql)
         assert actual == [[value] for value in expected], (sql, actual, expected)
 
+    partition_frame = "PARTITION BY k ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING"
+    for expression, expected in (
+        ("FIRST_VALUE(x)", ["10", "20", "10", "20", "50"]),
+        ("LAST_VALUE(x)", [None, "40", None, "40", "50"]),
+        ("NTH_VALUE(x,2)", [None, "40", None, "40", None]),
+    ):
+        sql = f"SELECT {expression} OVER ({partition_frame}) FROM {source} ORDER BY id"
+        actual = query(sql)
+        assert actual == [[value] for value in expected], (sql, actual, expected)
+
     for window in (
         "w AS (ORDER BY user_id)",
         "base AS (ORDER BY user_id), w AS (base ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)",
