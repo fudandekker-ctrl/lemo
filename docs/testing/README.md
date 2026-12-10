@@ -378,6 +378,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 文本长度函数的空串与组合字符 | [基础文本用例](../../scripts/pg_resident_values.py) | 四种长度函数均检查空串为零，含组合重音及四字节字符的文本分别断言 5 个码点、13 字节和 104 位 |
 | ASCII、CHR 与四字节 Unicode 字符 | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 用汉字和补充平面字符核对码点与字符，另查空串、NULL 及字符数、字节数和位数 |
 | 文本函数的 NULL 输入、SUBSTRING 拼写及 STRPOS 边界 | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 对严格文本函数逐条检查 NULL，分别校验逗号和 FROM/FOR 截取语法，以及未找到和空搜索串的位置 |
+| POSITION 特殊语法与限定名 STRPOS | [基础文本用例](../../scripts/pg_resident_values.py) | 对同一个文本列，POSITION(needle IN text) 返回 0A000，普通与 pg_catalog 限定的 STRPOS 调用均返回第二个字符的位置。语法来源为 [PostgreSQL REL_17_4 gram.y](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/parser/gram.y#L14844) |
 | STRPOS 与 REPLACE 的 Unicode 查找和替换 | [基础文本用例](../../scripts/pg_resident_values.py) | STRPOS 按字符返回首次匹配位置，检查跨四字节字符的搜索；REPLACE 检查多次匹配全部替换、删除四字节字符、空搜索串和参数 NULL 传播 |
 | BTRIM、LTRIM、RTRIM 的 Unicode 字符集合 | [基础文本用例](../../scripts/pg_resident_values.py) | 三个双参数签名分别检查多字节字符按集合修剪、空集合保持原值、全匹配返回空串 |
 | SQL 特殊语法 TRIM 的准入边界 | [基础文本用例](../../scripts/pg_resident_values.py) | 业务列上的默认、定向和显式字符共九种 TRIM 写法返回 0A000；随后 BTRIM、LTRIM、RTRIM 函数调用仍核对文本结果 |

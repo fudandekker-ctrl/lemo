@@ -403,6 +403,7 @@ def check_basic_text_functions(query, failed):
         ("REPLACE(label,'好','')", "你"),
         ("REPLACE(label,'x','!')", "你好"),
         ("STRPOS(label,'好')", "2"),
+        ("pg_catalog.strpos(label,'好')", "2"),
         ("STRPOS('😀'||label||'好','好')", "3"),
         ("STRPOS(label||'😀'||label,'😀你')", "3"),
         ("STRPOS(label,NULL::TEXT)", None),
@@ -502,6 +503,7 @@ def check_basic_text_functions(query, failed):
     ]
     for expression in (
         "TRIM(' '||label||' ')",
+        "POSITION('好' IN label)",
         "TRIM(FROM ' '||label||' ')",
         "TRIM(BOTH FROM ' '||label||' ')",
         "TRIM(LEADING FROM ' '||label||' ')",
