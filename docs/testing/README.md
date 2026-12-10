@@ -771,7 +771,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 
 `TABLESAMPLE BERNOULLI` 的[扩展评估](../../scripts/test_pg_resident.py)检查映射关系的描述导出与拒绝路径。[采样接线合同](../reference/planning-kernel.md#samplev27-bernoulli-来源接线lp-bound-96运行未验)所述范围不能当作 SQL 采样结果覆盖。
 
-显式和隐式 `LATERAL generate_series` 的[扩展评估](../../scripts/test_pg_resident.py)在 `lateral_series_forms` 对照表函数与等价派生表导出的描述，覆盖 `CROSS JOIN`、`LEFT JOIN … ON` 及部分外层引用。相关参数包含除法的拒绝用例检查 `0A000`。逐行生成和左连接补 NULL 尚待核实。
+显式和隐式 `LATERAL generate_series` 的[扩展评估](../../scripts/test_pg_resident.py)在 `lateral_series_forms` 对照表函数与等价派生表导出的描述，覆盖 `CROSS JOIN`、`LEFT JOIN … ON` 及部分外层引用。同一专项的 `lateral_series` 直接执行 `CROSS JOIN LATERAL generate_series(1,a.id)`，断言返回 `0A000` 和零行；相关参数包含除法的描述请求也检查 `0A000`。逐行生成与左连接补 NULL 仍缺少成功执行用例。
 
 `ROWS FROM` 的[扩展评估](../../scripts/test_pg_resident.py)在 `rows_from_ordinal_forms` 检查不同长度的序列、`WITH ORDINALITY` 和部分关联形态能导出描述，逐项断言附加生成器数。PG 预备语句和 Portal 描述另检查通用与自定义计划在绑定普通值和 NULL 后的列描述一致。同一专项的 `rows_from_combined_ordinal` 直接提交带序号的双函数查询，断言返回 0A000 和零行。[原生执行入口](../../modules/query/native_planning/src/query/query.cpp)将带序号的多函数输入限制在分析模式。逐行配对、补 NULL 和序号目前只有描述层证据，执行准入见[能力矩阵](../development/capabilities.md)。
 
