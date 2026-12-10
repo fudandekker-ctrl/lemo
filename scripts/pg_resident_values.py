@@ -1240,6 +1240,16 @@ def check_basic_non_numeric_aggregates(query, client):
         field_end = description.index(b"\0", 2)
         assert struct.unpack_from("!I", description, field_end + 7)[0] == 20, (sql, description)
 
+    for projection in ("COUNT(DISTINCT x)", "SUM(DISTINCT x)", "BOOL_AND(DISTINCT x>0)"):
+        sql = f"SELECT {projection} OVER () FROM (VALUES (1),(1),(NULL::INTEGER)) AS v(x)"
+        tags = []
+        rows, errors, description, _ = client.query(sql, command_tags=tags)
+        assert [error["C"] for error in errors] == ["0A000"], (sql, errors)
+        assert not rows and description is None and not tags, (sql, rows, description, tags)
+    assert query("SELECT COUNT(x) OVER () FROM (VALUES (1),(1),(NULL::INTEGER)) AS v(x)") == [
+        ["2"], ["2"], ["2"],
+    ]
+
     equivalent_instants = (
         "(VALUES (TIMESTAMPTZ '2024-02-29 23:00:00+00'),"
         "(TIMESTAMPTZ '2024-03-01 00:00:00+01'),"
