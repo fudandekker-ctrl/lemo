@@ -443,6 +443,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | WINDOW 命名窗口与继承窗口 | [`check_basic_window_values`](../../scripts/pg_resident_windows.py) | 检查命名窗口的排序和滑动帧，从基础窗口继承排序或分区；WINDOW 定义和 OVER 子句分别覆盖继承后添加排序 |
 | ROWS、RANGE、GROUPS、四种 EXCLUDE 选项 | [`check_basic_window_frames`](../../scripts/pg_resident_windows.py) | 对固定的并列键逐行检查帧内计数，覆盖前置、后置和空帧 |
 | ROWS、RANGE、GROUPS 的 PRECEDING 单边帧 | [基础窗口用例](../../scripts/pg_resident_windows.py) | 逐行断言只写帧起点时默认止于 CURRENT ROW，覆盖三个模式的有界偏移及 GROUPS 的无界起点 |
+| ROWS、RANGE、GROUPS 的双无界帧 | [基础窗口用例](../../scripts/pg_resident_windows.py) | 有排序时三种模式逐行核对全分区计数；无排序时另外检查 ROWS 和 RANGE 两种显式帧 |
 | 默认窗口帧、单边界 ROWS / RANGE / GROUPS | [`check_basic_window_frames`](../../scripts/pg_resident_windows.py) | 检查无排序时的全分区、升降序的并列键累计及三种单边界写法的逐行计数 |
 | RANGE 与 GROUPS 前缀帧的四种 EXCLUDE | [基础窗口用例](../../scripts/pg_resident_windows.py) | 两种帧逐行核对不排除、排除当前行、排除整个并列组、仅排除其他并列行；首个并列组可产生空帧 |
 | 窗口帧的排序键和边界顺序要求 | [基础窗口用例](../../scripts/pg_resident_windows.py) | 无排序键的 GROUPS、零个或多个排序键的偏移 RANGE，以及 FOLLOWING 到 PRECEDING 的 ROWS 均返回 42P20；同一会话随后仍能执行合法帧 |

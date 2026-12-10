@@ -322,6 +322,10 @@ def check_basic_window_frames(query, failed):
     whole = "ORDER BY k ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING"
     cases = [
         ("", [4, 4, 4, 4]),
+        *(
+            (f"{prefix} BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING", [4, 4, 4, 4])
+            for prefix in ("ROWS", "RANGE", "ORDER BY k ROWS", "ORDER BY k RANGE", "ORDER BY k GROUPS")
+        ),
         ("ORDER BY k", [2, 2, 3, 4]),
         ("ORDER BY k DESC", [4, 4, 2, 1]),
         ("ORDER BY k RANGE UNBOUNDED PRECEDING", [2, 2, 3, 4]),
