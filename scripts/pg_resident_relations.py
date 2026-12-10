@@ -515,6 +515,18 @@ def check_basic_relations(query):
         ("subquery_not_in_null", "SELECT user_id FROM orders WHERE user_id<3 AND user_id NOT IN (SELECT amount FROM orders WHERE user_id=0)", []),
         ("subquery_any", "SELECT user_id FROM orders WHERE user_id<4 AND user_id>ANY (SELECT user_id FROM orders WHERE user_id IN (1,2)) ORDER BY user_id", [["2"], ["3"]]),
         ("subquery_all", "SELECT user_id FROM orders WHERE user_id<4 AND user_id>ALL (SELECT user_id FROM orders WHERE user_id IN (1,2))", [["3"]]),
+        *(
+            (
+                f"where_quantified_{quantifier.lower()}_{label}",
+                f"SELECT user_id FROM orders WHERE user_id=1 AND amount = {quantifier} "
+                f"(SELECT amount FROM orders WHERE {predicate})",
+                expected,
+            )
+            for quantifier, empty_rows in (("ANY", []), ("SOME", []), ("ALL", [["1"]]))
+            for label, predicate, expected in (
+                ("empty", "user_id<0", empty_rows), ("null_row", "user_id=0", []),
+            )
+        ),
         ("subquery_some", "SELECT user_id FROM orders WHERE user_id<4 AND user_id=SOME (SELECT user_id FROM orders WHERE user_id=2)", [["2"]]),
         ("subquery_any_null", "SELECT user_id=ANY (SELECT amount FROM orders WHERE user_id=0) FROM orders WHERE user_id=1", [[None]]),
         ("subquery_all_null", "SELECT user_id=ALL (SELECT amount FROM orders WHERE user_id=0) FROM orders WHERE user_id=1", [[None]]),
