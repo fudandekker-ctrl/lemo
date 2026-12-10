@@ -721,6 +721,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | FETCH FORWARD 超过剩余行数 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 对三行游标请求十行，返回实际三行和 FETCH 3；再次请求返回零行和 FETCH 0 |
 | FETCH 的省略行数、IN 与 FROM | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 显式声明 WITHOUT HOLD 的游标，分别用默认行数、FORWARD 省略行数和显式一行读取，断言依次返回三行，读完后返回空结果 |
 | FETCH 与 MOVE 的命令完成计数 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | FETCH 核对取到一行和读尽后的计数，MOVE 核对移动零行、一行和全部三行的计数及无数据返回 |
+| MOVE FORWARD 超过剩余行数 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 先读取首行，再请求移动十行，完成标签按剩余行数返回 MOVE 2；再次移动返回 MOVE 0，后续 FETCH 返回零行 |
 | MOVE FORWARD 与 MOVE FORWARD ALL | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 移动零行后仍能读取首行，移动一行后下一次读取返回第三行，移动全部行后再读返回空结果；MOVE 均不返回数据行 |
 | 游标提交关闭、SCROLL、WITH HOLD、FETCH BACKWARD | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 普通游标提交后返回 34000；显式滚动、跨提交保留和向后读取均返回 0A000，回滚后确认无活动查询 |
 | 部分读取后的 CLOSE、COMMIT、ROLLBACK | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 十行结果只取首行，分别关闭游标、提交或回滚，确认无活动查询、游标返回 34000 且同一会话可继续读表 |

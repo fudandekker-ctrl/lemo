@@ -810,6 +810,12 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     check_move('MOVE FORWARD 1 FROM moving_cursor', 1)
     assert query('FETCH NEXT FROM moving_cursor') == [['2']]
     assert query('FETCH NEXT FROM moving_cursor') == []
+    query(f'DECLARE bounded_move_cursor NO SCROLL {cursor_body}')
+    assert query('FETCH NEXT FROM bounded_move_cursor') == [['0']]
+    check_move('MOVE FORWARD 10 FROM bounded_move_cursor', 2)
+    check_move('MOVE FORWARD 10 FROM bounded_move_cursor', 0)
+    assert query('FETCH NEXT FROM bounded_move_cursor') == []
+    query('CLOSE bounded_move_cursor')
     query(f'DECLARE move_all_cursor NO SCROLL {cursor_body}')
     check_move('MOVE FORWARD ALL FROM move_all_cursor', 3)
     assert query('FETCH NEXT FROM move_all_cursor') == []
