@@ -966,22 +966,22 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     assert query(count_orders) == [['1000']]
     empty_registry()
     for statement in ('PREPARE TRANSACTION', 'COMMIT PREPARED', 'ROLLBACK PREPARED'):
-        preparing = statement == 'PREPARE TRANSACTION'
-        if preparing:
-            query('BEGIN READ ONLY')
-        try:
-            if preparing:
-                assert query(count_orders) == [['1000']]
-            sql = f"{statement} 'lemo_basic_twophase'"
-            tags = []
-            rows, errors, description, _ = client.query(sql, command_tags=tags)
-            assert [error['C'] for error in errors] == ['0A000'], (sql, errors)
-            assert not rows and description is None and not tags, (sql, rows, description, tags)
-        finally:
-            if preparing:
-                query('ROLLBACK')
-        assert query("SELECT count(*) FROM pg_catalog.pg_prepared_xacts WHERE gid='lemo_basic_twophase'") == [['0']]
-        assert query(count_orders) == [['1000']]
+        for in_transaction in (False, True):
+            if in_transaction:
+                query('BEGIN READ ONLY')
+            try:
+                if in_transaction:
+                    assert query(count_orders) == [['1000']]
+                sql = f"{statement} 'lemo_basic_twophase'"
+                tags = []
+                rows, errors, description, _ = client.query(sql, command_tags=tags)
+                assert [error['C'] for error in errors] == ['0A000'], (sql, errors)
+                assert not rows and description is None and not tags, (sql, rows, description, tags)
+            finally:
+                if in_transaction:
+                    query('ROLLBACK')
+            assert query("SELECT count(*) FROM pg_catalog.pg_prepared_xacts WHERE gid='lemo_basic_twophase'") == [['0']]
+            assert query(count_orders) == [['1000']]
     from test_pg_parameters import check_parameters
     parameter_path=check_parameters(client,query,failed,engine_stats,empty_registry,native=True)
     (root/'parameter-path.json').write_text(json.dumps(parameter_path,indent=2)+'\n')
