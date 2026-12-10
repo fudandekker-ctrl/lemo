@@ -1215,13 +1215,15 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         finally:
             query('ROLLBACK')
         failed('FETCH NEXT FROM rejected_cursor', '34000')
-    query('BEGIN READ ONLY')
-    query(f'DECLARE backward_cursor NO SCROLL {cursor_body}')
-    try:
-        failed('FETCH BACKWARD 1 FROM backward_cursor', '0A000')
-    finally:
-        query('ROLLBACK')
-    empty_registry()
+    for direction in ('FETCH BACKWARD 1', 'FETCH PRIOR', 'FETCH ABSOLUTE 1',
+                      'FETCH RELATIVE 1', 'MOVE BACKWARD 1'):
+        query('BEGIN READ ONLY')
+        try:
+            query(f'DECLARE backward_cursor NO SCROLL {cursor_body}')
+            failed(f'{direction} FROM backward_cursor', '0A000')
+        finally:
+            query('ROLLBACK')
+        empty_registry()
     for finish in ('CLOSE partial_cursor', 'COMMIT', 'ROLLBACK'):
         query('BEGIN READ ONLY')
         query('DECLARE partial_cursor NO SCROLL CURSOR FOR '
