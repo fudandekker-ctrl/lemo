@@ -788,10 +788,13 @@ def check_basic_set_nulls(query):
     right_pairs = "SELECT * FROM (VALUES (1,10),(1,10),(1,30),(2,NULL::INTEGER)) r(a,b)"
     for operation, expected in (
         ("UNION", [["1", "10"], ["1", "20"], ["1", "30"], ["2", None]]),
+        ("UNION DISTINCT", [["1", "10"], ["1", "20"], ["1", "30"], ["2", None]]),
         ("UNION ALL", [["1", "10"]] * 5 + [["1", "20"], ["1", "30"], ["2", None], ["2", None]]),
         ("INTERSECT", [["1", "10"], ["2", None]]),
+        ("INTERSECT DISTINCT", [["1", "10"], ["2", None]]),
         ("INTERSECT ALL", [["1", "10"], ["1", "10"], ["2", None]]),
         ("EXCEPT", [["1", "20"]]),
+        ("EXCEPT DISTINCT", [["1", "20"]]),
         ("EXCEPT ALL", [["1", "10"], ["1", "20"]]),
     ):
         sql = f"{left_pairs} {operation} {right_pairs} ORDER BY a,b NULLS LAST"
@@ -803,10 +806,13 @@ def check_basic_set_nulls(query):
     duplicates = [None, None, "1", "1", "2"]
     for operation, left_empty, right_empty in (
         ("UNION", distinct, distinct),
+        ("UNION DISTINCT", distinct, distinct),
         ("UNION ALL", duplicates, duplicates),
         ("INTERSECT", [], []),
+        ("INTERSECT DISTINCT", [], []),
         ("INTERSECT ALL", [], []),
         ("EXCEPT", [], distinct),
+        ("EXCEPT DISTINCT", [], distinct),
         ("EXCEPT ALL", [], duplicates),
     ):
         for first, second, expected in (
