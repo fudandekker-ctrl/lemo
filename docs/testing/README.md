@@ -769,6 +769,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 14 种显式类型的全 NULL VALUES | [`native-values`](../../scripts/test_pg_resident.py) | 每种类型独立返回两行 NULL，核对 PostgreSQL 返回 OID，对应派生表返回零行时也核对列名、OID 和 SELECT 0 |
 | 顶层 VALUES 的默认列名与分页 | [原生 VALUES 专项](../../scripts/test_pg_resident.py) | 按 column1 排序后分页，分别核对一行和零行结果，检查 column1、column2 的名称、顺序及 INTEGER 和 TEXT OID |
 | 多列 VALUES 独立定型 | [`native-values`](../../scripts/test_pg_resident.py) | 顶层 VALUES 和带列别名的派生表分别检查混合类型，核对逐列 OID、空值位置和大整数的精确结果 |
+| 多列 VALUES 的定点精度与小数位 | [基础类型用例](../../scripts/test_pg_resident.py) | 两列分别声明 NUMERIC(8,2) 和 NUMERIC(12,3)，顶层 VALUES、派生表和零行派生表均检查两列各自的 OID 与 typmod |
 | FROM 中 VALUES 的默认列名与部分列别名 | [基础关系用例](../../scripts/pg_resident_relations.py) | 无列别名时通过限定名读取 column1 和 column2；只重命名首列时通过新名和默认第二列名读取，逐行核对排序与 NULL |
 | VALUES 派生表星号的列描述 | [公开类型专项](../../scripts/pg_native_query_types.py) | SELECT * 与 v.* 分别核对默认和部分改名时的列名、顺序、INTEGER 和 TEXT OID，以及包含 NULL 的结果行 |
 | VALUES 的行列数错误与不兼容列类型 | [`native-values`](../../scripts/test_pg_resident.py) | 顶层和派生表形式均核对 42601 或 42804、零结果及无 RowDescription；每次报错后同一连接可执行合法 VALUES |

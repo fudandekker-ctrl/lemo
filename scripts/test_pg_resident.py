@@ -3044,6 +3044,18 @@ print(json.dumps(result))
                 end = description.index(b"\0", 2)
                 assert description[2:end] == b"value", (empty, description)
                 assert struct.unpack_from("!I", description, end + 7)[0] == oid, (empty, description)
+            decimals = (
+                "VALUES (1.25::NUMERIC(8,2),-0.125::NUMERIC(12,3)),"
+                "(NULL::NUMERIC(8,2),NULL::NUMERIC(12,3))"
+            )
+            decimal_types = [(1700, (8 << 16) + 6), (1700, (12 << 16) + 7)]
+            for sql in (
+                decimals + " ORDER BY 1 NULLS LAST",
+                f"SELECT a,b FROM ({decimals}) AS v(a,b) ORDER BY a NULLS LAST",
+                f"SELECT a,b FROM ({decimals}) AS v(a,b) WHERE FALSE",
+            ):
+                _, types = native_values_check(sql)
+                assert types == decimal_types, (sql, types)
             for sql, oids in (
                 (
                     "VALUES (1,NULL,1.25::REAL,'你好'::TEXT), "
