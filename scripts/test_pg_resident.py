@@ -3097,6 +3097,8 @@ print(json.dumps(result))
                 ('SELECT * FROM business.unregistered_relation','42P01'),
                 ('SELECT pg_catalog.lemo_missing_function(user_id) FROM business.orders','42883'),
                 ('SELECT user_id FROM business.orders WHERE amount','42804'),
+                ('SELECT GROUPING(amount) FROM business.orders GROUP BY ROLLUP(user_id)','42803'),
+                ('SELECT GROUPING(user_id+1) FROM business.orders GROUP BY ROLLUP(user_id)','42803'),
                 ('SELECT SUM(COUNT(*)) FROM business.orders','42803'),
                 ('SELECT COUNT(*) FROM business.orders GROUP BY SUM(amount)','42803'),
                 ('SELECT amount FROM business.orders GROUP BY amount HAVING user_id>0','42803'),
