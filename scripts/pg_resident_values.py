@@ -1424,11 +1424,12 @@ def check_basic_temporal_extract(query, failed):
         failed(dynamic_field_sql, "0A000")
 
     for value in ("DATE '2024-02-29'", "TIME '12:00:00'", "TIMESTAMP '2024-02-29 12:00:00'"):
-        field = "YEAR" if value.startswith("DATE") else "SECOND"
-        sql = (f"SELECT EXTRACT({field} FROM CASE WHEN amount IS NOT NULL THEN {value} END) AS result "
-               "FROM orders WHERE user_id=0")
-        actual = query(sql)
-        assert actual == [[None]], (sql, actual)
+        calendar_or_time_field = "YEAR" if value.startswith("DATE") else "SECOND"
+        for field in (calendar_or_time_field, "EPOCH"):
+            sql = (f"SELECT EXTRACT({field} FROM CASE WHEN amount IS NOT NULL THEN {value} END) AS result "
+                   "FROM orders WHERE user_id=0")
+            actual = query(sql)
+            assert actual == [[None]], (sql, actual)
 
     for kind, time_suffix in (("DATE", ""), ("TIMESTAMP", " 00:00:00")):
         for day, decade, century, millennium in (
