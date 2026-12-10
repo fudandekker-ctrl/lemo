@@ -662,6 +662,17 @@ def check_basic_grouping_sets(query):
             "WHERE user_id=0 GROUP BY DISTINCT GROUPING SETS ((amount),(amount),()) ORDER BY g",
             [[None, "0", "1"], [None, "1", "1"]],
         ),
+        *(
+            (
+                "SELECT user_id,amount,GROUPING(user_id,amount) AS g,COUNT(*) FROM orders "
+                f"WHERE user_id<2 GROUP BY {grouping} ORDER BY g,user_id",
+                [
+                    ["0", None, "0", "1"], ["1", "1", "0", "1"],
+                    ["0", None, "1", "1"], ["1", None, "1", "1"], [None, None, "3", "2"],
+                ],
+            )
+            for grouping in ("ROLLUP(user_id,amount)", "GROUPING SETS ((user_id,amount),(user_id),())")
+        ),
         (
             "SELECT user_id,amount,GROUPING(user_id,amount) AS g,COUNT(*) FROM orders "
             "WHERE user_id=0 GROUP BY CUBE(user_id,amount) ORDER BY g",
