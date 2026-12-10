@@ -376,8 +376,8 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 无 FROM 的 BOOL_AND、BOOL_OR、EVERY | [基础查询用例](../../scripts/pg_resident_values.py) | 三个签名分别核对隐含单行的 TRUE、FALSE、NULL，以及 WHERE FALSE 产生零行后聚合返回 NULL |
 | 无 FROM 的 AVG、MIN、MAX 与 COUNT FILTER | [基础查询用例](../../scripts/pg_resident_values.py) | AVG、MIN、MAX 分别检查隐含单行与 WHERE FALSE 后返回 NULL；COUNT FILTER 对真、假与 NULL 分别断言 1、0、0 |
 | 全局聚合的空输入与全 NULL 参数 | [`check_basic_aggregates`](../../scripts/pg_resident_values.py) | 对每个已登记的聚合断言单行输出，区分 COUNT(*)、按值计数和返回 NULL 的聚合 |
-| 文本大小写、长度、字符编码、修剪、填充、查找、替换、拼接、截取、LIKE | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 用 Unicode 输入明确区分字符数和字节数，每个调用比较完整结果 |
-| 文本长度函数的空串与组合字符 | [基础文本用例](../../scripts/pg_resident_values.py) | 四种长度函数均检查空串为零，含组合重音及四字节字符的文本分别断言 5 个码点、13 字节和 104 位 |
+| LOWER 与 UPPER 的大小写转换 | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 对包含汉字与 ASCII 字母的文本逐项核对转换结果；输入为 NULL 时两个函数均返回 NULL |
+| LENGTH、CHAR_LENGTH、OCTET_LENGTH、BIT_LENGTH | [基础文本用例](../../scripts/pg_resident_values.py) | 四种长度函数均检查空串为零，含组合重音及四字节字符的文本分别断言 5 个码点、13 字节和 104 位 |
 | ASCII、CHR 与四字节 Unicode 字符 | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 用汉字和补充平面字符核对码点与字符，另查空串、NULL 及字符数、字节数和位数 |
 | 文本函数的 NULL 输入、SUBSTRING 拼写及 STRPOS 边界 | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 对严格文本函数逐条检查 NULL，分别校验逗号和 FROM/FOR 截取语法，以及未找到和空搜索串的位置 |
 | POSITION 特殊语法与限定名 STRPOS | [基础文本用例](../../scripts/pg_resident_values.py) | 对同一个文本列，POSITION(needle IN text) 返回 0A000，普通与 pg_catalog 限定的 STRPOS 调用均返回第二个字符的位置。语法来源为 [PostgreSQL REL_17_4 gram.y](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/parser/gram.y#L14844) |
@@ -389,7 +389,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | SUBSTRING(text FOR count) | [基础文本用例](../../scripts/pg_resident_values.py) | 省略 FROM 时从首字符开始，分别核对一个字符、零长度、超出文本长度和 NULL 长度。语法参考 [PostgreSQL REL_17_4 gram.y](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/parser/gram.y#L15724) |
 | SUBSTRING 的 Unicode 起点与长度 | [基础文本用例](../../scripts/pg_resident_values.py) | 对包含四字节字符的文本核对正负起点、零长度和超出剩余字符的长度，逗号与 FROM/FOR 写法均有结果断言 |
 | 修剪、填充和重复函数的可空控制参数 | [基础文本用例](../../scripts/pg_resident_values.py) | 非空文本分别搭配 NULL 修剪字符、NULL 长度、NULL 填充串与 NULL 重复次数，断言相应签名返回 NULL |
-| 文本填充、截断和重复的长度边界 | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 用多字节字符核对负数、零、短于或超过原串的长度，检查多字符填充串循环和 SUBSTRING 起点边界 |
+| LPAD、RPAD、REPEAT 的长度边界 | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 用多字节字符核对负数、零、短于或超过原串的长度，检查多字符填充串循环和 SUBSTRING 起点边界 |
 | CONCAT 与 CONCAT_WS 的超限和 VARIADIC 形式 | [值语义专项](../../scripts/pg_resident_values.py) | 两个函数的 101 个实参均返回 54023，显式 VARIADIC 数组均返回 0A000，随后普通调用仍可执行 |
 | CONCAT 与 CONCAT_WS 的 1–100 参数文本形态 | [`check_basic_concat_arities`](../../scripts/pg_resident_values.py) | 每个参数个数都有独立结果列，检查跳过 NULL、保留空串、插入分隔符及全 NULL 内容 |
 | CONCAT 与 CONCAT_WS 的非文本标量参数 | [`check_basic_concat_scalar_types`](../../scripts/pg_resident_values.py) | 两个函数分别对照固定 DuckDB，覆盖六种数值类型、真和假、日期、时间、时间戳、带时区时间戳、UUID 及 NULL 跳过 |
@@ -401,7 +401,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 数值绝对值、舍入、取整、符号、余数、极值、NULLIF、根、指数、对数、幂 | [`check_basic_numeric_functions`](../../scripts/pg_resident_values.py) | 每个调用单独比较固定 DuckDB 的结果与公开类型 |
 | ABS 和 SIGN 的基础输入重载、定点取整及截断、MOD 与百分号、双参数 LOG | [`check_basic_numeric_overloads`](../../scripts/pg_resident_values.py) | 单个表达式对照固定数值，接受等值的小数文本表示 |
 | 12 种一元数值函数的六种输入类型 | [`check_basic_unary_numeric_types`](../../scripts/pg_resident_values.py) | 每个函数分别检查输入 1 和 NULL；覆盖 PG 定型时的必要隐式拓宽 |
-| 根、指数、对数及符号函数的固定结果 | [`check_basic_unary_numeric_types`](../../scripts/pg_resident_values.py) | 检查零值、负数的立方根、绝对值和符号，以及小于 1 的对数真数；同时检查 NULL 传播 |
+| SQRT、CBRT、EXP、对数及符号函数的固定结果 | [`check_basic_unary_numeric_types`](../../scripts/pg_resident_values.py) | 检查零值、负数的立方根、绝对值和符号，以及小于 1 的对数真数；同时检查 NULL 传播 |
 | SQRT、LN、LOG、LOG10 的默认 IEEE 边界 | [`check_ieee_math_domains`](../../scripts/pg_resident_values.py) | 依据[数学函数绑定合同](../reference/planning-kernel.md#bound-sqrt)，核对负数平方根和对数的 NaN、零对数的负无穷与 NULL 传播 |
 | MOD、POWER / POW、双参数 LOG、带精度的 ROUND / TRUNC | [`check_basic_binary_numeric_types`](../../scripts/pg_resident_values.py) | 对照 [PG 17.4 函数表](https://github.com/postgres/postgres/blob/REL_17_4/src/include/catalog/pg_proc.dat)，检查整数和定点取模、定点和浮点幂、定点对数及负精度和 NULL 精度 |
 | MOD 与 % 的负数运算 | [`check_basic_binary_numeric_types`](../../scripts/pg_resident_values.py) | 三种整数类型与 NUMERIC 逐项检查负被除数、负除数、两者皆负及 NULL 传播，余数符号跟随被除数 |
