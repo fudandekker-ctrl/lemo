@@ -143,6 +143,39 @@ def check_basic_set_result_types(client):
             field = description.index(b"\0", 2) + 1
             assert struct.unpack_from("!I", description, field + 6)[0] == 1700, (sql, description)
 
+    left_pair = (
+        "SELECT user_id::SMALLINT AS k,amount::DOUBLE PRECISION AS v "
+        "FROM business.orders WHERE user_id=1"
+    )
+    right_pair = (
+        "SELECT user_id::BIGINT AS other_k,amount::REAL AS other_v "
+        "FROM business.orders WHERE user_id=1"
+    )
+    pair = ["1", "1"]
+    for operation, expected in (
+        ("UNION", [pair]),
+        ("UNION DISTINCT", [pair]),
+        ("UNION ALL", [pair, pair]),
+        ("INTERSECT", [pair]),
+        ("INTERSECT DISTINCT", [pair]),
+        ("INTERSECT ALL", [pair]),
+        ("EXCEPT", []),
+        ("EXCEPT DISTINCT", []),
+        ("EXCEPT ALL", []),
+    ):
+        sql = f"{left_pair} {operation} {right_pair}"
+        tags = []
+        rows, errors, description, _ = client.query(sql, command_tags=tags)
+        assert not errors and rows == expected, (sql, rows, errors)
+        assert tags == [f"SELECT {len(expected)}"], (sql, tags)
+        assert struct.unpack_from("!H", description)[0] == 2, (sql, description)
+        offset = 2
+        for name, oid in ((b"k", 20), (b"v", 701)):
+            end = description.index(b"\0", offset)
+            assert description[offset:end] == name, (sql, description)
+            assert struct.unpack_from("!I", description, end + 7)[0] == oid, (sql, description)
+            offset = end + 1 + struct.calcsize("!IhIhih")
+
     left = "SELECT user_id FROM business.orders WHERE user_id=1"
     for operation in (
         "UNION", "UNION DISTINCT", "UNION ALL",
