@@ -223,7 +223,8 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
         assert table('lifecycle') == [(old_id, old_head)], sql
         assert query('SELECT COUNT(*) FROM created.lifecycle') == [['0']], sql
     insert_lifecycle = ('INSERT INTO created.lifecycle (user_id,amount) '
-                        'SELECT CAST(user_id::INTEGER AS BIGINT),amount FROM business.input')
+                        'SELECT CAST(user_id::INTEGER AS BIGINT) AS amount, '
+                        'amount AS user_id FROM business.input')
     assert query(insert_lifecycle + ' WHERE FALSE') == []
     assert client.tags == ['INSERT 0 0'], client.tags
     assert table('lifecycle') == [(old_id, old_head)]
