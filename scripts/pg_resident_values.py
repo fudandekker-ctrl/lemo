@@ -408,13 +408,17 @@ def check_typed_extrema(query):
             sort_sql = f"SELECT a FROM {source} ORDER BY a {direction}"
             sorted_rows = query(sort_sql)
             assert sorted_rows == expected, (sort_sql, sorted_rows, expected)
-        join_sql = (
-            f"SELECT l.id,r.id FROM (VALUES (1,{low}),(2,{high}),(3,NULL)) l(id,k) "
-            f"JOIN (VALUES (10,{high}),(11,{low}),(12,NULL)) r(id,k) "
-            "ON l.k=r.k ORDER BY l.id,r.id"
-        )
-        joined_rows = query(join_sql)
-        assert joined_rows == [["1", "11"], ["2", "10"]], (join_sql, joined_rows)
+        for operator, expected in (
+            ("=", [["1", "11"], ["2", "10"]]),
+            ("IS NOT DISTINCT FROM", [["1", "11"], ["2", "10"], ["3", "12"]]),
+        ):
+            join_sql = (
+                f"SELECT l.id,r.id FROM (VALUES (1,{low}),(2,{high}),(3,NULL)) l(id,k) "
+                f"JOIN (VALUES (10,{high}),(11,{low}),(12,NULL)) r(id,k) "
+                f"ON l.k {operator} r.k ORDER BY l.id,r.id"
+            )
+            joined_rows = query(join_sql)
+            assert joined_rows == expected, (join_sql, joined_rows, expected)
         between_sql = (
             f"SELECT a BETWEEN {low} AND {high}, b BETWEEN {low} AND {high}, "
             f"a BETWEEN ASYMMETRIC {high} AND {low}, "
