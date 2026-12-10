@@ -668,12 +668,18 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         finally:
             query('ROLLBACK')
         assert query(count_orders) == [['1000']]
+    show_partitions = 'SHOW lemo.query_partitions'
+    before_chain = query(show_partitions)
+    local_partitions = '3' if before_chain != [['3']] else '4'
     query('BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY')
     for statement in ('COMMIT AND CHAIN', 'ROLLBACK AND CHAIN'):
-        assert query(count_orders) == [['1000']]
+        query(f'SET LOCAL lemo.query_partitions={local_partitions}')
+        assert query(show_partitions) == [[local_partitions]], statement
+        assert query(count_orders) == [['1000']], statement
         query(statement)
-        assert query('SHOW transaction_read_only') == [['on']]
-        assert query('SHOW transaction_isolation') == [['read committed']]
+        assert query('SHOW transaction_read_only') == [['on']], statement
+        assert query('SHOW transaction_isolation') == [['read committed']], statement
+        assert query(show_partitions) == before_chain, statement
     assert query(count_orders) == [['1000']]
     query('ROLLBACK')
     empty_registry()
