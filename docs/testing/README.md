@@ -624,6 +624,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | `lemo_compile(text)` 与 `lemo_execution_stats()` | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 单条业务 SELECT 返回原生计划，NULL 返回 NULL；空输入、非业务 SELECT、多语句和非 SELECT 返回 0A000，语法错误及未知列保留各自的 SQLSTATE；统计函数返回当前连接的 backend_pid |
 | 表 SELECT 权限、GRANT、REVOKE | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 同一低权限连接在授予前和撤销后得到 42501，获授权时查询并检查结果 |
 | SET LOCAL ROLE | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 授权时局部角色可读业务表，撤权后返回 42501；提交与回滚分别检查当前角色恢复，原角色仍可读表 |
+| 表级与列级 SELECT 权限的完成状态 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | libpq 检查获准的查询返回 SELECT 1，撤销表级权限或读取未获准的列时返回 42501 且完成标签为空 |
 | 列 SELECT 权限 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 单列授权后可查询该列，未授权列无论用于投影还是 WHERE 都返回 42501，撤销后原查询也拒绝 |
 | BEGIN READ ONLY、DECLARE、FETCH、CLOSE、COMMIT | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 游标分段与剩余结果计数，拒绝负向读取，提交后确认无活动查询 |
 | SET TRANSACTION 与业务读取的隔离级别 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | READ COMMITTED、READ ONLY 可读取业务表，SHOW 核对实际配置；READ UNCOMMITTED、REPEATABLE READ、SERIALIZABLE 返回 0A000 |

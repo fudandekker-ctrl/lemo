@@ -484,6 +484,8 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     hba=frontend/'data/pg_hba.conf';hba.write_text('local all lemo_reader scram-sha-256\n'+hba.read_text());query('SELECT pg_reload_conf()')
     pq.PQresultErrorField.argtypes=[ctypes.c_void_p,ctypes.c_int];pq.PQresultErrorField.restype=ctypes.c_char_p
     pq.PQerrorMessage.argtypes=[ctypes.c_void_p];pq.PQerrorMessage.restype=ctypes.c_char_p
+    pq.PQcmdStatus.argtypes = [ctypes.c_void_p]
+    pq.PQcmdStatus.restype = ctypes.c_char_p
     role_dsn='host='+str(sockets)+' port=55439 dbname=postgres user=lemo_reader password='
     reader=pq.PQconnectdb((role_dsn+'wrong').encode());assert pq.PQstatus(reader)!=0;pq.PQfinish(reader)
     reader=pq.PQconnectdb((role_dsn+'reader-fixture-password').encode());assert pq.PQstatus(reader)==0,pq.PQerrorMessage(reader)
@@ -496,8 +498,11 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             finally:pq.PQclear(result)
         query('GRANT SELECT ON business.orders TO lemo_reader')
         result=pq.PQexec(reader,b'SELECT COUNT(*) FROM business.orders')
-        try:assert pq.PQresultStatus(result)==2 and pq.PQgetvalue(result,0,0)==b'1000'
-        finally:pq.PQclear(result)
+        try:
+            assert pq.PQresultStatus(result) == 2 and pq.PQgetvalue(result, 0, 0) == b'1000'
+            assert pq.PQcmdStatus(result) == b'SELECT 1'
+        finally:
+            pq.PQclear(result)
         original_role = query('SELECT current_user')
         query('BEGIN READ ONLY; SET LOCAL ROLE lemo_reader')
         assert query('SELECT current_user') == [['lemo_reader']]
@@ -517,6 +522,7 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         try:
             assert pq.PQresultStatus(result) == 7
             assert pq.PQresultErrorField(result, ord('C')) == b'42501'
+            assert pq.PQcmdStatus(result) == b''
         finally:
             pq.PQclear(result)
         query('GRANT SELECT (user_id) ON business.orders TO lemo_reader')
@@ -524,6 +530,7 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         result = pq.PQexec(reader, allowed_sql)
         try:
             assert pq.PQresultStatus(result) == 2 and pq.PQgetvalue(result, 0, 0) == b'1'
+            assert pq.PQcmdStatus(result) == b'SELECT 1'
         finally:
             pq.PQclear(result)
         for denied_sql in (
@@ -534,6 +541,7 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             try:
                 assert pq.PQresultStatus(result) == 7, denied_sql
                 assert pq.PQresultErrorField(result, ord('C')) == b'42501', denied_sql
+                assert pq.PQcmdStatus(result) == b'', denied_sql
             finally:
                 pq.PQclear(result)
         query('REVOKE SELECT (user_id) ON business.orders FROM lemo_reader')
