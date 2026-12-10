@@ -225,7 +225,7 @@ def check_float_special_values(query):
         ], (sql, actual)
 
 
-def check_typed_null_expressions(query):
+def check_typed_null_expressions(query, client):
     values = (
         "TRUE", "'你好'::TEXT", "DATE '2024-02-29'", "TIME '12:00:00.000001'",
         "TIMESTAMP '2024-02-29 12:00:00'", "TIMESTAMPTZ '2024-02-29 12:00:00+00'",
@@ -281,7 +281,14 @@ def check_typed_null_expressions(query):
         ]), (grouped_sql, grouped_rows)
         frame = "OVER (ORDER BY user_id ROWS UNBOUNDED PRECEDING)"
         window_count_sql = f"SELECT COUNT(*) {frame},COUNT(a) {frame} FROM {source} ORDER BY user_id"
-        window_counts = query(window_count_sql)
+        window_counts, errors, description, _ = client.query(window_count_sql)
+        assert not errors and description, (window_count_sql, errors)
+        assert struct.unpack_from("!H", description)[0] == 2, (window_count_sql, description)
+        offset = 2
+        for _ in range(2):
+            end = description.index(b"\0", offset)
+            assert struct.unpack_from("!I", description, end + 7)[0] == 20, (window_count_sql, description)
+            offset = end + 19
         assert window_counts == [["1", "0"], ["2", "1"], ["3", "1"], ["4", "2"]], (
             window_count_sql, window_counts,
         )
@@ -1672,7 +1679,7 @@ def run_values(*, client, db, failed, literal, native_baseline, native_oracle, p
     check_basic_typed_comparisons(query)
     check_exact_numeric_comparisons(query)
     check_float_special_values(query)
-    check_typed_null_expressions(query)
+    check_typed_null_expressions(query, client)
     check_basic_conditionals(query)
     check_array_membership_rejections(client, query)
     check_typed_membership(query)
