@@ -585,6 +585,9 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         query('ALTER SCHEMA schema_lifecycle_fixture RENAME TO renamed_schema_fixture')
         assert query(catalog_sql + "'schema_lifecycle_fixture'") == []
         assert query(catalog_sql + "'renamed_schema_fixture'") == original_schema
+        failed('ALTER SCHEMA schema_lifecycle_fixture RENAME TO renamed_schema_fixture', '3F000')
+        assert query(catalog_sql + "'schema_lifecycle_fixture'") == []
+        assert query(catalog_sql + "'renamed_schema_fixture'") == original_schema
         query('CREATE VIEW renamed_schema_fixture.schema_fixture_view AS '
               'SELECT user_id FROM business.orders WHERE user_id=1')
         failed('DROP SCHEMA renamed_schema_fixture RESTRICT', '2BP01')
