@@ -596,7 +596,10 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     query('COMMIT')
     empty_registry()
     query('BEGIN READ ONLY')
-    query(f'DECLARE fetch_syntax_cursor NO SCROLL {cursor_body} WITHOUT HOLD')
+    query(
+        'DECLARE fetch_syntax_cursor NO SCROLL CURSOR WITHOUT HOLD '
+        'FOR SELECT user_id FROM business.orders WHERE user_id<3 ORDER BY user_id'
+    )
     for statement, expected in (
         ('FETCH FROM fetch_syntax_cursor', [['0']]),
         ('FETCH FORWARD IN fetch_syntax_cursor', [['1']]),
