@@ -251,6 +251,11 @@ def check_typed_null_expressions(query):
         assert Counter(map(tuple, distinct_rows)) == Counter([(None,), (non_null,)]), (
             distinct_sql, distinct_rows,
         )
+        grouped_sql = f"SELECT a,COUNT(*),COUNT(a) FROM {source} GROUP BY a"
+        grouped_rows = query(grouped_sql)
+        assert Counter(map(tuple, grouped_rows)) == Counter([
+            (None, "2", "0"), (non_null, "2", "2"),
+        ]), (grouped_sql, grouped_rows)
         for expression in (
             f"CASE user_id WHEN 1 THEN {value} END",
             f"CASE WHEN user_id=1 THEN {value} ELSE NULL END",
