@@ -177,8 +177,16 @@ def check_basic_window_aggregates(query):
         assert values == expected, (sql, actual, expected)
 
 
-def check_basic_window_frames(query):
+def check_basic_window_frames(query, failed):
     source = "(VALUES (1,10),(2,10),(3,12),(4,15)) AS v(id,k)"
+    for invalid_frame in (
+        "GROUPS CURRENT ROW",
+        "RANGE BETWEEN 1 PRECEDING AND CURRENT ROW",
+        "ORDER BY k,id RANGE BETWEEN 1 PRECEDING AND CURRENT ROW",
+        "ORDER BY id ROWS BETWEEN 1 FOLLOWING AND 1 PRECEDING",
+    ):
+        failed(f"SELECT COUNT(*) OVER ({invalid_frame}) FROM {source}", "42P20")
+
     whole = "ORDER BY k ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING"
     cases = [
         ("", [4, 4, 4, 4]),
@@ -347,7 +355,7 @@ def run_windows(*, case, client, db, failed, literal, pin, query, root, typed):
         check_basic_window_ranking(query)
         check_basic_window_values(query, failed)
         check_basic_window_aggregates(query)
-        check_basic_window_frames(query)
+        check_basic_window_frames(query, failed)
         check_basic_bound_window_frames(query)
         check_basic_window_result_types(client, query)
 

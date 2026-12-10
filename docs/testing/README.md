@@ -419,6 +419,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | ROWS、RANGE、GROUPS、四种 EXCLUDE 选项 | [`check_basic_window_frames`](../../scripts/pg_resident_windows.py) | 对固定的并列键逐行检查帧内计数，覆盖前置、后置和空帧 |
 | 默认窗口帧、单边界 ROWS / RANGE / GROUPS | [`check_basic_window_frames`](../../scripts/pg_resident_windows.py) | 检查无排序时的全分区、升降序的并列键累计及三种单边界写法的逐行计数 |
 | RANGE 与 GROUPS 前缀帧的四种 EXCLUDE | [基础窗口用例](../../scripts/pg_resident_windows.py) | 两种帧逐行核对不排除、排除当前行、排除整个并列组、仅排除其他并列行；首个并列组可产生空帧 |
+| 窗口帧的排序键和边界顺序要求 | [基础窗口用例](../../scripts/pg_resident_windows.py) | 无排序键的 GROUPS、零个或多个排序键的偏移 RANGE，以及 FOLLOWING 到 PRECEDING 的 ROWS 均返回 42P20；同一会话随后仍能执行合法帧 |
 | ROWS、RANGE、GROUPS 的同向等偏移帧 | [基础窗口用例](../../scripts/pg_resident_windows.py) | 上下界相等且位于当前行之前时，分别检查单个位置、精确键值和前一个并列组；RANGE 另查精确的后续键值与缺失键产生的空帧 |
 | 窗口帧的 CURRENT ROW 与零偏移 | [`check_basic_window_frames`](../../scripts/pg_resident_windows.py) | 三种帧单位分别检查单边界 CURRENT ROW 和前后零偏移；有并列键时 ROWS 只计当前行，RANGE 和 GROUPS 计整个同键组 |
 | ROWS、RANGE、GROUPS 的后置窗口帧 | [`check_basic_window_frames`](../../scripts/pg_resident_windows.py) | 用非等距且有并列的键核对有界和无界 FOLLOWING、升降序 RANGE 以及最后一组之后的空帧 |
