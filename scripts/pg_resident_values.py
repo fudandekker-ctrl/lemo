@@ -751,6 +751,16 @@ def check_basic_text_functions(query, failed):
         ("SUBSTRING(label||'😀' FROM -2 FOR 2)", "好😀"),
         ("SUBSTRING(label||'😀',2,0)", ""),
         ("SUBSTRING(label||'😀' FROM 2 FOR 10)", "好😀"),
+        *(
+            (expression, expected)
+            for start, expected in ((3, "😀"), (4, ""))
+            for expression in (
+                f"SUBSTRING(label||'😀',{start})",
+                f"SUBSTRING(label||'😀',{start},1)",
+                f"SUBSTRING(label||'😀' FROM {start})",
+                f"SUBSTRING(label||'😀' FROM {start} FOR 1)",
+            )
+        ),
         ("SUBSTRING('😀'||label,2,1)", "你"),
         ("SUBSTRING(label||'😀',3,1)", "😀"),
         ("STRPOS(label,'不存在')", "0"),
