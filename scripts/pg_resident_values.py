@@ -939,6 +939,19 @@ def check_basic_typed_aggregates(client):
                 offset = end + 19
 
 
+        frame = "OVER (ORDER BY user_id ROWS UNBOUNDED PRECEDING)"
+        window_projection = ", ".join(f"{name}(v) {frame}" for name in ("SUM", "AVG", "MIN", "MAX"))
+        sql = (
+            f"SELECT {window_projection} FROM "
+            f"(SELECT user_id,CAST(amount AS {kind}) AS v FROM orders WHERE user_id<3) AS typed_input "
+            "ORDER BY user_id"
+        )
+        rows, errors, _, _ = client.query(sql)
+        assert not errors, (sql, errors)
+        values = [[None if value is None else Decimal(value) for value in row] for row in rows]
+        assert values == [[None] * 4, [1, 1, 1, 1], [3, Decimal("1.5"), 1, 2]], (sql, rows)
+
+
 def check_basic_non_numeric_aggregates(query, client):
     for kind, oid, low, high in (
         ("TEXT", 25, "a", "b"),
