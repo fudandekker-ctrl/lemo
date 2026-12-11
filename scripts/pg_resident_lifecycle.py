@@ -1627,8 +1627,17 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             assert pq.PQgetvalue(result, 0, 0) == pq.PQgetvalue(result, 0, 1) == b'lemo_reader'
         finally:
             pq.PQclear(result)
-        query('REVOKE USAGE ON SCHEMA business FROM lemo_reader')
+        usage_sql = "SELECT has_schema_privilege('lemo_reader','business','USAGE')"
+        assert query(usage_sql) == [['t']]
         try:
+            tags = []
+            rows, errors, description, _ = client.query(
+                'REVOKE USAGE ON SCHEMA business FROM lemo_reader', command_tags=tags
+            )
+            assert not errors and rows == [] and description is None and tags == ['REVOKE'], (
+                rows, errors, description, tags
+            )
+            assert query(usage_sql) == [['f']]
             assert query("SELECT has_table_privilege('lemo_reader','business.orders','SELECT')") == [['t']]
             result = pq.PQexec(reader, count_orders.encode())
             try:
@@ -1637,7 +1646,14 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             finally:
                 pq.PQclear(result)
         finally:
-            query('GRANT USAGE ON SCHEMA business TO lemo_reader')
+            tags = []
+            rows, errors, description, _ = client.query(
+                'GRANT USAGE ON SCHEMA business TO lemo_reader', command_tags=tags
+            )
+            assert not errors and rows == [] and description is None and tags == ['GRANT'], (
+                rows, errors, description, tags
+            )
+        assert query(usage_sql) == [['t']]
         result = pq.PQexec(reader, count_orders.encode())
         try:
             assert pq.PQresultStatus(result) == 2 and pq.PQgetvalue(result, 0, 0) == b'1000'
