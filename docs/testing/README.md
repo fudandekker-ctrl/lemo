@@ -465,6 +465,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | LEFT 与 RIGHT 的组合字符边界 | [基础文本用例](../../scripts/pg_resident_values.py) | 输入包含 e 与独立组合重音；正长度可在两者之间截取，负长度去掉两个汉字后完整保留组合序列 |
 | SUBSTRING(text FOR count) | [基础文本用例](../../scripts/pg_resident_values.py) | 省略 FROM 时从首字符开始，分别核对一个字符、零长度、超出文本长度和 NULL 长度。语法参考 [PostgreSQL REL_17_4 gram.y](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/parser/gram.y#L15724) |
 | SUBSTRING 的 Unicode 起点与长度 | [基础文本用例](../../scripts/pg_resident_values.py) | 对包含四字节字符的文本核对正负起点、零长度和超出剩余字符的长度，逗号与 FROM/FOR 写法均有结果断言；起点正好是最后一个四字节字符或越过末尾一位时，分别检查有无显式长度 |
+| SUBSTRING 的 INTEGER 起点与长度边界 | [公开类型专项](../../scripts/pg_native_query_types.py) | 逗号与 FROM/FOR 两种写法均核对最小起点、最大起点、最大长度及最小起点搭配最大长度，逐条核对多字节文本截取结果和 TEXT OID |
 | 修剪、填充和重复函数的可空控制参数 | [基础文本用例](../../scripts/pg_resident_values.py) | 非空文本分别搭配 NULL 修剪字符、NULL 长度、NULL 填充串与 NULL 重复次数，断言相应签名返回 NULL |
 | 修剪与填充函数的 NULL 文本输入 | [基础文本用例](../../scripts/pg_resident_values.py) | BTRIM、LTRIM、RTRIM 的单参数和双参数，以及 LPAD、RPAD 的默认和显式填充字符签名，在文本为 NULL 时均返回 NULL |
 | LPAD、RPAD、REPEAT 的长度边界 | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 用多字节字符核对负数、零、短于或超过原串的长度，检查多字符填充串循环和 SUBSTRING 起点边界 |
