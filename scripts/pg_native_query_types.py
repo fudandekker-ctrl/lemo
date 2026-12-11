@@ -1029,6 +1029,16 @@ def run_types(*, client, db, file, literal, query):
         ("SELECT CAST(user_id AS SMALLINT) FROM business.orders WHERE user_id=1", "1", 21),
         ("SELECT user_id=1 FROM business.orders WHERE user_id=1", "t", 16),
         ("SELECT label FROM business.items WHERE id=1", "你好", 25),
+        *((f"SELECT {qualifier}{call} FROM business.items WHERE id={key}", expected, 25)
+          for qualifier in ("", "pg_catalog.")
+          for call, key, expected in (
+              ("CONCAT_WS(label, 'a', NULL::TEXT, '', 'b')", 1, "a你好你好b"),
+              ("CONCAT_WS(label, 'a', NULL::TEXT, '', 'b')", 0, None),
+              ("CONCAT_WS('😀', NULLIF(label,label), NULL::TEXT)", 1, ""),
+              ("CONCAT_WS(label)", 1, ""),
+              ("CONCAT_WS(label)", 0, None),
+              ("CONCAT(label, label)", 0, ""),
+          )),
         *(((
             f"SELECT {qualifier}REPEAT('你😀'::TEXT, "
             f"CASE id WHEN 0 THEN 2 WHEN 1 THEN 0 WHEN 2 THEN -1 END) "

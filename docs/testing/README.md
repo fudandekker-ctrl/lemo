@@ -478,6 +478,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | CONCAT 与 CONCAT_WS 的 1–100 参数文本形态 | [`check_basic_concat_arities`](../../scripts/pg_resident_values.py) | 每个参数个数都有独立结果列，检查跳过 NULL、保留空串、插入分隔符及全 NULL 内容 |
 | CONCAT_WS 的空分隔符与首尾空串 | [基础文本用例](../../scripts/pg_resident_values.py) | 空分隔符直接拼接，四字节分隔符保留由首尾空串产生的分隔位置；所有内容均为 NULL 时返回空串 |
 | CONCAT_WS 的业务列分隔符 | [基础文本用例](../../scripts/pg_resident_values.py) | 使用多字节业务列作为分隔符，核对中间空串增加一个分隔符、连续 NULL 不增加分隔符，以及两个空串只产生一个分隔符 |
+| CONCAT 与 CONCAT_WS 的限定名和返回类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | 普通及 pg_catalog 限定调用核对业务列作分隔符、NULL 分隔符、没有待拼接参数和全 NULL 内容，分别断言空串、NULL 或拼接结果及 TEXT OID |
 | CONCAT 与 CONCAT_WS 的非文本标量参数 | [`check_basic_concat_scalar_types`](../../scripts/pg_resident_values.py) | 两个函数分别对照固定 DuckDB，覆盖六种数值类型、真和假、日期、时间、时间戳、带时区时间戳、UUID 及 NULL 跳过 |
 | LIKE / NOT LIKE 的 ESCAPE、文本和 BYTEA 的拼接运算符 | [文本用例](../../scripts/pg_resident_values.py)与 [`blob` 专项](../../scripts/test_pg_resident.py) | 默认反斜线、自定义与禁用转义、空值传播、NULL 跳过规则、字节拼接结果及 BYTEA OID |
 | LIKE 的连续百分号通配 | [文本用例](../../scripts/pg_resident_values.py) | 检查连续通配位于两端、在中间匹配零字符、字符顺序不匹配及空文本 |
