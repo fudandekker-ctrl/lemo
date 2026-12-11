@@ -392,6 +392,7 @@ def main():
                 assert head() == revision and oracle() == expected, sql
             for clause in (
                 'RETURNING *',
+                'WHERE FALSE RETURNING *',
                 'RETURNING user_id',
                 'RETURNING amount + 1 AS next_amount',
                 'ON CONFLICT DO NOTHING',
