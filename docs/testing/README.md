@@ -624,7 +624,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 受管加列的约束与生成规则 | [表结构专项](../../scripts/metadata_schema_cases.py) | NOT NULL、DEFAULT、存储生成列、标识列、UNIQUE 和 CHECK 分别返回 0A000，无结果、列描述或完成标签；Iceberg 元数据未变，PG 目录无新增列 |
 | ALTER TABLE ADD COLUMN 的显式 NULL 与重复列名 | [表结构专项](../../scripts/metadata_schema_cases.py) | 显式 NULL 加列后旧行均为空；重复列返回 42701；主键、外键、VARCHAR(10)、TIMESTAMP(3)、无精度 NUMERIC 、精度超限的 NUMERIC(39,2)、标度超过精度的 NUMERIC(2,3) 和负标度的 NUMERIC(4,-1) 等不支持的声明返回 0A000；核对每次失败后的 Iceberg 元数据和 PG 列定义 |
 | INSERT SELECT 的目标表别名 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | INSERT INTO 表名 AS target 返回 INSERT 0 1，通过后续 SQL 和独立 Iceberg 读者核对写入行 |
-| 受管 INSERT 的 RETURNING 与 ON CONFLICT | [内表写入专项](../../scripts/test_pg_internal.py) | RETURNING 星号、RETURNING 单列和 ON CONFLICT DO NOTHING 分别返回 0A000，无结果、列描述或完成标签，表版本和独立读取的数据保持原值 |
+| 受管 INSERT 的 RETURNING 与 ON CONFLICT | [内表写入专项](../../scripts/test_pg_internal.py) | RETURNING 的星号、单列及表达式，和 ON CONFLICT 的无目标跳过、指定目标跳过及更新均返回 0A000，无结果、列描述或完成标签，表版本和独立读取的数据保持原值 |
 | 受管 INSERT 的 OVERRIDING 子句 | [内表写入专项](../../scripts/test_pg_internal.py) | OVERRIDING SYSTEM VALUE 和 OVERRIDING USER VALUE 分别返回 0A000，表版本和独立读取的数据均保持原值 |
 | INSERT SELECT 显式目标列列表 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py)与[内表写入专项](../../scripts/test_pg_internal.py) | 完整且按表顺序的显式列表成功；部分列与重排返回 0A000，重复列和不存在的列分别返回 42701、42703；每次拒绝均无完成标签，表内容与元数据位置保持原值；隐式列表由内表专项检查 |
 | INSERT SELECT 的投影列数与显式目标列数 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | SELECT 投影比目标列少一列或多一列均返回 42601，无结果行、列描述或完成标签；目标仍为空且元数据位置保持原值 |
