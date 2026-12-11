@@ -805,6 +805,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | CROSS JOIN 与 NATURAL JOIN 的额外连接条件 | [公开类型专项](../../scripts/pg_native_query_types.py) | 两种连接分别附加 ON 与 USING，四条查询均返回 42601；随后合法 CROSS JOIN 仍可返回两侧列 |
 | 多列 USING 与同名列合并 | [基础关系用例](../../scripts/pg_resident_relations.py)与 [`join-using`](../../scripts/test_pg_resident.py) | 两键都相等才匹配，星号按 USING 列表顺序展开；专项覆盖四种连接及 RowDescription，并检查缺失、重复和歧义键名的 SQLSTATE |
 | 四种 JOIN USING 的缺失键、重复键名与输入歧义 | [公开类型专项](../../scripts/pg_native_query_types.py) | INNER、LEFT、RIGHT、FULL 各检查左侧或右侧缺键返回 42703、列表重名返回 42701、任一侧键有歧义返回 42702；均无结果或完成标签，之后合法同名键可连接 |
+| NATURAL JOIN 自动选键的输入歧义 | [公开类型专项](../../scripts/pg_native_query_types.py) | INNER、LEFT、RIGHT、FULL 各检查左侧或右侧有多个同名键时返回 42702，且无行、列描述或完成标签 |
 | INNER、LEFT、RIGHT、FULL JOIN 的 NULL 键 | [`check_null_join_keys`](../../scripts/pg_resident_relations.py) | 普通等号只匹配非空键，外连接按保留侧补 NULL；IS NOT DISTINCT FROM 还匹配两个 NULL 键，核对完整行袋 |
 | 非等值 INNER / LEFT / RIGHT / FULL JOIN、相关 EXISTS / NOT EXISTS | [`check_basic_non_equi_joins`](../../scripts/pg_resident_relations.py) | 单个小于谓词，断言唯一匹配及各保留侧的补 NULL 结果 |
 | INNER、CROSS、LEFT、RIGHT、FULL JOIN 的空输入 | [`check_empty_joins`](../../scripts/pg_resident_relations.py) | 分别检查左空、右空和双空；外连接在保留侧有行时返回一行，并在另一侧补 NULL |

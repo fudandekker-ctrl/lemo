@@ -520,6 +520,17 @@ def run_types(*, client, db, file, literal, query):
         sql = f"SELECT k FROM (VALUES (1)) a(k) {join} (VALUES (1)) b(k) USING (k)"
         assert query(sql) == [["1"]], sql
 
+    for join in ("NATURAL INNER JOIN", "NATURAL LEFT JOIN", "NATURAL RIGHT JOIN", "NATURAL FULL JOIN"):
+        for left, right in (
+            ("(VALUES (1,2)) a(k,k)", "(VALUES (1)) b(k)"),
+            ("(VALUES (1)) a(k)", "(VALUES (1,2)) b(k,k)"),
+        ):
+            sql = f"SELECT * FROM {left} {join} {right}"
+            tags = []
+            rows, errors, description, _ = client.query(sql, command_tags=tags)
+            assert [error["C"] for error in errors] == ["42702"], (sql, errors)
+            assert rows == [] and description is None and tags == [], (sql, rows, description, tags)
+
     for left, right in (("1", "TRUE"), ("TRUE", "1")):
         for join, qualification in (("JOIN", " USING (k)"), ("NATURAL JOIN", "")):
             sql = f"SELECT k FROM (VALUES ({left})) AS a(k) {join} (VALUES ({right})) AS b(k){qualification}"
