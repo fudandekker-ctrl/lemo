@@ -91,7 +91,7 @@ def check_basic_window_ranking(query, client):
         assert [Decimal(value) for (value,) in actual] == expected, (sql, actual, expected)
 
 
-def check_basic_window_values(query, failed):
+def check_basic_window_values(query, failed, client):
     frame = "ORDER BY user_id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING"
     moving = "ORDER BY user_id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING"
     next_row = "ORDER BY user_id ROWS BETWEEN 1 FOLLOWING AND 1 FOLLOWING"
@@ -107,10 +107,16 @@ def check_basic_window_values(query, failed):
         ("FIRST_VALUE(NULL::INTEGER)", None), ("LAST_VALUE(NULL::INTEGER)", None),
         ("NTH_VALUE(NULL::INTEGER,1)", None),
     ):
-        sql = f"SELECT {expression} OVER ()"
-        assert query(sql) == [[expected]], (sql, expected)
-        empty_sql = sql + " WHERE FALSE"
-        assert query(empty_sql) == [], empty_sql
+        for predicate, wanted in (("", [[expected]]), (" WHERE FALSE", [])):
+            sql = f"SELECT {expression} OVER () AS result{predicate}"
+            tags = []
+            rows, errors, description, _ = client.query(sql, command_tags=tags)
+            assert not errors and rows == wanted, (sql, rows, errors)
+            assert tags == [f"SELECT {len(wanted)}"], (sql, tags)
+            assert description and struct.unpack_from("!H", description)[0] == 1, (sql, description)
+            end = description.index(b"\0", 2)
+            assert description[2:end] == b"result", (sql, description)
+            assert struct.unpack_from("!I", description, end + 7)[0] == 23, (sql, description)
 
     cases = [
         ("LAG(user_id) OVER (ORDER BY user_id)", [None, "0", "1"]),
@@ -690,7 +696,7 @@ def check_basic_bound_window_frames(query, client):
 def run_windows(*, case, client, db, failed, literal, pin, query, root, typed):
     if case == "resident-windows":
         check_basic_window_ranking(query, client)
-        check_basic_window_values(query, failed)
+        check_basic_window_values(query, failed, client)
         check_basic_window_aggregates(query)
         check_basic_window_frames(query, failed)
         check_basic_bound_window_frames(query, client)

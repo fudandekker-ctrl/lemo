@@ -561,7 +561,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | NTILE 的分区与 NULL 参数、NTH_VALUE 的 NULL 位置 | [基础窗口用例](../../scripts/pg_resident_windows.py) | 检查每组从第 1 桶开始，桶数或位置为 NULL 时每行返回 NULL；另检查降序 LEAD 区分行内 NULL 和越界默认值 |
 | NTILE 与 NTH_VALUE 的 NULL 参数返回类型 | [基础窗口用例](../../scripts/pg_resident_windows.py) | NULL 桶数与 NULL 位置均返回四行 NULL，核对 INTEGER 字段 OID 和 SELECT 4；NTH_VALUE 的值参数为 INTEGER |
 | NTILE 等量分桶与排序方向 | [基础窗口用例](../../scripts/pg_resident_windows.py) | 逐行核对四行分成两个等量桶时的升序和降序桶号、四桶各一行及分区内等分，检查 INTEGER OID 和 SELECT 4 |
-| 无 FROM 的窗口取值 | [基础窗口用例](../../scripts/pg_resident_windows.py) | LAG 和 LEAD 分别检查一至三参数写法、零偏移和越界默认值；FIRST、LAST、NTH 检查单行、NULL 和越界位置；过滤掉隐含行后五类函数均无输出 |
+| 无 FROM 的窗口取值 | [基础窗口用例](../../scripts/pg_resident_windows.py) | LAG 和 LEAD 分别检查一至三参数写法、零偏移和越界默认值；FIRST、LAST、NTH 检查单行、NULL 和越界位置；隐含单行与过滤后的零行均核对 INTEGER 列描述及 SELECT 1 或 SELECT 0 完成标签 |
 | LAG、LEAD、FIRST_VALUE、LAST_VALUE、NTH_VALUE | [`check_basic_window_values`](../../scripts/pg_resident_windows.py) | 三行定序输入，包含默认偏移、显式偏移、缺失值默认值、帧内 NULL 与越界位置 |
 | LAG / LEAD 与只含当前行的帧 | [基础窗口用例](../../scripts/pg_resident_windows.py) | 两个方向均能读取帧外、分区内的相邻行；已存在相邻行的 NULL 保持原值，只有越过分区边界才返回默认值 |
 | LAG / LEAD 的零、负数及 NULL 偏移 | [`check_basic_window_values`](../../scripts/pg_resident_windows.py) | 检查当前行、反向取值及 NULL 偏移；目标行存在但值为 NULL 时保留 NULL，越界才使用默认值 |
