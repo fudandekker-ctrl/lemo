@@ -1187,6 +1187,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 多目标 DROP SCHEMA | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 一条语句删除两个空模式；先指定现有模式再指定缺失模式，不带 IF EXISTS 时返回 3F000 且前者保留原 OID；IF EXISTS 同时指定缺失和存在的模式也成功，逐个核对目录记录均为空 |
 | ALTER VIEW SET SCHEMA | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 迁移后旧限定名返回 42P01，新限定名读取同一业务行，视图 OID 保持原值 |
 | ALTER VIEW SET SCHEMA 的名称冲突 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 目标模式已有同名视图时返回 42P07，源和目标视图的 OID 与结果都保留；移除冲突目标后同一迁移成功 |
+| ALTER VIEW SET SCHEMA 的目标模式不存在 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 迁移到不存在的模式返回 3F000，无行、列描述或完成标签，原限定名仍读取同一结果且原 OID 保持原值 |
 | ALTER VIEW RENAME COLUMN、ALTER VIEW RENAME TO | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 改列名后旧列返回 42703，改视图名后旧名称返回 42P01；每次通过新名称读取同一业务行并核对视图 OID，改列名后列注释仍可读取 |
 | ALTER VIEW 的改列名和改视图名冲突 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 重复列名返回 42701，旧列仍可读；目标视图名已存在返回 42P07，两个视图的 OID 和查询结果均保留，移除冲突后改名成功 |
 | COMMENT ON VIEW、COMMENT ON COLUMN | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 分别读取业务视图与视图列的注释；初始均为 NULL，写入后返回各自文本，分别清除列注释与视图注释，核对另一条注释保留 |

@@ -773,6 +773,13 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             target_oid_sql = "SELECT 'view_move_fixture.renamed_orders_view'::regclass::oid"
             target_oid = query(target_oid_sql)
             assert len(target_oid) == 1 and target_oid != view_oid, target_oid
+            missing_schema_move = 'ALTER VIEW public.renamed_orders_view SET SCHEMA absent_view_move_schema'
+            tags = []
+            rows, errors, description, _ = client.query(missing_schema_move, command_tags=tags)
+            assert [error['C'] for error in errors] == ['3F000'], (missing_schema_move, errors)
+            assert rows == [] and description is None and tags == [], (rows, description, tags)
+            assert query("SELECT 'public.renamed_orders_view'::regclass::oid") == view_oid
+            assert query('SELECT renamed_key FROM public.renamed_orders_view') == [['2']]
             failed('ALTER VIEW public.renamed_orders_view SET SCHEMA view_move_fixture', '42P07')
             assert query("SELECT 'public.renamed_orders_view'::regclass::oid") == view_oid
             assert query(target_oid_sql) == target_oid
