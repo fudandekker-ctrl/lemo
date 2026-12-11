@@ -1187,6 +1187,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 模式所有者角色不存在 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | CREATE SCHEMA AUTHORIZATION 和 ALTER SCHEMA OWNER TO 均返回 42704；创建失败后目录中无该模式，转移失败后原所有者及 OID 保留 |
 | ALTER SCHEMA RENAME TO 的名称冲突 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 同名目标使改名返回 42P06，源与目标 OID 均保留；删除冲突目标后同一改名成功，保留源 OID；再次从旧名称改名返回 3F000，旧名称仍缺失且新名称保留 OID |
 | DROP SCHEMA 的默认行为、RESTRICT 和 CASCADE | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 非空 schema 的 RESTRICT 返回 2BP01 并保留 schema 和视图；CASCADE 删除两者，视图引用返回 42P01，视图所引用的业务表仍可读取 |
+| DROP SCHEMA CASCADE 的跨模式视图依赖 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 在 public 中创建依赖视图后删除源 schema，依赖视图的目录记录也被移除，public 的 OID 和底层业务表读取结果保持原值 |
 | 多目标 DROP SCHEMA | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 一条语句删除两个空模式；先指定现有模式再指定缺失模式，不带 IF EXISTS 时返回 3F000 且前者保留原 OID；IF EXISTS 同时指定缺失和存在的模式也成功，逐个核对目录记录均为空 |
 | ALTER VIEW SET SCHEMA | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 迁移后旧限定名返回 42P01，新限定名读取同一业务行，视图 OID 保持原值 |
 | ALTER VIEW SET SCHEMA 的名称冲突 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 目标模式已有同名视图时返回 42P07，源和目标视图的 OID 与结果都保留；移除冲突目标后同一迁移成功 |
