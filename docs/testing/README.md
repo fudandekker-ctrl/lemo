@@ -462,6 +462,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | BTRIM、LTRIM、RTRIM 的默认修剪字符 | [基础文本用例](../../scripts/pg_resident_values.py) | 三个单参数签名均断言空串和全空格返回空串，单个制表符原样返回 |
 | BTRIM、LTRIM、RTRIM 的限定名和返回类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | 每种函数的普通与 pg_catalog 限定调用分别核对默认空格、显式多字节字符集合和 NULL 集合，检查两端修剪差异及 TEXT OID |
 | SQL 特殊语法 TRIM 的准入边界 | [基础文本用例](../../scripts/pg_resident_values.py) | 业务列上的默认、定向和显式字符共九种 TRIM 写法返回 0A000；随后 BTRIM、LTRIM、RTRIM 函数调用仍核对文本结果 |
+| 本地 SELECT 的 TRIM 语法 | [公开类型专项](../../scripts/pg_native_query_types.py) | 默认、FROM、BOTH、LEADING 和 TRAILING 等九种写法逐条核对空格或四字节字符的修剪结果；NULL 源串与修剪字符均返回 NULL，所有场景核对 TEXT OID |
 | REPLACE 的删除和无匹配结果 | [基础文本用例](../../scripts/pg_resident_values.py) | 检查空替换串与找不到目标时的结果 |
 | LEFT、RIGHT 与 REVERSE 的四字节字符 | [基础文本用例](../../scripts/pg_resident_values.py) | 核对完整字符反转、正负截取长度及 NULL 长度传播 |
 | REVERSE 按 Unicode 码点反转 | [公开类型专项](../../scripts/pg_native_query_types.py) | 普通和 pg_catalog 限定调用分别处理预组字符与组合重音序列，核对四字节字符完整保留、组合重音按码点移动，并检查 TEXT OID |

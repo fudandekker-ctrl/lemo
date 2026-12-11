@@ -1029,6 +1029,20 @@ def run_types(*, client, db, file, literal, query):
         ("SELECT CAST(user_id AS SMALLINT) FROM business.orders WHERE user_id=1", "1", 21),
         ("SELECT user_id=1 FROM business.orders WHERE user_id=1", "t", 16),
         ("SELECT label FROM business.items WHERE id=1", "你好", 25),
+        *((f"SELECT TRIM({arguments})", expected, 25)
+          for arguments, expected in (
+              ("' 你😀 '", "你😀"),
+              ("FROM ' 你😀 '", "你😀"),
+              ("BOTH FROM ' 你😀 '", "你😀"),
+              ("LEADING FROM ' 你😀 '", "你😀 "),
+              ("TRAILING FROM ' 你😀 '", " 你😀"),
+              ("'😀' FROM '😀你😀'", "你"),
+              ("BOTH '😀' FROM '😀你😀'", "你"),
+              ("LEADING '😀' FROM '😀你😀'", "你😀"),
+              ("TRAILING '😀' FROM '😀你😀'", "😀你"),
+              ("BOTH NULL::TEXT FROM '😀你😀'", None),
+              ("BOTH '😀' FROM NULL::TEXT", None),
+          )),
         *((f"SELECT {qualifier}{function}({arguments}) FROM business.items WHERE id=1", expected, 25)
           for qualifier in ("", "pg_catalog.")
           for function, space_trimmed, unicode_trimmed in (
