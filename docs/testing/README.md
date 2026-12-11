@@ -448,6 +448,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | POSITION 特殊语法与限定名 STRPOS | [基础文本用例](../../scripts/pg_resident_values.py) | 对同一个文本列，POSITION(needle IN text) 返回 0A000，普通与 pg_catalog 限定的 STRPOS 调用均返回第二个字符的位置。语法来源为 [PostgreSQL REL_17_4 gram.y](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/parser/gram.y#L14844) |
 | STRPOS 与 REPLACE 的 Unicode 查找和替换 | [基础文本用例](../../scripts/pg_resident_values.py) | STRPOS 按字符返回首次匹配位置，检查跨四字节字符的搜索；REPLACE 检查多次匹配全部替换、删除四字节字符、空搜索串和参数 NULL 传播 |
 | STRPOS 与 REPLACE 的返回类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | 普通与 pg_catalog 限定调用均核对结果值和字段 OID，STRPOS 覆盖字符索引、未匹配与 NULL 并断言 INT4，REPLACE 覆盖替换、删除与 NULL 并断言 TEXT |
+| LEFT、RIGHT、REVERSE、STRPOS、REPLACE 的 NULL 源列 | [公开类型专项](../../scripts/pg_native_query_types.py) | 普通和 pg_catalog 限定调用直接读取为 NULL 的业务文本列，断言结果为 NULL，STRPOS 保持 INT4 OID，其余保持 TEXT OID |
 | STRPOS 与 REPLACE 区分预组字符与组合序列 | [基础文本用例](../../scripts/pg_resident_values.py) | 同一输入含预组 é 与 e 加组合重音，分别断言查找位置和替换结果，另一种形式仍保留 |
 | STRPOS 与 REPLACE 区分 Unicode 大小写 | [基础文本用例](../../scripts/pg_resident_values.py) | 在同一文本中区分 é 与 É，核对精确位置、找不到时的零、重复替换，以及只有不同大小写时原文保持原值 |
 | REPLACE 的空源串和重叠匹配 | [基础文本用例](../../scripts/pg_resident_values.py) | 空源串在空和非空搜索串下都返回空串；重叠匹配从左至右只替换非重叠部分，替换产生的文本不再参与匹配 |

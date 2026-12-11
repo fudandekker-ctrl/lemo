@@ -1183,6 +1183,15 @@ def run_types(*, client, db, file, literal, query):
               (r"'\x00ff'::BYTEA", 0, None),
           )),
         ("SELECT label FROM business.items WHERE id=0", None, 25),
+        *((f"SELECT {qualifier}{call} FROM business.items WHERE id=0", None, oid)
+          for qualifier in ("", "pg_catalog.")
+          for call, oid in (
+              ("LEFT(label, 1)", 25),
+              ("RIGHT(label, 1)", 25),
+              ("REVERSE(label)", 25),
+              ("STRPOS(label, '你')", 23),
+              ("REPLACE(label, '你', '!')", 25),
+          )),
         *((f"SELECT (SELECT {projection} FROM business.items WHERE id={key})", value, oid)
           for expression, expected, oid in (
               ("id", "1", 23), ("amount", "10", 20), ("label", "你好", 25),
