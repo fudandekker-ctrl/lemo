@@ -531,6 +531,20 @@ def exercise_multi_partition(query, location, log, client):
         assert rows == [] and description is None, (spec, rows, description)
         assert query("SELECT to_regclass('dates.invalid_spec')") == [[None]], spec
 
+    for source_type in ('DATE', 'BIGINT', 'TEXT'):
+        for options in (
+            "lemo_partition_by = 'source_value', lemo_partition_transform = 'day'",
+            "lemo_partition_spec = 'day(source_value), identity(region)'",
+        ):
+            sql = (
+                f"CREATE TABLE dates.invalid_day (source_value {source_type}, region TEXT) "
+                f"WITH ({options})"
+            )
+            rows, errors, description, _ = client.query(sql)
+            assert len(errors) == 1 and 'unsupported partition source type' in errors[0]['M'], (sql, errors)
+            assert rows == [] and description is None, (sql, rows, description)
+            assert query("SELECT to_regclass('dates.invalid_day')") == [[None]], sql
+
     # Deliberately declare the partition fields in the reverse of their schema order.
     query("CREATE TABLE dates.day_region (region TEXT, event_ts TIMESTAMPTZ, v BIGINT) "
           "WITH (lemo_partition_spec = 'day(event_ts), identity(region)')")
