@@ -966,7 +966,12 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     assert query('SHOW transaction_read_only') == [['on']]
     assert query(count_orders) == [['1000']]
     query('COMMIT')
-    for sql in ('SET TRANSACTION READ WRITE', 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'):
+    for sql in (
+        'SET TRANSACTION READ WRITE',
+        'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ',
+        'SET TRANSACTION DEFERRABLE',
+        'SET TRANSACTION NOT DEFERRABLE',
+    ):
         query('BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY')
         try:
             assert query(count_orders) == [['1000']], sql
