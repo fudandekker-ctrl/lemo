@@ -1300,6 +1300,24 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     # PG authentication and table privileges stay native. Failed privilege
     # checks must happen before remote context resolution or submission.
     query("CREATE ROLE lemo_reader LOGIN PASSWORD 'reader-fixture-password'; GRANT USAGE ON SCHEMA business TO lemo_reader")
+    owner_schema = 'schema_owner_fixture'
+    owner_lookup = (
+        "SELECT oid,pg_catalog.pg_get_userbyid(nspowner) "
+        f"FROM pg_catalog.pg_namespace WHERE nspname='{owner_schema}'"
+    )
+    query(f'CREATE SCHEMA {owner_schema} AUTHORIZATION lemo_reader')
+    try:
+        initial_owner = query(owner_lookup)
+        assert len(initial_owner) == 1 and initial_owner[0][1] == 'lemo_reader', initial_owner
+        current_user = query('SELECT CURRENT_USER')[0][0]
+        sql = f'ALTER SCHEMA {owner_schema} OWNER TO CURRENT_USER'
+        tags = []
+        rows, errors, description, _ = client.query(sql, command_tags=tags)
+        assert not errors and rows == [] and description is None, (sql, rows, errors, description)
+        assert tags == ['ALTER SCHEMA'], (sql, tags)
+        assert query(owner_lookup) == [[initial_owner[0][0], current_user]]
+    finally:
+        query(f'DROP SCHEMA {owner_schema}')
     hba=frontend/'data/pg_hba.conf';hba.write_text('local all lemo_reader scram-sha-256\n'+hba.read_text());query('SELECT pg_reload_conf()')
     pq.PQresultErrorField.argtypes=[ctypes.c_void_p,ctypes.c_int];pq.PQresultErrorField.restype=ctypes.c_char_p
     pq.PQerrorMessage.argtypes=[ctypes.c_void_p];pq.PQerrorMessage.restype=ctypes.c_char_p
