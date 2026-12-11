@@ -410,6 +410,16 @@ def check_basic_window_frames(query, failed):
         actual = query(sql)
         assert actual == [[str(value)] for value in expected], (sql, actual, expected)
 
+    for exclusion, expected in (
+        ("NO OTHERS", [["47"], ["47"], ["47"], ["47"]]),
+        ("CURRENT ROW", [["37"], ["37"], ["35"], ["32"]]),
+        ("GROUP", [[None], [None], [None], [None]]),
+        ("TIES", [["10"], ["10"], ["12"], ["15"]]),
+    ):
+        frame = f"ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE {exclusion}"
+        sql = f"SELECT SUM(k) OVER ({frame}) FROM {source} ORDER BY id"
+        assert query(sql) == expected, (sql, expected)
+
     for kind, first, second, third, distance in (
         ("BIGINT", "10", "12", "15", "2"),
         ("REAL", "1", "1.5", "2.25", "0.5"),
