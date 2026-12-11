@@ -2969,6 +2969,15 @@ print(json.dumps(result))
             ):
                 sql = f"VALUES (3),(1),(2) ORDER BY column1 {clause}"
                 assert query(sql) == expected, sql
+            for clause, expected in (
+                ("ORDER BY 1 NULLS LAST FETCH FIRST 1 ROW WITH TIES", [("1", "a"), ("1", "b")]),
+                ("ORDER BY 1 NULLS FIRST FETCH FIRST 1 ROW WITH TIES", [(None, "n"), (None, "m")]),
+                ("ORDER BY 1 DESC NULLS LAST OFFSET 1 ROW FETCH NEXT 1 ROW WITH TIES",
+                 [("1", "a"), ("1", "b")]),
+                ("ORDER BY 1 FETCH FIRST 0 ROWS WITH TIES", []),
+            ):
+                sql = f"VALUES (1,'a'::TEXT),(2,'c'),(1,'b'),(NULL,'n'),(NULL,'m') {clause}"
+                assert Counter(map(tuple, query(sql))) == Counter(expected), sql
             for limit, expected in ((1, [["2", "b"]]), (0, [])):
                 sql = (
                     "VALUES (1,'a'::TEXT),(3,'c'),(2,'b') "
