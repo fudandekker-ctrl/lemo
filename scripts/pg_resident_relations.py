@@ -1241,6 +1241,12 @@ def check_basic_set_nulls(query):
         page = query(page_sql)
         assert page == [[value] for value in expected[1:3]], (page_sql, page, expected)
 
+        for offset in (0, 1):
+            ties_sql = f"{sql} OFFSET {offset} ROWS FETCH NEXT 1 ROW WITH TIES"
+            remaining = expected[offset:]
+            tied = remaining[:remaining.count(remaining[0])] if remaining else []
+            assert query(ties_sql) == [[value] for value in tied], (ties_sql, tied)
+
     left_pairs = "SELECT * FROM (VALUES (1,10),(1,10),(1,10),(1,20),(2,NULL::INTEGER)) l(a,b)"
     right_pairs = "SELECT * FROM (VALUES (1,10),(1,10),(1,30),(2,NULL::INTEGER)) r(a,b)"
     for operation, expected in (
