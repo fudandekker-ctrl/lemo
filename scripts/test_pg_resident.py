@@ -2954,6 +2954,13 @@ print(json.dumps(result))
                     _,_,oid,_,typmod,_=struct.unpack('!IhIhiH',description[offset:offset+18]);offset+=18;types.append((oid,typmod))
                 evidence.append({'sql':sql,'rows':len(rows),'fields':types})
                 return rows,types
+            for sort_key in ('column2', '2'):
+                for direction, expected in (
+                    ('ASC NULLS LAST', [["3", "a"], ["1", "z"], ["2", None]]),
+                    ('DESC NULLS FIRST', [["2", None], ["1", "z"], ["3", "a"]]),
+                ):
+                    sql = f"VALUES (1,'z'::TEXT),(2,NULL),(3,'a') ORDER BY {sort_key} {direction}"
+                    assert query(sql) == expected, sql
             for limit, expected in ((1, [["2", "b"]]), (0, [])):
                 sql = (
                     "VALUES (1,'a'::TEXT),(3,'c'),(2,'b') "

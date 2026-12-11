@@ -802,6 +802,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | VALUES 首行未声明类型的 NULL | [`native-values`](../../scripts/test_pg_resident.py) | 后续行确定整数扩宽、定点数、REAL / DOUBLE、BOOLEAN、TEXT、DATE、TIME、TIMESTAMP、TIMESTAMPTZ、UUID、BYTEA 的结果类型；全列未声明类型时，顶层和派生表均返回 TEXT OID |
 | 14 种显式类型的全 NULL VALUES | [`native-values`](../../scripts/test_pg_resident.py) | 每种类型独立返回两行 NULL，核对 PostgreSQL 返回 OID，对应派生表返回零行时也核对列名、OID 和 SELECT 0 |
 | 顶层 VALUES 的默认列名与分页 | [原生 VALUES 专项](../../scripts/test_pg_resident.py) | 按 column1 排序后分页，分别核对一行和零行结果，检查 column1、column2 的名称、顺序及 INTEGER 和 TEXT OID |
+| 顶层 VALUES 按列名与序号排序 | [原生 VALUES 专项](../../scripts/test_pg_resident.py) | 对第二列分别使用 column2 和序号 2，检查升序 NULLS LAST 与降序 NULLS FIRST 下的完整行顺序 |
 | 多列 VALUES 独立定型 | [`native-values`](../../scripts/test_pg_resident.py) | 顶层 VALUES 和带列别名的派生表分别检查混合类型，核对逐列 OID、空值位置和大整数的精确结果 |
 | 多列 VALUES 的定点精度与小数位 | [基础类型用例](../../scripts/test_pg_resident.py) | 两列分别声明 NUMERIC(8,2) 和 NUMERIC(12,3)，顶层 VALUES、派生表和零行派生表均检查两列各自的 OID 与 typmod |
 | VALUES 单列混合定点精度与小数位 | [基础类型用例](../../scripts/test_pg_resident.py) | NUMERIC(18,2) 与 NUMERIC(19,3) 双向排列，断言大于 2⁵³ 且相差 0.001 的值均精确保留，列类型为 NUMERIC，NULL 仍为空 |
