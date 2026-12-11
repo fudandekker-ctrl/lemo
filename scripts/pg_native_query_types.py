@@ -566,6 +566,20 @@ def run_types(*, client, db, file, literal, query):
             sql = f"SELECT * FROM {left} {join} {right}"
             assert query(sql) == expected, sql
 
+    for join in ("INNER JOIN", "LEFT JOIN", "RIGHT JOIN", "FULL JOIN"):
+        sql = (
+            f"SELECT a.k, b.k, c.k FROM (VALUES (1)) a(k), (VALUES (2)) b(k) "
+            f"{join} (VALUES (2)) c(k) ON b.k = c.k"
+        )
+        assert query(sql) == [["1", "2", "2"]], sql
+        invalid = sql.replace("ON b.k", "ON a.k")
+        tags = []
+        rows, errors, description, _ = client.query(invalid, command_tags=tags)
+        assert [error["C"] for error in errors] == ["42P01"], (invalid, errors)
+        assert rows == [] and description is None and tags == [], (invalid, rows, description, tags)
+        explicit = invalid.replace("a(k), ", "a(k) CROSS JOIN ").replace("(VALUES (2)) c(k)", "(VALUES (1)) c(k)")
+        assert query(explicit) == [["1", "2", "1"]], explicit
+
     for left, right in (("1", "TRUE"), ("TRUE", "1")):
         for join, qualification in (("JOIN", " USING (k)"), ("NATURAL JOIN", "")):
             sql = f"SELECT k FROM (VALUES ({left})) AS a(k) {join} (VALUES ({right})) AS b(k){qualification}"

@@ -794,6 +794,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | JOIN ON 的布尔类型要求 | [公开类型专项](../../scripts/pg_native_query_types.py) | INNER、LEFT、RIGHT、FULL 连接分别使用整数列作 ON 条件，均返回 42804；改用布尔等值条件后均返回匹配行 |
 | WHERE、HAVING、FILTER 和 CASE WHEN 的布尔类型要求 | [公开类型专项](../../scripts/pg_native_query_types.py) | 四种位置各自使用整数列作条件，均返回 42804，无结果行、列描述或完成标签 |
 | FROM 逗号连接与 CROSS JOIN | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 两种写法分别核对完整笛卡尔积，逗号连接另查 WHERE 等值筛选后的匹配行 |
+| 逗号连接和显式 JOIN 的绑定顺序 | [公开类型专项](../../scripts/pg_native_query_types.py) | INNER、LEFT、RIGHT、FULL 各检查 ON 可引用本次连接的输入，引用逗号前的输入返回 42P01；将逗号改成 CROSS JOIN 后该输入在 ON 中可见 |
 | CROSS JOIN 与逗号连接的同名列绑定 | [公开类型专项](../../scripts/pg_native_query_types.py) | 两种写法的 SELECT 与 ORDER BY 各查未限定同名列返回 42702、无结果行或完成标签；改用表限定名后可以同时读取两侧同名列 |
 | 等值连接的重复匹配 | [`check_null_join_keys`](../../scripts/pg_resident_relations.py) | INNER、LEFT、RIGHT、FULL 分别断言同一键在两侧各出现两次时产生四条匹配，并核对各侧未匹配行 |
 | JOIN USING 别名的星号与作用域 | [基础关系用例](../../scripts/pg_resident_relations.py)与[前端边界专项](../../scripts/test_pg_resident.py) | 别名星号按 USING 列表顺序展开合并键，仍可通过两侧表别名读取非键列；经 USING 别名读取非键列返回 42703 |
