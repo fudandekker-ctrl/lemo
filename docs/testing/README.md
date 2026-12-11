@@ -702,6 +702,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | RESET ALL | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 同时恢复分区数和结果批次行数，原预备语句仍可执行并返回预期结果 |
 | SMALLINT、INTEGER、BIGINT、BOOLEAN、TEXT、NUMERIC、REAL、DOUBLE PRECISION、BYTEA、UUID、DATE、TIME、TIMESTAMP、TIMESTAMPTZ 参数 | [`check_basic_bound_types`](../../scripts/pg_native_query_types.py) | 每种类型独立使用 SQL PREPARE / EXECUTE，检查普通值、NULL、结果 OID；定点投影另查 typmod，带时区的结果比较同一瞬间 |
 | SQL EXECUTE 的结果列别名与文本格式 | [公开类型专项](../../scripts/pg_native_query_types.py) | 所有基础绑定类型及别名分别以普通值和 NULL 执行，核对结果描述保留投影别名 v 且格式码为 0 |
+| SQL EXECUTE 返回零行的结果描述 | [公开类型专项](../../scripts/pg_native_query_types.py) | 同一预备查询绑定匹配值和 NULL，分别核对 SELECT 1 与 SELECT 0，结果描述保持一致 |
 | 排序、分页、集合运算、五种基础 JOIN 与 USING | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 每种形态逐条断言顺序、重复次数、匹配行或未匹配行；分页包含零、NULL、ALL 和越过末尾 |
 | ORDER BY 的输出别名、列序号、隐藏键及表达式 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 比较完整有序结果；输出名与来源列同名时验证排序绑定到输出表达式 |
 | 多列 ORDER BY 的混合方向与次键 NULL 位置 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 主键相同的行按次键重排，分别核对 ASC/DESC 和 DESC/ASC 以及次键 NULLS LAST/FIRST 的完整行序 |

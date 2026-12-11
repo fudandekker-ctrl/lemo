@@ -5,6 +5,26 @@ import struct
 from test_pg_custom_scan import packet
 
 def check_basic_bound_types(client, query):
+    query(
+        "PREPARE basic_empty_result(bigint) AS "
+        "SELECT user_id AS matched_id FROM business.orders WHERE user_id=$1"
+    )
+    try:
+        expected_description = None
+        for argument, expected_rows in (("1", [["1"]]), ("NULL", [])):
+            sql = f"EXECUTE basic_empty_result({argument})"
+            tags = []
+            rows, errors, description, _ = client.query(sql, command_tags=tags)
+            assert not errors and rows == expected_rows, (sql, errors, rows)
+            assert tags == [f"SELECT {len(expected_rows)}"], (sql, tags)
+            if expected_description is None:
+                assert description is not None, sql
+                expected_description = description
+            else:
+                assert description == expected_description, (sql, description)
+    finally:
+        query("DEALLOCATE basic_empty_result")
+
     for precision in (0, 54):
         sql = (
             f"PREPARE basic_bound_type(FLOAT({precision})) AS "
