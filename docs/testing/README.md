@@ -464,6 +464,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | LEFT 与 RIGHT 的四字节字符负长度耗尽 | [基础文本用例](../../scripts/pg_resident_values.py) | 在三个字符的源串上，两种截取方向均检查负长度的绝对值等于三和大于三时返回空串 |
 | LEFT 与 RIGHT 的组合字符边界 | [基础文本用例](../../scripts/pg_resident_values.py) | 输入包含 e 与独立组合重音；正长度可在两者之间截取，负长度去掉两个汉字后完整保留组合序列 |
 | SUBSTRING(text FOR count) | [基础文本用例](../../scripts/pg_resident_values.py) | 省略 FROM 时从首字符开始，分别核对一个字符、零长度、超出文本长度和 NULL 长度。语法参考 [PostgreSQL REL_17_4 gram.y](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/parser/gram.y#L15724) |
+| 本地 SELECT 的 SUBSTRING 负长度 | [基础文本用例](../../scripts/pg_resident_values.py) | 逗号、FROM/FOR 和仅 FOR 三种文本写法均返回 22011，无行、列描述或完成标签；同一连接之后可使用非负长度读取完整字符 |
 | SUBSTRING 的 Unicode 起点与长度 | [基础文本用例](../../scripts/pg_resident_values.py) | 对包含四字节字符的文本核对正负起点、零长度和超出剩余字符的长度，逗号与 FROM/FOR 写法均有结果断言；起点正好是最后一个四字节字符或越过末尾一位时，分别检查有无显式长度 |
 | SUBSTRING 的 INTEGER 起点与长度边界 | [公开类型专项](../../scripts/pg_native_query_types.py) | 逗号与 FROM/FOR 两种写法均核对最小起点、最大起点、最大长度及最小起点搭配最大长度，逐条核对多字节文本截取结果和 TEXT OID |
 | 修剪、填充和重复函数的可空控制参数 | [基础文本用例](../../scripts/pg_resident_values.py) | 非空文本分别搭配 NULL 修剪字符、NULL 长度、NULL 填充串与 NULL 重复次数，断言相应签名返回 NULL |
