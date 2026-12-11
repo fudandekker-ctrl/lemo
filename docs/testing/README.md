@@ -643,7 +643,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 受管 UPDATE 与 DELETE 的缺失列 | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | UPDATE 的缺失赋值列、UPDATE 和 DELETE 的缺失谓词列均返回 42703，无行、列描述或完成标签，且快照与独立读取的数据保持原值 |
 | 受管 UPDATE 与 DELETE 的目标表别名 | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | 两条写入分别用 AS target 限定等值谓词，核对 UPDATE / DELETE 完成标签和独立 Iceberg 读者返回的数据；指定目标别名后继续用原表名限定谓词，均返回 42P01，无完成标签且快照与数据保持原值 |
 | 受管表 TRUNCATE 的准入边界 | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | 默认、显式 TABLE ONLY，以及单独指定 CONTINUE IDENTITY、RESTART IDENTITY、RESTRICT、CASCADE 的写法均返回 0A000，没有结果、列描述或完成标签；快照位置与独立读取的行袋均保持原值 |
-| 受管表 MERGE 的准入边界 | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | 匹配后的 UPDATE、匹配后的 DELETE、未匹配时的 INSERT 各自返回 0A000，无行、列描述或完成标签，且快照和数据保持原值 |
+| 受管表 MERGE 的准入边界 | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | 检查匹配后更新或删除、未匹配时插入及显式 BY TARGET、BY SOURCE 的更新和删除，以及三种匹配状态下的 DO NOTHING；均返回 0A000，无行、列描述或完成标签，快照和数据保持原值 |
 | 受管 DELETE 的显式整数谓词与拒绝条件 | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | BIGINT 字面量删除命中行；用 SMALLINT 字面量重删同一键返回 DELETE 0；省略 WHERE 或带 RETURNING 返回 0A000，快照与数据保持原值 |
 | 受管 INSERT、UPDATE、DELETE 的非零完成计数 | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | INSERT 核对完成标签中的三行及写后行袋，UPDATE 和 DELETE 从变更前的独立读取计算命中行数，再检查完成标签和变更后的完整行袋 |
 | 受管 UPDATE 与 DELETE 的零匹配及谓词写法 | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | SMALLINT、INTEGER 和 BIGINT 三种合法等值谓词没有命中时分别返回 UPDATE 0 或 DELETE 0；IS NULL、等于类型化 NULL、常量 FALSE / NULL、字面量在左的等值谓词、范围比较及 AND / OR 复合谓词返回 0A000；每次拒绝核对无完成标签且快照和数据保持原值 |
