@@ -1263,6 +1263,30 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     assert query(partition_setting) == original_partitions
     assert query(count_orders) == [['1000']]
     empty_registry()
+    try:
+        for rollback_to, committed in ((True, '3'), (False, '4')):
+            query('SET SESSION lemo.query_partitions = 2')
+            query('BEGIN READ ONLY')
+            try:
+                query('SET SESSION lemo.query_partitions = 3')
+                query('SAVEPOINT session_setting')
+                query('SET SESSION lemo.query_partitions = 4')
+                assert query(partition_setting) == [['4']]
+                if rollback_to:
+                    query('ROLLBACK TO SAVEPOINT session_setting')
+                query('RELEASE SAVEPOINT session_setting')
+                assert query(partition_setting) == [[committed]]
+                query('COMMIT')
+            except BaseException:
+                query('ROLLBACK')
+                raise
+            assert query(partition_setting) == [[committed]]
+    finally:
+        query('RESET lemo.query_partitions')
+    assert query(partition_setting) == original_partitions
+    assert query(count_orders) == [['1000']]
+    empty_registry()
+
     for finish in ('COMMIT', 'COMMIT WORK', 'COMMIT TRANSACTION', 'END', 'END WORK', 'END TRANSACTION'):
         query('BEGIN READ ONLY')
         query('SET SESSION lemo.query_partitions = 9')

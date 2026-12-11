@@ -1089,6 +1089,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | RELEASE SAVEPOINT 外层保存点 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 释放外层后保留事务内设置和读取能力，外层及其内层均不可回滚，返回 3B001；更早的保存点仍可用于恢复 |
 | ROLLBACK TO 外层保存点 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | WORK 和 TRANSACTION 写法均可回滚到外层，恢复分区数并保留目标保存点；之后创建的内层保存点返回 3B001 |
 | 事务内 SET SESSION 与 SET LOCAL | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 两种设置顺序分别核对每次赋值立即可见；COMMIT 保留事务内的会话值，ROLLBACK 恢复事务前的会话值，重置后仍能查询业务表 |
+| 保存点回滚与释放对 SET SESSION 的影响 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 保存点前后分别设置会话值，ROLLBACK TO 后提交保留早期值，直接 RELEASE 后提交保留较晚值；两种路径均核对提交前后配置 |
 | SET LOCAL TO DEFAULT 与 SET SESSION TO DEFAULT | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 事务内临时恢复分区数默认值并读取业务表，提交和回滚均重新显现会话值；会话级 TO DEFAULT 恢复连接初始值 |
 | 省略 SESSION 的 SET 等号与 TO 写法 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 两种写法各检查会话级赋值可由 SHOW 读回，再用 DEFAULT 恢复初始分区数 |
 | 事务外的 SET LOCAL | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 普通值和 DEFAULT 均返回 SET 完成标签，无数据行或列描述，后续 SHOW 仍返回原会话值 |
