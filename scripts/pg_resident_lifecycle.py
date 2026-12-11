@@ -966,6 +966,19 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     assert query('SHOW transaction_read_only') == [['on']]
     assert query(count_orders) == [['1000']]
     query('COMMIT')
+    for sql in ('SET TRANSACTION READ WRITE', 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'):
+        query('BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY')
+        try:
+            assert query(count_orders) == [['1000']], sql
+            tags = []
+            rows, errors, description, _ = client.query(sql, command_tags=tags)
+            assert [error['C'] for error in errors] == ['25001'], (sql, errors)
+            assert rows == [] and description is None and tags == [], (sql, rows, description, tags)
+            failed(count_orders, '25P02')
+        finally:
+            query('ROLLBACK')
+        assert query(count_orders) == [['1000']], sql
+
     initial_deferrable = query('SHOW transaction_deferrable')
     for mode, value in (('DEFERRABLE', 'on'), ('NOT DEFERRABLE', 'off')):
         query('BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY')
