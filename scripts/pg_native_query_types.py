@@ -681,6 +681,13 @@ def run_types(*, client, db, file, literal, query):
         assert [error["C"] for error in errors] == ["42P10"], (sql, errors)
         assert rows == [] and description is None and tags == [], (sql, rows, description, tags)
 
+    fetch_source = "SELECT x FROM (VALUES (2), (1), (2), (3)) v(x) ORDER BY x OFFSET 1 ROW"
+    for position in ("FIRST", "NEXT"):
+        only_sql = f"{fetch_source} FETCH {position} ROWS ONLY"
+        ties_sql = f"{fetch_source} FETCH {position} ROWS WITH TIES"
+        assert query(only_sql) == [["2"]], only_sql
+        assert query(ties_sql) == [["2"], ["2"]], ties_sql
+
     for left, right in (("1", "TRUE"), ("TRUE", "1")):
         for join, qualification in (("JOIN", " USING (k)"), ("NATURAL JOIN", "")):
             sql = f"SELECT k FROM (VALUES ({left})) AS a(k) {join} (VALUES ({right})) AS b(k){qualification}"
