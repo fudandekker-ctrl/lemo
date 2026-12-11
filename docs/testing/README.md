@@ -527,6 +527,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 取值窗口的零行结果描述 | [基础窗口用例](../../scripts/pg_resident_windows.py) | LAG、LEAD、FIRST_VALUE、LAST_VALUE、NTH_VALUE 对十四种输入类型均断言零行时九列的类型保留，完成标签为 SELECT 0；NUMERIC(12,2) 的有行与零行结果均检查九列保留精度和小数位 |
 | NTILE 的零桶、负桶与空输入 | [分布式窗口专项与分区前缀专项](../../scripts/test_pg_resident.py) | 固定负桶交由固定 DuckDB 对照检查；空输入上的零桶核对零行；实际求值到动态零桶时，原生入口断言 XX000，PostgreSQL 对照断言 22014；在原连接将零桶改为合法值后，立即执行并对照结果 |
 | NTILE 的分区与 NULL 参数、NTH_VALUE 的 NULL 位置 | [基础窗口用例](../../scripts/pg_resident_windows.py) | 检查每组从第 1 桶开始，桶数或位置为 NULL 时每行返回 NULL；另检查降序 LEAD 区分行内 NULL 和越界默认值 |
+| NTILE 等量分桶与排序方向 | [基础窗口用例](../../scripts/pg_resident_windows.py) | 逐行核对四行分成两个等量桶时的升序和降序桶号、四桶各一行及分区内等分，检查 INTEGER OID 和 SELECT 4 |
 | 无 FROM 的窗口取值 | [基础窗口用例](../../scripts/pg_resident_windows.py) | LAG 和 LEAD 分别检查一至三参数写法、零偏移和越界默认值；FIRST、LAST、NTH 检查单行、NULL 和越界位置；过滤掉隐含行后五类函数均无输出 |
 | LAG、LEAD、FIRST_VALUE、LAST_VALUE、NTH_VALUE | [`check_basic_window_values`](../../scripts/pg_resident_windows.py) | 三行定序输入，包含默认偏移、显式偏移、缺失值默认值、帧内 NULL 与越界位置 |
 | LAG / LEAD 与只含当前行的帧 | [基础窗口用例](../../scripts/pg_resident_windows.py) | 两个方向均能读取帧外、分区内的相邻行；已存在相邻行的 NULL 保持原值，只有越过分区边界才返回默认值 |
