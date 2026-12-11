@@ -61,8 +61,16 @@ def check_basic_window_ranking(query, client):
             assert description[2:end] == b"result", (sql, description)
             assert struct.unpack_from("!I", description, end + 7)[0] == oid, (sql, description)
 
-    sql = f"SELECT NTILE(NULL::INTEGER) OVER (ORDER BY id) FROM {source} ORDER BY id"
-    assert query(sql) == [[None], [None], [None], [None]], sql
+    for expression in ("NTILE(NULL::INTEGER)", "NTH_VALUE(id::INTEGER,NULL::INTEGER)"):
+        sql = f"SELECT {expression} OVER (ORDER BY id) AS result FROM {source} ORDER BY id"
+        tags = []
+        rows, errors, description, _ = client.query(sql, command_tags=tags)
+        assert not errors and rows == [[None]] * 4, (sql, rows, errors)
+        assert tags == ["SELECT 4"], (sql, tags)
+        assert description and struct.unpack_from("!H", description)[0] == 1, (sql, description)
+        end = description.index(b"\0", 2)
+        assert description[2:end] == b"result", (sql, description)
+        assert struct.unpack_from("!I", description, end + 7)[0] == 23, (sql, description)
 
 
     nullable_source = "(VALUES (1,NULL::INTEGER),(2,10),(3,NULL),(4,20),(5,20)) AS v(id,k)"
