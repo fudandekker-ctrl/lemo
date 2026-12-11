@@ -1247,6 +1247,22 @@ def check_basic_set_nulls(query):
             tied = remaining[:remaining.count(remaining[0])] if remaining else []
             assert query(ties_sql) == [[value] for value in tied], (ties_sql, tied)
 
+    left_page = f"({left} ORDER BY x NULLS LAST LIMIT 2)"
+    right_page = f"({right} ORDER BY x DESC NULLS LAST LIMIT 2)"
+    for operation, expected in (
+        ("UNION", ["1", "3"]),
+        ("UNION DISTINCT", ["1", "3"]),
+        ("UNION ALL", ["1", "1", "1", "3"]),
+        ("INTERSECT", ["1"]),
+        ("INTERSECT DISTINCT", ["1"]),
+        ("INTERSECT ALL", ["1"]),
+        ("EXCEPT", []),
+        ("EXCEPT DISTINCT", []),
+        ("EXCEPT ALL", ["1"]),
+    ):
+        sql = f"{left_page} {operation} {right_page} ORDER BY 1"
+        assert query(sql) == [[value] for value in expected], (sql, expected)
+
     left_pairs = "SELECT * FROM (VALUES (1,10),(1,10),(1,10),(1,20),(2,NULL::INTEGER)) l(a,b)"
     right_pairs = "SELECT * FROM (VALUES (1,10),(1,10),(1,30),(2,NULL::INTEGER)) r(a,b)"
     for operation, expected in (
