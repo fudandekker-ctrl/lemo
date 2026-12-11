@@ -1732,19 +1732,20 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     query('BEGIN READ ONLY')
     query(f'DECLARE basic_cursor {cursor_body}')
     query(f'DECLARE unopened_cursor {cursor_body}')
-    query('SAVEPOINT duplicate_cursor')
-    tags = []
-    rows, errors, description, _ = client.query(
-        'DECLARE basic_cursor CURSOR FOR SELECT user_id FROM business.orders WHERE user_id=9',
-        command_tags=tags,
-    )
-    assert [error['C'] for error in errors] == ['42P03'], errors
-    assert not rows and description is None and tags == [], (rows, description, tags)
-    query('ROLLBACK TO SAVEPOINT duplicate_cursor')
-    query('RELEASE SAVEPOINT duplicate_cursor')
     assert query('FETCH FORWARD 0 FROM basic_cursor') == []
-    assert query('FETCH NEXT FROM basic_cursor') == [['0']]
-    assert query('FETCH ALL FROM basic_cursor') == [['1'], ['2']]
+    for expected in ([['0']], [['1']]):
+        query('SAVEPOINT duplicate_cursor')
+        tags = []
+        rows, errors, description, _ = client.query(
+            'DECLARE basic_cursor CURSOR FOR SELECT user_id FROM business.orders WHERE user_id=9',
+            command_tags=tags,
+        )
+        assert [error['C'] for error in errors] == ['42P03'], errors
+        assert not rows and description is None and tags == [], (rows, description, tags)
+        query('ROLLBACK TO SAVEPOINT duplicate_cursor')
+        query('RELEASE SAVEPOINT duplicate_cursor')
+        assert query('FETCH NEXT FROM basic_cursor') == expected
+    assert query('FETCH ALL FROM basic_cursor') == [['2']]
     assert query('FETCH NEXT FROM basic_cursor') == []
     query(f'DECLARE partial_close_all_cursor {cursor_body}')
     assert query('FETCH NEXT FROM partial_close_all_cursor') == [['0']]
