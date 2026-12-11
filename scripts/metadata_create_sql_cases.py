@@ -137,9 +137,13 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
         if oid == 1700:
             assert struct.unpack_from('!i', description, offset + 12)[0] == (12 << 16) + 6, description
         offset += 18
-    assert query("INSERT INTO created.basic_column_types AS target "
-                 "SELECT user_id, -42::INTEGER, TRUE, '你好'::TEXT, DATE '2024-02-29', "
-                 "-12.34::NUMERIC(12,2) FROM business.input WHERE user_id=1") == []
+    alias_insert = (
+        "INSERT INTO created.basic_column_types AS target "
+        "SELECT user_id, -42::INTEGER, TRUE, '你好'::TEXT, DATE '2024-02-29', "
+        "-12.34::NUMERIC(12,2) FROM business.input WHERE user_id=1"
+    )
+    rows, errors, description, _ = client.query(alias_insert)
+    assert not errors and rows == [] and description is None, (alias_insert, rows, errors, description)
     assert client.tags == ['INSERT 0 1'], client.tags
     query("INSERT INTO created.basic_column_types "
           "SELECT user_id, NULL::INTEGER, NULL::BOOLEAN, NULL::TEXT, NULL::DATE, "
@@ -332,6 +336,13 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
     for columns in ('user_id,amount', 'USER_ID,AMOUNT', '"user_id","amount"'):
         sql = insert_lifecycle.replace('(user_id,amount)', f'({columns})', 1) + ' WHERE FALSE'
         assert query(sql) == [], sql
+        assert client.tags == ['INSERT 0 0'], (sql, client.tags)
+        assert table('lifecycle') == [(old_id, old_head)], sql
+        assert query('SELECT COUNT(*) FROM created.lifecycle') == [['0']], sql
+    for alias in ('TARGET', '"Target"'):
+        sql = insert_lifecycle.replace('created.lifecycle ', f'created.lifecycle AS {alias} ', 1) + ' WHERE FALSE'
+        rows, errors, description, _ = client.query(sql)
+        assert not errors and rows == [] and description is None, (sql, rows, errors, description)
         assert client.tags == ['INSERT 0 0'], (sql, client.tags)
         assert table('lifecycle') == [(old_id, old_head)], sql
         assert query('SELECT COUNT(*) FROM created.lifecycle') == [['0']], sql
