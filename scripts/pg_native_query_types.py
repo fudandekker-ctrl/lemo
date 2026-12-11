@@ -623,6 +623,21 @@ def run_types(*, client, db, file, literal, query):
         )
         assert query(sql) == [["1", "2", "2"], ["2", "1", "1"], [None, "2", "0"]], sql
 
+    for condition, expected in (
+        ("flag", [["t", "2"]]),
+        ("NOT flag", [["f", "1"]]),
+        ("flag IS NULL", [[None, "2"]]),
+        ("TRUE", [["f", "1"], ["t", "2"], [None, "2"]]),
+        ("FALSE", []),
+        ("NULL::BOOLEAN", []),
+    ):
+        sql = (
+            "SELECT flag, COUNT(*) FROM (VALUES (TRUE), (TRUE), (FALSE), "
+            "(NULL::BOOLEAN), (NULL)) v(flag) "
+            f"GROUP BY flag HAVING {condition} ORDER BY flag NULLS LAST"
+        )
+        assert query(sql) == expected, (sql, expected)
+
     for left, right in (("1", "TRUE"), ("TRUE", "1")):
         for join, qualification in (("JOIN", " USING (k)"), ("NATURAL JOIN", "")):
             sql = f"SELECT k FROM (VALUES ({left})) AS a(k) {join} (VALUES ({right})) AS b(k){qualification}"
