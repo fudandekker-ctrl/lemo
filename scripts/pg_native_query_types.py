@@ -1029,7 +1029,7 @@ def run_types(*, client, db, file, literal, query):
         ("SELECT CAST(user_id AS SMALLINT) FROM business.orders WHERE user_id=1", "1", 21),
         ("SELECT user_id=1 FROM business.orders WHERE user_id=1", "t", 16),
         ("SELECT label FROM business.items WHERE id=1", "你好", 25),
-        *((f"SELECT SUBSTRING(label || '😀' {arguments}) FROM business.items WHERE id=1", expected, 25)
+        *((f"SELECT SUBSTRING('你好😀'::TEXT {arguments})", expected, 25)
           for arguments, expected in (
               (", (-2147483648)::INTEGER", "你好😀"),
               ("FROM (-2147483648)::INTEGER", "你好😀"),

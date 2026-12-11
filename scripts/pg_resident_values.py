@@ -2892,6 +2892,8 @@ def run_values(*, client, db, failed, literal, native_baseline, native_oracle, p
     assert query("SELECT SUBSTRING(label,1,-1) FROM business.items WHERE id=0")==[[None]]
     native_oracle("SELECT SUBSTRING(label,0,2) AS zero_start,SUBSTRING(label,-1,3) AS negative_start,SUBSTRING(label,-1) AS suffix FROM business.items WHERE id=1")
     native_oracle("SELECT SUBSTRING(label,1,-1) FROM business.items WHERE id=1")
+    for arguments in (", 2, -1", "FROM 2 FOR -1", "FOR -1"):
+        native_oracle(f"SELECT SUBSTRING(label || '😀' {arguments}) AS result FROM business.items WHERE id=1")
     query("PREPARE scalar_membership(bigint,text) AS SELECT user_id,user_id IN (1,$1,NULL) AS member,CONCAT($2,NULL) AS joined FROM orders WHERE user_id<3 ORDER BY user_id")
     assert query("EXECUTE scalar_membership(2,'x')")==[['0',None,'x'],['1','t','x'],['2','t','x']]
     assert query("EXECUTE scalar_membership(NULL,NULL)")==[['0',None,''],['1','t',''],['2',None,'']]
