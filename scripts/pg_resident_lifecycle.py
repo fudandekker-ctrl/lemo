@@ -1442,15 +1442,15 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         finally:
             query('ROLLBACK')
         failed('FETCH NEXT FROM rejected_cursor', '34000')
-    for direction in ('FETCH BACKWARD 1', 'FETCH PRIOR', 'FETCH ABSOLUTE 1',
-                      'FETCH RELATIVE 1', 'MOVE BACKWARD 1'):
-        query('BEGIN READ ONLY')
-        try:
-            query(f'DECLARE backward_cursor NO SCROLL {cursor_body}')
-            failed(f'{direction} FROM backward_cursor', '0A000')
-        finally:
-            query('ROLLBACK')
-        empty_registry()
+    for command in ('FETCH', 'MOVE'):
+        for direction in ('BACKWARD 1', 'PRIOR', 'FIRST', 'LAST', 'ABSOLUTE 1', 'RELATIVE 1'):
+            query('BEGIN READ ONLY')
+            try:
+                query(f'DECLARE backward_cursor NO SCROLL {cursor_body}')
+                failed(f'{command} {direction} FROM backward_cursor', '0A000')
+            finally:
+                query('ROLLBACK')
+            empty_registry()
     savepoint_cursors = (
         "SELECT name FROM pg_catalog.pg_cursors "
         "WHERE name IN ('cursor_before_point','cursor_after_point') ORDER BY name"
