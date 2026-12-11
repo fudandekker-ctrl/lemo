@@ -1196,6 +1196,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | CREATE VIEW 的完成标签与重名错误 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 首次创建和兼容替换均返回 CREATE VIEW，无结果行或列描述；普通重名创建返回 42P07，原视图仍可读 |
 | CREATE VIEW 的列名列表长度 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 两列查询指定三个列名时返回 42601，目录仍无视图；只指定首列时保留第二列的查询别名。依据 [PostgreSQL 17.4 DefineView](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/commands/view.c#L412-L437) |
 | CREATE VIEW 的重名列 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 显式列表重名、显式名称与继承名称冲突、只用查询别名导致重名，三种写法均返回 42701，目录中不生成视图，改用唯一列名后可创建 |
+| CREATE VIEW 列别名的大小写冲突 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 未加引号的大写列名与小写列重名，以及带引号和未加引号的同形小写列，均返回 42701；带引号的混合大小写名称可与小写列共存，两列名称分别出现在列描述中 |
 | CREATE OR REPLACE VIEW 创建缺失视图 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 对目录中不存在的目标执行后，检查目录出现 OID，并能通过新视图读取原查询结果 |
 | CREATE OR REPLACE VIEW 的对象标识与列名约束 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 兼容替换更新结果并保留视图 OID 和列注释；替换时尝试改列名返回 42P16，原结果和 OID 保留 |
 | CREATE OR REPLACE VIEW 的列类型与列数约束 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 修改已有列的类型或删去已有列返回 42P16，原结果和 OID 保留；在末尾追加列成功，SELECT * 按原列、新列顺序返回且 OID 保留 |

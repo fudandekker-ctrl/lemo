@@ -850,6 +850,8 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     assert query(f"SELECT to_regclass('{view_columns}')") == [[None]]
     for ddl in (
         f'CREATE VIEW {view_columns} (order_key, order_key) AS {select_columns}',
+        f'CREATE VIEW {view_columns} (order_key, ORDER_KEY) AS {select_columns}',
+        f'CREATE VIEW {view_columns} ("order_key", order_key) AS {select_columns}',
         f'CREATE VIEW {view_columns} (source_amount) AS {select_columns}',
         f'CREATE VIEW {view_columns} AS '
         'SELECT user_id AS order_key, amount AS order_key FROM business.orders WHERE user_id=1',
@@ -862,6 +864,19 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         failed(f'SELECT source_key FROM {view_columns}', '42703')
     finally:
         query(f'DROP VIEW {view_columns}')
+    query(f'CREATE VIEW {view_columns} (order_key, "Order_Key") AS {select_columns}')
+    try:
+        sql = f'SELECT order_key, "Order_Key" FROM {view_columns}'
+        rows, errors, description, _ = client.query(sql)
+        assert not errors and rows == [['1', '1']] and description, (sql, rows, errors)
+        first_end = description.index(b'\0', 2)
+        second_start = first_end + 19
+        second_end = description.index(b'\0', second_start)
+        assert description[2:first_end] == b'order_key', description
+        assert description[second_start:second_end] == b'Order_Key', description
+    finally:
+        query(f'DROP VIEW {view_columns}')
+
     def check_schema_ddl(sql, expected_tag):
         tags = []
         rows, errors, description, _ = client.query(sql, command_tags=tags)
