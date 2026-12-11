@@ -713,6 +713,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | PREPARE 中重复使用同一参数编号 | [基础预备语句用例](../../scripts/pg_resident_values.py) | 单个 BIGINT 实参同时用于投影与等值谓词，核对重绑、NULL 返回零行，以及多传实参返回 42601 后仍可执行 |
 | PREPARE 的参数推导与 EXECUTE 参数校验 | [`check_basic_prepared_statement`](../../scripts/pg_resident_values.py) | 从 BIGINT 谓词推导参数；参数不足及过多返回 42601，非法 BIGINT 文本返回 22P02、布尔实参返回 42804、越界文本返回 22003，随后同一语句可用合法数字文本、整数和 NULL 执行 |
 | PREPARE 显式声明但未使用的参数 | [基础预备语句用例](../../scripts/pg_resident_values.py) | 只引用第二个参数时目录仍按顺序列出 TEXT 和 BIGINT，执行仍要求两个实参；首参为文本或 NULL 均只输出第二个实参，缺参返回 42601 |
+| PREPARE 跳过未声明的参数编号 | [基础预备语句用例](../../scripts/pg_resident_values.py) | 只引用并显式转换第二个参数时，第一个未声明的参数无法推导，返回 42P18 且不登记语句；声明两个参数后可用相同名称成功准备 |
 | LIMIT 与 OFFSET 参数重绑 | [值语义专项](../../scripts/pg_resident_values.py) | 同一预备语句重绑正常值、零、NULL 与到达末尾的偏移；负 OFFSET 返回 2201X，随后可继续使用原语句 |
 | FETCH NEXT 与 OFFSET 参数重绑 | [值语义专项](../../scripts/pg_resident_values.py) | 分别预备 ONLY 和 WITH TIES，重绑正常值、零、NULL 与末尾偏移，核对并列行处理；负行数与负偏移分别返回 2201W 和 2201X，之后原语句仍可执行 |
 | FETCH 的表达式和 NULL 行数、OFFSET 表达式 | [基础关系用例](../../scripts/pg_resident_relations.py) | 用固定的三行有序结果逐项检查计算出的 FETCH 行数、NULL 行数保留全部行、计算出的 OFFSET 跳过前两行 |

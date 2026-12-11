@@ -2361,6 +2361,10 @@ def check_basic_prepared_statement(query, failed):
     finally:
         query("DEALLOCATE basic_repeated_parameter")
 
+    failed("PREPARE basic_unused_first AS SELECT $2::BIGINT AS result", "42P18")
+    assert query(
+        "SELECT name FROM pg_prepared_statements WHERE name='basic_unused_first'"
+    ) == []
     query("PREPARE basic_unused_first(text,bigint) AS SELECT $2 AS result")
     try:
         assert query(
