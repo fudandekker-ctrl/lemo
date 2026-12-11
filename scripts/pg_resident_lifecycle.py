@@ -1736,7 +1736,13 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     assert not errors and rows == [] and description is None, (declare_sql, rows, errors, description)
     assert tags == ['DECLARE CURSOR'], (declare_sql, tags)
     query(f'DECLARE unopened_cursor {cursor_body}')
-    assert query('FETCH FORWARD 0 FROM basic_cursor') == []
+    tags = []
+    rows, errors, description, _ = client.query('FETCH FORWARD 0 FROM basic_cursor', command_tags=tags)
+    assert not errors and rows == [] and tags == ['FETCH 0'], (rows, errors, tags)
+    assert description and struct.unpack_from("!H", description)[0] == 1, description
+    end = description.index(b"\0", 2)
+    assert description[2:end] == b"user_id", description
+    assert struct.unpack_from("!I", description, end + 7)[0] == 20, description
     for expected in ([['0']], [['1']]):
         query('SAVEPOINT duplicate_cursor')
         tags = []
