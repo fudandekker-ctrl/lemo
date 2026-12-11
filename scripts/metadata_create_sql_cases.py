@@ -72,9 +72,13 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
         assert client.tags == ['INSERT 0 1'], client.tags
         assert query('SELECT user_id FROM created.same_name ORDER BY user_id') == [['1'], ['2']]
         assert rows("SELECT table_id,metadata FROM ice_tables WHERE ns='sql_created_peer' AND name='same_name'") == peer_table
+        assert query("SELECT to_regclass('same_name') = 'created.same_name'::regclass") == [['t']]
         query('DROP TABLE same_name')
         assert client.tags == ['DROP TABLE'], client.tags
         assert not table('same_name')
+        assert query("SELECT to_regclass('created.same_name') IS NULL") == [['t']]
+        assert query("SELECT to_regclass('same_name') = 'created_peer.same_name'::regclass") == [['t']]
+        assert query('SELECT user_id FROM same_name ORDER BY user_id') == [['1'], ['2']]
         assert rows("SELECT table_id,metadata FROM ice_tables WHERE ns='sql_created_peer' AND name='same_name'") == peer_table
         assert query('SELECT user_id FROM created_peer.same_name ORDER BY user_id') == [['1'], ['2']]
     finally:

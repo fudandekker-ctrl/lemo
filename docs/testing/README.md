@@ -625,7 +625,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 受管 DROP TABLE 的名称大小写 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 未加引号的大写限定名成功删除表；之后用原名、大写名称与带引号的精确名称重复删除均返回 42P01，无行、列描述或完成标签 |
 | DDL 的 IF EXISTS 与 IF NOT EXISTS | [建表](../../scripts/metadata_create_sql_cases.py)、[加列](../../scripts/metadata_schema_cases.py)与[删表](../../scripts/metadata_drop_sql_cases.py) | ALTER TABLE IF EXISTS 对现有表加列，缺表时成功且不建表；CREATE TABLE IF NOT EXISTS、ADD COLUMN IF NOT EXISTS 和现有受管表的 DROP TABLE IF EXISTS 返回 0A000 |
 | 已有同名受管表时的 CREATE TABLE | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 普通 CREATE 以原名、未加引号的大写名称或带引号的精确名称建表均返回 42P07，IF NOT EXISTS 返回 0A000；逐项核对没有完成标签，原表的 PostgreSQL OID、Iceberg 表记录和已有行不变 |
-| 不同 schema 下的同名受管表 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 两个映射到不同 Iceberg namespace 的 schema 可创建和写入同名表，各自保留不同 PostgreSQL OID、Iceberg 表 ID 和行；删除其中一张不影响另一张的元数据与数据 | 交换 search_path 后分别以未限定名称写入，核对另一张表的元数据不变；未限定 DROP 也只删除路径中的第一张表。
+| 不同 schema 下的同名受管表 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 两个映射到不同 Iceberg namespace 的 schema 可创建和写入同名表，各自保留不同 PostgreSQL OID、Iceberg 表 ID 和行；删除其中一张不影响另一张的元数据与数据。交换 search_path 后分别以未限定名称写入，核对另一张表的元数据不变；未限定 DROP 也只删除路径中的第一张表。 保持原 search_path 后，未限定读表解析到剩余同名表，并核对 OID 和结果。 |
 | CREATE TABLE 的目标 schema | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 现有但未配置映射的 schema 返回 0A000，不存在的 schema 返回 3F000；无完成标签，PostgreSQL 和 Iceberg 中均无新建对象 |
 | CREATE TABLE 的六种公开列类型、显式 NULL 与 NOT NULL | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 独立读取 Iceberg Schema 并核对字段类型和 required，PG 空表查询另核对列名、OID 与 NUMERIC typmod |
 | 受管 CREATE TABLE 的列默认值、生成与排序规则 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | DEFAULT、存储生成列、标识列及显式 COLLATE 分别返回 0A000；逐项检查 PostgreSQL 和 Iceberg 均无建表记录 |
@@ -652,7 +652,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 受管 INSERT 的 OVERRIDING 子句 | [内表写入专项](../../scripts/test_pg_internal.py) | OVERRIDING SYSTEM VALUE 和 OVERRIDING USER VALUE 分别返回 0A000，表版本和独立读取的数据均保持原值 |
 | INSERT SELECT 显式目标列列表 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py)与[内表写入专项](../../scripts/test_pg_internal.py) | 完整且按表顺序的显式列表成功；部分列与重排返回 0A000，重复列和不存在的列分别返回 42701、42703；每次拒绝均无完成标签，表内容与元数据位置保持原值；隐式列表由内表专项检查 |
 | INSERT SELECT 目标列名的引号与大小写 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 未加引号的大写列名与正确大小写的带引号列名均完成零行写入；带引号的大写列名返回 42703 且不改表，正确的带引号列名随后完成三行写入 |
-| INSERT SELECT 的投影列数与显式目标列数 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | SELECT 投影比目标列少一列或多一列均返回 42601，无结果行、列描述或完成标签；目标仍为空且元数据位置保持原值 | 同一矩阵另用 WHERE FALSE 核对零行来源不能绕过部分列、重排、重复列、缺失列及列数校验。
+| INSERT SELECT 的投影列数与显式目标列数 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | SELECT 投影比目标列少一列或多一列均返回 42601，无结果行、列描述或完成标签；目标仍为空且元数据位置保持原值。同一矩阵另用 WHERE FALSE 核对零行来源不能绕过部分列、重排、重复列、缺失列及列数校验。 |
 | INSERT SELECT 的来源类型与目标列匹配 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | INTEGER 来源直接写 BIGINT 目标返回 0A000，目标仍为空；在 SELECT 中显式转换为 BIGINT 后写入成功；交换两个来源列的别名，断言仍按投影位置写入并逐行对照来源结果 |
 | INSERT 的本地输入边界 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py)与[内表写入专项](../../scripts/test_pg_internal.py) | 单行或多行 VALUES、DEFAULT VALUES 和无业务来源的常量 SELECT 返回 0A000；逐项核对目标表内容及元数据 |
 | INSERT SELECT 写入受管表的六种公开列类型 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 写入普通值与可空列的类型化 NULL；通过 SQL 和独立 Iceberg 读者核对两行及已发布的元数据 |
@@ -900,7 +900,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | search_path、SET SCHEMA 与限定表名 | [`network-frontend-boundaries`](../../scripts/test_pg_resident.py) | 移除业务 schema 后只有限定名可读，设置业务 schema 后两种引用均读到同一数据 |
 | SET SCHEMA 指向不存在的 schema | [前端边界专项](../../scripts/test_pg_resident.py) | 设置成功且 SHOW 保留指定名称，有效搜索路径仅含隐式 pg_catalog；未限定表名返回 42P01，限定名仍可读取 |
 | search_path 中的同名表 | [`network-frontend-boundaries`](../../scripts/test_pg_resident.py) | 两个 schema 的同名映射指向不同数据源，交换路径顺序后未限定名切换来源，两个限定名各自保留原结果 |
-| search_path 变更后的 PREPARE / EXECUTE | [`network-frontend-boundaries`](../../scripts/test_pg_resident.py) | 已执行过的未限定名预备语句随路径顺序切换来源，再切回时恢复；限定名预备语句始终读取原表 | 路径清空时未限定名执行返回 42P01 且无结果或完成标签，恢复路径后原语句可再次执行。
+| search_path 变更后的 PREPARE / EXECUTE | [`network-frontend-boundaries`](../../scripts/test_pg_resident.py) | 已执行过的未限定名预备语句随路径顺序切换来源，再切回时恢复；限定名预备语句始终读取原表。路径清空时未限定名执行返回 42P01 且无结果或完成标签，恢复路径后原语句可再次执行。 |
 | SET LOCAL search_path | [`network-frontend-boundaries`](../../scripts/test_pg_resident.py) | 事务内切换路径后，普通查询和未限定名预备语句读取新来源，限定名不受影响；提交与回滚后均恢复路径及原绑定结果 |
 | AND、OR、NOT、布尔等号、布尔 NULL 安全等号 | [`check_basic_boolean_logic`](../../scripts/pg_resident_values.py) | 参考 [PostgreSQL 17.4 boolean.sql](https://github.com/postgres/postgres/blob/REL_17_4/src/test/regress/sql/boolean.sql) 的三值逻辑场景，逐项检查真、假、NULL 的所有输入组合 |
 | NOT、AND、OR 的优先级与括号 | [`check_basic_boolean_logic`](../../scripts/pg_resident_values.py) | 逐行检查 NOT 优先于 AND、AND 优先于 OR，以及括号变化对真、假和 NULL 结果的影响 |
@@ -1156,11 +1156,11 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 同一事务内重复声明游标 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 首次读取前和已读取一行后尝试重名声明，均返回 42P03 且无结果、列描述或完成标签；回滚到保存点后，原游标按原查询从当前位置继续读取 |
 | 单个游标的 CLOSE 与名称复用 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 成功关闭返回 CLOSE CURSOR 且无结果行或列描述，目录移除该游标；再次关闭返回 34000 且无结果或完成标签。回滚到保存点后可以用同名声明新游标并读取新查询 |
 | 带引号的游标名称 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 带引号的混合大小写名称与不带引号的同形名称可在同一事务内共存；关闭前者后，后者仍返回自己的行，前者返回 34000 |
-| pg_cursors 的连接隔离与关闭 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 同一连接列出大小写不同的两个游标，另一连接查不到这两个名称；关闭一个游标后目录只保留另一个 | 第二个连接声明同名游标后只看到自己的记录；第一个连接关闭同名游标，第二个仍可从原位置继续读取。
+| pg_cursors 的连接隔离与关闭 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 同一连接列出大小写不同的两个游标，另一连接查不到这两个名称；关闭一个游标后目录只保留另一个。第二个连接声明同名游标后只看到自己的记录；第一个连接关闭同名游标，第二个仍可从原位置继续读取。 |
 | FETCH FORWARD 超过剩余行数 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 对三行游标请求十行，返回实际三行和 FETCH 3；再次请求返回零行和 FETCH 0 |
 | FETCH 的省略行数、IN 与 FROM | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 显式声明 WITHOUT HOLD 的游标，分别用默认行数、FORWARD 省略行数和显式一行读取，断言依次返回三行，读完后返回空结果 |
 | FETCH 与 MOVE 的命令完成计数 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | FETCH 核对取到一行和读尽后的计数，MOVE 核对移动零行、一行和全部三行的计数及无数据返回 |
-| 空结果游标的 MOVE 与 FETCH 完成标签 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | MOVE FORWARD ALL 返回 MOVE 0 且无数据行或列描述，FETCH ALL 和 FETCH NEXT 均返回 FETCH 0 且无数据行 | 两种 FETCH 仍返回按投影顺序排列的 BIGINT 和 TEXT 列描述。
+| 空结果游标的 MOVE 与 FETCH 完成标签 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | MOVE FORWARD ALL 返回 MOVE 0 且无数据行或列描述，FETCH ALL 和 FETCH NEXT 均返回 FETCH 0 且无数据行。两种 FETCH 仍返回按投影顺序排列的 BIGINT 和 TEXT 列描述。 |
 | MOVE FORWARD 超过剩余行数 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 先读取首行，再请求移动十行，完成标签按剩余行数返回 MOVE 2；再次移动返回 MOVE 0，后续 FETCH 返回零行 |
 | 游标前向行数等于剩余量及 BIGINT 上界 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | FETCH 和 MOVE 分别请求恰好剩余的行数及 BIGINT 最大值，完成标签按实际行数计数，后续请求返回零行或零计数 |
 | MOVE FORWARD 与 MOVE FORWARD ALL | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 移动零行后仍能读取首行，移动一行后下一次读取返回第三行，移动全部行后再读返回空结果；MOVE 均不返回数据行 |
