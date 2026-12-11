@@ -1175,6 +1175,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | DROP VIEW 的对象类型检查 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 普通 DROP VIEW 和带 IF EXISTS 的写法指向已存在的业务表时均返回 42809，无行、列描述或完成标签，表 OID 与查询行数保持原值 |
 | DROP VIEW 的完成标签与目录清理 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | CASCADE 删除已有视图和缺失视图上的 IF EXISTS 均返回 DROP VIEW，无数据行或列描述；级联删除后源视图与依赖视图的目录记录均消失 |
 | 多目标 DROP VIEW 的缺失对象 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 两个现有视图之间列出一个缺失视图，普通 DROP 返回 42P01 且两个视图仍可读；加 IF EXISTS 后返回 DROP VIEW，三个名称均不再出现在目录中 |
+| 多目标 DROP VIEW 混入业务表 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 普通写法及 IF EXISTS 均在两个现有视图之间列入业务表，返回 42809 且无结果或完成标签，两个视图及业务表 OID 保留，视图仍可读取 |
 | ALTER VIEW IF EXISTS 与缺失视图 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 改名、改列名和迁移模式分别检查缺失视图返回 42P01；带 IF EXISTS 时返回 ALTER VIEW、无结果行或列描述，目录仍查不到原视图 |
 | 带引号的视图名、列名与表别名 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 精确大小写的限定名读取业务行；分别省略列名、视图名、表别名的引号，断言 42703、42P01、42P01 |
 | CREATE SCHEMA、ALTER SCHEMA RENAME TO 与 DROP SCHEMA | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 重复创建返回 42P06，IF NOT EXISTS 保留原 OID；改名保留 OID 并移除旧名称；删除后目录为空，重复删除返回 3F000，IF EXISTS 成功且目录仍为空；CREATE IF NOT EXISTS 可从缺失状态创建，重复执行保留新 OID |

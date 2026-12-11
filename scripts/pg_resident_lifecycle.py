@@ -852,6 +852,18 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             failed(f'DROP VIEW {first_view}, {missing_view}, {second_view}', '42P01')
             assert query(f'SELECT user_id FROM {first_view}') == [['1']]
             assert query(f'SELECT user_id FROM {second_view}') == [['2']]
+            view_ids_sql = f"SELECT '{first_view}'::regclass::oid, '{second_view}'::regclass::oid"
+            view_ids = query(view_ids_sql)
+            for modifier in ('', 'IF EXISTS '):
+                sql = f'DROP VIEW {modifier}{first_view}, business.orders, {second_view}'
+                tags = []
+                rows, errors, description, _ = client.query(sql, command_tags=tags)
+                assert [error['C'] for error in errors] == ['42809'], (sql, errors)
+                assert rows == [] and description is None and tags == [], (sql, rows, description, tags)
+                assert query(view_ids_sql) == view_ids, sql
+                assert query(f'SELECT user_id FROM {first_view}') == [['1']], sql
+                assert query(f'SELECT user_id FROM {second_view}') == [['2']], sql
+                assert query(orders_oid_sql) == orders_oid, sql
             sql = f'DROP VIEW IF EXISTS {first_view}, {missing_view}, {second_view}'
             tags = []
             rows, errors, description, _ = client.query(sql, command_tags=tags)
