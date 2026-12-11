@@ -1155,6 +1155,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | FETCH 与 MOVE 的命令完成计数 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | FETCH 核对取到一行和读尽后的计数，MOVE 核对移动零行、一行和全部三行的计数及无数据返回 |
 | 空结果游标的 MOVE 与 FETCH 完成标签 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | MOVE FORWARD ALL 返回 MOVE 0 且无数据行或列描述，FETCH ALL 和 FETCH NEXT 均返回 FETCH 0 且无数据行 | 两种 FETCH 仍返回按投影顺序排列的 BIGINT 和 TEXT 列描述。
 | MOVE FORWARD 超过剩余行数 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 先读取首行，再请求移动十行，完成标签按剩余行数返回 MOVE 2；再次移动返回 MOVE 0，后续 FETCH 返回零行 |
+| 游标前向行数等于剩余量及 BIGINT 上界 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | FETCH 和 MOVE 分别请求恰好剩余的行数及 BIGINT 最大值，完成标签按实际行数计数，后续请求返回零行或零计数 |
 | MOVE FORWARD 与 MOVE FORWARD ALL | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 移动零行后仍能读取首行，移动一行后下一次读取返回第三行，移动全部行后再读返回空结果；MOVE 均不返回数据行 |
 | MOVE 的默认方向、NEXT、FORWARD 与数字简写 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 四种写法各从新游标跳过首行，返回 MOVE 1 且无结果描述或数据行；再 FETCH ALL 只返回后续两行 |
 | 游标提交关闭、SCROLL、WITH HOLD、FETCH BACKWARD | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 普通游标提交后返回 34000；显式滚动、跨提交保留和向后读取均返回 0A000，回滚后确认无活动查询 |

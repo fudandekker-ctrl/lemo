@@ -1851,16 +1851,15 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         assert description[2:end] == b"user_id", (statement, description)
         assert struct.unpack_from("!I", description, end + 7)[0] == 20, (statement, description)
     query('CLOSE fetch_syntax_cursor')
-    query(
-        'DECLARE bounded_fetch_cursor NO SCROLL CURSOR '
-        'FOR SELECT user_id FROM business.orders WHERE user_id<3 ORDER BY user_id'
-    )
-    for expected in ([['0'], ['1'], ['2']], []):
-        tags = []
-        rows, errors, _, _ = client.query('FETCH FORWARD 10 FROM bounded_fetch_cursor', command_tags=tags)
-        assert not errors and rows == expected, (rows, errors)
-        assert tags == [f'FETCH {len(expected)}'], tags
-    query('CLOSE bounded_fetch_cursor')
+    for requested in (3, 10, 9223372036854775807):
+        query(f'DECLARE bounded_fetch_cursor NO SCROLL {cursor_body}')
+        sql = f'FETCH FORWARD {requested} FROM bounded_fetch_cursor'
+        for expected in ([['0'], ['1'], ['2']], []):
+            tags = []
+            rows, errors, _, _ = client.query(sql, command_tags=tags)
+            assert not errors and rows == expected, (sql, rows, errors)
+            assert tags == [f'FETCH {len(expected)}'], (sql, tags)
+        query('CLOSE bounded_fetch_cursor')
     def check_move(statement, count):
         tags = []
         rows, errors, description, _ = client.query(statement, command_tags=tags)
@@ -1882,12 +1881,14 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     check_move('MOVE FORWARD 1 FROM moving_cursor', 1)
     assert query('FETCH NEXT FROM moving_cursor') == [['2']]
     assert query('FETCH NEXT FROM moving_cursor') == []
-    query(f'DECLARE bounded_move_cursor NO SCROLL {cursor_body}')
-    assert query('FETCH NEXT FROM bounded_move_cursor') == [['0']]
-    check_move('MOVE FORWARD 10 FROM bounded_move_cursor', 2)
-    check_move('MOVE FORWARD 10 FROM bounded_move_cursor', 0)
-    assert query('FETCH NEXT FROM bounded_move_cursor') == []
-    query('CLOSE bounded_move_cursor')
+    for requested in (2, 10, 9223372036854775807):
+        query(f'DECLARE bounded_move_cursor NO SCROLL {cursor_body}')
+        assert query('FETCH NEXT FROM bounded_move_cursor') == [['0']]
+        sql = f'MOVE FORWARD {requested} FROM bounded_move_cursor'
+        check_move(sql, 2)
+        check_move(sql, 0)
+        assert query('FETCH NEXT FROM bounded_move_cursor') == [], sql
+        query('CLOSE bounded_move_cursor')
     query(f'DECLARE move_all_cursor NO SCROLL {cursor_body}')
     check_move('MOVE FORWARD ALL FROM move_all_cursor', 3)
     assert query('FETCH NEXT FROM move_all_cursor') == []
