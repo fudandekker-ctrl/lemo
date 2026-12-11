@@ -1944,6 +1944,14 @@ def check_basic_rounding(query):
         (f"CEILING({half})", "3", "-2"),
         *(
             (
+                f"{function}(CAST(CASE amount WHEN 1 THEN 2.00 WHEN 2 THEN -2.00 END AS {kind}))",
+                "2", "-2",
+            )
+            for kind in ("NUMERIC(4,2)", "REAL", "DOUBLE PRECISION")
+            for function in ("ROUND", "TRUNC", "FLOOR", "CEIL", "CEILING")
+        ),
+        *(
+            (
                 f"{function}(CAST(CASE amount WHEN 1 THEN 0.25 WHEN 2 THEN -0.25 END AS {kind}))",
                 positive, negative,
             )
