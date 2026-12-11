@@ -2224,24 +2224,25 @@ def check_basic_prepared_statement(query, failed):
     finally:
         query("DEALLOCATE basic_inferred_lookup")
 
-    query(
-        "PREPARE basic_inferred_pair AS "
-        "SELECT id FROM business.items WHERE id=$2 AND label=$1"
-    )
-    try:
-        assert query("SELECT parameter_types::TEXT FROM pg_catalog.pg_prepared_statements "
-                     "WHERE name='basic_inferred_pair'") == [["{text,integer}"]]
-        for arguments, expected in (
-            ("'你好',1", [["1"]]),
-            ("'不存在',1", []),
-            ("NULL,1", []),
-            ("'你好',NULL", []),
-            ("'你好',1", [["1"]]),
-        ):
-            actual = query(f"EXECUTE basic_inferred_pair({arguments})")
-            assert actual == expected, (arguments, actual, expected)
-    finally:
-        query("DEALLOCATE basic_inferred_pair")
+    for signature in ("", "(text,integer)", "(text,unknown)", "(unknown,integer)"):
+        query(
+            f"PREPARE basic_inferred_pair{signature} AS "
+            "SELECT id FROM business.items WHERE id=$2 AND label=$1"
+        )
+        try:
+            assert query("SELECT parameter_types::TEXT FROM pg_catalog.pg_prepared_statements "
+                         "WHERE name='basic_inferred_pair'") == [["{text,integer}"]]
+            for arguments, expected in (
+                ("'你好',1", [["1"]]),
+                ("'不存在',1", []),
+                ("NULL,1", []),
+                ("'你好',NULL", []),
+                ("'你好',1", [["1"]]),
+            ):
+                actual = query(f"EXECUTE basic_inferred_pair({arguments})")
+                assert actual == expected, (arguments, actual, expected)
+        finally:
+            query("DEALLOCATE basic_inferred_pair")
 
     query("PREPARE basic_repeated_parameter(bigint) AS "
           "SELECT $1 AS bound, user_id FROM orders WHERE user_id=$1")
