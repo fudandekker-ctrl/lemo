@@ -828,6 +828,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | FROM ONLY 与显式继承星号 | [基础关系用例](../../scripts/pg_resident_relations.py) | 对没有子表的映射关系分别检查 ONLY 表名、ONLY (表名) 和表名后的星号，三种形式均返回相同的两行 |
 | FETCH WITH TIES 的双列排序键 | [基础关系用例](../../scripts/pg_resident_relations.py) | 只有两个排序键都相等才扩展并列结果；OFFSET 分别跳过零行、一条并列行和整个并列组，逐项断言保留行 |
 | 多列 DISTINCT ON | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 两个键共同确定分组，覆盖仅一列键相同及含 NULL 的重复键，按降序选取每组代表行 |
+| 多列 DISTINCT ON 的排序前缀 | [公开类型专项](../../scripts/pg_native_query_types.py) | 列名和输出序号两种写法均核对顺序交换后合法的去重键前缀；非去重键插到两个去重键之间时返回 42P10，且无行、列描述或完成标签 |
 | DISTINCT ON 的代表行排序与 NULL 位置 | [基础关系用例](../../scripts/pg_resident_relations.py) | 同一去重键下改变次级排序方向会选择不同代表行，改变 NULLS FIRST / LAST 会改变空键组位置 |
 | DISTINCT ON 的输出序号与有序空输入 | [基础关系用例](../../scripts/pg_resident_relations.py) | DISTINCT ON (1) 和 ORDER BY 1 引用同一输出项并按次键选择代表行；有排序的空输入返回零行 |
 | 无 FROM 的 SELECT ALL、DISTINCT 与 DISTINCT ON | [基础查询用例](../../scripts/pg_resident_values.py) | 分别检查隐含单行与 WHERE FALSE 的零行结果；两种去重写法另查单个 NULL 不会被丢弃 |

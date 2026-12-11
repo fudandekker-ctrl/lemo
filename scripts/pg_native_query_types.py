@@ -667,6 +667,20 @@ def run_types(*, client, db, file, literal, query):
         sql = f"{distinct_source} ORDER BY {key} DESC NULLS LAST"
         assert query(sql) == [["1"], ["0"], [None]], sql
 
+    distinct_on_source = (
+        "SELECT DISTINCT ON (a,b) a,b,payload "
+        "FROM (VALUES (1,2,10), (1,2,20), (1,1,30), (2,1,40)) v(a,b,payload)"
+    )
+    for keys in ("b,a,payload DESC", "2,1,3 DESC"):
+        sql = f"{distinct_on_source} ORDER BY {keys}"
+        assert query(sql) == [["1", "1", "30"], ["2", "1", "40"], ["1", "2", "20"]], sql
+    for keys in ("a,payload,b", "1,3,2"):
+        sql = f"{distinct_on_source} ORDER BY {keys}"
+        tags = []
+        rows, errors, description, _ = client.query(sql, command_tags=tags)
+        assert [error["C"] for error in errors] == ["42P10"], (sql, errors)
+        assert rows == [] and description is None and tags == [], (sql, rows, description, tags)
+
     for left, right in (("1", "TRUE"), ("TRUE", "1")):
         for join, qualification in (("JOIN", " USING (k)"), ("NATURAL JOIN", "")):
             sql = f"SELECT k FROM (VALUES ({left})) AS a(k) {join} (VALUES ({right})) AS b(k){qualification}"
