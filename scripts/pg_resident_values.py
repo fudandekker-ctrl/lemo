@@ -2652,17 +2652,24 @@ def check_basic_select(query, root, client):
     }
     for name, sql, expected in cases:
         aggregate = sql.removeprefix("SELECT ").partition("(")[0] if name.startswith("no_from_") else ""
-        if " GROUP BY " in sql or " HAVING " in sql:
-            aggregate = ""
-        if aggregate not in aggregate_oids or len(expected) != 1 or len(expected[0]) != 1:
+        if name.startswith("no_from_empty_group_set"):
+            expected_oids = (20, 1700)
+        elif aggregate in aggregate_oids:
+            expected_oids = (aggregate_oids[aggregate],)
+        else:
+            expected_oids = ()
+        if not expected_oids:
             actual = query(sql)
         else:
             tags = []
             actual, errors, description, _ = client.query(sql, command_tags=tags)
-            assert not errors and tags == ["SELECT 1"], (sql, errors, tags)
-            assert description and struct.unpack_from("!H", description)[0] == 1, (sql, description)
-            end = description.index(b"\0", 2)
-            assert struct.unpack_from("!I", description, end + 7)[0] == aggregate_oids[aggregate], (sql, description)
+            assert not errors and tags == [f"SELECT {len(expected)}"], (sql, errors, tags)
+            assert description and struct.unpack_from("!H", description)[0] == len(expected_oids), (sql, description)
+            offset = 2
+            for oid in expected_oids:
+                field = description.index(b"\0", offset) + 1
+                assert struct.unpack_from("!I", description, field + 6)[0] == oid, (sql, description)
+                offset = field + 18
         assert actual == expected, (name, sql, actual, expected)
     evidence = [{"case": name, "sql": sql, "rows": expected} for name, sql, expected in cases]
     (root / "basic-select-acceptance.json").write_text(json.dumps(evidence, indent=2) + "\n")

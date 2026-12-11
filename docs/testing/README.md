@@ -1061,7 +1061,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | GROUPING 的参数顺序与位权 | [基础关系用例](../../scripts/pg_resident_relations.py) | 对双键 CUBE 同时查询正序和反序位图；明细与总计分别为 0 和 3，两条单键小计交换 1 与 2 |
 | 双键 ROLLUP 的小计层级 | [基础关系用例](../../scripts/pg_resident_relations.py) | 对照显式 GROUPING SETS，逐行检查两键明细、仅保留首键的小计及总计，核对 GROUPING 位图和计数 |
 | 单键 ROLLUP、CUBE 与 GROUPING SETS | [基础关系用例](../../scripts/pg_resident_relations.py) | 三种写法对同一输入逐行核对明细和总计，GROUPING 位图区分真实 NULL 与总计的合成 NULL；零行输入仅保留计数为零的总计 |
-| 无 FROM 的空分组集 | [基础查询用例](../../scripts/pg_resident_values.py) | GROUP BY () 检查隐含单行与零行输入的 COUNT 和 SUM；重复空分组集分别检查 ALL 保留两行、DISTINCT 只保留一行 |
+| 无 FROM 的空分组集 | [基础查询用例](../../scripts/pg_resident_values.py) | GROUP BY () 检查隐含单行与零行输入的 COUNT 和 SUM；重复空分组集分别检查 ALL 保留两行、DISTINCT 只保留一行，各查询核对字段 OID 和对应 SELECT 行数 |
 | GROUP BY、HAVING、GROUPING SETS、ROLLUP、CUBE、GROUPING | [基础关系用例](../../scripts/pg_resident_relations.py)与[分组扩展专项](../../scripts/pg_native_query_grouping_sets.py) | 分组结果、HAVING 过滤、重复分组集、空输入总计、分组位图及合成 NULL |
 | 无 GROUP BY 的全局 HAVING | [基础关系用例](../../scripts/pg_resident_relations.py) | 空输入时 COUNT 为零、SUM 为 NULL，HAVING 分别核对条件为真、假、未知时保留或过滤聚合行；非空输入核对 SUM 的匹配与过滤 |
 | HAVING 绑定与输出别名同名的分组列 | [基础关系用例](../../scripts/pg_resident_relations.py) | 聚合输出别名与输入 amount 同名时，HAVING 的普通比较和 IS NULL 仍读取分组列；不投影聚合时也可按分组列做 HAVING 过滤 |
@@ -1084,7 +1084,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | HAVING 的三值条件 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 比较聚合结果时分别构造真、假与 NULL；对条件及其 NOT 形式断言保留的分组，NULL 组均被过滤 |
 | HAVING 的布尔分组键与常量条件 | [公开类型专项](../../scripts/pg_native_query_types.py) | 直接引用布尔键、取反和 IS NULL 各保留对应分组；常量 TRUE 保留全部三组，FALSE 与 NULL 保留零组，并核对组内计数 |
 | 无 FROM 的 COUNT(expr) 与 COUNT(DISTINCT expr) | [基础值用例](../../scripts/pg_resident_values.py) | 两种形式分别验证普通常量计为 1，显式类型的 NULL 计为 0 |
-| 无 FROM 的 HAVING | [基础值用例](../../scripts/pg_resident_values.py) | 隐含分组上的条件为真时返回一行，为假或 NULL 时返回零行 |
+| 无 FROM 的 HAVING | [基础值用例](../../scripts/pg_resident_values.py) | 隐含分组上的条件为真时返回一行，为假或 NULL 时返回零行，核对单列 OID 和 SELECT 1 或 SELECT 0 完成标签 |
 | 无 FROM 的 SELECT 聚合 | [基础值用例](../../scripts/pg_resident_values.py) | COUNT、SUM、AVG、MIN、MAX 核对隐含单行与 WHERE FALSE 产生的空输入及结果 OID；空输入仍返回一条聚合结果和 SELECT 1，COUNT 返回 0，其余返回 NULL |
 | 无 FROM 的 SELECT 分页 | [基础值用例](../../scripts/pg_resident_values.py) | LIMIT 0、OFFSET 0、OFFSET 1 和 FETCH FIRST ROW ONLY 分别检查常量投影的一行或零行结果 |
 | 无 FROM 的 SELECT WHERE | [基础值用例](../../scripts/pg_resident_values.py) | 同一个常量投影分别使用 TRUE、FALSE、NULL 筛选，断言一行或零行，并写入基础查询记录 |
