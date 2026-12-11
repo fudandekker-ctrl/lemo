@@ -515,6 +515,9 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         'COPY business.orders FROM STDIN',
         'COPY business.orders (user_id) TO STDOUT WITH (FORMAT CSV, HEADER TRUE)',
         'COPY business.orders (user_id) FROM STDIN WITH (FORMAT CSV, HEADER TRUE)',
+        'COPY business.orders (user_id) TO STDOUT WITH (FORMAT BINARY)',
+        'COPY business.orders (user_id) FROM STDIN WITH (FORMAT BINARY)',
+        'COPY (SELECT 1) TO STDOUT',
     ):
         failed(statement, '0A000')
         assert engine_stats()['portal_starts'] == starts_before_copy, statement
