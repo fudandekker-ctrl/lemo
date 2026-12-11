@@ -1375,6 +1375,20 @@ def check_basic_grouping_sets(query):
             "SELECT amount,COUNT(*) FROM orders WHERE user_id<0 GROUP BY amount",
             [],
         ),
+        *(
+            (
+                f"SELECT COUNT(*), SUM(amount) FROM orders WHERE {source} HAVING {predicate}",
+                expected,
+            )
+            for source, predicate, expected in (
+                ("user_id<0", "COUNT(*)=0", [["0", None]]),
+                ("user_id<0", "COUNT(*)>0", []),
+                ("user_id<0", "SUM(amount) IS NULL", [["0", None]]),
+                ("user_id<0", "SUM(amount)>0", []),
+                ("user_id<3", "SUM(amount)=3", [["3", "3"]]),
+                ("user_id<3", "SUM(amount) IS NULL", []),
+            )
+        ),
         (
             "SELECT COUNT(*) FROM orders WHERE user_id<0 GROUP BY () HAVING COUNT(*)=0",
             [["0"]],
