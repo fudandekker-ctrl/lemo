@@ -1318,6 +1318,8 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     assert query('FETCH ALL FROM basic_cursor') == [['1'], ['2']]
     assert query('FETCH NEXT FROM basic_cursor') == []
     query('CLOSE ALL')
+    assert query('CLOSE ALL') == []
+    assert query('SELECT name FROM pg_catalog.pg_cursors') == []
     for cursor in ('basic_cursor', 'unopened_cursor'):
         query('SAVEPOINT closed_cursor')
         failed(f'FETCH NEXT FROM {cursor}', '34000')
