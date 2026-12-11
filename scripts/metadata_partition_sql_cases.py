@@ -104,6 +104,18 @@ def exercise_interleaved_append(query, location):
     assert len(list(native.scan().plan_files())) == 17
     assert query('SELECT COUNT(*), SUM(v) FROM dates.interleaved') == [['5100', '13007550']]
 
+    query("CREATE TABLE dates.bigint_spec (part_key BIGINT, v BIGINT) "
+          "WITH (lemo_partition_spec = 'identity(part_key)')")
+    query("INSERT INTO dates.bigint_spec SELECT CASE user_id "
+          "WHEN 1 THEN '-9223372036854775808'::bigint WHEN 2 THEN '9223372036854775807'::bigint END, "
+          "user_id FROM business.input")
+    assert check_identity_files(location, 'bigint_spec', 'part_key', 'long', int) == Counter({
+        -9223372036854775808: 1, 9223372036854775807: 1, None: 1,
+    })
+    assert Counter(map(tuple, query('SELECT part_key, v FROM dates.bigint_spec'))) == Counter({
+        ('-9223372036854775808', '1'): 1, ('9223372036854775807', '2'): 1, (None, None): 1,
+    })
+
 
 def exercise_integer(query, location):
     query("CREATE TABLE dates.integers (part_key INTEGER, v BIGINT) WITH (lemo_partition_by = 'part_key')")
@@ -127,16 +139,20 @@ TEXT_KEYS = (TEXT_PREFIX + 'a', TEXT_PREFIX + 'b')
 
 def exercise_text(query, location):
     first, second = TEXT_KEYS
-    query("CREATE TABLE dates.strings (part_key TEXT, v BIGINT) WITH (lemo_partition_by = 'part_key')")
-    query(f"INSERT INTO dates.strings SELECT '{first}'::text, user_id FROM business.input WHERE user_id = 1")
-    query(f"INSERT INTO dates.strings SELECT CASE WHEN user_id = 1 THEN '{first}'::text "
-          f"WHEN user_id = 2 THEN '{second}'::text END, user_id FROM business.input")
-    query("INSERT INTO dates.strings SELECT ''::text, user_id FROM business.input WHERE user_id = 1")
-    observed = check_identity_files(location, 'strings', 'part_key', 'string', str)
-    assert observed == Counter({first: 2, second: 1, '': 1, None: 1}), observed
-    assert Counter(map(tuple, query('SELECT part_key, v FROM dates.strings'))) == Counter({
-        (first, '1'): 2, (second, '2'): 1, ('', '1'): 1, (None, None): 1,
-    })
+    for table, options in (
+        ('strings', "lemo_partition_by = 'part_key'"),
+        ('strings_spec', "lemo_partition_spec = 'identity(part_key)'"),
+    ):
+        query(f"CREATE TABLE dates.{table} (part_key TEXT, v BIGINT) WITH ({options})")
+        query(f"INSERT INTO dates.{table} SELECT '{first}'::text, user_id FROM business.input WHERE user_id = 1")
+        query(f"INSERT INTO dates.{table} SELECT CASE WHEN user_id = 1 THEN '{first}'::text "
+              f"WHEN user_id = 2 THEN '{second}'::text END, user_id FROM business.input")
+        query(f"INSERT INTO dates.{table} SELECT ''::text, user_id FROM business.input WHERE user_id = 1")
+        observed = check_identity_files(location, table, 'part_key', 'string', str)
+        assert observed == Counter({first: 2, second: 1, '': 1, None: 1}), observed
+        assert Counter(map(tuple, query(f'SELECT part_key, v FROM dates.{table}'))) == Counter({
+            (first, '1'): 2, (second, '2'): 1, ('', '1'): 1, (None, None): 1,
+        })
 
 
 DECIMAL_KEYS = ('-90000000000000000000000000000000.000001', '90000000000000000000000000000000.000001')
