@@ -326,6 +326,16 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     assert query(current_partitions) == initial_partitions
     assert query("SELECT current_setting('lemo_fixture_unknown_setting', true)") == [[None]]
     failed("SELECT current_setting('lemo_fixture_unknown_setting', false)", '42704')
+    for sql in (
+        'SHOW lemo_fixture_unknown_setting',
+        'SET lemo_fixture_unknown_setting = 1',
+        'RESET lemo_fixture_unknown_setting',
+    ):
+        tags = []
+        rows, errors, description, _ = client.query(sql, command_tags=tags)
+        assert [error['C'] for error in errors] == ['42704'], (sql, errors)
+        assert rows == [] and description is None and tags == [], (sql, rows, description, tags)
+        assert query(setting) == initial_partitions, sql
     try:
         assert query("SELECT set_config('lemo.query_partitions', '3', false)") == [['3']]
         assert query(setting) == [['3']]
