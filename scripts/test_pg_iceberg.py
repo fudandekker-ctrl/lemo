@@ -1857,7 +1857,9 @@ def main():
         assert scan_counts == [(True, 0)], ('Iceberg planned a file outside its BIGINT bounds', scan_counts)
         assert query('SELECT COUNT(*) FROM business.orders WHERE user_id = 1::bigint') == [['1']]
         query('PREPARE filtered(bigint) AS ' + insert + ' WHERE user_id>$1')
-        query('EXECUTE filtered(1)')
+        sql = 'EXECUTE filtered(1)'
+        rows, errors, description, _ = client.query(sql)
+        assert not errors and rows == [] and description is None, (sql, rows, errors, description)
         expected = bag + Counter([(2, None)])
         assert client.tags == ['INSERT 0 1'] and oracle() == expected
         before_empty_insert = location()
@@ -2420,7 +2422,9 @@ def main():
                 failed('EXPLAIN ANALYZE ' + statement, '0A000')
                 assert location() == before_plan and oracle() == before_cow, statement
             updated = sum(count for (key, _), count in before_cow.items() if key == 1)
-            assert query('UPDATE business.orders SET amount=0.00 WHERE user_id=1::INTEGER') == []
+            sql = 'UPDATE business.orders SET amount=0.00 WHERE user_id=1::INTEGER'
+            rows, errors, description, _ = client.query(sql)
+            assert not errors and rows == [] and description is None, (sql, rows, errors, description)
             assert client.tags == ['UPDATE ' + str(updated)], client.tags
             expected = Counter()
             for (key, amount), count in before_cow.items():
@@ -2449,7 +2453,9 @@ def main():
                       'FROM business.orders WHERE user_id=1')
                 assert client.tags == [f'INSERT 0 {updated}'], client.tags
                 assert oracle() == expected + Counter({(key, None): updated}), (key, key_type)
-                query(f'DELETE FROM business.orders WHERE user_id={key}::{key_type}')
+                sql = f'DELETE FROM business.orders WHERE user_id={key}::{key_type}'
+                rows, errors, description, _ = client.query(sql)
+                assert not errors and rows == [] and description is None, (sql, rows, errors, description)
                 assert client.tags == [f'DELETE {updated}'], client.tags
                 assert oracle() == expected, (key, key_type)
             unchanged = location()
