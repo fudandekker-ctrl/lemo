@@ -709,6 +709,18 @@ def run_types(*, client, db, file, literal, query):
             sql = f"{null_fetch_source} OFFSET {offset} ROWS FETCH NEXT (NULL::BIGINT) ROWS {ending}"
             assert query(sql) == expected, (sql, expected)
 
+    large_page_source = "SELECT x FROM (VALUES (2), (1), (2), (3)) v(x) ORDER BY x"
+    max_count = "9223372036854775807"
+    for suffix, expected in (
+        (f"LIMIT {max_count}", [["1"], ["2"], ["2"], ["3"]]),
+        (f"OFFSET {max_count} ROWS", []),
+        (f"FETCH FIRST {max_count} ROWS ONLY", [["1"], ["2"], ["2"], ["3"]]),
+        (f"OFFSET 1 ROW LIMIT {max_count}", [["2"], ["2"], ["3"]]),
+        (f"OFFSET 1 ROW FETCH NEXT {max_count} ROWS WITH TIES", [["2"], ["2"], ["3"]]),
+    ):
+        sql = f"{large_page_source} {suffix}"
+        assert query(sql) == expected, (sql, expected)
+
     for left, right in (("1", "TRUE"), ("TRUE", "1")):
         for join, qualification in (("JOIN", " USING (k)"), ("NATURAL JOIN", "")):
             sql = f"SELECT k FROM (VALUES ({left})) AS a(k) {join} (VALUES ({right})) AS b(k){qualification}"
