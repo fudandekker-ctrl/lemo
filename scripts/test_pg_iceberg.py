@@ -1860,8 +1860,10 @@ def main():
         query('EXECUTE filtered(1)')
         expected = bag + Counter([(2, None)])
         assert client.tags == ['INSERT 0 1'] and oracle() == expected
-        query('EXECUTE filtered(100)')
-        assert client.tags == ['INSERT 0 0'] and oracle() == expected
+        before_empty_insert = location()
+        rows, errors, description, _ = client.query('EXECUTE filtered(100)')
+        assert not errors and rows == [] and description is None, (rows, errors, description)
+        assert client.tags == ['INSERT 0 0'] and location() == before_empty_insert and oracle() == expected
         faults['drop'] = True
         query(insert)
         expected += bag
@@ -2550,7 +2552,8 @@ def main():
             ):
                 for key in ('999::SMALLINT', '999::INTEGER', '999::BIGINT'):
                     statement = f'{prefix} WHERE user_id={key}'
-                    assert query(statement) == [], statement
+                    rows, errors, description, _ = client.query(statement)
+                    assert not errors and rows == [] and description is None, (statement, rows, errors, description)
                     assert client.tags == [tag] and location() == unchanged and oracle() == expected, statement
             for statement, tag in (
                 ('UPDATE business.orders SET AMOUNT=0.00 WHERE USER_ID=999', 'UPDATE 0'),
@@ -2558,7 +2561,8 @@ def main():
                 ('DELETE FROM business.orders WHERE USER_ID=999', 'DELETE 0'),
                 ('DELETE FROM business.orders WHERE "user_id"=999', 'DELETE 0'),
             ):
-                assert query(statement) == [], statement
+                rows, errors, description, _ = client.query(statement)
+                assert not errors and rows == [] and description is None, (statement, rows, errors, description)
                 assert client.tags == [tag] and location() == unchanged and oracle() == expected, statement
             for begin in ('BEGIN', 'BEGIN READ ONLY'):
                 for statement in (
