@@ -501,6 +501,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | SQRT、CBRT、EXP 的 DOUBLE PRECISION 返回类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | 普通和 pg_catalog 限定调用分别核对单位平方根、负单位立方根、零的指数及 NULL，字段类型均为 FLOAT8 |
 | EXP 的负值、零与正值 | [基础数值用例](../../scripts/pg_resident_values.py) | REAL 和 DOUBLE PRECISION 分别核对 −1、0、1 对应的倒数、单位值和正指数值，并检查 NULL 传播 |
 | LN、LOG、LOG10 的单位输入 | [基础数值用例](../../scripts/pg_resident_values.py) | NUMERIC、REAL 和 DOUBLE PRECISION 的单参数签名均核对输入为 1 时结果为 0，输入为 NULL 时返回 NULL |
+| 单参数 LN、LOG、LOG10 的返回类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | 普通与 pg_catalog 限定调用对 NUMERIC、REAL、DOUBLE PRECISION 输入分别检查对数值 0 和 NULL，并核对 FLOAT8 OID |
 | ABS 和 SIGN 的基础输入重载、定点取整及截断、MOD 与百分号、双参数 LOG | [`check_basic_numeric_overloads`](../../scripts/pg_resident_values.py) | 单个表达式对照固定数值，接受等值的小数文本表示 |
 | ABS 与 SIGN 的浮点正零和负零 | [基础数值用例](../../scripts/pg_resident_values.py) | REAL 和 DOUBLE PRECISION 各自检查正零、负零的数值结果均等于零，NULL 继续传播 |
 | 12 种一元数值函数的六种输入类型 | [`check_basic_unary_numeric_types`](../../scripts/pg_resident_values.py) | 每个函数分别检查输入 1 和 NULL；覆盖 PG 定型时的必要隐式拓宽 |
