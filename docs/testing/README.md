@@ -459,6 +459,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | SQL 特殊语法 TRIM 的准入边界 | [基础文本用例](../../scripts/pg_resident_values.py) | 业务列上的默认、定向和显式字符共九种 TRIM 写法返回 0A000；随后 BTRIM、LTRIM、RTRIM 函数调用仍核对文本结果 |
 | REPLACE 的删除和无匹配结果 | [基础文本用例](../../scripts/pg_resident_values.py) | 检查空替换串与找不到目标时的结果 |
 | LEFT、RIGHT 与 REVERSE 的四字节字符 | [基础文本用例](../../scripts/pg_resident_values.py) | 核对完整字符反转、正负截取长度及 NULL 长度传播 |
+| REVERSE 按 Unicode 码点反转 | [公开类型专项](../../scripts/pg_native_query_types.py) | 普通和 pg_catalog 限定调用分别处理预组字符与组合重音序列，核对四字节字符完整保留、组合重音按码点移动，并检查 TEXT OID |
 | LEFT 与 RIGHT 的四字节字符负长度耗尽 | [基础文本用例](../../scripts/pg_resident_values.py) | 在三个字符的源串上，两种截取方向均检查负长度的绝对值等于三和大于三时返回空串 |
 | LEFT 与 RIGHT 的组合字符边界 | [基础文本用例](../../scripts/pg_resident_values.py) | 输入包含 e 与独立组合重音；正长度可在两者之间截取，负长度去掉两个汉字后完整保留组合序列 |
 | SUBSTRING(text FOR count) | [基础文本用例](../../scripts/pg_resident_values.py) | 省略 FROM 时从首字符开始，分别核对一个字符、零长度、超出文本长度和 NULL 长度。语法参考 [PostgreSQL REL_17_4 gram.y](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/parser/gram.y#L15724) |
