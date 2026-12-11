@@ -800,13 +800,19 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         failed(f'SELECT source_key FROM {view_columns}', '42703')
     finally:
         query(f'DROP VIEW {view_columns}')
-    query('CREATE SCHEMA schema_lifecycle_fixture')
+    def check_schema_ddl(sql, expected_tag):
+        tags = []
+        rows, errors, description, _ = client.query(sql, command_tags=tags)
+        assert not errors and rows == [] and description is None, (sql, rows, errors, description)
+        assert tags == [expected_tag], (sql, tags)
+
+    check_schema_ddl('CREATE SCHEMA schema_lifecycle_fixture', 'CREATE SCHEMA')
     try:
         catalog_sql = "SELECT oid FROM pg_catalog.pg_namespace WHERE nspname="
         original_schema = query(catalog_sql + "'schema_lifecycle_fixture'")
         assert len(original_schema) == 1
         failed('CREATE SCHEMA schema_lifecycle_fixture', '42P06')
-        query('CREATE SCHEMA IF NOT EXISTS schema_lifecycle_fixture')
+        check_schema_ddl('CREATE SCHEMA IF NOT EXISTS schema_lifecycle_fixture', 'CREATE SCHEMA')
         assert query(catalog_sql + "'schema_lifecycle_fixture'") == original_schema
         query('CREATE SCHEMA renamed_schema_fixture')
         target_schema = query(catalog_sql + "'renamed_schema_fixture'")
@@ -820,7 +826,7 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         old_view_oid = query("SELECT 'schema_lifecycle_fixture.schema_fixture_view'::regclass::oid")
         assert len(old_view_oid) == 1 and old_view_oid[0][0] is not None, old_view_oid
         assert query('SELECT user_id FROM schema_lifecycle_fixture.schema_fixture_view') == [['1']]
-        query('ALTER SCHEMA schema_lifecycle_fixture RENAME TO renamed_schema_fixture')
+        check_schema_ddl('ALTER SCHEMA schema_lifecycle_fixture RENAME TO renamed_schema_fixture', 'ALTER SCHEMA')
         assert query(catalog_sql + "'schema_lifecycle_fixture'") == []
         assert query(catalog_sql + "'renamed_schema_fixture'") == original_schema
         failed('ALTER SCHEMA schema_lifecycle_fixture RENAME TO renamed_schema_fixture', '3F000')
@@ -834,12 +840,12 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             failed(f'DROP SCHEMA renamed_schema_fixture{modifier}', '2BP01')
             assert query(view_sql) == [['1']]
             assert query(catalog_sql + "'renamed_schema_fixture'") == original_schema
-        query('DROP SCHEMA renamed_schema_fixture CASCADE')
+        check_schema_ddl('DROP SCHEMA renamed_schema_fixture CASCADE', 'DROP SCHEMA')
         failed(view_sql, '42P01')
         assert query('SELECT user_id FROM business.orders WHERE user_id=1') == [['1']]
         assert query(catalog_sql + "'renamed_schema_fixture'") == []
         failed('DROP SCHEMA renamed_schema_fixture', '3F000')
-        query('DROP SCHEMA IF EXISTS renamed_schema_fixture')
+        check_schema_ddl('DROP SCHEMA IF EXISTS renamed_schema_fixture', 'DROP SCHEMA')
         assert query(catalog_sql + "'renamed_schema_fixture'") == []
         query('CREATE SCHEMA IF NOT EXISTS renamed_schema_fixture')
         recreated = query(catalog_sql + "'renamed_schema_fixture'")
@@ -848,7 +854,7 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         assert query(catalog_sql + "'renamed_schema_fixture'") == recreated
         query('CREATE SCHEMA schema_lifecycle_fixture')
         assert len(query(catalog_sql + "'schema_lifecycle_fixture'")) == 1
-        query('DROP SCHEMA schema_lifecycle_fixture, renamed_schema_fixture')
+        check_schema_ddl('DROP SCHEMA schema_lifecycle_fixture, renamed_schema_fixture', 'DROP SCHEMA')
         assert query(catalog_sql + "'schema_lifecycle_fixture'") == []
         assert query(catalog_sql + "'renamed_schema_fixture'") == []
 
