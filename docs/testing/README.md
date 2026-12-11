@@ -1271,6 +1271,20 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 
 `ROWS FROM` 的[扩展评估](../../scripts/test_pg_resident.py)在 `rows_from_ordinal_forms` 检查不同长度的序列、`WITH ORDINALITY` 和部分关联形态能导出描述，逐项断言附加生成器数。PG 预备语句和 Portal 描述另检查通用与自定义计划在绑定普通值和 NULL 后的列描述一致。同一专项的 `rows_from_combined_ordinal` 直接提交带序号的双函数查询，断言返回 0A000 和零行。[原生执行入口](../../modules/query/native_planning/src/query/query.cpp)将带序号的多函数输入限制在分析模式。逐行配对、补 NULL 和序号目前只有描述层证据，执行准入见[能力矩阵](../development/capabilities.md)。
 
+#### 已核对范围的覆盖计数
+
+既有用例登记按行为描述计行。下表按已核对范围中的运算符、SQL 写法及输入类型签名计数，同一签名下的正常值和 NULL 断言合计为一个项目。「有断言」表示正式 SQL 测试源码含对应输入和预期结果。各行的分母仅适用于列出的范围，全量 SQL 支持项仍待逐类核对。新增断言仍待运行验证。
+
+| 已核对范围 | 项目数 | 有断言 | 缺断言 | 断言入口 |
+|---|---:|---:|---:|---|
+| 数值二元四则运算，六种数值类型的有序操作数对 | 144 | 144 | 0 | [基础类型算术](../../scripts/pg_resident_values.py) |
+| 数值一元正负号，六种数值类型 | 12 | 12 | 0 | [基础类型算术](../../scripts/pg_resident_values.py) |
+| INTEGER 比较，六种普通运算符及各自的 pg_catalog 限定写法 | 12 | 12 | 0 | [公开类型专项](../../scripts/pg_native_query_types.py) |
+| 同型取余，三个整数类型和定点 NUMERIC 的 %、MOD 和 pg_catalog.MOD | 12 | 12 | 0 | [公开类型专项](../../scripts/pg_native_query_types.py) |
+| **本表合计** | **180** | **180** | **0** | |
+
+比较及四则运算的入口依据见 [PostgreSQL 表达式适配](../../modules/frontend/postgres/src/pg/plan_adapter.c)。表内每行按自身维度计数，其他输入类型的比较、异型取余、日期算术及其他语法形式的支持项继续按各自的源码合同核对。
+
 #### 尚待逐项核对
 
 | 范围 | 已明确的源码证据 | 待核对 |
