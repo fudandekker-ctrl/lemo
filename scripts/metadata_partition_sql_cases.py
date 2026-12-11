@@ -67,6 +67,16 @@ def exercise_date(query, location):
         assert Counter(map(tuple, query(f'SELECT biz_date, v FROM dates.{table}'))) == Counter({
             ('1969-12-31', '1'): 2, ('1970-01-02', '2'): 1, (None, None): 1,
         })
+        for predicate, expected in (
+            ("biz_date = DATE '1969-12-31'", [("1",), ("1",)]),
+            ("biz_date = DATE '1970-01-01'", []),
+            ("biz_date < DATE '1970-01-01'", [("1",), ("1",)]),
+            ("biz_date >= DATE '1970-01-01'", [("2",)]),
+            ("biz_date IS NULL", [(None,)]),
+            ("biz_date IS NOT NULL", [("1",), ("1",), ("2",)]),
+        ):
+            sql = f"SELECT v FROM dates.{table} WHERE {predicate}"
+            assert Counter(map(tuple, query(sql))) == Counter(expected), sql
 
 
 def exercise_day(query, location):
