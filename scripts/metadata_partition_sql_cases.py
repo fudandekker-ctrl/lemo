@@ -190,33 +190,6 @@ def binary_sql(value):
 
 
 def exercise_temporal_binary_float(query, location):
-    for table, sql_type, keys, alternate, iceberg_type, epoch in (
-        ('timestamps', 'timestamp', TIMESTAMP_KEYS, TIMESTAMP_KEYS[0], 'timestamp', datetime(1970, 1, 1)),
-        ('instants', 'timestamptz', TIMESTAMPTZ_KEYS, "TIMESTAMPTZ '1969-12-31 23:59:59.999999+00'",
-         'timestamptz', datetime(1970, 1, 1, tzinfo=timezone.utc)),
-    ):
-        first, second = keys
-        query(f"CREATE TABLE dates.{table} (part_key {sql_type}, v BIGINT) WITH (lemo_partition_by = 'part_key')")
-        query(f"INSERT INTO dates.{table} SELECT {first}, user_id FROM business.input WHERE user_id = 1")
-        query(f"INSERT INTO dates.{table} SELECT CASE WHEN user_id = 1 THEN {alternate} "
-              f"WHEN user_id = 2 THEN {second} END, user_id FROM business.input")
-        observed = check_identity_files(location, table, 'part_key', iceberg_type,
-                                        lambda us: epoch + timedelta(microseconds=us))
-        assert observed == Counter({-1: 2, 1: 1, None: 1}), observed
-        assert Counter(map(tuple, query(f'SELECT v FROM dates.{table} WHERE part_key = {first}'))) == Counter({('1',): 2})
-        assert query(f'SELECT v FROM dates.{table} WHERE part_key = {second}') == [['2']]
-
-    first, second = map(binary_sql, BINARY_KEYS)
-    query("CREATE TABLE dates.blobs (part_key BYTEA, v BIGINT) WITH (lemo_partition_by = 'part_key')")
-    query(f"INSERT INTO dates.blobs SELECT {first}, user_id FROM business.input WHERE user_id = 1")
-    query(f"INSERT INTO dates.blobs SELECT CASE WHEN user_id = 1 THEN {first} "
-          f"WHEN user_id = 2 THEN {second} END, user_id FROM business.input")
-    query("INSERT INTO dates.blobs SELECT ''::bytea, user_id FROM business.input WHERE user_id = 1")
-    observed = check_identity_files(location, 'blobs', 'part_key', 'binary', bytes)
-    assert observed == Counter({BINARY_KEYS[0]: 2, BINARY_KEYS[1]: 1, b'': 1, None: 1}), observed
-    assert query(f'SELECT v FROM dates.blobs WHERE part_key = {second}') == [['2']]
-    assert query("SELECT v FROM dates.blobs WHERE part_key = ''::bytea") == [['1']]
-
     def float_key(value):
         if math.isnan(value):
             return 'nan'
@@ -224,18 +197,52 @@ def exercise_temporal_binary_float(query, location):
             return '-0' if math.copysign(1, value) < 0 else '+0'
         return value
 
-    for table, sql_type, iceberg_type in [('reals', 'real', 'float'), ('doubles', 'double precision', 'double')]:
-        query(f"CREATE TABLE dates.{table} (part_key {sql_type}, v BIGINT) WITH (lemo_partition_by = 'part_key')")
-        query(f"INSERT INTO dates.{table} SELECT CASE WHEN user_id = 1 THEN '-0'::{sql_type} "
-              f"WHEN user_id = 2 THEN '0'::{sql_type} END, user_id FROM business.input")
-        query(f"INSERT INTO dates.{table} SELECT CASE WHEN user_id = 1 THEN 'NaN'::{sql_type} "
-              f"WHEN user_id = 2 THEN '2.25'::{sql_type} END, user_id FROM business.input WHERE user_id IS NOT NULL")
-        query(f"INSERT INTO dates.{table} SELECT CASE WHEN user_id = 1 THEN 'Infinity'::{sql_type} "
-              f"ELSE '-Infinity'::{sql_type} END, user_id FROM business.input WHERE user_id IS NOT NULL")
-        observed = check_identity_files(location, table, 'part_key', iceberg_type, float, float_key)
-        assert observed == Counter({'-0': 1, '+0': 1, 'nan': 1, 2.25: 1, math.inf: 1, -math.inf: 1, None: 1}), observed
-        assert query(f"SELECT count(*) FROM dates.{table} WHERE part_key = '0'::{sql_type}") == [['2']]
-        assert query(f"SELECT count(*) FROM dates.{table} WHERE part_key = 'NaN'::{sql_type}") == [['1']]
+    for suffix, options in (
+        ('', "lemo_partition_by = 'part_key'"),
+        ('_spec', "lemo_partition_spec = 'identity(part_key)'"),
+    ):
+        for table_base, sql_type, keys, alternate, iceberg_type, epoch in (
+            ('timestamps', 'timestamp', TIMESTAMP_KEYS, TIMESTAMP_KEYS[0], 'timestamp', datetime(1970, 1, 1)),
+            ('instants', 'timestamptz', TIMESTAMPTZ_KEYS, "TIMESTAMPTZ '1969-12-31 23:59:59.999999+00'",
+             'timestamptz', datetime(1970, 1, 1, tzinfo=timezone.utc)),
+        ):
+            table = table_base + suffix
+            first, second = keys
+            query(f"CREATE TABLE dates.{table} (part_key {sql_type}, v BIGINT) WITH ({options})")
+            query(f"INSERT INTO dates.{table} SELECT {first}, user_id FROM business.input WHERE user_id = 1")
+            query(f"INSERT INTO dates.{table} SELECT CASE WHEN user_id = 1 THEN {alternate} "
+                  f"WHEN user_id = 2 THEN {second} END, user_id FROM business.input")
+            observed = check_identity_files(location, table, 'part_key', iceberg_type,
+                                            lambda us: epoch + timedelta(microseconds=us))
+            assert observed == Counter({-1: 2, 1: 1, None: 1}), observed
+            assert Counter(map(tuple, query(f'SELECT v FROM dates.{table} WHERE part_key = {first}'))) == Counter({('1',): 2})
+            assert query(f'SELECT v FROM dates.{table} WHERE part_key = {second}') == [['2']]
+
+        table = "blobs" + suffix
+        first, second = map(binary_sql, BINARY_KEYS)
+        query(f"CREATE TABLE dates.{table} (part_key BYTEA, v BIGINT) WITH ({options})")
+        query(f"INSERT INTO dates.{table} SELECT {first}, user_id FROM business.input WHERE user_id = 1")
+        query(f"INSERT INTO dates.{table} SELECT CASE WHEN user_id = 1 THEN {first} "
+              f"WHEN user_id = 2 THEN {second} END, user_id FROM business.input")
+        query(f"INSERT INTO dates.{table} SELECT ''::bytea, user_id FROM business.input WHERE user_id = 1")
+        observed = check_identity_files(location, table, 'part_key', 'binary', bytes)
+        assert observed == Counter({BINARY_KEYS[0]: 2, BINARY_KEYS[1]: 1, b'': 1, None: 1}), observed
+        assert query(f'SELECT v FROM dates.{table} WHERE part_key = {second}') == [['2']]
+        assert query(f"SELECT v FROM dates.{table} WHERE part_key = ''::bytea") == [['1']]
+
+        for table_base, sql_type, iceberg_type in [('reals', 'real', 'float'), ('doubles', 'double precision', 'double')]:
+            table = table_base + suffix
+            query(f"CREATE TABLE dates.{table} (part_key {sql_type}, v BIGINT) WITH ({options})")
+            query(f"INSERT INTO dates.{table} SELECT CASE WHEN user_id = 1 THEN '-0'::{sql_type} "
+                  f"WHEN user_id = 2 THEN '0'::{sql_type} END, user_id FROM business.input")
+            query(f"INSERT INTO dates.{table} SELECT CASE WHEN user_id = 1 THEN 'NaN'::{sql_type} "
+                  f"WHEN user_id = 2 THEN '2.25'::{sql_type} END, user_id FROM business.input WHERE user_id IS NOT NULL")
+            query(f"INSERT INTO dates.{table} SELECT CASE WHEN user_id = 1 THEN 'Infinity'::{sql_type} "
+                  f"ELSE '-Infinity'::{sql_type} END, user_id FROM business.input WHERE user_id IS NOT NULL")
+            observed = check_identity_files(location, table, 'part_key', iceberg_type, float, float_key)
+            assert observed == Counter({'-0': 1, '+0': 1, 'nan': 1, 2.25: 1, math.inf: 1, -math.inf: 1, None: 1}), observed
+            assert query(f"SELECT count(*) FROM dates.{table} WHERE part_key = '0'::{sql_type}") == [['2']]
+            assert query(f"SELECT count(*) FROM dates.{table} WHERE part_key = 'NaN'::{sql_type}") == [['1']]
 
 
 UUID_KEYS = ('00000000-0000-0000-0000-000000000000', '80000000-0000-0000-0000-000000000001',
