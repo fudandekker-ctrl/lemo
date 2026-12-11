@@ -1183,7 +1183,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | ALTER SCHEMA RENAME TO 保留已有视图 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 改名前在模式内创建视图；改名后旧限定名查询返回 42P01，新限定名保留视图 OID 和业务查询结果 |
 | 模式 DDL 的成功完成标签 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 首次创建、已有模式的条件创建、改名、CASCADE 删除、缺失模式的条件删除和多目标删除均检查对应完成标签，无数据行或列描述 |
 | CREATE SCHEMA AUTHORIZATION CURRENT_USER | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 显式指定模式名称及当前角色，核对 CREATE SCHEMA 完成标签和目录中的所有者 |
-| CREATE SCHEMA AUTHORIZATION 与 ALTER SCHEMA OWNER TO | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 建立由指定角色拥有的模式，转给当前角色后核对 ALTER SCHEMA 标签、所有者更新及原 OID 保留 |
+| CREATE SCHEMA AUTHORIZATION 与 ALTER SCHEMA OWNER TO | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 建立由指定角色拥有的模式，分别转给 CURRENT_USER、CURRENT_ROLE 和 SESSION_USER，核对 ALTER SCHEMA 标签、所有者及原 OID；每次再用显式角色名称转回 |
 | 模式所有者角色不存在 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | CREATE SCHEMA AUTHORIZATION 和 ALTER SCHEMA OWNER TO 均返回 42704；创建失败后目录中无该模式，转移失败后原所有者及 OID 保留 |
 | ALTER SCHEMA RENAME TO 的名称冲突 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 以原名、未加引号的大写名称或带引号的精确名称指定同名目标均返回 42P06，无行、列描述或完成标签，源与目标 OID 均保留；删除冲突目标后同一改名成功，保留源 OID；再次从旧名称改名返回 3F000，旧名称仍缺失且新名称保留 OID |
 | DROP SCHEMA 的默认行为、RESTRICT 和 CASCADE | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 非空 schema 的 RESTRICT 返回 2BP01 并保留 schema 和视图；CASCADE 删除两者，视图引用返回 42P01，视图所引用的业务表仍可读取 |

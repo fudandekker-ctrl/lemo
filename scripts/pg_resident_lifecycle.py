@@ -1579,13 +1579,16 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         assert len(initial_owner) == 1 and initial_owner[0][1] == 'lemo_reader', initial_owner
         failed(f'ALTER SCHEMA {owner_schema} OWNER TO {missing_owner}', '42704')
         assert query(owner_lookup) == initial_owner
-        current_user = query('SELECT CURRENT_USER')[0][0]
-        sql = f'ALTER SCHEMA {owner_schema} OWNER TO CURRENT_USER'
-        tags = []
-        rows, errors, description, _ = client.query(sql, command_tags=tags)
-        assert not errors and rows == [] and description is None, (sql, rows, errors, description)
-        assert tags == ['ALTER SCHEMA'], (sql, tags)
-        assert query(owner_lookup) == [[initial_owner[0][0], current_user]]
+        for role in ('CURRENT_USER', 'CURRENT_ROLE', 'SESSION_USER'):
+            expected_owner = query(f'SELECT {role}')[0][0]
+            sql = f'ALTER SCHEMA {owner_schema} OWNER TO {role}'
+            tags = []
+            rows, errors, description, _ = client.query(sql, command_tags=tags)
+            assert not errors and rows == [] and description is None, (sql, rows, errors, description)
+            assert tags == ['ALTER SCHEMA'], (sql, tags)
+            assert query(owner_lookup) == [[initial_owner[0][0], expected_owner]], sql
+            query(f'ALTER SCHEMA {owner_schema} OWNER TO lemo_reader')
+            assert query(owner_lookup) == initial_owner, sql
     finally:
         query(f'DROP SCHEMA {owner_schema}')
     hba=frontend/'data/pg_hba.conf';hba.write_text('local all lemo_reader scram-sha-256\n'+hba.read_text());query('SELECT pg_reload_conf()')
