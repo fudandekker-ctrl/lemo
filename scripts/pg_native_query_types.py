@@ -280,11 +280,15 @@ def check_basic_set_result_types(client):
         "INTERSECT", "INTERSECT DISTINCT", "INTERSECT ALL",
         "EXCEPT", "EXCEPT DISTINCT", "EXCEPT ALL",
     ):
-        for right, state in (
-            ("SELECT user_id,amount FROM business.orders WHERE user_id=1", "42601"),
-            ("SELECT TRUE FROM business.orders WHERE user_id=1", "42804"),
+        wide_branch = "SELECT user_id,amount FROM business.orders WHERE user_id=1"
+        for first, second, state in (
+            (left, wide_branch, "42601"),
+            (wide_branch, left, "42601"),
+            (left, "SELECT TRUE FROM business.orders WHERE user_id=1", "42804"),
+            ("SELECT 1,2::BIGINT", "SELECT 1,TRUE", "42804"),
+            ("SELECT 1,TRUE", "SELECT 1,2::BIGINT", "42804"),
         ):
-            sql = f"{left} {operation} {right}"
+            sql = f"{first} {operation} {second}"
             tags = []
             rows, errors, description, _ = client.query(sql, command_tags=tags)
             assert tags == [], (sql, tags)
