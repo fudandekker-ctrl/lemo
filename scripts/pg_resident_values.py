@@ -2662,6 +2662,14 @@ def run_values(*, client, db, failed, literal, native_baseline, native_oracle, p
         assert [error["C"] for error in errors] == ["0A000"], (sql, errors)
         assert not rows and description is None and not tags, (sql, rows, description, tags)
     assert query("SELECT SUBSTRING(label FROM 1 FOR 1) FROM business.items WHERE id=1") == [["你"]]
+    for function in ("CHARACTER_LENGTH", "pg_catalog.CHARACTER_LENGTH"):
+        sql = f"SELECT {function}(label) FROM business.items WHERE id=1"
+        tags = []
+        rows, errors, description, _ = client.query(sql, command_tags=tags)
+        assert [error["C"] for error in errors] == ["0A000"], (sql, errors)
+        assert rows == [] and description is None and tags == [], (sql, rows, description, tags)
+    assert query("SELECT CHAR_LENGTH(label) FROM business.items WHERE id=1") == [["2"]]
+    assert query("SELECT CHARACTER_LENGTH('你好😀'::TEXT)") == [["3"]]
     for expression in (
         "POSITION('好' IN label)",
         r"POSITION(BYTEA '\xff' IN (CASE WHEN id=1 THEN BYTEA '\x00ff' END))",
