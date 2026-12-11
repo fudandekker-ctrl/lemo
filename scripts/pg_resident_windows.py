@@ -137,6 +137,14 @@ def check_basic_window_values(query, failed):
         (f"LAST_VALUE(user_id) OVER ({frame})", ["2", "2", "2"]),
         (f"NTH_VALUE(user_id,2) OVER ({frame})", ["1", "1", "1"]),
         (f"NTH_VALUE(user_id,4) OVER ({frame})", [None, None, None]),
+        *(
+            (f"NTH_VALUE(amount,{position}) OVER ({frame})", [expected] * 3)
+            for position, expected in ((1, None), (2, "1"), (3, "2"), (4, None))
+        ),
+        (
+            "NTH_VALUE(amount,3) OVER (ORDER BY user_id ROWS UNBOUNDED PRECEDING)",
+            [None, None, "2"],
+        ),
         (f"NTH_VALUE(user_id,NULL::INTEGER) OVER ({frame})", [None, None, None]),
         (f"FIRST_VALUE(amount) OVER ({frame})", [None, None, None]),
         *(

@@ -536,6 +536,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | LAG / LEAD 的分区首尾和单行分区 | [基础窗口用例](../../scripts/pg_resident_windows.py) | 对交错输入的三个分区分别核对前一行和后一行，跨分区时取默认值，分区内目标值为 NULL 时保留 NULL，单行分区在两个方向都取默认值 |
 | FIRST_VALUE、LAST_VALUE、NTH_VALUE 的全分区帧 | [基础窗口用例](../../scripts/pg_resident_windows.py) | 三个分区交错输入，逐行核对各分区的首值、尾值和第二个值；尾行值为 NULL 时保留 NULL，单行分区没有第二个值 |
 | 窗口取值函数的 NULLS FIRST 与 NULLS LAST | [基础窗口用例](../../scripts/pg_resident_windows.py) | 对一个 NULL 和两个非空值分别指定空值在前或在后，逐行核对全帧 FIRST_VALUE、LAST_VALUE 及 NTH_VALUE 的第二个值 |
+| NTH_VALUE 的帧首、帧尾与越界位置 | [基础窗口用例](../../scripts/pg_resident_windows.py) | 三行全帧检查位置 1 到 4，覆盖帧内 NULL、普通值、末行及越界；累计帧的第三个值只在帧达到三行时出现 |
 | FIRST_VALUE、LAST_VALUE、NTH_VALUE 与 EXCLUDE CURRENT ROW | [基础窗口用例](../../scripts/pg_resident_windows.py) | 对前缀帧逐行断言排除当前行后的首值、尾值和第二个值，覆盖空帧、帧内 NULL 和位置越界 |
 | FIRST_VALUE、LAST_VALUE、NTH_VALUE 的移动帧 | [`check_basic_window_values`](../../scripts/pg_resident_windows.py) | 检查逐行变化的首值、尾值和第 N 个值，区分帧内 NULL 和尾部空帧；LAST_VALUE 另核对有序默认帧 |
 | 五种窗口取值函数的 14 种 PG 可直接声明的输入类型 | [`check_basic_window_result_types`](../../scripts/pg_resident_windows.py) | 用直接投影确定显示值，逐行比较取值位置、NULL 和返回 OID；LAG / LEAD 各检查一至三参数 |
