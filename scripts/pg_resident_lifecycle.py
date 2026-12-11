@@ -888,6 +888,26 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     finally:
         query(f'DROP VIEW {view_columns}')
 
+    typed_view = 'public.basic_numeric_typmod_view'
+    query(f'CREATE VIEW {typed_view} AS SELECT 1.25::NUMERIC(12,2) AS amount')
+    try:
+        metadata_sql = (
+            "SELECT attrelid::text, pg_catalog.format_type(atttypid, atttypmod) "
+            f"FROM pg_catalog.pg_attribute WHERE attrelid='{typed_view}'::regclass AND attnum=1"
+        )
+        metadata = query(metadata_sql)
+        assert len(metadata) == 1 and metadata[0][1] == 'numeric(12,2)', metadata
+        for target in ('NUMERIC(13,2)', 'NUMERIC(12,3)', 'NUMERIC'):
+            sql = f'CREATE OR REPLACE VIEW {typed_view} AS SELECT 2.50::{target} AS amount'
+            failed(sql, '42P16')
+            assert query(metadata_sql) == metadata, sql
+            assert query(f'SELECT amount FROM {typed_view}') == [['1.25']], sql
+        query(f'CREATE OR REPLACE VIEW {typed_view} AS SELECT 2.50::NUMERIC(12,2) AS amount')
+        assert query(metadata_sql) == metadata
+        assert query(f'SELECT amount FROM {typed_view}') == [['2.50']]
+    finally:
+        query(f'DROP VIEW {typed_view}')
+
     def check_schema_ddl(sql, expected_tag):
         tags = []
         rows, errors, description, _ = client.query(sql, command_tags=tags)
