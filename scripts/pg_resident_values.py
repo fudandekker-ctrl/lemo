@@ -2422,7 +2422,7 @@ def check_basic_prepared_statement(query, failed):
     assert query(release_catalog) == []
 
 
-def check_basic_select(query, root):
+def check_basic_select(query, root, client):
     cases = [
         ("constant", "SELECT 1 AS n", [["1"]]),
         ("constant_limit_zero", "SELECT 1 AS n LIMIT 0", []),
@@ -2643,15 +2643,25 @@ def check_basic_select(query, root):
         ("in", "SELECT user_id IN (1,2) FROM orders WHERE user_id=1", [["t"]]),
         ("not_in", "SELECT user_id NOT IN (2,3) FROM orders WHERE user_id=1", [["t"]]),
     ]
+    aggregate_oids = {"count": 20, "sum": 1700, "avg": 701, "min": 23, "max": 23}
     for name, sql, expected in cases:
-        actual = query(sql)
+        aggregate = name.removeprefix("no_from_").split("_", 1)[0] if name.startswith("no_from_") else ""
+        if aggregate not in aggregate_oids:
+            actual = query(sql)
+        else:
+            tags = []
+            actual, errors, description, _ = client.query(sql, command_tags=tags)
+            assert not errors and tags == ["SELECT 1"], (sql, errors, tags)
+            assert description and struct.unpack_from("!H", description)[0] == 1, (sql, description)
+            end = description.index(b"\0", 2)
+            assert struct.unpack_from("!I", description, end + 7)[0] == aggregate_oids[aggregate], (sql, description)
         assert actual == expected, (name, sql, actual, expected)
     evidence = [{"case": name, "sql": sql, "rows": expected} for name, sql, expected in cases]
     (root / "basic-select-acceptance.json").write_text(json.dumps(evidence, indent=2) + "\n")
 
 
 def run_values(*, client, db, failed, literal, native_baseline, native_oracle, pin, query, root, typed):
-    check_basic_select(query, root)
+    check_basic_select(query, root, client)
     check_basic_boolean_logic(query)
     check_basic_typed_arithmetic(query, client)
     check_basic_arithmetic_errors(client, query)

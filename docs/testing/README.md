@@ -1085,7 +1085,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | HAVING 的布尔分组键与常量条件 | [公开类型专项](../../scripts/pg_native_query_types.py) | 直接引用布尔键、取反和 IS NULL 各保留对应分组；常量 TRUE 保留全部三组，FALSE 与 NULL 保留零组，并核对组内计数 |
 | 无 FROM 的 COUNT(expr) 与 COUNT(DISTINCT expr) | [基础值用例](../../scripts/pg_resident_values.py) | 两种形式分别验证普通常量计为 1，显式类型的 NULL 计为 0 |
 | 无 FROM 的 HAVING | [基础值用例](../../scripts/pg_resident_values.py) | 隐含分组上的条件为真时返回一行，为假或 NULL 时返回零行 |
-| 无 FROM 的 SELECT 聚合 | [基础值用例](../../scripts/pg_resident_values.py) | COUNT(*) 和 SUM 分别核对隐含的单行输入与 WHERE FALSE 产生的零行输入，空输入分别返回 0 和 NULL |
+| 无 FROM 的 SELECT 聚合 | [基础值用例](../../scripts/pg_resident_values.py) | COUNT、SUM、AVG、MIN、MAX 核对隐含单行与 WHERE FALSE 产生的空输入及结果 OID；空输入仍返回一条聚合结果和 SELECT 1，COUNT 返回 0，其余返回 NULL |
 | 无 FROM 的 SELECT 分页 | [基础值用例](../../scripts/pg_resident_values.py) | LIMIT 0、OFFSET 0、OFFSET 1 和 FETCH FIRST ROW ONLY 分别检查常量投影的一行或零行结果 |
 | 无 FROM 的 SELECT WHERE | [基础值用例](../../scripts/pg_resident_values.py) | 同一个常量投影分别使用 TRUE、FALSE、NULL 筛选，断言一行或零行，并写入基础查询记录 |
 | 14 种公开标量的 IS NULL 与 IS NOT NULL | [值语义专项](../../scripts/pg_resident_values.py) | 每种类型构造交替的 NULL 和非空值，逐行断言两个谓词均返回非空布尔，且结果互补 |
