@@ -697,6 +697,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 显式事务内的 DISCARD PLANS | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 在只读事务内返回 DISCARD PLANS 完成标签，无结果列或结果行；预备语句仍可执行，会话分区数保持原值 |
 | DISCARD PLANS 与 DISCARD ALL | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | DISCARD PLANS 后原预备语句仍可执行且保留会话分区数；DISCARD ALL 核对完成标签，清除预备语句并恢复分区数、批次行数和字节数，连接仍可直接查询业务表 |
 | current_setting 与 set_config | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 未知设置返回 NULL 或 42704；逐项核对事务中和结束后的当前值，局部设置在提交或回滚后恢复，会话设置随提交保留、随回滚撤销 |
+| set_config 的未知设置与无效赋值 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 局部与会话模式分别检查未知设置返回 42704、分区数越界返回 22023，随后 SHOW 仍返回原会话值 |
 | current_setting 的单参数与双参数签名 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 已知设置在省略 missing_ok、传 true 和传 false 时返回相同值；未知设置仅在传 true 时返回 NULL，其余两种调用返回 42704 |
 | SHOW、SET、RESET 的未知设置名 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 对同一个未知的非限定设置名逐项断言 42704，无数据行、列描述或完成标签，随后仍能读取已知设置 |
 | SHOW ALL 的公开设置 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 分区数和结果批次行数各出现一次，并返回名称、当前值和描述；RESET ALL 后重新核对初始值与描述 |
