@@ -1098,6 +1098,17 @@ def check_basic_aggregate_modifiers(query):
             None if row[1] is None else Decimal(row[1]) for row in expected
         ], (sql, actual, expected)
 
+    for aggregate, mixed in (("BOOL_AND", "f"), ("BOOL_OR", "t"), ("EVERY", "f")):
+        sql = (
+            f"SELECT g, {aggregate}(flag) FILTER (WHERE keep) "
+            "FROM (VALUES (1,TRUE,TRUE),(1,FALSE,TRUE),(1,NULL,TRUE),"
+            "(2,TRUE,FALSE),(2,FALSE,NULL::BOOLEAN),(3,NULL,TRUE),"
+            "(3,FALSE,FALSE),(4,TRUE,TRUE),(4,FALSE,FALSE)) v(g,flag,keep) "
+            "GROUP BY g ORDER BY g"
+        )
+        expected = [["1", mixed], ["2", None], ["3", None], ["4", "t"]]
+        assert query(sql) == expected, (sql, expected)
+
     duplicate_flags = (
         " FROM (VALUES (2,FALSE),(2,TRUE),(2,TRUE),(6,NULL::BOOLEAN),"
         "(6,TRUE),(10,FALSE),(NULL,TRUE)) AS v(x,keep)"
