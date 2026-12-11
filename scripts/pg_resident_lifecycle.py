@@ -366,6 +366,17 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             query(finish)
             assert query(current_partitions) == [[expected]], (local, finish)
             assert query(setting) == [[expected]], (local, finish)
+
+        for finish in ('COMMIT', 'ROLLBACK'):
+            query('BEGIN READ ONLY')
+            try:
+                assert query("SELECT set_config('lemo.query_partitions', NULL, true)") == initial_partitions
+                assert query(setting) == initial_partitions, finish
+            finally:
+                query(finish)
+            assert query(setting) == [['4']], finish
+        assert query("SELECT set_config('lemo.query_partitions', NULL, false)") == initial_partitions
+        assert query(setting) == initial_partitions
     finally:
         query('RESET lemo.query_partitions')
     assert query(current_partitions) == initial_partitions
