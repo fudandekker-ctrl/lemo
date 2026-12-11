@@ -332,6 +332,27 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
     restart_master()
     assert query('SELECT COUNT(*) FROM created.lifecycle') == [['0']]
 
+    insert_one = ('INSERT INTO created.lifecycle SELECT user_id,amount '
+                  'FROM business.input WHERE user_id=1')
+    query(insert_one)
+    assert client.tags == ['INSERT 0 1'], client.tags
+    table_id, inserted_head = table('lifecycle')[0]
+    assert table_id == new_id
+    query('DELETE FROM created.lifecycle WHERE user_id=1')
+    assert client.tags == ['DELETE 1'], client.tags
+    table_id, emptied_head = table('lifecycle')[0]
+    assert table_id == new_id and emptied_head != inserted_head
+    assert query('SELECT COUNT(*) FROM created.lifecycle') == [['0']]
+    assert len(StaticTable.from_metadata(emptied_head).scan().to_arrow()) == 0
+    query(insert_one)
+    assert client.tags == ['INSERT 0 1'], client.tags
+    table_id, reinserted_head = table('lifecycle')[0]
+    assert table_id == new_id and reinserted_head != emptied_head
+    assert query('SELECT user_id,amount FROM created.lifecycle') == (
+        query('SELECT user_id,amount FROM business.input WHERE user_id=1')
+    )
+    assert len(StaticTable.from_metadata(reinserted_head).scan().to_arrow()) == 1
+
     query('SET ROLE ddl_owner')
     failed('CREATE TABLE created.unauthorized (x bigint)', '42501')
     for function in ('lemo_ddl_status', 'lemo_recover_ddl', 'lemo_ddl_initialize'):
