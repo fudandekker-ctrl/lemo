@@ -1747,7 +1747,20 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             assert pq.PQcmdStatus(result) == b'SELECT 1'
         finally:
             pq.PQclear(result)
+        for aggregate_sql, expected_count in (
+            (b'SELECT COUNT(*) FROM business.orders', b'1000'),
+            (b'SELECT COUNT(1) FROM business.orders', b'1000'),
+            (b'SELECT COUNT(user_id) FROM business.orders WHERE user_id=1', b'1'),
+        ):
+            result = pq.PQexec(reader, aggregate_sql)
+            try:
+                assert pq.PQresultStatus(result) == 2, aggregate_sql
+                assert pq.PQgetvalue(result, 0, 0) == expected_count, aggregate_sql
+                assert pq.PQcmdStatus(result) == b'SELECT 1', aggregate_sql
+            finally:
+                pq.PQclear(result)
         for denied_sql in (
+            b'SELECT COUNT(amount) FROM business.orders',
             b'SELECT amount FROM business.orders WHERE user_id=1',
             b'SELECT user_id FROM business.orders WHERE amount=1',
             b'SELECT * FROM business.orders WHERE user_id=1',
