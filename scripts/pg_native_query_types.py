@@ -615,6 +615,14 @@ def run_types(*, client, db, file, literal, query):
         assert rows == [] and description is None and tags == [], (sql, rows, description, tags)
     assert query(f"{grouped_query} 1 ORDER BY 1") == [["1", "2"], ["2", "1"]]
 
+    for keys in ("x, x", "ALL x, x", "DISTINCT x, x", "1, 1", "x, 1"):
+        sql = (
+            "SELECT x AS k, COUNT(*), COUNT(x) "
+            "FROM (VALUES (1), (1), (2), (NULL::INTEGER), (NULL)) v(x) "
+            f"GROUP BY {keys} ORDER BY 1 NULLS LAST"
+        )
+        assert query(sql) == [["1", "2", "2"], ["2", "1", "1"], [None, "2", "0"]], sql
+
     for left, right in (("1", "TRUE"), ("TRUE", "1")):
         for join, qualification in (("JOIN", " USING (k)"), ("NATURAL JOIN", "")):
             sql = f"SELECT k FROM (VALUES ({left})) AS a(k) {join} (VALUES ({right})) AS b(k){qualification}"

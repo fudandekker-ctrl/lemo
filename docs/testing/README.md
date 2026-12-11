@@ -1000,6 +1000,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | HAVING 绑定与输出别名同名的分组列 | [基础关系用例](../../scripts/pg_resident_relations.py) | 聚合输出别名与输入 amount 同名时，HAVING 的普通比较和 IS NULL 仍读取分组列；不投影聚合时也可按分组列做 HAVING 过滤 |
 | GROUP BY ALL 与 GROUP BY DISTINCT | [`check_basic_grouping_sets`](../../scripts/pg_resident_relations.py) | 对同一输入分别断言显式 ALL 保留重复分组集，DISTINCT 合并重复分组集；GROUPING 位图仍区分原始 NULL 和总计行；零行输入时，重复空分组集按默认、ALL 和 DISTINCT 分别返回两条、两条和一条总计，COUNT 为零且 SUM 为 NULL |
 | 普通单键 GROUP BY ALL 与 GROUP BY DISTINCT | [基础关系用例](../../scripts/pg_resident_relations.py) | 默认、ALL 与 DISTINCT 三种写法都保留组内重复行，重复的普通键和 NULL 键分别计为两行 |
+| GROUP BY 重复列与序号 | [公开类型专项](../../scripts/pg_native_query_types.py) | 默认、ALL、DISTINCT 的重复列，重复序号及列与序号混用均核对普通组和 NULL 组的 COUNT(*) 与 COUNT(x) |
 | GROUP BY 和 HAVING 的聚合绑定错误 | [前端边界专项](../../scripts/test_pg_resident.py) | 直接嵌套聚合、用聚合作分组键、HAVING 引用未分组列均返回 42803；GROUP BY 列序号越界返回 42P10；同一连接随后可查询业务表 |
 | GROUP BY 的输出别名、列序号、表达式与同名来源列 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 对照分组和计数；同名时 GROUP BY 绑定来源列，ORDER BY 绑定输出表达式 |
 | GROUP BY 引用重名输出别名 | [公开类型专项](../../scripts/pg_native_query_types.py) | 两个同名输出引用同一表达式时按该表达式分组并核对计数；表达式不同时返回 42702，且无行、列描述或完成标签 |
