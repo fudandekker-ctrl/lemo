@@ -862,6 +862,30 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         finally:
             query('ROLLBACK')
         assert query(count_orders) == [['1000']], level
+    default_isolation = 'SHOW default_transaction_isolation'
+    initial_isolation = query(default_isolation)
+    query('SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL REPEATABLE READ')
+    try:
+        assert query(default_isolation) == [['repeatable read']]
+        for begin, expected in (
+            ('BEGIN READ ONLY', 'repeatable read'),
+            ('BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY', 'read committed'),
+            ('BEGIN READ ONLY', 'repeatable read'),
+        ):
+            query(begin)
+            try:
+                assert query('SHOW transaction_isolation') == [[expected]], begin
+                if expected == 'read committed':
+                    assert query(count_orders) == [['1000']], begin
+                else:
+                    failed(count_orders, '0A000')
+            finally:
+                query('ROLLBACK')
+    finally:
+        query('RESET default_transaction_isolation')
+    assert query(default_isolation) == initial_isolation
+    assert query(count_orders) == [['1000']]
+
     show_partitions = 'SHOW lemo.query_partitions'
     before_chain = query(show_partitions)
     local_partitions = '3' if before_chain != [['3']] else '4'
