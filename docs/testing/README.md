@@ -662,7 +662,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | Catalog 表绑定后的 SQL 读取、ALTER FOREIGN TABLE RENAME COLUMN | [目录专项](../../scripts/test_pg_resident_catalog.py) | 检查 Unicode 投影、NULL 行、空匹配、排序及结果列名与 BIGINT、INTEGER、TEXT 的 OID；本地映射改名后按新列名查询 |
 | Catalog 表投影的带引号列别名 | [目录专项](../../scripts/test_pg_resident_catalog.py) | 核对 Unicode 和大小写保留的别名、重排后的列顺序、TEXT 与 INTEGER OID 及完整有序结果 |
 | ALTER FOREIGN TABLE RENAME TO 与 SET SCHEMA | [目录专项](../../scripts/test_pg_resident_catalog.py) | 改表名或迁移 schema 后旧名称消失，关系 OID 保持原值，新名称仍读取同一 Iceberg 来源；恢复后再次核对结果 |
-| DROP FOREIGN TABLE 与重新绑定 | [目录专项](../../scripts/test_pg_resident_catalog.py) | RESTRICT 删除映射后查询返回 42P01，缺表时 IF EXISTS 成功；重新绑定后仍可读取原 Iceberg 数据 |
+| DROP FOREIGN TABLE 与重新绑定 | [目录专项](../../scripts/test_pg_resident_catalog.py) | RESTRICT 删除现有映射及缺失映射上的 IF EXISTS 均返回 DROP FOREIGN TABLE，目录查不到映射；此时查询和普通 DROP 均返回 42P01 且无完成标签，重新绑定后仍可读取原 Iceberg 数据 |
 | CREATE FOREIGN TABLE 的同名映射与 IF NOT EXISTS | [目录专项](../../scripts/test_pg_resident_catalog.py) | 用 IF NOT EXISTS 创建缺失映射并读取原 Iceberg 数据；普通重复创建返回 42P07，重复执行 IF NOT EXISTS 成功且映射 OID 和数据保持原值 |
 | 外部表 CREATE 与 ALTER 的映射选项校验 | [目录专项](../../scripts/test_pg_resident_catalog.py) | 空或超过 256 字节的 source、未知选项及过长 mapping_id 返回 0A000；建表失败后无 PG 关系，修改失败后仍可读取；删除 source 后读取报错，重新添加后恢复 |
 | lemo_source_ddl(text,text,text) | [resident PG 集成用例](../../scripts/test_pg_resident.py) | 三个参数分别检查 NULL 传播与空串返回 0A000，普通角色返回 42501；执行生成的带引号表名 DDL 后读取原来源 |

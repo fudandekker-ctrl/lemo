@@ -257,10 +257,20 @@ def main():
         query('SET lemo.query_result_batch_bytes=256');_,errors,_,_=client.query('SELECT title FROM business.lake')
         assert errors and errors[0]['C']=='XX000',errors;empty_registry()
         query('SET lemo.query_result_batch_bytes=2048');assert query('SELECT title FROM business.lake')==[['x'*600]]
-        query('DROP FOREIGN TABLE business.lake RESTRICT')
-        rows, errors, _, _ = client.query('SELECT title FROM business.lake')
-        assert not rows and [error['C'] for error in errors] == ['42P01'], (rows, errors)
-        query('DROP FOREIGN TABLE IF EXISTS business.lake')
+        for sql in (
+            'DROP FOREIGN TABLE business.lake RESTRICT',
+            'DROP FOREIGN TABLE IF EXISTS business.lake',
+        ):
+            tags = []
+            rows, errors, description, _ = client.query(sql, command_tags=tags)
+            assert not errors and rows == [] and description is None, (sql, rows, errors, description)
+            assert tags == ['DROP FOREIGN TABLE'], (sql, tags)
+            assert query("SELECT to_regclass('business.lake')") == [[None]], sql
+        for sql in ('SELECT title FROM business.lake', 'DROP FOREIGN TABLE business.lake'):
+            tags = []
+            rows, errors, description, _ = client.query(sql, command_tags=tags)
+            assert [error['C'] for error in errors] == ['42P01'], (sql, errors)
+            assert rows == [] and description is None and tags == [], (sql, rows, description, tags)
         binding_sql = "SELECT pg_catalog.lemo_source_ddl('business','lake','lake')"
         binding_ddl = query(binding_sql)[0][0]
         conditional_ddl = binding_ddl.replace('CREATE FOREIGN TABLE ', 'CREATE FOREIGN TABLE IF NOT EXISTS ', 1)
