@@ -588,6 +588,22 @@ def check_basic_bound_window_frames(query, client):
         finally:
             query("DEALLOCATE basic_frame")
 
+    for mode, sort_key, expected_values in (
+        ("ROWS", "id", ((1, 1, 1), (1, 2, 2), (2, 2, 1), (2, 3, 2))),
+        ("GROUPS", "k", ((2, 2, 1), (2, 2, 3), (3, 3, 1), (3, 3, 3))),
+    ):
+        sql = (
+            f"SELECT COUNT(*) OVER (ORDER BY {sort_key} {mode} BETWEEN $1 PRECEDING AND $2 FOLLOWING) "
+            "FROM (VALUES (1,10),(2,10),(3,20)) AS v(id,k) ORDER BY id"
+        )
+        query(f"PREPARE paired_frame(bigint,bigint) AS {sql}")
+        try:
+            for (lower, upper), expected in zip(((0, 0), (1, 0), (0, 1), (1, 1)), expected_values, strict=True):
+                execute = f"EXECUTE paired_frame({lower},{upper})"
+                assert query(execute) == [[str(value)] for value in expected], (mode, execute, expected)
+        finally:
+            query("DEALLOCATE paired_frame")
+
     sql = ("SELECT COUNT(*) OVER (ORDER BY day RANGE BETWEEN INTERVAL '1 day' PRECEDING AND CURRENT ROW) "
            "FROM (VALUES (DATE '2024-02-28'),(DATE '2024-02-29'),(DATE '2024-03-02')) AS v(day) ORDER BY day")
     actual = query(sql)
