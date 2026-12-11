@@ -1305,10 +1305,15 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         "SELECT oid,pg_catalog.pg_get_userbyid(nspowner) "
         f"FROM pg_catalog.pg_namespace WHERE nspname='{owner_schema}'"
     )
+    missing_owner = 'lemo_missing_schema_owner'
+    failed(f'CREATE SCHEMA {owner_schema} AUTHORIZATION {missing_owner}', '42704')
+    assert query(owner_lookup) == []
     query(f'CREATE SCHEMA {owner_schema} AUTHORIZATION lemo_reader')
     try:
         initial_owner = query(owner_lookup)
         assert len(initial_owner) == 1 and initial_owner[0][1] == 'lemo_reader', initial_owner
+        failed(f'ALTER SCHEMA {owner_schema} OWNER TO {missing_owner}', '42704')
+        assert query(owner_lookup) == initial_owner
         current_user = query('SELECT CURRENT_USER')[0][0]
         sql = f'ALTER SCHEMA {owner_schema} OWNER TO CURRENT_USER'
         tags = []
