@@ -183,6 +183,8 @@ def exercise(binary, metadata, endpoint, store, root, schema, env, service, star
     sql_after = head()
     for ddl, state in (
         ('ADD COLUMN extra text', '42701'),
+        ('ADD COLUMN EXTRA bigint', '42701'),
+        ('ADD COLUMN "extra" bigint', '42701'),
         ('ADD COLUMN forbidden bigint NOT NULL', '0A000'),
         ('ADD COLUMN forbidden bigint DEFAULT 0', '0A000'),
         ('ADD COLUMN forbidden bigint GENERATED ALWAYS AS (user_id+1) STORED', '0A000'),

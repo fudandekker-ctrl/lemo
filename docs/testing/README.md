@@ -643,7 +643,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | ALTER TABLE ADD COLUMN 的未加引号大写列名 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 以 EXTRA_INTEGER 加列后用小写名读取，核对 Iceberg 字段名和 PG 列描述均为 extra_integer，旧行均为 NULL |
 | 受管 ALTER TABLE ADD COLUMN 的完成状态 | [表结构专项](../../scripts/metadata_schema_cases.py) | 实际加列和缺表时的 ALTER TABLE IF EXISTS 均返回 ALTER TABLE；缺表时省略 IF EXISTS 返回 42P01，重复列和不支持的列声明也返回各自 SQLSTATE；拒绝时无结果行、列描述或完成标签 |
 | 受管加列的约束与生成规则 | [表结构专项](../../scripts/metadata_schema_cases.py) | NOT NULL、DEFAULT、存储生成列、标识列、UNIQUE 和 CHECK 分别返回 0A000，无结果、列描述或完成标签；Iceberg 元数据未变，PG 目录无新增列 |
-| ALTER TABLE ADD COLUMN 的显式 NULL 与重复列名 | [表结构专项](../../scripts/metadata_schema_cases.py) | 显式 NULL 加列后旧行均为空；重复列返回 42701；主键、外键、VARCHAR(10)、TIMESTAMP(3)、无精度 NUMERIC 、精度超限的 NUMERIC(39,2)、标度超过精度的 NUMERIC(2,3) 和负标度的 NUMERIC(4,-1) 等不支持的声明返回 0A000；核对每次失败后的 Iceberg 元数据和 PG 列定义 |
+| ALTER TABLE ADD COLUMN 的显式 NULL 与重复列名 | [表结构专项](../../scripts/metadata_schema_cases.py) | 显式 NULL 加列后旧行均为空；用原列名、未加引号的大写列名或带引号的精确列名重复加列均返回 42701；主键、外键、VARCHAR(10)、TIMESTAMP(3)、无精度 NUMERIC 、精度超限的 NUMERIC(39,2)、标度超过精度的 NUMERIC(2,3) 和负标度的 NUMERIC(4,-1) 等不支持的声明返回 0A000；核对每次失败后的 Iceberg 元数据和 PG 列定义 |
 | INSERT SELECT 的目标表别名 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | INSERT INTO 表名 AS target 返回 INSERT 0 1，通过后续 SQL 和独立 Iceberg 读者核对写入行 |
 | 受管 INSERT 的 RETURNING 与 ON CONFLICT | [内表写入专项](../../scripts/test_pg_internal.py) | RETURNING 的星号、单列及表达式，和 ON CONFLICT 的无目标跳过、指定目标跳过及更新均返回 0A000，无结果、列描述或完成标签，表版本和独立读取的数据保持原值 |
 | 受管 INSERT 的 OVERRIDING 子句 | [内表写入专项](../../scripts/test_pg_internal.py) | OVERRIDING SYSTEM VALUE 和 OVERRIDING USER VALUE 分别返回 0A000，表版本和独立读取的数据均保持原值 |
