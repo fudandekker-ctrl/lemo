@@ -699,7 +699,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | current_setting 与 set_config | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 未知设置返回 NULL 或 42704；逐项核对事务中和结束后的当前值，局部设置在提交或回滚后恢复，会话设置随提交保留、随回滚撤销 |
 | SHOW、SET、RESET 的未知设置名 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 对同一个未知的非限定设置名逐项断言 42704，无数据行、列描述或完成标签，随后仍能读取已知设置 |
 | SHOW ALL 的公开设置 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 分区数和结果批次行数各出现一次，并返回名称、当前值和描述；RESET ALL 后重新核对初始值与描述 |
-| 查询分区与结果批次的整数设置 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 分区数、批次行数及批次字节数分别检查最小值和最大值；越界值、非数字与小数返回 22023，保留当前值，RESET 恢复初始值 |
+| 查询分区与结果批次的整数设置 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 分区数、批次行数与批次字节数分别检查最小值和最大值；越界值、非数字与小数返回 22023，无数据行、列描述或完成标签，保留当前值；随后合法赋值成功，RESET 恢复初始值 |
 | RESET ALL | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 同时恢复分区数和结果批次行数，原预备语句仍可执行并返回预期结果 |
 | SMALLINT、INTEGER、BIGINT、BOOLEAN、TEXT、NUMERIC、REAL、DOUBLE PRECISION、BYTEA、UUID、DATE、TIME、TIMESTAMP、TIMESTAMPTZ 参数 | [`check_basic_bound_types`](../../scripts/pg_native_query_types.py) | 每种类型独立使用 SQL PREPARE / EXECUTE，检查普通值、NULL、结果 OID；定点投影另查 typmod，带时区的结果比较同一瞬间 |
 | SQL EXECUTE 的结果列别名与文本格式 | [公开类型专项](../../scripts/pg_native_query_types.py) | 所有基础绑定类型及别名分别以普通值和 NULL 执行，核对结果描述保留投影别名 v 且格式码为 0 |
@@ -1001,7 +1001,6 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 事务内 SET LOCAL NAMES | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 切到 LATIN1 后仍能读取数字业务列，COMMIT 和 ROLLBACK 分别恢复 UTF8 并再次核对中文文本 |
 | SET SESSION 与 RESET 的连接隔离 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 两个连接使用不同的 lemo.query_partitions 值，检查一侧 SET 或 RESET 后另一侧仍保留自己的设置 |
 | trace 与会话最近查询 ID | [`trace-contract`](../../scripts/test_pg_resident.py) | 检查 trace 默认关闭、SET 的连接隔离、SET LOCAL 随事务结束恢复及 RESET；最近查询 ID 在新连接为空，业务查询后各连接取得自己的 ID，本地 SELECT 保留原值 |
-| 分区数、结果批次行数和字节数的 SET 边界 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 逐项检查允许的最小值和最大值，越界返回 22023 且保留原设置，RESET 恢复初始值 |
 | 写入操作 ID 的 SET 与 RESET | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 接受 32 位小写十六进制值；空串、长度错误、大写和非十六进制字符返回 22023 并保留旧值，RESET 恢复初始状态 |
 | SHOW lemo.session_last_write_operation | [内部表 PG 集成用例](../../scripts/test_pg_internal.py) | 初始为空，EXPLAIN 与只绑定和描述写入 Portal 后仍为空；写入后记录操作 ID，读取保留该值，下一次写入产生新 ID |
 | 会话最近操作 ID 的只读属性 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 最近查询、写入和 DDL 的操作 ID 均可 SHOW，直接 SET 返回 55P02 并保留原值 |

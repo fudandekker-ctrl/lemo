@@ -371,8 +371,14 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
                 query(f'SET {parameter}={value}')
                 assert query(show) == [[str(value)]], (parameter, value)
             for value in (minimum - 1, maximum + 1, "'not_an_integer'", "'1.5'"):
-                failed(f'SET {parameter}={value}', '22023')
+                sql = f'SET {parameter}={value}'
+                tags = []
+                rows, errors, description, _ = client.query(sql, command_tags=tags)
+                assert [error['C'] for error in errors] == ['22023'], (sql, errors)
+                assert rows == [] and description is None and tags == [], (sql, rows, description, tags)
                 assert query(show) == [[str(maximum)]], (parameter, value)
+            query(f'SET {parameter}={minimum}')
+            assert query(show) == [[str(minimum)]], parameter
         finally:
             query(f'RESET {parameter}')
         assert query(show) == initial, parameter
