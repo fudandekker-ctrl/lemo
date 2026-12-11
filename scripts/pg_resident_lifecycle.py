@@ -1256,6 +1256,14 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         ('ROLLBACK AND NO CHAIN', 'ROLLBACK'),
         ('END AND NO CHAIN', 'COMMIT'),
         ('ABORT AND NO CHAIN', 'ROLLBACK'),
+        ('COMMIT WORK AND NO CHAIN', 'COMMIT'),
+        ('COMMIT TRANSACTION AND NO CHAIN', 'COMMIT'),
+        ('END WORK AND NO CHAIN', 'COMMIT'),
+        ('END TRANSACTION AND NO CHAIN', 'COMMIT'),
+        ('ROLLBACK WORK AND NO CHAIN', 'ROLLBACK'),
+        ('ROLLBACK TRANSACTION AND NO CHAIN', 'ROLLBACK'),
+        ('ABORT WORK AND NO CHAIN', 'ROLLBACK'),
+        ('ABORT TRANSACTION AND NO CHAIN', 'ROLLBACK'),
     ):
         query('BEGIN READ ONLY')
         assert query(count_orders) == [['1000']], statement
