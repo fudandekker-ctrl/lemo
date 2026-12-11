@@ -632,6 +632,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | PREPARE 的整数、浮点和定点类型别名 | [公开类型专项](../../scripts/pg_native_query_types.py) | INT2、INT4、INT、INT8、FLOAT4、FLOAT8、DECIMAL 与 DEC 分别绑定普通值和 NULL，核对结果 OID、精确的大整数和 DECIMAL 投影的精度、标度 |
 | PREPARE 的 BOOL 别名 | [公开类型专项](../../scripts/pg_native_query_types.py) | 分别绑定 TRUE 和 NULL，核对布尔结果及 BOOLEAN OID |
 | PREPARE 的显式时间类型声明 | [公开类型专项](../../scripts/pg_native_query_types.py) | TIME WITHOUT TIME ZONE、TIMESTAMP WITHOUT TIME ZONE 与 TIMESTAMP WITH TIME ZONE 分别绑定带微秒的值和 NULL，核对返回 OID 与带时区值的实际时刻 |
+| 日期时间字面量的直接投影 | [公开类型专项](../../scripts/pg_native_query_types.py) | DATE 闰日及三个显式时区声明拼写逐项核对非空值、NULL 和字段 OID，包含午夜前微秒与偏移量换算跨日 |
 | DATE 与 TIMESTAMP 转换的午夜边界 | [公开类型专项](../../scripts/pg_native_query_types.py) | 双向检查 Unix 纪元和闰月末午夜，也覆盖显式 TIMESTAMP WITHOUT TIME ZONE 拼写；逐项核对微秒截取、NULL 传播与输出 OID |
 | 时间类型 CAST 的未开放签名 | [公开类型专项](../../scripts/pg_native_query_types.py) | DATE 转 TIMESTAMPTZ、TIMESTAMP 转 TIME 或 TIMESTAMPTZ，以及 TIMESTAMPTZ 转 DATE、TIME 或 TIMESTAMP，六个调用分别返回 0A000 |
 | TEXT 与时间、UUID、BYTEA 的转换边界 | [公开类型专项](../../scripts/pg_native_query_types.py) | TEXT 与 TIME、TIMESTAMP、TIMESTAMPTZ、UUID、BYTEA 的双向转换及 DATE 转 TEXT 分别断言 0A000，无结果行、列描述或完成标签 |

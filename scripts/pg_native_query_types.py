@@ -1029,6 +1029,16 @@ def run_types(*, client, db, file, literal, query):
         ("SELECT CAST(user_id AS SMALLINT) FROM business.orders WHERE user_id=1", "1", 21),
         ("SELECT user_id=1 FROM business.orders WHERE user_id=1", "t", 16),
         ("SELECT label FROM business.items WHERE id=1", "你好", 25),
+        *((f"SELECT CASE WHEN id=1 THEN {literal} END FROM business.items WHERE id={key}", expected, oid)
+          for literal, value, oid in (
+              ("DATE '2000-02-29'", "2000-02-29", 1082),
+              ("TIME WITHOUT TIME ZONE '23:59:59.999999'", "23:59:59.999999", 1083),
+              ("TIMESTAMP WITHOUT TIME ZONE '1969-12-31 23:59:59.999999'",
+               "1969-12-31 23:59:59.999999", 1114),
+              ("TIMESTAMP WITH TIME ZONE '1970-01-01 00:59:59.999999+01'",
+               "1969-12-31 23:59:59.999999+00", 1184),
+          )
+          for key, expected in ((1, value), (0, None))),
         *((f"SELECT {qualifier}LOG(({base})::NUMERIC, ({value})::NUMERIC) "
            "FROM business.items WHERE id=1", expected, 701)
           for qualifier in ("", "pg_catalog.")
