@@ -2382,6 +2382,28 @@ def check_basic_prepared_statement(query, failed):
     finally:
         query("DEALLOCATE basic_unused_first")
 
+    names = (
+        "SELECT name FROM pg_catalog.pg_prepared_statements "
+        "WHERE lower(name)='basic_case_lookup'"
+    )
+    query('PREPARE "Basic_Case_Lookup" AS SELECT amount FROM orders WHERE user_id=1')
+    try:
+        failed("EXECUTE Basic_Case_Lookup", "26000")
+        query("PREPARE Basic_Case_Lookup AS SELECT amount FROM orders WHERE user_id=2")
+        try:
+            assert sorted(query(names)) == [["Basic_Case_Lookup"], ["basic_case_lookup"]]
+            assert query('EXECUTE "Basic_Case_Lookup"') == [["1"]]
+            assert query('EXECUTE "basic_case_lookup"') == [["2"]]
+            assert query("EXECUTE BASIC_CASE_LOOKUP") == [["2"]]
+        finally:
+            query("DEALLOCATE BASIC_CASE_LOOKUP")
+        assert query(names) == [["Basic_Case_Lookup"]]
+        failed("EXECUTE BASIC_CASE_LOOKUP", "26000")
+        assert query('EXECUTE "Basic_Case_Lookup"') == [["1"]]
+    finally:
+        query('DEALLOCATE "Basic_Case_Lookup"')
+    assert query(names) == []
+
     for name, key in (("basic_release_first", 1), ("basic_release_second", 2)):
         query(f"PREPARE {name} AS SELECT amount FROM orders WHERE user_id={key}")
         assert query(f"EXECUTE {name}") == [[str(key)]], name

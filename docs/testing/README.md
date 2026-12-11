@@ -744,6 +744,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | pg_prepared_statements 中的 SQL 预备语句生命周期 | [基础预备语句用例](../../scripts/pg_resident_values.py) | PREPARE 后核对名称、BIGINT 参数和 SQL 来源标志，重复执行后保留记录，DEALLOCATE 后从目录移除 |
 | pg_prepared_statements 的语句与准备时间 | [基础预备语句用例](../../scripts/pg_resident_values.py) | 核对 statement 保留原 PREPARE 文本、prepare_time 有值，重复 EXECUTE 后两列保持原值 |
 | DEALLOCATE 后复用同名预备语句 | [基础预备语句用例](../../scripts/pg_resident_values.py) | 释放 BIGINT 参数语句后用同名重建为 TEXT 参数语句，核对目录签名、文本与 NULL 执行结果，并检查再次释放后目录为空 |
+| 预备语句名称的引号和大小写 | [基础预备语句用例](../../scripts/pg_resident_values.py) | 双引号保留混合大小写，无引号折叠为小写；两个名称可共存并返回不同结果，释放小写名称后混合大小写名称仍可执行 |
 | PREPARE 的多参数类型推导与编号 | [值语义专项](../../scripts/pg_resident_values.py) | 先出现的占位符为 $2，目录仍按编号列出 TEXT、INTEGER；依次复绑匹配值、不匹配值和两个位置的 NULL，再次复绑原值可读到原行 |
 | PREPARE 的显式与推导参数混合声明 | [基础预备语句用例](../../scripts/pg_resident_values.py) | 同一双参数语句分别使用完整类型列表及在两个位置各使用一次 unknown，检查目录均记录 TEXT、INTEGER，并复用相同的 EXECUTE 断言 |
 | PREPARE 中重复使用同一参数编号 | [基础预备语句用例](../../scripts/pg_resident_values.py) | 单个 BIGINT 实参同时用于投影与等值谓词，核对重绑、NULL 返回零行，以及多传实参返回 42601 后仍可执行 |
