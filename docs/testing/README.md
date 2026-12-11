@@ -1077,6 +1077,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | COMMENT ON VIEW 与 COMMENT ON COLUMN 的缺失目标 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 不存在的视图返回 42P01，不存在的视图列返回 42703，现有视图及其列的注释保持原值 |
 | CREATE VIEW、CREATE OR REPLACE VIEW 与 DROP VIEW | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 业务表视图通过显式视图列名查询；替换定义后返回新的匹配行，删除视图后查询返回 42P01 |
 | CREATE VIEW 的完成标签与重名错误 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 首次创建和兼容替换均返回 CREATE VIEW，无结果行或列描述；普通重名创建返回 42P07，原视图仍可读 |
+| CREATE OR REPLACE VIEW 创建缺失视图 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 对目录中不存在的目标执行后，检查目录出现 OID，并能通过新视图读取原查询结果 |
 | CREATE OR REPLACE VIEW 的对象标识与列名约束 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 兼容替换更新结果并保留视图 OID 和列注释；替换时尝试改列名返回 42P16，原结果和 OID 保留 |
 | CREATE OR REPLACE VIEW 的列类型与列数约束 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 修改已有列的类型或删去已有列返回 42P16，原结果和 OID 保留；在末尾追加列成功，SELECT * 按原列、新列顺序返回且 OID 保留 |
 | SQL 标量函数的重载与命名参数写法 | [`native-sql-udf`](../../scripts/test_pg_resident.py) | INTEGER 与 BIGINT 实参分别绑定同名函数的对应签名，删除 BIGINT 重载后 INTEGER 仍可调用；命名参数覆盖 => 与 := |

@@ -693,8 +693,13 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             failed('SELECT renamed_key FROM public.renamed_orders_view', '42P01')
             assert query('SELECT renamed_key FROM view_move_fixture.renamed_orders_view') == [['2']]
             assert query("SELECT 'view_move_fixture.renamed_orders_view'::regclass::oid") == view_oid
-            query('CREATE VIEW view_move_fixture.dependent_view AS '
+            dependent_oid = "SELECT to_regclass('view_move_fixture.dependent_view')::oid"
+            assert query(dependent_oid) == [[None]]
+            query('CREATE OR REPLACE VIEW view_move_fixture.dependent_view AS '
                   'SELECT renamed_key FROM view_move_fixture.renamed_orders_view')
+            dependency = query(dependent_oid)
+            assert len(dependency) == 1 and dependency[0][0] is not None, dependency
+            assert query('SELECT renamed_key FROM view_move_fixture.dependent_view') == [['2']]
             drop_moved_view = 'DROP VIEW view_move_fixture.renamed_orders_view'
             for modifier in ('', ' RESTRICT'):
                 failed(f'{drop_moved_view}{modifier}', '2BP01')
