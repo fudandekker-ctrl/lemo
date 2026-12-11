@@ -221,14 +221,18 @@ def exercise(binary, metadata, endpoint, store, root, schema, env, service, star
         ('ADD COLUMN IF NOT EXISTS "extra" text', '0A000'),
         ('ADD COLUMN IF NOT EXISTS forbidden bigint', '0A000'),
         ('ADD COLUMN forbidden text, ADD COLUMN another text', '0A000'),
+        ('ADD COLUMN forbidden text, DROP COLUMN extra', '0A000'),
+        ('DROP COLUMN extra, ADD COLUMN forbidden text', '0A000'),
+        ('ADD COLUMN forbidden text, ALTER COLUMN extra SET DEFAULT 7', '0A000'),
+        ('ALTER COLUMN extra SET DEFAULT 7, ADD COLUMN forbidden text', '0A000'),
     ):
         rows, errors, description, _ = client.query('ALTER TABLE business.schema_orders ' + ddl)
         assert errors and errors[0]['C'] == state, (ddl, errors)
         assert not rows and description is None and client.tags == [], (ddl, rows, description, client.tags)
         assert head() == sql_after, ddl
-    assert query("SELECT column_name,is_nullable,data_type FROM information_schema.columns "
+    assert query("SELECT column_name,is_nullable,data_type,column_default FROM information_schema.columns "
                  "WHERE table_schema='business' AND table_name='schema_orders' "
-                 "AND column_name IN ('extra','forbidden','another')") == [['extra', 'YES', 'bigint']]
+                 "AND column_name IN ('extra','forbidden','another')") == [['extra', 'YES', 'bigint', None]]
     missing = 'ALTER TABLE business.missing_schema_orders ADD COLUMN extra bigint'
     rows, errors, description, _ = client.query(missing)
     assert [error['C'] for error in errors] == ['42P01'], (missing, errors)
