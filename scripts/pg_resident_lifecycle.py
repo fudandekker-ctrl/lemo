@@ -90,6 +90,17 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         query(f'SET lemo.query_partitions {assignment} DEFAULT')
         assert query(setting) == initial_partitions, assignment
 
+    query(f'SET lemo.query_partitions = {session_partitions}')
+    try:
+        for value in (initial_partitions[0][0], 'DEFAULT'):
+            sql = f'SET LOCAL lemo.query_partitions = {value}'
+            tags = []
+            rows, errors, description, _ = client.query(sql, command_tags=tags)
+            assert not errors and rows == [] and description is None and tags == ['SET'], (sql, errors, tags)
+            assert query(setting) == [[session_partitions]], sql
+    finally:
+        query('RESET lemo.query_partitions')
+
     try:
         for finish, expected in (('COMMIT', initial_partitions), ('ROLLBACK', [[session_partitions]])):
             query(f'SET SESSION lemo.query_partitions TO {session_partitions}')
