@@ -815,14 +815,20 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         assert query(catalog_sql + "'schema_lifecycle_fixture'") == original_schema
         assert query(catalog_sql + "'renamed_schema_fixture'") == target_schema
         query('DROP SCHEMA renamed_schema_fixture')
+        query('CREATE VIEW schema_lifecycle_fixture.schema_fixture_view AS '
+              'SELECT user_id FROM business.orders WHERE user_id=1')
+        old_view_oid = query("SELECT 'schema_lifecycle_fixture.schema_fixture_view'::regclass::oid")
+        assert len(old_view_oid) == 1 and old_view_oid[0][0] is not None, old_view_oid
+        assert query('SELECT user_id FROM schema_lifecycle_fixture.schema_fixture_view') == [['1']]
         query('ALTER SCHEMA schema_lifecycle_fixture RENAME TO renamed_schema_fixture')
         assert query(catalog_sql + "'schema_lifecycle_fixture'") == []
         assert query(catalog_sql + "'renamed_schema_fixture'") == original_schema
         failed('ALTER SCHEMA schema_lifecycle_fixture RENAME TO renamed_schema_fixture', '3F000')
         assert query(catalog_sql + "'schema_lifecycle_fixture'") == []
         assert query(catalog_sql + "'renamed_schema_fixture'") == original_schema
-        query('CREATE VIEW renamed_schema_fixture.schema_fixture_view AS '
-              'SELECT user_id FROM business.orders WHERE user_id=1')
+        failed('SELECT user_id FROM schema_lifecycle_fixture.schema_fixture_view', '42P01')
+        assert query("SELECT 'renamed_schema_fixture.schema_fixture_view'::regclass::oid") == old_view_oid
+        assert query('SELECT user_id FROM renamed_schema_fixture.schema_fixture_view') == [['1']]
         view_sql = 'SELECT user_id FROM renamed_schema_fixture.schema_fixture_view'
         for modifier in ('', ' RESTRICT'):
             failed(f'DROP SCHEMA renamed_schema_fixture{modifier}', '2BP01')
