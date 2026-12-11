@@ -809,27 +809,36 @@ def run_types(*, client, db, file, literal, query):
     sql = f'SELECT "InputRows".* {quoted_star_source}'
     assert query(sql) == [["1", "2"]], sql
 
-    using_star_source = (
-        "FROM (VALUES (1,'left'::TEXT)) a(k,l) "
-        "LEFT JOIN (VALUES (2,TRUE)) b(k,r) USING (k)"
-    )
-    for projection, fields, expected in (
-        ("*", ((b"k", 23), (b"l", 25), (b"r", 16)), [["1", "left", None]]),
-        ("a.*, b.*", ((b"k", 23), (b"l", 25), (b"k", 23), (b"r", 16)),
-         [["1", "left", None, None]]),
-        ("b.*, a.*", ((b"k", 23), (b"r", 16), (b"k", 23), (b"l", 25)),
-         [[None, None, "1", "left"]]),
+    for kind, right_key, joined in (
+        ("INNER", 1, (("1", "left", "1", "t"),)),
+        ("LEFT", 2, (("1", "left", None, None),)),
+        ("RIGHT", 2, ((None, None, "2", "t"),)),
+        ("FULL", 2, (("1", "left", None, None), (None, None, "2", "t"))),
     ):
-        sql = f"SELECT {projection} {using_star_source}"
-        rows, errors, description, _ = client.query(sql)
-        assert not errors and rows == expected and description, (sql, rows, errors)
-        assert struct.unpack_from("!H", description)[0] == len(fields), (sql, description)
-        offset = 2
-        for name, oid in fields:
-            end = description.index(b"\0", offset)
-            assert description[offset:end] == name, (sql, description)
-            assert struct.unpack_from("!I", description, end + 7)[0] == oid, (sql, description)
-            offset = end + 19
+        source = (
+            "FROM (VALUES (1,'left'::TEXT)) a(k,l) "
+            f"{kind} JOIN (VALUES ({right_key},TRUE)) b(k,r) USING (k)"
+        )
+        for projection, fields, expected in (
+            ("*", ((b"k", 23), (b"l", 25), (b"r", 16)),
+             [[left_key or right_key_value, left, right] for left_key, left, right_key_value, right in joined]),
+            ("a.*, b.*", ((b"k", 23), (b"l", 25), (b"k", 23), (b"r", 16)),
+             [list(row) for row in joined]),
+            ("b.*, a.*", ((b"k", 23), (b"r", 16), (b"k", 23), (b"l", 25)),
+             [[right_key_value, right, left_key, left] for left_key, left, right_key_value, right in joined]),
+        ):
+            sql = f"SELECT {projection} {source} ORDER BY COALESCE(a.k,b.k)"
+            tags = []
+            rows, errors, description, _ = client.query(sql, command_tags=tags)
+            assert not errors and rows == expected and description, (sql, rows, errors)
+            assert tags == [f"SELECT {len(expected)}"], (sql, tags)
+            assert struct.unpack_from("!H", description)[0] == len(fields), (sql, description)
+            offset = 2
+            for name, oid in fields:
+                end = description.index(b"\0", offset)
+                assert description[offset:end] == name, (sql, description)
+                assert struct.unpack_from("!I", description, end + 7)[0] == oid, (sql, description)
+                offset = end + 19
 
     for values_body in ("VALUES (1),(2,3)", "VALUES (1,2),(3)"):
         sql = f"WITH v AS ({values_body}) SELECT * FROM v"

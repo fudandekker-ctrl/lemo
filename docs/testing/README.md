@@ -1005,7 +1005,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 派生表部分列别名与星号列描述 | [公开类型专项](../../scripts/pg_native_query_types.py) | SELECT * 与 v.* 分别检查零行和单行结果，核对第一列改名、第二列原名、列顺序及 INTEGER 和 TEXT OID |
 | 星号与显式投影混排 | [公开类型专项](../../scripts/pg_native_query_types.py) | 普通星号和限定星号均置于两个显式表达式之间，在零行和单行输入上核对列位置、名称及 BOOLEAN、INTEGER、TEXT、BIGINT 的 OID |
 | 重复星号投影 | [公开类型专项](../../scripts/pg_native_query_types.py) | `SELECT *, *` 和 `SELECT v.*, v.*` 均核对两个完整列组，包括重复列名、各列 OID、NULL 值和零行时的列描述 |
-| JOIN USING 的普通与两侧限定星号 | [公开类型专项](../../scripts/pg_native_query_types.py) | LEFT JOIN 不匹配时，普通星号只返回一个合并键；依次或反序展开两侧别名均保留两个原始键，逐列核对名称、OID 和缺失侧 NULL |
+| JOIN USING 的普通与两侧限定星号 | [公开类型专项](../../scripts/pg_native_query_types.py) | INNER、LEFT、RIGHT、FULL 分别检查普通星号合并键及两侧别名正反顺序展开时的原始键，逐列核对名称、OID、缺失侧 NULL 和完成行数 |
 | 限定星号的关系别名作用域 | [公开类型专项](../../scripts/pg_native_query_types.py) | 未声明的别名及被整个 JOIN 别名隐藏的左右别名均返回 42P01，无行、列描述或完成标签；可见别名按顺序展开列 |
 | 星号的 FROM 要求与带引号别名 | [公开类型专项](../../scripts/pg_native_query_types.py) | 无 FROM 的星号单独出现或与常量同列均返回 42601；带引号的混合大小写别名可展开，省略引号返回 42P01 |
 | 空派生表的输出列描述 | [公开类型专项](../../scripts/pg_native_query_types.py) | 零行结果仍返回显式列别名和 INTEGER OID |
