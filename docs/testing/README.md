@@ -531,7 +531,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | TRUNC、FLOOR、CEIL、CEILING 在零两侧的结果 | [基础数值用例](../../scripts/pg_resident_values.py) | NUMERIC、REAL、DOUBLE PRECISION 均用 ±0.25 区分向零、向下和向上取整，并检查 NULL 传播 |
 | FLOOR、CEIL、CEILING 的 DOUBLE PRECISION 返回类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | 普通和 pg_catalog 限定调用分别核对正负小数的取整方向、NULL 传播和 FLOAT8 OID |
 | ROUND、TRUNC、FLOOR、CEIL、CEILING 的整数值输入 | [基础数值用例](../../scripts/pg_resident_values.py) | 对 NUMERIC、REAL、DOUBLE PRECISION 分别断言正负整数值保持原值，并核对 NULL 传播 |
-| EXTRACT 固定字段、DATE 的 date_part 别名 | [`check_basic_temporal_extract`](../../scripts/pg_resident_values.py)与[日期提取专项](../../scripts/test_pg_resident.py) | DATE 与 TIMESTAMP 日历字段、TIME 与 TIMESTAMP 时钟字段逐项比较，三种输入均检查 NULL；DATE 别名的每个固定字段均核对结果列名、DOUBLE PRECISION OID 与 SELECT 行数，动态字段另有拒绝断言 |
+| EXTRACT 固定字段、DATE 的 date_part 别名 | [`check_basic_temporal_extract`](../../scripts/pg_resident_values.py)与[日期提取专项](../../scripts/test_pg_resident.py) | DATE 与 TIMESTAMP 日历字段、TIME 与 TIMESTAMP 时钟字段逐项比较，三种输入均检查 NULL；DATE 别名的普通与 pg_catalog 限定调用对每个固定字段均核对结果列名、DOUBLE PRECISION OID 与 SELECT 行数，动态字段另有拒绝断言 |
 | DATE_PART 的 TIME 与 TIMESTAMP 输入边界 | [基础日期时间用例](../../scripts/pg_resident_values.py) | 两种输入的 pg_catalog.date_part 调用分别返回 0A000，随后使用 EXTRACT 从相同输入提取小时均返回 12 |
 | EXTRACT 的整数年份与小数 epoch 返回类型 | [基础日期时间用例](../../scripts/pg_resident_values.py) | EXTRACT … FROM 与 pg_catalog.extract 均使用同一组输入；DATE 年份断言 INTEGER OID，TIME 和 TIMESTAMP 的 0.125 秒 epoch 均断言 DOUBLE PRECISION OID；另核对 TIME 午夜前一微秒和 TIMESTAMP 纪元前一微秒的值及 DOUBLE PRECISION OID；三种输入均核对 NULL 输入的结果和 SELECT 2 完成标签 |
 | pg_catalog.extract 显式函数调用 | [基础时间提取用例](../../scripts/pg_resident_values.py) | 对 DATE、TIME 和 TIMESTAMP 分别显式调用函数，断言年份和含小数的秒数；三个签名均检查字段参数为 NULL 时返回 NULL，字段来自行表达式时返回 0A000 |

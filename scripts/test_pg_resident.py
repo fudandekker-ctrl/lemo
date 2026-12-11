@@ -6747,19 +6747,20 @@ print(json.dumps(result))
             failed("PREPARE dynamic_part(text) AS SELECT pg_catalog.extract($1,day) FROM business.date_values",'0A000')
             assert query("SELECT date_part('year',day) FROM business.date_values ORDER BY id")==query('SELECT EXTRACT(year FROM day)::DOUBLE PRECISION FROM business.date_values ORDER BY id')
             for part in parts:
-                sql = f"SELECT date_part('{part}',day) AS value FROM business.date_values ORDER BY id"
-                tags = []
-                actual, errors, description, _ = client.query(sql, command_tags=tags)
-                expected = db.execute(f"SELECT date_part('{part}',day) FROM date_values ORDER BY id").fetchall()
-                assert not errors and len(actual) == len(expected), (part, actual, errors)
-                assert [[None if value is None else float(value) for value in row] for row in actual] == [
-                    [None if value is None else float(value) for value in row] for row in expected
-                ], (part, actual, expected)
-                assert tags == [f"SELECT {len(expected)}"], (part, tags)
-                assert struct.unpack_from("!H", description)[0] == 1, (part, description)
-                end = description.index(b"\0", 2)
-                assert description[2:end] == b"value", (part, description)
-                assert struct.unpack_from("!I", description, end + 7)[0] == 701, (part, description)
+                for qualifier in ("", "pg_catalog."):
+                    sql = f"SELECT {qualifier}date_part('{part}',day) AS value FROM business.date_values ORDER BY id"
+                    tags = []
+                    actual, errors, description, _ = client.query(sql, command_tags=tags)
+                    expected = db.execute(f"SELECT date_part('{part}',day) FROM date_values ORDER BY id").fetchall()
+                    assert not errors and len(actual) == len(expected), (part, actual, errors)
+                    assert [[None if value is None else float(value) for value in row] for row in actual] == [
+                        [None if value is None else float(value) for value in row] for row in expected
+                    ], (part, actual, expected)
+                    assert tags == [f"SELECT {len(expected)}"], (part, tags)
+                    assert struct.unpack_from("!H", description)[0] == 1, (part, description)
+                    end = description.index(b"\0", 2)
+                    assert description[2:end] == b"value", (part, description)
+                    assert struct.unpack_from("!I", description, end + 7)[0] == 701, (part, description)
             assert query("SELECT date_part(NULL::TEXT,day) FROM business.date_values")==[[None]]*15
             failed("SELECT date_part('epoch',day) FROM business.date_values",'0A000')
             failed("PREPARE dynamic_alias(text) AS SELECT date_part($1,day) FROM business.date_values",'0A000')
