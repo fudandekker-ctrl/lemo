@@ -1005,6 +1005,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | GROUP BY 引用重名输出别名 | [公开类型专项](../../scripts/pg_native_query_types.py) | 两个同名输出引用同一表达式时按该表达式分组并核对计数；表达式不同时返回 42702，且无行、列描述或完成标签 |
 | GROUP BY 的带引号输出别名与限定来源列 | [基础关系用例](../../scripts/pg_resident_relations.py) | 含空格的输出别名用于分组并保留 NULL 组；表别名限定的同名来源列独立分组，核对每组计数 |
 | GROUP BY 的双列输出序号 | [基础关系用例](../../scripts/pg_resident_relations.py) | 首个输出列是计数，按第 3、2 列分组并核对重复键、只在一列相同的键和 NULL 键 |
+| GROUP BY 输出序号的边界 | [公开类型专项](../../scripts/pg_native_query_types.py) | 负一、零和超出列数的正序号返回 42P10，指向聚合输出列返回 42803；错误无行、列描述或完成标签，有效序号返回各组计数 |
 | HAVING 中布尔聚合的六种真值测试 | [基础关系用例](../../scripts/pg_resident_relations.py) | 用 BOOL_OR 生成真、假和 NULL 三组，逐项断言 IS TRUE、IS FALSE、IS UNKNOWN 及各自的否定形式保留哪些分组 |
 | 只分组与只用 HAVING 过滤全局聚合 | [基础关系用例](../../scripts/pg_resident_relations.py) | 无聚合表达式时重复值和重复 NULL 各保留一组；业务表未写 GROUP BY 时，HAVING 分别保留或过滤唯一的全局计数组 |
 | 窗口 RANK 的 14 种公开标量排序键 | [值语义专项](../../scripts/pg_resident_values.py) | 两个不同非空键与两个 NULL 分别升降序排名，逐行核对 NULL 的默认排序位置、并列名次及其后的跳号 |
