@@ -113,8 +113,11 @@ def exercise(binary, endpoint, store, root, schema, run, object_path, query, cli
                     'DROP TABLE IF EXISTS ' + relation,
                     'DROP TABLE ' + relation + ', public.drop_local_control',
                     'DROP TABLE public.drop_local_control, ' + relation):
-            failed(sql, '0A000')
-            assert client.tags == [], (sql, client.tags)
+            rows, errors, description, _ = client.query(sql)
+            assert [error['C'] for error in errors] == ['0A000'], (sql, errors)
+            assert rows == [] and description is None and client.tags == [], (
+                sql, rows, description, client.tags,
+            )
             assert query('EXECUTE drop_plan') == [['3']], sql
             assert query('SELECT COUNT(*) FROM public.drop_local_control') == [['0']], sql
             assert rows("SELECT table_id,metadata FROM ice_tables WHERE name='gc_orders'") == [

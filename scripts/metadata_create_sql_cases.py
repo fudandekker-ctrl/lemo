@@ -199,9 +199,13 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
         assert [error['C'] for error in errors] == ['42P01'], (sql, errors)
         assert not result and description is None and client.tags == [], (sql, result, description, client.tags)
         assert not table('basic_column_types'), sql
-    assert query('DROP TABLE IF EXISTS created.basic_column_types') == []
-    assert client.tags == ['DROP TABLE'], client.tags
-    assert not table('basic_column_types')
+    sql = 'DROP TABLE IF EXISTS created.basic_column_types'
+    for attempt in range(2):
+        rows, errors, description, _ = client.query(sql)
+        assert not errors and rows == [] and description is None, (attempt, rows, errors, description)
+        assert client.tags == ['DROP TABLE'], (attempt, client.tags)
+        assert query("SELECT to_regclass('created.basic_column_types') IS NULL") == [['t']], attempt
+        assert not table('basic_column_types'), attempt
 
     additional_types = (
         ('small_alias', 'smallint', IntegerType(), 23),
