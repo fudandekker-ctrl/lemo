@@ -111,6 +111,12 @@ def check_basic_window_values(query, failed):
         ("LEAD(user_id) OVER (ORDER BY user_id)", ["1", "2", None]),
         ("LEAD(user_id,2) OVER (ORDER BY user_id)", ["2", None, None]),
         ("LEAD(user_id,2,99) OVER (ORDER BY user_id)", ["2", "99", "99"]),
+        *(
+            (f"{function}(user_id,{offset},{default}) OVER (ORDER BY user_id)", [expected] * 3)
+            for function in ("LAG", "LEAD")
+            for offset in (3, -3)
+            for default, expected in (("99", "99"), ("NULL::BIGINT", None))
+        ),
         ("LAG(amount,0,99) OVER (ORDER BY user_id)", [None, "1", "2"]),
         ("LEAD(amount,0,99) OVER (ORDER BY user_id)", [None, "1", "2"]),
         ("LAG(amount,-1,99) OVER (ORDER BY user_id)", ["1", "2", "99"]),
