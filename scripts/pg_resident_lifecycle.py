@@ -996,6 +996,12 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         query('ROLLBACK TO SAVEPOINT same_point')
         assert query(partition_setting) == [['3']]
         assert query(count_orders) == [['1000']]
+        query('RELEASE SAVEPOINT same_point')
+        query('SET LOCAL lemo.query_partitions=4')
+        query('SAVEPOINT same_point')
+        query('SET LOCAL lemo.query_partitions=5')
+        query('ROLLBACK TO SAVEPOINT same_point')
+        assert query(partition_setting) == [['4']]
     finally:
         query('ROLLBACK')
     assert query(partition_setting) == original_partitions
