@@ -1125,7 +1125,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 仅授予单列 SELECT 时的星号投影 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 核对目标列获授权、其余列与整表未获授权；普通和限定星号均因包含未授权列返回 42501，无完成标签；撤销后两列均未获授权 |
 | 仅授予单列 SELECT 时的 COUNT | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | COUNT(*)、COUNT(1) 和 COUNT(已授权列) 均完成且核对计数，COUNT(未授权列) 返回 42501，无完成标签 |
 | 排序、分组和 HAVING 的列级权限 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 输出只读取已授权列或 COUNT(*) 时，ORDER BY、GROUP BY 或 HAVING 使用未获授权的 amount 仍返回 42501，无完成标签 |
-| 撤销列级 SELECT 后重新执行预备语句 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 低权限连接先准备并成功执行单列读取，另一连接撤销列授权后，直接读取与 EXECUTE 均返回 42501 且无完成标签；原预备语句仍可释放 |
+| 撤销列级 SELECT 后重新执行预备语句 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 低权限连接先准备并成功执行单列读取，另一连接撤销列授权后，直接读取与 EXECUTE 均返回 42501 且无完成标签；仅恢复原列授权后直接重试原预备语句可读取，随后仍可释放 |
 | 列 SELECT 权限 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 单列授权后可查询该列，未授权列无论用于投影还是 WHERE 都返回 42501，撤销后原查询也拒绝 |
 | BEGIN READ ONLY、DECLARE、FETCH、CLOSE、COMMIT | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 游标分段与剩余结果计数，拒绝负向读取，提交后确认无活动查询 |
 | SET TRANSACTION 与业务读取的隔离级别 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | READ COMMITTED、READ ONLY 可读取业务表，SHOW 核对实际配置；READ UNCOMMITTED、REPEATABLE READ、SERIALIZABLE 返回 0A000 |

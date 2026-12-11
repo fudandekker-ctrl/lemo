@@ -1798,6 +1798,19 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
                 assert pq.PQcmdStatus(result) == b'', sql
             finally:
                 pq.PQclear(result)
+        query('GRANT SELECT (user_id) ON business.orders TO lemo_reader')
+        try:
+            assert query(column_privilege_sql) == [['t', 'f']]
+            assert query(select_privilege_sql) == [['f']]
+            result = pq.PQexec(reader, prepared_sql)
+            try:
+                assert pq.PQresultStatus(result) == 2 and pq.PQgetvalue(result, 0, 0) == b'1'
+                assert pq.PQcmdStatus(result) == b'SELECT 1'
+            finally:
+                pq.PQclear(result)
+        finally:
+            query('REVOKE SELECT (user_id) ON business.orders FROM lemo_reader')
+        assert query(column_privilege_sql) == [['f', 'f']]
         result = pq.PQexec(reader, b'DEALLOCATE column_acl_lookup')
         try:
             assert pq.PQresultStatus(result) == 1 and pq.PQcmdStatus(result) == b'DEALLOCATE'
