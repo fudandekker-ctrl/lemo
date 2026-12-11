@@ -598,6 +598,23 @@ def check_basic_bound_window_frames(query):
             sql = f"SELECT COUNT(*) OVER ({frame}) FROM (VALUES {values}) AS v(id,k) ORDER BY id"
             assert query(sql) == [["3"], ["3"], ["1"], ["1"]], sql
 
+    for kind, keys in (
+        ("TIME", ("00:00:00", "00:00:00.000001", "00:00:00.000003")),
+        ("TIMESTAMP", ("2024-02-29 23:59:59.999999", "2024-03-01 00:00:00", "2024-03-01 00:00:00.000002")),
+        ("TIMESTAMPTZ", ("2024-02-29 23:59:59.999999+00", "2024-03-01 08:00:00+08",
+                         "2024-03-01 00:00:00.000002+00")),
+    ):
+        values = ", ".join(f"({index},{kind} '{key}')" for index, key in enumerate(keys, 1))
+        for bounds, expected in (
+            ("INTERVAL '1 microsecond' PRECEDING AND CURRENT ROW", [["1"], ["2"], ["1"]]),
+            ("CURRENT ROW AND INTERVAL '1 microsecond' FOLLOWING", [["2"], ["1"], ["1"]]),
+        ):
+            sql = (
+                f"SELECT COUNT(*) OVER (ORDER BY k RANGE BETWEEN {bounds}) "
+                f"FROM (VALUES {values}) AS v(id,k) ORDER BY id"
+            )
+            assert query(sql) == expected, (sql, expected)
+
 
 def run_windows(*, case, client, db, failed, literal, pin, query, root, typed):
     if case == "resident-windows":
