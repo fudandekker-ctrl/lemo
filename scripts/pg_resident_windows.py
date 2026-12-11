@@ -615,6 +615,17 @@ def check_basic_bound_window_frames(query):
             )
             assert query(sql) == expected, (sql, expected)
 
+    month_ends = (
+        "(VALUES (DATE '2024-01-31'),(DATE '2024-02-28'),(DATE '2024-02-29'),"
+        "(DATE '2024-03-01'),(DATE '2024-03-31')) AS v(k)"
+    )
+    for bounds, expected in (
+        ("INTERVAL '1 month' PRECEDING AND CURRENT ROW", [["1"], ["2"], ["3"], ["3"], ["3"]]),
+        ("CURRENT ROW AND INTERVAL '1 month' FOLLOWING", [["3"], ["3"], ["2"], ["2"], ["1"]]),
+    ):
+        sql = f"SELECT COUNT(*) OVER (ORDER BY k RANGE BETWEEN {bounds}) FROM {month_ends} ORDER BY k"
+        assert query(sql) == expected, (sql, expected)
+
 
 def run_windows(*, case, client, db, failed, literal, pin, query, root, typed):
     if case == "resident-windows":

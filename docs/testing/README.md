@@ -564,6 +564,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | TIME、TIMESTAMP、TIMESTAMPTZ 的 RANGE 时间间隔 | [`check_basic_bound_window_frames`](../../scripts/pg_resident_windows.py) | 一小时回看范围包含恰好一小时之前的行；覆盖跨日及两个时区偏移表示同一时刻的并列键 |
 | 时间间隔 RANGE 的向后看与降序边界 | [基础窗口用例](../../scripts/pg_resident_windows.py) | TIME、TIMESTAMP、TIMESTAMPTZ 分别以升序 FOLLOWING 和降序 PRECEDING 检查同一小时范围，核对边界命中、并列键及间隔超过一小时的结果 |
 | 时间类型 RANGE 的微秒边界 | [基础窗口用例](../../scripts/pg_resident_windows.py) | TIME、TIMESTAMP、TIMESTAMPTZ 各用前置与后置一微秒帧，逐行检查距离一微秒的边界行进入帧、距离两微秒的行排除，时间戳覆盖跨日与偏移量 |
+| DATE 的日历月 RANGE 边界 | [基础窗口用例](../../scripts/pg_resident_windows.py) | 用闰年一月至三月的月末与月初日期，逐行检查前置和后置一个月的帧计数，覆盖从 31 日偏移到闰年 2 月 29 日 |
 | 窗口 SUM、AVG、MIN、MAX 的六种数值输入 | [值语义专项](../../scripts/pg_resident_values.py) | 对 SMALLINT、INTEGER、BIGINT、NUMERIC、REAL、DOUBLE PRECISION 分别累计纳入 NULL、1、2，逐行核对四种聚合的值，并检查 SUM、AVG 的结果类型及 MIN、MAX 保留输入类型的 PostgreSQL OID |
 | 数值窗口 COUNT(*) 与 COUNT(列) | [值语义专项](../../scripts/pg_resident_values.py) | 六种数值类型分别累计纳入 NULL、1、2，逐行核对两个计数的差异和 BIGINT 返回 OID |
 | 六种数值输入的窗口聚合 FILTER | [值语义专项](../../scripts/pg_resident_values.py) | COUNT(*)、COUNT、SUM、AVG、MIN、MAX 在累计帧中依次遇到 NULL、被过滤的 1 与有效值 2，逐行核对结果及列 OID |
