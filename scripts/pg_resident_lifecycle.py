@@ -806,11 +806,16 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         assert not errors and rows == [] and description is None, (sql, rows, errors, description)
         assert tags == [expected_tag], (sql, tags)
 
-    check_schema_ddl('CREATE SCHEMA schema_lifecycle_fixture', 'CREATE SCHEMA')
+    check_schema_ddl('CREATE SCHEMA schema_lifecycle_fixture AUTHORIZATION CURRENT_USER', 'CREATE SCHEMA')
     try:
         catalog_sql = "SELECT oid FROM pg_catalog.pg_namespace WHERE nspname="
         original_schema = query(catalog_sql + "'schema_lifecycle_fixture'")
         assert len(original_schema) == 1
+        owner_sql = (
+            "SELECT pg_catalog.pg_get_userbyid(nspowner) = CURRENT_USER "
+            "FROM pg_catalog.pg_namespace WHERE nspname='schema_lifecycle_fixture'"
+        )
+        assert query(owner_sql) == [['t']]
         failed('CREATE SCHEMA schema_lifecycle_fixture', '42P06')
         check_schema_ddl('CREATE SCHEMA IF NOT EXISTS schema_lifecycle_fixture', 'CREATE SCHEMA')
         assert query(catalog_sql + "'schema_lifecycle_fixture'") == original_schema
