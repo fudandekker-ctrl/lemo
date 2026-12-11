@@ -862,6 +862,27 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         finally:
             query('ROLLBACK')
         assert query(count_orders) == [['1000']], level
+    default_deferrable = 'SHOW default_transaction_deferrable'
+    initial_deferrable = query(default_deferrable)
+    try:
+        for mode, default, override, overridden in (
+            ('DEFERRABLE', 'on', 'NOT DEFERRABLE', 'off'),
+            ('NOT DEFERRABLE', 'off', 'DEFERRABLE', 'on'),
+        ):
+            query(f'SET SESSION CHARACTERISTICS AS TRANSACTION {mode}')
+            assert query(default_deferrable) == [[default]], mode
+            for option, expected in (('', default), (f' {override}', overridden)):
+                query(f'BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY{option}')
+                try:
+                    assert query('SHOW transaction_deferrable') == [[expected]], (mode, option)
+                    assert query(count_orders) == [['1000']], (mode, option)
+                finally:
+                    query('ROLLBACK')
+            assert query(default_deferrable) == [[default]], mode
+    finally:
+        query('RESET default_transaction_deferrable')
+    assert query(default_deferrable) == initial_deferrable
+
     default_isolation = 'SHOW default_transaction_isolation'
     initial_isolation = query(default_isolation)
     query('SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL REPEATABLE READ')
