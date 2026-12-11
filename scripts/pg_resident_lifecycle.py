@@ -974,9 +974,14 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         query('CREATE SCHEMA renamed_schema_fixture')
         target_schema = query(catalog_sql + "'renamed_schema_fixture'")
         assert len(target_schema) == 1 and target_schema != original_schema, target_schema
-        failed('ALTER SCHEMA schema_lifecycle_fixture RENAME TO renamed_schema_fixture', '42P06')
-        assert query(catalog_sql + "'schema_lifecycle_fixture'") == original_schema
-        assert query(catalog_sql + "'renamed_schema_fixture'") == target_schema
+        for target in ('renamed_schema_fixture', 'RENAMED_SCHEMA_FIXTURE', '"renamed_schema_fixture"'):
+            sql = f'ALTER SCHEMA schema_lifecycle_fixture RENAME TO {target}'
+            tags = []
+            rows, errors, description, _ = client.query(sql, command_tags=tags)
+            assert [error['C'] for error in errors] == ['42P06'], (sql, errors)
+            assert rows == [] and description is None and tags == [], (sql, rows, description, tags)
+            assert query(catalog_sql + "'schema_lifecycle_fixture'") == original_schema, sql
+            assert query(catalog_sql + "'renamed_schema_fixture'") == target_schema, sql
         query('DROP SCHEMA renamed_schema_fixture')
         query('CREATE VIEW schema_lifecycle_fixture.schema_fixture_view AS '
               'SELECT user_id FROM business.orders WHERE user_id=1')
