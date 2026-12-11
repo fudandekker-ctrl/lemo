@@ -1353,11 +1353,16 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         'FOR SELECT user_id FROM business.orders WHERE user_id<3 ORDER BY user_id'
     )
     cursor_catalog = (
-        "SELECT name,is_holdable,is_binary,is_scrollable FROM pg_catalog.pg_cursors "
+        "SELECT name,is_holdable,is_binary,is_scrollable,statement,creation_time " 
+        "FROM pg_catalog.pg_cursors "
         "WHERE name='fetch_syntax_cursor'"
     )
-    cursor_entry = [['fetch_syntax_cursor', 'f', 'f', 'f']]
-    assert query(cursor_catalog) == cursor_entry
+    cursor_entry = query(cursor_catalog)
+    assert len(cursor_entry) == 1, cursor_entry
+    name, holdable, binary, scrollable, statement, creation_time = cursor_entry[0]
+    assert (name, holdable, binary, scrollable) == ('fetch_syntax_cursor', 'f', 'f', 'f'), cursor_entry
+    assert 'SELECT user_id FROM business.orders WHERE user_id<3 ORDER BY user_id' in statement, cursor_entry
+    assert creation_time, cursor_entry
     for statement, expected in (
         ('FETCH FROM fetch_syntax_cursor', [['0']]),
         ('FETCH FORWARD IN fetch_syntax_cursor', [['1']]),
