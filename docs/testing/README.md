@@ -433,6 +433,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | LOWER 与 UPPER 的大小写转换 | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 对包含汉字与 ASCII 字母的文本逐项核对转换结果；输入为 NULL 时两个函数均返回 NULL |
 | LOWER 与 UPPER 的重音拉丁字母 | [基础文本用例](../../scripts/pg_resident_values.py) | 同一业务文本同时拼接 É 和 é，分别断言两个方向的转换及汉字保留 |
 | LOWER、UPPER、REVERSE 的空串输入 | [基础文本用例](../../scripts/pg_resident_values.py) | 对业务列截取得到的空串逐项断言，三个函数均返回空串 |
+| LOWER 与 UPPER 的限定名和返回类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | 普通与 pg_catalog 限定调用均核对 ASCII 大小写转换、汉字及四字节字符保留、空串与 NULL；每条返回 TEXT OID |
 | 文本长度函数的 INTEGER OID | [公开类型专项](../../scripts/pg_native_query_types.py) | LENGTH、CHAR_LENGTH、OCTET_LENGTH 和 BIT_LENGTH 分别核对两个汉字、加四字节字符的文本、空串及 NULL 输入，逐条检查结果 OID 为 INTEGER |
 | LENGTH、CHAR_LENGTH、OCTET_LENGTH、BIT_LENGTH | [基础文本用例](../../scripts/pg_resident_values.py) | 四种长度函数均检查空串为零，含组合重音及四字节字符的文本分别断言 5 个码点、13 字节和 104 位；两个汉字加前后共三个空格时分别断言 5 个码点、9 字节和 72 位 |
 | CHARACTER_LENGTH 的业务查询边界 | [基础文本用例](../../scripts/pg_resident_values.py) | 普通和 pg_catalog 限定的 CHARACTER_LENGTH 在业务列上均返回 0A000，无行、列描述或完成标签；业务列使用 CHAR_LENGTH、本地常量使用 CHARACTER_LENGTH 均核对字符数 |
