@@ -1,3 +1,5 @@
+#include "lemo/catalyst/expressions/native_integer_series.hpp"
+#include "lemo/execution/generate_exec.hpp"
 #include "lemo/spark_task/scan.hpp"
 #include "native_rdd_compile_internal.hpp"
 #include <duckdb/main/client_context.hpp>
@@ -185,6 +187,11 @@ const NativeWindowPlanningRDD *find_native_window_input(const NativeBatchPlannin
         const auto node=narrow->region();
         if(e::CurrentAccess::get().cast<const e::SortExec>(node) ||
             e::CurrentAccess::get().cast<const e::BaseLimitExec>(node))return nullptr;
+        auto access = e::CurrentAccess::get();
+        if (const auto generate = access.cast<const e::GenerateExec>(node)) {
+            const auto series = access.cast<const c::NativeIntegerSeriesGenerator>(generate->generator());
+            if (series && series->project_set()) return nullptr;
+        }
         prefix.push_back(narrow);current=(narrow->parent() ? &*narrow->parent() : nullptr);
     }
     const auto window_rdd=dynamic_cast<const NativeWindowPlanningRDD *>(current);

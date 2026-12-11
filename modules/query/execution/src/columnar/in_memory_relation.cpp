@@ -88,10 +88,12 @@ CachedRDDBuilder::Ptr CachedRDDBuilder::with_cached_plan(SparkPlan::Ptr plan) co
 }
 PlanningRDD::Ptr CachedRDDBuilder::build_buffers() const {
     auto plan=cached_plan();
-    auto conf=session()->sql_conf();
+    const auto owner=session();
+    auto conf=owner->sql_conf();
     if (!conf) throw std::logic_error("cached plan has no SQLConf");
     PlanningRDD::Ptr buffers;
     try {
+        if (const auto backend=owner->native_rdd_backend()) plan->bind_rdd_backend(backend);
         if (supports_columnar_input()) {
             buffers=serializer()->convert_columnar_batch_to_cached_batch(plan->execute_columnar(),plan->output(),storage_level(),*conf);
         } else {

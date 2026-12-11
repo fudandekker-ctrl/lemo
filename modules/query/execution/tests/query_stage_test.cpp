@@ -106,9 +106,11 @@ using Attributes = e::SparkPlan::Attributes;
 using Expressions = e::SparkPlan::Expressions;
 using Children = e::SparkPlan::Children;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
-template<class F> void rejects(F &&action) {
+template<class F> void rejects(F &&action, int line = __builtin_LINE()) {
     bool rejected = false; try { action(); } catch (const std::exception &) { rejected = true; }
-    check(rejected, "invalid planning materialization operation did not reject");
+    if (!rejected)
+        throw std::runtime_error("query_stage_test.cpp:" + std::to_string(line) +
+            ": invalid planning materialization operation did not reject");
 }
 template<class T, class... Args> auto make(Args &&...args) {
     auto access = e::CurrentAccess::get();
@@ -1515,7 +1517,9 @@ void adaptive_replanning_core() {
     strategy->candidate(stage);check(controller->adopt() && controller->executed_plan()==stage,"equal cost different candidate remains eligible");
     controller->created(stage,{stage});strategy->candidate({},1);
     check(!controller->adopt() && controller->pending().size()==1,"InvalidAQEPlanException alone returns None and preserves semantic gap");
-    rejects([&]{input->set_logical_link(controller->replace(lp,{stage}));});
+    // The fallback can leave the source plan unchanged. Use the actual
+    // LogicalQueryStage to test that the failed attempt closed its link scope.
+    rejects([&]{input->set_logical_link(replaced);});
     strategy->candidate({},2);bool real=false;try{controller->adopt();}catch(const Error &error){real=std::string(error.what())=="fixture real planner error";}
     check(real && controller->pending().size()==1,"real planner errors propagate instead of safe fallback");
     // A containing physical node is chosen first for a partial logical subtree.
@@ -1560,14 +1564,14 @@ void adaptive_replanning_core() {
     check(!controller->adopt() && controller->executed_plan()==equal_clone,"equal-cost structural equality is not mistaken for pointer inequality");
 }
 class LoadedCacheScan final : public e::columnar::InMemoryTableScanLike {
-    struct GCArgs { GCBase base; cppgc::Member<const c::Attribute> key; };
+    struct GCArgs { GCBase base; cppgc::Member<const c::Attribute> key; bool fail_cleanup; };
     friend struct c::NodeFactory<LoadedCacheScan>;
-    static GCArgs prepare(e::PlanningOwnerAccess &access, c::AttributePtr key) {
-        return {prepare_base(access),access.member(key)};
+    static GCArgs prepare(e::PlanningOwnerAccess &access, c::AttributePtr key, bool fail_cleanup = false) {
+        return {prepare_base(access),access.member(key),fail_cleanup};
     }
 public:
     LoadedCacheScan(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
-        : InMemoryTableScanLike(access,std::move(args.base)),key_(args.key) {}
+        : InMemoryTableScanLike(access,std::move(args.base)),key_(args.key),fail_cleanup_(args.fail_cleanup) {}
     Attributes output() const override { return {e::CurrentAccess::get().local(key_)}; }
     std::string node_name() const override { return "LoadedCacheScan"; }
     std::string arg_string(int32_t) const override { return {}; }
@@ -1576,7 +1580,9 @@ public:
     bool is_materialized() const override { return true; }
     e::PlanningRDD::Ptr base_cache_rdd() const override { throw Error("warm cache evaluated its fill RDD"); }
     c::Statistics runtime_statistics() const override { return c::Statistics(8,c::BigInt(2)); }
-    void cleanup_resources() const override { throw Error("warm cache fixture cleanup fails after enqueue"); }
+    void cleanup_resources() const override {
+        if (fail_cleanup_) throw Error("warm cache fixture cleanup fails after enqueue");
+    }
     void Trace(cppgc::Visitor *visitor) const override {
         InMemoryTableScanLike::Trace(visitor);
         visitor->Trace(key_);
@@ -1585,7 +1591,7 @@ protected:
     Expressions expression_arguments() const override { return {}; }
     Ptr copy_with_children(Children children) const override {
         check(children.empty(),"loaded cache fixture is a leaf");
-        return make<LoadedCacheScan>(output().front());
+        return make<LoadedCacheScan>(output().front(),fail_cleanup_);
     }
     Ptr copy_with_expressions(Expressions expressions) const override {
         check(expressions.empty(),"loaded cache fixture has no expressions");
@@ -1596,6 +1602,7 @@ protected:
     e::PlanningRDD::Ptr do_execute() const override { throw Error("warm cache fixture must only materialize its stage"); }
 private:
     cppgc::Member<const c::Attribute> key_;
+    const bool fail_cleanup_;
 };
 void adaptive_materialization_events() {
     lemo::test::initialize_planner_conf();auto access=c::CurrentAccess::get();
@@ -1630,7 +1637,7 @@ void adaptive_materialization_events() {
         shuffled.stage->is_materialized() && broadcasted.stage->is_materialized() && trace->events()==std::vector<int>({1,2,3}),
         "one ready batch publishes both stages, replans once, then creates next actual Result stage");
     check(!controller->advance(noop),"already drained completion batch cannot replan again");
-    auto cache_scan = make<LoadedCacheScan>(k);
+    auto cache_scan = make<LoadedCacheScan>(k,true);
     auto cache_stage = make<aq::TableCacheQueryStageExec>(1015,cache_scan);
     cache_stage->set_logical_link(lp);
     strategy->candidate(cache_stage);
@@ -2567,6 +2574,19 @@ void aqe_shuffle_coalescing() {
         std::make_shared<const e::CoalescedPartitionSpec>(0,2,10), std::make_shared<const e::CoalescedPartitionSpec>(1,3,20)});
     check(!overlapping->is_coalesced_read() && bool(cast<c::UnknownPartitioning>(overlapping->output_partitioning())),
         "overlapping reducer ranges do not advertise coalesced distribution");
+    auto two_ranges = [&](int32_t split) {
+        return make<aq::AQEShuffleReadExec>(source, e::PartitionSpecs{
+            std::make_shared<const e::CoalescedPartitionSpec>(0,split,10),
+            std::make_shared<const e::CoalescedPartitionSpec>(split,5,20)});
+    };
+    auto left_read = two_ranges(2);
+    auto validate_join = [&](PP right_read) {
+        auto join = make<e::joins::ShuffledHashJoinExec>(Expressions{k}, Expressions{k},
+            make<c::Inner>(), c::BuildRight, std::nullopt, left_read, right_read);
+        return e::exchange::ValidateRequirements::validate_node(*join);
+    };
+    check(validate_join(two_ranges(2)), "co-partitioned Join accepts identical reducer intervals");
+    check(!validate_join(two_ranges(3)), "co-partitioned Join rejects different reducer intervals with equal counts");
     auto canonical = cast<aq::AQEShuffleReadExec>(read->canonicalized());
     check(canonical && !cast<aq::ShuffleQueryStageExec>(canonical->child()), "canonicalization removes the Stage wrapper");
     rejects([&] { canonical->execute(); });
@@ -3128,9 +3148,13 @@ void logical_stats() {
     rejected = false;
     try { input->set_logical_link(expression_parent); } catch (const std::logic_error &) { rejected = true; }
     check(rejected && !input->logical_link(), "stage inside expression subquery cannot form an unqualified back-link");
-    check(bridge->is_direct_stage() && !bridge->is_materialized() && bridge->stats(options) == logical->stats(options), "pending stage falls back to original LP stats");
+    const auto pending_stats = bridge->stats(options);
+    check(bridge->is_direct_stage() && !bridge->is_materialized() && pending_stats == logical->stats(options),
+        "pending stage falls back to original LP stats");
     stage->publish(native(TestValue{17}));
     check(bridge->is_materialized(), "materialization query reads live stage fact");
+    check(bridge->stats(options) == pending_stats,
+        "materialization does not replace a cached logical estimate before invalidation");
     bridge->invalidate_stats_cache(); auto stats = bridge->stats(options);
     check(stats.is_runtime && stats.size_in_bytes == 8 && stats.row_count == c::BigInt(0) && bridge->max_rows() == 0,
         "existing LP statistics cache consumes published runtime stats after owner invalidation");

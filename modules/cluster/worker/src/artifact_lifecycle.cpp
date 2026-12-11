@@ -1,6 +1,7 @@
 #include "artifact_lifecycle.hpp"
 #include "lemo/common/wire_text.hpp"
 #include "lemo/common/fingerprint.hpp"
+#include "lemo/worker/hdfs_results.hpp"
 #include <algorithm>
 
 namespace lemo::worker_detail {
@@ -26,10 +27,13 @@ void ArtifactLifecycle::release_reader(const Record &record,const std::string &q
         reader_released_(query,lock);
     } catch(...) { /* Original maintenance owner retains any failed cleanup. */ }
 }
-ArtifactLifecycle::CacheSource::CacheSource(TaskIdentity identity, fs::path path, FileFingerprint fingerprint)
-    : identity_(std::move(identity)), path_(std::move(path)), fingerprint_(std::move(fingerprint)) {}
+ArtifactLifecycle::CacheSource::CacheSource(TaskIdentity identity, fs::path path,
+        std::shared_ptr<const ManagedBuffer> buffer, FileFingerprint fingerprint)
+    : identity_(std::move(identity)), path_(std::move(path)), buffer_(std::move(buffer)),
+      fingerprint_(std::move(fingerprint)) {}
 
 bool ArtifactLifecycle::CacheSource::publish(DiskCachePartitions &cache, const DiskCachePartitions::Ticket &ticket) const {
+    if (buffer_) return cache.publish_selected(ticket, identity_, *buffer_, fingerprint_);
     return cache.publish_selected(ticket, identity_, path_, fingerprint_);
 }
 
@@ -44,12 +48,14 @@ std::unique_ptr<ArtifactLifecycle::CacheSource> ArtifactLifecycle::pin_cache_sou
     if (output == outputs.end() || !output->uri.empty() || output->format != ShuffleFormat::Parquet ||
         !output->parquet_parts.empty() || !output->bytes || output->bytes != fingerprint.bytes) return {};
     const auto &block = record->output_blocks_.at(output - outputs.begin());
-    if (block.file.empty() || block.buffer || block.segmented || block.segments || block.offset ||
+    if (block.file.empty() != bool(block.buffer) || block.segmented || block.segments || block.offset ||
         block.bytes != output->bytes || block.sha256.size() != 64 || block.sha256 != fingerprint.sha256) return {};
+    if (block.buffer && (dynamic_cast<const HdfsResultBuffer *>(block.buffer.get()) ||
+            block.buffer->size() != fingerprint.bytes)) return {};
 
     // Allocate first. Arming a MetadataRead before construction is complete
     // would allow an allocation failure to reacquire the held Worker mutex.
-    auto source = std::unique_ptr<CacheSource>(new CacheSource(identity, block.file, fingerprint));
+    auto source = std::unique_ptr<CacheSource>(new CacheSource(identity, block.file, block.buffer, fingerprint));
     source->reading_ = read_metadata_locked(record, identity.query_id);
     return source;
 }

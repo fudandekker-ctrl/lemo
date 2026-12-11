@@ -614,7 +614,7 @@ LocalTable/Range 来源的片内 Sort 接缝与尚未运行验收范围见[分�
 <a id="native-aggregate-rdd"></a>
 ## 真实聚合 RDD 与 phase 证明
 
-[NativeAggregateRDD / NativeAggregatePhaseBinding](../../modules/query/spark_task/include/lemo/spark_task/native_rdd.hpp)由原HashAggregateExec/SortAggregateExec.do_execute交各自typed backend构造，保实际parent、OneToOne依赖和同一分片对象；分区对应不表示保行数。不可变phase证明来自实际AggUtils字段、实际父PP/完整schema、grouping ExprId/ordinal、有序buffer输入输出槽和[owner签发的state binding](catalyst-expressions.md#native-aggregate-state-binding)，metadata资格与Task编译重证分开。Hash 路径保非stream、非DISTINCT、非空且uniform、顺序无关的Partial/Final；SortAggregate typed backend 已按[生产交接合同](spark-plan.md#sort-aggregate-native-handoff-proposal)接入单标量 grouping 的 Partial/Final/Complete，尚未构建或运行验证。Sample 固定源/PF后的单标量键非Distinct Partial/Final接续复用此core/输出排序机制；既有Single Gather输入的Sample+Complete融合/关闭替换形状另补fixture与未运行断言，未修改生产融合规则，范围与未验证项见[Sample owner](spark-plan.md#sample-native-execution)。PartialMerge、混合 mode及grouping-only仍拒绝；零分区Partial及其实际Shuffle→Final接续见[零域合同](spark-plan.md#source-free-zero-partition-boundary)。分布式Final要求实际Partial producer经实际Hash或Single ShuffledRDD进入，保完整state类型/producer occurrence与源input-buffer重绑定，不按名字或相同carrier推测。Hash/Sort Final 均可沿原实际 SortExec-only 窄链定位该输入，逐层要求相同 attributes/ExprId、storage schema、分布及真实 OneToOne partition 对象映射；排序仍为真实 computation，不剥离 Project/Filter 或把排序当纯 metadata 删除。Complete融合关闭时的原相邻Partial→Final另以实际prepared Single及同一partition映射认证local窄域，逐state/buffer/ExprId/offset校验保持；分区数为1本身不构成该资格。
+[NativeAggregateRDD / NativeAggregatePhaseBinding](../../modules/query/spark_task/include/lemo/spark_task/native_rdd.hpp)由原HashAggregateExec/SortAggregateExec.do_execute交各自typed backend构造，保实际parent、OneToOne依赖和同一分片对象；分区对应不表示保行数。不可变phase证明来自实际AggUtils字段、实际父PP/完整schema、grouping ExprId/ordinal、有序buffer输入输出槽和[owner签发的state binding](catalyst-expressions.md#native-aggregate-state-binding)，metadata资格与Task编译重证分开。Hash 路径保非stream、非DISTINCT、非空且uniform、顺序无关的 Partial/Final；已认证完整输入另可走下述 Complete；SortAggregate typed backend 已按[生产交接合同](spark-plan.md#sort-aggregate-native-handoff-proposal)接入单标量 grouping 的 Partial/Final/Complete，尚未构建或运行验证。Sample 固定源/PF后的单标量键非Distinct Partial/Final接续复用此core/输出排序机制；既有Single Gather输入的Sample+Complete融合/关闭替换形状另补fixture与未运行断言，未修改生产融合规则，范围与未验证项见[Sample owner](spark-plan.md#sample-native-execution)。PartialMerge、混合 mode及grouping-only仍拒绝；零分区Partial及其实际Shuffle→Final接续见[零域合同](spark-plan.md#source-free-zero-partition-boundary)。分布式Final要求实际Partial producer经实际Hash或Single ShuffledRDD进入，保完整state类型/producer occurrence与源input-buffer重绑定，不按名字或相同carrier推测。Hash/Sort Final 均可沿原实际 SortExec-only 窄链定位该输入，逐层要求相同 attributes/ExprId、storage schema、分布及真实 OneToOne partition 对象映射；排序仍为真实 computation，不剥离 Project/Filter 或把排序当纯 metadata 删除。Complete融合关闭时的原相邻Partial→Final另以实际prepared Single及同一partition映射认证local窄域，逐state/buffer/ExprId/offset校验保持；分区数为1本身不构成该资格。
 
 固定Spark 4.0.1 `AggUtils.scala:126–172`、`BaseAggregateExec.scala:51–76,96–114`、`HashAggregateExec.scala:92–136`是两阶段、buffer offset、mapPartitions和空输入合同的依据，相关Planner/Aggregation suites已核读而未运行JVM。状态初始化/export/combine/finalize、内存/spill仍归DuckDB，RDD不计算状态、不补默认行。global Final必须已有实际Single；grouped Final重证原Hash键及family。真正source-free/零分区域不因本节开放。
 
@@ -681,7 +681,7 @@ Sample接入单列COUNT(DISTINCT)的首个Hash LocalKeys复用上述实际phase/
 
 独立 RangeExec 经真实 typed backend 创建 NativeRangeRDD。LP 显式 numSlices 优先，缺省取 query-owned leafNodeDefaultParallelism；不从 Worker 数或 Shuffle 桶数推导。整体空范围为零 Partition、零 Task，非空范围保留全部 numSlices 个真实索引分片，即使其中部分分片没有行。它与 LocalTableScan 的 min(行数,并行度) 规则不同。保留现有非空分片容量 10000 和 DuckDB 每片 signed ordinal 上限，超出时在规划期拒绝，不静默减少分片或转换执行机制。
 
-PP 继续采用原 Spark 定义：有行且单片为 Single，多片为 RangePartitioning(outputOrdering,numSlices)，整体空范围为 Unknown(0)。原生独立计算封套额外保存实际 source_partitions，不再一律推导 Single；多片及零片内部属性保守保留 Unknown 和实际片数。这个封套不替代 Spark RangeExec、Stage 或 Partition 定义。Range 及其 P/F 窄依赖接入见[分片 evaluator](#native-partition-input-pipeline)；聚合、Sort、Limit、Shuffle、Union 组合、PG ingress 和完整 SQL Range 重载沿原资格边界。
+PP 继续采用原 Spark 定义：有行且单片为 Single，多片为 RangePartitioning(outputOrdering,numSlices)，整体空范围为 Unknown(0)。物理 Range 为原生 BIGINT 输出顺序携带与 DuckDB 相同的排序类型绑定。同向且键与 NULL 顺序一致的全局 Sort 可复用实际分布，反向 Sort 走现有 Range 采样与重分布。原生独立计算封套额外保存实际 source_partitions，不再一律推导 Single；多片及零片内部属性保守保留 Unknown 和实际片数。这个封套不替代 Spark RangeExec、Stage 或 Partition 定义。Range 及其 P/F 窄依赖接入见[分片 evaluator](#native-partition-input-pipeline)；Range 输入的 Gather 与 Hash 输出见下文。聚合、Sort、Limit、Union、其他 Shuffle 及 SQL Range 重载分别沿各自资格边界。
 
 一个 Stage 共享 start/end/step/numSlices 的不可变定义，每个 Task 携带真实分片索引。Master 以原 RangeExec::partition_bounds 的 BigInt 公式核对原生参数公式，保持 floor(i*N/P)、Long 饱和边界和步长方向。Worker 独立重证固定 exclusive range 原生函数身份、常量参数、唯一列和排序，再替换为当前片边界；每片仍由 DuckDB 原生 integer range 及本地排序执行，C++ 只计算边界元数据，不生成数据行。直接 RDD compute 另核真实 Partition 对象及 TaskContext。重试沿同一分片定义，没有计算变体、额外执行阶段或新的选中 Attempt 权威。
 
@@ -691,7 +691,7 @@ PP 继续采用原 Spark 定义：有行且单片为 Single，多片为 RangePar
 
 RDD 的窄依赖节点各自保存脱离原树的物理副本。Range 区域沿实际同查询 RDD lineage 找回源，保留独立无依赖、无外部 Task 输入及完整 Partition 校验；物理叶以相同 Range 描述、输出身份和解析后的 `num_slices` 核对，不能要求两个合法副本的对象地址相同，也不能仅凭逻辑相等忽略默认并行度。`native_range_region_contract` 覆盖合法副本与更换 bounds/step/slices/输出身份/默认并行度的拒绝；原完整入口继续保留全部自然分片、P/F、Limit/Sort 和 Worker 重放场景。采用固定 Spark RangeExec 与 DataFrameRangeSuite 的分片及合法 P/F 语义；副本交接是 Lemo 原生 RDD 的适配，不迁入 JVM 执行器。
 
-**Range 完整入口后续阻断（L2，待专项分析）**：`native_range_rdd_execution` 已越过物理副本及单片 CollectLimit 计划复制的事务错误，但 `Range(0,4,1)`、三片 Project、CollectLimit upper=2/offset=1 的计划仍报 `Range input Stage must cover its actual standalone RDD domain`。现有 typed Stage 校验要求 Range input 无 Exchange，而该 CollectLimit 采用原有 Candidate→Gather→Final 交接；本项不放宽这一资格约束。主 owner 为本节，接收人待分配；下一步需核对 Range 分片计算与 Gather 输出的完整域、Task 输出及 Worker 恢复合同，明确最小兼容准入后重入 L1，再运行原完整入口。单片复制的独立专项见下节，不代替多片及完整入口验收。`native_range_rdd`、`task_protocol` 本次未执行；读取持有仍由独立夹具验证，不证明生产 SQL 完整组合或物理多机。
+**Range 输入的 Gather 与 Hash 输出**：Stage 允许独立 Range 计算通过现有 Gather 或 Hash Exchange 发布。范围校验仍要求实际分片索引唯一、完整覆盖或带有现有分片域选择证明，每个 Task 仍无外部输入。Gather 用于全局窗口和 CollectLimit Candidate→Final；Hash 为每个生产 Task 保留完整桶域，空桶也发布实际文件，沿原 [Task85 合同](protocols/task.md#range-input-partition)派发和恢复。对应 Spark 4.0.1 的 `RangeExec.inputRDD` 和 `ShuffleExchangeExec.prepareShuffleDependency` 的 Single/Hash 分支。Lemo 继续以 DuckDB 列式批次及现有 Shuffle 文件执行交接。多片 Project→CollectLimit upper=2/offset=1 曾被无 Exchange 校验拦截，`native_range_rdd_execution` 覆盖该 CollectLimit 组合，`typed_execution` 另覆盖 Range Hash 丢失一个非空桶后的分片重试和完整结果。
 
 
 <a id="native-collect-limit-rdd"></a>
@@ -1105,6 +1105,8 @@ EP将已有Window colocation内部helper复用于受资格的聚合分组输入�
 
 完整隔离快照独立复审覆盖实现、现有消费者、全部断言源码和本轮owner/覆盖账；隐藏G及空输入增量已复核，未发现可操作问题，不将静态结论写成执行通过。空输入场景允许优化器合法消去Window，不能据此称已经运行Window内核。测试的替换开关同时配置实际NativeReadSession preparation选项，不能只设SQLConf便宣称已触发legacy native准备。新正向入口矩阵以BIGINT排序/分组及已有聚合为主，SUM的HUGEINT只作已有payload/聚合参数，不开放HUGEINT分组/排序或更多窗口函数/frame。本轮不含DISTINCT家族的新专项资格、Python、JSON/CSV、Rand门禁变化、宽类型或恢复机制扩展；共享group merge helper按同一完整组域约束配套修改，未据此宣称专项运行通过。
 
+关闭状态聚合时，执行图接受通过输入分布验证的 Hash 或 Sort Complete。无分组键的 Hash Complete 拒绝由需求准备直接插入的多分区原始行 Gather，沿 Project 和 Filter 核对该输入。运行时为空的数据仍按实际规划分区判定。
+
 **上游依据及差异。** 固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：实读AggUtils.planAggregateWithoutDistinct的Partial→Final及buffer identity，BaseAggregateExec.requiredChildDistribution/inputAttributes，HashPartitioningLike.satisfies0、EnsureRequirements已满足分支，ReplaceHashWithSortAgg的两种替换及其Suite开关断言；WindowExecBase与DataFrameWindowFunctionsSuite相关作用域片段。保规则条件、源配置/顺序、Partial/Final/Complete职责及完整域；不迁JVM循环。DuckDB2.0.0的原窗口/聚合绑定与state export/combine、现有任务内核/恢复继续承担局部计算，本轮未改DuckDB内核，也未重读其全部内核测试或宣称全部上游机制验收完成。
 
 <a id="native-window-spec-grouping"></a>
@@ -1313,6 +1315,8 @@ DuckDB 2.0.0 的原生 `ReservoirSample` 同时拥有有界采样状态与 `GetT
 `NativeRangeSamplingInput` 保留全部上游 Stage、producer/port/input/variant，仅把实际 result Stage 的计算包为键采样。`NativeRangeSampleRDD` 保实际父 RDD 与分区；resample 沿原 PartitionPruningRDD 选择末端父分区，dense Task ID 与原 input_partition 分开。Job 捕获继续核实际 captures/依赖/parents 和完整 Stage 域；同一SQL可沿下述共享执行域复用同一OutputTracker的选中输出，不借另一SQL的selected handle；QueryService 只放宽准备 Job 内的受证 Shuffle，末端仍须是 checked Range sample、所有 stage 禁表写入。取消、FetchFailed、重试、迟到 Attempt 与选中输出/清理由原 Coordinator、Registry、OutputTracker 负责，没有新执行阶段或运行状态权威。
 
 通用 sample/map 使用 [format90/91、Task101/102](protocols/task.md#general-range-actions)，旧无源/固定来源 format84–87 的拒绝边界不变。封装保原 child computation、来源 Schema、实际 port、storage layout 和 Sort 键 ordinal；Worker 用同一原生 child restore，再沿既有 DuckDB key projection/sample 或 Range route 执行。原 child 的 Tail/有序 Region 输入顺序要求继续传播，独立 offset/rank 的 Task 绑定使用实际父分区。允许单个完整 child 输出，拒绝嵌套 Range action 或借多输出 Shuffle sink 充作一份输入。main map 在原 child 完成后路由，不提前采样/路由源表，不强制 TopK 或 Gather。
+
+共享 Gather 的外层端口是 Task 私有槽位。通用 Range action 包装 Region 时，外层仍逐端口验证完整 Gather 域，消费者唯一性由原 Region 的计算节点和读取组验证。Union 的两个分支可以各自完整读取同一个生产者；同一读取组重复消费仍会被拒绝。
 
 **输入合同不能被外层 RowLocal/RangeRoute 擦掉。** typed execution 同时核外层 Task 输出合同和封装内原 child 的语义图：以该 child 为结果 cut，借用已经通过实际外图证明的不可变祖先记录，仅重核该 action 的原 Join/聚合/region 输入及 bucket/完整性合同；检查图不生成实际 Stage 或物化。更改的 action 或上游依赖均使相应旧证明失效；未改祖先不复制整套计算图或逐项重验。resample 只允许该末端 cut 的选中域省略完整父分区；被选 Shuffle bucket 仍须包含完整 map 域，拒绝重叠、跨消费者拆桶、漏 map 或伪来源，普通 Job 的全域覆盖不变。Region recipe 保原计算身份、计数范围及不重复约束，不以采样允许部分分区放松主执行。
 

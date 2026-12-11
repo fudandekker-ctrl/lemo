@@ -3,6 +3,7 @@
 #include "lemo/execution/sample_exec.hpp"
 #include "lemo/execution/generate_exec.hpp"
 #include "lemo/catalyst/expressions/generators.hpp"
+#include "lemo/catalyst/expressions/native_integer_series.hpp"
 #include "lemo/common/compilation_diagnostic_scope.hpp"
 #include "lemo/execution/replicate_rows_exec.hpp"
 #include "lemo/execution/window/window_group_limit_exec.hpp"
@@ -31,6 +32,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/query_execution.hpp"
+#include "lemo/execution/columnar/in_memory_table_scan_exec.hpp"
 #include "native_rdd_plan_validation.hpp"
 #include "lemo/execution/bucketing/coalesce_buckets_in_join.hpp"
 #include "lemo/execution/bucketing/disable_unnecessary_bucketed_scan.hpp"
@@ -361,6 +363,12 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
         visit(first);
     };
     const auto check_node = [&](const SparkPlan::Ptr &node) {
+        if (const auto scan = plan_cast<const columnar::InMemoryTableScanExec>(node)) {
+            if (!scan->relation()->cache_builder()->uses_disk_fill() || !scan->is_materialized() ||
+                !scan->session()->native_rdd_backend())
+                throw UnsupportedQueryExecutionPath("native cache scan requires its materialized disk generation and backend");
+            return;
+        }
         if (const auto collector = plan_cast<const CollectMetricsExec>(node)) {
             visit(collector->child());
             return; // The actual backend qualifies every native aggregate state.
@@ -374,6 +382,12 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             visit(sample->child()); return;
         }
         if (const auto generate = plan_cast<const GenerateExec>(node)) {
+            if (const auto series = plan_cast<const c::NativeIntegerSeriesGenerator>(generate->generator());
+                    series && !generate->outer() && (series->project_set() || series->lateral_ordinal() ||
+                        (series->fixed_zero_step() && generate->required_child_output().empty()))) {
+                visit(generate->child());
+                return;
+            }
             if (const auto stack = plan_cast<const c::Stack>(generate->generator())) {
                 if (!stack->resolved() || !stack->deterministic() || !stack->binding_matches_input() || stack->num_rows() <= 0)
                     throw UnsupportedQueryExecutionPath("native Stack requires its resolved deterministic values and positive bound Int row count");

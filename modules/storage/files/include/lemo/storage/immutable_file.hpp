@@ -8,6 +8,7 @@
 #include <string_view>
 
 namespace lemo {
+class ManagedBuffer;
 struct LocalFileReceipt {
     std::filesystem::path path;
     uint64_t bytes;
@@ -27,6 +28,8 @@ LocalFileReceipt publish_local_file(const std::filesystem::path &source,
 // inode, file-sync and directory-sync sequence; no intermediate source file.
 LocalFileReceipt publish_local_bytes(std::string_view bytes,
                                     const std::filesystem::path &destination, PublicationTimings *timings = nullptr);
+// Copies pinned immutable bytes using bounded reads and the same publication sequence.
+LocalFileReceipt publish_local_buffer(const ManagedBuffer &buffer, const std::filesystem::path &destination);
 // Consume a caller-owned, closed, stable regular file with exactly one link.
 // Both normalized absolute paths and their parent directories must be private
 // and stable. Publishes on the SAME filesystem without copying or replacement,

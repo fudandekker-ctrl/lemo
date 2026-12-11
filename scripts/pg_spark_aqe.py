@@ -289,17 +289,21 @@ def _check_result_read_loss(client, db, root, endpoint, previous, execute, refer
     assert header == 'LEMO_REMOTE_RESULT 1' and len(entries) == int(count) >= 2
     result_stage = None
     paths = []
+    task_outputs = set()
     for entry in entries:
-        stage, _, attempt, _, _, incarnation, key, size, _ = shlex.split(entry)
+        stage, task, attempt, output, _, incarnation, key, size, _ = shlex.split(entry)
         if result_stage is None:
             result_stage = stage
         assert stage == result_stage and attempt == '0', entry
+        assert (task, output) not in task_outputs, (entry, entries)
+        task_outputs.add((task, output))
         assert re.fullmatch(r'[a-zA-Z0-9-]+', key) and re.fullmatch(r'[a-zA-Z0-9-]+', incarnation), entry
         candidates = [root / worker / ('session-' + incarnation) / 'results' / (key + '.parquet')
                       for worker in ('worker', 'native-worker')]
         matching = [path for path in candidates if path.is_file() and path.stat().st_size == int(size)]
         assert len(matching) == 1, candidates
         paths.append(matching[0])
+    assert len(set(paths)) == len(paths), paths
 
     first_partition = [[None if value is None else str(value) for value in row]
                        for row in db.execute('SELECT * FROM read_parquet(?)', [str(paths[0])]).fetchall()]
@@ -355,8 +359,10 @@ def _check_result_read_loss(client, db, root, endpoint, previous, execute, refer
         assert time.monotonic() < deadline, (events, [str(path) for path in paths if path.exists()])
         time.sleep(.02)
 
-    for name in ('result_cursor_opened', 'result_fetch_failed', 'result_cursor_closed', 'query_released'):
-        assert sum(event['event'] == name for event in events) == 1, (name, events)
+    lifecycle = ['result_cursor_opened', 'result_fetch_failed', 'result_cursor_closed', 'query_released']
+    observed_lifecycle = [event['event'] for event in events if event['event'] in lifecycle]
+    assert observed_lifecycle == lifecycle, (observed_lifecycle, events)
+    assert not any(event['event'] == 'result_eof' for event in events), events
     assert not any(event['event'] == 'remote_result_release_unconfirmed' for event in events), events
     published = [event for event in events if event['event'] == 'query_state' and event['state'] == 'succeeded']
     assert len(published) == 1, events
@@ -695,6 +701,9 @@ def run_spark_aqe(*, client, query, db, source_files, root, literal, endpoint, c
         'SELECT user_id,max(amount) AS largest FROM business.orders GROUP BY user_id',
         'SELECT user_id,sum(amount) AS total,min(amount) AS smallest,max(amount) AS largest,'
         'count(amount) AS nonnull_count,count(*) AS n FROM business.orders GROUP BY user_id',
+        'SELECT user_id,sum(amount) AS total,min(amount) AS smallest,max(amount) AS largest,'
+        'count(amount) AS nonnull_count,count(*) AS n FROM business.orders '
+        'WHERE amount>10 OR amount IS NULL GROUP BY user_id',
         'SELECT user_id,sum(amount) AS total,min(amount) AS smallest,max(amount) AS largest,'
         'count(amount) AS nonnull_count,count(*) AS n FROM business.orders '
         'WHERE amount IS NULL GROUP BY user_id',

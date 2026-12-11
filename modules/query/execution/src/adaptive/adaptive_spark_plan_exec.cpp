@@ -891,8 +891,16 @@ void AdaptiveSparkPlanExec::retire_shuffle_stages(
         auto stage = access.cast<const ShuffleQueryStageExec>(node);
         if (stage && matches(stage)) {
             if (auto reused = access.cast<const exchange::ReusedExchangeExec>(stage->plan())) {
-                auto stored = access.member(reused);
-                if (std::find(restored_reuses.begin(), restored_reuses.end(), stored) == restored_reuses.end()) restored_reuses.push_back(stored);
+                // The link belongs to the reused Stage occurrence, not its
+                // inner Exchange leaf. Restore a fresh wrapper with that link
+                // before the old outcome is evicted.
+                auto restored_reuse = c::NodeFactory<exchange::ReusedExchangeExec>::make(
+                    access, reused->output(), reused->child());
+                const auto link = stage->logical_link();
+                if (!link) throw std::logic_error("native reused Shuffle recovery lost its original logical link");
+                restored_reuse->set_logical_link(link);
+                restored_reuses.push_back(access.member(restored_reuse));
+                return restored_reuse;
             }
             node = stage->plan();
         }

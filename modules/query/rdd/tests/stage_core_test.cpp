@@ -108,6 +108,10 @@ void nodes_and_jobs() {
         check(result->find_missing_partitions() == std::vector<int32_t>({0,1}), "missing output indices are not actual RDD partition ids");
         job->finished[0] = true;++job->num_finished;
         check(result->find_missing_partitions() == std::vector<int32_t>{1} && result->partitions.at(1) == 5, "caller maps missing output index to original selected partition");
+        job->finished[0] = false;
+        job->finished[1] = true;
+        check(result->find_missing_partitions() == std::vector<int32_t>{0} && result->partitions.at(0) == 2,
+            "completion of the second selected output leaves the first original partition missing");
     }
     check(!result->active_job() && job->final_stage == result, "node removal clears only backlink, not externally retained job finalStage");
     auto dependency = std::make_shared<Dependency>(input);auto tracker = std::make_shared<Tracker>();

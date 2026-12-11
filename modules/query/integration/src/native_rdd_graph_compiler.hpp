@@ -10,8 +10,8 @@ namespace lemo::native_rdd_execution_detail { struct InputAnalysis; struct Compu
 
 namespace lemo {
 struct NativeRDDGraphCompiler {
-    using ObserverBuilder = NativeMaterializationObserverFactory(
-        std::vector<NativeShuffleQueryStageBinding>, execution::PlanningDispatcher);
+    using ObserverBuilder = std::function<NativeMaterializationObserverFactory(
+        std::vector<NativeShuffleQueryStageBinding>, execution::PlanningDispatcher)>;
     static NativeRDDExecution lower(execution::PlanningRDD::Ptr, physical::PlanIdentity,
         physical::SessionId, const std::optional<Schema> &, execution::PlanningDispatcher,
         NativeJobCaptures *, const std::vector<NativeRDDPath> &, ObserverBuilder &, NativeJobStageIds *,

@@ -18,6 +18,7 @@
 #include "lemo/execution/spark_plan.hpp"
 #include "lemo/execution/query_execution.hpp"
 #include "lemo/execution/spark_plan_rdd_backend.hpp"
+#include "lemo/execution/columnar/in_memory_relation.hpp"
 #include <algorithm>
 #include <functional>
 #include "lemo/execution/subquery.hpp"
@@ -65,6 +66,8 @@ void SparkPlan::bind_rdd_backend(PlanningBorrow<const SparkPlanRDDBackend> backe
     while (!pending.empty()) {
         auto tree = std::move(pending.back()); pending.pop_back();
         if (!visited.insert(&*tree).second) continue;
+        // The relation displays the cache builder's separately owned plan.
+        if (access.cast<const columnar::InMemoryRelation>(tree)) continue;
         if (const auto node = access.cast<const SparkPlan>(tree)) nodes.push_back(&*node);
         for (const auto &child : tree->inner_children()) pending.push_back(child);
         for (const auto &child : tree->display_children()) pending.push_back(child);

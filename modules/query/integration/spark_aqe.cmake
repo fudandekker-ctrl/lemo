@@ -12,7 +12,7 @@ target_link_libraries(lemo_native_aqe_observer_common
 lemo_module(lemo_native_aqe_observer modules/query/integration/src/aqe_observer/observer.cpp)
 target_link_libraries(lemo_native_aqe_observer
   PUBLIC lemo_query_integration_headers lemo_query_execution_contracts lemo_compilation_contracts lemo_spark_execution
-  PRIVATE lemo_native_aqe_observer_common lemo_adaptive_contracts lemo_aqe_controller_context lemo_aqe_shuffle_read
+  PRIVATE lemo_native_aqe_observer_common lemo_adaptive_contracts lemo_aqe_controller_context lemo_aqe_shuffle_read lemo_planning_request_context
     lemo_materialization_failure lemo_spark_task)
 
 # Source registry and source observer retain their existing shared private state.

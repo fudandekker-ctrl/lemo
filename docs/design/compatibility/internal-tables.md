@@ -20,6 +20,8 @@
 
 prepare 通过确定性编码计算新 manifest 指纹，将描述写入不可变 operation.txt；不用先生成未预留对象。seal 在 reserve 后发布数据和新 manifest，确认真实指纹，最后发布候选快照并 seal 完整引用。append 只增加本次 manifest，候选重试保留同一路径/内容，不重写已有 manifest；overwrite 不引用旧集合。创建空表是零 manifest，零行写入仍产生一个包含零行数据文件的 manifest。
 
+普通内部表 INSERT 的编译结果若为无来源且已验证的 EmptyResult，写入准备复用显式空读取的类型化输入。Worker 仍生成一个零行终端文件，由内部表事务封存并发布。
+
 内部快照编解码仅支持 `LEMO_INTERNAL_TABLE 2`，每项仅允许 `manifest`。旧 `LEMO_INTERNAL_TABLE 1`、v2 中的 `legacy-v1` 引用，以及 operation.txt 或 retry-N.txt 内的 v1 候选都在快照解码时拒绝；不降级、桥接、迁移或删除原文件。现行 `LEMO_INTERNAL_MANIFEST 1` 与 `LEMO_INTERNAL_WRITE 1` 是独立格式，其版本号和 v2 候选的日志/回执语义保持不变。读取和 append/overwrite 准备均核对受支持的固定基准，旧日志也不能通过 prepare、seal、commit、status、abort 或 reclaim 重新接纳。
 
 读规划逐 manifest 检查指纹、表身份、摘要与真实清单的一致性，并拒绝跨 manifest 的重复数据路径、缺失对象及溢出；失败不能降级为空表。引用收集仅在注册新 manifest 或一次性导入旧 manifest 时展开文件，完整关系通过分层索引保留；根集合按原规则去重。历史快照继续永久保留；显式 reclaim 仅删除本操作拥有且获确认、已围栏的 manifest/metadata/数据，复用的旧 manifest 归原操作并受历史引用保护。

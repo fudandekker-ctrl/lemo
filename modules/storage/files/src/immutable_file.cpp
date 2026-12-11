@@ -1,4 +1,5 @@
 #include "lemo/storage/immutable_file.hpp"
+#include "lemo/common/managed_buffer.hpp"
 #include <array>
 #include <chrono>
 #include <optional>
@@ -38,7 +39,8 @@ void sync_file(int fd) {
 }
 }
 static LocalFileReceipt publish(const std::filesystem::path &source,
-                               const std::filesystem::path &destination, const std::string_view *payload, PublicationTimings *timings) {
+                               const std::filesystem::path &destination, const std::string_view *payload,
+                               const ManagedBuffer *managed, PublicationTimings *timings) {
     if (!destination.is_absolute() || destination.lexically_normal() != destination ||
         !destination.has_filename() || destination.string().find('\0') != std::string::npos ||
         source.string().find('\0') != std::string::npos)
@@ -46,6 +48,7 @@ static LocalFileReceipt publish(const std::filesystem::path &source,
     std::optional<Descriptor> input;
     uint64_t expected_bytes;
     if (payload) expected_bytes = payload->size();
+    else if (managed) expected_bytes = managed->size();
     else {
         input.emplace(::open(source.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
         struct stat initial {};
@@ -72,6 +75,9 @@ static LocalFileReceipt publish(const std::filesystem::path &source,
         if (payload) {
             count = static_cast<ssize_t>(std::min<uint64_t>(buffer.size(), expected_bytes-bytes));
             if (count) std::copy_n(payload->data()+bytes, count, buffer.data());
+        } else if (managed) {
+            count = static_cast<ssize_t>(std::min<uint64_t>(buffer.size(), expected_bytes-bytes));
+            if (count) managed->read(bytes, buffer.data(), static_cast<uint64_t>(count));
         } else {
             do { count = ::read(input->get(), buffer.data(), buffer.size()); } while (count < 0 && errno == EINTR);
         }
@@ -111,11 +117,14 @@ static LocalFileReceipt publish(const std::filesystem::path &source,
 }
 LocalFileReceipt publish_local_file(const std::filesystem::path &source,
                                    const std::filesystem::path &destination, PublicationTimings *timings) {
-    return publish(source, destination, nullptr, timings);
+    return publish(source, destination, nullptr, nullptr, timings);
 }
 LocalFileReceipt publish_local_bytes(std::string_view bytes,
                                     const std::filesystem::path &destination, PublicationTimings *timings) {
-    return publish({}, destination, &bytes, timings);
+    return publish({}, destination, &bytes, nullptr, timings);
+}
+LocalFileReceipt publish_local_buffer(const ManagedBuffer &buffer, const std::filesystem::path &destination) {
+    return publish({}, destination, nullptr, &buffer, nullptr);
 }
 LocalFileReceipt adopt_local_file(const std::filesystem::path &source,
                                  const std::filesystem::path &destination) {

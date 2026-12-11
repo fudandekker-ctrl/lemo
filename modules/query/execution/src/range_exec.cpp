@@ -43,6 +43,17 @@ RangeExec::Prepared RangeExec::prepare(PlanningOwnerAccess &access, LogicalRange
 }
 RangeExec::RangeExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept
     : LeafExecNode(access, std::move(args.base)), fields_(std::move(args.fields)) {}
+catalyst::SortOrder::Ordering RangeExec::output_ordering() const {
+    auto ordering = range()->output_ordering();
+    for (auto &order : ordering) {
+        const auto type = order->data_type();
+        // The native Range emits plain BIGINT in its step order. Preparing
+        // this key for DuckDB ordering preserves the input type.
+        if (type.EqualsIncludingCollation(duckdb::LogicalType::BIGINT))
+            order = order->with_native_binding({type, type});
+    }
+    return ordering;
+}
 catalyst::PartitioningPtr RangeExec::output_partitioning() const {
     auto access = catalyst::CurrentAccess::get();
     if (num_elements() <= 0) return catalyst::NodeFactory<catalyst::UnknownPartitioning>::make(access, 0);

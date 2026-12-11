@@ -151,7 +151,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
             e::CurrentAccess::get().cast<const c::NullableMarkJoin>(broadcast_join->join_type()) :
             e::PlanningBorrow<const c::NullableMarkJoin>{};
         const bool left_single = broadcast_join &&
-            e::CurrentAccess::get().cast<const c::LeftSingle>(broadcast_join->join_type());
+            bool(e::CurrentAccess::get().cast<const c::LeftSingle>(broadcast_join->join_type()));
         const auto sort=e::CurrentAccess::get().cast<const e::SortExec>(region.boundary->region());
         const bool sort_body=sort && region.root==region.boundary;
         const auto topk=e::CurrentAccess::get().cast<const NativeTakeOrderedPlanningRDD>(region.boundary);

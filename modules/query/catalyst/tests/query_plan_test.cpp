@@ -538,6 +538,16 @@ void canonicalization_contracts() {
     check(dynamic_cast<const AttributeReference &>(*normalized).expr_id() == ExprId(1), "normalization picks first duplicate ordinal");
     auto foreign = attr("foreign", 101);
     check(dynamic_cast<const AttributeReference &>(*Plan::normalize_expressions(foreign, Attrs{a})).expr_id() == foreign->expr_id(), "unknown attributes must not get invented ordinal");
+    const auto first_input = make<Relation>("paired_source", Attrs{a, b});
+    const auto a_peer = attr("renamed_first", 301), b_peer = attr("renamed_second", 302);
+    const auto second_input = make<Relation>("paired_source", Attrs{a_peer, b_peer});
+    const auto original = make<Project>(Exprs{a, b}, first_input);
+    const auto renamed = make<Project>(Exprs{a_peer, b_peer}, second_input);
+    const auto swapped = make<Project>(Exprs{b_peer, a_peer}, second_input);
+    check(original->same_result(*renamed) && original->semantic_hash()==renamed->semantic_hash(),
+        "cache comparison ignores input names and IDs when output positions match");
+    check(!original->same_result(*swapped),
+        "cache comparison distinguishes swapped output positions even when their types match");
 }
 void lazy_contracts() {
     int attempts = 0;

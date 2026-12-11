@@ -376,6 +376,29 @@ void remote_snapshots(const TaskSpec &seed, const fs::path &root) {
     request.spec.input_ports = {{request.spec.native_fragment->sources.front().port, {0}}};
     request.files = {{{"localhost", 1234}, "block-1", 123}};
     equivalent(request); // Remote1, no registration or classification.
+    {
+        auto cached = request;
+        cached.files.front().key = "disk-cache-1-0-1-data";
+        rejected(cached);
+        cached.input_sha256 = {{0, std::string(64, 'a')}};
+        const auto verified = equivalent(cached);
+        require(verified.input_sha256 == cached.input_sha256 &&
+            verified.files.front().origin == InputOrigin::Unknown, "cache digest or origin changed in Remote roundtrip");
+        auto invalid = cached;
+        invalid.files.front().key = "disk-cache-1-4096-1-data";
+        rejected(invalid);
+        invalid = cached;
+        invalid.files.front().fallback = {"localhost", 1235};
+        invalid.files.front().fallback_key = "fallback-1";
+        rejected(invalid);
+        invalid = request;
+        invalid.files.front().fallback = {"localhost", 1235};
+        invalid.files.front().fallback_key = cached.files.front().key;
+        rejected(invalid);
+        invalid = cached;
+        invalid.broadcast_inputs = cached.input_sha256;
+        rejected(invalid);
+    }
     request.registration = "registration-1";
     request.files.front().origin = InputOrigin::ExchangeOutput;
     request.files.front().fallback = {"localhost", 1235};
@@ -935,6 +958,17 @@ int main() {
                     rejects([&]{validate_task_spec(mapped);});
                     auto region=make_native_region_base({{{1,ordered,{{l,0,l,{}},{r,0,r,{}}}}},{{0,1}}},ordered.sources)->fragment();
                     selected.native_fragment=region;sparse_roundtrip(selected);
+                    auto writing = selected;
+                    writing.table_output = TableOutput{0, ordered.output_schema};
+                    if (kind == 0 || kind == 6) {
+                        const auto wire = encode_task_spec(writing);
+                        const auto decoded = decode_task_spec(wire);
+                        require(encode_task_spec(decoded) == wire && required_task_protocol(decoded) == required &&
+                            decoded.table_output && decoded.table_output->schema == ordered.output_schema,
+                            "internal ordered Inner Join write lost its capability or target schema");
+                        writing.table_output->destination = "/table/data";
+                    }
+                    rejects([&]{encode_task_spec(writing);});
                     selected.computation_base=make_task_computation_base(region);selected.native_fragment.reset();sparse_roundtrip(selected);
                     auto invalid=ordered;invalid.state_codec=true;
                     rejects([&]{validate_native_task_fragment(invalid);});
@@ -1007,6 +1041,14 @@ int main() {
                 require(native_task_protocol(range)==85 && required_task_protocol(selected)==85 && !task_protocol_compatible(selected,84),
                     "Range input admitted an old Worker");
                 result_port_roundtrip(selected);
+                auto hash_output=selected;
+                const auto range_key=range.output_schema.front().id;
+                hash_output.output_ports={{0,OutputLayout::Hash,3,0,range_key,{range_key}}};
+                const auto dense_wire=encode_task_spec(hash_output);
+                require(encode_task_spec(decode_task_spec(dense_wire))==dense_wire,
+                    "Range Task preserves its partition and dense Hash output through the wire");
+                hash_output.sparse_shuffle=true;
+                rejects([&]{encode_task_spec(hash_output);});
                 for(bool cached:{false,true}) {
                     auto bound=selected;
                     if(cached){bound.computation_base=make_task_computation_base(range);bound.native_fragment.reset();}
@@ -1279,6 +1321,10 @@ int main() {
                     rejects([&]{validate_native_task_fragment(wrong);});
                 }
                 auto wrong=tuple;wrong.partitioning.keys.pop_back();rejects([&]{validate_native_task_fragment(wrong);});
+                // Both sources have the same schema, so field/type validation alone
+                // cannot distinguish a tuple whose positions cross the source ports.
+                wrong=tuple;wrong.partitioning.keys={lk,rk,rk,lk};
+                rejects([&]{validate_native_task_fragment(wrong);});
                 wrong=tuple;wrong.format_version=17;rejects([&]{validate_native_task_fragment(wrong);});
                 wrong=tuple;wrong.partitioning.keys.resize(10002,lk);rejects([&]{validate_native_task_fragment(wrong);});
             }

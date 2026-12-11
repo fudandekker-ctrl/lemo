@@ -4,6 +4,7 @@
 #include "lemo/native_planning/query.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/catalyst_local_relation.hpp"
+#include "lemo/native_planning/catalyst_analyzer_read.hpp"
 #include "lemo/native_planning/catalyst_optimizer_read.hpp"
 #include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
 #include "lemo/execution/in_subquery_exec.hpp"
@@ -459,6 +460,9 @@ void fixed_validation() {
     }
     auto wrong = actual; wrong.schema[0].id = 99;
     source_error([&] { make_native_fixed_read_builder(access,{{"orders", wrong}}, split)(relation, c::CaseInsensitiveStringMap()); }, "stale_source_signature");
+    wrong = actual;
+    std::swap(wrong.schema.at(0).id, wrong.schema.at(1).id);
+    source_error([&] { make_native_fixed_read_builder(access,{{"orders", wrong}}, split)(relation, c::CaseInsensitiveStringMap()); }, "stale_source_signature");
     wrong = actual; wrong.snapshot.reset();
     source_error([&] { make_native_fixed_read_builder(access,{{"orders", wrong}}, split)(relation, c::CaseInsensitiveStringMap()); }, "stale_source_signature");
     wrong = actual; wrong.files.clear();
@@ -467,6 +471,17 @@ void fixed_validation() {
     rejects([&] { make_native_fixed_read_builder(access,{{"orders", actual}}, {}); }, "split provider");
     wrong = actual; wrong.empty_source = true;
     source_error([&] { make_native_fixed_read_builder(access,{{"orders", wrong}})(relation, c::CaseInsensitiveStringMap()); }, "unsupported_source");
+    auto table = make<NativeQueryTable>(relation, make_native_fixed_read_builder(access,{{"orders", actual}},split));
+    auto source = c::DataSourceV2Relation::create(access, table);
+    auto sampled = make<c::Sample>(0.0,0.5,false,17,source);
+    duckdb::DuckDB database;
+    duckdb::Connection connection(database);
+    validate_native_analyzer_read_plan(connection, sampled);
+    for (auto phase : {c::OptimizerReadPhase::Before, c::OptimizerReadPhase::After}) {
+        rejects([&] { validate_native_optimizer_read_plan(connection, sampled, phase); },
+            "native read optimizer Sample has no qualified physical consumer");
+    }
+    check(calls->value() == 0, "Sample admission must not plan or read source partitions");
 }
 void fixed_pruned_read_domain() {
     auto actual = synthetic_table();
@@ -614,6 +629,14 @@ void fixed_runtime_pruning(TypeKind key_kind) {
         "a completed integer pruning key must flow through IN translation into the physical scan");
 
     auto subquery = make<execution::SubqueryExec>("empty-pruning", base);
+    const auto unfinished_membership = make<execution::InSubqueryExec>(attr, subquery, c::ExprId(82),
+        make<FixedPruningMembership>(), true);
+    const auto unfinished_scan = make<v::BatchScanExec>(base->output(), base->scan(),
+        execution::SparkPlan::Expressions{make<c::DynamicPruningExpression>(unfinished_membership)},
+        std::nullopt, table);
+    rejects([&] { (void)unfinished_scan->input_partitions(); }, "InSubqueryExec has not finished");
+    check(unfinished_scan->selected_scan() == base->scan(),
+        "an unfinished pruning subquery must not publish a filtered scan");
     const auto membership = make<execution::InSubqueryExec>(attr, subquery, c::ExprId(83),
         make<FixedPruningMembership>(), true, execution::SubqueryResultBroadcast::Ptr{},
         execution::CollectedPlanResult::empty({attr}));
@@ -628,8 +651,17 @@ void fixed_runtime_pruning(TypeKind key_kind) {
     check(filtered_parts.size() == 1 && fixed_partition(filtered_parts.front())->input()->ranges().front().location ==
         "/fixed/unknown.parquet" && filtered->selected_scan() != filtered->scan(),
         "physical runtime filtering must select its own domain");
-    check(unfiltered && unfiltered->scan() == filtered->scan() && unfiltered->input_partitions().size() == 3,
-        "a physical copy with pruning disabled must retain all original files after its sibling filters");
+    check(unfiltered && unfiltered->scan() == filtered->scan(),
+        "disabling pruning in a physical copy retains its original scan");
+    const auto unfiltered_parts = unfiltered->input_partitions();
+    check(unfiltered_parts.size() == actual.files.size(),
+        "a physical copy with pruning disabled retains the original split count");
+    std::vector<std::filesystem::path> unfiltered_files;
+    for (const auto &range : fixed_partition(unfiltered_parts.front())->input()->ranges()) {
+        unfiltered_files.push_back(range.location);
+    }
+    check(unfiltered_files == actual.files,
+        "a physical copy with pruning disabled retains every original file after its sibling filters");
 }
 void empty_and_retry() {
     auto access=c::CurrentAccess::get();

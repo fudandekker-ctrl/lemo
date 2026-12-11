@@ -116,12 +116,23 @@ void original_pushdown_and_guards() {
         "original post-partition-pruning fixed-point batch executes real predicate pushdown");
     auto full = make<Host>(methods, settings);
     check(full->pre_optimization_batches().empty() && full->post_hoc_optimization_batches().empty(), "only original optional hooks default to empty");
-    bool missing_window = false;
+    const std::string missing_service = "EliminateOuterJoin requires native constant evaluation";
+    bool rejected_assembly = false;
     try { full->default_batches(); }
     catch (const std::invalid_argument &error) {
-        missing_window = std::string(error.what()).find("requires native window backend") != std::string::npos;
+        rejected_assembly = error.what() == missing_service;
+        if (!rejected_assembly) throw;
     }
-    check(missing_window, "full assembly retains the real native window dependency");
+    check(rejected_assembly, "full assembly requires the native evaluator for EliminateOuterJoin");
+    const auto before_failure = c::Optimizer::get_current_metrics().num_runs;
+    rejected_assembly = false;
+    try { (void)full->execute(filter); }
+    catch (const std::invalid_argument &error) {
+        rejected_assembly = error.what() == missing_service;
+        if (!rejected_assembly) throw;
+    }
+    check(rejected_assembly && c::Optimizer::get_current_metrics().num_runs == before_failure,
+        "an incomplete full optimizer cannot apply rules from a partially assembled pipeline");
     const auto assert_names = [&](const c::Optimizer::RuleList &rules, const std::vector<std::string> &expected) {
         check(rules.size() == expected.size(), "source group rule arity");
         for (size_t i=0; i<expected.size(); ++i) check(rules[i]->rule_name() == expected[i], "source group rule order and identity");

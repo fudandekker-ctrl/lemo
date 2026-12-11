@@ -1130,7 +1130,9 @@ SQLExecution 夹具使用实际 Context properties、LiveListenerBus 和真实 D
 <a id="sql-cache-lifecycle"></a>
 ## SQL 缓存：共享登记、惰性物化与失效
 
-本节是 CacheManager/表缓存源码职责的唯一正文。本包按固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 写入代码，**未编译、未运行测试、未新增测试、未作独立 review**；以下均为源码范围，不是生产缓存、远端执行或整模块验收结论。
+原生磁盘缓存的构建计划归登记时的 Session。冷填充由 CachedRDDBuilder 使用该 Session 的 backend 绑定实际计划。后续查询绑定本查询的缓存扫描，遍历到用于展示的 InMemoryRelation 时保留构建计划原有绑定。缓存发布固定已选中 Attempt 的完整 Parquet 载荷。Worker 对文件和本地受管缓冲使用同一缓存代次与 SHA-256 校验。
+
+本节是 CacheManager/表缓存源码职责的唯一正文。下表记录按固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 移植时的源码范围与当时的验证状态；当前原生磁盘缓存接线见本节首段及 [Worker 磁盘缓存控制](protocols/task.md#disk-cache-control)。
 
 | 固定源码 | 当前实现与职责 |
 |---|---|
@@ -1147,9 +1149,9 @@ CacheStatisticsCounters/CacheScanCounters是专属native工厂产生的typed附�
 
 [Session默认交接](../../modules/query/execution/src/query_execution.cpp)以应用PlanningHeapHost的managed host_service共享唯一CacheManager；空registry是真实miss，未用缓存的查询不需假provider。[NativeReadSession选项](../../modules/query/integration/include/lemo/cli/native_read_session.hpp)保存CacheRuntime/serializer/CacheManagerHost/command host的受管引用，并区分DisabledRegistration与SharedRegistry；[实际getter](../../modules/query/integration/src/native_read_session.cpp)接原Session范围。源码提供了配置关闭/clone的typed交接，AUTO_BUCKETED_SCAN始终进入关闭名单；can_change_cached_plan_output_partitioning的typed配置默认false，此时另关闭final-stage shuffle优化，保源选择；不能改原Session配置冒充clone。这些选项不表示生产入口已启用共享缓存。
 
-生产仍缺实际CacheRuntime的encode/filter/decode/persist、RDD getOrCompute与Context persistence后端、跨query缓存分区持有/输入装配和失效释放；cache Session clone、hint/目录表view匹配、路径/FileIndex、columnstats、count/tempview hosts及真实Stage submit handler亦未供给。已请求能力缺provider时明确拒绝，不以identity conversion、空RDD/统计或已完成结果假装缓存。缓存诊断日志及更宽类型/插件策略仍是外围后续项，核心身份/物化/失效职责不能由这些策略替代。
+该源码移植批次当时尚缺实际CacheRuntime的encode/filter/decode/persist、RDD getOrCompute与Context persistence后端、跨query缓存分区持有/输入装配和失效释放；cache Session clone、hint/目录表view匹配、路径/FileIndex、columnstats、count/tempview hosts及真实Stage submit handler亦未供给。已请求能力缺provider时明确拒绝，不以identity conversion、空RDD/统计或已完成结果假装缓存。缓存诊断日志及更宽类型/插件策略仍是外围后续项，核心身份/物化/失效职责不能由这些策略替代。
 
-现有Worker block_store、artifact读持有、Retain/Renew/ReleaseResult、Download与选中Attempt事实有可复用部分，但现retention仍受producer query及其释放政策约束，Coordinator输入也未接共享cache leaf。不能直接把Shuffle复用、广播cache、终端结果保留或driver完成collection当成共享表缓存。新wire是否需要尚未定案；本包未新增wire、数据通道或第二Attempt/输出权威，未声明远端缓存闭合。
+原源码移植批次中，Worker block_store、artifact 读持有、Retain/Renew/ReleaseResult、Download 与选中 Attempt 已可复用，当时尚未接入 Coordinator 的共享缓存输入。不能直接把Shuffle复用、广播cache、终端结果保留或driver完成collection当成共享表缓存。新wire是否需要尚未定案；本包未新增wire、数据通道或第二Attempt/输出权威，未声明远端缓存闭合。
 
 本包实读固定CacheManager、SharedState、InMemoryRelation、InMemoryTableScanExec、CacheTableExec、IgnoreCachedData、SparkStrategies/QueryStageExec相关段及SQLConf配置，身份核对沿[固定清单](spark-porting.md)。`sql/core/src/main/scala/org/apache/spark/sql/columnar/CachedBatchSerializer.scala`不在当前inventory，另由固定提交目录tree核blob `885ddf4110cbb681b16803ec79659fd92fe852bb`，SHA256 `6406325160a52afcfb454a28105110fdbbe4d82a874c8fc583698e7edcc23a8e`；`classic/Dataset.scala`亦仅按固定提交实读，未宣称核过inventory摘要。CachedTableSuite的lazy、storage、依赖失效、SPARK-49982及SPARK-52684和InMemoryRelationSuite的身份/属性主题只作源码对照；本包没有运行报告，不据此关闭模块或升级运行能力。
 

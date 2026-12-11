@@ -828,8 +828,13 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
         }
         if (const auto generate=c::CurrentAccess::get().cast<const c::Generate>(node);
                 generate && catalyst_ingress_detail::is_integer_series_generator(*generate->generator())) {
-            require(phase==c::OptimizerReadPhase::Before,
+            const auto series = c::CurrentAccess::get().cast<const c::NativeIntegerSeriesGenerator>(generate->generator());
+            require(phase==c::OptimizerReadPhase::Before || series->fixed_zero_step() || series->project_set() || series->lateral_ordinal(),
                 "native read optimizer left an unlowered integer series Generate");
+            if (phase==c::OptimizerReadPhase::After && series->fixed_zero_step()) {
+                require(generate->required_child_output().empty(),"native fixed series cannot expose its seed");
+                require(generate->child()->max_rows() == 1,"native fixed series requires a one-row seed");
+            }
             catalyst_ingress_detail::qualify_integer_series_generate(connection,*generate);
             enqueue_children(pending,node,[&,generate] {
                 const auto visible=generate->child()->output();

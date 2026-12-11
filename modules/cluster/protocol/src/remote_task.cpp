@@ -5,8 +5,10 @@
 #include "lemo/storage/immutable_file.hpp"
 #include "lemo/common/wire_text.hpp"
 #include <algorithm>
+#include <charconv>
 #include <sstream>
 #include <set>
+#include <string_view>
 
 namespace lemo {
 using namespace wire_text;
@@ -70,6 +72,26 @@ std::string broadcast_version(const RemoteTask &task, const BroadcastObject &obj
 }
 
 namespace {
+bool disk_cache_artifact(std::string_view key) {
+    constexpr std::string_view prefix = "disk-cache-";
+    constexpr std::string_view suffix = "-data";
+    if (key.size() <= prefix.size() + suffix.size() ||
+        key.substr(0, prefix.size()) != prefix || key.substr(key.size() - suffix.size()) != suffix) return false;
+    key.remove_prefix(prefix.size());
+    key.remove_suffix(suffix.size());
+    const auto number = [](std::string_view text, uint64_t &value) {
+        if (text.empty() || (text.size() > 1 && text.front() == '0')) return false;
+        const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
+        return parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size();
+    };
+    const auto first = key.find('-');
+    const auto second = first == key.npos ? key.npos : key.find('-', first + 1);
+    uint64_t id = 0, partition = 0, version = 0;
+    return second != key.npos && number(key.substr(0, first), id) && id &&
+        number(key.substr(first + 1, second - first - 1), partition) && partition < 4096 &&
+        number(key.substr(second + 1), version) && version;
+}
+
 // TaskSpec is checked by its encoder/decoder. Validate only RemoteTask's own
 // envelope here; decoding must not serialize the checked computation again.
 void validate_remote_envelope(const RemoteTask &task) {
@@ -99,10 +121,13 @@ void validate_remote_envelope(const RemoteTask &task) {
         require(valid_key(key + output_suffix(port.port, partition)), "output artifact key too long");
     }
     for (const auto &entry : task.input_sha256) {
-        require(entry.first < task.files.size() && task.files[entry.first].origin == InputOrigin::ExchangeOutput &&
-            !task.spec.inputs[entry.first].empty && task.spec.inputs[entry.first].uri.empty(), "invalid Exchange digest index");
+        require(entry.first < task.files.size() && !task.spec.inputs[entry.first].empty &&
+            task.spec.inputs[entry.first].uri.empty(), "invalid input digest index");
+        const auto &file = task.files[entry.first];
+        require(file.origin == InputOrigin::ExchangeOutput ||
+            (file.origin == InputOrigin::Unknown && disk_cache_artifact(file.key)), "invalid input digest origin");
         require(entry.second.size() == 64 && entry.second.find_first_not_of("0123456789abcdef") == std::string::npos,
-            "invalid Exchange digest");
+            "invalid input digest");
     }
     for (const auto &entry : task.broadcast_inputs) {
         if (!task.input_sha256.empty()) require(task.input_sha256.count(entry.first) && task.input_sha256.at(entry.first)==entry.second, "cache digest differs from selected input");
@@ -165,8 +190,16 @@ void validate_remote_envelope(const RemoteTask &task) {
         }
         require(file.origin == InputOrigin::Unknown || file.origin == InputOrigin::ExchangeOutput,
             "invalid input origin");
+        if (disk_cache_artifact(file.key)) {
+            const auto &input = task.spec.inputs[i];
+            require(file.origin == InputOrigin::Unknown && file.format == ShuffleFormat::Parquet &&
+                file.bytes && file.parquet_parts.empty() && file.fallback_key.empty() && !file.fallback.port &&
+                !input.range && input.parquet_read_schema.empty() && task.input_sha256.count(static_cast<uint32_t>(i)),
+                "disk cache input requires one complete verified Parquet artifact");
+        }
         require(valid_key(file.key) && file.owner.port && file.bytes == task.spec.inputs[i].bytes,
                 "invalid remote input");
+        require(!disk_cache_artifact(file.fallback_key), "disk cache artifact cannot be a fallback input");
         require(file.fallback_key.empty() || (valid_key(file.fallback_key) && file.fallback.port), "invalid fallback");
     }
     if (!task.broadcast_inputs.empty() || !task.registration.empty())

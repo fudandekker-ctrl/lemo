@@ -38,14 +38,15 @@ public:
         bool publish(DiskCachePartitions &, const DiskCachePartitions::Ticket &) const;
     private:
         friend class ArtifactLifecycle;
-        CacheSource(TaskIdentity, std::filesystem::path, FileFingerprint);
+        CacheSource(TaskIdentity, std::filesystem::path, std::shared_ptr<const ManagedBuffer>, FileFingerprint);
         TaskIdentity identity_;
         std::filesystem::path path_;
+        std::shared_ptr<const ManagedBuffer> buffer_;
         FileFingerprint fingerprint_;
         std::unique_ptr<MetadataRead> reading_;
     };
-    // The caller supplies the selected output coordinates. Only a whole closed
-    // native Parquet file with the matching local receipt can be retained.
+    // The caller supplies the selected output coordinates. Only a complete
+    // local Parquet payload with the matching receipt can be retained.
     // The returned pin must be destroyed outside Worker state locking.
     std::unique_ptr<CacheSource> pin_cache_source_locked(const Record &, const TaskIdentity &,
         uint32_t port, uint32_t partition, const FileFingerprint &);

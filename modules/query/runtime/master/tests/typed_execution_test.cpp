@@ -340,12 +340,20 @@ void source_stage_observer_contract(const fs::path &root) {
         const auto before=access.borrow(controller)->optimizer_calls;
         access.borrow(controller)->consume();
         require(access.borrow(controller)->optimizer_calls==before && !replacement->is_materialized(),"queued retired event cannot publish or replan after recovery");
-        const auto peer_records=access.borrow(peer)->recover();
+        const auto peer_link = access.borrow(peer)->executed_plan()->logical_link();
+        require(bool(peer_link), "the original reused Stage has a logical link before recovery");
+        const auto peer_records=[&] {
+            try { return access.borrow(peer)->recover(); }
+            catch (const std::exception &error) {
+                throw std::runtime_error(std::string("recovering the reused Shuffle wrapper: ") + error.what());
+            }
+        }();
         require(peer_records.size()==1,"first controller renewal cannot consume the other controller's invalidation notice");
         const auto peer_stage=access.cast<const a::ShuffleQueryStageExec>(peer_records[0]->stage());
         access.borrow(registry)->attach(peer_records[0]);
-        require(peer_stage->outcome()==replacement->outcome() && peer_stage->output()==access.borrow(exchange)->output(),
-            "same-context reused wrapper recovers onto the new actual outcome and preserves its output attributes");
+        require(peer_stage->outcome()==replacement->outcome() && peer_stage->output()==access.borrow(exchange)->output() &&
+            peer_stage->logical_link() == peer_link,
+            "same-context reused wrapper keeps its output attributes and logical link on the replacement outcome");
         const auto peer_before=access.borrow(peer)->optimizer_calls;
         access.borrow(peer)->consume();
         require(access.borrow(peer)->optimizer_calls==peer_before && !peer_stage->is_materialized(),"retired event in the second controller queue cannot publish its old generation");
@@ -364,6 +372,14 @@ void source_stage_observer_contract(const fs::path &root) {
         require(access.cast<const a::ShuffleQueryStageExec>(access.borrow(peer)->executed_plan())->is_materialized(),
             "replacement completion reaches the recovered reused wrapper's own source queue");
     });
+    const auto current_statistics = observer->shuffle_statistics(second,0);
+    require(current_statistics && current_statistics->source == second &&
+        current_statistics->bucket_bytes && current_statistics->bucket_bytes->size() == 5,
+        "recovered Stage exposes statistics only for the replacement materialization");
+    bool retired_statistics_rejected = false;
+    try { (void)observer->shuffle_statistics(first,0); }
+    catch (const std::exception &) { retired_statistics_rejected = true; }
+    require(retired_statistics_rejected,"the retired materialization cannot supply AQE statistics");
     require(!observer->prepare_source_revision(definition,3,4) && calls->proposals==1,"decision preparation delegates to actual source owner");
     observer->finish_source_revision(definition,definition,false); require(calls->outcomes==1,"admission outcome forwards to same source owner");
     auto other = selected(1,0,1,3);
@@ -434,7 +450,7 @@ void source_stage_observer_contract(const fs::path &root) {
 }
 // Exercise read-group coalescing and snapshot ownership for both computations
 // and both explicit/shared reads; retired serialized plans must be rejected.
-void source_partition_spec_contract() {
+void source_partition_spec_contract(const fs::path &root) {
     using namespace source_stage_fixture;
     auto conf=test::initialize_planner_conf();
     e::PlanningHeapHost host;
@@ -472,6 +488,9 @@ void source_partition_spec_contract() {
         definition=std::move(compiled.query).bind_execution("source-partition-spec").plan;
         size_t found=0;
         for(const auto &producer:definition->plan().stages)for(const auto &edge:producer.exchanges)if(edge.kind==ExchangeKind::Hash) {
+            require(producer.native_fragment && producer.native_fragment->range_input &&
+                producer.native_fragment->format_version==69 && edge.buckets==5,
+                "fixture must dispatch Task85 Range input to five Hash buckets");
             ++found;producer_id=producer.id;port=edge.port;
             for(const auto &task:producer.tasks)tasks.push_back(task.id);
             binding={actual,reader->handle()->shuffle_id(),edge.id,producer.id,edge.port,edge.buckets,reader};
@@ -552,6 +571,41 @@ void source_partition_spec_contract() {
     host.collect();host.close();
     revoked=false;try { (void)current_read->selected_inputs(*current_read->partitions()->at(0)); } catch(const std::logic_error &) {revoked=true;}
     require(revoked,"native RDD survives heap close without planning lease but cannot reuse closed read permit");
+
+    const auto worker_root = root / "range-hash-worker";
+    WorkerServer worker({"127.0.0.1",0},"127.0.0.1",worker_root);
+    worker.start();
+    DuckDBExecutor oracle((root / "range-hash-oracle").string());
+    bool removed = false;
+    SchedulingHooks hooks;
+    hooks.reserve = [&](const SchedulingWorker &, const TaskIdentity &id) {
+        if (id.stage_id == producer_id || removed) return true;
+        const auto map = remote_task_key({id.query_id,producer_id,tasks.front(),0});
+        const auto output = worker_root / ("session-" + worker.incarnation()) / "tasks" / map / "output";
+        for (uint32_t bucket = 0; bucket < 5; ++bucket) {
+            const auto file = output / output_file_name(port,bucket);
+            require(fs::is_regular_file(file),"Master must dispatch dense Range Hash Tasks");
+            if (!removed && oracle.query("SELECT 1 FROM read_parquet(" + sql_string(file.string()) + ") LIMIT 1").rows)
+                removed = fs::remove(file);
+        }
+        require(removed,"Range Hash fault must remove a nonempty bucket");
+        return true;
+    };
+    test::RegisteredCoordinator coordinator(root / "range-hash-loss",{worker.endpoint()},{},hooks);
+    const auto result = coordinator.execute(definition->plan());
+    const auto actual = "SELECT * FROM read_parquet(" + sql_string(result.string()) + ")";
+    require(oracle.query("WITH actual AS (" + actual + "), expected AS (SELECT * FROM range(9)) "
+        "(SELECT * FROM actual EXCEPT ALL SELECT * FROM expected) UNION ALL "
+        "(SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)").rows == 0,
+        "Range Hash retry changed the original input row bag");
+    size_t repaired = 0;
+    for (const auto &attempt : coordinator.attempts()) {
+        if (attempt.identity.stage_id != producer_id || attempt.identity.attempt_id == 0) continue;
+        require(attempt.identity.task_id == tasks.front() && attempt.identity.attempt_id == 1,
+            "Range Hash output loss retried an unaffected partition");
+        ++repaired;
+    }
+    require(removed && repaired == 1,"Range Hash must repair exactly the lost producer partition");
 }
 void shuffle_read_contract(const fs::path &root) {
     for (bool row_local : {false,true}) for (bool shared : {false,true}) {
@@ -879,7 +933,7 @@ int main() {
         };
         run_contract("shuffle_read_contract",[&]{shuffle_read_contract(root);});
         run_contract("source_stage_observer_contract",[&]{source_stage_observer_contract(root);});
-        run_contract("source_partition_spec_contract",[&]{source_partition_spec_contract();});
+        run_contract("source_partition_spec_contract",[&]{source_partition_spec_contract(root);});
         // A 1536-map / 256-reducer boundary has 393216 dependency references.
         // Its legal Shuffle coverage must survive snapshot and wire admission.
         {
@@ -923,13 +977,18 @@ int main() {
                     fragment.partitioning = {};
                     validate_native_task_fragment(fragment);
                 }
-                const std::string expected = format == 1 ? "native Stage requires a partition contract" :
-                    "unsupported native fragment format/engine/build";
+                std::string expected = "unsupported native fragment format/engine/build";
+                if (format == 1) expected = "native Stage requires a partition contract";
+                // Format65 is recognized, but a RowLocal scan cannot supply its ordered Join contract.
+                if (format == 65) expected = "ordered Join mixed capabilities";
                 bool rejected = false;
                 try {
                     validate_plan(bad);
                 } catch (const std::exception &error) {
-                    rejected = std::string(error.what()).find(expected) != std::string::npos;
+                    if (std::string(error.what()).find(expected) == std::string::npos)
+                        throw std::runtime_error("unexpected Stage fragment " + std::to_string(format) +
+                            " rejection: " + error.what());
+                    rejected = true;
                 }
                 require(rejected, "unsupported Stage fragment did not reach the expected validation boundary");
             }
@@ -1006,8 +1065,9 @@ int main() {
             require(!execution_plan_matches_validation(cached,definition),
                 "cached partition changes must invalidate the plan proof");
         }
-        {
-            const auto worker_root = root/"cache-loss-worker";
+        for (const bool corrupt : {false, true}) {
+            const auto cache_root = root / (corrupt ? "cache-corruption" : "cache-loss");
+            const auto worker_root = cache_root / "worker";
             WorkerServer cache_worker({"127.0.0.1",0},"127.0.0.1",worker_root);
             cache_worker.start();
             ClusterRegistry registry(60000,500,test::polling_worker_inventory);
@@ -1022,7 +1082,7 @@ int main() {
             stage.tasks.resize(1);
             stage.tasks.front().output_ports = {{0,OutputLayout::Single,1,0,0}};
             auto cache = std::make_shared<DiskCacheGeneration>(1);
-            test::MetadataCoordinator fill(root/"cache-loss-fill",{},registry.scheduling(),scheduler);
+            test::MetadataCoordinator fill(cache_root/"fill",{},registry.scheduling(),scheduler);
             require(fill.execute_cache_fill(make_plan_snapshot(scan,fill.query_id()),*cache),
                 "cache-loss fixture could not seal its partition");
             require(cache->storage_schema()==stage_output_schema(stage),
@@ -1039,7 +1099,7 @@ int main() {
                 return reader.execute_result(std::move(query).bind_execution(reader.query_id()),
                     QueryResultDelivery::LocalFile).artifact;
             };
-            const auto result = run(root/"cache-hit");
+            const auto result = run(cache_root/"hit");
             const auto expected = "SELECT * FROM read_parquet(" + sql_string(a.string()) + ")";
             const auto actual = "SELECT * FROM read_parquet(" + sql_string(result.string()) + ")";
             require(db.query("WITH e AS (" + expected + "), a AS (" + actual + ") "
@@ -1049,15 +1109,28 @@ int main() {
             for (const auto &entry : fs::recursive_directory_iterator(worker_root))
                 if (entry.path().filename()=="data.parquet" && entry.is_regular_file())
                     cache_files.push_back(entry.path());
-            require(cache_files.size()==1 && fs::remove(cache_files.front()),
-                "cache-loss fixture could not remove the sole cached data file");
+            require(cache_files.size()==1,"cache fault fixture needs one published data file");
+            if (corrupt) {
+                const auto permissions = fs::status(cache_files.front()).permissions();
+                fs::permissions(cache_files.front(), fs::perms::owner_write, fs::perm_options::add);
+                std::fstream file(cache_files.front(), std::ios::in | std::ios::out | std::ios::binary);
+                char byte = 0;
+                require(bool(file.get(byte)),"cannot read cache file before corruption");
+                file.seekp(0);
+                file.put(static_cast<char>(byte ^ 1));
+                file.close();
+                require(bool(file),"cannot corrupt the cached file in place");
+                fs::permissions(cache_files.front(), permissions);
+            } else {
+                require(fs::remove(cache_files.front()),"cannot remove the sole cached data file");
+            }
             bool classified = false;
-            try { (void)run(root/"cache-miss"); }
+            try { (void)run(cache_root/"failed-read"); }
             catch (const CachePartitionUnavailable &error) {
                 classified = error.dispatched && error.generation==cache->identity() && error.partition==0;
             }
             require(classified && cache->retired() && !cache->statistics() && !cache->partition(0) && !cache->storage_schema(),
-                "lost cache partition did not retire its exact sealed generation before retry exhaustion");
+                "unreadable cache partition did not retire its exact sealed generation before retry exhaustion");
             require(cache->sealed_storage_schema()==stage_output_schema(stage),
                 "retirement forgot the immutable layout of an already planned cache input");
             require(cache->release(),"retired cache generation retained its Worker registration");

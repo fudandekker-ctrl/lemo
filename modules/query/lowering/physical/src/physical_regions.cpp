@@ -73,7 +73,8 @@ void validate_computation_graph(const PhysicalComputationPlan &plan) {
             for (auto index : port.inputs) {
                 require(index < part.inputs.size() && covered.insert(index).second, "invalid/repeated computation input slot");
                 const auto &input = part.inputs[index];
-                require(unsigned(bool(input.producer)) + unsigned(!input.uri.empty()) + unsigned(input.empty) == 1,
+                require(unsigned(bool(input.producer)) + unsigned(!input.uri.empty()) +
+                    unsigned(input.empty) + unsigned(input.cache.has_value()) == 1,
                     "computation input must select exactly one source");
                 if (!input.producer) continue;
                 const auto &ref = *input.producer;

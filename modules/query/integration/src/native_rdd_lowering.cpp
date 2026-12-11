@@ -45,9 +45,13 @@ public:
 NativeRDDExecution lower_native_rdd_execution(execution::PlanningRDD::Ptr root,
     physical::PlanIdentity identity, physical::SessionId session, const std::optional<Schema> &storage_output_schema,
     execution::PlanningDispatcher owner, NativeJobCaptures *captures, const std::vector<NativeRDDPath> &source_read_paths, NativeJobStageIds *stage_ids,
-    native_rdd_execution_detail::RangeCompilationReuse *range_reuse) {
+    native_rdd_execution_detail::RangeCompilationReuse *range_reuse, const PlanningRequestContext *request) {
+    NativeRDDGraphCompiler::ObserverBuilder build_observer = [request](
+            std::vector<NativeShuffleQueryStageBinding> bindings, execution::PlanningDispatcher dispatcher) {
+        return make_native_shuffle_query_stage_observer(std::move(bindings), std::move(dispatcher), request);
+    };
     return NativeRDDGraphCompiler::lower(root, identity, session, storage_output_schema, std::move(owner),
-        captures, source_read_paths, make_native_shuffle_query_stage_observer, stage_ids, range_reuse);
+        captures, source_read_paths, build_observer, stage_ids, range_reuse);
 }
 CompiledQuery lower_native_cache_fill(execution::PlanningBorrow<const execution::columnar::InMemoryTableScanLike> scan,
         execution::PlanningRDD::Ptr rdd, const std::vector<int32_t> &ids, const sql::internal::SQLConf &conf,

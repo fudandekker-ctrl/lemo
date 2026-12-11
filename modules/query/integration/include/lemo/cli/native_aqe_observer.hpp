@@ -8,6 +8,7 @@
 
 namespace lemo {
 class NativeShuffledPlanningRDD;
+class PlanningRequestContext;
 // External controller owner, never a managed field or sealed RDD-core value.
 class NativeAQEControllerContext final : public AdaptiveControllerContext {
     struct Impl;
@@ -45,4 +46,7 @@ NativeMaterializationObserverFactory make_native_shuffle_query_stage_observer(
 NativeMaterializationObserverFactory make_native_shuffle_query_stage_observer(
     std::vector<NativeShuffleQueryStageBinding> bindings,
     execution::PlanningDispatcher owner);
+NativeMaterializationObserverFactory make_native_shuffle_query_stage_observer(
+    std::vector<NativeShuffleQueryStageBinding> bindings,
+    execution::PlanningDispatcher owner, const PlanningRequestContext *request);
 } // namespace lemo

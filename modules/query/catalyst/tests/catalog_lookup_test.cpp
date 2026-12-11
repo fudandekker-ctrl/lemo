@@ -210,6 +210,15 @@ void failure_and_cache_boundaries(lemo::execution::PlanningHeapHost &host){
         fixture->settings()->register_catalog("bad_init",{std::move(bad_init),CaseInsensitiveStringMap{}});
         for(int n=0;n<2;++n){try{fixture->manager()->catalog("bad_init");throw std::runtime_error("initialization error was hidden");}catch(const std::domain_error &){}}
         check(initialized->value()==2,"failed initialization never publishes a partially initialized cache entry");
+        fixture->manager()->set_current_namespace({"test"});
+        try {
+            fixture->manager()->set_current_catalog("bad_init");
+            throw std::runtime_error("catalog switch ignored initialization failure");
+        } catch (const std::domain_error &) {}
+        check(initialized->value()==3 && fixture->manager()->current_catalog()==fixture->builtin() &&
+            fixture->manager()->current_namespace()==std::vector<std::string>{"test"} &&
+            fixture->session()->database()=="test",
+            "failed catalog switch preserves current catalog, namespace and session database");
         auto parallel=CatalogFactory::make(access,fixture->counter(),[](PlanningOwnerAccess &a,const PlanningBorrow<const Counter> &captured)->PlanningBorrow<const CatalogPlugin>{captured->increment();return NodeFactory<Plugin>::make(a);});
         fixture->settings()->register_catalog("parallel",{std::move(parallel),CaseInsensitiveStringMap{}});
     });

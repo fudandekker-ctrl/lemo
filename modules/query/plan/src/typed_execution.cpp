@@ -847,7 +847,11 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
         }
         if(stage.native_fragment && stage.native_fragment->range_input) {
             const auto count=stage.native_fragment->range_input->partitions;
-            if (!(stage.native_variants.empty() && stage.exchanges.empty() && !stage.table_output &&
+            const bool supported_exchanges = std::all_of(stage.exchanges.begin(), stage.exchanges.end(),
+                [](const auto &exchange) {
+                    return exchange.kind == ExchangeKind::Gather || exchange.kind == ExchangeKind::Hash;
+                });
+            if (!(stage.native_variants.empty() && supported_exchanges && !stage.table_output &&
                     (stage.tasks.size() == count || (stage.definition.partition_domain_slice && stage.tasks.size() == 1) ||
                         selected_domains.count(stage.id)))) {
                 std::ostringstream detail;
@@ -1816,28 +1820,34 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                     }
                 }
             }
+            const auto check_gather_owner = [&](const char *missing_consumer, const char *multiple_consumers) {
+                const auto &fragment = plan_native_fragment(stage,task);
+                if (shared_port && !stage.definition.region && is_native_range_general(*stage.native_fragment) &&
+                    is_native_range_general(fragment)) {
+                    const auto computation = checked_stage_computation(stage,task.native_variant);
+                    // The outer port is a per-Task slot, not an occurrence
+                    // identity. The mandatory child Region proof checks its
+                    // Gather ownership in the original computation's domain.
+                    if (is_native_region(computation->children().front()->fragment())) return;
+                }
+                const bool row_group = fragment.partitioning.scope == NativePartitionScope::RowLocal && port.read_group;
+                require(stage.tasks.size() == 1 || row_group || complete_partition_reads(stage,task),missing_consumer);
+                const auto owner = gather_owners.emplace(logical_port,task.id);
+                require(owner.second || owner.first->second == task.id,multiple_consumers);
+            };
             if (shared_port) {
                 if (port.kind == PartitionReadKind::Broadcast || port.kind == PartitionReadKind::Gather) {
                     require(shared_task.complete(0,shared_task.domain().buckets,false),"incomplete shared broadcast/gather read");
-                    if (port.kind == PartitionReadKind::Gather) {
-                        const bool row_group = plan_native_fragment(stage,task).partitioning.scope == NativePartitionScope::RowLocal && port.read_group;
-                        require(stage.tasks.size() == 1 || row_group || complete_partition_reads(stage,task),"shared gather needs one consumer");
-                        const auto owner = gather_owners.emplace(logical_port,task.id);
-                        require(owner.second || owner.first->second == task.id,"shared gather group has multiple consumers");
-                    }
+                    if (port.kind == PartitionReadKind::Gather)
+                        check_gather_owner("shared gather needs one consumer","shared gather group has multiple consumers");
                 }
                 continue;
             }
             if (port.kind == PartitionReadKind::Broadcast || port.kind == PartitionReadKind::Gather) {
                 auto parent = parent_ports.at(logical_port);
                 require(task_blocks == emitted(parent.first,parent.second), "incomplete broadcast/gather read");
-                if (port.kind == PartitionReadKind::Gather) {
-                    const bool row_group = stage.native_fragment &&
-                        plan_native_fragment(stage, task).partitioning.scope == NativePartitionScope::RowLocal && port.read_group;
-                    require(stage.tasks.size() == 1 || row_group || complete_partition_reads(stage,task), "gather needs one consumer");
-                    const auto owner = gather_owners.emplace(logical_port, task.id);
-                    require(owner.second || owner.first->second == task.id, "gather group has multiple consumers");
-                }
+                if (port.kind == PartitionReadKind::Gather)
+                    check_gather_owner("gather needs one consumer","gather group has multiple consumers");
             }
             for (const auto &block : task_blocks) {
                 bool inserted = read_blocks[logical_port].insert(block).second;

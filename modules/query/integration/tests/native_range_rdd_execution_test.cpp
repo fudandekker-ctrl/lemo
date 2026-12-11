@@ -299,15 +299,15 @@ Built compile(Input input) {
         logical=make<c::Filter>(make<c::IsNotNull>(logical->output()[0]),logical);
         logical=make<c::Project>(c::Project::ProjectList{logical->output()[0]},logical);
     }
+    if(input.limit_mode==6 || input.limit_mode==8 || input.limit_mode==9) {
+        CatalystExpressionCompiler ordering(*connection,c::AttributeSeq(logical->output()));
+        const auto order=ordering.bind_order(make<c::SortOrder>(logical->output()[0],
+            input.descending?c::SortDirection::descending():c::SortDirection::ascending()));
+        logical=make<c::Sort>(c::SortOrder::Ordering{order},input.limit_mode!=8,logical);
+    }
     if(input.limit_mode==6) {
-        auto order=make<c::SortOrder>(logical->output()[0],input.descending?c::SortDirection::descending():c::SortDirection::ascending());
-        logical=make<c::Sort>(c::SortOrder::Ordering{order},true,logical);
         logical=c::Limit::apply(make<c::Literal>(d::Value::INTEGER(input.limit)),logical);
         if(input.offset)logical=make<c::Offset>(make<c::Literal>(d::Value::INTEGER(input.offset)),logical);
-    }
-    if(input.limit_mode==8 || input.limit_mode==9) {
-        auto order=make<c::SortOrder>(logical->output()[0],input.descending?c::SortDirection::descending():c::SortDirection::ascending());
-        logical=make<c::Sort>(c::SortOrder::Ordering{order},input.limit_mode==9,logical);
     }
     const auto attribute=logical->output().at(0);
     if(input.pipeline)conf->set_conf_string("spark.sql.optimizer.excludedRules",
@@ -321,8 +321,9 @@ Built compile(Input input) {
         options.preparations.remove_redundant_sorts=false;
         options.preparations.remove_redundant_window_group_limits=false;
         options.preparations.optimize_out_repartition=false;
+        // The constant-false Filter is still a zero-row input when PruneFilters is disabled.
         conf->set_conf_string("spark.sql.optimizer.excludedRules",conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("")+
-            ",org.apache.spark.sql.catalyst.optimizer.EliminateSorts");
+            ",org.apache.spark.sql.catalyst.optimizer.EliminateSorts,org.apache.spark.sql.catalyst.optimizer.OptimizeOneRowPlan");
     }
     NativeReadSession::Ptr session;
     try {
@@ -334,10 +335,12 @@ Built compile(Input input) {
     try {
         auto qe=session->execute_plan(logical);
         if(input.limit_mode==9) {
-            const auto retained=cast<e::SortExec>(qe->executed_plan());
-            check(retained && retained->global() && retained->child()->output_partitioning()->satisfies(
-                *retained->required_child_distribution()[0]),
-                "disabled optional rules must retain a legal global Sort without an unnecessary Exchange");
+            const auto physical=qe->executed_plan();
+            const auto retained=cast<e::SortExec>(physical);
+            if (!retained || !retained->global() || !retained->child()->output_partitioning()->satisfies(
+                    *retained->required_child_distribution()[0]))
+                throw FixtureFailure("disabled optional rules must retain a legal global Sort"
+                    "\noptimized:\n" + qe->optimized_plan()->tree_string() + "\nphysical:\n" + physical->tree_string());
         }
         wrapper=cast<e::SQLPlanningRDD>(qe->to_rdd());
     } catch(const std::exception &error) { throw ObservedFailure(Phase::ToRDD,error.what()); }
@@ -1321,7 +1324,7 @@ void prepared_single_exchange(const Directory &directory,const std::vector<Endpo
         }
     }
 }
-enum class OrdinarySortCases { Regular, LocalOnly, MiddleLimit };
+enum class OrdinarySortCases { Regular, Focused, MiddleLimit };
 void ordinary_sort_exchange(const Directory &directory,const std::vector<Endpoint> &workers,
         OrdinarySortCases cases = OrdinarySortCases::Regular) {
     size_t serial=0;
@@ -1333,7 +1336,7 @@ void ordinary_sort_exchange(const Directory &directory,const std::vector<Endpoin
         const bool middle_limit = mode == 4;
         if (middle_limit != (cases == OrdinarySortCases::MiddleLimit)) continue;
         if (middle_limit && (local || !descending)) continue;
-        if (cases == OrdinarySortCases::LocalOnly && !local) continue;
+        if (cases == OrdinarySortCases::Focused && !local && mode != 0) continue;
         const auto root = directory.path /
             (middle_limit ? "middle-global-limit" : "ordinary-sort-" + std::to_string(serial++));
         fs::create_directories(root);
@@ -1758,7 +1761,10 @@ void native_disk_cache_reads(const Directory &directory) {
                 registry.scheduling(),scheduler);
             check(bool(query.cache_preparation),"cold cache did not compile its exact base RDD");
             auto definition = std::move(query).bind_execution(fill.query_id());
-            return fill.execute_cache_fill(std::move(definition.plan),generation,definition.cache_generations);
+            const bool published = fill.execute_cache_fill(std::move(definition.plan),generation,definition.cache_generations);
+            std::cout << "cache fill " << fills << " generation=" << generation.identity()
+                      << " published=" << published << '\n';
+            return published;
         }
     } jobs(registry,root);
     auto runtime = NativePlanningRuntime::create_native_safe();
@@ -1780,18 +1786,27 @@ void native_disk_cache_reads(const Directory &directory) {
         conf->set_conf_string("spark.sql.adaptive.enabled","true");
         conf->set_conf_string("spark.sql.adaptive.forceApply",force_aqe?"true":"false");
         const auto query = test::scan_query_fixture("cached_table",source);
-        return app.compile(query,{{"cached_table",source}},conf,[register_cache](e::PlanningOwnerAccess &) {
-            NativeReadPlanningConfiguration options;
-            options.source_preparation_aqe=true;
-            if (register_cache) options.register_disk_cache = "cached_table";
-            return options;
-        }, {p::PlanId(native_physical::compilation_identity()),0},
-            p::SessionId(native_physical::compilation_identity()), [] {}, source.schema, &jobs).query;
+        try {
+            return app.compile(query,{{"cached_table",source}},conf,[register_cache](e::PlanningOwnerAccess &) {
+                NativeReadPlanningConfiguration options;
+                options.source_preparation_aqe=true;
+                if (register_cache) options.register_disk_cache = "cached_table";
+                return options;
+            }, {p::PlanId(native_physical::compilation_identity()),0},
+                p::SessionId(native_physical::compilation_identity()), [] {}, source.schema, &jobs).query;
+        } catch (const std::exception &error) {
+            throw std::runtime_error(std::string("cache compile, metadata=") +
+                (source.snapshot ? source.snapshot->metadata_uri : "<none>") +
+                ", register=" + (register_cache ? "yes" : "no") +
+                ", forced AQE=" + (force_aqe ? "yes" : "no") + ": " + error.what());
+        }
     };
     auto cold = compile(fixed,true);
     auto warm = compile(fixed,false);
-    check(jobs.fills==1 && cold.cache_generations.size()==1 && warm.cache_generations==cold.cache_generations,
-        "recompiled fixed query did not reuse its exact sealed cache generation");
+    if (jobs.fills!=1 || cold.cache_generations.size()!=1 || warm.cache_generations!=cold.cache_generations)
+        throw FixtureFailure("recompiled fixed query did not reuse its exact sealed cache generation: fills=" +
+            std::to_string(jobs.fills) + " cold_generations=" + std::to_string(cold.cache_generations.size()) +
+            " warm_generations=" + std::to_string(warm.cache_generations.size()));
     check(cold.native_job && warm.native_job && !cold.native_job->source_plan_selected &&
         !warm.native_job->source_plan_selected,
         "ordinary cache-only scans must not enter AQE when forceApply is disabled");
@@ -1854,7 +1869,13 @@ void native_disk_cache_reads(const Directory &directory) {
     check(jobs.fills==3 && repaired.cache_generations.size()==1 &&
         repaired.cache_generations.front()->identity()!=lost_generation->identity(),
         "the same snapshot must fill a new cache generation after a loss");
+    const auto replacement_generation=repaired.cache_generations.front();
     verify_adaptive(std::move(repaired),"aqe-cache-refilled");
+    auto warm_after_repair=compile(changed,false,true);
+    check(jobs.fills==3 && warm_after_repair.cache_generations.size()==1 &&
+        warm_after_repair.cache_generations.front()==replacement_generation && lost_generation->retired(),
+        "future reads reuse the replacement generation without reviving or refilling the retired one");
+    verify_adaptive(std::move(warm_after_repair),"aqe-cache-refilled-warm");
 }
 void copied_limit_execution(const Directory &directory) {
     std::vector<Built> plans;
@@ -1875,6 +1896,47 @@ void copied_limit_execution(const Directory &directory) {
         check(read(oracle,"SELECT stored_id FROM read_parquet("+sql_string(result.artifact.string())+")")==read(oracle,built.oracle),
             "copied CollectLimit/TopK result differs from independent order/slice oracle");
     }
+}
+void dense_range_hash_output(WorkerServer &worker) {
+    const auto built = compile({0,3,1,3});
+    const auto &stage = built.execution.query.stages.front();
+    const auto &partition = stage.tasks.front();
+    RemoteTask request;
+    request.spec = StageTaskBase(stage,partition.native_variant).bind(
+        partition,{"range-dense-hash",stage.id,partition.id,0},"/network/output");
+    const auto key = stage.native_fragment->output_schema.front().id;
+    request.spec.output_ports = {{0,OutputLayout::Hash,3,0,key,{key}}};
+    check(required_task_protocol(request.spec)==85 && !request.spec.sparse_shuffle,
+        "dense Range Hash must use the original Range input Task protocol");
+    NetworkClient client(worker.endpoint(),1000);
+    client.submit(worker.incarnation(),request);
+    const auto deadline = std::chrono::steady_clock::now()+std::chrono::seconds(5);
+    for (;;) {
+        const auto status = client.status(worker.incarnation(),request.spec.identity);
+        if (terminal_task_status(status.state)) {
+            check(status.state=="succeeded" && status.result.has_value(),
+                ("dense Range Hash Worker task failed: "+status.detail()).c_str());
+            const auto &outputs = status.result->outputs;
+            check(outputs.size()==3,"dense Range Hash must materialize all three buckets");
+            uint64_t rows = 0;
+            std::set<uint32_t> buckets;
+            for (const auto &output : outputs) {
+                check(output.bytes>0 && output.partition<3 && buckets.insert(output.partition).second,
+                    "dense Range Hash must publish a real file for each distinct bucket");
+                rows += output.rows;
+            }
+            check(rows==1,"dense Range Hash changed the selected Range partition row count");
+            break;
+        }
+        check(std::chrono::steady_clock::now()<deadline,"dense Range Hash Worker task did not finish");
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    const auto close_deadline = std::chrono::steady_clock::now()+std::chrono::seconds(5);
+    while (!client.close_query(worker.incarnation(),request.spec.identity.query_id)) {
+        check(std::chrono::steady_clock::now()<close_deadline,"dense Range Hash query resources did not close");
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    std::cout<<"PASS Worker Range input with dense Hash output\n";
 }
 void run(const Directory &directory) {
     d::DuckDB oracle_database(nullptr);d::Connection oracle(oracle_database);
@@ -1973,8 +2035,9 @@ int main(int argc,char **argv) {
             reused_output_nullability();
             WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
             WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
+            dense_range_hash_output(first);
             ordinary_sort_exchange(directory,{first.endpoint(),second.endpoint()},OrdinarySortCases::MiddleLimit);
-            ordinary_sort_exchange(directory,{first.endpoint(),second.endpoint()},OrdinarySortCases::LocalOnly);
+            ordinary_sort_exchange(directory,{first.endpoint(),second.endpoint()},OrdinarySortCases::Focused);
             prepared_source_exchange(directory,{first.endpoint(),second.endpoint()});
             prepared_round_robin_local_read(directory);
             prepared_single_exchange(directory,{first.endpoint(),second.endpoint()});
@@ -1994,6 +2057,7 @@ int main(int argc,char **argv) {
             detached_range_region_contract();
         } else if(argc==2 && std::string(argv[1])=="--read-lifecycle") {
             fixed_preparation_read_lifecycle(directory);
+            std::cout<<"PASS fixed preparation read lifecycle\n";
             native_disk_cache_reads(directory);
         } else if(argc==2 && std::string(argv[1])=="--copied-limit") {
             copied_limit_execution(directory);

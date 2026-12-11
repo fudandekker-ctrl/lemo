@@ -27,7 +27,7 @@ lemo_label_tests(resource_1
   native_spark_context
   native_shuffle_host
   rdd_info_factory
-  catalyst_query_ingress
+  catalyst_query_ingress catalyst_ordinal_series_ingress
   catalyst_logical_descriptions
   catalyst_grouping_ingress
   catalyst_query_type_coercion
@@ -182,6 +182,7 @@ lemo_label_tests(resource_1
   catalyst_json_schema_pruning
   catalyst_decimal_aggregates
   catalyst_null_propagation
+  catalyst_null_safe_operand_errors
   catalyst_null_down_propagation
   catalyst_foldable_propagation
   catalyst_simplify_casts

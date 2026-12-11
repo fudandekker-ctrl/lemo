@@ -60,6 +60,18 @@ void partition_pruning() {
         "pruning preserves original parent split while numbering selected Tasks densely");
     auto dep=std::dynamic_pointer_cast<r::NarrowDependency<int>>(selected->dependencies()->front());
     check(dep && dep->get_parents(0)==std::vector<int32_t>{2},"pruning dependency maps to the original source index");
+    auto sparse=std::make_shared<r::PartitionPruningRDD<int>>(source,[](int32_t i){return i!=1;});
+    auto nested=std::make_shared<r::PartitionPruningRDD<int>>(sparse,[](int32_t i){return i==1;});
+    const auto sparse_parts=sparse->partitions();
+    const auto nested_parts=nested->partitions();
+    const auto sparse_dep=std::dynamic_pointer_cast<r::NarrowDependency<int>>(sparse->dependencies()->front());
+    const auto nested_dep=std::dynamic_pointer_cast<r::NarrowDependency<int>>(nested->dependencies()->front());
+    const auto nested_split=std::dynamic_pointer_cast<const r::PartitionPruningRDDPartition>(nested_parts->at(0));
+    check(nested_parts->size()==1 && nested_split && nested_split->index()==0 &&
+        nested_split->parent_split()==sparse_parts->at(1) &&
+        nested_dep && nested_dep->get_parents(0)==std::vector<int32_t>{1} &&
+        sparse_dep && sparse_dep->get_parents(1)==std::vector<int32_t>{2},
+        "each sparse pruning dependency maps to its immediate parent partition");
     r::PartitionPruningRDD<int> empty(source,[](int32_t){return false;});
     check(empty.partitions()->empty(),"empty pruning invented a Task");
 }

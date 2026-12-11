@@ -463,8 +463,15 @@ void strategy_contracts() {
     rejects([&] { executor.execute(number(100)); }, "optimizer.maxIterations");
     std::vector<std::pair<PlanChangeLogLevel, std::string>> logs;
     executor.configuration.plan_change_log.sink = [&](auto level, const auto &message) { logs.emplace_back(level, message); };
-    executor.sequence = {{"limit", Executor::fixed_point(2), {decrement()}}};
+    int next_batch_input = -1;
+    auto observe_next = make_change("observe next batch", [&](const Ptr &node) {
+        next_batch_input = value(node);
+        return node;
+    });
+    executor.sequence = {{"limit", Executor::fixed_point(2), {decrement()}},
+        {"next", Executor::once, {observe_next}}};
     check(value(executor.execute(number(100))) == 98, "production max iteration returns last result");
+    check(next_batch_input == 98, "production max iteration passes the last result to the next batch");
     check(std::any_of(logs.begin(), logs.end(), [](const auto &entry) { return entry.first == PlanChangeLogLevel::Warn; }), "iteration warning missing");
     std::vector<std::string> order;
     auto record = [&](std::string name) {

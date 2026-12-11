@@ -320,8 +320,24 @@ void validate_aggregate(const e::PlanningBorrow<const NativeAggregatePlanningRDD
         binding->validate(*sorted,aggregate->parent()->region()->output(),schema);
     }
     require(binding->phase()==c::AggregateMode::Partial || binding->phase()==c::AggregateMode::Final || binding->distinct_key_merge() ||
-        (binding->is_sort_aggregate() && binding->phase()==c::AggregateMode::Complete),
+        binding->phase()==c::AggregateMode::Complete,
         "native Aggregate phase is outside qualified Partial/Final/Complete domain");
+    if (binding->phase()==c::AggregateMode::Complete && !binding->is_sort_aggregate() &&
+            binding->group_input_ordinals().empty()) {
+        auto access = e::CurrentAccess::get();
+        auto input = aggregate->parent();
+        while (const auto narrow = access.cast<const NativeNarrowPlanningRDD>(input)) {
+            const auto region = narrow->region();
+            if (!::lemo::is_native_projection(region) && !access.cast<const e::FilterExec>(region)) break;
+            input = narrow->parent();
+        }
+        const auto shuffle = access.cast<const NativeShuffledPlanningRDD>(input);
+        const auto exchange = shuffle ? shuffle->actual_exchange() : e::PlanningBorrow<const e::exchange::ShuffleExchangeLike>{};
+        require(!exchange || exchange->shuffle_origin() != e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS ||
+            !access.cast<const c::SinglePartition>(shuffle->routing_partitioning()) ||
+            shuffle->parent()->get_num_partitions() <= 1,
+            "native global Complete aggregate would gather input rows into one task");
+    }
     if(binding->phase()==c::AggregateMode::Final) {
         const auto shuffle=aggregate_shuffle_reader(aggregate);
         if(shuffle)validate_shuffle(shuffle);

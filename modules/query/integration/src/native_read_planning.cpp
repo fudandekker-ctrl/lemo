@@ -682,7 +682,7 @@ public:
                 auto sql_rdd=c::NodeFactory<e::SQLPlanningRDD>::make(access,rdd,conf);
                 auto lowered = [&] {
                     StartupTrace timing("master", "spark_read.lower_subquery");
-                    return lower_native_rdd_execution(sql_rdd,identity,session,{},access.dispatcher(),nullptr,{},stage_ids.get());
+                    return lower_native_rdd_execution(sql_rdd,identity,session,{},access.dispatcher(),nullptr,{},stage_ids.get(),nullptr,&request);
                 }();
                 lowered.query.subquery_preparation=NativeSubqueryPreparationBuilder::capture(lowered,subquery,rdd);
                 if (adaptive) {
@@ -726,7 +726,7 @@ public:
             NativeJobCaptures captures;
             auto lowered = [&] {
                 StartupTrace timing("master", "spark_read.lower_range_preparation");
-                return lower_native_rdd_execution(sql_rdd,identity,session,{},access.dispatcher(),&captures,{},stage_ids.get(),range_reuse);
+                return lower_native_rdd_execution(sql_rdd,identity,session,{},access.dispatcher(),&captures,{},stage_ids.get(),range_reuse,&request);
             }();
             const bool general=!legacy || lowered.query.stages.size()!=1 || !lowered.query.stages.front().native_variants.empty();
             auto compile=parent->services()->open_compile_session();require_range(bool(compile),"Range sample key compile session unavailable");
@@ -1368,7 +1368,7 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                     StartupTrace timing("master", "spark_read.lower_execution");
                     range_reuse.finish_preparation();
                     return lower_native_rdd_execution(rdd,identity,session,storage_output_schema,access.dispatcher(),
-                        nullptr,{},jobs?stage_ids.get():nullptr,range_reuse.empty()?nullptr:reuse);
+                        nullptr,{},jobs?stage_ids.get():nullptr,range_reuse.empty()?nullptr:reuse,&request);
                 }();
                 if (state->controller()) {
                     auto native=std::make_shared<NativeJobCompilation>(*result.query.native_job);

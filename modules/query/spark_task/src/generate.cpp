@@ -3,6 +3,7 @@
 // length, list_extract, struct extraction and map_entries kernels; no row evaluator or new fragment capability.
 #include "lemo/spark_task/generate.hpp"
 #include "lemo/catalyst/expressions/generators.hpp"
+#include "lemo/catalyst/expressions/native_integer_series.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/catalog/catalog.hpp>
@@ -31,10 +32,16 @@ void validate_native_collection_generate(const execution::GenerateExec &node) {
     const auto explode = access.cast<const c::ExplodeBase>(node.generator());
     const auto inline_generator = access.cast<const c::Inline>(node.generator());
     const auto stack = access.cast<const c::Stack>(node.generator());
-    require((stack || inline_generator || access.cast<const c::Explode>(node.generator()) ||
+    const auto series = access.cast<const c::NativeIntegerSeriesGenerator>(node.generator());
+    require((series || stack || inline_generator || access.cast<const c::Explode>(node.generator()) ||
         access.cast<const c::PosExplode>(node.generator())) && node.generator()->resolved() &&
         node.generator()->deterministic(), "native Generate requires resolved deterministic Explode/PosExplode/Inline/Stack");
-    if (stack) {
+    if (series) {
+        require(!node.outer() && ((series->project_set() && !series->ordinality()) ||
+            (series->lateral_ordinal() && series->ordinality() && !node.required_child_output().empty()) ||
+            (series->fixed_zero_step() && node.required_child_output().empty())),
+            "native fixed series Generate requires non-NULL constant controls and zero step");
+    } else if (stack) {
         require(stack->binding_matches_input() && stack->num_rows() > 0,
             "native Stack requires its actual positive foldable Int row-count binding");
     } else {
@@ -69,6 +76,71 @@ void validate_native_collection_generate(const execution::GenerateExec &node) {
 }
 
 namespace {
+d::unique_ptr<d::LogicalOperator> compile_integer_series(d::Connection &connection, const execution::GenerateExec &node,
+        const c::NativeIntegerSeriesGenerator &series, d::unique_ptr<d::LogicalOperator> input,
+        d::TableIndex parameter_index, d::TableIndex series_index, d::TableIndex output_index) {
+    d::vector<d::unique_ptr<d::Expression>> controls;
+    const c::AttributeSeq slots(node.child()->output());
+    CatalystExpressionCompiler compiler(connection,slots);
+    const auto input_bindings = input->GetColumnBindings();
+    for (const auto &argument : series.children()) {
+        auto control = compiler.compile(argument);
+        d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(control, [&](auto &reference, auto &expression) {
+            require(reference.Index() < input_bindings.size(), "integer series control exceeds child layout");
+            expression = d::make_uniq<d::BoundColumnRefExpression>(reference.GetReturnType(),input_bindings[reference.Index()]);
+        });
+        controls.push_back(std::move(control));
+    }
+    const auto carried = node.required_child_output();
+    for (const auto &attribute : carried) {
+        const auto slot = size_t(slots.index_of(attribute->expr_id()));
+        controls.push_back(d::make_uniq<d::BoundColumnRefExpression>(attribute->data_type(),input_bindings.at(slot)));
+    }
+    // The stream's ordinality belongs to the input seed. Carry a private
+    // seed column through the in-out call and discard it at the output.
+    if (series.ordinality() && carried.empty()) controls.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(1)));
+    auto seed = d::make_uniq<d::LogicalProjection>(parameter_index,std::move(controls));
+    seed->children.push_back(std::move(input));
+    seed->ResolveOperatorTypes();
+    d::unique_ptr<d::LogicalGet> get;
+    connection.context->RunFunctionInTransaction([&] {
+        auto &entry = d::Catalog::GetEntry<d::TableFunctionCatalogEntry>(*connection.context,
+            d::QualifiedName("system","main","generate_series"));
+        auto function = entry.functions.GetFunctionByArguments(*connection.context,d::vector<d::LogicalType>(3,d::LogicalType::BIGINT));
+        require(function->in_out_function && function->init_local && function->init_global,
+            "native fixed series requires its streaming integer kernel");
+        d::vector<d::LogicalType> types{d::LogicalType::BIGINT};
+        d::vector<d::Identifier> names{d::Identifier("value")};
+        if (series.ordinality()) {
+            types.push_back(d::LogicalType::BIGINT);
+            names.emplace_back("ordinality");
+        }
+        get = d::make_uniq<d::LogicalGet>(series_index,d::BoundTableFunction(function),nullptr,std::move(types),std::move(names));
+    });
+    get->AddColumnId(0);
+    get->input_table_types = d::vector<d::LogicalType>(3,d::LogicalType::BIGINT);
+    if (series.ordinality()) {
+        get->AddColumnId(1);
+        get->ordinality_idx = 1;
+        if (carried.empty()) get->projected_input.push_back(3);
+    }
+    for (size_t i = 0; i < carried.size(); ++i) get->projected_input.push_back(3+i);
+    get->children.push_back(std::move(seed));
+    get->ResolveOperatorTypes();
+    if (!series.ordinality() && carried.empty()) return get;
+    const auto bindings = get->GetColumnBindings();
+    d::vector<d::unique_ptr<d::Expression>> output;
+    for (size_t i = 0; i < carried.size(); ++i)
+        output.push_back(d::make_uniq<d::BoundColumnRefExpression>(carried[i]->data_type(),bindings[i+(series.ordinality()?2:1)]));
+    output.push_back(d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT,bindings[0]));
+    if (series.ordinality())
+        output.push_back(d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT,bindings[1]));
+    auto projection = d::make_uniq<d::LogicalProjection>(output_index,std::move(output));
+    projection->children.push_back(std::move(get));
+    projection->ResolveOperatorTypes();
+    return projection;
+}
+
 d::unique_ptr<d::LogicalOperator> compile_native_stack(d::Connection &connection,
         const execution::GenerateExec &node, const c::Stack &stack,
         d::unique_ptr<d::LogicalOperator> input, d::TableIndex capture_index,
@@ -179,6 +251,8 @@ d::unique_ptr<d::LogicalOperator> compile_native_collection_generate(d::Connecti
     for (size_t i = 0; i < attributes.size(); ++i)
         require(input->types[i].EqualsIncludingCollation(attributes[i]->data_type()), "native Generate input native type differs");
     auto access = c::CurrentAccess::get();
+    if (const auto series = access.cast<const c::NativeIntegerSeriesGenerator>(node.generator()))
+        return compile_integer_series(connection,node,*series,std::move(input),parameter_index,series_index,output_index);
     if (const auto stack = access.cast<const c::Stack>(node.generator()))
         return compile_native_stack(connection, node, *stack, std::move(input), capture_index, parameter_index, series_index, output_index);
     const auto explode = access.cast<const c::ExplodeBase>(node.generator());

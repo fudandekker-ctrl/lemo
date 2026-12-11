@@ -520,6 +520,10 @@ void cached_failures() {
     rejects<std::runtime_error>([&] { preparation->executed_plan(); });
     preparation->fail_prepare = false;
     rejects<std::runtime_error>([&] { preparation->executed_plan(); });
+    rejects<std::runtime_error>([&] { preparation->to_rdd(); });
+    check(!preparation->spark_plan()->get_tag_value(stage_tag) &&
+        prepare_session->planning()->strategy()->execution()->calls == 0,
+        "failed preparation does not mutate the cached candidate or start physical execution");
     check(preparation->prepare_calls == 1 && prepare_events->ready == 0 && prepare_session->active == 0,
         "failed preparation cached and never notifies ready");
     auto defaults = make<e::QueryExecution>(make<Session>(), logical());

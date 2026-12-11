@@ -299,6 +299,8 @@ Task 执行是固定输入与计算定义到候选输出的完整 DuckDB 工作�
 
 不同外侧行即使相关键相同，也不能合并 volatile/副作用求值。SINGLE 只有在每个 Task 覆盖该外侧行所有可能匹配时才可局部检查；跨 Task 分散多匹配会漏报。一般 domain 不能直接重跑 DuckDB 全局去关联，也不增加隐藏的跨 Task Apply 引擎。
 
+普通广播 `LeftSingle` 的物理图使用 `ClosedSubquery(Single)`，对应现有分区子查询 Task 编码。外侧输入保留实际分区，右侧完整复制到各读取 Task，DuckDB 检查每个外侧行的多匹配并返回无匹配的 NULL。
+
 首个子查询增量优先已去关联、键域明确的 SINGLE/存在连接；一般 domain、NULL-aware 多列条件和相关排名分别交付。不能为一次覆盖而取消既有求值保护。
 
 ## 8. AQE 与恢复

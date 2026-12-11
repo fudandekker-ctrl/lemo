@@ -167,6 +167,15 @@ void selection_order_and_conditions(){
     check(both->build_side()==c::BuildRight,"dual broadcast chooses smaller side");
     auto product=as<j::CartesianProductExec>(select(automatic,f.join(make<c::Inner>(),lh(c::SHUFFLE_REPLICATE_NL))));
     check(*product->condition()==f.full,"Cartesian fallback retains full ON, including extracted equality");
+    config.join_selection.auto_broadcast_join_threshold=1000;
+    auto threshold=make_selection(config,defaults,support,orderable,handler);
+    check(as<j::BroadcastHashJoinExec>(select(threshold,f.join()))->build_side()==c::BuildRight,
+        "equijoin admits size-only statistics at the inclusive broadcast threshold");
+    config.join_selection.auto_broadcast_join_threshold=999;
+    auto below_threshold=make_selection(config,defaults,support,orderable,handler);
+    auto merge=as<j::SortMergeJoinExec>(select(below_threshold,f.join()));
+    check(merge->condition() && *merge->condition()==f.residual,
+        "falling back below the broadcast threshold preserves the residual ON predicate");
     config.join_selection.auto_broadcast_join_threshold=1;
     auto no_broadcast=make_selection(config,defaults,support,orderable,handler);
     as<j::SortMergeJoinExec>(select(no_broadcast,f.join()));

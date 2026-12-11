@@ -1,4 +1,5 @@
 #include "../../rdd/tests/context_fixture.hpp"
+#include "../../catalyst/tests/planner_conf_fixture.hpp"
 #include "lemo/execution/exchange/exchange.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/execution/exchange/validate_requirements.hpp"
@@ -148,6 +149,14 @@ void identity_and_remapping() {
     check(rewritten && rewritten->num_partitions() == 7 && rewritten->expressions()[0] == aa && rewritten->expressions()[1] == bb && rewritten->expressions()[2] == external, "remap full attributes preserving external identities and partition count");
     auto ordering = reused->output_ordering().at(0);
     check(ordering->child() == aa && ordering->same_order_expressions()[0] == bb && ordering->same_order_expressions()[1] == external && ordering->direction() == order->direction() && ordering->null_ordering() == order->null_ordering(), "ordering rewrites every attribute and preserves direction/null semantics");
+    const auto sibling = make<x::ReusedExchangeExec>(Attributes{bb, aa}, exchange);
+    const auto sibling_order = sibling->output_ordering().at(0);
+    const auto sibling_hash = cast<c::HashPartitioning>(sibling->output_partitioning());
+    check(sibling_order->child() == bb && sibling_order->same_order_expressions()[0] == aa &&
+        sibling_hash && sibling_hash->expressions()[0] == bb && sibling_hash->expressions()[1] == aa,
+        "each consumer derives partitioning and ordering from its own output positions");
+    check(reused->output_ordering().at(0)->child() == aa && exchange->output_ordering().at(0)->child() == a,
+        "one reuse wrapper cannot change a sibling or the producer's attribute mapping");
     auto short_reuse = make<x::ReusedExchangeExec>(Attributes{aa}, exchange);
     auto short_hash = cast<c::HashPartitioning>(short_reuse->output_partitioning());
     check(short_hash->expressions()[0] == aa && short_hash->expressions()[1] == b, "source zip truncates without synthesizing outputs");
@@ -270,4 +279,18 @@ void concurrent_mapping() {
 }
 
 }
-int main() { try { lemo::test::physical::owner_run([]{identity_and_remapping(); shuffle_plan_contracts(); execution_delegation();}); concurrent_mapping(); std::cout << "Exchange and reuse contracts passed\n"; } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; } }
+int main() {
+    try {
+        lemo::test::initialize_planner_conf();
+        lemo::test::physical::owner_run([] {
+            identity_and_remapping();
+            shuffle_plan_contracts();
+            execution_delegation();
+        });
+        concurrent_mapping();
+        std::cout << "Exchange and reuse contracts passed\n";
+    } catch (const std::exception &error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

@@ -104,10 +104,14 @@ void check_spec(const TaskSpec &spec, const NativeTaskFragment *validated = null
             std::all_of(spec.inputs.begin(),spec.inputs.end(),[](const auto &input) { return input.parquet_read_schema.empty(); }),
             "terminal Skew Join requires an isolated Result Task");
     if (protocol == 109) require(!spec.table_output, "Sample Task table writes are not qualified");
-    if (protocol == ordered_mark_join_protocol || protocol == ordered_outer_join_lineage_protocol || protocol == ordered_inner_join_lineage_protocol || protocol == 86 || protocol == 88 || protocol == 90 || protocol == 93 || protocol == 104 || protocol == 105 || protocol == 106)
-        require(!spec.table_output && std::all_of(spec.inputs.begin(),spec.inputs.end(),
+    if (protocol == ordered_mark_join_protocol || protocol == ordered_outer_join_lineage_protocol || protocol == ordered_inner_join_lineage_protocol || protocol == 86 || protocol == 88 || protocol == 90 || protocol == 93 || protocol == 104 || protocol == 105 || protocol == 106) {
+        const bool internal_insert = (protocol == 86 || protocol == ordered_inner_join_lineage_protocol) &&
+            spec.table_output && spec.table_output->destination.empty() && spec.table_output->upload_registry.empty() &&
+            !spec.table_output->partition_source() && !spec.table_output->count_matched_rows;
+        require((!spec.table_output || internal_insert) && std::all_of(spec.inputs.begin(),spec.inputs.end(),
             [](const auto &input) { return input.parquet_read_schema.empty(); }),
             "ordered Join/Expand does not support table or mapped-read wrappers");
+    }
     if (protocol == 83)
         require(!spec.table_output && std::all_of(spec.inputs.begin(),spec.inputs.end(),
             [](const auto &input) { return input.parquet_read_schema.empty(); }),

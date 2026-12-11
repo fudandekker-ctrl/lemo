@@ -528,6 +528,8 @@ public:
         }
         require(recovery_->removed.has_value(), "PG query did not install two changed readers of a live shared Shuffle");
         const auto &lost = *recovery_->removed;
+        auto replacement = lost;
+        ++replacement.attempt_id;
         size_t repairs = 0;
         bool repaired = false, fetched = false;
         std::map<uint32_t, std::set<uint32_t>> completed;
@@ -536,7 +538,7 @@ public:
             if (id.query_id != lost.query_id) continue;
             if (id.stage_id == lost.stage_id && id.attempt_id > 0) {
                 ++repairs;
-                repaired |= id.task_id == lost.task_id && attempt.state == "selected";
+                repaired |= id == replacement && attempt.state == "selected";
             }
             if (!recovery_->branches.count(id.stage_id)) continue;
             fetched |= attempt.state == "fetch_failed";

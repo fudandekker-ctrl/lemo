@@ -1,6 +1,6 @@
+#include "lemo/common/wire_namespace.hpp"
 #pragma once
 #include "../../../../tests/expression_builders.hpp"
-#include "../../../../tests/registered_cluster_fixture.hpp"
 #include "lemo/transport/server.hpp"
 #include "lemo/worker/task_input.hpp"
 #include "lemo/worker/worker.hpp"
@@ -12,7 +12,6 @@
 #include "lemo/worker/server.hpp"
 #include "lemo/worker/client.hpp"
 #include "lemo/transport/client.hpp"
-#include "lemo/master/adaptive_plan_state.hpp"
 #include "lemo/native_planning/query.hpp"
 #include "../../../../tests/native_query_fixture.hpp"
 #include "../../../../tests/native_task_fragment_fixture.hpp"

@@ -42,7 +42,7 @@ public:
     const catalyst::BigInt &num_elements() const { return range()->num_elements(); }
     bool is_empty_range() const { return start() == end() || ((start() < end()) != (step() > 0)); }
     Attributes output() const override { return range()->output(); }
-    catalyst::SortOrder::Ordering output_ordering() const override { return range()->output_ordering(); }
+    catalyst::SortOrder::Ordering output_ordering() const override;
     catalyst::PartitioningPtr output_partitioning() const override;
     RangePartitionBounds partition_bounds(int32_t partition) const;
     std::string node_name() const override { return "Range"; }

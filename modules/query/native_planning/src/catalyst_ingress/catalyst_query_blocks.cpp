@@ -84,7 +84,7 @@ c::LogicalPlan::Ptr Builder::build_block(const NativeQuery &query,uint32_t id) {
     std::map<uint32_t,const BoundRelation *> definitions;
     for (const auto &relation:*relations) require(definitions.emplace(relation.id,&relation).second,"Catalyst ingress duplicate relation ID");
     std::map<uint32_t,c::LogicalPlan::Ptr> inputs;
-    const auto make_input=[&](uint32_t occurrence,const c::LogicalPlan::Attributes &prefix) -> c::LogicalPlan::Ptr {
+    const auto make_input=[&](uint32_t occurrence,const c::LogicalPlan::Attributes &prefix,bool left_lateral_rhs=false) -> c::LogicalPlan::Ptr {
         require(occurrence && occurrence<=block.inputs.size(),"Catalyst ingress join leaf input is missing");
         const auto &input=block.inputs[occurrence-1];
         c::LogicalPlan::Ptr child;
@@ -97,7 +97,7 @@ c::LogicalPlan::Ptr Builder::build_block(const NativeQuery &query,uint32_t id) {
                 NativeQueryProjectSet set{*input.generator,NativeQueryProjectSetPhase::AfterWindow,input.additional_generators};
                 set.generator.ordinality=false; // The raw input owns the one combined public ordinal.
                 child=parallel_integer_series(set,input.lateral?prefix:c::LogicalPlan::Attributes{},true,&input.schema);
-            }else child=input.lateral?lateral_ordinal_series(input,prefix):integer_series(input);
+            }else child=input.lateral?lateral_ordinal_series(input,prefix,left_lateral_rhs):integer_series(input);
         } else if (input.query) {
             require(!input.source && input.query<id,"Catalyst ingress derived input must precede its owner");
             // No name lookup or parent-scope reuse: the child allocates its
@@ -155,7 +155,9 @@ c::LogicalPlan::Ptr Builder::build_block(const NativeQuery &query,uint32_t id) {
             auto left=build_join(join.left,prefix);
             auto right_scope=prefix;const auto left_output=left->output();
             right_scope.insert(right_scope.end(),left_output.begin(),left_output.end());
-            auto right=build_join(join.right,right_scope);
+            const auto &right_node=block.joins.at(join.right-1);
+            auto right=join.kind==NativeJoinKind::Left && right_node.source ?
+                make_input(right_node.source,right_scope,true) : build_join(join.right,right_scope);
             auto visible=left_output;const auto right_output=right->output();
             visible.insert(visible.end(),right_output.begin(),right_output.end());
             std::optional<c::Expression::Ptr> condition;
@@ -235,11 +237,19 @@ c::LogicalPlan::Ptr Builder::project_set(const NativeQueryProjectSet &set,const 
         }
         arguments.push_back(argument);
     }
-    const auto generator=bind_integer_series_generator(connection_,std::move(arguments));
+    const auto generator=bind_integer_series_generator(connection_,std::move(arguments),false,false,true);
     const auto generated=c::NodeFactory<c::AttributeReference>::make(access,"__native_series_value",d::LogicalType::BIGINT,false);
+    auto seed = child;
+    std::vector<int32_t> unrequired;
+    if (access.cast<const c::OneRowRelation>(child) && inline_values_) {
+        consume_entries(3);
+        const auto witness = c::NodeFactory<c::AttributeReference>::make(access,"series_seed",d::LogicalType::BIGINT,false);
+        seed = materialize_constants({witness},{{c::NodeFactory<c::Literal>::make(access,d::Value::BIGINT(1))}});
+        unrequired.push_back(0);
+    }
     consume_entries(3);
-    c::LogicalPlan::Ptr result=c::NodeFactory<c::Generate>::make(access,generator,std::vector<int32_t>{},false,
-        std::optional<std::string>{},c::LogicalPlan::Attributes{generated},child);
+    c::LogicalPlan::Ptr result=c::NodeFactory<c::Generate>::make(access,generator,std::move(unrequired),false,
+        std::optional<std::string>{},c::LogicalPlan::Attributes{generated},seed);
     c::AttributePtr output=generated;
     if(set.generator.type==DataType{TypeKind::Integer}) {
         const auto converted=CatalystExpressionCompiler(connection_,c::AttributeSeq(result->output())).bind_cast(

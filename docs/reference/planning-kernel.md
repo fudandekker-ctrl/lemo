@@ -504,7 +504,7 @@ PG 17.4 `nodeValuesscan.c::ValuesNext` 按行处理表达式，允许含子查�
 
 只有正向真实最后值为 INT64_MAX、或负向为 INT64_MIN 时，排他上界不可表示：先构造不含该最后值的原 Range，再用**同一受控原生常量集合**形成一行真实终点，交原 Union 窄依赖按分支顺序拼接。只有一个终点时直接返回该 LocalRelation。没有先物化完整 series，不引入新 Generator 执行器、Shuffle、Task/fragment 版本或状态账本；实际执行及分片交接由原 Range/LocalTable/Union/Region 编译器消费。常量集合 helper 与 VALUES 共用原生类型/NULL/行袋检查；端点不经 VALUES 的描述地址模板缓存，避免把短命临时描述当成可复用 input 身份。原 Union direct.compute 的限制保留，实际 Job/Worker 消费和资格见 [Union owner](rdd-core.md#native-union-rdd)。
 
-**保留资格与待办。** 冻结 FROM 序列的 ordinality 已由[后继标准组合](#bound-integer-range-ordinality)接入 LP；ProjectSet/关联行展开、动态 ordinality 以及现有 scalar adapter 外的参数族仍明确拒绝，后续沿真实 Generator 宿主和语义策略扩展。已知无 NULL 的零步长不提前冒充 PG/Spark 的某个错误：原 shared cardinality 返回未知，入口报缺少 demand-driven native Generator error provider 的资格错误；即使外层 LIMIT 0 可使原生执行不需求值，目前也不声称该组合已承接。不能用提前抛 step 错误、空序列或假 Range 代替按需错误。旧 native generator/ordinality 的产品能力未改，源路径的这一资格缺口仍保留；类型/函数/完整语义覆盖不阻塞当前 Range 域接线，不据此关闭通用 GenerateExec。
+**保留资格与待办。** 冻结 FROM 序列的 ordinality 已由[后继标准组合](#bound-integer-range-ordinality)接入 LP；ProjectSet/关联行展开、动态 ordinality 以及现有 scalar adapter 外的参数族仍明确拒绝，后续沿真实 Generator 宿主和语义策略扩展。固定非 NULL 的零步长由单行种子和标准 Generate/GenerateExec 交给现有 Worker 流式整数序列内核。PG 17.4 的 ExecLimit 在空窗口时不读取子计划，generate_series_step_int4/int8 在首次调用检查步长。Lemo 保留这一需求边界，由 DuckDB 执行实际检查。严格 NULL 优先，普通非零步长沿现有 Range 路径。此接线限于固定 FROM 输入。
 
 实际实读固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 basicLogicalOperators.scala::Range:965–1037（非零 step、BigInt numElements、fresh output identity），以及当前 RangeExec/RangePlanningRDD、LocalRelation 集合和 Union RDD/EP 消费。PG 固定 17.4 的 int8.c:1383–1452（正/负方向、包含 finish、下一值溢出后返回最后值并结束）和 execSRF.c:188–196,604–618（strict NULL 不调用函数）；本地固定 DuckDB 2.0.0 table/range.cpp 的 NULL/零步长/inclusive 参数与原生执行入口，以及已有旧 streaming_series/shared cardinality 接线也已核读。测试源码只读 native_query_test.cpp 的正负/NULL/零/INT64_MIN/完整域越界断言，未运行；未核读全部 PG/Spark/DuckDB generator suites。
 
@@ -516,7 +516,7 @@ PG 17.4 `nodeValuesscan.c::ValuesNext` 按行处理表达式，允许含子查�
 `Builder::integer_series` 现在承接已有 NativeQueryGenerator.ordinality 描述及两列 schema，
 第一列仍是 INTEGER/BIGINT，第二列必须为非 NULL BIGINT。沿原受控连接、空输入作用域、
 foldable/consistent 参数资格和完整 signed 行索引上界；不新增描述、原生 Generator 或 PP。
-严格 NULL/错误方向产生两列空 LocalRelation，已知非 NULL 的零步长仍按原资格明确拒绝。
+严格 NULL/错误方向产生两列空 LocalRelation，固定非 NULL 的零步长沿上述 Generate 路径保留两列类型。
 
 非空源用标准 `Range(1, N+1, 1)` 的真实字段作全局 1-based ordinal，随后标准 Project
 通过已绑定 DuckDB Subtract/Multiply/Add 计算 `start + (ordinal-1)*step` 并 Cast 回原类型。
@@ -1369,7 +1369,9 @@ provider。复用现有 SDK yyjson 私有 include，没有新增运行依赖；�
 源码接线另见 LP-BOUND-82，父目标不关闭。
 
 <a id="bound-projectset-generate"></a>
-### 单整数 ProjectSet 到标准 Generate（LP-BOUND-93，LP 已接，运行未验）
+### 单整数 ProjectSet 到标准 Generate（LP-BOUND-93）
+
+单个无序号整数序列已接现有 GenerateExec 和流式整数 Worker 路径，按真实输入行计算控制参数并携带所需输入列。PG 聚焦断言验证空结果、LIMIT 0、NULL、零步长错误和基本展开。全局 ORDER BY 经现有通用 Range 采样与分桶，限定已准备绑定的同一 ProjectSet 父 RDD 及其确定性的 Project/Filter 链。PG 专项断言覆盖升序、降序重复行与空输入。实际 RDD 恰有一个分区且保有 SinglePartition 时，复用原 Sort 绑定执行全局排序，覆盖全局聚合的正常输入和空输入。Window 后的单整数 ProjectSet 通过现有 Generate 区域消费实际 Window 输出，PG 断言验证原始行序号随展开行透传并正确排序。
 
 沿现有 v22+ ProjectSet 描述接 LP-BOUND-92 的内部整数 provider，不新增 wire、
 SDK 或 PP。PG adapter 已导出的 BeforeGroup/BeforeWindow/AfterWindow/AfterOrder
@@ -1389,7 +1391,7 @@ AfterOrder 先把 ORDER/DISTINCT ON 键作为真实 Project 字段物化，完�
 并行 target、函数 lateral、非 ordinal ROWS FROM 的后继分别见 LP-BOUND-100、
 98/99、101；未知类型仍拒绝。NULL/零步长/极值不在 adapter 求值或估行数；保留原生按输入行表函数
 语义的表达式描述，不以 scalar LIST 或常量笛卡尔积代替。Analyzer/Before 复用
-LP-BOUND-92 准入，After 对残留 Generate 明确拒绝，未实现的 PP 不因此开放。
+LP-BOUND-92 准入，After 接受单个无序号 ProjectSet 的整数 provider。
 
 依据固定 Spark 4.0.1 Generate/Generator 的孩子、输出、复制和输入依赖合同，
 PG REL_17_4 native target SRF 阶段及 tsrf.sql 的 GROUP/HAVING/Window/ORDER/
@@ -1398,7 +1400,7 @@ DISTINCT ON/切片案例；DuckDB 2.0.0 table/range.cpp 的三 BIGINT in-out pro
 新增 project_set_lp_ingress 断言源码覆盖四阶段、INTEGER/BIGINT、重复字段、分组
 NULL 性、NULL/零步长不提前求值、隐藏排序键、标量子查询键复用、DISTINCT ON/
 WITH TIES/切片位置及ordinality/非法作用域拒绝。独立原生 SQL 仅作阶段
-行域参考，不能证明构造的 LP 可执行。按用户要求未编译、未运行任何测试或 SQL。
+行域参考，不能证明构造的 LP 可执行。原 LP 接线交付时未编译或运行测试。
 
 <a id="bound-projectset-row-arguments-proposal"></a>
 <a id="bound-projectset-row-arguments"></a>
@@ -1460,14 +1462,13 @@ TableFunction 对象、bind data、回调、执行器、迭代状态或生成数
 TableFunction::operator== 覆盖签名/回调/标志，再单独核其未纳入 == 的 parallelism。
 只查元数据，不调用 RangeFunctionBind/cardinality、不造 scalar LIST、不提前求值
 或算行数；零步长、NULL 与极值原样保留。实际 in-out 内核的逐输入行、NULL 优先、
-零步长和 inclusive/溢出边界仍归 DuckDB；本项未实现其执行交接。裸测试 engine
+零步长和 inclusive/溢出边界仍归 DuckDB。固定 FROM 零步长沿现有 GenerateExec 交给该内核。裸测试 engine
 在新建、未发布时显式捕获固定身份，生产仍沿原 engine owner，不新建状态权威。
 
 分析和 Optimizer Before 接受仅这个内部 provider 的标准 Generate：校验 inner/
 单列/非 NULL BIGINT、独立生成字段 ID、真实 child 输出作用域；允许标准 qualifier
 及 passthrough 列裁剪，保 generator 对已裁剪输入列的真实依赖。两 read 检查真实
-参数表达式，已有 ReplicateRows 分支不放宽。Optimizer After 对遗留该 Generate
-明确报 unlowered，不新增 PP/Task 或通用函数执行豁免。
+参数表达式，已有 ReplicateRows 分支不放宽。Optimizer After 仅准入固定 FROM 零步长及其单行种子。其他遗留该 Generate 仍明确报 unlowered。
 
 核读固定 Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e 的
 Generator/Generate 与 GeneratorExpressionSuite；PG REL_17_4 的 nodeProjectSet.c/
@@ -2524,7 +2525,7 @@ INNER/CROSS/LEFT 沿原节点构造，LEFT 空 RHS 的 NULL 扩展归标准 Late
 
 <a id="bound-lateral-ordinality-proposal"></a>
 <a id="bound-lateral-ordinality"></a>
-#### Generate/LateralJoin：函数 WITH ORDINALITY（LP-BOUND-99，运行未验）
+#### Generate/LateralJoin：函数 WITH ORDINALITY（LP-BOUND-99）
 
 v29/composition 21 开放已有 IntegerSeries input 的 lateral+ordinality 组合，
 复用 generator/ordinality/lateral/schema 字段，不追加字段。PG 保真实
@@ -2543,10 +2544,7 @@ Generator 参数；RHS 使用标准 Generate + LateralJoin。内部 provider 的
 生成字段为两个独立非 NULL BIGINT，INTEGER value 用真实 Cast 返回原类型；LEFT
 由标准 LateralJoin 将两列置可空。编号属于函数输出，外层 Filter 保在其外侧。
 
-原生 TABLE 桥的新输入仅供元信息分析：带真实 projected seed 行域并隐藏该字段，
-不对行参数求独立常量。可执行 native AST 明确拒绝此路径；标准 LP 的 After 门禁
-继续拒绝未降低的 Generate/LateralJoin，不扩 PP 或执行阶段。seed 可能被优化裁剪，
-不能作为逐输入编号执行已经获资格的证明。
+原生 TABLE 桥仍用于元信息分析。标准 Catalyst 去相关将单整数序列参数改绑到实际域输入，GenerateExec 将域列随流式序列携带，DuckDB 据此逐输入重置序号。现有 Broadcast 完整构建端发布生成结果，标准 LEFT Join 负责 ON 条件和无匹配补 NULL。PG 断言覆盖相同参数的不同左行、降序原始序号及 NULL 参数。
 
 源码依据：Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`
 `basicLogicalOperators.scala::Generate/LateralJoin` 的多列元素与 LEFT NULL 扩展；
@@ -4254,8 +4252,8 @@ rescan 重新初始化。已核读同版 limit.sql 的 NULL 表达式与 WITH TI
 | LP-BOUND-07 | 未实现目标+证据缺口；表达式/类型 | 有限 scalar 合同 49 名；IN/not_in 列表的纯 total 候选见 LP-BOUND-62。按 Builder 显式分支核对，REPEAT 文本见 LP-BOUND-63，STRPOS 见 LP-BOUND-64，REPLACE 见 LP-BOUND-65，BTRIM 见 LP-BOUND-66，LTRIM 见 LP-BOUND-67，RTRIM 见 LP-BOUND-68，LPAD 见 LP-BOUND-69，RPAD 见 LP-BOUND-70，LEFT 见 LP-BOUND-71，RIGHT 见 LP-BOUND-72，REVERSE 文本见 LP-BOUND-73，CONCAT_WS 标量见 LP-BOUND-74；DATE EXTRACT 见 LP-BOUND-76、TIMESTAMP/TIME 见 LP-BOUND-80，原生 LP 的 INTERVAL 绑定见 LP-BOUND-91（PG 未接）；数值 TRUNC 见 LP-BOUND-77，MOD 见 LP-BOUND-78；49 名均有受限 Builder 分支，仍有各项显式拒绝域和完整类型/组合缺口（时区/interval 等其余时间输入域仍未接）；其余有分支不等于全类型/组合或执行已验，PG 节点/类型全集仍未逐项登记 | 逐名核实际 provider/类型/求值语义再接线；IN 风险候选明确拒绝，不能用通用函数名掩盖语义差异 |
 | LP-BOUND-08 | 待界定覆盖；前端安全合同 | rowMarks/RLS/security qualifiers/barrier 被明确拒绝 | 区分带锁查询的范围与纯关系安全过滤/隔离；不能删除安全字段或把它误归 PP 缺口 |
 | LP-BOUND-09 | 未实现目标+证据缺口；特殊帧及剩余扩展 | 值窗口已按 LP-BOUND-19/20 收敛；特殊 BoundWindowFrame/CalendarOffset 与整数序列 provider 草稿仍未完成标准组合/最小性核对，导航安全常量控制见 LP-BOUND-108，一般帧偏移初始化仍未承接；固定 GROUPS 标准组合见 LP-BOUND-55，原生 total 常量 ROWS/GROUPS 控制见 LP-BOUND-89、数值 RANGE 控制见 LP-BOUND-90，固定日历叶子见 LP-BOUND-61；固定 additive 日历树见 LP-BOUND-109，其余日历树仍未承接；现已准入帧的 EXCLUDE 后继见 LP-BOUND-106 | 保留初始化求值/错误、剩余 GROUPS/日历等真实差异，先核标准组合与最小字段，再独立接线；不把未发布草稿视为完成 |
-| LP-BOUND-92 | 内部准备已接；标准 Generate 的整数 provider，运行未验 | 三个 traced BIGINT 孩子、固定原生 in-out 身份、分析/Before 准入与 After 拒绝；不扩公共描述/PP | traits/schema/身份/作用域/NULL与零步长/极值/换子/错误拒绝断言源码已补，未运行；ProjectSet 接线见 LP-BOUND-93，执行仍未接 |
-| LP-BOUND-93 | 已接线；单整数 ProjectSet，运行未验 | 四阶段标准 Generate、真实 INTEGER Cast、marker/分组 NULL 性与 AfterOrder 物化键；不扩协议/PP | 四阶段/排序/窗口/分组/切片/拒绝断言源码已补，未运行；行参数后续见 LP-BOUND-97；单整数函数后继见 LP-BOUND-98；多 SRF/其它函数与执行仍未接 |
+| LP-BOUND-92 | 固定 FROM 零步长已接线；标准 Generate 的整数 provider | 三个 traced BIGINT 控制、固定原生 in-out 身份；仅固定 FROM 零步长及单行种子获 After 准入，通过既有 GenerateExec/Task 交接 | PG 聚焦断言覆盖 LIMIT 0、WHERE false、NULL 优先和实际读取报错（含序号）；ProjectSet 见 LP-BOUND-93 |
+| LP-BOUND-93 | 已接线；单整数 ProjectSet，PG 聚焦场景已验证 | 四阶段标准 Generate、真实 INTEGER Cast、marker/分组 NULL 性与 AfterOrder 物化键；不扩协议/PP | 四阶段/排序/窗口/分组/切片/拒绝断言源码已补，完整四阶段矩阵未运行；行参数后续见 LP-BOUND-97；单整数函数后继见 LP-BOUND-98；多 SRF、其它函数及完整四阶段运行矩阵仍有独立验证边界 |
 | LP-BOUND-94 | 已接线；v25 一般 LIMIT/OFFSET，运行未验 | owned 表达式/ABI/codec/签名、原生 count profile、标准节点和未知统计；不扩 PP | NULL/算术/独立子查询/身份/作用域/旧版/拒绝断言源码已补，未运行；动态 WITH TIES 与执行未接 |
 | LP-BOUND-109 | 源码已接；固定 additive 日历 RANGE，运行未验 | 逐层按固定原生分量内核证明不溢出，复用标准算术/真实 INTERVAL Literal，保最终方向和 NULL，无新 wire/PP | 加减取负/嵌套/各分量边界/空域/DATE与TIMESTAMP/双端/DESC/PG 描述断言源码已补，未运行；其它树与执行仍留父问题 |
 | LP-BOUND-108 | 源码已接；Lead/Lag 的安全常量 ROWS/GROUPS 帧控制，运行未验 | 复用非负非 NULL/原生 total 常量证明，保 offset-only required frame，无新协议/阶段/PP | 双函数/单位/空域/载体/极值/错误资格和 PG 描述断言源码已补，未运行；一般初始化与执行仍归 LP-BOUND-09/10 |

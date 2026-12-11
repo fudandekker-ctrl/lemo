@@ -1,3 +1,4 @@
+#include "lemo/catalyst/expressions/native_integer_series.hpp"
 #include "lemo/execution/datasources/v2/merge_rows_exec.hpp"
 #include "lemo/execution/sample_exec.hpp"
 #include "lemo/execution/generate_exec.hpp"
@@ -913,6 +914,14 @@ void qualify_broadcast_parent(NativeBatchPlanningRDD::Ptr parent,bool complete_b
         if(access.cast<const e::joins::FullOuterStageExec>(narrow->region())) break;
         require(narrow->native_core()->get_storage_level()->equals(*storage::StorageLevel::none()) &&
             !narrow->native_core()->is_checkpointed_and_materialized(),"native broadcast input does not support cached/checkpointed lineage");
+        if (const auto generate = access.cast<const e::GenerateExec>(narrow->region())) {
+            const auto series = access.cast<const c::NativeIntegerSeriesGenerator>(generate->generator());
+            require(complete_build && series && series->lateral_ordinal(),
+                "native broadcast Generate requires its decorrelated ordinal build");
+            narrow->validate();
+            leaf = narrow->parent();
+            continue;
+        }
         const auto sort=access.cast<const e::SortExec>(narrow->region());
         const auto limit=access.cast<const e::BaseLimitExec>(narrow->region());
         if(sort || limit) {

@@ -64,7 +64,8 @@ std::optional<Expression::Ptr> NullPropagation::propagate(const Expr &expression
     if (const auto *check = dynamic_cast<const IsNull *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) if (!check->child()->nullable() && check->child()->deterministic() && !check->child()->throwable()) return Literal::false_literal();
     if (const auto *check = dynamic_cast<const IsNotNull *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) if (!check->child()->nullable() && check->child()->deterministic() && !check->child()->throwable()) return Literal::true_literal();
     if (const auto *equal = dynamic_cast<const EqualNullSafe *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
-        if (equal->binding_matches_input()) {
+        // A native null check may skip evaluation that the comparison requires.
+        if (equal->binding_matches_input() && !equal->throwable()) {
             if (null_literal(equal->left())) return [&] { auto access = CurrentAccess::get(); return NodeFactory<IsNull>::make(access, equal->right()); }();
             if (null_literal(equal->right())) return [&] { auto access = CurrentAccess::get(); return NodeFactory<IsNull>::make(access, equal->left()); }();
         }

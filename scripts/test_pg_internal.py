@@ -119,7 +119,7 @@ def main():
         with sqlite3.connect(root / 'catalog.sqlite') as db:
             return db.execute("SELECT revision FROM tables WHERE name='orders'").fetchone()[0]
 
-    def oracle():
+    def snapshot_files():
         with sqlite3.connect(root / 'catalog.sqlite') as db:
             path = db.execute("SELECT metadata_uri FROM snapshots WHERE name='orders' ORDER BY revision DESC LIMIT 1").fetchone()[0]
         def data_files(metadata_path):
@@ -148,8 +148,11 @@ def main():
                     assert len(items) == int(file_count); files += items; offset += 7
             assert offset == len(words) and len(files) == len(set(files))
             return files
+        return data_files(path)
+
+    def oracle():
         rows = []
-        for file in data_files(path):
+        for file in snapshot_files():
             rows += pq.read_table(file).to_pylist()
         return Counter((row['user_id'], row['amount']) for row in rows)
 
@@ -246,7 +249,7 @@ def main():
                                         reference.execute(grouped_join).fetchall())
             actual_join = Counter(map(tuple, query(grouped_join)))
             assert actual_join == expected_join, (grouped_join, actual_join, expected_join)
-            if a.native_planning:
+            def check_native_read_types():
                 sum_sql = 'SELECT SUM(amount)+1 FROM business.input'
                 rows, errors, description, _ = client.query(sum_sql)
                 assert not errors and rows == [['41']], (sum_sql, rows, errors)
@@ -258,6 +261,9 @@ def main():
                     ('SELECT SUM(amount) FROM business.input WHERE false', [[None]]),
                     ('SELECT SUM(amount) FROM business.input WHERE user_id=2', [[None]]),
                     ('SELECT s+1 FROM (SELECT SUM(amount) AS s FROM business.input) q', [['41']]),
+                    ('SELECT s FROM (SELECT SUM(amount) AS s FROM business.input) q', [['40']]),
+                    ('SELECT s+1 FROM (SELECT s FROM (SELECT SUM(amount) AS s FROM business.input) q) q2', [['41']]),
+                    ('SELECT s+1 FROM (SELECT SUM(amount) AS s FROM business.input WHERE false) q', [[None]]),
                     ('SELECT (SELECT SUM(amount) FROM business.input)', [['40']]),
                     ('SELECT SUM(amount) OVER()+1 FROM business.input', [['41'], ['41'], ['41']]),
                 ]:
@@ -325,6 +331,21 @@ def main():
             assert oracle() == expected
             query('EXECUTE filtered(100)')
             assert client.tags == ['INSERT 0 0'] and oracle() == expected
+            # LIMIT 0 can lower to an empty RDD with no input partitions.
+            before_empty = head()
+            before_files = set(snapshot_files())
+            rows, errors, _, _ = client.query(insert + ' LIMIT 0')
+            empty_registry()
+            assert oracle() == expected
+            if errors:
+                assert head() == before_empty, (before_empty, head(), errors)
+            assert not errors and not rows and client.tags == ['INSERT 0 0'], (rows, errors, client.tags)
+            assert head() == before_empty + 1, (before_empty, head())
+            after_files = set(snapshot_files())
+            new_files = after_files - before_files
+            assert before_files <= after_files and len(new_files) == 1, (before_files, after_files)
+            assert pq.ParquetFile(next(iter(new_files))).metadata.num_rows == 0, new_files
+            print('PASS native internal INSERT LIMIT 0, empty result and catalog commit', flush=True)
             # Submit has no replayable client query ID. Lose its response only
             # after durable publication, then verify the unknown outcome by operation.
             before = head()
@@ -360,9 +381,35 @@ def main():
             assert native_proxy.dropped and head() == before + 1
             expected += source_bag
             assert oracle() == expected
-            query('INSERT INTO business.orders SELECT l.user_id,r.amount FROM business.input l INNER JOIN business.other r ON l.user_id=r.user_id')
+            joined_input = ('SELECT l.user_id,r.amount FROM business.input l '
+                            'INNER JOIN business.other r ON l.user_id=r.user_id')
+            assert Counter(map(tuple, query(joined_input))) == Counter([('1', '10'), ('2', None)])
+            print('PASS native internal INSERT JOIN source as standalone SELECT', flush=True)
+            before = head()
+            joined_rows, joined_errors, _, _ = client.query('INSERT INTO business.orders ' + joined_input)
+            if joined_errors:
+                empty_registry()
+                assert head() == before and oracle() == expected, joined_errors
+            assert not joined_errors and not joined_rows, (joined_rows, joined_errors)
             assert client.tags == ['INSERT 0 2']
             expected += Counter([(1, 10), (2, None)])
+            assert head() == before + 1 and oracle() == expected
+            print('PASS native internal INSERT JOIN commits two rows and one table version', flush=True)
+            before = head()
+            failing_join = joined_input.replace('r.amount', 'r.amount+9223372036854775807::bigint', 1)
+            rows, errors, _, _ = client.query('INSERT INTO business.orders ' + failing_join)
+            assert not rows and len(errors) == 1 and 'overflow' in errors[0]['M'].lower(), (rows, errors)
+            empty_registry()
+            assert head() == before and oracle() == expected
+            print('PASS native internal INSERT JOIN failure leaves the table unchanged', flush=True)
+            before = head()
+            rows, errors, _, _ = client.query(
+                'INSERT INTO business.orders SELECT user_id, '
+                'CASE WHEN user_id=1 THEN amount+9223372036854775807::bigint ELSE amount END '
+                'FROM business.input')
+            assert not rows and len(errors) == 1 and 'overflow' in errors[0]['M'].lower(), (rows, errors)
+            empty_registry()
+            assert head() == before and oracle() == expected
             self_input = Counter({pair: count for pair, count in expected.items() if pair[0] == 1})
             query('INSERT INTO business.orders SELECT user_id,amount FROM business.orders WHERE user_id=1')
             assert client.tags == ['INSERT 0 ' + str(sum(self_input.values()))]
@@ -572,6 +619,8 @@ def main():
             stats = query('SELECT pg_catalog.lemo_execution_stats()')[0][0]
             assert 'executor_entries=0' in stats and 'custom_scan_plans=0' in stats, stats
             assert not master_proxy.errors, master_proxy.errors
+            if a.native_planning:
+                check_native_read_types()
             print('PASS resident native reads/INSERT, command counts, parameters, ACL, replay, cancellation and unknown confirmation')
     finally:
         body_ok = sys.exc_info()[0] is None

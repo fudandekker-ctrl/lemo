@@ -346,10 +346,12 @@ void subquery_expression_error_qualification(Fixture &f) {
             const auto query = planning_node<c::ListQuery>(plan, c::Expression::Children{}, c::ExprId::new_expr_id(), 1);
             const Expr membership = f.compiler.bind_in_subquery(
                 planning_node<c::InSubquery>(c::Expression::Children{null()}, query));
-            const auto result = value(rule->apply(project(membership, f.leaf)));
+            const auto input = project(membership, f.leaf);
+            const auto optimized = rule->apply(input);
+            const auto result = value(optimized);
             if (legacy) {
-                check(planning_cast<const c::Literal>(result) && result->data_type() == d::LogicalType::BOOLEAN &&
-                    f.compiler.evaluate_constant(result).IsNull(), "safe nested legacy subquery still folds to typed NULL");
+                check(optimized == input && rule->apply(optimized) == optimized,
+                    "legacy NULL folding retains non-leaf subqueries even if their expressions are safe");
             } else {
                 const auto conditional = planning_cast<const c::If>(result);
                 const auto predicate = conditional ? planning_cast<const c::Exists>(conditional->predicate()) : nullptr;
@@ -361,8 +363,8 @@ void subquery_expression_error_qualification(Fixture &f) {
         }
     }
 }
-// Spark In skips the list for a NULL probe; native DuckDB IN executes it.
-// Only deterministic, nonthrowing native membership may be eliminated.
+// In lowering keeps fallible candidates lazy for a NULL probe. The rule's
+// independent eligibility gate still retains the original membership shape.
 void null_probe_qualification(Fixture &f) {
     const auto conversion_error = [&](auto action) {
         bool observed = false;
@@ -373,12 +375,14 @@ void null_probe_qualification(Fixture &f) {
                 "NULL probe must retain the actual native bad-string conversion");
             observed = true;
         }
-        check(observed, "NULL probe must not erase the native list error");
+        check(observed, "a non-NULL probe must evaluate the reachable candidate");
     };
     const auto bad = f.compiler.bind_cast(planning_node<c::Cast>(literal(d::Value("bad")), d::LogicalType::INTEGER));
     for (bool legacy : {false, true}) {
         c::NullPropagation::Options options; options.legacy_null_in_empty_behavior = legacy;
         const auto membership = f.compiler.bind_in(planning_node<c::In>(null(), c::Expression::Children{bad}, legacy));
+        const auto reachable = f.compiler.bind_in(planning_node<c::In>(number(1), c::Expression::Children{bad}, legacy));
+        conversion_error([&] { (void)f.compiler.evaluate_constant(reachable); });
         check(membership->deterministic() && membership->throwable(), "determinism alone does not qualify native IN elimination");
         for (bool negated : {false, true}) {
             const Expr expression = negated ? Expr(planning_node<c::Not>(membership)) : Expr(membership);
@@ -386,8 +390,10 @@ void null_probe_qualification(Fixture &f) {
             const auto unchanged = f.rule(options)->apply(input);
             check(unchanged == input && f.rule(options)->apply(unchanged) == unchanged,
                 "unsafe NULL-probe IN/NOT IN is retained without eager evaluation and remains stable");
-            conversion_error([&] { (void)f.compiler.evaluate_constant(value(unchanged)); });
-            conversion_error([&] { (void)planning_node<InExecutor>(f, legacy)->execute(input); });
+            check(f.compiler.evaluate_constant(expression).IsNull(), "original native NULL probe skips its candidate");
+            check(f.compiler.evaluate_constant(value(unchanged)).IsNull(), "NullPropagation preserves native NULL-probe behavior");
+            const auto optimized = planning_node<InExecutor>(f, legacy)->execute(input);
+            check(f.compiler.evaluate_constant(value(optimized)).IsNull(), "fixed-point batch preserves lazy NULL-probe behavior");
         }
         const auto safe = f.compiler.bind_in(planning_node<c::In>(null(), c::Expression::Children{number(1), null()}, legacy));
         const auto folded = value(f.rule(options)->apply(project(safe, f.leaf)));
@@ -508,6 +514,24 @@ void scalar_elimination_qualification(Fixture &f) {
     check(optimized->data_type() == d::LogicalType::BOOLEAN && f.compiler.evaluate_constant(optimized).IsNull(),
         "unreachable scalar conversion stays unreachable through the original fixed point");
 }
+void null_safe_operand_errors(Fixture &f) {
+    const auto bad = f.compiler.bind_cast(planning_node<c::Cast>(literal(d::Value("bad")), d::LogicalType::INTEGER));
+    for (bool null_first : {false, true}) {
+        const auto comparison = f.compiler.bind_equality(planning_node<c::EqualNullSafe>(
+            null_first ? null() : Expr(bad), null_first ? Expr(bad) : null()));
+        check(comparison->throwable(), "native null-safe equality exposes the operand error");
+        bool conversion_error = false;
+        try { (void)f.compiler.evaluate_constant(comparison); }
+        catch (const d::Exception &error) {
+            conversion_error = d::ErrorData(error).Type() == d::ExceptionType::CONVERSION;
+        }
+        check(conversion_error, "native null-safe equality evaluates the fallible operand");
+        const auto input = project(comparison, f.leaf);
+        check(f.rule()->apply(input) == input,
+            "NullPropagation retains native null-safe equality with a fallible operand");
+    }
+}
+
 class Input final:public e::LeafExecNode {
     using Stored=c::FieldCodec<Attrs>::Stored;
     struct GCArgs{GCBase base;std::tuple<Stored> fields;};friend struct c::NodeFactory<Input>;
@@ -685,4 +709,9 @@ void native_aggregates(Fixture &f){
 
 }
 } // namespace
-int main(){lemo::test::initialize_planner_conf();try{lemo::test::physical::owner_run([]{Fixture f;scalar_shapes(f);count_and_window(f);count_elimination_qualification(f);in_shapes(f);source_in_batch(f);window_and_subquery_qualification(f);subquery_expression_error_qualification(f);null_probe_qualification(f);scalar_elimination_qualification(f);native_scalars(f);native_aggregates(f);});std::cout<<"NullPropagation source branches and native scalar/aggregate plans passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(int argc, char **argv){lemo::test::initialize_planner_conf();try{
+    if (argc == 2 && std::string(argv[1]) == "--null-safe-operand-errors") {
+        lemo::test::physical::owner_run([] { Fixture f; null_safe_operand_errors(f); });
+        return 0;
+    }
+    lemo::test::physical::owner_run([]{Fixture f;scalar_shapes(f);count_and_window(f);count_elimination_qualification(f);in_shapes(f);source_in_batch(f);window_and_subquery_qualification(f);subquery_expression_error_qualification(f);null_probe_qualification(f);scalar_elimination_qualification(f);native_scalars(f);native_aggregates(f);});std::cout<<"NullPropagation source branches and native scalar/aggregate plans passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

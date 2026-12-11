@@ -31,6 +31,13 @@ void disk_cache_partitions_contract(const std::filesystem::path &root) {
     catch (const std::invalid_argument &) { rejected = true; }
     check(rejected && !cache.read(0) && cache.charged_bytes() == 0,
         "fingerprint failure became visible or retained quota");
+    const MemoryManagedBuffer buffer("closed native file fixture");
+    const MemoryManagedBuffer corrupt("Closed native file fixture");
+    rejected = false;
+    try { cache.publish_selected(*first, attempt, corrupt, digest); }
+    catch (const std::runtime_error &) { rejected = true; }
+    check(rejected && !cache.read(0) && cache.charged_bytes() == 0,
+        "equal-length buffer with a different digest became visible or retained quota");
 
     check(cache.publish_selected(*first, attempt, file, digest) &&
         cache.publish_selected(*first, attempt, file, digest), "selected publication was not idempotent");
@@ -53,7 +60,7 @@ void disk_cache_partitions_contract(const std::filesystem::path &root) {
         "late read failure invalidated the replacement partition");
     old.reset();
     check(!fs::exists(old_path) && cache.charged_bytes() == digest.bytes, "last reader failed to release old disk charge");
-    check(cache.publish_selected(*second, replacement, file, digest), "freed disk quota was not reusable");
+    check(cache.publish_selected(*second, replacement, buffer, digest), "freed disk quota was not reusable for a buffer");
 
     auto missing = cache.read(1);
     check(missing && fs::remove(missing->path()), "could not inject loss of the cached file");

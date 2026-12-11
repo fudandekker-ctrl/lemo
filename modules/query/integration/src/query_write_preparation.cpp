@@ -32,7 +32,7 @@ namespace {
 void require(bool ok, const std::string &message) {
     if (!ok) throw std::invalid_argument(message);
 }
-void bind_empty_overwrite_input(ExecutionPlan &plan, NativePlanningRuntime &runtime) {
+void bind_empty_table_write_input(ExecutionPlan &plan, NativePlanningRuntime &runtime) {
     if (plan.stages.size() != 1 || plan.result_port != 0) return;
     auto &stage = plan.stages.front();
     if (stage.id != plan.result_stage || !stage.native_fragment || stage.tasks.size() != 1 ||
@@ -50,7 +50,7 @@ void bind_empty_overwrite_input(ExecutionPlan &plan, NativePlanningRuntime &runt
            root->children.size() == 1)
         root = root->children.front().get();
     require(root->type == Operator::LOGICAL_EMPTY_RESULT && root->children.empty(),
-        "source-free overwrite requires a proven empty result");
+        "source-free table write requires a proven empty result");
 
     // Bind an ordinary typed input whose Task has an explicit empty read.
     // The existing table writer still closes and seals a real zero-row Attempt.
@@ -77,7 +77,7 @@ void bind_empty_overwrite_input(ExecutionPlan &plan, NativePlanningRuntime &runt
 }
 
 void bind_table_write_output_impl(CompiledQuery &query, TableOutput output,
-                                 NativePlanningRuntime *empty_overwrite_runtime) {
+                                 NativePlanningRuntime *empty_write_runtime) {
     require(output.port == query.result_port,"table writer port differs from compiled result");
     if (query.native_job) {
         require(query.native_job->action == NativeJobCompilation::Action::Result &&
@@ -87,7 +87,7 @@ void bind_table_write_output_impl(CompiledQuery &query, TableOutput output,
             "table write cannot replace an existing query-result action");
     }
     auto candidate = query;
-    if (empty_overwrite_runtime) bind_empty_overwrite_input(candidate, *empty_overwrite_runtime);
+    if (empty_write_runtime) bind_empty_table_write_input(candidate, *empty_write_runtime);
     plan_table_output(candidate,output.schema,output.count_matched_rows);
     auto stage = std::find_if(candidate.stages.begin(),candidate.stages.end(),
         [&](const auto &value) { return value.id == candidate.result_stage; });
@@ -191,7 +191,7 @@ QueryWritePreparer::QueryWritePreparer(ScopedQueryCompiler lower_with_scope,
                 check_cancelled();
                 auto plan=lower_with_scope(statement.query,partitions,principal,check_cancelled,{}, {},false,&jobs,true);
                 check_cancelled();
-                bind_table_write_output(plan,TableOutput{plan.result_port,base.schema});
+                bind_table_write_output_impl(plan, TableOutput{plan.result_port,base.schema}, planning_runtime.get());
                 return lemo::PreparedClusterWrite{std::move(plan),
                     [base,operation,catalog_endpoint,internal_warehouse,transaction_cleanup](const std::vector<lemo::ResultManifest> &selected,const std::string &query) {
                         lemo::CatalogClient client(*catalog_endpoint);lemo::InternalTransaction tx(client,internal_warehouse);

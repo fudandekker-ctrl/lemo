@@ -1,3 +1,4 @@
+#include "lemo/catalyst/expressions/native_integer_series.hpp"
 #include "lemo/execution/datasources/v2/merge_rows_exec.hpp"
 #include "lemo/spark_task/generate.hpp"
 #include "lemo/execution/replicate_rows_exec.hpp"
@@ -122,6 +123,15 @@ void require_non_expand_parent(const NativeBatchPlanningRDD::Ptr &parent, bool a
         if (!narrow) break;
         input = narrow->parent();
     }
+}
+bool is_integer_project_set_input(const NativeBatchPlanningRDD &parent) {
+    auto access = e::CurrentAccess::get();
+    const auto expanded = native_expand_input(parent);
+    if (!expanded) return false;
+    const auto generate = access.cast<const e::GenerateExec>(expanded->region());
+    if (!generate) return false;
+    const auto series = access.cast<const c::NativeIntegerSeriesGenerator>(generate->generator());
+    return series && series->project_set();
 }
 void require_non_one_row_parent(const NativeBatchPlanningRDD::Ptr &parent) {
     require_non_expand_parent(parent);
@@ -344,7 +354,10 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::sort(e::Planni
     node=actual_input_regions(node,{parent});
     const auto partition_input=parent?find_native_partition_input(*parent):NativeBatchPlanningRDD::Ptr{};
     if (parent && native_expand_in_local_lineage(*parent)) {
-        require(!node->global(), "Expand Sort requires its actual partition-local scope");
+        require(!node->global() || (parent->get_num_partitions() == 1 &&
+            access.cast<const c::SinglePartition>(parent->region()->output_partitioning()) &&
+            is_integer_project_set_input(*parent)),
+            "Expand Sort requires partition-local scope or a single-partition integer ProjectSet");
     } else if(partition_input) {
         require(!node->sort_order().empty() && node->test_spill_frequency()<=0,
             "partition Sort requires ordering without Spark test-spill hooks");
@@ -376,10 +389,6 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffle_exchan
     // Exchange consumes the actual computed parent output, independent of its
     // leaf family. Hash qualification below binds that complete output layout;
     // tracing back to OneRow/Range would reject legal projected business keys.
-    if (parent && native_expand_in_local_lineage(*parent))
-        require(node && (access.cast<const c::SinglePartition>(node->output_partitioning()) ||
-            access.cast<const c::HashPartitioning>(node->output_partitioning())),
-            "Expand Exchange requires its existing Single or Hash domain");
     require(node && parent && (access.cast<const NativeDataSourcePlanningRDD>(parent) || access.cast<const NativeNarrowPlanningRDD>(parent) ||
         access.cast<const NativeShuffledPlanningRDD>(parent) || access.cast<const NativeJoinPlanningRDD>(parent) ||
         access.cast<const NativeCartesianPlanningRDD>(parent) ||
@@ -407,6 +416,11 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffle_exchan
     if(range_binding) {
         range_binding->validate();
         require(range_binding->parent()->native_core()==parent->native_core(),"Range Shuffle input changed after sampling");
+    }
+    if (native_expand_in_local_lineage(*parent) &&
+            !access.cast<const c::SinglePartition>(node->output_partitioning()) && !hash) {
+        require(range_binding && is_integer_project_set_input(*parent),
+            "Expand Exchange requires Single, Hash or a prepared integer ProjectSet Range");
     }
     require((range_binding || node->child()->fast_equals(*parent->region())) && same_attributes(node->output(), parent->region()->output()),
         "native Gather parent does not match physical input");

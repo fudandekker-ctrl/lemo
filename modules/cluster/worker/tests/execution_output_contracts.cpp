@@ -13,7 +13,7 @@ void text_partition_footer_contract(lemo::DuckDBExecutor &executor, const std::f
                             std::optional<size_t> exact = {}) {
         const auto file = directory / ("text-partition-" + name + ".parquet");
         ParquetOutputWriter writer(executor, schema, {file}, {}, true, false, PartitionWriteMode::Immediate,
-            {}, {}, false, {}, false, exact);
+            {}, {}, false, {}, false, exact ? std::vector<size_t>{*exact} : std::vector<size_t>{});
         executor.query("SELECT v, v FROM (VALUES (" + first + "), (" + second + ")) t(v)",
             [&](duckdb_data_chunk chunk) { writer.append(chunk); return true; });
         require(writer.finish().at(0).rows == 2, "TEXT footer fixture lost rows");

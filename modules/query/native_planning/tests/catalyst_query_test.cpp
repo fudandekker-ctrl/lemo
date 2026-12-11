@@ -536,7 +536,17 @@ void ordinal_series_lp_ingress(const NativePlanningConnection &owner) {
     nulls.native_blocks[0].inputs[0].generator->start=null_expression({TypeKind::Integer});
     check(admitted(nulls)->max_rows()==0,"strict NULL precedes zero-step qualification");
     auto invalid=ordinal_series_query(TypeKind::Integer,1,2,0);
-    rejects([&]{build_catalyst_query(owner,invalid);},"zero-step series");
+    const auto deferred=admitted(invalid);
+    size_t deferred_count=0;
+    deferred->foreach([&](const c::LogicalPlan::Ptr &node) {
+        if (const auto generate=planning_cast<const c::Generate>(node)) {
+            validate_native_optimizer_read_plan(connection,generate,c::OptimizerReadPhase::After);
+            check(generate->child()->max_rows()==1 && generate->generator()->throwable(),
+                "zero-step FROM uses a singleton seed and a demand-driven provider");
+            ++deferred_count;
+        }
+    });
+    check(deferred_count==1,"zero-step FROM retains its actual Generate");
     invalid=ordinal_series_query(TypeKind::Integer,1,2,1);invalid.native_blocks[0].inputs[0].schema[1].nullable=true;
     rejects([&]{build_catalyst_query(owner,invalid);},"");
     invalid=ordinal_series_query(TypeKind::Integer,1,2,1);invalid.native_blocks[0].inputs[0].schema[1].type={TypeKind::Integer};
@@ -8064,7 +8074,7 @@ void scalar_project_set_lp_ingress(d::Connection &connection) {
             check(plan->resolved() && generate && generate->generator()->references().subset_of(generate->child()->output_set()),"scalar generator argument binds only actual phase fields");
             check(generate->generator()->children()[1]->data_type()==d::LogicalType::BIGINT,"ordinary scalar result is converted at the existing provider boundary");
             check(plan->output()[0]->data_type()==decode_duckdb_type(query.native_blocks[0].project_set->generator.type),"scalar controls preserve declared integer series result");
-            rejects([&]{validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);},"unlowered integer series Generate");
+            validate_native_optimizer_read_plan(connection,generate,c::OptimizerReadPhase::After);
         }
     auto nested=test::layered_project_set_query_fixture(true);auto &later=nested.native_blocks[0].additional_project_sets[0].generator;
     later.end=scalar_expression("abs",{later.end});check(admitted_scalar_query(connection,nested)->resolved(),"ordinary scalar control consumes an earlier nullable zip slot");
@@ -8083,7 +8093,7 @@ void arithmetic_project_set_lp_ingress(d::Connection &connection) {
                 check(argument->data_type()==d::LogicalType::BIGINT,"provider receives a normalized BIGINT control");
                 if(type.kind==TypeKind::Integer){const auto cast=planning_cast<const c::Cast>(argument);check(bool(cast),"INTEGER arithmetic is widened after computation");argument=cast->child();}
                 check(argument->data_type()==decode_duckdb_type(type) && bool(planning_cast<const c::BinaryArithmetic>(argument)),"arithmetic keeps its original checked integer result before the provider cast");
-                rejects([&]{validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);},"unlowered integer series Generate");
+                validate_native_optimizer_read_plan(connection,generate,c::OptimizerReadPhase::After);
             }
     for(auto kind:{ExpressionKind::Add,ExpressionKind::Subtract,ExpressionKind::Multiply}){
         auto query=test::layered_project_set_query_fixture(true);auto &later=query.native_blocks[0].additional_project_sets[0].generator;
@@ -8198,7 +8208,7 @@ void row_project_set_lp_ingress(d::Connection &connection) {
             check(has_generator(window->child())==(phase==Phase::BeforeGroup || phase==Phase::BeforeWindow),"row arguments retain the requested Window insertion point");
             if(grouped)check(has_generator(aggregate->child())==(phase==Phase::BeforeGroup),"row arguments retain the requested Aggregate insertion point");
             check(plan->output()[0]->data_type()==decode_duckdb_type(type),"row generator preserves its public INTEGER/BIGINT domain");
-            rejects([&]{validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);},"unlowered integer series Generate");
+            validate_native_optimizer_read_plan(connection,generate,c::OptimizerReadPhase::After);
         }
     for(bool left:{false,true}) {
         const auto plan=build_readable_query(connection,test::lateral_row_project_set_query_fixture(left));
@@ -8281,7 +8291,7 @@ void project_set_lp_ingress(d::Connection &connection) {
                 "INTEGER ProjectSet uses a real native result Cast while Generate retains its BIGINT element schema");
             for(const auto &argument:generate->generator()->children())check(argument->data_type()==d::LogicalType::BIGINT,
                 "native series arguments are normalized on the real expression children");
-            rejects([&]{validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);},"unlowered integer series Generate");
+            validate_native_optimizer_read_plan(connection,generate,c::OptimizerReadPhase::After);
         }
     auto rollup=fixture(Phase::BeforeGroup,{TypeKind::BigInt});rollup.native_blocks[0].grouping_sets={{0},{}};
     const auto grouped=admitted_scalar_query(connection,decode_native_query(encode_native_query(rollup)));
@@ -8488,10 +8498,15 @@ int main(int argc,char **argv) {
     try { const bool types_only=argc==2 && std::string(argv[1])=="--type-coercion";
         const bool grouping_only=argc==2 && std::string(argv[1])=="--grouping";
         const bool windows_only=argc==2 && std::string(argv[1])=="--window-controls";
-        if(argc!=1 && !types_only && !grouping_only && !windows_only)
-            throw std::invalid_argument("expected --type-coercion, --grouping, --window-controls or no arguments");
+        const bool ordinal_series_only=argc==2 && std::string(argv[1])=="--ordinal-series";
+        if(argc!=1 && !types_only && !grouping_only && !windows_only && !ordinal_series_only)
+            throw std::invalid_argument("expected --type-coercion, --grouping, --window-controls, --ordinal-series or no arguments");
         sql::internal::SQLConf::set_runtime(std::make_shared<ConfigurationRuntime>());
         d::DuckDB database(nullptr);d::Connection connection(database); lemo::initialize_builtin_identities(connection); execution::PlanningHeapHost host; host.invoke([&](Access &) {
+            if(ordinal_series_only) {
+                ordinal_series_lp_ingress(NativePlanningConnection::create(std::make_unique<d::Connection>(database)));
+                return;
+            }
             if(grouping_only) { grouping_lp_ingress(connection); return; }
             if(windows_only) {
                 controlled_value_window_lp_ingress(connection);
@@ -8514,6 +8529,6 @@ int main(int argc,char **argv) {
             for(const auto &test:cases)try { test.second(connection); }
             catch(const std::exception &error) { failures+=std::string(test.first)+": "+error.what()+"\n"; }
             if(!failures.empty())throw std::runtime_error(failures);
-        }); if(!types_only && !grouping_only && !windows_only)read_provider(host,connection); host.close();std::cout<<"Permanent Catalyst query ingress passed\n";return 0; }
+        }); if(!types_only && !grouping_only && !windows_only && !ordinal_series_only)read_provider(host,connection); host.close();std::cout<<"Permanent Catalyst query ingress passed\n";return 0; }
     catch(const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
 }

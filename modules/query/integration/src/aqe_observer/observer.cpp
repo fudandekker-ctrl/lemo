@@ -1,6 +1,7 @@
 #include "internal.hpp"
 #include "lemo/cli/native_materialization_failure.hpp"
 #include "lemo/rdd/thread_context.hpp"
+#include "lemo/cli/planning_request_context.hpp"
 
 namespace lemo::native_aqe_detail {
 class ObserverState final : public e::PlanningHeapObject {
@@ -200,33 +201,50 @@ struct ObserverEnvelope {
         } catch (...) { std::terminate(); }
     }
 };
+template<class F>
+void with_request(const std::optional<PlanningRequestContext> &request, F &&action) {
+    if (request) {
+        auto scope = request->activate_captured();
+        action();
+    } else {
+        action();
+    }
+}
 class OwnerObserver final : public AdaptiveMaterializationObserver {
 public:
-    explicit OwnerObserver(std::shared_ptr<ObserverEnvelope> value) : envelope_(std::move(value)) {}
+    OwnerObserver(std::shared_ptr<ObserverEnvelope> value, std::optional<PlanningRequestContext> request)
+        : envelope_(std::move(value)), request_(std::move(request)) {}
     void completed(uint32_t stage, std::shared_ptr<const Materialization> source) override {
-        envelope_->invoke_with_context([&](e::PlanningOwnerAccess &access) {
+        turn([&](e::PlanningOwnerAccess &access) {
             access.borrow(envelope_->root)->completed(envelope_->runtime, stage, std::move(source));
         });
     }
     void invalidated(const TaskIdentity &identity, const std::string &) override {
-        envelope_->owner.invoke([&](e::PlanningOwnerAccess &access) {
+        turn([&](e::PlanningOwnerAccess &access) {
             access.borrow(envelope_->root)->invalidated(envelope_->runtime, identity);
         });
     }
     std::optional<AdaptiveShuffleStatistics> shuffle_statistics(std::shared_ptr<const Materialization> current, uint32_t port) override {
         std::optional<AdaptiveShuffleStatistics> result;
-        envelope_->invoke_with_context([&](e::PlanningOwnerAccess &access) {
+        turn([&](e::PlanningOwnerAccess &access) {
             result = access.borrow(envelope_->root)->shuffle_statistics(envelope_->runtime, std::move(current), port);
         });
         return result;
     }
     void close(std::exception_ptr error) override {
-        envelope_->owner.invoke([&](e::PlanningOwnerAccess &access) {
+        turn([&](e::PlanningOwnerAccess &access) {
             access.borrow(envelope_->root)->close(envelope_->runtime, error);
         });
     }
 private:
+    template<class F>
+    void turn(F &&action) {
+        envelope_->invoke_with_context([&](e::PlanningOwnerAccess &access) {
+            with_request(request_, [&] { action(access); });
+        });
+    }
     const std::shared_ptr<ObserverEnvelope> envelope_;
+    const std::optional<PlanningRequestContext> request_;
 };
 } // namespace lemo::native_aqe_detail
 namespace lemo {
@@ -235,6 +253,11 @@ NativeMaterializationObserverFactory make_native_shuffle_query_stage_observer(st
 }
 NativeMaterializationObserverFactory make_native_shuffle_query_stage_observer(
         std::vector<NativeShuffleQueryStageBinding> bindings, execution::PlanningDispatcher owner) {
+    return make_native_shuffle_query_stage_observer(std::move(bindings), std::move(owner), nullptr);
+}
+NativeMaterializationObserverFactory make_native_shuffle_query_stage_observer(
+        std::vector<NativeShuffleQueryStageBinding> bindings, execution::PlanningDispatcher owner,
+        const PlanningRequestContext *request) {
     using namespace native_aqe_detail;
     require(bool(owner), "native AQE requires planning owner");
     owner.assert_owner_thread();
@@ -245,27 +268,30 @@ NativeMaterializationObserverFactory make_native_shuffle_query_stage_observer(
     // submission. A later coordinator callback may run outside the request.
     if (util::ThreadContext::is_bound()) envelope->thread_context.emplace(util::ThreadContext::capture());
     envelope->root = access.export_root(catalyst::NodeFactory<Factory>::make(access, bindings));
-    return [envelope](std::shared_ptr<const ExecutionPlanSnapshot> definition,
+    const auto captured = request ? std::optional<PlanningRequestContext>(*request) : std::nullopt;
+    return [envelope, captured](std::shared_ptr<const ExecutionPlanSnapshot> definition,
             std::shared_ptr<const AdaptiveControllerContext> controller) {
         auto observer = std::make_shared<ObserverEnvelope>();
         observer->owner = envelope->owner;
-        if (envelope->thread_context) observer->thread_context.emplace(*envelope->thread_context);
+        if (!captured && envelope->thread_context) observer->thread_context.emplace(*envelope->thread_context);
         observer->runtime.definition = std::move(definition);
         observer->invoke_with_context([&](execution::PlanningOwnerAccess &local) {
-            execution::adaptive::QueryStageIdGenerator::Ptr ids;
-            if (controller) {
-                const auto native = std::dynamic_pointer_cast<const NativeAQEControllerContext>(controller);
-                require(bool(native), "foreign native AQE controller role");
-                require(bool(observer->runtime.definition), "native AQE missing query definition");
-                ids = native->ids(local, *observer->runtime.definition);
-            }
-            // Standalone executions without a Result factory retain the original
-            // per-observer controller. A supplied controller is never replaced.
-            auto state = catalyst::NodeFactory<ObserverState>::make(local, local.borrow(envelope->root), ids);
-            observer->root = local.export_root(state);
-            state->initialize(observer->runtime);
+            with_request(captured, [&] {
+                execution::adaptive::QueryStageIdGenerator::Ptr ids;
+                if (controller) {
+                    const auto native = std::dynamic_pointer_cast<const NativeAQEControllerContext>(controller);
+                    require(bool(native), "foreign native AQE controller role");
+                    require(bool(observer->runtime.definition), "native AQE missing query definition");
+                    ids = native->ids(local, *observer->runtime.definition);
+                }
+                // Standalone executions without a Result factory retain the original
+                // per-observer controller. A supplied controller is never replaced.
+                auto state = catalyst::NodeFactory<ObserverState>::make(local, local.borrow(envelope->root), ids);
+                observer->root = local.export_root(state);
+                state->initialize(observer->runtime);
+            });
         });
-        return std::make_unique<OwnerObserver>(std::move(observer));
+        return std::make_unique<OwnerObserver>(std::move(observer), captured);
     };
 }
 } // namespace lemo

@@ -242,6 +242,19 @@ Built compile(const TableDefinition &fixed,bool outer_project,bool hash=false,bo
             partitioning->expressions().size()==3,"selected Hash lost its three original key occurrences");
         const auto parent_output=shuffle->parent()->region()->output();
         check(parent_output.size()==shuffle->input_schema().size(),"Hash parent differs from sealed input width");
+        const auto collated_type=d::LogicalType::VARCHAR_COLLATION("nocase");
+        const auto collated_key=make<c::AttributeReference>("collated_key",collated_type,false);
+        const auto collated_partitioning=make<c::HashPartitioning>(
+            c::LogicalPlan::Expressions{collated_key},int32_t(buckets));
+        const Schema collated_schema{{1,"collated_key",{TypeKind::Varchar},false}};
+        bool rejected_collation=false;
+        try {
+            (void)make<NativeHashShuffleBinding>(
+                collated_partitioning,e::SparkPlan::Attributes{collated_key},collated_schema);
+        } catch (const std::invalid_argument &error) {
+            rejected_collation=std::string(error.what()).find("collation are not qualified")!=std::string::npos;
+        }
+        check(rejected_collation,"native Hash must reject collated keys before binary routing");
         std::vector<uint32_t> expected_ordinals;
         std::vector<c::ExprId> expected_expr_ids;
         const std::vector<std::string> key_names{"key","value","key"};
@@ -1599,6 +1612,8 @@ void run_left_join(const Directory &directory,unsigned existence=0,bool broadcas
             {{false,false,true,true},true},{{},true,false,true},{{},true,true,false},{{},true,true,true},{{},false,false,false,true}};
         for(auto &scenario:scenarios) {
             scenario.join.build_left=inner_build_left;scenario.join.existence=existence;scenario.join.broadcast=broadcast;scenario.join.outer=broadcast_outer;scenario.join.merge=merge;scenario.join.no_hint=merge && scenario.projected;scenario.join.nested=nested?1:0;
+            if (merge && broadcast_outer && scenario.projected && scenario.join.residual)
+                scenario.join.broadcast_threshold=-1;
         }
         // Inner/Semi residual '<' rejects NULL, so keep their upper IS NULL
         // case meaningful. Anti keeps UNKNOWN nonmatches; exercise that branch.

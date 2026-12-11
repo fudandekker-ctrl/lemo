@@ -123,6 +123,25 @@ std::optional<DiskCachePartitions::Ticket> DiskCachePartitions::ticket(uint32_t 
 
 bool DiskCachePartitions::publish_selected(const Ticket &ticket, const TaskIdentity &attempt,
         const fs::path &closed_file, const FileFingerprint &expected) {
+    return publish_selected(ticket, attempt, expected, [&](const fs::path &destination) {
+        const auto source = fingerprint_local_file(closed_file);
+        if (source.bytes != expected.bytes || source.sha256 != expected.sha256)
+            throw std::invalid_argument("selected cache file fingerprint differs");
+        publish_local_file(closed_file, destination);
+    });
+}
+
+bool DiskCachePartitions::publish_selected(const Ticket &ticket, const TaskIdentity &attempt,
+        const ManagedBuffer &buffer, const FileFingerprint &expected) {
+    return publish_selected(ticket, attempt, expected, [&](const fs::path &destination) {
+        if (buffer.size() != expected.bytes)
+            throw std::invalid_argument("selected cache buffer length differs");
+        publish_local_buffer(buffer, destination);
+    });
+}
+
+bool DiskCachePartitions::publish_selected(const Ticket &ticket, const TaskIdentity &attempt,
+        const FileFingerprint &expected, const std::function<void(const fs::path &)> &publish) {
     if (ticket.owner_.lock() != state_) return false;
     if (attempt.query_id.empty() || expected.sha256.empty() || !expected.bytes)
         throw std::invalid_argument("cache publication requires a selected native file");
@@ -159,12 +178,9 @@ bool DiskCachePartitions::publish_selected(const Ticket &ticket, const TaskIdent
         return false;
     };
     try {
-        const auto source = fingerprint_local_file(closed_file);
-        if (source.bytes != expected.bytes || source.sha256 != expected.sha256)
-            throw std::invalid_argument("selected cache file fingerprint differs");
         if (!fs::create_directory(block->path.parent_path()))
             throw std::logic_error("cache publication directory already exists");
-        publish_local_file(closed_file, block->path);
+        publish(block->path);
         const auto stored = fingerprint_local_file(block->path);
         if (stored.bytes != expected.bytes || stored.sha256 != expected.sha256)
             throw std::runtime_error("published cache file fingerprint differs");

@@ -199,7 +199,7 @@ static bool native_result_relabel(const RelabelType *relabel) {
     return relabel->relabelformat == COERCE_SQL_SYNTAX && relabel->location == -1 &&
         relabel->resulttype == NUMERICOID &&
         (relabel->resulttypmod == ((20 << 16) + VARHDRSZ) ||
-         (relabel->resulttypmod == ((38 << 16) + VARHDRSZ) && IsA(relabel->arg, Var)));
+         relabel->resulttypmod == ((38 << 16) + VARHDRSZ));
 }
 
 static Node *native_clause_expr(SortGroupClause *clause, List *targets) {
@@ -1870,6 +1870,13 @@ static bool native_derived_integer_sum(QueryScope *scope, Node *value) {
     return false;
 }
 
+static bool native_references_derived_integer_sum(Node *value, void *opaque) {
+    if (!value || IsA(value, Query) || IsA(value, SubLink)) return false;
+    check_stack_depth();
+    if (IsA(value, Var)) return native_derived_integer_sum((QueryScope *)opaque, value);
+    return expression_tree_walker(value, native_references_derived_integer_sum, opaque);
+}
+
 static void native_read_scope_fields(void *result, QueryScope *scope, uint32 count,
                                      LemoPgField *fields, bool *result_casts) {
     if (lemo_pg_native_analysis_field_count(result) != count)
@@ -1885,7 +1892,7 @@ static void native_read_scope_fields(void *result, QueryScope *scope, uint32 cou
             lemo_pg_unsupported("missing native analysis result field");
         Node *value = (Node *)target->expr;
         if (!public_type && !native_sum_public_boundary(value, kernel, &fields[i])) {
-            if (!kernel || strcmp(kernel, "HUGEINT") || !native_derived_integer_sum(scope, value))
+            if (!kernel || strcmp(kernel, "HUGEINT") || !native_references_derived_integer_sum(value, scope))
                 native_unsupported("unsupported_public_type", psprintf("native result type %s needs an explicit public CAST", kernel));
             fields[i].type = 1;
             fields[i].precision = 38;

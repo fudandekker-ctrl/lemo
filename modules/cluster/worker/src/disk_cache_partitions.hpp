@@ -1,14 +1,16 @@
 #pragma once
 
 #include "lemo/common/fingerprint.hpp"
+#include "lemo/common/managed_buffer.hpp"
 #include "lemo/protocol/task.hpp"
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 
 namespace lemo::worker_detail {
 // Worker-local storage for one registered DISK_ONLY cache generation. The
-// caller supplies the selected Attempt and keeps ownership of its source file
+// caller supplies the selected Attempt and pins its source bytes
 // until publication returns. The caller must forward exact selection
 // invalidations, including while publication is pending. This store has no
 // scheduler or selection API.
@@ -49,6 +51,7 @@ public:
     std::optional<Ticket> ticket(uint32_t partition, const TaskIdentity &selected) const;
     bool publish_selected(const Ticket &, const TaskIdentity &, const std::filesystem::path &closed_file,
         const FileFingerprint &);
+    bool publish_selected(const Ticket &, const TaskIdentity &, const ManagedBuffer &, const FileFingerprint &);
     std::optional<ReadLease> read(uint32_t partition) const;
     // Revokes exactly the old fill. A replacement uses the new ticket.
     bool invalidate(const Ticket &, const TaskIdentity &);
@@ -61,6 +64,8 @@ public:
     void reap();
     uint64_t charged_bytes() const;
 private:
+    bool publish_selected(const Ticket &, const TaskIdentity &, const FileFingerprint &,
+        const std::function<void(const std::filesystem::path &)> &publish);
     std::shared_ptr<State> state_;
 };
 } // namespace lemo::worker_detail

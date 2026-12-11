@@ -2,6 +2,7 @@
 #include "lemo/execution/exchange/broadcast_exchange_exec.hpp"
 #include "lemo/execution/exchange/validate_requirements.hpp"
 #include "lemo/execution/sort_exec.hpp"
+#include "lemo/execution/range_exec.hpp"
 #include "lemo/catalyst/plans/logical/logical_plan.hpp"
 #include <iostream>
 #include "../../catalyst/tests/planner_conf_fixture.hpp"
@@ -133,6 +134,24 @@ void ordinary_and_root() {
     check(without_elimination && cast<x::ShuffleExchangeExec>(without_elimination->child()) &&
         x::ValidateRequirements::validate(*without_elimination), "disabling optional repartition elimination retains necessary preparation");
 
+    const auto range = make<e::RangeExec>(make<c::Range>(0, 10, 1, 3));
+    const auto range_order = range->range()->output_ordering().front();
+    const auto type = range_order->data_type();
+    const auto ascending = range_order->with_native_binding({type, type});
+    const auto descending = make<c::SortOrder>(range_order->child(), c::SortDirection::descending())
+        ->with_native_binding({type, type});
+    const auto reversed = cast<e::SortExec>(rule->apply(make<e::SortExec>(Orders{descending}, true, range)));
+    check(reversed && cast<x::ShuffleExchangeExec>(reversed->child()),
+        "reverse global Sort needs a new Range Shuffle");
+    const auto nulls_last = make<c::SortOrder>(range_order->child(), c::SortDirection::ascending(),
+        c::NullOrdering::nulls_last())->with_native_binding({type, type});
+    const auto different_nulls = cast<e::SortExec>(rule->apply(make<e::SortExec>(Orders{nulls_last}, true, range)));
+    check(different_nulls && cast<x::ShuffleExchangeExec>(different_nulls->child()),
+        "a different NULL ordering does not match the Range distribution");
+    const auto ordered = cast<e::SortExec>(rule->apply(make<e::SortExec>(Orders{ascending}, true, range)));
+    check(ordered && ordered->child() == range,
+        "matching global Sort must reuse Range partitioning with a bound ordering key");
+
     auto all = make<Properties>(Plan::Children{input}, make<c::UnknownPartitioning>(0), Orders{},
         std::vector<Dist>{make<c::AllTuples>()}, std::vector<Orders>{Orders{}});
     auto single = rule->apply(all)->children()[0];
@@ -169,6 +188,15 @@ void co_partition_matrix() {
     auto left = leaf(hash({a,b}, 5)), right = leaf(hash({aa,bb}, 6));
     auto result = run(left, right, 6, 6);
     check(under_sort(result->children()[1]) == right, "choose existing maximum non-exchange parallelism without reshuffling it");
+    auto retained = make<x::EnsureRequirements>(false, Dist{}, options)->apply(
+        clustered(left, right, {a,b}, {aa,bb}));
+    const auto left_sort = cast<e::SortExec>(retained->children()[0]);
+    const auto right_sort = cast<e::SortExec>(retained->children()[1]);
+    check(left_sort && right_sort && !left_sort->global() && !right_sort->global() &&
+        cast<x::ShuffleExchangeExec>(left_sort->child()) &&
+        left_sort->child()->output_partitioning()->num_partitions() == 6 && right_sort->child() == right &&
+        x::ValidateRequirements::validate(*retained),
+        "disabling repartition elimination keeps the necessary two-key repartition and both local sorts");
     auto l_shuffle = make<x::ShuffleExchangeExec>(hash({a,b}, 7), leaf(make<c::UnknownPartitioning>(0)), x::ShuffleOrigin::REPARTITION_BY_NUM, 2048);
     result = run(l_shuffle, right, 6, 6);
     auto replaced = cast<x::ShuffleExchangeExec>(under_sort(result->children()[0]));

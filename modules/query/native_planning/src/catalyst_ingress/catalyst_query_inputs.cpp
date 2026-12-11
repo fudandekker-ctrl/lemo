@@ -121,7 +121,7 @@ execution::PlanningBorrow<const c::LocalRelation> Builder::materialize_constants
     return c::NodeFactory<c::LocalRelation>::make(access,std::move(output),data);
 }
 
-c::LogicalPlan::Ptr Builder::lateral_ordinal_series(const NativeQueryInput &input,const c::LogicalPlan::Attributes &prefix) {
+c::LogicalPlan::Ptr Builder::lateral_ordinal_series(const NativeQueryInput &input,const c::LogicalPlan::Attributes &prefix,bool left_lateral_rhs) {
     auto access=execution::CurrentAccess::get();
     require(input.lateral && input.generator && input.generator->ordinality && input.schema.size()==2,
         "Catalyst ordinal LATERAL input requires its two-column generator");
@@ -144,7 +144,7 @@ c::LogicalPlan::Ptr Builder::lateral_ordinal_series(const NativeQueryInput &inpu
         });
         arguments.push_back(argument);
     }
-    const auto generator=bind_integer_series_generator(connection_,std::move(arguments),true);
+    const auto generator=bind_integer_series_generator(connection_,std::move(arguments),true,false,false,left_lateral_rhs);
     const auto value=c::NodeFactory<c::AttributeReference>::make(access,input.schema[0].name,d::LogicalType::BIGINT,false);
     const auto ordinal=c::NodeFactory<c::AttributeReference>::make(access,input.schema[1].name,d::LogicalType::BIGINT,false);
     consume_entries(5);
@@ -184,13 +184,33 @@ c::LogicalPlan::Ptr Builder::integer_series(const NativeQueryInput &input) {
     // Shared native admission applies strict NULL before zero-step and
     // bounds the complete domain to the existing signed row-index contract.
     const auto count=integer_series_cardinality(arguments);
-    require(count.has_value(),"Catalyst zero-step series requires a demand-driven native Generator error provider");
     const auto attributes=[&]() -> c::LogicalPlan::Attributes {
         c::LogicalPlan::Attributes result;
         for(const auto &field:input.schema)
             result.push_back(c::NodeFactory<c::AttributeReference>::make(access,field.name,decode_duckdb_type(field.type),false));
         return result;
     };
+    if (!count) {
+        consume_entries(12);
+        c::Expression::Children controls;
+        for (const auto &argument : arguments)
+            controls.push_back(c::NodeFactory<c::Literal>::make(access,d::Value::BIGINT(argument->integer)));
+        const auto provider = bind_integer_series_generator(connection_,std::move(controls),generator.ordinality,true);
+        const auto seed_field = c::NodeFactory<c::AttributeReference>::make(access,"series_seed",d::LogicalType::BIGINT,false);
+        const auto seed = materialize_constants({seed_field},{{c::NodeFactory<c::Literal>::make(access,d::Value::BIGINT(1))}});
+        auto output = attributes();
+        const auto public_value = output.front();
+        if (type == d::LogicalType::INTEGER)
+            output.front() = c::NodeFactory<c::AttributeReference>::make(access,input.schema[0].name,d::LogicalType::BIGINT,false);
+        const auto generated = c::NodeFactory<c::Generate>::make(access,provider,std::vector<int32_t>{0},false,
+            std::optional<std::string>{},output,seed);
+        if (type == d::LogicalType::BIGINT) return generated;
+        auto value = CatalystExpressionCompiler(connection_,c::AttributeSeq(generated->output())).bind_cast(
+            c::NodeFactory<c::Cast>::make(access,output.front(),type));
+        c::Project::ProjectList projection{c::NodeFactory<c::Alias>::make(access,value,public_value->name())};
+        if (generator.ordinality) projection.push_back(output[1]);
+        return c::NodeFactory<c::Project>::make(access,std::move(projection),generated);
+    }
     if (!*count) return c::NodeFactory<c::LocalRelation>::make(access,attributes());
     const auto start=arguments[0]->integer,step=arguments[2]->integer;
     const c::BigInt last_wide=c::BigInt(start)+c::BigInt(*count-1)*step;

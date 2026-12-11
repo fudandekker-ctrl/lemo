@@ -14,6 +14,8 @@
 #include "lemo/catalyst/plans/expression_fields.hpp"
 #include "lemo/execution/script_transformation_io_schema.hpp"
 #include "lemo/execution/spark_script_transformation_exec.hpp"
+#include "lemo/execution/spark_strategies.hpp"
+#include "lemo/catalyst/plans/logical/script_transformation.hpp"
 #include "lemo/execution/hive/hive_script_transformation_exec.hpp"
 #include "lemo/execution/objects.hpp"
 #include "lemo/execution/append_columns_exec.hpp"
@@ -539,7 +541,8 @@ void object_consumer_definition() {
         plan->expressions().size() == 1 && plan->missing_input().empty(),
         "ReferenceAllColumns consumes the single child object even though expression fields only describe the output object");
     auto copied = cast<ObjectConsumerProbe>(plan->clone());
-    check(copied && copied->child() == child && copied->references() == plan->references() && copied->input_object_type() == plan->input_object_type() &&
+    check(copied && copied->child() != child && copied->child()->fast_equals(*child) &&
+        copied->references() == plan->references() && copied->input_object_type() == plan->input_object_type() &&
         copied->fast_equals(*plan) && copied->hash_code() == plan->hash_code(), "consumer clone preserves source input/output roles and checked child shape");
     auto other_input = make<c::AttributeReference>("new_input", duckdb::LogicalType::VARCHAR, false);
     auto replacement = make<ObjectProducerProbe>(other_input, input_state);
@@ -2157,6 +2160,14 @@ void script_transformation_definition() {
     check(copy && copy->fast_equals(*plan) && copy->hash_code() == plan->hash_code() && copy->ioschema() == schema,
         "clone retains concrete type and four-field structural identity");
     auto changed_logical_schema = c::ScriptInputOutputSchema{}; changed_logical_schema.schema_less = true;
+    const auto logical_input = make<c::LocalRelation>(Attributes{input});
+    const auto logical_script = make<c::ScriptTransformation>(script, output, logical_input, changed_logical_schema);
+    const auto planned = cast<Script>(make<e::BasicOperators>()->apply(logical_script).at(0));
+    check(planned && planned->script() == script && planned->output() == output &&
+        planned->ioschema() == e::ScriptTransformationIOSchema::apply(changed_logical_schema),
+        "script planning preserves raw bytes, output identity and the declared I/O schema");
+    const auto deferred = cast<e::PlanLater>(planned->child());
+    check(deferred && deferred->plan() == logical_input, "script planning defers its actual logical input");
     check(!make<Script>("other", output, ordered, schema)->fast_equals(*plan) &&
         !make<Script>(script, Attributes{input, added, added}, ordered, schema)->fast_equals(*plan) &&
         !make<Script>(script, output, leaf, schema)->fast_equals(*plan) &&

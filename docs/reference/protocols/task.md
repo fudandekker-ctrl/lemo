@@ -709,7 +709,7 @@ Local、零 offset、非空完整排序键、单来源 RowLocal 和 state_codec 
 
 ## Task57：空 Shuffle 块
 
-`sparse_shuffle`（TaskSpec protobuf 字段11）声明中间分区输出允许显式空块；Task57 在 `output_directory` 前编码该标志及 `computation_task_protocol`，后者保留 Task6–56 的原能力与严格校验，外层 Task57 只增加空块能力。混合多个非空/empty 输入的端口同样要求 Task57，标志为 false 时仍保留普通输出文件。当前 master 只给非结果 Stage 的分区输出启用此能力；旧 Worker 在执行前按能力拒绝，不把空块解释为缺失文件。
+`sparse_shuffle`（TaskSpec protobuf 字段11）声明中间分区输出允许显式空块；Task57 在 `output_directory` 前编码该标志及 `computation_task_protocol`，后者保留 Task6–56 的原能力与严格校验，外层 Task57 只增加空块能力。混合多个非空/empty 输入的端口同样要求 Task57，标志为 false 时仍保留普通输出文件。当前 master 只给支持稀疏输出的非结果 Stage 启用此能力，带 range_partition 的 Task 维持普通文件；旧 Worker 在执行前按能力拒绝，不把空块解释为缺失文件。
 
 空 Shuffle 桶保留完整输出坐标和 Manifest 记录，以 rows=0、bytes=0、空内容 SHA256 表示，无物理文件、artifact 或下载。Worker 发布前校验空回执；master 只把已选中的这种块绑定为 Schema 来自原片段的 typed empty，保留原 input 索引；同一端口的非空输入继续正常读取，全空端口仍执行 DuckDB 原生空输入语义。非空块返回零字节仍是 FetchFailed。最终结果及表输出保留其文件合同。重放、完整桶覆盖、Attempt 失效和取消发布围栏继续沿原路径。
 
@@ -867,7 +867,7 @@ Task84 文本在 `computation_task_protocol` 后编码 `collection_partition`；
 
 显式 format65 使用既有 native Join flags、两来源和成对 Hash 键（单键或复合键），最低 Task86；format65 不代表 Spark 本地 merge 算法。协议层拒绝非 HashJoin、状态/广播/其它混合能力、缺失或不成对的键及类型/端口不一致。Worker 恢复原生树时重证普通 Inner、隔离来源、完整同序排序与输出排序，具体合同归[SMJ owner](../spark-plan.md#ordered-hash-join-codec-decision)。不放宽旧 Hash Join/Sort 编码。
 
-Region V3/V4 的写出与读取共用子计算格式检查，允许既有有序 Join format65/72/76/77。Region 取子计算和封套的最高能力；普通、计算定义、结果端口和 sparse 封套保留86，Worker85 在派发前拒绝。使用原 WorkerInventory.task_protocol 上限，不新增 Protobuf 字段、数据传输或执行阶段。本批拒绝表写和 mapped-read 封套组合，能力计算不能被较旧封套遮蔽。PG SQL 聚焦场景验证了含 format65 的 Region 按 Task86 派发、两台 Worker 执行及与 DuckDB 一致的完整结果行袋。
+Region V3/V4 的写出与读取共用子计算格式检查，允许既有有序 Join format65/72/76/77。Region 取子计算和封套的最高能力；普通、计算定义、结果端口和 sparse 封套保留86，Worker85 在派发前拒绝。使用原 WorkerInventory.task_protocol 上限，不新增 Protobuf 字段、数据传输或执行阶段。有序 Inner Join 的 Task86 和 Task110 可用普通表输出字段执行内部表 INSERT：无目标 URI、上传登记、分区或 matched-row 包装。其他有序 Join/Expand 表写组合与映射读取继续受原门禁限制。能力计算不能被较旧封套遮蔽。PG SQL 聚焦场景验证了含 format65 的 Region 按 Task86 派发、两台 Worker 执行及与 DuckDB 一致的完整结果行袋。
 
 
 Task 110 接纳有序 Inner Join 的 fragment format99。片段保留有序 Join 的输入键及排序契约，另用 `native_lineage` 记录可见输出的直接 Hash 路由键来源。协调器沿真实生产者和桶身份验证下游窄读取，Worker 从恢复的原生计划重新推导来源并核对。format65 / Task86 保留原有契约。普通 Sort Merge Inner Join 在物理准备中只向下游声明与本次左右 Join 键按序匹配的 Hash 候选。较早 Join 留下的其他等值列仍可作为输出，现有片段没有该列的路由证明时由 EnsureRequirements 为其消费者建立所需分布。两侧均为完整 Single 时仍可复用。
@@ -894,7 +894,7 @@ format69 专用于独立非空多分片 Range 叶子；shared range_input 保存
 
 编解码拒绝零步长、非法参数方向/片数、混合能力、无索引/越界索引及用于其他计算的索引。native restore 再证明真实 fixed exclusive BIGINT range、三常量参数、ordinal 输出投影和步长排序，重算每片饱和边界及 signed ordinal 容量；不会按函数名放行其它回调。完整 Stage 校验真实分片覆盖唯一且完整，Task 重试保留分片索引。缓存、快照、Remote 和结果端口封装传播最低能力85，Worker84在派发前拒绝；当前不开放 Region 内嵌、表写、稀疏 Shuffle 或 mapped-read 组合。
 
-本次未编译或执行测试。上游来源、原生适配差异和当前能力范围归 [Range RDD owner](../rdd-core.md#native-range-rdd)。
+Range 输入 Stage 可作为 Gather 或 Hash 的生产者。Gather 每个生产 Task 发布一个桶，Hash 每个生产 Task 发布完整桶域（含空桶）。Master 为带 range_partition 的 Task 保留 dense 输出，重试仍按原分片索引和同一桶域发布。上游来源、原生适配差异和当前能力范围归 [Range RDD owner](../rdd-core.md#native-range-rdd)。
 
 
 <a id="partition-input-evaluator"></a>
@@ -1023,9 +1023,11 @@ RoundRobin 输出布局(3)要求一个普通 Shuffle 输出端口、至少两个
 
 内部 ControlCache RPC 绑定 Worker incarnation 和当前 registration。Master 在该注册内单调分配缓存 ID，登记时指定分区数和磁盘预算。Worker 返回本地注册代次，后续请求必须携带该代次。旧 Worker 可返回 UNIMPLEMENTED，调用方保留原计算输入。Worker 用 LEMO_WORKER_DISK_CACHE_BYTES 限定所有实例的总保留量，默认 1 GiB，零值拒绝登记。有效 ID 因容量拒绝时封住该 ID 的迟到登记，并向声明能识别终态拒绝的调用方返回 rejected。旧 Worker 的 missing 回执无法单独确认超时登记已结束。若同一 Worker incarnation 的 inventory 已确认安装不同的非空注册，旧注册由 Worker 维护线程排空，Master 停止重试旧登记；否则继续保留释放责任。
 
-发布携带缓存分区代次、已选中 Attempt、输出端口、输出分区及完整 Parquet 文件的指纹。Worker 核对成功回执，固定文件并在状态锁外复制，随后核对回执和注册再公开不可变文件键。文件下载沿用现有传输。重复请求必须匹配原代次和输出回执。撤销先封住同一代次后续发布，再阻止新下载并等待读者排空。后续代次独立发布。释放封住整个缓存实例，在文件、读者及在途写入都排空后返回 closed。注册更换同步撤销旧文件的新传输资格，再由维护线程确认排空，普通查询关闭后已发布缓存仍可读取。
+发布携带缓存分区代次、已选中 Attempt、输出端口、输出分区及完整 Parquet 文件的指纹。Worker 核对成功回执，固定完整文件或本地受管缓冲，并在状态锁外有界复制到磁盘。长度和 SHA-256 一致后才可安装分片，随后核对回执和注册再公开不可变文件键。文件下载沿用现有传输。重复请求必须匹配原代次和输出回执。撤销先封住同一代次后续发布，再阻止新下载并等待读者排空。后续代次独立发布。释放封住整个缓存实例，在文件、读者及在途写入都排空后返回 closed。注册更换同步撤销旧文件的新传输资格，再由维护线程确认排空，普通查询关闭后已发布缓存仍可读取。
 
-依据固定 Spark 4.0.1 的 [DAGScheduler.handleTaskCompletion](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala#L1813) 和 [BlockManager.getOrElseUpdateRDDBlock](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/storage/BlockManager.scala#L1279)，采用成功后公开、缓存缺失后按原计算恢复的边界。Worker RPC 只核对调用者交付的选中身份，OutputTracker 仍负责选择。生产缓存调用方和 QueryStage 完成回执尚待接入。本包源码夹具覆盖实际文件发布、关闭普通查询后读取、重复发布与撤销围栏，未编译或运行。
+读取复用远程 Task 的文件键、长度与 SHA-256 字段。由缓存发布的 `disk-cache-<local-id>-<partition>-<version>-data` 文件必须是带摘要的完整 Parquet 文件，沿现有文件传输校验长度和内容。Master 仍以计划中的缓存世代和分片识别失败并退役该世代。广播和 Shuffle 仍使用各自的输入身份。文本和 Protobuf 字段及版本保持原样，实际缓存读取要求接收端支持该准入规则。
+
+依据固定 Spark 4.0.1 的 [DAGScheduler.handleTaskCompletion](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala#L1813) 和 [BlockManager.handleLocalReadFailure](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/core/src/main/scala/org/apache/spark/storage/BlockManager.scala#L878)，采用成功后公开、缺失后撤销原发布的边界。Lemo 使用自己已选中的 Attempt、缓存世代和 SHA-256，Worker RPC 只核对调用者交付的选中身份，OutputTracker 仍负责选择。
 
 
 ## Task119：受管表固定分区规格

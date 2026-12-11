@@ -112,7 +112,7 @@ public:
     Partitions plan_input_partitions() const override {
         ++state()->partition_calls();
         if (state()->fail_partitions() > 0) { --state()->fail_partitions(); throw std::runtime_error("partition planning failure"); }
-        if (state()->null_partition()) return {{}};
+        if (state()->null_partition()) return {make<Partition>(state(), 0), {}};
         if (state()->empty()) return {};
         return {make<Partition>(state(), 0), make<Partition>(state(), 1)};
     }
@@ -395,7 +395,10 @@ void failures_and_capability_boundaries() {
     auto invalid_parts = build_scan(null_partition);
     rejects([&] { invalid_parts->input_partitions(); }, "null InputPartition");
     null_partition->null_partition() = false;
-    check(invalid_parts->input_partitions().size() == 2, "invalid partitions do not publish partial lazy state");
+    const auto recovered_parts = invalid_parts->input_partitions();
+    check(recovered_parts.size() == 2 && invalid_parts->input_partitions() == recovered_parts &&
+        null_partition->partition_calls() == 2,
+        "a valid partition preceding a null one is not published; the complete retry is cached");
     auto source = relation(state);
     auto physical = build_scan(state);
     rejects([&] { make<v::BatchScanExec>(e::SparkPlan::Attributes{physical->output()[0]}, physical->scan(), e::SparkPlan::Expressions{}, c::SortOrder::Ordering{}, source->table()); }, "width differs");
@@ -404,6 +407,14 @@ void failures_and_capability_boundaries() {
     rejects([&] { make<v::BatchScanExec>(physical->output(), physical->scan(), e::SparkPlan::Expressions{}, ordering, source->table()); }, "reported ordering");
     rejects([&] { make<v::BatchScanExec>(physical->output(), physical->scan(), e::SparkPlan::Expressions{}, c::SortOrder::Ordering{}, source->table(),
         e::SparkPlan::Expressions{physical->output()[0]}); }, "storage partition joins");
+    const auto empty_reports = make<v::BatchScanExec>(physical->output(), physical->scan(),
+        e::SparkPlan::Expressions{}, c::SortOrder::Ordering{}, source->table(), e::SparkPlan::Expressions{});
+    const auto copy = cast<v::BatchScanExec>(empty_reports->clone());
+    check(copy && copy->key_grouped_partitioning() && copy->key_grouped_partitioning()->empty() &&
+        copy->ordering() && copy->ordering()->empty(),
+        "explicit empty scan reports survive physical plan copying");
+    check(cast<c::UnknownPartitioning>(copy->output_partitioning()) && copy->output_ordering().empty(),
+        "empty scan reports confer neither partitioning nor ordering guarantees");
     check(make<v::DataSourceV2Strategy>()->apply(source).empty(), "unbuilt DataSourceV2Relation does not silently bypass scan planning");
 }
 void runtime_filter_replans_inputs() {

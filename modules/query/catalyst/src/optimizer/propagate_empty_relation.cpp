@@ -20,6 +20,7 @@
 #include "lemo/catalyst/plans/logical/object.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/generators.hpp"
+#include "lemo/catalyst/expressions/native_integer_series.hpp"
 #include <algorithm>
 namespace lemo::catalyst {
 bool PropagateEmptyRelationBase::is_empty(const Ptr &plan) const {
@@ -127,6 +128,8 @@ std::optional<LogicalPlan::Ptr> PropagateEmptyRelationBase::common_apply_func(co
     }
     if (const auto generate = CurrentAccess::get().cast<const Generate>(unary)) {
         if (CurrentAccess::get().cast<const Explode>(generate->generator())) return empty(plan);
+        const auto series = CurrentAccess::get().cast<const NativeIntegerSeriesGenerator>(generate->generator());
+        if (series && (series->fixed_zero_step() || series->project_set()) && !generate->outer()) return empty(plan);
     }
     return plan;
 }

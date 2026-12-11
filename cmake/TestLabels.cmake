@@ -45,7 +45,7 @@ lemo_label_tests(ut
   native_spark_context
   native_shuffle_host
   rdd_info_factory
-  catalyst_query_ingress
+  catalyst_query_ingress catalyst_ordinal_series_ingress
   catalyst_logical_descriptions
   catalyst_grouping_ingress
   catalyst_query_type_coercion
@@ -373,6 +373,7 @@ lemo_label_tests(it
   catalyst_json_schema_pruning
   catalyst_decimal_aggregates
   catalyst_null_propagation
+  catalyst_null_safe_operand_errors
   catalyst_null_down_propagation
   catalyst_foldable_propagation
   catalyst_simplify_casts
@@ -698,7 +699,7 @@ lemo_label_tests(plan
   native_spark_context
   native_shuffle_host
   rdd_info_factory
-  catalyst_query_ingress
+  catalyst_query_ingress catalyst_ordinal_series_ingress
   catalyst_logical_descriptions
   catalyst_grouping_ingress
   catalyst_query_type_coercion
@@ -851,6 +852,7 @@ lemo_label_tests(plan
   catalyst_json_schema_pruning
   catalyst_decimal_aggregates
   catalyst_null_propagation
+  catalyst_null_safe_operand_errors
   catalyst_null_down_propagation
   catalyst_foldable_propagation
   catalyst_simplify_casts
