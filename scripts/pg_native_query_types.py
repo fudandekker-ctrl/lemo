@@ -537,6 +537,16 @@ def run_types(*, client, db, file, literal, query):
             sql = f"SELECT * FROM {left} {join} {right}"
             assert query(sql) == [["1", "10", "20", "30"]], sql
 
+    for join in ("INNER JOIN", "LEFT JOIN", "RIGHT JOIN", "FULL JOIN"):
+        source = f'(VALUES (1)) a(k) {join} (VALUES (1)) b(k) USING (k) AS "MergedKey"'
+        sql = f'SELECT "MergedKey".k FROM {source}'
+        assert query(sql) == [["1"]], sql
+        sql = f"SELECT MergedKey.k FROM {source}"
+        tags = []
+        rows, errors, description, _ = client.query(sql, command_tags=tags)
+        assert [error["C"] for error in errors] == ["42P01"], (sql, errors)
+        assert rows == [] and description is None and tags == [], (sql, rows, description, tags)
+
     for left, right in (("1", "TRUE"), ("TRUE", "1")):
         for join, qualification in (("JOIN", " USING (k)"), ("NATURAL JOIN", "")):
             sql = f"SELECT k FROM (VALUES ({left})) AS a(k) {join} (VALUES ({right})) AS b(k){qualification}"

@@ -797,6 +797,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | CROSS JOIN 与逗号连接的同名列绑定 | [公开类型专项](../../scripts/pg_native_query_types.py) | 两种写法的 SELECT 与 ORDER BY 各查未限定同名列返回 42702、无结果行或完成标签；改用表限定名后可以同时读取两侧同名列 |
 | 等值连接的重复匹配 | [`check_null_join_keys`](../../scripts/pg_resident_relations.py) | INNER、LEFT、RIGHT、FULL 分别断言同一键在两侧各出现两次时产生四条匹配，并核对各侧未匹配行 |
 | JOIN USING 别名的星号与作用域 | [基础关系用例](../../scripts/pg_resident_relations.py)与[前端边界专项](../../scripts/test_pg_resident.py) | 别名星号按 USING 列表顺序展开合并键，仍可通过两侧表别名读取非键列；经 USING 别名读取非键列返回 42703 |
+| JOIN USING 别名的引号与大小写 | [公开类型专项](../../scripts/pg_native_query_types.py) | INNER、LEFT、RIGHT、FULL 各检查带双引号的混合大小写别名可访问合并键，省略引号后返回 42P01，且无行、列描述或完成标签 |
 | 整个 JOIN 结果的完全和部分列别名 | [基础关系用例](../../scripts/pg_resident_relations.py) | FULL JOIN USING 后为整个连接指定别名，完整列别名检查星号展开，部分列别名检查保留其余列名；两种写法均检查缺失侧补 NULL |
 | JOIN 结果别名的绑定与列描述 | [公开类型专项](../../scripts/pg_native_query_types.py) | 查询隐藏的两侧表名返回 42P01，旧列名返回 42703，过多列别名返回 42P10；有效别名的星号展开核对列名、顺序及 INTEGER OID |
 | JOIN USING 的合并键与两侧限定键 | [基础关系用例](../../scripts/pg_resident_relations.py) | INNER、LEFT、RIGHT、FULL 各自同时投影 USING 别名的合并键及两侧限定键；外连接的缺失侧为 NULL，合并键保留对应行的键值 |
