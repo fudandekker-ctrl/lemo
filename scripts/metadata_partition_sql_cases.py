@@ -517,12 +517,18 @@ def exercise(binary, endpoint, store, root, fixture, run, query, client, new_cli
 def exercise_multi_partition(query, location, log, client):
     from metadata_master_scan_cases import trace_events
 
-    for spec in ['', 'identity(region), identity(region)',
-                 'identity(region), identity(missing)', 'identity(region), day(event_ts),']:
-        _, errors, _, _ = client.query(
+    for spec in (
+        '', 'identity(region), identity(region)',
+        'identity(region), identity(missing)', 'identity(region), day(event_ts),',
+        'month(event_ts)', 'identity(region', 'identity()',
+        'identity(region,event_ts)', 'identity(region) day(event_ts)',
+    ):
+        rows, errors, description, _ = client.query(
             "CREATE TABLE dates.invalid_spec (region TEXT, event_ts TIMESTAMPTZ, v BIGINT) "
             f"WITH (lemo_partition_spec = '{spec}')")
         assert [error['C'] for error in errors] == ['0A000'], (spec, errors)
+        assert rows == [] and description is None, (spec, rows, description)
+        assert query("SELECT to_regclass('dates.invalid_spec')") == [[None]], spec
 
     # Deliberately declare the partition fields in the reverse of their schema order.
     query("CREATE TABLE dates.day_region (region TEXT, event_ts TIMESTAMPTZ, v BIGINT) "
