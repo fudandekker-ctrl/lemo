@@ -461,6 +461,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | CONCAT_WS 的业务列分隔符 | [基础文本用例](../../scripts/pg_resident_values.py) | 使用多字节业务列作为分隔符，核对中间空串增加一个分隔符、连续 NULL 不增加分隔符，以及两个空串只产生一个分隔符 |
 | CONCAT 与 CONCAT_WS 的非文本标量参数 | [`check_basic_concat_scalar_types`](../../scripts/pg_resident_values.py) | 两个函数分别对照固定 DuckDB，覆盖六种数值类型、真和假、日期、时间、时间戳、带时区时间戳、UUID 及 NULL 跳过 |
 | LIKE / NOT LIKE 的 ESCAPE、文本和 BYTEA 的拼接运算符 | [文本用例](../../scripts/pg_resident_values.py)与 [`blob` 专项](../../scripts/test_pg_resident.py) | 默认反斜线、自定义与禁用转义、空值传播、NULL 跳过规则、字节拼接结果及 BYTEA OID |
+| LIKE 的连续百分号通配 | [文本用例](../../scripts/pg_resident_values.py) | 检查连续通配位于两端、在中间匹配零字符、字符顺序不匹配及空文本 |
 | LIKE / NOT LIKE 的列值 ESCAPE | [基础关系用例](../../scripts/pg_resident_relations.py) | 输入、模式和转义符均来自列，逐行核对字面下划线的命中、未命中、空转义符关闭转义及 NULL 传播 |
 | LIKE 通配符、空模式与运算符别名 | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 下划线按字符匹配并覆盖补充平面字符；百分号覆盖前缀、后缀和包含匹配，另查大小写、转义百分号、空模式、~~、!~~ 和 NULL 模式 |
 | LIKE 下划线匹配组合字符 | [基础文本用例](../../scripts/pg_resident_values.py) | 对比预组 é 与 e 加组合重音，分别用一个和两个下划线核对码点数量，另检查 NOT LIKE 的取反结果 |
