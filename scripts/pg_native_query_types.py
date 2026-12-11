@@ -580,6 +580,23 @@ def run_types(*, client, db, file, literal, query):
         explicit = invalid.replace("a(k), ", "a(k) CROSS JOIN ").replace("(VALUES (2)) c(k)", "(VALUES (1)) c(k)")
         assert query(explicit) == [["1", "2", "1"]], explicit
 
+    for join, left_empty, right_empty in (
+        ("NATURAL INNER JOIN", [], []),
+        ("NATURAL LEFT JOIN", [], [["1", "10", None]]),
+        ("NATURAL RIGHT JOIN", [["2", None, "20"]], []),
+        ("NATURAL FULL JOIN", [["2", None, "20"]], [["1", "10", None]]),
+    ):
+        for left_filter, right_filter, expected in (
+            (" WHERE FALSE", "", left_empty),
+            ("", " WHERE FALSE", right_empty),
+            (" WHERE FALSE", " WHERE FALSE", []),
+        ):
+            sql = (
+                f"SELECT * FROM (SELECT 1 AS k, 10 AS l{left_filter}) a "
+                f"{join} (SELECT 2 AS k, 20 AS r{right_filter}) b"
+            )
+            assert query(sql) == expected, (sql, expected)
+
     for left, right in (("1", "TRUE"), ("TRUE", "1")):
         for join, qualification in (("JOIN", " USING (k)"), ("NATURAL JOIN", "")):
             sql = f"SELECT k FROM (VALUES ({left})) AS a(k) {join} (VALUES ({right})) AS b(k){qualification}"
