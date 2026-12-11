@@ -688,6 +688,21 @@ def run_types(*, client, db, file, literal, query):
         assert query(only_sql) == [["2"]], only_sql
         assert query(ties_sql) == [["2"], ["2"]], ties_sql
 
+    page_source = "SELECT x FROM (VALUES (3), (1), (2)) v(x) ORDER BY x"
+    for clause, expected in (
+        ("LIMIT ({})", [["1"]]),
+        ("OFFSET ({})", [["2"], ["3"]]),
+        ("FETCH FIRST ({}) ROW ONLY", [["1"]]),
+        ("FETCH NEXT ({}) ROW ONLY", [["1"]]),
+    ):
+        sql = f"{page_source} {clause.format('TRUE')}"
+        tags = []
+        rows, errors, description, _ = client.query(sql, command_tags=tags)
+        assert [error["C"] for error in errors] == ["42804"], (sql, errors)
+        assert rows == [] and description is None and tags == [], (sql, rows, description, tags)
+        valid = f"{page_source} {clause.format('1::BIGINT')}"
+        assert query(valid) == expected, (valid, expected)
+
     for left, right in (("1", "TRUE"), ("TRUE", "1")):
         for join, qualification in (("JOIN", " USING (k)"), ("NATURAL JOIN", "")):
             sql = f"SELECT k FROM (VALUES ({left})) AS a(k) {join} (VALUES ({right})) AS b(k){qualification}"
