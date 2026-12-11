@@ -1,3 +1,4 @@
+#include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/complex_type_extractors.hpp"
@@ -119,4 +120,4 @@ void run() {
     check(constant->clone()->get_tag_value(c::CreateNamedStruct::FUNC_ALIAS) == "struct", "copy retains function tag");
 }
 }
-int main() { try { lemo::execution::PlanningHeapHost host;host.invoke([](Access &) { run(); });host.close(); std::cout << "Native named struct contracts passed\n"; return 0; } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; } }
+int main() { try { lemo::test::initialize_planner_conf(); lemo::execution::PlanningHeapHost host;host.invoke([](Access &) { run(); });host.close(); std::cout << "Native named struct contracts passed\n"; return 0; } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; } }

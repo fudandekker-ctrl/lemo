@@ -162,15 +162,21 @@ auto source_shapes_and_failures(d::DuckDB &database) {
     auto volatile_array = make<c::GetArrayItem>(make<c::CreateArray>(c::Expression::Children{a, volatile_member}), integer(0));
     check(simplify(volatile_array) == volatile_array, "unselected volatile evaluation cannot disappear");
     auto structs = make<c::CreateArray>(c::Expression::Children{named, named}, true);
-    auto fields = make<c::GetArrayStructFields>(structs, c::StructField{"a", d::LogicalType::INTEGER, true, {}, {}}, 0, 2, false);
-    auto invalid_fields = make<c::GetArrayStructFields>(structs, c::StructField{"a", d::LogicalType::INTEGER, true, {}, {}}, 0, 1, false);
+    const c::StructField field{"a", d::LogicalType::INTEGER, true, {}, {}};
+    auto fields = make<c::GetArrayStructFields>(structs, field, 0, 2, true);
+    auto invalid_fields = make<c::GetArrayStructFields>(structs, field, 0, 1, true);
+    check(make<c::GetArrayStructFields>(structs, field, 0, 2, false)->check_input_data_types().is_failure(),
+        "the fixture cannot discard nullable extracted fields");
     rejects([&] { simplify(invalid_fields); }, "numFields");
     auto fields_after = cast<const c::CreateArray>(simplify(fields));
     check(fields_after && fields_after->use_string_type_when_empty() && cast<const c::GetStructField>(fields_after->children()[0]), "source pushes struct field into each array member and preserves config");
     auto composite = make<c::GetArrayItem>(fields, integer(1), true);
     auto composite_plan = project(composite);
     auto optimized = executor->execute(composite_plan);
-    check(result(optimized) == a && optimized->output()[0]->expr_id() == composite_plan->output()[0]->expr_id(), "real source-order batch simplifies nested extraction and preserves output identity");
+    const auto before_alias = cast<const c::Alias>(cast<const c::Project>(composite_plan)->project_list()[0]);
+    const auto after_alias = cast<const c::Alias>(cast<const c::Project>(optimized)->project_list()[0]);
+    check(result(optimized) == a && after_alias->resolved() && after_alias->expr_id() == before_alias->expr_id(),
+        "real source-order batch resolves nested extraction and preserves output identity");
     check(make<Executor>(options, false)->execute(composite_plan) == composite_plan, "independent optimizer exclusion");
     auto eq = [&](const Expr &l, const Expr &r) { return cast<const c::EqualTo>(compiler.bind_comparison(make<c::EqualTo>(l, r))); };
     auto keyed = c::CaseKeyWhen::apply(a, {integer(1), integer(10), integer(2), integer(20), integer(30)}, eq);
@@ -283,9 +289,11 @@ void map_proofs(d::DuckDB &database) {
     lemo::CatalystExpressionCompiler alias_compiler(connection, c::AttributeSeq({alias_key}));
     auto alias_map = make<c::CreateMap>(c::Expression::Children{lit(list1.WithType(alias_type)), integer(1)});
     check(!alias_compiler.map_lookup_rewrite_keys_safe(*alias_map, alias_key), "original container alias is rejected before engine binding");
-    auto setting = connection.Query("SET default_collation='nocase'"); check(!setting->HasError(), "set native collation fixture");
+    d::DuckDB collated_database(nullptr);
+    d::Connection collated(collated_database);
+    auto setting = collated.Query("SET default_collation='nocase'"); check(!setting->HasError(), "set native collation fixture");
     auto varchar_key = make<c::AttributeReference>("s", d::LogicalType::VARCHAR);
-    lemo::CatalystExpressionCompiler default_collation(connection, c::AttributeSeq({varchar_key}));
+    lemo::CatalystExpressionCompiler default_collation(collated, c::AttributeSeq({varchar_key}));
     auto varchar_map = make<c::CreateMap>(c::Expression::Children{lit(d::Value("a")), integer(1)});
     check(!default_collation.map_lookup_rewrite_keys_safe(*varchar_map, varchar_key), "native comparison preparation detects session default collation too");
 }

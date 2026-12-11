@@ -98,7 +98,11 @@ void analysis_type_concurrent(){
     cached_root.reset();reads_root.reset();host.collect();host.close();
 }
 void source_rule_and_handoff(){
-    d::DuckDB db(nullptr);auto owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(db));auto &c=*owner.get();setting(c,"SET ieee_floating_point_ops=false");lemo::CatalystExpressionCompiler compiler(c,AttributeSeq({}));auto order=planning_node<CastOrder>();
+    d::DuckDB db(nullptr);
+    auto connection = std::make_unique<d::Connection>(db);
+    setting(*connection, "SET ieee_floating_point_ops=false");
+    auto owner = lemo::NativePlanningConnection::create(std::move(connection));
+    auto &c = *owner.get();lemo::CatalystExpressionCompiler compiler(c,AttributeSeq({}));auto order=planning_node<CastOrder>();
     auto access=CurrentAccess::get();using Capture=std::tuple<QualifiedNative<lemo::NativePlanningConnection>,PlanningBorrow<const CastOrder>>;
     auto factory=CastSupport::CastFactory::make(access,Capture{qualify_native(owner),order},[](PlanningOwnerAccess &,const Capture &values,E e,d::LogicalType t)->PlanningBorrow<const Cast>{std::get<1>(values)->record(e);lemo::CatalystExpressionCompiler compiler(*std::get<0>(values).get().get(),AttributeSeq({}));return compiler.bind_cast(planning_node<Cast>(e,t));});auto helper=planning_node<DivisionTypeCoercion>(factory);auto rule=planning_node<Division>(helper,true);auto batch=planning_node<Batch>(rule);
     auto dec=lit(sql_value(c,"SELECT 4::DECIMAL(6,2)"));struct Case{E l,r;bool casts;};

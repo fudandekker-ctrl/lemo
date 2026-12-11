@@ -570,7 +570,7 @@ public:
             [&](e::SparkPlan::Ptr node,size_t level,std::optional<uint32_t> consumer) -> std::set<uint32_t> {
             if (auto read=access.cast<const aq::AQEShuffleReadExec>(node))
                 nd::require((read->is_local_read() || read->has_skewed_partition()) ?
-                    consumer && matches_rectangular_writer(read,consumer) : admits_intermediate_read(read),
+                    consumer && matches_rectangular_writer(read,consumer,true) : admits_intermediate_read(read),
                     "historical Hash DAG has an unadmitted read rewrite");
             if (auto parent=access.cast<const aq::ShuffleQueryStageExec>(node)) {
                 const auto domain=binding(parent->shuffle());
@@ -643,13 +643,16 @@ public:
             [&](const auto &entry) { return entry.second == exchange_id; });
     }
     bool matches_rectangular_writer(e::PlanningBorrow<const aq::AQEShuffleReadExec> read,
-            std::optional<uint32_t> consumer = {}) const {
+            std::optional<uint32_t> consumer = {}, bool installed_writer = false) const {
         if (!source_graph_ || !read || closed_) return false;
         auto access=e::CurrentAccess::get();
         const auto source=access.cast<const aq::ShuffleQueryStageExec>(read->child());
         if (!source) return false;
         const auto cut=binding(source->shuffle());
-        const auto maps=source->runtime()->num_mappers(source->shuffle());
+        // The installed writer is matched against its authenticated map layout.
+        // Its old reader can already be revoked when recovering a lost map.
+        const auto maps = installed_writer ? int32_t(fields_.get<3>().at(cut.exchange_id).size()) :
+            source->runtime()->num_mappers(source->shuffle());
         for (const auto &stage : fields_.get<9>().get()->plan().stages) {
             if ((consumer && stage.id!=*consumer) || stage.exchanges.size()!=1 ||
                     stage.exchanges.front().kind!=ExchangeKind::Hash ||
@@ -716,7 +719,7 @@ public:
             if (alias.second!=writer.exchange_id) continue;
             const auto read=access.cast<const aq::AQEShuffleReadExec>(
                 terminal_row_local_input(access,access.local(alias.first)->child()));
-            if (read && matches_rectangular_writer(read,writer.producer_stage)) return read;
+            if (read && matches_rectangular_writer(read,writer.producer_stage,true)) return read;
         }
         return {};
     }
@@ -843,8 +846,10 @@ public:
             }
             if (const auto read = access.cast<const aq::AQEShuffleReadExec>(node)) {
                 const bool rectangular_spec=read->is_local_read() || read->has_skewed_partition();
+                const auto source = access.cast<const aq::ShuffleQueryStageExec>(read->child());
+                const bool historical = multiple_domains && level > 0 && retired_publication(source);
                 const bool rectangular_read=certified_rectangular_reads.count(&*read) ||
-                    (consumer && rectangular_spec && matches_rectangular_writer(read,consumer));
+                    (consumer && rectangular_spec && matches_rectangular_writer(read,consumer,historical));
                 nd::require(rectangular_read || (rectangular_spec ? access.local(admitted_result_)==record :
                     !multiple_domains || (level == 0 && access.local(admitted_result_) == record) ||
                     (multiple_domains && level > 0 && admits_intermediate_read(read))),

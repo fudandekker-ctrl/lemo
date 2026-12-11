@@ -12,6 +12,7 @@
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/catalyst/plans/logical/domain_join.hpp"
 #include "lemo/native_planning/catalyst_arithmetic.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
@@ -104,8 +105,13 @@ void one_row_contracts() {
     auto nested = f.host(f.scalar(inner, {f.a,f.b}));
     auto inlined = rule->apply(nested);
     check(!SubqueryExpression<LogicalPlan>::has_subquery(*output(inlined)) && !SubExprUtils::contains_outer(*output(inlined)), "multiple project extraction preserves native Add after stripping outer references");
-    const auto repeated = [&] {
-        auto expensive = alias(f.add(outer(f.a),outer(f.b)), "expensive");
+    const auto repeated = [&](bool fallible = false) {
+        auto predicate = f.compiler.bind_comparison(make_node<EqualTo>(outer(f.a), literal(0)));
+        Expr producer = fallible ? Expr(f.add(outer(f.a), outer(f.b))) :
+            Expr(make_node<If>(predicate, outer(f.a), outer(f.b)));
+        check(producer->deterministic() && !producer->foldable() && producer->throwable() == fallible,
+            "duplicate producer fixture separates movement safety from cost");
+        auto expensive = alias(producer, "expensive");
         return f.host(f.scalar(project({alias(f.add(expensive->to_attribute(),expensive->to_attribute()),"twice")}, project({expensive},row())),{f.a,f.b}));
     };
     OptimizeOneRowRelationSubqueryOptions no_duplication; no_duplication.always_inline = false;
@@ -113,6 +119,8 @@ void one_row_contracts() {
     check(make_node<OptimizeOneRowRelationSubquery>(no_duplication)->apply(conservative) == conservative, "alwaysInline=false retains duplicated noncheap expression on query-owned tree");
     auto permissive = repeated();
     check(!SubqueryExpression<LogicalPlan>::has_subquery(*output(rule->apply(permissive))), "alwaysInline=true permits duplicate producer on independent query tree");
+    auto checked = repeated(true);
+    check(rule->apply(checked) == checked, "alwaysInline=true retains a fallible duplicated producer");
     auto nested_sub = f.scalar(project({alias(outer(a1->to_attribute()), "s")}, row()), {a1->to_attribute()});
     auto recursive = f.host(f.scalar(project({alias(nested_sub, "nested")}, project({a1}, row())), {f.a}));
     check(!SubqueryExpression<LogicalPlan>::has_subquery(*output(rule->apply(recursive))), "explicit held-plan traversal eliminates nested correlated one-row projections");

@@ -35,6 +35,10 @@ constexpr bool is_ordered_join_format(uint32_t format) {
     return has_ordered_join_lineage(format) || format == ordered_mark_join_format ||
         format == ordered_inner_skew_join_format || format == 65 || format == 72 || format == 76 || format == 77 || format == 92 || format == 93;
 }
+constexpr bool ordered_join_wide_payload_format(uint32_t format) {
+    return format == 65 || format == 92 || format == 93 ||
+        format == ordered_inner_join_lineage_format || format == ordered_right_join_lineage_format;
+}
 // Range actions retain a bounded child computation recipe and optional bounds.
 constexpr uint64_t native_fragment_payload_limit(uint32_t format) {
     return ((format == 85 || format == 87 || format == 91) ? 5u : (format == 84 || format == 86 || format == 88 || format == 90) ? 3u : format == 52 ? 2u : 1u) * 1024u * 1024u;

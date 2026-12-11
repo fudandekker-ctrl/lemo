@@ -492,7 +492,7 @@ Built compile(Input input) {
             <<" limit_mode="<<input.limit_mode<<" limit="<<input.limit<<" offset="<<input.offset<<'\n';
         throw;
     }
-    host.collect();
+    // Closing the owner runs its final full collection.
     host.close();
     built->planning_heap_closed = true;
     return std::move(*built);
@@ -1462,6 +1462,12 @@ void ordinary_sort_exchange(const Directory &directory,const std::vector<Endpoin
 // The production NativeQuery ingress builds the permanent LP here; no test
 // logical replacement or precomputed sample/boundaries are installed.
 void fixed_source_sort(const Directory &directory,const std::vector<Endpoint> &workers) {
+    auto runtime = NativePlanningRuntime::create_native_safe();
+    auto context = NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+        NativeShuffleHostOptions(false, NoExternalDriverRegistration{}, {}));
+    NativeReadPlanningApplication app(runtime, context);
+    d::DuckDB oracle_database(nullptr);
+    d::Connection oracle(oracle_database);
     for(int mode:{0,1,2,3,4,5,6,7,8,9,10,11})for(bool descending:{false,true})for(int projection:{0,1,2,3,4,5})for(int slice:{0,1,2,3,4,5})for(int arithmetic:{0,1,2})for(int predicate:{0,1,2,3}) {
         if(predicate) {
             if(descending || projection!=4 || !arithmetic || slice==1)continue;
@@ -1491,7 +1497,6 @@ void fixed_source_sort(const Directory &directory,const std::vector<Endpoint> &w
         const bool topk=slice==1 || slice==2;
         const uint64_t skip=slice>=2?11:0, count=17, upper=count+skip;
         const auto root=directory.path/("fixed-sort-"+std::to_string(mode)+"-expr-"+std::to_string(arithmetic)+"-predicate-"+std::to_string(predicate)+(descending?"-desc":"-asc")+"-projection-"+std::to_string(projection)+"-slice-"+std::to_string(slice));fs::create_directories(root);
-        auto runtime=NativePlanningRuntime::create_native_safe();d::Connection oracle(runtime->database());
         std::vector<fs::path> files;
         for(int part=0;part<(mode==8?1:4);++part) {
             const auto path=root/(std::to_string(part)+".parquet");files.push_back(path);
@@ -1506,7 +1511,14 @@ void fixed_source_sort(const Directory &directory,const std::vector<Endpoint> &w
         }
         if(mode==7)files.push_back(files.front());
         Schema schema{{1,"k",{TypeKind::BigInt},true},{2,"v",{TypeKind::BigInt},false},{3,"payload",{TypeKind::BigInt},false}};
-        TableDefinition fixed(files,schema);if(mode==6)fixed.parquet_read_schema=schema;fixed.snapshot=SourceSnapshot{"fixed-sort",17,"fixed-metadata-17",19};
+        TableDefinition fixed(files,schema);
+        if (mode == 5) {
+            auto discovered = discover_parquet_table(files);
+            fixed.file_row_groups = std::move(discovered.file_row_groups);
+            fixed.file_statistics = std::move(discovered.file_statistics);
+        }
+        if (mode == 6) fixed.parquet_read_schema = schema;
+        fixed.snapshot = SourceSnapshot{"fixed-sort",17,"fixed-metadata-17",19};
         auto query=test::scan_query_fixture("sort_input",fixed);auto &block=query.native_blocks.front();
         const auto key=test::query_column(query,1,"k"),value=test::query_column(query,1,"v"),payload=test::query_column(query,1,"payload");
         block.filter=mode==2?comparison_expression("<",value,integer_expression(0)):comparison_expression(">=",value,integer_expression(0));
@@ -1529,8 +1541,12 @@ void fixed_source_sort(const Directory &directory,const std::vector<Endpoint> &w
             const int64_t threshold=mode==11?0:arithmetic==1?2:int64_t{9223372036854775802LL};
             auto comparison=predicate==2?comparison_expression("<",integer_expression(threshold),expression):
                 comparison_expression(">",expression,integer_expression(threshold));
-            if(predicate==3)comparison=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Or,
-                {TypeKind::Boolean},true,0,0,{},{},0,{comparison,boolean_expression(ExpressionKind::IsNull,{key})}});
+            if (predicate == 3) {
+                BoundExpression is_null{ExpressionKind::IsNull, {TypeKind::Boolean}, false};
+                is_null.children = {key};
+                comparison = boolean_expression(ExpressionKind::Or,
+                    {comparison, std::make_shared<const BoundExpression>(std::move(is_null))});
+            }
             block.filter=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::And,
                 {TypeKind::Boolean},true,0,0,{},{},0,{block.filter,comparison}});
             const std::string sql_expression=mode==11?"(v+1)":arithmetic==1?"(k+(-1::BIGINT))":"(k-(-9223372036854775800::BIGINT))";
@@ -1550,10 +1566,10 @@ void fixed_source_sort(const Directory &directory,const std::vector<Endpoint> &w
         if(limited)conf->set_conf_string("spark.sql.execution.topKSortFallbackThreshold",std::to_string(topk?upper+1:slice==3?upper:0));
         conf->set_conf_string("spark.sql.optimizer.excludedRules",conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("")+
             ",org.apache.spark.sql.catalyst.optimizer.EliminateSorts,org.apache.spark.sql.catalyst.optimizer.PropagateEmptyRelation");
-        auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
-        NativeReadPlanningApplication app(runtime,context);PreparationJobs jobs(root/"preparation",workers);
-        const auto configure_source=[mode](e::PlanningOwnerAccess &access) {
+        PreparationJobs jobs(root/"preparation",workers);
+        const auto configure_source=[mode,limited,topk,upper,slice](e::PlanningOwnerAccess &access) {
             NativeReadPlanningConfiguration result;auto &options=result.session;
+            if (limited) options.planner.top_k_sort_fallback_threshold = int32_t(topk ? upper + 1 : slice == 3 ? upper : 0);
             options.preparations.requirements.num_shuffle_partitions=4;options.preparations.requirements.default_num_shuffle_partitions=4;
             options.preparations.remove_redundant_projects=false;options.preparations.remove_redundant_sorts=false;
             options.preparations.ordering_aware_limit_offset=false;options.preparations.replace_hash_with_sort_aggregate=false;
@@ -1602,8 +1618,10 @@ void fixed_source_sort(const Directory &directory,const std::vector<Endpoint> &w
             check(jobs.calls==0 && compiled.query.stages.size()==1 && compiled.query.stages.back().tasks.size()==4,
                 "plain computed Project must remain one parallel native Stage without sampling/Shuffle");
         } else if(mode==8) {
-            check(jobs.calls==0 && compiled.query.stages.size()==1 && compiled.query.stages.back().tasks.size()==1,
-                "single-source fallback must not invent Range sampling or a Collect Shuffle");
+            if (!(jobs.calls == 0 && compiled.query.stages.size() == 1 && compiled.query.stages.back().tasks.size() == 1))
+                throw FixtureFailure("single-source fallback must not invent Range sampling or a Collect Shuffle: jobs=" +
+                    std::to_string(jobs.calls) + " stages=" + std::to_string(compiled.query.stages.size()) +
+                    " slice=" + std::to_string(slice) + " projection=" + std::to_string(projection));
         } else {
             check(compiled.query.stages.size()==unsigned(slice && mode!=2 && mode!=4?3:2) && (mode==5?jobs.calls>=1:jobs.calls==unsigned(mode==3?2:1)),"fixed-source Sort lost its real sampling/resampling Job or Shuffle");
             const auto &maps=compiled.query.stages.front();const auto map=decode_native_range_map(*maps.native_fragment).map;
@@ -1942,41 +1960,57 @@ void run(const Directory &directory) {
     d::DuckDB oracle_database(nullptr);d::Connection oracle(oracle_database);
     detached_range_region_contract();
     constexpr auto lo=std::numeric_limits<int64_t>::min(),hi=std::numeric_limits<int64_t>::max();
-    std::vector<Built> plans;
+    std::vector<Input> inputs;
     for(const auto input:std::vector<Input>{{0,11,3},{5,-8,-4},{-8,-4,2},{-3,-8,-2},{17,18,7},
-        {hi-8,hi,3},{lo+8,lo,-3},{lo,hi,hi},{hi,lo,lo}})plans.push_back(compile(input));
+        {hi-8,hi,3},{lo+8,lo,-3},{lo,hi,hi},{hi,lo,lo}})inputs.push_back(input);
     for(int pipeline:{1,2,3})for(const auto input:std::vector<Input>{{0,10,1,1,false,1,pipeline},
-        {0,10,1,3,false,1,pipeline},{0,4,1,6,false,1,pipeline},{5,5,1,3,false,1,pipeline}})plans.push_back(compile(input));
+        {0,10,1,3,false,1,pipeline},{0,4,1,6,false,1,pipeline},{5,5,1,3,false,1,pipeline}})inputs.push_back(input);
     for(int mode:{1,2})for(int pipeline:{1,2,3})for(int slices:{1,3,6})for(int bound:{0,2,20}) {
         Input input{0,4,1,slices,false,1,pipeline};input.limit_mode=mode;input.limit=bound;
         if(mode==2 && bound==2)input.offset=1;
-        plans.push_back(compile(input));
+        inputs.push_back(input);
     }
     for(int slices:{1,3,6})for(int pipeline:{1,2,3})for(int bound:{0,2,20,-1}) {
-        Input input{0,4,1,slices,false,1,pipeline};input.limit_mode=3;input.limit=bound;input.offset=bound==0?0:1;plans.push_back(compile(input));
+        Input input{0,4,1,slices,false,1,pipeline};input.limit_mode=3;input.limit=bound;input.offset=bound==0?0:1;inputs.push_back(input);
     }
-    {Input input{5,5,1,3,false,1,1};input.limit_mode=3;plans.push_back(compile(input));}
+    {Input input{5,5,1,3,false,1,1};input.limit_mode=3;inputs.push_back(input);}
     for(int slices:{1,3,6})for(int pipeline:{1,2,3})for(bool descending:{false,true}) {
-        Input input{0,4,1,slices,false,1,pipeline};input.limit_mode=5;input.limit=3;input.offset=1;input.descending=descending;plans.push_back(compile(input));
+        Input input{0,4,1,slices,false,1,pipeline};input.limit_mode=5;input.limit=3;input.offset=1;input.descending=descending;inputs.push_back(input);
     }
-    {Input input{5,5,1,3,false,1,1};input.limit_mode=5;plans.push_back(compile(input));}
+    {Input input{5,5,1,3,false,1,1};input.limit_mode=5;inputs.push_back(input);}
     for(int slices:{1,3,6})for(int pipeline:{1,2,3})for(bool descending:{false,true}) {
-        Input input{0,4,1,slices,false,1,pipeline};input.limit_mode=7;input.descending=descending;plans.push_back(compile(input));
+        Input input{0,4,1,slices,false,1,pipeline};input.limit_mode=7;input.descending=descending;inputs.push_back(input);
     }
-    for(int slices:{1,3}) {Input input{0,10,1,slices,false,1,3};input.limit_mode=8;input.descending=true;plans.push_back(compile(input));}
+    for(int slices:{1,3}) {Input input{0,10,1,slices,false,1,3};input.limit_mode=8;input.descending=true;inputs.push_back(input);}
     for(int slices:{1,3,6})for(int pipeline:{1,2,3}) {
-        Input ascending{0,10,1,slices,false,1,pipeline};ascending.limit_mode=9;plans.push_back(compile(ascending));
-        Input descending{5,-7,-2,slices,false,1,pipeline};descending.limit_mode=9;descending.descending=true;plans.push_back(compile(descending));
+        Input ascending{0,10,1,slices,false,1,pipeline};ascending.limit_mode=9;inputs.push_back(ascending);
+        Input descending{5,-7,-2,slices,false,1,pipeline};descending.limit_mode=9;descending.descending=true;inputs.push_back(descending);
     }
-    {Input input{5,5,1,3,false,1,1};input.limit_mode=7;input.descending=true;plans.push_back(compile(input));}
+    {Input input{5,5,1,3,false,1,1};input.limit_mode=7;input.descending=true;inputs.push_back(input);}
     for(int slices:{1,3})for(bool descending:{false,true}) {
-        Input input{0,10,1,slices,false,1,3};input.limit_mode=6;input.limit=4;input.offset=1;input.descending=descending;plans.push_back(compile(input));
+        Input input{0,10,1,slices,false,1,3};input.limit_mode=6;input.limit=4;input.offset=1;input.descending=descending;inputs.push_back(input);
     }
     for(int slices:{1,3})for(int bound:{2,20,-1}) {
-        Input input{0,4,1,slices,false,1,3};input.limit_mode=4;input.limit=bound;input.offset=1;plans.push_back(compile(input));
+        Input input{0,4,1,slices,false,1,3};input.limit_mode=4;input.limit=bound;input.offset=1;inputs.push_back(input);
     }
-    for(int slices:{1,6})for(int bound:{-1,2}) {Input input{0,4,1,slices,false,1,1};input.limit_mode=2;input.limit=bound;input.offset=1;plans.push_back(compile(input));}
-    for(int mode:{1,2}) {Input input{5,5,1,3,false,1,1};input.limit_mode=mode;plans.push_back(compile(input));}
+    for(int slices:{1,6})for(int bound:{-1,2}) {Input input{0,4,1,slices,false,1,1};input.limit_mode=2;input.limit=bound;input.offset=1;inputs.push_back(input);}
+    for(int mode:{1,2}) {Input input{5,5,1,3,false,1,1};input.limit_mode=mode;inputs.push_back(input);}
+    // Each scenario keeps its own Runtime and PlanningHeap. Compile independent
+    // scenarios within this fixture's four resource slots, and preserve replay order.
+    std::vector<std::optional<Built>> compiled(inputs.size());
+    const auto compile_lane = [&](size_t lane) {
+        for (size_t index = lane; index < inputs.size(); index += 4)
+            compiled[index].emplace(compile(inputs[index]));
+    };
+    auto lane_one = std::async(std::launch::async, compile_lane, 1);
+    auto lane_two = std::async(std::launch::async, compile_lane, 2);
+    auto lane_three = std::async(std::launch::async, compile_lane, 3);
+    compile_lane(0);
+    lane_one.get();
+    lane_two.get();
+    lane_three.get();
+    std::vector<Built> plans;
+    for (auto &built : compiled) plans.push_back(std::move(*built));
     for(const auto &built:plans)check(built.planning_heap_closed && built.session_connection.expired() && built.runtime.expired() && built.services.expired() && built.rdd.expired(),
         "persisted Range EP retained Session/runtime/services/RDD owner");
     for(const auto input:std::vector<Input>{{0,11,3,{},false,3},{0,10,1,3},{0,4,1,6},{1,-2,-2,6},

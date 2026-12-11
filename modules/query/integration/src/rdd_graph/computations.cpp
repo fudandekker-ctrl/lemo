@@ -1150,7 +1150,10 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                         const auto &column=input.columns.at(ordinal);
                         if(std::none_of(description.outputs[0].columns.begin(),description.outputs[0].columns.end(),[&](const auto &out){return out.value==column.value;}))break;
                         const auto fact=order_columns.find(reference->expr_id());
-                        require(fact!=order_columns.end(),"ordered native local input has no actual Sort comparison fact");
+                        if (fact == order_columns.end())
+                            throw std::invalid_argument("ordered native local input has no actual Sort comparison fact for " +
+                                reference->name() + " at " + region.root->region()->node_name() +
+                                " over " + parent->region()->node_name());
                         spec.input_order.push_back({{input.producer,ordinal,column.value},!order->direction().is_ascending(),
                             order->null_ordering().is_nulls_first(),fact->second.comparison});
                     }
@@ -1421,11 +1424,14 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
             (request.kind == p::PhysicalNodeKind::PartitionedNestedLoopJoin ||
                 (left_single && (broadcast->is_nested_loop() || broadcast->has_computed_keys()))) &&
             !broadcast->region()->output_ordering().empty();
-        if (sort_aggregate || ordered_nested_loop) {
+        const bool ordered_shj = join_body &&
+            e::CurrentAccess::get().cast<const e::joins::ShuffledHashJoinExec>(join->region()) &&
+            (join->computed_input(false) || join->computed_input(true)) && !join->region()->output_ordering().empty();
+        if (sort_aggregate || ordered_nested_loop || ordered_shj) {
             encodings.at(node_id).ordered_body = sort_aggregate ? OrderedBodyEncoding::AggregateCore :
-                OrderedBodyEncoding::NestedLoopCore;
+                OrderedBodyEncoding::JoinCore;
             const auto ordering = sort_aggregate ? aggregate->phase_binding()->output_ordering() :
-                broadcast->region()->output_ordering();
+                region.root->region()->output_ordering();
             if(!ordering.empty()) {
                 // One real RDD owns both computations. The core's
                 // immutable layout and values cross an internal narrow edge;
@@ -1457,10 +1463,12 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 sort_request.kind=p::PhysicalNodeKind::Sort;sort_request.node=sorted;
                 // Match the output codec's actual Final Hash domain for every
                 // tuple width, including the existing single-key path.
-                sort_request.hash_lineage = sort_aggregate && (request.hash_lineage ||
-                    aggregate->phase_binding()->inherits_group_hash() ||
-                    (final_aggregate && aggregate_shuffle && aggregate_shuffle->hash_binding()));
+                sort_request.hash_lineage = (ordered_shj && request.hash_lineage) ||
+                    (sort_aggregate && (request.hash_lineage ||
+                        aggregate->phase_binding()->inherits_group_hash() ||
+                        (final_aggregate && aggregate_shuffle && aggregate_shuffle->hash_binding())));
                 sort_request.synthetic_order=order;sort_request.output_schema=output_schema;
+                sort_request.require_inline_inputs = ordered_shj;
                 sort_request.selected_node=std::make_shared<p::SortNode>(sorted,order);
                 p::FragmentInput source;source.port=0;source.producer=core.ref;source.columns=input.columns;
                 source.source_columns=input.columns;source.schema=output_schema;source.bindings=input.bindings;
@@ -1480,7 +1488,7 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 }
                 task_count+=sorted_computation.partitions.size();require(task_count<=max_rdd_partition_entries,"native RDD task-domain capacity");
                 const auto encoding = sort_aggregate ? OrderedBodyEncoding::AggregateOutputSort :
-                    OrderedBodyEncoding::NestedLoopOutputSort;
+                    OrderedBodyEncoding::JoinOutputSort;
                 encodings.emplace(sort_id,Encoding{region.root,sort_request.kind,output_schema,sort_request.selected_node,{},layout,{},{},encoding});
                 outputs.back()={{sort_id,0},sorted.outputs.front(),output_schema,graph.computations.size(),layout};
                 graph.execution.result_stage=sorted_computation.id;

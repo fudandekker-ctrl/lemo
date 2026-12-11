@@ -200,9 +200,22 @@ void contracts(Fixture &f){
 void restoration(){
     Expr frozen;{Fixture producer;frozen=factorial(producer,number(5));}
     Fixture consumer;check(consumer.compiler.evaluate_constant(frozen)==d::Value::HUGEINT(120),"Factorial restores after producer destruction");
-    auto ieee=consumer.connection.Query("SET ieee_floating_point_ops=false");check(!ieee->HasError(),"factorial unrelated IEEE change");
-    check(consumer.compiler.evaluate_constant(frozen)==d::Value::HUGEINT(120),"Factorial kernel has no IEEE callback dependency");
-    auto dialect=consumer.connection.Query("SET dialect_compatibility_mode='spark'");check(!dialect->HasError(),"factorial changed dialect");rejects([&]{consumer.compiler.evaluate_constant(frozen);},"binding environment changed");
+    d::DuckDB settings_database(nullptr);
+    d::Connection non_ieee(settings_database);
+    auto ieee = non_ieee.Query("SET ieee_floating_point_ops=false");
+    check(!ieee->HasError(), "configure independent non-IEEE connection");
+    lemo::CatalystExpressionCompiler non_ieee_compiler(non_ieee, c::AttributeSeq({}));
+    rejects([&] { non_ieee_compiler.evaluate_constant(frozen); }, "binding environment changed");
+    const auto rebound = lemo::bind_native_factorial(non_ieee, planning_node<c::Factorial>(number(5)));
+    check(non_ieee_compiler.evaluate_constant(rebound) == d::Value::HUGEINT(120),
+        "result is unchanged after rebinding in the non-IEEE environment");
+
+    d::DuckDB dialect_database(nullptr);
+    d::Connection other_dialect(dialect_database);
+    auto dialect = other_dialect.Query("SET dialect_compatibility_mode='spark'");
+    check(!dialect->HasError(), "configure independent Spark dialect connection");
+    lemo::CatalystExpressionCompiler dialect_compiler(other_dialect, c::AttributeSeq({}));
+    rejects([&] { dialect_compiler.evaluate_constant(frozen); }, "binding environment changed");
 }
 } // namespace
 int main(){try{e::PlanningHeapHost host;host.invoke([](Access &){Fixture f;for(auto type:{"TINYINT","SMALLINT","INTEGER"}){

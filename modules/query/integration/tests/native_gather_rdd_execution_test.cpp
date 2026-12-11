@@ -871,16 +871,14 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
         check(cut.producer==build_stage->id && cut.exchange==build_stage->exchanges[0].id &&
             cut.port==build_stage->exchanges[0].port,"lowered Broadcast witness lost the actual build cut");
         for(const auto &task:probe_stage->tasks) {
-            const auto port=std::find_if(task.input_ports.begin(),task.input_ports.end(),[](const auto &port) {
-                return port.kind==PartitionReadKind::Broadcast;
-            });
-            // Additional local key filters can shift the fused region's port
-            // ordinals. The exchange and producer checks bind the build input.
-            check(port!=task.input_ports.end() &&
-                (options_join.checked_offset || options_join.broadcast_threshold || options_join.ordered_stream ||
-                    port->port==(broadcast_build_left?1U:2U)) &&
-                port->exchange==build_stage->exchanges[0].id && port->inputs.size()==1,
-                "BHJ task lost its explicit complete broadcast input");
+            const auto is_broadcast = [](const auto &port) { return port.kind == PartitionReadKind::Broadcast; };
+            check(std::count_if(task.input_ports.begin(), task.input_ports.end(), is_broadcast) == 1,
+                "BHJ task must consume exactly one broadcast input port");
+            // Stage port numbers identify lowered inputs, independently of the
+            // join-side position already asserted on the physical Join.
+            const auto port = std::find_if(task.input_ports.begin(), task.input_ports.end(), is_broadcast);
+            check(port->exchange == cut.exchange, "BHJ input points to a foreign broadcast exchange");
+            check(port->inputs.size() == 1, "BHJ broadcast port does not have exactly one input");
             const auto &input=task.inputs.at(port->inputs[0]);
             check(input.producer && input.producer->stage_id==build_stage->id && input.shuffle &&
                 input.shuffle->map_begin==0 && input.shuffle->map_end==build_stage->tasks.size() && input.shuffle->bucket_end==1,

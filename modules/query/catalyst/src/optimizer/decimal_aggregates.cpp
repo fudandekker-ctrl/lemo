@@ -24,7 +24,7 @@ Expression::Ptr DecimalAggregates::rewrite(const Expression::Ptr &expression) co
     auto access = CurrentAccess::get();
     const auto window = access.cast<const WindowExpression>(expression);
     const auto aggregate = access.cast<const AggregateExpression>(window ? window->window_function() : expression);
-    if (!aggregate || !aggregate->resolved() || !backend()) return expression;
+    if (!aggregate || !aggregate->resolved()) return expression;
     const auto function = aggregate->aggregate_function();
     if (function->children().size() != 1) return expression;
     const auto input = function->children()[0];
@@ -78,6 +78,9 @@ Expression::Ptr DecimalAggregates::rewrite(const Expression::Ptr &expression) co
 }
 LogicalPlan::Ptr DecimalAggregates::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null DecimalAggregates plan");
+    // An unconfigured invocation cannot decide whether a configured rule
+    // can rewrite this node, so do not cache an ineffective result.
+    if (!backend()) return plan;
     const auto relevant = [](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::SUM) || bits.contains_pattern(TreePattern::AVERAGE);
     };

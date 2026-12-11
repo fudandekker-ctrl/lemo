@@ -75,7 +75,14 @@ void native_qualification() {
         auto candidate = compiler.evaluate_constant(Literal::false_literal());
         check(!candidate.IsNull() && !candidate.GetValue<bool>(),"fixed-source FALSE candidate suppresses the observable error");
     }
-    auto list_error = compiler.bind_in(make<In>(nil,Expression::Children{bad}));
+    auto null_probe = compiler.bind_in(make<In>(nil, Expression::Children{bad}));
+    auto expected_null = connection.Query("SELECT NOT (NULL::INTEGER IN (CAST('bad' AS INTEGER)))");
+    expected_null->ThrowIfError();
+    expected_null->Complete();
+    check(d::Value::NotDistinctFrom(compiler.evaluate_constant(make<Not>(null_probe)),
+        expected_null->Collection().GetValue(0, 0)),
+        "NULL probe preserves the native membership evaluation result");
+    auto list_error = compiler.bind_in(make<In>(integer(2),Expression::Children{nil,bad}));
     conversion_error(compiler,make<Not>(list_error));
     guard_rejects(make<Not>(list_error));
     for (const auto &value : std::vector<d::Value>{d::Value::INTEGER(-1),d::Value::INTEGER(1),d::Value::INTEGER(2),d::Value(d::LogicalType::INTEGER)}) {
@@ -98,7 +105,7 @@ void native_qualification() {
     Expression::Children row_membership{
         row_compiler.bind_in(make<In>(row_cast,Expression::Children{nil})),
         row_compiler.bind_in_set(make<InSet>(row_cast,LiteralValueSet({d::Value(d::LogicalType::INTEGER)}))),
-        row_compiler.bind_in(make<In>(nil,Expression::Children{row_cast}))};
+        row_compiler.bind_in(make<In>(integer(2),Expression::Children{nil,row_cast}))};
     d::DataChunk batch;
     batch.Initialize(d::Allocator::DefaultAllocator(),{d::LogicalType::VARCHAR});
     batch.SetChildCardinality(1); batch.SetValue(0,0,d::Value("bad"));
@@ -329,9 +336,9 @@ void native_results_and_combinations() {
     }
     // Preceding NULL propagation preserves the list error. The later predicate
     // guard retains its separately approved rejection policy.
-    auto null_int=make<Literal>(d::Value(d::LogicalType::INTEGER));
     auto bad=compiler.bind_cast(make<Cast>(make<Literal>(d::Value("bad")),d::LogicalType::INTEGER));
-    auto membership=compiler.bind_in(make<In>(null_int,Expression::Children{bad}));
+    auto null_int=make<Literal>(d::Value(d::LogicalType::INTEGER));
+    auto membership=compiler.bind_in(make<In>(integer(2),Expression::Children{null_int,bad}));
     auto dangerous=make<Not>(membership);conversion_error(compiler,dangerous);guard_rejects(dangerous);
     auto propagated=condition(make<NullPropagation>()->apply(filtered(dangerous)));
     check(propagated == dangerous, "NullPropagation cannot erase a throwable list before the later predicate guard");

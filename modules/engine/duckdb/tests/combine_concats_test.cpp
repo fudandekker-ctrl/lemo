@@ -190,8 +190,10 @@ void definition_boundaries(Fixture &f){
     Fixture consumer;auto fresh=concat(consumer,{a,b});check(frozen->fast_equals(*fresh),"Concat structural identity remains stable across engine instances");
     Rows rows{{d::Value("a"),d::Value("b")},{d::Value(d::LogicalType::VARCHAR),d::Value("b")}};
     check(execute_branch(consumer,project(frozen,leaf),leaf,rows)==execute_branch(consumer,project(fresh,leaf),leaf,rows),"frozen Concat executes after producer instance destruction");
-    auto setting=consumer.connection.Query("SET dialect_compatibility_mode='spark'");check(!setting->HasError(),"Concat dialect fixture setup");
-    rejects([&]{lemo::restore_native_concat(consumer.connection,static_cast<const c::Concat &>(*frozen));},"binding environment changed");
+    d::DuckDB other_database(nullptr);
+    d::Connection other_dialect(other_database);
+    auto setting=other_dialect.Query("SET dialect_compatibility_mode='spark'");check(!setting->HasError(),"Concat dialect fixture setup");
+    rejects([&]{lemo::restore_native_concat(other_dialect,static_cast<const c::Concat &>(*frozen));},"binding environment changed");
 }
 bool custom_blob_text(d::Vector &,d::Vector &result,d::idx_t count,d::CastParameters &){result.Reference(d::Value("wrapped"),d::count_t(count));return true;}
 int unused_cast_binds=0;

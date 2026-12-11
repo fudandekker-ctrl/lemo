@@ -221,12 +221,12 @@ void native_collections(Fixture &f){
         const Rows list_rows{{list},{collection_list(type,{})},{d::Value(list_type)}},map_rows{{map},{collection_map(d::LogicalType::DOUBLE,type,{},{})},{d::Value(map_type)}};
         const std::string name=type==d::LogicalType::FLOAT?"FLOAT":"DOUBLE";
         const auto cl=canonical("x",name),cm=canonical("e.value",name);
-        auto list_expected=query(f,"SELECT list_transform(l,x -> "+cl+") FROM (VALUES (list_value('-0.0'::"+name+",'NaN'::"+name+",NULL::"+name+",7::"+name+")),([]::"+name+"[]),(NULL::"+name+"[])) t(l)");
+        auto list_expected=query(f,"SELECT list_transform(l,lambda x: "+cl+") FROM (VALUES (list_value('-0.0'::"+name+",'NaN'::"+name+",NULL::"+name+",7::"+name+")),([]::"+name+"[]),(NULL::"+name+"[])) t(l)");
         auto list_actual=check_both(f,rule->normalize(l),{l},list_rows,list_expected);
         const auto &elements=d::ListValue::GetChildren(list_actual[0]);
         if(type==d::LogicalType::FLOAT)check(bits_of<uint32_t>(elements[0].GetValue<float>())==0&&bits_of<uint32_t>(elements[1].GetValue<float>())==0x7fc00000U,"list float canonical IEEE bits");
         else check(bits_of<uint64_t>(elements[0].GetValue<double>())==0&&bits_of<uint64_t>(elements[1].GetValue<double>())==UINT64_C(0x7ff8000000000000),"list double canonical IEEE bits");
-        auto map_expected=query(f,"SELECT map_from_entries(list_transform(map_entries(m),e -> struct_pack(key := e.key,value := "+cm+"))) FROM (VALUES (map(list_value('-0.0'::DOUBLE,'NaN'::DOUBLE),list_value('-0.0'::"+name+",'NaN'::"+name+"))),(map([]::DOUBLE[],[]::"+name+"[])),(NULL::MAP(DOUBLE,"+name+"))) t(m)");
+        auto map_expected=query(f,"SELECT map_from_entries(list_transform(map_entries(m),lambda e: struct_pack(key := e.key,value := "+cm+"))) FROM (VALUES (map(list_value('-0.0'::DOUBLE,'NaN'::DOUBLE),list_value('-0.0'::"+name+",'NaN'::"+name+"))),(map([]::DOUBLE[],[]::"+name+"[])),(NULL::MAP(DOUBLE,"+name+"))) t(m)");
         auto map_actual=check_both(f,rule->normalize(m),{m},map_rows,map_expected);
         const auto &entries=d::MapValue::GetChildren(map_actual[0]);check(entries.size()==2,"map entry count/order retained");
         check(bits_of<uint64_t>(d::StructValue::GetChildren(entries[0])[0].GetValue<double>())==UINT64_C(0x8000000000000000)&&bits_of<uint64_t>(d::StructValue::GetChildren(entries[1])[0].GetValue<double>())==UINT64_C(0xfff8123412341234),"generic MAP retains original zero/NaN key bits");

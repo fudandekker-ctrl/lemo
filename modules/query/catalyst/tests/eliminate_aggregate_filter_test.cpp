@@ -237,7 +237,7 @@ void native_results_and_combinations() {
         });
     }
     check(cast_node<const Literal>(output(make<Configured>(f.evaluator())->execute(false_plan)))!=nullptr,"real configured Optimizer consumes rule");
-    rejects([&]{make<Unassembled>()->execute(false_plan);},"unavailable");
+    rejects([&]{make<Unassembled>()->execute(false_plan);},"default batches require query-owned OptimizerServices");
     auto wrong=make<EliminateAggregateFilter>(closure<EliminateAggregateFilter::EmptyEvaluator>(std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const AggregateFunction &){return d::Value::INTEGER(0);}));
     rejects([&]{wrong->apply(false_plan);},"invalid native empty aggregate result");
     auto wrong_null=make<EliminateAggregateFilter>(closure<EliminateAggregateFilter::EmptyEvaluator>(std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const AggregateFunction &fn){return d::Value(fn.data_type());}));

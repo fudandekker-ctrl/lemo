@@ -200,6 +200,9 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             ((fragment.partitioning->scope==NativePartitionScope::UnionLocal || fragment.partitioning->scope==NativePartitionScope::GroupedUnionLocal) && fragment.partitioning->keys.empty())) && !fragment.topn),"native composition requires complete or proven partition-local domain");
         }
         require(fragment.state_codec==native_state_fragment(*root),"native aggregate state format mismatch");
+        if (fragment.ordered_join && fragment.state_codec && !fragment.ordered_left_join)
+            require(!fragment.ordered_existence_join && !fragment.partition_pairs &&
+                ordered_join_wide_payload_graph(*root), "ordered Join requires qualified HUGEINT payload");
         if(fragment.local_pipeline) require(!fragment.topn && !fragment.range && !fragment.join_keys &&
             !fragment.composition && !fragment.window && !fragment.any_join && !fragment.set_operations &&
             !fragment.subqueries && !fragment.values && !fragment.generators, "local pipeline mixed capabilities");
@@ -299,13 +302,13 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             actual_partition=full_outer_stage_contract(*root,fragment.full_outer_stage,full_outer_numbering.get());
         }
         if (fragment.replicate_rows) {
-            require(fragment.generators && !fragment.expand && !fragment.state_codec && !fragment.state_window &&
+            require(fragment.generators && !fragment.expand && !fragment.state_window &&
                 !fragment.composition && !fragment.window && !fragment.values && !fragment.subqueries &&
                 !fragment.any_join && !fragment.set_operations && !fragment.join_keys && !fragment.topn &&
                 !fragment.range && !fragment.offset && !fragment.rank && !fragment.local_pipeline &&
                 !fragment.seeded_generator && !fragment.range_input && !fragment.collection_partitions &&
                 fragment.output_lineage.empty(), "ReplicateRows mixed capabilities");
-            actual_partition = replicate_rows_contract(*root);
+            actual_partition = replicate_rows_contract(*root, fragment.state_codec);
         }
         if (merge_id_proof) {
             require(fragment.window && !fragment.merge_rows && !fragment.expand && !fragment.state_codec &&

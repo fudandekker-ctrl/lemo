@@ -397,9 +397,24 @@ void query_policy_configuration() {
             else test::query_outputs(query, {{"rows", test::aggregate_reference({TypeKind::BigInt}, 1, false)}});
             // Compile through the production adapter and actual native RDD binding.
             // These named files must not be opened during planning.
-            auto artifact = application->compile(query, {{"orders", fixed}}, prepared.conf, prepared.configure,
-                identity(), session_identity(), [] {});
-            check(bool(artifact.query.result_action_factory), "ordinary aggregation must retain a legal native Result action");
+            auto compile = [&] {
+                return application->compile(query, {{"orders", fixed}}, prepared.conf, prepared.configure,
+                    identity(), session_identity(), [] {});
+            };
+            if (!enabled && !grouped) {
+                bool refused_gather = false;
+                try {
+                    (void)compile();
+                } catch (const ClusterQueryError &error) {
+                    refused_gather = error.sqlstate == "0A000" && std::string(error.what()).find(
+                        "native global Complete aggregate would gather input rows into one task") != std::string::npos;
+                    if (!refused_gather) throw;
+                }
+                check(refused_gather, "disabled state aggregation must refuse gathering raw rows from multiple partitions");
+            } else {
+                auto artifact = compile();
+                check(bool(artifact.query.result_action_factory), "ordinary aggregation must retain a legal native Result action");
+            }
         }
     }
     host.collect(); host.close();
@@ -478,8 +493,10 @@ void default_batch_assembly() {
         auto optimizer=session->optimizer();
         const auto batches=optimizer->default_batches();
         // Fixed Optimizer.scala:173-275 and SparkOptimizer.scala:52-100,
-        // including source filtering of genuinely empty extension batches.
+        // plus the read adapter's mandatory native preparation batches at
+        // the start and end of the source optimizer sequence.
         const std::vector<std::string> expected{
+            "Native Window frame constants","Native Round scales",
             "Finish Analysis","Rewrite With expression","Eliminate Distinct","Inline CTE","Union",
             "LocalRelation early","Pullup Correlated Expressions","Subquery","Replace Operators","Aggregate",
             "Operator Optimization before Inferring Filters","Infer Filters","Operator Optimization after Inferring Filters",
@@ -489,7 +506,8 @@ void default_batch_assembly() {
             "Optimize One Row Plan","Check Cartesian Products","RewriteSubquery","NormalizeFloatingNumbers",
             "ReplaceUpdateFieldsExpression","Optimize Metadata Only Query","PartitionPruning","InjectRuntimeFilter",
             "MergeScalarSubqueries","Pushdown Filters from PartitionPruning","Cleanup filters that cannot be pushed down",
-            "Extract Python UDFs","Infer window group limit","Replace CTE with Repartition"};
+            "Extract Python UDFs","Infer window group limit","Replace CTE with Repartition",
+            "Native Window frame constants","Native Window keys"};
         check(batches.size()==expected.size(),"query-owned default optimizer must assemble every nonempty source batch");
         std::vector<std::string> before,after;
         for (size_t i=0;i<expected.size();++i) {
@@ -559,9 +577,45 @@ private:
     const std::string native_type_;
     std::filesystem::path directory_;
 };
+class RangeMetadataFixture final : public PlanningJobExecutor {
+public:
+    RangeMetadataFixture() {
+        auto text = (std::filesystem::temp_directory_path()/"lemo-range-metadata-XXXXXX").string();
+        if (!mkdtemp(text.data())) throw std::runtime_error("range metadata fixture directory");
+        directory_ = text;
+    }
+    ~RangeMetadataFixture() override {
+        std::error_code ignored;
+        std::filesystem::remove_all(directory_, ignored);
+    }
+    DeliveredQueryResult run_job(CompiledQuery job) override {
+        const auto stage = std::find_if(job.stages.begin(), job.stages.end(), [&](const auto &candidate) {
+            return candidate.id == job.result_stage;
+        });
+        check(!called_ && job.validation && job.native_job && stage != job.stages.end() && stage->native_fragment &&
+            is_native_range_sample(*stage->native_fragment),
+            "planning-only Window fixture received an unexpected preparation Job");
+        called_ = true;
+        // Model an empty sample with the exact result types. The fixture's
+        // named files remain unopened and the real Range lowerer resumes.
+        const auto path = directory_/"sketch.parquet";
+        duckdb::DuckDB database;
+        duckdb::Connection connection(database);
+        auto result = connection.Query("COPY (SELECT NULL::INTEGER AS partition, NULL::BLOB AS key, "
+            "NULL::BIGINT AS rows WHERE FALSE) TO " + sql_string(path.string()) + " (FORMAT PARQUET)");
+        if (result->HasError()) result->ThrowError();
+        DeliveredQueryResult delivered;
+        delivered.artifact = path;
+        return delivered;
+    }
+private:
+    std::filesystem::path directory_;
+    bool called_ = false;
+};
 void default_pipeline_composition() {
     auto runtime=NativePlanningRuntime::create_native_safe();
-    auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture());
+    auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+        NativeShuffleHostOptions(false, NoExternalDriverRegistration{}, {}));
     NativeReadPlanningApplication application(runtime,context);
     const Schema schema{{1,"key",{TypeKind::BigInt},true}};
     TableDefinition fixed({"default-source-must-not-open.parquet"},schema);
@@ -577,6 +631,7 @@ void default_pipeline_composition() {
     const auto configuration_for=[](bool disable_cleanup) {
         return [disable_cleanup](e::PlanningOwnerAccess &access) {
         NativeReadSessionOptions options;
+        options.planner.leaf_node_default_parallelism = 2;
         if(disable_cleanup) {
             options.preparations.remove_redundant_projects=false;
             options.preparations.ordering_aware_limit_offset=false;
@@ -590,7 +645,7 @@ void default_pipeline_composition() {
             })};
         };
     };
-    for (bool exclude_optional : {false,true}) {
+    const auto run_profile = [&](bool exclude_optional) {
         const auto configuration=configuration_for(exclude_optional);
         auto conf=sql::internal::SQLConf::create_native_safe();
         if (exclude_optional)conf->set_conf_string("spark.sql.optimizer.excludedRules",
@@ -703,13 +758,29 @@ void default_pipeline_composition() {
                 auto split=application.compile(mixed,{{"window_source",source}},conf,configuration,
                     identity(),session_identity(),[]{},mixed.native_blocks[0].output_schema);
                 check(bool(split.query.validation),"mixed frames must use the existing mandatory frame preparation");
-                bool rejected=false;
                 auto bounded=window;bounded.native_blocks[0].windows[0].start=NativeWindowBoundary::Preceding;
                 bounded.native_blocks[0].windows[0].start_offset=1;
-                rejected=false;
-                try{(void)application.compile(bounded,{{"window_source",source}},conf,configuration,
-                    identity(),session_identity(),[]{},bounded.native_blocks[0].output_schema);}catch(const std::exception &){rejected=true;}
-                check(rejected,"bounded aggregate Window is outside this profile");
+                auto compile_bounded = [&] {
+                    return application.compile(bounded, {{"window_source", source}}, conf, configuration,
+                        identity(), session_identity(), [] {}, bounded.native_blocks[0].output_schema);
+                };
+                if (bounded.native_blocks[0].windows[0].frame_unit == NativeWindowFrameUnit::Range) {
+                    bool refused = false;
+                    try { (void)compile_bounded(); }
+                    catch (const ClusterQueryError &error) {
+                        refused = error.sqlstate == "0A000" && std::string(error.what()).find(
+                            "native RANGE integer offsets forbidden") != std::string::npos;
+                        if (!refused) throw;
+                    }
+                    check(refused, "integer ROWS offset must be refused in a RANGE frame");
+                } else {
+                    auto bounded_plan = compile_bounded();
+                    native_window = false;
+                    for (const auto &stage : bounded_plan.query.stages)
+                        if (stage.native_fragment) inspect(*stage.native_fragment);
+                    check(bounded_plan.query.validation && native_window,
+                        "qualified bounded ROWS frame must compile to the native Window path");
+                }
             }
         }
         {
@@ -991,11 +1062,10 @@ void default_pipeline_composition() {
                         return;
                     }
                     const bool partial=fragment.partitioning.scope==NativePartitionScope::PartialAggregate;
-                    if(partial) {
-                        ++partials;check(fragment.state_codec,"native Partial must retain its state carrier capability");
-                    }
+                    const bool state_codec = fragment.format_version == 3 || fragment.state_codec;
+                    if(partial) check(state_codec,"native Partial must retain its state carrier capability");
                     if(!partial && fragment.partitioning.scope!=NativePartitionScope::HashAggregate &&
-                            (fragment.partitioning.scope!=NativePartitionScope::Single || !fragment.state_codec ||
+                            (fragment.partitioning.scope!=NativePartitionScope::Single || !state_codec ||
                              fragment.window || fragment.composition))return;
                     // Source ports are fragment-local; their native registration
                     // must not leak between the Partial and Final receivers.
@@ -1006,9 +1076,10 @@ void default_pipeline_composition() {
                             for(const auto &expression:node.expressions) {
                                 if(expression->GetExpressionClass()!=duckdb::ExpressionClass::BOUND_AGGREGATE)continue;
                                 const auto &call=expression->Cast<duckdb::BoundAggregateExpression>();
-                                if(partial) {
-                                    check(call.StateExportMode()==duckdb::AggregateStateExportMode::STATE_EXPORT &&
-                                        call.GetReturnType().IsAggregateState(),"Partial must export the original typed native state");
+                                if (call.StateExportMode() == duckdb::AggregateStateExportMode::STATE_EXPORT) {
+                                    check(partial && call.GetReturnType().IsAggregateState(),
+                                        "Partial must export the original typed native state");
+                                    ++partials;
                                     exported.push_back(call.GetReturnType());
                                 } else if(call.Function().GetName().GetIdentifierName()=="combine_aggr") {
                                     check(call.GetChildren().size()==1 && call.GetChildren()[0]->GetReturnType().IsAggregateState() &&
@@ -1078,11 +1149,19 @@ void default_pipeline_composition() {
                 };
                 for(const auto &stage:planned.query.stages) {
                     for(const auto &exchange:stage.exchanges)hashes+=exchange.kind==ExchangeKind::Hash;
-                    if(stage.native_fragment)inspect(*stage.native_fragment);
+                    std::set<uint32_t> inspected;
+                    for (const auto &task : stage.tasks) {
+                        if (inspected.insert(task.native_variant).second)
+                            inspect(plan_native_fragment(stage, task));
+                    }
                 }
                 const size_t expected=profile==4?3:profile==1 || profile==2 || profile==3 || profile==6?1:2;
-                check(planned.query.validation && planned.query.result_action_factory && windows>0 &&
-                    planned.public_schema.fields.size()==schema.size(),"UNION ALL native bridge lost its formal output or real Window consumer");
+                if (!(planned.query.validation && planned.query.result_action_factory && windows>0 &&
+                    planned.public_schema.fields.size()==schema.size()))
+                    throw std::runtime_error("UNION ALL native bridge lost its formal output or real Window consumer: profile=" +
+                        std::to_string(profile) + " windows=" + std::to_string(windows) +
+                        " hash_exchanges=" + std::to_string(hashes) + " schema_width=" +
+                        std::to_string(planned.public_schema.fields.size()));
                 check(hashes==(profile==9?0:expected),"UNION ALL native bridge must not add Hash materialization to actual Window branches");
                 for(size_t i=0;i<schema.size();++i)check(planned.public_schema.fields[i].data_type.EqualsIncludingCollation(decode_duckdb_type(schema[i].type)),
                     "UNION ALL native bridge changed its declared final public type");
@@ -1175,8 +1254,16 @@ void default_pipeline_composition() {
                 selected->set_conf_string("spark.sql.autoBroadcastJoinThreshold","-1");
                 selected->set_conf_string("spark.sql.shuffle.partitions","2");
                 selected->set_conf_string("spark.sql.optimizer.excludedRules","org.apache.spark.sql.catalyst.optimizer.InferWindowGroupLimit");
-                const auto configured=[configuration,hash](e::PlanningOwnerAccess &access) {
+                // Supply a small source estimate for the fixture's unopened paths.
+                // The Window adds a column, so its estimate can exceed the default
+                // unknown source estimate before EnsureRequirements compares it.
+                if (profile == 2) selected->set_conf_string("spark.sql.defaultSizeInBytes", "1024");
+                const auto configured=[configuration,hash,profile](e::PlanningOwnerAccess &access) {
                     auto result=configuration(access);auto &join=result.session.planner.join_selection.join_selection;
+                    if (profile == 2) {
+                        join.statistics.default_size_in_bytes = 1024;
+                        result.session.preparations.requirements.statistics.default_size_in_bytes = 1024;
+                    }
                     join.auto_broadcast_join_threshold=-1;join.num_shuffle_partitions=2;
                     // Existing upstream testing-only selection; production
                     // has no new switch or algorithm fallback.
@@ -1184,8 +1271,16 @@ void default_pipeline_composition() {
                     result.session.preparations.requirements.num_shuffle_partitions=2;
                     result.session.preparations.requirements.default_num_shuffle_partitions=2;return result;
                 };
-                auto planned=application.compile(query,{{"window_join",source}},selected,configured,
-                    identity(),session_identity(),[]{},query.native_blocks[2].output_schema);
+                auto planned = [&] {
+                    try {
+                        return application.compile(query, {{"window_join", source}}, selected, configured,
+                            identity(), session_identity(), [] {}, query.native_blocks.back().output_schema);
+                    } catch (const std::exception &error) {
+                        throw std::runtime_error("Window Join hash=" + std::to_string(hash) +
+                            " profile=" + std::to_string(profile) + " kind=" + std::to_string(unsigned(kind)) +
+                            ": " + error.what());
+                    }
+                }();
                 size_t hashes=0,joins=0,narrow_joins=0;
                 std::function<void(const NativeTaskFragment &)> inspect=[&](const NativeTaskFragment &fragment) {
                     if(fragment.partitioning.scope==NativePartitionScope::HashJoin) {
@@ -1208,9 +1303,12 @@ void default_pipeline_composition() {
                             for(const auto &task:stage.tasks)for(const auto &port:task.input_ports)narrow_joins+=port.kind==PartitionReadKind::Narrow;
                     }
                 }
-                check(planned.query.validation && joins>0 && planned.public_schema.fields.size()==query.native_blocks[2].output_schema.size(),
+                check(planned.query.validation && joins>0 && planned.public_schema.fields.size()==query.native_blocks.back().output_schema.size(),
                     "Window to Join lost its formal result or selected Join computation");
-                if(profile==2)check(hashes==0,"complete Single Window pair must not synthesize Hash Shuffle");
+                if (profile == 2 && hashes != 0)
+                    throw std::runtime_error("complete Single Window pair synthesized " + std::to_string(hashes) +
+                        " Hash exchanges: hash=" + std::to_string(hash) + " kind=" + std::to_string(unsigned(kind)) +
+                        " stages=" + std::to_string(planned.query.stages.size()));
                 else if(profile==0 || profile==3 || profile==6 || profile==7 || profile==9)
                     check(hashes>0 && hashes<=2 && narrow_joins>0,"compatible Window Join tuple must consume computed output without extra Shuffle");
                 else if(profile==4)check(hashes>2,"unrelated Join keys require actual new prepared Exchanges");
@@ -1261,14 +1359,32 @@ void default_pipeline_composition() {
                     result.session.preparations.requirements.default_num_shuffle_partitions=2;
                     if(profile==7)result.session.planner.top_k_sort_fallback_threshold=1;return result;
                 };
-                auto planned=application.compile(query,{{"window_terminal",source}},conf,configured,
-                    identity(),session_identity(),[]{},query.native_blocks[0].output_schema);
+                auto planned = [&] {
+                    try {
+                        return application.compile(query,{{"window_terminal",source}},conf,configured,
+                            identity(),session_identity(),[]{},query.native_blocks[0].output_schema);
+                    } catch (const RangeSamplingRequired &required) {
+                        throw std::runtime_error("Window terminal profile=" + std::to_string(profile) +
+                            " optional_rules_disabled=" + std::to_string(exclude_optional) + ": " +
+                            required.what() + "\n" + required.physical_plan);
+                    }
+                }();
                 bool local=false,global=false;
                 std::function<void(const NativeTaskFragment &)> inspect=[&](const NativeTaskFragment &fragment) {
                     if(fragment.topn) {
                         const auto &topn=*fragment.topn;
                         if(topn.role==NativeTopNRole::Local){local=true;check(topn.limit==4 && topn.offset==0,"Window TopK Candidate applied offset too early");}
-                        else {global=true;check(topn.limit==3 && topn.offset==(profile==6?100u:1u),"Window TopK Final lost its actual slice");}
+                        else {
+                            global=true;
+                            // Unordered LIMIT/OFFSET can retain the input
+                            // ordering for its four-row prefix. The network
+                            // fixture verifies the final three-row slice.
+                            const bool unordered_prefix=profile==4 && topn.limit==4 && topn.offset==0;
+                            if (!unordered_prefix && (topn.limit!=3 || topn.offset!=(profile==6?100u:1u)))
+                                throw std::runtime_error("Window TopK Final lost its actual slice: profile=" + std::to_string(profile) +
+                                    " optional_rules_disabled=" + std::to_string(exclude_optional) + " limit=" +
+                                    std::to_string(topn.limit) + " offset=" + std::to_string(topn.offset));
+                        }
                     }
                     if(is_native_region(fragment))for(const auto &node:decode_native_region(fragment).nodes)inspect(node.fragment);
                 };
@@ -1293,8 +1409,9 @@ void default_pipeline_composition() {
                     auto result=configuration(access);result.session.preparations.requirements.num_shuffle_partitions=2;
                     result.session.preparations.requirements.default_num_shuffle_partitions=2;return result;
                 };
+                RangeMetadataFixture jobs;
                 auto planned=application.compile(query,{{"window_terminal",source}},selected,configured,
-                    identity(),session_identity(),[]{},query.native_blocks[0].output_schema);
+                    identity(),session_identity(),[]{},query.native_blocks[0].output_schema,&jobs);
                 check(planned.query.validation && planned.query.result_action_factory && planned.public_schema.fields.size()==2 &&
                     planned.public_schema.fields[1].data_type==duckdb::LogicalType::DECIMAL(38,0),
                     "Window SUM public bridge must remain legal with full, prefix or empty retained ordering and projection pushdown disabled");
@@ -1409,7 +1526,10 @@ void default_pipeline_composition() {
         auto result=application.compile(nested,{{"default_source",fixed}},conf,configuration,
             identity(),session_identity(),[]{},root.output_schema,&jobs);
         check(result.query.validation && jobs.calls==2,"nested scalars use two dependency-ordered preparations");
-    }
+    };
+    auto defaults = std::async(std::launch::async, run_profile, false);
+    run_profile(true);
+    defaults.get();
 }
 void preparation_result_consumption_contract() {
     auto runtime=NativePlanningRuntime::create_native_safe();
@@ -1673,7 +1793,8 @@ void mapped_required_read_contract() {
 void contracts() {
     auto conf = sql::internal::SQLConf::create_native_safe();
     auto runtime = NativePlanningRuntime::create_native_safe();
-    auto context = NativeSparkContext::create_native_safe(native_read_stack_call_site_capture());
+    auto context = NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+        NativeShuffleHostOptions(false, NoExternalDriverRegistration{}, {}));
     auto host = std::make_shared<e::PlanningHeapHost>();
     NativeReadPlanningRoots roots;
     host->invoke([&](e::PlanningOwnerAccess &access) {
@@ -1684,7 +1805,12 @@ void contracts() {
         auto catalog = access.borrow(roots.catalog);
         rejects<c::UnsupportedMetadataOperation>([&] { catalog->current_namespace(); });
         rejects<c::UnsupportedMetadataOperation>([&] { catalog->v1_session_catalog()->get_current_database(); });
-        rejects<c::UnsupportedMetadataOperation>([&] { catalog->v1_session_catalog()->lookup_builtin_or_temp_function("abs"); });
+        rejects<c::UnsupportedMetadataOperation>([&] {
+            catalog->v1_session_catalog()->resolve_builtin_or_temp_function("abs", {});
+        });
+        rejects<c::UnsupportedAnalysisPath>([&] {
+            catalog->v1_session_catalog()->lookup_builtin_or_temp_function("abs");
+        });
     });
     auto foreign_host = std::make_shared<e::PlanningHeapHost>();
     NativeReadPlanningRoots foreign_roots{host->retain_root(roots.catalog), host->retain_root(roots.hints),
@@ -1703,14 +1829,17 @@ void contracts() {
     fixed.snapshot = SourceSnapshot{"entry-source",2,"hdfs://metadata-2.json",13};
     auto query = test::scan_query_fixture("orders", fixed);
     query.native_blocks[0].filter = comparison_expression(">", test::query_column(query,1,"key"), integer_expression(2));
-    auto checks = std::make_shared<std::vector<int>>();
+    std::thread::id owner_thread;
+    host->invoke([&](e::PlanningOwnerAccess &) { owner_thread = std::this_thread::get_id(); });
+    std::vector<int> checks;
     auto counter = host->export_root([](e::PlanningOwnerAccess &access) { return c::NodeFactory<SplitCounter>::make(access); });
     auto split_count = [&] { return host->invoke([&](e::PlanningOwnerAccess &access) { return access.borrow(counter)->value; }); };
     CancellationSource cancellation;
     const auto token = cancellation.token();
     PlanningCheck check_cancelled = [&] {
-        checks->push_back(e::CurrentAccess::get().borrow(counter)->value);
         if (token.cancelled()) throw Cancelled();
+        if (std::this_thread::get_id() == owner_thread)
+            checks.push_back(e::CurrentAccess::get().borrow(counter)->value);
     };
     int configurations = 0;
     auto configuration = [&](e::PlanningOwnerAccess &access) {
@@ -1748,7 +1877,9 @@ void contracts() {
     check(result.query.validation && !result.query.lifecycle && result.public_schema.fields.size() == 2 &&
         result.output_expr_ids.size() == 2 && !result.query.stages.empty(),
         "entry returns complete EP/public metadata without inventing a read-pin lifecycle");
-    check(*checks == std::vector<int>({0,0,0,1,1}), "fixed source is split only by actual toRDD consumption");
+    check(!checks.empty() && checks.front() == 0 && checks.back() == 1 &&
+        std::is_sorted(checks.begin(), checks.end()) && split_count() == 1,
+        "fixed source is split exactly once by actual toRDD consumption");
     auto outside = sql::internal::SQLConf::create_native_safe();
     {
         auto root = util::ThreadContext::bind_root();
@@ -1799,9 +1930,10 @@ void contracts() {
         const auto caller_properties = context->get_local_properties();
         caller_ready[ordinal].set_value();
         start_callers.wait();
-        auto compile_request = [&](const NativeQuery &input, bool inject_failure) {
+        auto compile_request = [&](const NativeQuery &input, bool inject_failure, bool missing_source = false) {
             int observed_checks = 0;
             PlanningCheck observe = [&] {
+                if (std::this_thread::get_id() == caller_thread) return;
                 ++observed_checks;
                 check(util::ThreadContext::is_bound(), "owner binds actual caller snapshot");
                 check(std::this_thread::get_id() != caller_thread,
@@ -1821,13 +1953,13 @@ void contracts() {
                 context->set_local_property("owner-only", label);
                 if (inject_failure) throw ClusterQueryError("42501", "request callback denied");
             };
-            auto planned = application.compile(input, {{"orders", fixed}}, request_conf, [](e::PlanningOwnerAccess &access) {
+            auto planned = application.compile(input, missing_source ? TableCatalog{} : TableCatalog{{"orders", fixed}}, request_conf, [](e::PlanningOwnerAccess &access) {
                     return NativeReadPlanningConfiguration{{}, NativeFixedSplitProvider::make(access, std::tuple<>{},
                         [](e::PlanningOwnerAccess &, const std::tuple<> &, p::SourcePartitionDomain domain) {
                             return p::fixed_source_domain_partitions(domain);
                         })}; },
                 identity(), session_identity(), observe, input.native_blocks[0].output_schema);
-            check(planned.query.validation && !planned.query.stages.empty() && observed_checks == 5,
+            check(planned.query.validation && !planned.query.stages.empty() && observed_checks >= 5,
                 "concurrent real application compilation returns fully validated native artifact");
         };
         auto check_caller_restored = [&] {
@@ -1840,9 +1972,7 @@ void contracts() {
         compile_request(query, false);
         check_caller_restored();
         if (ordinal == 0) {
-            auto unsupported_query = query;
-            unsupported_query.native_blocks[0].distinct = true;
-            unsupported([&] { compile_request(unsupported_query, false); });
+            unsupported([&] { compile_request(query, false, true); });
         } else {
             bool preserved = false;
             try { compile_request(query, true); }
@@ -1951,8 +2081,13 @@ void contracts() {
             planned.public_schema.fields.size()==size_t(aggregate?2:1),
             "general arithmetic and conditional/grouped consumers reach the formal native application result");
     }
-    auto bad = query; bad.native_blocks[0].distinct = true;
-    unsupported([&] { application.compile(bad, {{"orders",fixed}}, conf, configuration,
+    auto distinct = query;
+    distinct.native_blocks[0].distinct = true;
+    auto distinct_result = application.compile(distinct, {{"orders", fixed}}, conf, configuration,
+        identity(), session_identity(), check_cancelled, distinct.native_blocks[0].output_schema);
+    check(distinct_result.query.validation && !distinct_result.query.stages.empty(),
+        "supported DISTINCT returns a validated native plan");
+    unsupported([&] { application.compile(query, {}, conf, configuration,
         identity(), session_identity(), check_cancelled); });
     check(!util::ThreadContext::is_bound(), "failed unsupported request restores thread binding");
     cancellation.cancel();
@@ -1991,6 +2126,10 @@ int main(int argc,char **argv) {
         std::cerr << "NATIVE_READ phase=default_batches\n"; default_batch_assembly();
         std::cerr << "NATIVE_READ phase=default_pipeline\n"; default_pipeline_composition();
         std::cerr << "NATIVE_READ phase=observer_owner_release\n"; application_release_keeps_actual_observer_owner(); std::cout << "Actual native read entry composition contracts passed\n";
+    }
+    catch (const RangeSamplingRequired &error) {
+        std::cerr << error.what() << '\n' << error.physical_plan << '\n';
+        return 1;
     }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

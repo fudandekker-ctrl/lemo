@@ -121,7 +121,10 @@ void native_errors_and_lifetime() {
     auto optimized_null=sql_value(connection,"SELECT CAST('bad' AS BIGINT) // NULL::BIGINT");
     check(optimized_null.IsNull(), "optimized native SQL folds NULL and is not an oracle for a raw expression error");
     rejects([&] { compiler.evaluate_constant(error_left); }, "bad");
-    for (auto mode : {EvalMode::Legacy,EvalMode::Try}) rejects([&] { bind(longlit(2),longlit(1),mode); }, "legacy/TRY");
+    rejects([&] { bind(longlit(2), longlit(1), EvalMode::Legacy); },
+        "Spark legacy binary arithmetic requires native engine support");
+    rejects([&] { bind(longlit(2), longlit(1), EvalMode::Try); },
+        "native TRY arithmetic currently requires Add, Subtract or Multiply");
     auto a=planning_node<AttributeReference>("a",d::LogicalType::BIGINT), b=planning_node<AttributeReference>("b",d::LogicalType::BIGINT);
     auto ordered=bind(a,b), swapped=bind(b,a); check(!ordered->can_commute() && !ordered->semantic_equals(*swapped), "nonfoldable division stays ordered");
     auto stale=as<IntegralDivide>(ordered->with_new_children({lit(d::Value::DOUBLE(1)),b}));
@@ -132,9 +135,15 @@ void native_errors_and_lifetime() {
     PlanningBorrow<const BinaryArithmetic> retained;
     { d::DuckDB producer_db(nullptr);d::Connection producer(producer_db);retained=lemo::bind_native_binary_arithmetic(producer,planning_node<IntegralDivide>(longlit(7),longlit(2))); }
     check(compiler.evaluate_constant(retained)==d::Value::BIGINT(3), "owned native descriptor restores after producer database destroyed");
-    auto setting=connection.Query("SET error_on_division_by_zero=false"); check(!setting->HasError(), "native setting fixture");
-    rejects([&] { bind(longlit(7),longlit(2)); }, "error_on_division_by_zero=true");
-    rejects([&] { compiler.evaluate_constant(retained); }, "error_on_division_by_zero=true");
+    d::DuckDB altered_db(nullptr);
+    d::Connection altered(altered_db);
+    auto setting=altered.Query("SET error_on_division_by_zero=false");
+    check(!setting->HasError(), "native setting fixture");
+    rejects([&] {
+        lemo::bind_native_binary_arithmetic(altered, planning_node<IntegralDivide>(longlit(7), longlit(2)));
+    }, "error_on_division_by_zero=true");
+    lemo::CatalystExpressionCompiler altered_compiler(altered, AttributeSeq({}));
+    rejects([&] { altered_compiler.evaluate_constant(retained); }, "error_on_division_by_zero=true");
 }
 }
 int main() { try { lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{source_cases();native_errors_and_lifetime();});std::cout << "IntegralDivision source rule and native contracts passed\n"; } catch(const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; } }

@@ -15,16 +15,44 @@ inline bool coalescible_sort_final_region(const NativeTaskRegion &region) {
     const size_t offset=region.nodes.size()-3;
     for (size_t i=0;i<region.nodes.size();++i) {
         const auto &node=region.nodes[i];const auto &fragment=node.fragment;
-        const uint32_t format=i==offset+1?54:66;
-        const auto scope=i==offset+1?NativePartitionScope::HashAggregate:NativePartitionScope::RowLocal;
         if (!node.identity || node.shared || node.partition_id || node.computation_identity ||
-                (i<offset?(fragment.format_version!=21 && fragment.format_version!=28):fragment.format_version!=format) || fragment.partitioning.scope!=scope || fragment.sources.size()!=1 ||
-                fragment.output_lineage.empty() || node.inputs.size()!=1 || !node.inputs[0].nodes.empty() ||
-                node.inputs[0].port!=fragment.sources[0].port) return false;
+                fragment.sources.size()!=1 || fragment.output_lineage.empty() || node.inputs.size()!=1 ||
+                !node.inputs[0].nodes.empty() || node.inputs[0].port!=fragment.sources[0].port) return false;
+        const auto scope=fragment.partitioning.scope;
+        const auto format=fragment.format_version;
+        if (i==offset+1) {
+            // A scalar Final may combine native state inside the ordered core.
+            // The driver must still authenticate the physical Spark Final.
+            const bool hash_core=format==54 && scope==NativePartitionScope::HashAggregate &&
+                fragment.partitioning.keys.size()==1;
+            const bool state_core=format==56 && scope==NativePartitionScope::PartialAggregate &&
+                fragment.state_codec && fragment.partitioning.keys.empty() && fragment.output_lineage.size()==1 &&
+                fragment.output_lineage.front().source.port==fragment.sources.front().port;
+            if (!hash_core && !state_core) return false;
+        } else if (scope!=NativePartitionScope::RowLocal ||
+                (i<offset ? (format!=21 && format!=28) : format!=66)) return false;
         const auto &input=node.inputs[0];
         if (i ? (input.node!=i || input.external || input.read_group.has_value()) : (input.node || !input.external)) return false;
     }
-    return region.nodes[offset+1].fragment.partitioning.keys.size()==1;
+    return true;
+}
+// A fused projection followed by Partial still emits mergeable state for
+// each group. The wrapper has no partition scope of its own.
+inline bool coalescible_partial_region(const NativeTaskRegion &region) {
+    if (region.version != 3 || region.nodes.size() != 2 ||
+            region.outputs.size() != 1 || region.outputs[0].port != 0 || region.outputs[0].node != 2) return false;
+    for (size_t i = 0; i < region.nodes.size(); ++i) {
+        const auto &node = region.nodes[i];
+        const auto &fragment = node.fragment;
+        const auto scope = i == 0 ? NativePartitionScope::RowLocal : NativePartitionScope::PartialAggregate;
+        if (!node.identity || node.shared || node.partition_id || node.computation_identity ||
+                fragment.format_version != i + 2 || fragment.partitioning.scope != scope ||
+                fragment.sources.size() != 1 || !fragment.output_lineage.empty() || node.inputs.size() != 1) return false;
+        const auto &input = node.inputs.front();
+        if (!input.nodes.empty() || input.read_group || input.port != fragment.sources.front().port ||
+                (i == 0 ? (input.node != 0 || input.external == 0) : (input.node != 1 || input.external != 0))) return false;
+    }
+    return true;
 }
 // Within one terminal computation, a row-local reader must feed exactly
 // one real Broadcast Hash Join probe and must not publish its own output.

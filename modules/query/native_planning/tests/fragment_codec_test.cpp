@@ -559,25 +559,49 @@ void ordered_join_contracts() {
         require(!existence || task.output_schema.size()==left.schema.size()+(existence==3),"ordered existence leaked right output");
         const auto decoded=decode_native_task_fragment(encode_native_task_fragment(task));
         (void)restore_native_task_plan(owner,decoded);
-        if (left_outer) {
+        if (!existence) {
             auto wide = lemo::test::bind_fragment(owner, parse(owner,
-                "SELECT a.k,a.v,CAST(b.v AS HUGEINT) AS rv FROM " + lhs + " a " + join + rhs +
+                "SELECT a.k AS lk,b.k AS rk,a.v,CAST(b.v AS HUGEINT) AS rv FROM " + lhs + " a " + join + rhs +
                 " b ON " + predicate + output_sort));
             auto storage_types = wide.types;
             for (auto &type : storage_types) type = native_boundary_storage_type(type);
             auto wide_schema = native_intermediate_schema(storage_types);
             for (size_t i = 0; i < wide_schema.size(); ++i) wide_schema[i].name = wide.names[i].GetIdentifierName();
             for (bool retain_lineage : {false, true}) {
-                const auto wide_fragment = serialize_native_ordered_join_fragment(owner, wide, true, 0, 0, retain_lineage);
+                if (retain_lineage && outer == 2) continue;
+                const auto wide_fragment = serialize_native_ordered_join_fragment(owner, wide, left_outer, 0, outer, retain_lineage);
                 auto wide_task = decode_native_task_fragment(encode_native_task_fragment(
                     native_task_fragment(wide_fragment, {left, right}, wide_schema)));
+                const auto expected_format = retain_lineage ?
+                    (left_outer ? ordered_left_join_lineage_format :
+                        outer ? ordered_right_join_lineage_format : ordered_inner_join_lineage_format) : task.format_version;
+                const auto expected_protocol = left_outer ?
+                    (retain_lineage ? ordered_outer_join_lineage_protocol : 88u) : ordered_join_wide_payload_protocol;
                 require(wide_task.state_codec && wide_task.partitioning == task.partitioning &&
-                    wide_task.format_version == (retain_lineage ? ordered_left_join_lineage_format : 72u),
-                    "ordered LEFT Join lost the codec flag or changed its partitioning");
+                    wide_task.format_version == expected_format && native_task_protocol(wide_task) == expected_protocol,
+                    "ordered Join lost the payload capability or changed its key proof");
                 (void)restore_native_task_plan(owner, wide_task);
                 wide_task.state_codec = false;
                 fails([&] { (void)restore_native_task_plan(owner, wide_task); }, "native aggregate state format mismatch");
             }
+        }
+        if (kind == 0 && !composite) {
+            auto list = lemo::test::bind_fragment(owner, parse(owner,
+                "SELECT a.k, list_value(b.v) AS rv FROM " + lhs + " a " + join + rhs +
+                " b ON " + predicate + output_sort));
+            fails([&] { (void)serialize_native_ordered_join_fragment(owner, list, false, 0, 0); },
+                "ordered Join requires ordinary graph with qualified payload");
+            auto forged = serialize_native_fragment(owner, list);
+            forged.ordered_join = true;
+            forged.join_keys = true;
+            forged.partitioning = fragment.partitioning;
+            auto storage_types = list.types;
+            for (auto &type : storage_types) type = native_boundary_storage_type(type);
+            auto list_schema = native_intermediate_schema(storage_types);
+            for (size_t i = 0; i < list_schema.size(); ++i) list_schema[i].name = list.names[i].GetIdentifierName();
+            auto wire = native_task_fragment(forged, {left, right}, list_schema);
+            fails([&] { (void)restore_native_task_plan(owner, wire); },
+                "ordered Join requires qualified HUGEINT payload");
         }
         if (existence == 3) {
             auto altered = restore_native_task_plan(owner, decoded);
@@ -1064,7 +1088,7 @@ void full_outer_stage_contracts() {
                 "Full numbering replay changed its complete typed output");
         }
     }
-    for(const auto &input:{std::string("SELECT * FROM (VALUES (7::BIGINT),(7),(NULL)) t(k)"),std::string("SELECT NULL::BIGINT WHERE false")}) {
+    for(const auto &input:{std::string("SELECT * FROM (VALUES (7::BIGINT),(7),(NULL)) t(k)"),std::string("SELECT NULL::BIGINT AS k WHERE false")}) {
         std::vector<NativeFragmentInput> inputs;
         inputs.push_back({native_source_definition(source),query(receiver,input)});
         auto rows=run(receiver,numbered,inputs);
@@ -1087,14 +1111,14 @@ void full_outer_stage_contracts() {
     auto rows=run(receiver,matchset,match_inputs);
     std::sort(rows.begin(),rows.end());require(rows==Rows{{"2"},{"9"}},"match set lost global DISTINCT or NULL-marker removal");
     std::vector<NativeFragmentInput> empty_inputs;
-    empty_inputs.push_back({native_source_definition(source),query(receiver,"SELECT NULL::BIGINT WHERE false")});
+    empty_inputs.push_back({native_source_definition(source),query(receiver,"SELECT NULL::BIGINT AS k WHERE false")});
     require(run(receiver,matchset,empty_inputs).empty(),
         "empty stream created a spurious matched build identity");
     auto missing_filter=lemo::test::bind_fragment(owner,parse(owner,"SELECT k FROM "+scan+" GROUP BY k"));
     fails([&]{serialize_native_full_outer_stage_fragment(owner,missing_filter,2);},"Full BNLJ match set requires NULL-marker removal");
     auto cross=numbered;cross.full_outer_stage=2;
     std::vector<NativeFragmentInput> cross_inputs;
-    cross_inputs.push_back({native_source_definition(source),query(receiver,"SELECT 1::BIGINT")});
+    cross_inputs.push_back({native_source_definition(source),query(receiver,"SELECT 1::BIGINT AS k")});
     fails([&]{restore_native_fragment(receiver,cross,cross_inputs);},"Full BNLJ phase mixed capabilities");
 }
 
@@ -2193,43 +2217,55 @@ int main(int argc, char **argv) {
             return 0;
         }
         require(argc == 1,"expected --ordered-joins, --ordered-windows, or no arguments");
-        lemo::test::verify_fragment_port_contracts();
-        partitioned_subquery_stability_contracts();
-        partial_first_classification();
-        partitioned_scalar_guard_roundtrip();
-        values_runtime_contracts();
-        roundtrip_contracts();
-        intermediate_batches_contract();
-        aggregate_state_contracts();
-        rejection_contracts();
-        distribution_contracts();
-        join_key_capability_contracts();
-        preserved_join_lineage_contracts();
-        composite_join_contracts();
-        ordered_join_contracts();
-        aggregate_lineage_contracts();
-        composite_aggregate_lineage_contracts();
-        codec_lineage_contracts();
-        window_frame_demand_contracts();
-        unused_aggregate_index_copy_contract();
-        composite_window_contracts();
-        ordered_hash_window_contracts();
-        window_lineage_contracts();
-        dedup_lineage_contracts();
-        composite_distinct_contracts();
-        composite_set_contracts();
-        codec_window_contracts();
-        codec_topn_contracts();
-        seeded_generator_contracts();
-        offset_contracts();
-        local_pipeline_contracts();
-        full_outer_stage_contracts();
-        partial_group_contracts();
-        set_partition_contracts();
-        optimizer_contract();
-        iceberg_field_id_contracts();
-        map_join_execution_contracts();
-        pruned_map_filter_contracts();
+        const std::pair<const char *, void (*)()> scenarios[] = {
+            {"verify_fragment_port_contracts", lemo::test::verify_fragment_port_contracts},
+            {"partitioned_subquery_stability_contracts", partitioned_subquery_stability_contracts},
+            {"partial_first_classification", partial_first_classification},
+            {"partitioned_scalar_guard_roundtrip", partitioned_scalar_guard_roundtrip},
+            {"values_runtime_contracts", values_runtime_contracts},
+            {"roundtrip_contracts", roundtrip_contracts},
+            {"intermediate_batches_contract", intermediate_batches_contract},
+            {"aggregate_state_contracts", aggregate_state_contracts},
+            {"rejection_contracts", rejection_contracts},
+            {"distribution_contracts", distribution_contracts},
+            {"join_key_capability_contracts", join_key_capability_contracts},
+            {"preserved_join_lineage_contracts", preserved_join_lineage_contracts},
+            {"composite_join_contracts", composite_join_contracts},
+            {"ordered_join_contracts", ordered_join_contracts},
+            {"aggregate_lineage_contracts", aggregate_lineage_contracts},
+            {"composite_aggregate_lineage_contracts", composite_aggregate_lineage_contracts},
+            {"codec_lineage_contracts", codec_lineage_contracts},
+            {"window_frame_demand_contracts", window_frame_demand_contracts},
+            {"unused_aggregate_index_copy_contract", unused_aggregate_index_copy_contract},
+            {"composite_window_contracts", composite_window_contracts},
+            {"ordered_hash_window_contracts", ordered_hash_window_contracts},
+            {"window_lineage_contracts", window_lineage_contracts},
+            {"dedup_lineage_contracts", dedup_lineage_contracts},
+            {"composite_distinct_contracts", composite_distinct_contracts},
+            {"composite_set_contracts", composite_set_contracts},
+            {"codec_window_contracts", codec_window_contracts},
+            {"codec_topn_contracts", codec_topn_contracts},
+            {"seeded_generator_contracts", seeded_generator_contracts},
+            {"offset_contracts", offset_contracts},
+            {"local_pipeline_contracts", local_pipeline_contracts},
+            {"full_outer_stage_contracts", full_outer_stage_contracts},
+            {"partial_group_contracts", partial_group_contracts},
+            {"set_partition_contracts", set_partition_contracts},
+            {"optimizer_contract", optimizer_contract},
+            {"iceberg_field_id_contracts", iceberg_field_id_contracts},
+            {"map_join_execution_contracts", map_join_execution_contracts},
+            {"pruned_map_filter_contracts", pruned_map_filter_contracts},
+        };
+        bool passed = true;
+        for (const auto &[name, test] : scenarios) {
+            try {
+                test();
+            } catch (const std::exception &error) {
+                std::cerr << name << ": " << error.what() << '\n';
+                passed = false;
+            }
+        }
+        if (!passed) return 1;
         std::cout << "PASS native fragment codec, bindings, states, rejection and optimizer controls\n";
         return 0;
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }

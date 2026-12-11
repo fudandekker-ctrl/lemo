@@ -118,8 +118,15 @@ void ordinary_sums() {
         check(planning_node<c::DecimalAggregates>()->apply(original)->fast_equals(*original),
             "without a native backend decimal SUM must remain a legal original plan");
         const auto optimized = planning_cast<const c::Aggregate>(rule->apply(original));
-        check(optimized && !optimized->fast_equals(*original) && optimized->same_output(*original),
-            "ordinary decimal SUM must rewrite with its original output contract");
+        if (!(optimized && !optimized->fast_equals(*original) && optimized->same_output(*original)))
+            throw std::runtime_error("ordinary decimal SUM must rewrite with its original output contract: " +
+                type.ToString() + " grouped=" + std::to_string(grouped) +
+                " output=" + call->data_type().ToString() + " nullable=" + std::to_string(call->nullable()) +
+                " resolved=" + std::to_string(call->resolved()) +
+                " provider=" + std::to_string(unsigned(backend->qualify(*call, false))) +
+                " sum_pattern=" + std::to_string(original->tree_pattern_bits().contains_pattern(c::TreePattern::SUM)) +
+                " unchanged=" + std::to_string(optimized && optimized->fast_equals(*original)) +
+                " same_output=" + std::to_string(optimized && optimized->same_output(*original)));
         const auto output = planning_cast<const c::Alias>(optimized->aggregate_expressions().back())->child();
         const auto decimal = planning_cast<const c::MakeDecimal>(output);
         check(decimal && decimal->precision() == 38 && decimal->scale() == scale && !decimal->null_on_overflow(),

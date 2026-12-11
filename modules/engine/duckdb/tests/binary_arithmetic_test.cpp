@@ -50,10 +50,21 @@ auto project(Expr value,Plan child){return planning_node<c::Project>(c::Project:
 Expr value(Plan plan){return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();}
 struct Fixture {
     d::DuckDB database{nullptr};
-    lemo::NativePlanningConnection lease=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+    explicit Fixture(const char *setup = nullptr) : lease(open(setup)) {}
+    lemo::NativePlanningConnection lease;
     d::Connection &connection=*lease.get();
     lemo::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
 
+private:
+    lemo::NativePlanningConnection open(const char *setup) {
+        auto connection = std::make_unique<d::Connection>(database);
+        if (setup) {
+            auto result = connection->Query(setup);
+            result->Complete();
+            if (result->HasError()) result->ThrowError();
+        }
+        return lemo::NativePlanningConnection::create(std::move(connection));
+    }
 };
 class Input final:public e::LeafExecNode{
     using Stored = typename c::FieldCodec<Attrs>::Stored;
@@ -230,7 +241,9 @@ void coercion_and_restore(Fixture &f){
     auto scale=attr("scale",true,d::LogicalType::DECIMAL(38,30));rejects([&]{binary(f,Kind::Multiply,scale,scale);},"scale");
     Expr frozen;{Fixture producer;frozen=binary(producer,Kind::Add,number(2),number(3));}
     Fixture consumer;check(frozen->fast_equals(*binary(consumer,Kind::Add,number(2),number(3)))&&consumer.compiler.evaluate_constant(frozen)==d::Value::INTEGER(5),"binary structural identity and cross-instance restore");
-    auto setting=consumer.connection.Query("SET dialect_compatibility_mode='spark'");check(!setting->HasError(),"binary dialect fixture");rejects([&]{lemo::restore_native_binary_arithmetic(consumer.connection,static_cast<const c::BinaryArithmetic &>(*frozen));},"dialect mismatch");
+    d::DuckDB other_database(nullptr);
+    d::Connection other_dialect(other_database);
+    auto setting=other_dialect.Query("SET dialect_compatibility_mode='spark'");check(!setting->HasError(),"binary dialect fixture");rejects([&]{lemo::restore_native_binary_arithmetic(other_dialect,static_cast<const c::BinaryArithmetic &>(*frozen));},"dialect mismatch");
 }
 void nested_arithmetic_and_casts(Fixture &f) {
     Expr nested_casts = number(1);
@@ -337,8 +350,8 @@ void integral_division_native_task(Fixture &f) {
     check(values==std::vector<std::string>{"3","-3","NULL","NULL"},"IntegralDivide compiles into existing complete native Task projection without extra materialization");
     rejects([&]{execute_branch(f,project(quotient,leaf),leaf,Rows{{d::Value::BIGINT(1),d::Value::BIGINT(0)}});},"zero");
 }
-void division_native_task(Fixture &f) {
-    auto config=f.connection.Query("SET ieee_floating_point_ops=true");config->Complete();if(config->HasError())config->ThrowError();
+void division_native_task() {
+    Fixture f("SET ieee_floating_point_ops=true");
     auto a=attr("numerator",true,d::LogicalType::DOUBLE),b=attr("denominator",true,d::LogicalType::DOUBLE);
     Plan leaf=planning_node<c::LocalRelation>(Attrs{a,b});
     auto quotient=lemo::bind_native_binary_arithmetic(f.connection,planning_node<c::Divide>(a,b));
@@ -351,10 +364,10 @@ void division_native_task(Fixture &f) {
     check(execute_branch(f,project(quotient,leaf),leaf,Rows{{d::Value::DOUBLE(1),d::Value::DOUBLE(0)},
         {d::Value::DOUBLE(-1),d::Value::DOUBLE(0)},{d::Value::DOUBLE(0),d::Value::DOUBLE(0)},{missing,d::Value::DOUBLE(0)}})==expected,
         "native Task default division preserves DuckDB Inf/NaN/NULL results");
-    config=f.connection.Query("SET ieee_floating_point_ops=false");config->Complete();if(config->HasError())config->ThrowError();
-    rejects([&]{execute_branch(f,project(quotient,leaf),leaf,{});},"Divide native settings changed");
-    auto strict=lemo::bind_native_binary_arithmetic(f.connection,planning_node<c::Divide>(a,b));
-    rejects([&]{execute_branch(f,project(strict,leaf),leaf,Rows{{d::Value::DOUBLE(1),d::Value::DOUBLE(0)}});},"zero");
+    Fixture strict_fixture("SET ieee_floating_point_ops=false");
+    rejects([&]{execute_branch(strict_fixture,project(quotient,leaf),leaf,{});},"Divide native settings changed");
+    auto strict=lemo::bind_native_binary_arithmetic(strict_fixture.connection,planning_node<c::Divide>(a,b));
+    rejects([&]{execute_branch(strict_fixture,project(strict,leaf),leaf,Rows{{d::Value::DOUBLE(1),d::Value::DOUBLE(0)}});},"zero");
 }
 void string_promotion_native_task(Fixture &f) {
     auto access=e::CurrentAccess::get();
@@ -411,7 +424,7 @@ int main(int argc, char **argv) {
             native_reassociation_counterexamples(f);
             checked_predicate_domain(f);
             integral_division_native_task(f);
-            division_native_task(f);
+            division_native_task();
             string_promotion_native_task(f);
             ansi_string_promotion_native_task(f);
             string_literal_native_task(f);

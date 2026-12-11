@@ -486,9 +486,13 @@ void zero_result_service(const Directory &directory,const CompiledQuery &plan,co
         const auto wait=[&](const std::string &id,const char *expected) {
             const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
             for(;;) {
-                const auto status=ClusterClient(service->endpoint(),3000).query_status(id);
-                if(status.state==expected)return;
-                check(status.state!="failed",status.message.c_str());
+                try {
+                    const auto status = ClusterClient(service->endpoint(),3000).query_status(id);
+                    if (status.state == expected) return;
+                    check(status.state != "failed", status.message.c_str());
+                } catch (const WorkerBusy &) {
+                    // A status read may contend with a transition of this same query.
+                }
                 check(std::chrono::steady_clock::now()<deadline,"zero result service deadline");
                 std::this_thread::sleep_for(std::chrono::milliseconds(2));
             }
@@ -582,7 +586,7 @@ void run(const Directory &directory,const fs::path &cli) {
         "multi-partition LocalTable EP retained a planning or collection owner");
     auto empty=compile("SELECT 1::BIGINT AS k,'x'::VARCHAR AS v WHERE false",1);
     check(empty.execution.query.stages.front().tasks.empty(),"empty LocalRelation invented a Task");
-    rejects(Phase::ToRDD,"native LocalTableScan zero-column output is not yet supported",[&]{(void)compile(three,1,Negative::ZeroColumns);});
+    rejects(Phase::Lower,"native RDD EP does not expose a zero-column public result",[&]{(void)compile(three,1,Negative::ZeroColumns);});
     rejects(Phase::ToRDD,"unported LocalRelation data provider",[&]{(void)compile(three,1,Negative::Foreign);});
     rejects(Phase::ToRDD,"native read LocalRelation has a streaming source",[&]{(void)compile(three,1,Negative::Streaming);});
     for(int32_t slices:{1,3,6})for(int32_t bound:{0,2,20})
@@ -646,8 +650,15 @@ void run(const Directory &directory,const fs::path &cli) {
     for(size_t iteration=0;iteration<plans.size()*2;++iteration) {
         const auto &built=plans[iteration%plans.size()];
         test::RegisteredCoordinator coordinator(directory.path/("run-"+std::to_string(iteration)),{first.endpoint(),second.endpoint()});
-        const auto result=coordinator.execute(built.execution.query);
-        const auto actual="SELECT stored_key,stored_value FROM read_parquet("+sql_string(result.string())+")";
+        const auto result=coordinator.execute_result(built.execution.query, QueryResultDelivery::LocalFile);
+        if (result.sealed_empty) {
+            check(result.artifact.empty() && result.remote_files.empty() && result.sha256.size() == 64,
+                "sealed LocalTable result must have an empty payload and an artifact receipt");
+        } else {
+            check(!result.artifact.empty(), "non-sealed LocalTable result lacks its file");
+        }
+        const auto actual=result.sealed_empty ? "SELECT NULL::BIGINT, NULL::VARCHAR WHERE FALSE" :
+            "SELECT stored_key,stored_value FROM read_parquet("+sql_string(result.artifact.string())+")";
         check(oracle.query("WITH e AS ("+built.oracle+"),a AS ("+actual+") (SELECT * FROM e EXCEPT ALL SELECT * FROM a) "
             "UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
             "Worker restored LocalTable native collection differs from independent DuckDB row bag");

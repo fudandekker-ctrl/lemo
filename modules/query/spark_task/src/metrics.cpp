@@ -154,7 +154,10 @@ MetricsAggregationDefinition compile_metrics_aggregation(d::Connection &planning
     for (size_t i = 0; i < states.size(); ++i) {
         d::vector<d::unique_ptr<d::Expression>> argument;
         argument.push_back(d::make_uniq<d::BoundColumnRefExpression>(states[i]->data_type(), state_bindings[i]));
-        combines.push_back(bind_native_aggregate(connection, "main", "combine_aggr", std::move(argument)));
+        auto combine = bind_native_aggregate(connection, "main", "combine_aggr", std::move(argument));
+        require(combine->GetReturnType().EqualsIncludingCollation(states[i]->data_type()),
+            "metric combine changed native state identity");
+        combines.push_back(std::move(combine));
     }
     auto merge = d::make_uniq<d::LogicalAggregate>(binder->GenerateTableIndex(), binder->GenerateTableIndex(), std::move(combines));
     merge->children.push_back(std::move(merge_child));
@@ -169,7 +172,11 @@ MetricsAggregationDefinition compile_metrics_aggregation(d::Connection &planning
             require(ref.Index() < states.size(), "metric result reference is outside aggregate outputs");
             d::vector<d::unique_ptr<d::Expression>> argument;
             argument.push_back(d::make_uniq<d::BoundColumnRefExpression>(states[ref.Index()]->data_type(), result_bindings[ref.Index()]));
-            slot = bind_native_scalar(connection, "main", "finalize", std::move(argument));
+            auto finalized = bind_native_scalar(connection, "main", "finalize", std::move(argument));
+            if (!finalized->GetReturnType().EqualsIncludingCollation(ref.GetReturnType()))
+                throw std::invalid_argument("metric finalize changed native result type from " +
+                    ref.GetReturnType().ToString() + " to " + finalized->GetReturnType().ToString());
+            slot = std::move(finalized);
         });
         output.push_back(std::move(value));
     }

@@ -31,9 +31,9 @@ using Access = lemo::execution::PlanningOwnerAccess;
 using lemo::test::planning_node;
 using lemo::test::planning_cast;
 void check(bool v,const char *m) { if(!v) throw std::runtime_error(m); }
-template<class F> void rejects(F f,const char *text) {
+template<class F> void rejects(F f,const char *text, int line = __builtin_LINE()) {
     try { f(); } catch(const std::exception &e) { if(std::string(e.what()).find(text)!=std::string::npos) return; throw; }
-    throw std::runtime_error("expected failure");
+    throw std::runtime_error("expected rejection at line " + std::to_string(line) + ": " + text);
 }
 auto attr(const char *name,const d::LogicalType &type) { return planning_node<c::AttributeReference>(name,type); }
 auto query(d::Connection &con,const std::string &sql) { auto r=con.Query(sql); r->Complete(); if(r->HasError()) throw std::runtime_error(r->GetError()); return r; }
@@ -426,9 +426,10 @@ void run() {
     const std::string overflowing="SELECT * FROM (VALUES (60000000000000000000000000000000000000::DECIMAL(38,0)),(60000000000000000000000000000000000000::DECIMAL(38,0))) t(v)";
     rejects([&]{execute(con,decimal_sum,overflowing);},"Overflow in SUM of DECIMAL");
     rejects([&]{execute(con,decimal_sum,overflowing,true);},"Overflow in SUM of DECIMAL");
-    query(con,"SET default_collation='nocase'");
-    rejects([&]{lemo::restore_native_aggregate_function(con,*string_max);},"binding environment changed");
-    query(con,"SET default_collation=''");
+    d::DuckDB collated_database(nullptr);
+    d::Connection collated(collated_database);
+    query(collated,"SET default_collation='nocase'");
+    rejects([&]{lemo::restore_native_aggregate_function(collated,*string_max);},"binding environment changed");
     auto x=attr("x",d::LogicalType::INTEGER),y=attr("y",d::LogicalType::INTEGER),f=attr("f",d::LogicalType::BOOLEAN);
     lemo::CatalystExpressionCompiler compiler(con,c::AttributeSeq(c::LogicalPlan::Attributes{x,y,f}));
     c::RewriteDistinctAggregateBindings bindings;
@@ -529,12 +530,10 @@ void run() {
         auto restored=execute_grouped(other,prepared,"SELECT k COLLATE nocase AS k FROM (VALUES ('Z'::VARCHAR),('z')) t(k)");
         check(restored->RowCount()==1 && restored->Collection().GetValue(0,0).GetValue<std::string>()=="Z",
             "new engine instance restores prepared group key and original-value aggregate definitions"); }
-    query(con,"SET default_collation='nocase'");
     const auto default_key=attr("dk",d::LogicalType::VARCHAR);
     const auto default_input=planning_node<c::LocalRelation>(c::LogicalPlan::Attributes{default_key});
     auto default_plan=planning_node<c::Aggregate>(c::Expression::Children{default_key},c::Aggregate::AggregateList{default_key},default_input);
-    const auto default_prepared=lemo::prepare_native_aggregate_grouping(con,default_plan);
-    query(con,"SET default_collation=''");
+    const auto default_prepared=lemo::prepare_native_aggregate_grouping(collated,default_plan);
     lemo::CatalystExpressionCompiler default_compiler(con,c::AttributeSeq(default_input->output()));
     rejects([&]{default_compiler.compile(default_prepared->grouping_expressions()[0]);},"binding environment changed");
     auto literal_function=lemo::bind_native_callable(con,"main","length",c::AnnotatedType(d::LogicalType::VARCHAR));

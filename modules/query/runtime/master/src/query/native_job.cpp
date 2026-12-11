@@ -425,8 +425,9 @@ NativeJobExecution::PlanInstallation NativeJobExecution::prepare_plan(const Vali
             });
             require(exchange != planned.exchanges.end() &&
                 (definition.broadcast ? exchange->kind == ExchangeKind::Broadcast && exchange->buckets == 1 :
-                    exchange->kind == ExchangeKind::Hash),
-                "native replacement Stage differs from its actual Exchange kind or domain");
+                    (exchange->kind == ExchangeKind::Hash ||
+                     (exchange->kind == ExchangeKind::RoundRobin && impl_->stages.count(definition.id)))),
+                "native replacement Stage differs from its actual Exchange kind or retained domain");
         }
     }
     require(definitions.count(compilation->result_stage) && execution_stages.size() == next->plan().stages.size(),

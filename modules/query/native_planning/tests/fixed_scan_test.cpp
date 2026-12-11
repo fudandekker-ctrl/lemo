@@ -477,9 +477,18 @@ void fixed_validation() {
     duckdb::DuckDB database;
     duckdb::Connection connection(database);
     validate_native_analyzer_read_plan(connection, sampled);
+    validate_native_optimizer_read_plan(connection, sampled, c::OptimizerReadPhase::Before);
+    auto prepared = make<c::DataSourceV2ScanRelation>(source,
+        table->new_scan_builder(c::CaseInsensitiveStringMap())->build(), source->output());
+    auto prepared_sample = make<c::Sample>(0.0, 0.5, false, 17, prepared);
+    validate_native_optimizer_read_plan(connection, prepared_sample, c::OptimizerReadPhase::After);
+    rejects([&] { validate_native_optimizer_read_plan(connection, sampled, c::OptimizerReadPhase::After); },
+        "unprepared DataSourceV2Relation");
     for (auto phase : {c::OptimizerReadPhase::Before, c::OptimizerReadPhase::After}) {
-        rejects([&] { validate_native_optimizer_read_plan(connection, sampled, phase); },
-            "native read optimizer Sample has no qualified physical consumer");
+        auto input = phase == c::OptimizerReadPhase::Before ? c::LogicalPlan::Ptr(source) : c::LogicalPlan::Ptr(prepared);
+        auto replacement = make<c::Sample>(0.0, 0.5, true, 17, input);
+        rejects([&] { validate_native_optimizer_read_plan(connection, replacement, phase); },
+            "native read Sample requires its qualified Bernoulli parameters");
     }
     check(calls->value() == 0, "Sample admission must not plan or read source partitions");
 }

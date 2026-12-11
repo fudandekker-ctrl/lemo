@@ -1,4 +1,5 @@
 #include "lemo/rdd/task_context.hpp"
+#include "lemo/duckdb/types.hpp"
 #include "lemo/native_planning/state.hpp"
 #include "lemo/executor/output_writer.hpp"
 #include "lemo/native_planning/task.hpp"
@@ -175,15 +176,26 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
         }
         if (const auto task = TaskContext::get()) {
             auto candidates = task->seal_native_metric_candidates();
-            std::map<std::pair<int64_t, std::string>, size_t> expected;
-            for (const auto &binding : task_metrics_bindings(*task_native_fragment(spec))) ++expected[{binding.accumulator, binding.definition.identity}];
+            struct ExpectedMetric {
+                size_t remaining = 0;
+                const MetricsAggregationDefinition *definition = nullptr;
+            };
+            const auto bindings = task_metrics_bindings(*task_native_fragment(spec));
+            std::map<std::pair<int64_t, std::string>, ExpectedMetric> expected;
+            for (const auto &binding : bindings) {
+                auto &entry = expected[{binding.accumulator, binding.definition.identity}];
+                ++entry.remaining;
+                entry.definition = &binding.definition;
+            }
             for (const auto &value : candidates) {
                 auto found = expected.find({value.accumulator, value.definition});
-                if (found == expected.end() || !found->second) throw std::logic_error("unexpected native metrics candidate");
-                --found->second;
+                if (found == expected.end() || !found->second.remaining)
+                    throw std::logic_error("unexpected native metrics candidate");
+                --found->second.remaining;
             }
-            for (auto &value : expected) while (value.second > 0) {
-                candidates.push_back({value.first.first, value.first.second, {}}); --value.second;
+            for (auto &value : expected) while (value.second.remaining > 0) {
+                candidates.push_back({value.first.first, value.first.second, {}});
+                --value.second.remaining;
             }
             size_t ordinal = 0;
             for (const auto &value : candidates) {
@@ -193,12 +205,20 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
                     const auto &native = value.state->batch();
                     const auto name = "metric_" + std::to_string(ordinal) + ".parquet";
                     const auto types = native.GetTypes();
-                    auto schema = native_intermediate_schema(types);
+                    NativeBoundaryEncoder encoder;
+                    auto &storage = encoder.encode(const_cast<duckdb::DataChunk &>(native));
+                    const auto &binding = *expected.at({value.accumulator, value.definition}).definition;
+                    const auto schema = decode_native_task_fragment(binding.update).output_schema;
+                    if (schema.size() != storage.ColumnCount())
+                        throw std::logic_error("metric state storage width differs from its frozen output");
+                    const auto storage_types = storage.GetTypes();
+                    for (size_t column = 0; column < schema.size(); ++column) {
+                        if (schema[column].type != encode_duckdb_storage_type(storage_types[column]))
+                            throw std::logic_error("metric state storage type differs from its frozen output");
+                    }
                     ParquetOutputWriter writer(executor, schema, {temporary / name});
                     writer.set_file_metadata({{native_boundary_metadata_key, native_boundary_metadata(
                         std::vector<duckdb::LogicalType>(types.begin(), types.end()))}});
-                    NativeBoundaryEncoder encoder;
-                    auto &storage = encoder.encode(const_cast<duckdb::DataChunk &>(native));
                     writer.append(reinterpret_cast<duckdb_data_chunk>(&storage));
                     const auto written = writer.finish();
                     if (written.size() != 1 || written[0].rows != 1) throw std::logic_error("metric state writer must produce one native row");

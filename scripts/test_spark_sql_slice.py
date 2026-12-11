@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 import time
 
 import duckdb
@@ -1027,7 +1028,13 @@ try:
         first = "SELECT user_id AS k FROM slice_source WHERE user_id = 1"
         second = "SELECT user_id FROM slice_source WHERE user_id = 2"
         set_query = f"{first} UNION {second} INTERSECT {second} ORDER BY 1"
-        for sql, expected in (
+        def check_session_success(case):
+            sql, expected = case
+            spark = run_metadata_sql(sql)
+            assert spark.returncode == 0 and spark.stdout.splitlines() == expected, (
+                sql, expected, spark.stdout, spark.stderr)
+
+        session_checks = (
                 (f"SET {key}; {set_query}; SET {key}=true; {set_query}; RESET {key}; {set_query}",
                  [key + "\tfalse", "1", "2", key + "\ttrue", "2", "1", "2"]),
                 (f"SET {order}=false; SELECT 7 ORDER BY 2; SET; RESET; SET {order}",
@@ -1193,11 +1200,12 @@ try:
                  "SELECT 1 AS x, 2 AS x UNION ALL SELECT 3, 4 ORDER BY 2; "
                  "DESC QUERY SELECT 1 AS x, 2 AS x UNION ALL SELECT 3, 4",
                  ["1\t2", "2\t1", "1\t2", "3\t4", "x\tint\t" + r"\N", "x\tint\t" + r"\N"]),
-                ("SELECT 'a;b'; /* ; */ SELECT 8; -- comment ;", ["a;b", "8"])):
-            spark = subprocess.run([str(binary), 'frontend', 'spark-sql', '-e', sql], env=settings,
-                                   capture_output=True, text=True, timeout=30)
-            assert spark.returncode == 0 and spark.stdout.splitlines() == expected, (
-                sql, expected, spark.stdout, spark.stderr)
+                ("SELECT 'a;b'; /* ; */ SELECT 8; -- comment ;", ["a;b", "8"]))
+        # Each item already runs in a fresh CLI. Preserve statement order
+        # inside an item and use the fixture's two reserved slots across items.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            for _ in pool.map(check_session_success, session_checks):
+                pass
         # Spark 4.0.1 results/literals.sql.out describes each bare NULL as VOID.
         void_query = "select null, Null, nUll"
         for sql, expected in (
@@ -1216,7 +1224,13 @@ try:
         assert explained.returncode == 0 and explained.stdout.startswith("planning_path native\n"), (
             explained.stdout, explained.stderr)
         assert explained.stdout.splitlines()[-1] == "9", explained.stdout
-        for sql, expected, error in (
+        def check_session_failure(case):
+            sql, expected, error = case
+            spark = run_metadata_sql(sql)
+            assert spark.returncode != 0 and spark.stdout.splitlines() == expected and error in spark.stderr, (
+                sql, expected, spark.stdout, spark.stderr)
+
+        failure_checks = (
                 ("EXPLAIN SELECT * FROM private_source", [], "source is not authorized"),
                 ("DESC QUERY SELECT * FROM private_source", [], "source is not authorized"),
                 ("TABLE private_source", [], "source is not authorized"),
@@ -1296,11 +1310,10 @@ try:
                 ("SELECT DISTINCT x FROM (SELECT 1 AS x, 2 AS `all`) t ORDER BY ALL",
                  [], "ORDER BY ALL source column must be projected"),
                 (f"SET {order}=wrong", [], "requires true or false"),
-                ("SELECT 7; SELECT * FROM private_source; SELECT 8", ["7"], "source is not authorized")):
-            spark = subprocess.run([str(binary), 'frontend', 'spark-sql', '-e', sql], env=settings,
-                                   capture_output=True, text=True, timeout=30)
-            assert spark.returncode != 0 and spark.stdout.splitlines() == expected and error in spark.stderr, (
-                sql, expected, spark.stdout, spark.stderr)
+                ("SELECT 7; SELECT * FROM private_source; SELECT 8", ["7"], "source is not authorized"))
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            for _ in pool.map(check_session_failure, failure_checks):
+                pass
         for sql in ("SHOW COLUMNS FROM slice_source", f"EXPLAIN {first}", f"DESC QUERY {first}"):
             denied = subprocess.run([str(binary), 'frontend', 'spark-sql', '-e', sql],
                                     env=dict(settings, LEMO_SPARK_SQL_ROLE='unauthorized_role'),
@@ -3618,7 +3631,7 @@ try:
                 ("SELECT 7 /* unclosed /* nested */", "unclosed block comment"),
                 ("SELECT 7 /* separator */ SELECT 8", "unsupported syntax after statement"),
                 ("SELECT user_id FROM slice_source ORDER BY 2", "42805: [ORDER_BY_POS_OUT_OF_RANGE]"),
-                ("SELECT 1 UNION SELECT 1, 2", "different column counts"),
+                ("SELECT 1 UNION SELECT 1, 2", "42826: [NUM_COLUMNS_MISMATCH]"),
                 ("SELECT 1 UNION SELECT user_id FROM private_source", "source is not authorized"),
                 ("SELECT user_id FROM slice_source LIMIT 1 OFFSET -1", "invalid OFFSET"),
                 ("SELECT user_id FROM slice_source GROUP BY 2", "GROUP BY ordinal exceeds SELECT list"),

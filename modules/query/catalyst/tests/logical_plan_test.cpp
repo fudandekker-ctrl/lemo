@@ -1916,11 +1916,19 @@ void catalog_control_description_contracts() {
     check(clear == command::ClearCacheCommand::instance() && clear->clone() == clear &&
         dynamic_cast<const c::IgnoreCachedData *>(&*clear), "ClearCacheCommand preserves case-object identity per host and actual IgnoreCachedData role");
     const c::TreeNodeTag<std::string> tag{"catalog-control-copy"};
-    for (const Ptr &plan : {Ptr(catalog), Ptr(name_space), Ptr(catalogs), Ptr(current), Ptr(unset), Ptr(clear)}) {
+    const std::pair<Ptr, const char *> commands[] = {
+        {catalog, "SET CATALOG requires the active session catalog manager"},
+        {name_space, "USE NAMESPACE requires the active session catalog manager"},
+        {catalogs, "SHOW CATALOGS requires the active session catalog manager"},
+        {current, "SHOW CURRENT NAMESPACE requires the active session catalog manager"},
+        {unset, "UNSET NAMESPACE PROPERTIES requires a resolved namespace"},
+        {clear, "ClearCacheCommand LP has no enabled command consumer"},
+    };
+    for (const auto &[plan, message] : commands) {
         const auto *runnable = dynamic_cast<const command::RunnableCommand *>(&*plan);
         check(runnable && plan->expressions().empty() && plan->resolved() && runnable->metrics({}).empty() &&
             plan->stats({}) == c::Statistics::dummy(), "catalog controls retain LP command defaults without executing a session operation");
-        rejects([&] { runnable->run({}); }, "LP has no enabled command consumer");
+        rejects([&] { runnable->run({}); }, message);
         plan->set_tag_value(tag, std::string("saved"));
         const auto clone = plan->clone();
         check(clone->fast_equals(*plan) && clone->hash_code() == plan->hash_code() && clone->get_tag_value(tag) == "saved",
@@ -1994,11 +2002,18 @@ void legacy_function_description_contracts() {
         return {};
     }); }, "output requires Attribute");
     const c::TreeNodeTag<std::string> tag{"legacy-function-description-copy"};
-    for (const Ptr &plan : {Ptr(create), Ptr(drop), Ptr(refresh), Ptr(describe), Ptr(show)}) {
+    const std::pair<Ptr, const char *> commands[] = {
+        {create, "CreateFunctionCommand LP has no enabled function consumer"},
+        {drop, "DROP TEMPORARY FUNCTION requires an unqualified name"},
+        {refresh, "RefreshFunctionCommand LP has no enabled function consumer"},
+        {describe, "DESCRIBE FUNCTION requires a command string result runtime"},
+        {show, "ShowFunctionsCommand LP has no enabled function consumer"},
+    };
+    for (const auto &[plan, message] : commands) {
         const auto *runnable = dynamic_cast<const command::RunnableCommand *>(&*plan);
         check(runnable && plan->children().empty() && plan->resolved() && plan->stats({}) == c::Statistics::dummy(),
             "legacy function declarations retain real leaf command contract");
-        rejects([&] { runnable->run({}); }, "LP has no enabled function consumer");
+        rejects([&] { runnable->run({}); }, message);
         plan->set_tag_value(tag, std::string("saved"));
         const auto clone = plan->clone();
         check(clone->fast_equals(*plan) && clone->hash_code() == plan->hash_code() && clone->get_tag_value(tag) == "saved",
@@ -2086,7 +2101,7 @@ void database_description_contracts() {
         check(plan->children().empty() && plan->resolved() && plan->fast_equals(*clone) && plan->hash_code() == clone->hash_code(),
             "database/resource command leaves retain resolved and structural clone contracts");
         if (plan != describe) check(plan->output().empty() && plan->expressions().empty(), "non-describe command has no output or Product expressions");
-        rejects([&] { cast<const command::RunnableCommand>(plan)->run({}); }, "no enabled command consumer");
+        rejects([&] { cast<const command::RunnableCommand>(plan)->run({}); }, plan == refresh ? "REFRESH requires the active session cache manager" : "no enabled command consumer");
     }
 }
 
@@ -4587,7 +4602,8 @@ void write_files_source_contracts() {
         options.emplace("option_" + std::to_string(i), "value_" + std::to_string(i));
     }
     const auto input = make<c::LocalRelation>(attrs);
-    const auto order = make<c::SortOrder>(attrs.front(), c::SortDirection::ascending());
+    const auto order = make<c::SortOrder>(attrs.front(), c::SortDirection::ascending())
+        ->with_native_binding({d::LogicalType::INTEGER, d::LogicalType::INTEGER});
     const auto child = make<c::Sort>(c::SortOrder::Ordering{order}, false, input);
     const auto format = make<DescriptionHiveFileFormat>();
     const Attrs columns{attrs[0], attrs[1]};
@@ -4867,7 +4883,8 @@ void insert_hadoop_source_contracts() {
         attrs.push_back(make<c::AttributeReference>(names.back(), d::LogicalType::INTEGER));
     }
     const auto input = make<c::LocalRelation>(attrs);
-    const auto order = make<c::SortOrder>(attrs.front(), c::SortDirection::ascending());
+    const auto order = make<c::SortOrder>(attrs.front(), c::SortDirection::ascending())
+        ->with_native_binding({d::LogicalType::INTEGER, d::LogicalType::INTEGER});
     const auto query = make<c::Sort>(c::SortOrder::Ordering{order}, false, input);
     const auto format = make<DescriptionHiveFileFormat>();
     const auto index = make<LogicalRelationIndexProbe>();
@@ -4885,10 +4902,13 @@ void insert_hadoop_source_contracts() {
     const auto node = make<ds::InsertIntoHadoopFsRelationCommand>("/source/path", statics, true, partitions,
         bucket, format, options, query, lemo::sql::SaveMode::Overwrite, table, index, names);
     check(dynamic_cast<const ds::V1WriteCommand *>(node.operator->()) && node->query() == query && node->child() == query &&
-        node->children().to_vector() == c::LogicalPlan::Children{query} && node->output().empty() && node->resolved() &&
-        node->expressions().size() == 2 && node->expressions()[0] == attrs[0] && node->expressions()[1] == attrs[1] &&
-        node->references().size() == 2 && node->missing_input().empty() && node->output_ordering().empty(),
-        "Hadoop insert is a V1 unary command with query input, partition expressions and empty result output");
+        node->children().to_vector() == c::LogicalPlan::Children{query}, "Hadoop insert retains its V1 unary query child");
+    check(node->output().empty() && node->resolved(), "Hadoop insert must resolve with empty result output");
+    check(node->expressions().size() == 2 && node->expressions()[0] == attrs[0] && node->expressions()[1] == attrs[1],
+        "Hadoop insert must expose both partition expressions");
+    check(node->references().size() == 2 && node->missing_input().empty(),
+        "Hadoop insert references must come from both partition expressions");
+    check(node->output_ordering().empty(), "Hadoop insert must have empty result ordering");
     check(node->output_path() == "/source/path" && node->static_partitions() == statics && node->if_partition_not_exists() &&
         node->partition_columns() == partitions && node->bucket_spec() == bucket && node->file_format() == format &&
         node->options() == options && node->mode() == lemo::sql::SaveMode::Overwrite && node->catalog_table() == table &&
@@ -5721,7 +5741,10 @@ void project_schema_description_contracts() {
 
 void project_nested_schema_contracts() {
     auto access = c::CurrentAccess::get();
-    auto conf = std::make_shared<lemo::sql::internal::SQLConf>();
+    struct SchemaConf final : lemo::sql::internal::SQLConf {
+        std::string session_local_time_zone() const override { return "UTC"; }
+    };
+    auto conf = std::make_shared<SchemaConf>();
     conf->set_conf_string("spark.sql.caseSensitive", "false");
     const auto provider = make<lemo::test::ProjectSchemaDescription>();
     const auto original = c::MetadataBuilder{}.put("old", std::string("kept")).put("replace", std::string("old")).build();
@@ -6282,7 +6305,10 @@ void row_level_write_source_contracts() {
     rejects([&] { make<RowLevelWriteProbe>(target, meta1, query, original, missing)->metadata_attributes(); }, "Cannot resolve");
     const auto upper = make<RowMetadataOperationProbe>(c::connector::RowLevelOperation::References{make<c::connector::FieldReference>(std::vector<std::string>{"META1"})});
     ConfScope{}.with_sql_conf({{"spark.sql.caseSensitive", "false"}}, [&] {
-        check(make<RowLevelWriteProbe>(target, meta1, query, original, upper)->metadata_attributes() == Attrs{meta1}, "metadata resolution consumes SQLConf insensitive resolver");
+        const auto resolved = make<RowLevelWriteProbe>(target, meta1, query, original, upper)->metadata_attributes();
+        check(resolved.size() == 1 && resolved[0]->expr_id() == meta1->expr_id() &&
+            resolved[0]->data_type() == meta1->data_type() && resolved[0]->nullable() == meta1->nullable(),
+            "metadata resolution consumes SQLConf insensitive resolver and retains the source slot");
     });
     ConfScope{}.with_sql_conf({{"spark.sql.caseSensitive", "true"}}, [&] {
         rejects([&] { make<RowLevelWriteProbe>(target, meta1, query, original, upper)->metadata_attributes(); }, "Cannot resolve");

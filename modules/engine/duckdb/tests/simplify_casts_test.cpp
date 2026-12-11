@@ -309,7 +309,7 @@ void unwrap_complete_rule(Fixture &f) {
         d::DataChunk input;
         input.Initialize(d::Allocator::DefaultAllocator(), {columns[0]->data_type()});
         for (size_t row = 0; row < rows.size(); ++row) input.SetValue(0, row, rows[row]);
-        input.SetCardinality(rows.size());
+        input.SetChildCardinality(rows.size());
         const auto execute = [&](const Expr &expression) {
             auto native = compiler.compile(expression);
             auto output = d::make_uniq<d::DataChunk>();
@@ -346,7 +346,9 @@ void unwrap_complete_rule(Fixture &f) {
         const auto column = attr("complete", true, pair.first);
         const auto local = planning_node<c::LocalRelation>(Attrs{column});
         const auto conversion = cast(f, column, pair.second);
-        check(f.compiler.can_unwrap_numeric_cast(conversion), "source numeric pair has native qualification");
+        if (!f.compiler.can_unwrap_numeric_cast(conversion))
+            throw std::runtime_error("source numeric pair lacks native qualification: " +
+                pair.first.ToString() + " -> " + pair.second.ToString());
         std::vector<d::Value> rows{d::Value(pair.first)};
         for (int v : {-2, -1, 0, 1, 2}) rows.push_back(d::Value::INTEGER(v).DefaultCastAs(pair.first));
         std::vector<d::Value> constants;
@@ -536,7 +538,7 @@ void unwrap_integral_comparisons(Fixture &f) {
             d::Value::INTEGER(1).DefaultCastAs(types[source_index]),
             d::Value::BIGINT(maxima[source_index]).DefaultCastAs(types[source_index])};
         for(size_t row=0;row<inputs.size();++row) input.SetValue(0,row,inputs[row]);
-        input.SetCardinality(inputs.size());
+        input.SetChildCardinality(inputs.size());
         const auto execute = [&](const Expr &expression) {
             lemo::CatalystExpressionCompiler compiler(f.connection,c::AttributeSeq({source}));
             auto native=compiler.compile(expression);
@@ -639,7 +641,7 @@ void unwrap_integral_comparisons(Fixture &f) {
         check(f.compiler.is_lossless_boolean_numeric_cast(conversion),"default Boolean numeric conversion independently qualifies");
         d::DataChunk input;input.Initialize(d::Allocator::DefaultAllocator(),{d::LogicalType::BOOLEAN});
         input.SetValue(0,0,d::Value(d::LogicalType::BOOLEAN));input.SetValue(0,1,d::Value::BOOLEAN(false));
-        input.SetValue(0,2,d::Value::BOOLEAN(true));input.SetValue(0,3,d::Value::BOOLEAN(false));input.SetCardinality(4);
+        input.SetValue(0,2,d::Value::BOOLEAN(true));input.SetValue(0,3,d::Value::BOOLEAN(false));input.SetChildCardinality(4);
         const auto execute=[&](const Expr &expression) {
             lemo::CatalystExpressionCompiler compiler(f.connection,c::AttributeSeq({column}));auto native=compiler.compile(expression);
             auto output=d::make_uniq<d::DataChunk>();output->Initialize(d::Allocator::DefaultAllocator(),{d::LogicalType::BOOLEAN});
@@ -765,7 +767,7 @@ void unwrap_integral_comparisons(Fixture &f) {
         for(const char *text:{"-1.3","1.3","-1.23","1.23","-1.24","1.24","-1.2345","1.2345","-1.2346","1.2346","-0.1","0.1","-0.01","0.01","-0.0001","0.0001"})
             rows.push_back(d::Value(text).DefaultCastAs(pair.first));
         d::DataChunk input;input.Initialize(d::Allocator::DefaultAllocator(),{pair.first});
-        for(size_t row=0;row<rows.size();++row)input.SetValue(0,row,rows[row]);input.SetCardinality(rows.size());
+        for(size_t row=0;row<rows.size();++row)input.SetValue(0,row,rows[row]);input.SetChildCardinality(rows.size());
         const auto execute=[&](const Expr &expression) {
             lemo::CatalystExpressionCompiler compiler(f.connection,c::AttributeSeq({column}));auto native=compiler.compile(expression);
             auto output=d::make_uniq<d::DataChunk>();output->Initialize(d::Allocator::DefaultAllocator(),{d::LogicalType::BOOLEAN});
@@ -895,7 +897,7 @@ void unwrap_integral_comparisons(Fixture &f) {
         const auto high=compiler.evaluate_constant(cast(f,literal(d::Value::BOOLEAN(true)),target));
         check(!low.IsNull() && !high.IsNull() && low!=high,"native Boolean Decimal endpoints are distinct");
         d::DataChunk input;input.Initialize(d::Allocator::DefaultAllocator(),{d::LogicalType::BOOLEAN});
-        input.SetValue(0,0,d::Value(d::LogicalType::BOOLEAN));input.SetValue(0,1,d::Value::BOOLEAN(false));input.SetValue(0,2,d::Value::BOOLEAN(true));input.SetCardinality(3);
+        input.SetValue(0,0,d::Value(d::LogicalType::BOOLEAN));input.SetValue(0,1,d::Value::BOOLEAN(false));input.SetValue(0,2,d::Value::BOOLEAN(true));input.SetChildCardinality(3);
         const auto execute=[&](const Expr &expression) {
             auto native=compiler.compile(expression);auto output=d::make_uniq<d::DataChunk>();output->Initialize(d::Allocator::DefaultAllocator(),{d::LogicalType::BOOLEAN});
             f.connection.context->RunFunctionInTransaction([&]{d::ExpressionExecutor executor(*f.connection.context,*native);executor.Execute(input,*output);});return output;
@@ -933,7 +935,7 @@ void unwrap_integral_comparisons(Fixture &f) {
         std::vector<d::Value> rows{d::Value(types[index]),d::Value::BIGINT(lows[index]).DefaultCastAs(types[index]),
             d::Value::INTEGER(-1).DefaultCastAs(types[index]),d::Value::INTEGER(0).DefaultCastAs(types[index]),d::Value::INTEGER(1).DefaultCastAs(types[index]),d::Value::BIGINT(highs[index]).DefaultCastAs(types[index])};
         d::DataChunk input;input.Initialize(d::Allocator::DefaultAllocator(),{types[index]});
-        for(size_t row=0;row<rows.size();++row)input.SetValue(0,row,rows[row]);input.SetCardinality(rows.size());
+        for(size_t row=0;row<rows.size();++row)input.SetValue(0,row,rows[row]);input.SetChildCardinality(rows.size());
         const auto execute=[&](const Expr &expression){
             lemo::CatalystExpressionCompiler compiler(f.connection,c::AttributeSeq({column}));auto native=compiler.compile(expression);
             auto output=d::make_uniq<d::DataChunk>();output->Initialize(d::Allocator::DefaultAllocator(),{d::LogicalType::BOOLEAN});
@@ -1019,7 +1021,7 @@ void unwrap_integral_comparisons(Fixture &f) {
             rows.push_back(d::Value::BIGINT(-hi-1).DefaultCastAs(pair.first));
         }
         d::DataChunk input;input.Initialize(d::Allocator::DefaultAllocator(),{pair.first});
-        for(size_t row=0;row<rows.size();++row) input.SetValue(0,row,rows[row]);input.SetCardinality(rows.size());
+        for(size_t row=0;row<rows.size();++row) input.SetValue(0,row,rows[row]);input.SetChildCardinality(rows.size());
         const auto execute=[&](const Expr &expression) {
             lemo::CatalystExpressionCompiler compiler(f.connection,c::AttributeSeq({column}));auto native=compiler.compile(expression);
             auto output=d::make_uniq<d::DataChunk>();output->Initialize(d::Allocator::DefaultAllocator(),{d::LogicalType::BOOLEAN});

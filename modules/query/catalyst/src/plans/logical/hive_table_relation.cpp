@@ -46,7 +46,8 @@ std::string truncated(const std::vector<std::string> &values, int32_t maximum) {
 }
 std::string columns_text(const LogicalPlan::Attributes &columns, int32_t maximum) {
     std::vector<std::string> values;
-    for (const auto &column : columns) values.push_back(column->simple_string(maximum));
+    // Hive metadata renders attribute values without the generic node prefix.
+    for (const auto &column : columns) values.push_back(column->arg_string(maximum));
     return truncated(values, maximum);
 }
 std::string abbreviate_metadata(const std::string &value, int32_t maximum) {

@@ -262,9 +262,12 @@ bool CatalystExpressionCompiler::is_lossless_boolean_numeric_cast(
     bool qualified = false;
     connection_.context->RunFunctionInTransaction([&] {
         if (d::CastFunctionSet::Get(*connection_.context).CanOverrideDefaultCast(source,target)) return;
-        if (target.id()!=Id::DECIMAL) { qualified=!conversion->throwable(); return; }
-        // BOOLEAN has exactly two nonnull inputs. Prove their actual native
-        // mapping instead of assuming decimal true is the numeric value one.
+        if (target.id() != Id::DECIMAL && !conversion->throwable()) {
+            qualified = true;
+            return;
+        }
+        // BOOLEAN has exactly two nonnull inputs. Prove the actual built-in
+        // mapping when the native descriptor carries general cast errors.
         std::string error;
         const auto low=d::Value::BOOLEAN(false).TryCastAs(*connection_.context,target,&error,true);
         const auto high=d::Value::BOOLEAN(true).TryCastAs(*connection_.context,target,&error,true);

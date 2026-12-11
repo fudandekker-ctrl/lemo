@@ -391,31 +391,51 @@ public:
         }
         const auto region=base->task_base(stage,0)->region();
         const bool sort_region=region && coalescible_sort_final_region(*region);
-        if (intermediate && consumer->native_fragment && (consumer->native_fragment->partitioning.scope==NativePartitionScope::HashAggregate || sort_region)) {
+        if (intermediate && consumer->native_fragment) {
+            const auto scope=consumer->native_fragment->partitioning.scope;
             auto output=access.cast<const e::exchange::ShuffleExchangeLike>(before);
             auto node=output->child();
+            bool deterministic_prefix=true;
             while (access.cast<const e::ProjectExec>(node) || access.cast<const e::FilterExec>(node)) {
-                for (const auto &expression:node->expressions()) if (!expression || !expression->deterministic()) return reject();
+                for (const auto &expression:node->expressions())
+                    deterministic_prefix &= expression && expression->deterministic();
                 if (node->children().size()!=1) return reject();
                 node=node->children()[0];
             }
-            auto final=access.cast<const e::aggregate::BaseAggregateExec<>>(node);
+            const auto hash=access.cast<const e::aggregate::HashAggregateExec>(node);
             const auto sorted=access.cast<const e::aggregate::SortAggregateExec>(node);
-            if (!final || (!access.cast<const e::aggregate::HashAggregateExec>(node) && !(sort_region && sorted)) ||
-                    final->is_streaming() || final->grouping_expressions().empty() || final->aggregate_expressions().empty()) return reject();
-            if (sorted) {
-                const auto sort=access.cast<const e::SortExec>(final->child());
-                if (!sort || sort->global() || sort->child()!=source_stage ||
-                        !catalyst::SortOrder::ordering_satisfies(sort->output_ordering(),final->required_child_ordering().at(0))) return reject();
-                for (const auto &expression:sort->expressions()) if (!expression || !expression->deterministic()) return reject();
-            } else if (final->child()!=source_stage) return reject();
-            for (const auto &expression:final->expressions()) if (!expression || !expression->deterministic()) return reject();
-            for (const auto &call:final->aggregate_expressions()) {
-                const auto function=call ? access.cast<const catalyst::NativeAggregateFunction>(call->aggregate_function()) :
-                    e::PlanningBorrow<const catalyst::NativeAggregateFunction>{};
-                if (!call || call->mode()!=catalyst::AggregateMode::Final || call->is_distinct() ||
-                        !call->deterministic() || !function || function->order_dependent()) return reject();
-            }
+            // Format 3 can encode Final as a state combine under a scalar
+            // projection. Take the phase from the actual physical aggregate.
+            const bool legacy_final=scope==NativePartitionScope::PartialAggregate && hash && [&] {
+                const auto calls=hash->aggregate_expressions();
+                return std::any_of(calls.begin(),calls.end(),[](const auto &call) {
+                    return call && call->mode()==catalyst::AggregateMode::Final;
+                });
+            }();
+            const auto final_supported = [&](const auto &final, bool ordered) {
+                if (!deterministic_prefix || !final || final->is_streaming() ||
+                        final->grouping_expressions().empty()) return false;
+                const auto calls=final->aggregate_expressions();
+                if (calls.empty()) return false;
+                if (ordered) {
+                    const auto sort=access.cast<const e::SortExec>(final->child());
+                    if (!sort || sort->global() || sort->child()!=source_stage ||
+                            !catalyst::SortOrder::ordering_satisfies(sort->output_ordering(),
+                                final->required_child_ordering().at(0))) return false;
+                    for (const auto &expression:sort->expressions())
+                        if (!expression || !expression->deterministic()) return false;
+                } else if (final->child()!=source_stage) return false;
+                for (const auto &expression:final->expressions()) if (!expression || !expression->deterministic()) return false;
+                for (const auto &call:calls) {
+                    const auto function=call ? access.cast<const catalyst::NativeAggregateFunction>(call->aggregate_function()) :
+                        e::PlanningBorrow<const catalyst::NativeAggregateFunction>{};
+                    if (!call || call->mode()!=catalyst::AggregateMode::Final || call->is_distinct() ||
+                            !call->deterministic() || !function || function->order_dependent()) return false;
+                }
+                return true;
+            };
+            if (sort_region ? !final_supported(sorted,true) :
+                    (scope==NativePartitionScope::HashAggregate || legacy_final) && !final_supported(hash,false)) return reject();
         }
         auto decision = coalesce_shuffle_reads_to_boundaries(base,stage,*source->second,boundaries,initial_);
         if (!decision) return reject();

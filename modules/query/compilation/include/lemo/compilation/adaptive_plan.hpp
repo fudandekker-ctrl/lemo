@@ -29,6 +29,8 @@ struct AdaptiveShuffleReadPolicy {
     uint64_t advisory_bytes = 0;
     uint64_t minimum_bytes = 0;
     std::map<uint32_t, std::vector<PhysicalShuffleReadGroup>> groups;
+    // These intermediate domains are eligible through the source controller.
+    std::map<uint32_t, std::vector<PhysicalShuffleReadGroup>> source_groups;
     // Share the mandatory original-definition evidence, rather than retaining
     // a second graph or serializing it to manufacture another identity.
     std::shared_ptr<const ExecutionPlanValidation> definition;

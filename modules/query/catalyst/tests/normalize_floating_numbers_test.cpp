@@ -253,7 +253,7 @@ void once_batch(Fixture &f){
     auto result=probe->execute(source);check(result!=source&&probe->execute(result)==result,"real Once RuleExecutor applies and reapplication is idempotent");
     auto conf=lemo::sql::internal::SQLConf::get();conf->set_conf_string("spark.sql.optimizer.excludedRules",make<c::NormalizeFloatingNumbers>()->rule_name());
     check(probe->batches().size()==1&&probe->execute(source)!=source,"source nonExcludable NormalizeFloatingNumbers survives requested optional exclusion");conf->unset_conf("spark.sql.optimizer.excludedRules");
-    rejects([&]{auto defaults=make<FullDefaults>(settings);defaults->default_batches();},"Unsupported optimizer path");
+    rejects([&]{auto defaults=make<FullDefaults>(settings);defaults->default_batches();},"EliminateOuterJoin requires native constant evaluation");
 }
 std::vector<std::string> bag(d::QueryResult &result){
     result.Complete();if(result.HasError())result.ThrowError();std::vector<std::string> rows;

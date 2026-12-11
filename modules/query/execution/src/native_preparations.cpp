@@ -1,6 +1,7 @@
 #include "lemo/catalyst/expressions/dynamic_pruning.hpp"
 #include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
 #include "lemo/execution/sample_exec.hpp"
+#include "lemo/execution/collect_metrics_exec.hpp"
 #include "lemo/execution/in_subquery_exec.hpp"
 #include "lemo/execution/generate_exec.hpp"
 #include "lemo/execution/replicate_rows_exec.hpp"
@@ -466,7 +467,7 @@ bool supported_internal_node(const SparkPlan &node) {
     return dynamic_cast<const SubqueryExec *>(&node) || dynamic_cast<const ReusedSubqueryExec *>(&node) ||
         dynamic_cast<const RDDScanExec *>(&node) || dynamic_cast<const EmptyRelationExec *>(&node) || dynamic_cast<const ProjectExec *>(&node) || dynamic_cast<const FilterExec *>(&node) ||
         dynamic_cast<const SortExec *>(&node) || dynamic_cast<const BaseLimitExec *>(&node) ||
-        dynamic_cast<const CollectLimitExec *>(&node) || dynamic_cast<const CollectTailExec *>(&node) ||
+        dynamic_cast<const CollectMetricsExec *>(&node) || dynamic_cast<const CollectLimitExec *>(&node) || dynamic_cast<const CollectTailExec *>(&node) ||
         dynamic_cast<const TakeOrderedAndProjectExec *>(&node) || dynamic_cast<const UnionExec *>(&node) ||
         dynamic_cast<const CoalesceExec *>(&node) || dynamic_cast<const ExpandExec *>(&node) ||
         dynamic_cast<const GenerateExec *>(&node) || dynamic_cast<const SampleExec *>(&node) ||

@@ -38,6 +38,7 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include <cmath>
 #include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/catalyst_optimizer_read.hpp"
 #include "lemo/native_planning/fixed_scan.hpp"
@@ -993,13 +994,26 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
             enqueue_children(pending,node);
             return;
         }
-        if (exact<c::Sample>(*node))
-            unsupported("native read optimizer Sample has no qualified physical consumer");
+        if (const auto sample = c::CurrentAccess::get().cast<const c::Sample>(node)) {
+            require(!sample->with_replacement() && sample->lower_bound() == 0 &&
+                std::isfinite(sample->upper_bound()) && sample->upper_bound() >= 0 && sample->upper_bound() <= 1 &&
+                sample->seed() >= 0, "native read Sample requires its qualified Bernoulli parameters");
+            auto input = sample->child();
+            while (exact<c::Project>(*input) || exact<c::Filter>(*input) || exact<c::SubqueryAlias>(*input)) {
+                for (const auto &expression : input->expressions())
+                    require(expression && expression->deterministic(), "Sample input requires deterministic P/F");
+                input = input->children()[0];
+            }
+            require(exact<c::DataSourceV2Relation>(*input) || exact<c::DataSourceV2ScanRelation>(*input),
+                "Sample currently requires fixed scan/PF input");
+            enqueue_children(pending, node);
+            return;
+        }
         // Execution-owned command traits cannot be imported into ingress.
         // Their existing Catalyst Command base supplies the conservative gate.
         if (c::CurrentAccess::get().cast<const c::Command>(node))
             unsupported("native read logical node family Command requires a qualified command physical consumer");
-        if (!(exact<c::Project>(*node) || exact<c::Filter>(*node) || exact<c::SubqueryAlias>(*node) || exact<c::Sort>(*node) || exact<c::LocalLimit>(*node) || exact<c::GlobalLimit>(*node) || exact<c::Offset>(*node) || exact<c::Aggregate>(*node) || exact<c::Repartition>(*node) || exact<c::RepartitionByExpression>(*node) || exact<c::RebalancePartitions>(*node) || exact<c::Join>(*node)))
+        if (!(exact<c::Project>(*node) || exact<c::Filter>(*node) || exact<c::SubqueryAlias>(*node) || exact<c::Sort>(*node) || exact<c::LocalLimit>(*node) || exact<c::GlobalLimit>(*node) || exact<c::Offset>(*node) || exact<c::Aggregate>(*node) || exact<c::CollectMetrics>(*node) || exact<c::Repartition>(*node) || exact<c::RepartitionByExpression>(*node) || exact<c::RebalancePartitions>(*node) || exact<c::Join>(*node)))
             unsupported("native read optimizer logical node family is not supported");
         if (const auto repartition = c::CurrentAccess::get().cast<const c::Repartition>(node)) {
             if (!repartition->shuffle()) check_coalesce(*repartition);
@@ -1017,9 +1031,9 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
             const bool explicit_count = hash->opt_num_partitions().has_value();
             const bool keyed = !hash->partition_expressions().empty();
             // Native lowering seals the actual routing and its input schema.
-            if (explicit_count != keyed || hash->num_partitions() < 2 || hash->num_partitions() > 4096 ||
+            if ((!keyed && explicit_count) || hash->num_partitions() < 2 || hash->num_partitions() > 4096 ||
                 hash->opt_advisory_partition_size())
-                unsupported("native read requires explicit keyed Hash or default-count unkeyed RoundRobin");
+                unsupported("native read requires keyed Hash or default-count unkeyed RoundRobin");
             for (const auto &key : hash->partition_expressions())
                 if (!key || exact<c::SortOrder>(*key) || !key->resolved() || !key->deterministic())
                     unsupported("native read Hash requires resolved deterministic value keys");
@@ -1044,6 +1058,7 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
             }
             CatalystExpressionCompiler compiler(connection, c::AttributeSeq(visible));
             const auto aggregate=c::CurrentAccess::get().cast<const c::Aggregate>(node);
+            const bool aggregate_scope = bool(aggregate) || exact<c::CollectMetrics>(*node);
 
             if (aggregate) {
                 require(!aggregate->hint(), "native AggregateHint requires a qualified physical consumer");
@@ -1133,11 +1148,11 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
                 }
                 const auto alias=c::CurrentAccess::get().cast<const c::Alias>(expression);
                 const bool projected_offset=exact<c::Project>(*node) && alias && c::is_bound_bigint_column_offset(*alias->child());
-                check_expression(expression, visible, compiler,connection,bool(aggregate),
+                check_expression(expression, visible, compiler,connection,aggregate_scope,
                     exact<c::LocalLimit>(*node) || exact<c::GlobalLimit>(*node) || exact<c::Offset>(*node),
                     projected_offset || exact<c::Filter>(*node),&subqueries);
                 if (contains_planning_subquery(expression)) continue; // Separately qualified above; unevaluable until lowering/preparation.
-                if (aggregate && c::AggregateExpression::contains_aggregate(*expression)) continue;
+                if (aggregate_scope && c::AggregateExpression::contains_aggregate(*expression)) continue;
                 if (const auto order=c::CurrentAccess::get().cast<const c::SortOrder>(expression))
                     (void)compiler.compile_order(*order);
                 else (void)compiler.compile(expression);

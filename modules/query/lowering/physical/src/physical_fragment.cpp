@@ -225,8 +225,19 @@ EncodedPhysicalFragment compile_fragment(const FragmentRequest &request, const N
             (request.kind == PhysicalNodeKind::Window || merge_rows) ? NativePartitionScope::HashWindow :
             (request.kind == PhysicalNodeKind::Distinct || request.kind == PhysicalNodeKind::OrderedDistinct) ? NativePartitionScope::HashDistinct :
             request.kind == PhysicalNodeKind::SetOperation ? NativePartitionScope::HashSet : NativePartitionScope::HashAggregate;
-        require(encoded.fragment.partitioning.scope == scope && encoded.fragment.partitioning.keys == expected,
-            "native codec qualification differs from selected physical keys");
+        if (encoded.fragment.partitioning.scope != scope || encoded.fragment.partitioning.keys != expected) {
+            const auto describe = [](const auto &keys) {
+                std::string result;
+                for (const auto &key : keys)
+                    result += " " + std::to_string(key.port) + "/" + std::to_string(key.field);
+                return result;
+            };
+            throw std::invalid_argument("native codec qualification differs from selected physical keys: format=" +
+                std::to_string(encoded.fragment.format_version) + " scope=" +
+                std::to_string(unsigned(encoded.fragment.partitioning.scope)) + "/" +
+                std::to_string(unsigned(scope)) + " actual=[" + describe(encoded.fragment.partitioning.keys) +
+                " ] expected=[" + describe(expected) + " ]");
+        }
     }
         require(bool(request.rank)==bool(encoded.fragment.rank),"native codec changed GlobalRank capability");
         if(request.rank) {

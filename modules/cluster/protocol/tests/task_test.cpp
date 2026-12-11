@@ -923,6 +923,29 @@ int main() {
                     require(native_task_protocol(ordered)==required && required_task_protocol(selected)==required &&
                         !task_protocol_compatible(selected,required-1) && task_protocol_compatible(selected,required),"ordered Join admitted Worker85");
                     sparse_roundtrip(selected);result_port_roundtrip(selected);
+                    if (ordered_join_wide_payload_format(ordered.format_version)) {
+                        auto wide = selected;
+                        wide.native_fragment->state_codec = true;
+                        const auto wire = encode_task_spec(wide);
+                        require(encode_task_spec(decode_task_spec(wire)) == wire &&
+                            !task_protocol_compatible(wide, counted_partition_spec_task_protocol) &&
+                            task_protocol_compatible(wide, ordered_join_wide_payload_protocol),
+                            "ordered Join wide payload bypassed the Worker capability gate");
+                        sparse_roundtrip(wide);
+                        result_port_roundtrip(wide);
+                        auto downgraded = wire;
+                        const auto header = "LEMO_TASK " + std::to_string(ordered_join_wide_payload_protocol);
+                        downgraded.replace(0, header.size(), "LEMO_TASK " + std::to_string(required));
+                        rejects([&] { decode_task_spec(downgraded); });
+                        auto region = make_native_region_base(
+                            {{{1, *wide.native_fragment, {{l, 0, l, {}}, {r, 0, r, {}}}}}, {{0, 1}}},
+                            wide.native_fragment->sources);
+                        require(region->required_protocol() == ordered_join_wide_payload_protocol,
+                            "region hid ordered Join payload capability");
+                        wide.computation_base = std::move(region);
+                        wide.native_fragment.reset();
+                        result_port_roundtrip(wide);
+                    }
                     if (outer_lineage) {
                         auto round_robin = selected;
                         round_robin.output_ports = {{0, OutputLayout::RoundRobin, 4, 0, 0}};
@@ -979,7 +1002,7 @@ int main() {
                         require(decoded.state_codec && decoded.format_version == ordered.format_version &&
                             native_task_protocol(decoded) == required,
                             "ordered left Join lost its codec or protocol capability");
-                    } else {
+                    } else if (!ordered_join_wide_payload_format(ordered.format_version)) {
                         rejects([&] { validate_native_task_fragment(with_codec); });
                     }
             }

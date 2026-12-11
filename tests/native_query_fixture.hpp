@@ -403,7 +403,9 @@ inline NativeQuery window_aggregate_consumer_query(const TableDefinition &source
     BoundExpression marker{ExpressionKind::Scalar,window.type,profile==5};marker.name="__lemo_native_window";marker.integer=1;
     auto outputs=input_outputs;outputs.push_back({"w",std::make_shared<const BoundExpression>(marker)});query_outputs(query,outputs);
     const auto schema=inner.output_schema;inner.parent=2;
-    NativeQueryBlock outer;outer.inputs={{0,1,"ranked",schema}};outer.aggregation=true;
+    NativeQueryBlock outer;outer.inputs={{0,1,"ranked",schema}};
+    outer.joins={{1,0,0,NativeJoinKind::Inner,{}}};outer.join_root=1;
+    outer.aggregation=true;
     const auto g=bind_column(1,"ranked",schema,"grp"),k=bind_column(1,"ranked",schema,"key"),w=bind_column(1,"ranked",schema,"w");
     if(profile!=4 && profile!=8)outer.groups=profile==3?std::vector<Expression>{k}:
         profile==1?std::vector<Expression>{k,g}:std::vector<Expression>{g,k};
@@ -640,14 +642,17 @@ inline NativeQuery window_join_consumer_query(const TableDefinition &source,unsi
         auto &empty=profile==5?inner:right;
         // The marker is evaluated in a separate block, so this filter stays
         // above its Window and cannot be folded to an empty relation at binding.
-        NativeQueryBlock filtered;filtered.parent=3;filtered.inputs={{0,profile==5?1u:2u,"ranked",empty.output_schema}};
+        NativeQueryBlock filtered;filtered.parent=4;filtered.inputs={{0,profile==5?1u:2u,"ranked",empty.output_schema}};
+        filtered.joins={{1,0,0,NativeJoinKind::Inner,{}}};filtered.join_root=1;
         filtered.filter=comparison_expression(">",bind_column(1,"ranked",empty.output_schema,"w"),integer_expression(100000));
         for(const auto &field:empty.output_schema)filtered.projections.push_back({field.name,bind_column(1,"ranked",empty.output_schema,field.name)});
-        filtered.output_schema=empty.output_schema;empty.parent=4;
-        outer.inputs[profile==5?0:1].query=4;
-        query.native_blocks={inner,right,outer,filtered};
+        filtered.output_schema=empty.output_schema;
+        inner.parent=profile==5?3:4;
+        right.parent=profile==10?3:4;
+        outer.inputs[profile==5?0:1].query=3;
+        query.native_blocks={inner,right,filtered,outer};
     } else query.native_blocks={inner,right,outer};
-    query.native_root=3;return query;
+    query.native_root=uint32_t(query.native_blocks.size());return query;
 }
 
 // UNION ALL -> ordinary SHJ/SMJ. 0 both Union; 1/2 one raw side;

@@ -243,8 +243,24 @@ void restoration(){
     for(auto kind:{Kind::Bin,Kind::Hex}){
         Expr frozen;{Fixture producer;frozen=encoding(producer,kind,literal(d::Value::BIGINT(-28)));}
         Fixture consumer;auto expected=consumer.compiler.evaluate_constant(encoding(consumer,kind,literal(d::Value::BIGINT(-28))));check(consumer.compiler.evaluate_constant(frozen)==expected,"encoding restores after source instance destruction");
-        auto set=consumer.connection.Query("SET ieee_floating_point_ops=false");check(!set->HasError()&&consumer.compiler.evaluate_constant(frozen)==expected,"encoding has no IEEE dependency");
-        set=consumer.connection.Query("SET dialect_compatibility_mode='spark'");check(!set->HasError(),"encoding changed dialect");rejects([&]{consumer.compiler.evaluate_constant(frozen);},"binding environment changed");
+        d::DuckDB settings_database(nullptr);
+        d::Connection non_ieee(settings_database);
+        auto ieee = non_ieee.Query("SET ieee_floating_point_ops=false");
+        check(!ieee->HasError(), "configure independent non-IEEE connection");
+        lemo::CatalystExpressionCompiler non_ieee_compiler(non_ieee, c::AttributeSeq({}));
+        rejects([&] { non_ieee_compiler.evaluate_constant(frozen); }, "binding environment changed");
+        const auto rebound = kind == Kind::Bin
+                    ? Expr(lemo::bind_native_bin(non_ieee, planning_node<c::Bin>(literal(d::Value::BIGINT(-28)))))
+                    : Expr(lemo::bind_native_hex(non_ieee, planning_node<c::Hex>(literal(d::Value::BIGINT(-28)))));
+        check(non_ieee_compiler.evaluate_constant(rebound) == expected,
+            "result is unchanged after rebinding in the non-IEEE environment");
+
+        d::DuckDB dialect_database(nullptr);
+        d::Connection other_dialect(dialect_database);
+        auto dialect = other_dialect.Query("SET dialect_compatibility_mode='spark'");
+        check(!dialect->HasError(), "configure independent Spark dialect connection");
+        lemo::CatalystExpressionCompiler dialect_compiler(other_dialect, c::AttributeSeq({}));
+        rejects([&] { dialect_compiler.evaluate_constant(frozen); }, "binding environment changed");
     }
 }
 } // namespace

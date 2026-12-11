@@ -190,9 +190,18 @@ void observable_inputs(d::Connection &connection) {
     check(!volatile_in->deterministic() && !volatile_in->foldable() && volatile_in->throwable(), "real native volatile/error child remains conservative in permanent In metadata");
     const auto folding = compiler.evaluate_for_folding(volatile_in);
     check(!folding.value() && !folding.error(), "volatile membership is not evaluated for folding");
-    rejects([&] { evaluate(compiler.compile(volatile_in)); }, "fixture-volatile-rhs");
+    auto sql_membership = connection.Query("SELECT 1 IN (1, CAST(error('fixture-volatile-rhs') AS INTEGER))");
+    sql_membership->Complete();
+    if (sql_membership->HasError()) {
+        check(sql_membership->GetError().find("fixture-volatile-rhs") != std::string::npos,
+            "independent native SQL failed for an unrelated reason");
+        rejects([&] { evaluate(compiler.compile(volatile_in)); }, "fixture-volatile-rhs");
+    } else {
+        check(evaluate(compiler.compile(volatile_in)) == sql_membership->Collection().GetValue(0, 0),
+            "native membership must preserve the SQL evaluation result after an earlier match");
+    }
     auto bad_cast = compiler.bind_cast(planning_node<c::Cast>(literal(d::Value("not-an-integer")), d::LogicalType::INTEGER));
-    auto bad_in = compiler.bind_in(planning_node<c::In>(integer(1), Children{integer(1), bad_cast}));
+    auto bad_in = compiler.bind_in(planning_node<c::In>(integer(1), Children{integer(2), bad_cast}));
     check(bad_in->throwable(), "native potentially failing RHS remains throwable");
     check(compiler.evaluate_for_folding(bad_in).error() != nullptr, "native RHS error is classified by the shared folding boundary");
     check(!compiler.evaluate_constant(compiler.bind_in(planning_node<c::In>(bad_cast, Children{}))).GetValue<bool>(), "current empty list skips throwing value");

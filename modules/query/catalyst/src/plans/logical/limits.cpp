@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/arithmetic.hpp"
 
 namespace lemo::catalyst {
 GlobalLimit::GCArgs GlobalLimit::prepare(PlanningOwnerAccess &access, Expression::Ptr expression, Ptr child) {
@@ -137,7 +138,16 @@ std::optional<std::tuple<int32_t,int32_t,LogicalPlan::Ptr>> OffsetAndLimit::unap
     const auto local=offset ? access.cast<const LocalLimit>(offset->child()) : PlanningBorrow<const LocalLimit>{};
     if (!local) return {};
     auto g=IntegerLiteral::unapply(*plan.limit_expr()),o=IntegerLiteral::unapply(*offset->offset_expr()),l=IntegerLiteral::unapply(*local->limit_expr());
-    if (!g || !o || !l) return {};
+    if (!g || !o) return {};
+    if (!l) {
+        // LimitPushDown binds this exact control expression. The physical
+        // slice remains legal when optional ConstantFolding is disabled.
+        const auto add = access.cast<const Add>(local->limit_expr());
+        if (!add || !add->binding_matches_input() || add->data_type() != duckdb::LogicalType::INTEGER ||
+                !add->left()->fast_equals(*plan.limit_expr()) || !add->right()->fast_equals(*offset->offset_expr()) ||
+                *g < 0 || *o < 0 || int64_t(*g) + int64_t(*o) > std::numeric_limits<int32_t>::max()) return {};
+        return std::make_tuple(*o,*g,local->child());
+    }
     const auto bits=static_cast<uint32_t>(*g)+static_cast<uint32_t>(*o);
     const auto sum=bits<=static_cast<uint32_t>(std::numeric_limits<int32_t>::max()) ? static_cast<int32_t>(bits) :
         -static_cast<int32_t>(std::numeric_limits<uint32_t>::max()-bits)-1;

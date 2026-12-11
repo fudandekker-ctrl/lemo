@@ -483,8 +483,14 @@ void validate_native_composition(const NativeQuery &p) {
                     aggregate=false;break;
                 }
                 if(e->name=="__lemo_native_aggregate") {
-                    require(aggregate && !count && e->integer>0 && uint64_t(e->integer)<=b.aggregates.size() && e->type==b.aggregates[e->integer-1].type,
-                        "native aggregate reference scope/signature");break;
+                    if (!(aggregate && !count && e->integer>0 && uint64_t(e->integer)<=b.aggregates.size() &&
+                            e->type==b.aggregates[e->integer-1].type)) {
+                        throw std::invalid_argument("native query values: native aggregate reference scope/signature: slot=" +
+                            std::to_string(e->integer) + " descriptors=" + std::to_string(b.aggregates.size()) +
+                            " aggregate_scope=" + std::to_string(aggregate) + " arity=" +
+                            std::to_string(count) + " type=" + type_sql(e->type));
+                    }
+                    break;
                 }
                 if(e->name=="__lemo_native_window") {require(allow_windows && !count && e->integer>0 && uint64_t(e->integer)<=b.windows.size() && e->type==b.windows[e->integer-1].type,"native window reference scope/signature");break;}
                 if(e->name=="count_star" || e->name=="count" || e->name=="sum" || e->name=="min" || e->name=="max" || e->name=="avg") {require(aggregate && count==(e->name=="count_star"?0u:1u),"native aggregate context/arity");aggregate=false;}

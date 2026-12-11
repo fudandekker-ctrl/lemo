@@ -94,7 +94,8 @@ NativeFragment native_fragment(d::Connection &connection,const NativeTaskFragmen
         lineage.output=static_cast<uint32_t>(output-fragment.output_schema.begin());
     }
     result.state_codec=fragment.format_version==3 || ((fragment.format_version==5 || fragment.format_version==6 || fragment.format_version==8 || fragment.format_version==9 || fragment.format_version==10 || fragment.format_version==11 || fragment.format_version==12 || fragment.format_version==13 || fragment.format_version==14 || fragment.format_version==15 || fragment.format_version==16 || fragment.format_version==17 || fragment.format_version==22 || fragment.format_version==23 || fragment.format_version==24 || fragment.format_version==28 || fragment.format_version==29 || fragment.format_version==30 || fragment.format_version==32 || fragment.format_version==33 || fragment.format_version==35 || fragment.format_version==36 || fragment.format_version==38 || fragment.format_version==40 || fragment.format_version==42 || fragment.format_version==44 || fragment.format_version==45 || fragment.format_version==48 || fragment.format_version==49 || fragment.format_version==50 || fragment.format_version==51 || fragment.format_version==52 || fragment.format_version==53 || fragment.format_version==54 || fragment.format_version==55 || fragment.format_version==56 || fragment.format_version==57 || fragment.format_version==58 || fragment.format_version==59 || fragment.format_version==60 || fragment.format_version==61 || fragment.format_version==62 || fragment.format_version==63 || fragment.format_version==64 || fragment.format_version==66 || fragment.format_version==67) && fragment.state_codec);
-    if (fragment.format_version == 72 || fragment.format_version == ordered_left_join_lineage_format)
+    if (fragment.format_version == 72 || fragment.format_version == 94 || fragment.format_version == ordered_left_join_lineage_format ||
+        ordered_join_wide_payload_format(fragment.format_version))
         result.state_codec = fragment.state_codec;
     result.collection_partitions=fragment.collection_partitions;
     result.range_input=fragment.range_input;
@@ -166,7 +167,7 @@ static NativeTaskFragment assemble_native_task_fragment(const NativeFragment &fr
         throw std::invalid_argument("Full BNLJ mixed capability or missing complete Single proof");
     if (fragment.replicate_rows && !(fragment.partitioning && fragment.partitioning->scope == NativePartitionScope::RowLocal &&
         fragment.partitioning->keys.empty() && fragment.output_lineage.empty() && !fragment.topn && !fragment.range &&
-        !fragment.offset && !fragment.rank && !fragment.state_codec && !fragment.state_window && !fragment.composition &&
+        !fragment.offset && !fragment.rank && !fragment.state_window && !fragment.composition &&
         !fragment.window && !fragment.any_join && !fragment.set_operations && !fragment.subqueries && fragment.generators &&
         !fragment.values && !fragment.join_keys && !fragment.partition_pairs && !fragment.local_pipeline &&
         !fragment.expand && !fragment.seeded_generator && !fragment.range_input && !fragment.collection_partitions &&
@@ -294,13 +295,14 @@ static NativeTaskFragment assemble_native_task_fragment(const NativeFragment &fr
                 fragment.ordered_existence_join ? 75 + fragment.ordered_existence_join : fragment.ordered_left_join ? 72 : 65;
         }
         result.join_keys = true;
-        result.state_codec = fragment.ordered_left_join && fragment.state_codec;
+        result.state_codec = fragment.state_codec &&
+            (fragment.ordered_left_join || ordered_join_wide_payload_format(result.format_version));
     }
     if(fragment.local_sort_lineage) {result.format_version=66;result.state_codec=fragment.state_codec;}
     if(fragment.expand) {result.format_version=82;}
     if(fragment.merge_rows) {result.format_version=100;}
     if(fragment.merge_target_id) {result.format_version=101;}
-    if(fragment.replicate_rows) {result.format_version=94;}
+    if(fragment.replicate_rows) {result.format_version=94;result.state_codec=fragment.state_codec;}
     if(fragment.full_outer_stage) {
         if(fragment.full_outer_stage>2 || !fragment.partitioning || fragment.partitioning->scope!=NativePartitionScope::Single)throw std::invalid_argument("Full BNLJ phase requires complete Single input");
         result.format_version=94+fragment.full_outer_stage;
@@ -328,10 +330,14 @@ static NativeTaskFragment assemble_native_task_fragment(const NativeFragment &fr
 static void validate_native_task_signature(const NativeFragment &fragment, const NativeTaskFragment &result) {
     const bool route=fragment.range && fragment.range->role==NativeRangeRole::Route;
     const auto width=route?result.output_schema.size()-1:result.output_schema.size();
-    if(fragment.types.size()!=(route?width+2:width))throw std::invalid_argument("native task output schema differs from compiled signature");
-    for(size_t i=0;i<width;++i)
-        if(result.output_schema[i].name!=fragment.names[i] || !wire_type_matches(result.output_schema[i].type,fragment.types[i]))
-            throw std::invalid_argument("native task output schema differs from compiled signature");
+    if (fragment.types.size() != (route ? width + 2 : width))
+        throw std::invalid_argument("native task output schema differs from compiled signature: output width=" +
+            std::to_string(result.output_schema.size()) + " compiled width=" + std::to_string(fragment.types.size()));
+    for (size_t i = 0; i < width; ++i) {
+        if (result.output_schema[i].name != fragment.names[i] || !wire_type_matches(result.output_schema[i].type,fragment.types[i]))
+            throw std::invalid_argument("native task output schema differs from compiled signature at slot " + std::to_string(i) +
+                ": output " + result.output_schema[i].name + " compiled " + fragment.names[i] + " " + fragment.types[i].ToString());
+    }
 
 }
 

@@ -42,6 +42,7 @@
 #include "lemo/execution/experimental_methods.hpp"
 #include "lemo/execution/native_preparations.hpp"
 #include "lemo/execution/columnar/in_memory_table_scan_exec.hpp"
+#include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
 #include "lemo/catalyst/catalog/catalog_manager.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
 #include "lemo/catalyst/analysis/analysis_exception.hpp"
@@ -498,6 +499,38 @@ public:
         return c::NodeFactory<NativeReadConstruction>::make(access,session(),query()->without_cache_substitution(),
             backend(),source_coalesced_aqe(),source_single_hash_aqe(),preparation_aqe_);
     }
+    e::SparkPlan::Ptr single_fixed_partition_sort(e::PlanningOwnerAccess &access, e::SparkPlan::Ptr plan) const {
+        if (::lemo::is_native_projection(plan) || access.cast<const e::CollectLimitExec>(plan)) {
+            // These terminal operators have no co-partitioned sibling.
+            const auto child = plan->children().front();
+            auto rewritten = single_fixed_partition_sort(access, child);
+            return rewritten == child ? plan : plan->with_new_children({rewritten});
+        }
+        const auto sort = access.cast<const e::SortExec>(plan);
+        if (!sort || !sort->global() || sort->test_spill_frequency() > 0) return plan;
+        const auto exchange = access.cast<const e::exchange::ShuffleExchangeExec>(sort->child());
+        if (!exchange || exchange->shuffle_origin() != e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS ||
+                !access.cast<const c::RangePartitioning>(exchange->output_partitioning())) return plan;
+        auto leaf = exchange->child();
+        while (::lemo::is_native_projection(leaf) || access.cast<const e::FilterExec>(leaf)) {
+            for (const auto &expression : leaf->expressions())
+                if (!expression || !expression->deterministic() ||
+                        expression->exists([](const c::Expression::Ptr &child) {
+                            return bool(e::CurrentAccess::get().cast<const e::ExecSubqueryExpression>(child));
+                        })) return plan;
+            leaf = leaf->children().front();
+        }
+        const auto scan = access.cast<const e::datasources::v2::BatchScanExec>(leaf);
+        if (!scan || !scan->runtime_filters().empty() || scan->key_grouped_partitioning() ||
+                !access.cast<const NativeQueryTable>(scan->table())) return plan;
+        const auto parts = scan->input_partitions();
+        if (parts.size() != 1 || !access.cast<const NativeFixedInputPartition>(parts.front())) return plan;
+        // Coalesce(1) certifies SinglePartition in the existing narrow
+        // RDD. With one actual split it neither gathers nor repartitions rows.
+        const auto single = c::NodeFactory<e::CoalesceExec>::make(access, 1, exchange->child());
+        return sort->with_new_children({single});
+    }
+    e::SparkPlan::Ptr fixed_sort_plan() const { return e::CurrentAccess::get().local(fixed_sort_plan_); }
     void next(e::PlanningOwnerAccess &access,const sql::internal::SQLConf &conf,std::optional<PendingRangeInput> &pending,
             std::optional<PendingSubqueryInput> &subquery_pending,std::vector<NativePreparedExchangeJob> &exchanges,
             std::vector<NativePreparedCacheJob> &caches, std::optional<PendingCacheInput> &plain_cache,
@@ -544,6 +577,17 @@ public:
             return query()->executed_plan(independent_pruning ? access.local(adaptive_context_) :
                 e::adaptive::AdaptiveExecutionContext::Ptr{});
         }();
+        if (!controller_) {
+            if (auto fixed = fixed_sort_plan()) {
+                plan = fixed;
+            } else {
+                auto simplified = single_fixed_partition_sort(access, plan);
+                if (simplified != plan) {
+                    fixed_sort_plan_ = access.member(simplified);
+                    plan = simplified;
+                }
+            }
+        }
         const bool preparation_eligible = !controller_ && preparation_available &&
             supports_native_read_preparation_aqe(plan,this->session()->cache_runtime(),conf.adaptive_force_apply());
         if (!controller_) capture_log([&] {
@@ -853,7 +897,7 @@ public:
     void Trace(cppgc::Visitor *visitor) const override {
         PlanningHeapObject::Trace(visitor);fields_.Trace(visitor); visitor->Trace(controller_); visitor->Trace(prepared_services_);
         visitor->Trace(adaptive_context_);
-        visitor->Trace(subquery_controller_);
+        visitor->Trace(subquery_controller_); visitor->Trace(fixed_sort_plan_);
     }
 private:
     mutable c::PlanningFields<Stored> fields_;
@@ -862,6 +906,7 @@ private:
     mutable cppgc::Member<const NativeAdaptiveSparkPlanExec> controller_;
     mutable cppgc::Member<const NativeAdaptiveSparkPlanExec> subquery_controller_;
     mutable cppgc::Member<const NativeReadPreparedServices> prepared_services_;
+    mutable cppgc::Member<const e::SparkPlan> fixed_sort_plan_;
 };
 template<class Action> decltype(auto) native_read_errors(Action &&action) {
     try { return std::forward<Action>(action)(); }
@@ -1348,6 +1393,12 @@ NativeReadCompilationResult NativeReadPlanningApplication::compile(const NativeQ
                         require_range(bool(candidate),"prepared AQE has no admitted final computation");
                         candidate->bind_rdd_backend(state->backend());
                         const auto source=candidate->execute();
+                        return e::PlanningRDD::Ptr(c::NodeFactory<e::SQLPlanningRDD>::make(access,source,*query_conf));
+                    }
+                    if (const auto fixed = state->fixed_sort_plan()) {
+                        auto active = state->session()->activate_query();
+                        fixed->bind_rdd_backend(state->backend());
+                        const auto source = fixed->execute();
                         return e::PlanningRDD::Ptr(c::NodeFactory<e::SQLPlanningRDD>::make(access,source,*query_conf));
                     }
                     return state->query()->to_rdd();

@@ -129,9 +129,20 @@ void source_shapes() {
     check(!c::SupportedBinaryExpr::unapply(make<c::And>(f.p,f.q)),"And is not source SupportedBinaryExpr");
     auto comparison=f.equal(if_expression,number(2));check(bool(c::SupportedBinaryExpr::unapply(comparison)),"comparison category retained");
     auto add=lemo::bind_native_binary_arithmetic(f.connection,make<c::Add>(if_expression,number(4),c::EvalMode::Ansi));
-    check(bool(c::SupportedBinaryExpr::unapply(add))&&dynamic_cast<const c::If *>(f.rewrite(add).operator->()),"arithmetic category retained");
-    auto abs=lemo::bind_native_unary_arithmetic(f.connection,make<c::Abs>(if_expression));check(dynamic_cast<const c::If *>(f.rewrite(abs).operator->()),"Abs source unary category retained");
-    auto sine=lemo::bind_native_unary_math(f.connection,make<c::Sin>(if_expression));check(dynamic_cast<const c::If *>(f.rewrite(sine).operator->()),"UnaryMathExpression category retained");
+    check(bool(c::SupportedBinaryExpr::unapply(add)), "arithmetic category retained");
+    check(add->throwable(), "checked native Add can overflow");
+    f.expected(add, add);
+    auto abs=lemo::bind_native_unary_arithmetic(f.connection,make<c::Abs>(if_expression));
+    check(abs->throwable(), "checked integral Abs can overflow");
+    f.expected(abs, abs);
+    auto float_branch = make<c::If>(f.p, make<c::Literal>(d::Value::DOUBLE(-2.0)),
+        make<c::Literal>(d::Value::DOUBLE(3.0)));
+    auto float_abs = lemo::bind_native_unary_arithmetic(f.connection, make<c::Abs>(float_branch));
+    check(float_abs->throwable(), "native floating-point Abs also has conservative error metadata");
+    f.expected(float_abs, float_abs);
+    auto sine=lemo::bind_native_unary_math(f.connection,make<c::Sin>(if_expression));
+    check(sine->throwable(), "native Sin retains its error metadata");
+    f.expected(sine, sine);
 }
 void native_right_branch_error_domain() {
     Fixture f;

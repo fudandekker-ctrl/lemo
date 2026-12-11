@@ -405,7 +405,13 @@ void check_computed_coalesce_ep() {
             auto grouped=cast<NativeCoalescedPlanningRDD>(backend->coalesce(node,parent));
             check(grouped && !native_coalesced_source_input(*grouped),"computed Coalesce incorrectly used source regrouping");
             auto wrapper=make<e::SQLPlanningRDD>(grouped,*conf);
-            auto execution=lower_native_rdd_execution(wrapper,{p::PlanId(282),0},p::SessionId(283));
+            auto execution = [&] {
+                try {
+                    return lower_native_rdd_execution(wrapper, {p::PlanId(282), 0}, p::SessionId(283));
+                } catch (const std::exception &error) {
+                    throw std::runtime_error("computed Coalesce " + parent->region()->node_name() + ": " + error.what());
+                }
+            }();
             check(execution.query.validation && validate_plan(execution.query).size()==1 &&
                 execution.query.stages.size()==1 && execution.query.stages[0].tasks.size()==2 &&
                 execution.query.stages[0].exchanges.empty(),

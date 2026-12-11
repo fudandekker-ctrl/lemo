@@ -1,11 +1,12 @@
 #include "fragment_internal.hpp"
+#include "lemo/native_planning/state.hpp"
 #include <algorithm>
 #include <duckdb/planner/operator/logical_get.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/planner/expression/bound_cast_expression.hpp>
 namespace lemo::native_fragment_detail {
-NativePartitionContract replicate_rows_contract(d::LogicalOperator &root) {
+NativePartitionContract replicate_rows_contract(d::LogicalOperator &root, bool wide_multiplier) {
     using O = d::LogicalOperatorType;
     // The public output is sealed in the same business ordinal order as all
     // native Task regions. No ordinal, multiplier or seed value may leak.
@@ -60,6 +61,20 @@ NativePartitionContract replicate_rows_contract(d::LogicalOperator &root) {
             "ReplicateRows count cast must check native SUM overflow");
         reference(d::BoundCastExpression::Child(cast));
     } else reference(count);
+    if (wide_multiplier) {
+        require(d::BoundCastExpression::IsCast(count), "ReplicateRows codec requires a checked HUGEINT multiplier");
+        const auto &cast = count.Cast<d::BoundFunctionExpression>();
+        const auto &multiplier = d::BoundCastExpression::Child(cast).Cast<d::BoundColumnRefExpression>();
+        const auto slot = source_key(*seed.children[0], multiplier.Binding());
+        const auto sources = native_fragment_sources(root);
+        require(sources.size() == 1 && slot && slot->port == sources.front().port,
+            "ReplicateRows multiplier codec requires a direct source field");
+        const auto &types = sources.front().types;
+        require(slot->field < types.size() && types[slot->field].EqualsIncludingCollation(d::LogicalType::HUGEINT) &&
+            std::count_if(types.begin(), types.end(), native_value_codec_type) == 1 &&
+            std::none_of(root.types.begin(), root.types.end(), native_value_codec_type),
+            "ReplicateRows codec is restricted to the HUGEINT multiplier");
+    }
     const auto generated = get.GetColumnBindings();
     for (size_t i = 0; i < payload.expressions.size(); ++i) {
         require(get.projected_input[i] == 3 + i, "ReplicateRows input payload order differs");

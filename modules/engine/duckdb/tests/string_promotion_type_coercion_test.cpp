@@ -94,7 +94,13 @@ void native_targets_and_lifetime(){
     auto ntz=lit(oracle(c,"SELECT TIMESTAMP '2024-01-01'"));auto date_ntz=planning_node<LessThan>(date,ntz);check(helper->apply(date_ntz)==date_ntz,"date/NTZ does not acquire instant-only no-string eligibility");
     auto legacy=planning_node<StringPromotionTypeCoercion>(lemo::native_string_promotion_type_coercion_bindings(access,owner,true));rejects([&]{legacy->apply(planning_node<LessThan>(text("2024-01-01"),date));},"legacy datetime-to-string policy");check(legacy->apply(same)==same,"unrelated legacy configuration does not reject other source domains");
     auto bad=as<EqualTo>(helper->apply(planning_node<EqualTo>(text("bad"),integer(1))));rejects([&]{compiler.evaluate_constant(compiler.bind_comparison(bad));},"bad");
-    setting(c,"SET default_collation='nocase'");rejects([&]{helper->apply(same);},"session collation requires qualified provider");
+    d::DuckDB collated_database(nullptr);
+    auto collated = std::make_unique<d::Connection>(collated_database);
+    setting(*collated, "SET default_collation='nocase'");
+    auto collated_owner = lemo::NativePlanningConnection::create(std::move(collated));
+    auto collated_helper = planning_node<StringPromotionTypeCoercion>(
+        lemo::native_string_promotion_type_coercion_bindings(access, collated_owner));
+    rejects([&] { collated_helper->apply(same); }, "session collation requires qualified provider");
 }
 bool never_execute(d::Vector &,d::Vector &,d::idx_t,d::CastParameters &){throw std::runtime_error("custom cast must not execute");}
 void custom_cast_guard(){d::DuckDB db(nullptr);auto owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(db));auto &c=*owner.get();auto access=CurrentAccess::get();auto helper=planning_node<StringPromotionTypeCoercion>(lemo::native_string_promotion_type_coercion_bindings(access,owner));d::CastFunctionSet::Get(*c.context).RegisterCastFunction(d::LogicalType::VARCHAR,d::LogicalType::DOUBLE,d::BoundCastInfo(never_execute));rejects([&]{helper->apply(planning_node<Add>(text("1"),integer(2)));},"custom cast requires qualified provider");}

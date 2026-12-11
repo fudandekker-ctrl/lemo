@@ -228,9 +228,13 @@ void nested_and_collation(Fixture &f){
     }
 }
 void default_collation(){
-    Fixture f;auto set=f.connection.Query("SET default_collation='nocase'");check(!set->HasError(),"default collation fixture setup");
+    d::DuckDB database(nullptr);
+    d::Connection connection(database);
+    auto set = connection.Query("SET default_collation='nocase'");
+    check(!set->HasError(),"default collation fixture setup");
+    lemo::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));
     auto a=attr("x",true,d::LogicalType::VARCHAR),b=attr("y",true,d::LogicalType::VARCHAR);auto leaf=planning_node<c::LocalRelation>(Attrs{a,b});
-    auto bound=planning_cast<const c::BinaryComparison>(comparison(f,a,b,0));
+    auto bound=compiler.bind_comparison(planning_node<c::GreaterThan>(a,b));
     check(!bound->native_binding()->non_null_inputs_produce_non_null,"actual binding detects default collation even when type has no collation");
     auto original=project(null_check(bound,true),leaf);check(planning_node<c::NullDownPropagation>()->apply(original)==original,"unknown session collation retains native comparison");
 }

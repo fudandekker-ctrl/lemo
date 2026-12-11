@@ -42,7 +42,12 @@ using lemo::test::planning_node; using lemo::test::planning_cast;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 using Expr = c::Expression::Ptr;
 auto project(Expr expression, c::LogicalPlan::Ptr input) {
-    return planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(expression, "result")}, input);
+    // JSON pruning qualifies native schemas without field annotations. The
+    // public projection owns its declared metadata independently of them.
+    const auto metadata = c::MetadataBuilder().put("source", std::string("fixture")).build();
+    auto alias = planning_node<c::Alias>(expression, "result", c::ExprId::new_expr_id(),
+        std::vector<std::string>{}, std::optional<c::Metadata>(metadata));
+    return planning_node<c::Project>(c::Project::ProjectList{alias}, input);
 }
 Expr output(const c::LogicalPlan::Ptr &plan) {
     return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();
@@ -93,7 +98,9 @@ struct Fixture {
     void compare(Expr expression, const std::vector<std::string> &documents, const std::string &oracle_expression) {
         const auto before = project(expression, input);
         const auto after = rule->apply(before);
-        check(!after->fast_equals(*before) && after->same_output(*before), "qualified JSON schema must rewrite without changing output");
+        check(!after->fast_equals(*before) && after->same_output(*before) &&
+            after->output()[0]->metadata() == before->output()[0]->metadata(),
+            "qualified JSON schema must rewrite without changing output");
         check(planning_node<c::OptimizeCsvJsonExprs>()->apply(before)->fast_equals(*before), "missing format backend must preserve the original plan");
         std::string sql = "SELECT v FROM (VALUES (NULL::VARCHAR)";
         for (const auto &document : documents) sql += ",(" + d::Value(document).ToSQLString() + ")";
@@ -149,7 +156,7 @@ void arrays_and_refusals(Fixture &f) {
     const auto field = planning_node<c::GetArrayStructFields>(parser, c::StructField{"a", d::LogicalType::INTEGER, true}, 0, 2, true);
     const auto descriptor = d::Value(c::AnyTreeNode::quote_json(type.ToString())).ToSQLString();
     f.compare(field, {"null", "[]", "{}", "[null,{},1,{\"a\":2},{\"a\":\"bad\",\"b\":{}}]"},
-        "list_transform(json_transform(v," + descriptor + "), x -> x.a)");
+        "list_transform(json_transform(v," + descriptor + "), lambda x: x.a)");
     for (const auto &unsafe : std::initializer_list<d::LogicalType>{d::LogicalType::DECIMAL(8, 2), d::LogicalType::MAP(d::LogicalType::INTEGER, d::LogicalType::INTEGER),
             d::LogicalType::LIST(d::LogicalType::DECIMAL(8, 2)), d::LogicalType::DATE}) {
         const auto original = f.parser(d::LogicalType::STRUCT({{"a", d::LogicalType::VARCHAR}, {"discarded", unsafe}}));
@@ -213,12 +220,18 @@ auto round_trip(Fixture &f, Expr child, const d::LogicalType &schema) {
     return planning_cast<const c::JsonToStructs>(lemo::bind_native_format_expression(f.connection,
         planning_node<c::JsonToStructs>(c::AnnotatedType(schema), c::FormatOptions{}, writer)));
 }
+auto unannotated_attribute(const std::string &name, const d::LogicalType &type, bool nullable = true,
+        c::Metadata metadata = {}) {
+    return planning_node<c::AttributeReference>(name, type, nullable, std::move(metadata), c::ExprId::new_expr_id(),
+        std::vector<std::string>{}, std::optional<c::TypeAnnotationsPtr>{c::TypeAnnotationsPtr{}});
+}
 void compare_round_trip(Fixture &f, const d::LogicalType &type, const std::string &sql) {
-    const auto value = planning_node<c::AttributeReference>("v", type, true);
+    const auto value = unannotated_attribute("v", type);
     const auto input = planning_node<c::LocalRelation>(c::LogicalPlan::Attributes{value});
     const auto parser = round_trip(f, value, type);
     const auto writer = planning_cast<const c::StructsToJson>(parser->child());
-    check(parser->function()->can_eliminate_round_trip(*writer->function()), "exact native JSON inverse pair must qualify");
+    if (!parser->function()->can_eliminate_round_trip(*writer->function()))
+        throw std::runtime_error("exact native JSON inverse pair must qualify: " + type.ToString());
     check(!writer->function()->can_eliminate_round_trip(*parser->function()), "JSON inverse proof must remain directional");
     const auto before = project(parser, input);
     const auto after = f.rule->apply(before);
@@ -242,8 +255,11 @@ void round_trips(Fixture &f) {
         const auto type = d::LogicalType::STRUCT({{"n", scalar}});
         const auto low = scalar == d::LogicalType::BOOLEAN ? d::Value::BOOLEAN(false) : d::Value::MinimumValue(scalar);
         const auto high = scalar == d::LogicalType::BOOLEAN ? d::Value::BOOLEAN(true) : d::Value::MaximumValue(scalar);
+        const auto exact = [&](const d::Value &value) {
+            return d::Value(value.ToString()).ToSQLString() + "::" + scalar.ToString();
+        };
         const auto sql = "SELECT CAST(v AS " + type.ToString() + ") AS v FROM (VALUES (NULL::" + type.ToString() +
-            "),(struct_pack(n := " + low.ToSQLString() + ")),(struct_pack(n := " + high.ToSQLString() +
+            "),(struct_pack(n := " + exact(low) + ")),(struct_pack(n := " + exact(high) +
             ")),(struct_pack(n := NULL::" + scalar.ToString() + "))) t(v)";
         compare_round_trip(f, type, sql);
     }
@@ -261,27 +277,27 @@ void round_trips(Fixture &f) {
     for (const auto &scalar : std::initializer_list<d::LogicalType>{d::LogicalType::DOUBLE, d::LogicalType::FLOAT, d::LogicalType::DECIMAL(8, 2),
             d::LogicalType::DATE, d::LogicalType::MAP(d::LogicalType::VARCHAR, d::LogicalType::INTEGER)}) {
         const auto type = d::LogicalType::STRUCT({{"n", scalar}});
-        const auto value = planning_node<c::AttributeReference>("v", type, true);
+        const auto value = unannotated_attribute("v", type);
         const auto plan = project(round_trip(f, value, type), planning_node<c::LocalRelation>(c::LogicalPlan::Attributes{value}));
         check(f.rule->apply(plan)->fast_equals(*plan), "unqualified JSON round-trip type must retain both native calls");
     }
     const auto type = d::LogicalType::STRUCT({{"n", d::LogicalType::INTEGER}});
-    const auto value = planning_node<c::AttributeReference>("v", type, true);
+    const auto value = unannotated_attribute("v", type);
     const auto input = planning_node<c::LocalRelation>(c::LogicalPlan::Attributes{value});
     const auto other_case = d::LogicalType::STRUCT({{"N", d::LogicalType::INTEGER}});
     const auto case_plan = project(round_trip(f, value, other_case), input);
     check(f.rule->apply(case_plan)->fast_equals(*case_plan), "native case-insensitive STRUCT equality cannot prove JSON key identity");
-    const auto required = planning_node<c::AttributeReference>("v", type, false);
+    const auto required = unannotated_attribute("v", type, false);
     const auto required_plan = project(round_trip(f, required, type), planning_node<c::LocalRelation>(c::LogicalPlan::Attributes{required}));
     check(f.rule->apply(required_plan)->fast_equals(*required_plan), "round-trip elimination must retain declared output nullability");
     const auto metadata = c::MetadataBuilder().put("origin", std::string("input")).build();
-    const auto described = planning_node<c::AttributeReference>("v", type, true, metadata);
+    const auto described = unannotated_attribute("v", type, true, metadata);
     const auto metadata_plan = project(round_trip(f, described, type), planning_node<c::LocalRelation>(c::LogicalPlan::Attributes{described}));
     check(f.rule->apply(metadata_plan)->fast_equals(*metadata_plan), "elimination must not introduce inherited Alias metadata");
     // Field metadata can be unknown even for a fully bound native STRUCT.
     // A metadata probe must not throw while considering this valid plan.
     const auto outer_type = d::LogicalType::STRUCT({{"inner", type}});
-    const auto outer = planning_node<c::AttributeReference>("outer", outer_type, true);
+    const auto outer = unannotated_attribute("outer", outer_type);
     const auto inner = planning_node<c::GetStructField>(outer, 0, "inner");
     const auto field_plan = project(round_trip(f, inner, type),
         planning_node<c::LocalRelation>(c::LogicalPlan::Attributes{outer}));

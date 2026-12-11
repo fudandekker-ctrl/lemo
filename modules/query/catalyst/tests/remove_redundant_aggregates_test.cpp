@@ -165,7 +165,7 @@ void distinct_key_contracts(){
         });
     }
     check(!make<Configured>()->execute(plain)->fast_equals(*plain),"real configured Optimizer consumer");
-    rejects([&]{make<Unassembled>()->execute(plain);},"unavailable");
+    rejects([&]{make<Unassembled>()->execute(plain);},"default batches require query-owned OptimizerServices");
 }
 d::unique_ptr<d::Expression> rebase(d::unique_ptr<d::Expression> expression,const d::vector<d::ColumnBinding>&bindings){
     d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(expression,[&](auto &r,auto &node){

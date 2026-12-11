@@ -1155,14 +1155,21 @@ execution::PlanningBorrow<const NativeShuffledPlanningRDD> join_shuffle(NativeBa
             input->region()->simple_string(12) + " with " + std::to_string(input->get_num_partitions()) + " partitions");
     return shuffle;
 }
-bool is_computed_join_input(NativeBatchPlanningRDD::Ptr input, bool sort_merge) {
+NativeBatchPlanningRDD::Ptr computed_join_input_base(NativeBatchPlanningRDD::Ptr input) {
     auto access=e::CurrentAccess::get();
     while(const auto narrow=access.cast<const NativeNarrowPlanningRDD>(input)) {
         const auto sort=access.cast<const e::SortExec>(narrow->region());
         if(!(::lemo::is_native_projection(narrow->region()) || access.cast<const e::FilterExec>(narrow->region()) ||
-                (sort && (!sort->global() || input->get_num_partitions()==1))))return false;
+                (sort && (!sort->global() || input->get_num_partitions()==1))))return {};
         input=narrow->parent();
     }
+    return input;
+}
+bool is_computed_join_input(NativeBatchPlanningRDD::Ptr input, bool sort_merge) {
+    auto access = e::CurrentAccess::get();
+    input = computed_join_input_base(input);
+    if (!input) return false;
+    if (access.cast<const NativeWindowPlanningRDD>(input)) return true;
     if (!sort_merge) {
         const auto join = access.cast<const NativeJoinPlanningRDD>(input);
         const auto hash = join ? access.cast<const e::joins::ShuffledHashJoinExec>(join->region()) :
@@ -1173,7 +1180,6 @@ bool is_computed_join_input(NativeBatchPlanningRDD::Ptr input, bool sort_merge) 
     // The physical plan may preserve the grouping distribution through an
     // aggregate. Read the resulting partition, including the aggregation,
     // through the existing computed-input contract.
-    if (access.cast<const NativeWindowPlanningRDD>(input)) return true;
     if (access.cast<const NativeAggregatePlanningRDD>(input)) return true;
     if (const auto join = access.cast<const NativeJoinPlanningRDD>(input)) {
         const auto merge = access.cast<const e::joins::SortMergeJoinExec>(join->region());
@@ -1254,10 +1260,14 @@ void qualify_join_inputs(e::SparkPlan::Ptr node,NativeBatchPlanningRDD::Ptr left
         } else qualify_join(*merge,l,r,left,right);
         return;
     }
-    if (hash)
-        require(access.cast<const c::Inner>(hash->join_type()) &&
-            hash->left_keys().size()==1 && hash->right_keys().size()==1,
-            "native SHJ with a computed input requires an ordinary single-key Inner Join");
+    if (hash) {
+        const bool window_inputs_only =
+            (!computed_left || access.cast<const NativeWindowPlanningRDD>(computed_join_input_base(left))) &&
+            (!computed_right || access.cast<const NativeWindowPlanningRDD>(computed_join_input_base(right)));
+        require(window_inputs_only || (access.cast<const c::Inner>(hash->join_type()) &&
+            hash->left_keys().size()==1 && hash->right_keys().size()==1),
+            "native SHJ with a computed Join input requires an ordinary single-key Inner Join");
+    }
     qualify_broadcast_parent(left);qualify_broadcast_parent(right);
     require(left->get_num_partitions()>0 && left->get_num_partitions()==right->get_num_partitions(),
         "native computed Join requires paired actual partition domains");

@@ -41,7 +41,7 @@ using lemo::test::planning_node;
 using lemo::test::planning_cast;
 using Expr=c::Expression::Ptr;using Plan=c::LogicalPlan::Ptr;using Attrs=c::LogicalPlan::Attributes;using Rows=std::vector<std::vector<d::Value>>;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
-template<class F>void rejects(F action,const char *message){try{action();}catch(const std::exception &error){if(std::string(error.what()).find(message)!=std::string::npos)return;throw;}throw std::runtime_error("expected StringUnary rejection");}
+template<class F>void rejects(F action,const char *message, int line = __builtin_LINE()){try{action();}catch(const std::exception &error){if(std::string(error.what()).find(message)!=std::string::npos)return;throw;}throw std::runtime_error("expected StringUnary rejection at line " + std::to_string(line) + ": " + message);}
 auto attr(const char *name,bool nullable=true,d::LogicalType type=d::LogicalType::INTEGER){return planning_node<c::AttributeReference>(name,type,nullable);}
 Expr literal(d::Value value){return planning_node<c::Literal>(std::move(value));}Expr number(int value){return literal(d::Value::INTEGER(value));}Expr null(){return literal(d::Value(d::LogicalType::INTEGER));}
 auto project(Expr value,Plan child){return planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(value,"result")},child);}
@@ -244,8 +244,16 @@ void restoration(){
         Fixture consumer;auto expected=consumer.connection.Query(std::string("SELECT ")+sql_function(kind,kind==Kind::Chr?d::LogicalType::INTEGER:d::LogicalType::VARCHAR)+(kind==Kind::Chr?"(937)":"('a花花c')"));check(!expected->HasError(),"new instance native string unary oracle");
         check(consumer.compiler.evaluate_constant(frozen)==expected->Collection().GetValue(0,0),"string unary restores and executes after producer destruction");
         auto a=attr("v");Plan leaf=planning_node<c::LocalRelation>(Attrs{a});check(execute_branch(consumer,project(frozen,leaf),leaf,Rows{{1}})==std::vector<std::string>{expected->Collection().GetValue(0,0).ToString()},"new instance complete string unary Task plan restoration");
-        auto set=consumer.connection.Query("SET default_collation='nocase'");check(!set->HasError(),"change unary string collation environment");rejects([&]{consumer.compiler.evaluate_constant(frozen);},"default collation environment changed");
-        set=consumer.connection.Query("SET default_collation=''");check(!set->HasError(),"reset unary string collation");set=consumer.connection.Query("SET dialect_compatibility_mode='spark'");check(!set->HasError(),"change unary string dialect");rejects([&]{consumer.compiler.evaluate_constant(frozen);},"binding environment changed");
+        d::DuckDB collated_database(nullptr);
+        d::Connection collated(collated_database);
+        auto set = collated.Query("SET default_collation='nocase'");
+        check(!set->HasError(), "configure independent collation environment");
+        rejects([&] { lemo::CatalystExpressionCompiler(collated, c::AttributeSeq({})).evaluate_constant(frozen); }, "default collation environment changed");
+        d::DuckDB dialect_database(nullptr);
+        d::Connection other_dialect(dialect_database);
+        set = other_dialect.Query("SET dialect_compatibility_mode='spark'");
+        check(!set->HasError(), "configure independent dialect");
+        rejects([&] { lemo::CatalystExpressionCompiler(other_dialect, c::AttributeSeq({})).evaluate_constant(frozen); }, "binding environment changed");
     }
 }
 } // namespace

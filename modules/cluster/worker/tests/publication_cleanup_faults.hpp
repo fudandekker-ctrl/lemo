@@ -28,10 +28,10 @@ struct Gate {
 struct Faults {
     std::string key;
     Gate candidate, inputs, maintenance;
-    std::atomic<bool> fail_inputs{false}, fail_removal{false};
+    std::atomic<bool> initial_input_removal{true}, fail_inputs{false}, fail_removal{false};
     std::atomic<unsigned> removals{0}, finishes{0}, successful_finishes{0};
     unsigned fail_finish=0;
-    std::weak_ptr<void> staging; // Written before inputs gate, read after it enters.
+    std::weak_ptr<void> staging; // Captured before input cleanup, read after the gate.
     bool matches(const std::filesystem::path &path) const {
         return path.string().find(key)!=std::string::npos;
     }
@@ -47,7 +47,7 @@ struct ReleaseGate {
     ~ReleaseGate(){value.candidate.release();value.inputs.release();value.maintenance.release();}
 };
 ResultManifest read_manifest(const std::filesystem::path &);
-bool remove_inputs(const std::filesystem::path &,std::shared_ptr<void> &,const LogContext &);
+ShuffleStagingReservation observe_staging(const std::string &, ShuffleStagingReservation);
 std::error_code remove_files(const std::filesystem::path &);
 void writer_finish();
 }

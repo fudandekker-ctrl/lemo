@@ -225,9 +225,9 @@ Built compile(const TableDefinition &left,const TableDefinition &right,Case scen
         const auto copy=logical->clone();
         const auto random=make<c::Project>(c::Project::ProjectList{
             make<c::Alias>(c::Rand::from_seed(3),"random")},copy);
-        // Rand remains outside the actual read Analyzer expression domain.
+        // Analysis rejects non-deterministic consumers before checking the expression family.
         rejects([&]{session->execute_plan(random)->executed_plan();},
-            "native read analysis expression family is not yet supported");
+            "native read Union requires deterministic Project/Filter consumers");
         const auto limited=c::Limit::apply(make<c::Literal>(d::Value::INTEGER(1)),copy);
         const auto prepared=session->execute_plan(limited)->executed_plan();
         check(prepared && splits->value==0,
@@ -396,7 +396,15 @@ void run(const Directory &directory) {
         cases.push_back({repeated,false,false,false,false,Consumer::Chain});
         cases.push_back({repeated,false,false,false,false,Consumer::Empty});
     }
-    std::vector<Built> plans;for(const auto &scenario:cases)plans.push_back(compile(left,right,scenario));
+    std::vector<Built> plans;
+    for (const auto &scenario : cases) {
+        try {
+            plans.push_back(compile(left, right, scenario));
+        } catch (const std::exception &error) {
+            throw std::runtime_error("Union scenario " + std::to_string(plans.size()) +
+                " consumer=" + std::to_string(int(scenario.consumer)) + ": " + error.what());
+        }
+    }
     for(const auto &built:plans) {
         check(built.planning_heap_closed && built.session_connection.expired() && built.runtime.expired(),"Union EP retained Session/runtime");
         check(built.planning_heap_closed,"Union EP retained fixed-source roots past heap close");

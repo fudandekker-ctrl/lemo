@@ -11,6 +11,7 @@
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "lemo/catalyst/optimizer/join_selection_helper.hpp"
 #include "lemo/plan/broadcast_coverage.hpp"
+#include "lemo/plan/shared_shuffle.hpp"
 #include "lemo/rdd/shuffle_dependency.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
 #include <algorithm>
@@ -216,20 +217,41 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
         public_schema.fields.push_back({attribute->name(),attribute->data_type(),attribute->nullable(),attribute->metadata(),attribute->type_annotations()});
         expr_ids.push_back(attribute->expr_id());
     }
-    // Only the exact real Final/Hash reader above can declare a coalescing
-    // domain. Analysis of an arbitrary source/Join/explicit repartition never
-    // grants permission merely because its Task bytes look similar.
-    if(read_policy.enabled && read_policy.coalesce)for(auto &stage:lowered.execution.stages) {
-        const auto analysis=analyze_physical_shuffle_reads(lowered.execution,stage);
-        if(analysis.groups.size()!=1)continue;
-        const auto &group=analysis.groups.front();
-        if(group.inputs.size()!=1 || group.tasks.size()<2)continue;
-        const auto exchange=group.inputs.front().exchange;
-        const auto origin=shuffle_origins.find(exchange);
-        if(!coalescible_exchanges.count(exchange) || origin==shuffle_origins.end() ||
-                origin->second!=e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS)continue;
-        stage.shuffle_reads=analysis.groups;
-        read_policy.groups.emplace(stage.id,stage.shuffle_reads);
+    if (read_policy.enabled && read_policy.coalesce) for (auto &stage : lowered.execution.stages) {
+        auto analysis = analyze_physical_shuffle_reads(lowered.execution, stage);
+        if (analysis.groups.size() != 1) continue;
+        const auto &group = analysis.groups.front();
+        if (group.inputs.size() != 1 || group.tasks.size() < 2) continue;
+        const auto exchange = group.inputs.front().exchange;
+        const auto origin = shuffle_origins.find(exchange);
+        if (origin == shuffle_origins.end()) continue;
+        using Origin = e::exchange::ShuffleOrigin;
+        if (stage.id == lowered.execution.result_stage) {
+            if (!coalescible_exchanges.count(exchange) || origin->second != Origin::ENSURE_REQUIREMENTS) continue;
+            stage.shuffle_reads = std::move(analysis.groups);
+            read_policy.groups.emplace(stage.id, stage.shuffle_reads);
+            continue;
+        }
+        // Register the original reducer layout for the source controller.
+        // The generic terminal policy keeps its existing Final/Hash scope.
+        if ((origin->second != Origin::ENSURE_REQUIREMENTS && origin->second != Origin::REPARTITION_BY_COL) ||
+                !stage.native_fragment || !stage.native_variants.empty() || stage.table_output ||
+                stage.exchanges.size() != 1 || stage.exchanges.front().kind != ExchangeKind::Hash ||
+                group.revision || group.tasks.size() != group.buckets || group.tasks.size() != stage.tasks.size()) continue;
+        if (!std::all_of(stage.tasks.begin(), stage.tasks.end(), [](const PlanTask &task) {
+                return task.input_ports.size() == 1 && task.input_ports.front().kind == PartitionReadKind::Shuffle;
+            })) continue;
+        const auto source = actual_shuffle_bindings.find(exchange);
+        if (source == actual_shuffle_bindings.end() || source->second.exchange->advisory_partition_size()) continue;
+        const auto &fragment = *stage.native_fragment;
+        const auto scope = fragment.partitioning.scope;
+        const auto region = checked_stage_computation(stage, 0)->region();
+        if (scope == NativePartitionScope::RowLocal || scope == NativePartitionScope::PartialAggregate ||
+                scope == NativePartitionScope::HashAggregate || (region &&
+                    (coalescible_sort_final_region(*region) || coalescible_partial_region(*region)))) {
+            stage.shuffle_reads = std::move(analysis.groups);
+            read_policy.source_groups.emplace(stage.id, stage.shuffle_reads);
+        }
     }
     if(stage_ids) {
         std::map<uint32_t,uint32_t> exchanges,stages;
@@ -293,12 +315,17 @@ NativeRDDExecution NativeRDDGraphCompiler::assemble(const e::PlanningRDD::Ptr &w
         }
         actual_shuffle_bindings=std::move(bindings);
         for(auto &entry:descriptions.read_computations)entry.second.exchange=exchanges.at(entry.second.exchange);
-        decltype(read_policy.groups) policy_groups;
-        for(auto &entry:read_policy.groups) {
-            for(auto &group:entry.second)for(auto &input:group.inputs)if(input.exchange)input.exchange=exchanges.at(input.exchange);
-            policy_groups.emplace(stages.at(entry.first),std::move(entry.second));
-        }
-        read_policy.groups=std::move(policy_groups);
+        const auto remap_read_policy = [&](auto &groups) {
+            decltype(read_policy.groups) remapped;
+            for (auto &entry : groups) {
+                for (auto &group : entry.second) for (auto &input : group.inputs)
+                    if (input.exchange) input.exchange = exchanges.at(input.exchange);
+                remapped.emplace(stages.at(entry.first), std::move(entry.second));
+            }
+            groups = std::move(remapped);
+        };
+        remap_read_policy(read_policy.groups);
+        remap_read_policy(read_policy.source_groups);
         // The remapped definition is revalidated below, before any witness or
         // observer is issued; source dependency identity alone never grants reuse.
     }

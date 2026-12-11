@@ -116,13 +116,12 @@ p::EncodedPhysicalFragment encode_selected_region(const p::FragmentRequest &sele
                     "native Expand body lost its complete selected parent layout");
                 compiled = compile_native_expand_body(*body, *encoding.selection->inputs[0].storage_schema, encoding.schema);
             }
-        } else if (encoding.ordered_body == OrderedBodyEncoding::NestedLoopCore) {
-            require(bool(encoding.selection), "nested-loop core lost its selected inputs");
-            compiled = compile_native_nested_loop_core(*encoding.selection, encoding.schema);
-        } else if (encoding.ordered_body == OrderedBodyEncoding::NestedLoopOutputSort) {
-            const auto join = e::CurrentAccess::get().cast<const NativeBroadcastJoinPlanningRDD>(encoding.root);
-            require(bool(join), "nested-loop output Sort lost its actual Join");
-            compiled = compile_native_nested_loop_output_sort(*join, encoding.schema);
+        } else if (encoding.ordered_body == OrderedBodyEncoding::JoinCore) {
+            require(bool(encoding.selection), "Join core lost its selected inputs");
+            compiled = compile_native_ordered_join_core(*encoding.selection, encoding.schema, selected.hash_lineage);
+        } else if (encoding.ordered_body == OrderedBodyEncoding::JoinOutputSort) {
+            require(bool(encoding.root), "output Sort lost its actual Join");
+            compiled = compile_native_join_output_sort(*encoding.root, encoding.schema, selected.hash_lineage);
         } else if(encoding.ordered_body!=OrderedBodyEncoding::None) {
             const auto aggregate=e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(encoding.root);
             require(aggregate && aggregate->phase_binding()->is_sort_aggregate(),"native aggregate encoder lost its actual SortAggregate");

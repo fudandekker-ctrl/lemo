@@ -1728,7 +1728,8 @@ void NativeWindowBinding::revalidate_prepared(d::Connection &connection, const e
             sorted->sort_binding()->revalidate(connection,*sort);
         }
         CatalystExpressionCompiler candidate_compiler(connection,c::AttributeSeq(final->child()->output()));
-        for(const auto &order:final->required_child_ordering().at(0))
+        const auto required_ordering = final->required_child_ordering();
+        for (const auto &order : required_ordering.at(0))
             (void)candidate_compiler.bind_order(order);
         for(const auto &order:final->output_ordering())
             (void)candidate_compiler.bind_order(order);

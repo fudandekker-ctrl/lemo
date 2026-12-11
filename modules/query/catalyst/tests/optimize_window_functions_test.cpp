@@ -22,10 +22,18 @@ void check(bool value,const char *message){if(!value)throw std::runtime_error(me
 template<class F>void rejects(F action,const char *part){try{action();}catch(const std::exception&e){if(std::string(e.what()).find(part)!=std::string::npos)return;throw;}throw std::runtime_error(std::string("missing rejection: ")+part);}
 auto number(int n){return make_node<c::Literal>(d::Value::INTEGER(n));}
 struct Fixture{
-    d::DuckDB database{nullptr};lemo::NativePlanningConnection owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));std::shared_ptr<d::Connection> connection=owner.get();
+    d::DuckDB database{nullptr};
+    lemo::NativePlanningConnection owner;
+    std::shared_ptr<d::Connection> connection;
     c::AttributePtr p=make_node<c::AttributeReference>("p",d::LogicalType::INTEGER),k=make_node<c::AttributeReference>("k",d::LogicalType::INTEGER),v;
     c::LogicalPlan::Attributes attrs;std::string source;lemo::execution::PlanningBorrow<const c::LocalRelation> leaf;
-    explicit Fixture(bool strings=false){
+    explicit Fixture(bool strings=false, bool spark_dialect=false) {
+        auto instance = std::make_unique<d::Connection>(database);
+        if (spark_dialect) {
+            check(!instance->Query("SET dialect_compatibility_mode='spark'")->HasError(), "changed dialect fixture");
+        }
+        owner = lemo::NativePlanningConnection::create(std::move(instance));
+        connection = owner.get();
         v=make_node<c::AttributeReference>("v",strings?d::LogicalType::VARCHAR:d::LogicalType::INTEGER);attrs={p,k,v};leaf=make_node<c::LocalRelation>(attrs);
         source=strings?"SELECT * FROM (VALUES (1,1,NULL::VARCHAR),(1,3,'b'),(1,5,'a'),(2,2,NULL),(2,4,NULL),(2,6,'z')) t(p,k,v)":"SELECT * FROM (VALUES (1,1,NULL::INTEGER),(1,3,2),(1,5,5),(2,2,NULL),(2,4,NULL),(2,6,9)) t(p,k,v)";
     }
@@ -96,7 +104,16 @@ void source_shapes_and_qualification(){
     auto unbound=make_node<c::NthValue>(f.v,number(1));check(!unbound->resolved(),"native definition required before execution");
     auto native=lemo::bind_native_nth_value(*f.connection,unbound);auto changed=native->with_new_children({f.v,number(2)});check(!changed->resolved(),"offset change invalidates old native binding");
     rejects([&]{lemo::compile_native_nth_value_window_expression(*f.connection,*make_node<c::WindowExpression>(native,f.spec(false,true,false)),c::AttributeSeq(f.attrs));},"requires analyzed ORDER");
-    rejects([&]{lemo::compile_native_nth_value_window_expression(*f.connection,*make_node<c::WindowExpression>(native,f.spec(false,true,true,c::RangeFrame)),c::AttributeSeq(f.attrs));},"qualified ROWS frame");
+    auto range = make_node<c::WindowExpression>(native, f.spec(false, true, true, c::RangeFrame));
+    auto expected_range = f.connection->Query("SELECT *, nth_value(v,1) OVER "
+        "(PARTITION BY p ORDER BY k ASC NULLS LAST RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) "
+        "FROM (" + f.source + ") t");
+    check(execute(f, *range) == rows(*expected_range), "supported RANGE frame preserves native NthValue results");
+    auto invalid_range = f.spec(false, true, true, c::RangeFrame, f.k);
+    rejects([&] {
+        lemo::compile_native_nth_value_window_expression(*f.connection,
+            *make_node<c::WindowExpression>(native, invalid_range), c::AttributeSeq(f.attrs));
+    }, "requires analyzed ORDER and its native frame");
     auto unresolved_frame=make_node<c::WindowSpecDefinition>(c::Expression::Children{f.p},f.spec(false)->order_spec().to_vector(),make_node<c::UnspecifiedFrame>());
     rejects([&]{lemo::compile_native_nth_value_window_expression(*f.connection,*make_node<c::WindowExpression>(native,unresolved_frame),c::AttributeSeq(f.attrs));},"requires analyzed ORDER");
 
@@ -115,9 +132,11 @@ void restore_and_empty() {
     check(execute(consumer,*expression(window)).size()==6,"native definition restores after producer instance destruction");
     consumer.source="SELECT NULL::INTEGER p,NULL::INTEGER k,NULL::INTEGER v WHERE FALSE";
     check(execute(consumer,*expression(window)).empty(),"empty native input has no output rows");
-    auto changed=consumer.connection->Query("SET dialect_compatibility_mode='spark'");
-    check(!changed->HasError(),"changed dialect fixture");
-    rejects([&]{execute(consumer,*expression(window));},"environment changed");
+    Fixture drift(false, true);
+    auto changed = lemo::execution::CurrentAccess::get().cast<const c::NthValue>(
+        saved->with_new_children({drift.v, number(2)}));
+    auto drift_window = drift.window(changed, drift.spec(false));
+    rejects([&]{execute(drift,*expression(drift_window));},"environment changed");
 }
 
 void native_results(){

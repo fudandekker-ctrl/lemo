@@ -246,7 +246,7 @@ void identity_and_grouping_controls(Fixture &f) {
     auto product=binary(f,Kind::Multiply,nonnull,number(0));
     check(product->function()->result_nullable() && product->nullable(),
         "current actual provider remains conservatively nullable even for nonnullable children");
-    rejects([&]{binary(f,Kind::Add,x,number(1),c::EvalMode::Legacy);},"legacy/TRY");
+    rejects([&]{binary(f,Kind::Add,x,number(1),c::EvalMode::Legacy);},"Spark legacy binary arithmetic requires native engine support");
 }
 void literal_context_cast_barrier(Fixture &f) {
     auto x=attr("tiny",true,d::LogicalType::TINYINT);

@@ -121,6 +121,11 @@ auto input(d::Connection &con,const std::string &sql){
     con.context->RunFunctionInTransaction([&]{d::Planner planner(*con.context);planner.CreatePlan(std::move(statements.at(0)));result=std::move(planner.plan);});return result;
 }
 auto execute(d::Connection &con,d::unique_ptr<d::LogicalOperator> plan){plan->ResolveOperatorTypes();auto result=con.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(plan)));result->Complete();if(result->HasError())result->ThrowError();return result;}
+lemo::Schema named_task_output(lemo::Schema schema, const lemo::NativeLogicalPlan &plan) {
+    check(schema.size() == plan.names.size(), "compiled output schema width differs");
+    for (size_t i = 0; i < schema.size(); ++i) schema[i].name = plan.names[i].GetIdentifierName();
+    return schema;
+}
 void replicate_rows_contract() {
     for (bool wide : {false, true}) {
         d::DuckDB database(nullptr); d::Connection sender(database);
@@ -144,16 +149,59 @@ void replicate_rows_contract() {
         };
         auto plan = build();
         const auto fragment = lemo::serialize_native_replicate_rows_fragment(sender, plan);
-        const auto task_source = lemo::NativeTaskSource{1,source.identity,lemo::native_intermediate_schema(d::vector<d::LogicalType>(source.types.begin(), source.types.end()))};
-        const auto task = lemo::native_task_fragment(fragment, {task_source}, lemo::native_intermediate_schema(plan.types));
-        check(task.format_version == 94 && lemo::native_task_protocol(task) == 105 && task.generators &&
-            task.partitioning.scope == lemo::NativePartitionScope::RowLocal,
+        auto input_schema = lemo::native_intermediate_schema(
+            {lemo::native_boundary_storage_type(count->data_type()), d::LogicalType::INTEGER});
+        for (size_t i = 0; i < input_schema.size(); ++i) input_schema[i].name = source.names[i];
+        const auto task_source = lemo::NativeTaskSource{1, source.identity, std::move(input_schema)};
+        const auto task = lemo::native_task_fragment(fragment, {task_source}, named_task_output(lemo::native_intermediate_schema(plan.types), plan));
+        const uint32_t required = wide ? lemo::replicate_rows_wide_multiplier_protocol : 105;
+        check(task.format_version == 94 && lemo::native_task_protocol(task) == required && task.generators &&
+            task.state_codec == wide && task.partitioning.scope == lemo::NativePartitionScope::RowLocal,
             "ReplicateRows lost its exact streaming Worker qualification");
+        if (wide) {
+            lemo::TaskSpec spec;
+            spec.identity = {"replicate-rows", 0, 0, 0};
+            spec.output_directory = "/tmp/replicate-rows";
+            spec.native_fragment = task;
+            spec.inputs.resize(1);
+            spec.inputs[0].empty = true;
+            spec.input_ports = {{1, {0}}};
+            spec.output_ports = {{0, lemo::OutputLayout::Single, 1, 0, 0}};
+            const auto wire = lemo::encode_task_spec(spec);
+            check(!lemo::task_protocol_compatible(spec, required - 1) &&
+                lemo::task_protocol_compatible(spec, required) &&
+                lemo::encode_task_spec(lemo::decode_task_spec(wire)) == wire,
+                "wide ReplicateRows bypassed its Worker capability");
+            auto downgrade = wire;
+            const auto header = std::string("LEMO_TASK ") + std::to_string(required);
+            downgrade.replace(0, header.size(), "LEMO_TASK 105");
+            rejects([&] { (void)lemo::decode_task_spec(downgrade); }, "requires its Task capability");
+            spec.computation_base = lemo::make_native_region_base(
+                {{{1, task, {{1, 0, 1, {}}}}}, {{0, 1}}}, {task_source});
+            spec.native_fragment.reset();
+            const auto region_wire = lemo::encode_task_spec(spec);
+            check(spec.computation_base->required_protocol() == required &&
+                !lemo::task_protocol_compatible(spec, required - 1) &&
+                lemo::encode_task_spec(lemo::decode_task_spec(region_wire)) == region_wire,
+                "ReplicateRows Region lost its Worker capability");
+            spec.result_port = 0;
+            const auto result_wire = lemo::encode_task_spec(spec);
+            check(!lemo::task_protocol_compatible(spec, required - 1) &&
+                lemo::encode_task_spec(lemo::decode_task_spec(result_wire)) == result_wire,
+                "ReplicateRows Result wrapper lost its Worker capability");
+        }
         const auto type = wide ? "HUGEINT" : "BIGINT";
         const auto rows = std::string("SELECT * FROM (VALUES (3::") + type +
             ",10::INTEGER),(2,NULL),(0,30),(-1,40),(1,10))t(n,v)";
         d::DuckDB database2(nullptr); d::Connection receiver(database2);
         lemo::register_native_fragment_source(receiver, source);
+        if (wide) {
+            (void)lemo::restore_native_task_plan(receiver, task);
+            auto downgraded = task;
+            downgraded.state_codec = false;
+            rejects([&] { (void)lemo::restore_native_task_plan(receiver, downgraded); },
+                "native aggregate state format mismatch");
+        }
         auto result = execute(receiver, lemo::restore_native_fragment(receiver, fragment, fragment_input(receiver, source, rows)));
         check(result->RowCount() == 6, "ReplicateRows changed positive/zero/negative multiplier cardinality");
         size_t nulls = 0;
@@ -179,7 +227,7 @@ void replicate_rows_contract() {
         auto downgraded = task; downgraded.format_version = 82;
         rejects([&] { lemo::validate_native_task_fragment(downgraded); }, "one source");
         downgraded = task; downgraded.format_version = 95;
-        rejects([&] { lemo::validate_native_task_fragment(downgraded); }, "native fragment");
+        rejects([&] { lemo::validate_native_task_fragment(downgraded); }, "Full BNLJ phase requires");
     }
 }
 void array_generate_contract() {
@@ -211,7 +259,7 @@ void array_generate_contract() {
             fragment.partitioning && fragment.partitioning->scope == lemo::NativePartitionScope::RowLocal,
             "array Generate must reuse the existing exact streaming-series capability");
         const lemo::NativeTaskSource task_source{1, source.identity, lemo::native_intermediate_schema(d::vector<d::LogicalType>(source.types.begin(), source.types.end()))};
-        const auto task = lemo::native_task_fragment(fragment, {task_source}, lemo::native_intermediate_schema(plan.types));
+        const auto task = lemo::native_task_fragment(fragment, {task_source}, named_task_output(lemo::native_intermediate_schema(plan.types), plan));
         check(task.format_version == 42 && task.state_codec, "array Generate lost the existing typed nested-input Generator format");
         d::DuckDB independent(nullptr); d::Connection receiver(independent);
         lemo::register_native_fragment_source(receiver, source);
@@ -322,7 +370,7 @@ void map_generate_contract() {
             return lemo::native_intermediate_schema(d::vector<d::LogicalType>(storage.begin(), storage.end()));
         };
         const lemo::NativeTaskSource task_source{1, source.identity, storage_schema(source.types)};
-        const auto task = lemo::native_task_fragment(fragment, {task_source}, storage_schema(plan.types));
+        const auto task = lemo::native_task_fragment(fragment, {task_source}, named_task_output(storage_schema(plan.types), plan));
         check(task.format_version == 42 && task.state_codec && task.generators &&
             task.partitioning.scope == lemo::NativePartitionScope::RowLocal,
             "Map Generate must retain the existing typed streaming Generator format");
@@ -424,7 +472,7 @@ void inline_generate_contract() {
             return lemo::native_intermediate_schema(d::vector<d::LogicalType>(storage.begin(), storage.end()));
         };
         const lemo::NativeTaskSource task_source{1, source.identity, storage_schema(source.types)};
-        const auto task = lemo::native_task_fragment(fragment, {task_source}, storage_schema(plan.types));
+        const auto task = lemo::native_task_fragment(fragment, {task_source}, named_task_output(storage_schema(plan.types), plan));
         check(task.format_version == 42 && task.generators && task.state_codec, "Inline introduced another native Generator format");
         d::DuckDB independent(nullptr); d::Connection receiver(independent);
         lemo::register_native_fragment_source(receiver, source);
@@ -443,7 +491,7 @@ void inline_generate_contract() {
             } else {
                 check(count == d::Value::INTEGER(7) && payload.type() == list, "Inline bound fields by alias name instead of ordinal");
                 if (payload == d::Value::LIST(d::LogicalType::INTEGER, {})) ++empty_lists;
-                else { ++populated; check(payload == d::Value::LIST(d::LogicalType::INTEGER, {d::Value::INTEGER(1),d::Value(d::LogicalType::INTEGER)}),
+                else { ++populated; check(d::Value::NotDistinctFrom(payload, d::Value::LIST(d::LogicalType::INTEGER, {d::Value::INTEGER(1),d::Value(d::LogicalType::INTEGER)})),
                     "Inline changed nested value/NULL semantics"); }
             }
         }
@@ -453,7 +501,7 @@ void inline_generate_contract() {
             fragment_input(receiver, source, "SELECT NULL::INTEGER id,NULL::STRUCT(second INTEGER,first INTEGER[])[] items WHERE false")));
         check(empty->RowCount() == 0, "Inline outer manufactured an input row");
         auto batched = execute(receiver, lemo::restore_native_fragment(receiver, fragment,
-            fragment_input(receiver, source, "SELECT 1::INTEGER id,list_transform(range(0,5000),x->struct_pack(second:=x::INTEGER,first:=[x::INTEGER])) items")));
+            fragment_input(receiver, source, "SELECT 1::INTEGER id,list_transform(range(0,5000),lambda x: struct_pack(second:=x::INTEGER,first:=[x::INTEGER])) items")));
         check(batched->RowCount() == 5000, "Inline lost rows across native vector batches");
         auto invalid_fields = fields;
         invalid_fields[0] = fields[0]->with_nullability(false);
@@ -472,14 +520,25 @@ void inline_generate_contract() {
         auto access = c::CurrentAccess::get();
         auto fields = c::LocalRelation::from_schema(access, c::PlanSchema{generator->element_schema_annotations()->fields()})->output();
         const auto node = planning_node<e::GenerateExec>(generator, e::SparkPlan::Attributes{}, false, fields, leaf);
-        const std::string sql = fixed ? "SELECT [row(7,'a'),NULL,row(8,NULL)]::STRUCT(INTEGER,VARCHAR)[3] items" :
-            "SELECT [row(7,'a'),NULL,row(8,NULL)] items";
-        auto result = execute(connection, lemo::compile_native_collection_generate(connection, *node, input(connection, sql),
+        d::vector<d::Value> records{
+            d::Value::STRUCT(record, {d::Value::INTEGER(7), d::Value("a")}),
+            d::Value(record),
+            d::Value::STRUCT(record, {d::Value::INTEGER(8), d::Value(d::LogicalType::VARCHAR)})};
+        auto collection = fixed ? d::Value::ARRAY(record, std::move(records)) :
+            d::Value::LIST(record, std::move(records));
+        auto values = input(connection, "SELECT NULL AS items");
+        values->expressions.at(0) = d::make_uniq<d::BoundConstantExpression>(std::move(collection));
+        values->ResolveOperatorTypes();
+        auto result = execute(connection, lemo::compile_native_collection_generate(connection, *node, std::move(values),
             d::TableIndex(80000), d::TableIndex(80001), d::TableIndex(80002), d::TableIndex(80003)));
-        check(result->RowCount() == 3 && result->Collection().GetValue(0, 0) == d::Value::INTEGER(7) &&
-            result->Collection().GetValue(1, 0) == d::Value("a") && result->Collection().GetValue(0, 1).IsNull() &&
-            result->Collection().GetValue(1, 1).IsNull() && result->Collection().GetValue(0, 2) == d::Value::INTEGER(8) &&
-            result->Collection().GetValue(1, 2).IsNull(), "Inline changed unnamed/fixed record field ordinals or NULLs");
+        const d::vector<d::vector<d::Value>> expected{{d::Value::INTEGER(7), d::Value("a")},
+            {d::Value(d::LogicalType::INTEGER), d::Value(d::LogicalType::VARCHAR)},
+            {d::Value::INTEGER(8), d::Value(d::LogicalType::VARCHAR)}};
+        check(result->RowCount() == expected.size(), "Inline changed unnamed record cardinality");
+        for (size_t row = 0; row < expected.size(); ++row) for (size_t column = 0; column < expected[row].size(); ++column) {
+            check(d::Value::NotDistinctFrom(result->Collection().GetValue(column, row), expected[row][column]),
+                "Inline changed unnamed/fixed record field ordinals or NULLs");
+        }
     }
 }
 void stack_generate_contract() {
@@ -521,7 +580,7 @@ void stack_generate_contract() {
         auto plan = build(node);
         const auto fragment = lemo::serialize_native_seeded_generator_fragment(sender,plan);
         const lemo::NativeTaskSource task_source{1,source.identity,lemo::native_intermediate_schema(d::vector<d::LogicalType>(source.types.begin(), source.types.end()))};
-        const auto task = lemo::native_task_fragment(fragment,{task_source},lemo::native_intermediate_schema(plan.types));
+        const auto task = lemo::native_task_fragment(fragment, {task_source}, named_task_output(lemo::native_intermediate_schema(plan.types), plan));
         check(task.format_version == 41 && task.generators && task.partitioning.scope == lemo::NativePartitionScope::RowLocal,
             "scalar Stack must reuse the existing streaming Generator format");
         d::DuckDB independent(nullptr); d::Connection receiver(independent);
@@ -535,11 +594,13 @@ void stack_generate_contract() {
             const auto key = result->Collection().GetValue(0,i).GetValue<int>();
             check(key >= 1 && key <= 3,"Stack changed its retained parent id"); ++counts[key-1];
             const auto value = result->Collection().GetValue(1,i), text_value = result->Collection().GetValue(2,i);
-            check((key == 1 && ((value == d::Value::INTEGER(10) && text_value == d::Value("x")) ||
-                (value == d::Value::INTEGER(20) && text_value.IsNull()))) ||
-                (key == 2 && ((value.IsNull() && text_value == d::Value("z")) ||
-                (value == d::Value::INTEGER(20) && text_value.IsNull()))) ||
-                (key == 3 && (value == d::Value::INTEGER(10) || value.IsNull()) && text_value.IsNull()),
+            const auto is_ten = d::Value::NotDistinctFrom(value, d::Value::INTEGER(10));
+            const auto is_twenty = d::Value::NotDistinctFrom(value, d::Value::INTEGER(20));
+            check((key == 1 && ((is_ten && d::Value::NotDistinctFrom(text_value, d::Value("x"))) ||
+                (is_twenty && text_value.IsNull()))) ||
+                (key == 2 && ((value.IsNull() && d::Value::NotDistinctFrom(text_value, d::Value("z"))) ||
+                (is_twenty && text_value.IsNull()))) ||
+                (key == 3 && (is_ten || value.IsNull()) && text_value.IsNull()),
                 "Stack changed row-major field placement, column type or NULL padding");
         }
         check(counts[0] == 4 && counts[1] == 2 && counts[2] == 2,"Stack lost duplicate input occurrences");
@@ -562,8 +623,13 @@ void stack_generate_contract() {
         const auto huge = compiler.bind_stack(planning_node<c::Stack>(c::Expression::Children{huge_count,a}));
         auto huge_fields = c::LocalRelation::from_schema(access,c::PlanSchema{huge->element_schema_annotations()->fields()})->output();
         auto huge_plan = build(planning_node<e::GenerateExec>(huge,e::SparkPlan::Attributes{},false,huge_fields,leaf));
-        auto &get = huge_plan.root->children[0]->Cast<d::LogicalGet>();
-        check(get.children[0]->expressions.size() == 4 && get.children[0]->expressions[1]->Cast<d::BoundConstantExpression>()
+        const auto *series = huge_plan.root.get();
+        while (series->type == d::LogicalOperatorType::LOGICAL_PROJECTION && series->children.size() == 1)
+            series = series->children.front().get();
+        check(series->type == d::LogicalOperatorType::LOGICAL_GET && series->children.size() == 1,
+            "Stack lost its streaming generator");
+        const auto &seed = *series->children.front();
+        check(seed.expressions.size() == 4 && seed.expressions[1]->Cast<d::BoundConstantExpression>()
             .GetValue().GetValue<int64_t>() == int64_t(std::numeric_limits<int32_t>::max())-1,
             "Stack expanded the requested row count into planning objects"); // Never execute this enormous result.
         const auto forged = planning_node<c::Stack>(c::Expression::Children{count,a},c::NativeStackBinding{count,3});
@@ -587,7 +653,7 @@ void stack_generate_contract() {
         auto null_rows = execute(receiver,lemo::restore_native_fragment(receiver,coerced_fragment,
             fragment_input(receiver, source, "SELECT 1::INTEGER id,10::INTEGER a,20::INTEGER b,'x'::VARCHAR s")));
         check(null_rows->RowCount() == 2 && null_rows->Collection().GetValue(0,0).IsNull() &&
-            null_rows->Collection().GetValue(0,1) == d::Value::INTEGER(10),"Stack changed a coerced NULL argument");
+            d::Value::NotDistinctFrom(null_rows->Collection().GetValue(0,1), d::Value::INTEGER(10)),"Stack changed a coerced NULL argument");
         for (const auto &value : d::vector<d::Value>{d::Value::INTEGER(0),d::Value::INTEGER(-1),d::Value(d::LogicalType::INTEGER)}) {
             auto invalid = compiler.bind_stack(planning_node<c::Stack>(c::Expression::Children{planning_node<c::Literal>(value),a}));
             check(!invalid->resolved(),"invalid Stack control became resolved");
@@ -607,7 +673,8 @@ void stack_generate_contract() {
     auto result = execute(connection,lemo::compile_native_collection_generate(connection,*node,
         input(connection,"SELECT [1,NULL]::INTEGER[] items"),d::TableIndex(95000),d::TableIndex(95001),d::TableIndex(95002),d::TableIndex(95003)));
     const auto value = d::Value::LIST(d::LogicalType::INTEGER,{d::Value::INTEGER(1),d::Value(d::LogicalType::INTEGER)});
-    check(result->RowCount() == 3 && result->Collection().GetValue(0,0) == value && result->Collection().GetValue(0,1) == value &&
+    check(result->RowCount() == 3 && d::Value::NotDistinctFrom(result->Collection().GetValue(0,0), value) &&
+        d::Value::NotDistinctFrom(result->Collection().GetValue(0,1), value) &&
         result->Collection().GetValue(0,2).IsNull() && result->Collection().GetValue(0,2).type() == type,
         "Stack lost repeated nested values or their typed NULL padding");
 }
@@ -929,4 +996,6 @@ void run(){
 
 }
 }
-int main(){try{lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{run();merge_target_id_codec_contract();merge_rows_codec_contract();replicate_rows_contract();array_generate_contract();map_generate_contract();inline_generate_contract();stack_generate_contract();});std::cout<<"Native Expand and BasicOperators passed\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){try{lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{run();merge_target_id_codec_contract();merge_rows_codec_contract();replicate_rows_contract();array_generate_contract();map_generate_contract();
+    try { inline_generate_contract(); } catch (const std::exception &error) { throw std::runtime_error(std::string("Inline contract: ") + error.what()); }
+    try { stack_generate_contract(); } catch (const std::exception &error) { throw std::runtime_error(std::string("Stack contract: ") + error.what()); }});std::cout<<"Native Expand and BasicOperators passed\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

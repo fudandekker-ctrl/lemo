@@ -370,8 +370,11 @@ try:
         return len(released & closed) == count
 
     wait(lambda: spark_result_cleanup(3))
-    report = ("SELECT user_id, COUNT(*) AS n, SUM(amount) AS total FROM report_orders "
+    bigint_report = ("SELECT user_id, COUNT(*) AS n, SUM(amount) AS total FROM report_orders "
               "WHERE user_id > 0 GROUP BY user_id ORDER BY total DESC, user_id LIMIT 10")
+    # Spark integral SUM has a BIGINT result. Use an explicit wide
+    # input for the result-ordering matrix and keep the overflow case below.
+    report = bigint_report.replace("SUM(amount)", "SUM(CAST(amount AS DECIMAL(38,0)))")
     for sql, oracle in (
             (report, report),
             (report.replace('LIMIT 10', 'LIMIT 4'), report.replace('LIMIT 10', 'LIMIT 4')),
@@ -379,12 +382,12 @@ try:
             (report.replace('total DESC', 'total DESC NULLS FIRST'),
              report.replace('total DESC', 'total DESC NULLS FIRST')),
             (report.replace('> 0', '> 100'), report.replace('> 0', '> 100')),
-            ("SELECT COUNT(*) AS n, SUM(amount) AS total FROM report_orders",
-             "SELECT COUNT(*) AS n, SUM(amount) AS total FROM report_orders"),
-            ("SELECT COUNT(*) AS n, SUM(amount) AS total FROM report_orders WHERE user_id > 100",
-             "SELECT COUNT(*) AS n, SUM(amount) AS total FROM report_orders WHERE user_id > 100"),
-            ("SELECT user_id AS k, SUM(amount) AS total FROM report_orders GROUP BY user_id ORDER BY k LIMIT 10",
-             "SELECT user_id AS k, SUM(amount) AS total FROM report_orders GROUP BY user_id ORDER BY k NULLS FIRST LIMIT 10"),
+            ("SELECT COUNT(*) AS n, SUM(CAST(amount AS DECIMAL(38,0))) AS total FROM report_orders",
+             "SELECT COUNT(*) AS n, SUM(CAST(amount AS DECIMAL(38,0))) AS total FROM report_orders"),
+            ("SELECT COUNT(*) AS n, SUM(CAST(amount AS DECIMAL(38,0))) AS total FROM report_orders WHERE user_id > 100",
+             "SELECT COUNT(*) AS n, SUM(CAST(amount AS DECIMAL(38,0))) AS total FROM report_orders WHERE user_id > 100"),
+            ("SELECT user_id AS k, SUM(CAST(amount AS DECIMAL(38,0))) AS total FROM report_orders GROUP BY user_id ORDER BY k LIMIT 10",
+             "SELECT user_id AS k, SUM(CAST(amount AS DECIMAL(38,0))) AS total FROM report_orders GROUP BY user_id ORDER BY k NULLS FIRST LIMIT 10"),
             ("SELECT user_id AS k, COUNT(*) AS n FROM report_orders GROUP BY user_id "
              "ORDER BY n DESC, k DESC NULLS FIRST LIMIT 10",
              "SELECT user_id AS k, COUNT(*) AS n FROM report_orders GROUP BY user_id "
@@ -397,6 +400,7 @@ try:
             sql, expected, spark.stdout, spark.stderr)
     wait(lambda: spark_result_cleanup(12))
     for sql, error in (
+            (bigint_report, 'out of range for the destination type INT64'),
             ('SELECT user_id, COUNT(*) FROM report_orders', 'must appear in GROUP BY'),
             ('SELECT SUM(amount) AS total FROM report_orders ORDER BY amount', 'requires a projected name')):
         spark = subprocess.run([str(binary), 'frontend', 'spark-sql', '-e', sql], env=spark_settings,
@@ -451,10 +455,12 @@ try:
         compound_join, expected, spark.stdout, spark.stderr)
     no_key = ("SELECT a.user_id AS k FROM report_orders a "
               "JOIN report_lookup b ON a.user_id = b.user_id OR b.weight = 100")
-    rejected = subprocess.run([str(binary), 'frontend', 'spark-sql', '-e', no_key],
-                              env=spark_settings, capture_output=True, text=True, timeout=30)
-    assert rejected.returncode != 0 and 'JOIN requires an equality key' in rejected.stderr, (
-        rejected.stdout, rejected.stderr)
+    expected = sorted('\t'.join(r'\N' if value is None else str(value) for value in row)
+                      for row in db.execute(no_key).fetchall())
+    spark = subprocess.run([str(binary), 'frontend', 'spark-sql', '-e', no_key],
+                           env=spark_settings, capture_output=True, text=True, timeout=30)
+    assert spark.returncode == 0 and sorted(spark.stdout.splitlines()) == expected, (
+        no_key, expected, spark.stdout, spark.stderr)
     for sql in (
             "SELECT DISTINCT user_id, amount FROM report_orders ORDER BY user_id DESC, amount DESC",
             "SELECT DISTINCT * FROM report_orders WHERE user_id = 3",
@@ -505,12 +511,12 @@ try:
             assert values == oracle, (sql, values, oracle)
     for sql in (
             "SELECT user_id AS k, COUNT(*) AS n FROM report_orders GROUP BY user_id "
-            "HAVING n > 1 AND SUM(amount) IS NOT NULL ORDER BY k DESC",
+            "HAVING n > 1 AND SUM(CAST(amount AS DECIMAL(38,0))) IS NOT NULL ORDER BY k DESC",
             "SELECT user_id AS k FROM report_orders GROUP BY user_id "
-            "HAVING user_id > 0 AND (COUNT(*) = 2 OR SUM(amount) IS NULL) ORDER BY k DESC",
+            "HAVING user_id > 0 AND (COUNT(*) = 2 OR SUM(CAST(amount AS DECIMAL(38,0))) IS NULL) ORDER BY k DESC",
             "SELECT 1 AS present FROM report_orders WHERE user_id > 100 HAVING COUNT(*) = 0",
-            "SELECT user_id AS k, SUM(amount) AS total FROM report_orders GROUP BY user_id "
-            "HAVING SUM(amount) > 9223372036854775807 ORDER BY total DESC LIMIT 10",
+            "SELECT user_id AS k, SUM(CAST(amount AS DECIMAL(38,0))) AS total FROM report_orders GROUP BY user_id "
+            "HAVING SUM(CAST(amount AS DECIMAL(38,0))) > 9223372036854775807 ORDER BY total DESC LIMIT 10",
             "SELECT COUNT(*) AS n FROM report_orders HAVING n < 0"):
         expected = ['\t'.join(r'\N' if value is None else str(value) for value in row)
                     for row in db.execute(sql).fetchall()]
@@ -522,9 +528,9 @@ try:
         [str(binary), 'frontend', 'spark-sql', '-e',
          'SELECT user_id AS k FROM report_orders GROUP BY user_id HAVING amount > 0'],
         env=spark_settings, capture_output=True, text=True, timeout=30)
-    assert rejected.returncode != 0 and 'HAVING requires a grouped column' in rejected.stderr, (
+    assert rejected.returncode != 0 and '42803: [MISSING_AGGREGATION]' in rejected.stderr, (
         rejected.stdout, rejected.stderr)
-    wait(lambda: spark_result_cleanup(40))
+    wait(lambda: spark_result_cleanup(41))
 
     queries=["SELECT user_id,COUNT(*) AS n,SUM(amount) AS total,MIN(amount) AS lo,MAX(amount) AS hi FROM orders GROUP BY user_id HAVING COUNT(*)>1",
              "SELECT COUNT(*) AS n,COUNT(amount) AS nn,SUM(amount) AS total FROM orders WHERE user_id>2",

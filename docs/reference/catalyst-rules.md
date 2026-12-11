@@ -4475,6 +4475,8 @@ Optimizer排除配置动态接线批次：固定SQLConf.scala:330–337/5760的p
 
 源SPARK-32258的If/CaseWhen结构、constructor遍历/配置、nested nullability构造器域、Alias/Known幂等、真实Join/Window逻辑消费、native ExpressionExecutor与Project Task/计划serde分别以独立SQL/IEEE位对照。错误路径验证selected cast错误透传、未选中分支不执行、缺/坏/抛错struct factory拒绝。
 
+**浮点分组输出合同。** 经确认，Spark 兼容聚合输出以归一化后的键为准。FLOAT 和 DOUBLE 的零组公开 `+0`，并保留 NaN 与 NULL 归一化断言。原生 DuckDB 对同一等值组可以返回 `-0`，其 `signbit` 作为独立对照记录，同时核对原生零组的行数与聚合值。此决定限定归一化聚合路径。
+
 **限定域与待办：** 含非空字段metadata的浮点Attribute被Known包装后，固定源CreateNamedStruct本身会重算为empty字段metadata；本项目严格附件合同明确拒绝该constructor，专属测试已固定该拒绝，不伪称全部metadata保留。原构造器包未补generic STRUCT属性/typedNULL STRUCT和fixed ARRAY，不以nested constructor测试代替SPARK-49863；generic STRUCT的当前源码补齐及默认资格边界见上文。原 `6971196fe` 的generic LIST/MAP与三份资格夹具正在适配受管规划图：正常类型附件、NULL、Origin/tag及Known幂等由原有ArrayTransform/TransformValues/native normalizer承担；未知附件、缺分解资格的generic STRUCT与固定ARRAY继续拒绝。聚合fixture只用显式SparkPlannerBackend、Member日志与外部Root，保DISTINCT无PreparedByPlanner证明时拒绝，以及canonical输出对raw DuckDB代表值的原验收断言。STRUCT夹具只运行显式候选观察，不安装generic STRUCT规则。本次用户明确停止构建：正式所选九项的r1在CMake PG兼容target重复时失败，修复后r2配置通过，构建到272/644时按用户要求中断，零产品测试执行。产品适配未完成构建/运行验收，聚合±0代表值和DISTINCT仍未关闭，不计默认聚合策略完成。仅作者静态自检，没有新增subagent或独立审查。源码依据为固定NormalizeFloatingNumbers.scala:96–149、完整NormalizeFloatingPointNumbersSuite.scala与SparkStrategies/AggUtils的实际分组/四阶段分支；C++ only owner/factory适配不改变计算/Shuffle/状态权威。
 
 ### ResolveTimeZone 的配置读取时机

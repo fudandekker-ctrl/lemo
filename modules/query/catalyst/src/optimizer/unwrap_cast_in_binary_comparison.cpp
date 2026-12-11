@@ -84,7 +84,9 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap(const Expr &expression) con
         return unwrap_decimal(comparison);
     const bool boolean_decimal=decimal_cast && decimal_cast->data_type().id()==Id::DECIMAL &&
         decimal_cast->child()->data_type()==duckdb::LogicalType::BOOLEAN;
-    if (boolean_decimal) {
+    const bool boolean_float = decimal_cast && decimal_cast->child()->data_type() == duckdb::LogicalType::BOOLEAN &&
+        (decimal_cast->data_type().id() == Id::FLOAT || decimal_cast->data_type().id() == Id::DOUBLE);
+    if (boolean_decimal || boolean_float) {
         if (decimal_cast->child()->throwable() || comparison->native_binding()->can_throw) return expression;
     } else if (comparison->throwable()) return expression;
     const bool reversed = bool(access.cast<const Literal>(comparison->left()));
@@ -427,8 +429,10 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap_membership(const Expr &expr
     const bool decimal=conversion->data_type().id()==Id::DECIMAL &&
         (source->data_type().id()==Id::DECIMAL || signed_width(source->data_type()));
     const bool boolean_decimal=source->data_type()==duckdb::LogicalType::BOOLEAN && conversion->data_type().id()==Id::DECIMAL;
+    const bool boolean_float = source->data_type() == duckdb::LogicalType::BOOLEAN &&
+        (conversion->data_type().id() == Id::FLOAT || conversion->data_type().id() == Id::DOUBLE);
     if (complete_numeric) { /* Independently qualified native column domain. */ }
-    else if (decimal || boolean_decimal) {
+    else if (decimal || boolean_decimal || boolean_float) {
         if (source->throwable() || (in?in->native_binding()->can_throw:set->native_binding()->can_throw)) return expression;
     } else if (expression->throwable()) return expression;
     const int width = signed_width(source->data_type());

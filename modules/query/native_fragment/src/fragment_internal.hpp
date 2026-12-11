@@ -31,6 +31,7 @@ struct Payload {
     void Serialize(d::Serializer &s) const;
     static Payload Deserialize(d::Deserializer &s);
 };
+bool ordered_join_wide_payload_graph(duckdb::LogicalOperator &root);
 void require(bool condition, const char *message);
 void check_version();
 void validate_source(const NativeFragmentSource &source);
@@ -126,7 +127,7 @@ const d::BoundFunctionExpression &expand_builtin(d::ClientContext &context,
 void validate_expand_binding(d::ClientContext &context, const d::BoundFunctionExpression &call,
         bool named_fields = false);
 NativePartitionContract full_outer_stage_contract(d::LogicalOperator &,uint32_t,const d::Expression *);
-NativePartitionContract replicate_rows_contract(d::LogicalOperator &root);
+NativePartitionContract replicate_rows_contract(d::LogicalOperator &root, bool wide_multiplier = false);
 NativePartitionContract expand_contract(d::ClientContext &context, d::LogicalOperator &root);
 struct MergeTargetIdBindings {
     d::unique_ptr<d::Expression> numbering;

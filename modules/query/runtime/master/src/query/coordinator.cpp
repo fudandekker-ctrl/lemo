@@ -606,8 +606,8 @@ struct NetworkCoordinator::Impl {
                 request.scan_keys=scan_keys;
                 if(identity.stage_id==snapshot->plan().result_stage && !request.spec.table_output)
                     request.spec.result_port=snapshot->plan().result_port;
-                // Range partition Tasks publish a file for every bucket.
-                request.spec.sparse_shuffle=!request.spec.range_partition &&
+                // Standalone Range and collection recipes use the existing dense output protocol.
+                request.spec.sparse_shuffle=!request.spec.range_partition && !request.spec.collection_partition &&
                     identity.stage_id!=snapshot->plan().result_stage &&
                     std::any_of(request.spec.output_ports.begin(),request.spec.output_ports.end(),[](const auto &port) {
                         return partitioned_output(port.layout) && port.buckets>1;

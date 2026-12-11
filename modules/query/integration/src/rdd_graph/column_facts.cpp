@@ -3,6 +3,7 @@
 #include "column_binding.hpp"
 #include "region_analysis.hpp"
 #include "lemo/execution/sort_exec.hpp"
+#include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
 #include "lemo/native_planning/hash_contract.hpp"
 #include "lemo/native_planning/aggregate_state_binding.hpp"
@@ -121,6 +122,24 @@ void collect_column_facts(const e::PlanningBorrow<const NativeBatchPlanningRDD> 
             for (auto input : {join->left_input(), join->right_input()}) {
                 const auto sort = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(input);
                 if (sort && sort->sort_binding()) record_sort(sort);
+            }
+            // The prepared Join owns its declared output ordering. An input
+            // may already satisfy it via a computed producer and have no Sort RDD.
+            if (e::CurrentAccess::get().cast<const e::joins::SortMergeJoinExec>(join->region()) ||
+                join->computed_input(false) || join->computed_input(true)) {
+                const auto physical = join->region();
+                const auto output = physical->output();
+                for (const auto &order : physical->output_ordering()) {
+                    const auto key = e::CurrentAccess::get().cast<const c::AttributeReference>(order->child());
+                    require(key && !native_value_codec_type(key->data_type()) &&
+                        std::any_of(output.begin(), output.end(), [&](const auto &attribute) {
+                            return attribute->expr_id() == key->expr_id() && matching_reference(*key, *attribute);
+                        }), "native ordered Join output key must identify its qualified scalar column");
+                    const auto fact = order_columns.emplace(key->expr_id(),
+                        OrderFact{key->data_type(), native_physical::comparison(key->data_type())});
+                    require(fact.second || fact.first->second.type.EqualsIncludingCollation(key->data_type()),
+                        "native ordered Join output conflicts with an existing comparison fact");
+                }
             }
         }
         if(const auto window=e::CurrentAccess::get().cast<const NativeWindowPlanningRDD>(region.boundary); window_hash_reader(window))

@@ -689,10 +689,23 @@ bool run_cluster_cli(int argc,char **argv) {
         const auto id=client.submit_plan(partitions,principal,query);
         std::cout<<"accepted query_id="<<id<<std::endl;
         if (command=="cluster-sql") {
+            using Clock = std::chrono::steady_clock;
+            const auto busy_timeout = std::chrono::seconds(10);
+            auto busy_deadline = Clock::now() + busy_timeout;
             while (true) {
-                const auto current=client.wait_query(id,1000);
+                lemo::QueryStatus current;
+                try {
+                    current = client.wait_query(id, 1000);
+                } catch (const lemo::WorkerBusy &) {
+                    // The query already exists. Retry only its observation.
+                    if (Clock::now() >= busy_deadline) throw;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                    continue;
+                }
+                require(current.id == id, "query status identity mismatch");
                 if (current.state=="succeeded") { download(coordinator,status(coordinator,id),destination); break; }
                 if (current.state=="failed" || current.state=="cancelled") throw std::runtime_error(current.state+": "+current.message);
+                busy_deadline = Clock::now() + busy_timeout;
             }
         }
     } else return false;

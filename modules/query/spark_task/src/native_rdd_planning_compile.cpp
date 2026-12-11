@@ -376,8 +376,11 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
                         e::CurrentAccess::get().cast<const e::SortExec>(local)) && local->children().size()==1)
                     local=local->children()[0];
                 local_above_topk=local==input.boundary;
-                require(local_above_topk,"native TopK Final cutoff requires an actual P/F, Limit or Sort consumer");
-                require(rdd.region()->output_ordering().empty() || ordered_local ||
+                const bool window_above_topk = window && window->parent() == input.owner &&
+                    input.owner->get_num_partitions() == 1;
+                require(local_above_topk || window_above_topk,
+                    "native TopK Final cutoff requires an actual P/F, Limit, Sort or single-partition Window consumer");
+                require(rdd.region()->output_ordering().empty() || ordered_local || window_above_topk ||
                     (root_narrow && (root_narrow->limit_binding() || root_narrow->sort_binding())),
                     "native TopK consumer ordering requires its qualified immediate input");
             }
@@ -600,7 +603,7 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
             plan.root->children.size() == 1 &&
             plan.root->children.front()->type == d::LogicalOperatorType::LOGICAL_ORDER_BY &&
             plan.root->children.front()->children.size() == 1,
-            "nested-loop core lost its explicit output Order");
+            "Join core lost its explicit output Order");
         auto order = std::move(plan.root->children.front());
         plan.root->children.front() = std::move(order->children.front());
         plan.root->ResolveOperatorTypes();
@@ -856,40 +859,55 @@ NativeRDDCompiledRegion compile_native_aggregate_output_sort(const NativeAggrega
     return {std::move(checked),1,{{0,1}},std::move(layout)};
 }
 
-NativeRDDCompiledRegion compile_native_nested_loop_core(const NativeRDDRegionSelection &selection, const Schema &storage_schema) {
-    const auto join = e::CurrentAccess::get().cast<const NativeBroadcastJoinPlanningRDD>(selection.root);
-    require(join && (join->is_nested_loop() || join->has_computed_keys()) &&
-        !join->region()->output_ordering().empty(), "nested-loop core requires its actual ordered Join");
-    return compile_native_rdd_region_impl(selection, storage_schema, NativeRegionLineage::None, true);
+NativeRDDCompiledRegion compile_native_ordered_join_core(const NativeRDDRegionSelection &selection, const Schema &storage_schema, bool hash_lineage) {
+    auto access = e::CurrentAccess::get();
+    const auto nested = access.cast<const NativeBroadcastJoinPlanningRDD>(selection.root);
+    const auto hash = access.cast<const NativeJoinPlanningRDD>(selection.root);
+    require(((nested && (nested->is_nested_loop() || nested->has_computed_keys())) ||
+            (hash && access.cast<const e::joins::ShuffledHashJoinExec>(hash->region()))) &&
+        !selection.root->region()->output_ordering().empty(),
+        "ordered Join core requires its actual prepared Join and ordering");
+    return compile_native_rdd_region_impl(selection, storage_schema,
+        hash_lineage ? NativeRegionLineage::HashOutput : NativeRegionLineage::None, true);
 }
 
-NativeRDDCompiledRegion compile_native_nested_loop_output_sort(const NativeBroadcastJoinPlanningRDD &rdd,
-        const Schema &storage_schema) {
+NativeRDDCompiledRegion compile_native_join_output_sort(const NativeBatchPlanningRDD &rdd,
+        const Schema &storage_schema, bool hash_lineage) {
     const auto ordering = rdd.region()->output_ordering();
-    require((rdd.is_nested_loop() || rdd.has_computed_keys()) && !ordering.empty(),
-        "nested-loop output Sort requires its actual ordered Join");
-    rdd.validate();
+    require(!ordering.empty(), "output Sort requires its actual ordered Join");
+    auto access = e::CurrentAccess::get();
+    const auto hash = access.cast<const NativeJoinPlanningRDD>(rdd.self());
+    if (hash) {
+        require(bool(access.cast<const e::joins::ShuffledHashJoinExec>(hash->region())),
+            "separate output Sort requires an actual SHJ");
+        hash->validate_inputs();
+    } else {
+        const auto nested = access.cast<const NativeBroadcastJoinPlanningRDD>(rdd.self());
+        require(nested && (nested->is_nested_loop() || nested->has_computed_keys()),
+            "separate output Sort requires an actual nested-loop Join");
+        nested->validate();
+    }
     auto session = rdd.planning_services()->open_compile_session();
-    require(bool(session), "nested-loop output Sort compile session unavailable");
+    require(bool(session), "Join output Sort compile session unavailable");
     auto &connection = session->connection();
     auto binder = d::Binder::CreateBinder(*connection.context);
     auto layout = native_rdd_output_layout(rdd.self(), storage_schema);
     NativeTaskSource source;
     source.port = 1;
-    source.identity = "__native_nested_loop_core";
+    source.identity = hash ? "__native_ordered_shj_core" : "__native_nested_loop_core";
     source.schema = layout->storage_schema();
     NativeLogicalPlan plan;
     plan.root = compile_native_boundary_input(connection, layout->business_attributes(), source, *binder,
         NativeInputProjection::columns(layout->business_to_storage()));
-    auto access = e::CurrentAccess::get();
     const auto sort = c::NodeFactory<e::SortExec>::make(access, ordering, false, rdd.region());
     plan.root = compile_native_sort(connection, *sort, std::move(plan.root));
     const auto proof = retain_native_row_domains(plan.root, *binder);
     layout->validate_native(rdd, *plan.root, proof);
     plan.types = plan.root->types;
     for (const auto &field : layout->storage_schema()) plan.names.emplace_back(field.name);
-    auto checked = finalize_native_task_fragment(serialize_native_local_pipeline_fragment(connection, plan),
-        {source}, layout->storage_schema());
+    auto fragment = hash_lineage ? serialize_native_local_sort_lineage_fragment(connection, plan) :
+        serialize_native_local_pipeline_fragment(connection, plan);
+    auto checked = finalize_native_task_fragment(fragment, {source}, layout->storage_schema());
     return {std::move(checked), 1, {{0,1}}, std::move(layout)};
 }
 

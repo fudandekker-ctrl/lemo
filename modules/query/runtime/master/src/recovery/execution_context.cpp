@@ -223,13 +223,18 @@ std::optional<AdaptivePlanState::PreparedRevision> AdaptivePlanState::prepare_so
         require(decision.task_groups.empty(), "source graph replacement is not a reducer grouping decision");
         for (const auto &next : decision.snapshot->plan().stages) {
             require(!next.table_output, "source graph replacement cannot introduce table actions");
-            for (const auto &exchange : next.exchanges) {
-                if (exchange.kind == ExchangeKind::Hash) continue;
-                require(exchange.kind == ExchangeKind::Broadcast && exchange.buckets == 1 && source_candidate.native_job,
-                    "source graph replacement requires a certified Hash or Broadcast cut");
-            }
             const auto old = std::find_if(base->plan().stages.begin(),base->plan().stages.end(),
                 [&](const auto &stage) { return stage.id == next.id; });
+            for (const auto &exchange : next.exchanges) {
+                if (exchange.kind == ExchangeKind::Hash) continue;
+                // The prefix compiler can keep a selected RoundRobin cut
+                // when replacing its consumer with a rectangular Hash writer.
+                const bool retained_round_robin = exchange.kind == ExchangeKind::RoundRobin &&
+                    source_ids.count(next.id) && old != base->plan().stages.end() && !revised.count(next.id);
+                require(source_candidate.native_job && (retained_round_robin ||
+                    (exchange.kind == ExchangeKind::Broadcast && exchange.buckets == 1)),
+                    "source graph replacement requires a certified Hash, Broadcast or retained RoundRobin cut");
+            }
             if (old == base->plan().stages.end()) {
                 require(revised.count(next.id) && computations.count(next.id) && !retired_stage_ids_.count(next.id),
                     "source graph has an unsigned or reused new Stage identity");

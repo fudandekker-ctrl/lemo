@@ -40,7 +40,7 @@ using lemo::test::planning_node;
 using lemo::test::planning_cast;
 using Expr=c::Expression::Ptr;using Plan=c::LogicalPlan::Ptr;using Attrs=c::LogicalPlan::Attributes;using Rows=std::vector<std::vector<d::Value>>;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
-template<class F>void rejects(F action,const char *message){try{action();}catch(const std::exception &error){if(std::string(error.what()).find(message)!=std::string::npos)return;throw;}throw std::runtime_error("expected StringPredicate rejection");}
+template<class F>void rejects(F action,const char *message, int line = __builtin_LINE()){try{action();}catch(const std::exception &error){if(std::string(error.what()).find(message)!=std::string::npos)return;throw;}throw std::runtime_error("expected StringPredicate rejection at line " + std::to_string(line) + ": " + message);}
 auto attr(const char *name,bool nullable=true,d::LogicalType type=d::LogicalType::INTEGER){return planning_node<c::AttributeReference>(name,type,nullable);}
 Expr literal(d::Value value){return planning_node<c::Literal>(std::move(value));}Expr number(int value){return literal(d::Value::INTEGER(value));}Expr null(){return literal(d::Value(d::LogicalType::INTEGER));}
 auto project(Expr value,Plan child){return planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(value,"result")},child);}
@@ -235,8 +235,16 @@ void restoration(){
         Attrs attributes{planning_cast<const c::AttributeReference>(expression->left()),planning_cast<const c::AttributeReference>(expression->right())};Plan leaf=planning_node<c::LocalRelation>(attributes);
         auto expected=consumer.connection.Query(std::string("SELECT ")+name(kind)+"('ABC' COLLATE nocase,'bc' COLLATE nocase)");check(!expected->HasError(),"restored predicate SQL oracle");
         check(execute_branch(consumer,project(expression,leaf),leaf,Rows{{d::Value("ABC"),d::Value("bc")}})==std::vector<std::string>{expected->Collection().GetValue(0,0).ToString()},"new-instance restored predicate executes complete serialized Task");
-        auto set=consumer.connection.Query("SET default_collation='nocase'");check(!set->HasError(),"changed predicate collation environment");rejects([&]{lemo::restore_native_string_predicate(consumer.connection,*expression);},"default collation environment changed");
-        set=consumer.connection.Query("SET default_collation=''");check(!set->HasError(),"reset predicate collation");set=consumer.connection.Query("SET dialect_compatibility_mode='spark'");check(!set->HasError(),"changed predicate dialect");rejects([&]{lemo::restore_native_string_predicate(consumer.connection,*expression);},"binding environment changed");
+        d::DuckDB collated_database(nullptr);
+        d::Connection collated(collated_database);
+        auto set = collated.Query("SET default_collation='nocase'");
+        check(!set->HasError(), "configure independent collation environment");
+        rejects([&] { lemo::restore_native_string_predicate(collated, *expression); }, "default collation environment changed");
+        d::DuckDB dialect_database(nullptr);
+        d::Connection other_dialect(dialect_database);
+        set = other_dialect.Query("SET dialect_compatibility_mode='spark'");
+        check(!set->HasError(), "configure independent dialect");
+        rejects([&] { lemo::restore_native_string_predicate(other_dialect, *expression); }, "binding environment changed");
     }
 }
 } // namespace

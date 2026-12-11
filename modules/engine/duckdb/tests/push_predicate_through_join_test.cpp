@@ -1,3 +1,4 @@
+#include <duckdb/planner/binder.hpp>
 #include "../../../../tests/planning_fixture.hpp"
 #include "../../../query/execution/tests/managed_physical_fixture.hpp"
 #include "../../../query/catalyst/tests/planner_conf_fixture.hpp"
@@ -15,6 +16,7 @@
 #include "lemo/execution/spark_planner.hpp"
 #include "lemo/execution/exchange/ensure_requirements.hpp"
 #include "lemo/spark_task/region.hpp"
+#include "native_join_region_fixture.hpp"
 #include <duckdb/planner/operator/logical_expression_get.hpp>
 #include <duckdb/planner/operator/logical_dummy_scan.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
@@ -229,11 +231,14 @@ std::vector<std::string> execute_task(Fixture &f,const Plan &logical,const Plan 
     auto planner=planning_node<Planner>(std::vector<Planner::StrategyPtr>{planning_node<e::JoinSelection>(config,planning_node<Backend>()),inputs,planning_node<e::BasicOperators>()});
     auto physical=planner->plan(logical).next();
     auto prepared=planning_node<e::exchange::EnsureRequirements>()->apply(physical);
-    uint64_t next=1000;int left_builds=0,right_builds=0;
-    lemo::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};
+    int left_builds=0,right_builds=0;
+    auto binder = d::Binder::CreateBinder(*f.connection.context);
+    lemo::NativeTaskRegionOptions options;
+    options.binder = binder.get();
+    options.allocate_index = [&] { return binder->GenerateTableIndex(); };
     lemo::NativeTaskInputBinding l{pl,[&](d::Connection &,const auto &allocate){++left_builds;return native_values(left->output(),lrows,allocate);}};
     lemo::NativeTaskInputBinding r{pr,[&](d::Connection &,const auto &allocate){++right_builds;return native_values(right->output(),rrows,allocate);}};
-    auto native=lemo::compile_native_task_region(f.connection,prepared,{l,r},options);native->ResolveOperatorTypes();
+    auto native=lemo::test::native_rdd::compile_join_fixture(f.connection,prepared,l,r,options);native->ResolveOperatorTypes();
     check(left_builds==1&&right_builds==1,"one closed Task tree builds each source once, without intermediate materialization");
     auto result=f.connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(native)));result->Complete();if(result->HasError())result->ThrowError();
     std::vector<std::string> bag;

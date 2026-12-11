@@ -865,12 +865,16 @@ Task84 文本在 `computation_task_protocol` 后编码 `collection_partition`；
 <a id="ordered-inner-join"></a>
 ### 有序双输入 Inner Join：format65 / Task86
 
-显式 format65 使用既有 native Join flags、两来源和成对 Hash 键（单键或复合键），最低 Task86；format65 不代表 Spark 本地 merge 算法。协议层拒绝非 HashJoin、状态/广播/其它混合能力、缺失或不成对的键及类型/端口不一致。Worker 恢复原生树时重证普通 Inner、隔离来源、完整同序排序与输出排序，具体合同归[SMJ owner](../spark-plan.md#ordered-hash-join-codec-decision)。不放宽旧 Hash Join/Sort 编码。
+显式 format65 使用既有 native Join flags、两来源和成对 Hash 键（单键或复合键），最低 Task86；format65 不代表 Spark 本地 merge 算法。协议层拒绝非 HashJoin、非法编解码或广播等混合能力、缺失或不成对的键及类型/端口不一致。Worker 恢复原生树时重证普通 Inner、隔离来源、完整同序排序与输出排序，具体合同归[SMJ owner](../spark-plan.md#ordered-hash-join-codec-decision)。不放宽旧 Hash Join/Sort 编码。
 
 Region V3/V4 的写出与读取共用子计算格式检查，允许既有有序 Join format65/72/76/77。Region 取子计算和封套的最高能力；普通、计算定义、结果端口和 sparse 封套保留86，Worker85 在派发前拒绝。使用原 WorkerInventory.task_protocol 上限，不新增 Protobuf 字段、数据传输或执行阶段。有序 Inner Join 的 Task86 和 Task110 可用普通表输出字段执行内部表 INSERT：无目标 URI、上传登记、分区或 matched-row 包装。其他有序 Join/Expand 表写组合与映射读取继续受原门禁限制。能力计算不能被较旧封套遮蔽。PG SQL 聚焦场景验证了含 format65 的 Region 按 Task86 派发、两台 Worker 执行及与 DuckDB 一致的完整结果行袋。
 
 
 Task 110 接纳有序 Inner Join 的 fragment format99。片段保留有序 Join 的输入键及排序契约，另用 `native_lineage` 记录可见输出的直接 Hash 路由键来源。协调器沿真实生产者和桶身份验证下游窄读取，Worker 从恢复的原生计划重新推导来源并核对。format65 / Task86 保留原有契约。普通 Sort Merge Inner Join 在物理准备中只向下游声明与本次左右 Join 键按序匹配的 Hash 候选。较早 Join 留下的其他等值列仍可作为输出，现有片段没有该列的路由证明时由 EnsureRequirements 为其消费者建立所需分布。两侧均为完整 Single 时仍可复用。
+
+Task122 复用格式65、92、93、99、107 既有的 `state_codec` 标志，为普通 Inner、Right、Full 的非路由 HUGEINT 载荷启用已存在的原生边界编解码。生成和恢复两端均从实际原生输入和输出校验类型。Hash 键、局部排序、外连接输出、直接键血缘以及隔离的双输入约束沿用各原格式。Region、稀疏和结果端口沿用原封装并保留最低能力 122；Worker121 在派发前被排除。旧格式无此标志时保持原最低能力。已有 LEFT 的资格沿用原最低能力。Task122 使用原字段和 WorkerInventory 能力等级，限定普通读和输出绑定，拒绝映射读取、表写及 RoundRobin 输出。
+
+Task123 为格式94的 ReplicateRows 使用既有 `state_codec` 标志，限于一个实际输入列上的 HUGEINT 倍数。生成与恢复均校验源列身份、唯一私有类型及到 BIGINT 的检查转换，保持公开输出和倍数溢出语义。Region 和结果端口封装保留最低 Worker 能力 123。普通 BIGINT 倍数沿用 Task105。此能力限于普通读和输出绑定，拒绝映射读取、表写及 RoundRobin 输出。
 
 <a id="ordered-existence-join"></a>
 ### 有序 Semi/Anti Join：format76/77 / Task90
@@ -1005,9 +1009,9 @@ Worker 在 Region 拼装及 Range 键投影期间保留可复制的 DuckDB Join 
 
 ### Right/Full SMJ 与集合复制：format92–94 / Task104–105
 
-源码接入、未编译/未测试。format92/93分别认证原生RIGHT/FULL Join，均最低Task104；与原65/72/76/77共享实际双Hash域、完整配对键及双侧局部Sort证明，Right输出按右键排序，Full无输出Order。互改类型、键或Sort必须在native恢复拒绝。format94最低Task105，显式generators标志、唯一typed proxy和RowLocal，实际流式range及payload/参数由原生恢复独立重证；EP仅专用spark_replicate_rows角色编码为94，零业务列marker仅归Expand，不是通用Generator或UNNEST资格。完整机制和范围见[消费者owner](../catalyst-rules.md#optimizer-basic-sql-closure)。
+format92/93 分别认证原生RIGHT/FULL Join，均最低Task104；与原65/72/76/77共享实际双Hash域、完整配对键及双侧局部Sort证明，Right输出按右键排序，Full无输出Order。互改类型、键或Sort必须在native恢复拒绝。format94 的普通倍数使用 Task105，HUGEINT 倍数沿用上文的 Task123 能力门禁，均显式使用 generators 标志、唯一typed proxy和RowLocal，实际流式range及payload/参数由原生恢复独立重证；EP仅专用spark_replicate_rows角色编码为94，零业务列marker仅归Expand，不是通用Generator或UNNEST资格。完整机制和范围见[消费者owner](../catalyst-rules.md#optimizer-basic-sql-closure)。
 
-两类资格经Region、缓存定义、派发、文本/Protobuf、结果及sparse传播，旧Worker在准入时拒绝。保持未知格式拒绝；不接受表输出、Parquet字段映射或混合算子标志，不新增Stage类型、行编码或Protobuf字段。带指标时保留Task103外封套，最低Worker取max(103,实际计算协议)，内层104/105保持精确匹配；不能把新计算能力隐藏在103资格下。这里只新增源码及断言，无运行报告。
+两类资格经Region、缓存定义、派发、文本/Protobuf、结果及sparse传播，旧Worker在准入时拒绝。保持未知格式拒绝；不接受表输出、Parquet字段映射或混合算子标志，不新增Stage类型、行编码或Protobuf字段。带指标时保留Task103外封套，最低Worker取max(103,实际计算协议)，内层104/105保持精确匹配；不能把新计算能力隐藏在103资格下。
 
 ### Full BNLJ 完整输入阶段：format95/96 / Task106
 

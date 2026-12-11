@@ -91,6 +91,10 @@ public:
              !allow_extended_type) ||
             (annotations && (!annotations->fields().empty() || !annotations->children().empty() || annotations->contains_null())))
             return false;
+        // The authenticated grouping callable supplies the comparison key.
+        // A raw SQL equality probe would apply the default collation again
+        // and reject these already prepared bytes as a transformed operand.
+        if (prepared_key) return true;
         CatalystExpressionCompiler compiler(*connection, c::AttributeSeq({}));
         const auto equality = compiler.bind_equality(c::NodeFactory<c::EqualTo>::make(access, expression, expression));
         const auto &facts = equality->native_binding();
@@ -98,7 +102,6 @@ public:
             throw std::invalid_argument("native Join hash equality binding is inconsistent or observable");
         // A session default collation may transform even a plain VARCHAR.
         // Binary scalar routing cannot advertise that transformed key as raw.
-        if (prepared_key) return facts->non_null_inputs_produce_non_null;
         auto grouped = prepare_native_grouping_key(*connection,
             duckdb::make_uniq<duckdb::BoundReferenceExpression>(type, 0));
         const auto *reference = dynamic_cast<const duckdb::BoundReferenceExpression *>(grouped.key.get());

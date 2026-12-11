@@ -149,7 +149,7 @@ void rule_contracts() {
         });
     }
     check(make<Configured>()->execute(p) != p, "real optimizer consumer");
-    rejects([&] { make<Unassembled>()->execute(p); }, "unavailable");
+    rejects([&] { make<Unassembled>()->execute(p); }, "default batches require query-owned OptimizerServices");
     rejects([&] { rule->apply(nullptr); }, "null plan");
 }
 auto source_combination() {

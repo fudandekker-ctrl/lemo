@@ -346,9 +346,15 @@ void saturation(const fs::path &root) {
     h.launch(true, "uncancellable"); h.wait_active(2);
     h.fill_queue();
     h.control();
-    for (size_t i = 2; i < h.calls.size(); ++i) h.calls[i].context->TryCancel();
+    for (size_t i = 2; i < h.calls.size(); ++i)
+        if (h.calls[i].reply.valid()) h.calls[i].context->TryCancel();
+    for (size_t i = 2; i < h.calls.size(); ++i)
+        if (h.calls[i].reply.valid())
+            require(h.get(i).status.error_code() == grpc::StatusCode::CANCELLED,
+                "queued metadata call did not observe cancellation");
+    h.control();
     h.release(); h.wait_active(0);
-    for (size_t i = 0; i < h.calls.size(); ++i) if (h.calls[i].reply.valid()) h.get(i);
+    for (size_t i = 0; i < 2; ++i) h.get(i);
     auto barrier = h.get(h.launch(false, "barrier"));
     require(barrier.status.ok() && barrier.error.empty(), "queue did not recover after cancellation");
     std::lock_guard<std::mutex> lock(h.mutex);

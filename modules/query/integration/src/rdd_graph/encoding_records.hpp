@@ -3,7 +3,7 @@
 #include "lemo/plan/physical_lowering.hpp"
 #include "lemo/spark_task/native_rdd_planning.hpp"
 namespace lemo::native_rdd_execution_detail {
-enum class OrderedBodyEncoding { None, AggregateCore, AggregateOutputSort, NestedLoopCore, NestedLoopOutputSort };
+enum class OrderedBodyEncoding { None, AggregateCore, AggregateOutputSort, JoinCore, JoinOutputSort };
 enum class ExpandEncoding { None, Body, MarkerBody, ZeroOutput };
 enum class KeyedEncoding { None, LocalSort, Chain };
 struct Encoding {

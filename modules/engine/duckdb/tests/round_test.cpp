@@ -259,10 +259,24 @@ void metadata_and_folding(Fixture &f){
 }
 void restoration(){
     for(auto kind:{Kind::Round,Kind::BRound})for(auto type:{"DOUBLE","DECIMAL(4,0)","DECIMAL(9,0)","DECIMAL(18,3)"}){
-        Expr frozen;d::Value expected;{Fixture producer;auto value=producer.connection.Query(std::string("SELECT CAST(9999 AS ")+type+")")->Collection().GetValue(0,0);frozen=round(producer,kind,literal(value),number(-1));expected=producer.compiler.evaluate_constant(frozen);}
+        Expr frozen;d::Value expected;d::Value value;{Fixture producer;value=producer.connection.Query(std::string("SELECT CAST(9999 AS ")+type+")")->Collection().GetValue(0,0);frozen=round(producer,kind,literal(value),number(-1));expected=producer.compiler.evaluate_constant(frozen);}
         Fixture consumer;check(consumer.compiler.evaluate_constant(frozen)==expected,"round restores after producer destruction including Decimal carry width");
-        auto set=consumer.connection.Query("SET ieee_floating_point_ops=false");check(!set->HasError()&&consumer.compiler.evaluate_constant(frozen)==expected,"round does not invent an IEEE callback dependency");
-        set=consumer.connection.Query("SET dialect_compatibility_mode='spark'");check(!set->HasError(),"round changed dialect");rejects([&]{consumer.compiler.evaluate_constant(frozen);},"binding environment changed");
+        d::DuckDB settings_database(nullptr);
+        d::Connection non_ieee(settings_database);
+        auto ieee = non_ieee.Query("SET ieee_floating_point_ops=false");
+        check(!ieee->HasError(), "configure independent non-IEEE connection");
+        lemo::CatalystExpressionCompiler non_ieee_compiler(non_ieee, c::AttributeSeq({}));
+        rejects([&] { non_ieee_compiler.evaluate_constant(frozen); }, "binding environment changed");
+        const auto rebound = lemo::bind_native_round(non_ieee, raw(kind, literal(value), number(-1)));
+        check(non_ieee_compiler.evaluate_constant(rebound) == expected,
+            "result is unchanged after rebinding in the non-IEEE environment");
+
+        d::DuckDB dialect_database(nullptr);
+        d::Connection other_dialect(dialect_database);
+        auto dialect = other_dialect.Query("SET dialect_compatibility_mode='spark'");
+        check(!dialect->HasError(), "configure independent Spark dialect connection");
+        lemo::CatalystExpressionCompiler dialect_compiler(other_dialect, c::AttributeSeq({}));
+        rejects([&] { dialect_compiler.evaluate_constant(frozen); }, "binding environment changed");
     }
 }
 } // namespace

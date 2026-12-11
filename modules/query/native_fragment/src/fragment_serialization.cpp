@@ -2,6 +2,7 @@
 #include "fragment_internal.hpp"
 #include "lemo/duckdb/binding_environment.hpp"
 #include "lemo/native_planning/full_outer_join.hpp"
+#include "lemo/native_planning/detail/window_limit.hpp"
 #include <duckdb/planner/expression/bound_window_expression.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/connection.hpp>
@@ -408,6 +409,28 @@ bool partial_groups_graph(d::LogicalOperator &root) {
 }
 
 NativeFragment serialize_native_partial_groups_fragment(d::Connection &connection,NativeLogicalPlan &plan) {
+    // Normalize equivalent duplicate grouping slots to the original group
+    // order so the payload still satisfies the original Worker proof.
+    auto *groups = plan.root.get();
+    auto projected = groups->GetColumnBindings();
+    if (native_window_limit::projections(groups, projected) && groups != plan.root.get() &&
+            groups->type == d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY &&
+            partial_groups_graph(*groups)) {
+        const auto slots = groups->GetColumnBindings();
+        const auto &expressions = groups->Cast<d::LogicalAggregate>().groups;
+        bool equivalent = projected.size() == slots.size() && slots.size() == expressions.size();
+        for (size_t i = 0; equivalent && i < slots.size(); ++i) {
+            const auto actual = std::find(slots.begin(), slots.end(), projected[i]);
+            equivalent = actual != slots.end() && expressions[i]->Equals(*expressions[actual - slots.begin()]) &&
+                plan.root->types.at(i).EqualsIncludingCollation(groups->types.at(i));
+        }
+        if (equivalent) {
+            while (plan.root.get() != groups) {
+                auto child = std::move(plan.root->children.front());
+                plan.root = std::move(child);
+            }
+        }
+    }
     require(partial_groups_graph(*plan.root),"invalid local grouping graph");
     auto result=serialize_native_fragment(connection,plan);
     result.partitioning=NativePartitionContract{NativePartitionScope::PartialGroups,{}};
@@ -437,6 +460,15 @@ NativeFragment serialize_native_ordered_window_group_limit_fragment(d::Connectio
 }
 
 NativeFragment serialize_native_general_window_group_limit_fragment(d::Connection &connection, NativeLogicalPlan &plan) {
+    auto *ordered = plan.root.get();
+    auto projected = ordered->GetColumnBindings();
+    if (native_window_limit::projections(ordered, projected) && ordered != plan.root.get() &&
+            projected == ordered->GetColumnBindings() && window_candidate_graph(*ordered, true, true)) {
+        while (plan.root.get() != ordered) {
+            auto child = std::move(plan.root->children.front());
+            plan.root = std::move(child);
+        }
+    }
     require(window_candidate_graph(*plan.root,true,true),"invalid general ordered window candidate graph");
     auto result=serialize_native_fragment(connection,plan);
     require(result.window && !result.state_codec && !result.composition && !result.topn && !result.range &&
@@ -460,11 +492,25 @@ NativeFragment serialize_native_complete_aggregate_fragment(d::Connection &conne
     return result;
 }
 
+bool native_fragment_detail::ordered_join_wide_payload_graph(d::LogicalOperator &root) {
+    const auto allowed = [](const auto &types) {
+        return std::all_of(types.begin(), types.end(), [](const auto &type) {
+            return !native_value_codec_type(type) ||
+                type.EqualsIncludingCollation(d::LogicalType::HUGEINT);
+        });
+    };
+    const auto sources = native_fragment_sources(root);
+    return allowed(root.types) && std::all_of(sources.begin(), sources.end(),
+        [&](const auto &source) { return allowed(source.types); });
+}
+
 NativeFragment serialize_native_ordered_join_fragment(d::Connection &connection,NativeLogicalPlan &plan,bool left_outer,uint32_t existence,uint32_t outer,bool retain_lineage) {
     auto result=serialize_native_fragment(connection,plan);
-    require(!result.composition && !result.window && (!result.state_codec || left_outer) && !result.any_join && !result.set_operations &&
-        !result.values && result.subqueries==(existence==3) && !result.generators && !result.topn && !result.range &&
-        !result.window_frames && !result.window_values && !result.window_ranges,"ordered Join requires ordinary graph");
+    require(!result.composition && !result.window &&
+        (!result.state_codec || left_outer || (!existence && ordered_join_wide_payload_graph(*plan.root))) &&
+        !result.any_join && !result.set_operations && !result.values && result.subqueries == (existence == 3) &&
+        !result.generators && !result.topn && !result.range && !result.window_frames && !result.window_values &&
+        !result.window_ranges, "ordered Join requires ordinary graph with qualified payload");
     result.partitioning=ordered_join_contract(*plan.root,left_outer,existence,outer);
     if (retain_lineage) {
         require(!existence && outer != 2, "ordered output lineage requires Inner, LeftOuter or RightOuter");
@@ -650,10 +696,10 @@ NativeFragment serialize_native_full_outer_stage_fragment(d::Connection &connect
 
 NativeFragment serialize_native_replicate_rows_fragment(d::Connection &connection, NativeLogicalPlan &plan) {
     auto result = serialize_fragment(connection, plan, {});
-    require(result.generators && !result.state_codec && !result.composition && !result.window &&
+    require(result.generators && !result.composition && !result.window &&
         !result.values && !result.subqueries && !result.any_join && !result.set_operations &&
         !result.join_keys && !result.range && !result.topn, "ReplicateRows mixed capabilities");
-    result.partitioning = replicate_rows_contract(*plan.root);
+    result.partitioning = replicate_rows_contract(*plan.root, result.state_codec);
     result.replicate_rows = true;
     return result;
 }

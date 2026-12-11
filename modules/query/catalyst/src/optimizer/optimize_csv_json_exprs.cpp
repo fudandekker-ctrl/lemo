@@ -82,8 +82,9 @@ Expression::Ptr OptimizeCsvJsonExprs::json_optimization(const Expression::Ptr &e
             parser = current;
         }
         // Binding, including field annotations, is redone for the pruned schema.
+        const auto annotations = create->type_annotations();
         const auto pruned = bind(NodeFactory<JsonToStructs>::make(access,
-            AnnotatedType(create->data_type(), create->type_annotations()), parser->options(), parser->child(),
+            AnnotatedType(create->data_type(), annotations), parser->options(), parser->child(),
             parser->time_zone_id(), parser->variant_allow_duplicate_keys()));
         Expression::Children null_fields;
         const auto names = create->name_exprs();
@@ -93,11 +94,19 @@ Expression::Ptr OptimizeCsvJsonExprs::json_optimization(const Expression::Ptr &e
         }
         const auto provider = backend();
         const auto request = NodeFactory<CreateNamedStruct>::make(access, std::move(null_fields));
-        const auto null_struct = provider->bind_struct(request);
+        auto null_struct = provider->bind_struct(request);
         if (!null_struct || !null_struct->binding_matches_input() || null_struct->children().size() != request->children().size() ||
-            !null_struct->data_type().EqualsIncludingCollation(create->data_type()) ||
-            !same_type_annotations(null_struct->type_annotations(), create->type_annotations()))
+            !null_struct->data_type().EqualsIncludingCollation(create->data_type()))
             throw std::logic_error("native NULL struct binder changed the requested schema");
+        if (!annotations) {
+            // The typed NULL literals have no inherited fields and would
+            // otherwise infer known-empty metadata for an unknown schema.
+            auto binding = *null_struct->native_binding();
+            binding.result_annotations.emplace(annotations);
+            null_struct = null_struct->with_native_binding(std::move(binding));
+        }
+        if (!same_type_annotations(null_struct->type_annotations(), annotations))
+            throw std::logic_error("native NULL struct binder changed the requested metadata");
         for (size_t i = 0; i < request->children().size(); ++i)
             if (request->children()[i] != null_struct->children()[i]) throw std::logic_error("native NULL struct binder changed a child");
         // Native JSON "null" may produce a NULL struct even for a non-NULL

@@ -248,8 +248,10 @@ void definition_boundaries(Fixture &f){
     });
     auto oracle=consumer.connection.Query("SELECT memory.main.upper('AbC')");oracle->Complete();if(oracle->HasError())oracle->ThrowError();check(oracle->Collection().GetValue(0,0)==d::Value("abc"),"registered same-name case function really uses another native kernel");
     check(execute_branch(consumer,project(frozen,leaf),leaf,Rows{{d::Value("AbC")}})==std::vector<std::string>{"ABC"},"intrinsic scalar binder uses system catalog despite user same-name function");
-    auto setting=consumer.connection.Query("SET dialect_compatibility_mode='spark'");check(!setting->HasError(),"consumer dialect fixture setup");
-    rejects([&]{lemo::restore_native_case_conversion(consumer.connection,static_cast<const c::CaseConversionExpression &>(*frozen));},"binding environment changed");
+    d::DuckDB other_database(nullptr);
+    d::Connection other_dialect(other_database);
+    auto setting=other_dialect.Query("SET dialect_compatibility_mode='spark'");check(!setting->HasError(),"consumer dialect fixture setup");
+    rejects([&]{lemo::restore_native_case_conversion(other_dialect,static_cast<const c::CaseConversionExpression &>(*frozen));},"binding environment changed");
 }
 void native_literals(Fixture &f){
     auto a=attr("text",true,d::LogicalType::VARCHAR);auto leaf=planning_node<c::LocalRelation>(Attrs{a});Rows rows{{d::Value("ignored")},{d::Value(d::LogicalType::VARCHAR)}};

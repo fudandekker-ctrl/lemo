@@ -15,20 +15,23 @@ void validate_adaptive_shuffle_read_policy(const ExecutionPlan &plan,
         "original execution definition differs from compile permissions");
     std::set<uint32_t> found;
     for (const auto &stage : plan.stages) {
-        const auto permitted = policy.groups.find(stage.id);
-        if (permitted == policy.groups.end()) {
+        const auto generic = policy.groups.find(stage.id);
+        const auto source = policy.source_groups.find(stage.id);
+        const auto *permitted = generic != policy.groups.end() ? &generic->second :
+            source != policy.source_groups.end() ? &source->second : nullptr;
+        if (!permitted) {
             require(stage.shuffle_reads.empty(), "Stage has an undeclared adaptive read domain");
             continue;
         }
-        require(!permitted->second.empty() && found.insert(stage.id).second &&
-            permitted->second == stage.shuffle_reads,
+        if (source != policy.source_groups.end())
+            require(generic == policy.groups.end() && stage.id != plan.result_stage &&
+                stage.exchanges.size() == 1 && stage.exchanges.front().kind == ExchangeKind::Hash,
+                "invalid source-only intermediate read domain");
+        require(!permitted->empty() && found.insert(stage.id).second && *permitted == stage.shuffle_reads,
             "Stage read domain differs from compile permissions");
-        // The matching mandatory definition proof has already checked these
-        // exact groups against their computation and complete input domains.
-        for (const auto &read : permitted->second) {
-            // First consumer is an ordinary one-input final aggregate. The
-            // compiler additionally proves its actual Exchange origin; this
-            // generic owner verifies only the resulting frozen read contract.
+        // Original-definition validation already checked the computation and
+        // complete inputs. Here verify the frozen read contract's coordinates.
+        for (const auto &read : *permitted) {
             require(read.id > 0 && read.revision == 0 && read.inputs.size() == 1 &&
                 read.buckets > 1 && read.tasks.size() == read.buckets &&
                 read.boundaries.size() == read.tasks.size() + 1,
@@ -37,6 +40,6 @@ void validate_adaptive_shuffle_read_policy(const ExecutionPlan &plan,
                 require(read.boundaries[i] == i, "original adaptive read domain is already coalesced");
         }
     }
-    require(found.size() == policy.groups.size(), "compile permissions name an unknown Stage");
+    require(found.size() == policy.groups.size() + policy.source_groups.size(), "compile permissions name an unknown Stage");
 }
 } // namespace lemo

@@ -140,7 +140,7 @@ void structure() {
     settings.services=disabled; settings.rule_executor.testing=true;
     check(as<Generate>(make<Host>(settings)->execute(f.generate(0,false,{},make<LocalRelation>(LogicalPlan::Attributes{f.input}))))->child()->exists([](const LP &p) { return dynamic_cast<const Filter *>(&*p); }),
         "constraint propagation off does not disable source Generate inference; original Once exemption retained");
-    rejects([&] { make<Unassembled>()->execute(f.generate()); },"unavailable");
+    rejects([&] { make<Unassembled>()->execute(f.generate()); },"default batches require query-owned OptimizerServices");
 }
 d::unique_ptr<d::Expression> rebase(d::unique_ptr<d::Expression> expression,const d::vector<d::ColumnBinding> &bindings) {
     d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(expression,[&](auto &ref,auto &node) {

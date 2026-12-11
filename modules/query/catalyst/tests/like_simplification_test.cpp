@@ -162,11 +162,6 @@ template<class F> void rejected(F action) {
     catch (const std::exception &) { return; }
     throw std::runtime_error("required path or collaborator rejection missing");
 }
-template<class F> void guard_rejected(F action) {
-    try { action(); }
-    catch (const c::UnsupportedLikeSimplificationPath &) { return; }
-    throw std::runtime_error("approved qualification must explicitly refuse the path");
-}
 class SourceOnce final:public c::RuleExecutor<c::LogicalPlan>{
  struct GCArgs{std::tuple<c::LikeSimplificationBindingsStored>fields;};friend struct c::NodeFactory<SourceOnce>;
  static GCArgs prepare(e::PlanningOwnerAccess &access,c::LikeSimplificationBindings bindings){return {{c::FieldCodec<c::LikeSimplificationBindings>::store(access,std::move(bindings))}};}
@@ -368,18 +363,21 @@ void approved_qualification_and_no_match(Fixture &f) {
     LP leaf=make<c::LocalRelation>(Attrs{input});
     auto rule=make<c::LikeSimplification>(bindings(f));
     auto supplementary=project(native_like(f,input,text("😀%x")),leaf);
-    guard_rejected([&]{rule->apply(supplementary);});
+    check(rule->apply(supplementary)->fast_equals(*supplementary), "supplementary prefix retains its original LIKE");
     auto supplementary_suffix=project(native_like(f,input,text("x%😀")),leaf);
-    guard_rejected([&]{rule->apply(supplementary_suffix);});
+    check(rule->apply(supplementary_suffix)->fast_equals(*supplementary_suffix), "supplementary suffix retains its original LIKE");
     auto integer=f.compiler.bind_cast(make<c::Cast>(text("like_invalid_integer"),d::LogicalType::BIGINT));
     auto throwing=f.compiler.bind_cast(make<c::Cast>(integer,d::LogicalType::VARCHAR));
     check(throwing->deterministic() && throwing->throwable() && c::CollapseProject::is_cheap(throwing),"foldable native Cast can still throw despite source cheap status");
     for(const auto &child:std::vector<Expr>{throwing,make<InputFacts>(false,false)}) {
-        guard_rejected([&]{rule->apply(project(native_like(f,child,literal(d::Value(d::LogicalType::VARCHAR))),leaf));});
-        guard_rejected([&]{rule->apply(project(native_like(f,child,text("a%b")),leaf));});
+        for (const auto &pattern : std::vector<Expr>{literal(d::Value(d::LogicalType::VARCHAR)), text("a%b")}) {
+            auto original = project(native_like(f, child, pattern), leaf);
+            check(rule->apply(original)->fast_equals(*original), "unsafe input retains its original LIKE");
+        }
     }
     for(int kind=0;kind!=4;++kind) {
-        guard_rejected([&]{rule->apply(project(native_multi(f,kind,throwing,{"abc%"}),leaf));});
+        auto throwing_match = project(native_multi(f, kind, throwing, {"abc%"}), leaf);
+        check(rule->apply(throwing_match)->fast_equals(*throwing_match), "throwing input retains its original multi-LIKE");
         auto expensive=make<InputFacts>(false,true);
         check(!c::CollapseProject::is_cheap(expensive),"noncheap source input fixture");
         auto original=project(native_multi(f,kind,expensive,{"abc%"}),leaf);
@@ -480,7 +478,10 @@ void traversal_identity_and_exclusion(Fixture &f) {
     });
     bool default_rejected=false;
     try { (void)make<Unassembled>(settings)->execute(original); }
-    catch(const c::UnsupportedOptimizerPath &) { default_rejected=true; }
+    catch (const std::invalid_argument &error) {
+        default_rejected = std::string(error.what()) == "EliminateOuterJoin requires native constant evaluation";
+        if (!default_rejected) throw;
+    }
     check(default_rejected,"real Rule does not open the incomplete full default Optimizer chain");
 }
 } // namespace
