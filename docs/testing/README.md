@@ -452,7 +452,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | STRPOS 与 REPLACE 区分 Unicode 大小写 | [基础文本用例](../../scripts/pg_resident_values.py) | 在同一文本中区分 é 与 É，核对精确位置、找不到时的零、重复替换，以及只有不同大小写时原文保持原值 |
 | REPLACE 的空源串和重叠匹配 | [基础文本用例](../../scripts/pg_resident_values.py) | 空源串在空和非空搜索串下都返回空串；重叠匹配从左至右只替换非重叠部分，替换产生的文本不再参与匹配 |
 | LEFT 与 RIGHT 的长度边界 | [基础文本用例](../../scripts/pg_resident_values.py) | 两个方向均检查零长度与空源串返回空串，正长度超限返回完整文本，负长度的绝对值达到或超过字符数时返回空串 |
-| LEFT 与 RIGHT 的 INTEGER 长度上下界 | [公开类型专项](../../scripts/pg_native_query_types.py) | 普通与 pg_catalog 限定调用均核对单字符、零、最小和最大 INTEGER、NULL 长度；最小值返回空串，最大值保留完整 UTF-8 文本，所有结果核对 TEXT OID |
+| LEFT 与 RIGHT 的 INTEGER 长度上下界 | [公开类型专项](../../scripts/pg_native_query_types.py) | 普通与 pg_catalog 限定调用均核对单字符、负长度、零、最小和最大 INTEGER、NULL 长度；负长度分别核对去掉一端的一个字符和长度耗尽，最小值返回空串，最大值保留完整 UTF-8 文本，所有结果核对 TEXT OID |
 | LPAD 与 RPAD 的空源串和等长输入 | [基础文本用例](../../scripts/pg_resident_values.py) | 两个方向均检查空源串用默认空格或多字节填充串生成目标长度，默认及显式填充在等长时保留源串，缩短含四字节字符的文本时保留完整的前两个字符，零和负长度返回空串 |
 | LPAD 与 RPAD 的限定名和返回类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | 两个方向分别核对普通调用和 pg_catalog 限定调用的默认空格、四字节与重音字符循环填充、默认截短与 NULL 填充，逐项检查 TEXT OID |
 | 本地 SELECT 的 LPAD 与 RPAD 空填充串 | [公开类型专项](../../scripts/pg_native_query_types.py) | 填充串显式为空时，扩长和等长返回原串，截短保留指定字符，零长度和空源串返回空串；两种函数逐条核对 TEXT OID |

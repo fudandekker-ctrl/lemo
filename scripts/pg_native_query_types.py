@@ -1127,9 +1127,13 @@ def run_types(*, client, db, file, literal, query):
           )),
         *((f"SELECT {qualifier}{function}(label || '😀', {length}) FROM business.items WHERE id=1", expected, 25)
           for qualifier in ("", "pg_catalog.")
-          for function, one_character in (("LEFT", "你"), ("RIGHT", "😀"))
+          for function, one_character, trim_one in (
+              ("LEFT", "你", "你好"), ("RIGHT", "😀", "好😀"),
+          )
           for length, expected in (
               ("1", one_character),
+              ("-1", trim_one),
+              ("-3", ""),
               ("0", ""),
               ("(-2147483648)::INTEGER", ""),
               ("2147483647::INTEGER", "你好😀"),
