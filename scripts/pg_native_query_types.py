@@ -648,6 +648,17 @@ def run_types(*, client, db, file, literal, query):
     assert query(f"{order_source} 1") == [["1", "20"], ["2", "10"]]
     assert query(f"{order_source} 2") == [["2", "10"], ["1", "20"]]
 
+    sort_source = "FROM (VALUES (1), (3), (2)) v(x)"
+    sql = f"SELECT x AS k, x AS k {sort_source} ORDER BY k DESC"
+    assert query(sql) == [["3", "3"], ["2", "2"], ["1", "1"]], sql
+    distinct_outputs = f"SELECT x AS k, -x AS k {sort_source}"
+    sql = f"{distinct_outputs} ORDER BY k"
+    tags = []
+    rows, errors, description, _ = client.query(sql, command_tags=tags)
+    assert [error["C"] for error in errors] == ["42702"], (sql, errors)
+    assert rows == [] and description is None and tags == [], (sql, rows, description, tags)
+    assert query(f"{distinct_outputs} ORDER BY 2") == [["3", "-3"], ["2", "-2"], ["1", "-1"]]
+
     for left, right in (("1", "TRUE"), ("TRUE", "1")):
         for join, qualification in (("JOIN", " USING (k)"), ("NATURAL JOIN", "")):
             sql = f"SELECT k FROM (VALUES ({left})) AS a(k) {join} (VALUES ({right})) AS b(k){qualification}"
