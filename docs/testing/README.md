@@ -655,6 +655,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | DATE 的单字段 identity 规格 | [`exercise_date`](../../scripts/metadata_partition_sql_cases.py) | 单列选项和显式 identity 规格分别建表，均核对纪元前后、重复日期及 NULL 的 SQL 行袋和文件分区值 |
 | BOOLEAN 与 NUMERIC 的单字段 identity 规格 | [`exercise_boolean_decimal`](../../scripts/metadata_partition_sql_cases.py) | 布尔键和精度 9、18、38 的定点键分别使用两种建表声明，核对精确分区值、重复键、NULL 和完整 SQL 行袋 |
 | 时间戳、BYTEA 与浮点的单字段 identity 规格 | [`exercise_temporal_binary_float`](../../scripts/metadata_partition_sql_cases.py) | TIMESTAMP、TIMESTAMPTZ、BYTEA、REAL、DOUBLE PRECISION 各使用两种建表声明，分别核对微秒与时区、空字节串、正负零、NaN、无穷大及 NULL 的分区与查询结果 |
+| TIME、UUID 与 SMALLINT 的单字段 identity 规格 | [`exercise_time_uuid_smallint`](../../scripts/metadata_partition_sql_cases.py) | 两种建表声明均核对微秒时间、UUID、SMALLINT 边界和 NULL 对应的文件分区值及查询结果，并确认 SMALLINT 映射为 INTEGER |
 | 单列分区建表的非法选项 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 未知分区列、列名大小写不匹配、缺少分区列的 day、显式 identity 与 month、重复列或 day 选项、单列选项与分区规格混用均返回 0A000，PG 与 Iceberg 均无建表记录 |
 | 复合分区规格的语法边界 | [分区 SQL 专项](../../scripts/metadata_partition_sql_cases.py) | 空规格、重复或未知列、尾逗号、不支持的变换、缺右括号、空参数、多个参数及缺分隔逗号均返回 0A000，无结果行或列描述，PG 目录中无该表 |
 | 复合分区规格中的列名与空白 | [分区 SQL 专项](../../scripts/metadata_partition_sql_cases.py) | 核对不带引号的大写列名、带引号的精确列名及列名和逗号周围空白；Iceberg 规格和文件分区值保持预期，带引号的大小写不匹配返回 0A000 |

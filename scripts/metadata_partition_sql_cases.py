@@ -254,40 +254,47 @@ def uuid_text(value):
 
 
 def exercise_time_uuid_smallint(query, location, client):
-    query("CREATE TABLE dates.times (part_key TIME, v BIGINT) WITH (lemo_partition_by = 'part_key')")
-    query("INSERT INTO dates.times SELECT TIME '00:00:00', user_id FROM business.input WHERE user_id = 1")
-    query("INSERT INTO dates.times SELECT CASE WHEN user_id = 1 THEN TIME '00:00:00' "
-          "WHEN user_id = 2 THEN TIME '00:00:00.000001' END, user_id FROM business.input")
-    query("INSERT INTO dates.times SELECT TIME '23:59:59.999999', user_id FROM business.input WHERE user_id = 1")
-    epoch = datetime(1970, 1, 1)
-    observed = check_identity_files(location, 'times', 'part_key', 'time',
-                                    lambda us: (epoch + timedelta(microseconds=us)).time())
-    assert observed == Counter({0: 2, 1: 1, 86399999999: 1, None: 1}), observed
-    assert query("SELECT v FROM dates.times WHERE part_key = TIME '00:00:00.000001'") == [['2']]
-    assert query("SELECT part_key FROM dates.times WHERE part_key > TIME '23:59:59'") == [['23:59:59.999999']]
+    for suffix, options in (
+        ('', "lemo_partition_by = 'part_key'"),
+        ('_spec', "lemo_partition_spec = 'identity(part_key)'"),
+    ):
+        times_table = 'times' + suffix
+        uuids_table = 'uuids' + suffix
+        shortints_table = 'shortints' + suffix
+        query(f"CREATE TABLE dates.{times_table} (part_key TIME, v BIGINT) WITH ({options})")
+        query(f"INSERT INTO dates.{times_table} SELECT TIME '00:00:00', user_id FROM business.input WHERE user_id = 1")
+        query(f"INSERT INTO dates.{times_table} SELECT CASE WHEN user_id = 1 THEN TIME '00:00:00' "
+              "WHEN user_id = 2 THEN TIME '00:00:00.000001' END, user_id FROM business.input")
+        query(f"INSERT INTO dates.{times_table} SELECT TIME '23:59:59.999999', user_id FROM business.input WHERE user_id = 1")
+        epoch = datetime(1970, 1, 1)
+        observed = check_identity_files(location, times_table, 'part_key', 'time',
+                                        lambda us: (epoch + timedelta(microseconds=us)).time())
+        assert observed == Counter({0: 2, 1: 1, 86399999999: 1, None: 1}), observed
+        assert query(f"SELECT v FROM dates.{times_table} WHERE part_key = TIME '00:00:00.000001'") == [['2']]
+        assert query(f"SELECT part_key FROM dates.{times_table} WHERE part_key > TIME '23:59:59'") == [['23:59:59.999999']]
 
-    first, second, last, low_sign = UUID_KEYS
-    query("CREATE TABLE dates.uuids (part_key UUID, v BIGINT) WITH (lemo_partition_by = 'part_key')")
-    query(f"INSERT INTO dates.uuids SELECT '{first}'::uuid, user_id FROM business.input WHERE user_id = 1")
-    query(f"INSERT INTO dates.uuids SELECT CASE WHEN user_id = 1 THEN '{first}'::uuid "
-          f"WHEN user_id = 2 THEN '{second}'::uuid END, user_id FROM business.input")
-    query(f"INSERT INTO dates.uuids SELECT '{last.upper()}'::uuid, user_id FROM business.input WHERE user_id = 1")
-    query(f"INSERT INTO dates.uuids SELECT '{low_sign}'::uuid, user_id FROM business.input WHERE user_id = 1")
-    observed = check_identity_files(location, 'uuids', 'part_key', 'uuid',
-                                    lambda value: UUID(uuid_text(value)), uuid_text)
-    assert observed == Counter({first: 2, second: 1, last: 1, low_sign: 1, None: 1}), observed
-    assert query(f"SELECT v FROM dates.uuids WHERE part_key = '{second}'::uuid") == [['2']]
-    assert query(f"SELECT part_key FROM dates.uuids WHERE part_key = '{last}'::uuid") == [[last]]
+        first, second, last, low_sign = UUID_KEYS
+        query(f"CREATE TABLE dates.{uuids_table} (part_key UUID, v BIGINT) WITH ({options})")
+        query(f"INSERT INTO dates.{uuids_table} SELECT '{first}'::uuid, user_id FROM business.input WHERE user_id = 1")
+        query(f"INSERT INTO dates.{uuids_table} SELECT CASE WHEN user_id = 1 THEN '{first}'::uuid "
+              f"WHEN user_id = 2 THEN '{second}'::uuid END, user_id FROM business.input")
+        query(f"INSERT INTO dates.{uuids_table} SELECT '{last.upper()}'::uuid, user_id FROM business.input WHERE user_id = 1")
+        query(f"INSERT INTO dates.{uuids_table} SELECT '{low_sign}'::uuid, user_id FROM business.input WHERE user_id = 1")
+        observed = check_identity_files(location, uuids_table, 'part_key', 'uuid',
+                                        lambda value: UUID(uuid_text(value)), uuid_text)
+        assert observed == Counter({first: 2, second: 1, last: 1, low_sign: 1, None: 1}), observed
+        assert query(f"SELECT v FROM dates.{uuids_table} WHERE part_key = '{second}'::uuid") == [['2']]
+        assert query(f"SELECT part_key FROM dates.{uuids_table} WHERE part_key = '{last}'::uuid") == [[last]]
 
-    query("CREATE TABLE dates.shortints (part_key SMALLINT, v BIGINT) WITH (lemo_partition_by = 'part_key')")
-    assert query("SELECT format_type(atttypid,atttypmod) FROM pg_attribute "
-                 "WHERE attrelid='dates.shortints'::regclass AND attname='part_key'") == [['integer']]
-    query("INSERT INTO dates.shortints SELECT '-32768'::smallint::integer, user_id FROM business.input WHERE user_id = 1")
-    query("INSERT INTO dates.shortints SELECT (CASE WHEN user_id = 1 THEN '-32768'::smallint "
-          "WHEN user_id = 2 THEN '32767'::smallint END)::integer, user_id FROM business.input")
-    observed = check_identity_files(location, 'shortints', 'part_key', 'int', int)
-    assert observed == Counter({-32768: 2, 32767: 1, None: 1}), observed
-    assert query('SELECT v FROM dates.shortints WHERE part_key = 32767') == [['2']]
+        query(f"CREATE TABLE dates.{shortints_table} (part_key SMALLINT, v BIGINT) WITH ({options})")
+        assert query("SELECT format_type(atttypid,atttypmod) FROM pg_attribute "
+                     f"WHERE attrelid='dates.{shortints_table}'::regclass AND attname='part_key'") == [['integer']]
+        query(f"INSERT INTO dates.{shortints_table} SELECT '-32768'::smallint::integer, user_id FROM business.input WHERE user_id = 1")
+        query(f"INSERT INTO dates.{shortints_table} SELECT (CASE WHEN user_id = 1 THEN '-32768'::smallint "
+              "WHEN user_id = 2 THEN '32767'::smallint END)::integer, user_id FROM business.input")
+        observed = check_identity_files(location, shortints_table, 'part_key', 'int', int)
+        assert observed == Counter({-32768: 2, 32767: 1, None: 1}), observed
+        assert query(f'SELECT v FROM dates.{shortints_table} WHERE part_key = 32767') == [['2']]
 
     # The same schema mappings also work for ordinary, unpartitioned columns.
     query("CREATE TABLE dates.scalars (clock TIME, identifier UUID, value SMALLINT)")
