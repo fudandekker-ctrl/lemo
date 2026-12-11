@@ -100,7 +100,6 @@ def check_basic_set_result_types(client):
         ("SMALLINT", "INTEGER", "user_id=2", ["1", "2"], 23),
         ("INTEGER", "BIGINT", "user_id=2", ["1", "2"], 20),
         ("REAL", "DOUBLE PRECISION", "user_id=2", ["1", "2"], 701),
-        ("SMALLINT", "BIGINT", "user_id<0", ["1"], 20),
         ("INTEGER", "BIGINT", "user_id=0", ["1", None], 20),
     )
     cases = [("UNION ALL", *case) for case in union_all_cases]
@@ -124,9 +123,29 @@ def check_basic_set_result_types(client):
             ("EXCEPT ALL", []),
         )
     )
-    for operation, left_type, right_type, right_predicate, expected, oid in cases:
+    cases_with_predicates = [("user_id=1", *case) for case in cases]
+    for operation, left_empty, right_empty in (
+        ("UNION", ["1"], ["1"]),
+        ("UNION DISTINCT", ["1"], ["1"]),
+        ("UNION ALL", ["1"], ["1"]),
+        ("INTERSECT", [], []),
+        ("INTERSECT DISTINCT", [], []),
+        ("INTERSECT ALL", [], []),
+        ("EXCEPT", [], ["1"]),
+        ("EXCEPT DISTINCT", [], ["1"]),
+        ("EXCEPT ALL", [], ["1"]),
+    ):
+        cases_with_predicates.extend(
+            (left_predicate, operation, "SMALLINT", "BIGINT", right_predicate, expected, 20)
+            for left_predicate, right_predicate, expected in (
+                ("user_id<0", "user_id=1", left_empty),
+                ("user_id=1", "user_id<0", right_empty),
+                ("user_id<0", "user_id<0", []),
+            )
+        )
+    for left_predicate, operation, left_type, right_type, right_predicate, expected, oid in cases_with_predicates:
         sql = (
-            f"SELECT CAST(amount AS {left_type}) AS result FROM business.orders WHERE user_id=1 "
+            f"SELECT CAST(amount AS {left_type}) AS result FROM business.orders WHERE {left_predicate} "
             f"{operation} SELECT CAST(amount AS {right_type}) AS other FROM business.orders "
             f"WHERE {right_predicate} ORDER BY result NULLS LAST"
         )
