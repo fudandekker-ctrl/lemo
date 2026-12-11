@@ -1078,6 +1078,20 @@ def check_basic_aggregate_modifiers(query):
         assert actual == [[expected]], (sql, actual, expected)
 
 
+    duplicate_flags = (
+        " FROM (VALUES (2,FALSE),(2,TRUE),(2,TRUE),(6,NULL::BOOLEAN),"
+        "(6,TRUE),(10,FALSE),(NULL,TRUE)) AS v(x,keep)"
+    )
+    for predicate, expected_values in (
+        ("keep", ("2", "8", "4", "2", "6")),
+        ("NOT keep", ("2", "12", "6", "2", "10")),
+    ):
+        for function, expected in zip(("COUNT", "SUM", "AVG", "MIN", "MAX"), expected_values):
+            sql = f"SELECT {function}(DISTINCT x) FILTER (WHERE {predicate}){duplicate_flags}"
+            rows = query(sql)
+            assert len(rows) == 1 and len(rows[0]) == 1 and rows[0][0] is not None, (sql, rows)
+            assert Decimal(rows[0][0]) == Decimal(expected), (sql, rows, expected)
+
     grouped = (
         " FROM (VALUES (1,2,TRUE),(1,7,FALSE),(2,11,FALSE),"
         "(2,13,NULL::BOOLEAN),(3,NULL::INTEGER,TRUE)) AS v(k,x,keep) GROUP BY k ORDER BY k"
