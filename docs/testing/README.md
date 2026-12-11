@@ -661,6 +661,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 复合分区规格的语法边界 | [分区 SQL 专项](../../scripts/metadata_partition_sql_cases.py) | 空规格、重复或未知列、尾逗号、不支持的变换、缺右括号、空参数、多个参数及缺分隔逗号均返回 0A000，无结果行或列描述，PG 目录中无该表 |
 | 复合分区规格中的列名与空白 | [分区 SQL 专项](../../scripts/metadata_partition_sql_cases.py) | 核对不带引号的大写列名、带引号的精确列名及列名和逗号周围空白；Iceberg 规格和文件分区值保持预期，带引号的大小写不匹配返回 0A000 |
 | TIMESTAMP 与 TIMESTAMPTZ 的 day 分区 | [`exercise_day`](../../scripts/metadata_partition_sql_cases.py) | 两种时间戳类型分别使用单列选项和仅含 day 字段的 lemo_partition_spec；检查变换与源字段 ID，按纪元前后及 NULL 核对文件分区键和行数 |
+| day 分区的精确时间与范围过滤 | [`exercise_day`](../../scripts/metadata_partition_sql_cases.py) | 两种时间戳类型和两种分区声明分别核对同日不同时间的等值匹配、纪元午夜两侧的范围及 NULL 谓词，断言完整结果和重复次数 |
 | 空分区表的查询与文件清单 | [分区 SQL 专项](../../scripts/metadata_partition_sql_cases.py) | DATE identity 与两种时间戳 day 在两种建表声明下均检查初始 COUNT 为零、NULL 谓词返回零行、Iceberg 无数据文件，随后继续核对写入结果 |
 | DATE identity 分区表的空追加 | [`exercise_date`](../../scripts/metadata_partition_sql_cases.py) | 两种建表声明各在空表及已有数据时追加零行，检查 Iceberg 元数据位置、行数及原分区文件内容保持原值 |
 | DATE identity 分区的等值、范围与 NULL 过滤 | [`exercise_date`](../../scripts/metadata_partition_sql_cases.py) | 两种分区声明分别核对存在及缺失日期的等值过滤、纪元边界两侧的范围过滤及 IS NULL、IS NOT NULL，保留重复行计数 |

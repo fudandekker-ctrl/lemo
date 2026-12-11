@@ -114,6 +114,16 @@ def exercise_day(query, location):
                 assert {None if value is None else (value.date() - date(1970, 1, 1)).days
                         for value in timestamps} == {file.partition[0]}
             assert observed == Counter({-1: 2, 0: 1, None: 1}), observed
+            for predicate, expected in (
+                (f"part_key = {sql_type} '{before}'", [("1",)]),
+                (f"part_key = {sql_type} '{previous}'", [("2",)]),
+                (f"part_key < {sql_type} '{midnight}'", [("1",), ("2",)]),
+                (f"part_key >= {sql_type} '{midnight}'", [("1",)]),
+                ("part_key IS NULL", [(None,)]),
+                ("part_key IS NOT NULL", [("1",), ("1",), ("2",)]),
+            ):
+                sql = f"SELECT v FROM dates.{table} WHERE {predicate}"
+                assert Counter(map(tuple, query(sql))) == Counter(expected), sql
 
 
 def exercise_interleaved_append(query, location):
