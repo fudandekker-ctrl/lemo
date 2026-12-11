@@ -848,6 +848,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 多行 VALUES 的公共列类型 | [`native-values`](../../scripts/test_pg_resident.py) | 逐项检查整数扩宽、整数与定点数、REAL 与 DOUBLE，以及布尔和文本的 NULL 行、实际结果与 PG OID |
 | VALUES 首行未声明类型的 NULL | [`native-values`](../../scripts/test_pg_resident.py) | 后续行确定整数扩宽、定点数、REAL / DOUBLE、BOOLEAN、TEXT、DATE、TIME、TIMESTAMP、TIMESTAMPTZ、UUID、BYTEA 的结果类型；全列未声明类型时，顶层和派生表均返回 TEXT OID |
 | 14 种显式类型的全 NULL VALUES | [`native-values`](../../scripts/test_pg_resident.py) | 每种类型独立返回两行 NULL，核对 PostgreSQL 返回 OID，对应派生表返回零行时也核对列名、OID 和 SELECT 0 |
+| VALUES CTE 的全 NULL 列类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | 同一 CTE 中未定型的全 NULL 列解析为 TEXT，显式 BIGINT 的全 NULL 列保留 BIGINT；两行和零行结果均核对列名、OID 及 SELECT 完成标签 |
 | 顶层 VALUES 的默认列名与分页 | [原生 VALUES 专项](../../scripts/test_pg_resident.py) | 按 column1 排序后分页，分别核对一行和零行结果，检查 column1、column2 的名称、顺序及 INTEGER 和 TEXT OID |
 | 顶层 VALUES 按列名与序号排序 | [原生 VALUES 专项](../../scripts/test_pg_resident.py) | 对第二列分别使用 column2 和序号 2，检查升序 NULLS LAST 与降序 NULLS FIRST 下的完整行顺序 |
 | 顶层 VALUES 的无效排序引用 | [原生 VALUES 专项](../../scripts/test_pg_resident.py) | 两列结果使用序号 0 或 3 返回 42P10，使用不存在的 column3 返回 42703，均无数据行或列描述；随后同一连接可执行合法 VALUES |

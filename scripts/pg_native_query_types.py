@@ -793,6 +793,21 @@ def run_types(*, client, db, file, literal, query):
     assert rows == [] and description is None and tags == [], (sql, rows, description, tags)
     assert query("WITH v AS (VALUES (1,2),(3,4)) SELECT * FROM v ORDER BY 1") == [["1", "2"], ["3", "4"]]
 
+    all_null_cte = "WITH v(a,b) AS (VALUES (NULL,NULL::BIGINT),(NULL,NULL)) SELECT * FROM v"
+    for suffix, expected in (("", [[None, None], [None, None]]), (" WHERE FALSE", [])):
+        sql = all_null_cte + suffix
+        tags = []
+        rows, errors, description, _ = client.query(sql, command_tags=tags)
+        assert not errors and rows == expected and description, (sql, rows, errors)
+        assert tags == [f"SELECT {len(expected)}"], (sql, tags)
+        assert struct.unpack_from("!H", description)[0] == 2, (sql, description)
+        offset = 2
+        for name, oid in ((b"a", 25), (b"b", 20)):
+            end = description.index(b"\0", offset)
+            assert description[offset:end] == name, (sql, description)
+            assert struct.unpack_from("!I", description, end + 7)[0] == oid, (sql, description)
+            offset = end + 19
+
     for left, right in (("1", "TRUE"), ("TRUE", "1")):
         for join, qualification in (("JOIN", " USING (k)"), ("NATURAL JOIN", "")):
             sql = f"SELECT k FROM (VALUES ({left})) AS a(k) {join} (VALUES ({right})) AS b(k){qualification}"
