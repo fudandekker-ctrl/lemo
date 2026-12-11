@@ -1139,6 +1139,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | FETCH FORWARD 0、FETCH NEXT、FETCH ALL、CLOSE ALL | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 读取零行后仍从首行开始，读完剩余行后返回空结果，空输入游标也返回零行；批量关闭后，已读完、未开始读取及已读一行的三个游标均返回 34000 |
 | CLOSE ALL 的完成标签与空游标集合 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 有游标和无游标时分别执行 CLOSE ALL，均返回 CLOSE CURSOR ALL 且无结果行或列描述，每次执行后 pg_cursors 均为空 |
 | FETCH NEXT IN 与 FETCH FORWARD ALL IN | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 关闭并复用同名游标后，分别读取首行和剩余行，断言两次 FETCH 1，读尽后返回 FETCH 0 |
+| FETCH 有行与游标读尽时的列描述 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 从同一游标读取一行、再读剩余一行和读尽后再次 FETCH，分别核对 FETCH 1 或 FETCH 0，并确认三次均返回 user_id 的 BIGINT 列描述 |
 | pg_cursors 中的游标生命周期 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 声明后核对名称及 holdable、binary、scrollable 属性；读取耗尽后记录仍可见，CLOSE 后移除；尚未读完的普通游标在 CLOSE、COMMIT 或 ROLLBACK 后也从目录移除 |
 | pg_cursors 的语句与创建时间 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 声明后检查 statement 含游标查询文本、creation_time 有值；读取耗尽后两列保持声明时的值 |
 | 保存点回滚前后的游标可见性 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 回滚到保存点关闭之后声明并已读取的游标，保留之前声明的游标及读取位置；整个事务回滚后两者均从 pg_cursors 移除 |

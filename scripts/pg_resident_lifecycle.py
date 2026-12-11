@@ -1838,8 +1838,12 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         ('FETCH ALL FROM fetch_syntax_cursor', [], 'FETCH 0'),
     ):
         tags = []
-        rows, errors, _, _ = client.query(statement, command_tags=tags)
+        rows, errors, description, _ = client.query(statement, command_tags=tags)
         assert not errors and rows == expected and tags == [tag], (statement, rows, errors, tags)
+        assert description and struct.unpack_from("!H", description)[0] == 1, (statement, description)
+        end = description.index(b"\0", 2)
+        assert description[2:end] == b"user_id", (statement, description)
+        assert struct.unpack_from("!I", description, end + 7)[0] == 20, (statement, description)
     query('CLOSE fetch_syntax_cursor')
     query(
         'DECLARE bounded_fetch_cursor NO SCROLL CURSOR '
