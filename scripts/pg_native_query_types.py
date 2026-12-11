@@ -852,7 +852,7 @@ def run_types(*, client, db, file, literal, query):
         ("(VALUES (1,NULL::TEXT)) AS v(item_key)", (b"item_key", b"column2"), [["1", None]]),
     )
     for projection in ("*", "v.*", "TRUE AS flag, *, 9::BIGINT AS tail",
-                       "TRUE AS flag, v.*, 9::BIGINT AS tail"):
+                       "TRUE AS flag, v.*, 9::BIGINT AS tail", "*, *", "v.*, v.*"):
         for source, input_names, input_rows in sources:
             names = input_names
             oids = (23, 25)
@@ -861,6 +861,10 @@ def run_types(*, client, db, file, literal, query):
                 names = (b"flag", *names, b"tail")
                 oids = (16, *oids, 20)
                 expected = [["t", *row, "9"] for row in input_rows]
+            elif projection in ("*, *", "v.*, v.*"):
+                names = names * 2
+                oids = oids * 2
+                expected = [row * 2 for row in input_rows]
             sql = f"SELECT {projection} FROM {source}"
             rows, errors, description, _ = client.query(sql)
             assert not errors and rows == expected and description, (sql, rows, errors)
