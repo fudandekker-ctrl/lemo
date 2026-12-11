@@ -530,6 +530,12 @@ def run_types(*, client, db, file, literal, query):
             rows, errors, description, _ = client.query(sql, command_tags=tags)
             assert [error["C"] for error in errors] == ["42702"], (sql, errors)
             assert rows == [] and description is None and tags == [], (sql, rows, description, tags)
+        for left, right in (
+            ("(VALUES (1,10,20)) a(k,v,v)", "(VALUES (1,30)) b(k,w)"),
+            ("(VALUES (1,10)) a(k,w)", "(VALUES (1,20,30)) b(k,v,v)"),
+        ):
+            sql = f"SELECT * FROM {left} {join} {right}"
+            assert query(sql) == [["1", "10", "20", "30"]], sql
 
     for left, right in (("1", "TRUE"), ("TRUE", "1")):
         for join, qualification in (("JOIN", " USING (k)"), ("NATURAL JOIN", "")):
