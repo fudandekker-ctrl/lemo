@@ -234,6 +234,15 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
     metadata = StaticTable.from_metadata(old_head).metadata
     assert metadata.format_version == 2 and not metadata.partition_specs[0].fields
     assert query('SELECT COUNT(*) FROM created.lifecycle') == [['0']]
+    for sql, tag in (
+        ('UPDATE created.lifecycle SET amount=2.00 WHERE user_id=1', 'UPDATE 0'),
+        ('DELETE FROM created.lifecycle WHERE user_id=1', 'DELETE 0'),
+    ):
+        rows, errors, description, _ = client.query(sql)
+        assert not errors and rows == [] and description is None, (sql, rows, errors, description)
+        assert client.tags == [tag], (sql, client.tags)
+        assert table('lifecycle') == [(old_id, old_head)], sql
+        assert query('SELECT COUNT(*) FROM created.lifecycle') == [['0']], sql
     for columns, values, state in (
         ('user_id', 'user_id', '0A000'),
         ('amount,user_id', 'amount,user_id', '0A000'),
