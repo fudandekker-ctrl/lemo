@@ -518,6 +518,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | POWER 与 POW 的零底数及单位指数 | [基础数值用例](../../scripts/pg_resident_values.py) | NUMERIC 和 DOUBLE PRECISION 各自断言零的零次幂为 1、正整数和正分数次幂为 0，以及非空底数的一次幂保留原值；NULL 底数仍返回 NULL |
 | MOD 与 % 的负数运算 | [`check_basic_binary_numeric_types`](../../scripts/pg_resident_values.py) | 三种整数类型与 NUMERIC 逐项检查负被除数、负除数、两者皆负及 NULL 传播，余数符号跟随被除数 |
 | MOD 与 % 的整除及 NULL 除数 | [基础数值用例](../../scripts/pg_resident_values.py) | SMALLINT、INTEGER、BIGINT、NUMERIC 的两种写法分别断言可整除时余数为零、非空值对 NULL 取余时返回 NULL |
+| MOD 与 % 的返回类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | MOD、pg_catalog.MOD 和 % 分别核对负余数、NULL 除数以及 SMALLINT、INTEGER、BIGINT、NUMERIC 四种结果 OID |
 | MOD 与 % 的零被除数及较大除数 | [基础数值用例](../../scripts/pg_resident_values.py) | SMALLINT、INTEGER、BIGINT、NUMERIC 的两种写法均断言零对非零值取余为零，除数绝对值大于被除数时余数保留原被除数及符号 |
 | 双参数 LOG 的底数与真数 | [基础数值用例](../../scripts/pg_resident_values.py) | NUMERIC 签名逐项核对底数在 0 和 1 之间时的负结果、分数结果、真数为 1 时的零和两侧 NULL 传播 |
 | POWER / POW 的底数与指数边界 | [`check_basic_binary_numeric_types`](../../scripts/pg_resident_values.py) | NUMERIC 和 DOUBLE PRECISION 两种签名分别检查零、负数及小数指数，负底数的奇偶次幂和两侧 NULL 传播 |
