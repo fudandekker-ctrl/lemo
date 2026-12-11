@@ -139,6 +139,12 @@ def check_basic_window_values(query, failed):
         (f"NTH_VALUE(user_id,4) OVER ({frame})", [None, None, None]),
         (f"NTH_VALUE(user_id,NULL::INTEGER) OVER ({frame})", [None, None, None]),
         (f"FIRST_VALUE(amount) OVER ({frame})", [None, None, None]),
+        *(
+            (f"{function} OVER (ORDER BY amount NULLS {nulls} "
+             "ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)", [expected] * 3)
+            for nulls, values in (("FIRST", (None, "2", "1")), ("LAST", ("1", None, "2")))
+            for function, expected in zip(("FIRST_VALUE(amount)", "LAST_VALUE(amount)", "NTH_VALUE(amount,2)"), values)
+        ),
         ("LAST_VALUE(amount) OVER (ORDER BY user_id)", [None, "1", "2"]),
         (f"FIRST_VALUE(amount) OVER ({moving})", [None, None, "1"]),
         (f"LAST_VALUE(amount) OVER ({moving})", ["1", "2", "2"]),
