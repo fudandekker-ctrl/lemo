@@ -721,6 +721,16 @@ def run_types(*, client, db, file, literal, query):
         sql = f"{large_page_source} {suffix}"
         assert query(sql) == expected, (sql, expected)
 
+    page_column_source = "SELECT x FROM (VALUES (2), (1), (3)) v(x) ORDER BY x"
+    for clause in ("LIMIT (v.x)", "OFFSET (v.x) ROWS", "FETCH FIRST (v.x) ROWS ONLY",
+                   "FETCH NEXT (v.x) ROWS WITH TIES"):
+        sql = f"{page_column_source} {clause}"
+        tags = []
+        rows, errors, description, _ = client.query(sql, command_tags=tags)
+        assert [error["C"] for error in errors] == ["42P10"], (sql, errors)
+        assert rows == [] and description is None and tags == [], (sql, rows, description, tags)
+    assert query(f"{page_column_source} LIMIT 1") == [["1"]]
+
     for left, right in (("1", "TRUE"), ("TRUE", "1")):
         for join, qualification in (("JOIN", " USING (k)"), ("NATURAL JOIN", "")):
             sql = f"SELECT k FROM (VALUES ({left})) AS a(k) {join} (VALUES ({right})) AS b(k){qualification}"

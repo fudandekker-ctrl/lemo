@@ -844,6 +844,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | LIMIT、FETCH 与 OFFSET 的负数字面量 | [resident PG 值专项](../../scripts/pg_resident_values.py) | LIMIT 和 FETCH 返回 2201W，OFFSET 返回 2201X；均无行、列描述和完成标签，随后同连接可继续查询 |
 | LIMIT、OFFSET 和 FETCH 的行数类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | LIMIT、OFFSET、FETCH FIRST 和 FETCH NEXT 分别拒绝布尔表达式并返回 42804，无行、列描述或完成标签；BIGINT 参数返回预期行 |
 | 分页行数和偏移量的 BIGINT 上界 | [公开类型专项](../../scripts/pg_native_query_types.py) | LIMIT 和 FETCH 接受 BIGINT 最大值并返回全部可用行，等大的 OFFSET 返回零行；OFFSET 1 搭配最大行数时保留全部剩余行 |
+| 分页表达式不能引用当前查询的列 | [公开类型专项](../../scripts/pg_native_query_types.py) | LIMIT、OFFSET、FETCH FIRST ONLY 和 FETCH NEXT WITH TIES 分别引用当前查询的限定列名，均返回 42P10，且无行、列描述或完成标签 |
 | 多行 VALUES 的公共列类型 | [`native-values`](../../scripts/test_pg_resident.py) | 逐项检查整数扩宽、整数与定点数、REAL 与 DOUBLE，以及布尔和文本的 NULL 行、实际结果与 PG OID |
 | VALUES 首行未声明类型的 NULL | [`native-values`](../../scripts/test_pg_resident.py) | 后续行确定整数扩宽、定点数、REAL / DOUBLE、BOOLEAN、TEXT、DATE、TIME、TIMESTAMP、TIMESTAMPTZ、UUID、BYTEA 的结果类型；全列未声明类型时，顶层和派生表均返回 TEXT OID |
 | 14 种显式类型的全 NULL VALUES | [`native-values`](../../scripts/test_pg_resident.py) | 每种类型独立返回两行 NULL，核对 PostgreSQL 返回 OID，对应派生表返回零行时也核对列名、OID 和 SELECT 0 |
