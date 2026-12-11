@@ -731,6 +731,19 @@ def run_types(*, client, db, file, literal, query):
         assert rows == [] and description is None and tags == [], (sql, rows, description, tags)
     assert query(f"{page_column_source} LIMIT 1") == [["1"]]
 
+    for source, missing_aliases, visible, expected in (
+        ("(VALUES (1,2)) v(a,b)", ("missing",), "v", [["1", "2"]]),
+        ("((VALUES (1)) a(k) JOIN (VALUES (1)) b(k) USING (k)) j", ("a", "b"), "j", [["1"]]),
+    ):
+        for qualifier in missing_aliases:
+            sql = f"SELECT {qualifier}.* FROM {source}"
+            tags = []
+            rows, errors, description, _ = client.query(sql, command_tags=tags)
+            assert [error["C"] for error in errors] == ["42P01"], (sql, errors)
+            assert rows == [] and description is None and tags == [], (sql, rows, description, tags)
+        sql = f"SELECT {visible}.* FROM {source}"
+        assert query(sql) == expected, (sql, expected)
+
     for left, right in (("1", "TRUE"), ("TRUE", "1")):
         for join, qualification in (("JOIN", " USING (k)"), ("NATURAL JOIN", "")):
             sql = f"SELECT k FROM (VALUES ({left})) AS a(k) {join} (VALUES ({right})) AS b(k){qualification}"
