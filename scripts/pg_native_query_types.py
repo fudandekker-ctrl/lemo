@@ -163,15 +163,23 @@ def check_basic_set_result_types(client):
         ("INTERSECT", 1), ("INTERSECT DISTINCT", 1), ("INTERSECT ALL", 1),
         ("EXCEPT", 0), ("EXCEPT DISTINCT", 0), ("EXCEPT ALL", 0),
     ):
-        for left, right, oid in (
-            ("NULL", "NULL", 25),
-            ("NULL", "NULL::BIGINT", 20),
-            ("NULL::BIGINT", "NULL", 20),
+        for left, right in (("'bad'", "1::BIGINT"), ("1::BIGINT", "'bad'")):
+            sql = f"SELECT {left} AS result {operation} SELECT {right} AS other"
+            tags = []
+            rows, errors, description, _ = client.query(sql, command_tags=tags)
+            assert [error["C"] for error in errors] == ["22P02"], (sql, errors)
+            assert rows == [] and description is None and tags == [], (sql, rows, description, tags)
+        for left, right, oid, value in (
+            ("NULL", "NULL", 25, None),
+            ("NULL", "NULL::BIGINT", 20, None),
+            ("NULL::BIGINT", "NULL", 20, None),
+            ("'1'", "1::BIGINT", 20, "1"),
+            ("1::BIGINT", "'1'", 20, "1"),
         ):
             sql = f"SELECT {left} AS result {operation} SELECT {right} AS other"
             tags = []
             rows, errors, description, _ = client.query(sql, command_tags=tags)
-            assert not errors and rows == [[None]] * expected_count and description, (sql, rows, errors)
+            assert not errors and rows == [[value]] * expected_count and description, (sql, rows, errors)
             assert tags == [f"SELECT {expected_count}"], (sql, tags)
             assert struct.unpack_from("!H", description)[0] == 1, (sql, description)
             end = description.index(b"\0", 2)
