@@ -1183,6 +1183,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 事务外的 COMMIT AND CHAIN 与 ROLLBACK AND CHAIN | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 无活动事务时两条命令分别返回 25P01，无行、列描述或完成标签；同一连接仍能查询业务表 |
 | PREPARE TRANSACTION、COMMIT PREPARED、ROLLBACK PREPARED | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 三种两阶段事务语句在事务外及显式只读事务中均返回 0A000，无完成标签或预备事务记录，随后同一连接可读取业务表 |
 | FETCH FORWARD 0、FETCH NEXT、FETCH ALL、CLOSE ALL | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 首次读取前 FETCH FORWARD 0 返回 FETCH 0、零行和 BIGINT 列描述，随后仍从首行开始，读完剩余行后返回空结果，空输入游标也返回零行；批量关闭后，已读完、未开始读取及已读一行的三个游标均返回 34000 |
+| CLOSE ALL 的目录与完成状态 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 关闭前核对目录中同时存在已读尽、未开始读取及读取了一行的游标；首次及重复关闭均返回 CLOSE CURSOR ALL，无行或列描述，目录为空 |
 | CLOSE ALL 的完成标签与空游标集合 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 有游标和无游标时分别执行 CLOSE ALL，均返回 CLOSE CURSOR ALL 且无结果行或列描述，每次执行后 pg_cursors 均为空 |
 | FETCH NEXT IN 与 FETCH FORWARD ALL IN | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 关闭并复用同名游标后，分别读取首行和剩余行，断言两次 FETCH 1，读尽后返回 FETCH 0 |
 | FETCH 有行与游标读尽时的列描述 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 从同一游标读取一行、再读剩余一行和读尽后再次 FETCH，分别核对 FETCH 1 或 FETCH 0，并确认三次均返回 user_id 的 BIGINT 列描述 |

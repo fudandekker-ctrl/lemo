@@ -2013,12 +2013,16 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     assert query('FETCH NEXT FROM basic_cursor') == []
     query(f'DECLARE partial_close_all_cursor {cursor_body}')
     assert query('FETCH NEXT FROM partial_close_all_cursor') == [['0']]
+    close_all_names = 'SELECT name FROM pg_catalog.pg_cursors ORDER BY name'
+    assert query(close_all_names) == [
+        ['basic_cursor'], ['partial_close_all_cursor'], ['unopened_cursor'],
+    ]
     for phase in ('with_open_cursors', 'without_open_cursors'):
         tags = []
         rows, errors, description, _ = client.query('CLOSE ALL', command_tags=tags)
         assert not errors and rows == [] and description is None, (phase, rows, errors, description)
         assert tags == ['CLOSE CURSOR ALL'], (phase, tags)
-        assert query('SELECT name FROM pg_catalog.pg_cursors') == [], phase
+        assert query(close_all_names) == [], phase
     for cursor in ('basic_cursor', 'unopened_cursor', 'partial_close_all_cursor'):
         query('SAVEPOINT closed_cursor')
         failed(f'FETCH NEXT FROM {cursor}', '34000')
