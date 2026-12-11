@@ -479,6 +479,9 @@ def main():
         if sql_only:
             run([binary, 'metadata-namespace', endpoint, 'create', 'local', 'sql_created', 'sql-created-namespace'])
             coordinator_args += ['--managed-namespace', 'created=local.sql_created']
+            run([binary, 'metadata-namespace', endpoint, 'create', 'local', 'sql_created_peer',
+                 'sql-created-peer-namespace'])
+            coordinator_args += ['--managed-namespace', 'created_peer=local.sql_created_peer']
         if tpcds_partition:
             if not compact_source and (not pruning_suite or not experiment['previous']):
                 run([binary, 'metadata-namespace', endpoint, 'create', 'local', 'tpcds', 'tpcds-namespace'])

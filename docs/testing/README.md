@@ -625,6 +625,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 受管 DROP TABLE 的名称大小写 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 未加引号的大写限定名成功删除表；之后用原名、大写名称与带引号的精确名称重复删除均返回 42P01，无行、列描述或完成标签 |
 | DDL 的 IF EXISTS 与 IF NOT EXISTS | [建表](../../scripts/metadata_create_sql_cases.py)、[加列](../../scripts/metadata_schema_cases.py)与[删表](../../scripts/metadata_drop_sql_cases.py) | ALTER TABLE IF EXISTS 对现有表加列，缺表时成功且不建表；CREATE TABLE IF NOT EXISTS、ADD COLUMN IF NOT EXISTS 和现有受管表的 DROP TABLE IF EXISTS 返回 0A000 |
 | 已有同名受管表时的 CREATE TABLE | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 普通 CREATE 以原名、未加引号的大写名称或带引号的精确名称建表均返回 42P07，IF NOT EXISTS 返回 0A000；逐项核对没有完成标签，原表的 PostgreSQL OID、Iceberg 表记录和已有行不变 |
+| 不同 schema 下的同名受管表 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 两个映射到不同 Iceberg namespace 的 schema 可创建和写入同名表，各自保留不同 PostgreSQL OID、Iceberg 表 ID 和行；删除其中一张不影响另一张的元数据与数据 |
 | CREATE TABLE 的目标 schema | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 现有但未配置映射的 schema 返回 0A000，不存在的 schema 返回 3F000；无完成标签，PostgreSQL 和 Iceberg 中均无新建对象 |
 | CREATE TABLE 的六种公开列类型、显式 NULL 与 NOT NULL | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 独立读取 Iceberg Schema 并核对字段类型和 required，PG 空表查询另核对列名、OID 与 NUMERIC typmod |
 | 受管 CREATE TABLE 的列默认值、生成与排序规则 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | DEFAULT、存储生成列、标识列及显式 COLLATE 分别返回 0A000；逐项检查 PostgreSQL 和 Iceberg 均无建表记录 |

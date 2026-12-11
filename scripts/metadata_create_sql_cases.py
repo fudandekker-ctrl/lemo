@@ -46,6 +46,26 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
         return rows("SELECT table_id,metadata FROM ice_tables WHERE ns='sql_created' AND name=?", (name,))
 
     query('CREATE SCHEMA created')
+    query('CREATE SCHEMA created_peer')
+    for namespace, key in (('created', 1), ('created_peer', 2)):
+        target = f'{namespace}.same_name'
+        query(f'CREATE TABLE {target} (user_id bigint)')
+        assert client.tags == ['CREATE TABLE'], (target, client.tags)
+        query(f'INSERT INTO {target} SELECT user_id FROM business.input WHERE user_id={key}')
+        assert client.tags == ['INSERT 0 1'], (target, client.tags)
+    peer_table = rows("SELECT table_id,metadata FROM ice_tables WHERE ns='sql_created_peer' AND name='same_name'")
+    local_table = table('same_name')
+    assert len(peer_table) == len(local_table) == 1 and local_table[0][0] != peer_table[0][0]
+    assert query("SELECT 'created.same_name'::regclass::oid <> 'created_peer.same_name'::regclass::oid") == [['t']]
+    assert query('SELECT user_id FROM created.same_name') == [['1']]
+    assert query('SELECT user_id FROM created_peer.same_name') == [['2']]
+    query('DROP TABLE created.same_name')
+    assert client.tags == ['DROP TABLE'], client.tags
+    assert not table('same_name')
+    assert rows("SELECT table_id,metadata FROM ice_tables WHERE ns='sql_created_peer' AND name='same_name'") == peer_table
+    assert query('SELECT user_id FROM created_peer.same_name') == [['2']]
+    query('DROP TABLE created_peer.same_name')
+    query('DROP SCHEMA created_peer')
     failed('CREATE TABLE IF NOT EXISTS created.conditional_create (id bigint)', '0A000')
     assert client.tags == [], client.tags
     assert query("SELECT to_regclass('created.conditional_create') IS NULL") == [['t']]
