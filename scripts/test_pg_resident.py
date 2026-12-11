@@ -3105,6 +3105,9 @@ print(json.dumps(result))
                 ("SELECT * FROM (VALUES (1,2)) AS v(a,b,c)", "42P10"),
                 ("WITH v(a,b,c) AS (VALUES (1,2)) SELECT * FROM v", "42P10"),
                 ("WITH v AS (VALUES (1,2)) SELECT * FROM v AS named(a,b,c)", "42P10"),
+                ("VALUES (1,2) ORDER BY 0", "42P10"),
+                ("VALUES (1,2) ORDER BY 3", "42P10"),
+                ("VALUES (1,2) ORDER BY column3", "42703"),
                 ("VALUES (1),(TRUE)", "42804"),
                 ("SELECT * FROM (VALUES (1,DATE '2024-02-29'),(2,FALSE)) AS v(k,x)", "42804"),
             ):
