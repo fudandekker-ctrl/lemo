@@ -2891,6 +2891,27 @@ def run_values(*, client, db, failed, literal, native_baseline, native_oracle, p
         assert query("EXECUTE basic_page(1,0)") == [["0"]]
     finally:
         query("DEALLOCATE basic_page")
+    for ending, boundary in (("ONLY", [["2"]]), ("WITH TIES", [["2"], ["2"]])):
+        query(
+            "PREPARE basic_fetch(bigint,bigint) AS "
+            "SELECT x FROM (VALUES (1),(2),(2),(3)) v(x) ORDER BY x "
+            f"OFFSET $1 ROWS FETCH NEXT ($2) ROWS {ending}"
+        )
+        try:
+            for arguments, expected in (
+                ("1,1", boundary),
+                ("1,0", []),
+                ("1,NULL", [["2"], ["2"], ["3"]]),
+                ("NULL,1", [["1"]]),
+                ("4,1", []),
+            ):
+                sql = f"EXECUTE basic_fetch({arguments})"
+                assert query(sql) == expected, (sql, expected)
+            failed("EXECUTE basic_fetch(0,-1)", "2201W")
+            failed("EXECUTE basic_fetch(-1,1)", "2201X")
+            assert query("EXECUTE basic_fetch(1,1)") == boundary
+        finally:
+            query("DEALLOCATE basic_fetch")
     query('PREPARE derived_limit(bigint,bigint) AS WITH s AS (SELECT user_id,amount/3 AS x FROM orders WHERE user_id<$1 ORDER BY user_id DESC LIMIT $2 OFFSET 1) SELECT user_id,x FROM s ORDER BY user_id')
     assert query('EXECUTE derived_limit(4,2)')==[['1',str(1/3)],['2',str(2/3)]]
     assert query('EXECUTE derived_limit(4,0)')==[]
