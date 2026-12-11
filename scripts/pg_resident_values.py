@@ -1131,6 +1131,31 @@ def check_basic_aggregate_modifiers(query):
             else:
                 assert value is not None and math.isclose(float(value), expected, rel_tol=1e-12), (sql, actual)
 
+    for aggregate, expected in (
+        ("COVAR_SAMP", [None, None, "4"]),
+        ("COVAR_POP", [None, "0", "2"]),
+        ("CORR", [None, "NaN", "1"]),
+        ("REGR_AVGX", [None, "5", "7"]),
+        ("REGR_AVGY", [None, "2", "3"]),
+        ("REGR_COUNT", ["0", "1", "2"]),
+    ):
+        sql = (
+            f"SELECT g, {aggregate}(y,x) FILTER (WHERE keep) "
+            "FROM (VALUES (1,6,8,FALSE),(1,NULL,7,TRUE),(1,3,NULL,TRUE),"
+            "(2,2,5,TRUE),(2,9,9,NULL::BOOLEAN),(2,3,NULL,TRUE),"
+            "(3,2,5,TRUE),(3,4,9,TRUE),(3,9,9,FALSE),(3,NULL,7,TRUE)) v(g,y,x,keep) "
+            "GROUP BY g ORDER BY g"
+        )
+        actual = query(sql)
+        assert [row[0] for row in actual] == ["1", "2", "3"], (sql, actual)
+        for (_, value), wanted in zip(actual, expected):
+            if wanted == "NaN":
+                assert value is not None and Decimal(value).is_nan(), (sql, actual)
+            elif wanted is None:
+                assert value is None, (sql, actual)
+            else:
+                assert value is not None and math.isclose(float(value), float(wanted), rel_tol=1e-12), (sql, actual)
+
     duplicate_flags = (
         " FROM (VALUES (2,FALSE),(2,TRUE),(2,TRUE),(6,NULL::BOOLEAN),"
         "(6,TRUE),(10,FALSE),(NULL,TRUE)) AS v(x,keep)"
