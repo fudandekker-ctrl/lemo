@@ -942,6 +942,24 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     query('BEGIN READ ONLY');assert query('SELECT COUNT(*) FROM business.orders')==[['1000']];query('COMMIT')
     query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');failed('SELECT COUNT(*) FROM business.orders','0A000');query('ROLLBACK')
     count_orders = 'SELECT COUNT(*) FROM business.orders'
+    for setting_name, enabled, disabled in (
+        ('transaction_read_only', 'READ ONLY', 'READ WRITE'),
+        ('transaction_deferrable', 'DEFERRABLE', 'NOT DEFERRABLE'),
+    ):
+        show = f'SHOW {setting_name}'
+        initial = query(show)
+        sql = 'SET TRANSACTION ' + (disabled if initial == [['on']] else enabled)
+        tags = []
+        rows, errors, description, _ = client.query(sql, command_tags=tags)
+        assert not errors and rows == [] and description is None and tags == ['SET'], (
+            sql, rows, errors, description, tags
+        )
+        query('BEGIN')
+        try:
+            assert query(show) == initial, sql
+        finally:
+            query('ROLLBACK')
+
     query('BEGIN')
     query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY')
     assert query('SHOW transaction_isolation') == [['read committed']]
