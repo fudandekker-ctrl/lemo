@@ -984,6 +984,22 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             query('ROLLBACK')
         assert query(count_orders) == [['1000']], sql
 
+    for clause in ('READ WRITE', 'ISOLATION LEVEL REPEATABLE READ', 'DEFERRABLE', 'NOT DEFERRABLE'):
+        sql = f'SET TRANSACTION {clause}'
+        query('BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY')
+        try:
+            query('SAVEPOINT transaction_modes')
+            tags = []
+            rows, errors, description, _ = client.query(sql, command_tags=tags)
+            assert [error['C'] for error in errors] == ['25001'], (sql, errors)
+            assert rows == [] and description is None and tags == [], (sql, rows, description, tags)
+            query('ROLLBACK TO SAVEPOINT transaction_modes')
+            assert query('SHOW transaction_read_only') == [['on']], sql
+            assert query('SHOW transaction_isolation') == [['read committed']], sql
+            assert query(count_orders) == [['1000']], sql
+        finally:
+            query('ROLLBACK')
+
     initial_deferrable = query('SHOW transaction_deferrable')
     for mode, value in (('DEFERRABLE', 'on'), ('NOT DEFERRABLE', 'off')):
         query('BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY')

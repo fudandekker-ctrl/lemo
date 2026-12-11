@@ -1118,6 +1118,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | BEGIN READ ONLY、DECLARE、FETCH、CLOSE、COMMIT | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 游标分段与剩余结果计数，拒绝负向读取，提交后确认无活动查询 |
 | SET TRANSACTION 与业务读取的隔离级别 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | READ COMMITTED、READ ONLY 可读取业务表，SHOW 核对实际配置；READ UNCOMMITTED、REPEATABLE READ、SERIALIZABLE 返回 0A000 |
 | 首次查询后的 SET TRANSACTION | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | READ COMMITTED 只读事务读取业务表后，设置 READ WRITE、REPEATABLE READ、DEFERRABLE 或 NOT DEFERRABLE 均返回 25001 且无结果或完成标签；同一事务的后续查询返回 25P02，回滚后可读 |
+| 保存点内的 SET TRANSACTION | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 首次读取前已创建保存点时，改为读写、REPEATABLE READ、DEFERRABLE 或 NOT DEFERRABLE 均返回 25001；回滚到保存点后可读取，且仍处于 READ COMMITTED 只读事务 |
 | 事务外的 SET TRANSACTION | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 在显式事务外请求与默认值相反的访问模式或 DEFERRABLE 属性，均返回 SET 且无结果，随后普通 BEGIN 仍继承原默认值 |
 | SET TRANSACTION DEFERRABLE、NOT DEFERRABLE | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | READ COMMITTED 只读事务分别检查 SHOW 返回 on、off，业务表仍可读取，回滚恢复原属性 |
 | SET SESSION CHARACTERISTICS 的默认 DEFERRABLE 属性 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 两种会话默认值分别检查事务继承和显式覆盖，均可读取业务表；回滚后保留会话默认值，RESET 恢复连接初始值 |
