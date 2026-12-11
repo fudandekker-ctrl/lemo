@@ -139,6 +139,27 @@ def check_basic_set_result_types(client):
         assert description[2:end] == b"result", (sql, description)
         assert struct.unpack_from("!I", description, end + 7)[0] == oid, (sql, description, oid)
 
+    for operation, expected in (
+        ("UNION", ["1.25"]),
+        ("UNION DISTINCT", ["1.25"]),
+        ("UNION ALL", ["1.25", "1.25"]),
+        ("INTERSECT", ["1.25"]),
+        ("INTERSECT DISTINCT", ["1.25"]),
+        ("INTERSECT ALL", ["1.25"]),
+        ("EXCEPT", []),
+        ("EXCEPT DISTINCT", []),
+        ("EXCEPT ALL", []),
+    ):
+        sql = (
+            f"SELECT 1.25::NUMERIC(8,2) AS result FROM business.orders WHERE user_id=1 {operation} "
+            "SELECT 1.25::NUMERIC(8,2) AS other FROM business.orders WHERE user_id=1"
+        )
+        rows, errors, description, _ = client.query(sql)
+        assert not errors and [Decimal(value) for (value,) in rows] == list(map(Decimal, expected)), (sql, rows, errors)
+        field = description.index(b"\0", 2) + 1
+        assert struct.unpack_from("!I", description, field + 6)[0] == 1700, (sql, description)
+        assert struct.unpack_from("!i", description, field + 12)[0] == (8 << 16) + 6, (sql, description)
+
     integer = "SELECT 9007199254740993::BIGINT AS n FROM business.orders WHERE user_id=1"
     decimal = "SELECT 9007199254740992.50::NUMERIC(20,2) AS n FROM business.orders WHERE user_id=1"
     integer_value = [Decimal("9007199254740993")]
