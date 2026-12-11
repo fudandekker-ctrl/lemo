@@ -720,20 +720,23 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         assert query('SELECT order_key FROM public.basic_orders_view') == [['2']]
         assert query(view_oid_sql) == view_oid
         failed('CREATE OR REPLACE VIEW public.basic_orders_view (order_key) AS '
-               'SELECT user_id::BIGINT FROM business.orders WHERE user_id=1', '42P16')
+               'SELECT user_id::TEXT FROM business.orders WHERE user_id=1', '42P16')
         assert query('SELECT order_key FROM public.basic_orders_view') == [['2']]
         assert query(view_oid_sql) == view_oid
         query('CREATE VIEW public.basic_orders_append_dep AS SELECT * FROM public.basic_orders_view')
         try:
             dependent_oid_sql = "SELECT 'public.basic_orders_append_dep'::regclass::oid"
             dependent_oid = query(dependent_oid_sql)
-            query('CREATE OR REPLACE VIEW public.basic_orders_view (order_key, order_amount) AS '
-                  'SELECT user_id,amount FROM business.orders WHERE user_id=2')
+            append_view = ('CREATE OR REPLACE VIEW public.basic_orders_view (order_key, order_amount) AS '
+                           'SELECT user_id,amount FROM business.orders WHERE user_id=')
+            query(append_view + '1')
             view_columns_sql = 'SELECT * FROM public.basic_orders_view'
-            assert query(view_columns_sql) == [['2', '2']]
+            assert query(view_columns_sql) == [['1', '1']]
             assert query(view_oid_sql) == view_oid
-            assert query('SELECT * FROM public.basic_orders_append_dep') == [['2']]
+            assert query('SELECT * FROM public.basic_orders_append_dep') == [['1']]
             assert query(dependent_oid_sql) == dependent_oid
+            query(append_view + '2')
+            assert query('SELECT * FROM public.basic_orders_append_dep') == [['2']]
         finally:
             query('DROP VIEW public.basic_orders_append_dep')
         failed('CREATE OR REPLACE VIEW public.basic_orders_view (order_key) AS '
