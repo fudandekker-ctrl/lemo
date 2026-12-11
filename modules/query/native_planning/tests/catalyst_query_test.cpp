@@ -8339,7 +8339,7 @@ void scalar_project_set_lp_ingress(d::Connection &connection) {
             check(plan->resolved() && generate && generate->generator()->references().subset_of(generate->child()->output_set()),"scalar generator argument binds only actual phase fields");
             check(generate->generator()->children()[1]->data_type()==d::LogicalType::BIGINT,"ordinary scalar result is converted at the existing provider boundary");
             check(plan->output()[0]->data_type()==decode_duckdb_type(query.native_blocks[0].project_set->generator.type),"scalar controls preserve declared integer series result");
-            validate_native_optimizer_read_plan(connection,generate,c::OptimizerReadPhase::After);
+            validate_native_optimizer_read_plan(connection, with_admitted_scan_fixture(generate), c::OptimizerReadPhase::After);
         }
     auto nested=test::layered_project_set_query_fixture(true);auto &later=nested.native_blocks[0].additional_project_sets[0].generator;
     later.end=scalar_expression("abs",{later.end});check(admitted_scalar_query(connection,nested)->resolved(),"ordinary scalar control consumes an earlier nullable zip slot");
@@ -8358,7 +8358,7 @@ void arithmetic_project_set_lp_ingress(d::Connection &connection) {
                 check(argument->data_type()==d::LogicalType::BIGINT,"provider receives a normalized BIGINT control");
                 if(type.kind==TypeKind::Integer){const auto cast=planning_cast<const c::Cast>(argument);check(bool(cast),"INTEGER arithmetic is widened after computation");argument=cast->child();}
                 check(argument->data_type()==decode_duckdb_type(type) && bool(planning_cast<const c::BinaryArithmetic>(argument)),"arithmetic keeps its original checked integer result before the provider cast");
-                validate_native_optimizer_read_plan(connection,generate,c::OptimizerReadPhase::After);
+                validate_native_optimizer_read_plan(connection, with_admitted_scan_fixture(generate), c::OptimizerReadPhase::After);
             }
     for(auto kind:{ExpressionKind::Add,ExpressionKind::Subtract,ExpressionKind::Multiply}){
         auto query=test::layered_project_set_query_fixture(true);auto &later=query.native_blocks[0].additional_project_sets[0].generator;
@@ -8376,7 +8376,12 @@ void layered_project_set_lp_ingress(d::Connection &connection) {
         plan->foreach([&](const c::LogicalPlan::Ptr &node){if(const auto value=planning_cast<const c::Generate>(node))if(value->child()->exists([](const auto &child){return bool(planning_cast<const c::Generate>(child)) || bool(planning_cast<const c::LateralJoin>(child));}))outer=value;});
         check(bool(outer),"nested SRF has an outer Generate consuming the prior Generate/zip row domain");
         check(outer->generator()->references().subset_of(outer->child()->output_set()),"outer controls bind only actual preceding fields");
-        rejects([&]{validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::After);},"unlowered");
+        if (parallel) {
+            rejects([&] { validate_native_optimizer_read_plan(connection, plan, c::OptimizerReadPhase::After); },
+                "unlowered LateralJoin");
+        } else {
+            validate_native_optimizer_read_plan(connection, plan, c::OptimizerReadPhase::After);
+        }
     }
     for(auto phase:{Phase::BeforeWindow,Phase::AfterWindow,Phase::AfterOrder}){
         auto grouped=test::layered_project_set_query_fixture(false,{TypeKind::BigInt},Phase::BeforeGroup,phase);
@@ -8478,7 +8483,7 @@ void row_project_set_lp_ingress(d::Connection &connection) {
             check(has_generator(window->child())==(phase==Phase::BeforeGroup || phase==Phase::BeforeWindow),"row arguments retain the requested Window insertion point");
             if(grouped)check(has_generator(aggregate->child())==(phase==Phase::BeforeGroup),"row arguments retain the requested Aggregate insertion point");
             check(plan->output()[0]->data_type()==decode_duckdb_type(type),"row generator preserves its public INTEGER/BIGINT domain");
-            validate_native_optimizer_read_plan(connection,generate,c::OptimizerReadPhase::After);
+            validate_native_optimizer_read_plan(connection, with_admitted_scan_fixture(generate), c::OptimizerReadPhase::After);
         }
     for(bool left:{false,true}) {
         const auto plan=build_readable_query(connection,test::lateral_row_project_set_query_fixture(left));
@@ -8574,7 +8579,7 @@ void project_set_lp_ingress(d::Connection &connection) {
                 "INTEGER ProjectSet uses a real native result Cast while Generate retains its BIGINT element schema");
             for(const auto &argument:generate->generator()->children())check(argument->data_type()==d::LogicalType::BIGINT,
                 "native series arguments are normalized on the real expression children");
-            validate_native_optimizer_read_plan(connection,generate,c::OptimizerReadPhase::After);
+            validate_native_optimizer_read_plan(connection, with_admitted_scan_fixture(generate), c::OptimizerReadPhase::After);
         }
     auto rollup=fixture(Phase::BeforeGroup,{TypeKind::BigInt});rollup.native_blocks[0].grouping_sets={{0},{}};
     const auto grouped=build_readable_query(connection,decode_native_query(encode_native_query(rollup)));

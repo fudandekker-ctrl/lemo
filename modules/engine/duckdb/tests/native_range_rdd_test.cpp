@@ -434,9 +434,9 @@ int main() {
                     "OrderedDistribution");
                 else check(bool(backend->sort(test::native_rdd::make<e::SortExec>(c::SortOrder::Ordering{key},true,source->region()),source)),
                     "SinglePartition satisfies global Sort independently of direction");
-                auto ascending=test::native_rdd::make<c::SortOrder>(source->region()->output()[0],c::SortDirection::ascending());
+                const auto ascending = source->region()->output_ordering();
                 auto global=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->sort(
-                    test::native_rdd::make<e::SortExec>(c::SortOrder::Ordering{ascending},true,source->region()),source));
+                    test::native_rdd::make<e::SortExec>(ascending,true,source->region()),source));
                 check(*global->partitions()==*source->partitions() && global->dependencies()->size()==1,
                     "prepared global Sort must retain its actual narrow input partition objects");
                 global_sorted_cores.push_back(test::native_rdd::export_core<NativeBatchRDD>(global));
