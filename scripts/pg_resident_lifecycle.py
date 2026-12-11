@@ -1761,6 +1761,9 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
                 pq.PQclear(result)
         for denied_sql in (
             b'SELECT COUNT(amount) FROM business.orders',
+            b'SELECT user_id FROM business.orders ORDER BY amount',
+            b'SELECT COUNT(*) FROM business.orders GROUP BY amount',
+            b'SELECT COUNT(*) FROM business.orders HAVING COUNT(amount)>0',
             b'SELECT amount FROM business.orders WHERE user_id=1',
             b'SELECT user_id FROM business.orders WHERE amount=1',
             b'SELECT * FROM business.orders WHERE user_id=1',
