@@ -885,10 +885,31 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                 "Range sampling Stage repeats or changes an input Partition");
         }
         if(stage.native_fragment && stage.native_fragment->collection_partitions) {
-            require(stage.native_variants.empty() && stage.exchanges.empty() && !stage.table_output &&
-                (stage.tasks.size()==stage.native_fragment->collection_partitions ||
-                 ((stage.definition.partition_domain_slice && stage.tasks.size()==1) || selected_domains.count(stage.id))),
-                "parallel collection Stage must cover its actual standalone RDD domain");
+            const bool complete = stage.tasks.size() == stage.native_fragment->collection_partitions;
+            // A fused collection TopK candidate can feed the existing global
+            // phase through Gather only when every source partition contributes.
+            const bool candidate_gather = stage.native_fragment->format_version == 78 && complete &&
+                stage.id != plan.result_stage && stage.exchanges.size() == 1 &&
+                stage.exchanges[0].kind == ExchangeKind::Gather && stage.exchanges[0].buckets == 1;
+            if (!(stage.native_variants.empty() && (stage.exchanges.empty() || candidate_gather) && !stage.table_output &&
+                (complete ||
+                 ((stage.definition.partition_domain_slice && stage.tasks.size()==1) || selected_domains.count(stage.id))))) {
+                std::ostringstream detail;
+                detail << "parallel collection Stage must cover its actual standalone RDD domain"
+                    << " [stage=" << stage.evidence.original.id << ", node=" << stage.id
+                    << ", format=" << stage.native_fragment->format_version
+                    << ", partitions=" << stage.native_fragment->collection_partitions
+                    << ", tasks=" << stage.tasks.size() << ", variants=" << stage.native_variants.size()
+                    << ", table_output=" << bool(stage.table_output)
+                    << ", partition_slice=" << stage.definition.partition_domain_slice
+                    << ", selected_domain=" << selected_domains.count(stage.id)
+                    << ", exchanges=" << stage.exchanges.size();
+                for (const auto &exchange : stage.exchanges) {
+                    detail << " {kind=" << unsigned(exchange.kind) << ", buckets=" << exchange.buckets << '}';
+                }
+                detail << ']';
+                require(false, detail.str().c_str());
+            }
             std::set<uint32_t> partitions;
             for(const auto &task:stage.tasks)
                 require(task.partition_id && *task.partition_id<stage.native_fragment->collection_partitions &&

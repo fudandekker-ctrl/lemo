@@ -2,7 +2,7 @@
 
 产品展示名为 **Lemo**，命令、源码命名空间和构建目标使用 `lemo`，环境变量前缀使用 `LEMO_`。
 对外角色统一为 `frontend`、`master`、`worker`、`metadata`；前端类型按协议区分，
-例如 PostgreSQL Frontend（`frontend pg`）。当前实现 PostgreSQL 前端，沿用 PG 的协议、会话、解析绑定及权限检查。业务计算以 DuckDB 语义为基准，PG 的兼容行为按[前端合同](frontend.md)逐项说明。
+例如 PostgreSQL Frontend（`frontend pg`）。当前实现 PostgreSQL 前端，沿用 PG 的协议、会话、解析绑定及权限检查。业务计算以 DuckDB 语义为基准，PG 的兼容行为按[前端合同](frontend.md)逐项说明。 Spark SQL 本地 CLI（`frontend spark-sql`）及其接入范围见[前端部署指南](../guides/deployment/frontend.md#spark-sql-本地-cli)。
 正式命名与旧制品不兼容边界见[部署指南](../guides/deployment/cluster.md#名称与兼容入口)。
 
 本文定义系统目标、角色职责和跨模块不变量。详细设计细化这些契约；[源码归属](../reference/modules.md)、[当前能力](../development/capabilities.md)和[源码对照](../work-items/README.md)分别描述实现与机制依据。设计目标不代表已经实现。
@@ -17,7 +17,7 @@ query 拥有查询规划、RDD/Stage/Task、查询级及跨查询 TaskSet 调度
 
 ## 目标与语义边界
 
-lemo 面向批处理 OLAP SQL。PG 完成协议接入、会话、解析、前端绑定、权限和必要改写；adapter 输出 owned 作用域、身份、参数与方言映射；C++ master 承担全局规划、调度、恢复和 AQE；Worker 内 DuckDB 完成任务局部优化与执行。
+lemo 面向批处理 OLAP SQL。PG 完成协议接入、会话、解析、前端绑定、权限和必要改写；Spark SQL CLI 解析并绑定受限的单语句 SELECT，两种前端使用同一个类型化查询入口；adapter 输出 owned 作用域、身份、参数与方言映射；C++ master 承担全局规划、调度、恢复和 AQE；Worker 内 DuckDB 完成任务局部优化与执行。
 
 长期规划目标为 [C++ Spark 框架与 DuckDB 计算语义](planning/spark-framework.md)：自有 LP/PP、关系优化和 AQE 采用 Spark 机制，类型、函数/UDF、转换和局部计算采用 DuckDB。Master 的 SELECT 与写入语句的输入查询统一使用 C++ Spark 规划。写入沿既有 Worker Writer 和 Catalog/TM 提交，不表示 Spark writer 家族已完整迁移。完整迁移尚未完成，阶段与验收见[迁移计划](../development/roadmap.md#spark-framework-migration)。
 

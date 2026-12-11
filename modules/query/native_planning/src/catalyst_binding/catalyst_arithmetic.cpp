@@ -455,7 +455,13 @@ d::unique_ptr<d::Expression> bind_native_date_days(d::Connection &connection, bo
     arguments.push_back(std::move(days));
     auto result = bind_binary_template(connection, subtract ? c::BinaryArithmeticKind::Subtract : c::BinaryArithmeticKind::Add,
         std::move(arguments));
-    if (!result->GetReturnType().EqualsIncludingCollation(d::LogicalType::DATE) || !result->PropagatesNullValues())
+    const auto *function = dynamic_cast<const d::BoundFunctionExpression *>(result.get());
+    const auto *constant = dynamic_cast<const d::BoundConstantExpression *>(result.get());
+    // Check the date-days kernel itself. An operand can legitimately contain
+    // a function with special NULL handling, such as date text normalization.
+    const bool strict = function && function->Function().GetNullHandling() == d::FunctionNullHandling::DEFAULT_NULL_HANDLING;
+    if (!result->GetReturnType().EqualsIncludingCollation(d::LogicalType::DATE) ||
+        !(strict || (constant && constant->GetValue().IsNull())))
         throw std::invalid_argument("native date-days function result/NULL contract differs");
     return result;
 }

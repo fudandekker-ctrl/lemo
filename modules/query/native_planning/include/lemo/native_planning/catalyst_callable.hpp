@@ -16,6 +16,19 @@ catalyst::NativeCallablePtr bind_native_callable(duckdb::Connection &, const std
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_scalar_function(
     duckdb::Connection &, const std::string &schema, const std::string &name,
     std::vector<catalyst::AnnotatedType> arguments);
+bool is_native_utf8_encoding_function(const catalyst::NativeScalarFunction &);
+bool is_native_utf8_decoding_function(const catalyst::NativeScalarFunction &);
+bool is_native_hex_function(const catalyst::NativeScalarFunction &);
+bool is_native_bin_function(const catalyst::NativeScalarFunction &);
+catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_codepoint_reverse(duckdb::Connection &);
+bool is_native_codepoint_reverse(const catalyst::NativeScalarFunction &);
+catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_date_text_normalization(duckdb::Connection &);
+bool is_native_date_text_normalization(const catalyst::NativeScalarFunction &);
+catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_spark_date_format(duckdb::Connection &);
+bool is_native_spark_date_format(const catalyst::NativeScalarFunction &);
+bool is_native_make_date_function(const catalyst::NativeScalarFunction &);
+bool is_native_unhex_function(const catalyst::NativeScalarFunction &);
+bool is_native_full_match_function(const catalyst::NativeScalarFunction &);
 // Numeric TRUNC uses a standard ApplyFunctionExpression; it is not Spark TruncDate.
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_trunc_function(duckdb::Connection &,
     std::vector<catalyst::AnnotatedType>, catalyst::PlanningBorrow<const catalyst::Expression> frozen_precision = {});

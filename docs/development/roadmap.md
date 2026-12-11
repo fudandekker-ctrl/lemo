@@ -27,6 +27,218 @@ Result action 同链/远端寿命与 controller ID 的限定验证范围以原 A
 
 上述后续方向没有排定日期或隐含优先级。共同基础契约先于依赖它的优化与组合能力；独立专项可在范围明确后分别推进。
 
+<a id="spark-sql-compatibility"></a>
+## Spark SQL 前端兼容性
+
+兼容目标固定在 Spark 4.0.1 的提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。
+当前实现见[能力矩阵](capabilities.md)，前端与后端交接见[查询协议](../reference/protocols/frontend-master.md)。
+本节维护验收基线和顺序。完整 SQL 兼容仍待交付。
+
+| 验收范围 | 固定源证据和实施前置 |
+|---|---|
+| 查询语法和名称绑定 | [SqlBaseParser.g4](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/api/src/main/antlr4/org/apache/spark/sql/catalyst/parser/SqlBaseParser.g4) 的入口覆盖语句、表达式、标识符、类型及脚本。沿查询块验收 FROM/JOIN、别名及歧义、CTE、派生表、相关子查询、集合操作。先确认多来源授权与列身份，再增加依赖同一作用域的组合。 |
+| 分析、表达式和查询结果 | [Analyzer](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/Analyzer.scala) 分阶段解析关系、函数和引用。验收类型与隐式转换、函数、聚合、窗口、生成器、NULL、时区、排序及错误条件。先核对已有类型与函数合同，再决定 adapter 映射或必须的后端调整。 |
+| 会话和命令 | 从固定 grammar 的语句、SET/RESET 和脚本入口追到实际 Session、目录与命令实现。验收命名空间、配置、变量、临时对象、参数、元数据查询、DDL/DML、脚本和目录 provider 的对应副作用与失败；这些能力分别以实际命令实现和测试核实。 |
+| 端到端参照 | [SQLQueryTestSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/SQLQueryTestSuite.scala) 为输入配执行黄金文件及单独分析黄金文件；用例可导入其他文件，带会话配置和配置组合。兼容清单以固定来源的文件、用例位置及配置为键，执行侧分别核对类型、结果、顺序或行袋、错误和副作用。按功能补上该 suite 之外的解析、Analyzer、目录、命令及 provider 测试。 |
+
+集合运算的时间戳合并仍有缺口。固定 Spark 的 ANSI `WidenSetOperationTypes` 对 DATE/LTZ 和 NTZ/LTZ 均选择 LTZ。
+本地 `spark_sql_values` 实验将此规则接到分支投影后，`DATE '1969-12-31'` 在与
+`TIMESTAMP_LTZ '1970-01-01T01:00:00+01:00'` 做 UNION ALL 时输出 `1969-12-30 16:00:00`，
+与当前 Spark SQL CLI 的 UTC 预期 `1969-12-31 00:00:00` 相差八小时。
+同一个 LTZ 字面量与 `TIMESTAMP_NTZ '1970-01-01 00:00:00'` 做 INTERSECT 时，
+规划器报 `native read set operation requires qualified actual result keys`。
+原生集合键资格和 NULL-safe Join 默认值均显式排除 `TIMESTAMP_TZ`。
+当前 adapter 给本地时间字段附加显式 UTC 偏移，再走现有 LTZ 转换。共享连接时区无需调整。
+`spark_sql_values` 验证 DATE 和 NTZ 显式转 LTZ，以及三种类型混合的 UNION ALL，覆盖负年份、NULL 和微秒精度。
+同一用例集验证 VALUES 列、CASE 结果分支和 COALESCE 参数采用 LTZ 公共类型，并覆盖未选中的无效转换。
+`spark_sql_temporal` 验证 DATE/LTZ 和 NTZ/LTZ 的 UTC 比较，覆盖带偏移的等价时刻、微秒排序和 NULL。
+`spark_sql_case` 验证 `NULLIF` 的 Spark 比较提升与左值返回类型，包括 DATE/LTZ、STRING/LTZ 和 STRING/BOOLEAN。
+DATE 提升经 NTZ 午夜转换，再附加 UTC 偏移，使查询执行和 `DESCRIBE QUERY` 都能绑定。混合类型路径复用普通 CASE，
+未验证 Spark `With(left)` 的求值次数语义。参见
+[Spark NullIf](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/nullExpressions.scala#L146)。
+若要开放 LTZ 的去重和比较路径，待确认的最小后端变更是在现有集合键资格与原生比较路径内验证并启用该类型，
+覆盖 UTC 等价时刻、NULL 与真实零值、重复行、跨 Worker 哈希一致性和 PG 回归。
+对照 [ANSI 类型提升](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/AnsiTypeCoercion.scala#L73)
+和 [时间类型合并](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/TypeCoercionHelper.scala#L228)。
+
+ANSI 的字符串提升将 STRING 与时间戳的共同类型定为对应时间戳类型。
+`spark_sql_temporal` 对照 `typeCoercion/native/binaryComparison.sql` 的等值结果，并验证字符串字面量比较的偏移、NTZ 微秒顺序、NULL 和无效转换。
+运行时字符串日期转换支持 DATE。动态字符串到 NTZ 或 LTZ 仍缺实现。
+NTZ CAST 和比较中的字符串字面量支持校验并丢弃数字偏移与 `Z`，保留原本的时间字段。NTZ 类型字面量仍拒绝时区后缀。
+`spark_sql_temporal` 覆盖紧凑偏移、带冒号的偏移、`Z`、微秒和无效偏移。带秒的输入也支持 Java 固定时区别名
+`UTC`、`GMT`、`UT` 及其数字偏移。数字偏移支持 `±HHMMSS` 与 `±HH:MM:SS`，
+集合覆盖跨日换算、微秒保留和超过 ±18 小时的失败。区域时区与 LTZ 仅时间输入仍待补齐。
+参见 [ANSI 字符串提升](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/AnsiStringPromotionTypeCoercion.scala#L81)、
+[NTZ CAST](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/util/DateTimeUtils.scala#L79) 和
+[时间戳解析](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/api/src/main/scala/org/apache/spark/sql/catalyst/util/SparkDateTimeUtils.scala#L553)。
+
+时间类 `TRY_CAST` 仍需接线。Spark 的 `try_cast.sql.out` 对有效 DATE/TIMESTAMP 返回值，对非法格式返回对应类型的 NULL。
+当前前端 `ExpressionKind::Cast` 由 `bind_common_scalar` 构造普通 Catalyst Cast。内部 `CastMode::Try` 已在时间旅行时间戳绑定中使用，
+但前端表达式缺少请求该模式的合同。待确认的最小后端方案是为现有 Cast 表达式增加可选模式并约定旧请求的默认值，
+将合法输入的范围、偏移解析和 Spark 的 NULL 语义分别验证。需覆盖前端计划编解码、分析、Task 求值与 PG 普通 CAST 回归。
+
+### SQLQueryTestSuite 证据口径
+
+以固定提交的 `sql/core/src/test/resources/sql-tests/` 为基准，用输入相对路径、展开后的语句位置及有效会话配置识别用例。按上游 runner 解析导入和显式分隔符，按文件保留语句顺序与会话状态，并展开配置维度的组合。运行结果与 Analyzer 输出分别匹配各自的黄金文件。文件存在或语句能解析只提供清单或入口证据。没有对应黄金文件的场景须明确记录，按对应上游专项或可复现 Spark 结果验证。
+
+逐条回放从匹配的 analyzer 黄金树读取排序约束，按全局排序逐行比较或按行袋比较，并记录 `comparison_order`。
+分析输出缺失或被遮盖时，成功查询不计为已匹配。该分类用于比较输出，Lemo 的分析树本身仍需单独验收。
+参见 [Spark SQLQueryTestHelper](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/SQLQueryTestHelper.scala#L118)。
+固定 `order-by-ordinal.sql` 通过 `hive.cli.errors.ignore=true` 在同一会话完成回放，12 条中 10 条匹配，包含三条预期越界错误。
+`SET` 输出按行对照，类型按 CLI `SettingRows` 的两列字符串合同核对，报告标明类型证据来源。两条 `SORT BY` 尚未接入。
+固定 `using-join.sql` 前两条创建语句完成，第一条内联临时视图间的 LEFT OUTER JOIN
+在 Stage 实际集合域校验处拒绝，后续排序与连接用例尚未运行。
+固定 `typeCoercion/native/concat.sql` 在同一会话回放 10/14 匹配。混合 BINARY/STRING 与
+`spark.sql.function.concatBinaryAsString` 已覆盖。第 2 条尚缺 DOUBLE 到 STRING 的转换，
+第 12 条数组 VALUES 解析失败，导致第 13、14 条无法解析其临时视图。
+数组夹具同时含嵌套数组、结构和 map。现有公共 `TypeKind` 只承载标量结果，内部 List/Struct 标记不能提供 Spark 公共嵌套类型及逐层空值属性。
+该缺口需要先确定公共类型和 Arrow 结果合同。DOUBLE 到 STRING 需要对照 Spark 的 JVM 格式，特别是指数表示、负零和极值。
+
+Spark 的 [ToBinary](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/stringExpressions.scala#L3009) 在分析时求值格式参数，再选用严格 HEX、UTF-8 或严格 Base64 解码；[TryToBinary](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/TryEval.scala#L243) 复用同一解码表达式并捕获求值错误。当前 `spark_sql_binary_overlay` 验证 UTF-8 字面量格式、TRY 的 HEX 解码和部分格式诊断。格式列被拒绝，非字面量可折叠格式仍待支持。
+Lemo 的适配层先绑定 `VALUES` 表达式，再交由原生规划求值；仅用现有 `VALUES` 入口无法在适配层选择解码分支时取得常量。可评估在原生 ingress 复用现有的常量资格检查和求值器，再生成解码表达式。现有 `UNHEX` 的正则保护会将非法 HEX 转为 NULL，严格路径需要保留转换错误。共享表达式入口如需扩展，须先确认其计划兼容性，并验证列值、可折叠格式、直接与 TRY 的错误传播及 PG 行为。
+
+固定 `try-string-functions.sql` 回放 `20261211T045828Z-dc37dbe7` 中 18/35 匹配。第 34 条验证 TRY 的整数格式经字符串转换后返回 NULL。第 16、29 条另以 HEX 验证原始字节 `2020`、`0ABC`，原始黄金文本比较仍保留差异。其余未匹配包含 12 条 Base64 和 3 条可折叠格式表达式。
+[Spark 严格 Base64 校验](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/stringExpressions.scala#L2749) 允许省略末尾填充，并按 Java 的空白分类及填充状态校验。[DuckDB 固定版本](https://github.com/duckdb/duckdb/blob/d54cbbe3df/src/common/types/blob.cpp#L201) 的 `Blob::FromBase64Size` 要求输入长度为四的倍数。候选最小改动在共享标量入口接入 Spark 的严格校验和规范化，补齐所需填充后复用 DuckDB 解码，并保留严格模式与 TRY 的错误边界。共享入口扩展待确认。验收需覆盖固定回放、逐行非字面量输入、填充及空白边界、已存计划读取和 PG 标量回归。
+
+固定 `bitwise.sql` 回放 `20261211T050744Z-08dde2e2` 中 5/46 匹配。已通过空输入和全 NULL 的 `BIT_XOR`、不同整数宽度及 DISTINCT、HAVING 中的 `BIT_AND`。原生 [BitwiseGet 和 BitwiseCount 编译](../../modules/query/native_planning/src/catalyst_binding/catalyst_expression.cpp#L1521) 已包含边界报错、NULL 传播和按 BIGINT 符号扩展计数。Spark SQL 仍缺从共享表达式入口到这些节点的绑定，移位和按位操作符还需接入正确优先级。
+第 27 条 `BIT_XOR(...) OVER (PARTITION BY ... ORDER BY ...)` 已进入原生规划。其拒绝点在 [窗口片段能力校验](../../modules/query/spark_task/src/native_rdd_planning_compile.cpp#L687)，会分别约束带分组键的扩展框架和完整单分区窗口。尚需核对该用例实际生成的框架及 Hash 片段元数据，不能依据报错解除保护。验证需覆盖分组与排序、重复排序键、NULL、跨 Worker 的分区输入及 PG 窗口回归。
+
+Spark 的 `AstBuilder.withQueryResultClauses` 将 `SORT BY` 生成 `Sort(global = false)`，只约束分区内顺序。
+Lemo 的 NativeQueryBlock 仅承载排序键，`catalyst_query_blocks.cpp` 在普通绑定和计数重写路径均显式构造全局 Sort。
+后续最小接缝是在现有查询块编码中增加可选的排序范围，旧请求仍按全局解释，绑定时将分区内范围交给现有 Sort 和 SortExec。
+该共享合同变更待确认。验证需覆盖双 Worker 分区内次序、无全局排序 Shuffle、`LIMIT` 组合、黄金回放以及已有 PG 排序和旧计划解码。
+参见 [Spark AstBuilder](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/parser/AstBuilder.scala#L1162)
+和 [Lemo 分区内排序执行说明](../reference/spark-plan.md)。
+
+运行 `python3 scripts/spark_sql_inventory.py <Spark 源码目录>` 可生成 JSON，记录 SQL 序列、文件指令配置组合和未解析的导入。执行及 Analyzer 黄金文件的语句顺序与输入一致时，`expectations` 按同一顺序保存每条语句的 schema（如有）、输出或 Analyzer 快照。提供 `--file-index <固定 Git 树索引 JSON>` 时，文件集合、Git blob 哈希、导入和语句顺序均须通过核对。清单标注 UDF 执行变体和预置表夹具，并按 suite 配置、文件类型会话设置、文件指令的顺序生成初始有效配置组合；同键以后设置的值为准。该字段记录 runner 显式设置的配置。Spark 其余隐式默认值和语句执行后的会话状态由运行对照取得。清单阶段不运行 SQL。
+
+| 入口 | 当前证据和验收缺口 |
+|---|---|
+| 只读查询 | CLI 使用部署授权的固定来源，将查询块交给现有计划入口。`spark_sql_session` 对照固定版本的部分字面量、注释和排序序号黄金用例，覆盖结果、类型元数据或拒绝行为。排序序号用等价内联数据，越界诊断在 CLI 消息中包含 Spark 条件名和 SQLSTATE，以及序号与列数。Spark 的结构化错误参数和语句位置仍待对齐。全清单尚缺逐条执行证据。 |
+| SET、RESET、命名空间与临时对象 | [CLI 指南](../guides/deployment/frontend.md#spark-sql-本地-cli)列出已接入的会话配置。`spark_sql_session` 覆盖配置对后续语句生效及重置。仍需核对 Spark 配置清单、查询间隔离、当前命名空间及临时对象生命周期。 |
+| DDL、DML、元数据与 provider | `spark_sql_session` 覆盖按名读取列元数据和默认查询 EXPLAIN，包含授权失败。目录枚举、DDL/DML 及其 provider 差异仍待验收，需核对权限、表状态变化和失败后的可观察状态。 |
+| SQL 脚本和动态 SQL | 当前入口没有复合语句或动态 SQL 执行。需对照上游脚本测试核对语句顺序、变量作用域、异常处理和副作用。 |
+| 显式事务语句 | 固定 Spark 将 `START TRANSACTION`、`COMMIT` 和 `ROLLBACK` 归入 `unsupportedHiveNativeCommands`，由 `visitFailNativeCommand` 报无效语句。对照项为错误条件及无副作用。表提供者的单语句原子提交、失败恢复及并发可见性仍按各 DDL/DML 命令分别验收。`spark_sql_session` 已覆盖三条语句的 CLI 错误条件、SQLSTATE 和批次遇错停止。结构化错误参数和语句位置仍待对照。见 [Spark grammar](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/api/src/main/antlr4/org/apache/spark/sql/catalyst/parser/SqlBaseParser.g4#L425) 和 [SparkSqlParser](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkSqlParser.scala#L393)。 |
+
+Spark CLI 的 `TIMESTAMP_LTZ` 转 `TIMESTAMP_NTZ` 或 `DATE` 需要显式使用会话时区。受管 Iceberg 写入复现中，`2024-03-01 00:01:02.123456+02:00` 在 CLI 的 UTC 会话应得到 `2024-02-29 22:01:02.123456` 和 `2024-02-29`，直接依赖原生 cast 却写入 `2024-03-01 06:01:02.123456` 和 `2024-03-01`。该路径已撤回。待评估的最小接缝是为 adapter 暴露一个带显式时区参数的受限表达式，复用现有原生 `timezone` 调用绑定，保留共享执行环境配置。需验证带偏移字面量、持久列、跨日、微秒、NULL 以及已有 PG 时间行为。见 [Spark Cast](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/Cast.scala#L632)。
+
+`INSERT OVERWRITE` 在 Spark 的静态模式下对无分区子句的写入使用恒真覆盖条件，动态模式使用独立的分区覆盖计划。Lemo 的目录事务已有非分区受管表整表覆盖及目标 head 冲突检查。分区表的整表替换仍需单独核对目录事务边界。前端共享写入入口的 `StatementPlan` 目前只传递追加与分区覆盖范围，提交准备仅在收到分区范围时设置覆盖意图。整表覆盖的最小接缝是在共享语句编码中增加显式整表覆盖意图，在协调端校验覆盖授权与目标布局后映射到现有目录事务，并保留旧语句的追加语义。已有类型化分区范围只携带值，接入 Spark 的命名静态分区还需要把声明的列绑定到固定 Iceberg identity 分区字段后再提交。两项共享边界变更待确认。验收须覆盖覆盖有数据的表、零行清空、并发 head 变更时拒绝及原表保持、回执重放和 PG 追加及分区覆盖回归。见 [Spark ResolveInsertInto](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/Analyzer.scala#L1189)。
+
+`SHOW TABLES` 的固定上游实现按当前或指定命名空间枚举目录，支持模式过滤，返回命名空间、表名和临时对象标记。
+Spark 的 `SessionCatalog.listTables` 在 `global_temp` 枚举共享全局视图，再附加当前会话的局部临时视图。
+Spark 将全局视图管理器放在应用的 `SharedState` 中。Lemo CLI 当前仅有单次调用的局部临时视图，
+`SHOW TABLES IN global_temp` 已接入这部分输出。全局临时视图需要明确共享会话的身份、授权和生命周期。
+CLI 的未知命名空间诊断含 `42704 / SCHEMA_NOT_FOUND`，`SHOW COLUMNS` 的已解析名称冲突含
+`42K05 / SHOW_COLUMNS_WITH_CONFLICT_NAMESPACE` 和两侧命名空间。Spark 错误对象的结构化参数及语句位置仍待对照。
+参见 [Spark SessionCatalog](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/catalog/SessionCatalog.scala#L1028) 和
+[Spark SharedState](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/internal/SharedState.scala#L163)。
+Lemo 的 `ReadContext` 接收角色和非空的已知名称列表；`Sources` 是无角色参数的运维入口，包含已配置来源的端点信息。两者均未提供按角色和命名空间枚举的结果合同。
+待确认的最小后端接缝是由现有目录权威返回角色可见的表标识，前端处理模式过滤和输出；会话临时对象由会话合并。验收须覆盖显式与默认命名空间、不可见表、空结果、模式及临时视图。
+[Spark V1 实现](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/command/tables.scala#L850)、
+[Spark V2 实现](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/ShowTablesExec.scala#L36)、
+[Lemo Master 接口](../../modules/query/runtime/master/src/query/query_service.cpp)。
+
+**托管表 CREATE TABLE。** 固定 Spark 的 `CreateTableExec` 将标识、列、分区转换和表属性交给已解析的目录。目录报告同名表时，普通 CREATE 报错，`IF NOT EXISTS` 允许成功；后者也处理查重与提交之间的并发同名创建。
+Lemo 的 [QuerySchemaControl](../../modules/query/integration/src/query_write_preparation.cpp#L156) 已负责请求鉴权和托管目标映射。[PG 网关](../../modules/frontend/postgres/src/pg_gateway.cpp#L338)在创建映射中提供命名空间身份和所有者身份，[Iceberg 事务服务](../../modules/catalog/transaction/src/iceberg/service.cpp#L2733)要求两者非零，并以请求来源及操作标识恢复既有事务。
+候选接入是先核实部署目录能否为 Spark 会话提供可验证的命名空间及所有者映射，再复用该入口和既有提交生命周期。若现有目录无法提供映射，需先审议由目录解析身份的最小合同调整。验收需覆盖有权与无权角色、重复及并发创建、`IF NOT EXISTS`、提交失败后的状态和 PG 原路径。当前依据为源码，尚未验证 Spark 建表接入。
+[Spark V2 CreateTableExec](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/CreateTableExec.scala#L28)。
+
+首个关系绑定增量验收两张已登记表的 INNER JOIN、等值 ON 和限定列引用，
+同时覆盖自连接、歧义列、NULL 键、重复键和未授权来源。
+现有 `read_context` 接受唯一来源名列表并按请求顺序返回固定绑定。前端须先检查所有来源权限，
+同名来源的自连接共享来源描述，各 SQL 出现位置独立保留关系和列身份。
+后续 JOIN 形态按上游 grammar 和分析行为逐项验收，包括 USING/NATURAL、外连接、半连接、反连接和 LATERAL。
+
+已知差异：
+
+**TRY 聚合溢出。** `try_aggregates.sql` 本地回放 `20261210T234137Z-4ecbc2a3` 匹配 8/32，包含普通整数、全 NULL 和最终 BIGINT 溢出。前端复用宽累加后安全收窄，Spark [Sum](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/aggregate/Sum.scala#L129) 则在累加及合并状态区分空值与已溢出。中间已溢出而后续抵消的行为仍需核对；DECIMAL、区间及操作数自身错误的差异均未关闭。
+
+**内联表的全局数值窗口。** 本地 `20261210T233625Z-0f28e157` 的 `SELECT SUM(f) OVER (), SUM(d) OVER () FROM VALUES (1.25F, 1.25BD), (2.00F, 2.00BD) AS t(f,d)` 在 Stage 校验报 `parallel collection Stage must cover its actual standalone RDD domain`。同次运行的普通数值 SUM 已输出正确结果及类型。已登记来源的分区窗口复测 `20261210T233704Z-be7f830b` 通过；内联表的全局窗口仍需沿该 Stage 的 RDD 域定位。
+
+**TRY_CAST 执行合同。** Spark 的 `Cast` 按目标类型和求值模式区分不合法的类型组合、输入值转换失败与子表达式错误。Lemo [NativeQuery 表达式](../../modules/foundation/common/include/lemo/common/expression.hpp#L6)只有普通 Cast 描述，[查询入口](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_scalar.cpp#L279)据此构建默认模式的 Cast。[本地执行绑定](../../modules/query/native_planning/src/catalyst_binding/catalyst_expression.cpp#L1958)已接收 `is_try_cast()` 并传给原生引擎。
+Spark 前端目前对若干整数、布尔和浮点路径用已有表达式显式校验。动态日期和时间戳的范围、地区时区等失败需在原生转换处变为 NULL；候选最小接缝是让 NativeQuery 传递转换模式，保留普通 CAST 默认值，并验证子表达式失败继续传播及 PG 原路径。公开合同调整待讨论，区间类型还需单独核对公开表示。
+[Spark Cast](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/Cast.scala)。
+
+**嵌套 CTE 与外层列。** 固定 Spark 的 `ResolveSubquery` 在父计划上下文中分析子查询，`resolveOuterRef` 绑定外层属性。上游 `cte-nested.sql` 第 4、5 条分别在未引用 CTE 和标量子查询投影中引用外层 `id`；Lemo 回放 `20261210T225846Z-fd4a48f1` 均报未知列。第 6、23、24 条确认不可见 CTE 未被误绑定，但当前 CLI 报来源未授权，与 Spark 的关系不存在错误不同。
+Spark SQL 适配层按子块先于父块的顺序绑定，创建子查询表达式时才在 `bind_subquery` 登记父块。共享 [NativeQuery](../../modules/query/plan/src/native_values.cpp#L224) 已有外层引用标记。候选前端改动是在绑定子查询前准备外层列作用域，再复用现有捕获标记，验证本地列优先、歧义、外层身份以及未引用 CTE 的分析行为。不可见关系的错误映射需保留已登记与无权来源之间的授权边界。尚未修改运行代码。
+[Spark Analyzer](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/Analyzer.scala#L2218)。
+
+**共享路径的 PG 回归证据。** 本地运行 `20261210T230020Z-41c1d57e` 的 `pg_native_query_scalars` 通过，`pg_native_query_scopes` 在纯常量递归 CTE 的 `lemo_compile` 调用报 `0A000`。HEAD `f7256d1f4` 的 [PG 入口](../../modules/frontend/postgres/src/pg/resident.c#L108)与[测试断言](../../scripts/pg_native_query_scopes.py#L90)已包含这处合同冲突，当前工作树两个文件均无差异；未执行独立 HEAD 构建。后续 `20261210T230133Z-530579cd` 的 PG 聚合执行在自连接分组查询中报 `XX000`，诊断来自 [NativeReadSession::activate](../../modules/query/integration/src/native_read_session.cpp#L615) 的线程上下文检查。Master 失败制品 `pg-resident-2hadxxkj/master/logs/failures/*-15/failure.txt` 与 `coordinator.log` 显示查询已进入 execution，随后在该查询第一个 Stage 事件前失败；前一条查询成功交付结果。Master 在此窗口先从执行定义提取并创建 Result action，再执行 action。[普通 Result action](../../modules/query/integration/src/native_result_stage.cpp#L108)与 [来源 AQE Result action](../../modules/query/integration/src/native_adaptive_result_action.cpp#L385)均有显式请求上下文恢复入口。应先观察该查询选择的 factory 和实际调用线程，再定位未被上下文覆盖的调用；失败制品没有调用栈，尚不能选定修复位置。PG 聚合回归目前没有通过证据。
+
+当前工作树的 PG 标量用例通过。协议用例在取消查询后的下一条请求返回 `53300`，单独重跑通过（`20261211T043934Z-83114ce3`、`20261211T044042Z-c74bcdc7`）。集合操作的独立重跑 `20261211T044132Z-c3878772` 中，`INTERSECT DISTINCT` 和链式 `EXCEPT DISTINCT` 通过，`EXCEPT ALL` 外层聚合复现上述 `ThreadContext` 检查。该结果将影响范围扩到集合操作与聚合的组合，仍缺足以识别具体回调的调用栈，也未验证干净基线。
+
+诊断运行 `20261211T045100Z-9d98c2de` 的堆栈确认，Shuffle 观察器在规划线程初始化时规范化一个物理计划，复制节点时激活原生会话触发检查。观察器现已在规划线程回调中恢复捕获的 `ThreadContext`。复测 `20261211T045259Z-7019424e` 越过原先失败的 `EXCEPT ALL` 聚合及结果断言，`spark_sql_values` 通过。PG 集合操作套件随后在 `EXPLAIN (FORMAT JSON) EXECUTE` 的泛型计划处报 Range Exchange 缺少准备 Job 执行器。
+[Master ExplainPlan](../../modules/query/runtime/master/src/query/query_service.cpp#L1199) 使用不带准备任务执行器的解析入口。[Range 准备](../../modules/query/integration/src/native_read_planning.cpp#L1226) 需要运行真实采样 Job，[现有展示合同](../reference/protocols/execution-plan.md#explain-display-boundary) 要求展示前校验完整执行计划。可选方案是单独展示尚未采样的物理计划并明确待定的分区边界。该方案涉及扩展展示合同，待确认。现有验收仍要求精确可执行计划，未放宽。
+
+**TIMESTAMP 类型、时区和扩展年份。** 固定 Spark 的 `AstBuilder.visitTypeConstructor` 按会话 `spark.sql.timestampType` 解析不带修饰的 TIMESTAMP，并区分显式 LTZ 和 NTZ。LTZ 的文字解析使用会话时区；NTZ 的本地字段保持独立。固定黄金输入 `datetime-special.sql` 包含负年份、五位年份、仅年份字面量和 `make_timestamp`。
+本地回放 `20261210T222557Z-9389c89d` 匹配前两条扩展 DATE 和第三条默认 TIMESTAMP 字面量；第四条 `make_timestamp` 仍缺。当前 [Spark SQL CLI](../guides/deployment/frontend.md#spark-sql-本地-cli)支持日期、显式 NTZ 和 UTC 会话的 LTZ 字面量，LTZ 支持 Z 和小时分钟偏移。会话设置 `spark.sql.timestampType=TIMESTAMP_NTZ` 时，裸 TIMESTAMP 字面量和 CAST 类型也使用 NTZ。`spark_sql_temporal` 验证显式 NTZ 字面量和常量转换的负年份、零年及五位年份，并核对 CLI 输出。
+现有 [NativeQuery 编解码夹具](../../modules/query/plan/tests/native_query_test.cpp#L435)已表示 `Timestamp` 和 `TimestampTz`，而[结果流](../../modules/engine/executor/tests/result_stream_test.cpp#L60)对后者输出 UTC 文本，含偏移量和 BC 后缀。应先沿既有类型合同核对 Spark 会话时区如何参与字面量求值和 CLI 输出，再验收无时区、数值偏移、地区时区、跨日、DST、负年份与上下界。共享标量对带时区输入另有限制；需逐个操作确认接缝。现有证据尚未验证 Spark 时区配置、带时区构造函数或非 UTC 会话的 LTZ 行为。
+[Spark AstBuilder](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/parser/AstBuilder.scala#L3112)。
+
+**MAKE_TIMESTAMP 构造语义。** Spark 对年月日时分执行 INT 转换，秒参数为 `DECIMAL(16,6)`。恰好 60 秒进位到下一分钟，带小数的 60 秒按无效输入处理。LTZ 先将本地字段按显式或会话时区转换为瞬间，NTZ 直接保留本地字段。无效日期在 ANSI 模式报错，非 ANSI 模式返回 NULL。
+Lemo 已有 [MAKE_DATE 的共享绑定](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_scalar.cpp#L1053)和两种时间戳结果类型。当前共享入口没有六字段时间戳构造的绑定。候选接缝需验证任务内原生函数签名能否保留精确微秒，并核对进位、NULL、ANSI 失败与带时区构造。单独拼接字符串并转换无法同时证明这些规则。已核对 runner 采用的 DuckDB 2.0.0 源归档（SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）。`extension/core_functions/scalar/date/make_date.cpp` 的六参重载接收五个 BIGINT 和一个 DOUBLE，浮点小数舍入为微秒，返回无时区 TIMESTAMP；日期和时间越界抛转换异常。单 BIGINT 重载接收 epoch 微秒，拒绝无穷哨兵。`test/sql/function/timestamp/make_date.test` 覆盖六参往返、各位置 NULL 和可表示上界。候选最小接缝是通过现有标量绑定接入原生构造，以 Spark 的十进制规则先量化秒，并单独验证 60 秒进位、错误模式及 LTZ 转换；当前公开 NativeQuery 标量合同只允许 `make_date`，新增签名需按协议变更约定先讨论。
+[Spark MakeTimestamp](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/datetimeExpressions.scala#L2640)。
+
+**查询时钟。** Spark 的 `ComputeCurrentTime` 采样一次瞬间，替换整棵计划中 `CURRENT_TIMESTAMP` 与 `NOW()` 的引用；`LOCALTIMESTAMP` 从同一瞬间按查询时区得到本地值。固定 `inline-table.sql` 含重复调用去重用例。Lemo [分析设置](../../modules/query/native_planning/src/catalyst_ingress/catalyst_analyzer_settings.cpp#L206)已有查询时钟实现和快照表达式接缝，当前 Spark CLI 及公开计划标量入口尚无对应语义。应优先复用共享规划时钟，核对是否需要新增表达式标记，再验证同查询一致、跨语句重新采样、视图展开及多 Worker 一致性。
+[Spark ComputeCurrentTime](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/finishAnalysis.scala#L101)。
+
+**EXPLAIN 模式。** 固定 Spark 的 `QueryExecution.explainString` 对 `EXTENDED` 输出解析、分析、优化和物理计划，对 `COST` 输出逻辑计划统计和物理计划，对 `FORMATTED` 输出物理树与节点明细，对 `CODEGEN` 输出执行计划的 JVM 代码生成信息。
+[Lemo ExplainPlan](../../modules/query/runtime/master/src/query/query_service.cpp#L1199) 复用带角色的计划解析并返回编译后快照的文本；[响应](../../modules/query/api/protocol/schema/transport_submit_plan_request.proto.inc#L10)只提供该文本和错误字段，Spark CLI 与 PG 共用此入口。
+前端目前可输出默认计划，并按 Spark 条件拒绝 `EXPLAIN LOGICAL`。实现其余模式前，先核实能否复用规划阶段已有快照和统计，再确定是否需要公开额外数据。需分别验证四个模式的输出内容、缺失统计、授权失败和无查询执行，并明确 Lemo 的本地执行诊断如何对应 Spark 的 JVM 代码生成输出。
+[Spark QueryExecution](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/QueryExecution.scala#L293)。
+
+**显式半连接与反连接。** Spark 的 LEFT SEMI 和 LEFT ANTI 输出左侧列，右侧只参与匹配。普通等值半连接与反连接分别保留有匹配和无匹配的左侧行，右侧重复键不增加输出行数。
+Lemo 的 Catalyst 分析和优化允许 `LeftSemi` 与 `LeftAnti`，当前 [NativeQuery 入口枚举](../../modules/query/plan/include/lemo/plan/native_query.hpp)只表示 Inner、Left、Right、Full，且 [解码入口](../../modules/query/plan/src/native_values.cpp)将 Join kind 限制在 0 至 3。
+候选接缝是扩展该描述并确保 JOIN 条件仍看见右侧，后续投影和连接只能看见左侧输出。待核对既有 EXISTS/NOT EXISTS 降低是否能全量保留双侧条件作用域，再决定是否调整前端协议。
+验收需涵盖 NULL 安全比较、空侧、重复行、USING/NATURAL、后续连接和右侧授权。
+[Spark Join 类型](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/joinTypes.scala)、
+[Lemo Analyzer 校验](../../modules/query/native_planning/src/catalyst_ingress/catalyst_analyzer_read.cpp)。
+
+**精确 DECIMAL 除法。** 固定 Spark 的 `Divide.resultDecimalType` 根据两侧 precision 和 scale 推导目标类型，再按配置检查结果精度。官方 `decimalArithmeticOperations.sql` 中，
+`12345678912345.123456789123 / 0.000000012345678` 在允许精度调整时返回 `decimal(38,9)` 的 `1000000073899961059796.725866332`，关闭调整时按对应目标精度报溢出。
+[共享绑定入口](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_scalar.cpp)的 Divide 目前只接受公开整数或 DOUBLE 结果，带精确 DECIMAL 结果的 `/` 由 Spark adapter 拒绝。后续接入需要原生精确商、目标 scale 舍入和溢出检查的合同证据。同一缺口影响 DECIMAL AVG，固定 Spark [Average](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/aggregate/Average.scala#L61) 的和状态使用 `DECIMAL(p+10,s)`（有界），结果使用有界 `DECIMAL(p+4,s+4)`，以精确和与计数求商。前端浮点与数值字符串 AVG 则使用现有 DOUBLE 聚合路径。
+[Spark Divide 源码](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/arithmetic.scala#L702)。
+
+**动态除法表达式的规划栈。** 在 macOS 本地双 Worker 夹具中，
+下列合法查询进入 Master 的 planning 后 CLI 收到 `Socket closed`：
+
+```sql
+SELECT x / y / z, x / (y / z), (x / y) / (z / y)
+FROM VALUES (24, 6, 2), (24, 6, NULL) AS t(x,y,z);
+```
+
+按 Spark 的 DOUBLE 除法规则，首行应为 `2.0, 8.0, 12.0`，第二行三列均为 NULL。
+系统崩溃报告标记线程栈耗尽，触发栈反复进入
+[Builder::scalar_value](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_scalar.cpp)。
+动态除数的 ANSI 零除检查由 CASE 组成，增加了交给该递归绑定器的表达式深度。
+同一夹具、同一构建的单层动态除法和已知非零整数除数的连续除法通过。
+复现报告位于本次测试运行目录 `20261210T205938Z-569287c0`。
+本地 arm64 测试构建中，该绑定 lambda 的函数入口先保存 32 字节寄存器，再为每次进入预留 46,288 字节固定栈空间。现将常见表达式与扩展函数分派到独立绑定函数，在诊断和条目计数后选取所需路径。绑定规则和查询协议沿用原合同。
+`spark_sql_temporal` 保留原查询，并检查零除与 NULL 求值顺序。共享绑定路径的兼容性由 `pg_native_query_scalars` 验证。
+其他扩展函数的递归栈边界需按对应输入验收。
+
+**本地集合的隐藏排序键与 LIMIT。** 双 Worker CLI 验收中，
+`SELECT b FROM VALUES (2,'a'), (NULL,'n'), (1,'b') AS t(a,b) ORDER BY a DESC NULLS FIRST LIMIT 2`
+在 `ep.regions` 被拒绝，期望仅输出 `n`、`a` 两行。去掉 LIMIT 的同一排序已在
+`spark_sql_session` 验收通过。定向诊断确认 TakeOrderedAndProject 候选 Stage 使用格式 78，
+2 个实际分片对应 2 个 Task，无变体和表输出。拒绝条件为该 Stage 持有一个由下游读取登记的 Gather Exchange。
+[Spark TakeOrderedAndProjectExec](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/limit.scala)
+的分区执行先保留各片候选，多片经单分区 Shuffle 汇集后全局选取，再应用 offset 与投影。
+typed Stage 校验允许完整覆盖源分片的格式 78 本地 TopK 候选发布单桶 Gather，
+复用现有 Worker 恢复和通用 Gather 覆盖校验。双 Worker `spark_sql_session`
+已验证原 SQL及带过滤和非零 OFFSET 的结果。独立审查发现，格式 78
+未携带常规 TopN 的候选/全局配对描述，typed Stage 校验尚未独立证明
+重建计划中的消费方与候选使用相同排序及匹配的截断边界，仍待补齐。
+PG 的 `pg_distributed_limit` 在 `sorted` 场景期望分布式候选 Stage。
+同一工作区仅撤掉格式 78 校验变更后，仍在同一断言失败，归一化夹具路径后的计划一致。
+两次均为格式 26 的来源 Stage 经 Gather 交给格式 5 的全局 TopN。PG 该场景的计划断言仍待核实。
+
+[上游 Sum](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/aggregate/Sum.scala)
+对整数采用 BIGINT，现有 Spark SQL CLI 的整数 SUM 使用公开 DECIMAL(38,0)。
+当前 CLI 的 DuckDB 结果对照只证明 Lemo 行为，Spark 兼容仍须核对结果类型和溢出策略。
+验收时保留已有 PG 接口和现有 CLI 行为的回归证据，并记录每项差异。
+语法通过、内部节点存在、显式拒绝和单个配置成功各自只说明对应层次，完整支持须有终端证据。
+
 <a id="spark-framework-migration"></a>
 ## C++ Spark 规划框架迁移计划
 

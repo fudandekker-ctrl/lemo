@@ -309,9 +309,223 @@ try:
     db.execute('CREATE TABLE orders AS SELECT (i%13)::BIGINT user_id, CASE WHEN i%7=0 THEN NULL ELSE i::BIGINT END amount FROM range(20000) t(i)')
     for i,path in enumerate((a,b)):
         db.execute(f"COPY (SELECT * FROM orders WHERE rowid%2={i}) TO '{path}' (FORMAT PARQUET)")
-    coor,address,_=start([binary,'master','127.0.0.1:0',root/'pg','--frontend-role','fixture','--shared-table',f'orders={a}','--shared-table',f'orders={b}'],root/'pg','coordinator')
+    db.execute("""CREATE TABLE report_orders(user_id BIGINT, amount BIGINT);
+                  INSERT INTO report_orders VALUES
+                  (1, 4), (1, 6), (2, 10), (2, NULL), (3, NULL), (3, NULL),
+                  (4, 12), (4, -1), (NULL, 7), (0, 50),
+                  (5, 9223372036854775807), (5, 1),
+                  (6, 9223372036854775807), (6, 2), (7, 1), (7, 1)""")
+    report_a = root/'report-a.parquet'
+    report_b = root/'report-b.parquet'
+    for i, path in enumerate((report_a, report_b)):
+        db.execute(f"COPY (SELECT * FROM report_orders WHERE rowid%2={i}) TO '{path}' (FORMAT PARQUET)")
+    db.execute("CREATE TABLE report_lookup(user_id BIGINT, weight BIGINT)")
+    db.execute("INSERT INTO report_lookup VALUES (1, 100), (1, 101), (3, 300), (9, 900), (NULL, 999)")
+    lookup = root/'report-lookup.parquet'
+    db.execute(f"COPY report_lookup TO '{lookup}' (FORMAT PARQUET)")
+    coor,address,_=start([binary,'master','127.0.0.1:0',root/'pg','--frontend-role','fixture',
+                          '--shared-table',f'orders={a}','--shared-table',f'orders={b}',
+                          '--shared-table',f'public.orders={a}',
+                          '--shared-table',f'report_orders={report_a}',
+                          '--shared-table',f'report_orders={report_b}',
+                          '--shared-table',f'report_lookup={lookup}'],root/'pg','coordinator')
+    spark_settings = dict(os.environ, LEMO_SPARK_SQL_MASTER=address,
+                          LEMO_SPARK_SQL_ROLE='fixture',
+                          LEMO_SPARK_SQL_READ_SOURCES='orders\npublic.orders\nreport_orders\nreport_lookup')
+    # Admit a query before workers exist so it cannot finish before SIGINT.
+    spark = subprocess.Popen([str(binary), 'frontend', 'spark-sql', '-e', 'SELECT * FROM orders'],
+                             env=spark_settings, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    children.append(spark)
+    spark_history = root/'pg'/'logs'/'query-history.log'
+
+    def spark_events():
+        if not spark_history.exists():
+            return []
+        return [json.loads(line) for line in spark_history.read_text().splitlines(keepends=True)
+                if line.endswith('\n')]
+
+    request = wait(lambda: next((row['request_id'] for row in spark_events()
+                                  if row['event'] == 'query_state'), None))
+    spark.send_signal(signal.SIGINT)
+    out, err = spark.communicate(timeout=10)
+    assert spark.returncode != 0 and not out and 'query interrupted' in err, (out, err)
+    wait(lambda: any(row['event'] == 'query_released' and row['request_id'] == request
+                     for row in spark_events()), timeout=8)
+    assert any(row['event'] == 'query_state' and row['state'] == 'cancelled'
+               and row['request_id'] == request for row in spark_events())
+
     w1,_,_=worker(address,'pg-w1');w2,_,_=worker(address,'pg-w2')
     wait(lambda: len(members(address))==2)
+    for sql, expected in (
+            ('SELECT 1', ['1']),
+            ('SELECT `user_id` FROM `public`.`orders` WHERE user_id = 2 LIMIT 3', ['2', '2', '2']),
+            ('SELECT amount FROM orders WHERE user_id = -1', [])):
+        spark = subprocess.run([str(binary), 'frontend', 'spark-sql', '-e', sql], env=spark_settings,
+                               capture_output=True, text=True, timeout=30)
+        assert spark.returncode == 0 and spark.stdout.splitlines() == expected, (sql, spark.stdout, spark.stderr)
+    def spark_result_cleanup(count):
+        events = spark_events()
+        released = {row['request_id'] for row in events if row['event'] == 'query_released'} - {request}
+        closed = {row['request_id'] for row in events if row['event'] == 'result_cursor_closed'}
+        return len(released & closed) == count
+
+    wait(lambda: spark_result_cleanup(3))
+    report = ("SELECT user_id, COUNT(*) AS n, SUM(amount) AS total FROM report_orders "
+              "WHERE user_id > 0 GROUP BY user_id ORDER BY total DESC, user_id LIMIT 10")
+    for sql, oracle in (
+            (report, report),
+            (report.replace('LIMIT 10', 'LIMIT 4'), report.replace('LIMIT 10', 'LIMIT 4')),
+            (report.removesuffix(' LIMIT 10'), report.removesuffix(' LIMIT 10')),
+            (report.replace('total DESC', 'total DESC NULLS FIRST'),
+             report.replace('total DESC', 'total DESC NULLS FIRST')),
+            (report.replace('> 0', '> 100'), report.replace('> 0', '> 100')),
+            ("SELECT COUNT(*) AS n, SUM(amount) AS total FROM report_orders",
+             "SELECT COUNT(*) AS n, SUM(amount) AS total FROM report_orders"),
+            ("SELECT COUNT(*) AS n, SUM(amount) AS total FROM report_orders WHERE user_id > 100",
+             "SELECT COUNT(*) AS n, SUM(amount) AS total FROM report_orders WHERE user_id > 100"),
+            ("SELECT user_id AS k, SUM(amount) AS total FROM report_orders GROUP BY user_id ORDER BY k LIMIT 10",
+             "SELECT user_id AS k, SUM(amount) AS total FROM report_orders GROUP BY user_id ORDER BY k NULLS FIRST LIMIT 10"),
+            ("SELECT user_id AS k, COUNT(*) AS n FROM report_orders GROUP BY user_id "
+             "ORDER BY n DESC, k DESC NULLS FIRST LIMIT 10",
+             "SELECT user_id AS k, COUNT(*) AS n FROM report_orders GROUP BY user_id "
+             "ORDER BY n DESC, k DESC NULLS FIRST LIMIT 10")):
+        expected = ['\t'.join(r'\N' if value is None else str(value) for value in row)
+                    for row in db.execute(oracle).fetchall()]
+        spark = subprocess.run([str(binary), 'frontend', 'spark-sql', '-e', sql], env=spark_settings,
+                               capture_output=True, text=True, timeout=30)
+        assert spark.returncode == 0 and spark.stdout.splitlines() == expected, (
+            sql, expected, spark.stdout, spark.stderr)
+    wait(lambda: spark_result_cleanup(12))
+    for sql, error in (
+            ('SELECT user_id, COUNT(*) FROM report_orders', 'must appear in GROUP BY'),
+            ('SELECT SUM(amount) AS total FROM report_orders ORDER BY amount', 'requires a projected name')):
+        spark = subprocess.run([str(binary), 'frontend', 'spark-sql', '-e', sql], env=spark_settings,
+                               capture_output=True, text=True, timeout=30)
+        assert spark.returncode != 0 and error in spark.stderr, (sql, spark.stdout, spark.stderr)
+
+    for sql, oracle in (
+            ("SELECT a.user_id AS k, b.amount AS v FROM report_orders a "
+             "INNER JOIN report_orders AS b ON a.user_id = b.user_id WHERE a.user_id < 5",
+             None),
+            ("SELECT a.user_id AS k, COUNT(*) AS n FROM report_orders a "
+             "JOIN public.orders b ON b.user_id = a.user_id GROUP BY a.user_id",
+             "SELECT a.user_id AS k, COUNT(*) AS n FROM report_orders a "
+             "JOIN orders b ON b.user_id = a.user_id WHERE b.rowid % 2 = 0 GROUP BY a.user_id")):
+        expected = sorted('\t'.join(r'\N' if value is None else str(value) for value in row)
+                          for row in db.execute(oracle or sql).fetchall())
+        spark = subprocess.run([str(binary), 'frontend', 'spark-sql', '-e', sql], env=spark_settings,
+                               capture_output=True, text=True, timeout=30)
+        assert spark.returncode == 0 and sorted(spark.stdout.splitlines()) == expected, (
+            sql, expected, spark.stdout, spark.stderr)
+    for sql, error in (
+            ("SELECT user_id FROM report_orders a JOIN report_orders b ON a.user_id = b.user_id",
+             "ambiguous column"),
+            ("SELECT a.user_id FROM report_orders a JOIN private.orders b ON a.user_id = b.user_id",
+             "source is not authorized: private.orders")):
+        spark = subprocess.run([str(binary), 'frontend', 'spark-sql', '-e', sql], env=spark_settings,
+                               capture_output=True, text=True, timeout=30)
+        assert spark.returncode != 0 and error in spark.stderr, (sql, spark.stdout, spark.stderr)
+    for kind, suffix in (('LEFT OUTER', ''), ('RIGHT', ''), ('FULL OUTER', ''),
+                         ('LEFT', ' WHERE b.weight > 100 AND a.user_id > 0'),
+                         ('LEFT', ' AND b.weight > 100'),
+                         ('FULL', ' AND b.weight > 100'),
+                         ('LEFT', ' AND (b.weight = 100 OR b.weight = 300) WHERE b.weight IS NULL'),
+                         ('LEFT', ' WHERE b.weight IS NULL OR b.weight > 100 AND NOT (a.user_id = 3)'),
+                         ('LEFT', ' WHERE (b.weight IS NULL OR b.weight > 100) AND a.user_id IS NOT NULL')):
+        sql = ("SELECT a.user_id AS left_key, b.user_id AS right_key, b.weight AS weight "
+               f"FROM report_orders a {kind} JOIN report_lookup b ON a.user_id = b.user_id{suffix}")
+        expected = sorted('\t'.join(r'\N' if value is None else str(value) for value in row)
+                          for row in db.execute(sql).fetchall())
+        spark = subprocess.run([str(binary), 'frontend', 'spark-sql', '-e', sql], env=spark_settings,
+                               capture_output=True, text=True, timeout=30)
+        assert spark.returncode == 0 and sorted(spark.stdout.splitlines()) == expected, (
+            sql, expected, spark.stdout, spark.stderr)
+    compound_join = ("SELECT a.user_id AS k, b.amount AS v FROM report_orders a "
+                     "JOIN report_orders b ON a.user_id = b.user_id AND b.amount = a.amount "
+                     "WHERE a.user_id > 0 AND a.amount = b.amount")
+    expected = sorted('\t'.join(str(value) for value in row)
+                      for row in db.execute(compound_join).fetchall())
+    spark = subprocess.run([str(binary), 'frontend', 'spark-sql', '-e', compound_join],
+                           env=spark_settings, capture_output=True, text=True, timeout=30)
+    assert spark.returncode == 0 and sorted(spark.stdout.splitlines()) == expected, (
+        compound_join, expected, spark.stdout, spark.stderr)
+    no_key = ("SELECT a.user_id AS k FROM report_orders a "
+              "JOIN report_lookup b ON a.user_id = b.user_id OR b.weight = 100")
+    rejected = subprocess.run([str(binary), 'frontend', 'spark-sql', '-e', no_key],
+                              env=spark_settings, capture_output=True, text=True, timeout=30)
+    assert rejected.returncode != 0 and 'JOIN requires an equality key' in rejected.stderr, (
+        rejected.stdout, rejected.stderr)
+    for sql in (
+            "SELECT DISTINCT user_id, amount FROM report_orders ORDER BY user_id DESC, amount DESC",
+            "SELECT DISTINCT * FROM report_orders WHERE user_id = 3",
+            "SELECT user_id AS k, COUNT(*) AS rows_n, COUNT(amount) AS present, "
+            "COUNT(DISTINCT amount) AS unique_n FROM report_orders GROUP BY user_id",
+            "SELECT COUNT(amount) AS present, COUNT(DISTINCT amount) AS unique_n "
+            "FROM report_orders WHERE user_id > 100",
+            "SELECT COUNT(DISTINCT a.user_id) AS unique_n, COUNT(b.weight) AS matched "
+            "FROM report_orders a LEFT JOIN report_lookup b ON a.user_id = b.user_id"):
+        expected = ['\t'.join(r'\N' if value is None else str(value) for value in row)
+                    for row in db.execute(sql).fetchall()]
+        spark = subprocess.run([str(binary), 'frontend', 'spark-sql', '-e', sql], env=spark_settings,
+                               capture_output=True, text=True, timeout=30)
+        actual = spark.stdout.splitlines()
+        if "ORDER BY" not in sql:
+            actual, expected = sorted(actual), sorted(expected)
+        assert spark.returncode == 0 and actual == expected, (sql, expected, spark.stdout, spark.stderr)
+    for suffix in ("", " WHERE user_id > 100", " GROUP BY user_id"):
+        sql = ("SELECT COUNT(user_id, amount) AS present, "
+               "COUNT(DISTINCT user_id, amount) AS unique_n FROM report_orders" + suffix)
+        oracle = ("SELECT COUNT(*) FILTER (WHERE user_id IS NOT NULL AND amount IS NOT NULL), "
+                  "COUNT(DISTINCT ROW(user_id, amount)) "
+                  "FILTER (WHERE user_id IS NOT NULL AND amount IS NOT NULL) FROM report_orders"
+                  + suffix)
+        expected = sorted('\t'.join(str(value) for value in row) for row in db.execute(oracle).fetchall())
+        spark = subprocess.run([str(binary), 'frontend', 'spark-sql', '-e', sql], env=spark_settings,
+                               capture_output=True, text=True, timeout=30)
+        assert spark.returncode == 0 and sorted(spark.stdout.splitlines()) == expected, (
+            sql, expected, spark.stdout, spark.stderr)
+    for sql in (
+            "SELECT user_id AS k, MIN(amount) AS lo, MAX(amount) AS hi, AVG(amount) AS mean "
+            "FROM report_orders WHERE user_id < 5 GROUP BY user_id "
+            "ORDER BY mean DESC, k DESC LIMIT 10",
+            "SELECT MIN(amount) AS lo, MAX(amount) AS hi, AVG(amount) AS mean "
+            "FROM report_orders WHERE user_id > 100",
+            "SELECT MIN(amount) AS lo, MAX(amount) AS hi, AVG(DISTINCT amount) AS mean "
+            "FROM report_orders WHERE user_id < 5"):
+        spark = subprocess.run([str(binary), 'frontend', 'spark-sql', '-e', sql], env=spark_settings,
+                               capture_output=True, text=True, timeout=30)
+        assert spark.returncode == 0, (sql, spark.stdout, spark.stderr)
+        expected = db.execute(sql).fetchall()
+        cells = [line.split('\t') for line in spark.stdout.splitlines()]
+        assert len(cells) == len(expected), (sql, expected, spark.stdout)
+        for row, oracle in zip(cells, expected):
+            assert len(row) == len(oracle), (sql, row, oracle)
+            values = tuple(None if value == r'\N' else float(value) if isinstance(want, float) else int(value)
+                           for value, want in zip(row, oracle))
+            assert values == oracle, (sql, values, oracle)
+    for sql in (
+            "SELECT user_id AS k, COUNT(*) AS n FROM report_orders GROUP BY user_id "
+            "HAVING n > 1 AND SUM(amount) IS NOT NULL ORDER BY k DESC",
+            "SELECT user_id AS k FROM report_orders GROUP BY user_id "
+            "HAVING user_id > 0 AND (COUNT(*) = 2 OR SUM(amount) IS NULL) ORDER BY k DESC",
+            "SELECT 1 AS present FROM report_orders WHERE user_id > 100 HAVING COUNT(*) = 0",
+            "SELECT user_id AS k, SUM(amount) AS total FROM report_orders GROUP BY user_id "
+            "HAVING SUM(amount) > 9223372036854775807 ORDER BY total DESC LIMIT 10",
+            "SELECT COUNT(*) AS n FROM report_orders HAVING n < 0"):
+        expected = ['\t'.join(r'\N' if value is None else str(value) for value in row)
+                    for row in db.execute(sql).fetchall()]
+        spark = subprocess.run([str(binary), 'frontend', 'spark-sql', '-e', sql], env=spark_settings,
+                               capture_output=True, text=True, timeout=30)
+        assert spark.returncode == 0 and spark.stdout.splitlines() == expected, (
+            sql, expected, spark.stdout, spark.stderr)
+    rejected = subprocess.run(
+        [str(binary), 'frontend', 'spark-sql', '-e',
+         'SELECT user_id AS k FROM report_orders GROUP BY user_id HAVING amount > 0'],
+        env=spark_settings, capture_output=True, text=True, timeout=30)
+    assert rejected.returncode != 0 and 'HAVING requires a grouped column' in rejected.stderr, (
+        rejected.stdout, rejected.stderr)
+    wait(lambda: spark_result_cleanup(40))
+
     queries=["SELECT user_id,COUNT(*) AS n,SUM(amount) AS total,MIN(amount) AS lo,MAX(amount) AS hi FROM orders GROUP BY user_id HAVING COUNT(*)>1",
              "SELECT COUNT(*) AS n,COUNT(amount) AS nn,SUM(amount) AS total FROM orders WHERE user_id>2",
              "SELECT a.user_id,COUNT(*) AS n FROM orders a JOIN orders b ON a.user_id=b.user_id GROUP BY a.user_id"]
@@ -406,7 +620,7 @@ try:
     coor.send_signal(signal.SIGTERM); assert coor.wait(timeout=10)==0
     evidence={'passed':['late worker join','FIFO ready sets and membership resume','idle predecessor bypass','queued cancellation','live task selection and stage rounds','scheduler diagnostics','server query identity and expired handle rejection','global resource reservations','real Worker SIGKILL and retry',
                         'stable ID restart and new generation','drain/resume','running cancellation','result transfer','explicit terminal result release','service path ownership rejection',
-                        'concurrent owned plans and Join aggregate versus DuckDB','graceful Coordinator shutdown'],
+                        'Spark SQL CLI cancellation, reads, ordered aggregates and outer joins against DuckDB', 'concurrent owned plans and Join aggregate versus DuckDB','graceful Coordinator shutdown'],
               'root':str(root),'physical_multi_host':False,
               'fifo_baseline':{'workers':1,'slots':2,'first_ready_tasks':8,'first_collection_tasks':1,'second_tasks':2,
                                'ready_to_reserve_ns':[row['wait_ns'] for row in grants if row['request_id'] in (first_job.name,second_job.name)],

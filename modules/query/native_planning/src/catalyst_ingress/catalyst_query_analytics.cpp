@@ -10,6 +10,7 @@
 #include "lemo/catalyst/expressions/grouping.hpp"
 #include "lemo/native_planning/catalyst_query.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/plan/native_aggregate.hpp"
 #include "lemo/plan/native_subquery.hpp"
 #include "lemo/catalyst/expressions/scalar_subquery.hpp"
 #include "lemo/catalyst/expressions/exists.hpp"
@@ -46,11 +47,12 @@ namespace lemo::catalyst_ingress_detail {
 namespace {
 bool is_native_aggregate(const std::string &name) {
     static const std::set<std::string> functions{
-        "count", "count_star", "sum", "min", "max", "avg", "stddev_samp", "stddev_pop",
-        "var_samp", "var_pop", "bool_and", "bool_or", "covar_pop", "covar_samp", "corr",
+        "count", "count_star", "sum", "min", "max", "avg", "stddev_samp", "stddev_samp_nan", "stddev_pop",
+        "var_samp", "var_samp_nan", "var_pop", "bool_and", "bool_or", "covar_pop", "covar_samp", "corr",
+        "skewness_pop", "skewness_pop_nan", "kurtosis_pop", "kurtosis_pop_nan", "first", "last",
         "regr_count", "regr_slope", "regr_intercept", "regr_r2", "regr_avgx", "regr_avgy",
         "regr_sxx", "regr_syy", "regr_sxy"};
-    return functions.count(name)!=0;
+    return functions.count(name)!=0 || native_bitwise_aggregate(name);
 }
 // Only integer literals and range-safe integer Cast chains are frozen here.
 // This is a shape/range proof, not evaluation of arbitrary frame expressions.

@@ -138,7 +138,7 @@ def make_checks(*, query, db, file, native_files, root, explain_native, literal)
     def native_stats():
         return {key:int(value) for key,value in (item.split('=') for item in query('SELECT lemo_execution_stats()')[0][0].split())}
 
-    def distributed_explain(body,analyze=False,join_strategy=None):
+    def distributed_explain(body,analyze=False,join_strategy=None,*,pending_range=False):
         if join_strategy is not None:
             assert not analyze and join_strategy=='shuffle'
             bound=root/'native-explicit-strategy.bound'
@@ -153,7 +153,12 @@ def make_checks(*, query, db, file, native_files, root, explain_native, literal)
         properties=document[0]
         assert properties['Planning Path']=='native' and properties['Fallback'].startswith('disabled'),document
         physical=properties['Distributed Plan']
-        assert_native_explain(physical)
+        if pending_range:
+            assert not analyze and physical.startswith('planning_path native\nfallback disabled'),physical
+            assert 'range_boundaries pending execution-time sampling' in physical,physical
+            assert 'Exchange RangePartitioning' in physical and 'LEMO_PLAN 1\n' not in physical,physical
+        else:
+            assert_native_explain(physical)
         assert 'worker_capabilities not_checked' in physical,physical
         after=native_stats()
         assert after['portal_starts']==before['portal_starts']+(1 if analyze else 0),(before,after)

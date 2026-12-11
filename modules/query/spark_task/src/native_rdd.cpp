@@ -419,8 +419,10 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffle_exchan
     }
     if (native_expand_in_local_lineage(*parent) &&
             !access.cast<const c::SinglePartition>(node->output_partitioning()) && !hash) {
-        require(range_binding && is_integer_project_set_input(*parent),
-            "Expand Exchange requires Single, Hash or a prepared integer ProjectSet Range");
+        const auto expanded = native_expand_input(*parent);
+        const bool replicated_rows = expanded && access.cast<const e::ReplicateRowsExec>(expanded->region());
+        require(range_binding && (is_integer_project_set_input(*parent) || replicated_rows),
+            "Expand Exchange requires Single, Hash or a prepared integer ProjectSet or ReplicateRows Range");
     }
     require((range_binding || node->child()->fast_equals(*parent->region())) && same_attributes(node->output(), parent->region()->output()),
         "native Gather parent does not match physical input");

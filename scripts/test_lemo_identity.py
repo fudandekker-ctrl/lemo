@@ -22,6 +22,7 @@ class Identity(unittest.TestCase):
         self.assertEqual(help_result.returncode, 2)
         self.assertIn('lemo master', help_result.stderr)
         self.assertIn('lemo frontend pg', help_result.stderr)
+        self.assertIn('lemo frontend spark-sql', help_result.stderr)
         for role in ('master', 'worker'):
             current = self.run_cli(role)
             self.assertEqual(current.returncode, 1)
@@ -37,7 +38,46 @@ class Identity(unittest.TestCase):
         self.assertIn('bootstrap', result.stdout)
         result = self.run_cli('frontend', 'mysql')
         self.assertEqual(result.returncode, 1)
-        self.assertIn('only pg is implemented', result.stderr)
+        self.assertIn('lemo frontend spark-sql -e SQL', result.stderr)
+
+    def test_spark_sql_local_admission(self):
+        result = self.run_cli('frontend', 'spark-sql', '--help')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('spark-sql -e SQL', result.stdout)
+        self.assertIn('-f FILE', result.stdout)
+        for sql, diagnostic in (
+            ('INSERT INTO t VALUES (1)', 'missing deployment setting LEMO_SPARK_SQL_WRITE_TARGETS'),
+            ('SELECT 1; SELECT 2', 'missing deployment setting LEMO_SPARK_SQL_ROLE'),
+        ):
+            with self.subTest(sql=sql):
+                result = self.run_cli('frontend', 'spark-sql', '-e', sql)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(diagnostic, result.stderr)
+        result = self.run_cli('frontend', 'spark-sql', '-e', 'SELECT * FROM t LIMIT -1')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertNotIn('deployment setting', result.stderr)
+        settings = {'LEMO_SPARK_SQL_READ_SOURCES': 'catalog.public.orders'}
+        result = self.run_cli('frontend', 'spark-sql', '-e',
+                              'SELECT `order id` FROM `catalog`.public.`orders` LIMIT 1',
+                              settings=settings)
+        self.assertIn('missing deployment setting LEMO_SPARK_SQL_ROLE', result.stderr)
+        result = self.run_cli('frontend', 'spark-sql', '-e', 'SELECT * FROM catalog.private.orders',
+                              settings=settings)
+        self.assertIn('source is not authorized', result.stderr)
+
+    def test_spark_sql_cli_error_continuation(self):
+        option = ('--hiveconf', 'hive.cli.errors.ignore=true')
+        setting = 'spark.sql.orderByOrdinal'
+        result = self.run_cli('frontend', 'spark-sql', *option, '-e',
+                              f'SET {setting}=false; COMMIT; SET {setting}')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [f'{setting}\tfalse'] * 2)
+        self.assertIn('[INVALID_STATEMENT_OR_CLAUSE]', result.stderr)
+
+        result = self.run_cli('frontend', 'spark-sql', '-e', f'SET {setting}=false; ROLLBACK;', *option)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [f'{setting}\tfalse'])
+        self.assertIn('[INVALID_STATEMENT_OR_CLAUSE]', result.stderr)
 
     def test_frontend_script_in_relocated_distribution(self):
         with tempfile.TemporaryDirectory(dir=BINARY.parent) as directory:

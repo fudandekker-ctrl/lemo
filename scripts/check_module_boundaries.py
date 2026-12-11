@@ -40,6 +40,7 @@ ALLOWED = {
     "native_fragment": {"native_fragment", "common", "protocol", "plan", "duckdb"},
     "storage_formats": {"storage_formats", "storage", "common", "executor"},
     "storage": {"storage", "common", "executor"},
+    "spark_sql_frontend": {"spark_sql_frontend", "client", "plan", "common", "query_protocol", "protocol", "transport"},
     "frontend": {"frontend", "client", "plan", "common", "protocol", "transport"},
     "master": {"query_handoff", "adaptive_contracts", "adaptive_statistics", "adaptive_native", "compilation", "cluster", "result", "master", "plan", "common", "protocol", "storage", "transport", "executor", "scheduler"},
     "worker": {"result", "worker", "client", "common", "protocol", "storage", "transport", "executor", "native_planning", "duckdb", "rdd"},
@@ -86,6 +87,7 @@ MODULES = {
     "duckdb": Path("modules/engine/duckdb"),
     "execution": Path("modules/query/execution"),
     "executor": Path("modules/engine/executor"),
+    "spark_sql_frontend": Path("modules/frontend/spark_sql"),
     "frontend": Path("modules/frontend/postgres"),
     "master": Path("modules/query/runtime/master"),
     "native_planning": Path("modules/query/native_planning"),
@@ -151,7 +153,7 @@ def owner(path):
             relative = Path("src") / name / relative.relative_to(module / "src")
             break
         if relative.is_relative_to(module / "include"):
-            if name in {"query_protocol", "native_fragment", "protocol_wire", "metadata_model", "adaptive_contracts", "adaptive_statistics", "adaptive_native", "query_handoff"}:
+            if name in {"spark_sql_frontend", "query_protocol", "native_fragment", "protocol_wire", "metadata_model", "adaptive_contracts", "adaptive_statistics", "adaptive_native", "query_handoff"}:
                 return name
             relative = relative.relative_to(module)
             break
@@ -300,8 +302,9 @@ def main():
     # physical storage APIs back in through an indirect include.
     pending = [ROOT / "modules/query/plan/include/lemo/plan/native_query.hpp",
                ROOT / "modules/query/plan/include/lemo/plan/source_binding.hpp",
-               *[p for base in (ROOT / MODULES["frontend"] / "src", ROOT / MODULES["frontend"] / "include")
-                 for p in base.rglob("*") if p.suffix in SOURCE_SUFFIXES]]
+               *[p for frontend in ("frontend", "spark_sql_frontend")
+                 for subtree in ("src", "include")
+                 for p in (ROOT / MODULES[frontend] / subtree).rglob("*") if p.suffix in SOURCE_SUFFIXES]]
     seen = set()
     forbidden = {"lemo/plan/plan.hpp", "lemo/plan/rdd.hpp", "lemo/protocol/task.hpp",
                  "lemo/protocol/remote_task.hpp"}

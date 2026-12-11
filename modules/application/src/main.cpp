@@ -1,6 +1,7 @@
 #include "lemo/storage/file_io_engine.hpp"
 #include "lemo/catalog/iceberg_references.hpp"
 #include "admin_commands.hpp"
+#include "lemo/frontend/spark_sql.hpp"
 #include "lemo/master/task_scheduler.hpp"
 #include "lemo/common/environment.hpp"
 #include "lemo/common/log_record.hpp"
@@ -89,8 +90,10 @@ int main(int argc, char **argv) {
         lemo::install_native_planning_sql_conf_runtime(lemo::internal::config::SystemProvider(
             [](const std::string &key) { return lemo::internal::config::EnvProvider{}.get(key); }), lemo::TaskSchedulerImpl::is_current_scheduler_thread);
         if (argc >= 2 && std::string(argv[1]) == "frontend") {
+            if (argc >= 3 && std::string(argv[2]) == "spark-sql")
+                return lemo::run_spark_sql(argc - 3, argv + 3);
             if (argc < 3 || std::string(argv[2]) != "pg")
-                throw std::invalid_argument("usage: lemo frontend pg init|start|bootstrap|stop|status|bind [OPTIONS]; only pg is implemented");
+                throw std::invalid_argument("usage: lemo frontend pg init|start|bootstrap|stop|status|bind [OPTIONS] or lemo frontend spark-sql -e SQL | -f FILE");
             std::vector<char *> arguments;
             auto script = frontend_script().string();
             arguments.push_back(const_cast<char *>("python3"));
@@ -186,6 +189,7 @@ int main(int argc, char **argv) {
                       << "  lemo internal-resume|internal-status|internal-abort|internal-reclaim ENDPOINT WAREHOUSE OPERATION\n"
                       << "  lemo master HOST:PORT ROOT [OPTIONS]\n"
                       << "  lemo worker MASTER HOST:PORT ROOT [OPTIONS]\n"
+                      << "  lemo frontend spark-sql -e SQL | -f FILE\n"
                       << "  lemo frontend pg init|start|bootstrap|stop|status|bind [OPTIONS]\n"
                       << "  lemo cluster-submit MASTER --native-query FILE --principal ROLE\n"
                       << "  lemo metadata-rewrite-status|metadata-resume-rewrite ENDPOINT TABLE OPERATION\n"

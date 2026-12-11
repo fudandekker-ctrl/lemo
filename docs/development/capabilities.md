@@ -10,6 +10,10 @@
 
 源码入口：[PG Query 接管](../../modules/frontend/postgres/src/pg/plan_adapter.c)、[owned adapter](../../modules/frontend/postgres/src/pg_adapter.cpp)、[Catalyst 查询构造](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query.cpp)、[生产编译组合](../../modules/query/integration/src/query_preparation.cpp)。Task 和片段版本以[协议](../reference/protocols/task.md)为准。
 
+[Spark SQL 本地 CLI](../guides/deployment/frontend.md#spark-sql-本地-cli) 的 adapter
+也生成 owned NativeQuery 并接入同一物理链。该入口按部署配置限定可读来源，
+SQL 准入范围由该 CLI 的解析器和 adapter 决定。
+
 ### Spark RDD 组合的源码边界
 
 统一 Spark 规划链已接入受限的 Hash 重分区输入、Union/Coalesce、OneRow/内部零业务列、LIMIT/TopK 边界及 CollectTail，详细准入由 [RDD owner](../reference/rdd-core.md#native-single-shuffled-rdd) 与 [SparkPlan owner](../reference/spark-plan.md#special-limits)维护。Tail 使用 format88/Task98，通用 Coalesce 的同 Task 多父组合使用 Region V4/Task99；新增实现与测试源码未编译或运行，不扩大正常 PG ingress、公开零列结果或完整恢复的验收范围。

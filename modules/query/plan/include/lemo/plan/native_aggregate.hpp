@@ -28,7 +28,10 @@ inline void native_aggregate_contract(const std::string &name, size_t arguments,
     const bool single=name=="count" || name=="sum" || name=="avg" || name=="min" || name=="max" ||
         name=="stddev_samp" || name=="stddev_samp_nan" || name=="stddev_pop" || name=="var_samp" || name=="var_samp_nan" || name=="var_pop" || name=="kurtosis_pop" || name=="kurtosis_pop_nan" || name=="skewness_pop" || name=="skewness_pop_nan" || name=="product" ||
         name=="bool_and" || name=="bool_or" || name=="collect_list" || name=="collect_set" || native_bitwise_aggregate(name);
-    if((pair && arguments==2) || (single && arguments==1))return;
+    // The Catalyst binder consumes the third argument as a literal policy.
+    const bool paired_policy = (name == "corr" || name == "covar_samp") && arguments == 3;
+    const bool first_last_policy = (name == "first" || name == "last") && (arguments == 1 || arguments == 2);
+    if((pair && arguments==2) || (single && arguments==1) || paired_policy || first_last_policy)return;
     throw std::invalid_argument("unsupported native aggregate name/arity");
 }
 // Metadata compatibility only; actual DuckDB aggregate/window contracts stay unchanged.
@@ -47,11 +50,9 @@ inline void native_window_contract(const std::string &name, size_t arguments, bo
         if(filter)throw std::invalid_argument("FILTER requires aggregate window");
         const bool valid=ranking?arguments==0:(name=="lag" || name=="lead")?arguments>=1 && arguments<=3:name=="nth_value"?arguments==2:arguments==1;
         if(!valid)throw std::invalid_argument("native window argument count");
-    } else if(name=="first" || name=="any_value" || name=="last") {
-        // Native First uses first (respect NULLs) or any_value (ignore NULLs).
-        // Last uses its separately authenticated native NULL policy.
-        // Keep their Window admission separate from grouped aggregate policy.
-        if(arguments!=1)throw std::invalid_argument("native First/Last Window argument count");
+    } else if(name=="any_value") {
+        // The resolved native First with ignore-nulls has only the value child.
+        if(arguments!=1)throw std::invalid_argument("native AnyValue Window argument count");
     } else native_aggregate_contract(name,arguments,false);
 }
 } // namespace lemo

@@ -20,6 +20,7 @@
 #include <duckdb/planner/expression/bound_function_expression.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/planner/expression/bound_case_expression.hpp>
+#include <duckdb/planner/expression/bound_comparison_expression.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/planner/expression/bound_lambda_expression.hpp>
 #include <duckdb/planner/expression_iterator.hpp>
@@ -1019,6 +1020,150 @@ catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_scala
     auto access = execution::CurrentAccess::get();
     return catalyst::NodeFactory<NativeExpressionFunction>::make(access, schema + "." + name, std::move(arguments), std::move(snapshot));
 }
+bool is_native_utf8_encoding_function(const catalyst::NativeScalarFunction &function) {
+    const auto *native = dynamic_cast<const NativeExpressionFunction *>(&function);
+    return native && native->debug_name() == "main.encode" &&
+        native->input_types() == std::vector<catalyst::AnnotatedType>{catalyst::AnnotatedType(duckdb::LogicalType::VARCHAR)} &&
+        native->result_type() == catalyst::AnnotatedType(duckdb::LogicalType::BLOB);
+}
+
+bool is_native_utf8_decoding_function(const catalyst::NativeScalarFunction &function) {
+    const auto *native = dynamic_cast<const NativeExpressionFunction *>(&function);
+    return native && native->debug_name() == "main.decode" &&
+        native->input_types() == std::vector<catalyst::AnnotatedType>{catalyst::AnnotatedType(duckdb::LogicalType::BLOB)} &&
+        native->result_type() == catalyst::AnnotatedType(duckdb::LogicalType::VARCHAR);
+}
+
+bool is_native_hex_function(const catalyst::NativeScalarFunction &function) {
+    const auto *native = dynamic_cast<const NativeExpressionFunction *>(&function);
+    if (!native || native->debug_name() != "main.hex" ||
+        !(native->result_type() == catalyst::AnnotatedType(duckdb::LogicalType::VARCHAR))) return false;
+    const auto types = native->input_types();
+    if (types.size() != 1) return false;
+    const auto &input = types.front();
+    return input == catalyst::AnnotatedType(duckdb::LogicalType::VARCHAR) ||
+        input == catalyst::AnnotatedType(duckdb::LogicalType::BLOB) ||
+        input == catalyst::AnnotatedType(duckdb::LogicalType::BIGINT);
+}
+
+bool is_native_bin_function(const catalyst::NativeScalarFunction &function) {
+    const auto *native = dynamic_cast<const NativeExpressionFunction *>(&function);
+    return native && native->debug_name() == "main.bin" &&
+        native->input_types() == std::vector<catalyst::AnnotatedType>{catalyst::AnnotatedType(duckdb::LogicalType::BIGINT)} &&
+        native->result_type() == catalyst::AnnotatedType(duckdb::LogicalType::VARCHAR);
+}
+
+catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_codepoint_reverse(duckdb::Connection &connection) {
+    namespace d = duckdb;
+    const auto &text = d::LogicalType::VARCHAR;
+    const auto slot = [&] { return d::make_uniq<d::BoundReferenceExpression>(text, 0); };
+    const auto constant = [](d::Value value) { return d::make_uniq<d::BoundConstantExpression>(std::move(value)); };
+    const auto call = [&](const char *name, auto... children) {
+        d::vector<d::unique_ptr<d::Expression>> arguments;
+        (arguments.push_back(std::move(children)), ...);
+        return bind_native_scalar(connection, "main", name, std::move(arguments));
+    };
+    auto points = call("regexp_extract_all", slot(), constant(d::Value("(?s).")));
+    auto reversed = call("list_slice", std::move(points), constant(d::Value::BIGINT(-1)),
+        constant(d::Value::BIGINT(1)), constant(d::Value::BIGINT(-1)));
+    auto joined = call("list_aggregate", std::move(reversed), constant(d::Value("string_agg")), constant(d::Value("")));
+    auto empty = d::BoundComparisonExpression::Create(d::ExpressionType::COMPARE_EQUAL, slot(), constant(d::Value("")));
+    auto result = d::make_uniq<d::BoundCaseExpression>(std::move(empty), constant(d::Value("")), std::move(joined));
+    auto access = execution::CurrentAccess::get();
+    return catalyst::NodeFactory<NativeExpressionFunction>::make(access, "reverse_codepoints",
+        std::vector<catalyst::AnnotatedType>{catalyst::AnnotatedType(text)}, snapshot_native_expression(connection, *result));
+}
+
+bool is_native_codepoint_reverse(const catalyst::NativeScalarFunction &function) {
+    const auto *native = dynamic_cast<const NativeExpressionFunction *>(&function);
+    return native && native->debug_name() == "reverse_codepoints";
+}
+
+catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_date_text_normalization(duckdb::Connection &connection) {
+    namespace d = duckdb;
+    const auto &text = d::LogicalType::VARCHAR;
+    const auto constant = [](const char *value) { return d::make_uniq<d::BoundConstantExpression>(d::Value(value)); };
+    d::vector<d::unique_ptr<d::Expression>> extract;
+    extract.push_back(d::make_uniq<d::BoundReferenceExpression>(text, 0));
+    // Partial dates must consume the entire input. Only a full date may have a time suffix.
+    extract.push_back(constant(R"(^(?s:([+-]?[0-9]{4,7}(?:-[0-9]{1,2}(?:-[0-9]{1,2}|\z)|\z))(?:[ T].*)?)$)"));
+    extract.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(1)));
+    auto prefix = bind_native_scalar(connection, "main", "regexp_extract", std::move(extract));
+    const auto append_default = [&](d::unique_ptr<d::Expression> input, const char *pattern, const char *replacement) {
+        d::vector<d::unique_ptr<d::Expression>> arguments;
+        arguments.push_back(std::move(input));
+        arguments.push_back(constant(pattern));
+        arguments.push_back(constant(replacement));
+        return bind_native_scalar(connection, "main", "regexp_replace", std::move(arguments));
+    };
+    auto signed_year = append_default(std::move(prefix), R"(^\+)", "");
+    auto with_month = append_default(std::move(signed_year), "^(-?[0-9]{4,7})$", R"(\1-01)");
+    auto with_day = append_default(std::move(with_month), "^(-?[0-9]{4,7}-[0-9]{1,2})$", R"(\1-01)");
+    auto access = execution::CurrentAccess::get();
+    return catalyst::NodeFactory<NativeExpressionFunction>::make(access, "normalize_date_text",
+        std::vector<catalyst::AnnotatedType>{catalyst::AnnotatedType(text)}, snapshot_native_expression(connection, *with_day));
+}
+
+bool is_native_date_text_normalization(const catalyst::NativeScalarFunction &function) {
+    const auto *native = dynamic_cast<const NativeExpressionFunction *>(&function);
+    return native && native->debug_name() == "normalize_date_text";
+}
+
+catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_spark_date_format(duckdb::Connection &connection) {
+    namespace d = duckdb;
+    const auto slot = [] { return d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::DATE, 0); };
+    const auto constant = [](d::Value value) { return d::make_uniq<d::BoundConstantExpression>(std::move(value)); };
+    const auto call = [&](const char *name, auto... children) {
+        d::vector<d::unique_ptr<d::Expression>> arguments;
+        (arguments.push_back(std::move(children)), ...);
+        return bind_native_scalar(connection, "main", name, std::move(arguments));
+    };
+    auto year = call("year", slot());
+    auto negative = d::BoundComparisonExpression::Create(d::ExpressionType::COMPARE_LESSTHAN,
+        year->Copy(), constant(d::Value::BIGINT(0)));
+    auto extended = d::BoundComparisonExpression::Create(d::ExpressionType::COMPARE_GREATERTHAN,
+        year->Copy(), constant(d::Value::BIGINT(9999)));
+    auto positive_format = d::make_uniq<d::BoundCaseExpression>(std::move(extended),
+        constant(d::Value("+%04d-%s")), constant(d::Value("%04d-%s")));
+    auto format = d::make_uniq<d::BoundCaseExpression>(std::move(negative),
+        constant(d::Value("-%04d-%s")), std::move(positive_format));
+    auto month_day = call("strftime", slot(), constant(d::Value("%m-%d")));
+    auto result = call("printf", std::move(format), call("abs", std::move(year)), std::move(month_day));
+    auto access = execution::CurrentAccess::get();
+    return catalyst::NodeFactory<NativeExpressionFunction>::make(access, "format_spark_date",
+        std::vector<catalyst::AnnotatedType>{catalyst::AnnotatedType(d::LogicalType::DATE)},
+        snapshot_native_expression(connection, *result));
+}
+
+bool is_native_spark_date_format(const catalyst::NativeScalarFunction &function) {
+    const auto *native = dynamic_cast<const NativeExpressionFunction *>(&function);
+    return native && native->debug_name() == "format_spark_date";
+}
+
+bool is_native_make_date_function(const catalyst::NativeScalarFunction &function) {
+    const auto *native = dynamic_cast<const NativeExpressionFunction *>(&function);
+    const catalyst::AnnotatedType integer(duckdb::LogicalType::BIGINT);
+    return native && native->debug_name() == "main.make_date" &&
+        native->input_types() == std::vector<catalyst::AnnotatedType>{integer, integer, integer} &&
+        native->result_type() == catalyst::AnnotatedType(duckdb::LogicalType::DATE);
+}
+
+bool is_native_unhex_function(const catalyst::NativeScalarFunction &function) {
+    const auto *native = dynamic_cast<const NativeExpressionFunction *>(&function);
+    const catalyst::AnnotatedType text(duckdb::LogicalType::VARCHAR);
+    return native && native->debug_name() == "main.unhex" &&
+        native->input_types() == std::vector<catalyst::AnnotatedType>{text} &&
+        native->result_type() == catalyst::AnnotatedType(duckdb::LogicalType::BLOB);
+}
+
+bool is_native_full_match_function(const catalyst::NativeScalarFunction &function) {
+    const auto *native = dynamic_cast<const NativeExpressionFunction *>(&function);
+    const catalyst::AnnotatedType text(duckdb::LogicalType::VARCHAR);
+    return native && native->debug_name() == "main.regexp_full_match" &&
+        native->input_types() == std::vector<catalyst::AnnotatedType>{text, text} &&
+        native->result_type() == catalyst::AnnotatedType(duckdb::LogicalType::BOOLEAN);
+}
+
 catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_like_function(duckdb::Connection &connection,
         std::vector<catalyst::AnnotatedType> arguments) {
     auto expression=like_template(connection,arguments);auto snapshot=snapshot_native_expression(connection,*expression);

@@ -496,7 +496,7 @@ lemo_label_tests(resource_2
 
   pg_resident_protocol
 
-  cluster_membership_gc cluster_service console_resident    membership_wire
+  cluster_membership_gc cluster_service spark_sql_slice spark_sql_expressions spark_sql_binary_overlay spark_sql_expression_errors spark_sql_membership spark_sql_values spark_sql_grouping spark_sql_joins spark_sql_case spark_sql_session spark_sql_temporal spark_sql_insert console_resident    membership_wire
    native_fragment_network                       network_concurrent_recovery
 
   network_lifecycle partitioned_output partitioned_output_slices pg_aggregate_demand pg_boolean_exists pg_calendar_expression

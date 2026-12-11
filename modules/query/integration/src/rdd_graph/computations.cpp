@@ -152,6 +152,8 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
             e::PlanningBorrow<const c::NullableMarkJoin>{};
         const bool left_single = broadcast_join &&
             bool(e::CurrentAccess::get().cast<const c::LeftSingle>(broadcast_join->join_type()));
+        const auto broadcast_hash = e::CurrentAccess::get().cast<const e::joins::BroadcastHashJoinExec>(broadcast_join);
+        const bool null_aware_anti = broadcast_hash && broadcast_hash->is_null_aware_anti_join();
         const auto sort=e::CurrentAccess::get().cast<const e::SortExec>(region.boundary->region());
         const bool sort_body=sort && region.root==region.boundary;
         const auto topk=e::CurrentAccess::get().cast<const NativeTakeOrderedPlanningRDD>(region.boundary);
@@ -1026,13 +1028,13 @@ ComputationDescription describe_computations(const e::PlanningBorrow<const Nativ
                 request.selected_node=std::make_shared<p::PartitionedNestedLoopJoinNode>(description,
                     p::PartitionedNestedLoopJoinSpec{p::JoinType::Inner,predicate,0,1,true});
             } else if(broadcast_body) {
-                if (nullable_mark || left_single) {
+                if (nullable_mark || left_single || null_aware_anti) {
                     const p::RegionRef computation{session, p::RegionId(next_region++)};
                     description.regions.push_back(computation);
                     p::ClosedSubquerySpec spec;
                     spec.mode = left_single ? p::SubqueryMode::Single : p::SubqueryMode::Mark;
                     spec.computation = computation;
-                    spec.null_aware = bool(nullable_mark);
+                    spec.null_aware = bool(nullable_mark) || null_aware_anti;
                     spec.reject_multiple_rows = left_single;
                     spec.stream_port = broadcast->sides().stream_index;
                     request.kind = p::PhysicalNodeKind::ClosedSubquery;

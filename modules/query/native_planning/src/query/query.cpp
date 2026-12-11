@@ -10,6 +10,7 @@
 #include <cmath>
 #include "lemo/native_planning/detail/runtime_functions.hpp"
 #include "../shared/fixed_source.hpp"
+#include "../shared/numeric_text_validation.hpp"
 #include "lemo/plan/native_scalar.hpp"
 #include "lemo/plan/native_aggregate.hpp"
 #include "lemo/plan/native_range.hpp"
@@ -251,6 +252,10 @@ d::unique_ptr<d::ParsedExpression> expression(const Expression &value,bool unqua
         if(value->name=="count_star" || value->name=="count" || value->name=="sum" || value->name=="min" || value->name=="max" || value->name=="avg")
             return d::make_uniq<d::FunctionExpression>(d::Identifier(value->name),std::move(args));
         const auto contract=native_scalar_contract(value->name,args.size());
+        if (const auto *pattern = numeric_text_validation_pattern(value->name)) {
+            args.push_back(d::ConstantExpression::FromValue(d::Value(pattern)));
+            return d::make_uniq<d::FunctionExpression>(d::Identifier("regexp_full_match"), std::move(args));
+        }
         if(contract.family==ScalarFamily::BooleanNot)
             return d::make_uniq<d::OperatorExpression>(d::ExpressionType::OPERATOR_NOT,std::move(args));
         if(contract.family==ScalarFamily::Membership)

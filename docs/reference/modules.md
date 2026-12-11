@@ -15,7 +15,7 @@
 | 公共基础 | `modules/foundation/` | common、通用配置、通信、指纹和规划内存设施 |
 | 存储 | `modules/storage/` | 文件/对象存储、格式访问及 FileIO；DuckDB 文件系统适配保留显式引擎依赖 |
 | 目录与事务 | `modules/catalog/` | metastore、第三方元信息、快照、表事务；独立服务仍由 modules/catalog/service 构建 |
-| 前端 | `modules/frontend/` | 当前 PostgreSQL 协议、绑定、权限、Portal 和网关 |
+| 前端 | `modules/frontend/` | PostgreSQL 协议、绑定、权限、Portal 和网关，以及 Spark SQL 本地 CLI 与 adapter |
 | 单机引擎 | `modules/engine/` | DuckDB 类型、语义、局部片段执行和原生批次适配 |
 | 分布式查询 | `modules/query/` | 查询契约、规划、RDD/Stage/Task、查询调度、Shuffle 控制、AQE 与引擎/目录适配 |
 | 集群 | `modules/cluster/` | 成员、容量与预留、任务协议/客户端、Worker 执行承载 |
@@ -252,6 +252,7 @@ Coordinator 继续在 `source_controls_replanning` 分支内处理 source 候选
 
 | 交接 | 源码入口 |
 |---|---|
+| Spark SQL CLI 与 adapter | `modules/frontend/spark_sql/` 负责单语句解析、允许来源检查、`NativeQuery` 构造和结果游标消费；依赖公共查询合同与 cluster client |
 | PG 绑定与执行 | [plan_adapter.c](../../modules/frontend/postgres/src/pg/plan_adapter.c) 适配绑定后的计划，[runtime.c](../../modules/frontend/postgres/src/pg/runtime.c) 管理执行句柄，[pg_gateway.cpp](../../modules/frontend/postgres/src/pg_gateway.cpp) 的 `Session::refresh/execute` 刷新固定读取上下文并提交查询 |
 | 来源解析与物理规划 | [cluster.cpp](../../modules/application/src/cluster.cpp) 组装配置及查询协作者，[query_preparation.cpp](../../modules/query/integration/src/query_preparation.cpp) 的 `FixedQuerySources/ScopedQueryCompiler` 固定来源并交接编译读取租约，[sql_execution.cpp](../../modules/query/integration/src/sql_execution.cpp) 固定来源，生产查询通过 C++ Spark 规划应用编译，[physical_rdd.cpp](../../modules/query/lowering/physical/src/physical_rdd.cpp) 的 `lower_physical_partitions` 落实物理分区。实例归属见[共享规划实例](planning-kernel.md#master-共享规划实例) |
 | 计划校验与比较 | [typed_execution.cpp](../../modules/query/plan/src/typed_execution.cpp) 维护不可变校验记录和依赖失效传播，[plan_codec.cpp](../../modules/query/plan/src/plan_codec.cpp) 构造快照。[plan/comparison.hpp](../../modules/query/plan/include/lemo/plan/comparison.hpp) 比较执行定义，[master/plan_comparison.hpp](../../modules/query/runtime/master/include/lemo/master/plan_comparison.hpp) 补充 AQE 版本身份 |

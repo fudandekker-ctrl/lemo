@@ -305,6 +305,10 @@ def parser():
     result.add_argument('--suite', choices=['ut', 'it', 'e2e', 'tooling', 'all'], default='all')
     result.add_argument('--tests', nargs='+', default=[], help='Exact names within the chosen suite')
     result.add_argument('--case', help='Focused pg_resident --case scenario; requires --tests pg_resident')
+    result.add_argument('--spark-sql-regression-manifest', type=Path,
+                        help='Replay a pinned Spark SQL input with spark_sql_grouping')
+    result.add_argument('--spark-sql-regression-input',
+                        help='Relative input name in the pinned manifest (default: linear-regression.sql)')
     result.add_argument('--jobs', type=positive, default=jobs, action=ExplicitBuildJobs, help='CTest resource slots (default %(default)s)')
     result.set_defaults(build_jobs_explicit=False, jobs_explicit=False, build_type_explicit=False, prepare_timeout_explicit=False)
     result.add_argument('--build-jobs', type=positive, default=build_jobs, action=ExplicitBuildJobs,
@@ -486,6 +490,7 @@ class Runner:
         service = self.root / 'modules/catalog/service/CMakeLists.txt'
         metadata_names = set(re.findall(r'add_test\(NAME\s+(\w+)', service.read_text())) if service.exists() else set()
         names = self.args.tests
+        previous_manifest = None
         if self.args.rerun_failed:
             if names:
                 raise EnvironmentError('--tests and --rerun-failed cannot be combined')
@@ -495,6 +500,11 @@ class Runner:
             names = [r['name'] for r in previous['results'] if r['status'] in ('failed', 'not-run', 'skipped')]
             if not self.args.case:
                 self.args.case = previous.get('case')
+            previous_manifest = previous.get('spark_sql_regression_manifest')
+            if previous_manifest and 'spark_sql_grouping' in names and not self.args.spark_sql_regression_manifest:
+                self.args.spark_sql_regression_manifest = Path(previous_manifest['path'])
+            if previous_manifest and 'spark_sql_grouping' in names and not self.args.spark_sql_regression_input:
+                self.args.spark_sql_regression_input = previous_manifest.get('input', 'linear-regression.sql')
             if not names:
                 raise EnvironmentError('No failed tests in the supplied report')
         selection = select_tests(commands, tiers, self.args.suite, names, metadata_names)
@@ -521,6 +531,27 @@ class Runner:
         self.report['layers'].update({name: TIERS[AUXILIARY[name][0]] for name in selection['auxiliary']})
         self.report['selection'] = selection
         self.report['case'] = self.args.case
+        if self.args.spark_sql_regression_input and not self.args.spark_sql_regression_manifest:
+            raise EnvironmentError('--spark-sql-regression-input requires --spark-sql-regression-manifest')
+        if self.args.spark_sql_regression_manifest:
+            if 'spark_sql_grouping' not in selection['main']:
+                raise EnvironmentError('--spark-sql-regression-manifest requires spark_sql_grouping')
+            manifest = self.args.spark_sql_regression_manifest.expanduser().resolve()
+            if not manifest.is_file():
+                raise EnvironmentError('Spark SQL regression manifest is missing: ' + str(manifest))
+            receipt = {'path': str(manifest), 'sha256': digest(manifest),
+                       'input': self.args.spark_sql_regression_input or 'linear-regression.sql'}
+            try:
+                manifest_data = json.loads(manifest.read_text(encoding='utf-8'))
+                inputs = {entry['input'] for entry in manifest_data['inputs']}
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                raise EnvironmentError(f'invalid Spark SQL regression manifest: {error}') from error
+            if receipt['input'] not in inputs:
+                raise EnvironmentError(f"Spark SQL regression input is absent from the manifest: {receipt['input']}")
+            if previous_manifest and (receipt['sha256'] != previous_manifest['sha256']
+                                      or receipt['input'] != previous_manifest.get('input', 'linear-regression.sql')):
+                raise EnvironmentError('Spark SQL regression manifest or input changed since the previous report')
+            self.report['spark_sql_regression_manifest'] = receipt
         return commands, selection
 
     def prepare_build(self, environment, features, commands, selection, prepare):
@@ -686,6 +717,12 @@ class Runner:
 
     def execute(self, environment, selection):
         env = test_environment(os.environ, environment.extensions)
+        env.pop('LEMO_SPARK_SQL_REGRESSION_MANIFEST', None)
+        env.pop('LEMO_SPARK_SQL_REGRESSION_INPUT', None)
+        if self.args.spark_sql_regression_manifest:
+            receipt = self.report['spark_sql_regression_manifest']
+            env['LEMO_SPARK_SQL_REGRESSION_MANIFEST'] = receipt['path']
+            env['LEMO_SPARK_SQL_REGRESSION_INPUT'] = receipt['input']
         env['LEMO_RPC_PYTHON_MODULE_DIRECTORY'] = env['LEMO_GRPC_PYTHON'] = str(self.build / 'generated')
         if 'hudi' in self.report['features']:
             env['LEMO_STORAGE_HUDI_BRIDGE_PATH'] = env['LEMO_HUDI_BRIDGE'] = str(environment.hudi / 'run')
