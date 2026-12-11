@@ -1807,10 +1807,17 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         assert not errors and actual == expected, (statement, actual, errors)
         assert tags == [f'FETCH {len(expected)}'], (statement, tags)
     assert query(cursor_catalog) == cursor_entry
-    query('CLOSE fetch_syntax_cursor')
+    close_sql = 'CLOSE fetch_syntax_cursor'
+    tags = []
+    rows, errors, description, _ = client.query(close_sql, command_tags=tags)
+    assert not errors and rows == [] and description is None, (rows, errors, description)
+    assert tags == ['CLOSE CURSOR'], tags
     assert query(cursor_catalog) == []
     query('SAVEPOINT closed_single_cursor')
-    failed('CLOSE fetch_syntax_cursor', '34000')
+    tags = []
+    rows, errors, description, _ = client.query(close_sql, command_tags=tags)
+    assert [error['C'] for error in errors] == ['34000'], errors
+    assert rows == [] and description is None and tags == [], (rows, description, tags)
     query('ROLLBACK TO SAVEPOINT closed_single_cursor')
     query('RELEASE SAVEPOINT closed_single_cursor')
     query('DECLARE fetch_syntax_cursor NO SCROLL CURSOR FOR '
