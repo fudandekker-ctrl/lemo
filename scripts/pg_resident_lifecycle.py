@@ -592,7 +592,21 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     failed('SELECT user_id INTO public.forbidden FROM business.orders','0A000')
     failed('EXPLAIN CREATE TABLE public.forbidden AS SELECT user_id FROM business.orders','0A000')
     failed('EXPLAIN ANALYZE CREATE TABLE public.forbidden AS SELECT user_id FROM business.orders','0A000')
-    failed('CREATE MATERIALIZED VIEW public.forbidden_view AS SELECT user_id FROM business.orders','0A000')
+    starts_before_matview = engine_stats()['portal_starts']
+    for sql in (
+        'CREATE MATERIALIZED VIEW public.forbidden_view AS SELECT user_id FROM business.orders',
+        'CREATE MATERIALIZED VIEW public.forbidden_view AS SELECT user_id FROM business.orders WITH NO DATA',
+        'CREATE MATERIALIZED VIEW IF NOT EXISTS public.forbidden_view AS SELECT 1 AS id',
+        'REFRESH MATERIALIZED VIEW public.forbidden_view',
+        'REFRESH MATERIALIZED VIEW public.forbidden_view WITH NO DATA',
+        'REFRESH MATERIALIZED VIEW CONCURRENTLY public.forbidden_view',
+    ):
+        tags = []
+        rows, errors, description, _ = client.query(sql, command_tags=tags)
+        assert [error['C'] for error in errors] == ['0A000'], (sql, errors)
+        assert rows == [] and description is None and tags == [], (sql, rows, description, tags)
+        assert engine_stats()['portal_starts'] == starts_before_matview, sql
+        assert query("SELECT to_regclass('public.forbidden_view')") == [[None]], sql
     failed('CREATE TEMP TABLE local_data(n bigint)','0A000')
     query("CREATE PROCEDURE public.local_procedure_fixture() LANGUAGE plpgsql "
           "AS $$ BEGIN RAISE EXCEPTION 'unexpected procedure execution'; END $$")
