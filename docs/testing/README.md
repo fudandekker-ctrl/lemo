@@ -652,6 +652,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 默认 DROP TABLE、显式 RESTRICT 与缺表 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 默认和显式 RESTRICT 返回 DROP TABLE；默认删除后核对 PG 和 Iceberg 都移除表，重复删除返回 42P01，缺表时 IF EXISTS 成功 |
 | 受管 DROP TABLE 的 CASCADE、IF EXISTS 与多目标声明 | [删表专项](../../scripts/metadata_drop_sql_cases.py) | 现有受管表上三种声明返回 0A000，多目标声明交换受管表与本地表的顺序分别检查；每次失败均无完成标签，两个表继续可读，Iceberg 表标识与元数据指针保持原值 |
 | 受管 CREATE TABLE 与 DROP TABLE 的完成状态 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 建表、删表和缺表时的 DROP IF EXISTS 成功并返回对应标签；拒绝 CREATE IF NOT EXISTS 或直接删除不存在的表时没有完成标签 |
+| 缺表时受管 CREATE TABLE IF NOT EXISTS 的拒绝状态 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 普通名称与带引号的混合大小写名称均返回 0A000，无行、列描述或完成标签，并核对 PostgreSQL 和 Iceberg 两侧均未创建表 |
 | 受管 DROP TABLE 的名称大小写 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 未加引号的大写限定名成功删除表；之后用原名、大写名称与带引号的精确名称重复删除均返回 42P01，无行、列描述或完成标签 |
 | DDL 的 IF EXISTS 与 IF NOT EXISTS | [建表](../../scripts/metadata_create_sql_cases.py)、[加列](../../scripts/metadata_schema_cases.py)与[删表](../../scripts/metadata_drop_sql_cases.py) | ALTER TABLE IF EXISTS 对现有表加列，缺表时成功且不建表；CREATE TABLE IF NOT EXISTS、ADD COLUMN IF NOT EXISTS 和现有受管表的 DROP TABLE IF EXISTS 返回 0A000 |
 | 已有同名受管表时的 CREATE TABLE | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 普通 CREATE 以原名、未加引号的大写名称或带引号的精确名称建表均返回 42P07，IF NOT EXISTS 返回 0A000；逐项核对没有完成标签，原表的 PostgreSQL OID、Iceberg 表记录和已有行不变 |

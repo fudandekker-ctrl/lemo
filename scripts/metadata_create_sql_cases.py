@@ -85,10 +85,16 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
         query('RESET search_path')
     query('DROP TABLE created_peer.same_name')
     query('DROP SCHEMA created_peer')
-    failed('CREATE TABLE IF NOT EXISTS created.conditional_create (id bigint)', '0A000')
-    assert client.tags == [], client.tags
-    assert query("SELECT to_regclass('created.conditional_create') IS NULL") == [['t']]
-    assert not table('conditional_create')
+    for identifier, table_name in (
+        ('conditional_create', 'conditional_create'),
+        ('"Conditional_Create"', 'Conditional_Create'),
+    ):
+        sql = f'CREATE TABLE IF NOT EXISTS created.{identifier} (id bigint)'
+        rows, errors, description, _ = client.query(sql)
+        assert [error['C'] for error in errors] == ['0A000'], (sql, errors)
+        assert rows == [] and description is None and client.tags == [], (sql, rows, description, client.tags)
+        assert query(f"SELECT to_regclass('created.{identifier}') IS NULL") == [['t']], sql
+        assert not table(table_name), sql
     assert query(
         'CREATE TABLE created.basic_column_types (ID BIGINT NOT NULL, small INTEGER NULL, flag BOOLEAN, '
         'label TEXT, day DATE, amount NUMERIC(12,2))'
