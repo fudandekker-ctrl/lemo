@@ -2755,24 +2755,26 @@ def run_values(*, client, db, failed, literal, native_baseline, native_oracle, p
     check_basic_typed_aggregates(client)
     check_basic_non_numeric_aggregates(query, client)
     check_basic_temporal_extract(query, failed)
-    for expression, expected, oid in (
-        ("EXTRACT(YEAR FROM CASE WHEN label IS NOT NULL THEN day END)", "2026", 23),
-        ("EXTRACT(EPOCH FROM CASE WHEN label IS NOT NULL THEN TIME '00:00:00.125' END)", "0.125", 701),
-        ("EXTRACT(EPOCH FROM CASE WHEN label IS NOT NULL THEN TIMESTAMP '1970-01-01 00:00:00.125' END)",
-         "0.125", 701),
-        ("EXTRACT(EPOCH FROM CASE WHEN label IS NOT NULL THEN TIME '23:59:59.999999' END)",
-         "86399.999999", 701),
-        ("EXTRACT(EPOCH FROM CASE WHEN label IS NOT NULL THEN TIMESTAMP '1969-12-31 23:59:59.999999' END)",
-         "-0.000001", 701),
+    for field, source, expected, oid in (
+        ("YEAR", "day", "2026", 23),
+        ("EPOCH", "TIME '00:00:00.125'", "0.125", 701),
+        ("EPOCH", "TIMESTAMP '1970-01-01 00:00:00.125'", "0.125", 701),
+        ("EPOCH", "TIME '23:59:59.999999'", "86399.999999", 701),
+        ("EPOCH", "TIMESTAMP '1969-12-31 23:59:59.999999'", "-0.000001", 701),
     ):
-        sql = f"SELECT {expression} AS result FROM business.items WHERE id<2 ORDER BY id"
-        tags = []
-        rows, errors, description, _ = client.query(sql, command_tags=tags)
-        assert not errors and len(rows) == 2 and rows[0] == [None], (sql, rows, errors)
-        assert len(rows[1]) == 1 and Decimal(rows[1][0]) == Decimal(expected), (sql, rows, expected)
-        assert tags == ["SELECT 2"], (sql, tags)
-        field_end = description.index(b"\0", 2)
-        assert struct.unpack_from("!I", description, field_end + 7)[0] == oid, (sql, description)
+        argument = f"CASE WHEN label IS NOT NULL THEN {source} END"
+        for expression in (
+            f"EXTRACT({field} FROM {argument})",
+            f"pg_catalog.extract('{field.lower()}', {argument})",
+        ):
+            sql = f"SELECT {expression} AS result FROM business.items WHERE id<2 ORDER BY id"
+            tags = []
+            rows, errors, description, _ = client.query(sql, command_tags=tags)
+            assert not errors and len(rows) == 2 and rows[0] == [None], (sql, rows, errors)
+            assert len(rows[1]) == 1 and Decimal(rows[1][0]) == Decimal(expected), (sql, rows, expected)
+            assert tags == ["SELECT 2"], (sql, tags)
+            field_end = description.index(b"\0", 2)
+            assert struct.unpack_from("!I", description, field_end + 7)[0] == oid, (sql, description)
     check_basic_prepared_statement(query, failed)
     for sql in [
         "SELECT id,LOWER(CONCAT('AbCÉ',label)) AS x FROM business.items WHERE id<3 ORDER BY id",
