@@ -385,6 +385,8 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
         ('x bigint, UNIQUE (x)', '0A000'),
         ('x bigint, FOREIGN KEY (x) REFERENCES created.constraint_case (x)', '0A000'),
         ('x bigint, x integer', '42701'),
+        ('x bigint, X integer', '42701'),
+        ('"x" bigint, x integer', '42701'),
     ):
         failed(f'CREATE TABLE created.constraint_case ({definition})', state)
         assert query("SELECT to_regclass('created.constraint_case') IS NULL") == [['t']], definition

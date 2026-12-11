@@ -628,7 +628,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | CREATE TABLE 的六种公开列类型、显式 NULL 与 NOT NULL | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 独立读取 Iceberg Schema 并核对字段类型和 required，PG 空表查询另核对列名、OID 与 NUMERIC typmod |
 | 受管 CREATE TABLE 的列默认值、生成与排序规则 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | DEFAULT、存储生成列、标识列及显式 COLLATE 分别返回 0A000；逐项检查 PostgreSQL 和 Iceberg 均无建表记录 |
 | 受管 CREATE TABLE 的列名折叠与准入 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 未加引号的 ID 在 PostgreSQL 和 Iceberg 中均为 id；带引号的混合大小写、空格、Unicode 列名及保留名 file_row_number 返回 0A000，两侧均无建表记录 |
-| CREATE TABLE 的约束与重复列名 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 命名 NOT NULL，以及列级和表级 PRIMARY KEY、UNIQUE、CHECK、外键均返回 0A000；重名列返回 42701；逐项检查 PG 与 Iceberg 均无建表记录 |
+| CREATE TABLE 的约束与重复列名 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 命名 NOT NULL，以及列级和表级 PRIMARY KEY、UNIQUE、CHECK、外键均返回 0A000；相同列名、大小写折叠后同名以及精确引用与未加引号的同名列均返回 42701；逐项检查 PG 与 Iceberg 均无建表记录 |
 | 受管 CREATE TABLE 的表级修饰词 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | UNLOGGED、显式 USING heap 和 INHERITS 分别返回 0A000，无完成标签，PostgreSQL 与 Iceberg 均无新表 |
 | DDL 操作 ID、状态查询与管理权限 | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | CREATE 后用 SHOW 读取会话操作 ID，核对状态记录的表 ID 和 applied 结果；独立新连接的 ID 为空，业务读取保留原连接的 ID；普通角色调用状态、恢复或初始化函数返回 42501 |
 | CREATE TABLE 的 SMALLINT、REAL、DOUBLE PRECISION、BYTEA、TIME、TIMESTAMP、TIMESTAMPTZ、UUID | [受管表生命周期场景](../../scripts/metadata_create_sql_cases.py) | 对照 PG DDL 和 Iceberg 类型映射，核对新表字段和 PG 返回 OID；SMALLINT 映射为 Iceberg integer 和 PG INTEGER |
