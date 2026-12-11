@@ -1150,10 +1150,11 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             assert tags == [expected_tag], (statement, tags)
         for statement in ('RELEASE SAVEPOINT released_point', 'ROLLBACK TO released_point'):
             failed(statement, '3B001')
-            tags = []
-            rows, errors, description, _ = client.query(count_orders, command_tags=tags)
-            assert [error['C'] for error in errors] == ['25P02'], (statement, errors)
-            assert not rows and description is None and tags == [], (statement, rows, description, tags)
+            for blocked in (count_orders, 'SAVEPOINT new_point', 'RELEASE SAVEPOINT outer_point'):
+                tags = []
+                rows, errors, description, _ = client.query(blocked, command_tags=tags)
+                assert [error['C'] for error in errors] == ['25P02'], (statement, blocked, errors)
+                assert not rows and description is None and tags == [], (blocked, rows, description, tags)
             tags = []
             rows, errors, description, _ = client.query('ROLLBACK TO outer_point', command_tags=tags)
             assert not rows and not errors and description is None, (statement, rows, errors, description)
