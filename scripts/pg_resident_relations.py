@@ -1390,6 +1390,21 @@ def check_basic_grouping_sets(query):
             )
         ),
         (
+            "SELECT COUNT(*)+10 AS amount FROM orders WHERE user_id<3 "
+            "GROUP BY amount HAVING amount>1",
+            [["11"]],
+        ),
+        (
+            "SELECT COUNT(*)+10 AS amount FROM orders WHERE user_id<3 "
+            "GROUP BY amount HAVING amount IS NULL",
+            [["11"]],
+        ),
+        (
+            "SELECT amount AS grouped_value FROM orders WHERE user_id<3 "
+            "GROUP BY amount HAVING amount>=1 ORDER BY grouped_value",
+            [["1"], ["2"]],
+        ),
+        (
             "SELECT COUNT(*) FROM orders WHERE user_id<0 GROUP BY () HAVING COUNT(*)=0",
             [["0"]],
         ),
