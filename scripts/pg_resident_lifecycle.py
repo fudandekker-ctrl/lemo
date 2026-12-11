@@ -1427,8 +1427,11 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     check_move('MOVE FORWARD ALL FROM move_all_cursor', 3)
     assert query('FETCH NEXT FROM move_all_cursor') == []
     query('DECLARE empty_cursor NO SCROLL CURSOR FOR SELECT user_id FROM business.orders WHERE false')
-    assert query('FETCH ALL FROM empty_cursor') == []
-    assert query('FETCH NEXT FROM empty_cursor') == []
+    check_move('MOVE FORWARD ALL FROM empty_cursor', 0)
+    for statement in ('FETCH ALL FROM empty_cursor', 'FETCH NEXT FROM empty_cursor'):
+        tags = []
+        rows, errors, _, _ = client.query(statement, command_tags=tags)
+        assert not errors and rows == [] and tags == ['FETCH 0'], (statement, rows, errors, tags)
     query('COMMIT')
     failed('FETCH NEXT FROM moving_cursor', '34000')
     cursor_select = 'SELECT user_id FROM business.orders WHERE user_id<3 ORDER BY user_id'
