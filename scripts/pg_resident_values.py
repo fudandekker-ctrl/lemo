@@ -619,6 +619,8 @@ def check_basic_text_functions(query, failed):
     cases = [
         ("LOWER(label||'A')", "你好a"),
         ("UPPER(label||'a')", "你好A"),
+        ("LOWER(label||'Éé')", "你好éé"),
+        ("UPPER(label||'Éé')", "你好ÉÉ"),
         *(
             (f"{function}(SUBSTRING(label,1,0))", "")
             for function in ("LOWER", "UPPER", "REVERSE")
