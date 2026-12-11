@@ -1029,6 +1029,15 @@ def run_types(*, client, db, file, literal, query):
         ("SELECT CAST(user_id AS SMALLINT) FROM business.orders WHERE user_id=1", "1", 21),
         ("SELECT user_id=1 FROM business.orders WHERE user_id=1", "t", 16),
         ("SELECT label FROM business.items WHERE id=1", "你好", 25),
+        *((f"SELECT {function}({source}, {length}, ''::TEXT)", expected, 25)
+          for function in ("LPAD", "RPAD")
+          for source, length, expected in (
+              ("'你😀'::TEXT", 4, "你😀"),
+              ("'你😀'::TEXT", 2, "你😀"),
+              ("'你😀'::TEXT", 1, "你"),
+              ("'你😀'::TEXT", 0, ""),
+              ("''::TEXT", 4, ""),
+          )),
         *((f"SELECT {qualifier}{function}({arguments}) FROM business.items WHERE id=1", expected, 25)
           for qualifier in ("", "pg_catalog.")
           for function, space_pad, utf8_pad in (
