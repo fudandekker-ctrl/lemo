@@ -1122,6 +1122,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | SET TRANSACTION 的四种隔离级别 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 事务内逐项设置并用 SHOW 核对隔离级别；READ COMMITTED 可读业务表，其余三种读取返回 0A000，每次回滚后均能继续读取 |
 | START TRANSACTION、END 与 ABORT | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | READ ONLY 事务能读业务表，END 和 ABORT 的裸写法及显式 WORK、TRANSACTION 写法分别返回 COMMIT 和 ROLLBACK 标签并恢复会话配置；READ WRITE 事务读取返回 25006，退出后可继续读取 |
 | 失败事务中的 COMMIT 与 END | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 裸写法及 WORK、TRANSACTION 后缀共六种均返回 ROLLBACK 标签，撤销事务内会话设置并恢复业务读取 |
+| 失败事务中的 COMMIT AND CHAIN 与 END AND CHAIN | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 两种写法均返回 ROLLBACK 并撤销会话设置；接续事务继承只读和隔离级别，可以建立保存点并读取业务表 |
 | BEGIN、COMMIT、ROLLBACK 的 WORK 与 TRANSACTION 写法 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 两种 BEGIN 写法均能开启只读事务并读取业务表；四种提交和回滚写法均结束事务、恢复会话配置并返回标准 COMMIT 或 ROLLBACK 标签，事务外 SAVEPOINT 返回 25P01，业务表随后仍可读取 |
 | SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 普通 BEGIN 继承只读默认值并允许业务读取；显式 READ WRITE 覆盖单次事务且读取报 25006，下一次 BEGIN 仍为只读，RESET 恢复初始默认值 |
 | SET SESSION CHARACTERISTICS 的默认隔离级别 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 设置会话默认 REPEATABLE READ，普通事务继承并拒绝业务读取；显式 READ COMMITTED 仅覆盖当前事务并允许读取；RESET 恢复初始默认级别 |

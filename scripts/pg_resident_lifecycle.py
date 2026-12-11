@@ -1300,6 +1300,27 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         assert query(partition_setting) == original_partitions
         assert query(count_orders) == [['1000']]
         empty_registry()
+    for statement in ('COMMIT AND CHAIN', 'END AND CHAIN'):
+        query('BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY')
+        try:
+            query('SET SESSION lemo.query_partitions = 9')
+            assert query(partition_setting) == [['9']], statement
+            failed('ROLLBACK TO SAVEPOINT missing_chain_point', '3B001')
+            tags = []
+            rows, errors, description, _ = client.query(statement, command_tags=tags)
+            assert not errors and not rows and description is None and tags == ['ROLLBACK'], (
+                statement, rows, errors, description, tags
+            )
+            assert query(partition_setting) == original_partitions, statement
+            assert query('SHOW transaction_read_only') == [['on']], statement
+            assert query('SHOW transaction_isolation') == [['read committed']], statement
+            query('SAVEPOINT chained_after_failure')
+            query('RELEASE SAVEPOINT chained_after_failure')
+            assert query(count_orders) == [['1000']], statement
+        finally:
+            query('ROLLBACK')
+        empty_registry()
+
     for statement in ('PREPARE TRANSACTION', 'COMMIT PREPARED', 'ROLLBACK PREPARED'):
         for in_transaction in (False, True):
             if in_transaction:
