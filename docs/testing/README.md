@@ -819,6 +819,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | EXPLAIN ANALYZE 的 TIMING OFF 与 SUMMARY OFF | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 单独及同时关闭计时、汇总，各自断言原生计划、实际两行、恰好启动一次 Portal 并清理活动查询 |
 | COPY 的 SQL 入口边界 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 表导出、查询结果导出、STDIN 导入以及带显式列清单和 CSV 头选项的导入、导出分别返回 0A000，均不启动业务 Portal，随后仍可读取原数据 |
 | COPY 的二进制格式与本地常量查询 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | FORMAT BINARY 的导入及导出、COPY 本地 SELECT 常量查询均返回 0A000，不启动业务 Portal，随后仍能读取业务表 |
+| COPY 的服务器文件路径 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 表导入、表导出、查询导出分别使用测试目录中的路径，均返回 0A000、未启动业务 Portal，文件仍不存在 |
 | UPDATE、DELETE 的 EXPLAIN 与 ANALYZE 拒绝 | [Iceberg SQL 专项](../../scripts/test_pg_iceberg.py) | 普通 JSON 返回原生计划；ANALYZE 返回 0A000，前后核对快照位置与独立读取的行袋 |
 | SQL 解析和绑定错误 | [`network-frontend-boundaries`](../../scripts/test_pg_resident.py) | 逐条断言 SQLSTATE 和无结果行；每次报错后从同一会话重新查询业务表 |
 | current_schemas(boolean) | [前端边界专项](../../scripts/test_pg_resident.py) | 空路径、显式 pg_catalog 和 business 路径分别比较仅显式与含隐式 schema 的有序结果，恢复后核对原路径结果 |

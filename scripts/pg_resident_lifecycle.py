@@ -508,6 +508,9 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         assert query('SELECT 1')==[['1']]
     query('DROP FUNCTION pg_catalog.lemo_parameter_probe(integer)')
     query('DROP FUNCTION pg_catalog.lemo_portal_probe(text,boolean)')
+    copy_path = (root / 'copy_boundary.csv').resolve()
+    assert not copy_path.exists(), copy_path
+    copy_file = literal(str(copy_path))
     starts_before_copy = engine_stats()['portal_starts']
     for statement in (
         'COPY business.orders TO STDOUT',
@@ -518,9 +521,13 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         'COPY business.orders (user_id) TO STDOUT WITH (FORMAT BINARY)',
         'COPY business.orders (user_id) FROM STDIN WITH (FORMAT BINARY)',
         'COPY (SELECT 1) TO STDOUT',
+        f'COPY business.orders TO {copy_file} WITH (FORMAT CSV)',
+        f'COPY business.orders FROM {copy_file} WITH (FORMAT CSV)',
+        f'COPY (SELECT user_id FROM business.orders) TO {copy_file} WITH (FORMAT CSV)',
     ):
         failed(statement, '0A000')
         assert engine_stats()['portal_starts'] == starts_before_copy, statement
+        assert not copy_path.exists(), statement
     assert query('SELECT COUNT(*) FROM business.orders') == [['1000']]
     assert query('SELECT SUM(amount) AS total FROM business.orders')==[[str(db.execute('SELECT SUM(amount) FROM read_parquet('+literal(file)+')').fetchone()[0])]]
     assert query('BEGIN READ ONLY; SELECT COUNT(*) FROM business.orders; SELECT COUNT(*) FROM business.orders; COMMIT')==[['1000'],['1000']]
