@@ -946,6 +946,17 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         failed('SAVEPOINT ended_transaction', '25P01')
         assert query(count_orders) == [['1000']], statement
         empty_registry()
+    for command, expected_tag in (
+        ('COMMIT', 'COMMIT'), ('END', 'COMMIT'),
+        ('ROLLBACK', 'ROLLBACK'), ('ABORT', 'ROLLBACK'),
+    ):
+        statement = f'{command} AND NO CHAIN'
+        tags = []
+        rows, errors, description, _ = client.query(statement, command_tags=tags)
+        assert not errors and rows == [] and description is None, (statement, rows, errors, description)
+        assert tags == [expected_tag], (statement, tags)
+        failed('SAVEPOINT outside_transaction', '25P01')
+        assert query(count_orders) == [['1000']], statement
     for statement in (
         'COMMIT AND CHAIN',
         'ROLLBACK AND CHAIN',
