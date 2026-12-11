@@ -1730,7 +1730,11 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     assert not rows and description is None and tags == [], (rows, description, tags)
     failed('FETCH NEXT FROM basic_cursor', '34000')
     query('BEGIN READ ONLY')
-    query(f'DECLARE basic_cursor {cursor_body}')
+    declare_sql = f'DECLARE basic_cursor {cursor_body}'
+    tags = []
+    rows, errors, description, _ = client.query(declare_sql, command_tags=tags)
+    assert not errors and rows == [] and description is None, (declare_sql, rows, errors, description)
+    assert tags == ['DECLARE CURSOR'], (declare_sql, tags)
     query(f'DECLARE unopened_cursor {cursor_body}')
     assert query('FETCH FORWARD 0 FROM basic_cursor') == []
     for expected in ([['0']], [['1']]):
@@ -1820,8 +1824,14 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     assert rows == [] and description is None and tags == [], (rows, description, tags)
     query('ROLLBACK TO SAVEPOINT closed_single_cursor')
     query('RELEASE SAVEPOINT closed_single_cursor')
-    query('DECLARE fetch_syntax_cursor NO SCROLL CURSOR FOR '
-          'SELECT user_id FROM business.orders WHERE user_id BETWEEN 1 AND 2 ORDER BY user_id')
+    declare_sql = (
+        'DECLARE fetch_syntax_cursor NO SCROLL CURSOR FOR '
+        'SELECT user_id FROM business.orders WHERE user_id BETWEEN 1 AND 2 ORDER BY user_id'
+    )
+    tags = []
+    rows, errors, description, _ = client.query(declare_sql, command_tags=tags)
+    assert not errors and rows == [] and description is None, (declare_sql, rows, errors, description)
+    assert tags == ['DECLARE CURSOR'], (declare_sql, tags)
     for statement, expected, tag in (
         ('FETCH NEXT IN fetch_syntax_cursor', [['1']], 'FETCH 1'),
         ('FETCH FORWARD ALL IN fetch_syntax_cursor', [['2']], 'FETCH 1'),
