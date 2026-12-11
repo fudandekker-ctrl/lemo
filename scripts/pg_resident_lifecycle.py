@@ -84,6 +84,11 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         assert query(setting) == [[session_partitions]], finish
     query('SET SESSION lemo.query_partitions TO DEFAULT')
     assert query(setting) == initial_partitions
+    for assignment in ('=', 'TO'):
+        query(f'SET lemo.query_partitions {assignment} {session_partitions}')
+        assert query(setting) == [[session_partitions]], assignment
+        query(f'SET lemo.query_partitions {assignment} DEFAULT')
+        assert query(setting) == initial_partitions, assignment
 
     try:
         for finish, expected in (('COMMIT', initial_partitions), ('ROLLBACK', [[session_partitions]])):
