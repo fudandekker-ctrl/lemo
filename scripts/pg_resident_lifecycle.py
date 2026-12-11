@@ -1243,19 +1243,21 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     empty_registry()
 
     try:
-        for end, expected in (('COMMIT', [['3']]), ('ROLLBACK', [['2']])):
-            query('SET SESSION lemo.query_partitions = 2')
-            query('BEGIN READ ONLY')
-            try:
-                query('SET SESSION lemo.query_partitions = 3')
-                assert query(partition_setting) == [['3']], end
-                query('SET LOCAL lemo.query_partitions = 4')
-                assert query(partition_setting) == [['4']], end
-                query(end)
-            except BaseException:
-                query('ROLLBACK')
-                raise
-            assert query(partition_setting) == expected, end
+        session_change = ('SET SESSION lemo.query_partitions = 3', '3')
+        local_change = ('SET LOCAL lemo.query_partitions = 4', '4')
+        for changes in ((session_change, local_change), (local_change, session_change)):
+            for end, expected in (('COMMIT', [['3']]), ('ROLLBACK', [['2']])):
+                query('SET SESSION lemo.query_partitions = 2')
+                query('BEGIN READ ONLY')
+                try:
+                    for sql, value in changes:
+                        query(sql)
+                        assert query(partition_setting) == [[value]], (sql, end)
+                    query(end)
+                except BaseException:
+                    query('ROLLBACK')
+                    raise
+                assert query(partition_setting) == expected, (changes, end)
     finally:
         query('RESET lemo.query_partitions')
     assert query(partition_setting) == original_partitions
