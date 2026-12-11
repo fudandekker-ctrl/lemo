@@ -607,7 +607,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 数值窗口 COUNT(*) 与 COUNT(列) | [值语义专项](../../scripts/pg_resident_values.py) | 六种数值类型分别累计纳入 NULL、1、2，逐行核对两个计数的差异和 BIGINT 返回 OID |
 | 六种数值输入的窗口聚合 FILTER | [值语义专项](../../scripts/pg_resident_values.py) | COUNT(*)、COUNT、SUM、AVG、MIN、MAX 在累计帧中依次遇到 NULL、被过滤的 1 与有效值 2，逐行核对结果及列 OID |
 | COUNT、SUM、AVG、MIN、MAX、BOOL_AND、BOOL_OR、EVERY 的聚合窗口及 FILTER | [`check_basic_window_aggregates`](../../scripts/pg_resident_windows.py) | 单函数、无分区键窗口，逐行断言含 NULL 输入上的结果 |
-| 无 FROM 的普通、布尔和统计聚合窗口 | [基础窗口用例](../../scripts/pg_resident_windows.py) | 隐含单行逐项核对数值、布尔、样本统计和 FILTER；WHERE FALSE 去除隐含行后，全部聚合窗口均返回零行 |
+| 无 FROM 的普通、布尔和统计聚合窗口 | [基础窗口用例](../../scripts/pg_resident_windows.py) | 隐含单行逐项核对数值、布尔、样本统计和 FILTER；WHERE FALSE 去除隐含行后，全部聚合窗口均返回零行；单行和零行均核对投影列名、字段 OID 和完成标签 |
 | 聚合窗口的空帧 | [`check_basic_window_aggregates`](../../scripts/pg_resident_windows.py) | 排除单行帧的当前行后仍输出每个原始行，计数类返回零，其余数值、布尔和统计聚合返回 NULL |
 | 聚合窗口 FILTER 的三值谓词 | [`check_basic_window_aggregates`](../../scripts/pg_resident_windows.py) | 累计帧依次加入谓词为 NULL、假、真的行，逐行核对两个 COUNT、SUM、AVG、MIN、MAX 与三个布尔聚合 |
 | BOOL_AND、BOOL_OR、EVERY 的窗口 FILTER 结果类型 | [值语义专项](../../scripts/pg_resident_values.py) | 累计帧先读 NULL，再排除第一个 FALSE，随后纳入 TRUE 和另一个 FALSE，逐行核对结果、BOOLEAN OID 及 SELECT 4 |

@@ -247,28 +247,33 @@ def check_basic_window_values(query, failed, client):
     assert query(sql) == [["1"], ["2"], ["2"]], sql
 
 
-def check_basic_window_aggregates(query):
-    for aggregate, expected in (
-        ("COUNT(*)", "1"), ("COUNT(NULL::INTEGER)", "0"),
-        ("SUM(7)", "7"), ("AVG(7)", "7"), ("MIN(7)", "7"), ("MAX(7)", "7"),
-        ("BOOL_AND(TRUE)", "t"), ("BOOL_OR(FALSE)", "f"), ("EVERY(TRUE)", "t"),
-        ("STDDEV_SAMP(2::DOUBLE PRECISION)", None), ("STDDEV_POP(2::DOUBLE PRECISION)", "0"),
-        ("VAR_SAMP(2::DOUBLE PRECISION)", None), ("VAR_POP(2::DOUBLE PRECISION)", "0"),
-        ("STDDEV(2::DOUBLE PRECISION)", None), ("VARIANCE(2::DOUBLE PRECISION)", None),
-        ("COVAR_SAMP(2::DOUBLE PRECISION,5::DOUBLE PRECISION)", None),
-        ("COVAR_POP(2::DOUBLE PRECISION,5::DOUBLE PRECISION)", "0"),
-        ("CORR(2::DOUBLE PRECISION,5::DOUBLE PRECISION)", "NaN"),
-        ("REGR_AVGX(2::DOUBLE PRECISION,5::DOUBLE PRECISION)", "5"),
-        ("REGR_AVGY(2::DOUBLE PRECISION,5::DOUBLE PRECISION)", "2"),
-        ("REGR_COUNT(2::DOUBLE PRECISION,5::DOUBLE PRECISION)", "1"),
-        ("COUNT(*) FILTER (WHERE TRUE)", "1"), ("COUNT(*) FILTER (WHERE FALSE)", "0"),
-        ("COUNT(*) FILTER (WHERE NULL::BOOLEAN)", "0"),
+def check_basic_window_aggregates(query, client):
+    for aggregate, expected, oid in (
+        ("COUNT(*)", "1", 20), ("COUNT(NULL::INTEGER)", "0", 20),
+        ("SUM(7)", "7", 1700), ("AVG(7)", "7", 701), ("MIN(7)", "7", 23), ("MAX(7)", "7", 23),
+        ("BOOL_AND(TRUE)", "t", 16), ("BOOL_OR(FALSE)", "f", 16), ("EVERY(TRUE)", "t", 16),
+        ("STDDEV_SAMP(2::DOUBLE PRECISION)", None, 701), ("STDDEV_POP(2::DOUBLE PRECISION)", "0", 701),
+        ("VAR_SAMP(2::DOUBLE PRECISION)", None, 701), ("VAR_POP(2::DOUBLE PRECISION)", "0", 701),
+        ("STDDEV(2::DOUBLE PRECISION)", None, 701), ("VARIANCE(2::DOUBLE PRECISION)", None, 701),
+        ("COVAR_SAMP(2::DOUBLE PRECISION,5::DOUBLE PRECISION)", None, 701),
+        ("COVAR_POP(2::DOUBLE PRECISION,5::DOUBLE PRECISION)", "0", 701),
+        ("CORR(2::DOUBLE PRECISION,5::DOUBLE PRECISION)", "NaN", 701),
+        ("REGR_AVGX(2::DOUBLE PRECISION,5::DOUBLE PRECISION)", "5", 701),
+        ("REGR_AVGY(2::DOUBLE PRECISION,5::DOUBLE PRECISION)", "2", 701),
+        ("REGR_COUNT(2::DOUBLE PRECISION,5::DOUBLE PRECISION)", "1", 20),
+        ("COUNT(*) FILTER (WHERE TRUE)", "1", 20), ("COUNT(*) FILTER (WHERE FALSE)", "0", 20),
+        ("COUNT(*) FILTER (WHERE NULL::BOOLEAN)", "0", 20),
     ):
-        sql = f"SELECT {aggregate} OVER ()"
-        actual = query(sql)
-        assert actual == [[expected]], (sql, actual, expected)
-        empty_sql = sql + " WHERE FALSE"
-        assert query(empty_sql) == [], empty_sql
+        for predicate, wanted in (("", [[expected]]), (" WHERE FALSE", [])):
+            sql = f"SELECT {aggregate} OVER () AS result{predicate}"
+            tags = []
+            rows, errors, description, _ = client.query(sql, command_tags=tags)
+            assert not errors and rows == wanted, (sql, rows, errors)
+            assert tags == [f"SELECT {len(wanted)}"], (sql, tags)
+            assert description and struct.unpack_from("!H", description)[0] == 1, (sql, description)
+            end = description.index(b"\0", 2)
+            assert description[2:end] == b"result", (sql, description)
+            assert struct.unpack_from("!I", description, end + 7)[0] == oid, (sql, description)
 
     cases = [
         ("COUNT(*)", 3),
@@ -697,7 +702,7 @@ def run_windows(*, case, client, db, failed, literal, pin, query, root, typed):
     if case == "resident-windows":
         check_basic_window_ranking(query, client)
         check_basic_window_values(query, failed, client)
-        check_basic_window_aggregates(query)
+        check_basic_window_aggregates(query, client)
         check_basic_window_frames(query, failed)
         check_basic_bound_window_frames(query, client)
         check_basic_window_result_types(client, query)
