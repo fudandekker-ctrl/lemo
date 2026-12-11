@@ -1019,7 +1019,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | COMMIT AND NO CHAIN、ROLLBACK AND NO CHAIN | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 两种写法均恢复会话配置；SAVEPOINT 返回 25P01，随后同一连接仍可读取业务表且无活动查询；分别断言 COMMIT、ROLLBACK 完成标签且不返回结果行或列描述 |
 | 事务外的 COMMIT AND CHAIN 与 ROLLBACK AND CHAIN | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 无活动事务时两条命令分别返回 25P01，无行、列描述或完成标签；同一连接仍能查询业务表 |
 | PREPARE TRANSACTION、COMMIT PREPARED、ROLLBACK PREPARED | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 三种两阶段事务语句在事务外及显式只读事务中均返回 0A000，无完成标签或预备事务记录，随后同一连接可读取业务表 |
-| FETCH FORWARD 0、FETCH NEXT、FETCH ALL、CLOSE ALL | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 读取零行后仍从首行开始，读完剩余行后返回空结果，空输入游标也返回零行；批量关闭后两个游标均返回 34000 |
+| FETCH FORWARD 0、FETCH NEXT、FETCH ALL、CLOSE ALL | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 读取零行后仍从首行开始，读完剩余行后返回空结果，空输入游标也返回零行；批量关闭后，已读完、未开始读取及已读一行的三个游标均返回 34000 |
 | 空游标集合上的 CLOSE ALL | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 连续执行两次 CLOSE ALL，第二次成功且无结果行，pg_cursors 为空 |
 | FETCH NEXT IN 与 FETCH FORWARD ALL IN | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 关闭并复用同名游标后，分别读取首行和剩余行，断言两次 FETCH 1，读尽后返回 FETCH 0 |
 | pg_cursors 中的游标生命周期 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 声明后核对名称及 holdable、binary、scrollable 属性；读取耗尽后记录仍可见，CLOSE 后移除；尚未读完的普通游标在 CLOSE、COMMIT 或 ROLLBACK 后也从目录移除 |
