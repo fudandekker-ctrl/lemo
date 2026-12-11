@@ -524,6 +524,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | POWER 与 POW 的正负分数指数 | [基础数值用例](../../scripts/pg_resident_values.py) | NUMERIC 和 DOUBLE PRECISION 对 4 与 0.25 分别取 0.5 和 −0.5 次幂，核对平方根及其倒数，并检查 NULL 传播 |
 | ROUND、TRUNC、FLOOR、CEIL / CEILING 的定点与浮点签名 | [`check_basic_rounding`](../../scripts/pg_resident_values.py) | 正负半值区分 NUMERIC 定点舍入、REAL 与 DOUBLE PRECISION 的 ties-to-even（±2.5 舍入到 ±2，±3.5 舍入到 ±4）、向零截断、向下及向上取整；检查单参数形式、别名，以及零、负数、NULL 和超过输入小数位的精度参数；ROUND 另核对正负 1.49 与 1.51 在三个类型上的舍入方向 |
 | 单参数 ROUND 与 TRUNC 的 DOUBLE PRECISION 返回类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | 普通和 pg_catalog 限定调用分别核对 ±3.5 舍入为 ±4、向零截断为 ±3、NULL 传播和 FLOAT8 OID |
+| 定点 ROUND 与 TRUNC 的精度参数和公开结果 | [公开类型专项](../../scripts/pg_native_query_types.py) | 普通与 pg_catalog 限定调用均区分正负小数的舍入和截断，分别核对数值或精度为 NULL，并检查显式 NUMERIC(8,2) 投影的字段 OID |
 | TRUNC、FLOOR、CEIL、CEILING 在零两侧的结果 | [基础数值用例](../../scripts/pg_resident_values.py) | NUMERIC、REAL、DOUBLE PRECISION 均用 ±0.25 区分向零、向下和向上取整，并检查 NULL 传播 |
 | FLOOR、CEIL、CEILING 的 DOUBLE PRECISION 返回类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | 普通和 pg_catalog 限定调用分别核对正负小数的取整方向、NULL 传播和 FLOAT8 OID |
 | ROUND、TRUNC、FLOOR、CEIL、CEILING 的整数值输入 | [基础数值用例](../../scripts/pg_resident_values.py) | 对 NUMERIC、REAL、DOUBLE PRECISION 分别断言正负整数值保持原值，并核对 NULL 传播 |

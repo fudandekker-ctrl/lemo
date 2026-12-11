@@ -1029,6 +1029,18 @@ def run_types(*, client, db, file, literal, query):
         ("SELECT CAST(user_id AS SMALLINT) FROM business.orders WHERE user_id=1", "1", 21),
         ("SELECT user_id=1 FROM business.orders WHERE user_id=1", "t", 16),
         ("SELECT label FROM business.items WHERE id=1", "你好", 25),
+        *((f"SELECT CAST({qualifier}{function}(({expression})::NUMERIC(8,3), "
+           f"{precision}) AS NUMERIC(8,2)) FROM business.items WHERE id=1", expected, 1700)
+          for qualifier in ("", "pg_catalog.")
+          for function, positive, negative in (
+              ("ROUND", "1.26", "-1.26"), ("TRUNC", "1.25", "-1.25"),
+          )
+          for expression, precision, expected in (
+              ("id+0.256", "2", positive),
+              ("-id-0.256", "2", negative),
+              ("NULLIF(id,id)", "2", None),
+              ("id+0.256", "NULL::INTEGER", None),
+          )),
         *((f"SELECT {qualifier}{function}(({expression})::DOUBLE PRECISION) "
            "FROM business.items WHERE id=1", expected, 701)
           for qualifier in ("", "pg_catalog.")
