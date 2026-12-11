@@ -861,6 +861,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | VALUES 派生表与 CTE 的带引号别名 | [基础关系用例](../../scripts/pg_resident_relations.py) | 派生表显式命名两列，CTE 只命名首列；两者均使用带引号的关系名及含空格的列名，核对限定投影、排序与 NULL，CTE 第二列保留 column2 |
 | VALUES 派生表星号的列描述 | [公开类型专项](../../scripts/pg_native_query_types.py) | SELECT * 与 v.* 分别核对默认和部分改名时的列名、顺序、INTEGER 和 TEXT OID，以及包含 NULL 的结果行 |
 | VALUES 的行列数错误与不兼容列类型 | [`native-values`](../../scripts/test_pg_resident.py) | 顶层和派生表形式均核对 42601 或 42804、零结果及无 RowDescription；每次报错后同一连接可执行合法 VALUES |
+| VALUES 作为 CTE 定义时的行列数与类型错误 | [公开类型专项](../../scripts/pg_native_query_types.py) | 分别检查较宽行在前或在后均返回 42601，同列混用 INTEGER 和 BOOLEAN 返回 42804；均无行、列描述或完成标签，随后合法 CTE 可查询 |
 | VALUES 的过长列别名列表 | [原生 VALUES 专项](../../scripts/test_pg_resident.py) | 派生表、CTE 定义和 CTE 引用分别给两列指定三个别名，均返回 42P10，无结果行或列描述，随后可执行合法 VALUES |
 | VALUES 的重复列别名 | [原生 VALUES 专项](../../scripts/test_pg_resident.py) | 派生表与 CTE 各将两列命名为 x；限定星号按顺序返回两列，限定引用 x 返回 42702，无结果行或列描述，随后可执行合法查询 |
 | 查询 EXPLAIN 文本及 JSON、写入 EXPLAIN | [原生查询专项](../../scripts/pg_native_query_core.py)与[内表写入专项](../../scripts/test_pg_internal.py) | 检查原生分布式计划，写入预览另断言未发布写入及 ANALYZE 拒绝 |

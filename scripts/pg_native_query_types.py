@@ -780,6 +780,19 @@ def run_types(*, client, db, file, literal, query):
             assert struct.unpack_from("!I", description, end + 7)[0] == oid, (sql, description)
             offset = end + 19
 
+    for values_body in ("VALUES (1),(2,3)", "VALUES (1,2),(3)"):
+        sql = f"WITH v AS ({values_body}) SELECT * FROM v"
+        tags = []
+        rows, errors, description, _ = client.query(sql, command_tags=tags)
+        assert [error["C"] for error in errors] == ["42601"], (sql, errors)
+        assert rows == [] and description is None and tags == [], (sql, rows, description, tags)
+    sql = "WITH v AS (VALUES (1),(TRUE)) SELECT * FROM v"
+    tags = []
+    rows, errors, description, _ = client.query(sql, command_tags=tags)
+    assert [error["C"] for error in errors] == ["42804"], (sql, errors)
+    assert rows == [] and description is None and tags == [], (sql, rows, description, tags)
+    assert query("WITH v AS (VALUES (1,2),(3,4)) SELECT * FROM v ORDER BY 1") == [["1", "2"], ["3", "4"]]
+
     for left, right in (("1", "TRUE"), ("TRUE", "1")):
         for join, qualification in (("JOIN", " USING (k)"), ("NATURAL JOIN", "")):
             sql = f"SELECT k FROM (VALUES ({left})) AS a(k) {join} (VALUES ({right})) AS b(k){qualification}"
