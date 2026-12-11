@@ -871,6 +871,19 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             assert tags == ['DROP VIEW'], (sql, tags)
             for name in (first_view, second_view, missing_view):
                 assert query(f"SELECT to_regclass('{name}')") == [[None]], name
+            for targets in ((first_view, second_view), (second_view, first_view)):
+                query(f'CREATE VIEW {first_view} AS SELECT user_id FROM business.orders WHERE user_id=1')
+                query(f'CREATE VIEW {second_view} AS SELECT user_id FROM {first_view}')
+                assert query(f'SELECT user_id FROM {second_view}') == [['1']]
+                sql = f'DROP VIEW {", ".join(targets)} RESTRICT'
+                tags = []
+                rows, errors, description, _ = client.query(sql, command_tags=tags)
+                assert not errors and rows == [] and description is None, (sql, rows, errors, description)
+                assert tags == ['DROP VIEW'], (sql, tags)
+                for name in targets:
+                    assert query(f"SELECT to_regclass('{name}')") == [[None]], (sql, name)
+                assert query(orders_oid_sql) == orders_oid, sql
+                assert query(orders_count_sql) == orders_count, sql
         finally:
             query('DROP VIEW IF EXISTS view_move_fixture.dependent_view')
             query('DROP VIEW IF EXISTS view_move_fixture.renamed_orders_view')
