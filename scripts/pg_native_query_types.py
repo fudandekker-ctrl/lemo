@@ -1032,8 +1032,8 @@ def run_types(*, client, db, file, literal, query):
         *((f"SELECT {qualifier}{call} FROM business.items WHERE id=1", expected, oid)
           for qualifier in ("", "pg_catalog.")
           for call, expected, oid in (
-              ("STRPOS(label || '😀', '😀')", 3, 23),
-              ("STRPOS(label, 'x')", 0, 23),
+              ("STRPOS(label || '😀', '😀')", "3", 23),
+              ("STRPOS(label, 'x')", "0", 23),
               ("STRPOS(label, NULL::TEXT)", None, 23),
               ("REPLACE(label || '😀', '😀', '!')", "你好!", 25),
               ("REPLACE(label, '好', '')", "你", 25),
