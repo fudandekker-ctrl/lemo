@@ -2115,6 +2115,18 @@ def check_basic_temporal_extract(query, failed):
             expression = f"CASE WHEN amount IS NOT NULL THEN {kind} '{day}{suffix}' END"
             check("DOY", expression, day_of_year, "FROM orders WHERE user_id=1")
 
+    for kind, suffix in (("DATE", ""), ("TIMESTAMP", " 12:00:00")):
+        for day, month, month_day, year_day in (
+            ("1900-02-28", "2", "28", "59"),
+            ("1900-03-01", "3", "1", "60"),
+            ("2000-02-28", "2", "28", "59"),
+            ("2000-02-29", "2", "29", "60"),
+            ("2000-03-01", "3", "1", "61"),
+        ):
+            expression = f"CASE WHEN amount IS NOT NULL THEN {kind} '{day}{suffix}' END"
+            for field, expected in (("MONTH", month), ("DAY", month_day), ("DOY", year_day)):
+                check(field, expression, expected, "FROM orders WHERE user_id=1")
+
     for field, literal, expected in (
         ("DOW", "DATE '2024-03-03'", "0"),
         ("ISODOW", "DATE '2024-03-03'", "7"),

@@ -508,6 +508,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | pg_catalog.extract 的字段名大小写 | [基础日期时间用例](../../scripts/pg_resident_values.py) | DATE 的 year 以及 TIME、TIMESTAMP 的 second 各自使用小写、大写和首字母大写字段名，核对相同固定结果 |
 | EXTRACT 的 DECADE、CENTURY、MILLENNIUM | [基础时间提取用例](../../scripts/pg_resident_values.py) | DATE 和 TIMESTAMP 分别检查 1999 年末、2000 年初与 2001 年初，断言十年、世纪和千年各自在对应年份切换 |
 | EXTRACT(QUARTER FROM …) 的四个季度交界 | [基础日期时间用例](../../scripts/pg_resident_values.py) | DATE 和 TIMESTAMP 均核对每个季度最后一天与下一季度第一天，含年末从第四季度切换到第一季度 |
+| EXTRACT 的世纪平年与闰年二月边界 | [基础日期时间用例](../../scripts/pg_resident_values.py) | DATE 和 TIMESTAMP 分别用 1900 与 2000 年二月底和三月一日核对 MONTH、DAY、DOY |
 | EXTRACT 的 ISO 跨年与小数秒边界 | [`check_basic_temporal_extract`](../../scripts/pg_resident_values.py) | DATE 和 TIMESTAMP 分别核对年末提前进入下一 ISO 周年、年初仍属上一 ISO 周年及第 53 周到第 1 周的切换、纪元前一微秒的 EPOCH、TIME 与 TIMESTAMP 在午夜前的 SECOND、毫秒与微秒字段，以及午夜的秒字段归零 |
 | EXTRACT 的整点进位 | [基础日期时间用例](../../scripts/pg_resident_values.py) | TIME 和 TIMESTAMP 均对照 12:59:59.999999 与 13:00:00，逐项核对小时进位和分钟、秒归零 |
 | EXTRACT(JULIAN FROM …) | [基础日期时间用例](../../scripts/pg_resident_values.py) | DATE 核对两个整数儒略日，TIMESTAMP 核对跨日和日内时间的 0.75、0.5 小数部分 |
