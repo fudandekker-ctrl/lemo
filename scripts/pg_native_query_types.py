@@ -158,6 +158,26 @@ def check_basic_set_result_types(client):
         assert description[2:end] == b"result", (sql, description)
         assert struct.unpack_from("!I", description, end + 7)[0] == oid, (sql, description, oid)
 
+    for operation, expected_count in (
+        ("UNION", 1), ("UNION DISTINCT", 1), ("UNION ALL", 2),
+        ("INTERSECT", 1), ("INTERSECT DISTINCT", 1), ("INTERSECT ALL", 1),
+        ("EXCEPT", 0), ("EXCEPT DISTINCT", 0), ("EXCEPT ALL", 0),
+    ):
+        for left, right, oid in (
+            ("NULL", "NULL", 25),
+            ("NULL", "NULL::BIGINT", 20),
+            ("NULL::BIGINT", "NULL", 20),
+        ):
+            sql = f"SELECT {left} AS result {operation} SELECT {right} AS other"
+            tags = []
+            rows, errors, description, _ = client.query(sql, command_tags=tags)
+            assert not errors and rows == [[None]] * expected_count and description, (sql, rows, errors)
+            assert tags == [f"SELECT {expected_count}"], (sql, tags)
+            assert struct.unpack_from("!H", description)[0] == 1, (sql, description)
+            end = description.index(b"\0", 2)
+            assert description[2:end] == b"result", (sql, description)
+            assert struct.unpack_from("!I", description, end + 7)[0] == oid, (sql, description)
+
     for left_type, right_type, left_value, right_value, precision, scale in (
         ("NUMERIC(8,2)", "NUMERIC(8,2)", "1.25", "1.25", 8, 2),
         ("NUMERIC(8,2)", "NUMERIC(8,3)", "1.25", "1.25", 9, 3),

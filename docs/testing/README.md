@@ -773,6 +773,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 集合运算优先级和显式括号 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | INTERSECT 优先于 UNION，UNION 和 EXCEPT 同级从左结合；加括号后核对不同的有序结果 |
 | 九种集合运算写法的公共类型和输出名 | [`check_basic_set_result_types`](../../scripts/pg_native_query_types.py) | 九种写法分别用 SMALLINT 与 BIGINT、REAL 与 DOUBLE PRECISION 检查两种分支顺序的结果行、首分支列名、目标 OID 和 SELECT 完成计数，包含空结果；UNION ALL 另查空分支和 NULL 行 |
 | 集合运算空分支的公共类型与列名 | [公开类型专项](../../scripts/pg_native_query_types.py) | 九种写法使用 SMALLINT 和 BIGINT 分别检查左空、右空与双空；结果始终使用左分支列名和 BIGINT OID，并核对行与 SELECT 完成计数 |
+| 集合运算的未定型 NULL | [公开类型专项](../../scripts/pg_native_query_types.py) | 九种写法检查两侧未定型时的 TEXT OID，以及显式 BIGINT 分别置于左右分支时的 BIGINT OID；核对 NULL 的并集重复数、交集和空差集、左列名及完成计数 |
 | 多列集合运算的公共类型与输出名 | [公开类型专项](../../scripts/pg_native_query_types.py) | 九种写法逐列核对整数和浮点扩宽、首分支列名及列顺序，并核对结果行和完成计数，包含空差集 |
 | 集合运算的整数与定点公共类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | UNION、INTERSECT、EXCEPT 的默认、DISTINCT 和 ALL 写法均双向混合 BIGINT 和 NUMERIC(20,2)，核对大于 2⁵³ 的整数及相差 0.5 的小数在并集、空交集、差集中的结果和 NUMERIC OID |
 | 集合运算保留相同的 NUMERIC 精度和小数位 | [公开类型专项](../../scripts/pg_native_query_types.py) | 两侧均为 NUMERIC(8,2)，九种写法核对数值、NUMERIC OID 和 typmod，包含返回零行的差集 |
