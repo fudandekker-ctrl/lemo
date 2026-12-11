@@ -765,6 +765,16 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         failed('SELECT v."OrderKey" FROM public."OrdersCaseFixture" AS "V"', '42P01')
     finally:
         query('DROP VIEW public."OrdersCaseFixture"')
+    view_columns = 'public.view_column_list_fixture'
+    select_columns = 'SELECT user_id AS source_key, amount AS source_amount FROM business.orders WHERE user_id=1'
+    failed(f'CREATE VIEW {view_columns} (order_key, order_amount, extra) AS {select_columns}', '42601')
+    assert query(f"SELECT to_regclass('{view_columns}')") == [[None]]
+    query(f'CREATE VIEW {view_columns} (order_key) AS {select_columns}')
+    try:
+        assert query(f'SELECT order_key, source_amount FROM {view_columns}') == [['1', '1']]
+        failed(f'SELECT source_key FROM {view_columns}', '42703')
+    finally:
+        query(f'DROP VIEW {view_columns}')
     query('CREATE SCHEMA schema_lifecycle_fixture')
     try:
         catalog_sql = "SELECT oid FROM pg_catalog.pg_namespace WHERE nspname="
