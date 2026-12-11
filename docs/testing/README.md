@@ -1002,6 +1002,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 普通单键 GROUP BY ALL 与 GROUP BY DISTINCT | [基础关系用例](../../scripts/pg_resident_relations.py) | 默认、ALL 与 DISTINCT 三种写法都保留组内重复行，重复的普通键和 NULL 键分别计为两行 |
 | GROUP BY 和 HAVING 的聚合绑定错误 | [前端边界专项](../../scripts/test_pg_resident.py) | 直接嵌套聚合、用聚合作分组键、HAVING 引用未分组列均返回 42803；GROUP BY 列序号越界返回 42P10；同一连接随后可查询业务表 |
 | GROUP BY 的输出别名、列序号、表达式与同名来源列 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 对照分组和计数；同名时 GROUP BY 绑定来源列，ORDER BY 绑定输出表达式 |
+| GROUP BY 引用重名输出别名 | [公开类型专项](../../scripts/pg_native_query_types.py) | 两个同名输出引用同一表达式时按该表达式分组并核对计数；表达式不同时返回 42702，且无行、列描述或完成标签 |
 | GROUP BY 的带引号输出别名与限定来源列 | [基础关系用例](../../scripts/pg_resident_relations.py) | 含空格的输出别名用于分组并保留 NULL 组；表别名限定的同名来源列独立分组，核对每组计数 |
 | GROUP BY 的双列输出序号 | [基础关系用例](../../scripts/pg_resident_relations.py) | 首个输出列是计数，按第 3、2 列分组并核对重复键、只在一列相同的键和 NULL 键 |
 | HAVING 中布尔聚合的六种真值测试 | [基础关系用例](../../scripts/pg_resident_relations.py) | 用 BOOL_OR 生成真、假和 NULL 三组，逐项断言 IS TRUE、IS FALSE、IS UNKNOWN 及各自的否定形式保留哪些分组 |

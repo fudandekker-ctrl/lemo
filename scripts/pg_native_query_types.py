@@ -597,6 +597,15 @@ def run_types(*, client, db, file, literal, query):
             )
             assert query(sql) == expected, (sql, expected)
 
+    group_source = "FROM (VALUES (1), (1), (2)) v(x) GROUP BY k"
+    sql = f"SELECT x AS k, x AS k, COUNT(*) {group_source} ORDER BY 1"
+    assert query(sql) == [["1", "1", "2"], ["2", "2", "1"]], sql
+    sql = f"SELECT x AS k, x + 1 AS k, COUNT(*) {group_source}"
+    tags = []
+    rows, errors, description, _ = client.query(sql, command_tags=tags)
+    assert [error["C"] for error in errors] == ["42702"], (sql, errors)
+    assert rows == [] and description is None and tags == [], (sql, rows, description, tags)
+
     for left, right in (("1", "TRUE"), ("TRUE", "1")):
         for join, qualification in (("JOIN", " USING (k)"), ("NATURAL JOIN", "")):
             sql = f"SELECT k FROM (VALUES ({left})) AS a(k) {join} (VALUES ({right})) AS b(k){qualification}"
