@@ -1172,6 +1172,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | CREATE / REPLACE / DROP FUNCTION、可内联 SQL 标量函数 | [`native-sql-udf`](../../scripts/test_pg_resident.py) | 普通位置、默认和命名参数，STRICT 与 NULL 输入；替换定义后重用预备语句，删除后得到 42883 |
 | DROP VIEW 的默认行为、RESTRICT 和 CASCADE | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 存在依赖视图时默认写法与显式 RESTRICT 均返回 2BP01，源视图与依赖视图仍能读取业务行；CASCADE 后两个视图均返回 42P01 |
 | DROP VIEW IF EXISTS 与缺失视图 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 删除缺失视图返回 42P01，带 IF EXISTS 成功，视图仍不可查询，原业务表仍能读取 |
+| DROP VIEW 的对象类型检查 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 普通 DROP VIEW 和带 IF EXISTS 的写法指向已存在的业务表时均返回 42809，无行、列描述或完成标签，表 OID 与查询行数保持原值 |
 | DROP VIEW 的完成标签与目录清理 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | CASCADE 删除已有视图和缺失视图上的 IF EXISTS 均返回 DROP VIEW，无数据行或列描述；级联删除后源视图与依赖视图的目录记录均消失 |
 | 多目标 DROP VIEW 的缺失对象 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 两个现有视图之间列出一个缺失视图，普通 DROP 返回 42P01 且两个视图仍可读；加 IF EXISTS 后返回 DROP VIEW，三个名称均不再出现在目录中 |
 | ALTER VIEW IF EXISTS 与缺失视图 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 改名、改列名和迁移模式分别检查缺失视图返回 42P01；带 IF EXISTS 时返回 ALTER VIEW、无结果行或列描述，目录仍查不到原视图 |

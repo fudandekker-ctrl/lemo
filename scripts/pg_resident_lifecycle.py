@@ -798,6 +798,17 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             dependency = query(dependent_oid)
             assert len(dependency) == 1 and dependency[0][0] is not None, dependency
             assert query('SELECT renamed_key FROM view_move_fixture.dependent_view') == [['2']]
+            orders_oid_sql = "SELECT 'business.orders'::regclass::oid"
+            orders_oid = query(orders_oid_sql)
+            orders_count_sql = 'SELECT COUNT(*) FROM business.orders'
+            orders_count = query(orders_count_sql)
+            for sql in ('DROP VIEW business.orders', 'DROP VIEW IF EXISTS business.orders'):
+                tags = []
+                rows, errors, description, _ = client.query(sql, command_tags=tags)
+                assert [error['C'] for error in errors] == ['42809'], (sql, errors)
+                assert rows == [] and description is None and tags == [], (sql, rows, description, tags)
+                assert query(orders_oid_sql) == orders_oid, sql
+                assert query(orders_count_sql) == orders_count, sql
             drop_moved_view = 'DROP VIEW view_move_fixture.renamed_orders_view'
             for modifier in ('', ' RESTRICT'):
                 failed(f'{drop_moved_view}{modifier}', '2BP01')
