@@ -173,8 +173,10 @@ def exercise(binary, metadata, endpoint, store, root, schema, env, service, star
     query('PREPARE schema_sql_explicit AS SELECT user_id FROM business.schema_orders')
     query('PREPARE schema_sql_star AS SELECT * FROM business.schema_orders')
     sql_before = head()
-    assert query('ALTER TABLE IF EXISTS business.schema_orders ADD COLUMN extra bigint NULL') == []
-    assert client.tags == ['ALTER TABLE'], client.tags
+    add_extra = 'ALTER TABLE IF EXISTS business.schema_orders ADD COLUMN extra bigint NULL'
+    rows, errors, description, _ = client.query(add_extra)
+    assert not errors and rows == [] and description is None, (add_extra, rows, errors, description)
+    assert client.tags == ['ALTER TABLE'], (add_extra, client.tags)
     assert head() != sql_before
     assert query('SELECT COUNT(*),COUNT(extra) FROM business.schema_orders') == [['6', '0']]
     assert len(query('EXECUTE schema_sql_explicit')) == 6
@@ -215,6 +217,8 @@ def exercise(binary, metadata, endpoint, store, root, schema, env, service, star
         ('ADD COLUMN forbidden numeric(2,3)', '0A000'),
         ('ADD COLUMN forbidden numeric(4,-1)', '0A000'),
         ('ADD COLUMN IF NOT EXISTS extra bigint', '0A000'),
+        ('ADD COLUMN IF NOT EXISTS EXTRA text', '0A000'),
+        ('ADD COLUMN IF NOT EXISTS "extra" text', '0A000'),
         ('ADD COLUMN IF NOT EXISTS forbidden bigint', '0A000'),
         ('ADD COLUMN forbidden text, ADD COLUMN another text', '0A000'),
     ):
