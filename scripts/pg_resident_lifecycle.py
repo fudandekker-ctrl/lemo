@@ -1078,17 +1078,18 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     assert query(partition_setting) == original_partitions
     assert query(count_orders) == [['1000']]
     empty_registry()
-    query('BEGIN READ ONLY')
-    query('SET SESSION lemo.query_partitions = 9')
-    assert query(partition_setting) == [['9']]
-    failed('ROLLBACK TO SAVEPOINT missing_commit_point', '3B001')
-    tags = []
-    rows, errors, description, _ = client.query('COMMIT', command_tags=tags)
-    assert not rows and not errors and description is None, (rows, errors, description)
-    assert tags == ['ROLLBACK'], tags
-    assert query(partition_setting) == original_partitions
-    assert query(count_orders) == [['1000']]
-    empty_registry()
+    for finish in ('COMMIT', 'COMMIT WORK', 'COMMIT TRANSACTION', 'END', 'END WORK', 'END TRANSACTION'):
+        query('BEGIN READ ONLY')
+        query('SET SESSION lemo.query_partitions = 9')
+        assert query(partition_setting) == [['9']]
+        failed('ROLLBACK TO SAVEPOINT missing_commit_point', '3B001')
+        tags = []
+        rows, errors, description, _ = client.query(finish, command_tags=tags)
+        assert not rows and not errors and description is None, (rows, errors, description)
+        assert tags == ['ROLLBACK'], (finish, tags)
+        assert query(partition_setting) == original_partitions
+        assert query(count_orders) == [['1000']]
+        empty_registry()
     for statement in ('PREPARE TRANSACTION', 'COMMIT PREPARED', 'ROLLBACK PREPARED'):
         for in_transaction in (False, True):
             if in_transaction:
