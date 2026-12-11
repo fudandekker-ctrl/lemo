@@ -758,6 +758,28 @@ def run_types(*, client, db, file, literal, query):
     sql = f'SELECT "InputRows".* {quoted_star_source}'
     assert query(sql) == [["1", "2"]], sql
 
+    using_star_source = (
+        "FROM (VALUES (1,'left'::TEXT)) a(k,l) "
+        "LEFT JOIN (VALUES (2,TRUE)) b(k,r) USING (k)"
+    )
+    for projection, fields, expected in (
+        ("*", ((b"k", 23), (b"l", 25), (b"r", 16)), [["1", "left", None]]),
+        ("a.*, b.*", ((b"k", 23), (b"l", 25), (b"k", 23), (b"r", 16)),
+         [["1", "left", None, None]]),
+        ("b.*, a.*", ((b"k", 23), (b"r", 16), (b"k", 23), (b"l", 25)),
+         [[None, None, "1", "left"]]),
+    ):
+        sql = f"SELECT {projection} {using_star_source}"
+        rows, errors, description, _ = client.query(sql)
+        assert not errors and rows == expected and description, (sql, rows, errors)
+        assert struct.unpack_from("!H", description)[0] == len(fields), (sql, description)
+        offset = 2
+        for name, oid in fields:
+            end = description.index(b"\0", offset)
+            assert description[offset:end] == name, (sql, description)
+            assert struct.unpack_from("!I", description, end + 7)[0] == oid, (sql, description)
+            offset = end + 19
+
     for left, right in (("1", "TRUE"), ("TRUE", "1")):
         for join, qualification in (("JOIN", " USING (k)"), ("NATURAL JOIN", "")):
             sql = f"SELECT k FROM (VALUES ({left})) AS a(k) {join} (VALUES ({right})) AS b(k){qualification}"
