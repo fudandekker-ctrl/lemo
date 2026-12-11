@@ -1192,7 +1192,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | ALTER VIEW 的改列名和改视图名冲突 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 重复列名返回 42701，旧列仍可读；目标视图名已存在返回 42P07，两个视图的 OID 和查询结果均保留，移除冲突后改名成功 |
 | COMMENT ON VIEW、COMMENT ON COLUMN | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 分别读取业务视图与视图列的注释；初始均为 NULL，写入后返回各自文本，分别清除列注释与视图注释，核对另一条注释保留 |
 | COMMENT ON VIEW 与 COMMENT ON COLUMN 的缺失目标 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 不存在的视图返回 42P01，不存在的视图列返回 42703，现有视图及其列的注释保持原值 |
-| 视图与列注释的覆盖写入和空串清除 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 分别更新已有注释并核对 COMMENT 标签及新文本，随后用空串清除；每次操作均核对另一条注释保留 |
+| 视图与列注释的覆盖写入和空串清除 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 分别更新已有注释并核对 COMMENT 标签及新文本，覆盖 Unicode、单引号与纯空格文本，最后用空串清除；每次操作均核对另一条注释保留 |
 | CREATE VIEW、CREATE OR REPLACE VIEW 与 DROP VIEW | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 业务表视图通过显式视图列名查询；替换定义后返回新的匹配行，删除视图后查询返回 42P01 |
 | CREATE VIEW 的完成标签与重名错误 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 首次创建和兼容替换均返回 CREATE VIEW，无结果行或列描述；普通重名创建返回 42P07，原视图仍可读 |
 | CREATE VIEW 的列名列表长度 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 两列查询指定三个列名时返回 42601，目录仍无视图；只指定首列时保留第二列的查询别名。依据 [PostgreSQL 17.4 DefineView](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/commands/view.c#L412-L437) |

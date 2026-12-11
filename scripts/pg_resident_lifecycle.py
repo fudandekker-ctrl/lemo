@@ -684,13 +684,14 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             ('COLUMN public.basic_orders_view.order_key', column_comment, 'Order identifier',
              'Updated order key', view_comment, 'Order lookup'),
         ):
-            sql = f'COMMENT ON {target} IS {literal(updated)}'
-            tags = []
-            rows, errors, description, _ = client.query(sql, command_tags=tags)
-            assert not errors and rows == [] and description is None, (sql, rows, errors, description)
-            assert tags == ['COMMENT'], (sql, tags)
-            assert query(lookup) == [[updated]], sql
-            assert query(other_lookup) == [[other_value]], sql
+            for text in (updated, updated + "：订单的 '备注'", '  '):
+                sql = f'COMMENT ON {target} IS {literal(text)}'
+                tags = []
+                rows, errors, description, _ = client.query(sql, command_tags=tags)
+                assert not errors and rows == [] and description is None, (sql, rows, errors, description)
+                assert tags == ['COMMENT'], (sql, tags)
+                assert query(lookup) == [[text]], sql
+                assert query(other_lookup) == [[other_value]], sql
             query(f"COMMENT ON {target} IS ''")
             assert query(lookup) == [[None]], sql
             assert query(other_lookup) == [[other_value]], sql
