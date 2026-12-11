@@ -890,7 +890,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | search_path、SET SCHEMA 与限定表名 | [`network-frontend-boundaries`](../../scripts/test_pg_resident.py) | 移除业务 schema 后只有限定名可读，设置业务 schema 后两种引用均读到同一数据 |
 | SET SCHEMA 指向不存在的 schema | [前端边界专项](../../scripts/test_pg_resident.py) | 设置成功且 SHOW 保留指定名称，有效搜索路径仅含隐式 pg_catalog；未限定表名返回 42P01，限定名仍可读取 |
 | search_path 中的同名表 | [`network-frontend-boundaries`](../../scripts/test_pg_resident.py) | 两个 schema 的同名映射指向不同数据源，交换路径顺序后未限定名切换来源，两个限定名各自保留原结果 |
-| search_path 变更后的 PREPARE / EXECUTE | [`network-frontend-boundaries`](../../scripts/test_pg_resident.py) | 已执行过的未限定名预备语句随路径顺序切换来源，再切回时恢复；限定名预备语句始终读取原表 |
+| search_path 变更后的 PREPARE / EXECUTE | [`network-frontend-boundaries`](../../scripts/test_pg_resident.py) | 已执行过的未限定名预备语句随路径顺序切换来源，再切回时恢复；限定名预备语句始终读取原表 | 路径清空时未限定名执行返回 42P01 且无结果或完成标签，恢复路径后原语句可再次执行。
 | SET LOCAL search_path | [`network-frontend-boundaries`](../../scripts/test_pg_resident.py) | 事务内切换路径后，普通查询和未限定名预备语句读取新来源，限定名不受影响；提交与回滚后均恢复路径及原绑定结果 |
 | AND、OR、NOT、布尔等号、布尔 NULL 安全等号 | [`check_basic_boolean_logic`](../../scripts/pg_resident_values.py) | 参考 [PostgreSQL 17.4 boolean.sql](https://github.com/postgres/postgres/blob/REL_17_4/src/test/regress/sql/boolean.sql) 的三值逻辑场景，逐项检查真、假、NULL 的所有输入组合 |
 | NOT、AND、OR 的优先级与括号 | [`check_basic_boolean_logic`](../../scripts/pg_resident_values.py) | 逐行检查 NOT 优先于 AND、AND 优先于 OR，以及括号变化对真、假和 NULL 结果的影响 |

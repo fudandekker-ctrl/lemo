@@ -3318,6 +3318,14 @@ print(json.dumps(result))
                     assert query('SELECT COUNT(*) FROM sql_path_fixture.orders') == shadow_count, path
                     assert query('EXECUTE path_count') == expected, path
                     assert query('EXECUTE path_qualified_count') == source_count, path
+                query("SET search_path TO ''")
+                tags = []
+                rows, errors, description, _ = client.query("EXECUTE path_count", command_tags=tags)
+                assert [error["C"] for error in errors] == ["42P01"], errors
+                assert rows == [] and description is None and tags == [], (rows, description, tags)
+                assert query("EXECUTE path_qualified_count") == source_count
+                query("SET search_path TO business,sql_path_fixture")
+                assert query("EXECUTE path_count") == source_count
                 session_path = query('SHOW search_path')
                 for finish in ('COMMIT', 'ROLLBACK'):
                     query('BEGIN READ ONLY')
