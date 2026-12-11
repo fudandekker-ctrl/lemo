@@ -914,6 +914,8 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     for statement, expected_tag in (
         ('COMMIT AND CHAIN', 'COMMIT'),
         ('ROLLBACK AND CHAIN', 'ROLLBACK'),
+        ('END AND CHAIN', 'COMMIT'),
+        ('ABORT AND CHAIN', 'ROLLBACK'),
     ):
         query(f'SET LOCAL lemo.query_partitions={local_partitions}')
         assert query(show_partitions) == [[local_partitions]], statement
@@ -931,6 +933,8 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     for statement, expected_tag in (
         ('COMMIT AND NO CHAIN', 'COMMIT'),
         ('ROLLBACK AND NO CHAIN', 'ROLLBACK'),
+        ('END AND NO CHAIN', 'COMMIT'),
+        ('ABORT AND NO CHAIN', 'ROLLBACK'),
     ):
         query('BEGIN READ ONLY')
         assert query(count_orders) == [['1000']], statement
@@ -945,6 +949,8 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     for statement in (
         'COMMIT AND CHAIN',
         'ROLLBACK AND CHAIN',
+        'END AND CHAIN',
+        'ABORT AND CHAIN',
         'SAVEPOINT outside_transaction',
         'RELEASE SAVEPOINT outside_transaction',
         'ROLLBACK TO SAVEPOINT outside_transaction',

@@ -1033,6 +1033,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | COMMIT AND CHAIN、ROLLBACK AND CHAIN | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 两种链式结束均保留新事务的只读属性和隔离级别，新事务恢复会话分区数并继续读取业务表，最终回滚后无活动查询；分别断言 COMMIT、ROLLBACK 完成标签且不返回结果行或列描述 |
 | 失败事务中的 COMMIT | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 保存点错误后执行 COMMIT，完成标签为 ROLLBACK，事务内的会话设置撤销，同一连接随后可读取业务表 |
 | COMMIT AND NO CHAIN、ROLLBACK AND NO CHAIN | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 两种写法均恢复会话配置；SAVEPOINT 返回 25P01，随后同一连接仍可读取业务表且无活动查询；分别断言 COMMIT、ROLLBACK 完成标签且不返回结果行或列描述 |
+| END 与 ABORT 的 AND CHAIN 和 AND NO CHAIN | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 两种命令各检查续接和结束事务时的完成标签、事务属性及局部设置；在事务外执行 AND CHAIN 返回 25P01 |
 | 事务外的 COMMIT AND CHAIN 与 ROLLBACK AND CHAIN | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 无活动事务时两条命令分别返回 25P01，无行、列描述或完成标签；同一连接仍能查询业务表 |
 | PREPARE TRANSACTION、COMMIT PREPARED、ROLLBACK PREPARED | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 三种两阶段事务语句在事务外及显式只读事务中均返回 0A000，无完成标签或预备事务记录，随后同一连接可读取业务表 |
 | FETCH FORWARD 0、FETCH NEXT、FETCH ALL、CLOSE ALL | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 读取零行后仍从首行开始，读完剩余行后返回空结果，空输入游标也返回零行；批量关闭后，已读完、未开始读取及已读一行的三个游标均返回 34000 |
