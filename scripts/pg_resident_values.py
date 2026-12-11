@@ -2260,10 +2260,17 @@ def check_basic_prepared_statement(query, failed):
         assert query(f"EXECUTE {name}") == [[str(key)]], name
     failed("EXECUTE basic_release_first(1)", "42601")
     assert query("EXECUTE basic_release_first") == [["1"]]
+    release_catalog = (
+        "SELECT name, parameter_types::TEXT FROM pg_catalog.pg_prepared_statements "
+        "WHERE name IN ('basic_release_first', 'basic_release_second') ORDER BY name"
+    )
+    assert query(release_catalog) == [["basic_release_first", "{}"], ["basic_release_second", "{}"]]
     query("DEALLOCATE ALL")
+    assert query(release_catalog) == []
     failed("EXECUTE basic_release_first", "26000")
     failed("EXECUTE basic_release_second", "26000")
-    query("DEALLOCATE ALL")
+    assert query("DEALLOCATE ALL") == []
+    assert query(release_catalog) == []
 
 
 def check_basic_select(query, root):

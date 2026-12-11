@@ -682,6 +682,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | LIMIT、OFFSET、FETCH FIRST / NEXT ONLY | [基础关系用例](../../scripts/pg_resident_relations.py) | 检查 LIMIT 的零、NULL、ALL 和超出行数，OFFSET 的零、NULL、等于与超过行数，以及 FETCH 的默认一行、零行和显式多行 |
 | OFFSET 的单数 ROW 与 FETCH NEXT 的子句顺序 | [基础关系用例](../../scripts/pg_resident_relations.py) | 单独 OFFSET 1 ROW 跳过首行；FETCH 写在 OFFSET 前仍先跳过再截取；FETCH 行数超过可用行数时返回全部可用行 |
 | 重名 PREPARE、DEALLOCATE ALL | [`check_basic_prepared_statement`](../../scripts/pg_resident_values.py) | 重名定义返回 42P05，原语句仍可执行；批量释放后两个语句均返回 26000，空会话重复释放成功 |
+| DEALLOCATE ALL 的目录清理 | [基础预备语句用例](../../scripts/pg_resident_values.py) | 批量释放前目录显示两个零参数语句及空参数列表，释放后两条记录均消失，重复释放仍无结果行 |
 | PREPARE、EXECUTE 与 DEALLOCATE 的命令完成状态 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | PREPARE 与 DEALLOCATE 返回各自命令标签，EXECUTE 对有结果和空结果分别返回 SELECT 1 与 SELECT 0 |
 | DEALLOCATE PREPARE 的可选关键字 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 带 PREPARE 的释放写法返回 DEALLOCATE，随后 EXECUTE 与重复释放均返回 26000 |
 | 带引号的预备语句名 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 不带引号的同形名称执行与释放均返回 26000；按原大小写引用仍可执行，带引号释放后不再可执行 |
