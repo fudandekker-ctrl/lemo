@@ -804,6 +804,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 顶层 VALUES 的默认列名与分页 | [原生 VALUES 专项](../../scripts/test_pg_resident.py) | 按 column1 排序后分页，分别核对一行和零行结果，检查 column1、column2 的名称、顺序及 INTEGER 和 TEXT OID |
 | 顶层 VALUES 按列名与序号排序 | [原生 VALUES 专项](../../scripts/test_pg_resident.py) | 对第二列分别使用 column2 和序号 2，检查升序 NULLS LAST 与降序 NULLS FIRST 下的完整行顺序 |
 | 顶层 VALUES 的无效排序引用 | [原生 VALUES 专项](../../scripts/test_pg_resident.py) | 两列结果使用序号 0 或 3 返回 42P10，使用不存在的 column3 返回 42703，均无数据行或列描述；随后同一连接可执行合法 VALUES |
+| 顶层 VALUES 的分页参数边界 | [原生 VALUES 专项](../../scripts/test_pg_resident.py) | 核对 LIMIT ALL、LIMIT NULL、OFFSET NULL 与偏移到末尾后的 FETCH；负 LIMIT 和 OFFSET 分别返回 2201W、2201X，随后可执行合法 VALUES |
 | 多列 VALUES 独立定型 | [`native-values`](../../scripts/test_pg_resident.py) | 顶层 VALUES 和带列别名的派生表分别检查混合类型，核对逐列 OID、空值位置和大整数的精确结果 |
 | 多列 VALUES 的定点精度与小数位 | [基础类型用例](../../scripts/test_pg_resident.py) | 两列分别声明 NUMERIC(8,2) 和 NUMERIC(12,3)，顶层 VALUES、派生表和零行派生表均检查两列各自的 OID 与 typmod |
 | VALUES 单列混合定点精度与小数位 | [基础类型用例](../../scripts/test_pg_resident.py) | NUMERIC(18,2) 与 NUMERIC(19,3) 双向排列，断言大于 2⁵³ 且相差 0.001 的值均精确保留，列类型为 NUMERIC，NULL 仍为空 |

@@ -2961,6 +2961,14 @@ print(json.dumps(result))
                 ):
                     sql = f"VALUES (1,'z'::TEXT),(2,NULL),(3,'a') ORDER BY {sort_key} {direction}"
                     assert query(sql) == expected, sql
+            for clause, expected in (
+                ('LIMIT ALL', [["1"], ["2"], ["3"]]),
+                ('LIMIT NULL OFFSET 1', [["2"], ["3"]]),
+                ('LIMIT 2 OFFSET NULL', [["1"], ["2"]]),
+                ('OFFSET 3 ROWS FETCH NEXT 1 ROW ONLY', []),
+            ):
+                sql = f"VALUES (3),(1),(2) ORDER BY column1 {clause}"
+                assert query(sql) == expected, sql
             for limit, expected in ((1, [["2", "b"]]), (0, [])):
                 sql = (
                     "VALUES (1,'a'::TEXT),(3,'c'),(2,'b') "
@@ -3106,6 +3114,8 @@ print(json.dumps(result))
                 ("WITH v(a,b,c) AS (VALUES (1,2)) SELECT * FROM v", "42P10"),
                 ("WITH v AS (VALUES (1,2)) SELECT * FROM v AS named(a,b,c)", "42P10"),
                 ("VALUES (1,2) ORDER BY 0", "42P10"),
+                ("VALUES (1),(2) LIMIT -1", "2201W"),
+                ("VALUES (1),(2) OFFSET -1", "2201X"),
                 ("VALUES (1,2) ORDER BY 3", "42P10"),
                 ("VALUES (1,2) ORDER BY column3", "42703"),
                 ("VALUES (1),(TRUE)", "42804"),
