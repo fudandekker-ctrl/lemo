@@ -1016,13 +1016,19 @@ def check_basic_relations(query, client):
         ),
     ]
     for name, sql, expected in cases:
-        if "without_common_columns" in name:
+        if name.startswith("natural_"):
+            if name.endswith("two_common_columns"):
+                columns = (b"k", b"tag", b"l", b"r")
+            elif "without_common_columns" in name:
+                columns = (b"x", b"y")
+            else:
+                columns = (b"x", b"left_value", b"right_value")
             tags = []
             actual, errors, description, _ = client.query(sql, command_tags=tags)
             assert not errors and tags == [f"SELECT {len(expected)}"], (sql, errors, tags)
-            assert description and struct.unpack_from("!H", description)[0] == 2, (sql, description)
+            assert description and struct.unpack_from("!H", description)[0] == len(columns), (sql, description)
             offset = 2
-            for column in (b"x", b"y"):
+            for column in columns:
                 end = description.index(b"\0", offset)
                 assert description[offset:end] == column, (sql, description)
                 assert struct.unpack_from("!I", description, end + 7)[0] == 23, (sql, description)

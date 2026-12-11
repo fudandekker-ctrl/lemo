@@ -839,11 +839,11 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | JOIN USING 两侧键均为 NULL | [基础关系用例](../../scripts/pg_resident_relations.py) | 四种连接逐行核对合并键与负载列；NULL 键不匹配，左、右和全外连接按保留侧独立补 NULL |
 | JOIN USING 两侧重复键 | [基础关系用例](../../scripts/pg_resident_relations.py) | 四种连接均断言同一个键在两侧各出现两次时返回四种匹配组合；外连接另核对不匹配行与合并键 |
 | JOIN USING 的空输入 | [基础关系用例](../../scripts/pg_resident_relations.py) | INNER、LEFT、RIGHT 和 FULL 各查左侧为空、右侧为空和两侧都空；有保留行时核对合并键来自非空侧及缺失列补 NULL |
-| NATURAL LEFT、RIGHT、FULL OUTER JOIN | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 三种外连接独立检查各自保留的行、未匹配侧的 NULL 和星号展开后的合并键位置 |
+| NATURAL LEFT、RIGHT、FULL OUTER JOIN | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 三种外连接独立检查各自保留的行、未匹配侧的 NULL 和星号展开后的合并键位置；单键 NATURAL JOIN 和三种外连接均核对 x、left_value、right_value 的名称、INTEGER OID 与完成行数 |
 | 没有同名列的 NATURAL LEFT、RIGHT、FULL JOIN | [基础关系用例](../../scripts/pg_resident_relations.py) | 两侧有行时检查笛卡尔结果，单侧为空时检查保留侧与补 NULL，两侧为空时均返回零行 |
 | 有同名键的 NATURAL JOIN 空输入 | [公开类型专项](../../scripts/pg_native_query_types.py) | INNER、LEFT、RIGHT、FULL 各检查左空、右空和双空；有保留行时合并键取非空侧的值，缺失侧的非键列补 NULL |
 | 没有同名列的 NATURAL JOIN | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 两侧各两行，断言星号展开后保留两个输入列，并返回完整笛卡尔积；显式 INNER 另检查左侧为空、右侧为空和两侧都为空时均返回零行；四种连接在有行与零行时均核对 x、y 两列的 INTEGER OID 和完成行数 |
-| 有两列同名键的 NATURAL INNER、LEFT、RIGHT、FULL JOIN | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 右输入交换键的列顺序，断言按列名匹配两键，单键相等及含 NULL 的键不匹配，各外连接分别按保留侧补 NULL，并核对星号展开顺序 |
+| 有两列同名键的 NATURAL INNER、LEFT、RIGHT、FULL JOIN | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 右输入交换键的列顺序，断言按列名匹配两键，单键相等及含 NULL 的键不匹配，各外连接分别按保留侧补 NULL，并核对星号展开顺序，逐列核对 k、tag、l、r 的名称和 INTEGER OID，并核对完成行数 |
 | 外连接的 ON 与 WHERE 谓词位置 | [基础关系用例](../../scripts/pg_resident_relations.py) | LEFT、RIGHT、FULL 各自比较同一右侧谓词放在 ON 或 WHERE 时的完整结果，检查未匹配行的保留与过滤 |
 | CROSS JOIN 与逗号连接的空输入 | [基础关系用例](../../scripts/pg_resident_relations.py) | 两侧非空时返回完整笛卡尔积；分别清空左侧、右侧或两侧时均返回零行 |
 | 等值与 NULL 安全 JOIN 的 14 种公开标量键 | [值语义专项](../../scripts/pg_resident_values.py) | 两侧各有两个不同非空键与一个 NULL；等号匹配两个非空值，IS NOT DISTINCT FROM 另匹配两个 NULL 键 |
