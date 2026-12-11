@@ -47,9 +47,20 @@ def exercise_date(query, location):
         assert query(f'SELECT COUNT(*) FROM dates.{table}') == [['0']], table
         assert query(f'SELECT biz_date, v FROM dates.{table} WHERE biz_date IS NULL') == [], table
         assert not list(StaticTable.from_metadata(location(table, 'dates')).scan().plan_files()), table
+        empty_insert = (
+            f"INSERT INTO dates.{table} "
+            "SELECT DATE '1970-01-01', user_id FROM business.input WHERE false"
+        )
+        before = location(table, 'dates')
+        assert query(empty_insert) == [], table
+        assert location(table, 'dates') == before, table
+        assert query(f'SELECT COUNT(*) FROM dates.{table}') == [['0']], table
         query(f"INSERT INTO dates.{table} SELECT DATE '1969-12-31', user_id FROM business.input WHERE user_id = 1")
         query(f"INSERT INTO dates.{table} SELECT CASE WHEN user_id = 1 THEN DATE '1969-12-31' "
               "WHEN user_id = 2 THEN DATE '1970-01-02' END, user_id FROM business.input")
+        before = location(table, 'dates')
+        assert query(empty_insert) == [], table
+        assert location(table, 'dates') == before, table
         observed = check_identity_files(location, table, 'biz_date', 'date',
                                         lambda days: date(1970, 1, 1) + timedelta(days=days))
         assert observed == Counter({-1: 2, 1: 1, None: 1}), observed
