@@ -230,10 +230,15 @@ def exercise(binary, metadata, endpoint, store, root, schema, env, service, star
     assert [error['C'] for error in errors] == ['42P01'], (missing, errors)
     assert not rows and description is None and client.tags == [], (missing, rows, description, client.tags)
     assert head() == sql_after
-    assert query('ALTER TABLE IF EXISTS business.missing_schema_orders ADD COLUMN extra bigint') == []
-    assert client.tags == ['ALTER TABLE'], client.tags
-    assert query("SELECT to_regclass('business.missing_schema_orders') IS NULL") == [['t']]
-    assert head() == sql_after
+    sql = 'ALTER TABLE IF EXISTS business.missing_schema_orders ADD COLUMN extra bigint'
+    for attempt in range(2):
+        rows, errors, description, _ = client.query(sql)
+        assert not errors and rows == [] and description is None, (attempt, rows, errors, description)
+        assert client.tags == ['ALTER TABLE'], (attempt, client.tags)
+        assert query("SELECT to_regclass('business.missing_schema_orders') IS NULL") == [['t']], attempt
+        with sqlite3.connect(store / 'catalog.db') as db:
+            assert db.execute("SELECT name FROM ice_tables WHERE name='missing_schema_orders'").fetchall() == [], attempt
+        assert head() == sql_after, attempt
     query('BEGIN')
     _, errors, _, _ = client.query('ALTER TABLE business.schema_orders ADD COLUMN transactional bigint')
     assert errors and errors[0]['C'] == '25001', errors
