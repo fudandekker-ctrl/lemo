@@ -143,12 +143,17 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
         assert query(existing_oid_sql) == existing_oid, sql
         assert table('basic_column_types') == before_rejected_write, sql
         assert query('SELECT id FROM created.basic_column_types ORDER BY id') == [['1'], ['2']], sql
-    assert query('DROP TABLE created.basic_column_types') == []
+    assert query('DROP TABLE CREATED.BASIC_COLUMN_TYPES') == []
     assert client.tags == ['DROP TABLE'], client.tags
     assert query("SELECT to_regclass('created.basic_column_types') IS NULL") == [['t']]
     assert not table('basic_column_types')
-    failed('DROP TABLE created.basic_column_types', '42P01')
-    assert client.tags == [], client.tags
+    for target in ('created.basic_column_types', 'CREATED.BASIC_COLUMN_TYPES',
+                   '"created"."basic_column_types"'):
+        sql = f'DROP TABLE {target}'
+        result, errors, description, _ = client.query(sql)
+        assert [error['C'] for error in errors] == ['42P01'], (sql, errors)
+        assert not result and description is None and client.tags == [], (sql, result, description, client.tags)
+        assert not table('basic_column_types'), sql
     assert query('DROP TABLE IF EXISTS created.basic_column_types') == []
     assert client.tags == ['DROP TABLE'], client.tags
     assert not table('basic_column_types')
