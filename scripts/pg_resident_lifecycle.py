@@ -594,9 +594,14 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     failed('SELECT public.local_function()','0A000');query('DROP FUNCTION public.local_function()')
     query('CREATE VIEW public.local_view AS SELECT 1 AS n')
     failed('SELECT n FROM (SELECT n FROM public.local_view) nested','0A000');query('DROP VIEW public.local_view')
-    query('CREATE VIEW public.basic_orders_view (order_key) AS '
-          'SELECT user_id FROM business.orders WHERE user_id=1')
+    create_view = ('CREATE VIEW public.basic_orders_view (order_key) AS '
+                   'SELECT user_id FROM business.orders WHERE user_id=1')
+    tags = []
+    rows, errors, description, _ = client.query(create_view, command_tags=tags)
     try:
+        assert not errors and rows == [] and description is None, (rows, errors, description)
+        assert tags == ['CREATE VIEW'], tags
+        failed(create_view, '42P07')
         assert query('SELECT order_key FROM public.basic_orders_view') == [['1']]
         view_oid = "'public.basic_orders_view'::regclass"
         view_comment = f"SELECT pg_catalog.obj_description({view_oid}, 'pg_class')"
@@ -622,8 +627,12 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         view_oid_sql = "SELECT 'public.basic_orders_view'::regclass::oid"
         view_oid = query(view_oid_sql)
         assert len(view_oid) == 1 and view_oid[0][0] is not None, view_oid
-        query('CREATE OR REPLACE VIEW public.basic_orders_view (order_key) AS '
-              'SELECT user_id FROM business.orders WHERE user_id=2')
+        replace_view = ('CREATE OR REPLACE VIEW public.basic_orders_view (order_key) AS '
+                        'SELECT user_id FROM business.orders WHERE user_id=2')
+        tags = []
+        rows, errors, description, _ = client.query(replace_view, command_tags=tags)
+        assert not errors and rows == [] and description is None, (rows, errors, description)
+        assert tags == ['CREATE VIEW'], tags
         assert query('SELECT order_key FROM public.basic_orders_view') == [['2']]
         assert query(view_oid_sql) == view_oid
         assert query(column_comment) == [['Order identifier']]
