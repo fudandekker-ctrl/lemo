@@ -522,6 +522,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 窗口的 NULL 分区键 | [基础窗口用例](../../scripts/pg_resident_windows.py) | 两个不相邻的 NULL 键归入同一分区，分别逐行核对 ROW_NUMBER、RANK 的分区内重置和 COUNT 的分区大小 |
 | 无 FROM 的六种排名窗口 | [基础窗口用例](../../scripts/pg_resident_windows.py) | 六种函数分别断言隐含单行的排名、分布或桶号；WHERE FALSE 去除隐含行后不产出窗口结果 |
 | 无排序的排名、单行分区与 NTILE 桶数边界 | [`check_basic_window_ranking`](../../scripts/pg_resident_windows.py) | 无排序时两种排名均为 1；单行分区的 PERCENT_RANK 与 CUME_DIST 分别为 0 和 1；桶数为 1 或超过行数时核对实际桶号 |
+| 无 ORDER BY 的排名与累计分布 | [基础窗口用例](../../scripts/pg_resident_windows.py) | 全局及按键分区分别核对 RANK 和 DENSE_RANK 为 1、PERCENT_RANK 为 0、CUME_DIST 为 1，检查每行结果、类型 OID 和 SELECT 4 |
 | 排名窗口的单行和零行结果描述 | [基础窗口用例](../../scripts/pg_resident_windows.py) | 六种排名与分桶函数在无 FROM 的隐含单行及 WHERE FALSE 下均核对结果列名、类型，并分别断言 SELECT 1 和 SELECT 0 |
 | 取值窗口的零行结果描述 | [基础窗口用例](../../scripts/pg_resident_windows.py) | LAG、LEAD、FIRST_VALUE、LAST_VALUE、NTH_VALUE 对十四种输入类型均断言零行时九列的类型保留，完成标签为 SELECT 0；NUMERIC(12,2) 的有行与零行结果均检查九列保留精度和小数位 |
 | NTILE 的零桶、负桶与空输入 | [分布式窗口专项与分区前缀专项](../../scripts/test_pg_resident.py) | 固定负桶交由固定 DuckDB 对照检查；空输入上的零桶核对零行；实际求值到动态零桶时，原生入口断言 XX000，PostgreSQL 对照断言 22014；在原连接将零桶改为合法值后，立即执行并对照结果 |
