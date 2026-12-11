@@ -2361,6 +2361,19 @@ def check_basic_prepared_statement(query, failed):
     finally:
         query("DEALLOCATE basic_repeated_parameter")
 
+    query("PREPARE basic_unused_first(text,bigint) AS SELECT $2 AS result")
+    try:
+        assert query(
+            "SELECT parameter_types::text FROM pg_prepared_statements "
+            "WHERE name='basic_unused_first'"
+        ) == [["{text,bigint}"]]
+        assert query("EXECUTE basic_unused_first('unused',7)") == [["7"]]
+        assert query("EXECUTE basic_unused_first(NULL,8)") == [["8"]]
+        failed("EXECUTE basic_unused_first(7)", "42601")
+        assert query("EXECUTE basic_unused_first('unused',NULL)") == [[None]]
+    finally:
+        query("DEALLOCATE basic_unused_first")
+
     for name, key in (("basic_release_first", 1), ("basic_release_second", 2)):
         query(f"PREPARE {name} AS SELECT amount FROM orders WHERE user_id={key}")
         assert query(f"EXECUTE {name}") == [[str(key)]], name
