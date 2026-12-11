@@ -275,13 +275,24 @@ def main():
         binding_ddl = query(binding_sql)[0][0]
         conditional_ddl = binding_ddl.replace('CREATE FOREIGN TABLE ', 'CREATE FOREIGN TABLE IF NOT EXISTS ', 1)
         assert conditional_ddl != binding_ddl, binding_ddl
-        assert query(conditional_ddl) == []
-        assert query('SELECT key,title FROM business.lake') == [['9', 'x' * 600]]
-        rebound_oid = query("SELECT 'business.lake'::regclass::oid")
-        rows, errors, _, _ = client.query(binding_ddl)
-        assert not rows and [error['C'] for error in errors] == ['42P07'], (rows, errors)
-        assert query(conditional_ddl) == []
-        assert query("SELECT 'business.lake'::regclass::oid") == rebound_oid
+        lookup_oid = "SELECT 'business.lake'::regclass::oid"
+        rebound_oid = None
+        for attempt in ('create', 'repeat'):
+            tags = []
+            rows, errors, description, _ = client.query(conditional_ddl, command_tags=tags)
+            assert not errors and rows == [] and description is None, (attempt, rows, errors, description)
+            assert tags == ['CREATE FOREIGN TABLE'], (attempt, tags)
+            assert query('SELECT key,title FROM business.lake') == [['9', 'x' * 600]], attempt
+            oid = query(lookup_oid)
+            if rebound_oid is None:
+                rebound_oid = oid
+            else:
+                assert oid == rebound_oid, (oid, rebound_oid)
+        tags = []
+        rows, errors, description, _ = client.query(binding_ddl, command_tags=tags)
+        assert [error['C'] for error in errors] == ['42P07'], errors
+        assert rows == [] and description is None and tags == [], (rows, description, tags)
+        assert query(lookup_oid) == rebound_oid
         assert query('SELECT key,title FROM business.lake') == [['9', 'x' * 600]]
         empty_registry();assert not proxy.errors,proxy.errors
         (root/'result.json').write_text(json.dumps({'status':'passed','pg':'17.4','catalog_revisions':[1,2,3,4,5],'stable_field_ids':[2,3,4],'fixed_context_during_head_advance':True,'cached_plan_snapshot_refresh':True,'schema_change_fenced_before_submit':True,'fetch_response_replay':True,'unknown_submit_not_replayed_and_lease_cleanup':True,'cancel_submit_unknown_and_completion_race':True,'pg_datum_error_cleanup':True,'negotiated_oversized_row_rejected':True,'artifacts':str(root)},indent=2)+'\n')
