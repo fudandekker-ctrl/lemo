@@ -1033,6 +1033,15 @@ def run_types(*, client, db, file, literal, query):
            "FROM business.items WHERE id=1", expected, 701)
           for qualifier in ("", "pg_catalog.")
           for function, positive, negative in (
+              ("ROUND", "4", "-4"), ("TRUNC", "3", "-3"),
+          )
+          for expression, expected in (
+              ("id+2.5", positive), ("-id-2.5", negative), ("NULLIF(id,id)", None),
+          )),
+        *((f"SELECT {qualifier}{function}(({expression})::DOUBLE PRECISION) "
+           "FROM business.items WHERE id=1", expected, 701)
+          for qualifier in ("", "pg_catalog.")
+          for function, positive, negative in (
               ("FLOOR", "1", "-2"),
               ("CEIL", "2", "-1"),
               ("CEILING", "2", "-1"),
