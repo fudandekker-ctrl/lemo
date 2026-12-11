@@ -850,6 +850,18 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         finally:
             query('ROLLBACK')
         assert query(count_orders) == [['1000']]
+    for level in ('READ COMMITTED', 'READ UNCOMMITTED', 'REPEATABLE READ', 'SERIALIZABLE'):
+        query('BEGIN READ ONLY')
+        try:
+            query(f'SET TRANSACTION ISOLATION LEVEL {level}')
+            assert query('SHOW transaction_isolation') == [[level.lower()]], level
+            if level == 'READ COMMITTED':
+                assert query(count_orders) == [['1000']], level
+            else:
+                failed(count_orders, '0A000')
+        finally:
+            query('ROLLBACK')
+        assert query(count_orders) == [['1000']], level
     show_partitions = 'SHOW lemo.query_partitions'
     before_chain = query(show_partitions)
     local_partitions = '3' if before_chain != [['3']] else '4'
