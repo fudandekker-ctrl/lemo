@@ -695,6 +695,19 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             failed('SELECT renamed_key FROM view_move_fixture.renamed_orders_view', '42P01')
             failed('SELECT renamed_key FROM view_move_fixture.dependent_view', '42P01')
             failed(drop_moved_view, '42P01')
+            missing_view = 'view_move_fixture.renamed_orders_view'
+            for action in (
+                'RENAME TO missing_target_view',
+                'RENAME COLUMN renamed_key TO missing_target_key',
+                'SET SCHEMA public',
+            ):
+                failed(f'ALTER VIEW {missing_view} {action}', '42P01')
+                sql = f'ALTER VIEW IF EXISTS {missing_view} {action}'
+                tags = []
+                rows, errors, description, _ = client.query(sql, command_tags=tags)
+                assert not errors and rows == [] and description is None, (sql, rows, errors, description)
+                assert tags == ['ALTER VIEW'], (sql, tags)
+                assert query(f"SELECT to_regclass('{missing_view}')") == [[None]], sql
             query('DROP VIEW IF EXISTS view_move_fixture.renamed_orders_view')
             failed('SELECT renamed_key FROM view_move_fixture.renamed_orders_view', '42P01')
             assert query('SELECT user_id FROM business.orders WHERE user_id=2') == [['2']]
