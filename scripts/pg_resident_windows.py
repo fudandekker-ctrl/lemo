@@ -591,6 +591,13 @@ def check_basic_bound_window_frames(query):
         actual = query(sql)
         assert actual == [["2"], ["2"], ["3"], ["1"]], (sql, actual)
 
+        for frame in (
+            "ORDER BY k RANGE BETWEEN CURRENT ROW AND INTERVAL '1 hour' FOLLOWING",
+            "ORDER BY k DESC RANGE BETWEEN INTERVAL '1 hour' PRECEDING AND CURRENT ROW",
+        ):
+            sql = f"SELECT COUNT(*) OVER ({frame}) FROM (VALUES {values}) AS v(id,k) ORDER BY id"
+            assert query(sql) == [["3"], ["3"], ["1"], ["1"]], sql
+
 
 def run_windows(*, case, client, db, failed, literal, pin, query, root, typed):
     if case == "resident-windows":
