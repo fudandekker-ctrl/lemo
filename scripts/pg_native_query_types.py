@@ -703,6 +703,12 @@ def run_types(*, client, db, file, literal, query):
         valid = f"{page_source} {clause.format('1::BIGINT')}"
         assert query(valid) == expected, (valid, expected)
 
+    null_fetch_source = "SELECT x FROM (VALUES (2), (1), (2), (3)) v(x) ORDER BY x"
+    for offset, expected in ((1, [["2"], ["2"], ["3"]]), (4, [])):
+        for ending in ("ONLY", "WITH TIES"):
+            sql = f"{null_fetch_source} OFFSET {offset} ROWS FETCH NEXT (NULL::BIGINT) ROWS {ending}"
+            assert query(sql) == expected, (sql, expected)
+
     for left, right in (("1", "TRUE"), ("TRUE", "1")):
         for join, qualification in (("JOIN", " USING (k)"), ("NATURAL JOIN", "")):
             sql = f"SELECT k FROM (VALUES ({left})) AS a(k) {join} (VALUES ({right})) AS b(k){qualification}"

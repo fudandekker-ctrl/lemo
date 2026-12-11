@@ -714,6 +714,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | PREPARE 的参数推导与 EXECUTE 参数校验 | [`check_basic_prepared_statement`](../../scripts/pg_resident_values.py) | 从 BIGINT 谓词推导参数；参数不足及过多返回 42601，非法 BIGINT 文本返回 22P02，同一预备语句随后仍可执行 |
 | LIMIT 与 OFFSET 参数重绑 | [值语义专项](../../scripts/pg_resident_values.py) | 同一预备语句重绑正常值、零、NULL 与到达末尾的偏移；负 OFFSET 返回 2201X，随后可继续使用原语句 |
 | FETCH 的表达式和 NULL 行数、OFFSET 表达式 | [基础关系用例](../../scripts/pg_resident_relations.py) | 用固定的三行有序结果逐项检查计算出的 FETCH 行数、NULL 行数保留全部行、计算出的 OFFSET 跳过前两行 |
+| FETCH NEXT 的 NULL 行数与 OFFSET | [公开类型专项](../../scripts/pg_native_query_types.py) | ONLY 与 WITH TIES 均检查 NULL 不限制剩余行数，跳过首行后保留两个重复值和末行，偏移到末尾时返回零行 |
 | LIMIT、OFFSET、FETCH FIRST / NEXT ONLY | [基础关系用例](../../scripts/pg_resident_relations.py) | 检查 LIMIT 的零、NULL、ALL 和超出行数，OFFSET 的零、NULL、等于与超过行数，以及 FETCH 的默认一行、零行和显式多行 |
 | FETCH FIRST / NEXT ROWS 的省略行数 | [公开类型专项](../../scripts/pg_native_query_types.py) | FIRST 和 NEXT 均使用复数 ROWS 且省略行数，OFFSET 后 ONLY 返回一行，WITH TIES 返回两条同键行 |
 | OFFSET 的单数 ROW 与 FETCH NEXT 的子句顺序 | [基础关系用例](../../scripts/pg_resident_relations.py) | 单独 OFFSET 1 ROW 跳过首行；FETCH 写在 OFFSET 前仍先跳过再截取；FETCH 行数超过可用行数时返回全部可用行 |
