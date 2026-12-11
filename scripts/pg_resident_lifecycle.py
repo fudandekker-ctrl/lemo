@@ -355,7 +355,10 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             ('true', 'COMMIT', '3'),
             ('false', 'ROLLBACK', '3'),
             ('false', 'COMMIT', '4'),
+            ('NULL', 'ROLLBACK', '3'),
+            ('NULL', 'COMMIT', '4'),
         ):
+            query("SET lemo.query_partitions = 3")
             query('BEGIN READ ONLY')
             try:
                 assert query(f"SELECT set_config('lemo.query_partitions', '4', {local})") == [['4']]
