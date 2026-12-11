@@ -851,14 +851,22 @@ def run_types(*, client, db, file, literal, query):
         ("(VALUES (1,NULL::TEXT)) AS v", (b"column1", b"column2"), [["1", None]]),
         ("(VALUES (1,NULL::TEXT)) AS v(item_key)", (b"item_key", b"column2"), [["1", None]]),
     )
-    for projection in ("*", "v.*"):
-        for source, names, expected in sources:
+    for projection in ("*", "v.*", "TRUE AS flag, *, 9::BIGINT AS tail",
+                       "TRUE AS flag, v.*, 9::BIGINT AS tail"):
+        for source, input_names, input_rows in sources:
+            names = input_names
+            oids = (23, 25)
+            expected = input_rows
+            if projection.startswith("TRUE"):
+                names = (b"flag", *names, b"tail")
+                oids = (16, *oids, 20)
+                expected = [["t", *row, "9"] for row in input_rows]
             sql = f"SELECT {projection} FROM {source}"
             rows, errors, description, _ = client.query(sql)
             assert not errors and rows == expected and description, (sql, rows, errors)
-            assert struct.unpack_from("!H", description)[0] == 2, (sql, description)
+            assert struct.unpack_from("!H", description)[0] == len(names), (sql, description)
             offset = 2
-            for name, oid in zip(names, (23, 25)):
+            for name, oid in zip(names, oids):
                 end = description.index(b"\0", offset)
                 assert description[offset:end] == name, (sql, description)
                 assert struct.unpack_from("!I", description, end + 7)[0] == oid, (sql, description)
