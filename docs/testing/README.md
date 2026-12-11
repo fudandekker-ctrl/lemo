@@ -543,6 +543,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | ROWS、RANGE、GROUPS 的双无界帧 | [基础窗口用例](../../scripts/pg_resident_windows.py) | 有排序时三种模式逐行核对全分区计数；无排序时另外检查 ROWS 和 RANGE 两种显式帧 |
 | 无排序键的 RANGE CURRENT ROW 与 EXCLUDE | [基础窗口用例](../../scripts/pg_resident_windows.py) | 四行同为并列行，默认帧与 NO OTHERS 各计四行；CURRENT ROW、GROUP、TIES 分别计三行、零行和一行 |
 | 无排序键的完整 ROWS 帧与 EXCLUDE | [基础窗口用例](../../scripts/pg_resident_windows.py) | 对 SUM 分别核对保留全帧、排除当前行、排除全部并列行得到 NULL，以及只保留当前行；完整帧使结果不依赖输入顺序 |
+| ROWS CURRENT ROW 的四种 EXCLUDE | [基础窗口用例](../../scripts/pg_resident_windows.py) | 输入含并列排序键；NO OTHERS 与 TIES 保留当前行，CURRENT ROW 与 GROUP 使帧为空，逐行检查 COUNT 和 SUM |
 | 默认窗口帧、单边界 ROWS / RANGE / GROUPS | [`check_basic_window_frames`](../../scripts/pg_resident_windows.py) | 检查无排序时的全分区、升降序的并列键累计及三种单边界写法的逐行计数 |
 | RANGE 与 GROUPS 前缀帧的四种 EXCLUDE | [基础窗口用例](../../scripts/pg_resident_windows.py) | 两种帧逐行核对不排除、排除当前行、排除整个并列组、仅排除其他并列行；首个并列组可产生空帧 |
 | 窗口帧的排序键和边界顺序要求 | [基础窗口用例](../../scripts/pg_resident_windows.py) | 无排序键的 GROUPS、零个或多个排序键的偏移 RANGE，以及 FOLLOWING 到 PRECEDING 的 ROWS 均返回 42P20；同一会话随后仍能执行合法帧 |

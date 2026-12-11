@@ -420,6 +420,16 @@ def check_basic_window_frames(query, failed):
         sql = f"SELECT SUM(k) OVER ({frame}) FROM {source} ORDER BY id"
         assert query(sql) == expected, (sql, expected)
 
+    for exclusion, expected in (
+        ("NO OTHERS", [["1", "10"], ["1", "10"], ["1", "12"], ["1", "15"]]),
+        ("CURRENT ROW", [["0", None]] * 4),
+        ("GROUP", [["0", None]] * 4),
+        ("TIES", [["1", "10"], ["1", "10"], ["1", "12"], ["1", "15"]]),
+    ):
+        frame = f"ORDER BY k ROWS CURRENT ROW EXCLUDE {exclusion}"
+        sql = f"SELECT COUNT(*) OVER ({frame}), SUM(k) OVER ({frame}) FROM {source} ORDER BY id"
+        assert query(sql) == expected, (sql, expected)
+
     for kind, first, second, third, distance in (
         ("BIGINT", "10", "12", "15", "2"),
         ("REAL", "1", "1.5", "2.25", "0.5"),
