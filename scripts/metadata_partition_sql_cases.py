@@ -39,16 +39,20 @@ def check_identity_files(location, table, column, field_type, partition_value, n
 
 def exercise_date(query, location):
     query('CREATE SCHEMA dates')
-    query("CREATE TABLE dates.events (biz_date DATE, v BIGINT) WITH (lemo_partition_by = 'biz_date')")
-    query("INSERT INTO dates.events SELECT DATE '1969-12-31', user_id FROM business.input WHERE user_id = 1")
-    query("INSERT INTO dates.events SELECT CASE WHEN user_id = 1 THEN DATE '1969-12-31' "
-          "WHEN user_id = 2 THEN DATE '1970-01-02' END, user_id FROM business.input")
-    observed = check_identity_files(location, 'events', 'biz_date', 'date',
-                                    lambda days: date(1970, 1, 1) + timedelta(days=days))
-    assert observed == Counter({-1: 2, 1: 1, None: 1}), observed
-    assert Counter(map(tuple, query('SELECT biz_date, v FROM dates.events'))) == Counter({
-        ('1969-12-31', '1'): 2, ('1970-01-02', '2'): 1, (None, None): 1,
-    })
+    for table, options in (
+        ('events', "lemo_partition_by = 'biz_date'"),
+        ('events_spec', "lemo_partition_spec = 'identity(biz_date)'"),
+    ):
+        query(f"CREATE TABLE dates.{table} (biz_date DATE, v BIGINT) WITH ({options})")
+        query(f"INSERT INTO dates.{table} SELECT DATE '1969-12-31', user_id FROM business.input WHERE user_id = 1")
+        query(f"INSERT INTO dates.{table} SELECT CASE WHEN user_id = 1 THEN DATE '1969-12-31' "
+              "WHEN user_id = 2 THEN DATE '1970-01-02' END, user_id FROM business.input")
+        observed = check_identity_files(location, table, 'biz_date', 'date',
+                                        lambda days: date(1970, 1, 1) + timedelta(days=days))
+        assert observed == Counter({-1: 2, 1: 1, None: 1}), observed
+        assert Counter(map(tuple, query(f'SELECT biz_date, v FROM dates.{table}'))) == Counter({
+            ('1969-12-31', '1'): 2, ('1970-01-02', '2'): 1, (None, None): 1,
+        })
 
 
 def exercise_day(query, location):
