@@ -374,6 +374,9 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
         "lemo_partition_by = 'missing'",
         "lemo_partition_transform = 'day'",
         "lemo_partition_by = 'event_date', lemo_partition_transform = 'month'",
+        "lemo_partition_by = 'event_date', lemo_partition_transform = 'identity'",
+        "lemo_partition_by = 'event_date', lemo_partition_transform = 'day', lemo_partition_transform = 'day'",
+        "lemo_partition_by = 'EVENT_DATE'",
         "lemo_partition_by = 'event_date', lemo_partition_by = 'id'",
         "lemo_partition_by = 'event_date', lemo_partition_spec = 'identity(id)'",
     ):
