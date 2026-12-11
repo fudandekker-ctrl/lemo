@@ -1404,6 +1404,7 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
 
     for statement in ('MOVE FROM move_syntax_cursor',
                       'MOVE NEXT IN move_syntax_cursor',
+                      'MOVE FORWARD IN move_syntax_cursor',
                       'MOVE 1 IN move_syntax_cursor'):
         query(f'DECLARE move_syntax_cursor NO SCROLL {cursor_body}')
         check_move(statement, 1)
