@@ -1035,7 +1035,7 @@ def run_types(*, client, db, file, literal, query):
           for function in ("LN", "LOG", "LOG10")
           for input_type in ("NUMERIC", "REAL", "DOUBLE PRECISION")
           for expression, expected in (("id", "0"), ("NULLIF(id,id)", None))),
-        *((f"SELECT {qualifier}{function}(({expression})::DOUBLE PRECISION) "
+        *((f"SELECT {qualifier}{function}(({expression})::{input_type}) "
            "FROM business.items WHERE id=1", expected, 701)
           for qualifier in ("", "pg_catalog.")
           for function, value_expression, expected_value in (
@@ -1043,6 +1043,7 @@ def run_types(*, client, db, file, literal, query):
               ("CBRT", "-id", "-1"),
               ("EXP", "id-id", "1"),
           )
+          for input_type in ("NUMERIC", "REAL", "DOUBLE PRECISION")
           for expression, expected in ((value_expression, expected_value), ("NULLIF(id,id)", None))),
         *((f"SELECT {qualifier}{call} FROM business.items WHERE id=1", expected, oid)
           for qualifier in ("", "pg_catalog.")

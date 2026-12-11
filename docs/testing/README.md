@@ -498,7 +498,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | BYTEA 文本输出的 hex 与 escape | [`blob` 专项](../../scripts/test_pg_resident.py) | 同一连接切换 bytea_output 并查询相同数据，分别核对空字节串、任意字节、NULL 和可打印字节，切回 hex 后恢复原输出 |
 | 数值绝对值、舍入、取整、符号、余数、极值、NULLIF、根、指数、对数、幂 | [`check_basic_numeric_functions`](../../scripts/pg_resident_values.py) | 每个调用单独比较固定 DuckDB 的结果与公开类型 |
 | SQRT 与 CBRT 的分数输入 | [基础数值用例](../../scripts/pg_resident_values.py) | REAL 和 DOUBLE PRECISION 均核对 0.25 的平方根以及 ±0.125 的立方根，并检查 NULL 传播 |
-| SQRT、CBRT、EXP 的 DOUBLE PRECISION 返回类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | 普通和 pg_catalog 限定调用分别核对单位平方根、负单位立方根、零的指数及 NULL，字段类型均为 FLOAT8 |
+| SQRT、CBRT、EXP 在各数值输入签名上的返回类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | 普通和 pg_catalog 限定调用分别对 NUMERIC、REAL、DOUBLE PRECISION 输入核对单位平方根、负单位立方根、零的指数及 NULL，字段类型均为 FLOAT8 |
 | EXP 的负值、零与正值 | [基础数值用例](../../scripts/pg_resident_values.py) | REAL 和 DOUBLE PRECISION 分别核对 −1、0、1 对应的倒数、单位值和正指数值，并检查 NULL 传播 |
 | LN、LOG、LOG10 的单位输入 | [基础数值用例](../../scripts/pg_resident_values.py) | NUMERIC、REAL 和 DOUBLE PRECISION 的单参数签名均核对输入为 1 时结果为 0，输入为 NULL 时返回 NULL |
 | 单参数 LN、LOG、LOG10 的返回类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | 普通与 pg_catalog 限定调用对 NUMERIC、REAL、DOUBLE PRECISION 输入分别检查对数值 0 和 NULL，并核对 FLOAT8 OID |
