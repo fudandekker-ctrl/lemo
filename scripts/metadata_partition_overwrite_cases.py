@@ -52,6 +52,28 @@ def exercise_types(query, failed, location, concurrent, restart):
             return (f'WITH lemo_overwrite_partitions AS (VALUES {values}) INSERT INTO {target} '
                     f'SELECT {value}, {payload}::bigint FROM business.input WHERE {predicate}')
 
+        if name == 'bigints':
+            before = location(name, 'dates')
+            for declaration in (
+                'wrong_scope AS (VALUES (1))',
+                'lemo_overwrite_partitions(k) AS (VALUES (1))',
+                'lemo_overwrite_partitions AS MATERIALIZED (VALUES (1))',
+                'lemo_overwrite_partitions AS NOT MATERIALIZED (VALUES (1))',
+                'lemo_overwrite_partitions AS (VALUES (1,2))',
+                'lemo_overwrite_partitions AS (SELECT 1)',
+            ):
+                failed(f'WITH {declaration} ' + append(first, 11), '0A000')
+                assert location(name, 'dates') == before, declaration
+                assert query(f'SELECT v FROM {target} ORDER BY v') == [['1'], ['2'], ['3']], declaration
+            query(overwrite('(NULL)', value='NULL::bigint', payload=4))
+            assert query(f'SELECT v FROM {target} WHERE part_key IS NULL') == [['4']]
+            assert query(f'SELECT v FROM {target} WHERE part_key IS NOT NULL ORDER BY v') == [['1'], ['2']]
+            query(overwrite('(NULL)', predicate='false'))
+            assert query(f'SELECT v FROM {target} ORDER BY v') == [['1'], ['2']]
+            cleared_null = location(name, 'dates')
+            query(overwrite('(NULL)', predicate='false'))
+            assert location(name, 'dates') == cleared_null
+
         survivors = 1
         if name in ('strings', 'uuids', 'floats'):
             concurrent(overwrite(f'({first}),(NULL)'), append(first, 1), '40001')
@@ -86,6 +108,16 @@ def exercise_types(query, failed, location, concurrent, restart):
         evidence[name] = dict(metadata=location(name, 'dates'), null_scope=True,
                               single_and_set_overwrite=True, empty_clear=True, empty_noop=True,
                               outside_scope_rejected=True)
+    query("CREATE TABLE dates.shortints (part_key SMALLINT, v BIGINT) "
+          "WITH (lemo_partition_by = 'part_key')")
+    query("INSERT INTO dates.shortints SELECT CASE user_id WHEN 1 THEN -32768 "
+          "WHEN 2 THEN 32767 END, user_id FROM business.input")
+    query("WITH lemo_overwrite_partitions AS (VALUES ('-32768'::SMALLINT)) "
+          "INSERT INTO dates.shortints SELECT '-32768'::SMALLINT::INTEGER, 11::BIGINT "
+          "FROM business.input WHERE user_id=1")
+    assert query('SELECT part_key,v FROM dates.shortints ORDER BY part_key NULLS LAST') == [
+        ['-32768', '11'], ['32767', '2'], [None, None],
+    ]
     restart()
     for operation, receipt in receipts.items():
         assert json.loads(query(f"SELECT pg_catalog.lemo_write_receipt('{operation}')")[0][0]) == receipt

@@ -8,6 +8,7 @@ import os
 import shlex
 from pathlib import Path
 from test_fixture_cleanup import cleanup_frontend
+import struct
 import subprocess
 import sys
 import tempfile
@@ -103,7 +104,55 @@ def main():
             while 'LEMO_QUERIES 1 0' not in rpc(master,6,'LEMO_CLUSTER 1 diagnostics'):
                 assert time.monotonic()<deadline;time.sleep(.02)
         query('SET lemo.query_result_batch_rows=1; SET lemo.query_result_batch_bytes=512')
-        assert Counter(map(tuple,query('SELECT amount,key,label FROM business.lake')))==Counter([('10','1','你好'),('20','2','two'),(None,None,'null')])
+        sql = 'SELECT amount,key,label FROM business.lake'
+        rows, errors, description, _ = client.query(sql)
+        assert not errors and description, (sql, errors)
+        assert Counter(map(tuple, rows)) == Counter([('10', '1', '你好'), ('20', '2', 'two'), (None, None, 'null')]), rows
+        columns = []
+        offset = 2
+        for _ in range(struct.unpack_from('!H', description)[0]):
+            end = description.index(b'\0', offset)
+            columns.append((description[offset:end].decode(), struct.unpack_from('!I', description, end + 7)[0]))
+            offset = end + 19
+        assert columns == [('amount', 20), ('key', 23), ('label', 25)], columns
+        sql = 'SELECT label AS "显示名", key AS "Key" FROM business.lake ORDER BY key NULLS LAST'
+        aliased_rows, errors, description, _ = client.query(sql)
+        assert not errors and description, (sql, errors)
+        assert aliased_rows == [['你好', '1'], ['two', '2'], ['null', None]], (sql, aliased_rows)
+        assert struct.unpack_from('!H', description)[0] == 2, description
+        offset = 2
+        for name, oid in (('显示名', 25), ('Key', 23)):
+            end = description.index(b'\0', offset)
+            assert description[offset:end].decode() == name, (sql, description)
+            assert struct.unpack_from('!I', description, end + 7)[0] == oid, (sql, description)
+            offset = end + 19
+        assert Counter(map(tuple, query('SELECT * FROM business.lake'))) == Counter(map(tuple, rows))
+        sql = 'SELECT l.* FROM business.lake AS l(a,k,t) ORDER BY l.k NULLS LAST'
+        expanded, errors, description, _ = client.query(sql)
+        assert not errors and description, (sql, errors)
+        assert expanded == [['10', '1', '你好'], ['20', '2', 'two'], [None, None, 'null']], (sql, expanded)
+        assert struct.unpack_from('!H', description)[0] == 3, description
+        offset = 2
+        for name, oid in ((b'a', 20), (b'k', 23), (b't', 25)):
+            end = description.index(b'\0', offset)
+            assert description[offset:end] == name, (sql, description)
+            assert struct.unpack_from('!I', description, end + 7)[0] == oid, (sql, description)
+            offset = end + 19
+        assert Counter(map(tuple, query('SELECT label,amount FROM business.lake'))) == Counter([
+            ('你好', '10'), ('two', '20'), ('null', None),
+        ])
+        _, errors, _, _ = client.query('SELECT discard FROM business.lake')
+        assert errors and errors[0]['C'] == '42703', errors
+        for sql, expected in (
+            ('SELECT COUNT(*) FROM business.lake', [['3']]),
+            ('SELECT COUNT(key) FROM business.lake', [['2']]),
+            ('SELECT label FROM business.lake WHERE key=1', [['你好']]),
+            ('SELECT amount FROM business.lake WHERE key IS NULL', [[None]]),
+            ('SELECT amount FROM business.lake WHERE key=99', []),
+            ('SELECT key FROM business.lake ORDER BY key NULLS LAST', [['1'], ['2'], [None]]),
+        ):
+            actual = query(sql)
+            assert actual == expected, (sql, actual, expected)
         wire=query("SELECT pg_catalog.lemo_compile('SELECT SUM(amount) AS total FROM business.lake')")[0][0]
         composition=shlex.split(wire)[2]
         assert wire.startswith('LEMO_NATIVE_QUERY ') and composition.startswith('LEMO_NATIVE_COMPOSITION '),wire
@@ -160,6 +209,46 @@ def main():
         query('ALTER FOREIGN TABLE business.lake RENAME COLUMN label TO title; DEALLOCATE fixed')
         assert query('SELECT SUM(amount) AS total FROM business.lake')==[['7']]
         assert query('SELECT key,title FROM business.lake')==[['7','renamed']]
+        relation_id = query("SELECT 'business.lake'::regclass::oid")
+        query('CREATE SCHEMA catalog_move')
+        query('ALTER FOREIGN TABLE business.lake RENAME TO lake_renamed')
+        try:
+            rows, errors, _, _ = client.query('SELECT title FROM business.lake')
+            assert not rows and [error['C'] for error in errors] == ['42P01'], (rows, errors)
+            assert query("SELECT 'business.lake_renamed'::regclass::oid") == relation_id
+            assert query('SELECT key,title FROM business.lake_renamed') == [['7', 'renamed']]
+            query('ALTER FOREIGN TABLE business.lake_renamed SET SCHEMA catalog_move')
+            try:
+                assert query("SELECT to_regclass('business.lake_renamed') IS NULL") == [['t']]
+                assert query("SELECT 'catalog_move.lake_renamed'::regclass::oid") == relation_id
+                assert query('SELECT key,title FROM catalog_move.lake_renamed') == [['7', 'renamed']]
+            finally:
+                query('ALTER FOREIGN TABLE catalog_move.lake_renamed SET SCHEMA business')
+        finally:
+            query('ALTER FOREIGN TABLE business.lake_renamed RENAME TO lake')
+            query('DROP SCHEMA catalog_move')
+        assert query('SELECT key,title FROM business.lake') == [['7', 'renamed']]
+        oversized_source = 'x' * 257
+        for options in ("source ''", f"source '{oversized_source}'",
+                        "source 'lake', unknown_option 'x'",
+                        "source 'lake', mapping_id '" + 'x' * 96 + "'"):
+            sql = f'CREATE FOREIGN TABLE business.invalid_mapping (key integer) SERVER lemo OPTIONS ({options})'
+            rows, errors, _, _ = client.query(sql)
+            assert not rows and [error['C'] for error in errors] == ['0A000'], (sql, rows, errors)
+            assert query("SELECT to_regclass('business.invalid_mapping') IS NULL") == [['t']], sql
+        for source in ('', oversized_source):
+            sql = f"ALTER FOREIGN TABLE business.lake OPTIONS (SET source '{source}')"
+            rows, errors, _, _ = client.query(sql)
+            assert not rows and [error['C'] for error in errors] == ['0A000'], (sql, rows, errors)
+            assert query('SELECT key,title FROM business.lake') == [['7', 'renamed']]
+        query('ALTER FOREIGN TABLE business.lake OPTIONS (DROP source)')
+        try:
+            rows, errors, _, _ = client.query('SELECT key,title FROM business.lake')
+            assert not rows and [error['C'] for error in errors] == ['0A000'], (rows, errors)
+            assert 'requires source option' in errors[0]['M'], errors
+        finally:
+            query("ALTER FOREIGN TABLE business.lake OPTIONS (ADD source 'lake')")
+        assert query('SELECT key,title FROM business.lake') == [['7', 'renamed']]
         # Errors while PG constructs a Datum must release remote state too.
         table.overwrite(pa.Table.from_pylist([{'amount':8,'key':8,'title':'bad\0value'}],schema=renamed));commit('nul-value',3,table.metadata_location)
         _,errors,_,_=client.query('SELECT title FROM business.lake');assert errors and errors[0]['C']=='22021',errors;empty_registry()
@@ -168,6 +257,22 @@ def main():
         query('SET lemo.query_result_batch_bytes=256');_,errors,_,_=client.query('SELECT title FROM business.lake')
         assert errors and errors[0]['C']=='XX000',errors;empty_registry()
         query('SET lemo.query_result_batch_bytes=2048');assert query('SELECT title FROM business.lake')==[['x'*600]]
+        query('DROP FOREIGN TABLE business.lake RESTRICT')
+        rows, errors, _, _ = client.query('SELECT title FROM business.lake')
+        assert not rows and [error['C'] for error in errors] == ['42P01'], (rows, errors)
+        query('DROP FOREIGN TABLE IF EXISTS business.lake')
+        binding_sql = "SELECT pg_catalog.lemo_source_ddl('business','lake','lake')"
+        binding_ddl = query(binding_sql)[0][0]
+        query(binding_ddl)
+        assert query('SELECT key,title FROM business.lake') == [['9', 'x' * 600]]
+        rebound_oid = query("SELECT 'business.lake'::regclass::oid")
+        rows, errors, _, _ = client.query(binding_ddl)
+        assert not rows and [error['C'] for error in errors] == ['42P07'], (rows, errors)
+        conditional_ddl = binding_ddl.replace('CREATE FOREIGN TABLE ', 'CREATE FOREIGN TABLE IF NOT EXISTS ', 1)
+        assert conditional_ddl != binding_ddl, binding_ddl
+        assert query(conditional_ddl) == []
+        assert query("SELECT 'business.lake'::regclass::oid") == rebound_oid
+        assert query('SELECT key,title FROM business.lake') == [['9', 'x' * 600]]
         empty_registry();assert not proxy.errors,proxy.errors
         (root/'result.json').write_text(json.dumps({'status':'passed','pg':'17.4','catalog_revisions':[1,2,3,4,5],'stable_field_ids':[2,3,4],'fixed_context_during_head_advance':True,'cached_plan_snapshot_refresh':True,'schema_change_fenced_before_submit':True,'fetch_response_replay':True,'unknown_submit_not_replayed_and_lease_cleanup':True,'cancel_submit_unknown_and_completion_race':True,'pg_datum_error_cleanup':True,'negotiated_oversized_row_rejected':True,'artifacts':str(root)},indent=2)+'\n')
         print('PASS resident PG real Catalog fixed context/head race, stable IDs, cached snapshot/schema policy and Submit/Fetch response loss',root)

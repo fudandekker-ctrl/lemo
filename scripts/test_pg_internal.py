@@ -266,6 +266,8 @@ def main():
                                                 'GROUP BY user_id HAVING SUM(amount)>0'))) == Counter([
                     ('1', '11'), (None, '31')])
             insert = 'INSERT INTO business.orders SELECT user_id,amount FROM business.input'
+            show_write_operation = 'SHOW lemo.session_last_write_operation'
+            assert query(show_write_operation) == [['']]
             # EXPLAIN plans the current INSERT input without publishing a write.
             before_explain = head()
             explain = json.loads(query('EXPLAIN (FORMAT JSON) ' + insert)[0][0])[0]
@@ -301,18 +303,24 @@ def main():
             empty_registry()
             client.socket.sendall(packet(b'C', b'Ppending_portal\0') + packet(b'S'))
             client.read_until(b'Z')
+            assert query(show_write_operation) == [['']]
             query(insert)
             assert client.tags == ['INSERT 0 3'], client.tags
+            first_operation = query(show_write_operation)[0][0]
+            assert first_operation.startswith('pg-'), first_operation
             # The production compiler must produce the Spark
             # compiler and complete its native table action before TM commit.
             assert_native_table_handoff(root / 'master')
             assert query('SHOW lemo.session_last_query_id')[0][0].startswith('q-')
             assert head() == revision + 1 and oracle() == source_bag
             assert query('SELECT COUNT(*) FROM business.orders') == [['3']]
+            assert query(show_write_operation) == [[first_operation]]
             # Re-executing a prepared statement is a new operation; same Portal Execute is not.
             query('PREPARE filtered(bigint) AS ' + insert + ' WHERE user_id>$1')
             query('EXECUTE filtered(1)')
             assert client.tags == ['INSERT 0 1']
+            next_operation = query(show_write_operation)[0][0]
+            assert next_operation.startswith('pg-') and next_operation != first_operation, next_operation
             expected = source_bag + Counter([(2, None)])
             assert oracle() == expected
             query('EXECUTE filtered(100)')
@@ -414,6 +422,23 @@ def main():
             failed('EXECUTE revoked', '42501')
             query('RESET ROLE')
             assert oracle() == expected
+            acl_head = head()
+            acl_insert = ('INSERT INTO business.orders (user_id,amount) '
+                          'SELECT user_id,amount FROM business.input WHERE user_id>100')
+            query('GRANT INSERT (user_id) ON business.orders TO native_writer')
+            query('SET ROLE native_writer')
+            failed(acl_insert, '42501')
+            assert head() == acl_head
+            query('RESET ROLE; GRANT INSERT (amount) ON business.orders TO native_writer')
+            query('SET ROLE native_writer')
+            query(acl_insert)
+            assert client.tags == ['INSERT 0 0'], client.tags
+            acl_head = head()
+            query('RESET ROLE; REVOKE SELECT ON business.input FROM native_writer')
+            query('SET ROLE native_writer')
+            failed(acl_insert, '42501')
+            query('RESET ROLE')
+            assert head() == acl_head and oracle() == expected
             # These source queries need real planning Jobs before the table
             # action: Range sampling and an independently executed scalar.
             query(insert + ' ORDER BY amount NULLS LAST,user_id NULLS LAST')
