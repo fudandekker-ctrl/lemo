@@ -130,8 +130,13 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
     assert sorted(after, key=lambda row: row['id']) == sorted(written, key=lambda row: row['id']), after
     existing_oid_sql = "SELECT 'created.basic_column_types'::regclass::oid"
     existing_oid = query(existing_oid_sql)
-    for modifier, state in (('', '42P07'), ('IF NOT EXISTS ', '0A000')):
-        sql = f'CREATE TABLE {modifier}created.basic_column_types (replacement bigint)'
+    for target, state in (
+        ('created.basic_column_types', '42P07'),
+        ('CREATED.BASIC_COLUMN_TYPES', '42P07'),
+        ('"created"."basic_column_types"', '42P07'),
+        ('IF NOT EXISTS created.basic_column_types', '0A000'),
+    ):
+        sql = f'CREATE TABLE {target} (replacement bigint)'
         result, errors, description, _ = client.query(sql)
         assert [error['C'] for error in errors] == [state], (sql, errors)
         assert not result and description is None and client.tags == [], (sql, result, description, client.tags)
