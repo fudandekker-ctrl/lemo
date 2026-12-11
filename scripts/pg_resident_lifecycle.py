@@ -1683,6 +1683,25 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             finally:
                 query(restore_role)
             assert query(identity_sql) == initial_identity, restore_role
+        for finish, expected in (('COMMIT', switched_identity), ('ROLLBACK', initial_identity)):
+            try:
+                query('BEGIN READ ONLY')
+                try:
+                    tags = []
+                    rows, errors, description, _ = client.query('SET ROLE lemo_reader', command_tags=tags)
+                    assert not errors and rows == [] and description is None and tags == ['SET'], (
+                        rows, errors, description, tags
+                    )
+                    assert query(identity_sql) == switched_identity, finish
+                except BaseException:
+                    query('ROLLBACK')
+                    raise
+                query(finish)
+                assert query(identity_sql) == expected, finish
+                assert query(count_orders) == [['1000']], finish
+            finally:
+                query('RESET ROLE')
+            assert query(identity_sql) == initial_identity, finish
         query('SET SESSION AUTHORIZATION lemo_reader')
         try:
             assert query(identity_sql) == [['lemo_reader'] * 4]

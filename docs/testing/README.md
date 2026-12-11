@@ -1121,6 +1121,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | SET 与 RESET SESSION AUTHORIZATION | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 设置后 USER、CURRENT_ROLE、CURRENT_USER 和 SESSION_USER 均为目标角色，目标角色可读业务表；RESET 恢复四项初始身份 |
 | SET ROLE NONE 与 RESET ROLE | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | SET ROLE 改变 current_user 且授权角色可读业务表；两种恢复语句分别核对 current_user 恢复，session_user 始终保持原值 |
 | SET LOCAL ROLE | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 授权时局部角色可读业务表，撤权后返回 42501；提交与回滚分别检查当前角色恢复，原角色仍可读表 |
+| 事务内的会话级 SET ROLE | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 核对 SET 标签；COMMIT 保留切换后的当前角色，ROLLBACK 恢复事务前角色，SESSION_USER 保持连接身份，RESET ROLE 后恢复原身份 |
 | 表级与列级 SELECT 权限的完成状态 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | libpq 检查获准的查询返回 SELECT 1，撤销表级权限或读取未获准的列时返回 42501 且完成标签为空 |
 | 仅授予单列 SELECT 时的星号投影 | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | 核对目标列获授权、其余列与整表未获授权；普通和限定星号均因包含未授权列返回 42501，无完成标签；撤销后两列均未获授权 |
 | 仅授予单列 SELECT 时的 COUNT | [resident PG 生命周期专项](../../scripts/pg_resident_lifecycle.py) | COUNT(*)、COUNT(1) 和 COUNT(已授权列) 均完成且核对计数，COUNT(未授权列) 返回 42501，无完成标签 |
