@@ -659,6 +659,14 @@ def run_types(*, client, db, file, literal, query):
     assert rows == [] and description is None and tags == [], (sql, rows, description, tags)
     assert query(f"{distinct_outputs} ORDER BY 2") == [["3", "-3"], ["2", "-2"], ["1", "-1"]]
 
+    distinct_source = (
+        "SELECT DISTINCT x % 2 AS parity FROM (VALUES (3), (2), (1), (4), "
+        "(NULL::INTEGER), (NULL)) AS v(x)"
+    )
+    for key in ("x % 2", "parity", "1"):
+        sql = f"{distinct_source} ORDER BY {key} DESC NULLS LAST"
+        assert query(sql) == [["1"], ["0"], [None]], sql
+
     for left, right in (("1", "TRUE"), ("TRUE", "1")):
         for join, qualification in (("JOIN", " USING (k)"), ("NATURAL JOIN", "")):
             sql = f"SELECT k FROM (VALUES ({left})) AS a(k) {join} (VALUES ({right})) AS b(k){qualification}"

@@ -752,6 +752,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | ORDER BY 的双列输出序号 | [基础关系用例](../../scripts/pg_resident_relations.py) | 先按输出第 2 列排序，再用第 1 列打破并列，两种方向组合分别核对列位置和 NULL 位置 |
 | 普通 SELECT 的 ORDER BY 序号边界 | [公开类型专项](../../scripts/pg_native_query_types.py) | 两列输出用负一、零或三排序时返回 42P10，且无行、列描述或完成标签；序号一和二按不同列产生不同的完整行序 |
 | 普通 SELECT 的 ORDER BY 重名输出 | [公开类型专项](../../scripts/pg_native_query_types.py) | 两个同名输出使用同一表达式时可按名称排序，使用不同表达式时返回 42702 且无行、列描述或完成标签；改用序号可排序 |
+| SELECT DISTINCT 按已投影表达式排序 | [公开类型专项](../../scripts/pg_native_query_types.py) | 分别按原表达式、输出别名和输出序号降序排序，核对非空结果去重及 NULL 合并为一行并排在末尾 |
 | BOOLEAN 与 BYTEA 的基础排序 | [基础关系用例](../../scripts/pg_resident_relations.py) | 升降序分别核对 FALSE、TRUE 和 NULL 的顺序，以及空字节串、二进制前缀与较长值的顺序 |
 | DATE、TIME、TIMESTAMP、TIMESTAMPTZ 与 UUID 的基础排序 | [基础关系用例](../../scripts/pg_resident_relations.py) | 升降序分别核对默认 NULL 位置及非空顺序，包含闰日、微秒差异、跨纪元时间戳和按实际瞬间排序的不同偏移量 |
 | 六种公开数值类型的基础排序 | [基础关系用例](../../scripts/pg_resident_relations.py) | 各类型检查升降序与默认 NULL 位置，涵盖整数边界值、超过双精度整数精确范围的相邻 BIGINT，以及正负小数 |
