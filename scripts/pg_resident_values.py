@@ -1078,6 +1078,26 @@ def check_basic_aggregate_modifiers(query):
         assert actual == [[expected]], (sql, actual, expected)
 
 
+    for aggregate, expected in (
+        ("COUNT(DISTINCT x)", [["1", "1"], ["2", "0"], ["3", "0"]]),
+        ("AVG(x)", [["1", "2"], ["2", None], ["3", None]]),
+        ("MIN(x)", [["1", "2"], ["2", None], ["3", None]]),
+        ("MAX(x)", [["1", "2"], ["2", None], ["3", None]]),
+    ):
+        sql = (
+            f"SELECT g, {aggregate} FILTER (WHERE keep) "
+            "FROM (VALUES (1,2,TRUE),(1,2,TRUE),(1,5,FALSE),"
+            "(2,7,FALSE),(2,9,NULL::BOOLEAN),(3,NULL,TRUE)) v(g,x,keep) "
+            "GROUP BY g ORDER BY g"
+        )
+        actual = query(sql)
+        assert [row[0] for row in actual] == [row[0] for row in expected], (sql, actual)
+        assert [
+            None if row[1] is None else Decimal(row[1]) for row in actual
+        ] == [
+            None if row[1] is None else Decimal(row[1]) for row in expected
+        ], (sql, actual, expected)
+
     duplicate_flags = (
         " FROM (VALUES (2,FALSE),(2,TRUE),(2,TRUE),(6,NULL::BOOLEAN),"
         "(6,TRUE),(10,FALSE),(NULL,TRUE)) AS v(x,keep)"
