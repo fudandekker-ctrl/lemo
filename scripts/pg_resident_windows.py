@@ -537,7 +537,7 @@ def check_basic_window_result_types(client, query):
             assert result_oids == [oid] * 9, (kind, statement, result_oids)
 
 
-def check_basic_bound_window_frames(query):
+def check_basic_bound_window_frames(query, client):
     cases = [
         (
             "bigint", ("0", "1", "3"),
@@ -578,6 +578,13 @@ def check_basic_bound_window_frames(query):
             for offset, expected in zip((*offsets, offsets[0]), (*expected_rows, zero), strict=True):
                 actual = query(f"EXECUTE basic_frame({offset})")
                 assert actual == expected, (sql, offset, actual, expected)
+            if null_expected is not None:
+                negative_sql = "EXECUTE basic_frame(-1)"
+                tags = []
+                rows, errors, description, _ = client.query(negative_sql, command_tags=tags)
+                assert len(errors) == 1 and "frame offset must be nonnegative" in errors[0]["M"], errors
+                assert rows == [] and description is None and tags == [], (rows, description, tags)
+                assert query("EXECUTE basic_frame(0)") == zero
         finally:
             query("DEALLOCATE basic_frame")
 
@@ -640,7 +647,7 @@ def run_windows(*, case, client, db, failed, literal, pin, query, root, typed):
         check_basic_window_values(query, failed)
         check_basic_window_aggregates(query)
         check_basic_window_frames(query, failed)
-        check_basic_bound_window_frames(query)
+        check_basic_bound_window_frames(query, client)
         check_basic_window_result_types(client, query)
 
     rank_queries=[
