@@ -1029,6 +1029,17 @@ def run_types(*, client, db, file, literal, query):
         ("SELECT CAST(user_id AS SMALLINT) FROM business.orders WHERE user_id=1", "1", 21),
         ("SELECT user_id=1 FROM business.orders WHERE user_id=1", "t", 16),
         ("SELECT label FROM business.items WHERE id=1", "你好", 25),
+        *((f"SELECT {qualifier}{function}(({base})::{input_type}, ({exponent})::{input_type}) "
+           "FROM business.items WHERE id=1", expected, 701)
+          for qualifier in ("", "pg_catalog.")
+          for function in ("POWER", "POW")
+          for input_type in ("NUMERIC", "DOUBLE PRECISION")
+          for base, exponent, expected in (
+              ("id+3", "0.5", "2"),
+              ("-id-1", "3", "-8"),
+              ("id+1", "NULL", None),
+              ("NULLIF(id,id)", "2", None),
+          )),
         *((f"SELECT {call} FROM business.items WHERE id=1", expected, oid)
           for input_type, oid, dividend, divisor, remainder in (
               ("SMALLINT", 21, "-id-4", "3", "-2"),
