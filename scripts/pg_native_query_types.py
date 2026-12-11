@@ -139,28 +139,34 @@ def check_basic_set_result_types(client):
         assert description[2:end] == b"result", (sql, description)
         assert struct.unpack_from("!I", description, end + 7)[0] == oid, (sql, description, oid)
 
-    for left_type, right_type, precision, scale in (
-        ("NUMERIC(8,2)", "NUMERIC(8,2)", 8, 2),
-        ("NUMERIC(8,2)", "NUMERIC(8,3)", 9, 3),
-        ("NUMERIC(8,3)", "NUMERIC(8,2)", 9, 3),
+    for left_type, right_type, left_value, right_value, precision, scale in (
+        ("NUMERIC(8,2)", "NUMERIC(8,2)", "1.25", "1.25", 8, 2),
+        ("NUMERIC(8,2)", "NUMERIC(8,3)", "1.25", "1.25", 9, 3),
+        ("NUMERIC(8,3)", "NUMERIC(8,2)", "1.25", "1.25", 9, 3),
+        ("NUMERIC(8,2)", "NUMERIC(8,3)", "1.25", "1.251", 9, 3),
+        ("NUMERIC(8,3)", "NUMERIC(8,2)", "1.251", "1.25", 9, 3),
     ):
+        left_number, right_number = Decimal(left_value), Decimal(right_value)
+        distinct = sorted({left_number, right_number})
+        matched = [left_number] if left_number == right_number else []
+        difference = [] if matched else [left_number]
         for operation, expected in (
-            ("UNION", ["1.25"]),
-            ("UNION DISTINCT", ["1.25"]),
-            ("UNION ALL", ["1.25", "1.25"]),
-            ("INTERSECT", ["1.25"]),
-            ("INTERSECT DISTINCT", ["1.25"]),
-            ("INTERSECT ALL", ["1.25"]),
-            ("EXCEPT", []),
-            ("EXCEPT DISTINCT", []),
-            ("EXCEPT ALL", []),
+            ("UNION", distinct),
+            ("UNION DISTINCT", distinct),
+            ("UNION ALL", sorted([left_number, right_number])),
+            ("INTERSECT", matched),
+            ("INTERSECT DISTINCT", matched),
+            ("INTERSECT ALL", matched),
+            ("EXCEPT", difference),
+            ("EXCEPT DISTINCT", difference),
+            ("EXCEPT ALL", difference),
         ):
             sql = (
-                f"SELECT 1.25::{left_type} AS result FROM business.orders WHERE user_id=1 {operation} "
-                f"SELECT 1.25::{right_type} AS other FROM business.orders WHERE user_id=1"
+                f"SELECT {left_value}::{left_type} AS result FROM business.orders WHERE user_id=1 {operation} "
+                f"SELECT {right_value}::{right_type} AS other FROM business.orders WHERE user_id=1 ORDER BY 1"
             )
             rows, errors, description, _ = client.query(sql)
-            assert not errors and [Decimal(value) for (value,) in rows] == list(map(Decimal, expected)), (sql, rows, errors)
+            assert not errors and [Decimal(value) for (value,) in rows] == expected, (sql, rows, errors)
             field = description.index(b"\0", 2) + 1
             assert struct.unpack_from("!I", description, field + 6)[0] == 1700, (sql, description)
             assert struct.unpack_from("!i", description, field + 12)[0] == (precision << 16) + scale + 4, (sql, description)
