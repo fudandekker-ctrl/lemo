@@ -1029,6 +1029,15 @@ def run_types(*, client, db, file, literal, query):
         ("SELECT CAST(user_id AS SMALLINT) FROM business.orders WHERE user_id=1", "1", 21),
         ("SELECT user_id=1 FROM business.orders WHERE user_id=1", "t", 16),
         ("SELECT label FROM business.items WHERE id=1", "你好", 25),
+        *((f"SELECT {qualifier}{function}({expression}) FROM business.items WHERE id={key}", expected, oid)
+          for qualifier in ("", "pg_catalog.")
+          for function, expression, key, expected, oid in (
+              ("ASCII", "'😀' || label", 1, "128512", 23),
+              ("ASCII", "SUBSTRING(label,1,0)", 1, "0", 23),
+              ("ASCII", "label", 0, None, 23),
+              ("CHR", "CASE WHEN id=1 THEN 128512 END", 1, "😀", 25),
+              ("CHR", "CASE WHEN id=1 THEN 128512 END", 0, None, 25),
+          )),
         *((f"SELECT {qualifier}{function}({expression}) FROM business.items WHERE id={key}", expected, 25)
           for qualifier in ("", "pg_catalog.")
           for function, converted in (("LOWER", "a你好z😀"), ("UPPER", "A你好Z😀"))

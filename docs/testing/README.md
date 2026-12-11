@@ -441,6 +441,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 存储列上的 BYTEA 长度 | [BYTEA 专项](../../scripts/test_pg_resident.py) | LENGTH 与 OCTET_LENGTH 读取映射表中的空字节串、五字节二进制值、NULL 和三字节文本载荷，检查结果及 INTEGER OID |
 | ASCII、CHR 与四字节 Unicode 字符 | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 用汉字和补充平面字符核对码点与字符，另查空串、NULL 及字符数、字节数和位数 |
 | ASCII 与 CHR 的 UTF-8 长度边界 | [基础文本用例](../../scripts/pg_resident_values.py) | 分别核对一到四字节编码的交界和 U+10FFFF 的字符值，并检查 ASCII 读回原码点 |
+| ASCII 与 CHR 的限定名和返回类型 | [公开类型专项](../../scripts/pg_native_query_types.py) | 普通和 pg_catalog 限定调用均核对四字节字符与码点、NULL 输入及 ASCII 空串返回零；ASCII 返回 INTEGER OID，CHR 返回 TEXT OID |
 | CHR 的非法 Unicode 码点 | [基础文本用例](../../scripts/pg_resident_values.py) | 负数、代理区间两端和超出 Unicode 上界的码点分别报 Invalid UTF8 Codepoint，无返回行和完成标签；随后同连接可读取有效字符 |
 | 文本函数的 NULL 输入、SUBSTRING 拼写及 STRPOS 边界 | [`check_basic_text_functions`](../../scripts/pg_resident_values.py) | 对严格文本函数逐条检查 NULL，分别校验逗号和 FROM/FOR 截取语法，以及未找到和空搜索串的位置 |
 | POSITION 特殊语法与限定名 STRPOS | [基础文本用例](../../scripts/pg_resident_values.py) | 对同一个文本列，POSITION(needle IN text) 返回 0A000，普通与 pg_catalog 限定的 STRPOS 调用均返回第二个字符的位置。语法来源为 [PostgreSQL REL_17_4 gram.y](https://github.com/postgres/postgres/blob/REL_17_4/src/backend/parser/gram.y#L14844) |
