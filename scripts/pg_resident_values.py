@@ -1520,10 +1520,18 @@ def check_basic_non_numeric_aggregates(query, client):
         ["1"], ["2"], ["3"],
     ]
 
-    for expression in ("ROW_NUMBER()", "SUM(x)"):
+    for expression, expected in (
+        ("ROW_NUMBER()", [["3"], ["2"], ["1"]]),
+        ("RANK()", [["3"], ["2"], ["1"]]),
+        ("DENSE_RANK()", [["3"], ["2"], ["1"]]),
+        ("NTILE(3)", [["3"], ["2"], ["1"]]),
+        ("SUM(x)", [["3"], ["2"], ["1"]]),
+        ("LAG(x,1,-1)", [["3"], ["2"], ["1"]]),
+        ("LEAD(x,1,-1)", [["2"], ["1"], ["3"]]),
+    ):
         sql = f"SELECT x FROM {window_source} ORDER BY {expression} OVER (ORDER BY x) DESC"
         rows, errors, description, _ = client.query(sql)
-        assert not errors and rows == [["3"], ["2"], ["1"]], (sql, rows, errors)
+        assert not errors and rows == expected, (sql, rows, errors)
         assert struct.unpack_from("!H", description)[0] == 1, (sql, description)
         field_end = description.index(b"\0", 2)
         assert description[2:field_end] == b"x", (sql, description)
