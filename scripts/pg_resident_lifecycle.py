@@ -330,6 +330,15 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     assert query("SELECT current_setting('lemo_fixture_unknown_setting', true)") == [[None]]
     failed("SELECT current_setting('lemo_fixture_unknown_setting')", '42704')
     failed("SELECT current_setting('lemo_fixture_unknown_setting', false)", '42704')
+    for expression in (
+        "current_setting('lemo.query_partitions', NULL::BOOLEAN)",
+        "current_setting('lemo_fixture_unknown_setting', NULL::BOOLEAN)",
+        "current_setting(NULL::TEXT)",
+        "current_setting(NULL::TEXT, FALSE)",
+        "current_setting(NULL::TEXT, TRUE)",
+    ):
+        sql = f"SELECT {expression}"
+        assert query(sql) == [[None]], sql
     for sql in (
         'SHOW lemo_fixture_unknown_setting',
         'SET lemo_fixture_unknown_setting = 1',
