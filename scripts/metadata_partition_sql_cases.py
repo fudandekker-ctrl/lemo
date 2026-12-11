@@ -44,6 +44,9 @@ def exercise_date(query, location):
         ('events_spec', "lemo_partition_spec = 'identity(biz_date)'"),
     ):
         query(f"CREATE TABLE dates.{table} (biz_date DATE, v BIGINT) WITH ({options})")
+        assert query(f'SELECT COUNT(*) FROM dates.{table}') == [['0']], table
+        assert query(f'SELECT biz_date, v FROM dates.{table} WHERE biz_date IS NULL') == [], table
+        assert not list(StaticTable.from_metadata(location(table, 'dates')).scan().plan_files()), table
         query(f"INSERT INTO dates.{table} SELECT DATE '1969-12-31', user_id FROM business.input WHERE user_id = 1")
         query(f"INSERT INTO dates.{table} SELECT CASE WHEN user_id = 1 THEN DATE '1969-12-31' "
               "WHEN user_id = 2 THEN DATE '1970-01-02' END, user_id FROM business.input")
@@ -67,6 +70,9 @@ def exercise_day(query, location):
             (f'{table_base}_spec', "lemo_partition_spec = 'day(part_key)'"),
         ):
             query(f"CREATE TABLE dates.{table} (part_key {sql_type}, v BIGINT) WITH ({options})")
+            assert query(f'SELECT COUNT(*) FROM dates.{table}') == [['0']], table
+            assert query(f'SELECT part_key, v FROM dates.{table} WHERE part_key IS NULL') == [], table
+            assert not list(StaticTable.from_metadata(location(table, 'dates')).scan().plan_files()), table
             query('SET lemo.query_partitions=1')
             try:
                 query(f"INSERT INTO dates.{table} SELECT CASE WHEN user_id = 1 THEN {sql_type} '{before}' "

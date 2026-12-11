@@ -661,6 +661,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | 复合分区规格的语法边界 | [分区 SQL 专项](../../scripts/metadata_partition_sql_cases.py) | 空规格、重复或未知列、尾逗号、不支持的变换、缺右括号、空参数、多个参数及缺分隔逗号均返回 0A000，无结果行或列描述，PG 目录中无该表 |
 | 复合分区规格中的列名与空白 | [分区 SQL 专项](../../scripts/metadata_partition_sql_cases.py) | 核对不带引号的大写列名、带引号的精确列名及列名和逗号周围空白；Iceberg 规格和文件分区值保持预期，带引号的大小写不匹配返回 0A000 |
 | TIMESTAMP 与 TIMESTAMPTZ 的 day 分区 | [`exercise_day`](../../scripts/metadata_partition_sql_cases.py) | 两种时间戳类型分别使用单列选项和仅含 day 字段的 lemo_partition_spec；检查变换与源字段 ID，按纪元前后及 NULL 核对文件分区键和行数 |
+| 空分区表的查询与文件清单 | [分区 SQL 专项](../../scripts/metadata_partition_sql_cases.py) | DATE identity 与两种时间戳 day 在两种建表声明下均检查初始 COUNT 为零、NULL 谓词返回零行、Iceberg 无数据文件，随后继续核对写入结果 |
 | day 分区对源列类型的限制 | [分区 SQL 专项](../../scripts/metadata_partition_sql_cases.py) | DATE、BIGINT 和 TEXT 分别用于单列 day 选项和复合规格的 day 字段，均检查类型错误消息及 PG 目录无建表记录 |
 | 两列及三列 `lemo_partition_spec` | [`exercise_multi_partition`](../../scripts/metadata_partition_sql_cases.py) | 核对定义顺序、转换规则和每个分区的行数；空声明、重复字段、未知字段和尾随逗号返回 0A000 |
 | 显式分区覆盖 | [`exercise_types` 与 `exercise_day_overwrite`](../../scripts/metadata_partition_overwrite_cases.py) | 覆盖指定分区后核对保留行、新行及提交回执；另查空输入清除、重复清除和超出范围的拒绝 |
