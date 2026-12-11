@@ -66,6 +66,8 @@ def check_basic_bound_types(client, query):
                 field = description.index(b"\0", 2) + 1
                 actual_oid = struct.unpack_from("!I", description, field + 6)[0]
                 assert actual_oid == oid, (kind, sql, actual_oid, oid)
+                assert description[2:field - 1] == b"v", (kind, sql, description)
+                assert struct.unpack_from("!H", description, field + 16)[0] == 0, (kind, sql, description)
                 if oid == 1700:
                     typmod = struct.unpack_from("!i", description, field + 12)[0]
                     assert typmod == (12 << 16) + 8, (sql, typmod)
