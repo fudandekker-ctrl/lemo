@@ -1029,6 +1029,18 @@ def run_types(*, client, db, file, literal, query):
         ("SELECT CAST(user_id AS SMALLINT) FROM business.orders WHERE user_id=1", "1", 21),
         ("SELECT user_id=1 FROM business.orders WHERE user_id=1", "t", 16),
         ("SELECT label FROM business.items WHERE id=1", "你好", 25),
+        *((f"SELECT {qualifier}{function}({arguments}) FROM business.items WHERE id=1", expected, 25)
+          for qualifier in ("", "pg_catalog.")
+          for function, space_pad, utf8_pad in (
+              ("LPAD", " 你好", "😀é😀你好"),
+              ("RPAD", "你好 ", "你好😀é😀"),
+          )
+          for arguments, expected in (
+              ("label, 3", space_pad),
+              ("label, 5, '😀é'", utf8_pad),
+              ("label, 1", "你"),
+              ("label, 3, NULL::TEXT", None),
+          )),
         *((f"SELECT SUBSTRING('你好😀'::TEXT {arguments})", expected, 25)
           for arguments, expected in (
               (", (-2147483648)::INTEGER", "你好😀"),
