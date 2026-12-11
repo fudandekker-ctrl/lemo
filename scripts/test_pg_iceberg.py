@@ -2529,6 +2529,9 @@ def main():
                 ('UPDATE business.orders SET missing_amount=0.00 WHERE user_id=1', '42703'),
                 ('UPDATE business.orders SET amount=0.00 WHERE missing_key=1', '42703'),
                 ('DELETE FROM business.orders WHERE missing_key=1', '42703'),
+                ('UPDATE business.orders SET "AMOUNT"=0.00 WHERE user_id=1', '42703'),
+                ('UPDATE business.orders SET amount=0.00 WHERE "USER_ID"=1', '42703'),
+                ('DELETE FROM business.orders WHERE "USER_ID"=1', '42703'),
                 ('UPDATE business.orders AS target SET amount=0.00 WHERE orders.user_id=1', '42P01'),
                 ('DELETE FROM business.orders AS target WHERE orders.user_id=1', '42P01'),
             ):
@@ -2546,6 +2549,14 @@ def main():
                     statement = f'{prefix} WHERE user_id={key}'
                     assert query(statement) == [], statement
                     assert client.tags == [tag] and location() == unchanged and oracle() == expected, statement
+            for statement, tag in (
+                ('UPDATE business.orders SET AMOUNT=0.00 WHERE USER_ID=999', 'UPDATE 0'),
+                ('UPDATE business.orders SET "amount"=0.00 WHERE "user_id"=999', 'UPDATE 0'),
+                ('DELETE FROM business.orders WHERE USER_ID=999', 'DELETE 0'),
+                ('DELETE FROM business.orders WHERE "user_id"=999', 'DELETE 0'),
+            ):
+                assert query(statement) == [], statement
+                assert client.tags == [tag] and location() == unchanged and oracle() == expected, statement
             for begin in ('BEGIN', 'BEGIN READ ONLY'):
                 for statement in (
                     'UPDATE business.orders SET amount=1.00 WHERE user_id=1',
