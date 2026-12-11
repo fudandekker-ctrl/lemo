@@ -1016,13 +1016,20 @@ def check_basic_relations(query, client):
         ),
     ]
     for name, sql, expected in cases:
-        if name.startswith("natural_"):
+        columns = ()
+        if name.startswith("join_using_") and (
+            name.startswith(("join_using_nullable_key_", "join_using_duplicate_key_"))
+            or name.endswith(("_empty_left", "_empty_right", "_empty_both"))
+        ):
+            columns = (b"x", b"l", b"r")
+        elif name.startswith("natural_"):
             if name.endswith("two_common_columns"):
                 columns = (b"k", b"tag", b"l", b"r")
             elif "without_common_columns" in name:
                 columns = (b"x", b"y")
             else:
                 columns = (b"x", b"left_value", b"right_value")
+        if columns:
             tags = []
             actual, errors, description, _ = client.query(sql, command_tags=tags)
             assert not errors and tags == [f"SELECT {len(expected)}"], (sql, errors, tags)

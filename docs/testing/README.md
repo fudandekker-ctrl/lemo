@@ -839,6 +839,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | JOIN USING 两侧键均为 NULL | [基础关系用例](../../scripts/pg_resident_relations.py) | 四种连接逐行核对合并键与负载列；NULL 键不匹配，左、右和全外连接按保留侧独立补 NULL |
 | JOIN USING 两侧重复键 | [基础关系用例](../../scripts/pg_resident_relations.py) | 四种连接均断言同一个键在两侧各出现两次时返回四种匹配组合；外连接另核对不匹配行与合并键 |
 | JOIN USING 的空输入 | [基础关系用例](../../scripts/pg_resident_relations.py) | INNER、LEFT、RIGHT 和 FULL 各查左侧为空、右侧为空和两侧都空；有保留行时核对合并键来自非空侧及缺失列补 NULL |
+| JOIN USING 的合并键列描述与完成行数 | [基础关系用例](../../scripts/pg_resident_relations.py) | INNER、LEFT、RIGHT、FULL 的空输入、重复键和 NULL 键用例均检查 x、l、r 三列的名称和 INTEGER OID，零行也保留相同列描述 |
 | NATURAL LEFT、RIGHT、FULL OUTER JOIN | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 三种外连接独立检查各自保留的行、未匹配侧的 NULL 和星号展开后的合并键位置；单键 NATURAL JOIN 和三种外连接均核对 x、left_value、right_value 的名称、INTEGER OID 与完成行数 |
 | 没有同名列的 NATURAL LEFT、RIGHT、FULL JOIN | [基础关系用例](../../scripts/pg_resident_relations.py) | 两侧有行时检查笛卡尔结果，单侧为空时检查保留侧与补 NULL，两侧为空时均返回零行 |
 | 有同名键的 NATURAL JOIN 空输入 | [公开类型专项](../../scripts/pg_native_query_types.py) | INNER、LEFT、RIGHT、FULL 各检查左空、右空和双空；有保留行时合并键取非空侧的值，缺失侧的非键列补 NULL |
