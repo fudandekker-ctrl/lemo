@@ -798,6 +798,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | ORDER BY 的输出别名、列序号、隐藏键及表达式 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 比较完整有序结果；输出名与来源列同名时验证排序绑定到输出表达式 |
 | 多列 ORDER BY 的混合方向与次键 NULL 位置 | [`check_basic_relations`](../../scripts/pg_resident_relations.py) | 主键相同的行按次键重排，分别核对 ASC/DESC 和 DESC/ASC 以及次键 NULLS LAST/FIRST 的完整行序 |
 | OPERATOR(pg_catalog.…) | [基础关系用例](../../scripts/pg_resident_relations.py) | 在业务表上分别核对二元加法、一元负号与等值筛选 |
+| 六种整数比较运算符的普通与限定写法 | [公开类型专项](../../scripts/pg_native_query_types.py) | 等于、不等于和四种有序比较分别核对相等、大于、小于及右侧 NULL 时的结果，逐条检查 BOOLEAN OID |
 | ORDER BY USING < 与 USING > | [基础关系用例](../../scripts/pg_resident_relations.py) | 用含 NULL 的三行分别核对内置排序运算符的方向与显式 NULL 位置 |
 | ORDER BY USING 的限定运算符与默认 NULL 位置 | [基础关系用例](../../scripts/pg_resident_relations.py) | 通过 OPERATOR(pg_catalog.<) 和 OPERATOR(pg_catalog.>) 分别断言升序、降序及各自默认的 NULL 位置 |
 | ORDER BY 主键为 NULL 时的次级排序 | [基础关系用例](../../scripts/pg_resident_relations.py) | 分别检查 NULLS FIRST 和 NULLS LAST，断言主键同为 NULL 的两行仍按第二列降序排列 |

@@ -1038,6 +1038,14 @@ def run_types(*, client, db, file, literal, query):
         ("SELECT CAST(user_id AS SMALLINT) FROM business.orders WHERE user_id=1", "1", 21),
         ("SELECT user_id=1 FROM business.orders WHERE user_id=1", "t", 16),
         ("SELECT label FROM business.items WHERE id=1", "你好", 25),
+        *((f"SELECT id {spelling} {right} FROM business.items WHERE id=1", expected, 16)
+          for operator, equal, greater, less in (
+              ("=", "t", "f", "f"), ("<>", "f", "t", "t"),
+              ("<", "f", "f", "t"), ("<=", "t", "f", "t"),
+              (">", "f", "t", "f"), (">=", "t", "t", "f"),
+          )
+          for spelling in (operator, f"OPERATOR(pg_catalog.{operator})")
+          for right, expected in (("1", equal), ("0", greater), ("2", less), ("NULL::INTEGER", None))),
         *((f"SELECT CASE WHEN id=1 THEN {literal} END FROM business.items WHERE id={key}", expected, oid)
           for literal, value, oid in (
               ("DATE '2000-02-29'", "2000-02-29", 1082),
