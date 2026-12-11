@@ -2171,9 +2171,18 @@ def check_basic_prepared_statement(query, failed):
         "WHERE name='basic_lookup'"
     )
     assert query(prepared_catalog) == []
-    query("PREPARE basic_lookup(bigint) AS SELECT amount FROM orders WHERE user_id=$1")
+    prepared_metadata = (
+        "SELECT statement,prepare_time FROM pg_catalog.pg_prepared_statements "
+        "WHERE name='basic_lookup'"
+    )
+    declaration = "PREPARE basic_lookup(bigint) AS SELECT amount FROM orders WHERE user_id=$1"
+    query(declaration)
     try:
         assert query(prepared_catalog) == [["basic_lookup", "{bigint}", "t"]]
+        metadata = query(prepared_metadata)
+        assert len(metadata) == 1, metadata
+        statement, prepare_time = metadata[0]
+        assert statement == declaration and prepare_time, metadata
         failed("PREPARE basic_lookup(bigint) AS SELECT user_id FROM orders WHERE user_id=$1", "42P05")
         for argument, expected in (
             ("1", [["1"]]),
@@ -2187,6 +2196,7 @@ def check_basic_prepared_statement(query, failed):
             actual = query(sql)
             assert actual == expected, (sql, actual, expected)
         assert query(prepared_catalog) == [["basic_lookup", "{bigint}", "t"]]
+        assert query(prepared_metadata) == metadata
     finally:
         query("DEALLOCATE PREPARE basic_lookup")
     failed("EXECUTE basic_lookup(1)", "26000")
