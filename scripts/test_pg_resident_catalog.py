@@ -263,13 +263,13 @@ def main():
         query('DROP FOREIGN TABLE IF EXISTS business.lake')
         binding_sql = "SELECT pg_catalog.lemo_source_ddl('business','lake','lake')"
         binding_ddl = query(binding_sql)[0][0]
-        query(binding_ddl)
+        conditional_ddl = binding_ddl.replace('CREATE FOREIGN TABLE ', 'CREATE FOREIGN TABLE IF NOT EXISTS ', 1)
+        assert conditional_ddl != binding_ddl, binding_ddl
+        assert query(conditional_ddl) == []
         assert query('SELECT key,title FROM business.lake') == [['9', 'x' * 600]]
         rebound_oid = query("SELECT 'business.lake'::regclass::oid")
         rows, errors, _, _ = client.query(binding_ddl)
         assert not rows and [error['C'] for error in errors] == ['42P07'], (rows, errors)
-        conditional_ddl = binding_ddl.replace('CREATE FOREIGN TABLE ', 'CREATE FOREIGN TABLE IF NOT EXISTS ', 1)
-        assert conditional_ddl != binding_ddl, binding_ddl
         assert query(conditional_ddl) == []
         assert query("SELECT 'business.lake'::regclass::oid") == rebound_oid
         assert query('SELECT key,title FROM business.lake') == [['9', 'x' * 600]]
