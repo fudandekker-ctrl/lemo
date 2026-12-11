@@ -560,6 +560,7 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 | ROWS、RANGE、GROUPS 的后置窗口帧 | [`check_basic_window_frames`](../../scripts/pg_resident_windows.py) | 用非等距且有并列的键核对有界和无界 FOLLOWING、升降序 RANGE 以及最后一组之后的空帧 |
 | ROWS / GROUPS 帧参数、日历 RANGE | [`check_basic_bound_window_frames`](../../scripts/pg_resident_windows.py)与[范围窗口专项](../../scripts/pg_native_query_range.py) | 同一预备语句重绑 0、1，区分按行与按同键组的范围；日期 RANGE 检查闰日和日期间隔 |
 | RANGE 的 NUMERIC 与 INTERVAL 参数重绑 | [`check_basic_bound_window_frames`](../../scripts/pg_resident_windows.py) | 每种参数在同一预备语句中从零偏移重绑为正偏移，逐行核对并入数值边界或跨午夜的结果 |
+| 窗口帧参数从完整前缀重绑到零 | [基础窗口用例](../../scripts/pg_resident_windows.py) | ROWS、GROUPS 及数值和时间间隔 RANGE 各绑定覆盖全部先前输入的偏移，再重绑零，逐行核对帧扩大和收缩 |
 | BIGINT、REAL、NUMERIC 的 RANGE 偏移 | [`check_basic_window_frames`](../../scripts/pg_resident_windows.py) | 核对 NULL 并列组、恰好命中偏移边界及超出偏移的逐行计数，REAL 和 NUMERIC 使用小数偏移 |
 | TIME、TIMESTAMP、TIMESTAMPTZ 的 RANGE 时间间隔 | [`check_basic_bound_window_frames`](../../scripts/pg_resident_windows.py) | 一小时回看范围包含恰好一小时之前的行；覆盖跨日及两个时区偏移表示同一时刻的并列键 |
 | 时间间隔 RANGE 的向后看与降序边界 | [基础窗口用例](../../scripts/pg_resident_windows.py) | TIME、TIMESTAMP、TIMESTAMPTZ 分别以升序 FOLLOWING 和降序 PRECEDING 检查同一小时范围，核对边界命中、并列键及间隔超过一小时的结果 |

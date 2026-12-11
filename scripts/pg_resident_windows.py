@@ -540,35 +540,35 @@ def check_basic_window_result_types(client, query):
 def check_basic_bound_window_frames(query):
     cases = [
         (
-            "bigint", ("0", "1"),
+            "bigint", ("0", "1", "3"),
             "SELECT COUNT(*) OVER (ORDER BY user_id ROWS BETWEEN $1 PRECEDING AND CURRENT ROW) "
             "FROM orders WHERE user_id<3 ORDER BY user_id",
-            [["1"], ["1"], ["1"]], [["1"], ["2"], ["2"]],
+            [["1"], ["1"], ["1"]], [["1"], ["2"], ["2"]], [["1"], ["2"], ["3"]],
         ),
         (
-            "bigint", ("0", "1"),
+            "bigint", ("0", "1", "3"),
             "SELECT COUNT(*) OVER (ORDER BY k GROUPS BETWEEN $1 PRECEDING AND CURRENT ROW) "
             "FROM (VALUES (1,10),(2,10),(3,20)) AS v(id,k) ORDER BY id",
-            [["2"], ["2"], ["1"]], [["2"], ["2"], ["3"]],
+            [["2"], ["2"], ["1"]], [["2"], ["2"], ["3"]], [["2"], ["2"], ["3"]],
         ),
         (
-            "numeric", ("0", "0.5"),
+            "numeric", ("0", "0.5", "2"),
             "SELECT COUNT(*) OVER (ORDER BY k RANGE BETWEEN $1 PRECEDING AND CURRENT ROW) "
             "FROM (VALUES (1,1::NUMERIC(12,2)),(2,1.5),(3,2.25)) AS v(id,k) ORDER BY id",
-            [["1"], ["1"], ["1"]], [["1"], ["2"], ["1"]],
+            [["1"], ["1"], ["1"]], [["1"], ["2"], ["1"]], [["1"], ["2"], ["3"]],
         ),
         (
-            "interval", ("'0 hours'", "'1 hour'"),
+            "interval", ("'0 hours'", "'1 hour'", "'4 hours'"),
             "SELECT COUNT(*) OVER (ORDER BY k RANGE BETWEEN $1 PRECEDING AND CURRENT ROW) "
             "FROM (VALUES (TIMESTAMP '2024-02-29 23:00'),(TIMESTAMP '2024-03-01 00:00'),"
             "(TIMESTAMP '2024-03-01 02:00')) AS v(k) ORDER BY k",
-            [["1"], ["1"], ["1"]], [["1"], ["2"], ["1"]],
+            [["1"], ["1"], ["1"]], [["1"], ["2"], ["1"]], [["1"], ["2"], ["3"]],
         ),
     ]
-    for param_type, offsets, sql, zero, positive in cases:
+    for param_type, offsets, sql, zero, positive, full_prefix in cases:
         query(f"PREPARE basic_frame({param_type}) AS {sql}")
         try:
-            for offset, expected in zip(offsets, (zero, positive)):
+            for offset, expected in zip((*offsets, offsets[0]), (zero, positive, full_prefix, zero)):
                 actual = query(f"EXECUTE basic_frame({offset})")
                 assert actual == expected, (sql, offset, actual, expected)
         finally:
