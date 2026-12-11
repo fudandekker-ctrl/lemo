@@ -1403,10 +1403,16 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
         query('SAVEPOINT parent_point')
         query('SET LOCAL lemo.query_partitions = 3')
         query('SAVEPOINT child_point')
-        query('ROLLBACK WORK TO SAVEPOINT parent_point')
+        tags = []
+        rows, errors, description, _ = client.query('ROLLBACK WORK TO SAVEPOINT parent_point', command_tags=tags)
+        assert not errors and rows == [] and description is None, (rows, errors, description)
+        assert tags == ['ROLLBACK'], tags
         assert query(partition_setting) == [['2']]
         failed('ROLLBACK TO SAVEPOINT child_point', '3B001')
-        query('ROLLBACK TRANSACTION TO parent_point')
+        tags = []
+        rows, errors, description, _ = client.query('ROLLBACK TRANSACTION TO parent_point', command_tags=tags)
+        assert not errors and rows == [] and description is None, (rows, errors, description)
+        assert tags == ['ROLLBACK'], tags
         assert query(partition_setting) == [['2']]
         assert query(count_orders) == [['1000']]
     finally:
