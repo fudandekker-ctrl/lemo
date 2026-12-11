@@ -1029,6 +1029,16 @@ def run_types(*, client, db, file, literal, query):
         ("SELECT CAST(user_id AS SMALLINT) FROM business.orders WHERE user_id=1", "1", 21),
         ("SELECT user_id=1 FROM business.orders WHERE user_id=1", "t", 16),
         ("SELECT label FROM business.items WHERE id=1", "你好", 25),
+        *((f"SELECT {qualifier}{call} FROM business.items WHERE id=1", expected, oid)
+          for qualifier in ("", "pg_catalog.")
+          for call, expected, oid in (
+              ("STRPOS(label || '😀', '😀')", 3, 23),
+              ("STRPOS(label, 'x')", 0, 23),
+              ("STRPOS(label, NULL::TEXT)", None, 23),
+              ("REPLACE(label || '😀', '😀', '!')", "你好!", 25),
+              ("REPLACE(label, '好', '')", "你", 25),
+              ("REPLACE(label, '好', NULL::TEXT)", None, 25),
+          )),
         *((f"SELECT POSITION({needle} IN {haystack})", expected, 23)
           for needle, haystack, expected in (
               ("'你'::TEXT", "'文😀你'::TEXT", "3"),
